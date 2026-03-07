@@ -229,8 +229,6 @@
 		});
 		resizeObserver.observe(terminalEl);
 
-		// Auto-connect
-		connect();
 	};
 
 	// Reconnect when the selected terminal changes

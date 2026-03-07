@@ -469,7 +469,6 @@ from open_webui.config import (
 )
 from open_webui.env import (
     ENABLE_CUSTOM_MODEL_FALLBACK,
-    LICENSE_KEY,
     AUDIT_EXCLUDED_PATHS,
     AUDIT_LOG_LEVEL,
     CHANGELOG,
@@ -534,7 +533,6 @@ from open_webui.utils.middleware import (
 from open_webui.utils.tools import set_tool_servers, set_terminal_servers
 
 from open_webui.utils.auth import (
-    get_license_data,
     get_http_authorization_cred,
     decode_token,
     get_admin_user,
@@ -616,9 +614,6 @@ async def lifespan(app: FastAPI):
 
     if RESET_CONFIG_ON_START:
         reset_config()
-
-    if LICENSE_KEY:
-        get_license_data(app, LICENSE_KEY)
 
     # Create admin account from env vars if specified and no users exist
     if WEBUI_ADMIN_EMAIL and WEBUI_ADMIN_PASSWORD:
@@ -737,7 +732,6 @@ app.state.config = AppConfig(
 app.state.redis = None
 
 app.state.WEBUI_NAME = WEBUI_NAME
-app.state.LICENSE_METADATA = None
 
 ########################################
 #
@@ -2254,7 +2248,6 @@ async def get_app_config(request: Request):
                     "sharepoint_url": ONEDRIVE_SHAREPOINT_URL.value,
                     "sharepoint_tenant_id": ONEDRIVE_SHAREPOINT_TENANT_ID.value,
                 },
-                "license_metadata": app.state.LICENSE_METADATA,
                 **(
                     {
                         "active_entries": app.state.USER_COUNT,
@@ -2273,20 +2266,6 @@ async def get_app_config(request: Request):
                         }
                     }
                     if user and user.role == "pending"
-                    else {}
-                ),
-                **(
-                    {
-                        "metadata": {
-                            "login_footer": app.state.LICENSE_METADATA.get(
-                                "login_footer", ""
-                            ),
-                            "auth_logo_position": app.state.LICENSE_METADATA.get(
-                                "auth_logo_position", ""
-                            ),
-                        }
-                    }
-                    if app.state.LICENSE_METADATA
                     else {}
                 ),
             }

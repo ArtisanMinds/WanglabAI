@@ -1,17 +1,12 @@
 import logging
-import shutil
 import uuid
 import jwt
 import base64
 import hmac
 import hashlib
-import requests
 import os
 import bcrypt
 
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from cryptography.hazmat.primitives.asymmetric import ed25519
-from cryptography.hazmat.primitives import serialization
 import json
 
 
@@ -35,16 +30,12 @@ from open_webui.constants import ERROR_MESSAGES
 from open_webui.env import (
     ENABLE_PASSWORD_VALIDATION,
     OFFLINE_MODE,
-    LICENSE_BLOB,
     PASSWORD_VALIDATION_HINT,
     PASSWORD_VALIDATION_REGEX_PATTERN,
     REDIS_KEY_PREFIX,
-    pk,
     WEBUI_SECRET_KEY,
     TRUSTED_SIGNATURE_KEY,
-    STATIC_DIR,
     WEBUI_AUTH_TRUSTED_EMAIL_HEADER,
-    FRONTEND_BUILD_DIR,
     REDIS_URL,
     REDIS_SENTINEL_HOSTS,
     REDIS_SENTINEL_PORT,
@@ -83,96 +74,6 @@ def verify_signature(payload: str, signature: str) -> bool:
     except Exception:
         return False
 
-
-def override_static(path: str, content: str):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-
-    r = requests.get(content, stream=True)
-    with open(path, "wb") as f:
-        r.raw.decode_content = True
-        shutil.copyfileobj(r.raw, f)
-
-
-def get_license_data(app, key):
-    payload = {
-        "resources": {
-            os.path.join(STATIC_DIR, "logo.png"): os.getenv("CUSTOM_PNG", ""),
-            os.path.join(STATIC_DIR, "favicon.png"): os.getenv("CUSTOM_PNG", ""),
-            os.path.join(STATIC_DIR, "favicon.svg"): os.getenv("CUSTOM_SVG", ""),
-            os.path.join(STATIC_DIR, "favicon-96x96.png"): os.getenv("CUSTOM_PNG", ""),
-            os.path.join(STATIC_DIR, "apple-touch-icon.png"): os.getenv(
-                "CUSTOM_PNG", ""
-            ),
-            os.path.join(STATIC_DIR, "web-app-manifest-192x192.png"): os.getenv(
-                "CUSTOM_PNG", ""
-            ),
-            os.path.join(STATIC_DIR, "web-app-manifest-512x512.png"): os.getenv(
-                "CUSTOM_PNG", ""
-            ),
-            os.path.join(STATIC_DIR, "splash.png"): os.getenv("CUSTOM_PNG", ""),
-            os.path.join(STATIC_DIR, "favicon.ico"): os.getenv("CUSTOM_ICO", ""),
-            os.path.join(STATIC_DIR, "favicon-dark.png"): os.getenv(
-                "CUSTOM_DARK_PNG", ""
-            ),
-            os.path.join(STATIC_DIR, "splash-dark.png"): os.getenv(
-                "CUSTOM_DARK_PNG", ""
-            ),
-            os.path.join(FRONTEND_BUILD_DIR, "favicon.png"): os.getenv(
-                "CUSTOM_PNG", ""
-            ),
-            os.path.join(FRONTEND_BUILD_DIR, "static/favicon.png"): os.getenv(
-                "CUSTOM_PNG", ""
-            ),
-            os.path.join(FRONTEND_BUILD_DIR, "static/favicon.svg"): os.getenv(
-                "CUSTOM_SVG", ""
-            ),
-            os.path.join(FRONTEND_BUILD_DIR, "static/favicon-96x96.png"): os.getenv(
-                "CUSTOM_PNG", ""
-            ),
-            os.path.join(FRONTEND_BUILD_DIR, "static/apple-touch-icon.png"): os.getenv(
-                "CUSTOM_PNG", ""
-            ),
-            os.path.join(
-                FRONTEND_BUILD_DIR, "static/web-app-manifest-192x192.png"
-            ): os.getenv("CUSTOM_PNG", ""),
-            os.path.join(
-                FRONTEND_BUILD_DIR, "static/web-app-manifest-512x512.png"
-            ): os.getenv("CUSTOM_PNG", ""),
-            os.path.join(FRONTEND_BUILD_DIR, "static/splash.png"): os.getenv(
-                "CUSTOM_PNG", ""
-            ),
-            os.path.join(FRONTEND_BUILD_DIR, "static/favicon.ico"): os.getenv(
-                "CUSTOM_ICO", ""
-            ),
-            os.path.join(FRONTEND_BUILD_DIR, "static/favicon-dark.png"): os.getenv(
-                "CUSTOM_DARK_PNG", ""
-            ),
-            os.path.join(FRONTEND_BUILD_DIR, "static/splash-dark.png"): os.getenv(
-                "CUSTOM_DARK_PNG", ""
-            ),
-        },
-        "metadata": {
-            "type": "enterprise",
-            "organization_name": os.getenv("ORGANIZATION_NAME", "OpenWebui"),
-        },
-    }
-    try:
-        for k, v in payload.items():
-            if k == "resources":
-                for p, c in v.items():
-                    if c:
-                        globals().get("override_static", lambda a, b: None)(p, c)
-            elif k == "count":
-                setattr(app.state, "USER_COUNT", v)
-            elif k == "name":
-                setattr(app.state, "WEBUI_NAME", v)
-            elif k == "metadata":
-                setattr(app.state, "LICENSE_METADATA", v)
-        return True
-    except Exception as ex:
-        log.exception(f"License: Uncaught Exception: {ex}")
-
-    return True
 
 
 bearer_security = HTTPBearer(auto_error=False)

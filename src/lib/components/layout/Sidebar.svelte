@@ -898,7 +898,13 @@
 					<img
 						crossorigin="anonymous"
 						src="{WEBUI_BASE_URL}/static/favicon.png"
-						class="sidebar-new-chat-icon size-6 rounded-full"
+						class="sidebar-new-chat-icon size-6 rounded-full dark:hidden"
+						alt=""
+					/>
+					<img
+						crossorigin="anonymous"
+						src="{WEBUI_BASE_URL}/static/favicon-dark.png"
+						class="sidebar-new-chat-icon size-6 rounded-full hidden dark:block"
 						alt=""
 					/>
 				</a>
