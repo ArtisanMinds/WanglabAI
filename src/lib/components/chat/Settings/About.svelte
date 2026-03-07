@@ -1,179 +1,71 @@
 <script lang="ts">
-	import { getVersionUpdates } from '$lib/apis';
-	import { getOllamaVersion } from '$lib/apis/ollama';
-	import { WEBUI_BUILD_HASH, WEBUI_VERSION } from '$lib/constants';
-	import { WEBUI_NAME, config, showChangelog } from '$lib/stores';
-	import { compareVersion } from '$lib/utils';
-	import { onMount, getContext } from 'svelte';
+	import DOMPurify from 'dompurify';
 
-	import Tooltip from '$lib/components/common/Tooltip.svelte';
+	import { getChangelog } from '$lib/apis';
+	import { WEBUI_NAME } from '$lib/stores';
+	import { getContext, onMount } from 'svelte';
 
 	const i18n = getContext('i18n');
 
-	let ollamaVersion = '';
-
-	let updateAvailable = null;
-	let version = {
-		current: '',
-		latest: ''
-	};
-
-	const checkForVersionUpdates = async () => {
-		updateAvailable = null;
-		version = await getVersionUpdates(localStorage.token).catch((error) => {
-			return {
-				current: WEBUI_VERSION,
-				latest: WEBUI_VERSION
-			};
-		});
-
-		console.log(version);
-
-		updateAvailable = compareVersion(version.latest, version.current);
-		console.log(updateAvailable);
-	};
+	let changelog = null;
 
 	onMount(async () => {
-		ollamaVersion = await getOllamaVersion(localStorage.token).catch((error) => {
-			return '';
-		});
-
-		if ($config?.features?.enable_version_update_check) {
-			checkForVersionUpdates();
-		}
+		changelog = await getChangelog().catch(() => null);
 	});
 </script>
 
 <div id="tab-about" class="flex flex-col h-full justify-between space-y-3 text-sm mb-6">
-	<div class=" space-y-3 overflow-y-scroll max-h-[28rem] md:max-h-full">
+	<div class="space-y-3 overflow-y-scroll max-h-[28rem] md:max-h-full">
 		<div>
-			<div class=" mb-2.5 text-sm font-medium flex space-x-2 items-center">
-				<div>
-					{$WEBUI_NAME}
-					{$i18n.t('Version')}
-					(<a href="https://github.com/ovinc-cn/openwebui" target="_blank" style="color: unset"
-						>{$i18n.t('Second revision by OVINC CN')}</a
-					>)
-				</div>
-			</div>
-			<div class="flex w-full justify-between items-center">
-				<div class="flex flex-col text-xs text-gray-700 dark:text-gray-200">
-					<div class="flex gap-1">
-						<Tooltip content={WEBUI_BUILD_HASH}>
-							v{WEBUI_VERSION}
-						</Tooltip>
-
-						{#if $config?.features?.enable_version_update_check}
-							<a
-								href="https://github.com/ovinc-cn/openwebui/releases/tag/v{version.latest}"
-								target="_blank"
-							>
-								{updateAvailable === null
-									? $i18n.t('Checking for updates...')
-									: updateAvailable
-										? `(v${version.latest} ${$i18n.t('available!')})`
-										: $i18n.t('(latest)')}
-							</a>
-						{/if}
-					</div>
-
-					<button
-						class=" underline flex items-center space-x-1 text-xs text-gray-500 dark:text-gray-500"
-						on:click={() => {
-							showChangelog.set(true);
-						}}
-					>
-						<div>{$i18n.t("See what's new")}</div>
-					</button>
-				</div>
-
-				{#if $config?.features?.enable_version_update_check}
-					<button
-						class=" text-xs px-3 py-1.5 bg-gray-100 hover:bg-gray-200 dark:bg-gray-850 dark:hover:bg-gray-800 transition rounded-lg font-medium"
-						on:click={() => {
-							checkForVersionUpdates();
-						}}
-					>
-						{$i18n.t('Check for updates')}
-					</button>
-				{/if}
+			<div class="mb-2.5 text-sm font-medium flex space-x-2 items-center">
+				<div>{$WEBUI_NAME}</div>
 			</div>
 		</div>
 
-		{#if ollamaVersion}
-			<hr class=" border-gray-100/30 dark:border-gray-850/30" />
-
-			<div>
-				<div class=" mb-2.5 text-sm font-medium">{$i18n.t('Ollama Version')}</div>
-				<div class="flex w-full">
-					<div class="flex-1 text-xs text-gray-700 dark:text-gray-200">
-						{ollamaVersion ?? 'N/A'}
-					</div>
-				</div>
-			</div>
-		{/if}
-
-		<hr class=" border-gray-100/30 dark:border-gray-850/30" />
-
-		{#if $config?.license_metadata}
-			<div class="mb-2 text-xs">
-				{#if !$WEBUI_NAME.includes('Open WebUI')}
-					<span class=" text-gray-500 dark:text-gray-300 font-medium">{$WEBUI_NAME}</span> -
-				{/if}
-
-				<span class=" capitalize">{$config?.license_metadata?.type}</span> license purchased by
-				<span class=" capitalize">{$config?.license_metadata?.organization_name}</span>
-			</div>
-		{:else}
-			<div class="flex space-x-1">
-				<a href="https://discord.gg/5rJgQTnV4s" target="_blank">
-					<img
-						alt="Discord"
-						src="https://img.shields.io/badge/Discord-Open_WebUI-blue?logo=discord&logoColor=white"
-					/>
-				</a>
-
-				<a href="https://twitter.com/OpenWebUI" target="_blank">
-					<img
-						alt="X (formerly Twitter) Follow"
-						src="https://img.shields.io/twitter/follow/OpenWebUI"
-					/>
-				</a>
-
-				<a href="https://github.com/ovinc-cn/openwebui" target="_blank">
-					<img
-						alt="Github Repo"
-						src="https://img.shields.io/github/stars/ovinc-cn/openwebui?style=social&label=Star us on Github"
-					/>
-				</a>
-			</div>
-		{/if}
-
-		<div class="mt-2 text-xs text-gray-400 dark:text-gray-500">
-			Emoji graphics provided by
-			<a href="https://github.com/jdecked/twemoji" target="_blank">Twemoji</a>, licensed under
-			<a href="https://creativecommons.org/licenses/by/4.0/" target="_blank">CC-BY 4.0</a>.
-		</div>
+		<hr class="border-gray-100/30 dark:border-gray-850/30" />
 
 		<div>
-			<pre
-				class="text-xs text-gray-400 dark:text-gray-500">Copyright (c) {new Date().getFullYear()} <a
-					href="https://openwebui.com"
-					target="_blank"
-					class="underline">Open WebUI Inc.</a
-				> <a href="https://github.com/open-webui/open-webui/blob/main/LICENSE" target="_blank"
-					>All rights reserved.</a
-				>
-</pre>
-		</div>
+			<div class="mb-2.5 text-sm font-medium flex space-x-2 items-center">
+				<div>{$i18n.t('Release Notes')}</div>
+			</div>
 
-		<div class="mt-2 text-xs text-gray-400 dark:text-gray-500">
-			{$i18n.t('Created by')}
-			<a
-				class=" text-gray-500 dark:text-gray-300 font-medium"
-				href="https://github.com/tjbck"
-				target="_blank">Timothy J. Baek</a
-			>
+			{#if changelog}
+				<div class="space-y-3 text-xs text-gray-700 dark:text-gray-200">
+					{#each Object.keys(changelog) as version (version)}
+						<div class="rounded-xl border border-gray-100 dark:border-gray-850/40 p-3">
+							<div class="font-semibold text-sm mb-2">v{version} - {changelog[version].date}</div>
+
+							{#each Object.keys(changelog[version]).filter((section) => section !== 'date') as section (section)}
+								<div class="w-full">
+									<div
+										class="font-semibold uppercase text-[0.7rem] {section === 'added'
+											? 'bg-blue-500/20 text-blue-700 dark:text-blue-200'
+											: section === 'fixed'
+												? 'bg-green-500/20 text-green-700 dark:text-green-200'
+												: section === 'changed'
+													? 'bg-yellow-500/20 text-yellow-700 dark:text-yellow-200'
+													: section === 'removed'
+														? 'bg-red-500/20 text-red-700 dark:text-red-200'
+														: ''} w-fit rounded-xl px-2 my-2"
+									>
+										{section}
+									</div>
+
+									<div class="px-1.5 markdown-prose-sm !list-none !w-full !max-w-none">
+										{#each changelog[version][section] as entry}
+											<div class="my-1.5">
+												{@html DOMPurify.sanitize(entry?.raw)}
+											</div>
+										{/each}
+									</div>
+								</div>
+							{/each}
+						</div>
+					{/each}
+				</div>
+			{:else}
+				<div class="text-xs text-gray-500">{$i18n.t('Loading...')}</div>
+			{/if}
 		</div>
 	</div>
 </div>

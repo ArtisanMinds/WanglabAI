@@ -83,7 +83,6 @@ from open_webui.routers import (
     models,
     knowledge,
     prompts,
-    evaluations,
     skills,
     tools,
     users,
@@ -373,9 +372,7 @@ from open_webui.config import (
     ENABLE_NOTES,
     ENABLE_USER_STATUS,
     ENABLE_COMMUNITY_SHARING,
-    ENABLE_MESSAGE_RATING,
     ENABLE_USER_WEBHOOKS,
-    ENABLE_EVALUATION_ARENA_MODELS,
     BYPASS_ADMIN_ACCESS_CONTROL,
     USER_PERMISSIONS,
     DEFAULT_USER_ROLE,
@@ -385,11 +382,9 @@ from open_webui.config import (
     DEFAULT_PROMPT_SUGGESTIONS,
     DEFAULT_MODELS,
     DEFAULT_PINNED_MODELS,
-    DEFAULT_ARENA_MODEL,
     MODEL_ORDER_LIST,
     DEFAULT_MODEL_METADATA,
     DEFAULT_MODEL_PARAMS,
-    EVALUATION_ARENA_MODELS,
     # WebUI (OAuth)
     ENABLE_OAUTH_ROLE_MANAGEMENT,
     OAUTH_ROLES_CLAIM,
@@ -460,13 +455,7 @@ from open_webui.config import (
     USAGE_CALCULATE_FEATURE_CODE_EXECUTE_PRICE,
     USAGE_CALCULATE_FEATURE_WEB_SEARCH_PRICE,
     USAGE_CALCULATE_FEATURE_TOOL_SERVER_PRICE,
-    EZFP_ENDPOINT,
-    EZFP_PID,
-    EZFP_KEY,
-    EZFP_CALLBACK_HOST,
-    EZFP_AMOUNT_CONTROL,
     CREDIT_DEFAULT_CREDIT,
-    CREDIT_EXCHANGE_RATIO,
     ENABLE_SIGNUP_VERIFY,
     SIGNUP_EMAIL_DOMAIN_WHITELIST,
     SMTP_HOST,
@@ -475,16 +464,8 @@ from open_webui.config import (
     SMTP_PASSWORD,
     SMTP_SENT_FROM,
     USAGE_CALCULATE_MINIMUM_COST,
-    EZFP_PAY_PRIORITY,
     USAGE_CALCULATE_DEFAULT_EMBEDDING_PRICE,
     USAGE_CUSTOM_PRICE_CONFIG,
-    ALIPAY_AMOUNT_CONTROL,
-    ALIPAY_ALIPAY_PUBLIC_KEY,
-    ALIPAY_APP_PRIVATE_KEY,
-    ALIPAY_APP_ID,
-    ALIPAY_SERVER_URL,
-    ALIPAY_PRODUCT_CODE,
-    ALIPAY_CALLBACK_HOST,
 )
 from open_webui.env import (
     ENABLE_CUSTOM_MODEL_FALLBACK,
@@ -894,12 +875,9 @@ app.state.config.FOLDER_MAX_FILE_COUNT = FOLDER_MAX_FILE_COUNT
 app.state.config.ENABLE_CHANNELS = ENABLE_CHANNELS
 app.state.config.ENABLE_NOTES = ENABLE_NOTES
 app.state.config.ENABLE_COMMUNITY_SHARING = ENABLE_COMMUNITY_SHARING
-app.state.config.ENABLE_MESSAGE_RATING = ENABLE_MESSAGE_RATING
 app.state.config.ENABLE_USER_WEBHOOKS = ENABLE_USER_WEBHOOKS
 app.state.config.ENABLE_USER_STATUS = ENABLE_USER_STATUS
 
-app.state.config.ENABLE_EVALUATION_ARENA_MODELS = ENABLE_EVALUATION_ARENA_MODELS
-app.state.config.EVALUATION_ARENA_MODELS = EVALUATION_ARENA_MODELS
 
 # Migrate legacy access_control → access_grants on boot
 from open_webui.utils.access_control import migrate_access_control
@@ -910,11 +888,6 @@ if any("access_control" in c.get("config", {}) for c in connections):
         migrate_access_control(connection.get("config", {}))
     app.state.config.TOOL_SERVER_CONNECTIONS = connections
 
-arena_models = app.state.config.EVALUATION_ARENA_MODELS
-if any("access_control" in m.get("meta", {}) for m in arena_models):
-    for model in arena_models:
-        migrate_access_control(model.get("meta", {}))
-    app.state.config.EVALUATION_ARENA_MODELS = arena_models
 
 app.state.config.OAUTH_USERNAME_CLAIM = OAUTH_USERNAME_CLAIM
 app.state.config.OAUTH_PICTURE_CLAIM = OAUTH_PICTURE_CLAIM
@@ -1363,7 +1336,6 @@ app.state.config.VOICE_MODE_PROMPT_TEMPLATE = VOICE_MODE_PROMPT_TEMPLATE
 
 app.state.config.CREDIT_NO_CHARGE_EMPTY_RESPONSE = CREDIT_NO_CHARGE_EMPTY_RESPONSE
 app.state.config.CREDIT_NO_CREDIT_MSG = CREDIT_NO_CREDIT_MSG
-app.state.config.CREDIT_EXCHANGE_RATIO = CREDIT_EXCHANGE_RATIO
 app.state.config.CREDIT_DEFAULT_CREDIT = CREDIT_DEFAULT_CREDIT
 app.state.config.USAGE_CALCULATE_MODEL_PREFIX_TO_REMOVE = (
     USAGE_CALCULATE_MODEL_PREFIX_TO_REMOVE
@@ -1386,19 +1358,6 @@ app.state.config.USAGE_CALCULATE_FEATURE_TOOL_SERVER_PRICE = (
 )
 app.state.config.USAGE_CALCULATE_MINIMUM_COST = USAGE_CALCULATE_MINIMUM_COST
 app.state.config.USAGE_CUSTOM_PRICE_CONFIG = USAGE_CUSTOM_PRICE_CONFIG
-app.state.config.EZFP_PAY_PRIORITY = EZFP_PAY_PRIORITY
-app.state.config.EZFP_ENDPOINT = EZFP_ENDPOINT
-app.state.config.EZFP_PID = EZFP_PID
-app.state.config.EZFP_KEY = EZFP_KEY
-app.state.config.EZFP_CALLBACK_HOST = EZFP_CALLBACK_HOST
-app.state.config.EZFP_AMOUNT_CONTROL = EZFP_AMOUNT_CONTROL
-app.state.config.ALIPAY_SERVER_URL = ALIPAY_SERVER_URL
-app.state.config.ALIPAY_APP_ID = ALIPAY_APP_ID
-app.state.config.ALIPAY_APP_PRIVATE_KEY = ALIPAY_APP_PRIVATE_KEY
-app.state.config.ALIPAY_ALIPAY_PUBLIC_KEY = ALIPAY_ALIPAY_PUBLIC_KEY
-app.state.config.ALIPAY_AMOUNT_CONTROL = ALIPAY_AMOUNT_CONTROL
-app.state.config.ALIPAY_CALLBACK_HOST = ALIPAY_CALLBACK_HOST
-app.state.config.ALIPAY_PRODUCT_CODE = ALIPAY_PRODUCT_CODE
 
 ########################################
 #
@@ -1608,9 +1567,6 @@ app.include_router(folders.router, prefix="/api/v1/folders", tags=["folders"])
 app.include_router(groups.router, prefix="/api/v1/groups", tags=["groups"])
 app.include_router(files.router, prefix="/api/v1/files", tags=["files"])
 app.include_router(functions.router, prefix="/api/v1/functions", tags=["functions"])
-app.include_router(
-    evaluations.router, prefix="/api/v1/evaluations", tags=["evaluations"]
-)
 if ENABLE_ADMIN_ANALYTICS:
     app.include_router(analytics.router, prefix="/api/v1/analytics", tags=["analytics"])
 app.include_router(utils.router, prefix="/api/v1/utils", tags=["utils"])
@@ -1727,7 +1683,7 @@ async def embeddings(
 
     This handler:
       - Performs user/model checks and dispatches to the correct backend.
-      - Supports OpenAI, Ollama, arena models, pipelines, and any compatible provider.
+      - Supports OpenAI, Ollama, pipelines, and any compatible provider.
 
     Args:
         request (Request): Request context.
@@ -2234,7 +2190,6 @@ async def get_app_config(request: Request):
                     "enable_image_generation": app.state.config.ENABLE_IMAGE_GENERATION,
                     "enable_autocomplete_generation": app.state.config.ENABLE_AUTOCOMPLETE_GENERATION,
                     "enable_community_sharing": app.state.config.ENABLE_COMMUNITY_SHARING,
-                    "enable_message_rating": app.state.config.ENABLE_MESSAGE_RATING,
                     "enable_user_webhooks": app.state.config.ENABLE_USER_WEBHOOKS,
                     "enable_user_status": app.state.config.ENABLE_USER_STATUS,
                     "enable_admin_export": ENABLE_ADMIN_EXPORT,

@@ -375,7 +375,7 @@
 
 				<div class="mt-2 text-xs text-gray-500">
 					{$i18n.t(
-						'Participate in community leaderboards and evaluations! Syncing aggregated usage stats helps drive research and improvements to Open WebUI. Your privacy is paramount: no message content is ever shared.'
+						'Syncing aggregated usage stats helps improve Wanglab AI. Only anonymous aggregate statistics are shared, and message content is never uploaded.'
 					)}
 				</div>
 

@@ -132,9 +132,7 @@ if "cuda_error" in locals():
 
 SRC_LOG_LEVELS = {}  # Legacy variable, do not remove
 
-WEBUI_NAME = os.environ.get("WEBUI_NAME", "Open WebUI")
-if WEBUI_NAME != "Open WebUI":
-    WEBUI_NAME += " (Open WebUI)"
+WEBUI_NAME = os.environ.get("WEBUI_NAME", "WanglabAI")
 
 WEBUI_FAVICON_URL = "https://openwebui.com/favicon.png"
 
@@ -185,13 +183,13 @@ def parse_section(section):
 
 
 try:
-    changelog_path = BASE_DIR / "CHANGELOG_EXTRA.md"
+    changelog_path = BASE_DIR / "VERSION_NOTES.md"
     with open(str(changelog_path.absolute()), "r", encoding="utf8") as file:
         changelog_content = file.read()
 
 except Exception:
     changelog_content = (
-        pkgutil.get_data("open_webui", "CHANGELOG_EXTRA.md") or b""
+        pkgutil.get_data("open_webui", "VERSION_NOTES.md") or b""
     ).decode()
 
 # Convert markdown content to HTML
@@ -842,7 +840,7 @@ AIOHTTP_CLIENT_SESSION_TOOL_SERVER_SSL = (
 )
 
 AIOHTTP_CLIENT_READ_BUFFER_SIZE = int(
-    os.environ.get("AIOHTTP_CLIENT_READ_BUFFER_SIZE", 2**16)
+    os.environ.get("AIOHTTP_CLIENT_READ_BUFFER_SIZE", 4 * 1024 * 1024)
 )
 
 

@@ -1473,9 +1473,6 @@ USER_PERMISSIONS_CHAT_REGENERATE_RESPONSE = (
     == "true"
 )
 
-USER_PERMISSIONS_CHAT_RATE_RESPONSE = (
-    os.environ.get("USER_PERMISSIONS_CHAT_RATE_RESPONSE", "True").lower() == "true"
-)
 
 USER_PERMISSIONS_CHAT_EDIT = (
     os.environ.get("USER_PERMISSIONS_CHAT_EDIT", "True").lower() == "true"
@@ -1599,7 +1596,6 @@ DEFAULT_USER_PERMISSIONS = {
         "delete_message": USER_PERMISSIONS_CHAT_DELETE_MESSAGE,
         "continue_response": USER_PERMISSIONS_CHAT_CONTINUE_RESPONSE,
         "regenerate_response": USER_PERMISSIONS_CHAT_REGENERATE_RESPONSE,
-        "rate_response": USER_PERMISSIONS_CHAT_RATE_RESPONSE,
         "edit": USER_PERMISSIONS_CHAT_EDIT,
         "share": USER_PERMISSIONS_CHAT_SHARE,
         "export": USER_PERMISSIONS_CHAT_EXPORT,
@@ -1664,26 +1660,6 @@ ENABLE_USER_STATUS = PersistentConfig(
     os.environ.get("ENABLE_USER_STATUS", "True").lower() == "true",
 )
 
-ENABLE_EVALUATION_ARENA_MODELS = PersistentConfig(
-    "ENABLE_EVALUATION_ARENA_MODELS",
-    "evaluation.arena.enable",
-    os.environ.get("ENABLE_EVALUATION_ARENA_MODELS", "True").lower() == "true",
-)
-EVALUATION_ARENA_MODELS = PersistentConfig(
-    "EVALUATION_ARENA_MODELS",
-    "evaluation.arena.models",
-    [],
-)
-
-DEFAULT_ARENA_MODEL = {
-    "id": "arena-model",
-    "name": "Arena Model",
-    "meta": {
-        "profile_image_url": "/favicon.png",
-        "description": "Submit your questions to anonymous AI chatbots and vote on the best response.",
-        "model_ids": None,
-    },
-}
 
 WEBHOOK_URL = PersistentConfig(
     "WEBHOOK_URL", "webhook_url", os.environ.get("WEBHOOK_URL", "")
@@ -1717,11 +1693,6 @@ ENABLE_COMMUNITY_SHARING = PersistentConfig(
     os.environ.get("ENABLE_COMMUNITY_SHARING", "True").lower() == "true",
 )
 
-ENABLE_MESSAGE_RATING = PersistentConfig(
-    "ENABLE_MESSAGE_RATING",
-    "ui.enable_message_rating",
-    os.environ.get("ENABLE_MESSAGE_RATING", "True").lower() == "true",
-)
 
 ENABLE_USER_WEBHOOKS = PersistentConfig(
     "ENABLE_USER_WEBHOOKS",
@@ -1978,7 +1949,7 @@ Analyze the chat history to determine the necessity of generating search queries
 - Always prioritize providing actionable and broad queries that maximize informational coverage.
 
 ### Output:
-Strictly return in JSON format: 
+Strictly return in JSON format:
 {
   "queries": ["query1", "query2"]
 }
@@ -2008,44 +1979,44 @@ AUTOCOMPLETE_GENERATION_PROMPT_TEMPLATE = PersistentConfig(
 )
 
 DEFAULT_AUTOCOMPLETE_GENERATION_PROMPT_TEMPLATE = """### Task:
-You are an autocompletion system. Continue the text in `<text>` based on the **completion type** in `<type>` and the given language.  
+You are an autocompletion system. Continue the text in `<text>` based on the **completion type** in `<type>` and the given language.
 
 ### **Instructions**:
-1. Analyze `<text>` for context and meaning.  
-2. Use `<type>` to guide your output:  
-   - **General**: Provide a natural, concise continuation.  
-   - **Search Query**: Complete as if generating a realistic search query.  
-3. Start as if you are directly continuing `<text>`. Do **not** repeat, paraphrase, or respond as a model. Simply complete the text.  
+1. Analyze `<text>` for context and meaning.
+2. Use `<type>` to guide your output:
+   - **General**: Provide a natural, concise continuation.
+   - **Search Query**: Complete as if generating a realistic search query.
+3. Start as if you are directly continuing `<text>`. Do **not** repeat, paraphrase, or respond as a model. Simply complete the text.
 4. Ensure the continuation:
-   - Flows naturally from `<text>`.  
-   - Avoids repetition, overexplaining, or unrelated ideas.  
-5. If unsure, return: `{ "text": "" }`.  
+   - Flows naturally from `<text>`.
+   - Avoids repetition, overexplaining, or unrelated ideas.
+5. If unsure, return: `{ "text": "" }`.
 
 ### **Output Rules**:
 - Respond only in JSON format: `{ "text": "<your_completion>" }`.
 
 ### **Examples**:
-#### Example 1:  
-Input:  
-<type>General</type>  
-<text>The sun was setting over the horizon, painting the sky</text>  
-Output:  
+#### Example 1:
+Input:
+<type>General</type>
+<text>The sun was setting over the horizon, painting the sky</text>
+Output:
 { "text": "with vibrant shades of orange and pink." }
 
-#### Example 2:  
-Input:  
-<type>Search Query</type>  
-<text>Top-rated restaurants in</text>  
-Output:  
-{ "text": "New York City for Italian cuisine." }  
+#### Example 2:
+Input:
+<type>Search Query</type>
+<text>Top-rated restaurants in</text>
+Output:
+{ "text": "New York City for Italian cuisine." }
 
 ---
 ### Context:
 <chat_history>
 {{MESSAGES:END:6}}
 </chat_history>
-<type>{{TYPE}}</type>  
-<text>{{PROMPT}}</text>  
+<type>{{TYPE}}</type>
+<text>{{PROMPT}}</text>
 #### Output:
 """
 
@@ -2092,7 +2063,7 @@ Your task is to choose and return the correct tool(s) from the list of available
 
 - Return only the JSON object, without any additional text or explanation.
 
-- If no tools match the query, return an empty array: 
+- If no tools match the query, return an empty array:
    {
      "tool_calls": []
    }
@@ -2247,11 +2218,11 @@ DEFAULT_CODE_INTERPRETER_PROMPT = """
 1. **Code Interpreter**: `<code_interpreter type="code" lang="python"></code_interpreter>`
    - You have access to a Python shell that runs directly in the user's browser, enabling fast execution of code for analysis, calculations, or problem-solving.  Use it in this response.
    - The Python code you write can incorporate a wide array of libraries, handle data manipulation or visualization, perform API calls for web-related tasks, or tackle virtually any computational challenge. Use this flexibility to **think outside the box, craft elegant solutions, and harness Python's full potential**.
-   - To use it, **you must enclose your code within `<code_interpreter type="code" lang="python">` XML tags** and stop right away. If you don't, the code won't execute. 
+   - To use it, **you must enclose your code within `<code_interpreter type="code" lang="python">` XML tags** and stop right away. If you don't, the code won't execute.
    - When writing code in the code_interpreter XML tag, Do NOT use the triple backticks code block for markdown formatting, example: ```py # python code ``` will cause an error because it is markdown formatting, it is not python code.
-   - When coding, **always aim to print meaningful outputs** (e.g., results, tables, summaries, or visuals) to better interpret and verify the findings. Avoid relying on implicit outputs; prioritize explicit and clear print statements so the results are effectively communicated to the user.  
-   - After obtaining the printed output, **always provide a concise analysis, interpretation, or next steps to help the user understand the findings or refine the outcome further.**  
-   - If the results are unclear, unexpected, or require validation, refine the code and execute it again as needed. Always aim to deliver meaningful insights from the results, iterating if necessary.  
+   - When coding, **always aim to print meaningful outputs** (e.g., results, tables, summaries, or visuals) to better interpret and verify the findings. Avoid relying on implicit outputs; prioritize explicit and clear print statements so the results are effectively communicated to the user.
+   - After obtaining the printed output, **always provide a concise analysis, interpretation, or next steps to help the user understand the findings or refine the outcome further.**
+   - If the results are unclear, unexpected, or require validation, refine the code and execute it again as needed. Always aim to deliver meaningful insights from the results, iterating if necessary.
    - **If a link to an image, audio, or any file is provided in markdown format in the output, ALWAYS regurgitate word for word, explicitly display it as part of the response to ensure the user can access it easily, do NOT change the link.**
    - All responses should be communicated in the chat's primary language, ensuring seamless understanding. If the chat is multilingual, default to English for clarity.
 
@@ -4146,14 +4117,9 @@ CREDIT_NO_CHARGE_EMPTY_RESPONSE = PersistentConfig(
 CREDIT_NO_CREDIT_MSG = PersistentConfig(
     "CREDIT_NO_CREDIT_MSG",
     "credit.no_credit_msg",
-    os.environ.get("CREDIT_NO_CREDIT_MSG", "余额不足，请前往 设置-积分 充值"),
+    os.environ.get("CREDIT_NO_CREDIT_MSG", "余额不足，请联系管理员"),
 )
 
-CREDIT_EXCHANGE_RATIO = PersistentConfig(
-    "CREDIT_EXCHANGE_RATIO",
-    "credit.exchange.ratio",
-    os.environ.get("CREDIT_EXCHANGE_RATIO", "1"),
-)
 
 CREDIT_DEFAULT_CREDIT = PersistentConfig(
     "CREDIT_DEFAULT_CREDIT",
@@ -4225,82 +4191,4 @@ USAGE_CUSTOM_PRICE_CONFIG = PersistentConfig(
     "USAGE_CUSTOM_PRICE_CONFIG",
     "credit.calculate.custom_price_config",
     os.environ.get("USAGE_CUSTOM_PRICE_CONFIG", "[]"),
-)
-
-EZFP_PAY_PRIORITY = PersistentConfig(
-    "EZFP_PAY_PRIORITY",
-    "credit.ezfp.pay_priority",
-    os.environ.get("EZFP_PAY_PRIORITY", "qrcode"),
-)
-
-EZFP_ENDPOINT = PersistentConfig(
-    "EZFP_ENDPOINT",
-    "credit.ezfp.endpoint",
-    os.environ.get("EZFP_ENDPOINT", ""),
-)
-
-EZFP_PID = PersistentConfig(
-    "EZFP_PID",
-    "credit.ezfp.pid",
-    os.environ.get("EZFP_PID", ""),
-)
-
-EZFP_KEY = PersistentConfig(
-    "EZFP_KEY",
-    "credit.ezfp.key",
-    os.environ.get("EZFP_KEY", ""),
-)
-
-EZFP_CALLBACK_HOST = PersistentConfig(
-    "EZFP_CALLBACK_HOST",
-    "credit.ezfp.callback_host",
-    os.environ.get("EZFP_CALLBACK_HOST", ""),
-)
-
-EZFP_AMOUNT_CONTROL = PersistentConfig(
-    "EZFP_AMOUNT_CONTROL",
-    "credit.ezfp.amount_control",
-    os.environ.get("EZFP_AMOUNT_CONTROL", ""),
-)
-
-ALIPAY_SERVER_URL = PersistentConfig(
-    "ALIPAY_SERVER_URL",
-    "credit.alipay.server_url",
-    os.environ.get("ALIPAY_SERVER_URL", "https://openapi.alipay.com/gateway.do"),
-)
-
-ALIPAY_APP_ID = PersistentConfig(
-    "ALIPAY_APP_ID",
-    "credit.alipay.app_id",
-    os.environ.get("ALIPAY_APP_ID", ""),
-)
-
-ALIPAY_APP_PRIVATE_KEY = PersistentConfig(
-    "ALIPAY_APP_PRIVATE_KEY",
-    "credit.alipay.app_private_key",
-    os.environ.get("ALIPAY_APP_PRIVATE_KEY", ""),
-)
-
-ALIPAY_ALIPAY_PUBLIC_KEY = PersistentConfig(
-    "ALIPAY_ALIPAY_PUBLIC_KEY",
-    "credit.alipay.alipay_public_key",
-    os.environ.get("ALIPAY_ALIPAY_PUBLIC_KEY", ""),
-)
-
-ALIPAY_CALLBACK_HOST = PersistentConfig(
-    "ALIPAY_CALLBACK_HOST",
-    "credit.alipay.callback_host",
-    os.environ.get("ALIPAY_CALLBACK_HOST", ""),
-)
-
-ALIPAY_AMOUNT_CONTROL = PersistentConfig(
-    "ALIPAY_AMOUNT_CONTROL",
-    "credit.alipay.amount_control",
-    os.environ.get("ALIPAY_AMOUNT_CONTROL", ""),
-)
-
-ALIPAY_PRODUCT_CODE = PersistentConfig(
-    "ALIPAY_PRODUCT_CODE",
-    "credit.alipay.product_code",
-    os.environ.get("ALIPAY_PRODUCT_CODE", ""),
 )

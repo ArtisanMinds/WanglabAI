@@ -42,7 +42,7 @@
 | ⚙️ **自定义定价**         | 支持对特定模型、搜索工具等进行精细化的自定义倍率或额外收费配置。     |
 | 🎨 **自定义 LOGO & 名称** | 支持自定义 LOGO 和名称，详情参考 [BRANDING.md](./docs/BRANDING.md)。 |
 
-完整特性列表请参阅 [CHANGELOG_EXTRA.md](./CHANGELOG_EXTRA.md)。
+完整特性列表请参阅 [VERSION_NOTES.md](./VERSION_NOTES.md)。
 
 ## 📸 功能预览
 
@@ -124,6 +124,6 @@ docker run -d -p 3000:8080 \
 如果遇到 `Chunk too big` 错误，可调整 HTTP Client Read Buffer：
 
 ```env
-# 默认 64KB，可根据需要增加
-AIOHTTP_CLIENT_READ_BUFFER_SIZE=65536
+# 当前默认 4MB，如需进一步调整可按需覆盖
+AIOHTTP_CLIENT_READ_BUFFER_SIZE=4194304
 ```
