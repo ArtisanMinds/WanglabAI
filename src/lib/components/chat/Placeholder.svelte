@@ -53,6 +53,8 @@
 	export let imageGenerationEnabled = false;
 	export let codeInterpreterEnabled = false;
 	export let webSearchEnabled = false;
+	type ThinkingMode = 'instant' | 'low' | 'medium' | 'high' | 'max';
+	export let reasoningEffort: ThinkingMode = 'instant';
 
 	export let onUpload: Function = (e) => {};
 	export let onSelect = (e) => {};
@@ -207,6 +209,7 @@
 					bind:files
 					bind:prompt
 					bind:autoScroll
+					bind:reasoningEffort
 					bind:selectedToolIds
 					bind:selectedFilterIds
 					bind:imageGenerationEnabled

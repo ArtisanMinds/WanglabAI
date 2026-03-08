@@ -106,6 +106,9 @@ async def get_function_models(request):
 
                     pipe_flag = {"type": pipe.type}
 
+                    thinking_modes = p.get("thinking_modes", None)
+                    thinking_default = p.get("thinking_default", None)
+
                     pipe_models.append(
                         {
                             "id": sub_pipe_id,
@@ -115,6 +118,16 @@ async def get_function_models(request):
                             "owned_by": "openai",
                             "pipe": pipe_flag,
                             "has_user_valves": has_user_valves,
+                            **(
+                                {"thinking_modes": thinking_modes}
+                                if isinstance(thinking_modes, list)
+                                else {}
+                            ),
+                            **(
+                                {"thinking_default": thinking_default}
+                                if isinstance(thinking_default, str)
+                                else {}
+                            ),
                         }
                     )
             else:
@@ -123,6 +136,9 @@ async def get_function_models(request):
                 log.debug(
                     f"get_function_models: function '{pipe.id}' is a single pipe {{ 'id': {pipe.id}, 'name': {pipe.name} }}"
                 )
+
+                thinking_modes = getattr(function_module, "thinking_modes", None)
+                thinking_default = getattr(function_module, "thinking_default", None)
 
                 pipe_models.append(
                     {
@@ -133,6 +149,16 @@ async def get_function_models(request):
                         "owned_by": "openai",
                         "pipe": pipe_flag,
                         "has_user_valves": has_user_valves,
+                        **(
+                            {"thinking_modes": thinking_modes}
+                            if isinstance(thinking_modes, list)
+                            else {}
+                        ),
+                        **(
+                            {"thinking_default": thinking_default}
+                            if isinstance(thinking_default, str)
+                            else {}
+                        ),
                     }
                 )
         except Exception as e:

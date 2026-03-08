@@ -85,6 +85,7 @@
 	import Cloud from '../icons/Cloud.svelte';
 	import IntegrationsMenu from './MessageInput/IntegrationsMenu.svelte';
 	import TerminalMenu from './MessageInput/TerminalMenu.svelte';
+	import ThinkingModeSelector from './MessageInput/ThinkingModeSelector.svelte';
 	import Component from '../icons/Component.svelte';
 	import PlusAlt from '../icons/PlusAlt.svelte';
 	import Dropdown from '../common/Dropdown.svelte';
@@ -131,6 +132,65 @@
 	export let imageGenerationEnabled = false;
 	export let webSearchEnabled = false;
 	export let codeInterpreterEnabled = false;
+
+	type ThinkingMode = 'instant' | 'low' | 'medium' | 'high' | 'max';
+	const THINKING_ORDER: ThinkingMode[] = ['instant', 'low', 'medium', 'high', 'max'];
+
+	export let reasoningEffort: ThinkingMode = 'instant';
+
+	const normalizeThinkingMode = (value: unknown): ThinkingMode => {
+		const v = String(value ?? '')
+			.trim()
+			.toLowerCase();
+
+		if (v === 'none') return 'instant';
+		if (v === 'xhigh') return 'max';
+		if ((THINKING_ORDER as string[]).includes(v)) return v as ThinkingMode;
+		return 'instant';
+	};
+
+	const sortThinkingModes = (modes: unknown[]): ThinkingMode[] => {
+		const normalized = modes.map(normalizeThinkingMode);
+		const unique = Array.from(new Set(normalized));
+		return unique.sort((a, b) => THINKING_ORDER.indexOf(a) - THINKING_ORDER.indexOf(b));
+	};
+
+	const clampThinkingMode = (desired: ThinkingMode, allowed: ThinkingMode[]) => {
+		const desiredIdx = THINKING_ORDER.indexOf(desired);
+		let best: ThinkingMode | null = null;
+		let bestIdx = -1;
+
+		for (const opt of allowed) {
+			const idx = THINKING_ORDER.indexOf(opt);
+			if (idx <= desiredIdx && idx > bestIdx) {
+				best = opt;
+				bestIdx = idx;
+			}
+		}
+
+		return (best ?? allowed[0] ?? 'instant') as ThinkingMode;
+	};
+
+	$: selectedThinkingModelId = selectedModelIds.length === 1 ? selectedModelIds[0] : null;
+	$: selectedThinkingModel = selectedThinkingModelId
+		? $models.find((m) => m.id === selectedThinkingModelId)
+		: null;
+	$: isThinkingPipeModel = !!(selectedThinkingModel && (selectedThinkingModel as any).pipe);
+
+	$: thinkingModesFromModel = sortThinkingModes(
+		((selectedThinkingModel as any)?.thinking_modes ??
+			(selectedThinkingModel as any)?.info?.meta?.thinking_modes ??
+			[]) as unknown[]
+	);
+
+	$: thinkingOptions = thinkingModesFromModel;
+
+	$: if (thinkingOptions.length > 0) {
+		reasoningEffort = normalizeThinkingMode(reasoningEffort);
+		if (!thinkingOptions.includes(reasoningEffort)) {
+			reasoningEffort = clampThinkingMode(reasoningEffort, thinkingOptions);
+		}
+	}
 
 	let showTerminalMenu = false;
 
@@ -1616,23 +1676,33 @@
 										</IntegrationsMenu>
 									{/if}
 
-									{#if selectedModelIds.length === 1 && $models.find((m) => m.id === selectedModelIds[0])?.has_user_valves}
-										<div class="ml-1 flex gap-1.5">
-											<Tooltip content={$i18n.t('Valves')} placement="top">
-												<button
-													type="button"
-													id="model-valves-button"
-													class="bg-transparent hover:bg-gray-100 text-gray-700 dark:text-white dark:hover:bg-gray-800 rounded-full size-8 flex justify-center items-center outline-hidden focus:outline-hidden"
-													on:click={() => {
-														selectedValvesType = 'function';
-														selectedValvesItemId = selectedModelIds[0]?.split('.')[0];
-														showValvesModal = true;
-													}}
-												>
-													<Knobs className="size-4" strokeWidth="1.5" />
-												</button>
-											</Tooltip>
-										</div>
+									{#if selectedModelIds.length === 1}
+										{#if isThinkingPipeModel && thinkingOptions.length > 0}
+											<div class="ml-1 flex gap-1.5">
+												<ThinkingModeSelector
+													bind:reasoningEffort
+													options={thinkingOptions}
+													modelId={selectedThinkingModelId}
+												/>
+											</div>
+										{:else if selectedThinkingModel && (selectedThinkingModel as any).has_user_valves}
+											<div class="ml-1 flex gap-1.5">
+												<Tooltip content={$i18n.t('Valves')} placement="top">
+													<button
+														type="button"
+														id="model-valves-button"
+														class="bg-transparent hover:bg-gray-100 text-gray-700 dark:text-white dark:hover:bg-gray-800 rounded-full size-8 flex justify-center items-center outline-hidden focus:outline-hidden"
+														on:click={() => {
+															selectedValvesType = 'function';
+															selectedValvesItemId = selectedModelIds[0]?.split('.')[0];
+															showValvesModal = true;
+														}}
+													>
+														<Knobs className="size-4" strokeWidth="1.5" />
+													</button>
+												</Tooltip>
+											</div>
+										{/if}
 									{/if}
 
 									<div class="ml-1 flex gap-1.5">
