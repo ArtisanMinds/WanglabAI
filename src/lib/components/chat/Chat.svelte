@@ -168,6 +168,8 @@
 	let chatFiles = [];
 	let files = [];
 	let params = {};
+	type ThinkingMode = 'instant' | 'low' | 'medium' | 'high' | 'max';
+	let reasoningEffort: ThinkingMode = 'instant';
 
 	// Message queue for storing messages while generating
 	let messageQueue: { id: string; prompt: string; files: any[] }[] = [];
@@ -1113,6 +1115,7 @@
 
 		chatFiles = [];
 		params = {};
+		reasoningEffort = 'instant';
 		taskIds = null;
 		messageQueue = [];
 
@@ -2142,6 +2145,10 @@
 		// Use the user-selected terminal from the dropdown
 		const activeTerminalId = $selectedTerminalId ?? null;
 
+		const thinkingModes =
+			(model as any)?.thinking_modes ?? (model as any)?.info?.meta?.thinking_modes ?? null;
+		const includeReasoningEffort = Array.isArray(thinkingModes) && thinkingModes.length > 0;
+
 		const res = await generateOpenAIChatCompletion(
 			localStorage.token,
 			{
@@ -2151,6 +2158,7 @@
 				params: {
 					...$settings?.params,
 					...params,
+					reasoning_effort: includeReasoningEffort ? reasoningEffort : undefined,
 					stop:
 						(params?.stop ?? $settings?.params?.stop ?? undefined)
 							? (params?.stop.split(',').map((token) => token.trim()) ?? $settings.params.stop).map(
@@ -2762,6 +2770,7 @@
 									bind:files
 									bind:prompt
 									bind:autoScroll
+									bind:reasoningEffort
 									bind:selectedToolIds
 									bind:selectedFilterIds
 									bind:imageGenerationEnabled
@@ -2828,6 +2837,7 @@
 									bind:files
 									bind:prompt
 									bind:autoScroll
+									bind:reasoningEffort
 									bind:selectedToolIds
 									bind:selectedFilterIds
 									bind:imageGenerationEnabled
