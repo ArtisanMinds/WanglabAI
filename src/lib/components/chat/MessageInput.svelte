@@ -513,39 +513,38 @@
 	let user = null;
 	export let placeholder = '';
 
+	let activeSelectedModels = [];
+	$: activeSelectedModels = atSelectedModel?.id ? [atSelectedModel.id] : selectedModels;
+
 	let visionCapableModels = [];
-	$: visionCapableModels = (atSelectedModel?.id ? [atSelectedModel.id] : selectedModels).filter(
+	$: visionCapableModels = activeSelectedModels.filter(
 		(model) => $models.find((m) => m.id === model)?.info?.meta?.capabilities?.vision ?? true
 	);
 
 	let fileUploadCapableModels = [];
-	$: fileUploadCapableModels = (atSelectedModel?.id ? [atSelectedModel.id] : selectedModels).filter(
+	$: fileUploadCapableModels = activeSelectedModels.filter(
 		(model) => $models.find((m) => m.id === model)?.info?.meta?.capabilities?.file_upload ?? true
 	);
 
 	let webSearchCapableModels = [];
-	$: webSearchCapableModels = (atSelectedModel?.id ? [atSelectedModel.id] : selectedModels).filter(
+	$: webSearchCapableModels = activeSelectedModels.filter(
 		(model) => $models.find((m) => m.id === model)?.info?.meta?.capabilities?.web_search ?? true
 	);
 
 	let imageGenerationCapableModels = [];
-	$: imageGenerationCapableModels = (
-		atSelectedModel?.id ? [atSelectedModel.id] : selectedModels
-	).filter(
+	$: imageGenerationCapableModels = activeSelectedModels.filter(
 		(model) =>
 			$models.find((m) => m.id === model)?.info?.meta?.capabilities?.image_generation ?? true
 	);
 
 	let codeInterpreterCapableModels = [];
-	$: codeInterpreterCapableModels = (
-		atSelectedModel?.id ? [atSelectedModel.id] : selectedModels
-	).filter(
+	$: codeInterpreterCapableModels = activeSelectedModels.filter(
 		(model) =>
 			$models.find((m) => m.id === model)?.info?.meta?.capabilities?.code_interpreter ?? true
 	);
 
 	let toggleFilters = [];
-	$: toggleFilters = (atSelectedModel?.id ? [atSelectedModel.id] : selectedModels)
+	$: toggleFilters = activeSelectedModels
 		.map((id) => ($models.find((model) => model.id === id) || {})?.filters ?? [])
 		.reduce((acc, filters) => acc.filter((f1) => filters.some((f2) => f2.id === f1.id)));
 
@@ -554,22 +553,19 @@
 
 	let showWebSearchButton = false;
 	$: showWebSearchButton =
-		(atSelectedModel?.id ? [atSelectedModel.id] : selectedModels).length ===
-			webSearchCapableModels.length &&
+		activeSelectedModels.length === webSearchCapableModels.length &&
 		$config?.features?.enable_web_search &&
 		($_user.role === 'admin' || $_user?.permissions?.features?.web_search);
 
 	let showImageGenerationButton = false;
 	$: showImageGenerationButton =
-		(atSelectedModel?.id ? [atSelectedModel.id] : selectedModels).length ===
-			imageGenerationCapableModels.length &&
+		activeSelectedModels.length === imageGenerationCapableModels.length &&
 		$config?.features?.enable_image_generation &&
 		($_user.role === 'admin' || $_user?.permissions?.features?.image_generation);
 
 	let showCodeInterpreterButton = false;
 	$: showCodeInterpreterButton =
-		(atSelectedModel?.id ? [atSelectedModel.id] : selectedModels).length ===
-			codeInterpreterCapableModels.length &&
+		activeSelectedModels.length === codeInterpreterCapableModels.length &&
 		$config?.features?.enable_code_interpreter &&
 		($_user.role === 'admin' || $_user?.permissions?.features?.code_interpreter);
 
@@ -620,13 +616,20 @@
 	};
 
 	const uploadFileHandler = async (file, process = true, itemData = {}) => {
-		if ($_user?.role !== 'admin' && !($_user?.permissions?.chat?.file_upload ?? true)) {
-			toast.error($i18n.t('You do not have permission to upload files.'));
-			return null;
-		}
+		const isImageFile = file?.type?.startsWith('image/');
 
-		if (fileUploadCapableModels.length !== selectedModels.length) {
-			toast.error($i18n.t('Model(s) do not support file upload'));
+		if (!isImageFile) {
+			if ($_user?.role !== 'admin' && !($_user?.permissions?.chat?.file_upload ?? true)) {
+				toast.error($i18n.t('You do not have permission to upload files.'));
+				return null;
+			}
+
+			if (fileUploadCapableModels.length !== activeSelectedModels.length) {
+				toast.error($i18n.t('Model(s) do not support file upload'));
+				return null;
+			}
+		} else if (visionCapableModels.length === 0) {
+			toast.error($i18n.t('Selected model(s) do not support image inputs'));
 			return null;
 		}
 
@@ -1578,11 +1581,17 @@
 								<div class="ml-1 self-end flex items-center flex-1 max-w-[80%]">
 									<InputMenu
 										bind:files
-										selectedModels={atSelectedModel ? [atSelectedModel.id] : selectedModels}
+										selectedModels={activeSelectedModels}
 										{fileUploadCapableModels}
+										{visionCapableModels}
 										{screenCaptureHandler}
 										{inputFilesHandler}
 										uploadFilesHandler={() => {
+											filesInputElement.accept =
+												fileUploadCapableModels.length === activeSelectedModels.length &&
+												($_user?.role === 'admin' || ($_user?.permissions?.chat?.file_upload ?? true))
+													? ''
+													: 'image/*';
 											filesInputElement.click();
 										}}
 										uploadGoogleDriveHandler={async () => {

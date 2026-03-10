@@ -35,6 +35,7 @@
 
 	export let selectedModels: string[] = [];
 	export let fileUploadCapableModels: string[] = [];
+	export let visionCapableModels: string[] = [];
 
 	export let screenCaptureHandler: Function;
 	export let uploadFilesHandler: Function;
@@ -56,12 +57,42 @@
 		fileUploadCapableModels.length === selectedModels.length &&
 		($user?.role === 'admin' || $user?.permissions?.chat?.file_upload);
 
+	let imageUploadEnabled = true;
+	$: imageUploadEnabled = visionCapableModels.length > 0;
+
+	let pickerUploadEnabled = true;
+	$: pickerUploadEnabled = fileUploadEnabled || imageUploadEnabled;
+
 	let webUploadEnabled = true;
 	$: webUploadEnabled = $user?.role === 'admin' || ($user?.permissions?.chat?.web_upload ?? true);
 
-	$: if (!fileUploadEnabled && files.length > 0) {
+	$: if (!pickerUploadEnabled && files.length > 0) {
 		files = [];
 	}
+
+	const getUploadFilesTooltip = () => {
+		if (pickerUploadEnabled) {
+			return '';
+		}
+
+		if ($user?.role !== 'admin' && !($user?.permissions?.chat?.file_upload ?? true)) {
+			return $i18n.t('You do not have permission to upload files.');
+		}
+
+		if (fileUploadCapableModels.length !== selectedModels.length) {
+			return $i18n.t('Model(s) do not support file upload');
+		}
+
+		return $i18n.t('Selected model(s) do not support image inputs');
+	};
+
+	const getImageUploadTooltip = () => {
+		if (imageUploadEnabled) {
+			return '';
+		}
+
+		return $i18n.t('Selected model(s) do not support image inputs');
+	};
 
 	const detectMobile = () => {
 		const userAgent = navigator.userAgent || navigator.vendor || window.opera;
@@ -129,63 +160,48 @@
 			side="bottom"
 			align="start"
 			transition={flyAndScale}
-		>
-			{#if tab === ''}
-				<div in:fly={{ x: -20, duration: 150 }}>
-					<Tooltip
-						content={fileUploadCapableModels.length !== selectedModels.length
-							? $i18n.t('Model(s) do not support file upload')
-							: !fileUploadEnabled
-								? $i18n.t('You do not have permission to upload files.')
-								: ''}
-						className="w-full"
-					>
-						<DropdownMenu.Item
-							class="flex gap-2 items-center px-3 py-1.5 text-sm select-none cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800/50 rounded-xl {!fileUploadEnabled
-								? 'opacity-50'
-								: ''}"
-							on:click={() => {
-								if (fileUploadEnabled) {
-									uploadFilesHandler();
-								}
-							}}
-						>
-							<Clip />
+			>
+				{#if tab === ''}
+					<div in:fly={{ x: -20, duration: 150 }}>
+						<Tooltip content={getUploadFilesTooltip()} className="w-full">
+							<DropdownMenu.Item
+								class="flex gap-2 items-center px-3 py-1.5 text-sm select-none cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800/50 rounded-xl {!pickerUploadEnabled
+									? 'opacity-50'
+									: ''}"
+								on:click={() => {
+									if (pickerUploadEnabled) {
+										uploadFilesHandler();
+									}
+								}}
+							>
+								<Clip />
+								<div class="line-clamp-1">{$i18n.t('Upload Files')}</div>
+							</DropdownMenu.Item>
+						</Tooltip>
 
-							<div class="line-clamp-1">{$i18n.t('Upload Files')}</div>
-						</DropdownMenu.Item>
-					</Tooltip>
+						<Tooltip content={getImageUploadTooltip()} className="w-full">
+							<DropdownMenu.Item
+								class="flex gap-2 items-center px-3 py-1.5 text-sm select-none cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800/50  rounded-xl {!imageUploadEnabled
+									? 'opacity-50'
+									: ''}"
+								on:click={() => {
+									if (imageUploadEnabled) {
+										if (!detectMobile()) {
+											screenCaptureHandler();
+										} else {
+											const cameraInputElement = document.getElementById('camera-input');
 
-					<Tooltip
-						content={fileUploadCapableModels.length !== selectedModels.length
-							? $i18n.t('Model(s) do not support file upload')
-							: !fileUploadEnabled
-								? $i18n.t('You do not have permission to upload files.')
-								: ''}
-						className="w-full"
-					>
-						<DropdownMenu.Item
-							class="flex gap-2 items-center px-3 py-1.5 text-sm select-none cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800/50  rounded-xl {!fileUploadEnabled
-								? 'opacity-50'
-								: ''}"
-							on:click={() => {
-								if (fileUploadEnabled) {
-									if (!detectMobile()) {
-										screenCaptureHandler();
-									} else {
-										const cameraInputElement = document.getElementById('camera-input');
-
-										if (cameraInputElement) {
-											cameraInputElement.click();
+											if (cameraInputElement) {
+												cameraInputElement.click();
+											}
 										}
 									}
-								}
-							}}
-						>
-							<Camera />
-							<div class=" line-clamp-1">{$i18n.t('Capture')}</div>
-						</DropdownMenu.Item>
-					</Tooltip>
+								}}
+							>
+								<Camera />
+								<div class=" line-clamp-1">{$i18n.t('Capture')}</div>
+							</DropdownMenu.Item>
+						</Tooltip>
 
 					<Tooltip
 						content={!webUploadEnabled
