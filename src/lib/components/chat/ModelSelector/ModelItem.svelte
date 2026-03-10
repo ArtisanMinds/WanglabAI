@@ -1,21 +1,20 @@
 <script lang="ts">
-	import { marked } from 'marked';
-
-	import { getContext, tick } from 'svelte';
+	import { getContext } from 'svelte';
 	import dayjs from '$lib/dayjs';
 
-	import { mobile, settings, user } from '$lib/stores';
-	import { WEBUI_API_BASE_URL, WEBUI_BASE_URL } from '$lib/constants';
+	import { user } from '$lib/stores';
+	import { WEBUI_API_BASE_URL } from '$lib/constants';
 
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
-	import { copyToClipboard, sanitizeResponseContent } from '$lib/utils';
+	import { copyToClipboard } from '$lib/utils';
 	import ArrowUpTray from '$lib/components/icons/ArrowUpTray.svelte';
 	import Check from '$lib/components/icons/Check.svelte';
 	import ModelItemMenu from './ModelItemMenu.svelte';
 	import EllipsisHorizontal from '$lib/components/icons/EllipsisHorizontal.svelte';
 	import { toast } from 'svelte-sonner';
-	import Tag from '$lib/components/icons/Tag.svelte';
-	import Label from '$lib/components/icons/Label.svelte';
+	import ChatBubbleOval from '$lib/components/icons/ChatBubbleOval.svelte';
+	import Photo from '$lib/components/icons/Photo.svelte';
+	import Document from '$lib/components/icons/Document.svelte';
 
 	const i18n = getContext('i18n');
 
@@ -43,37 +42,67 @@
 	let showMenu = false;
 	let showExternal = false;
 
-	const renderPrice = (price: Object): string => {
-		// request price not null
-		if (item.model?.info?.price?.request_price) {
-			return `${$i18n.t('Price For 1M Requests')}: ${item.model?.info?.price?.request_price}`;
+	const getModelCapabilities = (model: any) => model?.info?.meta?.capabilities ?? {};
+
+	const getModelModalities = (model: any): string[] => {
+		const rawModalities = model?.info?.meta?.modalities ?? model?.info?.modalities ?? model?.modalities;
+
+		if (Array.isArray(rawModalities)) {
+			return rawModalities.map((modality) => String(modality).toLowerCase());
 		}
-		const promptPrice = item.model?.info?.price?.prompt_price || 0;
-		const promptLongCtxPrice = item.model?.info?.price?.prompt_long_ctx_price || 0;
-		const promptCachePrice = item.model?.info?.price?.prompt_cache_price || 0;
-		const promptLongCtxCachePrice = item.model?.info?.price?.prompt_long_ctx_cache_price || 0;
-		const completionPrice = item.model?.info?.price?.completion_price || 0;
-		const completionLongCtxPrice = item.model?.info?.price?.completion_long_ctx_price || 0;
-		let renderContent = `${$i18n.t('Prompt Price For 1M Tokens')}: `;
-		if (promptPrice && promptLongCtxPrice) {
-			renderContent += `${promptPrice} ~ ${promptLongCtxPrice}<br/>`;
-		} else {
-			renderContent += `${promptPrice}<br/>`;
+
+		if (typeof rawModalities === 'string') {
+			return rawModalities
+				.split(',')
+				.map((modality) => modality.trim().toLowerCase())
+				.filter(Boolean);
 		}
-		renderContent += `${$i18n.t('Prompt Cache Price For 1M Tokens')}: `;
-		if (promptCachePrice && promptLongCtxCachePrice) {
-			renderContent += `${promptCachePrice} ~ ${promptLongCtxCachePrice}<br/>`;
-		} else {
-			renderContent += `${promptCachePrice}<br/>`;
-		}
-		renderContent += `${$i18n.t('Completion Price For 1M Tokens')}: `;
-		if (completionPrice && completionLongCtxPrice) {
-			renderContent += `${completionPrice} ~ ${completionLongCtxPrice}<br/>`;
-		} else {
-			renderContent += `${completionPrice}<br/>`;
-		}
-		return renderContent;
+
+		return [];
 	};
+
+	const supportsCapability = (model: any, capability: 'text' | 'vision' | 'file') => {
+		const capabilities = getModelCapabilities(model);
+		const modalities = getModelModalities(model);
+
+		if (capability === 'text' && typeof capabilities?.text === 'boolean') {
+			return capabilities.text;
+		}
+
+		if (capability === 'vision' && typeof capabilities?.vision === 'boolean') {
+			return capabilities.vision;
+		}
+
+		if (capability === 'file') {
+			if (typeof capabilities?.file_upload === 'boolean') {
+				return capabilities.file_upload;
+			}
+
+			if (typeof capabilities?.file_context === 'boolean') {
+				return capabilities.file_context;
+			}
+		}
+
+		if (modalities.length > 0) {
+			const modalityMap = {
+				text: ['text', 'chat', 'language'],
+				vision: ['vision', 'image', 'images', 'image_input', 'image-input', 'visual', 'multimodal'],
+				file: ['file', 'files', 'document', 'documents']
+			};
+
+			return modalities.some((modality) => modalityMap[capability].includes(modality));
+		}
+
+		return capability === 'text';
+	};
+
+	const getCapabilityClass = (enabled: boolean) =>
+		enabled ? 'text-gray-700 dark:text-gray-200' : 'text-gray-300 dark:text-gray-600';
+
+	$: supportsText = supportsCapability(item.model, 'text');
+	$: supportsVision = supportsCapability(item.model, 'vision');
+	$: supportsFile = supportsCapability(item.model, 'file');
+
 </script>
 
 <button
@@ -172,25 +201,25 @@
 
 				<!-- {JSON.stringify(item.info)} -->
 
-				{#if (item?.model?.tags ?? []).length > 0}
-					{#key item.model.id}
-						<Tooltip elementId="tags-{item.model.id}">
-							<div slot="tooltip" id="tags-{item.model.id}">
-								{#each item.model?.tags.sort((a, b) => a.name.localeCompare(b.name)) as tag}
-									<Tooltip content={tag.name} className="flex-shrink-0">
-										<div class=" text-xs font-medium rounded-sm uppercase text-white">
-											{tag.name}
-										</div>
-									</Tooltip>
-								{/each}
-							</div>
+				<div class="shrink-0 flex items-center gap-1.5">
+					<Tooltip content={$i18n.t('Text')}>
+						<div class={`translate-y-[1px] ${getCapabilityClass(supportsText)}`}>
+							<ChatBubbleOval className="size-3.5" strokeWidth={supportsText ? '1.75' : '1.5'} />
+						</div>
+					</Tooltip>
 
-							<div class="translate-y-[1px]">
-								<Tag />
-							</div>
-						</Tooltip>
-					{/key}
-				{/if}
+					<Tooltip content={$i18n.t('Vision')}>
+						<div class={`translate-y-[1px] ${getCapabilityClass(supportsVision)}`}>
+							<Photo className="size-3.5" strokeWidth={supportsVision ? '1.75' : '1.5'} />
+						</div>
+					</Tooltip>
+
+					<Tooltip content={$i18n.t('File')}>
+						<div class={`translate-y-[1px] ${getCapabilityClass(supportsFile)}`}>
+							<Document className="size-3.5" strokeWidth={supportsFile ? '1.75' : '1.5'} />
+						</div>
+					</Tooltip>
+				</div>
 
 				{#if item.model?.direct}
 					<Tooltip content={`${$i18n.t('Direct')}`}>
@@ -199,7 +228,7 @@
 								xmlns="http://www.w3.org/2000/svg"
 								viewBox="0 0 16 16"
 								fill="currentColor"
-								class="size-3"
+								class="size-3 text-gray-500 dark:text-gray-400"
 							>
 								<path
 									fill-rule="evenodd"
@@ -216,7 +245,7 @@
 								xmlns="http://www.w3.org/2000/svg"
 								viewBox="0 0 16 16"
 								fill="currentColor"
-								class="size-3"
+								class="size-3 text-gray-500 dark:text-gray-400"
 							>
 								<path
 									fill-rule="evenodd"
@@ -227,55 +256,6 @@
 									fill-rule="evenodd"
 									d="M7.086 9.975a.75.75 0 0 1-1.06 0 3.5 3.5 0 0 1 0-4.95l2-2a3.5 3.5 0 0 1 5.396 4.402.75.75 0 0 1-1.251-.827 2 2 0 0 0-3.085-2.514l-2 2a2 2 0 0 0 0 2.828.75.75 0 0 1 0 1.06Z"
 									clip-rule="evenodd"
-								/>
-							</svg>
-						</div>
-					</Tooltip>
-				{/if}
-
-				{#if item.model?.info?.price?.request_price || item.model?.info?.price?.prompt_price || item.model?.info?.price?.prompt_cache_price || item.model?.info?.price?.completion_price}
-					<Tooltip content={renderPrice(item.model?.info?.price)}>
-						<div class=" translate-y-[1px]">
-							<svg
-								class="icon"
-								viewBox="0 0 1024 1024"
-								xmlns="http://www.w3.org/2000/svg"
-								fill="currentColor"
-								width="13"
-								height="13"
-							>
-								<path
-									d="M512 0C229.23 0 0 229.23 0 512s229.23 512 512 512 512-229.23 512-512S794.77 0 512 0z m316.78 828.78a446.4 446.4 0 1 1 96-142.42 446.59 446.59 0 0 1-96 142.42z"
-									fill-rule="evenodd"
-								></path>
-								<path
-									d="M672 512a32 32 0 0 0 0-64H557.25l137.38-137.37a32 32 0 0 0-45.25-45.25L512 402.75 374.63 265.37a32 32 0 0 0-45.25 45.25L466.75 448H352a32 32 0 0 0 0 64h128v64H352a32 32 0 0 0 0 64h128v96a32 32 0 0 0 64 0v-96h128a32 32 0 0 0 0-64H544v-64h128z"
-									fill-rule="evenodd"
-								></path>
-							</svg>
-						</div>
-					</Tooltip>
-				{/if}
-
-				{#if item.model?.info?.meta?.description}
-					<Tooltip
-						content={`${marked.parse(
-							sanitizeResponseContent(item.model?.info?.meta?.description).replaceAll('\n', '<br>')
-						)}`}
-					>
-						<div class=" translate-y-[1px]">
-							<svg
-								xmlns="http://www.w3.org/2000/svg"
-								fill="none"
-								viewBox="0 0 24 24"
-								stroke-width="1.5"
-								stroke="currentColor"
-								class="w-4 h-4"
-							>
-								<path
-									stroke-linecap="round"
-									stroke-linejoin="round"
-									d="m11.25 11.25.041-.02a.75.75 0 0 1 1.063.852l-.708 2.836a.75.75 0 0 0 1.063.853l.041-.021M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-9-3.75h.008v.008H12V8.25Z"
 								/>
 							</svg>
 						</div>
