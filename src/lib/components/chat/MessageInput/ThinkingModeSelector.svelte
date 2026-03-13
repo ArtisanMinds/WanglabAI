@@ -8,10 +8,11 @@
 	import ChevronDown from '$lib/components/icons/ChevronDown.svelte';
 	import Check from '$lib/components/icons/Check.svelte';
 	import Bolt from '$lib/components/icons/Bolt.svelte';
+	import ChatBubbleOval from '$lib/components/icons/ChatBubbleOval.svelte';
 
 	const i18n = getContext('i18n');
 
-	export type ThinkingMode = 'instant' | 'low' | 'medium' | 'high' | 'max';
+	export type ThinkingMode = 'chat' | 'instant' | 'low' | 'medium' | 'high' | 'max';
 
 	export let reasoningEffort: ThinkingMode = 'instant';
 	export let options: ThinkingMode[] = [];
@@ -21,9 +22,10 @@
 
 	let open = false;
 
-	const ORDER: ThinkingMode[] = ['instant', 'low', 'medium', 'high', 'max'];
+	const ORDER: ThinkingMode[] = ['chat', 'instant', 'low', 'medium', 'high', 'max'];
 
 	const defaultLabels: Record<ThinkingMode, string> = {
+		chat: 'Chat',
 		instant: 'Instant',
 		low: 'Low',
 		medium: 'Medium',
@@ -32,6 +34,10 @@
 	};
 
 	const fallbackDescs: Record<ThinkingMode, { en: string; zh: string }> = {
+		chat: {
+			en: 'For everyday conversations and writing',
+			zh: '适用于日常对话与文章写作'
+		},
 		instant: {
 			en: 'Instant response for everyday tasks',
 			zh: '即时响应，适用于日常任务'
@@ -72,8 +78,8 @@
 	};
 
 	$: normalizedOptions = sortOptions(options);
-	$: nonInstantLevels = normalizedOptions.filter((o) => o !== 'instant');
-	$: totalLevels = nonInstantLevels.length;
+	$: nonBaseLevels = normalizedOptions.filter((o) => o !== 'instant' && o !== 'chat');
+	$: totalLevels = nonBaseLevels.length;
 
 	$: reasoningEffort = normalize(reasoningEffort);
 	$: if (normalizedOptions.length > 0 && !normalizedOptions.includes(reasoningEffort)) {
@@ -93,9 +99,15 @@
 				const n = normalize(saved);
 				if (normalizedOptions.includes(n)) {
 					reasoningEffort = n;
+				} else {
+					reasoningEffort = normalizedOptions[0];
 				}
+			} else {
+				reasoningEffort = normalizedOptions[0];
 			}
-		} catch {}
+		} catch {
+			reasoningEffort = normalizedOptions[0];
+		}
 	}
 
 	$: isZh = String($i18n?.language || '').toLowerCase().startsWith('zh');
@@ -113,8 +125,8 @@
 	};
 
 	const getLevelIndex = (value: ThinkingMode) => {
-		if (value === 'instant') return 0;
-		const idx = nonInstantLevels.indexOf(value);
+		if (value === 'instant' || value === 'chat') return 0;
+		const idx = nonBaseLevels.indexOf(value);
 		return idx >= 0 ? idx + 1 : 0;
 	};
 
@@ -140,7 +152,9 @@
 					text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800"
 				aria-label={tooltipText}
 			>
-				{#if reasoningEffort === 'instant'}
+				{#if reasoningEffort === 'chat'}
+					<ChatBubbleOval className="size-4 shrink-0 text-gray-500 dark:text-gray-400" strokeWidth="1.8" />
+				{:else if reasoningEffort === 'instant'}
 					<Bolt className="size-4 shrink-0 text-gray-500 dark:text-gray-400" strokeWidth="1.8" />
 				{:else}
 					{@const level = getLevelIndex(reasoningEffort)}
@@ -188,7 +202,9 @@
 					}}
 				>
 					<div class="shrink-0 text-gray-500 dark:text-gray-300">
-						{#if opt === 'instant'}
+						{#if opt === 'chat'}
+							<ChatBubbleOval className="size-4.5" strokeWidth="1.8" />
+						{:else if opt === 'instant'}
 							<Bolt className="size-4.5" strokeWidth="1.8" />
 						{:else}
 							{@const level = getLevelIndex(opt)}
