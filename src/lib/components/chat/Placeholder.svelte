@@ -53,7 +53,7 @@
 	export let imageGenerationEnabled = false;
 	export let codeInterpreterEnabled = false;
 	export let webSearchEnabled = false;
-	type ThinkingMode = 'instant' | 'low' | 'medium' | 'high' | 'max';
+	type ThinkingMode = 'instant' | 'think' | 'search' | 'low' | 'medium' | 'high' | 'max';
 	export let reasoningEffort: ThinkingMode = 'instant';
 
 	export let onUpload: Function = (e) => {};

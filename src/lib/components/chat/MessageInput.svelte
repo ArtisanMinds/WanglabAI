@@ -133,8 +133,8 @@
 	export let webSearchEnabled = false;
 	export let codeInterpreterEnabled = false;
 
-	type ThinkingMode = 'chat' | 'instant' | 'low' | 'medium' | 'high' | 'max';
-	const THINKING_ORDER: ThinkingMode[] = ['chat', 'instant', 'low', 'medium', 'high', 'max'];
+	type ThinkingMode = 'chat' | 'instant' | 'think' | 'search' | 'low' | 'medium' | 'high' | 'max';
+	const THINKING_ORDER: ThinkingMode[] = ['chat', 'instant', 'think', 'search', 'low', 'medium', 'high', 'max'];
 
 	export let reasoningEffort: ThinkingMode = 'instant';
 

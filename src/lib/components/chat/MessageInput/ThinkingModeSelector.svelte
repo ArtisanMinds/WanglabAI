@@ -9,10 +9,12 @@
 	import Check from '$lib/components/icons/Check.svelte';
 	import Bolt from '$lib/components/icons/Bolt.svelte';
 	import ChatBubbleOval from '$lib/components/icons/ChatBubbleOval.svelte';
+	import LightBulb from '$lib/components/icons/LightBulb.svelte';
+	import GlobeAlt from '$lib/components/icons/GlobeAlt.svelte';
 
 	const i18n = getContext('i18n');
 
-	export type ThinkingMode = 'chat' | 'instant' | 'low' | 'medium' | 'high' | 'max';
+	export type ThinkingMode = 'chat' | 'instant' | 'think' | 'search' | 'low' | 'medium' | 'high' | 'max';
 
 	export let reasoningEffort: ThinkingMode = 'instant';
 	export let options: ThinkingMode[] = [];
@@ -22,11 +24,13 @@
 
 	let open = false;
 
-	const ORDER: ThinkingMode[] = ['chat', 'instant', 'low', 'medium', 'high', 'max'];
+	const ORDER: ThinkingMode[] = ['chat', 'instant', 'think', 'search', 'low', 'medium', 'high', 'max'];
 
 	const defaultLabels: Record<ThinkingMode, string> = {
 		chat: 'Chat',
 		instant: 'Instant',
+		think: 'Think',
+		search: 'Search',
 		low: 'Low',
 		medium: 'Medium',
 		high: 'High',
@@ -36,11 +40,19 @@
 	const fallbackDescs: Record<ThinkingMode, { en: string; zh: string }> = {
 		chat: {
 			en: 'For everyday conversations and writing',
-			zh: '适用于日常对话与文章写作'
+			zh: '日常对话与文章写作'
 		},
 		instant: {
 			en: 'Instant response for everyday tasks',
 			zh: '即时响应，适用于日常任务'
+		},
+		think: {
+			en: 'Deep reasoning for complex problems',
+			zh: '深度推理，适用于复杂问题'
+		},
+		search: {
+			en: 'Multi-agent parallel search',
+			zh: '多智能体并行搜索'
 		},
 		low: {
 			en: 'Fast response with light reasoning',
@@ -78,7 +90,7 @@
 	};
 
 	$: normalizedOptions = sortOptions(options);
-	$: nonBaseLevels = normalizedOptions.filter((o) => o !== 'instant' && o !== 'chat');
+	$: nonBaseLevels = normalizedOptions.filter((o) => o !== 'instant' && o !== 'chat' && o !== 'think' && o !== 'search');
 	$: totalLevels = nonBaseLevels.length;
 
 	$: reasoningEffort = normalize(reasoningEffort);
@@ -125,7 +137,7 @@
 	};
 
 	const getLevelIndex = (value: ThinkingMode) => {
-		if (value === 'instant' || value === 'chat') return 0;
+		if (value === 'instant' || value === 'chat' || value === 'think' || value === 'search') return 0;
 		const idx = nonBaseLevels.indexOf(value);
 		return idx >= 0 ? idx + 1 : 0;
 	};
@@ -156,6 +168,10 @@
 					<ChatBubbleOval className="size-4 shrink-0 text-gray-500 dark:text-gray-400" strokeWidth="1.8" />
 				{:else if reasoningEffort === 'instant'}
 					<Bolt className="size-4 shrink-0 text-gray-500 dark:text-gray-400" strokeWidth="1.8" />
+				{:else if reasoningEffort === 'think'}
+					<LightBulb className="size-4 shrink-0 text-gray-500 dark:text-gray-400" strokeWidth="1.8" />
+				{:else if reasoningEffort === 'search'}
+					<GlobeAlt className="size-4 shrink-0 text-gray-500 dark:text-gray-400" strokeWidth="1.8" />
 				{:else}
 					{@const level = getLevelIndex(reasoningEffort)}
 					<svg
@@ -206,6 +222,10 @@
 							<ChatBubbleOval className="size-4.5" strokeWidth="1.8" />
 						{:else if opt === 'instant'}
 							<Bolt className="size-4.5" strokeWidth="1.8" />
+						{:else if opt === 'think'}
+							<LightBulb className="size-4.5" strokeWidth="1.8" />
+						{:else if opt === 'search'}
+							<GlobeAlt className="size-4.5" strokeWidth="1.8" />
 						{:else}
 							{@const level = getLevelIndex(opt)}
 							<svg class="size-4.5" viewBox={`0 0 ${totalLevels * 3 - 1} 12`} aria-hidden="true">
