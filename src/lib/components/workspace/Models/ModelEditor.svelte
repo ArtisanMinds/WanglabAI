@@ -68,6 +68,35 @@
 		}
 	}
 
+	const createDefaultPrice = () => ({
+		prompt_price: 0,
+		prompt_long_ctx_tokens: 0,
+		prompt_long_ctx_price: 0,
+		prompt_cache_price: 0,
+		prompt_long_ctx_cache_price: 0,
+		completion_price: 0,
+		completion_long_ctx_tokens: 0,
+		completion_long_ctx_price: 0,
+		request_price: 0,
+		minimum_credit: 0
+	});
+
+	const normalizePrice = (price = {}) => {
+		const normalized = {
+			...createDefaultPrice(),
+			...(price ?? {})
+		};
+
+		normalized.prompt_long_ctx_tokens = 0;
+		normalized.prompt_long_ctx_price = normalized.prompt_price ?? 0;
+		normalized.prompt_cache_price = normalized.prompt_price ?? 0;
+		normalized.completion_long_ctx_tokens = 0;
+		normalized.completion_long_ctx_price = normalized.completion_price ?? 0;
+		normalized.prompt_long_ctx_cache_price = normalized.prompt_price ?? 0;
+
+		return normalized;
+	};
+
 	let system = '';
 	let info = {
 		id: '',
@@ -82,18 +111,7 @@
 		params: {
 			system: ''
 		},
-		price: {
-			prompt_price: 0,
-			prompt_long_ctx_tokens: 0,
-			prompt_long_ctx_price: 0,
-			prompt_cache_price: 0,
-			prompt_long_ctx_cache_price: 0,
-			completion_price: 0,
-			completion_long_ctx_tokens: 0,
-			completion_long_ctx_price: 0,
-			request_price: 0,
-			minimum_credit: 0
-		}
+		price: createDefaultPrice()
 	};
 
 	let params = {
@@ -241,6 +259,10 @@
 			}
 		});
 
+		if (!preset) {
+			info.price = normalizePrice(info.price);
+		}
+
 		await onSubmit(info);
 
 		loading = false;
@@ -334,18 +356,7 @@
 				)
 			};
 			if (!info.price) {
-				info.price = {
-					prompt_price: 0,
-					prompt_long_ctx_tokens: 0,
-					prompt_long_ctx_price: 0,
-					prompt_cache_price: 0,
-					prompt_long_ctx_cache_price: 0,
-					completion_price: 0,
-					completion_long_ctx_tokens: 0,
-					completion_long_ctx_price: 0,
-					request_price: 0,
-					minimum_credit: 0
-				};
+				info.price = createDefaultPrice();
 			}
 
 			console.log(model);
@@ -675,92 +686,6 @@
 											step="0.0001"
 											min="0"
 											bind:value={info.price.completion_price}
-											autocomplete="off"
-										/>
-									</div>
-									<hr class=" border-gray-100 dark:border-gray-850 my-1.5" />
-									<div class="text-xs font-bold">
-										{$i18n.t('Long Context Configuration')}
-									</div>
-									<div class="mt-1 flex justify-between text-xs">
-										<span class="min-w-36">
-											{$i18n.t('Prompt Long Ctx Threshold')}
-										</span>
-										<input
-											class="w-full flex flex-1 text-xs bg-gray-50 dark:text-gray-300 dark:bg-gray-850 outline-hidden"
-											type="number"
-											step="1"
-											min="0"
-											bind:value={info.price.prompt_long_ctx_tokens}
-											autocomplete="off"
-										/>
-									</div>
-									<div class="mt-1 flex justify-between text-xs">
-										<span class="min-w-36">
-											{$i18n.t('Prompt Long Ctx Token Price')}
-										</span>
-										<input
-											class="w-full flex flex-1 text-xs bg-gray-50 dark:text-gray-300 dark:bg-gray-850 outline-hidden"
-											type="number"
-											step="0.0001"
-											min="0"
-											bind:value={info.price.prompt_long_ctx_price}
-											autocomplete="off"
-										/>
-									</div>
-									<div class="mt-1 flex justify-between text-xs">
-										<span class="min-w-36">
-											{$i18n.t('Completion Long Ctx Threshold')}
-										</span>
-										<input
-											class="w-full flex flex-1 text-xs bg-gray-50 dark:text-gray-300 dark:bg-gray-850 outline-hidden"
-											type="number"
-											step="1"
-											min="0"
-											bind:value={info.price.completion_long_ctx_tokens}
-											autocomplete="off"
-										/>
-									</div>
-									<div class="mt-1 flex justify-between text-xs">
-										<span class="min-w-36">
-											{$i18n.t('Completion Long Ctx Token Price')}
-										</span>
-										<input
-											class="w-full flex flex-1 text-xs bg-gray-50 dark:text-gray-300 dark:bg-gray-850 outline-hidden"
-											type="number"
-											step="0.0001"
-											min="0"
-											bind:value={info.price.completion_long_ctx_price}
-											autocomplete="off"
-										/>
-									</div>
-									<hr class=" border-gray-100 dark:border-gray-850 my-1.5" />
-									<div class="text-xs font-bold">
-										{$i18n.t('Prompt Cache Configuration')}
-									</div>
-									<div class="mt-1 flex justify-between text-xs">
-										<span class="min-w-36">
-											{$i18n.t('Prompt Token Price')}
-										</span>
-										<input
-											class="w-full flex flex-1 text-xs bg-gray-50 dark:text-gray-300 dark:bg-gray-850 outline-hidden"
-											type="number"
-											step="0.0001"
-											min="0"
-											bind:value={info.price.prompt_cache_price}
-											autocomplete="off"
-										/>
-									</div>
-									<div class="mt-1 flex justify-between text-xs">
-										<span class="min-w-36">
-											{$i18n.t('Prompt Long Ctx Token Price')}
-										</span>
-										<input
-											class="w-full flex flex-1 text-xs bg-gray-50 dark:text-gray-300 dark:bg-gray-850 outline-hidden"
-											type="number"
-											step="0.0001"
-											min="0"
-											bind:value={info.price.prompt_long_ctx_cache_price}
 											autocomplete="off"
 										/>
 									</div>

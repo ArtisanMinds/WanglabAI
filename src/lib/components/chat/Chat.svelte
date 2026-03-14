@@ -170,7 +170,7 @@
 	let chatFiles = [];
 	let files = [];
 	let params = {};
-	type ThinkingMode = 'chat' | 'instant' | 'think' | 'search' | 'low' | 'medium' | 'high' | 'max';
+	type ThinkingMode = 'flash' | 'chat' | 'instant' | 'think' | 'search' | 'low' | 'medium' | 'high' | 'max';
 	let reasoningEffort: ThinkingMode = 'instant';
 
 	// Message queue for storing messages while generating

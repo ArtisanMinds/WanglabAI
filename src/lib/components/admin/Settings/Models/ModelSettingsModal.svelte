@@ -1,9 +1,8 @@
 <script>
 	import { toast } from 'svelte-sonner';
 
-	import { createEventDispatcher, getContext, onMount } from 'svelte';
+	import { getContext, onMount } from 'svelte';
 	const i18n = getContext('i18n');
-	const dispatch = createEventDispatcher();
 
 	import { models, config as _config } from '$lib/stores';
 	import { DEFAULT_CAPABILITIES } from '$lib/constants';
@@ -16,8 +15,6 @@
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import ModelList from './ModelList.svelte';
 	import Spinner from '$lib/components/common/Spinner.svelte';
-	import Minus from '$lib/components/icons/Minus.svelte';
-	import Plus from '$lib/components/icons/Plus.svelte';
 	import ChevronUp from '$lib/components/icons/ChevronUp.svelte';
 	import ChevronDown from '$lib/components/icons/ChevronDown.svelte';
 	import XMark from '$lib/components/icons/XMark.svelte';
@@ -39,14 +36,11 @@
 
 	let selectedTab = 'defaults';
 
-	let selectedModelId = '';
 	let defaultModelIds = [];
 
-	let selectedPinnedModelId = '';
 	let defaultPinnedModelIds = [];
 
 	let modelIds = [];
-
 	let sortKey = '';
 	let sortOrder = '';
 

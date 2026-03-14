@@ -14,7 +14,7 @@
 
 	const i18n = getContext('i18n');
 
-	export type ThinkingMode = 'chat' | 'instant' | 'think' | 'search' | 'low' | 'medium' | 'high' | 'max';
+	export type ThinkingMode = 'flash' | 'chat' | 'instant' | 'think' | 'search' | 'low' | 'medium' | 'high' | 'max';
 
 	export let reasoningEffort: ThinkingMode = 'instant';
 	export let options: ThinkingMode[] = [];
@@ -24,9 +24,10 @@
 
 	let open = false;
 
-	const ORDER: ThinkingMode[] = ['chat', 'instant', 'think', 'search', 'low', 'medium', 'high', 'max'];
+	const ORDER: ThinkingMode[] = ['flash', 'chat', 'instant', 'think', 'search', 'low', 'medium', 'high', 'max'];
 
 	const defaultLabels: Record<ThinkingMode, string> = {
+		flash: 'Flash',
 		chat: 'Chat',
 		instant: 'Instant',
 		think: 'Think',
@@ -38,6 +39,10 @@
 	};
 
 	const fallbackDescs: Record<ThinkingMode, { en: string; zh: string }> = {
+		flash: {
+			en: 'Instant response for everyday tasks',
+			zh: '即时响应，适用于日常任务'
+		},
 		chat: {
 			en: 'For everyday conversations and writing',
 			zh: '日常对话与文章写作'
@@ -90,7 +95,7 @@
 	};
 
 	$: normalizedOptions = sortOptions(options);
-	$: nonBaseLevels = normalizedOptions.filter((o) => o !== 'instant' && o !== 'chat' && o !== 'think' && o !== 'search');
+	$: nonBaseLevels = normalizedOptions.filter((o) => o !== 'instant' && o !== 'flash' && o !== 'chat' && o !== 'think' && o !== 'search');
 	$: totalLevels = nonBaseLevels.length;
 
 	$: reasoningEffort = normalize(reasoningEffort);
@@ -137,7 +142,7 @@
 	};
 
 	const getLevelIndex = (value: ThinkingMode) => {
-		if (value === 'instant' || value === 'chat' || value === 'think' || value === 'search') return 0;
+		if (value === 'instant' || value === 'flash' || value === 'chat' || value === 'think' || value === 'search') return 0;
 		const idx = nonBaseLevels.indexOf(value);
 		return idx >= 0 ? idx + 1 : 0;
 	};
@@ -166,7 +171,7 @@
 			>
 				{#if reasoningEffort === 'chat'}
 					<ChatBubbleOval className="size-4 shrink-0 text-gray-500 dark:text-gray-400" strokeWidth="1.8" />
-				{:else if reasoningEffort === 'instant'}
+				{:else if reasoningEffort === 'instant' || reasoningEffort === 'flash'}
 					<Bolt className="size-4 shrink-0 text-gray-500 dark:text-gray-400" strokeWidth="1.8" />
 				{:else if reasoningEffort === 'think'}
 					<LightBulb className="size-4 shrink-0 text-gray-500 dark:text-gray-400" strokeWidth="1.8" />
@@ -220,7 +225,7 @@
 					<div class="shrink-0 text-gray-500 dark:text-gray-300">
 						{#if opt === 'chat'}
 							<ChatBubbleOval className="size-4.5" strokeWidth="1.8" />
-						{:else if opt === 'instant'}
+						{:else if opt === 'instant' || opt === 'flash'}
 							<Bolt className="size-4.5" strokeWidth="1.8" />
 						{:else if opt === 'think'}
 							<LightBulb className="size-4.5" strokeWidth="1.8" />
