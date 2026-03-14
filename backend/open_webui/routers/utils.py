@@ -14,6 +14,7 @@ from open_webui.utils.misc import get_gravatar_url
 from open_webui.utils.pdf_generator import PDFGenerator
 from open_webui.utils.auth import get_admin_user, get_verified_user
 from open_webui.utils.code_interpreter import execute_code_jupyter
+from open_webui.utils.context_limits import get_context_limits
 
 log = logging.getLogger(__name__)
 
@@ -100,6 +101,16 @@ async def download_chat_as_pdf(
     except Exception as e:
         log.exception(f"Error generating PDF: {e}")
         raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.get("/context-limits/{model_id:path}")
+async def get_model_context_limits(model_id: str, user=Depends(get_verified_user)):
+    max_ctx, rec_ctx = get_context_limits(model_id)
+    return {
+        "model_id": model_id,
+        "max_context": max_ctx,
+        "recommended_context": rec_ctx,
+    }
 
 
 @router.get("/db/download")

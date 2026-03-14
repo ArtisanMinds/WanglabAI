@@ -72,6 +72,7 @@ from open_webui.models.functions import Functions
 from open_webui.models.models import Models
 
 from open_webui.retrieval.utils import get_sources_from_items
+from open_webui.utils.context_budget import truncate_sources, verify_and_trim_messages
 
 
 from open_webui.utils.sanitize import sanitize_code
@@ -2756,10 +2757,36 @@ async def process_chat_payload(request, form_data, user, metadata, model):
     metadata["sources"] = sources[:] if sources else []
 
     # If context is not empty, insert it into the messages
+    # Stage 1: Truncate sources to fit context budget before injection
     if sources and prompt:
+        model_id_for_budget = form_data.get("model", "")
+        sources = truncate_sources(model_id_for_budget, form_data["messages"], sources)
+
         form_data["messages"] = apply_source_context_to_messages(
             request, form_data["messages"], sources, prompt
         )
+
+    # Stage 2: Verify final messages fit within model context window
+    model_id_for_budget = form_data.get("model", "")
+    budget_result = verify_and_trim_messages(model_id_for_budget, form_data["messages"])
+    if budget_result["truncated"]:
+        form_data["messages"] = budget_result["messages"]
+        if event_emitter:
+            await event_emitter(
+                {
+                    "type": "status",
+                    "data": {
+                        "action": "context_truncated",
+                        "description": f"Context truncated to fit {budget_result['max_context']} token limit",
+                        "done": True,
+                    },
+                }
+            )
+    metadata["context_budget"] = {
+        "max_context": budget_result["max_context"],
+        "recommended_context": budget_result["recommended_context"],
+        "estimated_tokens": budget_result["estimated_tokens"],
+    }
 
     # If there are citations, add them to the data_items
     sources = [
