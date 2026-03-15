@@ -65,16 +65,11 @@
 								name={file.name}
 								type={file.type}
 								size={file?.size}
+								estimatedTokens={file?.file?.data?.estimated_tokens ?? 0}
 								dismissible={true}
 								small={true}
 								on:dismiss={() => {
-									// Remove the file from the chatFiles array
-
-									chatFiles.splice(fileIdx, 1);
-									chatFiles = chatFiles;
-								}}
-								on:click={() => {
-									console.log(file);
+									chatFiles = chatFiles.filter((_, idx) => idx !== fileIdx);
 								}}
 							/>
 						{/each}

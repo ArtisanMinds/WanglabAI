@@ -19,7 +19,6 @@
 		MODEL_DOWNLOAD_POOL,
 		models,
 		mobile,
-		temporaryChatEnabled,
 		settings,
 		config
 	} from '$lib/stores';

@@ -27,7 +27,6 @@ from open_webui.internal.db import get_session, SessionLocal
 from open_webui.constants import ERROR_MESSAGES
 from open_webui.retrieval.vector.factory import VECTOR_DB_CLIENT
 
-from open_webui.models.channels import Channels
 from open_webui.models.users import Users
 from open_webui.models.files import (
     FileForm,
@@ -35,10 +34,6 @@ from open_webui.models.files import (
     FileModelResponse,
     Files,
 )
-from open_webui.models.chats import Chats
-from open_webui.models.knowledge import Knowledges
-from open_webui.models.groups import Groups
-from open_webui.models.access_grants import AccessGrants
 
 
 from open_webui.routers.retrieval import ProcessFileForm, process_file
@@ -270,15 +265,6 @@ def upload_file_handler(
             db=db,
         )
 
-        if "channel_id" in file_metadata:
-            channel = Channels.get_channel_by_id_and_user_id(
-                file_metadata["channel_id"], user.id, db=db
-            )
-            if channel:
-                Channels.add_file_to_channel_by_id(
-                    channel.id, file_item.id, user.id, db=db
-                )
-
         if process:
             if background_tasks and process_in_background:
                 background_tasks.add_task(
@@ -492,6 +478,11 @@ async def get_file_process_status(
                             event = {"status": status}
                             if status == "failed":
                                 event["error"] = data.get("error")
+                            elif status == "completed":
+                                # Include estimated_tokens so frontend can display file budget
+                                et = data.get("estimated_tokens")
+                                if et:
+                                    event["estimated_tokens"] = et
 
                             yield f"data: {json.dumps(event)}\n\n"
                             if status in ("completed", "failed"):
@@ -589,29 +580,6 @@ def update_file_data_content_by_id(
         except Exception as e:
             log.exception(e)
             log.error(f"Error processing file: {file.id}")
-
-        # Propagate content change to all knowledge collections referencing
-        # this file.  Without this the old embeddings remain in the knowledge
-        # collection and RAG returns both stale and current data (#20558).
-        knowledges = Knowledges.get_knowledges_by_file_id(id, db=db)
-        for knowledge in knowledges:
-            try:
-                # Remove old embeddings for this file from the KB collection
-                VECTOR_DB_CLIENT.delete(
-                    collection_name=knowledge.id, filter={"file_id": id}
-                )
-                # Re-add from the now-updated file-{file_id} collection
-                process_file(
-                    request,
-                    ProcessFileForm(file_id=id, collection_name=knowledge.id),
-                    user=user,
-                    db=db,
-                )
-            except Exception as e:
-                log.warning(
-                    f"Failed to update knowledge {knowledge.id} after "
-                    f"content change for file {id}: {e}"
-                )
 
         return {"content": file.data.get("content", "")}
     else:
@@ -835,23 +803,6 @@ async def delete_file_by_id(
         or user.role == "admin"
         or has_access_to_file(id, "write", user, db=db)
     ):
-
-        # Clean up KB associations and embeddings before deleting
-        knowledges = Knowledges.get_knowledges_by_file_id(id, db=db)
-        for knowledge in knowledges:
-            # Remove KB-file relationship
-            Knowledges.remove_file_from_knowledge_by_id(knowledge.id, id, db=db)
-            # Clean KB embeddings (same logic as /knowledge/{id}/file/remove)
-            try:
-                VECTOR_DB_CLIENT.delete(
-                    collection_name=knowledge.id, filter={"file_id": id}
-                )
-                if file.hash:
-                    VECTOR_DB_CLIENT.delete(
-                        collection_name=knowledge.id, filter={"hash": file.hash}
-                    )
-            except Exception as e:
-                log.debug(f"KB embedding cleanup for {knowledge.id}: {e}")
 
         result = Files.delete_file_by_id(id, db=db)
         if result:

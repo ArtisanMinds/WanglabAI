@@ -10,69 +10,35 @@ import re
 from typing import Tuple
 
 # (regex_pattern, max_context_tokens, recommended_context_tokens)
+# Active models (19 total) — update here when models change.
 MODEL_CONTEXT_LIMITS = [
     # Claude family
-    (r"claude.*haiku", 200_000, 100_000),
-    (r"claude.*sonnet", 128_000, 64_000),
-    (r"claude.*opus", 50_000, 50_000),
+    (r"claude.*haiku", 200_000, 100_000),   # Claude haiku 4.5
+    (r"claude.*sonnet", 128_000, 64_000),   # claude-sonnet-4-6
+    (r"claude.*opus", 50_000, 50_000),      # claude-opus-4-6
     # Gemini family
-    (r"gemini.*3\.1", 256_000, 128_000),
-    (r"gemini.*2\.5", 512_000, 256_000),
+    (r"gemini.*3\.1", 256_000, 128_000),    # Gemini 3.1
+    (r"gemini.*2\.5", 512_000, 256_000),    # Gemini 2.5
     # GPT family
-    (r"gpt.*5\.4", 768_000, 256_000),
-    (r"gpt.*5\.2", 256_000, 128_000),
-    (r"gpt.*5\.1", 256_000, 128_000),
-    (r"gpt.*5", 256_000, 128_000),
-    (r"gpt.*4\.1", 128_000, 64_000),
-    (r"gpt.*4o", 128_000, 64_000),
-    # o-series
-    (r"o3", 200_000, 100_000),
-    (r"o4", 200_000, 100_000),
-    # Grok
-    (r"grok.*4", 256_000, 128_000),
-    (r"grok.*3", 131_000, 64_000),
+    (r"gpt.*5\.4", 768_000, 256_000),       # gpt-5.4
+    (r"gpt.*5\.2", 256_000, 128_000),          # gpt-5.2
+    (r"gpt.*4o", 128_000, 64_000),          # ChatGPT 4o / 4o mini / 4o image
     # DeepSeek
-    (r"deepseek", 128_000, 64_000),
+    (r"deepseek", 1_000, 5_000),         # DeepSeek
     # Qwen
-    (r"qwen", 128_000, 64_000),
+    (r"qwen", 128_000, 64_000),             # Qwen
     # GLM
-    (r"glm", 128_000, 64_000),
+    (r"glm", 128_000, 64_000),              # GLM
     # Kimi
-    (r"kimi", 128_000, 64_000),
-    # Default fallback (always last)
+    (r"kimi", 128_000, 64_000),             # Kimi
+    # Default fallback: Grok, Minimax, nano banana, Seedream, etc.
     (r".*", 128_000, 64_000),
 ]
 
 # Known routing prefixes to strip before pattern matching.
-# These are channel/provider prefixes used internally.
+# Only prefixes used by currently active model channels.
 ROUTING_PREFIXES = [
-    "reverse.",
-    "server2.",
-    "S3.",
-    "s3.",
-    "TBAI.",
-    "tbai.",
-    "B4U.",
-    "b4u.",
-    "x666.",
-    "hlwy.",
-    "kkyyxx.",
-    "xmdbd.",
-    "sdwfger.",
-    "xiangcao.",
-    "aioec.",
-    "aiapi.",
-    "privnode.",
-    "gyapi.",
-    "V.",
-    "elysia.",
-    "baozi.",
-    "ThatAPI.",
-    "net-",
-    "asdasd.",
-    "openai_deepresearch.",
     "openai_responses.",
-    "openai_image_generation.",
     "claude_messages.",
     "chat_model_integration.",
     "gemini_chat.",

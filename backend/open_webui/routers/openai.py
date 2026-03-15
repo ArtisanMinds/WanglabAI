@@ -953,7 +953,7 @@ async def generate_chat_completion(
     # This prevents holding a connection during the entire LLM call (30-60+ seconds),
     # which would exhaust the connection pool under concurrent load.
 
-    check_credit_by_user_id(user_id=user.id, form_data=form_data)
+    check_credit_by_user_id(user_id=user.id, form_data=form_data, request=request)
 
     if BYPASS_MODEL_ACCESS_CONTROL:
         bypass_filter = True
@@ -1185,7 +1185,9 @@ async def embeddings(request: Request, form_data: dict, user):
 
     # check credit
     if user:
-        check_credit_by_user_id(user_id=user.id, form_data={}, is_embedding=True)
+        check_credit_by_user_id(
+            user_id=user.id, form_data={}, request=request, is_embedding=True
+        )
 
     idx = 0
     # Prepare payload/body

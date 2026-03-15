@@ -7,7 +7,6 @@
 	import { formatFileSize, getLineCount } from '$lib/utils';
 	import { WEBUI_API_BASE_URL } from '$lib/constants';
 	import { settings } from '$lib/stores';
-	import { getKnowledgeById } from '$lib/apis/knowledge';
 	import { getFileById, getFileContentById } from '$lib/apis/files';
 
 	import CodeBlock from '$lib/components/chat/Messages/CodeBlock.svelte';
@@ -20,7 +19,6 @@
 
 	import Modal from './Modal.svelte';
 	import XMark from '../icons/XMark.svelte';
-	import Switch from './Switch.svelte';
 	import Tooltip from './Tooltip.svelte';
 	import dayjs from 'dayjs';
 	import Spinner from './Spinner.svelte';
@@ -33,7 +31,6 @@
 	export let show = false;
 	export let edit = false;
 
-	let enableFullContent = false;
 	let loading = false;
 
 	let isPDF = false;
@@ -216,19 +213,7 @@
 	const loadContent = async () => {
 		selectedTab = '';
 		expandedContent = false;
-		if (item?.type === 'collection') {
-			loading = true;
-
-			const knowledge = await getKnowledgeById(localStorage.token, item.id).catch((e) => {
-				console.error('Error fetching knowledge base:', e);
-				return null;
-			});
-
-			if (knowledge) {
-				item.files = knowledge.files || [];
-			}
-			loading = false;
-		} else if (item?.type === 'file') {
+		if (item?.type === 'file') {
 			loading = true;
 
 			const file = await getFileById(localStorage.token, item.id).catch((e) => {
@@ -263,9 +248,6 @@
 
 	onMount(() => {
 		console.log(item);
-		if (item?.context === 'full') {
-			enableFullContent = true;
-		}
 
 		return () => {
 			pzInstance?.dispose();
@@ -355,40 +337,7 @@
 							</div>
 						{/if}
 
-						{#if item?.knowledge}
-							<div class="capitalize shrink-0">
-								{$i18n.t('Knowledge Base')}
-							</div>
-						{/if}
 					</div>
-
-					{#if edit}
-						<div class=" self-end">
-							<Tooltip
-								content={enableFullContent
-									? $i18n.t(
-											'Inject the entire content as context for comprehensive processing, this is recommended for complex queries.'
-										)
-									: $i18n.t(
-											'Default to segmented retrieval for focused and relevant content extraction, this is recommended for most cases.'
-										)}
-							>
-								<div class="flex items-center gap-1.5 text-xs">
-									{#if enableFullContent}
-										{$i18n.t('Using Entire Document')}
-									{:else}
-										{$i18n.t('Using Focused Retrieval')}
-									{/if}
-									<Switch
-										bind:state={enableFullContent}
-										on:change={(e) => {
-											item.context = e.detail ? 'full' : undefined;
-										}}
-									/>
-								</div>
-							</Tooltip>
-						</div>
-					{/if}
 				</div>
 			</div>
 		</div>

@@ -71,7 +71,6 @@
 						<!-- {$i18n.t('Message')} -->
 
 						<!-- {$i18n.t('New Chat')} -->
-						<!-- {$i18n.t('New Temporary Chat')} -->
 						<!-- {$i18n.t('Delete Chat')} -->
 						<!-- {$i18n.t('Open Model Selector')} -->
 						<!-- {$i18n.t('Toggle Dictation')} -->

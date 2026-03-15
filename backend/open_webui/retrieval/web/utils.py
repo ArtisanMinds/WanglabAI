@@ -38,6 +38,7 @@ from open_webui.config import (
     FIRECRAWL_API_KEY,
     FIRECRAWL_TIMEOUT,
     TAVILY_API_KEY,
+    TAVILY_API_BASE_URL,
     TAVILY_EXTRACT_DEPTH,
     EXTERNAL_WEB_LOADER_URL,
     EXTERNAL_WEB_LOADER_API_KEY,
@@ -326,6 +327,7 @@ class SafeTavilyLoader(BaseLoader, RateLimitMixin, URLProcessingMixin):
         web_paths: Union[str, List[str]],
         api_key: str,
         extract_depth: Literal["basic", "advanced"] = "basic",
+        api_base_url: Optional[str] = None,
         continue_on_failure: bool = True,
         requests_per_second: Optional[float] = None,
         verify_ssl: bool = True,
@@ -338,6 +340,7 @@ class SafeTavilyLoader(BaseLoader, RateLimitMixin, URLProcessingMixin):
             web_paths: List of URLs/paths to process.
             api_key: The Tavily API key.
             extract_depth: Depth of extraction ("basic" or "advanced").
+            api_base_url: Base URL for the Tavily API.
             continue_on_failure: Whether to continue if extraction of a URL fails.
             requests_per_second: Number of requests per second to limit to.
             verify_ssl: If True, verify SSL certificates.
@@ -359,6 +362,7 @@ class SafeTavilyLoader(BaseLoader, RateLimitMixin, URLProcessingMixin):
         self.web_paths = web_paths if isinstance(web_paths, list) else [web_paths]
         self.api_key = api_key
         self.extract_depth = extract_depth
+        self.api_base_url = api_base_url
         self.continue_on_failure = continue_on_failure
         self.verify_ssl = verify_ssl
         self.trust_env = trust_env
@@ -389,6 +393,7 @@ class SafeTavilyLoader(BaseLoader, RateLimitMixin, URLProcessingMixin):
                 urls=valid_urls,
                 api_key=self.api_key,
                 extract_depth=self.extract_depth,
+                api_base_url=self.api_base_url or "https://api.tavily.com",
                 continue_on_failure=self.continue_on_failure,
             )
             yield from loader.lazy_load()
@@ -421,6 +426,7 @@ class SafeTavilyLoader(BaseLoader, RateLimitMixin, URLProcessingMixin):
                 urls=valid_urls,
                 api_key=self.api_key,
                 extract_depth=self.extract_depth,
+                api_base_url=self.api_base_url or "https://api.tavily.com",
                 continue_on_failure=self.continue_on_failure,
             )
             async for document in loader.alazy_load():
@@ -709,6 +715,7 @@ def get_web_loader(
     if WEB_LOADER_ENGINE.value == "tavily":
         WebLoaderClass = SafeTavilyLoader
         web_loader_args["api_key"] = TAVILY_API_KEY.value
+        web_loader_args["api_base_url"] = TAVILY_API_BASE_URL.value
         web_loader_args["extract_depth"] = TAVILY_EXTRACT_DEPTH.value
 
     if WEB_LOADER_ENGINE.value == "external":

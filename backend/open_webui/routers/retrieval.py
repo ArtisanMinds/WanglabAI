@@ -1,29 +1,19 @@
-import json
 import logging
-import mimetypes
 import os
 import shutil
 import asyncio
 
-import re
 import uuid
-from datetime import datetime
-from pathlib import Path
-from typing import Iterator, List, Optional, Sequence, Union
+from typing import List, Optional, Union
 
 from fastapi import (
     Depends,
-    FastAPI,
     Query,
-    File,
-    Form,
     HTTPException,
-    UploadFile,
     Request,
     status,
     APIRouter,
 )
-from fastapi.middleware.cors import CORSMiddleware
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 import tiktoken
@@ -38,7 +28,6 @@ from langchain_core.documents import Document
 
 from open_webui.models.files import FileModel, FileUpdateForm, Files
 from open_webui.utils.access_control.files import has_access_to_file
-from open_webui.models.knowledge import Knowledges
 from open_webui.storage.provider import Storage
 from open_webui.internal.db import get_session, get_db
 from sqlalchemy.orm import Session
@@ -48,7 +37,6 @@ from open_webui.retrieval.vector.factory import VECTOR_DB_CLIENT
 
 # Document loaders
 from open_webui.retrieval.loaders.main import Loader
-from open_webui.retrieval.loaders.youtube import YoutubeLoader
 
 # Web search engines
 from open_webui.retrieval.web.main import SearchResult
@@ -559,6 +547,7 @@ async def get_rag_config(request: Request, user=Depends(get_admin_user)):
             "SERPLY_API_KEY": request.app.state.config.SERPLY_API_KEY,
             "DDGS_BACKEND": request.app.state.config.DDGS_BACKEND,
             "TAVILY_API_KEY": request.app.state.config.TAVILY_API_KEY,
+            "TAVILY_API_BASE_URL": request.app.state.config.TAVILY_API_BASE_URL,
             "SEARCHAPI_API_KEY": request.app.state.config.SEARCHAPI_API_KEY,
             "SEARCHAPI_ENGINE": request.app.state.config.SEARCHAPI_ENGINE,
             "SERPAPI_API_KEY": request.app.state.config.SERPAPI_API_KEY,
@@ -568,6 +557,7 @@ async def get_rag_config(request: Request, user=Depends(get_admin_user)):
             "BING_SEARCH_V7_ENDPOINT": request.app.state.config.BING_SEARCH_V7_ENDPOINT,
             "BING_SEARCH_V7_SUBSCRIPTION_KEY": request.app.state.config.BING_SEARCH_V7_SUBSCRIPTION_KEY,
             "EXA_API_KEY": request.app.state.config.EXA_API_KEY,
+            "EXA_API_BASE_URL": request.app.state.config.EXA_API_BASE_URL,
             "PERPLEXITY_API_KEY": request.app.state.config.PERPLEXITY_API_KEY,
             "PERPLEXITY_MODEL": request.app.state.config.PERPLEXITY_MODEL,
             "PERPLEXITY_SEARCH_CONTEXT_USAGE": request.app.state.config.PERPLEXITY_SEARCH_CONTEXT_USAGE,
@@ -626,6 +616,7 @@ class WebConfig(BaseModel):
     SERPLY_API_KEY: Optional[str] = None
     DDGS_BACKEND: Optional[str] = None
     TAVILY_API_KEY: Optional[str] = None
+    TAVILY_API_BASE_URL: Optional[str] = None
     SEARCHAPI_API_KEY: Optional[str] = None
     SEARCHAPI_ENGINE: Optional[str] = None
     SERPAPI_API_KEY: Optional[str] = None
@@ -635,6 +626,7 @@ class WebConfig(BaseModel):
     BING_SEARCH_V7_ENDPOINT: Optional[str] = None
     BING_SEARCH_V7_SUBSCRIPTION_KEY: Optional[str] = None
     EXA_API_KEY: Optional[str] = None
+    EXA_API_BASE_URL: Optional[str] = None
     PERPLEXITY_API_KEY: Optional[str] = None
     PERPLEXITY_MODEL: Optional[str] = None
     PERPLEXITY_SEARCH_CONTEXT_USAGE: Optional[str] = None
@@ -1149,6 +1141,7 @@ async def update_rag_config(
         request.app.state.config.SERPLY_API_KEY = form_data.web.SERPLY_API_KEY
         request.app.state.config.DDGS_BACKEND = form_data.web.DDGS_BACKEND
         request.app.state.config.TAVILY_API_KEY = form_data.web.TAVILY_API_KEY
+        request.app.state.config.TAVILY_API_BASE_URL = form_data.web.TAVILY_API_BASE_URL
         request.app.state.config.SEARCHAPI_API_KEY = form_data.web.SEARCHAPI_API_KEY
         request.app.state.config.SEARCHAPI_ENGINE = form_data.web.SEARCHAPI_ENGINE
         request.app.state.config.SERPAPI_API_KEY = form_data.web.SERPAPI_API_KEY
@@ -1162,6 +1155,7 @@ async def update_rag_config(
             form_data.web.BING_SEARCH_V7_SUBSCRIPTION_KEY
         )
         request.app.state.config.EXA_API_KEY = form_data.web.EXA_API_KEY
+        request.app.state.config.EXA_API_BASE_URL = form_data.web.EXA_API_BASE_URL
         request.app.state.config.PERPLEXITY_API_KEY = form_data.web.PERPLEXITY_API_KEY
         request.app.state.config.PERPLEXITY_MODEL = form_data.web.PERPLEXITY_MODEL
         request.app.state.config.PERPLEXITY_SEARCH_CONTEXT_USAGE = (
@@ -1314,6 +1308,7 @@ async def update_rag_config(
             "SERPER_API_KEY": request.app.state.config.SERPER_API_KEY,
             "SERPLY_API_KEY": request.app.state.config.SERPLY_API_KEY,
             "TAVILY_API_KEY": request.app.state.config.TAVILY_API_KEY,
+            "TAVILY_API_BASE_URL": request.app.state.config.TAVILY_API_BASE_URL,
             "SEARCHAPI_API_KEY": request.app.state.config.SEARCHAPI_API_KEY,
             "SEARCHAPI_ENGINE": request.app.state.config.SEARCHAPI_ENGINE,
             "SERPAPI_API_KEY": request.app.state.config.SERPAPI_API_KEY,
@@ -1323,6 +1318,7 @@ async def update_rag_config(
             "BING_SEARCH_V7_ENDPOINT": request.app.state.config.BING_SEARCH_V7_ENDPOINT,
             "BING_SEARCH_V7_SUBSCRIPTION_KEY": request.app.state.config.BING_SEARCH_V7_SUBSCRIPTION_KEY,
             "EXA_API_KEY": request.app.state.config.EXA_API_KEY,
+            "EXA_API_BASE_URL": request.app.state.config.EXA_API_BASE_URL,
             "PERPLEXITY_API_KEY": request.app.state.config.PERPLEXITY_API_KEY,
             "PERPLEXITY_MODEL": request.app.state.config.PERPLEXITY_MODEL,
             "PERPLEXITY_SEARCH_CONTEXT_USAGE": request.app.state.config.PERPLEXITY_SEARCH_CONTEXT_USAGE,
@@ -1662,7 +1658,6 @@ def process_file(
 ):
     """
     Process a file and save its content to the vector database.
-    Process a file and save its content to the vector database.
     Note: granular session management is used to prevent connection pool exhaustion.
     The session is committed before external API calls, and updates use a fresh session.
     """
@@ -1808,10 +1803,16 @@ def process_file(
                     ]
                 text_content = " ".join([doc.page_content for doc in docs])
 
-            log.debug(f"text_content: {text_content}")
+            log.debug(f"text_content: {text_content[:200]}..." if len(text_content) > 200 else f"text_content: {text_content}")
+
+            # Estimate tokens using tiktoken encoder (accurate, same as credit calculator)
+            from open_webui.utils.credit.usage import calculator
+            _enc = calculator.get_encoder("gpt-4o")
+            estimated_tokens = max(1, len(_enc.encode(text_content)))
+
             Files.update_file_data_by_id(
                 file.id,
-                {"content": text_content},
+                {"content": text_content, "estimated_tokens": estimated_tokens},
                 db=db,
             )
             hash = calculate_sha256_string(text_content)
@@ -2181,6 +2182,7 @@ def search_web(
                 query,
                 request.app.state.config.WEB_SEARCH_RESULT_COUNT,
                 request.app.state.config.WEB_SEARCH_DOMAIN_FILTER_LIST,
+                api_base_url=request.app.state.config.TAVILY_API_BASE_URL,
             )
         else:
             raise Exception("No TAVILY_API_KEY found in environment variables")
@@ -2191,6 +2193,7 @@ def search_web(
                 query,
                 request.app.state.config.WEB_SEARCH_RESULT_COUNT,
                 request.app.state.config.WEB_SEARCH_DOMAIN_FILTER_LIST,
+                api_base_url=request.app.state.config.EXA_API_BASE_URL,
             )
         else:
             raise Exception("No EXA_API_KEY found in environment variables")
@@ -2250,13 +2253,6 @@ def search_web(
             raise Exception(
                 "AZURE_AI_SEARCH_API_KEY, AZURE_AI_SEARCH_ENDPOINT, and AZURE_AI_SEARCH_INDEX_NAME are required for Azure AI Search"
             )
-    elif engine == "exa":
-        return search_exa(
-            request.app.state.config.EXA_API_KEY,
-            query,
-            request.app.state.config.WEB_SEARCH_RESULT_COUNT,
-            request.app.state.config.WEB_SEARCH_DOMAIN_FILTER_LIST,
-        )
     elif engine == "perplexity":
         return search_perplexity(
             request.app.state.config.PERPLEXITY_API_KEY,
@@ -2714,7 +2710,6 @@ def delete_entries_from_collection(
 @router.post("/reset/db")
 def reset_vector_db(user=Depends(get_admin_user), db: Session = Depends(get_session)):
     VECTOR_DB_CLIENT.reset()
-    Knowledges.delete_all_knowledge(db=db)
 
 
 @router.post("/reset/uploads")

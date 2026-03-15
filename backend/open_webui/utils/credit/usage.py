@@ -51,19 +51,20 @@ class Calculator:
         model_prefix_to_remove: str = "",
         default_model_for_encoding: str = "gpt-4o",
     ) -> Encoding:
-        # remove prefix
         model_id_ops = model_id
-        if model_prefix_to_remove:
-            model_id_ops = model_id.lstrip(model_prefix_to_remove)
-        # load from cache
+        if model_prefix_to_remove and model_id.startswith(model_prefix_to_remove):
+            model_id_ops = model_id[len(model_prefix_to_remove) :]
+
         if model_id_ops in self._encoder:
             return self._encoder[model_id_ops]
-        # load from tiktoken
+
         try:
-            self._encoder[model_id_ops] = tiktoken.encoding_for_model(model_id_ops)
+            encoder = tiktoken.encoding_for_model(model_id_ops)
         except KeyError:
             return self.get_encoder(default_model_for_encoding)
-        return self.get_encoder(model_id)
+
+        self._encoder[model_id_ops] = encoder
+        return encoder
 
     def calculate_usage(
         self,

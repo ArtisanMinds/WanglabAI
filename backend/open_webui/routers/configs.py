@@ -599,7 +599,6 @@ async def get_banners(
 
 class UsageConfigForm(BaseModel):
     CREDIT_NO_CHARGE_EMPTY_RESPONSE: bool = Field(default=False)
-    CREDIT_NO_CREDIT_MSG: str = Field(default="余额不足，请联系管理员")
     CREDIT_DEFAULT_CREDIT: float = Field(default=0, ge=0)
     USAGE_CALCULATE_MODEL_PREFIX_TO_REMOVE: str = Field(default="")
     USAGE_DEFAULT_ENCODING_MODEL: str = Field(default="gpt-4o")
@@ -616,7 +615,6 @@ class UsageConfigForm(BaseModel):
 async def get_usage_config(request: Request, _=Depends(get_admin_user)):
     return {
         "CREDIT_NO_CHARGE_EMPTY_RESPONSE": request.app.state.config.CREDIT_NO_CHARGE_EMPTY_RESPONSE,
-        "CREDIT_NO_CREDIT_MSG": request.app.state.config.CREDIT_NO_CREDIT_MSG,
         "CREDIT_DEFAULT_CREDIT": request.app.state.config.CREDIT_DEFAULT_CREDIT,
         "USAGE_CALCULATE_MODEL_PREFIX_TO_REMOVE": request.app.state.config.USAGE_CALCULATE_MODEL_PREFIX_TO_REMOVE,
         "USAGE_DEFAULT_ENCODING_MODEL": request.app.state.config.USAGE_DEFAULT_ENCODING_MODEL,
@@ -637,7 +635,6 @@ async def set_usage_config(
     request.app.state.config.CREDIT_NO_CHARGE_EMPTY_RESPONSE = (
         form_data.CREDIT_NO_CHARGE_EMPTY_RESPONSE
     )
-    request.app.state.config.CREDIT_NO_CREDIT_MSG = form_data.CREDIT_NO_CREDIT_MSG
     request.app.state.config.CREDIT_DEFAULT_CREDIT = form_data.CREDIT_DEFAULT_CREDIT
     request.app.state.config.USAGE_CALCULATE_MODEL_PREFIX_TO_REMOVE = (
         form_data.USAGE_CALCULATE_MODEL_PREFIX_TO_REMOVE
@@ -669,7 +666,6 @@ async def set_usage_config(
 
     return {
         "CREDIT_NO_CHARGE_EMPTY_RESPONSE": request.app.state.config.CREDIT_NO_CHARGE_EMPTY_RESPONSE,
-        "CREDIT_NO_CREDIT_MSG": request.app.state.config.CREDIT_NO_CREDIT_MSG,
         "CREDIT_DEFAULT_CREDIT": request.app.state.config.CREDIT_DEFAULT_CREDIT,
         "USAGE_CALCULATE_MODEL_PREFIX_TO_REMOVE": request.app.state.config.USAGE_CALCULATE_MODEL_PREFIX_TO_REMOVE,
         "USAGE_DEFAULT_ENCODING_MODEL": request.app.state.config.USAGE_DEFAULT_ENCODING_MODEL,

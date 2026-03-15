@@ -43,17 +43,6 @@
 						<Switch bind:state={config.CREDIT_NO_CHARGE_EMPTY_RESPONSE} />
 					</div>
 
-					<div class="flex w-full justify-between">
-						<div class="self-center text-xs font-medium">{$i18n.t('No Credit Message')}</div>
-					</div>
-					<div class="flex mt-2 space-x-2">
-						<input
-							class="w-full rounded-lg py-2 px-4 text-sm bg-gray-50 dark:text-gray-300 dark:bg-gray-850 outline-hidden"
-							bind:value={config.CREDIT_NO_CREDIT_MSG}
-							required
-						/>
-					</div>
-
 					<div class="flex mt-2 w-full justify-between">
 						<div class="self-center text-xs font-medium">{$i18n.t('Default Credit for User')}</div>
 					</div>

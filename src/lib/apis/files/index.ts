@@ -62,26 +62,29 @@ export const uploadFile = async (
 
 					for (const line of lines) {
 						if (line !== '') {
-							console.log(line);
 							if (line === 'data: [DONE]') {
-								console.log(line);
-							} else {
-								let data = JSON.parse(line.replace(/^data: /, ''));
-								console.log(data);
+								continue;
+							}
 
-								if (data?.error) {
-									console.error(data.error);
-									res.error = data.error;
-								}
+							let data = JSON.parse(line.replace(/^data: /, ''));
 
-								if (res?.data) {
-									res.data = data;
-								}
+							if (data?.error) {
+								console.error(data.error);
+								res.error = data.error;
+							}
+
+							if (data?.estimated_tokens && res) {
+								if (!res.data) res.data = {};
+								res.data.estimated_tokens = data.estimated_tokens;
+							}
+
+							if (res?.data) {
+								res.data = { ...res.data, ...data };
 							}
 						}
 					}
 				} catch (error) {
-					console.log(error);
+					console.error('Failed to parse file processing event', error);
 				}
 			}
 		}

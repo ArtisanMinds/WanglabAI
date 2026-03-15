@@ -2,11 +2,11 @@ import base64
 import math
 from decimal import Decimal
 from io import BytesIO
-from typing import Optional, Union, Tuple
+from typing import Any, Optional, Union, Tuple
 
 import httpx
 from PIL import Image
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 from pydantic import BaseModel
 
 from open_webui.config import (
@@ -16,12 +16,59 @@ from open_webui.config import (
     USAGE_CALCULATE_FEATURE_TOOL_SERVER_PRICE,
     USAGE_CALCULATE_DEFAULT_TOKEN_PRICE,
     USAGE_CALCULATE_DEFAULT_REQUEST_PRICE,
-    CREDIT_NO_CREDIT_MSG,
     USAGE_CALCULATE_DEFAULT_EMBEDDING_PRICE,
 )
 from open_webui.models.chats import Chats
 from open_webui.models.credits import Credits
 from open_webui.models.models import Models, ModelModel
+
+
+DEFAULT_NO_CREDIT_MESSAGE_ZH = "余额不足，请联系管理员"
+DEFAULT_NO_CREDIT_MESSAGE_EN = (
+    "Insufficient balance. Please contact the administrator."
+)
+
+
+def _coerce_dict(value: Any) -> dict:
+    if isinstance(value, BaseModel):
+        return value.model_dump(exclude_none=True)
+    if isinstance(value, dict):
+        return value
+    return {}
+
+
+def _iter_locale_candidates(
+    request: Optional[Request] = None, metadata: Optional[dict] = None
+) -> list[str]:
+    locales: list[str] = []
+
+    if request is not None:
+        accept_language = request.headers.get("accept-language", "")
+        locales.extend(
+            part.split(";")[0].strip().lower().replace("_", "-")
+            for part in accept_language.split(",")
+            if part.strip()
+        )
+
+    metadata = _coerce_dict(metadata)
+    for key in ("locale", "language", "lang"):
+        value = metadata.get(key)
+        if isinstance(value, str) and value.strip():
+            locales.append(value.strip().lower().replace("_", "-"))
+
+    return locales
+
+
+def get_no_credit_message(
+    request: Optional[Request] = None, metadata: Optional[dict] = None
+) -> str:
+    for locale in _iter_locale_candidates(request=request, metadata=metadata):
+        if locale.startswith("zh") or "chinese" in locale or "中文" in locale:
+            return DEFAULT_NO_CREDIT_MESSAGE_ZH
+        if locale:
+            return DEFAULT_NO_CREDIT_MESSAGE_EN
+
+    return DEFAULT_NO_CREDIT_MESSAGE_ZH
 
 
 def get_model_price(
@@ -180,8 +227,13 @@ def is_free_request(model_price: list, form_data: dict) -> bool:
 
 
 def check_credit_by_user_id(
-    user_id: str, form_data: dict, is_embedding: bool = False
+    user_id: str,
+    form_data: dict,
+    request: Optional[Request] = None,
+    is_embedding: bool = False,
 ) -> None:
+    form_data = _coerce_dict(form_data)
+
     # load model
     model_id = form_data.get("model") or form_data.get("model_id") or ""
     model = Models.get_model_by_id(model_id)
@@ -212,7 +264,8 @@ def check_credit_by_user_id(
     ):
         return
     # load credit
-    metadata = form_data.get("metadata") or form_data
+    metadata = _coerce_dict(form_data.get("metadata")) or form_data
+    no_credit_message = get_no_credit_message(request=request, metadata=metadata)
     credit = Credits.init_credit_by_user_id(user_id=user_id)
     # check for credit
     if credit is None or credit.credit <= 0 or credit.credit < minimum_credit:
@@ -223,9 +276,9 @@ def check_credit_by_user_id(
                 Chats.upsert_message_to_chat_by_id_and_message_id(
                     chat_id,
                     message_id,
-                    {"error": {"content": CREDIT_NO_CREDIT_MSG.value}},
+                    {"error": {"content": no_credit_message}},
                 )
-        raise HTTPException(status_code=403, detail=CREDIT_NO_CREDIT_MSG.value)
+        raise HTTPException(status_code=403, detail=no_credit_message)
 
 
 class ImageURL(BaseModel):

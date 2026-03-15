@@ -35,7 +35,6 @@ from open_webui.config import (
     DEFAULT_EMOJI_GENERATION_PROMPT_TEMPLATE,
     DEFAULT_MOA_GENERATION_PROMPT_TEMPLATE,
     DEFAULT_VOICE_MODE_PROMPT_TEMPLATE,
-    CREDIT_NO_CREDIT_MSG,
 )
 
 log = logging.getLogger(__name__)
@@ -181,7 +180,7 @@ async def update_task_config(
 async def generate_title(
     request: Request, form_data: dict, user=Depends(get_verified_user)
 ):
-    check_credit_by_user_id(user_id=user.id, form_data=form_data)
+    check_credit_by_user_id(user_id=user.id, form_data=form_data, request=request)
 
     if not request.app.state.config.ENABLE_TITLE_GENERATION:
         return JSONResponse(
@@ -266,7 +265,7 @@ async def generate_title(
 async def generate_follow_ups(
     request: Request, form_data: dict, user=Depends(get_verified_user)
 ):
-    check_credit_by_user_id(user_id=user.id, form_data=form_data)
+    check_credit_by_user_id(user_id=user.id, form_data=form_data, request=request)
 
     if not request.app.state.config.ENABLE_FOLLOW_UP_GENERATION:
         return JSONResponse(
@@ -340,7 +339,7 @@ async def generate_follow_ups(
 async def generate_chat_tags(
     request: Request, form_data: dict, user=Depends(get_verified_user)
 ):
-    check_credit_by_user_id(user_id=user.id, form_data=form_data)
+    check_credit_by_user_id(user_id=user.id, form_data=form_data, request=request)
 
     if not request.app.state.config.ENABLE_TAGS_GENERATION:
         return JSONResponse(
@@ -414,7 +413,7 @@ async def generate_chat_tags(
 async def generate_image_prompt(
     request: Request, form_data: dict, user=Depends(get_verified_user)
 ):
-    check_credit_by_user_id(user_id=user.id, form_data=form_data)
+    check_credit_by_user_id(user_id=user.id, form_data=form_data, request=request)
 
     if getattr(request.state, "direct", False) and hasattr(request.state, "model"):
         models = {
@@ -482,7 +481,7 @@ async def generate_image_prompt(
 async def generate_queries(
     request: Request, form_data: dict, user=Depends(get_verified_user)
 ):
-    check_credit_by_user_id(user_id=user.id, form_data=form_data)
+    check_credit_by_user_id(user_id=user.id, form_data=form_data, request=request)
 
     type = form_data.get("type")
     if type == "web_search":
@@ -567,7 +566,7 @@ async def generate_queries(
 async def generate_autocompletion(
     request: Request, form_data: dict, user=Depends(get_verified_user)
 ):
-    check_credit_by_user_id(user_id=user.id, form_data=form_data)
+    check_credit_by_user_id(user_id=user.id, form_data=form_data, request=request)
 
     if not request.app.state.config.ENABLE_AUTOCOMPLETE_GENERATION:
         raise HTTPException(
@@ -655,7 +654,7 @@ async def generate_autocompletion(
 async def generate_emoji(
     request: Request, form_data: dict, user=Depends(get_verified_user)
 ):
-    check_credit_by_user_id(user_id=user.id, form_data=form_data)
+    check_credit_by_user_id(user_id=user.id, form_data=form_data, request=request)
 
     if getattr(request.state, "direct", False) and hasattr(request.state, "model"):
         models = {
@@ -724,7 +723,7 @@ async def generate_emoji(
 async def generate_moa_response(
     request: Request, form_data: dict, user=Depends(get_verified_user)
 ):
-    check_credit_by_user_id(user_id=user.id, form_data=form_data)
+    check_credit_by_user_id(user_id=user.id, form_data=form_data, request=request)
 
     if getattr(request.state, "direct", False) and hasattr(request.state, "model"):
         models = {

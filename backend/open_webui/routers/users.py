@@ -196,7 +196,6 @@ async def get_user_permissisions(
 ############################
 class WorkspacePermissions(BaseModel):
     models: bool = False
-    knowledge: bool = False
     prompts: bool = False
     tools: bool = False
     skills: bool = False
@@ -211,8 +210,6 @@ class WorkspacePermissions(BaseModel):
 class SharingPermissions(BaseModel):
     models: bool = False
     public_models: bool = False
-    knowledge: bool = False
-    public_knowledge: bool = False
     prompts: bool = False
     public_prompts: bool = False
     tools: bool = False
@@ -245,21 +242,17 @@ class ChatPermissions(BaseModel):
     tts: bool = True
     call: bool = True
     multiple_models: bool = True
-    temporary: bool = True
-    temporary_enforced: bool = False
 
 
 class FeaturesPermissions(BaseModel):
     api_keys: bool = False
     notes: bool = True
-    channels: bool = True
     folders: bool = True
     direct_tool_servers: bool = False
 
     web_search: bool = True
     image_generation: bool = True
     code_interpreter: bool = True
-    memories: bool = True
 
 
 class SettingsPermissions(BaseModel):

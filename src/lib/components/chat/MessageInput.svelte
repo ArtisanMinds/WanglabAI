@@ -15,7 +15,6 @@
 
 	import { createPicker, getAuthToken } from '$lib/utils/google-drive-picker';
 	import { pickAndDownloadFile } from '$lib/utils/onedrive-file-picker';
-	// KokoroWorker removed in 0.4.0 (voice mode removed)
 
 	const dispatch = createEventDispatcher();
 
@@ -30,15 +29,13 @@
 		terminalServers,
 		user as _user,
 		showSettings,
-		selectedTerminalId,
-		temporaryChatEnabled
+		selectedTerminalId
 	} from '$lib/stores';
 
 	import {
 		convertHeicToJpeg,
 		compressImage,
 		createMessagesList,
-		extractContentFromFile,
 		extractCurlyBraceWords,
 		extractInputVariables,
 		getAge,
@@ -51,7 +48,6 @@
 	} from '$lib/utils';
 	import { uploadFile } from '$lib/apis/files';
 	import { generateAutoCompletion } from '$lib/apis';
-	import { deleteFileById } from '$lib/apis/files';
 	import { getSessionUser } from '$lib/apis/auths';
 	import { getTools } from '$lib/apis/tools';
 
@@ -89,8 +85,13 @@
 
 	import { DropdownMenu } from 'bits-ui';
 	import { flyAndScale } from '$lib/utils/transitions';
-	import { estimateTokens } from '$lib/utils/tokenEstimation';
-	import { getContextLimits } from '$lib/stores/contextLimits';
+	import {
+		estimateFileTokens,
+		estimateTokens,
+		getAttachmentContentType,
+		isImageAttachment
+	} from '$lib/utils/tokenEstimation';
+	import { getContextLimits, fetchContextLimits } from '$lib/stores/contextLimits';
 
 	import CommandSuggestionList from './MessageInput/CommandSuggestionList.svelte';
 	import Knobs from '../icons/Knobs.svelte';
@@ -111,7 +112,9 @@
 
 	export let autoScroll = false;
 	export let generating = false;
-	export let uploadPending = false;
+
+	// Derived: true when any file (including images) is still uploading
+	$: uploadPending = files.some((f) => f.status === 'uploading');
 
 	export let atSelectedModel: Model | undefined = undefined;
 	export let selectedModels: [''];
@@ -124,6 +127,7 @@
 
 	export let prompt = '';
 	export let files = [];
+	export let chatFiles = [];
 
 	export let selectedToolIds = [];
 	export let selectedFilterIds = [];
@@ -209,6 +213,15 @@
 	let selectedValvesType = 'tool'; // 'tool' or 'function'
 	let selectedValvesItemId = null;
 	let integrationsMenuCloseOnOutsideClick = true;
+	$: trimmedPrompt = String(prompt ?? '').trim();
+	$: hasPromptText = trimmedPrompt.length > 0;
+	$: canSubmitMessage = hasPromptText && !uploadPending;
+
+	const dispatchSubmitIfAllowed = () => {
+		if (hasPromptText) {
+			dispatch('submit', prompt);
+		}
+	};
 
 	$: if (!showValvesModal) {
 		integrationsMenuCloseOnOutsideClick = true;
@@ -232,29 +245,129 @@
 		codeInterpreterEnabled
 	});
 
-	// Token estimation for context budget display
 	$: currentModelId = selectedModelIds?.[0] ?? '';
 	$: contextLimits = getContextLimits(currentModelId);
+	let _fetchingModelId = '';
+	$: if (currentModelId) {
+		const modelId = currentModelId;
+		_fetchingModelId = modelId;
+		fetchContextLimits(localStorage.token, modelId).then((limits) => {
+			// Guard against stale responses from a slower request
+			if (_fetchingModelId === modelId) {
+				contextLimits = limits;
+			}
+		});
+	}
+	const fileTokenCache = new WeakMap<object, { key: string; tokens: number }>();
+	const messageTokenCache = new WeakMap<
+		object,
+		{
+			content: unknown;
+			imageAttachmentKey: string;
+			usageTokens: number;
+			useUsageTokens: boolean;
+			tokens: number;
+		}
+	>();
 	$: promptTokens = estimateTokens(prompt);
-	$: fileTokens = files.reduce((sum, f) => {
-		const content = f?.file?.data?.content || f?.content || '';
-		return sum + estimateTokens(content);
-	}, 0);
+	function _estimateFileTokens(f: any): number {
+		if (!f || typeof f !== 'object') {
+			return estimateFileTokens(f);
+		}
+
+		const content = f?.file?.data?.content ?? f?.content ?? '';
+		const contentSize =
+			typeof content === 'string' ? content.length : Array.isArray(content) ? content.length : 0;
+		const cacheKey = [
+			f?.id ?? f?.itemId ?? f?.url ?? '',
+			f?.type ?? '',
+			getAttachmentContentType(f),
+			Number(f?.file?.data?.estimated_tokens ?? f?.estimated_tokens ?? 0),
+			contentSize
+		].join('|');
+
+		const cached = fileTokenCache.get(f);
+		if (!cached || cached.key !== cacheKey) {
+			const tokens = estimateFileTokens(f);
+			fileTokenCache.set(f, { key: cacheKey, tokens });
+			f._estimatedTokens = tokens;
+			return tokens;
+		}
+
+		f._estimatedTokens = cached.tokens;
+		return cached.tokens;
+	}
+	function _estimateMessageTokens(msg: any): number {
+		if (!msg || typeof msg !== 'object') {
+			return estimateTokens(msg?.content ?? '');
+		}
+
+		const hasMergedContent = msg?.merged?.content != null;
+		const content = msg?.merged?.content ?? msg?.content ?? '';
+		const hasEmbeddedImageParts =
+			Array.isArray(content) && content.some((part) => part?.type === 'image_url');
+		const imageFiles =
+			hasEmbeddedImageParts || !Array.isArray(msg?.files)
+				? []
+				: msg.files.filter((file) => isImageAttachment(file));
+		const imageFileTokens = imageFiles.map((file) => _estimateFileTokens(file));
+		const imageAttachmentKey = imageFiles
+			.map(
+				(file, index) =>
+					`${file?.id ?? file?.itemId ?? file?.url ?? file?.name ?? ''}:${imageFileTokens[index]}`
+			)
+			.join('|');
+		const usageTokens = Number(msg?.usage?.completion_tokens ?? 0);
+		const useUsageTokens =
+			msg?.done === true &&
+			!hasMergedContent &&
+			usageTokens > 0 &&
+			imageAttachmentKey === '' &&
+			!Array.isArray(content);
+
+		const cached = messageTokenCache.get(msg);
+		if (
+			cached &&
+			cached.content === content &&
+			cached.imageAttachmentKey === imageAttachmentKey &&
+			cached.usageTokens === usageTokens &&
+			cached.useUsageTokens === useUsageTokens
+		) {
+			msg._estimatedTokens = cached.tokens;
+			return cached.tokens;
+		}
+
+		const tokens = useUsageTokens
+			? usageTokens
+			: estimateTokens(content) + imageFileTokens.reduce((sum, t) => sum + t, 0);
+
+		messageTokenCache.set(msg, {
+			content,
+			imageAttachmentKey,
+			usageTokens,
+			useUsageTokens,
+			tokens
+		});
+		msg._estimatedTokens = tokens;
+		return tokens;
+	}
+	$: fileTokensList = files.map(_estimateFileTokens);
+	$: fileTokens = fileTokensList.reduce((sum, t) => sum + t, 0);
+	$: chatFileTokensList = chatFiles.map(_estimateFileTokens);
+	$: chatFileTokens = chatFileTokensList.reduce((sum, t) => sum + t, 0);
 	$: historyTokens = (() => {
 		if (!history?.currentId || !history?.messages) return 0;
 		let tokens = 0;
 		let id = history.currentId;
 		while (id && history.messages[id]) {
 			const msg = history.messages[id];
-			if (!msg._estimatedTokens) {
-				msg._estimatedTokens = estimateTokens(msg.content ?? '');
-			}
-			tokens += msg._estimatedTokens;
+			tokens += _estimateMessageTokens(msg);
 			id = msg.parentId;
 		}
 		return tokens;
 	})();
-	$: totalEstimatedTokens = promptTokens + fileTokens + historyTokens;
+	$: totalEstimatedTokens = promptTokens + fileTokens + chatFileTokens + historyTokens;
+	$: overContextWarning = totalEstimatedTokens > contextLimits.max;
 
 	const inputVariableHandler = async (text: string): Promise<string> => {
 		inputVariables = extractInputVariables(text);
@@ -398,8 +511,6 @@
 	};
 
 	const replaceVariables = (variables: Record<string, any>) => {
-		console.log('Replacing variables:', variables);
-
 		const chatInput = document.getElementById('chat-input');
 
 		if (chatInput) {
@@ -684,84 +795,46 @@
 
 		files = [...files, fileItem];
 
-		if (!$temporaryChatEnabled) {
-			try {
-				// If the file is an audio file, provide the language for STT.
-				let metadata = null;
-				if (
-					(file.type.startsWith('audio/') || file.type.startsWith('video/')) &&
-					$settings?.audio?.stt?.language
-				) {
-					metadata = {
-						language: $settings?.audio?.stt?.language
-					};
-				}
-
-				// During the file upload, file content is automatically extracted.
-				const uploadedFile = await uploadFile(localStorage.token, file, metadata, process);
-
-				if (uploadedFile) {
-					console.log('File upload completed:', {
-						id: uploadedFile.id,
-						name: fileItem.name,
-						collection: uploadedFile?.meta?.collection_name
-					});
-
-					if (uploadedFile.error) {
-						console.warn('File upload warning:', uploadedFile.error);
-						toast.warning(uploadedFile.error);
-					}
-
-					fileItem.status = 'uploaded';
-					fileItem.file = uploadedFile;
-					fileItem.id = uploadedFile.id;
-					fileItem.collection_name =
-						uploadedFile?.meta?.collection_name || uploadedFile?.collection_name;
-					fileItem.content_type = uploadedFile.meta?.content_type || uploadedFile.content_type;
-					fileItem.url = `${uploadedFile.id}`;
-
-					files = files;
-				} else {
-					files = files.filter((item) => item?.itemId !== tempItemId);
-				}
-			} catch (e) {
-				toast.error(`${e}`);
-				files = files.filter((item) => item?.itemId !== tempItemId);
+		try {
+			// If the file is an audio file, provide the language for STT.
+			let metadata = null;
+			if (
+				(file.type.startsWith('audio/') || file.type.startsWith('video/')) &&
+				$settings?.audio?.stt?.language
+			) {
+				metadata = {
+					language: $settings?.audio?.stt?.language
+				};
 			}
-		} else {
-			// If temporary chat is enabled, we just add the file to the list without uploading it.
 
-			const content = await extractContentFromFile(file).catch((error) => {
-				toast.error(
-					$i18n.t('Failed to extract content from the file: {{error}}', { error: error })
-				);
-				return null;
-			});
+			// During the file upload, file content is automatically extracted.
+			const uploadedFile = await uploadFile(localStorage.token, file, metadata, process);
 
-			if (content === null) {
-				toast.error($i18n.t('Failed to extract content from the file.'));
-				files = files.filter((item) => item?.itemId !== tempItemId);
-				return null;
-			} else {
-				console.log('Extracted content from file:', {
-					name: file.name,
-					size: file.size,
-					content: content
-				});
+			if (uploadedFile) {
+				if (uploadedFile.error) {
+					console.warn('File upload warning:', uploadedFile.error);
+					toast.warning(uploadedFile.error);
+				}
 
 				fileItem.status = 'uploaded';
-				fileItem.type = 'text';
-				fileItem.content = content;
-				fileItem.id = uuidv4(); // Temporary ID for the file
+				fileItem.file = uploadedFile;
+				fileItem.id = uploadedFile.id;
+				fileItem.collection_name =
+					uploadedFile?.meta?.collection_name || uploadedFile?.collection_name;
+				fileItem.content_type = uploadedFile.meta?.content_type || uploadedFile.content_type;
+				fileItem.url = `${uploadedFile.id}`;
 
 				files = files;
+			} else {
+				files = files.filter((item) => item?.itemId !== tempItemId);
 			}
+		} catch (e) {
+			toast.error(`${e}`);
+			files = files.filter((item) => item?.itemId !== tempItemId);
 		}
 	};
 
 	const inputFilesHandler = async (inputFiles) => {
-		console.log('Input files handler called with:', inputFiles);
-
 		if (
 			($config?.file?.max_count ?? null) !== null &&
 			files.length + inputFiles.length > $config?.file?.max_count
@@ -775,21 +848,10 @@
 		}
 
 		inputFiles.forEach(async (file) => {
-			console.log('Processing file:', {
-				name: file.name,
-				type: file.type,
-				size: file.size,
-				extension: file.name.split('.').at(-1)
-			});
-
 			if (
 				($config?.file?.max_size ?? null) !== null &&
 				file.size > ($config?.file?.max_size ?? 0) * 1024 * 1024
 			) {
-				console.log('File exceeds max size limit:', {
-					fileSize: file.size,
-					maxSize: ($config?.file?.max_size ?? 0) * 1024 * 1024
-				});
 				toast.error(
 					$i18n.t(`File size should not exceed {{maxSize}} MB.`, {
 						maxSize: $config?.file?.max_size
@@ -848,20 +910,10 @@
 					// Compress the image if settings or config require it
 					imageUrl = await compressImageHandler(imageUrl, $settings, $config);
 
-					if ($temporaryChatEnabled) {
-						files = [
-							...files,
-							{
-								type: 'image',
-								url: imageUrl
-							}
-						];
-					} else {
-						const blob = await (await fetch(imageUrl)).blob();
-						const compressedFile = new File([blob], file.name, { type: file.type });
+					const blob = await (await fetch(imageUrl)).blob();
+					const compressedFile = new File([blob], file.name, { type: file.type });
 
-						uploadFileHandler(compressedFile, false);
-					}
+					uploadFileHandler(compressedFile, false);
 				};
 
 				reader.readAsDataURL(file['type'] === 'image/heic' ? await convertHeicToJpeg(file) : file);
@@ -910,12 +962,10 @@
 
 	const onDrop = async (e: DragEvent) => {
 		e.preventDefault();
-		console.log(e);
 
 		if (e.dataTransfer?.files) {
 			const inputFiles = Array.from(e.dataTransfer?.files);
 			if (inputFiles && inputFiles.length > 0) {
-				console.log(inputFiles);
 				inputFilesHandler(inputFiles);
 			}
 		}
@@ -942,7 +992,6 @@
 		}
 
 		if (e.key === 'Escape') {
-			console.log('Escape');
 			dragged = false;
 		}
 	};
@@ -1153,7 +1202,6 @@
 	bind:value={prompt}
 	bind:inputContent
 	onChange={(content) => {
-		console.log(content);
 		chatInputElement?.setContent(content?.json ?? null);
 	}}
 	onClose={async () => {
@@ -1246,7 +1294,7 @@
 								document.getElementById('chat-input')?.focus();
 
 								if ($settings?.speechAutoSend ?? false) {
-									dispatch('submit', prompt);
+									dispatchSubmitIfAllowed();
 								}
 							}}
 						/>
@@ -1254,8 +1302,7 @@
 					<form
 						class="w-full flex flex-col gap-1.5 {recording ? 'hidden' : ''}"
 						on:submit|preventDefault={() => {
-							// check if selectedModels support image input
-							dispatch('submit', prompt);
+							dispatchSubmitIfAllowed();
 						}}
 					>
 						<button
@@ -1284,9 +1331,7 @@
 
 						<div
 							id="message-input-container"
-							class="flex-1 flex flex-col relative w-full shadow-lg rounded-3xl border {$temporaryChatEnabled
-								? 'border-dashed border-gray-100 dark:border-gray-800 hover:border-gray-200 focus-within:border-gray-200 hover:dark:border-gray-700 focus-within:dark:border-gray-700'
-								: ' border-gray-100/30 dark:border-gray-850/30 hover:border-gray-200 focus-within:border-gray-100 hover:dark:border-gray-800 focus-within:dark:border-gray-800'}  transition px-1 bg-white/5 dark:bg-gray-500/5 backdrop-blur-sm dark:text-gray-100"
+							class="flex-1 flex flex-col relative w-full shadow-lg rounded-3xl border border-gray-100/30 dark:border-gray-850/30 hover:border-gray-200 focus-within:border-gray-100 hover:dark:border-gray-800 focus-within:dark:border-gray-800 transition px-1 bg-white/5 dark:bg-gray-500/5 backdrop-blur-sm dark:text-gray-100"
 							dir={$settings?.chatDirection ?? 'auto'}
 						>
 							{#if atSelectedModel !== undefined}
@@ -1392,6 +1437,7 @@
 												name={file.name}
 												type={file.type}
 												size={file?.size}
+												estimatedTokens={file._estimatedTokens ?? 0}
 												loading={file.status === 'uploading'}
 												dismissible={true}
 												edit={true}
@@ -1403,7 +1449,6 @@
 													files = files;
 												}}
 												on:click={() => {
-													console.log(file);
 												}}
 											/>
 										{/if}
@@ -1480,12 +1525,9 @@
 																? createMessagesList(history, history.currentId)
 																: null
 														).catch((error) => {
-															console.log(error);
-
 															return null;
 														});
 
-														console.log(res);
 														return res;
 													}}
 													{suggestions}
@@ -1546,15 +1588,12 @@
 
 																if (enterPressed) {
 																	e.preventDefault();
-																	if (prompt !== '' || files.length > 0) {
-																		dispatch('submit', prompt);
-																	}
+																	dispatchSubmitIfAllowed();
 																}
 															}
 														}
 
 														if (e.key === 'Escape') {
-															console.log('Escape');
 															atSelectedModel = undefined;
 															selectedToolIds = [];
 															selectedFilterIds = [];
@@ -1566,7 +1605,6 @@
 													}}
 													on:paste={async (e) => {
 														e = e.detail.event;
-														console.log(e);
 
 														const clipboardData = e.clipboardData || window.clipboardData;
 
@@ -1633,7 +1671,6 @@
 													});
 													await uploadFileHandler(file);
 												} else {
-													console.log('No file was selected from Google Drive');
 												}
 											} catch (error) {
 												console.error('Google Drive Error:', error);
@@ -1653,7 +1690,6 @@
 													});
 													await uploadFileHandler(file);
 												} else {
-													console.log('No file was selected from OneDrive');
 												}
 											} catch (error) {
 												console.error('OneDrive Error:', error);
@@ -1895,14 +1931,13 @@
 											</Tooltip>
 										</div>
 									{:else}
-										{#if prompt !== '' && !history?.currentId && ($config?.features?.enable_notes ?? false) && ($_user?.role === 'admin' || ($_user?.permissions?.features?.notes ?? true))}
+										{#if hasPromptText && !history?.currentId && ($config?.features?.enable_notes ?? false) && ($_user?.role === 'admin' || ($_user?.permissions?.features?.notes ?? true))}
 											<!-- {$i18n.t('Create Note')}  -->
 											<Tooltip content={$i18n.t('Create note')} className=" flex items-center">
 												<button
 													id="create-note-button"
 													class=" text-gray-600 dark:text-gray-300 hover:text-gray-700 dark:hover:text-gray-200 transition rounded-full p-1.5 self-center"
 													type="button"
-													disabled={prompt === '' && files.length === 0}
 													on:click={() => {
 														createNote();
 													}}
@@ -1918,7 +1953,6 @@
 												<TerminalMenu bind:show={showTerminalMenu} />
 											{/if}
 
-											<!-- Token budget arc (replaces Dictate button in 0.4.0) -->
 											<TokenArc
 												usedTokens={totalEstimatedTokens}
 												maxTokens={contextLimits.max}
@@ -1926,22 +1960,23 @@
 											/>
 										{/if}
 
-										{#if prompt === '' && files.length === 0 && ($_user?.role === 'admin' || ($_user?.permissions?.chat?.call ?? true))}
-											<!-- Voice mode removed in 0.4.0 -->
-										{/if}
 										<div class=" flex items-center">
 											<Tooltip
-												content={uploadPending
-													? $i18n.t('Waiting for upload...')
-													: $i18n.t('Send message')}
+												content={overContextWarning
+													? $i18n.t('context exceeds limit')
+													: files.length > 0 && !hasPromptText
+														? $i18n.t('Please enter a prompt to accompany your files')
+													: uploadPending
+														? $i18n.t('Waiting for upload...')
+														: $i18n.t('Send message')}
 											>
 												<button
 													id="send-message-button"
-													class="{(prompt !== '' || files.length > 0) && !uploadPending
+													class="{canSubmitMessage
 														? 'bg-black text-white hover:bg-gray-900 dark:bg-white dark:text-black dark:hover:bg-gray-100 '
 														: 'text-gray-400 bg-gray-200 dark:text-gray-600 dark:bg-gray-700 cursor-not-allowed'} transition rounded-full p-1.5 self-center"
 													type="submit"
-													disabled={(prompt === '' && files.length === 0) || uploadPending}
+													disabled={!canSubmitMessage}
 												>
 													{#if uploadPending}
 														<Spinner className="size-5" />

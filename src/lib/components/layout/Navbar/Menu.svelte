@@ -13,7 +13,6 @@
 		showControls,
 		showArtifacts,
 		mobile,
-		temporaryChatEnabled,
 		theme,
 		user,
 		settings,
@@ -229,13 +228,7 @@
 
 	const downloadJSONExport = async () => {
 		if (chat.id) {
-			let chatObj = null;
-
-			if ((chat?.id ?? '').startsWith('local') || $temporaryChatEnabled) {
-				chatObj = chat;
-			} else {
-				chatObj = await getChatById(localStorage.token, chat.id);
-			}
+			const chatObj = await getChatById(localStorage.token, chat.id);
 
 			let blob = new Blob([JSON.stringify([chatObj])], {
 				type: 'application/json'
@@ -329,7 +322,7 @@
 				<hr class="border-gray-50/30 dark:border-gray-800/30 my-1" />
 			{/if}
 
-			{#if !$temporaryChatEnabled && ($user?.role === 'admin' || ($user.permissions?.chat?.share ?? true))}
+			{#if $user?.role === 'admin' || ($user.permissions?.chat?.share ?? true)}
 				<DropdownMenu.Item
 					draggable="false"
 					class="flex gap-2 items-center px-3 py-1.5 text-sm cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800 rounded-xl select-none w-full"
@@ -408,7 +401,7 @@
 				<div class="flex items-center">{$i18n.t('Copy')}</div>
 			</DropdownMenu.Item>
 
-			{#if !$temporaryChatEnabled && chat?.id}
+			{#if chat?.id}
 				<hr class="border-gray-50/30 dark:border-gray-800/30 my-1" />
 
 				{#if $folders.length > 0}

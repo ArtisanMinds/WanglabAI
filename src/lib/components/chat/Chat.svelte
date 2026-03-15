@@ -30,7 +30,6 @@
 		audioQueue,
 		showControls,
 		currentChatPage,
-		temporaryChatEnabled,
 		mobile,
 		chatTitle,
 		showArtifacts,
@@ -236,15 +235,13 @@
 				try {
 					const input = JSON.parse(storageChatInput);
 
-					if (!$temporaryChatEnabled) {
-						messageInput?.setText(input.prompt);
-						files = input.files;
-						selectedToolIds = input.selectedToolIds;
-						selectedFilterIds = input.selectedFilterIds;
-						webSearchEnabled = input.webSearchEnabled;
-						imageGenerationEnabled = input.imageGenerationEnabled;
-						codeInterpreterEnabled = input.codeInterpreterEnabled;
-					}
+					messageInput?.setText(input.prompt);
+					files = input.files;
+					selectedToolIds = input.selectedToolIds;
+					selectedFilterIds = input.selectedFilterIds;
+					webSearchEnabled = input.webSearchEnabled;
+					imageGenerationEnabled = input.imageGenerationEnabled;
+					codeInterpreterEnabled = input.codeInterpreterEnabled;
 				} catch (e) {}
 			} else {
 				await setDefaults();
@@ -285,7 +282,6 @@
 			return;
 		}
 		sessionStorage.selectedModels = selectedModelsString;
-		console.log('saveSessionSelectedModels', selectedModels, sessionStorage.selectedModels);
 	};
 
 	let oldSelectedModelIds = [''];
@@ -420,9 +416,17 @@
 		}
 	};
 
-	const chatEventHandler = async (event, cb) => {
-		console.log(event);
+	const finalizeInterruptedResponseMessage = (messageId: string | null | undefined) => {
+		if (!messageId || !history?.messages?.[messageId]) return;
 
+		const interruptedMessage = history.messages[messageId];
+		interruptedMessage.done = true;
+		delete interruptedMessage.usage;
+		delete interruptedMessage._estimatedTokens;
+		history.messages[messageId] = interruptedMessage;
+	};
+
+	const chatEventHandler = async (event, cb) => {
 		if (event.chat_id === $chatId) {
 			await tick();
 			let message = history.messages[event.message_id];
@@ -443,8 +447,12 @@
 					taskIds = null;
 					const responseMessage = history.messages[history.currentId];
 					// Set all response messages to done
-					for (const messageId of history.messages[responseMessage.parentId].childrenIds) {
-						history.messages[messageId].done = true;
+					if (responseMessage?.parentId && history.messages[responseMessage.parentId]) {
+						for (const messageId of history.messages[responseMessage.parentId].childrenIds) {
+							finalizeInterruptedResponseMessage(messageId);
+						}
+					} else {
+						finalizeInterruptedResponseMessage(responseMessage?.id);
 					}
 				} else if (type === 'chat:message:delta' || type === 'message') {
 					message.content += data.content;
@@ -555,8 +563,6 @@
 					eventConfirmationInputType = data?.type ?? '';
 				} else if (type.startsWith('terminal:')) {
 					terminalEventHandler(type, data);
-				} else {
-					console.log('Unknown message type', data);
 				}
 
 				history.messages[event.message_id] = message;
@@ -630,7 +636,6 @@
 
 	onMount(() => {
 		loading = true;
-		console.log('mounted');
 		window.addEventListener('message', onMessageHandler);
 		$socket?.on('events', chatEventHandler);
 
@@ -690,8 +695,6 @@
 				JSON.stringify(selectedModels) !== JSON.stringify(folder.data.model_ids)
 			) {
 				selectedModels = folder.data.model_ids;
-
-				console.log('Set selectedModels from folder data:', selectedModels);
 			}
 		});
 
@@ -719,15 +722,13 @@
 				try {
 					const input = JSON.parse(storageChatInput);
 
-					if (!$temporaryChatEnabled) {
-						messageInput?.setText(input.prompt);
-						files = input.files;
-						selectedToolIds = input.selectedToolIds;
-						selectedFilterIds = input.selectedFilterIds;
-						webSearchEnabled = input.webSearchEnabled;
-						imageGenerationEnabled = input.imageGenerationEnabled;
-						codeInterpreterEnabled = input.codeInterpreterEnabled;
-					}
+					messageInput?.setText(input.prompt);
+					files = input.files;
+					selectedToolIds = input.selectedToolIds;
+					selectedFilterIds = input.selectedFilterIds;
+					webSearchEnabled = input.webSearchEnabled;
+					imageGenerationEnabled = input.imageGenerationEnabled;
+					codeInterpreterEnabled = input.codeInterpreterEnabled;
 				} catch (e) {}
 			}
 
@@ -754,15 +755,6 @@
 	// File upload functions
 
 	const uploadGoogleDriveFile = async (fileData) => {
-		console.log('Starting uploadGoogleDriveFile with:', {
-			id: fileData.id,
-			name: fileData.name,
-			url: fileData.url,
-			headers: {
-				Authorization: `Bearer ${token}`
-			}
-		});
-
 		// Validate input
 		if (!fileData?.id || !fileData?.name || !fileData?.url || !fileData?.headers?.Authorization) {
 			throw new Error('Invalid file data provided');
@@ -784,7 +776,6 @@
 
 		try {
 			files = [...files, fileItem];
-			console.log('Processing web file with URL:', fileData.url);
 
 			// Configure fetch options with proper headers
 			const fetchOptions = {
@@ -796,7 +787,6 @@
 			};
 
 			// Attempt to fetch the file
-			console.log('Fetching file content from Google Drive...');
 			const fileResponse = await fetch(fileData.url, fetchOptions);
 
 			if (!fileResponse.ok) {
@@ -804,32 +794,18 @@
 				throw new Error(`Failed to fetch file (${fileResponse.status}): ${errorText}`);
 			}
 
-			// Get content type from response
 			const contentType = fileResponse.headers.get('content-type') || 'application/octet-stream';
-			console.log('Response received with content-type:', contentType);
 
 			// Convert response to blob
-			console.log('Converting response to blob...');
 			const fileBlob = await fileResponse.blob();
 
 			if (fileBlob.size === 0) {
 				throw new Error('Retrieved file is empty');
 			}
 
-			console.log('Blob created:', {
-				size: fileBlob.size,
-				type: fileBlob.type || contentType
-			});
-
 			// Create File object with proper MIME type
 			const file = new File([fileBlob], fileData.name, {
 				type: fileBlob.type || contentType
-			});
-
-			console.log('File object created:', {
-				name: file.name,
-				size: file.size,
-				type: file.type
 			});
 
 			if (file.size === 0) {
@@ -848,14 +824,11 @@
 			}
 
 			// Upload file to server
-			console.log('Uploading file to server...');
 			const uploadedFile = await uploadFile(localStorage.token, file, metadata);
 
 			if (!uploadedFile) {
 				throw new Error('Server returned null response for file upload');
 			}
-
-			console.log('File uploaded successfully:', uploadedFile);
 
 			// Update file item with upload results
 			fileItem.status = 'uploaded';
@@ -1004,24 +977,6 @@
 	//////////////////////////
 
 	const initNewChat = async () => {
-		console.log('initNewChat');
-		if ($user?.role !== 'admin' && $user?.permissions?.chat?.temporary_enforced) {
-			await temporaryChatEnabled.set(true);
-		}
-
-		if ($settings?.temporaryChatByDefault ?? false) {
-			if ($temporaryChatEnabled === false) {
-				await temporaryChatEnabled.set(true);
-			} else if ($temporaryChatEnabled === null) {
-				// if set to null set to false; refer to temp chat toggle click handler
-				await temporaryChatEnabled.set(false);
-			}
-		}
-
-		if ($user?.role !== 'admin' && !$user?.permissions?.chat?.temporary) {
-			await temporaryChatEnabled.set(false);
-		}
-
 		const availableModels = $models
 			.filter((m) => !(m?.info?.meta?.hidden ?? false))
 			.map((m) => m.id);
@@ -1189,10 +1144,6 @@
 	const loadChat = async () => {
 		chatId.set(chatIdProp);
 
-		if ($temporaryChatEnabled) {
-			temporaryChatEnabled.set(false);
-		}
-
 		chat = await getChatById(localStorage.token, $chatId).catch(async (error) => {
 			await goto('/');
 			return null;
@@ -1206,8 +1157,6 @@
 			const chatContent = chat.chat;
 
 			if (chatContent) {
-				console.log(chatContent);
-
 				selectedModels =
 					(chatContent?.models ?? undefined) !== undefined
 						? chatContent.models
@@ -1320,18 +1269,16 @@
 		await tick();
 
 		if ($chatId == _chatId) {
-			if (!$temporaryChatEnabled) {
-				chat = await updateChatById(localStorage.token, _chatId, {
-					models: selectedModels,
-					messages: messages,
-					history: history,
-					params: params,
-					files: chatFiles
-				});
+			chat = await updateChatById(localStorage.token, _chatId, {
+				models: selectedModels,
+				messages: messages,
+				history: history,
+				params: params,
+				files: chatFiles
+			});
 
-				currentChatPage.set(1);
-				await chats.set(await getChatList(localStorage.token, $currentChatPage));
-			}
+			currentChatPage.set(1);
+			await chats.set(await getChatList(localStorage.token, $currentChatPage));
 		}
 
 		taskIds = null;
@@ -1387,18 +1334,16 @@
 		}
 
 		if ($chatId == _chatId) {
-			if (!$temporaryChatEnabled) {
-				chat = await updateChatById(localStorage.token, _chatId, {
-					models: selectedModels,
-					messages: messages,
-					history: history,
-					params: params,
-					files: chatFiles
-				});
+			chat = await updateChatById(localStorage.token, _chatId, {
+				models: selectedModels,
+				messages: messages,
+				history: history,
+				params: params,
+				files: chatFiles
+			});
 
-				currentChatPage.set(1);
-				await chats.set(await getChatList(localStorage.token, $currentChatPage));
-			}
+			currentChatPage.set(1);
+			await chats.set(await getChatList(localStorage.token, $currentChatPage));
 		}
 	};
 
@@ -1563,21 +1508,17 @@
 			} else {
 				// Stream response
 				let value = choices[0]?.delta?.content ?? '';
-				if (message.content == '' && value == '\n') {
-					console.log('Empty response');
-				} else {
+				if (!(message.content == '' && value == '\n')) {
 					message.content += value;
 
 					if (navigator.vibrate && ($settings?.hapticFeedback ?? false)) {
 						navigator.vibrate(5);
 					}
-
 				}
 			}
 		}
 
 		if (content) {
-			// REALTIME_CHAT_SAVE is disabled
 			message.content = content;
 
 			if (navigator.vibrate && ($settings?.hapticFeedback ?? false)) {
@@ -1632,8 +1573,6 @@
 				createMessagesList(history, message.id)
 			);
 		}
-
-		console.log(data);
 		await tick();
 
 		if (autoScroll) {
@@ -1646,8 +1585,7 @@
 	//////////////////////////
 
 	const submitPrompt = async (userPrompt, { _raw = false } = {}) => {
-		console.log('submitPrompt', userPrompt, $chatId);
-
+		const promptText = typeof userPrompt === 'string' ? userPrompt.trim() : '';
 		const _selectedModels = selectedModels.map((modelId) =>
 			$models.map((m) => m.id).includes(modelId) ? modelId : ''
 		);
@@ -1656,8 +1594,12 @@
 			selectedModels = _selectedModels;
 		}
 
-		if (userPrompt === '' && files.length === 0) {
+		if (promptText === '' && files.length === 0) {
 			toast.error($i18n.t('Please enter a prompt'));
+			return;
+		}
+		if (promptText === '' && files.length > 0) {
+			toast.error($i18n.t('Please enter a prompt to accompany your files'));
 			return;
 		}
 		if (selectedModels.includes('')) {
@@ -1667,7 +1609,7 @@
 
 		if (
 			files.length > 0 &&
-			files.filter((file) => file.type !== 'image' && file.status === 'uploading').length > 0
+			files.filter((file) => file.status === 'uploading').length > 0
 		) {
 			toast.error(
 				$i18n.t(`Oops! There are files still uploading. Please wait for the upload to complete.`)
@@ -1854,7 +1796,6 @@
 
 		await Promise.all(
 			selectedModelIds.map(async (modelId, _modelIdx) => {
-				console.log('modelId', modelId);
 				const model = $models.filter((m) => m.id === modelId).at(0);
 
 				if (model) {
@@ -1938,10 +1879,6 @@
 			}
 		}
 
-		if ($settings?.memory ?? false) {
-			features = { ...features, memory: true };
-		}
-
 		return features;
 	};
 
@@ -2018,7 +1955,6 @@
 			..._messages.map((message) => ({
 				...message,
 				content: processDetails(message.content),
-				// Include output for temp chats (backend will use it and strip before LLM)
 				...(message.output ? { output: message.output } : {})
 			}))
 		].filter((message) => message);
@@ -2156,8 +2092,7 @@
 				parent_message: userMessage,
 
 				background_tasks: {
-					...(!$temporaryChatEnabled &&
-					(messages.length == 1 ||
+					...((messages.length == 1 ||
 						(messages.length == 2 &&
 							messages.at(0)?.role === 'system' &&
 							messages.at(1)?.role === 'user')) &&
@@ -2180,8 +2115,6 @@
 			},
 			`${WEBUI_BASE_URL}/api`
 		).catch(async (error) => {
-			console.log(error);
-
 			let errorMessage = error;
 			if (error?.error?.message) {
 				errorMessage = error.error.message;
@@ -2279,7 +2212,7 @@
 			// Set all response messages to done
 			if (responseMessage.parentId && history.messages[responseMessage.parentId]) {
 				for (const messageId of history.messages[responseMessage.parentId].childrenIds) {
-					history.messages[messageId].done = true;
+					finalizeInterruptedResponseMessage(messageId);
 				}
 			}
 
@@ -2287,6 +2220,17 @@
 
 			if (autoScroll) {
 				scrollToBottom();
+			}
+		}
+
+		const responseMessage = history.messages?.[history.currentId];
+		if (responseMessage?.role === 'assistant') {
+			if (responseMessage.parentId && history.messages[responseMessage.parentId]) {
+				for (const messageId of history.messages[responseMessage.parentId].childrenIds) {
+					finalizeInterruptedResponseMessage(messageId);
+				}
+			} else {
+				finalizeInterruptedResponseMessage(responseMessage.id);
 			}
 		}
 
@@ -2331,8 +2275,6 @@
 	};
 
 	const regenerateResponse = async (message, suggestionPrompt = null) => {
-		console.log('regenerateResponse');
-
 		if (history.currentId) {
 			let userMessage = history.messages[message.parentId];
 
@@ -2369,12 +2311,14 @@
 	};
 
 	const continueResponse = async () => {
-		console.log('continueResponse');
 		const _chatId = JSON.parse(JSON.stringify($chatId));
 
 		if (history.currentId && history.messages[history.currentId].done == true) {
 			const responseMessage = history.messages[history.currentId];
 			responseMessage.done = false;
+			delete responseMessage.usage;
+			delete responseMessage._estimatedTokens;
+			history.messages[responseMessage.id] = responseMessage;
 			await tick();
 
 			const model = $models
@@ -2394,7 +2338,6 @@
 	};
 
 	const mergeResponses = async (messageId, responses, _chatId) => {
-		console.log('mergeResponses', messageId, responses);
 		const message = history.messages[messageId];
 		const mergedResponse = {
 			status: true,
@@ -2451,38 +2394,34 @@
 		try {
 			let _chatId = $chatId;
 
-			if (!$temporaryChatEnabled) {
-				chat = await createNewChat(
-					localStorage.token,
-					{
-						id: _chatId,
-						title: $i18n.t('New Chat'),
-						models: selectedModels,
-						system: $settings.system ?? undefined,
-						params: params,
-						history: history,
-						messages: createMessagesList(history, history.currentId),
-						tags: [],
-						timestamp: Date.now()
-					},
-					$selectedFolder?.id
-				);
+			chat = await createNewChat(
+				localStorage.token,
+				{
+					id: _chatId,
+					title: $i18n.t('New Chat'),
+					models: selectedModels,
+					system: $settings.system ?? undefined,
+					params: params,
+					history: history,
+					messages: createMessagesList(history, history.currentId),
+					tags: [],
+					timestamp: Date.now()
+				},
+				$selectedFolder?.id
+			);
 
-				_chatId = chat.id;
-				await chatId.set(_chatId);
+			_chatId = chat.id;
+			await chatId.set(_chatId);
 
-				window.history.replaceState(history.state, '', `/c/${_chatId}`);
+			window.history.replaceState(history.state, '', `/c/${_chatId}`);
 
-				await tick();
+			await tick();
 
-				await chats.set(await getChatList(localStorage.token, $currentChatPage));
-				currentChatPage.set(1);
+			await chats.set(await getChatList(localStorage.token, $currentChatPage));
+			currentChatPage.set(1);
 
-				selectedFolder.set(null);
-			} else {
-				_chatId = `local:${$socket?.id}`; // Use socket id for temporary chat
-				await chatId.set(_chatId);
-			}
+			selectedFolder.set(null);
+
 			await tick();
 
 			return _chatId;
@@ -2494,17 +2433,28 @@
 	const saveChatHandler = async (_chatId, history) => {
 		try {
 			if ($chatId == _chatId) {
-				if (!$temporaryChatEnabled) {
-					chat = await updateChatById(localStorage.token, _chatId, {
-						models: selectedModels,
-						history: history,
-						messages: createMessagesList(history, history.currentId),
-						params: params,
-						files: chatFiles
-					});
-					currentChatPage.set(1);
-					await chats.set(await getChatList(localStorage.token, $currentChatPage));
+				// Strip _estimatedTokens from history messages before persisting
+				// to prevent UI-only cache values from polluting stored data.
+				const cleanHistory = { ...history };
+				if (cleanHistory.messages) {
+					const cleaned = {};
+					for (const [id, msg] of Object.entries(cleanHistory.messages)) {
+						const { _estimatedTokens, ...rest } = msg as any;
+						cleaned[id] = rest;
+					}
+					cleanHistory.messages = cleaned;
 				}
+				const cleanChatFiles = chatFiles.map(({ _estimatedTokens, ...rest }) => rest);
+
+				chat = await updateChatById(localStorage.token, _chatId, {
+					models: selectedModels,
+					history: cleanHistory,
+					messages: createMessagesList(cleanHistory, cleanHistory.currentId),
+					params: params,
+					files: cleanChatFiles
+				});
+				currentChatPage.set(1);
+				await chats.set(await getChatList(localStorage.token, $currentChatPage));
 			}
 		} catch (e) {
 			handleError(e);
@@ -2536,6 +2486,15 @@
 			clearTimeout(saveDraftTimeout);
 		}
 		await sessionStorage.removeItem(`chat-input${chatId ? `-${chatId}` : ''}`);
+	};
+
+	const normalizeSubmittedPrompt = (detail: unknown) =>
+		typeof detail === 'string' ? detail.replaceAll('\n\n', '\n') : '';
+
+	const handleComposerSubmit = async (detail: unknown, draftChatId = null) => {
+		await clearDraft(draftChatId);
+		await tick();
+		await submitPrompt(normalizeSubmittedPrompt(detail));
 	};
 
 	const moveChatHandler = async (chatId, folderId) => {
@@ -2661,43 +2620,6 @@
 						{initNewChat}
 						{archiveChatHandler}
 						{moveChatHandler}
-						onSaveTempChat={async () => {
-							try {
-								if (!history?.currentId || !Object.keys(history.messages).length) {
-									toast.error($i18n.t('No conversation to save'));
-									return;
-								}
-								const messages = createMessagesList(history, history.currentId);
-								const title =
-									messages.find((m) => m.role === 'user')?.content ?? $i18n.t('New Chat');
-
-								const savedChat = await createNewChat(
-									localStorage.token,
-									{
-										id: uuidv4(),
-										title: title.length > 50 ? `${title.slice(0, 50)}...` : title,
-										models: selectedModels,
-										params: params,
-										history: history,
-										messages: messages,
-										timestamp: Date.now()
-									},
-									null
-								);
-
-								if (savedChat) {
-									temporaryChatEnabled.set(false);
-									chatId.set(savedChat.id);
-									chats.set(await getChatList(localStorage.token, $currentChatPage));
-
-									await goto(`/c/${savedChat.id}`);
-									toast.success($i18n.t('Conversation saved successfully'));
-								}
-							} catch (error) {
-								console.error('Error saving conversation:', error);
-								toast.error($i18n.t('Failed to save conversation'));
-							}
-						}}
 					/>
 
 					<div id="chat-pane" class="flex flex-col flex-auto z-10 w-full @container overflow-auto">
@@ -2744,6 +2666,7 @@
 									{history}
 									{taskIds}
 									{selectedModels}
+									{chatFiles}
 									bind:files
 									bind:prompt
 									bind:autoScroll
@@ -2790,17 +2713,10 @@
 										messageQueue = messageQueue.filter((m) => m.id !== id);
 									}}
 									onChange={(data) => {
-										if (!$temporaryChatEnabled) {
-											saveDraft(data, $chatId);
-										}
+										saveDraft(data, $chatId);
 									}}
 									on:submit={async (e) => {
-										clearDraft();
-										if (e.detail || files.length > 0) {
-											await tick();
-
-											submitPrompt(e.detail.replaceAll('\n\n', '\n'));
-										}
+										await handleComposerSubmit(e.detail, $chatId);
 									}}
 								/>
 
@@ -2829,16 +2745,10 @@
 									{onSelect}
 									{onUpload}
 									onChange={(data) => {
-										if (!$temporaryChatEnabled) {
-											saveDraft(data);
-										}
+										saveDraft(data);
 									}}
 									on:submit={async (e) => {
-										clearDraft();
-										if (e.detail || files.length > 0) {
-											await tick();
-											submitPrompt(e.detail.replaceAll('\n\n', '\n'));
-										}
+										await handleComposerSubmit(e.detail);
 									}}
 								/>
 							</div>

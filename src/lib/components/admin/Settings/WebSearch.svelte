@@ -1,50 +1,27 @@
 <script lang="ts">
 	import { getRAGConfig, updateRAGConfig } from '$lib/apis/retrieval';
 	import Switch from '$lib/components/common/Switch.svelte';
-
-	import { models } from '$lib/stores';
 	import { onMount, getContext } from 'svelte';
-	import { toast } from 'svelte-sonner';
 	import SensitiveInput from '$lib/components/common/SensitiveInput.svelte';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
-	import Textarea from '$lib/components/common/Textarea.svelte';
 
 	const i18n = getContext('i18n');
 
 	export let saveHandler: Function;
 
-	let webSearchEngines = [
-		'ollama_cloud',
-		'perplexity_search',
-		'searxng',
-		'yacy',
-		'google_pse',
-		'brave',
-		'kagi',
-		'mojeek',
-		'bocha',
-		'serpstack',
-		'serper',
-		'serply',
-		'searchapi',
-		'serpapi',
-		'duckduckgo',
-		'tavily',
-		'jina',
-		'bing',
-		'exa',
-		'perplexity',
-		'sougou',
-		'firecrawl',
-		'external',
-		'yandex',
-		'youcom'
-	];
-	let webLoaderEngines = ['playwright', 'firecrawl', 'tavily', 'external'];
+	const webSearchEngines = ['searxng', 'tavily', 'exa'];
+	const webLoaderEngines = ['playwright', 'firecrawl', 'tavily', 'external'];
 
 	let webConfig = null;
 
+	const isSupportedWebSearchEngine = (engine: string | null | undefined) =>
+		typeof engine === 'string' && webSearchEngines.includes(engine);
+
 	const submitHandler = async () => {
+		if (!isSupportedWebSearchEngine(webConfig.WEB_SEARCH_ENGINE)) {
+			webConfig.WEB_SEARCH_ENGINE = '';
+		}
+
 		// Convert domain filter string to array before sending
 		if (
 			typeof webConfig.WEB_SEARCH_DOMAIN_FILTER_LIST === 'string' &&
@@ -77,7 +54,7 @@
 			webConfig.PLAYWRIGHT_TIMEOUT = webConfig.PLAYWRIGHT_TIMEOUT.toString();
 		}
 
-		const res = await updateRAGConfig(localStorage.token, {
+		await updateRAGConfig(localStorage.token, {
 			web: webConfig
 		});
 
@@ -95,6 +72,10 @@
 
 		if (res) {
 			webConfig = res.web;
+
+			if (!isSupportedWebSearchEngine(webConfig.WEB_SEARCH_ENGINE)) {
+				webConfig.WEB_SEARCH_ENGINE = '';
+			}
 
 			// Convert array back to comma-separated string for display
 			if (Array.isArray(webConfig?.WEB_SEARCH_DOMAIN_FILTER_LIST)) {
@@ -163,72 +144,14 @@
 							>
 								<option disabled selected value="">{$i18n.t('Select a engine')}</option>
 								{#each webSearchEngines as engine}
-									{#if engine === 'duckduckgo' || engine === 'ddgs'}
-										<option value={engine}>DDGS</option>
-									{:else}
-										<option value={engine}>{engine}</option>
-									{/if}
+									<option value={engine}>{engine}</option>
 								{/each}
 							</select>
 						</div>
 					</div>
 
 					{#if webConfig.WEB_SEARCH_ENGINE !== ''}
-						{#if webConfig.WEB_SEARCH_ENGINE === 'ollama_cloud'}
-							<div class="mb-2.5 flex w-full flex-col">
-								<div>
-									<div class=" self-center text-xs font-medium mb-1">
-										{$i18n.t('Ollama Cloud API Key')}
-									</div>
-
-									<div class="flex w-full">
-										<div class="flex-1">
-											<SensitiveInput
-												placeholder={$i18n.t('Enter Ollama Cloud API Key')}
-												bind:value={webConfig.OLLAMA_CLOUD_WEB_SEARCH_API_KEY}
-											/>
-										</div>
-									</div>
-								</div>
-							</div>
-						{:else if webConfig.WEB_SEARCH_ENGINE === 'perplexity_search'}
-							<div class="mb-2.5 flex w-full flex-col">
-								<div>
-									<div class=" self-center text-xs font-medium mb-1">
-										{$i18n.t('Perplexity Search API URL')}
-									</div>
-
-									<div class="flex w-full">
-										<div class="flex-1">
-											<input
-												class="w-full rounded-lg py-2 px-4 text-sm bg-gray-50 dark:text-gray-300 dark:bg-gray-850 outline-hidden"
-												type="text"
-												placeholder={$i18n.t('Enter Perplexity Search API URL')}
-												bind:value={webConfig.PERPLEXITY_SEARCH_API_URL}
-												autocomplete="off"
-											/>
-										</div>
-									</div>
-								</div>
-							</div>
-
-							<div class="mb-2.5 flex w-full flex-col">
-								<div>
-									<div class=" self-center text-xs font-medium mb-1">
-										{$i18n.t('Perplexity API Key')}
-									</div>
-
-									<div class="flex w-full">
-										<div class="flex-1">
-											<SensitiveInput
-												placeholder={$i18n.t('Enter Perplexity API Key')}
-												bind:value={webConfig.PERPLEXITY_API_KEY}
-											/>
-										</div>
-									</div>
-								</div>
-							</div>
-						{:else if webConfig.WEB_SEARCH_ENGINE === 'searxng'}
+						{#if webConfig.WEB_SEARCH_ENGINE === 'searxng'}
 							<div class="mb-2.5 flex w-full flex-col">
 								<div>
 									<div class=" self-left text-xs font-medium mb-1">
@@ -267,177 +190,27 @@
 									</div>
 								</div>
 							</div>
-						{:else if webConfig.WEB_SEARCH_ENGINE === 'yacy'}
-							<div class="mb-2.5 flex w-full flex-col">
-								<div>
-									<div class=" self-center text-xs font-medium mb-1">
-										{$i18n.t('Yacy Instance URL')}
-									</div>
-
-									<div class="flex w-full">
-										<div class="flex-1">
-											<input
-												class="w-full rounded-lg py-2 px-4 text-sm bg-gray-50 dark:text-gray-300 dark:bg-gray-850 outline-hidden"
-												type="text"
-												placeholder={$i18n.t('Enter Yacy URL (e.g. http://yacy.example.com:8090)')}
-												bind:value={webConfig.YACY_QUERY_URL}
-												autocomplete="off"
-											/>
-										</div>
-									</div>
-								</div>
-							</div>
-							<div class="mb-2.5 flex w-full flex-col">
-								<div class="flex gap-2">
-									<div class="w-full">
-										<div class=" self-center text-xs font-medium mb-1">
-											{$i18n.t('Yacy Username')}
-										</div>
-
-										<input
-											class="w-full rounded-lg py-2 px-4 text-sm bg-gray-50 dark:text-gray-300 dark:bg-gray-850 outline-hidden"
-											placeholder={$i18n.t('Enter Yacy Username')}
-											bind:value={webConfig.YACY_USERNAME}
-											required
-										/>
-									</div>
-
-									<div class="w-full">
-										<div class=" self-center text-xs font-medium mb-1">
-											{$i18n.t('Yacy Password')}
-										</div>
-
-										<SensitiveInput
-											placeholder={$i18n.t('Enter Yacy Password')}
-											bind:value={webConfig.YACY_PASSWORD}
-										/>
-									</div>
-								</div>
-							</div>
-						{:else if webConfig.WEB_SEARCH_ENGINE === 'google_pse'}
-							<div class="mb-2.5 flex w-full flex-col">
-								<div>
-									<div class=" self-center text-xs font-medium mb-1">
-										{$i18n.t('Google PSE API Key')}
-									</div>
-
-									<SensitiveInput
-										placeholder={$i18n.t('Enter Google PSE API Key')}
-										bind:value={webConfig.GOOGLE_PSE_API_KEY}
-									/>
-								</div>
-								<div class="mt-1.5">
-									<div class=" self-center text-xs font-medium mb-1">
-										{$i18n.t('Google PSE Engine Id')}
-									</div>
-
-									<div class="flex w-full">
-										<div class="flex-1">
-											<input
-												class="w-full rounded-lg py-2 px-4 text-sm bg-gray-50 dark:text-gray-300 dark:bg-gray-850 outline-hidden"
-												type="text"
-												placeholder={$i18n.t('Enter Google PSE Engine Id')}
-												bind:value={webConfig.GOOGLE_PSE_ENGINE_ID}
-												autocomplete="off"
-											/>
-										</div>
-									</div>
-								</div>
-							</div>
-						{:else if webConfig.WEB_SEARCH_ENGINE === 'brave'}
-							<div class="mb-2.5 flex w-full flex-col">
-								<div>
-									<div class=" self-center text-xs font-medium mb-1">
-										{$i18n.t('Brave Search API Key')}
-									</div>
-
-									<SensitiveInput
-										placeholder={$i18n.t('Enter Brave Search API Key')}
-										bind:value={webConfig.BRAVE_SEARCH_API_KEY}
-									/>
-								</div>
-							</div>
-						{:else if webConfig.WEB_SEARCH_ENGINE === 'kagi'}
-							<div class="mb-2.5 flex w-full flex-col">
-								<div>
-									<div class=" self-center text-xs font-medium mb-1">
-										{$i18n.t('Kagi Search API Key')}
-									</div>
-
-									<SensitiveInput
-										placeholder={$i18n.t('Enter Kagi Search API Key')}
-										bind:value={webConfig.KAGI_SEARCH_API_KEY}
-									/>
-								</div>
-							</div>
-						{:else if webConfig.WEB_SEARCH_ENGINE === 'mojeek'}
-							<div class="mb-2.5 flex w-full flex-col">
-								<div>
-									<div class=" self-center text-xs font-medium mb-1">
-										{$i18n.t('Mojeek Search API Key')}
-									</div>
-
-									<SensitiveInput
-										placeholder={$i18n.t('Enter Mojeek Search API Key')}
-										bind:value={webConfig.MOJEEK_SEARCH_API_KEY}
-									/>
-								</div>
-							</div>
-						{:else if webConfig.WEB_SEARCH_ENGINE === 'bocha'}
-							<div class="mb-2.5 flex w-full flex-col">
-								<div>
-									<div class=" self-center text-xs font-medium mb-1">
-										{$i18n.t('Bocha Search API Key')}
-									</div>
-
-									<SensitiveInput
-										placeholder={$i18n.t('Enter Bocha Search API Key')}
-										bind:value={webConfig.BOCHA_SEARCH_API_KEY}
-									/>
-								</div>
-							</div>
-						{:else if webConfig.WEB_SEARCH_ENGINE === 'serpstack'}
-							<div class="mb-2.5 flex w-full flex-col">
-								<div>
-									<div class=" self-center text-xs font-medium mb-1">
-										{$i18n.t('Serpstack API Key')}
-									</div>
-
-									<SensitiveInput
-										placeholder={$i18n.t('Enter Serpstack API Key')}
-										bind:value={webConfig.SERPSTACK_API_KEY}
-									/>
-								</div>
-							</div>
-						{:else if webConfig.WEB_SEARCH_ENGINE === 'serper'}
-							<div class="mb-2.5 flex w-full flex-col">
-								<div>
-									<div class=" self-center text-xs font-medium mb-1">
-										{$i18n.t('Serper API Key')}
-									</div>
-
-									<SensitiveInput
-										placeholder={$i18n.t('Enter Serper API Key')}
-										bind:value={webConfig.SERPER_API_KEY}
-									/>
-								</div>
-							</div>
-						{:else if webConfig.WEB_SEARCH_ENGINE === 'serply'}
-							<div class="mb-2.5 flex w-full flex-col">
-								<div>
-									<div class=" self-center text-xs font-medium mb-1">
-										{$i18n.t('Serply API Key')}
-									</div>
-
-									<SensitiveInput
-										placeholder={$i18n.t('Enter Serply API Key')}
-										bind:value={webConfig.SERPLY_API_KEY}
-									/>
-								</div>
-							</div>
 						{:else if webConfig.WEB_SEARCH_ENGINE === 'tavily'}
 							<div class="mb-2.5 flex w-full flex-col">
 								<div>
+									<div class=" self-center text-xs font-medium mb-1">
+										{$i18n.t('Tavily API Base URL')}
+									</div>
+
+									<div class="flex w-full">
+										<div class="flex-1">
+											<input
+												class="w-full rounded-lg py-2 px-4 text-sm bg-gray-50 dark:text-gray-300 dark:bg-gray-850 outline-hidden"
+												type="text"
+												placeholder={$i18n.t('Enter Tavily API Base URL')}
+												bind:value={webConfig.TAVILY_API_BASE_URL}
+												autocomplete="off"
+											/>
+										</div>
+									</div>
+								</div>
+
+								<div class="mt-2">
 									<div class=" self-center text-xs font-medium mb-1">
 										{$i18n.t('Tavily API Key')}
 									</div>
@@ -448,131 +221,27 @@
 									/>
 								</div>
 							</div>
-						{:else if webConfig.WEB_SEARCH_ENGINE === 'searchapi'}
-							<div class="mb-2.5 flex w-full flex-col">
-								<div>
-									<div class=" self-center text-xs font-medium mb-1">
-										{$i18n.t('SearchApi API Key')}
-									</div>
-
-									<SensitiveInput
-										placeholder={$i18n.t('Enter SearchApi API Key')}
-										bind:value={webConfig.SEARCHAPI_API_KEY}
-									/>
-								</div>
-								<div class="mt-1.5">
-									<div class=" self-center text-xs font-medium mb-1">
-										{$i18n.t('SearchApi Engine')}
-									</div>
-
-									<div class="flex w-full">
-										<div class="flex-1">
-											<input
-												class="w-full rounded-lg py-2 px-4 text-sm bg-gray-50 dark:text-gray-300 dark:bg-gray-850 outline-hidden"
-												type="text"
-												placeholder={$i18n.t('Enter SearchApi Engine')}
-												bind:value={webConfig.SEARCHAPI_ENGINE}
-												autocomplete="off"
-											/>
-										</div>
-									</div>
-								</div>
-							</div>
-						{:else if webConfig.WEB_SEARCH_ENGINE === 'serpapi'}
-							<div class="mb-2.5 flex w-full flex-col">
-								<div>
-									<div class=" self-center text-xs font-medium mb-1">
-										{$i18n.t('SerpApi API Key')}
-									</div>
-
-									<SensitiveInput
-										placeholder={$i18n.t('Enter SerpApi API Key')}
-										bind:value={webConfig.SERPAPI_API_KEY}
-									/>
-								</div>
-								<div class="mt-1.5">
-									<div class=" self-center text-xs font-medium mb-1">
-										{$i18n.t('SerpApi Engine')}
-									</div>
-
-									<div class="flex w-full">
-										<div class="flex-1">
-											<input
-												class="w-full rounded-lg py-2 px-4 text-sm bg-gray-50 dark:text-gray-300 dark:bg-gray-850 outline-hidden"
-												type="text"
-												placeholder={$i18n.t('Enter SerpApi Engine')}
-												bind:value={webConfig.SERPAPI_ENGINE}
-												autocomplete="off"
-											/>
-										</div>
-									</div>
-								</div>
-							</div>
-						{:else if webConfig.WEB_SEARCH_ENGINE === 'jina'}
-							<div class="mb-2.5 flex w-full flex-col">
-								<div>
-									<div class=" self-center text-xs font-medium mb-1">
-										{$i18n.t('Jina API Base URL')}
-									</div>
-
-									<div class="flex w-full">
-										<div class="flex-1">
-											<input
-												class="w-full rounded-lg py-2 px-4 text-sm bg-gray-50 dark:text-gray-300 dark:bg-gray-850 outline-hidden"
-												type="text"
-												placeholder={$i18n.t('Enter Jina API Base URL')}
-												bind:value={webConfig.JINA_API_BASE_URL}
-												autocomplete="off"
-											/>
-										</div>
-									</div>
-								</div>
-
-								<div class="mt-2">
-									<div class=" self-center text-xs font-medium mb-1">
-										{$i18n.t('Jina API Key')}
-									</div>
-
-									<SensitiveInput
-										placeholder={$i18n.t('Enter Jina API Key')}
-										bind:value={webConfig.JINA_API_KEY}
-									/>
-								</div>
-							</div>
-						{:else if webConfig.WEB_SEARCH_ENGINE === 'bing'}
-							<div class="mb-2.5 flex w-full flex-col">
-								<div>
-									<div class=" self-center text-xs font-medium mb-1">
-										{$i18n.t('Bing Search V7 Endpoint')}
-									</div>
-
-									<div class="flex w-full">
-										<div class="flex-1">
-											<input
-												class="w-full rounded-lg py-2 px-4 text-sm bg-gray-50 dark:text-gray-300 dark:bg-gray-850 outline-hidden"
-												type="text"
-												placeholder={$i18n.t('Enter Bing Search V7 Endpoint')}
-												bind:value={webConfig.BING_SEARCH_V7_ENDPOINT}
-												autocomplete="off"
-											/>
-										</div>
-									</div>
-								</div>
-
-								<div class="mt-2">
-									<div class=" self-center text-xs font-medium mb-1">
-										{$i18n.t('Bing Search V7 Subscription Key')}
-									</div>
-
-									<SensitiveInput
-										placeholder={$i18n.t('Enter Bing Search V7 Subscription Key')}
-										bind:value={webConfig.BING_SEARCH_V7_SUBSCRIPTION_KEY}
-									/>
-								</div>
-							</div>
 						{:else if webConfig.WEB_SEARCH_ENGINE === 'exa'}
 							<div class="mb-2.5 flex w-full flex-col">
 								<div>
+									<div class=" self-center text-xs font-medium mb-1">
+										{$i18n.t('Exa API Base URL')}
+									</div>
+
+									<div class="flex w-full">
+										<div class="flex-1">
+											<input
+												class="w-full rounded-lg py-2 px-4 text-sm bg-gray-50 dark:text-gray-300 dark:bg-gray-850 outline-hidden"
+												type="text"
+												placeholder={$i18n.t('Enter Exa API Base URL')}
+												bind:value={webConfig.EXA_API_BASE_URL}
+												autocomplete="off"
+											/>
+										</div>
+									</div>
+								</div>
+
+								<div class="mt-2">
 									<div class=" self-center text-xs font-medium mb-1">
 										{$i18n.t('Exa API Key')}
 									</div>
@@ -581,253 +250,6 @@
 										placeholder={$i18n.t('Enter Exa API Key')}
 										bind:value={webConfig.EXA_API_KEY}
 									/>
-								</div>
-							</div>
-						{:else if webConfig.WEB_SEARCH_ENGINE === 'perplexity'}
-							<div class="mb-2.5 flex w-full flex-col">
-								<div>
-									<div class=" self-center text-xs font-medium mb-1">
-										{$i18n.t('Perplexity API Key')}
-									</div>
-
-									<SensitiveInput
-										placeholder={$i18n.t('Enter Perplexity API Key')}
-										bind:value={webConfig.PERPLEXITY_API_KEY}
-									/>
-								</div>
-							</div>
-
-							<div class="mb-2.5 flex w-full flex-col">
-								<div>
-									<div class="self-center text-xs font-medium mb-1">
-										{$i18n.t('Perplexity Model')}
-									</div>
-									<input
-										list="perplexity-model-list"
-										class="w-full rounded-lg py-2 px-4 text-sm bg-gray-50 dark:text-gray-300 dark:bg-gray-850 outline-hidden"
-										bind:value={webConfig.PERPLEXITY_MODEL}
-									/>
-
-									<datalist id="perplexity-model-list">
-										<option value="sonar">{$i18n.t('Sonar')}</option>
-										<option value="sonar-pro">{$i18n.t('Sonar Pro')}</option>
-										<option value="sonar-reasoning">{$i18n.t('Sonar Reasoning')}</option>
-										<option value="sonar-reasoning-pro">{$i18n.t('Sonar Reasoning Pro')}</option>
-										<option value="sonar-deep-research">{$i18n.t('Sonar Deep Research')}</option>
-									</datalist>
-								</div>
-							</div>
-
-							<div class="mb-2.5 flex w-full flex-col">
-								<div>
-									<div class=" self-center text-xs font-medium mb-1">
-										{$i18n.t('Perplexity Search Context Usage')}
-									</div>
-									<select
-										class="w-full rounded-lg py-2 px-4 text-sm bg-gray-50 dark:text-gray-300 dark:bg-gray-850 outline-hidden"
-										bind:value={webConfig.PERPLEXITY_SEARCH_CONTEXT_USAGE}
-									>
-										<option value="low">{$i18n.t('Low')}</option>
-										<option value="medium">{$i18n.t('Medium')}</option>
-										<option value="high">{$i18n.t('High')}</option>
-									</select>
-								</div>
-							</div>
-						{:else if webConfig.WEB_SEARCH_ENGINE === 'sougou'}
-							<div class="mb-2.5 flex w-full flex-col">
-								<div>
-									<div class=" self-center text-xs font-medium mb-1">
-										{$i18n.t('Sougou Search API sID')}
-									</div>
-
-									<SensitiveInput
-										placeholder={$i18n.t('Enter Sougou Search API sID')}
-										bind:value={webConfig.SOUGOU_API_SID}
-									/>
-								</div>
-							</div>
-							<div class="mb-2.5 flex w-full flex-col">
-								<div>
-									<div class=" self-center text-xs font-medium mb-1">
-										{$i18n.t('Sougou Search API SK')}
-									</div>
-
-									<SensitiveInput
-										placeholder={$i18n.t('Enter Sougou Search API SK')}
-										bind:value={webConfig.SOUGOU_API_SK}
-									/>
-								</div>
-							</div>
-						{:else if webConfig.WEB_SEARCH_ENGINE === 'firecrawl'}
-							<div class="mb-2.5 flex w-full flex-col">
-								<div>
-									<div class=" self-center text-xs font-medium mb-1">
-										{$i18n.t('Firecrawl API Base URL')}
-									</div>
-
-									<div class="flex w-full">
-										<div class="flex-1">
-											<input
-												class="w-full rounded-lg py-2 px-4 text-sm bg-gray-50 dark:text-gray-300 dark:bg-gray-850 outline-hidden"
-												type="text"
-												placeholder={$i18n.t('Enter Firecrawl API Base URL')}
-												bind:value={webConfig.FIRECRAWL_API_BASE_URL}
-												autocomplete="off"
-											/>
-										</div>
-									</div>
-								</div>
-
-								<div class="mt-2">
-									<div class=" self-center text-xs font-medium mb-1">
-										{$i18n.t('Firecrawl API Key')}
-									</div>
-
-									<SensitiveInput
-										placeholder={$i18n.t('Enter Firecrawl API Key')}
-										bind:value={webConfig.FIRECRAWL_API_KEY}
-									/>
-								</div>
-
-								<div class="mt-2">
-									<div class=" self-center text-xs font-medium mb-1">
-										{$i18n.t('Firecrawl Timeout (s)')}
-									</div>
-
-									<div class="flex w-full">
-										<div class="flex-1">
-											<input
-												class="w-full rounded-lg py-2 px-4 text-sm bg-gray-50 dark:text-gray-300 dark:bg-gray-850 outline-hidden"
-												type="number"
-												placeholder={$i18n.t('Enter Firecrawl Timeout')}
-												bind:value={webConfig.FIRECRAWL_TIMEOUT}
-												autocomplete="off"
-											/>
-										</div>
-									</div>
-								</div>
-							</div>
-						{:else if webConfig.WEB_SEARCH_ENGINE === 'external'}
-							<div class="mb-2.5 flex w-full flex-col">
-								<div>
-									<div class=" self-center text-xs font-medium mb-1">
-										{$i18n.t('External Web Search URL')}
-									</div>
-
-									<div class="flex w-full">
-										<div class="flex-1">
-											<input
-												class="w-full rounded-lg py-2 px-4 text-sm bg-gray-50 dark:text-gray-300 dark:bg-gray-850 outline-hidden"
-												type="text"
-												placeholder={$i18n.t('Enter External Web Search URL')}
-												bind:value={webConfig.EXTERNAL_WEB_SEARCH_URL}
-												autocomplete="off"
-											/>
-										</div>
-									</div>
-								</div>
-
-								<div class="mt-2">
-									<div class=" self-center text-xs font-medium mb-1">
-										{$i18n.t('External Web Search API Key')}
-									</div>
-
-									<SensitiveInput
-										placeholder={$i18n.t('Enter External Web Search API Key')}
-										bind:value={webConfig.EXTERNAL_WEB_SEARCH_API_KEY}
-									/>
-								</div>
-							</div>
-						{:else if webConfig.WEB_SEARCH_ENGINE === 'yandex'}
-							<div class="mb-2.5 flex w-full flex-col">
-								<div>
-									<div class=" self-center text-xs font-medium mb-1">
-										{$i18n.t('Yandex Web Search URL')}
-									</div>
-
-									<div class="flex w-full">
-										<div class="flex-1">
-											<input
-												class="w-full rounded-lg py-2 px-4 text-sm bg-gray-50 dark:text-gray-300 dark:bg-gray-850 outline-hidden"
-												type="text"
-												placeholder={$i18n.t('Enter Yandex Web Search URL')}
-												bind:value={webConfig.YANDEX_WEB_SEARCH_URL}
-												autocomplete="off"
-											/>
-										</div>
-									</div>
-								</div>
-
-								<div class="mt-2">
-									<div class=" self-center text-xs font-medium mb-1">
-										{$i18n.t('Yandex Web Search API Key')}
-									</div>
-
-									<SensitiveInput
-										placeholder={$i18n.t('Enter Yandex Web Search API Key')}
-										bind:value={webConfig.YANDEX_WEB_SEARCH_API_KEY}
-									/>
-								</div>
-
-								<div class="mb-2.5">
-									<div class=" mb-1 text-xs font-medium">{$i18n.t('Yandex Web Search config')}</div>
-
-									<Tooltip
-										content={$i18n.t(
-											'Leave empty to use the default config, or enter a valid json (see https://yandex.cloud/en/docs/search-api/api-ref/WebSearch/search#yandex.cloud.searchapi.v2.WebSearchRequest)'
-										)}
-										placement="top-start"
-									>
-										<Textarea
-											bind:value={webConfig.YANDEX_WEB_SEARCH_CONFIG}
-											placeholder={$i18n.t(
-												'Leave empty to use the default config, or enter a valid json (see https://yandex.cloud/en/docs/search-api/api-ref/WebSearch/search#yandex.cloud.searchapi.v2.WebSearchRequest)'
-											)}
-										/>
-									</Tooltip>
-								</div>
-							</div>
-						{:else if webConfig.WEB_SEARCH_ENGINE === 'youcom'}
-							<div class="mb-2.5 flex w-full flex-col">
-								<div>
-									<div class=" self-center text-xs font-medium mb-1">
-										{$i18n.t('You.com API Key')}
-									</div>
-
-									<SensitiveInput
-										placeholder={$i18n.t('Enter You.com API Key')}
-										bind:value={webConfig.YOUCOM_API_KEY}
-									/>
-								</div>
-							</div>
-						{/if}
-
-						{#if webConfig.WEB_SEARCH_ENGINE === 'duckduckgo'}
-							<div class="mb-2.5 flex w-full flex-col">
-								<div>
-									<div class=" self-center text-xs font-medium mb-1">
-										{$i18n.t('DDGS Backend')}
-									</div>
-
-									<div class="flex w-full">
-										<div class="flex-1">
-											<select
-												class="w-full rounded-lg py-2 px-4 text-sm bg-gray-50 dark:text-gray-300 dark:bg-gray-850 outline-hidden"
-												bind:value={webConfig.DDGS_BACKEND}
-											>
-												<option value="auto">{$i18n.t('Auto (Random)')}</option>
-												<option value="bing">{$i18n.t('Bing')}</option>
-												<option value="brave">{$i18n.t('Brave')}</option>
-												<option value="duckduckgo">{$i18n.t('DuckDuckGo')}</option>
-												<option value="google">{$i18n.t('Google')}</option>
-												<option value="grokipedia">{$i18n.t('Grokipedia')}</option>
-												<option value="mojeek">{$i18n.t('Mojeek')}</option>
-												<option value="wikipedia">{$i18n.t('Wikipedia')}</option>
-												<option value="yahoo">{$i18n.t('Yahoo')}</option>
-												<option value="yandex">{$i18n.t('Yandex')}</option>
-											</select>
-										</div>
-									</div>
 								</div>
 							</div>
 						{/if}
@@ -910,12 +332,21 @@
 
 					<div class="  mb-2.5 flex w-full justify-between">
 						<div class=" self-center text-xs font-medium">
-							<Tooltip content={$i18n.t('Bypass Web Loader')} placement="top-start">
+							<Tooltip
+								content={$i18n.t(
+									'Skip fetching full webpage contents after search and use only the search result snippets.'
+								)}
+								placement="top-start"
+							>
 								{$i18n.t('Bypass Web Loader')}
 							</Tooltip>
 						</div>
 						<div class="flex items-center relative">
-							<Tooltip content={''}>
+							<Tooltip
+								content={$i18n.t(
+									'Skip fetching full webpage contents after search and use only the search result snippets.'
+								)}
+							>
 								<Switch bind:state={webConfig.BYPASS_WEB_SEARCH_WEB_LOADER} />
 							</Tooltip>
 						</div>
@@ -946,7 +377,14 @@
 
 					<div class="  mb-2.5 flex w-full justify-between">
 						<div class=" self-center text-xs font-medium">
-							{$i18n.t('Web Loader Engine')}
+							<Tooltip
+								content={$i18n.t(
+									'After search returns links, the web loader fetches the actual page content so the model can read more than the snippet.'
+								)}
+								placement="top-start"
+							>
+								{$i18n.t('Web Loader Engine')}
+							</Tooltip>
 						</div>
 						<div class="flex items-center relative">
 							<select
@@ -1073,6 +511,24 @@
 							</div>
 
 							{#if webConfig.WEB_SEARCH_ENGINE !== 'tavily'}
+								<div class="mt-2">
+									<div class=" self-center text-xs font-medium mb-1">
+										{$i18n.t('Tavily API Base URL')}
+									</div>
+
+									<div class="flex w-full">
+										<div class="flex-1">
+											<input
+												class="w-full rounded-lg py-2 px-4 text-sm bg-gray-50 dark:text-gray-300 dark:bg-gray-850 outline-hidden"
+												type="text"
+												placeholder={$i18n.t('Enter Tavily API Base URL')}
+												bind:value={webConfig.TAVILY_API_BASE_URL}
+												autocomplete="off"
+											/>
+										</div>
+									</div>
+								</div>
+
 								<div class="mt-2">
 									<div class=" self-center text-xs font-medium mb-1">
 										{$i18n.t('Tavily API Key')}

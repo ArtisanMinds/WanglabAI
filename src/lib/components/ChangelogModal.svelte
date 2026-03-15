@@ -39,8 +39,7 @@
 	<div class="px-6 pt-5 dark:text-white text-black">
 		<div class="flex justify-between items-start">
 			<h2 class="text-xl font-medium m-0">
-				{$i18n.t("What's New in")}
-				{$WEBUI_NAME}
+				{$i18n.t("What's New in {{name}}", { name: $WEBUI_NAME })}
 				<Confetti x={[-1, -0.25]} y={[0, 0.5]} />
 			</h2>
 			<button class="self-center" on:click={closeModal} aria-label={$i18n.t('Close')}>

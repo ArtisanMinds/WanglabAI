@@ -52,9 +52,6 @@ export const TTSWorker = writable(null);
 export const chatId = writable('');
 export const chatTitle = writable('');
 
-export const channels = writable([]);
-export const channelId = writable(null);
-
 export const chats = writable(null);
 export const pinnedChats = writable([]);
 export const tags = writable([]);
@@ -64,7 +61,6 @@ export const selectedFolder = writable(null);
 
 export const models: Writable<Model[]> = writable([]);
 
-export const knowledge: Writable<null | Document[]> = writable(null);
 export const tools = writable(null);
 export const skills = writable(null);
 export const functions = writable(null);
@@ -104,7 +100,6 @@ export const artifactContents = writable(null);
 
 export const embed = writable(null);
 
-export const temporaryChatEnabled = writable(false);
 export const scrollPaginationEnabled = writable(false);
 export const currentChatPage = writable(1);
 
@@ -187,7 +182,6 @@ type Settings = {
 	params?: any;
 	userLocation?: any;
 	webSearch?: any;
-	memory?: boolean;
 	autoTags?: boolean;
 	autoFollowUps?: boolean;
 	splitLargeChunks?(body: any, splitLargeChunks: any): unknown;
@@ -247,13 +241,6 @@ type TitleSettings = {
 	prompt?: string;
 };
 
-type Document = {
-	collection_name: string;
-	filename: string;
-	name: string;
-	title: string;
-};
-
 type Config = {
 	license_metadata: any;
 	status: boolean;
@@ -277,7 +264,6 @@ type Config = {
 		enable_admin_chat_access: boolean;
 		enable_admin_analytics: boolean;
 		enable_community_sharing: boolean;
-		enable_memories: boolean;
 		enable_autocomplete_generation: boolean;
 		enable_direct_connections: boolean;
 		enable_version_update_check: boolean;

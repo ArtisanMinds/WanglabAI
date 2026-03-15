@@ -26,6 +26,7 @@ class TavilyLoader(BaseLoader):
         urls: Union[str, List[str]],
         api_key: str,
         extract_depth: Literal["basic", "advanced"] = "basic",
+        api_base_url: str = "https://api.tavily.com",
         continue_on_failure: bool = True,
     ) -> None:
         """Initialize Tavily Extract client.
@@ -35,6 +36,7 @@ class TavilyLoader(BaseLoader):
             api_key: The Tavily API key.
             include_images: Whether to include images in the extraction.
             extract_depth: Depth of extraction, either "basic" or "advanced".
+            api_base_url: Base URL for the Tavily API.
                 advanced extraction retrieves more data, including tables and
                 embedded content, with higher success but may increase latency.
                 basic costs 1 credit per 5 successful URL extractions,
@@ -48,7 +50,12 @@ class TavilyLoader(BaseLoader):
         self.urls = urls if isinstance(urls, list) else [urls]
         self.extract_depth = extract_depth
         self.continue_on_failure = continue_on_failure
-        self.api_url = "https://api.tavily.com/extract"
+        normalized_api_base_url = api_base_url.rstrip("/")
+        if normalized_api_base_url.endswith("/search"):
+            normalized_api_base_url = normalized_api_base_url[: -len("/search")]
+        elif normalized_api_base_url.endswith("/extract"):
+            normalized_api_base_url = normalized_api_base_url[: -len("/extract")]
+        self.api_url = f"{normalized_api_base_url}/extract"
 
     def lazy_load(self) -> Iterator[Document]:
         """Extract and yield documents from the URLs using Tavily Extract API."""

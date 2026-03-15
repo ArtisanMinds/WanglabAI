@@ -1327,11 +1327,6 @@ USER_PERMISSIONS_WORKSPACE_MODELS_ACCESS = (
     == "true"
 )
 
-USER_PERMISSIONS_WORKSPACE_KNOWLEDGE_ACCESS = (
-    os.environ.get("USER_PERMISSIONS_WORKSPACE_KNOWLEDGE_ACCESS", "False").lower()
-    == "true"
-)
-
 USER_PERMISSIONS_WORKSPACE_PROMPTS_ACCESS = (
     os.environ.get("USER_PERMISSIONS_WORKSPACE_PROMPTS_ACCESS", "False").lower()
     == "true"
@@ -1382,20 +1377,6 @@ USER_PERMISSIONS_WORKSPACE_MODELS_ALLOW_SHARING = (
 USER_PERMISSIONS_WORKSPACE_MODELS_ALLOW_PUBLIC_SHARING = (
     os.environ.get(
         "USER_PERMISSIONS_WORKSPACE_MODELS_ALLOW_PUBLIC_SHARING", "False"
-    ).lower()
-    == "true"
-)
-
-USER_PERMISSIONS_WORKSPACE_KNOWLEDGE_ALLOW_SHARING = (
-    os.environ.get(
-        "USER_PERMISSIONS_WORKSPACE_KNOWLEDGE_ALLOW_SHARING", "False"
-    ).lower()
-    == "true"
-)
-
-USER_PERMISSIONS_WORKSPACE_KNOWLEDGE_ALLOW_PUBLIC_SHARING = (
-    os.environ.get(
-        "USER_PERMISSIONS_WORKSPACE_KNOWLEDGE_ALLOW_PUBLIC_SHARING", "False"
     ).lower()
     == "true"
 )
@@ -1520,15 +1501,6 @@ USER_PERMISSIONS_CHAT_MULTIPLE_MODELS = (
     os.environ.get("USER_PERMISSIONS_CHAT_MULTIPLE_MODELS", "True").lower() == "true"
 )
 
-USER_PERMISSIONS_CHAT_TEMPORARY = (
-    os.environ.get("USER_PERMISSIONS_CHAT_TEMPORARY", "True").lower() == "true"
-)
-
-USER_PERMISSIONS_CHAT_TEMPORARY_ENFORCED = (
-    os.environ.get("USER_PERMISSIONS_CHAT_TEMPORARY_ENFORCED", "False").lower()
-    == "true"
-)
-
 USER_PERMISSIONS_FEATURES_DIRECT_TOOL_SERVERS = (
     os.environ.get("USER_PERMISSIONS_FEATURES_DIRECT_TOOL_SERVERS", "False").lower()
     == "true"
@@ -1556,16 +1528,8 @@ USER_PERMISSIONS_FEATURES_NOTES = (
     os.environ.get("USER_PERMISSIONS_FEATURES_NOTES", "True").lower() == "true"
 )
 
-USER_PERMISSIONS_FEATURES_CHANNELS = (
-    os.environ.get("USER_PERMISSIONS_FEATURES_CHANNELS", "True").lower() == "true"
-)
-
 USER_PERMISSIONS_FEATURES_API_KEYS = (
     os.environ.get("USER_PERMISSIONS_FEATURES_API_KEYS", "False").lower() == "true"
-)
-
-USER_PERMISSIONS_FEATURES_MEMORIES = (
-    os.environ.get("USER_PERMISSIONS_FEATURES_MEMORIES", "True").lower() == "true"
 )
 
 USER_PERMISSIONS_SETTINGS_INTERFACE = (
@@ -1575,7 +1539,6 @@ USER_PERMISSIONS_SETTINGS_INTERFACE = (
 DEFAULT_USER_PERMISSIONS = {
     "workspace": {
         "models": USER_PERMISSIONS_WORKSPACE_MODELS_ACCESS,
-        "knowledge": USER_PERMISSIONS_WORKSPACE_KNOWLEDGE_ACCESS,
         "prompts": USER_PERMISSIONS_WORKSPACE_PROMPTS_ACCESS,
         "tools": USER_PERMISSIONS_WORKSPACE_TOOLS_ACCESS,
         "skills": USER_PERMISSIONS_WORKSPACE_SKILLS_ACCESS,
@@ -1589,8 +1552,6 @@ DEFAULT_USER_PERMISSIONS = {
     "sharing": {
         "models": USER_PERMISSIONS_WORKSPACE_MODELS_ALLOW_SHARING,
         "public_models": USER_PERMISSIONS_WORKSPACE_MODELS_ALLOW_PUBLIC_SHARING,
-        "knowledge": USER_PERMISSIONS_WORKSPACE_KNOWLEDGE_ALLOW_SHARING,
-        "public_knowledge": USER_PERMISSIONS_WORKSPACE_KNOWLEDGE_ALLOW_PUBLIC_SHARING,
         "prompts": USER_PERMISSIONS_WORKSPACE_PROMPTS_ALLOW_SHARING,
         "public_prompts": USER_PERMISSIONS_WORKSPACE_PROMPTS_ALLOW_PUBLIC_SHARING,
         "tools": USER_PERMISSIONS_WORKSPACE_TOOLS_ALLOW_SHARING,
@@ -1621,21 +1582,17 @@ DEFAULT_USER_PERMISSIONS = {
         "tts": USER_PERMISSIONS_CHAT_TTS,
         "call": USER_PERMISSIONS_CHAT_CALL,
         "multiple_models": USER_PERMISSIONS_CHAT_MULTIPLE_MODELS,
-        "temporary": USER_PERMISSIONS_CHAT_TEMPORARY,
-        "temporary_enforced": USER_PERMISSIONS_CHAT_TEMPORARY_ENFORCED,
     },
     "features": {
         # General features
         "api_keys": USER_PERMISSIONS_FEATURES_API_KEYS,
         "notes": USER_PERMISSIONS_FEATURES_NOTES,
         "folders": USER_PERMISSIONS_FEATURES_FOLDERS,
-        "channels": USER_PERMISSIONS_FEATURES_CHANNELS,
         "direct_tool_servers": USER_PERMISSIONS_FEATURES_DIRECT_TOOL_SERVERS,
         # Chat features
         "web_search": USER_PERMISSIONS_FEATURES_WEB_SEARCH,
         "image_generation": USER_PERMISSIONS_FEATURES_IMAGE_GENERATION,
         "code_interpreter": USER_PERMISSIONS_FEATURES_CODE_INTERPRETER,
-        "memories": USER_PERMISSIONS_FEATURES_MEMORIES,
     },
     "settings": {
         "interface": USER_PERMISSIONS_SETTINGS_INTERFACE,
@@ -1658,12 +1615,6 @@ FOLDER_MAX_FILE_COUNT = PersistentConfig(
     "FOLDER_MAX_FILE_COUNT",
     "folders.max_file_count",
     os.environ.get("FOLDER_MAX_FILE_COUNT", ""),
-)
-
-ENABLE_CHANNELS = PersistentConfig(
-    "ENABLE_CHANNELS",
-    "channels.enable",
-    os.environ.get("ENABLE_CHANNELS", "False").lower() == "true",
 )
 
 ENABLE_NOTES = PersistentConfig(
@@ -2158,12 +2109,6 @@ ENABLE_CODE_INTERPRETER = PersistentConfig(
     "ENABLE_CODE_INTERPRETER",
     "code_interpreter.enable",
     os.environ.get("ENABLE_CODE_INTERPRETER", "True").lower() == "true",
-)
-
-ENABLE_MEMORIES = PersistentConfig(
-    "ENABLE_MEMORIES",
-    "memories.enable",
-    os.environ.get("ENABLE_MEMORIES", "True").lower() == "true",
 )
 
 CODE_INTERPRETER_ENGINE = PersistentConfig(
@@ -3460,6 +3405,12 @@ EXA_API_KEY = PersistentConfig(
     os.getenv("EXA_API_KEY", ""),
 )
 
+EXA_API_BASE_URL = PersistentConfig(
+    "EXA_API_BASE_URL",
+    "rag.web.search.exa_api_base_url",
+    os.getenv("EXA_API_BASE_URL", "https://api.exa.ai"),
+)
+
 PERPLEXITY_API_KEY = PersistentConfig(
     "PERPLEXITY_API_KEY",
     "rag.web.search.perplexity_api_key",
@@ -3500,6 +3451,12 @@ TAVILY_API_KEY = PersistentConfig(
     "TAVILY_API_KEY",
     "rag.web.search.tavily_api_key",
     os.getenv("TAVILY_API_KEY", ""),
+)
+
+TAVILY_API_BASE_URL = PersistentConfig(
+    "TAVILY_API_BASE_URL",
+    "rag.web.search.tavily_api_base_url",
+    os.getenv("TAVILY_API_BASE_URL", "https://api.tavily.com"),
 )
 
 TAVILY_EXTRACT_DEPTH = PersistentConfig(
@@ -4221,12 +4178,6 @@ CREDIT_NO_CHARGE_EMPTY_RESPONSE = PersistentConfig(
     "CREDIT_NO_CHARGE_EMPTY_RESPONSE",
     "credit.no_charge_empty_response",
     os.environ.get("CREDIT_NO_CHARGE_EMPTY_RESPONSE", "True").lower() == "true",
-)
-
-CREDIT_NO_CREDIT_MSG = PersistentConfig(
-    "CREDIT_NO_CREDIT_MSG",
-    "credit.no_credit_msg",
-    os.environ.get("CREDIT_NO_CREDIT_MSG", "余额不足，请联系管理员"),
 )
 
 

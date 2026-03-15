@@ -7,35 +7,53 @@ Two-stage approach:
 """
 
 import logging
-from typing import List, Tuple, Dict, Any
+from typing import Tuple, Dict, Any
 
-from open_webui.utils.context_limits import get_context_limits
+from open_webui.utils.context_limits import get_context_limits, strip_routing_prefix
 
 log = logging.getLogger(__name__)
 
-# Reserve tokens for model completion output
-DEFAULT_COMPLETION_BUDGET = 8192
+TRUNCATION_NOTICE = "\n[...content truncated due to context limit...]"
 
 
 def _get_encoder(model_id: str):
-    """Get a tiktoken encoder, reusing the Calculator from usage.py."""
-    try:
-        from open_webui.utils.credit.usage import calculator
+    from open_webui.utils.credit.usage import calculator
 
-        return calculator.get_encoder(model_id)
-    except Exception:
-        import tiktoken
+    return calculator.get_encoder(strip_routing_prefix(model_id))
 
-        try:
-            return tiktoken.encoding_for_model("gpt-4o")
-        except Exception:
-            return tiktoken.get_encoding("cl100k_base")
+
+def _calculate_image_tokens(model_id: str, image_url_data: dict) -> int:
+    from open_webui.utils.credit.utils import calculate_image_token, ImageURL
+
+    url = ""
+    detail = "auto"
+    if isinstance(image_url_data, dict):
+        inner = image_url_data.get("image_url", image_url_data)
+        url = inner.get("url", "")
+        detail = inner.get("detail", "auto")
+    return calculate_image_token(model_id, ImageURL(url=url, detail=detail))
+
+
+def _truncate_text_to_budget(text: str, max_tokens: int, encoder) -> str:
+    if max_tokens <= 0:
+        return ""
+
+    encoded = encoder.encode(text or "")
+    if len(encoded) <= max_tokens:
+        return text
+
+    notice_tokens = encoder.encode(TRUNCATION_NOTICE)
+    if len(notice_tokens) >= max_tokens:
+        return encoder.decode(encoded[:max_tokens])
+
+    safe_tokens = max_tokens - len(notice_tokens)
+    return encoder.decode(encoded[:safe_tokens]) + TRUNCATION_NOTICE
 
 
 def estimate_message_tokens(messages: list, model_id: str) -> int:
     """
     Estimate total tokens in a messages list using tiktoken.
-    Only counts text content (not image tokens).
+    Uses actual image token calculation (same as billing).
     """
     encoder = _get_encoder(model_id)
     total = 0
@@ -49,32 +67,92 @@ def estimate_message_tokens(messages: list, model_id: str) -> int:
                     if item.get("type") == "text":
                         total += len(encoder.encode(item.get("text", "")))
                     elif item.get("type") == "image_url":
-                        # Rough estimate for images: ~85 tokens for low-res, ~765 for high-res
-                        total += 765
+                        total += _calculate_image_tokens(model_id, item)
     return total
+
+
+def _truncate_message_content(msg: dict, max_tokens: int, model_id: str) -> dict:
+    """Truncate a single message's text content to fit within max_tokens.
+
+    For multimodal messages: first truncates text, then drops images
+    from the end until the budget is met.
+    """
+    encoder = _get_encoder(model_id)
+    content = msg.get("content", "")
+    truncated = {**msg}
+
+    if isinstance(content, str):
+        if len(encoder.encode(content or "")) > max_tokens:
+            truncated["content"] = _truncate_text_to_budget(
+                content or "", max_tokens, encoder
+            )
+    elif isinstance(content, list):
+        new_parts = []
+        used = 0
+        for item in content:
+            if isinstance(item, dict) and item.get("type") == "text":
+                text = item.get("text", "")
+                encoded = encoder.encode(text)
+                remaining = max(0, max_tokens - used)
+                if remaining <= 0:
+                    continue
+                if len(encoded) > remaining:
+                    truncated_text = _truncate_text_to_budget(text, remaining, encoder)
+                    new_parts.append({"type": "text", "text": truncated_text})
+                    used += len(encoder.encode(truncated_text))
+                else:
+                    new_parts.append(item)
+                    used += len(encoded)
+            elif isinstance(item, dict) and item.get("type") == "image_url":
+                item_tokens = _calculate_image_tokens(model_id, item)
+                new_parts.append(item)
+                used += item_tokens
+            else:
+                new_parts.append(item)
+
+        while used > max_tokens and new_parts:
+            for i in range(len(new_parts) - 1, -1, -1):
+                if isinstance(new_parts[i], dict) and new_parts[i].get("type") == "image_url":
+                    dropped = new_parts.pop(i)
+                    used -= _calculate_image_tokens(model_id, dropped)
+                    break
+            else:
+                break
+
+        truncated["content"] = new_parts
+
+    return truncated
 
 
 def truncate_sources(
     model_id: str,
     messages: list,
     sources: list,
-) -> list:
+) -> Tuple[list, Dict[str, Any]]:
     """
     Stage 1: Truncate file/source content to fit within the model's context budget.
 
-    Calculates: budget = max_context - completion_budget - existing_message_tokens
+    Calculates: budget = max_context - existing_message_tokens
     Then allocates the remaining budget to source documents, truncating as needed.
 
-    Returns the (possibly truncated) sources list.
+    Returns a tuple of:
+      - the (possibly truncated) sources list
+      - a breakdown dict with per-source token info and truncation status
     """
     max_ctx, _ = get_context_limits(model_id)
-    completion_budget = DEFAULT_COMPLETION_BUDGET
 
     # Estimate current message tokens (without sources)
     msg_tokens = estimate_message_tokens(messages, model_id)
 
-    # Budget available for sources
-    source_budget = max(0, max_ctx - completion_budget - msg_tokens)
+    # Total available budget after messages
+    source_budget = max(0, max_ctx - msg_tokens)
+
+    breakdown = {
+        "max_context": max_ctx,
+        "msg_tokens": msg_tokens,
+        "source_budget": source_budget,
+        "sources": [],  # per-source info
+    }
 
     if source_budget <= 0:
         log.warning(
@@ -82,10 +160,10 @@ def truncate_sources(
             msg_tokens,
             max_ctx,
         )
-        return []
+        return [], breakdown
 
     if not sources:
-        return sources
+        return sources, breakdown
 
     encoder = _get_encoder(model_id)
     used = 0
@@ -93,36 +171,65 @@ def truncate_sources(
 
     for source in sources:
         docs = source.get("document", [])
+        source_name = ""
+        meta_list = source.get("metadata", [])
+        if meta_list and isinstance(meta_list, list) and len(meta_list) > 0:
+            source_name = meta_list[0].get("name", "") or meta_list[0].get("source", "")
+
         if not docs:
             result.append(source)
+            breakdown["sources"].append({
+                "name": source_name,
+                "original_tokens": 0,
+                "kept_tokens": 0,
+                "status": "kept",
+            })
             continue
 
         source_copy = {**source}
         new_docs = []
+        source_original = 0
+        source_kept = 0
+        status = "kept"
 
         doc_list = docs if isinstance(docs, list) else [docs]
         for doc in doc_list:
             doc_text = doc if isinstance(doc, str) else str(doc)
             doc_tokens = len(encoder.encode(doc_text))
+            source_original += doc_tokens
             remaining = source_budget - used
 
             if remaining <= 0:
+                # Only mark as dropped if nothing was kept from this source
+                if source_kept == 0:
+                    status = "dropped"
+                else:
+                    status = "truncated"
                 break
 
             if doc_tokens <= remaining:
                 new_docs.append(doc)
                 used += doc_tokens
+                source_kept += doc_tokens
             else:
-                # Truncate this document to fit
-                encoded = encoder.encode(doc_text)[:remaining]
-                truncated_text = encoder.decode(encoded)
-                new_docs.append(
-                    truncated_text + "\n[...content truncated due to context limit...]"
-                )
-                used += remaining
+                truncated_text = _truncate_text_to_budget(doc_text, remaining, encoder)
+                kept_tokens = len(encoder.encode(truncated_text))
+                if truncated_text:
+                    new_docs.append(truncated_text)
+                used += kept_tokens
+                source_kept += kept_tokens
+                status = "truncated"
 
         source_copy["document"] = new_docs
         result.append(source_copy)
+        breakdown["sources"].append({
+            "name": source_name,
+            "original_tokens": source_original,
+            "kept_tokens": source_kept,
+            "status": status,
+        })
+
+    breakdown["total_source_tokens"] = used
 
     if used > 0:
         log.info(
@@ -133,7 +240,7 @@ def truncate_sources(
             msg_tokens,
         )
 
-    return result
+    return result, breakdown
 
 
 def verify_and_trim_messages(
@@ -152,8 +259,6 @@ def verify_and_trim_messages(
       - truncated: whether any trimming happened
     """
     max_ctx, rec_ctx = get_context_limits(model_id)
-    completion_budget = DEFAULT_COMPLETION_BUDGET
-    hard_limit = max(0, max_ctx - completion_budget)
 
     final_tokens = estimate_message_tokens(messages, model_id)
 
@@ -165,14 +270,14 @@ def verify_and_trim_messages(
         "truncated": False,
     }
 
-    if final_tokens <= hard_limit:
+    if final_tokens <= max_ctx:
         return result
 
     # Need to trim: keep system messages + last user message, trim from oldest
     log.warning(
-        "Context overflow: %d tokens > %d hard limit (model=%s). Trimming messages.",
+        "Context overflow: %d tokens > %d limit (model=%s). Trimming messages.",
         final_tokens,
-        hard_limit,
+        max_ctx,
         model_id,
     )
 
@@ -191,11 +296,49 @@ def verify_and_trim_messages(
     trimmed = system_msgs + [last_msg]
     current_tokens = estimate_message_tokens(trimmed, model_id)
 
+    # If system + last message alone exceed the hard limit,
+    # truncate the last message content to fit.
+    if current_tokens > max_ctx:
+        sys_tokens = estimate_message_tokens(system_msgs, model_id) if system_msgs else 0
+        available_for_last = max(0, max_ctx - sys_tokens)
+        last_msg = _truncate_message_content(last_msg, available_for_last, model_id)
+        trimmed = system_msgs + [last_msg]
+        current_tokens = estimate_message_tokens(trimmed, model_id)
+
+        # If STILL over (system messages themselves are too large), truncate system too
+        if current_tokens > max_ctx and system_msgs:
+            last_tokens = estimate_message_tokens([last_msg], model_id)
+            available_for_sys = max(0, max_ctx - last_tokens)
+            # Truncate each system message proportionally
+            truncated_sys = []
+            sys_used = 0
+            for sm in system_msgs:
+                sm_tokens = estimate_message_tokens([sm], model_id)
+                remaining = max(0, available_for_sys - sys_used)
+                if remaining <= 0:
+                    continue
+                if sm_tokens > remaining:
+                    truncated_sys.append(
+                        _truncate_message_content(sm, remaining, model_id)
+                    )
+                    sys_used += remaining
+                else:
+                    truncated_sys.append(sm)
+                    sys_used += sm_tokens
+            system_msgs = truncated_sys
+            trimmed = system_msgs + [last_msg]
+            current_tokens = estimate_message_tokens(trimmed, model_id)
+
+        log.warning(
+            "Base messages exceeded hard limit; truncated to ~%d tokens",
+            current_tokens,
+        )
+
     # Add messages from most recent backward until budget is reached
     kept_middle = []
     for msg in reversed(middle_msgs):
         msg_tokens = estimate_message_tokens([msg], model_id)
-        if current_tokens + msg_tokens <= int(hard_limit * 0.95):  # 5% safety margin
+        if current_tokens + msg_tokens <= max_ctx:
             kept_middle.insert(0, msg)
             current_tokens += msg_tokens
         else:

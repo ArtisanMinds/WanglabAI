@@ -71,7 +71,6 @@ from open_webui.routers import (
     pipelines,
     tasks,
     auths,
-    channels,
     chats,
     notes,
     folders,
@@ -79,9 +78,7 @@ from open_webui.routers import (
     groups,
     files,
     functions,
-    memories,
     models,
-    knowledge,
     prompts,
     skills,
     tools,
@@ -144,7 +141,6 @@ from open_webui.config import (
     CODE_INTERPRETER_JUPYTER_AUTH_TOKEN,
     CODE_INTERPRETER_JUPYTER_AUTH_PASSWORD,
     CODE_INTERPRETER_JUPYTER_TIMEOUT,
-    ENABLE_MEMORIES,
     # Image
     AUTOMATIC1111_API_AUTH,
     AUTOMATIC1111_BASE_URL,
@@ -314,11 +310,13 @@ from open_webui.config import (
     SERPSTACK_API_KEY,
     SERPSTACK_HTTPS,
     TAVILY_API_KEY,
+    TAVILY_API_BASE_URL,
     TAVILY_EXTRACT_DEPTH,
     BING_SEARCH_V7_ENDPOINT,
     BING_SEARCH_V7_SUBSCRIPTION_KEY,
     BRAVE_SEARCH_API_KEY,
     EXA_API_KEY,
+    EXA_API_BASE_URL,
     PERPLEXITY_API_KEY,
     PERPLEXITY_MODEL,
     PERPLEXITY_SEARCH_CONTEXT_USAGE,
@@ -368,7 +366,6 @@ from open_webui.config import (
     API_KEYS_ALLOWED_ENDPOINTS,
     ENABLE_FOLDERS,
     FOLDER_MAX_FILE_COUNT,
-    ENABLE_CHANNELS,
     ENABLE_NOTES,
     ENABLE_USER_STATUS,
     ENABLE_COMMUNITY_SHARING,
@@ -448,7 +445,6 @@ from open_webui.config import (
     AppConfig,
     reset_config,
     CREDIT_NO_CHARGE_EMPTY_RESPONSE,
-    CREDIT_NO_CREDIT_MSG,
     USAGE_CALCULATE_MODEL_PREFIX_TO_REMOVE,
     USAGE_DEFAULT_ENCODING_MODEL,
     USAGE_CALCULATE_FEATURE_IMAGE_GEN_PRICE,
@@ -866,7 +862,6 @@ app.state.config.BANNERS = WEBUI_BANNERS
 
 app.state.config.ENABLE_FOLDERS = ENABLE_FOLDERS
 app.state.config.FOLDER_MAX_FILE_COUNT = FOLDER_MAX_FILE_COUNT
-app.state.config.ENABLE_CHANNELS = ENABLE_CHANNELS
 app.state.config.ENABLE_NOTES = ENABLE_NOTES
 app.state.config.ENABLE_COMMUNITY_SHARING = ENABLE_COMMUNITY_SHARING
 app.state.config.ENABLE_USER_WEBHOOKS = ENABLE_USER_WEBHOOKS
@@ -1063,6 +1058,7 @@ app.state.config.SERPER_API_KEY = SERPER_API_KEY
 app.state.config.SERPLY_API_KEY = SERPLY_API_KEY
 app.state.config.DDGS_BACKEND = DDGS_BACKEND
 app.state.config.TAVILY_API_KEY = TAVILY_API_KEY
+app.state.config.TAVILY_API_BASE_URL = TAVILY_API_BASE_URL
 app.state.config.SEARCHAPI_API_KEY = SEARCHAPI_API_KEY
 app.state.config.SEARCHAPI_ENGINE = SEARCHAPI_ENGINE
 app.state.config.SERPAPI_API_KEY = SERPAPI_API_KEY
@@ -1072,6 +1068,7 @@ app.state.config.JINA_API_BASE_URL = JINA_API_BASE_URL
 app.state.config.BING_SEARCH_V7_ENDPOINT = BING_SEARCH_V7_ENDPOINT
 app.state.config.BING_SEARCH_V7_SUBSCRIPTION_KEY = BING_SEARCH_V7_SUBSCRIPTION_KEY
 app.state.config.EXA_API_KEY = EXA_API_KEY
+app.state.config.EXA_API_BASE_URL = EXA_API_BASE_URL
 app.state.config.PERPLEXITY_API_KEY = PERPLEXITY_API_KEY
 app.state.config.PERPLEXITY_MODEL = PERPLEXITY_MODEL
 app.state.config.PERPLEXITY_SEARCH_CONTEXT_USAGE = PERPLEXITY_SEARCH_CONTEXT_USAGE
@@ -1199,8 +1196,6 @@ app.state.config.CODE_INTERPRETER_JUPYTER_TIMEOUT = CODE_INTERPRETER_JUPYTER_TIM
 app.state.config.IMAGE_GENERATION_ENGINE = IMAGE_GENERATION_ENGINE
 app.state.config.ENABLE_IMAGE_GENERATION = ENABLE_IMAGE_GENERATION
 app.state.config.ENABLE_IMAGE_PROMPT_GENERATION = ENABLE_IMAGE_PROMPT_GENERATION
-app.state.config.ENABLE_MEMORIES = ENABLE_MEMORIES
-
 app.state.config.IMAGE_GENERATION_MODEL = IMAGE_GENERATION_MODEL
 app.state.config.IMAGE_SIZE = IMAGE_SIZE
 app.state.config.IMAGE_STEPS = IMAGE_STEPS
@@ -1329,7 +1324,6 @@ app.state.config.VOICE_MODE_PROMPT_TEMPLATE = VOICE_MODE_PROMPT_TEMPLATE
 ########################################
 
 app.state.config.CREDIT_NO_CHARGE_EMPTY_RESPONSE = CREDIT_NO_CHARGE_EMPTY_RESPONSE
-app.state.config.CREDIT_NO_CREDIT_MSG = CREDIT_NO_CREDIT_MSG
 app.state.config.CREDIT_DEFAULT_CREDIT = CREDIT_DEFAULT_CREDIT
 app.state.config.USAGE_CALCULATE_MODEL_PREFIX_TO_REMOVE = (
     USAGE_CALCULATE_MODEL_PREFIX_TO_REMOVE
@@ -1551,18 +1545,15 @@ app.include_router(users.router, prefix="/api/v1/users", tags=["users"])
 
 app.include_router(credit.router, prefix="/api/v1/credit", tags=["credit"])
 
-app.include_router(channels.router, prefix="/api/v1/channels", tags=["channels"])
 app.include_router(chats.router, prefix="/api/v1/chats", tags=["chats"])
 app.include_router(notes.router, prefix="/api/v1/notes", tags=["notes"])
 
 
 app.include_router(models.router, prefix="/api/v1/models", tags=["models"])
-app.include_router(knowledge.router, prefix="/api/v1/knowledge", tags=["knowledge"])
 app.include_router(prompts.router, prefix="/api/v1/prompts", tags=["prompts"])
 app.include_router(tools.router, prefix="/api/v1/tools", tags=["tools"])
 app.include_router(skills.router, prefix="/api/v1/skills", tags=["skills"])
 
-app.include_router(memories.router, prefix="/api/v1/memories", tags=["memories"])
 app.include_router(folders.router, prefix="/api/v1/folders", tags=["folders"])
 app.include_router(groups.router, prefix="/api/v1/groups", tags=["groups"])
 app.include_router(files.router, prefix="/api/v1/files", tags=["files"])
@@ -1707,7 +1698,7 @@ async def chat_completion(
     form_data: dict,
     user=Depends(get_verified_user),
 ):
-    check_credit_by_user_id(user_id=user.id, form_data=form_data)
+    check_credit_by_user_id(user_id=user.id, form_data=form_data, request=request)
 
     if not request.app.state.MODELS:
         await get_all_models(request, user=user)
@@ -1824,39 +1815,35 @@ async def chat_completion(
         }
 
         if metadata.get("chat_id") and user:
-            if not metadata["chat_id"].startswith(
-                "local:"
-            ):  # temporary chats are not stored
+            # Verify chat ownership — lightweight EXISTS check avoids
+            # deserializing the full chat JSON blob just to confirm the row exists
+            if (
+                not Chats.is_chat_owner(metadata["chat_id"], user.id)
+                and user.role != "admin"
+            ):  # admins can access any chat
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=ERROR_MESSAGES.DEFAULT(),
+                )
 
-                # Verify chat ownership — lightweight EXISTS check avoids
-                # deserializing the full chat JSON blob just to confirm the row exists
-                if (
-                    not Chats.is_chat_owner(metadata["chat_id"], user.id)
-                    and user.role != "admin"
-                ):  # admins can access any chat
-                    raise HTTPException(
-                        status_code=status.HTTP_404_NOT_FOUND,
-                        detail=ERROR_MESSAGES.DEFAULT(),
+            # Insert chat files from parent message if any
+            parent_message = metadata.get("parent_message") or {}
+            parent_message_files = parent_message.get("files", [])
+            if parent_message_files:
+                try:
+                    Chats.insert_chat_files(
+                        metadata["chat_id"],
+                        parent_message.get("id"),
+                        [
+                            file_item.get("id")
+                            for file_item in parent_message_files
+                            if file_item.get("type") == "file"
+                        ],
+                        user.id,
                     )
-
-                # Insert chat files from parent message if any
-                parent_message = metadata.get("parent_message") or {}
-                parent_message_files = parent_message.get("files", [])
-                if parent_message_files:
-                    try:
-                        Chats.insert_chat_files(
-                            metadata["chat_id"],
-                            parent_message.get("id"),
-                            [
-                                file_item.get("id")
-                                for file_item in parent_message_files
-                                if file_item.get("type") == "file"
-                            ],
-                            user.id,
-                        )
-                    except Exception as e:
-                        log.debug(f"Error inserting chat files: {e}")
-                        pass
+                except Exception as e:
+                    log.debug(f"Error inserting chat files: {e}")
+                    pass
 
         request.state.metadata = metadata
         form_data["metadata"] = metadata
@@ -1881,15 +1868,14 @@ async def chat_completion(
             response = await chat_completion_handler(request, form_data, user)
             if metadata.get("chat_id") and metadata.get("message_id"):
                 try:
-                    if not metadata["chat_id"].startswith("local:"):
-                        Chats.upsert_message_to_chat_by_id_and_message_id(
-                            metadata["chat_id"],
-                            metadata["message_id"],
-                            {
-                                "parentId": metadata.get("parent_message_id", None),
-                                "model": model_id,
-                            },
-                        )
+                    Chats.upsert_message_to_chat_by_id_and_message_id(
+                        metadata["chat_id"],
+                        metadata["message_id"],
+                        {
+                            "parentId": metadata.get("parent_message_id", None),
+                            "model": model_id,
+                        },
+                    )
                 except Exception:
                     pass
 
@@ -1916,15 +1902,14 @@ async def chat_completion(
             if metadata.get("chat_id") and metadata.get("message_id"):
                 # Update the chat message with the error
                 try:
-                    if not metadata["chat_id"].startswith("local:"):
-                        Chats.upsert_message_to_chat_by_id_and_message_id(
-                            metadata["chat_id"],
-                            metadata["message_id"],
-                            {
-                                "parentId": metadata.get("parent_message_id", None),
-                                "error": {"content": str(e)},
-                            },
-                        )
+                    Chats.upsert_message_to_chat_by_id_and_message_id(
+                        metadata["chat_id"],
+                        metadata["message_id"],
+                        {
+                            "parentId": metadata.get("parent_message_id", None),
+                            "error": {"content": str(e)},
+                        },
+                    )
 
                     event_emitter = get_event_emitter(metadata)
                     await event_emitter(
@@ -2182,7 +2167,6 @@ async def get_app_config(request: Request):
                     "enable_direct_connections": app.state.config.ENABLE_DIRECT_CONNECTIONS,
                     "enable_folders": app.state.config.ENABLE_FOLDERS,
                     "folder_max_file_count": app.state.config.FOLDER_MAX_FILE_COUNT,
-                    "enable_channels": app.state.config.ENABLE_CHANNELS,
                     "enable_notes": app.state.config.ENABLE_NOTES,
                     "enable_web_search": app.state.config.ENABLE_WEB_SEARCH,
                     "enable_code_execution": app.state.config.ENABLE_CODE_EXECUTION,
@@ -2197,7 +2181,6 @@ async def get_app_config(request: Request):
                     "enable_admin_analytics": ENABLE_ADMIN_ANALYTICS,
                     "enable_google_drive_integration": app.state.config.ENABLE_GOOGLE_DRIVE_INTEGRATION,
                     "enable_onedrive_integration": app.state.config.ENABLE_ONEDRIVE_INTEGRATION,
-                    "enable_memories": app.state.config.ENABLE_MEMORIES,
                     **(
                         {
                             "enable_onedrive_personal": ENABLE_ONEDRIVE_PERSONAL,

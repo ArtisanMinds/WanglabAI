@@ -24,7 +24,6 @@ from open_webui.retrieval.vector.factory import VECTOR_DB_CLIENT
 
 from open_webui.models.users import UserModel
 from open_webui.models.files import Files
-from open_webui.models.knowledge import Knowledges
 
 from open_webui.models.chats import Chats
 from open_webui.models.notes import Notes
@@ -935,8 +934,7 @@ async def get_sources_from_items(
         collection_names = []
 
         if item.get("type") == "text":
-            # Raw Text
-            # Used during temporary chat file uploads or web page & youtube attachements
+            # Raw Text — used for web page & youtube attachments
 
             if item.get("context") == "full":
                 if item.get("file"):
@@ -1066,59 +1064,6 @@ async def get_sources_from_items(
                     collection_names.append(f"{item['id']}")
                 else:
                     collection_names.append(f"file-{item['id']}")
-
-        elif item.get("type") == "collection":
-            # Manual Full Mode Toggle for Collection
-            knowledge_base = Knowledges.get_knowledge_by_id(item.get("id"))
-
-            if knowledge_base and (
-                user.role == "admin"
-                or knowledge_base.user_id == user.id
-                or AccessGrants.has_access(
-                    user_id=user.id,
-                    resource_type="knowledge",
-                    resource_id=knowledge_base.id,
-                    permission="read",
-                )
-            ):
-                if (
-                    item.get("context") == "full"
-                    or request.app.state.config.BYPASS_EMBEDDING_AND_RETRIEVAL
-                ):
-                    if knowledge_base and (
-                        user.role == "admin"
-                        or knowledge_base.user_id == user.id
-                        or AccessGrants.has_access(
-                            user_id=user.id,
-                            resource_type="knowledge",
-                            resource_id=knowledge_base.id,
-                            permission="read",
-                        )
-                    ):
-                        files = Knowledges.get_files_by_id(knowledge_base.id)
-
-                        documents = []
-                        metadatas = []
-                        for file in files:
-                            documents.append(file.data.get("content", ""))
-                            metadatas.append(
-                                {
-                                    "file_id": file.id,
-                                    "name": file.filename,
-                                    "source": file.filename,
-                                }
-                            )
-
-                        query_result = {
-                            "documents": [documents],
-                            "metadatas": [metadatas],
-                        }
-                else:
-                    # Fallback to collection names
-                    if item.get("legacy"):
-                        collection_names = item.get("collection_names", [])
-                    else:
-                        collection_names.append(item["id"])
 
         elif item.get("docs"):
             # BYPASS_WEB_SEARCH_EMBEDDING_AND_RETRIEVAL

@@ -2,7 +2,7 @@
 	import { getContext, onDestroy, onMount } from 'svelte';
 	const i18n = getContext('i18n');
 
-	import { channels, models, user } from '$lib/stores';
+	import { models, user } from '$lib/stores';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import Hashtag from '$lib/components/icons/Hashtag.svelte';
 	import Lock from '$lib/components/icons/Lock.svelte';
@@ -23,9 +23,8 @@
 
 	let _models = [];
 	let _users = [];
-	let _channels = [];
 
-	$: filteredItems = [..._users, ..._models, ..._channels].filter(
+	$: filteredItems = [..._users, ..._models].filter(
 		(u) =>
 			u.label.toLowerCase().includes(query.toLowerCase()) ||
 			u.id.toLowerCase().includes(query.toLowerCase())
@@ -110,12 +109,7 @@
 		window.addEventListener('keydown', keydownListener);
 
 		if (channelSuggestions) {
-			// Add a dummy channel item
-			_channels = [
-				...$channels
-					.filter((c) => c?.type !== 'dm')
-					.map((c) => ({ type: 'channel', id: c.id, label: c.name, data: c }))
-			];
+			// Channels feature removed - no channel suggestions
 		} else {
 			if (userSuggestions) {
 				getUserList();

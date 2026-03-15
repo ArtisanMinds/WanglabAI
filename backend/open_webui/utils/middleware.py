@@ -56,7 +56,6 @@ from open_webui.routers.pipelines import (
     process_pipeline_inlet_filter,
     process_pipeline_outlet_filter,
 )
-from open_webui.routers.memories import query_memory, QueryMemoryForm
 
 from open_webui.utils.webhook import post_webhook
 from open_webui.utils.files import (
@@ -1396,51 +1395,12 @@ async def chat_completion_tools_handler(
         log.debug(f"Error: {e}")
         content = None
 
-    log.debug(f"tool_contexts: {sources}")
+    log.debug(f"tool_contexts: {len(sources)} sources")
 
     if skip_files and "files" in body.get("metadata", {}):
         del body["metadata"]["files"]
 
     return body, {"sources": sources}
-
-
-async def chat_memory_handler(
-    request: Request, form_data: dict, extra_params: dict, user
-):
-    try:
-        results = await query_memory(
-            request,
-            QueryMemoryForm(
-                **{
-                    "content": get_last_user_message(form_data["messages"]) or "",
-                    "k": 3,
-                }
-            ),
-            user,
-        )
-    except Exception as e:
-        log.debug(e)
-        results = None
-
-    user_context = ""
-    if results and hasattr(results, "documents"):
-        if results.documents and len(results.documents) > 0:
-            for doc_idx, doc in enumerate(results.documents[0]):
-                created_at_date = "Unknown Date"
-
-                if results.metadatas[0][doc_idx].get("created_at"):
-                    created_at_timestamp = results.metadatas[0][doc_idx]["created_at"]
-                    created_at_date = time.strftime(
-                        "%Y-%m-%d", time.localtime(created_at_timestamp)
-                    )
-
-                user_context += f"{doc_idx + 1}. [{created_at_date}] {doc}\n"
-
-    form_data["messages"] = add_or_update_system_message(
-        f"User Context:\n{user_context}\n", form_data["messages"], append=True
-    )
-
-    return form_data
 
 
 async def chat_web_search_handler(
@@ -1974,7 +1934,7 @@ async def chat_completion_files_handler(
         except Exception as e:
             log.exception(e)
 
-        log.debug(f"rag_contexts:sources: {sources}")
+        log.debug(f"rag_contexts:sources: {len(sources)} sources")
 
         unique_ids = set()
         for source in sources or []:
@@ -2143,7 +2103,7 @@ def process_messages_with_output(messages: list[dict]) -> list[dict]:
 
 
 async def process_chat_payload(request, form_data, user, metadata, model):
-    # Pipeline Inlet -> Filter Inlet -> Chat Memory -> Chat Web Search -> Chat Image Generation
+    # Pipeline Inlet -> Filter Inlet -> Chat Web Search -> Chat Image Generation
     # -> Chat Code Interpreter (Form Data Update) -> (Default) Chat Tools Function Calling
     # -> Chat Files
 
@@ -2260,51 +2220,6 @@ async def process_chat_payload(request, form_data, user, metadata, model):
                         # will read folder knowledge from metadata.
                         metadata["folder_knowledge"] = folder.data["files"]
 
-    # Model "Knowledge" handling
-    user_message = get_last_user_message(form_data["messages"])
-    model_knowledge = model.get("info", {}).get("meta", {}).get("knowledge", False)
-
-    if (
-        model_knowledge
-        and metadata.get("params", {}).get("function_calling") != "native"
-    ):
-        await event_emitter(
-            {
-                "type": "status",
-                "data": {
-                    "action": "knowledge_search",
-                    "query": user_message,
-                    "done": False,
-                },
-            }
-        )
-
-        knowledge_files = []
-        for item in model_knowledge:
-            if item.get("collection_name"):
-                knowledge_files.append(
-                    {
-                        "id": item.get("collection_name"),
-                        "name": item.get("name"),
-                        "legacy": True,
-                    }
-                )
-            elif item.get("collection_names"):
-                knowledge_files.append(
-                    {
-                        "name": item.get("name"),
-                        "type": "collection",
-                        "collection_names": item.get("collection_names"),
-                        "legacy": True,
-                    }
-                )
-            else:
-                knowledge_files.append(item)
-
-        files = form_data.get("files", [])
-        files.extend(knowledge_files)
-        form_data["files"] = files
-
     variables = form_data.pop("variables", None)
 
     # Process the form_data through the pipeline
@@ -2344,13 +2259,6 @@ async def process_chat_payload(request, form_data, user, metadata, model):
                 form_data["messages"] = add_or_update_system_message(
                     template,
                     form_data["messages"],
-                )
-
-        if "memory" in features and features["memory"]:
-            # Skip forced memory injection when native FC is enabled - model can use memory tools
-            if metadata.get("params", {}).get("function_calling") != "native":
-                form_data = await chat_memory_handler(
-                    request, form_data, extra_params, user
                 )
 
         if "web_search" in features and features["web_search"]:
@@ -2754,16 +2662,47 @@ async def process_chat_payload(request, form_data, user, metadata, model):
         get_content_from_message(system_message) if system_message else None
     )
     metadata["user_prompt"] = get_last_user_message(form_data["messages"])
-    metadata["sources"] = sources[:] if sources else []
-
     # If context is not empty, insert it into the messages
     # Stage 1: Truncate sources to fit context budget before injection
+    source_breakdown = None
     if sources and prompt:
         model_id_for_budget = form_data.get("model", "")
-        sources = truncate_sources(model_id_for_budget, form_data["messages"], sources)
+        sources, source_breakdown = truncate_sources(model_id_for_budget, form_data["messages"], sources)
 
+    # Save the (already truncated) sources so the native tool call retry
+    # loop reuses the budget-safe version, not the original full content.
+    metadata["sources"] = sources[:] if sources else []
+
+    if sources and prompt:
         form_data["messages"] = apply_source_context_to_messages(
             request, form_data["messages"], sources, prompt
+        )
+
+    # Notify user if Stage 1 truncated or dropped any sources
+    # (independent of Stage 2 — even if messages fit, files may have been silently cut)
+    source_truncated_srcs = []
+    if source_breakdown and source_breakdown.get("sources"):
+        source_truncated_srcs = [
+            s for s in source_breakdown["sources"] if s["status"] in ("truncated", "dropped")
+        ]
+    if source_truncated_srcs and event_emitter:
+        await event_emitter(
+            {
+                "type": "status",
+                "data": {
+                    "action": "source_truncated",
+                    "sources": [
+                        {
+                            "name": s.get("name", "unknown"),
+                            "status": s["status"],
+                            "kept_tokens": s.get("kept_tokens", 0),
+                            "original_tokens": s.get("original_tokens", 0),
+                        }
+                        for s in source_truncated_srcs
+                    ],
+                    "done": True,
+                },
+            }
         )
 
     # Stage 2: Verify final messages fit within model context window
@@ -2777,7 +2716,8 @@ async def process_chat_payload(request, form_data, user, metadata, model):
                     "type": "status",
                     "data": {
                         "action": "context_truncated",
-                        "description": f"Context truncated to fit {budget_result['max_context']} token limit",
+                        "max_context": budget_result["max_context"],
+                        "estimated_tokens": budget_result["estimated_tokens"],
                         "done": True,
                     },
                 }
@@ -2786,6 +2726,7 @@ async def process_chat_payload(request, form_data, user, metadata, model):
         "max_context": budget_result["max_context"],
         "recommended_context": budget_result["recommended_context"],
         "estimated_tokens": budget_result["estimated_tokens"],
+        "source_breakdown": source_breakdown,
     }
 
     # If there are citations, add them to the data_items
@@ -2798,19 +2739,6 @@ async def process_chat_payload(request, form_data, user, metadata, model):
 
     if len(sources) > 0:
         events.append({"sources": sources})
-
-    if model_knowledge:
-        await event_emitter(
-            {
-                "type": "status",
-                "data": {
-                    "action": "knowledge_search",
-                    "query": user_message,
-                    "done": True,
-                    "hidden": True,
-                },
-            }
-        )
 
     return form_data, metadata, events
 
@@ -4574,6 +4502,14 @@ async def streaming_chat_response_handler(response, ctx):
                                 *convert_output_to_messages(output, raw=True),
                             ],
                         }
+
+                        # Re-run Stage 2 budget check: tool output may have
+                        # added significant tokens since the initial request.
+                        retry_budget = verify_and_trim_messages(
+                            model_id, new_form_data["messages"]
+                        )
+                        if retry_budget["truncated"]:
+                            new_form_data["messages"] = retry_budget["messages"]
 
                         res = await generate_chat_completion(
                             request,

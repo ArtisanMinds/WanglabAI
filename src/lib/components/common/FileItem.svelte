@@ -4,6 +4,7 @@
 
 	import { formatFileSize } from '$lib/utils';
 	import { settings } from '$lib/stores';
+	import { formatTokenCount } from '$lib/utils/tokenEstimation';
 
 	import FileItemModal from './FileItemModal.svelte';
 	import GarbageBin from '../icons/GarbageBin.svelte';
@@ -30,6 +31,7 @@
 	export let name: string;
 	export let type: string;
 	export let size: number;
+	export let estimatedTokens: number = 0;
 
 	import DocumentPage from '../icons/DocumentPage.svelte';
 	import Database from '../icons/Database.svelte';
@@ -166,11 +168,16 @@
 			<div class="flex flex-col justify-center -space-y-0.5 px-1 w-full">
 				<div class=" dark:text-gray-100 text-sm flex justify-between items-center">
 					<div class="font-medium line-clamp-1 flex-1 pr-1">{decodeString(name)}</div>
-					{#if size}
-						<div class="text-gray-500 text-xs capitalize shrink-0">{formatFileSize(size)}</div>
-					{:else}
-						<div class="text-gray-500 text-xs capitalize shrink-0">{type}</div>
-					{/if}
+					<div class="flex items-center gap-1 shrink-0">
+						{#if estimatedTokens > 0}
+							<div class="text-gray-400 text-xs">{formatTokenCount(estimatedTokens)}</div>
+						{/if}
+						{#if size}
+							<div class="text-gray-500 text-xs capitalize">{formatFileSize(size)}</div>
+						{:else}
+							<div class="text-gray-500 text-xs capitalize">{type}</div>
+						{/if}
+					</div>
 				</div>
 			</div>
 		</Tooltip>

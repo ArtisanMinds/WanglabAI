@@ -5,9 +5,7 @@
 	import { getContext } from 'svelte';
 
 	import { goto } from '$app/navigation';
-	import { channels, models } from '$lib/stores';
-	import UserStatus from '$lib/components/channel/Messages/Message/UserStatus.svelte';
-	import UserStatusLinkPreview from '$lib/components/channel/Messages/Message/UserStatusLinkPreview.svelte';
+	import { models } from '$lib/stores';
 
 	const i18n = getContext('i18n');
 
@@ -55,13 +53,8 @@
 
 		if (triggerChar === '#') {
 			if (idType === 'C') {
-				// Channel
-				const channel = $channels.find((c) => c.id === id);
-				if (channel) {
-					label = channel.name;
-				} else {
-					label = $i18n.t('Unknown');
-				}
+				// Channel (removed)
+				label = $i18n.t('Unknown');
 			} else if (idType === 'T') {
 				// Thread
 			}
@@ -99,10 +92,7 @@
 					}
 				} else if (triggerChar === '#') {
 					if (idType === 'C') {
-						// Open channel
-						if ($channels.find((c) => c.id === id)) {
-							await goto(`/channels/${id}`);
-						}
+						// Channel removed
 					} else if (idType === 'T') {
 						// Open thread
 					}
@@ -116,7 +106,4 @@
 		</span>
 	</LinkPreview.Trigger>
 
-	{#if triggerChar === '@' && idType === 'U'}
-		<UserStatusLinkPreview {id} />
-	{/if}
 </LinkPreview.Root>

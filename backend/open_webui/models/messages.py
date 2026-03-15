@@ -7,7 +7,6 @@ from sqlalchemy.orm import Session
 from open_webui.internal.db import Base, JSONField, get_db, get_db_context
 from open_webui.models.tags import TagModel, Tag, Tags
 from open_webui.models.users import Users, User, UserNameResponse
-from open_webui.models.channels import Channels, ChannelMember
 
 
 from pydantic import BaseModel, ConfigDict, field_validator
@@ -137,43 +136,6 @@ class MessageResponse(MessageReplyToResponse):
 
 
 class MessageTable:
-    def insert_new_message(
-        self,
-        form_data: MessageForm,
-        channel_id: str,
-        user_id: str,
-        db: Optional[Session] = None,
-    ) -> Optional[MessageModel]:
-        with get_db_context(db) as db:
-            channel_member = Channels.join_channel(channel_id, user_id)
-
-            id = str(uuid.uuid4())
-            ts = int(time.time_ns())
-
-            message = MessageModel(
-                **{
-                    "id": id,
-                    "user_id": user_id,
-                    "channel_id": channel_id,
-                    "reply_to_id": form_data.reply_to_id,
-                    "parent_id": form_data.parent_id,
-                    "is_pinned": False,
-                    "pinned_at": None,
-                    "pinned_by": None,
-                    "content": form_data.content,
-                    "data": form_data.data,
-                    "meta": form_data.meta,
-                    "created_at": ts,
-                    "updated_at": ts,
-                }
-            )
-            result = Message(**message.model_dump())
-
-            db.add(result)
-            db.commit()
-            db.refresh(result)
-            return MessageModel.model_validate(result) if result else None
-
     def get_message_by_id(
         self,
         id: str,
@@ -199,27 +161,9 @@ class MessageTable:
             if include_thread_replies:
                 thread_replies = self.get_thread_replies_by_message_id(id, db=db)
 
-            # Check if message was sent by webhook (webhook info in meta takes precedence)
-            webhook_info = message.meta.get("webhook") if message.meta else None
-            if webhook_info and webhook_info.get("id"):
-                # Look up webhook by ID to get current name
-                webhook = Channels.get_webhook_by_id(webhook_info.get("id"), db=db)
-                if webhook:
-                    user_info = {
-                        "id": webhook.id,
-                        "name": webhook.name,
-                        "role": "webhook",
-                    }
-                else:
-                    # Webhook was deleted, use placeholder
-                    user_info = {
-                        "id": webhook_info.get("id"),
-                        "name": "Deleted Webhook",
-                        "role": "webhook",
-                    }
-            else:
-                user = Users.get_user_by_id(message.user_id, db=db)
-                user_info = user.model_dump() if user else None
+            # Look up user info
+            user = Users.get_user_by_id(message.user_id, db=db)
+            user_info = user.model_dump() if user else None
 
             return MessageResponse.model_validate(
                 {
@@ -257,22 +201,8 @@ class MessageTable:
                     else None
                 )
 
-                webhook_info = message.meta.get("webhook") if message.meta else None
-                user_info = None
-                if webhook_info and webhook_info.get("id"):
-                    webhook = Channels.get_webhook_by_id(webhook_info.get("id"), db=db)
-                    if webhook:
-                        user_info = {
-                            "id": webhook.id,
-                            "name": webhook.name,
-                            "role": "webhook",
-                        }
-                    else:
-                        user_info = {
-                            "id": webhook_info.get("id"),
-                            "name": "Deleted Webhook",
-                            "role": "webhook",
-                        }
+                user = Users.get_user_by_id(message.user_id, db=db)
+                user_info = user.model_dump() if user else None
 
                 messages.append(
                     MessageReplyToResponse.model_validate(
@@ -297,164 +227,6 @@ class MessageTable:
                 message.user_id
                 for message in db.query(Message).filter_by(parent_id=id).all()
             ]
-
-    def get_messages_by_channel_id(
-        self,
-        channel_id: str,
-        skip: int = 0,
-        limit: int = 50,
-        db: Optional[Session] = None,
-    ) -> list[MessageReplyToResponse]:
-        with get_db_context(db) as db:
-            all_messages = (
-                db.query(Message)
-                .filter_by(channel_id=channel_id, parent_id=None)
-                .order_by(Message.created_at.desc())
-                .offset(skip)
-                .limit(limit)
-                .all()
-            )
-
-            messages = []
-            for message in all_messages:
-                reply_to_message = (
-                    self.get_message_by_id(
-                        message.reply_to_id, include_thread_replies=False, db=db
-                    )
-                    if message.reply_to_id
-                    else None
-                )
-
-                webhook_info = message.meta.get("webhook") if message.meta else None
-                user_info = None
-                if webhook_info and webhook_info.get("id"):
-                    webhook = Channels.get_webhook_by_id(webhook_info.get("id"), db=db)
-                    if webhook:
-                        user_info = {
-                            "id": webhook.id,
-                            "name": webhook.name,
-                            "role": "webhook",
-                        }
-                    else:
-                        user_info = {
-                            "id": webhook_info.get("id"),
-                            "name": "Deleted Webhook",
-                            "role": "webhook",
-                        }
-
-                messages.append(
-                    MessageReplyToResponse.model_validate(
-                        {
-                            **MessageModel.model_validate(message).model_dump(),
-                            "user": user_info,
-                            "reply_to_message": (
-                                reply_to_message.model_dump()
-                                if reply_to_message
-                                else None
-                            ),
-                        }
-                    )
-                )
-            return messages
-
-    def get_messages_by_parent_id(
-        self,
-        channel_id: str,
-        parent_id: str,
-        skip: int = 0,
-        limit: int = 50,
-        db: Optional[Session] = None,
-    ) -> list[MessageReplyToResponse]:
-        with get_db_context(db) as db:
-            message = db.get(Message, parent_id)
-
-            if not message:
-                return []
-
-            all_messages = (
-                db.query(Message)
-                .filter_by(channel_id=channel_id, parent_id=parent_id)
-                .order_by(Message.created_at.desc())
-                .offset(skip)
-                .limit(limit)
-                .all()
-            )
-
-            # If length of all_messages is less than limit, then add the parent message
-            if len(all_messages) < limit:
-                all_messages.append(message)
-
-            messages = []
-            for message in all_messages:
-                reply_to_message = (
-                    self.get_message_by_id(
-                        message.reply_to_id, include_thread_replies=False, db=db
-                    )
-                    if message.reply_to_id
-                    else None
-                )
-
-                webhook_info = message.meta.get("webhook") if message.meta else None
-                user_info = None
-                if webhook_info and webhook_info.get("id"):
-                    webhook = Channels.get_webhook_by_id(webhook_info.get("id"), db=db)
-                    if webhook:
-                        user_info = {
-                            "id": webhook.id,
-                            "name": webhook.name,
-                            "role": "webhook",
-                        }
-                    else:
-                        user_info = {
-                            "id": webhook_info.get("id"),
-                            "name": "Deleted Webhook",
-                            "role": "webhook",
-                        }
-
-                messages.append(
-                    MessageReplyToResponse.model_validate(
-                        {
-                            **MessageModel.model_validate(message).model_dump(),
-                            "user": user_info,
-                            "reply_to_message": (
-                                reply_to_message.model_dump()
-                                if reply_to_message
-                                else None
-                            ),
-                        }
-                    )
-                )
-            return messages
-
-    def get_last_message_by_channel_id(
-        self, channel_id: str, db: Optional[Session] = None
-    ) -> Optional[MessageModel]:
-        with get_db_context(db) as db:
-            message = (
-                db.query(Message)
-                .filter_by(channel_id=channel_id)
-                .order_by(Message.created_at.desc())
-                .first()
-            )
-            return MessageModel.model_validate(message) if message else None
-
-    def get_pinned_messages_by_channel_id(
-        self,
-        channel_id: str,
-        skip: int = 0,
-        limit: int = 50,
-        db: Optional[Session] = None,
-    ) -> list[MessageModel]:
-        with get_db_context(db) as db:
-            all_messages = (
-                db.query(Message)
-                .filter_by(channel_id=channel_id, is_pinned=True)
-                .order_by(Message.pinned_at.desc())
-                .offset(skip)
-                .limit(limit)
-                .all()
-            )
-            return [MessageModel.model_validate(message) for message in all_messages]
 
     def update_message_by_id(
         self, id: str, form_data: MessageForm, db: Optional[Session] = None
@@ -490,23 +262,6 @@ class MessageTable:
             db.commit()
             db.refresh(message)
             return MessageModel.model_validate(message) if message else None
-
-    def get_unread_message_count(
-        self,
-        channel_id: str,
-        user_id: str,
-        last_read_at: Optional[int] = None,
-        db: Optional[Session] = None,
-    ) -> int:
-        with get_db_context(db) as db:
-            query = db.query(Message).filter(
-                Message.channel_id == channel_id,
-                Message.parent_id == None,  # only count top-level messages
-                Message.created_at > (last_read_at if last_read_at else 0),
-            )
-            if user_id:
-                query = query.filter(Message.user_id != user_id)
-            return query.count()
 
     def add_reaction_to_message(
         self, id: str, user_id: str, name: str, db: Optional[Session] = None
@@ -598,36 +353,6 @@ class MessageTable:
 
             db.commit()
             return True
-
-    def search_messages_by_channel_ids(
-        self,
-        channel_ids: list[str],
-        query: str,
-        start_timestamp: Optional[int] = None,
-        end_timestamp: Optional[int] = None,
-        limit: int = 10,
-        db: Optional[Session] = None,
-    ) -> list[MessageModel]:
-        """Search messages in specified channels by content."""
-        with get_db_context(db) as db:
-            query_builder = db.query(Message).filter(
-                Message.channel_id.in_(channel_ids),
-                Message.content.ilike(f"%{query}%"),
-            )
-
-            if start_timestamp:
-                query_builder = query_builder.filter(
-                    Message.created_at >= start_timestamp
-                )
-            if end_timestamp:
-                query_builder = query_builder.filter(
-                    Message.created_at <= end_timestamp
-                )
-
-            messages = (
-                query_builder.order_by(Message.created_at.desc()).limit(limit).all()
-            )
-            return [MessageModel.model_validate(msg) for msg in messages]
 
 
 Messages = MessageTable()

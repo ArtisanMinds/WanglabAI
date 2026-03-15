@@ -1,7 +1,6 @@
 export const DEFAULT_PERMISSIONS = {
 	workspace: {
 		models: false,
-		knowledge: false,
 		prompts: false,
 		tools: false,
 		skills: false,
@@ -15,8 +14,6 @@ export const DEFAULT_PERMISSIONS = {
 	sharing: {
 		models: false,
 		public_models: false,
-		knowledge: false,
-		public_knowledge: false,
 		prompts: false,
 		public_prompts: false,
 		tools: false,
@@ -46,20 +43,16 @@ export const DEFAULT_PERMISSIONS = {
 		stt: true,
 		tts: true,
 		call: true,
-		multiple_models: true,
-		temporary: true,
-		temporary_enforced: false
+		multiple_models: true
 	},
 	features: {
 		api_keys: false,
 		notes: true,
-		channels: true,
 		folders: true,
 		direct_tool_servers: false,
 		web_search: true,
 		image_generation: true,
-		code_interpreter: true,
-		memories: true
+		code_interpreter: true
 	},
 	settings: {
 		interface: true

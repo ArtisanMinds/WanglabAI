@@ -10,6 +10,13 @@ log = logging.getLogger(__name__)
 EXA_API_BASE = "https://api.exa.ai"
 
 
+def get_exa_search_url(api_base_url: Optional[str] = None) -> str:
+    api_base = (api_base_url or EXA_API_BASE).rstrip("/")
+    if api_base.endswith("/search"):
+        return api_base
+    return f"{api_base}/search"
+
+
 @dataclass
 class ExaResult:
     url: str
@@ -22,6 +29,7 @@ def search_exa(
     query: str,
     count: int,
     filter_list: Optional[list[str]] = None,
+    api_base_url: Optional[str] = None,
 ) -> list[SearchResult]:
     """Search using Exa Search API and return the results as a list of SearchResult objects.
 
@@ -30,6 +38,7 @@ def search_exa(
         query (str): The query to search for
         count (int): Number of results to return
         filter_list (Optional[list[str]]): List of domains to filter results by
+        api_base_url (Optional[str]): Custom Exa API base URL or search endpoint
     """
     log.info(f"Searching with Exa for query: {query}")
 
@@ -45,7 +54,7 @@ def search_exa(
 
     try:
         response = requests.post(
-            f"{EXA_API_BASE}/search", headers=headers, json=payload
+            get_exa_search_url(api_base_url), headers=headers, json=payload
         )
         response.raise_for_status()
         data = response.json()

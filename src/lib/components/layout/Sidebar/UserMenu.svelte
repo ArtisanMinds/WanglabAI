@@ -1,15 +1,21 @@
 <script lang="ts">
 	import { DropdownMenu } from 'bits-ui';
-	import { createEventDispatcher, getContext, onMount, tick } from 'svelte';
+	import { createEventDispatcher, getContext, tick } from 'svelte';
 
-	import { flyAndScale } from '$lib/utils/transitions';
-	import { goto } from '$app/navigation';
-	import { fade, slide } from 'svelte/transition';
+	import { fade } from 'svelte/transition';
 
 	import { getUsage } from '$lib/apis';
 	import { getSessionUser, userSignOut } from '$lib/apis/auths';
 
-	import { showSettings, mobile, showSidebar, showShortcuts, user, config } from '$lib/stores';
+	import {
+		showSettings,
+		mobile,
+		showSidebar,
+		showShortcuts,
+		showChangelog,
+		user,
+		config
+	} from '$lib/stores';
 
 	import { WEBUI_API_BASE_URL } from '$lib/constants';
 
@@ -265,23 +271,23 @@
 				<!-- {$i18n.t('Help')} -->
 
 				{#if $user?.role === 'admin'}
-
-					<!-- Releases -->
 					<DropdownMenu.Item
-						as="a"
-						href="https://github.com/ovinc-cn/open-webui/releases"
-						target="_blank"
-						draggable="false"
 						class="flex rounded-xl py-1.5 px-3 w-full hover:bg-gray-50 dark:hover:bg-gray-800 transition cursor-pointer select-none"
 						id="chat-share-button"
-						on:click={() => {
+						on:click={async () => {
 							show = false;
+							showChangelog.set(true);
+
+							if ($mobile) {
+								await tick();
+								showSidebar.set(false);
+							}
 						}}
 					>
 						<div class=" self-center mr-3">
 							<Map className="size-5" />
 						</div>
-						<div class=" self-center truncate">{$i18n.t('Releases')}</div>
+						<div class=" self-center truncate">{$i18n.t('View Updates')}</div>
 					</DropdownMenu.Item>
 				{/if}
 

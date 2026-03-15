@@ -36,18 +36,6 @@
 					</div>
 				</div>
 			</WebSearchResults>
-		{:else if status?.action === 'knowledge_search'}
-			<div class="flex flex-col justify-center -space-y-0.5">
-				<div
-					class="{(done || status?.done) === false
-						? 'shimmer'
-						: ''} text-gray-500 dark:text-gray-500 text-base line-clamp-1 text-wrap"
-				>
-					{$i18n.t(`Searching Knowledge for "{{searchQuery}}"`, {
-						searchQuery: status.query
-					})}
-				</div>
-			</div>
 		{:else if status?.action === 'web_search_queries_generated' && status?.queries}
 			<div class="flex flex-col justify-center -space-y-0.5">
 				<div
@@ -100,7 +88,32 @@
 					{/each}
 				</div>
 			</div>
-		{:else if status?.action === 'sources_retrieved' && status?.count !== undefined}
+		{:else if status?.action === 'source_truncated' && status?.sources}
+		<div class="flex flex-col justify-center -space-y-0.5">
+			<div class="text-gray-500 dark:text-gray-500 text-base line-clamp-1 text-wrap">
+				{$i18n.t('File content truncated to fit context budget')}
+			</div>
+			<div class="text-gray-400 dark:text-gray-600 text-xs mt-1">
+				{#each status.sources as src}
+					<span class="mr-2">
+						{#if src.status === 'dropped'}
+							「{src.name}」{$i18n.t('dropped')}
+						{:else}
+							「{src.name}」{src.kept_tokens}/{src.original_tokens} {$i18n.t('tokens')}
+						{/if}
+					</span>
+				{/each}
+			</div>
+		</div>
+	{:else if status?.action === 'context_truncated'}
+		<div class="flex flex-col justify-center -space-y-0.5">
+			<div class="text-gray-500 dark:text-gray-500 text-base line-clamp-1 text-wrap">
+				{$i18n.t('Conversation history trimmed to fit {{maxContext}} token limit', {
+					maxContext: status?.max_context ?? ''
+				})}
+			</div>
+		</div>
+	{:else if status?.action === 'sources_retrieved' && status?.count !== undefined}
 			<div class="flex flex-col justify-center -space-y-0.5">
 				<div
 					class="{(done || status?.done) === false

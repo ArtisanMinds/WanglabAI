@@ -57,30 +57,15 @@ from open_webui.tools.builtin import (
     generate_image,
     edit_image,
     execute_code,
-    search_memories,
-    add_memory,
-    replace_memory_content,
-    delete_memory,
-    list_memories,
     get_current_timestamp,
     calculate_timestamp,
     search_notes,
     search_chats,
-    search_channels,
-    search_channel_messages,
     view_note,
     view_chat,
-    view_channel_message,
-    view_channel_thread,
     replace_note_content,
     write_note,
-    list_knowledge_bases,
-    search_knowledge_bases,
-    query_knowledge_bases,
-    search_knowledge_files,
-    query_knowledge_files,
     view_file,
-    view_knowledge_file,
     view_skill,
 )
 
@@ -428,52 +413,9 @@ def get_builtin_tools(
     if is_builtin_tool_enabled("time"):
         builtin_functions.extend([get_current_timestamp, calculate_timestamp])
 
-    # Knowledge base tools - conditional injection based on model knowledge
-    # If model has attached knowledge (any type), only provide query_knowledge_files
-    # Otherwise, provide all KB browsing tools
-    model_knowledge = model.get("info", {}).get("meta", {}).get("knowledge", [])
-    # Merge folder-attached knowledge so builtin tools can search it
-    folder_knowledge = extra_params.get("__metadata__", {}).get("folder_knowledge")
-    if folder_knowledge:
-        model_knowledge = list(model_knowledge or []) + list(folder_knowledge)
-    if is_builtin_tool_enabled("knowledge"):
-        if model_knowledge:
-            # Model has attached knowledge - only allow semantic search within it
-            builtin_functions.append(query_knowledge_files)
-
-            knowledge_types = {item.get("type") for item in model_knowledge}
-            if "file" in knowledge_types or "collection" in knowledge_types:
-                builtin_functions.append(view_file)
-            if "note" in knowledge_types:
-                builtin_functions.append(view_note)
-        else:
-            # No model knowledge - allow full KB browsing
-            builtin_functions.extend(
-                [
-                    list_knowledge_bases,
-                    search_knowledge_bases,
-                    query_knowledge_bases,
-                    search_knowledge_files,
-                    query_knowledge_files,
-                    view_knowledge_file,
-                ]
-            )
-
     # Chats tools - search and fetch user's chat history
     if is_builtin_tool_enabled("chats"):
         builtin_functions.extend([search_chats, view_chat])
-
-    # Add memory tools if builtin category enabled AND enabled for this chat
-    if is_builtin_tool_enabled("memory") and features.get("memory"):
-        builtin_functions.extend(
-            [
-                search_memories,
-                add_memory,
-                replace_memory_content,
-                delete_memory,
-                list_memories,
-            ]
-        )
 
     # Add web search tools if builtin category enabled AND enabled globally AND model has web_search capability
     if (
@@ -517,19 +459,6 @@ def get_builtin_tools(
             [search_notes, view_note, write_note, replace_note_content]
         )
 
-    # Channels tools - search channels and messages (if builtin category enabled AND channels enabled globally)
-    if is_builtin_tool_enabled("channels") and getattr(
-        request.app.state.config, "ENABLE_CHANNELS", False
-    ):
-        builtin_functions.extend(
-            [
-                search_channels,
-                search_channel_messages,
-                view_channel_thread,
-                view_channel_message,
-            ]
-        )
-
     # Skills tools - view_skill allows model to load full skill instructions on demand
     if extra_params.get("__skill_ids__"):
         builtin_functions.append(view_skill)
@@ -545,7 +474,6 @@ def get_builtin_tools(
                 "__metadata__": extra_params.get("__metadata__"),
                 "__chat_id__": extra_params.get("__chat_id__"),
                 "__message_id__": extra_params.get("__message_id__"),
-                "__model_knowledge__": model_knowledge,
             },
         )
 

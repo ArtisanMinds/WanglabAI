@@ -169,7 +169,7 @@ async def generate_chat_completion(
     bypass_filter: bool = False,
     bypass_system_prompt: bool = False,
 ):
-    check_credit_by_user_id(user_id=user.id, form_data=form_data)
+    check_credit_by_user_id(user_id=user.id, form_data=form_data, request=request)
 
     log.debug(f"generate_chat_completion: {form_data}")
     if BYPASS_MODEL_ACCESS_CONTROL:

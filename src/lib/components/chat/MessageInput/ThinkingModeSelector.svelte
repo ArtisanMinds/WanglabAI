@@ -26,7 +26,7 @@
 
 	const ORDER: ThinkingMode[] = ['flash', 'chat', 'instant', 'think', 'search', 'low', 'medium', 'high', 'max'];
 
-	const defaultLabels: Record<ThinkingMode, string> = {
+	const defaultLabelKeys: Record<ThinkingMode, string> = {
 		flash: 'Flash',
 		chat: 'Chat',
 		instant: 'Instant',
@@ -38,43 +38,16 @@
 		max: 'Max'
 	};
 
-	const fallbackDescs: Record<ThinkingMode, { en: string; zh: string }> = {
-		flash: {
-			en: 'Instant response for everyday tasks',
-			zh: '即时响应，适用于日常任务'
-		},
-		chat: {
-			en: 'For everyday conversations and writing',
-			zh: '日常对话与文章写作'
-		},
-		instant: {
-			en: 'Instant response for everyday tasks',
-			zh: '即时响应，适用于日常任务'
-		},
-		think: {
-			en: 'Deep reasoning for complex problems',
-			zh: '深度推理，适用于复杂问题'
-		},
-		search: {
-			en: 'Multi-agent parallel search',
-			zh: '多智能体并行搜索'
-		},
-		low: {
-			en: 'Fast response with light reasoning',
-			zh: '快速响应，轻量推理'
-		},
-		medium: {
-			en: 'Balances speed and reasoning depth',
-			zh: '平衡速度与推理深度'
-		},
-		high: {
-			en: 'Deeper reasoning for complex problems',
-			zh: '更深推理深度，适用于复杂问题'
-		},
-		max: {
-			en: 'Maximum reasoning depth for hardest problems',
-			zh: '最大推理深度，适用于最复杂问题'
-		}
+	const defaultDescriptionKeys: Record<ThinkingMode, string> = {
+		flash: 'Instant response for everyday tasks',
+		chat: 'For everyday conversations and writing',
+		instant: 'Instant response for everyday tasks',
+		think: 'Deep reasoning for complex problems',
+		search: 'Multi-agent parallel search',
+		low: 'Fast response with light reasoning',
+		medium: 'Balances speed and reasoning depth',
+		high: 'Deeper reasoning for complex problems',
+		max: 'Maximum reasoning depth for hardest problems'
 	};
 
 	const normalize = (value: unknown): ThinkingMode => {
@@ -127,18 +100,17 @@
 		}
 	}
 
-	$: isZh = String($i18n?.language || '').toLowerCase().startsWith('zh');
-	$: tooltipText = isZh ? '思考级别' : 'Thinking Level';
+	$: tooltipText = $i18n.t('Thinking Level');
 
-	const getLabel = (value: ThinkingMode) => labels[value] || defaultLabels[value] || value;
+	const getLabel = (value: ThinkingMode) =>
+		labels[value] || defaultLabelKeys[value] || value;
 
 	const getDescription = (value: ThinkingMode) => {
 		const fromProps = descriptions[value];
 		if (typeof fromProps === 'string' && fromProps.trim().length > 0) {
 			return fromProps;
 		}
-		const d = fallbackDescs[value];
-		return isZh ? d.zh : d.en;
+		return $i18n.t(defaultDescriptionKeys[value]);
 	};
 
 	const getLevelIndex = (value: ThinkingMode) => {

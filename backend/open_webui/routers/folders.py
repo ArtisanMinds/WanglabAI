@@ -17,7 +17,6 @@ from open_webui.models.folders import (
 )
 from open_webui.models.chats import Chats
 from open_webui.models.files import Files
-from open_webui.models.knowledge import Knowledges
 
 
 from open_webui.config import UPLOAD_DIR
@@ -86,11 +85,6 @@ async def get_folders(
 
                     if file.get("type") == "file":
                         if Files.check_access_by_user_id(
-                            file.get("id"), user.id, "read", db=db
-                        ):
-                            valid_files.append(file)
-                    elif file.get("type") == "collection":
-                        if Knowledges.check_access_by_user_id(
                             file.get("id"), user.id, "read", db=db
                         ):
                             valid_files.append(file)
