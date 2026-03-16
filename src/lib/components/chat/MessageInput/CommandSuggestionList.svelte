@@ -11,6 +11,8 @@
 	export let onUpload = (e) => {};
 	export let insertTextHandler = (text) => {};
 
+	$: void onUpload;
+
 	let suggestionElement = null;
 	let filteredItems = [];
 

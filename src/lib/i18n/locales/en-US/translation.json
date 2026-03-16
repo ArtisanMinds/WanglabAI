@@ -413,7 +413,6 @@
 	"Control the repetition of token sequences in the generated text. A higher value (e.g., 1.5) will penalize repetitions more strongly, while a lower value (e.g., 1.1) will be more lenient. At 1, it is disabled.": "",
 	"Controls": "",
 	"Controls the balance between coherence and diversity of the output. A lower value will result in more focused and coherent text.": "",
-	"context token separator": ",",
 	"context token target prefix": "recommended ≤",
 	"context token unit": "tokens",
 	"context exceeds limit": "context exceeds limit",

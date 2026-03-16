@@ -13,6 +13,8 @@
 	export let saveSettings: Function;
 	export let getModels: Function;
 
+	$: void getModels;
+
 	// General
 	let themes = ['dark', 'light', 'oled-dark'];
 	let selectedTheme = 'system';

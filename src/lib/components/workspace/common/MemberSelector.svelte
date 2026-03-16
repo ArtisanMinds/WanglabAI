@@ -20,7 +20,6 @@
 
 	export let includeGroups = true;
 	export let includeUsers = true;
-	export let pagination = false;
 
 	export let groupIds = [];
 	export let userIds = [];

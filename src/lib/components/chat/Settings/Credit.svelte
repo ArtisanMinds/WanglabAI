@@ -114,7 +114,12 @@
 					</div>
 					<div class="flex items-center">
 						<div>{credit}</div>
-						<button class="ml-1" on:click={() => doInit()}>
+						<button
+							class="ml-1"
+							type="button"
+							aria-label={$i18n.t('Reset credit')}
+							on:click={() => doInit()}
+						>
 							<svg
 								viewBox="0 0 1024 1024"
 								xmlns="http://www.w3.org/2000/svg"

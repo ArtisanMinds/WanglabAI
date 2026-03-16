@@ -70,6 +70,8 @@
 	export let insertNoteHandler = () => {};
 	export let scrollToBottomHandler = () => {};
 
+	$: void insertNoteHandler;
+
 	let loaded = false;
 
 	let loading = false;

@@ -61,6 +61,11 @@
 	export let acceptFiles = true;
 	export let showFormattingToolbar = true;
 
+	$: {
+		void id;
+		void showFormattingToolbar;
+	}
+
 	export let userSuggestions = false;
 	export let channelSuggestions = false;
 
@@ -704,6 +709,8 @@
 							>
 								<button
 									class=" bg-white border border-gray-100 dark:border-none dark:bg-white/20 p-1.5 rounded-full pointer-events-auto"
+									type="button"
+									aria-label="Scroll to bottom"
 									on:click={() => {
 										scrollEnd = true;
 										scrollToBottom();
@@ -832,6 +839,7 @@
 													<button
 														class=" bg-white text-black border border-white rounded-full group-hover:visible invisible transition"
 														type="button"
+														aria-label="Remove file"
 														on:click={() => {
 															files.splice(fileIdx, 1);
 															files = files;
@@ -1045,6 +1053,8 @@
 												<Tooltip content={$i18n.t('Stop')}>
 													<button
 														class="bg-white hover:bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-white dark:hover:bg-gray-800 transition rounded-full p-1.5"
+														type="button"
+														aria-label={$i18n.t('Stop')}
 														on:click={() => {
 															onStop();
 														}}
@@ -1072,6 +1082,7 @@
 														class="{content !== '' || files.length !== 0
 															? 'bg-black text-white hover:bg-gray-900 dark:bg-white dark:text-black dark:hover:bg-gray-100 '
 															: 'text-white bg-gray-200 dark:text-gray-900 dark:bg-gray-700 disabled'} transition rounded-full p-1.5 self-center"
+														aria-label={$i18n.t('Send message')}
 														type="submit"
 														disabled={content === '' && files.length === 0}
 													>

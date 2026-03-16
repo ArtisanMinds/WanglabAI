@@ -31,6 +31,8 @@
 	export let show = false;
 	export let edit = false;
 
+	$: void edit;
+
 	let loading = false;
 
 	let isPDF = false;
@@ -261,10 +263,10 @@
 			<div class="flex items-start justify-between">
 				<div>
 					<div class=" font-medium text-lg dark:text-gray-100">
-						<a
-							href="#"
-							class="hover:underline line-clamp-1"
-							on:click|preventDefault={() => {
+						<button
+							type="button"
+							class="hover:underline line-clamp-1 text-left"
+							on:click={() => {
 								if (!isPDF && item.url) {
 									window.open(
 										item.type === 'file'
@@ -278,12 +280,14 @@
 							}}
 						>
 							{item?.name ?? 'File'}
-						</a>
+						</button>
 					</div>
 				</div>
 
 				<div>
 					<button
+						type="button"
+						aria-label="Close file preview"
 						on:click={() => {
 							show = false;
 						}}
@@ -471,13 +475,13 @@
 						{/if}
 					{/if}
 				{:else if selectedTab === 'preview'}
-					{#if isAudio}
-						<audio
-							src={`${WEBUI_API_BASE_URL}/files/${item.id}/content`}
-							class="w-full border-0 rounded-lg mb-2"
-							controls
-							playsinline
-						/>
+						{#if isAudio}
+							<audio
+								src={`${WEBUI_API_BASE_URL}/files/${item.id}/content`}
+								class="w-full border-0 rounded-lg mb-2"
+								controls
+								playsinline
+							></audio>
 					{:else if isPDF}
 						<PDFViewer
 							url={`${WEBUI_API_BASE_URL}/files/${item.id}/content`}
@@ -562,6 +566,8 @@
 										<button
 											class="p-1.5 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 disabled:opacity-30"
 											disabled={pptxCurrentSlide === 0}
+											type="button"
+											aria-label="Previous slide"
 											on:click={() => (pptxCurrentSlide = Math.max(0, pptxCurrentSlide - 1))}
 										>
 											<svg
@@ -581,6 +587,8 @@
 										<button
 											class="p-1.5 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 disabled:opacity-30"
 											disabled={pptxCurrentSlide === pptxSlides.length - 1}
+											type="button"
+											aria-label="Next slide"
 											on:click={() =>
 												(pptxCurrentSlide = Math.min(pptxSlides.length - 1, pptxCurrentSlide + 1))}
 										>

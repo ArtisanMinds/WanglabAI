@@ -97,6 +97,8 @@
 				<Tooltip content={$i18n.t('Open Delete Log Modal')}>
 					<button
 						class=" p-2 rounded-xl hover:bg-gray-100 dark:bg-gray-900 dark:hover:bg-gray-850 transition font-medium text-sm flex items-center space-x-1"
+						type="button"
+						aria-label={$i18n.t('Open Delete Log Modal')}
 						on:click={() => {
 							showDeleteLogModal = !showDeleteLogModal;
 						}}

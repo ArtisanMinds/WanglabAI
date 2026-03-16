@@ -1,6 +1,8 @@
 <script context="module">
 	// Persists across mount/unmount cycles (module-level, not per-instance)
-	let savedPath = '/';
+	const persistedState = {
+		savedPath: '/'
+	};
 </script>
 
 <script lang="ts">
@@ -46,6 +48,8 @@
 	export let onAttach: ((blob: Blob, name: string, contentType: string) => void) | null = null;
 	export let overlay = false;
 
+	$: void onAttach;
+
 	// ── Terminal panel state ────────────────────────────────────────────
 	let terminalExpanded = false;
 	let terminalHeight = 200; // px, default when expanded
@@ -82,7 +86,7 @@
 	};
 
 	// ── Directory state ──────────────────────────────────────────────────
-	let currentPath = savedPath;
+	let currentPath = persistedState.savedPath;
 	let entries: FileEntry[] = [];
 	let loading = false;
 	let error: string | null = null;
@@ -180,7 +184,7 @@
 				const rawCwd = await getCwd(terminal.url, terminal.key);
 				const cwd = rawCwd ? normalizePath(rawCwd) : null;
 				const dir = cwd ? (cwd.endsWith('/') ? cwd : cwd + '/') : '/';
-				savedPath = dir;
+				persistedState.savedPath = dir;
 				loadDir(dir);
 			})();
 		}
@@ -251,7 +255,7 @@
 		selectedFile = null;
 		clearFilePreview();
 		currentPath = path;
-		savedPath = path;
+		persistedState.savedPath = path;
 
 		const result = await listFiles(terminal.url, terminal.key, path);
 		loading = false;
@@ -531,12 +535,12 @@
 		});
 
 		if (!handledDisplayFile) {
-			if (savedPath === '/') {
+			if (persistedState.savedPath === '/') {
 				const rawCwd = await getCwd(terminal.url, terminal.key);
 				const cwd = rawCwd ? normalizePath(rawCwd) : null;
-				if (cwd) savedPath = cwd.endsWith('/') ? cwd : cwd + '/';
+				if (cwd) persistedState.savedPath = cwd.endsWith('/') ? cwd : cwd + '/';
 			}
-			loadDir(savedPath);
+			loadDir(persistedState.savedPath);
 		}
 
 		const onKeyDown = (e: KeyboardEvent) => {
@@ -1022,7 +1026,7 @@
 						class="h-1 cursor-row-resize hover:bg-blue-400/30 transition group relative"
 						on:mousedown={onHandleMouseDown}
 					>
-						<div class="absolute inset-x-0 -top-1 -bottom-1" />
+						<div class="absolute inset-x-0 -top-1 -bottom-1"></div>
 					</div>
 				{/if}
 
@@ -1052,7 +1056,7 @@
 								: terminalConnecting
 									? 'bg-yellow-500 animate-pulse'
 									: 'bg-gray-400'}"
-						/>
+						></div>
 					{/if}
 
 					<svg

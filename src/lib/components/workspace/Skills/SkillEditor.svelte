@@ -19,6 +19,8 @@
 	export let clone = false;
 	export let disabled = false;
 
+	$: void clone;
+
 	const i18n = getContext('i18n');
 
 	let loading = false;
@@ -243,7 +245,7 @@
 									placeholder={$i18n.t('Enter skill instructions in markdown...')}
 									aria-label={$i18n.t('Skill Instructions')}
 									required
-								/>
+								></textarea>
 							{/if}
 						</div>
 					</div>

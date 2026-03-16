@@ -7,7 +7,6 @@
 	import { formatTokenCount } from '$lib/utils/tokenEstimation';
 
 	import FileItemModal from './FileItemModal.svelte';
-	import GarbageBin from '../icons/GarbageBin.svelte';
 	import Spinner from './Spinner.svelte';
 	import Tooltip from './Tooltip.svelte';
 	import XMark from '$lib/components/icons/XMark.svelte';
@@ -53,31 +52,32 @@
 	<FileItemModal bind:show={showModal} bind:item {edit} />
 {/if}
 
-<button
-	class="relative group p-1.5 {className} flex items-center gap-1 {colorClassName} {small
-		? 'rounded-xl p-2'
-		: 'rounded-2xl'} text-left"
-	type="button"
-	on:click={async () => {
-		if (item?.file?.data?.content || item?.type === 'file' || item?.content || modal) {
-			showModal = !showModal;
-		} else {
-			if (url) {
-				if (type === 'file') {
-					if (url.startsWith('http')) {
-						window.open(`${url}/content`, '_blank').focus();
+<div class="relative group {className}">
+	<button
+		class="p-1.5 w-full flex items-center gap-1 {colorClassName} {small
+			? 'rounded-xl p-2'
+			: 'rounded-2xl'} text-left"
+		type="button"
+		on:click={async () => {
+			if (item?.file?.data?.content || item?.type === 'file' || item?.content || modal) {
+				showModal = !showModal;
+			} else {
+				if (url) {
+					if (type === 'file') {
+						if (url.startsWith('http')) {
+							window.open(`${url}/content`, '_blank').focus();
+						} else {
+							window.open(`${WEBUI_API_BASE_URL}/files/${url}/content`, '_blank').focus();
+						}
 					} else {
-						window.open(`${WEBUI_API_BASE_URL}/files/${url}/content`, '_blank').focus();
+						window.open(`${url}`, '_blank').focus();
 					}
-				} else {
-					window.open(`${url}`, '_blank').focus();
 				}
 			}
-		}
 
-		dispatch('click');
-	}}
->
+			dispatch('click');
+		}}
+	>
 	{#if !small}
 		<div
 			class="size-10 shrink-0 flex justify-center items-center bg-black/20 dark:bg-white/10 text-white rounded-xl"
@@ -182,6 +182,7 @@
 			</div>
 		</Tooltip>
 	{/if}
+	</button>
 
 	{#if dismissible}
 		<div class=" absolute -top-1 -right-1">
@@ -198,15 +199,6 @@
 			>
 				<XMark className={'size-4'} />
 			</button>
-
-			<!-- <button
-				class=" p-1 dark:text-gray-300 dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/5 rounded-full group-hover:visible invisible transition"
-				type="button"
-				on:click={() => {
-				}}
-			>
-				<GarbageBin />
-			</button> -->
 		</div>
 	{/if}
-</button>
+</div>

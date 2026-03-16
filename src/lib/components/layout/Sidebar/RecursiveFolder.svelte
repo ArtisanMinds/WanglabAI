@@ -514,6 +514,8 @@
 				folderId
 					? 'bg-gray-100 dark:bg-gray-900 selected'
 					: ''}"
+				role="button"
+				tabindex="0"
 				on:dblclick={(e) => {
 					if (clickTimer) {
 						clearTimeout(clickTimer); // cancel the single-click action
@@ -545,6 +547,30 @@
 						}
 						clickTimer = null;
 					}, 100); // 100ms delay (typical double-click threshold)
+				}}
+				on:keydown={async (e) => {
+					if (e.key === 'Enter' || e.key === ' ') {
+						e.preventDefault();
+						if (clickTimer) {
+							clearTimeout(clickTimer);
+							clickTimer = null;
+						}
+
+						const folder = await getFolderById(localStorage.token, folderId).catch((error) => {
+							toast.error(`${error}`);
+							return null;
+						});
+
+						if (folder) {
+							await selectedFolder.set(folder);
+						}
+
+						await goto('/');
+
+						if ($mobile) {
+							showSidebar.set(!$showSidebar);
+						}
+					}
 				}}
 				on:pointerup={(e) => {
 					e.stopPropagation();

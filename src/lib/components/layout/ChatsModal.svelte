@@ -34,6 +34,8 @@
 	export let shareUrl = false;
 	export let showUserInfo = false;
 	export let showSearch = true;
+
+	$: void emptyPlaceholder;
 	export let readOnly = false;
 
 	export let query = '';
@@ -89,6 +91,8 @@
 			<div class=" text-lg font-medium self-center">{title}</div>
 			<button
 				class="self-center"
+				type="button"
+				aria-label={$i18n.t('Close')}
 				on:click={() => {
 					show = false;
 				}}
@@ -294,6 +298,8 @@
 													<Tooltip content={$i18n.t('Unarchive Chat')}>
 														<button
 															class="self-center w-fit px-1 text-sm rounded-xl"
+															type="button"
+															aria-label={$i18n.t('Unarchive Chat')}
 															on:click={async (e) => {
 																e.stopImmediatePropagation();
 																e.stopPropagation();
@@ -423,7 +429,7 @@
 												<th scope="col" class="px-3 py-2 hidden md:flex">
 													{$i18n.t('Created At')}
 												</th>
-												<th scope="col" class="px-3 py-2 text-right" />
+												<th scope="col" class="px-3 py-2 text-right"></th>
 											</tr>
 										</thead>
 										<tbody>

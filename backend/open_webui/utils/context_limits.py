@@ -15,16 +15,16 @@ MODEL_CONTEXT_LIMITS = [
     # Claude family
     (r"claude.*haiku", 200_000, 100_000),   # Claude haiku 4.5
     (r"claude.*sonnet", 128_000, 64_000),   # claude-sonnet-4-6
-    (r"claude.*opus", 50_000, 50_000),      # claude-opus-4-6
+    (r"claude.*opus", 64_000, 64_000),      # claude-opus-4-6
     # Gemini family
     (r"gemini.*3\.1", 256_000, 128_000),    # Gemini 3.1
     (r"gemini.*2\.5", 512_000, 256_000),    # Gemini 2.5
     # GPT family
     (r"gpt.*5\.4", 768_000, 256_000),       # gpt-5.4
-    (r"gpt.*5\.2", 256_000, 128_000),          # gpt-5.2
+    (r"gpt.*5\.2", 256_000, 128_000),       # gpt-5.2
     (r"gpt.*4o", 128_000, 64_000),          # ChatGPT 4o / 4o mini / 4o image
     # DeepSeek
-    (r"deepseek", 1_000, 5_000),         # DeepSeek
+    (r"deepseek", 128_000, 64_000),         # DeepSeek
     # Qwen
     (r"qwen", 128_000, 64_000),             # Qwen
     # GLM

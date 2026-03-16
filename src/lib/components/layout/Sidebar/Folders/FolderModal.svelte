@@ -42,16 +42,6 @@
 			return;
 		}
 
-		// Check folder max file count limit
-		const maxFileCount = $config?.features?.folder_max_file_count ?? '';
-		if (maxFileCount && (data?.files ?? []).length > maxFileCount) {
-			toast.error(
-				$i18n.t('Maximum number of files per folder is {{max}}.', { max: maxFileCount ?? 0 })
-			);
-			loading = false;
-			return;
-		}
-
 		await onSubmit({
 			name,
 			meta,

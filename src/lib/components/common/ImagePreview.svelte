@@ -93,6 +93,8 @@
 			<div>
 				<button
 					class=" p-5 z-999"
+					type="button"
+					aria-label={$i18n.t('Download image')}
 					on:click={() => {
 						if (src.startsWith('data:image/')) {
 							const base64Data = src.split(',')[1];

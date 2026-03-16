@@ -26,6 +26,8 @@
 	export let onClose;
 	export let onNodeClick;
 
+	$: void onClose;
+
 	let selectedMessageId = null;
 
 	const nodes = writable([]);

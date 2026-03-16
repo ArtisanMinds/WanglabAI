@@ -38,6 +38,8 @@
 	export let shareEnabled: boolean = false;
 	export let scrollTop = 0;
 
+	$: void scrollTop;
+
 	export let chat;
 	export let history;
 	export let selectedModels;
@@ -57,11 +59,12 @@
 <button
 	id="new-chat-button"
 	class="hidden"
+	type="button"
 	on:click={() => {
 		initNewChat();
 	}}
 	aria-label="New Chat"
-/>
+></button>
 
 <nav
 	class="sticky top-0 z-30 w-full {chat?.id

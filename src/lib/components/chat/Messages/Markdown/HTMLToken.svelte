@@ -10,6 +10,8 @@
 
 	let html: string | null = null;
 
+	$: void id;
+
 	$: if (token.type === 'html' && token?.text) {
 		html = DOMPurify.sanitize(token.text);
 	} else {

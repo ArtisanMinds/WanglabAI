@@ -48,6 +48,8 @@
 	export let chat;
 	export let onClose: Function = () => {};
 
+	$: void shareEnabled;
+
 	let showFullMessages = false;
 
 	const getChatAsText = async () => {

@@ -24,6 +24,8 @@
 	export let user;
 	export let model;
 
+	$: void user;
+
 	export let exportHandler: Function;
 	export let hideHandler: Function;
 	export let pinModelHandler: Function;

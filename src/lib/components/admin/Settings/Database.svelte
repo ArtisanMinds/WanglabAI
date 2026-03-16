@@ -14,6 +14,8 @@
 
 	export let saveHandler: Function;
 
+	$: void saveHandler;
+
 	const exportAllUserChats = async () => {
 		let blob = new Blob([JSON.stringify(await getAllUserChats(localStorage.token))], {
 			type: 'application/json'

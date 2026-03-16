@@ -15,6 +15,8 @@
 	export let params = {};
 	export let embed = false;
 
+	$: void models;
+
 	// Persist collapsible section open/close state
 	const getOpen = (key: string, fallback = true): boolean => {
 		const v = localStorage.getItem(`chatControls.${key}`);
@@ -109,7 +111,7 @@
 								: 'py-1.5 bg-transparent'}"
 							rows="4"
 							placeholder={$i18n.t('Enter system prompt')}
-						/>
+						></textarea>
 					</div>
 				</Collapsible>
 

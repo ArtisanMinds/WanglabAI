@@ -53,7 +53,7 @@
 				<span class="token-arc-tooltip__label">${$i18n.t('used')}</span>
 				<span class="token-arc-tooltip__number token-arc-tooltip__number--tokens">${usedTokensLabel}</span>
 				<span class="token-arc-tooltip__label">${$i18n.t('context token unit')}</span>
-				<span class="token-arc-tooltip__comma">${$i18n.t('context token separator')}</span>
+				<span class="token-arc-tooltip__divider">|</span>
 				<span class="token-arc-tooltip__label">${$i18n.t('context token target prefix')}</span>
 				<span class="token-arc-tooltip__number token-arc-tooltip__number--tokens">${recommendedTokensLabel}</span>
 			</div>
@@ -121,11 +121,11 @@
 	}
 
 	:global(.token-arc-tooltip__number--percent) {
-		width: 3ch;
+		width: auto;
 	}
 
 	:global(.token-arc-tooltip__number--tokens) {
-		width: 6ch;
+		width: auto;
 	}
 
 	:global(.token-arc-tooltip__suffix) {
@@ -133,8 +133,7 @@
 		width: 1ch;
 	}
 
-	:global(.token-arc-tooltip__divider),
-	:global(.token-arc-tooltip__comma) {
+	:global(.token-arc-tooltip__divider) {
 		opacity: 0.72;
 	}
 </style>

@@ -33,6 +33,8 @@
 
 	export let saveSettings: Function;
 
+	$: void saveSettings;
+
 	let servers = null;
 	let showConnectionModal = false;
 

@@ -142,6 +142,11 @@
 	export let actionMessage: Function;
 	export let deleteMessage: Function;
 
+	$: {
+		void saveMessage;
+		void rateMessage;
+	}
+
 	export let submitMessage: Function;
 	export let continueResponse: Function;
 	export let regenerateResponse: Function;
@@ -176,10 +181,6 @@
 
 	const copyToClipboard = async (text) => {
 		text = removeAllDetails(text);
-
-		if (($config?.ui?.response_watermark ?? '').trim() !== '') {
-			text = `${text}\n\n${$config?.ui?.response_watermark}`;
-		}
 
 		const res = await _copyToClipboard(text, null, $settings?.copyFormatted ?? false);
 		if (res) {
@@ -608,7 +609,7 @@
 											document.getElementById('confirm-edit-message-button')?.click();
 										}
 									}}
-								/>
+								></textarea>
 
 								<div class=" mt-2 mb-1 flex justify-between text-sm font-medium">
 									<div>
@@ -1061,6 +1062,7 @@
 											<button
 												type="button"
 												class="hidden regenerate-response-button"
+												aria-label="Regenerate response"
 												on:click={() => {
 															regenerateResponse(message);
 
@@ -1076,7 +1078,7 @@
 														});
 													});
 												}}
-											/>
+											></button>
 
 											<RegenerateMenu
 												onRegenerate={(prompt = null) => {

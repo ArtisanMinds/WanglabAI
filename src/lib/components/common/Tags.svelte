@@ -9,6 +9,8 @@
 	export let suggestionTags = [];
 	export let disabled = false;
 
+	$: void suggestionTags;
+
 	let inputValue = '';
 
 	const addTag = () => {

@@ -355,6 +355,8 @@
 					<button
 						class="p-1 rounded hover:bg-gray-100 dark:hover:bg-gray-800 disabled:opacity-30"
 						disabled={currentSlide === 0}
+						type="button"
+						aria-label="Previous slide"
 						on:click={() => {
 							resetImageView();
 							currentSlide = Math.max(0, currentSlide - 1);
@@ -377,6 +379,8 @@
 					<button
 						class="p-1 rounded hover:bg-gray-100 dark:hover:bg-gray-800 disabled:opacity-30"
 						disabled={currentSlide === fileOfficeSlides.length - 1}
+						type="button"
+						aria-label="Next slide"
 						on:click={() => {
 							resetImageView();
 							currentSlide = Math.min(fileOfficeSlides.length - 1, currentSlide + 1);
@@ -410,7 +414,7 @@
 					: ''}{($settings?.iframeSandboxAllowSameOrigin ?? false) ? ' allow-same-origin' : ''}"
 				class="w-full h-full border-none bg-white"
 				title="HTML Preview"
-			/>
+			></iframe>
 		{:else if isHtml && showRaw}
 			<div class="h-full">
 				<FileCodeEditor
@@ -491,7 +495,7 @@
 				bind:value={editContent}
 				class="w-full h-full text-xs font-mono text-gray-800 dark:text-gray-200 whitespace-pre break-all leading-relaxed p-3 bg-transparent border-none outline-none resize-none"
 				spellcheck="false"
-			/>
+			></textarea>
 		{:else}
 			<pre
 				class="text-xs font-mono text-gray-800 dark:text-gray-200 whitespace-pre-wrap break-all leading-relaxed p-3">{fileContent}</pre>

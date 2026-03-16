@@ -16,6 +16,8 @@
 	export let loadUrlHandler: Function = () => {};
 	export let successMessage: string = '';
 
+	$: void onClose;
+
 	let loading = false;
 	let url = '';
 

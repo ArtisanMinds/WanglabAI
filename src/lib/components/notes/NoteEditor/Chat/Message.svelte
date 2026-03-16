@@ -30,6 +30,7 @@
 			<Tooltip placement="top" content={$i18n.t('Insert')}>
 				<button
 					class=" text-transparent group-hover:text-gray-500 dark:hover:text-gray-300 transition"
+					aria-label={$i18n.t('Insert')}
 					on:click={() => {
 						onInsert();
 					}}
@@ -41,6 +42,7 @@
 			<Tooltip placement="top" content={$i18n.t('Edit')}>
 				<button
 					class=" text-transparent group-hover:text-gray-500 dark:hover:text-gray-300 transition"
+					aria-label={$i18n.t('Edit')}
 					on:click={() => {
 						onEdit();
 					}}
@@ -52,6 +54,7 @@
 			<Tooltip placement="top" content={$i18n.t('Delete')}>
 				<button
 					class=" text-transparent group-hover:text-gray-500 dark:hover:text-gray-300 transition"
+					aria-label={$i18n.t('Delete')}
 					on:click={() => {
 						onDelete();
 					}}

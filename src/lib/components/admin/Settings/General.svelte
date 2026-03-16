@@ -4,17 +4,11 @@
 	import { getBackendConfig, getWebhookUrl, updateWebhookUrl } from '$lib/apis';
 	import {
 		getAdminConfig,
-		getLdapConfig,
-		getLdapServer,
-		updateAdminConfig,
-		updateLdapConfig,
-		updateLdapServer
+		updateAdminConfig
 	} from '$lib/apis/auths';
 	import { getBanners, setBanners } from '$lib/apis/configs';
 	import { getGroups } from '$lib/apis/groups';
-	import SensitiveInput from '$lib/components/common/SensitiveInput.svelte';
 	import Switch from '$lib/components/common/Switch.svelte';
-	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import { WEBUI_BUILD_HASH, WEBUI_VERSION } from '$lib/constants';
 	import { banners as _banners, config } from '$lib/stores';
 	import type { Banner } from '$lib/types';
@@ -33,34 +27,6 @@
 
 	let banners: Banner[] = [];
 
-	// LDAP
-	let ENABLE_LDAP = false;
-	let LDAP_SERVER = {
-		label: '',
-		host: '',
-		port: '',
-		attribute_for_mail: 'mail',
-		attribute_for_username: 'uid',
-		app_dn: '',
-		app_dn_password: '',
-		search_base: '',
-		search_filters: '',
-		use_tls: false,
-		certificate_path: '',
-		ciphers: ''
-	};
-
-	const updateLdapServerHandler = async () => {
-		if (!ENABLE_LDAP) return;
-		const res = await updateLdapServer(localStorage.token, LDAP_SERVER).catch((error) => {
-			toast.error(`${error}`);
-			return null;
-		});
-		if (res) {
-			toast.success($i18n.t('LDAP server updated'));
-		}
-	};
-
 	const updateBanners = async () => {
 		_banners.set(await setBanners(localStorage.token, banners));
 	};
@@ -68,8 +34,6 @@
 	const updateHandler = async () => {
 		webhookUrl = await updateWebhookUrl(localStorage.token, webhookUrl);
 		const res = await updateAdminConfig(localStorage.token, adminConfig);
-		await updateLdapConfig(localStorage.token, ENABLE_LDAP);
-		await updateLdapServerHandler();
 
 		await updateBanners();
 
@@ -92,15 +56,9 @@
 				webhookUrl = await getWebhookUrl(localStorage.token);
 			})(),
 			(async () => {
-				LDAP_SERVER = await getLdapServer(localStorage.token);
-			})(),
-			(async () => {
 				groups = await getGroups(localStorage.token);
 			})()
 		]);
-
-		const ldapConfig = await getLdapConfig(localStorage.token);
-		ENABLE_LDAP = ldapConfig.ENABLE_LDAP;
 
 		banners = await getBanners(localStorage.token);
 	});
@@ -161,109 +119,6 @@
 						<div class=" self-center text-xs font-medium">{$i18n.t('Enable New Sign Ups')}</div>
 
 						<Switch bind:state={adminConfig.ENABLE_SIGNUP} />
-					</div>
-
-					<div class=" flex w-full justify-between pr-2">
-						<div class="self-center text-xs font-medium">
-							{$i18n.t('Enable Sign Up Verify')}
-						</div>
-
-						<Switch bind:state={adminConfig.ENABLE_SIGNUP_VERIFY} />
-					</div>
-					<div class="mb-2.5 text-xs text-gray-300 font-medium">
-						{$i18n.t('After verify, will auto change to role User')}
-					</div>
-
-					{#if adminConfig.ENABLE_SIGNUP_VERIFY}
-						<div class="mb-2.5 flex w-full flex-col pr-2">
-							<div class=" text-xs font-medium">
-								{$i18n.t('SMTP Host')}
-							</div>
-
-							<div class="flex mt-2 space-x-2">
-								<input
-									class="w-full rounded-lg py-2 px-4 text-sm bg-gray-50 dark:text-gray-300 dark:bg-gray-850 outline-hidden"
-									type="text"
-									required={adminConfig.ENABLE_SIGNUP_VERIFY}
-									bind:value={adminConfig.SMTP_HOST}
-								/>
-							</div>
-						</div>
-
-						<div class="mb-2.5 flex w-full flex-col pr-2">
-							<div class=" text-xs font-medium">
-								{$i18n.t('SMTP Port')}
-							</div>
-
-							<div class="flex mt-2 space-x-2">
-								<input
-									class="w-full rounded-lg py-2 px-4 text-sm bg-gray-50 dark:text-gray-300 dark:bg-gray-850 outline-hidden"
-									type="text"
-									required={adminConfig.ENABLE_SIGNUP_VERIFY}
-									bind:value={adminConfig.SMTP_PORT}
-								/>
-							</div>
-						</div>
-
-						<div class="mb-2.5 flex w-full flex-col pr-2">
-							<div class=" text-xs font-medium">
-								{$i18n.t('SMTP Sent From')}
-							</div>
-							<div class="text-xs text-gray-300 font-medium">
-								{$i18n.t('If empty, will use username as the from address')}
-							</div>
-
-							<div class="flex mt-2 space-x-2">
-								<input
-									class="w-full rounded-lg py-2 px-4 text-sm bg-gray-50 dark:text-gray-300 dark:bg-gray-850 outline-hidden"
-									type="text"
-									bind:value={adminConfig.SMTP_SENT_FROM}
-								/>
-							</div>
-						</div>
-
-						<div class="mb-2.5 flex w-full flex-col pr-2">
-							<div class=" text-xs font-medium">
-								{$i18n.t('SMTP Username')}
-							</div>
-
-							<div class="flex mt-2 space-x-2">
-								<input
-									class="w-full rounded-lg py-2 px-4 text-sm bg-gray-50 dark:text-gray-300 dark:bg-gray-850 outline-hidden"
-									type="text"
-									required={adminConfig.ENABLE_SIGNUP_VERIFY}
-									bind:value={adminConfig.SMTP_USERNAME}
-								/>
-							</div>
-						</div>
-
-						<div class="mb-2.5 flex w-full flex-col pr-2">
-							<div class=" text-xs font-medium">
-								{$i18n.t('SMTP Password')}
-							</div>
-
-							<div
-								class="flex mt-2 space-x-2 w-full rounded-lg py-2 px-4 text-sm bg-gray-50 dark:text-gray-300 dark:bg-gray-850 outline-hidden"
-							>
-								<SensitiveInput
-									required={adminConfig.ENABLE_SIGNUP_VERIFY}
-									bind:value={adminConfig.SMTP_PASSWORD}
-								/>
-							</div>
-						</div>
-					{/if}
-
-					<div class="mb-2.5 flex w-full flex-col pr-2">
-						<div class=" text-xs font-medium">
-							{$i18n.t('Sign Up Email Domain Whitelist')}
-						</div>
-
-						<input
-							class="w-full mt-1 rounded-lg text-sm dark:text-gray-300 bg-transparent outline-hidden"
-							type="text"
-							placeholder={`e.g.) outlook.com,gmail.com`}
-							bind:value={adminConfig.SIGNUP_EMAIL_DOMAIN_WHITELIST}
-						/>
 					</div>
 
 					<div class="mb-2.5 flex w-full items-center justify-between pr-2">
@@ -398,219 +253,6 @@
 						{/if}
 					</div>
 
-					<div class=" space-y-3">
-						<div class="mt-2 space-y-2 pr-1.5">
-							<div class="flex justify-between items-center text-sm">
-								<div class="  font-medium">{$i18n.t('LDAP')}</div>
-
-								<div class="mt-1">
-									<Switch bind:state={ENABLE_LDAP} />
-								</div>
-							</div>
-
-							{#if ENABLE_LDAP}
-								<div class="flex flex-col gap-1">
-									<div class="flex w-full gap-2">
-										<div class="w-full">
-											<div class=" self-center text-xs font-medium min-w-fit mb-1">
-												{$i18n.t('Label')}
-											</div>
-											<input
-												class="w-full bg-transparent outline-hidden py-0.5"
-												required
-												placeholder={$i18n.t('Enter server label')}
-												bind:value={LDAP_SERVER.label}
-											/>
-										</div>
-										<div class="w-full"></div>
-									</div>
-									<div class="flex w-full gap-2">
-										<div class="w-full">
-											<div class=" self-center text-xs font-medium min-w-fit mb-1">
-												{$i18n.t('Host')}
-											</div>
-											<input
-												class="w-full bg-transparent outline-hidden py-0.5"
-												required
-												placeholder={$i18n.t('Enter server host')}
-												bind:value={LDAP_SERVER.host}
-											/>
-										</div>
-										<div class="w-full">
-											<div class=" self-center text-xs font-medium min-w-fit mb-1">
-												{$i18n.t('Port')}
-											</div>
-											<Tooltip
-												placement="top-start"
-												content={$i18n.t('Default to 389 or 636 if TLS is enabled')}
-												className="w-full"
-											>
-												<input
-													class="w-full bg-transparent outline-hidden py-0.5"
-													type="number"
-													placeholder={$i18n.t('Enter server port')}
-													bind:value={LDAP_SERVER.port}
-												/>
-											</Tooltip>
-										</div>
-									</div>
-									<div class="flex w-full gap-2">
-										<div class="w-full">
-											<div class=" self-center text-xs font-medium min-w-fit mb-1">
-												{$i18n.t('Application DN')}
-											</div>
-											<Tooltip
-												content={$i18n.t('The Application Account DN you bind with for search')}
-												placement="top-start"
-											>
-												<input
-													class="w-full bg-transparent outline-hidden py-0.5"
-													placeholder={$i18n.t('Enter Application DN')}
-													bind:value={LDAP_SERVER.app_dn}
-												/>
-											</Tooltip>
-										</div>
-										<div class="w-full">
-											<div class=" self-center text-xs font-medium min-w-fit mb-1">
-												{$i18n.t('Application DN Password')}
-											</div>
-											<SensitiveInput
-												placeholder={$i18n.t('Enter Application DN Password')}
-												required={false}
-												bind:value={LDAP_SERVER.app_dn_password}
-											/>
-										</div>
-									</div>
-									<div class="flex w-full gap-2">
-										<div class="w-full">
-											<div class=" self-center text-xs font-medium min-w-fit mb-1">
-												{$i18n.t('Attribute for Mail')}
-											</div>
-											<Tooltip
-												content={$i18n.t(
-													'The LDAP attribute that maps to the mail that users use to sign in.'
-												)}
-												placement="top-start"
-											>
-												<input
-													class="w-full bg-transparent outline-hidden py-0.5"
-													required
-													placeholder={$i18n.t('Example: mail')}
-													bind:value={LDAP_SERVER.attribute_for_mail}
-												/>
-											</Tooltip>
-										</div>
-									</div>
-									<div class="flex w-full gap-2">
-										<div class="w-full">
-											<div class=" self-center text-xs font-medium min-w-fit mb-1">
-												{$i18n.t('Attribute for Username')}
-											</div>
-											<Tooltip
-												content={$i18n.t(
-													'The LDAP attribute that maps to the username that users use to sign in.'
-												)}
-												placement="top-start"
-											>
-												<input
-													class="w-full bg-transparent outline-hidden py-0.5"
-													required
-													placeholder={$i18n.t(
-														'Example: sAMAccountName or uid or userPrincipalName'
-													)}
-													bind:value={LDAP_SERVER.attribute_for_username}
-												/>
-											</Tooltip>
-										</div>
-									</div>
-									<div class="flex w-full gap-2">
-										<div class="w-full">
-											<div class=" self-center text-xs font-medium min-w-fit mb-1">
-												{$i18n.t('Search Base')}
-											</div>
-											<Tooltip
-												content={$i18n.t('The base to search for users')}
-												placement="top-start"
-											>
-												<input
-													class="w-full bg-transparent outline-hidden py-0.5"
-													required
-													placeholder={$i18n.t('Example: ou=users,dc=foo,dc=example')}
-													bind:value={LDAP_SERVER.search_base}
-												/>
-											</Tooltip>
-										</div>
-									</div>
-									<div class="flex w-full gap-2">
-										<div class="w-full">
-											<div class=" self-center text-xs font-medium min-w-fit mb-1">
-												{$i18n.t('Search Filters')}
-											</div>
-											<input
-												class="w-full bg-transparent outline-hidden py-0.5"
-												placeholder={$i18n.t('Example: (&(objectClass=inetOrgPerson)(uid=%s))')}
-												bind:value={LDAP_SERVER.search_filters}
-											/>
-										</div>
-									</div>
-									<div class="text-xs text-gray-400 dark:text-gray-500">
-										<a
-											class=" text-gray-300 font-medium underline"
-											href="https://ldap.com/ldap-filters/"
-											target="_blank"
-										>
-											{$i18n.t('Click here for filter guides.')}
-										</a>
-									</div>
-									<div>
-										<div class="flex justify-between items-center text-sm">
-											<div class="  font-medium">{$i18n.t('TLS')}</div>
-
-											<div class="mt-1">
-												<Switch bind:state={LDAP_SERVER.use_tls} />
-											</div>
-										</div>
-										{#if LDAP_SERVER.use_tls}
-											<div class="flex w-full gap-2">
-												<div class="w-full">
-													<div class=" self-center text-xs font-medium min-w-fit mb-1 mt-1">
-														{$i18n.t('Certificate Path')}
-													</div>
-													<input
-														class="w-full bg-transparent outline-hidden py-0.5"
-														placeholder={$i18n.t('Enter certificate path')}
-														bind:value={LDAP_SERVER.certificate_path}
-													/>
-												</div>
-											</div>
-											<div class="flex justify-between items-center text-xs">
-												<div class=" font-medium">{$i18n.t('Validate certificate')}</div>
-
-												<div class="mt-1">
-													<Switch bind:state={LDAP_SERVER.validate_cert} />
-												</div>
-											</div>
-											<div class="flex w-full gap-2">
-												<div class="w-full">
-													<div class=" self-center text-xs font-medium min-w-fit mb-1">
-														{$i18n.t('Ciphers')}
-													</div>
-													<Tooltip content={$i18n.t('Default to ALL')} placement="top-start">
-														<input
-															class="w-full bg-transparent outline-hidden py-0.5"
-															placeholder={$i18n.t('Example: ALL')}
-															bind:value={LDAP_SERVER.ciphers}
-														/>
-													</Tooltip>
-												</div>
-												<div class="w-full"></div>
-											</div>
-										{/if}
-									</div>
-								</div>
-							{/if}
-						</div>
-					</div>
 				</div>
 
 				<div class="mb-3">
@@ -635,30 +277,6 @@
 						<Switch bind:state={adminConfig.ENABLE_FOLDERS} />
 					</div>
 
-					{#if adminConfig.ENABLE_FOLDERS}
-						<div class="mb-2.5 w-full justify-between">
-							<div class="flex w-full justify-between">
-								<div class=" self-center text-xs font-medium">
-									{$i18n.t('Folder Max File Count')}
-								</div>
-							</div>
-
-							<div class="flex mt-2 space-x-2">
-								<input
-									class="w-full rounded-lg py-2 px-4 text-sm bg-gray-50 dark:text-gray-300 dark:bg-gray-850 outline-hidden"
-									type="number"
-									min="0"
-									placeholder={$i18n.t('Leave empty for unlimited')}
-									bind:value={adminConfig.FOLDER_MAX_FILE_COUNT}
-								/>
-							</div>
-
-							<div class="mt-2 text-xs text-gray-400 dark:text-gray-500">
-								{$i18n.t('Maximum number of files allowed per folder.')}
-							</div>
-						</div>
-					{/if}
-
 					<div class="mb-2.5 flex w-full items-center justify-between pr-2">
 						<div class=" self-center text-xs font-medium">
 							{$i18n.t('Notes')} ({$i18n.t('Beta')})
@@ -673,24 +291,6 @@
 						</div>
 
 						<Switch bind:state={adminConfig.ENABLE_USER_WEBHOOKS} />
-					</div>
-
-					<div class="mb-2.5 flex w-full items-center justify-between pr-2">
-						<div class=" self-center text-xs font-medium">
-							{$i18n.t('User Status')}
-						</div>
-
-						<Switch bind:state={adminConfig.ENABLE_USER_STATUS} />
-					</div>
-
-					<div class="mb-2.5">
-						<div class=" self-center text-xs font-medium mb-2">
-							{$i18n.t('Response Watermark')}
-						</div>
-						<Textarea
-							placeholder={$i18n.t('Enter a watermark for the response. Leave empty for none.')}
-							bind:value={adminConfig.RESPONSE_WATERMARK}
-						/>
 					</div>
 
 					<div class="mb-2.5 w-full justify-between">
@@ -744,6 +344,7 @@
 							<button
 								class="p-1 px-3 text-xs flex rounded-sm transition"
 								type="button"
+								aria-label={$i18n.t('Add Banner')}
 								on:click={() => {
 									if (banners.length === 0 || banners.at(-1).content !== '') {
 										banners = [

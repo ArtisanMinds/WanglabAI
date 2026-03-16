@@ -24,6 +24,8 @@
 	export let user;
 	export let model;
 
+	$: void user;
+
 	export let editHandler: Function;
 	export let shareHandler: Function;
 	export let cloneHandler: Function;

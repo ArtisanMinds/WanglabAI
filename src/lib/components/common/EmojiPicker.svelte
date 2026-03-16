@@ -20,6 +20,8 @@
 	export let align = 'start';
 	export let user = null;
 
+	$: void user;
+
 	let show = false;
 	let emojis = emojiShortCodes;
 	let search = '';

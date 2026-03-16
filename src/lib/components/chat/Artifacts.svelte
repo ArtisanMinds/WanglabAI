@@ -135,6 +135,8 @@
 								class="self-center p-1 hover:bg-black/5 dark:hover:bg-white/5 dark:hover:text-white hover:text-black rounded-md transition disabled:cursor-not-allowed"
 								on:click={() => navigateContent('prev')}
 								disabled={contents.length <= 1}
+								type="button"
+								aria-label="Previous version"
 							>
 								<svg
 									xmlns="http://www.w3.org/2000/svg"
@@ -163,6 +165,8 @@
 								class="self-center p-1 hover:bg-black/5 dark:hover:bg-white/5 dark:hover:text-white hover:text-black rounded-md transition disabled:cursor-not-allowed"
 								on:click={() => navigateContent('next')}
 								disabled={contents.length <= 1}
+								type="button"
+								aria-label="Next version"
 							>
 								<svg
 									xmlns="http://www.w3.org/2000/svg"

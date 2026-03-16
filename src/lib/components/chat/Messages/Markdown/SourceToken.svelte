@@ -8,6 +8,8 @@
 	export let sourceIds = [];
 	export let onClick: Function = () => {};
 
+	$: void id;
+
 	let containerElement;
 	let openPreview = false;
 

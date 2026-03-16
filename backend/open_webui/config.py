@@ -1172,48 +1172,6 @@ ENABLE_LOGIN_FORM = PersistentConfig(
 
 ENABLE_PASSWORD_AUTH = os.environ.get("ENABLE_PASSWORD_AUTH", "True").lower() == "true"
 
-ENABLE_SIGNUP_VERIFY = PersistentConfig(
-    "ENABLE_SIGNUP_VERIFY",
-    "ui.signup_verify.enabled",
-    os.environ.get("ENABLE_SIGNUP_VERIFY", "False").lower() == "true",
-)
-
-SIGNUP_EMAIL_DOMAIN_WHITELIST = PersistentConfig(
-    "SIGNUP_EMAIL_DOMAIN_WHITELIST",
-    "ui.signup.email_domain_whitelist",
-    os.environ.get("SIGNUP_EMAIL_DOMAIN_WHITELIST", ""),
-)
-
-SMTP_HOST = PersistentConfig(
-    "SMTP_HOST",
-    "ui.smtp.host",
-    os.environ.get("SMTP_HOST", ""),
-)
-
-SMTP_PORT = PersistentConfig(
-    "SMTP_PORT",
-    "ui.smtp.port",
-    os.environ.get("SMTP_PORT", "465"),
-)
-
-SMTP_USERNAME = PersistentConfig(
-    "SMTP_USERNAME",
-    "ui.smtp.username",
-    os.environ.get("SMTP_USERNAME", ""),
-)
-
-SMTP_PASSWORD = PersistentConfig(
-    "SMTP_PASSWORD",
-    "ui.smtp.password",
-    os.environ.get("SMTP_PASSWORD", ""),
-)
-
-SMTP_SENT_FROM = PersistentConfig(
-    "SMTP_SENT_FROM",
-    "ui.smtp.sent_from",
-    os.environ.get("SMTP_SENT_FROM", ""),
-)
-
 DEFAULT_LOCALE = PersistentConfig(
     "DEFAULT_LOCALE",
     "ui.default_locale",
@@ -1314,12 +1272,6 @@ PENDING_USER_OVERLAY_CONTENT = PersistentConfig(
     "PENDING_USER_OVERLAY_CONTENT",
     "ui.pending_user_overlay_content",
     os.environ.get("PENDING_USER_OVERLAY_CONTENT", ""),
-)
-
-RESPONSE_WATERMARK = PersistentConfig(
-    "RESPONSE_WATERMARK",
-    "ui.watermark",
-    os.environ.get("RESPONSE_WATERMARK", ""),
 )
 
 USER_PERMISSIONS_WORKSPACE_MODELS_ACCESS = (
@@ -1611,22 +1563,10 @@ ENABLE_FOLDERS = PersistentConfig(
     os.environ.get("ENABLE_FOLDERS", "True").lower() == "true",
 )
 
-FOLDER_MAX_FILE_COUNT = PersistentConfig(
-    "FOLDER_MAX_FILE_COUNT",
-    "folders.max_file_count",
-    os.environ.get("FOLDER_MAX_FILE_COUNT", ""),
-)
-
 ENABLE_NOTES = PersistentConfig(
     "ENABLE_NOTES",
     "notes.enable",
     os.environ.get("ENABLE_NOTES", "True").lower() == "true",
-)
-
-ENABLE_USER_STATUS = PersistentConfig(
-    "ENABLE_USER_STATUS",
-    "users.enable_status",
-    os.environ.get("ENABLE_USER_STATUS", "True").lower() == "true",
 )
 
 
@@ -4066,107 +4006,6 @@ AUDIO_TTS_AZURE_SPEECH_OUTPUT_FORMAT = PersistentConfig(
     os.getenv(
         "AUDIO_TTS_AZURE_SPEECH_OUTPUT_FORMAT", "audio-24khz-160kbitrate-mono-mp3"
     ),
-)
-
-####################################
-# LDAP
-####################################
-
-ENABLE_LDAP = PersistentConfig(
-    "ENABLE_LDAP",
-    "ldap.enable",
-    os.environ.get("ENABLE_LDAP", "false").lower() == "true",
-)
-
-LDAP_SERVER_LABEL = PersistentConfig(
-    "LDAP_SERVER_LABEL",
-    "ldap.server.label",
-    os.environ.get("LDAP_SERVER_LABEL", "LDAP Server"),
-)
-
-LDAP_SERVER_HOST = PersistentConfig(
-    "LDAP_SERVER_HOST",
-    "ldap.server.host",
-    os.environ.get("LDAP_SERVER_HOST", "localhost"),
-)
-
-LDAP_SERVER_PORT = PersistentConfig(
-    "LDAP_SERVER_PORT",
-    "ldap.server.port",
-    int(os.environ.get("LDAP_SERVER_PORT", "389")),
-)
-
-LDAP_ATTRIBUTE_FOR_MAIL = PersistentConfig(
-    "LDAP_ATTRIBUTE_FOR_MAIL",
-    "ldap.server.attribute_for_mail",
-    os.environ.get("LDAP_ATTRIBUTE_FOR_MAIL", "mail"),
-)
-
-LDAP_ATTRIBUTE_FOR_USERNAME = PersistentConfig(
-    "LDAP_ATTRIBUTE_FOR_USERNAME",
-    "ldap.server.attribute_for_username",
-    os.environ.get("LDAP_ATTRIBUTE_FOR_USERNAME", "uid"),
-)
-
-LDAP_APP_DN = PersistentConfig(
-    "LDAP_APP_DN", "ldap.server.app_dn", os.environ.get("LDAP_APP_DN", "")
-)
-
-LDAP_APP_PASSWORD = PersistentConfig(
-    "LDAP_APP_PASSWORD",
-    "ldap.server.app_password",
-    os.environ.get("LDAP_APP_PASSWORD", ""),
-)
-
-LDAP_SEARCH_BASE = PersistentConfig(
-    "LDAP_SEARCH_BASE", "ldap.server.users_dn", os.environ.get("LDAP_SEARCH_BASE", "")
-)
-
-LDAP_SEARCH_FILTERS = PersistentConfig(
-    "LDAP_SEARCH_FILTER",
-    "ldap.server.search_filter",
-    os.environ.get("LDAP_SEARCH_FILTER", os.environ.get("LDAP_SEARCH_FILTERS", "")),
-)
-
-LDAP_USE_TLS = PersistentConfig(
-    "LDAP_USE_TLS",
-    "ldap.server.use_tls",
-    os.environ.get("LDAP_USE_TLS", "True").lower() == "true",
-)
-
-LDAP_CA_CERT_FILE = PersistentConfig(
-    "LDAP_CA_CERT_FILE",
-    "ldap.server.ca_cert_file",
-    os.environ.get("LDAP_CA_CERT_FILE", ""),
-)
-
-LDAP_VALIDATE_CERT = PersistentConfig(
-    "LDAP_VALIDATE_CERT",
-    "ldap.server.validate_cert",
-    os.environ.get("LDAP_VALIDATE_CERT", "True").lower() == "true",
-)
-
-LDAP_CIPHERS = PersistentConfig(
-    "LDAP_CIPHERS", "ldap.server.ciphers", os.environ.get("LDAP_CIPHERS", "ALL")
-)
-
-# For LDAP Group Management
-ENABLE_LDAP_GROUP_MANAGEMENT = PersistentConfig(
-    "ENABLE_LDAP_GROUP_MANAGEMENT",
-    "ldap.group.enable_management",
-    os.environ.get("ENABLE_LDAP_GROUP_MANAGEMENT", "False").lower() == "true",
-)
-
-ENABLE_LDAP_GROUP_CREATION = PersistentConfig(
-    "ENABLE_LDAP_GROUP_CREATION",
-    "ldap.group.enable_creation",
-    os.environ.get("ENABLE_LDAP_GROUP_CREATION", "False").lower() == "true",
-)
-
-LDAP_ATTRIBUTE_FOR_GROUPS = PersistentConfig(
-    "LDAP_ATTRIBUTE_FOR_GROUPS",
-    "ldap.server.attribute_for_groups",
-    os.environ.get("LDAP_ATTRIBUTE_FOR_GROUPS", "memberOf"),
 )
 
 ####################################

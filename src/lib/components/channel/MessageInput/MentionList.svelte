@@ -21,6 +21,9 @@
 	export let userSuggestions = false;
 	export let channelSuggestions = false;
 
+	$: void label;
+	$: void triggerChar;
+
 	let _models = [];
 	let _users = [];
 
