@@ -1,6 +1,44 @@
 import { WEBUI_API_BASE_URL } from '$lib/constants';
 import { getUserPosition } from '$lib/utils';
 
+const formatApiError = (err: any, fallback = 'Server connection failed') => {
+	if (!err) return fallback;
+	if (Array.isArray(err?.detail)) {
+		return err.detail
+			.map((item: { msg?: string } | string) =>
+				typeof item === 'string' ? item : item?.msg || JSON.stringify(item)
+			)
+			.join(', ');
+	}
+	if (typeof err?.detail === 'string') {
+		return err.detail;
+	}
+	if (err?.detail) {
+		return JSON.stringify(err.detail);
+	}
+	if (typeof err?.message === 'string' && err.message) {
+		return err.message;
+	}
+	return fallback;
+};
+
+const normalizeProfileImageUrlForUpdate = (userId: string, profileImageUrl?: string) => {
+	const raw = `${profileImageUrl ?? ''}`.trim();
+	if (!raw) return '';
+
+	const normalizedPath = raw.replace(/^https?:\/\/[^/]+/i, '');
+
+	if (normalizedPath === `/api/v1/users/${userId}/profile/image`) {
+		return '';
+	}
+
+	if (normalizedPath === '/user.png' || normalizedPath === '/static/favicon.png') {
+		return normalizedPath;
+	}
+
+	return raw;
+};
+
 export const getUserGroups = async (token: string) => {
 	let error = null;
 
@@ -121,7 +159,11 @@ export const getUsers = async (
 	query?: string,
 	orderBy?: string,
 	direction?: string,
-	page = 1
+	page = 1,
+	filters?: {
+		subscription_status?: string;
+		subscription_soon_days?: number;
+	}
 ) => {
 	let error = null;
 	let res = null;
@@ -142,7 +184,42 @@ export const getUsers = async (
 		searchParams.set('direction', direction);
 	}
 
+	if (filters?.subscription_status) {
+		searchParams.set('subscription_status', filters.subscription_status);
+	}
+
+	if (typeof filters?.subscription_soon_days === 'number') {
+		searchParams.set('subscription_soon_days', `${filters.subscription_soon_days}`);
+	}
+
 	res = await fetch(`${WEBUI_API_BASE_URL}/users/?${searchParams.toString()}`, {
+		method: 'GET',
+		headers: {
+			'Content-Type': 'application/json',
+			Authorization: `Bearer ${token}`
+		}
+	})
+		.then(async (res) => {
+			if (!res.ok) throw await res.json();
+			return res.json();
+		})
+		.catch((err) => {
+			console.error(err);
+			error = err.detail;
+			return null;
+		});
+
+	if (error) {
+		throw error;
+	}
+
+	return res;
+};
+
+export const getUserById = async (token: string, userId: string) => {
+	let error = null;
+
+	const res = await fetch(`${WEBUI_API_BASE_URL}/users/${userId}`, {
 		method: 'GET',
 		headers: {
 			'Content-Type': 'application/json',
@@ -459,10 +536,13 @@ type UserUpdateForm = {
 	name: string;
 	password: string;
 	credit: number;
+	aliases?: string;
+	user_tags?: string;
 };
 
 export const updateUserById = async (token: string, userId: string, user: UserUpdateForm) => {
 	let error = null;
+	const profileImageUrl = normalizeProfileImageUrlForUpdate(userId, user.profile_image_url);
 
 	const res = await fetch(`${WEBUI_API_BASE_URL}/users/${userId}/update`, {
 		method: 'POST',
@@ -471,16 +551,55 @@ export const updateUserById = async (token: string, userId: string, user: UserUp
 			Authorization: `Bearer ${token}`
 		},
 		body: JSON.stringify({
-			profile_image_url: user.profile_image_url,
+			profile_image_url: profileImageUrl,
 			role: user.role,
 			email: user.email,
 			name: user.name,
 			password: user.password !== '' ? user.password : undefined,
-			credit: user.credit
+			credit: user.credit,
+			aliases: user.aliases ?? undefined,
+			user_tags: user.user_tags ?? undefined
 		})
 	})
 		.then(async (res) => {
 			if (!res.ok) throw await res.json();
+			return res.json();
+		})
+		.catch((err) => {
+			console.error(err);
+			error = formatApiError(err);
+			return null;
+		});
+
+	if (error) {
+		throw error;
+	}
+
+	return res;
+};
+
+export const resetCreditByUserId = async (
+	token: string,
+	userId: string,
+	credit: number,
+	remark?: string
+) => {
+	let error = null;
+
+	const res = await fetch(`${WEBUI_API_BASE_URL}/users/${userId}/credit`, {
+		method: 'PUT',
+		headers: {
+			'Content-Type': 'application/json',
+			Authorization: `Bearer ${token}`
+		},
+		body: JSON.stringify({
+			credit,
+			remark
+		})
+	})
+		.then(async (res) => {
+			if (!res.ok) throw await res.json();
+			if (res.status === 204) return true;
 			return res.json();
 		})
 		.catch((err) => {

@@ -1,0 +1,312 @@
+import { WEBUI_API_BASE_URL } from '$lib/constants';
+
+const getLang = () => {
+	try {
+		if (typeof localStorage === 'undefined') return null;
+		return localStorage.getItem('locale');
+	} catch {
+		return null;
+	}
+};
+
+const getLangHeader = (): Record<string, string> => {
+	const lang = getLang();
+	return lang ? { 'X-WebUI-Lang': lang } : {};
+};
+
+const parseJSON = async (res: Response) => {
+	const text = await res.text().catch(() => '');
+
+	let payload: any = null;
+	if (text) {
+		try {
+			payload = JSON.parse(text);
+		} catch {
+			payload = { detail: text };
+		}
+	} else {
+		payload = {};
+	}
+
+	if (!res.ok) throw payload;
+	return payload;
+};
+
+export const getMySubscriptionStatus = async (token: string) => {
+	let error = null;
+
+	const res = await fetch(`${WEBUI_API_BASE_URL}/subscriptions/me`, {
+		method: 'GET',
+		headers: {
+			Authorization: `Bearer ${token}`,
+			...getLangHeader()
+		}
+	})
+		.then(parseJSON)
+		.catch((err) => {
+			console.log(err);
+			error = err?.detail ?? err;
+			return null;
+		});
+
+	if (error) throw error;
+	return res;
+};
+
+export const getUserSubscriptionStatus = async (token: string, userId: string) => {
+	let error = null;
+
+	const res = await fetch(`${WEBUI_API_BASE_URL}/subscriptions/${userId}`, {
+		method: 'GET',
+		headers: {
+			Authorization: `Bearer ${token}`,
+			...getLangHeader()
+		}
+	})
+		.then(parseJSON)
+		.catch((err) => {
+			console.log(err);
+			error = err?.detail ?? err;
+			return null;
+		});
+
+	if (error) throw error;
+	return res;
+};
+
+export const upsertSubscription = async (token: string, userId: string, data: object) => {
+	let error = null;
+
+	const res = await fetch(`${WEBUI_API_BASE_URL}/subscriptions/${userId}`, {
+		method: 'POST',
+		headers: {
+			Authorization: `Bearer ${token}`,
+			Accept: 'application/json',
+			'Content-Type': 'application/json',
+			...getLangHeader()
+		},
+		body: JSON.stringify(data)
+	})
+		.then(parseJSON)
+		.catch((err) => {
+			console.log(err);
+			error = err?.detail ?? err;
+			return null;
+		});
+
+	if (error) throw error;
+	return res;
+};
+
+export const extendSubscription = async (token: string, userId: string, data: object) => {
+	let error = null;
+
+	const res = await fetch(`${WEBUI_API_BASE_URL}/subscriptions/${userId}/extend`, {
+		method: 'POST',
+		headers: {
+			Authorization: `Bearer ${token}`,
+			Accept: 'application/json',
+			'Content-Type': 'application/json',
+			...getLangHeader()
+		},
+		body: JSON.stringify(data)
+	})
+		.then(parseJSON)
+		.catch((err) => {
+			console.log(err);
+			error = err?.detail ?? err;
+			return null;
+		});
+
+	if (error) throw error;
+	return res;
+};
+
+export const expireSubscription = async (token: string, userId: string) => {
+	let error = null;
+
+	const res = await fetch(`${WEBUI_API_BASE_URL}/subscriptions/${userId}/expire`, {
+		method: 'POST',
+		headers: {
+			Authorization: `Bearer ${token}`,
+			Accept: 'application/json',
+			...getLangHeader()
+		}
+	})
+		.then(parseJSON)
+		.catch((err) => {
+			console.log(err);
+			error = err?.detail ?? err;
+			return null;
+		});
+
+	if (error) throw error;
+	return res;
+};
+
+export const resetSubscriptionBalance = async (token: string, userId: string) => {
+	let error = null;
+
+	const res = await fetch(`${WEBUI_API_BASE_URL}/subscriptions/${userId}/balance/reset`, {
+		method: 'POST',
+		headers: {
+			Authorization: `Bearer ${token}`,
+			Accept: 'application/json',
+			...getLangHeader()
+		}
+	})
+		.then(parseJSON)
+		.catch((err) => {
+			console.log(err);
+			error = err?.detail ?? err;
+			return null;
+		});
+
+	if (error) throw error;
+	return res;
+};
+
+export const listMySubscriptionEvents = async (
+	token: string,
+	limit: number = 50,
+	offset: number = 0
+) => {
+	let error = null;
+
+	const res = await fetch(
+		`${WEBUI_API_BASE_URL}/subscriptions/me/events?limit=${limit}&offset=${offset}`,
+		{
+			method: 'GET',
+			headers: {
+				Authorization: `Bearer ${token}`,
+				...getLangHeader()
+			}
+		}
+	)
+		.then(parseJSON)
+		.catch((err) => {
+			console.log(err);
+			error = err?.detail ?? err;
+			return null;
+		});
+
+	if (error) throw error;
+	return res;
+};
+
+export const listUserSubscriptionEvents = async (
+	token: string,
+	userId: string,
+	limit: number = 50,
+	offset: number = 0
+) => {
+	let error = null;
+
+	const res = await fetch(
+		`${WEBUI_API_BASE_URL}/subscriptions/${userId}/events?limit=${limit}&offset=${offset}`,
+		{
+			method: 'GET',
+			headers: {
+				Authorization: `Bearer ${token}`,
+				...getLangHeader()
+			}
+		}
+	)
+		.then(parseJSON)
+		.catch((err) => {
+			console.log(err);
+			error = err?.detail ?? err;
+			return null;
+		});
+
+	if (error) throw error;
+	return res;
+};
+
+export const listAllSubscriptionEvents = async (
+	token: string,
+	page: number,
+	limit: number,
+	query: string,
+	action?: string,
+	start_time?: number,
+	end_time?: number
+) => {
+	let error = null;
+
+	const searchParams = new URLSearchParams();
+	searchParams.set('page', `${page}`);
+	searchParams.set('limit', `${limit}`);
+	if (query) searchParams.set('query', query);
+	if (action) searchParams.set('action', action);
+	if (typeof start_time === 'number') searchParams.set('start_time', `${start_time}`);
+	if (typeof end_time === 'number') searchParams.set('end_time', `${end_time}`);
+
+	const res = await fetch(
+		`${WEBUI_API_BASE_URL}/subscriptions/admin/events?${searchParams.toString()}`,
+		{
+			method: 'GET',
+			headers: {
+				Authorization: `Bearer ${token}`,
+				...getLangHeader()
+			}
+		}
+	)
+		.then(parseJSON)
+		.catch((err) => {
+			console.log(err);
+			error = err?.detail ?? err;
+			return null;
+		});
+
+	if (error) throw error;
+	return res;
+};
+
+export const getSubscriptionStats = async (token: string, data: object) => {
+	let error = null;
+
+	const res = await fetch(`${WEBUI_API_BASE_URL}/subscriptions/admin/statistics`, {
+		method: 'POST',
+		headers: {
+			Authorization: `Bearer ${token}`,
+			Accept: 'application/json',
+			'Content-Type': 'application/json',
+			...getLangHeader()
+		},
+		body: JSON.stringify(data)
+	})
+		.then(parseJSON)
+		.catch((err) => {
+			console.log(err);
+			error = err?.detail ?? err;
+			return null;
+		});
+
+	if (error) throw error;
+	return res;
+};
+
+export const deleteSubscriptionEvents = async (token: string, timestamp: number) => {
+	let error = null;
+
+	const res = await fetch(`${WEBUI_API_BASE_URL}/subscriptions/admin/events`, {
+		method: 'DELETE',
+		headers: {
+			Authorization: `Bearer ${token}`,
+			Accept: 'application/json',
+			'Content-Type': 'application/json',
+			...getLangHeader()
+		},
+		body: JSON.stringify({ timestamp })
+	})
+		.then(parseJSON)
+		.catch((err) => {
+			console.log(err);
+			error = err?.detail ?? err;
+			return null;
+		});
+
+	if (error) throw error;
+	return res;
+};

@@ -2386,6 +2386,11 @@ async def process_chat_payload(request, form_data, user, metadata, model):
     }
     form_data["metadata"] = metadata
 
+    # Check if this is an image generation model (used to skip file injection and trim context)
+    is_image_model = (
+        model.get("info", {}).get("meta", {}).get("capabilities") or {}
+    ).get("is_image_model", False)
+
     # When the caller provides an explicit OpenAI-style `tools` array in the
     # request body, skip all server-side tool resolution and pass the caller's
     # tools through to the model unchanged.
@@ -2600,6 +2605,7 @@ async def process_chat_payload(request, form_data, user, metadata, model):
         if (
             metadata.get("params", {}).get("function_calling") == "native"
             and builtin_tools_enabled
+            and not is_image_model
         ):
             # Add file context to user messages
             chat_id = metadata.get("chat_id")
@@ -2641,9 +2647,10 @@ async def process_chat_payload(request, form_data, user, metadata, model):
                     log.exception(e)
 
     # Check if file context extraction is enabled for this model (default True)
+    # Image generation models skip file context injection entirely.
     file_context_enabled = (
         model.get("info", {}).get("meta", {}).get("capabilities") or {}
-    ).get("file_context", True)
+    ).get("file_context", True) and not is_image_model
 
     if file_context_enabled:
         try:
@@ -2703,6 +2710,46 @@ async def process_chat_payload(request, form_data, user, metadata, model):
                     "done": True,
                 },
             }
+        )
+
+    # Image generation model: trim to system + last assistant + last user.
+    # Keeps the previous image result so the model can iterate on it,
+    # plus the current user instruction.
+    if is_image_model and form_data.get("messages"):
+        messages = form_data["messages"]
+        new_messages = []
+
+        # Keep system message if present
+        for msg in messages:
+            if msg.get("role") == "system":
+                new_messages.append(msg)
+                break
+
+        # Find last assistant message (previous image result)
+        last_assistant = None
+        for msg in reversed(messages):
+            if msg.get("role") == "assistant":
+                last_assistant = msg
+                break
+
+        # Find last user message (current prompt, may contain image)
+        last_user = None
+        for msg in reversed(messages):
+            if msg.get("role") == "user":
+                last_user = msg
+                break
+
+        if last_assistant:
+            new_messages.append(last_assistant)
+        if last_user:
+            new_messages.append(last_user)
+
+        original_count = len(messages)
+        form_data["messages"] = new_messages
+        log.info(
+            "Image model: trimmed messages from %d to %d",
+            original_count,
+            len(new_messages),
         )
 
     # Stage 2: Verify final messages fit within model context window

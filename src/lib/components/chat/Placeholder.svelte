@@ -48,7 +48,6 @@
 
 	export let showCommands = false;
 
-	export let imageGenerationEnabled = false;
 	export let codeInterpreterEnabled = false;
 	export let webSearchEnabled = false;
 	type ThinkingMode = 'flash' | 'instant' | 'think' | 'search' | 'low' | 'medium' | 'high' | 'max';
@@ -199,7 +198,6 @@
 					bind:reasoningEffort
 					bind:selectedToolIds
 					bind:selectedFilterIds
-					bind:imageGenerationEnabled
 					bind:codeInterpreterEnabled
 					bind:webSearchEnabled
 					bind:atSelectedModel

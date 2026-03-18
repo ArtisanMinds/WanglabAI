@@ -602,13 +602,7 @@ class UsageConfigForm(BaseModel):
     CREDIT_DEFAULT_CREDIT: float = Field(default=0, ge=0)
     USAGE_CALCULATE_MODEL_PREFIX_TO_REMOVE: str = Field(default="")
     USAGE_DEFAULT_ENCODING_MODEL: str = Field(default="gpt-4o")
-    USAGE_CALCULATE_DEFAULT_EMBEDDING_PRICE: float = Field(default=0, ge=0)
-    USAGE_CALCULATE_FEATURE_IMAGE_GEN_PRICE: float = Field(default=0, ge=0)
-    USAGE_CALCULATE_FEATURE_CODE_EXECUTE_PRICE: float = Field(default=0, ge=0)
-    USAGE_CALCULATE_FEATURE_WEB_SEARCH_PRICE: float = Field(default=0, ge=0)
-    USAGE_CALCULATE_FEATURE_TOOL_SERVER_PRICE: float = Field(default=0, ge=0)
     USAGE_CALCULATE_MINIMUM_COST: float = Field(default=0, ge=0)
-    USAGE_CUSTOM_PRICE_CONFIG: str = Field(default="[]")
 
 
 @router.get("/usage", response_model=UsageConfigForm)
@@ -618,13 +612,7 @@ async def get_usage_config(request: Request, _=Depends(get_admin_user)):
         "CREDIT_DEFAULT_CREDIT": request.app.state.config.CREDIT_DEFAULT_CREDIT,
         "USAGE_CALCULATE_MODEL_PREFIX_TO_REMOVE": request.app.state.config.USAGE_CALCULATE_MODEL_PREFIX_TO_REMOVE,
         "USAGE_DEFAULT_ENCODING_MODEL": request.app.state.config.USAGE_DEFAULT_ENCODING_MODEL,
-        "USAGE_CALCULATE_DEFAULT_EMBEDDING_PRICE": request.app.state.config.USAGE_CALCULATE_DEFAULT_EMBEDDING_PRICE,
-        "USAGE_CALCULATE_FEATURE_IMAGE_GEN_PRICE": request.app.state.config.USAGE_CALCULATE_FEATURE_IMAGE_GEN_PRICE,
-        "USAGE_CALCULATE_FEATURE_CODE_EXECUTE_PRICE": request.app.state.config.USAGE_CALCULATE_FEATURE_CODE_EXECUTE_PRICE,
-        "USAGE_CALCULATE_FEATURE_WEB_SEARCH_PRICE": request.app.state.config.USAGE_CALCULATE_FEATURE_WEB_SEARCH_PRICE,
-        "USAGE_CALCULATE_FEATURE_TOOL_SERVER_PRICE": request.app.state.config.USAGE_CALCULATE_FEATURE_TOOL_SERVER_PRICE,
         "USAGE_CALCULATE_MINIMUM_COST": request.app.state.config.USAGE_CALCULATE_MINIMUM_COST,
-        "USAGE_CUSTOM_PRICE_CONFIG": request.app.state.config.USAGE_CUSTOM_PRICE_CONFIG,
     }
 
 
@@ -642,26 +630,8 @@ async def set_usage_config(
     request.app.state.config.USAGE_DEFAULT_ENCODING_MODEL = (
         form_data.USAGE_DEFAULT_ENCODING_MODEL
     )
-    request.app.state.config.USAGE_CALCULATE_DEFAULT_EMBEDDING_PRICE = (
-        form_data.USAGE_CALCULATE_DEFAULT_EMBEDDING_PRICE
-    )
-    request.app.state.config.USAGE_CALCULATE_FEATURE_IMAGE_GEN_PRICE = (
-        form_data.USAGE_CALCULATE_FEATURE_IMAGE_GEN_PRICE
-    )
-    request.app.state.config.USAGE_CALCULATE_FEATURE_CODE_EXECUTE_PRICE = (
-        form_data.USAGE_CALCULATE_FEATURE_CODE_EXECUTE_PRICE
-    )
-    request.app.state.config.USAGE_CALCULATE_FEATURE_WEB_SEARCH_PRICE = (
-        form_data.USAGE_CALCULATE_FEATURE_WEB_SEARCH_PRICE
-    )
-    request.app.state.config.USAGE_CALCULATE_FEATURE_TOOL_SERVER_PRICE = (
-        form_data.USAGE_CALCULATE_FEATURE_TOOL_SERVER_PRICE
-    )
     request.app.state.config.USAGE_CALCULATE_MINIMUM_COST = (
         form_data.USAGE_CALCULATE_MINIMUM_COST
-    )
-    request.app.state.config.USAGE_CUSTOM_PRICE_CONFIG = (
-        form_data.USAGE_CUSTOM_PRICE_CONFIG
     )
 
     return {
@@ -669,11 +639,5 @@ async def set_usage_config(
         "CREDIT_DEFAULT_CREDIT": request.app.state.config.CREDIT_DEFAULT_CREDIT,
         "USAGE_CALCULATE_MODEL_PREFIX_TO_REMOVE": request.app.state.config.USAGE_CALCULATE_MODEL_PREFIX_TO_REMOVE,
         "USAGE_DEFAULT_ENCODING_MODEL": request.app.state.config.USAGE_DEFAULT_ENCODING_MODEL,
-        "USAGE_CALCULATE_DEFAULT_EMBEDDING_PRICE": request.app.state.config.USAGE_CALCULATE_DEFAULT_EMBEDDING_PRICE,
-        "USAGE_CALCULATE_FEATURE_IMAGE_GEN_PRICE": request.app.state.config.USAGE_CALCULATE_FEATURE_IMAGE_GEN_PRICE,
-        "USAGE_CALCULATE_FEATURE_CODE_EXECUTE_PRICE": request.app.state.config.USAGE_CALCULATE_FEATURE_CODE_EXECUTE_PRICE,
-        "USAGE_CALCULATE_FEATURE_WEB_SEARCH_PRICE": request.app.state.config.USAGE_CALCULATE_FEATURE_WEB_SEARCH_PRICE,
-        "USAGE_CALCULATE_FEATURE_TOOL_SERVER_PRICE": request.app.state.config.USAGE_CALCULATE_FEATURE_TOOL_SERVER_PRICE,
         "USAGE_CALCULATE_MINIMUM_COST": request.app.state.config.USAGE_CALCULATE_MINIMUM_COST,
-        "USAGE_CUSTOM_PRICE_CONFIG": request.app.state.config.USAGE_CUSTOM_PRICE_CONFIG,
     }

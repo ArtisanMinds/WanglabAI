@@ -132,7 +132,6 @@
 	export let selectedToolIds = [];
 	export let selectedFilterIds = [];
 
-	export let imageGenerationEnabled = false;
 	export let webSearchEnabled = false;
 	export let codeInterpreterEnabled = false;
 
@@ -240,7 +239,6 @@
 			}),
 		selectedToolIds,
 		selectedFilterIds,
-		imageGenerationEnabled,
 		webSearchEnabled,
 		codeInterpreterEnabled
 	});
@@ -366,7 +364,21 @@
 		}
 		return tokens;
 	})();
-	$: totalEstimatedTokens = promptTokens + fileTokens + chatFileTokens + historyTokens;
+	$: lastAssistantTokens = (() => {
+		if (!history?.currentId || !history?.messages) return 0;
+		let id = history.currentId;
+		while (id && history.messages[id]) {
+			const msg = history.messages[id];
+			if (msg.role === 'assistant') {
+				return _estimateMessageTokens(msg);
+			}
+			id = msg.parentId;
+		}
+		return 0;
+	})();
+	$: totalEstimatedTokens = isImageModel
+		? promptTokens + lastAssistantTokens
+		: promptTokens + fileTokens + chatFileTokens + historyTokens;
 	$: overContextWarning = totalEstimatedTokens > contextLimits.max;
 
 	const inputVariableHandler = async (text: string): Promise<string> => {
@@ -660,15 +672,13 @@
 		(model) => $models.find((m) => m.id === model)?.info?.meta?.capabilities?.file_upload ?? true
 	);
 
+	$: isImageModel = activeSelectedModels.some(
+		(model) => $models.find((m) => m.id === model)?.info?.meta?.capabilities?.is_image_model
+	);
+
 	let webSearchCapableModels = [];
 	$: webSearchCapableModels = activeSelectedModels.filter(
 		(model) => $models.find((m) => m.id === model)?.info?.meta?.capabilities?.web_search ?? true
-	);
-
-	let imageGenerationCapableModels = [];
-	$: imageGenerationCapableModels = activeSelectedModels.filter(
-		(model) =>
-			$models.find((m) => m.id === model)?.info?.meta?.capabilities?.image_generation ?? true
 	);
 
 	let codeInterpreterCapableModels = [];
@@ -690,12 +700,6 @@
 		activeSelectedModels.length === webSearchCapableModels.length &&
 		$config?.features?.enable_web_search &&
 		($_user.role === 'admin' || $_user?.permissions?.features?.web_search);
-
-	let showImageGenerationButton = false;
-	$: showImageGenerationButton =
-		activeSelectedModels.length === imageGenerationCapableModels.length &&
-		$config?.features?.enable_image_generation &&
-		($_user.role === 'admin' || $_user?.permissions?.features?.image_generation);
 
 	let showCodeInterpreterButton = false;
 	$: showCodeInterpreterButton =
@@ -1603,7 +1607,6 @@
 															selectedFilterIds = [];
 
 															webSearchEnabled = false;
-															imageGenerationEnabled = false;
 															codeInterpreterEnabled = false;
 														}
 													}}
@@ -1715,7 +1718,7 @@
 										</div>
 									</InputMenu>
 
-									{#if showWebSearchButton || showImageGenerationButton || showCodeInterpreterButton || showToolsButton || (toggleFilters && toggleFilters.length > 0)}
+									{#if showWebSearchButton || showCodeInterpreterButton || showToolsButton || (toggleFilters && toggleFilters.length > 0)}
 										<div
 											class="flex self-center w-[1px] h-4 mx-1 bg-gray-200/50 dark:bg-gray-800/50"
 										></div>
@@ -1724,12 +1727,10 @@
 											selectedModels={atSelectedModel ? [atSelectedModel.id] : selectedModels}
 											{toggleFilters}
 											{showWebSearchButton}
-											{showImageGenerationButton}
 											{showCodeInterpreterButton}
 											bind:selectedToolIds
 											bind:selectedFilterIds
 											bind:webSearchEnabled
-											bind:imageGenerationEnabled
 											bind:codeInterpreterEnabled
 											closeOnOutsideClick={integrationsMenuCloseOnOutsideClick}
 											onShowValves={(e) => {
@@ -1856,24 +1857,6 @@
 														: 'bg-transparent text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800 '}"
 												>
 													<GlobeAlt className="size-4" strokeWidth="1.75" />
-													<div class="hidden group-hover:block">
-														<XMark className="size-4" strokeWidth="1.75" />
-													</div>
-												</button>
-											</Tooltip>
-										{/if}
-
-										{#if imageGenerationEnabled}
-											<Tooltip content={$i18n.t('Image')} placement="top">
-												<button
-													on:click|preventDefault={() =>
-														(imageGenerationEnabled = !imageGenerationEnabled)}
-													type="button"
-													class="group p-[7px] flex gap-1.5 items-center text-sm rounded-full transition-colors duration-300 focus:outline-hidden max-w-full overflow-hidden {imageGenerationEnabled
-														? ' text-sky-500 dark:text-sky-300 bg-sky-50 hover:bg-sky-100 dark:bg-sky-400/10 dark:hover:bg-sky-700/10 border border-sky-200/40 dark:border-sky-500/20'
-														: 'bg-transparent text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800 '}"
-												>
-													<Photo className="size-4" strokeWidth="1.75" />
 													<div class="hidden group-hover:block">
 														<XMark className="size-4" strokeWidth="1.75" />
 													</div>

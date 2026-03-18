@@ -15,17 +15,13 @@
 			label: $i18n.t('File Upload'),
 			description: $i18n.t('Model accepts file inputs')
 		},
-		file_context: {
-			label: $i18n.t('File Context'),
-			description: $i18n.t('Inject file content into conversation context')
-		},
 		web_search: {
 			label: $i18n.t('Web Search'),
 			description: $i18n.t('Model can search the web for information')
 		},
-		image_generation: {
-			label: $i18n.t('Image Generation'),
-			description: $i18n.t('Model can generate images based on text prompts')
+		is_image_model: {
+			label: $i18n.t('Image Generation Model'),
+			description: $i18n.t('Image generation model')
 		},
 		code_interpreter: {
 			label: $i18n.t('Code Interpreter'),
@@ -54,11 +50,10 @@
 	};
 
 	export let capabilities: {
-		file_context?: boolean;
 		vision?: boolean;
 		file_upload?: boolean;
 		web_search?: boolean;
-		image_generation?: boolean;
+		is_image_model?: boolean;
 		code_interpreter?: boolean;
 		usage?: boolean;
 		citations?: boolean;
@@ -66,13 +61,7 @@
 		builtin_tools?: boolean;
 	} = {};
 
-	// Hide file_context when file_upload is disabled
-	$: visibleCapabilities = Object.keys(capabilityLabels).filter((cap) => {
-		if (cap === 'file_context' && !capabilities.file_upload) {
-			return false;
-		}
-		return true;
-	});
+	$: visibleCapabilities = Object.keys(capabilityLabels);
 </script>
 
 <div>

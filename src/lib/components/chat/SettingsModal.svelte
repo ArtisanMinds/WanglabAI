@@ -401,8 +401,8 @@
 		},
 		{
 			id: 'credit',
-			title: 'Credit',
-			keywords: ['credit']
+			title: 'Subscription',
+			keywords: ['credit', 'subscription']
 		},
 		{
 			id: 'about',
@@ -807,7 +807,7 @@
 										/>
 									</svg>
 								</div>
-								<div class=" self-center">{$i18n.t('Credit')}</div>
+								<div class=" self-center">{$i18n.t('Subscription')}</div>
 							</button>
 						{:else if tabId === 'about'}
 							<button

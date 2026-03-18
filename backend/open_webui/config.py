@@ -4050,44 +4050,8 @@ USAGE_CALCULATE_DEFAULT_TOKEN_PRICE = PersistentConfig(
     os.environ.get("USAGE_CALCULATE_DEFAULT_TOKEN_PRICE", "0"),
 )
 
-USAGE_CALCULATE_DEFAULT_EMBEDDING_PRICE = PersistentConfig(
-    "USAGE_CALCULATE_DEFAULT_EMBEDDING_PRICE",
-    "credit.calculate.default_embedding_price",
-    os.environ.get("USAGE_CALCULATE_DEFAULT_EMBEDDING_PRICE", "0"),
-)
-
-USAGE_CALCULATE_FEATURE_IMAGE_GEN_PRICE = PersistentConfig(
-    "USAGE_CALCULATE_FEATURE_IMAGE_GEN_PRICE",
-    "credit.calculate.feature.image_gen_price",
-    os.environ.get("USAGE_CALCULATE_FEATURE_IMAGE_GEN_PRICE", "0"),
-)
-
-USAGE_CALCULATE_FEATURE_CODE_EXECUTE_PRICE = PersistentConfig(
-    "USAGE_CALCULATE_FEATURE_CODE_EXECUTE_PRICE",
-    "credit.calculate.feature.code_execute_price",
-    os.environ.get("USAGE_CALCULATE_FEATURE_CODE_EXECUTE_PRICE", "0"),
-)
-
-USAGE_CALCULATE_FEATURE_WEB_SEARCH_PRICE = PersistentConfig(
-    "USAGE_CALCULATE_FEATURE_WEB_SEARCH_PRICE",
-    "credit.calculate.feature.web_search_price",
-    os.environ.get("USAGE_CALCULATE_FEATURE_WEB_SEARCH_PRICE", "0"),
-)
-
-USAGE_CALCULATE_FEATURE_TOOL_SERVER_PRICE = PersistentConfig(
-    "USAGE_CALCULATE_FEATURE_TOOL_SERVER_PRICE",
-    "credit.calculate.feature.tool_server_price",
-    os.environ.get("USAGE_CALCULATE_FEATURE_TOOL_SERVER_PRICE", "0"),
-)
-
 USAGE_CALCULATE_MINIMUM_COST = PersistentConfig(
     "USAGE_CALCULATE_MINIMUM_COST",
     "credit.calculate.minimum_cost",
     os.environ.get("USAGE_CALCULATE_MINIMUM_COST", "0"),
-)
-
-USAGE_CUSTOM_PRICE_CONFIG = PersistentConfig(
-    "USAGE_CUSTOM_PRICE_CONFIG",
-    "credit.calculate.custom_price_config",
-    os.environ.get("USAGE_CUSTOM_PRICE_CONFIG", "[]"),
 )

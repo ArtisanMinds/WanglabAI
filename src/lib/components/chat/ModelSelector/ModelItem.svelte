@@ -4,6 +4,7 @@
 
 	import { user } from '$lib/stores';
 	import { WEBUI_API_BASE_URL } from '$lib/constants';
+	import { fetchContextLimits, getContextLimits } from '$lib/stores/contextLimits';
 
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import { copyToClipboard } from '$lib/utils';
@@ -41,8 +42,67 @@
 
 	let showMenu = false;
 	let showExternal = false;
+	let contextMax = 0;
 
 	const getModelCapabilities = (model: any) => model?.info?.meta?.capabilities ?? {};
+
+	const getLocaleNumber = (value: number, lang: string, maxFractionDigits: number) =>
+		new Intl.NumberFormat(lang || 'en-US', {
+			maximumFractionDigits: maxFractionDigits,
+			useGrouping: false
+		}).format(value);
+
+	const toNumber = (value: unknown): number | null => {
+		const number = Number(value);
+		return Number.isFinite(number) ? number : null;
+	};
+
+	const formatContextTooltip = (maxTokens: number, lang: string) => {
+		if (!Number.isFinite(maxTokens) || maxTokens <= 0) {
+			return '';
+		}
+
+		return $i18n.t('{{count}}K context', {
+			count: getLocaleNumber(maxTokens / 1_000, lang, 0)
+		});
+	};
+
+	const formatPriceTooltip = (price: Record<string, unknown> | null, lang: string) => {
+		if (!price) {
+			return '';
+		}
+
+		const requestPrice = toNumber(price.request_price);
+		if (requestPrice !== null && requestPrice > 0) {
+			return $i18n.t('{{price}} / request', {
+				price: getLocaleNumber(requestPrice, lang, 6)
+			});
+		}
+
+		const promptPrice = toNumber(price.prompt_price);
+		const completionPrice = toNumber(price.completion_price);
+
+		if (promptPrice === null && completionPrice === null) {
+			return '';
+		}
+
+		return $i18n.t('Input: {{input}}/M | Output: {{output}}/M', {
+			input: getLocaleNumber(promptPrice ?? 0, lang, 6),
+			output: getLocaleNumber(completionPrice ?? 0, lang, 6)
+		});
+	};
+
+	const loadContextLimit = async () => {
+		const modelId = item?.model?.id ?? item?.value ?? '';
+		if (!modelId) {
+			return;
+		}
+
+		const limits = await fetchContextLimits(localStorage.token ?? '', modelId);
+		if ((item?.model?.id ?? item?.value ?? '') === modelId) {
+			contextMax = limits.max;
+		}
+	};
 
 	const getModelModalities = (model: any): string[] => {
 		const rawModalities = model?.info?.meta?.modalities ?? model?.info?.modalities ?? model?.modalities;
@@ -77,10 +137,6 @@
 			if (typeof capabilities?.file_upload === 'boolean') {
 				return capabilities.file_upload;
 			}
-
-			if (typeof capabilities?.file_context === 'boolean') {
-				return capabilities.file_context;
-			}
 		}
 
 		if (modalities.length > 0) {
@@ -102,6 +158,11 @@
 	$: supportsText = supportsCapability(item.model, 'text');
 	$: supportsVision = supportsCapability(item.model, 'vision');
 	$: supportsFile = supportsCapability(item.model, 'file');
+	$: lang = $i18n.language ?? 'en-US';
+	$: price = item?.model?.info?.price ?? item?.model?.price ?? null;
+	$: contextMax = getContextLimits(item?.model?.id ?? item?.value ?? '').max;
+	$: contextTooltip = formatContextTooltip(contextMax, lang);
+	$: priceTooltip = formatPriceTooltip(price, lang);
 
 </script>
 
@@ -138,18 +199,19 @@
 
 		<div class="flex items-center gap-2">
 			<div class="flex items-center min-w-fit">
-				<Tooltip content={$user?.role === 'admin' ? (item?.value ?? '') : ''} placement="top-start">
+				<Tooltip content={contextTooltip} placement="top-start">
 					<img
 						src={`${WEBUI_API_BASE_URL}/models/model/profile/image?id=${item.model.id}&lang=${$i18n.language}`}
 						alt={$i18n.t('{{modelName}} profile image', { modelName: item.label })}
 						class="rounded-full size-5 flex items-center"
 						loading="lazy"
+						on:mouseenter={loadContextLimit}
 					/>
 				</Tooltip>
 			</div>
 
 			<div class="flex items-center">
-				<Tooltip content={`${item.label} (${item.value})`} placement="top-start">
+				<Tooltip content={priceTooltip} placement="top-start">
 					<div class="line-clamp-1">
 						{item.label}
 					</div>

@@ -69,31 +69,16 @@
 
 	const createDefaultPrice = () => ({
 		prompt_price: 0,
-		prompt_long_ctx_tokens: 0,
-		prompt_long_ctx_price: 0,
-		prompt_cache_price: 0,
-		prompt_long_ctx_cache_price: 0,
 		completion_price: 0,
-		completion_long_ctx_tokens: 0,
-		completion_long_ctx_price: 0,
 		request_price: 0,
 		minimum_credit: 0
 	});
 
 	const normalizePrice = (price = {}) => {
-		const normalized = {
+		return {
 			...createDefaultPrice(),
 			...(price ?? {})
 		};
-
-		normalized.prompt_long_ctx_tokens = 0;
-		normalized.prompt_long_ctx_price = normalized.prompt_price ?? 0;
-		normalized.prompt_cache_price = normalized.prompt_price ?? 0;
-		normalized.completion_long_ctx_tokens = 0;
-		normalized.completion_long_ctx_price = normalized.completion_price ?? 0;
-		normalized.prompt_long_ctx_cache_price = normalized.prompt_price ?? 0;
-
-		return normalized;
 	};
 
 	let system = '';
@@ -617,11 +602,8 @@
 									</div>
 								</div>
 								<div class="my-2">
-									<div class="text-xs text-orange-600">
-										{$i18n.t('Unit: 1M tokens or 1M requests')}
-									</div>
 									<div class="text-xs text-gray-500">
-										{$i18n.t('Request price has higher priority than token price')}
+										{$i18n.t('Unit: per 1M tokens')}
 									</div>
 									<hr class=" border-gray-100 dark:border-gray-850 my-1.5" />
 									<div class="text-xs font-bold">
@@ -653,13 +635,9 @@
 											autocomplete="off"
 										/>
 									</div>
-									<hr class=" border-gray-100 dark:border-gray-850 my-1.5" />
-									<div class="text-xs font-bold">
-										{$i18n.t('Other Configuration')}
-									</div>
 									<div class="mt-1 flex justify-between text-xs">
 										<span class="min-w-36">
-											{$i18n.t('Request Price')}
+											{$i18n.t('Per-call Price')}
 										</span>
 										<input
 											class="w-full flex flex-1 text-xs bg-gray-50 dark:text-gray-300 dark:bg-gray-850 outline-hidden"
@@ -680,6 +658,40 @@
 											step="0.0001"
 											min="0"
 											bind:value={info.price.minimum_credit}
+											autocomplete="off"
+										/>
+									</div>
+								</div>
+
+								<div class="my-2">
+									<div class="text-xs font-bold">
+										{$i18n.t('Context Length')}
+									</div>
+									<div class="mt-1 flex justify-between text-xs">
+										<span class="min-w-36">
+											{$i18n.t('Max Context Tokens')}
+										</span>
+										<input
+											class="w-full flex flex-1 text-xs bg-gray-50 dark:text-gray-300 dark:bg-gray-850 outline-hidden"
+											type="number"
+											step="1000"
+											min="0"
+											bind:value={info.meta.max_context_tokens}
+											placeholder="128000"
+											autocomplete="off"
+										/>
+									</div>
+									<div class="mt-1 flex justify-between text-xs">
+										<span class="min-w-36">
+											{$i18n.t('Recommended Context Tokens')}
+										</span>
+										<input
+											class="w-full flex flex-1 text-xs bg-gray-50 dark:text-gray-300 dark:bg-gray-850 outline-hidden"
+											type="number"
+											step="1000"
+											min="0"
+											bind:value={info.meta.recommended_context_tokens}
+											placeholder="64000"
 											autocomplete="off"
 										/>
 									</div>
@@ -882,7 +894,7 @@
 						{@const availableFeatures = Object.entries(capabilities)
 							.filter(
 								([key, value]) =>
-									value && ['web_search', 'code_interpreter', 'image_generation'].includes(key)
+									value && ['web_search', 'code_interpreter'].includes(key)
 							)
 							.map(([key, value]) => key)}
 

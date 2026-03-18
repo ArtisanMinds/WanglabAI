@@ -8,6 +8,7 @@ from open_webui.env import DATABASE_USER_ACTIVE_STATUS_UPDATE_INTERVAL
 
 from open_webui.models.chats import Chats
 from open_webui.models.groups import Groups, GroupMember
+from open_webui.models.credits import Credit
 
 from open_webui.utils.misc import throttle
 from open_webui.utils.validate import validate_profile_image_url
@@ -23,7 +24,6 @@ from sqlalchemy import (
     Date,
     exists,
     select,
-    cast,
 )
 from sqlalchemy import or_, case, func
 from sqlalchemy.dialects.postgresql import JSONB
@@ -50,6 +50,8 @@ class User(Base):
     role = Column(String)
 
     name = Column(String)
+    aliases = Column(Text, nullable=True)
+    user_tags = Column(Text, nullable=True)
 
     profile_image_url = Column(Text)
     profile_banner_image_url = Column(Text, nullable=True)
@@ -83,6 +85,8 @@ class UserModel(BaseModel):
     role: str = "pending"
 
     name: str
+    aliases: Optional[str] = None
+    user_tags: Optional[str] = None
 
     profile_image_url: Optional[str] = None
     profile_banner_image_url: Optional[str] = None
@@ -216,6 +220,20 @@ class UserInfoListResponse(BaseModel):
     total: int
 
 
+class AdminUserLookupResponse(BaseModel):
+    id: str
+    name: str
+    email: str
+    role: str
+    aliases: Optional[str] = None
+    user_tags: Optional[str] = None
+
+
+class AdminUserLookupListResponse(BaseModel):
+    users: list[AdminUserLookupResponse]
+    total: int
+
+
 class UserIdNameListResponse(BaseModel):
     users: list[UserIdNameResponse]
     total: int
@@ -248,6 +266,8 @@ class UserUpdateForm(BaseModel):
     profile_image_url: str
     password: Optional[str] = None
     credit: Optional[float] = None
+    aliases: Optional[str] = None
+    user_tags: Optional[str] = None
 
     @field_validator("profile_image_url")
     @classmethod
@@ -258,6 +278,7 @@ class UserUpdateForm(BaseModel):
 class UserCreditUpdateForm(BaseModel):
     amount: Optional[float] = None
     credit: Optional[float] = None
+    remark: Optional[str] = None
 
 
 class UsersTable:
@@ -387,7 +408,6 @@ class UsersTable:
         db: Optional[Session] = None,
     ) -> dict:
         with get_db_context(db) as db:
-            # Join GroupMember so we can order by group_id when requested
             query = db.query(User).options(defer(User.profile_image_url))
 
             if filter:
@@ -397,6 +417,8 @@ class UsersTable:
                         or_(
                             User.name.ilike(f"%{query_key}%"),
                             User.email.ilike(f"%{query_key}%"),
+                            User.aliases.ilike(f"%{query_key}%"),
+                            User.user_tags.ilike(f"%{query_key}%"),
                         )
                     )
 
@@ -405,7 +427,6 @@ class UsersTable:
                 group_ids = filter.get("group_ids")
 
                 if isinstance(user_ids, list) and isinstance(group_ids, list):
-                    # If both are empty lists, return no users
                     if not user_ids and not group_ids:
                         return {"users": [], "total": 0}
 
@@ -421,6 +442,51 @@ class UsersTable:
                             )
                         )
                     )
+
+                subscription_status = filter.get("subscription_status")
+                subscription_soon_days = filter.get("subscription_soon_days")
+                if subscription_status or subscription_soon_days is not None:
+                    from open_webui.models.subscriptions import UserSubscription as SubTable
+                    _now = int(time.time())
+
+                    if subscription_status == "active":
+                        query = query.filter(
+                            exists(
+                                select(SubTable.id).where(
+                                    SubTable.user_id == User.id,
+                                    SubTable.ends_at > _now,
+                                )
+                            )
+                        )
+                    elif subscription_status == "expired":
+                        query = query.filter(
+                            exists(
+                                select(SubTable.id).where(
+                                    SubTable.user_id == User.id,
+                                    SubTable.ends_at <= _now,
+                                )
+                            )
+                        )
+                    elif subscription_status == "none":
+                        query = query.filter(
+                            ~exists(
+                                select(SubTable.id).where(
+                                    SubTable.user_id == User.id,
+                                )
+                            )
+                        )
+
+                    if subscription_soon_days is not None and subscription_soon_days > 0:
+                        soon_ts = _now + int(subscription_soon_days) * 86400
+                        query = query.filter(
+                            exists(
+                                select(SubTable.id).where(
+                                    SubTable.user_id == User.id,
+                                    SubTable.ends_at > _now,
+                                    SubTable.ends_at <= soon_ts,
+                                )
+                            )
+                        )
 
                 roles = filter.get("roles")
                 if roles:
@@ -438,7 +504,6 @@ class UsersTable:
                 if order_by and order_by.startswith("group_id:"):
                     group_id = order_by.split(":", 1)[1]
 
-                    # Subquery that checks if the user belongs to the group
                     membership_exists = exists(
                         select(GroupMember.id).where(
                             GroupMember.user_id == User.id,
@@ -446,7 +511,6 @@ class UsersTable:
                         )
                     )
 
-                    # CASE: user in group → 1, user not in group → 0
                     group_sort = case((membership_exists, 1), else_=0)
 
                     if direction == "asc":
@@ -489,13 +553,66 @@ class UsersTable:
                     else:
                         query = query.order_by(User.role.desc())
 
+                elif order_by == "credit":
+                    credit_subq = (
+                        select(Credit.user_id.label("user_id"), Credit.credit.label("credit"))
+                        .subquery()
+                    )
+                    credit_value = func.coalesce(credit_subq.c.credit, 0)
+                    query = query.outerjoin(
+                        credit_subq, credit_subq.c.user_id == User.id
+                    )
+                    if direction == "asc":
+                        query = query.order_by(credit_value.asc(), User.name.asc())
+                    else:
+                        query = query.order_by(credit_value.desc(), User.name.asc())
+
+                elif order_by == "subscription_ends_at":
+                    from open_webui.models.subscriptions import UserSubscription as SubTable
+                    sub_subq = (
+                        select(
+                            SubTable.user_id.label("user_id"),
+                            SubTable.ends_at.label("ends_at"),
+                        )
+                        .subquery()
+                    )
+                    ends_at = sub_subq.c.ends_at
+                    nulls_last = case((ends_at.is_(None), 1), else_=0)
+                    query = query.outerjoin(sub_subq, sub_subq.c.user_id == User.id)
+                    if direction == "asc":
+                        query = query.order_by(nulls_last.asc(), ends_at.asc(), User.name.asc())
+                    else:
+                        query = query.order_by(nulls_last.asc(), ends_at.desc(), User.name.asc())
+
+                elif order_by == "subscription_status":
+                    from open_webui.models.subscriptions import UserSubscription as SubTable
+                    _now = int(time.time())
+                    sub_subq = (
+                        select(
+                            SubTable.user_id.label("user_id"),
+                            SubTable.starts_at.label("starts_at"),
+                            SubTable.ends_at.label("ends_at"),
+                        )
+                        .subquery()
+                    )
+                    starts_at = sub_subq.c.starts_at
+                    ends_at = sub_subq.c.ends_at
+                    query = query.outerjoin(sub_subq, sub_subq.c.user_id == User.id)
+                    status_rank = case(
+                        (starts_at.is_(None), 0),
+                        (ends_at <= _now, 1),
+                        else_=2,
+                    )
+                    if direction == "asc":
+                        query = query.order_by(status_rank.asc(), User.name.asc())
+                    else:
+                        query = query.order_by(status_rank.desc(), User.name.asc())
+
             else:
                 query = query.order_by(User.created_at.desc())
 
-            # Count BEFORE pagination
             total = query.count()
 
-            # correct pagination logic
             if skip is not None:
                 query = query.offset(skip)
             if limit is not None:

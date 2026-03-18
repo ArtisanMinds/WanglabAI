@@ -1,4 +1,5 @@
 import logging
+import time
 from decimal import Decimal
 from typing import Optional, List
 from sqlalchemy.orm import Session
@@ -23,6 +24,7 @@ from open_webui.models.credits import (
     AddCreditForm,
 )
 from open_webui.models.users import (
+    AdminUserLookupListResponse,
     UserModel,
     UserGroupIdsModel,
     UserGroupIdsListResponse,
@@ -34,6 +36,11 @@ from open_webui.models.users import (
     UserUpdateForm,
     UserCreditUpdateForm,
 )
+from open_webui.models.subscriptions import (
+    UserSubscription,
+    UserSubscriptionModel,
+)
+from open_webui.utils.subscription_schedule import get_balance_reset_info
 
 from open_webui.constants import ERROR_MESSAGES
 from open_webui.env import STATIC_DIR
@@ -64,6 +71,8 @@ PAGE_ITEM_COUNT = 30
 @router.get("/", response_model=UserGroupIdsListResponse)
 async def get_users(
     query: Optional[str] = None,
+    subscription_status: Optional[str] = None,
+    subscription_soon_days: Optional[int] = None,
     order_by: Optional[str] = None,
     direction: Optional[str] = None,
     page: Optional[int] = 1,
@@ -78,12 +87,14 @@ async def get_users(
     filter = {}
     if query:
         filter["query"] = query
+    if subscription_status:
+        filter["subscription_status"] = subscription_status
+    if subscription_soon_days is not None:
+        filter["subscription_soon_days"] = subscription_soon_days
     if order_by:
         filter["order_by"] = order_by
     if direction:
         filter["direction"] = direction
-
-    filter["direction"] = direction
 
     result = Users.get_users(filter=filter, skip=skip, limit=limit, db=db)
 
@@ -94,6 +105,51 @@ async def get_users(
     user_ids = [user.id for user in users]
     user_groups = Groups.get_groups_by_member_ids(user_ids, db=db)
 
+    # Fetch subscriptions for all users in a single query
+    subscription_rows = (
+        db.query(UserSubscription)
+        .filter(UserSubscription.user_id.in_(user_ids))
+        .all()
+    )
+    subscription_map = {row.user_id: row for row in subscription_rows}
+    now = int(time.time())
+
+    def _format_decimal_str(value):
+        if value is None:
+            return None
+        try:
+            s = format(value, "f")
+            if "." in s:
+                s = s.rstrip("0").rstrip(".")
+            return s
+        except Exception:
+            return str(value)
+
+    subscription_summary_map = {}
+    for uid, row in subscription_map.items():
+        try:
+            sub_model = UserSubscriptionModel.model_validate(row)
+        except Exception:
+            continue
+
+        sub_status = "expired" if sub_model.ends_at <= now else "active"
+
+        balance_reset = get_balance_reset_info(sub_model, now) or None
+        if balance_reset and balance_reset.get("reset_credit") is not None:
+            balance_reset = {
+                **balance_reset,
+                "reset_credit": _format_decimal_str(balance_reset.get("reset_credit")),
+            }
+
+        subscription_summary_map[uid] = {
+            "plan": sub_model.plan,
+            "status": sub_status,
+            "starts_at": sub_model.starts_at,
+            "ends_at": sub_model.ends_at,
+            "remaining_seconds": max(0, sub_model.ends_at - now) if sub_status == "active" else 0,
+            "balance_reset": balance_reset,
+        }
+
     credit_map = {
         credit.user_id: {"credit": "%.4f" % credit.credit}
         for credit in Credits.list_credits_by_user_id(
@@ -102,6 +158,7 @@ async def get_users(
     }
     for user in users:
         setattr(user, "credit", credit_map.get(user.id, {}).get("credit", 0))
+        setattr(user, "subscription", subscription_summary_map.get(user.id, None))
 
     return {
         "users": [
@@ -117,22 +174,12 @@ async def get_users(
     }
 
 
-@router.get("/all", response_model=UserInfoListResponse)
+@router.get("/all", response_model=AdminUserLookupListResponse)
 async def get_all_users(
     user=Depends(get_admin_user),
     db: Session = Depends(get_session),
 ):
-    user_data = Users.get_users(db=db)
-    users = user_data["users"]
-    credit_map = {
-        credit.user_id: {"credit": "%.4f" % credit.credit}
-        for credit in Credits.list_credits_by_user_id(
-            user_ids=(user.id for user in users)
-        )
-    }
-    for user in users:
-        setattr(user, "credit", credit_map.get(user.id, {}).get("credit", 0))
-    return user_data
+    return Users.get_users(db=db)
 
 
 @router.get("/search", response_model=UserInfoListResponse)
@@ -439,11 +486,18 @@ async def get_user_by_id(
     user = Users.get_user_by_id(user_id, db=db)
     if user:
         groups = Groups.get_groups_by_member_id(user_id, db=db)
+        credit_info = Credits.get_credit_by_user_id(user_id=user_id)
+        credit_value = (
+            "%.4f" % credit_info.credit
+            if credit_info and credit_info.credit is not None
+            else "0"
+        )
         return UserActiveResponse(
             **{
                 **user.model_dump(),
                 "groups": [{"id": group.id, "name": group.name} for group in groups],
                 "is_active": Users.is_user_active(user_id, db=db),
+                "credit": credit_value,
             }
         )
     else:
@@ -607,6 +661,8 @@ async def update_user_by_id(
                 "name": form_data.name,
                 "email": form_data.email.lower(),
                 "profile_image_url": form_data.profile_image_url,
+                "aliases": form_data.aliases,
+                "user_tags": form_data.user_tags,
             },
             db=db,
         )
@@ -669,7 +725,7 @@ async def update_credit_by_user_id(
         "detail": SetCreditFormDetail(
             api_path=str(request.url),
             api_params=form_data.model_dump(),
-            desc=f"updated by {session_user.name}",
+            desc=form_data.remark or f"updated by {session_user.name}",
         ),
     }
 

@@ -1,8 +1,11 @@
 import base64
 import math
+import ipaddress
+import socket
 from decimal import Decimal
 from io import BytesIO
 from typing import Any, Optional, Union, Tuple
+from urllib.parse import urlparse
 
 import httpx
 from PIL import Image
@@ -10,13 +13,8 @@ from fastapi import HTTPException, Request
 from pydantic import BaseModel
 
 from open_webui.config import (
-    USAGE_CALCULATE_FEATURE_IMAGE_GEN_PRICE,
-    USAGE_CALCULATE_FEATURE_CODE_EXECUTE_PRICE,
-    USAGE_CALCULATE_FEATURE_WEB_SEARCH_PRICE,
-    USAGE_CALCULATE_FEATURE_TOOL_SERVER_PRICE,
     USAGE_CALCULATE_DEFAULT_TOKEN_PRICE,
     USAGE_CALCULATE_DEFAULT_REQUEST_PRICE,
-    USAGE_CALCULATE_DEFAULT_EMBEDDING_PRICE,
 )
 from open_webui.models.chats import Chats
 from open_webui.models.credits import Credits
@@ -73,59 +71,20 @@ def get_no_credit_message(
 
 def get_model_price(
     model: Optional[ModelModel] = None,
-    is_embedding: Optional[bool] = False,
-) -> Tuple[
-    Decimal,
-    Decimal,
-    Decimal,
-    Decimal,
-    Decimal,
-    Decimal,
-    Decimal,
-    Decimal,
-    Decimal,
-    Decimal,
-]:
+) -> Tuple[Decimal, Decimal, Decimal, Decimal]:
     """
-    Returns
-    - prompt price
-    - completion price
-    - prompt long ctx threshold
-    - prompt price long ctx
-    - completion long ctx threshold
-    - completion price long ctx
-    - prompt cache price
-    - prompt cache price long ctx
-    - request price
-    - minimum credit
+    Returns (prompt_price, completion_price, minimum_credit, request_price).
+    Token prices are per 1M tokens.  request_price is per call.
+    When request_price > 1e-6, per-call pricing overrides token pricing.
     """
-    # embedding
-    if is_embedding:
-        return (
-            Decimal(USAGE_CALCULATE_DEFAULT_EMBEDDING_PRICE.value),
-            Decimal(0),
-            Decimal(0),
-            Decimal(0),
-            Decimal(0),
-            Decimal(0),
-            Decimal(0),
-            Decimal(0),
-            Decimal(0),
-            Decimal(0),
-        )
-    # no model provide
+    zero = Decimal(0)
+    # no model provided
     if not model or not isinstance(model, ModelModel):
         return (
             Decimal(USAGE_CALCULATE_DEFAULT_TOKEN_PRICE.value),
             Decimal(USAGE_CALCULATE_DEFAULT_TOKEN_PRICE.value),
-            Decimal(0),
-            Decimal(0),
-            Decimal(0),
-            Decimal(0),
-            Decimal(0),
-            Decimal(0),
+            zero,
             Decimal(USAGE_CALCULATE_DEFAULT_REQUEST_PRICE.value),
-            Decimal(0),
         )
     # base model
     if model.base_model_id:
@@ -143,94 +102,32 @@ def get_model_price(
                 "completion_price", USAGE_CALCULATE_DEFAULT_TOKEN_PRICE.value
             )
         ),
-        Decimal(
-            model_price.get(
-                "prompt_long_ctx_tokens", USAGE_CALCULATE_DEFAULT_TOKEN_PRICE.value
-            )
-        ),
-        Decimal(
-            model_price.get(
-                "prompt_long_ctx_price", USAGE_CALCULATE_DEFAULT_TOKEN_PRICE.value
-            )
-        ),
-        Decimal(
-            model_price.get(
-                "completion_long_ctx_tokens", USAGE_CALCULATE_DEFAULT_TOKEN_PRICE.value
-            )
-        ),
-        Decimal(
-            model_price.get(
-                "completion_long_ctx_price", USAGE_CALCULATE_DEFAULT_TOKEN_PRICE.value
-            )
-        ),
-        Decimal(
-            model_price.get(
-                "prompt_cache_price", USAGE_CALCULATE_DEFAULT_TOKEN_PRICE.value
-            )
-        ),
-        Decimal(
-            model_price.get(
-                "prompt_long_ctx_cache_price", USAGE_CALCULATE_DEFAULT_TOKEN_PRICE.value
-            )
-        ),
+        Decimal(model_price.get("minimum_credit", 0)),
         Decimal(
             model_price.get(
                 "request_price", USAGE_CALCULATE_DEFAULT_REQUEST_PRICE.value
             )
         ),
-        Decimal(model_price.get("minimum_credit", 0)),
     )
-
-
-def get_feature_price(features: Union[set, list]) -> Decimal:
-    if not features:
-        return Decimal(0)
-    price = Decimal(0)
-    for feature in features:
-        match feature:
-            case "image_generation":
-                price += (
-                    Decimal(USAGE_CALCULATE_FEATURE_IMAGE_GEN_PRICE.value) / 1000 / 1000
-                )
-            case "code_interpreter":
-                price += (
-                    Decimal(USAGE_CALCULATE_FEATURE_CODE_EXECUTE_PRICE.value)
-                    / 1000
-                    / 1000
-                )
-            case "web_search":
-                price += (
-                    Decimal(USAGE_CALCULATE_FEATURE_WEB_SEARCH_PRICE.value)
-                    / 1000
-                    / 1000
-                )
-            case "direct_tool_servers":
-                price += (
-                    Decimal(USAGE_CALCULATE_FEATURE_TOOL_SERVER_PRICE.value)
-                    / 1000
-                    / 1000
-                )
-    return price
 
 
 def is_free_request(model_price: list, form_data: dict) -> bool:
-    is_free_model = sum(float(price) for price in model_price) <= 0
-
-    features = (
-        form_data.get("features")
-        or (form_data.get("metadata") or {}).get("features")
-        or {}
+    # Per-call pricing: request_price is the 4th element
+    if len(model_price) >= 4 and float(model_price[3]) > 1e-6:
+        return False
+    # Check prompt_price and completion_price
+    is_free_model = (
+        float(model_price[0]) + float(model_price[1]) <= 0
+        if len(model_price) >= 2
+        else sum(float(price) for price in model_price) <= 0
     )
-    is_feature_free = get_feature_price({k for k, v in features.items() if v}) <= 0
-
-    return is_free_model and is_feature_free
+    return is_free_model
 
 
 def check_credit_by_user_id(
     user_id: str,
     form_data: dict,
     request: Optional[Request] = None,
-    is_embedding: bool = False,
 ) -> None:
     form_data = _coerce_dict(form_data)
 
@@ -240,29 +137,36 @@ def check_credit_by_user_id(
     (
         prompt_price,
         completion_price,
-        prompt_long_ctx_tokens,
-        prompt_long_ctx_price,
-        completion_long_ctx_tokens,
-        completion_long_ctx_price,
-        prompt_cache_price,
-        prompt_long_ctx_cache_price,
-        request_price,
         minimum_credit,
-    ) = get_model_price(model, is_embedding=is_embedding)
+        request_price,
+    ) = get_model_price(model)
     # check for free
     if is_free_request(
-        model_price=[
-            prompt_price,
-            completion_price,
-            prompt_long_ctx_price,
-            completion_long_ctx_price,
-            prompt_cache_price,
-            prompt_long_ctx_cache_price,
-            request_price,
-        ],
+        model_price=[prompt_price, completion_price, minimum_credit, request_price],
         form_data=form_data,
     ):
         return
+
+    # Hard subscription expiry check:
+    # If user has a subscription record and it is expired, block regardless of balance.
+    # Users without any subscription (e.g. supervisors with manual balance) are allowed.
+    import time
+    from open_webui.models.subscriptions import UserSubscriptions
+    sub = UserSubscriptions.get_subscription_by_user_id(user_id=user_id)
+    if sub and sub.ends_at <= int(time.time()):
+        metadata = _coerce_dict(form_data.get("metadata")) or form_data
+        no_credit_message = get_no_credit_message(request=request, metadata=metadata)
+        if isinstance(metadata, dict) and metadata:
+            chat_id = metadata.get("chat_id")
+            message_id = metadata.get("message_id") or metadata.get("id")
+            if chat_id and message_id:
+                Chats.upsert_message_to_chat_by_id_and_message_id(
+                    chat_id,
+                    message_id,
+                    {"error": {"content": no_credit_message}},
+                )
+        raise HTTPException(status_code=403, detail=no_credit_message)
+
     # load credit
     metadata = _coerce_dict(form_data.get("metadata")) or form_data
     no_credit_message = get_no_credit_message(request=request, metadata=metadata)
@@ -284,6 +188,89 @@ def check_credit_by_user_id(
 class ImageURL(BaseModel):
     url: str
     detail: str
+
+
+# ---------------------------------------------------------------------------
+# SSRF protection for remote image fetching
+# ---------------------------------------------------------------------------
+
+_BLOCKED_HOSTS = {
+    "localhost",
+    "127.0.0.1",
+    "0.0.0.0",
+    "::1",
+    "metadata.google.internal",
+    "169.254.169.254",
+}
+
+_BLOCKED_NETWORKS = [
+    ipaddress.ip_network("0.0.0.0/8"),
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("169.254.0.0/16"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("::/128"),
+    ipaddress.ip_network("::1/128"),
+    ipaddress.ip_network("fc00::/7"),
+    ipaddress.ip_network("fe80::/10"),
+]
+
+_MAX_REMOTE_IMAGE_BYTES = 10 * 1024 * 1024  # 10 MB
+
+
+def _is_safe_remote_url(url: str) -> bool:
+    try:
+        parsed = urlparse(url)
+        if parsed.scheme not in {"http", "https"}:
+            return False
+        host = parsed.hostname
+        if not host:
+            return False
+        host_l = host.lower()
+        if host_l in _BLOCKED_HOSTS:
+            return False
+
+        def _is_blocked_ip(ip) -> bool:
+            return any(ip in network for network in _BLOCKED_NETWORKS)
+
+        try:
+            ip = ipaddress.ip_address(host_l)
+            if _is_blocked_ip(ip):
+                return False
+        except ValueError:
+            for info in socket.getaddrinfo(host, None):
+                ip_str = info[4][0]
+                try:
+                    ip = ipaddress.ip_address(ip_str)
+                except ValueError:
+                    continue
+                if _is_blocked_ip(ip):
+                    return False
+        return True
+    except Exception:
+        return False
+
+
+def _download_remote_image_bytes(url: str) -> bytes:
+    timeout = httpx.Timeout(10.0, connect=5.0)
+    with httpx.Client(timeout=timeout, follow_redirects=False, trust_env=False) as client:
+        with client.stream("GET", url) as response:
+            if not response.is_success:
+                raise HTTPException(status_code=400, detail="Failed to download image")
+            content_length = response.headers.get("content-length")
+            if content_length:
+                try:
+                    if int(content_length) > _MAX_REMOTE_IMAGE_BYTES:
+                        raise HTTPException(status_code=400, detail="Image too large")
+                except ValueError:
+                    pass
+            data = bytearray()
+            for chunk in response.iter_bytes():
+                data.extend(chunk)
+                if len(data) > _MAX_REMOTE_IMAGE_BYTES:
+                    raise HTTPException(status_code=400, detail="Image too large")
+            return bytes(data)
 
 
 def calculate_image_token(model_id: str, image: ImageURL) -> int:
@@ -308,21 +295,30 @@ def calculate_image_token(model_id: str, image: ImageURL) -> int:
         return 3 * base_tokens
 
     if image.url.startswith("http"):
-        with httpx.Client(trust_env=True, timeout=60) as client:
-            response = client.get(image.url)
-        response.raise_for_status()
-        image_data = base64.b64encode(response.content).decode("utf-8")
+        if not _is_safe_remote_url(image.url):
+            return base_tokens + tile_tokens
+        try:
+            image_bytes = _download_remote_image_bytes(image.url)
+        except Exception:
+            return base_tokens + tile_tokens
     else:
         if "," in image.url:
             image_data = image.url.split(",", 1)[1]
         else:
             from open_webui.utils.files import get_image_base64_from_url
 
-            image_data = get_image_base64_from_url(image.url) or image.url
+            image_data = get_image_base64_from_url(image.url)
+            if not image_data:
+                return base_tokens + tile_tokens
+            if "," in image_data:
+                image_data = image_data.split(",", 1)[1]
+        image_bytes = base64.b64decode(image_data.encode("utf-8"))
 
-    image_data = base64.b64decode(image_data.encode("utf-8"))
-    image = Image.open(BytesIO(image_data))
-    width, height = image.size
+    try:
+        img = Image.open(BytesIO(image_bytes))
+    except Exception:
+        return base_tokens + tile_tokens
+    width, height = img.size
 
     short_side = width
     other_side = height

@@ -38,9 +38,6 @@
 			if (usage.total_price !== undefined && usage.total_price !== null) {
 				return `-${Math.round(usage.total_price * 1e6) / 1e6}`;
 			}
-			if (usage.request_unit_price) {
-				return `-${usage.request_unit_price / 1e6}`;
-			}
 			if (usage.prompt_unit_price || usage.completion_unit_price) {
 				return `-${Math.round(usage.prompt_tokens * usage.prompt_unit_price + usage.completion_tokens * usage.completion_unit_price) / 1e6}`;
 			}
@@ -90,7 +87,7 @@
 				<input
 					class=" w-full text-sm pr-4 py-1 rounded-r-xl outline-hidden bg-transparent"
 					bind:value={query}
-					placeholder={$i18n.t('Fuzzy Search Username')}
+					placeholder={$i18n.t('Search User')}
 				/>
 			</div>
 			<div>

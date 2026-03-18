@@ -310,7 +310,7 @@
 															.filter(
 																([key, value]) =>
 																	value &&
-																	['web_search', 'code_interpreter', 'image_generation'].includes(
+																	['web_search', 'code_interpreter'].includes(
 																		key
 																	)
 															)

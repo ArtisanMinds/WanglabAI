@@ -565,7 +565,7 @@ async def agenerate_openai_batch_embeddings(
 ) -> Optional[list[list[float]]]:
     # check credit
     if user:
-        check_credit_by_user_id(user_id=user.id, form_data={}, is_embedding=True)
+        check_credit_by_user_id(user_id=user.id, form_data={})
 
     try:
         log.debug(
@@ -604,7 +604,6 @@ async def agenerate_openai_batch_embeddings(
                             ]
                         },
                         is_stream=False,
-                        is_embedding=True,
                     ) as credit_deduct:
                         if "usage" in data:
                             credit_deduct.is_official_usage = True
@@ -634,7 +633,7 @@ async def agenerate_azure_openai_batch_embeddings(
 ) -> Optional[list[list[float]]]:
     # check credit
     if user:
-        check_credit_by_user_id(user_id=user.id, form_data={}, is_embedding=True)
+        check_credit_by_user_id(user_id=user.id, form_data={})
 
     try:
         log.debug(
@@ -671,7 +670,6 @@ async def agenerate_azure_openai_batch_embeddings(
                     model_id=model,
                     body={"messages": [{"role": "user", "content": input_text}]},
                     is_stream=False,
-                    is_embedding=True,
                 ) as credit_deduct:
                     if "usage" in data:
                         credit_deduct.is_official_usage = True
@@ -700,7 +698,7 @@ async def agenerate_ollama_batch_embeddings(
 ) -> Optional[list[list[float]]]:
     # check credit
     if user:
-        check_credit_by_user_id(user_id=user.id, form_data={}, is_embedding=True)
+        check_credit_by_user_id(user_id=user.id, form_data={})
 
     try:
         log.debug(
@@ -735,7 +733,6 @@ async def agenerate_ollama_batch_embeddings(
                     model_id=model,
                     body={"messages": [{"role": "user", "content": input_text}]},
                     is_stream=False,
-                    is_embedding=True,
                 ) as credit_deduct:
                     credit_deduct.run(input_text)
 

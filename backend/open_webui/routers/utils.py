@@ -105,7 +105,35 @@ async def download_chat_as_pdf(
 
 @router.get("/context-limits/{model_id:path}")
 async def get_model_context_limits(model_id: str, user=Depends(get_verified_user)):
-    max_ctx, rec_ctx = get_context_limits(model_id)
+    from open_webui.models.models import Models
+
+    model_meta = None
+    model = Models.get_model_by_id(model_id)
+    if model:
+        meta = model.meta
+        model_meta = (
+            meta.model_dump()
+            if hasattr(meta, "model_dump")
+            else (meta if isinstance(meta, dict) else None)
+        )
+        # Also check base model for overrides
+        if model.base_model_id and model_meta and not model_meta.get("max_context_tokens"):
+            base = Models.get_model_by_id(model.base_model_id)
+            if base:
+                bm = base.meta
+                bm_dict = (
+                    bm.model_dump()
+                    if hasattr(bm, "model_dump")
+                    else (bm if isinstance(bm, dict) else {})
+                )
+                if bm_dict.get("max_context_tokens"):
+                    model_meta["max_context_tokens"] = bm_dict["max_context_tokens"]
+                    model_meta.setdefault(
+                        "recommended_context_tokens",
+                        bm_dict.get("recommended_context_tokens"),
+                    )
+
+    max_ctx, rec_ctx = get_context_limits(model_id, model_meta=model_meta)
     return {
         "model_id": model_id,
         "max_context": max_ctx,

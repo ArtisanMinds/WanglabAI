@@ -1114,7 +1114,7 @@ async def embeddings(
     # check credit
     if user:
         check_credit_by_user_id(
-            user_id=user.id, form_data={}, request=request, is_embedding=True
+            user_id=user.id, form_data={}, request=request
         )
 
     if url_idx is None:
@@ -1172,7 +1172,6 @@ async def embeddings(
                 model_id=form_data.model,
                 body={"messages": [{"role": "user", "content": input_text}]},
                 is_stream=False,
-                is_embedding=True,
             ) as credit_deduct:
                 credit_deduct.run(input_text)
 

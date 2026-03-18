@@ -10,7 +10,7 @@ from open_webui.models.users import User, UserModel, Users, UserResponse
 from open_webui.models.access_grants import AccessGrantModel, AccessGrants
 
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field
 
 from sqlalchemy import String, cast, or_, and_, func
 from sqlalchemy.dialects import postgresql, sqlite
@@ -139,54 +139,16 @@ class ModelPriceForm(BaseModel):
     completion_price: float = Field(
         default=0, description="completion token price for 1m tokens", ge=0
     )
-    prompt_long_ctx_tokens: int = Field(
-        default=0, description="number of long context tokens for prompt", ge=0
-    )
-    prompt_long_ctx_price: float = Field(
-        default=0, description="prompt long context token price for 1m tokens", ge=0
-    )
-    completion_long_ctx_tokens: int = Field(
-        default=0, description="number of long context tokens for completion", ge=0
-    )
-    completion_long_ctx_price: float = Field(
-        default=0, description="completion long context token price for 1m tokens", ge=0
-    )
-    prompt_cache_price: float = Field(
-        default=0, description="prompt cache token price for 1m tokens", ge=0
-    )
-    prompt_long_ctx_cache_price: float = Field(
+    request_price: float = Field(
         default=0,
-        description="prompt long context cache token price for 1m tokens",
+        description="per-call price; when > 1e-6, overrides token pricing",
         ge=0,
     )
-    request_price: float = Field(default=0, description="price for 1m request", ge=0)
     minimum_credit: float = Field(
         default=0, description="min credit required for this model", ge=0
     )
 
-    @model_validator(mode="before")
-    @classmethod
-    def normalize_hidden_price_fields(cls, data):
-        if not isinstance(data, dict):
-            return data
-
-        normalized = {**data}
-
-        prompt_price = normalized.get("prompt_price", 0)
-        completion_price = normalized.get("completion_price", 0)
-
-        normalized.update(
-            {
-                "prompt_long_ctx_tokens": 0,
-                "prompt_long_ctx_price": prompt_price,
-                "completion_long_ctx_tokens": 0,
-                "completion_long_ctx_price": completion_price,
-                "prompt_cache_price": prompt_price,
-                "prompt_long_ctx_cache_price": prompt_price,
-            }
-        )
-
-        return normalized
+    model_config = ConfigDict(extra="ignore")
 
 
 class ModelForm(BaseModel):

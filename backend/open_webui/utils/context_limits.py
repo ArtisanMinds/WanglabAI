@@ -7,7 +7,7 @@ First match wins — order from most specific to least specific.
 """
 
 import re
-from typing import Tuple
+from typing import Optional, Tuple
 
 # (regex_pattern, max_context_tokens, recommended_context_tokens)
 # Active models (19 total) — update here when models change.
@@ -58,11 +58,23 @@ def strip_routing_prefix(model_id: str) -> str:
     return model_id
 
 
-def get_context_limits(model_id: str) -> Tuple[int, int]:
+def get_context_limits(
+    model_id: str, model_meta: Optional[dict] = None
+) -> Tuple[int, int]:
     """
     Returns (max_context_tokens, recommended_context_tokens) for a model.
-    Uses pattern matching on the stripped, lowercased model ID.
+    Checks model_meta overrides first, then falls back to pattern matching.
     """
+    # Check model-level overrides from meta
+    if model_meta:
+        max_ctx = model_meta.get("max_context_tokens")
+        rec_ctx = model_meta.get("recommended_context_tokens")
+        if isinstance(max_ctx, int) and max_ctx > 0:
+            if isinstance(rec_ctx, int) and rec_ctx > 0:
+                return max_ctx, rec_ctx
+            return max_ctx, max_ctx // 2
+
+    # Fallback to regex pattern matching
     clean_id = strip_routing_prefix(model_id).lower()
     for pattern, max_ctx, rec_ctx in _COMPILED_LIMITS:
         if pattern.search(clean_id):

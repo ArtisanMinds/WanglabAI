@@ -16,16 +16,14 @@
 		updateUserTimezone
 	} from '$lib/apis/auths';
 
-	import { WEBUI_API_BASE_URL, WEBUI_BASE_URL } from '$lib/constants';
+	import { WEBUI_BASE_URL } from '$lib/constants';
 	import { WEBUI_NAME, config, user, socket } from '$lib/stores';
 
-	import { generateInitialsImage, canvasPixelTest, getUserTimezone } from '$lib/utils';
+	import { generateInitialsImage, getUserTimezone } from '$lib/utils';
 
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import OnBoarding from '$lib/components/OnBoarding.svelte';
 	import SensitiveInput from '$lib/components/common/SensitiveInput.svelte';
-	import { redirect } from '@sveltejs/kit';
-
 	const i18n = getContext('i18n');
 
 	let loaded = false;
@@ -128,6 +126,8 @@
 	};
 
 	let onboarding = false;
+	const ICP_FILING_URL = 'https://beian.miit.gov.cn/';
+	const ICP_FILING_TEXT = 'ICP备案：桂ICP备2025073956号';
 
 	async function setLogoImage() {
 		await tick();
@@ -539,5 +539,18 @@
 				</div>
 			</div>
 		{/if}
+
+		<div class="pointer-events-none fixed inset-x-0 bottom-0 z-[70] px-6 pb-4">
+			<div class="mx-auto w-full max-w-3xl text-center text-[11px] text-gray-500 dark:text-gray-400">
+				<a
+					href={ICP_FILING_URL}
+					target="_blank"
+					rel="noreferrer"
+					class="pointer-events-auto transition-colors hover:text-gray-700 dark:hover:text-gray-200"
+				>
+					{ICP_FILING_TEXT}
+				</a>
+			</div>
+		</div>
 	{/if}
 </div>

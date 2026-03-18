@@ -232,7 +232,7 @@
 
 <div class="mt-0.5 mb-2 gap-1 flex flex-col md:flex-row justify-between">
 	<div class="flex md:self-center text-lg font-medium px-0.5">
-		<div class="flex-shrink-0">{$i18n.t('Credit Statistics')}</div>
+		<div class="flex-shrink-0">{$i18n.t('Billing')}</div>
 	</div>
 
 	<div class="flex gap-1">
@@ -246,7 +246,7 @@
 				<input
 					class="w-full text-sm pr-4 py-1 rounded-r-xl outline-hidden bg-transparent"
 					bind:value={query}
-					placeholder={$i18n.t('Fuzzy Search Username')}
+					placeholder={$i18n.t('Search User')}
 				/>
 			</div>
 		</div>

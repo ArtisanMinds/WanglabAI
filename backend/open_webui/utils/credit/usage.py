@@ -7,14 +7,12 @@ from typing import List, Union, Tuple
 import tiktoken
 from fastapi import HTTPException
 from tiktoken import Encoding
-from jsonpath_ng import parse as jsonpath_parse
 
 from open_webui.config import (
     CREDIT_NO_CHARGE_EMPTY_RESPONSE,
     USAGE_CALCULATE_MODEL_PREFIX_TO_REMOVE,
     USAGE_DEFAULT_ENCODING_MODEL,
     USAGE_CALCULATE_MINIMUM_COST,
-    USAGE_CUSTOM_PRICE_CONFIG,
 )
 from open_webui.env import GLOBAL_LOG_LEVEL
 from open_webui.models.credits import AddCreditForm, Credits, SetCreditFormDetail
@@ -29,7 +27,6 @@ from open_webui.utils.credit.models import (
 )
 from open_webui.utils.credit.utils import (
     get_model_price,
-    get_feature_price,
     calculate_image_token,
 )
 
@@ -158,10 +155,9 @@ class CreditDeduct:
         model_id: str,
         body: dict,
         is_stream: bool,
-        is_embedding: bool = False,
     ) -> None:
         self.is_error = False
-        self.empty_no_cost = not is_embedding and CREDIT_NO_CHARGE_EMPTY_RESPONSE.value
+        self.empty_no_cost = CREDIT_NO_CHARGE_EMPTY_RESPONSE.value
         self.remote_id = ""
         self.user = user
         self.model_id = model_id
@@ -174,23 +170,9 @@ class CreditDeduct:
         (
             self._prompt_unit_price,
             self._completion_unit_price,
-            self._prompt_long_ctx_tokens,
-            self._prompt_long_ctx_unit_price,
-            self._completion_long_ctx_tokens,
-            self._completion_long_ctx_unit_price,
-            self._prompt_cache_unit_price,
-            self._prompt_long_ctx_cache_unit_price,
-            self.request_unit_price,
-            _,
-        ) = get_model_price(model=self.model, is_embedding=is_embedding)
-        self.features = {
-            k
-            for k, v in (
-                body.get("metadata", {}).get("features_for_credit", {}) or {}
-            ).items()
-            if v
-        }
-        self.custom_fees = self.build_custom_fees(body)
+            _,  # minimum_credit
+            self._request_unit_price,
+        ) = get_model_price(model=self.model)
         self.is_official_usage = False
 
     def __enter__(self):
@@ -207,16 +189,8 @@ class CreditDeduct:
                     usage={
                         "total_price": float(self.total_price),
                         "prompt_unit_price": float(self.prompt_unit_price),
-                        "prompt_cache_unit_price": float(self.prompt_cache_unit_price),
                         "completion_unit_price": float(self.completion_unit_price),
-                        "request_unit_price": float(self.request_unit_price),
-                        "feature_price": float(self.feature_price),
-                        "features": list(self.features),
-                        "custom_fee": float(self.custom_price),
-                        "custom_fee_detail": {
-                            k: float(v / 1000 / 1000)
-                            for k, v in self.custom_fees.items()
-                        },
+                        "request_unit_price": float(self._request_unit_price),
                         "is_calculate": not self.is_official_usage,
                         "is_empty_response": self.is_empty_response,
                         "empty_no_cost": self.empty_no_cost,
@@ -249,96 +223,44 @@ class CreditDeduct:
 
     @property
     def prompt_unit_price(self) -> Decimal:
-        if (
-            self.usage.prompt_tokens >= self._prompt_long_ctx_tokens > 0
-            and self._prompt_long_ctx_unit_price > 0
-        ):
-            return self._prompt_long_ctx_unit_price
         return self._prompt_unit_price
 
     @property
     def prompt_cache_unit_price(self) -> Decimal:
-        if (
-            self.usage.prompt_tokens >= self._prompt_long_ctx_tokens > 0
-            and self._prompt_long_ctx_cache_unit_price > 0
-        ):
-            return self._prompt_long_ctx_cache_unit_price
-        return self._prompt_cache_unit_price
+        return self._prompt_unit_price
 
     @property
     def completion_unit_price(self) -> Decimal:
-        if (
-            self.usage.completion_tokens >= self._completion_long_ctx_tokens > 0
-            and self._completion_long_ctx_unit_price > 0
-        ):
-            return self._completion_long_ctx_unit_price
         return self._completion_unit_price
 
     @property
     def prompt_price(self) -> Decimal:
         if self.is_error or (self.is_empty_response and self.empty_no_cost):
             return Decimal(0)
-        cache_tokens = 0
-        # load from prompt_tokens_details or input_tokens_details
-        if (
-            self.usage.prompt_tokens_details is not None
-            and self.usage.prompt_tokens_details.cached_tokens
-        ):
-            cache_tokens = self.usage.prompt_tokens_details.cached_tokens or 0
-        elif (
-            self.usage.input_tokens_details is not None
-            and self.usage.input_tokens_details.cached_tokens
-        ):
-            cache_tokens = self.usage.input_tokens_details.cached_tokens or 0
-        # check cache price
-        if cache_tokens > 0 and self.prompt_cache_unit_price > 0:
-            return (
-                (
-                    self.prompt_cache_unit_price * cache_tokens
-                    + self.prompt_unit_price * (self.usage.prompt_tokens - cache_tokens)
-                )
-                / 1000
-                / 1000
-            )
-        return self.prompt_unit_price * self.usage.prompt_tokens / 1000 / 1000
+        return self._prompt_unit_price * self.usage.prompt_tokens / 1000 / 1000
 
     @property
     def completion_price(self) -> Decimal:
         if self.is_error or (self.is_empty_response and self.empty_no_cost):
             return Decimal(0)
-        return self.completion_unit_price * self.usage.completion_tokens / 1000 / 1000
+        return self._completion_unit_price * self.usage.completion_tokens / 1000 / 1000
 
     @property
     def request_price(self) -> Decimal:
         if self.is_error or (self.is_empty_response and self.empty_no_cost):
             return Decimal(0)
-        return self.request_unit_price / 1000 / 1000
-
-    @property
-    def feature_price(self) -> Decimal:
-        if self.is_error or (self.is_empty_response and self.empty_no_cost):
-            return Decimal(0)
-        return get_feature_price(self.features)
-
-    @property
-    def custom_price(self) -> Decimal:
-        if self.is_error or (self.is_empty_response and self.empty_no_cost):
-            return Decimal(0)
-        return Decimal(sum(v for _, v in self.custom_fees.items())) / 1000 / 1000
+        return self._request_unit_price
 
     @property
     def total_price(self) -> Decimal:
         if self.is_error or (self.is_empty_response and self.empty_no_cost):
             return Decimal(0)
-        if self.request_unit_price > 0:
-            total_price = self.request_price + self.feature_price + self.custom_price
+        if self._request_unit_price > Decimal("1e-6"):
+            # Per-call pricing
+            total_price = self.request_price
         else:
-            total_price = (
-                self.prompt_price
-                + self.completion_price
-                + self.feature_price
-                + self.custom_price
-            )
+            # Token-based pricing
+            total_price = self.prompt_price + self.completion_price
         return max(total_price, Decimal(USAGE_CALCULATE_MINIMUM_COST.value))
 
     def add_usage_to_resp(self, response: dict) -> dict:
@@ -352,15 +274,9 @@ class CreditDeduct:
         return {
             "total_cost": float(self.total_price),
             "cost_detail": {
+                "request_price": float(self.request_price),
                 "prompt_price": float(self.prompt_price),
                 "completion_price": float(self.completion_price),
-                "request_price": float(self.request_price),
-                "feature_price": float(self.feature_price),
-                "features": list(self.features),
-                "custom_fee": float(self.custom_price),
-                "custom_fee_detail": {
-                    k: float(v / 1000 / 1000) for k, v in self.custom_fees.items()
-                },
                 "is_calculate": not self.is_official_usage,
                 "is_error": self.is_error,
                 "is_empty_response": self.is_empty_response,
@@ -383,62 +299,6 @@ class CreditDeduct:
                 "usage": self.usage_with_cost,
             }
         )
-
-    def build_custom_fees(self, body: dict) -> dict:
-        # init
-        custom_fees = {}
-        # Check if body is a dictionary
-        if not isinstance(body, dict):
-            return custom_fees
-        # Check config not empty
-        custom_config_str = USAGE_CUSTOM_PRICE_CONFIG.value
-        if not custom_config_str or custom_config_str == "[]":
-            return custom_fees
-        # Parse the custom config string
-        try:
-            # load as json
-            custom_configs = json.loads(custom_config_str)
-            if not isinstance(custom_configs, list):
-                logger.warning("[credit_deduct] custom price config is not a list")
-                return custom_fees
-            # parse config from body
-            for config in custom_configs:
-                if not isinstance(config, dict):
-                    logger.warning(
-                        "[credit_deduct] custom price config has no dict value"
-                    )
-                    continue
-                # load config
-                path = config["path"]
-                name = config["name"]
-                value = config["value"]
-                exists_check = config["exists"]
-                cost = config["cost"]
-                if not path or cost <= 0:
-                    continue
-                # Apply jsonpath to the request body
-                try:
-                    jsonpath_expr = jsonpath_parse(path)
-                    matches = jsonpath_expr.find(self.body)
-                    if not matches:
-                        continue
-                    # check exists
-                    if exists_check:
-                        custom_fees[name] = cost
-                        continue
-                    for match in matches:
-                        if match.value == value:
-                            custom_fees[name] = cost
-                            break
-                except Exception as e:
-                    logger.warning(
-                        "[credit_deduct] Error parse custom price config %s: %s",
-                        path,
-                        e,
-                    )
-        except Exception as e:
-            logger.warning("[credit_deduct] Error parse custom price: %s", e)
-        return custom_fees
 
     def run(self, response: Union[dict, bytes, str]) -> None:
         try:

@@ -1186,7 +1186,7 @@ async def embeddings(request: Request, form_data: dict, user):
     # check credit
     if user:
         check_credit_by_user_id(
-            user_id=user.id, form_data={}, request=request, is_embedding=True
+            user_id=user.id, form_data={}, request=request
         )
 
     idx = 0
@@ -1238,7 +1238,6 @@ async def embeddings(request: Request, form_data: dict, user):
                         "messages": [{"role": "user", "content": form_data["input"]}]
                     },
                     is_stream=False,
-                    is_embedding=True,
                 ) as credit_deduct:
                     credit_deduct.run(form_data["input"])
             streaming = True
@@ -1269,7 +1268,6 @@ async def embeddings(request: Request, form_data: dict, user):
                         "messages": [{"role": "user", "content": form_data["input"]}]
                     },
                     is_stream=False,
-                    is_embedding=True,
                 ) as credit_deduct:
                     if "usage" in response_data:
                         credit_deduct.is_official_usage = True

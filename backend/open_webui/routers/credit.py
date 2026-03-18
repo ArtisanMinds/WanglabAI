@@ -1,5 +1,3 @@
-from collections import defaultdict
-from decimal import Decimal
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Request
@@ -16,16 +14,26 @@ router = APIRouter()
 PAGE_ITEM_COUNT = 30
 
 
+def _get_user_name_map(user_ids: list[str] | set[str]) -> dict[str, str]:
+    if not user_ids:
+        return {}
+
+    users = Users.get_users(filter={"user_ids": list(user_ids)})
+    return {user.id: user.name for user in users.get("users", [])}
+
+
 @router.get('/logs', response_model=list[CreditLogSimpleModel])
 async def list_credit_logs(
-	page: Optional[int] = None, user: UserModel = Depends(get_verified_user)
+	page: Optional[int] = None,
+	limit: Optional[int] = None,
+	user: UserModel = Depends(get_verified_user),
 ) -> list[CreditLogSimpleModel]:
+	effective_limit = limit if limit and limit > 0 else PAGE_ITEM_COUNT
 	if page:
-		limit = PAGE_ITEM_COUNT
-		offset = (page - 1) * limit
-		return CreditLogs.get_credit_log_by_page(user_ids=[user.id], offset=offset, limit=limit)
+		offset = (page - 1) * effective_limit
+		return CreditLogs.get_credit_log_by_page(user_ids=[user.id], offset=offset, limit=effective_limit)
 
-	return CreditLogs.get_credit_log_by_page(user_ids=[user.id], offset=0, limit=10)
+	return CreditLogs.get_credit_log_by_page(user_ids=[user.id], offset=0, limit=effective_limit)
 
 
 class DeleteLogsForm(BaseModel):
@@ -50,21 +58,44 @@ async def get_all_logs(
 	query: Optional[str] = None,
 	page: Optional[int] = None,
 	limit: Optional[int] = None,
+	action: Optional[str] = None,
+	start_time: Optional[int] = None,
+	end_time: Optional[int] = None,
 	_: UserModel = Depends(get_admin_user),
 ):
 	page = page or 1
 	limit = limit or PAGE_ITEM_COUNT
 	offset = (page - 1) * limit
 
-	users = Users.get_users(filter={'query': query})
-	user_map = {user.id: user.name for user in users['users']}
-	if query and not user_map:
-		return {'total': 0, 'results': []}
+	user_ids = None
+	if query:
+		users = Users.get_users(filter={'query': query})
+		user_ids = [user.id for user in users.get('users', [])]
+		if not user_ids:
+			return {'total': 0, 'results': []}
 
-	user_ids = list(user_map.keys()) if query else None
-	results = CreditLogs.get_credit_log_by_page(user_ids=user_ids, offset=offset, limit=limit)
-	total = CreditLogs.count_credit_log(user_ids=user_ids)
+	if start_time is not None or end_time is not None:
+		effective_start = start_time or 0
+		effective_end = end_time or int(2**31 - 1)
+		results = CreditLogs.get_log_by_time_paged(
+			start_time=effective_start,
+			end_time=effective_end,
+			user_ids=user_ids,
+			offset=offset,
+			limit=limit,
+		)
+		total = CreditLogs.count_credit_log_by_time(
+			start_time=effective_start,
+			end_time=effective_end,
+			user_ids=user_ids,
+		)
+	else:
+		results = CreditLogs.get_credit_log_by_page(user_ids=user_ids, offset=offset, limit=limit)
+		total = CreditLogs.count_credit_log(user_ids=user_ids)
 
+	user_map = _get_user_name_map(
+		[result.user_id for result in results if getattr(result, 'user_id', None)]
+	)
 	for result in results:
 		setattr(result, 'username', user_map.get(result.user_id, ''))
 
@@ -97,73 +128,62 @@ class StatisticRequest(BaseModel):
 	start_time: int
 	end_time: int
 	query: Optional[str] = None
+	group_id: Optional[str] = None
 
 
 @router.post('/statistics')
 async def get_statistics(
 	form_data: StatisticRequest, _: UserModel = Depends(get_admin_user)
 ):
-	user_ids = []
+	user_filter = {}
 	if form_data.query:
-		users = Users.get_users(filter={'query': form_data.query})['users']
-		user_map = {user.id: user.name for user in users}
-		user_ids = list(user_map.keys())
-		if not user_ids:
-			return {
-				'total_tokens': 0,
-				'total_credit': 0,
-				'model_cost_pie': [],
-				'model_token_pie': [],
-				'user_cost_pie': [],
-				'user_token_pie': []
-			}
-	else:
-		users = Users.get_users()['users']
-		user_map = {user.id: user.name for user in users}
+		user_filter['query'] = form_data.query
+	if form_data.group_id:
+		user_filter['group_ids'] = [form_data.group_id]
 
-	logs = CreditLogs.get_log_by_time(form_data.start_time, form_data.end_time, user_ids)
+	user_ids = None
+	if user_filter:
+		users_result = Users.get_users(filter=user_filter)
+		user_ids = [user.id for user in users_result.get('users', [])]
 
-	total_tokens = 0
-	total_credit = 0
-	model_cost_pie = defaultdict(int)
-	model_token_pie = defaultdict(int)
-	user_cost_pie = defaultdict(int)
-	user_token_pie = defaultdict(int)
+	if user_filter and not user_ids:
+		return {
+			'total_tokens': 0,
+			'total_credit': 0,
+			'model_cost_pie': [],
+			'model_token_pie': [],
+			'user_cost_pie': [],
+			'user_token_pie': []
+		}
 
-	for log in logs:
-		if not log.detail.usage or log.detail.usage.total_price is None:
-			continue
-
-		model = log.detail.api_params.model
-		if not model:
-			continue
-
-		total_tokens += log.detail.usage.total_tokens
-		total_credit += log.detail.usage.total_price
-
-		model_key = log.detail.api_params.model.id
-		model_cost_pie[model_key] += log.detail.usage.total_price
-		model_token_pie[model_key] += log.detail.usage.total_tokens
-
-		user_key = f"{log.user_id}:{user_map.get(log.user_id, log.user_id)}"
-		user_cost_pie[user_key] += log.detail.usage.total_price
-		user_token_pie[user_key] += log.detail.usage.total_tokens
+	aggregated = CreditLogs.get_statistics_by_time(
+		form_data.start_time, form_data.end_time, user_ids
+	)
+	user_map = _get_user_name_map(
+		[
+			row['user_id']
+			for row in aggregated.get('user_rows', [])
+			if row.get('user_id')
+		]
+	)
 
 	return {
-		'total_tokens': total_tokens,
-		'total_credit': total_credit,
-		'model_cost_pie': [
-			{'name': model, 'value': total} for model, total in model_cost_pie.items()
-		],
-		'model_token_pie': [
-			{'name': model, 'value': total} for model, total in model_token_pie.items()
-		],
+		'total_tokens': aggregated.get('total_tokens', 0),
+		'total_credit': aggregated.get('total_credit', 0),
+		'model_cost_pie': aggregated.get('model_cost_pie', []),
+		'model_token_pie': aggregated.get('model_token_pie', []),
 		'user_cost_pie': [
-			{'name': user.split(':', 1)[1], 'value': total}
-			for user, total in user_cost_pie.items()
+			{
+				'name': user_map.get(row['user_id'], row['user_id']),
+				'value': row['total_credit']
+			}
+			for row in aggregated.get('user_rows', [])
 		],
 		'user_token_pie': [
-			{'name': user.split(':', 1)[1], 'value': total}
-			for user, total in user_token_pie.items()
+			{
+				'name': user_map.get(row['user_id'], row['user_id']),
+				'value': row['total_tokens']
+			}
+			for row in aggregated.get('user_rows', [])
 		]
 	}

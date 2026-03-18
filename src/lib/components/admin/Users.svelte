@@ -6,8 +6,8 @@
 
 	import UserList from './Users/UserList.svelte';
 	import Groups from './Users/Groups.svelte';
-	import Credit from './Users/Credit.svelte';
-	import CreditLog from '$lib/components/admin/Users/CreditLog.svelte';
+	import Billing from './Users/Billing.svelte';
+	import BillingLog from '$lib/components/admin/Users/BillingLog.svelte';
 
 	const i18n = getContext('i18n');
 
@@ -15,7 +15,7 @@
 	$: {
 		const pathParts = $page.url.pathname.split('/');
 		const tabFromPath = pathParts[pathParts.length - 1];
-		selectedTab = ['overview', 'groups', 'credit', 'creditLog'].includes(tabFromPath)
+		selectedTab = ['overview', 'groups', 'billing', 'billingLog'].includes(tabFromPath)
 			? tabFromPath
 			: 'overview';
 	}
@@ -93,11 +93,11 @@
 		</a>
 
 		<a
-			id="credit"
-			href="/admin/users/credit"
+			id="billing"
+			href="/admin/users/billing"
 			draggable="false"
 			class="px-0.5 py-1 min-w-fit rounded-lg lg:flex-none flex text-right transition select-none {selectedTab ===
-			'credit'
+			'billing'
 				? ''
 				: ' text-gray-300 dark:text-gray-600 hover:text-gray-700 dark:hover:text-white'}"
 		>
@@ -106,15 +106,15 @@
 					<path fill-rule="evenodd" d="M2 4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v1h1a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-1v1a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V4zm10 0H4v8h8V4zm2 2h-1v4h1V6zm-3 2a1 1 0 1 1-2 0 1 1 0 0 1 2 0z" clip-rule="evenodd" />
 				</svg>
 			</div>
-			<div class=" self-center">{$i18n.t('Credit Statistics')}</div>
+			<div class=" self-center">{$i18n.t('Billing')}</div>
 		</a>
 
 		<a
-			id="creditLog"
-			href="/admin/users/creditLog"
+			id="billingLog"
+			href="/admin/users/billingLog"
 			draggable="false"
 			class="px-0.5 py-1 min-w-fit rounded-lg lg:flex-none flex text-right transition select-none {selectedTab ===
-			'creditLog'
+			'billingLog'
 				? ''
 				: ' text-gray-300 dark:text-gray-600 hover:text-gray-700 dark:hover:text-white'}"
 		>
@@ -123,7 +123,7 @@
 					<path fill-rule="evenodd" d="M2 4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v1h1a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-1v1a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V4zm10 0H4v8h8V4zm2 2h-1v4h1V6zm-3 2a1 1 0 1 1-2 0 1 1 0 0 1 2 0z" clip-rule="evenodd" />
 				</svg>
 			</div>
-			<div class=" self-center">{$i18n.t('Credit Log')}</div>
+			<div class=" self-center">{$i18n.t('Billing Log')}</div>
 		</a>
 	</div>
 
@@ -132,10 +132,10 @@
 			<UserList />
 		{:else if selectedTab === 'groups'}
 			<Groups />
-		{:else if selectedTab === 'credit'}
-			<Credit />
-		{:else if selectedTab === 'creditLog'}
-			<CreditLog />
+		{:else if selectedTab === 'billing'}
+			<Billing />
+		{:else if selectedTab === 'billingLog'}
+			<BillingLog />
 		{/if}
 	</div>
 </div>
