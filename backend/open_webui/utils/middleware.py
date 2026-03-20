@@ -2985,7 +2985,7 @@ async def non_streaming_chat_response_handler(response, ctx):
                                         )
                         content = serialize_output(response_output)
 
-                    if is_image_model:
+                    if (ctx["model"].get("info", {}).get("meta", {}).get("capabilities") or {}).get("is_image_model", False):
                         for item in response_output:
                             if item.get("type") == "message":
                                 for part in item.get("content", []):
@@ -4608,7 +4608,7 @@ async def streaming_chat_response_handler(response, ctx):
                             },
                         )
 
-                if is_image_model:
+                if (ctx["model"].get("info", {}).get("meta", {}).get("capabilities") or {}).get("is_image_model", False):
                     for item in output:
                         if item.get("type") == "message":
                             for part in item.get("content", []):
