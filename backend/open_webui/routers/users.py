@@ -297,7 +297,6 @@ class FeaturesPermissions(BaseModel):
     direct_tool_servers: bool = False
 
     web_search: bool = True
-    image_generation: bool = True
     code_interpreter: bool = True
 
 

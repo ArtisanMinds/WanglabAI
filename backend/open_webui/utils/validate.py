@@ -33,6 +33,10 @@ def validate_profile_image_url(url: str) -> str:
     if url in _ALLOWED_STATIC_PATHS:
         return url
 
+    # Legacy URLs (e.g. Gravatar) — reset to default avatar
+    if url.startswith("http://") or url.startswith("https://"):
+        return "/user.png"
+
     raise ValueError(
         "Invalid profile image URL: only data URIs and default avatars are allowed."
     )

@@ -119,6 +119,14 @@
 		searchSuggestions = Array.from(values);
 	}
 
+	const formatTokensM = (value: number): string => {
+		return (value / 1_000_000).toFixed(2) + ' M';
+	};
+
+	const toMillions = (data: Array<ChartItem>): Array<ChartItem> => {
+		return data.map((item) => ({ ...item, value: +(item.value / 1_000_000).toFixed(2) }));
+	};
+
 	const hasChartData = (data: Array<ChartItem> | undefined): boolean => {
 		return Array.isArray(data) && data.length > 0;
 	};
@@ -193,11 +201,11 @@
 						left: 'center',
 						textStyle: { fontSize: 11, color: textColor }
 					},
-					tooltip: { trigger: 'item', formatter: '{b}: {c} ({d}%)' },
+					tooltip: { trigger: 'item', formatter: '{b}: {c} M ({d}%)' },
 					series: [
 						{
 							type: 'pie',
-							data: mergeData(data.model_token_pie),
+							data: mergeData(toMillions(data.model_token_pie)),
 							radius: ['40%', '65%'],
 							center: ['50%', '45%'],
 							label: { show: false },
@@ -245,7 +253,7 @@
 		}
 
 		if (userTokenPieChart) {
-			const mergedData = mergeData(data.user_token_pie);
+			const mergedData = mergeData(toMillions(data.user_token_pie));
 			userTokenPieChart.setOption(
 				{
 					color: colors,
@@ -254,7 +262,14 @@
 						left: 'center',
 						textStyle: { fontSize: 13, fontWeight: '500', color: textColor }
 					},
-					tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+					tooltip: {
+						trigger: 'axis',
+						axisPointer: { type: 'shadow' },
+						formatter: (params: any) => {
+							const p = Array.isArray(params) ? params[0] : params;
+							return `${p.name}: ${p.value} M`;
+						}
+					},
 					grid: { left: 50, right: 20, bottom: 70, top: 50 },
 					xAxis: {
 						data: mergedData.map((item) => item.name),
@@ -272,7 +287,7 @@
 						axisLine: { show: false },
 						axisTick: { show: false },
 						splitLine: { lineStyle: { color: borderColor, type: 'dashed' } },
-						axisLabel: { color: textColor, fontSize: 10 }
+						axisLabel: { color: textColor, fontSize: 10, formatter: '{value} M' }
 					},
 					series: [
 						{
@@ -542,7 +557,7 @@
 		<div class="text-xs text-gray-500 mb-2 text-center">
 			{$i18n.t('Subscription Status Overview')}
 		</div>
-		<div class="grid grid-cols-3 sm:grid-cols-6 gap-3">
+		<div class="grid grid-cols-3 sm:grid-cols-5 gap-3">
 			<div class="flex flex-col items-center">
 				<span class="text-lg font-semibold text-gray-900 dark:text-white"
 					>{subscriptionStats?.status_counts?.active ?? 0}</span
@@ -560,12 +575,6 @@
 					>{subscriptionStats?.status_counts?.expired ?? 0}</span
 				>
 				<span class="text-xs text-gray-500">{$i18n.t('Subscription Expired')}</span>
-			</div>
-			<div class="flex flex-col items-center">
-				<span class="text-lg font-semibold text-gray-900 dark:text-white"
-					>{subscriptionStats?.status_counts?.none ?? 0}</span
-				>
-				<span class="text-xs text-gray-500">{$i18n.t('Subscription None')}</span>
 			</div>
 			<div class="flex flex-col items-center">
 				<span class="text-lg font-semibold text-gray-900 dark:text-white"
@@ -591,7 +600,7 @@
 			class="flex flex-col items-center border-l border-gray-200 dark:border-gray-700 w-full py-3"
 		>
 			<span class="text-gray-500 text-xs mb-1">{$i18n.t('Total Token Cost')}</span>
-			<div class="text-gray-900 dark:text-white font-medium">{statsData.total_tokens ?? 0}</div>
+			<div class="text-gray-900 dark:text-white font-medium">{formatTokensM(statsData.total_tokens ?? 0)}</div>
 		</div>
 	</div>
 

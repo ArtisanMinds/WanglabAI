@@ -1,8 +1,3 @@
-from open_webui.routers.images import (
-    get_image_data,
-    upload_image,
-)
-
 from fastapi import (
     APIRouter,
     Depends,
@@ -20,6 +15,7 @@ from open_webui.models.files import Files
 from open_webui.routers.files import upload_file_handler
 from open_webui.retrieval.web.utils import validate_url
 
+import logging
 import mimetypes
 import base64
 import io
@@ -27,16 +23,80 @@ import re
 
 import requests
 
+log = logging.getLogger(__name__)
+
 BASE64_IMAGE_URL_PREFIX = re.compile(r"data:image/\w+;base64,", re.IGNORECASE)
 MARKDOWN_IMAGE_URL_PATTERN = re.compile(r"!\[(.*?)\]\((.+?)\)", re.IGNORECASE)
+MARKDOWN_ANY_LINK_PATTERN = re.compile(r"(!?)\[(.*?)\]\((.+?)\)", re.IGNORECASE)
+
+
+def get_image_data(data: str, headers=None):
+    try:
+        if data.startswith("http://") or data.startswith("https://"):
+            if headers:
+                r = requests.get(data, headers=headers)
+            else:
+                r = requests.get(data)
+
+            r.raise_for_status()
+            if r.headers["content-type"].split("/")[0] == "image":
+                mime_type = r.headers["content-type"]
+                return r.content, mime_type
+            else:
+                log.error("Url does not point to an image.")
+                return None
+        else:
+            if "," in data:
+                header, encoded = data.split(",", 1)
+                mime_type = header.split(";")[0].lstrip("data:")
+                img_data = base64.b64decode(encoded)
+            else:
+                mime_type = "image/png"
+                img_data = base64.b64decode(data)
+            return img_data, mime_type
+    except Exception as e:
+        log.exception(f"Error loading image data: {e}")
+        return None, None
+
+
+def upload_image(request, image_data, content_type, metadata, user, db=None):
+    image_format = mimetypes.guess_extension(content_type)
+    file = UploadFile(
+        file=io.BytesIO(image_data),
+        filename=f"generated-image{image_format}",
+        headers={
+            "content-type": content_type,
+        },
+    )
+    file_item = upload_file_handler(
+        request,
+        file=file,
+        metadata=metadata,
+        process=False,
+        user=user,
+    )
+
+    if file_item and file_item.id:
+        chat_id = metadata.get("chat_id")
+        message_id = metadata.get("message_id")
+
+        if chat_id and message_id:
+            Chats.insert_chat_files(
+                chat_id=chat_id,
+                message_id=message_id,
+                file_ids=[file_item.id],
+                user_id=user.id,
+                db=db,
+            )
+
+    url = request.app.url_path_for("get_file_content_by_id", id=file_item.id)
+    return file_item, url
 
 
 def get_image_base64_from_url(url: str) -> Optional[str]:
     try:
         if url.startswith("http"):
-            # Validate URL to prevent SSRF attacks against local/private networks
             validate_url(url)
-            # Download the image from the URL
             response = requests.get(url)
             response.raise_for_status()
             image_data = response.content
@@ -67,7 +127,6 @@ def get_image_base64_from_url(url: str) -> Optional[str]:
 def get_image_url_from_base64(request, base64_image_string, metadata, user):
     if BASE64_IMAGE_URL_PREFIX.match(base64_image_string):
         image_url = ""
-        # Extract base64 image data from the line
         image_data, content_type = get_image_data(base64_image_string)
         if image_data is not None:
             _, image_url = upload_image(
@@ -95,6 +154,103 @@ def convert_markdown_base64_images(request, content: str, metadata, user):
     return MARKDOWN_IMAGE_URL_PATTERN.sub(replace, content)
 
 
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".tiff", ".ico"}
+
+
+def _guess_image_content_type(url: str) -> Optional[str]:
+    from urllib.parse import urlparse
+    ext = Path(urlparse(url).path).suffix.lower()
+    if ext in IMAGE_EXTENSIONS:
+        return mimetypes.types_map.get(ext, "image/png")
+    return None
+
+
+def convert_markdown_external_images_to_local(
+    request, content: str, metadata, user
+):
+    url_cache = {}
+
+    def replace(match):
+        prefix = match.group(1)
+        alt_text = match.group(2)
+        url = match.group(3)
+
+        if not url.startswith("http://") and not url.startswith("https://"):
+            return match.group(0)
+        if "/api/v1/files/" in url:
+            return match.group(0)
+
+        if url in url_cache:
+            local_url = url_cache[url]
+            if local_url is None:
+                return match.group(0)
+            return f"![{alt_text}]({local_url})" if prefix else f"[{alt_text}]({local_url})"
+
+        # Reuse cached result for download variant (cdn/download/path → cdn/path)
+        normalized = url.replace("/cdn/download/", "/cdn/")
+        if normalized != url and normalized in url_cache:
+            local_url = url_cache[normalized]
+            if local_url is None:
+                return match.group(0)
+            url_cache[url] = local_url
+            return f"![{alt_text}]({local_url})" if prefix else f"[{alt_text}]({local_url})"
+
+        try:
+            validate_url(url)
+
+            response = requests.get(url, timeout=30)
+            response.raise_for_status()
+
+            content_type = response.headers.get("Content-Type", "image/jpeg")
+            content_type = content_type.split(";")[0].strip()
+
+            # Accept image content-type, or fall back to URL extension
+            if not content_type.startswith("image/"):
+                guessed = _guess_image_content_type(url)
+                if guessed:
+                    content_type = guessed
+                else:
+                    url_cache[url] = None
+                    return match.group(0)
+
+            image_data = response.content
+            if not image_data:
+                url_cache[url] = None
+                return match.group(0)
+
+            _, local_url = upload_image(
+                request, image_data, content_type, metadata, user
+            )
+            url_cache[url] = local_url
+            log.info(
+                f"Localized external image: {url[:80]}... -> {local_url}"
+            )
+            return f"![{alt_text}]({local_url})" if prefix else f"[{alt_text}]({local_url})"
+
+        except Exception as e:
+            log.warning(f"Failed to localize external image {url[:100]}: {e}")
+            url_cache[url] = None
+            return match.group(0)
+
+    return MARKDOWN_ANY_LINK_PATTERN.sub(replace, content)
+
+
+_LOCAL_IMAGE_RE = re.compile(
+    r"(!\[.*?\]\((/api/v1/files/[^)]+)\))"
+    r"(?!\s*\n\s*\[.+?\]\(.+?\))",
+    re.MULTILINE,
+)
+
+
+def ensure_image_download_links(content: str) -> str:
+    """Append a [点击下载] link after each local image that lacks one."""
+    def _add_link(match):
+        full = match.group(1)
+        url = match.group(2)
+        return f"{full}\n\n[点击下载]({url})"
+    return _LOCAL_IMAGE_RE.sub(_add_link, content)
+
+
 def load_b64_audio_data(b64_str):
     try:
         if "," in b64_str:
@@ -116,7 +272,7 @@ def upload_audio(request, audio_data, content_type, metadata, user):
     audio_format = mimetypes.guess_extension(content_type)
     file = UploadFile(
         file=io.BytesIO(audio_data),
-        filename=f"generated-{audio_format}",  # will be converted to a unique ID on upload_file
+        filename=f"generated-{audio_format}",
         headers={
             "content-type": content_type,
         },
@@ -135,7 +291,6 @@ def upload_audio(request, audio_data, content_type, metadata, user):
 def get_audio_url_from_base64(request, base64_audio_string, metadata, user):
     if "data:audio/wav;base64" in base64_audio_string:
         audio_url = ""
-        # Extract base64 audio data from the line
         audio_data, content_type = load_b64_audio_data(base64_audio_string)
         if audio_data is not None:
             audio_url = upload_audio(
@@ -166,10 +321,7 @@ def get_image_base64_from_file_id(id: str) -> Optional[str]:
         file_path = Storage.get_file(file.path)
         file_path = Path(file_path)
 
-        # Check if the file already exists in the cache
         if file_path.is_file():
-            import base64
-
             with open(file_path, "rb") as image_file:
                 encoded_string = base64.b64encode(image_file.read()).decode("utf-8")
                 content_type, _ = mimetypes.guess_type(file_path.name)

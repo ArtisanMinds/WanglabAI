@@ -38,7 +38,6 @@ from open_webui.routers.tasks import (
     generate_queries,
     generate_title,
     generate_follow_ups,
-    generate_image_prompt,
     generate_chat_tags,
 )
 from open_webui.routers.retrieval import (
@@ -46,12 +45,6 @@ from open_webui.routers.retrieval import (
     SearchForm,
 )
 from open_webui.utils.tools import get_builtin_tools
-from open_webui.routers.images import (
-    image_generations,
-    CreateImageForm,
-    image_edits,
-    EditImageForm,
-)
 from open_webui.routers.pipelines import (
     process_pipeline_inlet_filter,
     process_pipeline_outlet_filter,
@@ -60,6 +53,8 @@ from open_webui.routers.pipelines import (
 from open_webui.utils.webhook import post_webhook
 from open_webui.utils.files import (
     convert_markdown_base64_images,
+    convert_markdown_external_images_to_local,
+    ensure_image_download_links,
     get_file_url_from_base64,
     get_image_base64_from_url,
     get_image_url_from_base64,
@@ -126,6 +121,7 @@ from open_webui.config import (
 from open_webui.env import (
     GLOBAL_LOG_LEVEL,
     ENABLE_CHAT_RESPONSE_BASE64_IMAGE_URL_CONVERSION,
+    ENABLE_CHAT_RESPONSE_EXTERNAL_IMAGE_LOCALIZATION,
     CHAT_RESPONSE_STREAM_DELTA_CHUNK_SIZE,
     CHAT_RESPONSE_MAX_TOOL_CALL_RETRIES,
     BYPASS_MODEL_ACCESS_CONTROL,
@@ -1567,24 +1563,6 @@ async def chat_web_search_handler(
     return form_data
 
 
-def get_images_from_messages(message_list):
-    images = []
-
-    for message in reversed(message_list):
-
-        message_images = []
-        for file in message.get("files", []):
-            if file.get("type") == "image":
-                message_images.append(file.get("url"))
-            elif file.get("content_type", "").startswith("image/"):
-                message_images.append(file.get("url"))
-
-        if message_images:
-            images.append(message_images)
-
-    return images
-
-
 def get_image_urls(delta_images, request, metadata, user) -> list[str]:
     if not isinstance(delta_images, list):
         return []
@@ -1651,202 +1629,6 @@ def add_file_context(messages: list, chat_id: str, user) -> list:
             message["content"] = file_context + content
 
     return messages
-
-
-async def chat_image_generation_handler(
-    request: Request, form_data: dict, extra_params: dict, user
-):
-    metadata = extra_params.get("__metadata__", {})
-    chat_id = metadata.get("chat_id", None)
-    __event_emitter__ = extra_params.get("__event_emitter__", None)
-
-    if not chat_id or not isinstance(chat_id, str) or not __event_emitter__:
-        return form_data
-
-    if chat_id.startswith("local:"):
-        message_list = form_data.get("messages", [])
-    else:
-        chat = Chats.get_chat_by_id_and_user_id(chat_id, user.id)
-        await __event_emitter__(
-            {
-                "type": "status",
-                "data": {"description": "Creating image", "done": False},
-            }
-        )
-
-        messages_map = chat.chat.get("history", {}).get("messages", {})
-        message_id = chat.chat.get("history", {}).get("currentId")
-        message_list = get_message_list(messages_map, message_id)
-
-    user_message = get_last_user_message(message_list)
-
-    prompt = user_message
-    message_images = get_images_from_messages(message_list)
-
-    # Limit to first 2 sets of images
-    # We may want to change this in the future to allow more images
-    input_images = []
-    for idx, images in enumerate(message_images):
-        if idx >= 2:
-            break
-        for image in images:
-            input_images.append(image)
-
-    system_message_content = ""
-
-    if len(input_images) > 0 and request.app.state.config.ENABLE_IMAGE_EDIT:
-        # Edit image(s)
-        try:
-            images = await image_edits(
-                request=request,
-                form_data=EditImageForm(**{"prompt": prompt, "image": input_images}),
-                metadata={
-                    "chat_id": metadata.get("chat_id", None),
-                    "message_id": metadata.get("message_id", None),
-                },
-                user=user,
-            )
-
-            await __event_emitter__(
-                {
-                    "type": "status",
-                    "data": {"description": "Image created", "done": True},
-                }
-            )
-
-            await __event_emitter__(
-                {
-                    "type": "files",
-                    "data": {
-                        "files": [
-                            {
-                                "type": "image",
-                                "url": image["url"],
-                            }
-                            for image in images
-                        ]
-                    },
-                }
-            )
-
-            system_message_content = "<context>The requested image has been edited and created and is now being shown to the user. Let them know that it has been generated.</context>"
-        except Exception as e:
-            log.debug(e)
-
-            error_message = ""
-            if isinstance(e, HTTPException):
-                if e.detail and isinstance(e.detail, dict):
-                    error_message = e.detail.get("message", str(e.detail))
-                else:
-                    error_message = str(e.detail)
-
-            await __event_emitter__(
-                {
-                    "type": "status",
-                    "data": {
-                        "description": f"An error occurred while generating an image",
-                        "done": True,
-                    },
-                }
-            )
-
-            system_message_content = f"<context>Image generation was attempted but failed. The system is currently unable to generate the image. Tell the user that the following error occurred: {error_message}</context>"
-
-    else:
-        # Create image(s)
-        if request.app.state.config.ENABLE_IMAGE_PROMPT_GENERATION:
-            try:
-                res = await generate_image_prompt(
-                    request,
-                    {
-                        "model": form_data["model"],
-                        "messages": form_data["messages"],
-                        "chat_id": metadata.get("chat_id"),
-                    },
-                    user,
-                )
-
-                response = res["choices"][0]["message"]["content"]
-
-                try:
-                    bracket_start = response.find("{")
-                    bracket_end = response.rfind("}") + 1
-
-                    if bracket_start == -1 or bracket_end == -1:
-                        raise Exception("No JSON object found in the response")
-
-                    response = response[bracket_start:bracket_end]
-                    response = json.loads(response)
-                    prompt = response.get("prompt", [])
-                except Exception as e:
-                    prompt = user_message
-
-            except Exception as e:
-                log.exception(e)
-                prompt = user_message
-
-        try:
-            images = await image_generations(
-                request=request,
-                form_data=CreateImageForm(**{"prompt": prompt}),
-                metadata={
-                    "chat_id": metadata.get("chat_id", None),
-                    "message_id": metadata.get("message_id", None),
-                },
-                user=user,
-            )
-
-            await __event_emitter__(
-                {
-                    "type": "status",
-                    "data": {"description": "Image created", "done": True},
-                }
-            )
-
-            await __event_emitter__(
-                {
-                    "type": "files",
-                    "data": {
-                        "files": [
-                            {
-                                "type": "image",
-                                "url": image["url"],
-                            }
-                            for image in images
-                        ]
-                    },
-                }
-            )
-
-            system_message_content = "<context>The requested image has been created by the system successfully and is now being shown to the user. Let the user know that the image they requested has been generated and is now shown in the chat.</context>"
-        except Exception as e:
-            log.debug(e)
-
-            error_message = ""
-            if isinstance(e, HTTPException):
-                if e.detail and isinstance(e.detail, dict):
-                    error_message = e.detail.get("message", str(e.detail))
-                else:
-                    error_message = str(e.detail)
-
-            await __event_emitter__(
-                {
-                    "type": "status",
-                    "data": {
-                        "description": f"An error occurred while generating an image",
-                        "done": True,
-                    },
-                }
-            )
-
-            system_message_content = f"<context>Image generation was attempted but failed because of an error. The system is currently unable to generate the image. Tell the user that the following error occurred: {error_message}</context>"
-
-    if system_message_content:
-        form_data["messages"] = add_or_update_system_message(
-            system_message_content, form_data["messages"]
-        )
-
-    return form_data
 
 
 async def chat_completion_files_handler(
@@ -2268,13 +2050,6 @@ async def process_chat_payload(request, form_data, user, metadata, model):
                     request, form_data, extra_params, user
                 )
 
-        if "image_generation" in features and features["image_generation"]:
-            # Skip forced image generation when native FC is enabled - model can use generate_image tool
-            if metadata.get("params", {}).get("function_calling") != "native":
-                form_data = await chat_image_generation_handler(
-                    request, form_data, extra_params, user
-                )
-
         if "code_interpreter" in features and features["code_interpreter"]:
             engine = getattr(
                 request.app.state.config, "CODE_INTERPRETER_ENGINE", "pyodide"
@@ -2386,7 +2161,6 @@ async def process_chat_payload(request, form_data, user, metadata, model):
     }
     form_data["metadata"] = metadata
 
-    # Check if this is an image generation model (used to skip file injection and trim context)
     is_image_model = (
         model.get("info", {}).get("meta", {}).get("capabilities") or {}
     ).get("is_image_model", False)
@@ -2607,7 +2381,6 @@ async def process_chat_payload(request, form_data, user, metadata, model):
             and builtin_tools_enabled
             and not is_image_model
         ):
-            # Add file context to user messages
             chat_id = metadata.get("chat_id")
             form_data["messages"] = add_file_context(
                 form_data.get("messages", []), chat_id, user
@@ -2630,14 +2403,12 @@ async def process_chat_payload(request, form_data, user, metadata, model):
 
         if tools_dict:
             if metadata.get("params", {}).get("function_calling") == "native":
-                # If the function calling is native, then call the tools function calling handler
                 metadata["tools"] = tools_dict
                 form_data["tools"] = [
                     {"type": "function", "function": tool.get("spec", {})}
                     for tool in tools_dict.values()
                 ]
             else:
-                # If the function calling is not native, then call the tools function calling handler
                 try:
                     form_data, flags = await chat_completion_tools_handler(
                         request, form_data, extra_params, user, models, tools_dict
@@ -2646,8 +2417,6 @@ async def process_chat_payload(request, form_data, user, metadata, model):
                 except Exception as e:
                     log.exception(e)
 
-    # Check if file context extraction is enabled for this model (default True)
-    # Image generation models skip file context injection entirely.
     file_context_enabled = (
         model.get("info", {}).get("meta", {}).get("capabilities") or {}
     ).get("file_context", True) and not is_image_model
@@ -2712,44 +2481,55 @@ async def process_chat_payload(request, form_data, user, metadata, model):
             }
         )
 
-    # Image generation model: trim to system + last assistant + last user.
-    # Keeps the previous image result so the model can iterate on it,
-    # plus the current user instruction.
+    # Image model: system + user(prev images + text + user images)
     if is_image_model and form_data.get("messages"):
         messages = form_data["messages"]
         new_messages = []
 
-        # Keep system message if present
         for msg in messages:
             if msg.get("role") == "system":
                 new_messages.append(msg)
                 break
 
-        # Find last assistant message (previous image result)
-        last_assistant = None
+        assistant_images = []
         for msg in reversed(messages):
             if msg.get("role") == "assistant":
-                last_assistant = msg
+                assistant_content = msg.get("content", "")
+                if isinstance(assistant_content, str):
+                    for img_match in re.finditer(
+                        r"!\[.*?\]\(/api/v1/files/([^/]+)/content\)", assistant_content
+                    ):
+                        base64_data = get_image_base64_from_url(img_match.group(1))
+                        if base64_data:
+                            assistant_images.append(
+                                {"type": "image_url", "image_url": {"url": base64_data}}
+                            )
                 break
 
-        # Find last user message (current prompt, may contain image)
-        last_user = None
+        user_text = ""
+        user_images = []
         for msg in reversed(messages):
             if msg.get("role") == "user":
-                last_user = msg
+                content = msg.get("content", "")
+                if isinstance(content, str):
+                    user_text = content
+                elif isinstance(content, list):
+                    for part in content:
+                        if part.get("type") == "text":
+                            user_text = part.get("text", "")
+                        elif part.get("type") == "image_url":
+                            user_images.append(part)
                 break
 
-        if last_assistant:
-            new_messages.append(last_assistant)
-        if last_user:
-            new_messages.append(last_user)
+        user_content = [*assistant_images, {"type": "text", "text": user_text}, *user_images]
+        new_messages.append({"role": "user", "content": user_content})
 
         original_count = len(messages)
         form_data["messages"] = new_messages
         log.info(
-            "Image model: trimmed messages from %d to %d",
-            original_count,
-            len(new_messages),
+            "Image model: trimmed %d -> %d messages, %d prev images, %d user images",
+            original_count, len(new_messages),
+            len(assistant_images), len(user_images),
         )
 
     # Stage 2: Verify final messages fit within model context window
@@ -3181,6 +2961,37 @@ async def non_streaming_chat_response_handler(response, ctx):
                                 "content": [{"type": "output_text", "text": content}],
                             }
                         ]
+
+                    # Localize external image URLs to prevent CDN expiry
+                    if ENABLE_CHAT_RESPONSE_EXTERNAL_IMAGE_LOCALIZATION:
+                        img_metadata = {
+                            "chat_id": metadata.get("chat_id"),
+                            "message_id": metadata.get("message_id"),
+                        }
+                        for item in response_output:
+                            if item.get("type") == "message":
+                                for part in item.get("content", []):
+                                    if (
+                                        part.get("type") == "output_text"
+                                        and part.get("text")
+                                    ):
+                                        part[
+                                            "text"
+                                        ] = convert_markdown_external_images_to_local(
+                                            request,
+                                            part["text"],
+                                            img_metadata,
+                                            user,
+                                        )
+                        content = serialize_output(response_output)
+
+                    if is_image_model:
+                        for item in response_output:
+                            if item.get("type") == "message":
+                                for part in item.get("content", []):
+                                    if part.get("type") == "output_text" and part.get("text"):
+                                        part["text"] = ensure_image_download_links(part["text"])
+                        content = serialize_output(response_output)
 
                     await event_emitter(
                         {
@@ -4762,6 +4573,47 @@ async def streaming_chat_response_handler(response, ctx):
                 for item in output:
                     if item.get("status") == "in_progress":
                         item["status"] = "completed"
+
+                # Localize external image URLs to prevent CDN expiry
+                if ENABLE_CHAT_RESPONSE_EXTERNAL_IMAGE_LOCALIZATION:
+                    img_metadata = {
+                        "chat_id": metadata.get("chat_id"),
+                        "message_id": metadata.get("message_id"),
+                    }
+                    for item in output:
+                        if item.get("type") == "message":
+                            for part in item.get("content", []):
+                                if (
+                                    part.get("type") == "output_text"
+                                    and part.get("text")
+                                ):
+                                    part[
+                                        "text"
+                                    ] = convert_markdown_external_images_to_local(
+                                        request,
+                                        part["text"],
+                                        img_metadata,
+                                        user,
+                                    )
+
+                    # When realtime save is on, DB was updated during streaming
+                    # with external URLs. Re-save with localized URLs.
+                    if ENABLE_REALTIME_CHAT_SAVE:
+                        Chats.upsert_message_to_chat_by_id_and_message_id(
+                            metadata["chat_id"],
+                            metadata["message_id"],
+                            {
+                                "content": serialize_output(output),
+                                "output": output,
+                            },
+                        )
+
+                if is_image_model:
+                    for item in output:
+                        if item.get("type") == "message":
+                            for part in item.get("content", []):
+                                if part.get("type") == "output_text" and part.get("text"):
+                                    part["text"] = ensure_image_download_links(part["text"])
 
                 title = Chats.get_chat_title_by_id(metadata["chat_id"])
                 data = {

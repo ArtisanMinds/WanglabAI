@@ -289,13 +289,17 @@
 		await loadLogs(false);
 	};
 
+	let _refreshTimer: ReturnType<typeof setInterval> | null = null;
+
 	onDestroy(() => {
 		animationId++;
 		if (rafId !== null) cancelAnimationFrame(rafId);
+		if (_refreshTimer !== null) clearInterval(_refreshTimer);
 	});
 
 	onMount(async () => {
 		await doInit();
+		_refreshTimer = setInterval(doInit, 30 * 60 * 1000);
 	});
 </script>
 

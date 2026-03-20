@@ -35,7 +35,7 @@
 		total?: number;
 	};
 
-	let activeTab: BillingLogTab = 'subscription';
+	let activeTab: BillingLogTab = 'credit';
 	let page = 1;
 	let limit = 30;
 	let total: number | null = null;
@@ -187,16 +187,8 @@
 
 	const formatCreditDesc = (log: any): string => {
 		const usage = log?.detail?.usage ?? {};
-		if (usage && Object.keys(usage).length > 0) {
-			if (usage.total_price !== undefined && usage.total_price !== null) {
-				return `-${Math.round(usage.total_price * 1e6) / 1e6}`;
-			}
-			if (usage.request_unit_price) {
-				return `-${usage.request_unit_price / 1e6}`;
-			}
-			if (usage.prompt_unit_price || usage.completion_unit_price) {
-				return `-${Math.round(usage.prompt_tokens * usage.prompt_unit_price + usage.completion_tokens * usage.completion_unit_price) / 1e6}`;
-			}
+		if (usage && usage.total_price !== undefined && usage.total_price !== null) {
+			return `-${Math.round(usage.total_price * 1e6) / 1e6}`;
 		}
 		return localizeCreditDesc(log?.detail?.desc ?? '');
 	};
@@ -221,9 +213,7 @@
 			if (typeof localStorage === 'undefined') return;
 			const raw = localStorage.getItem(COLUMN_STORAGE_KEY);
 			if (!raw) return;
-			if (raw) {
-				columnSettings = normalizeColumnSettings(JSON.parse(raw));
-			}
+			columnSettings = normalizeColumnSettings(JSON.parse(raw));
 		} catch {
 			columnSettings = buildDefaultColumnSettings();
 		}
@@ -382,6 +372,7 @@
 		let destroyed = false;
 		loadColumnSettings();
 		initialized = true;
+		ensureAllUsersLoaded();
 
 		(async () => {
 			const flatpickrMod = await import('flatpickr');
@@ -548,21 +539,21 @@
 	<div class="flex items-center justify-center md:flex-1">
 		<div class="flex items-center gap-3 text-sm select-none">
 			<button
-				class="px-0.5 py-0.5 transition-colors {activeTab === 'subscription'
-					? 'text-gray-900 dark:text-gray-100 font-medium'
-					: 'text-gray-400 hover:text-gray-800 dark:hover:text-gray-200'}"
-				on:click={() => switchTab('subscription')}
-			>
-				{$i18n.t('Subscription')}
-			</button>
-			<span class="text-gray-300 dark:text-gray-700">·</span>
-			<button
 				class="px-0.5 py-0.5 transition-colors {activeTab === 'credit'
 					? 'text-gray-900 dark:text-gray-100 font-medium'
 					: 'text-gray-400 hover:text-gray-800 dark:hover:text-gray-200'}"
 				on:click={() => switchTab('credit')}
 			>
 				{$i18n.t('Credit')}
+			</button>
+			<span class="text-gray-300 dark:text-gray-700">·</span>
+			<button
+				class="px-0.5 py-0.5 transition-colors {activeTab === 'subscription'
+					? 'text-gray-900 dark:text-gray-100 font-medium'
+					: 'text-gray-400 hover:text-gray-800 dark:hover:text-gray-200'}"
+				on:click={() => switchTab('subscription')}
+			>
+				{$i18n.t('Subscription')}
 			</button>
 		</div>
 	</div>
