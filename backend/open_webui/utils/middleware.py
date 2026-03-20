@@ -2600,6 +2600,9 @@ def build_chat_response_context(
         "events": events,
         "event_emitter": event_emitter,
         "event_caller": event_caller,
+        "is_image_model": (
+            model.get("info", {}).get("meta", {}).get("capabilities") or {}
+        ).get("is_image_model", False),
     }
 
 
@@ -2985,7 +2988,7 @@ async def non_streaming_chat_response_handler(response, ctx):
                                         )
                         content = serialize_output(response_output)
 
-                    if (ctx["model"].get("info", {}).get("meta", {}).get("capabilities") or {}).get("is_image_model", False):
+                    if ctx["is_image_model"]:
                         for item in response_output:
                             if item.get("type") == "message":
                                 for part in item.get("content", []):
@@ -4608,7 +4611,7 @@ async def streaming_chat_response_handler(response, ctx):
                             },
                         )
 
-                if (ctx["model"].get("info", {}).get("meta", {}).get("capabilities") or {}).get("is_image_model", False):
+                if ctx["is_image_model"]:
                     for item in output:
                         if item.get("type") == "message":
                             for part in item.get("content", []):
