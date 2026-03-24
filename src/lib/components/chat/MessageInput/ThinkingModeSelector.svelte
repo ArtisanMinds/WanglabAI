@@ -2,6 +2,7 @@
 	import { DropdownMenu } from 'bits-ui';
 	import { getContext } from 'svelte';
 	import { flyAndScale } from '$lib/utils/transitions';
+	import { user } from '$lib/stores';
 
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 
@@ -14,17 +15,56 @@
 
 	const i18n = getContext('i18n');
 
-	export type ThinkingMode = 'flash' | 'chat' | 'instant' | 'think' | 'search' | 'low' | 'medium' | 'high' | 'max';
+	export type ThinkingMode =
+		| 'flash'
+		| 'chat'
+		| 'instant'
+		| 'think'
+		| 'search'
+		| 'low'
+		| 'medium'
+		| 'high'
+		| 'xhigh'
+		| 'max';
 
 	export let reasoningEffort: ThinkingMode = 'instant';
 	export let options: ThinkingMode[] = [];
 	export let labels: Partial<Record<ThinkingMode, string>> = {};
 	export let descriptions: Partial<Record<ThinkingMode, string>> = {};
 	export let modelId: string = '';
+	export let defaultOption: ThinkingMode = 'instant';
 
 	let open = false;
 
-	const ORDER: ThinkingMode[] = ['flash', 'chat', 'instant', 'think', 'search', 'low', 'medium', 'high', 'max'];
+	const getPreferenceKey = () => {
+		const userId = $user?.id ?? 'anonymous';
+		return `thinking-effort:user:${userId}`;
+	};
+
+	const ORDER: ThinkingMode[] = [
+		'flash',
+		'chat',
+		'instant',
+		'think',
+		'search',
+		'low',
+		'medium',
+		'high',
+		'xhigh',
+		'max'
+	];
+	const ORDER_INDEX: Record<ThinkingMode, number> = {
+		flash: 0,
+		chat: 1,
+		instant: 2,
+		think: 3,
+		search: 4,
+		low: 5,
+		medium: 6,
+		high: 7,
+		xhigh: 8,
+		max: 8
+	};
 
 	const defaultLabelKeys: Record<ThinkingMode, string> = {
 		flash: 'Flash',
@@ -35,6 +75,7 @@
 		low: 'Low',
 		medium: 'Medium',
 		high: 'High',
+		xhigh: 'Max',
 		max: 'Max'
 	};
 
@@ -47,6 +88,7 @@
 		low: 'Fast response with light reasoning',
 		medium: 'Balances speed and reasoning depth',
 		high: 'Deeper reasoning for complex problems',
+		xhigh: 'Maximum reasoning depth for hardest problems',
 		max: 'Maximum reasoning depth for hardest problems'
 	};
 
@@ -57,53 +99,73 @@
 
 		if (v === 'none') return 'instant';
 		if (v === 'xhigh') return 'max';
-
 		if ((ORDER as string[]).includes(v)) return v as ThinkingMode;
 		return 'instant';
 	};
 
+	const resolveAliasForOptions = (value: ThinkingMode, allowed: ThinkingMode[]) => {
+		if (allowed.includes(value)) return value;
+		if (value === 'max' && allowed.includes('xhigh')) return 'xhigh';
+		if (value === 'xhigh' && allowed.includes('max')) return 'max';
+		return value;
+	};
+
 	const sortOptions = (opts: ThinkingMode[]) => {
 		const unique = Array.from(new Set(opts.map(normalize)));
-		return unique.sort((a, b) => ORDER.indexOf(a) - ORDER.indexOf(b));
+		return unique.sort((a, b) => ORDER_INDEX[a] - ORDER_INDEX[b]);
 	};
 
 	$: normalizedOptions = sortOptions(options);
-	$: nonBaseLevels = normalizedOptions.filter((o) => o !== 'instant' && o !== 'flash' && o !== 'chat' && o !== 'think' && o !== 'search');
+	$: nonBaseLevels = normalizedOptions.filter(
+		(o) =>
+			o !== 'instant' &&
+			o !== 'flash' &&
+			o !== 'chat' &&
+			o !== 'think' &&
+			o !== 'search'
+	);
 	$: totalLevels = nonBaseLevels.length;
 
-	$: reasoningEffort = normalize(reasoningEffort);
+	$: reasoningEffort = resolveAliasForOptions(normalize(reasoningEffort), normalizedOptions);
 	$: if (normalizedOptions.length > 0 && !normalizedOptions.includes(reasoningEffort)) {
-		const desiredIdx = ORDER.indexOf(reasoningEffort);
+		const desiredIdx = ORDER_INDEX[reasoningEffort];
 		const candidates = normalizedOptions
-			.map((o) => ({ o, idx: ORDER.indexOf(o) }))
+			.map((o) => ({ o, idx: ORDER_INDEX[o] }))
 			.filter((x) => x.idx <= desiredIdx);
 
-		reasoningEffort = (candidates.sort((a, b) => b.idx - a.idx)[0]?.o ?? normalizedOptions[0]) as ThinkingMode;
+		reasoningEffort = (candidates.sort((a, b) => b.idx - a.idx)[0]?.o ??
+			normalizedOptions[0]) as ThinkingMode;
 	}
 
-	// Read per-model preference when model changes
+	// Read per-user preference when options/model change
 	$: if (modelId && normalizedOptions.length > 0) {
 		try {
-			const saved = localStorage.getItem(`thinking-effort:${modelId}`);
+			const saved =
+				localStorage.getItem(getPreferenceKey()) ??
+				localStorage.getItem(`thinking-effort:${modelId}`);
 			if (saved) {
-				const n = normalize(saved);
+				const n = resolveAliasForOptions(normalize(saved), normalizedOptions);
 				if (normalizedOptions.includes(n)) {
 					reasoningEffort = n;
 				} else {
-					reasoningEffort = normalizedOptions[0];
+					const preferred = resolveAliasForOptions(normalize(defaultOption), normalizedOptions);
+					reasoningEffort = normalizedOptions.includes(preferred)
+						? preferred
+						: normalizedOptions[0];
 				}
 			} else {
-				reasoningEffort = normalizedOptions[0];
+				const preferred = resolveAliasForOptions(normalize(defaultOption), normalizedOptions);
+				reasoningEffort = normalizedOptions.includes(preferred) ? preferred : normalizedOptions[0];
 			}
 		} catch {
-			reasoningEffort = normalizedOptions[0];
+			const preferred = resolveAliasForOptions(normalize(defaultOption), normalizedOptions);
+			reasoningEffort = normalizedOptions.includes(preferred) ? preferred : normalizedOptions[0];
 		}
 	}
 
 	$: tooltipText = $i18n.t('Thinking Level');
 
-	const getLabel = (value: ThinkingMode) =>
-		labels[value] || defaultLabelKeys[value] || value;
+	const getLabel = (value: ThinkingMode) => labels[value] || defaultLabelKeys[value] || value;
 
 	const getDescription = (value: ThinkingMode) => {
 		const fromProps = descriptions[value];
@@ -114,15 +176,24 @@
 	};
 
 	const getLevelIndex = (value: ThinkingMode) => {
-		if (value === 'instant' || value === 'flash' || value === 'chat' || value === 'think' || value === 'search') return 0;
+		if (
+			value === 'instant' ||
+			value === 'flash' ||
+			value === 'chat' ||
+			value === 'think' ||
+			value === 'search'
+		)
+			return 0;
 		const idx = nonBaseLevels.indexOf(value);
 		return idx >= 0 ? idx + 1 : 0;
 	};
 
 	const savePreference = (mode: ThinkingMode) => {
 		try {
-			if (modelId) localStorage.setItem(`thinking-effort:${modelId}`, mode);
-		} catch {}
+			localStorage.setItem(getPreferenceKey(), mode);
+		} catch (error) {
+			void error;
+		}
 	};
 
 	const barHeight = (barIdx: number, total: number) => {
@@ -142,13 +213,22 @@
 				aria-label={tooltipText}
 			>
 				{#if reasoningEffort === 'chat'}
-					<ChatBubbleOval className="size-4 shrink-0 text-gray-500 dark:text-gray-400" strokeWidth="1.8" />
+					<ChatBubbleOval
+						className="size-4 shrink-0 text-gray-500 dark:text-gray-400"
+						strokeWidth="1.8"
+					/>
 				{:else if reasoningEffort === 'instant' || reasoningEffort === 'flash'}
 					<Bolt className="size-4 shrink-0 text-gray-500 dark:text-gray-400" strokeWidth="1.8" />
 				{:else if reasoningEffort === 'think'}
-					<LightBulb className="size-4 shrink-0 text-gray-500 dark:text-gray-400" strokeWidth="1.8" />
+					<LightBulb
+						className="size-4 shrink-0 text-gray-500 dark:text-gray-400"
+						strokeWidth="1.8"
+					/>
 				{:else if reasoningEffort === 'search'}
-					<GlobeAlt className="size-4 shrink-0 text-gray-500 dark:text-gray-400" strokeWidth="1.8" />
+					<GlobeAlt
+						className="size-4 shrink-0 text-gray-500 dark:text-gray-400"
+						strokeWidth="1.8"
+					/>
 				{:else}
 					{@const level = getLevelIndex(reasoningEffort)}
 					<svg
@@ -156,7 +236,7 @@
 						viewBox={`0 0 ${totalLevels * 3 - 1} 12`}
 						aria-hidden="true"
 					>
-						{#each Array(totalLevels) as _, i (i)}
+						{#each Array.from({ length: totalLevels }, (_, idx) => idx) as i (i)}
 							{@const h = barHeight(i, totalLevels)}
 							<rect
 								x={i * 3}
@@ -171,7 +251,7 @@
 					</svg>
 				{/if}
 
-				<span class="w-14 text-center whitespace-nowrap">{getLabel(reasoningEffort)}</span>
+				<span class="w-16 text-center whitespace-nowrap">{getLabel(reasoningEffort)}</span>
 				<ChevronDown className="size-3.5 text-gray-400 dark:text-gray-500" strokeWidth="2.3" />
 			</DropdownMenu.Trigger>
 		</Tooltip>
@@ -206,7 +286,7 @@
 						{:else}
 							{@const level = getLevelIndex(opt)}
 							<svg class="size-4.5" viewBox={`0 0 ${totalLevels * 3 - 1} 12`} aria-hidden="true">
-								{#each Array(totalLevels) as _, i (i)}
+								{#each Array.from({ length: totalLevels }, (_, idx) => idx) as i (i)}
 									{@const h = barHeight(i, totalLevels)}
 									<rect
 										x={i * 3}

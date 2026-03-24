@@ -167,7 +167,18 @@
 	let chatFiles = [];
 	let files = [];
 	let params = {};
-	type ThinkingMode = 'flash' | 'chat' | 'instant' | 'think' | 'search' | 'low' | 'medium' | 'high' | 'max';
+	type ThinkingMode =
+		| 'flash'
+		| 'chat'
+		| 'none'
+		| 'instant'
+		| 'think'
+		| 'search'
+		| 'low'
+		| 'medium'
+		| 'high'
+		| 'xhigh'
+		| 'max';
 	let reasoningEffort: ThinkingMode = 'instant';
 
 	// Message queue for storing messages while generating
@@ -255,13 +266,7 @@
 		const { type, data } = e;
 
 		if (type === 'prompt') {
-			// Handle prompt selection
-			messageInput?.setText(data, async () => {
-				if (!($settings?.insertSuggestionPrompt ?? false)) {
-					await tick();
-					submitPrompt(prompt);
-				}
-			});
+			messageInput?.setText(data);
 		}
 	};
 
@@ -411,7 +416,48 @@
 		interruptedMessage.done = true;
 		delete interruptedMessage.usage;
 		delete interruptedMessage._estimatedTokens;
+		delete interruptedMessage._responseStartedAtMs;
+		delete interruptedMessage._firstTokenAtMs;
 		history.messages[messageId] = interruptedMessage;
+	};
+
+	const markResponseFirstToken = (message: any, sample: unknown, nowMs = Date.now()) => {
+		if (!message || message._firstTokenAtMs || !message._responseStartedAtMs) {
+			return;
+		}
+
+		if (typeof sample !== 'string' || sample.length === 0) {
+			return;
+		}
+
+		if (message.content === '' && sample === '\n') {
+			return;
+		}
+
+		message._firstTokenAtMs = nowMs;
+		message.usage = {
+			...(message.usage ?? {}),
+			first_token_ms: Math.max(0, nowMs - message._responseStartedAtMs)
+		};
+	};
+
+	const finalizeResponseTiming = (message: any, nowMs = Date.now()) => {
+		if (!message?._responseStartedAtMs) {
+			return;
+		}
+
+		const usage = {
+			...(message.usage ?? {}),
+			total_time_ms: Math.max(0, nowMs - message._responseStartedAtMs)
+		};
+
+		if (message._firstTokenAtMs && usage.first_token_ms == null) {
+			usage.first_token_ms = Math.max(0, message._firstTokenAtMs - message._responseStartedAtMs);
+		}
+
+		message.usage = usage;
+		delete message._responseStartedAtMs;
+		delete message._firstTokenAtMs;
 	};
 
 	const chatEventHandler = async (event, cb) => {
@@ -603,7 +649,7 @@
 			selectedModels.filter((modelId) => modelId !== '').length > 0 &&
 			JSON.stringify($selectedFolder?.data?.model_ids) !== JSON.stringify(selectedModels)
 		) {
-			const res = await updateFolderById(localStorage.token, $selectedFolder.id, {
+			await updateFolderById(localStorage.token, $selectedFolder.id, {
 				data: {
 					model_ids: selectedModels
 				}
@@ -878,7 +924,7 @@
 
 				files = [...files];
 			} catch (e) {
-				files = files.filter((f) => f.name !== url);
+				files = files.filter((f) => f.name !== fileItem.name);
 				toast.error(`${e}`);
 			}
 		}
@@ -1485,11 +1531,13 @@
 
 		if (choices) {
 			if (choices[0]?.message?.content) {
+				markResponseFirstToken(message, choices[0]?.message?.content);
 				// Non-stream response
 				message.content += choices[0]?.message?.content;
 			} else {
 				// Stream response
 				let value = choices[0]?.delta?.content ?? '';
+				markResponseFirstToken(message, value);
 				if (!(message.content == '' && value == '\n')) {
 					message.content += value;
 
@@ -1501,6 +1549,7 @@
 		}
 
 		if (content) {
+			markResponseFirstToken(message, content);
 			message.content = content;
 
 			if (navigator.vibrate && ($settings?.hapticFeedback ?? false)) {
@@ -1513,14 +1562,16 @@
 		}
 
 		if (usage) {
-			message.usage = usage;
-			// Cache estimated tokens for quick branch-chat recalculation
-			message._estimatedTokens = usage.completion_tokens || 0;
+			message.usage = {
+				...(message.usage ?? {}),
+				...usage
+			};
 		}
 
 		history.messages[message.id] = message;
 
 		if (done) {
+			finalizeResponseTiming(message);
 			message.done = true;
 
 			if ($settings.responseAutoCopy) {
@@ -1744,7 +1795,8 @@
 					model: model.id,
 					modelName: model.name ?? model.id,
 					modelIdx: modelIdx ? modelIdx : _modelIdx,
-					timestamp: Math.floor(Date.now() / 1000) // Unix epoch
+					timestamp: Math.floor(Date.now() / 1000), // Unix epoch
+					_responseStartedAtMs: Date.now()
 				};
 
 				// Add message to history and Set currentId to messageId
@@ -2293,6 +2345,8 @@
 			responseMessage.done = false;
 			delete responseMessage.usage;
 			delete responseMessage._estimatedTokens;
+			responseMessage._responseStartedAtMs = Date.now();
+			delete responseMessage._firstTokenAtMs;
 			history.messages[responseMessage.id] = responseMessage;
 			await tick();
 
@@ -2414,7 +2468,12 @@
 				if (cleanHistory.messages) {
 					const cleaned = {};
 					for (const [id, msg] of Object.entries(cleanHistory.messages)) {
-						const { _estimatedTokens, ...rest } = msg as any;
+						const {
+							_estimatedTokens,
+							_responseStartedAtMs,
+							_firstTokenAtMs,
+							...rest
+						} = msg as any;
 						cleaned[id] = rest;
 					}
 					cleanHistory.messages = cleaned;

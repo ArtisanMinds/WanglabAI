@@ -1,25 +1,20 @@
 <script lang="ts">
-	import { toast } from 'svelte-sonner';
 	import { marked } from 'marked';
-
-	import { onMount, getContext, tick, createEventDispatcher } from 'svelte';
-	import { blur, fade } from 'svelte/transition';
-
-	const dispatch = createEventDispatcher();
+	import { getContext, createEventDispatcher } from 'svelte';
+	import { fade } from 'svelte/transition';
 
 	import { getChatList } from '$lib/apis/chats';
-	import { updateFolderById } from '$lib/apis/folders';
-
 	import {
 		config,
 		user,
-		models as _models,
+		models as availableModels,
 		selectedFolder,
 		chats,
-		currentChatPage
+		currentChatPage,
+		type Model
 	} from '$lib/stores';
-	import { sanitizeResponseContent, extractCurlyBraceWords } from '$lib/utils';
-	import { WEBUI_API_BASE_URL, WEBUI_BASE_URL } from '$lib/constants';
+	import { sanitizeResponseContent } from '$lib/utils';
+	import { WEBUI_API_BASE_URL } from '$lib/constants';
 
 	import Suggestions from './Suggestions.svelte';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
@@ -27,48 +22,60 @@
 	import FolderPlaceholder from './Placeholder/FolderPlaceholder.svelte';
 	import FolderTitle from './Placeholder/FolderTitle.svelte';
 
+	const dispatch = createEventDispatcher();
 	const i18n = getContext('i18n');
 
-	export let createMessagePair: Function;
-	export let stopResponse: Function;
+	type ThinkingMode =
+		| 'flash'
+		| 'chat'
+		| 'none'
+		| 'instant'
+		| 'think'
+		| 'search'
+		| 'low'
+		| 'medium'
+		| 'high'
+		| 'xhigh'
+		| 'max';
 
+	export let createMessagePair: ((prompt: string) => void) | undefined;
+	export let stopResponse: (() => void) | undefined;
 	export let autoScroll = false;
-
 	export let atSelectedModel: Model | undefined;
-	export let selectedModels: [''];
-
-	export let history;
-
+	export let selectedModels: string[] = [''];
+	export let history: unknown;
 	export let prompt = '';
-	export let files = [];
+	export let files: unknown[] = [];
 	export let messageInput = null;
-
-	export let selectedToolIds = [];
-	export let selectedFilterIds = [];
-
+	export let selectedToolIds: string[] = [];
+	export let selectedFilterIds: string[] = [];
 	export let showCommands = false;
-
 	export let codeInterpreterEnabled = false;
 	export let webSearchEnabled = false;
-	type ThinkingMode = 'flash' | 'instant' | 'think' | 'search' | 'low' | 'medium' | 'high' | 'max';
 	export let reasoningEffort: ThinkingMode = 'instant';
-
-	export let onUpload: Function = (e) => {};
-	export let onSelect = (e) => {};
-	export let onChange = (e) => {};
-
-	export let toolServers = [];
-
+	export let onUpload: (event: unknown) => void = () => {};
+	export let onSelect: (event: unknown) => void = () => {};
+	export let onChange: (event: unknown) => void = () => {};
+	export let toolServers: unknown[] = [];
 	export let dragged = false;
 
-	let models = [];
+	let models: Model[] = [];
 	let selectedModelIdx = 0;
 
-	$: if (selectedModels.length > 0) {
-		selectedModelIdx = models.length - 1;
-	}
+	$: models = selectedModels
+		.map((id) => $availableModels.find((model) => model.id === id))
+		.filter((model): model is Model => Boolean(model));
+	$: selectedModelIdx = models.length > 0 ? Math.min(selectedModelIdx, models.length - 1) : 0;
+	$: selectedModel = models[selectedModelIdx];
+	$: selectedModelDescription = selectedModel?.info?.meta?.description ?? '';
+	$: selectedModelDescriptionHtml = marked.parse(
+		sanitizeResponseContent(selectedModelDescription).replaceAll('\n', '<br>')
+	);
 
-	$: models = selectedModels.map((id) => $_models.find((m) => m.id === id));
+	const refreshChats = async () => {
+		await chats.set(await getChatList(localStorage.token, $currentChatPage));
+		currentChatPage.set(1);
+	};
 </script>
 
 <div class="m-auto w-full max-w-6xl px-2 @2xl:px-20 translate-y-6 py-24 text-center">
@@ -79,14 +86,9 @@
 			{#if $selectedFolder}
 				<FolderTitle
 					folder={$selectedFolder}
-					onUpdate={async (folder) => {
-						await chats.set(await getChatList(localStorage.token, $currentChatPage));
-						currentChatPage.set(1);
-					}}
+					onUpdate={refreshChats}
 					onDelete={async () => {
-						await chats.set(await getChatList(localStorage.token, $currentChatPage));
-						currentChatPage.set(1);
-
+						await refreshChats();
 						selectedFolder.set(null);
 					}}
 				/>
@@ -112,7 +114,7 @@
 									>
 										<img
 											src={`${WEBUI_API_BASE_URL}/models/model/profile/image?id=${model?.id}&lang=${$i18n.language}`}
-											class=" size-9 @sm:size-10 rounded-full border-[1px] border-gray-100 dark:border-none"
+											class="size-9 @sm:size-10 rounded-full border-[1px] border-gray-100 dark:border-none"
 											alt=""
 											aria-hidden="true"
 											draggable="false"
@@ -124,18 +126,12 @@
 					</div>
 
 					<div
-						class=" text-3xl @sm:text-3xl line-clamp-1 flex items-center"
+						class="text-3xl @sm:text-3xl line-clamp-1 flex items-center"
 						in:fade={{ duration: 100 }}
 					>
-						{#if models[selectedModelIdx]?.name}
-							<Tooltip
-								content={models[selectedModelIdx]?.name}
-								placement="top"
-								className=" flex items-center "
-							>
-								<span class="line-clamp-1">
-									{models[selectedModelIdx]?.name}
-								</span>
+						{#if selectedModel?.name}
+							<Tooltip content={selectedModel.name} placement="top" className="flex items-center">
+								<span class="line-clamp-1">{selectedModel.name}</span>
 							</Tooltip>
 						{:else}
 							{$i18n.t('Hello, {{name}}', { name: $user?.name })}
@@ -145,40 +141,27 @@
 
 				<div class="flex mt-1 mb-2">
 					<div in:fade={{ duration: 100, delay: 50 }}>
-						{#if models[selectedModelIdx]?.info?.meta?.description ?? null}
-							<Tooltip
-								className=" w-fit"
-								content={marked.parse(
-									sanitizeResponseContent(
-										models[selectedModelIdx]?.info?.meta?.description ?? ''
-									).replaceAll('\n', '<br>')
-								)}
-								placement="top"
-							>
+						{#if selectedModelDescription}
+							<Tooltip className="w-fit" content={selectedModelDescriptionHtml} placement="top">
 								<div
 									class="mt-0.5 px-2 text-sm font-normal text-gray-500 dark:text-gray-400 line-clamp-2 max-w-xl markdown"
 								>
-									{@html marked.parse(
-										sanitizeResponseContent(
-											models[selectedModelIdx]?.info?.meta?.description ?? ''
-										).replaceAll('\n', '<br>')
-									)}
+									<!-- eslint-disable-next-line svelte/no-at-html-tags -->
+									{@html selectedModelDescriptionHtml}
 								</div>
 							</Tooltip>
 
-							{#if models[selectedModelIdx]?.info?.meta?.user}
+							{#if selectedModel?.info?.meta?.user}
 								<div class="mt-0.5 text-sm font-normal text-gray-400 dark:text-gray-500">
 									By
-									{#if models[selectedModelIdx]?.info?.meta?.user.community}
-										<a
-											href="https://openwebui.com/m/{models[selectedModelIdx]?.info?.meta?.user
-												.username}"
-											>{models[selectedModelIdx]?.info?.meta?.user.name
-												? models[selectedModelIdx]?.info?.meta?.user.name
-												: `@${models[selectedModelIdx]?.info?.meta?.user.username}`}</a
-										>
+									{#if selectedModel.info.meta.user.community}
+										<a href="https://openwebui.com/m/{selectedModel.info.meta.user.username}">
+											{selectedModel.info.meta.user.name
+												? selectedModel.info.meta.user.name
+												: `@${selectedModel.info.meta.user.username}`}
+										</a>
 									{:else}
-										{models[selectedModelIdx]?.info?.meta?.user.name}
+										{selectedModel.info.meta.user.name}
 									{/if}
 								</div>
 							{/if}
@@ -209,8 +192,8 @@
 					placeholder={$i18n.t('How can I help you today?')}
 					{onChange}
 					{onUpload}
-					on:submit={(e) => {
-						dispatch('submit', e.detail);
+					on:submit={(event) => {
+						dispatch('submit', event.detail);
 					}}
 				/>
 			</div>
@@ -229,7 +212,7 @@
 			<div class="mx-5">
 				<Suggestions
 					suggestionPrompts={atSelectedModel?.info?.meta?.suggestion_prompts ??
-						models[selectedModelIdx]?.info?.meta?.suggestion_prompts ??
+						selectedModel?.info?.meta?.suggestion_prompts ??
 						$config?.default_prompt_suggestions ??
 						[]}
 					inputValue={prompt}

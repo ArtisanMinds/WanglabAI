@@ -95,6 +95,7 @@ export const SUPPORTED_FILE_EXTENSIONS = [
 ];
 
 export const DEFAULT_CAPABILITIES = {
+	text: true,
 	vision: true,
 	file_upload: true,
 	web_search: true,

@@ -13,7 +13,7 @@
 
 	import { onMount, tick, getContext, createEventDispatcher } from 'svelte';
 
-	import { createPicker, getAuthToken } from '$lib/utils/google-drive-picker';
+	import { createPicker } from '$lib/utils/google-drive-picker';
 	import { pickAndDownloadFile } from '$lib/utils/onedrive-file-picker';
 
 	const dispatch = createEventDispatcher();
@@ -28,7 +28,6 @@
 		toolServers,
 		terminalServers,
 		user as _user,
-		showSettings,
 		selectedTerminalId
 	} from '$lib/stores';
 
@@ -51,7 +50,7 @@
 	import { getSessionUser } from '$lib/apis/auths';
 	import { getTools } from '$lib/apis/tools';
 
-	import { WEBUI_BASE_URL, WEBUI_API_BASE_URL, PASTED_TEXT_CHARACTER_LIMIT } from '$lib/constants';
+	import { WEBUI_API_BASE_URL, PASTED_TEXT_CHARACTER_LIMIT } from '$lib/constants';
 
 	import { createNoteHandler } from '../notes/utils';
 	import { getSuggestionRenderer } from '../common/RichTextInput/suggestions';
@@ -69,7 +68,6 @@
 
 	import XMark from '../icons/XMark.svelte';
 	import GlobeAlt from '../icons/GlobeAlt.svelte';
-	import Photo from '../icons/Photo.svelte';
 	import Wrench from '../icons/Wrench.svelte';
 	import Sparkles from '../icons/Sparkles.svelte';
 
@@ -81,10 +79,6 @@
 	import TokenArc from './MessageInput/TokenArc.svelte';
 	import Component from '../icons/Component.svelte';
 	import PlusAlt from '../icons/PlusAlt.svelte';
-	import Dropdown from '../common/Dropdown.svelte';
-
-	import { DropdownMenu } from 'bits-ui';
-	import { flyAndScale } from '$lib/utils/transitions';
 	import {
 		estimateFileTokens,
 		estimateTokens,
@@ -104,11 +98,11 @@
 
 	const i18n = getContext('i18n');
 
-	export let onUpload: Function = (e) => {};
-	export let onChange: Function = () => {};
+	export let onUpload: (event: unknown) => void = () => {};
+	export let onChange: (value: unknown) => void = () => {};
 
-	export let createMessagePair: Function;
-	export let stopResponse: Function;
+	export let createMessagePair: ((prompt: string) => void) | undefined;
+	export let stopResponse: (() => void) | undefined;
 
 	export let autoScroll = false;
 	export let generating = false;
@@ -117,7 +111,7 @@
 	$: uploadPending = files.some((f) => f.status === 'uploading');
 
 	export let atSelectedModel: Model | undefined = undefined;
-	export let selectedModels: [''];
+	export let selectedModels: string[] = [''];
 
 	let selectedModelIds = [];
 	$: selectedModelIds = atSelectedModel !== undefined ? [atSelectedModel.id] : selectedModels;
@@ -135,8 +129,41 @@
 	export let webSearchEnabled = false;
 	export let codeInterpreterEnabled = false;
 
-	type ThinkingMode = 'flash' | 'chat' | 'instant' | 'think' | 'search' | 'low' | 'medium' | 'high' | 'max';
-	const THINKING_ORDER: ThinkingMode[] = ['flash', 'chat', 'instant', 'think', 'search', 'low', 'medium', 'high', 'max'];
+	type ThinkingMode =
+		| 'flash'
+		| 'chat'
+		| 'instant'
+		| 'think'
+		| 'search'
+		| 'low'
+		| 'medium'
+		| 'high'
+		| 'xhigh'
+		| 'max';
+	const THINKING_ORDER: ThinkingMode[] = [
+		'flash',
+		'chat',
+		'instant',
+		'think',
+		'search',
+		'low',
+		'medium',
+		'high',
+		'xhigh',
+		'max'
+	];
+	const THINKING_ORDER_INDEX: Record<ThinkingMode, number> = {
+		flash: 0,
+		chat: 1,
+		instant: 2,
+		think: 3,
+		search: 4,
+		low: 5,
+		medium: 6,
+		high: 7,
+		xhigh: 8,
+		max: 8
+	};
 
 	export let reasoningEffort: ThinkingMode = 'instant';
 
@@ -151,19 +178,35 @@
 		return 'instant';
 	};
 
+	const resolveThinkingAlias = (value: ThinkingMode, allowed: ThinkingMode[]): ThinkingMode => {
+		if (allowed.includes(value)) {
+			return value;
+		}
+
+		if (value === 'max' && allowed.includes('xhigh')) return 'xhigh';
+		if (value === 'xhigh' && allowed.includes('max')) return 'max';
+
+		return value;
+	};
+
 	const sortThinkingModes = (modes: unknown[]): ThinkingMode[] => {
 		const normalized = modes.map(normalizeThinkingMode);
 		const unique = Array.from(new Set(normalized));
-		return unique.sort((a, b) => THINKING_ORDER.indexOf(a) - THINKING_ORDER.indexOf(b));
+		return unique.sort((a, b) => THINKING_ORDER_INDEX[a] - THINKING_ORDER_INDEX[b]);
 	};
 
 	const clampThinkingMode = (desired: ThinkingMode, allowed: ThinkingMode[]) => {
-		const desiredIdx = THINKING_ORDER.indexOf(desired);
+		const resolvedDesired = resolveThinkingAlias(desired, allowed);
+		if (allowed.includes(resolvedDesired)) {
+			return resolvedDesired;
+		}
+
+		const desiredIdx = THINKING_ORDER_INDEX[resolvedDesired];
 		let best: ThinkingMode | null = null;
 		let bestIdx = -1;
 
 		for (const opt of allowed) {
-			const idx = THINKING_ORDER.indexOf(opt);
+			const idx = THINKING_ORDER_INDEX[opt];
 			if (idx <= desiredIdx && idx > bestIdx) {
 				best = opt;
 				bestIdx = idx;
@@ -173,22 +216,40 @@
 		return (best ?? allowed[0] ?? 'instant') as ThinkingMode;
 	};
 
+	type ProviderAwareModel = Model & {
+		thinking_modes?: unknown[];
+		thinking_default?: unknown;
+		has_user_valves?: boolean;
+		info?: Model['info'] & {
+			meta?: Model['info'] extends { meta?: infer M }
+				? M & { thinking_modes?: unknown[]; thinking_default?: unknown }
+				: { thinking_modes?: unknown[]; thinking_default?: unknown };
+		};
+	};
+
+	const getThinkingModesFromModel = (model: ProviderAwareModel | null) =>
+		sortThinkingModes(model?.thinking_modes ?? model?.info?.meta?.thinking_modes ?? []);
+
+	const getThinkingDefaultFromModel = (model: ProviderAwareModel | null, options: ThinkingMode[]) =>
+		normalizeThinkingMode(
+			model?.thinking_default ?? model?.info?.meta?.thinking_default ?? options[0] ?? 'none'
+		);
+
+	const hasModelUserValves = (model: ProviderAwareModel | null) => Boolean(model?.has_user_valves);
+
 	$: selectedThinkingModelId = selectedModelIds.length === 1 ? selectedModelIds[0] : null;
 	$: selectedThinkingModel = selectedThinkingModelId
-		? $models.find((m) => m.id === selectedThinkingModelId)
+		? (($models.find((m) => m.id === selectedThinkingModelId) as ProviderAwareModel | undefined) ??
+			null)
 		: null;
-	$: isThinkingPipeModel = !!(selectedThinkingModel && (selectedThinkingModel as any).pipe);
-
-	$: thinkingModesFromModel = sortThinkingModes(
-		((selectedThinkingModel as any)?.thinking_modes ??
-			(selectedThinkingModel as any)?.info?.meta?.thinking_modes ??
-			[]) as unknown[]
-	);
+	$: thinkingModesFromModel = getThinkingModesFromModel(selectedThinkingModel);
 
 	$: thinkingOptions = thinkingModesFromModel;
+	$: thinkingDefault = getThinkingDefaultFromModel(selectedThinkingModel, thinkingOptions);
+	$: selectedThinkingModelHasUserValves = hasModelUserValves(selectedThinkingModel);
 
 	$: if (thinkingOptions.length > 0) {
-		reasoningEffort = normalizeThinkingMode(reasoningEffort);
+		reasoningEffort = resolveThinkingAlias(normalizeThinkingMode(reasoningEffort), thinkingOptions);
 		if (!thinkingOptions.includes(reasoningEffort)) {
 			reasoningEffort = clampThinkingMode(reasoningEffort, thinkingOptions);
 		}
@@ -196,7 +257,7 @@
 
 	let showTerminalMenu = false;
 
-	export let messageQueue: { id: string; prompt: string; files: any[] }[] = [];
+	export let messageQueue: { id: string; prompt: string; files: unknown[] }[] = [];
 	export let onQueueSendNow: (id: string) => void = () => {};
 	export let onQueueEdit: (id: string) => void = () => {};
 	export let onQueueDelete: (id: string) => void = () => {};
@@ -204,9 +265,9 @@
 	let inputContent = null;
 
 	let showInputVariablesModal = false;
-	let inputVariablesModalCallback = (variableValues) => {};
-	let inputVariables = {};
-	let inputVariableValues = {};
+	let inputVariablesModalCallback: (variableValues: Record<string, string>) => void = () => {};
+	let inputVariables: Record<string, string> = {};
+	let inputVariableValues: Record<string, string> = {};
 
 	let showValvesModal = false;
 	let selectedValvesType = 'tool'; // 'tool' or 'function'
@@ -262,13 +323,11 @@
 		{
 			content: unknown;
 			imageAttachmentKey: string;
-			usageTokens: number;
-			useUsageTokens: boolean;
 			tokens: number;
 		}
 	>();
 	$: promptTokens = estimateTokens(prompt);
-	function _estimateFileTokens(f: any): number {
+	function _estimateFileTokens(f: Record<string, unknown> | null | undefined): number {
 		if (!f || typeof f !== 'object') {
 			return estimateFileTokens(f);
 		}
@@ -295,12 +354,11 @@
 		f._estimatedTokens = cached.tokens;
 		return cached.tokens;
 	}
-	function _estimateMessageTokens(msg: any): number {
+	function _estimateMessageTokens(msg: Record<string, unknown> | null | undefined): number {
 		if (!msg || typeof msg !== 'object') {
 			return estimateTokens(msg?.content ?? '');
 		}
 
-		const hasMergedContent = msg?.merged?.content != null;
 		const content = msg?.merged?.content ?? msg?.content ?? '';
 		const hasEmbeddedImageParts =
 			Array.isArray(content) && content.some((part) => part?.type === 'image_url');
@@ -315,35 +373,18 @@
 					`${file?.id ?? file?.itemId ?? file?.url ?? file?.name ?? ''}:${imageFileTokens[index]}`
 			)
 			.join('|');
-		const usageTokens = Number(msg?.usage?.completion_tokens ?? 0);
-		const useUsageTokens =
-			msg?.done === true &&
-			!hasMergedContent &&
-			usageTokens > 0 &&
-			imageAttachmentKey === '' &&
-			!Array.isArray(content);
 
 		const cached = messageTokenCache.get(msg);
-		if (
-			cached &&
-			cached.content === content &&
-			cached.imageAttachmentKey === imageAttachmentKey &&
-			cached.usageTokens === usageTokens &&
-			cached.useUsageTokens === useUsageTokens
-		) {
+		if (cached && cached.content === content && cached.imageAttachmentKey === imageAttachmentKey) {
 			msg._estimatedTokens = cached.tokens;
 			return cached.tokens;
 		}
 
-		const tokens = useUsageTokens
-			? usageTokens
-			: estimateTokens(content) + imageFileTokens.reduce((sum, t) => sum + t, 0);
+		const tokens = estimateTokens(content) + imageFileTokens.reduce((sum, t) => sum + t, 0);
 
 		messageTokenCache.set(msg, {
 			content,
 			imageAttachmentKey,
-			usageTokens,
-			useUsageTokens,
 			tokens
 		});
 		msg._estimatedTokens = tokens;
@@ -403,7 +444,7 @@
 
 	const textVariableHandler = async (text: string) => {
 		if (text.includes('{{CLIPBOARD}}')) {
-			const clipboardText = await navigator.clipboard.readText().catch((err) => {
+			const clipboardText = await navigator.clipboard.readText().catch(() => {
 				toast.error($i18n.t('Failed to read clipboard contents'));
 				return '{{CLIPBOARD}}';
 			});
@@ -433,7 +474,7 @@
 			let location;
 			try {
 				location = await getUserPosition();
-			} catch (error) {
+			} catch {
 				toast.error($i18n.t('Location access not allowed'));
 				location = 'LOCATION_UNKNOWN';
 			}
@@ -522,7 +563,7 @@
 		return text;
 	};
 
-	const replaceVariables = (variables: Record<string, any>) => {
+	const replaceVariables = (variables: Record<string, string>) => {
 		const chatInput = document.getElementById('chat-input');
 
 		if (chatInput) {
@@ -598,7 +639,6 @@
 			const words = extractCurlyBraceWords(prompt);
 
 			if (words.length > 0) {
-				const word = words.at(0);
 				await tick();
 			} else {
 				chatInput.scrollTop = chatInput.scrollHeight;
@@ -643,11 +683,9 @@
 		return false;
 	}
 
-	let chatInputContainerElement;
 	let chatInputElement;
 
 	let filesInputElement;
-	let commandsElement;
 
 	let inputFiles;
 
@@ -656,7 +694,6 @@
 	export let dragged = false;
 	let shiftKey = false;
 
-	let user = null;
 	export let placeholder = '';
 
 	let activeSelectedModels = [];
@@ -1123,7 +1160,7 @@
 				char: '$',
 				render: getSuggestionRenderer(CommandSuggestionList, {
 					i18n,
-					onSelect: (e) => {
+					onSelect: () => {
 						document.getElementById('chat-input')?.focus();
 					},
 
@@ -1290,7 +1327,7 @@
 								document.getElementById('chat-input')?.focus();
 							}}
 							onConfirm={async (data) => {
-								const { text, filename } = data;
+								const { text } = data;
 
 								recording = false;
 
@@ -1456,8 +1493,7 @@
 													files.splice(fileIdx, 1);
 													files = files;
 												}}
-												on:click={() => {
-												}}
+												on:click={() => {}}
 											/>
 										{/if}
 									{/each}
@@ -1532,7 +1568,7 @@
 															history?.currentId
 																? createMessagesList(history, history.currentId)
 																: null
-														).catch((error) => {
+														).catch(() => {
 															return null;
 														});
 
@@ -1664,7 +1700,8 @@
 										uploadFilesHandler={() => {
 											filesInputElement.accept =
 												fileUploadCapableModels.length === activeSelectedModels.length &&
-												($_user?.role === 'admin' || ($_user?.permissions?.chat?.file_upload ?? true))
+												($_user?.role === 'admin' ||
+													($_user?.permissions?.chat?.file_upload ?? true))
 													? ''
 													: 'image/*';
 											filesInputElement.click();
@@ -1677,13 +1714,12 @@
 														type: fileData.blob.type
 													});
 													await uploadFileHandler(file);
-												} else {
 												}
 											} catch (error) {
 												console.error('Google Drive Error:', error);
 												toast.error(
 													$i18n.t('Error accessing Google Drive: {{error}}', {
-														error: error.message
+														error: error instanceof Error ? error.message : String(error)
 													})
 												);
 											}
@@ -1696,7 +1732,6 @@
 														type: fileData.blob.type || 'application/octet-stream'
 													});
 													await uploadFileHandler(file);
-												} else {
 												}
 											} catch (error) {
 												console.error('OneDrive Error:', error);
@@ -1757,15 +1792,16 @@
 									{/if}
 
 									{#if selectedModelIds.length === 1}
-										{#if isThinkingPipeModel && thinkingOptions.length > 0}
+										{#if thinkingOptions.length > 0}
 											<div class="ml-1 flex gap-1.5">
 												<ThinkingModeSelector
 													bind:reasoningEffort
 													options={thinkingOptions}
 													modelId={selectedThinkingModelId}
+													defaultOption={thinkingDefault}
 												/>
 											</div>
-										{:else if selectedThinkingModel && (selectedThinkingModel as any).has_user_valves}
+										{:else if selectedThinkingModelHasUserValves}
 											<div class="ml-1 flex gap-1.5">
 												<Tooltip content={$i18n.t('Valves')} placement="top">
 													<button
@@ -1955,9 +1991,9 @@
 													? $i18n.t('context exceeds limit')
 													: files.length > 0 && !hasPromptText
 														? $i18n.t('Please enter a prompt to accompany your files')
-													: uploadPending
-														? $i18n.t('Waiting for upload...')
-														: $i18n.t('Send message')}
+														: uploadPending
+															? $i18n.t('Waiting for upload...')
+															: $i18n.t('Send message')}
 											>
 												<button
 													id="send-message-button"
@@ -1993,6 +2029,7 @@
 
 						{#if $config?.license_metadata?.input_footer}
 							<div class="text-xs text-gray-500 text-center marked">
+								<!-- eslint-disable-next-line svelte/no-at-html-tags -->
 								{@html DOMPurify.sanitize(marked($config?.license_metadata?.input_footer))}
 							</div>
 						{:else}

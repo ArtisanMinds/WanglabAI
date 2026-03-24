@@ -4,7 +4,6 @@ import logging
 import asyncio
 import sys
 
-from aiocache import cached
 from fastapi import Request
 
 from open_webui.socket.utils import RedisDict
@@ -22,6 +21,7 @@ from open_webui.utils.plugin import (
     load_function_module_by_id,
     get_function_module_from_cache,
 )
+from open_webui.utils.model_cache import invalidate_model_caches
 
 from open_webui.config import (
     BYPASS_ADMIN_ACCESS_CONTROL,
@@ -56,7 +56,12 @@ async def fetch_openai_models(request: Request, user: UserModel = None):
     return openai_response["data"]
 
 
-async def get_all_base_models(request: Request, user: UserModel = None):
+async def get_all_base_models(
+    request: Request, user: UserModel = None, refresh: bool = False
+):
+    if refresh:
+        await invalidate_model_caches(request)
+
     openai_task = (
         fetch_openai_models(request, user)
         if request.app.state.config.ENABLE_OPENAI_API
@@ -84,7 +89,7 @@ async def get_all_models(request, refresh: bool = False, user: UserModel = None)
     ):
         base_models = request.app.state.BASE_MODELS
     else:
-        base_models = await get_all_base_models(request, user=user)
+        base_models = await get_all_base_models(request, user=user, refresh=refresh)
         request.app.state.BASE_MODELS = base_models
 
     # deep copy the base models to avoid modifying the original list

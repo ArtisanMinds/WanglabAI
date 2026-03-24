@@ -10,7 +10,6 @@
 	import Modal from '$lib/components/common/Modal.svelte';
 	import Plus from '$lib/components/icons/Plus.svelte';
 	import Minus from '$lib/components/icons/Minus.svelte';
-	import PencilSolid from '$lib/components/icons/PencilSolid.svelte';
 	import SensitiveInput from '$lib/components/common/SensitiveInput.svelte';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import Switch from '$lib/components/common/Switch.svelte';
@@ -19,8 +18,8 @@
 	import XMark from '$lib/components/icons/XMark.svelte';
 	import Textarea from './common/Textarea.svelte';
 
-	export let onSubmit: Function = () => {};
-	export let onDelete: Function = () => {};
+	export let onSubmit: (connection: unknown) => Promise<void> | void = () => {};
+	export let onDelete: () => void = () => {};
 
 	export let show = false;
 	export let edit = false;
@@ -35,13 +34,8 @@
 	let auth_type = 'bearer';
 
 	let connectionType = 'external';
-	let azure = false;
-	$: azure =
-		(url.includes('azure.') || url.includes('cognitive.microsoft.com')) && !direct ? true : false;
 
-	let prefixId = '';
 	let enable = true;
-	let apiVersion = '';
 	let apiType = ''; // '' = chat completions (default), 'responses' = Responses API
 
 	let headers = '';
@@ -52,6 +46,12 @@
 	let modelIds = [];
 
 	let loading = false;
+
+	const getNormalizedModelIds = () => {
+		const draft = modelId.trim();
+		const next = draft ? [...modelIds, draft] : [...modelIds];
+		return next.map((value) => value.trim()).filter(Boolean);
+	};
 
 	const verifyOllamaHandler = async () => {
 		// remove trailing slash from url
@@ -70,8 +70,7 @@
 	};
 
 	const verifyOpenAIHandler = async () => {
-		// remove trailing slash from url
-		url = url.replace(/\/$/, '');
+		url = normalizeConnectionUrl(url);
 
 		let _headers = null;
 
@@ -83,7 +82,7 @@
 					throw new Error('Headers must be a valid JSON object');
 				}
 				headers = JSON.stringify(_headers, null, 2);
-			} catch (error) {
+			} catch {
 				toast.error($i18n.t('Headers must be a valid JSON object'));
 				return;
 			}
@@ -96,9 +95,8 @@
 				key,
 				config: {
 					auth_type,
-					azure: azure,
-					api_version: apiVersion,
-					...(_headers ? { headers: _headers } : {})
+					...(_headers ? { headers: _headers } : {}),
+					...(apiType ? { api_type: apiType } : {})
 				}
 			},
 			direct
@@ -120,11 +118,34 @@
 	};
 
 	const addModelHandler = () => {
-		if (modelId) {
-			modelIds = [...modelIds, modelId];
+		const value = modelId.trim();
+		if (value) {
+			modelIds = [...modelIds, value];
 			modelId = '';
 		}
 	};
+
+	const normalizeConnectionUrl = (input: string) => {
+		return (input || '').trim().replace(/\/+$/, '');
+	};
+
+	$: modelFieldLabel =
+		apiType === 'gemini' || apiType === 'anthropic' || apiType === 'responses' || apiType === 'mix_think'
+			? $i18n.t('Model Mapping')
+			: $i18n.t('Model IDs');
+
+	$: modelFieldPlaceholder =
+		apiType === 'gemini'
+			? 'Gemini 3.1;gemini-3.1-flash;gemini-3.1-pro-chat;gemini-3.1-pro-preview,low,medium,high'
+			: apiType === 'anthropic'
+				? 'Claude sonnet 4.6;claude-sonnet-4-6-chat;claude-sonnet-4-6,low,medium,high'
+				: apiType === 'responses'
+					? 'ChatGPT 5.4;gpt-5.4,none,low,medium,high,max'
+					: apiType === 'mix_think'
+						? 'Deepseek;deepseek-chat;deepseek-reasoner'
+						: $i18n.t('Add a model ID');
+
+	$: modelFieldTooltip = modelFieldPlaceholder !== $i18n.t('Add a model ID') ? modelFieldPlaceholder : '';
 
 	const submitHandler = async () => {
 		loading = true;
@@ -135,28 +156,6 @@
 			return;
 		}
 
-		if (azure) {
-			if (!apiVersion) {
-				loading = false;
-
-				toast.error($i18n.t('API Version is required'));
-				return;
-			}
-
-			if (!key && !['azure_ad', 'microsoft_entra_id'].includes(auth_type)) {
-				loading = false;
-
-				toast.error($i18n.t('Key is required'));
-				return;
-			}
-
-			if (modelIds.length === 0) {
-				loading = false;
-				toast.error($i18n.t('Deployment names are required for Azure OpenAI'));
-				return;
-			}
-		}
-
 		if (headers) {
 			try {
 				const _headers = JSON.parse(headers);
@@ -164,14 +163,14 @@
 					throw new Error('Headers must be a valid JSON object');
 				}
 				headers = JSON.stringify(_headers, null, 2);
-			} catch (error) {
+			} catch {
 				toast.error($i18n.t('Headers must be a valid JSON object'));
 				return;
 			}
 		}
 
-		// remove trailing slash from url
-		url = url.replace(/\/$/, '');
+		url = normalizeConnectionUrl(url);
+		modelIds = getNormalizedModelIds();
 
 		const connection = {
 			url,
@@ -179,12 +178,10 @@
 			config: {
 				enable: enable,
 				tags: tags,
-				prefix_id: prefixId,
 				model_ids: modelIds,
 				connection_type: connectionType,
 				auth_type,
 				headers: headers ? JSON.parse(headers) : undefined,
-				...(!ollama && azure ? { azure: true, api_version: apiVersion } : {}),
 				...(apiType ? { api_type: apiType } : {})
 			}
 		};
@@ -197,7 +194,6 @@
 		url = '';
 		key = '';
 		auth_type = 'bearer';
-		prefixId = '';
 		tags = [];
 		modelIds = [];
 	};
@@ -214,15 +210,12 @@
 
 			enable = connection.config?.enable ?? true;
 			tags = connection.config?.tags ?? [];
-			prefixId = connection.config?.prefix_id ?? '';
 			modelIds = connection.config?.model_ids ?? [];
 
 			if (ollama) {
 				connectionType = connection.config?.connection_type ?? 'local';
 			} else {
 				connectionType = connection.config?.connection_type ?? 'external';
-				azure = connection.config?.azure ?? false;
-				apiVersion = connection.config?.api_version ?? '';
 				apiType = connection.config?.api_type ?? '';
 			}
 		}
@@ -268,25 +261,28 @@
 					}}
 				>
 					<div class="px-1">
-						{#if !direct}
+						{#if ollama && !direct}
 							<div class="flex gap-2">
 								<div class="flex w-full justify-between items-center">
 									<div class=" text-xs text-gray-500">{$i18n.t('Connection Type')}</div>
 
-									<div class="">
-										<button
-											on:click={() => {
-												connectionType = connectionType === 'local' ? 'external' : 'local';
-											}}
-											type="button"
-											class=" text-xs text-gray-700 dark:text-gray-300"
+									<div class="flex items-center gap-2">
+										<span
+											class={`text-xs transition ${
+												connectionType === 'local'
+													? 'text-gray-700 dark:text-gray-300'
+													: 'text-gray-400 dark:text-gray-500'
+											}`}
 										>
-											{#if connectionType === 'local'}
-												{$i18n.t('Local')}
-											{:else}
-												{$i18n.t('External')}
-											{/if}
-										</button>
+											{$i18n.t('Local')}
+										</span>
+										<Switch
+											id="connection-type-toggle"
+											state={connectionType === 'local'}
+											on:change={(e) => {
+												connectionType = e.detail ? 'local' : 'external';
+											}}
+										/>
 									</div>
 								</div>
 							</div>
@@ -315,13 +311,13 @@
 
 									{#if !ollama}
 										<datalist id="suggestions">
-											<option value="https://api.openai.com/v1"></option>
-											<option value="https://api.anthropic.com/v1"></option>
-											<option value="https://generativelanguage.googleapis.com/v1beta/openai"></option>
-											<option value="https://api.mistral.ai/v1"></option>
-											<option value="https://api.groq.com/openai/v1"></option>
-											<option value="https://openrouter.ai/api/v1"></option>
-											<option value="https://api.x.ai/v1"></option>
+											<option value="https://api.openai.com"></option>
+											<option value="https://api.anthropic.com"></option>
+											<option value="https://generativelanguage.googleapis.com"></option>
+											<option value="https://api.mistral.ai"></option>
+											<option value="https://api.groq.com/openai"></option>
+											<option value="https://openrouter.ai/api"></option>
+											<option value="https://api.x.ai"></option>
 										</datalist>
 									{/if}
 								</div>
@@ -384,9 +380,6 @@
 												<option value="session">{$i18n.t('Session')}</option>
 												{#if !direct}
 													<option value="system_oauth">{$i18n.t('OAuth')}</option>
-													{#if azure}
-														<option value="microsoft_entra_id">{$i18n.t('Entra ID')}</option>
-													{/if}
 												{/if}
 											{/if}
 										</select>
@@ -416,12 +409,6 @@
 												class={`text-xs self-center translate-y-[1px] ${($settings?.highContrastMode ?? false) ? 'text-gray-800 dark:text-gray-100' : 'text-gray-500'}`}
 											>
 												{$i18n.t('Forwards system user OAuth access token to authenticate')}
-											</div>
-										{:else if ['azure_ad', 'microsoft_entra_id'].includes(auth_type)}
-											<div
-												class={`text-xs self-center translate-y-[1px] ${($settings?.highContrastMode ?? false) ? 'text-gray-800 dark:text-gray-100' : 'text-gray-500'}`}
-											>
-												{$i18n.t('Uses DefaultAzureCredential to authenticate')}
 											</div>
 										{/if}
 									</div>
@@ -458,82 +445,6 @@
 							</div>
 						{/if}
 
-						<div class="flex gap-2 mt-2">
-							<div class="flex flex-col w-full">
-								<label
-									for="prefix-id-input"
-									class={`mb-0.5 text-xs text-gray-500
-								${($settings?.highContrastMode ?? false) ? 'text-gray-800 dark:text-gray-100' : ''}`}
-									>{$i18n.t('Prefix ID')}</label
-								>
-
-								<div class="flex-1">
-									<Tooltip
-										content={$i18n.t(
-											'Prefix ID is used to avoid conflicts with other connections by adding a prefix to the model IDs - leave empty to disable'
-										)}
-									>
-										<input
-											class={`w-full text-sm bg-transparent ${($settings?.highContrastMode ?? false) ? 'placeholder:text-gray-700 dark:placeholder:text-gray-100' : 'outline-hidden placeholder:text-gray-300 dark:placeholder:text-gray-700'}`}
-											type="text"
-											id="prefix-id-input"
-											bind:value={prefixId}
-											placeholder={$i18n.t('Prefix ID')}
-											autocomplete="off"
-										/>
-									</Tooltip>
-								</div>
-							</div>
-						</div>
-
-						{#if !ollama && !direct}
-							<div class="flex flex-row justify-between items-center w-full mt-2">
-								<label
-									for="prefix-id-input"
-									class={`mb-0.5 text-xs text-gray-500
-								${($settings?.highContrastMode ?? false) ? 'text-gray-800 dark:text-gray-100' : ''}`}
-									>{$i18n.t('Provider Type')}</label
-								>
-
-								<div>
-									<button
-										on:click={() => {
-											azure = !azure;
-										}}
-										type="button"
-										class=" text-xs text-gray-700 dark:text-gray-300"
-									>
-										{azure ? $i18n.t('Azure OpenAI') : $i18n.t('OpenAI')}
-									</button>
-								</div>
-							</div>
-						{/if}
-
-						{#if azure}
-							<div class="flex gap-2 mt-2">
-								<div class="flex flex-col w-full">
-									<label
-										for="api-version-input"
-										class={`mb-0.5 text-xs text-gray-500
-								${($settings?.highContrastMode ?? false) ? 'text-gray-800 dark:text-gray-100' : ''}`}
-										>{$i18n.t('API Version')}</label
-									>
-
-									<div class="flex-1">
-										<input
-											id="api-version-input"
-											class={`w-full text-sm bg-transparent ${($settings?.highContrastMode ?? false) ? 'placeholder:text-gray-700 dark:placeholder:text-gray-100' : 'outline-hidden placeholder:text-gray-300 dark:placeholder:text-gray-700'}`}
-											type="text"
-											bind:value={apiVersion}
-											placeholder={$i18n.t('API Version')}
-											autocomplete="off"
-											required
-										/>
-									</div>
-								</div>
-							</div>
-						{/if}
-
 						{#if !ollama && !direct}
 							<div class="flex flex-row justify-between items-center w-full mt-1">
 								<label
@@ -546,25 +457,22 @@
 								<div>
 									<button
 										on:click={() => {
-											apiType = apiType === 'responses' ? '' : 'responses';
+											const types = ['', 'responses', 'anthropic', 'gemini', 'mix_think'];
+											const idx = types.indexOf(apiType);
+											apiType = types[(idx + 1) % types.length];
 										}}
 										type="button"
 										id="api-type-toggle"
 										class=" text-xs text-gray-700 dark:text-gray-300"
 									>
 										{#if apiType === 'responses'}
-											<Tooltip
-												className="flex items-center gap-1"
-												content={$i18n.t(
-													'This feature is currently experimental and may not work as expected.'
-												)}
-											>
-												<span class=" text-gray-400 dark:text-gray-600"
-													>{$i18n.t('Experimental')}</span
-												>
-
-												{$i18n.t('Responses')}
-											</Tooltip>
+											{$i18n.t('OpenAI Responses')}
+										{:else if apiType === 'anthropic'}
+											{$i18n.t('Claude Message')}
+										{:else if apiType === 'gemini'}
+											{$i18n.t('Google Gemini')}
+										{:else if apiType === 'mix_think'}
+											{$i18n.t('Mix Think')}
 										{:else}
 											{$i18n.t('Chat Completions')}
 										{/if}
@@ -579,7 +487,7 @@
 									class={`mb-0.5 text-xs text-gray-500
 								${($settings?.highContrastMode ?? false) ? 'text-gray-800 dark:text-gray-100' : ''}`}
 								>
-									{$i18n.t('Model IDs')}
+									{modelFieldLabel}
 								</div>
 							</div>
 
@@ -606,43 +514,42 @@
 										</li>
 									{/each}
 								</ul>
-							{:else}
-								<div
-									class={`text-gray-500 text-xs text-center py-2 px-10
-								${($settings?.highContrastMode ?? false) ? 'text-gray-800 dark:text-gray-100' : ''}`}
-								>
-									{#if ollama}
-										{$i18n.t('Leave empty to include all models from "{{url}}/api/tags" endpoint', {
-											url: url
-										})}
-									{:else if azure}
-										{$i18n.t('Deployment names are required for Azure OpenAI')}
-										<!-- {$i18n.t('Leave empty to include all models from "{{url}}" endpoint', {
-											url: `${url}/openai/deployments`
-										})} -->
-									{:else}
-										{$i18n.t('Leave empty to include all models from "{{url}}/models" endpoint', {
-											url: url
-										})}
-									{/if}
-								</div>
 							{/if}
 						</div>
 
-						<div class="flex items-center">
-							<label class="sr-only" for="add-model-id-input">{$i18n.t('Add a model ID')}</label>
-							<input
-								class="w-full py-1 text-sm rounded-lg bg-transparent {modelId
-									? ''
-									: 'text-gray-500'} {($settings?.highContrastMode ?? false)
-									? 'dark:placeholder:text-gray-100 placeholder:text-gray-700'
-									: 'placeholder:text-gray-300 dark:placeholder:text-gray-700 outline-hidden'}"
-								bind:value={modelId}
-								id="add-model-id-input"
-								placeholder={$i18n.t('Add a model ID')}
-							/>
+						{#if modelIds.length === 0}
+							<div
+								class="text-gray-500 text-xs text-center py-2 px-10"
+							>
+								{#if ollama}
+									{$i18n.t('Leave empty to include all models from "{{url}}/api/tags" endpoint', {
+										url: url
+									})}
+								{:else}
+									{$i18n.t('Leave empty to include all models from "{{url}}/models" endpoint', {
+										url: url
+									})}
+								{/if}
+							</div>
+						{/if}
 
-							<div>
+						<div class="flex gap-2 w-full justify-between items-center">
+							<label class="sr-only" for="add-model-id-input">{$i18n.t('Add a model ID')}</label>
+							<div class="text-sm flex-1 py-1 rounded-lg">
+								<Tooltip content={modelId.trim() ? '' : modelFieldTooltip}>
+									<input
+										class="w-full text-sm bg-transparent {modelId
+											? ''
+											: 'text-gray-500'} {($settings?.highContrastMode ?? false)
+											? 'dark:placeholder:text-gray-100 placeholder:text-gray-700'
+											: 'placeholder:text-gray-300 dark:placeholder:text-gray-700 outline-hidden'}"
+										bind:value={modelId}
+										id="add-model-id-input"
+										placeholder={modelFieldPlaceholder}
+									/>
+								</Tooltip>
+							</div>
+							<div class="shrink-0">
 								<button
 									type="button"
 									aria-label={$i18n.t('Add')}

@@ -3,6 +3,10 @@ import logging
 import ftfy
 import sys
 import json
+import re
+import zipfile
+from html import unescape
+from xml.etree import ElementTree as ET
 
 from azure.identity import DefaultAzureCredential
 from langchain_community.document_loaders import (
@@ -34,6 +38,11 @@ from open_webui.env import GLOBAL_LOG_LEVEL, REQUESTS_VERIFY
 
 logging.basicConfig(stream=sys.stdout, level=GLOBAL_LOG_LEVEL)
 log = logging.getLogger(__name__)
+
+DOCX_FALLBACK_PATH_RE = re.compile(
+    r"^word/(document|header\d*|footer\d*|footnotes|endnotes|comments)\.xml$"
+)
+DOCX_XML_NS = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
 
 known_source_ext = [
     "go",
@@ -182,6 +191,85 @@ class DoclingLoader:
                 except Exception:
                     error_msg += f" - {r.text}"
             raise Exception(f"Error calling Docling: {error_msg}")
+
+
+def _extract_docx_xml_text(file_path: str) -> str:
+    sections: list[str] = []
+
+    with zipfile.ZipFile(file_path) as archive:
+        docx_names = [
+            name
+            for name in archive.namelist()
+            if DOCX_FALLBACK_PATH_RE.match(name)
+        ]
+
+        for name in sorted(docx_names):
+            try:
+                xml_bytes = archive.read(name)
+            except Exception:
+                continue
+
+            try:
+                root = ET.fromstring(xml_bytes)
+            except ET.ParseError:
+                continue
+
+            paragraphs: list[str] = []
+            for paragraph in root.findall(".//w:p", DOCX_XML_NS):
+                parts: list[str] = []
+                for node in paragraph.iter():
+                    tag = node.tag.split("}", 1)[-1]
+                    if tag == "t" and node.text:
+                        parts.append(node.text)
+                    elif tag == "tab":
+                        parts.append("\t")
+                    elif tag in {"br", "cr"}:
+                        parts.append("\n")
+
+                text = unescape("".join(parts)).strip()
+                if text:
+                    paragraphs.append(text)
+
+            section_text = "\n\n".join(paragraphs).strip()
+            if section_text:
+                sections.append(section_text)
+
+    return "\n\n".join(sections).strip()
+
+
+class FallbackDocxLoader:
+    def __init__(self, file_path: str):
+        self.file_path = file_path
+
+    def load(self) -> list[Document]:
+        docs: list[Document] = []
+
+        try:
+            docs = Docx2txtLoader(self.file_path).load()
+        except Exception as exc:
+            log.info("Docx2txt extraction failed for %s: %s", self.file_path, exc)
+
+        extracted_text = "\n\n".join(
+            doc.page_content.strip()
+            for doc in docs
+            if getattr(doc, "page_content", "").strip()
+        ).strip()
+
+        fallback_text = ""
+        try:
+            fallback_text = _extract_docx_xml_text(self.file_path)
+        except Exception as exc:
+            log.info("DOCX XML fallback failed for %s: %s", self.file_path, exc)
+
+        if fallback_text and len(fallback_text) > len(extracted_text):
+            return [
+                Document(
+                    page_content=fallback_text,
+                    metadata={"loader": "docx_xml_fallback"},
+                )
+            ]
+
+        return docs
 
 
 class Loader:
@@ -385,7 +473,7 @@ class Loader:
                 == "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
                 or file_ext == "docx"
             ):
-                loader = Docx2txtLoader(file_path)
+                loader = FallbackDocxLoader(file_path)
             elif file_content_type in [
                 "application/vnd.ms-excel",
                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

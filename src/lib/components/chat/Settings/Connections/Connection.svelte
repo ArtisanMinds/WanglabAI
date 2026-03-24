@@ -1,11 +1,10 @@
 <script lang="ts">
-	import { getContext, tick } from 'svelte';
+	import { getContext } from 'svelte';
 	const i18n = getContext('i18n');
 
 	import { settings } from '$lib/stores';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import Switch from '$lib/components/common/Switch.svelte';
-	import SensitiveInput from '$lib/components/common/SensitiveInput.svelte';
 	import Cog6 from '$lib/components/icons/Cog6.svelte';
 	import AddConnectionModal from '$lib/components/AddConnectionModal.svelte';
 	import ConfirmDialog from '$lib/components/common/ConfirmDialog.svelte';
@@ -21,6 +20,36 @@
 
 	let showConfigModal = false;
 	let showDeleteConfirmDialog = false;
+
+	const getInterfaceLabel = (apiType) => {
+		switch (apiType) {
+			case 'responses':
+				return $i18n.t('OpenAI Responses');
+			case 'anthropic':
+				return $i18n.t('Claude Message');
+			case 'gemini':
+				return $i18n.t('Google Gemini');
+			case 'mix_think':
+				return $i18n.t('Mix Think');
+			default:
+				return $i18n.t('Chat Completions');
+		}
+	};
+
+	const getRequestPath = (apiType) => {
+		switch (apiType) {
+			case 'responses':
+				return '/v1/responses';
+			case 'anthropic':
+				return '/v1/messages';
+			case 'gemini':
+				return '/v1beta/models/{model}:generateContent';
+			case 'mix_think':
+				return '/v1/chat/completions';
+			default:
+				return '/v1/chat/completions';
+		}
+	};
 </script>
 
 <AddConnectionModal
@@ -51,12 +80,10 @@
 	}}
 />
 
-<div class="flex w-full gap-2 items-center">
+<div class="settings-hover-row flex w-full gap-2 items-center">
 	<Tooltip
 		className="w-full relative"
-		content={$i18n.t(`WebUI will make requests to "{{url}}/chat/completions"`, {
-			url
-		})}
+		content={`${url}${getRequestPath(config?.api_type ?? '')}`}
 		placement="top-start"
 	>
 		{#if !(config?.enable ?? true)}
@@ -65,6 +92,15 @@
 			></div>
 		{/if}
 		<div class="flex w-full gap-2">
+			<div
+				class={`w-32 shrink-0 px-2 text-[10px] font-medium tracking-normal text-center truncate rounded-md border border-gray-200 dark:border-gray-800 py-1 ${
+					(config?.enable ?? true)
+						? 'text-gray-700 dark:text-gray-200'
+						: 'text-gray-500 dark:text-gray-400'
+				}`}
+			>
+				{getInterfaceLabel(config?.api_type ?? '')}
+			</div>
 			<div class="flex-1 relative">
 				<input
 					class={`w-full bg-transparent ${($settings?.highContrastMode ?? false) ? '' : 'outline-hidden'} ${pipeline ? 'pr-8' : ''}`}

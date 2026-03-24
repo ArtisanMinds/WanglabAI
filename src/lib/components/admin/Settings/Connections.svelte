@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { toast } from 'svelte-sonner';
-	import { createEventDispatcher, onMount, getContext, tick } from 'svelte';
+	import { createEventDispatcher, onMount, getContext } from 'svelte';
 
 	const dispatch = createEventDispatcher();
 
@@ -16,7 +16,7 @@
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import Plus from '$lib/components/icons/Plus.svelte';
 
-	import OpenAIConnection from './Connections/OpenAIConnection.svelte';
+	import APIConnection from './Connections/APIConnection.svelte';
 	import AddConnectionModal from '$lib/components/AddConnectionModal.svelte';
 	import OllamaConnection from './Connections/OllamaConnection.svelte';
 
@@ -46,7 +46,7 @@
 	let connectionsConfig = null;
 
 	let pipelineUrls = {};
-	let showAddOpenAIConnectionModal = false;
+	let showAddAPIConnectionModal = false;
 	let showAddOllamaConnectionModal = false;
 
 	const updateOpenAIHandler = async () => {
@@ -80,7 +80,7 @@
 			});
 
 			if (res) {
-				toast.success($i18n.t('OpenAI API settings updated'));
+				toast.success($i18n.t('Connections settings updated'));
 				await models.set(await getModels());
 			}
 		}
@@ -118,7 +118,7 @@
 		}
 	};
 
-	const addOpenAIConnectionHandler = async (connection) => {
+	const addAPIConnectionHandler = async (connection) => {
 		OPENAI_API_BASE_URLS = [...OPENAI_API_BASE_URLS, connection.url];
 		OPENAI_API_KEYS = [...OPENAI_API_KEYS, connection.key];
 		OPENAI_API_CONFIGS[OPENAI_API_BASE_URLS.length - 1] = connection.config;
@@ -205,8 +205,8 @@
 </script>
 
 <AddConnectionModal
-	bind:show={showAddOpenAIConnectionModal}
-	onSubmit={addOpenAIConnectionHandler}
+	bind:show={showAddAPIConnectionModal}
+	onSubmit={addAPIConnectionHandler}
 />
 
 <AddConnectionModal
@@ -225,7 +225,7 @@
 
 				<div class="my-2">
 					<div class="mt-2 space-y-2">
-						<div class="flex justify-between items-center text-sm">
+						<div class="settings-hover-row flex justify-between items-center text-sm">
 							<div class="  font-medium">{$i18n.t('OpenAI API')}</div>
 
 							<div class="flex items-center">
@@ -249,7 +249,7 @@
 										<button
 											class="px-1"
 											on:click={() => {
-												showAddOpenAIConnectionModal = true;
+												showAddAPIConnectionModal = true;
 											}}
 											type="button"
 										>
@@ -260,7 +260,7 @@
 
 								<div class="flex flex-col gap-1.5 mt-1.5">
 									{#each OPENAI_API_BASE_URLS as url, idx}
-										<OpenAIConnection
+										<APIConnection
 											bind:url={OPENAI_API_BASE_URLS[idx]}
 											bind:key={OPENAI_API_KEYS[idx]}
 											bind:config={OPENAI_API_CONFIGS[idx]}
@@ -269,13 +269,17 @@
 												updateOpenAIHandler();
 											}}
 											onDelete={() => {
-												OPENAI_API_BASE_URLS = OPENAI_API_BASE_URLS.filter(
-													(url, urlIdx) => idx !== urlIdx
-												);
-												OPENAI_API_KEYS = OPENAI_API_KEYS.filter((key, keyIdx) => idx !== keyIdx);
+												OPENAI_API_BASE_URLS = [
+													...OPENAI_API_BASE_URLS.slice(0, idx),
+													...OPENAI_API_BASE_URLS.slice(idx + 1)
+												];
+												OPENAI_API_KEYS = [
+													...OPENAI_API_KEYS.slice(0, idx),
+													...OPENAI_API_KEYS.slice(idx + 1)
+												];
 
 												let newConfig = {};
-												OPENAI_API_BASE_URLS.forEach((url, newIdx) => {
+												OPENAI_API_BASE_URLS.forEach((_, newIdx) => {
 													newConfig[newIdx] =
 														OPENAI_API_CONFIGS[newIdx < idx ? newIdx : newIdx + 1];
 												});
@@ -291,7 +295,7 @@
 				</div>
 
 				<div class=" my-2">
-					<div class="flex justify-between items-center text-sm mb-2">
+					<div class="settings-hover-row flex justify-between items-center text-sm mb-2">
 						<div class="  font-medium">{$i18n.t('Ollama API')}</div>
 
 						<div class="mt-1">
@@ -324,7 +328,7 @@
 
 							<div class="flex w-full gap-1.5">
 								<div class="flex-1 flex flex-col gap-1.5 mt-1.5">
-									{#each OLLAMA_BASE_URLS as url, idx}
+									{#each OLLAMA_BASE_URLS.map((_, idx) => idx) as idx}
 										<OllamaConnection
 											bind:url={OLLAMA_BASE_URLS[idx]}
 											bind:config={OLLAMA_API_CONFIGS[idx]}
@@ -333,10 +337,13 @@
 												updateOllamaHandler();
 											}}
 											onDelete={() => {
-												OLLAMA_BASE_URLS = OLLAMA_BASE_URLS.filter((url, urlIdx) => idx !== urlIdx);
+												OLLAMA_BASE_URLS = [
+													...OLLAMA_BASE_URLS.slice(0, idx),
+													...OLLAMA_BASE_URLS.slice(idx + 1)
+												];
 
 												let newConfig = {};
-												OLLAMA_BASE_URLS.forEach((url, newIdx) => {
+												OLLAMA_BASE_URLS.forEach((_, newIdx) => {
 													newConfig[newIdx] =
 														OLLAMA_API_CONFIGS[newIdx < idx ? newIdx : newIdx + 1];
 												});
@@ -362,7 +369,7 @@
 				</div>
 
 				<div class="my-2">
-					<div class="flex justify-between items-center text-sm">
+					<div class="settings-hover-row flex justify-between items-center text-sm">
 						<div class="  font-medium">{$i18n.t('Direct Connections')}</div>
 
 						<div class="flex items-center">
@@ -387,7 +394,7 @@
 				<hr class=" border-gray-100/30 dark:border-gray-850/30 my-2" />
 
 				<div class="my-2">
-					<div class="flex justify-between items-center text-sm">
+					<div class="settings-hover-row flex justify-between items-center text-sm">
 						<div class=" text-xs font-medium">{$i18n.t('Cache Base Model List')}</div>
 
 						<div class="flex items-center">

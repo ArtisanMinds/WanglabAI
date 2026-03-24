@@ -160,7 +160,10 @@
 
 {#if citations.length > 0}
 	{@const urlCitations = citations.filter((c) => c?.source?.name?.startsWith('http'))}
-	<div class=" py-1 -mx-0.5 w-full flex gap-1 items-center flex-wrap">
+	<div
+		data-citation-copy-exclude="true"
+		class=" py-1 -mx-0.5 w-full flex gap-1 items-center flex-wrap"
+	>
 		<button
 			class="text-xs font-medium text-gray-600 dark:text-gray-300 px-3.5 h-8 rounded-full hover:bg-gray-100 dark:hover:bg-gray-800 transition flex items-center gap-1 border border-gray-50 dark:border-gray-850/30"
 			aria-label={citations.length === 1
@@ -199,7 +202,7 @@
 {/if}
 
 {#if showCitations}
-	<div class="py-1.5">
+	<div data-citation-copy-exclude="true" class="py-1.5">
 		<div class="text-xs gap-2 flex flex-col">
 			{#each citations as citation, idx}
 				<button

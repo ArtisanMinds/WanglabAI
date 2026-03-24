@@ -10,6 +10,7 @@ import logging
 from typing import Tuple, Dict, Any
 
 from open_webui.utils.context_limits import get_context_limits, strip_routing_prefix
+from open_webui.utils.file_tokens import estimate_files_token_budget
 
 log = logging.getLogger(__name__)
 
@@ -50,7 +51,9 @@ def _truncate_text_to_budget(text: str, max_tokens: int, encoder) -> str:
     return encoder.decode(encoded[:safe_tokens]) + TRUNCATION_NOTICE
 
 
-def estimate_message_tokens(messages: list, model_id: str) -> int:
+def estimate_message_tokens(
+    messages: list, model_id: str, files: list[dict] | None = None
+) -> int:
     """
     Estimate total tokens in a messages list using tiktoken.
     Uses actual image token calculation (same as billing).
@@ -68,7 +71,7 @@ def estimate_message_tokens(messages: list, model_id: str) -> int:
                         total += len(encoder.encode(item.get("text", "")))
                     elif item.get("type") == "image_url":
                         total += _calculate_image_tokens(model_id, item)
-    return total
+    return total + (estimate_files_token_budget(files) if files else 0)
 
 
 def _truncate_message_content(msg: dict, max_tokens: int, model_id: str) -> dict:
@@ -128,6 +131,7 @@ def truncate_sources(
     model_id: str,
     messages: list,
     sources: list,
+    files: list[dict] | None = None,
 ) -> Tuple[list, Dict[str, Any]]:
     """
     Stage 1: Truncate file/source content to fit within the model's context budget.
@@ -142,22 +146,24 @@ def truncate_sources(
     max_ctx, _ = get_context_limits(model_id)
 
     # Estimate current message tokens (without sources)
+    file_tokens = estimate_files_token_budget(files)
     msg_tokens = estimate_message_tokens(messages, model_id)
 
-    # Total available budget after messages
-    source_budget = max(0, max_ctx - msg_tokens)
+    source_budget = max(0, max_ctx - msg_tokens - file_tokens)
 
     breakdown = {
         "max_context": max_ctx,
         "msg_tokens": msg_tokens,
+        "file_tokens": file_tokens,
         "source_budget": source_budget,
         "sources": [],  # per-source info
     }
 
     if source_budget <= 0:
         log.warning(
-            "Context budget exhausted before sources: msg_tokens=%d, max=%d. Dropping all sources.",
+            "Context budget exhausted before sources: msg_tokens=%d, file_tokens=%d, max=%d. Dropping all sources.",
             msg_tokens,
+            file_tokens,
             max_ctx,
         )
         return [], breakdown
@@ -233,11 +239,12 @@ def truncate_sources(
 
     if used > 0:
         log.info(
-            "Source budget: %d/%d tokens used (model=%s, msg_tokens=%d)",
+            "Source budget: %d/%d tokens used (model=%s, msg_tokens=%d, file_tokens=%d)",
             used,
             source_budget,
             model_id,
             msg_tokens,
+            file_tokens,
         )
 
     return result, breakdown
@@ -246,6 +253,7 @@ def truncate_sources(
 def verify_and_trim_messages(
     model_id: str,
     messages: list,
+    files: list[dict] | None = None,
 ) -> Dict[str, Any]:
     """
     Stage 2: After source injection, verify final messages fit within
@@ -260,13 +268,15 @@ def verify_and_trim_messages(
     """
     max_ctx, rec_ctx = get_context_limits(model_id)
 
-    final_tokens = estimate_message_tokens(messages, model_id)
+    file_tokens = estimate_files_token_budget(files)
+    final_tokens = estimate_message_tokens(messages, model_id, files)
 
     result = {
         "messages": messages,
         "max_context": max_ctx,
         "recommended_context": rec_ctx,
         "estimated_tokens": final_tokens,
+        "file_tokens": file_tokens,
         "truncated": False,
     }
 
@@ -275,10 +285,11 @@ def verify_and_trim_messages(
 
     # Need to trim: keep system messages + last user message, trim from oldest
     log.warning(
-        "Context overflow: %d tokens > %d limit (model=%s). Trimming messages.",
+        "Context overflow: %d tokens > %d limit (model=%s, file_tokens=%d). Trimming messages.",
         final_tokens,
         max_ctx,
         model_id,
+        file_tokens,
     )
 
     system_msgs = [m for m in messages if m.get("role") == "system"]
@@ -294,21 +305,21 @@ def verify_and_trim_messages(
 
     # Start with system + last message
     trimmed = system_msgs + [last_msg]
-    current_tokens = estimate_message_tokens(trimmed, model_id)
+    current_tokens = estimate_message_tokens(trimmed, model_id, files)
 
     # If system + last message alone exceed the hard limit,
     # truncate the last message content to fit.
     if current_tokens > max_ctx:
         sys_tokens = estimate_message_tokens(system_msgs, model_id) if system_msgs else 0
-        available_for_last = max(0, max_ctx - sys_tokens)
+        available_for_last = max(0, max_ctx - sys_tokens - file_tokens)
         last_msg = _truncate_message_content(last_msg, available_for_last, model_id)
         trimmed = system_msgs + [last_msg]
-        current_tokens = estimate_message_tokens(trimmed, model_id)
+        current_tokens = estimate_message_tokens(trimmed, model_id, files)
 
         # If STILL over (system messages themselves are too large), truncate system too
         if current_tokens > max_ctx and system_msgs:
             last_tokens = estimate_message_tokens([last_msg], model_id)
-            available_for_sys = max(0, max_ctx - last_tokens)
+            available_for_sys = max(0, max_ctx - last_tokens - file_tokens)
             # Truncate each system message proportionally
             truncated_sys = []
             sys_used = 0
@@ -327,7 +338,7 @@ def verify_and_trim_messages(
                     sys_used += sm_tokens
             system_msgs = truncated_sys
             trimmed = system_msgs + [last_msg]
-            current_tokens = estimate_message_tokens(trimmed, model_id)
+            current_tokens = estimate_message_tokens(trimmed, model_id, files)
 
         log.warning(
             "Base messages exceeded hard limit; truncated to ~%d tokens",

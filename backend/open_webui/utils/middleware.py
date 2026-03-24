@@ -2443,7 +2443,12 @@ async def process_chat_payload(request, form_data, user, metadata, model):
     source_breakdown = None
     if sources and prompt:
         model_id_for_budget = form_data.get("model", "")
-        sources, source_breakdown = truncate_sources(model_id_for_budget, form_data["messages"], sources)
+        sources, source_breakdown = truncate_sources(
+            model_id_for_budget,
+            form_data["messages"],
+            sources,
+            files=(form_data.get("metadata") or {}).get("files"),
+        )
 
     # Save the (already truncated) sources so the native tool call retry
     # loop reuses the budget-safe version, not the original full content.
@@ -2534,7 +2539,11 @@ async def process_chat_payload(request, form_data, user, metadata, model):
 
     # Stage 2: Verify final messages fit within model context window
     model_id_for_budget = form_data.get("model", "")
-    budget_result = verify_and_trim_messages(model_id_for_budget, form_data["messages"])
+    budget_result = verify_and_trim_messages(
+        model_id_for_budget,
+        form_data["messages"],
+        files=(form_data.get("metadata") or {}).get("files"),
+    )
     if budget_result["truncated"]:
         form_data["messages"] = budget_result["messages"]
         if event_emitter:
@@ -4367,7 +4376,9 @@ async def streaming_chat_response_handler(response, ctx):
                         # Re-run Stage 2 budget check: tool output may have
                         # added significant tokens since the initial request.
                         retry_budget = verify_and_trim_messages(
-                            model_id, new_form_data["messages"]
+                            model_id,
+                            new_form_data["messages"],
+                            files=(new_form_data.get("metadata") or {}).get("files"),
                         )
                         if retry_budget["truncated"]:
                             new_form_data["messages"] = retry_budget["messages"]

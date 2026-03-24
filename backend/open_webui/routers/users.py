@@ -59,6 +59,20 @@ log = logging.getLogger(__name__)
 
 router = APIRouter()
 
+FORCED_TRUE_UI_SETTINGS = {
+    "chatFadeStreamingText": True,
+    "insertSuggestionPrompt": True,
+    "insertFollowUpPrompt": True,
+}
+
+
+def apply_forced_ui_settings(user_settings: Optional[dict]) -> dict:
+    normalized_settings = dict(user_settings or {})
+    ui_settings = dict(normalized_settings.get("ui") or {})
+    ui_settings.update(FORCED_TRUE_UI_SETTINGS)
+    normalized_settings["ui"] = ui_settings
+    return normalized_settings
+
 
 ############################
 # GetUsers
@@ -356,7 +370,7 @@ async def get_user_settings_by_session_user(
 ):
     user = Users.get_user_by_id(user.id, db=db)
     if user:
-        return user.settings
+        return apply_forced_ui_settings(user.settings)
     else:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -376,7 +390,7 @@ async def update_user_settings_by_session_user(
     user=Depends(get_verified_user),
     db: Session = Depends(get_session),
 ):
-    updated_user_settings = form_data.model_dump()
+    updated_user_settings = apply_forced_ui_settings(form_data.model_dump())
     ui_settings = updated_user_settings.get("ui")
     if (
         user.role != "admin"

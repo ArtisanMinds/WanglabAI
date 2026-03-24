@@ -1,6 +1,5 @@
 import { WEBUI_BASE_URL } from '$lib/constants';
 import { convertOpenApiToToolPayload } from '$lib/utils';
-import { getOpenAIModelsDirect } from './openai';
 import { toast } from 'svelte-sonner';
 
 type UnknownError = {
@@ -70,13 +69,10 @@ export const getModels = async (
 
 		if (connections) {
 			const OPENAI_API_BASE_URLS = connections.OPENAI_API_BASE_URLS;
-			const OPENAI_API_KEYS = connections.OPENAI_API_KEYS;
 			const OPENAI_API_CONFIGS = connections.OPENAI_API_CONFIGS;
 
 			const requests = [];
 			for (const idx in OPENAI_API_BASE_URLS) {
-				const url = OPENAI_API_BASE_URLS[idx];
-
 				if (idx.toString() in OPENAI_API_CONFIGS) {
 					const apiConfig = OPENAI_API_CONFIGS[idx.toString()] ?? {};
 
@@ -104,17 +100,11 @@ export const getModels = async (
 						} else {
 							requests.push(
 								(async () => {
-									return await getOpenAIModelsDirect(url, OPENAI_API_KEYS[idx])
-										.then((res) => {
-											return res;
-										})
-										.catch((err) => {
-											return {
-												object: 'list',
-												data: [],
-												urlIdx: idx
-											};
-										});
+									return {
+										object: 'list',
+										data: [],
+										urlIdx: idx
+									};
 								})()
 							);
 						}
@@ -140,13 +130,6 @@ export const getModels = async (
 
 				let models = Array.isArray(response) ? response : (response?.data ?? []);
 				models = models.map((model) => ({ ...model, openai: { id: model.id }, urlIdx: idx }));
-
-				const prefixId = apiConfig.prefix_id;
-				if (prefixId) {
-					for (const model of models) {
-						model.id = `${prefixId}.${model.id}`;
-					}
-				}
 
 				const tags = apiConfig.tags;
 				if (tags) {

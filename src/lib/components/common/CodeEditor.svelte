@@ -8,8 +8,9 @@
 	import { acceptCompletion } from '@codemirror/autocomplete';
 	import { indentWithTab } from '@codemirror/commands';
 
-	import { indentUnit } from '@codemirror/language';
+	import { indentUnit, HighlightStyle, syntaxHighlighting } from '@codemirror/language';
 	import { languages } from '@codemirror/language-data';
+	import { tags } from '@lezer/highlight';
 
 	import { oneDark } from '@codemirror/theme-one-dark';
 
@@ -19,7 +20,51 @@
 
 	import { formatPythonCode } from '$lib/apis/utils';
 	import { toast } from 'svelte-sonner';
-	import { user } from '$lib/stores';
+	import { user, settings } from '$lib/stores';
+	import {
+		DEFAULT_HIGHLIGHTER_THEME,
+		ensureShikiHighlighter,
+		getEditorChromeTheme,
+		normalizeHighlighterTheme,
+		resolveRuntimeHighlighterThemeId,
+		resolveShikiLanguage
+	} from '$lib/utils/lobehub-chat-appearance';
+
+	// GitHub Light fallback theme (VS Code style)
+	const githubLightHighlight = HighlightStyle.define([
+		{ tag: tags.keyword, color: '#0070c1' },
+		{ tag: tags.controlKeyword, color: '#af00db' },
+		{ tag: tags.operatorKeyword, color: '#0070c1' },
+		{ tag: tags.definitionKeyword, color: '#0070c1' },
+		{ tag: tags.moduleKeyword, color: '#af00db' },
+		{ tag: tags.comment, color: '#6a737d', fontStyle: 'italic' },
+		{ tag: tags.string, color: '#a31515' },
+		{ tag: tags.number, color: '#098658' },
+		{ tag: tags.bool, color: '#0070c1' },
+		{ tag: tags.null, color: '#0070c1' },
+		{ tag: tags.function(tags.variableName), color: '#795e26' },
+		{ tag: tags.function(tags.propertyName), color: '#795e26' },
+		{ tag: tags.definition(tags.variableName), color: '#001080' },
+		{ tag: tags.definition(tags.propertyName), color: '#001080' },
+		{ tag: tags.variableName, color: '#001080' },
+		{ tag: tags.propertyName, color: '#001080' },
+		{ tag: tags.className, color: '#267f99' },
+		{ tag: tags.typeName, color: '#267f99' },
+		{ tag: tags.tagName, color: '#800000' },
+		{ tag: tags.attributeName, color: '#e50000' },
+		{ tag: tags.operator, color: '#000000' },
+		{ tag: tags.punctuation, color: '#000000' },
+		{ tag: tags.bracket, color: '#000000' },
+		{ tag: tags.meta, color: '#af00db' },
+		{ tag: tags.atom, color: '#0070c1' },
+		{ tag: tags.self, color: '#0070c1' },
+		{ tag: tags.special(tags.variableName), color: '#af00db' },
+		{ tag: tags.regexp, color: '#811f3f' },
+		{ tag: tags.escape, color: '#ee0000' },
+		{ tag: tags.link, color: '#0070c1', textDecoration: 'underline' },
+		{ tag: tags.heading, color: '#800000', fontWeight: 'bold' }
+	]);
+	const githubLight = [syntaxHighlighting(githubLightHighlight)];
 
 	const dispatch = createEventDispatcher();
 	const i18n = getContext('i18n');
@@ -84,8 +129,10 @@
 	};
 
 	let isDarkMode = false;
-	let editorTheme = new Compartment();
+	let editorChromeTheme = new Compartment();
+	let editorSyntaxTheme = new Compartment();
 	let editorLanguage = new Compartment();
+	let themeApplyRequestId = 0;
 
 	const getLang = async () => {
 		const language = languages.find((l) => l.alias.includes(lang));
@@ -215,12 +262,19 @@ print("${endTag}")
 				onChange(_value);
 			}
 		}),
-		editorTheme.of([]),
+		editorChromeTheme.of([]),
+		editorSyntaxTheme.of([]),
 		editorLanguage.of([])
 	];
 
 	$: if (lang) {
 		setLanguage();
+		applyHighlighterTheme();
+	}
+
+	$: if (codeEditor) {
+		$settings?.highlighterTheme;
+		applyHighlighterTheme();
 	}
 
 	const setLanguage = async () => {
@@ -229,6 +283,106 @@ print("${endTag}")
 			codeEditor.dispatch({
 				effects: editorLanguage.reconfigure(language)
 			});
+		}
+	};
+
+	const buildEditorChromeExtension = (chromeTheme: any, darkMode: boolean) =>
+		EditorView.theme(
+			{
+				'&': {
+					backgroundColor: chromeTheme.surface.background,
+					color: chromeTheme.surface.foreground,
+					height: '100%'
+				},
+				'.cm-activeLine': {
+					backgroundColor: chromeTheme.lineHighlight
+				},
+				'.cm-activeLineGutter': {
+					backgroundColor: chromeTheme.lineHighlight,
+					color: chromeTheme.surface.foreground
+				},
+				'.cm-content': {
+					caretColor: chromeTheme.caret,
+					fontFamily: chromeTheme.fontFamily,
+					minHeight: '100%',
+					padding: '12px 14px'
+				},
+				'.cm-cursor, .cm-dropCursor': {
+					borderLeftColor: chromeTheme.caret
+				},
+				'.cm-focused .cm-selectionBackground, .cm-line::selection, .cm-selectionLayer .cm-selectionBackground':
+					{
+						backgroundColor: chromeTheme.selection
+					},
+				'.cm-gutters': {
+					backgroundColor: chromeTheme.surface.background,
+					border: 'none',
+					color: chromeTheme.gutterForeground
+				},
+				'.cm-placeholder': {
+					color: chromeTheme.gutterForeground
+				},
+				'.cm-scroller': {
+					backgroundColor: chromeTheme.surface.background,
+					color: chromeTheme.surface.foreground,
+					fontFamily: chromeTheme.fontFamily,
+					overflow: 'auto'
+				},
+				'.cm-selectionBackground, ::selection': {
+					backgroundColor: chromeTheme.selection
+				}
+			},
+			{ dark: darkMode }
+		);
+
+	const applyFallbackTheme = async (darkMode: boolean) => {
+		if (!codeEditor) return;
+
+		const chromeTheme = await getEditorChromeTheme(DEFAULT_HIGHLIGHTER_THEME, darkMode);
+		codeEditor.dispatch({
+			effects: [
+				editorChromeTheme.reconfigure(buildEditorChromeExtension(chromeTheme, darkMode)),
+				editorSyntaxTheme.reconfigure(darkMode ? oneDark : githubLight)
+			]
+		});
+	};
+
+	const applyHighlighterTheme = async () => {
+		if (!codeEditor || typeof document === 'undefined') return;
+
+		const currentRequestId = ++themeApplyRequestId;
+		const darkMode = document.documentElement.classList.contains('dark');
+		const selectedTheme = normalizeHighlighterTheme(
+			$settings?.highlighterTheme ?? DEFAULT_HIGHLIGHTER_THEME
+		);
+		const runtimeThemeId = resolveRuntimeHighlighterThemeId(selectedTheme, darkMode);
+
+		try {
+			const [shikiModule, highlighter, resolvedLanguage, chromeTheme] = await Promise.all([
+				import('codemirror-shiki'),
+				ensureShikiHighlighter(lang, selectedTheme, darkMode),
+				resolveShikiLanguage(lang),
+				getEditorChromeTheme(selectedTheme, darkMode)
+			]);
+
+			if (!codeEditor || currentRequestId !== themeApplyRequestId) return;
+
+			codeEditor.dispatch({
+				effects: [
+					editorChromeTheme.reconfigure(buildEditorChromeExtension(chromeTheme, darkMode)),
+					editorSyntaxTheme.reconfigure(
+						shikiModule.default({
+							highlighter,
+							language: resolvedLanguage,
+							theme: runtimeThemeId
+						})
+					)
+				]
+			});
+		} catch (error) {
+			console.error('Failed to apply shiki theme to CodeMirror', error);
+			if (!codeEditor || currentRequestId !== themeApplyRequestId) return;
+			await applyFallbackTheme(darkMode);
 		}
 	};
 
@@ -251,11 +405,7 @@ print("${endTag}")
 			parent: document.getElementById(`code-textarea-${id}`)
 		});
 
-		if (isDarkMode) {
-			codeEditor.dispatch({
-				effects: editorTheme.reconfigure(oneDark)
-			});
-		}
+		void applyHighlighterTheme();
 
 		// listen to html class changes this should fire only when dark mode is toggled
 		const observer = new MutationObserver((mutations) => {
@@ -265,15 +415,7 @@ print("${endTag}")
 
 					if (_isDarkMode !== isDarkMode) {
 						isDarkMode = _isDarkMode;
-						if (_isDarkMode) {
-							codeEditor.dispatch({
-								effects: editorTheme.reconfigure(oneDark)
-							});
-						} else {
-							codeEditor.dispatch({
-								effects: editorTheme.reconfigure()
-							});
-						}
+						void applyHighlighterTheme();
 					}
 				}
 			});

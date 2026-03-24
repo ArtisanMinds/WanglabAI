@@ -5,30 +5,21 @@
 	import { createEventDispatcher, onDestroy } from 'svelte';
 	import { onMount, tick, getContext } from 'svelte';
 	import type { Writable } from 'svelte/store';
-	import type { i18n as i18nType, t } from 'i18next';
+	import type { i18n as i18nType } from 'i18next';
 
 	const i18n = getContext<Writable<i18nType>>('i18n');
 
 	const dispatch = createEventDispatcher();
 
-
-	import {
-		audioQueue,
-		config,
-		models,
-		settings,
-		TTSWorker,
-		user
-	} from '$lib/stores';
+	import { audioQueue, config, models, settings, TTSWorker, user } from '$lib/stores';
 	import { synthesizeOpenAISpeech } from '$lib/apis/audio';
 	import {
 		copyToClipboard as _copyToClipboard,
-		approximateToHumanReadable,
 		getMessageContentParts,
 		sanitizeResponseContent,
 		formatDate,
-		removeDetails,
-		removeAllDetails
+		removeAllDetails,
+		stripCitationMarkers
 	} from '$lib/utils';
 	import { WEBUI_API_BASE_URL, WEBUI_BASE_URL } from '$lib/constants';
 
@@ -37,7 +28,6 @@
 	import Skeleton from './Skeleton.svelte';
 	import Image from '$lib/components/common/Image.svelte';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
-	import Spinner from '$lib/components/common/Spinner.svelte';
 	import WebSearchResults from './ResponseMessage/WebSearchResults.svelte';
 	import Sparkles from '$lib/components/icons/Sparkles.svelte';
 
@@ -51,8 +41,6 @@
 	import FileItem from '$lib/components/common/FileItem.svelte';
 	import FollowUps from './ResponseMessage/FollowUps.svelte';
 	import { fade } from 'svelte/transition';
-	import { flyAndScale } from '$lib/utils/transitions';
-	import RegenerateMenu from './ResponseMessage/RegenerateMenu.svelte';
 	import StatusHistory from './ResponseMessage/StatusHistory.svelte';
 	import FullHeightIframe from '$lib/components/common/FullHeightIframe.svelte';
 
@@ -91,11 +79,15 @@
 				files?: { name: string; url: string }[];
 			};
 		}[];
+		usage?: {
+			first_token_ms?: number;
+			total_time_ms?: number;
+			total_cost?: number | string;
+			total_price?: number | string;
+			[key: string]: unknown;
+		};
 		info?: {
 			openai?: boolean;
-			prompt_tokens?: number;
-			completion_tokens?: number;
-			total_tokens?: number;
 			eval_count?: number;
 			eval_duration?: number;
 			prompt_eval_count?: number;
@@ -144,6 +136,7 @@
 	$: {
 		void saveMessage;
 		void rateMessage;
+		void submitMessage;
 	}
 
 	export let submitMessage: Function;
@@ -177,9 +170,60 @@
 
 	let loadingSpeech = false;
 
+	const formatDurationMs = (value: unknown) => {
+		const ms = Number(value ?? 0);
+		if (!Number.isFinite(ms) || ms <= 0) {
+			return '-';
+		}
+		if (ms < 1000) {
+			return `${Math.round(ms)} ms`;
+		}
+		if (ms < 10_000) {
+			return `${(ms / 1000).toFixed(2)} s`;
+		}
+		return `${(ms / 1000).toFixed(1)} s`;
+	};
+
+	const formatUsageCost = (value: unknown) => {
+		if (value === null || value === undefined || value === '') {
+			return '0';
+		}
+		return typeof value === 'number' ? String(value) : String(value);
+	};
+
+	const getUsageSummary = (usage: MessageType['usage']) => {
+		if (!usage) {
+			return '';
+		}
+
+		const cost = usage.total_cost ?? usage.total_price ?? 0;
+
+		return [
+			`${$i18n.t('First Token Time')}: ${formatDurationMs(usage.first_token_ms)}`,
+			`${$i18n.t('Total Time')}: ${formatDurationMs(usage.total_time_ms)}`,
+			`${$i18n.t('Total Cost')}: ${formatUsageCost(cost)}`
+		].join('\n');
+	};
+
+	const triggerRegenerateResponse = () => {
+		regenerateResponse(message);
+
+		(model?.actions ?? []).forEach((action) => {
+			dispatch('action', {
+				id: action.id,
+				event: {
+					id: 'regenerate-response',
+					data: {
+						messageId: message.id
+					}
+				}
+			});
+		});
+	};
 
 	const copyToClipboard = async (text) => {
 		text = removeAllDetails(text);
+		text = stripCitationMarkers(text);
 
 		const res = await _copyToClipboard(text, null, $settings?.copyFormatted ?? false);
 		if (res) {
@@ -231,12 +275,8 @@
 					const voiceId = getVoiceId();
 					const voice = voices?.filter((v) => v.voiceURI === voiceId)?.at(0) ?? undefined;
 
-					console.log(voice);
-
 					const speech = new SpeechSynthesisUtterance(content);
 					speech.rate = $settings.audio?.tts?.playbackRate ?? 1;
-
-					console.log(speech);
 
 					speech.onend = () => {
 						speaking = false;
@@ -267,7 +307,6 @@
 			);
 
 			if (!messageContentParts.length) {
-				console.log('No content to speak');
 				toast.info($i18n.t('No content to speak'));
 
 				speaking = false;
@@ -276,7 +315,6 @@
 			}
 
 			const voiceId = getVoiceId();
-			console.debug('Prepared message content for TTS', messageContentParts, 'voice:', voiceId);
 
 			if ($settings.audio?.tts?.engine === 'browser-kokoro') {
 				if (!$TTSWorker) {
@@ -402,7 +440,6 @@
 		await tick();
 	};
 
-
 	const deleteMessageHandler = async () => {
 		deleteMessage(message.id);
 	};
@@ -432,13 +469,16 @@
 	const contentCopyHandler = (e) => {
 		if (contentContainerElement) {
 			e.preventDefault();
-			// Get the selected HTML
 			const selection = window.getSelection();
+			if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
+				return;
+			}
 			const range = selection.getRangeAt(0);
 			const tempDiv = document.createElement('div');
-
-			// Remove background, color, and font styles
 			tempDiv.appendChild(range.cloneContents());
+			tempDiv.querySelectorAll('[data-citation-copy-exclude="true"]').forEach((node) => {
+				node.remove();
+			});
 
 			tempDiv.querySelectorAll('table').forEach((table) => {
 				table.style.borderCollapse = 'collapse';
@@ -451,15 +491,12 @@
 				th.style.padding = '4px 8px';
 			});
 
-			// Put cleaned HTML + plain text into clipboard
 			e.clipboardData.setData('text/html', tempDiv.innerHTML);
-			e.clipboardData.setData('text/plain', selection.toString());
+			e.clipboardData.setData('text/plain', stripCitationMarkers(tempDiv.textContent ?? ''));
 		}
 	};
 
 	onMount(async () => {
-		// console.log('ResponseMessage mounted');
-
 		await tick();
 		if (buttonsContainerElement) {
 			buttonsContainerElement.addEventListener('wheel', buttonsWheelHandler);
@@ -672,16 +709,9 @@
 									preview={!readOnly}
 									{editCodeBlock}
 									{topPadding}
-									done={($settings?.chatFadeStreamingText ?? true)
-										? (message?.done ?? false)
-										: true}
+									done={message?.done ?? false}
 									{model}
-									onTaskClick={async (e) => {
-										console.log(e);
-									}}
 									onSourceClick={async (id) => {
-										console.log(id);
-
 										if (citationsElement) {
 											citationsElement?.showSourceModal(id);
 										}
@@ -975,14 +1005,8 @@
 								{#if message.usage}
 									<Tooltip
 										content={message.usage
-											? `<pre>${sanitizeResponseContent(
-													JSON.stringify(message.usage, null, 2)
-														.replace(/"([^(")"]+)":/g, '$1:')
-														.slice(1, -1)
-														.split('\n')
-														.map((line) => line.slice(2))
-														.map((line) => (line.endsWith(',') ? line.slice(0, -1) : line))
-														.join('\n')
+											? `<pre style="margin: 0;">${sanitizeResponseContent(
+													getUsageSummary(message.usage)
 												)}</pre>`
 											: ''}
 										tippyOptions={{ interactive: true }}
@@ -993,9 +1017,6 @@
 											class=" {isLastMessage || ($settings?.highContrastMode ?? false)
 												? 'visible'
 												: 'invisible group-hover:visible'} p-1.5 hover:bg-black/5 dark:hover:bg-white/5 rounded-lg dark:hover:text-white hover:text-black transition whitespace-pre-wrap"
-											on:click={() => {
-												console.log(message);
-											}}
 											id="info-{message.id}"
 										>
 											<svg
@@ -1018,7 +1039,6 @@
 								{/if}
 
 								{#if !readOnly}
-
 									{#if isLastMessage && ($user?.role === 'admin' || ($user?.permissions?.chat?.continue_response ?? true))}
 										<Tooltip content={$i18n.t('Continue Response')} placement="bottom">
 											<button
@@ -1057,112 +1077,32 @@
 									{/if}
 
 									{#if $user?.role === 'admin' || ($user?.permissions?.chat?.regenerate_response ?? true)}
-										{#if $settings?.regenerateMenu ?? true}
+										<Tooltip content={$i18n.t('Regenerate')} placement="bottom">
 											<button
 												type="button"
-												class="hidden regenerate-response-button"
-												aria-label="Regenerate response"
-												on:click={() => {
-															regenerateResponse(message);
-
-													(model?.actions ?? []).forEach((action) => {
-														dispatch('action', {
-															id: action.id,
-															event: {
-																id: 'regenerate-response',
-																data: {
-																	messageId: message.id
-																}
-															}
-														});
-													});
-												}}
-											></button>
-
-											<RegenerateMenu
-												onRegenerate={(prompt = null) => {
-																regenerateResponse(message, prompt);
-
-													(model?.actions ?? []).forEach((action) => {
-														dispatch('action', {
-															id: action.id,
-															event: {
-																id: 'regenerate-response',
-																data: {
-																	messageId: message.id
-																}
-															}
-														});
-													});
-												}}
+												aria-label={$i18n.t('Regenerate')}
+												class="{isLastMessage
+													? 'visible'
+													: 'invisible group-hover:visible'} p-1.5 hover:bg-black/5 dark:hover:bg-white/5 rounded-lg dark:hover:text-white hover:text-black transition regenerate-response-button"
+												on:click={triggerRegenerateResponse}
 											>
-												<Tooltip content={$i18n.t('Regenerate')} placement="bottom">
-													<div
-														aria-label={$i18n.t('Regenerate')}
-														class="{isLastMessage
-															? 'visible'
-															: 'invisible group-hover:visible'} p-1.5 hover:bg-black/5 dark:hover:bg-white/5 rounded-lg dark:hover:text-white hover:text-black transition"
-													>
-														<svg
-															xmlns="http://www.w3.org/2000/svg"
-															fill="none"
-															viewBox="0 0 24 24"
-															stroke-width="2.3"
-															aria-hidden="true"
-															stroke="currentColor"
-															class="w-4 h-4"
-														>
-															<path
-																stroke-linecap="round"
-																stroke-linejoin="round"
-																d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182m0-4.991v4.99"
-															/>
-														</svg>
-													</div>
-												</Tooltip>
-											</RegenerateMenu>
-										{:else}
-											<Tooltip content={$i18n.t('Regenerate')} placement="bottom">
-												<button
-													type="button"
-													aria-label={$i18n.t('Regenerate')}
-													class="{isLastMessage
-														? 'visible'
-														: 'invisible group-hover:visible'} p-1.5 hover:bg-black/5 dark:hover:bg-white/5 rounded-lg dark:hover:text-white hover:text-black transition regenerate-response-button"
-													on:click={() => {
-																			regenerateResponse(message);
-
-														(model?.actions ?? []).forEach((action) => {
-															dispatch('action', {
-																id: action.id,
-																event: {
-																	id: 'regenerate-response',
-																	data: {
-																		messageId: message.id
-																	}
-																}
-															});
-														});
-													}}
+												<svg
+													xmlns="http://www.w3.org/2000/svg"
+													fill="none"
+													viewBox="0 0 24 24"
+													stroke-width="2.3"
+													aria-hidden="true"
+													stroke="currentColor"
+													class="w-4 h-4"
 												>
-													<svg
-														xmlns="http://www.w3.org/2000/svg"
-														fill="none"
-														viewBox="0 0 24 24"
-														stroke-width="2.3"
-														aria-hidden="true"
-														stroke="currentColor"
-														class="w-4 h-4"
-													>
-														<path
-															stroke-linecap="round"
-															stroke-linejoin="round"
-															d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182m0-4.991v4.99"
-														/>
-													</svg>
-												</button>
-											</Tooltip>
-										{/if}
+													<path
+														stroke-linecap="round"
+														stroke-linejoin="round"
+														d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182m0-4.991v4.99"
+													/>
+												</svg>
+											</button>
+										</Tooltip>
 									{/if}
 
 									{#if $user?.role === 'admin' || ($user?.permissions?.chat?.delete_message ?? true)}
@@ -1238,13 +1178,7 @@
 							<FollowUps
 								followUps={message?.followUps}
 								onClick={(prompt) => {
-									if ($settings?.insertFollowUpPrompt ?? false) {
-										// Insert the follow-up prompt into the input box
-										setInputText(prompt);
-									} else {
-										// Submit the follow-up prompt directly
-										submitMessage(message?.id, prompt);
-									}
+									setInputText(prompt);
 								}}
 							/>
 						</div>

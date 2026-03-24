@@ -49,6 +49,20 @@ export const replaceOutsideCode = (content: string, replacer: (str: string) => s
 		.join('');
 };
 
+const CITATION_MARKERS_REGEX = /(?:\[(?:\d+(?:#[^,\]\s]+)?(?:,\s*\d+(?:#[^,\]\s]+)?)*)\])+/g;
+
+export const stripCitationMarkers = (content: string = '') => {
+	return replaceOutsideCode(content, (segment) =>
+		segment
+			.replace(CITATION_MARKERS_REGEX, '')
+			.replace(/[ \t]+\n/g, '\n')
+			.replace(/\n[ \t]+/g, '\n')
+			.replace(/[ \t]{2,}/g, ' ')
+			.replace(/\s+([,.;:!?)\]\uFF09])/g, '$1')
+			.replace(/([(\[\uFF08])\s+/g, '$1')
+	);
+};
+
 export const replaceTokens = (content, char, user) => {
 	const tokens = [
 		{ regex: /{{char}}/gi, replacement: char },
@@ -1592,13 +1606,56 @@ export const extractContentFromFile = async (file: File) => {
 		});
 	}
 
+	function parseDocxXmlText(xml: string) {
+		const parser = new DOMParser();
+		const doc = parser.parseFromString(xml, 'application/xml');
+		const paragraphs = Array.from(doc.getElementsByTagNameNS('*', 'p'))
+			.map((paragraph) =>
+				Array.from(paragraph.getElementsByTagNameNS('*', 't'))
+					.map((node) => node.textContent ?? '')
+					.join('')
+					.trim()
+			)
+			.filter(Boolean);
+		return paragraphs.join('\n\n').trim();
+	}
+
+	async function extractDocxTextFromZip(arrayBuffer: ArrayBuffer) {
+		const { default: JSZip } = await import('jszip');
+		const zip = await JSZip.loadAsync(arrayBuffer);
+		const relevantEntries = Object.keys(zip.files).filter((name) =>
+			/^word\/(document|header\d*|footer\d*|footnotes|endnotes|comments)\.xml$/.test(name)
+		);
+
+		const sections = await Promise.all(
+			relevantEntries.map(async (name) => {
+				const entry = zip.file(name);
+				if (!entry) return '';
+				const xml = await entry.async('text');
+				return parseDocxXmlText(xml);
+			})
+		);
+
+		return sections.filter(Boolean).join('\n\n').trim();
+	}
+
 	async function extractDocxText(file: File) {
-		const [arrayBuffer, { default: mammoth }] = await Promise.all([
-			file.arrayBuffer(),
-			import('mammoth')
-		]);
-		const result = await mammoth.extractRawText({ arrayBuffer });
-		return result.value; // plain text
+		const arrayBuffer = await file.arrayBuffer();
+		try {
+			const { default: mammoth } = await import('mammoth');
+			const result = await mammoth.extractRawText({ arrayBuffer });
+			const text = result.value?.trim?.() ? result.value : '';
+			if (text) {
+				return text;
+			}
+		} catch {}
+
+		const fallbackText = await extractDocxTextFromZip(arrayBuffer);
+		if (fallbackText) {
+			return fallbackText;
+		}
+
+		throw new Error(`Unsupported or unreadable DOCX file: ${file.name}`);
 	}
 
 	const type = file.type || '';

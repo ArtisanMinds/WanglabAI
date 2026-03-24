@@ -1499,8 +1499,10 @@ async def get_models(
 
 
 @app.get("/api/models/base")
-async def get_base_models(request: Request, user=Depends(get_admin_user)):
-    models = await get_all_base_models(request, user=user)
+async def get_base_models(
+    request: Request, refresh: bool = False, user=Depends(get_admin_user)
+):
+    models = await get_all_base_models(request, user=user, refresh=refresh)
     return {"data": models}
 
 

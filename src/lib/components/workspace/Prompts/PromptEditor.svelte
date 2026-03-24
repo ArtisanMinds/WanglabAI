@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount, tick, getContext } from 'svelte';
 
-	import Textarea from '$lib/components/common/Textarea.svelte';
+	import LongTextEditor from '$lib/components/common/LongTextEditor.svelte';
 	import { toast } from 'svelte-sonner';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import LockClosed from '$lib/components/icons/LockClosed.svelte';
@@ -319,11 +319,11 @@
 				</div>
 
 				<div class="mt-1">
-					<Textarea
+					<LongTextEditor
 						className="text-sm w-full bg-transparent outline-hidden overflow-y-hidden resize-none"
 						placeholder={$i18n.t('Write a summary in 50 words that summarizes {{topic}}.')}
+						ariaLabel={$i18n.t('Prompt Content')}
 						bind:value={content}
-						aria-label={$i18n.t('Prompt Content')}
 						rows={6}
 						required
 					/>
@@ -587,9 +587,10 @@
 			<div class="my-2">
 				<div class="text-gray-500 text-xs">{$i18n.t('Prompt Content')}</div>
 				<div class="mt-1">
-					<Textarea
+					<LongTextEditor
 						className="text-sm w-full bg-transparent outline-hidden overflow-y-hidden resize-none"
 						placeholder={$i18n.t('Write a summary in 50 words that summarizes {{topic}}.')}
+						ariaLabel={$i18n.t('Prompt Content')}
 						bind:value={content}
 						rows={6}
 						required

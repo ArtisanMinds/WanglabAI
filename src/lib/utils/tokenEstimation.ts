@@ -1,8 +1,3 @@
-/**
- * Client-side token estimation utilities.
- * These are only for fast UI feedback. Server-side tiktoken remains authoritative.
- */
-
 export const DEFAULT_IMAGE_TOKEN_ESTIMATE = 765;
 
 export function getAttachmentContentType(file: any): string {
@@ -25,21 +20,18 @@ export function estimateFileTokens(file: any): number {
 		return estimateTokens(file);
 	}
 
-	if (isImageAttachment(file)) {
-		return DEFAULT_IMAGE_TOKEN_ESTIMATE;
-	}
-
 	const serverTokens = Number(file?.file?.data?.estimated_tokens ?? file?.estimated_tokens ?? 0);
 	if (Number.isFinite(serverTokens) && serverTokens > 0) {
 		return serverTokens;
 	}
 
-	return estimateTokens(file?.file?.data?.content ?? file?.content ?? '');
+	if (isImageAttachment(file)) {
+		return DEFAULT_IMAGE_TOKEN_ESTIMATE;
+	}
+
+	return 0;
 }
 
-/**
- * Estimate token count from text using a lightweight character heuristic.
- */
 export function estimateTokens(content: string | Array<Record<string, any>>): number {
 	if (!content) return 0;
 

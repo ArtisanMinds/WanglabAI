@@ -238,6 +238,23 @@ select {
 .scrollbar-hidden:hover::-webkit-scrollbar-thumb {
 	visibility: visible;
 }
+
+.settings-hover-row {
+	border-radius: 0.875rem;
+	margin-inline: -0.5rem;
+	padding: 0.375rem 0.5rem;
+	transition: background-color 160ms ease;
+}
+
+.settings-hover-row:hover,
+.settings-hover-row:focus-within {
+	background-color: rgba(15, 23, 42, 0.035);
+}
+
+.dark .settings-hover-row:hover,
+.dark .settings-hover-row:focus-within {
+	background-color: rgba(255, 255, 255, 0.045);
+}
 .scrollbar-hidden::-webkit-scrollbar-thumb {
 	visibility: hidden;
 }

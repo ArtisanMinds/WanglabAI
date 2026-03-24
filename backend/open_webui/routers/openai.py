@@ -1,15 +1,13 @@
-import asyncio
 import hashlib
 import json
 import logging
+import time
 from typing import Optional
-from urllib.parse import urlparse
+from urllib.parse import urlsplit, urlunsplit
 
 import aiohttp
 from aiocache import cached
 import requests
-
-from azure.identity import DefaultAzureCredential, get_bearer_token_provider
 
 from fastapi import Depends, HTTPException, Request, APIRouter
 from fastapi.responses import (
@@ -18,11 +16,7 @@ from fastapi.responses import (
     JSONResponse,
     PlainTextResponse,
 )
-from pydantic import BaseModel, ConfigDict
-
-from sqlalchemy.orm import Session
-
-from open_webui.internal.db import get_session
+from pydantic import BaseModel
 
 from open_webui.models.models import Models
 from open_webui.models.access_grants import AccessGrants
@@ -55,49 +49,100 @@ from open_webui.utils.misc import (
     stream_chunks_handler,
     stream_wrapper,
 )
+from open_webui.utils.provider_models import build_configured_model_entries
 
 from open_webui.utils.auth import get_admin_user, get_verified_user
 from open_webui.utils.credit.usage import CreditDeduct
 from open_webui.utils.headers import include_user_info_headers
 from open_webui.utils.anthropic import is_anthropic_url, get_anthropic_models
+from open_webui.utils.model_cache import invalidate_model_caches
 
 log = logging.getLogger(__name__)
 
+def _append_api_suffix(url: str, suffix: str) -> str:
+    base = (url or "").strip().rstrip("/")
+    if not base:
+        return base
 
-##########################################
-#
-# Utility functions
-#
-##########################################
+    parts = urlsplit(base)
+    path = parts.path.rstrip("/")
+    normalized_path = f"{path}{suffix}" if path else suffix
+    return urlunsplit(
+        (parts.scheme, parts.netloc, normalized_path, parts.query, parts.fragment)
+    ).rstrip("/")
 
 
-async def send_get_request(url, key=None, user: UserModel = None):
+def _normalize_openai_api_base_url(url: str) -> str:
+    return _append_api_suffix(url, "/v1")
+
+
+def _normalize_anthropic_api_base_url(url: str) -> str:
+    return _append_api_suffix(url, "/v1")
+
+
+async def send_get_request(url, key=None, user: UserModel = None, headers: Optional[dict] = None):
     timeout = aiohttp.ClientTimeout(total=AIOHTTP_CLIENT_TIMEOUT_MODEL_LIST)
     try:
         async with aiohttp.ClientSession(timeout=timeout, trust_env=True) as session:
-            headers = {
+            request_headers = {
                 **({"Authorization": f"Bearer {key}"} if key else {}),
             }
+            if isinstance(headers, dict):
+                request_headers.update(headers)
 
             if ENABLE_FORWARD_USER_INFO_HEADERS and user:
-                headers = include_user_info_headers(headers, user)
+                request_headers = include_user_info_headers(request_headers, user)
 
             async with session.get(
                 url,
-                headers=headers,
+                headers=request_headers,
                 ssl=AIOHTTP_CLIENT_SESSION_SSL,
             ) as response:
                 return await response.json()
     except Exception as e:
-        # Handle connection error here
         log.error(f"Connection error: {e}")
         return None
 
 
-async def get_models_request(url, key=None, user: UserModel = None):
-    if is_anthropic_url(url):
-        return await get_anthropic_models(url, key, user=user)
-    return await send_get_request(f"{url}/models", key, user=user)
+async def get_models_request(
+    url,
+    key=None,
+    user: UserModel = None,
+    api_type: str = "",
+    api_config: Optional[dict] = None,
+):
+    if is_anthropic_url(url) or api_type == "anthropic":
+        return await get_anthropic_models(
+            _normalize_anthropic_api_base_url(url), key, user=user
+        )
+
+    if api_type == "gemini":
+        from open_webui.routers.gemini import _build_gemini_headers, _resolve_gemini_bases
+
+        _, native_base = _resolve_gemini_bases(url)
+        headers = _build_gemini_headers(key or "", api_config or {}, user=user)
+        return await send_get_request(
+            f"{native_base}/models",
+            None,
+            user=None,
+            headers=headers,
+        )
+
+    if api_type == "responses":
+        from open_webui.routers.response import _normalize_responses_base_url
+
+        return await send_get_request(
+            f"{_normalize_responses_base_url(url)}/models", key, user=user
+        )
+
+    if api_type == "mix_think":
+        return await send_get_request(
+            f"{_normalize_openai_api_base_url(url)}/models", key, user=user
+        )
+
+    return await send_get_request(
+        f"{_normalize_openai_api_base_url(url)}/models", key, user=user
+    )
 
 
 def openai_reasoning_model_handler(payload):
@@ -105,18 +150,11 @@ def openai_reasoning_model_handler(payload):
     Handle reasoning model specific parameters
     """
     if "max_tokens" in payload:
-        # Convert "max_tokens" to "max_completion_tokens" for all reasoning models
         payload["max_completion_tokens"] = payload["max_tokens"]
         del payload["max_tokens"]
 
-    # Handle system role conversion based on model type
     if payload["messages"][0]["role"] == "system":
-        model_lower = payload["model"].lower()
-        # Legacy models use "user" role instead of "system"
-        if model_lower.startswith("o1-mini") or model_lower.startswith("o1-preview"):
-            payload["messages"][0]["role"] = "user"
-        else:
-            payload["messages"][0]["role"] = "developer"
+        payload["messages"][0]["role"] = "developer"
 
     return payload
 
@@ -174,9 +212,6 @@ async def get_headers_and_cookies(
         if oauth_token:
             token = f"{oauth_token.get('access_token', '')}"
 
-    elif auth_type in ("azure_ad", "microsoft_entra_id"):
-        token = get_microsoft_entra_id_access_token()
-
     if token:
         headers["Authorization"] = f"Bearer {token}"
 
@@ -185,27 +220,6 @@ async def get_headers_and_cookies(
 
     return headers, cookies
 
-
-def get_microsoft_entra_id_access_token():
-    """
-    Get Microsoft Entra ID access token using DefaultAzureCredential for Azure OpenAI.
-    Returns the token string or None if authentication fails.
-    """
-    try:
-        token_provider = get_bearer_token_provider(
-            DefaultAzureCredential(), "https://cognitiveservices.azure.com/.default"
-        )
-        return token_provider()
-    except Exception as e:
-        log.error(f"Error getting Microsoft Entra ID access token: {e}")
-        return None
-
-
-##########################################
-#
-# API routes
-#
-##########################################
 
 router = APIRouter()
 
@@ -235,7 +249,6 @@ async def update_config(
     request.app.state.config.OPENAI_API_BASE_URLS = form_data.OPENAI_API_BASE_URLS
     request.app.state.config.OPENAI_API_KEYS = form_data.OPENAI_API_KEYS
 
-    # Check if API KEYS length is same than API URLS length
     if len(request.app.state.config.OPENAI_API_KEYS) != len(
         request.app.state.config.OPENAI_API_BASE_URLS
     ):
@@ -255,13 +268,14 @@ async def update_config(
 
     request.app.state.config.OPENAI_API_CONFIGS = form_data.OPENAI_API_CONFIGS
 
-    # Remove the API configs that are not in the API URLS
     keys = list(map(str, range(len(request.app.state.config.OPENAI_API_BASE_URLS))))
     request.app.state.config.OPENAI_API_CONFIGS = {
         key: value
         for key, value in request.app.state.config.OPENAI_API_CONFIGS.items()
         if key in keys
     }
+
+    await invalidate_model_caches(request)
 
     return {
         "ENABLE_OPENAI_API": request.app.state.config.ENABLE_OPENAI_API,
@@ -275,9 +289,14 @@ async def update_config(
 async def speech(request: Request, user=Depends(get_verified_user)):
     idx = None
     try:
-        idx = request.app.state.config.OPENAI_API_BASE_URLS.index(
-            "https://api.openai.com/v1"
-        )
+        for current_idx, configured_url in enumerate(
+            request.app.state.config.OPENAI_API_BASE_URLS
+        ):
+            if _normalize_openai_api_base_url(configured_url) == "https://api.openai.com/v1":
+                idx = current_idx
+                break
+        if idx is None:
+            raise ValueError()
 
         body = await request.body()
         name = hashlib.sha256(body).hexdigest()
@@ -287,7 +306,6 @@ async def speech(request: Request, user=Depends(get_verified_user)):
         file_path = SPEECH_CACHE_DIR.joinpath(f"{name}.mp3")
         file_body_path = SPEECH_CACHE_DIR.joinpath(f"{name}.json")
 
-        # Check if the file already exists in the cache
         if file_path.is_file():
             return FileResponse(file_path)
 
@@ -305,7 +323,7 @@ async def speech(request: Request, user=Depends(get_verified_user)):
         r = None
         try:
             r = requests.post(
-                url=f"{url}/audio/speech",
+                url=f"{_normalize_openai_api_base_url(url)}/audio/speech",
                 data=body,
                 headers=headers,
                 cookies=cookies,
@@ -314,7 +332,6 @@ async def speech(request: Request, user=Depends(get_verified_user)):
 
             r.raise_for_status()
 
-            # Save the streaming content to a file
             with open(file_path, "wb") as f:
                 for chunk in r.iter_content(chunk_size=8192):
                     f.write(chunk)
@@ -322,7 +339,6 @@ async def speech(request: Request, user=Depends(get_verified_user)):
             with open(file_body_path, "w") as f:
                 json.dump(json.loads(body.decode("utf-8")), f)
 
-            # Return the saved file
             return FileResponse(file_path)
 
         except Exception as e:
@@ -350,102 +366,70 @@ async def get_all_models_responses(request: Request, user: UserModel) -> list:
     if not request.app.state.config.ENABLE_OPENAI_API:
         return []
 
-    # Cache config values locally to avoid repeated Redis lookups.
-    # Each access to request.app.state.config.<KEY> triggers a Redis GET;
-    # caching here avoids hundreds of redundant round-trips.
     api_base_urls = request.app.state.config.OPENAI_API_BASE_URLS
     api_keys = list(request.app.state.config.OPENAI_API_KEYS)
     api_configs = request.app.state.config.OPENAI_API_CONFIGS
 
-    # Check if API KEYS length is same than API URLS length
     num_urls = len(api_base_urls)
     num_keys = len(api_keys)
 
     if num_keys != num_urls:
-        # if there are more keys than urls, remove the extra keys
         if num_keys > num_urls:
             api_keys = api_keys[:num_urls]
             request.app.state.config.OPENAI_API_KEYS = api_keys
-        # if there are more urls than keys, add empty keys
         else:
             api_keys += [""] * (num_urls - num_keys)
             request.app.state.config.OPENAI_API_KEYS = api_keys
 
-    request_tasks = []
+    responses = []
     for idx, url in enumerate(api_base_urls):
-        if (str(idx) not in api_configs) and (url not in api_configs):  # Legacy support
-            request_tasks.append(get_models_request(url, api_keys[idx], user=user))
-        else:
-            api_config = api_configs.get(
-                str(idx),
-                api_configs.get(url, {}),  # Legacy support
-            )
+        api_config = api_configs.get(
+            str(idx),
+            api_configs.get(url, {}),
+        )
 
-            enable = api_config.get("enable", True)
-            model_ids = api_config.get("model_ids", [])
+        if not api_config.get("enable", True):
+            responses.append(None)
+            continue
 
-            if enable:
-                if len(model_ids) == 0:
-                    request_tasks.append(
-                        get_models_request(url, api_keys[idx], user=user)
-                    )
-                else:
-                    model_list = {
-                        "object": "list",
-                        "data": [
-                            {
-                                "id": model_id,
-                                "name": model_id,
-                                "owned_by": "openai",
-                                "openai": {"id": model_id},
-                                "urlIdx": idx,
-                            }
-                            for model_id in model_ids
-                        ],
-                    }
+        api_type = api_config.get("api_type", "")
+        configured_models = build_configured_model_entries(
+            api_type, api_config.get("model_ids", [])
+        )
+        model_list = {
+            "object": "list",
+            "data": [
+                {
+                    "id": model_info["id"],
+                    "name": model_info["name"],
+                    "owned_by": "openai",
+                    "openai": {"id": model_info["id"]},
+                    "urlIdx": idx,
+                    "api_type": api_type,
+                    **(
+                        {
+                            "thinking_modes": model_info["thinking_modes"],
+                            "thinking_default": model_info["thinking_default"],
+                        }
+                        if model_info.get("thinking_modes")
+                        else {}
+                    ),
+                }
+                for model_info in configured_models
+            ],
+        }
 
-                    request_tasks.append(
-                        asyncio.ensure_future(asyncio.sleep(0, model_list))
-                    )
-            else:
-                request_tasks.append(asyncio.ensure_future(asyncio.sleep(0, None)))
+        connection_type = api_config.get("connection_type", "external")
+        tags = api_config.get("tags", [])
+        for model in model_list["data"]:
+            if api_type:
+                model["api_type"] = api_type
+            if tags:
+                model["tags"] = tags
+            if connection_type:
+                model["connection_type"] = connection_type
 
-    responses = await asyncio.gather(*request_tasks)
-
-    for idx, response in enumerate(responses):
-        if response:
-            url = api_base_urls[idx]
-            api_config = api_configs.get(
-                str(idx),
-                api_configs.get(url, {}),  # Legacy support
-            )
-
-            connection_type = api_config.get("connection_type", "external")
-            prefix_id = api_config.get("prefix_id", None)
-            tags = api_config.get("tags", [])
-
-            model_list = (
-                response if isinstance(response, list) else response.get("data", [])
-            )
-            if not isinstance(model_list, list):
-                # Catch non-list responses
-                model_list = []
-
-            for model in model_list:
-                # Remove name key if its value is None #16689
-                if "name" in model and model["name"] is None:
-                    del model["name"]
-
-                if prefix_id:
-                    model["id"] = (
-                        f"{prefix_id}.{model.get('id', model.get('name', ''))}"
-                    )
-
-                if tags:
-                    model["tags"] = tags
-
-                if connection_type:
-                    model["connection_type"] = connection_type
+        responses.append(model_list)
 
     log.debug(f"get_all_models:responses() {responses}")
     return responses
@@ -491,60 +475,44 @@ async def get_all_models(request: Request, user: UserModel) -> dict[str, list]:
     if not request.app.state.config.ENABLE_OPENAI_API:
         return {"data": []}
 
-    # Cache config value locally to avoid repeated Redis lookups inside
-    # the nested loop in get_merged_models (one GET per model otherwise).
-    api_base_urls = request.app.state.config.OPENAI_API_BASE_URLS
-
     responses = await get_all_models_responses(request, user=user)
 
     def extract_data(response):
-        if response and "data" in response:
-            return response["data"]
+        if isinstance(response, dict):
+            return response.get("data")
         if isinstance(response, list):
             return response
         return None
-
-    def is_supported_openai_models(model_id):
-        if any(
-            name in model_id
-            for name in [
-                "babbage",
-                "dall-e",
-                "davinci",
-                "embedding",
-                "tts",
-                "whisper",
-            ]
-        ):
-            return False
-        return True
 
     def get_merged_models(model_lists):
         log.debug(f"merge_models_lists {model_lists}")
         models = {}
 
         for idx, model_list in enumerate(model_lists):
-            if model_list is not None and "error" not in model_list:
-                for model in model_list:
-                    model_id = model.get("id") or model.get("name")
+            if model_list is None or "error" in model_list:
+                continue
 
-                    base_url = api_base_urls[idx]
-                    hostname = urlparse(base_url).hostname if base_url else None
-                    if hostname == "api.openai.com" and not is_supported_openai_models(
-                        model_id
-                    ):
-                        # Skip unwanted OpenAI models
-                        continue
+            for model in model_list:
+                model_id = model.get("id") or model.get("name")
+                if not model_id or model_id in models:
+                    continue
 
-                    if model_id and model_id not in models:
-                        models[model_id] = {
-                            **model,
-                            "name": model.get("name", model_id),
-                            "owned_by": "openai",
-                            "openai": model,
-                            "connection_type": model.get("connection_type", "external"),
-                            "urlIdx": idx,
-                        }
+                model_entry = {
+                    **model,
+                    "name": model.get("name", model_id),
+                    "owned_by": "openai",
+                    "openai": model,
+                    "connection_type": model.get("connection_type", "external"),
+                    "urlIdx": idx,
+                }
+
+                if model.get("thinking_modes"):
+                    model_entry["thinking_modes"] = model["thinking_modes"]
+                    model_entry["thinking_default"] = model.get(
+                        "thinking_default", model["thinking_modes"][0]
+                    )
+
+                models[model_id] = model_entry
 
         return models
 
@@ -571,79 +539,36 @@ async def get_models(
         models = await get_all_models(request, user=user)
     else:
         url = request.app.state.config.OPENAI_API_BASE_URLS[url_idx]
-        key = request.app.state.config.OPENAI_API_KEYS[url_idx]
-
         api_config = request.app.state.config.OPENAI_API_CONFIGS.get(
             str(url_idx),
-            request.app.state.config.OPENAI_API_CONFIGS.get(url, {}),  # Legacy support
+            request.app.state.config.OPENAI_API_CONFIGS.get(url, {}),
         )
-
-        r = None
-        async with aiohttp.ClientSession(
-            trust_env=True,
-            timeout=aiohttp.ClientTimeout(total=AIOHTTP_CLIENT_TIMEOUT_MODEL_LIST),
-        ) as session:
-            try:
-                headers, cookies = await get_headers_and_cookies(
-                    request, url, key, api_config, user=user
-                )
-
-                if api_config.get("azure", False):
-                    models = {
-                        "data": api_config.get("model_ids", []) or [],
-                        "object": "list",
-                    }
-                elif is_anthropic_url(url):
-                    models = await get_anthropic_models(url, key, user=user)
-                    if models is None:
-                        raise Exception("Failed to connect to Anthropic API")
-                else:
-                    async with session.get(
-                        f"{url}/models",
-                        headers=headers,
-                        cookies=cookies,
-                        ssl=AIOHTTP_CLIENT_SESSION_SSL,
-                    ) as r:
-                        if r.status != 200:
-                            error_detail = f"HTTP Error: {r.status}"
-                            try:
-                                res = await r.json()
-                                if "error" in res:
-                                    error_detail = f"External Error: {res['error']}"
-                            except Exception:
-                                pass
-                            raise Exception(error_detail)
-
-                        response_data = await r.json()
-
-                        if "api.openai.com" in url:
-                            response_data["data"] = [
-                                model
-                                for model in response_data.get("data", [])
-                                if not any(
-                                    name in model["id"]
-                                    for name in [
-                                        "babbage",
-                                        "dall-e",
-                                        "davinci",
-                                        "embedding",
-                                        "tts",
-                                        "whisper",
-                                    ]
-                                )
-                            ]
-
-                        models = response_data
-            except aiohttp.ClientError as e:
-                # ClientError covers all aiohttp requests issues
-                log.exception(f"Client error: {str(e)}")
-                raise HTTPException(
-                    status_code=500, detail="Open WebUI: Server Connection Error"
-                )
-            except Exception as e:
-                log.exception(f"Unexpected error: {e}")
-                error_detail = f"Unexpected error: {str(e)}"
-                raise HTTPException(status_code=500, detail=error_detail)
+        api_type = api_config.get("api_type", "")
+        configured_models = build_configured_model_entries(
+            api_type, api_config.get("model_ids", [])
+        )
+        models = {
+            "object": "list",
+            "data": [
+                {
+                    "id": model_info["id"],
+                    "name": model_info["name"],
+                    "owned_by": "openai",
+                    "openai": {"id": model_info["id"]},
+                    "urlIdx": url_idx,
+                    "api_type": api_type,
+                    **(
+                        {
+                            "thinking_modes": model_info["thinking_modes"],
+                            "thinking_default": model_info["thinking_default"],
+                        }
+                        if model_info.get("thinking_modes")
+                        else {}
+                    ),
+                }
+                for model_info in configured_models
+            ],
+        }
 
     if user.role == "user" and not BYPASS_MODEL_ACCESS_CONTROL:
         models["data"] = await get_filtered_models(models, user)
@@ -677,38 +602,12 @@ async def verify_connection(
             headers, cookies = await get_headers_and_cookies(
                 request, url, key, api_config, user=user
             )
+            api_type = api_config.get("api_type", "")
 
-            if api_config.get("azure", False):
-                # Only set api-key header if not using Azure Entra ID authentication
-                auth_type = api_config.get("auth_type", "bearer")
-                if auth_type not in ("azure_ad", "microsoft_entra_id"):
-                    headers["api-key"] = key
-
-                api_version = api_config.get("api_version", "") or "2023-03-15-preview"
-                async with session.get(
-                    url=f"{url}/openai/models?api-version={api_version}",
-                    headers=headers,
-                    cookies=cookies,
-                    ssl=AIOHTTP_CLIENT_SESSION_SSL,
-                ) as r:
-                    try:
-                        response_data = await r.json()
-                    except Exception:
-                        response_data = await r.text()
-
-                    if r.status != 200:
-                        if isinstance(response_data, (dict, list)):
-                            return JSONResponse(
-                                status_code=r.status, content=response_data
-                            )
-                        else:
-                            return PlainTextResponse(
-                                status_code=r.status, content=response_data
-                            )
-
-                    return response_data
-            elif is_anthropic_url(url):
-                result = await get_anthropic_models(url, key)
+            if is_anthropic_url(url) or api_type == "anthropic":
+                result = await get_anthropic_models(
+                    _normalize_anthropic_api_base_url(url), key
+                )
                 if result is None:
                     raise HTTPException(
                         status_code=500, detail="Failed to connect to Anthropic API"
@@ -717,8 +616,19 @@ async def verify_connection(
                     raise HTTPException(status_code=500, detail=result["error"])
                 return result
             else:
+                models_url = f"{_normalize_openai_api_base_url(url)}/models"
+                if api_type == "gemini":
+                    from open_webui.routers.gemini import _resolve_gemini_bases
+
+                    _, native_base = _resolve_gemini_bases(url)
+                    models_url = f"{native_base}/models"
+                elif api_type == "responses":
+                    from open_webui.routers.response import _normalize_responses_base_url
+
+                    models_url = f"{_normalize_responses_base_url(url)}/models"
+
                 async with session.get(
-                    f"{url}/models",
+                    models_url,
                     headers=headers,
                     cookies=cookies,
                     ssl=AIOHTTP_CLIENT_SESSION_SSL,
@@ -741,7 +651,6 @@ async def verify_connection(
                     return response_data
 
         except aiohttp.ClientError as e:
-            # ClientError covers all aiohttp requests issues
             log.exception(f"Client error: {str(e)}")
             raise HTTPException(
                 status_code=500, detail="Open WebUI: Server Connection Error"
@@ -753,191 +662,9 @@ async def verify_connection(
             )
 
 
-def get_azure_allowed_params(api_version: str) -> set[str]:
-    allowed_params = {
-        "messages",
-        "temperature",
-        "role",
-        "content",
-        "contentPart",
-        "contentPartImage",
-        "enhancements",
-        "dataSources",
-        "n",
-        "stream",
-        "stop",
-        "max_tokens",
-        "presence_penalty",
-        "frequency_penalty",
-        "logit_bias",
-        "user",
-        "function_call",
-        "functions",
-        "tools",
-        "tool_choice",
-        "top_p",
-        "log_probs",
-        "top_logprobs",
-        "response_format",
-        "seed",
-        "max_completion_tokens",
-        "reasoning_effort",
-    }
-
-    try:
-        if api_version >= "2024-09-01-preview":
-            allowed_params.add("stream_options")
-    except ValueError:
-        log.debug(
-            f"Invalid API version {api_version} for Azure OpenAI. Defaulting to allowed parameters."
-        )
-
-    return allowed_params
-
-
 def is_openai_reasoning_model(model: str) -> bool:
-    # split / for openrouter.ai models
-    # split . for pipe models
     real_model_name = (model.lower().split("/", 1)[-1]).split(".", 1)[-1]
-
-    # check for reasoning models
-    return real_model_name.startswith(("o1", "o3", "o4", "gpt-5"))
-
-
-def convert_to_azure_payload(url, payload: dict, api_version: str):
-    model = payload.get("model", "")
-
-    # Filter allowed parameters based on Azure OpenAI API
-    allowed_params = get_azure_allowed_params(api_version)
-
-    # Special handling for o-series models
-    if is_openai_reasoning_model(model):
-        # Convert max_tokens to max_completion_tokens for o-series models
-        if "max_tokens" in payload:
-            payload["max_completion_tokens"] = payload["max_tokens"]
-            del payload["max_tokens"]
-
-        # Remove temperature if not 1 for o-series models
-        if "temperature" in payload and payload["temperature"] != 1:
-            log.debug(
-                f"Removing temperature parameter for o-series model {model} as only default value (1) is supported"
-            )
-            del payload["temperature"]
-
-    # Filter out unsupported parameters
-    payload = {k: v for k, v in payload.items() if k in allowed_params}
-
-    url = f"{url}/openai/deployments/{model}"
-    return url, payload
-
-
-def convert_to_responses_payload(payload: dict) -> dict:
-    """
-    Convert Chat Completions payload to Responses API format.
-
-    Chat Completions: { messages: [{role, content}], ... }
-    Responses API: { input: [{type: "message", role, content: [...]}], instructions: "system" }
-    """
-    messages = payload.pop("messages", [])
-
-    system_content = ""
-    input_items = []
-
-    for msg in messages:
-        role = msg.get("role", "user")
-        content = msg.get("content", "")
-
-        # Check for stored output items (from previous Responses API turn)
-        stored_output = msg.get("output")
-        if stored_output and isinstance(stored_output, list):
-            input_items.extend(stored_output)
-            continue
-
-        if role == "system":
-            if isinstance(content, str):
-                system_content = content
-            elif isinstance(content, list):
-                system_content = "\n".join(
-                    p.get("text", "") for p in content if p.get("type") == "text"
-                )
-            continue
-
-        # Convert content format
-        text_type = "output_text" if role == "assistant" else "input_text"
-
-        if isinstance(content, str):
-            content_parts = [{"type": text_type, "text": content}]
-        elif isinstance(content, list):
-            content_parts = []
-            for part in content:
-                if part.get("type") == "text":
-                    content_parts.append(
-                        {"type": text_type, "text": part.get("text", "")}
-                    )
-                elif part.get("type") == "image_url":
-                    url_data = part.get("image_url", {})
-                    url = (
-                        url_data.get("url", "")
-                        if isinstance(url_data, dict)
-                        else url_data
-                    )
-                    content_parts.append({"type": "input_image", "image_url": url})
-        else:
-            content_parts = [{"type": text_type, "text": str(content)}]
-
-        input_items.append({"type": "message", "role": role, "content": content_parts})
-
-    responses_payload = {**payload, "input": input_items}
-
-    if system_content:
-        responses_payload["instructions"] = system_content
-
-    if "max_tokens" in responses_payload:
-        responses_payload["max_output_tokens"] = responses_payload.pop("max_tokens")
-
-    # Remove Chat Completions-only parameters not supported by the Responses API
-    for unsupported_key in (
-        "stream_options",
-        "logit_bias",
-        "frequency_penalty",
-        "presence_penalty",
-        "stop",
-    ):
-        responses_payload.pop(unsupported_key, None)
-
-    # Convert Chat Completions tools format to Responses API format
-    # Chat Completions: {"type": "function", "function": {"name": ..., "description": ..., "parameters": ...}}
-    # Responses API:    {"type": "function", "name": ..., "description": ..., "parameters": ...}
-    if "tools" in responses_payload and isinstance(responses_payload["tools"], list):
-        converted_tools = []
-        for tool in responses_payload["tools"]:
-            if isinstance(tool, dict) and "function" in tool:
-                func = tool["function"]
-                converted_tool = {"type": tool.get("type", "function")}
-                if isinstance(func, dict):
-                    converted_tool["name"] = func.get("name", "")
-                    if "description" in func:
-                        converted_tool["description"] = func["description"]
-                    if "parameters" in func:
-                        converted_tool["parameters"] = func["parameters"]
-                    if "strict" in func:
-                        converted_tool["strict"] = func["strict"]
-                converted_tools.append(converted_tool)
-            else:
-                # Already in correct format or unknown format, pass through
-                converted_tools.append(tool)
-        responses_payload["tools"] = converted_tools
-
-    return responses_payload
-
-
-def convert_responses_result(response: dict) -> dict:
-    """
-    Convert non-streaming Responses API result.
-    Just add done flag - pass through raw response, frontend handles output.
-    """
-    response["done"] = True
-    return response
+    return real_model_name.startswith(("o4", "gpt-5"))
 
 
 @router.post("/chat/completions")
@@ -948,11 +675,6 @@ async def generate_chat_completion(
     bypass_filter: Optional[bool] = False,
     bypass_system_prompt: bool = False,
 ):
-    # NOTE: We intentionally do NOT use Depends(get_session) here.
-    # Database operations (get_model_by_id, AccessGrants.has_access) manage their own short-lived sessions.
-    # This prevents holding a connection during the entire LLM call (30-60+ seconds),
-    # which would exhaust the connection pool under concurrent load.
-
     check_credit_by_user_id(user_id=user.id, form_data=form_data, request=request)
 
     if BYPASS_MODEL_ACCESS_CONTROL:
@@ -966,7 +688,6 @@ async def generate_chat_completion(
     model_id = form_data.get("model")
     model_info = Models.get_model_by_id(model_id)
 
-    # Check model info and override the payload
     if model_info:
         if model_info.base_model_id:
             base_model_id = (
@@ -986,7 +707,6 @@ async def generate_chat_completion(
             if not bypass_system_prompt:
                 payload = apply_system_prompt_to_body(system, payload, metadata, user)
 
-        # Check if user has access to the model
         if not bypass_filter and user.role == "user":
             user_group_ids = {
                 group.id for group in Groups.get_groups_by_member_id(user.id)
@@ -1012,7 +732,6 @@ async def generate_chat_completion(
                 detail="Model not found",
             )
 
-    # Check if model is already in app state cache to avoid expensive get_all_models() call
     models = request.app.state.OPENAI_MODELS
     if not models or model_id not in models:
         await get_all_models(request, user=user)
@@ -1027,7 +746,6 @@ async def generate_chat_completion(
             detail="Model not found",
         )
 
-    # Get the API config for the model
     api_config = request.app.state.config.OPENAI_API_CONFIGS.get(
         str(idx),
         request.app.state.config.OPENAI_API_CONFIGS.get(
@@ -1035,11 +753,6 @@ async def generate_chat_completion(
         ),  # Legacy support
     )
 
-    prefix_id = api_config.get("prefix_id", None)
-    if prefix_id:
-        payload["model"] = payload["model"].replace(f"{prefix_id}.", "")
-
-    # Add user info to the payload if the model is a pipeline
     if "pipeline" in model and model.get("pipeline"):
         payload["user"] = {
             "name": user.name,
@@ -1051,11 +764,69 @@ async def generate_chat_completion(
     url = request.app.state.config.OPENAI_API_BASE_URLS[idx]
     key = request.app.state.config.OPENAI_API_KEYS[idx]
 
-    # Check if model is a reasoning model that needs special handling
+    if is_anthropic_url(url) or api_config.get("api_type") == "anthropic":
+        from open_webui.routers.anthropic import (
+            generate_chat_completion as anthropic_chat_completion,
+        )
+
+        return await anthropic_chat_completion(
+            request,
+            payload,
+            user,
+            url=url,
+            key=key,
+            api_config=api_config,
+            model_id=model_id,
+        )
+
+    if api_config.get("api_type") == "gemini":
+        from open_webui.routers.gemini import (
+            generate_chat_completion as gemini_chat_completion,
+        )
+
+        return await gemini_chat_completion(
+            request,
+            payload,
+            user,
+            url=url,
+            key=key,
+            api_config=api_config,
+            model_id=model_id,
+        )
+
+    if api_config.get("api_type") == "responses":
+        from open_webui.routers.response import (
+            generate_chat_completion as responses_chat_completion,
+        )
+
+        return await responses_chat_completion(
+            request,
+            payload,
+            user,
+            url=url,
+            key=key,
+            api_config=api_config,
+            model_id=model_id,
+        )
+
+    if api_config.get("api_type") == "mix_think":
+        from open_webui.routers.mix_think import (
+            generate_chat_completion as mix_think_chat_completion,
+        )
+
+        return await mix_think_chat_completion(
+            request,
+            payload,
+            user,
+            url=url,
+            key=key,
+            api_config=api_config,
+            model_id=model_id,
+        )
+
     if is_openai_reasoning_model(payload["model"]):
         payload = openai_reasoning_model_handler(payload)
     elif "api.openai.com" not in url:
-        # Remove "max_completion_tokens" from the payload for backward compatibility
         if "max_completion_tokens" in payload:
             payload["max_tokens"] = payload["max_completion_tokens"]
             del payload["max_completion_tokens"]
@@ -1063,7 +834,6 @@ async def generate_chat_completion(
     if "max_tokens" in payload and "max_completion_tokens" in payload:
         del payload["max_tokens"]
 
-    # Convert the modified body back to JSON
     if "logit_bias" in payload and payload["logit_bias"]:
         logit_bias = convert_logit_bias_input_to_json(payload["logit_bias"])
 
@@ -1074,30 +844,7 @@ async def generate_chat_completion(
         request, url, key, api_config, metadata, user=user
     )
 
-    is_responses = api_config.get("api_type") == "responses"
-
-    if api_config.get("azure", False):
-        api_version = api_config.get("api_version", "2023-03-15-preview")
-        request_url, payload = convert_to_azure_payload(url, payload, api_version)
-
-        # Only set api-key header if not using Azure Entra ID authentication
-        auth_type = api_config.get("auth_type", "bearer")
-        if auth_type not in ("azure_ad", "microsoft_entra_id"):
-            headers["api-key"] = key
-
-        headers["api-version"] = api_version
-
-        if is_responses:
-            payload = convert_to_responses_payload(payload)
-            request_url = f"{request_url}/responses?api-version={api_version}"
-        else:
-            request_url = f"{request_url}/chat/completions?api-version={api_version}"
-    else:
-        if is_responses:
-            payload = convert_to_responses_payload(payload)
-            request_url = f"{url}/responses"
-        else:
-            request_url = f"{url}/chat/completions"
+    request_url = f"{_normalize_openai_api_base_url(url)}/chat/completions"
 
     payload = json.dumps(payload)
 
@@ -1122,10 +869,9 @@ async def generate_chat_completion(
             ssl=AIOHTTP_CLIENT_SESSION_SSL,
         )
 
-        # Check if response is SSE
         if "text/event-stream" in r.headers.get("Content-Type", ""):
-
             streaming = True
+
             return StreamingResponse(
                 stream_wrapper(
                     user, model_id, form_data, r, session, stream_chunks_handler
@@ -1145,10 +891,6 @@ async def generate_chat_completion(
                     return JSONResponse(status_code=r.status, content=response)
                 else:
                     return PlainTextResponse(status_code=r.status, content=response)
-
-            # Convert Responses API result to simple format
-            if is_responses and isinstance(response, dict):
-                response = convert_responses_result(response)
 
             with CreditDeduct(
                 user=user,
@@ -1171,30 +913,14 @@ async def generate_chat_completion(
 
 
 async def embeddings(request: Request, form_data: dict, user):
-    """
-    Calls the embeddings endpoint for OpenAI-compatible providers.
-
-    Args:
-        request (Request): The FastAPI request context.
-        form_data (dict): OpenAI-compatible embeddings payload.
-        user (UserModel): The authenticated user.
-
-    Returns:
-        dict: OpenAI-compatible embeddings response.
-    """
-
-    # check credit
     if user:
         check_credit_by_user_id(
             user_id=user.id, form_data={}, request=request
         )
 
     idx = 0
-    # Prepare payload/body
     body = json.dumps(form_data)
-    # Find correct backend url/key based on model
     model_id = form_data.get("model")
-    # Check if model is already in app state cache to avoid expensive get_all_models() call
     models = request.app.state.OPENAI_MODELS
     if not models or model_id not in models:
         await get_all_models(request, user=user)
@@ -1223,7 +949,7 @@ async def embeddings(request: Request, form_data: dict, user):
         )
         r = await session.request(
             method="POST",
-            url=f"{url}/embeddings",
+            url=f"{_normalize_openai_api_base_url(url)}/embeddings",
             data=body,
             headers=headers,
             cookies=cookies,
@@ -1287,23 +1013,3 @@ async def embeddings(request: Request, form_data: dict, user):
     finally:
         if not streaming:
             await cleanup_response(r, session)
-
-
-class ResponsesForm(BaseModel):
-    model_config = ConfigDict(extra="allow")
-
-    model: str
-    input: Optional[list | str] = None
-    instructions: Optional[str] = None
-    stream: Optional[bool] = None
-    temperature: Optional[float] = None
-    max_output_tokens: Optional[int] = None
-    top_p: Optional[float] = None
-    tools: Optional[list] = None
-    tool_choice: Optional[str | dict] = None
-    text: Optional[dict] = None
-    truncation: Optional[str] = None
-    metadata: Optional[dict] = None
-    store: Optional[bool] = None
-    reasoning: Optional[dict] = None
-    previous_response_id: Optional[str] = None

@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount, tick, getContext } from 'svelte';
 
-	import Textarea from '$lib/components/common/Textarea.svelte';
+	import LongTextEditor from '$lib/components/common/LongTextEditor.svelte';
 	import { toast } from 'svelte-sonner';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import LockClosed from '$lib/components/icons/LockClosed.svelte';
@@ -239,13 +239,17 @@
 									<pre class="text-xs whitespace-pre-wrap font-mono">{content}</pre>
 								</div>
 							{:else}
-								<textarea
-									class="w-full flex-1 text-xs bg-transparent outline-hidden resize-none font-mono px-4 py-3"
+								<LongTextEditor
+									containerClassName="flex-1 min-h-0"
+									className="w-full h-full text-xs bg-transparent outline-hidden resize-none font-mono px-4 py-3"
 									bind:value={content}
 									placeholder={$i18n.t('Enter skill instructions in markdown...')}
-									aria-label={$i18n.t('Skill Instructions')}
+									ariaLabel={$i18n.t('Skill Instructions')}
+									autoResize={false}
+									rows={16}
+									spellcheck={false}
 									required
-								></textarea>
+								/>
 							{/if}
 						</div>
 					</div>

@@ -52,12 +52,10 @@
 			sortable = new Sortable(modelListElement, {
 				animation: 150,
 				handle: '.model-item-handle',
+				sort: true,
 				forceFallback: true,
 				fallbackOnBody: true,
 				fallbackTolerance: 4,
-				scroll: true,
-				scrollSensitivity: 60,
-				scrollSpeed: 12,
 				ghostClass: 'model-item-ghost',
 				chosenClass: 'model-item-chosen',
 				dragClass: 'model-item-drag',
@@ -66,9 +64,25 @@
 					document.body.style.userSelect = 'none';
 					document.documentElement.style.cursor = 'grabbing';
 				},
-				onEnd: () => {
-					syncModelIdsFromDom();
+				onEnd: (evt) => {
 					cleanupDraggingState();
+					const { oldIndex, newIndex } = evt;
+					if (oldIndex == null || newIndex == null || oldIndex === newIndex) return;
+					const item = evt.item;
+					const parent = item.parentNode;
+					if (parent) {
+						parent.removeChild(item);
+						const ref = parent.children[oldIndex];
+						if (ref) {
+							parent.insertBefore(item, ref);
+						} else {
+							parent.appendChild(item);
+						}
+					}
+					const updated = [...modelIds];
+					const [moved] = updated.splice(oldIndex, 1);
+					updated.splice(newIndex, 0, moved);
+					modelIds = updated;
 				}
 			});
 		}

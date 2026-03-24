@@ -7,49 +7,41 @@
 	const i18n = getContext('i18n');
 
 	const capabilityLabels = {
+		text: {
+			label: $i18n.t('Text'),
+			description: $i18n.t('Supports text conversation')
+		},
 		vision: {
 			label: $i18n.t('Vision'),
-			description: $i18n.t('Model accepts image inputs')
+			description: $i18n.t('Supports image input')
 		},
 		file_upload: {
-			label: $i18n.t('File Upload'),
-			description: $i18n.t('Model accepts file inputs')
+			label: $i18n.t('File'),
+			description: $i18n.t('Supports file input')
+		},
+		is_image_model: {
+			label: $i18n.t('Image Generation'),
+			description: $i18n.t('Supports image generation')
 		},
 		web_search: {
 			label: $i18n.t('Web Search'),
-			description: $i18n.t('Model can search the web for information')
-		},
-		is_image_model: {
-			label: $i18n.t('Image Generation Model'),
-			description: $i18n.t('Image generation model')
+			description: $i18n.t('Supports web search')
 		},
 		code_interpreter: {
 			label: $i18n.t('Code Interpreter'),
-			description: $i18n.t('Model can execute code and perform calculations')
-		},
-		usage: {
-			label: $i18n.t('Usage'),
-			description: $i18n.t(
-				'Sends `stream_options: { include_usage: true }` in the request.\nSupported providers will return token usage information in the response when set.'
-			)
+			description: $i18n.t('Supports code execution')
 		},
 		citations: {
 			label: $i18n.t('Citations'),
 			description: $i18n.t('Displays citations in the response')
-		},
-		status_updates: {
-			label: $i18n.t('Status Updates'),
-			description: $i18n.t('Displays status updates (e.g., web search progress) in the response')
-		},
-		builtin_tools: {
-			label: $i18n.t('Builtin Tools'),
-			description: $i18n.t(
-				'Automatically inject system tools in native function calling mode (e.g., timestamps, memory, chat history, notes, etc.)'
-			)
 		}
 	};
 
+	// Always-on capabilities, hidden from UI
+	const alwaysOnCapabilities = ['usage', 'status_updates', 'builtin_tools'];
+
 	export let capabilities: {
+		text?: boolean;
 		vision?: boolean;
 		file_upload?: boolean;
 		web_search?: boolean;
@@ -60,6 +52,13 @@
 		status_updates?: boolean;
 		builtin_tools?: boolean;
 	} = {};
+
+	// Force always-on capabilities to true
+	$: {
+		for (const cap of alwaysOnCapabilities) {
+			capabilities[cap] = true;
+		}
+	}
 
 	$: visibleCapabilities = Object.keys(capabilityLabels);
 </script>

@@ -201,7 +201,7 @@
 				return null;
 			});
 
-			if (res && !silent) {
+			if (res && showToast) {
 				toast.success($i18n.t('Model updated successfully'));
 			}
 		}
@@ -249,7 +249,7 @@
 
 		console.debug(model);
 
-		upsertModelHandler(model, false);
+		await upsertModelHandler(model, false);
 
 		toast.success(
 			model.meta.hidden
@@ -739,9 +739,9 @@
 			edit
 			model={models.find((m) => m.id === selectedModelId)}
 			preset={false}
-			onSubmit={(model) => {
+			onSubmit={async (model) => {
 				console.log(model);
-				upsertModelHandler(model);
+				await upsertModelHandler(model);
 				selectedModelId = null;
 			}}
 			onBack={async () => {

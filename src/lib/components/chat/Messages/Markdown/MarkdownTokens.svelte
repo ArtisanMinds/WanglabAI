@@ -7,7 +7,7 @@
 	const { saveAs } = fileSaver;
 
 	import { marked, type Token } from 'marked';
-	import { copyToClipboard, unescapeHtml } from '$lib/utils';
+	import { copyToClipboard, stripCitationMarkers, unescapeHtml } from '$lib/utils';
 
 	import { WEBUI_BASE_URL } from '$lib/constants';
 	import { settings } from '$lib/stores';
@@ -197,7 +197,11 @@
 						class="p-1 rounded-lg bg-transparent transition"
 						on:click={(e) => {
 							e.stopPropagation();
-							copyToClipboard(token.raw.trim(), null, $settings?.copyFormatted ?? false);
+							copyToClipboard(
+								stripCitationMarkers(token.raw.trim()),
+								null,
+								$settings?.copyFormatted ?? false
+							);
 						}}
 					>
 						<Clipboard className=" size-3.5" strokeWidth="1.5" />

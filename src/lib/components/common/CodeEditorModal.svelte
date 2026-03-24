@@ -1,7 +1,7 @@
 <script lang="ts">
-	import { onMount, getContext } from 'svelte';
+	import { getContext } from 'svelte';
 
-	import CodeEditor from './CodeEditor.svelte';
+	import LazyCodeEditor from './LazyCodeEditor.svelte';
 	import Drawer from './Drawer.svelte';
 
 	const i18n = getContext('i18n');
@@ -58,7 +58,7 @@
 			class="flex h-full w-full flex-1 flex-col md:flex-row md:space-x-4 dark:text-gray-200 overflow-y-auto"
 		>
 			<div class=" flex h-full w-full flex-col sm:flex-row sm:justify-center sm:space-x-6">
-				<CodeEditor bind:this={codeEditor} {value} {boilerplate} {lang} {onChange} {onSave} />
+				<LazyCodeEditor bind:this={codeEditor} {value} {boilerplate} {lang} {onChange} {onSave} />
 			</div>
 		</div>
 	</div>

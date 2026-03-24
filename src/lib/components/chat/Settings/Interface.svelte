@@ -6,6 +6,11 @@
 	import { updateUserInfo } from '$lib/apis/users';
 	import { getUserPosition } from '$lib/utils';
 	import { setTextScale } from '$lib/utils/text-scale';
+	import {
+		LOBE_HIGHLIGHTER_THEMES,
+		DEFAULT_HIGHLIGHTER_THEME,
+		normalizeHighlighterTheme
+	} from '$lib/utils/lobehub-chat-appearance';
 
 	import Minus from '$lib/components/icons/Minus.svelte';
 	import Plus from '$lib/components/icons/Plus.svelte';
@@ -53,11 +58,8 @@
 
 	let largeTextAsFile = false;
 
-	let insertSuggestionPrompt = false;
 	let keepFollowUpPrompts = false;
-	let insertFollowUpPrompt = false;
 
-	let regenerateMenu = true;
 	let enableMessageQueue = true;
 
 	let landingPageMode = '';
@@ -66,11 +68,12 @@
 	let ctrlEnterToSend = false;
 	let copyFormatted = false;
 
-	let chatFadeStreamingText = true;
 	let collapseCodeBlocks = false;
 	let expandDetails = false;
 	let renderMarkdownInPreviews = true;
 	let showChatTitleInTab = true;
+
+	let highlighterTheme = DEFAULT_HIGHLIGHTER_THEME;
 
 	let showFloatingActionButtons = true;
 	let floatingActionButtons = null;
@@ -205,18 +208,14 @@
 		voiceInterruption = $settings?.voiceInterruption ?? false;
 
 		displayMultiModelResponsesInTabs = $settings?.displayMultiModelResponsesInTabs ?? false;
-		chatFadeStreamingText = $settings?.chatFadeStreamingText ?? true;
 
 		richTextInput = $settings?.richTextInput ?? true;
 		showFormattingToolbar = $settings?.showFormattingToolbar ?? false;
 		insertPromptAsRichText = $settings?.insertPromptAsRichText ?? false;
 		promptAutocomplete = $settings?.promptAutocomplete ?? false;
 
-		insertSuggestionPrompt = $settings?.insertSuggestionPrompt ?? false;
 		keepFollowUpPrompts = $settings?.keepFollowUpPrompts ?? false;
-		insertFollowUpPrompt = $settings?.insertFollowUpPrompt ?? false;
 
-		regenerateMenu = $settings?.regenerateMenu ?? true;
 		enableMessageQueue = $settings?.enableMessageQueue ?? true;
 
 		largeTextAsFile = $settings?.largeTextAsFile ?? false;
@@ -225,6 +224,10 @@
 		collapseCodeBlocks = $settings?.collapseCodeBlocks ?? false;
 		expandDetails = $settings?.expandDetails ?? false;
 		renderMarkdownInPreviews = $settings?.renderMarkdownInPreviews ?? true;
+
+		highlighterTheme = normalizeHighlighterTheme(
+			$settings?.highlighterTheme ?? DEFAULT_HIGHLIGHTER_THEME
+		);
 
 		landingPageMode = $settings?.landingPageMode ?? '';
 		chatBubble = $settings?.chatBubble ?? true;
@@ -534,7 +537,6 @@
 				</div>
 			</div>
 
-
 			<div class=" my-2 text-sm font-medium">{$i18n.t('Chat')}</div>
 
 			<div>
@@ -687,25 +689,6 @@
 
 			<div>
 				<div class=" py-0.5 flex w-full justify-between">
-					<div id="fade-streaming-label" class=" self-center text-xs">
-						{$i18n.t('Fade Effect for Streaming Text')}
-					</div>
-
-					<div class="flex items-center gap-2 p-1">
-						<Switch
-							ariaLabelledbyId="fade-streaming-label"
-							tooltip={true}
-							bind:state={chatFadeStreamingText}
-							on:change={() => {
-								saveSettings({ chatFadeStreamingText });
-							}}
-						/>
-					</div>
-				</div>
-			</div>
-
-			<div>
-				<div class=" py-0.5 flex w-full justify-between">
 					<div id="auto-generation-label" class=" self-center text-xs">
 						{$i18n.t('Title Auto-Generation')}
 					</div>
@@ -782,25 +765,6 @@
 
 			<div>
 				<div class=" py-0.5 flex w-full justify-between">
-					<div id="insert-suggestion-prompt-label" class=" self-center text-xs">
-						{$i18n.t('Insert Suggestion Prompt to Input')}
-					</div>
-
-					<div class="flex items-center gap-2 p-1">
-						<Switch
-							ariaLabelledbyId="insert-suggestion-prompt-label"
-							tooltip={true}
-							bind:state={insertSuggestionPrompt}
-							on:change={() => {
-								saveSettings({ insertSuggestionPrompt });
-							}}
-						/>
-					</div>
-				</div>
-			</div>
-
-			<div>
-				<div class=" py-0.5 flex w-full justify-between">
 					<div id="keep-follow-up-prompts-label" class=" self-center text-xs">
 						{$i18n.t('Keep Follow-Up Prompts in Chat')}
 					</div>
@@ -812,44 +776,6 @@
 							bind:state={keepFollowUpPrompts}
 							on:change={() => {
 								saveSettings({ keepFollowUpPrompts });
-							}}
-						/>
-					</div>
-				</div>
-			</div>
-
-			<div>
-				<div class=" py-0.5 flex w-full justify-between">
-					<div id="insert-follow-up-prompt-label" class=" self-center text-xs">
-						{$i18n.t('Insert Follow-Up Prompt to Input')}
-					</div>
-
-					<div class="flex items-center gap-2 p-1">
-						<Switch
-							ariaLabelledbyId="insert-follow-up-prompt-label"
-							tooltip={true}
-							bind:state={insertFollowUpPrompt}
-							on:change={() => {
-								saveSettings({ insertFollowUpPrompt });
-							}}
-						/>
-					</div>
-				</div>
-			</div>
-
-			<div>
-				<div class=" py-0.5 flex w-full justify-between">
-					<div id="regenerate-menu-label" class=" self-center text-xs">
-						{$i18n.t('Regenerate Menu')}
-					</div>
-
-					<div class="flex items-center gap-2 p-1">
-						<Switch
-							ariaLabelledbyId="regenerate-menu-label"
-							tooltip={true}
-							bind:state={regenerateMenu}
-							on:change={() => {
-								saveSettings({ regenerateMenu });
 							}}
 						/>
 					</div>
@@ -871,6 +797,30 @@
 								saveSettings({ collapseCodeBlocks });
 							}}
 						/>
+					</div>
+				</div>
+			</div>
+
+			<div>
+				<div class=" py-0.5 flex w-full justify-between">
+					<div class=" self-center text-xs">
+						{$i18n.t('Code Highlight Theme')}
+					</div>
+
+					<div class="flex items-center gap-2 p-1">
+						<select
+							class="dark:bg-gray-900 w-fit pr-8 rounded-sm py-1 px-2 text-xs bg-transparent outline-hidden text-right"
+							bind:value={highlighterTheme}
+							on:change={() => {
+								saveSettings({ highlighterTheme: normalizeHighlighterTheme(highlighterTheme) });
+							}}
+						>
+							{#each LOBE_HIGHLIGHTER_THEMES as theme}
+								<option value={theme.id}>
+									{theme.displayName}{theme.type ? ` (${theme.type})` : ''}
+								</option>
+							{/each}
+						</select>
 					</div>
 				</div>
 			</div>
@@ -1279,7 +1229,6 @@
 					</div>
 				</div>
 			</div>
-
 		</div>
 	</div>
 
@@ -1292,3 +1241,26 @@
 		</button>
 	</div>
 </form>
+
+<style>
+	#tab-interface div[class*='py-0.5'][class*='w-full'][class*='justify-between'] {
+		border-radius: 0.875rem;
+		margin-inline: -0.5rem;
+		padding-inline: 0.5rem;
+		transition: background-color 160ms ease;
+	}
+
+	#tab-interface div[class*='py-0.5'][class*='w-full'][class*='justify-between']:hover,
+	#tab-interface div[class*='py-0.5'][class*='w-full'][class*='justify-between']:focus-within {
+		background-color: rgba(15, 23, 42, 0.035);
+	}
+
+	:global(.dark)
+		#tab-interface
+		div[class*='py-0.5'][class*='w-full'][class*='justify-between']:hover,
+	:global(.dark)
+		#tab-interface
+		div[class*='py-0.5'][class*='w-full'][class*='justify-between']:focus-within {
+		background-color: rgba(255, 255, 255, 0.045);
+	}
+</style>

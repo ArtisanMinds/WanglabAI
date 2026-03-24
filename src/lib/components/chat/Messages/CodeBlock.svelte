@@ -15,7 +15,7 @@
 
 	import 'highlight.js/styles/github-dark.min.css';
 
-	import CodeEditor from '$lib/components/common/CodeEditor.svelte';
+	import LazyCodeEditor from '$lib/components/common/LazyCodeEditor.svelte';
 	import SvgPanZoom from '$lib/components/common/SVGPanZoom.svelte';
 
 	import ChevronUp from '$lib/components/icons/ChevronUp.svelte';
@@ -525,11 +525,11 @@
 						? ''
 						: 'rounded-b-2xl'} overflow-hidden"
 			>
-				<div class=" pt-6.5 bg-white dark:bg-black"></div>
+				<div class=" pt-8 bg-white dark:bg-black"></div>
 
 				{#if !collapsed}
 					{#if edit}
-						<CodeEditor
+						<LazyCodeEditor
 							value={code}
 							{id}
 							{lang}

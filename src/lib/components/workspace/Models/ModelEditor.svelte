@@ -15,7 +15,7 @@
 	import FiltersSelector from '$lib/components/workspace/Models/FiltersSelector.svelte';
 	import ActionsSelector from '$lib/components/workspace/Models/ActionsSelector.svelte';
 	import Capabilities from '$lib/components/workspace/Models/Capabilities.svelte';
-	import Textarea from '$lib/components/common/Textarea.svelte';
+	import LongTextEditor from '$lib/components/common/LongTextEditor.svelte';
 	import AccessControl from '../common/AccessControl.svelte';
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import XMark from '$lib/components/icons/XMark.svelte';
@@ -138,7 +138,11 @@
 
 		info.params = { ...info.params, ...params };
 
-		info.access_grants = accessGrants;
+		// In edit mode, access grants are saved immediately via AccessControlModal
+		// onChange handler. Including them here would race with that save and
+		// trigger a unique-constraint violation in the access_grant table,
+		// causing the entire update to appear to fail (null response).
+		info.access_grants = edit ? null : accessGrants;
 		info.meta.capabilities = capabilities;
 
 		if (enableDescription) {
@@ -724,7 +728,7 @@
 								</div>
 
 								{#if enableDescription}
-									<Textarea
+									<LongTextEditor
 										className=" text-sm w-full bg-transparent outline-hidden resize-none overflow-y-hidden "
 										placeholder={$i18n.t('Add a short description about what this model does')}
 										bind:value={info.meta.description}
@@ -765,7 +769,7 @@
 							<div class="my-1">
 								<div class=" text-xs font-medium mb-2">{$i18n.t('System Prompt')}</div>
 								<div>
-									<Textarea
+									<LongTextEditor
 										className=" text-sm w-full bg-transparent outline-hidden resize-none overflow-y-hidden "
 										placeholder={$i18n.t(
 											'Write your model system prompt content here\ne.g.) You are Mario from Super Mario Bros, acting as an assistant.'
@@ -892,10 +896,7 @@
 
 					{#if Object.keys(capabilities).filter((key) => capabilities[key]).length > 0}
 						{@const availableFeatures = Object.entries(capabilities)
-							.filter(
-								([key, value]) =>
-									value && ['web_search', 'code_interpreter'].includes(key)
-							)
+							.filter(([key, value]) => value && ['web_search', 'code_interpreter'].includes(key))
 							.map(([key, value]) => key)}
 
 						{#if availableFeatures.length > 0}

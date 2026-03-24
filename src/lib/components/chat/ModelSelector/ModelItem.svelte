@@ -16,6 +16,7 @@
 	import ChatBubbleOval from '$lib/components/icons/ChatBubbleOval.svelte';
 	import Photo from '$lib/components/icons/Photo.svelte';
 	import Document from '$lib/components/icons/Document.svelte';
+	import Palette from '$lib/components/icons/Palette.svelte';
 
 	const i18n = getContext('i18n');
 
@@ -41,7 +42,6 @@
 	};
 
 	let showMenu = false;
-	let showExternal = false;
 	let contextMax = 0;
 
 	const getModelCapabilities = (model: any) => model?.info?.meta?.capabilities ?? {};
@@ -105,7 +105,8 @@
 	};
 
 	const getModelModalities = (model: any): string[] => {
-		const rawModalities = model?.info?.meta?.modalities ?? model?.info?.modalities ?? model?.modalities;
+		const rawModalities =
+			model?.info?.meta?.modalities ?? model?.info?.modalities ?? model?.modalities;
 
 		if (Array.isArray(rawModalities)) {
 			return rawModalities.map((modality) => String(modality).toLowerCase());
@@ -155,15 +156,38 @@
 	const getCapabilityClass = (enabled: boolean) =>
 		enabled ? 'text-gray-700 dark:text-gray-200' : 'text-gray-300 dark:text-gray-600';
 
+	const getCapabilityTooltip = (enabled: boolean, enabledKey: string, disabledKey: string) =>
+		$i18n.t(enabled ? enabledKey : disabledKey);
+
 	$: supportsText = supportsCapability(item.model, 'text');
 	$: supportsVision = supportsCapability(item.model, 'vision');
 	$: supportsFile = supportsCapability(item.model, 'file');
+	$: supportsImageGen = getModelCapabilities(item.model)?.is_image_model === true;
+	$: textCapabilityTooltip = getCapabilityTooltip(
+		supportsText,
+		'Supports text conversation',
+		'Does not support text conversation'
+	);
+	$: visionCapabilityTooltip = getCapabilityTooltip(
+		supportsVision,
+		'Supports image input',
+		'Does not support image input'
+	);
+	$: fileCapabilityTooltip = getCapabilityTooltip(
+		supportsFile,
+		'Supports file input',
+		'Does not support file input'
+	);
+	$: imageGenerationCapabilityTooltip = getCapabilityTooltip(
+		supportsImageGen,
+		'Supports image generation',
+		'Does not support image generation'
+	);
 	$: lang = $i18n.language ?? 'en-US';
 	$: price = item?.model?.info?.price ?? item?.model?.price ?? null;
 	$: contextMax = getContextLimits(item?.model?.id ?? item?.value ?? '').max;
 	$: contextTooltip = formatContextTooltip(contextMax, lang);
 	$: priceTooltip = formatPriceTooltip(price, lang);
-
 </script>
 
 <button
@@ -174,6 +198,7 @@
 	selectedModelIdx
 		? 'bg-gray-100 dark:bg-gray-800 group-hover:bg-transparent'
 		: ''}"
+	style="content-visibility:auto;contain-intrinsic-size:auto 42px"
 	data-arrow-selected={index === selectedModelIdx}
 	data-value={item.value}
 	on:click={() => {
@@ -204,7 +229,7 @@
 						src={`${WEBUI_API_BASE_URL}/models/model/profile/image?id=${item.model.id}&lang=${$i18n.language}`}
 						alt={$i18n.t('{{modelName}} profile image', { modelName: item.label })}
 						class="rounded-full size-5 flex items-center"
-						loading="lazy"
+						loading={index < 8 ? 'eager' : 'lazy'}
 						on:mouseenter={loadContextLimit}
 					/>
 				</Tooltip>
@@ -264,21 +289,27 @@
 				<!-- {JSON.stringify(item.info)} -->
 
 				<div class="shrink-0 flex items-center gap-1.5">
-					<Tooltip content={$i18n.t('Text')}>
+					<Tooltip content={textCapabilityTooltip}>
 						<div class={`translate-y-[1px] ${getCapabilityClass(supportsText)}`}>
 							<ChatBubbleOval className="size-3.5" strokeWidth={supportsText ? '1.75' : '1.5'} />
 						</div>
 					</Tooltip>
 
-					<Tooltip content={$i18n.t('Vision')}>
+					<Tooltip content={visionCapabilityTooltip}>
 						<div class={`translate-y-[1px] ${getCapabilityClass(supportsVision)}`}>
 							<Photo className="size-3.5" strokeWidth={supportsVision ? '1.75' : '1.5'} />
 						</div>
 					</Tooltip>
 
-					<Tooltip content={$i18n.t('File')}>
+					<Tooltip content={fileCapabilityTooltip}>
 						<div class={`translate-y-[1px] ${getCapabilityClass(supportsFile)}`}>
 							<Document className="size-3.5" strokeWidth={supportsFile ? '1.75' : '1.5'} />
+						</div>
+					</Tooltip>
+
+					<Tooltip content={imageGenerationCapabilityTooltip}>
+						<div class={`translate-y-[1px] ${getCapabilityClass(supportsImageGen)}`}>
+							<Palette className="size-3.5" strokeWidth={supportsImageGen ? '1.75' : '1.5'} />
 						</div>
 					</Tooltip>
 				</div>
@@ -295,28 +326,6 @@
 								<path
 									fill-rule="evenodd"
 									d="M2 2.75A.75.75 0 0 1 2.75 2C8.963 2 14 7.037 14 13.25a.75.75 0 0 1-1.5 0c0-5.385-4.365-9.75-9.75-9.75A.75.75 0 0 1 2 2.75Zm0 4.5a.75.75 0 0 1 .75-.75 6.75 6.75 0 0 1 6.75 6.75.75.75 0 0 1-1.5 0C8 10.35 5.65 8 2.75 8A.75.75 0 0 1 2 7.25ZM3.5 11a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3Z"
-									clip-rule="evenodd"
-								/>
-							</svg>
-						</div>
-					</Tooltip>
-				{:else if item.model.connection_type === 'external' && showExternal}
-					<Tooltip content={`${$i18n.t('External')}`}>
-						<div class="translate-y-[1px]">
-							<svg
-								xmlns="http://www.w3.org/2000/svg"
-								viewBox="0 0 16 16"
-								fill="currentColor"
-								class="size-3 text-gray-500 dark:text-gray-400"
-							>
-								<path
-									fill-rule="evenodd"
-									d="M8.914 6.025a.75.75 0 0 1 1.06 0 3.5 3.5 0 0 1 0 4.95l-2 2a3.5 3.5 0 0 1-5.396-4.402.75.75 0 0 1 1.251.827 2 2 0 0 0 3.085 2.514l2-2a2 2 0 0 0 0-2.828.75.75 0 0 1 0-1.06Z"
-									clip-rule="evenodd"
-								/>
-								<path
-									fill-rule="evenodd"
-									d="M7.086 9.975a.75.75 0 0 1-1.06 0 3.5 3.5 0 0 1 0-4.95l2-2a3.5 3.5 0 0 1 5.396 4.402.75.75 0 0 1-1.251-.827 2 2 0 0 0-3.085-2.514l-2 2a2 2 0 0 0 0 2.828.75.75 0 0 1 0 1.06Z"
 									clip-rule="evenodd"
 								/>
 							</svg>

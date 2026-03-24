@@ -72,6 +72,7 @@ from open_webui.env import (
     BYPASS_MODEL_ACCESS_CONTROL,
 )
 from open_webui.constants import ERROR_MESSAGES
+from open_webui.utils.model_cache import invalidate_model_caches
 
 log = logging.getLogger(__name__)
 
@@ -291,6 +292,8 @@ async def update_config(
         for key, value in request.app.state.config.OLLAMA_API_CONFIGS.items()
         if key in keys
     }
+
+    await invalidate_model_caches(request)
 
     return {
         "ENABLE_OLLAMA_API": request.app.state.config.ENABLE_OLLAMA_API,

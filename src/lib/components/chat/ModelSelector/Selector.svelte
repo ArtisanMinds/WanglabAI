@@ -14,14 +14,7 @@
 
 	import { deleteModel, getOllamaVersion, pullModel, unloadModel } from '$lib/apis/ollama';
 
-	import {
-		user,
-		MODEL_DOWNLOAD_POOL,
-		models,
-		mobile,
-		settings,
-		config
-	} from '$lib/stores';
+	import { user, MODEL_DOWNLOAD_POOL, models, mobile, settings, config } from '$lib/stores';
 	import { toast } from 'svelte-sonner';
 	import { capitalizeFirstLetter, sanitizeResponseContent, splitStream } from '$lib/utils';
 	import { getModels } from '$lib/apis';
@@ -43,7 +36,6 @@
 	export let placeholder = $i18n.t('Select a model');
 	export let searchEnabled = true;
 	export let searchPlaceholder = $i18n.t('Search a model');
-	let showExternal = false;
 
 	export let items: {
 		label: string;
@@ -73,6 +65,9 @@
 
 	let ollamaVersion = null;
 	let selectedModelIdx = 0;
+
+	$: visibleItems = items.filter((item) => !(item.model?.info?.meta?.hidden ?? false));
+	$: showFilterChips = tags.length > 0;
 
 	const fuse = new Fuse(
 		items.map((item) => {
@@ -167,6 +162,36 @@
 		resetView();
 	}
 
+	const getListViewport = () => listContainer;
+
+	const scrollSelectedModelIntoView = async () => {
+		await tick();
+
+		const viewport = getListViewport();
+		if (!viewport) {
+			return;
+		}
+
+		const targetTop = selectedModelIdx * ITEM_HEIGHT;
+		const targetBottom = targetTop + ITEM_HEIGHT;
+		const viewportTop = viewport.scrollTop;
+		const viewportBottom = viewportTop + LIST_HEIGHT;
+
+		if (targetTop < viewportTop) {
+			viewport.scrollTo({ top: targetTop, behavior: 'instant' });
+		} else if (targetBottom > viewportBottom) {
+			viewport.scrollTo({
+				top: Math.max(0, targetBottom - LIST_HEIGHT),
+				behavior: 'instant'
+			});
+		}
+
+		await tick();
+
+		const item = document.querySelector(`[data-arrow-selected="true"]`);
+		item?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+	};
+
 	const resetView = async () => {
 		await tick();
 
@@ -180,19 +205,13 @@
 			selectedModelIdx = 0;
 		}
 
-		// Set the virtual scroll position so the selected item is rendered and centered
-		const targetScrollTop = Math.max(0, selectedModelIdx * ITEM_HEIGHT - 128 + ITEM_HEIGHT / 2);
-		listScrollTop = targetScrollTop;
-
+		const targetScrollTop = Math.max(
+			0,
+			selectedModelIdx * ITEM_HEIGHT - LIST_HEIGHT / 2 + ITEM_HEIGHT / 2
+		);
 		await tick();
-
-		if (listContainer) {
-			listContainer.scrollTop = targetScrollTop;
-		}
-
-		await tick();
-		const item = document.querySelector(`[data-arrow-selected="true"]`);
-		item?.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+		getListViewport()?.scrollTo({ top: targetScrollTop, behavior: 'instant' });
+		await scrollSelectedModelIntoView();
 	};
 
 	const pullModelHandler = async () => {
@@ -375,23 +394,15 @@
 	};
 
 	const ITEM_HEIGHT = 42;
-	const OVERSCAN = 10;
+	const LIST_HEIGHT = 256;
 
-	let listScrollTop = 0;
 	let listContainer;
-
-	$: visibleStart = Math.max(0, Math.floor(listScrollTop / ITEM_HEIGHT) - OVERSCAN);
-	$: visibleEnd = Math.min(
-		filteredItems.length,
-		Math.ceil((listScrollTop + 256) / ITEM_HEIGHT) + OVERSCAN
-	);
 </script>
 
 <DropdownMenu.Root
 	bind:open={show}
 	onOpenChange={async () => {
 		searchValue = '';
-		listScrollTop = 0;
 		window.setTimeout(() => document.getElementById('model-search-input')?.focus(), 0);
 
 		resetView();
@@ -468,15 +479,14 @@
 								selectedModelIdx = 0;
 							}
 
-							const item = document.querySelector(`[data-arrow-selected="true"]`);
-							item?.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+							void scrollSelectedModelIntoView();
 						}}
 					/>
 				</div>
 			{/if}
 
 			<div class="px-2">
-				{#if tags && items.filter((item) => !(item.model?.info?.meta?.hidden ?? false)).length > 0}
+				{#if showFilterChips && visibleItems.length > 0}
 					<div
 						class=" flex w-full bg-white dark:bg-gray-850 overflow-x-auto scrollbar-none font-[450] mb-0.5"
 						on:wheel={(e) => {
@@ -490,66 +500,17 @@
 							class="flex gap-1 w-fit text-center text-sm rounded-full bg-transparent px-1.5 whitespace-nowrap"
 							bind:this={tagsContainerElement}
 						>
-							{#if items.find((item) => item.model?.connection_type === 'local') || items.find((item) => item.model?.connection_type === 'external') || items.find((item) => item.model?.direct) || tags.length > 0}
-								<button
-									class="min-w-fit outline-none px-1.5 py-0.5 {selectedTag === '' &&
-									selectedConnectionType === ''
-										? ''
-										: 'text-gray-300 dark:text-gray-600 hover:text-gray-700 dark:hover:text-white'} transition capitalize"
-									aria-pressed={selectedTag === '' && selectedConnectionType === ''}
-									on:click={() => {
-										selectedConnectionType = '';
-										selectedTag = '';
-									}}
-								>
-									{$i18n.t('All')}
-								</button>
-							{/if}
-
-							{#if items.find((item) => item.model?.connection_type === 'local')}
-								<button
-									class="min-w-fit outline-none px-1.5 py-0.5 {selectedConnectionType === 'local'
-										? ''
-										: 'text-gray-300 dark:text-gray-600 hover:text-gray-700 dark:hover:text-white'} transition capitalize"
-									aria-pressed={selectedConnectionType === 'local'}
-									on:click={() => {
-										selectedTag = '';
-										selectedConnectionType = 'local';
-									}}
-								>
-									{$i18n.t('Local')}
-								</button>
-							{/if}
-
-							{#if items.find((item) => item.model?.connection_type === 'external')}
-								<button
-									class="min-w-fit outline-none px-1.5 py-0.5 {selectedConnectionType === 'external'
-										? ''
-										: 'text-gray-300 dark:text-gray-600 hover:text-gray-700 dark:hover:text-white'} transition capitalize"
-									aria-pressed={selectedConnectionType === 'external'}
-									on:click={() => {
-										selectedTag = '';
-										selectedConnectionType = 'external';
-									}}
-								>
-									{$i18n.t('External')}
-								</button>
-							{/if}
-
-							{#if items.find((item) => item.model?.direct)}
-								<button
-									class="min-w-fit outline-none px-1.5 py-0.5 {selectedConnectionType === 'direct'
-										? ''
-										: 'text-gray-300 dark:text-gray-600 hover:text-gray-700 dark:hover:text-white'} transition capitalize"
-									aria-pressed={selectedConnectionType === 'direct'}
-									on:click={() => {
-										selectedTag = '';
-										selectedConnectionType = 'direct';
-									}}
-								>
-									{$i18n.t('Direct')}
-								</button>
-							{/if}
+							<button
+								class="min-w-fit outline-none px-1.5 py-0.5 {selectedTag === ''
+									? ''
+									: 'text-gray-300 dark:text-gray-600 hover:text-gray-700 dark:hover:text-white'} transition capitalize"
+								aria-pressed={selectedTag === ''}
+								on:click={() => {
+									selectedTag = '';
+								}}
+							>
+								{$i18n.t('All')}
+							</button>
 
 							{#each tags as tag}
 								<Tooltip content={tag}>
@@ -602,17 +563,12 @@
 				{:else}
 					<!-- svelte-ignore a11y-no-static-element-interactions -->
 					<div
-						class="max-h-64 overflow-y-auto"
+						class="max-h-64 overflow-y-auto scrollbar-hidden"
 						role="listbox"
 						aria-label={$i18n.t('Available models')}
 						bind:this={listContainer}
-						on:scroll={() => {
-							listScrollTop = listContainer.scrollTop;
-						}}
 					>
-						<div style="height: {visibleStart * ITEM_HEIGHT}px;"></div>
-						{#each filteredItems.slice(visibleStart, visibleEnd) as item, i (item.value)}
-							{@const index = visibleStart + i}
+						{#each filteredItems as item, index (item.value)}
 							<ModelItem
 								{selectedModelIdx}
 								{item}
@@ -628,7 +584,6 @@
 								}}
 							/>
 						{/each}
-						<div style="height: {(filteredItems.length - visibleEnd) * ITEM_HEIGHT}px;"></div>
 					</div>
 				{/if}
 
@@ -722,3 +677,13 @@
 		</slot>
 	</DropdownMenu.Content>
 </DropdownMenu.Root>
+
+<style>
+	.scrollbar-hidden {
+		scrollbar-width: none;
+	}
+
+	.scrollbar-hidden::-webkit-scrollbar {
+		display: none;
+	}
+</style>
