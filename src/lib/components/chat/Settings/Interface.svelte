@@ -6,11 +6,6 @@
 	import { updateUserInfo } from '$lib/apis/users';
 	import { getUserPosition } from '$lib/utils';
 	import { setTextScale } from '$lib/utils/text-scale';
-	import {
-		LOBE_HIGHLIGHTER_THEMES,
-		DEFAULT_HIGHLIGHTER_THEME,
-		normalizeHighlighterTheme
-	} from '$lib/utils/lobehub-chat-appearance';
 
 	import Minus from '$lib/components/icons/Minus.svelte';
 	import Plus from '$lib/components/icons/Plus.svelte';
@@ -72,8 +67,6 @@
 	let expandDetails = false;
 	let renderMarkdownInPreviews = true;
 	let showChatTitleInTab = true;
-
-	let highlighterTheme = DEFAULT_HIGHLIGHTER_THEME;
 
 	let showFloatingActionButtons = true;
 	let floatingActionButtons = null;
@@ -224,10 +217,6 @@
 		collapseCodeBlocks = $settings?.collapseCodeBlocks ?? false;
 		expandDetails = $settings?.expandDetails ?? false;
 		renderMarkdownInPreviews = $settings?.renderMarkdownInPreviews ?? true;
-
-		highlighterTheme = normalizeHighlighterTheme(
-			$settings?.highlighterTheme ?? DEFAULT_HIGHLIGHTER_THEME
-		);
 
 		landingPageMode = $settings?.landingPageMode ?? '';
 		chatBubble = $settings?.chatBubble ?? true;
@@ -797,30 +786,6 @@
 								saveSettings({ collapseCodeBlocks });
 							}}
 						/>
-					</div>
-				</div>
-			</div>
-
-			<div>
-				<div class=" py-0.5 flex w-full justify-between">
-					<div class=" self-center text-xs">
-						{$i18n.t('Code Highlight Theme')}
-					</div>
-
-					<div class="flex items-center gap-2 p-1">
-						<select
-							class="dark:bg-gray-900 w-fit pr-8 rounded-sm py-1 px-2 text-xs bg-transparent outline-hidden text-right"
-							bind:value={highlighterTheme}
-							on:change={() => {
-								saveSettings({ highlighterTheme: normalizeHighlighterTheme(highlighterTheme) });
-							}}
-						>
-							{#each LOBE_HIGHLIGHTER_THEMES as theme}
-								<option value={theme.id}>
-									{theme.displayName}{theme.type ? ` (${theme.type})` : ''}
-								</option>
-							{/each}
-						</select>
 					</div>
 				</div>
 			</div>
