@@ -5,7 +5,7 @@ from typing import List, Optional
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import JSON, BigInteger, Column, Integer, Numeric, String, func, cast
+from sqlalchemy import JSON, BigInteger, Column, Integer, Numeric, String, func, cast, or_
 
 from open_webui.internal.db import Base, get_db
 
@@ -204,193 +204,246 @@ Credits = CreditsTable()
 
 
 class CreditLogTable:
+    def _build_text_query_filter(self, db, text_query: Optional[str]):
+        if not text_query:
+            return None
+
+        like_query = f"%{text_query}%"
+        dialect = db.bind.dialect.name
+
+        if dialect == "sqlite":
+            desc_expr = cast(func.json_extract(CreditLog.detail, "$.desc"), String)
+            model_id_expr = cast(
+                func.json_extract(CreditLog.detail, "$.api_params.model.id"), String
+            )
+            model_name_expr = cast(
+                func.json_extract(CreditLog.detail, "$.api_params.model.name"), String
+            )
+        elif dialect == "postgresql":
+            desc_expr = func.json_extract_path_text(CreditLog.detail, "desc")
+            model_id_expr = func.json_extract_path_text(
+                CreditLog.detail, "api_params", "model", "id"
+            )
+            model_name_expr = func.json_extract_path_text(
+                CreditLog.detail, "api_params", "model", "name"
+            )
+        else:
+            return None
+
+        return or_(
+            desc_expr.ilike(like_query),
+            model_id_expr.ilike(like_query),
+            model_name_expr.ilike(like_query),
+        )
+
+    def _apply_log_filters(
+        self,
+        db,
+        query,
+        *,
+        user_ids: Optional[List[str]] = None,
+        text_query: Optional[str] = None,
+    ):
+        text_filter = self._build_text_query_filter(db, text_query)
+
+        if user_ids and text_filter is not None:
+            return query.filter(or_(CreditLog.user_id.in_(user_ids), text_filter))
+        if user_ids:
+            return query.filter(CreditLog.user_id.in_(user_ids))
+        if text_filter is not None:
+            return query.filter(text_filter)
+
+        return query
+
     def get_statistics_by_time(
         self,
         start_time: int,
         end_time: int,
         user_ids: Optional[List[str]] = None,
     ) -> dict:
-        try:
-            with get_db() as db:
-                dialect = db.bind.dialect.name
+        with get_db() as db:
+            dialect = db.bind.dialect.name
 
-                if dialect == "sqlite":
-                    total_price_expr = cast(
-                        func.json_extract(CreditLog.detail, "$.usage.total_price"),
-                        Numeric(precision=24, scale=12),
-                    )
-                    prompt_tokens_expr = cast(
-                        func.json_extract(CreditLog.detail, "$.usage.prompt_tokens"),
-                        Integer,
-                    )
-                    completion_tokens_expr = cast(
-                        func.json_extract(CreditLog.detail, "$.usage.completion_tokens"),
-                        Integer,
-                    )
-                    total_tokens_expr = cast(
-                        func.json_extract(CreditLog.detail, "$.usage.total_tokens"),
-                        Integer,
-                    )
-                    model_id_expr = func.json_extract(
-                        CreditLog.detail, "$.api_params.model.id"
-                    )
-                    model_name_expr = func.nullif(
-                        func.json_extract(CreditLog.detail, "$.api_params.model.name"),
-                        "",
-                    )
-                elif dialect == "postgresql":
-                    total_price_expr = cast(
-                        func.json_extract_path_text(
-                            CreditLog.detail, "usage", "total_price"
-                        ),
-                        Numeric(precision=24, scale=12),
-                    )
-                    prompt_tokens_expr = cast(
-                        func.json_extract_path_text(
-                            CreditLog.detail, "usage", "prompt_tokens"
-                        ),
-                        Integer,
-                    )
-                    completion_tokens_expr = cast(
-                        func.json_extract_path_text(
-                            CreditLog.detail, "usage", "completion_tokens"
-                        ),
-                        Integer,
-                    )
-                    total_tokens_expr = cast(
-                        func.json_extract_path_text(
-                            CreditLog.detail, "usage", "total_tokens"
-                        ),
-                        Integer,
-                    )
-                    model_id_expr = func.json_extract_path_text(
-                        CreditLog.detail, "api_params", "model", "id"
-                    )
-                    model_name_expr = func.nullif(
-                        func.json_extract_path_text(
-                            CreditLog.detail, "api_params", "model", "name"
-                        ),
-                        "",
-                    )
-                else:
-                    raise NotImplementedError(f"Unsupported dialect: {dialect}")
-
-                effective_total_tokens_expr = func.coalesce(
-                    total_tokens_expr,
-                    func.coalesce(prompt_tokens_expr, 0)
-                    + func.coalesce(completion_tokens_expr, 0),
-                    0,
+            if dialect == "sqlite":
+                total_price_expr = cast(
+                    func.json_extract(CreditLog.detail, "$.usage.total_price"),
+                    Numeric(precision=24, scale=12),
                 )
-                effective_model_id_expr = func.nullif(model_id_expr, "")
-                effective_model_name_expr = func.coalesce(
-                    model_name_expr, effective_model_id_expr
+                prompt_tokens_expr = cast(
+                    func.json_extract(CreditLog.detail, "$.usage.prompt_tokens"),
+                    Integer,
                 )
-
-                filters = [
-                    CreditLog.created_at >= start_time,
-                    CreditLog.created_at < end_time,
-                    total_price_expr.isnot(None),
-                    effective_model_id_expr.isnot(None),
-                ]
-                if user_ids:
-                    filters.append(CreditLog.user_id.in_(user_ids))
-
-                total_row = (
-                    db.query(
-                        func.coalesce(func.sum(effective_total_tokens_expr), 0).label(
-                            "total_tokens"
-                        ),
-                        func.coalesce(func.sum(total_price_expr), 0).label(
-                            "total_credit"
-                        ),
-                    )
-                    .filter(*filters)
-                    .one()
+                completion_tokens_expr = cast(
+                    func.json_extract(CreditLog.detail, "$.usage.completion_tokens"),
+                    Integer,
                 )
-
-                model_rows = (
-                    db.query(
-                        effective_model_id_expr.label("model_id"),
-                        effective_model_name_expr.label("model_name"),
-                        func.coalesce(func.sum(total_price_expr), 0).label(
-                            "total_credit"
-                        ),
-                        func.coalesce(func.sum(effective_total_tokens_expr), 0).label(
-                            "total_tokens"
-                        ),
-                    )
-                    .filter(*filters)
-                    .group_by(effective_model_id_expr, effective_model_name_expr)
-                    .all()
+                total_tokens_expr = cast(
+                    func.json_extract(CreditLog.detail, "$.usage.total_tokens"),
+                    Integer,
                 )
-
-                user_rows = (
-                    db.query(
-                        CreditLog.user_id.label("user_id"),
-                        func.coalesce(func.sum(total_price_expr), 0).label(
-                            "total_credit"
-                        ),
-                        func.coalesce(func.sum(effective_total_tokens_expr), 0).label(
-                            "total_tokens"
-                        ),
-                    )
-                    .filter(*filters)
-                    .group_by(CreditLog.user_id)
-                    .all()
+                model_id_expr = func.json_extract(
+                    CreditLog.detail, "$.api_params.model.id"
                 )
+                model_name_expr = func.nullif(
+                    func.json_extract(CreditLog.detail, "$.api_params.model.name"),
+                    "",
+                )
+            elif dialect == "postgresql":
+                total_price_expr = cast(
+                    func.json_extract_path_text(
+                        CreditLog.detail, "usage", "total_price"
+                    ),
+                    Numeric(precision=24, scale=12),
+                )
+                prompt_tokens_expr = cast(
+                    func.json_extract_path_text(
+                        CreditLog.detail, "usage", "prompt_tokens"
+                    ),
+                    Integer,
+                )
+                completion_tokens_expr = cast(
+                    func.json_extract_path_text(
+                        CreditLog.detail, "usage", "completion_tokens"
+                    ),
+                    Integer,
+                )
+                total_tokens_expr = cast(
+                    func.json_extract_path_text(
+                        CreditLog.detail, "usage", "total_tokens"
+                    ),
+                    Integer,
+                )
+                model_id_expr = func.json_extract_path_text(
+                    CreditLog.detail, "api_params", "model", "id"
+                )
+                model_name_expr = func.nullif(
+                    func.json_extract_path_text(
+                        CreditLog.detail, "api_params", "model", "name"
+                    ),
+                    "",
+                )
+            else:
+                raise NotImplementedError(f"Unsupported dialect: {dialect}")
 
-                return {
-                    "total_tokens": int(total_row.total_tokens or 0),
-                    "total_credit": float(total_row.total_credit or 0),
-                    "model_cost_pie": [
-                        {
-                            "name": row.model_name or row.model_id,
-                            "value": float(row.total_credit or 0),
-                        }
-                        for row in model_rows
-                    ],
-                    "model_token_pie": [
-                        {
-                            "name": row.model_name or row.model_id,
-                            "value": int(row.total_tokens or 0),
-                        }
-                        for row in model_rows
-                    ],
-                    "user_rows": [
-                        {
-                            "user_id": row.user_id,
-                            "total_credit": float(row.total_credit or 0),
-                            "total_tokens": int(row.total_tokens or 0),
-                        }
-                        for row in user_rows
-                    ],
-                }
-        except Exception:
+            effective_total_tokens_expr = func.coalesce(
+                total_tokens_expr,
+                func.coalesce(prompt_tokens_expr, 0)
+                + func.coalesce(completion_tokens_expr, 0),
+                0,
+            )
+            effective_model_id_expr = func.nullif(model_id_expr, "")
+            effective_model_name_expr = func.coalesce(
+                model_name_expr, effective_model_id_expr
+            )
+
+            filters = [
+                CreditLog.created_at >= start_time,
+                CreditLog.created_at < end_time,
+                total_price_expr.isnot(None),
+                effective_model_id_expr.isnot(None),
+            ]
+            if user_ids:
+                filters.append(CreditLog.user_id.in_(user_ids))
+
+            total_row = (
+                db.query(
+                    func.coalesce(func.sum(effective_total_tokens_expr), 0).label(
+                        "total_tokens"
+                    ),
+                    func.coalesce(func.sum(total_price_expr), 0).label(
+                        "total_credit"
+                    ),
+                )
+                .filter(*filters)
+                .one()
+            )
+
+            model_rows = (
+                db.query(
+                    effective_model_id_expr.label("model_id"),
+                    effective_model_name_expr.label("model_name"),
+                    func.coalesce(func.sum(total_price_expr), 0).label(
+                        "total_credit"
+                    ),
+                    func.coalesce(func.sum(effective_total_tokens_expr), 0).label(
+                        "total_tokens"
+                    ),
+                )
+                .filter(*filters)
+                .group_by(effective_model_id_expr, effective_model_name_expr)
+                .all()
+            )
+
+            user_rows = (
+                db.query(
+                    CreditLog.user_id.label("user_id"),
+                    func.coalesce(func.sum(total_price_expr), 0).label(
+                        "total_credit"
+                    ),
+                    func.coalesce(func.sum(effective_total_tokens_expr), 0).label(
+                        "total_tokens"
+                    ),
+                )
+                .filter(*filters)
+                .group_by(CreditLog.user_id)
+                .all()
+            )
+
             return {
-                "total_tokens": 0,
-                "total_credit": 0,
-                "model_cost_pie": [],
-                "model_token_pie": [],
-                "user_rows": [],
+                "total_tokens": int(total_row.total_tokens or 0),
+                "total_credit": float(total_row.total_credit or 0),
+                "model_cost_pie": [
+                    {
+                        "name": row.model_name or row.model_id,
+                        "value": float(row.total_credit or 0),
+                    }
+                    for row in model_rows
+                ],
+                "model_token_pie": [
+                    {
+                        "name": row.model_name or row.model_id,
+                        "value": int(row.total_tokens or 0),
+                    }
+                    for row in model_rows
+                ],
+                "user_rows": [
+                    {
+                        "user_id": row.user_id,
+                        "total_credit": float(row.total_credit or 0),
+                        "total_tokens": int(row.total_tokens or 0),
+                    }
+                    for row in user_rows
+                ],
             }
 
-    def count_credit_log(self, user_ids: list[str] = None) -> int:
+    def count_credit_log(
+        self,
+        user_ids: Optional[list[str]] = None,
+        text_query: Optional[str] = None,
+    ) -> int:
         with get_db() as db:
-            query = db.query(CreditLog).order_by(CreditLog.created_at.desc())
-            if user_ids:
-                query = query.filter(CreditLog.user_id.in_(user_ids))
+            query = self._apply_log_filters(
+                db,
+                db.query(CreditLog).order_by(CreditLog.created_at.desc()),
+                user_ids=user_ids,
+                text_query=text_query,
+            )
             return query.count()
 
     def get_credit_log_by_page(
         self,
-        user_ids: list[str] = None,
+        user_ids: Optional[list[str]] = None,
+        text_query: Optional[str] = None,
         offset: Optional[int] = None,
         limit: Optional[int] = None,
     ) -> list[CreditLogSimpleModel]:
         with get_db() as db:
-            query = db.query(CreditLog).order_by(CreditLog.created_at.desc())
-            if user_ids:
-                query = query.filter(CreditLog.user_id.in_(user_ids))
+            query = self._apply_log_filters(
+                db,
+                db.query(CreditLog).order_by(CreditLog.created_at.desc()),
+                user_ids=user_ids,
+                text_query=text_query,
+            )
             if offset:
                 query = query.offset(offset)
             if limit:
@@ -399,66 +452,66 @@ class CreditLogTable:
             return [CreditLogSimpleModel.model_validate(log) for log in all_logs]
 
     def get_log_by_time(
-        self, start_time: int, end_time: int, user_ids: Optional[List[str]] = None
+        self,
+        start_time: int,
+        end_time: int,
+        user_ids: Optional[List[str]] = None,
+        text_query: Optional[str] = None,
     ) -> list[CreditLogSimpleModel]:
-        try:
-            with get_db() as db:
-                logs = (
-                    db.query(CreditLog)
-                    .filter(CreditLog.created_at >= start_time)
-                    .filter(CreditLog.created_at < end_time)
-                )
-                if user_ids:
-                    logs = logs.filter(CreditLog.user_id.in_(user_ids))
-                logs = logs.order_by(CreditLog.created_at.asc())
-                return [CreditLogSimpleModel.model_validate(log) for log in logs]
-        except Exception:
-            return []
+        with get_db() as db:
+            logs = self._apply_log_filters(
+                db,
+                db.query(CreditLog)
+                .filter(CreditLog.created_at >= start_time)
+                .filter(CreditLog.created_at < end_time),
+                user_ids=user_ids,
+                text_query=text_query,
+            )
+            logs = logs.order_by(CreditLog.created_at.asc())
+            return [CreditLogSimpleModel.model_validate(log) for log in logs]
 
     def get_log_by_time_paged(
         self,
         start_time: int,
         end_time: int,
         user_ids: Optional[List[str]] = None,
+        text_query: Optional[str] = None,
         offset: int = 0,
         limit: int = 30,
     ) -> list[CreditLogSimpleModel]:
-        try:
-            with get_db() as db:
-                query = (
-                    db.query(CreditLog)
-                    .filter(CreditLog.created_at >= start_time)
-                    .filter(CreditLog.created_at < end_time)
-                )
-                if user_ids:
-                    query = query.filter(CreditLog.user_id.in_(user_ids))
-                query = query.order_by(CreditLog.created_at.desc())
-                if offset:
-                    query = query.offset(offset)
-                if limit:
-                    query = query.limit(limit)
-                return [CreditLogSimpleModel.model_validate(log) for log in query.all()]
-        except Exception:
-            return []
+        with get_db() as db:
+            query = self._apply_log_filters(
+                db,
+                db.query(CreditLog)
+                .filter(CreditLog.created_at >= start_time)
+                .filter(CreditLog.created_at < end_time),
+                user_ids=user_ids,
+                text_query=text_query,
+            )
+            query = query.order_by(CreditLog.created_at.desc())
+            if offset:
+                query = query.offset(offset)
+            if limit:
+                query = query.limit(limit)
+            return [CreditLogSimpleModel.model_validate(log) for log in query.all()]
 
     def count_credit_log_by_time(
         self,
         start_time: int,
         end_time: int,
         user_ids: Optional[List[str]] = None,
+        text_query: Optional[str] = None,
     ) -> int:
-        try:
-            with get_db() as db:
-                query = (
-                    db.query(CreditLog)
-                    .filter(CreditLog.created_at >= start_time)
-                    .filter(CreditLog.created_at < end_time)
-                )
-                if user_ids:
-                    query = query.filter(CreditLog.user_id.in_(user_ids))
-                return query.count()
-        except Exception:
-            return 0
+        with get_db() as db:
+            query = self._apply_log_filters(
+                db,
+                db.query(CreditLog)
+                .filter(CreditLog.created_at >= start_time)
+                .filter(CreditLog.created_at < end_time),
+                user_ids=user_ids,
+                text_query=text_query,
+            )
+            return query.count()
 
     def delete_log_by_timestamp(self, timestamp: int) -> int:
         try:

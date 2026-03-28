@@ -169,6 +169,8 @@
 	}
 
 	const getUserInfo = (userId: string) => userInfoById[userId] ?? {};
+	const getLogField = (log: any, field: 'email' | 'aliases' | 'user_tags'): string =>
+		log?.[field] || getUserInfo(log?.user_id)?.[field] || '-';
 
 	const getNewOrOld = (log: any) => log?.new ?? log?.old ?? {};
 
@@ -304,7 +306,6 @@
 				page,
 				limit,
 				query,
-				undefined,
 				start_time,
 				end_time
 			).catch((e) => {
@@ -679,15 +680,15 @@
 									>
 								{:else if col.id === 'email'}
 									<td class="px-3 py-2 text-gray-900 dark:text-white"
-										>{getUserInfo(log.user_id).email || '-'}</td
+										>{getLogField(log, 'email')}</td
 									>
 								{:else if col.id === 'aliases'}
 									<td class="px-3 py-2 text-gray-900 dark:text-white"
-										>{getUserInfo(log.user_id).aliases || '-'}</td
+										>{getLogField(log, 'aliases')}</td
 									>
 								{:else if col.id === 'user_group'}
 									<td class="px-3 py-2 text-gray-900 dark:text-white"
-										>{getUserInfo(log.user_id).user_tags || '-'}</td
+										>{getLogField(log, 'user_tags')}</td
 									>
 								{:else if col.id === 'action'}
 									<td class="px-3 py-2 text-gray-900 dark:text-white"
@@ -726,15 +727,15 @@
 									>
 								{:else if col.id === 'email'}
 									<td class="px-3 py-2 text-gray-900 dark:text-white"
-										>{getUserInfo(log.user_id).email || '-'}</td
+										>{getLogField(log, 'email')}</td
 									>
 								{:else if col.id === 'aliases'}
 									<td class="px-3 py-2 text-gray-900 dark:text-white"
-										>{getUserInfo(log.user_id).aliases || '-'}</td
+										>{getLogField(log, 'aliases')}</td
 									>
 								{:else if col.id === 'user_group'}
 									<td class="px-3 py-2 text-gray-900 dark:text-white"
-										>{getUserInfo(log.user_id).user_tags || '-'}</td
+										>{getLogField(log, 'user_tags')}</td
 									>
 								{:else if col.id === 'credit'}
 									<td class="px-3 py-2 text-gray-900 dark:text-white">{formatCredit(log.credit)}</td

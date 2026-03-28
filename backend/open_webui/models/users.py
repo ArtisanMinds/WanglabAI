@@ -553,6 +553,20 @@ class UsersTable:
                     else:
                         query = query.order_by(User.role.desc())
 
+                elif order_by == "user_tags":
+                    tag_val = func.coalesce(User.user_tags, "")
+                    if direction == "asc":
+                        query = query.order_by(tag_val.asc(), User.name.asc())
+                    else:
+                        query = query.order_by(tag_val.desc(), User.name.asc())
+
+                elif order_by == "aliases":
+                    alias_val = func.coalesce(User.aliases, "")
+                    if direction == "asc":
+                        query = query.order_by(alias_val.asc(), User.name.asc())
+                    else:
+                        query = query.order_by(alias_val.desc(), User.name.asc())
+
                 elif order_by == "credit":
                     credit_subq = (
                         select(Credit.user_id.label("user_id"), Credit.credit.label("credit"))

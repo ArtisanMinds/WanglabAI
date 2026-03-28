@@ -198,7 +198,6 @@
 	selectedModelIdx
 		? 'bg-gray-100 dark:bg-gray-800 group-hover:bg-transparent'
 		: ''}"
-	style="content-visibility:auto;contain-intrinsic-size:auto 42px"
 	data-arrow-selected={index === selectedModelIdx}
 	data-value={item.value}
 	on:click={() => {

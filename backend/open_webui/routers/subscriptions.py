@@ -267,6 +267,9 @@ class SubscriptionEventAdminModel(BaseModel):
     id: str
     user_id: str
     username: Optional[str] = None
+    email: Optional[str] = None
+    aliases: Optional[str] = None
+    user_tags: Optional[str] = None
     admin_id: Optional[str] = None
     admin_username: Optional[str] = None
     action: str
@@ -323,18 +326,31 @@ async def list_all_subscription_events(
         if ev.admin_id:
             ids.add(ev.admin_id)
 
-    id_to_name: dict[str, str] = {}
+    id_to_user: dict[str, dict[str, str]] = {}
     if ids:
         users = Users.get_users(filter={"user_ids": list(ids)})
-        id_to_name = {user.id: user.name for user in users.get("users", [])}
+        id_to_user = {
+            user.id: {
+                "name": user.name or "",
+                "email": user.email or "",
+                "aliases": user.aliases or "",
+                "user_tags": user.user_tags or "",
+            }
+            for user in users.get("users", [])
+        }
 
     results: list[SubscriptionEventAdminModel] = []
     for ev in events:
+        user_info = id_to_user.get(ev.user_id, {})
+        admin_info = id_to_user.get(ev.admin_id, {}) if ev.admin_id else {}
         results.append(
             SubscriptionEventAdminModel(
                 **ev.model_dump(mode="json"),
-                username=id_to_name.get(ev.user_id, ""),
-                admin_username=id_to_name.get(ev.admin_id, "") if ev.admin_id else "",
+                username=user_info.get("name", ""),
+                email=user_info.get("email", ""),
+                aliases=user_info.get("aliases", ""),
+                user_tags=user_info.get("user_tags", ""),
+                admin_username=admin_info.get("name", "") if ev.admin_id else "",
             )
         )
 

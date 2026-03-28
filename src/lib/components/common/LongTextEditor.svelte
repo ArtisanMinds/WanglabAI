@@ -38,6 +38,7 @@
 	let applyingProgrammaticChange = false;
 
 	const normalizeValue = (input: unknown) => String(input ?? '');
+	const historyEnabled = () => showHistoryControls && !readonly && !disabled;
 
 	const clearSnapshotTimer = () => {
 		if (snapshotTimer) {
@@ -73,6 +74,10 @@
 	};
 
 	const commitSnapshot = () => {
+		if (!historyEnabled()) {
+			return;
+		}
+
 		clearSnapshotTimer();
 
 		const current = normalizeValue(value);
@@ -87,7 +92,7 @@
 	};
 
 	const scheduleSnapshot = () => {
-		if (readonly || disabled) {
+		if (!historyEnabled()) {
 			return;
 		}
 
@@ -140,7 +145,7 @@
 	};
 
 	const handleKeydown = async (event: KeyboardEvent) => {
-		if (readonly || disabled) {
+		if (!historyEnabled()) {
 			return;
 		}
 
@@ -187,7 +192,7 @@
 </script>
 
 <div class={`relative ${containerClassName}`.trim()}>
-	{#if showHistoryControls && !readonly && !disabled}
+	{#if historyEnabled()}
 		<div
 			class="pointer-events-none absolute top-2 right-2 z-10 flex items-center gap-1 rounded-full border border-gray-200/80 bg-white/90 px-1 py-0.5 shadow-sm backdrop-blur-sm dark:border-gray-700/80 dark:bg-gray-900/90"
 		>
@@ -226,7 +231,7 @@
 		bind:value
 		{placeholder}
 		aria-label={ariaLabel || placeholder}
-		class={`${className} ${showHistoryControls && !readonly && !disabled ? 'pr-20' : ''}`.trim()}
+		class={`${className} ${historyEnabled() ? 'pr-20' : ''}`.trim()}
 		style:field-sizing={autoResize ? 'content' : undefined}
 		{rows}
 		{required}

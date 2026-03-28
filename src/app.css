@@ -239,6 +239,14 @@ select {
 	visibility: visible;
 }
 
+#chat-input-container::-webkit-scrollbar-track {
+	margin-top: 20px;
+}
+
+#chat-input-container > .input-prose {
+	min-height: 0;
+}
+
 .settings-hover-row {
 	border-radius: 0.875rem;
 	margin-inline: -0.5rem;
@@ -373,6 +381,10 @@ input[type='number'] {
 
 .ProseMirror {
 	@apply h-full min-h-fit max-h-full whitespace-pre-wrap;
+}
+
+#chat-input-container .ProseMirror {
+	min-height: 0;
 }
 
 .ProseMirror:focus {

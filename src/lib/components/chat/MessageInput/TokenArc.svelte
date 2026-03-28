@@ -50,12 +50,12 @@
 				</span>
 			</div>
 			<div class="token-arc-tooltip__row">
-				<span class="token-arc-tooltip__label">${$i18n.t('used')}</span>
-				<span class="token-arc-tooltip__number token-arc-tooltip__number--tokens">${usedTokensLabel}</span>
-				<span class="token-arc-tooltip__label">${$i18n.t('context token unit')}</span>
+				<span class="token-arc-tooltip__label">${$i18n.t('used')}</span><!--
+				--><span class="token-arc-tooltip__number token-arc-tooltip__number--tokens">${usedTokensLabel}</span><!--
+				--><span class="token-arc-tooltip__label">${$i18n.t('context token unit')}</span>
 				<span class="token-arc-tooltip__divider">|</span>
-				<span class="token-arc-tooltip__label">${$i18n.t('context token target prefix')}</span>
-				<span class="token-arc-tooltip__number token-arc-tooltip__number--tokens">${recommendedTokensLabel}</span>
+				<span class="token-arc-tooltip__label">${$i18n.t('context token target prefix')}</span><!--
+				--><span class="token-arc-tooltip__number token-arc-tooltip__number--tokens">${recommendedTokensLabel}</span>
 			</div>
 		</div>
 	`;

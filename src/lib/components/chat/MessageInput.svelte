@@ -92,8 +92,6 @@
 	import ValvesModal from '../workspace/common/ValvesModal.svelte';
 	import PageEdit from '../icons/PageEdit.svelte';
 	import { goto } from '$app/navigation';
-	import InputModal from '../common/InputModal.svelte';
-	import Expand from '../icons/Expand.svelte';
 	import QueuedMessageItem from './MessageInput/QueuedMessageItem.svelte';
 
 	const i18n = getContext('i18n');
@@ -110,11 +108,10 @@
 	// Derived: true when any file (including images) is still uploading
 	$: uploadPending = files.some((f) => f.status === 'uploading');
 
-	export let atSelectedModel: Model | undefined = undefined;
 	export let selectedModels: string[] = [''];
 
 	let selectedModelIds = [];
-	$: selectedModelIds = atSelectedModel !== undefined ? [atSelectedModel.id] : selectedModels;
+	$: selectedModelIds = selectedModels;
 
 	export let history;
 	export let taskIds = null;
@@ -689,7 +686,7 @@
 
 	let inputFiles;
 
-	let showInputModal = false;
+	let inputExpanded = false;
 
 	export let dragged = false;
 	let shiftKey = false;
@@ -697,7 +694,7 @@
 	export let placeholder = '';
 
 	let activeSelectedModels = [];
-	$: activeSelectedModels = atSelectedModel?.id ? [atSelectedModel.id] : selectedModels;
+	$: activeSelectedModels = selectedModels;
 
 	let visionCapableModels = [];
 	$: visionCapableModels = activeSelectedModels.filter(
@@ -1058,10 +1055,6 @@
 					onSelect: (e) => {
 						const { type, data } = e;
 
-						if (type === 'model') {
-							atSelectedModel = data;
-						}
-
 						document.getElementById('chat-input')?.focus();
 					},
 
@@ -1093,10 +1086,6 @@
 					onSelect: (e) => {
 						const { type, data } = e;
 
-						if (type === 'model') {
-							atSelectedModel = data;
-						}
-
 						document.getElementById('chat-input')?.focus();
 					},
 
@@ -1127,10 +1116,6 @@
 					i18n,
 					onSelect: (e) => {
 						const { type, data } = e;
-
-						if (type === 'model') {
-							atSelectedModel = data;
-						}
 
 						document.getElementById('chat-input')?.focus();
 					},
@@ -1235,19 +1220,6 @@
 	}}
 	on:close={() => {
 		integrationsMenuCloseOnOutsideClick = true;
-	}}
-/>
-
-<InputModal
-	bind:show={showInputModal}
-	bind:value={prompt}
-	bind:inputContent
-	onChange={(content) => {
-		chatInputElement?.setContent(content?.json ?? null);
-	}}
-	onClose={async () => {
-		await tick();
-		chatInputElement?.focus();
 	}}
 />
 
@@ -1379,32 +1351,6 @@
 							class="flex-1 flex flex-col relative w-full shadow-lg rounded-3xl border border-gray-100/30 dark:border-gray-850/30 hover:border-gray-200 focus-within:border-gray-100 hover:dark:border-gray-800 focus-within:dark:border-gray-800 transition px-1 bg-white/5 dark:bg-gray-500/5 backdrop-blur-sm dark:text-gray-100"
 							dir={$settings?.chatDirection ?? 'auto'}
 						>
-							{#if atSelectedModel !== undefined}
-								<div class="px-3 pt-3 text-left w-full flex flex-col z-10">
-									<div class="flex items-center justify-between w-full">
-										<div class="pl-[1px] flex items-center gap-2 text-sm dark:text-gray-500">
-											<img
-												alt="model profile"
-												class="size-3.5 max-w-[28px] object-cover rounded-full"
-												src={`${WEBUI_API_BASE_URL}/models/model/profile/image?id=${$models.find((model) => model.id === atSelectedModel.id).id}&lang=${$i18n.language}`}
-											/>
-											<div class="translate-y-[0.5px]">
-												<span class="">{atSelectedModel.name}</span>
-											</div>
-										</div>
-										<div>
-											<button
-												class="flex items-center dark:text-gray-500"
-												on:click={() => {
-													atSelectedModel = undefined;
-												}}
-											>
-												<XMark />
-											</button>
-										</div>
-									</div>
-								</div>
-							{/if}
 
 							{#if files.length > 0}
 								<div
@@ -1424,11 +1370,11 @@
 														alt=""
 														imageClassName=" size-10 rounded-xl object-cover"
 													/>
-													{#if atSelectedModel ? visionCapableModels.length === 0 : selectedModels.length !== visionCapableModels.length}
+													{#if selectedModels.length !== visionCapableModels.length}
 														<Tooltip
 															className=" absolute top-1 left-1"
 															content={$i18n.t('{{ models }}', {
-																models: [...(atSelectedModel ? [atSelectedModel] : selectedModels)]
+																models: [...selectedModels]
 																	.filter((id) => !visionCapableModels.includes(id))
 																	.join(', ')
 															})}
@@ -1500,40 +1446,65 @@
 								</div>
 							{/if}
 
-							<div class="px-2.5">
-								<div
-									class="scrollbar-hidden rtl:text-right ltr:text-left bg-transparent dark:text-gray-100 outline-hidden w-full pb-1 px-1 resize-none h-fit max-h-96 overflow-auto {files.length ===
-									0
-										? atSelectedModel !== undefined
-											? 'pt-1.5'
-											: 'pt-2.5'
-										: ''}"
-									id="chat-input-container"
-								>
-									{#if prompt.split('\n').length > 2}
-										<div class="fixed top-0 right-0 z-20">
-											<div class="mt-2.5 mr-3">
-												<button
-													type="button"
-													class="p-1 rounded-lg hover:bg-gray-100/50 dark:hover:bg-gray-800/50"
-													aria-label="Expand input"
-													on:click={async () => {
-														showInputModal = true;
-													}}
-												>
-													<Expand />
-												</button>
+							<div class="relative px-2.5 flex flex-col">
+								{#if inputExpanded}
+									<!-- Expanded: isolated top bar with hint + collapse icon (won't scroll with content) -->
+									<div class="flex justify-end items-center pr-1.5 pt-1 pb-0.5 gap-1.5 shrink-0">
+										<span class="text-[11px] leading-none text-gray-400 dark:text-gray-500 select-none">
+											{$i18n.t('{{key}} for new line', { key: $settings?.ctrlEnterToSend ? 'Enter' : 'Shift+Enter' })}
+										</span>
+										<div class="relative group">
+											<button
+												type="button"
+												class="flex items-center justify-center w-4 h-4 rounded text-gray-300 dark:text-gray-600 hover:text-gray-500 dark:hover:text-gray-400 transition-all duration-200"
+												aria-label={$i18n.t('Collapse')}
+												on:click={() => { inputExpanded = false; }}
+											>
+												<svg class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+													<path d="M 21 10 H 14 V 3" />
+													<path d="M 3 14 H 10 V 21" />
+												</svg>
+											</button>
+											<div class="absolute right-0 top-full mt-2 px-1.5 py-0.5 text-xs rounded bg-gray-800 text-white dark:bg-gray-200 dark:text-gray-800 whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity duration-200 pointer-events-none z-30">
+												{$i18n.t('Collapse')}
 											</div>
 										</div>
-									{/if}
-
+									</div>
+								{:else}
+									<!-- Collapsed: expand icon at top-right corner of input box -->
+									<div class="absolute top-1.5 right-3 z-20">
+										<div class="relative group">
+											<button
+												type="button"
+												class="flex items-center justify-center w-4 h-4 rounded text-gray-300 dark:text-gray-600 hover:text-gray-500 dark:hover:text-gray-400 transition-all duration-200"
+												aria-label={$i18n.t('Expand')}
+												on:click={() => { inputExpanded = true; }}
+											>
+												<svg class="w-[9px] h-[9px] group-hover:hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round">
+													<path d="M 2 2 A 20 20 0 0 1 22 22" />
+												</svg>
+												<svg class="w-3 h-3 hidden group-hover:block" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+													<path d="M 13 3 H 21 V 11" />
+													<path d="M 11 21 H 3 V 13" />
+												</svg>
+											</button>
+											<div class="absolute right-0 top-full mt-2 px-1.5 py-0.5 text-xs rounded bg-gray-800 text-white dark:bg-gray-200 dark:text-gray-800 whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity duration-200 pointer-events-none z-30">
+												{$i18n.t('Expand')}
+											</div>
+										</div>
+									</div>
+								{/if}
+								<div
+									class="{inputExpanded ? 'overflow-auto' : 'scrollbar-hidden overflow-auto'} rtl:text-right ltr:text-left bg-transparent dark:text-gray-100 outline-hidden w-full pb-1 px-1 resize-none transition-[min-height,max-height,padding] duration-300 ease-in-out {inputExpanded ? 'min-h-[400px] max-h-[400px]' : 'min-h-0 h-fit max-h-36'} {!inputExpanded && files.length === 0 ? 'pt-2.5' : ''}"
+									id="chat-input-container"
+								>
 									{#if suggestions}
 										{#key $settings?.richTextInput ?? true}
 											{#key $settings?.showFormattingToolbar ?? false}
 												<RichTextInput
 													bind:this={chatInputElement}
 													id="chat-input"
-													editable={!showInputModal}
+													editable={true}
 													onChange={(content) => {
 														prompt = content.md;
 														inputContent = content;
@@ -1638,7 +1609,6 @@
 														}
 
 														if (e.key === 'Escape') {
-															atSelectedModel = undefined;
 															selectedToolIds = [];
 															selectedFilterIds = [];
 
@@ -1759,7 +1729,7 @@
 										></div>
 
 										<IntegrationsMenu
-											selectedModels={atSelectedModel ? [atSelectedModel.id] : selectedModels}
+											selectedModels={selectedModels}
 											{toggleFilters}
 											{showWebSearchButton}
 											{showCodeInterpreterButton}

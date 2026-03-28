@@ -1590,13 +1590,6 @@ ENABLE_ADMIN_ANALYTICS = (
     os.environ.get("ENABLE_ADMIN_ANALYTICS", "True").lower() == "true"
 )
 
-ENABLE_COMMUNITY_SHARING = PersistentConfig(
-    "ENABLE_COMMUNITY_SHARING",
-    "ui.enable_community_sharing",
-    os.environ.get("ENABLE_COMMUNITY_SHARING", "True").lower() == "true",
-)
-
-
 ENABLE_USER_WEBHOOKS = PersistentConfig(
     "ENABLE_USER_WEBHOOKS",
     "ui.enable_user_webhooks",

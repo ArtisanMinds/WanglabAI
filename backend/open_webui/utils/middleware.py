@@ -120,7 +120,6 @@ from open_webui.config import (
 )
 from open_webui.env import (
     GLOBAL_LOG_LEVEL,
-    ENABLE_CHAT_RESPONSE_BASE64_IMAGE_URL_CONVERSION,
     ENABLE_CHAT_RESPONSE_EXTERNAL_IMAGE_LOCALIZATION,
     CHAT_RESPONSE_STREAM_DELTA_CHUNK_SIZE,
     CHAT_RESPONSE_MAX_TOOL_CALL_RETRIES,
@@ -528,6 +527,59 @@ def serialize_output(output: list) -> str:
                 content += f'<details type="code_interpreter" done="false"{output_attr}>\n<summary>Analyzing…</summary>\n{display}\n</details>\n'
 
     return content.strip()
+
+
+def process_assistant_output_images(
+    request: Request,
+    output: list,
+    metadata: dict,
+    user: UserModel,
+    *,
+    localize_external: bool = False,
+    add_download_links: bool = False,
+) -> bool:
+    """
+    Normalize assistant markdown image outputs in-place.
+
+    Returns True when any output text was changed.
+    """
+    changed = False
+    img_metadata = {
+        "chat_id": metadata.get("chat_id"),
+        "message_id": metadata.get("message_id"),
+    }
+
+    for item in output or []:
+        if item.get("type") != "message":
+            continue
+
+        for part in item.get("content", []):
+            if part.get("type") != "output_text" or not part.get("text"):
+                continue
+
+            text = convert_markdown_base64_images(
+                request,
+                part["text"],
+                img_metadata,
+                user,
+            )
+
+            if localize_external:
+                text = convert_markdown_external_images_to_local(
+                    request,
+                    text,
+                    img_metadata,
+                    user,
+                )
+
+            if add_download_links:
+                text = ensure_image_download_links(text)
+
+            if text != part["text"]:
+                part["text"] = text
+                changed = True
+
+    return changed
 
 
 def deep_merge(target, source):
@@ -2974,35 +3026,15 @@ async def non_streaming_chat_response_handler(response, ctx):
                             }
                         ]
 
-                    # Localize external image URLs to prevent CDN expiry
-                    if ENABLE_CHAT_RESPONSE_EXTERNAL_IMAGE_LOCALIZATION:
-                        img_metadata = {
-                            "chat_id": metadata.get("chat_id"),
-                            "message_id": metadata.get("message_id"),
-                        }
-                        for item in response_output:
-                            if item.get("type") == "message":
-                                for part in item.get("content", []):
-                                    if (
-                                        part.get("type") == "output_text"
-                                        and part.get("text")
-                                    ):
-                                        part[
-                                            "text"
-                                        ] = convert_markdown_external_images_to_local(
-                                            request,
-                                            part["text"],
-                                            img_metadata,
-                                            user,
-                                        )
-                        content = serialize_output(response_output)
-
-                    if ctx["is_image_model"]:
-                        for item in response_output:
-                            if item.get("type") == "message":
-                                for part in item.get("content", []):
-                                    if part.get("type") == "output_text" and part.get("text"):
-                                        part["text"] = ensure_image_download_links(part["text"])
+                    response_output_changed = process_assistant_output_images(
+                        request,
+                        response_output,
+                        metadata,
+                        user,
+                        localize_external=ENABLE_CHAT_RESPONSE_EXTERNAL_IMAGE_LOCALIZATION,
+                        add_download_links=ctx["is_image_model"],
+                    )
+                    if response_output_changed:
                         content = serialize_output(response_output)
 
                     await event_emitter(
@@ -3802,20 +3834,19 @@ async def streaming_chat_response_handler(response, ctx):
                                                 }
                                             )
 
-                                        if ENABLE_CHAT_RESPONSE_BASE64_IMAGE_URL_CONVERSION:
-                                            value = convert_markdown_base64_images(
-                                                request,
-                                                value,
-                                                {
-                                                    "chat_id": metadata.get(
-                                                        "chat_id", None
-                                                    ),
-                                                    "message_id": metadata.get(
-                                                        "message_id", None
-                                                    ),
-                                                },
-                                                user,
-                                            )
+                                        value = convert_markdown_base64_images(
+                                            request,
+                                            value,
+                                            {
+                                                "chat_id": metadata.get(
+                                                    "chat_id", None
+                                                ),
+                                                "message_id": metadata.get(
+                                                    "message_id", None
+                                                ),
+                                            },
+                                            user,
+                                        )
 
                                         content = f"{content}{value}"
 
@@ -4588,46 +4619,26 @@ async def streaming_chat_response_handler(response, ctx):
                     if item.get("status") == "in_progress":
                         item["status"] = "completed"
 
-                # Localize external image URLs to prevent CDN expiry
-                if ENABLE_CHAT_RESPONSE_EXTERNAL_IMAGE_LOCALIZATION:
-                    img_metadata = {
-                        "chat_id": metadata.get("chat_id"),
-                        "message_id": metadata.get("message_id"),
-                    }
-                    for item in output:
-                        if item.get("type") == "message":
-                            for part in item.get("content", []):
-                                if (
-                                    part.get("type") == "output_text"
-                                    and part.get("text")
-                                ):
-                                    part[
-                                        "text"
-                                    ] = convert_markdown_external_images_to_local(
-                                        request,
-                                        part["text"],
-                                        img_metadata,
-                                        user,
-                                    )
+                output_changed = process_assistant_output_images(
+                    request,
+                    output,
+                    metadata,
+                    user,
+                    localize_external=ENABLE_CHAT_RESPONSE_EXTERNAL_IMAGE_LOCALIZATION,
+                    add_download_links=ctx["is_image_model"],
+                )
 
-                    # When realtime save is on, DB was updated during streaming
-                    # with external URLs. Re-save with localized URLs.
-                    if ENABLE_REALTIME_CHAT_SAVE:
-                        Chats.upsert_message_to_chat_by_id_and_message_id(
-                            metadata["chat_id"],
-                            metadata["message_id"],
-                            {
-                                "content": serialize_output(output),
-                                "output": output,
-                            },
-                        )
-
-                if ctx["is_image_model"]:
-                    for item in output:
-                        if item.get("type") == "message":
-                            for part in item.get("content", []):
-                                if part.get("type") == "output_text" and part.get("text"):
-                                    part["text"] = ensure_image_download_links(part["text"])
+                # When realtime save is on, DB may already contain raw/base64 URLs
+                # from streaming chunks. Re-save the normalized final content.
+                if ENABLE_REALTIME_CHAT_SAVE and output_changed:
+                    Chats.upsert_message_to_chat_by_id_and_message_id(
+                        metadata["chat_id"],
+                        metadata["message_id"],
+                        {
+                            "content": serialize_output(output),
+                            "output": output,
+                        },
+                    )
 
                 title = Chats.get_chat_title_by_id(metadata["chat_id"])
                 data = {

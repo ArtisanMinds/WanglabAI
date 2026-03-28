@@ -60,7 +60,7 @@
 		dispatch('change', state);
 
 		// Fetch usage info when dropdown opens, if user has permission
-		if (state && ($config?.features?.enable_public_active_users_count || role === 'admin')) {
+		if (state && role === 'admin') {
 			getUsageInfo();
 		}
 	};
@@ -187,7 +187,6 @@
 
 				<!-- {$i18n.t('Help')} -->
 
-				{#if $user?.role === 'admin'}
 					<DropdownMenu.Item
 						class="flex rounded-xl py-1.5 px-3 w-full hover:bg-gray-50 dark:hover:bg-gray-800 transition cursor-pointer select-none"
 						id="chat-share-button"
@@ -206,7 +205,6 @@
 						</div>
 						<div class=" self-center truncate">{$i18n.t('View Updates')}</div>
 					</DropdownMenu.Item>
-				{/if}
 
 				<DropdownMenu.Item
 					class="flex rounded-xl py-1.5 px-3 w-full hover:bg-gray-50 dark:hover:bg-gray-800 transition cursor-pointer select-none"
@@ -247,7 +245,7 @@
 				<div class=" self-center truncate">{$i18n.t('Sign Out')}</div>
 			</DropdownMenu.Item>
 
-			{#if showActiveUsers && ($config?.features?.enable_public_active_users_count || role === 'admin') && usage}
+			{#if showActiveUsers && role === 'admin' && usage}
 				{#if usage?.user_count}
 					<hr class=" border-gray-50/30 dark:border-gray-800/30 my-1 p-0" />
 
@@ -259,7 +257,7 @@
 						<div
 							class="flex rounded-xl py-1 px-3 text-xs gap-2.5 items-center"
 							on:mouseenter={() => {
-								if ($config?.features?.enable_public_active_users_count || role === 'admin') {
+								if (role === 'admin') {
 									getUsageInfo();
 								}
 							}}

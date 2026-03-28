@@ -600,21 +600,13 @@
 			class="flex flex-col items-center border-l border-gray-200 dark:border-gray-700 w-full py-3"
 		>
 			<span class="text-gray-500 text-xs mb-1">{$i18n.t('Total Token Cost')}</span>
-			<div class="text-gray-900 dark:text-white font-medium">{formatTokensM(statsData.total_tokens ?? 0)}</div>
+			<div class="text-gray-900 dark:text-white font-medium">
+				{formatTokensM(statsData.total_tokens ?? 0)}
+			</div>
 		</div>
 	</div>
 
 	<div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
-		<div class="relative bg-gray-50 dark:bg-gray-850 rounded-lg">
-			<div bind:this={modelTokenPie} style="width: 100%; height: 300px;"></div>
-			{#if !loading && !hasChartData(statsData.model_token_pie)}
-				<div
-					class="absolute inset-0 flex items-center justify-center text-xs text-gray-400 pointer-events-none"
-				>
-					{$i18n.t('No data')}
-				</div>
-			{/if}
-		</div>
 		<div class="relative bg-gray-50 dark:bg-gray-850 rounded-lg">
 			<div bind:this={modelCostPie} style="width: 100%; height: 300px;"></div>
 			{#if !loading && !hasChartData(statsData.model_cost_pie)}
@@ -626,8 +618,8 @@
 			{/if}
 		</div>
 		<div class="relative bg-gray-50 dark:bg-gray-850 rounded-lg">
-			<div bind:this={userTokenPie} style="width: 100%; height: 300px;"></div>
-			{#if !loading && !hasChartData(statsData.user_token_pie)}
+			<div bind:this={modelTokenPie} style="width: 100%; height: 300px;"></div>
+			{#if !loading && !hasChartData(statsData.model_token_pie)}
 				<div
 					class="absolute inset-0 flex items-center justify-center text-xs text-gray-400 pointer-events-none"
 				>
@@ -638,6 +630,16 @@
 		<div class="relative bg-gray-50 dark:bg-gray-850 rounded-lg">
 			<div bind:this={userCostPie} style="width: 100%; height: 300px;"></div>
 			{#if !loading && !hasChartData(statsData.user_cost_pie)}
+				<div
+					class="absolute inset-0 flex items-center justify-center text-xs text-gray-400 pointer-events-none"
+				>
+					{$i18n.t('No data')}
+				</div>
+			{/if}
+		</div>
+		<div class="relative bg-gray-50 dark:bg-gray-850 rounded-lg">
+			<div bind:this={userTokenPie} style="width: 100%; height: 300px;"></div>
+			{#if !loading && !hasChartData(statsData.user_token_pie)}
 				<div
 					class="absolute inset-0 flex items-center justify-center text-xs text-gray-400 pointer-events-none"
 				>

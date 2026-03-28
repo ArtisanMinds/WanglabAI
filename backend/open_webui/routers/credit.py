@@ -14,12 +14,20 @@ router = APIRouter()
 PAGE_ITEM_COUNT = 30
 
 
-def _get_user_name_map(user_ids: list[str] | set[str]) -> dict[str, str]:
-    if not user_ids:
-        return {}
+def _get_user_lookup_map(user_ids: list[str] | set[str]) -> dict[str, dict[str, str]]:
+	if not user_ids:
+		return {}
 
-    users = Users.get_users(filter={"user_ids": list(user_ids)})
-    return {user.id: user.name for user in users.get("users", [])}
+	users = Users.get_users(filter={"user_ids": list(user_ids)})
+	return {
+		user.id: {
+			"name": user.name or "",
+			"email": user.email or "",
+			"aliases": user.aliases or "",
+			"user_tags": user.user_tags or "",
+		}
+		for user in users.get("users", [])
+	}
 
 
 @router.get('/logs', response_model=list[CreditLogSimpleModel])
@@ -58,7 +66,6 @@ async def get_all_logs(
 	query: Optional[str] = None,
 	page: Optional[int] = None,
 	limit: Optional[int] = None,
-	action: Optional[str] = None,
 	start_time: Optional[int] = None,
 	end_time: Optional[int] = None,
 	_: UserModel = Depends(get_admin_user),
@@ -68,11 +75,11 @@ async def get_all_logs(
 	offset = (page - 1) * limit
 
 	user_ids = None
+	text_query = None
 	if query:
 		users = Users.get_users(filter={'query': query})
 		user_ids = [user.id for user in users.get('users', [])]
-		if not user_ids:
-			return {'total': 0, 'results': []}
+		text_query = query
 
 	if start_time is not None or end_time is not None:
 		effective_start = start_time or 0
@@ -81,6 +88,7 @@ async def get_all_logs(
 			start_time=effective_start,
 			end_time=effective_end,
 			user_ids=user_ids,
+			text_query=text_query,
 			offset=offset,
 			limit=limit,
 		)
@@ -88,18 +96,31 @@ async def get_all_logs(
 			start_time=effective_start,
 			end_time=effective_end,
 			user_ids=user_ids,
+			text_query=text_query,
 		)
 	else:
-		results = CreditLogs.get_credit_log_by_page(user_ids=user_ids, offset=offset, limit=limit)
-		total = CreditLogs.count_credit_log(user_ids=user_ids)
+		results = CreditLogs.get_credit_log_by_page(
+			user_ids=user_ids, text_query=text_query, offset=offset, limit=limit
+		)
+		total = CreditLogs.count_credit_log(user_ids=user_ids, text_query=text_query)
 
-	user_map = _get_user_name_map(
+	user_map = _get_user_lookup_map(
 		[result.user_id for result in results if getattr(result, 'user_id', None)]
 	)
+	serialized_results = []
 	for result in results:
-		setattr(result, 'username', user_map.get(result.user_id, ''))
+		user_info = user_map.get(result.user_id, {})
+		serialized_results.append(
+			{
+				**result.model_dump(mode='json'),
+				'username': user_info.get('name', ''),
+				'email': user_info.get('email', ''),
+				'aliases': user_info.get('aliases', ''),
+				'user_tags': user_info.get('user_tags', '')
+			}
+		)
 
-	return {'total': total, 'results': results}
+	return {'total': total, 'results': serialized_results}
 
 
 @router.get('/models/price')
@@ -159,7 +180,7 @@ async def get_statistics(
 	aggregated = CreditLogs.get_statistics_by_time(
 		form_data.start_time, form_data.end_time, user_ids
 	)
-	user_map = _get_user_name_map(
+	user_map = _get_user_lookup_map(
 		[
 			row['user_id']
 			for row in aggregated.get('user_rows', [])
@@ -174,14 +195,14 @@ async def get_statistics(
 		'model_token_pie': aggregated.get('model_token_pie', []),
 		'user_cost_pie': [
 			{
-				'name': user_map.get(row['user_id'], row['user_id']),
+				'name': user_map.get(row['user_id'], {}).get('name') or row['user_id'],
 				'value': row['total_credit']
 			}
 			for row in aggregated.get('user_rows', [])
 		],
 		'user_token_pie': [
 			{
-				'name': user_map.get(row['user_id'], row['user_id']),
+				'name': user_map.get(row['user_id'], {}).get('name') or row['user_id'],
 				'value': row['total_tokens']
 			}
 			for row in aggregated.get('user_rows', [])

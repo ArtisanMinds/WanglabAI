@@ -731,6 +731,7 @@
 									<LongTextEditor
 										className=" text-sm w-full bg-transparent outline-hidden resize-none overflow-y-hidden "
 										placeholder={$i18n.t('Add a short description about what this model does')}
+										showHistoryControls={false}
 										bind:value={info.meta.description}
 									/>
 								{/if}
@@ -775,6 +776,7 @@
 											'Write your model system prompt content here\ne.g.) You are Mario from Super Mario Bros, acting as an assistant.'
 										)}
 										rows={4}
+										showHistoryControls={false}
 										bind:value={system}
 									/>
 								</div>

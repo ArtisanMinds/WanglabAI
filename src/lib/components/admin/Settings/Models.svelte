@@ -20,6 +20,7 @@
 	import { updateUserSettings } from '$lib/apis/users';
 
 	import { getModels } from '$lib/apis';
+	import { getGroups } from '$lib/apis/groups';
 	import Search from '$lib/components/icons/Search.svelte';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import Switch from '$lib/components/common/Switch.svelte';
@@ -71,10 +72,41 @@
 	const perPage = 30;
 	let currentPage = 1;
 
+	let groupNameById: Record<string, string> = {};
+
 	const isPublicModel = (model) => {
 		return (model?.access_grants ?? []).some(
 			(g) => g.principal_type === 'user' && g.principal_id === '*' && g.permission === 'read'
 		);
+	};
+
+	const getReadGroupIds = (model): string[] => {
+		const grants = Array.isArray(model?.access_grants) ? model.access_grants : [];
+		const ids = grants
+			.filter(
+				(g) =>
+					g &&
+					g.principal_type === 'group' &&
+					g.permission === 'read' &&
+					typeof g.principal_id === 'string'
+			)
+			.map((g) => g.principal_id);
+		return Array.from(new Set(ids));
+	};
+
+	$: groupLabelById = (groupId: string): string => groupNameById[groupId] ?? groupId;
+
+	const loadGroupNames = async () => {
+		try {
+			const groups = await getGroups(localStorage.token, true);
+			const entries = (groups ?? [])
+				.filter((g) => g && typeof g.id === 'string')
+				.map((g) => [g.id, g?.name ?? g?.title ?? g.id] as const);
+			groupNameById = Object.fromEntries(entries);
+		} catch (e) {
+			console.error('Failed to load groups', e);
+			groupNameById = {};
+		}
 	};
 
 	$: if (models) {
@@ -304,7 +336,7 @@
 	};
 
 	onMount(async () => {
-		await init();
+		await Promise.all([init(), loadGroupNames()]);
 		const id = $page.url.searchParams.get('id');
 
 		if (id) {
@@ -592,30 +624,29 @@
 										)}
 										className=" w-fit"
 										placement="top-start"
-									>
-										<div class="font-medium line-clamp-1 flex items-center gap-2">
-											{model.name}
+										>
+											<div class="font-medium line-clamp-1 flex items-center gap-2">
+												{model.name}
 
-											<Badge
-												type={(model?.access_grants ?? []).some(
-													(g) =>
-														g.principal_type === 'user' &&
-														g.principal_id === '*' &&
-														g.permission === 'read'
-												)
-													? 'success'
-													: 'muted'}
-												content={(model?.access_grants ?? []).some(
-													(g) =>
-														g.principal_type === 'user' &&
-														g.principal_id === '*' &&
-														g.permission === 'read'
-												)
-													? $i18n.t('Public')
-													: $i18n.t('Private')}
-											/>
-										</div>
-									</Tooltip>
+												{#if isPublicModel(model)}
+													<Badge type="success" content={$i18n.t('Public')} />
+												{:else if getReadGroupIds(model).length > 0}
+													{#each getReadGroupIds(model).slice(0, 2) as groupId (groupId)}
+														<span class="shrink-0" title={groupId}>
+															<Badge type="info" content={groupLabelById(groupId)} />
+														</span>
+													{/each}
+													{#if getReadGroupIds(model).length > 2}
+														<Badge
+															type="muted"
+															content={`+${getReadGroupIds(model).length - 2}`}
+														/>
+													{/if}
+												{:else}
+													<Badge type="muted" content={$i18n.t('Private')} />
+												{/if}
+											</div>
+										</Tooltip>
 									<div
 										class=" text-xs overflow-hidden text-ellipsis line-clamp-1 flex items-center gap-1 text-gray-500"
 									>

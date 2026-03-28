@@ -18,7 +18,10 @@
 
 	const i18n = getContext<any>('i18n');
 
-	const isZhLang = (): boolean => String($i18n.language || '').toLowerCase().startsWith('zh');
+	const isZhLang = (): boolean =>
+		String($i18n.language || '')
+			.toLowerCase()
+			.startsWith('zh');
 
 	type Model = {
 		id: string;
@@ -309,24 +312,30 @@
 			{#if subscriptionStatus}
 				<div class="rounded-lg border border-gray-100/30 dark:border-gray-850/30 p-3 space-y-3">
 					<div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-						<div class="rounded-lg border border-gray-100/50 dark:border-gray-800/60 bg-gray-50/50 dark:bg-gray-850/30 p-3 min-h-[10.5rem]">
+						<div
+							class="rounded-lg border border-gray-100/50 dark:border-gray-800/60 bg-gray-50/50 dark:bg-gray-850/30 p-3 min-h-[10.5rem]"
+						>
 							<div class="flex h-full flex-col gap-4">
 								<div>
 									<div class="text-xs text-gray-500 mb-1">{$i18n.t('Subscription Status')}</div>
-									<div class="text-2xl font-semibold tracking-tight text-gray-900 dark:text-gray-100">
+									<div
+										class="text-2xl font-semibold tracking-tight text-gray-900 dark:text-gray-100"
+									>
 										{getSubscriptionStatusLabel()}
 									</div>
 								</div>
 
 								<div class="space-y-3">
-									<div>
+									<div class="flex min-h-[3.75rem] flex-col justify-between">
 										<div class="text-xs text-gray-500 mb-1">{$i18n.t('Subscription Due')}</div>
 										<div class="text-sm font-medium text-gray-900 dark:text-gray-100 break-words">
 											{getSubscriptionDueValue()}
 										</div>
 									</div>
-									<div>
-										<div class="text-xs text-gray-500 mb-1">{$i18n.t('Subscription Remaining Time')}</div>
+									<div class="flex min-h-[3.75rem] flex-col justify-between">
+										<div class="text-xs text-gray-500 mb-1">
+											{$i18n.t('Subscription Remaining Time')}
+										</div>
 										<div class={`text-sm font-medium ${getRemainingTimeClass()}`}>
 											{getRemainingTimeValue()}
 										</div>
@@ -335,12 +344,11 @@
 							</div>
 						</div>
 
-						<div class="rounded-lg border border-gray-100/50 dark:border-gray-800/60 bg-gray-50/50 dark:bg-gray-850/30 p-3 min-h-[10.5rem]">
+						<div
+							class="rounded-lg border border-gray-100/50 dark:border-gray-800/60 bg-gray-50/50 dark:bg-gray-850/30 p-3 min-h-[10.5rem]"
+						>
 							<div class="flex h-full flex-col gap-4">
-								<Tooltip
-									content={getCreditTooltipContent()}
-									className="w-fit"
-								>
+								<Tooltip content={getCreditTooltipContent()} className="w-fit">
 									<div>
 										<div class="text-xs text-gray-500 mb-1">{$i18n.t('Credit Summary')}</div>
 										<div class="text-xl font-semibold text-gray-900 dark:text-gray-100">
@@ -357,18 +365,19 @@
 										></div>
 									</div>
 									<div class="text-gray-500 text-xs mt-1">
-										{$i18n.t('Used')} {Math.round(cycleCreditUsageProgress * 100)}%
+										{$i18n.t('Used')}
+										{Math.round(cycleCreditUsageProgress * 100)}%
 									</div>
 								</div>
 
-								<div class="grid grid-cols-2 gap-3">
-									<div>
+								<div class="grid grid-cols-2 gap-3 auto-rows-fr">
+									<div class="flex min-h-[3.75rem] flex-col justify-between">
 										<div class="text-xs text-gray-500 mb-1">{$i18n.t('Next Update')}</div>
 										<div class="text-sm font-medium text-gray-900 dark:text-gray-100">
 											{getNextUpdateValue()}
 										</div>
 									</div>
-									<div>
+									<div class="flex min-h-[3.75rem] flex-col justify-between">
 										<div class="text-xs text-gray-500 mb-1">{$i18n.t('Update Interval')}</div>
 										<div class="text-sm font-medium text-gray-900 dark:text-gray-100">
 											{getUpdateIntervalValue()}

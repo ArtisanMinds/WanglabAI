@@ -313,3 +313,6 @@ cypress/screenshots
 
 # temporary folders
 tmp/
+
+# claude files
+.claude/

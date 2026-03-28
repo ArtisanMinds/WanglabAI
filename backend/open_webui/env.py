@@ -415,11 +415,6 @@ DATABASE_ENABLE_SESSION_SHARING = (
     os.environ.get("DATABASE_ENABLE_SESSION_SHARING", "False").lower() == "true"
 )
 
-# Enable public visibility of active user count (when disabled, only admins can see it)
-ENABLE_PUBLIC_ACTIVE_USERS_COUNT = (
-    os.environ.get("ENABLE_PUBLIC_ACTIVE_USERS_COUNT", "True").lower() == "true"
-)
-
 RESET_CONFIG_ON_START = (
     os.environ.get("RESET_CONFIG_ON_START", "False").lower() == "true"
 )
@@ -651,11 +646,6 @@ else:
 ####################################
 # CHAT
 ####################################
-
-ENABLE_CHAT_RESPONSE_BASE64_IMAGE_URL_CONVERSION = (
-    os.environ.get("ENABLE_CHAT_RESPONSE_BASE64_IMAGE_URL_CONVERSION", "False").lower()
-    == "true"
-)
 
 ENABLE_CHAT_RESPONSE_EXTERNAL_IMAGE_LOCALIZATION = (
     os.environ.get("ENABLE_CHAT_RESPONSE_EXTERNAL_IMAGE_LOCALIZATION", "True").lower()

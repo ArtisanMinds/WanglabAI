@@ -34,7 +34,6 @@ export const listAllCreditLog = async (
 	page: number,
 	limit: number,
 	query: string,
-	action?: string,
 	start_time?: number,
 	end_time?: number
 ) => {
@@ -44,7 +43,6 @@ export const listAllCreditLog = async (
 	searchParams.set('page', `${page}`);
 	searchParams.set('limit', `${limit}`);
 	if (query) searchParams.set('query', query);
-	if (action) searchParams.set('action', action);
 	if (typeof start_time === 'number') searchParams.set('start_time', `${start_time}`);
 	if (typeof end_time === 'number') searchParams.set('end_time', `${end_time}`);
 

@@ -41,7 +41,6 @@
 	export let createMessagePair: ((prompt: string) => void) | undefined;
 	export let stopResponse: (() => void) | undefined;
 	export let autoScroll = false;
-	export let atSelectedModel: Model | undefined;
 	export let selectedModels: string[] = [''];
 	export let history: unknown;
 	export let prompt = '';
@@ -170,7 +169,7 @@
 				</div>
 			{/if}
 
-			<div class="text-base font-normal @md:max-w-3xl w-full py-3 {atSelectedModel ? 'mt-2' : ''}">
+			<div class="text-base font-normal @md:max-w-3xl w-full py-3">
 				<MessageInput
 					bind:this={messageInput}
 					{history}
@@ -183,7 +182,6 @@
 					bind:selectedFilterIds
 					bind:codeInterpreterEnabled
 					bind:webSearchEnabled
-					bind:atSelectedModel
 					bind:showCommands
 					bind:dragged
 					{toolServers}
@@ -211,8 +209,7 @@
 		<div class="mx-auto max-w-2xl font-primary mt-2" in:fade={{ duration: 200, delay: 200 }}>
 			<div class="mx-5">
 				<Suggestions
-					suggestionPrompts={atSelectedModel?.info?.meta?.suggestion_prompts ??
-						selectedModel?.info?.meta?.suggestion_prompts ??
+					suggestionPrompts={selectedModel?.info?.meta?.suggestion_prompts ??
 						$config?.default_prompt_suggestions ??
 						[]}
 					inputValue={prompt}

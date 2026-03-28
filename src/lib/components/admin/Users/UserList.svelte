@@ -15,6 +15,7 @@
 	import { toast } from 'svelte-sonner';
 
 	import { getUsers, deleteUserById } from '$lib/apis/users';
+	import { getGroups } from '$lib/apis/groups';
 
 	import Pagination from '$lib/components/common/Pagination.svelte';
 	import ChatBubbles from '$lib/components/icons/ChatBubbles.svelte';
@@ -57,6 +58,7 @@
 	let direction = 'asc'; // default sort order
 
 	let selectedUser = null;
+	let groupMap = {};
 
 	let showDeleteConfirmDialog = false;
 	let showAddUserModal = false;
@@ -70,6 +72,7 @@
 	const ALL_COLUMNS = [
 		{ id: 'role', title: 'Role', sortable: 'role' },
 		{ id: 'name', title: 'Name', sortable: 'name' },
+		{ id: 'permission_group', title: 'Groups', sortable: null },
 		{ id: 'user_tags', title: 'User Tags', sortable: null },
 		{ id: 'aliases', title: 'Aliases', sortable: null },
 		{ id: 'email', title: 'Email', sortable: 'email' },
@@ -107,6 +110,12 @@
 
 	let columnsSortable = null;
 	let columnsListElement = null;
+
+	const cleanupColumnsDraggingState = () => {
+		document.body.style.cursor = '';
+		document.body.style.userSelect = '';
+		document.documentElement.style.cursor = '';
+	};
 
 	let subscriptionStatusFilter = '';
 	let subscriptionSoonDaysFilter = null;
@@ -209,6 +218,7 @@
 			columnsSortable.destroy();
 			columnsSortable = null;
 		}
+		cleanupColumnsDraggingState();
 	};
 
 	const initColumnsSortable = () => {
@@ -218,12 +228,40 @@
 		columnsSortable = new Sortable(columnsListElement, {
 			animation: 150,
 			handle: '.column-item-handle',
-			onUpdate: () => {
-				const ids = Array.from(columnsListElement.children).map((child) =>
-					(child).id.replace('column-item-', '')
-				);
-				const map = new Map(draftColumnSettings.map((c) => [c.id, c]));
-				draftColumnSettings = ids.map((id) => map.get(id)).filter(Boolean);
+			sort: true,
+			forceFallback: true,
+			fallbackOnBody: true,
+			fallbackTolerance: 4,
+			ghostClass: 'column-item-ghost',
+			chosenClass: 'column-item-chosen',
+			dragClass: 'column-item-drag',
+			onStart: () => {
+				document.body.style.cursor = 'grabbing';
+				document.body.style.userSelect = 'none';
+				document.documentElement.style.cursor = 'grabbing';
+			},
+			onEnd: (evt) => {
+				cleanupColumnsDraggingState();
+				const { oldIndex, newIndex } = evt;
+				if (oldIndex == null || newIndex == null || oldIndex === newIndex) return;
+
+				// Reset DOM order to the pre-drag layout so Svelte can reconcile based on state.
+				const item = evt.item;
+				const parent = item.parentNode;
+				if (parent) {
+					parent.removeChild(item);
+					const ref = parent.children[oldIndex];
+					if (ref) {
+						parent.insertBefore(item, ref);
+					} else {
+						parent.appendChild(item);
+					}
+				}
+
+				const updated = [...draftColumnSettings];
+				const [moved] = updated.splice(oldIndex, 1);
+				updated.splice(newIndex, 0, moved);
+				draftColumnSettings = updated;
 			}
 		});
 	};
@@ -408,8 +446,19 @@
 		}
 	}
 
-	onMount(() => {
+	onMount(async () => {
 		loadColumnSettings();
+		try {
+			const groups = await getGroups(localStorage.token);
+			if (groups) {
+				groupMap = {};
+				for (const g of groups) {
+					groupMap[g.id] = g.name;
+				}
+			}
+		} catch (e) {
+			console.error('Failed to load groups', e);
+		}
 	});
 
 	onDestroy(() => {
@@ -680,7 +729,11 @@
 									</td>
 								{:else if col.id === 'email'}
 									<td class=" px-3 py-1"> {user.email} </td>
-								{:else if col.id === 'user_tags'}
+								{:else if col.id === 'permission_group'}
+								<td class="px-3 py-1 max-w-48">
+									<span class="truncate text-gray-600 dark:text-gray-400">{(user.group_ids || []).map(id => groupMap[id] || id).join(', ') || '-'}</span>
+								</td>
+							{:else if col.id === 'user_tags'}
 									<td class="px-3 py-1 max-w-48">
 										<span class="truncate text-gray-600 dark:text-gray-400">{user.user_tags || '-'}</span>
 									</td>
