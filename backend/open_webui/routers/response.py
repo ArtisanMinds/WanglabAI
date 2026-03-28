@@ -77,6 +77,7 @@ async def generate_chat_completion(
     metadata = payload.pop("metadata", None)
     requested_effort = _normalize_responses_effort(payload.get("reasoning_effort"))
     requires_responses_api = _requires_responses_api(payload.get("tools") or [])
+    previous_response_id = payload.get("previous_response_id")
 
     # Resolve display name to actual API model ID
     mapping = resolve_connection_model(
@@ -91,7 +92,11 @@ async def generate_chat_completion(
 
     api_base = _normalize_responses_base_url(url)
 
-    if requested_effort == "none" and not requires_responses_api:
+    if (
+        requested_effort == "none"
+        and not requires_responses_api
+        and not previous_response_id
+    ):
         chat_payload = {**payload}
         chat_payload.pop("reasoning_effort", None)
 

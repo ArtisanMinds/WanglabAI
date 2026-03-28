@@ -1,5 +1,27 @@
 # 更新日志
 
+## [0.6.0] - 2026.03.29
+
+### Added
+
+- 回移 upstream `v0.8.12` 的 Responses API 关键稳定性修正，同时保留本地独立的 `response.py` 与 `openai_responses.py` 架构
+- 新增可选的 `ENABLE_RESPONSES_API_STATEFUL` 开关，支持基于 `response_id / previous_response_id` 的续轮能力
+- 新增 Markdown 连续 details 分组与 `::: fenced block` 渲染基础，便于后续继续增强 tool / reasoning / writing block 展示
+- 新增 `UPSTREAM_BACKPORT_PLAN_v0.8.12.md`，明确差异清单、保护区清单与定向 backport 边界
+
+### Changed
+
+- Responses API 的流式工具链路增强为保留 `response_id`、支持 `prior_output / full_output()`、并在多轮 tool re-invocation 中避免重复执行已完成调用
+- 工具输出转换逻辑增强，保留 tool binary / data URI image 输出并分别在模型续轮与前端展示中做差异化处理
+- Markdown 渲染层改为在不覆盖本地设计的前提下吸收 upstream 的 details / tool / writing block 处理思路
+
+### Fixed
+
+- 修正 `response.completed` 未透出 `response_id`，导致 Responses API 难以稳定续轮的问题
+- 修正流式 Responses API 在 function_call / function_call_output 重入场景下可能出现的重复执行与输出错位问题
+- 修正 tool 输出中的图片与嵌入结果在前端与模型续轮之间的传递不完整问题
+- 修正 `bypass_filter` 从路由参数直接透传带来的安全与访问控制风险，统一改为从 `request.state` 读取
+
 ## [0.5.3] - 2026.03.26
 
 ### Added

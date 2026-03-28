@@ -1,6 +1,6 @@
-<script>
+<script lang="ts">
 	import { onDestroy } from 'svelte';
-	import { marked } from 'marked';
+	import { marked, type Token } from 'marked';
 	import { replaceTokens, processResponseContent } from '$lib/utils';
 	import { user } from '$lib/stores';
 
@@ -8,15 +8,16 @@
 	import markedKatexExtension from '$lib/utils/marked/katex-extension';
 	import { disableSingleTilde } from '$lib/utils/marked/strikethrough-extension';
 	import { mentionExtension } from '$lib/utils/marked/mention-extension';
+	import colonFenceExtension from '$lib/utils/marked/colon-fence-extension';
 
 	import MarkdownTokens from './Markdown/MarkdownTokens.svelte';
 	import footnoteExtension from '$lib/utils/marked/footnote-extension';
 	import citationExtension from '$lib/utils/marked/citation-extension';
 
 	export let id = '';
-	export let content;
+	export let content = '';
 	export let done = true;
-	export let model = null;
+	export let model: { name?: string } | null = null;
 	export let save = false;
 	export let preview = false;
 
@@ -24,7 +25,7 @@
 	export let editCodeBlock = true;
 	export let topPadding = false;
 
-	export let sourceIds = [];
+	export let sourceIds: string[] = [];
 
 	export let onSave = () => {};
 	export let onUpdate = () => {};
@@ -34,8 +35,8 @@
 	export let onSourceClick = () => {};
 	export let onTaskClick = () => {};
 
-	let tokens = [];
-	let pendingUpdate = null;
+	let tokens: Token[] = [];
+	let pendingUpdate: number | null = null;
 	let lastContent = '';
 	let lastParsedContent = '';
 
@@ -46,8 +47,9 @@
 
 	marked.use(markedKatexExtension(options));
 	marked.use(markedExtension(options));
-	marked.use(citationExtension(options));
-	marked.use(footnoteExtension(options));
+	marked.use(citationExtension());
+	marked.use(footnoteExtension());
+	marked.use(colonFenceExtension());
 	marked.use(disableSingleTilde);
 	marked.use({
 		extensions: [
@@ -68,10 +70,12 @@
 		tokens = marked.lexer(processed);
 	};
 
-	const updateHandler = (content) => {
-		if (content) {
+	const updateHandler = (nextContent: string) => {
+		if (nextContent) {
 			if (done) {
-				cancelAnimationFrame(pendingUpdate);
+				if (pendingUpdate !== null) {
+					cancelAnimationFrame(pendingUpdate);
+				}
 				pendingUpdate = null;
 				parseTokens();
 			} else if (!pendingUpdate) {
@@ -80,14 +84,18 @@
 					parseTokens();
 				});
 			}
+		} else {
+			tokens = [];
 		}
 	};
 
 	$: updateHandler(content);
 
 	// Throttle parsing to once per animation frame while streaming
-	$: onDestroy(() => {
-		cancelAnimationFrame(pendingUpdate);
+	onDestroy(() => {
+		if (pendingUpdate !== null) {
+			cancelAnimationFrame(pendingUpdate);
+		}
 	});
 </script>
 
