@@ -7,8 +7,6 @@ from typing import Any, AsyncIterator, Dict, List, Optional
 
 import aiohttp
 
-from open_webui.env import ENABLE_RESPONSES_API_STATEFUL
-
 
 def _stringify_tool_call_args(arguments: Any) -> str:
     if arguments is None:
@@ -229,7 +227,7 @@ def convert_chat_completions_to_responses_payload(
                 call_id = f"call_{uuid.uuid4().hex}"
             output = (
                 content
-                if isinstance(content, (str, list, dict))
+                if isinstance(content, str)
                 else json.dumps(content, ensure_ascii=False, default=str)
             )
             input_items.append(
@@ -328,15 +326,6 @@ def convert_chat_completions_to_responses_payload(
         responses_payload["tools"] = tools
         if "tool_choice" not in responses_payload:
             responses_payload["tool_choice"] = "auto"
-
-    previous_response_id = chat_payload.get("previous_response_id")
-    if previous_response_id:
-        responses_payload["previous_response_id"] = previous_response_id
-
-    if "store" in chat_payload:
-        responses_payload["store"] = bool(chat_payload.get("store"))
-    elif ENABLE_RESPONSES_API_STATEFUL:
-        responses_payload["store"] = True
 
     return responses_payload
 

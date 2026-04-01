@@ -8,7 +8,7 @@
 
 	export let iframeClassName = 'w-full rounded-2xl';
 
-	export let args: unknown = null;
+	export let args = null;
 
 	export let allowScripts = true;
 	export let allowForms = false;
@@ -21,7 +21,7 @@
 		'strict-origin-when-cross-origin';
 	export let allowFullscreen = true;
 
-	export let payload: unknown = null; // payload to send into the iframe on request
+	export let payload = null; // payload to send into the iframe on request
 
 	let iframe: HTMLIFrameElement | null = null;
 	let iframeSrc: string | null = null;
@@ -199,7 +199,7 @@ window.Chart = parent.Chart; // Chart previously assigned on parent
 		width="100%"
 		frameborder="0"
 		{sandbox}
-		allowfullscreen={allowFullscreen}
+		{allowFullscreen}
 		on:load={onLoad}
 	></iframe>
 {:else if iframeSrc}
@@ -213,7 +213,7 @@ window.Chart = parent.Chart; // Chart previously assigned on parent
 		frameborder="0"
 		{sandbox}
 		referrerpolicy={referrerPolicy}
-		allowfullscreen={allowFullscreen}
+		{allowFullscreen}
 		on:load={onLoad}
 	></iframe>
 {/if}

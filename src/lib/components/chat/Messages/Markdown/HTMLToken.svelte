@@ -7,25 +7,16 @@
 
 	export let id: string;
 	export let token: Token;
-	export let onSourceClick: Function = () => {};
 
 	let html: string | null = null;
 
 	$: void id;
-	$: void onSourceClick;
 
 	$: if (token.type === 'html' && token?.text) {
 		html = DOMPurify.sanitize(token.text);
 	} else {
 		html = null;
 	}
-
-	const resizeIframe = (e: Event) => {
-		try {
-			const iframe = e.currentTarget as HTMLIFrameElement;
-			iframe.style.height = (iframe.contentWindow?.document.body.scrollHeight ?? 0) + 20 + 'px';
-		} catch {}
-	};
 </script>
 
 {#if token.type === 'html'}
@@ -38,7 +29,10 @@
 				class="w-full my-2"
 				src={videoSrc.replaceAll('&amp;', '&')}
 				title="Video player"
+				frameborder="0"
+				referrerpolicy="strict-origin-when-cross-origin"
 				controls
+				allowfullscreen
 			></video>
 		{:else}
 			{token.text}
@@ -83,8 +77,13 @@
 				src={iframeSrc}
 				title="Embedded content"
 				frameborder="0"
-				sandbox=""
-				on:load={resizeIframe}
+				sandbox
+				on:load={(e) => {
+					try {
+						e.currentTarget.style.height =
+							e.currentTarget.contentWindow.document.body.scrollHeight + 20 + 'px';
+					} catch {}
+				}}
 			></iframe>
 		{:else}
 			{token.text}
@@ -121,7 +120,12 @@
 				referrerpolicy="strict-origin-when-cross-origin"
 				allowfullscreen
 				width="100%"
-				on:load={resizeIframe}
+				on:load={(e) => {
+					try {
+						e.currentTarget.style.height =
+							e.currentTarget.contentWindow.document.body.scrollHeight + 20 + 'px';
+					} catch {}
+				}}
 			></iframe>
 		{/if}
 	{:else if token.text.trim().match(/^<br\s*\/?>$/i)}

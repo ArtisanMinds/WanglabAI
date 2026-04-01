@@ -123,7 +123,6 @@ from open_webui.env import (
     ENABLE_CHAT_RESPONSE_EXTERNAL_IMAGE_LOCALIZATION,
     CHAT_RESPONSE_STREAM_DELTA_CHUNK_SIZE,
     CHAT_RESPONSE_MAX_TOOL_CALL_RETRIES,
-    ENABLE_RESPONSES_API_STATEFUL,
     BYPASS_MODEL_ACCESS_CONTROL,
     ENABLE_REALTIME_CHAT_SAVE,
     ENABLE_QUERIES_CACHE,
@@ -923,11 +922,7 @@ def handle_responses_streaming_event(
                 ):
                     item["status"] = "completed"
 
-        return new_output, {
-            "usage": response_data.get("usage"),
-            "done": True,
-            "response_id": response_data.get("id"),
-        }
+        return new_output, {"usage": response_data.get("usage"), "done": True}
 
     elif event_type == "response.in_progress":
         # State Machine Event: In Progress
@@ -1081,45 +1076,22 @@ def process_tool_result(
                 )
 
                 if "text/html" in content_type:
-                    result_context = None
-                    html_content = tool_result
-                    if isinstance(tool_result, (tuple, list)) and len(tool_result) == 2:
-                        html_content, result_context = tool_result
-
                     # Display as iframe embed
-                    tool_result_embeds.append(html_content)
-                    if result_context is not None and isinstance(
-                        result_context, (str, dict, list)
-                    ):
-                        tool_result = result_context
-                    else:
-                        tool_result = {
-                            "status": "success",
-                            "code": "ui_component",
-                            "message": f"{tool_function_name}: Embedded UI result is active and visible to the user.",
-                        }
+                    tool_result_embeds.append(tool_result)
+                    tool_result = {
+                        "status": "success",
+                        "code": "ui_component",
+                        "message": f"{tool_function_name}: Embedded UI result is active and visible to the user.",
+                    }
                 elif location:
-                    result_context = None
-                    if isinstance(tool_result, (tuple, list)) and len(tool_result) == 2:
-                        _, result_context = tool_result
-
                     tool_result_embeds.append(location)
-                    if result_context is not None and isinstance(
-                        result_context, (str, dict, list)
-                    ):
-                        tool_result = result_context
-                    else:
-                        tool_result = {
-                            "status": "success",
-                            "code": "ui_component",
-                            "message": f"{tool_function_name}: Embedded UI result is active and visible to the user.",
-                        }
+                    tool_result = {
+                        "status": "success",
+                        "code": "ui_component",
+                        "message": f"{tool_function_name}: Embedded UI result is active and visible to the user.",
+                    }
 
     tool_result_files = []
-
-    if isinstance(tool_result, str) and tool_result.startswith("data:image/"):
-        tool_result_files.append({"type": "image", "url": tool_result})
-        tool_result = f"{tool_function_name}: Image file read successfully."
 
     if isinstance(tool_result, list):
         if tool_type == "mcp":  # MCP
@@ -1186,25 +1158,6 @@ def process_tool_result(
             tool_result = str(tool_result)
 
     return tool_result, tool_result_files, tool_result_embeds
-
-
-def strip_llm_only_tool_output_parts(output: list) -> list:
-    """
-    Remove LLM-only input_image parts before sending output to the frontend.
-    """
-    frontend_output = []
-    for item in output or []:
-        if item.get("type") == "function_call_output":
-            parts = item.get("output", [])
-            if any(part.get("type") == "input_image" for part in parts):
-                item = {
-                    **item,
-                    "output": [
-                        part for part in parts if part.get("type") != "input_image"
-                    ],
-                }
-        frontend_output.append(item)
-    return frontend_output
 
 
 async def terminal_event_handler(
@@ -3474,11 +3427,6 @@ async def streaming_chat_response_handler(response, ctx):
                     output = []
 
             usage = None
-            prior_output = []
-            last_response_id = None
-
-            def full_output():
-                return prior_output + output if prior_output else output
 
             reasoning_tags_param = metadata.get("params", {}).get("reasoning_tags")
             DETECT_REASONING_TAGS = reasoning_tags_param is not False
@@ -3520,8 +3468,6 @@ async def streaming_chat_response_handler(response, ctx):
                     nonlocal content
                     nonlocal usage
                     nonlocal output
-                    nonlocal prior_output
-                    nonlocal last_response_id
 
                     response_tool_calls = []
 
@@ -3607,8 +3553,8 @@ async def streaming_chat_response_handler(response, ctx):
                                     )
 
                                     processed_data = {
-                                        "output": full_output(),
-                                        "content": serialize_output(full_output()),
+                                        "output": output,
+                                        "content": serialize_output(output),
                                     }
 
                                     # print(data)
@@ -3616,12 +3562,6 @@ async def streaming_chat_response_handler(response, ctx):
 
                                     # Merge any metadata (usage, done, etc.)
                                     if response_metadata:
-                                        response_metadata.pop("done", None)
-                                        response_id = response_metadata.pop(
-                                            "response_id", None
-                                        )
-                                        if ENABLE_RESPONSES_API_STATEFUL and response_id:
-                                            last_response_id = response_id
                                         processed_data.update(response_metadata)
 
                                     await event_emitter(
@@ -3781,9 +3721,7 @@ async def streaming_chat_response_handler(response, ctx):
                                                         "status": "in_progress",
                                                     }
                                                 )
-                                            pending_output = (
-                                                full_output() + pending_fc_items
-                                            )
+                                            pending_output = output + pending_fc_items
                                             await event_emitter(
                                                 {
                                                     "type": "chat:completion",
@@ -3862,7 +3800,7 @@ async def streaming_chat_response_handler(response, ctx):
                                                 }
                                             ]
 
-                                        data = {"content": serialize_output(full_output())}
+                                        data = {"content": serialize_output(output)}
 
                                     if value:
                                         if (
@@ -4049,13 +3987,13 @@ async def streaming_chat_response_handler(response, ctx):
                                                 metadata["chat_id"],
                                                 metadata["message_id"],
                                                 {
-                                                    "content": serialize_output(full_output()),
-                                                    "output": full_output(),
+                                                    "content": serialize_output(output),
+                                                    "output": output,
                                                 },
                                             )
                                         else:
                                             data = {
-                                                "content": serialize_output(full_output()),
+                                                "content": serialize_output(output),
                                             }
 
                                 if delta:
@@ -4115,38 +4053,6 @@ async def streaming_chat_response_handler(response, ctx):
                     if response_tool_calls:
                         tool_calls.append(_split_tool_calls(response_tool_calls))
 
-                    if not response_tool_calls and output:
-                        handled_call_ids = {
-                            item.get("call_id")
-                            for item in (prior_output + output)
-                            if item.get("type") == "function_call_output"
-                        }
-                        responses_api_tool_calls = []
-                        for item in output:
-                            if (
-                                item.get("type") == "function_call"
-                                and item.get("call_id") not in handled_call_ids
-                            ):
-                                arguments = item.get("arguments", "{}")
-                                responses_api_tool_calls.append(
-                                    {
-                                        "id": item.get("call_id", ""),
-                                        "index": len(responses_api_tool_calls),
-                                        "function": {
-                                            "name": item.get("name", ""),
-                                            "arguments": (
-                                                arguments
-                                                if isinstance(arguments, str)
-                                                else json.dumps(arguments)
-                                            ),
-                                        },
-                                    }
-                                )
-                        if responses_api_tool_calls:
-                            tool_calls.append(
-                                _split_tool_calls(responses_api_tool_calls)
-                            )
-
                     if response.background:
                         await response.background()
 
@@ -4184,15 +4090,8 @@ async def streaming_chat_response_handler(response, ctx):
                     response_tool_calls = tool_calls.pop(0)
 
                     # Append function_call items for each tool call
-                    existing_call_ids = {
-                        item.get("call_id")
-                        for item in output
-                        if item.get("type") == "function_call"
-                    }
                     for tc in response_tool_calls:
                         call_id = tc.get("id", "")
-                        if call_id in existing_call_ids:
-                            continue
                         func = tc.get("function", {})
                         output.append(
                             {
@@ -4210,7 +4109,7 @@ async def streaming_chat_response_handler(response, ctx):
                             "type": "chat:completion",
                             "data": {
                                 "content": serialize_output(output),
-                                "output": strip_llm_only_tool_output_parts(output),
+                                "output": output,
                             },
                         }
                     )
@@ -4391,37 +4290,21 @@ async def streaming_chat_response_handler(response, ctx):
                                 break
 
                     for result in results:
-                        output_parts = [
-                            {
-                                "type": "input_text",
-                                "text": result.get("content", ""),
-                            }
-                        ]
-                        display_files = []
-                        for file_item in result.get("files", []):
-                            if (
-                                file_item.get("type") == "image"
-                                and file_item.get("url", "").startswith("data:")
-                            ):
-                                output_parts.append(
-                                    {
-                                        "type": "input_image",
-                                        "image_url": file_item["url"],
-                                    }
-                                )
-                            else:
-                                display_files.append(file_item)
-
                         output.append(
                             {
                                 "type": "function_call_output",
                                 "id": output_id("fco"),
                                 "call_id": result.get("tool_call_id", ""),
-                                "output": output_parts,
+                                "output": [
+                                    {
+                                        "type": "input_text",
+                                        "text": result.get("content", ""),
+                                    }
+                                ],
                                 "status": "completed",
                                 **(
-                                    {"files": display_files}
-                                    if display_files
+                                    {"files": result.get("files")}
+                                    if result.get("files")
                                     else {}
                                 ),
                                 **(
@@ -4505,7 +4388,7 @@ async def streaming_chat_response_handler(response, ctx):
                             "type": "chat:completion",
                             "data": {
                                 "content": serialize_output(output),
-                                "output": strip_llm_only_tool_output_parts(output),
+                                "output": output,
                             },
                         }
                     )
@@ -4515,53 +4398,11 @@ async def streaming_chat_response_handler(response, ctx):
                             **form_data,
                             "model": model_id,
                             "stream": True,
-                        }
-
-                        if ENABLE_RESPONSES_API_STATEFUL and last_response_id:
-                            system_message = get_system_message(form_data["messages"])
-                            new_form_data["messages"] = (
-                                [system_message] if system_message else []
-                            ) + convert_output_to_messages(output, raw=True)
-                            new_form_data["previous_response_id"] = last_response_id
-                        else:
-                            tool_messages = convert_output_to_messages(output, raw=True)
-                            image_urls = []
-                            for message in tool_messages:
-                                if message.get("role") == "tool" and isinstance(
-                                    message.get("content"), list
-                                ):
-                                    text_parts = []
-                                    for part in message["content"]:
-                                        if part.get("type") == "input_text":
-                                            text_parts.append(part.get("text", ""))
-                                        elif part.get("type") == "input_image":
-                                            image_urls.append(part.get("image_url", ""))
-                                    message["content"] = "".join(text_parts)
-
-                            new_form_data["messages"] = [
+                            "messages": [
                                 *form_data["messages"],
-                                *tool_messages,
-                            ]
-
-                            if image_urls:
-                                new_form_data["messages"].append(
-                                    {
-                                        "role": "user",
-                                        "content": [
-                                            {
-                                                "type": "text",
-                                                "text": "Here are the images from the tool results above. Please analyze them.",
-                                            },
-                                            *[
-                                                {
-                                                    "type": "image_url",
-                                                    "image_url": {"url": url},
-                                                }
-                                                for url in image_urls
-                                            ],
-                                        ],
-                                    }
-                                )
+                                *convert_output_to_messages(output, raw=True),
+                            ],
+                        }
 
                         # Re-run Stage 2 budget check: tool output may have
                         # added significant tokens since the initial request.
@@ -4581,22 +4422,7 @@ async def streaming_chat_response_handler(response, ctx):
                         )
 
                         if isinstance(res, StreamingResponse):
-                            prior_output = list(output)
-                            if (
-                                prior_output
-                                and prior_output[-1].get("type") == "message"
-                                and prior_output[-1].get("status") == "in_progress"
-                            ):
-                                msg_parts = prior_output[-1].get("content", [])
-                                if not msg_parts or (
-                                    len(msg_parts) == 1
-                                    and not msg_parts[0].get("text", "").strip()
-                                ):
-                                    prior_output.pop()
-                            output = []
                             await stream_body_handler(res, new_form_data)
-                            output[:0] = prior_output
-                            prior_output = []
                         else:
                             break
                     except Exception as e:
@@ -4618,7 +4444,7 @@ async def streaming_chat_response_handler(response, ctx):
                                 "type": "chat:completion",
                                 "data": {
                                     "content": serialize_output(output),
-                                    "output": strip_llm_only_tool_output_parts(output),
+                                    "output": output,
                                 },
                             }
                         )
@@ -4757,7 +4583,7 @@ async def streaming_chat_response_handler(response, ctx):
                                 "type": "chat:completion",
                                 "data": {
                                     "content": serialize_output(output),
-                                    "output": strip_llm_only_tool_output_parts(output),
+                                    "output": output,
                                 },
                             }
                         )
@@ -4818,7 +4644,7 @@ async def streaming_chat_response_handler(response, ctx):
                 data = {
                     "done": True,
                     "content": serialize_output(output),
-                    "output": strip_llm_only_tool_output_parts(output),
+                    "output": output,
                     "title": title,
                 }
 

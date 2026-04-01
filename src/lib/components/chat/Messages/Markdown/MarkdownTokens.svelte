@@ -1,8 +1,7 @@
 <script lang="ts">
 	import { decode } from 'html-entities';
-	import { getContext } from 'svelte';
-	import type { Writable } from 'svelte/store';
-	const i18n: Writable<any> = getContext('i18n');
+	import { onMount, getContext } from 'svelte';
+	const i18n = getContext('i18n');
 
 	import fileSaver from 'file-saver';
 	const { saveAs } = fileSaver;
@@ -21,37 +20,15 @@
 	import ToolCallDisplay from '$lib/components/common/ToolCallDisplay.svelte';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import Download from '$lib/components/icons/Download.svelte';
-	import ConsecutiveDetailsGroup from './ConsecutiveDetailsGroup.svelte';
 
 	import HtmlToken from './HTMLToken.svelte';
 	import Clipboard from '$lib/components/icons/Clipboard.svelte';
-	import ColonFenceBlock from './ColonFenceBlock.svelte';
-
-	type MarkdownToken = Token & {
-		type: string;
-		attributes?: Record<string, any>;
-		summary?: string;
-		text?: string;
-		raw?: string;
-		tokens?: any[];
-		header?: any[];
-		rows?: any[][];
-		align?: string[];
-		items?: any[];
-		ordered?: boolean;
-		start?: number;
-		loose?: boolean;
-		depth?: number;
-		lang?: string;
-		fileId?: string;
-		displayMode?: boolean;
-	};
 
 	export let id: string;
-	export let tokens: any[] = [];
+	export let tokens: Token[];
 	export let top = true;
-	export let attributes: Record<string, any> = {};
-	export let sourceIds: string[] = [];
+	export let attributes = {};
+	export let sourceIds = [];
 
 	export let done = true;
 
@@ -63,76 +40,30 @@
 	export let editCodeBlock = true;
 	export let topPadding = false;
 
-	export let onSave: (value: any) => void = () => {};
-	export let onUpdate: (value: any) => void = () => {};
-	export let onPreview: (value: any) => void = () => {};
+	export let onSave: Function = () => {};
+	export let onUpdate: Function = () => {};
+	export let onPreview: Function = () => {};
 
-	export let onTaskClick: (value: any) => void = () => {};
-	export let onSourceClick: (value: any) => void = () => {};
+	export let onTaskClick: Function = () => {};
+	export let onSourceClick: Function = () => {};
 
 	const headerComponent = (depth: number) => {
 		return 'h' + depth;
 	};
 
-	const GROUPABLE_DETAIL_TYPES = new Set(['tool_calls', 'reasoning', 'code_interpreter']);
-
-	const isGroupableDetailToken = (token: MarkdownToken) => {
-		return token?.type === 'details' && GROUPABLE_DETAIL_TYPES.has(token?.attributes?.type ?? '');
-	};
-
-	const getDisplayTokens = (tokenList: MarkdownToken[] = []): any[] => {
-		const displayTokens: any[] = [];
-		let detailGroup: MarkdownToken[] = [];
-
-		const flushDetailGroup = () => {
-			if (detailGroup.length > 1) {
-				displayTokens.push({
-					type: 'detail_group',
-					items: [...detailGroup]
-				});
-			} else if (detailGroup.length === 1) {
-				displayTokens.push(detailGroup[0]);
-			}
-
-			detailGroup = [];
-		};
-
-		for (const token of tokenList) {
-			if (isGroupableDetailToken(token)) {
-				detailGroup.push(token);
-			} else {
-				flushDetailGroup();
-				displayTokens.push(token);
-			}
-		}
-
-		flushDetailGroup();
-
-		return displayTokens;
-	};
-
-	const getDetailTextContent = (token: MarkdownToken): string => {
-		return decode(token?.text || '')
-			.replace(/<summary>.*?<\/summary>/gi, '')
-			.trim();
-	};
-
-	let displayTokens: any[] = [];
-	$: displayTokens = getDisplayTokens(tokens);
-
-	const exportTableToCSVHandler = (token: MarkdownToken, tokenIdx = 0) => {
+	const exportTableToCSVHandler = (token, tokenIdx = 0) => {
 		console.log('Exporting table to CSV');
 
 		// Extract header row text, decode HTML entities, and escape for CSV.
-		const header = (token.header ?? []).map(
-			(headerCell: any) => `"${decode(headerCell.text).replace(/"/g, '""')}"`
+		const header = token.header.map(
+			(headerCell) => `"${decode(headerCell.text).replace(/"/g, '""')}"`
 		);
 
 		// Create an array for rows that will hold the mapped cell text.
-		const rows = (token.rows ?? []).map((row: any[]) =>
-			row.map((cell: any) => {
+		const rows = token.rows.map((row) =>
+			row.map((cell) => {
 				// Map tokens into a single text
-				const cellContent = (cell.tokens ?? []).map((token: any) => token.text).join('');
+				const cellContent = cell.tokens.map((token) => token.text).join('');
 				// Decode HTML entities and escape double quotes, wrap in double quotes
 				return `"${decode(cellContent).replace(/"/g, '""')}"`;
 			})
@@ -160,14 +91,14 @@
 </script>
 
 <!-- {JSON.stringify(tokens)} -->
-{#each displayTokens as token, tokenIdx (tokenIdx)}
+{#each tokens as token, tokenIdx (tokenIdx)}
 	{#if token.type === 'hr'}
 		<hr class=" border-gray-100/30 dark:border-gray-850/30" />
 	{:else if token.type === 'heading'}
 		<svelte:element this={headerComponent(token.depth)} dir="auto">
 			<MarkdownInlineTokens
 				id={`${id}-${tokenIdx}-h`}
-				tokens={token.tokens ?? []}
+				tokens={token.tokens}
 				{done}
 				{sourceIds}
 				{onSourceClick}
@@ -318,14 +249,13 @@
 								type="checkbox"
 								checked={item.checked}
 								on:change={(e) => {
-									const target = e.currentTarget as HTMLInputElement;
 									onTaskClick({
 										id: id,
 										token: token,
 										tokenIdx: tokenIdx,
 										item: item,
 										itemIdx: itemIdx,
-										checked: target.checked
+										checked: e.target.checked
 									});
 								}}
 							/>
@@ -354,14 +284,13 @@
 								type="checkbox"
 								checked={item.checked}
 								on:change={(e) => {
-									const target = e.currentTarget as HTMLInputElement;
 									onTaskClick({
 										id: id,
 										token: token,
 										tokenIdx: tokenIdx,
 										item: item,
 										itemIdx: itemIdx,
-										checked: target.checked
+										checked: e.target.checked
 									});
 								}}
 							/>
@@ -394,57 +323,10 @@
 				{/each}
 			</ul>
 		{/if}
-	{:else if token.type === 'detail_group'}
-		<ConsecutiveDetailsGroup
-			id={`${id}-${tokenIdx}-detail-group`}
-			tokens={token.items}
-			messageDone={done}
-		>
-			<div slot="content" class="space-y-1">
-				{#each token.items as detailToken, detailIdx}
-					{@const textContent = getDetailTextContent(detailToken)}
-
-					{#if detailToken?.attributes?.type === 'tool_calls'}
-						<ToolCallDisplay
-							id={`${id}-${tokenIdx}-${detailIdx}-tc`}
-							attributes={{ ...(detailToken.attributes ?? {}), embeds: '' }}
-							open={false}
-							className="w-full space-y-1"
-						/>
-					{:else if textContent.length > 0}
-						<Collapsible
-							title={detailToken.summary}
-							open={$settings?.expandDetails ?? false}
-							attributes={detailToken?.attributes}
-							className="w-full space-y-1"
-						>
-							<div class="mb-1.5" slot="content">
-								<svelte:self
-									id={`${id}-${tokenIdx}-${detailIdx}-d`}
-									tokens={marked.lexer(decode(detailToken.text))}
-									attributes={detailToken?.attributes}
-									{done}
-									{editCodeBlock}
-									{onTaskClick}
-									{sourceIds}
-									{onSourceClick}
-								/>
-							</div>
-						</Collapsible>
-					{:else}
-						<Collapsible
-							title={detailToken.summary}
-							open={false}
-							disabled={true}
-							attributes={detailToken?.attributes}
-							className="w-full space-y-1"
-						/>
-					{/if}
-				{/each}
-			</div>
-		</ConsecutiveDetailsGroup>
 	{:else if token.type === 'details'}
-		{@const textContent = getDetailTextContent(token)}
+		{@const textContent = decode(token.text || '')
+			.replace(/<summary>.*?<\/summary>/gi, '')
+			.trim()}
 
 		{#if token?.attributes?.type === 'tool_calls'}
 			<!-- Tool calls have dedicated handling with ToolCallDisplay component -->
@@ -460,6 +342,7 @@
 				open={$settings?.expandDetails ?? false}
 				attributes={token?.attributes}
 				className="w-full space-y-1"
+				dir="auto"
 			>
 				<div class=" mb-1.5" slot="content">
 					<svelte:self
@@ -481,6 +364,7 @@
 				disabled={true}
 				attributes={token?.attributes}
 				className="w-full space-y-1"
+				dir="auto"
 			/>
 		{/if}
 	{:else if token.type === 'html'}
@@ -493,8 +377,8 @@
 			frameborder="0"
 			on:load={(e) => {
 				try {
-					const iframe = e.currentTarget as HTMLIFrameElement;
-					iframe.style.height = (iframe.contentWindow?.document.body.scrollHeight ?? 0) + 20 + 'px';
+					e.currentTarget.style.height =
+						e.currentTarget.contentWindow.document.body.scrollHeight + 20 + 'px';
 				} catch {}
 			}}
 		></iframe>
@@ -554,17 +438,6 @@
 		{#if token.text}
 			<KatexRenderer content={token.text} displayMode={token?.displayMode ?? false} />
 		{/if}
-	{:else if token.type === 'colonFence'}
-		<ColonFenceBlock
-			id={`${id}-${tokenIdx}`}
-			{token}
-			{tokenIdx}
-			{done}
-			{editCodeBlock}
-			{sourceIds}
-			{onTaskClick}
-			{onSourceClick}
-		/>
 	{:else if token.type === 'space'}
 		<div class="my-2"></div>
 	{:else}
