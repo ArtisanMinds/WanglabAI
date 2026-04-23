@@ -4,6 +4,7 @@ import os
 import shutil
 import socket
 import base64
+import copy
 from concurrent.futures import ThreadPoolExecutor
 import redis
 
@@ -69,17 +70,29 @@ def load_json_config():
         return json.load(file)
 
 
+def _save_to_db_in_session(db, data):
+    existing_config = (
+        db.query(Config).order_by(Config.id.desc()).with_for_update().first()
+    )
+    config_data = copy.deepcopy(data)
+
+    if not existing_config:
+        existing_config = Config(data=config_data, version=1)
+    else:
+        existing_config.data = config_data
+        existing_config.version = (existing_config.version or 0) + 1
+        existing_config.updated_at = datetime.now()
+
+    db.add(existing_config)
+    db.commit()
+    db.refresh(existing_config)
+
+    return copy.deepcopy(existing_config.data), existing_config.version
+
+
 def save_to_db(data):
     with get_db() as db:
-        existing_config = db.query(Config).first()
-        if not existing_config:
-            new_config = Config(data=data, version=0)
-            db.add(new_config)
-        else:
-            existing_config.data = data
-            existing_config.updated_at = datetime.now()
-            db.add(existing_config)
-        db.commit()
+        return _save_to_db_in_session(db, data)
 
 
 def reset_config():
@@ -100,13 +113,24 @@ DEFAULT_CONFIG = {
 }
 
 
-def get_config():
+def get_config_entry():
     with get_db() as db:
         config_entry = db.query(Config).order_by(Config.id.desc()).first()
-        return config_entry.data if config_entry else DEFAULT_CONFIG
+        if config_entry:
+            return copy.deepcopy(config_entry.data), config_entry.version
+
+        return copy.deepcopy(DEFAULT_CONFIG), 0
 
 
-CONFIG_DATA = get_config()
+def get_config():
+    global CONFIG_DATA
+    global CONFIG_VERSION
+
+    CONFIG_DATA, CONFIG_VERSION = get_config_entry()
+    return copy.deepcopy(CONFIG_DATA)
+
+
+CONFIG_DATA, CONFIG_VERSION = get_config_entry()
 
 
 def get_config_value(config_path: str):
@@ -125,10 +149,10 @@ PERSISTENT_CONFIG_REGISTRY = []
 
 def save_config(config):
     global CONFIG_DATA
+    global CONFIG_VERSION
     global PERSISTENT_CONFIG_REGISTRY
     try:
-        save_to_db(config)
-        CONFIG_DATA = config
+        CONFIG_DATA, CONFIG_VERSION = save_to_db(config)
 
         # Trigger updates on all registered PersistentConfig entries
         for config_item in PERSISTENT_CONFIG_REGISTRY:
@@ -136,6 +160,37 @@ def save_config(config):
     except Exception as e:
         log.exception(e)
         return False
+    return True
+
+
+def save_config_value(config_path: str, value):
+    global CONFIG_DATA
+    global CONFIG_VERSION
+
+    try:
+        with get_db() as db:
+            config_entry = (
+                db.query(Config).order_by(Config.id.desc()).with_for_update().first()
+            )
+            config_data = (
+                copy.deepcopy(config_entry.data)
+                if config_entry
+                else copy.deepcopy(DEFAULT_CONFIG)
+            )
+
+            path_parts = config_path.split(".")
+            sub_config = config_data
+            for key in path_parts[:-1]:
+                if key not in sub_config or not isinstance(sub_config[key], dict):
+                    sub_config[key] = {}
+                sub_config = sub_config[key]
+
+            sub_config[path_parts[-1]] = value
+            CONFIG_DATA, CONFIG_VERSION = _save_to_db_in_session(db, config_data)
+    except Exception as e:
+        log.exception(e)
+        return False
+
     return True
 
 
@@ -190,19 +245,13 @@ class PersistentConfig(Generic[T]):
         new_value = get_config_value(self.config_path)
         if new_value is not None:
             self.value = new_value
+            self.config_value = new_value
             log.info(f"Updated {self.env_name} to new value {self.value}")
 
     def save(self):
         log.info(f"Saving '{self.env_name}' to the database")
-        path_parts = self.config_path.split(".")
-        sub_config = CONFIG_DATA
-        for key in path_parts[:-1]:
-            if key not in sub_config:
-                sub_config[key] = {}
-            sub_config = sub_config[key]
-        sub_config[path_parts[-1]] = self.value
-        save_to_db(CONFIG_DATA)
-        self.config_value = self.value
+        if save_config_value(self.config_path, self.value):
+            self.config_value = self.value
 
 
 class AppConfig:
