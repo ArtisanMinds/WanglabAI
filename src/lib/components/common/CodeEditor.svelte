@@ -71,6 +71,7 @@
 
 	export let boilerplate = '';
 	export let value = '';
+	export let wrapCode = false;
 
 	export let onSave = () => {};
 	export let onChange = () => {};
@@ -132,6 +133,7 @@
 	let editorChromeTheme = new Compartment();
 	let editorSyntaxTheme = new Compartment();
 	let editorLanguage = new Compartment();
+	let editorLineWrapping = new Compartment();
 	let themeApplyRequestId = 0;
 
 	const getLang = async () => {
@@ -264,8 +266,15 @@ print("${endTag}")
 		}),
 		editorChromeTheme.of([]),
 		editorSyntaxTheme.of([]),
-		editorLanguage.of([])
+		editorLanguage.of([]),
+		editorLineWrapping.of(wrapCode ? EditorView.lineWrapping : [])
 	];
+
+	$: if (codeEditor) {
+		codeEditor.dispatch({
+			effects: editorLineWrapping.reconfigure(wrapCode ? EditorView.lineWrapping : [])
+		});
+	}
 
 	$: if (lang) {
 		setLanguage();

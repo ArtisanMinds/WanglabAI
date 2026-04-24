@@ -37,6 +37,7 @@
 	export let run = true;
 	export let preview = false;
 	export let collapsed = false;
+	export let wrapCode = false;
 
 	export let token;
 	export let lang = '';
@@ -533,6 +534,7 @@
 							value={code}
 							{id}
 							{lang}
+							{wrapCode}
 							onSave={() => {
 								saveCode();
 							}}
@@ -542,7 +544,7 @@
 						/>
 					{:else}
 						<pre
-							class=" hljs p-4 px-5 overflow-x-auto"
+							class=" hljs p-4 px-5 {wrapCode ? 'wrap-code' : 'overflow-x-auto'}"
 							style="border-top-left-radius: 0px; border-top-right-radius: 0px; {(executing ||
 								stdout ||
 								stderr ||
@@ -618,3 +620,18 @@
 		{/if}
 	</div>
 </div>
+
+<style>
+	:global(pre.wrap-code) {
+		white-space: pre-wrap !important;
+		overflow-x: hidden !important;
+	}
+	:global(pre.wrap-code code) {
+		white-space: pre-wrap !important;
+		overflow-wrap: break-word !important;
+		word-break: break-all !important;
+		max-width: 100% !important;
+		display: block !important;
+		overflow-x: hidden !important;
+	}
+</style>

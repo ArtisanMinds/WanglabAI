@@ -63,6 +63,7 @@
 	let ctrlEnterToSend = false;
 	let copyFormatted = false;
 
+	let wrapCodeBlocks = false;
 	let collapseCodeBlocks = false;
 	let expandDetails = false;
 	let renderMarkdownInPreviews = true;
@@ -214,6 +215,7 @@
 		largeTextAsFile = $settings?.largeTextAsFile ?? false;
 		copyFormatted = $settings?.copyFormatted ?? false;
 
+		wrapCodeBlocks = $settings?.wrapCodeBlocks ?? false;
 		collapseCodeBlocks = $settings?.collapseCodeBlocks ?? false;
 		expandDetails = $settings?.expandDetails ?? false;
 		renderMarkdownInPreviews = $settings?.renderMarkdownInPreviews ?? true;
@@ -765,6 +767,25 @@
 							bind:state={keepFollowUpPrompts}
 							on:change={() => {
 								saveSettings({ keepFollowUpPrompts });
+							}}
+						/>
+					</div>
+				</div>
+			</div>
+
+			<div>
+				<div class=" py-0.5 flex w-full justify-between">
+					<div id="wrap-code-label" class=" self-center text-xs">
+						{$i18n.t('Wrap Code Blocks')}
+					</div>
+
+					<div class="flex items-center gap-2 p-1">
+						<Switch
+							ariaLabelledbyId="wrap-code-label"
+							tooltip={true}
+							bind:state={wrapCodeBlocks}
+							on:change={() => {
+								saveSettings({ wrapCodeBlocks });
 							}}
 						/>
 					</div>

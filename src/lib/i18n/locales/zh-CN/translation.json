@@ -131,6 +131,7 @@
 	"Alternative to the top_p, and aims to ensure a balance of quality and variety. The parameter p represents the minimum probability for a token to be considered, relative to the probability of the most likely token. For example, with p=0.05 and the most likely token having a probability of 0.9, logits with a value less than 0.045 are filtered out.": "top_p 的替代方法，旨在平衡生成质量与多样性。参数 p 表示一个 token 被考虑的最低概率，该概率相对于最可能 token 的概率。例如，当 p=0.05 且最可能 token 的概率为 0.9 时，概率值低于 0.045 的 token 将被过滤掉。",
 	"Always": "始终",
 	"Always Collapse Code Blocks": "始终折叠代码块",
+	"Wrap Code Blocks": "代码块自动换行",
 	"Code Highlight Theme": "代码高亮主题",
 	"Always Expand Details": "始终展开详细信息",
 	"Always Play Notification Sound": "始终播放通知声音",

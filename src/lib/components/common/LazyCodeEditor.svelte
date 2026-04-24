@@ -7,6 +7,7 @@
 	export let value = '';
 	export let boilerplate = '';
 	export let lang = '';
+	export let wrapCode = false;
 	export let onSave: (() => void | Promise<void>) | undefined = undefined;
 	export let onChange: ((value: string) => void) | undefined = undefined;
 	export let preload = true;
@@ -62,6 +63,7 @@
 		{value}
 		{boilerplate}
 		{lang}
+		{wrapCode}
 		{onSave}
 		{onChange}
 	/>

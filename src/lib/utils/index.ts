@@ -58,8 +58,8 @@ export const stripCitationMarkers = (content: string = '') => {
 			.replace(/[ \t]+\n/g, '\n')
 			.replace(/\n[ \t]+/g, '\n')
 			.replace(/[ \t]{2,}/g, ' ')
-			.replace(/\s+([,.;:!?)\]\uFF09])/g, '$1')
-			.replace(/([(\[\uFF08])\s+/g, '$1')
+			.replace(/\s+([,.;:!?)\]\uFF09\u3002\uFF0C\u3001\uFF1B\uFF1A\uFF01\uFF1F\u300B\u300D\u300F\u3011])/g, '$1')
+			.replace(/([(\[\uFF08\u300A\u300C\u300E\u3010])\s+/g, '$1')
 	);
 };
 

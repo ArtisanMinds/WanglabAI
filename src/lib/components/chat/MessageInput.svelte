@@ -1352,6 +1352,54 @@
 							dir={$settings?.chatDirection ?? 'auto'}
 						>
 
+							{#if !inputExpanded}
+								<!-- Collapsed: expand icon at top-right corner of input box -->
+								<div class="absolute top-1.5 right-3 z-20">
+									<div class="relative group">
+										<button
+											type="button"
+											class="flex items-center justify-center w-4 h-4 rounded text-gray-300 dark:text-gray-600 hover:text-gray-500 dark:hover:text-gray-400 transition-all duration-200"
+											aria-label={$i18n.t('Expand')}
+											on:click={() => { inputExpanded = true; }}
+										>
+											<svg class="w-[9px] h-[9px] group-hover:hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round">
+												<path d="M 2 2 A 20 20 0 0 1 22 22" />
+											</svg>
+											<svg class="w-3 h-3 hidden group-hover:block" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+												<path d="M 13 3 H 21 V 11" />
+												<path d="M 11 21 H 3 V 13" />
+											</svg>
+										</button>
+										<div class="absolute right-0 top-full mt-2 px-1.5 py-0.5 text-xs rounded bg-gray-800 text-white dark:bg-gray-200 dark:text-gray-800 whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity duration-200 pointer-events-none z-30">
+											{$i18n.t('Expand')}
+										</div>
+									</div>
+								</div>
+							{:else}
+								<!-- Expanded: isolated top bar with hint + collapse icon -->
+								<div class="flex justify-end items-center pr-3.5 pt-1 pb-0.5 gap-1.5 shrink-0">
+									<span class="text-[11px] leading-none text-gray-400 dark:text-gray-500 select-none">
+										{$i18n.t('{{key}} for new line', { key: $settings?.ctrlEnterToSend ? 'Enter' : 'Shift+Enter' })}
+									</span>
+									<div class="relative group">
+										<button
+											type="button"
+											class="flex items-center justify-center w-4 h-4 rounded text-gray-300 dark:text-gray-600 hover:text-gray-500 dark:hover:text-gray-400 transition-all duration-200"
+											aria-label={$i18n.t('Collapse')}
+											on:click={() => { inputExpanded = false; }}
+										>
+											<svg class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+												<path d="M 21 10 H 14 V 3" />
+												<path d="M 3 14 H 10 V 21" />
+											</svg>
+										</button>
+										<div class="absolute right-0 top-full mt-2 px-1.5 py-0.5 text-xs rounded bg-gray-800 text-white dark:bg-gray-200 dark:text-gray-800 whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity duration-200 pointer-events-none z-30">
+											{$i18n.t('Collapse')}
+										</div>
+									</div>
+								</div>
+							{/if}
+
 							{#if files.length > 0}
 								<div
 									class="mx-2 mt-2.5 pb-1.5 flex items-center flex-wrap gap-2"
@@ -1447,53 +1495,6 @@
 							{/if}
 
 							<div class="relative px-2.5 flex flex-col">
-								{#if inputExpanded}
-									<!-- Expanded: isolated top bar with hint + collapse icon (won't scroll with content) -->
-									<div class="flex justify-end items-center pr-1.5 pt-1 pb-0.5 gap-1.5 shrink-0">
-										<span class="text-[11px] leading-none text-gray-400 dark:text-gray-500 select-none">
-											{$i18n.t('{{key}} for new line', { key: $settings?.ctrlEnterToSend ? 'Enter' : 'Shift+Enter' })}
-										</span>
-										<div class="relative group">
-											<button
-												type="button"
-												class="flex items-center justify-center w-4 h-4 rounded text-gray-300 dark:text-gray-600 hover:text-gray-500 dark:hover:text-gray-400 transition-all duration-200"
-												aria-label={$i18n.t('Collapse')}
-												on:click={() => { inputExpanded = false; }}
-											>
-												<svg class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-													<path d="M 21 10 H 14 V 3" />
-													<path d="M 3 14 H 10 V 21" />
-												</svg>
-											</button>
-											<div class="absolute right-0 top-full mt-2 px-1.5 py-0.5 text-xs rounded bg-gray-800 text-white dark:bg-gray-200 dark:text-gray-800 whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity duration-200 pointer-events-none z-30">
-												{$i18n.t('Collapse')}
-											</div>
-										</div>
-									</div>
-								{:else}
-									<!-- Collapsed: expand icon at top-right corner of input box -->
-									<div class="absolute top-1.5 right-3 z-20">
-										<div class="relative group">
-											<button
-												type="button"
-												class="flex items-center justify-center w-4 h-4 rounded text-gray-300 dark:text-gray-600 hover:text-gray-500 dark:hover:text-gray-400 transition-all duration-200"
-												aria-label={$i18n.t('Expand')}
-												on:click={() => { inputExpanded = true; }}
-											>
-												<svg class="w-[9px] h-[9px] group-hover:hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round">
-													<path d="M 2 2 A 20 20 0 0 1 22 22" />
-												</svg>
-												<svg class="w-3 h-3 hidden group-hover:block" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-													<path d="M 13 3 H 21 V 11" />
-													<path d="M 11 21 H 3 V 13" />
-												</svg>
-											</button>
-											<div class="absolute right-0 top-full mt-2 px-1.5 py-0.5 text-xs rounded bg-gray-800 text-white dark:bg-gray-200 dark:text-gray-800 whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity duration-200 pointer-events-none z-30">
-												{$i18n.t('Expand')}
-											</div>
-										</div>
-									</div>
-								{/if}
 								<div
 									class="{inputExpanded ? 'overflow-auto' : 'scrollbar-hidden overflow-auto'} rtl:text-right ltr:text-left bg-transparent dark:text-gray-100 outline-hidden w-full pb-1 px-1 resize-none transition-[min-height,max-height,padding] duration-300 ease-in-out {inputExpanded ? 'min-h-[400px] max-h-[400px]' : 'min-h-0 h-fit max-h-36'} {!inputExpanded && files.length === 0 ? 'pt-2.5' : ''}"
 									id="chat-input-container"
