@@ -22,19 +22,14 @@ from open_webui.env import (
 from open_webui.models.users import UserModel
 from open_webui.utils.credit.usage import CreditDeduct
 from open_webui.utils.headers import include_user_info_headers
-from open_webui.utils.misc import stream_chunks_handler, stream_wrapper
 from open_webui.utils.provider_models import resolve_connection_model
 
 log = logging.getLogger(__name__)
 
 DEFAULT_ANTHROPIC_VERSION = "2023-06-01"
-FIXED_CACHE_CONTROL = {"type": "ephemeral", "ttl": "1h"}
 ALL_EFFORT_LEVELS = ["low", "medium", "high", "max"]
-
-MODEL_EFFORT_MAP: dict[str, list[str]] = {
-    "claude-sonnet-4-6": ["low", "medium", "high", "max"],
-    "claude-opus-4-6": ["low", "medium", "high", "max"],
-}
+ANTHROPIC_WEB_SEARCH_TOOL_TYPE = "web_search_20250305"
+DEEPSEEK_WEB_SEARCH_TOOL_TYPE = "web_search_20260209"
 
 DATA_URL_RE = re.compile(r"^data:(?P<mime>[^;]+);base64,(?P<data>.+)$", re.DOTALL)
 
@@ -55,58 +50,41 @@ def _normalize_anthropic_api_base(url: str) -> str:
 
 def _normalize_effort(value: Optional[str]) -> str:
     effort = str(value or "").strip().lower()
-    if not effort or effort in ("none", "chat"):
-        return "Chat"
+    if not effort or effort in ("none", "instant", "chat"):
+        return "instant"
     if effort == "xhigh":
         return "max"
     if effort in ALL_EFFORT_LEVELS:
         return effort
-    return "Chat"
+    return "instant"
 
 
-def _validate_effort(model: str, effort: str) -> str:
-    family = None
-    for key in sorted(MODEL_EFFORT_MAP, key=len, reverse=True):
-        if model.startswith(key):
-            family = key
-            break
-
-    if family is None or effort not in ALL_EFFORT_LEVELS:
-        return effort
-
-    allowed = MODEL_EFFORT_MAP[family]
-    if effort in allowed:
-        return effort
-
-    requested_idx = ALL_EFFORT_LEVELS.index(effort)
-    candidate = allowed[0]
-    for level in allowed:
-        if ALL_EFFORT_LEVELS.index(level) <= requested_idx:
-            candidate = level
-    return candidate
+def _provider_family(value: Optional[str]) -> str:
+    text = str(value or "").strip()
+    return text.split()[0].lower() if text else ""
 
 
 def _resolve_anthropic_target_model(
     api_config: Optional[dict], requested_model: str, effort: str
-) -> tuple[str, str]:
+) -> tuple[str, str, str]:
     mapping = resolve_connection_model(
         "anthropic", (api_config or {}).get("model_ids", []), requested_model
     )
     if not mapping:
-        return requested_model, effort
+        return requested_model, effort, _provider_family(requested_model)
 
-    if effort == "Chat":
-        if mapping.get("chat_model"):
-            return str(mapping["chat_model"]), "Chat"
-        if mapping.get("messages_model"):
-            return str(mapping["messages_model"]), "low"
+    if mapping.get("model"):
+        family = mapping.get("provider_family") or _provider_family(
+            mapping.get("display_name")
+        )
+        return str(mapping["model"]), effort, str(family)
 
-    if mapping.get("messages_model"):
-        return str(mapping["messages_model"]), effort
-    if mapping.get("chat_model"):
-        return str(mapping["chat_model"]), "Chat"
+    return requested_model, effort, _provider_family(requested_model)
 
-    return requested_model, effort
+
+def _native_web_search_enabled(metadata: Optional[dict]) -> bool:
+    features = (metadata or {}).get("features") or {}
+    return bool(features.get("web_search"))
 
 
 def _clean_beta_values(values: Any) -> list[str]:
@@ -301,6 +279,10 @@ def _openai_tools_to_anthropic(tools: list[dict]) -> list[dict]:
     for tool in tools or []:
         if not isinstance(tool, dict):
             continue
+        tool_type = str(tool.get("type") or "")
+        if tool_type.startswith("web_search") or tool_type.startswith("web_fetch"):
+            anthropic_tools.append(tool)
+            continue
         if tool.get("type") == "function":
             function = tool.get("function") or {}
             if not isinstance(function, dict) or not function.get("name"):
@@ -320,6 +302,42 @@ def _openai_tools_to_anthropic(tools: list[dict]) -> list[dict]:
     return anthropic_tools
 
 
+def _append_anthropic_native_tools(
+    tools: list[dict], *, provider_family: str, web_search_enabled: bool
+) -> list[dict]:
+    out: list[dict] = []
+    web_search_type = (
+        DEEPSEEK_WEB_SEARCH_TOOL_TYPE
+        if provider_family == "deepseek"
+        else ANTHROPIC_WEB_SEARCH_TOOL_TYPE
+    )
+    for tool in tools or []:
+        if isinstance(tool, dict) and tool.get("type") == "web_search":
+            out.append({**tool, "type": web_search_type, "name": "web_search"})
+            continue
+        if (
+            isinstance(tool, dict)
+            and tool.get("type") == "web_fetch"
+        ):
+            if provider_family != "deepseek":
+                out.append({**tool, "type": "web_fetch_20250910", "name": "web_fetch"})
+            continue
+        out.append(tool)
+
+    if web_search_enabled:
+        if not any(
+            isinstance(tool, dict) and str(tool.get("type", "")).startswith("web_search")
+            for tool in out
+        ):
+            out.append({"type": web_search_type, "name": "web_search"})
+        if provider_family != "deepseek" and not any(
+            isinstance(tool, dict) and str(tool.get("type", "")).startswith("web_fetch")
+            for tool in out
+        ):
+            out.append({"type": "web_fetch_20250910", "name": "web_fetch"})
+    return out
+
+
 def _openai_tool_choice_to_anthropic(tool_choice: Any) -> Optional[dict]:
     if tool_choice is None:
         return None
@@ -337,6 +355,45 @@ def _openai_tool_choice_to_anthropic(tool_choice: Any) -> Optional[dict]:
     return None
 
 
+def _search_query_from_input(input_data: Any) -> str:
+    if isinstance(input_data, dict):
+        for key in ("query", "queries", "url"):
+            value = input_data.get(key)
+            if isinstance(value, list):
+                value = ", ".join(str(item) for item in value if item)
+            if value:
+                return str(value)
+    return ""
+
+
+def _web_search_results(block: dict) -> list[dict]:
+    results: list[dict] = []
+    content = block.get("content")
+    if not isinstance(content, list):
+        return results
+    for item in content:
+        if not isinstance(item, dict) or item.get("type") != "web_search_result":
+            continue
+        url = str(item.get("url") or "")
+        title = str(item.get("title") or url)
+        if url or title:
+            results.append({"title": title, "url": url})
+    return results
+
+
+def _source_event_from_search_result(result: dict) -> dict:
+    title = result.get("title") or result.get("url") or "Web search result"
+    url = result.get("url") or ""
+    return {
+        "type": "source",
+        "data": {
+            "source": {"name": title, "url": url},
+            "document": [title],
+            "metadata": [{"source": url, "name": title}],
+        },
+    }
+
+
 def _openai_chunk(
     stream_id: str,
     model: str,
@@ -346,7 +403,19 @@ def _openai_chunk(
     tool_calls: Optional[list] = None,
     finish_reason: Optional[str] = None,
     usage: Optional[dict] = None,
+    event: Optional[dict] = None,
 ) -> str:
+    if event:
+        payload = {
+            "id": stream_id,
+            "object": "chat.completion.chunk",
+            "created": int(time.time()),
+            "model": model,
+            "choices": [],
+            "event": event,
+        }
+        return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
     delta: dict[str, Any] = {}
     if content:
         delta["content"] = content
@@ -408,6 +477,8 @@ async def _anthropic_stream_to_openai(
 
     tool_call_index = -1
     tool_calls_by_block_index: dict[int, dict[str, Any]] = {}
+    server_search_started = False
+    server_search_completed = False
 
     prompt_tokens: Optional[int] = None
     completion_tokens: Optional[int] = None
@@ -454,6 +525,56 @@ async def _anthropic_stream_to_openai(
             if event_type == "content_block_start":
                 block = event.get("content_block") or {}
                 block_index = event.get("index")
+                if (
+                    isinstance(block, dict)
+                    and block.get("type") == "server_tool_use"
+                ):
+                    server_search_started = True
+                    query = _search_query_from_input(block.get("input"))
+                    yield _openai_chunk(
+                        stream_id,
+                        model,
+                        event={
+                            "type": "status",
+                            "data": {
+                                "action": "web_search",
+                                "description": (
+                                    f"Searching: {query}" if query else "Searching the web"
+                                ),
+                                **({"queries": [query]} if query else {}),
+                                "done": False,
+                            },
+                        },
+                    ).encode()
+                    continue
+                if (
+                    isinstance(block, dict)
+                    and block.get("type") == "web_search_tool_result"
+                ):
+                    results = _web_search_results(block)
+                    for result in results:
+                        yield _openai_chunk(
+                            stream_id,
+                            model,
+                            event=_source_event_from_search_result(result),
+                        ).encode()
+                    if server_search_started:
+                        server_search_completed = True
+                        yield _openai_chunk(
+                            stream_id,
+                            model,
+                            event={
+                                "type": "status",
+                                "data": {
+                                    "action": "web_search",
+                                    "description": "Searched {{count}} sites",
+                                    "urls": [item["url"] for item in results if item.get("url")],
+                                    "items": results,
+                                    "done": True,
+                                },
+                            },
+                        ).encode()
+                    continue
                 if (
                     isinstance(block, dict)
                     and block.get("type") == "tool_use"
@@ -559,6 +680,19 @@ async def _anthropic_stream_to_openai(
                 continue
 
             if event_type == "message_stop":
+                if server_search_started and not server_search_completed:
+                    yield _openai_chunk(
+                        stream_id,
+                        model,
+                        event={
+                            "type": "status",
+                            "data": {
+                                "action": "web_search",
+                                "description": "Searched the web",
+                                "done": True,
+                            },
+                        },
+                    ).encode()
                 yield b"data: [DONE]\n\n"
                 return
 
@@ -651,7 +785,7 @@ async def generate_chat_completion(
     model_id: str = "",
 ):
     payload = {**form_data}
-    payload.pop("metadata", None)
+    metadata = payload.pop("metadata", None)
     frontend_model = model_id or payload.get("model", "")
     requested_model = payload.get("model") or frontend_model
     stream = bool(payload.get("stream", True))
@@ -660,79 +794,10 @@ async def generate_chat_completion(
     effort = _normalize_effort(payload.pop("reasoning_effort", None))
     tools = payload.get("tools") or []
 
-    if effort == "Chat" and tools:
-        effort = "low"
-
-    upstream_model, resolved_effort = _resolve_anthropic_target_model(
+    upstream_model, resolved_effort, provider_family = _resolve_anthropic_target_model(
         cfg, requested_model, effort
     )
     api_base = _normalize_anthropic_api_base(url)
-
-    if resolved_effort == "Chat":
-        chat_payload = {
-            "model": upstream_model,
-            "messages": payload.get("messages", []),
-            "stream": stream,
-        }
-        for key_name in ("max_tokens", "temperature", "top_p", "stop"):
-            if key_name in payload:
-                chat_payload[key_name] = payload[key_name]
-
-        headers = _build_anthropic_headers(key, cfg, user=user)
-        if key and not any(header.lower() == "authorization" for header in headers):
-            headers["Authorization"] = f"Bearer {key}"
-
-        session = None
-        response = None
-        streaming = False
-
-        try:
-            session = aiohttp.ClientSession(
-                trust_env=True,
-                timeout=aiohttp.ClientTimeout(total=AIOHTTP_CLIENT_TIMEOUT),
-                read_bufsize=AIOHTTP_CLIENT_READ_BUFFER_SIZE,
-            )
-            response = await _post_with_redirect(
-                session,
-                f"{api_base}/chat/completions",
-                json_data=chat_payload,
-                headers=headers,
-            )
-
-            if "text/event-stream" in response.headers.get("Content-Type", ""):
-                streaming = True
-                return StreamingResponse(
-                    stream_wrapper(
-                        user, frontend_model, form_data, response, session, stream_chunks_handler
-                    ),
-                    status_code=response.status,
-                    headers=dict(response.headers),
-                )
-
-            try:
-                response_data = await response.json()
-            except Exception:
-                response_data = await response.text()
-
-            if response.status >= 400:
-                if isinstance(response_data, (dict, list)):
-                    return JSONResponse(status_code=response.status, content=response_data)
-                return PlainTextResponse(status_code=response.status, content=str(response_data))
-
-            with CreditDeduct(
-                user=user,
-                model_id=frontend_model,
-                body=form_data,
-                is_stream=False,
-            ) as credit_deduct:
-                credit_deduct.run(response=response_data)
-                return credit_deduct.add_usage_to_resp(response_data)
-        finally:
-            if not streaming:
-                if response:
-                    response.close()
-                if session:
-                    await session.close()
 
     system_blocks, anthropic_messages = await _openai_messages_to_anthropic(
         payload.get("messages", [])
@@ -743,11 +808,14 @@ async def generate_chat_completion(
         "messages": anthropic_messages,
         "max_tokens": payload.get("max_tokens", 64000),
         "stream": stream,
-        "thinking": {"type": "adaptive"},
-        "output_config": {"effort": _validate_effort(upstream_model, resolved_effort)},
-        "cache_control": dict(FIXED_CACHE_CONTROL),
         "metadata": {"user_id": str(user.id if user else "anonymous")},
     }
+    if resolved_effort == "instant":
+        if provider_family == "deepseek":
+            anthropic_payload["thinking"] = {"type": "disabled"}
+    else:
+        anthropic_payload["thinking"] = {"type": "enabled"}
+        anthropic_payload["output_config"] = {"effort": resolved_effort}
     if system_blocks:
         anthropic_payload["system"] = system_blocks
 
@@ -758,13 +826,26 @@ async def generate_chat_completion(
         anthropic_payload["stop_sequences"] = [stop.strip()]
 
     anthropic_tools = _openai_tools_to_anthropic(tools)
+    anthropic_tools = _append_anthropic_native_tools(
+        anthropic_tools,
+        provider_family=provider_family,
+        web_search_enabled=_native_web_search_enabled(metadata),
+    )
     if anthropic_tools:
         anthropic_payload["tools"] = anthropic_tools
         tool_choice = _openai_tool_choice_to_anthropic(payload.get("tool_choice"))
         if tool_choice:
             anthropic_payload["tool_choice"] = tool_choice
 
-    headers = _build_anthropic_headers(key, cfg, user=user)
+    extra_beta = (
+        ["web-fetch-2025-09-10"]
+        if any(
+            isinstance(tool, dict) and str(tool.get("type", "")).startswith("web_fetch")
+            for tool in anthropic_tools
+        )
+        else None
+    )
+    headers = _build_anthropic_headers(key, cfg, user=user, extra_beta=extra_beta)
 
     session = None
     response = None

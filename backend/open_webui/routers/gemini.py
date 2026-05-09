@@ -21,7 +21,6 @@ from open_webui.env import (
 from open_webui.models.users import UserModel
 from open_webui.utils.credit.usage import CreditDeduct
 from open_webui.utils.headers import include_user_info_headers
-from open_webui.utils.misc import stream_chunks_handler, stream_wrapper
 from open_webui.utils.provider_models import resolve_connection_model
 
 log = logging.getLogger(__name__)
@@ -43,13 +42,11 @@ THINKING_LEVEL_MAP = {
 
 def _normalize_effort(value: Optional[str]) -> str:
     effort = str(value or "").strip().lower()
-    if not effort or effort in ("none", "chat"):
-        return "Chat"
-    if effort == "flash":
-        return "Flash"
+    if not effort or effort in ("none", "instant", "chat", "flash"):
+        return "instant"
     if effort in ("low", "medium", "high"):
         return effort
-    return "Chat"
+    return "instant"
 
 
 def _resolve_gemini_target_model(
@@ -61,26 +58,8 @@ def _resolve_gemini_target_model(
     if not mapping:
         return requested_model, effort
 
-    if effort == "Flash":
-        if mapping.get("flash_model"):
-            return str(mapping["flash_model"]), "Flash"
-        if mapping.get("chat_model"):
-            return str(mapping["chat_model"]), "Chat"
-
-    if effort == "Chat":
-        if mapping.get("chat_model"):
-            return str(mapping["chat_model"]), "Chat"
-        if mapping.get("flash_model"):
-            return str(mapping["flash_model"]), "Flash"
-        if mapping.get("think_model"):
-            return str(mapping["think_model"]), "low"
-
-    if mapping.get("think_model"):
-        return str(mapping["think_model"]), effort
-    if mapping.get("chat_model"):
-        return str(mapping["chat_model"]), "Chat"
-    if mapping.get("flash_model"):
-        return str(mapping["flash_model"]), "Flash"
+    if mapping.get("model"):
+        return str(mapping["model"]), effort
 
     return requested_model, effort
 
@@ -121,14 +100,9 @@ def _build_gemini_headers(
     return headers
 
 
-def _contains_native_web_tool(tools: list[dict]) -> bool:
-    for tool in tools or []:
-        if not isinstance(tool, dict):
-            continue
-        tool_type = str(tool.get("type") or "")
-        if tool_type.startswith(("web_search", "web_fetch")):
-            return True
-    return False
+def _native_web_search_enabled(metadata: Optional[dict]) -> bool:
+    features = (metadata or {}).get("features") or {}
+    return bool(features.get("web_search"))
 
 
 def _openai_messages_to_gemini(messages: list[dict]) -> tuple[dict, list[dict]]:
@@ -205,8 +179,18 @@ def _openai_messages_to_gemini(messages: list[dict]) -> tuple[dict, list[dict]]:
 
 def _openai_tools_to_gemini(tools: list[dict]) -> list[dict]:
     function_declarations: list[dict] = []
+    native_tools: list[dict] = []
     for tool in tools or []:
         if not isinstance(tool, dict):
+            continue
+        tool_type = str(tool.get("type") or "")
+        if tool_type.startswith("web_search"):
+            if not any("google_search" in native_tool for native_tool in native_tools):
+                native_tools.append({"google_search": {}})
+            continue
+        if tool_type.startswith("web_fetch"):
+            if not any("url_context" in native_tool for native_tool in native_tools):
+                native_tools.append({"url_context": {}})
             continue
         if tool.get("type") != "function":
             continue
@@ -221,7 +205,19 @@ def _openai_tools_to_gemini(tools: list[dict]) -> list[dict]:
             declaration["parameters"] = function["parameters"]
         function_declarations.append(declaration)
 
-    return [{"function_declarations": function_declarations}] if function_declarations else []
+    if function_declarations:
+        native_tools.append({"function_declarations": function_declarations})
+    return native_tools
+
+
+def _append_gemini_native_tools(tools: list[dict], *, web_search_enabled: bool) -> list[dict]:
+    out = list(tools or [])
+    if web_search_enabled:
+        if not any(isinstance(tool, dict) and "google_search" in tool for tool in out):
+            out.append({"google_search": {}})
+        if not any(isinstance(tool, dict) and "url_context" in tool for tool in out):
+            out.append({"url_context": {}})
+    return out
 
 
 def _openai_chunk(
@@ -441,7 +437,7 @@ async def generate_chat_completion(
     model_id: str = "",
 ):
     payload = {**form_data}
-    payload.pop("metadata", None)
+    metadata = payload.pop("metadata", None)
 
     frontend_model = model_id or payload.get("model", "")
     requested_model = payload.get("model") or frontend_model
@@ -451,83 +447,15 @@ async def generate_chat_completion(
     effort = _normalize_effort(payload.pop("reasoning_effort", None))
     tools = payload.get("tools") or []
 
-    if effort in ("Flash", "Chat") and _contains_native_web_tool(tools):
-        effort = "low"
-
     upstream_model, resolved_effort = _resolve_gemini_target_model(
         cfg, requested_model, effort
     )
-    chat_base, native_base, _ = _resolve_gemini_bases(url)
-
-    if resolved_effort in ("Flash", "Chat"):
-        chat_payload = {
-            "model": upstream_model,
-            "messages": payload.get("messages", []),
-            "stream": stream,
-        }
-        for key_name in ("max_tokens", "temperature", "top_p", "tools", "tool_choice"):
-            if key_name in payload:
-                chat_payload[key_name] = payload[key_name]
-
-        headers = _build_gemini_headers(key, cfg, user=user)
-
-        session = None
-        response = None
-        streaming = False
-
-        try:
-            session = aiohttp.ClientSession(
-                trust_env=True,
-                timeout=aiohttp.ClientTimeout(total=AIOHTTP_CLIENT_TIMEOUT),
-                read_bufsize=AIOHTTP_CLIENT_READ_BUFFER_SIZE,
-            )
-            response = await session.post(
-                f"{chat_base}/chat/completions",
-                json=chat_payload,
-                headers=headers,
-                ssl=AIOHTTP_CLIENT_SESSION_SSL,
-            )
-
-            if "text/event-stream" in response.headers.get("Content-Type", ""):
-                streaming = True
-                return StreamingResponse(
-                    stream_wrapper(
-                        user, frontend_model, form_data, response, session, stream_chunks_handler
-                    ),
-                    status_code=response.status,
-                    headers=dict(response.headers),
-                )
-
-            try:
-                response_data = await response.json()
-            except Exception:
-                response_data = await response.text()
-
-            if response.status >= 400:
-                if isinstance(response_data, (dict, list)):
-                    return JSONResponse(status_code=response.status, content=response_data)
-                return PlainTextResponse(status_code=response.status, content=str(response_data))
-
-            with CreditDeduct(
-                user=user,
-                model_id=frontend_model,
-                body=form_data,
-                is_stream=False,
-            ) as credit_deduct:
-                credit_deduct.run(response=response_data)
-                return credit_deduct.add_usage_to_resp(response_data)
-        finally:
-            if not streaming:
-                if response:
-                    response.close()
-                if session:
-                    await session.close()
+    _, native_base, _ = _resolve_gemini_bases(url)
 
     system_instruction, contents = _openai_messages_to_gemini(payload.get("messages", []))
     generation_config: dict[str, Any] = {}
-    if resolved_effort in ("Flash", "Chat"):
-        if upstream_model.startswith("gemini-2.5") or "2.5" in upstream_model:
-            generation_config["thinkingConfig"] = {"thinkingBudget": 0}
+    if resolved_effort == "instant":
+        generation_config["thinkingConfig"] = {"thinkingBudget": 0}
     elif upstream_model.startswith("gemini-2.5") or "2.5" in upstream_model:
         thinking_config = {
             "thinkingBudget": THINKING_BUDGET_MAP.get(resolved_effort, -1)
@@ -561,6 +489,10 @@ async def generate_chat_completion(
         gemini_payload["systemInstruction"] = system_instruction
 
     gemini_tools = _openai_tools_to_gemini(tools)
+    gemini_tools = _append_gemini_native_tools(
+        gemini_tools,
+        web_search_enabled=_native_web_search_enabled(metadata),
+    )
     if gemini_tools:
         gemini_payload["tools"] = gemini_tools
 

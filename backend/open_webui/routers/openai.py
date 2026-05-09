@@ -119,7 +119,7 @@ async def get_models_request(
     if api_type == "gemini":
         from open_webui.routers.gemini import _build_gemini_headers, _resolve_gemini_bases
 
-        _, native_base = _resolve_gemini_bases(url)
+        _, native_base, _ = _resolve_gemini_bases(url)
         headers = _build_gemini_headers(key or "", api_config or {}, user=user)
         return await send_get_request(
             f"{native_base}/models",
@@ -407,6 +407,11 @@ async def get_all_models_responses(request: Request, user: UserModel) -> list:
                     "urlIdx": idx,
                     "api_type": api_type,
                     **(
+                        {"provider_family": model_info["provider_family"]}
+                        if model_info.get("provider_family")
+                        else {}
+                    ),
+                    **(
                         {
                             "thinking_modes": model_info["thinking_modes"],
                             "thinking_default": model_info["thinking_default"],
@@ -558,6 +563,11 @@ async def get_models(
                     "urlIdx": url_idx,
                     "api_type": api_type,
                     **(
+                        {"provider_family": model_info["provider_family"]}
+                        if model_info.get("provider_family")
+                        else {}
+                    ),
+                    **(
                         {
                             "thinking_modes": model_info["thinking_modes"],
                             "thinking_default": model_info["thinking_default"],
@@ -620,7 +630,7 @@ async def verify_connection(
                 if api_type == "gemini":
                     from open_webui.routers.gemini import _resolve_gemini_bases
 
-                    _, native_base = _resolve_gemini_bases(url)
+                    _, native_base, _ = _resolve_gemini_bases(url)
                     models_url = f"{native_base}/models"
                 elif api_type == "responses":
                     from open_webui.routers.response import _normalize_responses_base_url

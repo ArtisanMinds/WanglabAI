@@ -1,5 +1,12 @@
 # 更新日志
 
+## [0.5.4] - 2026.05.10
+
+### Changed
+
+- OpenAI Responses、Claude Message、Google Gemini 使用原生搜索工具
+- 支持 Deepseek v4 系列模型
+
 ## [0.5.3.1] - 2026.04.01
 
 ### Added

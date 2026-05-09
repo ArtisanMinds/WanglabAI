@@ -582,6 +582,29 @@ def process_assistant_output_images(
     return changed
 
 
+def append_native_web_search_tool(form_data: dict) -> None:
+    tools = form_data.get("tools")
+    if not isinstance(tools, list):
+        tools = []
+    if not any(
+        isinstance(tool, dict) and str(tool.get("type", "")).startswith("web_search")
+        for tool in tools
+    ):
+        tools.append({"type": "web_search"})
+    form_data["tools"] = tools
+
+
+def get_model_api_type(model: dict) -> str:
+    if not isinstance(model, dict):
+        return ""
+    return str(
+        model.get("api_type")
+        or (model.get("openai") or {}).get("api_type")
+        or ((model.get("info") or {}).get("meta") or {}).get("api_type")
+        or ""
+    )
+
+
 def deep_merge(target, source):
     """
     Merge source into target recursively (returning new structure).
@@ -1690,6 +1713,16 @@ async def chat_completion_files_handler(
     sources = []
 
     if files := body.get("metadata", {}).get("files", None):
+        if get_model_api_type(extra_params.get("__model__", {})) in {
+            "responses",
+            "anthropic",
+            "gemini",
+        }:
+            files = [item for item in files if item.get("type") != "web_search"]
+            body["metadata"]["files"] = files
+            if not files:
+                return body, {"sources": sources}
+
         # Check if all files are in full context mode
         all_full_context = all(item.get("context") == "full" for item in files)
 
@@ -2082,6 +2115,9 @@ async def process_chat_payload(request, form_data, user, metadata, model):
 
     features = form_data.pop("features", None) or {}
     extra_params["__features__"] = features
+    model_api_type = get_model_api_type(model)
+    native_provider_tools = model_api_type in {"responses", "anthropic", "gemini"}
+    payload_tools = form_data.get("tools", None)
     if features:
         if "voice" in features and features["voice"]:
             if request.app.state.config.VOICE_MODE_PROMPT_TEMPLATE != None:
@@ -2096,8 +2132,9 @@ async def process_chat_payload(request, form_data, user, metadata, model):
                 )
 
         if "web_search" in features and features["web_search"]:
-            # Skip forced RAG web search when native FC is enabled - model can use web_search tool
-            if metadata.get("params", {}).get("function_calling") != "native":
+            if native_provider_tools:
+                append_native_web_search_tool(form_data)
+            elif metadata.get("params", {}).get("function_calling") != "native":
                 form_data = await chat_web_search_handler(
                     request, form_data, extra_params, user
                 )
@@ -2136,10 +2173,6 @@ async def process_chat_payload(request, form_data, user, metadata, model):
     tool_ids = form_data.pop("tool_ids", None)
     terminal_id = form_data.pop("terminal_id", None)
     files = form_data.pop("files", None)
-
-    # Caller-provided OpenAI-style tools take precedence over server-side
-    # tool resolution (tool_ids, MCP servers, builtin tools).
-    payload_tools = form_data.get("tools", None)
 
     # Skills
     user_skill_ids = set(form_data.pop("skill_ids", None) or [])
@@ -2210,6 +2243,7 @@ async def process_chat_payload(request, form_data, user, metadata, model):
         "tool_ids": tool_ids,
         "terminal_id": terminal_id,
         "files": files,
+        "features": features,
     }
     form_data["metadata"] = metadata
 
@@ -2217,22 +2251,20 @@ async def process_chat_payload(request, form_data, user, metadata, model):
         model.get("info", {}).get("meta", {}).get("capabilities") or {}
     ).get("is_image_model", False)
 
-    # When the caller provides an explicit OpenAI-style `tools` array in the
-    # request body, skip all server-side tool resolution and pass the caller's
-    # tools through to the model unchanged.
-    if not payload_tools:
-        # Server side tools
-        tool_ids = metadata.get("tool_ids", None)
-        # Client side tools
-        direct_tool_servers = metadata.get("tool_servers", None)
+    # Server side tools
+    tool_ids = metadata.get("tool_ids", None)
+    # Client side tools
+    direct_tool_servers = metadata.get("tool_servers", None)
 
-        log.debug(f"{tool_ids=}")
-        log.debug(f"{direct_tool_servers=}")
+    log.debug(f"{tool_ids=}")
+    log.debug(f"{direct_tool_servers=}")
 
-        tools_dict = {}
+    tools_dict = {}
 
-        mcp_clients = {}
-        mcp_tools_dict = {}
+    mcp_clients = {}
+    mcp_tools_dict = {}
+
+    if not payload_tools or native_provider_tools:
 
         if tool_ids:
             for tool_id in tool_ids:
@@ -2446,7 +2478,7 @@ async def process_chat_payload(request, form_data, user, metadata, model):
                         s.id for s in available_skills if s.id not in user_skill_ids
                     ],
                 },
-                features,
+                {**features, "web_search": False} if native_provider_tools else features,
                 model,
             )
             for name, tool_dict in builtin_tools.items():
@@ -2456,7 +2488,10 @@ async def process_chat_payload(request, form_data, user, metadata, model):
         if tools_dict:
             if metadata.get("params", {}).get("function_calling") == "native":
                 metadata["tools"] = tools_dict
-                form_data["tools"] = [
+                existing_tools = (
+                    form_data["tools"] if isinstance(form_data.get("tools"), list) else []
+                )
+                form_data["tools"] = existing_tools + [
                     {"type": "function", "function": tool.get("spec", {})}
                     for tool in tools_dict.values()
                 ]

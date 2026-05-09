@@ -163,6 +163,7 @@ async def get_all_models(request, refresh: bool = False, user: UserModel = None)
             owned_by = "openai"
             connection_type = None
             pipe = None
+            provider_fields = {}
 
             base_model = base_model_lookup.get(custom_model.base_model_id)
             if base_model is None:
@@ -174,6 +175,15 @@ async def get_all_models(request, refresh: bool = False, user: UserModel = None)
                 if "pipe" in base_model:
                     pipe = base_model["pipe"]
                 connection_type = base_model.get("connection_type", None)
+                for key in (
+                    "api_type",
+                    "provider_family",
+                    "thinking_modes",
+                    "thinking_default",
+                    "openai",
+                ):
+                    if key in base_model:
+                        provider_fields[key] = copy.deepcopy(base_model[key])
 
             model = {
                 "id": f"{custom_model.id}",
@@ -183,6 +193,7 @@ async def get_all_models(request, refresh: bool = False, user: UserModel = None)
                 "owned_by": owned_by,
                 "connection_type": connection_type,
                 "preset": True,
+                **provider_fields,
                 **({"pipe": pipe} if pipe is not None else {}),
             }
 
@@ -190,6 +201,11 @@ async def get_all_models(request, refresh: bool = False, user: UserModel = None)
             if "params" in info:
                 # Remove params to avoid exposing sensitive info
                 del info["params"]
+            if base_model:
+                base_meta = (base_model.get("info") or {}).get("meta") or {}
+                if isinstance(base_meta, dict):
+                    info_meta = info.get("meta") or {}
+                    info["meta"] = {**base_meta, **info_meta}
 
             model["info"] = info
 

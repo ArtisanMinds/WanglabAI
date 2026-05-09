@@ -136,11 +136,11 @@
 
 	$: modelFieldPlaceholder =
 		apiType === 'gemini'
-			? 'Gemini 3.1;gemini-3.1-flash;gemini-3.1-pro-chat;gemini-3.1-pro-preview,low,medium,high'
+			? 'Gemini 3.1 Pro;gemini-3.1-pro-preview'
 			: apiType === 'anthropic'
-				? 'Claude sonnet 4.6;claude-sonnet-4-6-chat;claude-sonnet-4-6,low,medium,high'
+				? 'Claude sonnet 4.6;claude-sonnet-4-6'
 				: apiType === 'responses'
-					? 'ChatGPT 5.4;gpt-5.4,none,low,medium,high,max'
+					? 'ChatGPT 5.5;gpt-5.5'
 					: apiType === 'mix_think'
 						? 'Deepseek;deepseek-chat;deepseek-reasoner'
 						: $i18n.t('Add a model ID');

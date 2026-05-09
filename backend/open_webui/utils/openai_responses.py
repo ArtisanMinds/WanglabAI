@@ -324,8 +324,6 @@ def convert_chat_completions_to_responses_payload(
         if not has_web_search:
             tools.append({"type": native_web_search_tool_type})
         responses_payload["tools"] = tools
-        if "tool_choice" not in responses_payload:
-            responses_payload["tool_choice"] = "auto"
 
     return responses_payload
 

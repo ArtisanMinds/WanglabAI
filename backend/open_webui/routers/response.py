@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import logging
+import hmac
+import hashlib
 from typing import Optional
 
 import aiohttp
@@ -12,12 +14,11 @@ from open_webui.env import (
     AIOHTTP_CLIENT_READ_BUFFER_SIZE,
     AIOHTTP_CLIENT_SESSION_SSL,
     AIOHTTP_CLIENT_TIMEOUT,
+    WEBUI_SECRET_KEY,
 )
 from open_webui.utils.credit.usage import CreditDeduct
 from open_webui.utils.misc import (
     cleanup_response,
-    stream_chunks_handler,
-    stream_wrapper,
 )
 from open_webui.utils.openai_responses import (
     convert_chat_completions_to_responses_payload,
@@ -44,16 +45,22 @@ def _normalize_responses_effort(value: Optional[str]) -> str:
     return "none"
 
 
-def _requires_responses_api(tools: Optional[list[dict]]) -> bool:
-    for tool in tools or []:
-        if not isinstance(tool, dict):
-            continue
-        tool_type = str(tool.get("type") or "").strip().lower()
-        if not tool_type or tool_type == "function":
-            continue
-        return True
+def _native_web_search_enabled(metadata: Optional[dict]) -> bool:
+    features = (metadata or {}).get("features") or {}
+    return bool(features.get("web_search"))
 
-    return False
+
+def _prompt_cache_key(metadata: Optional[dict], user) -> str:
+    metadata = metadata or {}
+    chat_id = metadata.get("chat_id") or metadata.get("session_id")
+    user_id = getattr(user, "id", None) or metadata.get("user_id") or "anonymous"
+    raw = f"{user_id}:{chat_id or 'default'}"
+    digest = hmac.new(
+        str(WEBUI_SECRET_KEY or "").encode("utf-8"),
+        raw.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+    return f"owu-pc-{digest[:48]}"
 
 
 async def generate_chat_completion(
@@ -66,17 +73,14 @@ async def generate_chat_completion(
     api_config: Optional[dict] = None,
     model_id: str = "",
 ):
-    from open_webui.routers.openai import (
-        get_headers_and_cookies,
-        is_openai_reasoning_model,
-        openai_reasoning_model_handler,
-    )
+    from open_webui.routers.openai import get_headers_and_cookies
     from open_webui.utils.provider_models import resolve_connection_model
 
     payload = {**form_data}
     metadata = payload.pop("metadata", None)
-    requested_effort = _normalize_responses_effort(payload.get("reasoning_effort"))
-    requires_responses_api = _requires_responses_api(payload.get("tools") or [])
+    payload["reasoning_effort"] = _normalize_responses_effort(
+        payload.get("reasoning_effort")
+    )
 
     # Resolve display name to actual API model ID
     mapping = resolve_connection_model(
@@ -90,73 +94,19 @@ async def generate_chat_completion(
     )
 
     api_base = _normalize_responses_base_url(url)
-
-    if requested_effort == "none" and not requires_responses_api:
-        chat_payload = {**payload}
-        chat_payload.pop("reasoning_effort", None)
-
-        if is_openai_reasoning_model(str(chat_payload.get("model") or "")):
-            chat_payload = openai_reasoning_model_handler(chat_payload)
-        elif "max_completion_tokens" in chat_payload and "max_tokens" not in chat_payload:
-            chat_payload["max_tokens"] = chat_payload.pop("max_completion_tokens")
-
-        request_url = f"{api_base}/chat/completions"
-        session = None
-        response = None
-        streaming = False
-
-        try:
-            session = aiohttp.ClientSession(
-                trust_env=True,
-                timeout=aiohttp.ClientTimeout(total=AIOHTTP_CLIENT_TIMEOUT),
-                read_bufsize=AIOHTTP_CLIENT_READ_BUFFER_SIZE,
-            )
-            response = await session.post(
-                request_url,
-                data=json.dumps(chat_payload, ensure_ascii=False),
-                headers=headers,
-                cookies=cookies,
-                ssl=AIOHTTP_CLIENT_SESSION_SSL,
-            )
-
-            if "text/event-stream" in response.headers.get("Content-Type", ""):
-                streaming = True
-                return StreamingResponse(
-                    stream_wrapper(
-                        user,
-                        model_id,
-                        form_data,
-                        response,
-                        session,
-                        stream_chunks_handler,
-                    ),
-                    status_code=response.status,
-                    headers=dict(response.headers),
-                )
-
-            try:
-                response_data = await response.json()
-            except Exception:
-                response_data = await response.text()
-
-            if response.status >= 400:
-                if isinstance(response_data, (dict, list)):
-                    return JSONResponse(status_code=response.status, content=response_data)
-                return PlainTextResponse(status_code=response.status, content=response_data)
-
-            with CreditDeduct(
-                user=user,
-                model_id=model_id,
-                body=form_data,
-                is_stream=False,
-            ) as credit_deduct:
-                credit_deduct.run(response=response_data)
-                return credit_deduct.add_usage_to_resp(response_data)
-        finally:
-            if not streaming:
-                await cleanup_response(response, session)
-
-    payload = convert_chat_completions_to_responses_payload(payload)
+    payload = convert_chat_completions_to_responses_payload(
+        payload,
+        native_web_search_tool_type=(
+            "web_search" if _native_web_search_enabled(metadata) else None
+        ),
+    )
+    payload["prompt_cache_key"] = str(
+        (api_config or {}).get("prompt_cache_key")
+        or _prompt_cache_key(metadata, user)
+    )
+    prompt_cache_retention = (api_config or {}).get("prompt_cache_retention")
+    if prompt_cache_retention in {"in_memory", "24h"}:
+        payload["prompt_cache_retention"] = prompt_cache_retention
 
     request_url = f"{api_base}/responses"
     session = None

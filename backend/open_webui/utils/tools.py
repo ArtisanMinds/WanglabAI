@@ -415,19 +415,17 @@ def get_builtin_tools(
     if is_builtin_tool_enabled("chats"):
         builtin_functions.extend([search_chats, view_chat])
 
-    # Add web search tools if builtin category enabled AND enabled globally AND model has web_search capability
+    # Add web search tools if enabled globally AND model has web_search capability
     if (
-        is_builtin_tool_enabled("web_search")
-        and getattr(request.app.state.config, "ENABLE_WEB_SEARCH", False)
+        getattr(request.app.state.config, "ENABLE_WEB_SEARCH", False)
         and get_model_capability("web_search")
         and features.get("web_search")
     ):
         builtin_functions.extend([search_web, fetch_url])
 
-    # Add code interpreter tool if builtin category enabled AND enabled globally AND model has code_interpreter capability
+    # Add code interpreter tool if enabled globally AND model has code_interpreter capability
     if (
-        is_builtin_tool_enabled("code_interpreter")
-        and getattr(request.app.state.config, "ENABLE_CODE_INTERPRETER", True)
+        getattr(request.app.state.config, "ENABLE_CODE_INTERPRETER", True)
         and get_model_capability("code_interpreter")
         and features.get("code_interpreter")
     ):

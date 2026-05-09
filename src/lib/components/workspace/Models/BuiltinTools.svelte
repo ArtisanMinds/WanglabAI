@@ -18,14 +18,6 @@
 		notes: {
 			label: $i18n.t('Notes'),
 			description: $i18n.t('Search, view, and manage user notes')
-		},
-		web_search: {
-			label: $i18n.t('Web Search'),
-			description: $i18n.t('Search the web and fetch URLs')
-		},
-		code_interpreter: {
-			label: $i18n.t('Code Interpreter'),
-			description: $i18n.t('Execute code')
 		}
 	};
 
