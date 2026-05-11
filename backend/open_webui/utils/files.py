@@ -33,10 +33,11 @@ MARKDOWN_ANY_LINK_PATTERN = re.compile(r"(!?)\[(.*?)\]\((.+?)\)", re.IGNORECASE)
 def get_image_data(data: str, headers=None):
     try:
         if data.startswith("http://") or data.startswith("https://"):
+            validate_url(data)
             if headers:
-                r = requests.get(data, headers=headers)
+                r = requests.get(data, headers=headers, allow_redirects=False, timeout=30)
             else:
-                r = requests.get(data)
+                r = requests.get(data, allow_redirects=False, timeout=30)
 
             r.raise_for_status()
             if r.headers["content-type"].split("/")[0] == "image":
@@ -97,7 +98,7 @@ def get_image_base64_from_url(url: str) -> Optional[str]:
     try:
         if url.startswith("http"):
             validate_url(url)
-            response = requests.get(url)
+            response = requests.get(url, allow_redirects=False, timeout=30)
             response.raise_for_status()
             image_data = response.content
             encoded_string = base64.b64encode(image_data).decode("utf-8")
@@ -198,7 +199,7 @@ def convert_markdown_external_images_to_local(
         try:
             validate_url(url)
 
-            response = requests.get(url, timeout=30)
+            response = requests.get(url, timeout=30, allow_redirects=False)
             response.raise_for_status()
 
             content_type = response.headers.get("Content-Type", "image/jpeg")

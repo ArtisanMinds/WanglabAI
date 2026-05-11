@@ -1236,6 +1236,16 @@
 				top: messagesContainerElement.scrollHeight,
 				behavior
 			});
+			requestAnimationFrame(() => {
+				requestAnimationFrame(() => {
+					if (messagesContainerElement) {
+						messagesContainerElement.scrollTo({
+							top: messagesContainerElement.scrollHeight,
+							behavior
+						});
+					}
+				});
+			});
 		}
 	};
 

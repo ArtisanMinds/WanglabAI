@@ -6,8 +6,10 @@ import logging
 import re
 import time
 import uuid
+from datetime import datetime
 from typing import Any, AsyncIterator, Optional
 from urllib.parse import urljoin, urlsplit, urlunsplit
+from zoneinfo import ZoneInfo
 
 import aiohttp
 from fastapi import Request
@@ -338,6 +340,35 @@ def _append_anthropic_native_tools(
     return out
 
 
+def _has_deepseek_web_search_tool(tools: list[dict]) -> bool:
+    return any(
+        isinstance(tool, dict) and tool.get("type") == DEEPSEEK_WEB_SEARCH_TOOL_TYPE
+        for tool in tools
+    )
+
+
+def _deepseek_time_context() -> str:
+    timezone = "Asia/Shanghai"
+    now = datetime.now(ZoneInfo(timezone))
+    return (
+        "当前日期是 "
+        f"{now.strftime('%Y-%m-%d')}，当前时间是 "
+        f"{now.strftime('%Y-%m-%d %H:%M:%S')} {timezone}. "
+        f"Weekday: {now.strftime('%A')}. "
+        "When the user says 今天 or today, use this date. "
+        "Do not infer the current date from web search result snippets."
+    )
+
+
+def _prepend_deepseek_time_context(messages: list[dict]) -> None:
+    block = {"type": "text", "text": _deepseek_time_context()}
+    for message in reversed(messages):
+        if message.get("role") != "user":
+            continue
+        message["content"] = [block, *message["content"]]
+        return
+
+
 def _openai_tool_choice_to_anthropic(tool_choice: Any) -> Optional[dict]:
     if tool_choice is None:
         return None
@@ -442,6 +473,30 @@ def _openai_chunk(
     return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
+def _openai_error_chunk(stream_id: str, model: str, error: Any) -> str:
+    if isinstance(error, dict):
+        message = (
+            error.get("message")
+            or error.get("code")
+            or error.get("type")
+            or json.dumps(error, ensure_ascii=False)
+        )
+        error_type = error.get("type") or "api_error"
+    else:
+        message = str(error or "Provider stream failed")
+        error_type = "api_error"
+
+    payload = {
+        "id": stream_id,
+        "object": "chat.completion.chunk",
+        "created": int(time.time()),
+        "model": model,
+        "choices": [],
+        "error": {"message": str(message), "type": str(error_type)},
+    }
+    return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+
 async def _post_with_redirect(
     session: aiohttp.ClientSession,
     url: str,
@@ -515,6 +570,13 @@ async def _anthropic_stream_to_openai(
             event_type = event.get("type", "")
             if event_type == "ping":
                 continue
+
+            if event_type == "error" or event.get("error"):
+                yield _openai_error_chunk(
+                    stream_id, model, event.get("error") or event
+                ).encode()
+                yield b"data: [DONE]\n\n"
+                return
 
             if event_type == "message_start":
                 usage = event.get("message", {}).get("usage") or {}
@@ -802,6 +864,15 @@ async def generate_chat_completion(
     system_blocks, anthropic_messages = await _openai_messages_to_anthropic(
         payload.get("messages", [])
     )
+    web_search_enabled = _native_web_search_enabled(metadata)
+    anthropic_tools = _openai_tools_to_anthropic(tools)
+    anthropic_tools = _append_anthropic_native_tools(
+        anthropic_tools,
+        provider_family=provider_family,
+        web_search_enabled=web_search_enabled,
+    )
+    if _has_deepseek_web_search_tool(anthropic_tools):
+        _prepend_deepseek_time_context(anthropic_messages)
 
     anthropic_payload: dict[str, Any] = {
         "model": upstream_model,
@@ -825,12 +896,6 @@ async def generate_chat_completion(
     elif isinstance(stop, str) and stop.strip():
         anthropic_payload["stop_sequences"] = [stop.strip()]
 
-    anthropic_tools = _openai_tools_to_anthropic(tools)
-    anthropic_tools = _append_anthropic_native_tools(
-        anthropic_tools,
-        provider_family=provider_family,
-        web_search_enabled=_native_web_search_enabled(metadata),
-    )
     if anthropic_tools:
         anthropic_payload["tools"] = anthropic_tools
         tool_choice = _openai_tool_choice_to_anthropic(payload.get("tool_choice"))

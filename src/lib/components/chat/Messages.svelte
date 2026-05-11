@@ -135,7 +135,16 @@
 
 	const scrollToBottom = () => {
 		const element = document.getElementById('messages-container');
+		if (!element) {
+			return;
+		}
 		element.scrollTop = element.scrollHeight;
+		requestAnimationFrame(() => {
+			const element = document.getElementById('messages-container');
+			if (element) {
+				element.scrollTop = element.scrollHeight;
+			}
+		});
 	};
 
 	const updateChat = async () => {

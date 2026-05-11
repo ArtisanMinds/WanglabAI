@@ -45,22 +45,28 @@ def _normalize_responses_effort(value: Optional[str]) -> str:
     return "none"
 
 
-def _native_web_search_enabled(metadata: Optional[dict]) -> bool:
-    features = (metadata or {}).get("features") or {}
-    return bool(features.get("web_search"))
-
-
 def _prompt_cache_key(metadata: Optional[dict], user) -> str:
     metadata = metadata or {}
-    chat_id = metadata.get("chat_id") or metadata.get("session_id")
     user_id = getattr(user, "id", None) or metadata.get("user_id") or "anonymous"
-    raw = f"{user_id}:{chat_id or 'default'}"
+
+    parent_message = metadata.get("parent_message") or {}
+    if not isinstance(parent_message, dict):
+        parent_message = {}
+
+    conversation_id = (
+        metadata.get("chat_id")
+        or parent_message.get("id")
+        or metadata.get("parent_message_id")
+        or metadata.get("message_id")
+        or "default"
+    )
+    raw = f"responses-cache-v1:{user_id}:{conversation_id}"
     digest = hmac.new(
         str(WEBUI_SECRET_KEY or "").encode("utf-8"),
         raw.encode("utf-8"),
         hashlib.sha256,
     ).hexdigest()
-    return f"owu-pc-{digest[:48]}"
+    return digest[:48]
 
 
 async def generate_chat_completion(
@@ -94,12 +100,7 @@ async def generate_chat_completion(
     )
 
     api_base = _normalize_responses_base_url(url)
-    payload = convert_chat_completions_to_responses_payload(
-        payload,
-        native_web_search_tool_type=(
-            "web_search" if _native_web_search_enabled(metadata) else None
-        ),
-    )
+    payload = convert_chat_completions_to_responses_payload(payload)
     payload["prompt_cache_key"] = str(
         (api_config or {}).get("prompt_cache_key")
         or _prompt_cache_key(metadata, user)
@@ -126,6 +127,15 @@ async def generate_chat_completion(
             cookies=cookies,
             ssl=AIOHTTP_CLIENT_SESSION_SSL,
         )
+
+        if response.status >= 400:
+            try:
+                response_data = await response.json()
+            except Exception:
+                response_data = await response.text()
+            if isinstance(response_data, (dict, list)):
+                return JSONResponse(status_code=response.status, content=response_data)
+            return PlainTextResponse(status_code=response.status, content=response_data)
 
         if "text/event-stream" in response.headers.get("Content-Type", ""):
             streaming = True
@@ -159,11 +169,6 @@ async def generate_chat_completion(
             response_data = await response.json()
         except Exception:
             response_data = await response.text()
-
-        if response.status >= 400:
-            if isinstance(response_data, (dict, list)):
-                return JSONResponse(status_code=response.status, content=response_data)
-            return PlainTextResponse(status_code=response.status, content=response_data)
 
         if not isinstance(response_data, dict):
             return PlainTextResponse(status_code=502, content=str(response_data))

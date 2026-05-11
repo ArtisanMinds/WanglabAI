@@ -879,6 +879,15 @@ async def generate_chat_completion(
             ssl=AIOHTTP_CLIENT_SESSION_SSL,
         )
 
+        if r.status >= 400:
+            try:
+                response = await r.json()
+            except Exception:
+                response = await r.text()
+            if isinstance(response, (dict, list)):
+                return JSONResponse(status_code=r.status, content=response)
+            return PlainTextResponse(status_code=r.status, content=response)
+
         if "text/event-stream" in r.headers.get("Content-Type", ""):
             streaming = True
 
@@ -895,12 +904,6 @@ async def generate_chat_completion(
             except Exception as e:
                 log.error(e)
                 response = await r.text()
-
-            if r.status >= 400:
-                if isinstance(response, (dict, list)):
-                    return JSONResponse(status_code=r.status, content=response)
-                else:
-                    return PlainTextResponse(status_code=r.status, content=response)
 
             with CreditDeduct(
                 user=user,
@@ -965,6 +968,15 @@ async def embeddings(request: Request, form_data: dict, user):
             cookies=cookies,
         )
 
+        if r.status >= 400:
+            try:
+                response_data = await r.json()
+            except Exception:
+                response_data = await r.text()
+            if isinstance(response_data, (dict, list)):
+                return JSONResponse(status_code=r.status, content=response_data)
+            return PlainTextResponse(status_code=r.status, content=response_data)
+
         if "text/event-stream" in r.headers.get("Content-Type", ""):
             if user:
                 with CreditDeduct(
@@ -987,14 +999,6 @@ async def embeddings(request: Request, form_data: dict, user):
                 response_data = await r.json()
             except Exception:
                 response_data = await r.text()
-
-            if r.status >= 400:
-                if isinstance(response_data, (dict, list)):
-                    return JSONResponse(status_code=r.status, content=response_data)
-                else:
-                    return PlainTextResponse(
-                        status_code=r.status, content=response_data
-                    )
 
             if user:
                 with CreditDeduct(

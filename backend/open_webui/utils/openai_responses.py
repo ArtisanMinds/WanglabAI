@@ -125,6 +125,11 @@ def convert_tools_chat_to_responses(tools: Any) -> Any:
                 out.append(tool)
                 continue
 
+        tool_type = str(tool.get("type") or "")
+        if tool_type.startswith("web_search"):
+            out.append({"type": "web_search"})
+            continue
+
         out.append(tool)
 
     return out
@@ -196,8 +201,6 @@ def _content_chat_to_responses(content: Any, *, role: str = "user") -> Any:
 
 def convert_chat_completions_to_responses_payload(
     chat_payload: Dict[str, Any],
-    *,
-    native_web_search_tool_type: Optional[str] = None,
 ) -> Dict[str, Any]:
     responses_payload: Dict[str, Any] = {}
 
@@ -291,9 +294,7 @@ def convert_chat_completions_to_responses_payload(
     reasoning_effort = chat_payload.get("reasoning_effort")
     if isinstance(reasoning_effort, str) and reasoning_effort.strip():
         normalized_effort = reasoning_effort.strip().lower()
-        if normalized_effort in ("instant", "none"):
-            pass  # none/instant: no reasoning block needed
-        else:
+        if normalized_effort not in ("instant", "none"):
             if normalized_effort == "max":
                 normalized_effort = "xhigh"
             responses_payload["reasoning"] = {
@@ -311,19 +312,6 @@ def convert_chat_completions_to_responses_payload(
         responses_payload["tool_choice"] = convert_tool_choice_chat_to_responses(
             chat_payload.get("tool_choice")
         )
-
-    if native_web_search_tool_type:
-        tools = responses_payload.get("tools")
-        if not isinstance(tools, list):
-            tools = []
-        has_web_search = any(
-            isinstance(tool, dict)
-            and str(tool.get("type", "")).startswith("web_search")
-            for tool in tools
-        )
-        if not has_web_search:
-            tools.append({"type": native_web_search_tool_type})
-        responses_payload["tools"] = tools
 
     return responses_payload
 
@@ -438,6 +426,30 @@ def _openai_chunk(
     return f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
+def _openai_error_chunk(stream_id: str, model_id: str, error: Any) -> str:
+    if isinstance(error, dict):
+        message = (
+            error.get("message")
+            or error.get("code")
+            or error.get("type")
+            or json.dumps(error, ensure_ascii=False)
+        )
+        error_type = error.get("type") or "api_error"
+    else:
+        message = str(error or "Provider stream failed")
+        error_type = "api_error"
+
+    data = {
+        "id": stream_id,
+        "object": "chat.completion.chunk",
+        "created": int(time.time()),
+        "model": model_id,
+        "choices": [],
+        "error": {"message": str(message), "type": str(error_type)},
+    }
+    return f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
 def _try_json_loads(text: str) -> Optional[dict]:
     try:
         obj = json.loads(text)
@@ -524,6 +536,17 @@ async def responses_events_to_chat_completions_sse(
 
     async for event in events:
         event_type = event.get("type", "")
+
+        if event.get("error") or event_type in {"response.failed", "response.incomplete"}:
+            response = event.get("response") if isinstance(event.get("response"), dict) else {}
+            error = (
+                event.get("error")
+                or response.get("error")
+                or response.get("incomplete_details")
+            )
+            yield _openai_error_chunk(stream_id, model_id, error).encode()
+            yield b"data: [DONE]\n\n"
+            return
 
         if event_type == "response.output_text.delta":
             delta_text = event.get("delta", "")

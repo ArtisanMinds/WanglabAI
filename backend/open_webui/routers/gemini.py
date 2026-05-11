@@ -256,6 +256,30 @@ def _openai_chunk(
     return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
+def _openai_error_chunk(stream_id: str, model: str, error: Any) -> str:
+    if isinstance(error, dict):
+        message = (
+            error.get("message")
+            or error.get("code")
+            or error.get("status")
+            or json.dumps(error, ensure_ascii=False)
+        )
+        error_type = error.get("status") or error.get("type") or "api_error"
+    else:
+        message = str(error or "Provider stream failed")
+        error_type = "api_error"
+
+    payload = {
+        "id": stream_id,
+        "object": "chat.completion.chunk",
+        "created": int(time.time()),
+        "model": model,
+        "choices": [],
+        "error": {"message": str(message), "type": str(error_type)},
+    }
+    return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+
 async def _gemini_stream_to_openai(
     response: aiohttp.ClientResponse,
     model: str,
@@ -293,6 +317,11 @@ async def _gemini_stream_to_openai(
 
             if not isinstance(event, dict):
                 continue
+
+            if event.get("error"):
+                yield _openai_error_chunk(stream_id, model, event.get("error")).encode()
+                yield b"data: [DONE]\n\n"
+                return
 
             for candidate in event.get("candidates", []) or []:
                 content = candidate.get("content") or {}
