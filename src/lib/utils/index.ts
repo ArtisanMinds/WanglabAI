@@ -58,7 +58,10 @@ export const stripCitationMarkers = (content: string = '') => {
 			.replace(/[ \t]+\n/g, '\n')
 			.replace(/\n[ \t]+/g, '\n')
 			.replace(/[ \t]{2,}/g, ' ')
-			.replace(/\s+([,.;:!?)\]\uFF09\u3002\uFF0C\u3001\uFF1B\uFF1A\uFF01\uFF1F\u300B\u300D\u300F\u3011])/g, '$1')
+			.replace(
+				/\s+([,.;:!?)\]\uFF09\u3002\uFF0C\u3001\uFF1B\uFF1A\uFF01\uFF1F\u300B\u300D\u300F\u3011])/g,
+				'$1'
+			)
 			.replace(/([(\[\uFF08\u300A\u300C\u300E\u3010])\s+/g, '$1')
 	);
 };
@@ -1729,13 +1732,33 @@ export const initMermaid = async () => {
 	return mermaid;
 };
 
-export const renderMermaidDiagram = async (mermaid, code: string) => {
-	const parseResult = await mermaid.parse(code, { suppressErrors: false });
-	if (parseResult) {
-		const { svg } = await mermaid.render(`mermaid-${uuidv4()}`, code);
-		return svg;
+const cleanupMermaidTempElements = (id: string) => {
+	if (typeof document === 'undefined') {
+		return;
 	}
-	return '';
+
+	document.getElementById(id)?.remove();
+	document.getElementById(`d${id}`)?.remove();
+	document.getElementById(`i${id}`)?.remove();
+};
+
+export const renderMermaidDiagram = async (
+	mermaid: typeof import('mermaid').default,
+	code: string,
+	renderId?: string
+) => {
+	const id = renderId ?? `mermaid-${uuidv4()}`;
+	try {
+		const parseResult = await mermaid.parse(code, { suppressErrors: false });
+		if (parseResult) {
+			const { svg } = await mermaid.render(id, code);
+			return svg;
+		}
+		return '';
+	} finally {
+		// Mermaid can leave temporary d*/i* wrappers on error paths.
+		cleanupMermaidTempElements(id);
+	}
 };
 
 export const renderVegaVisualization = async (spec: string, i18n?: any) => {

@@ -55,9 +55,11 @@ from open_webui.utils.files import (
     convert_markdown_base64_images,
     convert_markdown_external_images_to_local,
     ensure_image_download_links,
+    get_image_data,
     get_file_url_from_base64,
     get_image_base64_from_url,
     get_image_url_from_base64,
+    upload_image,
 )
 
 
@@ -1651,10 +1653,31 @@ def get_image_urls(delta_images, request, metadata, user) -> list[str]:
         if not url:
             continue
 
-        if url.startswith("data:image/png;base64"):
-            url = get_image_url_from_base64(request, url, metadata, user)
+        local_url = None
 
-        image_urls.append(url)
+        if url.startswith("data:image/"):
+            local_url = get_image_url_from_base64(request, url, metadata, user)
+        elif (
+            ENABLE_CHAT_RESPONSE_EXTERNAL_IMAGE_LOCALIZATION
+            and (url.startswith("http://") or url.startswith("https://"))
+        ):
+            try:
+                image_data, content_type = get_image_data(url)
+                if image_data is not None and content_type:
+                    _, local_url = upload_image(
+                        request,
+                        image_data,
+                        content_type,
+                        {
+                            "chat_id": metadata.get("chat_id"),
+                            "message_id": metadata.get("message_id"),
+                        },
+                        user,
+                    )
+            except Exception as e:
+                log.warning(f"Failed to localize structured image {url[:100]}: {e}")
+
+        image_urls.append(local_url or url)
 
     return image_urls
 

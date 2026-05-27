@@ -40,12 +40,18 @@ def get_image_data(data: str, headers=None):
                 r = requests.get(data, allow_redirects=False, timeout=30)
 
             r.raise_for_status()
-            if r.headers["content-type"].split("/")[0] == "image":
-                mime_type = r.headers["content-type"]
+            content_type = r.headers.get("content-type", "").split(";")[0].strip()
+            if content_type.split("/")[0] == "image":
+                mime_type = content_type
                 return r.content, mime_type
-            else:
-                log.error("Url does not point to an image.")
-                return None
+
+            guessed = _guess_image_content_type(data)
+            if guessed:
+                mime_type = guessed
+                return r.content, mime_type
+
+            log.error("Url does not point to an image.")
+            return None, None
         else:
             if "," in data:
                 header, encoded = data.split(",", 1)

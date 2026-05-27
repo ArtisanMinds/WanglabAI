@@ -1,7 +1,13 @@
+<script context="module" lang="ts">
+	const invisibleDragImage = new Image();
+	invisibleDragImage.src =
+		'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+</script>
+
 <script lang="ts">
 	import { toast } from 'svelte-sonner';
 	import { goto, invalidate, invalidateAll } from '$app/navigation';
-	import { onMount, getContext, createEventDispatcher, tick, onDestroy } from 'svelte';
+	import { onMount, getContext, createEventDispatcher, tick } from 'svelte';
 	const i18n = getContext('i18n');
 
 	const dispatch = createEventDispatcher();
@@ -132,7 +138,12 @@
 		}
 	};
 
+	let deleting = false;
+
 	const deleteChatHandler = async (id) => {
+		if (deleting) return;
+		deleting = true;
+
 		const res = await deleteChatById(localStorage.token, id).catch((error) => {
 			toast.error(`${error}`);
 			return null;
@@ -149,16 +160,31 @@
 
 			dispatch('change');
 		}
+
+		deleting = false;
 	};
 
+	let archiving = false;
+
 	const archiveChatHandler = async (id) => {
+		if (archiving) return;
+		archiving = true;
+
 		try {
 			await archiveChatById(localStorage.token, id);
+
+			if ($chatId === id) {
+				await goto('/');
+				chatId.set('');
+			}
+
 			dispatch('change');
 			toast.success($i18n.t('Chat archived.'));
 		} catch (error) {
 			console.error('Error archiving chat:', error);
 			toast.error($i18n.t('Failed to archive chat.'));
+		} finally {
+			archiving = false;
 		}
 	};
 
@@ -196,14 +222,10 @@
 	let x = 0;
 	let y = 0;
 
-	const dragImage = new Image();
-	dragImage.src =
-		'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
-
 	const onDragStart = (event) => {
 		event.stopPropagation();
 
-		event.dataTransfer.setDragImage(dragImage, 0, 0);
+		event.dataTransfer.setDragImage(invisibleDragImage, 0, 0);
 
 		// Set the data to be transferred
 		event.dataTransfer.setData(
@@ -248,26 +270,21 @@
 	};
 
 	onMount(() => {
-		if (itemElement) {
-			document.addEventListener('click', onClickOutside, true);
+		const el = itemElement;
+		if (!el) return;
 
-			// Event listener for when dragging starts
-			itemElement.addEventListener('dragstart', onDragStart);
-			// Event listener for when dragging occurs (optional)
-			itemElement.addEventListener('drag', onDrag);
-			// Event listener for when dragging ends
-			itemElement.addEventListener('dragend', onDragEndHandler);
-		}
-	});
+		document.addEventListener('click', onClickOutside, true);
+		el.addEventListener('dragstart', onDragStart);
+		el.addEventListener('drag', onDrag);
+		el.addEventListener('dragend', onDragEndHandler);
 
-	onDestroy(() => {
-		if (itemElement) {
+		return () => {
 			document.removeEventListener('click', onClickOutside, true);
 
-			itemElement.removeEventListener('dragstart', onDragStart);
-			itemElement.removeEventListener('drag', onDrag);
-			itemElement.removeEventListener('dragend', onDragEndHandler);
-		}
+			el.removeEventListener('dragstart', onDragStart);
+			el.removeEventListener('drag', onDrag);
+			el.removeEventListener('dragend', onDragEndHandler);
+		};
 	});
 
 	let showDeleteConfirm = false;
@@ -509,7 +526,8 @@
 			<div class=" flex items-center self-center space-x-1.5">
 				<Tooltip content={$i18n.t('Archive')} className="flex items-center">
 					<button
-						class=" self-center dark:hover:text-white transition"
+						class=" self-center dark:hover:text-white transition disabled:cursor-not-allowed"
+						disabled={archiving}
 						on:click={() => {
 							archiveChatHandler(id);
 						}}
@@ -521,7 +539,8 @@
 
 				<Tooltip content={$i18n.t('Delete')}>
 					<button
-						class=" self-center dark:hover:text-white transition"
+						class=" self-center dark:hover:text-white transition disabled:cursor-not-allowed"
+						disabled={deleting}
 						on:click={() => {
 							deleteChatHandler(id);
 						}}
