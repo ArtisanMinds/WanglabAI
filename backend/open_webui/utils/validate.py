@@ -6,6 +6,13 @@ _ALLOWED_STATIC_PATHS = (
     "/static/favicon.png",
 )
 
+PROFILE_IMAGE_ALLOWED_MIME_TYPES = {
+    "image/png",
+    "image/jpeg",
+    "image/gif",
+    "image/webp",
+}
+
 
 def validate_profile_image_url(url: str) -> str:
     """
@@ -21,13 +28,10 @@ def validate_profile_image_url(url: str) -> str:
     if not url:
         return url
 
-    _ALLOWED_DATA_PREFIXES = (
-        "data:image/png",
-        "data:image/jpeg",
-        "data:image/gif",
-        "data:image/webp",
-    )
-    if any(url.startswith(prefix) for prefix in _ALLOWED_DATA_PREFIXES):
+    if any(
+        url.startswith(f"data:{mime_type};base64,")
+        for mime_type in PROFILE_IMAGE_ALLOWED_MIME_TYPES
+    ):
         return url
 
     if url in _ALLOWED_STATIC_PATHS:

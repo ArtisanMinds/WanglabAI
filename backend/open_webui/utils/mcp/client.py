@@ -1,4 +1,3 @@
-import asyncio
 from typing import Optional
 from contextlib import AsyncExitStack
 
@@ -63,7 +62,7 @@ class MCPClient:
                     await self.session.initialize()
                 self.exit_stack = exit_stack.pop_all()
             except Exception as e:
-                await asyncio.shield(self.disconnect())
+                await self.disconnect()
                 raise e
 
     async def list_tool_specs(self) -> Optional[dict]:
@@ -132,8 +131,12 @@ class MCPClient:
         return result_dict
 
     async def disconnect(self):
-        # Clean up and close the session
-        await self.exit_stack.aclose()
+        exit_stack = self.exit_stack
+        if exit_stack is None:
+            return
+        self.exit_stack = None
+        self.session = None
+        await exit_stack.aclose()
 
     async def __aenter__(self):
         await self.exit_stack.__aenter__()

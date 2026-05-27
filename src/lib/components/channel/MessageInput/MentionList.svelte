@@ -4,9 +4,7 @@
 
 	import { models, user } from '$lib/stores';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
-	import Hashtag from '$lib/components/icons/Hashtag.svelte';
-	import Lock from '$lib/components/icons/Lock.svelte';
-	import { WEBUI_API_BASE_URL, WEBUI_BASE_URL } from '$lib/constants';
+	import { WEBUI_API_BASE_URL } from '$lib/constants';
 	import { searchUsers } from '$lib/apis/users';
 
 	export let query = '';
@@ -19,7 +17,6 @@
 
 	export let modelSuggestions = false;
 	export let userSuggestions = false;
-	export let channelSuggestions = false;
 
 	$: void label;
 	$: void triggerChar;
@@ -54,12 +51,12 @@
 		const item = filteredItems[index];
 		if (!item) return;
 
-		// Add the "U:", "M:" or "C:" prefix to the id
+		// Add the "U:" or "M:" prefix to the id
 		// and also append the label after a pipe |
 		// so that the mention renderer can show the label
 		if (item)
 			command({
-				id: `${item.type === 'user' ? 'U' : item.type === 'model' ? 'M' : 'C'}:${item.id}|${item.label}`,
+				id: `${item.type === 'user' ? 'U' : 'M'}:${item.id}|${item.label}`,
 				label: item.label
 			});
 	};
@@ -111,41 +108,18 @@
 
 		window.addEventListener('keydown', keydownListener);
 
-		if (channelSuggestions) {
-			// Channels feature removed - no channel suggestions
-		} else {
-			if (userSuggestions) {
-				getUserList();
-			}
+		if (userSuggestions) {
+			getUserList();
+		}
 
-			if (modelSuggestions) {
-				_models = [...$models.map((m) => ({ type: 'model', id: m.id, label: m.name, data: m }))];
-			}
+		if (modelSuggestions) {
+			_models = [...$models.map((m) => ({ type: 'model', id: m.id, label: m.name, data: m }))];
 		}
 
 		return () => {
 			window.removeEventListener('keydown', keydownListener);
 		};
 	});
-
-	const hasPublicReadGrant = (grants: any) =>
-		Array.isArray(grants) &&
-		grants.some(
-			(grant) =>
-				grant?.principal_type === 'user' &&
-				grant?.principal_id === '*' &&
-				grant?.permission === 'read'
-		);
-
-	const isPublicChannel = (channel: any): boolean => {
-		if (channel?.type === 'group') {
-			if (typeof channel?.is_private === 'boolean') {
-				return !channel.is_private;
-			}
-			return hasPublicReadGrant(channel?.access_grants);
-		}
-		return hasPublicReadGrant(channel?.access_grants);
-	};
 </script>
 
 {#if filteredItems.length}
@@ -161,8 +135,6 @@
 							{$i18n.t('Users')}
 						{:else if item?.type === 'model'}
 							{$i18n.t('Models')}
-						{:else if item?.type === 'channel'}
-							{$i18n.t('Channels')}
 						{/if}
 					</div>
 				{/if}
@@ -180,15 +152,7 @@
 							: ''}"
 						data-selected={i === selectedIndex}
 					>
-						{#if item.type === 'channel'}
-							<div class=" size-4 justify-center flex items-center mr-0.5">
-								{#if isPublicChannel(item?.data)}
-									<Hashtag className="size-3" strokeWidth="2.5" />
-								{:else}
-									<Lock className="size-[15px]" strokeWidth="2" />
-								{/if}
-							</div>
-						{:else if item.type === 'model'}
+						{#if item.type === 'model'}
 							<img
 								src={`${WEBUI_API_BASE_URL}/models/model/profile/image?id=${item.id}&lang=${$i18n.language}`}
 								alt={item?.data?.name ?? item.id}
@@ -211,8 +175,6 @@
 								{$i18n.t('User')}
 							{:else if item.type === 'model'}
 								{$i18n.t('Model')}
-							{:else if item.type === 'channel'}
-								{$i18n.t('Channel')}
 							{/if}
 						</div>
 					</button>

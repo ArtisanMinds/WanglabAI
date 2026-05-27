@@ -1,13 +1,6 @@
 <script lang="ts">
 	import { v4 as uuidv4 } from 'uuid';
-	import {
-		chats,
-		config,
-		settings,
-		user as _user,
-		mobile,
-		currentChatPage
-	} from '$lib/stores';
+	import { chats, config, settings, user as _user, mobile, currentChatPage } from '$lib/stores';
 	import { tick, getContext, onMount, onDestroy, createEventDispatcher } from 'svelte';
 	const dispatch = createEventDispatcher();
 
@@ -143,6 +136,12 @@
 			const element = document.getElementById('messages-container');
 			if (element) {
 				element.scrollTop = element.scrollHeight;
+				requestAnimationFrame(() => {
+					const element = document.getElementById('messages-container');
+					if (element) {
+						element.scrollTop = element.scrollHeight;
+					}
+				});
 			}
 		});
 	};

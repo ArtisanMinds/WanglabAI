@@ -2427,9 +2427,13 @@ async def healthcheck():
     return {"status": True}
 
 
+def _sync_db_ping() -> None:
+    ScopedSession.execute(text("SELECT 1;")).all()
+
+
 @app.get("/health/db")
 async def healthcheck_with_db():
-    ScopedSession.execute(text("SELECT 1;")).all()
+    await asyncio.to_thread(_sync_db_ping)
     return {"status": True}
 
 

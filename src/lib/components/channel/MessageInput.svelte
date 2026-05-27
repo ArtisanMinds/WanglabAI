@@ -67,7 +67,6 @@
 	}
 
 	export let userSuggestions = false;
-	export let channelSuggestions = false;
 
 	export let replyToMessage = null;
 
@@ -385,8 +384,7 @@
 			if (file['type'].startsWith('image/')) {
 				const compressImageHandler = async (imageUrl, settings = {}, config = {}) => {
 					// Quick shortcut so we don’t do unnecessary work.
-					const settingsCompression =
-						(settings?.imageCompression && settings?.imageCompressionInChannels) ?? false;
+					const settingsCompression = settings?.imageCompression ?? false;
 					const configWidth = config?.file?.image_compression?.width ?? null;
 					const configHeight = config?.file?.image_compression?.height ?? null;
 
@@ -583,18 +581,6 @@
 					userSuggestions
 				})
 			},
-			...(channelSuggestions
-				? [
-						{
-							char: '#',
-							render: getSuggestionRenderer(MentionList, {
-								i18n,
-								triggerChar: '#',
-								channelSuggestions
-							})
-						}
-					]
-				: []),
 			{
 				char: '/',
 				render: getSuggestionRenderer(CommandSuggestionList, {

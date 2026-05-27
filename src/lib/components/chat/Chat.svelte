@@ -1249,6 +1249,39 @@
 		}
 	};
 
+	let inputResizeRAF = null;
+
+	const followInputResizeToBottom = (until: number) => {
+		if (messagesContainerElement) {
+			messagesContainerElement.scrollTop = messagesContainerElement.scrollHeight;
+		}
+
+		if (performance.now() < until) {
+			inputResizeRAF = requestAnimationFrame(() => followInputResizeToBottom(until));
+		} else {
+			inputResizeRAF = null;
+		}
+	};
+
+	const handleMessageInputResize = async (
+		event: CustomEvent<{ follow: boolean; phase: 'start' | 'end' }>
+	) => {
+		if (!event.detail?.follow) return;
+		if (inputResizeRAF) {
+			cancelAnimationFrame(inputResizeRAF);
+			inputResizeRAF = null;
+		}
+
+		await tick();
+		followInputResizeToBottom(performance.now() + (event.detail.phase === 'start' ? 360 : 80));
+	};
+
+	onDestroy(() => {
+		if (inputResizeRAF) {
+			cancelAnimationFrame(inputResizeRAF);
+		}
+	});
+
 	let scrollRAF = null;
 	let contentsRAF = null;
 	const scheduleScrollToBottom = () => {
@@ -2747,6 +2780,7 @@
 									onQueueDelete={(id) => {
 										messageQueue = messageQueue.filter((m) => m.id !== id);
 									}}
+									on:inputResize={handleMessageInputResize}
 									onChange={(data) => {
 										saveDraft(data, $chatId);
 									}}

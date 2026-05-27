@@ -73,6 +73,10 @@ def validate_url(url: Union[str, Sequence[str]]):
         if isinstance(validators.url(url), validators.ValidationError):
             raise ValueError(ERROR_MESSAGES.INVALID_URL)
 
+        if any(ch in url for ch in ("\\", "\t", "\n", "\r")):
+            log.warning(f"Blocked URL with parser-confusing character: {url!r}")
+            raise ValueError(ERROR_MESSAGES.INVALID_URL)
+
         parsed_url = urllib.parse.urlparse(url)
 
         # Protocol validation - only allow http/https

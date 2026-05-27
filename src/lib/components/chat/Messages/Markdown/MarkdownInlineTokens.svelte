@@ -51,12 +51,9 @@
 	const handleLinkClick = (e: MouseEvent, href: string) => {
 		try {
 			const url = new URL(href, window.location.origin);
-			// Check if same origin and an in-app route
 			if (
 				url.origin === window.location.origin &&
-				(url.pathname.startsWith('/notes/') ||
-					url.pathname.startsWith('/c/') ||
-					url.pathname.startsWith('/channels/'))
+				(url.pathname.startsWith('/notes/') || url.pathname.startsWith('/c/'))
 			) {
 				e.preventDefault();
 				goto(url.pathname + url.search + url.hash);

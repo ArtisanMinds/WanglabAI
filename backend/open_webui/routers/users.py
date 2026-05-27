@@ -45,6 +45,7 @@ from open_webui.utils.subscription_schedule import get_balance_reset_info
 from open_webui.constants import ERROR_MESSAGES
 from open_webui.env import STATIC_DIR
 from open_webui.internal.db import get_session
+from open_webui.utils.validate import PROFILE_IMAGE_ALLOWED_MIME_TYPES
 
 
 from open_webui.utils.auth import (
@@ -576,12 +577,18 @@ def get_user_profile_image_by_id(user_id: str, user=Depends(get_verified_user)):
                     header, base64_data = user.profile_image_url.split(",", 1)
                     image_data = base64.b64decode(base64_data)
                     image_buffer = io.BytesIO(image_data)
-                    media_type = header.split(";")[0].lstrip("data:")
+                    media_type = header.split(";")[0].lstrip("data:").lower()
+
+                    if media_type not in PROFILE_IMAGE_ALLOWED_MIME_TYPES:
+                        return FileResponse(f"{STATIC_DIR}/user.png")
 
                     return StreamingResponse(
                         image_buffer,
                         media_type=media_type,
-                        headers={"Content-Disposition": "inline"},
+                        headers={
+                            "Content-Disposition": "inline",
+                            "X-Content-Type-Options": "nosniff",
+                        },
                     )
                 except Exception as e:
                     pass

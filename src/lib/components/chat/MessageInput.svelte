@@ -687,6 +687,19 @@
 	let inputFiles;
 
 	let inputExpanded = false;
+	let inputResizeShouldFollow = false;
+
+	const setInputExpanded = (value: boolean) => {
+		inputResizeShouldFollow = autoScroll;
+		inputExpanded = value;
+		dispatch('inputResize', { follow: inputResizeShouldFollow, phase: 'start' });
+	};
+
+	const handleInputTransitionEnd = (event: TransitionEvent) => {
+		if (event.target !== event.currentTarget) return;
+		if (!['max-height', 'min-height'].includes(event.propertyName)) return;
+		dispatch('inputResize', { follow: inputResizeShouldFollow, phase: 'end' });
+	};
 
 	export let dragged = false;
 	let shiftKey = false;
@@ -1360,7 +1373,7 @@
 											type="button"
 											class="flex items-center justify-center w-4 h-4 rounded text-gray-300 dark:text-gray-600 hover:text-gray-500 dark:hover:text-gray-400 transition-all duration-200"
 											aria-label={$i18n.t('Expand')}
-											on:click={() => { inputExpanded = true; }}
+											on:click={() => setInputExpanded(true)}
 										>
 											<svg class="w-[9px] h-[9px] group-hover:hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round">
 												<path d="M 2 2 A 20 20 0 0 1 22 22" />
@@ -1386,7 +1399,7 @@
 											type="button"
 											class="flex items-center justify-center w-4 h-4 rounded text-gray-300 dark:text-gray-600 hover:text-gray-500 dark:hover:text-gray-400 transition-all duration-200"
 											aria-label={$i18n.t('Collapse')}
-											on:click={() => { inputExpanded = false; }}
+											on:click={() => setInputExpanded(false)}
 										>
 											<svg class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
 												<path d="M 21 10 H 14 V 3" />
@@ -1498,6 +1511,7 @@
 								<div
 									class="{inputExpanded ? 'overflow-auto' : 'scrollbar-hidden overflow-auto'} rtl:text-right ltr:text-left bg-transparent dark:text-gray-100 outline-hidden w-full pb-1 px-1 resize-none transition-[min-height,max-height,padding] duration-300 ease-in-out {inputExpanded ? 'min-h-[400px] max-h-[400px]' : 'min-h-0 h-fit max-h-36'} {!inputExpanded && files.length === 0 ? 'pt-2.5' : ''}"
 									id="chat-input-container"
+									on:transitionend={handleInputTransitionEnd}
 								>
 									{#if suggestions}
 										{#key $settings?.richTextInput ?? true}

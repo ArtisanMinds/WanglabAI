@@ -2,7 +2,6 @@ from typing import Optional
 import io
 import base64
 import json
-import asyncio
 import logging
 
 from open_webui.models.groups import Groups
@@ -36,6 +35,7 @@ from open_webui.utils.auth import get_admin_user, get_verified_user
 from open_webui.utils.access_control import has_permission, filter_allowed_access_grants
 from open_webui.config import BYPASS_ADMIN_ACCESS_CONTROL, STATIC_DIR
 from open_webui.internal.db import get_session
+from open_webui.utils.validate import PROFILE_IMAGE_ALLOWED_MIME_TYPES
 from sqlalchemy.orm import Session
 
 log = logging.getLogger(__name__)
@@ -403,9 +403,15 @@ def get_model_profile_image(id: str, user=Depends(get_verified_user)):
                     header, base64_data = model.meta.profile_image_url.split(",", 1)
                     image_data = base64.b64decode(base64_data)
                     image_buffer = io.BytesIO(image_data)
-                    media_type = header.split(";")[0].lstrip("data:")
+                    media_type = header.split(";")[0].lstrip("data:").lower()
 
-                    headers = {"Content-Disposition": "inline"}
+                    if media_type not in PROFILE_IMAGE_ALLOWED_MIME_TYPES:
+                        return FileResponse(f"{STATIC_DIR}/favicon.png")
+
+                    headers = {
+                        "Content-Disposition": "inline",
+                        "X-Content-Type-Options": "nosniff",
+                    }
                     if etag:
                         headers["ETag"] = etag
 
