@@ -16,27 +16,41 @@
 
 	const i18n = getContext('i18n');
 
+	type ChatMessage = {
+		id: string;
+		parentId?: string | null;
+		childrenIds?: string[];
+		[key: string]: any;
+	};
+	type ChatHistory = {
+		currentId?: string | null;
+		messages?: Record<string, ChatMessage>;
+		[key: string]: any;
+	};
+
 	export let className = 'h-full flex pt-8';
 
 	export let chatId = '';
 	export let user = $_user;
 
-	export let prompt;
-	export let history = {};
-	export let selectedModels;
+	export let prompt = '';
+	export let history: ChatHistory = {};
+	export let selectedModels: string[] = [];
 
 	$: void prompt;
 
-	let messages = [];
+	export let messages: ChatMessage[] = [];
+	export let processing = '';
+	$: void processing;
 
 	export let setInputText: Function = () => {};
 
-	export let sendMessage: Function;
-	export let continueResponse: Function;
-	export let regenerateResponse: Function;
-	export let mergeResponses: Function;
+	export let sendMessage: Function = () => {};
+	export let continueResponse: Function = () => {};
+	export let regenerateResponse: Function = () => {};
+	export let mergeResponses: Function = () => {};
 
-	export let chatActionHandler: Function;
+	export let chatActionHandler: Function = () => {};
 	export let showMessage: Function = () => {};
 	export let submitMessage: Function = () => {};
 	export let addMessages: Function = () => {};
@@ -51,6 +65,7 @@
 	export let onSelect = (e) => {};
 
 	export let messagesCount: number | null = 20;
+	export let visibleMessages: ChatMessage[] = [];
 	let messagesLoading = false;
 
 	const loadMoreMessages = async () => {
@@ -60,7 +75,7 @@
 
 		messagesLoading = true;
 		messagesCount += 20;
-		buildMessages();
+		buildMessages(false);
 
 		await tick();
 
@@ -70,13 +85,17 @@
 	let pendingRebuild = null;
 	let lastCurrentId = null;
 
-	const buildMessages = () => {
-		let _messages = [];
+	const buildMessagePath = (limit: number | null): ChatMessage[] => {
+		let _messages: ChatMessage[] = [];
 
-		let message = history.messages[history.currentId];
+		const chatHistory = history as ChatHistory;
+		let message =
+			chatHistory.currentId && chatHistory.messages
+				? chatHistory.messages[chatHistory.currentId]
+				: null;
 		const visitedMessageIds = new Set();
 
-		while (message && (messagesCount !== null ? _messages.length <= messagesCount : true)) {
+		while (message && (limit !== null ? _messages.length <= limit : true)) {
 			if (visitedMessageIds.has(message.id)) {
 				console.warn('Circular dependency detected in message history', message.id);
 				break;
@@ -84,17 +103,68 @@
 			visitedMessageIds.add(message.id);
 
 			_messages.push(message);
-			message = message.parentId !== null ? history.messages[message.parentId] : null;
+			message =
+				message.parentId && chatHistory.messages ? chatHistory.messages[message.parentId] : null;
 		}
 
-		messages = _messages.reverse();
+		return _messages.reverse();
 	};
+
+	const buildMessages = (updateVisibleMessages = true) => {
+		messages = buildMessagePath(messagesCount);
+		if (updateVisibleMessages) {
+			visibleMessages = buildMessagePath(null);
+		}
+	};
+
+	export async function ensureMessageVisible(messageId: string) {
+		const chatHistory = history as ChatHistory;
+		if (!messageId || !chatHistory.messages?.[messageId]) {
+			return;
+		}
+
+		if (messages.some((message) => message.id === messageId)) {
+			return;
+		}
+
+		const path = [];
+		let message =
+			chatHistory.currentId && chatHistory.messages
+				? chatHistory.messages[chatHistory.currentId]
+				: null;
+		const visitedMessageIds = new Set();
+
+		while (message) {
+			if (visitedMessageIds.has(message.id)) {
+				break;
+			}
+			visitedMessageIds.add(message.id);
+			path.push(message);
+			if (message.id === messageId) {
+				break;
+			}
+			message =
+				message.parentId && chatHistory.messages ? chatHistory.messages[message.parentId] : null;
+		}
+
+		const distanceFromCurrent = path.findIndex((message) => message.id === messageId);
+		if (distanceFromCurrent === -1) {
+			return;
+		}
+
+		if (messagesCount !== null && distanceFromCurrent + 2 > messagesCount) {
+			messagesCount = distanceFromCurrent + 20;
+			buildMessages(false);
+			await tick();
+		}
+	}
 
 	// Throttle message list rebuilds to once per animation frame during streaming.
 	// Structural changes (currentId change) always rebuild immediately.
 	const handleHistoryChange = (currentId, _messages) => {
 		if (!currentId) {
 			messages = [];
+			visibleMessages = [];
 			return;
 		}
 
@@ -111,7 +181,7 @@
 			if (!pendingRebuild) {
 				pendingRebuild = requestAnimationFrame(() => {
 					pendingRebuild = null;
-					buildMessages();
+					buildMessages(false);
 				});
 			}
 		}

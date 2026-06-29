@@ -94,6 +94,7 @@
 	import Banner from '../common/Banner.svelte';
 	import MessageInput from '$lib/components/chat/MessageInput.svelte';
 	import Messages from '$lib/components/chat/Messages.svelte';
+	import ChatNavigator from '$lib/components/chat/ChatNavigator.svelte';
 	import Navbar from '$lib/components/chat/Navbar.svelte';
 	import ChatControls from './ChatControls.svelte';
 	import EventConfirmDialog from '../common/ConfirmDialog.svelte';
@@ -115,10 +116,12 @@
 	let controlPaneComponent: ChatControls | undefined;
 
 	let messageInput: MessageInput | undefined;
+	let messagesComponent: Messages | undefined;
 
 	let autoScroll = true;
 	let processing = '';
 	let messagesContainerElement: HTMLDivElement;
+	let visibleMessages: { id: string; [key: string]: any }[] = [];
 
 	let navbarElement;
 
@@ -1247,6 +1250,11 @@
 				});
 			});
 		}
+	};
+
+	const navigateToChatMessage = async (messageId: string) => {
+		autoScroll = false;
+		await messagesComponent?.ensureMessageVisible?.(messageId);
 	};
 
 	let inputResizeRAF = null;
@@ -2694,23 +2702,31 @@
 
 					<div id="chat-pane" class="flex flex-col flex-auto z-10 w-full @container overflow-auto">
 						{#if ($settings?.landingPageMode === 'chat' && !$selectedFolder) || createMessagesList(history, history.currentId).length > 0}
-							<div
-								class=" pb-2.5 flex flex-col justify-between w-full flex-auto overflow-auto h-0 max-w-full z-10 scrollbar-hidden"
-								id="messages-container"
-								bind:this={messagesContainerElement}
-								on:scroll={(e) => {
-									autoScroll =
-										messagesContainerElement.scrollHeight - messagesContainerElement.scrollTop <=
-										messagesContainerElement.clientHeight + 5;
-								}}
-							>
-								<div class=" h-full w-full flex flex-col">
+							<div class="relative flex flex-col w-full flex-auto h-0">
+								<ChatNavigator
+									messages={visibleMessages}
+									container={messagesContainerElement}
+									onNavigate={navigateToChatMessage}
+								/>
+								<div
+									class=" pb-2.5 flex flex-col justify-between w-full flex-auto overflow-auto h-0 max-w-full z-10 scrollbar-hidden"
+									id="messages-container"
+									bind:this={messagesContainerElement}
+									on:scroll={(e) => {
+										autoScroll =
+											messagesContainerElement.scrollHeight - messagesContainerElement.scrollTop <=
+											messagesContainerElement.clientHeight + 5;
+									}}
+								>
+									<div class=" h-full w-full flex flex-col">
 									<Messages
+										bind:this={messagesComponent}
 										chatId={$chatId}
 										bind:history
 										bind:autoScroll
 										bind:prompt
-										setInputText={(text) => {
+										bind:visibleMessages
+										setInputText={(text: string) => {
 											messageInput?.setText(text);
 										}}
 										{selectedModels}
@@ -2726,6 +2742,7 @@
 										bottomPadding={files.length > 0}
 										{onSelect}
 									/>
+								</div>
 								</div>
 							</div>
 

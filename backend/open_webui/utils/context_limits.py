@@ -10,16 +10,17 @@ import re
 from typing import Optional, Tuple
 
 # (regex_pattern, max_context_tokens, recommended_context_tokens)
-# Active models (19 total) — update here when models change.
+# Active model families: update here when model defaults change.
 MODEL_CONTEXT_LIMITS = [
     # Claude family
-    (r"claude.*haiku", 200_000, 100_000),   # Claude haiku 4.5
-    (r"claude.*sonnet", 128_000, 64_000),   # claude-sonnet-4-6
-    (r"claude.*opus", 64_000, 64_000),      # claude-opus-4-6
+    (r"claude.*haiku", 200_000, 100_000),   # Claude Haiku 4.5
+    (r"claude.*sonnet", 128_000, 64_000),   # Claude Sonnet 4.6
+    (r"claude.*opus.*4[-.]8", 64_000, 64_000),  # Claude Opus 4.8
+    (r"claude.*opus", 64_000, 64_000),      # Claude Opus 4.6
     # Gemini family
     (r"gemini.*3\.1", 256_000, 128_000),    # Gemini 3.1
-    (r"gemini.*2\.5", 512_000, 256_000),    # Gemini 2.5
     # GPT family
+    (r"gpt.*5\.5", 256_000, 128_000),       # gpt-5.5
     (r"gpt.*5\.4", 768_000, 256_000),       # gpt-5.4
     (r"gpt.*5\.2", 256_000, 128_000),       # gpt-5.2
     (r"gpt.*4o", 128_000, 64_000),          # ChatGPT 4o / 4o mini / 4o image
@@ -28,6 +29,7 @@ MODEL_CONTEXT_LIMITS = [
     # Qwen
     (r"qwen", 128_000, 64_000),             # Qwen
     # GLM
+    (r"glm.*5\.2", 128_000, 64_000),        # GLM-5.2 default budget
     (r"glm", 128_000, 64_000),              # GLM
     # Kimi
     (r"kimi", 128_000, 64_000),             # Kimi
@@ -50,6 +52,14 @@ ROUTING_PREFIXES = [
 _COMPILED_LIMITS = [(re.compile(p, re.IGNORECASE), mx, rec) for p, mx, rec in MODEL_CONTEXT_LIMITS]
 
 
+def _coerce_positive_int(value: object) -> Optional[int]:
+    try:
+        tokens = int(value)
+    except (TypeError, ValueError):
+        return None
+    return tokens if tokens > 0 else None
+
+
 def strip_routing_prefix(model_id: str) -> str:
     """Strip known routing/channel prefixes from model ID."""
     for prefix in ROUTING_PREFIXES:
@@ -67,10 +77,10 @@ def get_context_limits(
     """
     # Check model-level overrides from meta
     if model_meta:
-        max_ctx = model_meta.get("max_context_tokens")
-        rec_ctx = model_meta.get("recommended_context_tokens")
-        if isinstance(max_ctx, int) and max_ctx > 0:
-            if isinstance(rec_ctx, int) and rec_ctx > 0:
+        max_ctx = _coerce_positive_int(model_meta.get("max_context_tokens"))
+        rec_ctx = _coerce_positive_int(model_meta.get("recommended_context_tokens"))
+        if max_ctx:
+            if rec_ctx:
                 return max_ctx, rec_ctx
             return max_ctx, max_ctx // 2
 

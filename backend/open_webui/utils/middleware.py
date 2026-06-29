@@ -154,6 +154,13 @@ DEFAULT_SOLUTION_TAGS = [("<|begin_of_solution|>", "<|end_of_solution|>")]
 DEFAULT_CODE_INTERPRETER_TAGS = [("<code_interpreter>", "</code_interpreter>")]
 
 
+def _model_meta_dict(model: Optional[dict]) -> dict:
+    meta = ((model or {}).get("info") or {}).get("meta") or {}
+    if hasattr(meta, "model_dump"):
+        return meta.model_dump()
+    return meta if isinstance(meta, dict) else {}
+
+
 def output_id(prefix: str) -> str:
     """Generate OR-style ID: prefix + 24-char hex UUID."""
     return f"{prefix}_{uuid4().hex[:24]}"
@@ -2558,6 +2565,7 @@ async def process_chat_payload(request, form_data, user, metadata, model):
             form_data["messages"],
             sources,
             files=(form_data.get("metadata") or {}).get("files"),
+            model_meta=_model_meta_dict(model),
         )
 
     # Save the (already truncated) sources so the native tool call retry
@@ -2653,6 +2661,7 @@ async def process_chat_payload(request, form_data, user, metadata, model):
         model_id_for_budget,
         form_data["messages"],
         files=(form_data.get("metadata") or {}).get("files"),
+        model_meta=_model_meta_dict(model),
     )
     if budget_result["truncated"]:
         form_data["messages"] = budget_result["messages"]
@@ -4468,6 +4477,7 @@ async def streaming_chat_response_handler(response, ctx):
                             model_id,
                             new_form_data["messages"],
                             files=(new_form_data.get("metadata") or {}).get("files"),
+                            model_meta=_model_meta_dict(model),
                         )
                         if retry_budget["truncated"]:
                             new_form_data["messages"] = retry_budget["messages"]

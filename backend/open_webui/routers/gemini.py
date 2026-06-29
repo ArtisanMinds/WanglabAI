@@ -27,15 +27,9 @@ log = logging.getLogger(__name__)
 
 DATA_URL_RE = re.compile(r"^data:(?P<mime>[^;]+);base64,(?P<data>.+)$", re.DOTALL)
 
-THINKING_BUDGET_MAP = {
-    "low": 128,
-    "medium": 512,
-    "high": -1,
-}
-
 THINKING_LEVEL_MAP = {
     "low": "low",
-    "medium": "high",
+    "medium": "medium",
     "high": "high",
 }
 
@@ -69,6 +63,24 @@ def _resolve_gemini_bases(url: str) -> tuple[str, str, str]:
     if not base:
         return "", "", ""
     return f"{base}/v1", f"{base}/v1beta", f"{base}/upload/v1beta"
+
+
+def _gemini_model_name(value: Any) -> str:
+    return str(value or "").strip().lower()
+
+
+def _uses_thinking_level(model: Any) -> bool:
+    name = _gemini_model_name(model)
+    return "gemini-3" in name
+
+
+def _normalize_cached_content_name(value: Any) -> str:
+    name = str(value or "").strip()
+    if not name:
+        return ""
+    if name.startswith(("cachedContents/", "projects/")):
+        return name
+    return f"cachedContents/{name}"
 
 
 def _build_gemini_headers(
@@ -483,14 +495,7 @@ async def generate_chat_completion(
 
     system_instruction, contents = _openai_messages_to_gemini(payload.get("messages", []))
     generation_config: dict[str, Any] = {}
-    if resolved_effort == "instant":
-        generation_config["thinkingConfig"] = {"thinkingBudget": 0}
-    elif upstream_model.startswith("gemini-2.5") or "2.5" in upstream_model:
-        thinking_config = {
-            "thinkingBudget": THINKING_BUDGET_MAP.get(resolved_effort, -1)
-        }
-        generation_config["thinkingConfig"] = thinking_config
-    else:
+    if _uses_thinking_level(upstream_model) and resolved_effort != "instant":
         thinking_config = {
             "includeThoughts": True,
             "thinkingLevel": THINKING_LEVEL_MAP.get(resolved_effort, resolved_effort),
@@ -527,7 +532,7 @@ async def generate_chat_completion(
 
     cached_content = cfg.get("cached_content") or cfg.get("google_cached_content")
     if cached_content:
-        gemini_payload["cachedContent"] = cached_content
+        gemini_payload["cachedContent"] = _normalize_cached_content_name(cached_content)
 
     request_url = (
         f"{native_base}/models/{upstream_model}:streamGenerateContent?alt=sse"

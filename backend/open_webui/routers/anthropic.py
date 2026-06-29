@@ -30,7 +30,15 @@ log = logging.getLogger(__name__)
 
 DEFAULT_ANTHROPIC_VERSION = "2023-06-01"
 ALL_EFFORT_LEVELS = ["low", "medium", "high", "max"]
-ANTHROPIC_WEB_SEARCH_TOOL_TYPE = "web_search_20250305"
+MANUAL_THINKING_BUDGETS = {
+    "low": 1024,
+    "medium": 4096,
+    "high": 8192,
+    "max": 16384,
+}
+MIN_THINKING_BUDGET = 1024
+ANTHROPIC_WEB_SEARCH_TOOL_TYPE = "web_search_20260318"
+ANTHROPIC_WEB_FETCH_TOOL_TYPE = "web_fetch_20260318"
 DEEPSEEK_WEB_SEARCH_TOOL_TYPE = "web_search_20260209"
 
 DATA_URL_RE = re.compile(r"^data:(?P<mime>[^;]+);base64,(?P<data>.+)$", re.DOTALL)
@@ -59,6 +67,67 @@ def _normalize_effort(value: Optional[str]) -> str:
     if effort in ALL_EFFORT_LEVELS:
         return effort
     return "instant"
+
+
+def _model_name(value: Any) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", str(value or "").strip().lower()).strip("-")
+
+
+def _is_claude_opus_4_8(model: Any) -> bool:
+    return "claude-opus-4-8" in _model_name(model)
+
+
+def _is_claude_opus_4_7(model: Any) -> bool:
+    return "claude-opus-4-7" in _model_name(model)
+
+
+def _is_claude_adaptive_model(model: Any) -> bool:
+    name = _model_name(model)
+    return any(
+        marker in name
+        for marker in (
+            "claude-opus-4-8",
+            "claude-opus-4-7",
+            "claude-opus-4-6",
+            "claude-sonnet-4-6",
+        )
+    )
+
+
+def _claude_effort_for_api(model: Any, effort: str) -> str:
+    if (
+        _is_claude_opus_4_8(model) or _is_claude_opus_4_7(model)
+    ) and effort == "max":
+        return "xhigh"
+    return effort
+
+
+def _glm_effort_for_api(effort: str) -> str:
+    return "max" if effort == "max" else "high"
+
+
+def _is_claude_haiku_4_5(model: Any) -> bool:
+    return "claude-haiku-4-5" in _model_name(model)
+
+
+def _coerce_max_tokens(value: Any, default: int = 64000) -> int:
+    try:
+        tokens = int(value)
+    except (TypeError, ValueError):
+        return default
+    return tokens if tokens > 0 else default
+
+
+def _manual_thinking_budget(effort: str, max_tokens: int) -> tuple[int, int]:
+    max_tokens = max(max_tokens, MIN_THINKING_BUDGET * 2)
+    desired = MANUAL_THINKING_BUDGETS.get(
+        effort, MANUAL_THINKING_BUDGETS["low"]
+    )
+    budget = min(desired, max_tokens - MIN_THINKING_BUDGET)
+    budget = max(MIN_THINKING_BUDGET, budget)
+    if budget >= max_tokens:
+        max_tokens = budget + 1
+    return budget, max_tokens
 
 
 def _provider_family(value: Optional[str]) -> str:
@@ -315,18 +384,19 @@ def _append_anthropic_native_tools(
     )
     for tool in tools or []:
         if isinstance(tool, dict) and tool.get("type") == "web_search":
-            out.append({**tool, "type": web_search_type, "name": "web_search"})
+            if provider_family != "glm":
+                out.append({**tool, "type": web_search_type, "name": "web_search"})
             continue
         if (
             isinstance(tool, dict)
             and tool.get("type") == "web_fetch"
         ):
-            if provider_family != "deepseek":
-                out.append({**tool, "type": "web_fetch_20250910", "name": "web_fetch"})
+            if provider_family not in {"deepseek", "glm"}:
+                out.append({**tool, "type": ANTHROPIC_WEB_FETCH_TOOL_TYPE, "name": "web_fetch"})
             continue
         out.append(tool)
 
-    if web_search_enabled:
+    if web_search_enabled and provider_family != "glm":
         if not any(
             isinstance(tool, dict) and str(tool.get("type", "")).startswith("web_search")
             for tool in out
@@ -336,7 +406,7 @@ def _append_anthropic_native_tools(
             isinstance(tool, dict) and str(tool.get("type", "")).startswith("web_fetch")
             for tool in out
         ):
-            out.append({"type": "web_fetch_20250910", "name": "web_fetch"})
+            out.append({"type": ANTHROPIC_WEB_FETCH_TOOL_TYPE, "name": "web_fetch"})
     return out
 
 
@@ -877,16 +947,43 @@ async def generate_chat_completion(
     anthropic_payload: dict[str, Any] = {
         "model": upstream_model,
         "messages": anthropic_messages,
-        "max_tokens": payload.get("max_tokens", 64000),
+        "max_tokens": _coerce_max_tokens(payload.get("max_tokens"), 64000),
         "stream": stream,
         "metadata": {"user_id": str(user.id if user else "anonymous")},
     }
     if resolved_effort == "instant":
         if provider_family == "deepseek":
             anthropic_payload["thinking"] = {"type": "disabled"}
+        elif provider_family == "glm":
+            anthropic_payload["thinking"] = {"type": "disabled"}
     else:
-        anthropic_payload["thinking"] = {"type": "enabled"}
-        anthropic_payload["output_config"] = {"effort": resolved_effort}
+        if provider_family == "deepseek":
+            anthropic_payload["thinking"] = {"type": "enabled"}
+            anthropic_payload["output_config"] = {"effort": resolved_effort}
+        elif provider_family == "glm":
+            anthropic_payload["thinking"] = {"type": "enabled"}
+            anthropic_payload["reasoning_effort"] = _glm_effort_for_api(resolved_effort)
+        elif _is_claude_adaptive_model(upstream_model):
+            anthropic_payload["thinking"] = {
+                "type": "adaptive",
+                "display": "summarized",
+            }
+            anthropic_payload["output_config"] = {
+                "effort": _claude_effort_for_api(upstream_model, resolved_effort)
+            }
+        elif _is_claude_haiku_4_5(upstream_model):
+            budget_tokens, max_tokens = _manual_thinking_budget(
+                resolved_effort, anthropic_payload["max_tokens"]
+            )
+            anthropic_payload["max_tokens"] = max_tokens
+            anthropic_payload["thinking"] = {
+                "type": "enabled",
+                "budget_tokens": budget_tokens,
+                "display": "summarized",
+            }
+        else:
+            anthropic_payload["thinking"] = {"type": "enabled"}
+            anthropic_payload["output_config"] = {"effort": resolved_effort}
     if system_blocks:
         anthropic_payload["system"] = system_blocks
 
@@ -902,15 +999,7 @@ async def generate_chat_completion(
         if tool_choice:
             anthropic_payload["tool_choice"] = tool_choice
 
-    extra_beta = (
-        ["web-fetch-2025-09-10"]
-        if any(
-            isinstance(tool, dict) and str(tool.get("type", "")).startswith("web_fetch")
-            for tool in anthropic_tools
-        )
-        else None
-    )
-    headers = _build_anthropic_headers(key, cfg, user=user, extra_beta=extra_beta)
+    headers = _build_anthropic_headers(key, cfg, user=user)
 
     session = None
     response = None

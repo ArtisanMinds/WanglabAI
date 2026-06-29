@@ -127,7 +127,7 @@ def convert_tools_chat_to_responses(tools: Any) -> Any:
 
         tool_type = str(tool.get("type") or "")
         if tool_type.startswith("web_search"):
-            out.append({"type": "web_search"})
+            out.append({**tool, "type": "web_search"})
             continue
 
         out.append(tool)

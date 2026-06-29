@@ -132,6 +132,7 @@ def truncate_sources(
     messages: list,
     sources: list,
     files: list[dict] | None = None,
+    model_meta: dict | None = None,
 ) -> Tuple[list, Dict[str, Any]]:
     """
     Stage 1: Truncate file/source content to fit within the model's context budget.
@@ -143,7 +144,7 @@ def truncate_sources(
       - the (possibly truncated) sources list
       - a breakdown dict with per-source token info and truncation status
     """
-    max_ctx, _ = get_context_limits(model_id)
+    max_ctx, _ = get_context_limits(model_id, model_meta=model_meta)
 
     # Estimate current message tokens (without sources)
     file_tokens = estimate_files_token_budget(files)
@@ -254,6 +255,7 @@ def verify_and_trim_messages(
     model_id: str,
     messages: list,
     files: list[dict] | None = None,
+    model_meta: dict | None = None,
 ) -> Dict[str, Any]:
     """
     Stage 2: After source injection, verify final messages fit within
@@ -266,7 +268,7 @@ def verify_and_trim_messages(
       - estimated_tokens: final estimated tokens
       - truncated: whether any trimming happened
     """
-    max_ctx, rec_ctx = get_context_limits(model_id)
+    max_ctx, rec_ctx = get_context_limits(model_id, model_meta=model_meta)
 
     file_tokens = estimate_files_token_budget(files)
     final_tokens = estimate_message_tokens(messages, model_id, files)

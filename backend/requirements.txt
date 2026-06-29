@@ -29,7 +29,10 @@ peewee==3.19.0
 peewee-migrate==1.14.3
 
 pycrdt==0.12.47
-redis
+# 8.0.1 fixes a regression where async PubSub.listen() times out on an idle
+# channel, which made python-socketio's redis manager spam
+# "Cannot receive from redis... retrying" every ~5s. Do not drop below 8.0.1.
+redis==8.0.1
 
 APScheduler==3.11.2
 RestrictedPython==8.1

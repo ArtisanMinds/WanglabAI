@@ -15,6 +15,7 @@ ALLOWED_PROVIDER_MODES = {
     "gemini": {"instant", "low", "medium", "high"},
     "anthropic": {"instant", "low", "medium", "high", "max"},
     "deepseek": {"instant", "low", "medium", "high", "max"},
+    "glm": {"instant", "high", "max"},
     "responses": {"instant", "low", "medium", "high", "max"},
     "mix_think": {"instant", "think"},
 }
@@ -47,6 +48,7 @@ DEFAULT_PROVIDER_MODES = {
     "gemini": ["instant", "low", "medium", "high"],
     "anthropic": ["instant", "low", "medium", "high", "max"],
     "deepseek": ["instant", "low", "medium", "high", "max"],
+    "glm": ["instant", "high", "max"],
     "responses": ["instant", "low", "medium", "high", "max"],
     "mix_think": ["instant", "think"],
 }
@@ -56,6 +58,7 @@ _MODE_ALIASES: dict[str, str] = {
     "none": "instant",
     "xhigh": "max",
 }
+
 
 def _normalize_modes(provider: str, modes: list[str]) -> list[str]:
     allowed = ALLOWED_PROVIDER_MODES.get(provider, set())
@@ -106,9 +109,8 @@ def _build_anthropic_entry(parts: list[str]) -> Optional[dict[str, Any]]:
     display_name = _clean_part(parts[0])
     model_name, thinking_modes = _split_model_and_modes(parts[1])
     family = _provider_family(display_name)
-    thinking_modes = _normalize_modes(
-        "deepseek" if family == "deepseek" else "anthropic", thinking_modes
-    )
+    provider_mode = family if family in {"deepseek", "glm"} else "anthropic"
+    thinking_modes = _normalize_modes(provider_mode, thinking_modes)
 
     if not display_name or not model_name or not thinking_modes:
         return None
