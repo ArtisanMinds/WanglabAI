@@ -2,6 +2,7 @@ import logging
 import os
 import shutil
 import asyncio
+import time
 
 import uuid
 from typing import List, Optional, Union
@@ -1668,6 +1669,50 @@ def process_file(
 
     if file:
         try:
+            last_progress_update = {"at": 0.0, "phase": None, "mineru_status": None}
+
+            def update_processing_progress(progress: dict):
+                phase = progress.get("phase", "processing")
+                mineru_status = progress.get("mineru_status")
+                now = time.monotonic()
+                is_terminal = phase in ("completed", "failed") or mineru_status in (
+                    "completed",
+                    "failed",
+                )
+                phase_changed = (
+                    phase != last_progress_update["phase"]
+                    or mineru_status != last_progress_update["mineru_status"]
+                )
+
+                if (
+                    not is_terminal
+                    and not phase_changed
+                    and now - last_progress_update["at"] < 1
+                ):
+                    return
+
+                last_progress_update["at"] = now
+                last_progress_update["phase"] = phase
+                last_progress_update["mineru_status"] = mineru_status
+
+                update = {
+                    "status": "processing",
+                    "phase": phase,
+                    "progress": progress.get("progress", 0),
+                    "completed_pages": progress.get("completed_pages", 0),
+                    "total_pages": progress.get("total_pages", 0),
+                    "queued_ahead": progress.get("queued_ahead"),
+                    "mineru_task_id": progress.get("mineru_task_id"),
+                    "mineru_status": progress.get("mineru_status"),
+                }
+                with get_db() as session:
+                    Files.update_file_data_by_id(file.id, update, db=session)
+
+            Files.update_file_data_by_id(
+                file.id,
+                {"status": "processing", "phase": "preparing", "progress": 0},
+                db=db,
+            )
 
             collection_name = form_data.collection_name
 
@@ -1770,6 +1815,7 @@ def process_file(
                         MINERU_API_KEY=request.app.state.config.MINERU_API_KEY,
                         MINERU_API_TIMEOUT=request.app.state.config.MINERU_API_TIMEOUT,
                         MINERU_PARAMS=request.app.state.config.MINERU_PARAMS,
+                        progress_callback=update_processing_progress,
                     )
                     docs = loader.load(
                         file.filename, file.meta.get("content_type"), file_path
@@ -1818,7 +1864,11 @@ def process_file(
             hash = calculate_sha256_string(text_content)
 
             if request.app.state.config.BYPASS_EMBEDDING_AND_RETRIEVAL:
-                Files.update_file_data_by_id(file.id, {"status": "completed"}, db=db)
+                Files.update_file_data_by_id(
+                    file.id,
+                    {"status": "completed", "phase": "completed", "progress": 100},
+                    db=db,
+                )
                 Files.update_file_hash_by_id(file.id, hash, db=db)
                 return {
                     "status": True,
@@ -1861,7 +1911,11 @@ def process_file(
 
                             Files.update_file_data_by_id(
                                 file.id,
-                                {"status": "completed"},
+                                {
+                                    "status": "completed",
+                                    "phase": "completed",
+                                    "progress": 100,
+                                },
                                 db=session,
                             )
                             Files.update_file_hash_by_id(file.id, hash, db=session)
@@ -1883,7 +1937,7 @@ def process_file(
             with get_db() as session:
                 Files.update_file_data_by_id(
                     file.id,
-                    {"status": "failed"},
+                    {"status": "failed", "phase": "failed"},
                     db=session,
                 )
                 # Clear the hash so the file can be re-uploaded after fixing the issue

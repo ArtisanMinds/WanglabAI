@@ -81,11 +81,25 @@ def _is_claude_opus_4_7(model: Any) -> bool:
     return "claude-opus-4-7" in _model_name(model)
 
 
+def _is_claude_sonnet_5(model: Any) -> bool:
+    return "claude-sonnet-5" in _model_name(model)
+
+
+def _is_deepseek_v4(model: Any) -> bool:
+    return "deepseek-v4" in _model_name(model)
+
+
+def _is_glm_5_2(model: Any) -> bool:
+    name = _model_name(model)
+    return "glm-5-2" in name or "glm-5-2" in name.replace("52", "5-2")
+
+
 def _is_claude_adaptive_model(model: Any) -> bool:
     name = _model_name(model)
     return any(
         marker in name
         for marker in (
+            "claude-fable-5",
             "claude-opus-4-8",
             "claude-opus-4-7",
             "claude-opus-4-6",
@@ -102,8 +116,32 @@ def _claude_effort_for_api(model: Any, effort: str) -> str:
     return effort
 
 
-def _glm_effort_for_api(effort: str) -> str:
+def _claude_stop_reason_to_openai(stop_reason: Any) -> str:
+    return {
+        "end_turn": "stop",
+        "stop_sequence": "stop",
+        "max_tokens": "length",
+        "model_context_window_exceeded": "length",
+        "tool_use": "tool_calls",
+        "pause_turn": "stop",
+        "refusal": "content_filter",
+    }.get(str(stop_reason or ""), "stop")
+
+
+def _limited_high_max_effort_for_api(effort: str) -> str:
     return "max" if effort == "max" else "high"
+
+
+def _deepseek_effort_for_api(model: Any, effort: str) -> str:
+    if _is_deepseek_v4(model):
+        return _limited_high_max_effort_for_api(effort)
+    return effort
+
+
+def _glm_effort_for_api(model: Any, effort: str) -> str:
+    if _is_glm_5_2(model):
+        return _limited_high_max_effort_for_api(effort)
+    return effort
 
 
 def _is_claude_haiku_4_5(model: Any) -> bool:
@@ -278,6 +316,18 @@ async def _openai_messages_to_anthropic(
 ) -> tuple[list[dict], list[dict]]:
     system_blocks: list[dict] = []
     anthropic_messages: list[dict] = []
+    pending_tool_results: list[dict] = []
+
+    def flush_tool_results() -> None:
+        nonlocal pending_tool_results
+        if pending_tool_results:
+            anthropic_messages.append(
+                {
+                    "role": "user",
+                    "content": pending_tool_results,
+                }
+            )
+            pending_tool_results = []
 
     for message in messages or []:
         if not isinstance(message, dict):
@@ -297,19 +347,16 @@ async def _openai_messages_to_anthropic(
             tool_output = content
             if not isinstance(tool_output, str):
                 tool_output = json.dumps(tool_output, ensure_ascii=False, default=str)
-            anthropic_messages.append(
+            pending_tool_results.append(
                 {
-                    "role": "user",
-                    "content": [
-                        {
-                            "type": "tool_result",
-                            "tool_use_id": str(tool_call_id),
-                            "content": str(tool_output or ""),
-                        }
-                    ],
+                    "type": "tool_result",
+                    "tool_use_id": str(tool_call_id),
+                    "content": str(tool_output or ""),
                 }
             )
             continue
+
+        flush_tool_results()
 
         blocks = await _content_to_anthropic_blocks(content)
         if role == "assistant":
@@ -342,7 +389,161 @@ async def _openai_messages_to_anthropic(
                 }
             )
 
+    flush_tool_results()
+    anthropic_messages = _repair_anthropic_tool_results(anthropic_messages)
     return system_blocks, anthropic_messages
+
+
+def _block_text(block: Any) -> str:
+    if not isinstance(block, dict):
+        return str(block)
+    block_type = block.get("type")
+    if block_type == "text":
+        return str(block.get("text") or "")
+    if block_type == "tool_result":
+        return str(block.get("content") or "")
+    return ""
+
+
+def _fallback_text_from_blocks(blocks: list[dict]) -> str:
+    text = "\n".join(filter(None, (_block_text(block).strip() for block in blocks)))
+    return text or "Tool call did not complete."
+
+
+def _strip_orphan_tool_results(blocks: list[dict]) -> list[dict]:
+    tool_results = [
+        block
+        for block in blocks
+        if isinstance(block, dict) and block.get("type") == "tool_result"
+    ]
+    other_blocks = [
+        block
+        for block in blocks
+        if not (isinstance(block, dict) and block.get("type") == "tool_result")
+    ]
+    if not tool_results:
+        return blocks
+    fallback_text = _fallback_text_from_blocks(tool_results).strip()
+    return [
+        *other_blocks,
+        *([{"type": "text", "text": fallback_text}] if fallback_text else []),
+    ]
+
+
+def _repair_anthropic_tool_results(messages: list[dict]) -> list[dict]:
+    """Keep Anthropic tool_use/tool_result adjacency valid before dispatch.
+
+    OpenAI chat history may contain several consecutive `tool` messages, while
+    Anthropic requires all results for an assistant turn to be in the very next
+    user message. It also rejects dangling tool_use blocks from interrupted
+    generations, so incomplete turns are downgraded to text instead of being sent
+    upstream as invalid tool calls.
+    """
+    repaired: list[dict] = []
+    index = 0
+
+    while index < len(messages):
+        message = messages[index]
+        content = message.get("content") if isinstance(message, dict) else None
+        if not isinstance(content, list):
+            repaired.append(message)
+            index += 1
+            continue
+
+        if message.get("role") != "assistant":
+            repaired.append({**message, "content": _strip_orphan_tool_results(content)})
+            index += 1
+            continue
+
+        tool_uses = [
+            block
+            for block in content
+            if isinstance(block, dict) and block.get("type") == "tool_use" and block.get("id")
+        ]
+        if not tool_uses:
+            repaired.append(message)
+            index += 1
+            continue
+
+        next_message = messages[index + 1] if index + 1 < len(messages) else None
+        next_content = (
+            next_message.get("content")
+            if isinstance(next_message, dict) and next_message.get("role") == "user"
+            else None
+        )
+        tool_results = [
+            block
+            for block in (next_content or [])
+            if isinstance(block, dict) and block.get("type") == "tool_result"
+        ]
+        result_ids = {str(block.get("tool_use_id") or "") for block in tool_results}
+        required_ids = {str(block["id"]) for block in tool_uses}
+
+        if required_ids and required_ids.issubset(result_ids):
+            repaired.append(message)
+            if isinstance(next_content, list):
+                ordered_results = [
+                    block
+                    for block in tool_results
+                    if str(block.get("tool_use_id") or "") in required_ids
+                ]
+                other_blocks = [
+                    block
+                    for block in next_content
+                    if not (isinstance(block, dict) and block.get("type") == "tool_result")
+                ]
+                extra_results = [
+                    block
+                    for block in tool_results
+                    if str(block.get("tool_use_id") or "") not in required_ids
+                ]
+                extra_text = _fallback_text_from_blocks(extra_results).strip()
+                repaired.append(
+                    {
+                        **next_message,
+                        "content": [
+                            *ordered_results,
+                            *other_blocks,
+                            *([{"type": "text", "text": extra_text}] if extra_text else []),
+                        ],
+                    }
+                )
+                index += 2
+                continue
+
+        text_blocks = [block for block in content if block not in tool_uses]
+        if not text_blocks:
+            names = ", ".join(
+                str(block.get("name") or block.get("id") or "tool") for block in tool_uses
+            )
+            text_blocks = [
+                {
+                    "type": "text",
+                    "text": f"Previous tool call did not complete: {names}.",
+                }
+            ]
+        repaired.append({**message, "content": text_blocks})
+
+        if isinstance(next_content, list):
+            fallback_text = _fallback_text_from_blocks(next_content).strip()
+            if fallback_text:
+                repaired.append(
+                    {
+                        **next_message,
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": fallback_text,
+                            }
+                        ],
+                    }
+                )
+            index += 2
+            continue
+
+        index += 1
+
+    return repaired
 
 
 def _openai_tools_to_anthropic(tools: list[dict]) -> list[dict]:
@@ -446,6 +647,8 @@ def _openai_tool_choice_to_anthropic(tool_choice: Any) -> Optional[dict]:
         value = tool_choice.strip().lower()
         if value == "auto":
             return {"type": "auto"}
+        if value == "none":
+            return {"type": "none"}
         if value in ("any", "required"):
             return {"type": "any"}
         return None
@@ -454,6 +657,16 @@ def _openai_tool_choice_to_anthropic(tool_choice: Any) -> Optional[dict]:
         if isinstance(function, dict) and function.get("name"):
             return {"type": "tool", "name": str(function["name"])}
     return None
+
+
+def _compatible_tool_choice_for_claude_thinking(
+    tool_choice: Optional[dict], effort: str, provider_family: str
+) -> Optional[dict]:
+    if not tool_choice or effort == "instant" or provider_family in {"deepseek", "glm"}:
+        return tool_choice
+    if tool_choice.get("type") in {"any", "tool"}:
+        return {"type": "auto"}
+    return tool_choice
 
 
 def _search_query_from_input(input_data: Any) -> str:
@@ -607,6 +820,7 @@ async def _anthropic_stream_to_openai(
 
     prompt_tokens: Optional[int] = None
     completion_tokens: Optional[int] = None
+    done_sent = False
 
     async for raw in response.content.iter_any():
         if not raw:
@@ -642,11 +856,16 @@ async def _anthropic_stream_to_openai(
                 continue
 
             if event_type == "error" or event.get("error"):
-                yield _openai_error_chunk(
-                    stream_id, model, event.get("error") or event
-                ).encode()
-                yield b"data: [DONE]\n\n"
+                if not done_sent:
+                    yield _openai_error_chunk(
+                        stream_id, model, event.get("error") or event
+                    ).encode()
+                    yield b"data: [DONE]\n\n"
+                    done_sent = True
                 return
+
+            if done_sent:
+                continue
 
             if event_type == "message_start":
                 usage = event.get("message", {}).get("usage") or {}
@@ -755,6 +974,12 @@ async def _anthropic_stream_to_openai(
                         yield _openai_chunk(stream_id, model, content=text).encode()
                     continue
 
+                if delta_type == "refusal_delta":
+                    refusal = delta.get("refusal") or ""
+                    if refusal:
+                        yield _openai_chunk(stream_id, model, content=refusal).encode()
+                    continue
+
                 if delta_type == "input_json_delta":
                     partial_json = delta.get("partial_json") or ""
                     tool_info = (
@@ -781,11 +1006,7 @@ async def _anthropic_stream_to_openai(
                 if isinstance(usage, dict) and usage.get("output_tokens") is not None:
                     completion_tokens = int(usage.get("output_tokens") or 0)
 
-                finish_reason = {
-                    "end_turn": "stop",
-                    "max_tokens": "length",
-                    "tool_use": "tool_calls",
-                }.get(delta.get("stop_reason"), "stop")
+                finish_reason = _claude_stop_reason_to_openai(delta.get("stop_reason"))
 
                 usage_payload = None
                 if prompt_tokens is not None and completion_tokens is not None:
@@ -825,10 +1046,13 @@ async def _anthropic_stream_to_openai(
                             },
                         },
                     ).encode()
-                yield b"data: [DONE]\n\n"
-                return
+                if not done_sent:
+                    yield b"data: [DONE]\n\n"
+                    done_sent = True
+                continue
 
-    yield b"data: [DONE]\n\n"
+    if not done_sent:
+        yield b"data: [DONE]\n\n"
 
 
 def _anthropic_response_to_openai(response_data: dict, model: str) -> dict:
@@ -843,6 +1067,9 @@ def _anthropic_response_to_openai(response_data: dict, model: str) -> dict:
         block_type = block.get("type", "")
         if block_type == "text":
             content_text += str(block.get("text") or "")
+            continue
+        if block_type == "refusal":
+            content_text += str(block.get("refusal") or "")
             continue
         if block_type == "thinking":
             reasoning_text += str(block.get("thinking") or "")
@@ -876,11 +1103,7 @@ def _anthropic_response_to_openai(response_data: dict, model: str) -> dict:
     if tool_calls:
         message["tool_calls"] = tool_calls
 
-    finish_reason = {
-        "end_turn": "stop",
-        "max_tokens": "length",
-        "tool_use": "tool_calls",
-    }.get(response_data.get("stop_reason"), "stop")
+    finish_reason = _claude_stop_reason_to_openai(response_data.get("stop_reason"))
 
     return {
         "id": response_data.get("id", f"chatcmpl-{uuid.uuid4().hex[:12]}"),
@@ -956,18 +1179,25 @@ async def generate_chat_completion(
             anthropic_payload["thinking"] = {"type": "disabled"}
         elif provider_family == "glm":
             anthropic_payload["thinking"] = {"type": "disabled"}
+        elif _is_claude_sonnet_5(upstream_model):
+            anthropic_payload["thinking"] = {"type": "disabled"}
     else:
         if provider_family == "deepseek":
             anthropic_payload["thinking"] = {"type": "enabled"}
-            anthropic_payload["output_config"] = {"effort": resolved_effort}
+            anthropic_payload["output_config"] = {
+                "effort": _deepseek_effort_for_api(upstream_model, resolved_effort)
+            }
         elif provider_family == "glm":
             anthropic_payload["thinking"] = {"type": "enabled"}
-            anthropic_payload["reasoning_effort"] = _glm_effort_for_api(resolved_effort)
-        elif _is_claude_adaptive_model(upstream_model):
-            anthropic_payload["thinking"] = {
-                "type": "adaptive",
-                "display": "summarized",
+            anthropic_payload["reasoning_effort"] = _glm_effort_for_api(
+                upstream_model, resolved_effort
+            )
+        elif _is_claude_sonnet_5(upstream_model):
+            anthropic_payload["output_config"] = {
+                "effort": _claude_effort_for_api(upstream_model, resolved_effort)
             }
+        elif _is_claude_adaptive_model(upstream_model):
+            anthropic_payload["thinking"] = {"type": "adaptive"}
             anthropic_payload["output_config"] = {
                 "effort": _claude_effort_for_api(upstream_model, resolved_effort)
             }
@@ -996,6 +1226,9 @@ async def generate_chat_completion(
     if anthropic_tools:
         anthropic_payload["tools"] = anthropic_tools
         tool_choice = _openai_tool_choice_to_anthropic(payload.get("tool_choice"))
+        tool_choice = _compatible_tool_choice_for_claude_thinking(
+            tool_choice, resolved_effort, provider_family
+        )
         if tool_choice:
             anthropic_payload["tool_choice"] = tool_choice
 

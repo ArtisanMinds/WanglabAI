@@ -4,7 +4,7 @@ import requests
 import logging
 import tempfile
 import zipfile
-from typing import List, Optional
+from typing import Callable, List, Optional
 from langchain_core.documents import Document
 from fastapi import HTTPException, status
 
@@ -27,20 +27,22 @@ class MinerULoader:
         api_key: str = "",
         params: dict = None,
         timeout: Optional[int] = 300,
+        progress_callback: Optional[Callable[[dict], None]] = None,
     ):
         self.file_path = file_path
         self.api_mode = api_mode.lower()
         self.api_url = api_url.rstrip("/")
         self.api_key = api_key
         self.timeout = timeout
+        self.progress_callback = progress_callback
 
         # Parse params dict with defaults
-        self.params = params or {}
-        self.enable_ocr = params.get("enable_ocr", False)
-        self.enable_formula = params.get("enable_formula", True)
-        self.enable_table = params.get("enable_table", True)
-        self.language = params.get("language", "en")
-        self.model_version = params.get("model_version", "pipeline")
+        self.params = dict(params or {})
+        self.enable_ocr = self.params.get("enable_ocr", False)
+        self.enable_formula = self.params.get("enable_formula", True)
+        self.enable_table = self.params.get("enable_table", True)
+        self.language = self.params.get("language", "en")
+        self.model_version = self.params.get("model_version", "pipeline")
 
         self.page_ranges = self.params.pop("page_ranges", "")
 
@@ -70,18 +72,19 @@ class MinerULoader:
 
     def _load_local_api(self) -> List[Document]:
         """
-        Load document using Local API (synchronous).
-        Posts file to /file_parse endpoint and gets immediate response.
+        Load document using Local API.
+        Uses MinerU's async task endpoints so OpenWebUI can surface queue and
+        page-processing progress while the request is running.
         """
         log.info(f"Using MinerU Local API at {self.api_url}")
 
         filename = os.path.basename(self.file_path)
 
         # Build form data for Local API
-        form_data = {
+        form_data = self._encode_form_data({
             **self.params,
             "return_md": "true",
-        }
+        })
 
         # Page ranges (Local API uses start_page_id and end_page_id)
         if self.page_ranges:
@@ -92,53 +95,7 @@ class MinerULoader:
                 "Consider using start_page_id/end_page_id parameters if needed."
             )
 
-        try:
-            with open(self.file_path, "rb") as f:
-                files = {"files": (filename, f, "application/octet-stream")}
-
-                log.info(f"Sending file to MinerU Local API: {filename}")
-                log.debug(f"Local API parameters: {form_data}")
-
-                response = requests.post(
-                    f"{self.api_url}/file_parse",
-                    data=form_data,
-                    files=files,
-                    timeout=self.timeout,
-                )
-                response.raise_for_status()
-
-        except FileNotFoundError:
-            raise HTTPException(
-                status.HTTP_404_NOT_FOUND, detail=f"File not found: {self.file_path}"
-            )
-        except requests.Timeout:
-            raise HTTPException(
-                status.HTTP_504_GATEWAY_TIMEOUT,
-                detail="MinerU Local API request timed out",
-            )
-        except requests.HTTPError as e:
-            error_detail = f"MinerU Local API request failed: {e}"
-            if e.response is not None:
-                try:
-                    error_data = e.response.json()
-                    error_detail += f" - {error_data}"
-                except:
-                    error_detail += f" - {e.response.text}"
-            raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=error_detail)
-        except Exception as e:
-            raise HTTPException(
-                status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Error calling MinerU Local API: {str(e)}",
-            )
-
-        # Parse response
-        try:
-            result = response.json()
-        except ValueError as e:
-            raise HTTPException(
-                status.HTTP_502_BAD_GATEWAY,
-                detail=f"Invalid JSON response from MinerU Local API: {e}",
-            )
+        result = self._submit_and_wait_local_task(filename, form_data)
 
         # Extract markdown content from response
         if "results" not in result:
@@ -176,6 +133,141 @@ class MinerULoader:
 
         return [Document(page_content=markdown_content, metadata=metadata)]
 
+    def _submit_and_wait_local_task(self, filename: str, form_data):
+        try:
+            with open(self.file_path, "rb") as f:
+                files = {"files": (filename, f, "application/octet-stream")}
+
+                log.info(f"Submitting file to MinerU Local API: {filename}")
+                log.debug(f"Local API parameters: {form_data}")
+
+                response = requests.post(
+                    f"{self.api_url}/tasks",
+                    data=form_data,
+                    files=files,
+                    timeout=min(self.timeout or 300, 60),
+                )
+
+            if response.status_code in (404, 405):
+                return self._load_local_api_sync(filename, form_data)
+
+            response.raise_for_status()
+            task = response.json()
+            task_id = task.get("task_id")
+            if not task_id:
+                raise HTTPException(
+                    status.HTTP_502_BAD_GATEWAY,
+                    detail="MinerU Local API task response missing task_id",
+                )
+
+            self._emit_progress(task)
+            deadline = time.monotonic() + (self.timeout or 300)
+            last_status = task
+
+            while time.monotonic() < deadline:
+                status_response = requests.get(
+                    f"{self.api_url}/tasks/{task_id}",
+                    timeout=15,
+                )
+                status_response.raise_for_status()
+                last_status = status_response.json()
+                self._emit_progress(last_status)
+
+                task_status = last_status.get("status")
+                if task_status == "completed":
+                    result_response = requests.get(
+                        f"{self.api_url}/tasks/{task_id}/result",
+                        timeout=self.timeout,
+                    )
+                    result_response.raise_for_status()
+                    return result_response.json()
+
+                if task_status == "failed":
+                    raise HTTPException(
+                        status.HTTP_400_BAD_REQUEST,
+                        detail=f"MinerU Local API task failed: {last_status.get('error')}",
+                    )
+
+                time.sleep(1)
+
+            raise HTTPException(
+                status.HTTP_504_GATEWAY_TIMEOUT,
+                detail=f"MinerU Local API task timed out: {last_status}",
+            )
+
+        except FileNotFoundError:
+            raise HTTPException(
+                status.HTTP_404_NOT_FOUND, detail=f"File not found: {self.file_path}"
+            )
+        except requests.Timeout:
+            raise HTTPException(
+                status.HTTP_504_GATEWAY_TIMEOUT,
+                detail="MinerU Local API request timed out",
+            )
+        except requests.HTTPError as e:
+            error_detail = f"MinerU Local API request failed: {e}"
+            if e.response is not None:
+                try:
+                    error_data = e.response.json()
+                    error_detail += f" - {error_data}"
+                except Exception:
+                    error_detail += f" - {e.response.text}"
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=error_detail)
+        except HTTPException:
+            raise
+        except Exception as e:
+            raise HTTPException(
+                status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"Error calling MinerU Local API: {str(e)}",
+            )
+
+    def _load_local_api_sync(self, filename: str, form_data):
+        with open(self.file_path, "rb") as f:
+            files = {"files": (filename, f, "application/octet-stream")}
+            response = requests.post(
+                f"{self.api_url}/file_parse",
+                data=form_data,
+                files=files,
+                timeout=self.timeout,
+            )
+            response.raise_for_status()
+
+        try:
+            return response.json()
+        except ValueError as e:
+            raise HTTPException(
+                status.HTTP_502_BAD_GATEWAY,
+                detail=f"Invalid JSON response from MinerU Local API: {e}",
+            )
+
+    def _emit_progress(self, task_status: dict):
+        if self.progress_callback is None:
+            return
+
+        progress = task_status.get("progress") or {}
+        mineru_status = task_status.get("status")
+        phase = progress.get("phase")
+        if mineru_status == "pending":
+            phase = "waiting"
+        elif mineru_status == "completed":
+            phase = "completed"
+        elif mineru_status == "failed":
+            phase = "failed"
+        elif not phase:
+            phase = "processing"
+
+        self.progress_callback(
+            {
+                "phase": phase,
+                "progress": progress.get("percent", 0),
+                "completed_pages": progress.get("completed_pages", 0),
+                "total_pages": progress.get("total_pages", 0),
+                "queued_ahead": task_status.get("queued_ahead"),
+                "mineru_task_id": task_status.get("task_id"),
+                "mineru_status": mineru_status,
+            }
+        )
+
     def _load_cloud_api(self) -> List[Document]:
         """
         Load document using Cloud API (asynchronous).
@@ -209,6 +301,21 @@ class MinerULoader:
         }
 
         return [Document(page_content=markdown_content, metadata=metadata)]
+
+    def _encode_form_data(self, data: dict) -> list[tuple[str, str]]:
+        form_data = []
+
+        for key, value in data.items():
+            if value is None:
+                continue
+
+            values = value if isinstance(value, (list, tuple)) else [value]
+            for item in values:
+                if isinstance(item, bool):
+                    item = "true" if item else "false"
+                form_data.append((key, str(item)))
+
+        return form_data
 
     def _request_upload_url(self, filename: str) -> tuple:
         """

@@ -100,6 +100,21 @@ known_source_ext = [
     "toml",
 ]
 
+mineru_supported_ext = [
+    "pdf",
+    "png",
+    "jpeg",
+    "jp2",
+    "webp",
+    "gif",
+    "bmp",
+    "jpg",
+    "tiff",
+    "docx",
+    "pptx",
+    "xlsx",
+]
+
 
 class TikaLoader:
     def __init__(self, url, file_path, mime_type=None, extract_images=None):
@@ -419,9 +434,7 @@ class Loader:
                     azure_credential=DefaultAzureCredential(),
                     api_model=self.kwargs.get("DOCUMENT_INTELLIGENCE_MODEL"),
                 )
-        elif self.engine == "mineru" and file_ext in [
-            "pdf"
-        ]:  # MinerU currently only supports PDF
+        elif self.engine == "mineru" and file_ext in mineru_supported_ext:
 
             mineru_timeout = self.kwargs.get("MINERU_API_TIMEOUT", 300)
             if mineru_timeout:
@@ -437,6 +450,7 @@ class Loader:
                 api_key=self.kwargs.get("MINERU_API_KEY", ""),
                 params=self.kwargs.get("MINERU_PARAMS", {}),
                 timeout=mineru_timeout,
+                progress_callback=self.kwargs.get("progress_callback"),
             )
         elif (
             self.engine == "mistral_ocr"

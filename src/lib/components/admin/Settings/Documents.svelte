@@ -711,7 +711,7 @@
 								<div class="text-xs font-medium">
 									<Tooltip
 										content={$i18n.t(
-											'Advanced parameters for MinerU parsing (enable_ocr, enable_formula, enable_table, language, model_version, page_ranges)'
+											'Advanced parameters for MinerU parsing (backend, parse_method, formula_enable, table_enable, lang_list, start_page_id, end_page_id)'
 										)}
 										placement="top-start"
 									>

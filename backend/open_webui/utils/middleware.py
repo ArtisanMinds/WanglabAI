@@ -54,6 +54,7 @@ from open_webui.utils.webhook import post_webhook
 from open_webui.utils.files import (
     convert_markdown_base64_images,
     convert_markdown_external_images_to_local,
+    convert_markdown_generated_images_to_local,
     ensure_image_download_links,
     get_image_data,
     get_file_url_from_base64,
@@ -557,38 +558,205 @@ def process_assistant_output_images(
         "chat_id": metadata.get("chat_id"),
         "message_id": metadata.get("message_id"),
     }
+    image_messages = []
 
-    for item in output or []:
-        if item.get("type") != "message":
+    for item in list(output or []):
+        if not isinstance(item, dict):
             continue
 
+        if item.get("type") != "message":
+            if item.get("_generated_image_normalized"):
+                continue
+            markdown_parts = []
+            if isinstance(item.get("images"), list):
+                markdown_parts.extend(
+                    filter(
+                        None,
+                        [
+                            image_part_to_markdown(
+                                request, image, img_metadata, user
+                            )
+                            for image in item["images"]
+                        ],
+                    )
+                )
+            item_markdown = image_part_to_markdown(request, item, img_metadata, user)
+            if item_markdown:
+                markdown_parts.append(item_markdown)
+            markdown = "\n\n".join(markdown_parts).strip()
+            if markdown:
+                item["_generated_image_normalized"] = True
+                image_messages.append(
+                    {
+                        "type": "message",
+                        "id": output_id("msg"),
+                        "status": "completed",
+                        "role": "assistant",
+                        "content": [{"type": "output_text", "text": markdown}],
+                        "_generated_images": True,
+                    }
+                )
+                changed = True
+            continue
+
+        new_content = []
+        content_changed = False
         for part in item.get("content", []):
-            if part.get("type") != "output_text" or not part.get("text"):
+            if not isinstance(part, dict):
+                new_content.append(part)
                 continue
 
-            text = convert_markdown_base64_images(
-                request,
-                part["text"],
-                img_metadata,
-                user,
-            )
-
-            if localize_external:
-                text = convert_markdown_external_images_to_local(
+            if part.get("type") == "output_text" and part.get("text"):
+                text = convert_markdown_base64_images(
+                    request,
+                    part["text"],
+                    img_metadata,
+                    user,
+                )
+                text = convert_markdown_generated_images_to_local(
                     request,
                     text,
                     img_metadata,
                     user,
                 )
 
-            if add_download_links:
-                text = ensure_image_download_links(text)
+                if localize_external:
+                    text = convert_markdown_external_images_to_local(
+                        request,
+                        text,
+                        img_metadata,
+                        user,
+                    )
 
-            if text != part["text"]:
-                part["text"] = text
-                changed = True
+                if add_download_links:
+                    text = ensure_image_download_links(text)
+
+                if text != part["text"]:
+                    part = {**part, "text": text}
+                    changed = True
+                    content_changed = True
+
+                new_content.append(part)
+                continue
+
+            if part.get("type") in {"image", "image_url", "output_image"} or any(
+                key in part for key in ("b64_json", "base64", "data")
+            ):
+                markdown = image_part_to_markdown(request, part, img_metadata, user)
+                if markdown:
+                    new_content.append({"type": "output_text", "text": markdown})
+                    changed = True
+                    content_changed = True
+                    continue
+
+            new_content.append(part)
+
+        if content_changed:
+            item["content"] = new_content
+
+    if image_messages:
+        output.extend(image_messages)
 
     return changed
+
+
+def _local_image_markdown(url: str, alt_text: str = "Generated Image") -> str:
+    if not url:
+        return ""
+    return ensure_image_download_links(f"![{alt_text}]({url})")
+
+
+def localize_generated_image_url(
+    request: Request,
+    url: str,
+    metadata: dict,
+    user: UserModel,
+) -> str | None:
+    if not url:
+        return None
+    if "/api/v1/files/" in url:
+        return url
+    if url.startswith("data:image/"):
+        return get_image_url_from_base64(request, url, metadata, user)
+    if url.startswith("http://") or url.startswith("https://"):
+        try:
+            image_data, content_type = get_image_data(url)
+            if image_data is not None and content_type:
+                _, local_url = upload_image(
+                    request,
+                    image_data,
+                    content_type,
+                    {
+                        "chat_id": metadata.get("chat_id"),
+                        "message_id": metadata.get("message_id"),
+                    },
+                    user,
+                )
+                return local_url
+        except Exception as e:
+            log.warning(f"Failed to localize generated image {url[:100]}: {e}")
+    return url
+
+
+def image_part_to_markdown(
+    request: Request,
+    part: dict,
+    metadata: dict,
+    user: UserModel,
+) -> str:
+    if not isinstance(part, dict):
+        return ""
+
+    url = part.get("url") or part.get("image_url")
+    if isinstance(url, dict):
+        url = url.get("url")
+
+    encoded = (
+        part.get("b64_json")
+        or part.get("base64")
+        or part.get("data")
+        or part.get("result")
+    )
+    if not url and isinstance(encoded, str):
+        if encoded.startswith("data:image/"):
+            url = encoded
+        else:
+            mime_type = (
+                part.get("media_type")
+                or part.get("mime_type")
+                or part.get("content_type")
+                or "image/png"
+            )
+            url = f"data:{mime_type};base64,{encoded}"
+
+    if not isinstance(url, str) or not url:
+        return ""
+
+    local_url = localize_generated_image_url(request, url, metadata, user)
+    return _local_image_markdown(local_url or url)
+
+
+def append_image_urls_to_output(output: list, image_urls: list[str]) -> bool:
+    if not image_urls:
+        return False
+
+    text = "\n\n".join(
+        _local_image_markdown(url) for url in image_urls if isinstance(url, str) and url
+    ).strip()
+    if not text:
+        return False
+
+    output.append(
+        {
+            "type": "message",
+            "id": output_id("msg"),
+            "status": "completed",
+            "role": "assistant",
+            "content": [{"type": "output_text", "text": text}],
+            "_generated_images": True,
+        }
+    )
+    return True
 
 
 def append_native_web_search_tool(form_data: dict) -> None:
@@ -1664,10 +1832,7 @@ def get_image_urls(delta_images, request, metadata, user) -> list[str]:
 
         if url.startswith("data:image/"):
             local_url = get_image_url_from_base64(request, url, metadata, user)
-        elif (
-            ENABLE_CHAT_RESPONSE_EXTERNAL_IMAGE_LOCALIZATION
-            and (url.startswith("http://") or url.startswith("https://"))
-        ):
+        elif url.startswith("http://") or url.startswith("https://"):
             try:
                 image_data, content_type = get_image_data(url)
                 if image_data is not None and content_type:
@@ -3098,8 +3263,11 @@ async def non_streaming_chat_response_handler(response, ctx):
                         response_output,
                         metadata,
                         user,
-                        localize_external=ENABLE_CHAT_RESPONSE_EXTERNAL_IMAGE_LOCALIZATION,
-                        add_download_links=ctx["is_image_model"],
+                        localize_external=(
+                            ctx["is_image_model"]
+                            or ENABLE_CHAT_RESPONSE_EXTERNAL_IMAGE_LOCALIZATION
+                        ),
+                        add_download_links=True,
                     )
                     if response_output_changed:
                         content = serialize_output(response_output)
@@ -3822,6 +3990,20 @@ async def streaming_chat_response_handler(response, ctx):
                                                 "data": {"files": message_files},
                                             }
                                         )
+                                        if append_image_urls_to_output(
+                                            output, image_urls
+                                        ):
+                                            await event_emitter(
+                                                {
+                                                    "type": "chat:completion",
+                                                    "data": {
+                                                        "content": serialize_output(
+                                                            output
+                                                        ),
+                                                        "output": output,
+                                                    },
+                                                }
+                                            )
 
                                     value = delta.get("content")
 
@@ -4667,6 +4849,15 @@ async def streaming_chat_response_handler(response, ctx):
                                 ],
                             }
 
+                            retry_budget = verify_and_trim_messages(
+                                model_id,
+                                new_form_data["messages"],
+                                files=(new_form_data.get("metadata") or {}).get("files"),
+                                model_meta=_model_meta_dict(model),
+                            )
+                            if retry_budget["truncated"]:
+                                new_form_data["messages"] = retry_budget["messages"]
+
                             res = await generate_chat_completion(
                                 request,
                                 new_form_data,
@@ -4692,8 +4883,11 @@ async def streaming_chat_response_handler(response, ctx):
                     output,
                     metadata,
                     user,
-                    localize_external=ENABLE_CHAT_RESPONSE_EXTERNAL_IMAGE_LOCALIZATION,
-                    add_download_links=ctx["is_image_model"],
+                    localize_external=(
+                        ctx["is_image_model"]
+                        or ENABLE_CHAT_RESPONSE_EXTERNAL_IMAGE_LOCALIZATION
+                    ),
+                    add_download_links=True,
                 )
 
                 # When realtime save is on, DB may already contain raw/base64 URLs

@@ -18,8 +18,10 @@ from open_webui.retrieval.web.utils import validate_url
 import logging
 import mimetypes
 import base64
+import ipaddress
 import io
 import re
+import urllib.parse
 
 import requests
 
@@ -28,12 +30,40 @@ log = logging.getLogger(__name__)
 BASE64_IMAGE_URL_PREFIX = re.compile(r"data:image/\w+;base64,", re.IGNORECASE)
 MARKDOWN_IMAGE_URL_PATTERN = re.compile(r"!\[(.*?)\]\((.+?)\)", re.IGNORECASE)
 MARKDOWN_ANY_LINK_PATTERN = re.compile(r"(!?)\[(.*?)\]\((.+?)\)", re.IGNORECASE)
+GENERATED_IMAGE_TEXT_MARKERS = (
+    "successfully generated image",
+    "generated image",
+    "已生成图像",
+)
+LOCALHOST_NAMES = {"localhost", "localhost.localdomain"}
+
+
+def validate_external_image_url(url: str):
+    if any(ch in url for ch in ("\\", "\t", "\n", "\r")):
+        raise ValueError("Invalid image URL")
+
+    parsed_url = urllib.parse.urlparse(url)
+    if parsed_url.scheme not in ("http", "https") or not parsed_url.hostname:
+        raise ValueError("Invalid image URL")
+
+    hostname = parsed_url.hostname.strip("[]").lower()
+    if hostname in LOCALHOST_NAMES or hostname.endswith(".localhost"):
+        raise ValueError("Invalid image URL")
+
+    try:
+        if not ipaddress.ip_address(hostname).is_global:
+            raise ValueError("Invalid image URL")
+    except ValueError as e:
+        if str(e) == "Invalid image URL":
+            raise
+
+    return True
 
 
 def get_image_data(data: str, headers=None):
     try:
         if data.startswith("http://") or data.startswith("https://"):
-            validate_url(data)
+            validate_external_image_url(data)
             if headers:
                 r = requests.get(data, headers=headers, allow_redirects=False, timeout=30)
             else:
@@ -103,7 +133,7 @@ def upload_image(request, image_data, content_type, metadata, user, db=None):
 def get_image_base64_from_url(url: str) -> Optional[str]:
     try:
         if url.startswith("http"):
-            validate_url(url)
+            validate_external_image_url(url)
             response = requests.get(url, allow_redirects=False, timeout=30)
             response.raise_for_status()
             image_data = response.content
@@ -203,7 +233,7 @@ def convert_markdown_external_images_to_local(
             return f"![{alt_text}]({local_url})" if prefix else f"[{alt_text}]({local_url})"
 
         try:
-            validate_url(url)
+            validate_external_image_url(url)
 
             response = requests.get(url, timeout=30, allow_redirects=False)
             response.raise_for_status()
@@ -240,6 +270,63 @@ def convert_markdown_external_images_to_local(
             return match.group(0)
 
     return MARKDOWN_ANY_LINK_PATTERN.sub(replace, content)
+
+
+def looks_like_generated_image_markdown(content: str) -> bool:
+    if not content:
+        return False
+
+    image_matches = list(MARKDOWN_IMAGE_URL_PATTERN.finditer(content))
+    if not image_matches:
+        return False
+
+    normalized = content.strip().lower()
+    if any(marker in normalized for marker in GENERATED_IMAGE_TEXT_MARKERS):
+        return True
+
+    content_without_images = MARKDOWN_IMAGE_URL_PATTERN.sub("", content).strip()
+    return not content_without_images
+
+
+def convert_markdown_generated_images_to_local(
+    request, content: str, metadata, user
+):
+    if not looks_like_generated_image_markdown(content):
+        return content
+
+    url_cache = {}
+
+    def replace(match):
+        alt_text = match.group(1)
+        url = match.group(2)
+
+        if not url.startswith("http://") and not url.startswith("https://"):
+            return match.group(0)
+        if "/api/v1/files/" in url:
+            return match.group(0)
+
+        if url in url_cache:
+            local_url = url_cache[url]
+            return f"![{alt_text}]({local_url})" if local_url else match.group(0)
+
+        try:
+            image_data, content_type = get_image_data(url)
+            if image_data is None or not content_type:
+                url_cache[url] = None
+                return match.group(0)
+
+            _, local_url = upload_image(
+                request, image_data, content_type, metadata, user
+            )
+            url_cache[url] = local_url
+            log.info(f"Localized generated image: {url[:80]}... -> {local_url}")
+            return f"![{alt_text}]({local_url})"
+        except Exception as e:
+            log.warning(f"Failed to localize generated image {url[:100]}: {e}")
+            url_cache[url] = None
+            return match.group(0)
+
+    return MARKDOWN_IMAGE_URL_PATTERN.sub(replace, content)
 
 
 _LOCAL_IMAGE_RE = re.compile(

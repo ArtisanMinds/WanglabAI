@@ -5,7 +5,11 @@ export const uploadFile = async (
 	token: string,
 	file: File,
 	metadata?: object | null,
-	process?: boolean | null
+	process?: boolean | null,
+	callbacks?: {
+		onUploadProgress?: (progress: { loaded: number; total: number; percent: number }) => void;
+		onProcessProgress?: (progress: Record<string, unknown>) => void;
+	}
 ) => {
 	const data = new FormData();
 	data.append('file', file);
@@ -20,23 +24,60 @@ export const uploadFile = async (
 
 	let error = null;
 
-	const res = await fetch(`${WEBUI_API_BASE_URL}/files/?${searchParams.toString()}`, {
-		method: 'POST',
-		headers: {
-			Accept: 'application/json',
-			authorization: `Bearer ${token}`
-		},
-		body: data
-	})
-		.then(async (res) => {
-			if (!res.ok) throw await res.json();
-			return res.json();
-		})
-		.catch((err) => {
-			error = err.detail || err.message;
-			console.error(err);
-			return null;
-		});
+	const res: any = await new Promise<any>((resolve) => {
+		const xhr = new XMLHttpRequest();
+		xhr.open('POST', `${WEBUI_API_BASE_URL}/files/?${searchParams.toString()}`);
+		xhr.setRequestHeader('Accept', 'application/json');
+		xhr.setRequestHeader('authorization', `Bearer ${token}`);
+
+		xhr.upload.onprogress = (event) => {
+			if (!event.lengthComputable) {
+				return;
+			}
+
+			callbacks?.onUploadProgress?.({
+				loaded: event.loaded,
+				total: event.total,
+				percent: Math.min(100, Math.max(0, (event.loaded / event.total) * 100))
+			});
+		};
+
+		xhr.onload = () => {
+			let json = null;
+			try {
+				json = xhr.responseText ? JSON.parse(xhr.responseText) : null;
+			} catch (err) {
+				error = err instanceof Error ? err.message : `${err}`;
+				resolve(null);
+				return;
+			}
+
+			if (xhr.status < 200 || xhr.status >= 300) {
+				error = json?.detail || json?.message || xhr.statusText;
+				console.error(json);
+				resolve(null);
+				return;
+			}
+
+			callbacks?.onUploadProgress?.({
+				loaded: file.size,
+				total: file.size,
+				percent: 100
+			});
+			resolve(json);
+		};
+
+		xhr.onerror = () => {
+			error = xhr.statusText || 'Upload failed';
+			resolve(null);
+		};
+
+		xhr.send(data);
+	}).catch((err) => {
+		error = err?.detail || err?.message || `${err}`;
+		console.error(err);
+		return null;
+	});
 
 	if (error) {
 		throw error;
@@ -45,7 +86,7 @@ export const uploadFile = async (
 	if (res) {
 		const status = await getFileProcessStatus(token, res.id);
 
-		if (status && status.ok) {
+		if (status && status.ok && status.body) {
 			const reader = status.body
 				.pipeThrough(new TextDecoderStream())
 				.pipeThrough(splitStream('\n'))
@@ -72,6 +113,8 @@ export const uploadFile = async (
 								console.error(data.error);
 								res.error = data.error;
 							}
+
+							callbacks?.onProcessProgress?.(data);
 
 							if (data?.estimated_tokens && res) {
 								if (!res.data) res.data = {};

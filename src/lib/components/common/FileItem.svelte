@@ -7,7 +7,6 @@
 	import { formatTokenCount } from '$lib/utils/tokenEstimation';
 
 	import FileItemModal from './FileItemModal.svelte';
-	import Spinner from './Spinner.svelte';
 	import Tooltip from './Tooltip.svelte';
 	import XMark from '$lib/components/icons/XMark.svelte';
 
@@ -31,6 +30,7 @@
 	export let type: string;
 	export let size: number;
 	export let estimatedTokens: number = 0;
+	export let progress: any = null;
 
 	import DocumentPage from '../icons/DocumentPage.svelte';
 	import Database from '../icons/Database.svelte';
@@ -46,6 +46,49 @@
 			return str;
 		}
 	};
+
+	const clamp = (value: number, min = 0, max = 100) => Math.min(max, Math.max(min, value));
+	const progressRadius = 8;
+	const progressCircumference = 2 * Math.PI * progressRadius;
+
+	$: progressPhase = progress?.phase ?? (loading ? 'uploading' : 'completed');
+	$: uploadPercent = clamp(Number(progress?.uploadPercent ?? 0));
+	$: processPercent = clamp(Number(progress?.processPercent ?? progress?.progress ?? 0));
+	$: progressPercent = (() => {
+		if (!loading || progressPhase === 'completed') {
+			return 100;
+		}
+		if (progressPhase === 'uploading') {
+			return clamp(uploadPercent * 0.25);
+		}
+		if (progressPhase === 'waiting' || progressPhase === 'preparing') {
+			return 25;
+		}
+		return clamp(25 + processPercent * 0.7, 25, 95);
+	})();
+	$: progressStrokeOffset =
+		progressCircumference - (clamp(progressPercent) / 100) * progressCircumference;
+	$: progressLabel = (() => {
+		if (progressPhase === 'uploading') {
+			return `已上传 ${formatFileSize(Number(progress?.uploadLoaded ?? 0))} / ${formatFileSize(
+				Number(progress?.uploadTotal ?? size ?? 0)
+			)}`;
+		}
+		if (progressPhase === 'waiting' || progressPhase === 'preparing') {
+			const queuedAhead = Number(progress?.queuedAhead ?? 0);
+			return queuedAhead > 0 ? `等待中 · 前面 ${queuedAhead} 个任务` : '等待中';
+		}
+		if (progressPhase === 'failed') {
+			return '处理失败';
+		}
+
+		const totalPages = Number(progress?.totalPages ?? 0);
+		const completedPages = Number(progress?.completedPages ?? 0);
+		if (totalPages > 0) {
+			return `已处理 ${Math.round(processPercent)}% · ${completedPages}/${totalPages} 页`;
+		}
+		return `已处理 ${Math.round(processPercent)}%`;
+	})();
 </script>
 
 {#if item}
@@ -78,110 +121,166 @@
 			dispatch('click');
 		}}
 	>
-	{#if !small}
-		<div
-			class="size-10 shrink-0 flex justify-center items-center bg-black/20 dark:bg-white/10 text-white rounded-xl"
-		>
-			{#if !loading}
-				<svg
-					xmlns="http://www.w3.org/2000/svg"
-					viewBox="0 0 24 24"
-					fill="currentColor"
-					aria-hidden="true"
-					class=" size-4.5"
-				>
-					<path
-						fill-rule="evenodd"
-						d="M5.625 1.5c-1.036 0-1.875.84-1.875 1.875v17.25c0 1.035.84 1.875 1.875 1.875h12.75c1.035 0 1.875-.84 1.875-1.875V12.75A3.75 3.75 0 0 0 16.5 9h-1.875a1.875 1.875 0 0 1-1.875-1.875V5.25A3.75 3.75 0 0 0 9 1.5H5.625ZM7.5 15a.75.75 0 0 1 .75-.75h7.5a.75.75 0 0 1 0 1.5h-7.5A.75.75 0 0 1 7.5 15Zm.75 2.25a.75.75 0 0 0 0 1.5H12a.75.75 0 0 0 0-1.5H8.25Z"
-						clip-rule="evenodd"
-					/>
-					<path
-						d="M12.971 1.816A5.23 5.23 0 0 1 14.25 5.25v1.875c0 .207.168.375.375.375H16.5a5.23 5.23 0 0 1 3.434 1.279 9.768 9.768 0 0 0-6.963-6.963Z"
-					/>
-				</svg>
-			{:else}
-				<Spinner />
-			{/if}
-		</div>
-	{:else}
-		<div class="pl-1.5">
-			{#if !loading}
-				<Tooltip
-					content={type === 'collection'
-						? $i18n.t('Collection')
-						: type === 'note'
-							? $i18n.t('Note')
-							: type === 'chat'
-								? $i18n.t('Chat')
-								: type === 'file'
-									? $i18n.t('File')
-									: $i18n.t('Document')}
-					placement="top"
-				>
-					{#if type === 'collection'}
-						<Database />
-					{:else if type === 'note'}
-						<PageEdit />
-					{:else if type === 'chat'}
-						<ChatBubble />
-					{:else if type === 'folder'}
-						<Folder />
-					{:else}
-						<DocumentPage />
-					{/if}
-				</Tooltip>
-			{:else}
-				<Spinner />
-			{/if}
-		</div>
-	{/if}
-
-	{#if !small}
-		<div class="flex flex-col justify-center -space-y-0.5 px-2.5 w-full">
-			<div class=" dark:text-gray-100 text-sm font-medium line-clamp-1 mb-1">
-				{decodeString(name)}
-			</div>
-
+		{#if !small}
 			<div
-				class=" flex justify-between text-xs line-clamp-1 {($settings?.highContrastMode ?? false)
-					? 'text-gray-800 dark:text-gray-100'
-					: 'text-gray-500'}"
+				class="size-10 shrink-0 flex justify-center items-center bg-black/20 dark:bg-white/10 text-white rounded-xl"
 			>
-				{#if type === 'file'}
-					{$i18n.t('File')}
-				{:else if type === 'note'}
-					{$i18n.t('Note')}
-				{:else if type === 'doc'}
-					{$i18n.t('Document')}
-				{:else if type === 'collection'}
-					{$i18n.t('Collection')}
+				{#if !loading}
+					<svg
+						xmlns="http://www.w3.org/2000/svg"
+						viewBox="0 0 24 24"
+						fill="currentColor"
+						aria-hidden="true"
+						class=" size-4.5"
+					>
+						<path
+							fill-rule="evenodd"
+							d="M5.625 1.5c-1.036 0-1.875.84-1.875 1.875v17.25c0 1.035.84 1.875 1.875 1.875h12.75c1.035 0 1.875-.84 1.875-1.875V12.75A3.75 3.75 0 0 0 16.5 9h-1.875a1.875 1.875 0 0 1-1.875-1.875V5.25A3.75 3.75 0 0 0 9 1.5H5.625ZM7.5 15a.75.75 0 0 1 .75-.75h7.5a.75.75 0 0 1 0 1.5h-7.5A.75.75 0 0 1 7.5 15Zm.75 2.25a.75.75 0 0 0 0 1.5H12a.75.75 0 0 0 0-1.5H8.25Z"
+							clip-rule="evenodd"
+						/>
+						<path
+							d="M12.971 1.816A5.23 5.23 0 0 1 14.25 5.25v1.875c0 .207.168.375.375.375H16.5a5.23 5.23 0 0 1 3.434 1.279 9.768 9.768 0 0 0-6.963-6.963Z"
+						/>
+					</svg>
 				{:else}
-					<span class=" capitalize line-clamp-1">{type}</span>
-				{/if}
-				{#if size}
-					<span class="capitalize">{formatFileSize(size)}</span>
+					<Tooltip as="span" content={progressLabel} placement="top">
+						<svg
+							class="size-5 -rotate-90 animate-spin motion-reduce:animate-none"
+							viewBox="0 0 20 20"
+							aria-label={progressLabel}
+						>
+							<circle
+								cx="10"
+								cy="10"
+								r={progressRadius}
+								fill="none"
+								stroke="currentColor"
+								stroke-opacity="0.2"
+								stroke-width="2.5"
+							/>
+							<circle
+								cx="10"
+								cy="10"
+								r={progressRadius}
+								fill="none"
+								stroke="currentColor"
+								stroke-width="2.5"
+								stroke-linecap="round"
+								stroke-dasharray={progressCircumference}
+								stroke-dashoffset={progressStrokeOffset}
+							/>
+						</svg>
+					</Tooltip>
 				{/if}
 			</div>
-		</div>
-	{:else}
-		<Tooltip content={decodeString(name)} className="flex flex-col w-full" placement="top-start">
-			<div class="flex flex-col justify-center -space-y-0.5 px-1 w-full">
-				<div class=" dark:text-gray-100 text-sm flex justify-between items-center">
-					<div class="font-medium line-clamp-1 flex-1 pr-1">{decodeString(name)}</div>
-					<div class="flex items-center gap-1 shrink-0">
-						{#if estimatedTokens > 0}
-							<div class="text-gray-400 text-xs">{formatTokenCount(estimatedTokens)}</div>
-						{/if}
-						{#if size}
-							<div class="text-gray-500 text-xs capitalize">{formatFileSize(size)}</div>
+		{:else}
+			<div class="pl-1.5">
+				{#if !loading}
+					<Tooltip
+						content={type === 'collection'
+							? $i18n.t('Collection')
+							: type === 'note'
+								? $i18n.t('Note')
+								: type === 'chat'
+									? $i18n.t('Chat')
+									: type === 'file'
+										? $i18n.t('File')
+										: $i18n.t('Document')}
+						placement="top"
+					>
+						{#if type === 'collection'}
+							<Database />
+						{:else if type === 'note'}
+							<PageEdit />
+						{:else if type === 'chat'}
+							<ChatBubble />
+						{:else if type === 'folder'}
+							<Folder />
 						{:else}
-							<div class="text-gray-500 text-xs capitalize">{type}</div>
+							<DocumentPage />
 						{/if}
-					</div>
+					</Tooltip>
+				{:else}
+					<Tooltip as="span" content={progressLabel} placement="top">
+						<svg
+							class="size-5 -rotate-90 animate-spin text-gray-500 motion-reduce:animate-none dark:text-gray-300"
+							viewBox="0 0 20 20"
+							aria-label={progressLabel}
+						>
+							<circle
+								cx="10"
+								cy="10"
+								r={progressRadius}
+								fill="none"
+								stroke="currentColor"
+								stroke-opacity="0.2"
+								stroke-width="2.5"
+							/>
+							<circle
+								cx="10"
+								cy="10"
+								r={progressRadius}
+								fill="none"
+								stroke="currentColor"
+								stroke-width="2.5"
+								stroke-linecap="round"
+								stroke-dasharray={progressCircumference}
+								stroke-dashoffset={progressStrokeOffset}
+							/>
+						</svg>
+					</Tooltip>
+				{/if}
+			</div>
+		{/if}
+
+		{#if !small}
+			<div class="flex flex-col justify-center -space-y-0.5 px-2.5 w-full">
+				<div class=" dark:text-gray-100 text-sm font-medium line-clamp-1 mb-1">
+					{decodeString(name)}
+				</div>
+
+				<div
+					class=" flex justify-between text-xs line-clamp-1 {($settings?.highContrastMode ?? false)
+						? 'text-gray-800 dark:text-gray-100'
+						: 'text-gray-500'}"
+				>
+					{#if loading}
+						<span class="line-clamp-1">{$i18n.t('Processing')}</span>
+					{:else if type === 'file'}
+						{$i18n.t('File')}
+					{:else if type === 'note'}
+						{$i18n.t('Note')}
+					{:else if type === 'doc'}
+						{$i18n.t('Document')}
+					{:else if type === 'collection'}
+						{$i18n.t('Collection')}
+					{:else}
+						<span class=" capitalize line-clamp-1">{type}</span>
+					{/if}
+					{#if !loading && size}
+						<span class="capitalize">{formatFileSize(size)}</span>
+					{/if}
 				</div>
 			</div>
-		</Tooltip>
-	{/if}
+		{:else}
+			<Tooltip content={decodeString(name)} className="flex flex-col w-full" placement="top-start">
+				<div class="flex flex-col justify-center -space-y-0.5 px-1 w-full">
+					<div class=" dark:text-gray-100 text-sm flex justify-between items-center">
+						<div class="font-medium line-clamp-1 flex-1 pr-1">{decodeString(name)}</div>
+						<div class="flex items-center gap-1 shrink-0">
+							{#if estimatedTokens > 0}
+								<div class="text-gray-400 text-xs">{formatTokenCount(estimatedTokens)}</div>
+							{/if}
+							{#if !loading && size}
+								<div class="text-gray-500 text-xs capitalize">{formatFileSize(size)}</div>
+							{:else if !loading}
+								<div class="text-gray-500 text-xs capitalize">{type}</div>
+							{/if}
+						</div>
+					</div>
+				</div>
+			</Tooltip>
+		{/if}
 	</button>
 
 	{#if dismissible}

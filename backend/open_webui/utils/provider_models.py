@@ -15,7 +15,7 @@ ALLOWED_PROVIDER_MODES = {
     "gemini": {"instant", "low", "medium", "high"},
     "anthropic": {"instant", "low", "medium", "high", "max"},
     "deepseek": {"instant", "low", "medium", "high", "max"},
-    "glm": {"instant", "high", "max"},
+    "glm": {"instant", "low", "medium", "high", "max"},
     "responses": {"instant", "low", "medium", "high", "max"},
     "mix_think": {"instant", "think"},
 }
@@ -48,7 +48,7 @@ DEFAULT_PROVIDER_MODES = {
     "gemini": ["instant", "low", "medium", "high"],
     "anthropic": ["instant", "low", "medium", "high", "max"],
     "deepseek": ["instant", "low", "medium", "high", "max"],
-    "glm": ["instant", "high", "max"],
+    "glm": ["instant", "low", "medium", "high", "max"],
     "responses": ["instant", "low", "medium", "high", "max"],
     "mix_think": ["instant", "think"],
 }

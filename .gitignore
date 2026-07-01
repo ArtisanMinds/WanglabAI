@@ -311,8 +311,8 @@ cypress/videos
 cypress/screenshots
 .vscode/settings.json
 
-# temporary folders
-tmp/
+# subproject
+subproject/
 
 # claude files
 .claude/

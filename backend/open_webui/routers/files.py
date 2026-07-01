@@ -147,6 +147,7 @@ def process_uploaded_file(
                 file_item.id,
                 {
                     "status": "failed",
+                    "phase": "failed",
                     "error": str(e.detail) if hasattr(e, "detail") else str(e),
                 },
                 db=db_session,
@@ -476,6 +477,17 @@ async def get_file_process_status(
 
                         if status:
                             event = {"status": status}
+                            for key in (
+                                "phase",
+                                "progress",
+                                "completed_pages",
+                                "total_pages",
+                                "queued_ahead",
+                                "mineru_task_id",
+                                "mineru_status",
+                            ):
+                                if key in data:
+                                    event[key] = data.get(key)
                             if status == "failed":
                                 event["error"] = data.get("error")
                             elif status == "completed":

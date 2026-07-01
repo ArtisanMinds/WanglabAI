@@ -465,9 +465,12 @@ async def iter_responses_events(
 ) -> AsyncIterator[dict]:
     buffer = ""
     mode = "sse" if "text/event-stream" in (content_type or "").lower() else "ndjson"
+    done_seen = False
 
     async for chunk in byte_iter:
         if not chunk:
+            continue
+        if done_seen:
             continue
         buffer += chunk.decode("utf-8", errors="replace")
 
@@ -489,7 +492,8 @@ async def iter_responses_events(
                         continue
                     data = "\n".join(data_lines).strip()
                     if data == "[DONE]":
-                        return
+                        done_seen = True
+                        continue
                     event = _try_json_loads(data)
                     if event is not None:
                         yield event
@@ -503,10 +507,13 @@ async def iter_responses_events(
                     continue
                 data = line[5:].strip()
                 if data == "[DONE]":
-                    return
+                    done_seen = True
+                    continue
                 event = _try_json_loads(data)
                 if event is not None:
                     yield event
+            if done_seen:
+                buffer = ""
             continue
 
         while "\n" in buffer:
@@ -533,20 +540,26 @@ async def responses_events_to_chat_completions_sse(
     tool_call_index = -1
     tool_calls_by_output: dict[int, dict] = {}
     tool_calls_by_item_id: dict[str, dict] = {}
+    done_sent = False
 
     async for event in events:
         event_type = event.get("type", "")
 
         if event.get("error") or event_type in {"response.failed", "response.incomplete"}:
-            response = event.get("response") if isinstance(event.get("response"), dict) else {}
-            error = (
-                event.get("error")
-                or response.get("error")
-                or response.get("incomplete_details")
-            )
-            yield _openai_error_chunk(stream_id, model_id, error).encode()
-            yield b"data: [DONE]\n\n"
+            if not done_sent:
+                response = event.get("response") if isinstance(event.get("response"), dict) else {}
+                error = (
+                    event.get("error")
+                    or response.get("error")
+                    or response.get("incomplete_details")
+                )
+                yield _openai_error_chunk(stream_id, model_id, error).encode()
+                yield b"data: [DONE]\n\n"
+                done_sent = True
             return
+
+        if done_sent:
+            continue
 
         if event_type == "response.output_text.delta":
             delta_text = event.get("delta", "")
@@ -660,7 +673,8 @@ async def responses_events_to_chat_completions_sse(
                 usage=usage_obj,
             ).encode()
             yield b"data: [DONE]\n\n"
-            return
+            done_sent = True
+            continue
 
         if event_type.endswith("in_progress") or event_type.endswith("completed"):
             parts = event_type.split(".")[1:]
@@ -682,7 +696,8 @@ async def responses_events_to_chat_completions_sse(
                     + "\n\n"
                 ).encode()
 
-    yield b"data: [DONE]\n\n"
+    if not done_sent:
+        yield b"data: [DONE]\n\n"
 
 
 async def responses_stream_to_chat_completions(

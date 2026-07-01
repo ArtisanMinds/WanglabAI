@@ -43,12 +43,27 @@
 	import { fade } from 'svelte/transition';
 	import StatusHistory from './ResponseMessage/StatusHistory.svelte';
 	import FullHeightIframe from '$lib/components/common/FullHeightIframe.svelte';
+	import ArrowDownTray from '$lib/components/icons/ArrowDownTray.svelte';
+
+	const getImageFileUrl = (file: { url?: string; content_type?: string }) => {
+		const url = file?.url ?? '';
+		if (!url) {
+			return '';
+		}
+		if (url.startsWith('http://') || url.startsWith('https://')) {
+			return url;
+		}
+		if (url.startsWith('/')) {
+			return `${WEBUI_BASE_URL}${url}`;
+		}
+		return `${WEBUI_API_BASE_URL}/files/${url}/content`;
+	};
 
 	interface MessageType {
 		id: string;
 		model: string;
 		content: string;
-		files?: { type: string; url: string }[];
+		files?: { type: string; url: string; content_type?: string; name?: string; size?: number }[];
 		timestamp: number;
 		role: string;
 		statusHistory?: {
@@ -582,7 +597,25 @@
 								{#each message.files as file}
 									<div>
 										{#if file.type === 'image' || (file?.content_type ?? '').startsWith('image/')}
-											<Image src={file.url} alt={message.content} />
+											{@const imageFileUrl = getImageFileUrl(file)}
+											<div class="relative group/image w-fit">
+												<Image src={file.url} alt={message.content} />
+												{#if imageFileUrl}
+													<Tooltip content={$i18n.t('Download image')}>
+														<a
+															class="absolute right-2 top-2 flex size-8 items-center justify-center rounded-full bg-black/65 text-white opacity-0 shadow-sm transition hover:bg-black/80 group-hover/image:opacity-100"
+															href={imageFileUrl}
+															download
+															target="_blank"
+															rel="noreferrer"
+															aria-label={$i18n.t('Download image')}
+															on:click={(event) => event.stopPropagation()}
+														>
+															<ArrowDownTray className="size-4" strokeWidth="2" />
+														</a>
+													</Tooltip>
+												{/if}
+											</div>
 										{:else}
 											<FileItem
 												item={file}

@@ -105,8 +105,10 @@
 	export let autoScroll = false;
 	export let generating = false;
 
-	// Derived: true when any file (including images) is still uploading
-	$: uploadPending = files.some((f) => f.status === 'uploading');
+	// Derived: true when any file (including images) is not ready yet.
+	$: uploadPending = files.some((f) =>
+		['uploading', 'waiting', 'processing'].includes(f.status)
+	);
 
 	export let selectedModels: string[] = [''];
 
@@ -418,6 +420,29 @@
 		? promptTokens + lastAssistantTokens
 		: promptTokens + fileTokens + chatFileTokens + historyTokens;
 	$: overContextWarning = totalEstimatedTokens > contextLimits.max;
+
+	const refreshFileItem = (fileItem: Record<string, unknown>, patch: Record<string, unknown> = {}) => {
+		Object.assign(fileItem, patch);
+		files = files;
+	};
+
+	const PROGRESS_UI_UPDATE_INTERVAL_MS = 500;
+
+	const getProcessingStatus = (event: Record<string, unknown> | null | undefined) => {
+		const phase = event?.phase;
+		const status = event?.status;
+
+		if (phase === 'waiting' || status === 'pending') {
+			return 'waiting';
+		}
+		if (phase === 'failed' || status === 'failed') {
+			return 'failed';
+		}
+		if (phase === 'completed' || status === 'completed') {
+			return 'processing';
+		}
+		return 'processing';
+	};
 
 	const inputVariableHandler = async (text: string): Promise<string> => {
 		inputVariables = extractInputVariables(text);
@@ -832,10 +857,21 @@
 			url: '',
 			name: file.name,
 			collection_name: '',
+			content_type: '',
 			status: 'uploading',
 			size: file.size,
 			error: '',
 			itemId: tempItemId,
+			progress: {
+				phase: 'uploading',
+				uploadLoaded: 0,
+				uploadTotal: file.size,
+				uploadPercent: 0,
+				processPercent: 0,
+				completedPages: 0,
+				totalPages: 0,
+				queuedAhead: null
+			},
 			...itemData
 		};
 
@@ -844,12 +880,16 @@
 			return null;
 		}
 
-		files = [...files, fileItem];
+			files = [...files, fileItem];
 
-		try {
-			// If the file is an audio file, provide the language for STT.
-			let metadata = null;
-			if (
+			try {
+				let lastUploadProgressUpdateAt = 0;
+				let lastProcessProgressUpdateAt = 0;
+				let lastProcessPhase = 'uploading';
+
+				// If the file is an audio file, provide the language for STT.
+				let metadata = null;
+				if (
 				(file.type.startsWith('audio/') || file.type.startsWith('video/')) &&
 				$settings?.audio?.stt?.language
 			) {
@@ -859,7 +899,65 @@
 			}
 
 			// During the file upload, file content is automatically extracted.
-			const uploadedFile = await uploadFile(localStorage.token, file, metadata, process);
+			const uploadedFile = await uploadFile(localStorage.token, file, metadata, process, {
+				onUploadProgress: ({ loaded, total, percent }) => {
+					const now = Date.now();
+					const forceUpdate = percent >= 100 || (total > 0 && loaded >= total);
+					if (
+						!forceUpdate &&
+						now - lastUploadProgressUpdateAt < PROGRESS_UI_UPDATE_INTERVAL_MS
+					) {
+						return;
+					}
+					lastUploadProgressUpdateAt = now;
+
+					refreshFileItem(fileItem, {
+						status: 'uploading',
+						progress: {
+							...(fileItem.progress ?? {}),
+							phase: 'uploading',
+							uploadLoaded: loaded,
+							uploadTotal: total || file.size,
+							uploadPercent: percent
+						}
+					});
+				},
+				onProcessProgress: (event) => {
+					const status = getProcessingStatus(event);
+					const phase = `${event?.phase ?? (status === 'waiting' ? 'waiting' : 'processing')}`;
+					const processPercent = Number(event?.progress ?? 0);
+					const now = Date.now();
+					const forceUpdate =
+						phase !== lastProcessPhase ||
+						status === 'failed' ||
+						event?.status === 'completed' ||
+						processPercent >= 100;
+
+					if (
+						!forceUpdate &&
+						now - lastProcessProgressUpdateAt < PROGRESS_UI_UPDATE_INTERVAL_MS
+					) {
+						return;
+					}
+					lastProcessPhase = phase;
+					lastProcessProgressUpdateAt = now;
+
+					refreshFileItem(fileItem, {
+						status,
+						progress: {
+							...(fileItem.progress ?? {}),
+							phase,
+							uploadLoaded: file.size,
+							uploadTotal: file.size,
+							uploadPercent: 100,
+							processPercent,
+							completedPages: Number(event?.completed_pages ?? 0),
+							totalPages: Number(event?.total_pages ?? 0),
+							queuedAhead: event?.queued_ahead ?? null
+						}
+					});
+				}
+			});
 
 			if (uploadedFile) {
 				if (uploadedFile.error) {
@@ -868,6 +966,14 @@
 				}
 
 				fileItem.status = 'uploaded';
+				fileItem.progress = {
+					...(fileItem.progress ?? {}),
+					phase: 'completed',
+					uploadLoaded: file.size,
+					uploadTotal: file.size,
+					uploadPercent: 100,
+					processPercent: 100
+				};
 				fileItem.file = uploadedFile;
 				fileItem.id = uploadedFile.id;
 				fileItem.collection_name =
@@ -1490,7 +1596,8 @@
 												type={file.type}
 												size={file?.size}
 												estimatedTokens={file._estimatedTokens ?? 0}
-												loading={file.status === 'uploading'}
+												loading={['uploading', 'waiting', 'processing'].includes(file.status)}
+												progress={file.progress}
 												dismissible={true}
 												edit={true}
 												small={true}
