@@ -74,6 +74,30 @@ def _uses_thinking_level(model: Any) -> bool:
     return "gemini-3" in name
 
 
+def _supports_minimal_thinking_level(model: Any) -> bool:
+    name = _gemini_model_name(model)
+    if "gemini-3.1-pro" in name:
+        return False
+    return any(
+        marker in name
+        for marker in (
+            "gemini-3.6",
+            "gemini-3.5",
+        )
+    )
+
+
+def _gemini_thinking_level(model: Any, effort: str) -> Optional[str]:
+    if effort == "instant":
+        return "minimal" if _supports_minimal_thinking_level(model) else "low"
+    return THINKING_LEVEL_MAP.get(effort, effort)
+
+
+def _omits_sampling_params(model: Any) -> bool:
+    name = _gemini_model_name(model)
+    return "gemini-3.6" in name or "gemini-3.5-flash-lite" in name
+
+
 def _normalize_cached_content_name(value: Any) -> str:
     name = str(value or "").strip()
     if not name:
@@ -117,9 +141,39 @@ def _native_web_search_enabled(metadata: Optional[dict]) -> bool:
     return bool(features.get("web_search"))
 
 
-def _openai_messages_to_gemini(messages: list[dict]) -> tuple[dict, list[dict]]:
+def _parse_tool_arguments(arguments: Any) -> dict:
+    if isinstance(arguments, dict):
+        return arguments
+    if isinstance(arguments, str) and arguments.strip():
+        try:
+            parsed = json.loads(arguments)
+            return parsed if isinstance(parsed, dict) else {"value": parsed}
+        except Exception:
+            return {"_raw": arguments}
+    return {}
+
+
+def _tool_response_payload(content: Any) -> dict:
+    if isinstance(content, dict):
+        return {"result": content}
+    if isinstance(content, list):
+        return {"result": content}
+    if isinstance(content, str) and content.strip():
+        try:
+            parsed = json.loads(content)
+            return {"result": parsed}
+        except Exception:
+            return {"result": content}
+    return {"result": ""}
+
+
+def _openai_messages_to_gemini(
+    messages: list[dict], model: Any = None
+) -> tuple[dict, list[dict]]:
     system_instruction = {"parts": []}
     contents: list[dict] = []
+    tool_call_names: dict[str, str] = {}
+    needs_dummy_signature = _uses_thinking_level(model)
 
     for message in messages or []:
         if not isinstance(message, dict):
@@ -140,7 +194,29 @@ def _openai_messages_to_gemini(messages: list[dict]) -> tuple[dict, list[dict]]:
                             system_instruction["parts"].append({"text": text})
             continue
 
-        gemini_role = "model" if role == "assistant" else role
+        if role in ("tool", "function"):
+            tool_call_id = str(message.get("tool_call_id") or message.get("id") or "")
+            name = str(
+                message.get("name")
+                or tool_call_names.get(tool_call_id)
+                or tool_call_id
+                or "tool_result"
+            )
+            function_response: dict[str, Any] = {
+                "name": name,
+                "response": _tool_response_payload(content),
+            }
+            if tool_call_id:
+                function_response["id"] = tool_call_id
+            contents.append(
+                {
+                    "role": "user",
+                    "parts": [{"functionResponse": function_response}],
+                }
+            )
+            continue
+
+        gemini_role = "model" if role == "assistant" else "user"
         parts: list[dict] = []
 
         if isinstance(content, str):
@@ -161,7 +237,11 @@ def _openai_messages_to_gemini(messages: list[dict]) -> tuple[dict, list[dict]]:
 
                 if part_type == "image_url":
                     image_url = part.get("image_url")
-                    url = image_url.get("url") if isinstance(image_url, dict) else str(image_url or "")
+                    url = (
+                        image_url.get("url")
+                        if isinstance(image_url, dict)
+                        else str(image_url or "")
+                    )
                     if not url:
                         continue
                     match = DATA_URL_RE.match(url)
@@ -182,6 +262,34 @@ def _openai_messages_to_gemini(messages: list[dict]) -> tuple[dict, list[dict]]:
                 parts.append({"text": str(part)})
         elif content is not None:
             parts.append({"text": str(content)})
+
+        if role == "assistant":
+            for tool_call in message.get("tool_calls") or []:
+                if not isinstance(tool_call, dict):
+                    continue
+                function = tool_call.get("function") or {}
+                if not isinstance(function, dict):
+                    continue
+                name = str(function.get("name") or "")
+                if not name:
+                    continue
+                call_id = str(tool_call.get("id") or tool_call.get("call_id") or "")
+                if call_id:
+                    tool_call_names[call_id] = name
+                function_call: dict[str, Any] = {
+                    "name": name,
+                    "args": _parse_tool_arguments(function.get("arguments")),
+                }
+                if call_id:
+                    function_call["id"] = call_id
+                parts.append({"functionCall": function_call})
+                if needs_dummy_signature:
+                    parts.append(
+                        {
+                            "thought": True,
+                            "thoughtSignature": "context_engineering_is_the_way_to_go",
+                        }
+                    )
 
         if parts:
             contents.append({"role": gemini_role, "parts": parts})
@@ -230,6 +338,32 @@ def _append_gemini_native_tools(tools: list[dict], *, web_search_enabled: bool) 
         if not any(isinstance(tool, dict) and "url_context" in tool for tool in out):
             out.append({"url_context": {}})
     return out
+
+
+def _apply_response_format_to_generation_config(
+    generation_config: dict[str, Any], response_format: Any
+) -> None:
+    if not isinstance(response_format, dict):
+        return
+
+    format_type = str(response_format.get("type") or "").strip()
+    text_format: dict[str, Any] = {}
+
+    if format_type == "json_object":
+        text_format["mimeType"] = "application/json"
+    elif format_type == "json_schema":
+        json_schema = response_format.get("json_schema")
+        schema = json_schema.get("schema") if isinstance(json_schema, dict) else None
+        if not isinstance(schema, dict):
+            schema = response_format.get("schema")
+        if not isinstance(schema, dict):
+            return
+        text_format["mimeType"] = "application/json"
+        text_format["schema"] = schema
+    else:
+        return
+
+    generation_config["responseFormat"] = {"text": text_format}
 
 
 def _openai_chunk(
@@ -493,27 +627,36 @@ async def generate_chat_completion(
     )
     _, native_base, _ = _resolve_gemini_bases(url)
 
-    system_instruction, contents = _openai_messages_to_gemini(payload.get("messages", []))
+    system_instruction, contents = _openai_messages_to_gemini(
+        payload.get("messages", []), upstream_model
+    )
     generation_config: dict[str, Any] = {}
-    if _uses_thinking_level(upstream_model) and resolved_effort != "instant":
-        thinking_config = {
-            "includeThoughts": True,
-            "thinkingLevel": THINKING_LEVEL_MAP.get(resolved_effort, resolved_effort),
-        }
-        generation_config["thinkingConfig"] = thinking_config
+    if _uses_thinking_level(upstream_model):
+        thinking_level = _gemini_thinking_level(upstream_model, resolved_effort)
+        if thinking_level:
+            thinking_config = {
+                "includeThoughts": True,
+                "thinkingLevel": thinking_level,
+            }
+            generation_config["thinkingConfig"] = thinking_config
 
     if payload.get("max_tokens") is not None:
         generation_config["maxOutputTokens"] = payload["max_tokens"]
-    if payload.get("temperature") is not None:
-        generation_config["temperature"] = payload["temperature"]
-    if payload.get("top_p") is not None:
-        generation_config["topP"] = payload["top_p"]
+    if not _omits_sampling_params(upstream_model):
+        if payload.get("temperature") is not None:
+            generation_config["temperature"] = payload["temperature"]
+        if payload.get("top_p") is not None:
+            generation_config["topP"] = payload["top_p"]
     if payload.get("stop") is not None:
         generation_config["stopSequences"] = (
             payload["stop"]
             if isinstance(payload["stop"], list)
             else [str(payload["stop"])]
         )
+
+    _apply_response_format_to_generation_config(
+        generation_config, payload.get("response_format")
+    )
 
     gemini_payload: dict[str, Any] = {
         "contents": contents,

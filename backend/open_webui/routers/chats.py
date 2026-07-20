@@ -1,4 +1,9 @@
+import json
 import logging
+import re
+import time
+import uuid
+from copy import deepcopy
 from typing import Optional
 from sqlalchemy.orm import Session
 
@@ -31,6 +36,181 @@ from open_webui.utils.access_control import has_permission
 log = logging.getLogger(__name__)
 
 router = APIRouter()
+
+BRANCH_FILE_TYPES = {"doc", "text", "file", "folder", "collection", "note", "chat"}
+BRANCH_NUMBER_SUFFIX = re.compile(r"\s+-\s+\((\d+)\)$")
+LEGACY_BRANCH_SUFFIX = re.compile(r"\s+-\s+(?:branch|分支)$", re.IGNORECASE)
+
+
+def _next_branch_title(
+    source_title: str, existing_titles: list[str], source_is_branch: bool = False
+) -> str:
+    base_title = source_title.strip() or "New Chat"
+    if source_is_branch:
+        while True:
+            normalized = BRANCH_NUMBER_SUFFIX.sub("", base_title).strip()
+            normalized = LEGACY_BRANCH_SUFFIX.sub("", normalized).strip()
+            if normalized == base_title or not normalized:
+                break
+            base_title = normalized
+
+    title_pattern = re.compile(rf"^{re.escape(base_title)} - \((\d+)\)$")
+    branch_numbers = [
+        int(match.group(1))
+        for title in existing_titles
+        if (match := title_pattern.fullmatch(title)) is not None
+    ]
+    return f"{base_title} - ({max(branch_numbers, default=0) + 1})"
+
+
+def _build_branch_chain(
+    history: dict, branch_point_message_id: str
+) -> tuple[list[str], dict[str, str]]:
+    messages = history.get("messages", {})
+    chain_ids = []
+    visited = set()
+    current_id = branch_point_message_id
+
+    while current_id:
+        if current_id in visited:
+            raise ValueError("Cycle detected in chat history")
+        message = messages.get(current_id)
+        if not isinstance(message, dict):
+            raise ValueError("Branch point message was not found")
+        chain_ids.append(current_id)
+        visited.add(current_id)
+        parent_id = message.get("parentId")
+        current_id = parent_id if isinstance(parent_id, str) and parent_id else None
+
+    chain_ids.reverse()
+    return chain_ids, {message_id: str(uuid.uuid4()) for message_id in chain_ids}
+
+
+def _build_branch_history(
+    history: dict, branch_point_message_id: str
+) -> tuple[dict, list[str], dict[str, str]]:
+    if not isinstance(history, dict) or not isinstance(history.get("messages"), dict):
+        raise ValueError("Chat history is invalid")
+
+    messages = history["messages"]
+    chain_ids, message_id_map = _build_branch_chain(history, branch_point_message_id)
+    branched_messages = {}
+
+    for index, original_id in enumerate(chain_ids):
+        message = deepcopy(messages[original_id])
+        message_id = message_id_map[original_id]
+        message["id"] = message_id
+        message["parentId"] = message_id_map[chain_ids[index - 1]] if index else None
+        message["childrenIds"] = (
+            [message_id_map[chain_ids[index + 1]]] if index + 1 < len(chain_ids) else []
+        )
+        branched_messages[message_id] = message
+
+    return (
+        {
+            "messages": branched_messages,
+            "currentId": message_id_map[branch_point_message_id],
+        },
+        chain_ids,
+        message_id_map,
+    )
+
+
+def _append_branch_file(files: list[dict], seen: set[str], file: object) -> None:
+    if not isinstance(file, dict) or file.get("type") not in BRANCH_FILE_TYPES:
+        return
+    serialized = json.dumps(file, sort_keys=True, ensure_ascii=False)
+    if serialized in seen:
+        return
+    seen.add(serialized)
+    files.append(deepcopy(file))
+
+
+def _collect_branch_files(
+    messages: dict, chain_ids: list[str], chat_files: object = None
+) -> list[dict]:
+    files = []
+    seen = set()
+
+    for message_id in chain_ids:
+        message = messages.get(message_id)
+        if not isinstance(message, dict):
+            continue
+        for file in message.get("files") or []:
+            _append_branch_file(files, seen, file)
+
+    if files:
+        return files
+
+    has_message_file_metadata = False
+    for message in messages.values():
+        if not isinstance(message, dict):
+            continue
+        for file in message.get("files") or []:
+            if isinstance(file, dict) and file.get("type") in BRANCH_FILE_TYPES:
+                has_message_file_metadata = True
+                break
+        if has_message_file_metadata:
+            break
+
+    if not has_message_file_metadata and isinstance(chat_files, list):
+        for file in chat_files:
+            _append_branch_file(files, seen, file)
+
+    return files
+
+
+def _remap_selection_threads(value: object, message_id_map: dict[str, str]) -> dict:
+    if not isinstance(value, dict):
+        return {"version": 1, "items": []}
+
+    items = []
+    for thread in value.get("items") or []:
+        if not isinstance(thread, dict):
+            continue
+        source_id = thread.get("sourceMessageId")
+        if source_id not in message_id_map:
+            continue
+        remapped = deepcopy(thread)
+        remapped["sourceMessageId"] = message_id_map[source_id]
+        items.append(remapped)
+
+    version = value.get("version")
+    return {"version": version if isinstance(version, int) else 1, "items": items}
+
+
+def _build_branch_chat(
+    source_chat: dict,
+    source_chat_id: str,
+    branch_point_message_id: str,
+    title: str,
+) -> dict:
+    if not isinstance(source_chat, dict):
+        raise ValueError("Chat payload is invalid")
+
+    payload = deepcopy(source_chat)
+    source_history = payload.get("history")
+    history, chain_ids, message_id_map = _build_branch_history(
+        source_history, branch_point_message_id
+    )
+    source_messages = source_history["messages"]
+    if source_messages[branch_point_message_id].get("role") != "assistant":
+        raise ValueError("Branch point must be an assistant message")
+
+    payload["history"] = history
+    payload["files"] = _collect_branch_files(
+        source_messages, chain_ids, payload.get("files")
+    )
+    payload["selectionThreads"] = _remap_selection_threads(
+        payload.get("selectionThreads"), message_id_map
+    )
+    payload["title"] = title
+    payload["timestamp"] = int(time.time() * 1000)
+    payload["originalChatId"] = source_chat_id
+    payload["branchPointMessageId"] = message_id_map[branch_point_message_id]
+    payload.pop("messages", None)
+    return payload
+
 
 ############################
 # GetChatList
@@ -856,6 +1036,71 @@ async def pin_chat_by_id(
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED, detail=ERROR_MESSAGES.DEFAULT()
         )
+
+
+############################
+# BranchChat
+############################
+
+
+class BranchForm(BaseModel):
+    branch_point_message_id: str
+
+
+@router.post("/{id}/branch", response_model=Optional[ChatResponse])
+async def branch_chat_by_id(
+    form_data: BranchForm,
+    id: str,
+    user=Depends(get_verified_user),
+    db: Session = Depends(get_session),
+):
+    chat = Chats.get_chat_by_id_and_user_id(id, user.id, db=db)
+    if not chat:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail=ERROR_MESSAGES.DEFAULT()
+        )
+
+    branch_point_message_id = form_data.branch_point_message_id.strip()
+    if not branch_point_message_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Branch point message is required",
+        )
+
+    title = _next_branch_title(
+        chat.title,
+        Chats.get_chat_titles_by_user_id(user.id, db=db),
+        source_is_branch=isinstance(chat.chat, dict)
+        and bool(chat.chat.get("originalChatId")),
+    )
+
+    try:
+        branch_chat = _build_branch_chat(
+            chat.chat, chat.id, branch_point_message_id, title
+        )
+    except ValueError as error:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(error)
+        ) from error
+
+    imported = Chats.import_chats(
+        user.id,
+        [
+            ChatImportForm(
+                chat=branch_chat,
+                meta=deepcopy(chat.meta or {}),
+                pinned=False,
+                folder_id=chat.folder_id,
+            )
+        ],
+        db=db,
+    )
+    if not imported:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=ERROR_MESSAGES.DEFAULT(),
+        )
+    return ChatResponse(**imported[0].model_dump())
 
 
 ############################

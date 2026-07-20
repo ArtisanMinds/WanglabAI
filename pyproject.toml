@@ -53,64 +53,31 @@ dependencies = [
     "anthropic",
     "google-genai==1.66.0",
 
-    "langchain==1.2.10",
     "langchain-community==0.4.1",
-    "langchain-classic==1.0.1",
-    "langchain-text-splitters==1.1.1",
+    "langchain-core==1.4.9",
 
     "fake-useragent==2.2.0",
-    "chromadb==1.5.2",
-    "opensearch-py==3.1.0",
     "PyMySQL==1.1.2",
     "boto3==1.42.62",
     
     "transformers==5.3.0",
-    "sentence-transformers==5.2.3",
     "accelerate",
-    "pyarrow==20.0.0", # fix: pin pyarrow version to 20 for rpi compatibility #15897
     "einops==0.8.2",
 
     "ftfy==6.3.1",
     "chardet==5.2.0",
-    "pypdf==6.7.5",
     "fpdf2==2.8.7",
     "pymdown-extensions==10.21",
-    "docx2txt==0.9",
-    "python-pptx==1.0.2",
-    "unstructured==0.18.31",
-    "msoffcrypto-tool==6.0.0",
-    "nltk==3.9.3",
     "Markdown==3.10.2",
-    "pypandoc==1.16.2",
-    "pandas==3.0.1",
-    "openpyxl==3.1.5",
-    "pyxlsb==1.0.10",
-    "xlrd==2.0.2",
-    "validators==0.35.0",
     "psutil",
     "sentencepiece",
     "soundfile==0.13.1",
-    "azure-ai-documentintelligence==1.0.2",
-
     "pillow==12.1.1",
-    "opencv-python-headless==4.13.0.92",
-    "rapidocr-onnxruntime==1.4.4",
-    "rank-bm25==0.2.2",
-
-    "onnxruntime==1.24.3",
     "faster-whisper==1.2.1",
 
     "black==26.1.0",
-    "youtube-transcript-api==1.2.4",
-    "pytube==15.0.0",
 
     "pydub",
-    "ddgs==9.11.2",
-
-    "google-api-python-client",
-    "google-auth-httplib2",
-    "google-auth-oauthlib",
-
     "googleapis-common-protos==1.72.0",
     "google-cloud-storage==3.9.0",
 
@@ -135,35 +102,19 @@ classifiers = [
 [project.optional-dependencies]
 postgres = [
     "psycopg2-binary==2.9.11",
-    "pgvector==0.4.2",
 ]
 mariadb = [
     "mariadb==1.1.14",
 ]
 
 all = [
-    "pymongo",
     "psycopg2-binary==2.9.11",
-    "pgvector==0.4.2",
     "mariadb==1.1.14",
     "moto[s3]>=5.0.26",
     "gcp-storage-emulator>=2024.8.3",
     "docker~=7.1.0",
     "pytest~=8.3.2",
     "pytest-docker~=3.2.5",
-    "playwright==1.58.0", # Caution: version must match docker-compose.playwright.yaml - Update the docker-compose.yaml if necessary
-    "elasticsearch==9.3.0",
-
-    "qdrant-client==1.17.0",
-    
-    "weaviate-client==4.20.3",
-    "pymilvus==2.6.9",
-    "pinecone==6.0.2",
-    "oracledb==3.4.2",
-    "colbert-ai==0.2.22",
-
-    "firecrawl-py==4.18.0",
-    "azure-search-documents==11.6.0",
 ]
 
 [project.scripts]
@@ -197,7 +148,6 @@ exclude = [
     "start.sh",
     "start_windows.bat",
     "webui.db",
-    "chroma.sqlite3",
 ]
 force-include = { "VERSION_NOTES.md" = "open_webui/VERSION_NOTES.md", build = "open_webui/frontend" }
 

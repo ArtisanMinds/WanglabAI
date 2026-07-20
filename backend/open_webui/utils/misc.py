@@ -880,6 +880,16 @@ async def stream_wrapper(
     """
     from open_webui.utils.credit.usage import CreditDeduct
 
+    def is_done_marker(chunk) -> bool:
+        if isinstance(chunk, bytes):
+            text = chunk.decode("utf-8", errors="replace")
+        else:
+            text = str(chunk)
+        text = text.strip()
+        if text.startswith("data:"):
+            text = text[5:].strip()
+        return text == "[DONE]"
+
     try:
         stream = (
             content_handler(response.content) if content_handler else response.content
@@ -892,10 +902,13 @@ async def stream_wrapper(
         ) as credit_deduct:
             # change to avoid multi \n\n cause message lose
             async for chunk in stream:
+                if is_done_marker(chunk):
+                    continue
                 credit_deduct.run(response=chunk)
                 yield chunk
 
             yield credit_deduct.usage_message
+            yield "data: [DONE]\n\n"
     finally:
         await cleanup_response(response, session)
 

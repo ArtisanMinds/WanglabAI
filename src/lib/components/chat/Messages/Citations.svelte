@@ -3,6 +3,7 @@
 	import { embed, showControls, showEmbeds } from '$lib/stores';
 
 	import CitationModal from './Citations/CitationModal.svelte';
+	import Favicon from '$lib/components/common/Favicon.svelte';
 
 	const i18n = getContext('i18n');
 
@@ -149,6 +150,18 @@
 			return str;
 		}
 	};
+
+	const getCitationUrl = (citation) => {
+		const sourceUrl = citation?.source?.url;
+		if (sourceUrl?.startsWith('http://') || sourceUrl?.startsWith('https://')) {
+			return sourceUrl;
+		}
+
+		const sourceName = citation?.source?.name;
+		return sourceName?.startsWith('http://') || sourceName?.startsWith('https://')
+			? sourceName
+			: '';
+	};
 </script>
 
 <CitationModal
@@ -159,7 +172,7 @@
 />
 
 {#if citations.length > 0}
-	{@const urlCitations = citations.filter((c) => c?.source?.name?.startsWith('http'))}
+	{@const urlCitations = citations.filter((citation) => getCitationUrl(citation))}
 	<div
 		data-citation-copy-exclude="true"
 		class=" py-1 -mx-0.5 w-full flex gap-1 items-center flex-wrap"
@@ -176,14 +189,12 @@
 		>
 			{#if urlCitations.length > 0}
 				<div class="flex -space-x-1 items-center">
-					{#each urlCitations.slice(0, 3) as citation, idx}
-						<img
-							src="https://www.google.com/s2/favicons?sz=32&domain={citation.source.name}"
+					{#each urlCitations.slice(0, 3) as citation}
+						<Favicon
+							url={getCitationUrl(citation)}
+							faviconUrl={citation?.source?.favicon ?? citation?.source?.favicon_url ?? ''}
 							alt="favicon"
-							class="size-4 rounded-full shrink-0 border border-white dark:border-gray-850 bg-white dark:bg-gray-900"
-							on:error={(e) => {
-								e.target.src = '/favicon.png';
-							}}
+							className="size-4 rounded-full border border-white bg-white dark:border-gray-850 dark:bg-gray-900"
 						/>
 					{/each}
 				</div>

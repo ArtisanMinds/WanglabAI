@@ -13,9 +13,6 @@
 
 	import { onMount, tick, getContext, createEventDispatcher } from 'svelte';
 
-	import { createPicker } from '$lib/utils/google-drive-picker';
-	import { pickAndDownloadFile } from '$lib/utils/onedrive-file-picker';
-
 	const dispatch = createEventDispatcher();
 
 	import {
@@ -34,7 +31,6 @@
 	import {
 		convertHeicToJpeg,
 		compressImage,
-		createMessagesList,
 		extractCurlyBraceWords,
 		extractInputVariables,
 		getAge,
@@ -46,7 +42,6 @@
 		getWeekday
 	} from '$lib/utils';
 	import { uploadFile } from '$lib/apis/files';
-	import { generateAutoCompletion } from '$lib/apis';
 	import { getSessionUser } from '$lib/apis/auths';
 	import { getTools } from '$lib/apis/tools';
 
@@ -96,7 +91,6 @@
 
 	const i18n = getContext('i18n');
 
-	export let onUpload: (event: unknown) => void = () => {};
 	export let onChange: (value: unknown) => void = () => {};
 
 	export let createMessagePair: ((prompt: string) => void) | undefined;
@@ -106,9 +100,7 @@
 	export let generating = false;
 
 	// Derived: true when any file (including images) is not ready yet.
-	$: uploadPending = files.some((f) =>
-		['uploading', 'waiting', 'processing'].includes(f.status)
-	);
+	$: uploadPending = files.some((f) => ['uploading', 'waiting', 'processing'].includes(f.status));
 
 	export let selectedModels: string[] = [''];
 
@@ -221,8 +213,14 @@
 		has_user_valves?: boolean;
 		info?: Model['info'] & {
 			meta?: Model['info'] extends { meta?: infer M }
-				? M & { thinking_modes?: unknown[]; thinking_default?: unknown }
-				: { thinking_modes?: unknown[]; thinking_default?: unknown };
+				? M & {
+						thinking_modes?: unknown[];
+						thinking_default?: unknown;
+				  }
+				: {
+						thinking_modes?: unknown[];
+						thinking_default?: unknown;
+				  };
 		};
 	};
 
@@ -231,7 +229,7 @@
 
 	const getThinkingDefaultFromModel = (model: ProviderAwareModel | null, options: ThinkingMode[]) =>
 		normalizeThinkingMode(
-			model?.thinking_default ?? model?.info?.meta?.thinking_default ?? options[0] ?? 'none'
+			model?.thinking_default ?? model?.info?.meta?.thinking_default ?? options[0] ?? 'instant'
 		);
 
 	const hasModelUserValves = (model: ProviderAwareModel | null) => Boolean(model?.has_user_valves);
@@ -421,7 +419,10 @@
 		: promptTokens + fileTokens + chatFileTokens + historyTokens;
 	$: overContextWarning = totalEstimatedTokens > contextLimits.max;
 
-	const refreshFileItem = (fileItem: Record<string, unknown>, patch: Record<string, unknown> = {}) => {
+	const refreshFileItem = (
+		fileItem: Record<string, unknown>,
+		patch: Record<string, unknown> = {}
+	) => {
 		Object.assign(fileItem, patch);
 		files = files;
 	};
@@ -749,9 +750,15 @@
 	);
 
 	let webSearchCapableModels = [];
-	$: webSearchCapableModels = activeSelectedModels.filter(
-		(model) => $models.find((m) => m.id === model)?.info?.meta?.capabilities?.web_search ?? true
-	);
+	$: webSearchCapableModels = activeSelectedModels.filter((model) => {
+		const modelItem = $models.find((m) => m.id === model) as any;
+		const apiType =
+			modelItem?.api_type ?? modelItem?.openai?.api_type ?? modelItem?.info?.meta?.api_type ?? '';
+		return (
+			['responses', 'anthropic', 'gemini'].includes(apiType) &&
+			(modelItem?.info?.meta?.capabilities?.web_search ?? true)
+		);
+	});
 
 	let codeInterpreterCapableModels = [];
 	$: codeInterpreterCapableModels = activeSelectedModels.filter(
@@ -844,9 +851,6 @@
 				toast.error($i18n.t('Model(s) do not support file upload'));
 				return null;
 			}
-		} else if (visionCapableModels.length === 0) {
-			toast.error($i18n.t('Selected model(s) do not support image inputs'));
-			return null;
 		}
 
 		const tempItemId = uuidv4();
@@ -856,7 +860,6 @@
 			id: null,
 			url: '',
 			name: file.name,
-			collection_name: '',
 			content_type: '',
 			status: 'uploading',
 			size: file.size,
@@ -880,16 +883,16 @@
 			return null;
 		}
 
-			files = [...files, fileItem];
+		files = [...files, fileItem];
 
-			try {
-				let lastUploadProgressUpdateAt = 0;
-				let lastProcessProgressUpdateAt = 0;
-				let lastProcessPhase = 'uploading';
+		try {
+			let lastUploadProgressUpdateAt = 0;
+			let lastProcessProgressUpdateAt = 0;
+			let lastProcessPhase = 'uploading';
 
-				// If the file is an audio file, provide the language for STT.
-				let metadata = null;
-				if (
+			// If the file is an audio file, provide the language for STT.
+			let metadata = null;
+			if (
 				(file.type.startsWith('audio/') || file.type.startsWith('video/')) &&
 				$settings?.audio?.stt?.language
 			) {
@@ -903,10 +906,7 @@
 				onUploadProgress: ({ loaded, total, percent }) => {
 					const now = Date.now();
 					const forceUpdate = percent >= 100 || (total > 0 && loaded >= total);
-					if (
-						!forceUpdate &&
-						now - lastUploadProgressUpdateAt < PROGRESS_UI_UPDATE_INTERVAL_MS
-					) {
+					if (!forceUpdate && now - lastUploadProgressUpdateAt < PROGRESS_UI_UPDATE_INTERVAL_MS) {
 						return;
 					}
 					lastUploadProgressUpdateAt = now;
@@ -933,10 +933,7 @@
 						event?.status === 'completed' ||
 						processPercent >= 100;
 
-					if (
-						!forceUpdate &&
-						now - lastProcessProgressUpdateAt < PROGRESS_UI_UPDATE_INTERVAL_MS
-					) {
+					if (!forceUpdate && now - lastProcessProgressUpdateAt < PROGRESS_UI_UPDATE_INTERVAL_MS) {
 						return;
 					}
 					lastProcessPhase = phase;
@@ -976,8 +973,6 @@
 				};
 				fileItem.file = uploadedFile;
 				fileItem.id = uploadedFile.id;
-				fileItem.collection_name =
-					uploadedFile?.meta?.collection_name || uploadedFile?.collection_name;
 				fileItem.content_type = uploadedFile.meta?.content_type || uploadedFile.content_type;
 				fileItem.url = `${uploadedFile.id}`;
 
@@ -1018,11 +1013,6 @@
 			}
 
 			if (file['type'].startsWith('image/')) {
-				if (visionCapableModels.length === 0) {
-					toast.error($i18n.t('Selected model(s) do not support image inputs'));
-					return;
-				}
-
 				const compressImageHandler = async (imageUrl, settings = {}, config = {}) => {
 					// Quick shortcut so we don’t do unnecessary work.
 					const settingsCompression = settings?.imageCompression ?? false;
@@ -1070,7 +1060,7 @@
 					const blob = await (await fetch(imageUrl)).blob();
 					const compressedFile = new File([blob], file.name, { type: file.type });
 
-					uploadFileHandler(compressedFile, false);
+					uploadFileHandler(compressedFile, selectedModels.length !== visionCapableModels.length);
 				};
 
 				reader.readAsDataURL(file['type'] === 'image/heic' ? await convertHeicToJpeg(file) : file);
@@ -1171,93 +1161,33 @@
 				char: '@',
 				render: getSuggestionRenderer(CommandSuggestionList, {
 					i18n,
-					onSelect: (e) => {
-						const { type, data } = e;
-
+					onSelect: () => {
 						document.getElementById('chat-input')?.focus();
 					},
 
-					insertTextHandler: insertTextAtCursor,
-					onUpload: (e) => {
-						const { type, data } = e;
-
-						if (type === 'file') {
-							if (files.find((f) => f.id === data.id)) {
-								return;
-							}
-							files = [
-								...files,
-								{
-									...data,
-									status: 'processed'
-								}
-							];
-						} else {
-							onUpload(e);
-						}
-					}
+					insertTextHandler: insertTextAtCursor
 				})
 			},
 			{
 				char: '/',
 				render: getSuggestionRenderer(CommandSuggestionList, {
 					i18n,
-					onSelect: (e) => {
-						const { type, data } = e;
-
+					onSelect: () => {
 						document.getElementById('chat-input')?.focus();
 					},
 
-					insertTextHandler: insertTextAtCursor,
-					onUpload: (e) => {
-						const { type, data } = e;
-
-						if (type === 'file') {
-							if (files.find((f) => f.id === data.id)) {
-								return;
-							}
-							files = [
-								...files,
-								{
-									...data,
-									status: 'processed'
-								}
-							];
-						} else {
-							onUpload(e);
-						}
-					}
+					insertTextHandler: insertTextAtCursor
 				})
 			},
 			{
 				char: '#',
 				render: getSuggestionRenderer(CommandSuggestionList, {
 					i18n,
-					onSelect: (e) => {
-						const { type, data } = e;
-
+					onSelect: () => {
 						document.getElementById('chat-input')?.focus();
 					},
 
-					insertTextHandler: insertTextAtCursor,
-					onUpload: (e) => {
-						const { type, data } = e;
-
-						if (type === 'file') {
-							if (files.find((f) => f.id === data.id)) {
-								return;
-							}
-							files = [
-								...files,
-								{
-									...data,
-									status: 'processed'
-								}
-							];
-						} else {
-							onUpload(e);
-						}
-					}
+					insertTextHandler: insertTextAtCursor
 				})
 			},
 			{
@@ -1268,8 +1198,7 @@
 						document.getElementById('chat-input')?.focus();
 					},
 
-					insertTextHandler: insertTextAtCursor,
-					onUpload: () => {}
+					insertTextHandler: insertTextAtCursor
 				})
 			}
 		];
@@ -1470,7 +1399,6 @@
 							class="flex-1 flex flex-col relative w-full shadow-lg rounded-3xl border border-gray-100/30 dark:border-gray-850/30 hover:border-gray-200 focus-within:border-gray-100 hover:dark:border-gray-800 focus-within:dark:border-gray-800 transition px-1 bg-white/5 dark:bg-gray-500/5 backdrop-blur-sm dark:text-gray-100"
 							dir={$settings?.chatDirection ?? 'auto'}
 						>
-
 							{#if !inputExpanded}
 								<!-- Collapsed: expand icon at top-right corner of input box -->
 								<div class="absolute top-1.5 right-3 z-20">
@@ -1481,15 +1409,32 @@
 											aria-label={$i18n.t('Expand')}
 											on:click={() => setInputExpanded(true)}
 										>
-											<svg class="w-[9px] h-[9px] group-hover:hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round">
+											<svg
+												class="w-[9px] h-[9px] group-hover:hidden"
+												viewBox="0 0 24 24"
+												fill="none"
+												stroke="currentColor"
+												stroke-width="4"
+												stroke-linecap="round"
+											>
 												<path d="M 2 2 A 20 20 0 0 1 22 22" />
 											</svg>
-											<svg class="w-3 h-3 hidden group-hover:block" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+											<svg
+												class="w-3 h-3 hidden group-hover:block"
+												viewBox="0 0 24 24"
+												fill="none"
+												stroke="currentColor"
+												stroke-width="2.5"
+												stroke-linecap="round"
+												stroke-linejoin="round"
+											>
 												<path d="M 13 3 H 21 V 11" />
 												<path d="M 11 21 H 3 V 13" />
 											</svg>
 										</button>
-										<div class="absolute right-0 top-full mt-2 px-1.5 py-0.5 text-xs rounded bg-gray-800 text-white dark:bg-gray-200 dark:text-gray-800 whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity duration-200 pointer-events-none z-30">
+										<div
+											class="absolute right-0 top-full mt-2 px-1.5 py-0.5 text-xs rounded bg-gray-800 text-white dark:bg-gray-200 dark:text-gray-800 whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity duration-200 pointer-events-none z-30"
+										>
 											{$i18n.t('Expand')}
 										</div>
 									</div>
@@ -1497,8 +1442,12 @@
 							{:else}
 								<!-- Expanded: isolated top bar with hint + collapse icon -->
 								<div class="flex justify-end items-center pr-3.5 pt-1 pb-0.5 gap-1.5 shrink-0">
-									<span class="text-[11px] leading-none text-gray-400 dark:text-gray-500 select-none">
-										{$i18n.t('{{key}} for new line', { key: $settings?.ctrlEnterToSend ? 'Enter' : 'Shift+Enter' })}
+									<span
+										class="text-[11px] leading-none text-gray-400 dark:text-gray-500 select-none"
+									>
+										{$i18n.t('{{key}} for new line', {
+											key: $settings?.ctrlEnterToSend ? 'Enter' : 'Shift+Enter'
+										})}
 									</span>
 									<div class="relative group">
 										<button
@@ -1507,12 +1456,22 @@
 											aria-label={$i18n.t('Collapse')}
 											on:click={() => setInputExpanded(false)}
 										>
-											<svg class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+											<svg
+												class="w-3 h-3"
+												viewBox="0 0 24 24"
+												fill="none"
+												stroke="currentColor"
+												stroke-width="2.5"
+												stroke-linecap="round"
+												stroke-linejoin="round"
+											>
 												<path d="M 21 10 H 14 V 3" />
 												<path d="M 3 14 H 10 V 21" />
 											</svg>
 										</button>
-										<div class="absolute right-0 top-full mt-2 px-1.5 py-0.5 text-xs rounded bg-gray-800 text-white dark:bg-gray-200 dark:text-gray-800 whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity duration-200 pointer-events-none z-30">
+										<div
+											class="absolute right-0 top-full mt-2 px-1.5 py-0.5 text-xs rounded bg-gray-800 text-white dark:bg-gray-200 dark:text-gray-800 whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity duration-200 pointer-events-none z-30"
+										>
 											{$i18n.t('Collapse')}
 										</div>
 									</div>
@@ -1540,11 +1499,7 @@
 													{#if selectedModels.length !== visionCapableModels.length}
 														<Tooltip
 															className=" absolute top-1 left-1"
-															content={$i18n.t('{{ models }}', {
-																models: [...selectedModels]
-																	.filter((id) => !visionCapableModels.includes(id))
-																	.join(', ')
-															})}
+															content={$i18n.t('Use MinerU to help read images')}
 														>
 															<svg
 																xmlns="http://www.w3.org/2000/svg"
@@ -1616,7 +1571,13 @@
 
 							<div class="relative px-2.5 flex flex-col">
 								<div
-									class="{inputExpanded ? 'overflow-auto' : 'scrollbar-hidden overflow-auto'} rtl:text-right ltr:text-left bg-transparent dark:text-gray-100 outline-hidden w-full pb-1 px-1 resize-none transition-[min-height,max-height,padding] duration-300 ease-in-out {inputExpanded ? 'min-h-[400px] max-h-[400px]' : 'min-h-0 h-fit max-h-36'} {!inputExpanded && files.length === 0 ? 'pt-2.5' : ''}"
+									class="{inputExpanded
+										? 'overflow-auto'
+										: 'scrollbar-hidden overflow-auto'} rtl:text-right ltr:text-left bg-transparent dark:text-gray-100 outline-hidden w-full pb-1 px-1 resize-none transition-[min-height,max-height,padding] duration-300 ease-in-out {inputExpanded
+										? 'min-h-[400px] max-h-[400px]'
+										: 'min-h-0 h-fit max-h-36'} {!inputExpanded && files.length === 0
+										? 'pt-2.5'
+										: ''}"
 									id="chat-input-container"
 									on:transitionend={handleInputTransitionEnd}
 								>
@@ -1647,26 +1608,6 @@
 														)}
 													placeholder={placeholder ? placeholder : $i18n.t('Send a Message')}
 													largeTextAsFile={($settings?.largeTextAsFile ?? false) && !shiftKey}
-													autocomplete={$config?.features?.enable_autocomplete_generation &&
-														($settings?.promptAutocomplete ?? false)}
-													generateAutoCompletion={async (text) => {
-														if (selectedModelIds.length === 0 || !selectedModelIds.at(0)) {
-															toast.error($i18n.t('Please select a model first.'));
-														}
-
-														const res = await generateAutoCompletion(
-															localStorage.token,
-															selectedModelIds.at(0),
-															text,
-															history?.currentId
-																? createMessagesList(history, history.currentId)
-																: null
-														).catch(() => {
-															return null;
-														});
-
-														return res;
-													}}
 													{suggestions}
 													oncompositionstart={() => (isComposing = true)}
 													oncompositionend={(e) => {
@@ -1798,38 +1739,6 @@
 													: 'image/*';
 											filesInputElement.click();
 										}}
-										uploadGoogleDriveHandler={async () => {
-											try {
-												const fileData = await createPicker();
-												if (fileData) {
-													const file = new File([fileData.blob], fileData.name, {
-														type: fileData.blob.type
-													});
-													await uploadFileHandler(file);
-												}
-											} catch (error) {
-												console.error('Google Drive Error:', error);
-												toast.error(
-													$i18n.t('Error accessing Google Drive: {{error}}', {
-														error: error instanceof Error ? error.message : String(error)
-													})
-												);
-											}
-										}}
-										uploadOneDriveHandler={async (authorityType) => {
-											try {
-												const fileData = await pickAndDownloadFile(authorityType);
-												if (fileData) {
-													const file = new File([fileData.blob], fileData.name, {
-														type: fileData.blob.type || 'application/octet-stream'
-													});
-													await uploadFileHandler(file);
-												}
-											} catch (error) {
-												console.error('OneDrive Error:', error);
-											}
-										}}
-										{onUpload}
 										onClose={async () => {
 											await tick();
 
@@ -1851,7 +1760,7 @@
 										></div>
 
 										<IntegrationsMenu
-											selectedModels={selectedModels}
+											{selectedModels}
 											{toggleFilters}
 											{showWebSearchButton}
 											{showCodeInterpreterButton}

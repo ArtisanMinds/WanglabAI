@@ -35,10 +35,12 @@
 	export let submitMessage;
 
 	export let regenerateResponse;
-	export let continueResponse;
 	export let mergeResponses;
 
 	export let addMessages;
+	export let onBranchMessage: Function = () => {};
+	export let branchingMessageId: string | null = null;
+	export let branchSupported = false;
 	export let triggerScroll;
 	export let readOnly = false;
 	export let editCodeBlock = true;
@@ -59,6 +61,8 @@
 				{history}
 				{messageId}
 				isFirstMessage={idx === 0}
+				isLastMessage={messageId === history.currentId ||
+					history.messages[history.currentId]?.parentId === messageId}
 				siblings={history.messages[messageId].parentId !== null
 					? (history.messages[history.messages[messageId].parentId]?.childrenIds ?? [])
 					: (Object.values(history.messages)
@@ -92,9 +96,11 @@
 				{actionMessage}
 				{submitMessage}
 				{deleteMessage}
-				{continueResponse}
 				{regenerateResponse}
 				{addMessages}
+				{onBranchMessage}
+				{branchingMessageId}
+				{branchSupported}
 				{readOnly}
 				{editCodeBlock}
 				{topPadding}
@@ -115,11 +121,13 @@
 					{actionMessage}
 					{submitMessage}
 					{deleteMessage}
-					{continueResponse}
 					{regenerateResponse}
 					{mergeResponses}
 					{triggerScroll}
 					{addMessages}
+					{onBranchMessage}
+					{branchingMessageId}
+					{branchSupported}
 					{readOnly}
 					{editCodeBlock}
 					{topPadding}

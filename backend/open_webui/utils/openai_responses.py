@@ -3,9 +3,103 @@ from __future__ import annotations
 import json
 import time
 import uuid
+from copy import deepcopy
 from typing import Any, AsyncIterator, Dict, List, Optional
 
 import aiohttp
+
+
+def _reasoning_text_parts(item: dict) -> List[str]:
+    source = item.get("summary", []) or item.get("content", [])
+    parts: List[str] = []
+
+    if not isinstance(source, list):
+        return parts
+
+    for part in source:
+        if not isinstance(part, dict):
+            continue
+        text = part.get("text")
+        if not isinstance(text, str) or not text.strip():
+            continue
+        text = text.strip()
+        if text not in parts:
+            parts.append(text)
+
+    return parts
+
+
+def normalize_responses_output_for_display(output: Any) -> List[dict]:
+    """Merge provider-specific consecutive reasoning items for display.
+
+    Responses-compatible providers can emit multiple reasoning items for one
+    visible reasoning phase, including completed placeholders with no summary
+    and duplicate item IDs. Keep the original response output intact, but
+    expose one display item per consecutive reasoning phase.
+    """
+    if not isinstance(output, list):
+        return []
+
+    normalized: List[dict] = []
+    reasoning_texts: List[List[str]] = []
+
+    for raw_item in output:
+        if not isinstance(raw_item, dict):
+            continue
+
+        if raw_item.get("type") != "reasoning":
+            normalized.append(raw_item)
+            reasoning_texts.append([])
+            continue
+
+        item = dict(raw_item)
+        item_texts = _reasoning_text_parts(item)
+        if normalized and normalized[-1].get("type") == "reasoning":
+            merged = normalized[-1]
+            texts = reasoning_texts[-1]
+            for text in item_texts:
+                if text not in texts:
+                    texts.append(text)
+
+            # The last item carries the provider's final state. Preserve the
+            # first stable ID while accepting completion/timing from later
+            # placeholders in the same reasoning phase.
+            if item.get("status") is not None:
+                merged["status"] = item["status"]
+            for key in ("started_at", "ended_at", "duration"):
+                if item.get(key) is not None:
+                    merged[key] = item[key]
+            continue
+
+        normalized.append(item)
+        reasoning_texts.append(item_texts)
+
+    display_output: List[dict] = []
+    for idx, item in enumerate(normalized):
+        if item.get("type") != "reasoning":
+            display_output.append(item)
+            continue
+
+        texts = reasoning_texts[idx]
+        if texts:
+            item["summary"] = [{"type": "summary_text", "text": "\n".join(texts)}]
+            display_output.append(item)
+            continue
+
+        is_last_item = idx == len(normalized) - 1
+        status = item.get("status", "in_progress")
+        if (
+            status == "completed"
+            or item.get("duration") is not None
+            or not is_last_item
+        ):
+            continue
+
+        # Preserve the live empty placeholder so streaming can still show the
+        # in-progress reasoning indicator before any summary text arrives.
+        display_output.append(item)
+
+    return display_output
 
 
 def _stringify_tool_call_args(arguments: Any) -> str:
@@ -151,6 +245,35 @@ def convert_tool_choice_chat_to_responses(tool_choice: Any) -> Any:
     return tool_choice
 
 
+def convert_response_format_chat_to_responses_text(response_format: Any) -> Optional[dict]:
+    if not isinstance(response_format, dict):
+        return None
+
+    format_type = str(response_format.get("type") or "").strip()
+    if not format_type:
+        return None
+
+    if format_type == "json_schema":
+        json_schema = response_format.get("json_schema")
+        if isinstance(json_schema, dict):
+            out: dict[str, Any] = {"type": "json_schema"}
+            for key in ("name", "description", "schema", "strict"):
+                if key in json_schema:
+                    out[key] = json_schema[key]
+            return {"format": out}
+
+        out = {"type": "json_schema"}
+        for key in ("name", "description", "schema", "strict"):
+            if key in response_format:
+                out[key] = response_format[key]
+        return {"format": out}
+
+    if format_type in {"json_object", "text"}:
+        return {"format": {"type": format_type}}
+
+    return {"format": {**response_format, "type": format_type}}
+
+
 def _content_chat_to_responses(content: Any, *, role: str = "user") -> Any:
     text_part_type = "output_text" if role == "assistant" else "input_text"
 
@@ -199,6 +322,23 @@ def _content_chat_to_responses(content: Any, *, role: str = "user") -> Any:
     return [{"type": text_part_type, "text": _stringify_message_content(content)}]
 
 
+def _responses_finish_reason(output: Any) -> str:
+    if not isinstance(output, list):
+        return "stop"
+
+    for item in reversed(output):
+        if not isinstance(item, dict):
+            continue
+        item_type = item.get("type", "")
+        if item_type in ("function_call", "tool_call"):
+            return "tool_calls"
+        if item_type in ("reasoning", "function_call_output"):
+            continue
+        return "stop"
+
+    return "stop"
+
+
 def convert_chat_completions_to_responses_payload(
     chat_payload: Dict[str, Any],
 ) -> Dict[str, Any]:
@@ -217,6 +357,22 @@ def convert_chat_completions_to_responses_payload(
 
         role = msg.get("role", "user")
         content = msg.get("content", "")
+
+        provider_output = msg.get("output")
+        if (
+            role == "assistant"
+            and msg.get("provider_response_id")
+            and isinstance(provider_output, list)
+        ):
+            reusable_output = [
+                deepcopy(item)
+                for item in provider_output
+                if isinstance(item, dict)
+                and item.get("type") in {"message", "reasoning", "function_call"}
+            ]
+            if reusable_output:
+                input_items.extend(reusable_output)
+                continue
 
         if role == "system":
             text = _stringify_message_content(content)
@@ -291,16 +447,21 @@ def convert_chat_completions_to_responses_payload(
         if key in chat_payload:
             responses_payload[key] = chat_payload[key]
 
+    text_format = convert_response_format_chat_to_responses_text(
+        chat_payload.get("response_format")
+    )
+    if text_format:
+        responses_payload["text"] = text_format
+
     reasoning_effort = chat_payload.get("reasoning_effort")
     if isinstance(reasoning_effort, str) and reasoning_effort.strip():
         normalized_effort = reasoning_effort.strip().lower()
         if normalized_effort not in ("instant", "none"):
-            if normalized_effort == "max":
-                normalized_effort = "xhigh"
-            responses_payload["reasoning"] = {
-                "effort": normalized_effort,
-                "summary": "auto",
-            }
+            if normalized_effort in ("low", "medium", "high", "xhigh", "max"):
+                responses_payload["reasoning"] = {
+                    "effort": normalized_effort,
+                    "summary": "auto",
+                }
 
     responses_payload["store"] = False
 
@@ -369,21 +530,37 @@ def convert_responses_to_chat_completions(
                 usage.get("completion_tokens", 0) or 0
             )
 
+    finish_reason = _responses_finish_reason(output)
+
+    message: dict[str, Any] = {
+        "role": "assistant",
+        "content": content,
+    }
+    if reasoning_content:
+        message["reasoning_content"] = reasoning_content
+    if finish_reason == "tool_calls" and tool_calls:
+        message["tool_calls"] = tool_calls
+
     return {
         "id": responses_data.get("id", f"chatcmpl-{uuid.uuid4().hex}"),
         "object": "chat.completion",
         "created": int(time.time()),
         "model": model_id,
+        **(
+            {"provider_response_id": responses_data.get("id")}
+            if responses_data.get("id")
+            else {}
+        ),
+        **(
+            {"output": responses_data.get("output")}
+            if isinstance(responses_data.get("output"), list)
+            else {}
+        ),
         "choices": [
             {
                 "index": 0,
-                "message": {
-                    "role": "assistant",
-                    "content": content,
-                    **({"reasoning_content": reasoning_content} if reasoning_content else {}),
-                    **({"tool_calls": tool_calls} if tool_calls else {}),
-                },
-                "finish_reason": "tool_calls" if tool_calls else "stop",
+                "message": message,
+                "finish_reason": finish_reason,
             }
         ],
         "usage": usage,
@@ -399,6 +576,8 @@ def _openai_chunk(
     tool_calls: Optional[list] = None,
     finish_reason: Optional[str] = None,
     usage: Optional[dict] = None,
+    provider_response_id: str = "",
+    output: Optional[list] = None,
 ) -> str:
     delta: dict[str, Any] = {}
     if content:
@@ -423,6 +602,10 @@ def _openai_chunk(
     }
     if usage:
         data["usage"] = usage
+    if provider_response_id:
+        data["provider_response_id"] = provider_response_id
+    if isinstance(output, list):
+        data["output"] = output
     return f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
@@ -540,7 +723,117 @@ async def responses_events_to_chat_completions_sse(
     tool_call_index = -1
     tool_calls_by_output: dict[int, dict] = {}
     tool_calls_by_item_id: dict[str, dict] = {}
+    tool_call_arguments_seen: set[int] = set()
+    provider_response_id = ""
     done_sent = False
+    reasoning_timing_by_id: dict[str, dict[str, float]] = {}
+    reasoning_timing_by_index: dict[int, dict[str, float]] = {}
+    reasoning_phase_started_at: Optional[float] = None
+
+    def begin_reasoning_phase() -> None:
+        nonlocal reasoning_phase_started_at
+        reasoning_phase_started_at = time.time()
+
+    def reasoning_timing(item: Any, event: dict, *, create: bool) -> Optional[dict]:
+        nonlocal reasoning_phase_started_at
+
+        item = item if isinstance(item, dict) else {}
+        item_id = item.get("id") or event.get("item_id")
+        output_index = event.get("output_index")
+
+        timing = None
+        if isinstance(output_index, int):
+            timing = reasoning_timing_by_index.get(output_index)
+        if timing is None and item_id is not None:
+            candidate = reasoning_timing_by_id.get(str(item_id))
+            if (
+                candidate is not None
+                and candidate.get("started_at") == reasoning_phase_started_at
+            ):
+                timing = candidate
+        if timing is None and create:
+            started_at = reasoning_phase_started_at
+            if started_at is None:
+                started_at = time.time()
+                reasoning_phase_started_at = started_at
+            timing = {"started_at": started_at}
+
+        if timing is not None:
+            if item_id is not None:
+                reasoning_timing_by_id[str(item_id)] = timing
+            if isinstance(output_index, int):
+                reasoning_timing_by_index[output_index] = timing
+        return timing
+
+    def start_reasoning_timing(item: Any, event: dict) -> None:
+        reasoning_timing(item, event, create=True)
+
+    def finish_reasoning_timing(item: Any, event: dict) -> None:
+        timing = reasoning_timing(item, event, create=True)
+        if timing is not None and "ended_at" not in timing:
+            timing["ended_at"] = time.time()
+
+    def attach_reasoning_timings(output: Any) -> Any:
+        if not isinstance(output, list):
+            return output
+
+        completed_at = time.time()
+        result = list(output)
+        for output_index, raw_item in enumerate(output):
+            if not isinstance(raw_item, dict) or raw_item.get("type") != "reasoning":
+                continue
+
+            timing = reasoning_timing_by_index.get(output_index)
+            if timing is None:
+                timing = reasoning_timing_by_id.get(str(raw_item.get("id") or ""))
+            if timing is None:
+                continue
+
+            started_at = timing["started_at"]
+            ended_at = timing.get("ended_at", completed_at)
+            item = dict(raw_item)
+            item["started_at"] = started_at
+            item["ended_at"] = ended_at
+            item["duration"] = max(0, int(ended_at - started_at))
+            result[output_index] = item
+
+        return result
+
+    def register_tool_call(item: dict, event: dict) -> tuple[dict, bool]:
+        nonlocal tool_call_index
+
+        output_index = event.get("output_index")
+        item_id = item.get("id") or event.get("item_id")
+        call_id = _tool_call_id_from_item(item, event)
+
+        tool_info = None
+        if output_index is not None:
+            tool_info = tool_calls_by_output.get(output_index)
+        for alias in (item_id, call_id):
+            if tool_info is None and alias:
+                tool_info = tool_calls_by_item_id.get(str(alias))
+
+        if tool_info is not None:
+            if output_index is not None:
+                tool_calls_by_output[output_index] = tool_info
+            for alias in (item_id, call_id):
+                if alias:
+                    tool_calls_by_item_id[str(alias)] = tool_info
+            return tool_info, False
+
+        tool_call_index += 1
+        tool_info = {
+            "index": tool_call_index,
+            "id": call_id or item_id or f"call_{uuid.uuid4().hex[:12]}",
+            "name": _tool_call_name_from_item(item),
+        }
+        if output_index is None:
+            output_index = tool_call_index
+        tool_calls_by_output[output_index] = tool_info
+        for alias in (item_id, call_id, tool_info["id"]):
+            if alias:
+                tool_calls_by_item_id[str(alias)] = tool_info
+        return tool_info, True
 
     async for event in events:
         event_type = event.get("type", "")
@@ -561,6 +854,13 @@ async def responses_events_to_chat_completions_sse(
         if done_sent:
             continue
 
+        if event_type == "response.created":
+            response = event.get("response", {})
+            if isinstance(response, dict) and response.get("id"):
+                provider_response_id = str(response["id"])
+            begin_reasoning_phase()
+            continue
+
         if event_type == "response.output_text.delta":
             delta_text = event.get("delta", "")
             if isinstance(delta_text, dict):
@@ -569,7 +869,12 @@ async def responses_events_to_chat_completions_sse(
                 yield _openai_chunk(stream_id, model_id, content=delta_text).encode()
             continue
 
-        if event_type in ("response.reasoning_summary_text.delta", "response.reasoning.delta"):
+        if event_type in (
+            "response.reasoning_text.delta",
+            "response.reasoning_summary_text.delta",
+            "response.reasoning.delta",
+        ):
+            start_reasoning_timing({}, event)
             delta_text = event.get("delta", "")
             if delta_text:
                 yield _openai_chunk(
@@ -579,30 +884,69 @@ async def responses_events_to_chat_completions_sse(
 
         if event_type == "response.output_item.added":
             item = event.get("item", {})
+            if isinstance(item, dict) and item.get("type") == "reasoning":
+                start_reasoning_timing(item, event)
             if isinstance(item, dict) and item.get("type") == "function_call":
-                tool_call_index += 1
-                output_index = event.get("output_index", tool_call_index)
-                tool_call_id = _tool_call_id_from_item(item, event) or f"call_{uuid.uuid4().hex[:12]}"
-                tool_call_name = _tool_call_name_from_item(item)
-                tool_info = {
-                    "index": tool_call_index,
-                    "id": tool_call_id,
-                    "name": tool_call_name,
-                }
-                tool_calls_by_output[output_index] = tool_info
-                tool_calls_by_item_id[tool_call_id] = tool_info
+                tool_info, created = register_tool_call(item, event)
+                if not created:
+                    continue
+                arguments = _stringify_tool_call_args(_tool_call_args_from_item(item))
+                if arguments:
+                    tool_call_arguments_seen.add(tool_info["index"])
                 yield _openai_chunk(
                     stream_id,
                     model_id,
                     tool_calls=[
                         {
-                            "index": tool_call_index,
-                            "id": tool_call_id,
+                            "index": tool_info["index"],
+                            "id": tool_info["id"],
                             "type": "function",
-                            "function": {"name": tool_call_name, "arguments": ""},
+                            "function": {
+                                "name": tool_info["name"],
+                                "arguments": arguments,
+                            },
                         }
                     ],
                 ).encode()
+            continue
+
+        if event_type == "response.output_item.done":
+            item = event.get("item", {})
+            if isinstance(item, dict) and item.get("type") == "reasoning":
+                finish_reasoning_timing(item, event)
+            if isinstance(item, dict) and item.get("type") == "function_call":
+                tool_info, created = register_tool_call(item, event)
+                arguments = _stringify_tool_call_args(_tool_call_args_from_item(item))
+                if created:
+                    if arguments:
+                        tool_call_arguments_seen.add(tool_info["index"])
+                    yield _openai_chunk(
+                        stream_id,
+                        model_id,
+                        tool_calls=[
+                            {
+                                "index": tool_info["index"],
+                                "id": tool_info["id"],
+                                "type": "function",
+                                "function": {
+                                    "name": tool_info["name"],
+                                    "arguments": arguments,
+                                },
+                            }
+                        ],
+                    ).encode()
+                elif arguments and tool_info["index"] not in tool_call_arguments_seen:
+                    tool_call_arguments_seen.add(tool_info["index"])
+                    yield _openai_chunk(
+                        stream_id,
+                        model_id,
+                        tool_calls=[
+                            {
+                                "index": tool_info["index"],
+                                "function": {"arguments": arguments},
+                            }
+                        ],
+                    ).encode()
             continue
 
         if event_type == "response.function_call_arguments.delta":
@@ -615,6 +959,7 @@ async def responses_events_to_chat_completions_sse(
             if tool_info is None and item_id:
                 tool_info = tool_calls_by_item_id.get(str(item_id))
             if delta_args and tool_info:
+                tool_call_arguments_seen.add(tool_info["index"])
                 yield _openai_chunk(
                     stream_id,
                     model_id,
@@ -634,6 +979,9 @@ async def responses_events_to_chat_completions_sse(
                 continue
             name = event.get("name") or tool_info.get("name") or ""
             arguments = _stringify_tool_call_args(event.get("arguments"))
+            if tool_info["index"] in tool_call_arguments_seen:
+                continue
+            tool_call_arguments_seen.add(tool_info["index"])
             yield _openai_chunk(
                 stream_id,
                 model_id,
@@ -651,6 +999,8 @@ async def responses_events_to_chat_completions_sse(
         if event_type == "response.completed":
             response = event.get("response", {})
             usage = response.get("usage", {}) if isinstance(response, dict) else {}
+            if isinstance(response, dict) and response.get("id"):
+                provider_response_id = str(response["id"])
             usage_obj = None
             if isinstance(usage, dict):
                 input_tokens = usage.get("input_tokens", 0) or 0
@@ -660,41 +1010,61 @@ async def responses_events_to_chat_completions_sse(
                 if isinstance(input_details, dict):
                     cached_tokens = input_details.get("cached_tokens", 0) or 0
                 usage_obj = {
+                    **usage,
                     "prompt_tokens": input_tokens,
                     "completion_tokens": output_tokens,
                     "total_tokens": input_tokens + output_tokens,
                     "prompt_tokens_details": {"cached_tokens": cached_tokens},
                 }
 
+            response_output = (
+                response.get("output")
+                if isinstance(response, dict)
+                and isinstance(response.get("output"), list)
+                else None
+            )
+            response_output = attach_reasoning_timings(response_output)
+
             yield _openai_chunk(
                 stream_id,
                 model_id,
                 finish_reason="tool_calls" if tool_call_index >= 0 else "stop",
                 usage=usage_obj,
+                provider_response_id=provider_response_id,
+                output=response_output,
             ).encode()
             yield b"data: [DONE]\n\n"
             done_sent = True
             continue
 
-        if event_type.endswith("in_progress") or event_type.endswith("completed"):
-            parts = event_type.split(".")[1:]
-            if len(parts) >= 2:
-                yield (
-                    "data: "
-                    + json.dumps(
-                        {
-                            "event": {
-                                "type": "status",
-                                "data": {
-                                    "description": " ".join(parts),
-                                    "done": parts[-1] == "completed",
-                                },
-                            }
-                        },
-                        ensure_ascii=False,
-                    )
-                    + "\n\n"
-                ).encode()
+        if event_type in {
+            "response.web_search_call.in_progress",
+            "response.web_search_call.completed",
+        }:
+            completed = event_type.endswith(".completed")
+            if completed:
+                begin_reasoning_phase()
+            yield (
+                "data: "
+                + json.dumps(
+                    {
+                        "event": {
+                            "type": "status",
+                            "data": {
+                                "action": "web_search",
+                                "description": (
+                                    "Searched the web"
+                                    if completed
+                                    else "Searching the web"
+                                ),
+                                "done": completed,
+                            },
+                        }
+                    },
+                    ensure_ascii=False,
+                )
+                + "\n\n"
+            ).encode()
 
     if not done_sent:
         yield b"data: [DONE]\n\n"

@@ -2,6 +2,7 @@ import logging
 import os
 import uuid
 import json
+import requests
 from pathlib import Path
 from typing import Optional
 from urllib.parse import quote
@@ -25,7 +26,6 @@ from sqlalchemy.orm import Session
 from open_webui.internal.db import get_session, SessionLocal
 
 from open_webui.constants import ERROR_MESSAGES
-from open_webui.retrieval.vector.factory import VECTOR_DB_CLIENT
 
 from open_webui.models.users import Users
 from open_webui.models.files import (
@@ -117,9 +117,7 @@ def process_uploaded_file(
                         user=user,
                         db=db_session,
                     )
-                elif (not content_type.startswith(("image/", "video/"))) or (
-                    request.app.state.config.CONTENT_EXTRACTION_ENGINE == "external"
-                ):
+                elif not content_type.startswith("video/"):
                     process_file(
                         request,
                         ProcessFileForm(file_id=file_item.id),
@@ -396,7 +394,6 @@ async def delete_all_files(
     if result:
         try:
             Storage.delete_all_files()
-            VECTOR_DB_CLIENT.reset()
         except Exception as e:
             log.exception(e)
             log.error("Error deleting files")
@@ -800,7 +797,10 @@ async def get_file_content_by_id(
 
 @router.delete("/{id}")
 async def delete_file_by_id(
-    id: str, user=Depends(get_verified_user), db: Session = Depends(get_session)
+    id: str,
+    request: Request,
+    user=Depends(get_verified_user),
+    db: Session = Depends(get_session),
 ):
     file = Files.get_file_by_id(id, db=db)
 
@@ -815,12 +815,12 @@ async def delete_file_by_id(
         or user.role == "admin"
         or has_access_to_file(id, "write", user, db=db)
     ):
+        await _cancel_mineru_task_if_needed(file, request)
 
         result = Files.delete_file_by_id(id, db=db)
         if result:
             try:
                 Storage.delete_file(file.path)
-                VECTOR_DB_CLIENT.delete(collection_name=f"file-{id}")
             except Exception as e:
                 log.exception(e)
                 log.error("Error deleting files")
@@ -838,4 +838,44 @@ async def delete_file_by_id(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=ERROR_MESSAGES.NOT_FOUND,
+        )
+
+
+async def _cancel_mineru_task_if_needed(file, request: Request) -> None:
+    if not isinstance(file.data, dict):
+        return
+
+    task_id = file.data.get("mineru_task_id")
+    mineru_status = file.data.get("mineru_status")
+    if not task_id or mineru_status not in {"pending", "processing"}:
+        return
+
+    api_url = getattr(request.app.state.config, "MINERU_API_URL", None)
+    if not api_url:
+        return
+
+    force = mineru_status == "processing"
+
+    try:
+        response = await asyncio.to_thread(
+            requests.delete,
+            f"{str(api_url).rstrip('/')}/tasks/{task_id}",
+            params={"cleanup": "true", "force": "true" if force else "false"},
+            timeout=15,
+        )
+        if response.status_code in (404, 405, 409):
+            log.info(
+                "MinerU task cancel skipped for file %s (%s): %s",
+                file.id,
+                mineru_status,
+                response.status_code,
+            )
+            return
+        response.raise_for_status()
+    except Exception as exc:
+        log.warning(
+            "Failed to cancel MinerU task %s while deleting file %s: %s",
+            task_id,
+            file.id,
+            exc,
         )

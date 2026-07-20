@@ -52,7 +52,6 @@
 	export let codeInterpreterEnabled = false;
 	export let webSearchEnabled = false;
 	export let reasoningEffort: ThinkingMode = 'instant';
-	export let onUpload: (event: unknown) => void = () => {};
 	export let onSelect: (event: unknown) => void = () => {};
 	export let onChange: (event: unknown) => void = () => {};
 	export let toolServers: unknown[] = [];
@@ -189,7 +188,6 @@
 					{createMessagePair}
 					placeholder={$i18n.t('How can I help you today?')}
 					{onChange}
-					{onUpload}
 					on:submit={(event) => {
 						dispatch('submit', event.detail);
 					}}

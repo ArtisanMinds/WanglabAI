@@ -136,43 +136,13 @@
 			id: 'documents',
 			title: 'Documents',
 			route: '/admin/settings/documents',
-			keywords: [
-				'documents',
-				'files',
-				'rag',
-				'upload',
-				'embedding',
-				'vector db',
-				'chunk',
-				'overlap',
-				'splitter',
-				'pdf',
-				'ocr',
-				'tika',
-				'docling',
-				'unstructured'
-			]
+			keywords: ['documents', 'files', 'upload', 'pdf', 'ocr', 'mineru', 'docx', 'pptx', 'xlsx']
 		},
 		{
-			id: 'web',
-			title: 'Web Search',
-			route: '/admin/settings/web',
-			keywords: [
-				'web search',
-				'google',
-				'bing',
-				'duckduckgo',
-				'serp',
-				'searxng',
-				'moojeh',
-				'yacy',
-				'serper',
-				'serply',
-				'tavily',
-				'exa',
-				'perplexity',
-				'firecrawl'
-			]
+				id: 'web',
+				title: 'Web Search',
+				route: '/admin/settings/web',
+				keywords: ['native web search', 'web search']
 		},
 		{
 			id: 'code-execution',
@@ -504,7 +474,7 @@
 			<Integrations />
 		{:else if selectedTab === 'documents'}
 			<Documents
-				on:save={async () => {
+				saveHandler={async () => {
 					toast.success($i18n.t('Settings saved successfully!'));
 
 					await tick();

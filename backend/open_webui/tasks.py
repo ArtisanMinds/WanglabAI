@@ -4,6 +4,7 @@ from typing import Dict
 from uuid import uuid4
 import json
 import logging
+import time
 from redis.asyncio import Redis
 from fastapi import Request
 from typing import Dict, List, Optional
@@ -20,6 +21,8 @@ item_tasks = {}
 REDIS_TASKS_KEY = f"{REDIS_KEY_PREFIX}:tasks"
 REDIS_ITEM_TASKS_KEY = f"{REDIS_KEY_PREFIX}:tasks:item"
 REDIS_PUBSUB_CHANNEL = f"{REDIS_KEY_PREFIX}:tasks:commands"
+REDIS_TASK_CANCEL_TIMEOUT_SECONDS = 3.0
+REDIS_TASK_CANCEL_POLL_INTERVAL_SECONDS = 0.05
 
 
 async def redis_task_command_listener(app):
@@ -36,6 +39,7 @@ async def redis_task_command_listener(app):
                 task_id = command.get("task_id")
                 local_task = tasks.get(task_id)
                 if local_task:
+                    log.info("Cancelling distributed task %s", task_id)
                     local_task.cancel()
         except Exception as e:
             log.exception(f"Error handling distributed task command: {e}")
@@ -77,9 +81,10 @@ async def redis_send_command(redis: Redis, command: dict):
     # RedisCluster doesn't expose publish() directly, but the
     # PUBLISH command broadcasts across all cluster nodes server-side.
     if hasattr(redis, "nodes_manager"):
-        await redis.execute_command("PUBLISH", REDIS_PUBSUB_CHANNEL, command_json)
-    else:
-        await redis.publish(REDIS_PUBSUB_CHANNEL, command_json)
+        return await redis.execute_command(
+            "PUBLISH", REDIS_PUBSUB_CHANNEL, command_json
+        )
+    return await redis.publish(REDIS_PUBSUB_CHANNEL, command_json)
 
 
 async def cleanup_task(redis, task_id: str, id=None):
@@ -146,16 +151,38 @@ async def stop_task(redis, task_id: str):
     Cancel a running task and remove it from the global task list.
     """
     if redis:
-        # PUBSUB: All instances check if they have this task, and stop if so.
-        await redis_send_command(
+        if not await redis.hexists(REDIS_TASKS_KEY, task_id):
+            return {"status": False, "message": f"Task with ID {task_id} not found."}
+
+        # Every worker receives the command; only the worker owning the task
+        # cancels it. Do not report success until its cleanup removes the
+        # shared task record.
+        subscriber_count = await redis_send_command(
             redis,
             {
                 "action": "stop",
                 "task_id": task_id,
             },
         )
-        # Optionally check if task_id still in Redis a few moments later for feedback?
-        return {"status": True, "message": f"Stop signal sent for {task_id}"}
+        if not subscriber_count:
+            return {
+                "status": False,
+                "message": "No task worker received the stop signal.",
+            }
+
+        deadline = time.monotonic() + REDIS_TASK_CANCEL_TIMEOUT_SECONDS
+        while time.monotonic() < deadline:
+            if not await redis.hexists(REDIS_TASKS_KEY, task_id):
+                return {
+                    "status": True,
+                    "message": f"Task {task_id} successfully cancelled.",
+                }
+            await asyncio.sleep(REDIS_TASK_CANCEL_POLL_INTERVAL_SECONDS)
+
+        return {
+            "status": False,
+            "message": f"Timed out waiting for task {task_id} to stop.",
+        }
 
     task = tasks.pop(task_id, None)
     if not task:

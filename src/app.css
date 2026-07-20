@@ -368,19 +368,6 @@ input[type='number'] {
 	@apply font-mono rounded-md text-gray-800 bg-gray-100 dark:text-gray-200 dark:bg-gray-800 mx-0.5;
 }
 
-.svelte-flow {
-	background-color: transparent !important;
-}
-
-.svelte-flow__edge > path {
-	stroke-width: 0.5;
-}
-
-.svelte-flow__edge.animated > path {
-	stroke-width: 2;
-	@apply stroke-gray-600 dark:stroke-gray-500;
-}
-
 .bg-gray-950-90 {
 	background-color: rgba(var(--color-gray-950, #0d0d0d), 0.9);
 }
@@ -571,13 +558,6 @@ input[type='number'] {
 	.ProseMirror p.is-editor-empty:first-child::before {
 		color: #757575;
 	}
-}
-
-.ai-autocompletion::after {
-	color: #a0a0a0;
-
-	content: attr(data-suggestion);
-	pointer-events: none;
 }
 
 .tiptap pre > code {

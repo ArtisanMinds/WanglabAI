@@ -39,11 +39,10 @@
 	import ContentRenderer from './ContentRenderer.svelte';
 	import { KokoroWorker } from '$lib/workers/KokoroWorker';
 	import FileItem from '$lib/components/common/FileItem.svelte';
-	import FollowUps from './ResponseMessage/FollowUps.svelte';
-	import { fade } from 'svelte/transition';
 	import StatusHistory from './ResponseMessage/StatusHistory.svelte';
 	import FullHeightIframe from '$lib/components/common/FullHeightIframe.svelte';
 	import ArrowDownTray from '$lib/components/icons/ArrowDownTray.svelte';
+	import Branch from '$lib/components/icons/Branch.svelte';
 
 	const getImageFileUrl = (file: { url?: string; content_type?: string }) => {
 		const url = file?.url ?? '';
@@ -155,10 +154,12 @@
 	}
 
 	export let submitMessage: Function;
-	export let continueResponse: Function;
 	export let regenerateResponse: Function;
 
 	export let addMessages: Function;
+	export let onBranchMessage: Function = () => {};
+	export let branchingMessageId: string | null = null;
+	export let branchSupported = false;
 
 	export let isLastMessage = true;
 	export let readOnly = false;
@@ -887,7 +888,7 @@
 							{/if}
 
 							{#if message.done}
-								{#if !readOnly}
+								{#if !readOnly && isLastMessage}
 									{#if $user?.role === 'user' ? ($user?.permissions?.chat?.edit ?? true) : true}
 										<Tooltip content={$i18n.t('Edit')} placement="bottom">
 											<button
@@ -946,6 +947,27 @@
 										</svg>
 									</button>
 								</Tooltip>
+
+								{#if !readOnly && branchSupported && !isLastMessage}
+									<Tooltip
+										content={$i18n.t(
+											branchingMessageId === message.id ? 'Creating branch...' : 'Create branch'
+										)}
+										placement="bottom"
+									>
+										<button
+											type="button"
+											aria-label={$i18n.t('Create branch')}
+											class="{isLastMessage || ($settings?.highContrastMode ?? false)
+												? 'visible'
+												: 'invisible group-hover:visible'} p-1.5 hover:bg-black/5 dark:hover:bg-white/5 rounded-lg dark:hover:text-white hover:text-black transition disabled:opacity-50"
+											disabled={branchingMessageId !== null}
+											on:click={() => onBranchMessage(message.id)}
+										>
+											<Branch className="w-4 h-4" strokeWidth="2.3" />
+										</button>
+									</Tooltip>
+								{/if}
 
 								{#if $user?.role === 'admin' || ($user?.permissions?.chat?.tts ?? true)}
 									<Tooltip content={$i18n.t('Read Aloud')} placement="bottom">
@@ -1072,44 +1094,8 @@
 								{/if}
 
 								{#if !readOnly}
-									{#if isLastMessage && ($user?.role === 'admin' || ($user?.permissions?.chat?.continue_response ?? true))}
-										<Tooltip content={$i18n.t('Continue Response')} placement="bottom">
-											<button
-												aria-label={$i18n.t('Continue Response')}
-												type="button"
-												id="continue-response-button"
-												class="{isLastMessage || ($settings?.highContrastMode ?? false)
-													? 'visible'
-													: 'invisible group-hover:visible'} p-1.5 hover:bg-black/5 dark:hover:bg-white/5 rounded-lg dark:hover:text-white hover:text-black transition"
-												on:click={() => {
-													continueResponse();
-												}}
-											>
-												<svg
-													aria-hidden="true"
-													xmlns="http://www.w3.org/2000/svg"
-													fill="none"
-													viewBox="0 0 24 24"
-													stroke-width="2.3"
-													stroke="currentColor"
-													class="w-4 h-4"
-												>
-													<path
-														stroke-linecap="round"
-														stroke-linejoin="round"
-														d="M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z"
-													/>
-													<path
-														stroke-linecap="round"
-														stroke-linejoin="round"
-														d="M15.91 11.672a.375.375 0 0 1 0 .656l-5.603 3.113a.375.375 0 0 1-.557-.328V8.887c0-.286.307-.466.557-.327l5.603 3.112Z"
-													/>
-												</svg>
-											</button>
-										</Tooltip>
-									{/if}
 
-									{#if $user?.role === 'admin' || ($user?.permissions?.chat?.regenerate_response ?? true)}
+									{#if isLastMessage && ($user?.role === 'admin' || ($user?.permissions?.chat?.regenerate_response ?? true))}
 										<Tooltip content={$i18n.t('Regenerate')} placement="bottom">
 											<button
 												type="button"
@@ -1210,16 +1196,6 @@
 						{/if}
 					</div>
 
-					{#if (isLastMessage || ($settings?.keepFollowUpPrompts ?? false)) && message.done && !readOnly && (message?.followUps ?? []).length > 0}
-						<div class="mt-2.5" in:fade={{ duration: 100 }}>
-							<FollowUps
-								followUps={message?.followUps}
-								onClick={(prompt) => {
-									setInputText(prompt);
-								}}
-							/>
-						</div>
-					{/if}
 				{/if}
 			</div>
 		</div>

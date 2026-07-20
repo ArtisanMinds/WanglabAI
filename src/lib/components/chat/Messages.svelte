@@ -11,6 +11,7 @@
 	import Message from './Messages/Message.svelte';
 	import Loader from '../common/Loader.svelte';
 	import Spinner from '../common/Spinner.svelte';
+	import Branch from '$lib/components/icons/Branch.svelte';
 
 	import ChatPlaceholder from './ChatPlaceholder.svelte';
 
@@ -46,7 +47,6 @@
 	export let setInputText: Function = () => {};
 
 	export let sendMessage: Function = () => {};
-	export let continueResponse: Function = () => {};
 	export let regenerateResponse: Function = () => {};
 	export let mergeResponses: Function = () => {};
 
@@ -54,6 +54,11 @@
 	export let showMessage: Function = () => {};
 	export let submitMessage: Function = () => {};
 	export let addMessages: Function = () => {};
+	export let onBranchMessage: Function = () => {};
+	export let branchingMessageId: string | null = null;
+	export let branchSupported = false;
+	export let originalChatId: string | null = null;
+	export let branchPointMessageId: string | null = null;
 
 	export let readOnly = false;
 	export let editCodeBlock = true;
@@ -376,12 +381,26 @@
 		await updateChat();
 	};
 
-	const editMessage = async (messageId, { content, files }, submit = true) => {
+	const editMessage = async (
+		messageId: string,
+		{ content, files }: { content: string; files?: any[] },
+		submit = true
+	) => {
 		if ((selectedModels ?? []).filter((id) => id).length === 0) {
 			toast.error($i18n.t('Model not selected'));
 			return;
 		}
-		if (history.messages[messageId].role === 'user') {
+		const messages = history.messages;
+		const editedMessage = messages?.[messageId];
+		if (!messages || !editedMessage) return;
+
+		const currentMessage = history.currentId ? messages[history.currentId] : undefined;
+		const isCurrentTurn = messageId === history.currentId || currentMessage?.parentId === messageId;
+		if (!isCurrentTurn) {
+			toast.error($i18n.t('Create a branch to edit historical messages'));
+			return;
+		}
+		if (editedMessage.role === 'user') {
 			if (submit) {
 				// New user message
 				let userPrompt = content;
@@ -389,7 +408,7 @@
 
 				let userMessage = {
 					id: userMessageId,
-					parentId: history.messages[messageId].parentId,
+					parentId: editedMessage.parentId,
 					childrenIds: [],
 					role: 'user',
 					content: userPrompt,
@@ -398,31 +417,31 @@
 					timestamp: Math.floor(Date.now() / 1000) // Unix epoch
 				};
 
-				let messageParentId = history.messages[messageId].parentId;
+				let messageParentId = editedMessage.parentId;
 
-				if (messageParentId !== null) {
-					history.messages[messageParentId].childrenIds = [
-						...history.messages[messageParentId].childrenIds,
+				if (messageParentId && messages[messageParentId]) {
+					messages[messageParentId].childrenIds = [
+						...(messages[messageParentId].childrenIds ?? []),
 						userMessageId
 					];
 				}
 
-				history.messages[userMessageId] = userMessage;
+				messages[userMessageId] = userMessage;
 				history.currentId = userMessageId;
 
 				await tick();
 				await sendMessage(history, userMessageId);
 			} else {
 				// Edit user message
-				history.messages[messageId].content = content;
-				history.messages[messageId].files = files;
+				editedMessage.content = content;
+				editedMessage.files = files;
 				await updateChat();
 			}
 		} else {
 			if (submit) {
 				// New response message
 				const responseMessageId = uuidv4();
-				const message = history.messages[messageId];
+				const message = editedMessage;
 				const parentId = message.parentId;
 
 				const responseMessage = {
@@ -435,13 +454,13 @@
 					timestamp: Math.floor(Date.now() / 1000) // Unix epoch
 				};
 
-				history.messages[responseMessageId] = responseMessage;
+				messages[responseMessageId] = responseMessage;
 				history.currentId = responseMessageId;
 
 				// Append messageId to childrenIds of parent message
-				if (parentId !== null) {
-					history.messages[parentId].childrenIds = [
-						...history.messages[parentId].childrenIds,
+				if (parentId && messages[parentId]) {
+					messages[parentId].childrenIds = [
+						...(messages[parentId].childrenIds ?? []),
 						responseMessageId
 					];
 				}
@@ -449,8 +468,8 @@
 				await updateChat();
 			} else {
 				// Edit response message
-				history.messages[messageId].originalContent = history.messages[messageId].content;
-				history.messages[messageId].content = content;
+				editedMessage.originalContent = editedMessage.content;
+				editedMessage.content = content;
 				await updateChat();
 			}
 		}
@@ -561,14 +580,35 @@
 								{saveMessage}
 								{submitMessage}
 								{regenerateResponse}
-								{continueResponse}
 								{mergeResponses}
 								{addMessages}
+								{onBranchMessage}
+								{branchingMessageId}
+								{branchSupported}
 								{triggerScroll}
 								{readOnly}
 								{editCodeBlock}
 								{topPadding}
 							/>
+							{#if originalChatId && branchPointMessageId === message.id}
+								<li
+									class="list-none w-full max-w-5xl mx-auto px-5 my-5"
+									aria-label={$i18n.t('Continued from chat')}
+								>
+									<div class="flex items-center gap-3 text-sm">
+										<div class="h-px flex-1 bg-gray-200 dark:bg-gray-800"></div>
+										<a
+											href={`/c/${originalChatId}`}
+											class="flex shrink-0 items-center gap-1.5 text-blue-600 hover:underline dark:text-blue-400"
+											draggable="false"
+										>
+											<Branch className="size-4" />
+											<span>{$i18n.t('Continued from chat')}</span>
+										</a>
+										<div class="h-px flex-1 bg-gray-200 dark:bg-gray-800"></div>
+									</div>
+								</li>
+							{/if}
 						{/each}
 					</ul>
 				</section>

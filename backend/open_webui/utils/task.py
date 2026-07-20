@@ -321,28 +321,6 @@ def title_generation_template(
     return template
 
 
-def follow_up_generation_template(
-    template: str, messages: list[dict], user: Optional[Any] = None
-) -> str:
-    prompt = get_last_user_message(messages)
-    template = replace_prompt_variable(template, prompt)
-    template = replace_messages_variable(template, messages)
-
-    template = prompt_template(template, user)
-    return template
-
-
-def tags_generation_template(
-    template: str, messages: list[dict], user: Optional[Any] = None
-) -> str:
-    prompt = get_last_user_message(messages)
-    template = replace_prompt_variable(template, prompt)
-    template = replace_messages_variable(template, messages)
-
-    template = prompt_template(template, user)
-    return template
-
-
 def image_prompt_generation_template(
     template: str, messages: list[dict], user: Optional[Any] = None
 ) -> str:
@@ -360,32 +338,6 @@ def emoji_generation_template(
     template = replace_prompt_variable(template, prompt)
     template = prompt_template(template, user)
 
-    return template
-
-
-def autocomplete_generation_template(
-    template: str,
-    prompt: str,
-    messages: Optional[list[dict]] = None,
-    type: Optional[str] = None,
-    user: Optional[Any] = None,
-) -> str:
-    template = template.replace("{{TYPE}}", type if type else "")
-    template = replace_prompt_variable(template, prompt)
-    template = replace_messages_variable(template, messages)
-
-    template = prompt_template(template, user)
-    return template
-
-
-def query_generation_template(
-    template: str, messages: list[dict], user: Optional[Any] = None
-) -> str:
-    prompt = get_last_user_message(messages)
-    template = replace_prompt_variable(template, prompt)
-    template = replace_messages_variable(template, messages)
-
-    template = prompt_template(template, user)
     return template
 
 

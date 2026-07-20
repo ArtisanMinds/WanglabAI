@@ -412,7 +412,6 @@ ${content}
 			id: null,
 			url: '',
 			name: file.name,
-			collection_name: '',
 			status: 'uploading',
 			size: file.size,
 			error: '',
@@ -462,8 +461,6 @@ ${content}
 					return null;
 				});
 				fileItem.id = uploadedFile.id;
-				fileItem.collection_name =
-					uploadedFile?.meta?.collection_name || uploadedFile?.collection_name;
 
 				fileItem.url = `${uploadedFile.id}`;
 

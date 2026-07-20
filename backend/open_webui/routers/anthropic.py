@@ -89,11 +89,6 @@ def _is_deepseek_v4(model: Any) -> bool:
     return "deepseek-v4" in _model_name(model)
 
 
-def _is_glm_5_2(model: Any) -> bool:
-    name = _model_name(model)
-    return "glm-5-2" in name or "glm-5-2" in name.replace("52", "5-2")
-
-
 def _is_claude_adaptive_model(model: Any) -> bool:
     name = _model_name(model)
     return any(
@@ -134,12 +129,6 @@ def _limited_high_max_effort_for_api(effort: str) -> str:
 
 def _deepseek_effort_for_api(model: Any, effort: str) -> str:
     if _is_deepseek_v4(model):
-        return _limited_high_max_effort_for_api(effort)
-    return effort
-
-
-def _glm_effort_for_api(model: Any, effort: str) -> str:
-    if _is_glm_5_2(model):
         return _limited_high_max_effort_for_api(effort)
     return effort
 
@@ -274,7 +263,10 @@ async def _content_to_anthropic_blocks(content: Any) -> list[dict]:
         if part_type == "text":
             text = part.get("text") or ""
             if text:
-                blocks.append({"type": "text", "text": text})
+                block = {"type": "text", "text": text}
+                if part.get("cache_control") is not None:
+                    block["cache_control"] = part.get("cache_control")
+                blocks.append(block)
             continue
 
         if part_type == "image_url":
@@ -392,6 +384,33 @@ async def _openai_messages_to_anthropic(
     flush_tool_results()
     anthropic_messages = _repair_anthropic_tool_results(anthropic_messages)
     return system_blocks, anthropic_messages
+
+
+def _apply_claude_cache_breakpoints(
+    system_blocks: list[dict], messages: list[dict]
+) -> None:
+    if system_blocks:
+        system_blocks[-1]["cache_control"] = {"type": "ephemeral"}
+
+    user_breakpoints: list[dict] = []
+    for message in messages:
+        if message.get("role") != "user":
+            continue
+        content = message.get("content")
+        if not isinstance(content, list):
+            continue
+        for block in reversed(content):
+            if isinstance(block, dict) and block.get("type") in {
+                "text",
+                "image",
+                "document",
+                "tool_result",
+            }:
+                user_breakpoints.append(block)
+                break
+
+    for block in user_breakpoints[-3:]:
+        block["cache_control"] = {"type": "ephemeral"}
 
 
 def _block_text(block: Any) -> str:
@@ -585,19 +604,21 @@ def _append_anthropic_native_tools(
     )
     for tool in tools or []:
         if isinstance(tool, dict) and tool.get("type") == "web_search":
-            if provider_family != "glm":
-                out.append({**tool, "type": web_search_type, "name": "web_search"})
+            out.append({**tool, "type": web_search_type, "name": "web_search"})
             continue
-        if (
-            isinstance(tool, dict)
-            and tool.get("type") == "web_fetch"
-        ):
-            if provider_family not in {"deepseek", "glm"}:
-                out.append({**tool, "type": ANTHROPIC_WEB_FETCH_TOOL_TYPE, "name": "web_fetch"})
+        if isinstance(tool, dict) and tool.get("type") == "web_fetch":
+            if provider_family != "deepseek":
+                out.append(
+                    {
+                        **tool,
+                        "type": ANTHROPIC_WEB_FETCH_TOOL_TYPE,
+                        "name": "web_fetch",
+                    }
+                )
             continue
         out.append(tool)
 
-    if web_search_enabled and provider_family != "glm":
+    if web_search_enabled:
         if not any(
             isinstance(tool, dict) and str(tool.get("type", "")).startswith("web_search")
             for tool in out
@@ -662,7 +683,7 @@ def _openai_tool_choice_to_anthropic(tool_choice: Any) -> Optional[dict]:
 def _compatible_tool_choice_for_claude_thinking(
     tool_choice: Optional[dict], effort: str, provider_family: str
 ) -> Optional[dict]:
-    if not tool_choice or effort == "instant" or provider_family in {"deepseek", "glm"}:
+    if not tool_choice or effort == "instant" or provider_family == "deepseek":
         return tool_choice
     if tool_choice.get("type") in {"any", "tool"}:
         return {"type": "auto"}
@@ -1177,8 +1198,6 @@ async def generate_chat_completion(
     if resolved_effort == "instant":
         if provider_family == "deepseek":
             anthropic_payload["thinking"] = {"type": "disabled"}
-        elif provider_family == "glm":
-            anthropic_payload["thinking"] = {"type": "disabled"}
         elif _is_claude_sonnet_5(upstream_model):
             anthropic_payload["thinking"] = {"type": "disabled"}
     else:
@@ -1187,11 +1206,6 @@ async def generate_chat_completion(
             anthropic_payload["output_config"] = {
                 "effort": _deepseek_effort_for_api(upstream_model, resolved_effort)
             }
-        elif provider_family == "glm":
-            anthropic_payload["thinking"] = {"type": "enabled"}
-            anthropic_payload["reasoning_effort"] = _glm_effort_for_api(
-                upstream_model, resolved_effort
-            )
         elif _is_claude_sonnet_5(upstream_model):
             anthropic_payload["output_config"] = {
                 "effort": _claude_effort_for_api(upstream_model, resolved_effort)
@@ -1216,6 +1230,9 @@ async def generate_chat_completion(
             anthropic_payload["output_config"] = {"effort": resolved_effort}
     if system_blocks:
         anthropic_payload["system"] = system_blocks
+
+    if provider_family != "deepseek":
+        _apply_claude_cache_breakpoints(system_blocks, anthropic_messages)
 
     stop = payload.get("stop")
     if isinstance(stop, list) and stop:

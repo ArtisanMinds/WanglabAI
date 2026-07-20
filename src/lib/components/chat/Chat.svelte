@@ -20,7 +20,6 @@
 		config,
 		type Model,
 		models,
-		tags as allTags,
 		settings,
 		showSidebar,
 		WEBUI_NAME,
@@ -57,15 +56,14 @@
 		processDetails,
 		removeAllDetails,
 		getCodeBlockContents,
-		isYoutubeUrl,
 		displayFileHandler
 	} from '$lib/utils';
 	import { AudioQueue } from '$lib/utils/audio';
 
 	import {
 		archiveChatById,
+		branchChatById,
 		createNewChat,
-		getAllTags,
 		getChatById,
 		getChatList,
 		getPinnedChatList,
@@ -74,11 +72,9 @@
 		updateChatFolderIdById
 	} from '$lib/apis/chats';
 	import { generateOpenAIChatCompletion } from '$lib/apis/openai';
-	import { processWeb, processWebSearch, processYoutubeVideo } from '$lib/apis/retrieval';
 	import { getAndUpdateUserLocation, getUserSettings } from '$lib/apis/users';
 	import {
 		chatCompleted,
-		generateQueries,
 		chatAction,
 		generateMoACompletion,
 		stopTask,
@@ -153,7 +149,7 @@
 	let chat = null;
 	let tags = [];
 
-	let history = {
+	let history: { messages: Record<string, any>; currentId: string | null } = {
 		messages: {},
 		currentId: null
 	};
@@ -168,7 +164,6 @@
 	type ThinkingMode =
 		| 'flash'
 		| 'chat'
-		| 'none'
 		| 'instant'
 		| 'think'
 		| 'search'
@@ -181,6 +176,7 @@
 
 	// Message queue for storing messages while generating
 	let messageQueue: { id: string; prompt: string; files: any[] }[] = [];
+	let branchingMessageId: string | null = null;
 
 	$: if (chatIdProp) {
 		navigateHandler();
@@ -439,6 +435,30 @@
 		};
 	};
 
+	const getOutputMessageText = (output: unknown) => {
+		if (!Array.isArray(output)) {
+			return '';
+		}
+
+		for (const item of output) {
+			if (item?.type !== 'message' || !Array.isArray(item.content)) {
+				continue;
+			}
+
+			for (const part of item.content) {
+				if (
+					(part?.type === 'output_text' || part?.type === 'text') &&
+					typeof part.text === 'string' &&
+					part.text.length > 0
+				) {
+					return part.text;
+				}
+			}
+		}
+
+		return '';
+	};
+
 	const finalizeResponseTiming = (message: any, nowMs = Date.now()) => {
 		if (!message?._responseStartedAtMs) {
 			return;
@@ -449,7 +469,7 @@
 			total_time_ms: Math.max(0, nowMs - message._responseStartedAtMs)
 		};
 
-		if (message._firstTokenAtMs && usage.first_token_ms == null) {
+		if (message._firstTokenAtMs) {
 			usage.first_token_ms = Math.max(0, message._firstTokenAtMs - message._responseStartedAtMs);
 		}
 
@@ -505,12 +525,6 @@
 					}, 100);
 				} else if (type === 'chat:message:error') {
 					message.error = data.error;
-				} else if (type === 'chat:message:follow_ups') {
-					message.followUps = data.follow_ups;
-
-					if (autoScroll) {
-						scrollToBottom('smooth');
-					}
 				} else if (type === 'chat:message:favorite') {
 					// Update message favorite status
 					message.favorite = data.favorite;
@@ -518,9 +532,6 @@
 					chatTitle.set(data);
 					currentChatPage.set(1);
 					await chats.set(await getChatList(localStorage.token, $currentChatPage));
-				} else if (type === 'chat:tags') {
-					chat = await getChatById(localStorage.token, $chatId);
-					allTags.set(await getAllTags(localStorage.token));
 				} else if (type === 'source' || type === 'citation') {
 					if (data?.type === 'code_execution') {
 						// Code execution; update existing code execution by ID, or add new one.
@@ -782,162 +793,6 @@
 		};
 	});
 
-	// File upload functions
-
-	const uploadGoogleDriveFile = async (fileData) => {
-		// Validate input
-		if (!fileData?.id || !fileData?.name || !fileData?.url || !fileData?.headers?.Authorization) {
-			throw new Error('Invalid file data provided');
-		}
-
-		const tempItemId = uuidv4();
-		const fileItem = {
-			type: 'file',
-			file: '',
-			id: null,
-			url: fileData.url,
-			name: fileData.name,
-			collection_name: '',
-			status: 'uploading',
-			error: '',
-			itemId: tempItemId,
-			size: 0
-		};
-
-		try {
-			files = [...files, fileItem];
-
-			// Configure fetch options with proper headers
-			const fetchOptions = {
-				headers: {
-					Authorization: fileData.headers.Authorization,
-					Accept: '*/*'
-				},
-				method: 'GET'
-			};
-
-			// Attempt to fetch the file
-			const fileResponse = await fetch(fileData.url, fetchOptions);
-
-			if (!fileResponse.ok) {
-				const errorText = await fileResponse.text();
-				throw new Error(`Failed to fetch file (${fileResponse.status}): ${errorText}`);
-			}
-
-			const contentType = fileResponse.headers.get('content-type') || 'application/octet-stream';
-
-			// Convert response to blob
-			const fileBlob = await fileResponse.blob();
-
-			if (fileBlob.size === 0) {
-				throw new Error('Retrieved file is empty');
-			}
-
-			// Create File object with proper MIME type
-			const file = new File([fileBlob], fileData.name, {
-				type: fileBlob.type || contentType
-			});
-
-			if (file.size === 0) {
-				throw new Error('Created file is empty');
-			}
-
-			// If the file is an audio file, provide the language for STT.
-			let metadata = null;
-			if (
-				(file.type.startsWith('audio/') || file.type.startsWith('video/')) &&
-				$settings?.audio?.stt?.language
-			) {
-				metadata = {
-					language: $settings?.audio?.stt?.language
-				};
-			}
-
-			// Upload file to server
-			const uploadedFile = await uploadFile(localStorage.token, file, metadata);
-
-			if (!uploadedFile) {
-				throw new Error('Server returned null response for file upload');
-			}
-
-			// Update file item with upload results
-			fileItem.status = 'uploaded';
-			fileItem.file = uploadedFile;
-			fileItem.id = uploadedFile.id;
-			fileItem.size = file.size;
-			fileItem.collection_name = uploadedFile?.meta?.collection_name;
-			fileItem.url = `${uploadedFile.id}`;
-
-			files = files;
-			toast.success($i18n.t('File uploaded successfully'));
-		} catch (e) {
-			console.error('Error uploading file:', e);
-			files = files.filter((f) => f.itemId !== tempItemId);
-			toast.error(
-				$i18n.t('Error uploading file: {{error}}', {
-					error: e.message || 'Unknown error'
-				})
-			);
-		}
-	};
-
-	const uploadWeb = async (urls) => {
-		if ($user?.role !== 'admin' && !($user?.permissions?.chat?.web_upload ?? true)) {
-			toast.error($i18n.t('You do not have permission to upload web content.'));
-			return;
-		}
-
-		if (!Array.isArray(urls)) {
-			urls = [urls];
-		}
-
-		// Create file items first
-		const fileItems = urls.map((url) => ({
-			type: 'text',
-			name: url,
-			collection_name: '',
-			status: 'uploading',
-			context: 'full',
-			url,
-			error: ''
-		}));
-
-		// Display all items at once
-		files = [...files, ...fileItems];
-
-		for (const fileItem of fileItems) {
-			try {
-				const res = isYoutubeUrl(fileItem.url)
-					? await processYoutubeVideo(localStorage.token, fileItem.url)
-					: await processWeb(localStorage.token, '', fileItem.url);
-
-				if (res) {
-					fileItem.status = 'uploaded';
-					fileItem.collection_name = res.collection_name;
-					fileItem.file = {
-						...res.file,
-						...fileItem.file
-					};
-				}
-
-				files = [...files];
-			} catch (e) {
-				files = files.filter((f) => f.name !== fileItem.name);
-				toast.error(`${e}`);
-			}
-		}
-	};
-
-	const onUpload = async (event) => {
-		const { type, data } = event;
-
-		if (type === 'google-drive') {
-			await uploadGoogleDriveFile(data);
-		} else if (type === 'web') {
-			await uploadWeb(data);
-		}
-	};
-
 	const onHistoryChange = (history) => {
 		if (history) {
 			cancelAnimationFrame(contentsRAF);
@@ -1116,14 +971,6 @@
 		reasoningEffort = 'instant';
 		taskIds = null;
 		messageQueue = [];
-
-		if ($page.url.searchParams.get('youtube')) {
-			await uploadWeb(`https://www.youtube.com/watch?v=${$page.url.searchParams.get('youtube')}`);
-		}
-
-		if ($page.url.searchParams.get('load-url')) {
-			await uploadWeb($page.url.searchParams.get('load-url'));
-		}
 
 		if ($page.url.searchParams.get('web-search') === 'true') {
 			webSearchEnabled = true;
@@ -1431,6 +1278,34 @@
 		}, 1000);
 	};
 
+	const branchMessage = async (messageId: string) => {
+		if (!messageId || branchingMessageId || !$chatId || $chatId === 'local') return;
+
+		const message = history.messages?.[messageId];
+		if (message?.role !== 'assistant' || !message.done) return;
+
+		branchingMessageId = messageId;
+		try {
+			const branchedChat = await branchChatById(localStorage.token, $chatId, messageId);
+			if (!branchedChat?.id) throw new Error($i18n.t('Failed to create branch'));
+
+			currentChatPage.set(1);
+			chats.set(await getChatList(localStorage.token, $currentChatPage));
+			await goto(`/c/${branchedChat.id}`);
+			toast.success($i18n.t('Switched to new branch'));
+		} catch (error) {
+			toast.error(
+				typeof error === 'string'
+					? error
+					: error instanceof Error
+						? error.message
+						: $i18n.t('Failed to create branch')
+			);
+		} finally {
+			branchingMessageId = null;
+		}
+	};
+
 	const createMessagePair = async (userPrompt) => {
 		messageInput?.setText('');
 		if (selectedModels.length === 0) {
@@ -1561,10 +1436,14 @@
 
 	const chatCompletionEventHandler = async (data, message, chatId) => {
 		const { id, done, choices, content, output, sources, selected_model_id, error, usage } = data;
+		const hasStructuredOutput = Array.isArray(output);
+		let outputMessageText = '';
 
 		// Store raw OR-aligned output items from backend
 		if (output) {
 			message.output = output;
+			outputMessageText = hasStructuredOutput ? getOutputMessageText(output) : '';
+			markResponseFirstToken(message, outputMessageText);
 		}
 
 		if (error) {
@@ -1595,7 +1474,9 @@
 		}
 
 		if (content) {
-			markResponseFirstToken(message, content);
+			if (!hasStructuredOutput || outputMessageText) {
+				markResponseFirstToken(message, content);
+			}
 			message.content = content;
 
 			if (navigator.vibrate && ($settings?.hapticFeedback ?? false)) {
@@ -1608,9 +1489,14 @@
 		}
 
 		if (usage) {
+			const localFirstTokenMs =
+				message._firstTokenAtMs && message._responseStartedAtMs
+					? Math.max(0, message._firstTokenAtMs - message._responseStartedAtMs)
+					: null;
 			message.usage = {
 				...(message.usage ?? {}),
-				...usage
+				...usage,
+				...(localFirstTokenMs !== null ? { first_token_ms: localFirstTokenMs } : {})
 			};
 		}
 
@@ -1686,10 +1572,7 @@
 			return;
 		}
 
-		if (
-			files.length > 0 &&
-			files.filter((file) => file.status === 'uploading').length > 0
-		) {
+		if (files.length > 0 && files.filter((file) => file.status === 'uploading').length > 0) {
 			toast.error(
 				$i18n.t(`Oops! There are files still uploading. Please wait for the upload to complete.`)
 			);
@@ -1820,9 +1703,7 @@
 
 		const responseMessageIds: Record<PropertyKey, string> = {};
 		// If modelId is provided, use it, else use selected model
-		let selectedModelIds = modelId
-			? [modelId]
-			: selectedModels;
+		let selectedModelIds = modelId ? [modelId] : selectedModels;
 
 		// Create response messages for each selected model
 		for (const [_modelIdx, modelId] of selectedModelIds.entries()) {
@@ -1877,24 +1758,6 @@
 				const model = $models.filter((m) => m.id === modelId).at(0);
 
 				if (model) {
-					// If there are image files, check if model is vision capable
-					const hasImages = createMessagesList(_history, parentId).some((message) =>
-						message.files?.some(
-							(file) => file.type === 'image' || (file?.content_type ?? '').startsWith('image/')
-						)
-					);
-
-					if (
-						hasImages &&
-						!(model.info?.meta?.capabilities?.vision ?? true)
-					) {
-						toast.error(
-							$i18n.t('Model {{modelName}} is not vision capable', {
-								modelName: model.name ?? model.id
-							})
-						);
-					}
-
 					let responseMessageId =
 						responseMessageIds[`${modelId}-${modelIdx ? modelIdx : _modelIdx}`];
 					const chatEventEmitter = await getChatEventEmitter(model.id, _chatId);
@@ -1941,9 +1804,18 @@
 
 		const currentModels = selectedModels;
 		if (
-			currentModels.filter(
-				(model) => $models.find((m) => m.id === model)?.info?.meta?.capabilities?.web_search ?? true
-			).length === currentModels.length
+			currentModels.filter((model) => {
+				const modelItem = $models.find((m) => m.id === model) as any;
+				const apiType =
+					modelItem?.api_type ??
+					modelItem?.openai?.api_type ??
+					modelItem?.info?.meta?.api_type ??
+					'';
+				return (
+					['responses', 'anthropic', 'gemini'].includes(apiType) &&
+					(modelItem?.info?.meta?.capabilities?.web_search ?? true)
+				);
+			}).length === currentModels.length
 		) {
 			if ($config?.features?.enable_web_search && ($settings?.webSearch ?? false) === 'always') {
 				features = { ...features, web_search: true };
@@ -1967,6 +1839,7 @@
 	const sendMessageSocket = async (model, _messages, _history, responseMessageId, _chatId) => {
 		const responseMessage = _history.messages[responseMessageId];
 		const userMessage = _history.messages[responseMessage.parentId];
+		const modelSupportsVision = model.info?.meta?.capabilities?.vision ?? true;
 
 		const chatMessageFiles = _messages
 			.filter((message) => message.files)
@@ -1986,6 +1859,15 @@
 					(item.type === 'file' && !(item?.content_type ?? '').startsWith('image/'))
 			)
 		);
+		if (!modelSupportsVision) {
+			files.push(
+				..._messages.flatMap((message) =>
+					(message?.files ?? []).filter(
+						(file) => file.type === 'image' || (file?.content_type ?? '').startsWith('image/')
+					)
+				)
+			);
+		}
 		// Remove duplicates
 		files = files.filter(
 			(item, index, array) =>
@@ -2032,9 +1914,11 @@
 
 		messages = messages
 			.map((message, idx, arr) => {
-				const imageFiles = (message?.files ?? []).filter(
-					(file) => file.type === 'image' || (file?.content_type ?? '').startsWith('image/')
-				);
+				const imageFiles = modelSupportsVision
+					? (message?.files ?? []).filter(
+							(file) => file.type === 'image' || (file?.content_type ?? '').startsWith('image/')
+						)
+					: [];
 
 				return {
 					role: message.role,
@@ -2167,13 +2051,11 @@
 						(messages.length == 2 &&
 							messages.at(0)?.role === 'system' &&
 							messages.at(1)?.role === 'user')) &&
-					(selectedModels[0] === model.id)
+					selectedModels[0] === model.id
 						? {
-								title_generation: $settings?.title?.auto ?? true,
-								tags_generation: $settings?.autoTags ?? true
+								title_generation: $settings?.title?.auto ?? true
 							}
-						: {}),
-					follow_up_generation: $settings?.autoFollowUps ?? true
+						: {})
 				},
 
 				...(stream && (model.info?.meta?.capabilities?.usage ?? false)
@@ -2270,11 +2152,21 @@
 
 	const stopResponse = async () => {
 		if (taskIds) {
+			const failedTaskIds = [];
 			for (const taskId of taskIds) {
 				const res = await stopTask(localStorage.token, taskId).catch((error) => {
 					toast.error(`${error}`);
 					return null;
 				});
+				if (!res?.status) {
+					failedTaskIds.push(taskId);
+				}
+			}
+
+			if (failedTaskIds.length > 0) {
+				taskIds = failedTaskIds;
+				toast.error($i18n.t('Failed to stop the response'));
+				return;
 			}
 
 			taskIds = null;
@@ -2381,35 +2273,6 @@
 		}
 	};
 
-	const continueResponse = async () => {
-		const _chatId = JSON.parse(JSON.stringify($chatId));
-
-		if (history.currentId && history.messages[history.currentId].done == true) {
-			const responseMessage = history.messages[history.currentId];
-			responseMessage.done = false;
-			delete responseMessage.usage;
-			delete responseMessage._estimatedTokens;
-			responseMessage._responseStartedAtMs = Date.now();
-			delete responseMessage._firstTokenAtMs;
-			history.messages[responseMessage.id] = responseMessage;
-			await tick();
-
-			const model = $models
-				.filter((m) => m.id === (responseMessage?.selectedModelId ?? responseMessage.model))
-				.at(0);
-
-			if (model) {
-				await sendMessageSocket(
-					model,
-					createMessagesList(history, responseMessage.id),
-					history,
-					responseMessage.id,
-					_chatId
-				);
-			}
-		}
-	};
-
 	const mergeResponses = async (messageId, responses, _chatId) => {
 		const message = history.messages[messageId];
 		const mergedResponse = {
@@ -2512,12 +2375,7 @@
 				if (cleanHistory.messages) {
 					const cleaned = {};
 					for (const [id, msg] of Object.entries(cleanHistory.messages)) {
-						const {
-							_estimatedTokens,
-							_responseStartedAtMs,
-							_firstTokenAtMs,
-							...rest
-						} = msg as any;
+						const { _estimatedTokens, _responseStartedAtMs, _firstTokenAtMs, ...rest } = msg as any;
 						cleaned[id] = rest;
 					}
 					cleanHistory.messages = cleaned;
@@ -2719,30 +2577,34 @@
 									}}
 								>
 									<div class=" h-full w-full flex flex-col">
-									<Messages
-										bind:this={messagesComponent}
-										chatId={$chatId}
-										bind:history
-										bind:autoScroll
-										bind:prompt
-										bind:visibleMessages
-										setInputText={(text: string) => {
-											messageInput?.setText(text);
-										}}
-										{selectedModels}
-										{sendMessage}
-										{showMessage}
-										{submitMessage}
-										{continueResponse}
-										{regenerateResponse}
-										{mergeResponses}
-										{chatActionHandler}
-										{addMessages}
-										topPadding={true}
-										bottomPadding={files.length > 0}
-										{onSelect}
-									/>
-								</div>
+										<Messages
+											bind:this={messagesComponent}
+											chatId={$chatId}
+											bind:history
+											bind:autoScroll
+											bind:prompt
+											bind:visibleMessages
+											setInputText={(text: string) => {
+												messageInput?.setText(text);
+											}}
+											{selectedModels}
+											{sendMessage}
+											{showMessage}
+											{submitMessage}
+											{regenerateResponse}
+											{mergeResponses}
+											{chatActionHandler}
+											{addMessages}
+											onBranchMessage={branchMessage}
+											{branchingMessageId}
+											branchSupported={Boolean($chatId && $chatId !== 'local')}
+											originalChatId={chat?.chat?.originalChatId ?? null}
+											branchPointMessageId={chat?.chat?.branchPointMessageId ?? null}
+											topPadding={true}
+											bottomPadding={files.length > 0}
+											{onSelect}
+										/>
+									</div>
 								</div>
 							</div>
 
@@ -2761,14 +2623,12 @@
 									bind:selectedFilterIds
 									bind:codeInterpreterEnabled
 									bind:webSearchEnabled
-
 									bind:showCommands
 									bind:dragged
 									toolServers={$toolServers}
 									{generating}
 									{stopResponse}
 									{createMessagePair}
-									{onUpload}
 									{messageQueue}
 									onQueueSendNow={async (id) => {
 										const item = messageQueue.find((m) => m.id === id);
@@ -2805,8 +2665,7 @@
 										await handleComposerSubmit(e.detail, $chatId);
 									}}
 								/>
-
-						</div>
+							</div>
 						{:else}
 							<div class="flex items-center h-full">
 								<Placeholder
@@ -2821,14 +2680,12 @@
 									bind:selectedFilterIds
 									bind:codeInterpreterEnabled
 									bind:webSearchEnabled
-
 									bind:showCommands
 									bind:dragged
 									toolServers={$toolServers}
 									{stopResponse}
 									{createMessagePair}
 									{onSelect}
-									{onUpload}
 									onChange={(data) => {
 										saveDraft(data);
 									}}
@@ -2859,7 +2716,6 @@
 					}, [])}
 					{submitPrompt}
 					{stopResponse}
-					{showMessage}
 					{eventTarget}
 					{codeInterpreterEnabled}
 				/>

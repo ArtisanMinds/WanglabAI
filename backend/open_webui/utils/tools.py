@@ -1,13 +1,11 @@
 import inspect
 import logging
 import re
-import inspect
 import aiohttp
 import asyncio
 import yaml
 import json
 
-from pydantic import BaseModel
 from pydantic.fields import FieldInfo
 from typing import (
     Any,
@@ -52,8 +50,6 @@ from open_webui.env import (
 )
 from open_webui.utils.headers import include_user_info_headers
 from open_webui.tools.builtin import (
-    search_web,
-    fetch_url,
     execute_code,
     get_current_timestamp,
     calculate_timestamp,
@@ -414,14 +410,6 @@ def get_builtin_tools(
     # Chats tools - search and fetch user's chat history
     if is_builtin_tool_enabled("chats"):
         builtin_functions.extend([search_chats, view_chat])
-
-    # Add web search tools if enabled globally AND model has web_search capability
-    if (
-        getattr(request.app.state.config, "ENABLE_WEB_SEARCH", False)
-        and get_model_capability("web_search")
-        and features.get("web_search")
-    ):
-        builtin_functions.extend([search_web, fetch_url])
 
     # Add code interpreter tool if enabled globally AND model has code_interpreter capability
     if (

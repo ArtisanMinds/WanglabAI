@@ -10,6 +10,7 @@
 	import { listAllSubscriptionEvents } from '$lib/apis/subscriptions';
 	import { listAllCreditLog } from '$lib/apis/credit';
 	import { getAllUsers } from '$lib/apis/users';
+	import Refresh from '$lib/components/icons/Refresh.svelte';
 	import {
 		formatCredit,
 		formatSubscriptionDateTime,
@@ -322,6 +323,18 @@
 		loading = false;
 	};
 
+	const refreshLogs = async () => {
+		endTime = new Date();
+		fp?.setDate([startTime, endTime], false);
+
+		if (page !== 1) {
+			page = 1;
+			return;
+		}
+
+		await doQuery();
+	};
+
 	const queryInputHandler = () => {
 		if (queryDebounceTimeout) clearTimeout(queryDebounceTimeout);
 		queryDebounceTimeout = setTimeout(() => {
@@ -604,6 +617,18 @@
 						d="M10 3.75a2 2 0 1 0-4 0 2 2 0 0 0 4 0ZM17.25 4.5a.75.75 0 0 0 0-1.5h-5.5a.75.75 0 0 0 0 1.5h5.5ZM5 3.75a.75.75 0 0 1-.75.75h-1.5a.75.75 0 0 1 0-1.5h1.5A.75.75 0 0 1 5 3.75ZM4.25 17a.75.75 0 0 0 0-1.5H2.75a.75.75 0 0 0 0 1.5h1.5ZM17.25 17a.75.75 0 0 0 0-1.5h-5.5a.75.75 0 0 0 0 1.5h5.5ZM9 10a.75.75 0 0 1-.75.75h-5.5a.75.75 0 0 1 0-1.5h5.5A.75.75 0 0 1 9 10ZM17.25 10.75a.75.75 0 0 0 0-1.5h-1.5a.75.75 0 0 0 0 1.5h1.5ZM14 10a2 2 0 1 0-4 0 2 2 0 0 0 4 0ZM10 16.25a2 2 0 1 0-4 0 2 2 0 0 0 4 0Z"
 					/>
 				</svg>
+			</button>
+		</Tooltip>
+		<Tooltip content={$i18n.t('Refresh')}>
+			<button
+				class="p-2 rounded-xl hover:bg-gray-100 dark:hover:bg-gray-850 disabled:opacity-50 disabled:cursor-not-allowed"
+				type="button"
+				aria-label={$i18n.t('Refresh')}
+				title={$i18n.t('Refresh')}
+				disabled={loading}
+				on:click={() => void refreshLogs()}
+			>
+				<Refresh className={loading ? 'size-4 animate-spin' : 'size-4'} />
 			</button>
 		</Tooltip>
 		<Tooltip content={$i18n.t('Delete Logs')}>

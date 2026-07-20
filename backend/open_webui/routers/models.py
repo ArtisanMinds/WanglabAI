@@ -489,6 +489,9 @@ async def update_model_by_id(
             detail=ERROR_MESSAGES.NOT_FOUND,
         )
 
+    if "base_model_id" not in form_data.model_fields_set:
+        form_data.base_model_id = model.base_model_id
+
     if (
         model.user_id != user.id
         and not AccessGrants.has_access(

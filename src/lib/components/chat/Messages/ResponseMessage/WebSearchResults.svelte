@@ -3,9 +3,21 @@
 	import ChevronUp from '$lib/components/icons/ChevronUp.svelte';
 	import Search from '$lib/components/icons/Search.svelte';
 	import Collapsible from '$lib/components/common/Collapsible.svelte';
+	import Favicon from '$lib/components/common/Favicon.svelte';
 
 	export let status = { urls: [], query: '' };
 	let state = false;
+
+	type SearchResult = {
+		link?: string;
+		url?: string;
+		favicon?: string;
+		favicon_url?: string;
+		title?: string;
+	};
+
+	const getResultUrl = (item: SearchResult) => item?.link || item?.url || '';
+
 </script>
 
 <Collapsible grow={true} className="w-full" buttonClassName="w-full" bind:open={state}>
@@ -57,23 +69,23 @@
 		{/if}
 
 		{#if status?.items}
-			{#each status.items as item, itemIdx}
+			{#each status.items as item}
+				{@const itemUrl = getResultUrl(item)}
 				<a
-					href={item.link}
+					href={itemUrl}
 					target="_blank"
 					class="flex w-full items-center p-1 px-3 group/item justify-between text-gray-800 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-850 rounded-lg font-normal! no-underline! mb-1"
 				>
 					<div class=" flex justify-center items-center gap-3">
-						<div class="w-fit">
-							<img
-								src="https://www.google.com/s2/favicons?sz=32&domain={item.link}"
-								alt="{item?.title ?? item.link} favicon"
-								class="size-3.5"
-							/>
-						</div>
+						<Favicon
+							url={itemUrl}
+							faviconUrl={item?.favicon ?? item?.favicon_url ?? ''}
+							alt="{item?.title ?? itemUrl} favicon"
+							className="size-3.5 rounded-sm bg-white dark:bg-gray-900"
+						/>
 
 						<div class="w-full text-sm line-clamp-1">
-							{item?.title ?? item.link}
+							{item?.title ?? itemUrl}
 						</div>
 					</div>
 
@@ -97,20 +109,18 @@
 				</a>
 			{/each}
 		{:else if status?.urls}
-			{#each status.urls as url, urlIdx}
+			{#each status.urls as url}
 				<a
 					href={url}
 					target="_blank"
 					class="flex w-full items-center p-1 px-3 group/item justify-between text-gray-800 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-850 rounded-lg no-underline mb-1"
 				>
 					<div class=" flex justify-center items-center gap-3">
-						<div class="w-fit">
-							<img
-								src="https://www.google.com/s2/favicons?sz=32&domain={url}"
-								alt="{url} favicon"
-								class="size-3.5"
-							/>
-						</div>
+						<Favicon
+							{url}
+							alt="{url} favicon"
+							className="size-3.5 rounded-sm bg-white dark:bg-gray-900"
+						/>
 
 						<div class="w-full text-sm line-clamp-1">
 							{url}

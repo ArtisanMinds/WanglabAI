@@ -25,8 +25,6 @@
 
 	// Addons
 	let titleAutoGenerate = true;
-	let autoFollowUps = true;
-	let autoTags = true;
 
 	let responseAutoCopy = false;
 	let widescreenMode = false;
@@ -49,11 +47,8 @@
 	let richTextInput = true;
 	let showFormattingToolbar = false;
 	let insertPromptAsRichText = false;
-	let promptAutocomplete = false;
 
 	let largeTextAsFile = false;
-
-	let keepFollowUpPrompts = false;
 
 	let enableMessageQueue = true;
 
@@ -188,8 +183,6 @@
 
 	onMount(async () => {
 		titleAutoGenerate = $settings?.title?.auto ?? true;
-		autoTags = $settings?.autoTags ?? true;
-		autoFollowUps = $settings?.autoFollowUps ?? true;
 
 		highContrastMode = $settings?.highContrastMode ?? false;
 
@@ -206,9 +199,6 @@
 		richTextInput = $settings?.richTextInput ?? true;
 		showFormattingToolbar = $settings?.showFormattingToolbar ?? false;
 		insertPromptAsRichText = $settings?.insertPromptAsRichText ?? false;
-		promptAutocomplete = $settings?.promptAutocomplete ?? false;
-
-		keepFollowUpPrompts = $settings?.keepFollowUpPrompts ?? false;
 
 		enableMessageQueue = $settings?.enableMessageQueue ?? true;
 
@@ -699,44 +689,6 @@
 
 			<div>
 				<div class=" py-0.5 flex w-full justify-between">
-					<div class=" self-center text-xs" id="follow-up-auto-generation-label">
-						{$i18n.t('Follow-Up Auto-Generation')}
-					</div>
-
-					<div class="flex items-center gap-2 p-1">
-						<Switch
-							ariaLabelledbyId="follow-up-auto-generation-label"
-							tooltip={true}
-							bind:state={autoFollowUps}
-							on:change={() => {
-								saveSettings({ autoFollowUps });
-							}}
-						/>
-					</div>
-				</div>
-			</div>
-
-			<div>
-				<div class=" py-0.5 flex w-full justify-between">
-					<div id="chat-tags-label" class=" self-center text-xs">
-						{$i18n.t('Chat Tags Auto-Generation')}
-					</div>
-
-					<div class="flex items-center gap-2 p-1">
-						<Switch
-							ariaLabelledbyId="chat-tags-label"
-							tooltip={true}
-							bind:state={autoTags}
-							on:change={() => {
-								saveSettings({ autoTags });
-							}}
-						/>
-					</div>
-				</div>
-			</div>
-
-			<div>
-				<div class=" py-0.5 flex w-full justify-between">
 					<div id="auto-copy-label" class=" self-center text-xs">
 						{$i18n.t('Auto-Copy Response to Clipboard')}
 					</div>
@@ -748,25 +700,6 @@
 							bind:state={responseAutoCopy}
 							on:change={() => {
 								toggleResponseAutoCopy();
-							}}
-						/>
-					</div>
-				</div>
-			</div>
-
-			<div>
-				<div class=" py-0.5 flex w-full justify-between">
-					<div id="keep-follow-up-prompts-label" class=" self-center text-xs">
-						{$i18n.t('Keep Follow-Up Prompts in Chat')}
-					</div>
-
-					<div class="flex items-center gap-2 p-1">
-						<Switch
-							ariaLabelledbyId="keep-follow-up-prompts-label"
-							tooltip={true}
-							bind:state={keepFollowUpPrompts}
-							on:change={() => {
-								saveSettings({ keepFollowUpPrompts });
 							}}
 						/>
 					</div>
@@ -851,13 +784,13 @@
 
 			<div>
 				<div class=" py-0.5 flex w-full justify-between">
-					<div id="keep-followup-prompts-label" class=" self-center text-xs">
+					<div id="display-multi-model-responses-label" class=" self-center text-xs">
 						{$i18n.t('Display Multi-model Responses in Tabs')}
 					</div>
 
 					<div class="flex items-center gap-2 p-1">
 						<Switch
-							ariaLabelledbyId="keep-followup-prompts-label"
+							ariaLabelledbyId="display-multi-model-responses-label"
 							tooltip={true}
 							bind:state={displayMultiModelResponsesInTabs}
 							on:change={() => {
@@ -1002,27 +935,6 @@
 					</div>
 				</div>
 			</div>
-
-			{#if $config?.features?.enable_autocomplete_generation}
-				<div>
-					<div class=" py-0.5 flex w-full justify-between">
-						<div id="prompt-autocompletion-label" class=" self-center text-xs">
-							{$i18n.t('Prompt Autocompletion')}
-						</div>
-
-						<div class="flex items-center gap-2 p-1">
-							<Switch
-								ariaLabelledbyId="prompt-autocompletion-label"
-								tooltip={true}
-								bind:state={promptAutocomplete}
-								on:change={() => {
-									saveSettings({ promptAutocomplete });
-								}}
-							/>
-						</div>
-					</div>
-				</div>
-			{/if}
 
 			{#if richTextInput}
 				<div>

@@ -15,7 +15,7 @@
 
 	const i18n = getContext('i18n');
 
-	export type ThinkingMode =
+	type ThinkingMode =
 		| 'flash'
 		| 'chat'
 		| 'instant'
@@ -29,9 +29,8 @@
 
 	export let reasoningEffort: ThinkingMode = 'instant';
 	export let options: ThinkingMode[] = [];
-	export let labels: Partial<Record<ThinkingMode, string>> = {};
 	export let descriptions: Partial<Record<ThinkingMode, string>> = {};
-	export let modelId: string = '';
+	export let modelId: string | null = '';
 	export let defaultOption: ThinkingMode = 'instant';
 
 	let open = false;
@@ -66,7 +65,7 @@
 		max: 8
 	};
 
-	const defaultLabelKeys: Record<ThinkingMode, string> = {
+	const defaultLabels: Record<ThinkingMode, string> = {
 		flash: 'Flash',
 		chat: 'Chat',
 		instant: 'Instant',
@@ -117,12 +116,7 @@
 
 	$: normalizedOptions = sortOptions(options);
 	$: nonBaseLevels = normalizedOptions.filter(
-		(o) =>
-			o !== 'instant' &&
-			o !== 'flash' &&
-			o !== 'chat' &&
-			o !== 'think' &&
-			o !== 'search'
+		(o) => o !== 'instant' && o !== 'flash' && o !== 'chat' && o !== 'think' && o !== 'search'
 	);
 	$: totalLevels = nonBaseLevels.length;
 
@@ -165,7 +159,7 @@
 
 	$: tooltipText = $i18n.t('Thinking Level');
 
-	const getLabel = (value: ThinkingMode) => labels[value] || defaultLabelKeys[value] || value;
+	const getLabel = (value: ThinkingMode) => defaultLabels[value] || value;
 
 	const getDescription = (value: ThinkingMode) => {
 		const fromProps = descriptions[value];

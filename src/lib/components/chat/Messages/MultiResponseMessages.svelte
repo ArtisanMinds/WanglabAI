@@ -41,11 +41,13 @@
 	export let submitMessage: Function;
 	export let deleteMessage: Function;
 
-	export let continueResponse: Function;
 	export let regenerateResponse: Function;
 	export let mergeResponses: Function;
 
 	export let addMessages: Function;
+	export let onBranchMessage: Function = () => {};
+	export let branchingMessageId: string | null = null;
+	export let branchSupported = false;
 
 	export let triggerScroll: Function;
 
@@ -298,7 +300,7 @@
 									{history}
 									messageId={message?.id}
 									{selectedModels}
-									isLastMessage={true}
+									isLastMessage={isLastMessage}
 									siblings={groupedMessageIds[selectedModelIdx].messageIds}
 									gotoMessage={(message, messageIdx) => gotoMessage(selectedModelIdx, messageIdx)}
 									showPreviousMessage={() => showPreviousMessage(selectedModelIdx)}
@@ -311,7 +313,6 @@
 									{deleteMessage}
 									{actionMessage}
 									{submitMessage}
-									{continueResponse}
 									regenerateResponse={async (message, prompt = null) => {
 										regenerateResponse(message, prompt);
 										await tick();
@@ -319,6 +320,9 @@
 											groupedMessageIds[selectedModelIdx].messageIds.length - 1;
 									}}
 									{addMessages}
+									{onBranchMessage}
+									{branchingMessageId}
+									{branchSupported}
 									{readOnly}
 									{topPadding}
 								/>
@@ -362,7 +366,7 @@
 										{history}
 										messageId={_messageId}
 										{selectedModels}
-										isLastMessage={true}
+										isLastMessage={isLastMessage}
 										siblings={groupedMessageIds[modelIdx].messageIds}
 										gotoMessage={(message, messageIdx) => gotoMessage(modelIdx, messageIdx)}
 										showPreviousMessage={() => showPreviousMessage(modelIdx)}
@@ -375,7 +379,6 @@
 										{deleteMessage}
 										{actionMessage}
 										{submitMessage}
-										{continueResponse}
 										regenerateResponse={async (message, prompt = null) => {
 											regenerateResponse(message, prompt);
 											await tick();
@@ -383,6 +386,9 @@
 												groupedMessageIds[modelIdx].messageIds.length - 1;
 										}}
 										{addMessages}
+										{onBranchMessage}
+										{branchingMessageId}
+										{branchSupported}
 										{readOnly}
 										{editCodeBlock}
 										{topPadding}

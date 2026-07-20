@@ -1,6 +1,7 @@
 import hashlib
 import json
 import logging
+import re
 import time
 from typing import Optional
 from urllib.parse import urlsplit, urlunsplit
@@ -49,7 +50,10 @@ from open_webui.utils.misc import (
     stream_chunks_handler,
     stream_wrapper,
 )
-from open_webui.utils.provider_models import build_configured_model_entries
+from open_webui.utils.provider_models import (
+    build_configured_model_entries,
+    resolve_connection_model,
+)
 
 from open_webui.utils.auth import get_admin_user, get_verified_user
 from open_webui.utils.credit.usage import CreditDeduct
@@ -58,6 +62,12 @@ from open_webui.utils.anthropic import is_anthropic_url, get_anthropic_models
 from open_webui.utils.model_cache import invalidate_model_caches
 
 log = logging.getLogger(__name__)
+
+_OPENAI_REASONING_MODEL_PATTERN = re.compile(
+    r"(?<![a-z0-9])gpt-5[.-](?:5|6)(?![a-z0-9])",
+    re.IGNORECASE,
+)
+
 
 def _append_api_suffix(url: str, suffix: str) -> str:
     base = (url or "").strip().rstrip("/")
@@ -673,8 +683,154 @@ async def verify_connection(
 
 
 def is_openai_reasoning_model(model: str) -> bool:
-    real_model_name = (model.lower().split("/", 1)[-1]).split(".", 1)[-1]
-    return real_model_name.startswith(("o4", "gpt-5"))
+    return bool(_OPENAI_REASONING_MODEL_PATTERN.search(str(model or "")))
+
+
+def _is_grok_image_model(
+    model_name: object, model: Optional[dict], model_info: object = None
+) -> bool:
+    workspace_meta = getattr(model_info, "meta", None)
+    capabilities = getattr(workspace_meta, "capabilities", None) or (
+        (model or {}).get("info", {}).get("meta", {}).get("capabilities") or {}
+    )
+    is_image_model = capabilities.get("is_image_model") is True
+    normalized_name = str(model_name or "").strip().lower()
+    return is_image_model and "grok" in normalized_name
+
+
+def _last_user_prompt(messages: object) -> str:
+    if not isinstance(messages, list):
+        return ""
+    for message in reversed(messages):
+        if not isinstance(message, dict) or message.get("role") != "user":
+            continue
+        content = message.get("content", "")
+        if isinstance(content, str):
+            return content.strip()
+        if isinstance(content, list):
+            texts = [
+                str(part.get("text") or "").strip()
+                for part in content
+                if isinstance(part, dict) and part.get("type") == "text"
+            ]
+            return "\n".join(filter(None, texts)).strip()
+    return ""
+
+
+async def _generate_grok_imagine_image(
+    request: Request,
+    form_data: dict,
+    user: UserModel,
+    *,
+    url: str,
+    key: str,
+    api_config: dict,
+    model_id: str,
+    upstream_model: str,
+    metadata: Optional[dict] = None,
+):
+    prompt = _last_user_prompt(form_data.get("messages"))
+    if not prompt:
+        raise HTTPException(status_code=400, detail="Image prompt is required")
+
+    image_payload: dict = {
+        "model": upstream_model,
+        "prompt": prompt,
+        "response_format": "b64_json",
+        "user": str(user.id),
+    }
+    for key_name in ("n", "aspect_ratio", "resolution"):
+        if form_data.get(key_name) is not None:
+            image_payload[key_name] = form_data[key_name]
+
+    headers, cookies = await get_headers_and_cookies(
+        request, url, key, api_config, metadata, user=user
+    )
+    request_url = f"{_normalize_openai_api_base_url(url)}/images/generations"
+    session = None
+    response = None
+    try:
+        session = aiohttp.ClientSession(
+            trust_env=True,
+            timeout=aiohttp.ClientTimeout(total=AIOHTTP_CLIENT_TIMEOUT),
+            read_bufsize=AIOHTTP_CLIENT_READ_BUFFER_SIZE,
+        )
+        response = await session.post(
+            request_url,
+            data=json.dumps(image_payload, ensure_ascii=False),
+            headers=headers,
+            cookies=cookies,
+            ssl=AIOHTTP_CLIENT_SESSION_SSL,
+        )
+        try:
+            response_data = await response.json()
+        except Exception:
+            response_data = await response.text()
+
+        if response.status >= 400:
+            if isinstance(response_data, (dict, list)):
+                return JSONResponse(status_code=response.status, content=response_data)
+            return PlainTextResponse(status_code=response.status, content=str(response_data))
+        if not isinstance(response_data, dict):
+            return PlainTextResponse(status_code=502, content=str(response_data))
+
+        markdown_images: list[str] = []
+        for image in response_data.get("data", []) or []:
+            if not isinstance(image, dict):
+                continue
+            image_url = image.get("url")
+            encoded = image.get("b64_json")
+            if not image_url and isinstance(encoded, str) and encoded:
+                mime_type = str(image.get("mime_type") or "image/jpeg")
+                image_url = f"data:{mime_type};base64,{encoded}"
+            if isinstance(image_url, str) and image_url:
+                markdown_images.append(f"![Generated Image]({image_url})")
+
+        if not markdown_images:
+            return JSONResponse(
+                status_code=502,
+                content={"error": {"message": "Image provider returned no images"}},
+            )
+
+        usage = response_data.get("usage") or {}
+        chat_response = {
+            "id": f"image-{int(time.time())}",
+            "object": "chat.completion",
+            "created": int(time.time()),
+            "model": model_id,
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {
+                        "role": "assistant",
+                        "content": "\n\n".join(markdown_images),
+                    },
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {
+                "prompt_tokens": 0,
+                "completion_tokens": 1,
+                "total_tokens": 1,
+                **(
+                    {"cost_in_usd_ticks": usage.get("cost_in_usd_ticks")}
+                    if isinstance(usage, dict)
+                    and usage.get("cost_in_usd_ticks") is not None
+                    else {}
+                ),
+            },
+        }
+
+        with CreditDeduct(
+            user=user,
+            model_id=model_id,
+            body=form_data,
+            is_stream=False,
+        ) as credit_deduct:
+            credit_deduct.run(response=chat_response)
+            return credit_deduct.add_usage_to_resp(chat_response)
+    finally:
+        await cleanup_response(response, session)
 
 
 @router.post("/chat/completions")
@@ -773,6 +929,27 @@ async def generate_chat_completion(
 
     url = request.app.state.config.OPENAI_API_BASE_URLS[idx]
     key = request.app.state.config.OPENAI_API_KEYS[idx]
+
+    configured_mapping = resolve_connection_model(
+        api_config.get("api_type", ""),
+        api_config.get("model_ids", []),
+        payload.get("model", ""),
+    )
+    upstream_model = str(
+        (configured_mapping or {}).get("model") or payload.get("model", "")
+    )
+    if _is_grok_image_model(upstream_model, model, model_info):
+        return await _generate_grok_imagine_image(
+            request,
+            payload,
+            user,
+            url=url,
+            key=key,
+            api_config=api_config,
+            model_id=model_id,
+            upstream_model=upstream_model,
+            metadata=metadata,
+        )
 
     if is_anthropic_url(url) or api_config.get("api_type") == "anthropic":
         from open_webui.routers.anthropic import (

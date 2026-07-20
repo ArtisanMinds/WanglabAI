@@ -4,6 +4,8 @@ import json
 import logging
 import hmac
 import hashlib
+import re
+from copy import deepcopy
 from typing import Optional
 
 import aiohttp
@@ -31,18 +33,61 @@ log = logging.getLogger(__name__)
 
 def _normalize_responses_base_url(url: str) -> str:
     base = (url or "").strip().rstrip("/")
-    return f"{base}/v1" if base else base
+    if not base or base.endswith("/v1"):
+        return base
+    return f"{base}/v1"
 
 
-def _normalize_responses_effort(value: Optional[str]) -> str:
+def _is_gpt_5_6(model: str) -> bool:
+    return bool(
+        re.search(
+            r"(?:^|[^0-9])gpt[-_. ]?5[-_. ]?6(?:$|[^0-9])",
+            str(model or ""),
+            re.IGNORECASE,
+        )
+    )
+
+
+def _is_grok(model: str) -> bool:
+    return bool(
+        re.search(
+            r"(?:^|[^a-z0-9])grok(?:$|[^a-z0-9])",
+            str(model or ""),
+            re.IGNORECASE,
+        )
+    )
+
+
+def _is_grok_4_5(model: str) -> bool:
+    return bool(
+        re.search(
+            r"(?:^|[^0-9])grok[-_. ]?4[-_. ]?5(?:$|[^0-9])",
+            str(model or ""),
+            re.IGNORECASE,
+        )
+    )
+
+
+def _normalize_responses_effort(value: Optional[str], model: str = "") -> str:
     effort = str(value or "").strip().lower()
+
+    if _is_gpt_5_6(model):
+        if effort == "high":
+            return "xhigh"
+        if effort in {"low", "medium", "xhigh", "max"}:
+            return effort
+        return "low"
+
     if not effort or effort in {"none", "instant"}:
-        return "none"
+        effort = "none"
+    elif effort not in {"low", "medium", "high", "xhigh", "max"}:
+        effort = "none"
+
+    if _is_grok_4_5(model):
+        return effort if effort in {"low", "medium", "high"} else "high"
     if effort == "max":
         return "xhigh"
-    if effort in {"low", "medium", "high", "xhigh"}:
-        return effort
-    return "none"
+    return effort
 
 
 def _prompt_cache_key(metadata: Optional[dict], user) -> str:
@@ -69,6 +114,60 @@ def _prompt_cache_key(metadata: Optional[dict], user) -> str:
     return digest[:48]
 
 
+
+def _extract_stateful_responses_context(
+    messages: object,
+) -> tuple[list[dict], Optional[str]]:
+    if not isinstance(messages, list):
+        return [], None
+
+    previous_response_id = None
+    anchor_index = -1
+
+    for index in range(len(messages) - 1, -1, -1):
+        message = messages[index]
+        if not isinstance(message, dict) or message.get("role") != "assistant":
+            continue
+
+        response_id = message.get("provider_response_id")
+        if response_id:
+            previous_response_id = str(response_id)
+            anchor_index = index
+            break
+
+    if not previous_response_id:
+        return [deepcopy(message) for message in messages if isinstance(message, dict)], None
+
+    return (
+        [
+            deepcopy(message)
+            for message in messages[anchor_index + 1 :]
+            if isinstance(message, dict)
+        ],
+        previous_response_id,
+    )
+
+
+
+def _is_previous_response_not_found_error(response_data: object) -> bool:
+    if not isinstance(response_data, dict):
+        return False
+
+    error = response_data.get("error")
+    if isinstance(error, dict):
+        code = error.get("code") or error.get("type") or error.get("message")
+        if isinstance(code, str) and "previous_response_not_found" in code:
+            return True
+
+    detail = response_data.get("detail")
+    if isinstance(detail, dict):
+        code = detail.get("code") or detail.get("type") or detail.get("message")
+        if isinstance(code, str) and "previous_response_not_found" in code:
+            return True
+
+    return False
+
+
 async def generate_chat_completion(
     request: Request,
     form_data: dict,
@@ -84,30 +183,61 @@ async def generate_chat_completion(
 
     payload = {**form_data}
     metadata = payload.pop("metadata", None)
-    payload["reasoning_effort"] = _normalize_responses_effort(
-        payload.get("reasoning_effort")
-    )
-
-    # Resolve display name to actual API model ID
     mapping = resolve_connection_model(
         "responses", (api_config or {}).get("model_ids", []), payload.get("model", "")
     )
     if mapping and mapping.get("model"):
         payload["model"] = mapping["model"]
+    payload["reasoning_effort"] = _normalize_responses_effort(
+        payload.get("reasoning_effort"), payload.get("model", "")
+    )
+    full_history_payload = deepcopy(payload)
+
+    previous_response_id = None
+    if _is_grok(payload.get("model", "")):
+        stateful_messages, previous_response_id = _extract_stateful_responses_context(
+            payload.get("messages")
+        )
+        payload["messages"] = stateful_messages
 
     headers, cookies = await get_headers_and_cookies(
         request, url, key, api_config or {}, metadata, user=user
     )
 
     api_base = _normalize_responses_base_url(url)
-    payload = convert_chat_completions_to_responses_payload(payload)
-    payload["prompt_cache_key"] = str(
-        (api_config or {}).get("prompt_cache_key")
-        or _prompt_cache_key(metadata, user)
-    )
+    is_grok = _is_grok(payload.get("model", ""))
+    prompt_cache_key = (api_config or {}).get("prompt_cache_key")
     prompt_cache_retention = (api_config or {}).get("prompt_cache_retention")
-    if prompt_cache_retention in {"in_memory", "24h"}:
-        payload["prompt_cache_retention"] = prompt_cache_retention
+
+    def build_request_payload(
+        chat_payload: dict, *, previous_response_id_override: Optional[str] = None
+    ) -> dict:
+        request_payload = convert_chat_completions_to_responses_payload(
+            deepcopy(chat_payload)
+        )
+        if previous_response_id_override:
+            request_payload["previous_response_id"] = previous_response_id_override
+        if prompt_cache_key:
+            request_payload["prompt_cache_key"] = str(prompt_cache_key)
+        else:
+            request_payload["prompt_cache_key"] = _prompt_cache_key(metadata, user)
+
+        if is_grok:
+            request_payload["store"] = True
+            include = request_payload.get("include")
+            if not isinstance(include, list):
+                include = []
+            if "reasoning.encrypted_content" not in include:
+                include.append("reasoning.encrypted_content")
+            request_payload["include"] = include
+        elif prompt_cache_retention in {"in_memory", "24h"}:
+            request_payload["prompt_cache_retention"] = prompt_cache_retention
+
+        return request_payload
+
+    payload = build_request_payload(
+        payload, previous_response_id_override=previous_response_id
+    )
 
     request_url = f"{api_base}/responses"
     session = None
@@ -120,22 +250,43 @@ async def generate_chat_completion(
             timeout=aiohttp.ClientTimeout(total=AIOHTTP_CLIENT_TIMEOUT),
             read_bufsize=AIOHTTP_CLIENT_READ_BUFFER_SIZE,
         )
-        response = await session.post(
-            request_url,
-            data=json.dumps(payload, ensure_ascii=False),
-            headers=headers,
-            cookies=cookies,
-            ssl=AIOHTTP_CLIENT_SESSION_SSL,
-        )
+
+        async def _post_request(request_payload: dict):
+            return await session.post(
+                request_url,
+                data=json.dumps(request_payload, ensure_ascii=False),
+                headers=headers,
+                cookies=cookies,
+                ssl=AIOHTTP_CLIENT_SESSION_SSL,
+            )
+
+        response = await _post_request(payload)
 
         if response.status >= 400:
             try:
                 response_data = await response.json()
             except Exception:
                 response_data = await response.text()
-            if isinstance(response_data, (dict, list)):
-                return JSONResponse(status_code=response.status, content=response_data)
-            return PlainTextResponse(status_code=response.status, content=response_data)
+
+            if (
+                previous_response_id
+                and _is_previous_response_not_found_error(response_data)
+            ):
+                response.close()
+                payload = build_request_payload(full_history_payload)
+                response = await _post_request(payload)
+                if response.status >= 400:
+                    try:
+                        response_data = await response.json()
+                    except Exception:
+                        response_data = await response.text()
+                else:
+                    response_data = None
+
+            if response.status >= 400:
+                if isinstance(response_data, (dict, list)):
+                    return JSONResponse(status_code=response.status, content=response_data)
+                return PlainTextResponse(status_code=response.status, content=response_data)
 
         if "text/event-stream" in response.headers.get("Content-Type", ""):
             streaming = True

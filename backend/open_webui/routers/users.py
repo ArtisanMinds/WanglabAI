@@ -63,7 +63,6 @@ router = APIRouter()
 FORCED_TRUE_UI_SETTINGS = {
     "chatFadeStreamingText": True,
     "insertSuggestionPrompt": True,
-    "insertFollowUpPrompt": True,
 }
 
 
@@ -291,10 +290,8 @@ class ChatPermissions(BaseModel):
     system_prompt: bool = True
     params: bool = True
     file_upload: bool = True
-    web_upload: bool = True
     delete: bool = True
     delete_message: bool = True
-    continue_response: bool = True
     regenerate_response: bool = True
     edit: bool = True
     share: bool = True

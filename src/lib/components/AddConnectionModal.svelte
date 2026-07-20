@@ -130,7 +130,10 @@
 	};
 
 	$: modelFieldLabel =
-		apiType === 'gemini' || apiType === 'anthropic' || apiType === 'responses' || apiType === 'mix_think'
+		apiType === 'gemini' ||
+		apiType === 'anthropic' ||
+		apiType === 'responses' ||
+		apiType === 'mix_think'
 			? $i18n.t('Model Mapping')
 			: $i18n.t('Model IDs');
 
@@ -140,12 +143,17 @@
 			: apiType === 'anthropic'
 				? 'Claude sonnet 4.6;claude-sonnet-4-6'
 				: apiType === 'responses'
-					? 'ChatGPT 5.5;gpt-5.5'
+					? 'ChatGPT 5.6;gpt-5.6'
 					: apiType === 'mix_think'
 						? 'Deepseek;deepseek-chat;deepseek-reasoner'
 						: $i18n.t('Add a model ID');
 
-	$: modelFieldTooltip = modelFieldPlaceholder !== $i18n.t('Add a model ID') ? modelFieldPlaceholder : '';
+	$: modelFieldTooltip =
+		apiType === 'responses'
+			? 'ChatGPT 5.6;gpt-5.6 | Grok 4.5;grok-4.5'
+			: modelFieldPlaceholder !== $i18n.t('Add a model ID')
+				? modelFieldPlaceholder
+				: '';
 
 	const submitHandler = async () => {
 		loading = true;
@@ -466,7 +474,7 @@
 										class=" text-xs text-gray-700 dark:text-gray-300"
 									>
 										{#if apiType === 'responses'}
-											{$i18n.t('OpenAI Responses')}
+											{$i18n.t('Responses API')}
 										{:else if apiType === 'anthropic'}
 											{$i18n.t('Claude Message')}
 										{:else if apiType === 'gemini'}
@@ -518,9 +526,7 @@
 						</div>
 
 						{#if modelIds.length === 0}
-							<div
-								class="text-gray-500 text-xs text-center py-2 px-10"
-							>
+							<div class="text-gray-500 text-xs text-center py-2 px-10">
 								{#if ollama}
 									{$i18n.t('Leave empty to include all models from "{{url}}/api/tags" endpoint', {
 										url: url
@@ -545,8 +551,15 @@
 											: 'placeholder:text-gray-300 dark:placeholder:text-gray-700 outline-hidden'}"
 										bind:value={modelId}
 										id="add-model-id-input"
+										list={apiType === 'responses' ? 'responses-model-mappings' : undefined}
 										placeholder={modelFieldPlaceholder}
 									/>
+									{#if apiType === 'responses'}
+										<datalist id="responses-model-mappings">
+											<option value="ChatGPT 5.6;gpt-5.6"></option>
+											<option value="Grok 4.5;grok-4.5"></option>
+										</datalist>
+									{/if}
 								</Tooltip>
 							</div>
 							<div class="shrink-0">

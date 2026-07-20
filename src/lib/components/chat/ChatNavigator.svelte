@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onDestroy, tick } from 'svelte';
+	import { removeFormattings } from '$lib/utils';
 
 	type ChatMessage = {
 		id: string;
@@ -369,7 +370,12 @@
 			return '';
 		}
 
-		const text = contentToText(message.content).replace(/\s+/g, ' ').trim();
+		const text = removeFormattings(
+			contentToText(message.content).replace(/<details[^>]*>[\s\S]*?(?:<\/details>|$)/gi, ' ')
+		)
+			.replace(/<[^>]+>/g, ' ')
+			.replace(/\s+/g, ' ')
+			.trim();
 		if (text) {
 			return text.length > maxLength ? `${text.slice(0, maxLength)}...` : text;
 		}
@@ -645,11 +651,11 @@
 		display: -webkit-box;
 		margin-top: 4px;
 		-webkit-box-orient: vertical;
-		-webkit-line-clamp: 2;
+		-webkit-line-clamp: 3;
 		overflow: hidden;
 		color: rgba(99, 99, 102, 0.88);
-		font-size: 0.8125rem;
-		line-height: 1.35rem;
+		font-size: 0.75rem;
+		line-height: 1.125rem;
 	}
 
 	:global(.dark) .turn-bar {

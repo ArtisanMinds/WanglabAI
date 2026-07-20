@@ -261,14 +261,14 @@
 
 			if (model.base_model_id) {
 				const base_model = $models
-					.filter((m) => !m?.preset)
+					.filter((m) => !m?.preset || (edit && m.id === model.base_model_id))
 					.find((m) => [model.base_model_id, `${model.base_model_id}:latest`].includes(m.id));
 
 				console.log('base_model', base_model);
 
 				if (base_model) {
 					model.base_model_id = base_model.id;
-				} else {
+				} else if (!edit) {
 					model.base_model_id = null;
 				}
 			}
@@ -591,7 +591,7 @@
 											<option value={null} class=" text-gray-900"
 												>{$i18n.t('Select a base model')}</option
 											>
-											{#each $models.filter((m) => (model ? m.id !== model.id : true) && !m?.preset && !(m?.direct ?? false)) as model}
+											{#each $models.filter((m) => (model ? m.id !== model.id || (edit && m.id === info.base_model_id) : true) && (!m?.preset || (edit && m.id === info.base_model_id)) && !(m?.direct ?? false)) as model}
 												<option value={model.id} class=" text-gray-900">{model.name}</option>
 											{/each}
 										</select>

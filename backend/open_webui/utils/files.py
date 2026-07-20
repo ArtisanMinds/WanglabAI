@@ -13,8 +13,6 @@ from open_webui.storage.provider import Storage
 from open_webui.models.chats import Chats
 from open_webui.models.files import Files
 from open_webui.routers.files import upload_file_handler
-from open_webui.retrieval.web.utils import validate_url
-
 import logging
 import mimetypes
 import base64
@@ -29,7 +27,6 @@ log = logging.getLogger(__name__)
 
 BASE64_IMAGE_URL_PREFIX = re.compile(r"data:image/\w+;base64,", re.IGNORECASE)
 MARKDOWN_IMAGE_URL_PATTERN = re.compile(r"!\[(.*?)\]\((.+?)\)", re.IGNORECASE)
-MARKDOWN_ANY_LINK_PATTERN = re.compile(r"(!?)\[(.*?)\]\((.+?)\)", re.IGNORECASE)
 GENERATED_IMAGE_TEXT_MARKERS = (
     "successfully generated image",
     "generated image",
@@ -208,9 +205,8 @@ def convert_markdown_external_images_to_local(
     url_cache = {}
 
     def replace(match):
-        prefix = match.group(1)
-        alt_text = match.group(2)
-        url = match.group(3)
+        alt_text = match.group(1)
+        url = match.group(2)
 
         if not url.startswith("http://") and not url.startswith("https://"):
             return match.group(0)
@@ -221,7 +217,7 @@ def convert_markdown_external_images_to_local(
             local_url = url_cache[url]
             if local_url is None:
                 return match.group(0)
-            return f"![{alt_text}]({local_url})" if prefix else f"[{alt_text}]({local_url})"
+            return f"![{alt_text}]({local_url})"
 
         # Reuse cached result for download variant (cdn/download/path → cdn/path)
         normalized = url.replace("/cdn/download/", "/cdn/")
@@ -230,7 +226,7 @@ def convert_markdown_external_images_to_local(
             if local_url is None:
                 return match.group(0)
             url_cache[url] = local_url
-            return f"![{alt_text}]({local_url})" if prefix else f"[{alt_text}]({local_url})"
+            return f"![{alt_text}]({local_url})"
 
         try:
             validate_external_image_url(url)
@@ -262,14 +258,14 @@ def convert_markdown_external_images_to_local(
             log.info(
                 f"Localized external image: {url[:80]}... -> {local_url}"
             )
-            return f"![{alt_text}]({local_url})" if prefix else f"[{alt_text}]({local_url})"
+            return f"![{alt_text}]({local_url})"
 
         except Exception as e:
             log.warning(f"Failed to localize external image {url[:100]}: {e}")
             url_cache[url] = None
             return match.group(0)
 
-    return MARKDOWN_ANY_LINK_PATTERN.sub(replace, content)
+    return MARKDOWN_IMAGE_URL_PATTERN.sub(replace, content)
 
 
 def looks_like_generated_image_markdown(content: str) -> bool:

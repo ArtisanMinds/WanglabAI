@@ -80,7 +80,6 @@
 						<!-- {$i18n.t('Toggle Sidebar')} -->
 						<!-- {$i18n.t('Close Modal')} -->
 						<!-- {$i18n.t('Focus Chat Input')} -->
-						<!-- {$i18n.t('Accept Autocomplete Generation\nJump to Prompt Variable')} -->
 						<!-- {$i18n.t('Prevent File Creation')} -->
 						<!-- {$i18n.t('Attach File From Knowledge')} -->
 						<!-- {$i18n.t('Add Custom Prompt')} -->

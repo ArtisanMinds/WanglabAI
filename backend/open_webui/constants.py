@@ -68,7 +68,6 @@ class ERROR_MESSAGES(str, Enum):
 
     MALICIOUS = "Unusual activities detected, please try again in a few minutes."
 
-    PANDOC_NOT_INSTALLED = "Pandoc is not installed on the server. Please contact your administrator for assistance."
     INCORRECT_FORMAT = (
         lambda err="": f"Invalid format. Please use the correct format{err}"
     )
@@ -86,10 +85,6 @@ class ERROR_MESSAGES(str, Enum):
 
     INVALID_URL = (
         "Oops! The URL you provided is invalid. Please double-check and try again."
-    )
-
-    WEB_SEARCH_ERROR = (
-        lambda err="": f"{err if err else 'Oops! Something went wrong while searching the web.'}"
     )
 
     OLLAMA_API_DISABLED = (
@@ -116,11 +111,7 @@ class TASKS(str, Enum):
 
     DEFAULT = lambda task="": f"{task if task else 'generation'}"
     TITLE_GENERATION = "title_generation"
-    FOLLOW_UP_GENERATION = "follow_up_generation"
-    TAGS_GENERATION = "tags_generation"
     EMOJI_GENERATION = "emoji_generation"
-    QUERY_GENERATION = "query_generation"
     IMAGE_PROMPT_GENERATION = "image_prompt_generation"
-    AUTOCOMPLETE_GENERATION = "autocomplete_generation"
     FUNCTION_CALLING = "function_calling"
     MOA_RESPONSE_GENERATION = "moa_response_generation"

@@ -462,6 +462,13 @@ class ChatTable:
                 return None
             return result[0] or "New Chat"
 
+    def get_chat_titles_by_user_id(
+        self, user_id: str, db: Optional[Session] = None
+    ) -> list[str]:
+        with get_db_context(db) as db:
+            rows = db.query(Chat.title).filter_by(user_id=user_id).all()
+            return [title for (title,) in rows if isinstance(title, str)]
+
     def get_messages_map_by_chat_id(self, id: str) -> Optional[dict]:
         chat = self.get_chat_by_id(id)
         if chat is None:

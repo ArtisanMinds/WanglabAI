@@ -37,6 +37,7 @@
 	export let deleteMessage: Function;
 
 	export let isFirstMessage: boolean;
+	export let isLastMessage = false;
 	export let readOnly: boolean;
 	export let editCodeBlock = true;
 	export let topPadding = false;
@@ -490,11 +491,11 @@
 							</div>
 						{/if}
 					{/if}
-					{#if !readOnly}
+					{#if !readOnly && isLastMessage}
 						<Tooltip content={$i18n.t('Edit')} placement="bottom">
 							<button
-								class="{($settings?.highContrastMode ?? false)
-									? ''
+								class="{isLastMessage || ($settings?.highContrastMode ?? false)
+									? 'visible'
 									: 'invisible group-hover:visible'} p-1.5 hover:bg-black/5 dark:hover:bg-white/5 rounded-lg dark:hover:text-white hover:text-black transition edit-user-message-button"
 								type="button"
 								aria-label={$i18n.t('Edit')}
@@ -523,8 +524,8 @@
 					{#if message?.content}
 						<Tooltip content={$i18n.t('Copy')} placement="bottom">
 							<button
-								class="{($settings?.highContrastMode ?? false)
-									? ''
+								class="{isLastMessage || ($settings?.highContrastMode ?? false)
+									? 'visible'
 									: 'invisible group-hover:visible'} p-1.5 hover:bg-black/5 dark:hover:bg-white/5 rounded-lg dark:hover:text-white hover:text-black transition"
 								type="button"
 								aria-label={$i18n.t('Copy')}
@@ -554,8 +555,8 @@
 						{#if !readOnly && (!isFirstMessage || siblings.length > 1)}
 							<Tooltip content={$i18n.t('Delete')} placement="bottom">
 								<button
-									class="{($settings?.highContrastMode ?? false)
-										? ''
+									class="{isLastMessage || ($settings?.highContrastMode ?? false)
+										? 'visible'
 										: 'invisible group-hover:visible'} p-1 rounded-sm dark:hover:text-white hover:text-black transition"
 									type="button"
 									aria-label={$i18n.t('Delete')}

@@ -27,7 +27,6 @@ export enum Shortcut {
 
 	//Input
 	FOCUS_INPUT = 'focusInput',
-	ACCEPT_AUTOCOMPLETE = 'acceptAutocomplete',
 	PREVENT_FILE_CREATION = 'preventFileCreation',
 	NAVIGATE_PROMPT_HISTORY_UP = 'navigatePromptHistoryUp',
 	ATTACH_FILE = 'attachFile',
@@ -96,11 +95,6 @@ export const shortcuts: ShortcutRegistry = {
 	[Shortcut.FOCUS_INPUT]: {
 		name: 'Focus Chat Input',
 		keys: ['shift', 'Escape'],
-		category: 'Input'
-	},
-	[Shortcut.ACCEPT_AUTOCOMPLETE]: {
-		name: 'Accept Autocomplete Generation\nJump to Prompt Variable',
-		keys: ['Tab'],
 		category: 'Input'
 	},
 	[Shortcut.PREVENT_FILE_CREATION]: {

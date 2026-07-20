@@ -390,22 +390,6 @@
 		<div class="flex flex-col w-full">
 			<div class="flex w-full justify-between my-1">
 				<div class=" self-center text-xs font-medium">
-					{$i18n.t('Allow Web Upload')}
-				</div>
-				<Switch bind:state={permissions.chat.web_upload} />
-			</div>
-			{#if defaultPermissions?.chat?.web_upload && !permissions.chat.web_upload}
-				<div>
-					<div class="text-xs text-gray-500">
-						{$i18n.t('This is a default user permission and will remain enabled.')}
-					</div>
-				</div>
-			{/if}
-		</div>
-
-		<div class="flex flex-col w-full">
-			<div class="flex w-full justify-between my-1">
-				<div class=" self-center text-xs font-medium">
 					{$i18n.t('Allow Chat Controls')}
 				</div>
 				<Switch bind:state={permissions.chat.controls} />
@@ -509,22 +493,6 @@
 				<Switch bind:state={permissions.chat.delete_message} />
 			</div>
 			{#if defaultPermissions?.chat?.delete_message && !permissions.chat.delete_message}
-				<div>
-					<div class="text-xs text-gray-500">
-						{$i18n.t('This is a default user permission and will remain enabled.')}
-					</div>
-				</div>
-			{/if}
-		</div>
-
-		<div class="flex flex-col w-full">
-			<div class="flex w-full justify-between my-1">
-				<div class=" self-center text-xs font-medium">
-					{$i18n.t('Allow Continue Response')}
-				</div>
-				<Switch bind:state={permissions.chat.continue_response} />
-			</div>
-			{#if defaultPermissions?.chat?.continue_response && !permissions.chat.continue_response}
 				<div>
 					<div class="text-xs text-gray-500">
 						{$i18n.t('This is a default user permission and will remain enabled.')}

@@ -7,10 +7,7 @@
 	export let command: (payload: { id: string; label: string }) => void;
 
 	export let onSelect = (e) => {};
-	export let onUpload = (e) => {};
 	export let insertTextHandler = (text) => {};
-
-	$: void onUpload;
 
 	let suggestionElement = null;
 	let filteredItems = [];

@@ -447,7 +447,6 @@
 			id: null,
 			url: '',
 			name: file.name,
-			collection_name: '',
 			status: 'uploading',
 			size: file.size,
 			error: '',
@@ -480,8 +479,7 @@
 			if (uploadedFile) {
 				console.info('File upload completed:', {
 					id: uploadedFile.id,
-					name: fileItem.name,
-					collection: uploadedFile?.meta?.collection_name
+					name: fileItem.name
 				});
 
 				if (uploadedFile.error) {
@@ -492,8 +490,6 @@
 				fileItem.status = 'uploaded';
 				fileItem.file = uploadedFile;
 				fileItem.id = uploadedFile.id;
-				fileItem.collection_name =
-					uploadedFile?.meta?.collection_name || uploadedFile?.collection_name;
 				fileItem.content_type = uploadedFile.meta?.content_type || uploadedFile.content_type;
 				fileItem.url = `${uploadedFile.id}`;
 

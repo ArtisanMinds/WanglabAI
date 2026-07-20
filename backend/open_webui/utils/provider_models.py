@@ -15,7 +15,6 @@ ALLOWED_PROVIDER_MODES = {
     "gemini": {"instant", "low", "medium", "high"},
     "anthropic": {"instant", "low", "medium", "high", "max"},
     "deepseek": {"instant", "low", "medium", "high", "max"},
-    "glm": {"instant", "low", "medium", "high", "max"},
     "responses": {"instant", "low", "medium", "high", "max"},
     "mix_think": {"instant", "think"},
 }
@@ -48,7 +47,6 @@ DEFAULT_PROVIDER_MODES = {
     "gemini": ["instant", "low", "medium", "high"],
     "anthropic": ["instant", "low", "medium", "high", "max"],
     "deepseek": ["instant", "low", "medium", "high", "max"],
-    "glm": ["instant", "low", "medium", "high", "max"],
     "responses": ["instant", "low", "medium", "high", "max"],
     "mix_think": ["instant", "think"],
 }
@@ -60,20 +58,50 @@ _MODE_ALIASES: dict[str, str] = {
 }
 
 
-def _normalize_modes(provider: str, modes: list[str]) -> list[str]:
-    allowed = ALLOWED_PROVIDER_MODES.get(provider, set())
+_GPT_5_6_MODES = ["low", "medium", "high", "max"]
+_GPT_5_6_MODE_ALIASES: dict[str, str] = {"xhigh": "high"}
+_GROK_4_5_MODES = ["low", "medium", "high"]
+
+
+def _is_gpt_5_6(model: str) -> bool:
+    normalized = _clean_part(model).lower().replace("_", "-").replace(".", "-")
+    return "gpt-5-6" in normalized or "gpt56" in normalized.replace("-", "")
+
+
+def _is_grok_4_5(model: str) -> bool:
+    normalized = _clean_part(model).lower().replace("_", "-").replace(".", "-")
+    return "grok-4-5" in normalized or "grok45" in normalized.replace("-", "")
+
+
+def _normalize_modes(provider: str, modes: list[str], model: str = "") -> list[str]:
+    is_grok_4_5 = provider == "responses" and _is_grok_4_5(model)
+    is_gpt_5_6 = provider == "responses" and _is_gpt_5_6(model)
+    allowed = (
+        set(_GROK_4_5_MODES)
+        if is_grok_4_5
+        else (
+            set(_GPT_5_6_MODES)
+            if is_gpt_5_6
+            else ALLOWED_PROVIDER_MODES.get(provider, set())
+        )
+    )
     ordered_modes: list[str] = []
     seen: set[str] = set()
+    mode_aliases = _GPT_5_6_MODE_ALIASES if is_gpt_5_6 else _MODE_ALIASES
 
     for raw_mode in modes:
         mode = _clean_part(raw_mode).lower()
-        mode = _MODE_ALIASES.get(mode, mode)
+        mode = mode_aliases.get(mode, mode)
         if mode not in allowed or mode in seen:
             continue
         seen.add(mode)
         ordered_modes.append(mode)
 
     if not ordered_modes:
+        if is_grok_4_5:
+            return list(_GROK_4_5_MODES)
+        if is_gpt_5_6:
+            return list(_GPT_5_6_MODES)
         return list(DEFAULT_PROVIDER_MODES.get(provider, []))
 
     return sorted(ordered_modes, key=lambda mode: THINKING_MODE_ORDER.get(mode, 999))
@@ -85,7 +113,7 @@ def _build_response_entry(parts: list[str]) -> Optional[dict[str, Any]]:
 
     display_name = _clean_part(parts[0])
     model_name, thinking_modes = _split_model_and_modes(parts[1])
-    thinking_modes = _normalize_modes("responses", thinking_modes)
+    thinking_modes = _normalize_modes("responses", thinking_modes, model_name)
 
     if not display_name or not model_name or not thinking_modes:
         return None
@@ -98,7 +126,7 @@ def _build_response_entry(parts: list[str]) -> Optional[dict[str, Any]]:
         "provider_family": _provider_family(display_name),
         "model": model_name,
         "thinking_modes": thinking_modes,
-        "thinking_default": thinking_modes[0],
+        "thinking_default": "high" if _is_grok_4_5(model_name) else thinking_modes[0],
     }
 
 
@@ -109,7 +137,7 @@ def _build_anthropic_entry(parts: list[str]) -> Optional[dict[str, Any]]:
     display_name = _clean_part(parts[0])
     model_name, thinking_modes = _split_model_and_modes(parts[1])
     family = _provider_family(display_name)
-    provider_mode = family if family in {"deepseek", "glm"} else "anthropic"
+    provider_mode = "deepseek" if family == "deepseek" else "anthropic"
     thinking_modes = _normalize_modes(provider_mode, thinking_modes)
 
     if not display_name or not model_name or not thinking_modes:

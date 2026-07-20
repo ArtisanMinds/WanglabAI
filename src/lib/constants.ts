@@ -17,7 +17,6 @@ export const WEBUI_BUILD_HASH = APP_BUILD_HASH;
 export const REQUIRED_OLLAMA_VERSION = '0.1.16';
 
 export const SUPPORTED_FILE_TYPE = [
-	'application/epub+zip',
 	'application/pdf',
 	'text/plain',
 	'text/csv',
@@ -26,6 +25,8 @@ export const SUPPORTED_FILE_TYPE = [
 	'text/x-python',
 	'text/css',
 	'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+	'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+	'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
 	'application/octet-stream',
 	'application/x-javascript',
 	'text/markdown',
@@ -82,16 +83,19 @@ export const SUPPORTED_FILE_EXTENSIONS = [
 	'swift',
 	'vue',
 	'svelte',
-	'doc',
 	'docx',
 	'pdf',
 	'csv',
 	'txt',
-	'xls',
 	'xlsx',
 	'pptx',
-	'ppt',
-	'msg'
+	'json',
+	'yaml',
+	'yml',
+	'toml',
+	'jsx',
+	'tsx',
+	'lhs'
 ];
 
 export const DEFAULT_CAPABILITIES = {
