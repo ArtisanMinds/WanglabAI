@@ -44,8 +44,6 @@
 	export let processing = '';
 	$: void processing;
 
-	export let setInputText: Function = () => {};
-
 	export let sendMessage: Function = () => {};
 	export let regenerateResponse: Function = () => {};
 	export let mergeResponses: Function = () => {};
@@ -222,15 +220,23 @@
 	};
 
 	const updateChat = async () => {
+		const targetChatId = chatId;
+		if (!targetChatId) return;
+
 		history = history;
 		await tick();
-		await updateChatById(localStorage.token, chatId, {
+		if (chatId !== targetChatId) return;
+
+		await updateChatById(localStorage.token, targetChatId, {
 			history: history,
 			messages: messages
 		});
+		if (chatId !== targetChatId) return;
 
 		currentChatPage.set(1);
-		await chats.set(await getChatList(localStorage.token, $currentChatPage));
+		const refreshedChats = await getChatList(localStorage.token, $currentChatPage);
+		if (chatId !== targetChatId) return;
+		await chats.set(refreshedChats);
 	};
 
 	const gotoMessage = async (message, idx) => {
@@ -568,7 +574,6 @@
 								messageId={message.id}
 								idx={messageIdx}
 								{user}
-								{setInputText}
 								{gotoMessage}
 								{showPreviousMessage}
 								{showNextMessage}

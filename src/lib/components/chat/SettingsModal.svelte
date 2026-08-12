@@ -2,17 +2,17 @@
 	import { getContext, onMount, tick } from 'svelte';
 	import { toast } from 'svelte-sonner';
 	import { config, models, settings, user } from '$lib/stores';
+	import type { SettingsModalRequest } from '$lib/stores';
 	import { updateUserSettings } from '$lib/apis/users';
 	import { getModels as _getModels } from '$lib/apis';
-	import { goto } from '$app/navigation';
 
 	import Modal from '../common/Modal.svelte';
+	import AdminSettings from '../admin/Settings.svelte';
 	import Account from './Settings/Account.svelte';
 	import About from './Settings/About.svelte';
 	import Credit from './Settings/Credit.svelte';
 	import General from './Settings/General.svelte';
 	import Interface from './Settings/Interface.svelte';
-	import Audio from './Settings/Audio.svelte';
 	import DataControls from './Settings/DataControls.svelte';
 	import Search from '../icons/Search.svelte';
 	import XMark from '../icons/XMark.svelte';
@@ -22,7 +22,6 @@
 	import SettingsAlt from '../icons/SettingsAlt.svelte';
 	import Link from '../icons/Link.svelte';
 	import UserCircle from '../icons/UserCircle.svelte';
-	import SoundHigh from '../icons/SoundHigh.svelte';
 	import InfoCircle from '../icons/InfoCircle.svelte';
 	import WrenchAlt from '../icons/WrenchAlt.svelte';
 	import AppNotification from '../icons/AppNotification.svelte';
@@ -30,9 +29,37 @@
 
 	const i18n = getContext('i18n');
 
-	export let show = false;
+	export let show: boolean | string | SettingsModalRequest = false;
+	let modalShow = false;
+	let lastShow: boolean | string | SettingsModalRequest = false;
 
-	$: if (show) {
+	$: if (show !== lastShow) {
+		lastShow = show;
+		if (show && typeof show === 'object') {
+			selectedTab = show.tab;
+			show = true;
+			lastShow = true;
+			modalShow = true;
+		} else if (typeof show === 'string') {
+			selectedTab = show;
+			show = true;
+			lastShow = true;
+			modalShow = true;
+		} else {
+			modalShow = show;
+			if (!show) {
+				selectedTab = 'general';
+			}
+		}
+	}
+
+	$: if (!modalShow && show !== false) {
+		show = false;
+		lastShow = false;
+		selectedTab = 'general';
+	}
+
+	$: if (modalShow) {
 		addScrollListener();
 	} else {
 		removeScrollListener();
@@ -82,9 +109,7 @@
 			title: 'Interface',
 			keywords: [
 				'allow user location',
-				'allow voice interruption in call',
 				'allowuserlocation',
-				'allowvoiceinterruptionincall',
 				'always collapse codeblocks',
 				'always collapse code blocks',
 				'always expand details',
@@ -102,7 +127,6 @@
 				'autocopyresponsetoclipboard',
 				'autotitle',
 				'beta',
-				'call',
 				'chat background image',
 				'chat bubble ui',
 				'chat direction',
@@ -189,8 +213,6 @@
 				'userinterface',
 				'userlocationaccess',
 				'vibration',
-				'voice control',
-				'voicecontrol',
 				'widescreen mode',
 				'widescreenmode',
 				'whatsnew',
@@ -230,82 +252,6 @@
 			]
 		},
 
-		{
-			id: 'audio',
-			title: 'Audio',
-			keywords: [
-				'audio config',
-				'audio control',
-				'audio features',
-				'audio input',
-				'audio output',
-				'audio playback',
-				'audio voice',
-				'audioconfig',
-				'audiocontrol',
-				'audiofeatures',
-				'audioinput',
-				'audiooutput',
-				'audioplayback',
-				'audiovoice',
-				'auto playback response',
-				'autoplaybackresponse',
-				'auto transcribe',
-				'autotranscribe',
-				'instant auto send after voice transcription',
-				'instantautosendaftervoicetranscription',
-				'language',
-				'non local voices',
-				'nonlocalvoices',
-				'save settings',
-				'savesettings',
-				'set voice',
-				'setvoice',
-				'sound settings',
-				'soundsettings',
-				'speech config',
-				'speech mode',
-				'speech playback speed',
-				'speech rate',
-				'speech recognition',
-				'speech settings',
-				'speech speed',
-				'speech synthesis',
-				'speech to text engine',
-				'speechconfig',
-				'speechmode',
-				'speechplaybackspeed',
-				'speechrate',
-				'speechrecognition',
-				'speechsettings',
-				'speechspeed',
-				'speechsynthesis',
-				'speechtotextengine',
-				'speedch playback rate',
-				'speedchplaybackrate',
-				'stt settings',
-				'sttsettings',
-				'text to speech engine',
-				'text to speech',
-				'textospeechengine',
-				'texttospeech',
-				'texttospeechvoice',
-				'text to speech voice',
-				'voice control',
-				'voice modes',
-				'voice options',
-				'voice playback',
-				'voice recognition',
-				'voice speed',
-				'voicecontrol',
-				'voicemodes',
-				'voiceoptions',
-				'voiceplayback',
-				'voicerecognition',
-				'voicespeed',
-				'volume'
-			]
-		},
 		{
 			id: 'data_controls',
 			title: 'Data Controls',
@@ -448,6 +394,59 @@
 		}
 	];
 
+	const adminSettings: SettingsTab[] = [
+		{
+			id: 'admin:general',
+			title: 'General',
+			keywords: ['general', 'admin', 'settings', 'version', 'update', 'community']
+		},
+		{
+			id: 'admin:credit',
+			title: 'Credit',
+			keywords: ['credit']
+		},
+		{
+			id: 'admin:connections',
+			title: 'Connections',
+			keywords: ['connections', 'openai', 'api', 'base url', 'direct connections', 'proxy']
+		},
+		{
+			id: 'admin:models',
+			title: 'Models',
+			keywords: ['models', 'delete', 'create', 'edit', 'import', 'export']
+		},
+		{
+			id: 'admin:integrations',
+			title: 'Integrations',
+			keywords: ['tools', 'integrations', 'plugins', 'extensions', 'functions', 'openapi', 'server']
+		},
+		{
+			id: 'admin:documents',
+			title: 'Documents',
+			keywords: ['documents', 'files', 'upload', 'pdf', 'ocr', 'mineru', 'docx', 'pptx', 'xlsx']
+		},
+		{
+			id: 'admin:web',
+			title: 'Web Search',
+			keywords: ['native web search', 'web search']
+		},
+		{
+			id: 'admin:code-execution',
+			title: 'Code Execution',
+			keywords: ['code execution', 'python', 'compiler', 'jupyter', 'interpreter']
+		},
+		{
+			id: 'admin:interface',
+			title: 'Interface',
+			keywords: ['interface', 'ui', 'appearance', 'banners', 'tasks', 'prompt suggestions', 'tags']
+		},
+		{
+			id: 'admin:db',
+			title: 'Database',
+			keywords: ['database', 'export', 'import', 'backup', 'chats', 'users']
+		}
+	];
+
 	let availableSettings = [];
 	let filteredSettings = [];
 
@@ -455,7 +454,7 @@
 	let searchDebounceTimeout;
 
 	const getAvailableSettings = () => {
-		return allSettings.filter((tab) => {
+		const personalSettings = allSettings.filter((tab) => {
 			if (tab.id === 'connections') {
 				return $config?.features?.enable_direct_connections;
 			}
@@ -473,6 +472,8 @@
 
 			return true;
 		});
+
+		return $user?.role === 'admin' ? [...personalSettings, ...adminSettings] : personalSettings;
 	};
 
 	const setFilteredSettings = () => {
@@ -486,7 +487,9 @@
 			})
 			.map((tab) => tab.id);
 
-		if (filteredSettings.length > 0 && !filteredSettings.includes(selectedTab)) {
+		if ($user?.role !== 'admin' && selectedTab.startsWith('admin:')) {
+			selectedTab = 'general';
+		} else if (filteredSettings.length > 0 && !filteredSettings.includes(selectedTab)) {
 			selectedTab = filteredSettings[0];
 		}
 	};
@@ -520,9 +523,12 @@
 	// Function to handle sideways scrolling
 	const scrollHandler = (event) => {
 		const settingsTabsContainer = document.getElementById('settings-tabs-container');
-		if (settingsTabsContainer) {
-			event.preventDefault(); // Prevent default vertical scrolling
-			settingsTabsContainer.scrollLeft += event.deltaY; // Scroll sideways
+		if (
+			settingsTabsContainer &&
+			settingsTabsContainer.scrollWidth > settingsTabsContainer.clientWidth
+		) {
+			event.preventDefault();
+			settingsTabsContainer.scrollLeft += event.deltaY;
 		}
 	};
 
@@ -553,7 +559,7 @@
 	});
 </script>
 
-<Modal size="2xl" bind:show>
+<Modal size="2xl" bind:show={modalShow}>
 	<div class="settings-modal text-gray-700 dark:text-gray-100 mx-1">
 		<div class=" flex justify-between dark:text-gray-300 px-4 md:px-4.5 pt-4.5 pb-0.5 md:pb-2.5">
 			<div class=" text-lg font-medium self-center">{$i18n.t('Settings')}</div>
@@ -572,7 +578,7 @@
 			<div
 				role="tablist"
 				id="settings-tabs-container"
-				class="tabs flex flex-row overflow-x-auto gap-2.5 mx-3 md:pr-4 md:gap-1 md:flex-col flex-1 md:flex-none md:w-50 md:min-h-[42rem] md:max-h-[42rem] dark:text-gray-200 text-sm text-left mb-1 md:mb-0 -translate-y-1"
+				class="tabs flex flex-row overflow-x-auto gap-2.5 mx-3 md:pr-4 md:gap-1 md:flex-col flex-1 md:flex-none md:w-50 md:min-h-[42rem] md:max-h-[42rem] md:overflow-x-hidden md:overflow-y-auto dark:text-gray-200 text-sm text-left mb-1 md:mb-0 -translate-y-1"
 			>
 				<div
 					class="hidden md:flex w-full rounded-full px-2.5 gap-2 bg-gray-100/80 dark:bg-gray-850/80 backdrop-blur-2xl my-1 mb-1.5"
@@ -595,7 +601,7 @@
 					/>
 				</div>
 				{#if filteredSettings.length > 0}
-					{#each filteredSettings as tabId (tabId)}
+					{#each filteredSettings as tabId, index (tabId)}
 						{#if tabId === 'general'}
 							<button
 								role="tab"
@@ -696,30 +702,6 @@
 									<div class=" self-center">{$i18n.t('Integrations')}</div>
 								</button>
 							{/if}
-						{:else if tabId === 'audio'}
-							<button
-								role="tab"
-								aria-controls="tab-audio"
-								aria-selected={selectedTab === 'audio'}
-								class={`px-0.5 md:px-2.5 py-1 min-w-fit rounded-xl flex-1 md:flex-none flex text-left transition
-								${
-									selectedTab === 'audio'
-										? ($settings?.highContrastMode ?? false)
-											? 'dark:bg-gray-800 bg-gray-200'
-											: ''
-										: ($settings?.highContrastMode ?? false)
-											? 'hover:bg-gray-200 dark:hover:bg-gray-800'
-											: 'text-gray-300 dark:text-gray-600 hover:text-gray-700 dark:hover:text-white'
-								}`}
-								on:click={() => {
-									selectedTab = 'audio';
-								}}
-							>
-								<div class=" self-center mr-2">
-									<SoundHigh strokeWidth="2" />
-								</div>
-								<div class=" self-center">{$i18n.t('Audio')}</div>
-							</button>
 						{:else if tabId === 'data_controls'}
 							<button
 								role="tab"
@@ -827,6 +809,40 @@
 								</div>
 								<div class=" self-center">{$i18n.t('About')}</div>
 							</button>
+						{:else if tabId.startsWith('admin:')}
+							{@const adminTab = adminSettings.find((tab) => tab.id === tabId)}
+							{#if adminTab}
+								{#if index === 0 || !filteredSettings[index - 1].startsWith('admin:')}
+									<div
+										class="hidden md:block mt-2 mb-1 px-2 pt-2 border-t border-gray-100 dark:border-gray-800 text-[10px] font-medium text-gray-400 dark:text-gray-500"
+									>
+										{$i18n.t('Admin Settings')}
+									</div>
+								{/if}
+								<button
+									role="tab"
+									aria-controls={`tab-${tabId.replace(':', '-')}`}
+									aria-selected={selectedTab === tabId}
+									class={`px-0.5 md:px-2.5 py-1 min-w-fit rounded-xl flex-1 md:flex-none flex text-left transition
+									${
+										selectedTab === tabId
+											? ($settings?.highContrastMode ?? false)
+												? 'dark:bg-gray-800 bg-gray-200'
+												: ''
+											: ($settings?.highContrastMode ?? false)
+												? 'hover:bg-gray-200 dark:hover:bg-gray-800'
+												: 'text-gray-300 dark:text-gray-600 hover:text-gray-700 dark:hover:text-white'
+									}`}
+									on:click={() => {
+										selectedTab = tabId;
+									}}
+								>
+									<div class="self-center mr-2">
+										<UserBadgeCheck strokeWidth="2" />
+									</div>
+									<div class="self-center">{$i18n.t(adminTab.title)}</div>
+								</button>
+							{/if}
 						{/if}
 					{/each}
 				{:else}
@@ -834,27 +850,10 @@
 						{$i18n.t('No results found')}
 					</div>
 				{/if}
-				{#if $user?.role === 'admin'}
-					<a
-						href="/admin/settings"
-						draggable="false"
-						class="px-0.5 md:px-2.5 py-1 min-w-fit rounded-xl flex-1 md:flex-none md:mt-auto flex select-none text-left transition {$settings?.highContrastMode
-							? 'hover:bg-gray-200 dark:hover:bg-gray-800'
-							: 'text-gray-300 dark:text-gray-600 hover:text-gray-700 dark:hover:text-white'}"
-						on:click={async (e) => {
-							e.preventDefault();
-							await goto('/admin/settings');
-							show = false;
-						}}
-					>
-						<div class=" self-center mr-2">
-							<UserBadgeCheck strokeWidth="2" />
-						</div>
-						<div class=" self-center">{$i18n.t('Admin Settings')}</div>
-					</a>
-				{/if}
 			</div>
-			<div class="flex-1 px-3.5 md:pl-0 md:pr-4.5 md:min-h-[42rem] max-h-[42rem]">
+			<div
+				class="flex-1 min-w-0 px-3.5 md:pl-0 md:pr-4.5 md:min-h-[42rem] max-h-[42rem] overflow-hidden"
+			>
 				{#if selectedTab === 'general'}
 					<General
 						{getModels}
@@ -884,13 +883,6 @@
 							toast.success($i18n.t('Settings saved successfully!'));
 						}}
 					/>
-				{:else if selectedTab === 'audio'}
-					<Audio
-						{saveSettings}
-						on:save={() => {
-							toast.success($i18n.t('Settings saved successfully!'));
-						}}
-					/>
 				{:else if selectedTab === 'data_controls'}
 					<DataControls {saveSettings} />
 				{:else if selectedTab === 'account'}
@@ -904,6 +896,11 @@
 					<Credit />
 				{:else if selectedTab === 'about'}
 					<About />
+				{:else if selectedTab.startsWith('admin:') && $user?.role === 'admin'}
+					<AdminSettings
+						selectedTab={selectedTab.replace('admin:', '')}
+						contentOnly={true}
+					/>
 				{/if}
 			</div>
 		</div>

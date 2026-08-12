@@ -1,4 +1,3 @@
-import hashlib
 import json
 import logging
 import re
@@ -12,7 +11,6 @@ import requests
 
 from fastapi import Depends, HTTPException, Request, APIRouter
 from fastapi.responses import (
-    FileResponse,
     StreamingResponse,
     JSONResponse,
     PlainTextResponse,
@@ -22,9 +20,6 @@ from pydantic import BaseModel
 from open_webui.models.models import Models
 from open_webui.models.access_grants import AccessGrants
 from open_webui.models.groups import Groups
-from open_webui.config import (
-    CACHE_DIR,
-)
 from open_webui.env import (
     MODELS_CACHE_TTL,
     AIOHTTP_CLIENT_SESSION_SSL,
@@ -76,7 +71,7 @@ def _append_api_suffix(url: str, suffix: str) -> str:
 
     parts = urlsplit(base)
     path = parts.path.rstrip("/")
-    normalized_path = f"{path}{suffix}" if path else suffix
+    normalized_path = path if path.endswith(suffix) else (f"{path}{suffix}" if path else suffix)
     return urlunsplit(
         (parts.scheme, parts.netloc, normalized_path, parts.query, parts.fragment)
     ).rstrip("/")
@@ -295,83 +290,6 @@ async def update_config(
     }
 
 
-@router.post("/audio/speech")
-async def speech(request: Request, user=Depends(get_verified_user)):
-    idx = None
-    try:
-        for current_idx, configured_url in enumerate(
-            request.app.state.config.OPENAI_API_BASE_URLS
-        ):
-            if _normalize_openai_api_base_url(configured_url) == "https://api.openai.com/v1":
-                idx = current_idx
-                break
-        if idx is None:
-            raise ValueError()
-
-        body = await request.body()
-        name = hashlib.sha256(body).hexdigest()
-
-        SPEECH_CACHE_DIR = CACHE_DIR / "audio" / "speech"
-        SPEECH_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-        file_path = SPEECH_CACHE_DIR.joinpath(f"{name}.mp3")
-        file_body_path = SPEECH_CACHE_DIR.joinpath(f"{name}.json")
-
-        if file_path.is_file():
-            return FileResponse(file_path)
-
-        url = request.app.state.config.OPENAI_API_BASE_URLS[idx]
-        key = request.app.state.config.OPENAI_API_KEYS[idx]
-        api_config = request.app.state.config.OPENAI_API_CONFIGS.get(
-            str(idx),
-            request.app.state.config.OPENAI_API_CONFIGS.get(url, {}),  # Legacy support
-        )
-
-        headers, cookies = await get_headers_and_cookies(
-            request, url, key, api_config, user=user
-        )
-
-        r = None
-        try:
-            r = requests.post(
-                url=f"{_normalize_openai_api_base_url(url)}/audio/speech",
-                data=body,
-                headers=headers,
-                cookies=cookies,
-                stream=True,
-            )
-
-            r.raise_for_status()
-
-            with open(file_path, "wb") as f:
-                for chunk in r.iter_content(chunk_size=8192):
-                    f.write(chunk)
-
-            with open(file_body_path, "w") as f:
-                json.dump(json.loads(body.decode("utf-8")), f)
-
-            return FileResponse(file_path)
-
-        except Exception as e:
-            log.exception(e)
-
-            detail = None
-            if r is not None:
-                try:
-                    res = r.json()
-                    if "error" in res:
-                        detail = f"External: {res['error']}"
-                except Exception:
-                    detail = f"External: {e}"
-
-            raise HTTPException(
-                status_code=r.status_code if r else 500,
-                detail=detail if detail else "Open WebUI: Server Connection Error",
-            )
-
-    except ValueError:
-        raise HTTPException(status_code=401, detail=ERROR_MESSAGES.OPENAI_NOT_FOUND)
-
-
 async def get_all_models_responses(request: Request, user: UserModel) -> list:
     if not request.app.state.config.ENABLE_OPENAI_API:
         return []
@@ -482,7 +400,9 @@ async def get_filtered_models(models, user, db=None):
 
 @cached(
     ttl=MODELS_CACHE_TTL,
-    key=lambda _, user: f"openai_all_models_{user.id}" if user else "openai_all_models",
+    key_builder=lambda _func, request, user=None: (
+        f"openai_all_models_{user.id}" if user else "openai_all_models"
+    ),
 )
 async def get_all_models(request: Request, user: UserModel) -> dict[str, list]:
     log.info("get_all_models()")
@@ -918,14 +838,6 @@ async def generate_chat_completion(
             request.app.state.config.OPENAI_API_BASE_URLS[idx], {}
         ),  # Legacy support
     )
-
-    if "pipeline" in model and model.get("pipeline"):
-        payload["user"] = {
-            "name": user.name,
-            "id": user.id,
-            "email": user.email,
-            "role": user.role,
-        }
 
     url = request.app.state.config.OPENAI_API_BASE_URLS[idx]
     key = request.app.state.config.OPENAI_API_KEYS[idx]

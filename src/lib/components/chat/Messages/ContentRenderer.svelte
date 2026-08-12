@@ -134,6 +134,33 @@
 		}
 	};
 
+	let autoOpenedArtifactIds = new Set();
+
+	const hasClosingCodeFence = (raw = '') => /(?:^|\n)```[ \t]*$/.test(raw.trimEnd());
+
+	const markdownUpdateHandler = async (token, codeBlockId = '') => {
+		const { lang = '', raw = '', text: code = '' } = token;
+		const normalizedLang = lang.toLowerCase();
+		const isArtifact =
+			['html', 'svg'].includes(normalizedLang) ||
+			(normalizedLang === 'xml' && code.toLowerCase().includes('<svg'));
+		const artifactId = codeBlockId || `${normalizedLang}:${raw}`;
+
+		if (
+			($settings?.detectArtifacts ?? true) &&
+			isArtifact &&
+			hasClosingCodeFence(raw) &&
+			!autoOpenedArtifactIds.has(artifactId) &&
+			!$mobile &&
+			$chatId
+		) {
+			autoOpenedArtifactIds.add(artifactId);
+			await tick();
+			showArtifacts.set(true);
+			showControls.set(true);
+		}
+	};
+
 	const keydownHandler = (e) => {
 		if (e.key === 'Escape') {
 			closeFloatingButtons();
@@ -171,20 +198,7 @@
 		{onSourceClick}
 		{onTaskClick}
 		{onSave}
-		onUpdate={async (token) => {
-			const { lang, text: code } = token;
-
-			if (
-				($settings?.detectArtifacts ?? true) &&
-				(['html', 'svg'].includes(lang) || (lang === 'xml' && code.includes('svg'))) &&
-				!$mobile &&
-				$chatId
-			) {
-				await tick();
-				showArtifacts.set(true);
-				showControls.set(true);
-			}
-		}}
+			onUpdate={markdownUpdateHandler}
 		onPreview={async (value) => {
 			console.log('Preview', value);
 			await artifactCode.set(value);

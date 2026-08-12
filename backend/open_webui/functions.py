@@ -205,6 +205,10 @@ async def generate_function_chat_completion(
 
         return params
 
+    # Base-model substitution and metadata extraction below mutate this mapping;
+    # keep the caller's payload intact for tool-call continuations/retries.
+    form_data = {**form_data}
+
     model_id = form_data.get("model")
     model_info = Models.get_model_by_id(model_id)
 
@@ -347,13 +351,12 @@ async def generate_function_chat_completion(
                         credit_deduct.run(line)
                         yield line
 
-                if isinstance(res, str) or isinstance(res, Generator):
-                    finish_message = openai_chat_chunk_message_template(
-                        form_data["model"], ""
-                    )
-                    finish_message["choices"][0]["finish_reason"] = "stop"
-                    yield f"data: {json.dumps(finish_message)}\n\n"
-                    yield "data: [DONE]"
+                finish_message = openai_chat_chunk_message_template(
+                    form_data["model"], ""
+                )
+                finish_message["choices"][0]["finish_reason"] = "stop"
+                yield f"data: {json.dumps(finish_message)}\n\n"
+                yield "data: [DONE]"
 
                 yield credit_deduct.usage_message
 

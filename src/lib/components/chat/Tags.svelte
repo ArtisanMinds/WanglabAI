@@ -26,14 +26,19 @@
 	export let disabled = false;
 	let tags = [];
 
-	const getTags = async () => {
-		return await getTagsById(localStorage.token, chatId).catch(async (error) => {
+	const getTags = async (targetChatId = chatId) => {
+		if (!targetChatId) return [];
+
+		return await getTagsById(localStorage.token, targetChatId).catch(async (error) => {
 			return [];
 		});
 	};
 
 	const addTag = async (tagName) => {
-		const res = await addTagById(localStorage.token, chatId, tagName).catch(async (error) => {
+		const targetChatId = chatId;
+		if (!targetChatId) return;
+
+		const res = await addTagById(localStorage.token, targetChatId, tagName).catch(async (error) => {
 			toast.error(`${error}`);
 			return null;
 		});
@@ -41,10 +46,13 @@
 			return;
 		}
 
-		tags = await getTags();
-		await updateChatById(localStorage.token, chatId, {
-			tags: tags
+		const updatedTags = await getTags(targetChatId);
+		if (chatId === targetChatId) tags = updatedTags;
+
+		await updateChatById(localStorage.token, targetChatId, {
+			tags: updatedTags
 		});
+		if (chatId !== targetChatId) return;
 
 		await _tags.set(await getAllTags(localStorage.token));
 		dispatch('add', {
@@ -53,11 +61,17 @@
 	};
 
 	const deleteTag = async (tagName) => {
-		const res = await deleteTagById(localStorage.token, chatId, tagName);
-		tags = await getTags();
-		await updateChatById(localStorage.token, chatId, {
-			tags: tags
+		const targetChatId = chatId;
+		if (!targetChatId) return;
+
+		const res = await deleteTagById(localStorage.token, targetChatId, tagName);
+		const updatedTags = await getTags(targetChatId);
+		if (chatId === targetChatId) tags = updatedTags;
+
+		await updateChatById(localStorage.token, targetChatId, {
+			tags: updatedTags
 		});
+		if (chatId !== targetChatId) return;
 
 		await _tags.set(await getAllTags(localStorage.token));
 		dispatch('delete', {
@@ -66,9 +80,11 @@
 	};
 
 	onMount(async () => {
-		if (chatId) {
-			tags = await getTags();
-		}
+		const targetChatId = chatId;
+		if (!targetChatId) return;
+
+		const loadedTags = await getTags(targetChatId);
+		if (chatId === targetChatId) tags = loadedTags;
 	});
 </script>
 

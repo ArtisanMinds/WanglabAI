@@ -66,9 +66,30 @@ def normalize_responses_output_for_display(output: Any) -> List[dict]:
             # placeholders in the same reasoning phase.
             if item.get("status") is not None:
                 merged["status"] = item["status"]
-            for key in ("started_at", "ended_at", "duration"):
-                if item.get(key) is not None:
-                    merged[key] = item[key]
+            started_at = [
+                value
+                for value in (merged.get("started_at"), item.get("started_at"))
+                if isinstance(value, (int, float))
+            ]
+            ended_at = [
+                value
+                for value in (merged.get("ended_at"), item.get("ended_at"))
+                if isinstance(value, (int, float))
+            ]
+            durations = [
+                value
+                for value in (merged.get("duration"), item.get("duration"))
+                if isinstance(value, (int, float))
+            ]
+
+            if started_at:
+                merged["started_at"] = min(started_at)
+            if ended_at:
+                merged["ended_at"] = max(ended_at)
+            if started_at and ended_at:
+                durations.append(max(0, int(max(ended_at) - min(started_at))))
+            if durations:
+                merged["duration"] = max(durations)
             continue
 
         normalized.append(item)

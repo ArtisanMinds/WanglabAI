@@ -1,3 +1,8 @@
+<script context="module" lang="ts">
+	let activeChatOwner: symbol | null = null;
+	let latestChatInstance = 0;
+</script>
+
 <script lang="ts">
 	import { v4 as uuidv4 } from 'uuid';
 	import { toast } from 'svelte-sonner';
@@ -26,7 +31,6 @@
 		banners,
 		user,
 		socket,
-		audioQueue,
 		showControls,
 		currentChatPage,
 		mobile,
@@ -42,7 +46,8 @@
 		showEmbeds,
 		selectedTerminalId,
 		showFileNavPath,
-		showFileNavDir
+		showFileNavDir,
+		refreshFolderChatLists
 	} from '$lib/stores';
 
 	import { WEBUI_API_BASE_URL } from '$lib/constants';
@@ -50,7 +55,6 @@
 	import {
 		convertMessagesToHistory,
 		copyToClipboard,
-		getMessageContentParts,
 		createMessagesList,
 		getPromptVariables,
 		processDetails,
@@ -58,7 +62,6 @@
 		getCodeBlockContents,
 		displayFileHandler
 	} from '$lib/utils';
-	import { AudioQueue } from '$lib/utils/audio';
 
 	import {
 		archiveChatById,
@@ -78,6 +81,7 @@
 		chatAction,
 		generateMoACompletion,
 		stopTask,
+		stopTasksByChatId,
 		getTaskIdsByChatId,
 		handleError
 	} from '$lib/apis';
@@ -144,23 +148,23 @@
 
 	let generating = false;
 	let dragged = false;
-	let generationController = null;
+	let generationController: AbortController | null = null;
+	const generationControllers = new Set<AbortController>();
 
 	let chat = null;
 	let tags = [];
-
 	let history: { messages: Record<string, any>; currentId: string | null } = {
 		messages: {},
 		currentId: null
 	};
+	let params = {};
 
-	let taskIds = null;
+	let taskIds: string[] | null = null;
 
 	// Chat Input
 	let prompt = '';
 	let chatFiles = [];
 	let files = [];
-	let params = {};
 	type ThinkingMode =
 		| 'flash'
 		| 'chat'
@@ -177,12 +181,123 @@
 	// Message queue for storing messages while generating
 	let messageQueue: { id: string; prompt: string; files: any[] }[] = [];
 	let branchingMessageId: string | null = null;
+	let processingMessageQueueGeneration: number | null = null;
+	let chatLoadGeneration = 0;
+	let chatDestroyed = false;
+	let ownedChatId = '';
+	let submissionStartTail: { generation: number; promise: Promise<void> } | null = null;
+	let firstChatCreation: { generation: number; promise: Promise<string | undefined> } | null = null;
+	let activeResponseBatch: {
+		generation: number;
+		chatId: string;
+		messageIds: Set<string>;
+	} | null = null;
+	let latestChatListRefresh = 0;
+	let chatListRefreshState: {
+		generation: number;
+		chatId: string;
+		queued: boolean;
+	} | null = null;
+	const chatOwner = Symbol();
+	const chatInstance = ++latestChatInstance;
+
+	const setOwnedChatId = (id: string) => {
+		if (chatDestroyed || chatInstance !== latestChatInstance) return false;
+
+		ownedChatId = id;
+		activeChatOwner = chatOwner;
+		chatId.set(id);
+		return true;
+	};
+
+	const isCurrentChatLoad = (targetChatId: string, generation: number) =>
+		!chatDestroyed &&
+		chatInstance === latestChatInstance &&
+		activeChatOwner === chatOwner &&
+		generation === chatLoadGeneration &&
+		chatIdProp.trim() === targetChatId &&
+		$chatId === targetChatId;
+
+	const isActiveChatGeneration = (targetChatId: string, generation: number) =>
+		!chatDestroyed &&
+		chatInstance === latestChatInstance &&
+		activeChatOwner === chatOwner &&
+		generation === chatLoadGeneration &&
+		$chatId === targetChatId;
+
+	const isCurrentChatOperation = (generation: number) =>
+		!chatDestroyed && chatInstance === latestChatInstance && generation === chatLoadGeneration;
+
+	const invalidatePendingChatOperations = () => {
+		submissionStartTail = null;
+		firstChatCreation = null;
+		activeResponseBatch = null;
+		processingMessageQueueGeneration = null;
+		latestChatListRefresh += 1;
+	};
+
+	const refreshChatListForGeneration = (targetChatId: string, generation: number) => {
+		if (!targetChatId || !isActiveChatGeneration(targetChatId, generation)) {
+			return Promise.resolve();
+		}
+
+		if (
+			chatListRefreshState?.generation === generation &&
+			chatListRefreshState.chatId === targetChatId
+		) {
+			latestChatListRefresh += 1;
+			chatListRefreshState.queued = true;
+			return Promise.resolve();
+		}
+
+		const refreshGeneration = ++latestChatListRefresh;
+		const refreshState = {
+			generation,
+			chatId: targetChatId,
+			queued: false
+		};
+		chatListRefreshState = refreshState;
+
+		const refresh = async (requestGeneration: number): Promise<void> => {
+			const refreshedChats = await getChatList(localStorage.token, 1).catch((error) => {
+				console.error('Failed to refresh chat list:', error);
+				return null;
+			});
+
+			if (!isActiveChatGeneration(targetChatId, generation)) {
+				return;
+			}
+
+			if (refreshState.queued) {
+				refreshState.queued = false;
+				return refresh(++latestChatListRefresh);
+			}
+
+			if (refreshedChats === null) return;
+
+			if (requestGeneration !== latestChatListRefresh || chatListRefreshState !== refreshState) {
+				return;
+			}
+
+			currentChatPage.set(1);
+			chats.set(refreshedChats);
+		};
+
+		return refresh(refreshGeneration).finally(() => {
+			if (chatListRefreshState === refreshState) {
+				chatListRefreshState = null;
+			}
+		});
+	};
 
 	$: if (chatIdProp) {
 		navigateHandler();
 	}
 
 	const navigateHandler = async () => {
+		const targetChatId = chatIdProp.trim();
+		const loadGeneration = ++chatLoadGeneration;
+		invalidatePendingChatOperations();
 		loading = true;
 
 		// Save current queue to sessionStorage before navigating away
@@ -200,30 +315,40 @@
 		webSearchEnabled = false;
 
 		const storageChatInput = sessionStorage.getItem(
-			`chat-input${chatIdProp ? `-${chatIdProp}` : ''}`
+			`chat-input${targetChatId ? `-${targetChatId}` : ''}`
 		);
 
-		if (chatIdProp && (await loadChat())) {
+		const loaded = targetChatId ? await loadChat(targetChatId, loadGeneration) : false;
+		if (!isCurrentChatLoad(targetChatId, loadGeneration)) {
+			return;
+		}
+
+		if (loaded) {
 			await tick();
+			if (!isCurrentChatLoad(targetChatId, loadGeneration)) return;
 			loading = false;
-			window.setTimeout(() => scrollToBottom(), 0);
+			window.setTimeout(() => {
+				if (isCurrentChatLoad(targetChatId, loadGeneration)) scrollToBottom();
+			}, 0);
 
 			await tick();
+			if (!isCurrentChatLoad(targetChatId, loadGeneration)) return;
 
 			// Restore queue from sessionStorage
-			const storedQueueData = sessionStorage.getItem(`chat-queue-${chatIdProp}`);
+			const storedQueueData = sessionStorage.getItem(`chat-queue-${targetChatId}`);
 			if (storedQueueData) {
 				try {
 					const restoredQueue = JSON.parse(storedQueueData);
 
 					if (restoredQueue.length > 0) {
-						sessionStorage.removeItem(`chat-queue-${chatIdProp}`);
+						sessionStorage.removeItem(`chat-queue-${targetChatId}`);
 						// Check if there are pending tasks (still generating)
 						const hasPendingTask = taskIds !== null && taskIds.length > 0;
 						if (!hasPendingTask) {
 							// No pending tasks - process the queue
 							files = restoredQueue.flatMap((m) => m.files);
 							await tick();
+							if (!isCurrentChatLoad(targetChatId, loadGeneration)) return;
 							const combinedPrompt = restoredQueue.map((m) => m.prompt).join('\n\n');
 							await submitPrompt(combinedPrompt);
 						} else {
@@ -246,7 +371,8 @@
 					codeInterpreterEnabled = input.codeInterpreterEnabled;
 				} catch (e) {}
 			} else {
-				await setDefaults();
+				await setDefaults(() => isCurrentChatLoad(targetChatId, loadGeneration));
+				if (!isCurrentChatLoad(targetChatId, loadGeneration)) return;
 			}
 
 			const chatInput = document.getElementById('chat-input');
@@ -301,13 +427,17 @@
 		}
 	};
 
-	const setDefaults = async () => {
+	const setDefaults = async (isCurrent = () => true) => {
 		if (!$tools) {
 			tools.set(await getTools(localStorage.token));
 		}
+		if (!isCurrent()) return;
+
 		if (!$functions) {
 			functions.set(await getFunctions(localStorage.token));
 		}
+		if (!isCurrent()) return;
+
 		if (selectedModels.length !== 1) {
 			return;
 		}
@@ -435,6 +565,22 @@
 		};
 	};
 
+	const getOutputText = (output: unknown) => {
+		if (!Array.isArray(output)) {
+			return '';
+		}
+
+		return output
+			.filter((item) => item?.type === 'message' && Array.isArray(item.content))
+			.map((item) =>
+				item.content
+					.map((part) => (part?.text === undefined || part?.text === null ? '' : String(part.text)))
+					.join('')
+			)
+			.filter((text) => text.trim())
+			.join('\n');
+	};
+
 	const getOutputMessageText = (output: unknown) => {
 		if (!Array.isArray(output)) {
 			return '';
@@ -482,11 +628,10 @@
 		if (event.chat_id === $chatId) {
 			await tick();
 			let message = history.messages[event.message_id];
+			const type = event?.data?.type ?? null;
+			const data = event?.data?.data ?? null;
 
 			if (message) {
-				const type = event?.data?.type ?? null;
-				const data = event?.data?.data ?? null;
-
 				if (type === 'status') {
 					if (message?.statusHistory) {
 						message.statusHistory.push(data);
@@ -496,15 +641,18 @@
 				} else if (type === 'chat:completion') {
 					chatCompletionEventHandler(data, message, event.chat_id);
 				} else if (type === 'chat:tasks:cancel') {
-					taskIds = null;
-					const responseMessage = history.messages[history.currentId];
-					// Set all response messages to done
-					if (responseMessage?.parentId && history.messages[responseMessage.parentId]) {
-						for (const messageId of history.messages[responseMessage.parentId].childrenIds) {
-							finalizeInterruptedResponseMessage(messageId);
+					finalizeInterruptedResponseMessage(message?.id);
+					const responseBatch = activeResponseBatch;
+					if (
+						responseBatch?.generation === chatLoadGeneration &&
+						responseBatch.chatId === event.chat_id
+					) {
+						responseBatch.messageIds.delete(event.message_id);
+						if (responseBatch.messageIds.size === 0) {
+							activeResponseBatch = null;
+							taskIds = null;
+							await processMessageQueue();
 						}
-					} else {
-						finalizeInterruptedResponseMessage(responseMessage?.id);
 					}
 				} else if (type === 'chat:message:delta' || type === 'message') {
 					message.content += data.content;
@@ -530,8 +678,7 @@
 					message.favorite = data.favorite;
 				} else if (type === 'chat:title') {
 					chatTitle.set(data);
-					currentChatPage.set(1);
-					await chats.set(await getChatList(localStorage.token, $currentChatPage));
+					void refreshChatListForGeneration(event.chat_id, chatLoadGeneration);
 				} else if (type === 'source' || type === 'citation') {
 					if (data?.type === 'code_execution') {
 						// Code execution; update existing code execution by ID, or add new one.
@@ -670,22 +817,10 @@
 		savedModelIds();
 	}
 
-	const stopAudio = () => {
-		try {
-			speechSynthesis.cancel();
-			$audioQueue?.stop();
-		} catch {}
-	};
-
 	onMount(() => {
 		loading = true;
 		window.addEventListener('message', onMessageHandler);
 		$socket?.on('events', chatEventHandler);
-
-		$audioQueue?.destroy();
-
-		const audioQueueInstance = new AudioQueue(document.getElementById('audioElement'));
-		audioQueue.set(audioQueueInstance);
 
 		// Reset direct terminal enabled states — selectedTerminalId starts null on every page load
 		if ($settings?.terminalServers?.some((s) => s.enabled)) {
@@ -707,8 +842,6 @@
 					console.error('Failed to refresh banners:', e);
 				}
 			}
-
-			stopAudio();
 		});
 
 		const showControlsSubscribe = showControls.subscribe(async (value) => {
@@ -785,8 +918,6 @@
 				selectedFolderSubscribe();
 				window.removeEventListener('message', onMessageHandler);
 				$socket?.off('events', chatEventHandler);
-				audioQueueInstance?.destroy();
-				audioQueue.set(null);
 			} catch (e) {
 				console.error(e);
 			}
@@ -862,6 +993,11 @@
 	//////////////////////////
 
 	const initNewChat = async () => {
+		const operationGeneration = ++chatLoadGeneration;
+		invalidatePendingChatOperations();
+		if (!setOwnedChatId('')) return;
+		chatTitle.set('');
+
 		const availableModels = $models
 			.filter((m) => !(m?.info?.meta?.hidden ?? false))
 			.map((m) => m.id);
@@ -950,6 +1086,7 @@
 			await showControls.set(false);
 		}
 		await showArtifacts.set(false);
+		if (!isCurrentChatOperation(operationGeneration)) return;
 
 		if ($page.url.pathname.includes('/c/')) {
 			window.history.replaceState(history.state, '', `/`);
@@ -958,8 +1095,6 @@
 		autoScroll = true;
 
 		resetInput();
-		await chatId.set('');
-		await chatTitle.set('');
 
 		history = {
 			messages: {},
@@ -1001,6 +1136,7 @@
 			if (q) {
 				if (($page.url.searchParams.get('submit') ?? 'true') === 'true') {
 					await tick();
+					if (!isCurrentChatOperation(operationGeneration)) return;
 					submitPrompt(q);
 				}
 			}
@@ -1011,72 +1147,59 @@
 		);
 
 		const chatInput = document.getElementById('chat-input');
-		setTimeout(() => chatInput?.focus(), 0);
+		setTimeout(() => {
+			if (isCurrentChatOperation(operationGeneration)) chatInput?.focus();
+		}, 0);
 	};
 
-	const loadChat = async () => {
-		chatId.set(chatIdProp);
+	const loadChat = async (targetChatId: string, generation: number) => {
+		if (!setOwnedChatId(targetChatId)) return false;
 
-		chat = await getChatById(localStorage.token, $chatId).catch(async (error) => {
-			await goto('/');
-			return null;
-		});
+		const loadedChat = await getChatById(localStorage.token, targetChatId).catch(() => null);
+		if (!loadedChat || !isCurrentChatLoad(targetChatId, generation)) return false;
 
-		if (chat) {
-			tags = await getTagsById(localStorage.token, $chatId).catch(async (error) => {
-				return [];
-			});
+		const chatContent = loadedChat.chat;
+		if (!chatContent) return false;
 
-			const chatContent = chat.chat;
+		const [loadedTags, taskRes] = await Promise.all([
+			getTagsById(localStorage.token, targetChatId).catch(() => []),
+			getTaskIdsByChatId(localStorage.token, targetChatId).catch(() => null)
+		]);
+		if (!isCurrentChatLoad(targetChatId, generation)) return false;
 
-			if (chatContent) {
-				selectedModels =
-					(chatContent?.models ?? undefined) !== undefined
-						? chatContent.models
-						: [chatContent.models ?? ''];
+		chat = loadedChat;
+		tags = loadedTags;
+		selectedModels =
+			(chatContent?.models ?? undefined) !== undefined
+				? chatContent.models
+				: [chatContent.models ?? ''];
 
-				if (!($user?.role === 'admin' || ($user?.permissions?.chat?.multiple_models ?? true))) {
-					selectedModels = selectedModels.length > 0 ? [selectedModels[0]] : [''];
+		if (!($user?.role === 'admin' || ($user?.permissions?.chat?.multiple_models ?? true))) {
+			selectedModels = selectedModels.length > 0 ? [selectedModels[0]] : [''];
+		}
+
+		oldSelectedModelIds = structuredClone(selectedModels);
+		history =
+			(chatContent?.history ?? undefined) !== undefined
+				? chatContent.history
+				: convertMessagesToHistory(chatContent.messages);
+		chatTitle.set(chatContent.title);
+		params = chatContent?.params ?? {};
+		chatFiles = chatContent?.files ?? [];
+		autoScroll = true;
+
+		if (history.currentId) {
+			for (const message of Object.values(history.messages)) {
+				if (message && message.role === 'assistant') {
+					message.done = true;
 				}
-
-				oldSelectedModelIds = structuredClone(selectedModels);
-
-				history =
-					(chatContent?.history ?? undefined) !== undefined
-						? chatContent.history
-						: convertMessagesToHistory(chatContent.messages);
-
-				chatTitle.set(chatContent.title);
-
-				params = chatContent?.params ?? {};
-				chatFiles = chatContent?.files ?? [];
-
-				autoScroll = true;
-				await tick();
-
-				if (history.currentId) {
-					for (const message of Object.values(history.messages)) {
-						if (message && message.role === 'assistant') {
-							message.done = true;
-						}
-					}
-				}
-
-				const taskRes = await getTaskIdsByChatId(localStorage.token, $chatId).catch((error) => {
-					return null;
-				});
-
-				if (taskRes) {
-					taskIds = taskRes.task_ids;
-				}
-
-				await tick();
-
-				return true;
-			} else {
-				return null;
 			}
 		}
+
+		taskIds = taskRes?.task_ids ?? null;
+		await tick();
+
+		return isCurrentChatLoad(targetChatId, generation);
 	};
 
 	const scrollToBottom = async (behavior = 'auto') => {
@@ -1132,8 +1255,16 @@
 	};
 
 	onDestroy(() => {
+		chatDestroyed = true;
+		chatLoadGeneration += 1;
+		invalidatePendingChatOperations();
 		if (inputResizeRAF) {
 			cancelAnimationFrame(inputResizeRAF);
+		}
+		if (activeChatOwner === chatOwner && $chatId === ownedChatId) {
+			activeChatOwner = null;
+			chatId.set('');
+			chatTitle.set('');
 		}
 	});
 
@@ -1148,76 +1279,86 @@
 		}
 	};
 	const chatCompletedHandler = async (_chatId, modelId, responseMessageId, messages) => {
-		const res = await chatCompleted(localStorage.token, {
-			model: modelId,
-			messages: messages.map((m) => ({
-				id: m.id,
-				role: m.role,
-				content: m.content,
-				info: m.info ? m.info : undefined,
-				timestamp: m.timestamp,
-				...(m.usage ? { usage: m.usage } : {}),
-				...(m.sources ? { sources: m.sources } : {})
-			})),
-			filter_ids: selectedFilterIds.length > 0 ? selectedFilterIds : undefined,
-			model_item: $models.find((m) => m.id === modelId),
-			chat_id: _chatId,
-			session_id: $socket?.id,
-			id: responseMessageId
-		}).catch((error) => {
-			toast.error(`${error}`);
-			messages.at(-1).error = { content: error };
-
-			return null;
-		});
-
-		if (res !== null && res.messages) {
-			// Update chat history with the new messages
-			for (const message of res.messages) {
-				if (message?.id) {
-					// Add null check for message and message.id
-					history.messages[message.id] = {
-						...history.messages[message.id],
-						...(history.messages[message.id].content !== message.content
-							? { originalContent: history.messages[message.id].content }
-							: {}),
-						...message
-					};
-				}
-			}
-		}
-
-		await tick();
-
-		if ($chatId == _chatId) {
-			chat = await updateChatById(localStorage.token, _chatId, {
-				models: selectedModels,
-				messages: messages,
-				history: history,
-				params: params,
-				files: chatFiles
+		const operationGeneration = chatLoadGeneration;
+		try {
+			const res = await chatCompleted(localStorage.token, {
+				model: modelId,
+				messages: messages.map((m) => ({
+					id: m.id,
+					role: m.role,
+					content: m.content || getOutputText(m.output),
+					info: m.info ? m.info : undefined,
+					timestamp: m.timestamp,
+					...(m.usage ? { usage: m.usage } : {}),
+					...(m.sources ? { sources: m.sources } : {})
+				})),
+				filter_ids: selectedFilterIds.length > 0 ? selectedFilterIds : undefined,
+				model_item: $models.find((m) => m.id === modelId),
+				chat_id: _chatId,
+				session_id: $socket?.id,
+				id: responseMessageId
+			}).catch((error) => {
+				toast.error(`${error}`);
+				messages.at(-1).error = { content: error };
+				return null;
 			});
 
-			currentChatPage.set(1);
-			await chats.set(await getChatList(localStorage.token, $currentChatPage));
-		}
+			if (!isActiveChatGeneration(_chatId, operationGeneration)) return;
 
-		taskIds = null;
+			if (res !== null && res.messages) {
+				for (const message of res.messages) {
+					if (message?.id) {
+						history.messages[message.id] = {
+							...history.messages[message.id],
+							...(history.messages[message.id].content !== message.content
+								? { originalContent: history.messages[message.id].content }
+								: {}),
+							...message
+						};
+					}
+				}
+			}
 
-		// Process message queue - combine all queued messages and submit at once
-		if (messageQueue.length > 0) {
-			const combinedPrompt = messageQueue.map((m) => m.prompt).join('\n\n');
-			const combinedFiles = messageQueue.flatMap((m) => m.files);
-			messageQueue = [];
-
-			// Set the files and submit
-			files = combinedFiles;
 			await tick();
-			await submitPrompt(combinedPrompt);
+			if (!isActiveChatGeneration(_chatId, operationGeneration)) return;
+
+			if (_chatId) {
+				const savedChat = await updateChatById(localStorage.token, _chatId, {
+					models: selectedModels,
+					messages: messages,
+					history: history,
+					params: params,
+					files: chatFiles
+				});
+				if (!isActiveChatGeneration(_chatId, operationGeneration)) return;
+				chat = savedChat;
+				void refreshChatListForGeneration(_chatId, operationGeneration);
+			}
+		} finally {
+			if (isActiveChatGeneration(_chatId, operationGeneration)) {
+				const responseBatch = activeResponseBatch;
+				const trackedResponse =
+					responseBatch?.generation === operationGeneration &&
+					responseBatch.chatId === _chatId &&
+					responseBatch.messageIds.has(responseMessageId);
+
+				if (trackedResponse) {
+					responseBatch.messageIds.delete(responseMessageId);
+					if (responseBatch.messageIds.size === 0 && activeResponseBatch === responseBatch) {
+						activeResponseBatch = null;
+						taskIds = null;
+						await processMessageQueue();
+					}
+				} else if (!responseBatch) {
+					taskIds = null;
+					await processMessageQueue();
+				}
+			}
 		}
 	};
 
 	const chatActionHandler = async (_chatId, actionId, modelId, responseMessageId, event = null) => {
+		const operationGeneration = chatLoadGeneration;
 		const messages = createMessagesList(history, responseMessageId);
 
 		const res = await chatAction(localStorage.token, actionId, {
@@ -1241,6 +1382,8 @@
 			return null;
 		});
 
+		if (!isActiveChatGeneration(_chatId, operationGeneration)) return;
+
 		if (res !== null && res.messages) {
 			// Update chat history with the new messages
 			for (const message of res.messages) {
@@ -1254,17 +1397,17 @@
 			}
 		}
 
-		if ($chatId == _chatId) {
-			chat = await updateChatById(localStorage.token, _chatId, {
+		if (_chatId) {
+			const savedChat = await updateChatById(localStorage.token, _chatId, {
 				models: selectedModels,
 				messages: messages,
 				history: history,
 				params: params,
 				files: chatFiles
 			});
-
-			currentChatPage.set(1);
-			await chats.set(await getChatList(localStorage.token, $currentChatPage));
+			if (!isActiveChatGeneration(_chatId, operationGeneration)) return;
+			chat = savedChat;
+			void refreshChatListForGeneration(_chatId, operationGeneration);
 		}
 	};
 
@@ -1279,7 +1422,7 @@
 	};
 
 	const branchMessage = async (messageId: string) => {
-		if (!messageId || branchingMessageId || !$chatId || $chatId === 'local') return;
+		if (!messageId || branchingMessageId || !$chatId) return;
 
 		const message = history.messages?.[messageId];
 		if (message?.role !== 'assistant' || !message.done) return;
@@ -1363,8 +1506,12 @@
 				scrollToBottom();
 			}
 
-			if (messages.length === 0) {
-				await initChatHandler(history);
+			if (!$chatId) {
+				const joinedPendingCreation = firstChatCreation?.generation === chatLoadGeneration;
+				const createdChatId = await initChatHandler(history);
+				if (joinedPendingCreation && createdChatId) {
+					await saveChatHandler(createdChatId, history);
+				}
 			} else {
 				await saveChatHandler($chatId, history);
 			}
@@ -1427,8 +1574,12 @@
 			scrollToBottom();
 		}
 
-		if (messages.length === 0) {
-			await initChatHandler(history);
+		if (!$chatId) {
+			const joinedPendingCreation = firstChatCreation?.generation === chatLoadGeneration;
+			const createdChatId = await initChatHandler(history);
+			if (joinedPendingCreation && createdChatId) {
+				await saveChatHandler(createdChatId, history);
+			}
 		} else {
 			await saveChatHandler($chatId, history);
 		}
@@ -1442,6 +1593,7 @@
 		// Store raw OR-aligned output items from backend
 		if (output) {
 			message.output = output;
+			message.content = getOutputText(output) || message.content;
 			outputMessageText = hasStructuredOutput ? getOutputMessageText(output) : '';
 			markResponseFirstToken(message, outputMessageText);
 		}
@@ -1510,11 +1662,6 @@
 				copyToClipboard(message.content);
 			}
 
-			if ($settings.responseAutoPlayback) {
-				await tick();
-				document.getElementById(`speak-button-${message.id}`)?.click();
-			}
-
 			eventTarget.dispatchEvent(
 				new CustomEvent('chat:finish', {
 					detail: {
@@ -1549,70 +1696,173 @@
 	// Chat functions
 	//////////////////////////
 
-	const submitPrompt = async (userPrompt, { _raw = false } = {}) => {
+	const validatePromptSubmission = (userPrompt, submittedFiles: any[]) => {
 		const promptText = typeof userPrompt === 'string' ? userPrompt.trim() : '';
-		const _selectedModels = selectedModels.map((modelId) =>
-			$models.map((m) => m.id).includes(modelId) ? modelId : ''
-		);
 
-		if (JSON.stringify(selectedModels) !== JSON.stringify(_selectedModels)) {
-			selectedModels = _selectedModels;
-		}
-
-		if (promptText === '' && files.length === 0) {
+		if (promptText === '' && submittedFiles.length === 0) {
 			toast.error($i18n.t('Please enter a prompt'));
-			return;
+			return false;
 		}
-		if (promptText === '' && files.length > 0) {
+		if (promptText === '' && submittedFiles.length > 0) {
 			toast.error($i18n.t('Please enter a prompt to accompany your files'));
-			return;
+			return false;
 		}
-		if (selectedModels.includes('')) {
+		if (
+			selectedModels.includes('') ||
+			selectedModels.some((modelId) => !$models.some((model) => model.id === modelId))
+		) {
 			toast.error($i18n.t('Model not selected'));
-			return;
+			return false;
 		}
-
-		if (files.length > 0 && files.filter((file) => file.status === 'uploading').length > 0) {
+		if (submittedFiles.some((file) => file.status === 'uploading')) {
 			toast.error(
 				$i18n.t(`Oops! There are files still uploading. Please wait for the upload to complete.`)
 			);
-			return;
+			return false;
 		}
-
 		if (
 			($config?.file?.max_count ?? null) !== null &&
-			files.length + chatFiles.length > $config?.file?.max_count
+			submittedFiles.length + chatFiles.length > $config.file.max_count
 		) {
 			toast.error(
 				$i18n.t(`You can only chat with a maximum of {{maxCount}} file(s) at a time.`, {
-					maxCount: $config?.file?.max_count
+					maxCount: $config.file.max_count
 				})
 			);
+			return false;
+		}
+
+		return true;
+	};
+
+	const removeQueuedMessages = (queuedMessages) => {
+		const queuedMessageIds = new Set(queuedMessages.map((message) => message.id));
+		messageQueue = messageQueue.filter((message) => !queuedMessageIds.has(message.id));
+	};
+
+	const takeQueuedMessages = () => {
+		const queuedMessages = messageQueue;
+		removeQueuedMessages(queuedMessages);
+		return queuedMessages;
+	};
+
+	const restoreQueuedMessages = (queuedMessages) => {
+		messageQueue = [...queuedMessages, ...messageQueue];
+	};
+
+	const queuePromptSubmission = (userPrompt, submittedFiles: any[]) => {
+		messageQueue = [
+			...messageQueue,
+			{
+				id: uuidv4(),
+				prompt: userPrompt,
+				files: submittedFiles
+			}
+		];
+		messageInput?.setText('');
+		prompt = '';
+		files = [];
+	};
+
+	const processMessageQueue = async () => {
+		const queueGeneration = chatLoadGeneration;
+		const responseBatchActive = activeResponseBatch?.generation === queueGeneration;
+		if (
+			processingMessageQueueGeneration === queueGeneration ||
+			messageQueue.length === 0 ||
+			taskIds?.length > 0 ||
+			responseBatchActive ||
+			!$chatId
+		)
+			return;
+
+		processingMessageQueueGeneration = queueGeneration;
+		const queuedMessages = takeQueuedMessages();
+		try {
+			await submitPrompt(queuedMessages.map((message) => message.prompt).join('\n\n'), {
+				files: queuedMessages.flatMap((message) => message.files)
+			});
+		} catch (error) {
+			restoreQueuedMessages(queuedMessages);
+			throw error;
+		} finally {
+			if (processingMessageQueueGeneration === queueGeneration) {
+				processingMessageQueueGeneration = null;
+			}
+		}
+	};
+
+	const submitPrompt = async (userPrompt, options: { _raw?: boolean; files?: any[] } = {}) => {
+		const submissionGeneration = chatLoadGeneration;
+		const { files: optionFiles, ...submitOptions } = options;
+		const submittedFiles = structuredClone(optionFiles ?? files);
+		if (!validatePromptSubmission(userPrompt, submittedFiles)) return;
+
+		const runSubmission = async () => {
+			if (!isCurrentChatOperation(submissionGeneration)) return;
+
+			await submitPromptInternal(userPrompt, submitOptions, submittedFiles);
+		};
+
+		const activeSubmissionStart =
+			submissionStartTail?.generation === submissionGeneration ? submissionStartTail.promise : null;
+
+		if (activeSubmissionStart && ($settings?.enableMessageQueue ?? true)) {
+			queuePromptSubmission(userPrompt, submittedFiles);
 			return;
 		}
 
-		// Check if there are pending tasks (more reliable than lastMessage.done)
-		if (taskIds !== null && taskIds.length > 0) {
+		const submission = activeSubmissionStart
+			? activeSubmissionStart.then(runSubmission)
+			: runSubmission();
+		const tail = submission.catch(() => undefined);
+		submissionStartTail = { generation: submissionGeneration, promise: tail };
+
+		try {
+			await submission;
+		} finally {
+			const ownsSubmissionTail = submissionStartTail?.promise === tail;
+			if (ownsSubmissionTail) {
+				submissionStartTail = null;
+			}
+
+			if (
+				ownsSubmissionTail &&
+				isCurrentChatOperation(submissionGeneration) &&
+				$chatId &&
+				messageQueue.length > 0 &&
+				!(taskIds?.length > 0) &&
+				!activeResponseBatch
+			) {
+				await processMessageQueue();
+			}
+		}
+	};
+
+	const submitPromptInternal = async (
+		userPrompt,
+		{ _raw = false } = {},
+		submittedFiles: any[] = []
+	) => {
+		const operationGeneration = chatLoadGeneration;
+		const validSelectedModels = selectedModels.map((modelId) =>
+			$models.some((model) => model.id === modelId) ? modelId : ''
+		);
+		if (JSON.stringify(selectedModels) !== JSON.stringify(validSelectedModels)) {
+			selectedModels = validSelectedModels;
+		}
+
+		// Include the request-start window before the backend has returned task IDs.
+		const responseBatchActive = activeResponseBatch?.generation === operationGeneration;
+		if ((taskIds !== null && taskIds.length > 0) || responseBatchActive) {
 			if ($settings?.enableMessageQueue ?? true) {
-				// Queue the message
-				const _files = structuredClone(files);
-				messageQueue = [
-					...messageQueue,
-					{
-						id: uuidv4(),
-						prompt: userPrompt,
-						files: _files
-					}
-				];
-				// Clear input
-				messageInput?.setText('');
-				prompt = '';
-				files = [];
+				queuePromptSubmission(userPrompt, submittedFiles);
 				return;
 			} else {
 				// Interrupt: stop current generation and proceed
 				await stopResponse();
 				await tick();
+				if (!isCurrentChatOperation(operationGeneration)) return;
 			}
 		}
 
@@ -1630,7 +1880,7 @@
 		prompt = '';
 
 		const messages = createMessagesList(history, history.currentId);
-		const _files = structuredClone(files);
+		const _files = submittedFiles;
 
 		chatFiles.push(
 			..._files.filter(
@@ -1694,6 +1944,8 @@
 			newChat?: boolean;
 		} = {}
 	) => {
+		const operationGeneration = chatLoadGeneration;
+
 		if (autoScroll) {
 			scrollToBottom();
 		}
@@ -1744,8 +1996,19 @@
 
 		// Create new chat if newChat is true and first user message
 		if (newChat && _history.messages[_history.currentId].parentId === null) {
-			_chatId = await initChatHandler(_history);
+			const createdChatId = await initChatHandler(_history);
+			if (!createdChatId) return;
+			_chatId = createdChatId;
 		}
+
+		const responseMessageIdValues = Object.values(responseMessageIds);
+		activeResponseBatch = responseMessageIdValues.length
+			? {
+					generation: operationGeneration,
+					chatId: _chatId,
+					messageIds: new Set(responseMessageIdValues)
+				}
+			: null;
 
 		await tick();
 
@@ -1753,7 +2016,7 @@
 		// Save chat after all messages have been created
 		await saveChatHandler(_chatId, _history);
 
-		await Promise.all(
+		const startResults = await Promise.allSettled(
 			selectedModelIds.map(async (modelId, _modelIdx) => {
 				const model = $models.filter((m) => m.id === modelId).at(0);
 
@@ -1761,27 +2024,49 @@
 					let responseMessageId =
 						responseMessageIds[`${modelId}-${modelIdx ? modelIdx : _modelIdx}`];
 					const chatEventEmitter = await getChatEventEmitter(model.id, _chatId);
+					let taskStarted = false;
 
-					scrollToBottom();
-					await sendMessageSocket(
-						model,
-						messages && messages.length > 0
-							? messages
-							: createMessagesList(_history, responseMessageId),
-						_history,
-						responseMessageId,
-						_chatId
-					);
-
-					if (chatEventEmitter) clearInterval(chatEventEmitter);
+					try {
+						scrollToBottom();
+						taskStarted = await sendMessageSocket(
+							model,
+							messages && messages.length > 0
+								? messages
+								: createMessagesList(_history, responseMessageId),
+							_history,
+							responseMessageId,
+							_chatId
+						);
+					} finally {
+						if (!taskStarted) {
+							const responseBatch = activeResponseBatch;
+							if (
+								responseBatch?.generation === operationGeneration &&
+								responseBatch.chatId === _chatId
+							) {
+								responseBatch.messageIds.delete(responseMessageId);
+								if (responseBatch.messageIds.size === 0) {
+									activeResponseBatch = null;
+									taskIds = null;
+								}
+							}
+						}
+						if (chatEventEmitter) clearInterval(chatEventEmitter);
+					}
 				} else {
 					toast.error($i18n.t(`Model {{modelId}} not found`, { modelId }));
 				}
 			})
 		);
+		const failedStart = startResults.find(
+			(result): result is PromiseRejectedResult => result.status === 'rejected'
+		);
+		if (failedStart) throw failedStart.reason;
 
-		currentChatPage.set(1);
-		chats.set(await getChatList(localStorage.token, $currentChatPage));
+		if (!activeResponseBatch && messageQueue.length > 0) {
+			taskIds = null;
+			await processMessageQueue();
+		}
 	};
 
 	const getFeatures = () => {
@@ -1789,7 +2074,6 @@
 
 		if ($config?.features)
 			features = {
-				voice: false,
 				code_interpreter:
 					$config?.features?.enable_code_interpreter &&
 					($user?.role === 'admin' || $user?.permissions?.features?.code_interpreter)
@@ -2003,6 +2287,10 @@
 			(model as any)?.thinking_modes ?? (model as any)?.info?.meta?.thinking_modes ?? null;
 		const includeReasoningEffort = Array.isArray(thinkingModes) && thinkingModes.length > 0;
 
+		const controller = new AbortController();
+		generationControllers.add(controller);
+		generating = true;
+
 		const res = await generateOpenAIChatCompletion(
 			localStorage.token,
 			{
@@ -2010,8 +2298,8 @@
 				model: model.id,
 				messages: messages,
 				params: {
-					...$settings?.params,
-					...params,
+					...($settings?.params ?? {}),
+					...(params ?? {}),
 					reasoning_effort: includeReasoningEffort ? reasoningEffort : undefined,
 					stop: getStopTokens()
 				},
@@ -2040,7 +2328,7 @@
 				model_item: $models.find((m) => m.id === model.id),
 
 				session_id: $socket?.id,
-				chat_id: $chatId,
+				chat_id: _chatId,
 
 				id: responseMessageId,
 				parent_id: userMessage?.id ?? null,
@@ -2066,8 +2354,13 @@
 						}
 					: {})
 			},
-			`${WEBUI_BASE_URL}/api`
+			`${WEBUI_BASE_URL}/api`,
+			controller.signal
 		).catch(async (error) => {
+			if (error?.name === 'AbortError') {
+				return null;
+			}
+
 			let errorMessage = error;
 			if (error?.error?.message) {
 				errorMessage = error.error.message;
@@ -2096,16 +2389,27 @@
 			if (res.error) {
 				await handleOpenAIError(res.error, responseMessage);
 			} else {
-				if (taskIds) {
-					taskIds.push(res.task_id);
-				} else {
-					taskIds = [res.task_id];
+				const responseBatch = activeResponseBatch;
+				if (
+					res.task_id &&
+					responseBatch?.chatId === _chatId &&
+					responseBatch.messageIds.has(responseMessageId)
+				) {
+					if (taskIds) {
+						taskIds.push(res.task_id);
+					} else {
+						taskIds = [res.task_id];
+					}
 				}
 			}
 		}
 
+		generationControllers.delete(controller);
+		generating = generationControllers.size > 0;
+
 		await tick();
 		scrollToBottom();
+		return Boolean(res && !res.error && res.task_id);
 	};
 
 	const handleOpenAIError = async (error, responseMessage) => {
@@ -2151,7 +2455,24 @@
 	};
 
 	const stopResponse = async () => {
-		if (taskIds) {
+		generationController?.abort();
+		generationController = null;
+		for (const controller of generationControllers) {
+			controller.abort();
+		}
+		generationControllers.clear();
+		generating = false;
+
+		if ($chatId) {
+			const res = await stopTasksByChatId(localStorage.token, $chatId).catch((error) => {
+				toast.error(`${error}`);
+				return null;
+			});
+
+			if (res && !res.status) {
+				toast.error($i18n.t('Failed to stop the response'));
+			}
+		} else if (taskIds) {
 			const failedTaskIds = [];
 			for (const taskId of taskIds) {
 				const res = await stopTask(localStorage.token, taskId).catch((error) => {
@@ -2164,29 +2485,13 @@
 			}
 
 			if (failedTaskIds.length > 0) {
-				taskIds = failedTaskIds;
 				toast.error($i18n.t('Failed to stop the response'));
-				return;
-			}
-
-			taskIds = null;
-
-			const responseMessage = history.messages[history.currentId];
-			// Set all response messages to done
-			if (responseMessage.parentId && history.messages[responseMessage.parentId]) {
-				for (const messageId of history.messages[responseMessage.parentId].childrenIds) {
-					finalizeInterruptedResponseMessage(messageId);
-				}
-			}
-
-			history.messages[history.currentId] = responseMessage;
-
-			if (autoScroll) {
-				scrollToBottom();
 			}
 		}
+		taskIds = null;
+		activeResponseBatch = null;
 
-		const responseMessage = history.messages?.[history.currentId];
+		const responseMessage = history.currentId ? history.messages?.[history.currentId] : null;
 		if (responseMessage?.role === 'assistant') {
 			if (responseMessage.parentId && history.messages[responseMessage.parentId]) {
 				for (const messageId of history.messages[responseMessage.parentId].childrenIds) {
@@ -2199,8 +2504,6 @@
 
 		if (generating) {
 			generating = false;
-			generationController?.abort();
-			generationController = null;
 		}
 	};
 
@@ -2327,48 +2630,70 @@
 	};
 
 	const initChatHandler = async (history) => {
-		try {
-			let _chatId = $chatId;
-
-			chat = await createNewChat(
-				localStorage.token,
-				{
-					id: _chatId,
-					title: $i18n.t('New Chat'),
-					models: selectedModels,
-					system: $settings.system ?? undefined,
-					params: params,
-					history: history,
-					messages: createMessagesList(history, history.currentId),
-					tags: [],
-					timestamp: Date.now()
-				},
-				$selectedFolder?.id
-			);
-
-			_chatId = chat.id;
-			await chatId.set(_chatId);
-
-			window.history.replaceState(history.state, '', `/c/${_chatId}`);
-
-			await tick();
-
-			await chats.set(await getChatList(localStorage.token, $currentChatPage));
-			currentChatPage.set(1);
-
-			selectedFolder.set(null);
-
-			await tick();
-
-			return _chatId;
-		} catch (e) {
-			handleError(e);
+		const operationGeneration = chatLoadGeneration;
+		const existingChatId = $chatId;
+		if (existingChatId) {
+			return isActiveChatGeneration(existingChatId, operationGeneration)
+				? existingChatId
+				: undefined;
 		}
+
+		if (firstChatCreation?.generation === operationGeneration) {
+			return firstChatCreation.promise;
+		}
+
+		const selectedFolderId = $selectedFolder?.id ?? null;
+		let creationPromise: Promise<string | undefined>;
+		creationPromise = (async () => {
+			try {
+				const createdChat = await createNewChat(
+					localStorage.token,
+					{
+						id: '',
+						title: $i18n.t('New Chat'),
+						models: selectedModels,
+						system: $settings.system ?? undefined,
+						params: params,
+						history: history,
+						messages: createMessagesList(history, history.currentId),
+						tags: [],
+						timestamp: Date.now()
+					},
+					selectedFolderId
+				);
+				if (!createdChat?.id || !isActiveChatGeneration('', operationGeneration)) return;
+
+				const createdChatId = createdChat.id;
+				if (!setOwnedChatId(createdChatId)) return;
+				chat = createdChat;
+				window.history.replaceState(window.history.state, '', `/c/${createdChatId}`);
+				selectedFolder.set(null);
+
+				if (selectedFolderId) {
+					void refreshFolderChatLists(selectedFolderId, createdChat).catch((error) => {
+						console.error('Failed to refresh folder chat list:', error);
+					});
+				}
+
+				return createdChatId;
+			} catch (e) {
+				handleError(e);
+				return undefined;
+			} finally {
+				if (firstChatCreation?.promise === creationPromise) {
+					firstChatCreation = null;
+				}
+			}
+		})();
+
+		firstChatCreation = { generation: operationGeneration, promise: creationPromise };
+		return creationPromise;
 	};
 
 	const saveChatHandler = async (_chatId, history) => {
+		const operationGeneration = chatLoadGeneration;
 		try {
-			if ($chatId == _chatId) {
+			if (_chatId && isActiveChatGeneration(_chatId, operationGeneration)) {
 				// Strip _estimatedTokens from history messages before persisting
 				// to prevent UI-only cache values from polluting stored data.
 				const cleanHistory = { ...history };
@@ -2382,15 +2707,16 @@
 				}
 				const cleanChatFiles = chatFiles.map(({ _estimatedTokens, ...rest }) => rest);
 
-				chat = await updateChatById(localStorage.token, _chatId, {
+				const savedChat = await updateChatById(localStorage.token, _chatId, {
 					models: selectedModels,
 					history: cleanHistory,
 					messages: createMessagesList(cleanHistory, cleanHistory.currentId),
 					params: params,
 					files: cleanChatFiles
 				});
-				currentChatPage.set(1);
-				await chats.set(await getChatList(localStorage.token, $currentChatPage));
+				if (!isActiveChatGeneration(_chatId, operationGeneration)) return;
+				chat = savedChat;
+				void refreshChatListForGeneration(_chatId, operationGeneration);
 			}
 		} catch (e) {
 			handleError(e);
@@ -2444,8 +2770,9 @@
 
 			if (res) {
 				currentChatPage.set(1);
-				await chats.set(await getChatList(localStorage.token, $currentChatPage));
-				await pinnedChats.set(await getPinnedChatList(localStorage.token));
+				chats.set(await getChatList(localStorage.token, $currentChatPage));
+				pinnedChats.set(await getPinnedChatList(localStorage.token));
+				await refreshFolderChatLists();
 
 				toast.success($i18n.t('Chat moved successfully'));
 			}
@@ -2460,12 +2787,9 @@
 			currentChatPage.set(1);
 			initNewChat();
 			await goto('/');
-			getChatList(localStorage.token, $currentChatPage).then((chats) => {
-				chats.set(chats);
-			});
-			getPinnedChatList(localStorage.token).then((pinnedChats) => {
-				pinnedChats.set(pinnedChats);
-			});
+			chats.set(await getChatList(localStorage.token, $currentChatPage));
+			pinnedChats.set(await getPinnedChatList(localStorage.token));
+			await refreshFolderChatLists();
 			toast.success($i18n.t('Chat archived.'));
 		} catch (error) {
 			console.error('Error archiving chat:', error);
@@ -2481,8 +2805,6 @@
 			: `${$WEBUI_NAME}`}
 	</title>
 </svelte:head>
-
-<audio id="audioElement" src="" style="display: none;"></audio>
 
 <EventConfirmDialog
 	bind:show={showEventConfirmation}
@@ -2584,9 +2906,6 @@
 											bind:autoScroll
 											bind:prompt
 											bind:visibleMessages
-											setInputText={(text: string) => {
-												messageInput?.setText(text);
-											}}
 											{selectedModels}
 											{sendMessage}
 											{showMessage}
@@ -2597,7 +2916,7 @@
 											{addMessages}
 											onBranchMessage={branchMessage}
 											{branchingMessageId}
-											branchSupported={Boolean($chatId && $chatId !== 'local')}
+											branchSupported={Boolean($chatId)}
 											originalChatId={chat?.chat?.originalChatId ?? null}
 											branchPointMessageId={chat?.chat?.branchPointMessageId ?? null}
 											topPadding={true}
@@ -2638,10 +2957,7 @@
 											// Stop current generation first
 											await stopResponse();
 											await tick();
-											// Set files and submit
-											files = item.files;
-											await tick();
-											await submitPrompt(item.prompt);
+											await submitPrompt(item.prompt, { files: item.files });
 										}
 									}}
 									onQueueEdit={(id) => {

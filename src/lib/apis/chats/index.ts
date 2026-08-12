@@ -1,6 +1,14 @@
 import { WEBUI_API_BASE_URL } from '$lib/constants';
 import { getTimeRange } from '$lib/utils';
 
+const requireChatPathId = (id: string) => {
+	const pathId = String(id ?? '');
+	if (!pathId) {
+		throw new Error('Chat ID is required');
+	}
+	return encodeURIComponent(pathId);
+};
+
 export const createNewChat = async (token: string, chat: object, folderId: string | null) => {
 	let error = null;
 
@@ -54,6 +62,34 @@ export const unarchiveAllChats = async (token: string) => {
 		.catch((err) => {
 			error = err.detail;
 
+			console.error(err);
+			return null;
+		});
+
+	if (error) {
+		throw error;
+	}
+
+	return res;
+};
+
+export const unshareAllChats = async (token: string) => {
+	let error = null;
+
+	const res = await fetch(`${WEBUI_API_BASE_URL}/chats/share/all`, {
+		method: 'DELETE',
+		headers: {
+			Accept: 'application/json',
+			'Content-Type': 'application/json',
+			...(token && { authorization: `Bearer ${token}` })
+		}
+	})
+		.then(async (res) => {
+			if (!res.ok) throw await res.json();
+			return res.json();
+		})
+		.catch((err) => {
+			error = err?.detail || err;
 			console.error(err);
 			return null;
 		});
@@ -255,6 +291,34 @@ export const getArchivedChatList = async (
 	}));
 };
 
+export const getArchivedChatCount = async (token: string = '') => {
+	let error = null;
+
+	const res = await fetch(`${WEBUI_API_BASE_URL}/chats/archived/count`, {
+		method: 'GET',
+		headers: {
+			Accept: 'application/json',
+			'Content-Type': 'application/json',
+			...(token && { authorization: `Bearer ${token}` })
+		}
+	})
+		.then(async (res) => {
+			if (!res.ok) throw await res.json();
+			return res.json();
+		})
+		.catch((err) => {
+			error = err;
+			console.error(err);
+			return null;
+		});
+
+	if (error) {
+		throw error;
+	}
+
+	return res;
+};
+
 export const getSharedChatList = async (token: string = '', page: number = 1, filter?: object) => {
 	let error = null;
 
@@ -400,7 +464,11 @@ export const getChatsByFolderId = async (token: string, folderId: string) => {
 	return res;
 };
 
-export const getChatListByFolderId = async (token: string, folderId: string, page: number = 1) => {
+export const getChatListPageByFolderId = async (
+	token: string,
+	folderId: string,
+	page: number = 1
+) => {
 	let error = null;
 
 	const searchParams = new URLSearchParams();
@@ -421,10 +489,13 @@ export const getChatListByFolderId = async (token: string, folderId: string, pag
 	)
 		.then(async (res) => {
 			if (!res.ok) throw await res.json();
-			return res.json();
-		})
-		.then((json) => {
-			return json;
+
+			const chats = await res.json();
+			const hasMoreHeader = res.headers.get('X-Has-More');
+			return {
+				chats,
+				has_more: hasMoreHeader === null ? chats.length === 10 : hasMoreHeader === 'true'
+			};
 		})
 		.catch((err) => {
 			error = err;
@@ -437,6 +508,11 @@ export const getChatListByFolderId = async (token: string, folderId: string, pag
 	}
 
 	return res;
+};
+
+export const getChatListByFolderId = async (token: string, folderId: string, page: number = 1) => {
+	const res = await getChatListPageByFolderId(token, folderId, page);
+	return res.chats;
 };
 
 export const getAllArchivedChats = async (token: string) => {
@@ -604,9 +680,10 @@ export const getChatListByTagName = async (token: string = '', tagName: string) 
 };
 
 export const getChatById = async (token: string, id: string) => {
+	const pathId = requireChatPathId(id);
 	let error = null;
 
-	const res = await fetch(`${WEBUI_API_BASE_URL}/chats/${id}`, {
+	const res = await fetch(`${WEBUI_API_BASE_URL}/chats/${pathId}`, {
 		method: 'GET',
 		headers: {
 			Accept: 'application/json',
@@ -784,11 +861,7 @@ export const cloneChatById = async (token: string, id: string, title?: string) =
 	return res;
 };
 
-export const branchChatById = async (
-	token: string,
-	id: string,
-	branchPointMessageId: string
-) => {
+export const branchChatById = async (token: string, id: string, branchPointMessageId: string) => {
 	let error = null;
 
 	const res = await fetch(`${WEBUI_API_BASE_URL}/chats/${id}/branch`, {
@@ -986,9 +1059,10 @@ export const deleteSharedChatById = async (token: string, id: string) => {
 };
 
 export const updateChatById = async (token: string, id: string, chat: object) => {
+	const pathId = requireChatPathId(id);
 	let error = null;
 
-	const res = await fetch(`${WEBUI_API_BASE_URL}/chats/${id}`, {
+	const res = await fetch(`${WEBUI_API_BASE_URL}/chats/${pathId}`, {
 		method: 'POST',
 		headers: {
 			Accept: 'application/json',
@@ -1053,9 +1127,10 @@ export const deleteChatById = async (token: string, id: string) => {
 };
 
 export const getTagsById = async (token: string, id: string) => {
+	const pathId = requireChatPathId(id);
 	let error = null;
 
-	const res = await fetch(`${WEBUI_API_BASE_URL}/chats/${id}/tags`, {
+	const res = await fetch(`${WEBUI_API_BASE_URL}/chats/${pathId}/tags`, {
 		method: 'GET',
 		headers: {
 			Accept: 'application/json',
@@ -1085,9 +1160,10 @@ export const getTagsById = async (token: string, id: string) => {
 };
 
 export const addTagById = async (token: string, id: string, tagName: string) => {
+	const pathId = requireChatPathId(id);
 	let error = null;
 
-	const res = await fetch(`${WEBUI_API_BASE_URL}/chats/${id}/tags`, {
+	const res = await fetch(`${WEBUI_API_BASE_URL}/chats/${pathId}/tags`, {
 		method: 'POST',
 		headers: {
 			Accept: 'application/json',
@@ -1119,9 +1195,10 @@ export const addTagById = async (token: string, id: string, tagName: string) => 
 };
 
 export const deleteTagById = async (token: string, id: string, tagName: string) => {
+	const pathId = requireChatPathId(id);
 	let error = null;
 
-	const res = await fetch(`${WEBUI_API_BASE_URL}/chats/${id}/tags`, {
+	const res = await fetch(`${WEBUI_API_BASE_URL}/chats/${pathId}/tags`, {
 		method: 'DELETE',
 		headers: {
 			Accept: 'application/json',

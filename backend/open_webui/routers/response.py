@@ -68,6 +68,16 @@ def _is_grok_4_5(model: str) -> bool:
     )
 
 
+def _is_grok_4_6(model: str) -> bool:
+    return bool(
+        re.search(
+            r"(?:^|[^0-9])grok[-_. ]?4[-_. ]?6(?:$|[^0-9])",
+            str(model or ""),
+            re.IGNORECASE,
+        )
+    )
+
+
 def _normalize_responses_effort(value: Optional[str], model: str = "") -> str:
     effort = str(value or "").strip().lower()
 
@@ -77,6 +87,13 @@ def _normalize_responses_effort(value: Optional[str], model: str = "") -> str:
         if effort in {"low", "medium", "xhigh", "max"}:
             return effort
         return "low"
+
+    if _is_grok_4_6(model):
+        if effort == "max":
+            return "xhigh"
+        if effort in {"low", "medium", "high", "xhigh"}:
+            return effort
+        return "high"
 
     if not effort or effort in {"none", "instant"}:
         effort = "none"

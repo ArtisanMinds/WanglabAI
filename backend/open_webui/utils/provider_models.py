@@ -61,6 +61,7 @@ _MODE_ALIASES: dict[str, str] = {
 _GPT_5_6_MODES = ["low", "medium", "high", "max"]
 _GPT_5_6_MODE_ALIASES: dict[str, str] = {"xhigh": "high"}
 _GROK_4_5_MODES = ["low", "medium", "high"]
+_GROK_4_6_MODES = ["low", "medium", "high", "max"]
 
 
 def _is_gpt_5_6(model: str) -> bool:
@@ -73,16 +74,26 @@ def _is_grok_4_5(model: str) -> bool:
     return "grok-4-5" in normalized or "grok45" in normalized.replace("-", "")
 
 
+def _is_grok_4_6(model: str) -> bool:
+    normalized = _clean_part(model).lower().replace("_", "-").replace(".", "-")
+    return "grok-4-6" in normalized or "grok46" in normalized.replace("-", "")
+
+
 def _normalize_modes(provider: str, modes: list[str], model: str = "") -> list[str]:
     is_grok_4_5 = provider == "responses" and _is_grok_4_5(model)
+    is_grok_4_6 = provider == "responses" and _is_grok_4_6(model)
     is_gpt_5_6 = provider == "responses" and _is_gpt_5_6(model)
     allowed = (
         set(_GROK_4_5_MODES)
         if is_grok_4_5
         else (
-            set(_GPT_5_6_MODES)
-            if is_gpt_5_6
-            else ALLOWED_PROVIDER_MODES.get(provider, set())
+            set(_GROK_4_6_MODES)
+            if is_grok_4_6
+            else (
+                set(_GPT_5_6_MODES)
+                if is_gpt_5_6
+                else ALLOWED_PROVIDER_MODES.get(provider, set())
+            )
         )
     )
     ordered_modes: list[str] = []
@@ -100,6 +111,8 @@ def _normalize_modes(provider: str, modes: list[str], model: str = "") -> list[s
     if not ordered_modes:
         if is_grok_4_5:
             return list(_GROK_4_5_MODES)
+        if is_grok_4_6:
+            return list(_GROK_4_6_MODES)
         if is_gpt_5_6:
             return list(_GPT_5_6_MODES)
         return list(DEFAULT_PROVIDER_MODES.get(provider, []))
@@ -126,7 +139,11 @@ def _build_response_entry(parts: list[str]) -> Optional[dict[str, Any]]:
         "provider_family": _provider_family(display_name),
         "model": model_name,
         "thinking_modes": thinking_modes,
-        "thinking_default": "high" if _is_grok_4_5(model_name) else thinking_modes[0],
+        "thinking_default": (
+            "high"
+            if _is_grok_4_5(model_name) or _is_grok_4_6(model_name)
+            else thinking_modes[0]
+        ),
     }
 
 

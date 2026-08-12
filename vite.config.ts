@@ -23,13 +23,9 @@ export default defineConfig({
 	build: {
 		sourcemap: false,
 		chunkSizeWarningLimit: 20000,
-		cssCodeSplit: false,
 		rollupOptions: {
 			output: {
-				compact: true,
-				entryFileNames: 'assets/[name]-[hash].js',
-				chunkFileNames: 'assets/[name]-[hash].js',
-				assetFileNames: 'assets/[name]-[hash].[ext]'
+				compact: true
 			},
 			external: []
 		}

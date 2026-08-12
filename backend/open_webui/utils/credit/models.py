@@ -28,15 +28,18 @@ class CompletionUsage(BaseModel):
         if not isinstance(data, dict):
             return data
         # standard tokens
+        input_tokens = data.pop("input_tokens", None)
         prompt_tokens = (
-            data.pop("prompt_tokens", 0)
-            or data.pop("promptTokenCount", 0)
-            or data.pop("input_tokens", 0)
+            input_tokens
+            if input_tokens is not None
+            else data.pop("prompt_tokens", 0) or data.pop("promptTokenCount", 0)
         )
+        output_tokens = data.pop("output_tokens", None)
         completion_tokens = (
-            data.pop("completion_tokens", 0)
+            output_tokens
+            if output_tokens is not None
+            else data.pop("completion_tokens", 0)
             or data.pop("candidatesTokenCount", 0)
-            or data.pop("output_tokens", 0)
         )
         total_tokens = (
             data.pop("total_tokens", 0)

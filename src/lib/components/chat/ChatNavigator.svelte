@@ -1,6 +1,10 @@
 <script lang="ts">
-	import { onDestroy, tick } from 'svelte';
+	import type { i18n as i18nType } from 'i18next';
+	import { getContext, onDestroy, tick } from 'svelte';
+	import type { Writable } from 'svelte/store';
 	import { removeFormattings } from '$lib/utils';
+
+	const i18n: Writable<i18nType> = getContext('i18n');
 
 	type ChatMessage = {
 		id: string;
@@ -380,12 +384,12 @@
 			return text.length > maxLength ? `${text.slice(0, maxLength)}...` : text;
 		}
 		if (message.error) {
-			return 'Error';
+			return $i18n.t('Error');
 		}
 		if (message.role === 'assistant' && !message.done) {
-			return 'Generating...';
+			return $i18n.t('Generating...');
 		}
-		return 'Empty message';
+		return $i18n.t('Empty message');
 	}
 
 	function turnTitle(item: TurnItem): string {
@@ -517,7 +521,7 @@
 	<nav
 		class="chat-navigator pointer-events-none absolute z-40 flex w-9 items-stretch justify-center"
 		style={navigatorStyle}
-		aria-label="Conversation navigator"
+		aria-label={$i18n.t('Conversation navigator')}
 	>
 		<div class="relative h-full w-full">
 			<div
@@ -543,7 +547,7 @@
 						class="turn-button"
 						class:tick-current={isCurrentTick(item, hoveredItem, activeTurn)}
 						style="top: {item.position * 100}%; --scale: {tickScale(item, hoveredItem)};"
-						aria-label={`Jump to turn ${item.index + 1}`}
+						aria-label={$i18n.t('Jump to turn {{turn}}', { turn: item.index + 1 })}
 						on:pointerdown|stopPropagation={() => {
 							hoveredItem = item;
 						}}

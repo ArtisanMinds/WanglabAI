@@ -100,6 +100,7 @@ class NoteTable:
         db: Optional[Session] = None,
     ) -> NoteModel:
         note_data = NoteModel.model_validate(note).model_dump(exclude={"access_grants"})
+        note_data["data"] = note_data.get("data") or {}
         note_data["access_grants"] = (
             access_grants
             if access_grants is not None
@@ -318,9 +319,9 @@ class NoteTable:
             if "title" in form_data:
                 note.title = form_data["title"]
             if "data" in form_data:
-                note.data = {**note.data, **form_data["data"]}
+                note.data = {**(note.data or {}), **(form_data["data"] or {})}
             if "meta" in form_data:
-                note.meta = {**note.meta, **form_data["meta"]}
+                note.meta = {**(note.meta or {}), **(form_data["meta"] or {})}
 
             if "access_grants" in form_data:
                 AccessGrants.set_access_grants(

@@ -1,13 +1,12 @@
 # tasks.py
 import asyncio
-from typing import Dict
-from uuid import uuid4
 import json
 import logging
 import time
-from redis.asyncio import Redis
-from fastapi import Request
 from typing import Dict, List, Optional
+from uuid import uuid4
+
+from redis.asyncio import Redis
 
 from open_webui.env import REDIS_KEY_PREFIX
 
@@ -16,13 +15,17 @@ log = logging.getLogger(__name__)
 # A dictionary to keep track of active tasks
 tasks: Dict[str, asyncio.Task] = {}
 item_tasks = {}
+task_metadata: Dict[str, dict] = {}
 
 
 REDIS_TASKS_KEY = f"{REDIS_KEY_PREFIX}:tasks"
 REDIS_ITEM_TASKS_KEY = f"{REDIS_KEY_PREFIX}:tasks:item"
+REDIS_TASK_LEASE_KEY = f"{REDIS_KEY_PREFIX}:tasks:lease"
 REDIS_PUBSUB_CHANNEL = f"{REDIS_KEY_PREFIX}:tasks:commands"
 REDIS_TASK_CANCEL_TIMEOUT_SECONDS = 3.0
 REDIS_TASK_CANCEL_POLL_INTERVAL_SECONDS = 0.05
+REDIS_TASK_LEASE_SECONDS = 60
+REDIS_TASK_HEARTBEAT_SECONDS = 15
 
 
 async def redis_task_command_listener(app):
@@ -45,14 +48,88 @@ async def redis_task_command_listener(app):
             log.exception(f"Error handling distributed task command: {e}")
 
 
+async def redis_task_heartbeat(redis: Redis):
+    while True:
+        try:
+            await redis_refresh_task_leases(redis)
+            await redis_prune_stale_tasks(redis)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("Failed to refresh Redis task leases")
+
+        await asyncio.sleep(REDIS_TASK_HEARTBEAT_SECONDS)
+
+
 ### ------------------------------
 ### REDIS-ENABLED HANDLERS
 ### ------------------------------
 
 
-async def redis_save_task(redis: Redis, task_id: str, item_id: Optional[str]):
+def _task_lease_key(task_id: str) -> str:
+    return f"{REDIS_TASK_LEASE_KEY}:{task_id}"
+
+
+def _encode_task_metadata(item_id: Optional[str], user_id: Optional[str]) -> str:
+    return json.dumps({"item_id": item_id, "user_id": user_id})
+
+
+def _decode_task_metadata(value) -> Optional[dict]:
+    if value is None:
+        return None
+    if isinstance(value, bytes):
+        value = value.decode()
+
+    try:
+        metadata = json.loads(value)
+    except (TypeError, json.JSONDecodeError):
+        metadata = None
+
+    if isinstance(metadata, dict):
+        return {
+            "item_id": metadata.get("item_id") or None,
+            "user_id": metadata.get("user_id") or None,
+        }
+
+    # Records created before task ownership was added stored only item_id.
+    return {"item_id": value or None, "user_id": None}
+
+
+async def redis_refresh_task_leases(redis: Redis):
+    local_task_ids = list(task_metadata)
+    if not local_task_ids:
+        return
+
     pipe = redis.pipeline()
-    pipe.hset(REDIS_TASKS_KEY, task_id, item_id or "")
+    for task_id in local_task_ids:
+        # XX prevents a heartbeat snapshot from resurrecting a task whose
+        # cleanup deleted its lease while this batch was being prepared.
+        pipe.set(
+            _task_lease_key(task_id),
+            "1",
+            ex=REDIS_TASK_LEASE_SECONDS,
+            xx=True,
+        )
+    await pipe.execute()
+
+
+async def redis_save_task(
+    redis: Redis,
+    task_id: str,
+    item_id: Optional[str],
+    user_id: Optional[str],
+):
+    pipe = redis.pipeline()
+    pipe.set(
+        _task_lease_key(task_id),
+        "1",
+        ex=REDIS_TASK_LEASE_SECONDS,
+    )
+    pipe.hset(
+        REDIS_TASKS_KEY,
+        task_id,
+        _encode_task_metadata(item_id, user_id),
+    )
     if item_id:
         pipe.sadd(f"{REDIS_ITEM_TASKS_KEY}:{item_id}", task_id)
     await pipe.execute()
@@ -63,17 +140,47 @@ async def redis_cleanup_task(redis: Redis, task_id: str, item_id: Optional[str])
     pipe.hdel(REDIS_TASKS_KEY, task_id)
     if item_id:
         pipe.srem(f"{REDIS_ITEM_TASKS_KEY}:{item_id}", task_id)
-        if (await pipe.scard(f"{REDIS_ITEM_TASKS_KEY}:{item_id}").execute())[-1] == 0:
-            pipe.delete(f"{REDIS_ITEM_TASKS_KEY}:{item_id}")  # Remove if empty set
+    pipe.delete(_task_lease_key(task_id))
     await pipe.execute()
 
 
 async def redis_list_tasks(redis: Redis) -> List[str]:
-    return list(await redis.hkeys(REDIS_TASKS_KEY))
+    active_task_ids = []
+    for task_id in await redis.hkeys(REDIS_TASKS_KEY):
+        if isinstance(task_id, bytes):
+            task_id = task_id.decode()
+        if await redis_get_task_metadata(redis, task_id) is not None:
+            active_task_ids.append(task_id)
+    return active_task_ids
+
+
+async def redis_get_task_metadata(redis: Redis, task_id: str) -> Optional[dict]:
+    metadata = _decode_task_metadata(await redis.hget(REDIS_TASKS_KEY, task_id))
+    if metadata is None:
+        return None
+
+    if not await redis.exists(_task_lease_key(task_id)):
+        await redis_cleanup_task(redis, task_id, metadata.get("item_id"))
+        return None
+
+    return metadata
 
 
 async def redis_list_item_tasks(redis: Redis, item_id: str) -> List[str]:
-    return list(await redis.smembers(f"{REDIS_ITEM_TASKS_KEY}:{item_id}"))
+    item_key = f"{REDIS_ITEM_TASKS_KEY}:{item_id}"
+    active_task_ids = []
+    for task_id in await redis.smembers(item_key):
+        if isinstance(task_id, bytes):
+            task_id = task_id.decode()
+        if await redis_get_task_metadata(redis, task_id) is not None:
+            active_task_ids.append(task_id)
+        else:
+            await redis.srem(item_key, task_id)
+    return active_task_ids
+
+
+async def redis_prune_stale_tasks(redis: Redis):
+    await redis_list_tasks(redis)
 
 
 async def redis_send_command(redis: Redis, command: dict):
@@ -91,39 +198,102 @@ async def cleanup_task(redis, task_id: str, id=None):
     """
     Remove a completed or canceled task from the global `tasks` dictionary.
     """
-    if redis:
-        await redis_cleanup_task(redis, task_id, id)
-
     tasks.pop(task_id, None)  # Remove the task if it exists
+    task_metadata.pop(task_id, None)
 
     # If an ID is provided, remove the task from the item_tasks dictionary
-    if id and task_id in item_tasks.get(id, []):
+    if id is not None and task_id in item_tasks.get(id, []):
         item_tasks[id].remove(task_id)
         if not item_tasks[id]:  # If no tasks left for this ID, remove the entry
             item_tasks.pop(id, None)
 
+    if redis:
+        try:
+            await redis_cleanup_task(redis, task_id, id)
+        except Exception:
+            # The local lease is no longer refreshed, so another worker will
+            # remove the Redis record after it expires.
+            log.exception("Failed to clean up Redis task %s", task_id)
 
-async def create_task(redis, coroutine, id=None):
+
+def _close_coroutine(coroutine):
+    close = getattr(coroutine, "close", None)
+    if callable(close):
+        close()
+
+
+async def create_task(redis, coroutine, id=None, user_id=None):
     """
     Create a new asyncio task and add it to the global task dictionary.
     """
     task_id = str(uuid4())  # Generate a unique ID for the task
-    task = asyncio.create_task(coroutine)  # Create the task
 
-    # Add a done callback for cleanup
+    start = asyncio.Event()
+    coroutine_started = False
+
+    async def run_after_registration():
+        nonlocal coroutine_started
+        await start.wait()
+        coroutine_started = True
+        return await coroutine
+
+    try:
+        gated_coroutine = run_after_registration()
+        task = asyncio.create_task(gated_coroutine)
+    except BaseException:
+        if "gated_coroutine" in locals():
+            gated_coroutine.close()
+        _close_coroutine(coroutine)
+        raise
+
+    # A task cancelled before its runner executes never enters the coroutine
+    # body, so release the wrapped coroutine from the done callback as well.
+    task.add_done_callback(
+        lambda t: _close_coroutine(coroutine) if not coroutine_started else None
+    )
+
+    # Publish local ownership before the Redis record becomes visible. A stop
+    # command received during registration can now cancel this gated task.
+    tasks[task_id] = task
+    task_metadata[task_id] = {"item_id": id, "user_id": user_id}
+
+    # If an ID is provided, associate the task with that ID
+    if id is not None:
+        if item_tasks.get(id):
+            item_tasks[id].append(task_id)
+        else:
+            item_tasks[id] = [task_id]
+
+    if redis:
+        try:
+            await redis_save_task(redis, task_id, id, user_id)
+        except BaseException:
+            # A Redis Cluster pipeline can partially apply before raising.
+            # Remove every possible fragment without replacing the original
+            # registration exception with a cleanup failure.
+            try:
+                await redis_cleanup_task(redis, task_id, id)
+            except BaseException:
+                log.exception(
+                    "Failed to clean up partially registered Redis task %s",
+                    task_id,
+                )
+
+            task.cancel()
+            try:
+                await task
+            except BaseException:
+                pass
+            await cleanup_task(None, task_id, id)
+            _close_coroutine(coroutine)
+            raise
+
+    # Install cleanup before releasing the user coroutine. add_done_callback
+    # also schedules cleanup if a stop command already cancelled the gate.
     task.add_done_callback(
         lambda t: asyncio.create_task(cleanup_task(redis, task_id, id))
     )
-    tasks[task_id] = task
-
-    # If an ID is provided, associate the task with that ID
-    if item_tasks.get(id):
-        item_tasks[id].append(task_id)
-    else:
-        item_tasks[id] = [task_id]
-
-    if redis:
-        await redis_save_task(redis, task_id, id)
+    start.set()
 
     return task_id, task
 
@@ -135,6 +305,14 @@ async def list_tasks(redis):
     if redis:
         return await redis_list_tasks(redis)
     return list(tasks.keys())
+
+
+async def get_task_metadata(redis, task_id: str) -> Optional[dict]:
+    if redis:
+        return await redis_get_task_metadata(redis, task_id)
+    if task_id not in tasks:
+        return None
+    return task_metadata.get(task_id, {"item_id": None, "user_id": None})
 
 
 async def list_task_ids_by_item_id(redis, id):
@@ -151,7 +329,7 @@ async def stop_task(redis, task_id: str):
     Cancel a running task and remove it from the global task list.
     """
     if redis:
-        if not await redis.hexists(REDIS_TASKS_KEY, task_id):
+        if await redis_get_task_metadata(redis, task_id) is None:
             return {"status": False, "message": f"Task with ID {task_id} not found."}
 
         # Every worker receives the command; only the worker owning the task

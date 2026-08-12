@@ -20,8 +20,17 @@ const config = {
 		// poll for new version name every 60 seconds (to trigger reload mechanic in +layout.svelte)
 		version: {
 			name: (() => {
+				if (process.env.APP_BUILD_HASH) {
+					return process.env.APP_BUILD_HASH;
+				}
+
 				try {
-					return child_process.execSync('git rev-parse HEAD').toString().trim();
+					return child_process
+						.execFileSync('git', ['rev-parse', 'HEAD'], {
+							stdio: ['ignore', 'pipe', 'ignore']
+						})
+						.toString()
+						.trim();
 				} catch {
 					// if git is not available, fallback to package.json version
 					// or current timestamp
@@ -39,6 +48,9 @@ const config = {
 		}
 	},
 	vitePlugin: {
+		experimental: {
+			disableSvelteResolveWarnings: true
+		}
 		// inspector: {
 		// 	toggleKeyCombo: 'meta-shift', // Key combination to open the inspector
 		// 	holdMode: false, // Enable or disable hold mode

@@ -38,7 +38,8 @@ from open_webui.env import (
     WEBSOCKET_SERVER_ENGINEIO_LOGGING,
     WEBSOCKET_EVENT_CALLER_TIMEOUT,
 )
-from open_webui.utils.auth import decode_token
+from open_webui.utils.auth import get_verified_user_by_token
+from open_webui.utils.chat_id import is_saved_chat_id
 from open_webui.socket.utils import RedisDict, RedisLock, YdocManager
 from open_webui.tasks import create_task, stop_item_tasks
 from open_webui.utils.redis import get_redis_connection
@@ -264,13 +265,6 @@ def get_models_in_use():
     return models_in_use
 
 
-def get_user_id_from_session_pool(sid):
-    user = SESSION_POOL.get(sid)
-    if user:
-        return user["id"]
-    return None
-
-
 def get_session_ids_from_room(room):
     """Get all session IDs from a specific room."""
     active_session_ids = sio.manager.get_participants(
@@ -345,10 +339,10 @@ async def usage(sid, data):
 async def connect(sid, environ, auth):
     user = None
     if auth and "token" in auth:
-        data = decode_token(auth["token"])
-
-        if data is not None and "id" in data:
-            user = Users.get_user_by_id(data["id"])
+        scope = (environ or {}).get("asgi.scope") or {}
+        fastapi_app = scope.get("app")
+        redis = getattr(getattr(fastapi_app, "state", None), "redis", None) or REDIS
+        user = await get_verified_user_by_token(auth["token"], redis)
 
         if user:
             SESSION_POOL[sid] = {
@@ -373,11 +367,11 @@ async def user_join(sid, data):
     if not auth or "token" not in auth:
         return
 
-    data = decode_token(auth["token"])
-    if data is None or "id" not in data:
-        return
-
-    user = Users.get_user_by_id(data["id"])
+    environ = sio.get_environ(sid) or {}
+    scope = environ.get("asgi.scope") or {}
+    fastapi_app = scope.get("app")
+    redis = getattr(getattr(fastapi_app, "state", None), "redis", None) or REDIS
+    user = await get_verified_user_by_token(auth["token"], redis)
     if not user:
         return
 
@@ -404,7 +398,7 @@ async def heartbeat(sid, data):
     user = SESSION_POOL.get(sid)
     if user:
         SESSION_POOL[sid] = {**user, "last_seen_at": int(time.time())}
-        Users.update_last_active_by_id(user["id"])
+        await asyncio.to_thread(Users.update_last_active_by_id, user["id"])
 
 
 @sio.on("join-note")
@@ -413,11 +407,11 @@ async def join_note(sid, data):
     if not auth or "token" not in auth:
         return
 
-    token_data = decode_token(auth["token"])
-    if token_data is None or "id" not in token_data:
-        return
-
-    user = Users.get_user_by_id(token_data["id"])
+    environ = sio.get_environ(sid) or {}
+    scope = environ.get("asgi.scope") or {}
+    fastapi_app = scope.get("app")
+    redis = getattr(getattr(fastapi_app, "state", None), "redis", None) or REDIS
+    user = await get_verified_user_by_token(auth["token"], redis)
     if not user:
         return
 
@@ -443,6 +437,13 @@ async def join_note(sid, data):
     await sio.enter_room(sid, f"note:{note.id}")
 
 
+def normalize_document_id(document_id: str) -> str:
+    """Canonicalize document IDs to prevent auth bypass via prefix variants."""
+    if document_id.startswith("note_"):
+        return "note:" + document_id[5:]
+    return document_id
+
+
 @sio.on("ydoc:document:join")
 async def ydoc_document_join(sid, data):
     """Handle user joining a document"""
@@ -451,7 +452,7 @@ async def ydoc_document_join(sid, data):
         return
 
     try:
-        document_id = data["document_id"]
+        document_id = normalize_document_id(data["document_id"])
 
         if document_id.startswith("note:"):
             note_id = document_id.split(":")[1]
@@ -553,7 +554,7 @@ async def document_save_handler(document_id, data, user):
 async def yjs_document_state(sid, data):
     """Send the current state of the Yjs document to the user"""
     try:
-        document_id = data["document_id"]
+        document_id = normalize_document_id(data["document_id"])
         room = f"doc_{document_id}"
 
         active_session_ids = get_session_ids_from_room(room)
@@ -591,15 +592,22 @@ async def yjs_document_state(sid, data):
 @sio.on("ydoc:document:update")
 async def yjs_document_update(sid, data):
     """Handle Yjs document updates"""
+    user = SESSION_POOL.get(sid)
+    if not user:
+        return
+
     try:
-        document_id = data["document_id"]
+        document_id = normalize_document_id(data["document_id"])
+        room = f"doc_{document_id}"
+        if room not in sio.rooms(sid):
+            return
 
         try:
             await stop_item_tasks(REDIS, document_id)
-        except:
+        except Exception:
             pass
 
-        user_id = data.get("user_id", sid)
+        user_id = user["id"]
 
         update = data["update"]  # List of bytes from frontend
 
@@ -617,20 +625,21 @@ async def yjs_document_update(sid, data):
                 "update": update,
                 "socket_id": sid,  # Add socket_id to match frontend filtering
             },
-            room=f"doc_{document_id}",
+            room=room,
             skip_sid=sid,
         )
-
-        user = SESSION_POOL.get(sid)
-        if not user:
-            return
 
         async def debounced_save():
             await asyncio.sleep(0.5)
             await document_save_handler(document_id, data.get("data", {}), user)
 
         if data.get("data"):
-            await create_task(REDIS, debounced_save(), document_id)
+            await create_task(
+                REDIS,
+                debounced_save(),
+                document_id,
+                user_id=user_id,
+            )
 
     except Exception as e:
         log.error(f"Error in yjs_document_update: {e}")
@@ -639,9 +648,17 @@ async def yjs_document_update(sid, data):
 @sio.on("ydoc:document:leave")
 async def yjs_document_leave(sid, data):
     """Handle user leaving a document"""
+    user = SESSION_POOL.get(sid)
+    if not user:
+        return
+
     try:
-        document_id = data["document_id"]
-        user_id = data.get("user_id", sid)
+        document_id = normalize_document_id(data["document_id"])
+        room = f"doc_{document_id}"
+        if room not in sio.rooms(sid):
+            return
+
+        user_id = user["id"]
 
         log.info(f"User {user_id} leaving document {document_id}")
 
@@ -649,13 +666,13 @@ async def yjs_document_leave(sid, data):
         await YDOC_MANAGER.remove_user(document_id=document_id, user_id=sid)
 
         # Leave Socket.IO room
-        await sio.leave_room(sid, f"doc_{document_id}")
+        await sio.leave_room(sid, room)
 
         # Notify other users
         await sio.emit(
             "ydoc:user:left",
             {"document_id": document_id, "user_id": user_id},
-            room=f"doc_{document_id}",
+            room=room,
         )
 
         if (
@@ -672,16 +689,22 @@ async def yjs_document_leave(sid, data):
 @sio.on("ydoc:awareness:update")
 async def yjs_awareness_update(sid, data):
     """Handle awareness updates (cursors, selections, etc.)"""
+    user = SESSION_POOL.get(sid)
+    if not user:
+        return
+
     try:
-        document_id = data["document_id"]
-        user_id = data.get("user_id", sid)
+        document_id = normalize_document_id(data["document_id"])
+        room = f"doc_{document_id}"
+        if room not in sio.rooms(sid):
+            return
         update = data["update"]
 
-        # Broadcast awareness update to all other users in the document
+        # Broadcast to the room; user_id is the authenticated identity, not client-supplied
         await sio.emit(
             "ydoc:awareness:update",
-            {"document_id": document_id, "user_id": user_id, "update": update},
-            room=f"doc_{document_id}",
+            {"document_id": document_id, "user_id": user["id"], "update": update},
+            room=room,
             skip_sid=sid,
         )
 
@@ -712,7 +735,7 @@ async def disconnect(sid):
 
 
 def get_event_emitter(request_info, update_db=True):
-    async def __event_emitter__(event_data):
+    async def __event_emitter__(event_data, persist=True):
         user_id = request_info["user_id"]
         chat_id = request_info["chat_id"]
         message_id = request_info["message_id"]
@@ -727,11 +750,7 @@ def get_event_emitter(request_info, update_db=True):
             room=f"user:{user_id}",
         )
 
-        if (
-            update_db
-            and message_id
-            and not request_info.get("chat_id", "").startswith("local:")
-        ):
+        if update_db and persist and message_id and is_saved_chat_id(chat_id):
 
             event_type = event_data.get("type")
 
@@ -744,24 +763,15 @@ def get_event_emitter(request_info, update_db=True):
                 )
 
             elif event_type == "message":
-                message = await asyncio.to_thread(
-                    Chats.get_message_by_id_and_message_id,
+                await asyncio.to_thread(
+                    Chats.upsert_message_to_chat_by_id_and_message_id,
                     request_info["chat_id"],
                     request_info["message_id"],
+                    {},
+                    append={
+                        "content": event_data.get("data", {}).get("content", "")
+                    },
                 )
-
-                if message:
-                    content = message.get("content", "")
-                    content += event_data.get("data", {}).get("content", "")
-
-                    await asyncio.to_thread(
-                        Chats.upsert_message_to_chat_by_id_and_message_id,
-                        request_info["chat_id"],
-                        request_info["message_id"],
-                        {
-                            "content": content,
-                        },
-                    )
 
             elif event_type == "replace":
                 content = event_data.get("data", {}).get("content", "")
@@ -776,62 +786,34 @@ def get_event_emitter(request_info, update_db=True):
                 )
 
             elif event_type == "embeds":
-                message = await asyncio.to_thread(
-                    Chats.get_message_by_id_and_message_id,
-                    request_info["chat_id"],
-                    request_info["message_id"],
-                )
-
                 embeds = event_data.get("data", {}).get("embeds", [])
-                embeds.extend(message.get("embeds", []))
-
                 await asyncio.to_thread(
                     Chats.upsert_message_to_chat_by_id_and_message_id,
                     request_info["chat_id"],
                     request_info["message_id"],
-                    {
-                        "embeds": embeds,
-                    },
+                    {},
+                    append={"embeds": embeds},
                 )
 
             elif event_type == "files":
-                message = await asyncio.to_thread(
-                    Chats.get_message_by_id_and_message_id,
-                    request_info["chat_id"],
-                    request_info["message_id"],
-                )
-
                 files = event_data.get("data", {}).get("files", [])
-                files.extend(message.get("files", []))
-
                 await asyncio.to_thread(
                     Chats.upsert_message_to_chat_by_id_and_message_id,
                     request_info["chat_id"],
                     request_info["message_id"],
-                    {
-                        "files": files,
-                    },
+                    {},
+                    append={"files": files},
                 )
 
             elif event_type in ("source", "citation"):
                 data = event_data.get("data", {})
                 if data.get("type") is None:
-                    message = await asyncio.to_thread(
-                        Chats.get_message_by_id_and_message_id,
-                        request_info["chat_id"],
-                        request_info["message_id"],
-                    )
-
-                    sources = message.get("sources", [])
-                    sources.append(data)
-
                     await asyncio.to_thread(
                         Chats.upsert_message_to_chat_by_id_and_message_id,
                         request_info["chat_id"],
                         request_info["message_id"],
-                        {
-                            "sources": sources,
-                        },
+                        {},
+                        append={"sources": [data]},
                     )
 
     if (

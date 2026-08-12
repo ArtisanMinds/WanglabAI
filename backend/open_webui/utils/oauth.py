@@ -859,7 +859,18 @@ class OAuthClientManager:
             client_info.redirect_uris[0] if client_info.redirect_uris else None
         )
         redirect_uri_str = str(redirect_uri) if redirect_uri else None
-        return await client.authorize_redirect(request, redirect_uri_str)
+        try:
+            return await client.authorize_redirect(request, redirect_uri_str)
+        except RuntimeError as e:
+            log.error(f"OAuth authorize failed for client {client_id}: {e}")
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "OAuth authorization endpoint could not be resolved for this "
+                    "client. Re-register the MCP server; its OAuth discovery "
+                    "documents may be missing or unreachable."
+                ),
+            )
 
     async def handle_callback(self, request, client_id: str, user_id: str, response):
         client = self.get_client(client_id) or self.ensure_client_from_config(client_id)
@@ -1153,9 +1164,10 @@ class OAuthManager:
             log.debug("Assigning the only user the admin role")
             return "admin"
         if not user and user_count == 0:
-            # If there are no users, assign the role "admin", as the first user will be an admin
-            log.debug("Assigning the first user the admin role")
-            return "admin"
+            # Defer first-user admin promotion until after insertion so
+            # concurrent OAuth callbacks cannot all observe an empty table.
+            log.debug("First user bootstrap: deferring admin promotion")
+            return auth_manager_config.DEFAULT_USER_ROLE
 
         if auth_manager_config.ENABLE_OAUTH_ROLE_MANAGEMENT:
             log.debug("Running OAUTH Role management")
@@ -1654,6 +1666,18 @@ class OAuthManager:
                         oauth=oauth_data,
                         db=db,
                     )
+
+                    if not user:
+                        raise HTTPException(
+                            500, detail=ERROR_MESSAGES.CREATE_USER_ERROR
+                        )
+
+                    # Only the sole user present after insertion is promoted.
+                    # This avoids assigning admin from a pre-insert count that
+                    # multiple OAuth workers can observe concurrently.
+                    if Users.get_num_users(db=db) == 1:
+                        Users.update_user_role_by_id(user.id, "admin", db=db)
+                        user = Users.get_user_by_id(user.id, db=db)
 
                     if auth_manager_config.WEBHOOK_URL:
                         await post_webhook(

@@ -51,7 +51,6 @@
 	import { getSuggestionRenderer } from '../common/RichTextInput/suggestions';
 
 	import InputMenu from './MessageInput/InputMenu.svelte';
-	import VoiceRecording from './MessageInput/VoiceRecording.svelte';
 
 	import ToolServersModal from './ToolServersModal.svelte';
 
@@ -678,8 +677,6 @@
 	let showTools = false;
 
 	let loaded = false;
-	let recording = false;
-
 	let isComposing = false;
 	// Safari has a bug where compositionend is not triggered correctly #16615
 	// when using the virtual keyboard on iOS.
@@ -863,9 +860,10 @@
 			content_type: '',
 			status: 'uploading',
 			size: file.size,
-			error: '',
-			itemId: tempItemId,
-			progress: {
+				error: '',
+				itemId: tempItemId,
+				...($settings?.defaultUploadContext === 'full' ? { context: 'full' } : {}),
+				progress: {
 				phase: 'uploading',
 				uploadLoaded: 0,
 				uploadTotal: file.size,
@@ -890,19 +888,8 @@
 			let lastProcessProgressUpdateAt = 0;
 			let lastProcessPhase = 'uploading';
 
-			// If the file is an audio file, provide the language for STT.
-			let metadata = null;
-			if (
-				(file.type.startsWith('audio/') || file.type.startsWith('video/')) &&
-				$settings?.audio?.stt?.language
-			) {
-				metadata = {
-					language: $settings?.audio?.stt?.language
-				};
-			}
-
 			// During the file upload, file content is automatically extracted.
-			const uploadedFile = await uploadFile(localStorage.token, file, metadata, process, {
+			const uploadedFile = await uploadFile(localStorage.token, file, null, process, {
 				onUploadProgress: ({ loaded, total, percent }) => {
 					const now = Date.now();
 					const forceUpdate = percent >= 100 || (total > 0 && loaded >= total);
@@ -1125,19 +1112,6 @@
 			shiftKey = true;
 		}
 
-		// Cmd/Ctrl+Shift+L to toggle dictation
-		if (e.key.toLowerCase() === 'l' && (e.metaKey || e.ctrlKey) && e.shiftKey) {
-			e.preventDefault();
-			if (recording) {
-				// Confirm and stop recording
-				document.getElementById('confirm-recording-button')?.click();
-			} else {
-				// Start recording (same logic as voice-input-button click)
-				document.getElementById('voice-input-button')?.click();
-			}
-			return;
-		}
-
 		if (e.key === 'Escape') {
 			dragged = false;
 		}
@@ -1337,33 +1311,8 @@
 						}}
 					/>
 
-					<div class={recording ? '' : 'hidden'}>
-						<VoiceRecording
-							bind:recording
-							onCancel={async () => {
-								recording = false;
-
-								await tick();
-								document.getElementById('chat-input')?.focus();
-							}}
-							onConfirm={async (data) => {
-								const { text } = data;
-
-								recording = false;
-
-								await tick();
-								await insertTextAtCursor(`${text}`);
-								await tick();
-								document.getElementById('chat-input')?.focus();
-
-								if ($settings?.speechAutoSend ?? false) {
-									dispatchSubmitIfAllowed();
-								}
-							}}
-						/>
-					</div>
 					<form
-						class="w-full flex flex-col gap-1.5 {recording ? 'hidden' : ''}"
+						class="w-full flex flex-col gap-1.5"
 						on:submit|preventDefault={() => {
 							dispatchSubmitIfAllowed();
 						}}
@@ -1727,7 +1676,6 @@
 										bind:files
 										selectedModels={activeSelectedModels}
 										{fileUploadCapableModels}
-										{visionCapableModels}
 										{screenCaptureHandler}
 										{inputFilesHandler}
 										uploadFilesHandler={() => {

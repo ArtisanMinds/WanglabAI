@@ -203,6 +203,15 @@ class FilesTable:
         with get_db_context(db) as db:
             return [FileModel.model_validate(file) for file in db.query(File).all()]
 
+    def count_files_by_user_id(
+        self, user_id: Optional[str] = None, db: Optional[Session] = None
+    ) -> int:
+        with get_db_context(db) as db:
+            query = db.query(File)
+            if user_id:
+                query = query.filter_by(user_id=user_id)
+            return query.count()
+
     def check_access_by_user_id(
         self, id, user_id, permission="write", db: Optional[Session] = None
     ) -> bool:

@@ -3,7 +3,6 @@ import { type Writable, writable } from 'svelte/store';
 import type { ModelConfig } from '$lib/apis';
 import type { Banner } from '$lib/types';
 import type { Socket } from 'socket.io-client';
-import type { AudioQueue } from '$lib/utils/audio';
 
 import emojiShortCodes from '$lib/emoji-shortcodes.json';
 
@@ -20,9 +19,6 @@ export const user: Writable<SessionUser | undefined> = writable(undefined);
 export const isApp = writable(false);
 export const appInfo = writable(null);
 export const appData = writable(null);
-
-// Frontend
-export const MODEL_DOWNLOAD_POOL = writable({});
 
 export const mobile = writable(false);
 
@@ -47,8 +43,6 @@ export const shortCodesToEmojis = writable(
 	}, {})
 );
 
-export const TTSWorker = writable(null);
-
 export const chatId = writable('');
 export const chatTitle = writable('');
 
@@ -58,6 +52,29 @@ export const tags = writable([]);
 export const folders = writable([]);
 
 export const selectedFolder = writable(null);
+
+type FolderChatListItem = {
+	id: string;
+	[key: string]: unknown;
+};
+
+type FolderRefreshHandler = (
+	folderId?: string | null,
+	chat?: FolderChatListItem | null
+) => unknown;
+const folderRefreshHandlers = new Set<FolderRefreshHandler>();
+
+export const registerFolderRefreshHandler = (handler: FolderRefreshHandler) => {
+	folderRefreshHandlers.add(handler);
+	return () => folderRefreshHandlers.delete(handler);
+};
+
+export const refreshFolderChatLists = async (
+	folderId?: string | null,
+	chat?: FolderChatListItem | null
+) => {
+	await Promise.all([...folderRefreshHandlers].map((handler) => handler(folderId, chat)));
+};
 
 export const models: Writable<Model[]> = writable([]);
 
@@ -75,13 +92,16 @@ export const banners: Writable<Banner[]> = writable([]);
 
 export const settings: Writable<Settings> = writable({});
 
-export const audioQueue = writable<AudioQueue | null>(null);
-
 export const sidebarWidth = writable(260);
+
+export type SettingsModalRequest = {
+	tab: string;
+	state?: Record<string, unknown> | null;
+};
 
 export const showSidebar = writable(false);
 export const showSearch = writable(false);
-export const showSettings = writable(false);
+export const showSettings: Writable<boolean | string | SettingsModalRequest> = writable(false);
 export const showShortcuts = writable(false);
 export const showArchivedChats = writable(false);
 export const showChangelog = writable(false);
@@ -105,13 +125,13 @@ export const currentChatPage = writable(1);
 export const isLastActiveTab = writable(true);
 export const playingNotificationSound = writable(false);
 
-export type Model = OpenAIModel | OllamaModel;
+export type Model = OpenAIModel;
 
 type BaseModel = {
 	id: string;
 	name: string;
 	info?: ModelConfig;
-	owned_by: 'ollama' | 'openai';
+	owned_by: 'openai';
 };
 
 export interface OpenAIModel extends BaseModel {
@@ -120,49 +140,12 @@ export interface OpenAIModel extends BaseModel {
 	source?: string;
 }
 
-export interface OllamaModel extends BaseModel {
-	owned_by: 'ollama';
-	details: OllamaModelDetails;
-	size: number;
-	description: string;
-	model: string;
-	modified_at: string;
-	digest: string;
-	ollama?: {
-		name?: string;
-		model?: string;
-		modified_at: string;
-		size?: number;
-		digest?: string;
-		details?: {
-			parent_model?: string;
-			format?: string;
-			family?: string;
-			families?: string[];
-			parameter_size?: string;
-			quantization_level?: string;
-		};
-		urls?: number[];
-	};
-}
-
-type OllamaModelDetails = {
-	parent_model: string;
-	format: string;
-	family: string;
-	families: string[] | null;
-	parameter_size: string;
-	quantization_level: string;
-};
-
 type Settings = {
 	pinnedModels?: never[];
 	toolServers?: never[];
 	detectArtifacts?: boolean;
 	showUpdateToast?: boolean;
 	showChangelog?: boolean;
-	showEmojiInCall?: boolean;
-	voiceInterruption?: boolean;
 	collapseCodeBlocks?: boolean;
 	expandDetails?: boolean;
 	notificationSound?: boolean;
@@ -171,6 +154,7 @@ type Settings = {
 	notifications?: any;
 	imageCompression?: boolean;
 	imageCompressionSize?: any;
+	defaultUploadContext?: 'full' | 'focused';
 	textScale?: number;
 	widescreenMode?: null;
 	largeTextAsFile?: boolean;
@@ -190,10 +174,6 @@ type Settings = {
 	chatBubble?: boolean;
 	copyFormatted?: boolean;
 	models?: string[];
-	conversationMode?: boolean;
-	speechAutoSend?: boolean;
-	responseAutoPlayback?: boolean;
-	audio?: AudioSettings;
 	showUsername?: boolean;
 	notificationEnabled?: boolean;
 	highContrastMode?: boolean;
@@ -207,27 +187,8 @@ type Settings = {
 	system?: string;
 	seed?: number;
 	temperature?: string;
-	repeat_penalty?: string;
 	top_k?: string;
 	top_p?: string;
-	num_ctx?: string;
-	num_batch?: string;
-	num_keep?: string;
-	options?: ModelOptions;
-};
-
-type ModelOptions = {
-	stop?: boolean;
-};
-
-type AudioSettings = {
-	stt: any;
-	tts: any;
-	STTEngine?: string;
-	TTSEngine?: string;
-	speaker?: string;
-	model?: string;
-	nonLocalVoices?: boolean;
 };
 
 type TitleSettings = {

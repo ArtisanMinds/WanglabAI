@@ -19,6 +19,7 @@ def run_migrations():
         command.upgrade(alembic_cfg, "head")
     except Exception as e:
         log.exception(f"Error running migrations: {e}")
+        raise
 
 
 def run_extra_migrations():
@@ -52,24 +53,26 @@ def run_extra_migrations():
                 command.upgrade(alembic_cfg, migration["upgrade_to"])
             except Exception as err:
                 err = str(err)
-                if err.index("already exists") != -1 or err.index("duplicate") != -1:
+                if "already exists" in err or "duplicate" in err:
                     log.info(
                         "skip migrate %s to %s: already exists",
                         migration["base"],
                         migration["upgrade_to"],
                     )
                     continue
-                log.warning(
+                log.error(
                     "failed to migrate %s to %s: %s",
                     migration["base"],
                     migration["upgrade_to"],
                     err,
                 )
+                raise
 
         # stamp to current version
         command.stamp(alembic_cfg, current_version)
     except Exception as e:
         log.exception("Error running extra migrations: %s", e)
+        raise
 
 
 if __name__ == "__main__":

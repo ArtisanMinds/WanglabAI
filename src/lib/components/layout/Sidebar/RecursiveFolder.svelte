@@ -24,7 +24,7 @@
 	import {
 		getChatById,
 		getChatsByFolderId,
-		getChatListByFolderId,
+		getChatListPageByFolderId,
 		updateChatFolderIdById,
 		importChats
 	} from '$lib/apis/chats';
@@ -74,6 +74,34 @@
 	let clickTimer = null;
 
 	let name = '';
+
+	const sortFolderChats = (items) =>
+		[...items].sort(
+			(a, b) =>
+				Number(b.updated_at ?? 0) - Number(a.updated_at ?? 0) ||
+				String(a.id).localeCompare(String(b.id))
+		);
+
+	const mergeFolderChats = (items, nextItems) => {
+		const merged = [...items];
+		const indexById = new Map(merged.map((chat, index) => [chat.id, index]));
+
+		for (const chat of nextItems) {
+			if (!chat?.id) {
+				continue;
+			}
+
+			const index = indexById.get(chat.id);
+			if (index === undefined) {
+				indexById.set(chat.id, merged.length);
+				merged.push(chat);
+			} else {
+				merged[index] = { ...merged[index], ...chat };
+			}
+		}
+
+		return sortFolderChats(merged);
+	};
 
 	const onDragOver = (e) => {
 		e.preventDefault();
@@ -173,24 +201,26 @@
 									});
 								}
 
-								// Move the chat
-								const res = await updateChatFolderIdById(
-									localStorage.token,
-									chat.id,
-									folderId
-								).catch((error) => {
-									toast.error(`${error}`);
-									return null;
-								});
+								if (chat) {
+									// Move the chat
+									const res = await updateChatFolderIdById(
+										localStorage.token,
+										chat.id,
+										folderId
+									).catch((error) => {
+										toast.error(`${error}`);
+										return null;
+									});
 
-								onItemMove({
-									originFolderId: chat.folder_id,
-									targetFolderId: folderId,
-									e
-								});
+									onItemMove({
+										originFolderId: chat.folder_id,
+										targetFolderId: folderId,
+										e
+									});
 
-								if (res) {
-									dispatch('update');
+									if (res) {
+										dispatch('update');
+									}
 								}
 							}
 						} catch (error) {
@@ -255,8 +285,18 @@
 	onMount(async () => {
 		open = folders[folderId].is_expanded;
 		folderRegistry[folderId] = {
-			setFolderItems: () => {
-				setFolderItems();
+			setFolderItems,
+			upsertChat: (chat) => {
+				if (chat.folder_id && chat.folder_id !== folderId) {
+					return;
+				}
+
+				if (chatsLoading) {
+					pendingUpsertChats = mergeFolderChats(pendingUpsertChats, [chat]);
+				}
+				if (open || chats) {
+					chats = mergeFolderChats(chats ?? [], [chat]);
+				}
 			}
 		};
 		if (folderElement) {
@@ -280,8 +320,9 @@
 	});
 
 	onDestroy(() => {
+		delete folderRegistry[folderId];
 		if (folderElement) {
-			folderElement.addEventListener('dragover', onDragOver);
+			folderElement.removeEventListener('dragover', onDragOver);
 			folderElement.removeEventListener('drop', onDrop);
 			folderElement.removeEventListener('dragleave', onDragLeave);
 
@@ -370,21 +411,74 @@
 		}, 500);
 	};
 
+	const SIDEBAR_CHATS_PAGE_SIZE = 10;
 	let chats = null;
-	export const setFolderItems = async () => {
-		await tick();
-		if (open) {
-			chats = await getChatListByFolderId(localStorage.token, folderId).catch((error) => {
-				toast.error(`${error}`);
-				return [];
-			});
-		} else {
+	let chatsPage = 1;
+	let hasMoreChats = false;
+	let chatsLoading = false;
+	let queuedReload = false;
+	let pendingUpsertChats = [];
+
+	export const setFolderItems = async (append = false) => {
+		if (!open) {
 			chats = null;
+			chatsPage = 1;
+			hasMoreChats = false;
+			queuedReload = false;
+			pendingUpsertChats = [];
+			return;
+		}
+
+		if (chatsLoading) {
+			if (!append) {
+				queuedReload = true;
+			}
+			return;
+		}
+
+		const nextPage = append ? chatsPage + 1 : 1;
+		chatsLoading = true;
+		pendingUpsertChats = [];
+		await tick();
+
+		if (!open) {
+			chatsLoading = false;
+			pendingUpsertChats = [];
+			return;
+		}
+
+		try {
+			const res = await getChatListPageByFolderId(localStorage.token, folderId, nextPage);
+			const nextChats = res?.chats ?? [];
+			const merged = append ? mergeFolderChats(chats ?? [], nextChats) : nextChats;
+			const pendingChats = pendingUpsertChats;
+			pendingUpsertChats = [];
+			chats = mergeFolderChats(merged, pendingChats);
+			chatsPage = nextPage;
+			hasMoreChats = res?.has_more ?? nextChats.length === SIDEBAR_CHATS_PAGE_SIZE;
+		} catch (error) {
+			pendingUpsertChats = [];
+			toast.error(`${error}`);
+			if (!append && chats === null) {
+				chats = [];
+			}
+		} finally {
+			chatsLoading = false;
+			if (queuedReload) {
+				queuedReload = false;
+				void setFolderItems();
+			}
 		}
 	};
 
-	$: if (open) {
-		setFolderItems();
+	$: if (open && chats === null) {
+		void setFolderItems();
+	}
+
+	$: if (!open && chats !== null) {
+		chats = null;
+		chatsPage = 1;
+		hasMoreChats = false;
 	}
 
 	const renameHandler = async () => {
@@ -524,7 +618,7 @@
 					renameHandler();
 				}}
 				on:click={async (e) => {
-					(e) => e.stopPropagation();
+					e.stopPropagation();
 					if (clickTimer) {
 						clearTimeout(clickTimer);
 						clickTimer = null;
@@ -667,7 +761,7 @@
 		</div>
 
 		<div slot="content" class="w-full">
-			{#if (folders[folderId]?.childrenIds ?? []).length > 0 || (chats ?? []).length > 0}
+			{#if (folders[folderId]?.childrenIds ?? []).length > 0 || (chats ?? []).length > 0 || hasMoreChats}
 				<div
 					class="ml-3 pl-1 mt-[1px] flex flex-col overflow-y-auto scrollbar-hidden border-s border-gray-100 dark:border-gray-900"
 				>
@@ -715,6 +809,21 @@
 							}}
 						/>
 					{/each}
+
+					{#if hasMoreChats}
+						<button
+							type="button"
+							class="mx-1 my-1 flex h-7 items-center justify-center rounded-lg text-xs text-gray-500 transition hover:bg-gray-100 hover:text-gray-700 disabled:cursor-wait disabled:opacity-60 dark:text-gray-400 dark:hover:bg-gray-900 dark:hover:text-gray-200"
+							disabled={chatsLoading}
+							on:click|stopPropagation={() => setFolderItems(true)}
+						>
+							{#if chatsLoading}
+								<Spinner className="size-3.5" />
+							{:else}
+								{$i18n.t('Load More')}
+							{/if}
+						</button>
+					{/if}
 				</div>
 			{/if}
 

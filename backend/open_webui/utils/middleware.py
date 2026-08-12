@@ -39,10 +39,6 @@ from open_webui.socket.main import (
 )
 from open_webui.routers.tasks import generate_title
 from open_webui.utils.tools import get_builtin_tools
-from open_webui.routers.pipelines import (
-    process_pipeline_inlet_filter,
-    process_pipeline_outlet_filter,
-)
 
 from open_webui.utils.webhook import post_webhook
 from open_webui.utils.files import (
@@ -67,13 +63,13 @@ from open_webui.utils.context_budget import truncate_sources, verify_and_trim_me
 
 from open_webui.utils.sanitize import sanitize_code
 from open_webui.utils.chat import generate_chat_completion
+from open_webui.utils.chat_id import is_saved_chat_id
 from open_webui.utils.task import (
     get_task_model_id,
     rag_template,
     tools_function_calling_generation_template,
 )
 from open_webui.utils.misc import (
-    deep_update,
     get_message_list,
     add_or_update_system_message,
     add_or_update_user_message,
@@ -98,15 +94,17 @@ from open_webui.utils.filter import (
     process_filter_functions,
 )
 from open_webui.utils.code_interpreter import execute_code_jupyter
-from open_webui.utils.payload import apply_system_prompt_to_body
-from open_webui.utils.response import normalize_usage
+from open_webui.utils.payload import (
+    apply_model_params_to_body_openai,
+    apply_system_prompt_to_body,
+)
+from open_webui.utils.response import merge_usage, normalize_usage
 from open_webui.utils.openai_responses import normalize_responses_output_for_display
 from open_webui.utils.mcp.client import MCPClient
 
 
 from open_webui.config import (
     CACHE_DIR,
-    DEFAULT_VOICE_MODE_PROMPT_TEMPLATE,
     DEFAULT_TOOLS_FUNCTION_CALLING_PROMPT_TEMPLATE,
     DEFAULT_CODE_INTERPRETER_PROMPT,
     CODE_INTERPRETER_PYODIDE_PROMPT,
@@ -173,6 +171,46 @@ def _complete_output_timing(item: dict) -> None:
     item["started_at"] = started_at
     item["ended_at"] = ended_at
     item["duration"] = max(0, int(ended_at - started_at))
+
+
+def _merge_output_item_timing(
+    item: dict, previous_item: dict | None = None, *, complete: bool = False
+) -> dict:
+    item = item.copy()
+    previous_item = previous_item or {}
+
+    if item.get("type") != "reasoning":
+        return item
+
+    def numeric_values(key: str) -> list[float]:
+        values = []
+        for source in (previous_item, item):
+            try:
+                value = float(source.get(key))
+            except (TypeError, ValueError):
+                continue
+            values.append(value)
+        return values
+
+    started_at = numeric_values("started_at")
+    ended_at = numeric_values("ended_at")
+    durations = numeric_values("duration")
+
+    item["started_at"] = min(started_at) if started_at else time.time()
+    if complete and not ended_at:
+        ended_at.append(time.time())
+    if ended_at:
+        item["ended_at"] = max(ended_at)
+        durations.append(max(0, item["ended_at"] - item["started_at"]))
+    if durations:
+        item["duration"] = max(0, int(max(durations)))
+
+    if complete:
+        if item.get("duration") is None:
+            _complete_output_timing(item)
+        item["status"] = "completed"
+
+    return item
 
 
 def _split_tool_calls(
@@ -683,7 +721,11 @@ def handle_responses_streaming_event(
         item = data.get("item", {})
         if item:
             new_output = list(current_output)
-            new_output.append(item)
+            if new_output and new_output[-1].get("type") == "reasoning":
+                new_output[-1] = _merge_output_item_timing(
+                    new_output[-1], complete=True
+                )
+            new_output.append(_merge_output_item_timing(item))
             return new_output, None
         return current_output, None
 
@@ -850,6 +892,24 @@ def handle_responses_streaming_event(
 
             return new_output, None
 
+    elif event_type == "response.output_item.done":
+        item = data.get("item")
+        output_index = data.get("output_index", len(current_output) - 1)
+
+        new_output = list(current_output)
+        previous_item = (
+            current_output[output_index]
+            if 0 <= output_index < len(current_output)
+            else None
+        )
+        if item and 0 <= output_index < len(current_output):
+            new_output[output_index] = _merge_output_item_timing(
+                item, previous_item, complete=True
+            )
+        elif item:
+            new_output.append(_merge_output_item_timing(item, complete=True))
+        return new_output, {}
+
     elif event_type.startswith("response.") and event_type.endswith(".done"):
         # Delta Events: response.content_part.done, response.text.done, etc.
         parts = event_type.split(".")
@@ -898,12 +958,8 @@ def handle_responses_streaming_event(
                             return new_output, {}
                 return current_output, None
 
-            # 2. Skip Output Item done (handled specifically below)
-            if type_name == "output_item":
-                pass
-
-            # 3. Generic Field Done (text.done, audio.done)
-            elif type_name not in ["completed", "failed"]:
+            # 2. Generic Field Done (text.done, audio.done)
+            if type_name not in ["completed", "failed"]:
                 output_index = data.get("output_index", len(current_output) - 1)
                 if current_output and 0 <= output_index < len(current_output):
 
@@ -948,24 +1004,32 @@ def handle_responses_streaming_event(
 
         return current_output, None
 
-    elif event_type == "response.output_item.done":
-        # Delta Event: Output item complete
-        item = data.get("item")
-        output_index = data.get("output_index", len(current_output) - 1)
-
-        new_output = list(current_output)
-        if item and 0 <= output_index < len(current_output):
-            new_output[output_index] = item
-        elif item:
-            new_output.append(item)
-        return new_output, {}
-
     elif event_type == "response.completed":
         # State Machine Event: Completed
         response_data = data.get("response", {})
         final_output = response_data.get("output")
 
-        new_output = final_output if final_output is not None else current_output
+        new_output = final_output if final_output else current_output
+
+        previous_items_by_id = {
+            item.get("id"): item
+            for item in current_output
+            if isinstance(item, dict) and item.get("id")
+        }
+        new_output = [
+            _merge_output_item_timing(
+                item,
+                previous_items_by_id.get(item.get("id"))
+                or (
+                    current_output[index]
+                    if index < len(current_output)
+                    and current_output[index].get("type") == item.get("type")
+                    else None
+                ),
+                complete=item.get("type") == "reasoning",
+            )
+            for index, item in enumerate(new_output)
+        ]
 
         # Ensure reasoning items are marked as completed in the final output
         if new_output:
@@ -1559,7 +1623,7 @@ def add_file_context(messages: list, chat_id: str, user) -> list:
     """
     Add file URLs to messages for native function calling.
     """
-    if not chat_id or chat_id.startswith("local:"):
+    if not is_saved_chat_id(chat_id):
         return messages
 
     chat = Chats.get_chat_by_id_and_user_id(chat_id, user.id)
@@ -1720,51 +1784,16 @@ async def chat_completion_files_handler(
     return body, {"sources": sources}
 def apply_params_to_form_data(form_data, model):
     params = form_data.pop("params", {})
-    custom_params = params.pop("custom_params", {})
+    form_data = apply_model_params_to_body_openai(params, form_data)
 
-    open_webui_params = {
-        "stream_response": bool,
-        "stream_delta_chunk_size": int,
-        "function_calling": str,
-        "reasoning_tags": list,
-        "system": str,
-    }
+    if "logit_bias" in form_data and form_data["logit_bias"] is not None:
+        try:
+            logit_bias = convert_logit_bias_input_to_json(form_data["logit_bias"])
 
-    for key in list(params.keys()):
-        if key in open_webui_params:
-            del params[key]
-
-    if custom_params:
-        # Attempt to parse custom_params if they are strings
-        for key, value in custom_params.items():
-            if isinstance(value, str):
-                try:
-                    # Attempt to parse the string as JSON
-                    custom_params[key] = json.loads(value)
-                except json.JSONDecodeError:
-                    # If it fails, keep the original string
-                    pass
-
-        # If custom_params are provided, merge them into params
-        params = deep_update(params, custom_params)
-
-    if model.get("owned_by") == "ollama":
-        # Ollama specific parameters
-        form_data["options"] = params
-    else:
-        if isinstance(params, dict):
-            for key, value in params.items():
-                if value is not None:
-                    form_data[key] = value
-
-        if "logit_bias" in params and params["logit_bias"] is not None:
-            try:
-                logit_bias = convert_logit_bias_input_to_json(params["logit_bias"])
-
-                if logit_bias:
-                    form_data["logit_bias"] = json.loads(logit_bias)
-            except Exception as e:
-                log.exception(f"Error parsing logit_bias: {e}")
+            if logit_bias:
+                form_data["logit_bias"] = json.loads(logit_bias)
+        except Exception as e:
+            log.exception(f"Error parsing logit_bias: {e}")
 
     return form_data
 
@@ -1793,12 +1822,15 @@ async def convert_url_images_to_base64(form_data):
                 base64_data = await asyncio.to_thread(
                     get_image_base64_from_url, image_url
                 )
-                new_content.append(
-                    {
-                        "type": "image_url",
-                        "image_url": {"url": base64_data},
-                    }
-                )
+                if base64_data:
+                    new_content.append(
+                        {
+                            "type": "image_url",
+                            "image_url": {"url": base64_data},
+                        }
+                    )
+                else:
+                    new_content.append(item)
             except Exception as e:
                 log.debug(f"Error converting image URL to base64: {e}")
                 new_content.append(item)
@@ -1825,7 +1857,16 @@ def load_messages_from_db(chat_id: str, message_id: str) -> Optional[list[dict]]
         {
             k: v
             for k, v in msg.items()
-            if k in ("role", "content", "output", "files", "provider_response_id")
+            if k
+            in (
+                "id",
+                "role",
+                "content",
+                "output",
+                "files",
+                "provider_response_id",
+                "usage",
+            )
         }
         for msg in db_messages
     ]
@@ -1861,9 +1902,8 @@ def process_messages_with_output(messages: list[dict]) -> list[dict]:
 
 
 async def process_chat_payload(request, form_data, user, metadata, model):
-    # Pipeline Inlet -> Filter Inlet -> Chat Web Search -> Chat Image Generation
-    # -> Chat Code Interpreter (Form Data Update) -> (Default) Chat Tools Function Calling
-    # -> Chat Files
+    # Filter Inlet -> Chat Web Search -> Chat Image Generation -> Chat Code Interpreter
+    # (Form Data Update) -> (Default) Chat Tools Function Calling -> Chat Files
 
     form_data = apply_params_to_form_data(form_data, model)
     log.debug(f"form_data: {form_data}")
@@ -1879,7 +1919,7 @@ async def process_chat_payload(request, form_data, user, metadata, model):
         )
     )
 
-    if chat_id and parent_message_id and not chat_id.startswith("local:"):
+    if is_saved_chat_id(chat_id) and parent_message_id:
         db_messages = load_messages_from_db(chat_id, parent_message_id)
         if db_messages:
             system_message = get_system_message(form_data.get("messages", []))
@@ -1921,7 +1961,7 @@ async def process_chat_payload(request, form_data, user, metadata, model):
             form_data = apply_system_prompt_to_body(
                 system_message.get("content"), form_data, metadata, user, replace=True
             )  # Required to handle system prompt variables
-        except:
+        except Exception:
             pass
 
     form_data = await convert_url_images_to_base64(form_data)
@@ -1963,7 +2003,7 @@ async def process_chat_payload(request, form_data, user, metadata, model):
     # Check if the request has chat_id and is inside of a folder
     # Uses lightweight column query — only fetches folder_id, not the full chat JSON blob
     chat_id = metadata.get("chat_id", None)
-    if chat_id and user:
+    if is_saved_chat_id(chat_id) and user:
         folder_id = Chats.get_chat_folder_id(chat_id, user.id)
         if folder_id:
             folder = Folders.get_folder_by_id_and_user_id(folder_id, user.id)
@@ -1985,14 +2025,6 @@ async def process_chat_payload(request, form_data, user, metadata, model):
                         metadata["folder_knowledge"] = folder.data["files"]
 
     variables = form_data.pop("variables", None)
-
-    # Process the form_data through the pipeline
-    try:
-        form_data = await process_pipeline_inlet_filter(
-            request, form_data, user, models
-        )
-    except Exception as e:
-        raise e
 
     try:
         filter_ids = get_sorted_filter_ids(
@@ -2016,18 +2048,6 @@ async def process_chat_payload(request, form_data, user, metadata, model):
     native_provider_tools = model_api_type in {"responses", "anthropic", "gemini"}
     payload_tools = form_data.get("tools", None)
     if features:
-        if "voice" in features and features["voice"]:
-            if request.app.state.config.VOICE_MODE_PROMPT_TEMPLATE != None:
-                if request.app.state.config.VOICE_MODE_PROMPT_TEMPLATE != "":
-                    template = request.app.state.config.VOICE_MODE_PROMPT_TEMPLATE
-                else:
-                    template = DEFAULT_VOICE_MODE_PROMPT_TEMPLATE
-
-                form_data["messages"] = add_or_update_system_message(
-                    template,
-                    form_data["messages"],
-                )
-
         if "web_search" in features and features["web_search"]:
             if native_provider_tools:
                 append_native_web_search_tool(form_data)
@@ -2674,7 +2694,7 @@ async def background_tasks_handler(ctx):
     message = None
     messages = []
 
-    if "chat_id" in metadata and not metadata["chat_id"].startswith("local:"):
+    if is_saved_chat_id(metadata.get("chat_id")):
         messages_map = Chats.get_messages_map_by_chat_id(metadata["chat_id"])
         message = messages_map.get(metadata["message_id"]) if messages_map else None
 
@@ -2719,9 +2739,9 @@ async def background_tasks_handler(ctx):
 
     if message and "model" in message:
         if tasks and messages:
-            if not metadata.get("chat_id", "").startswith(
-                "local:"
-            ):  # Only update titles for non-temp chats
+            if is_saved_chat_id(
+                metadata.get("chat_id")
+            ):  # Only update titles for saved chats
                 if TASKS.TITLE_GENERATION in tasks:
                     user_message = get_last_user_message(messages)
                     if user_message and len(user_message) > 100:
@@ -2803,6 +2823,9 @@ async def non_streaming_chat_response_handler(response, ctx):
     if response_data is None:
         return response
 
+    chat_id = metadata.get("chat_id") or ""
+    save_to_chat = is_saved_chat_id(chat_id)
+
     if event_emitter:
         try:
             if "error" in response_data:
@@ -2813,13 +2836,14 @@ async def non_streaming_chat_response_handler(response, ctx):
                 else:
                     error = str(error)
 
-                Chats.upsert_message_to_chat_by_id_and_message_id(
-                    metadata["chat_id"],
-                    metadata["message_id"],
-                    {
-                        "error": {"content": error},
-                    },
-                )
+                if save_to_chat:
+                    Chats.upsert_message_to_chat_by_id_and_message_id(
+                        metadata["chat_id"],
+                        metadata["message_id"],
+                        {
+                            "error": {"content": error},
+                        },
+                    )
                 if isinstance(error, str) or isinstance(error, dict):
                     await event_emitter(
                         {
@@ -2828,7 +2852,7 @@ async def non_streaming_chat_response_handler(response, ctx):
                         }
                     )
 
-            if "selected_model_id" in response_data:
+            if "selected_model_id" in response_data and save_to_chat:
                 Chats.upsert_message_to_chat_by_id_and_message_id(
                     metadata["chat_id"],
                     metadata["message_id"],
@@ -2838,10 +2862,13 @@ async def non_streaming_chat_response_handler(response, ctx):
                 )
 
             choices = response_data.get("choices", [])
-            if choices and choices[0].get("message", {}).get("content"):
-                content = response_data["choices"][0]["message"]["content"]
+            response_output = response_data.get("output")
+            content = (
+                choices[0].get("message", {}).get("content") if choices else ""
+            )
 
-                if content:
+            if choices or response_output:
+                if content or response_output:
                     await event_emitter(
                         {
                             "type": "chat:completion",
@@ -2849,11 +2876,14 @@ async def non_streaming_chat_response_handler(response, ctx):
                         }
                     )
 
-                    title = Chats.get_chat_title_by_id(metadata["chat_id"])
+                    title = (
+                        Chats.get_chat_title_by_id(metadata["chat_id"])
+                        if save_to_chat
+                        else ""
+                    )
 
                     # Use output from backend if provided (OR-compliant backends),
                     # otherwise generate from response content
-                    response_output = response_data.get("output")
                     if not response_output:
                         response_output = [
                             {
@@ -2876,7 +2906,7 @@ async def non_streaming_chat_response_handler(response, ctx):
                         ),
                         add_download_links=True,
                     )
-                    if response_output_changed:
+                    if response_output_changed or not content:
                         content = serialize_output(response_output)
 
                     await event_emitter(
@@ -2895,24 +2925,26 @@ async def non_streaming_chat_response_handler(response, ctx):
                     usage = normalize_usage(response_data.get("usage", {}) or {})
                     provider_response_id = response_data.get("provider_response_id")
 
-                    Chats.upsert_message_to_chat_by_id_and_message_id(
-                        metadata["chat_id"],
-                        metadata["message_id"],
-                        {
-                            "role": "assistant",
-                            "content": content,
-                            "output": response_output,
-                            **(
-                                {"provider_response_id": provider_response_id}
-                                if provider_response_id
-                                else {}
-                            ),
-                            **({"usage": usage} if usage else {}),
-                        },
-                    )
+                    if save_to_chat:
+                        Chats.upsert_message_to_chat_by_id_and_message_id(
+                            metadata["chat_id"],
+                            metadata["message_id"],
+                            {
+                                "done": True,
+                                "role": "assistant",
+                                "content": content,
+                                "output": response_output,
+                                **(
+                                    {"provider_response_id": provider_response_id}
+                                    if provider_response_id
+                                    else {}
+                                ),
+                                **({"usage": usage} if usage else {}),
+                            },
+                        )
 
                     # Send a webhook notification if the user is not active
-                    if not Users.is_user_active(user.id):
+                    if save_to_chat and not Users.is_user_active(user.id):
                         webhook_url = Users.get_user_webhook_url_by_id(user.id)
                         if webhook_url:
                             await post_webhook(
@@ -2957,6 +2989,8 @@ async def streaming_chat_response_handler(response, ctx):
 
     event_emitter = ctx["event_emitter"]
     event_caller = ctx["event_caller"]
+    chat_id = metadata.get("chat_id") or ""
+    save_to_chat = is_saved_chat_id(chat_id)
 
     extra_params = {
         "__event_emitter__": event_emitter,
@@ -3043,7 +3077,7 @@ async def streaming_chat_response_handler(response, ctx):
                         if match:
                             try:
                                 attr_content = match.group(1) if match.group(1) else ""
-                            except:
+                            except Exception:
                                 attr_content = ""
 
                             attributes = extract_attributes(attr_content)
@@ -3228,8 +3262,12 @@ async def streaming_chat_response_handler(response, ctx):
 
                 return output, end_flag
 
-            message = Chats.get_message_by_id_and_message_id(
-                metadata["chat_id"], metadata["message_id"]
+            message = (
+                Chats.get_message_by_id_and_message_id(
+                    metadata["chat_id"], metadata["message_id"]
+                )
+                if save_to_chat
+                else None
             )
 
             tool_calls = []
@@ -3243,11 +3281,12 @@ async def streaming_chat_response_handler(response, ctx):
             except Exception as e:
                 pass
 
-            content = (
+            initial_content = (
                 message.get("content", "")
                 if message
                 else last_assistant_message if last_assistant_message else ""
             )
+            content_parts = [initial_content] if initial_content else []
 
             # Initialize output: use existing from message if continuing, else create new
             existing_output = message.get("output") if message else None
@@ -3255,14 +3294,16 @@ async def streaming_chat_response_handler(response, ctx):
                 output = existing_output
             else:
                 # Only create an initial message item if there is content to initialize with
-                if content:
+                if initial_content:
                     output = [
                         {
                             "type": "message",
                             "id": output_id("msg"),
                             "status": "in_progress",
                             "role": "assistant",
-                            "content": [{"type": "output_text", "text": content}],
+                            "content": [
+                                {"type": "output_text", "text": initial_content}
+                            ],
                         }
                     ]
                 else:
@@ -3306,21 +3347,23 @@ async def streaming_chat_response_handler(response, ctx):
                     )
 
                     # Save message in the database
-                    Chats.upsert_message_to_chat_by_id_and_message_id(
-                        metadata["chat_id"],
-                        metadata["message_id"],
-                        {
-                            **event,
-                        },
-                    )
+                    if save_to_chat:
+                        Chats.upsert_message_to_chat_by_id_and_message_id(
+                            metadata["chat_id"],
+                            metadata["message_id"],
+                            {
+                                **event,
+                            },
+                        )
 
                 async def stream_body_handler(response, form_data):
-                    nonlocal content
+                    nonlocal content_parts
                     nonlocal usage
                     nonlocal output
                     nonlocal provider_response_id
 
                     response_tool_calls = []
+                    call_usage = None
 
                     delta_count = 0
                     delta_chunk_size = max(
@@ -3393,13 +3436,14 @@ async def streaming_chat_response_handler(response, ctx):
 
                                 if "selected_model_id" in data:
                                     model_id = data["selected_model_id"]
-                                    Chats.upsert_message_to_chat_by_id_and_message_id(
-                                        metadata["chat_id"],
-                                        metadata["message_id"],
-                                        {
-                                            "selectedModelId": model_id,
-                                        },
-                                    )
+                                    if save_to_chat:
+                                        Chats.upsert_message_to_chat_by_id_and_message_id(
+                                            metadata["chat_id"],
+                                            metadata["message_id"],
+                                            {
+                                                "selectedModelId": model_id,
+                                            },
+                                        )
                                     await event_emitter(
                                         {
                                             "type": "chat:completion",
@@ -3426,8 +3470,11 @@ async def streaming_chat_response_handler(response, ctx):
                                         if isinstance(
                                             response_metadata.get("usage"), dict
                                         ):
-                                            usage = normalize_usage(
+                                            call_usage = normalize_usage(
                                                 response_metadata["usage"]
+                                            )
+                                            response_metadata["usage"] = merge_usage(
+                                                usage, call_usage
                                             )
                                         if response_metadata.get("provider_response_id"):
                                             provider_response_id = response_metadata.get(
@@ -3453,12 +3500,14 @@ async def streaming_chat_response_handler(response, ctx):
                                         data.get("timings", {})
                                     )  # llama.cpp
                                     if raw_usage:
-                                        usage = normalize_usage(raw_usage)
+                                        call_usage = normalize_usage(raw_usage)
                                         await event_emitter(
                                             {
                                                 "type": "chat:completion",
                                                 "data": {
-                                                    "usage": usage,
+                                                    "usage": merge_usage(
+                                                        usage, call_usage
+                                                    ),
                                                 },
                                             }
                                         )
@@ -3614,19 +3663,22 @@ async def streaming_chat_response_handler(response, ctx):
                                             {"type": "image", "url": url}
                                             for url in image_urls
                                         ]
-                                        message_files = Chats.add_message_files_by_id_and_message_id(
-                                            metadata["chat_id"],
-                                            metadata["message_id"],
-                                            image_file_list,
-                                        )
-                                        if message_files is None:
-                                            message_files = image_file_list
+                                        message_files = image_file_list
+                                        if save_to_chat:
+                                            message_files = Chats.add_message_files_by_id_and_message_id(
+                                                metadata["chat_id"],
+                                                metadata["message_id"],
+                                                image_file_list,
+                                            )
+                                            if message_files is None:
+                                                message_files = image_file_list
 
                                         await event_emitter(
                                             {
                                                 "type": "files",
                                                 "data": {"files": message_files},
-                                            }
+                                            },
+                                            persist=False,
                                         )
                                         if append_image_urls_to_output(
                                             output, image_urls
@@ -3734,7 +3786,9 @@ async def streaming_chat_response_handler(response, ctx):
                                             user,
                                         )
 
-                                        content = f"{content}{value}"
+                                        content_parts.append(
+                                            value if isinstance(value, str) else f"{value}"
+                                        )
 
                                         # Check if we're inside a tag-based block
                                         # (reasoning, code_interpreter, or solution).
@@ -3867,7 +3921,7 @@ async def streaming_chat_response_handler(response, ctx):
                                             if end:
                                                 break
 
-                                        if ENABLE_REALTIME_CHAT_SAVE:
+                                        if ENABLE_REALTIME_CHAT_SAVE and save_to_chat:
                                             # Save message in the database
                                             Chats.upsert_message_to_chat_by_id_and_message_id(
                                                 metadata["chat_id"],
@@ -3931,6 +3985,13 @@ async def streaming_chat_response_handler(response, ctx):
                             if reasoning_item.get("ended_at") is None:
                                 _complete_output_timing(reasoning_item)
                                 reasoning_item["status"] = "completed"
+
+                    # A provider usage event and WanglabAI's cost-enriched
+                    # usage event can both describe this same request. Keep
+                    # the latest within one request, then add it once to the
+                    # totals accumulated across native tool-call retries.
+                    if call_usage:
+                        usage = merge_usage(usage, call_usage)
 
                     if response_tool_calls:
                         tool_calls.append(_split_tool_calls(response_tool_calls))
@@ -4424,7 +4485,7 @@ async def streaming_chat_response_handler(response, ctx):
 
                 # When realtime save is on, DB may already contain raw/base64 URLs
                 # from streaming chunks. Re-save the normalized final content.
-                if ENABLE_REALTIME_CHAT_SAVE and (
+                if save_to_chat and ENABLE_REALTIME_CHAT_SAVE and (
                     output_changed or provider_response_id
                 ):
                     Chats.upsert_message_to_chat_by_id_and_message_id(
@@ -4441,7 +4502,12 @@ async def streaming_chat_response_handler(response, ctx):
                         },
                     )
 
-                title = Chats.get_chat_title_by_id(metadata["chat_id"])
+                content = "".join(content_parts)
+                title = (
+                    Chats.get_chat_title_by_id(metadata["chat_id"])
+                    if save_to_chat
+                    else ""
+                )
                 timing_usage = {
                     "total_time_ms": max(
                         0, round((time.perf_counter() - response_started_at) * 1000)
@@ -4469,12 +4535,13 @@ async def streaming_chat_response_handler(response, ctx):
                     ),
                 }
 
-                if not ENABLE_REALTIME_CHAT_SAVE:
+                if save_to_chat and not ENABLE_REALTIME_CHAT_SAVE:
                     # Save message in the database
                     Chats.upsert_message_to_chat_by_id_and_message_id(
                         metadata["chat_id"],
                         metadata["message_id"],
                         {
+                            "done": True,
                             "content": serialize_output(output),
                             "output": output,
                             **({"usage": usage} if usage else {}),
@@ -4485,11 +4552,12 @@ async def streaming_chat_response_handler(response, ctx):
                             ),
                         },
                     )
-                elif usage or provider_response_id:
+                elif save_to_chat and (usage or provider_response_id):
                     Chats.upsert_message_to_chat_by_id_and_message_id(
                         metadata["chat_id"],
                         metadata["message_id"],
                         {
+                            "done": True,
                             **({"usage": usage} if usage else {}),
                             **(
                                 {"provider_response_id": provider_response_id}
@@ -4500,7 +4568,7 @@ async def streaming_chat_response_handler(response, ctx):
                     )
 
                 # Send a webhook notification if the user is not active
-                if not Users.is_user_active(user.id):
+                if save_to_chat and not Users.is_user_active(user.id):
                     webhook_url = Users.get_user_webhook_url_by_id(user.id)
                     if webhook_url:
                         await post_webhook(
@@ -4527,15 +4595,19 @@ async def streaming_chat_response_handler(response, ctx):
                 log.warning("Task was cancelled!")
                 await event_emitter({"type": "chat:tasks:cancel"})
 
-                if not ENABLE_REALTIME_CHAT_SAVE:
-                    # Save message in the database
+                if save_to_chat:
+                    cancelled_state = {"done": True}
+                    if not ENABLE_REALTIME_CHAT_SAVE:
+                        cancelled_state.update(
+                            {
+                                "content": serialize_output(output),
+                                "output": output,
+                            }
+                        )
                     Chats.upsert_message_to_chat_by_id_and_message_id(
                         metadata["chat_id"],
                         metadata["message_id"],
-                        {
-                            "content": serialize_output(output),
-                            "output": output,
-                        },
+                        cancelled_state,
                     )
 
             if response.background is not None:

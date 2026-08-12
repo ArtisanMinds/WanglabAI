@@ -10,6 +10,7 @@ import redis
 from open_webui.env import (
     REDIS_CLUSTER,
     REDIS_SOCKET_CONNECT_TIMEOUT,
+    REDIS_SOCKET_TIMEOUT,
     REDIS_SENTINEL_HOSTS,
     REDIS_SENTINEL_MAX_RETRY_COUNT,
     REDIS_SENTINEL_PORT,
@@ -182,6 +183,7 @@ def get_redis_connection(
     cache_key = (
         redis_url,
         tuple(redis_sentinels) if redis_sentinels else (),
+        redis_cluster,
         async_mode,
         decode_responses,
     )
@@ -190,6 +192,9 @@ def get_redis_connection(
         return _CONNECTION_CACHE[cache_key]
 
     connection = None
+    socket_options = {}
+    if REDIS_SOCKET_TIMEOUT:
+        socket_options["socket_timeout"] = REDIS_SOCKET_TIMEOUT
 
     if async_mode:
         import redis.asyncio as redis
@@ -205,6 +210,7 @@ def get_redis_connection(
                 password=redis_config["password"],
                 decode_responses=decode_responses,
                 socket_connect_timeout=REDIS_SOCKET_CONNECT_TIMEOUT,
+                **socket_options,
             )
             connection = SentinelRedisProxy(
                 sentinel,
@@ -215,10 +221,12 @@ def get_redis_connection(
             if not redis_url:
                 raise ValueError("Redis URL must be provided for cluster mode.")
             return redis.cluster.RedisCluster.from_url(
-                redis_url, decode_responses=decode_responses
+                redis_url, decode_responses=decode_responses, **socket_options
             )
         elif redis_url:
-            connection = redis.from_url(redis_url, decode_responses=decode_responses)
+            connection = redis.from_url(
+                redis_url, decode_responses=decode_responses, **socket_options
+            )
     else:
         import redis
 
@@ -232,6 +240,7 @@ def get_redis_connection(
                 password=redis_config["password"],
                 decode_responses=decode_responses,
                 socket_connect_timeout=REDIS_SOCKET_CONNECT_TIMEOUT,
+                **socket_options,
             )
             connection = SentinelRedisProxy(
                 sentinel,
@@ -242,11 +251,11 @@ def get_redis_connection(
             if not redis_url:
                 raise ValueError("Redis URL must be provided for cluster mode.")
             return redis.cluster.RedisCluster.from_url(
-                redis_url, decode_responses=decode_responses
+                redis_url, decode_responses=decode_responses, **socket_options
             )
         elif redis_url:
             connection = redis.Redis.from_url(
-                redis_url, decode_responses=decode_responses
+                redis_url, decode_responses=decode_responses, **socket_options
             )
 
     _CONNECTION_CACHE[cache_key] = connection

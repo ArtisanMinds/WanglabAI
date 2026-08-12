@@ -105,6 +105,7 @@
 				}
 				connected = true;
 				connecting = false;
+				term?.focus();
 				// Send initial resize
 				if (term && ws) {
 					ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
@@ -225,6 +226,8 @@
 				ws.send(buffer);
 			}
 		});
+
+		term.attachCustomKeyEventHandler(() => true);
 
 		// Handle resize
 		term.onResize(({ cols, rows }) => {

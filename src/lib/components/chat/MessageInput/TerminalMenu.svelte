@@ -1,6 +1,5 @@
 <script lang="ts">
 	import { getContext } from 'svelte';
-	import { goto } from '$app/navigation';
 	import { DropdownMenu } from 'bits-ui';
 	import { flyAndScale } from '$lib/utils/transitions';
 
@@ -134,7 +133,7 @@
 									aria-label={$i18n.t('Add Terminal')}
 									on:click|stopPropagation={() => {
 										show = false;
-										showSettings.set(true);
+										showSettings.set('tools');
 								}}
 							>
 								<svg
@@ -206,7 +205,7 @@
 									aria-label={$i18n.t('Add Terminal')}
 									on:click|stopPropagation={() => {
 										show = false;
-										goto('/admin/settings/integrations');
+										showSettings.set('admin:integrations');
 									}}
 								>
 									<svg

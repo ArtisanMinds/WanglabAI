@@ -343,18 +343,36 @@
 		fileLoading = false;
 	};
 
+	const downloadingPaths = new Set<string>();
+
 	const downloadFile = async (path: string) => {
 		const terminal = selectedTerminal;
 		if (!terminal) return;
 
-		const result = await downloadFileBlob(terminal.url, terminal.key, path);
-		if (!result) return;
-		const url = URL.createObjectURL(result.blob);
-		const a = document.createElement('a');
-		a.href = url;
-		a.download = result.filename;
-		a.click();
-		URL.revokeObjectURL(url);
+		const downloadKey = `${terminal.url}\0${path}`;
+		if (downloadingPaths.has(downloadKey)) return;
+
+		downloadingPaths.add(downloadKey);
+		const toastId = toast.loading($i18n.t('Preparing download...'));
+		try {
+			const result = await downloadFileBlob(terminal.url, terminal.key, path);
+			if (!result) {
+				toast.error($i18n.t('Download failed'));
+				return;
+			}
+			const url = URL.createObjectURL(result.blob);
+			const a = document.createElement('a');
+			a.href = url;
+			a.download = result.filename;
+			a.click();
+			URL.revokeObjectURL(url);
+		} catch (error) {
+			console.error('Download failed:', error);
+			toast.error($i18n.t('Download failed'));
+		} finally {
+			toast.dismiss(toastId);
+			downloadingPaths.delete(downloadKey);
+		}
 	};
 
 	// ── Drag-and-drop upload ─────────────────────────────────────────────

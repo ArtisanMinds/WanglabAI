@@ -38,9 +38,6 @@ export const DEFAULT_PERMISSIONS = {
 		edit: true,
 		share: true,
 		export: true,
-		stt: true,
-		tts: true,
-		call: true,
 		multiple_models: true
 	},
 	features: {

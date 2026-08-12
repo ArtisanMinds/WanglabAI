@@ -214,7 +214,7 @@
 
 							<div class="flex-1">
 								<input
-									class="w-full text-sm dark:text-gray-300 dark:placeholder:text-gray-300 bg-transparent outline-hidden"
+									class="w-full text-sm dark:text-gray-300 dark:placeholder:text-gray-300 bg-transparent outline-hidden dark:scheme-dark"
 									type="date"
 									aria-label={$i18n.t('Birth Date')}
 									bind:value={dateOfBirth}

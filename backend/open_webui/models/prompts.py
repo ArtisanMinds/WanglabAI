@@ -564,7 +564,7 @@ class PromptsTable:
                     version_id, db=db
                 )
 
-                if not history_entry:
+                if not history_entry or history_entry.prompt_id != prompt_id:
                     return None
 
                 # Restore prompt content from the snapshot

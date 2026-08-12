@@ -25,7 +25,8 @@
 		selectedFolder,
 		WEBUI_NAME,
 		sidebarWidth,
-		activeChatIds
+		activeChatIds,
+		registerFolderRefreshHandler
 	} from '$lib/stores';
 	import { onMount, getContext, tick, onDestroy } from 'svelte';
 
@@ -70,6 +71,7 @@
 	let shiftKey = false;
 
 	let selectedChatId = null;
+	$: selectedChatId = $chatId || null;
 
 	// Pagination variables
 	let chatListLoading = false;
@@ -194,17 +196,17 @@
 
 		initFolders();
 		await Promise.all([
-			await (async () => {
+			(async () => {
 				console.log('Init tags');
 				const _tags = await getAllTags(localStorage.token);
 				tags.set(_tags);
 			})(),
-			await (async () => {
+			(async () => {
 				console.log('Init pinned chats');
 				const _pinnedChats = await getPinnedChatList(localStorage.token);
 				pinnedChats.set(_pinnedChats);
 			})(),
-			await (async () => {
+			(async () => {
 				console.log('Init chat list');
 				const _chats = await getChatList(localStorage.token, $currentChatPage);
 				await chats.set(_chats);
@@ -481,6 +483,19 @@
 
 		const socketInstance = $socket;
 		socketInstance?.on('events', chatActiveEventHandler);
+		const unregisterFolderRefreshHandler = registerFolderRefreshHandler((folderId, chat) => {
+			if (folderId) {
+				if (chat) {
+					return folderRegistry[folderId]?.upsertChat?.(chat);
+				}
+
+				return folderRegistry[folderId]?.setFolderItems?.();
+			}
+
+			return Promise.all(
+				Object.values(folderRegistry).map((folder: any) => folder?.setFolderItems?.())
+			);
+		});
 
 		return () => {
 			unsubscribers.forEach((unsubscriber) => unsubscriber());
@@ -501,6 +516,7 @@
 			}
 
 			socketInstance?.off('events', chatActiveEventHandler);
+			unregisterFolderRefreshHandler();
 		};
 	});
 
@@ -708,7 +724,7 @@
 					</div>
 				{/if}
 
-				{#if $user?.role === 'admin' || $user?.permissions?.workspace?.models || $user?.permissions?.workspace?.prompts || $user?.permissions?.workspace?.tools}
+				{#if $user?.role === 'admin' || $user?.permissions?.workspace?.models || $user?.permissions?.workspace?.prompts || $user?.permissions?.workspace?.tools || $user?.permissions?.workspace?.skills}
 					<div class="">
 						<Tooltip content={$i18n.t('Workspace')} placement="right">
 							<a
@@ -933,7 +949,7 @@
 						</div>
 					{/if}
 
-					{#if $user?.role === 'admin' || $user?.permissions?.workspace?.models || $user?.permissions?.workspace?.prompts || $user?.permissions?.workspace?.tools}
+					{#if $user?.role === 'admin' || $user?.permissions?.workspace?.models || $user?.permissions?.workspace?.prompts || $user?.permissions?.workspace?.tools || $user?.permissions?.workspace?.skills}
 						<div class="px-[0.4375rem] flex justify-center text-gray-800 dark:text-gray-200">
 							<a
 								id="sidebar-workspace-button"
@@ -1075,7 +1091,9 @@
 										}
 									);
 
-									folderRegistry[chat.folder_id]?.setFolderItems();
+									if (res) {
+										folderRegistry[chat.folder_id]?.setFolderItems();
+									}
 								}
 
 								if (chat.pinned) {
@@ -1142,10 +1160,16 @@
 														toast.error(`${error}`);
 														return null;
 													});
+													if (res) {
+														folderRegistry[chat.folder_id]?.setFolderItems();
+													}
 												}
 
 												if (!chat.pinned) {
-													const res = await toggleChatPinnedStatusById(localStorage.token, chat.id);
+													const res = await toggleChatPinnedStatusById(
+														localStorage.token,
+														chat.id
+													);
 												}
 
 												initChatList();

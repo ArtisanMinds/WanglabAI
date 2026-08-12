@@ -95,17 +95,6 @@ def migrate_sqlite(migrator: Migrator, database: pw.Database, *, fake=False):
             table_name = "document"
 
     @migrator.create_model
-    class Modelfile(pw.Model):
-        id = pw.AutoField()
-        tag_name = pw.CharField(max_length=255, unique=True)
-        user_id = pw.CharField(max_length=255)
-        modelfile = pw.TextField()
-        timestamp = pw.BigIntegerField()
-
-        class Meta:
-            table_name = "modelfile"
-
-    @migrator.create_model
     class Prompt(pw.Model):
         id = pw.AutoField()
         command = pw.CharField(max_length=255, unique=True)
@@ -188,17 +177,6 @@ def migrate_external(migrator: Migrator, database: pw.Database, *, fake=False):
             table_name = "document"
 
     @migrator.create_model
-    class Modelfile(pw.Model):
-        id = pw.AutoField()
-        tag_name = pw.CharField(max_length=255, unique=True)
-        user_id = pw.CharField(max_length=255)
-        modelfile = pw.TextField()
-        timestamp = pw.BigIntegerField()
-
-        class Meta:
-            table_name = "modelfile"
-
-    @migrator.create_model
     class Prompt(pw.Model):
         id = pw.AutoField()
         command = pw.CharField(max_length=255, unique=True)
@@ -241,8 +219,6 @@ def rollback(migrator: Migrator, database: pw.Database, *, fake=False):
     migrator.remove_model("tag")
 
     migrator.remove_model("prompt")
-
-    migrator.remove_model("modelfile")
 
     migrator.remove_model("document")
 

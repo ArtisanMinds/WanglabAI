@@ -144,6 +144,7 @@
 	import Typography from '@tiptap/extension-typography';
 	import Highlight from '@tiptap/extension-highlight';
 	import Code from '@tiptap/extension-code';
+	import Italic from '@tiptap/extension-italic';
 	import CodeBlockLowlight from '@tiptap/extension-code-block-lowlight';
 
 	// WORKAROUND: TipTap's default Code mark input rule regex captures the
@@ -160,6 +161,16 @@
 					type: this.type
 				})
 			];
+		}
+	});
+
+	// Message prompts keep literal asterisks while toolbar-applied italic remains available.
+	const PromptItalic = Italic.extend({
+		addInputRules() {
+			return [];
+		},
+		addPasteRules() {
+			return [];
 		}
 	});
 
@@ -718,9 +729,10 @@
 		editor = new Editor({
 			element: element,
 			extensions: [
-				StarterKit.configure({
-					link: link,
-					code: false, // Disabled in favor of FixedCode (see workaround above)
+					StarterKit.configure({
+						link: link,
+						code: false, // Disabled in favor of FixedCode (see workaround above)
+						...(messageInput ? { italic: false } : {}),
 					// When rich text is on, ListKit + CodeBlockLowlight provide these.
 					// Disable StarterKit's equivalents to avoid duplicate extension names.
 					...(richText
@@ -737,8 +749,9 @@
 					// with the Toggle Sidebar shortcut). When rich text is on, the user
 					// can undo strikethrough via the toolbar, so the shortcut is fine.
 					...(richText ? {} : { strike: false })
-				}),
-				FixedCode,
+					}),
+					FixedCode,
+					...(messageInput ? [PromptItalic] : []),
 				...(dragHandle ? [ListItemDragHandle] : []),
 				Placeholder.configure({ placeholder: () => _placeholder, showOnlyWhenEditable: false }),
 				SelectionDecoration,

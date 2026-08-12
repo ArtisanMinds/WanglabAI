@@ -4,12 +4,12 @@
 	export let token;
 	export let done = true;
 
-	let texts = [];
-	$: texts = (token?.raw ?? '').split(' ');
+	$: raw = token?.raw ?? '';
+	$: texts = raw.split(' ');
 </script>
 
 {#if done}
-	{token?.raw}
+	{raw}
 {:else}
 	{#each texts as text}
 		<span class="" transition:fade={{ duration: 100 }}>

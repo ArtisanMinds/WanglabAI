@@ -9,8 +9,6 @@
 	import Database from './Settings/Database.svelte';
 
 	import General from './Settings/General.svelte';
-	import Pipelines from './Settings/Pipelines.svelte';
-	import Audio from './Settings/Audio.svelte';
 	import Interface from './Settings/Interface.svelte';
 	import Models from './Settings/Models.svelte';
 	import Connections from './Settings/Connections.svelte';
@@ -27,10 +25,11 @@
 
 	const i18n = getContext('i18n');
 
-	let selectedTab = 'general';
+	export let selectedTab = 'general';
+	export let contentOnly = false;
 
 	// Get current tab from URL pathname, default to 'general'
-	$: {
+	$: if (!contentOnly) {
 		const pathParts = $page.url.pathname.split('/');
 		const tabFromPath = pathParts[pathParts.length - 1];
 		selectedTab = [
@@ -40,18 +39,16 @@
 			'models',
 			'integrations',
 			'documents',
-			'web',
-			'code-execution',
-			'interface',
-			'audio',
-			'pipelines',
-			'db'
+				'web',
+				'code-execution',
+				'interface',
+				'db'
 		].includes(tabFromPath)
 			? tabFromPath
 			: 'general';
 	}
 
-	$: if (selectedTab) {
+	$: if (!contentOnly && selectedTab) {
 		// scroll to selectedTab
 		scrollToTab(selectedTab);
 	}
@@ -101,7 +98,6 @@
 			route: '/admin/settings/connections',
 			keywords: [
 				'connections',
-				'ollama',
 				'openai',
 				'api',
 				'base url',
@@ -120,8 +116,6 @@
 				'delete',
 				'create',
 				'edit',
-				'modelfile',
-				'gguf',
 				'import',
 				'export'
 			]
@@ -166,29 +160,6 @@
 			]
 		},
 		{
-			id: 'audio',
-			title: 'Audio',
-			route: '/admin/settings/audio',
-			keywords: [
-				'audio',
-				'voice',
-				'speech',
-				'tts',
-				'stt',
-				'whisper',
-				'deepgram',
-				'azure',
-				'openai',
-				'elevenlabs'
-			]
-		},
-		{
-			id: 'pipelines',
-			title: 'Pipelines',
-			route: '/admin/settings/pipelines',
-			keywords: ['pipelines', 'workflows', 'filters', 'valves', 'middleware']
-		},
-		{
 			id: 'db',
 			title: 'Database',
 			route: '/admin/settings/db',
@@ -230,16 +201,18 @@
 		}
 
 		setFilteredSettings();
-		// Scroll to the selected tab on mount
-		scrollToTab(selectedTab);
+		if (!contentOnly) {
+			scrollToTab(selectedTab);
+		}
 	});
 </script>
 
 <div class="flex flex-col lg:flex-row w-full h-full pb-2 lg:space-x-4">
-	<div
-		id="admin-settings-tabs-container"
-		class="tabs mx-[16px] lg:mx-0 lg:px-[16px] flex flex-row overflow-x-auto gap-2.5 max-w-full lg:gap-1 lg:flex-col lg:flex-none lg:w-50 dark:text-gray-200 text-sm font-medium text-left scrollbar-none"
-	>
+	{#if !contentOnly}
+		<div
+			id="admin-settings-tabs-container"
+			class="tabs mx-[16px] lg:mx-0 lg:px-[16px] flex flex-row overflow-x-auto gap-2.5 max-w-full lg:gap-1 lg:flex-col lg:flex-none lg:w-50 dark:text-gray-200 text-sm font-medium text-left scrollbar-none"
+		>
 		<div
 			class="hidden md:flex w-full rounded-full px-2.5 gap-2 bg-gray-100/80 dark:bg-gray-850/80 backdrop-blur-2xl my-1 -mx-1 mt-1.5"
 			id="settings-search"
@@ -266,8 +239,6 @@
 		<!-- {$i18n.t('Web Search')} -->
 		<!-- {$i18n.t('Code Execution')} -->
 		<!-- {$i18n.t('Interface')} -->
-		<!-- {$i18n.t('Audio')} -->
-		<!-- {$i18n.t('Pipelines')} -->
 		<!-- {$i18n.t('Database')} -->
 		{#each filteredSettings as tab (tab.id)}
 			<a
@@ -397,37 +368,6 @@
 								clip-rule="evenodd"
 							/>
 						</svg>
-					{:else if tab.id === 'audio'}
-						<svg
-							xmlns="http://www.w3.org/2000/svg"
-							viewBox="0 0 16 16"
-							fill="currentColor"
-							class="w-4 h-4"
-						>
-							<path
-								d="M7.557 2.066A.75.75 0 0 1 8 2.75v10.5a.75.75 0 0 1-1.248.56L3.59 11H2a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h1.59l3.162-2.81a.75.75 0 0 1 .805-.124ZM12.95 3.05a.75.75 0 1 0-1.06 1.06 5.5 5.5 0 0 1 0 7.78.75.75 0 1 0 1.06 1.06 7 7 0 0 0 0-9.9Z"
-							/>
-							<path
-								d="M10.828 5.172a.75.75 0 1 0-1.06 1.06 2.5 2.5 0 0 1 0 3.536.75.75 0 1 0 1.06 1.06 4 4 0 0 0 0-5.656Z"
-							/>
-						</svg>
-					{:else if tab.id === 'pipelines'}
-						<svg
-							xmlns="http://www.w3.org/2000/svg"
-							viewBox="0 0 24 24"
-							fill="currentColor"
-							class="size-4"
-						>
-							<path
-								d="M11.644 1.59a.75.75 0 0 1 .712 0l9.75 5.25a.75.75 0 0 1 0 1.32l-9.75 5.25a.75.75 0 0 1-.712 0l-9.75-5.25a.75.75 0 0 1 0-1.32l9.75-5.25Z"
-							/>
-							<path
-								d="m3.265 10.602 7.668 4.129a2.25 2.25 0 0 0 2.134 0l7.668-4.13 1.37.739a.75.75 0 0 1 0 1.32l-9.75 5.25a.75.75 0 0 1-.71 0l-9.75-5.25a.75.75 0 0 1 0-1.32l1.37-.738Z"
-							/>
-							<path
-								d="m10.933 19.231-7.668-4.13-1.37.739a.75.75 0 0 0 0 1.32l9.75 5.25c.221.12.489.12.71 0l9.75-5.25a.75.75 0 0 0 0-1.32l-1.37-.738-7.668 4.13a2.25 2.25 0 0 1-2.134-.001Z"
-							/>
-						</svg>
 					{:else if tab.id === 'db'}
 						<svg
 							xmlns="http://www.w3.org/2000/svg"
@@ -448,10 +388,11 @@
 				<div class=" self-center">{$i18n.t(tab.title)}</div>
 			</a>
 		{/each}
-	</div>
+		</div>
+	{/if}
 
 	<div
-		class="flex-1 mt-3 lg:mt-1 px-[16px] lg:pr-[16px] lg:pl-0 overflow-y-scroll scrollbar-hidden"
+		class="flex-1 min-w-0 {contentOnly ? '' : 'mt-3 lg:mt-1 px-[16px] lg:pr-[16px] lg:pl-0'} overflow-y-scroll scrollbar-hidden"
 	>
 		{#if selectedTab === 'general'}
 			<General
@@ -514,20 +455,8 @@
 					toast.success($i18n.t('Settings saved successfully!'));
 				}}
 			/>
-		{:else if selectedTab === 'audio'}
-			<Audio
-				saveHandler={() => {
-					toast.success($i18n.t('Settings saved successfully!'));
-				}}
-			/>
 		{:else if selectedTab === 'db'}
 			<Database
-				saveHandler={() => {
-					toast.success($i18n.t('Settings saved successfully!'));
-				}}
-			/>
-		{:else if selectedTab === 'pipelines'}
-			<Pipelines
 				saveHandler={() => {
 					toast.success($i18n.t('Settings saved successfully!'));
 				}}

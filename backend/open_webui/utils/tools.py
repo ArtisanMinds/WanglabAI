@@ -626,20 +626,29 @@ def get_tool_specs(tool_module: object) -> list[dict]:
     return specs
 
 
-def resolve_schema(schema, components):
+def resolve_schema(schema, components, resolved_schemas=None):
     """
     Recursively resolves a JSON schema using OpenAPI components.
     """
     if not schema:
         return {}
 
+    if resolved_schemas is None:
+        resolved_schemas = set()
+
     if "$ref" in schema:
         ref_path = schema["$ref"]
+        schema_name = ref_path.split("/")[-1]
+
+        if schema_name in resolved_schemas:
+            return {}
+
         ref_parts = ref_path.strip("#/").split("/")
         resolved = components
         for part in ref_parts[1:]:  # Skip the initial 'components'
             resolved = resolved.get(part, {})
-        return resolve_schema(resolved, components)
+        # Track references per path so sibling references still resolve fully.
+        return resolve_schema(resolved, components, resolved_schemas | {schema_name})
 
     resolved_schema = copy.deepcopy(schema)
 
@@ -647,11 +656,20 @@ def resolve_schema(schema, components):
     if "properties" in resolved_schema:
         for prop, prop_schema in resolved_schema["properties"].items():
             resolved_schema["properties"][prop] = resolve_schema(
-                prop_schema, components
+                prop_schema, components, resolved_schemas
             )
 
     if "items" in resolved_schema:
-        resolved_schema["items"] = resolve_schema(resolved_schema["items"], components)
+        resolved_schema["items"] = resolve_schema(
+            resolved_schema["items"], components, resolved_schemas
+        )
+
+    for keyword in ("oneOf", "anyOf", "allOf"):
+        if keyword in resolved_schema and isinstance(resolved_schema[keyword], list):
+            resolved_schema[keyword] = [
+                resolve_schema(inner, components, resolved_schemas)
+                for inner in resolved_schema[keyword]
+            ]
 
     return resolved_schema
 

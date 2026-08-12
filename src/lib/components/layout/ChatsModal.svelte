@@ -37,6 +37,7 @@
 
 	$: void emptyPlaceholder;
 	export let readOnly = false;
+	export let count: number | null = null;
 
 	export let query = '';
 
@@ -88,7 +89,12 @@
 <Modal size="lg" bind:show>
 	<div>
 		<div class=" flex justify-between dark:text-gray-300 px-5 pt-4 pb-1">
-			<div class=" text-lg font-medium self-center">{title}</div>
+			<div class="flex items-center gap-2 text-lg font-medium self-center">
+				<div>{title}</div>
+				{#if count !== null}
+					<div class="text-gray-500 dark:text-gray-500">{count}</div>
+				{/if}
+			</div>
 			<button
 				class="self-center"
 				type="button"

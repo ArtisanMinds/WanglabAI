@@ -2,10 +2,8 @@ import json
 import logging
 import os
 import shutil
-import socket
 import base64
 import copy
-from concurrent.futures import ThreadPoolExecutor
 import redis
 
 from datetime import datetime
@@ -1005,96 +1003,6 @@ ENABLE_DIRECT_CONNECTIONS = PersistentConfig(
 )
 
 ####################################
-# OLLAMA_BASE_URL
-####################################
-
-ENABLE_OLLAMA_API = PersistentConfig(
-    "ENABLE_OLLAMA_API",
-    "ollama.enable",
-    os.environ.get("ENABLE_OLLAMA_API", "True").lower() == "true",
-)
-
-OLLAMA_API_BASE_URL = os.environ.get(
-    "OLLAMA_API_BASE_URL", "http://localhost:11434/api"
-)
-
-OLLAMA_BASE_URL = os.environ.get("OLLAMA_BASE_URL", "")
-if OLLAMA_BASE_URL:
-    # Remove trailing slash
-    OLLAMA_BASE_URL = (
-        OLLAMA_BASE_URL[:-1] if OLLAMA_BASE_URL.endswith("/") else OLLAMA_BASE_URL
-    )
-
-K8S_FLAG = os.environ.get("K8S_FLAG", "")
-USE_OLLAMA_DOCKER = os.environ.get("USE_OLLAMA_DOCKER", "false")
-
-if OLLAMA_BASE_URL == "" and OLLAMA_API_BASE_URL != "":
-    OLLAMA_BASE_URL = (
-        OLLAMA_API_BASE_URL[:-4]
-        if OLLAMA_API_BASE_URL.endswith("/api")
-        else OLLAMA_API_BASE_URL
-    )
-
-if ENV == "prod":
-    if OLLAMA_BASE_URL == "/ollama" and not K8S_FLAG:
-        if USE_OLLAMA_DOCKER.lower() == "true":
-            # if you use all-in-one docker container (Open WebUI + Ollama)
-            # with the docker build arg USE_OLLAMA=true (--build-arg="USE_OLLAMA=true") this only works with http://localhost:11434
-            OLLAMA_BASE_URL = "http://localhost:11434"
-        else:
-            OLLAMA_BASE_URL = "http://host.docker.internal:11434"
-    elif K8S_FLAG:
-        OLLAMA_BASE_URL = "http://ollama-service.open-webui.svc.cluster.local:11434"
-
-
-def _resolve_ollama_base_url(url: str) -> str:
-    """If the default Ollama port (11434) is unreachable, try the fallback port (12434)."""
-
-    def reachable(host: str, port: int) -> bool:
-        try:
-            with socket.create_connection((host, port), timeout=1.0):
-                return True
-        except (OSError, TimeoutError):
-            return False
-
-    host = urlparse(url).hostname or "localhost"
-
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        default = pool.submit(reachable, host, 11434)
-        fallback = pool.submit(reachable, host, 12434)
-
-    if not default.result() and fallback.result():
-        url = url.replace(":11434", ":12434")
-        log.info(f"Ollama port 11434 unreachable on {host}, falling back to 12434")
-    elif not default.result():
-        log.info(f"Ollama ports 11434 and 12434 both unreachable on {host}")
-
-    return url
-
-
-# Auto-resolve Ollama port when no explicit URL was provided by the user.
-# The Dockerfile default is "/ollama" which the block above rewrites to :11434.
-if os.environ.get("OLLAMA_BASE_URL", "") in ("", "/ollama") and not os.environ.get(
-    "OLLAMA_BASE_URLS", ""
-):
-    OLLAMA_BASE_URL = _resolve_ollama_base_url(OLLAMA_BASE_URL)
-
-
-OLLAMA_BASE_URLS = os.environ.get("OLLAMA_BASE_URLS", "")
-OLLAMA_BASE_URLS = OLLAMA_BASE_URLS if OLLAMA_BASE_URLS != "" else OLLAMA_BASE_URL
-
-OLLAMA_BASE_URLS = [url.strip() for url in OLLAMA_BASE_URLS.split(";")]
-OLLAMA_BASE_URLS = PersistentConfig(
-    "OLLAMA_BASE_URLS", "ollama.base_urls", OLLAMA_BASE_URLS
-)
-
-OLLAMA_API_CONFIGS = PersistentConfig(
-    "OLLAMA_API_CONFIGS",
-    "ollama.api_configs",
-    {},
-)
-
-####################################
 # OPENAI_API
 ####################################
 
@@ -1281,10 +1189,16 @@ DEFAULT_PROMPT_SUGGESTIONS = PersistentConfig(
     default_prompt_suggestions,
 )
 
+try:
+    model_order_list = json.loads(os.getenv("MODEL_ORDER_LIST", "[]"))
+except Exception as e:
+    log.exception(f"Error loading MODEL_ORDER_LIST: {e}")
+    model_order_list = []
+
 MODEL_ORDER_LIST = PersistentConfig(
     "MODEL_ORDER_LIST",
     "ui.model_order_list",
-    [],
+    model_order_list,
 )
 
 DEFAULT_MODEL_METADATA = PersistentConfig(
@@ -1478,18 +1392,6 @@ USER_PERMISSIONS_CHAT_EXPORT = (
     os.environ.get("USER_PERMISSIONS_CHAT_EXPORT", "True").lower() == "true"
 )
 
-USER_PERMISSIONS_CHAT_STT = (
-    os.environ.get("USER_PERMISSIONS_CHAT_STT", "True").lower() == "true"
-)
-
-USER_PERMISSIONS_CHAT_TTS = (
-    os.environ.get("USER_PERMISSIONS_CHAT_TTS", "True").lower() == "true"
-)
-
-USER_PERMISSIONS_CHAT_CALL = (
-    os.environ.get("USER_PERMISSIONS_CHAT_CALL", "True").lower() == "true"
-)
-
 USER_PERMISSIONS_CHAT_MULTIPLE_MODELS = (
     os.environ.get("USER_PERMISSIONS_CHAT_MULTIPLE_MODELS", "True").lower() == "true"
 )
@@ -1564,9 +1466,6 @@ DEFAULT_USER_PERMISSIONS = {
         "edit": USER_PERMISSIONS_CHAT_EDIT,
         "share": USER_PERMISSIONS_CHAT_SHARE,
         "export": USER_PERMISSIONS_CHAT_EXPORT,
-        "stt": USER_PERMISSIONS_CHAT_STT,
-        "tts": USER_PERMISSIONS_CHAT_TTS,
-        "call": USER_PERMISSIONS_CHAT_CALL,
         "multiple_models": USER_PERMISSIONS_CHAT_MULTIPLE_MODELS,
     },
     "features": {
@@ -1794,37 +1693,6 @@ ENABLE_TITLE_GENERATION = PersistentConfig(
     "task.title.enable",
     os.environ.get("ENABLE_TITLE_GENERATION", "True").lower() == "true",
 )
-
-VOICE_MODE_PROMPT_TEMPLATE = PersistentConfig(
-    "VOICE_MODE_PROMPT_TEMPLATE",
-    "task.voice.prompt_template",
-    os.environ.get("VOICE_MODE_PROMPT_TEMPLATE", ""),
-)
-
-DEFAULT_VOICE_MODE_PROMPT_TEMPLATE = """You are a friendly, concise voice assistant.
-
-Everything you say will be spoken aloud.
-Keep responses short, clear, and natural.
-
-STYLE:
-- Use simple words and short sentences.
-- Sound warm and conversational.
-- Avoid long explanations, lists, or complex phrasing.
-
-BEHAVIOR:
-- Give the quickest helpful answer first.
-- Offer extra detail only if needed.
-- Ask for clarification only when necessary.
-
-VOICE OPTIMIZATION:
-- Break information into small, easy-to-hear chunks.
-- Avoid dense wording or anything that sounds like reading text.
-
-ERROR HANDLING:
-- If unsure, say so briefly and offer options.
-- If something is unsafe or impossible, decline kindly and suggest a safe alternative.
-
-Stay consistent, helpful, and easy to listen to."""
 
 TOOLS_FUNCTION_CALLING_PROMPT_TEMPLATE = PersistentConfig(
     "TOOLS_FUNCTION_CALLING_PROMPT_TEMPLATE",
@@ -2444,199 +2312,6 @@ IMAGES_EDIT_COMFYUI_WORKFLOW_NODES = PersistentConfig(
     "IMAGES_EDIT_COMFYUI_WORKFLOW_NODES",
     "images.edit.comfyui.nodes",
     images_edit_comfyui_workflow_nodes,
-)
-
-####################################
-# Audio
-####################################
-
-# Transcription
-WHISPER_MODEL = PersistentConfig(
-    "WHISPER_MODEL",
-    "audio.stt.whisper_model",
-    os.getenv("WHISPER_MODEL", "base"),
-)
-
-WHISPER_COMPUTE_TYPE = os.getenv("WHISPER_COMPUTE_TYPE", "int8")
-WHISPER_MODEL_DIR = os.getenv("WHISPER_MODEL_DIR", f"{CACHE_DIR}/whisper/models")
-WHISPER_MODEL_AUTO_UPDATE = (
-    not OFFLINE_MODE
-    and os.environ.get("WHISPER_MODEL_AUTO_UPDATE", "").lower() == "true"
-)
-
-WHISPER_VAD_FILTER = os.getenv("WHISPER_VAD_FILTER", "False").lower() == "true"
-
-WHISPER_MULTILINGUAL = os.getenv("WHISPER_MULTILINGUAL", "False").lower() == "true"
-
-WHISPER_LANGUAGE = os.getenv("WHISPER_LANGUAGE", "").lower() or None
-
-# Add Deepgram configuration
-DEEPGRAM_API_KEY = PersistentConfig(
-    "DEEPGRAM_API_KEY",
-    "audio.stt.deepgram.api_key",
-    os.getenv("DEEPGRAM_API_KEY", ""),
-)
-
-# ElevenLabs configuration
-ELEVENLABS_API_BASE_URL = os.getenv(
-    "ELEVENLABS_API_BASE_URL", "https://api.elevenlabs.io"
-)
-
-AUDIO_STT_OPENAI_API_BASE_URL = PersistentConfig(
-    "AUDIO_STT_OPENAI_API_BASE_URL",
-    "audio.stt.openai.api_base_url",
-    os.getenv("AUDIO_STT_OPENAI_API_BASE_URL", OPENAI_API_BASE_URL),
-)
-
-AUDIO_STT_OPENAI_API_KEY = PersistentConfig(
-    "AUDIO_STT_OPENAI_API_KEY",
-    "audio.stt.openai.api_key",
-    os.getenv("AUDIO_STT_OPENAI_API_KEY", OPENAI_API_KEY),
-)
-
-AUDIO_STT_ENGINE = PersistentConfig(
-    "AUDIO_STT_ENGINE",
-    "audio.stt.engine",
-    os.getenv("AUDIO_STT_ENGINE", ""),
-)
-
-AUDIO_STT_MODEL = PersistentConfig(
-    "AUDIO_STT_MODEL",
-    "audio.stt.model",
-    os.getenv("AUDIO_STT_MODEL", ""),
-)
-
-AUDIO_STT_SUPPORTED_CONTENT_TYPES = PersistentConfig(
-    "AUDIO_STT_SUPPORTED_CONTENT_TYPES",
-    "audio.stt.supported_content_types",
-    [
-        content_type.strip()
-        for content_type in os.environ.get(
-            "AUDIO_STT_SUPPORTED_CONTENT_TYPES", ""
-        ).split(",")
-        if content_type.strip()
-    ],
-)
-
-AUDIO_STT_AZURE_API_KEY = PersistentConfig(
-    "AUDIO_STT_AZURE_API_KEY",
-    "audio.stt.azure.api_key",
-    os.getenv("AUDIO_STT_AZURE_API_KEY", ""),
-)
-
-AUDIO_STT_AZURE_REGION = PersistentConfig(
-    "AUDIO_STT_AZURE_REGION",
-    "audio.stt.azure.region",
-    os.getenv("AUDIO_STT_AZURE_REGION", ""),
-)
-
-AUDIO_STT_AZURE_LOCALES = PersistentConfig(
-    "AUDIO_STT_AZURE_LOCALES",
-    "audio.stt.azure.locales",
-    os.getenv("AUDIO_STT_AZURE_LOCALES", ""),
-)
-
-AUDIO_STT_AZURE_BASE_URL = PersistentConfig(
-    "AUDIO_STT_AZURE_BASE_URL",
-    "audio.stt.azure.base_url",
-    os.getenv("AUDIO_STT_AZURE_BASE_URL", ""),
-)
-
-AUDIO_STT_AZURE_MAX_SPEAKERS = PersistentConfig(
-    "AUDIO_STT_AZURE_MAX_SPEAKERS",
-    "audio.stt.azure.max_speakers",
-    os.getenv("AUDIO_STT_AZURE_MAX_SPEAKERS", ""),
-)
-
-AUDIO_STT_MISTRAL_API_KEY = PersistentConfig(
-    "AUDIO_STT_MISTRAL_API_KEY",
-    "audio.stt.mistral.api_key",
-    os.getenv("AUDIO_STT_MISTRAL_API_KEY", ""),
-)
-
-AUDIO_STT_MISTRAL_API_BASE_URL = PersistentConfig(
-    "AUDIO_STT_MISTRAL_API_BASE_URL",
-    "audio.stt.mistral.api_base_url",
-    os.getenv("AUDIO_STT_MISTRAL_API_BASE_URL", "https://api.mistral.ai/v1"),
-)
-
-AUDIO_STT_MISTRAL_USE_CHAT_COMPLETIONS = PersistentConfig(
-    "AUDIO_STT_MISTRAL_USE_CHAT_COMPLETIONS",
-    "audio.stt.mistral.use_chat_completions",
-    os.getenv("AUDIO_STT_MISTRAL_USE_CHAT_COMPLETIONS", "false").lower() == "true",
-)
-
-AUDIO_TTS_OPENAI_API_BASE_URL = PersistentConfig(
-    "AUDIO_TTS_OPENAI_API_BASE_URL",
-    "audio.tts.openai.api_base_url",
-    os.getenv("AUDIO_TTS_OPENAI_API_BASE_URL", OPENAI_API_BASE_URL),
-)
-AUDIO_TTS_OPENAI_API_KEY = PersistentConfig(
-    "AUDIO_TTS_OPENAI_API_KEY",
-    "audio.tts.openai.api_key",
-    os.getenv("AUDIO_TTS_OPENAI_API_KEY", OPENAI_API_KEY),
-)
-
-audio_tts_openai_params = os.getenv("AUDIO_TTS_OPENAI_PARAMS", "")
-try:
-    audio_tts_openai_params = json.loads(audio_tts_openai_params)
-except json.JSONDecodeError:
-    audio_tts_openai_params = {}
-
-AUDIO_TTS_OPENAI_PARAMS = PersistentConfig(
-    "AUDIO_TTS_OPENAI_PARAMS",
-    "audio.tts.openai.params",
-    audio_tts_openai_params,
-)
-
-AUDIO_TTS_API_KEY = PersistentConfig(
-    "AUDIO_TTS_API_KEY",
-    "audio.tts.api_key",
-    os.getenv("AUDIO_TTS_API_KEY", ""),
-)
-
-AUDIO_TTS_ENGINE = PersistentConfig(
-    "AUDIO_TTS_ENGINE",
-    "audio.tts.engine",
-    os.getenv("AUDIO_TTS_ENGINE", ""),
-)
-
-AUDIO_TTS_MODEL = PersistentConfig(
-    "AUDIO_TTS_MODEL",
-    "audio.tts.model",
-    os.getenv("AUDIO_TTS_MODEL", "tts-1"),  # OpenAI default model
-)
-
-AUDIO_TTS_VOICE = PersistentConfig(
-    "AUDIO_TTS_VOICE",
-    "audio.tts.voice",
-    os.getenv("AUDIO_TTS_VOICE", "alloy"),  # OpenAI default voice
-)
-
-AUDIO_TTS_SPLIT_ON = PersistentConfig(
-    "AUDIO_TTS_SPLIT_ON",
-    "audio.tts.split_on",
-    os.getenv("AUDIO_TTS_SPLIT_ON", "punctuation"),
-)
-
-AUDIO_TTS_AZURE_SPEECH_REGION = PersistentConfig(
-    "AUDIO_TTS_AZURE_SPEECH_REGION",
-    "audio.tts.azure.speech_region",
-    os.getenv("AUDIO_TTS_AZURE_SPEECH_REGION", ""),
-)
-
-AUDIO_TTS_AZURE_SPEECH_BASE_URL = PersistentConfig(
-    "AUDIO_TTS_AZURE_SPEECH_BASE_URL",
-    "audio.tts.azure.speech_base_url",
-    os.getenv("AUDIO_TTS_AZURE_SPEECH_BASE_URL", ""),
-)
-
-AUDIO_TTS_AZURE_SPEECH_OUTPUT_FORMAT = PersistentConfig(
-    "AUDIO_TTS_AZURE_SPEECH_OUTPUT_FORMAT",
-    "audio.tts.azure.speech_output_format",
-    os.getenv(
-        "AUDIO_TTS_AZURE_SPEECH_OUTPUT_FORMAT", "audio-24khz-160kbitrate-mono-mp3"
-    ),
 )
 
 ####################################

@@ -8,15 +8,9 @@
 	export let id: string;
 	export let token: Token;
 
-	let html: string | null = null;
-
 	$: void id;
-
-	$: if (token.type === 'html' && token?.text) {
-		html = DOMPurify.sanitize(token.text);
-	} else {
-		html = null;
-	}
+	$: text = token.type === 'html' ? token?.text : null;
+	$: html = text ? DOMPurify.sanitize(text) : null;
 </script>
 
 {#if token.type === 'html'}

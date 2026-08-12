@@ -29,7 +29,6 @@ dependencies = [
     "Brotli==1.1.0",
     "httpx[socks,http2,zstd,cli,brotli]==0.28.1",
     "starsessions[redis]==2.2.1",
-    "python-mimeparse==2.0.0",
 
     "sqlalchemy==2.0.48",
     "alembic==1.18.4",
@@ -71,13 +70,10 @@ dependencies = [
     "Markdown==3.10.2",
     "psutil",
     "sentencepiece",
-    "soundfile==0.13.1",
     "pillow==12.1.1",
-    "faster-whisper==1.2.1",
 
     "black==26.1.0",
 
-    "pydub",
     "googleapis-common-protos==1.72.0",
     "google-cloud-storage==3.9.0",
 

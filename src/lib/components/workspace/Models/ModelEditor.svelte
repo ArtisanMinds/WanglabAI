@@ -114,7 +114,6 @@
 
 	let actionIds = [];
 	let accessGrants = [];
-	let tts = { voice: '' };
 
 	const submitHandler = async () => {
 		loading = true;
@@ -207,18 +206,6 @@
 			}
 		}
 
-		if (tts.voice !== '') {
-			if (!info.meta.tts) info.meta.tts = {};
-			info.meta.tts.voice = tts.voice;
-		} else {
-			if (info.meta.tts?.voice) {
-				delete info.meta.tts.voice;
-				if (Object.keys(info.meta.tts).length === 0) {
-					delete info.meta.tts;
-				}
-			}
-		}
-
 		info.params.system = system.trim() === '' ? null : system;
 		info.params.stop = params.stop
 			? (typeof params.stop === 'string' ? params.stop.split(',') : params.stop).filter((s) =>
@@ -242,8 +229,8 @@
 	};
 
 	onMount(async () => {
-		await tools.set(await getTools(localStorage.token));
-		await functions.set(await getFunctions(localStorage.token));
+		await tools.set((await getTools(localStorage.token).catch(() => null)) ?? []);
+		await functions.set((await getFunctions(localStorage.token).catch(() => null)) ?? []);
 
 		// Scroll to top 'workspace-container' element
 		const workspaceContainer = document.getElementById('workspace-container');
@@ -291,7 +278,6 @@
 			capabilities = { ...capabilities, ...(model?.meta?.capabilities ?? {}) };
 			defaultFeatureIds = model?.meta?.defaultFeatureIds ?? [];
 			builtinTools = model?.meta?.builtinTools ?? {};
-			tts = { voice: model?.meta?.tts?.voice ?? '' };
 
 			accessGrants = model?.access_grants ?? [];
 
@@ -591,7 +577,7 @@
 											<option value={null} class=" text-gray-900"
 												>{$i18n.t('Select a base model')}</option
 											>
-											{#each $models.filter((m) => (model ? m.id !== model.id || (edit && m.id === info.base_model_id) : true) && (!m?.preset || (edit && m.id === info.base_model_id)) && !(m?.direct ?? false)) as model}
+											{#each $models.filter((m) => (model ? m.id !== model.id || (edit && m.id === info.base_model_id) : true) && (!m?.preset || (edit && m.id === info.base_model_id)) && !(m?.direct ?? false) && (!(m?.info?.meta?.hidden ?? false) || m.id === info.base_model_id)) as model}
 												<option value={model.id} class=" text-gray-900">{model.name}</option>
 											{/each}
 										</select>
@@ -913,20 +899,6 @@
 							<BuiltinTools bind:builtinTools />
 						</div>
 					{/if}
-
-					<div class="my-4">
-						<div class="flex w-full justify-between mb-1">
-							<div class="self-center text-xs font-medium text-gray-500">
-								{$i18n.t('TTS Voice')}
-							</div>
-						</div>
-						<input
-							class="w-full text-sm bg-transparent outline-hidden"
-							type="text"
-							bind:value={tts.voice}
-							placeholder={$i18n.t('e.g. alloy, echo, shimmer')}
-						/>
-					</div>
 
 					<hr class=" border-gray-100/30 dark:border-gray-850/30 my-4" />
 

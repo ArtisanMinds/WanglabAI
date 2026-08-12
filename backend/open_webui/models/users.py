@@ -45,7 +45,7 @@ class User(Base):
     __tablename__ = "user"
 
     id = Column(String, primary_key=True, unique=True)
-    email = Column(String)
+    email = Column(String, unique=True)
     username = Column(String(50), nullable=True)
     role = Column(String)
 

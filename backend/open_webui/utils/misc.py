@@ -9,7 +9,6 @@ from pathlib import Path
 from typing import Callable, Optional, Sequence, Union
 import json
 import aiohttp
-import mimeparse
 
 import collections.abc
 from open_webui.env import CHAT_STREAM_RESPONSE_CHUNK_MAX_BUFFER_SIZE
@@ -498,15 +497,6 @@ def get_gravatar_url(email):
     return f"https://www.gravatar.com/avatar/{hash_hex}?d=mp"
 
 
-def calculate_sha256(file_path, chunk_size):
-    # Compute SHA-256 hash of a file efficiently in chunks
-    sha256 = hashlib.sha256()
-    with open(file_path, "rb") as f:
-        while chunk := f.read(chunk_size):
-            sha256.update(chunk)
-    return sha256.hexdigest()
-
-
 def calculate_sha256_string(string):
     # Create a new SHA-256 hash object
     sha256_hash = hashlib.sha256()
@@ -667,100 +657,6 @@ def parse_duration(duration: str) -> Optional[timedelta]:
     return total_duration
 
 
-def parse_ollama_modelfile(model_text):
-    parameters_meta = {
-        "mirostat": int,
-        "mirostat_eta": float,
-        "mirostat_tau": float,
-        "num_ctx": int,
-        "repeat_last_n": int,
-        "repeat_penalty": float,
-        "temperature": float,
-        "seed": int,
-        "tfs_z": float,
-        "num_predict": int,
-        "top_k": int,
-        "top_p": float,
-        "num_keep": int,
-        "presence_penalty": float,
-        "frequency_penalty": float,
-        "num_batch": int,
-        "num_gpu": int,
-        "use_mmap": bool,
-        "use_mlock": bool,
-        "num_thread": int,
-    }
-
-    data = {"base_model_id": None, "params": {}}
-
-    # Parse base model
-    base_model_match = re.search(
-        r"^FROM\s+(\w+)", model_text, re.MULTILINE | re.IGNORECASE
-    )
-    if base_model_match:
-        data["base_model_id"] = base_model_match.group(1)
-
-    # Parse template
-    template_match = re.search(
-        r'TEMPLATE\s+"""(.+?)"""', model_text, re.DOTALL | re.IGNORECASE
-    )
-    if template_match:
-        data["params"] = {"template": template_match.group(1).strip()}
-
-    # Parse stops
-    stops = re.findall(r'PARAMETER stop "(.*?)"', model_text, re.IGNORECASE)
-    if stops:
-        data["params"]["stop"] = stops
-
-    # Parse other parameters from the provided list
-    for param, param_type in parameters_meta.items():
-        param_match = re.search(rf"PARAMETER {param} (.+)", model_text, re.IGNORECASE)
-        if param_match:
-            value = param_match.group(1)
-
-            try:
-                if param_type is int:
-                    value = int(value)
-                elif param_type is float:
-                    value = float(value)
-                elif param_type is bool:
-                    value = value.lower() == "true"
-            except Exception as e:
-                log.exception(f"Failed to parse parameter {param}: {e}")
-                continue
-
-            data["params"][param] = value
-
-    # Parse adapter
-    adapter_match = re.search(r"ADAPTER (.+)", model_text, re.IGNORECASE)
-    if adapter_match:
-        data["params"]["adapter"] = adapter_match.group(1)
-
-    # Parse system description
-    system_desc_match = re.search(
-        r'SYSTEM\s+"""(.+?)"""', model_text, re.DOTALL | re.IGNORECASE
-    )
-    system_desc_match_single = re.search(
-        r"SYSTEM\s+([^\n]+)", model_text, re.IGNORECASE
-    )
-
-    if system_desc_match:
-        data["params"]["system"] = system_desc_match.group(1).strip()
-    elif system_desc_match_single:
-        data["params"]["system"] = system_desc_match_single.group(1).strip()
-
-    # Parse messages
-    messages = []
-    message_matches = re.findall(r"MESSAGE (\w+) (.+)", model_text, re.IGNORECASE)
-    for role, content in message_matches:
-        messages.append({"role": role, "content": content})
-
-    if messages:
-        data["params"]["messages"] = messages
-
-    return data
-
-
 def convert_logit_bias_input_to_json(user_input) -> Optional[str]:
     if user_input:
         logit_bias_pairs = user_input.split(",")
@@ -816,41 +712,6 @@ def throttle(interval: float = 10.0):
         return wrapper
 
     return decorator
-
-
-def strict_match_mime_type(supported: list[str] | str, header: str) -> Optional[str]:
-    """
-    Strictly match the mime type with the supported mime types.
-
-    :param supported: The supported mime types.
-    :param header: The header to match.
-    :return: The matched mime type or None if no match is found.
-    """
-
-    try:
-        if isinstance(supported, str):
-            supported = supported.split(",")
-
-        supported = [s for s in supported if s.strip() and "/" in s]
-
-        if len(supported) == 0:
-            # Default to common types if none are specified
-            supported = ["audio/*", "video/webm"]
-
-        match = mimeparse.best_match(supported, header)
-        if not match:
-            return None
-
-        _, _, match_params = mimeparse.parse_mime_type(match)
-        _, _, header_params = mimeparse.parse_mime_type(header)
-        for k, v in match_params.items():
-            if header_params.get(k) != v:
-                return None
-
-        return match
-    except Exception as e:
-        log.exception(f"Failed to match mime type {header}: {e}")
-        return None
 
 
 def extract_urls(text: str) -> list[str]:

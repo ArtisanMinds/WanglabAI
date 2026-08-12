@@ -6,7 +6,6 @@ Routes:
 """
 
 import logging
-
 import aiohttp
 from fastapi import APIRouter, Depends, Request, Response, WebSocket
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -15,7 +14,6 @@ from starlette.background import BackgroundTask
 from open_webui.utils.auth import get_verified_user
 from open_webui.utils.access_control import has_connection_access
 from open_webui.models.groups import Groups
-from open_webui.models.users import Users
 
 log = logging.getLogger(__name__)
 
@@ -168,7 +166,7 @@ async def _resolve_authenticated_connection(ws: WebSocket, server_id: str):
     """
     import asyncio
     import json
-    from open_webui.utils.auth import decode_token
+    from open_webui.utils.auth import get_verified_user_by_token
 
     # First-message authentication
     try:
@@ -177,14 +175,11 @@ async def _resolve_authenticated_connection(ws: WebSocket, server_id: str):
         if payload.get("type") != "auth":
             await ws.close(code=4001, reason="Expected auth message")
             return None
-        token = payload.get("token", "")
-        data = decode_token(token)
-        if data is None or "id" not in data:
-            await ws.close(code=4001, reason="Invalid token")
-            return None
-        user = Users.get_user_by_id(data["id"])
+        user = await get_verified_user_by_token(
+            payload.get("token", ""), getattr(ws.app.state, "redis", None)
+        )
         if user is None:
-            await ws.close(code=4001, reason="User not found")
+            await ws.close(code=4001, reason="Invalid token")
             return None
     except (asyncio.TimeoutError, json.JSONDecodeError):
         await ws.close(code=4001, reason="Auth timeout or invalid payload")
@@ -240,10 +235,10 @@ async def ws_terminal(
     upstream_params = {}
     # For orchestrator-backed servers, pass user_id
     upstream_params["user_id"] = user.id
-
     import urllib.parse
 
-    upstream_url = f"{ws_base}/api/terminals/{session_id}"
+    safe_session_id = urllib.parse.quote(session_id, safe="")
+    upstream_url = f"{ws_base}/api/terminals/{safe_session_id}"
     if upstream_params:
         upstream_url += f"?{urllib.parse.urlencode(upstream_params)}"
 
@@ -289,11 +284,19 @@ async def ws_terminal(
                 except Exception:
                     pass
 
-            await asyncio.gather(
-                _client_to_upstream(),
-                _upstream_to_client(),
-                return_exceptions=True,
+            tasks = [
+                asyncio.create_task(_client_to_upstream()),
+                asyncio.create_task(_upstream_to_client()),
+            ]
+            _done, pending = await asyncio.wait(
+                tasks, return_when=asyncio.FIRST_COMPLETED
             )
+            for task in pending:
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
     except Exception as e:
         log.exception("Terminal WebSocket proxy error: %s", e)
     finally:

@@ -130,7 +130,7 @@ async def register_oauth_client(
         log.debug(f"Failed to register OAuth client: {e}")
         raise HTTPException(
             status_code=400,
-            detail=f"Failed to register OAuth client",
+            detail=f"Failed to register OAuth client: {e}",
         )
 
 
@@ -179,7 +179,7 @@ async def set_tool_servers_config(
 
             try:
                 request.app.state.oauth_client_manager.remove_client(client_key)
-            except:
+            except Exception:
                 pass
 
     # Set new tool server connections

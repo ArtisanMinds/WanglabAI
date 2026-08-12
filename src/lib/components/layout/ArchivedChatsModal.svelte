@@ -9,6 +9,7 @@
 	import {
 		archiveChatById,
 		getAllArchivedChats,
+		getArchivedChatCount,
 		getArchivedChatList,
 		unarchiveAllChats
 	} from '$lib/apis/chats';
@@ -24,6 +25,7 @@
 
 	let loading = false;
 	let chatList: any[] | null = null;
+	let chatCount: number | null = null;
 	let page = 1;
 
 	let query = '';
@@ -109,8 +111,11 @@
 			toast.error(`${error}`);
 		});
 
+		if (!res) return;
+
+		chatList = chatList?.filter((chat) => chat.id !== chatId) ?? null;
+		if (chatCount !== null) chatCount = Math.max(0, chatCount - 1);
 		onUpdate();
-		init();
 	};
 
 	const unarchiveAllHandler = async () => {
@@ -128,7 +133,10 @@
 	};
 
 	const init = async () => {
-		chatList = await getArchivedChatList(localStorage.token);
+		[chatList, chatCount] = await Promise.all([
+			getArchivedChatList(localStorage.token),
+			getArchivedChatCount(localStorage.token)
+		]);
 	};
 
 	$: if (show) {
@@ -152,6 +160,7 @@
 	bind:direction
 	title={$i18n.t('Archived Chats')}
 	emptyPlaceholder={$i18n.t('You have no archived conversations.')}
+	count={chatCount}
 	{chatList}
 	{allChatsLoaded}
 	{chatListLoading}

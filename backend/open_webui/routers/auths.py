@@ -303,10 +303,6 @@ async def update_password(
         )
 
         if user:
-            try:
-                validate_password(form_data.password)
-            except Exception as e:
-                raise HTTPException(400, detail=str(e))
             hashed = get_password_hash(form_data.new_password)
             return Auths.update_user_password_by_id(user.id, hashed, db=db)
         else:
@@ -683,7 +679,8 @@ async def add_user(
                 db=db,
             )
 
-            token = create_token(data={"id": user.id})
+            expires_delta = parse_duration(request.app.state.config.JWT_EXPIRES_IN)
+            token = create_token(data={"id": user.id}, expires_delta=expires_delta)
             return {
                 "token": token,
                 "token_type": "Bearer",
@@ -846,18 +843,28 @@ async def update_admin_config(
 ############################
 
 
-# create api key
-@router.post("/api_key", response_model=ApiKey)
-async def generate_api_key(
-    request: Request, user=Depends(get_current_user), db: Session = Depends(get_session)
-):
-    if not request.app.state.config.ENABLE_API_KEYS or not has_permission(
-        user.id, "features.api_keys", request.app.state.config.USER_PERMISSIONS
+def _check_api_key_permission(request: Request, user, db: Session) -> None:
+    if not request.app.state.config.ENABLE_API_KEYS or (
+        user.role != "admin"
+        and not has_permission(
+            user.id,
+            "features.api_keys",
+            request.app.state.config.USER_PERMISSIONS,
+            db=db,
+        )
     ):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=ERROR_MESSAGES.API_KEY_CREATION_NOT_ALLOWED,
         )
+
+
+# create api key
+@router.post("/api_key", response_model=ApiKey)
+async def generate_api_key(
+    request: Request, user=Depends(get_current_user), db: Session = Depends(get_session)
+):
+    _check_api_key_permission(request, user, db)
 
     api_key = create_api_key()
     success = Users.update_user_api_key_by_id(user.id, api_key, db=db)
@@ -873,7 +880,8 @@ async def generate_api_key(
 # delete api key
 @router.delete("/api_key", response_model=bool)
 async def delete_api_key(
-    user=Depends(get_current_user), db: Session = Depends(get_session)
+    user=Depends(get_current_user),
+    db: Session = Depends(get_session),
 ):
     return Users.delete_user_api_key_by_id(user.id, db=db)
 
@@ -881,7 +889,8 @@ async def delete_api_key(
 # get api key
 @router.get("/api_key", response_model=ApiKey)
 async def get_api_key(
-    user=Depends(get_current_user), db: Session = Depends(get_session)
+    user=Depends(get_current_user),
+    db: Session = Depends(get_session),
 ):
     api_key = Users.get_user_api_key_by_id(user.id, db=db)
     if api_key:

@@ -50,6 +50,7 @@ from starsessions.stores.redis import RedisStore
 from open_webui.models.credits import Credits
 from open_webui.utils import logger
 from open_webui.utils.audit import AuditLevel, AuditLoggingMiddleware
+from open_webui.utils.chat_id import is_saved_chat_id
 from open_webui.utils.credit.utils import is_free_request, check_credit_by_user_id
 from open_webui.utils.logger import start_logger
 from open_webui.socket.main import (
@@ -62,11 +63,8 @@ from open_webui.socket.main import (
 )
 from open_webui.routers import (
     analytics,
-    audio,
-    ollama,
     openai,
     retrieval,
-    pipelines,
     tasks,
     auths,
     chats,
@@ -97,10 +95,6 @@ from open_webui.models.users import Users
 from open_webui.models.chats import Chats
 
 from open_webui.config import (
-    # Ollama
-    ENABLE_OLLAMA_API,
-    OLLAMA_BASE_URLS,
-    OLLAMA_API_CONFIGS,
     # OpenAI
     ENABLE_OPENAI_API,
     OPENAI_API_BASE_URLS,
@@ -132,35 +126,6 @@ from open_webui.config import (
     CODE_INTERPRETER_JUPYTER_AUTH_TOKEN,
     CODE_INTERPRETER_JUPYTER_AUTH_PASSWORD,
     CODE_INTERPRETER_JUPYTER_TIMEOUT,
-    # Audio
-    AUDIO_STT_ENGINE,
-    AUDIO_STT_MODEL,
-    AUDIO_STT_SUPPORTED_CONTENT_TYPES,
-    AUDIO_STT_OPENAI_API_BASE_URL,
-    AUDIO_STT_OPENAI_API_KEY,
-    AUDIO_STT_AZURE_API_KEY,
-    AUDIO_STT_AZURE_REGION,
-    AUDIO_STT_AZURE_LOCALES,
-    AUDIO_STT_AZURE_BASE_URL,
-    AUDIO_STT_AZURE_MAX_SPEAKERS,
-    AUDIO_STT_MISTRAL_API_KEY,
-    AUDIO_STT_MISTRAL_API_BASE_URL,
-    AUDIO_STT_MISTRAL_USE_CHAT_COMPLETIONS,
-    AUDIO_TTS_ENGINE,
-    AUDIO_TTS_MODEL,
-    AUDIO_TTS_VOICE,
-    AUDIO_TTS_OPENAI_API_BASE_URL,
-    AUDIO_TTS_OPENAI_API_KEY,
-    AUDIO_TTS_OPENAI_PARAMS,
-    AUDIO_TTS_API_KEY,
-    AUDIO_TTS_SPLIT_ON,
-    AUDIO_TTS_AZURE_SPEECH_REGION,
-    AUDIO_TTS_AZURE_SPEECH_BASE_URL,
-    AUDIO_TTS_AZURE_SPEECH_OUTPUT_FORMAT,
-    WHISPER_MODEL,
-    WHISPER_VAD_FILTER,
-    WHISPER_LANGUAGE,
-    DEEPGRAM_API_KEY,
     RAG_TEMPLATE,
     RAG_ALLOWED_FILE_EXTENSIONS,
     RAG_FILE_MAX_COUNT,
@@ -229,7 +194,6 @@ from open_webui.config import (
     TITLE_GENERATION_PROMPT_TEMPLATE,
     IMAGE_PROMPT_GENERATION_PROMPT_TEMPLATE,
     TOOLS_FUNCTION_CALLING_PROMPT_TEMPLATE,
-    VOICE_MODE_PROMPT_TEMPLATE,
     AppConfig,
     reset_config,
     CREDIT_NO_CHARGE_EMPTY_RESPONSE,
@@ -241,6 +205,7 @@ from open_webui.config import (
 from open_webui.env import (
     ENABLE_CUSTOM_MODEL_FALLBACK,
     AUDIT_EXCLUDED_PATHS,
+    AUDIT_INCLUDED_PATHS,
     AUDIT_LOG_LEVEL,
     CHANGELOG,
     REDIS_URL,
@@ -324,9 +289,12 @@ from open_webui.utils.redis import get_redis_connection
 
 from open_webui.tasks import (
     redis_task_command_listener,
+    redis_task_heartbeat,
     list_task_ids_by_item_id,
     create_task,
+    get_task_metadata,
     stop_task,
+    stop_item_tasks,
     list_tasks,
 )  # Import from tasks.py
 
@@ -346,16 +314,20 @@ log = logging.getLogger(__name__)
 class SPAStaticFiles(StaticFiles):
     async def get_response(self, path: str, scope):
         try:
-            return await super().get_response(path, scope)
+            response = await super().get_response(path, scope)
         except (HTTPException, StarletteHTTPException) as ex:
             if ex.status_code == 404:
                 if path.endswith(".js"):
                     # Return 404 for javascript files
                     raise ex
                 else:
-                    return await super().get_response("index.html", scope)
+                    response = await super().get_response("index.html", scope)
             else:
                 raise ex
+
+        if response.media_type == "text/html":
+            response.headers["Cache-Control"] = "no-cache"
+        return response
 
 
 if LOG_FORMAT != "json":
@@ -412,6 +384,9 @@ async def lifespan(app: FastAPI):
     if app.state.redis is not None:
         app.state.redis_task_command_listener = asyncio.create_task(
             redis_task_command_listener(app)
+        )
+        app.state.redis_task_heartbeat = asyncio.create_task(
+            redis_task_heartbeat(app.state.redis)
         )
 
     if THREAD_POOL_SIZE and THREAD_POOL_SIZE > 0:
@@ -483,6 +458,8 @@ async def lifespan(app: FastAPI):
 
     if hasattr(app.state, "redis_task_command_listener"):
         app.state.redis_task_command_listener.cancel()
+    if hasattr(app.state, "redis_task_heartbeat"):
+        app.state.redis_task_heartbeat.cancel()
 
 
 app = FastAPI(
@@ -522,19 +499,6 @@ if ENABLE_OTEL:
     from open_webui.utils.telemetry.setup import setup as setup_opentelemetry
 
     setup_opentelemetry(app=app, db_engine=engine)
-
-########################################
-#
-# OLLAMA
-#
-########################################
-
-
-app.state.config.ENABLE_OLLAMA_API = ENABLE_OLLAMA_API
-app.state.config.OLLAMA_BASE_URLS = OLLAMA_BASE_URLS
-app.state.config.OLLAMA_API_CONFIGS = OLLAMA_API_CONFIGS
-
-app.state.OLLAMA_MODELS = {}
 
 ########################################
 #
@@ -724,54 +688,6 @@ app.state.config.CODE_INTERPRETER_JUPYTER_TIMEOUT = CODE_INTERPRETER_JUPYTER_TIM
 
 ########################################
 #
-# AUDIO
-#
-########################################
-
-app.state.config.STT_ENGINE = AUDIO_STT_ENGINE
-app.state.config.STT_MODEL = AUDIO_STT_MODEL
-app.state.config.STT_SUPPORTED_CONTENT_TYPES = AUDIO_STT_SUPPORTED_CONTENT_TYPES
-
-app.state.config.STT_OPENAI_API_BASE_URL = AUDIO_STT_OPENAI_API_BASE_URL
-app.state.config.STT_OPENAI_API_KEY = AUDIO_STT_OPENAI_API_KEY
-
-app.state.config.WHISPER_MODEL = WHISPER_MODEL
-app.state.config.DEEPGRAM_API_KEY = DEEPGRAM_API_KEY
-
-app.state.config.AUDIO_STT_AZURE_API_KEY = AUDIO_STT_AZURE_API_KEY
-app.state.config.AUDIO_STT_AZURE_REGION = AUDIO_STT_AZURE_REGION
-app.state.config.AUDIO_STT_AZURE_LOCALES = AUDIO_STT_AZURE_LOCALES
-app.state.config.AUDIO_STT_AZURE_BASE_URL = AUDIO_STT_AZURE_BASE_URL
-app.state.config.AUDIO_STT_AZURE_MAX_SPEAKERS = AUDIO_STT_AZURE_MAX_SPEAKERS
-
-app.state.config.AUDIO_STT_MISTRAL_API_KEY = AUDIO_STT_MISTRAL_API_KEY
-app.state.config.AUDIO_STT_MISTRAL_API_BASE_URL = AUDIO_STT_MISTRAL_API_BASE_URL
-app.state.config.AUDIO_STT_MISTRAL_USE_CHAT_COMPLETIONS = (
-    AUDIO_STT_MISTRAL_USE_CHAT_COMPLETIONS
-)
-
-app.state.config.TTS_ENGINE = AUDIO_TTS_ENGINE
-
-app.state.config.TTS_MODEL = AUDIO_TTS_MODEL
-app.state.config.TTS_VOICE = AUDIO_TTS_VOICE
-
-app.state.config.TTS_OPENAI_API_BASE_URL = AUDIO_TTS_OPENAI_API_BASE_URL
-app.state.config.TTS_OPENAI_API_KEY = AUDIO_TTS_OPENAI_API_KEY
-app.state.config.TTS_OPENAI_PARAMS = AUDIO_TTS_OPENAI_PARAMS
-
-app.state.config.TTS_API_KEY = AUDIO_TTS_API_KEY
-app.state.config.TTS_SPLIT_ON = AUDIO_TTS_SPLIT_ON
-
-app.state.config.TTS_AZURE_SPEECH_REGION = AUDIO_TTS_AZURE_SPEECH_REGION
-app.state.config.TTS_AZURE_SPEECH_BASE_URL = AUDIO_TTS_AZURE_SPEECH_BASE_URL
-app.state.config.TTS_AZURE_SPEECH_OUTPUT_FORMAT = AUDIO_TTS_AZURE_SPEECH_OUTPUT_FORMAT
-
-app.state.faster_whisper_model = None
-app.state.speech_synthesiser = None
-app.state.speech_speaker_embeddings_dataset = None
-
-########################################
-#
 # TASKS
 #
 ########################################
@@ -779,7 +695,6 @@ app.state.speech_speaker_embeddings_dataset = None
 
 app.state.config.TASK_MODEL = TASK_MODEL
 app.state.config.TASK_MODEL_EXTERNAL = TASK_MODEL_EXTERNAL
-
 app.state.config.ENABLE_TITLE_GENERATION = ENABLE_TITLE_GENERATION
 
 app.state.config.TITLE_GENERATION_PROMPT_TEMPLATE = TITLE_GENERATION_PROMPT_TEMPLATE
@@ -790,8 +705,6 @@ app.state.config.IMAGE_PROMPT_GENERATION_PROMPT_TEMPLATE = (
 app.state.config.TOOLS_FUNCTION_CALLING_PROMPT_TEMPLATE = (
     TOOLS_FUNCTION_CALLING_PROMPT_TEMPLATE
 )
-app.state.config.VOICE_MODE_PROMPT_TEMPLATE = VOICE_MODE_PROMPT_TEMPLATE
-
 ########################################
 # Usage
 ########################################
@@ -845,57 +758,6 @@ app.add_middleware(RedirectMiddleware)
 app.add_middleware(SecurityHeadersMiddleware)
 
 
-class APIKeyRestrictionMiddleware:
-    def __init__(self, app):
-        self.app = app
-
-    async def __call__(self, scope, receive, send):
-        if scope["type"] == "http":
-            request = Request(scope)
-            auth_header = request.headers.get("Authorization")
-            token = None
-
-            if auth_header:
-                parts = auth_header.split(" ", 1)
-                if len(parts) == 2:
-                    token = parts[1]
-
-            # Only apply restrictions if an sk- API key is used
-            if token and token.startswith("sk-"):
-                # Check if restrictions are enabled
-                if app.state.config.ENABLE_API_KEYS_ENDPOINT_RESTRICTIONS:
-                    allowed_paths = [
-                        path.strip()
-                        for path in str(
-                            app.state.config.API_KEYS_ALLOWED_ENDPOINTS
-                        ).split(",")
-                        if path.strip()
-                    ]
-
-                    request_path = request.url.path
-
-                    # Match exact path or prefix path
-                    is_allowed = any(
-                        request_path == allowed
-                        or request_path.startswith(allowed + "/")
-                        for allowed in allowed_paths
-                    )
-
-                    if not is_allowed:
-                        await JSONResponse(
-                            status_code=status.HTTP_403_FORBIDDEN,
-                            content={
-                                "detail": "API key not allowed to access this endpoint."
-                            },
-                        )(scope, receive, send)
-                        return
-
-        await self.app(scope, receive, send)
-
-
-app.add_middleware(APIKeyRestrictionMiddleware)
-
-
 @app.middleware("http")
 async def commit_session_after_request(request: Request, call_next):
     response = await call_next(request)
@@ -926,7 +788,7 @@ async def check_url(request: Request, call_next):
 
     # Fallback to x-api-key header for Anthropic Messages API routes
     if request.state.token is None and request.headers.get("x-api-key"):
-        request_path = request.url.path
+        request_path = request.scope["path"]
         if request_path in ("/api/message", "/api/v1/messages"):
             from fastapi.security import HTTPAuthorizationCredentials
 
@@ -944,7 +806,7 @@ async def check_url(request: Request, call_next):
 @app.middleware("http")
 async def inspect_websocket(request: Request, call_next):
     if (
-        "/ws/socket.io" in request.url.path
+        "/ws/socket.io" in request.scope["path"]
         and request.query_params.get("transport") == "websocket"
     ):
         upgrade = (request.headers.get("Upgrade") or "").lower()
@@ -965,17 +827,15 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Has-More"],
 )
 
 app.mount("/ws", socket_app)
 
-app.include_router(ollama.router, prefix="/ollama", tags=["ollama"])
 app.include_router(openai.router, prefix="/openai", tags=["openai"])
 
-app.include_router(pipelines.router, prefix="/api/v1/pipelines", tags=["pipelines"])
 app.include_router(tasks.router, prefix="/api/v1/tasks", tags=["tasks"])
 
-app.include_router(audio.router, prefix="/api/v1/audio", tags=["audio"])
 app.include_router(retrieval.router, prefix="/api/v1/retrieval", tags=["retrieval"])
 
 app.include_router(configs.router, prefix="/api/v1/configs", tags=["configs"])
@@ -1022,6 +882,7 @@ if audit_level != AuditLevel.NONE:
         AuditLoggingMiddleware,
         audit_level=audit_level,
         excluded_paths=AUDIT_EXCLUDED_PATHS,
+        included_paths=AUDIT_INCLUDED_PATHS,
         max_body_size=MAX_BODY_LOG_SIZE,
     )
 
@@ -1053,10 +914,6 @@ async def get_models(
 
     models = []
     for model in all_models:
-        # Filter out filter pipelines
-        if "pipeline" in model and model["pipeline"].get("type", None) == "filter":
-            continue
-
         # Remove profile image URL to reduce payload size
         if model.get("info", {}).get("meta", {}).get("profile_image_url"):
             model["info"]["meta"].pop("profile_image_url", None)
@@ -1119,7 +976,7 @@ async def embeddings(
 
     This handler:
       - Performs user/model checks and dispatches to the correct backend.
-      - Supports OpenAI, Ollama, pipelines, and any compatible provider.
+      - Supports OpenAI-compatible providers.
 
     Args:
         request (Request): Request context.
@@ -1167,7 +1024,7 @@ async def chat_completion(
                 user.role != "admin" or not BYPASS_ADMIN_ACCESS_CONTROL
             ):
                 try:
-                    check_model_access(user, model)
+                    check_model_access(user, model, model_info=model_info)
                 except Exception as e:
                     raise e
         else:
@@ -1260,35 +1117,27 @@ async def chat_completion(
         }
 
         if metadata.get("chat_id") and user:
-            # Verify chat ownership — lightweight EXISTS check avoids
-            # deserializing the full chat JSON blob just to confirm the row exists
-            if (
-                not Chats.is_chat_owner(metadata["chat_id"], user.id)
-                and user.role != "admin"
-            ):  # admins can access any chat
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail=ERROR_MESSAGES.DEFAULT(),
-                )
+            chat_id = metadata["chat_id"]
+            await verify_chat_ownership(chat_id, user)
 
-            # Insert chat files from parent message if any
-            parent_message = metadata.get("parent_message") or {}
-            parent_message_files = parent_message.get("files", [])
-            if parent_message_files:
-                try:
-                    Chats.insert_chat_files(
-                        metadata["chat_id"],
-                        parent_message.get("id"),
-                        [
-                            file_item.get("id")
-                            for file_item in parent_message_files
-                            if file_item.get("type") == "file"
-                        ],
-                        user.id,
-                    )
-                except Exception as e:
-                    log.debug(f"Error inserting chat files: {e}")
-                    pass
+            if is_saved_chat_id(chat_id):
+                # Insert chat files from parent message if any
+                parent_message = metadata.get("parent_message") or {}
+                parent_message_files = parent_message.get("files", [])
+                if parent_message_files:
+                    try:
+                        Chats.insert_chat_files(
+                            chat_id,
+                            parent_message.get("id"),
+                            [
+                                file_item.get("id")
+                                for file_item in parent_message_files
+                                if file_item.get("type") == "file"
+                            ],
+                            user.id,
+                        )
+                    except Exception as e:
+                        log.debug(f"Error inserting chat files: {e}")
 
         request.state.metadata = metadata
         form_data["metadata"] = metadata
@@ -1307,7 +1156,9 @@ async def chat_completion(
             )
 
             response = await chat_completion_handler(request, form_data, user)
-            if metadata.get("chat_id") and metadata.get("message_id"):
+            if is_saved_chat_id(metadata.get("chat_id")) and metadata.get(
+                "message_id"
+            ):
                 try:
                     Chats.upsert_message_to_chat_by_id_and_message_id(
                         metadata["chat_id"],
@@ -1343,14 +1194,15 @@ async def chat_completion(
             if metadata.get("chat_id") and metadata.get("message_id"):
                 # Update the chat message with the error
                 try:
-                    Chats.upsert_message_to_chat_by_id_and_message_id(
-                        metadata["chat_id"],
-                        metadata["message_id"],
-                        {
-                            "parentId": metadata.get("parent_message_id", None),
-                            "error": {"content": str(e)},
-                        },
-                    )
+                    if is_saved_chat_id(metadata.get("chat_id")):
+                        Chats.upsert_message_to_chat_by_id_and_message_id(
+                            metadata["chat_id"],
+                            metadata["message_id"],
+                            {
+                                "parentId": metadata.get("parent_message_id", None),
+                                "error": {"content": str(e)},
+                            },
+                        )
 
                     event_emitter = get_event_emitter(metadata)
                     await event_emitter(
@@ -1394,6 +1246,7 @@ async def chat_completion(
             request.app.state.redis,
             process_chat(request, form_data, user, metadata, model),
             id=metadata["chat_id"],
+            user_id=user.id,
         )
         # Emit chat:active=true when task starts
         event_emitter = get_event_emitter(metadata, update_db=False)
@@ -1435,7 +1288,7 @@ async def generate_messages(
 
     Accepts the Anthropic Messages API format, converts internally to OpenAI
     Chat Completions format, routes through the existing chat completion
-    pipeline, then converts the response back to Anthropic Messages format.
+    handler, then converts the response back to Anthropic Messages format.
 
     Supports both streaming and non-streaming requests.
     All models configured in Open WebUI are accessible via this endpoint.
@@ -1471,10 +1324,26 @@ async def generate_messages(
         return response
 
 
+async def verify_chat_ownership(chat_id: str | None, user):
+    if not chat_id:
+        return
+
+    if chat_id.startswith("channel:") or (
+        not Chats.is_chat_owner(chat_id, user.id)
+        and not (user.role == "admin" and ENABLE_ADMIN_CHAT_ACCESS)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=ERROR_MESSAGES.DEFAULT(),
+        )
+
+
 @app.post("/api/chat/completed")
 async def chat_completed(
     request: Request, form_data: dict, user=Depends(get_verified_user)
 ):
+    await verify_chat_ownership(form_data.get("chat_id"), user)
+
     try:
         model_item = form_data.pop("model_item", {})
 
@@ -1494,6 +1363,8 @@ async def chat_completed(
 async def chat_action(
     request: Request, action_id: str, form_data: dict, user=Depends(get_verified_user)
 ):
+    await verify_chat_ownership(form_data.get("chat_id"), user)
+
     try:
         model_item = form_data.pop("model_item", {})
 
@@ -1513,6 +1384,12 @@ async def chat_action(
 async def stop_task_endpoint(
     request: Request, task_id: str, user=Depends(get_verified_user)
 ):
+    if not await _has_task_access(request.app.state.redis, task_id, user):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=ERROR_MESSAGES.NOT_FOUND,
+        )
+
     try:
         result = await stop_task(request.app.state.redis, task_id)
         return result
@@ -1522,21 +1399,64 @@ async def stop_task_endpoint(
 
 @app.get("/api/tasks")
 async def list_tasks_endpoint(request: Request, user=Depends(get_verified_user)):
-    return {"tasks": await list_tasks(request.app.state.redis)}
+    task_ids = await list_tasks(request.app.state.redis)
+    return {
+        "tasks": [
+            task_id
+            for task_id in task_ids
+            if await _has_task_access(request.app.state.redis, task_id, user)
+        ]
+    }
 
 
-@app.get("/api/tasks/chat/{chat_id}")
+def _has_task_chat_access(chat_id: str, user) -> bool:
+    chat = Chats.get_chat_by_id(chat_id)
+    return chat is not None and (
+        chat.user_id == user.id
+        or (user.role == "admin" and ENABLE_ADMIN_CHAT_ACCESS)
+    )
+
+
+async def _has_task_access(redis, task_id: str, user) -> bool:
+    metadata = await get_task_metadata(redis, task_id)
+    if metadata is None:
+        return False
+
+    owner_id = metadata.get("user_id")
+    if owner_id:
+        return owner_id == user.id or (
+            user.role == "admin" and ENABLE_ADMIN_CHAT_ACCESS
+        )
+
+    # During a rolling upgrade, old Redis records contain only the chat ID.
+    item_id = metadata.get("item_id")
+    return bool(item_id) and _has_task_chat_access(item_id, user)
+
+
+@app.get("/api/tasks/chat/{chat_id:path}")
 async def list_tasks_by_chat_id_endpoint(
     request: Request, chat_id: str, user=Depends(get_verified_user)
 ):
-    chat = Chats.get_chat_by_id(chat_id)
-    if chat is None or chat.user_id != user.id:
+    if not _has_task_chat_access(chat_id, user):
         return {"task_ids": []}
 
     task_ids = await list_task_ids_by_item_id(request.app.state.redis, chat_id)
 
     log.debug(f"Task IDs for chat {chat_id}: {task_ids}")
     return {"task_ids": task_ids}
+
+
+@app.post("/api/tasks/chat/{chat_id:path}/stop")
+async def stop_tasks_by_chat_id_endpoint(
+    request: Request, chat_id: str, user=Depends(get_verified_user)
+):
+    if not _has_task_chat_access(chat_id, user):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=ERROR_MESSAGES.NOT_FOUND,
+        )
+
+    return await stop_item_tasks(request.app.state.redis, chat_id)
 
 
 ##################################
@@ -1631,16 +1551,6 @@ async def get_app_config(request: Request):
                     "engine": app.state.config.CODE_EXECUTION_ENGINE,
                     "interpreter_engine": app.state.config.CODE_INTERPRETER_ENGINE,
                 },
-                "audio": {
-                    "tts": {
-                        "engine": app.state.config.TTS_ENGINE,
-                        "voice": app.state.config.TTS_VOICE,
-                        "split_on": app.state.config.TTS_SPLIT_ON,
-                    },
-                    "stt": {
-                        "engine": app.state.config.STT_ENGINE,
-                    },
-                },
                 "file": {
                     "max_size": app.state.config.FILE_MAX_SIZE,
                     "max_count": app.state.config.FILE_MAX_COUNT,
@@ -1697,7 +1607,8 @@ async def update_webhook_url(form_data: UrlForm, user=Depends(get_admin_user)):
 async def get_app_version():
     return {
         "version": VERSION,
-        "deployment_id": DEPLOYMENT_ID,
+        "deployment_id": DEPLOYMENT_ID or WEBUI_BUILD_HASH,
+        "build_hash": WEBUI_BUILD_HASH,
     }
 
 
@@ -2026,7 +1937,8 @@ async def serve_cache_file(
 ):
     file_path = os.path.abspath(os.path.join(CACHE_DIR, path))
     # prevent path traversal
-    if not file_path.startswith(os.path.abspath(CACHE_DIR)):
+    cache_root = os.path.abspath(CACHE_DIR) + os.sep
+    if not file_path.startswith(cache_root):
         raise HTTPException(status_code=404, detail="File not found")
     if not os.path.isfile(file_path):
         raise HTTPException(status_code=404, detail="File not found")

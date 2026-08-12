@@ -29,12 +29,30 @@
 
 	let renderToString: typeof katexRenderToString | null = null;
 
+	const escapeHtml = (value: string) =>
+		value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+
+	const renderKatex = (value: string, isDisplayMode: boolean) => {
+		if (!renderToString) {
+			return '';
+		}
+
+		try {
+			return renderToString(value, { displayMode: isDisplayMode, throwOnError: false });
+		} catch {
+			return escapeHtml(value);
+		}
+	};
+
+	let renderedHTML = '';
+	$: renderedHTML = renderToString ? renderKatex(content, displayMode) : '';
+
 	onMount(async () => {
 		renderToString = await getKatexRenderer();
 	});
 </script>
 
-{#if renderToString}
+{#if renderToString && renderedHTML}
 	<!-- svelte-ignore a11y-click-events-have-key-events -->
 	<!-- svelte-ignore a11y-no-static-element-interactions -->
 	<svelte:element
@@ -45,6 +63,6 @@
 			toast.success($i18n.t('Copied to clipboard'));
 		}}
 	>
-		{@html renderToString(content, { displayMode, throwOnError: false })}
+		{@html renderedHTML}
 	</svelte:element>
 {/if}

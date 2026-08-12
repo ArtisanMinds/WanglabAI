@@ -24,11 +24,6 @@ if test "$WEBUI_SECRET_KEY $WEBUI_JWT_SECRET_KEY" = " "; then
   WEBUI_SECRET_KEY=$(cat "$KEY_FILE")
 fi
 
-if [[ "${USE_OLLAMA_DOCKER,,}" == "true" ]]; then
-    echo "USE_OLLAMA is set to true, starting ollama serve."
-    ollama serve &
-fi
-
 if [[ "${USE_CUDA_DOCKER,,}" == "true" ]]; then
   echo "CUDA is enabled, appending LD_LIBRARY_PATH to include torch/cudnn & cublas libraries."
   export LD_LIBRARY_PATH="$LD_LIBRARY_PATH:/usr/local/lib/python3.11/site-packages/torch/lib:/usr/local/lib/python3.11/site-packages/nvidia/cudnn/lib"
@@ -70,11 +65,14 @@ fi
 
 # Do migrate before starting
 echo "Running database migrations..."
-"$PYTHON_CMD" -m open_webui.migrate
+if ! "$PYTHON_CMD" -m open_webui.migrate; then
+    echo "Database migrations failed; refusing to start Open WebUI." >&2
+    exit 1
+fi
 
 # Run uvicorn
 echo "Starting Open WebUI on http://$HOST:$PORT with $UVICORN_WORKERS workers..."
-WEBUI_SECRET_KEY="$WEBUI_SECRET_KEY" exec "$PYTHON_CMD" -m uvicorn open_webui.main:app \
+WEBUI_SECRET_KEY="$WEBUI_SECRET_KEY" ENABLE_DB_MIGRATIONS=False exec "$PYTHON_CMD" -m uvicorn open_webui.main:app \
     --host "$HOST" \
     --port "$PORT" \
     --forwarded-allow-ips '*' \

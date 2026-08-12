@@ -50,7 +50,12 @@
 	import { getChatList } from '$lib/apis/chats';
 	import { chatCompletion } from '$lib/apis/openai';
 
-	import { WEBUI_API_BASE_URL, WEBUI_BASE_URL, WEBUI_HOSTNAME } from '$lib/constants';
+	import {
+		WEBUI_API_BASE_URL,
+		WEBUI_BASE_URL,
+		WEBUI_BUILD_HASH,
+		WEBUI_HOSTNAME
+	} from '$lib/constants';
 	import { bestMatchingLanguage, displayFileHandler } from '$lib/utils';
 	import { setTextScale } from '$lib/utils/text-scale';
 
@@ -115,12 +120,14 @@
 			const res = await getVersion(localStorage.token);
 
 			const deploymentId = res?.deployment_id ?? null;
+			const buildHash = res?.build_hash ?? null;
 			const version = res?.version ?? null;
 
-			if (version !== null || deploymentId !== null) {
+			if (version !== null || deploymentId !== null || buildHash !== null) {
 				if (
 					($WEBUI_VERSION !== null && version !== $WEBUI_VERSION) ||
-					($WEBUI_DEPLOYMENT_ID !== null && deploymentId !== $WEBUI_DEPLOYMENT_ID)
+					($WEBUI_DEPLOYMENT_ID !== null && deploymentId !== $WEBUI_DEPLOYMENT_ID) ||
+					(buildHash !== null && buildHash !== WEBUI_BUILD_HASH)
 				) {
 					await unregisterServiceWorkers();
 					location.href = location.href;

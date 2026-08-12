@@ -46,10 +46,6 @@ def migrate(migrator: Migrator, database: pw.Database, *, fake=False):
         timestamp=pw.BigIntegerField(),
     )
     migrator.change_fields(
-        "modelfile",
-        timestamp=pw.BigIntegerField(),
-    )
-    migrator.change_fields(
         "prompt",
         timestamp=pw.BigIntegerField(),
     )
@@ -92,10 +88,6 @@ def rollback(migrator: Migrator, database: pw.Database, *, fake=False):
         )
         migrator.change_fields(
             "document",
-            timestamp=pw.DateField(),
-        )
-        migrator.change_fields(
-            "modelfile",
             timestamp=pw.DateField(),
         )
         migrator.change_fields(

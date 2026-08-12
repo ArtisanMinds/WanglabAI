@@ -2,6 +2,8 @@ import logging
 import json
 import time
 import uuid
+from copy import deepcopy
+from contextlib import nullcontext
 from typing import Optional
 
 from sqlalchemy.orm import Session
@@ -397,11 +399,17 @@ class ChatTable:
             return [ChatModel.model_validate(chat) for chat in chats]
 
     def update_chat_by_id(
-        self, id: str, chat: dict, db: Optional[Session] = None
+        self,
+        id: str,
+        chat: dict,
+        db: Optional[Session] = None,
     ) -> Optional[ChatModel]:
         try:
             with get_db_context(db) as db:
                 chat_item = db.get(Chat, id)
+                if chat_item is None:
+                    return None
+
                 chat_item.chat = self._clean_null_bytes(chat)
                 chat_item.title = (
                     self._clean_null_bytes(chat["title"])
@@ -486,84 +494,113 @@ class ChatTable:
         return chat.chat.get("history", {}).get("messages", {}).get(message_id, {})
 
     def upsert_message_to_chat_by_id_and_message_id(
-        self, id: str, message_id: str, message: dict
+        self,
+        id: str,
+        message_id: str,
+        message: dict,
+        db: Optional[Session] = None,
+        append: Optional[dict[str, object]] = None,
     ) -> Optional[ChatModel]:
-        chat = self.get_chat_by_id(id)
-        if chat is None:
-            return None
-
         # Sanitize message content for null characters before upserting
         if isinstance(message.get("content"), str):
             message["content"] = sanitize_text_for_db(message["content"])
 
-        user_id = chat.user_id
-        chat = chat.chat
-        history = chat.get("history", {})
-
-        if message_id in history.get("messages", {}):
-            history["messages"][message_id] = {
-                **history["messages"][message_id],
-                **message,
-            }
-        else:
-            history["messages"][message_id] = message
-
-        history["currentId"] = message_id
-
-        chat["history"] = history
-
-        # Dual-write to chat_message table
+        session_context = nullcontext(db) if db is not None else get_db()
         try:
-            ChatMessages.upsert_message(
-                message_id=message_id,
-                chat_id=id,
-                user_id=user_id,
-                data=history["messages"][message_id],
-            )
-        except Exception as e:
-            log.warning(f"Failed to write to chat_message table: {e}")
+            # A chat is stored as one JSON document. Lock its row before reading so
+            # concurrent workers merge against the latest committed document.
+            with session_context as session:
+                chat_item = (
+                    session.query(Chat)
+                    .filter(Chat.id == id)
+                    .with_for_update()
+                    .populate_existing()
+                    .first()
+                )
+                if chat_item is None:
+                    return None
 
-        return self.update_chat_by_id(id, chat)
+                # JSON columns do not track nested in-place changes. Work on a
+                # detached copy so assigning it below is seen as a real update.
+                chat = deepcopy(chat_item.chat or {})
+                history = chat.setdefault("history", {})
+                messages = history.setdefault("messages", {})
+
+                if message_id in messages:
+                    messages[message_id] = {
+                        **messages[message_id],
+                        **message,
+                    }
+                else:
+                    messages[message_id] = message
+
+                if append:
+                    saved_message = messages[message_id]
+                    for field, value in append.items():
+                        current_value = saved_message.get(field)
+                        if isinstance(value, str):
+                            saved_message[field] = (
+                                current_value if isinstance(current_value, str) else ""
+                            ) + value
+                        elif isinstance(value, list):
+                            saved_message[field] = (
+                                current_value if isinstance(current_value, list) else []
+                            ) + value
+
+                history["currentId"] = message_id
+                chat["history"] = history
+
+                clean_chat = self._clean_null_bytes(chat)
+                chat_item.chat = clean_chat
+                chat_item.title = (
+                    self._clean_null_bytes(clean_chat["title"])
+                    if "title" in clean_chat
+                    else "New Chat"
+                )
+                chat_item.updated_at = int(time.time())
+
+                # Keep the normalized message row in the same transaction as the
+                # legacy chat JSON. This avoids either representation committing
+                # alone when a worker fails midway through an update.
+                ChatMessages.upsert_message(
+                    message_id=message_id,
+                    chat_id=id,
+                    user_id=chat_item.user_id,
+                    data=messages[message_id],
+                    db=session,
+                    commit=False,
+                )
+
+                session.commit()
+                session.refresh(chat_item)
+                return ChatModel.model_validate(chat_item)
+        except Exception:
+            if db is not None:
+                db.rollback()
+            log.exception("Failed to upsert message %s in chat %s", message_id, id)
+            return None
 
     def add_message_status_to_chat_by_id_and_message_id(
         self, id: str, message_id: str, status: dict
     ) -> Optional[ChatModel]:
-        chat = self.get_chat_by_id(id)
-        if chat is None:
-            return None
-
-        chat = chat.chat
-        history = chat.get("history", {})
-
-        if message_id in history.get("messages", {}):
-            status_history = history["messages"][message_id].get("statusHistory", [])
-            status_history.append(status)
-            history["messages"][message_id]["statusHistory"] = status_history
-
-        chat["history"] = history
-        return self.update_chat_by_id(id, chat)
+        return self.upsert_message_to_chat_by_id_and_message_id(
+            id, message_id, {}, append={"statusHistory": [status]}
+        )
 
     def add_message_files_by_id_and_message_id(
         self, id: str, message_id: str, files: list[dict]
     ) -> list[dict]:
-        with get_db_context() as db:
-            chat = self.get_chat_by_id(id, db=db)
-            if chat is None:
-                return None
-
-            chat = chat.chat
-            history = chat.get("history", {})
-
-            message_files = []
-
-            if message_id in history.get("messages", {}):
-                message_files = history["messages"][message_id].get("files", [])
-                message_files = message_files + files
-                history["messages"][message_id]["files"] = message_files
-
-            chat["history"] = history
-            self.update_chat_by_id(id, chat, db=db)
-            return message_files
+        chat = self.upsert_message_to_chat_by_id_and_message_id(
+            id, message_id, {}, append={"files": files}
+        )
+        if chat is None:
+            return None
+        return (
+            chat.chat.get("history", {})
+            .get("messages", {})
+            .get(message_id, {})
+            .get("files", [])
+        )
 
     def insert_shared_chat_by_chat_id(
         self, chat_id: str, db: Optional[Session] = None
@@ -650,6 +687,53 @@ class ChatTable:
 
                 return True
         except Exception:
+            return False
+
+    def unshare_all_chats_by_user_id(
+        self, user_id: str, db: Optional[Session] = None
+    ) -> bool:
+        try:
+            with get_db_context(db) as db:
+                chat_ids = [
+                    chat.id
+                    for chat in db.query(Chat.id).filter(Chat.user_id == user_id).all()
+                ]
+                if not chat_ids:
+                    return True
+
+                for offset in range(0, len(chat_ids), 500):
+                    batch_chat_ids = chat_ids[offset : offset + 500]
+                    shared_user_ids = [
+                        f"shared-{chat_id}" for chat_id in batch_chat_ids
+                    ]
+                    shared_chat_ids = [
+                        chat.id
+                        for chat in db.query(Chat.id)
+                        .filter(Chat.user_id.in_(shared_user_ids))
+                        .all()
+                    ]
+
+                    if shared_chat_ids:
+                        db.query(ChatMessage).filter(
+                            ChatMessage.chat_id.in_(shared_chat_ids)
+                        ).delete(synchronize_session=False)
+                        db.query(Chat).filter(Chat.id.in_(shared_chat_ids)).delete(
+                            synchronize_session=False
+                        )
+
+                    db.query(Chat).filter(
+                        Chat.id.in_(batch_chat_ids),
+                        Chat.user_id == user_id,
+                        Chat.share_id.isnot(None),
+                    ).update(
+                        {"share_id": None},
+                        synchronize_session=False,
+                    )
+
+                db.commit()
+                return True
+        except Exception:
+            log.exception("Failed to unshare all chats for user")
             return False
 
     def unarchive_all_chats_by_user_id(
@@ -770,6 +854,12 @@ class ChatTable:
                 )
                 for chat in all_chats
             ]
+
+    def count_archived_chats_by_user_id(
+        self, user_id: str, db: Optional[Session] = None
+    ) -> int:
+        with get_db_context(db) as db:
+            return db.query(Chat).filter_by(user_id=user_id, archived=True).count()
 
     def get_shared_chat_list_by_user_id(
         self,
@@ -939,6 +1029,25 @@ class ChatTable:
                 .all()
             )
             return [ChatModel.model_validate(chat) for chat in all_chats]
+
+    def get_existing_chat_ids(
+        self,
+        chat_ids: list[str],
+        user_id: Optional[str] = None,
+        db: Optional[Session] = None,
+    ) -> list[str]:
+        """Return existing chat IDs, optionally restricted to one owner."""
+        unique_ids = list(dict.fromkeys(chat_ids))
+        if not unique_ids:
+            return []
+
+        with get_db_context(db) as db:
+            query = db.query(Chat.id).filter(Chat.id.in_(unique_ids))
+            if user_id is not None:
+                query = query.filter(Chat.user_id == user_id)
+
+            existing_ids = {row[0] for row in query.all()}
+            return [chat_id for chat_id in unique_ids if chat_id in existing_ids]
 
     def get_chat_by_id(
         self, id: str, db: Optional[Session] = None
@@ -1256,9 +1365,23 @@ class ChatTable:
                 postgres_content_sql = """
                 EXISTS (
                     SELECT 1
-                    FROM json_array_elements(Chat.chat->'messages') AS message
-                    WHERE json_typeof(message->'content') = 'string'
-                    AND LOWER(message->>'content') LIKE '%' || :content_key || '%'
+                    FROM chat_message AS message
+                    WHERE message.chat_id = Chat.id
+                    AND message.user_id = Chat.user_id
+                    AND json_typeof(message.content) = 'string'
+                    AND LOWER(message.content #>> '{}') LIKE '%' || :content_key || '%'
+                )
+                OR EXISTS (
+                    SELECT 1
+                    FROM json_each(Chat.chat#>'{history,messages}') AS history_message
+                    WHERE json_typeof(history_message.value->'content') = 'string'
+                    AND LOWER(history_message.value->>'content') LIKE '%' || :content_key || '%'
+                )
+                OR EXISTS (
+                    SELECT 1
+                    FROM json_array_elements(Chat.chat->'messages') AS legacy_message
+                    WHERE json_typeof(legacy_message->'content') = 'string'
+                    AND LOWER(legacy_message->>'content') LIKE '%' || :content_key || '%'
                 )
                 """
 
@@ -1346,7 +1469,11 @@ class ChatTable:
             return [ChatModel.model_validate(chat) for chat in all_chats]
 
     def update_chat_folder_id_by_id_and_user_id(
-        self, id: str, user_id: str, folder_id: str, db: Optional[Session] = None
+        self,
+        id: str,
+        user_id: str,
+        folder_id: Optional[str],
+        db: Optional[Session] = None,
     ) -> Optional[ChatModel]:
         try:
             with get_db_context(db) as db:
@@ -1354,6 +1481,8 @@ class ChatTable:
                 chat.folder_id = folder_id
                 chat.updated_at = int(time.time())
                 chat.pinned = False
+                if folder_id is not None:
+                    chat.archived = False
                 db.commit()
                 db.refresh(chat)
                 return ChatModel.model_validate(chat)

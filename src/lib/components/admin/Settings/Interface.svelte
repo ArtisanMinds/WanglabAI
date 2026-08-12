@@ -21,8 +21,7 @@
 		ENABLE_TITLE_GENERATION: true,
 		TITLE_GENERATION_PROMPT_TEMPLATE: '',
 		IMAGE_PROMPT_GENERATION_PROMPT_TEMPLATE: '',
-		TOOLS_FUNCTION_CALLING_PROMPT_TEMPLATE: '',
-		VOICE_MODE_PROMPT_TEMPLATE: ''
+		TOOLS_FUNCTION_CALLING_PROMPT_TEMPLATE: ''
 	};
 
 	const updateInterfaceHandler = async () => {
@@ -217,41 +216,6 @@
 						>
 							<Textarea
 								bind:value={taskConfig.TITLE_GENERATION_PROMPT_TEMPLATE}
-								placeholder={$i18n.t(
-									'Leave empty to use the default prompt, or enter a custom prompt'
-								)}
-							/>
-						</Tooltip>
-					</div>
-				{/if}
-
-				<div class="mb-2.5 flex w-full items-center justify-between">
-					<div class=" self-center text-xs font-medium">
-						{$i18n.t('Voice Mode Custom Prompt')}
-					</div>
-
-					<Switch
-						state={taskConfig.VOICE_MODE_PROMPT_TEMPLATE != null}
-						on:change={(e) => {
-							if (e.detail) {
-								taskConfig.VOICE_MODE_PROMPT_TEMPLATE = '';
-							} else {
-								taskConfig.VOICE_MODE_PROMPT_TEMPLATE = null;
-							}
-						}}
-					/>
-				</div>
-
-				{#if taskConfig.VOICE_MODE_PROMPT_TEMPLATE != null}
-					<div class="mb-2.5">
-						<div class=" mb-1 text-xs font-medium">{$i18n.t('Voice Mode Prompt')}</div>
-
-						<Tooltip
-							content={$i18n.t('Leave empty to use the default prompt, or enter a custom prompt')}
-							placement="top-start"
-						>
-							<Textarea
-								bind:value={taskConfig.VOICE_MODE_PROMPT_TEMPLATE}
 								placeholder={$i18n.t(
 									'Leave empty to use the default prompt, or enter a custom prompt'
 								)}

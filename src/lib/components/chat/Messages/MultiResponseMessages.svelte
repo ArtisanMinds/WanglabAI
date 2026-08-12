@@ -31,7 +31,6 @@
 	export let readOnly = false;
 	export let editCodeBlock = true;
 
-	export let setInputText: Function = () => {};
 	export let updateChat: Function;
 	export let editMessage: Function;
 	export let saveMessage: Function;
@@ -305,7 +304,6 @@
 									gotoMessage={(message, messageIdx) => gotoMessage(selectedModelIdx, messageIdx)}
 									showPreviousMessage={() => showPreviousMessage(selectedModelIdx)}
 									showNextMessage={() => showNextMessage(selectedModelIdx)}
-									{setInputText}
 									{updateChat}
 									{editMessage}
 									{saveMessage}
@@ -371,7 +369,6 @@
 										gotoMessage={(message, messageIdx) => gotoMessage(modelIdx, messageIdx)}
 										showPreviousMessage={() => showPreviousMessage(modelIdx)}
 										showNextMessage={() => showNextMessage(modelIdx)}
-										{setInputText}
 										{updateChat}
 										{editMessage}
 										{saveMessage}

@@ -157,14 +157,27 @@ class PromptHistoryTable:
         self,
         from_id: str,
         to_id: str,
+        prompt_id: str,
         db: Optional[Session] = None,
     ) -> Optional[dict]:
         """Compute diff between two history entries."""
         with get_db_context(db) as db:
             from_entry = (
-                db.query(PromptHistory).filter(PromptHistory.id == from_id).first()
+                db.query(PromptHistory)
+                .filter(
+                    PromptHistory.id == from_id,
+                    PromptHistory.prompt_id == prompt_id,
+                )
+                .first()
             )
-            to_entry = db.query(PromptHistory).filter(PromptHistory.id == to_id).first()
+            to_entry = (
+                db.query(PromptHistory)
+                .filter(
+                    PromptHistory.id == to_id,
+                    PromptHistory.prompt_id == prompt_id,
+                )
+                .first()
+            )
 
             if not from_entry or not to_entry:
                 return None
@@ -211,11 +224,16 @@ class PromptHistoryTable:
     def delete_history_entry(
         self,
         history_id: str,
+        prompt_id: str,
         db: Optional[Session] = None,
     ) -> bool:
         """Delete a history entry and reparent its children to grandparent."""
         with get_db_context(db) as db:
-            entry = db.query(PromptHistory).filter_by(id=history_id).first()
+            entry = (
+                db.query(PromptHistory)
+                .filter_by(id=history_id, prompt_id=prompt_id)
+                .first()
+            )
             if not entry:
                 return False
 

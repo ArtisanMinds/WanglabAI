@@ -16,7 +16,6 @@ export enum Shortcut {
 	NEW_CHAT = 'newChat',
 	DELETE_CHAT = 'deleteChat',
 	OPEN_MODEL_SELECTOR = 'openModelSelector',
-	TOGGLE_DICTATION = 'toggleDictation',
 
 	//Global
 	SEARCH = 'search',
@@ -58,12 +57,6 @@ export const shortcuts: ShortcutRegistry = {
 		keys: ['mod', 'shift', 'M'],
 		category: 'Chat'
 	},
-	[Shortcut.TOGGLE_DICTATION]: {
-		name: 'Toggle Dictation',
-		keys: ['mod', 'shift', 'L'],
-		category: 'Chat'
-	},
-
 	//Global
 	[Shortcut.SEARCH]: {
 		name: 'Search',

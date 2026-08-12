@@ -13,6 +13,7 @@ from open_webui.storage.provider import Storage
 from open_webui.models.chats import Chats
 from open_webui.models.files import Files
 from open_webui.routers.files import upload_file_handler
+from open_webui.utils.chat_id import is_saved_chat_id
 import logging
 import mimetypes
 import base64
@@ -114,7 +115,7 @@ def upload_image(request, image_data, content_type, metadata, user, db=None):
         chat_id = metadata.get("chat_id")
         message_id = metadata.get("message_id")
 
-        if chat_id and message_id:
+        if is_saved_chat_id(chat_id) and message_id:
             Chats.insert_chat_files(
                 chat_id=chat_id,
                 message_id=message_id,

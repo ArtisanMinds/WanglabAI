@@ -841,6 +841,8 @@ async def _anthropic_stream_to_openai(
 
     prompt_tokens: Optional[int] = None
     completion_tokens: Optional[int] = None
+    cache_read_tokens = 0
+    cache_write_tokens = 0
     done_sent = False
 
     async for raw in response.content.iter_any():
@@ -892,6 +894,12 @@ async def _anthropic_stream_to_openai(
                 usage = event.get("message", {}).get("usage") or {}
                 if isinstance(usage, dict) and usage.get("input_tokens") is not None:
                     prompt_tokens = int(usage.get("input_tokens") or 0)
+                    cache_read_tokens = int(
+                        usage.get("cache_read_input_tokens") or 0
+                    )
+                    cache_write_tokens = int(
+                        usage.get("cache_creation_input_tokens") or 0
+                    )
                 continue
 
             if event_type == "content_block_start":
@@ -1031,16 +1039,24 @@ async def _anthropic_stream_to_openai(
 
                 usage_payload = None
                 if prompt_tokens is not None and completion_tokens is not None:
-                    cache_read = int(usage.get("cache_read_input_tokens") or 0)
-                    cache_write = int(usage.get("cache_creation_input_tokens") or 0)
-                    adjusted_input = prompt_tokens + cache_read + cache_write
+                    if usage.get("cache_read_input_tokens") is not None:
+                        cache_read_tokens = int(
+                            usage.get("cache_read_input_tokens") or 0
+                        )
+                    if usage.get("cache_creation_input_tokens") is not None:
+                        cache_write_tokens = int(
+                            usage.get("cache_creation_input_tokens") or 0
+                        )
+                    adjusted_input = (
+                        prompt_tokens + cache_read_tokens + cache_write_tokens
+                    )
                     usage_payload = {
                         "prompt_tokens": adjusted_input,
                         "completion_tokens": completion_tokens,
                         "total_tokens": adjusted_input + completion_tokens,
                         "prompt_tokens_details": {
-                            "cached_tokens": cache_read,
-                            "cached_tokens_write": cache_write,
+                            "cached_tokens": cache_read_tokens,
+                            "cached_tokens_write": cache_write_tokens,
                         },
                     }
 

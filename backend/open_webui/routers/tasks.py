@@ -6,6 +6,8 @@ from typing import Optional
 import logging
 import re
 
+from sqlalchemy.orm import Session
+
 from open_webui.utils.chat import generate_chat_completion
 from open_webui.utils.credit.utils import check_credit_by_user_id
 from open_webui.utils.task import (
@@ -16,8 +18,8 @@ from open_webui.utils.task import (
 )
 from open_webui.utils.auth import get_admin_user, get_verified_user
 from open_webui.constants import TASKS
-
-from open_webui.routers.pipelines import process_pipeline_inlet_filter
+from open_webui.internal.db import get_session
+from open_webui.models.chats import Chats
 
 from open_webui.utils.task import get_task_model_id
 
@@ -26,7 +28,7 @@ from open_webui.config import (
     DEFAULT_IMAGE_PROMPT_GENERATION_PROMPT_TEMPLATE,
     DEFAULT_EMOJI_GENERATION_PROMPT_TEMPLATE,
     DEFAULT_MOA_GENERATION_PROMPT_TEMPLATE,
-    DEFAULT_VOICE_MODE_PROMPT_TEMPLATE,
+    ENABLE_ADMIN_CHAT_ACCESS,
 )
 
 log = logging.getLogger(__name__)
@@ -47,12 +49,24 @@ class ActiveChatsForm(BaseModel):
 
 @router.post("/active/chats")
 async def check_active_chats(
-    request: Request, form_data: ActiveChatsForm, user=Depends(get_verified_user)
+    request: Request,
+    form_data: ActiveChatsForm,
+    user=Depends(get_verified_user),
+    db: Session = Depends(get_session),
 ):
     """Check which chat IDs have active tasks."""
     from open_webui.tasks import get_active_chat_ids
 
-    active = await get_active_chat_ids(request.app.state.redis, form_data.chat_ids)
+    owner_id = None if user.role == "admin" and ENABLE_ADMIN_CHAT_ACCESS else user.id
+    accessible_chat_ids = Chats.get_existing_chat_ids(
+        form_data.chat_ids,
+        user_id=owner_id,
+        db=db,
+    )
+    active = await get_active_chat_ids(
+        request.app.state.redis,
+        accessible_chat_ids,
+    )
     return {"active_chat_ids": active}
 
 
@@ -65,7 +79,6 @@ async def get_task_config(request: Request, user=Depends(get_verified_user)):
         "IMAGE_PROMPT_GENERATION_PROMPT_TEMPLATE": request.app.state.config.IMAGE_PROMPT_GENERATION_PROMPT_TEMPLATE,
         "ENABLE_TITLE_GENERATION": request.app.state.config.ENABLE_TITLE_GENERATION,
         "TOOLS_FUNCTION_CALLING_PROMPT_TEMPLATE": request.app.state.config.TOOLS_FUNCTION_CALLING_PROMPT_TEMPLATE,
-        "VOICE_MODE_PROMPT_TEMPLATE": request.app.state.config.VOICE_MODE_PROMPT_TEMPLATE,
     }
 
 
@@ -76,7 +89,6 @@ class TaskConfigForm(BaseModel):
     TITLE_GENERATION_PROMPT_TEMPLATE: str
     IMAGE_PROMPT_GENERATION_PROMPT_TEMPLATE: str
     TOOLS_FUNCTION_CALLING_PROMPT_TEMPLATE: str
-    VOICE_MODE_PROMPT_TEMPLATE: Optional[str]
 
 
 @router.post("/config/update")
@@ -97,10 +109,6 @@ async def update_task_config(
         form_data.TOOLS_FUNCTION_CALLING_PROMPT_TEMPLATE
     )
 
-    request.app.state.config.VOICE_MODE_PROMPT_TEMPLATE = (
-        form_data.VOICE_MODE_PROMPT_TEMPLATE
-    )
-
     return {
         "TASK_MODEL": request.app.state.config.TASK_MODEL,
         "TASK_MODEL_EXTERNAL": request.app.state.config.TASK_MODEL_EXTERNAL,
@@ -108,7 +116,6 @@ async def update_task_config(
         "TITLE_GENERATION_PROMPT_TEMPLATE": request.app.state.config.TITLE_GENERATION_PROMPT_TEMPLATE,
         "IMAGE_PROMPT_GENERATION_PROMPT_TEMPLATE": request.app.state.config.IMAGE_PROMPT_GENERATION_PROMPT_TEMPLATE,
         "TOOLS_FUNCTION_CALLING_PROMPT_TEMPLATE": request.app.state.config.TOOLS_FUNCTION_CALLING_PROMPT_TEMPLATE,
-        "VOICE_MODE_PROMPT_TEMPLATE": request.app.state.config.VOICE_MODE_PROMPT_TEMPLATE,
     }
 
 
@@ -166,13 +173,7 @@ async def generate_title(
         "model": task_model_id,
         "messages": [{"role": "user", "content": content}],
         "stream": False,
-        **(
-            {"max_tokens": max_tokens}
-            if models[task_model_id].get("owned_by") == "ollama"
-            else {
-                "max_completion_tokens": max_tokens,
-            }
-        ),
+        "max_completion_tokens": max_tokens,
         "metadata": {
             **(request.state.metadata if hasattr(request.state, "metadata") else {}),
             "task": str(TASKS.TITLE_GENERATION),
@@ -180,12 +181,6 @@ async def generate_title(
             "chat_id": form_data.get("chat_id", None),
         },
     }
-
-    # Process the payload through the pipeline
-    try:
-        payload = await process_pipeline_inlet_filter(request, payload, user, models)
-    except Exception as e:
-        raise e
 
     try:
         return await generate_chat_completion(request, form_data=payload, user=user)
@@ -249,12 +244,6 @@ async def generate_image_prompt(
         },
     }
 
-    # Process the payload through the pipeline
-    try:
-        payload = await process_pipeline_inlet_filter(request, payload, user, models)
-    except Exception as e:
-        raise e
-
     try:
         return await generate_chat_completion(request, form_data=payload, user=user)
     except Exception as e:
@@ -304,13 +293,7 @@ async def generate_emoji(
         "model": task_model_id,
         "messages": [{"role": "user", "content": content}],
         "stream": False,
-        **(
-            {"max_tokens": 4}
-            if models[task_model_id].get("owned_by") == "ollama"
-            else {
-                "max_completion_tokens": 4,
-            }
-        ),
+        "max_completion_tokens": 4,
         "metadata": {
             **(request.state.metadata if hasattr(request.state, "metadata") else {}),
             "task": str(TASKS.EMOJI_GENERATION),
@@ -318,12 +301,6 @@ async def generate_emoji(
             "chat_id": form_data.get("chat_id", None),
         },
     }
-
-    # Process the payload through the pipeline
-    try:
-        payload = await process_pipeline_inlet_filter(request, payload, user, models)
-    except Exception as e:
-        raise e
 
     try:
         return await generate_chat_completion(request, form_data=payload, user=user)
@@ -374,12 +351,6 @@ async def generate_moa_response(
             "task_body": form_data,
         },
     }
-
-    # Process the payload through the pipeline
-    try:
-        payload = await process_pipeline_inlet_filter(request, payload, user, models)
-    except Exception as e:
-        raise e
 
     try:
         return await generate_chat_completion(request, form_data=payload, user=user)

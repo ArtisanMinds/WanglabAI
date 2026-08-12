@@ -8,7 +8,6 @@ from typing import Optional
 from sqlalchemy.orm import Session
 
 
-from open_webui.utils.misc import get_message_list
 from open_webui.socket.main import get_event_emitter
 from open_webui.models.chats import (
     ChatForm,
@@ -26,7 +25,7 @@ from open_webui.internal.db import get_session
 
 from open_webui.config import ENABLE_ADMIN_CHAT_ACCESS, ENABLE_ADMIN_EXPORT
 from open_webui.constants import ERROR_MESSAGES
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel
 
 
@@ -545,19 +544,28 @@ async def get_chats_by_folder_id(
 @router.get("/folder/{folder_id}/list")
 async def get_chat_list_by_folder_id(
     folder_id: str,
+    response: Response,
     page: Optional[int] = 1,
     user=Depends(get_verified_user),
     db: Session = Depends(get_session),
 ):
     try:
         limit = 10
-        skip = (page - 1) * limit
+        skip = (max(page or 1, 1) - 1) * limit
+
+        chats = Chats.get_chats_by_folder_id_and_user_id(
+            folder_id, user.id, skip=skip, limit=limit + 1, db=db
+        )
+        response.headers["X-Has-More"] = "true" if len(chats) > limit else "false"
 
         return [
-            {"title": chat.title, "id": chat.id, "updated_at": chat.updated_at}
-            for chat in Chats.get_chats_by_folder_id_and_user_id(
-                folder_id, user.id, skip=skip, limit=limit, db=db
-            )
+            {
+                "title": chat.title,
+                "id": chat.id,
+                "created_at": chat.created_at,
+                "updated_at": chat.updated_at,
+            }
+            for chat in chats[:limit]
         ]
 
     except Exception as e:
@@ -681,6 +689,18 @@ async def get_archived_session_user_chat_list(
 
 
 ############################
+# GetArchivedChatsCount
+############################
+
+
+@router.get("/archived/count", response_model=int)
+async def get_archived_session_user_chat_count(
+    user=Depends(get_verified_user), db: Session = Depends(get_session)
+):
+    return Chats.count_archived_chats_by_user_id(user.id, db=db)
+
+
+############################
 # ArchiveAllChats
 ############################
 
@@ -702,6 +722,23 @@ async def unarchive_all_chats(
     user=Depends(get_verified_user), db: Session = Depends(get_session)
 ):
     return Chats.unarchive_all_chats_by_user_id(user.id, db=db)
+
+
+############################
+# UnshareAllChats
+############################
+
+
+@router.delete("/share/all", response_model=bool)
+async def unshare_all_chats(
+    user=Depends(get_verified_user), db: Session = Depends(get_session)
+):
+    if not Chats.unshare_all_chats_by_user_id(user.id, db=db):
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=ERROR_MESSAGES.DEFAULT("Failed to unshare chats"),
+        )
+    return True
 
 
 ############################
@@ -805,7 +842,9 @@ async def get_user_chat_list_by_tag_name(
 
 @router.get("/{id}", response_model=Optional[ChatResponse])
 async def get_chat_by_id(
-    id: str, user=Depends(get_verified_user), db: Session = Depends(get_session)
+    id: str,
+    user=Depends(get_verified_user),
+    db: Session = Depends(get_session),
 ):
     chat = Chats.get_chat_by_id_and_user_id(id, user.id, db=db)
 
@@ -1292,13 +1331,14 @@ async def delete_shared_chat_by_id(
 ):
     chat = Chats.get_chat_by_id_and_user_id(id, user.id, db=db)
     if chat:
-        if not chat.share_id:
+        result = Chats.delete_shared_chat_by_chat_id(id, db=db)
+        if not result:
             return False
 
-        result = Chats.delete_shared_chat_by_chat_id(id, db=db)
-        update_result = Chats.update_chat_share_id_by_id(id, None, db=db)
+        if chat.share_id:
+            return Chats.update_chat_share_id_by_id(id, None, db=db) is not None
 
-        return result and update_result != None
+        return True
     else:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

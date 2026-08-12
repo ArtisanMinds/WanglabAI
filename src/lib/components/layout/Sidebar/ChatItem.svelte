@@ -160,7 +160,7 @@
 				await tick();
 			}
 
-			dispatch('change');
+			dispatch('change', { action: 'delete', chatId: id });
 		}
 
 		deleting = false;
@@ -180,7 +180,7 @@
 				chatId.set('');
 			}
 
-			dispatch('change');
+			dispatch('change', { action: 'archive', chatId: id });
 			toast.success($i18n.t('Chat archived.'));
 		} catch (error) {
 			console.error('Error archiving chat:', error);
@@ -204,7 +204,12 @@
 				await chats.set(await getChatList(localStorage.token, $currentChatPage));
 				await pinnedChats.set(await getPinnedChatList(localStorage.token));
 
-				dispatch('change');
+				dispatch('change', {
+					action: 'move',
+					chatId,
+					targetFolderId: folderId,
+					chat: res
+				});
 
 				toast.success($i18n.t('Chat moved successfully'));
 			}
@@ -445,6 +450,7 @@
 						: 'bg-gray-100 dark:bg-gray-950 selected'
 					: ' group-hover:bg-gray-100 dark:group-hover:bg-gray-950'}  whitespace-nowrap text-ellipsis"
 			href="/c/{id}"
+			aria-current={id === $chatId ? 'page' : undefined}
 			on:click={() => {
 				dispatch('select');
 
@@ -512,12 +518,6 @@
 			: 'right-1'} top-[4px] py-1 pr-0.5 mr-1.5 pl-5 bg-linear-to-l from-80%
 
               to-transparent"
-		on:mouseenter={(e) => {
-			mouseOver = true;
-		}}
-		on:mouseleave={(e) => {
-			mouseOver = false;
-		}}
 	>
 		{#if confirmEdit}
 			<div

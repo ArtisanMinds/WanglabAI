@@ -122,13 +122,13 @@ def decode_token(token: str) -> Optional[dict]:
         return None
 
 
-async def is_valid_token(request, decoded) -> bool:
+async def is_valid_token(decoded, redis=None) -> bool:
     # Require Redis to check revoked tokens
-    if request.app.state.redis:
+    if redis:
         jti = decoded.get("jti")
 
         if jti:
-            revoked = await request.app.state.redis.get(
+            revoked = await redis.get(
                 f"{REDIS_KEY_PREFIX}:auth:token:{jti}:revoked"
             )
             if revoked:
@@ -232,7 +232,9 @@ async def get_current_user(
             )
 
         if data is not None and "id" in data:
-            if data.get("jti") and not await is_valid_token(request, data):
+            if data.get("jti") and not await is_valid_token(
+                data, request.app.state.redis
+            ):
                 raise HTTPException(
                     status_code=status.HTTP_401_UNAUTHORIZED,
                     detail="Invalid token",
@@ -310,6 +312,29 @@ def get_current_user_by_api_key(request, api_key: str):
             status.HTTP_403_FORBIDDEN, detail=ERROR_MESSAGES.API_KEY_NOT_ALLOWED
         )
 
+    # Enforce endpoint restrictions here so every supported API-key transport
+    # (Authorization, cookie, or x-api-key) follows the same policy.
+    if request.app.state.config.ENABLE_API_KEYS_ENDPOINT_RESTRICTIONS:
+        allowed_paths = [
+            path.strip()
+            for path in str(
+                request.app.state.config.API_KEYS_ALLOWED_ENDPOINTS
+            ).split(",")
+            if path.strip()
+        ]
+        # Use the raw ASGI route path. request.url.path can be influenced by a
+        # crafted Host header on affected Starlette versions (CVE-2026-48710).
+        request_path = request.scope["path"]
+        is_allowed = any(
+            request_path == allowed or request_path.startswith(allowed + "/")
+            for allowed in allowed_paths
+        )
+        if not is_allowed:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=ERROR_MESSAGES.ACCESS_PROHIBITED,
+            )
+
     # Add user info to current span
     current_span = trace.get_current_span()
     if current_span:
@@ -322,12 +347,32 @@ def get_current_user_by_api_key(request, api_key: str):
     return user
 
 
+VERIFIED_USER_ROLES = {"user", "admin"}
+
+
 def get_verified_user(user=Depends(get_current_user)):
-    if user.role not in {"user", "admin"}:
+    if user.role not in VERIFIED_USER_ROLES:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=ERROR_MESSAGES.ACCESS_PROHIBITED,
         )
+    return user
+
+
+async def get_verified_user_by_token(token: str, redis=None):
+    """Resolve a verified user for transports outside FastAPI dependencies."""
+    decoded = decode_token(token)
+    if (
+        decoded is None
+        or "id" not in decoded
+        or not await is_valid_token(decoded, redis)
+    ):
+        return None
+
+    user = Users.get_user_by_id(decoded["id"])
+    if user is None or user.role not in VERIFIED_USER_ROLES:
+        return None
+
     return user
 
 

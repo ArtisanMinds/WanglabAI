@@ -1,6 +1,7 @@
 import json
 import time
 import uuid
+from contextlib import nullcontext
 from typing import Any, Optional
 
 from sqlalchemy.orm import Session
@@ -131,9 +132,11 @@ class ChatMessageTable:
         user_id: str,
         data: dict,
         db: Optional[Session] = None,
+        commit: bool = True,
     ) -> Optional[ChatMessageModel]:
         """Insert or update a chat message."""
-        with get_db_context(db) as db:
+        db_context = nullcontext(db) if db is not None else get_db_context()
+        with db_context as db:
             now = int(time.time())
             timestamp = data.get("timestamp", now)
 
@@ -175,8 +178,11 @@ class ChatMessageTable:
                 if usage:
                     existing.usage = usage
                 existing.updated_at = now
-                db.commit()
-                db.refresh(existing)
+                if commit:
+                    db.commit()
+                    db.refresh(existing)
+                else:
+                    db.flush()
                 return ChatMessageModel.model_validate(existing)
             else:
                 # Insert new
@@ -206,8 +212,11 @@ class ChatMessageTable:
                     updated_at=now,
                 )
                 db.add(message)
-                db.commit()
-                db.refresh(message)
+                if commit:
+                    db.commit()
+                    db.refresh(message)
+                else:
+                    db.flush()
                 return ChatMessageModel.model_validate(message)
 
     def get_message_by_id(

@@ -37,14 +37,11 @@ from open_webui.models.files import (
 
 
 from open_webui.routers.retrieval import ProcessFileForm, process_file
-from open_webui.routers.audio import transcribe
-
 from open_webui.storage.provider import Storage
 
 
 from open_webui.config import BYPASS_ADMIN_ACCESS_CONTROL
 from open_webui.utils.auth import get_admin_user, get_verified_user
-from open_webui.utils.misc import strict_match_mime_type
 from pydantic import BaseModel
 
 log = logging.getLogger(__name__)
@@ -99,25 +96,7 @@ def process_uploaded_file(
                     content_type = "text/plain"
 
             if content_type:
-                stt_supported_content_types = getattr(
-                    request.app.state.config, "STT_SUPPORTED_CONTENT_TYPES", []
-                )
-
-                if strict_match_mime_type(stt_supported_content_types, content_type):
-                    file_path_processed = Storage.get_file(file_path)
-                    result = transcribe(
-                        request, file_path_processed, file_metadata, user
-                    )
-
-                    process_file(
-                        request,
-                        ProcessFileForm(
-                            file_id=file_item.id, content=result.get("text", "")
-                        ),
-                        user=user,
-                        db=db_session,
-                    )
-                elif not content_type.startswith("video/"):
+                if not content_type.startswith(("audio/", "video/")):
                     process_file(
                         request,
                         ProcessFileForm(file_id=file_item.id),
@@ -379,6 +358,21 @@ async def search_files(
                 del file.data["content"]
 
     return files
+
+
+############################
+# Count Files
+############################
+
+
+@router.get("/count", response_model=int)
+async def count_files(
+    user=Depends(get_verified_user), db: Session = Depends(get_session)
+):
+    user_id = (
+        None if (user.role == "admin" and BYPASS_ADMIN_ACCESS_CONTROL) else user.id
+    )
+    return Files.count_files_by_user_id(user_id=user_id, db=db)
 
 
 ############################
