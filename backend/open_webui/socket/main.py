@@ -11,7 +11,6 @@ import pycrdt as Y
 
 from open_webui.models.users import Users, UserNameResponse
 from open_webui.models.chats import Chats
-from open_webui.models.notes import Notes, NoteUpdateForm
 from open_webui.utils.redis import (
     get_sentinels_from_env,
     get_sentinel_url_from_env,
@@ -41,10 +40,8 @@ from open_webui.env import (
 from open_webui.utils.auth import get_verified_user_by_token
 from open_webui.utils.chat_id import is_saved_chat_id
 from open_webui.socket.utils import RedisDict, RedisLock, YdocManager
-from open_webui.tasks import create_task, stop_item_tasks
 from open_webui.utils.redis import get_redis_connection
 from open_webui.utils.access_control import has_permission
-from open_webui.models.access_grants import AccessGrants
 
 
 from open_webui.env import (
@@ -401,49 +398,6 @@ async def heartbeat(sid, data):
         await asyncio.to_thread(Users.update_last_active_by_id, user["id"])
 
 
-@sio.on("join-note")
-async def join_note(sid, data):
-    auth = data["auth"] if "auth" in data else None
-    if not auth or "token" not in auth:
-        return
-
-    environ = sio.get_environ(sid) or {}
-    scope = environ.get("asgi.scope") or {}
-    fastapi_app = scope.get("app")
-    redis = getattr(getattr(fastapi_app, "state", None), "redis", None) or REDIS
-    user = await get_verified_user_by_token(auth["token"], redis)
-    if not user:
-        return
-
-    note = Notes.get_note_by_id(data["note_id"])
-    if not note:
-        log.error(f"Note {data['note_id']} not found for user {user.id}")
-        return
-
-    if (
-        user.role != "admin"
-        and user.id != note.user_id
-        and not AccessGrants.has_access(
-            user_id=user.id,
-            resource_type="note",
-            resource_id=note.id,
-            permission="read",
-        )
-    ):
-        log.error(f"User {user.id} does not have access to note {data['note_id']}")
-        return
-
-    log.debug(f"Joining note {note.id} for user {user.id}")
-    await sio.enter_room(sid, f"note:{note.id}")
-
-
-def normalize_document_id(document_id: str) -> str:
-    """Canonicalize document IDs to prevent auth bypass via prefix variants."""
-    if document_id.startswith("note_"):
-        return "note:" + document_id[5:]
-    return document_id
-
-
 @sio.on("ydoc:document:join")
 async def ydoc_document_join(sid, data):
     """Handle user joining a document"""
@@ -452,29 +406,7 @@ async def ydoc_document_join(sid, data):
         return
 
     try:
-        document_id = normalize_document_id(data["document_id"])
-
-        if document_id.startswith("note:"):
-            note_id = document_id.split(":")[1]
-            note = Notes.get_note_by_id(note_id)
-            if not note:
-                log.error(f"Note {note_id} not found")
-                return
-
-            if (
-                user.get("role") != "admin"
-                and user.get("id") != note.user_id
-                and not AccessGrants.has_access(
-                    user_id=user.get("id"),
-                    resource_type="note",
-                    resource_id=note.id,
-                    permission="read",
-                )
-            ):
-                log.error(
-                    f"User {user.get('id')} does not have access to note {note_id}"
-                )
-                return
+        document_id = data["document_id"]
 
         user_id = data.get("user_id", sid)
         user_name = data.get("user_name", "Anonymous")
@@ -526,35 +458,11 @@ async def ydoc_document_join(sid, data):
         await sio.emit("error", {"message": "Failed to join document"}, room=sid)
 
 
-async def document_save_handler(document_id, data, user):
-    if document_id.startswith("note:"):
-        note_id = document_id.split(":")[1]
-        note = Notes.get_note_by_id(note_id)
-        if not note:
-            log.error(f"Note {note_id} not found")
-            return
-
-        if (
-            user.get("role") != "admin"
-            and user.get("id") != note.user_id
-            and not AccessGrants.has_access(
-                user_id=user.get("id"),
-                resource_type="note",
-                resource_id=note.id,
-                permission="read",
-            )
-        ):
-            log.error(f"User {user.get('id')} does not have access to note {note_id}")
-            return
-
-        Notes.update_note_by_id(note_id, NoteUpdateForm(data=data))
-
-
 @sio.on("ydoc:document:state")
 async def yjs_document_state(sid, data):
     """Send the current state of the Yjs document to the user"""
     try:
-        document_id = normalize_document_id(data["document_id"])
+        document_id = data["document_id"]
         room = f"doc_{document_id}"
 
         active_session_ids = get_session_ids_from_room(room)
@@ -597,15 +505,10 @@ async def yjs_document_update(sid, data):
         return
 
     try:
-        document_id = normalize_document_id(data["document_id"])
+        document_id = data["document_id"]
         room = f"doc_{document_id}"
         if room not in sio.rooms(sid):
             return
-
-        try:
-            await stop_item_tasks(REDIS, document_id)
-        except Exception:
-            pass
 
         user_id = user["id"]
 
@@ -629,18 +532,6 @@ async def yjs_document_update(sid, data):
             skip_sid=sid,
         )
 
-        async def debounced_save():
-            await asyncio.sleep(0.5)
-            await document_save_handler(document_id, data.get("data", {}), user)
-
-        if data.get("data"):
-            await create_task(
-                REDIS,
-                debounced_save(),
-                document_id,
-                user_id=user_id,
-            )
-
     except Exception as e:
         log.error(f"Error in yjs_document_update: {e}")
 
@@ -653,7 +544,7 @@ async def yjs_document_leave(sid, data):
         return
 
     try:
-        document_id = normalize_document_id(data["document_id"])
+        document_id = data["document_id"]
         room = f"doc_{document_id}"
         if room not in sio.rooms(sid):
             return
@@ -694,7 +585,7 @@ async def yjs_awareness_update(sid, data):
         return
 
     try:
-        document_id = normalize_document_id(data["document_id"])
+        document_id = data["document_id"]
         room = f"doc_{document_id}"
         if room not in sio.rooms(sid):
             return

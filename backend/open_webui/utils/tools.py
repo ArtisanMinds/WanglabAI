@@ -53,12 +53,8 @@ from open_webui.tools.builtin import (
     execute_code,
     get_current_timestamp,
     calculate_timestamp,
-    search_notes,
     search_chats,
-    view_note,
     view_chat,
-    replace_note_content,
-    write_note,
     view_file,
     view_skill,
 )
@@ -418,14 +414,6 @@ def get_builtin_tools(
         and features.get("code_interpreter")
     ):
         builtin_functions.append(execute_code)
-
-    # Notes tools - search, view, create, and update user's notes (if builtin category enabled AND notes enabled globally)
-    if is_builtin_tool_enabled("notes") and getattr(
-        request.app.state.config, "ENABLE_NOTES", False
-    ):
-        builtin_functions.extend(
-            [search_notes, view_note, write_note, replace_note_content]
-        )
 
     # Skills tools - view_skill allows model to load full skill instructions on demand
     if extra_params.get("__skill_ids__"):

@@ -36,7 +36,7 @@ log = logging.getLogger(__name__)
 
 router = APIRouter()
 
-BRANCH_FILE_TYPES = {"doc", "text", "file", "folder", "collection", "note", "chat"}
+BRANCH_FILE_TYPES = {"doc", "text", "file", "folder", "collection", "chat"}
 BRANCH_NUMBER_SUFFIX = re.compile(r"\s+-\s+\((\d+)\)$")
 LEGACY_BRANCH_SUFFIX = re.compile(r"\s+-\s+(?:branch|分支)$", re.IGNORECASE)
 

@@ -30,8 +30,6 @@ from open_webui.models.oauth_sessions import OAuthSessions
 from open_webui.models.chats import Chats
 from open_webui.models.folders import Folders
 from open_webui.models.files import Files
-from open_webui.models.notes import Notes
-from open_webui.models.access_grants import AccessGrants
 from open_webui.models.users import Users
 from open_webui.socket.main import (
     get_event_call,
@@ -1673,22 +1671,7 @@ def _full_context_source_from_item(item: dict, user: UserModel) -> Optional[dict
     content = None
     metadata = {}
 
-    if item_type == "note" and item_id:
-        note = Notes.get_note_by_id(item_id)
-        if note and (
-            user.role == "admin"
-            or note.user_id == user.id
-            or AccessGrants.has_access(
-                user_id=user.id,
-                resource_type="note",
-                resource_id=note.id,
-                permission="read",
-            )
-        ):
-            content = note.data.get("content", {}).get("md", "")
-            name = note.title
-            metadata = {"file_id": note.id, "name": note.title}
-    elif item_type == "chat" and item_id:
+    if item_type == "chat" and item_id:
         chat = Chats.get_chat_by_id(item_id)
         if chat and (user.role == "admin" or chat.user_id == user.id):
             messages = get_message_list(

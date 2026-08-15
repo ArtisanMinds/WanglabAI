@@ -14,10 +14,6 @@
 		chats: {
 			label: $i18n.t('Chat History'),
 			description: $i18n.t('Search and view user chat history')
-		},
-		notes: {
-			label: $i18n.t('Notes'),
-			description: $i18n.t('Search, view, and manage user notes')
 		}
 	};
 
