@@ -74,6 +74,10 @@ def _uses_thinking_level(model: Any) -> bool:
     return "gemini-3" in name
 
 
+def _is_gemini_3_7_flash(model: Any) -> bool:
+    return "gemini-3.7-flash" in _gemini_model_name(model)
+
+
 def _supports_minimal_thinking_level(model: Any) -> bool:
     name = _gemini_model_name(model)
     if "gemini-3.1-pro" in name:
@@ -95,7 +99,13 @@ def _gemini_thinking_level(model: Any, effort: str) -> Optional[str]:
 
 def _omits_sampling_params(model: Any) -> bool:
     name = _gemini_model_name(model)
-    return "gemini-3.6" in name or "gemini-3.5-flash-lite" in name
+    return _is_gemini_3_7_flash(model) or any(
+        marker in name
+        for marker in (
+            "gemini-3.6",
+            "gemini-3.5-flash-lite",
+        )
+    )
 
 
 def _normalize_cached_content_name(value: Any) -> str:
@@ -619,12 +629,15 @@ async def generate_chat_completion(
     stream = bool(payload.get("stream", True))
 
     cfg = api_config or {}
-    effort = _normalize_effort(payload.pop("reasoning_effort", None))
+    requested_effort = payload.pop("reasoning_effort", None)
+    effort = _normalize_effort(requested_effort)
     tools = payload.get("tools") or []
 
     upstream_model, resolved_effort = _resolve_gemini_target_model(
         cfg, requested_model, effort
     )
+    if requested_effort is None and _is_gemini_3_7_flash(upstream_model):
+        resolved_effort = "medium"
     _, native_base, _ = _resolve_gemini_bases(url)
 
     system_instruction, contents = _openai_messages_to_gemini(

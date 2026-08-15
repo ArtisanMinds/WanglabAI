@@ -62,6 +62,7 @@ _GPT_5_6_MODES = ["low", "medium", "high", "max"]
 _GPT_5_6_MODE_ALIASES: dict[str, str] = {"xhigh": "high"}
 _GROK_4_5_MODES = ["low", "medium", "high"]
 _GROK_4_6_MODES = ["low", "medium", "high", "max"]
+_GEMINI_3_7_FLASH_MODES = ["low", "medium", "high"]
 
 
 def _is_gpt_5_6(model: str) -> bool:
@@ -79,20 +80,32 @@ def _is_grok_4_6(model: str) -> bool:
     return "grok-4-6" in normalized or "grok46" in normalized.replace("-", "")
 
 
+def _is_gemini_3_7_flash(model: str) -> bool:
+    normalized = _clean_part(model).lower().replace("_", "-").replace(".", "-")
+    return "gemini-3-7-flash" in normalized or "gemini37flash" in normalized.replace(
+        "-", ""
+    )
+
+
 def _normalize_modes(provider: str, modes: list[str], model: str = "") -> list[str]:
+    is_gemini_3_7_flash = provider == "gemini" and _is_gemini_3_7_flash(model)
     is_grok_4_5 = provider == "responses" and _is_grok_4_5(model)
     is_grok_4_6 = provider == "responses" and _is_grok_4_6(model)
     is_gpt_5_6 = provider == "responses" and _is_gpt_5_6(model)
     allowed = (
-        set(_GROK_4_5_MODES)
-        if is_grok_4_5
+        set(_GEMINI_3_7_FLASH_MODES)
+        if is_gemini_3_7_flash
         else (
-            set(_GROK_4_6_MODES)
-            if is_grok_4_6
+            set(_GROK_4_5_MODES)
+            if is_grok_4_5
             else (
-                set(_GPT_5_6_MODES)
-                if is_gpt_5_6
-                else ALLOWED_PROVIDER_MODES.get(provider, set())
+                set(_GROK_4_6_MODES)
+                if is_grok_4_6
+                else (
+                    set(_GPT_5_6_MODES)
+                    if is_gpt_5_6
+                    else ALLOWED_PROVIDER_MODES.get(provider, set())
+                )
             )
         )
     )
@@ -109,6 +122,8 @@ def _normalize_modes(provider: str, modes: list[str], model: str = "") -> list[s
         ordered_modes.append(mode)
 
     if not ordered_modes:
+        if is_gemini_3_7_flash:
+            return list(_GEMINI_3_7_FLASH_MODES)
         if is_grok_4_5:
             return list(_GROK_4_5_MODES)
         if is_grok_4_6:
@@ -178,7 +193,7 @@ def _build_gemini_entry(parts: list[str]) -> Optional[dict[str, Any]]:
 
     display_name = _clean_part(parts[0])
     model_name, thinking_modes = _split_model_and_modes(parts[1])
-    thinking_modes = _normalize_modes("gemini", thinking_modes)
+    thinking_modes = _normalize_modes("gemini", thinking_modes, model_name)
 
     if not display_name or not model_name or not thinking_modes:
         return None
@@ -191,7 +206,11 @@ def _build_gemini_entry(parts: list[str]) -> Optional[dict[str, Any]]:
         "provider_family": _provider_family(display_name),
         "model": model_name,
         "thinking_modes": thinking_modes,
-        "thinking_default": thinking_modes[0],
+        "thinking_default": (
+            "medium"
+            if _is_gemini_3_7_flash(model_name) and "medium" in thinking_modes
+            else thinking_modes[0]
+        ),
     }
 
 

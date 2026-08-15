@@ -113,7 +113,7 @@
 
 	$: modelFieldPlaceholder =
 		apiType === 'gemini'
-			? 'Gemini 3.1 Pro;gemini-3.1-pro-preview'
+			? 'Gemini 3.7 Flash;gemini-3.7-flash'
 			: apiType === 'anthropic'
 				? 'Claude sonnet 4.6;claude-sonnet-4-6'
 				: apiType === 'responses'
