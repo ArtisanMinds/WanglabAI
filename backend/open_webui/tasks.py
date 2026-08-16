@@ -398,13 +398,20 @@ async def stop_item_tasks(redis: Redis, item_id: str):
 async def has_active_tasks(redis, chat_id: str) -> bool:
     """Check if a chat has any active tasks."""
     task_ids = await list_task_ids_by_item_id(redis, chat_id)
-    return len(task_ids) > 0
+    if task_ids:
+        return True
+    from open_webui.models.agents import Agents
+
+    return Agents.has_active_run_for_chat(chat_id)
 
 
 async def get_active_chat_ids(redis, chat_ids: List[str]) -> List[str]:
     """Filter a list of chat_ids to only those with active tasks."""
+    from open_webui.models.agents import Agents
+
+    agent_chat_ids = Agents.active_chat_ids(chat_ids)
     active = []
     for chat_id in chat_ids:
-        if await has_active_tasks(redis, chat_id):
+        if chat_id in agent_chat_ids or await list_task_ids_by_item_id(redis, chat_id):
             active.append(chat_id)
     return active

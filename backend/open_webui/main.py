@@ -1,4 +1,5 @@
 import asyncio
+import copy
 import json
 import logging
 import mimetypes
@@ -6,6 +7,7 @@ import os
 import sys
 import time
 import random
+from datetime import timedelta
 from uuid import uuid4
 
 from contextlib import asynccontextmanager
@@ -26,6 +28,7 @@ from fastapi import (
     status,
     applications,
 )
+from fastapi.security import HTTPAuthorizationCredentials
 from fastapi.openapi.docs import get_swagger_ui_html
 
 from fastapi.middleware.cors import CORSMiddleware
@@ -83,6 +86,8 @@ from open_webui.routers import (
     credit,
     terminals,
     subscriptions,
+    agents,
+    agent_runtime as agent_runtime_router,
 )
 
 from sqlalchemy.orm import Session
@@ -92,6 +97,12 @@ from open_webui.models.functions import Functions
 from open_webui.models.models import Models
 from open_webui.models.users import Users
 from open_webui.models.chats import Chats
+from open_webui.models.agents import (
+    ACTIVE_RUN_STATUSES,
+    AgentLeaseLost,
+    AgentRunConflict,
+    Agents,
+)
 
 from open_webui.config import (
     # OpenAI
@@ -109,6 +120,11 @@ from open_webui.config import (
     TOOL_SERVER_CONNECTIONS,
     # Terminal Server
     TERMINAL_SERVER_CONNECTIONS,
+    ENABLE_AGENT_RUNTIME,
+    AGENT_WORKSPACE_QUOTA_BYTES,
+    AGENT_USER_CPU_CORES,
+    AGENT_USER_MEMORY_BYTES,
+    AGENT_AUTO_SKILLS,
     # Code Execution
     ENABLE_CODE_EXECUTION,
     CODE_EXECUTION_ENGINE,
@@ -261,10 +277,15 @@ from open_webui.utils.actions import chat_action as chat_action_handler
 from open_webui.utils.embeddings import generate_embeddings
 from open_webui.utils.middleware import (
     build_chat_response_context,
+    maybe_retry_agent_context_overflow,
     process_chat_payload,
     process_chat_response,
 )
-from open_webui.utils.tools import set_tool_servers, set_terminal_servers
+from open_webui.utils.tools import (
+    close_tool_http_session,
+    set_tool_servers,
+    set_terminal_servers,
+)
 
 from open_webui.utils.auth import (
     get_http_authorization_cred,
@@ -272,6 +293,7 @@ from open_webui.utils.auth import (
     get_admin_user,
     get_verified_user,
     create_admin_user,
+    create_token,
 )
 from open_webui.utils.plugin import install_tool_and_function_dependencies
 from open_webui.utils.oauth import (
@@ -284,6 +306,21 @@ from open_webui.utils.oauth import (
 )
 from open_webui.utils.security_headers import SecurityHeadersMiddleware
 from open_webui.utils.redis import get_redis_connection
+from open_webui.utils.agent_runtime import (
+    attach_run_metadata,
+    cancel_agent_run,
+    enqueue_agent_run,
+    finish_agent_run,
+    load_agent_resume_response,
+    load_agent_resume_request,
+    load_agent_run_payload,
+    next_provider_step,
+    prepare_agent_run,
+    record_provider_failed,
+    record_request_snapshot,
+    should_use_agent_runtime,
+)
+from open_webui.utils.response import normalize_usage
 
 from open_webui.tasks import (
     redis_task_command_listener,
@@ -397,6 +434,7 @@ async def lifespan(app: FastAPI):
     from open_webui.utils.subscription_balance_worker import (
         periodic_subscription_balance_reconcile,
     )
+
     asyncio.create_task(periodic_subscription_balance_reconcile())
 
     if app.state.config.ENABLE_BASE_MODELS_CACHE:
@@ -424,7 +462,10 @@ async def lifespan(app: FastAPI):
             log.warning(f"Failed to pre-fetch models at startup: {e}")
 
     # Pre-fetch tool server specs so the first request doesn't pay the latency cost
-    if len(app.state.config.TOOL_SERVER_CONNECTIONS) > 0:
+    if (
+        len(app.state.config.TOOL_SERVER_CONNECTIONS) > 0
+        or len(app.state.config.TERMINAL_SERVER_CONNECTIONS) > 0
+    ):
         log.info("Initializing tool servers...")
         try:
             mock_request = Request(
@@ -442,13 +483,15 @@ async def lifespan(app: FastAPI):
                     "app": app,
                 }
             )
-            await set_tool_servers(mock_request)
-            log.info(f"Initialized {len(app.state.TOOL_SERVERS)} tool server(s)")
+            if app.state.config.TOOL_SERVER_CONNECTIONS:
+                await set_tool_servers(mock_request)
+                log.info(f"Initialized {len(app.state.TOOL_SERVERS)} tool server(s)")
 
-            await set_terminal_servers(mock_request)
-            log.info(
-                f"Initialized {len(app.state.TERMINAL_SERVERS)} terminal server(s)"
-            )
+            if app.state.config.TERMINAL_SERVER_CONNECTIONS:
+                await set_terminal_servers(mock_request)
+                log.info(
+                    f"Initialized {len(app.state.TERMINAL_SERVERS)} terminal server(s)"
+                )
         except Exception as e:
             log.warning(f"Failed to initialize tool/terminal servers at startup: {e}")
 
@@ -458,6 +501,7 @@ async def lifespan(app: FastAPI):
         app.state.redis_task_command_listener.cancel()
     if hasattr(app.state, "redis_task_heartbeat"):
         app.state.redis_task_heartbeat.cancel()
+    await close_tool_http_session()
 
 
 app = FastAPI(
@@ -861,6 +905,13 @@ if ENABLE_ADMIN_ANALYTICS:
     app.include_router(analytics.router, prefix="/api/v1/analytics", tags=["analytics"])
 app.include_router(utils.router, prefix="/api/v1/utils", tags=["utils"])
 app.include_router(terminals.router, prefix="/api/v1/terminals", tags=["terminals"])
+app.include_router(agents.router, prefix="/api/v1/wanglab/agents", tags=["agents"])
+app.include_router(
+    agent_runtime_router.router,
+    prefix="/internal/v1",
+    tags=["agent-runtime"],
+    include_in_schema=False,
+)
 
 # SCIM 2.0 API for identity management
 if ENABLE_SCIM:
@@ -987,6 +1038,242 @@ async def embeddings(
         await get_all_models(request, user=user)
     # Use generic dispatcher in utils.embeddings
     return await generate_embeddings(request, form_data, user)
+
+
+async def _process_chat_request(
+    request: Request,
+    form_data: dict,
+    user,
+    metadata: dict,
+    model: dict,
+    model_id: str,
+    background_tasks: dict | None,
+):
+    try:
+        form_data, metadata, events = await process_chat_payload(
+            request, form_data, user, metadata, model
+        )
+        if metadata.get("agent_run_id"):
+            record_request_snapshot(metadata, form_data)
+
+        provider_call = None
+        resume_request = metadata.pop("_agent_resume_request", None)
+        resume_response = metadata.pop("_agent_resume_response", None)
+        if resume_request:
+            runtime_metadata = form_data.get("metadata") or metadata
+            form_data = copy.deepcopy(resume_request["request"])
+            form_data["metadata"] = runtime_metadata
+            provider_call = (
+                resume_request["provider_call_id"],
+                int(resume_request["turn"]),
+                int(resume_request["step"]),
+            )
+            metadata["agent_turn"] = max(
+                int(metadata.get("agent_turn") or 1), provider_call[1]
+            )
+            metadata["agent_step"] = max(
+                int(metadata.get("agent_step") or 0), provider_call[2]
+            )
+            metadata["_agent_pending_provider_call"] = provider_call
+            resume_state = resume_request.get("resume_state") or {}
+            if isinstance(resume_state.get("output"), list):
+                metadata["_agent_resume_prior_output"] = copy.deepcopy(
+                    resume_state["output"]
+                )
+        elif resume_response:
+            metadata["_agent_replaying_provider"] = True
+            response = resume_response["response"]
+        elif metadata.get("agent_run_id"):
+            provider_call = next_provider_step(
+                metadata, purpose="chat", request_payload=form_data
+            )
+            metadata["_agent_pending_provider_call"] = provider_call
+        if not resume_response or resume_request:
+            try:
+                response = await chat_completion_handler(request, form_data, user)
+            except Exception as error:
+                retried = await maybe_retry_agent_context_overflow(
+                    request,
+                    error,
+                    form_data,
+                    user,
+                    metadata,
+                    model,
+                    provider_call,
+                )
+                if retried is not None:
+                    response, form_data, _ = retried
+                else:
+                    if provider_call:
+                        record_provider_failed(
+                            metadata,
+                            provider_call_id=provider_call[0],
+                            turn=provider_call[1],
+                            step=provider_call[2],
+                            error=str(error),
+                        )
+                    raise
+            else:
+                retried = await maybe_retry_agent_context_overflow(
+                    request,
+                    response,
+                    form_data,
+                    user,
+                    metadata,
+                    model,
+                    provider_call,
+                )
+                if retried is not None:
+                    response, form_data, _ = retried
+        if is_saved_chat_id(metadata.get("chat_id")) and metadata.get("message_id"):
+            try:
+                Chats.upsert_message_to_chat_by_id_and_message_id(
+                    metadata["chat_id"],
+                    metadata["message_id"],
+                    {
+                        "parentId": metadata.get("parent_message_id"),
+                        "model": model_id,
+                    },
+                )
+            except Exception:
+                pass
+
+        ctx = build_chat_response_context(
+            request,
+            form_data,
+            user,
+            model,
+            metadata,
+            background_tasks,
+            events,
+        )
+        result = await process_chat_response(response, ctx)
+        if metadata.get("agent_run_id"):
+            finish_agent_run(metadata, "completed")
+        return result
+    except asyncio.CancelledError:
+        log.info("Chat processing was cancelled")
+        if metadata.get("agent_run_id"):
+            try:
+                finish_agent_run(metadata, "cancelled")
+            except AgentLeaseLost:
+                pass
+        try:
+            event_emitter = get_event_emitter(metadata)
+            await asyncio.shield(event_emitter({"type": "chat:tasks:cancel"}))
+        except Exception:
+            pass
+        raise
+    except AgentLeaseLost:
+        log.warning("Agent run lease was lost during chat processing")
+        raise
+    except Exception as error:
+        log.exception("Error processing chat payload")
+        if metadata.get("agent_run_id"):
+            try:
+                finish_agent_run(metadata, "failed", error={"message": str(error)})
+            except AgentLeaseLost:
+                pass
+        if metadata.get("chat_id") and metadata.get("message_id"):
+            try:
+                if is_saved_chat_id(metadata.get("chat_id")):
+                    Chats.upsert_message_to_chat_by_id_and_message_id(
+                        metadata["chat_id"],
+                        metadata["message_id"],
+                        {
+                            "parentId": metadata.get("parent_message_id"),
+                            "error": {"content": str(error)},
+                        },
+                    )
+                event_emitter = get_event_emitter(metadata)
+                await event_emitter(
+                    {
+                        "type": "chat:message:error",
+                        "data": {"error": {"content": str(error)}},
+                    }
+                )
+                await event_emitter({"type": "chat:tasks:cancel"})
+            except Exception:
+                pass
+        if metadata.get("agent_run_id"):
+            raise
+        return None
+    finally:
+        try:
+            if mcp_clients := metadata.get("mcp_clients"):
+                for client in reversed(mcp_clients.values()):
+                    await client.disconnect()
+        except Exception as error:
+            log.debug("Error cleaning up MCP clients: %s", error)
+        try:
+            if metadata.get("chat_id"):
+                event_emitter = get_event_emitter(metadata, update_db=False)
+                if event_emitter:
+                    await event_emitter(
+                        {"type": "chat:active", "data": {"active": False}}
+                    )
+        except Exception as error:
+            log.debug("Error emitting chat:active: %s", error)
+
+
+async def _execute_agent_run(request: Request, run):
+    payload = load_agent_run_payload(run.id)
+    user = Users.get_user_by_id(run.user_id)
+    if user is None:
+        raise ValueError("Agent run user not found")
+
+    # Internal runtime authentication authorizes this endpoint only. Downstream
+    # session-authenticated tools must receive a short-lived identity for the
+    # actual run owner, not the runtime HMAC.
+    request.state.token = HTTPAuthorizationCredentials(
+        scheme="Bearer",
+        credentials=create_token(
+            data={"id": user.id},
+            expires_delta=timedelta(minutes=15),
+        ),
+    )
+
+    form_data = payload.get("form_data") or {}
+    metadata = payload.get("metadata") or {}
+    metadata["_agent_cumulative_usage"] = normalize_usage(Agents.usage_totals(run.id))
+    resume_cursor = Agents.get_resume_cursor(run.id)
+    metadata["_agent_resume_request"] = load_agent_resume_request(
+        run.id, resume_cursor=resume_cursor
+    )
+    metadata["_agent_resume_response"] = load_agent_resume_response(
+        run.id, resume_cursor=resume_cursor
+    )
+    request.state.oauth_session_id = payload.get("oauth_session_id")
+    if not metadata.get("direct") and not request.app.state.MODELS:
+        await get_all_models(request, user=user)
+    model = (
+        metadata.get("model")
+        if metadata.get("direct")
+        else request.app.state.MODELS.get(run.model_id)
+    )
+    if not isinstance(model, dict):
+        raise ValueError("Agent run model not found")
+
+    attach_run_metadata(metadata, run)
+    form_data["metadata"] = metadata
+    request.state.metadata = metadata
+    request.state.agent_runtime_dispatch = True
+    if metadata.get("direct"):
+        request.state.direct = True
+        request.state.model = model
+
+    return await _process_chat_request(
+        request,
+        form_data,
+        user,
+        metadata,
+        model,
+        run.model_id,
+        payload.get("background_tasks") or {},
+    )
+
+
+app.state.agent_execute_run = _execute_agent_run
 
 
 @app.post("/api/chat/completions")
@@ -1145,92 +1432,66 @@ async def chat_completion(
             detail=str(e),
         )
 
-    async def process_chat(request, form_data, user, metadata, model):
+    effective_model_id = form_data.get("model") or model_id
+    if should_use_agent_runtime(
+        model=model,
+        chat_id=metadata.get("chat_id"),
+        message_id=metadata.get("message_id"),
+    ) and not getattr(request.state, "agent_runtime_dispatch", False):
+        run = None
+        created = False
         try:
-            form_data, metadata, events = await process_chat_payload(
-                request, form_data, user, metadata, model
+            run, created = prepare_agent_run(
+                user_id=user.id,
+                chat_id=metadata["chat_id"],
+                message_id=metadata["message_id"],
+                model_id=effective_model_id,
+                model=model,
+                form_data=form_data,
+                metadata=metadata,
+                background_tasks=tasks,
+                oauth_session_id=request.cookies.get("oauth_session_id"),
             )
-
-            response = await chat_completion_handler(request, form_data, user)
-            if is_saved_chat_id(metadata.get("chat_id")) and metadata.get(
-                "message_id"
-            ):
-                try:
-                    Chats.upsert_message_to_chat_by_id_and_message_id(
-                        metadata["chat_id"],
-                        metadata["message_id"],
-                        {
-                            "parentId": metadata.get("parent_message_id", None),
-                            "model": model_id,
-                        },
-                    )
-                except Exception:
-                    pass
-
-            ctx = build_chat_response_context(
-                request, form_data, user, model, metadata, tasks, events
-            )
-
-            return await process_chat_response(response, ctx)
-        except asyncio.CancelledError:
-            log.info("Chat processing was cancelled")
-            try:
-                event_emitter = get_event_emitter(metadata)
-                await asyncio.shield(
-                    event_emitter(
-                        {"type": "chat:tasks:cancel"},
-                    )
+            attach_run_metadata(metadata, run)
+            if created:
+                await enqueue_agent_run(request.app.state.redis, run.id)
+        except AgentRunConflict as error:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={
+                    "code": error.code,
+                    "message": str(error),
+                    "run_id": error.run_id,
+                    "run_status": error.status,
+                },
+            ) from error
+        except Exception as error:
+            if run is not None and created:
+                finish_agent_run(
+                    {"agent_run_id": run.id, "agent_turn": run.current_turn},
+                    "failed",
+                    error={"message": str(error)},
                 )
-            except Exception as e:
-                pass
-            finally:
-                raise  # re-raise to ensure proper task cancellation handling
-        except Exception as e:
-            log.debug(f"Error processing chat payload: {e}")
-            if metadata.get("chat_id") and metadata.get("message_id"):
-                # Update the chat message with the error
-                try:
-                    if is_saved_chat_id(metadata.get("chat_id")):
-                        Chats.upsert_message_to_chat_by_id_and_message_id(
-                            metadata["chat_id"],
-                            metadata["message_id"],
-                            {
-                                "parentId": metadata.get("parent_message_id", None),
-                                "error": {"content": str(e)},
-                            },
-                        )
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=f"Agent runtime unavailable: {error}",
+            ) from error
 
-                    event_emitter = get_event_emitter(metadata)
-                    await event_emitter(
-                        {
-                            "type": "chat:message:error",
-                            "data": {"error": {"content": str(e)}},
-                        }
-                    )
-                    await event_emitter(
-                        {"type": "chat:tasks:cancel"},
-                    )
-
-                except Exception:
-                    pass
-        finally:
-            try:
-                if mcp_clients := metadata.get("mcp_clients"):
-                    for client in reversed(mcp_clients.values()):
-                        await client.disconnect()
-            except Exception as e:
-                log.debug(f"Error cleaning up: {e}")
-                pass
-            # Emit chat:active=false when task completes
-            try:
-                if metadata.get("chat_id"):
-                    event_emitter = get_event_emitter(metadata, update_db=False)
-                    if event_emitter:
-                        await event_emitter(
-                            {"type": "chat:active", "data": {"active": False}}
-                        )
-            except Exception as e:
-                log.debug(f"Error emitting chat:active: {e}")
+        run_is_active = run.status in ACTIVE_RUN_STATUSES
+        event_emitter = get_event_emitter(metadata, update_db=False)
+        if event_emitter:
+            await event_emitter(
+                {"type": "chat:active", "data": {"active": run_is_active}}
+            )
+        return {
+            "status": True,
+            "accepted": run_is_active,
+            "completed": run.status == "completed",
+            "task_id": run.task_id if run_is_active else None,
+            "agent_run_id": run.id,
+            "run_status": run.status,
+            "idempotent": not created,
+        }
 
     if (
         metadata.get("session_id")
@@ -1240,7 +1501,15 @@ async def chat_completion(
         # Asynchronous Chat Processing
         task_id, _ = await create_task(
             request.app.state.redis,
-            process_chat(request, form_data, user, metadata, model),
+            _process_chat_request(
+                request,
+                form_data,
+                user,
+                metadata,
+                model,
+                effective_model_id,
+                tasks,
+            ),
             id=metadata["chat_id"],
             user_id=user.id,
         )
@@ -1250,7 +1519,15 @@ async def chat_completion(
             await event_emitter({"type": "chat:active", "data": {"active": True}})
         return {"status": True, "task_id": task_id}
     else:
-        return await process_chat(request, form_data, user, metadata, model)
+        return await _process_chat_request(
+            request,
+            form_data,
+            user,
+            metadata,
+            model,
+            effective_model_id,
+            tasks,
+        )
 
 
 # Alias for chat_completion (Legacy)
@@ -1386,6 +1663,20 @@ async def stop_task_endpoint(
             detail=ERROR_MESSAGES.NOT_FOUND,
         )
 
+    agent_run = Agents.get_run(task_id=task_id)
+    if agent_run is not None:
+        if agent_run.user_id != user.id and not (
+            user.role == "admin" and ENABLE_ADMIN_CHAT_ACCESS
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=ERROR_MESSAGES.NOT_FOUND,
+            )
+        run = Agents.request_cancel(task_id=task_id)
+        if run:
+            await cancel_agent_run(request.app.state.redis, run)
+        return {"status": bool(run), "message": "Agent run cancellation requested."}
+
     try:
         result = await stop_task(request.app.state.redis, task_id)
         return result
@@ -1396,24 +1687,39 @@ async def stop_task_endpoint(
 @app.get("/api/tasks")
 async def list_tasks_endpoint(request: Request, user=Depends(get_verified_user)):
     task_ids = await list_tasks(request.app.state.redis)
+    agent_task_ids = [
+        run.task_id
+        for run in Agents.list_runs(user.id, limit=200)
+        if run.status in ACTIVE_RUN_STATUSES
+    ]
     return {
-        "tasks": [
-            task_id
-            for task_id in task_ids
-            if await _has_task_access(request.app.state.redis, task_id, user)
-        ]
+        "tasks": list(
+            dict.fromkeys(
+                [
+                    task_id
+                    for task_id in task_ids
+                    if await _has_task_access(request.app.state.redis, task_id, user)
+                ]
+                + agent_task_ids
+            )
+        )
     }
 
 
 def _has_task_chat_access(chat_id: str, user) -> bool:
     chat = Chats.get_chat_by_id(chat_id)
     return chat is not None and (
-        chat.user_id == user.id
-        or (user.role == "admin" and ENABLE_ADMIN_CHAT_ACCESS)
+        chat.user_id == user.id or (user.role == "admin" and ENABLE_ADMIN_CHAT_ACCESS)
     )
 
 
 async def _has_task_access(redis, task_id: str, user) -> bool:
+    agent_run = Agents.get_run(task_id=task_id)
+    if agent_run is not None:
+        return agent_run.user_id == user.id or (
+            user.role == "admin" and ENABLE_ADMIN_CHAT_ACCESS
+        )
+
     metadata = await get_task_metadata(redis, task_id)
     if metadata is None:
         return False
@@ -1437,9 +1743,14 @@ async def list_tasks_by_chat_id_endpoint(
         return {"task_ids": []}
 
     task_ids = await list_task_ids_by_item_id(request.app.state.redis, chat_id)
+    task_ids.extend(
+        run.task_id
+        for run in Agents.list_runs(user.id, chat_id=chat_id, limit=200)
+        if run.status in ACTIVE_RUN_STATUSES
+    )
 
     log.debug(f"Task IDs for chat {chat_id}: {task_ids}")
-    return {"task_ids": task_ids}
+    return {"task_ids": list(dict.fromkeys(task_ids))}
 
 
 @app.post("/api/tasks/chat/{chat_id:path}/stop")
@@ -1452,7 +1763,13 @@ async def stop_tasks_by_chat_id_endpoint(
             detail=ERROR_MESSAGES.NOT_FOUND,
         )
 
-    return await stop_item_tasks(request.app.state.redis, chat_id)
+    legacy_result = await stop_item_tasks(request.app.state.redis, chat_id)
+    for run in Agents.list_runs(user.id, chat_id=chat_id, limit=200):
+        if run.status in ACTIVE_RUN_STATUSES:
+            cancelled = Agents.request_cancel(run_id=run.id, user_id=user.id)
+            if cancelled:
+                await cancel_agent_run(request.app.state.redis, cancelled)
+    return legacy_result
 
 
 ##################################
@@ -1545,6 +1862,13 @@ async def get_app_config(request: Request):
                 "code": {
                     "engine": app.state.config.CODE_EXECUTION_ENGINE,
                     "interpreter_engine": app.state.config.CODE_INTERPRETER_ENGINE,
+                },
+                "agent": {
+                    "enabled": ENABLE_AGENT_RUNTIME,
+                    "workspace_quota_bytes": AGENT_WORKSPACE_QUOTA_BYTES,
+                    "cpu_limit": AGENT_USER_CPU_CORES,
+                    "memory_limit": AGENT_USER_MEMORY_BYTES,
+                    "auto_skills": AGENT_AUTO_SKILLS,
                 },
                 "file": {
                     "max_size": app.state.config.FILE_MAX_SIZE,

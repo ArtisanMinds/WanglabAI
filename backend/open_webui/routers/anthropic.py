@@ -22,6 +22,12 @@ from open_webui.env import (
     ENABLE_FORWARD_USER_INFO_HEADERS,
 )
 from open_webui.models.users import UserModel
+from open_webui.utils.anthropic_replay import (
+    ANTHROPIC_REPLAY_FIELD,
+    ANTHROPIC_STREAM_EVENT_FIELD,
+    make_anthropic_replay,
+    normalize_anthropic_replay,
+)
 from open_webui.utils.credit.usage import CreditDeduct
 from open_webui.utils.headers import include_user_info_headers
 from open_webui.utils.provider_models import resolve_connection_model
@@ -104,9 +110,7 @@ def _is_claude_adaptive_model(model: Any) -> bool:
 
 
 def _claude_effort_for_api(model: Any, effort: str) -> str:
-    if (
-        _is_claude_opus_4_8(model) or _is_claude_opus_4_7(model)
-    ) and effort == "max":
+    if (_is_claude_opus_4_8(model) or _is_claude_opus_4_7(model)) and effort == "max":
         return "xhigh"
     return effort
 
@@ -147,9 +151,7 @@ def _coerce_max_tokens(value: Any, default: int = 64000) -> int:
 
 def _manual_thinking_budget(effort: str, max_tokens: int) -> tuple[int, int]:
     max_tokens = max(max_tokens, MIN_THINKING_BUDGET * 2)
-    desired = MANUAL_THINKING_BUDGETS.get(
-        effort, MANUAL_THINKING_BUDGETS["low"]
-    )
+    desired = MANUAL_THINKING_BUDGETS.get(effort, MANUAL_THINKING_BUDGETS["low"])
     budget = min(desired, max_tokens - MIN_THINKING_BUDGET)
     budget = max(MIN_THINKING_BUDGET, budget)
     if budget >= max_tokens:
@@ -204,7 +206,10 @@ def _build_anthropic_headers(
     extra_beta: Optional[list[str]] = None,
 ) -> dict:
     cfg = api_config or {}
-    headers: dict[str, str] = {"Content-Type": "application/json", "Accept": "application/json"}
+    headers: dict[str, str] = {
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+    }
 
     custom_headers = cfg.get("headers")
     if isinstance(custom_headers, dict):
@@ -271,7 +276,11 @@ async def _content_to_anthropic_blocks(content: Any) -> list[dict]:
 
         if part_type == "image_url":
             image_url = part.get("image_url")
-            url = image_url.get("url") if isinstance(image_url, dict) else str(image_url or "")
+            url = (
+                image_url.get("url")
+                if isinstance(image_url, dict)
+                else str(image_url or "")
+            )
             if not url:
                 continue
             match = DATA_URL_RE.match(url)
@@ -350,25 +359,45 @@ async def _openai_messages_to_anthropic(
 
         flush_tool_results()
 
-        blocks = await _content_to_anthropic_blocks(content)
+        replay = (
+            normalize_anthropic_replay(message.get(ANTHROPIC_REPLAY_FIELD))
+            if role == "assistant"
+            else None
+        )
+        replay_content = (
+            replay.get("visible_content", content) if replay is not None else content
+        )
+        blocks = await _content_to_anthropic_blocks(replay_content)
         if role == "assistant":
+            if replay is not None:
+                blocks = [*replay["thinking_blocks"], *blocks]
             tool_calls = message.get("tool_calls") or []
             for tool_call in tool_calls:
                 if not isinstance(tool_call, dict):
                     continue
                 function = tool_call.get("function") or {}
-                arguments = function.get("arguments", "{}") if isinstance(function, dict) else "{}"
+                arguments = (
+                    function.get("arguments", "{}")
+                    if isinstance(function, dict)
+                    else "{}"
+                )
                 try:
                     parsed_arguments = (
-                        json.loads(arguments) if isinstance(arguments, str) else arguments
+                        json.loads(arguments)
+                        if isinstance(arguments, str)
+                        else arguments
                     )
                 except Exception:
                     parsed_arguments = {"_raw": str(arguments)}
                 blocks.append(
                     {
                         "type": "tool_use",
-                        "id": str(tool_call.get("id") or f"toolu_{uuid.uuid4().hex[:24]}"),
-                        "name": str(function.get("name") if isinstance(function, dict) else ""),
+                        "id": str(
+                            tool_call.get("id") or f"toolu_{uuid.uuid4().hex[:24]}"
+                        ),
+                        "name": str(
+                            function.get("name") if isinstance(function, dict) else ""
+                        ),
                         "input": parsed_arguments or {},
                     }
                 )
@@ -477,7 +506,9 @@ def _repair_anthropic_tool_results(messages: list[dict]) -> list[dict]:
         tool_uses = [
             block
             for block in content
-            if isinstance(block, dict) and block.get("type") == "tool_use" and block.get("id")
+            if isinstance(block, dict)
+            and block.get("type") == "tool_use"
+            and block.get("id")
         ]
         if not tool_uses:
             repaired.append(message)
@@ -509,31 +540,50 @@ def _repair_anthropic_tool_results(messages: list[dict]) -> list[dict]:
                 other_blocks = [
                     block
                     for block in next_content
-                    if not (isinstance(block, dict) and block.get("type") == "tool_result")
+                    if not (
+                        isinstance(block, dict) and block.get("type") == "tool_result"
+                    )
                 ]
                 extra_results = [
                     block
                     for block in tool_results
                     if str(block.get("tool_use_id") or "") not in required_ids
                 ]
-                extra_text = _fallback_text_from_blocks(extra_results).strip()
+                extra_text = (
+                    _fallback_text_from_blocks(extra_results).strip()
+                    if extra_results
+                    else ""
+                )
                 repaired.append(
                     {
                         **next_message,
                         "content": [
                             *ordered_results,
                             *other_blocks,
-                            *([{"type": "text", "text": extra_text}] if extra_text else []),
+                            *(
+                                [{"type": "text", "text": extra_text}]
+                                if extra_text
+                                else []
+                            ),
                         ],
                     }
                 )
                 index += 2
                 continue
 
-        text_blocks = [block for block in content if block not in tool_uses]
+        text_blocks = [
+            block
+            for block in content
+            if block not in tool_uses
+            and not (
+                isinstance(block, dict)
+                and block.get("type") in {"thinking", "redacted_thinking"}
+            )
+        ]
         if not text_blocks:
             names = ", ".join(
-                str(block.get("name") or block.get("id") or "tool") for block in tool_uses
+                str(block.get("name") or block.get("id") or "tool")
+                for block in tool_uses
             )
             text_blocks = [
                 {
@@ -620,7 +670,8 @@ def _append_anthropic_native_tools(
 
     if web_search_enabled:
         if not any(
-            isinstance(tool, dict) and str(tool.get("type", "")).startswith("web_search")
+            isinstance(tool, dict)
+            and str(tool.get("type", "")).startswith("web_search")
             for tool in out
         ):
             out.append({"type": web_search_type, "name": "web_search"})
@@ -739,6 +790,8 @@ def _openai_chunk(
     finish_reason: Optional[str] = None,
     usage: Optional[dict] = None,
     event: Optional[dict] = None,
+    anthropic_replay: Optional[dict] = None,
+    anthropic_stream_event: Optional[dict] = None,
 ) -> str:
     if event:
         payload = {
@@ -758,6 +811,10 @@ def _openai_chunk(
         delta["reasoning_content"] = reasoning_content
     if tool_calls:
         delta["tool_calls"] = tool_calls
+    if anthropic_replay:
+        delta[ANTHROPIC_REPLAY_FIELD] = anthropic_replay
+    if anthropic_stream_event:
+        delta[ANTHROPIC_STREAM_EVENT_FIELD] = anthropic_stream_event
 
     payload: dict[str, Any] = {
         "id": stream_id,
@@ -836,6 +893,7 @@ async def _anthropic_stream_to_openai(
 
     tool_call_index = -1
     tool_calls_by_block_index: dict[int, dict[str, Any]] = {}
+    thinking_blocks_by_block_index: dict[int, dict[str, str]] = {}
     server_search_started = False
     server_search_completed = False
 
@@ -844,6 +902,19 @@ async def _anthropic_stream_to_openai(
     cache_read_tokens = 0
     cache_write_tokens = 0
     done_sent = False
+    replay_sent = False
+
+    def build_replay() -> Optional[dict]:
+        return make_anthropic_replay(
+            [
+                thinking_blocks_by_block_index[index]
+                for index in sorted(thinking_blocks_by_block_index)
+            ],
+            tool_call_ids=[
+                tool_calls_by_block_index[index]["id"]
+                for index in sorted(tool_calls_by_block_index)
+            ],
+        )
 
     async for raw in response.content.iter_any():
         if not raw:
@@ -883,8 +954,6 @@ async def _anthropic_stream_to_openai(
                     yield _openai_error_chunk(
                         stream_id, model, event.get("error") or event
                     ).encode()
-                    yield b"data: [DONE]\n\n"
-                    done_sent = True
                 return
 
             if done_sent:
@@ -894,9 +963,7 @@ async def _anthropic_stream_to_openai(
                 usage = event.get("message", {}).get("usage") or {}
                 if isinstance(usage, dict) and usage.get("input_tokens") is not None:
                     prompt_tokens = int(usage.get("input_tokens") or 0)
-                    cache_read_tokens = int(
-                        usage.get("cache_read_input_tokens") or 0
-                    )
+                    cache_read_tokens = int(usage.get("cache_read_input_tokens") or 0)
                     cache_write_tokens = int(
                         usage.get("cache_creation_input_tokens") or 0
                     )
@@ -905,10 +972,49 @@ async def _anthropic_stream_to_openai(
             if event_type == "content_block_start":
                 block = event.get("content_block") or {}
                 block_index = event.get("index")
-                if (
-                    isinstance(block, dict)
-                    and block.get("type") == "server_tool_use"
-                ):
+                if isinstance(block, dict) and isinstance(block_index, int):
+                    if block.get("type") == "thinking":
+                        thinking_blocks_by_block_index[block_index] = {
+                            "type": "thinking",
+                            "thinking": str(block.get("thinking") or ""),
+                            "signature": str(block.get("signature") or ""),
+                        }
+                        yield _openai_chunk(
+                            stream_id,
+                            model,
+                            anthropic_stream_event={
+                                "type": "content_block_start",
+                                "index": block_index,
+                                "content_block": {
+                                    "type": "thinking",
+                                    "thinking": "",
+                                },
+                            },
+                        ).encode()
+                        if block.get("thinking"):
+                            yield _openai_chunk(
+                                stream_id,
+                                model,
+                                reasoning_content=str(block["thinking"]),
+                            ).encode()
+                    elif block.get("type") == "redacted_thinking":
+                        thinking_blocks_by_block_index[block_index] = {
+                            "type": "redacted_thinking",
+                            "data": str(block.get("data") or ""),
+                        }
+                        yield _openai_chunk(
+                            stream_id,
+                            model,
+                            anthropic_stream_event={
+                                "type": "content_block_start",
+                                "index": block_index,
+                                "content_block": {
+                                    "type": "redacted_thinking",
+                                    "data": str(block.get("data") or ""),
+                                },
+                            },
+                        ).encode()
+                if isinstance(block, dict) and block.get("type") == "server_tool_use":
                     server_search_started = True
                     query = _search_query_from_input(block.get("input"))
                     yield _openai_chunk(
@@ -919,7 +1025,9 @@ async def _anthropic_stream_to_openai(
                             "data": {
                                 "action": "web_search",
                                 "description": (
-                                    f"Searching: {query}" if query else "Searching the web"
+                                    f"Searching: {query}"
+                                    if query
+                                    else "Searching the web"
                                 ),
                                 **({"queries": [query]} if query else {}),
                                 "done": False,
@@ -948,7 +1056,11 @@ async def _anthropic_stream_to_openai(
                                 "data": {
                                     "action": "web_search",
                                     "description": "Searched {{count}} sites",
-                                    "urls": [item["url"] for item in results if item.get("url")],
+                                    "urls": [
+                                        item["url"]
+                                        for item in results
+                                        if item.get("url")
+                                    ],
                                     "items": results,
                                     "done": True,
                                 },
@@ -991,9 +1103,62 @@ async def _anthropic_stream_to_openai(
 
                 if delta_type == "thinking_delta":
                     thinking = delta.get("thinking") or ""
+                    thinking_block = (
+                        thinking_blocks_by_block_index.get(block_index)
+                        if isinstance(block_index, int)
+                        else None
+                    )
+                    if thinking and thinking_block is not None:
+                        thinking_block["thinking"] += str(thinking)
                     if thinking:
                         yield _openai_chunk(
                             stream_id, model, reasoning_content=thinking
+                        ).encode()
+                    continue
+
+                if delta_type == "signature_delta":
+                    signature = delta.get("signature") or ""
+                    thinking_block = (
+                        thinking_blocks_by_block_index.get(block_index)
+                        if isinstance(block_index, int)
+                        else None
+                    )
+                    if signature and thinking_block is not None:
+                        thinking_block["signature"] += str(signature)
+                        yield _openai_chunk(
+                            stream_id,
+                            model,
+                            anthropic_stream_event={
+                                "type": "content_block_delta",
+                                "index": block_index,
+                                "delta": {
+                                    "type": "signature_delta",
+                                    "signature": str(signature),
+                                },
+                            },
+                        ).encode()
+                    continue
+
+                if delta_type == "redacted_thinking_delta":
+                    redacted_data = delta.get("data") or ""
+                    thinking_block = (
+                        thinking_blocks_by_block_index.get(block_index)
+                        if isinstance(block_index, int)
+                        else None
+                    )
+                    if redacted_data and thinking_block is not None:
+                        thinking_block["data"] += str(redacted_data)
+                        yield _openai_chunk(
+                            stream_id,
+                            model,
+                            anthropic_stream_event={
+                                "type": "content_block_delta",
+                                "index": block_index,
+                                "delta": {
+                                    "type": "redacted_thinking_delta",
+                                    "data": str(redacted_data),
+                                },
+                            },
                         ).encode()
                     continue
 
@@ -1029,6 +1194,22 @@ async def _anthropic_stream_to_openai(
                         ).encode()
                 continue
 
+            if event_type == "content_block_stop":
+                block_index = event.get("index")
+                if (
+                    isinstance(block_index, int)
+                    and block_index in thinking_blocks_by_block_index
+                ):
+                    yield _openai_chunk(
+                        stream_id,
+                        model,
+                        anthropic_stream_event={
+                            "type": "content_block_stop",
+                            "index": block_index,
+                        },
+                    ).encode()
+                continue
+
             if event_type == "message_delta":
                 delta = event.get("delta") or {}
                 usage = event.get("usage") or {}
@@ -1061,12 +1242,15 @@ async def _anthropic_stream_to_openai(
                     }
 
                 if delta.get("stop_reason"):
+                    replay = build_replay()
                     yield _openai_chunk(
                         stream_id,
                         model,
                         finish_reason=finish_reason,
                         usage=usage_payload,
+                        anthropic_replay=replay,
                     ).encode()
+                    replay_sent = replay is not None
                 continue
 
             if event_type == "message_stop":
@@ -1083,19 +1267,36 @@ async def _anthropic_stream_to_openai(
                             },
                         },
                     ).encode()
+                if not replay_sent:
+                    replay = build_replay()
+                    if replay is not None:
+                        yield _openai_chunk(
+                            stream_id,
+                            model,
+                            anthropic_replay=replay,
+                        ).encode()
+                        replay_sent = True
                 if not done_sent:
                     yield b"data: [DONE]\n\n"
                     done_sent = True
                 continue
 
     if not done_sent:
-        yield b"data: [DONE]\n\n"
+        yield _openai_error_chunk(
+            stream_id,
+            model,
+            {
+                "type": "upstream_stream_incomplete",
+                "message": "Anthropic stream ended before message_stop",
+            },
+        ).encode()
 
 
 def _anthropic_response_to_openai(response_data: dict, model: str) -> dict:
     content_text = ""
     reasoning_text = ""
     tool_calls: list[dict] = []
+    thinking_blocks: list[dict] = []
     tool_call_index = 0
 
     for block in response_data.get("content", []) or []:
@@ -1110,6 +1311,21 @@ def _anthropic_response_to_openai(response_data: dict, model: str) -> dict:
             continue
         if block_type == "thinking":
             reasoning_text += str(block.get("thinking") or "")
+            thinking_blocks.append(
+                {
+                    "type": "thinking",
+                    "thinking": str(block.get("thinking") or ""),
+                    "signature": str(block.get("signature") or ""),
+                }
+            )
+            continue
+        if block_type == "redacted_thinking":
+            thinking_blocks.append(
+                {
+                    "type": "redacted_thinking",
+                    "data": str(block.get("data") or ""),
+                }
+            )
             continue
         if block_type == "tool_use":
             tool_calls.append(
@@ -1139,6 +1355,14 @@ def _anthropic_response_to_openai(response_data: dict, model: str) -> dict:
         message["reasoning_content"] = reasoning_text
     if tool_calls:
         message["tool_calls"] = tool_calls
+    replay = make_anthropic_replay(
+        thinking_blocks,
+        tool_call_ids=[tool_call["id"] for tool_call in tool_calls],
+        visible_content=content_text,
+        include_visible_content=True,
+    )
+    if replay:
+        message[ANTHROPIC_REPLAY_FIELD] = replay
 
     finish_reason = _claude_stop_reason_to_openai(response_data.get("stop_reason"))
 
@@ -1291,7 +1515,9 @@ async def generate_chat_completion(
                 error_body = await response.text()
             if isinstance(error_body, (dict, list)):
                 return JSONResponse(status_code=response.status, content=error_body)
-            return PlainTextResponse(status_code=response.status, content=str(error_body))
+            return PlainTextResponse(
+                status_code=response.status, content=str(error_body)
+            )
 
         if stream and "text/event-stream" in response.headers.get("Content-Type", ""):
             streaming = True

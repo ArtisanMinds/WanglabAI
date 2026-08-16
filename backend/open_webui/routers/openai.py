@@ -54,6 +54,7 @@ from open_webui.utils.auth import get_admin_user, get_verified_user
 from open_webui.utils.credit.usage import CreditDeduct
 from open_webui.utils.headers import include_user_info_headers
 from open_webui.utils.anthropic import is_anthropic_url, get_anthropic_models
+from open_webui.utils.anthropic_replay import strip_anthropic_private_fields
 from open_webui.utils.model_cache import invalidate_model_caches
 
 log = logging.getLogger(__name__)
@@ -71,7 +72,9 @@ def _append_api_suffix(url: str, suffix: str) -> str:
 
     parts = urlsplit(base)
     path = parts.path.rstrip("/")
-    normalized_path = path if path.endswith(suffix) else (f"{path}{suffix}" if path else suffix)
+    normalized_path = (
+        path if path.endswith(suffix) else (f"{path}{suffix}" if path else suffix)
+    )
     return urlunsplit(
         (parts.scheme, parts.netloc, normalized_path, parts.query, parts.fragment)
     ).rstrip("/")
@@ -85,7 +88,9 @@ def _normalize_anthropic_api_base_url(url: str) -> str:
     return _append_api_suffix(url, "/v1")
 
 
-async def send_get_request(url, key=None, user: UserModel = None, headers: Optional[dict] = None):
+async def send_get_request(
+    url, key=None, user: UserModel = None, headers: Optional[dict] = None
+):
     timeout = aiohttp.ClientTimeout(total=AIOHTTP_CLIENT_TIMEOUT_MODEL_LIST)
     try:
         async with aiohttp.ClientSession(timeout=timeout, trust_env=True) as session:
@@ -122,7 +127,10 @@ async def get_models_request(
         )
 
     if api_type == "gemini":
-        from open_webui.routers.gemini import _build_gemini_headers, _resolve_gemini_bases
+        from open_webui.routers.gemini import (
+            _build_gemini_headers,
+            _resolve_gemini_bases,
+        )
 
         _, native_base, _ = _resolve_gemini_bases(url)
         headers = _build_gemini_headers(key or "", api_config or {}, user=user)
@@ -563,7 +571,9 @@ async def verify_connection(
                     _, native_base, _ = _resolve_gemini_bases(url)
                     models_url = f"{native_base}/models"
                 elif api_type == "responses":
-                    from open_webui.routers.response import _normalize_responses_base_url
+                    from open_webui.routers.response import (
+                        _normalize_responses_base_url,
+                    )
 
                     models_url = f"{_normalize_responses_base_url(url)}/models"
 
@@ -690,7 +700,9 @@ async def _generate_grok_imagine_image(
         if response.status >= 400:
             if isinstance(response_data, (dict, list)):
                 return JSONResponse(status_code=response.status, content=response_data)
-            return PlainTextResponse(status_code=response.status, content=str(response_data))
+            return PlainTextResponse(
+                status_code=response.status, content=str(response_data)
+            )
         if not isinstance(response_data, dict):
             return PlainTextResponse(status_code=502, content=str(response_data))
 
@@ -923,6 +935,8 @@ async def generate_chat_completion(
             model_id=model_id,
         )
 
+    strip_anthropic_private_fields(payload.get("messages"))
+
     if is_openai_reasoning_model(payload["model"]):
         payload = openai_reasoning_model_handler(payload)
     elif "api.openai.com" not in url:
@@ -1016,9 +1030,7 @@ async def generate_chat_completion(
 
 async def embeddings(request: Request, form_data: dict, user):
     if user:
-        check_credit_by_user_id(
-            user_id=user.id, form_data={}, request=request
-        )
+        check_credit_by_user_id(user_id=user.id, form_data={}, request=request)
 
     idx = 0
     body = json.dumps(form_data)

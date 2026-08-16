@@ -1,6 +1,7 @@
 import importlib.metadata
 import json
 import logging
+import math
 import os
 import pkgutil
 import sys
@@ -691,6 +692,162 @@ else:
         )
     except Exception:
         CHAT_STREAM_RESPONSE_CHUNK_MAX_BUFFER_SIZE = None
+
+
+####################################
+# AGENT RUNTIME
+####################################
+
+AGENT_REDIS_URL = (
+    os.environ.get("AGENT_REDIS_URL")
+    or REDIS_URL
+    or os.environ.get("WEBSOCKET_REDIS_URL", "")
+)
+ENABLE_AGENT_RUNTIME = bool(
+    os.environ.get("ENABLE_AGENT_RUNTIME", "True").lower() == "true" and AGENT_REDIS_URL
+)
+
+AGENT_RUNTIME_INTERNAL_URL = os.environ.get(
+    "AGENT_RUNTIME_INTERNAL_URL", "http://127.0.0.1:8080/internal/v1"
+).rstrip("/")
+AGENT_RUNTIME_SECRET = os.environ.get("AGENT_RUNTIME_SECRET", "")
+AGENT_QUEUE_PREFIX = os.environ.get(
+    "AGENT_QUEUE_PREFIX", f"{REDIS_KEY_PREFIX}:agent-runtime"
+)
+
+try:
+    AGENT_RUNTIME_LEASE_MS = max(
+        15_000, int(os.environ.get("AGENT_RUNTIME_LEASE_MS", "90000"))
+    )
+except (TypeError, ValueError):
+    AGENT_RUNTIME_LEASE_MS = 90_000
+
+try:
+    AGENT_RUNTIME_HEARTBEAT_MS = max(
+        5_000, int(os.environ.get("AGENT_RUNTIME_HEARTBEAT_MS", "20000"))
+    )
+except (TypeError, ValueError):
+    AGENT_RUNTIME_HEARTBEAT_MS = 20_000
+
+try:
+    AGENT_RUNTIME_MAX_ATTEMPTS = max(
+        1, int(os.environ.get("AGENT_RUNTIME_MAX_ATTEMPTS", "3"))
+    )
+except (TypeError, ValueError):
+    AGENT_RUNTIME_MAX_ATTEMPTS = 3
+
+AGENT_DEFAULT_TERMINAL_ID = os.environ.get("AGENT_DEFAULT_TERMINAL_ID", "")
+AGENT_TERMINAL_POLICY_ID = os.environ.get("AGENT_TERMINAL_POLICY_ID", "default")
+AGENT_TERMINAL_POLICY_AUTOCONFIGURE = (
+    os.environ.get("AGENT_TERMINAL_POLICY_AUTOCONFIGURE", "True").lower() == "true"
+)
+AGENT_AUTO_SKILLS = os.environ.get("AGENT_AUTO_SKILLS", "True").lower() == "true"
+
+AGENT_WORKSPACE_ROOT = Path(
+    os.environ.get("AGENT_WORKSPACE_ROOT", DATA_DIR / "agent-workspaces")
+).resolve()
+AGENT_WORKSPACE_QUOTA_MODE = os.environ.get(
+    "AGENT_WORKSPACE_QUOTA_MODE", "auto"
+).lower()
+AGENT_WORKSPACE_XFS_MOUNT = os.environ.get("AGENT_WORKSPACE_XFS_MOUNT", "")
+
+try:
+    AGENT_WORKSPACE_QUOTA_BYTES = max(
+        1, int(os.environ.get("AGENT_WORKSPACE_QUOTA_BYTES", str(5 * 1024**3)))
+    )
+except (TypeError, ValueError):
+    AGENT_WORKSPACE_QUOTA_BYTES = 5 * 1024**3
+
+try:
+    AGENT_WORKSPACE_USAGE_CACHE_TTL_SECONDS = min(
+        300.0,
+        max(
+            0.0,
+            float(os.environ.get("AGENT_WORKSPACE_USAGE_CACHE_TTL_SECONDS", "15")),
+        ),
+    )
+except (TypeError, ValueError):
+    AGENT_WORKSPACE_USAGE_CACHE_TTL_SECONDS = 15.0
+
+try:
+    AGENT_USER_CPU_CORES = float(os.environ.get("AGENT_USER_CPU_CORES", "4"))
+    if not math.isfinite(AGENT_USER_CPU_CORES):
+        raise ValueError("AGENT_USER_CPU_CORES must be finite")
+    AGENT_USER_CPU_CORES = min(256.0, max(0.1, AGENT_USER_CPU_CORES))
+except (TypeError, ValueError):
+    AGENT_USER_CPU_CORES = 4.0
+
+try:
+    AGENT_USER_MEMORY_BYTES = max(
+        1, int(os.environ.get("AGENT_USER_MEMORY_BYTES", str(4 * 1024**3)))
+    )
+except (TypeError, ValueError):
+    AGENT_USER_MEMORY_BYTES = 4 * 1024**3
+
+try:
+    AGENT_SHARED_CPU_CORES = float(os.environ.get("AGENT_SHARED_CPU_CORES", "8"))
+    if not math.isfinite(AGENT_SHARED_CPU_CORES):
+        raise ValueError("AGENT_SHARED_CPU_CORES must be finite")
+    AGENT_SHARED_CPU_CORES = min(
+        256.0,
+        max(
+            AGENT_USER_CPU_CORES,
+            AGENT_SHARED_CPU_CORES,
+        ),
+    )
+except (TypeError, ValueError):
+    AGENT_SHARED_CPU_CORES = 8.0
+
+try:
+    AGENT_SHARED_MEMORY_BYTES = max(
+        AGENT_USER_MEMORY_BYTES,
+        int(os.environ.get("AGENT_SHARED_MEMORY_BYTES", str(16 * 1024**3))),
+    )
+except (TypeError, ValueError):
+    AGENT_SHARED_MEMORY_BYTES = 16 * 1024**3
+
+try:
+    AGENT_MAX_CONCURRENT_JOBS_PER_USER = max(
+        1, int(os.environ.get("AGENT_MAX_CONCURRENT_JOBS_PER_USER", "1"))
+    )
+except (TypeError, ValueError):
+    AGENT_MAX_CONCURRENT_JOBS_PER_USER = 1
+
+AGENT_AUTO_SELECT_TERMINAL = (
+    os.environ.get("AGENT_AUTO_SELECT_TERMINAL", "True").lower() == "true"
+)
+AGENT_CONTEXT_COMPACTION = (
+    os.environ.get("AGENT_CONTEXT_COMPACTION", "True").lower() == "true"
+)
+
+try:
+    AGENT_CONTEXT_TRIGGER_RATIO = min(
+        0.95,
+        max(0.5, float(os.environ.get("AGENT_CONTEXT_TRIGGER_RATIO", "0.85"))),
+    )
+except (TypeError, ValueError):
+    AGENT_CONTEXT_TRIGGER_RATIO = 0.85
+
+try:
+    AGENT_CONTEXT_KEEP_RECENT_MESSAGES = max(
+        4, int(os.environ.get("AGENT_CONTEXT_KEEP_RECENT_MESSAGES", "10"))
+    )
+except (TypeError, ValueError):
+    AGENT_CONTEXT_KEEP_RECENT_MESSAGES = 10
+
+try:
+    AGENT_CONTEXT_SUMMARY_MAX_TOKENS = max(
+        512, int(os.environ.get("AGENT_CONTEXT_SUMMARY_MAX_TOKENS", "4096"))
+    )
+except (TypeError, ValueError):
+    AGENT_CONTEXT_SUMMARY_MAX_TOKENS = 4096
+
+try:
+    AGENT_EVENT_PAGE_SIZE = min(
+        500, max(20, int(os.environ.get("AGENT_EVENT_PAGE_SIZE", "200")))
+    )
+except (TypeError, ValueError):
+    AGENT_EVENT_PAGE_SIZE = 200
 
 
 ####################################

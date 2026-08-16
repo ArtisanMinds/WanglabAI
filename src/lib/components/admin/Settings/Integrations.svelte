@@ -82,7 +82,9 @@
 				id: t.id,
 				url: `${WEBUI_API_BASE_URL}/terminals/${t.id}`,
 				name: t.name,
-				key: localStorage.token
+				key: localStorage.token,
+				agent_policy_enabled: t.agent_policy_enabled,
+				agent_default: t.agent_default
 			}));
 			terminalServers.set([...existingDirectTerminals, ...systemEntries]);
 		}

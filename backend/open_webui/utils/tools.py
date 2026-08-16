@@ -5,6 +5,7 @@ import aiohttp
 import asyncio
 import yaml
 import json
+from datetime import timedelta
 
 from pydantic.fields import FieldInfo
 from typing import (
@@ -49,6 +50,7 @@ from open_webui.env import (
     FORWARD_SESSION_INFO_HEADER_MESSAGE_ID,
 )
 from open_webui.utils.headers import include_user_info_headers
+from open_webui.utils.auth import create_token
 from open_webui.tools.builtin import (
     execute_code,
     get_current_timestamp,
@@ -62,6 +64,57 @@ from open_webui.tools.builtin import (
 import copy
 
 log = logging.getLogger(__name__)
+
+
+_tool_http_session: aiohttp.ClientSession | None = None
+_tool_http_session_lock = asyncio.Lock()
+
+
+def _new_tool_http_session() -> aiohttp.ClientSession:
+    return aiohttp.ClientSession(
+        connector=aiohttp.TCPConnector(
+            limit=64,
+            limit_per_host=32,
+            ttl_dns_cache=300,
+            keepalive_timeout=30,
+        ),
+        timeout=aiohttp.ClientTimeout(total=None),
+        cookie_jar=aiohttp.DummyCookieJar(),
+        trust_env=True,
+    )
+
+
+async def get_tool_http_session() -> aiohttp.ClientSession:
+    global _tool_http_session
+
+    if _tool_http_session is not None and not _tool_http_session.closed:
+        return _tool_http_session
+    async with _tool_http_session_lock:
+        if _tool_http_session is None or _tool_http_session.closed:
+            _tool_http_session = _new_tool_http_session()
+        return _tool_http_session
+
+
+async def close_tool_http_session() -> None:
+    global _tool_http_session
+
+    session = _tool_http_session
+    _tool_http_session = None
+    if session is not None and not session.closed:
+        await session.close()
+
+
+def _refresh_agent_session_headers(
+    request: Request, user_id: str, headers: dict[str, str]
+) -> dict[str, str]:
+    if not getattr(request.state, "agent_runtime_dispatch", False):
+        return headers
+    return {
+        **headers,
+        "Authorization": (
+            f"Bearer {create_token({'id': user_id}, expires_delta=timedelta(minutes=15))}"
+        ),
+    }
 
 
 def get_async_tool_function_and_apply_extra_params(
@@ -328,12 +381,23 @@ async def get_tools(
                                 )
 
                         def make_tool_function(
-                            function_name, tool_server_data, headers
+                            function_name,
+                            tool_server_data,
+                            headers,
+                            cookies,
+                            auth_type,
                         ):
                             async def tool_function(**kwargs):
+                                request_headers = (
+                                    _refresh_agent_session_headers(
+                                        request, user.id, headers
+                                    )
+                                    if auth_type == "session"
+                                    else headers
+                                )
                                 return await execute_tool_server(
                                     url=tool_server_data["url"],
-                                    headers=headers,
+                                    headers=request_headers,
                                     cookies=cookies,
                                     name=function_name,
                                     params=kwargs,
@@ -343,7 +407,11 @@ async def get_tools(
                             return tool_function
 
                         tool_function = make_tool_function(
-                            function_name, tool_server_data, headers
+                            function_name,
+                            tool_server_data,
+                            headers,
+                            cookies,
+                            auth_type,
                         )
 
                         callable = get_async_tool_function_and_apply_extra_params(
@@ -785,25 +853,23 @@ async def get_terminal_cwd(
     """Fetch the current working directory from a terminal server."""
     try:
         cwd_url = f"{base_url.rstrip('/')}/files/cwd"
-        async with aiohttp.ClientSession(
+        session = await get_tool_http_session()
+        async with session.get(
+            cwd_url,
+            headers=headers,
+            cookies=cookies or {},
             timeout=aiohttp.ClientTimeout(total=5),
-            trust_env=True,
-        ) as session:
-            async with session.get(
-                cwd_url, headers=headers, cookies=cookies or {}
-            ) as resp:
-                if resp.status == 200:
-                    data = await resp.json()
-                    return data.get("cwd")
+        ) as resp:
+            if resp.status == 200:
+                data = await resp.json()
+                return data.get("cwd")
     except Exception as e:
         log.debug(f"Failed to fetch terminal CWD: {e}")
     return None
 
 
-async def set_terminal_servers(request: Request):
-    """Load and cache OpenAPI specs from all TERMINAL_SERVER_CONNECTIONS."""
-    connections = request.app.state.config.TERMINAL_SERVER_CONNECTIONS or []
-
+async def load_terminal_servers(connections: list[dict]) -> list[dict]:
+    """Validate terminal policies and load OpenAPI specs without publishing them."""
     # Build server configs compatible with get_tool_servers_data
     # Terminal connections store id/name at top level; translate to info dict
     server_configs = []
@@ -812,13 +878,27 @@ async def set_terminal_servers(request: Request):
             continue
 
         enabled = connection.get("enabled", True)
+        config = connection.get("config") or {}
+        policy_enabled = isinstance(config, dict) and bool(
+            config.get("agent_policy_enabled")
+        )
+        server_url = connection.get("url", "")
+        openapi_path = connection.get("path", "/openapi.json")
+        if policy_enabled:
+            from open_webui.utils.agent_terminal import ensure_agent_terminal_policy
+            from open_webui.utils.agent_workspace import agent_terminal_base_url
+
+            if enabled:
+                await ensure_agent_terminal_policy(connection)
+            server_url = agent_terminal_base_url(connection)
+            openapi_path = "/openapi.json"
 
         server_configs.append(
             {
-                "url": connection.get("url", ""),
+                "url": server_url,
                 "key": connection.get("key", ""),
                 "auth_type": connection.get("auth_type", "bearer"),
-                "path": connection.get("path", "/openapi.json"),
+                "path": openapi_path,
                 "spec_type": "url",
                 # get_tool_servers_data reads config.enable to filter active servers
                 "config": {"enable": enabled},
@@ -829,14 +909,30 @@ async def set_terminal_servers(request: Request):
             }
         )
 
-    request.app.state.TERMINAL_SERVERS = await get_tool_servers_data(server_configs)
+    return await get_tool_servers_data(server_configs)
+
+
+async def cache_terminal_servers(
+    request: Request, terminal_servers: list[dict]
+) -> None:
+    request.app.state.TERMINAL_SERVERS = terminal_servers
 
     if request.app.state.redis is not None:
-        await request.app.state.redis.set(
-            "terminal_servers", json.dumps(request.app.state.TERMINAL_SERVERS)
-        )
+        try:
+            await request.app.state.redis.set(
+                "terminal_servers", json.dumps(terminal_servers)
+            )
+        except Exception as exc:
+            log.error(f"Error caching terminal_servers in Redis: {exc}")
 
-    return request.app.state.TERMINAL_SERVERS
+
+async def set_terminal_servers(request: Request):
+    """Load and cache OpenAPI specs from all TERMINAL_SERVER_CONNECTIONS."""
+    connections = request.app.state.config.TERMINAL_SERVER_CONNECTIONS or []
+    terminal_servers = await load_terminal_servers(connections)
+    await cache_terminal_servers(request, terminal_servers)
+
+    return terminal_servers
 
 
 async def get_terminal_servers(request: Request):
@@ -872,7 +968,7 @@ async def get_terminal_tools(
     """
     connections = request.app.state.config.TERMINAL_SERVER_CONNECTIONS or []
     connection = next((c for c in connections if c.get("id") == terminal_id), None)
-    if connection is None:
+    if connection is None or not connection.get("enabled", True):
         log.warning(f"Terminal server not found: {terminal_id}")
         return {}
 
@@ -897,7 +993,37 @@ async def get_terminal_tools(
     # Build auth headers
     auth_type = connection.get("auth_type", "bearer")
     cookies = {}
-    headers = {"Content-Type": "application/json", "X-User-Id": user.id}
+    agent_metadata = extra_params.get("__metadata__") or {}
+    if agent_metadata.get("agent_run_id"):
+        config = connection.get("config") or {}
+        if not isinstance(config, dict) or not config.get("agent_policy_enabled"):
+            log.warning(
+                "Agent run %s ignored terminal %s because its Agent policy is disabled",
+                agent_metadata.get("agent_run_id"),
+                terminal_id,
+            )
+            return {}
+        from open_webui.utils.agent_terminal import ensure_agent_terminal_policy
+        from open_webui.utils.agent_workspace import (
+            agent_terminal_base_url,
+            workspace_headers,
+        )
+
+        await ensure_agent_terminal_policy(connection)
+        headers = {
+            "Content-Type": "application/json",
+            **workspace_headers(
+                user.id,
+                identity_user_id=user.id if auth_type == "session" else None,
+                run_id=agent_metadata.get("agent_run_id"),
+                session_id=agent_metadata.get("agent_session_id"),
+                context_id="default",
+            ),
+        }
+        terminal_base_url = agent_terminal_base_url(connection)
+    else:
+        headers = {"Content-Type": "application/json", "X-User-Id": user.id}
+        terminal_base_url = connection.get("url", "")
 
     if auth_type == "bearer":
         headers["Authorization"] = f"Bearer {connection.get('key', '')}"
@@ -911,7 +1037,7 @@ async def get_terminal_tools(
             headers["Authorization"] = f"Bearer {oauth_token.get('access_token', '')}"
     # auth_type == "none": no Authorization header
 
-    terminal_cwd = await get_terminal_cwd(connection.get("url", ""), headers, cookies)
+    terminal_cwd = await get_terminal_cwd(terminal_base_url, headers, cookies)
 
     tools_dict = {}
     for spec in specs:
@@ -925,11 +1051,18 @@ async def get_terminal_tools(
                 + f"\n\nThe current working directory is: {terminal_cwd}"
             )
 
-        def make_tool_function(fn_name, srv_data, hdrs, cks):
+        def make_tool_function(
+            fn_name, srv_data, base_url, hdrs, cks, connection_auth_type
+        ):
             async def tool_function(**kwargs):
+                request_headers = (
+                    _refresh_agent_session_headers(request, user.id, hdrs)
+                    if connection_auth_type == "session"
+                    else hdrs
+                )
                 return await execute_tool_server(
-                    url=srv_data["url"],
-                    headers=hdrs,
+                    url=base_url,
+                    headers=request_headers,
                     cookies=cks,
                     name=fn_name,
                     params=kwargs,
@@ -938,7 +1071,14 @@ async def get_terminal_tools(
 
             return tool_function
 
-        tool_function = make_tool_function(function_name, server_data, headers, cookies)
+        tool_function = make_tool_function(
+            function_name,
+            server_data,
+            terminal_base_url,
+            headers,
+            cookies,
+            auth_type,
+        )
         callable = get_async_tool_function_and_apply_extra_params(tool_function, {})
 
         tools_dict[function_name] = {
@@ -963,30 +1103,26 @@ async def get_tool_server_data(url: str, headers: Optional[dict]) -> Dict[str, A
     error = None
     try:
         timeout = aiohttp.ClientTimeout(total=AIOHTTP_CLIENT_TIMEOUT_TOOL_SERVER_DATA)
-        async with aiohttp.ClientSession(timeout=timeout, trust_env=True) as session:
-            async with session.get(
-                url, headers=_headers, ssl=AIOHTTP_CLIENT_SESSION_TOOL_SERVER_SSL
-            ) as response:
-                if response.status != 200:
-                    error_body = await response.json()
-                    raise Exception(error_body)
+        session = await get_tool_http_session()
+        async with session.get(
+            url,
+            headers=_headers,
+            ssl=AIOHTTP_CLIENT_SESSION_TOOL_SERVER_SSL,
+            timeout=timeout,
+        ) as response:
+            if response.status != 200:
+                error_body = await response.text()
+                raise Exception(error_body)
 
-                text_content = None
-
-                # Check if URL ends with .yaml or .yml to determine format
-                if url.lower().endswith((".yaml", ".yml")):
-                    text_content = await response.text()
-                    res = yaml.safe_load(text_content)
-                else:
-                    text_content = await response.text()
-
-                try:
-                    res = json.loads(text_content)
-                except json.JSONDecodeError:
-                    try:
-                        res = yaml.safe_load(text_content)
-                    except Exception as e:
-                        raise e
+            text_content = await response.text()
+            try:
+                res = (
+                    yaml.safe_load(text_content)
+                    if url.lower().endswith((".yaml", ".yml"))
+                    else json.loads(text_content)
+                )
+            except (json.JSONDecodeError, yaml.YAMLError):
+                res = yaml.safe_load(text_content)
 
     except Exception as err:
         log.exception(f"Could not fetch tool server spec from {url}")
@@ -1168,50 +1304,31 @@ async def execute_tool_server(
             if params:
                 body_params = params
 
-        async with aiohttp.ClientSession(
-            trust_env=True, timeout=aiohttp.ClientTimeout(total=AIOHTTP_CLIENT_TIMEOUT)
-        ) as session:
-            request_method = getattr(session, http_method.lower())
+        session = await get_tool_http_session()
+        async with session.request(
+            http_method,
+            final_url,
+            json=(
+                body_params
+                if http_method in ["post", "put", "patch", "delete"]
+                else None
+            ),
+            headers=headers,
+            cookies=cookies,
+            ssl=AIOHTTP_CLIENT_SESSION_TOOL_SERVER_SSL,
+            allow_redirects=False,
+            timeout=aiohttp.ClientTimeout(total=AIOHTTP_CLIENT_TIMEOUT),
+        ) as response:
+            if response.status >= 400:
+                text = await response.text()
+                raise Exception(f"HTTP error {response.status}: {text}")
 
-            if http_method in ["post", "put", "patch", "delete"]:
-                async with request_method(
-                    final_url,
-                    json=body_params,
-                    headers=headers,
-                    cookies=cookies,
-                    ssl=AIOHTTP_CLIENT_SESSION_TOOL_SERVER_SSL,
-                    allow_redirects=False,
-                ) as response:
-                    if response.status >= 400:
-                        text = await response.text()
-                        raise Exception(f"HTTP error {response.status}: {text}")
+            try:
+                response_data = await response.json()
+            except Exception:
+                response_data = await response.text()
 
-                    try:
-                        response_data = await response.json()
-                    except Exception:
-                        response_data = await response.text()
-
-                    response_headers = response.headers
-                    return (response_data, response_headers)
-            else:
-                async with request_method(
-                    final_url,
-                    headers=headers,
-                    cookies=cookies,
-                    ssl=AIOHTTP_CLIENT_SESSION_TOOL_SERVER_SSL,
-                    allow_redirects=False,
-                ) as response:
-                    if response.status >= 400:
-                        text = await response.text()
-                        raise Exception(f"HTTP error {response.status}: {text}")
-
-                    try:
-                        response_data = await response.json()
-                    except Exception:
-                        response_data = await response.text()
-
-                    response_headers = response.headers
-                    return (response_data, response_headers)
+            return (response_data, dict(response.headers))
 
     except Exception as err:
         error = str(err)

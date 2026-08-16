@@ -55,8 +55,23 @@ from open_webui.utils.files import (
 from open_webui.models.users import UserModel
 from open_webui.models.functions import Functions
 from open_webui.models.models import Models
+from open_webui.models.groups import Groups
 
 from open_webui.utils.context_budget import truncate_sources, verify_and_trim_messages
+from open_webui.utils.agent_context import (
+    context_overflow_error_message,
+    is_context_overflow_error,
+    maybe_compact_agent_context,
+)
+from open_webui.utils.agent_runtime import (
+    next_provider_step,
+    record_assistant_completed,
+    record_provider_completed,
+    record_provider_failed,
+    record_tool_call,
+    record_tool_result,
+    stable_tool_call_id,
+)
 
 
 from open_webui.utils.sanitize import sanitize_code
@@ -98,6 +113,15 @@ from open_webui.utils.payload import (
 )
 from open_webui.utils.response import merge_usage, normalize_usage
 from open_webui.utils.openai_responses import normalize_responses_output_for_display
+from open_webui.utils.anthropic_replay import (
+    ANTHROPIC_REPLAY_FIELD,
+    ANTHROPIC_REPLAY_OUTPUT_TYPE,
+    ANTHROPIC_STREAM_EVENT_FIELD,
+    anthropic_replay_output_item,
+    anthropic_replays_from_output,
+    normalize_anthropic_replay,
+    strip_anthropic_private_fields,
+)
 from open_webui.utils.mcp.client import MCPClient
 
 
@@ -119,6 +143,9 @@ from open_webui.env import (
     ENABLE_FORWARD_USER_INFO_HEADERS,
     FORWARD_SESSION_INFO_HEADER_CHAT_ID,
     FORWARD_SESSION_INFO_HEADER_MESSAGE_ID,
+    AGENT_AUTO_SELECT_TERMINAL,
+    AGENT_AUTO_SKILLS,
+    AGENT_DEFAULT_TERMINAL_ID,
 )
 from open_webui.utils.headers import include_user_info_headers
 from open_webui.constants import TASKS
@@ -463,9 +490,7 @@ def process_assistant_output_images(
                     filter(
                         None,
                         [
-                            image_part_to_markdown(
-                                request, image, img_metadata, user
-                            )
+                            image_part_to_markdown(request, image, img_metadata, user)
                             for image in item["images"]
                         ],
                     )
@@ -1765,6 +1790,8 @@ async def chat_completion_files_handler(
         )
 
     return body, {"sources": sources}
+
+
 def apply_params_to_form_data(form_data, model):
     params = form_data.pop("params", {})
     form_data = apply_model_params_to_body_openai(params, form_data)
@@ -1873,7 +1900,9 @@ def process_messages_with_output(messages: list[dict]) -> list[dict]:
                 if provider_response_id:
                     for output_message in output_messages:
                         if output_message.get("role") == "assistant":
-                            output_message["provider_response_id"] = provider_response_id
+                            output_message["provider_response_id"] = (
+                                provider_response_id
+                            )
                 processed.extend(output_messages)
                 continue
 
@@ -1889,6 +1918,8 @@ async def process_chat_payload(request, form_data, user, metadata, model):
     # (Form Data Update) -> (Default) Chat Tools Function Calling -> Chat Files
 
     form_data = apply_params_to_form_data(form_data, model)
+    if metadata.get("agent_run_id"):
+        metadata.setdefault("params", {})["function_calling"] = "native"
     log.debug(f"form_data: {form_data}")
 
     # Load messages from DB when available — DB preserves structured 'output' items
@@ -1897,10 +1928,8 @@ async def process_chat_payload(request, form_data, user, metadata, model):
     parent_message_id = metadata.get("parent_message_id")
 
     model_supports_vision = (
-        (model.get("info", {}).get("meta", {}).get("capabilities") or {}).get(
-            "vision", True
-        )
-    )
+        model.get("info", {}).get("meta", {}).get("capabilities") or {}
+    ).get("vision", True)
 
     if is_saved_chat_id(chat_id) and parent_message_id:
         db_messages = load_messages_from_db(chat_id, parent_message_id)
@@ -1918,7 +1947,11 @@ async def process_chat_payload(request, form_data, user, metadata, model):
                     if f.get("type") == "image"
                     or (f.get("content_type") or "").startswith("image/")
                 ]
-                if model_supports_vision and message.get("role") == "user" and image_files:
+                if (
+                    model_supports_vision
+                    and message.get("role") == "user"
+                    and image_files
+                ):
                     text_content = message.get("content", "")
                     if isinstance(text_content, str):
                         message["content"] = [
@@ -1934,6 +1967,15 @@ async def process_chat_payload(request, form_data, user, metadata, model):
                         ]
                 # Strip files field — it's been incorporated into content
                 message.pop("files", None)
+
+    if metadata.get("agent_run_id"):
+        form_data, _ = await maybe_compact_agent_context(
+            request,
+            form_data,
+            user,
+            metadata,
+            model,
+        )
 
     # Process messages with OR-aligned output items for clean LLM messages
     form_data["messages"] = process_messages_with_output(form_data.get("messages", []))
@@ -2074,20 +2116,22 @@ async def process_chat_payload(request, form_data, user, metadata, model):
     user_skill_ids = set(form_data.pop("skill_ids", None) or [])
     model_skill_ids = set(model.get("info", {}).get("meta", {}).get("skillIds", []))
 
+    auto_skills = bool(metadata.get("agent_run_id") and AGENT_AUTO_SKILLS)
     all_skill_ids = user_skill_ids | model_skill_ids
     available_skills = []
-    if all_skill_ids:
+    if all_skill_ids or auto_skills:
         from open_webui.models.skills import Skills as SkillsModel
 
-        accessible_skill_ids = {
-            s.id for s in SkillsModel.get_skills_by_user_id(user.id, "read")
-        }
+        accessible_skills = [
+            skill
+            for skill in SkillsModel.get_skills_by_user_id(user.id, "read")
+            if skill.is_active
+        ]
+        accessible_skill_ids = {skill.id for skill in accessible_skills}
+        if auto_skills:
+            all_skill_ids |= accessible_skill_ids
         available_skills = [
-            s
-            for sid in all_skill_ids
-            if sid in accessible_skill_ids
-            and (s := SkillsModel.get_skill_by_id(sid))
-            and s.is_active
+            skill for skill in accessible_skills if skill.id in all_skill_ids
         ]
 
         skill_descriptions = ""
@@ -2109,6 +2153,35 @@ async def process_chat_payload(request, form_data, user, metadata, model):
                 form_data["messages"],
                 append=True,
             )
+        metadata["agent_skill_ids"] = [skill.id for skill in available_skills]
+
+    if metadata.get("agent_run_id") and AGENT_AUTO_SELECT_TERMINAL and not terminal_id:
+        connections = request.app.state.config.TERMINAL_SERVER_CONNECTIONS or []
+        user_group_ids = {group.id for group in Groups.get_groups_by_member_id(user.id)}
+        preferred = AGENT_DEFAULT_TERMINAL_ID or None
+        accessible_terminals = [
+            connection
+            for connection in connections
+            if connection.get("enabled", True)
+            and (connection.get("config") or {}).get("agent_policy_enabled")
+            and has_connection_access(user, connection, user_group_ids)
+        ]
+        terminal = (
+            next(
+                (
+                    connection
+                    for connection in accessible_terminals
+                    if connection.get("id") == preferred
+                ),
+                None,
+            )
+            if preferred
+            else None
+        )
+        if terminal is None:
+            terminal = next(iter(accessible_terminals), None)
+        if terminal:
+            terminal_id = terminal.get("id")
 
     prompt = get_last_user_message(form_data["messages"])
     # TODO: re-enable URL extraction from prompt
@@ -2165,6 +2238,7 @@ async def process_chat_payload(request, form_data, user, metadata, model):
         if tool_ids:
             for tool_id in tool_ids:
                 if tool_id.startswith("server:mcp:"):
+                    retry_provider_call = None
                     try:
                         server_id = tool_id[len("server:mcp:") :]
 
@@ -2374,7 +2448,11 @@ async def process_chat_payload(request, form_data, user, metadata, model):
                         s.id for s in available_skills if s.id not in user_skill_ids
                     ],
                 },
-                {**features, "web_search": False} if native_provider_tools else features,
+                (
+                    {**features, "web_search": False}
+                    if native_provider_tools
+                    else features
+                ),
                 model,
             )
             for name, tool_dict in builtin_tools.items():
@@ -2385,7 +2463,9 @@ async def process_chat_payload(request, form_data, user, metadata, model):
             if metadata.get("params", {}).get("function_calling") == "native":
                 metadata["tools"] = tools_dict
                 existing_tools = (
-                    form_data["tools"] if isinstance(form_data.get("tools"), list) else []
+                    form_data["tools"]
+                    if isinstance(form_data.get("tools"), list)
+                    else []
                 )
                 form_data["tools"] = existing_tools + [
                     {"type": "function", "function": tool.get("spec", {})}
@@ -2452,7 +2532,9 @@ async def process_chat_payload(request, form_data, user, metadata, model):
     source_truncated_srcs = []
     if source_breakdown and source_breakdown.get("sources"):
         source_truncated_srcs = [
-            s for s in source_breakdown["sources"] if s["status"] in ("truncated", "dropped")
+            s
+            for s in source_breakdown["sources"]
+            if s["status"] in ("truncated", "dropped")
         ]
     if source_truncated_srcs and event_emitter:
         await event_emitter(
@@ -2514,15 +2596,21 @@ async def process_chat_payload(request, form_data, user, metadata, model):
                             user_images.append(part)
                 break
 
-        user_content = [*assistant_images, {"type": "text", "text": user_text}, *user_images]
+        user_content = [
+            *assistant_images,
+            {"type": "text", "text": user_text},
+            *user_images,
+        ]
         new_messages.append({"role": "user", "content": user_content})
 
         original_count = len(messages)
         form_data["messages"] = new_messages
         log.info(
             "Image model: trimmed %d -> %d messages, %d prev images, %d user images",
-            original_count, len(new_messages),
-            len(assistant_images), len(user_images),
+            original_count,
+            len(new_messages),
+            len(assistant_images),
+            len(user_images),
         )
 
     # Stage 2: Verify final messages fit within model context window
@@ -2625,6 +2713,93 @@ def get_response_data(response):
     return response, response_data
 
 
+async def maybe_retry_agent_context_overflow(
+    request,
+    failure,
+    form_data: dict,
+    user,
+    metadata: dict,
+    model: dict,
+    provider_call,
+    *,
+    purpose: str = "chat",
+):
+    """Compact and retry one provider call after an explicit context rejection."""
+    provider_call_id = (
+        str(provider_call[0]) if provider_call and provider_call[0] is not None else ""
+    )
+    retried_calls = metadata.get("_agent_context_overflow_retry_calls")
+    if not isinstance(retried_calls, list):
+        retried_calls = []
+        metadata["_agent_context_overflow_retry_calls"] = retried_calls
+    if (
+        not metadata.get("agent_run_id")
+        or not provider_call_id
+        or provider_call_id in retried_calls
+        or not is_context_overflow_error(failure)
+    ):
+        return None
+
+    retry_form_data = {
+        **form_data,
+        "messages": copy.deepcopy(form_data.get("messages") or []),
+    }
+    try:
+        retry_form_data, compaction = await maybe_compact_agent_context(
+            request,
+            retry_form_data,
+            user,
+            metadata,
+            model,
+            force=True,
+        )
+    except Exception as error:
+        log.warning("Forced agent context compaction failed: %s", error)
+        return None
+    if not compaction or compaction.get("status") != "completed":
+        return None
+
+    retried_calls.append(provider_call_id)
+    if len(retried_calls) > 128:
+        del retried_calls[:-128]
+
+    if provider_call:
+        record_provider_failed(
+            metadata,
+            provider_call_id=provider_call[0],
+            turn=provider_call[1],
+            step=provider_call[2],
+            error=context_overflow_error_message(failure),
+            retryable=True,
+        )
+
+    retry_provider_call = next_provider_step(
+        metadata,
+        purpose=f"{purpose}-context-retry",
+        request_payload=retry_form_data,
+    )
+    metadata["_agent_pending_provider_call"] = retry_provider_call
+    try:
+        response = await generate_chat_completion(
+            request,
+            retry_form_data,
+            user,
+            bypass_system_prompt=True,
+        )
+    except Exception as error:
+        metadata.pop("_agent_pending_provider_call", None)
+        record_provider_failed(
+            metadata,
+            provider_call_id=retry_provider_call[0],
+            turn=retry_provider_call[1],
+            step=retry_provider_call[2],
+            error=str(error),
+        )
+        raise
+
+    return response, retry_form_data, retry_provider_call
+
+
 def merge_events_into_response(response_data, events):
     if events and isinstance(events, list):
         extra_response = {}
@@ -2656,10 +2831,13 @@ def build_response_object(response, response_data):
 async def get_system_oauth_token(request, user):
     oauth_token = None
     try:
-        if request.cookies.get("oauth_session_id", None):
+        oauth_session_id = getattr(
+            request.state, "oauth_session_id", None
+        ) or request.cookies.get("oauth_session_id", None)
+        if oauth_session_id:
             oauth_token = await request.app.state.oauth_manager.get_oauth_token(
                 user.id,
-                request.cookies.get("oauth_session_id", None),
+                oauth_session_id,
             )
     except Exception as e:
         log.error(f"Error getting OAuth token: {e}")
@@ -2793,6 +2971,532 @@ async def background_tasks_handler(ctx):
                             }
                         )
 
+
+def _stored_agent_job_result(job) -> Optional[tuple[Any, list, list, Optional[str]]]:
+    if job is None or job.finished_at is None:
+        return None
+    stored = job.result if isinstance(job.result, dict) else {"output": job.result}
+    output = stored.get("output")
+    files = stored.get("files") if isinstance(stored.get("files"), list) else []
+    embeds = stored.get("embeds") if isinstance(stored.get("embeds"), list) else []
+    error = None
+    if job.status != "completed":
+        if isinstance(job.error, dict):
+            error = str(job.error.get("message") or job.error.get("code") or job.error)
+        elif job.error:
+            error = str(job.error)
+        else:
+            error = f"Tool job ended with status {job.status}"
+        if output is None:
+            output = error
+    return output, files, embeds, error
+
+
+class ProviderStreamError(RuntimeError):
+    def __init__(self, failure: Any, *, retry_safe: bool = False):
+        self.failure = failure
+        self.retry_safe = retry_safe
+        super().__init__(context_overflow_error_message(failure))
+
+
+def _inspect_provider_stream_event(
+    data: dict, *, has_provider_output: bool
+) -> tuple[bool, bool]:
+    choices = data.get("choices") or []
+    event_has_output = bool(choices or data.get("output"))
+    failure = data.get("error")
+    if failure or data.get("type") in {
+        "error",
+        "response.failed",
+        "response.incomplete",
+    }:
+        failure = failure or data
+        raise ProviderStreamError(
+            failure,
+            retry_safe=(
+                not has_provider_output
+                and not event_has_output
+                and is_context_overflow_error({"error": failure})
+            ),
+        )
+
+    completed = bool(
+        data.get("done") is True
+        or data.get("type") in {"response.completed", "message_stop"}
+        or any(
+            isinstance(choice, dict) and choice.get("finish_reason") is not None
+            for choice in choices
+        )
+    )
+    return completed, has_provider_output or event_has_output
+
+
+def _require_agent_stream_completion(metadata: dict, saw_completion: bool) -> None:
+    if metadata.get("agent_run_id") and not saw_completion:
+        raise ProviderStreamError("Provider stream ended before a completion marker")
+
+
+async def execute_native_tool_calls(
+    request,
+    form_data: dict,
+    user,
+    metadata: dict,
+    event_emitter,
+    event_caller,
+    response_tool_calls: list[dict],
+) -> list[dict]:
+    tools = metadata.get("tools", {})
+    results = []
+
+    for call_index, tool_call in enumerate(response_tool_calls):
+        tool_call_id = str(tool_call.get("id") or "")
+        tool_function_name = str((tool_call.get("function") or {}).get("name") or "")
+        tool_args = (tool_call.get("function") or {}).get("arguments", "{}")
+        if not isinstance(tool_args, str):
+            tool_args = json.dumps(tool_args, ensure_ascii=False)
+        agent_call_id = stable_tool_call_id(
+            metadata,
+            name=tool_function_name,
+            call_id=tool_call_id,
+            arguments=tool_args,
+            call_index=call_index,
+        )
+        if not tool_call_id:
+            tool_call["id"] = agent_call_id
+            tool_call_id = agent_call_id
+        candidate_tool = tools.get(tool_function_name) or {}
+        agent_job = record_tool_call(
+            metadata,
+            name=tool_function_name,
+            call_id=agent_call_id,
+            arguments=tool_args,
+            tool_type=candidate_tool.get("type"),
+            call_index=call_index,
+        )
+
+        stored_result = _stored_agent_job_result(agent_job)
+        if stored_result is not None:
+            tool_result, tool_result_files, tool_result_embeds, _ = stored_result
+            results.append(
+                {
+                    "tool_call_id": tool_call_id,
+                    "content": "" if tool_result is None else str(tool_result),
+                    **({"files": tool_result_files} if tool_result_files else {}),
+                    **({"embeds": tool_result_embeds} if tool_result_embeds else {}),
+                }
+            )
+            continue
+
+        tool_function_params = {}
+        if tool_args.strip():
+            try:
+                tool_function_params = ast.literal_eval(tool_args)
+            except Exception:
+                try:
+                    tool_function_params = json.loads(tool_args)
+                except Exception:
+                    parse_error = (
+                        "Error: Tool call arguments could not be parsed. The model "
+                        f"generated malformed or incomplete JSON for `{tool_function_name}`. "
+                        "Please try again."
+                    )
+                    results.append(
+                        {"tool_call_id": tool_call_id, "content": parse_error}
+                    )
+                    record_tool_result(
+                        metadata,
+                        name=tool_function_name,
+                        call_id=agent_call_id,
+                        result=parse_error,
+                        job=agent_job,
+                        error=parse_error,
+                        call_index=call_index,
+                    )
+                    continue
+        if not isinstance(tool_function_params, dict):
+            tool_function_params = {}
+
+        tool_call.setdefault("function", {})["arguments"] = json.dumps(
+            tool_function_params, ensure_ascii=False
+        )
+        tool_result = None
+        tool_type = None
+        direct_tool = False
+        tool_error = None
+
+        if tool_function_name in tools:
+            tool = tools[tool_function_name]
+            spec = tool.get("spec", {})
+            tool_type = tool.get("type", "")
+            direct_tool = tool.get("direct", False)
+            try:
+                allowed_params = (
+                    (spec.get("parameters") or {}).get("properties") or {}
+                ).keys()
+                tool_function_params = {
+                    key: value
+                    for key, value in tool_function_params.items()
+                    if key in allowed_params
+                }
+                if direct_tool:
+                    tool_result = await event_caller(
+                        {
+                            "type": "execute:tool",
+                            "data": {
+                                "id": str(uuid4()),
+                                "name": tool_function_name,
+                                "params": tool_function_params,
+                                "server": tool.get("server", {}),
+                                "session_id": metadata.get("session_id"),
+                            },
+                        }
+                    )
+                else:
+                    tool_function = get_updated_tool_function(
+                        function=tool["callable"],
+                        extra_params={
+                            "__messages__": form_data.get("messages", []),
+                            "__files__": metadata.get("files", []),
+                        },
+                    )
+                    tool_result = await tool_function(**tool_function_params)
+            except Exception as error:
+                tool_result = str(error)
+                tool_error = str(error)
+        else:
+            tool_error = f"Tool `{tool_function_name}` is unavailable"
+            tool_result = tool_error
+
+        tool_result, tool_result_files, tool_result_embeds = process_tool_result(
+            request,
+            tool_function_name,
+            tool_result,
+            tool_type,
+            direct_tool,
+            metadata,
+            user,
+        )
+        await terminal_event_handler(
+            tool_function_name,
+            tool_function_params,
+            tool_result,
+            event_emitter,
+        )
+        record_tool_result(
+            metadata,
+            name=tool_function_name,
+            call_id=agent_call_id,
+            result=tool_result,
+            job=agent_job,
+            error=tool_error,
+            files=tool_result_files,
+            embeds=tool_result_embeds,
+            call_index=call_index,
+        )
+        results.append(
+            {
+                "tool_call_id": tool_call_id,
+                "content": "" if tool_result is None else str(tool_result),
+                **({"files": tool_result_files} if tool_result_files else {}),
+                **({"embeds": tool_result_embeds} if tool_result_embeds else {}),
+            }
+        )
+
+    return results
+
+
+def response_output_items(
+    response_data: dict, metadata: Optional[dict] = None
+) -> tuple[list[dict], str, list[dict]]:
+    choices = response_data.get("choices") or []
+    message = choices[0].get("message", {}) if choices else {}
+    content = message.get("content") or ""
+    tool_calls = message.get("tool_calls") or []
+    if metadata and metadata.get("agent_run_id"):
+        for call_index, tool_call in enumerate(tool_calls):
+            if not isinstance(tool_call, dict):
+                continue
+            function = tool_call.get("function") or {}
+            call_id = stable_tool_call_id(
+                metadata,
+                name=str(function.get("name") or ""),
+                call_id=str(tool_call.get("id") or ""),
+                arguments=function.get("arguments", "{}"),
+                call_index=call_index,
+            )
+            tool_call["id"] = call_id
+    replay = normalize_anthropic_replay(message.get(ANTHROPIC_REPLAY_FIELD))
+    output = copy.deepcopy(response_data.get("output") or [])
+
+    if not output:
+        reasoning_content = message.get("reasoning_content")
+        if reasoning_content:
+            output.append(
+                {
+                    "type": "reasoning",
+                    "id": output_id("r"),
+                    "status": "completed",
+                    "start_tag": "<think>",
+                    "end_tag": "</think>",
+                    "attributes": {"type": "reasoning_content"},
+                    "content": [
+                        {"type": "output_text", "text": str(reasoning_content)}
+                    ],
+                    "summary": None,
+                }
+            )
+        replay_item = anthropic_replay_output_item(replay)
+        if replay_item is not None:
+            output.append(replay_item)
+        if content:
+            output.append(
+                {
+                    "type": "message",
+                    "id": output_id("msg"),
+                    "status": "completed",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": content}],
+                }
+            )
+        for tool_call in tool_calls:
+            if not isinstance(tool_call, dict):
+                continue
+            function = tool_call.get("function") or {}
+            arguments = function.get("arguments", "{}")
+            if not isinstance(arguments, str):
+                arguments = json.dumps(arguments, ensure_ascii=False)
+            call_id = str(tool_call.get("id") or "")
+            output.append(
+                {
+                    "type": "function_call",
+                    "id": call_id or output_id("fc"),
+                    "call_id": call_id,
+                    "name": str(function.get("name") or ""),
+                    "arguments": arguments,
+                    "status": "completed",
+                }
+            )
+    elif replay and not anthropic_replays_from_output(output):
+        replay_item = anthropic_replay_output_item(replay)
+        if replay_item is not None:
+            output.append(replay_item)
+
+    provider_response_id = response_data.get(
+        "provider_response_id"
+    ) or response_data.get("id")
+    if provider_response_id:
+        for item in reversed(output):
+            if item.get("type") in {"message", "function_call"}:
+                item["provider_response_id"] = str(provider_response_id)
+                break
+    strip_anthropic_private_fields([message])
+    return output, str(content), [call for call in tool_calls if isinstance(call, dict)]
+
+
+def append_tool_results(
+    output: list[dict], response_tool_calls: list[dict], results: list[dict]
+) -> None:
+    for tool_call in response_tool_calls:
+        call_id = str(tool_call.get("id") or "")
+        for item in output:
+            if item.get("type") == "function_call" and item.get("call_id") == call_id:
+                item["status"] = "completed"
+                item["arguments"] = (tool_call.get("function") or {}).get(
+                    "arguments", "{}"
+                )
+                break
+    for result in results:
+        output.append(
+            {
+                "type": "function_call_output",
+                "id": output_id("fco"),
+                "call_id": result.get("tool_call_id", ""),
+                "output": [{"type": "input_text", "text": result.get("content", "")}],
+                "status": "completed",
+                **({"files": result.get("files")} if result.get("files") else {}),
+                **({"embeds": result.get("embeds")} if result.get("embeds") else {}),
+            }
+        )
+
+
+async def complete_non_streaming_tool_calls(
+    response,
+    response_data: dict,
+    ctx: dict,
+) -> tuple[Any, dict]:
+    request = ctx["request"]
+    form_data = ctx["form_data"]
+    user = ctx["user"]
+    model = ctx["model"]
+    metadata = ctx["metadata"]
+    event_emitter = ctx["event_emitter"]
+    event_caller = ctx["event_caller"]
+    model_id = form_data.get("model")
+
+    output, _, response_tool_calls = response_output_items(response_data, metadata)
+    usage = normalize_usage(response_data.get("usage") or {})
+    retries = 0
+    while response_tool_calls and retries < CHAT_RESPONSE_MAX_TOOL_CALL_RETRIES:
+        retries += 1
+        results = await execute_native_tool_calls(
+            request,
+            form_data,
+            user,
+            metadata,
+            event_emitter,
+            event_caller,
+            response_tool_calls,
+        )
+        append_tool_results(output, response_tool_calls, results)
+        if event_emitter:
+            await event_emitter(
+                {
+                    "type": "chat:completion",
+                    "data": {
+                        "content": serialize_output(output),
+                        "output": output,
+                    },
+                }
+            )
+
+        new_form_data = {
+            **form_data,
+            "model": model_id,
+            "stream": False,
+            "messages": [
+                *form_data.get("messages", []),
+                *convert_output_to_messages(output, raw=True),
+            ],
+        }
+        retry_budget = verify_and_trim_messages(
+            model_id,
+            new_form_data["messages"],
+            files=(new_form_data.get("metadata") or {}).get("files"),
+            model_meta=_model_meta_dict(model),
+        )
+        if retry_budget["truncated"]:
+            new_form_data["messages"] = retry_budget["messages"]
+
+        provider_call = (
+            next_provider_step(
+                metadata,
+                purpose="tool-followup",
+                request_payload=new_form_data,
+                resume_state={"output": copy.deepcopy(output)},
+            )
+            if metadata.get("agent_run_id")
+            else None
+        )
+        try:
+            next_response = await generate_chat_completion(
+                request,
+                new_form_data,
+                user,
+                bypass_system_prompt=True,
+            )
+        except Exception as provider_error:
+            retried = await maybe_retry_agent_context_overflow(
+                request,
+                provider_error,
+                new_form_data,
+                user,
+                metadata,
+                model,
+                provider_call,
+                purpose="tool-followup",
+            )
+            if retried is None:
+                if provider_call:
+                    record_provider_failed(
+                        metadata,
+                        provider_call_id=provider_call[0],
+                        turn=provider_call[1],
+                        step=provider_call[2],
+                        error=str(provider_error),
+                    )
+                raise
+            next_response, new_form_data, provider_call = retried
+
+        if isinstance(next_response, StreamingResponse):
+            error = RuntimeError("Non-streaming tool follow-up returned a stream")
+            if provider_call:
+                record_provider_failed(
+                    metadata,
+                    provider_call_id=provider_call[0],
+                    turn=provider_call[1],
+                    step=provider_call[2],
+                    error=str(error),
+                )
+            raise error
+
+        next_response, next_data = get_response_data(next_response)
+        if next_data is None or next_data.get("error"):
+            error = (
+                next_data.get("error")
+                if next_data
+                else "Provider returned an unsupported response"
+            )
+            retried = await maybe_retry_agent_context_overflow(
+                request,
+                next_response if next_data is None else next_data,
+                new_form_data,
+                user,
+                metadata,
+                model,
+                provider_call,
+                purpose="tool-followup",
+            )
+            if retried is not None:
+                next_response, new_form_data, provider_call = retried
+                next_response, next_data = get_response_data(next_response)
+            if next_data is None or next_data.get("error"):
+                if provider_call:
+                    record_provider_failed(
+                        metadata,
+                        provider_call_id=provider_call[0],
+                        turn=provider_call[1],
+                        step=provider_call[2],
+                        error=error,
+                    )
+                raise RuntimeError(str(error))
+
+        metadata.pop("_agent_pending_provider_call", None)
+        next_usage = normalize_usage(next_data.get("usage") or {})
+        usage = merge_usage(usage, next_usage)
+        next_provider_response_id = next_data.get(
+            "provider_response_id"
+        ) or next_data.get("id")
+        next_output, _, response_tool_calls = response_output_items(next_data, metadata)
+        output.extend(next_output)
+        if provider_call:
+            record_provider_completed(
+                metadata,
+                provider_call_id=provider_call[0],
+                turn=provider_call[1],
+                step=provider_call[2],
+                usage=next_usage,
+                replay_state={
+                    "form_data": new_form_data,
+                    "output": copy.deepcopy(output),
+                    "tool_calls": copy.deepcopy(response_tool_calls),
+                },
+                provider_response_id=(
+                    str(next_provider_response_id)
+                    if next_provider_response_id is not None
+                    else None
+                ),
+            )
+        response = next_response
+        response_data = next_data
+
+    if response_tool_calls:
+        raise RuntimeError("Agent tool-call retry limit was reached")
+
+    response_data["output"] = output
+    response_data["usage"] = usage
+    return response, response_data
+
+
 async def non_streaming_chat_response_handler(response, ctx):
     request = ctx["request"]
 
@@ -2802,12 +3506,90 @@ async def non_streaming_chat_response_handler(response, ctx):
 
     event_emitter = ctx["event_emitter"]
 
+    provider_call = metadata.pop("_agent_pending_provider_call", None)
+    replaying_provider = bool(metadata.pop("_agent_replaying_provider", False))
+    if metadata.get("agent_run_id") and not provider_call and not replaying_provider:
+        provider_call = next_provider_step(
+            metadata, purpose="chat", request_payload=ctx["form_data"]
+        )
+
     response, response_data = get_response_data(response)
     if response_data is None:
+        if provider_call:
+            record_provider_failed(
+                metadata,
+                provider_call_id=provider_call[0],
+                turn=provider_call[1],
+                step=provider_call[2],
+                error="Provider returned an unsupported response",
+            )
+        if metadata.get("agent_run_id"):
+            raise RuntimeError("Provider returned an unsupported response")
         return response
+
+    resume_prior_output = metadata.pop("_agent_resume_prior_output", None)
+    if isinstance(resume_prior_output, list) and not response_data.get("error"):
+        current_output, _, _ = response_output_items(response_data, metadata)
+        response_data["output"] = [
+            *copy.deepcopy(resume_prior_output),
+            *current_output,
+        ]
+
+    response_error = response_data.get("error")
+    call_provider_usage = normalize_usage(response_data.get("usage", {}) or {})
+    provider_usage = call_provider_usage
+    provider_response_id = response_data.get(
+        "provider_response_id"
+    ) or response_data.get("id")
+    if provider_call:
+        if response_error:
+            record_provider_failed(
+                metadata,
+                provider_call_id=provider_call[0],
+                turn=provider_call[1],
+                step=provider_call[2],
+                error=response_error,
+            )
+        else:
+            cumulative_usage = record_provider_completed(
+                metadata,
+                provider_call_id=provider_call[0],
+                turn=provider_call[1],
+                step=provider_call[2],
+                usage=call_provider_usage,
+                replay_state=response_data,
+                provider_response_id=(
+                    str(provider_response_id)
+                    if provider_response_id is not None
+                    else None
+                ),
+            )
+            if cumulative_usage is not None:
+                provider_usage = cumulative_usage
+                response_data["usage"] = cumulative_usage
+    elif metadata.get("agent_run_id") and replaying_provider:
+        provider_usage = normalize_usage(
+            metadata.get("_agent_cumulative_usage") or call_provider_usage
+        )
+        response_data["usage"] = provider_usage
+
+    initial_choices = response_data.get("choices") or []
+    initial_message = initial_choices[0].get("message", {}) if initial_choices else {}
+    if not response_error and initial_message.get("tool_calls"):
+        response, response_data = await complete_non_streaming_tool_calls(
+            response, response_data, ctx
+        )
+        response_error = response_data.get("error")
+        provider_usage = normalize_usage(response_data.get("usage", {}) or {})
+        provider_response_id = response_data.get(
+            "provider_response_id"
+        ) or response_data.get("id")
 
     chat_id = metadata.get("chat_id") or ""
     save_to_chat = is_saved_chat_id(chat_id)
+
+    if response_error and metadata.get("agent_run_id") and not event_emitter:
+        raise RuntimeError(str(response_error))
 
     if event_emitter:
         try:
@@ -2846,12 +3628,21 @@ async def non_streaming_chat_response_handler(response, ctx):
 
             choices = response_data.get("choices", [])
             response_output = response_data.get("output")
-            content = (
-                choices[0].get("message", {}).get("content") if choices else ""
+            response_message = choices[0].get("message", {}) if choices else {}
+            content = response_message.get("content", "")
+            anthropic_replay = normalize_anthropic_replay(
+                response_message.get(ANTHROPIC_REPLAY_FIELD)
             )
+            response_tool_calls = response_message.get("tool_calls") or []
+            strip_anthropic_private_fields([response_message])
 
             if choices or response_output:
-                if content or response_output:
+                if (
+                    content
+                    or response_output
+                    or response_tool_calls
+                    or anthropic_replay
+                ):
                     await event_emitter(
                         {
                             "type": "chat:completion",
@@ -2868,15 +3659,65 @@ async def non_streaming_chat_response_handler(response, ctx):
                     # Use output from backend if provided (OR-compliant backends),
                     # otherwise generate from response content
                     if not response_output:
-                        response_output = [
-                            {
-                                "type": "message",
-                                "id": output_id("msg"),
-                                "status": "completed",
-                                "role": "assistant",
-                                "content": [{"type": "output_text", "text": content}],
-                            }
-                        ]
+                        response_output = []
+                        reasoning_content = response_message.get("reasoning_content")
+                        if reasoning_content:
+                            response_output.append(
+                                {
+                                    "type": "reasoning",
+                                    "id": output_id("r"),
+                                    "status": "completed",
+                                    "start_tag": "<think>",
+                                    "end_tag": "</think>",
+                                    "attributes": {"type": "reasoning_content"},
+                                    "content": [
+                                        {
+                                            "type": "output_text",
+                                            "text": str(reasoning_content),
+                                        }
+                                    ],
+                                    "summary": None,
+                                }
+                            )
+                        replay_item = anthropic_replay_output_item(anthropic_replay)
+                        if replay_item is not None:
+                            response_output.append(replay_item)
+                        if content:
+                            response_output.append(
+                                {
+                                    "type": "message",
+                                    "id": output_id("msg"),
+                                    "status": "completed",
+                                    "role": "assistant",
+                                    "content": [
+                                        {"type": "output_text", "text": content}
+                                    ],
+                                }
+                            )
+                        for tool_call in response_tool_calls:
+                            if not isinstance(tool_call, dict):
+                                continue
+                            function = tool_call.get("function") or {}
+                            arguments = function.get("arguments", "{}")
+                            if not isinstance(arguments, str):
+                                arguments = json.dumps(arguments, ensure_ascii=False)
+                            call_id = str(tool_call.get("id") or "")
+                            response_output.append(
+                                {
+                                    "type": "function_call",
+                                    "id": call_id or output_id("fc"),
+                                    "call_id": call_id,
+                                    "name": str(function.get("name") or ""),
+                                    "arguments": arguments,
+                                    "status": "completed",
+                                }
+                            )
+                    elif anthropic_replay and not anthropic_replays_from_output(
+                        response_output
+                    ):
+                        replay_item = anthropic_replay_output_item(anthropic_replay)
+                        if replay_item is not None:
+                            response_output.append(replay_item)
 
                     response_output_changed = process_assistant_output_images(
                         request,
@@ -2905,8 +3746,25 @@ async def non_streaming_chat_response_handler(response, ctx):
                     )
 
                     # Save message in the database
-                    usage = normalize_usage(response_data.get("usage", {}) or {})
-                    provider_response_id = response_data.get("provider_response_id")
+                    usage = provider_usage
+
+                    record_assistant_completed(
+                        metadata,
+                        output=response_output,
+                        content=content,
+                        usage=usage,
+                        replay_state={
+                            "response": response_data,
+                            "anthropic_replays": anthropic_replays_from_output(
+                                response_output
+                            ),
+                        },
+                        provider_response_id=(
+                            str(provider_response_id)
+                            if provider_response_id is not None
+                            else None
+                        ),
+                    )
 
                     if save_to_chat:
                         Chats.upsert_message_to_chat_by_id_and_message_id(
@@ -2949,7 +3807,11 @@ async def non_streaming_chat_response_handler(response, ctx):
             )
         except Exception as e:
             log.debug(f"Error occurred while processing request: {e}")
-            pass
+            if metadata.get("agent_run_id"):
+                raise
+
+        if response_error and metadata.get("agent_run_id"):
+            raise RuntimeError(str(response_error))
 
         return response
 
@@ -2968,6 +3830,7 @@ async def streaming_chat_response_handler(response, ctx):
     model = ctx["model"]
 
     metadata = ctx["metadata"]
+    resume_prior_output = metadata.pop("_agent_resume_prior_output", None)
     events = ctx["events"]
 
     event_emitter = ctx["event_emitter"]
@@ -3273,6 +4136,8 @@ async def streaming_chat_response_handler(response, ctx):
 
             # Initialize output: use existing from message if continuing, else create new
             existing_output = message.get("output") if message else None
+            if not existing_output and isinstance(resume_prior_output, list):
+                existing_output = copy.deepcopy(resume_prior_output)
             if existing_output:
                 output = existing_output
             else:
@@ -3292,7 +4157,11 @@ async def streaming_chat_response_handler(response, ctx):
                 else:
                     output = []
 
-            usage = None
+            usage = (
+                normalize_usage(metadata.get("_agent_cumulative_usage") or {})
+                if metadata.get("agent_run_id")
+                else None
+            )
             provider_response_id = None
             response_started_at = time.perf_counter()
             response_first_token_at = None
@@ -3339,7 +4208,7 @@ async def streaming_chat_response_handler(response, ctx):
                             },
                         )
 
-                async def stream_body_handler(response, form_data):
+                async def stream_body_handler(response, form_data, provider_call=None):
                     nonlocal content_parts
                     nonlocal usage
                     nonlocal output
@@ -3347,6 +4216,11 @@ async def streaming_chat_response_handler(response, ctx):
 
                     response_tool_calls = []
                     call_usage = None
+                    call_provider_response_id = None
+                    call_anthropic_replay = None
+                    call_replay_output_index = None
+                    saw_stream_completion = False
+                    call_has_provider_output = False
 
                     delta_count = 0
                     delta_chunk_size = max(
@@ -3390,9 +4264,29 @@ async def streaming_chat_response_handler(response, ctx):
 
                         # Remove the prefix
                         data = data[len("data:") :].strip()
+                        if data == "[DONE]":
+                            saw_stream_completion = True
+                            continue
 
                         try:
                             data = json.loads(data)
+
+                            event_completed, call_has_provider_output = (
+                                _inspect_provider_stream_event(
+                                    data,
+                                    has_provider_output=call_has_provider_output,
+                                )
+                            )
+                            saw_stream_completion = (
+                                saw_stream_completion or event_completed
+                            )
+
+                            if data.get("provider_response_id") is not None:
+                                call_provider_response_id = str(
+                                    data["provider_response_id"]
+                                )
+                            elif data.get("id") is not None:
+                                call_provider_response_id = str(data["id"])
 
                             data, _ = await process_filter_functions(
                                 request=request,
@@ -3459,9 +4353,16 @@ async def streaming_chat_response_handler(response, ctx):
                                             response_metadata["usage"] = merge_usage(
                                                 usage, call_usage
                                             )
-                                        if response_metadata.get("provider_response_id"):
-                                            provider_response_id = response_metadata.get(
-                                                "provider_response_id"
+                                        if response_metadata.get(
+                                            "provider_response_id"
+                                        ):
+                                            provider_response_id = (
+                                                response_metadata.get(
+                                                    "provider_response_id"
+                                                )
+                                            )
+                                            call_provider_response_id = str(
+                                                provider_response_id
                                             )
 
                                     if has_message_output_text(output):
@@ -3509,6 +4410,35 @@ async def streaming_chat_response_handler(response, ctx):
                                         continue
 
                                     delta = choices[0].get("delta", {})
+
+                                    # Provider-native thinking metadata is not display
+                                    # content. Persist the final replay snapshot as a
+                                    # hidden output item and discard lifecycle markers.
+                                    delta.pop(ANTHROPIC_STREAM_EVENT_FIELD, None)
+                                    replay = normalize_anthropic_replay(
+                                        delta.pop(ANTHROPIC_REPLAY_FIELD, None)
+                                    )
+                                    if replay is not None:
+                                        call_anthropic_replay = replay
+                                        replay_item = anthropic_replay_output_item(
+                                            replay
+                                        )
+                                        if replay_item is not None:
+                                            if call_replay_output_index is None:
+                                                insert_at = len(output)
+                                                if output and output[-1].get(
+                                                    "type"
+                                                ) in {
+                                                    "message",
+                                                    "reasoning",
+                                                }:
+                                                    insert_at -= 1
+                                                output.insert(insert_at, replay_item)
+                                                call_replay_output_index = insert_at
+                                            else:
+                                                output[call_replay_output_index] = (
+                                                    replay_item
+                                                )
 
                                     # Handle delta annotations
                                     annotations = delta.get("annotations")
@@ -3770,7 +4700,9 @@ async def streaming_chat_response_handler(response, ctx):
                                         )
 
                                         content_parts.append(
-                                            value if isinstance(value, str) else f"{value}"
+                                            value
+                                            if isinstance(value, str)
+                                            else f"{value}"
                                         )
 
                                         # Check if we're inside a tag-based block
@@ -3931,6 +4863,8 @@ async def streaming_chat_response_handler(response, ctx):
                                             "data": data,
                                         }
                                     )
+                        except ProviderStreamError:
+                            raise
                         except Exception as e:
                             done = "data: [DONE]" in line
                             if done:
@@ -3939,6 +4873,8 @@ async def streaming_chat_response_handler(response, ctx):
                                 log.debug(f"Error: {e}")
                                 continue
                     await flush_pending_delta_data()
+
+                    _require_agent_stream_completion(metadata, saw_stream_completion)
 
                     if output:
                         # Clean up the last message item
@@ -3977,12 +4913,132 @@ async def streaming_chat_response_handler(response, ctx):
                         usage = merge_usage(usage, call_usage)
 
                     if response_tool_calls:
+                        if call_provider_response_id:
+                            for tool_call in response_tool_calls:
+                                tool_call["_provider_response_id"] = (
+                                    call_provider_response_id
+                                )
                         tool_calls.append(_split_tool_calls(response_tool_calls))
 
                     if response.background:
                         await response.background()
 
-                await stream_body_handler(response, form_data)
+                    if provider_call:
+                        record_provider_completed(
+                            metadata,
+                            provider_call_id=provider_call[0],
+                            turn=provider_call[1],
+                            step=provider_call[2],
+                            usage=call_usage,
+                            replay_state={
+                                "form_data": form_data,
+                                "output": copy.deepcopy(output),
+                                "tool_calls": copy.deepcopy(response_tool_calls),
+                                **(
+                                    {"anthropic_replay": call_anthropic_replay}
+                                    if call_anthropic_replay
+                                    else {}
+                                ),
+                            },
+                            provider_response_id=call_provider_response_id,
+                        )
+
+                async def consume_provider_stream(
+                    provider_response,
+                    request_form_data: dict,
+                    provider_call,
+                    *,
+                    purpose: str,
+                ):
+                    try:
+                        await stream_body_handler(
+                            provider_response, request_form_data, provider_call
+                        )
+                        return request_form_data, provider_call
+                    except ProviderStreamError as error:
+                        retried = None
+                        if error.retry_safe:
+                            retried = await maybe_retry_agent_context_overflow(
+                                request,
+                                {"error": error.failure},
+                                request_form_data,
+                                user,
+                                metadata,
+                                model,
+                                provider_call,
+                                purpose=purpose,
+                            )
+                        if retried is None:
+                            if provider_call:
+                                record_provider_failed(
+                                    metadata,
+                                    provider_call_id=provider_call[0],
+                                    turn=provider_call[1],
+                                    step=provider_call[2],
+                                    error=str(error),
+                                )
+                            raise
+
+                        retry_response, retry_form_data, retry_provider_call = retried
+                        metadata.pop("_agent_pending_provider_call", None)
+                        if not isinstance(retry_response, StreamingResponse):
+                            _, retry_data = get_response_data(retry_response)
+                            retry_error = ProviderStreamError(
+                                (
+                                    retry_data.get("error")
+                                    if retry_data and retry_data.get("error")
+                                    else "Context retry returned a non-streaming response"
+                                )
+                            )
+                            record_provider_failed(
+                                metadata,
+                                provider_call_id=retry_provider_call[0],
+                                turn=retry_provider_call[1],
+                                step=retry_provider_call[2],
+                                error=str(retry_error),
+                            )
+                            raise retry_error
+
+                        try:
+                            await stream_body_handler(
+                                retry_response,
+                                retry_form_data,
+                                retry_provider_call,
+                            )
+                        except BaseException as retry_error:
+                            record_provider_failed(
+                                metadata,
+                                provider_call_id=retry_provider_call[0],
+                                turn=retry_provider_call[1],
+                                step=retry_provider_call[2],
+                                error=str(retry_error),
+                            )
+                            raise
+                        return retry_form_data, retry_provider_call
+                    except BaseException as error:
+                        if provider_call:
+                            record_provider_failed(
+                                metadata,
+                                provider_call_id=provider_call[0],
+                                turn=provider_call[1],
+                                step=provider_call[2],
+                                error=str(error),
+                            )
+                        raise
+
+                initial_provider_call = metadata.pop(
+                    "_agent_pending_provider_call", None
+                )
+                if metadata.get("agent_run_id") and not initial_provider_call:
+                    initial_provider_call = next_provider_step(
+                        metadata, purpose="chat", request_payload=form_data
+                    )
+                form_data, initial_provider_call = await consume_provider_stream(
+                    response,
+                    form_data,
+                    initial_provider_call,
+                    purpose="chat",
+                )
 
                 tool_call_retries = 0
                 while (
@@ -3995,9 +5051,16 @@ async def streaming_chat_response_handler(response, ctx):
                     response_tool_calls = tool_calls.pop(0)
 
                     # Append function_call items for each tool call
-                    for tc in response_tool_calls:
-                        call_id = tc.get("id", "")
+                    for call_index, tc in enumerate(response_tool_calls):
                         func = tc.get("function", {})
+                        call_id = stable_tool_call_id(
+                            metadata,
+                            name=str(func.get("name") or ""),
+                            call_id=str(tc.get("id") or ""),
+                            arguments=func.get("arguments", "{}"),
+                            call_index=call_index,
+                        )
+                        tc["id"] = call_id
                         output.append(
                             {
                                 "type": "function_call",
@@ -4006,6 +5069,15 @@ async def streaming_chat_response_handler(response, ctx):
                                 "name": func.get("name", ""),
                                 "arguments": func.get("arguments", "{}"),
                                 "status": "in_progress",
+                                **(
+                                    {
+                                        "provider_response_id": tc.get(
+                                            "_provider_response_id"
+                                        )
+                                    }
+                                    if tc.get("_provider_response_id")
+                                    else {}
+                                ),
                             }
                         )
 
@@ -4023,12 +5095,59 @@ async def streaming_chat_response_handler(response, ctx):
 
                     results = []
 
-                    for tool_call in response_tool_calls:
+                    for call_index, tool_call in enumerate(response_tool_calls):
                         tool_call_id = tool_call.get("id", "")
                         tool_function_name = tool_call.get("function", {}).get(
                             "name", ""
                         )
                         tool_args = tool_call.get("function", {}).get("arguments", "{}")
+                        agent_call_id = stable_tool_call_id(
+                            metadata,
+                            name=tool_function_name,
+                            call_id=tool_call_id,
+                            arguments=tool_args,
+                            call_index=call_index,
+                        )
+                        if not tool_call_id:
+                            tool_call["id"] = agent_call_id
+                            tool_call_id = agent_call_id
+                        candidate_tool = tools.get(tool_function_name) or {}
+                        agent_job = record_tool_call(
+                            metadata,
+                            name=tool_function_name,
+                            call_id=agent_call_id,
+                            arguments=tool_args,
+                            tool_type=candidate_tool.get("type"),
+                            call_index=call_index,
+                        )
+
+                        stored_result = _stored_agent_job_result(agent_job)
+                        if stored_result is not None:
+                            (
+                                tool_result,
+                                tool_result_files,
+                                tool_result_embeds,
+                                _,
+                            ) = stored_result
+                            results.append(
+                                {
+                                    "tool_call_id": tool_call_id,
+                                    "content": (
+                                        "" if tool_result is None else str(tool_result)
+                                    ),
+                                    **(
+                                        {"files": tool_result_files}
+                                        if tool_result_files
+                                        else {}
+                                    ),
+                                    **(
+                                        {"embeds": tool_result_embeds}
+                                        if tool_result_embeds
+                                        else {}
+                                    ),
+                                }
+                            )
+                            continue
 
                         tool_function_params = {}
                         if tool_args and tool_args.strip():
@@ -4044,11 +5163,21 @@ async def streaming_chat_response_handler(response, ctx):
                                     log.error(
                                         f"Error parsing tool call arguments: {tool_args}"
                                     )
+                                    parse_error = f"Error: Tool call arguments could not be parsed. The model generated malformed or incomplete JSON for `{tool_function_name}`. Please try again."
                                     results.append(
                                         {
                                             "tool_call_id": tool_call_id,
-                                            "content": f"Error: Tool call arguments could not be parsed. The model generated malformed or incomplete JSON for `{tool_function_name}`. Please try again.",
+                                            "content": parse_error,
                                         }
+                                    )
+                                    record_tool_result(
+                                        metadata,
+                                        name=tool_function_name,
+                                        call_id=agent_call_id,
+                                        result=parse_error,
+                                        job=agent_job,
+                                        error=parse_error,
+                                        call_index=call_index,
                                     )
                                     continue
 
@@ -4064,6 +5193,7 @@ async def streaming_chat_response_handler(response, ctx):
                         tool = None
                         tool_type = None
                         direct_tool = False
+                        tool_error = None
 
                         if tool_function_name in tools:
                             tool = tools[tool_function_name]
@@ -4118,6 +5248,9 @@ async def streaming_chat_response_handler(response, ctx):
 
                             except Exception as e:
                                 tool_result = str(e)
+                                tool_error = str(e)
+                        else:
+                            tool_error = f"Tool `{tool_function_name}` is unavailable"
 
                         tool_result, tool_result_files, tool_result_embeds = (
                             process_tool_result(
@@ -4136,6 +5269,18 @@ async def streaming_chat_response_handler(response, ctx):
                             tool_function_params,
                             tool_result,
                             event_emitter,
+                        )
+
+                        record_tool_result(
+                            metadata,
+                            name=tool_function_name,
+                            call_id=agent_call_id,
+                            result=tool_result,
+                            job=agent_job,
+                            error=tool_error,
+                            files=tool_result_files,
+                            embeds=tool_result_embeds,
+                            call_index=call_index,
                         )
 
                         results.append(
@@ -4218,6 +5363,7 @@ async def streaming_chat_response_handler(response, ctx):
                         }
                     )
 
+                    retry_provider_call = None
                     try:
                         new_form_data = {
                             **form_data,
@@ -4240,19 +5386,102 @@ async def streaming_chat_response_handler(response, ctx):
                         if retry_budget["truncated"]:
                             new_form_data["messages"] = retry_budget["messages"]
 
-                        res = await generate_chat_completion(
-                            request,
-                            new_form_data,
-                            user,
-                            bypass_system_prompt=True,
-                        )
+                        if metadata.get("agent_run_id"):
+                            retry_provider_call = next_provider_step(
+                                metadata,
+                                purpose="tool-followup",
+                                request_payload=new_form_data,
+                                resume_state={"output": copy.deepcopy(output)},
+                            )
+                        try:
+                            res = await generate_chat_completion(
+                                request,
+                                new_form_data,
+                                user,
+                                bypass_system_prompt=True,
+                            )
+                        except Exception as provider_error:
+                            retried = await maybe_retry_agent_context_overflow(
+                                request,
+                                provider_error,
+                                new_form_data,
+                                user,
+                                metadata,
+                                model,
+                                retry_provider_call,
+                                purpose="tool-followup",
+                            )
+                            if retried is None:
+                                raise
+                        else:
+                            retried = await maybe_retry_agent_context_overflow(
+                                request,
+                                res,
+                                new_form_data,
+                                user,
+                                metadata,
+                                model,
+                                retry_provider_call,
+                                purpose="tool-followup",
+                            )
+                        if retried is not None:
+                            res, new_form_data, retry_provider_call = retried
+                            metadata.pop("_agent_pending_provider_call", None)
 
                         if isinstance(res, StreamingResponse):
-                            await stream_body_handler(res, new_form_data)
+                            new_form_data, retry_provider_call = (
+                                await consume_provider_stream(
+                                    res,
+                                    new_form_data,
+                                    retry_provider_call,
+                                    purpose="tool-followup",
+                                )
+                            )
                         else:
+                            _, retry_data = get_response_data(res)
+                            if retry_provider_call:
+                                if retry_data and not retry_data.get("error"):
+                                    retry_response_id = retry_data.get(
+                                        "provider_response_id"
+                                    ) or retry_data.get("id")
+                                    record_provider_completed(
+                                        metadata,
+                                        provider_call_id=retry_provider_call[0],
+                                        turn=retry_provider_call[1],
+                                        step=retry_provider_call[2],
+                                        usage=(retry_data.get("usage") or {}),
+                                        replay_state=retry_data,
+                                        provider_response_id=(
+                                            str(retry_response_id)
+                                            if retry_response_id is not None
+                                            else None
+                                        ),
+                                    )
+                                else:
+                                    record_provider_failed(
+                                        metadata,
+                                        provider_call_id=retry_provider_call[0],
+                                        turn=retry_provider_call[1],
+                                        step=retry_provider_call[2],
+                                        error=(
+                                            retry_data.get("error")
+                                            if retry_data
+                                            else "Provider returned an unsupported response"
+                                        ),
+                                    )
                             break
                     except Exception as e:
                         log.debug(e)
+                        if retry_provider_call:
+                            record_provider_failed(
+                                metadata,
+                                provider_call_id=retry_provider_call[0],
+                                turn=retry_provider_call[1],
+                                step=retry_provider_call[2],
+                                error=str(e),
+                            )
+                        if metadata.get("agent_run_id"):
+                            raise
                         break
 
                 if DETECT_CODE_INTERPRETER:
@@ -4280,6 +5509,7 @@ async def streaming_chat_response_handler(response, ctx):
 
                         ci_item = output[-1]
                         ci_output = ""
+                        retry_provider_call = None
                         try:
                             if ci_item.get("attributes", {}).get("type") == "code":
                                 code = ci_item.get("code", "")
@@ -4428,25 +5658,110 @@ async def streaming_chat_response_handler(response, ctx):
                             retry_budget = verify_and_trim_messages(
                                 model_id,
                                 new_form_data["messages"],
-                                files=(new_form_data.get("metadata") or {}).get("files"),
+                                files=(new_form_data.get("metadata") or {}).get(
+                                    "files"
+                                ),
                                 model_meta=_model_meta_dict(model),
                             )
                             if retry_budget["truncated"]:
                                 new_form_data["messages"] = retry_budget["messages"]
 
-                            res = await generate_chat_completion(
-                                request,
-                                new_form_data,
-                                user,
-                                bypass_system_prompt=True,
-                            )
+                            if metadata.get("agent_run_id"):
+                                retry_provider_call = next_provider_step(
+                                    metadata,
+                                    purpose="code-followup",
+                                    request_payload=new_form_data,
+                                    resume_state={"output": copy.deepcopy(output)},
+                                )
+                            try:
+                                res = await generate_chat_completion(
+                                    request,
+                                    new_form_data,
+                                    user,
+                                    bypass_system_prompt=True,
+                                )
+                            except Exception as provider_error:
+                                retried = await maybe_retry_agent_context_overflow(
+                                    request,
+                                    provider_error,
+                                    new_form_data,
+                                    user,
+                                    metadata,
+                                    model,
+                                    retry_provider_call,
+                                    purpose="code-followup",
+                                )
+                                if retried is None:
+                                    raise
+                            else:
+                                retried = await maybe_retry_agent_context_overflow(
+                                    request,
+                                    res,
+                                    new_form_data,
+                                    user,
+                                    metadata,
+                                    model,
+                                    retry_provider_call,
+                                    purpose="code-followup",
+                                )
+                            if retried is not None:
+                                res, new_form_data, retry_provider_call = retried
+                                metadata.pop("_agent_pending_provider_call", None)
 
                             if isinstance(res, StreamingResponse):
-                                await stream_body_handler(res, new_form_data)
+                                new_form_data, retry_provider_call = (
+                                    await consume_provider_stream(
+                                        res,
+                                        new_form_data,
+                                        retry_provider_call,
+                                        purpose="code-followup",
+                                    )
+                                )
                             else:
+                                _, retry_data = get_response_data(res)
+                                if retry_provider_call:
+                                    if retry_data and not retry_data.get("error"):
+                                        retry_response_id = retry_data.get(
+                                            "provider_response_id"
+                                        ) or retry_data.get("id")
+                                        record_provider_completed(
+                                            metadata,
+                                            provider_call_id=retry_provider_call[0],
+                                            turn=retry_provider_call[1],
+                                            step=retry_provider_call[2],
+                                            usage=(retry_data.get("usage") or {}),
+                                            replay_state=retry_data,
+                                            provider_response_id=(
+                                                str(retry_response_id)
+                                                if retry_response_id is not None
+                                                else None
+                                            ),
+                                        )
+                                    else:
+                                        record_provider_failed(
+                                            metadata,
+                                            provider_call_id=retry_provider_call[0],
+                                            turn=retry_provider_call[1],
+                                            step=retry_provider_call[2],
+                                            error=(
+                                                retry_data.get("error")
+                                                if retry_data
+                                                else "Provider returned an unsupported response"
+                                            ),
+                                        )
                                 break
                         except Exception as e:
                             log.debug(e)
+                            if retry_provider_call:
+                                record_provider_failed(
+                                    metadata,
+                                    provider_call_id=retry_provider_call[0],
+                                    turn=retry_provider_call[1],
+                                    step=retry_provider_call[2],
+                                    error=str(e),
+                                )
+                            if metadata.get("agent_run_id"):
+                                raise
                             break
 
                 # Mark all in-progress items as completed
@@ -4468,8 +5783,14 @@ async def streaming_chat_response_handler(response, ctx):
 
                 # When realtime save is on, DB may already contain raw/base64 URLs
                 # from streaming chunks. Re-save the normalized final content.
-                if save_to_chat and ENABLE_REALTIME_CHAT_SAVE and (
-                    output_changed or provider_response_id
+                if (
+                    save_to_chat
+                    and ENABLE_REALTIME_CHAT_SAVE
+                    and (
+                        output_changed
+                        or provider_response_id
+                        or anthropic_replays_from_output(output)
+                    )
                 ):
                     Chats.upsert_message_to_chat_by_id_and_message_id(
                         metadata["chat_id"],
@@ -4491,6 +5812,10 @@ async def streaming_chat_response_handler(response, ctx):
                     if save_to_chat
                     else ""
                 )
+                if metadata.get("agent_run_id"):
+                    usage = normalize_usage(
+                        metadata.get("_agent_cumulative_usage") or usage or {}
+                    )
                 timing_usage = {
                     "total_time_ms": max(
                         0, round((time.perf_counter() - response_started_at) * 1000)
@@ -4499,9 +5824,7 @@ async def streaming_chat_response_handler(response, ctx):
                 if response_first_token_at is not None:
                     timing_usage["first_token_ms"] = max(
                         0,
-                        round(
-                            (response_first_token_at - response_started_at) * 1000
-                        ),
+                        round((response_first_token_at - response_started_at) * 1000),
                     )
                 usage = {**(usage or {}), **timing_usage}
 
@@ -4573,6 +5896,22 @@ async def streaming_chat_response_handler(response, ctx):
                     }
                 )
 
+                record_assistant_completed(
+                    metadata,
+                    output=output,
+                    content=content,
+                    usage=usage,
+                    replay_state={
+                        "output": output,
+                        "anthropic_replays": anthropic_replays_from_output(output),
+                    },
+                    provider_response_id=(
+                        str(provider_response_id)
+                        if provider_response_id is not None
+                        else None
+                    ),
+                )
+
                 await background_tasks_handler(ctx)
             except asyncio.CancelledError:
                 log.warning("Task was cancelled!")
@@ -4592,6 +5931,8 @@ async def streaming_chat_response_handler(response, ctx):
                         metadata["message_id"],
                         cancelled_state,
                     )
+                if metadata.get("agent_run_id"):
+                    raise
 
             if response.background is not None:
                 await response.background()

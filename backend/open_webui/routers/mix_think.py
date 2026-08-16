@@ -14,6 +14,7 @@ from open_webui.env import (
     AIOHTTP_CLIENT_TIMEOUT,
 )
 from open_webui.utils.credit.usage import CreditDeduct
+from open_webui.utils.anthropic_replay import strip_anthropic_private_fields
 from open_webui.utils.misc import (
     cleanup_response,
     stream_chunks_handler,
@@ -51,6 +52,7 @@ async def generate_chat_completion(
 
     payload = {**form_data}
     metadata = payload.pop("metadata", None)
+    strip_anthropic_private_fields(payload.get("messages"))
 
     effort = _normalize_effort(payload.pop("reasoning_effort", None))
 
@@ -121,12 +123,8 @@ async def generate_chat_completion(
 
         if response.status >= 400:
             if isinstance(response_data, (dict, list)):
-                return JSONResponse(
-                    status_code=response.status, content=response_data
-                )
-            return PlainTextResponse(
-                status_code=response.status, content=response_data
-            )
+                return JSONResponse(status_code=response.status, content=response_data)
+            return PlainTextResponse(status_code=response.status, content=response_data)
 
         with CreditDeduct(
             user=user,

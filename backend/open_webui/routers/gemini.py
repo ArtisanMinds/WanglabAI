@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import codecs
+import hashlib
 import json
 import logging
 import re
@@ -19,6 +20,7 @@ from open_webui.env import (
     ENABLE_FORWARD_USER_INFO_HEADERS,
 )
 from open_webui.models.users import UserModel
+from open_webui.utils.anthropic_replay import strip_anthropic_private_fields
 from open_webui.utils.credit.usage import CreditDeduct
 from open_webui.utils.headers import include_user_info_headers
 from open_webui.utils.provider_models import resolve_connection_model
@@ -340,7 +342,9 @@ def _openai_tools_to_gemini(tools: list[dict]) -> list[dict]:
     return native_tools
 
 
-def _append_gemini_native_tools(tools: list[dict], *, web_search_enabled: bool) -> list[dict]:
+def _append_gemini_native_tools(
+    tools: list[dict], *, web_search_enabled: bool
+) -> list[dict]:
     out = list(tools or [])
     if web_search_enabled:
         if not any(isinstance(tool, dict) and "google_search" in tool for tool in out):
@@ -436,6 +440,46 @@ def _openai_error_chunk(stream_id: str, model: str, error: Any) -> str:
     return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
+def _gemini_tool_call_id(index: int, function_call: dict) -> str:
+    canonical = json.dumps(
+        {
+            "index": index,
+            "name": str(function_call.get("name") or ""),
+            "arguments": function_call.get("args") or {},
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return f"call_{hashlib.sha256(canonical).hexdigest()[:24]}"
+
+
+def _gemini_finish_reason_to_openai(finish_reason: str, *, has_tool_calls: bool) -> str:
+    normalized = finish_reason.strip().upper()
+    if normalized == "MAX_TOKENS":
+        return "length"
+    if normalized in {
+        "SAFETY",
+        "RECITATION",
+        "BLOCKLIST",
+        "PROHIBITED_CONTENT",
+        "SPII",
+        "IMAGE_SAFETY",
+    }:
+        return "content_filter"
+    if normalized == "STOP" and has_tool_calls:
+        return "tool_calls"
+    return "stop"
+
+
+def _is_explicit_gemini_finish_reason(finish_reason: Optional[str]) -> bool:
+    return str(finish_reason or "").strip().upper() not in {
+        "",
+        "UNSPECIFIED",
+        "FINISH_REASON_UNSPECIFIED",
+    }
+
+
 async def _gemini_stream_to_openai(
     response: aiohttp.ClientResponse,
     model: str,
@@ -444,6 +488,7 @@ async def _gemini_stream_to_openai(
     decoder = codecs.getincrementaldecoder("utf-8")()
     buffer = ""
     tool_call_index = -1
+    upstream_finish_reason: Optional[str] = None
 
     async for raw in response.content.iter_any():
         if not raw:
@@ -476,10 +521,14 @@ async def _gemini_stream_to_openai(
 
             if event.get("error"):
                 yield _openai_error_chunk(stream_id, model, event.get("error")).encode()
-                yield b"data: [DONE]\n\n"
                 return
 
             for candidate in event.get("candidates", []) or []:
+                candidate_finish_reason = candidate.get(
+                    "finishReason", candidate.get("finish_reason")
+                )
+                if candidate_finish_reason:
+                    upstream_finish_reason = str(candidate_finish_reason)
                 content = candidate.get("content") or {}
                 for part in content.get("parts", []) or []:
                     if not isinstance(part, dict):
@@ -505,7 +554,9 @@ async def _gemini_stream_to_openai(
                             tool_calls=[
                                 {
                                     "index": tool_call_index,
-                                    "id": f"call_{uuid.uuid4().hex[:12]}",
+                                    "id": _gemini_tool_call_id(
+                                        tool_call_index, function_call
+                                    ),
                                     "type": "function",
                                     "function": {
                                         "name": str(function_call.get("name") or ""),
@@ -539,7 +590,20 @@ async def _gemini_stream_to_openai(
                 }
                 yield _openai_chunk(stream_id, model, usage=usage).encode()
 
-    finish_reason = "tool_calls" if tool_call_index >= 0 else "stop"
+    if not _is_explicit_gemini_finish_reason(upstream_finish_reason):
+        yield _openai_error_chunk(
+            stream_id,
+            model,
+            {
+                "type": "upstream_stream_incomplete",
+                "message": "Gemini stream ended before an explicit finish reason",
+            },
+        ).encode()
+        return
+
+    finish_reason = _gemini_finish_reason_to_openai(
+        upstream_finish_reason, has_tool_calls=tool_call_index >= 0
+    )
     yield _openai_chunk(stream_id, model, finish_reason=finish_reason).encode()
     yield b"data: [DONE]\n\n"
 
@@ -562,7 +626,7 @@ def _gemini_response_to_openai(response_data: dict, model: str) -> dict:
                 function_call = part["functionCall"]
                 tool_calls.append(
                     {
-                        "id": f"call_{uuid.uuid4().hex[:12]}",
+                        "id": _gemini_tool_call_id(tool_call_index, function_call),
                         "type": "function",
                         "index": tool_call_index,
                         "function": {
@@ -629,6 +693,7 @@ async def generate_chat_completion(
     stream = bool(payload.get("stream", True))
 
     cfg = api_config or {}
+    strip_anthropic_private_fields(payload.get("messages"))
     requested_effort = payload.pop("reasoning_effort", None)
     effort = _normalize_effort(requested_effort)
     tools = payload.get("tools") or []
@@ -721,7 +786,9 @@ async def generate_chat_completion(
                 error_body = await response.text()
             if isinstance(error_body, (dict, list)):
                 return JSONResponse(status_code=response.status, content=error_body)
-            return PlainTextResponse(status_code=response.status, content=str(error_body))
+            return PlainTextResponse(
+                status_code=response.status, content=str(error_body)
+            )
 
         if stream and "text/event-stream" in response.headers.get("Content-Type", ""):
             streaming = True
@@ -734,7 +801,9 @@ async def generate_chat_completion(
                         body=form_data,
                         is_stream=True,
                     ) as credit_deduct:
-                        async for chunk in _gemini_stream_to_openai(response, frontend_model):
+                        async for chunk in _gemini_stream_to_openai(
+                            response, frontend_model
+                        ):
                             credit_deduct.run(response=chunk)
                             yield chunk
                         yield credit_deduct.usage_message

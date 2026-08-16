@@ -6,7 +6,7 @@ cd "$SCRIPT_DIR" || exit
 if [ -n "${WEBUI_SECRET_KEY_FILE}" ]; then
     KEY_FILE="${WEBUI_SECRET_KEY_FILE}"
 else
-    KEY_FILE=".webui_secret_key"
+    KEY_FILE="${DATA_DIR:-${SCRIPT_DIR}/data}/.webui_secret_key"
 fi
 
 PORT="${PORT:-8080}"
@@ -16,13 +16,21 @@ if test "$WEBUI_SECRET_KEY $WEBUI_JWT_SECRET_KEY" = " "; then
 
   if ! [ -e "$KEY_FILE" ]; then
     echo "Generating WEBUI_SECRET_KEY"
-    # Generate a random value to use as a WEBUI_SECRET_KEY in case the user didn't provide one.
-    echo $(head -c 12 /dev/random | base64) > "$KEY_FILE"
+    mkdir -p "$(dirname "$KEY_FILE")"
+    umask 077
+    TEMP_KEY_FILE="${KEY_FILE}.tmp.$$"
+    head -c 32 /dev/urandom | base64 > "$TEMP_KEY_FILE"
+    mv "$TEMP_KEY_FILE" "$KEY_FILE"
   fi
 
   echo "Loading WEBUI_SECRET_KEY from $KEY_FILE"
   WEBUI_SECRET_KEY=$(cat "$KEY_FILE")
 fi
+
+# Agent payload encryption must survive container replacement. By default it
+# follows the persistent WebUI key above, while still allowing key separation.
+AGENT_RUNTIME_SECRET="${AGENT_RUNTIME_SECRET:-$WEBUI_SECRET_KEY}"
+export AGENT_RUNTIME_SECRET
 
 if [[ "${USE_CUDA_DOCKER,,}" == "true" ]]; then
   echo "CUDA is enabled, appending LD_LIBRARY_PATH to include torch/cudnn & cublas libraries."
@@ -70,10 +78,48 @@ if ! "$PYTHON_CMD" -m open_webui.migrate; then
     exit 1
 fi
 
-# Run uvicorn
+# Run Uvicorn and the durable Agent queue worker under one signal supervisor.
 echo "Starting Open WebUI on http://$HOST:$PORT with $UVICORN_WORKERS workers..."
-WEBUI_SECRET_KEY="$WEBUI_SECRET_KEY" ENABLE_DB_MIGRATIONS=False exec "$PYTHON_CMD" -m uvicorn open_webui.main:app \
+export WEBUI_SECRET_KEY
+ENABLE_DB_MIGRATIONS=False "$PYTHON_CMD" -m uvicorn open_webui.main:app \
     --host "$HOST" \
     --port "$PORT" \
     --forwarded-allow-ips '*' \
-    "${ARGS[@]}"
+    "${ARGS[@]}" &
+webui_pid=$!
+
+agent_pid=""
+agent_redis_url="${AGENT_REDIS_URL:-${REDIS_URL:-${WEBSOCKET_REDIS_URL:-}}}"
+if [[ ("${ENABLE_AGENT_RUNTIME:-true}" == "true" || "${ENABLE_AGENT_RUNTIME:-true}" == "True") && -n "$agent_redis_url" ]]; then
+    export AGENT_RUNTIME_INTERNAL_URL="${AGENT_RUNTIME_INTERNAL_URL:-http://127.0.0.1:${PORT}/internal/v1}"
+    echo "Starting Wanglab Agent runtime..."
+    node /app/agent-runtime/src/index.js &
+    agent_pid=$!
+elif [[ "${ENABLE_AGENT_RUNTIME:-true}" == "true" || "${ENABLE_AGENT_RUNTIME:-true}" == "True" ]]; then
+    echo "Wanglab Agent runtime is disabled because no Redis URL is configured."
+fi
+
+shutdown() {
+    trap - TERM INT
+    if [ -n "$agent_pid" ] && kill -0 "$agent_pid" 2>/dev/null; then
+        kill -TERM "$agent_pid" 2>/dev/null || true
+    fi
+    if kill -0 "$webui_pid" 2>/dev/null; then
+        kill -TERM "$webui_pid" 2>/dev/null || true
+    fi
+    wait "$agent_pid" 2>/dev/null || true
+    wait "$webui_pid" 2>/dev/null || true
+}
+
+trap shutdown TERM INT
+
+if [ -n "$agent_pid" ]; then
+    wait -n "$webui_pid" "$agent_pid"
+    exit_code=$?
+else
+    wait "$webui_pid"
+    exit_code=$?
+fi
+
+shutdown
+exit "$exit_code"

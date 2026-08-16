@@ -9,6 +9,12 @@ from open_webui.env import (
     ENABLE_FORWARD_USER_INFO_HEADERS,
 )
 from open_webui.models.users import UserModel
+from open_webui.utils.anthropic_replay import (
+    ANTHROPIC_REPLAY_FIELD,
+    ANTHROPIC_STREAM_EVENT_FIELD,
+    make_anthropic_replay,
+    normalize_anthropic_replay,
+)
 from open_webui.utils.headers import include_user_info_headers
 
 log = logging.getLogger(__name__)
@@ -133,8 +139,12 @@ def convert_anthropic_to_openai_payload(anthropic_payload: dict) -> dict:
             # Convert Anthropic content blocks to OpenAI format
             openai_content = []
             tool_calls = []
+            thinking_blocks = []
 
             for block in content:
+                if not isinstance(block, dict):
+                    openai_content.append({"type": "text", "text": str(block)})
+                    continue
                 block_type = block.get("type", "text")
 
                 if block_type == "text":
@@ -179,6 +189,21 @@ def convert_anthropic_to_openai_payload(anthropic_payload: dict) -> dict:
                             },
                         }
                     )
+                elif block_type == "thinking":
+                    thinking_blocks.append(
+                        {
+                            "type": "thinking",
+                            "thinking": str(block.get("thinking") or ""),
+                            "signature": str(block.get("signature") or ""),
+                        }
+                    )
+                elif block_type == "redacted_thinking":
+                    thinking_blocks.append(
+                        {
+                            "type": "redacted_thinking",
+                            "data": str(block.get("data") or ""),
+                        }
+                    )
                 elif block_type == "tool_result":
                     # Tool results become separate tool messages in OpenAI format
                     tool_content = block.get("content", "")
@@ -201,6 +226,20 @@ def convert_anthropic_to_openai_payload(anthropic_payload: dict) -> dict:
                         }
                     )
 
+            replay = make_anthropic_replay(
+                thinking_blocks,
+                tool_call_ids=[
+                    str(tool_call.get("id") or "") for tool_call in tool_calls
+                ],
+                visible_content=(
+                    openai_content[0]["text"]
+                    if len(openai_content) == 1
+                    and openai_content[0].get("type") == "text"
+                    else openai_content
+                ),
+                include_visible_content=True,
+            )
+
             # Build the message
             if tool_calls:
                 # Assistant message with tool calls
@@ -214,15 +253,26 @@ def convert_anthropic_to_openai_payload(anthropic_payload: dict) -> dict:
                 else:
                     msg_dict["content"] = ""
                 msg_dict["tool_calls"] = tool_calls
+                if role == "assistant" and replay:
+                    msg_dict[ANTHROPIC_REPLAY_FIELD] = replay
                 messages.append(msg_dict)
             elif openai_content:
                 # If there's only a single text block, flatten it to a string
                 if len(openai_content) == 1 and openai_content[0]["type"] == "text":
-                    messages.append(
-                        {"role": role, "content": openai_content[0]["text"]}
-                    )
+                    msg_dict = {"role": role, "content": openai_content[0]["text"]}
                 else:
-                    messages.append({"role": role, "content": openai_content})
+                    msg_dict = {"role": role, "content": openai_content}
+                if role == "assistant" and replay:
+                    msg_dict[ANTHROPIC_REPLAY_FIELD] = replay
+                messages.append(msg_dict)
+            elif role == "assistant" and replay:
+                messages.append(
+                    {
+                        "role": "assistant",
+                        "content": "",
+                        ANTHROPIC_REPLAY_FIELD: replay,
+                    }
+                )
         else:
             messages.append({"role": role, "content": str(content) if content else ""})
 
@@ -300,9 +350,22 @@ def convert_openai_to_anthropic_response(
 
     # Build content blocks
     content = []
-    msg_content = message.get("content")
+    replay = normalize_anthropic_replay(message.get(ANTHROPIC_REPLAY_FIELD))
+    if replay:
+        content.extend(replay["thinking_blocks"])
+
+    msg_content = (
+        replay.get("visible_content", message.get("content"))
+        if replay
+        else message.get("content")
+    )
     if msg_content:
-        content.append({"type": "text", "text": msg_content})
+        if isinstance(msg_content, list):
+            for part in msg_content:
+                if isinstance(part, dict) and part.get("type") == "text":
+                    content.append({"type": "text", "text": part.get("text", "")})
+        else:
+            content.append({"type": "text", "text": str(msg_content)})
 
     # Tool calls → tool_use blocks
     tool_calls = message.get("tool_calls", [])
@@ -366,6 +429,9 @@ async def openai_stream_to_anthropic_stream(openai_stream_generator, model: str 
     # This allows handling multiple concurrent tool calls.
     tool_call_blocks = {}  # {openai_tc_index: anthropic_block_index}
     tool_call_started = {}  # {openai_tc_index: bool}
+    provider_block_indices = {}
+    provider_blocks_open = set()
+    active_thinking_block = None
 
     # Emit message_start
     message_start = {
@@ -424,6 +490,104 @@ async def openai_stream_to_anthropic_stream(openai_stream_generator, model: str 
                     output_tokens = data["usage"].get(
                         "completion_tokens", output_tokens
                     )
+
+                provider_event = delta.get(ANTHROPIC_STREAM_EVENT_FIELD)
+                if isinstance(provider_event, dict):
+                    provider_event_type = provider_event.get("type")
+                    provider_index = provider_event.get("index")
+
+                    if provider_event_type == "content_block_start":
+                        if text_block_open:
+                            block_stop = {
+                                "type": "content_block_stop",
+                                "index": current_block_index,
+                            }
+                            yield f"event: content_block_stop\ndata: {json.dumps(block_stop)}\n\n".encode()
+                            text_block_open = False
+                            current_block_index += 1
+
+                        content_block = provider_event.get("content_block") or {}
+                        block_type = content_block.get("type")
+                        if block_type in {"thinking", "redacted_thinking"}:
+                            target_index = current_block_index
+                            current_block_index += 1
+                            provider_block_indices[provider_index] = target_index
+                            provider_blocks_open.add(provider_index)
+                            if block_type == "thinking":
+                                active_thinking_block = provider_index
+
+                            block_start = {
+                                "type": "content_block_start",
+                                "index": target_index,
+                                "content_block": (
+                                    {"type": "thinking", "thinking": ""}
+                                    if block_type == "thinking"
+                                    else {
+                                        "type": "redacted_thinking",
+                                        "data": str(content_block.get("data") or ""),
+                                    }
+                                ),
+                            }
+                            yield f"event: content_block_start\ndata: {json.dumps(block_start)}\n\n".encode()
+
+                    elif provider_event_type == "content_block_delta":
+                        target_index = provider_block_indices.get(provider_index)
+                        provider_delta = provider_event.get("delta") or {}
+                        if target_index is not None and isinstance(
+                            provider_delta, dict
+                        ):
+                            block_delta = {
+                                "type": "content_block_delta",
+                                "index": target_index,
+                                "delta": provider_delta,
+                            }
+                            yield f"event: content_block_delta\ndata: {json.dumps(block_delta)}\n\n".encode()
+
+                    elif provider_event_type == "content_block_stop":
+                        target_index = provider_block_indices.get(provider_index)
+                        if (
+                            target_index is not None
+                            and provider_index in provider_blocks_open
+                        ):
+                            block_stop = {
+                                "type": "content_block_stop",
+                                "index": target_index,
+                            }
+                            yield f"event: content_block_stop\ndata: {json.dumps(block_stop)}\n\n".encode()
+                            provider_blocks_open.discard(provider_index)
+                            if active_thinking_block == provider_index:
+                                active_thinking_block = None
+
+                reasoning_content = (
+                    delta.get("reasoning_content")
+                    or delta.get("reasoning")
+                    or delta.get("thinking")
+                )
+                if reasoning_content:
+                    if active_thinking_block is None:
+                        active_thinking_block = f"fallback-{current_block_index}"
+                        provider_block_indices[active_thinking_block] = (
+                            current_block_index
+                        )
+                        provider_blocks_open.add(active_thinking_block)
+                        block_start = {
+                            "type": "content_block_start",
+                            "index": current_block_index,
+                            "content_block": {"type": "thinking", "thinking": ""},
+                        }
+                        current_block_index += 1
+                        yield f"event: content_block_start\ndata: {json.dumps(block_start)}\n\n".encode()
+
+                    target_index = provider_block_indices[active_thinking_block]
+                    block_delta = {
+                        "type": "content_block_delta",
+                        "index": target_index,
+                        "delta": {
+                            "type": "thinking_delta",
+                            "thinking": str(reasoning_content),
+                        },
+                    }
+                    yield f"event: content_block_delta\ndata: {json.dumps(block_delta)}\n\n".encode()
 
                 # --- Handle text content ---
                 content = delta.get("content")
@@ -513,6 +677,13 @@ async def openai_stream_to_anthropic_stream(openai_stream_generator, model: str 
     if text_block_open:
         block_stop = {"type": "content_block_stop", "index": current_block_index}
         yield f"event: content_block_stop\ndata: {json.dumps(block_stop)}\n\n".encode()
+
+    # Close provider-native thinking blocks if an upstream stream ended early.
+    for provider_index in list(provider_blocks_open):
+        block_index = provider_block_indices.get(provider_index)
+        if block_index is not None:
+            block_stop = {"type": "content_block_stop", "index": block_index}
+            yield f"event: content_block_stop\ndata: {json.dumps(block_stop)}\n\n".encode()
 
     # Close any open tool call blocks
     for tc_index, block_index in tool_call_blocks.items():

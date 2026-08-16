@@ -234,10 +234,13 @@ async def generate_function_chat_completion(
 
     oauth_token = None
     try:
-        if request.cookies.get("oauth_session_id", None):
+        oauth_session_id = getattr(
+            request.state, "oauth_session_id", None
+        ) or request.cookies.get("oauth_session_id", None)
+        if oauth_session_id:
             oauth_token = await request.app.state.oauth_manager.get_oauth_token(
                 user.id,
-                request.cookies.get("oauth_session_id", None),
+                oauth_session_id,
             )
     except Exception as e:
         log.error(f"Error getting OAuth token: {e}")

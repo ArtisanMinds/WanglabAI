@@ -3,6 +3,7 @@ import { type Writable, writable } from 'svelte/store';
 import type { ModelConfig } from '$lib/apis';
 import type { Banner } from '$lib/types';
 import type { Socket } from 'socket.io-client';
+import type { TerminalConnection } from '$lib/apis/terminal';
 
 import emojiShortCodes from '$lib/emoji-shortcodes.json';
 
@@ -58,10 +59,7 @@ type FolderChatListItem = {
 	[key: string]: unknown;
 };
 
-type FolderRefreshHandler = (
-	folderId?: string | null,
-	chat?: FolderChatListItem | null
-) => unknown;
+type FolderRefreshHandler = (folderId?: string | null, chat?: FolderChatListItem | null) => unknown;
 const folderRefreshHandlers = new Set<FolderRefreshHandler>();
 
 export const registerFolderRefreshHandler = (handler: FolderRefreshHandler) => {
@@ -83,7 +81,7 @@ export const skills = writable(null);
 export const functions = writable(null);
 
 export const toolServers = writable([]);
-export const terminalServers = writable([]);
+export const terminalServers: Writable<TerminalConnection[]> = writable([]);
 
 // Persistent Pyodide worker for code interpreter FS
 export const pyodideWorker: Writable<Worker | null> = writable(null);
@@ -143,6 +141,7 @@ export interface OpenAIModel extends BaseModel {
 type Settings = {
 	pinnedModels?: never[];
 	toolServers?: never[];
+	terminalServers?: TerminalConnection[];
 	detectArtifacts?: boolean;
 	showUpdateToast?: boolean;
 	showChangelog?: boolean;
@@ -228,6 +227,13 @@ type Config = {
 	ui?: {
 		pending_user_overlay_title?: string;
 		pending_user_overlay_content?: string;
+	};
+	agent?: {
+		enabled: boolean;
+		workspace_quota_bytes?: number;
+		cpu_limit?: number;
+		memory_limit?: number;
+		auto_skills?: boolean;
 	};
 };
 

@@ -1,5 +1,5 @@
 <script context="module" lang="ts">
-	let savedTab: 'controls' | 'files' = 'controls';
+	let savedTab: 'controls' | 'agent' | 'files' = 'controls';
 </script>
 
 <script lang="ts">
@@ -28,15 +28,16 @@
 	import Drawer from '../common/Drawer.svelte';
 	import Artifacts from './Artifacts.svelte';
 	import Embeds from './ChatControls/Embeds.svelte';
+	import AgentPanel from './ChatControls/AgentPanel.svelte';
 	import FileNav from './FileNav.svelte';
 	import PyodideFileNav from './PyodideFileNav.svelte';
 
-	const i18n = getContext('i18n');
+	const i18n = getContext<any>('i18n');
 
 	export let history;
 	export let models = [];
 
-	export let chatId = null;
+	export let chatId: string | null = null;
 
 	export let chatFiles = [];
 	export let params = {};
@@ -71,18 +72,21 @@
 	}
 
 	$: showControlsTab = $user?.role === 'admin' || ($user?.permissions?.chat?.controls ?? true);
+	$: showAgentTab = Boolean(chatId && $config?.agent?.enabled);
 	$: showFilesTab =
 		!!$selectedTerminalId ||
 		(codeInterpreterEnabled && $config?.code?.interpreter_engine !== 'jupyter');
 
 	// Tab fallback: if active tab becomes hidden, switch to next available
 	$: if (!showFilesTab && activeTab === 'files') activeTab = 'controls';
+	$: if (!showAgentTab && activeTab === 'agent') activeTab = 'controls';
 	$: if (!showControlsTab && activeTab === 'controls') {
-		if (showFilesTab) activeTab = 'files';
+		if (showAgentTab) activeTab = 'agent';
+		else if (showFilesTab) activeTab = 'files';
 	}
 
 	// Auto-close if there are no visible tabs
-	$: if (!showControlsTab && !showFilesTab) {
+	$: if (!showControlsTab && !showAgentTab && !showFilesTab) {
 		showControls.set(false);
 	}
 
@@ -272,6 +276,17 @@
 										{$i18n.t('Controls')}
 									</button>
 								{/if}
+								{#if showAgentTab}
+									<button
+										class="px-2.5 py-1 text-sm rounded-lg transition whitespace-nowrap {activeTab ===
+										'agent'
+											? 'bg-gray-100 dark:bg-gray-800 font-medium text-gray-900 dark:text-white'
+											: 'text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-300'}"
+										on:click={() => (activeTab = 'agent')}
+									>
+										{$i18n.t('Agent')}
+									</button>
+								{/if}
 								{#if showFilesTab}
 									<button
 										class="px-2.5 py-1 text-sm rounded-lg transition whitespace-nowrap {activeTab ===
@@ -303,14 +318,14 @@
 						</div>
 
 						<div
-							class="flex-1 min-h-0 {activeTab === 'controls'
-								? 'overflow-y-auto px-3 pt-1'
-								: ''}"
+							class="flex-1 min-h-0 {activeTab === 'controls' ? 'overflow-y-auto px-3 pt-1' : ''}"
 						>
 							{#if activeTab === 'files' && $selectedTerminalId}
 								<FileNav onAttach={handleTerminalAttach} />
 							{:else if activeTab === 'files' && codeInterpreterEnabled}
 								<PyodideFileNav />
+							{:else if activeTab === 'agent'}
+								<AgentPanel {chatId} {eventTarget} />
 							{:else}
 								<Controls embed={true} {models} bind:chatFiles bind:params />
 							{/if}
@@ -360,7 +375,9 @@
 						: 'bg-white dark:shadow-lg dark:bg-gray-850'} z-40 pointer-events-auto {activeTab ===
 					'files'
 						? ''
-						: 'overflow-y-auto'} scrollbar-hidden"
+						: activeTab === 'controls'
+							? 'overflow-y-auto'
+							: ''} scrollbar-hidden"
 					id="controls-container"
 				>
 					{#if $showEmbeds}
@@ -382,6 +399,17 @@
 											on:click={() => (activeTab = 'controls')}
 										>
 											{$i18n.t('Controls')}
+										</button>
+									{/if}
+									{#if showAgentTab}
+										<button
+											class="px-2.5 py-1 text-sm rounded-lg transition whitespace-nowrap {activeTab ===
+											'agent'
+												? 'bg-gray-100 dark:bg-gray-800 font-medium text-gray-900 dark:text-white'
+												: 'text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-300'}"
+											on:click={() => (activeTab = 'agent')}
+										>
+											{$i18n.t('Agent')}
 										</button>
 									{/if}
 									{#if showFilesTab}
@@ -415,14 +443,14 @@
 							</div>
 
 							<div
-								class="flex-1 min-h-0 {activeTab === 'controls'
-									? 'overflow-y-auto px-3 pt-1'
-									: ''}"
+								class="flex-1 min-h-0 {activeTab === 'controls' ? 'overflow-y-auto px-3 pt-1' : ''}"
 							>
 								{#if activeTab === 'files' && $selectedTerminalId}
 									<FileNav onAttach={handleTerminalAttach} overlay={dragged} />
 								{:else if activeTab === 'files' && codeInterpreterEnabled}
 									<PyodideFileNav overlay={dragged} />
+								{:else if activeTab === 'agent'}
+									<AgentPanel {chatId} {eventTarget} />
 								{:else}
 									<Controls embed={true} {models} bind:chatFiles bind:params />
 								{/if}

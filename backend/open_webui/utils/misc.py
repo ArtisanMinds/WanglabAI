@@ -12,6 +12,12 @@ import aiohttp
 
 import collections.abc
 from open_webui.env import CHAT_STREAM_RESPONSE_CHUNK_MAX_BUFFER_SIZE
+from open_webui.utils.anthropic_replay import (
+    ANTHROPIC_REPLAY_FIELD,
+    ANTHROPIC_REPLAY_OUTPUT_TYPE,
+    merge_anthropic_replays,
+    normalize_anthropic_replay,
+)
 
 log = logging.getLogger(__name__)
 
@@ -153,10 +159,22 @@ def convert_output_to_messages(output: list, raw: bool = False) -> list[dict]:
     messages = []
     pending_tool_calls = []
     pending_content = []
+    pending_visible_content = []
+    pending_anthropic_replay = None
+    pending_provider_response_id = None
 
     def flush_pending():
-        nonlocal pending_content, pending_tool_calls
-        if pending_content or pending_tool_calls:
+        nonlocal pending_content, pending_visible_content
+        nonlocal pending_tool_calls, pending_anthropic_replay
+        nonlocal pending_provider_response_id
+        if pending_content or pending_tool_calls or pending_anthropic_replay:
+            replay = normalize_anthropic_replay(pending_anthropic_replay)
+            if replay is not None:
+                replay["visible_content"] = (
+                    "\n".join(pending_visible_content)
+                    if pending_visible_content
+                    else ""
+                )
             messages.append(
                 {
                     "role": "assistant",
@@ -164,15 +182,26 @@ def convert_output_to_messages(output: list, raw: bool = False) -> list[dict]:
                     **(
                         {"tool_calls": pending_tool_calls} if pending_tool_calls else {}
                     ),
+                    **({ANTHROPIC_REPLAY_FIELD: replay} if replay else {}),
+                    **(
+                        {"provider_response_id": pending_provider_response_id}
+                        if pending_provider_response_id
+                        else {}
+                    ),
                 }
             )
             pending_content = []
+            pending_visible_content = []
             pending_tool_calls = []
+            pending_anthropic_replay = None
+            pending_provider_response_id = None
 
     for item in output:
         item_type = item.get("type", "")
 
         if item_type == "message":
+            if item.get("provider_response_id"):
+                pending_provider_response_id = str(item["provider_response_id"])
             # Extract text from output_text content parts
             content_parts = item.get("content", [])
             text = ""
@@ -181,8 +210,11 @@ def convert_output_to_messages(output: list, raw: bool = False) -> list[dict]:
                     text += part.get("text", "")
             if text:
                 pending_content.append(text)
+                pending_visible_content.append(text)
 
         elif item_type == "function_call":
+            if item.get("provider_response_id"):
+                pending_provider_response_id = str(item["provider_response_id"])
             # Collect tool calls to batch into assistant message
             arguments = item.get("arguments", "{}")
             # Ensure arguments is always a JSON string
@@ -240,6 +272,12 @@ def convert_output_to_messages(output: list, raw: bool = False) -> list[dict]:
                     pending_content.append(f"{start_tag}{reasoning_text}{end_tag}")
             # else: skip reasoning blocks for normal LLM messages
 
+        elif item_type == ANTHROPIC_REPLAY_OUTPUT_TYPE:
+            pending_anthropic_replay = merge_anthropic_replays(
+                pending_anthropic_replay,
+                item.get("replay"),
+            )
+
         elif item_type == "open_webui:code_interpreter":
             # Always include code interpreter content so the LLM knows
             # the code was already executed and doesn't retry.
@@ -247,9 +285,9 @@ def convert_output_to_messages(output: list, raw: bool = False) -> list[dict]:
             code_output = item.get("output", "")
 
             if code:
-                pending_content.append(
-                    f"<code_interpreter>\n{code}\n</code_interpreter>"
-                )
+                code_content = f"<code_interpreter>\n{code}\n</code_interpreter>"
+                pending_content.append(code_content)
+                pending_visible_content.append(code_content)
 
             if code_output:
                 if isinstance(code_output, dict):
@@ -259,9 +297,12 @@ def convert_output_to_messages(output: list, raw: bool = False) -> list[dict]:
                 else:
                     output_text = str(code_output)
                 if output_text:
-                    pending_content.append(
-                        f"<code_interpreter_output>\n{output_text}\n</code_interpreter_output>"
+                    output_content = (
+                        f"<code_interpreter_output>\n{output_text}"
+                        "\n</code_interpreter_output>"
                     )
+                    pending_content.append(output_content)
+                    pending_visible_content.append(output_content)
 
         elif item_type.startswith("open_webui:"):
             # Skip other extension types

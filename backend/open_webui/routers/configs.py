@@ -12,8 +12,10 @@ from open_webui.config import get_config, save_config
 from open_webui.config import BannerModel
 
 from open_webui.utils.tools import (
+    cache_terminal_servers,
     get_tool_server_data,
     get_tool_server_url,
+    load_terminal_servers,
     set_tool_servers,
     set_terminal_servers,
 )
@@ -249,11 +251,12 @@ async def set_terminal_servers_config(
     form_data: TerminalServersConfigForm,
     user=Depends(get_admin_user),
 ):
-    request.app.state.config.TERMINAL_SERVER_CONNECTIONS = [
+    connections = [
         connection.model_dump() for connection in form_data.TERMINAL_SERVER_CONNECTIONS
     ]
-
-    await set_terminal_servers(request)
+    terminal_servers = await load_terminal_servers(connections)
+    request.app.state.config.TERMINAL_SERVER_CONNECTIONS = connections
+    await cache_terminal_servers(request, terminal_servers)
 
     return {
         "TERMINAL_SERVER_CONNECTIONS": request.app.state.config.TERMINAL_SERVER_CONNECTIONS,
@@ -596,6 +599,7 @@ async def get_banners(
 ############################
 # Usage
 ############################
+
 
 class UsageConfigForm(BaseModel):
     CREDIT_NO_CHARGE_EMPTY_RESPONSE: bool = Field(default=False)

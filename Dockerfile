@@ -23,11 +23,23 @@ WORKDIR /app
 RUN apk add --no-cache git
 
 COPY package.json package-lock.json ./
-RUN ONNXRUNTIME_NODE_INSTALL_CUDA=skip npm ci --force
+RUN --mount=type=cache,target=/root/.npm \
+    ONNXRUNTIME_NODE_INSTALL_CUDA=skip npm ci --force
 
 COPY . .
 ENV APP_BUILD_HASH=${BUILD_HASH}
 RUN npm run build
+
+######## Agent runtime ########
+FROM node:22-bookworm-slim AS agent-runtime-build
+
+WORKDIR /app/agent-runtime
+
+COPY agent-runtime/package.json agent-runtime/package-lock.json ./
+RUN --mount=type=cache,target=/root/.npm \
+    npm ci --omit=dev --ignore-scripts
+
+COPY agent-runtime/src ./src
 
 ######## WebUI backend ########
 FROM python:3.11.14-slim-bookworm AS base
@@ -75,7 +87,7 @@ RUN chown -R $UID:$GID /app $HOME
 # Install common system dependencies
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
-    git build-essential gcc netcat-openbsd curl jq \
+    git build-essential gcc netcat-openbsd curl jq xfsprogs \
     libmariadb-dev \
     python3-dev \
     ffmpeg libsm6 libxext6 zstd \
@@ -85,13 +97,15 @@ RUN apt-get update && \
 # preload local embedding or reranking model weights into the image.
 COPY --chown=$UID:$GID ./backend/requirements.txt ./requirements.txt
 
-RUN pip3 install --no-cache-dir uv && \
+RUN --mount=type=cache,target=/root/.cache/pip \
+    --mount=type=cache,target=/root/.cache/uv \
+    pip3 install uv && \
     if [ "$USE_CUDA" = "true" ]; then \
-    pip3 install 'torch<=2.9.1' torchvision --index-url https://download.pytorch.org/whl/$USE_CUDA_DOCKER_VER --no-cache-dir; \
+    pip3 install 'torch<=2.9.1' torchvision --index-url https://download.pytorch.org/whl/$USE_CUDA_DOCKER_VER; \
     else \
-    pip3 install 'torch<=2.9.1' torchvision --index-url https://download.pytorch.org/whl/cpu --no-cache-dir; \
+    pip3 install 'torch<=2.9.1' torchvision --index-url https://download.pytorch.org/whl/cpu; \
     fi && \
-    uv pip install --system -r requirements.txt --no-cache-dir && \
+    uv pip install --system -r requirements.txt && \
     mkdir -p /app/backend/data && chown -R $UID:$GID /app/backend/data/ && \
     rm -rf /var/lib/apt/lists/*;
 
@@ -102,6 +116,10 @@ COPY --chown=$UID:$GID --from=build /app/package.json /app/package.json
 
 # copy backend files
 COPY --chown=$UID:$GID ./backend .
+
+# The Agent worker shares the container and Redis queue with all Uvicorn workers.
+COPY --from=agent-runtime-build /usr/local/bin/node /usr/local/bin/node
+COPY --chown=$UID:$GID --from=agent-runtime-build /app/agent-runtime /app/agent-runtime
 
 EXPOSE 8080
 

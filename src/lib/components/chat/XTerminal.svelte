@@ -5,7 +5,8 @@
 	import { WebLinksAddon } from '@xterm/addon-web-links';
 	import '@xterm/xterm/css/xterm.css';
 
-	import { terminalServers, settings, selectedTerminalId, user } from '$lib/stores';
+	import { terminalServers, settings, selectedTerminalId } from '$lib/stores';
+	import type { TerminalConnection } from '$lib/apis/terminal';
 	import { WEBUI_API_BASE_URL } from '$lib/constants';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 
@@ -21,20 +22,43 @@
 	export let connecting = false;
 	let resizeObserver: ResizeObserver | null = null;
 	let pingInterval: ReturnType<typeof setInterval> | null = null;
+	let connectionGeneration = 0;
+	let connectController: AbortController | null = null;
+	let sessionCleanup: { url: string; token: string } | null = null;
+
+	const clearPing = () => {
+		if (pingInterval) clearInterval(pingInterval);
+		pingInterval = null;
+	};
+
+	const cleanupSession = async (target: { url: string; token: string } | null) => {
+		if (!target) return;
+		try {
+			await fetch(target.url, {
+				method: 'DELETE',
+				headers: { Authorization: `Bearer ${target.token}` },
+				keepalive: true
+			});
+		} catch {
+			// The terminal server also reaps disconnected sessions.
+		}
+	};
 
 	// Resolve the active terminal server's info for the WebSocket URL
 	const getTerminalInfo = (): { serverId: string; baseUrl: string } | null => {
 		// System terminal (admin-configured, has an `id`)
-		const systemTerminals = ($terminalServers ?? []).filter((t: any) => t.id);
-		const systemMatch = systemTerminals.find((t: any) => t.id === $selectedTerminalId);
-		if (systemMatch) {
+		const systemTerminals = ($terminalServers ?? []).filter((terminal) => terminal.id);
+		const systemMatch = systemTerminals.find((terminal) => terminal.id === $selectedTerminalId);
+		if (systemMatch?.id) {
 			// For system terminals, WS goes through the Open WebUI backend proxy
 			return { serverId: systemMatch.id, baseUrl: WEBUI_API_BASE_URL };
 		}
 
 		// Direct terminal (user-configured, matched by URL)
-		const directTerminals = ($settings?.terminalServers ?? []).filter((s: any) => s.url);
-		const directMatch = directTerminals.find((s: any) => s.url === $selectedTerminalId);
+		const directTerminals: TerminalConnection[] = ($settings?.terminalServers ?? []).filter(
+			(terminal) => terminal.url
+		);
+		const directMatch = directTerminals.find((terminal) => terminal.url === $selectedTerminalId);
 		if (directMatch) {
 			// For direct terminals, construct WS URL from the server URL directly
 			return { serverId: '__direct__', baseUrl: directMatch.url };
@@ -44,36 +68,55 @@
 	};
 
 	const connect = async () => {
-		if (ws) disconnect();
+		disconnect();
 
 		const info = getTerminalInfo();
 		if (!info) return;
 
+		const generation = connectionGeneration;
+		const controller = new AbortController();
+		connectController = controller;
 		connecting = true;
 
 		const token = localStorage.getItem('token') ?? '';
+		let createdCleanupTarget: { url: string; token: string } | null = null;
 
 		try {
 			let sessionId: string;
 			let wsUrl: string;
 			let authToken: string;
+			let cleanupTarget: { url: string; token: string };
 
 			if (info.serverId === '__direct__') {
 				// Direct connection to open-terminal
 				const base = info.baseUrl.replace(/\/$/, '');
-				const directTerminals = ($settings?.terminalServers ?? []).filter((s: any) => s.url);
-				const directMatch = directTerminals.find((s: any) => s.url === $selectedTerminalId);
+				const directTerminals: TerminalConnection[] = ($settings?.terminalServers ?? []).filter(
+					(terminal) => terminal.url
+				);
+				const directMatch = directTerminals.find(
+					(terminal) => terminal.url === $selectedTerminalId
+				);
 				const apiKey = directMatch?.key ?? '';
 				authToken = apiKey;
 
 				// Create session
 				const res = await fetch(`${base}/api/terminals`, {
 					method: 'POST',
-					headers: { Authorization: `Bearer ${apiKey}` }
+					headers: { Authorization: `Bearer ${apiKey}` },
+					signal: controller.signal
 				});
 				if (!res.ok) throw new Error(`Failed to create session: ${res.status}`);
 				const session = await res.json();
 				sessionId = session.id;
+				cleanupTarget = {
+					url: `${base}/api/terminals/${encodeURIComponent(sessionId)}`,
+					token: apiKey
+				};
+				createdCleanupTarget = cleanupTarget;
+				if (generation !== connectionGeneration || controller.signal.aborted) {
+					void cleanupSession(cleanupTarget);
+					return;
+				}
 
 				const wsBase = base.replace(/^https:/, 'wss:').replace(/^http:/, 'ws:');
 				wsUrl = `${wsBase}/api/terminals/${sessionId}`;
@@ -85,41 +128,56 @@
 				// Create session via proxy
 				const res = await fetch(`${base}/terminals/${info.serverId}/api/terminals`, {
 					method: 'POST',
-					headers: { Authorization: `Bearer ${token}` }
+					headers: { Authorization: `Bearer ${token}` },
+					signal: controller.signal
 				});
 				if (!res.ok) throw new Error(`Failed to create session: ${res.status}`);
 				const session = await res.json();
 				sessionId = session.id;
+				cleanupTarget = {
+					url: `${base}/terminals/${info.serverId}/api/terminals/${encodeURIComponent(sessionId)}`,
+					token
+				};
+				createdCleanupTarget = cleanupTarget;
+				if (generation !== connectionGeneration || controller.signal.aborted) {
+					void cleanupSession(cleanupTarget);
+					return;
+				}
 
 				const wsBase = base.replace(/^https:/, 'wss:').replace(/^http:/, 'ws:');
 				wsUrl = `${wsBase}/terminals/${info.serverId}/api/terminals/${sessionId}`;
 			}
 
-			ws = new WebSocket(wsUrl);
-			ws.binaryType = 'arraybuffer';
+			const socket = new WebSocket(wsUrl);
+			sessionCleanup = cleanupTarget;
+			ws = socket;
+			socket.binaryType = 'arraybuffer';
 
-			ws.onopen = () => {
-				// First-message auth (no token in URL)
-				if (ws) {
-					ws.send(JSON.stringify({ type: 'auth', token: authToken }));
+			socket.onopen = () => {
+				if (generation !== connectionGeneration || ws !== socket) {
+					socket.close();
+					return;
 				}
+				// First-message auth (no token in URL)
+				socket.send(JSON.stringify({ type: 'auth', token: authToken }));
 				connected = true;
 				connecting = false;
 				term?.focus();
 				// Send initial resize
-				if (term && ws) {
-					ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
+				if (term) {
+					socket.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
 				}
 				// Keepalive ping to prevent idle timeout from proxies/LBs
-				if (pingInterval) clearInterval(pingInterval);
+				clearPing();
 				pingInterval = setInterval(() => {
-					if (ws && ws.readyState === WebSocket.OPEN) {
-						ws.send(JSON.stringify({ type: 'ping' }));
+					if (ws === socket && socket.readyState === WebSocket.OPEN) {
+						socket.send(JSON.stringify({ type: 'ping' }));
 					}
 				}, 25000);
 			};
 
-			ws.onmessage = (event) => {
+			socket.onmessage = (event) => {
+				if (generation !== connectionGeneration || ws !== socket) return;
 				if (term) {
 					if (event.data instanceof ArrayBuffer) {
 						term.write(new Uint8Array(event.data));
@@ -129,7 +187,12 @@
 				}
 			};
 
-			ws.onclose = () => {
+			socket.onclose = () => {
+				if (generation !== connectionGeneration || ws !== socket) return;
+				clearPing();
+				if (sessionCleanup === cleanupTarget) sessionCleanup = null;
+				void cleanupSession(cleanupTarget);
+				ws = null;
 				connected = false;
 				connecting = false;
 				if (term) {
@@ -137,11 +200,17 @@
 				}
 			};
 
-			ws.onerror = () => {
+			socket.onerror = () => {
+				if (generation !== connectionGeneration || ws !== socket) return;
+				clearPing();
 				connected = false;
 				connecting = false;
 			};
 		} catch (err) {
+			if (generation !== connectionGeneration || controller.signal.aborted) return;
+			const cleanupTarget = sessionCleanup ?? createdCleanupTarget;
+			sessionCleanup = null;
+			void cleanupSession(cleanupTarget);
 			connecting = false;
 			if (term) {
 				term.write(`\r\n\x1b[31m[Error: ${err}]\x1b[0m\r\n`);
@@ -150,10 +219,13 @@
 	};
 
 	const disconnect = () => {
-		if (pingInterval) {
-			clearInterval(pingInterval);
-			pingInterval = null;
-		}
+		connectionGeneration += 1;
+		connectController?.abort();
+		connectController = null;
+		clearPing();
+		const cleanupTarget = sessionCleanup;
+		sessionCleanup = null;
+		void cleanupSession(cleanupTarget);
 		if (ws) {
 			ws.close();
 			ws = null;

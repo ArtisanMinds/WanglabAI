@@ -1,7 +1,9 @@
 <script lang="ts">
 	import { toast } from 'svelte-sonner';
 	import { getContext, onMount } from 'svelte';
-	const i18n = getContext('i18n');
+	import type { i18n as i18nType } from 'i18next';
+	import type { Writable } from 'svelte/store';
+	const i18n: Writable<i18nType> = getContext('i18n');
 
 	import { settings } from '$lib/stores';
 
@@ -10,11 +12,12 @@
 	import XMark from '$lib/components/icons/XMark.svelte';
 	import AccessControlModal from '$lib/components/workspace/common/AccessControlModal.svelte';
 	import LockClosed from '$lib/components/icons/LockClosed.svelte';
+	import type { TerminalConnection } from '$lib/apis/terminal';
 
 	export let show = false;
 	export let edit = false;
 	export let admin = false;
-	export let connection = null;
+	export let connection: TerminalConnection | null = null;
 
 	export let onSubmit: Function = () => {};
 	export let onDelete: () => void = () => {};
@@ -26,6 +29,8 @@
 	let auth_type = 'bearer';
 	let path = '/openapi.json';
 	let enabled = false;
+	let agentPolicyEnabled = false;
+	let agentPolicyId = '';
 	let showAdvanced = false;
 	let showAccessControlModal = false;
 	let accessGrants: any[] = [];
@@ -39,6 +44,8 @@
 			auth_type = connection?.auth_type ?? 'bearer';
 			path = connection?.path ?? '/openapi.json';
 			enabled = connection?.enabled ?? true;
+			agentPolicyEnabled = connection?.config?.agent_policy_enabled ?? false;
+			agentPolicyId = connection?.config?.agent_policy_id ?? '';
 			accessGrants = connection?.config?.access_grants ?? [];
 		} else {
 			id = '';
@@ -48,6 +55,8 @@
 			auth_type = 'bearer';
 			path = '/openapi.json';
 			enabled = false;
+			agentPolicyEnabled = false;
+			agentPolicyId = '';
 			accessGrants = [];
 		}
 	};
@@ -64,6 +73,11 @@
 
 		// Remove trailing slash
 		url = url.replace(/\/$/, '');
+		const connectionConfig = { ...(connection?.config ?? {}) };
+		if (!admin) {
+			delete connectionConfig.agent_policy_enabled;
+			delete connectionConfig.agent_policy_id;
+		}
 
 		const result = {
 			...(admin && id.trim() ? { id: id.trim() } : {}),
@@ -74,6 +88,13 @@
 			auth_type,
 			enabled: enabled,
 			config: {
+				...connectionConfig,
+				...(admin
+					? {
+							agent_policy_enabled: agentPolicyEnabled,
+							agent_policy_id: agentPolicyEnabled ? agentPolicyId.trim() : ''
+						}
+					: {}),
 				...(admin ? { access_grants: accessGrants } : {})
 			}
 		};
@@ -259,6 +280,37 @@
 									</div>
 								</div>
 							</div>
+
+							{#if admin}
+								<div class="mt-3 flex flex-col gap-2">
+									<label class="flex items-center justify-between gap-3 text-xs">
+										<span
+											class={($settings?.highContrastMode ?? false)
+												? 'text-gray-800 dark:text-gray-100'
+												: 'text-gray-500'}>{$i18n.t('Agent policy routing')}</span
+										>
+										<input type="checkbox" bind:checked={agentPolicyEnabled} />
+									</label>
+
+									{#if agentPolicyEnabled}
+										<div class="flex flex-col">
+											<label
+												for="agent-policy-id"
+												class={`mb-0.5 text-xs ${($settings?.highContrastMode ?? false) ? 'text-gray-800 dark:text-gray-100' : 'text-gray-500'}`}
+												>{$i18n.t('Agent policy ID')}</label
+											>
+											<input
+												id="agent-policy-id"
+												class={`w-full bg-transparent text-sm ${($settings?.highContrastMode ?? false) ? 'placeholder:text-gray-700 dark:placeholder:text-gray-100' : 'outline-hidden placeholder:text-gray-300 dark:placeholder:text-gray-700'}`}
+												type="text"
+												bind:value={agentPolicyId}
+												placeholder="default"
+												autocomplete="off"
+											/>
+										</div>
+									{/if}
+								</div>
+							{/if}
 						{/if}
 
 						<div class="flex gap-2 mt-2">

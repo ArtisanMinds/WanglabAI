@@ -31,6 +31,7 @@
 		showChangelog,
 		toolServers,
 		terminalServers,
+		selectedTerminalId,
 		showSearch,
 		showSidebar,
 		showControls,
@@ -170,9 +171,18 @@
 				id: t.id,
 				url: `${WEBUI_API_BASE_URL}/terminals/${t.id}`,
 				name: t.name,
-				key: localStorage.token
+				key: localStorage.token,
+				agent_policy_enabled: t.agent_policy_enabled,
+				agent_default: t.agent_default
 			}));
 			terminalServers.update((existing) => [...existing, ...terminalEntries]);
+
+			if ($config?.agent?.enabled && !$selectedTerminalId) {
+				const agentDefault = systemTerminals.find(
+					(terminal) => terminal.agent_policy_enabled && terminal.agent_default
+				);
+				if (agentDefault) selectedTerminalId.set(agentDefault.id);
+			}
 		}
 	};
 

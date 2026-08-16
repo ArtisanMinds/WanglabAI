@@ -20,7 +20,10 @@ TRUNCATION_NOTICE = "\n[...content truncated due to context limit...]"
 def _get_encoder(model_id: str):
     from open_webui.utils.credit.usage import calculator
 
-    return calculator.get_encoder(strip_routing_prefix(model_id))
+    return calculator.get_encoder(
+        strip_routing_prefix(model_id),
+        allow_download=False,
+    )
 
 
 def _calculate_image_tokens(model_id: str, image_url_data: dict) -> int:

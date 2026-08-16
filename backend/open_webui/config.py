@@ -33,6 +33,13 @@ from open_webui.env import (
     WEBUI_AUTH,
     WEBUI_FAVICON_URL,
     WEBUI_NAME,
+    ENABLE_AGENT_RUNTIME,
+    AGENT_DEFAULT_TERMINAL_ID,
+    AGENT_TERMINAL_POLICY_ID,
+    AGENT_WORKSPACE_QUOTA_BYTES,
+    AGENT_USER_CPU_CORES,
+    AGENT_USER_MEMORY_BYTES,
+    AGENT_AUTO_SKILLS,
     log,
 )
 from open_webui.internal.db import Base, get_db
@@ -1865,33 +1872,41 @@ CODE_INTERPRETER_PYODIDE_PROMPT = """
 RAG_FILE_MAX_COUNT = PersistentConfig(
     "RAG_FILE_MAX_COUNT",
     "rag.file.max_count",
-    int(os.environ["RAG_FILE_MAX_COUNT"])
-    if os.environ.get("RAG_FILE_MAX_COUNT")
-    else None,
+    (
+        int(os.environ["RAG_FILE_MAX_COUNT"])
+        if os.environ.get("RAG_FILE_MAX_COUNT")
+        else None
+    ),
 )
 
 RAG_FILE_MAX_SIZE = PersistentConfig(
     "RAG_FILE_MAX_SIZE",
     "rag.file.max_size",
-    int(os.environ["RAG_FILE_MAX_SIZE"])
-    if os.environ.get("RAG_FILE_MAX_SIZE")
-    else None,
+    (
+        int(os.environ["RAG_FILE_MAX_SIZE"])
+        if os.environ.get("RAG_FILE_MAX_SIZE")
+        else None
+    ),
 )
 
 FILE_IMAGE_COMPRESSION_WIDTH = PersistentConfig(
     "FILE_IMAGE_COMPRESSION_WIDTH",
     "file.image_compression_width",
-    int(os.environ["FILE_IMAGE_COMPRESSION_WIDTH"])
-    if os.environ.get("FILE_IMAGE_COMPRESSION_WIDTH")
-    else None,
+    (
+        int(os.environ["FILE_IMAGE_COMPRESSION_WIDTH"])
+        if os.environ.get("FILE_IMAGE_COMPRESSION_WIDTH")
+        else None
+    ),
 )
 
 FILE_IMAGE_COMPRESSION_HEIGHT = PersistentConfig(
     "FILE_IMAGE_COMPRESSION_HEIGHT",
     "file.image_compression_height",
-    int(os.environ["FILE_IMAGE_COMPRESSION_HEIGHT"])
-    if os.environ.get("FILE_IMAGE_COMPRESSION_HEIGHT")
-    else None,
+    (
+        int(os.environ["FILE_IMAGE_COMPRESSION_HEIGHT"])
+        if os.environ.get("FILE_IMAGE_COMPRESSION_HEIGHT")
+        else None
+    ),
 )
 
 RAG_ALLOWED_FILE_EXTENSIONS = PersistentConfig(

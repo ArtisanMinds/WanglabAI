@@ -34,6 +34,37 @@ logger = logging.getLogger(__name__)
 logger.setLevel(GLOBAL_LOG_LEVEL)
 
 
+class ApproximateEncoding:
+    """Reversible offline fallback for context sizing and local usage estimates."""
+
+    def encode(self, text: str, *args, **kwargs) -> list[str]:
+        value = str(text or "")
+        tokens: list[str] = []
+        ascii_buffer = ""
+
+        for character in value:
+            if ord(character) < 128:
+                ascii_buffer += character
+                if len(ascii_buffer) == 4:
+                    tokens.append(ascii_buffer)
+                    ascii_buffer = ""
+            else:
+                if ascii_buffer:
+                    tokens.append(ascii_buffer)
+                    ascii_buffer = ""
+                tokens.append(character)
+
+        if ascii_buffer:
+            tokens.append(ascii_buffer)
+        return tokens
+
+    def decode(self, tokens: list[str], *args, **kwargs) -> str:
+        return "".join(tokens)
+
+
+APPROXIMATE_ENCODING = ApproximateEncoding()
+
+
 class Calculator:
     """
     Usage Calculator
@@ -47,7 +78,8 @@ class Calculator:
         model_id: str,
         model_prefix_to_remove: str = "",
         default_model_for_encoding: str = "gpt-4o",
-    ) -> Encoding:
+        allow_download: bool = True,
+    ) -> Union[Encoding, ApproximateEncoding]:
         model_id_ops = model_id
         if model_prefix_to_remove and model_id.startswith(model_prefix_to_remove):
             model_id_ops = model_id[len(model_prefix_to_remove) :]
@@ -55,10 +87,23 @@ class Calculator:
         if model_id_ops in self._encoder:
             return self._encoder[model_id_ops]
 
+        if not allow_download:
+            return APPROXIMATE_ENCODING
+
         try:
             encoder = tiktoken.encoding_for_model(model_id_ops)
         except KeyError:
-            return self.get_encoder(default_model_for_encoding)
+            encoder = self.get_encoder(
+                default_model_for_encoding,
+                allow_download=allow_download,
+            )
+        except Exception as err:
+            logger.warning(
+                "Unable to load tiktoken encoding for %s; using offline estimate: %s",
+                model_id_ops,
+                err,
+            )
+            encoder = APPROXIMATE_ENCODING
 
         self._encoder[model_id_ops] = encoder
         return encoder
