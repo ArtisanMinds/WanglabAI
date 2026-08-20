@@ -1,6 +1,6 @@
 {
 	"name": "wanglab-agent-runtime",
-	"version": "0.5.10",
+	"version": "0.6.0-preview",
 	"private": true,
 	"type": "module",
 	"engines": {
@@ -8,7 +8,8 @@
 	},
 	"scripts": {
 		"start": "node src/index.js",
-		"check": "node --check src/index.js"
+		"check": "node --check src/index.js && node --check src/resources.js",
+		"test": "node --test test/*.test.js"
 	},
 	"dependencies": {
 		"redis": "6.2.1"

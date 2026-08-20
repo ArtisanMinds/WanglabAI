@@ -6,7 +6,7 @@
 <script lang="ts">
 	import { v4 as uuidv4 } from 'uuid';
 	import { toast } from 'svelte-sonner';
-	import { PaneGroup, Pane, PaneResizer } from 'paneforge';
+	import { PaneGroup, Pane, type PaneAPI } from 'paneforge';
 
 	import { getContext, onDestroy, onMount, tick } from 'svelte';
 	import { fade } from 'svelte/transition';
@@ -15,7 +15,7 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/stores';
 
-	import { get, type Unsubscriber, type Writable } from 'svelte/store';
+	import type { Writable } from 'svelte/store';
 	import type { i18n as i18nType } from 'i18next';
 	import { WEBUI_BASE_URL } from '$lib/constants';
 
@@ -23,7 +23,6 @@
 		chatId,
 		chats,
 		config,
-		type Model,
 		models,
 		settings,
 		showSidebar,
@@ -37,89 +36,102 @@
 		chatTitle,
 		showArtifacts,
 		artifactContents,
-		tools,
-		toolServers,
-		terminalServers,
-		functions,
 		selectedFolder,
+		selectedProject,
 		pinnedChats,
 		showEmbeds,
-		selectedTerminalId,
-		showFileNavPath,
-		showFileNavDir,
 		refreshFolderChatLists
 	} from '$lib/stores';
-
-	import { WEBUI_API_BASE_URL } from '$lib/constants';
 
 	import {
 		convertMessagesToHistory,
 		copyToClipboard,
 		createMessagesList,
-		getPromptVariables,
-		processDetails,
-		removeAllDetails,
-		getCodeBlockContents,
-		displayFileHandler
+		getCodeBlockContents
 	} from '$lib/utils';
 
 	import {
 		archiveChatById,
 		branchChatById,
 		createNewChat,
+		deleteChatById,
 		getChatById,
 		getChatList,
 		getPinnedChatList,
-		getTagsById,
 		updateChatById,
 		updateChatFolderIdById
 	} from '$lib/apis/chats';
 	import { generateOpenAIChatCompletion } from '$lib/apis/openai';
-	import { getAndUpdateUserLocation, getUserSettings } from '$lib/apis/users';
-	import {
-		chatCompleted,
-		chatAction,
-		generateMoACompletion,
-		stopTask,
-		stopTasksByChatId,
-		getTaskIdsByChatId,
-		handleError
-	} from '$lib/apis';
-	import { getTools } from '$lib/apis/tools';
-	import { uploadFile } from '$lib/apis/files';
-	import { createOpenAITextStream } from '$lib/apis/streaming';
-	import { getFunctions } from '$lib/apis/functions';
+	import { getWanglabProject } from '$lib/apis/projects';
+	import { stopTask, stopTasksByChatId, getTaskIdsByChatId, handleError } from '$lib/apis';
 	import { updateFolderById } from '$lib/apis/folders';
 
-	import Banner from '../common/Banner.svelte';
-	import MessageInput from '$lib/components/chat/MessageInput.svelte';
-	import Messages from '$lib/components/chat/Messages.svelte';
-	import ChatNavigator from '$lib/components/chat/ChatNavigator.svelte';
 	import Navbar from '$lib/components/chat/Navbar.svelte';
-	import ChatControls from './ChatControls.svelte';
+	import DshSurface from './DshSurface.svelte';
 	import EventConfirmDialog from '../common/ConfirmDialog.svelte';
-	import Placeholder from './Placeholder.svelte';
-	import FilesOverlay from './MessageInput/FilesOverlay.svelte';
-	import NotificationToast from '../NotificationToast.svelte';
 	import Spinner from '../common/Spinner.svelte';
-	import Tooltip from '../common/Tooltip.svelte';
-	import Sidebar from '../icons/Sidebar.svelte';
-	import Image from '../common/Image.svelte';
 	import { getBanners } from '$lib/apis/configs';
+	import { consumeDshWorkspaceRequest } from '$lib/utils/dshSurface';
+	import {
+		isDshBoundChat,
+		normalizeDshAgentPreset,
+		resolveNewChatAgentPreset,
+		resolveNewChatModelSelection,
+		type DshAgentPreset
+	} from '$lib/utils/wangh';
 
 	export let chatIdProp = '';
 
 	let loading = true;
 
-	const eventTarget = new EventTarget();
-	let controlPane: Pane | undefined;
-	let controlPaneComponent: ChatControls | undefined;
+	let controlPane: PaneAPI | undefined;
+	let controlPaneComponent: any;
 
-	let messageInput: MessageInput | undefined;
-	let messagesComponent: Messages | undefined;
+	let messageInput: any;
+	let messagesComponent: any;
+
+	// The OpenWebUI message tree exists only for the retained image-generation
+	// surface. Keep it out of the conversational entry chunk: DSH users should
+	// never download or parse the legacy composer, navigator, and controls.
+	let drawingComponents: null | {
+		MessageInput: any;
+		Messages: any;
+		ChatNavigator: any;
+		ChatControls: any;
+		Placeholder: any;
+		FilesOverlay: any;
+	} = null;
+	let drawingComponentsPromise: Promise<void> | null = null;
+	let drawingComponentsError = '';
+
+	const loadDrawingComponents = () => {
+		if (drawingComponents !== null) return Promise.resolve();
+		if (drawingComponentsPromise !== null) return drawingComponentsPromise;
+		drawingComponentsError = '';
+		drawingComponentsPromise = Promise.all([
+			import('$lib/components/chat/MessageInput.svelte'),
+			import('$lib/components/chat/Messages.svelte'),
+			import('$lib/components/chat/ChatNavigator.svelte'),
+			import('./ChatControls.svelte'),
+			import('./Placeholder.svelte'),
+			import('./MessageInput/FilesOverlay.svelte')
+		]).then(([messageInputModule, messagesModule, navigatorModule, controlsModule, placeholderModule, overlayModule]) => {
+			drawingComponents = {
+				MessageInput: messageInputModule.default,
+				Messages: messagesModule.default,
+				ChatNavigator: navigatorModule.default,
+				ChatControls: controlsModule.default,
+				Placeholder: placeholderModule.default,
+				FilesOverlay: overlayModule.default
+			};
+		}).catch((reason: unknown) => {
+			drawingComponentsPromise = null;
+			drawingComponentsError = reason instanceof Error ? reason.message : String(reason);
+		});
+		return drawingComponentsPromise;
+	};
 
 	let autoScroll = true;
-	let processing = '';
 	let messagesContainerElement: HTMLDivElement;
 	let visibleMessages: { id: string; [key: string]: any }[] = [];
 
@@ -138,48 +150,49 @@
 	let selectedModelIds = [];
 	$: selectedModelIds = selectedModels;
 
-	let selectedToolIds = [];
-	let selectedFilterIds = [];
-
-	let webSearchEnabled = false;
-	let codeInterpreterEnabled = false;
-
-	let showCommands = false;
-
 	let generating = false;
 	let dragged = false;
-	let generationController: AbortController | null = null;
 	const generationControllers = new Set<AbortController>();
 
 	let chat = null;
-	let tags = [];
 	let history: { messages: Record<string, any>; currentId: string | null } = {
 		messages: {},
 		currentId: null
 	};
-	let params = {};
+	let params: Record<string, any> = {};
 
 	let taskIds: string[] | null = null;
 
 	// Chat Input
 	let prompt = '';
-	let chatFiles = [];
-	let files = [];
-	type ThinkingMode =
-		| 'flash'
-		| 'chat'
-		| 'instant'
-		| 'think'
-		| 'search'
-		| 'low'
-		| 'medium'
-		| 'high'
-		| 'xhigh'
-		| 'max';
-	let reasoningEffort: ThinkingMode = 'instant';
+	let files: any[] = [];
+	let agentPreset: DshAgentPreset = 'minimal';
+	type ConversationSurface = 'unresolved' | 'dsh' | 'drawing';
+	let conversationSurface: ConversationSurface = 'unresolved';
+	let dshBound = false;
+	let dshActive = false;
+	// Presentation is owned by the native DSH surface.  The WangH shell only
+	// carries a one-shot intent from the project workspace launcher.
+	let dshSurface: 'conversation' | 'workspace' = 'conversation';
+	let dshBootstrapPending = false;
+	let dshBootstrapError = '';
+	$: conversationSurface = conversationSurfaceFor(selectedModels, $models);
+	// Once a chat owns a durable DSH session, the native session remains the
+	// conversation authority even if stale OpenWebUI model state changes. The
+	// DSH composer owns model and reasoning selection for that session.
+	$: dshActive = dshBound || conversationSurface === 'dsh';
+	$: centralConversation = dshActive && Boolean($chatId);
+	$: if (!dshActive && conversationSurface === 'drawing') void loadDrawingComponents();
 
 	// Message queue for storing messages while generating
-	let messageQueue: { id: string; prompt: string; files: any[] }[] = [];
+	type QueuedMessage = { id: string; prompt: string; files: any[] };
+	type CodeBlockContents = {
+		codeBlocks: Array<{ lang: string; code: string }>;
+		html: string;
+		css: string;
+		js: string;
+	};
+	let messageQueue: QueuedMessage[] = [];
 	let branchingMessageId: string | null = null;
 	let processingMessageQueueGeneration: number | null = null;
 	let chatLoadGeneration = 0;
@@ -187,6 +200,13 @@
 	let ownedChatId = '';
 	let submissionStartTail: { generation: number; promise: Promise<void> } | null = null;
 	let firstChatCreation: { generation: number; promise: Promise<string | undefined> } | null = null;
+	// Conversational chats need an owned id before the DSH iframe can boot. Keep
+	// one in-flight bootstrap per Chat instance so reactive navigation and the
+	// initial page subscription cannot create duplicate blank rows.
+	let dshBlankChatCreation: {
+		generation: number;
+		promise: Promise<string | undefined>;
+	} | null = null;
 	let activeResponseBatch: {
 		generation: number;
 		chatId: string;
@@ -231,6 +251,11 @@
 	const invalidatePendingChatOperations = () => {
 		submissionStartTail = null;
 		firstChatCreation = null;
+		dshBlankChatCreation = null;
+		dshBound = false;
+		dshSurface = 'conversation';
+		dshBootstrapPending = false;
+		dshBootstrapError = '';
 		activeResponseBatch = null;
 		processingMessageQueueGeneration = null;
 		latestChatListRefresh += 1;
@@ -310,9 +335,6 @@
 
 		files = [];
 		messageQueue = [];
-		selectedToolIds = [];
-		selectedFilterIds = [];
-		webSearchEnabled = false;
 
 		const storageChatInput = sessionStorage.getItem(
 			`chat-input${targetChatId ? `-${targetChatId}` : ''}`
@@ -327,56 +349,57 @@
 			await tick();
 			if (!isCurrentChatLoad(targetChatId, loadGeneration)) return;
 			loading = false;
-			window.setTimeout(() => {
-				if (isCurrentChatLoad(targetChatId, loadGeneration)) scrollToBottom();
-			}, 0);
+			const loadedSurface = conversationSurfaceFor(selectedModels, $models);
+			if (loadedSurface === 'drawing') {
+				window.setTimeout(() => {
+					if (isCurrentChatLoad(targetChatId, loadGeneration)) scrollToBottom();
+				}, 0);
+			}
 
 			await tick();
 			if (!isCurrentChatLoad(targetChatId, loadGeneration)) return;
 
-			// Restore queue from sessionStorage
-			const storedQueueData = sessionStorage.getItem(`chat-queue-${targetChatId}`);
-			if (storedQueueData) {
-				try {
-					const restoredQueue = JSON.parse(storedQueueData);
+			if (loadedSurface === 'drawing') {
+				// Only the image-generation surface consumes OpenWebUI drafts and queues.
+				const storedQueueData = sessionStorage.getItem(`chat-queue-${targetChatId}`);
+				if (storedQueueData) {
+					try {
+						const restoredQueue = JSON.parse(storedQueueData);
 
-					if (restoredQueue.length > 0) {
-						sessionStorage.removeItem(`chat-queue-${targetChatId}`);
-						// Check if there are pending tasks (still generating)
-						const hasPendingTask = taskIds !== null && taskIds.length > 0;
-						if (!hasPendingTask) {
-							// No pending tasks - process the queue
-							files = restoredQueue.flatMap((m) => m.files);
-							await tick();
-							if (!isCurrentChatLoad(targetChatId, loadGeneration)) return;
-							const combinedPrompt = restoredQueue.map((m) => m.prompt).join('\n\n');
-							await submitPrompt(combinedPrompt);
-						} else {
-							// Has pending tasks - show as queued (chatCompletedHandler will process)
-							messageQueue = restoredQueue;
+						if (restoredQueue.length > 0) {
+							sessionStorage.removeItem(`chat-queue-${targetChatId}`);
+							const hasPendingTask = taskIds !== null && taskIds.length > 0;
+							if (!hasPendingTask) {
+								files = restoredQueue.flatMap((m) => m.files);
+								await tick();
+								if (!isCurrentChatLoad(targetChatId, loadGeneration)) return;
+								const combinedPrompt = restoredQueue.map((m) => m.prompt).join('\n\n');
+								await submitPrompt(combinedPrompt);
+							} else {
+								messageQueue = restoredQueue;
+							}
 						}
+					} catch {
+						sessionStorage.removeItem(`chat-queue-${targetChatId}`);
 					}
-				} catch (e) {}
+				}
+
+				if (storageChatInput) {
+					try {
+						const input = JSON.parse(storageChatInput);
+
+						messageInput?.setText(input.prompt);
+						files = input.files ?? [];
+					} catch {
+						sessionStorage.removeItem(`chat-input-${targetChatId}`);
+					}
+				} else {
+					await setDefaults(() => isCurrentChatLoad(targetChatId, loadGeneration));
+					if (!isCurrentChatLoad(targetChatId, loadGeneration)) return;
+				}
+
+				document.getElementById('chat-input')?.focus();
 			}
-
-			if (storageChatInput) {
-				try {
-					const input = JSON.parse(storageChatInput);
-
-					messageInput?.setText(input.prompt);
-					files = input.files;
-					selectedToolIds = input.selectedToolIds;
-					selectedFilterIds = input.selectedFilterIds;
-					webSearchEnabled = input.webSearchEnabled;
-					codeInterpreterEnabled = input.codeInterpreterEnabled;
-				} catch (e) {}
-			} else {
-				await setDefaults(() => isCurrentChatLoad(targetChatId, loadGeneration));
-				if (!isCurrentChatLoad(targetChatId, loadGeneration)) return;
-			}
-
-			const chatInput = document.getElementById('chat-input');
-			chatInput?.focus();
 		} else {
 			await goto('/');
 		}
@@ -413,76 +436,18 @@
 
 	const onSelectedModelIdsChange = () => {
 		resetInput();
+		if (!$chatId) dshBootstrapError = '';
 		oldSelectedModelIds = structuredClone(selectedModelIds);
 	};
 
 	const resetInput = () => {
-		selectedToolIds = [];
-		selectedFilterIds = [];
-		webSearchEnabled = false;
-		codeInterpreterEnabled = false;
-
 		if (selectedModelIds.filter((id) => id).length > 0) {
 			setDefaults();
 		}
 	};
 
 	const setDefaults = async (isCurrent = () => true) => {
-		if (!$tools) {
-			tools.set(await getTools(localStorage.token));
-		}
 		if (!isCurrent()) return;
-
-		if (!$functions) {
-			functions.set(await getFunctions(localStorage.token));
-		}
-		if (!isCurrent()) return;
-
-		if (selectedModels.length !== 1) {
-			return;
-		}
-
-		const model = $models.find((m) => m.id === selectedModels[0]);
-		if (model) {
-			// Set Default Tools
-			if (model?.info?.meta?.toolIds) {
-				selectedToolIds = [
-					...new Set(
-						[...(model?.info?.meta?.toolIds ?? [])].filter((id) => $tools.find((t) => t.id === id))
-					)
-				];
-			} else if ($settings?.tools) {
-				selectedToolIds = $settings.tools;
-			} else {
-				selectedToolIds = selectedToolIds.filter((id) => !id.startsWith('direct_server:'));
-			}
-
-			// Set Default Filters (Toggleable only)
-			if (model?.info?.meta?.defaultFilterIds) {
-				selectedFilterIds = model.info.meta.defaultFilterIds.filter((id) =>
-					model?.filters?.find((f) => f.id === id)
-				);
-			}
-
-			// Set Default Features
-			if (model?.info?.meta?.defaultFeatureIds) {
-				if (
-					model.info?.meta?.capabilities?.['web_search'] &&
-					$config?.features?.enable_web_search &&
-					($user?.role === 'admin' || $user?.permissions?.features?.web_search)
-				) {
-					webSearchEnabled = model.info.meta.defaultFeatureIds.includes('web_search');
-				}
-
-				if (
-					model.info?.meta?.capabilities?.['code_interpreter'] &&
-					$config?.features?.enable_code_interpreter &&
-					($user?.role === 'admin' || $user?.permissions?.features?.code_interpreter)
-				) {
-					codeInterpreterEnabled = model.info.meta.defaultFeatureIds.includes('code_interpreter');
-				}
-			}
-		}
 	};
 
 	const showMessage = async (message, scroll = true) => {
@@ -521,48 +486,13 @@
 		saveChatHandler(_chatId, history);
 	};
 
-	const terminalEventHandler = (type: string, data: any) => {
-		if (type === 'terminal:display_file') {
-			if (!data?.path) return;
-			displayFileHandler(data.path, { showControls, showFileNavPath });
-		} else if (type === 'terminal:write_file' || type === 'terminal:replace_file_content') {
-			if (!data?.path) return;
-			showFileNavDir.set(data.path);
-		} else if (type === 'terminal:run_command') {
-			showFileNavDir.set('/');
-		}
-	};
-
 	const finalizeInterruptedResponseMessage = (messageId: string | null | undefined) => {
 		if (!messageId || !history?.messages?.[messageId]) return;
 
 		const interruptedMessage = history.messages[messageId];
 		interruptedMessage.done = true;
-		delete interruptedMessage.usage;
 		delete interruptedMessage._estimatedTokens;
-		delete interruptedMessage._responseStartedAtMs;
-		delete interruptedMessage._firstTokenAtMs;
 		history.messages[messageId] = interruptedMessage;
-	};
-
-	const markResponseFirstToken = (message: any, sample: unknown, nowMs = Date.now()) => {
-		if (!message || message._firstTokenAtMs || !message._responseStartedAtMs) {
-			return;
-		}
-
-		if (typeof sample !== 'string' || sample.length === 0) {
-			return;
-		}
-
-		if (message.content === '' && sample === '\n') {
-			return;
-		}
-
-		message._firstTokenAtMs = nowMs;
-		message.usage = {
-			...(message.usage ?? {}),
-			first_token_ms: Math.max(0, nowMs - message._responseStartedAtMs)
-		};
 	};
 
 	const getOutputText = (output: unknown) => {
@@ -581,50 +511,8 @@
 			.join('\n');
 	};
 
-	const getOutputMessageText = (output: unknown) => {
-		if (!Array.isArray(output)) {
-			return '';
-		}
-
-		for (const item of output) {
-			if (item?.type !== 'message' || !Array.isArray(item.content)) {
-				continue;
-			}
-
-			for (const part of item.content) {
-				if (
-					(part?.type === 'output_text' || part?.type === 'text') &&
-					typeof part.text === 'string' &&
-					part.text.length > 0
-				) {
-					return part.text;
-				}
-			}
-		}
-
-		return '';
-	};
-
-	const finalizeResponseTiming = (message: any, nowMs = Date.now()) => {
-		if (!message?._responseStartedAtMs) {
-			return;
-		}
-
-		const usage = {
-			...(message.usage ?? {}),
-			total_time_ms: Math.max(0, nowMs - message._responseStartedAtMs)
-		};
-
-		if (message._firstTokenAtMs) {
-			usage.first_token_ms = Math.max(0, message._firstTokenAtMs - message._responseStartedAtMs);
-		}
-
-		message.usage = usage;
-		delete message._responseStartedAtMs;
-		delete message._firstTokenAtMs;
-	};
-
 	const chatEventHandler = async (event, cb) => {
+		if (conversationSurface !== 'drawing') return;
 		if (event.chat_id === $chatId) {
 			await tick();
 			let message = history.messages[event.message_id];
@@ -726,20 +614,6 @@
 
 					eventConfirmationTitle = data.title;
 					eventConfirmationMessage = data.message;
-				} else if (type === 'execute') {
-					eventCallback = cb;
-
-					try {
-						// Use Function constructor to evaluate code in a safer way
-						const asyncFunction = new Function(`return (async () => { ${data.code} })()`);
-						const result = await asyncFunction(); // Await the result of the async function
-
-						if (cb) {
-							cb(result);
-						}
-					} catch (error) {
-						console.error('Error executing code:', error);
-					}
 				} else if (type === 'input') {
 					eventCallback = cb;
 
@@ -751,8 +625,6 @@
 					eventConfirmationInputPlaceholder = data.placeholder;
 					eventConfirmationInputValue = data?.value ?? '';
 					eventConfirmationInputType = data?.type ?? '';
-				} else if (type.startsWith('terminal:')) {
-					terminalEventHandler(type, data);
 				}
 
 				history.messages[event.message_id] = message;
@@ -767,6 +639,7 @@
 		if (event.origin !== window.origin) {
 			return;
 		}
+		if (conversationSurface !== 'drawing') return;
 
 		if (event.data.type === 'action:submit') {
 			console.debug(event.data.text);
@@ -822,18 +695,12 @@
 		window.addEventListener('message', onMessageHandler);
 		$socket?.on('events', chatEventHandler);
 
-		// Reset direct terminal enabled states — selectedTerminalId starts null on every page load
-		if ($settings?.terminalServers?.some((s) => s.enabled)) {
-			settings.set({
-				...$settings,
-				terminalServers: ($settings.terminalServers ?? []).map((s) => ({ ...s, enabled: false }))
-			});
-		}
-
 		const pageSubscribe = page.subscribe(async (p) => {
-			if (p.url.pathname === '/') {
+			// The destination Chat instance owns homepage initialization. An instance
+			// leaving /c/:id must not race it and create an orphan blank chat.
+			if (p.url.pathname === '/' && !chatIdProp) {
 				await tick();
-				initNewChat();
+				await initNewChat();
 
 				// Re-fetch banners on navigation to homepage so newly configured banners appear
 				try {
@@ -846,15 +713,15 @@
 
 		const showControlsSubscribe = showControls.subscribe(async (value) => {
 			await tick();
-			if (controlPane && !$mobile) {
+			if (conversationSurface === 'drawing' && controlPane && !$mobile) {
 				try {
 					if (value) {
 						controlPaneComponent?.openPane();
 					} else {
 						controlPane.collapse();
 					}
-				} catch (e) {
-					// ignore
+				} catch {
+					// Paneforge may be unmounted while the store notification is in flight.
 				}
 			}
 
@@ -874,43 +741,6 @@
 			}
 		});
 
-		const storageChatInput = sessionStorage.getItem(
-			`chat-input${chatIdProp ? `-${chatIdProp}` : ''}`
-		);
-
-		const init = async () => {
-			if (!chatIdProp) {
-				loading = false;
-				await tick();
-			}
-
-			if (storageChatInput) {
-				prompt = '';
-				messageInput?.setText('');
-
-				files = [];
-				selectedToolIds = [];
-				selectedFilterIds = [];
-				webSearchEnabled = false;
-				codeInterpreterEnabled = false;
-
-				try {
-					const input = JSON.parse(storageChatInput);
-
-					messageInput?.setText(input.prompt);
-					files = input.files;
-					selectedToolIds = input.selectedToolIds;
-					selectedFilterIds = input.selectedFilterIds;
-					webSearchEnabled = input.webSearchEnabled;
-					codeInterpreterEnabled = input.codeInterpreterEnabled;
-				} catch (e) {}
-			}
-
-			const chatInput = document.getElementById('chat-input');
-			chatInput?.focus();
-		};
-		init();
-
 		return () => {
 			try {
 				pageSubscribe();
@@ -924,8 +754,8 @@
 		};
 	});
 
-	const onHistoryChange = (history) => {
-		if (history) {
+	const onHistoryChange = (history, surface: ConversationSurface) => {
+		if (history && surface === 'drawing') {
 			cancelAnimationFrame(contentsRAF);
 			contentsRAF = requestAnimationFrame(() => {
 				getContents();
@@ -936,7 +766,7 @@
 		}
 	};
 
-	$: onHistoryChange(history);
+	$: onHistoryChange(history, conversationSurface);
 
 	const getContents = () => {
 		const messages = history ? createMessagesList(history, history.currentId) : [];
@@ -948,7 +778,7 @@
 					html: htmlContent,
 					css: cssContent,
 					js: jsContent
-				} = getCodeBlockContents(message.content);
+				} = getCodeBlockContents(message.content) as CodeBlockContents;
 
 				if (htmlContent || cssContent || jsContent) {
 					const renderedContent = `
@@ -995,12 +825,9 @@
 	const initNewChat = async () => {
 		const operationGeneration = ++chatLoadGeneration;
 		invalidatePendingChatOperations();
+		loading = true;
 		if (!setOwnedChatId('')) return;
 		chatTitle.set('');
-
-		const availableModels = $models
-			.filter((m) => !(m?.info?.meta?.hidden ?? false))
-			.map((m) => m.id);
 
 		const defaultModels = $config?.default_models ? $config?.default_models.split(',') : [];
 
@@ -1011,34 +838,26 @@
 				''
 			)?.split(',');
 
+			selectedModels = urlModels;
 			if (urlModels.length === 1) {
-				if (!$models.find((m) => m.id === urlModels[0])) {
+				if ($models.length > 0 && !$models.find((m) => m.id === urlModels[0])) {
 					// Model not found; open model selector and prefill
 					const modelSelectorButton = document.getElementById('model-selector-0-button');
 					if (modelSelectorButton) {
 						modelSelectorButton.click();
 						await tick();
 
-						const modelSelectorInput = document.getElementById('model-search-input');
+						const modelSelectorInput = document.getElementById(
+							'model-search-input'
+						) as HTMLInputElement | null;
 						if (modelSelectorInput) {
 							modelSelectorInput.focus();
 							modelSelectorInput.value = urlModels[0];
 							modelSelectorInput.dispatchEvent(new Event('input'));
 						}
 					}
-				} else {
-					// Model found; set it as selected
-					selectedModels = urlModels;
 				}
-			} else {
-				// Multiple models; set as selected
-				selectedModels = urlModels;
 			}
-
-			// Unavailable models filtering
-			selectedModels = selectedModels.filter((modelId) =>
-				$models.map((m) => m.id).includes(modelId)
-			);
 		} else {
 			if ($selectedFolder?.data?.model_ids) {
 				// Set from folder model IDs
@@ -1058,29 +877,9 @@
 					}
 				}
 			}
-
-			// Unavailable & hidden models filtering
-			selectedModels = selectedModels.filter((modelId) => availableModels.includes(modelId));
 		}
 
-		// Ensure at least one model is selected
-		if (selectedModels.length === 0 || (selectedModels.length === 1 && selectedModels[0] === '')) {
-			if (availableModels.length > 0) {
-				if (defaultModels && defaultModels.length > 0) {
-					selectedModels = defaultModels.filter((modelId) => availableModels.includes(modelId));
-				}
-
-				if (
-					selectedModels.length === 0 ||
-					(selectedModels.length === 1 && selectedModels[0] === '')
-				) {
-					// Only fall back to first available model if default models didn't resolve
-					selectedModels = [availableModels?.at(0) ?? ''];
-				}
-			} else {
-				selectedModels = [''];
-			}
-		}
+		selectedModels = resolveNewChatModelSelection(selectedModels, $models, defaultModels);
 
 		if ($mobile) {
 			await showControls.set(false);
@@ -1088,8 +887,8 @@
 		await showArtifacts.set(false);
 		if (!isCurrentChatOperation(operationGeneration)) return;
 
-		if ($page.url.pathname.includes('/c/')) {
-			window.history.replaceState(history.state, '', `/`);
+		if (window.location.pathname.includes('/c/')) {
+			window.history.replaceState(window.history.state, '', `/`);
 		}
 
 		autoScroll = true;
@@ -1101,35 +900,48 @@
 			currentId: null
 		};
 
-		chatFiles = [];
 		params = {};
-		reasoningEffort = 'instant';
+		agentPreset = resolveNewChatAgentPreset(
+			$selectedProject?.default_profile
+		);
 		taskIds = null;
 		messageQueue = [];
 
-		if ($page.url.searchParams.get('web-search') === 'true') {
-			webSearchEnabled = true;
+		const initialSurface = conversationSurfaceFor(selectedModels, $models);
+		// ProjectWorkspace sets this transient flag immediately before routing to
+		// the blank chat. Consume it only after model routing is known, and never
+		// let it turn the retained image-generation surface into a DSH workspace.
+		consumeWorkspaceIntent(initialSurface);
+
+		// The blank row is the durable WangH-to-DSH binding. Start it before the
+		// first paint, but do not make the WangH shell wait for the network round
+		// trip. It contains no projected messages, starts no run, and incurs no
+		// charge by itself.
+		if (initialSurface === 'dsh') {
+			void bootstrapDshBlankChat(operationGeneration);
+		}
+		if (!isCurrentChatOperation(operationGeneration)) return;
+
+		loading = false;
+		await tick();
+		if (!isCurrentChatOperation(operationGeneration)) return;
+
+		if (initialSurface === 'drawing') {
+			const storageChatInput = sessionStorage.getItem('chat-input');
+			if (storageChatInput) {
+				try {
+					const input = JSON.parse(storageChatInput);
+					messageInput?.setText(input.prompt ?? '');
+					files = input.files ?? [];
+				} catch {
+					sessionStorage.removeItem('chat-input');
+				}
+			}
 		}
 
-		if ($page.url.searchParams.get('code-interpreter') === 'true') {
-			codeInterpreterEnabled = true;
-		}
-
-		if ($page.url.searchParams.get('tools')) {
-			selectedToolIds = $page.url.searchParams
-				.get('tools')
-				?.split(',')
-				.map((id) => id.trim())
-				.filter((id) => id);
-		} else if ($page.url.searchParams.get('tool-ids')) {
-			selectedToolIds = $page.url.searchParams
-				.get('tool-ids')
-				?.split(',')
-				.map((id) => id.trim())
-				.filter((id) => id);
-		}
-
-		if ($page.url.searchParams.get('q')) {
+		// Query-string prompt submission belongs to the retained image-generation
+		// flow. DSH owns all conversational prompt submission from its iframe.
+		if (initialSurface === 'drawing' && $page.url.searchParams.get('q')) {
 			const q = $page.url.searchParams.get('q') ?? '';
 			messageInput?.setText(q);
 
@@ -1142,14 +954,12 @@
 			}
 		}
 
-		selectedModels = selectedModels.map((modelId) =>
-			$models.map((m) => m.id).includes(modelId) ? modelId : ''
-		);
-
-		const chatInput = document.getElementById('chat-input');
-		setTimeout(() => {
-			if (isCurrentChatOperation(operationGeneration)) chatInput?.focus();
-		}, 0);
+		if (initialSurface === 'drawing') {
+			const chatInput = document.getElementById('chat-input');
+			setTimeout(() => {
+				if (isCurrentChatOperation(operationGeneration)) chatInput?.focus();
+			}, 0);
+		}
 	};
 
 	const loadChat = async (targetChatId: string, generation: number) => {
@@ -1161,14 +971,23 @@
 		const chatContent = loadedChat.chat;
 		if (!chatContent) return false;
 
-		const [loadedTags, taskRes] = await Promise.all([
-			getTagsById(localStorage.token, targetChatId).catch(() => []),
-			getTaskIdsByChatId(localStorage.token, targetChatId).catch(() => null)
-		]);
-		if (!isCurrentChatLoad(targetChatId, generation)) return false;
+		// Project metadata is a sidebar concern; do not block the DSH surface on
+		// a second API round trip before painting the conversation.  The generation
+		// guard below prevents a slow response from rebinding a newer chat.
+		const projectId = loadedChat.project_id;
+		selectedProject.set(null);
+		if (!projectId) localStorage.removeItem('wanglab.selectedProjectId');
+		const projectPromise = projectId
+			? getWanglabProject(localStorage.token, projectId).catch(() => null)
+			: Promise.resolve(null);
 
 		chat = loadedChat;
-		tags = loadedTags;
+		void projectPromise.then((project) => {
+			if (!isCurrentChatLoad(targetChatId, generation)) return;
+			selectedProject.set(project);
+			if (project) localStorage.setItem('wanglab.selectedProjectId', String(project.id));
+			else localStorage.removeItem('wanglab.selectedProjectId');
+		});
 		selectedModels =
 			(chatContent?.models ?? undefined) !== undefined
 				? chatContent.models
@@ -1179,13 +998,41 @@
 		}
 
 		oldSelectedModelIds = structuredClone(selectedModels);
-		history =
-			(chatContent?.history ?? undefined) !== undefined
+		const loadedSurface = conversationSurfaceFor(selectedModels, $models);
+		// DSH owns the transcript, branches, queue and usage for conversational
+		// chats.  The OpenWebUI row is only the sidebar/project binding, so never
+		// hydrate the legacy history tree for a DSH-bound chat.  Apart from
+		// avoiding a second context source, this removes a large JSON parse from
+		// the first paint.  Rows created before the DSH binding still fall back to
+		// the retained image-generation compatibility surface.
+		// `agentPreset` is shared by the retained drawing surface, so it cannot
+		// identify a DSH conversation. When model discovery is incomplete, an
+		// existing durable session or an explicit WangH marker is authoritative.
+		const isBoundToDsh = isDshBoundChat(loadedSurface, chatContent);
+		if (!isCurrentChatLoad(targetChatId, generation)) return false;
+		dshBound = isBoundToDsh;
+		// Existing chats always open in their native conversation surface. A
+		// project launcher can still request the workspace explicitly through a
+		// new blank chat, but stale sessionStorage must not leak across chats.
+		dshSurface = 'conversation';
+		let taskRes: { task_ids?: string[] } | null = null;
+		if (!isBoundToDsh) {
+			taskRes = await getTaskIdsByChatId(localStorage.token, targetChatId).catch(() => null);
+		}
+		if (!isCurrentChatLoad(targetChatId, generation)) return false;
+
+		history = isBoundToDsh
+			? { messages: {}, currentId: null }
+			: (chatContent?.history ?? undefined) !== undefined
 				? chatContent.history
 				: convertMessagesToHistory(chatContent.messages);
 		chatTitle.set(chatContent.title);
-		params = chatContent?.params ?? {};
-		chatFiles = chatContent?.files ?? [];
+		params = isBoundToDsh ? {} : (chatContent?.params ?? {});
+		const persistedAgentPreset = chatContent?.agentPreset ?? chatContent?.agent_preset;
+		agentPreset =
+			persistedAgentPreset === undefined || persistedAgentPreset === null || persistedAgentPreset === ''
+				? 'minimal'
+				: normalizeDshAgentPreset(persistedAgentPreset);
 		autoScroll = true;
 
 		if (history.currentId) {
@@ -1196,13 +1043,13 @@
 			}
 		}
 
-		taskIds = taskRes?.task_ids ?? null;
+		taskIds = isBoundToDsh ? null : (taskRes?.task_ids ?? null);
 		await tick();
 
 		return isCurrentChatLoad(targetChatId, generation);
 	};
 
-	const scrollToBottom = async (behavior = 'auto') => {
+	const scrollToBottom = async (behavior: ScrollBehavior = 'auto') => {
 		await tick();
 		if (messagesContainerElement) {
 			messagesContainerElement.scrollTo({
@@ -1278,57 +1125,16 @@
 			});
 		}
 	};
-	const chatCompletedHandler = async (_chatId, modelId, responseMessageId, messages) => {
+	const chatCompletedHandler = async (_chatId, _modelId, responseMessageId, messages) => {
 		const operationGeneration = chatLoadGeneration;
 		try {
-			const res = await chatCompleted(localStorage.token, {
-				model: modelId,
-				messages: messages.map((m) => ({
-					id: m.id,
-					role: m.role,
-					content: m.content || getOutputText(m.output),
-					info: m.info ? m.info : undefined,
-					timestamp: m.timestamp,
-					...(m.usage ? { usage: m.usage } : {}),
-					...(m.sources ? { sources: m.sources } : {})
-				})),
-				filter_ids: selectedFilterIds.length > 0 ? selectedFilterIds : undefined,
-				model_item: $models.find((m) => m.id === modelId),
-				chat_id: _chatId,
-				session_id: $socket?.id,
-				id: responseMessageId
-			}).catch((error) => {
-				toast.error(`${error}`);
-				messages.at(-1).error = { content: error };
-				return null;
-			});
-
-			if (!isActiveChatGeneration(_chatId, operationGeneration)) return;
-
-			if (res !== null && res.messages) {
-				for (const message of res.messages) {
-					if (message?.id) {
-						history.messages[message.id] = {
-							...history.messages[message.id],
-							...(history.messages[message.id].content !== message.content
-								? { originalContent: history.messages[message.id].content }
-								: {}),
-							...message
-						};
-					}
-				}
-			}
-
-			await tick();
-			if (!isActiveChatGeneration(_chatId, operationGeneration)) return;
-
 			if (_chatId) {
 				const savedChat = await updateChatById(localStorage.token, _chatId, {
 					models: selectedModels,
 					messages: messages,
 					history: history,
 					params: params,
-					files: chatFiles
+						agentPreset
 				});
 				if (!isActiveChatGeneration(_chatId, operationGeneration)) return;
 				chat = savedChat;
@@ -1354,60 +1160,6 @@
 					await processMessageQueue();
 				}
 			}
-		}
-	};
-
-	const chatActionHandler = async (_chatId, actionId, modelId, responseMessageId, event = null) => {
-		const operationGeneration = chatLoadGeneration;
-		const messages = createMessagesList(history, responseMessageId);
-
-		const res = await chatAction(localStorage.token, actionId, {
-			model: modelId,
-			messages: messages.map((m) => ({
-				id: m.id,
-				role: m.role,
-				content: m.content,
-				info: m.info ? m.info : undefined,
-				timestamp: m.timestamp,
-				...(m.sources ? { sources: m.sources } : {})
-			})),
-			...(event ? { event: event } : {}),
-			model_item: $models.find((m) => m.id === modelId),
-			chat_id: _chatId,
-			session_id: $socket?.id,
-			id: responseMessageId
-		}).catch((error) => {
-			toast.error(`${error}`);
-			messages.at(-1).error = { content: error };
-			return null;
-		});
-
-		if (!isActiveChatGeneration(_chatId, operationGeneration)) return;
-
-		if (res !== null && res.messages) {
-			// Update chat history with the new messages
-			for (const message of res.messages) {
-				history.messages[message.id] = {
-					...history.messages[message.id],
-					...(history.messages[message.id].content !== message.content
-						? { originalContent: history.messages[message.id].content }
-						: {}),
-					...message
-				};
-			}
-		}
-
-		if (_chatId) {
-			const savedChat = await updateChatById(localStorage.token, _chatId, {
-				models: selectedModels,
-				messages: messages,
-				history: history,
-				params: params,
-				files: chatFiles
-			});
-			if (!isActiveChatGeneration(_chatId, operationGeneration)) return;
-			chat = savedChat;
-			void refreshChatListForGeneration(_chatId, operationGeneration);
 		}
 	};
 
@@ -1518,84 +1270,13 @@
 		}
 	};
 
-	const addMessages = async ({ modelId, parentId, messages }) => {
-		const model = $models.filter((m) => m.id === modelId).at(0);
-
-		let parentMessage = history.messages[parentId];
-		let currentParentId = parentMessage ? parentMessage.id : null;
-		for (const message of messages) {
-			let messageId = uuidv4();
-
-			if (message.role === 'user') {
-				const userMessage = {
-					id: messageId,
-					parentId: currentParentId,
-					childrenIds: [],
-					timestamp: Math.floor(Date.now() / 1000),
-					...message
-				};
-
-				if (parentMessage) {
-					parentMessage.childrenIds.push(messageId);
-					history.messages[parentMessage.id] = parentMessage;
-				}
-
-				history.messages[messageId] = userMessage;
-				parentMessage = userMessage;
-				currentParentId = messageId;
-			} else {
-				const responseMessage = {
-					id: messageId,
-					parentId: currentParentId,
-					childrenIds: [],
-					done: true,
-					model: model.id,
-					modelName: model.name ?? model.id,
-					modelIdx: 0,
-					timestamp: Math.floor(Date.now() / 1000),
-					...message
-				};
-
-				if (parentMessage) {
-					parentMessage.childrenIds.push(messageId);
-					history.messages[parentMessage.id] = parentMessage;
-				}
-
-				history.messages[messageId] = responseMessage;
-				parentMessage = responseMessage;
-				currentParentId = messageId;
-			}
-		}
-
-		history.currentId = currentParentId;
-		await tick();
-
-		if (autoScroll) {
-			scrollToBottom();
-		}
-
-		if (!$chatId) {
-			const joinedPendingCreation = firstChatCreation?.generation === chatLoadGeneration;
-			const createdChatId = await initChatHandler(history);
-			if (joinedPendingCreation && createdChatId) {
-				await saveChatHandler(createdChatId, history);
-			}
-		} else {
-			await saveChatHandler($chatId, history);
-		}
-	};
-
 	const chatCompletionEventHandler = async (data, message, chatId) => {
-		const { id, done, choices, content, output, sources, selected_model_id, error, usage } = data;
-		const hasStructuredOutput = Array.isArray(output);
-		let outputMessageText = '';
+		const { done, choices, content, output, sources, selected_model_id, error, usage } = data;
 
 		// Store raw OR-aligned output items from backend
 		if (output) {
 			message.output = output;
 			message.content = getOutputText(output) || message.content;
-			outputMessageText = hasStructuredOutput ? getOutputMessageText(output) : '';
-			markResponseFirstToken(message, outputMessageText);
 		}
 
 		if (error) {
@@ -1608,13 +1289,11 @@
 
 		if (choices) {
 			if (choices[0]?.message?.content) {
-				markResponseFirstToken(message, choices[0]?.message?.content);
 				// Non-stream response
 				message.content += choices[0]?.message?.content;
 			} else {
 				// Stream response
 				let value = choices[0]?.delta?.content ?? '';
-				markResponseFirstToken(message, value);
 				if (!(message.content == '' && value == '\n')) {
 					message.content += value;
 
@@ -1626,9 +1305,6 @@
 		}
 
 		if (content) {
-			if (!hasStructuredOutput || outputMessageText) {
-				markResponseFirstToken(message, content);
-			}
 			message.content = content;
 
 			if (navigator.vibrate && ($settings?.hapticFeedback ?? false)) {
@@ -1641,35 +1317,20 @@
 		}
 
 		if (usage) {
-			const localFirstTokenMs =
-				message._firstTokenAtMs && message._responseStartedAtMs
-					? Math.max(0, message._firstTokenAtMs - message._responseStartedAtMs)
-					: null;
 			message.usage = {
 				...(message.usage ?? {}),
-				...usage,
-				...(localFirstTokenMs !== null ? { first_token_ms: localFirstTokenMs } : {})
+				...usage
 			};
 		}
 
 		history.messages[message.id] = message;
 
 		if (done) {
-			finalizeResponseTiming(message);
 			message.done = true;
 
 			if ($settings.responseAutoCopy) {
 				copyToClipboard(message.content);
 			}
-
-			eventTarget.dispatchEvent(
-				new CustomEvent('chat:finish', {
-					detail: {
-						id: message.id,
-						content: message.content
-					}
-				})
-			);
 
 			history.messages[message.id] = message;
 
@@ -1696,15 +1357,192 @@
 	// Chat functions
 	//////////////////////////
 
-	const validatePromptSubmission = (userPrompt, submittedFiles: any[]) => {
+	function isDrawingModel(model: any) {
+		const capabilities = model?.info?.meta?.capabilities ?? {};
+		return Boolean(
+			capabilities.is_image_model === true ||
+				['image', 'image_generation'].includes(String(model?.type ?? ''))
+		);
+	}
+
+	function conversationSurfaceFor(modelIds: string[], modelCatalog: any[]): ConversationSurface {
+		const requestedIds = modelIds.filter(Boolean);
+		const resolvedModels = requestedIds
+			.map((modelId) => modelCatalog.find((model) => model.id === modelId))
+			.filter(Boolean);
+
+		if (resolvedModels.some((model) => !isDrawingModel(model))) return 'dsh';
+		if (
+			requestedIds.length > 0 &&
+			resolvedModels.length === requestedIds.length &&
+			resolvedModels.every(isDrawingModel)
+		) {
+			return 'drawing';
+		}
+		return 'unresolved';
+	}
+
+	const consumeWorkspaceIntent = (surface: ConversationSurface) => {
+		if (surface === 'unresolved' || typeof window === 'undefined') return;
+		if (!consumeDshWorkspaceRequest(sessionStorage)) return;
+		dshSurface = surface === 'dsh' ? 'workspace' : 'conversation';
+	};
+
+	const dshBootstrapErrorMessage = (value: unknown) => {
+		if (value instanceof Error && value.message) return value.message;
+		if (typeof value === 'string' && value) return value;
+		if (
+			typeof value === 'object' &&
+			value !== null &&
+			'detail' in value &&
+			typeof value.detail === 'string'
+		) {
+			return value.detail;
+		}
+		return $i18n.t('Failed to start conversation');
+	};
+
+	function bootstrapDshBlankChat(operationGeneration: number) {
+		if ($models.length > 0) {
+			const defaultModels = $config?.default_models ? $config.default_models.split(',') : [];
+			const resolvedModels = resolveNewChatModelSelection(selectedModels, $models, defaultModels);
+			if (JSON.stringify(resolvedModels) !== JSON.stringify(selectedModels)) {
+				selectedModels = resolvedModels;
+				return Promise.resolve(undefined);
+			}
+		}
+		if (
+			!isCurrentChatOperation(operationGeneration) ||
+			$chatId ||
+			conversationSurfaceFor(selectedModels, $models) !== 'dsh'
+		) {
+			return Promise.resolve($chatId || undefined);
+		}
+		if (dshBlankChatCreation?.generation === operationGeneration) {
+			return dshBlankChatCreation.promise;
+		}
+
+		dshBootstrapPending = true;
+		dshBootstrapError = '';
+		const selectionKey = () =>
+			JSON.stringify({
+				models: selectedModels,
+				folderId: $selectedFolder?.id ?? null,
+				projectId: $selectedProject?.id ?? null
+			});
+		const bootstrapSelection = selectionKey();
+		let creationState: typeof dshBlankChatCreation;
+		const promise = createNewChat(
+			localStorage.token,
+			{
+				id: '',
+				title: $i18n.t('New Chat'),
+				models: selectedModels,
+				params,
+				agentPreset,
+				wangh_surface: 'dsh',
+				history,
+				messages: [],
+				tags: [],
+				timestamp: Date.now()
+			},
+			$selectedFolder?.id ?? null,
+			$selectedProject?.id ?? null
+		)
+			.then(async (createdChat) => {
+				if (!createdChat?.id) throw new Error($i18n.t('Failed to start conversation'));
+				if (
+					!isCurrentChatOperation(operationGeneration) ||
+					conversationSurfaceFor(selectedModels, $models) !== 'dsh' ||
+					selectionKey() !== bootstrapSelection
+				) {
+					await deleteChatById(localStorage.token, createdChat.id).catch((value) => {
+						console.error('Failed to remove stale blank conversation:', value);
+					});
+					return undefined;
+				}
+				if (!setOwnedChatId(createdChat.id)) return undefined;
+				chat = createdChat;
+				window.history.replaceState(window.history.state, '', `/c/${createdChat.id}`);
+				void refreshChatListForGeneration(createdChat.id, operationGeneration);
+				return createdChat.id;
+			})
+			.catch((value) => {
+				if (
+					isCurrentChatOperation(operationGeneration) &&
+					conversationSurfaceFor(selectedModels, $models) === 'dsh' &&
+					selectionKey() === bootstrapSelection
+				) {
+					dshBootstrapError = dshBootstrapErrorMessage(value);
+				}
+				return undefined;
+			})
+			.finally(() => {
+				if (dshBlankChatCreation === creationState) {
+					dshBlankChatCreation = null;
+					dshBootstrapPending = false;
+				}
+			});
+
+		creationState = { generation: operationGeneration, promise };
+		dshBlankChatCreation = creationState;
+		return promise;
+	}
+
+	const retryDshBootstrap = async () => {
+		const operationGeneration = chatLoadGeneration;
+		dshBootstrapError = '';
+		await bootstrapDshBlankChat(operationGeneration);
+	};
+
+	const reconcileBlankChatModelSelection = () => {
+		const defaultModels = $config?.default_models ? $config.default_models.split(',') : [];
+		const nextModels = resolveNewChatModelSelection(selectedModels, $models, defaultModels);
+		if (JSON.stringify(nextModels) !== JSON.stringify(selectedModels)) {
+			selectedModels = nextModels;
+		}
+	};
+
+	// The application shell intentionally does not wait for provider discovery.
+	// Resolve an empty or stale blank-chat selection when that detached request
+	// finishes; the surface-specific reactive bootstrap below then starts DSH.
+	$: if (
+		!chatIdProp &&
+		!$chatId &&
+		!loading &&
+		$models.length > 0 &&
+		conversationSurface === 'unresolved'
+	) {
+		reconcileBlankChatModelSelection();
+	}
+
+	$: if (
+		!loading &&
+		conversationSurface === 'dsh' &&
+		!$chatId &&
+		!dshBootstrapPending &&
+		!dshBootstrapError
+	) {
+		void bootstrapDshBlankChat(chatLoadGeneration);
+	}
+
+	// Model discovery can finish after the homepage has painted. Retry the
+	// one-shot presentation decision once the unresolved surface becomes known.
+	$: if (!chatIdProp && !loading && !$chatId) consumeWorkspaceIntent(conversationSurface);
+
+	const validatePromptSubmission = (userPrompt: string, submittedFiles: any[]) => {
 		const promptText = typeof userPrompt === 'string' ? userPrompt.trim() : '';
 
 		if (promptText === '' && submittedFiles.length === 0) {
 			toast.error($i18n.t('Please enter a prompt'));
 			return false;
 		}
-		if (promptText === '' && submittedFiles.length > 0) {
-			toast.error($i18n.t('Please enter a prompt to accompany your files'));
+		const harnessModelCount = selectedModels.filter((modelId) => {
+			const model = $models.find((item) => item.id === modelId);
+			return model && !isDrawingModel(model);
+		}).length;
+		if (harnessModelCount > 0 && selectedModels.length > 1) {
+			toast.error($i18n.t('Select one model for conversations'));
 			return false;
 		}
 		if (
@@ -1714,28 +1552,18 @@
 			toast.error($i18n.t('Model not selected'));
 			return false;
 		}
-		if (submittedFiles.some((file) => file.status === 'uploading')) {
+		if (
+			submittedFiles.some((file) => ['uploading', 'waiting', 'processing'].includes(file.status))
+		) {
 			toast.error(
 				$i18n.t(`Oops! There are files still uploading. Please wait for the upload to complete.`)
 			);
 			return false;
 		}
-		if (
-			($config?.file?.max_count ?? null) !== null &&
-			submittedFiles.length + chatFiles.length > $config.file.max_count
-		) {
-			toast.error(
-				$i18n.t(`You can only chat with a maximum of {{maxCount}} file(s) at a time.`, {
-					maxCount: $config.file.max_count
-				})
-			);
-			return false;
-		}
-
 		return true;
 	};
 
-	const removeQueuedMessages = (queuedMessages) => {
+	const removeQueuedMessages = (queuedMessages: QueuedMessage[]) => {
 		const queuedMessageIds = new Set(queuedMessages.map((message) => message.id));
 		messageQueue = messageQueue.filter((message) => !queuedMessageIds.has(message.id));
 	};
@@ -1746,11 +1574,11 @@
 		return queuedMessages;
 	};
 
-	const restoreQueuedMessages = (queuedMessages) => {
+	const restoreQueuedMessages = (queuedMessages: QueuedMessage[]) => {
 		messageQueue = [...queuedMessages, ...messageQueue];
 	};
 
-	const queuePromptSubmission = (userPrompt, submittedFiles: any[]) => {
+	const queuePromptSubmission = (userPrompt: string, submittedFiles: any[]) => {
 		messageQueue = [
 			...messageQueue,
 			{
@@ -1765,6 +1593,7 @@
 	};
 
 	const processMessageQueue = async () => {
+		if (conversationSurface !== 'drawing') return;
 		const queueGeneration = chatLoadGeneration;
 		const responseBatchActive = activeResponseBatch?.generation === queueGeneration;
 		if (
@@ -1792,7 +1621,11 @@
 		}
 	};
 
-	const submitPrompt = async (userPrompt, options: { _raw?: boolean; files?: any[] } = {}) => {
+	const submitPrompt = async (
+		userPrompt: string,
+		options: { _raw?: boolean; files?: any[] } = {}
+	) => {
+		if (conversationSurface !== 'drawing') return;
 		const submissionGeneration = chatLoadGeneration;
 		const { files: optionFiles, ...submitOptions } = options;
 		const submittedFiles = structuredClone(optionFiles ?? files);
@@ -1840,7 +1673,7 @@
 	};
 
 	const submitPromptInternal = async (
-		userPrompt,
+		userPrompt: string,
 		{ _raw = false } = {},
 		submittedFiles: any[] = []
 	) => {
@@ -1881,19 +1714,6 @@
 
 		const messages = createMessagesList(history, history.currentId);
 		const _files = submittedFiles;
-
-		chatFiles.push(
-			..._files.filter(
-				(item) =>
-					['doc', 'text', 'chat', 'folder', 'collection'].includes(item.type) ||
-					(item.type === 'file' && !(item?.content_type ?? '').startsWith('image/'))
-			)
-		);
-		chatFiles = chatFiles.filter(
-			// Remove duplicates
-			(item, index, array) =>
-				array.findIndex((i) => JSON.stringify(i) === JSON.stringify(item)) === index
-		);
 
 		files = [];
 		messageInput?.setText('');
@@ -1972,8 +1792,7 @@
 					model: model.id,
 					modelName: model.name ?? model.id,
 					modelIdx: modelIdx ? modelIdx : _modelIdx,
-					timestamp: Math.floor(Date.now() / 1000), // Unix epoch
-					_responseStartedAtMs: Date.now()
+					timestamp: Math.floor(Date.now() / 1000) // Unix epoch
 				};
 
 				// Add message to history and Set currentId to messageId
@@ -2069,112 +1888,19 @@
 		}
 	};
 
-	const getFeatures = () => {
-		let features = {};
-
-		if ($config?.features)
-			features = {
-				code_interpreter:
-					$config?.features?.enable_code_interpreter &&
-					($user?.role === 'admin' || $user?.permissions?.features?.code_interpreter)
-						? codeInterpreterEnabled
-						: false,
-				web_search:
-					$config?.features?.enable_web_search &&
-					($user?.role === 'admin' || $user?.permissions?.features?.web_search)
-						? webSearchEnabled
-						: false
-			};
-
-		const currentModels = selectedModels;
-		if (
-			currentModels.filter((model) => {
-				const modelItem = $models.find((m) => m.id === model) as any;
-				const apiType =
-					modelItem?.api_type ??
-					modelItem?.openai?.api_type ??
-					modelItem?.info?.meta?.api_type ??
-					'';
-				return (
-					['responses', 'anthropic', 'gemini'].includes(apiType) &&
-					(modelItem?.info?.meta?.capabilities?.web_search ?? true)
-				);
-			}).length === currentModels.length
-		) {
-			if ($config?.features?.enable_web_search && ($settings?.webSearch ?? false) === 'always') {
-				features = { ...features, web_search: true };
-			}
-		}
-
-		return features;
-	};
-
-	const getStopTokens = () => {
-		const stop = params?.stop ?? $settings?.params?.stop;
-		if (!stop) return undefined;
-
-		const tokens = Array.isArray(stop) ? stop : stop.split(',').map((s) => s.trim());
-
-		return tokens
-			.filter(Boolean)
-			.map((token) => decodeURIComponent(JSON.parse(`"${token.replace(/"/g, '\\"')}"`)));
-	};
-
-	const sendMessageSocket = async (model, _messages, _history, responseMessageId, _chatId) => {
+	const sendMessageSocket = async (
+		model: any,
+		_messages: any[],
+		_history: any,
+		responseMessageId: string,
+		_chatId: string
+	) => {
 		const responseMessage = _history.messages[responseMessageId];
 		const userMessage = _history.messages[responseMessage.parentId];
-		const modelSupportsVision = model.info?.meta?.capabilities?.vision ?? true;
-
-		const chatMessageFiles = _messages
-			.filter((message) => message.files)
-			.flatMap((message) => message.files);
-
-		// Filter chatFiles to only include files that are in the chatMessageFiles
-		chatFiles = chatFiles.filter((item) => {
-			const fileExists = chatMessageFiles.some((messageFile) => messageFile.id === item.id);
-			return fileExists;
-		});
-
-		let files = structuredClone(chatFiles);
-		files.push(
-			...(userMessage?.files ?? []).filter(
-				(item) =>
-					['doc', 'text', 'chat', 'collection'].includes(item.type) ||
-					(item.type === 'file' && !(item?.content_type ?? '').startsWith('image/'))
-			)
-		);
-		if (!modelSupportsVision) {
-			files.push(
-				..._messages.flatMap((message) =>
-					(message?.files ?? []).filter(
-						(file) => file.type === 'image' || (file?.content_type ?? '').startsWith('image/')
-					)
-				)
-			);
-		}
-		// Remove duplicates
-		files = files.filter(
-			(item, index, array) =>
-				array.findIndex((i) => JSON.stringify(i) === JSON.stringify(item)) === index
-		);
+		const drawingModel = isDrawingModel(model);
 
 		scrollToBottom();
-		eventTarget.dispatchEvent(
-			new CustomEvent('chat:start', {
-				detail: {
-					id: responseMessageId
-				}
-			})
-		);
 		await tick();
-
-		let userLocation;
-		if ($settings?.userLocation) {
-			userLocation = await getAndUpdateUserLocation(localStorage.token).catch((err) => {
-				console.error(err);
-				return undefined;
-			});
-		}
 
 		const stream =
 			model?.info?.params?.stream_response ??
@@ -2182,110 +1908,51 @@
 			params?.stream_response ??
 			true;
 
-		let messages = [
-			params?.system || $settings.system
-				? {
-						role: 'system',
-						content: `${params?.system ?? $settings?.system ?? ''}`
-					}
-				: undefined,
-			..._messages.map((message) => ({
-				...message,
-				content: processDetails(message.content),
-				...(message.output ? { output: message.output } : {})
-			}))
-		].filter((message) => message);
-
-		messages = messages
-			.map((message, idx, arr) => {
-				const imageFiles = modelSupportsVision
-					? (message?.files ?? []).filter(
-							(file) => file.type === 'image' || (file?.content_type ?? '').startsWith('image/')
-						)
-					: [];
-
-				return {
-					role: message.role,
-					...(message.role === 'user' && imageFiles.length > 0
-						? {
-								content: [
-									{
-										type: 'text',
-										text: message?.merged?.content ?? message.content
-									},
-									...imageFiles.map((file) => ({
-										type: 'image_url',
-										image_url: {
-											url: file.url
-										}
-									}))
-								]
-							}
-						: {
-								content: message?.merged?.content ?? message.content
-							})
-				};
-			})
-			.filter((message) => message?.role === 'user' || message?.content?.trim());
-
-		const toolIds = [];
-		const toolServerIds = [];
-
-		for (const toolId of selectedToolIds) {
-			if (toolId.startsWith('direct_server:')) {
-				let serverId = toolId.replace('direct_server:', '');
-				// Check if serverId is a number
-				if (!isNaN(parseInt(serverId))) {
-					toolServerIds.push(parseInt(serverId));
-				} else {
-					toolServerIds.push(serverId);
-				}
-			} else {
-				toolIds.push(toolId);
-			}
-		}
-
-		// Parse skill mentions (<$skillId|label>) from user messages
-		const skillMentionRegex = /<\$([^|>]+)\|?[^>]*>/g;
-		const skillIds = [];
-		for (const message of messages) {
-			const content =
-				typeof message.content === 'string' ? message.content : (message.content?.[0]?.text ?? '');
-			for (const match of content.matchAll(skillMentionRegex)) {
-				if (!skillIds.includes(match[1])) {
-					skillIds.push(match[1]);
-				}
-			}
-		}
-
-		// Strip skill mentions from message content
-		if (skillIds.length > 0) {
-			messages = messages.map((message) => {
-				if (typeof message.content === 'string') {
+		const drawingParams = { ...($settings?.params ?? {}), ...(params ?? {}) };
+		delete drawingParams.system;
+		let messages: any[];
+		if (drawingModel) {
+			const modelSupportsVision = model.info?.meta?.capabilities?.vision ?? true;
+			messages = _messages
+				.map((message) => {
+					const imageFiles = modelSupportsVision
+						? (message?.files ?? []).filter(
+								(file: any) =>
+									file.type === 'image' || (file?.content_type ?? '').startsWith('image/')
+							)
+						: [];
+					const content = message?.merged?.content ?? message.content;
 					return {
-						...message,
-						content: message.content.replace(/<\$[^>]+>/g, '').trim()
+						role: message.role,
+						...(message.role === 'user' && imageFiles.length > 0
+							? {
+									content: [
+										{ type: 'text', text: content },
+										...imageFiles.map((file: any) => ({
+											type: 'image_url',
+											image_url: { url: file.url }
+										}))
+									]
+								}
+							: { content })
 					};
-				} else if (Array.isArray(message.content)) {
-					return {
-						...message,
-						content: message.content.map((part) =>
-							part.type === 'text'
-								? { ...part, text: part.text.replace(/<\$[^>]+>/g, '').trim() }
-								: part
-						)
-					};
+				})
+				.filter(
+					(message) =>
+						message.role === 'user' ||
+						(typeof message.content === 'string'
+							? Boolean(message.content.trim())
+							: Array.isArray(message.content) && message.content.length > 0)
+				);
+		} else {
+			messages = [
+				{
+					id: userMessage.id,
+					role: 'user',
+					content: userMessage.content
 				}
-				return message;
-			});
+			];
 		}
-
-		// Use the user-selected terminal from the dropdown
-		const activeTerminalId = $selectedTerminalId ?? null;
-
-		const thinkingModes =
-			(model as any)?.thinking_modes ?? (model as any)?.info?.meta?.thinking_modes ?? null;
-		const includeReasoningEffort = Array.isArray(thinkingModes) && thinkingModes.length > 0;
 
 		const controller = new AbortController();
 		generationControllers.add(controller);
@@ -2297,34 +1964,10 @@
 				stream: stream,
 				model: model.id,
 				messages: messages,
-				params: {
-					...($settings?.params ?? {}),
-					...(params ?? {}),
-					reasoning_effort: includeReasoningEffort ? reasoningEffort : undefined,
-					stop: getStopTokens()
-				},
-
-				files: (files?.length ?? 0) > 0 ? files : undefined,
-
-				filter_ids: selectedFilterIds.length > 0 ? selectedFilterIds : undefined,
-				tool_ids: toolIds.length > 0 ? toolIds : undefined,
-				skill_ids: skillIds.length > 0 ? skillIds : undefined,
-				terminal_id: activeTerminalId ?? undefined,
-				tool_servers: [
-					...($toolServers ?? []).filter(
-						(server, idx) => toolServerIds.includes(idx) || toolServerIds.includes(server?.id)
-					),
-					// Direct terminal servers — always included when enabled (not routed through selectedToolIds)
-					...($terminalServers ?? []).filter((t) => !t.id)
-				],
-				features: getFeatures(),
-				variables: {
-					...getPromptVariables(
-						$user?.name,
-						$settings?.userLocation ? userLocation : undefined,
-						$user?.email
-					)
-				},
+				...(!drawingModel ? { agentPreset } : {}),
+				...(drawingModel
+					? { params: drawingParams }
+					: {}),
 				model_item: $models.find((m) => m.id === model.id),
 
 				session_id: $socket?.id,
@@ -2334,19 +1977,7 @@
 				parent_id: userMessage?.id ?? null,
 				parent_message: userMessage,
 
-				background_tasks: {
-					...((messages.length == 1 ||
-						(messages.length == 2 &&
-							messages.at(0)?.role === 'system' &&
-							messages.at(1)?.role === 'user')) &&
-					selectedModels[0] === model.id
-						? {
-								title_generation: $settings?.title?.auto ?? true
-							}
-						: {})
-				},
-
-				...(stream && (model.info?.meta?.capabilities?.usage ?? false)
+				...(drawingModel && stream && (model.info?.meta?.capabilities?.usage ?? false)
 					? {
 							stream_options: {
 								include_usage: true
@@ -2393,7 +2024,7 @@
 				if (
 					res.task_id &&
 					responseBatch?.chatId === _chatId &&
-					responseBatch.messageIds.has(responseMessageId)
+					responseBatch?.messageIds.has(responseMessageId)
 				) {
 					if (taskIds) {
 						taskIds.push(res.task_id);
@@ -2445,18 +2076,10 @@
 		};
 		responseMessage.done = true;
 
-		if (responseMessage.statusHistory) {
-			responseMessage.statusHistory = responseMessage.statusHistory.filter(
-				(status) => status.action !== 'knowledge_search'
-			);
-		}
-
 		history.messages[responseMessage.id] = responseMessage;
 	};
 
 	const stopResponse = async () => {
-		generationController?.abort();
-		generationController = null;
 		for (const controller of generationControllers) {
 			controller.abort();
 		}
@@ -2576,59 +2199,6 @@
 		}
 	};
 
-	const mergeResponses = async (messageId, responses, _chatId) => {
-		const message = history.messages[messageId];
-		const mergedResponse = {
-			status: true,
-			content: ''
-		};
-		message.merged = mergedResponse;
-		history.messages[messageId] = message;
-
-		try {
-			generating = true;
-			const [res, controller] = await generateMoACompletion(
-				localStorage.token,
-				message.model ?? '',
-				message.parentId ? history.messages[message.parentId].content : '',
-				responses
-			);
-
-			if (res && res.ok && res.body && generating) {
-				generationController = controller as AbortController;
-				const textStream = await createOpenAITextStream(
-					res.body,
-					Boolean($settings?.splitLargeChunks ?? false)
-				);
-				for await (const update of textStream) {
-					const { value, done, sources, error, usage } = update;
-					if (error || done) {
-						generating = false;
-						generationController = null;
-						break;
-					}
-
-					if (mergedResponse.content == '' && value == '\n') {
-						continue;
-					} else {
-						mergedResponse.content += value;
-						history.messages[messageId] = message;
-					}
-
-					if (autoScroll) {
-						scheduleScrollToBottom();
-					}
-				}
-
-				await saveChatHandler(_chatId, history);
-			} else {
-				console.error(res);
-			}
-		} catch (e) {
-			console.error(e);
-		}
-	};
-
 	const initChatHandler = async (history) => {
 		const operationGeneration = chatLoadGeneration;
 		const existingChatId = $chatId;
@@ -2652,14 +2222,18 @@
 						id: '',
 						title: $i18n.t('New Chat'),
 						models: selectedModels,
-						system: $settings.system ?? undefined,
 						params: params,
+						agentPreset,
+						...(conversationSurfaceFor(selectedModels, $models) === 'dsh' || dshBound
+							? { wangh_surface: 'dsh' }
+							: {}),
 						history: history,
 						messages: createMessagesList(history, history.currentId),
 						tags: [],
 						timestamp: Date.now()
 					},
-					selectedFolderId
+					selectedFolderId,
+					$selectedProject?.id ?? null
 				);
 				if (!createdChat?.id || !isActiveChatGeneration('', operationGeneration)) return;
 
@@ -2705,14 +2279,15 @@
 					}
 					cleanHistory.messages = cleaned;
 				}
-				const cleanChatFiles = chatFiles.map(({ _estimatedTokens, ...rest }) => rest);
-
 				const savedChat = await updateChatById(localStorage.token, _chatId, {
 					models: selectedModels,
 					history: cleanHistory,
 					messages: createMessagesList(cleanHistory, cleanHistory.currentId),
 					params: params,
-					files: cleanChatFiles
+						agentPreset,
+					...(conversationSurfaceFor(selectedModels, $models) === 'dsh' || dshBound
+						? { wangh_surface: 'dsh' }
+						: {})
 				});
 				if (!isActiveChatGeneration(_chatId, operationGeneration)) return;
 				chat = savedChat;
@@ -2785,8 +2360,13 @@
 		try {
 			await archiveChatById(localStorage.token, id);
 			currentChatPage.set(1);
-			initNewChat();
-			await goto('/');
+			if (chatIdProp) {
+				await goto('/');
+			} else {
+				// Blank chats keep the homepage component mounted and only replace the
+				// browser URL, so this instance must initialize its own successor.
+				await initNewChat();
+			}
 			chats.set(await getChatList(localStorage.token, $currentChatPage));
 			pinnedChats.set(await getPinnedChatList(localStorage.token));
 			await refreshFolderChatLists();
@@ -2857,7 +2437,9 @@
 
 			<PaneGroup direction="horizontal" class="w-full h-full">
 				<Pane defaultSize={50} minSize={30} class="h-full flex relative max-w-full flex-col">
-					<FilesOverlay show={dragged} />
+					{#if drawingComponents !== null && !dshActive && conversationSurface === 'drawing'}
+						<svelte:component this={drawingComponents.FilesOverlay} show={dragged} />
+					{/if}
 					<Navbar
 						bind:this={navbarElement}
 						chat={{
@@ -2865,41 +2447,92 @@
 							chat: {
 								title: $chatTitle,
 								models: selectedModels,
-								system: $settings.system ?? undefined,
 								params: params,
+								agentPreset,
 								history: history,
 								timestamp: Date.now()
 							}
 						}}
 						{history}
-						title={$chatTitle}
 						bind:selectedModels
-						shareEnabled={!!history.currentId}
+						showModelSelector={!dshActive && conversationSurface === 'drawing'}
+						shareEnabled={!dshActive && conversationSurface === 'drawing' && !!history.currentId}
 						{initNewChat}
 						{archiveChatHandler}
 						{moveChatHandler}
 					/>
 
-					<div id="chat-pane" class="flex flex-col flex-auto z-10 w-full @container overflow-auto">
-						{#if ($settings?.landingPageMode === 'chat' && !$selectedFolder) || createMessagesList(history, history.currentId).length > 0}
+					<div
+						id="chat-pane"
+						class="flex flex-col flex-auto z-10 w-full @container overflow-hidden"
+					>
+						{#if dshActive}
+							<div
+								class="relative flex min-h-0 w-full flex-auto flex-col"
+								class:pt-12={dshActive}
+							>
+								{#if centralConversation}
+									<DshSurface chatId={$chatId} surface={dshSurface} locale={$i18n.language} />
+								{:else if dshBootstrapError}
+									<div
+										class="flex h-full flex-col items-center justify-center gap-3 px-6 text-center text-sm text-gray-500 dark:text-gray-400"
+										role="alert"
+									>
+										<p class="max-w-lg">{dshBootstrapError}</p>
+										<button
+											type="button"
+											class="font-medium text-blue-600 hover:underline dark:text-blue-400"
+											on:click={() => void retryDshBootstrap()}
+										>
+											{$i18n.t('Retry')}
+										</button>
+									</div>
+								{:else}
+									<div
+										class="flex h-full items-center justify-center px-6 text-center text-sm text-gray-400"
+										role="status"
+									>
+										<span class="dsh-bootstrap-status">
+											<span class="dsh-bootstrap-dot" aria-hidden="true"></span>
+											{$i18n.t('Loading conversation')}
+										</span>
+									</div>
+								{/if}
+							</div>
+						{:else if conversationSurface === 'drawing' && drawingComponents === null}
+							{#if drawingComponentsError}
+								<div class="flex h-full flex-col items-center justify-center gap-3 px-6 text-center text-sm text-gray-500" role="alert">
+									<p>{drawingComponentsError}</p>
+									<button type="button" class="font-medium hover:underline" on:click={() => void loadDrawingComponents()}>
+										{$i18n.t('Retry')}
+									</button>
+								</div>
+							{:else}
+								<div class="flex h-full items-center justify-center" role="status">
+									<Spinner className="size-5" />
+								</div>
+							{/if}
+						{:else if conversationSurface === 'drawing' && drawingComponents !== null && (($settings?.landingPageMode === 'chat' && !$selectedFolder) || createMessagesList(history, history.currentId).length > 0)}
 							<div class="relative flex flex-col w-full flex-auto h-0">
-								<ChatNavigator
+								<svelte:component
+									this={drawingComponents.ChatNavigator}
 									messages={visibleMessages}
 									container={messagesContainerElement}
 									onNavigate={navigateToChatMessage}
 								/>
 								<div
-									class=" pb-2.5 flex flex-col justify-between w-full flex-auto overflow-auto h-0 max-w-full z-10 scrollbar-hidden"
+									class="pb-2.5 overflow-auto scrollbar-hidden flex flex-col justify-between w-full flex-auto h-0 max-w-full z-10"
 									id="messages-container"
 									bind:this={messagesContainerElement}
-									on:scroll={(e) => {
+									on:scroll={() => {
 										autoScroll =
 											messagesContainerElement.scrollHeight - messagesContainerElement.scrollTop <=
 											messagesContainerElement.clientHeight + 5;
 									}}
 								>
 									<div class=" h-full w-full flex flex-col">
-										<Messages
+										<svelte:component
+											this={drawingComponents.Messages}
 											bind:this={messagesComponent}
 											chatId={$chatId}
 											bind:history
@@ -2911,9 +2544,6 @@
 											{showMessage}
 											{submitMessage}
 											{regenerateResponse}
-											{mergeResponses}
-											{chatActionHandler}
-											{addMessages}
 											onBranchMessage={branchMessage}
 											{branchingMessageId}
 											branchSupported={Boolean($chatId)}
@@ -2928,23 +2558,16 @@
 							</div>
 
 							<div class=" pb-2 z-10">
-								<MessageInput
+								<svelte:component
+									this={drawingComponents.MessageInput}
 									bind:this={messageInput}
 									{history}
 									{taskIds}
 									{selectedModels}
-									{chatFiles}
 									bind:files
 									bind:prompt
 									bind:autoScroll
-									bind:reasoningEffort
-									bind:selectedToolIds
-									bind:selectedFilterIds
-									bind:codeInterpreterEnabled
-									bind:webSearchEnabled
-									bind:showCommands
 									bind:dragged
-									toolServers={$toolServers}
 									{generating}
 									{stopResponse}
 									{createMessagePair}
@@ -2982,26 +2605,19 @@
 									}}
 								/>
 							</div>
-						{:else}
+						{:else if conversationSurface === 'drawing' && drawingComponents !== null}
 							<div class="flex items-center h-full">
-								<Placeholder
+								<svelte:component
+									this={drawingComponents.Placeholder}
 									{history}
-									{selectedModels}
-									bind:messageInput
+										{selectedModels}
+										bind:messageInput
 									bind:files
 									bind:prompt
 									bind:autoScroll
-									bind:reasoningEffort
-									bind:selectedToolIds
-									bind:selectedFilterIds
-									bind:codeInterpreterEnabled
-									bind:webSearchEnabled
-									bind:showCommands
 									bind:dragged
-									toolServers={$toolServers}
 									{stopResponse}
 									{createMessagePair}
-									{onSelect}
 									onChange={(data) => {
 										saveDraft(data);
 									}}
@@ -3010,31 +2626,30 @@
 									}}
 								/>
 							</div>
+						{:else}
+							<div
+								class="flex h-full items-center justify-center px-6 text-center text-sm text-gray-400"
+								role="status"
+							>
+								{#if ($models?.length ?? 0) === 0}
+									<Spinner className="mr-2 size-5" />
+									{$i18n.t('Loading models')}
+								{:else}
+									{$i18n.t('Select a model')}
+								{/if}
+							</div>
 						{/if}
 					</div>
 				</Pane>
 
-				<ChatControls
-					bind:this={controlPaneComponent}
-					bind:history
-					bind:chatFiles
-					bind:params
-					bind:files
-					bind:pane={controlPane}
-					chatId={$chatId}
-					modelId={selectedModelIds?.at(0) ?? null}
-					models={selectedModelIds.reduce((a, e, i, arr) => {
-						const model = $models.find((m) => m.id === e);
-						if (model) {
-							return [...a, model];
-						}
-						return a;
-					}, [])}
-					{submitPrompt}
-					{stopResponse}
-					{eventTarget}
-					{codeInterpreterEnabled}
-				/>
+				{#if drawingComponents !== null && !dshActive && conversationSurface === 'drawing'}
+					<svelte:component
+						this={drawingComponents.ChatControls}
+						bind:this={controlPaneComponent}
+						bind:pane={controlPane}
+						chatId={$chatId}
+					/>
+				{/if}
 			</PaneGroup>
 		</div>
 	{:else if loading}
@@ -3050,5 +2665,40 @@
 	::-webkit-scrollbar {
 		height: 0.5rem;
 		width: 0.5rem;
+	}
+
+	.dsh-bootstrap-status {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.5rem;
+		border: 1px solid rgb(229 231 235 / 0.9);
+		border-radius: 0.5rem;
+		padding: 0.5rem 0.75rem;
+		background: rgb(255 255 255 / 0.82);
+		box-shadow: 0 5px 16px rgb(15 23 42 / 0.05);
+	}
+
+	.dsh-bootstrap-dot {
+		display: inline-block;
+		width: 0.45rem;
+		height: 0.45rem;
+		border-radius: 999px;
+		background: rgb(34 197 94);
+		animation: dsh-bootstrap-pulse 1.2s ease-in-out infinite;
+	}
+
+	@keyframes dsh-bootstrap-pulse {
+		0%,
+		100% {
+			opacity: 0.35;
+		}
+		50% {
+			opacity: 1;
+		}
+	}
+
+	:global(.dark) .dsh-bootstrap-status {
+		border-color: rgb(63 63 70 / 0.9);
+		background: rgb(24 24 27 / 0.82);
 	}
 </style>

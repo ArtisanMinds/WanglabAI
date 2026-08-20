@@ -1,171 +1,43 @@
-<script context="module" lang="ts">
-	let savedTab: 'controls' | 'agent' | 'files' = 'controls';
-</script>
-
 <script lang="ts">
-	import { slide } from 'svelte/transition';
-	import { Pane, PaneResizer } from 'paneforge';
-	import { v4 as uuidv4 } from 'uuid';
+	import { Pane, PaneResizer, type PaneAPI } from 'paneforge';
+	import { onMount, tick } from 'svelte';
 
-	import { onDestroy, onMount, tick, getContext } from 'svelte';
-	import {
-		config,
-		terminalServers,
-		mobile,
-		showControls,
-		showArtifacts,
-		showEmbeds,
-		settings,
-		showFileNavPath,
-		selectedTerminalId,
-		user
-	} from '$lib/stores';
+	import { showControls, showArtifacts, showEmbeds } from '$lib/stores';
 
-	import { uploadFile } from '$lib/apis/files';
-	import { toast } from 'svelte-sonner';
-
-	import Controls from './Controls/Controls.svelte';
 	import Drawer from '../common/Drawer.svelte';
 	import Artifacts from './Artifacts.svelte';
 	import Embeds from './ChatControls/Embeds.svelte';
-	import AgentPanel from './ChatControls/AgentPanel.svelte';
-	import FileNav from './FileNav.svelte';
-	import PyodideFileNav from './PyodideFileNav.svelte';
-
-	const i18n = getContext<any>('i18n');
-
-	export let history;
-	export let models = [];
 
 	export let chatId: string | null = null;
-
-	export let chatFiles = [];
-	export let params = {};
-
-	export let eventTarget: EventTarget;
-	export let submitPrompt: Function;
-	export let stopResponse: Function;
-	export let files;
-	export let modelId;
-
-	$: {
-		void eventTarget;
-		void submitPrompt;
-		void stopResponse;
-		void modelId;
-	}
-
-	export let codeInterpreterEnabled = false;
-
-	export let pane: Pane | null = null;
+	export let pane: PaneAPI | undefined = undefined;
 
 	let largeScreen = false;
 	let dragged = false;
 	let minSize = 0;
 	let paneReady = false;
 
-	// Tab state for Controls+Files panel
-	let activeTab = savedTab;
-	// svelte-ignore reactive_declaration_module_script_dependency
-	$: {
-		savedTab = activeTab;
-	}
-
-	$: showControlsTab = $user?.role === 'admin' || ($user?.permissions?.chat?.controls ?? true);
-	$: showAgentTab = Boolean(chatId && $config?.agent?.enabled);
-	$: showFilesTab =
-		!!$selectedTerminalId ||
-		(codeInterpreterEnabled && $config?.code?.interpreter_engine !== 'jupyter');
-
-	// Tab fallback: if active tab becomes hidden, switch to next available
-	$: if (!showFilesTab && activeTab === 'files') activeTab = 'controls';
-	$: if (!showAgentTab && activeTab === 'agent') activeTab = 'controls';
-	$: if (!showControlsTab && activeTab === 'controls') {
-		if (showAgentTab) activeTab = 'agent';
-		else if (showFilesTab) activeTab = 'files';
-	}
-
-	// Auto-close if there are no visible tabs
-	$: if (!showControlsTab && !showAgentTab && !showFilesTab) {
-		showControls.set(false);
-	}
-
-	// Auto-switch to Files tab when display_file is triggered
-	$: if ($showFileNavPath) {
-		activeTab = 'files';
-		showControls.set(true);
-	}
-
-	// Auto-open Files tab when a terminal is selected
-	$: if ($selectedTerminalId) {
-		activeTab = 'files';
-		showControls.set(true);
-	}
-
-	// Attach a terminal file to the chat input
-	const handleTerminalAttach = async (blob: Blob, name: string, contentType: string) => {
-		const tempItemId = uuidv4();
-		const fileItem = {
-			type: 'file',
-			file: '',
-			id: null,
-			url: '',
-			name,
-			status: 'uploading',
-			error: '',
-			itemId: tempItemId,
-			size: blob.size
-		};
-
-		files = [...files, fileItem];
-
-		try {
-			const file = new File([blob], name, { type: contentType || 'application/octet-stream' });
-			const uploaded = await uploadFile(localStorage.token, file);
-			if (!uploaded) throw new Error('Upload failed');
-
-			const idx = files.findIndex((f) => f.itemId === tempItemId);
-			if (idx !== -1) {
-				files[idx] = {
-					...fileItem,
-					status: 'uploaded',
-					file: uploaded,
-					id: uploaded.id,
-					url: `${uploaded.id}`
-				};
-				files = files;
-			}
-			toast.success($i18n.t('File attached to chat'));
-		} catch (e) {
-			files = files.filter((f) => f.itemId !== tempItemId);
-			toast.error($i18n.t('Failed to attach file'));
-		}
-	};
-
 	export const openPane = () => {
-		if (parseInt(localStorage?.chatControlsSize)) {
-			const container = document.getElementById('chat-container');
-			let size = Math.floor(
-				(parseInt(localStorage?.chatControlsSize) / container.clientWidth) * 100
-			);
-			pane.resize(size);
+		if (!pane) return;
+		const container = document.getElementById('chat-container');
+		if (!container) return;
+
+		const savedSize = parseInt(localStorage?.chatControlsSize);
+		if (savedSize) {
+			pane.resize(Math.floor((savedSize / container.clientWidth) * 100));
 		} else {
 			pane.resize(minSize);
 		}
 	};
 
-	const handleMediaQuery = async (e) => {
-		if (e.matches) {
-			largeScreen = true;
-		} else {
-			largeScreen = false;
-			pane = null;
-		}
+	const handleMediaQuery = (event: MediaQueryListEvent | MediaQueryList) => {
+		largeScreen = event.matches;
+		if (!largeScreen) pane = undefined;
 	};
 
 	const onMouseDown = () => {
 		dragged = true;
 	};
+
 	const onMouseUp = () => {
 		dragged = false;
 	};
@@ -176,57 +48,45 @@
 		handleMediaQuery(mediaQuery);
 
 		let resizeObserver: ResizeObserver | null = null;
-		let isDestroyed = false;
+		let destroyed = false;
 
-		// Wait for Svelte to render the Pane after largeScreen changed
 		const init = async () => {
 			await tick();
+			if (destroyed) return;
 
-			if (isDestroyed) return;
-
-			// If controls were persisted as open, set the pane to the saved size
-			if ($showControls && pane) {
-				openPane();
-			}
-
+			if ($showControls && pane) openPane();
 			setTimeout(() => {
-				paneReady = true;
+				if (!destroyed) paneReady = true;
 			}, 0);
 
-			const container = document.getElementById('chat-container') as HTMLElement;
+			const container = document.getElementById('chat-container');
 			if (!container) return;
-
 			minSize = Math.floor((350 / container.clientWidth) * 100);
 			resizeObserver = new ResizeObserver((entries) => {
-				for (let entry of entries) {
-					const width = entry.contentRect.width;
-					minSize = Math.floor((350 / width) * 100);
-					if ($showControls) {
-						if (pane && pane.isExpanded() && pane.getSize() < minSize) {
-							pane.resize(minSize);
-						} else {
-							let size = Math.floor(
-								(parseInt(localStorage?.chatControlsSize) / container.clientWidth) * 100
-							);
-							if (size < minSize && pane) pane.resize(minSize);
-						}
+				for (const entry of entries) {
+					minSize = Math.floor((350 / entry.contentRect.width) * 100);
+					if (!$showControls || !pane) continue;
+					if (pane.isExpanded() && pane.getSize() < minSize) {
+						pane.resize(minSize);
+						continue;
 					}
+					const savedSize = parseInt(localStorage?.chatControlsSize);
+					const size = Math.floor((savedSize / container.clientWidth) * 100);
+					if (size < minSize) pane.resize(minSize);
 				}
 			});
 			resizeObserver.observe(container);
 		};
-		init();
+		void init();
 
 		document.addEventListener('mousedown', onMouseDown);
 		document.addEventListener('mouseup', onMouseUp);
 
 		return () => {
-			isDestroyed = true;
+			destroyed = true;
 			paneReady = false;
 			resizeObserver?.disconnect();
-			if (!largeScreen) {
-				showControls.set(false);
-			}
+			if (!largeScreen) showControls.set(false);
 			mediaQuery.removeEventListener('change', handleMediaQuery);
 			document.removeEventListener('mousedown', onMouseDown);
 			document.removeEventListener('mouseup', onMouseUp);
@@ -234,16 +94,12 @@
 	});
 
 	const closeHandler = () => {
-		if (!largeScreen) {
-			showControls.set(false);
-		}
+		if (!largeScreen) showControls.set(false);
 		showArtifacts.set(false);
 		showEmbeds.set(false);
 	};
 
 	$: if (paneReady && !chatId) closeHandler();
-
-	// Helper: is a "special" full-screen panel active?
 	$: specialPanel = $showArtifacts || $showEmbeds;
 </script>
 
@@ -254,83 +110,11 @@
 			onClose={() => showControls.set(false)}
 			className="min-h-[100dvh] !bg-white dark:!bg-gray-850"
 		>
-			<div class="h-[100dvh] flex flex-col">
+			<div class="h-[100dvh] min-h-0">
 				{#if $showEmbeds}
 					<Embeds />
 				{:else if $showArtifacts}
-					<Artifacts {history} />
-				{:else}
-					<!-- Controls + Files tabs -->
-					<div class="flex flex-col h-full min-h-0">
-						<!-- Tab bar -->
-						<div class="flex items-center justify-between px-2 pt-2.5 pb-2 shrink-0">
-							<div class="flex gap-1 min-w-0 overflow-x-auto scrollbar-hidden">
-								{#if showControlsTab}
-									<button
-										class="px-2.5 py-1 text-sm rounded-lg transition whitespace-nowrap {activeTab ===
-										'controls'
-											? 'bg-gray-100 dark:bg-gray-800 font-medium text-gray-900 dark:text-white'
-											: 'text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-300'}"
-										on:click={() => (activeTab = 'controls')}
-									>
-										{$i18n.t('Controls')}
-									</button>
-								{/if}
-								{#if showAgentTab}
-									<button
-										class="px-2.5 py-1 text-sm rounded-lg transition whitespace-nowrap {activeTab ===
-										'agent'
-											? 'bg-gray-100 dark:bg-gray-800 font-medium text-gray-900 dark:text-white'
-											: 'text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-300'}"
-										on:click={() => (activeTab = 'agent')}
-									>
-										{$i18n.t('Agent')}
-									</button>
-								{/if}
-								{#if showFilesTab}
-									<button
-										class="px-2.5 py-1 text-sm rounded-lg transition whitespace-nowrap {activeTab ===
-										'files'
-											? 'bg-gray-100 dark:bg-gray-800 font-medium text-gray-900 dark:text-white'
-											: 'text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-300'}"
-										on:click={() => (activeTab = 'files')}
-									>
-										{$i18n.t('Files')}
-									</button>
-								{/if}
-							</div>
-							<button
-								class="p-1 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 transition text-gray-500 dark:text-gray-400"
-								on:click={() => showControls.set(false)}
-								aria-label={$i18n.t('Close')}
-							>
-								<svg
-									xmlns="http://www.w3.org/2000/svg"
-									viewBox="0 0 24 24"
-									fill="none"
-									stroke="currentColor"
-									stroke-width="1.5"
-									class="size-4"
-								>
-									<path stroke-linecap="round" stroke-linejoin="round" d="M6 18 18 6M6 6l12 12" />
-								</svg>
-							</button>
-						</div>
-
-						<div
-							class="flex-1 min-h-0 {activeTab === 'controls' ? 'overflow-y-auto px-3 pt-1' : ''}"
-						>
-							{#if activeTab === 'files' && $selectedTerminalId}
-								<FileNav onAttach={handleTerminalAttach} />
-							{:else if activeTab === 'files' && codeInterpreterEnabled}
-								<PyodideFileNav />
-							{:else if activeTab === 'agent'}
-								<AgentPanel {chatId} {eventTarget} />
-							{:else}
-								<Controls embed={true} {models} bind:chatFiles bind:params />
-							{/if}
-						</div>
-					</div>
+					<Artifacts />
 				{/if}
 			</div>
 		</Drawer>
@@ -351,14 +135,15 @@
 		bind:pane
 		defaultSize={0}
 		onResize={(size) => {
-			if ($showControls && pane.isExpanded()) {
-				if (size < minSize) pane.resize(minSize);
-				if (size < minSize) {
-					localStorage.chatControlsSize = 0;
-				} else {
-					const container = document.getElementById('chat-container');
-					localStorage.chatControlsSize = Math.floor((size / 100) * container.clientWidth);
-				}
+			if (!$showControls || !pane?.isExpanded()) return;
+			if (size < minSize) {
+				pane.resize(minSize);
+				localStorage.chatControlsSize = 0;
+				return;
+			}
+			const container = document.getElementById('chat-container');
+			if (container) {
+				localStorage.chatControlsSize = Math.floor((size / 100) * container.clientWidth);
 			}
 		}}
 		onCollapse={() => {
@@ -371,91 +156,14 @@
 			<div class="flex max-h-full min-h-full">
 				<div
 					class="w-full {specialPanel
-						? ' '
-						: 'bg-white dark:shadow-lg dark:bg-gray-850'} z-40 pointer-events-auto {activeTab ===
-					'files'
 						? ''
-						: activeTab === 'controls'
-							? 'overflow-y-auto'
-							: ''} scrollbar-hidden"
+						: 'bg-white dark:shadow-lg dark:bg-gray-850'} z-40 pointer-events-auto scrollbar-hidden"
 					id="controls-container"
 				>
 					{#if $showEmbeds}
 						<Embeds overlay={dragged} />
 					{:else if $showArtifacts}
-						<Artifacts {history} overlay={dragged} />
-					{:else}
-						<!-- Controls + Files tabs -->
-						<div class="flex flex-col h-full min-h-0">
-							<!-- Tab bar -->
-							<div class="flex items-center justify-between px-2 pt-2.5 pb-2 shrink-0">
-								<div class="flex gap-1 min-w-0 overflow-x-auto scrollbar-hidden">
-									{#if showControlsTab}
-										<button
-											class="px-2.5 py-1 text-sm rounded-lg transition whitespace-nowrap {activeTab ===
-											'controls'
-												? 'bg-gray-100 dark:bg-gray-800 font-medium text-gray-900 dark:text-white'
-												: 'text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-300'}"
-											on:click={() => (activeTab = 'controls')}
-										>
-											{$i18n.t('Controls')}
-										</button>
-									{/if}
-									{#if showAgentTab}
-										<button
-											class="px-2.5 py-1 text-sm rounded-lg transition whitespace-nowrap {activeTab ===
-											'agent'
-												? 'bg-gray-100 dark:bg-gray-800 font-medium text-gray-900 dark:text-white'
-												: 'text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-300'}"
-											on:click={() => (activeTab = 'agent')}
-										>
-											{$i18n.t('Agent')}
-										</button>
-									{/if}
-									{#if showFilesTab}
-										<button
-											class="px-2.5 py-1 text-sm rounded-lg transition whitespace-nowrap {activeTab ===
-											'files'
-												? 'bg-gray-100 dark:bg-gray-800 font-medium text-gray-900 dark:text-white'
-												: 'text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-300'}"
-											on:click={() => (activeTab = 'files')}
-										>
-											{$i18n.t('Files')}
-										</button>
-									{/if}
-								</div>
-								<button
-									class="p-1 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 transition text-gray-500 dark:text-gray-400"
-									on:click={() => showControls.set(false)}
-									aria-label={$i18n.t('Close')}
-								>
-									<svg
-										xmlns="http://www.w3.org/2000/svg"
-										viewBox="0 0 24 24"
-										fill="none"
-										stroke="currentColor"
-										stroke-width="1.5"
-										class="size-4"
-									>
-										<path stroke-linecap="round" stroke-linejoin="round" d="M6 18 18 6M6 6l12 12" />
-									</svg>
-								</button>
-							</div>
-
-							<div
-								class="flex-1 min-h-0 {activeTab === 'controls' ? 'overflow-y-auto px-3 pt-1' : ''}"
-							>
-								{#if activeTab === 'files' && $selectedTerminalId}
-									<FileNav onAttach={handleTerminalAttach} overlay={dragged} />
-								{:else if activeTab === 'files' && codeInterpreterEnabled}
-									<PyodideFileNav overlay={dragged} />
-								{:else if activeTab === 'agent'}
-									<AgentPanel {chatId} {eventTarget} />
-								{:else}
-									<Controls embed={true} {models} bind:chatFiles bind:params />
-								{/if}
-							</div>
-						</div>
+						<Artifacts overlay={dragged} />
 					{/if}
 				</div>
 			</div>

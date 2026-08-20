@@ -1,3 +1,4 @@
+import copy
 import time
 import uuid
 from contextlib import nullcontext
@@ -8,6 +9,7 @@ from sqlalchemy import (
     and_,
     BigInteger,
     Boolean,
+    case,
     Column,
     ForeignKey,
     Index,
@@ -23,6 +25,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from open_webui.internal.db import Base, get_db_context
+from open_webui.models.projects import Project
 from open_webui.utils.response import USAGE_COST_KEYS
 
 ACTIVE_RUN_STATUSES = ("queued", "leased", "running", "cancelling")
@@ -128,11 +131,13 @@ class AgentSession(Base):
     id = Column(String, primary_key=True)
     user_id = Column(String, nullable=False, index=True)
     chat_id = Column(
-        String, ForeignKey("chat.id", ondelete="CASCADE"), nullable=False, index=True
+        String, ForeignKey("chat.id", ondelete="CASCADE"), nullable=True, index=True
     )
+    harness_session_id = Column(String, nullable=False, index=True)
     workspace_id = Column(
         String, ForeignKey("agent_workspace.id", ondelete="SET NULL"), nullable=True
     )
+    project_id = Column(BigInteger, nullable=True, index=True)
     model_id = Column(String, nullable=True)
     protocol = Column(String, nullable=False, default="openai-completions")
     status = Column(String, nullable=False, default="idle")
@@ -146,6 +151,11 @@ class AgentSession(Base):
 
     __table_args__ = (
         UniqueConstraint("user_id", "chat_id", name="uq_agent_session_user_chat"),
+        UniqueConstraint(
+            "user_id",
+            "harness_session_id",
+            name="uq_agent_session_user_harness",
+        ),
         Index("ix_agent_session_user_updated", "user_id", "updated_at"),
     )
 
@@ -161,7 +171,8 @@ class AgentRun(Base):
         index=True,
     )
     user_id = Column(String, nullable=False, index=True)
-    chat_id = Column(String, nullable=False, index=True)
+    chat_id = Column(String, nullable=True, index=True)
+    harness_session_id = Column(String, nullable=False, index=True)
     message_id = Column(String, nullable=False, index=True)
     parent_run_id = Column(
         String, ForeignKey("agent_run.id", ondelete="SET NULL"), nullable=True
@@ -202,7 +213,7 @@ class AgentEvent(Base):
     run_id = Column(
         String, ForeignKey("agent_run.id", ondelete="CASCADE"), nullable=False
     )
-    chat_id = Column(String, nullable=False)
+    chat_id = Column(String, nullable=True)
     message_id = Column(String, nullable=True)
     seq = Column(BigInteger, nullable=False)
     version = Column(BigInteger, nullable=False, default=1)
@@ -258,7 +269,8 @@ class AgentUsage(Base):
     cache_write_tokens = Column(BigInteger, nullable=False, default=0)
     output_tokens = Column(BigInteger, nullable=False, default=0)
     reasoning_tokens = Column(BigInteger, nullable=False, default=0)
-    total_tokens = Column(BigInteger, nullable=False, default=0)
+    total_tokens = Column(BigInteger, nullable=True)
+    provider_usage = Column(JSON, nullable=False, default=dict)
     cost = Column(JSON, nullable=False, default=dict)
     created_at = Column(BigInteger, nullable=False)
 
@@ -312,7 +324,13 @@ class AgentJob(Base):
         UniqueConstraint(
             "run_id", "idempotency_key", name="uq_agent_job_run_idempotency"
         ),
+        UniqueConstraint(
+            "session_id",
+            "provider_job_id",
+            name="uq_agent_job_session_provider",
+        ),
         Index("ix_agent_job_user_updated", "user_id", "updated_at"),
+        Index("ix_agent_job_session_updated", "session_id", "updated_at"),
         Index("ix_agent_job_status_heartbeat", "status", "heartbeat_at"),
     )
 
@@ -340,8 +358,10 @@ class AgentSessionModel(BaseModel):
 
     id: str
     user_id: str
-    chat_id: str
+    chat_id: Optional[str] = None
+    harness_session_id: str
     workspace_id: Optional[str] = None
+    project_id: Optional[int] = None
     model_id: Optional[str] = None
     protocol: str
     status: str
@@ -360,7 +380,8 @@ class AgentRunModel(BaseModel):
     id: str
     session_id: str
     user_id: str
-    chat_id: str
+    chat_id: Optional[str] = None
+    harness_session_id: str
     message_id: str
     parent_run_id: Optional[str] = None
     model_id: str
@@ -387,7 +408,7 @@ class AgentEventModel(BaseModel):
     event_id: str
     session_id: str
     run_id: str
-    chat_id: str
+    chat_id: Optional[str] = None
     message_id: Optional[str] = None
     seq: int
     version: int
@@ -416,7 +437,8 @@ class AgentUsageModel(BaseModel):
     cache_write_tokens: int
     output_tokens: int
     reasoning_tokens: int
-    total_tokens: int
+    total_tokens: Optional[int] = None
+    provider_usage: dict = Field(default_factory=dict)
     cost: dict = Field(default_factory=dict)
     created_at: int
 
@@ -468,6 +490,42 @@ def _event_model(event: AgentEvent) -> AgentEventModel:
 
 
 class AgentsTable:
+    @staticmethod
+    def _assert_project_access(
+        session: Session, *, user_id: str, project_id: Optional[int]
+    ) -> Optional[Project]:
+        """Validate a project binding before it enters durable runtime state.
+
+        Project ids are user-facing integers, so checking ownership only in a
+        router leaves direct runtime workers vulnerable to cross-user
+        bindings. Keeping this check in the table makes every write path use
+        the same tenant boundary.
+        """
+        if project_id is None:
+            return None
+        project = (
+            session.query(Project)
+            .filter(
+                Project.id == project_id,
+                Project.user_id == user_id,
+                Project.deleted_at.is_(None),
+            )
+            .first()
+        )
+        if project is None:
+            raise ValueError("WanglabAI project not found")
+        return project
+
+    @staticmethod
+    def _project_context(project: Optional[Project]) -> dict:
+        if project is None:
+            return {}
+        return {
+            "project_id": int(project.id),
+            "default_profile": project.default_profile,
+            "terminal_context_id": project.terminal_context_id,
+        }
+
     def get_or_create_workspace(
         self,
         *,
@@ -565,44 +623,104 @@ class AgentsTable:
             session.refresh(item)
             return AgentWorkspaceModel.model_validate(item)
 
+    def delete_user_data(
+        self, user_id: str, db: Optional[Session] = None
+    ) -> bool:
+        """Delete durable Agent state without relying on database cascades."""
+        with _db_context(db) as session:
+            run_ids = session.query(AgentRun.id).filter(AgentRun.user_id == user_id)
+            session_ids = session.query(AgentSession.id).filter(
+                AgentSession.user_id == user_id
+            )
+            session.query(AgentJob).filter(AgentJob.user_id == user_id).delete(
+                synchronize_session=False
+            )
+            session.query(AgentUsage).filter(AgentUsage.user_id == user_id).delete(
+                synchronize_session=False
+            )
+            session.query(AgentEvent).filter(AgentEvent.run_id.in_(run_ids)).delete(
+                synchronize_session=False
+            )
+            session.query(AgentProjection).filter(
+                AgentProjection.session_id.in_(session_ids)
+            ).delete(synchronize_session=False)
+            session.query(AgentRun).filter(AgentRun.user_id == user_id).delete(
+                synchronize_session=False
+            )
+            session.query(AgentSession).filter(AgentSession.user_id == user_id).delete(
+                synchronize_session=False
+            )
+            session.query(AgentWorkspace).filter(
+                AgentWorkspace.user_id == user_id
+            ).delete(synchronize_session=False)
+            session.commit()
+            return True
+
     def get_or_create_session(
         self,
         *,
         user_id: str,
-        chat_id: str,
+        chat_id: Optional[str],
         model_id: str,
         protocol: str,
         workspace_id: Optional[str],
+        project_id: Optional[int] = None,
+        harness_session_id: Optional[str] = None,
+        agent_preset: Optional[str] = None,
         db: Optional[Session] = None,
     ) -> AgentSessionModel:
         with _db_context(db) as session:
+            project = self._assert_project_access(
+                session, user_id=user_id, project_id=project_id
+            )
+            resolved_harness_session_id = (
+                harness_session_id or chat_id or f"api-{uuid.uuid4()}"
+            )
 
             def apply_session_values(item: AgentSession, now: int) -> None:
                 item.workspace_id = workspace_id or item.workspace_id
+                item.project_id = project_id if project_id is not None else item.project_id
                 item.model_id = model_id
                 item.protocol = protocol
                 item.updated_at = now
+                if project is not None:
+                    state = copy.deepcopy(item.context_state or {})
+                    project_context = self._project_context(project)
+                    if state.get("project") != project_context:
+                        state["project"] = project_context
+                        item.context_state = state
+                        item.context_version += 1
 
-            item = (
-                session.query(AgentSession)
-                .filter(
-                    AgentSession.user_id == user_id, AgentSession.chat_id == chat_id
-                )
-                .with_for_update()
-                .first()
+            lookup = session.query(AgentSession).filter(
+                AgentSession.user_id == user_id
             )
+            lookup = (
+                lookup.filter(AgentSession.chat_id == chat_id)
+                if chat_id is not None
+                else lookup.filter(
+                    AgentSession.harness_session_id == resolved_harness_session_id
+                )
+            )
+            item = lookup.with_for_update().first()
             now = _now_ms()
             if item is None:
+                context_state = (
+                    {"agent_preset": agent_preset} if agent_preset else {}
+                )
+                if project is not None:
+                    context_state["project"] = self._project_context(project)
                 item = AgentSession(
                     id=str(uuid.uuid4()),
                     user_id=user_id,
                     chat_id=chat_id,
+                    harness_session_id=resolved_harness_session_id,
                     workspace_id=workspace_id,
+                    project_id=project_id,
                     model_id=model_id,
                     protocol=protocol,
                     status="idle",
                     last_event_seq=-1,
-                    context_state={},
+                    context_state=context_state,
                     context_version=0,
                     context_source_seq=-1,
                     created_at=now,
@@ -615,17 +733,161 @@ class AgentsTable:
                 session.commit()
             except IntegrityError:
                 session.rollback()
-                item = (
-                    session.query(AgentSession)
-                    .filter(
-                        AgentSession.user_id == user_id,
-                        AgentSession.chat_id == chat_id,
-                    )
-                    .with_for_update()
-                    .one()
+                lookup = session.query(AgentSession).filter(
+                    AgentSession.user_id == user_id
                 )
+                lookup = (
+                    lookup.filter(AgentSession.chat_id == chat_id)
+                    if chat_id is not None
+                    else lookup.filter(
+                        AgentSession.harness_session_id
+                        == resolved_harness_session_id
+                    )
+                )
+                item = lookup.with_for_update().one()
                 apply_session_values(item, _now_ms())
                 session.commit()
+            session.refresh(item)
+            return AgentSessionModel.model_validate(item)
+
+    def bind_session_to_project(
+        self,
+        session_id: str,
+        *,
+        user_id: str,
+        project_id: Optional[int],
+        db: Optional[Session] = None,
+    ) -> Optional[AgentSessionModel]:
+        with _db_context(db) as session:
+            item = (
+                session.query(AgentSession)
+                .filter(
+                    AgentSession.id == session_id,
+                    AgentSession.user_id == user_id,
+                )
+                .with_for_update()
+                .first()
+            )
+            if item is None:
+                # Do not silently turn a cross-tenant bind into a no-op. The
+                # caller must be able to distinguish an owned missing session
+                # from an attempted access to another user's durable state.
+                existing = (
+                    session.query(AgentSession.id)
+                    .filter(AgentSession.id == session_id)
+                    .first()
+                )
+                if existing is not None:
+                    raise ValueError("WanglabAI session is not owned by this user")
+                return None
+            project = self._assert_project_access(
+                session, user_id=user_id, project_id=project_id
+            )
+            item.project_id = project_id
+            state = copy.deepcopy(item.context_state or {})
+            if project is None:
+                state.pop("project", None)
+            else:
+                state["project"] = self._project_context(project)
+            if state != (item.context_state or {}):
+                item.context_state = state
+                item.context_version += 1
+            item.updated_at = _now_ms()
+            session.commit()
+            session.refresh(item)
+            return AgentSessionModel.model_validate(item)
+
+    def set_session_agent_preset(
+        self,
+        session_id: str,
+        *,
+        user_id: str,
+        agent_preset: str,
+        db: Optional[Session] = None,
+    ) -> Optional[AgentSessionModel]:
+        """Persist DSH's committed preset as a WangH session projection."""
+        if not agent_preset:
+            raise ValueError("DSH agent preset is required")
+        with _db_context(db) as session:
+            item = (
+                session.query(AgentSession)
+                .filter(
+                    AgentSession.id == session_id,
+                    AgentSession.user_id == user_id,
+                )
+                .with_for_update()
+                .first()
+            )
+            if item is None:
+                return None
+            state = copy.deepcopy(item.context_state or {})
+            if state.get("agent_preset") == agent_preset:
+                model = AgentSessionModel.model_validate(item)
+                session.commit()
+                return model
+            state["agent_preset"] = agent_preset
+            item.context_state = state
+            item.context_version += 1
+            item.updated_at = _now_ms()
+            session.commit()
+            session.refresh(item)
+            return AgentSessionModel.model_validate(item)
+
+    def set_session_model(
+        self,
+        session_id: str,
+        *,
+        user_id: str,
+        model_id: str,
+        protocol: str,
+        db: Optional[Session] = None,
+    ) -> Optional[AgentSessionModel]:
+        """Persist the model route committed by the chat-scoped DSH UI.
+
+        DSH owns the session's reasoning selection. WangH stores only the
+        model-page alias and protocol needed to re-authorize a future run.
+        """
+        model_id = str(model_id or "").strip()
+        protocol = str(protocol or "").strip()
+        if not model_id:
+            raise ValueError("WanglabAI model id is required")
+        if not protocol:
+            raise ValueError("WanglabAI model protocol is required")
+
+        with _db_context(db) as session:
+            item = (
+                session.query(AgentSession)
+                .filter(
+                    AgentSession.id == session_id,
+                    AgentSession.user_id == user_id,
+                )
+                .with_for_update()
+                .first()
+            )
+            if item is None:
+                return None
+
+            state = copy.deepcopy(item.context_state or {})
+            # Remove the pre-DSH local effort projection when an old session
+            # is touched. New selections are never written here.
+            state.pop("reasoning_effort", None)
+
+            changed = (
+                item.model_id != model_id
+                or item.protocol != protocol
+                or state != (item.context_state or {})
+            )
+            if not changed:
+                model = AgentSessionModel.model_validate(item)
+                session.commit()
+                return model
+
+            item.model_id = model_id
+            item.protocol = protocol
+            item.context_state = state
+            item.context_version += 1
+            item.updated_at = _now_ms()
+            session.commit()
             session.refresh(item)
             return AgentSessionModel.model_validate(item)
 
@@ -655,12 +917,29 @@ class AgentsTable:
             )
             return AgentSessionModel.model_validate(item) if item else None
 
+    def get_session_by_harness_id(
+        self,
+        harness_session_id: str,
+        user_id: str,
+        db: Optional[Session] = None,
+    ) -> Optional[AgentSessionModel]:
+        with _db_context(db) as session:
+            item = (
+                session.query(AgentSession)
+                .filter(
+                    AgentSession.harness_session_id == harness_session_id,
+                    AgentSession.user_id == user_id,
+                )
+                .first()
+            )
+            return AgentSessionModel.model_validate(item) if item else None
+
     def create_run(
         self,
         *,
         session_id: str,
         user_id: str,
-        chat_id: str,
+        chat_id: Optional[str],
         message_id: str,
         model_id: str,
         protocol: str,
@@ -676,7 +955,6 @@ class AgentsTable:
                 .filter(
                     AgentSession.id == session_id,
                     AgentSession.user_id == user_id,
-                    AgentSession.chat_id == chat_id,
                 )
                 .with_for_update()
                 .one()
@@ -726,6 +1004,7 @@ class AgentsTable:
                 session_id=session_id,
                 user_id=user_id,
                 chat_id=chat_id,
+                harness_session_id=agent_session.harness_session_id,
                 message_id=message_id,
                 parent_run_id=parent_run_id,
                 model_id=model_id,
@@ -794,6 +1073,29 @@ class AgentsTable:
             item = query.first()
             return AgentRunModel.model_validate(item) if item else None
 
+    def get_run_by_message_id(
+        self,
+        message_id: str,
+        *,
+        user_id: Optional[str] = None,
+        db: Optional[Session] = None,
+    ) -> Optional[AgentRunModel]:
+        """Resolve a public response/message id to its owning Agent run.
+
+        API protocol adapters expose ``AgentRun.message_id`` as the response
+        identity.  Keeping this lookup in the model layer lets a later
+        ``previous_response_id`` request recover the exact durable WangH/DSH
+        session without exposing runs belonging to another user.
+        """
+        if not isinstance(message_id, str) or not message_id:
+            return None
+        with _db_context(db) as session:
+            query = session.query(AgentRun).filter(AgentRun.message_id == message_id)
+            if user_id is not None:
+                query = query.filter(AgentRun.user_id == user_id)
+            item = query.order_by(AgentRun.created_at.desc()).first()
+            return AgentRunModel.model_validate(item) if item else None
+
     def get_encrypted_payload(
         self, run_id: str, db: Optional[Session] = None
     ) -> Optional[str]:
@@ -804,6 +1106,59 @@ class AgentsTable:
                 .first()
             )
             return row[0] if row else None
+
+    def bind_harness_session(
+        self,
+        run_id: str,
+        harness_session_id: str,
+        *,
+        lease_owner: Optional[str] = None,
+        lease_generation: Optional[int] = None,
+        db: Optional[Session] = None,
+    ) -> AgentRunModel:
+        if not harness_session_id:
+            raise ValueError("Harness session id is required")
+        with _db_context(db) as session:
+            _begin_sqlite_write(session)
+            run = (
+                session.query(AgentRun)
+                .filter(AgentRun.id == run_id)
+                .with_for_update()
+                .first()
+            )
+            if run is None:
+                raise ValueError("Agent run not found")
+            now = _now_ms()
+            _assert_run_lease(
+                run,
+                lease_owner=lease_owner,
+                lease_generation=lease_generation,
+                now=now,
+            )
+            agent_session = (
+                session.query(AgentSession)
+                .filter(AgentSession.id == run.session_id)
+                .with_for_update()
+                .one()
+            )
+            run.harness_session_id = harness_session_id
+            config = dict(run.config or {})
+            harness_plan = config.get("harness_session")
+            if (
+                isinstance(harness_plan, dict)
+                and harness_plan.get("mode") == "fork"
+            ):
+                config["harness_session"] = {
+                    "mode": "continue",
+                    "session_id": harness_session_id,
+                }
+                run.config = config
+            run.updated_at = now
+            agent_session.harness_session_id = harness_session_id
+            agent_session.updated_at = now
+            session.commit()
+            session.refresh(run)
+            return AgentRunModel.model_validate(run)
 
     def list_runs(
         self,
@@ -823,6 +1178,23 @@ class AgentsTable:
                 .all()
             )
             return [AgentRunModel.model_validate(row) for row in rows]
+
+    def get_executing_run_for_user(
+        self,
+        user_id: str,
+        db: Optional[Session] = None,
+    ) -> Optional[AgentRunModel]:
+        with _db_context(db) as session:
+            item = (
+                session.query(AgentRun)
+                .filter(
+                    AgentRun.user_id == user_id,
+                    AgentRun.status.in_(("leased", "running", "cancelling")),
+                )
+                .order_by(AgentRun.updated_at.desc())
+                .first()
+            )
+            return AgentRunModel.model_validate(item) if item else None
 
     def has_active_run_for_chat(
         self, chat_id: str, db: Optional[Session] = None
@@ -1017,6 +1389,36 @@ class AgentsTable:
             session.commit()
             return True
 
+    def expire_run_lease(
+        self,
+        run_id: str,
+        owner: str,
+        lease_generation: int,
+        db: Optional[Session] = None,
+    ) -> bool:
+        """Make an owned run immediately eligible for normal recovery."""
+        with _db_context(db) as session:
+            run = (
+                session.query(AgentRun)
+                .filter(AgentRun.id == run_id)
+                .with_for_update()
+                .first()
+            )
+            if (
+                run is None
+                or run.status not in ACTIVE_RUN_STATUSES
+                or run.lease_owner != owner
+                or int(run.lease_generation or 0) != int(lease_generation)
+            ):
+                return False
+            now = _now_ms()
+            # Do not set the run to queued here. The recovery pass must still
+            # reject replay when a non-idempotent tool call was interrupted.
+            run.lease_expires_at = now - 1
+            run.updated_at = now
+            session.commit()
+            return True
+
     def finish_run(
         self,
         run_id: str,
@@ -1105,6 +1507,7 @@ class AgentsTable:
                 session.query(AgentJob)
                 .filter(
                     AgentJob.run_id == run.id,
+                    AgentJob.provider_job_id.is_(None),
                     AgentJob.status.in_(("queued", "running", "cancelling")),
                 )
                 .with_for_update()
@@ -1203,6 +1606,7 @@ class AgentsTable:
                 session.query(AgentJob)
                 .filter(
                     AgentJob.run_id == run.id,
+                    AgentJob.provider_job_id.is_(None),
                     AgentJob.status.in_(("queued", "running", "cancelling")),
                 )
                 .with_for_update()
@@ -1282,6 +1686,7 @@ class AgentsTable:
                         session.query(AgentJob)
                         .filter(
                             AgentJob.run_id == run.id,
+                            AgentJob.provider_job_id.is_(None),
                             AgentJob.status.in_(("queued", "running", "cancelling")),
                         )
                         .with_for_update()
@@ -1303,6 +1708,7 @@ class AgentsTable:
                         session.query(AgentJob)
                         .filter(
                             AgentJob.run_id == run.id,
+                            AgentJob.provider_job_id.is_(None),
                             AgentJob.status.in_(("queued", "running", "cancelling")),
                         )
                         .with_for_update()
@@ -1469,6 +1875,7 @@ class AgentsTable:
         source_event_seqs: Optional[list[int]] = None,
         surface_op: Optional[str] = None,
         ignorable: bool = False,
+        created_at: Optional[int] = None,
         lease_owner: Optional[str] = None,
         lease_generation: Optional[int] = None,
         db: Optional[Session] = None,
@@ -1476,6 +1883,7 @@ class AgentsTable:
         with _db_context(db) as session:
             _begin_sqlite_write(session)
             now = _now_ms()
+            event_created_at = now if created_at is None else max(0, int(created_at))
             run = (
                 session.query(AgentRun)
                 .filter(AgentRun.id == run_id)
@@ -1526,7 +1934,7 @@ class AgentsTable:
                 source_event_seqs=source_event_seqs or [],
                 surface_op=surface_op,
                 ignorable=ignorable,
-                created_at=now,
+                created_at=event_created_at,
             )
             session.add(event)
             if turn is not None:
@@ -1581,6 +1989,28 @@ class AgentsTable:
             return [_event_model(row) for row in rows[:page_size]], len(
                 rows
             ) > page_size
+
+    def get_event_by_dedupe_key(
+        self,
+        run_id: str,
+        dedupe_key: str,
+        *,
+        user_id: Optional[str] = None,
+        db: Optional[Session] = None,
+    ) -> Optional[AgentEventModel]:
+        with _db_context(db) as session:
+            query = (
+                session.query(AgentEvent)
+                .join(AgentRun, AgentRun.id == AgentEvent.run_id)
+                .filter(
+                    AgentEvent.run_id == run_id,
+                    AgentEvent.dedupe_key == dedupe_key,
+                )
+            )
+            if user_id is not None:
+                query = query.filter(AgentRun.user_id == user_id)
+            event = query.first()
+            return _event_model(event) if event else None
 
     def get_resume_cursor(
         self, run_id: str, db: Optional[Session] = None
@@ -1972,7 +2402,16 @@ class AgentsTable:
                     cache_write_tokens=int(usage.get("cache_write_tokens") or 0),
                     output_tokens=int(usage.get("output_tokens") or 0),
                     reasoning_tokens=int(usage.get("reasoning_tokens") or 0),
-                    total_tokens=int(usage.get("total_tokens") or 0),
+                    total_tokens=(
+                        int(usage["total_tokens"])
+                        if usage.get("total_tokens") is not None
+                        else None
+                    ),
+                    provider_usage=(
+                        dict(usage.get("provider_usage"))
+                        if isinstance(usage.get("provider_usage"), dict)
+                        else {}
+                    ),
                     cost={
                         key: usage[key]
                         for key in USAGE_COST_KEYS
@@ -2120,12 +2559,88 @@ class AgentsTable:
         idempotency_key: str,
         usage: dict,
         provider_response_id: Optional[str] = None,
+        provider_usage: Optional[dict] = None,
         cost: Optional[dict] = None,
         lease_owner: Optional[str] = None,
         lease_generation: Optional[int] = None,
         db: Optional[Session] = None,
     ) -> tuple[AgentUsageModel, bool]:
         with _db_context(db) as session:
+            def merge_existing(existing: AgentUsage) -> AgentUsageModel:
+                changed = False
+                token_fields = (
+                    "uncached_input_tokens",
+                    "cache_read_tokens",
+                    "cache_write_tokens",
+                    "output_tokens",
+                    "reasoning_tokens",
+                )
+                for field in token_fields:
+                    incoming = max(0, int(usage.get(field) or 0))
+                    current = max(0, int(getattr(existing, field) or 0))
+                    if incoming > current:
+                        setattr(existing, field, incoming)
+                        changed = True
+
+                if usage.get("total_tokens") is not None:
+                    incoming_total = max(0, int(usage["total_tokens"]))
+                    if existing.total_tokens is None or incoming_total > int(
+                        existing.total_tokens
+                    ):
+                        existing.total_tokens = incoming_total
+                        changed = True
+
+                incoming_provider_usage = provider_usage or {}
+                merged_provider_usage = {
+                    **(existing.provider_usage or {}),
+                    **incoming_provider_usage,
+                }
+                # A late authoritative New API receipt supersedes the
+                # provisional marker written when the response arrived before
+                # the consume log.  Do not leave stale ``pending`` metadata in
+                # the durable receipt after a successful reconciliation.
+                if (
+                    incoming_provider_usage.get("new_api_billing_source")
+                    == "new_api"
+                    and not incoming_provider_usage.get("new_api_billing_pending")
+                ):
+                    merged_provider_usage.pop("new_api_billing_pending", None)
+                if merged_provider_usage != (existing.provider_usage or {}):
+                    existing.provider_usage = merged_provider_usage
+                    changed = True
+
+                if provider_response_id and not existing.provider_response_id:
+                    existing.provider_response_id = provider_response_id
+                    changed = True
+
+                incoming_cost = cost or {}
+                merged_cost = {**(existing.cost or {}), **incoming_cost}
+                if (
+                    incoming_cost.get("new_api_billing_source") == "new_api"
+                    and not incoming_cost.get("new_api_billing_pending")
+                ):
+                    merged_cost.pop("new_api_billing_pending", None)
+                if merged_cost != (existing.cost or {}):
+                    existing.cost = merged_cost
+                    changed = True
+
+                if (
+                    step_key
+                    and step_key != existing.step_key
+                    and (
+                        existing.step_key.startswith("relay:")
+                        or not step_key.startswith("relay:")
+                    )
+                ):
+                    existing.step_key = step_key
+                    changed = True
+
+                if changed:
+                    session.commit()
+                    session.refresh(existing)
+                return AgentUsageModel.model_validate(existing)
+
+            _begin_sqlite_write(session)
             run = (
                 session.query(AgentRun)
                 .filter(AgentRun.id == run_id)
@@ -2148,7 +2663,7 @@ class AgentsTable:
                 .first()
             )
             if existing:
-                return AgentUsageModel.model_validate(existing), False
+                return merge_existing(existing), False
             row = AgentUsage(
                 id=str(uuid.uuid4()),
                 run_id=run_id,
@@ -2162,7 +2677,12 @@ class AgentsTable:
                 cache_write_tokens=int(usage.get("cache_write_tokens") or 0),
                 output_tokens=int(usage.get("output_tokens") or 0),
                 reasoning_tokens=int(usage.get("reasoning_tokens") or 0),
-                total_tokens=int(usage.get("total_tokens") or 0),
+                total_tokens=(
+                    int(usage["total_tokens"])
+                    if usage.get("total_tokens") is not None
+                    else None
+                ),
+                provider_usage=provider_usage or {},
                 cost=cost or {},
                 created_at=_now_ms(),
             )
@@ -2179,11 +2699,84 @@ class AgentsTable:
                     )
                     .one()
                 )
-                return AgentUsageModel.model_validate(existing), False
+                return merge_existing(existing), False
             session.refresh(row)
             return AgentUsageModel.model_validate(row), True
 
-    def usage_totals(self, run_id: str, db: Optional[Session] = None) -> dict:
+    def list_pending_new_api_usage(
+        self,
+        *,
+        limit: int = 100,
+        before_ms: Optional[int] = None,
+        db: Optional[Session] = None,
+    ) -> list[tuple[AgentUsageModel, AgentRunModel]]:
+        """Return durable relay receipts whose New API log is still pending.
+
+        ``provider_usage`` and ``cost`` are JSON columns and older supported
+        databases do not all expose the same JSON operators.  The textual
+        pre-filter keeps the query bounded on PostgreSQL and SQLite alike;
+        the Python check below remains authoritative and avoids treating an
+        unrelated serialized field as a pending marker.
+        """
+        page_size = min(max(int(limit), 1), 1000)
+        with _db_context(db) as session:
+            query = (
+                session.query(AgentUsage, AgentRun)
+                .join(AgentRun, AgentRun.id == AgentUsage.run_id)
+                .filter(
+                    or_(
+                        AgentUsage.provider_usage.cast(Text).like(
+                            "%new_api_billing_pending%"
+                        ),
+                        AgentUsage.cost.cast(Text).like(
+                            "%new_api_billing_pending%"
+                        ),
+                    )
+                )
+                .order_by(AgentUsage.created_at.asc())
+            )
+            if before_ms is not None:
+                query = query.filter(AgentUsage.created_at <= int(before_ms))
+            # A malformed/legacy marker without a request id must not starve
+            # valid receipts later in the ordered page.
+            rows = query.limit(min(page_size * 4, 4000)).all()
+            pending: list[tuple[AgentUsageModel, AgentRunModel]] = []
+            for usage_row, run_row in rows:
+                provider_usage = (
+                    usage_row.provider_usage
+                    if isinstance(usage_row.provider_usage, dict)
+                    else {}
+                )
+                cost = usage_row.cost if isinstance(usage_row.cost, dict) else {}
+                if not (
+                    provider_usage.get("new_api_billing_pending") is True
+                    or cost.get("new_api_billing_pending") is True
+                ):
+                    continue
+                request_id = (
+                    provider_usage.get("new_api_request_id")
+                    or cost.get("new_api_request_id")
+                    or usage_row.provider_response_id
+                )
+                if not isinstance(request_id, str) or not request_id.strip():
+                    continue
+                pending.append(
+                    (
+                        AgentUsageModel.model_validate(usage_row),
+                        AgentRunModel.model_validate(run_row),
+                    )
+                )
+                if len(pending) >= page_size:
+                    break
+            return pending
+
+    def usage_totals(
+        self,
+        run_id: str,
+        db: Optional[Session] = None,
+        *,
+        include_session_title: bool = True,
+    ) -> dict:
         with _db_context(db) as session:
             row = (
                 session.query(
@@ -2193,6 +2786,8 @@ class AgentsTable:
                     func.coalesce(func.sum(AgentUsage.output_tokens), 0),
                     func.coalesce(func.sum(AgentUsage.reasoning_tokens), 0),
                     func.coalesce(func.sum(AgentUsage.total_tokens), 0),
+                    func.count(AgentUsage.id),
+                    func.count(AgentUsage.total_tokens),
                 )
                 .filter(AgentUsage.run_id == run_id)
                 .one()
@@ -2204,16 +2799,33 @@ class AgentsTable:
                 "cache_write_tokens": int(row[2]),
                 "output_tokens": int(row[3]),
                 "reasoning_tokens": int(row[4]),
-                "total_tokens": int(row[5]),
                 "input_tokens": input_tokens,
                 "prompt_tokens": input_tokens,
                 "completion_tokens": int(row[3]),
             }
-            costs = session.query(AgentUsage.cost).filter(AgentUsage.run_id == run_id)
-            for (cost,) in costs:
+            if int(row[6]) > 0 and int(row[6]) == int(row[7]):
+                totals["total_tokens"] = int(row[5])
+            costs = session.query(
+                AgentUsage.cost,
+                AgentUsage.provider_usage,
+            ).filter(AgentUsage.run_id == run_id)
+            for cost, provider_usage in costs:
+                if (
+                    not include_session_title
+                    and isinstance(provider_usage, dict)
+                    and provider_usage.get("wanglab_request_purpose") == "session-title"
+                ):
+                    continue
                 if not isinstance(cost, dict):
                     continue
                 for key, value in cost.items():
+                    # Cost metadata is stored next to monetary values so the
+                    # raw New API receipt can be replayed.  Only aggregate
+                    # actual cost fields; in particular, the quota conversion
+                    # denominator (``new_api_quota_per_unit``) must never be
+                    # reported as a charge for the run.
+                    if key not in USAGE_COST_KEYS and key != "new_api_quota":
+                        continue
                     if isinstance(value, (int, float)) and not isinstance(value, bool):
                         totals[key] = totals.get(key, 0) + value
             return totals
@@ -2231,11 +2843,13 @@ class AgentsTable:
         request: Optional[dict] = None,
         resource_limits: Optional[dict] = None,
         parent_job_id: Optional[str] = None,
+        provider_job_id: Optional[str] = None,
         lease_owner: Optional[str] = None,
         lease_generation: Optional[int] = None,
         db: Optional[Session] = None,
     ) -> AgentJobModel:
         with _db_context(db) as session:
+            _begin_sqlite_write(session)
             run = (
                 session.query(AgentRun)
                 .filter(AgentRun.id == run_id)
@@ -2249,16 +2863,44 @@ class AgentsTable:
                 lease_owner=lease_owner,
                 lease_generation=lease_generation,
             )
-            existing = (
-                session.query(AgentJob)
-                .filter(
-                    AgentJob.run_id == run_id,
-                    AgentJob.idempotency_key == idempotency_key,
+            run_session_id = run.session_id
+
+            def existing_job() -> Optional[AgentJob]:
+                query = session.query(AgentJob).filter(
+                    AgentJob.user_id == user_id,
                 )
-                .first()
-            )
-            if existing:
+                if provider_job_id:
+                    query = query.filter(
+                        AgentJob.session_id == run_session_id,
+                        AgentJob.provider_job_id == provider_job_id,
+                    )
+                else:
+                    query = query.filter(
+                        AgentJob.run_id == run_id,
+                        AgentJob.idempotency_key == idempotency_key,
+                    )
+                return query.with_for_update().first()
+
+            def refresh_existing(existing: AgentJob) -> AgentJobModel:
+                now = _now_ms()
+                existing.kind = kind
+                existing.label = label
+                existing.turn = turn if turn is not None else existing.turn
+                existing.step = step if step is not None else existing.step
+                existing.request = request or existing.request or {}
+                existing.resource_limits = (
+                    resource_limits or existing.resource_limits or {}
+                )
+                if existing.status in {"queued", "running", "cancelling"}:
+                    existing.heartbeat_at = now
+                existing.updated_at = now
+                session.commit()
+                session.refresh(existing)
                 return AgentJobModel.model_validate(existing)
+
+            existing = existing_job()
+            if existing:
+                return refresh_existing(existing)
             now = _now_ms()
             item = AgentJob(
                 id=str(uuid.uuid4()),
@@ -2266,6 +2908,7 @@ class AgentsTable:
                 run_id=run_id,
                 user_id=user_id,
                 parent_job_id=parent_job_id,
+                provider_job_id=provider_job_id,
                 idempotency_key=idempotency_key,
                 kind=kind,
                 label=label,
@@ -2279,7 +2922,14 @@ class AgentsTable:
                 updated_at=now,
             )
             session.add(item)
-            session.commit()
+            try:
+                session.commit()
+            except IntegrityError:
+                session.rollback()
+                existing = existing_job()
+                if existing is None:
+                    raise
+                return refresh_existing(existing)
             session.refresh(item)
             return AgentJobModel.model_validate(item)
 
@@ -2290,24 +2940,34 @@ class AgentsTable:
         *,
         result: Optional[Any] = None,
         error: Optional[dict | str] = None,
+        acting_run_id: Optional[str] = None,
         lease_owner: Optional[str] = None,
         lease_generation: Optional[int] = None,
         db: Optional[Session] = None,
     ) -> Optional[AgentJobModel]:
         with _db_context(db) as session:
-            job_run_id = (
-                session.query(AgentJob.run_id).filter(AgentJob.id == job_id).first()
+            _begin_sqlite_write(session)
+            job_identity = (
+                session.query(
+                    AgentJob.run_id,
+                    AgentJob.session_id,
+                    AgentJob.user_id,
+                )
+                .filter(AgentJob.id == job_id)
+                .first()
             )
-            if job_run_id is None:
+            if job_identity is None:
                 return None
             run = (
                 session.query(AgentRun)
-                .filter(AgentRun.id == job_run_id[0])
+                .filter(AgentRun.id == (acting_run_id or job_identity[0]))
                 .with_for_update()
                 .first()
             )
             if run is None:
                 return None
+            if run.user_id != job_identity[2] or run.session_id != job_identity[1]:
+                raise ValueError("Acting Agent run does not own this job session")
             _assert_run_lease(
                 run,
                 lease_owner=lease_owner,
@@ -2337,6 +2997,7 @@ class AgentsTable:
         user_id: str,
         *,
         run_id: Optional[str] = None,
+        session_id: Optional[str] = None,
         limit: int = 100,
         db: Optional[Session] = None,
     ) -> list[AgentJobModel]:
@@ -2344,12 +3005,184 @@ class AgentsTable:
             query = session.query(AgentJob).filter(AgentJob.user_id == user_id)
             if run_id:
                 query = query.filter(AgentJob.run_id == run_id)
+            if session_id:
+                query = query.filter(AgentJob.session_id == session_id)
             rows = (
-                query.order_by(AgentJob.started_at.desc())
+                query.order_by(
+                    case(
+                        (
+                            AgentJob.status.in_(("queued", "running", "cancelling")),
+                            0,
+                        ),
+                        else_=1,
+                    ),
+                    AgentJob.finished_at.desc(),
+                    AgentJob.started_at.asc(),
+                )
                 .limit(min(max(limit, 1), 500))
                 .all()
             )
             return [AgentJobModel.model_validate(row) for row in rows]
+
+    def has_active_provider_jobs(
+        self,
+        user_id: str,
+        *,
+        run_id: Optional[str] = None,
+        db: Optional[Session] = None,
+    ) -> bool:
+        with _db_context(db) as session:
+            query = session.query(AgentJob.id).filter(
+                AgentJob.user_id == user_id,
+                AgentJob.provider_job_id.isnot(None),
+                AgentJob.status.in_(("queued", "running", "cancelling")),
+            )
+            if run_id is not None:
+                query = query.filter(AgentJob.run_id == run_id)
+            return query.first() is not None
+
+    def provider_job_relay_state(
+        self,
+        user_id: str,
+        *,
+        run_id: str,
+        db: Optional[Session] = None,
+    ) -> tuple[bool, Optional[int]]:
+        with _db_context(db) as session:
+            active_count, last_finished_at = (
+                session.query(
+                    func.coalesce(
+                        func.sum(
+                            case(
+                                (
+                                    AgentJob.status.in_(
+                                        ("queued", "running", "cancelling")
+                                    ),
+                                    1,
+                                ),
+                                else_=0,
+                            )
+                        ),
+                        0,
+                    ),
+                    func.max(AgentJob.finished_at),
+                )
+                .filter(
+                    AgentJob.user_id == user_id,
+                    AgentJob.run_id == run_id,
+                    AgentJob.provider_job_id.isnot(None),
+                )
+                .one()
+            )
+            return bool(int(active_count or 0)), (
+                int(last_finished_at) if last_finished_at is not None else None
+            )
+
+    def list_active_provider_jobs(
+        self,
+        user_id: str,
+        *,
+        session_id: str,
+        db: Optional[Session] = None,
+    ) -> list[AgentJobModel]:
+        with _db_context(db) as session:
+            rows = (
+                session.query(AgentJob)
+                .filter(
+                    AgentJob.user_id == user_id,
+                    AgentJob.session_id == session_id,
+                    AgentJob.provider_job_id.isnot(None),
+                    AgentJob.status.in_(("queued", "running", "cancelling")),
+                )
+                .order_by(AgentJob.started_at.asc())
+                .all()
+            )
+            return [AgentJobModel.model_validate(row) for row in rows]
+
+    def list_active_provider_job_resource_holds(
+        self,
+        *,
+        cursor: Optional[str] = None,
+        limit: int = 200,
+        db: Optional[Session] = None,
+    ) -> tuple[list[dict[str, Any]], Optional[str], bool]:
+        with _db_context(db) as session:
+            page_size = min(max(int(limit), 1), 1000)
+            query = (
+                session.query(
+                    AgentJob.id,
+                    AgentJob.run_id,
+                    AgentJob.updated_at,
+                    AgentSession.workspace_id,
+                )
+                .join(AgentSession, AgentSession.id == AgentJob.session_id)
+                .filter(
+                    AgentJob.provider_job_id.isnot(None),
+                    AgentJob.status.in_(("queued", "running", "cancelling")),
+                    AgentSession.workspace_id.isnot(None),
+                )
+            )
+            if cursor:
+                query = query.filter(AgentJob.id > cursor)
+            page = query.order_by(AgentJob.id.asc()).limit(page_size + 1).all()
+            has_more = len(page) > page_size
+            rows = page[:page_size]
+            next_cursor = rows[-1].id if has_more and rows else None
+            return (
+                [
+                    {
+                        "hold_id": row.id,
+                        "run_id": row.run_id,
+                        "workspace_id": row.workspace_id,
+                        "updated_at": row.updated_at,
+                    }
+                    for row in rows
+                ],
+                next_cursor,
+                has_more,
+            )
+
+    def interrupt_active_provider_jobs(
+        self,
+        user_id: str,
+        *,
+        harness_session_id: str,
+        error: Optional[dict] = None,
+        db: Optional[Session] = None,
+    ) -> list[AgentJobModel]:
+        with _db_context(db) as session:
+            _begin_sqlite_write(session)
+            items = (
+                session.query(AgentJob)
+                .join(AgentSession, AgentSession.id == AgentJob.session_id)
+                .filter(
+                    AgentJob.user_id == user_id,
+                    AgentSession.user_id == user_id,
+                    AgentSession.harness_session_id == harness_session_id,
+                    AgentJob.provider_job_id.isnot(None),
+                    AgentJob.status.in_(("queued", "running", "cancelling")),
+                )
+                .with_for_update()
+                .all()
+            )
+            if not items:
+                session.rollback()
+                return []
+            now = _now_ms()
+            reason = error or {
+                "code": "harness_runtime_restarted",
+                "message": "The Harness runtime restarted before this background job finished.",
+            }
+            for item in items:
+                item.status = "interrupted"
+                item.error = reason
+                item.heartbeat_at = now
+                item.updated_at = now
+                item.finished_at = now
+            session.commit()
+            for item in items:
+                session.refresh(item)
+            return [AgentJobModel.model_validate(item) for item in items]
 
 
 Agents = AgentsTable()

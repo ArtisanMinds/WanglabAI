@@ -7,7 +7,6 @@ import os
 import sys
 import time
 import random
-from datetime import timedelta
 from uuid import uuid4
 
 from contextlib import asynccontextmanager
@@ -32,7 +31,13 @@ from fastapi.security import HTTPAuthorizationCredentials
 from fastapi.openapi.docs import get_swagger_ui_html
 
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import Response, FileResponse, JSONResponse, RedirectResponse
+from fastapi.responses import (
+    Response,
+    FileResponse,
+    JSONResponse,
+    RedirectResponse,
+    StreamingResponse,
+)
 from fastapi.staticfiles import StaticFiles
 
 from starlette_compress import CompressMiddleware
@@ -67,7 +72,6 @@ from open_webui.socket.main import (
 from open_webui.routers import (
     analytics,
     openai,
-    retrieval,
     tasks,
     auths,
     chats,
@@ -75,31 +79,26 @@ from open_webui.routers import (
     configs,
     groups,
     files,
-    functions,
     models,
-    prompts,
-    skills,
-    tools,
     users,
     utils,
     scim,
     credit,
-    terminals,
     subscriptions,
     agents,
+    agent_files,
+    dsh_web,
     agent_runtime as agent_runtime_router,
 )
 
 from sqlalchemy.orm import Session
 from open_webui.internal.db import ScopedSession, engine, get_session
 
-from open_webui.models.functions import Functions
 from open_webui.models.models import Models
 from open_webui.models.users import Users
 from open_webui.models.chats import Chats
 from open_webui.models.agents import (
     ACTIVE_RUN_STATUSES,
-    AgentLeaseLost,
     AgentRunConflict,
     Agents,
 )
@@ -110,47 +109,14 @@ from open_webui.config import (
     OPENAI_API_BASE_URLS,
     OPENAI_API_KEYS,
     OPENAI_API_CONFIGS,
-    # Direct Connections
-    ENABLE_DIRECT_CONNECTIONS,
     # Model list
     ENABLE_BASE_MODELS_CACHE,
     # Thread pool size for FastAPI/AnyIO
     THREAD_POOL_SIZE,
-    # Tool Server Configs
-    TOOL_SERVER_CONNECTIONS,
     # Terminal Server
     TERMINAL_SERVER_CONNECTIONS,
-    ENABLE_AGENT_RUNTIME,
-    AGENT_WORKSPACE_QUOTA_BYTES,
-    AGENT_USER_CPU_CORES,
-    AGENT_USER_MEMORY_BYTES,
-    AGENT_AUTO_SKILLS,
-    # Code Execution
-    ENABLE_CODE_EXECUTION,
-    CODE_EXECUTION_ENGINE,
-    CODE_EXECUTION_JUPYTER_URL,
-    CODE_EXECUTION_JUPYTER_AUTH,
-    CODE_EXECUTION_JUPYTER_AUTH_TOKEN,
-    CODE_EXECUTION_JUPYTER_AUTH_PASSWORD,
-    CODE_EXECUTION_JUPYTER_TIMEOUT,
-    ENABLE_CODE_INTERPRETER,
-    CODE_INTERPRETER_ENGINE,
-    CODE_INTERPRETER_PROMPT_TEMPLATE,
-    CODE_INTERPRETER_JUPYTER_URL,
-    CODE_INTERPRETER_JUPYTER_AUTH,
-    CODE_INTERPRETER_JUPYTER_AUTH_TOKEN,
-    CODE_INTERPRETER_JUPYTER_AUTH_PASSWORD,
-    CODE_INTERPRETER_JUPYTER_TIMEOUT,
-    RAG_TEMPLATE,
-    RAG_ALLOWED_FILE_EXTENSIONS,
-    RAG_FILE_MAX_COUNT,
-    RAG_FILE_MAX_SIZE,
     FILE_IMAGE_COMPRESSION_WIDTH,
     FILE_IMAGE_COMPRESSION_HEIGHT,
-    MINERU_API_URL,
-    MINERU_API_TIMEOUT,
-    MINERU_PARAMS,
-    ENABLE_WEB_SEARCH,
     # WebUI
     WEBUI_AUTH,
     WEBUI_NAME,
@@ -172,7 +138,6 @@ from open_webui.config import (
     DEFAULT_GROUP_ID,
     PENDING_USER_OVERLAY_CONTENT,
     PENDING_USER_OVERLAY_TITLE,
-    DEFAULT_PROMPT_SUGGESTIONS,
     DEFAULT_MODELS,
     DEFAULT_PINNED_MODELS,
     MODEL_ORDER_LIST,
@@ -201,13 +166,6 @@ from open_webui.config import (
     ENABLE_ADMIN_ANALYTICS,
     BYPASS_ADMIN_ACCESS_CONTROL,
     ENABLE_ADMIN_EXPORT,
-    # Tasks
-    TASK_MODEL,
-    TASK_MODEL_EXTERNAL,
-    ENABLE_TITLE_GENERATION,
-    TITLE_GENERATION_PROMPT_TEMPLATE,
-    IMAGE_PROMPT_GENERATION_PROMPT_TEMPLATE,
-    TOOLS_FUNCTION_CALLING_PROMPT_TEMPLATE,
     AppConfig,
     reset_config,
     CREDIT_NO_CHARGE_EMPTY_RESPONSE,
@@ -230,7 +188,6 @@ from open_webui.env import (
     WEBSOCKET_REDIS_URL,
     GLOBAL_LOG_LEVEL,
     MAX_BODY_LOG_SIZE,
-    SAFE_MODE,
     VERSION,
     DEPLOYMENT_ID,
     INSTANCE_ID,
@@ -261,6 +218,10 @@ from open_webui.env import (
     WEBUI_ADMIN_NAME,
     ENABLE_EASTER_EGGS,
     LOG_FORMAT,
+    ENABLE_AGENT_RUNTIME,
+    AGENT_WORKSPACE_QUOTA_BYTES,
+    AGENT_USER_CPU_CORES,
+    AGENT_USER_MEMORY_BYTES,
 )
 
 from open_webui.utils.models import (
@@ -271,22 +232,12 @@ from open_webui.utils.models import (
 )
 from open_webui.utils.chat import (
     generate_chat_completion as chat_completion_handler,
-    chat_completed as chat_completed_handler,
 )
-from open_webui.utils.actions import chat_action as chat_action_handler
-from open_webui.utils.embeddings import generate_embeddings
 from open_webui.utils.middleware import (
     build_chat_response_context,
-    maybe_retry_agent_context_overflow,
     process_chat_payload,
     process_chat_response,
 )
-from open_webui.utils.tools import (
-    close_tool_http_session,
-    set_tool_servers,
-    set_terminal_servers,
-)
-
 from open_webui.utils.auth import (
     get_http_authorization_cred,
     decode_token,
@@ -295,32 +246,38 @@ from open_webui.utils.auth import (
     create_admin_user,
     create_token,
 )
-from open_webui.utils.plugin import install_tool_and_function_dependencies
 from open_webui.utils.oauth import (
-    get_oauth_client_info_with_dynamic_client_registration,
-    encrypt_data,
-    decrypt_data,
     OAuthManager,
-    OAuthClientManager,
-    OAuthClientInformationFull,
 )
 from open_webui.utils.security_headers import SecurityHeadersMiddleware
 from open_webui.utils.redis import get_redis_connection
 from open_webui.utils.agent_runtime import (
+    UnsupportedModelProtocol,
     attach_run_metadata,
     cancel_agent_run,
     enqueue_agent_run,
     finish_agent_run,
-    load_agent_resume_response,
-    load_agent_resume_request,
     load_agent_run_payload,
-    next_provider_step,
     prepare_agent_run,
-    record_provider_failed,
-    record_request_snapshot,
+    is_public_api_compat_path,
     should_use_agent_runtime,
 )
-from open_webui.utils.response import normalize_usage
+from open_webui.utils.harness_runtime import (
+    close_harness_http_sessions,
+    execute_harness_run,
+)
+from open_webui.utils.agent_terminal import close_agent_terminal_http_sessions
+from open_webui.routers.terminals import close_terminal_proxy_sessions
+from open_webui.utils.agent_api import agent_api_completion_response
+from open_webui.utils.local_agent_dispatch import (
+    enqueue_local_agent_run,
+    start_local_agent_dispatcher,
+    stop_local_agent_dispatcher,
+)
+from open_webui.utils.agent_warmup import (
+    stop_agent_runtime_warmups,
+)
+from open_webui.utils.legacy_api import is_removed_api_path
 
 from open_webui.tasks import (
     redis_task_command_listener,
@@ -337,10 +294,6 @@ from open_webui.utils.redis import get_sentinels_from_env
 
 
 from open_webui.constants import ERROR_MESSAGES
-
-if SAFE_MODE:
-    print("SAFE MODE ENABLED")
-    Functions.deactivate_all_functions()
 
 logging.basicConfig(stream=sys.stdout, level=GLOBAL_LOG_LEVEL)
 log = logging.getLogger(__name__)
@@ -399,11 +352,6 @@ async def lifespan(app: FastAPI):
             # Disable signup since we now have an admin
             app.state.config.ENABLE_SIGNUP = False
 
-    # This should be blocking (sync) so functions are not deactivated on first /get_models calls
-    # when the first user lands on the / route.
-    log.info("Installing external dependencies of functions and tools...")
-    install_tool_and_function_dependencies()
-
     app.state.redis = get_redis_connection(
         # Multi-worker chat tasks need the same Redis coordination used by
         # WebSocket sessions. Deployments historically configured only the
@@ -461,39 +409,16 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             log.warning(f"Failed to pre-fetch models at startup: {e}")
 
-    # Pre-fetch tool server specs so the first request doesn't pay the latency cost
-    if (
-        len(app.state.config.TOOL_SERVER_CONNECTIONS) > 0
-        or len(app.state.config.TERMINAL_SERVER_CONNECTIONS) > 0
-    ):
-        log.info("Initializing tool servers...")
-        try:
-            mock_request = Request(
-                {
-                    "type": "http",
-                    "asgi.version": "3.0",
-                    "asgi.spec_version": "2.0",
-                    "method": "GET",
-                    "path": "/internal",
-                    "query_string": b"",
-                    "headers": Headers({}).raw,
-                    "client": ("127.0.0.1", 12345),
-                    "server": ("127.0.0.1", 80),
-                    "scheme": "http",
-                    "app": app,
-                }
-            )
-            if app.state.config.TOOL_SERVER_CONNECTIONS:
-                await set_tool_servers(mock_request)
-                log.info(f"Initialized {len(app.state.TOOL_SERVERS)} tool server(s)")
-
-            if app.state.config.TERMINAL_SERVER_CONNECTIONS:
-                await set_terminal_servers(mock_request)
-                log.info(
-                    f"Initialized {len(app.state.TERMINAL_SERVERS)} terminal server(s)"
-                )
-        except Exception as e:
-            log.warning(f"Failed to initialize tool/terminal servers at startup: {e}")
+    # The unified candidate image can dispatch new runs directly in this
+    # process. PostgreSQL run state remains the recovery source; the local
+    # dispatcher removes the avoidable worker/HTTP hop from the hot path.
+    app.state.local_agent_dispatcher = await start_local_agent_dispatcher(app)
+    # New API writes consume logs asynchronously. Keep reconciliation driven by
+    # durable agent_usage rows so a browser disconnect or process restart
+    # cannot lose an authoritative settlement.
+    app.state.pending_relay_billing_reconcile = asyncio.create_task(
+        agents.periodic_pending_relay_billing_reconcile(app)
+    )
 
     yield
 
@@ -501,7 +426,21 @@ async def lifespan(app: FastAPI):
         app.state.redis_task_command_listener.cancel()
     if hasattr(app.state, "redis_task_heartbeat"):
         app.state.redis_task_heartbeat.cancel()
-    await close_tool_http_session()
+    if hasattr(app.state, "pending_relay_billing_reconcile"):
+        app.state.pending_relay_billing_reconcile.cancel()
+        try:
+            await app.state.pending_relay_billing_reconcile
+        except asyncio.CancelledError:
+            pass
+        except Exception:
+            log.exception("Pending New API billing worker stopped with an error")
+    await stop_local_agent_dispatcher(app)
+    await stop_agent_runtime_warmups()
+    await close_harness_http_sessions()
+    await close_terminal_proxy_sessions()
+    await close_agent_terminal_http_sessions()
+    await agents.close_relay_http_sessions()
+    await dsh_web.close_dsh_web_proxy_sessions()
 
 
 app = FastAPI(
@@ -515,10 +454,6 @@ app = FastAPI(
 # For Open WebUI OIDC/OAuth2
 oauth_manager = OAuthManager(app)
 app.state.oauth_manager = oauth_manager
-
-# For Integrations
-oauth_client_manager = OAuthClientManager(app)
-app.state.oauth_client_manager = oauth_client_manager
 
 app.state.instance_id = None
 app.state.config = AppConfig(
@@ -557,29 +492,11 @@ app.state.OPENAI_MODELS = {}
 
 ########################################
 #
-# TOOL SERVERS
-#
-########################################
-
-app.state.config.TOOL_SERVER_CONNECTIONS = TOOL_SERVER_CONNECTIONS
-app.state.TOOL_SERVERS = []
-
-########################################
-#
 # TERMINAL SERVER
 #
 ########################################
 
 app.state.config.TERMINAL_SERVER_CONNECTIONS = TERMINAL_SERVER_CONNECTIONS
-app.state.TERMINAL_SERVERS = []
-
-########################################
-#
-# DIRECT CONNECTIONS
-#
-########################################
-
-app.state.config.ENABLE_DIRECT_CONNECTIONS = ENABLE_DIRECT_CONNECTIONS
 
 ########################################
 #
@@ -627,7 +544,6 @@ app.state.config.DEFAULT_MODEL_METADATA = DEFAULT_MODEL_METADATA
 app.state.config.DEFAULT_MODEL_PARAMS = DEFAULT_MODEL_PARAMS
 
 
-app.state.config.DEFAULT_PROMPT_SUGGESTIONS = DEFAULT_PROMPT_SUGGESTIONS
 app.state.config.DEFAULT_USER_ROLE = DEFAULT_USER_ROLE
 app.state.config.DEFAULT_GROUP_ID = DEFAULT_GROUP_ID
 
@@ -641,16 +557,6 @@ app.state.config.BANNERS = WEBUI_BANNERS
 
 app.state.config.ENABLE_FOLDERS = ENABLE_FOLDERS
 app.state.config.ENABLE_USER_WEBHOOKS = ENABLE_USER_WEBHOOKS
-
-
-# Migrate legacy access_control → access_grants on boot
-from open_webui.utils.access_control import migrate_access_control
-
-connections = app.state.config.TOOL_SERVER_CONNECTIONS
-if any("access_control" in c.get("config", {}) for c in connections):
-    for connection in connections:
-        migrate_access_control(connection.get("config", {}))
-    app.state.config.TOOL_SERVER_CONNECTIONS = connections
 
 
 app.state.config.OAUTH_USERNAME_CLAIM = OAUTH_USERNAME_CLAIM
@@ -670,82 +576,9 @@ app.state.EXTERNAL_PWA_MANIFEST_URL = EXTERNAL_PWA_MANIFEST_URL
 
 app.state.USER_COUNT = None
 
-app.state.TOOLS = {}
-app.state.TOOL_CONTENTS = {}
-
-app.state.FUNCTIONS = {}
-app.state.FUNCTION_CONTENTS = {}
-
-########################################
-#
-# RETRIEVAL
-#
-########################################
-
-
-app.state.config.ALLOWED_FILE_EXTENSIONS = RAG_ALLOWED_FILE_EXTENSIONS
-app.state.config.FILE_MAX_SIZE = RAG_FILE_MAX_SIZE
-app.state.config.FILE_MAX_COUNT = RAG_FILE_MAX_COUNT
 app.state.config.FILE_IMAGE_COMPRESSION_WIDTH = FILE_IMAGE_COMPRESSION_WIDTH
 app.state.config.FILE_IMAGE_COMPRESSION_HEIGHT = FILE_IMAGE_COMPRESSION_HEIGHT
 
-app.state.config.MINERU_API_URL = MINERU_API_URL
-app.state.config.MINERU_API_TIMEOUT = MINERU_API_TIMEOUT
-app.state.config.MINERU_PARAMS = MINERU_PARAMS
-
-app.state.config.RAG_TEMPLATE = RAG_TEMPLATE
-
-app.state.config.ENABLE_WEB_SEARCH = ENABLE_WEB_SEARCH
-
-########################################
-#
-# CODE EXECUTION
-#
-########################################
-
-app.state.config.ENABLE_CODE_EXECUTION = ENABLE_CODE_EXECUTION
-app.state.config.CODE_EXECUTION_ENGINE = CODE_EXECUTION_ENGINE
-app.state.config.CODE_EXECUTION_JUPYTER_URL = CODE_EXECUTION_JUPYTER_URL
-app.state.config.CODE_EXECUTION_JUPYTER_AUTH = CODE_EXECUTION_JUPYTER_AUTH
-app.state.config.CODE_EXECUTION_JUPYTER_AUTH_TOKEN = CODE_EXECUTION_JUPYTER_AUTH_TOKEN
-app.state.config.CODE_EXECUTION_JUPYTER_AUTH_PASSWORD = (
-    CODE_EXECUTION_JUPYTER_AUTH_PASSWORD
-)
-app.state.config.CODE_EXECUTION_JUPYTER_TIMEOUT = CODE_EXECUTION_JUPYTER_TIMEOUT
-
-app.state.config.ENABLE_CODE_INTERPRETER = ENABLE_CODE_INTERPRETER
-app.state.config.CODE_INTERPRETER_ENGINE = CODE_INTERPRETER_ENGINE
-app.state.config.CODE_INTERPRETER_PROMPT_TEMPLATE = CODE_INTERPRETER_PROMPT_TEMPLATE
-
-app.state.config.CODE_INTERPRETER_JUPYTER_URL = CODE_INTERPRETER_JUPYTER_URL
-app.state.config.CODE_INTERPRETER_JUPYTER_AUTH = CODE_INTERPRETER_JUPYTER_AUTH
-app.state.config.CODE_INTERPRETER_JUPYTER_AUTH_TOKEN = (
-    CODE_INTERPRETER_JUPYTER_AUTH_TOKEN
-)
-app.state.config.CODE_INTERPRETER_JUPYTER_AUTH_PASSWORD = (
-    CODE_INTERPRETER_JUPYTER_AUTH_PASSWORD
-)
-app.state.config.CODE_INTERPRETER_JUPYTER_TIMEOUT = CODE_INTERPRETER_JUPYTER_TIMEOUT
-
-########################################
-#
-# TASKS
-#
-########################################
-
-
-app.state.config.TASK_MODEL = TASK_MODEL
-app.state.config.TASK_MODEL_EXTERNAL = TASK_MODEL_EXTERNAL
-app.state.config.ENABLE_TITLE_GENERATION = ENABLE_TITLE_GENERATION
-
-app.state.config.TITLE_GENERATION_PROMPT_TEMPLATE = TITLE_GENERATION_PROMPT_TEMPLATE
-app.state.config.IMAGE_PROMPT_GENERATION_PROMPT_TEMPLATE = (
-    IMAGE_PROMPT_GENERATION_PROMPT_TEMPLATE
-)
-
-app.state.config.TOOLS_FUNCTION_CALLING_PROMPT_TEMPLATE = (
-    TOOLS_FUNCTION_CALLING_PROMPT_TEMPLATE
-)
 ########################################
 # Usage
 ########################################
@@ -800,6 +633,19 @@ app.add_middleware(SecurityHeadersMiddleware)
 
 
 @app.middleware("http")
+async def reject_removed_capability_apis(request: Request, call_next):
+    # Without an explicit tombstone, the final SPA mount turns an unknown GET
+    # API path into ``200 text/html``.  Removed OpenWebUI tool/terminal APIs
+    # must remain unambiguously unavailable to old clients.
+    if is_removed_api_path(request.scope.get("path")):
+        return JSONResponse(
+            status_code=status.HTTP_404_NOT_FOUND,
+            content={"detail": "Not Found"},
+        )
+    return await call_next(request)
+
+
+@app.middleware("http")
 async def commit_session_after_request(request: Request, call_next):
     response = await call_next(request)
     # log.debug("Commit session after request")
@@ -827,10 +673,19 @@ async def check_url(request: Request, call_next):
             scheme="Bearer", credentials=request.cookies.get("token")
         )
 
-    # Fallback to x-api-key header for Anthropic Messages API routes
+    # Anthropic clients authenticate with x-api-key.  Translate it to the
+    # shared request credential for both the public Messages API and the
+    # WangH relay paths; the relay still validates its signed run claims
+    # after ordinary user authentication succeeds.
     if request.state.token is None and request.headers.get("x-api-key"):
         request_path = request.scope["path"]
-        if request_path in ("/api/message", "/api/v1/messages"):
+        if request_path in {
+            "/api/message",
+            "/api/v1/messages",
+            "/api/v1/responses",
+            "/api/v1/wanglab/agents/relay/messages",
+            "/api/v1/wanglab/agents/relay/v1/messages",
+        } or request_path.startswith("/api/v1/wanglab/agents/relay/runs/"):
             from fastapi.security import HTTPAuthorizationCredentials
 
             request.state.token = HTTPAuthorizationCredentials(
@@ -877,8 +732,6 @@ app.include_router(openai.router, prefix="/openai", tags=["openai"])
 
 app.include_router(tasks.router, prefix="/api/v1/tasks", tags=["tasks"])
 
-app.include_router(retrieval.router, prefix="/api/v1/retrieval", tags=["retrieval"])
-
 app.include_router(configs.router, prefix="/api/v1/configs", tags=["configs"])
 
 app.include_router(auths.router, prefix="/api/v1/auths", tags=["auths"])
@@ -893,19 +746,24 @@ app.include_router(chats.router, prefix="/api/v1/chats", tags=["chats"])
 
 
 app.include_router(models.router, prefix="/api/v1/models", tags=["models"])
-app.include_router(prompts.router, prefix="/api/v1/prompts", tags=["prompts"])
-app.include_router(tools.router, prefix="/api/v1/tools", tags=["tools"])
-app.include_router(skills.router, prefix="/api/v1/skills", tags=["skills"])
-
 app.include_router(folders.router, prefix="/api/v1/folders", tags=["folders"])
 app.include_router(groups.router, prefix="/api/v1/groups", tags=["groups"])
 app.include_router(files.router, prefix="/api/v1/files", tags=["files"])
-app.include_router(functions.router, prefix="/api/v1/functions", tags=["functions"])
 if ENABLE_ADMIN_ANALYTICS:
     app.include_router(analytics.router, prefix="/api/v1/analytics", tags=["analytics"])
 app.include_router(utils.router, prefix="/api/v1/utils", tags=["utils"])
-app.include_router(terminals.router, prefix="/api/v1/terminals", tags=["terminals"])
 app.include_router(agents.router, prefix="/api/v1/wanglab/agents", tags=["agents"])
+app.include_router(
+    dsh_web.router,
+    prefix=dsh_web.DSH_WEB_BASE_PATH,
+    tags=["wangh-dsh-web"],
+    include_in_schema=False,
+)
+app.include_router(
+    agent_files.router,
+    prefix="/api/v1/wanglab/agents/workspace",
+    tags=["agent-workspace"],
+)
 app.include_router(
     agent_runtime_router.router,
     prefix="/internal/v1",
@@ -1008,38 +866,6 @@ async def get_base_models(
     return {"data": models}
 
 
-##################################
-# Embeddings
-##################################
-
-
-@app.post("/api/embeddings")
-@app.post("/api/v1/embeddings")  # Experimental: Compatibility with OpenAI API
-async def embeddings(
-    request: Request, form_data: dict, user=Depends(get_verified_user)
-):
-    """
-    OpenAI-compatible embeddings endpoint.
-
-    This handler:
-      - Performs user/model checks and dispatches to the correct backend.
-      - Supports OpenAI-compatible providers.
-
-    Args:
-        request (Request): Request context.
-        form_data (dict): OpenAI-like payload (e.g., {"model": "...", "input": [...]})
-        user (UserModel): Authenticated user.
-
-    Returns:
-        dict: OpenAI-compatible embeddings response.
-    """
-    # Make sure models are loaded in app state
-    if not request.app.state.MODELS:
-        await get_all_models(request, user=user)
-    # Use generic dispatcher in utils.embeddings
-    return await generate_embeddings(request, form_data, user)
-
-
 async def _process_chat_request(
     request: Request,
     form_data: dict,
@@ -1053,78 +879,7 @@ async def _process_chat_request(
         form_data, metadata, events = await process_chat_payload(
             request, form_data, user, metadata, model
         )
-        if metadata.get("agent_run_id"):
-            record_request_snapshot(metadata, form_data)
-
-        provider_call = None
-        resume_request = metadata.pop("_agent_resume_request", None)
-        resume_response = metadata.pop("_agent_resume_response", None)
-        if resume_request:
-            runtime_metadata = form_data.get("metadata") or metadata
-            form_data = copy.deepcopy(resume_request["request"])
-            form_data["metadata"] = runtime_metadata
-            provider_call = (
-                resume_request["provider_call_id"],
-                int(resume_request["turn"]),
-                int(resume_request["step"]),
-            )
-            metadata["agent_turn"] = max(
-                int(metadata.get("agent_turn") or 1), provider_call[1]
-            )
-            metadata["agent_step"] = max(
-                int(metadata.get("agent_step") or 0), provider_call[2]
-            )
-            metadata["_agent_pending_provider_call"] = provider_call
-            resume_state = resume_request.get("resume_state") or {}
-            if isinstance(resume_state.get("output"), list):
-                metadata["_agent_resume_prior_output"] = copy.deepcopy(
-                    resume_state["output"]
-                )
-        elif resume_response:
-            metadata["_agent_replaying_provider"] = True
-            response = resume_response["response"]
-        elif metadata.get("agent_run_id"):
-            provider_call = next_provider_step(
-                metadata, purpose="chat", request_payload=form_data
-            )
-            metadata["_agent_pending_provider_call"] = provider_call
-        if not resume_response or resume_request:
-            try:
-                response = await chat_completion_handler(request, form_data, user)
-            except Exception as error:
-                retried = await maybe_retry_agent_context_overflow(
-                    request,
-                    error,
-                    form_data,
-                    user,
-                    metadata,
-                    model,
-                    provider_call,
-                )
-                if retried is not None:
-                    response, form_data, _ = retried
-                else:
-                    if provider_call:
-                        record_provider_failed(
-                            metadata,
-                            provider_call_id=provider_call[0],
-                            turn=provider_call[1],
-                            step=provider_call[2],
-                            error=str(error),
-                        )
-                    raise
-            else:
-                retried = await maybe_retry_agent_context_overflow(
-                    request,
-                    response,
-                    form_data,
-                    user,
-                    metadata,
-                    model,
-                    provider_call,
-                )
-                if retried is not None:
-                    response, form_data, _ = retried
+        response = await chat_completion_handler(request, form_data, user)
         if is_saved_chat_id(metadata.get("chat_id")) and metadata.get("message_id"):
             try:
                 Chats.upsert_message_to_chat_by_id_and_message_id(
@@ -1147,33 +902,17 @@ async def _process_chat_request(
             background_tasks,
             events,
         )
-        result = await process_chat_response(response, ctx)
-        if metadata.get("agent_run_id"):
-            finish_agent_run(metadata, "completed")
-        return result
+        return await process_chat_response(response, ctx)
     except asyncio.CancelledError:
         log.info("Chat processing was cancelled")
-        if metadata.get("agent_run_id"):
-            try:
-                finish_agent_run(metadata, "cancelled")
-            except AgentLeaseLost:
-                pass
         try:
             event_emitter = get_event_emitter(metadata)
             await asyncio.shield(event_emitter({"type": "chat:tasks:cancel"}))
         except Exception:
             pass
         raise
-    except AgentLeaseLost:
-        log.warning("Agent run lease was lost during chat processing")
-        raise
     except Exception as error:
         log.exception("Error processing chat payload")
-        if metadata.get("agent_run_id"):
-            try:
-                finish_agent_run(metadata, "failed", error={"message": str(error)})
-            except AgentLeaseLost:
-                pass
         if metadata.get("chat_id") and metadata.get("message_id"):
             try:
                 if is_saved_chat_id(metadata.get("chat_id")):
@@ -1195,16 +934,8 @@ async def _process_chat_request(
                 await event_emitter({"type": "chat:tasks:cancel"})
             except Exception:
                 pass
-        if metadata.get("agent_run_id"):
-            raise
         return None
     finally:
-        try:
-            if mcp_clients := metadata.get("mcp_clients"):
-                for client in reversed(mcp_clients.values()):
-                    await client.disconnect()
-        except Exception as error:
-            log.debug("Error cleaning up MCP clients: %s", error)
         try:
             if metadata.get("chat_id"):
                 event_emitter = get_event_emitter(metadata, update_db=False)
@@ -1222,54 +953,38 @@ async def _execute_agent_run(request: Request, run):
     if user is None:
         raise ValueError("Agent run user not found")
 
-    # Internal runtime authentication authorizes this endpoint only. Downstream
-    # session-authenticated tools must receive a short-lived identity for the
-    # actual run owner, not the runtime HMAC.
+    # The worker's HMAC is not a user identity. Harness receives a run-scoped
+    # user token for model relay and session-authenticated connections.
     request.state.token = HTTPAuthorizationCredentials(
         scheme="Bearer",
         credentials=create_token(
-            data={"id": user.id},
-            expires_delta=timedelta(minutes=15),
+            data={
+                "id": user.id,
+                "harness_relay": True,
+                "harness_search": True,
+                "agent_run_id": run.id,
+            },
         ),
     )
 
-    form_data = payload.get("form_data") or {}
     metadata = payload.get("metadata") or {}
-    metadata["_agent_cumulative_usage"] = normalize_usage(Agents.usage_totals(run.id))
-    resume_cursor = Agents.get_resume_cursor(run.id)
-    metadata["_agent_resume_request"] = load_agent_resume_request(
-        run.id, resume_cursor=resume_cursor
-    )
-    metadata["_agent_resume_response"] = load_agent_resume_response(
-        run.id, resume_cursor=resume_cursor
-    )
-    request.state.oauth_session_id = payload.get("oauth_session_id")
-    if not metadata.get("direct") and not request.app.state.MODELS:
+    if not request.app.state.MODELS:
         await get_all_models(request, user=user)
-    model = (
-        metadata.get("model")
-        if metadata.get("direct")
-        else request.app.state.MODELS.get(run.model_id)
-    )
+    model = request.app.state.MODELS.get(run.model_id)
     if not isinstance(model, dict):
         raise ValueError("Agent run model not found")
 
     attach_run_metadata(metadata, run)
-    form_data["metadata"] = metadata
     request.state.metadata = metadata
     request.state.agent_runtime_dispatch = True
-    if metadata.get("direct"):
-        request.state.direct = True
-        request.state.model = model
 
-    return await _process_chat_request(
-        request,
-        form_data,
-        user,
-        metadata,
-        model,
-        run.model_id,
-        payload.get("background_tasks") or {},
+    return await execute_harness_run(
+        request=request,
+        run=run,
+        user=user,
+        model=model,
+        payload=payload,
+        metadata=metadata,
     )
 
 
@@ -1285,36 +1000,51 @@ async def chat_completion(
 ):
     check_credit_by_user_id(user_id=user.id, form_data=form_data, request=request)
 
+    # These endpoints are the deliberately small public-API compatibility
+    # shim.  DSH's browser surface uses the chat route with a bound chat/session
+    # and does not pass through this branch.  Keep provider request fields
+    # untouched for the shim; model access and alias resolution remain WangH's
+    # control-plane responsibilities.
+    api_compat_path = is_public_api_compat_path(request.url.path)
+
     if not request.app.state.MODELS:
         await get_all_models(request, user=user)
 
     model_id = form_data.get("model", None)
+    provider_metadata = form_data.get("metadata")
     model_item = form_data.pop("model_item", {})
     tasks = form_data.pop("background_tasks", None)
+
+    if model_item.get("direct", False):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Direct Connections are not supported by Wanglab Harness",
+        )
+
+    if not api_compat_path:
+        for legacy_key in (
+            "filter_ids",
+            "skill_ids",
+            "tool_servers",
+            "terminal_id",
+            "features",
+            "variables",
+        ):
+            form_data.pop(legacy_key, None)
 
     metadata = {}
     try:
         model_info = None
-        if not model_item.get("direct", False):
-            if model_id not in request.app.state.MODELS:
-                raise Exception("Model not found")
+        if model_id not in request.app.state.MODELS:
+            raise Exception("Model not found")
 
-            model = request.app.state.MODELS[model_id]
-            model_info = Models.get_model_by_id(model_id)
+        model = request.app.state.MODELS[model_id]
+        model_info = Models.get_model_by_id(model_id)
 
-            # Check if user has access to the model
-            if not BYPASS_MODEL_ACCESS_CONTROL and (
-                user.role != "admin" or not BYPASS_ADMIN_ACCESS_CONTROL
-            ):
-                try:
-                    check_model_access(user, model, model_info=model_info)
-                except Exception as e:
-                    raise e
-        else:
-            model = model_item
-
-            request.state.direct = True
-            request.state.model = model
+        if not BYPASS_MODEL_ACCESS_CONTROL and (
+            user.role != "admin" or not BYPASS_ADMIN_ACCESS_CONTROL
+        ):
+            check_model_access(user, model, model_info=model_info)
 
         # Model params: global defaults as base, per-model overrides win
         default_model_params = (
@@ -1361,13 +1091,13 @@ async def chat_completion(
         reasoning_tags = form_data.get("params", {}).get("reasoning_tags")
 
         # Model Params
-        if model_info_params.get("stream_response") is not None:
+        if not api_compat_path and model_info_params.get("stream_response") is not None:
             form_data["stream"] = model_info_params.get("stream_response")
 
-        if model_info_params.get("stream_delta_chunk_size"):
+        if not api_compat_path and model_info_params.get("stream_delta_chunk_size"):
             stream_delta_chunk_size = model_info_params.get("stream_delta_chunk_size")
 
-        if model_info_params.get("reasoning_tags") is not None:
+        if not api_compat_path and model_info_params.get("reasoning_tags") is not None:
             reasoning_tags = model_info_params.get("reasoning_tags")
 
         metadata = {
@@ -1377,31 +1107,39 @@ async def chat_completion(
             "parent_message": form_data.pop("parent_message", None),
             "parent_message_id": form_data.pop("parent_id", None),
             "session_id": form_data.pop("session_id", None),
-            "filter_ids": form_data.pop("filter_ids", []),
-            "tool_ids": form_data.get("tool_ids", None),
-            "tool_servers": form_data.pop("tool_servers", None),
             "files": form_data.get("files", None),
-            "features": form_data.get("features", {}),
-            "variables": form_data.get("variables", {}),
+            "tool_ids": form_data.get("tool_ids") or [],
             "model": model,
-            "direct": model_item.get("direct", False),
             "params": {
                 "stream_delta_chunk_size": stream_delta_chunk_size,
                 "reasoning_tags": reasoning_tags,
-                "function_calling": (
-                    "native"
-                    if (
-                        form_data.get("params", {}).get("function_calling") == "native"
-                        or model_info_params.get("function_calling") == "native"
-                    )
-                    else "default"
-                ),
+                "function_calling": "default",
             },
         }
+        if provider_metadata is not None and provider_metadata is not metadata:
+            # ``metadata`` is reused by the legacy WebUI pipeline as an
+            # internal control object.  Retain an API caller's provider
+            # metadata separately so the encrypted compatibility snapshot can
+            # replay it without confusing WangH ownership fields with wire
+            # fields.
+            metadata["provider_metadata"] = provider_metadata
 
         if metadata.get("chat_id") and user:
             chat_id = metadata["chat_id"]
             await verify_chat_ownership(chat_id, user)
+
+            # Project binding is durable chat metadata, not a client-trusted
+            # completion field. Resolve it from the owned chat before the
+            # WangH runtime creates or resumes a DSH session. Admin access to
+            # another user's chat deliberately does not inherit that user's
+            # private project context.
+            if not (
+                chat_id.startswith("channel:")
+                or (user.role == "admin" and ENABLE_ADMIN_CHAT_ACCESS)
+            ):
+                bound_chat = Chats.get_chat_by_id(chat_id)
+                if bound_chat is not None and bound_chat.user_id == user.id:
+                    metadata["project_id"] = bound_chat.project_id
 
             if is_saved_chat_id(chat_id):
                 # Insert chat files from parent message if any
@@ -1433,28 +1171,51 @@ async def chat_completion(
         )
 
     effective_model_id = form_data.get("model") or model_id
+    api_request = api_compat_path or not (
+        metadata.get("chat_id")
+        and metadata.get("message_id")
+        and metadata.get("session_id")
+    )
     if should_use_agent_runtime(
         model=model,
         chat_id=metadata.get("chat_id"),
         message_id=metadata.get("message_id"),
     ) and not getattr(request.state, "agent_runtime_dispatch", False):
+        if not ENABLE_AGENT_RUNTIME:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=(
+                    "Wanglab Harness runtime is unavailable. "
+                    "Configure Redis and enable the Agent runtime."
+                ),
+            )
         run = None
         created = False
         try:
             run, created = prepare_agent_run(
                 user_id=user.id,
-                chat_id=metadata["chat_id"],
-                message_id=metadata["message_id"],
+                chat_id=metadata.get("chat_id"),
+                message_id=metadata.get("message_id"),
                 model_id=effective_model_id,
                 model=model,
                 form_data=form_data,
                 metadata=metadata,
-                background_tasks=tasks,
-                oauth_session_id=request.cookies.get("oauth_session_id"),
+                api_request=api_request,
             )
             attach_run_metadata(metadata, run)
             if created:
-                await enqueue_agent_run(request.app.state.redis, run.id)
+                # The candidate's local dispatcher owns fresh work. Writing
+                # the same run to Redis as well leaves an unconsumed queue
+                # entry because the Node worker is intentionally disabled.
+                # PostgreSQL remains the durable recovery source; use Redis
+                # only for deployments without the in-process dispatcher.
+                if (
+                    getattr(request.app.state, "local_agent_dispatcher", None)
+                    is not None
+                ):
+                    await enqueue_local_agent_run(request.app, run.id)
+                else:
+                    await enqueue_agent_run(request.app.state.redis, run.id)
         except AgentRunConflict as error:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
@@ -1463,6 +1224,14 @@ async def chat_completion(
                     "message": str(error),
                     "run_id": error.run_id,
                     "run_status": error.status,
+                },
+            ) from error
+        except UnsupportedModelProtocol as error:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail={
+                    "code": "unsupported_model_protocol",
+                    "message": str(error),
                 },
             ) from error
         except Exception as error:
@@ -1476,6 +1245,17 @@ async def chat_completion(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail=f"Agent runtime unavailable: {error}",
             ) from error
+
+        if api_request:
+            return await agent_api_completion_response(
+                request,
+                run,
+                model_id=effective_model_id,
+                stream=bool(form_data.get("stream")),
+                include_usage=bool(
+                    (form_data.get("stream_options") or {}).get("include_usage")
+                ),
+            )
 
         run_is_active = run.status in ACTIVE_RUN_STATUSES
         event_emitter = get_event_emitter(metadata, update_db=False)
@@ -1547,6 +1327,11 @@ from open_webui.utils.anthropic import (
     convert_openai_to_anthropic_response,
     openai_stream_to_anthropic_stream,
 )
+from open_webui.utils.responses_api import (
+    chat_response_to_responses,
+    chat_stream_to_responses,
+    responses_request_to_chat,
+)
 
 
 @app.post("/api/message")
@@ -1569,10 +1354,15 @@ async def generate_messages(
     Authentication: Supports both standard Authorization header and
     Anthropic's x-api-key header (via middleware translation).
     """
-    # Convert Anthropic payload to OpenAI format
+    # Convert only at the public compatibility boundary.  Keep the original
+    # provider envelope in the encrypted run snapshot as well: the DSH
+    # session.prompt shim cannot carry arbitrary role/content blocks, but a
+    # retry or audit must not lose Anthropic's thinking, cache, tool, or future
+    # extension fields while making that projection.
     requested_model = form_data.get("model", "")
 
     openai_payload = convert_anthropic_to_openai_payload(form_data)
+    openai_payload["_wangh_original_request"] = copy.deepcopy(form_data)
 
     # Route through the existing chat_completion handler
     response = await chat_completion(request, openai_payload, user)
@@ -1597,6 +1387,65 @@ async def generate_messages(
         return response
 
 
+@app.post("/api/v1/responses")
+async def generate_responses(
+    request: Request,
+    form_data: dict,
+    user=Depends(get_verified_user),
+):
+    """OpenAI Responses API boundary backed by the DSH agent runtime.
+
+    The runtime's durable transport is Chat Completions.  We convert only at
+    this public protocol boundary; provider calls and agent-loop semantics
+    remain in Wanglab Harness/DSH.  This also keeps response IDs and provider
+    usage available to the caller without introducing a second execution path.
+    """
+    previous_response_id = form_data.get("previous_response_id")
+    if previous_response_id is not None:
+        if not isinstance(previous_response_id, str) or not previous_response_id.strip():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail={
+                    "type": "invalid_request_error",
+                    "code": "invalid_previous_response_id",
+                    "message": "previous_response_id must be a non-empty string",
+                },
+            )
+        previous_run = Agents.get_run_by_message_id(
+            previous_response_id.strip(),
+            user_id=user.id,
+        )
+        if previous_run is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail={
+                    "type": "invalid_request_error",
+                    "code": "invalid_previous_response_id",
+                    "message": "previous_response_id was not issued for this user",
+                },
+            )
+    # Keep the exact Responses envelope alongside the compatibility projection
+    # so encrypted run payloads remain lossless across retries and recovery.
+    chat_payload = responses_request_to_chat(form_data)
+    chat_payload["_wangh_original_request"] = copy.deepcopy(form_data)
+    response = await chat_completion(request, chat_payload, user)
+    if isinstance(response, StreamingResponse):
+        return StreamingResponse(
+            chat_stream_to_responses(response.body_iterator, model=str(form_data.get("model") or "")),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
+    if isinstance(response, dict):
+        return chat_response_to_responses(response)
+    # Preserve HTTP errors from the runtime (JSONResponse/PlainTextResponse)
+    # rather than attempting to wrap them as successful Responses objects.
+    return response
+
+
 async def verify_chat_ownership(chat_id: str | None, user):
     if not chat_id:
         return
@@ -1608,48 +1457,6 @@ async def verify_chat_ownership(chat_id: str | None, user):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=ERROR_MESSAGES.DEFAULT(),
-        )
-
-
-@app.post("/api/chat/completed")
-async def chat_completed(
-    request: Request, form_data: dict, user=Depends(get_verified_user)
-):
-    await verify_chat_ownership(form_data.get("chat_id"), user)
-
-    try:
-        model_item = form_data.pop("model_item", {})
-
-        if model_item.get("direct", False):
-            request.state.direct = True
-            request.state.model = model_item
-
-        return await chat_completed_handler(request, form_data, user)
-    except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(e),
-        )
-
-
-@app.post("/api/chat/actions/{action_id}")
-async def chat_action(
-    request: Request, action_id: str, form_data: dict, user=Depends(get_verified_user)
-):
-    await verify_chat_ownership(form_data.get("chat_id"), user)
-
-    try:
-        model_item = form_data.pop("model_item", {})
-
-        if model_item.get("direct", False):
-            request.state.direct = True
-            request.state.model = model_item
-
-        return await chat_action_handler(request, action_id, form_data, user)
-    except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(e),
         )
 
 
@@ -1835,11 +1642,7 @@ async def get_app_config(request: Request):
             "enable_easter_eggs": ENABLE_EASTER_EGGS,
             **(
                 {
-                    "enable_direct_connections": app.state.config.ENABLE_DIRECT_CONNECTIONS,
                     "enable_folders": app.state.config.ENABLE_FOLDERS,
-                    "enable_web_search": app.state.config.ENABLE_WEB_SEARCH,
-                    "enable_code_execution": app.state.config.ENABLE_CODE_EXECUTION,
-                    "enable_code_interpreter": app.state.config.ENABLE_CODE_INTERPRETER,
                     "enable_user_webhooks": app.state.config.ENABLE_USER_WEBHOOKS,
                     "enable_admin_export": ENABLE_ADMIN_EXPORT,
                     "enable_admin_chat_access": ENABLE_ADMIN_CHAT_ACCESS,
@@ -1857,22 +1660,14 @@ async def get_app_config(request: Request):
             {
                 "default_models": app.state.config.DEFAULT_MODELS,
                 "default_pinned_models": app.state.config.DEFAULT_PINNED_MODELS,
-                "default_prompt_suggestions": app.state.config.DEFAULT_PROMPT_SUGGESTIONS,
                 "user_count": user_count,
-                "code": {
-                    "engine": app.state.config.CODE_EXECUTION_ENGINE,
-                    "interpreter_engine": app.state.config.CODE_INTERPRETER_ENGINE,
-                },
                 "agent": {
                     "enabled": ENABLE_AGENT_RUNTIME,
                     "workspace_quota_bytes": AGENT_WORKSPACE_QUOTA_BYTES,
                     "cpu_limit": AGENT_USER_CPU_CORES,
                     "memory_limit": AGENT_USER_MEMORY_BYTES,
-                    "auto_skills": AGENT_AUTO_SKILLS,
                 },
                 "file": {
-                    "max_size": app.state.config.FILE_MAX_SIZE,
-                    "max_count": app.state.config.FILE_MAX_COUNT,
                     "image_compression": {
                         "width": app.state.config.FILE_IMAGE_COMPRESSION_WIDTH,
                         "height": app.state.config.FILE_IMAGE_COMPRESSION_HEIGHT,
@@ -1990,30 +1785,6 @@ async def get_current_usage(user=Depends(get_verified_user)):
 ############################
 
 
-# Initialize OAuth client manager with any MCP tool servers using OAuth 2.1
-if len(app.state.config.TOOL_SERVER_CONNECTIONS) > 0:
-    for tool_server_connection in app.state.config.TOOL_SERVER_CONNECTIONS:
-        if tool_server_connection.get("type", "openapi") == "mcp":
-            server_id = tool_server_connection.get("info", {}).get("id")
-            auth_type = tool_server_connection.get("auth_type", "none")
-
-            if server_id and auth_type == "oauth_2.1":
-                oauth_client_info = tool_server_connection.get("info", {}).get(
-                    "oauth_client_info", ""
-                )
-
-                try:
-                    oauth_client_info = decrypt_data(oauth_client_info)
-                    app.state.oauth_client_manager.add_client(
-                        f"mcp:{server_id}",
-                        OAuthClientInformationFull(**oauth_client_info),
-                    )
-                except Exception as e:
-                    log.error(
-                        f"Error adding OAuth client for MCP tool server {server_id}: {e}"
-                    )
-                    pass
-
 try:
     if ENABLE_STAR_SESSIONS_MIDDLEWARE:
         redis_session_store = RedisStore(
@@ -2039,124 +1810,6 @@ except Exception as e:
         session_cookie="owui-session",
         same_site=WEBUI_SESSION_COOKIE_SAME_SITE,
         https_only=WEBUI_SESSION_COOKIE_SECURE,
-    )
-
-
-async def register_client(request, client_id: str) -> bool:
-    server_type, server_id = client_id.split(":", 1)
-
-    connection = None
-    connection_idx = None
-
-    for idx, conn in enumerate(request.app.state.config.TOOL_SERVER_CONNECTIONS or []):
-        if conn.get("type", "openapi") == server_type:
-            info = conn.get("info", {})
-            if info.get("id") == server_id:
-                connection = conn
-                connection_idx = idx
-                break
-
-    if connection is None or connection_idx is None:
-        log.warning(
-            f"Unable to locate MCP tool server configuration for client {client_id} during re-registration"
-        )
-        return False
-
-    server_url = connection.get("url")
-    oauth_server_key = (connection.get("config") or {}).get("oauth_server_key")
-
-    try:
-        oauth_client_info = (
-            await get_oauth_client_info_with_dynamic_client_registration(
-                request,
-                client_id,
-                server_url,
-                oauth_server_key,
-            )
-        )
-    except Exception as e:
-        log.error(f"Dynamic client re-registration failed for {client_id}: {e}")
-        return False
-
-    try:
-        request.app.state.config.TOOL_SERVER_CONNECTIONS[connection_idx] = {
-            **connection,
-            "info": {
-                **connection.get("info", {}),
-                "oauth_client_info": encrypt_data(
-                    oauth_client_info.model_dump(mode="json")
-                ),
-            },
-        }
-    except Exception as e:
-        log.error(
-            f"Failed to persist updated OAuth client info for tool server {client_id}: {e}"
-        )
-        return False
-
-    oauth_client_manager.remove_client(client_id)
-    oauth_client_manager.add_client(client_id, oauth_client_info)
-    log.info(f"Re-registered OAuth client {client_id} for tool server")
-    return True
-
-
-@app.get("/oauth/clients/{client_id}/authorize")
-async def oauth_client_authorize(
-    client_id: str,
-    request: Request,
-    response: Response,
-    user=Depends(get_verified_user),
-):
-    # ensure_valid_client_registration
-    client = oauth_client_manager.get_client(client_id)
-    client_info = oauth_client_manager.get_client_info(client_id)
-    if client is None or client_info is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND)
-
-    if not await oauth_client_manager._preflight_authorization_url(client, client_info):
-        log.info(
-            "Detected invalid OAuth client %s; attempting re-registration",
-            client_id,
-        )
-
-        registered = await register_client(request, client_id)
-        if not registered:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Failed to re-register OAuth client",
-            )
-
-        client = oauth_client_manager.get_client(client_id)
-        client_info = oauth_client_manager.get_client_info(client_id)
-        if client is None or client_info is None:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="OAuth client unavailable after re-registration",
-            )
-
-        if not await oauth_client_manager._preflight_authorization_url(
-            client, client_info
-        ):
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="OAuth client registration is still invalid after re-registration",
-            )
-
-    return await oauth_client_manager.handle_authorize(request, client_id=client_id)
-
-
-@app.get("/oauth/clients/{client_id}/callback")
-async def oauth_client_callback(
-    client_id: str,
-    request: Request,
-    response: Response,
-    user=Depends(get_verified_user),
-):
-    return await oauth_client_manager.handle_callback(
-        request,
-        client_id=client_id,
-        user_id=user.id if user else None,
-        response=response,
     )
 
 

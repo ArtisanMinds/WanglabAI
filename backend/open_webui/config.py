@@ -33,13 +33,6 @@ from open_webui.env import (
     WEBUI_AUTH,
     WEBUI_FAVICON_URL,
     WEBUI_NAME,
-    ENABLE_AGENT_RUNTIME,
-    AGENT_DEFAULT_TERMINAL_ID,
-    AGENT_TERMINAL_POLICY_ID,
-    AGENT_WORKSPACE_QUOTA_BYTES,
-    AGENT_USER_CPU_CORES,
-    AGENT_USER_MEMORY_BYTES,
-    AGENT_AUTO_SKILLS,
     log,
 )
 from open_webui.internal.db import Base, get_db
@@ -119,12 +112,32 @@ DEFAULT_CONFIG = {
 
 
 def get_config_entry():
-    with get_db() as db:
-        config_entry = db.query(Config).order_by(Config.id.desc()).first()
-        if config_entry:
-            return copy.deepcopy(config_entry.data), config_entry.version
+    """Load the latest persisted config, tolerating an un-migrated database.
 
-        return copy.deepcopy(DEFAULT_CONFIG), 0
+    A few legitimate startup paths (notably an isolated test database and the
+    first candidate boot before migrations have run) intentionally disable
+    migrations.  Importing the configuration module must still be possible in
+    that state; otherwise a missing ``config`` table leaves the module
+    half-initialised and a subsequent import raises SQLAlchemy's duplicate
+    table error.  Restrict the fallback to migration-disabled operation so a
+    production migration/database failure remains visible.
+    """
+    try:
+        with get_db() as db:
+            config_entry = db.query(Config).order_by(Config.id.desc()).first()
+            if config_entry:
+                return copy.deepcopy(config_entry.data), config_entry.version
+    except OperationalError as error:
+        if not ENABLE_DB_MIGRATIONS:
+            log.debug(
+                "Config table is not available while database migrations are disabled; "
+                "using default configuration: %s",
+                error,
+            )
+        else:
+            raise
+
+    return copy.deepcopy(DEFAULT_CONFIG), 0
 
 
 def get_config():
@@ -1000,16 +1013,6 @@ CACHE_DIR = DATA_DIR / "cache"
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
 ####################################
-# DIRECT CONNECTIONS
-####################################
-
-ENABLE_DIRECT_CONNECTIONS = PersistentConfig(
-    "ENABLE_DIRECT_CONNECTIONS",
-    "direct.enable",
-    os.environ.get("ENABLE_DIRECT_CONNECTIONS", "False").lower() == "true",
-)
-
-####################################
 # OPENAI_API
 ####################################
 
@@ -1080,24 +1083,6 @@ ENABLE_BASE_MODELS_CACHE = PersistentConfig(
 )
 
 ####################################
-# TOOL_SERVERS
-####################################
-
-try:
-    tool_server_connections = json.loads(
-        os.environ.get("TOOL_SERVER_CONNECTIONS", "[]")
-    )
-except Exception as e:
-    log.exception(f"Error loading TOOL_SERVER_CONNECTIONS: {e}")
-    tool_server_connections = []
-
-TOOL_SERVER_CONNECTIONS = PersistentConfig(
-    "TOOL_SERVER_CONNECTIONS",
-    "tool_server.connections",
-    tool_server_connections,
-)
-
-####################################
 # TERMINAL_SERVER
 ####################################
 
@@ -1153,50 +1138,6 @@ DEFAULT_PINNED_MODELS = PersistentConfig(
 )
 
 try:
-    default_prompt_suggestions = json.loads(
-        os.environ.get("DEFAULT_PROMPT_SUGGESTIONS", "[]")
-    )
-except Exception as e:
-    log.exception(f"Error loading DEFAULT_PROMPT_SUGGESTIONS: {e}")
-    default_prompt_suggestions = []
-if default_prompt_suggestions == []:
-    default_prompt_suggestions = [
-        {
-            "title": ["Help me study", "vocabulary for a college entrance exam"],
-            "content": "Help me study vocabulary: write a sentence for me to fill in the blank, and I'll try to pick the correct option.",
-        },
-        {
-            "title": ["Give me ideas", "for what to do with my kids' art"],
-            "content": "What are 5 creative things I could do with my kids' art? I don't want to throw them away, but it's also so much clutter.",
-        },
-        {
-            "title": ["Tell me a fun fact", "about the Roman Empire"],
-            "content": "Tell me a random fun fact about the Roman Empire",
-        },
-        {
-            "title": ["Show me a code snippet", "of a website's sticky header"],
-            "content": "Show me a code snippet of a website's sticky header in CSS and JavaScript.",
-        },
-        {
-            "title": [
-                "Explain options trading",
-                "if I'm familiar with buying and selling stocks",
-            ],
-            "content": "Explain options trading in simple terms if I'm familiar with buying and selling stocks.",
-        },
-        {
-            "title": ["Overcome procrastination", "give me tips"],
-            "content": "Could you start by asking me about instances when I procrastinate the most and then give me some suggestions to overcome it?",
-        },
-    ]
-
-DEFAULT_PROMPT_SUGGESTIONS = PersistentConfig(
-    "DEFAULT_PROMPT_SUGGESTIONS",
-    "ui.prompt_suggestions",
-    default_prompt_suggestions,
-)
-
-try:
     model_order_list = json.loads(os.getenv("MODEL_ORDER_LIST", "[]"))
 except Exception as e:
     log.exception(f"Error loading MODEL_ORDER_LIST: {e}")
@@ -1249,20 +1190,6 @@ USER_PERMISSIONS_WORKSPACE_MODELS_ACCESS = (
     == "true"
 )
 
-USER_PERMISSIONS_WORKSPACE_PROMPTS_ACCESS = (
-    os.environ.get("USER_PERMISSIONS_WORKSPACE_PROMPTS_ACCESS", "False").lower()
-    == "true"
-)
-
-USER_PERMISSIONS_WORKSPACE_TOOLS_ACCESS = (
-    os.environ.get("USER_PERMISSIONS_WORKSPACE_TOOLS_ACCESS", "False").lower() == "true"
-)
-
-USER_PERMISSIONS_WORKSPACE_SKILLS_ACCESS = (
-    os.environ.get("USER_PERMISSIONS_WORKSPACE_SKILLS_ACCESS", "False").lower()
-    == "true"
-)
-
 USER_PERMISSIONS_WORKSPACE_MODELS_IMPORT = (
     os.environ.get("USER_PERMISSIONS_WORKSPACE_MODELS_IMPORT", "False").lower()
     == "true"
@@ -1271,24 +1198,6 @@ USER_PERMISSIONS_WORKSPACE_MODELS_IMPORT = (
 USER_PERMISSIONS_WORKSPACE_MODELS_EXPORT = (
     os.environ.get("USER_PERMISSIONS_WORKSPACE_MODELS_EXPORT", "False").lower()
     == "true"
-)
-
-USER_PERMISSIONS_WORKSPACE_PROMPTS_IMPORT = (
-    os.environ.get("USER_PERMISSIONS_WORKSPACE_PROMPTS_IMPORT", "False").lower()
-    == "true"
-)
-
-USER_PERMISSIONS_WORKSPACE_PROMPTS_EXPORT = (
-    os.environ.get("USER_PERMISSIONS_WORKSPACE_PROMPTS_EXPORT", "False").lower()
-    == "true"
-)
-
-USER_PERMISSIONS_WORKSPACE_TOOLS_IMPORT = (
-    os.environ.get("USER_PERMISSIONS_WORKSPACE_TOOLS_IMPORT", "False").lower() == "true"
-)
-
-USER_PERMISSIONS_WORKSPACE_TOOLS_EXPORT = (
-    os.environ.get("USER_PERMISSIONS_WORKSPACE_TOOLS_EXPORT", "False").lower() == "true"
 )
 
 USER_PERMISSIONS_WORKSPACE_MODELS_ALLOW_SHARING = (
@@ -1303,42 +1212,6 @@ USER_PERMISSIONS_WORKSPACE_MODELS_ALLOW_PUBLIC_SHARING = (
     == "true"
 )
 
-USER_PERMISSIONS_WORKSPACE_PROMPTS_ALLOW_SHARING = (
-    os.environ.get("USER_PERMISSIONS_WORKSPACE_PROMPTS_ALLOW_SHARING", "False").lower()
-    == "true"
-)
-
-USER_PERMISSIONS_WORKSPACE_PROMPTS_ALLOW_PUBLIC_SHARING = (
-    os.environ.get(
-        "USER_PERMISSIONS_WORKSPACE_PROMPTS_ALLOW_PUBLIC_SHARING", "False"
-    ).lower()
-    == "true"
-)
-
-USER_PERMISSIONS_WORKSPACE_TOOLS_ALLOW_SHARING = (
-    os.environ.get("USER_PERMISSIONS_WORKSPACE_TOOLS_ALLOW_SHARING", "False").lower()
-    == "true"
-)
-
-USER_PERMISSIONS_WORKSPACE_TOOLS_ALLOW_PUBLIC_SHARING = (
-    os.environ.get(
-        "USER_PERMISSIONS_WORKSPACE_TOOLS_ALLOW_PUBLIC_SHARING", "False"
-    ).lower()
-    == "true"
-)
-
-USER_PERMISSIONS_WORKSPACE_SKILLS_ALLOW_SHARING = (
-    os.environ.get("USER_PERMISSIONS_WORKSPACE_SKILLS_ALLOW_SHARING", "False").lower()
-    == "true"
-)
-
-USER_PERMISSIONS_WORKSPACE_SKILLS_ALLOW_PUBLIC_SHARING = (
-    os.environ.get(
-        "USER_PERMISSIONS_WORKSPACE_SKILLS_ALLOW_PUBLIC_SHARING", "False"
-    ).lower()
-    == "true"
-)
-
 USER_PERMISSIONS_ACCESS_GRANTS_ALLOW_USERS = (
     os.environ.get("USER_PERMISSIONS_ACCESS_GRANTS_ALLOW_USERS", "True").lower()
     == "true"
@@ -1348,20 +1221,8 @@ USER_PERMISSIONS_CHAT_CONTROLS = (
     os.environ.get("USER_PERMISSIONS_CHAT_CONTROLS", "True").lower() == "true"
 )
 
-USER_PERMISSIONS_CHAT_VALVES = (
-    os.environ.get("USER_PERMISSIONS_CHAT_VALVES", "True").lower() == "true"
-)
-
-USER_PERMISSIONS_CHAT_SYSTEM_PROMPT = (
-    os.environ.get("USER_PERMISSIONS_CHAT_SYSTEM_PROMPT", "True").lower() == "true"
-)
-
 USER_PERMISSIONS_CHAT_PARAMS = (
     os.environ.get("USER_PERMISSIONS_CHAT_PARAMS", "True").lower() == "true"
-)
-
-USER_PERMISSIONS_CHAT_FILE_UPLOAD = (
-    os.environ.get("USER_PERMISSIONS_CHAT_FILE_UPLOAD", "True").lower() == "true"
 )
 
 USER_PERMISSIONS_CHAT_DELETE = (
@@ -1394,20 +1255,6 @@ USER_PERMISSIONS_CHAT_MULTIPLE_MODELS = (
     os.environ.get("USER_PERMISSIONS_CHAT_MULTIPLE_MODELS", "True").lower() == "true"
 )
 
-USER_PERMISSIONS_FEATURES_DIRECT_TOOL_SERVERS = (
-    os.environ.get("USER_PERMISSIONS_FEATURES_DIRECT_TOOL_SERVERS", "False").lower()
-    == "true"
-)
-
-USER_PERMISSIONS_FEATURES_WEB_SEARCH = (
-    os.environ.get("USER_PERMISSIONS_FEATURES_WEB_SEARCH", "True").lower() == "true"
-)
-
-USER_PERMISSIONS_FEATURES_CODE_INTERPRETER = (
-    os.environ.get("USER_PERMISSIONS_FEATURES_CODE_INTERPRETER", "True").lower()
-    == "true"
-)
-
 USER_PERMISSIONS_FEATURES_FOLDERS = (
     os.environ.get("USER_PERMISSIONS_FEATURES_FOLDERS", "True").lower() == "true"
 )
@@ -1423,35 +1270,19 @@ USER_PERMISSIONS_SETTINGS_INTERFACE = (
 DEFAULT_USER_PERMISSIONS = {
     "workspace": {
         "models": USER_PERMISSIONS_WORKSPACE_MODELS_ACCESS,
-        "prompts": USER_PERMISSIONS_WORKSPACE_PROMPTS_ACCESS,
-        "tools": USER_PERMISSIONS_WORKSPACE_TOOLS_ACCESS,
-        "skills": USER_PERMISSIONS_WORKSPACE_SKILLS_ACCESS,
         "models_import": USER_PERMISSIONS_WORKSPACE_MODELS_IMPORT,
         "models_export": USER_PERMISSIONS_WORKSPACE_MODELS_EXPORT,
-        "prompts_import": USER_PERMISSIONS_WORKSPACE_PROMPTS_IMPORT,
-        "prompts_export": USER_PERMISSIONS_WORKSPACE_PROMPTS_EXPORT,
-        "tools_import": USER_PERMISSIONS_WORKSPACE_TOOLS_IMPORT,
-        "tools_export": USER_PERMISSIONS_WORKSPACE_TOOLS_EXPORT,
     },
     "sharing": {
         "models": USER_PERMISSIONS_WORKSPACE_MODELS_ALLOW_SHARING,
         "public_models": USER_PERMISSIONS_WORKSPACE_MODELS_ALLOW_PUBLIC_SHARING,
-        "prompts": USER_PERMISSIONS_WORKSPACE_PROMPTS_ALLOW_SHARING,
-        "public_prompts": USER_PERMISSIONS_WORKSPACE_PROMPTS_ALLOW_PUBLIC_SHARING,
-        "tools": USER_PERMISSIONS_WORKSPACE_TOOLS_ALLOW_SHARING,
-        "public_tools": USER_PERMISSIONS_WORKSPACE_TOOLS_ALLOW_PUBLIC_SHARING,
-        "skills": USER_PERMISSIONS_WORKSPACE_SKILLS_ALLOW_SHARING,
-        "public_skills": USER_PERMISSIONS_WORKSPACE_SKILLS_ALLOW_PUBLIC_SHARING,
     },
     "access_grants": {
         "allow_users": USER_PERMISSIONS_ACCESS_GRANTS_ALLOW_USERS,
     },
     "chat": {
         "controls": USER_PERMISSIONS_CHAT_CONTROLS,
-        "valves": USER_PERMISSIONS_CHAT_VALVES,
-        "system_prompt": USER_PERMISSIONS_CHAT_SYSTEM_PROMPT,
         "params": USER_PERMISSIONS_CHAT_PARAMS,
-        "file_upload": USER_PERMISSIONS_CHAT_FILE_UPLOAD,
         "delete": USER_PERMISSIONS_CHAT_DELETE,
         "delete_message": USER_PERMISSIONS_CHAT_DELETE_MESSAGE,
         "regenerate_response": USER_PERMISSIONS_CHAT_REGENERATE_RESPONSE,
@@ -1464,10 +1295,6 @@ DEFAULT_USER_PERMISSIONS = {
         # General features
         "api_keys": USER_PERMISSIONS_FEATURES_API_KEYS,
         "folders": USER_PERMISSIONS_FEATURES_FOLDERS,
-        "direct_tool_servers": USER_PERMISSIONS_FEATURES_DIRECT_TOOL_SERVERS,
-        # Chat features
-        "web_search": USER_PERMISSIONS_FEATURES_WEB_SEARCH,
-        "code_interpreter": USER_PERMISSIONS_FEATURES_CODE_INTERPRETER,
     },
     "settings": {
         "interface": USER_PERMISSIONS_SETTINGS_INTERFACE,
@@ -1600,294 +1427,8 @@ ADMIN_EMAIL = PersistentConfig(
 )
 
 ####################################
-# TASKS
+# Display Attachments
 ####################################
-
-
-TASK_MODEL = PersistentConfig(
-    "TASK_MODEL",
-    "task.model.default",
-    os.environ.get("TASK_MODEL", ""),
-)
-
-TASK_MODEL_EXTERNAL = PersistentConfig(
-    "TASK_MODEL_EXTERNAL",
-    "task.model.external",
-    os.environ.get("TASK_MODEL_EXTERNAL", ""),
-)
-
-TITLE_GENERATION_PROMPT_TEMPLATE = PersistentConfig(
-    "TITLE_GENERATION_PROMPT_TEMPLATE",
-    "task.title.prompt_template",
-    os.environ.get("TITLE_GENERATION_PROMPT_TEMPLATE", ""),
-)
-
-DEFAULT_TITLE_GENERATION_PROMPT_TEMPLATE = """### Task:
-Generate a concise, 3-5 word title with an emoji summarizing the chat history.
-### Guidelines:
-- The title should clearly represent the main theme or subject of the conversation.
-- Use emojis that enhance understanding of the topic, but avoid quotation marks or special formatting.
-- Write the title in the chat's primary language; default to English if multilingual.
-- Prioritize accuracy over excessive creativity; keep it clear and simple.
-- Your entire response must consist solely of the JSON object, without any introductory or concluding text.
-- The output must be a single, raw JSON object, without any markdown code fences or other encapsulating text.
-- Ensure no conversational text, affirmations, or explanations precede or follow the raw JSON output, as this will cause direct parsing failure.
-### Output:
-JSON format: { "title": "your concise title here" }
-### Examples:
-- { "title": "📉 Stock Market Trends" },
-- { "title": "🍪 Perfect Chocolate Chip Recipe" },
-- { "title": "Evolution of Music Streaming" },
-- { "title": "Remote Work Productivity Tips" },
-- { "title": "Artificial Intelligence in Healthcare" },
-- { "title": "🎮 Video Game Development Insights" }
-### Chat History:
-<chat_history>
-{{MESSAGES:END:2}}
-</chat_history>"""
-
-IMAGE_PROMPT_GENERATION_PROMPT_TEMPLATE = PersistentConfig(
-    "IMAGE_PROMPT_GENERATION_PROMPT_TEMPLATE",
-    "task.image.prompt_template",
-    os.environ.get("IMAGE_PROMPT_GENERATION_PROMPT_TEMPLATE", ""),
-)
-
-DEFAULT_IMAGE_PROMPT_GENERATION_PROMPT_TEMPLATE = """### Task:
-Generate a detailed prompt for am image generation task based on the given language and context. Describe the image as if you were explaining it to someone who cannot see it. Include relevant details, colors, shapes, and any other important elements.
-
-### Guidelines:
-- Be descriptive and detailed, focusing on the most important aspects of the image.
-- Avoid making assumptions or adding information not present in the image.
-- Use the chat's primary language; default to English if multilingual.
-- If the image is too complex, focus on the most prominent elements.
-
-### Output:
-Strictly return in JSON format:
-{
-    "prompt": "Your detailed description here."
-}
-
-### Chat History:
-<chat_history>
-{{MESSAGES:END:6}}
-</chat_history>"""
-
-ENABLE_TITLE_GENERATION = PersistentConfig(
-    "ENABLE_TITLE_GENERATION",
-    "task.title.enable",
-    os.environ.get("ENABLE_TITLE_GENERATION", "True").lower() == "true",
-)
-
-TOOLS_FUNCTION_CALLING_PROMPT_TEMPLATE = PersistentConfig(
-    "TOOLS_FUNCTION_CALLING_PROMPT_TEMPLATE",
-    "task.tools.prompt_template",
-    os.environ.get("TOOLS_FUNCTION_CALLING_PROMPT_TEMPLATE", ""),
-)
-
-DEFAULT_TOOLS_FUNCTION_CALLING_PROMPT_TEMPLATE = """Available Tools: {{TOOLS}}
-
-Your task is to choose and return the correct tool(s) from the list of available tools based on the query. Follow these guidelines:
-
-- Return only the JSON object, without any additional text or explanation.
-
-- If no tools match the query, return an empty array:
-   {
-     "tool_calls": []
-   }
-
-- If one or more tools match the query, construct a JSON response containing a "tool_calls" array with objects that include:
-   - "name": The tool's name.
-   - "parameters": A dictionary of required parameters and their corresponding values.
-
-The format for the JSON response is strictly:
-{
-  "tool_calls": [
-    {"name": "toolName1", "parameters": {"key1": "value1"}},
-    {"name": "toolName2", "parameters": {"key2": "value2"}}
-  ]
-}"""
-
-DEFAULT_EMOJI_GENERATION_PROMPT_TEMPLATE = """Your task is to reflect the speaker's likely facial expression through a fitting emoji. Interpret emotions from the message and reflect their facial expression using fitting, diverse emojis (e.g., 😊, 😢, 😡, 😱).
-
-Message: ```{{prompt}}```"""
-
-DEFAULT_MOA_GENERATION_PROMPT_TEMPLATE = """You have been provided with a set of responses from various models to the latest user query: "{{prompt}}"
-
-Your task is to synthesize these responses into a single, high-quality response. It is crucial to critically evaluate the information provided in these responses, recognizing that some of it may be biased or incorrect. Your response should not simply replicate the given answers but should offer a refined, accurate, and comprehensive reply to the instruction. Ensure your response is well-structured, coherent, and adheres to the highest standards of accuracy and reliability.
-
-Responses from models: {{responses}}"""
-
-####################################
-# Code Interpreter
-####################################
-
-ENABLE_CODE_EXECUTION = PersistentConfig(
-    "ENABLE_CODE_EXECUTION",
-    "code_execution.enable",
-    os.environ.get("ENABLE_CODE_EXECUTION", "True").lower() == "true",
-)
-
-CODE_EXECUTION_ENGINE = PersistentConfig(
-    "CODE_EXECUTION_ENGINE",
-    "code_execution.engine",
-    os.environ.get("CODE_EXECUTION_ENGINE", "pyodide"),
-)
-
-CODE_EXECUTION_JUPYTER_URL = PersistentConfig(
-    "CODE_EXECUTION_JUPYTER_URL",
-    "code_execution.jupyter.url",
-    os.environ.get("CODE_EXECUTION_JUPYTER_URL", ""),
-)
-
-CODE_EXECUTION_JUPYTER_AUTH = PersistentConfig(
-    "CODE_EXECUTION_JUPYTER_AUTH",
-    "code_execution.jupyter.auth",
-    os.environ.get("CODE_EXECUTION_JUPYTER_AUTH", ""),
-)
-
-CODE_EXECUTION_JUPYTER_AUTH_TOKEN = PersistentConfig(
-    "CODE_EXECUTION_JUPYTER_AUTH_TOKEN",
-    "code_execution.jupyter.auth_token",
-    os.environ.get("CODE_EXECUTION_JUPYTER_AUTH_TOKEN", ""),
-)
-
-CODE_EXECUTION_JUPYTER_AUTH_PASSWORD = PersistentConfig(
-    "CODE_EXECUTION_JUPYTER_AUTH_PASSWORD",
-    "code_execution.jupyter.auth_password",
-    os.environ.get("CODE_EXECUTION_JUPYTER_AUTH_PASSWORD", ""),
-)
-
-CODE_EXECUTION_JUPYTER_TIMEOUT = PersistentConfig(
-    "CODE_EXECUTION_JUPYTER_TIMEOUT",
-    "code_execution.jupyter.timeout",
-    int(os.environ.get("CODE_EXECUTION_JUPYTER_TIMEOUT", "60")),
-)
-
-ENABLE_CODE_INTERPRETER = PersistentConfig(
-    "ENABLE_CODE_INTERPRETER",
-    "code_interpreter.enable",
-    os.environ.get("ENABLE_CODE_INTERPRETER", "True").lower() == "true",
-)
-
-CODE_INTERPRETER_ENGINE = PersistentConfig(
-    "CODE_INTERPRETER_ENGINE",
-    "code_interpreter.engine",
-    os.environ.get("CODE_INTERPRETER_ENGINE", "pyodide"),
-)
-
-CODE_INTERPRETER_PROMPT_TEMPLATE = PersistentConfig(
-    "CODE_INTERPRETER_PROMPT_TEMPLATE",
-    "code_interpreter.prompt_template",
-    os.environ.get("CODE_INTERPRETER_PROMPT_TEMPLATE", ""),
-)
-
-CODE_INTERPRETER_JUPYTER_URL = PersistentConfig(
-    "CODE_INTERPRETER_JUPYTER_URL",
-    "code_interpreter.jupyter.url",
-    os.environ.get(
-        "CODE_INTERPRETER_JUPYTER_URL", os.environ.get("CODE_EXECUTION_JUPYTER_URL", "")
-    ),
-)
-
-CODE_INTERPRETER_JUPYTER_AUTH = PersistentConfig(
-    "CODE_INTERPRETER_JUPYTER_AUTH",
-    "code_interpreter.jupyter.auth",
-    os.environ.get(
-        "CODE_INTERPRETER_JUPYTER_AUTH",
-        os.environ.get("CODE_EXECUTION_JUPYTER_AUTH", ""),
-    ),
-)
-
-CODE_INTERPRETER_JUPYTER_AUTH_TOKEN = PersistentConfig(
-    "CODE_INTERPRETER_JUPYTER_AUTH_TOKEN",
-    "code_interpreter.jupyter.auth_token",
-    os.environ.get(
-        "CODE_INTERPRETER_JUPYTER_AUTH_TOKEN",
-        os.environ.get("CODE_EXECUTION_JUPYTER_AUTH_TOKEN", ""),
-    ),
-)
-
-CODE_INTERPRETER_JUPYTER_AUTH_PASSWORD = PersistentConfig(
-    "CODE_INTERPRETER_JUPYTER_AUTH_PASSWORD",
-    "code_interpreter.jupyter.auth_password",
-    os.environ.get(
-        "CODE_INTERPRETER_JUPYTER_AUTH_PASSWORD",
-        os.environ.get("CODE_EXECUTION_JUPYTER_AUTH_PASSWORD", ""),
-    ),
-)
-
-CODE_INTERPRETER_JUPYTER_TIMEOUT = PersistentConfig(
-    "CODE_INTERPRETER_JUPYTER_TIMEOUT",
-    "code_interpreter.jupyter.timeout",
-    int(
-        os.environ.get(
-            "CODE_INTERPRETER_JUPYTER_TIMEOUT",
-            os.environ.get("CODE_EXECUTION_JUPYTER_TIMEOUT", "60"),
-        )
-    ),
-)
-
-CODE_INTERPRETER_BLOCKED_MODULES = [
-    library.strip()
-    for library in os.environ.get("CODE_INTERPRETER_BLOCKED_MODULES", "").split(",")
-    if library.strip()
-]
-
-DEFAULT_CODE_INTERPRETER_PROMPT = """
-#### Code Interpreter
-
-You have access to a Python code interpreter via: `<code_interpreter type="code" lang="python"></code_interpreter>`
-
-- The Python shell runs directly in the user's browser for fast execution of analysis, calculations, or problem-solving. Use it in this response.
-- You can use a wide array of libraries for data manipulation, visualization, API calls, or any computational task. Think outside the box and harness Python's full potential.
-- **You must enclose your code within `<code_interpreter type="code" lang="python">` XML tags** and stop right away. If you don't, the code won't execute.
-- Do NOT use triple backticks (```py ... ```) inside the XML tags — that is markdown formatting, not executable Python code.
-- **Always print meaningful outputs** (results, tables, summaries, visuals). Avoid implicit outputs; use explicit print statements.
-- After obtaining output, **provide a concise analysis, interpretation, or next steps** to help the user understand the findings.
-- If results are unclear or unexpected, refine the code and re-execute. Iterate until you deliver meaningful insights.
-- **If a link to an image, audio, or any file appears in the output, display it exactly as-is** in your response so the user can access it. Do not modify the link.
-- Respond in the chat's primary language. Default to English if multilingual.
-
-Ensure the code interpreter is effectively utilized to achieve the highest-quality analysis for the user."""
-
-# Appended to the code interpreter prompt only when engine is pyodide (not jupyter)
-CODE_INTERPRETER_PYODIDE_PROMPT = """
-
-##### Pyodide Environment
-
-- This Python environment runs via Pyodide in the browser. **Do not install packages** — `pip install`, `subprocess`, and `micropip.install()` are not available.
-- If a required library is unavailable, use an alternative approach with available modules. Do not attempt to install anything.
-
-##### Persistent File System
-
-- User-uploaded files are available at `/mnt/uploads/`. When the user asks you to work with their files, read from this directory.
-- You can also write output files to `/mnt/uploads/` so the user can access and download them from the file browser.
-- The file system persists across code executions within the same session.
-- Use `import os; os.listdir('/mnt/uploads')` to discover available files."""
-
-####################################
-# File Context
-####################################
-
-RAG_FILE_MAX_COUNT = PersistentConfig(
-    "RAG_FILE_MAX_COUNT",
-    "rag.file.max_count",
-    (
-        int(os.environ["RAG_FILE_MAX_COUNT"])
-        if os.environ.get("RAG_FILE_MAX_COUNT")
-        else None
-    ),
-)
-
-RAG_FILE_MAX_SIZE = PersistentConfig(
-    "RAG_FILE_MAX_SIZE",
-    "rag.file.max_size",
-    (
-        int(os.environ["RAG_FILE_MAX_SIZE"])
-        if os.environ.get("RAG_FILE_MAX_SIZE")
-        else None
-    ),
-)
 
 FILE_IMAGE_COMPRESSION_WIDTH = PersistentConfig(
     "FILE_IMAGE_COMPRESSION_WIDTH",
@@ -1909,71 +1450,6 @@ FILE_IMAGE_COMPRESSION_HEIGHT = PersistentConfig(
     ),
 )
 
-RAG_ALLOWED_FILE_EXTENSIONS = PersistentConfig(
-    "RAG_ALLOWED_FILE_EXTENSIONS",
-    "rag.file.allowed_extensions",
-    [
-        extension.strip().lstrip(".")
-        for extension in os.environ.get("RAG_ALLOWED_FILE_EXTENSIONS", "").split(",")
-        if extension.strip()
-    ],
-)
-
-MINERU_API_URL = PersistentConfig(
-    "MINERU_API_URL",
-    "rag.mineru_api_url",
-    os.environ.get("MINERU_API_URL", "http://localhost:8000"),
-)
-
-MINERU_API_TIMEOUT = PersistentConfig(
-    "MINERU_API_TIMEOUT",
-    "rag.mineru_api_timeout",
-    int(os.environ.get("MINERU_API_TIMEOUT", "600")),
-)
-
-MINERU_PARAMS = PersistentConfig(
-    "MINERU_PARAMS",
-    "rag.mineru_params",
-    json.loads(os.environ.get("MINERU_PARAMS", "{}")),
-)
-
-DEFAULT_RAG_TEMPLATE = """### Task:
-Respond to the user query using the provided context, incorporating inline citations in the format [id] **only when the <source> tag includes an explicit id attribute** (e.g., <source id="1">).
-
-### Guidelines:
-- If you don't know the answer, clearly state that.
-- If uncertain, ask the user for clarification.
-- Respond in the same language as the user's query.
-- If the context is unreadable or of poor quality, inform the user and provide the best possible answer.
-- If the answer isn't present in the context but you possess the knowledge, explain this to the user and provide the answer using your own understanding.
-- **Only include inline citations using [id] (e.g., [1], [2]) when the <source> tag includes an id attribute.**
-- Do not cite if the <source> tag does not contain an id attribute.
-- Do not use XML tags in your response.
-- Ensure citations are concise and directly related to the information provided.
-
-### Example of Citation:
-If the user asks about a specific topic and the information is found in a source with a provided id attribute, the response should include the citation like in the following example:
-* "According to the study, the proposed method increases efficiency by 20% [1]."
-
-### Output:
-Provide a clear and direct response to the user's query, including inline citations in the format [id] only when the <source> tag with id attribute is present in the context.
-
-<context>
-{{CONTEXT}}
-</context>
-"""
-
-RAG_TEMPLATE = PersistentConfig(
-    "RAG_TEMPLATE",
-    "rag.template",
-    os.environ.get("RAG_TEMPLATE", DEFAULT_RAG_TEMPLATE),
-)
-
-ENABLE_WEB_SEARCH = PersistentConfig(
-    "ENABLE_WEB_SEARCH",
-    "native_web_search.enable",
-    os.getenv("ENABLE_WEB_SEARCH", "False").lower() == "true",
-)
 ####################################
 # Images
 ####################################
@@ -2012,12 +1488,6 @@ IMAGE_SIZE = PersistentConfig(
 
 IMAGE_STEPS = PersistentConfig(
     "IMAGE_STEPS", "image_generation.steps", int(os.getenv("IMAGE_STEPS", 50))
-)
-
-ENABLE_IMAGE_PROMPT_GENERATION = PersistentConfig(
-    "ENABLE_IMAGE_PROMPT_GENERATION",
-    "image_generation.prompt.enable",
-    os.environ.get("ENABLE_IMAGE_PROMPT_GENERATION", "true").lower() == "true",
 )
 
 AUTOMATIC1111_BASE_URL = PersistentConfig(

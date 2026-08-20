@@ -18,6 +18,11 @@ from open_webui.env import (
     REDIS_RECONNECT_DELAY,
 )
 
+# Keep the historical public name available for integrations and older tests.
+# The environment setting is Sentinel-specific, but callers used the generic
+# ``MAX_RETRY_COUNT`` symbol before the setting was clarified.
+MAX_RETRY_COUNT = REDIS_SENTINEL_MAX_RETRY_COUNT
+
 log = logging.getLogger(__name__)
 
 

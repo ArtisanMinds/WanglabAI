@@ -1,149 +1,14 @@
-import time
-import logging
-import sys
+from typing import Any
 
-from aiocache import cached
-from typing import Any, Optional
-import random
-import json
+from fastapi import HTTPException, Request, status
 
-import uuid
-import asyncio
-
-from fastapi import Request, status
-from starlette.responses import Response, StreamingResponse, JSONResponse
-
-
-from open_webui.models.users import UserModel
-
-from open_webui.socket.main import (
-    sio,
-    get_event_call,
-    get_event_emitter,
-)
-from open_webui.functions import generate_function_chat_completion
-
+from open_webui.env import BYPASS_MODEL_ACCESS_CONTROL
 from open_webui.routers.openai import (
     generate_chat_completion as generate_openai_chat_completion,
 )
-
-from open_webui.models.functions import Functions
-from open_webui.models.models import Models
+from open_webui.utils.agent_runtime import is_image_model
 from open_webui.utils.credit.utils import check_credit_by_user_id
-
-from open_webui.utils.plugin import (
-    load_function_module_by_id,
-    get_function_module_from_cache,
-)
-from open_webui.utils.models import get_all_models, check_model_access
-from open_webui.utils.filter import (
-    get_sorted_filter_ids,
-    process_filter_functions,
-)
-
-from open_webui.env import GLOBAL_LOG_LEVEL, BYPASS_MODEL_ACCESS_CONTROL
-
-logging.basicConfig(stream=sys.stdout, level=GLOBAL_LOG_LEVEL)
-log = logging.getLogger(__name__)
-
-
-async def generate_direct_chat_completion(
-    request: Request,
-    form_data: dict,
-    user: Any,
-    models: dict,
-):
-    log.info("generate_direct_chat_completion")
-
-    metadata = form_data.pop("metadata", {})
-
-    user_id = metadata.get("user_id")
-    session_id = metadata.get("session_id")
-    request_id = str(uuid.uuid4())  # Generate a unique request ID
-
-    event_caller = get_event_call(metadata)
-
-    channel = f"{user_id}:{session_id}:{request_id}"
-    logging.info(f"WebSocket channel: {channel}")
-
-    if form_data.get("stream"):
-        q = asyncio.Queue()
-
-        async def message_listener(sid, data):
-            """
-            Handle received socket messages and push them into the queue.
-            """
-            await q.put(data)
-
-        # Register the listener
-        sio.on(channel, message_listener)
-
-        # Start processing chat completion in background
-        res = await event_caller(
-            {
-                "type": "request:chat:completion",
-                "data": {
-                    "form_data": form_data,
-                    "model": models[form_data["model"]],
-                    "channel": channel,
-                    "session_id": session_id,
-                },
-            }
-        )
-
-        log.info(f"res: {res}")
-
-        if res.get("status", False):
-            # Define a generator to stream responses
-            async def event_generator():
-                nonlocal q
-                try:
-                    while True:
-                        data = await q.get()  # Wait for new messages
-                        if isinstance(data, dict):
-                            if "done" in data and data["done"]:
-                                break  # Stop streaming when 'done' is received
-
-                            yield f"data: {json.dumps(data)}\n\n"
-                        elif isinstance(data, str):
-                            if "data:" in data:
-                                yield f"{data}\n\n"
-                            else:
-                                yield f"data: {data}\n\n"
-                except Exception as e:
-                    log.debug(f"Error in event generator: {e}")
-                    pass
-
-            # Define a background task to run the event generator
-            async def background():
-                try:
-                    del sio.handlers["/"][channel]
-                except Exception as e:
-                    pass
-
-            # Return the streaming response
-            return StreamingResponse(
-                event_generator(), media_type="text/event-stream", background=background
-            )
-        else:
-            raise Exception(str(res))
-    else:
-        res = await event_caller(
-            {
-                "type": "request:chat:completion",
-                "data": {
-                    "form_data": form_data,
-                    "model": models[form_data["model"]],
-                    "channel": channel,
-                    "session_id": session_id,
-                },
-            }
-        )
-
-        if "error" in res and res["error"]:
-            raise Exception(res["error"])
-
-        return res
+from open_webui.utils.models import check_model_access
 
 
 async def generate_chat_completion(
@@ -152,169 +17,51 @@ async def generate_chat_completion(
     user: Any,
     bypass_filter: bool = False,
     bypass_system_prompt: bool = False,
+    bypass_model_params: bool = False,
 ):
+    """Dispatch the only non-Harness chat path: image generation models."""
     check_credit_by_user_id(user_id=user.id, form_data=form_data, request=request)
 
-    log.debug(f"generate_chat_completion: {form_data}")
+    if getattr(request.state, "direct", False):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Direct Connections are not supported by Wanglab Harness",
+        )
+
+    metadata = getattr(request.state, "metadata", None)
+    if isinstance(metadata, dict):
+        form_data["metadata"] = {
+            **(form_data.get("metadata") or {}),
+            **metadata,
+        }
+
+    model_id = form_data.get("model")
+    model = request.app.state.MODELS.get(model_id)
+    if not isinstance(model, dict):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Model not found",
+        )
+
+    if not is_image_model(model):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Non-image model calls must run through Wanglab Harness",
+        )
+
     if BYPASS_MODEL_ACCESS_CONTROL:
         bypass_filter = True
+    if not bypass_filter and user.role == "user":
+        check_model_access(user, model)
 
-    if hasattr(request.state, "metadata"):
-        if "metadata" not in form_data:
-            form_data["metadata"] = request.state.metadata
-        else:
-            form_data["metadata"] = {
-                **form_data["metadata"],
-                **request.state.metadata,
-            }
-
-    if getattr(request.state, "direct", False) and hasattr(request.state, "model"):
-        models = {
-            request.state.model["id"]: request.state.model,
-        }
-        log.debug(f"direct connection to model: {models}")
-    else:
-        models = request.app.state.MODELS
-
-    model_id = form_data["model"]
-    if model_id not in models:
-        raise Exception("Model not found")
-
-    model = models[model_id]
-
-    if getattr(request.state, "direct", False):
-        return await generate_direct_chat_completion(
-            request, form_data, user=user, models=models
-        )
-    else:
-        # Check if user has access to the model
-        if not bypass_filter and user.role == "user":
-            try:
-                check_model_access(user, model)
-            except Exception as e:
-                raise e
-
-        if model.get("owned_by") == "arena":
-            model_ids = model.get("info", {}).get("meta", {}).get("model_ids")
-            filter_mode = model.get("info", {}).get("meta", {}).get("filter_mode")
-            if model_ids and filter_mode == "exclude":
-                model_ids = [
-                    model["id"]
-                    for model in list(request.app.state.MODELS.values())
-                    if model.get("owned_by") != "arena" and model["id"] not in model_ids
-                ]
-
-            selected_model_id = None
-            if isinstance(model_ids, list) and model_ids:
-                selected_model_id = random.choice(model_ids)
-            else:
-                model_ids = [
-                    model["id"]
-                    for model in list(request.app.state.MODELS.values())
-                    if model.get("owned_by") != "arena"
-                ]
-                selected_model_id = random.choice(model_ids)
-
-            form_data["model"] = selected_model_id
-
-            if form_data.get("stream") == True:
-
-                async def stream_wrapper(stream):
-                    yield f"data: {json.dumps({'selected_model_id': selected_model_id})}\n\n"
-                    async for chunk in stream:
-                        yield chunk
-
-                response = await generate_chat_completion(
-                    request,
-                    form_data,
-                    user,
-                    bypass_filter=True,
-                    bypass_system_prompt=bypass_system_prompt,
-                )
-                return StreamingResponse(
-                    stream_wrapper(response.body_iterator),
-                    media_type="text/event-stream",
-                    background=response.background,
-                )
-            else:
-                return {
-                    **(
-                        await generate_chat_completion(
-                            request,
-                            form_data,
-                            user,
-                            bypass_filter=True,
-                            bypass_system_prompt=bypass_system_prompt,
-                        )
-                    ),
-                    "selected_model_id": selected_model_id,
-                }
-
-        if model.get("pipe"):
-            # Below does not require bypass_filter because this is the only route the uses this function and it is already bypassing the filter
-            return await generate_function_chat_completion(
-                request, form_data, user=user, models=models
-            )
-        return await generate_openai_chat_completion(
-            request=request,
-            form_data=form_data,
-            user=user,
-            bypass_filter=bypass_filter,
-            bypass_system_prompt=bypass_system_prompt,
-        )
+    return await generate_openai_chat_completion(
+        request=request,
+        form_data=form_data,
+        user=user,
+        bypass_filter=bypass_filter,
+        bypass_system_prompt=bypass_system_prompt,
+        bypass_model_params=bypass_model_params,
+    )
 
 
 chat_completion = generate_chat_completion
-
-
-async def chat_completed(request: Request, form_data: dict, user: Any):
-    if not request.app.state.MODELS:
-        await get_all_models(request, user=user)
-
-    if getattr(request.state, "direct", False) and hasattr(request.state, "model"):
-        models = {
-            request.state.model["id"]: request.state.model,
-        }
-    else:
-        models = request.app.state.MODELS
-
-    data = form_data
-    model_id = data["model"]
-    if model_id not in models:
-        raise Exception("Model not found")
-
-    model = models[model_id]
-
-    metadata = {
-        "chat_id": data["chat_id"],
-        "message_id": data["id"],
-        "filter_ids": data.get("filter_ids", []),
-        "session_id": data["session_id"],
-        "user_id": user.id,
-    }
-
-    extra_params = {
-        "__event_emitter__": get_event_emitter(metadata),
-        "__event_call__": get_event_call(metadata),
-        "__user__": user.model_dump() if isinstance(user, UserModel) else {},
-        "__metadata__": metadata,
-        "__request__": request,
-        "__model__": model,
-    }
-
-    try:
-        filter_ids = get_sorted_filter_ids(
-            request, model, metadata.get("filter_ids", [])
-        )
-        filter_functions = Functions.get_functions_by_ids(filter_ids)
-
-        result, _ = await process_filter_functions(
-            request=request,
-            filter_functions=filter_functions,
-            filter_type="outlet",
-            form_data=data,
-            extra_params=extra_params,
-        )
-        return result
-    except Exception as e:
-        raise Exception(f"Error: {e}")

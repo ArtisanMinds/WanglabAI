@@ -68,7 +68,6 @@
 						(codeExecution?.result?.error || codeExecution?.result?.output)
 							? 'rounded-b-none'
 							: ''}
-						run={false}
 					/>
 				</div>
 

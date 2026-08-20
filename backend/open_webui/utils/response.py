@@ -18,6 +18,28 @@ def normalize_usage(usage: dict) -> dict:
     if not usage:
         return {}
 
+    # DSH's native ``TokenUsage`` wire and session projection use camelCase
+    # disjoint input/cache buckets. Most OpenAI-compatible payloads use
+    # snake_case where ``input_tokens``/``prompt_tokens`` include cache hits,
+    # so remember which shape we received before projecting both into the
+    # canonical WangH buckets below.  This lets legacy middleware and credit
+    # models consume a DSH event without estimating or double-counting input.
+    dsh_native_input = (
+        any(key in usage for key in ("inputTokens", "uncachedInputTokens"))
+        and not any(
+            key in usage
+            for key in (
+                "input_tokens",
+                "prompt_tokens",
+                "promptTokens",
+                "promptTokenCount",
+                "prompt_token_count",
+                "prompt_eval_count",
+                "prompt_n",
+            )
+        )
+    )
+
     prompt_details = _usage_detail(usage, "prompt_tokens_details")
     input_details = _usage_detail(usage, "input_tokens_details")
     completion_details = _usage_detail(usage, "completion_tokens_details")
@@ -26,6 +48,9 @@ def normalize_usage(usage: dict) -> dict:
     input_tokens = _first_token_count(
         usage.get("input_tokens"),
         usage.get("prompt_tokens"),
+        usage.get("inputTokens"),
+        usage.get("uncachedInputTokens"),
+        usage.get("promptTokens"),
         usage.get("promptTokenCount"),
         usage.get("prompt_token_count"),
         usage.get("prompt_eval_count"),
@@ -35,6 +60,7 @@ def normalize_usage(usage: dict) -> dict:
 
     reasoning_tokens = _first_token_count(
         usage.get("reasoning_tokens"),
+        usage.get("reasoningTokens"),
         completion_details.get("reasoning_tokens"),
         output_details.get("reasoning_tokens"),
         usage.get("thoughtsTokenCount"),
@@ -45,6 +71,8 @@ def normalize_usage(usage: dict) -> dict:
     output_tokens = _first_token_count(
         usage.get("output_tokens"),
         usage.get("completion_tokens"),
+        usage.get("outputTokens"),
+        usage.get("completionTokens"),
         usage.get("eval_count"),
         usage.get("predicted_n"),
     )
@@ -53,11 +81,22 @@ def normalize_usage(usage: dict) -> dict:
             usage.get("candidatesTokenCount"),
             usage.get("candidates_token_count"),
         )
-        output_tokens = (candidates_tokens or 0) + reasoning_tokens
+        # Raw Gemini usage reports thought tokens beside candidate tokens,
+        # while DSH's native ``outputTokens`` already includes reasoning.  Add
+        # reasoning only for this raw-provider fallback so both shapes project
+        # to DSH's inclusive output bucket exactly once.
+        output_tokens = (
+            (candidates_tokens or 0) + reasoning_tokens
+            if candidates_tokens is not None
+            else None
+        )
+    output_tokens = output_tokens or 0
 
     cache_read_tokens = _first_token_count(
         usage.get("cache_read_tokens"),
+        usage.get("cacheReadTokens"),
         usage.get("cache_read_input_tokens"),
+        usage.get("cacheReadInputTokens"),
         prompt_details.get("cached_tokens"),
         input_details.get("cached_tokens"),
         usage.get("prompt_cache_hit_tokens"),
@@ -67,19 +106,28 @@ def normalize_usage(usage: dict) -> dict:
     cache_read_tokens = cache_read_tokens or 0
     cache_write_tokens = _first_token_count(
         usage.get("cache_write_tokens"),
+        usage.get("cacheWriteTokens"),
         usage.get("cache_creation_input_tokens"),
+        usage.get("cacheCreationInputTokens"),
         prompt_details.get("cached_tokens_write"),
         input_details.get("cached_tokens_write"),
     )
     cache_write_tokens = cache_write_tokens or 0
 
-    explicit_uncached_input = _first_token_count(usage.get("uncached_input_tokens"))
+    explicit_uncached_input = _first_token_count(
+        usage.get("uncached_input_tokens"),
+        usage.get("uncachedInputTokens"),
+    )
     anthropic_input_is_uncached = any(
         key in usage
         for key in ("cache_read_input_tokens", "cache_creation_input_tokens")
     )
     if explicit_uncached_input is not None:
         uncached_input_tokens = explicit_uncached_input
+    elif dsh_native_input:
+        # DSH already reports this as the uncached portion.  Do not subtract
+        # cache buckets a second time.
+        uncached_input_tokens = input_tokens
     elif anthropic_input_is_uncached:
         uncached_input_tokens = input_tokens
     else:
@@ -87,20 +135,35 @@ def normalize_usage(usage: dict) -> dict:
             0, input_tokens - cache_read_tokens - cache_write_tokens
         )
 
-    bucket_total_tokens = (
-        uncached_input_tokens + cache_read_tokens + cache_write_tokens + output_tokens
-    )
     reported_total_tokens = _first_token_count(
         usage.get("total_tokens"),
+        usage.get("totalTokens"),
         usage.get("totalTokenCount"),
         usage.get("total_token_count"),
     )
-    total_tokens = max(bucket_total_tokens, reported_total_tokens or 0)
 
+    canonical_input_tokens = (
+        input_tokens + cache_read_tokens + cache_write_tokens
+        if dsh_native_input
+        else input_tokens
+    )
     result = dict(usage)
-    result["input_tokens"] = input_tokens
+    result["input_tokens"] = canonical_input_tokens
     result["output_tokens"] = output_tokens
-    result["total_tokens"] = total_tokens
+    # Keep the OpenAI-compatible aliases available for callers that still
+    # consume ``prompt_tokens``/``completion_tokens``.  These are direct
+    # projections of the provider's input/output buckets; they are not a
+    # synthesized total and do not affect whether ``total_tokens`` is present.
+    result["prompt_tokens"] = canonical_input_tokens
+    result["completion_tokens"] = output_tokens
+    # A total is an upstream accounting field, not a value we are allowed to
+    # infer from the disjoint buckets.  Keeping this key absent is important:
+    # callers use its presence to distinguish provider accounting from a
+    # locally-derived price estimate.
+    if reported_total_tokens is not None:
+        result["total_tokens"] = reported_total_tokens
+    else:
+        result.pop("total_tokens", None)
     result["uncached_input_tokens"] = uncached_input_tokens
     result["cache_read_tokens"] = cache_read_tokens
     result["cache_write_tokens"] = cache_write_tokens
@@ -178,7 +241,10 @@ def merge_usage(current: dict | None, incoming: dict | None) -> dict:
 
     result = {**current_usage, **incoming_usage}
 
-    for key in USAGE_SUMMABLE_KEYS:
+    # Every canonical bucket is additive across provider calls.  A reported
+    # total is different: if either call omitted it, the cumulative total is
+    # incomplete and must remain absent instead of being synthesized.
+    for key in USAGE_SUMMABLE_KEYS - {"total_tokens"}:
         if key in current_usage or key in incoming_usage:
             current_value = current_usage.get(key, 0)
             incoming_value = incoming_usage.get(key, 0)
@@ -188,6 +254,18 @@ def merge_usage(current: dict | None, incoming: dict | None) -> dict:
                 result[key] = (
                     current_value if _is_numeric_usage_value(current_value) else 0
                 ) + (incoming_value if _is_numeric_usage_value(incoming_value) else 0)
+
+    if "total_tokens" in current_usage and "total_tokens" in incoming_usage:
+        current_total = current_usage["total_tokens"]
+        incoming_total = incoming_usage["total_tokens"]
+        if _is_numeric_usage_value(current_total) and _is_numeric_usage_value(
+            incoming_total
+        ):
+            result["total_tokens"] = current_total + incoming_total
+        else:
+            result.pop("total_tokens", None)
+    else:
+        result.pop("total_tokens", None)
 
     for key in USAGE_DETAIL_KEYS:
         if isinstance(current_usage.get(key), dict) or isinstance(

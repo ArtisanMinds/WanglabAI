@@ -12,70 +12,288 @@ from typing import Any, Optional
 from cryptography.fernet import Fernet, InvalidToken
 
 from open_webui.env import (
-    AGENT_AUTO_SKILLS,
     AGENT_DEFAULT_TERMINAL_ID,
     AGENT_QUEUE_PREFIX,
+    AGENT_RESOURCE_POOL_ID,
     AGENT_RUNTIME_SECRET,
     AGENT_TERMINAL_POLICY_ID,
     AGENT_USER_CPU_CORES,
     AGENT_USER_MEMORY_BYTES,
     AGENT_WORKSPACE_QUOTA_BYTES,
-    ENABLE_AGENT_RUNTIME,
     WEBUI_SECRET_KEY,
 )
 from open_webui.models.agents import Agents, AgentJobModel, AgentRunModel
+from open_webui.models.chats import Chats
 from open_webui.utils.agent_workspace import (
-    ensure_workspace,
+    conversation_workspace_path,
     workspace_key,
     workspace_limits,
-    workspace_project_id,
 )
 from open_webui.utils.response import merge_usage, normalize_usage
+from open_webui.utils.dsh_presets import (
+    requested_dsh_agent_preset,
+)
 
 log = logging.getLogger(__name__)
 
 _RESUME_CURSOR_UNSET = object()
+_API_INTERNAL_FORM_FIELDS = frozenset(
+    {
+        # WangH admission fields are persisted in the outer metadata object,
+        # not replayed as provider request fields.
+        "metadata",
+        "chat_id",
+        "id",
+        "parent_id",
+        "parent_message",
+        "session_id",
+        "model_item",
+        "background_tasks",
+    }
+)
 
 AGENT_QUEUE_KEY = f"{AGENT_QUEUE_PREFIX}:queue"
 AGENT_CANCEL_CHANNEL = f"{AGENT_QUEUE_PREFIX}:cancel"
 AGENT_WAKE_CHANNEL = f"{AGENT_QUEUE_PREFIX}:wake"
+AGENT_RUNTIME_STATUS_KEY = (
+    f"{AGENT_QUEUE_PREFIX}:resource-pool:{AGENT_RESOURCE_POOL_ID}:status"
+)
+PUBLIC_API_COMPAT_PATHS = frozenset(
+    {
+        "/api/v1/chat/completions",
+        "/api/v1/messages",
+        "/api/message",
+        "/api/v1/responses",
+    }
+)
+_MANAGED_DSH_PROVIDER_PREFIX = "wanglab-model-"
+
+
+def is_public_api_compat_path(path: Any) -> bool:
+    """Return whether *path* uses the legacy public API compatibility shim.
+
+    The WangH browser/DSH surface deliberately uses a different route and
+    never receives this projection.  Keeping the predicate in one place
+    prevents a new API alias from accidentally enabling the shim for native
+    web conversations.
+    """
+
+    return str(path or "") in PUBLIC_API_COMPAT_PATHS
+
+
+def managed_dsh_provider_name(model_id: str) -> str:
+    """Return the durable DSH route used by one managed OpenWebUI model."""
+
+    digest = hashlib.sha256(str(model_id).encode("utf-8")).hexdigest()[:24]
+    return f"{_MANAGED_DSH_PROVIDER_PREFIX}{digest}"
+
+
+def _runtime_status_fallback() -> dict:
+    limits = workspace_limits()
+    user_memory = max(1, int(limits["memory_bytes"]))
+    shared_memory = max(user_memory, int(limits["shared_memory_bytes"]))
+    return {
+        "state": "unavailable",
+        "active_workspaces": 0,
+        "active_runs": 0,
+        "queued": 0,
+        "delayed": 0,
+        "resource_waiting": 0,
+        "waiting": 0,
+        "capacity": max(1, shared_memory // user_memory),
+        "cpu_demand_ratio": 0.0,
+        "memory_reservation_ratio": 0.0,
+        "shared_cpu_cores": limits["shared_cpu_cores"],
+        "shared_memory_bytes": shared_memory,
+        "user_cpu_limit": limits["cpu_cores"],
+        "user_memory_limit_bytes": user_memory,
+        "updated_at": None,
+    }
+
+
+async def get_agent_runtime_status(redis) -> dict:
+    fallback = _runtime_status_fallback()
+    if redis is None:
+        return fallback
+    try:
+        raw = await redis.get(AGENT_RUNTIME_STATUS_KEY)
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8")
+        value = json.loads(raw) if isinstance(raw, str) else raw
+        if not isinstance(value, dict):
+            return fallback
+        updated_at = int(value.get("updated_at") or 0)
+        if updated_at <= 0 or int(time.time() * 1000) - updated_at > 15_000:
+            return fallback
+        result = {
+            **fallback,
+            **{key: value[key] for key in fallback if key in value},
+        }
+        result["state"] = (
+            str(result["state"])
+            if result["state"] in {"idle", "available", "busy", "congested"}
+            else "unavailable"
+        )
+        for key in (
+            "active_workspaces",
+            "active_runs",
+            "queued",
+            "delayed",
+            "resource_waiting",
+            "waiting",
+            "capacity",
+        ):
+            result[key] = max(0, int(result[key] or 0))
+        result["capacity"] = max(1, result["capacity"])
+        for key in (
+            "cpu_demand_ratio",
+            "memory_reservation_ratio",
+            "shared_cpu_cores",
+            "user_cpu_limit",
+        ):
+            result[key] = max(0.0, float(result[key] or 0))
+        for key in ("shared_memory_bytes", "user_memory_limit_bytes"):
+            result[key] = max(0, int(result[key] or 0))
+        result["updated_at"] = updated_at
+        return result
+    except (TypeError, ValueError, OverflowError, json.JSONDecodeError):
+        return fallback
+    except Exception:
+        log.debug("Unable to read Agent runtime status", exc_info=True)
+        return fallback
 
 
 def is_image_model(model: Optional[dict]) -> bool:
+    """Return whether a model is an image-generation-only model.
+
+    ``image_generation`` is a capability that a conversational model may
+    expose (for example, a model that can answer text and create an image in
+    the same session).  It must not opt that model out of the DSH conversation
+    runtime.  Only the explicit model-type marker or the canonical
+    ``is_image_model`` flag selects the legacy image endpoint.
+    """
     model = model or {}
     meta = (model.get("info") or {}).get("meta") or {}
     capabilities = meta.get("capabilities") or {}
+    explicit_flag = capabilities.get("is_image_model")
+    if explicit_flag is None:
+        explicit_flag = meta.get("is_image_model", model.get("is_image_model"))
     return bool(
-        capabilities.get("is_image_model")
-        or capabilities.get("image_generation")
-        or model.get("type") in {"image", "image_generation"}
+        explicit_flag is True
+        or str(model.get("type") or "").lower() in {"image", "image_generation"}
     )
 
 
+class UnsupportedModelProtocol(ValueError):
+    """Raised when a catalog model cannot be represented by a DSH adapter.
+
+    A conversational model must have one of the DSH-native wire contracts.
+    Treating an unknown explicit provider type as OpenAI-compatible makes the
+    request look valid until it reaches a different provider endpoint, where
+    it can lose provider-specific tools, cache controls, or accounting data.
+    """
+
+    def __init__(self, protocol: object):
+        value = str(protocol or "").strip() or "(empty)"
+        self.protocol = value
+        super().__init__(
+            f"Model protocol '{value}' is not supported by the WangH DSH runtime"
+        )
+
+
+DSH_NATIVE_PROTOCOLS = frozenset(
+    {
+        "openai-completions",
+        "openai-responses",
+        "anthropic-messages",
+        "google-generative-ai",
+    }
+)
+
+_DSH_PROTOCOL_ALIASES = {
+    # OpenAI-compatible Chat Completions
+    "": "openai-completions",
+    "openai": "openai-completions",
+    "chat": "openai-completions",
+    "chat-completions": "openai-completions",
+    "openai-chat": "openai-completions",
+    "openai-compatible": "openai-completions",
+    "openai-compat": "openai-completions",
+    # OpenAI Responses
+    "response": "openai-responses",
+    "responses": "openai-responses",
+    "openai-response": "openai-responses",
+    # Anthropic Messages
+    "anthropic": "anthropic-messages",
+    "messages": "anthropic-messages",
+    "anthropic-message": "anthropic-messages",
+    # Gemini contents/parts
+    "gemini": "google-generative-ai",
+    "google": "google-generative-ai",
+    "google-generative": "google-generative-ai",
+    "gemini-content": "google-generative-ai",
+    "gemini-contents": "google-generative-ai",
+}
+
+
+def normalize_dsh_protocol(protocol: object) -> str:
+    """Normalize one stored/provider protocol to a native DSH protocol.
+
+    This helper is intentionally usable by durable run recovery as well as
+    the model catalog.  Blank values retain the historical OpenAI-compatible
+    default; any nonblank value needs an explicit DSH adapter mapping.
+    """
+
+    value = str(protocol or "").strip().lower().replace("_", "-")
+    if value in DSH_NATIVE_PROTOCOLS:
+        return value
+    if value in _DSH_PROTOCOL_ALIASES:
+        return _DSH_PROTOCOL_ALIASES[value]
+    raise UnsupportedModelProtocol(protocol)
+
+
 def protocol_for_model(model: Optional[dict]) -> str:
-    api_type = str(
-        (model or {}).get("api_type")
-        or ((model or {}).get("openai") or {}).get("api_type")
-        or (((model or {}).get("info") or {}).get("meta") or {}).get("api_type")
-        or ""
-    ).lower()
-    return {
-        "responses": "openai-responses",
-        "anthropic": "anthropic-messages",
-        "gemini": "gemini-content",
-    }.get(api_type, "openai-completions")
+    """Resolve the DSH wire protocol advertised by a model row.
+
+    Model rows have historically used OpenWebUI's short ``api_type`` names,
+    while DSH settings use the exact pi-ai protocol identifiers.  Keep that
+    compatibility at the catalog boundary only.  Once a run is created its
+    protocol is one of the native DSH names and the relay can forward the
+    adapter-produced request without rebuilding provider messages, tools,
+    cache controls, or reasoning fields.
+    """
+
+    model = model if isinstance(model, dict) else {}
+    info = model.get("info") if isinstance(model.get("info"), dict) else {}
+    meta = info.get("meta") if isinstance(info.get("meta"), dict) else {}
+    openai = model.get("openai") if isinstance(model.get("openai"), dict) else {}
+
+    explicit_protocol = (
+        model.get("protocol")
+        or model.get("api")
+        or openai.get("protocol")
+        or openai.get("api")
+        or meta.get("protocol")
+        or meta.get("api")
+    )
+    if explicit_protocol:
+        return normalize_dsh_protocol(explicit_protocol)
+
+    # ``api_type`` is copied from the exact enabled OpenWebUI connection at the
+    # catalog boundary. Model/provider names are presentation and catalog
+    # identity only; they must never silently change the configured wire.
+    raw = model.get("api_type") or openai.get("api_type") or meta.get("api_type") or ""
+    return normalize_dsh_protocol(raw)
 
 
 def should_use_agent_runtime(
     *, model: Optional[dict], chat_id: Optional[str], message_id: Optional[str]
 ) -> bool:
-    return bool(
-        ENABLE_AGENT_RUNTIME
-        and chat_id
-        and message_id
-        and not str(chat_id).startswith("local:")
-        and not is_image_model(model)
-    )
+    # WangH/DSH owns every conversational execution path, including vision and
+    # tool-capable models. Image generation remains a distinct product flow and
+    # must keep using the established images/image_generation route.
+    del chat_id, message_id
+    return not is_image_model(model)
 
 
 def _json_value(value: Any) -> Any:
@@ -207,53 +425,450 @@ def agent_lease_kwargs(metadata: dict) -> dict:
     return {}
 
 
+def _minimal_workspace_reference(value: Any) -> Optional[dict]:
+    if not isinstance(value, dict) or value.get("type") != "workspace_file":
+        return None
+    path = value.get("path")
+    if not isinstance(path, str) or not path:
+        return None
+    reference = {"type": "workspace_file", "path": path}
+    for key in ("name", "status", "content_type"):
+        item = value.get(key)
+        if isinstance(item, str) and item:
+            reference[key] = item
+    return reference
+
+
+def _minimal_message_content(value: Any) -> Any:
+    if isinstance(value, str):
+        return value
+    if not isinstance(value, list):
+        return ""
+
+    content: list[dict] = []
+    for item in value:
+        if not isinstance(item, dict):
+            continue
+        item_type = item.get("type")
+        if item_type in {"text", "input_text"} and isinstance(item.get("text"), str):
+            content.append({"type": item_type, "text": item["text"]})
+            continue
+        reference = _minimal_workspace_reference(item)
+        if reference:
+            content.append(reference)
+            continue
+        if item_type in {"image_url", "input_image", "image"}:
+            image = {
+                key: copy.deepcopy(item[key])
+                for key in (
+                    "type",
+                    "image_url",
+                    "image",
+                    "source",
+                    "media_type",
+                    "mediaType",
+                    "data",
+                    "name",
+                    "filename",
+                )
+                if key in item
+            }
+            if image:
+                content.append(image)
+    return content
+
+
+def _minimal_api_messages(form_data: dict) -> list[dict]:
+    """Copy API messages without imposing OpenWebUI's message vocabulary.
+
+    This function is used only by the public API compatibility shim.  DSH's
+    browser surface sends a structured ``session.prompt`` message and never
+    goes through this serializer.  Provider adapters can add new roles,
+    content blocks, tool-call metadata, signatures, or cache annotations, so
+    filtering the message down to a hand-written subset would make an API
+    request non-replayable.  Keep every JSON value intact and let the shim's
+    later text projection decide what it can present to ``session.prompt``.
+    """
+
+    return [
+        _json_value(value)
+        for value in (form_data.get("messages") or [])
+        if isinstance(value, dict)
+    ]
+
+
+def _minimal_current_message(form_data: dict, metadata: dict) -> dict:
+    message = metadata.get("parent_message")
+    if not isinstance(message, dict) or message.get("role") not in {None, "user"}:
+        message = next(
+            (
+                item
+                for item in reversed(form_data.get("messages") or [])
+                if isinstance(item, dict) and item.get("role") == "user"
+            ),
+            {},
+        )
+
+    current = {
+        "role": "user",
+        "content": _minimal_message_content(message.get("content")),
+    }
+    if isinstance(message.get("id"), str) and message["id"]:
+        current["id"] = message["id"]
+    files = [
+        reference
+        for item in (message.get("files") or [])
+        if (reference := _minimal_workspace_reference(item)) is not None
+    ]
+    if files:
+        current["files"] = files
+    return current
+
+
+def _harness_message_checkpoint(message: Any) -> Optional[dict]:
+    if not isinstance(message, dict):
+        return None
+    checkpoint = message.get("harness")
+    if not isinstance(checkpoint, dict):
+        return None
+    session_id = checkpoint.get("session_id")
+    try:
+        turn_end_seq = int(checkpoint.get("turn_end_seq"))
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(session_id, str) or not session_id or turn_end_seq < 0:
+        return None
+    return {"session_id": session_id, "turn_end_seq": turn_end_seq}
+
+
+def _harness_session_plan(
+    *,
+    user_id: str,
+    chat_id: Optional[str],
+    message_id: Optional[str],
+    context_state: Any,
+    parent_response: Any,
+    has_parent_response: bool,
+    force_continue: bool = False,
+) -> dict:
+    harness_state = (
+        context_state.get("harness") if isinstance(context_state, dict) else None
+    )
+    harness_state = harness_state if isinstance(harness_state, dict) else {}
+    active_session_id = harness_state.get("session_id")
+    active_session_id = (
+        active_session_id
+        if isinstance(active_session_id, str) and active_session_id
+        else None
+    )
+    try:
+        active_turn_end_seq = int(harness_state.get("turn_end_seq"))
+    except (TypeError, ValueError):
+        active_turn_end_seq = None
+
+    # Native DSH prompts already carry the durable chat/session identity.  The
+    # OpenWebUI history JSON is only a sidebar projection and must never decide
+    # whether a DSH turn continues or forks.  Branch/fork decisions for this
+    # surface are made by DSH's own session protocol.
+    if force_continue and active_session_id:
+        return {"mode": "continue", "session_id": active_session_id}
+
+    parent_checkpoint = _harness_message_checkpoint(parent_response)
+    if parent_checkpoint:
+        if (
+            active_session_id == parent_checkpoint["session_id"]
+            and active_turn_end_seq == parent_checkpoint["turn_end_seq"]
+        ):
+            return {"mode": "continue", "session_id": active_session_id}
+        return {
+            "mode": "fork",
+            "source_session_id": parent_checkpoint["session_id"],
+            "at_seq": parent_checkpoint["turn_end_seq"],
+        }
+
+    # Chats created before Harness lineage markers can still continue their
+    # current DSH session. A copied legacy chat starts a fresh session.
+    if has_parent_response and active_session_id:
+        return {"mode": "continue", "session_id": active_session_id}
+
+    if active_session_id:
+        empty_session_id = f"session-{uuid.uuid5(uuid.NAMESPACE_URL, f'{user_id}:{chat_id}:{message_id}')}"
+        return {"mode": "new", "session_id": empty_session_id}
+    return {"mode": "new", "session_id": chat_id}
+
+
+def _previous_response_id(form_data: dict) -> Optional[str]:
+    """Read the Responses protocol's durable parent response identity."""
+    options = form_data.get("responses_options")
+    if not isinstance(options, dict):
+        return None
+    value = options.get("previous_response_id")
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    return value or None
+
+
+def _parent_response(
+    chat_id: Optional[str], metadata: dict
+) -> tuple[Optional[dict], bool]:
+    if not chat_id:
+        return None, False
+    current_message = metadata.get("parent_message")
+    if not isinstance(current_message, dict):
+        return None, False
+    parent_id = current_message.get("parentId")
+    if not isinstance(parent_id, str) or not parent_id:
+        return None, False
+    message = Chats.get_message_by_id_and_message_id(chat_id, parent_id)
+    return (message if isinstance(message, dict) else None), True
+
+
+def _minimal_agent_payload(
+    *,
+    model_id: str,
+    form_data: dict,
+    metadata: dict,
+    api_request: bool,
+) -> dict:
+    current_message = _minimal_current_message(form_data, metadata)
+    if api_request:
+        # Public API callers are the compatibility boundary for which DSH's
+        # ``session.prompt`` cannot accept an arbitrary role/history envelope.
+        # Keep the encrypted request snapshot lossless here: DSH may add new
+        # message roles, content blocks, tool fields, cache controls, or
+        # reasoning metadata without requiring a WangH serializer update.
+        # Identity/control fields are already represented in ``metadata`` and
+        # must not be replayed as provider fields.
+        minimal_form = {
+            key: _json_value(value)
+            for key, value in form_data.items()
+            if key not in _API_INTERNAL_FORM_FIELDS
+        }
+        minimal_form["model"] = model_id
+        minimal_form["messages"] = _minimal_api_messages(form_data)
+        provider_metadata = metadata.get("provider_metadata")
+        if provider_metadata is None:
+            candidate = form_data.get("metadata")
+            # ``chat_completion`` installs its internal metadata object on the
+            # same form dict.  A separately supplied metadata object is a
+            # provider field and should survive the snapshot.
+            if candidate is not None and candidate is not metadata:
+                provider_metadata = candidate
+        if provider_metadata is not None:
+            minimal_form["metadata"] = _json_value(provider_metadata)
+    else:
+        native_prompt = form_data.get("dsh_prompt")
+        if metadata.get("dsh_native") is True and isinstance(native_prompt, dict):
+            # Browser conversations already speak DSH's session.prompt wire
+            # contract. Keep that payload intact across the encrypted queue so
+            # the worker never has to rebuild it from an OpenWebUI message.
+            minimal_form = {
+                "model": model_id,
+                "dsh_prompt": _json_value(native_prompt),
+            }
+        else:
+            minimal_form = {
+                "model": model_id,
+                "messages": [current_message],
+            }
+    # These are provider-neutral request controls owned by DSH.  The old
+    # OpenWebUI projection dropped ``tools`` while building the encrypted run
+    # payload, which made external Responses/Chat callers appear tool-capable
+    # at the HTTP boundary but left the Harness with no definitions to call.
+    # Keep the structured values losslessly so the DSH protocol adapter can
+    # decide how to execute them; never infer or synthesize tool semantics in
+    # this control-plane serializer.
+    for key in (
+        "tools",
+        "tool_ids",
+        "files",
+        "tool_choice",
+        "temperature",
+        "top_p",
+        "max_tokens",
+        "response_format",
+        "stream_options",
+        "responses_options",
+    ):
+        if key in form_data and form_data[key] is not None:
+            minimal_form[key] = _json_value(form_data[key])
+    # Browser conversations select reasoning through DSH's session model
+    # directory. Only the public compatibility API may carry its own request
+    # effort because it has no browser DSH selection surface.
+    if api_request:
+        reasoning_effort = form_data.get("reasoning_effort") or (
+            form_data.get("params") or {}
+        ).get("reasoning_effort")
+        if isinstance(reasoning_effort, str) and reasoning_effort:
+            minimal_form["params"] = {"reasoning_effort": reasoning_effort}
+
+    minimal_metadata = {
+        key: metadata.get(key)
+        for key in (
+            "user_id",
+            "chat_id",
+            "message_id",
+            "parent_message_id",
+            "session_id",
+            # These fields are part of the WangH/DSH admission contract.  In
+            # particular, ``dsh_native`` prevents the worker from projecting
+            # DSH's authoritative transcript into the legacy OpenWebUI JSON
+            # history, while the session/project identity keeps a fork bound
+            # to the same tenant and workspace.
+            "harness_session_id",
+            "project_id",
+            "terminal_id",
+            "agent_preset",
+            "dsh_native",
+            "direct",
+            "provider_metadata",
+        )
+        if metadata.get(key) is not None
+    }
+    if metadata.get("dsh_native") is not True:
+        minimal_metadata["parent_message"] = current_message
+    minimal_metadata["api_request"] = api_request
+
+    return {
+        "version": 1,
+        "form_data": minimal_form,
+        "metadata": minimal_metadata,
+        "model_id": model_id,
+    }
+
+
 def prepare_agent_run(
     *,
     user_id: str,
-    chat_id: str,
-    message_id: str,
+    chat_id: Optional[str],
+    message_id: Optional[str],
     model_id: str,
     model: dict,
     form_data: dict,
     metadata: dict,
-    background_tasks: Optional[dict] = None,
-    oauth_session_id: Optional[str] = None,
+    api_request: bool = False,
 ) -> tuple[AgentRunModel, bool]:
-    ensure_workspace(user_id)
+    requested_agent_preset = requested_dsh_agent_preset(form_data, metadata)
+    # Fail before allocating a workspace/session.  An explicit unsupported
+    # provider must be fixed in the model catalog, not admitted into a run
+    # that later falls back to a different wire protocol.
+    protocol = protocol_for_model(model)
+    resolved_chat_id = None if api_request else chat_id
+    resolved_message_id = message_id or f"chatcmpl-{uuid.uuid4().hex}"
+    previous_run: Optional[AgentRunModel] = None
+    if api_request:
+        previous_id = _previous_response_id(form_data)
+        if previous_id is not None:
+            previous_run = Agents.get_run_by_message_id(
+                previous_id,
+                user_id=user_id,
+            )
+            if previous_run is None:
+                raise ValueError(
+                    "previous_response_id does not identify a response owned by this user"
+                )
+
+    # Responses requests normally receive an isolated API session.  A valid
+    # previous_response_id is the explicit exception: bind the new turn to the
+    # exact DSH session recorded by the previous run, including a session that
+    # was rebound after a fork or a retry.
+    requested_harness_session_id = metadata.get("harness_session_id")
+    requested_harness_session_id = (
+        str(requested_harness_session_id).strip()
+        if isinstance(requested_harness_session_id, str)
+        else ""
+    )
+    # Native DSH forks/descendants keep the WangH chat as their billing and
+    # sidebar owner, but use a distinct durable AgentSession keyed by the DSH
+    # session id.  Legacy/OpenWebUI requests retain the chat-id binding.
+    harness_session_id = (
+        requested_harness_session_id
+        if requested_harness_session_id
+        else (
+            previous_run.harness_session_id
+            if previous_run is not None
+            else (
+                str(resolved_chat_id) if resolved_chat_id else f"api-{uuid.uuid4().hex}"
+            )
+        )
+    )
+    session_chat_id = (
+        None
+        if requested_harness_session_id
+        and resolved_chat_id
+        and requested_harness_session_id != str(resolved_chat_id)
+        else resolved_chat_id
+    )
     workspace_id = workspace_key(user_id)
     workspace = Agents.get_or_create_workspace(
         workspace_id=workspace_id,
         user_id=user_id,
         terminal_id=metadata.get("terminal_id") or AGENT_DEFAULT_TERMINAL_ID or None,
         policy_id=AGENT_TERMINAL_POLICY_ID,
-        project_id=workspace_project_id(user_id),
+        project_id=metadata.get("project_id"),
         quota_bytes=AGENT_WORKSPACE_QUOTA_BYTES,
         cpu_limit=str(AGENT_USER_CPU_CORES),
         memory_limit=str(AGENT_USER_MEMORY_BYTES),
     )
-    protocol = protocol_for_model(model)
     agent_session = Agents.get_or_create_session(
         user_id=user_id,
-        chat_id=chat_id,
+        chat_id=session_chat_id,
+        harness_session_id=harness_session_id,
         model_id=model_id,
         protocol=protocol,
         workspace_id=workspace.id,
+        project_id=metadata.get("project_id"),
+        # No WangH default exists.  An omitted preset is deliberate: DSH's
+        # native roster/session.create chooses its own default.
+        agent_preset=requested_agent_preset,
     )
-    encrypted_payload = encrypt_json(
-        {
-            "version": 1,
-            "form_data": form_data,
-            "metadata": metadata,
-            "model_id": model_id,
-            "background_tasks": background_tasks or {},
-            "oauth_session_id": oauth_session_id,
+    persisted_agent_preset = str(
+        (agent_session.context_state or {}).get("agent_preset") or ""
+    ).strip()
+    # A previously committed DSH selection is only a resume hint.  A brand
+    # new session with no hint must reach DSH without an invented WangH mode.
+    agent_preset = requested_agent_preset or persisted_agent_preset or None
+    if api_request:
+        harness_session = {
+            "mode": "continue" if previous_run is not None else "new",
+            "session_id": harness_session_id,
         }
+    else:
+        force_continue = bool(metadata.get("dsh_native"))
+        parent_response, has_parent_response = (
+            (None, False)
+            if force_continue
+            else _parent_response(resolved_chat_id, metadata)
+        )
+        if requested_harness_session_id:
+            harness_session = {
+                "mode": "continue",
+                "session_id": harness_session_id,
+            }
+        else:
+            harness_session = _harness_session_plan(
+                user_id=user_id,
+                chat_id=resolved_chat_id,
+                message_id=resolved_message_id,
+                context_state=agent_session.context_state,
+                parent_response=parent_response,
+                has_parent_response=has_parent_response,
+                force_continue=force_continue,
+            )
+    encrypted_payload = encrypt_json(
+        _minimal_agent_payload(
+            model_id=model_id,
+            form_data=form_data,
+            metadata=metadata,
+            api_request=api_request,
+        )
     )
     run, created = Agents.create_run(
         session_id=agent_session.id,
         user_id=user_id,
-        chat_id=chat_id,
-        message_id=message_id,
+        chat_id=resolved_chat_id,
+        message_id=resolved_message_id,
         model_id=model_id,
         protocol=protocol,
         request_payload=encrypted_payload,
@@ -261,8 +876,16 @@ def prepare_agent_run(
             "workspace_id": workspace.id,
             "terminal_id": workspace.terminal_id,
             "terminal_policy_id": workspace.policy_id,
-            "auto_skills": AGENT_AUTO_SKILLS,
+            # One provisioned Agent/Terminal is reused per user. Isolation
+            # between ordinary chats and shared projects is a cwd concern.
+            "terminal_context_id": "default",
+            "cwd": conversation_workspace_path(
+                resolved_chat_id,
+                metadata.get("project_id"),
+            ),
             "limits": workspace_limits(),
+            "agent_preset": agent_preset,
+            "harness_session": harness_session,
         },
     )
     if created:
@@ -429,7 +1052,6 @@ def record_request_snapshot(metadata: dict, form_data: dict) -> None:
             "tools": _json_value(form_data.get("tools") or []),
             "context_budget": _json_value(metadata.get("context_budget") or {}),
             "terminal_id": metadata.get("terminal_id"),
-            "skill_ids": _json_value(metadata.get("agent_skill_ids") or []),
         },
         turn=turn,
         dedupe_key=f"turn:{turn}:request",

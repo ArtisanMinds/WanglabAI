@@ -54,7 +54,8 @@ from open_webui.utils.auth import (
     get_verified_user,
     validate_password,
 )
-from open_webui.utils.access_control import get_permissions, has_permission
+from open_webui.utils.access_control import get_permissions
+from open_webui.utils.agent_terminal import purge_agent_terminal_user
 
 log = logging.getLogger(__name__)
 
@@ -69,6 +70,9 @@ FORCED_TRUE_UI_SETTINGS = {
 def apply_forced_ui_settings(user_settings: Optional[dict]) -> dict:
     normalized_settings = dict(user_settings or {})
     ui_settings = dict(normalized_settings.get("ui") or {})
+    ui_settings.pop("toolServers", None)
+    ui_settings.pop("terminalServers", None)
+    ui_settings.pop("directConnections", None)
     ui_settings.update(FORCED_TRUE_UI_SETTINGS)
     normalized_settings["ui"] = ui_settings
     return normalized_settings
@@ -248,7 +252,16 @@ async def get_user_permissisions(
         user.id, request.app.state.config.USER_PERMISSIONS, db=db
     )
 
-    return user_permissions
+    return UserPermissions(
+        workspace=WorkspacePermissions(**user_permissions.get("workspace", {})),
+        sharing=SharingPermissions(**user_permissions.get("sharing", {})),
+        access_grants=AccessGrantsPermissions(
+            **user_permissions.get("access_grants", {})
+        ),
+        chat=ChatPermissions(**user_permissions.get("chat", {})),
+        features=FeaturesPermissions(**user_permissions.get("features", {})),
+        settings=SettingsPermissions(**user_permissions.get("settings", {})),
+    ).model_dump()
 
 
 ############################
@@ -256,26 +269,13 @@ async def get_user_permissisions(
 ############################
 class WorkspacePermissions(BaseModel):
     models: bool = False
-    prompts: bool = False
-    tools: bool = False
-    skills: bool = False
     models_import: bool = False
     models_export: bool = False
-    prompts_import: bool = False
-    prompts_export: bool = False
-    tools_import: bool = False
-    tools_export: bool = False
 
 
 class SharingPermissions(BaseModel):
     models: bool = False
     public_models: bool = False
-    prompts: bool = False
-    public_prompts: bool = False
-    tools: bool = False
-    public_tools: bool = True
-    skills: bool = False
-    public_skills: bool = False
 
 
 class AccessGrantsPermissions(BaseModel):
@@ -284,10 +284,7 @@ class AccessGrantsPermissions(BaseModel):
 
 class ChatPermissions(BaseModel):
     controls: bool = True
-    valves: bool = True
-    system_prompt: bool = True
     params: bool = True
-    file_upload: bool = True
     delete: bool = True
     delete_message: bool = True
     regenerate_response: bool = True
@@ -300,10 +297,6 @@ class ChatPermissions(BaseModel):
 class FeaturesPermissions(BaseModel):
     api_keys: bool = False
     folders: bool = True
-    direct_tool_servers: bool = False
-
-    web_search: bool = True
-    code_interpreter: bool = True
 
 
 class SettingsPermissions(BaseModel):
@@ -383,19 +376,6 @@ async def update_user_settings_by_session_user(
     db: Session = Depends(get_session),
 ):
     updated_user_settings = apply_forced_ui_settings(form_data.model_dump())
-    ui_settings = updated_user_settings.get("ui")
-    if (
-        user.role != "admin"
-        and ui_settings is not None
-        and "toolServers" in ui_settings.keys()
-        and not has_permission(
-            user.id,
-            "features.direct_tool_servers",
-            request.app.state.config.USER_PERMISSIONS,
-        )
-    ):
-        # If the user is not an admin and does not have permission to use tool servers, remove the key
-        updated_user_settings["ui"].pop("toolServers", None)
 
     user = Users.update_user_settings_by_id(user.id, updated_user_settings, db=db)
     if user:
@@ -757,7 +737,10 @@ async def update_credit_by_user_id(
 
 @router.delete("/{user_id}", response_model=bool)
 async def delete_user_by_id(
-    user_id: str, user=Depends(get_admin_user), db: Session = Depends(get_session)
+    user_id: str,
+    request: Request,
+    user=Depends(get_admin_user),
+    db: Session = Depends(get_session),
 ):
     # Prevent deletion of the primary admin user
     try:
@@ -778,6 +761,14 @@ async def delete_user_by_id(
         result = Auths.delete_auth_by_id(user_id, db=db)
 
         if result:
+            try:
+                await purge_agent_terminal_user(request, user_id)
+            except Exception as error:
+                log.warning(
+                    "User %s was deleted but Harness workspace purge failed: %s",
+                    user_id,
+                    error,
+                )
             return True
 
         raise HTTPException(

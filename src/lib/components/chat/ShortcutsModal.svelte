@@ -1,17 +1,12 @@
 <script lang="ts">
 	import { getContext, onMount } from 'svelte';
 	import Modal from '../common/Modal.svelte';
-	import { shortcuts } from '$lib/shortcuts';
+	import { shortcuts, type ShortcutDefinition } from '$lib/shortcuts';
 	import { settings } from '$lib/stores';
 	import ShortcutItem from './ShortcutItem.svelte';
 	import XMark from '$lib/components/icons/XMark.svelte';
 
-	type CategorizedShortcuts = {
-		[category: string]: {
-			left: Shortcut[];
-			right: Shortcut[];
-		};
-	};
+	type CategorizedShortcuts = Record<string, ShortcutDefinition[]>;
 
 	const i18n = getContext('i18n');
 
@@ -80,8 +75,6 @@
 						<!-- {$i18n.t('Close Modal')} -->
 						<!-- {$i18n.t('Focus Chat Input')} -->
 						<!-- {$i18n.t('Prevent File Creation')} -->
-						<!-- {$i18n.t('Attach File From Knowledge')} -->
-						<!-- {$i18n.t('Add Custom Prompt')} -->
 						<!-- {$i18n.t('Talk to Model')} -->
 						<!-- {$i18n.t('Generate Message Pair')} -->
 						<!-- {$i18n.t('Regenerate Response')} -->

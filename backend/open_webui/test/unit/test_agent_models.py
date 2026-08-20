@@ -119,11 +119,52 @@ def test_claims_are_serial_per_user_and_parallel_across_users():
         run_c = _run(session, user_id="user-b", chat_id="chat-c", message_id="msg-c")
 
         assert Agents.claim_run(run_a.id, "worker-a", 90_000, db=session)
+        executing = Agents.get_executing_run_for_user("user-a", db=session)
+        assert executing is not None and executing.id == run_a.id
+        assert Agents.get_executing_run_for_user("missing", db=session) is None
         assert Agents.claim_run(run_b.id, "worker-b", 90_000, db=session) is None
         assert Agents.claim_run(run_c.id, "worker-c", 90_000, db=session)
 
         Agents.finish_run(run_a.id, "completed", db=session)
         assert Agents.claim_run(run_b.id, "worker-b", 90_000, db=session)
+
+
+def test_pending_new_api_usage_is_discoverable_after_restart():
+    """The reconciliation worker can recover a pending row from the DB."""
+    engine = _database()
+    with Session(engine, expire_on_commit=False) as session:
+        session.add(_chat("chat-billing", "user-billing"))
+        session.commit()
+        run = _run(
+            session,
+            user_id="user-billing",
+            chat_id="chat-billing",
+            message_id="message-billing",
+        )
+        Agents.record_usage(
+            run_id=run.id,
+            user_id=run.user_id,
+            provider="wanglab-run-" + run.id,
+            provider_response_id=None,
+            step_key="relay:req-billing",
+            idempotency_key="usage:req-billing",
+            usage={},
+            provider_usage={
+                "new_api_billing_pending": True,
+                "new_api_request_id": "req-billing",
+                "new_api_base_url": "http://new-api/v1",
+            },
+            cost={"new_api_billing_pending": True},
+            db=session,
+        )
+
+        pending = Agents.list_pending_new_api_usage(db=session)
+
+        assert len(pending) == 1
+        usage, recovered_run = pending[0]
+        assert usage.idempotency_key == "usage:req-billing"
+        assert usage.provider_usage["new_api_request_id"] == "req-billing"
+        assert recovered_run.id == run.id
 
 
 def test_sqlite_concurrent_claims_allow_one_active_run_per_user(tmp_path):
@@ -257,11 +298,33 @@ def test_usage_is_idempotent_and_events_are_owner_scoped():
         assert created is True
         assert duplicate_created is False
         assert duplicate.id == first.id
+
+        enriched, enriched_created = Agents.record_usage(
+            run_id=run.id,
+            user_id="user-a",
+            provider="openai",
+            provider_response_id="provider-response-1",
+            step_key="relay:provider-response-1",
+            idempotency_key="provider-response-1",
+            usage={**usage, "output_tokens": 8, "total_tokens": 43},
+            cost={"total_price": 0.01},
+            db=session,
+        )
+        assert enriched_created is False
+        assert enriched.id == first.id
+        assert enriched.provider_response_id == "provider-response-1"
+        assert enriched.step_key == "1:1"
+        assert enriched.output_tokens == 8
+        assert enriched.total_tokens == 43
+        assert enriched.cost == {"total_price": 0.01}
         assert Agents.usage_totals(run.id, db=session) == {
             **usage,
+            "output_tokens": 8,
+            "total_tokens": 43,
             "input_tokens": 35,
             "prompt_tokens": 35,
-            "completion_tokens": 7,
+            "completion_tokens": 8,
+            "total_price": 0.01,
         }
 
         own_events, _ = Agents.list_events(
@@ -278,6 +341,171 @@ def test_usage_is_idempotent_and_events_are_owner_scoped():
         )
         assert [event.seq for event in own_events] == [0]
         assert other_events == []
+
+
+def test_delete_user_data_removes_all_agent_rows_without_foreign_key_cascades():
+    engine = _database()
+    with Session(engine, expire_on_commit=False) as session:
+        session.add(_chat("chat-a", "user-a"))
+        session.commit()
+        run = _run(session, user_id="user-a", chat_id="chat-a", message_id="msg-a")
+        Agents.append_event(run.id, "run.queued", {}, db=session)
+        Agents.record_usage(
+            run_id=run.id,
+            user_id="user-a",
+            provider="deepseek",
+            step_key="1:1",
+            idempotency_key="provider-a",
+            usage={"total_tokens": 1},
+            db=session,
+        )
+
+        assert Agents.delete_user_data("user-a", db=session) is True
+        assert session.query(AgentWorkspace).count() == 0
+        assert session.query(AgentSession).count() == 0
+        assert session.query(AgentRun).count() == 0
+        assert session.query(AgentEvent).count() == 0
+        assert session.query(AgentProjection).count() == 0
+        assert session.query(AgentUsage).count() == 0
+        assert session.query(AgentJob).count() == 0
+
+
+def test_binding_forked_harness_session_makes_worker_retry_continue():
+    engine = _database()
+    with Session(engine, expire_on_commit=False) as session:
+        session.add(_chat("chat-a", "user-a"))
+        session.commit()
+        run = _run(session, user_id="user-a", chat_id="chat-a", message_id="msg-a")
+        stored = session.get(AgentRun, run.id)
+        stored.config = {
+            "harness_session": {
+                "mode": "fork",
+                "source_session_id": "dsh-parent",
+                "at_seq": 42,
+            }
+        }
+        session.commit()
+
+        rebound = Agents.bind_harness_session(
+            run.id,
+            "dsh-child",
+            db=session,
+        )
+
+        assert rebound.harness_session_id == "dsh-child"
+        assert rebound.config["harness_session"] == {
+            "mode": "continue",
+            "session_id": "dsh-child",
+        }
+        agent_session = session.get(AgentSession, run.session_id)
+        assert agent_session.harness_session_id == "dsh-child"
+
+
+def test_dsh_agent_preset_is_a_durable_session_projection():
+    engine = _database()
+    with Session(engine, expire_on_commit=False) as session:
+        session.add(_chat("chat-preset", "user-preset"))
+        session.commit()
+        workspace = Agents.get_or_create_workspace(
+            workspace_id="workspace-preset",
+            user_id="user-preset",
+            terminal_id=None,
+            policy_id="default",
+            quota_bytes=1024,
+            cpu_limit="4",
+            memory_limit="4294967296",
+            db=session,
+        )
+        agent_session = Agents.get_or_create_session(
+            user_id="user-preset",
+            chat_id="chat-preset",
+            model_id="model",
+            protocol="openai-completions",
+            workspace_id=workspace.id,
+            agent_preset="minimal",
+            db=session,
+        )
+
+        assert agent_session.context_state["agent_preset"] == "minimal"
+        updated = Agents.set_session_agent_preset(
+            agent_session.id,
+            user_id="user-preset",
+            agent_preset="standard",
+            db=session,
+        )
+
+        assert updated is not None
+        assert updated.context_state["agent_preset"] == "standard"
+        assert updated.context_version == 1
+        assert (
+            Agents.set_session_agent_preset(
+                agent_session.id,
+                user_id="other-user",
+                agent_preset="minimal",
+                db=session,
+            )
+            is None
+        )
+
+
+def test_dsh_model_selection_is_tenant_scoped_and_durable():
+    engine = _database()
+    with Session(engine, expire_on_commit=False) as session:
+        session.add(_chat("chat-model", "user-model"))
+        session.commit()
+        workspace = Agents.get_or_create_workspace(
+            workspace_id="workspace-model",
+            user_id="user-model",
+            terminal_id=None,
+            policy_id="default",
+            quota_bytes=1024,
+            cpu_limit="4",
+            memory_limit="4294967296",
+            db=session,
+        )
+        agent_session = Agents.get_or_create_session(
+            user_id="user-model",
+            chat_id="chat-model",
+            model_id="model-old",
+            protocol="openai-completions",
+            workspace_id=workspace.id,
+            db=session,
+        )
+
+        updated = Agents.set_session_model(
+            agent_session.id,
+            user_id="user-model",
+            model_id="model-new",
+            protocol="openai-responses",
+            db=session,
+        )
+
+        assert updated is not None
+        assert updated.model_id == "model-new"
+        assert updated.protocol == "openai-responses"
+        assert "reasoning_effort" not in updated.context_state
+        assert updated.context_version == 1
+        assert (
+            Agents.set_session_model(
+                agent_session.id,
+                user_id="other-user",
+                model_id="stolen-model",
+                protocol="anthropic-messages",
+                db=session,
+            )
+            is None
+        )
+
+        cleared = Agents.set_session_model(
+            agent_session.id,
+            user_id="user-model",
+            model_id="model-new",
+            protocol="openai-responses",
+            db=session,
+        )
+        assert cleared is not None
+        assert "reasoning_effort" not in cleared.context_state
+        assert cleared.context_version == 1
 
 
 def test_provider_completion_persists_cost_once_with_usage():
@@ -330,6 +558,76 @@ def test_provider_completion_persists_cost_once_with_usage():
         assert totals["reasoning_tokens"] == 3
         assert totals["total_price"] == 0.0125
         assert totals["cost_in_usd_ticks"] == 125
+
+
+def test_usage_totals_excludes_new_api_conversion_metadata():
+    engine = _database()
+    with Session(engine, expire_on_commit=False) as session:
+        session.add(_chat("chat-a", "user-a"))
+        session.commit()
+        run = _run(session, user_id="user-a", chat_id="chat-a", message_id="msg-a")
+        Agents.record_usage(
+            run_id=run.id,
+            user_id="user-a",
+            provider="wanglab-run-run-a",
+            step_key="relay:req-a",
+            idempotency_key="usage:req-a",
+            usage={"output_tokens": 2},
+            cost={
+                "new_api_quota": 232988,
+                "new_api_quota_per_unit": 500000,
+                "total_price": 232988 / 500000,
+                "new_api_request_id": "req-a",
+            },
+            db=session,
+        )
+
+        totals = Agents.usage_totals(run.id, db=session)
+        assert totals["new_api_quota"] == 232988
+        assert totals["total_price"] == 232988 / 500000
+        assert "new_api_quota_per_unit" not in totals
+
+
+def test_usage_totals_can_exclude_session_title_cost_from_turn_usage():
+    engine = _database()
+    with Session(engine, expire_on_commit=False) as session:
+        session.add(_chat("chat-a", "user-a"))
+        session.commit()
+        run = _run(session, user_id="user-a", chat_id="chat-a", message_id="msg-a")
+        Agents.record_usage(
+            run_id=run.id,
+            user_id="user-a",
+            provider="wanglab-run-run-a",
+            step_key="relay:main",
+            idempotency_key="usage:main",
+            usage={"output_tokens": 5},
+            provider_usage={"wanglab_request_purpose": "chat"},
+            cost={"new_api_quota": 100, "total_price": 0.0002},
+            db=session,
+        )
+        Agents.record_usage(
+            run_id=run.id,
+            user_id="user-a",
+            provider="wanglab-run-run-a",
+            step_key="relay:title",
+            idempotency_key="usage:title",
+            usage={},
+            provider_usage={"wanglab_request_purpose": "session-title"},
+            cost={"new_api_quota": 50, "total_price": 0.0001},
+            db=session,
+        )
+
+        all_totals = Agents.usage_totals(run.id, db=session)
+        turn_totals = Agents.usage_totals(
+            run.id,
+            db=session,
+            include_session_title=False,
+        )
+
+        assert all_totals["new_api_quota"] == 150
+        assert all_totals["total_price"] == pytest.approx(0.0003)
+        assert turn_totals["new_api_quota"] == 100
+        assert turn_totals["total_price"] == pytest.approx(0.0002)
 
 
 def test_sqlite_concurrent_event_sequences_are_atomic(tmp_path):
@@ -537,6 +835,42 @@ def test_lease_generation_fences_replaced_worker_writes():
             db=session,
         )
         assert event.type == "current.write"
+
+
+def test_expire_run_lease_hands_owned_run_to_recovery():
+    engine = _database()
+    with Session(engine, expire_on_commit=False) as session:
+        session.add(_chat("chat-a", "user-a"))
+        session.commit()
+        run = _run(session, user_id="user-a", chat_id="chat-a", message_id="msg-a")
+        claimed = Agents.claim_run(run.id, "worker-a", 90_000, db=session)
+        assert claimed is not None
+        assert Agents.mark_run_running(
+            run.id,
+            "worker-a",
+            claimed.lease_generation,
+            90_000,
+            db=session,
+        )
+
+        assert Agents.expire_run_lease(
+            run.id,
+            "worker-a",
+            claimed.lease_generation,
+            db=session,
+        )
+        assert not Agents.expire_run_lease(
+            run.id,
+            "stale-worker",
+            claimed.lease_generation,
+            db=session,
+        )
+        recovered_ids, _cursor, _has_more = Agents.recover_expired_runs(
+            3, db=session
+        )
+        assert recovered_ids == [run.id]
+        recovered = Agents.get_run(run.id, db=session)
+        assert recovered is not None and recovered.status == "queued"
 
 
 def test_recovery_returns_database_queued_runs_missing_from_redis():
@@ -819,3 +1153,446 @@ def test_cancellation_and_run_finish_close_active_jobs():
         )
         assert finished is not None and finished.status == "cancelled"
         assert session.get(AgentJob, job.id).status == "cancelled"
+
+
+def test_provider_job_survives_run_boundary_and_finishes_from_next_run():
+    engine = _database()
+    with Session(engine, expire_on_commit=False) as session:
+        session.add(_chat("chat-a", "user-a"))
+        session.commit()
+        first_run = _run(
+            session,
+            user_id="user-a",
+            chat_id="chat-a",
+            message_id="msg-a",
+        )
+        job = Agents.start_job(
+            run_id=first_run.id,
+            user_id="user-a",
+            kind="subagent",
+            label="background research",
+            idempotency_key="dsh-job:chat-a:job-1",
+            provider_job_id="job-1",
+            request={"dsh_job": {"id": "job-1", "status": "running"}},
+            db=session,
+        )
+        assert Agents.has_active_provider_jobs("user-a", db=session)
+        assert Agents.has_active_provider_jobs(
+            "user-a", run_id=first_run.id, db=session
+        )
+
+        Agents.finish_run(first_run.id, "completed", db=session)
+        assert session.get(AgentJob, job.id).status == "running"
+
+        second_run = _run(
+            session,
+            user_id="user-a",
+            chat_id="chat-a",
+            message_id="msg-b",
+        )
+        claimed = Agents.claim_run(second_run.id, "worker-b", 90_000, db=session)
+        assert claimed is not None
+        Agents.mark_run_running(
+            second_run.id,
+            "worker-b",
+            claimed.lease_generation,
+            90_000,
+            db=session,
+        )
+        reused = Agents.start_job(
+            run_id=second_run.id,
+            user_id="user-a",
+            kind="subagent",
+            label="background research",
+            idempotency_key="dsh-job:chat-a:job-1",
+            provider_job_id="job-1",
+            request={"dsh_job": {"id": "job-1", "status": "completed"}},
+            lease_owner="worker-b",
+            lease_generation=claimed.lease_generation,
+            db=session,
+        )
+        assert reused.id == job.id
+        assert reused.run_id == first_run.id
+
+        completed = Agents.finish_job(
+            job.id,
+            "completed",
+            acting_run_id=second_run.id,
+            result={"dsh_job": {"id": "job-1", "status": "completed"}},
+            lease_owner="worker-b",
+            lease_generation=claimed.lease_generation,
+            db=session,
+        )
+        assert completed is not None and completed.status == "completed"
+        assert not Agents.has_active_provider_jobs("user-a", db=session)
+        listed = Agents.list_jobs(
+            "user-a",
+            session_id=second_run.session_id,
+            db=session,
+        )
+        assert [item.id for item in listed] == [job.id]
+
+
+def test_list_jobs_applies_live_first_order_before_limit():
+    engine = _database()
+    with Session(engine, expire_on_commit=False) as session:
+        session.add(_chat("chat-a", "user-a"))
+        session.commit()
+        run = _run(session, user_id="user-a", chat_id="chat-a", message_id="msg-a")
+        live = Agents.start_job(
+            run_id=run.id,
+            user_id="user-a",
+            kind="bash",
+            label="old live",
+            idempotency_key="job:live",
+            db=session,
+        )
+        older_done = Agents.start_job(
+            run_id=run.id,
+            user_id="user-a",
+            kind="bash",
+            label="older done",
+            idempotency_key="job:older-done",
+            db=session,
+        )
+        Agents.finish_job(older_done.id, "completed", db=session)
+        newer_done = Agents.start_job(
+            run_id=run.id,
+            user_id="user-a",
+            kind="bash",
+            label="newer done",
+            idempotency_key="job:newer-done",
+            db=session,
+        )
+        Agents.finish_job(newer_done.id, "completed", db=session)
+
+        session.get(AgentJob, live.id).started_at = 100
+        session.get(AgentJob, older_done.id).started_at = 200
+        session.get(AgentJob, older_done.id).finished_at = 300
+        session.get(AgentJob, newer_done.id).started_at = 400
+        session.get(AgentJob, newer_done.id).finished_at = 500
+        session.commit()
+
+        listed = Agents.list_jobs(
+            "user-a",
+            session_id=run.session_id,
+            limit=2,
+            db=session,
+        )
+
+        assert [item.id for item in listed] == [live.id, newer_done.id]
+
+
+def test_list_active_provider_jobs_is_scoped_to_user_and_session():
+    engine = _database()
+    with Session(engine, expire_on_commit=False) as session:
+        session.add_all(
+            [
+                _chat("chat-a", "user-a"),
+                _chat("chat-b", "user-a"),
+                _chat("chat-c", "user-b"),
+            ]
+        )
+        session.commit()
+        matching_run = _run(
+            session, user_id="user-a", chat_id="chat-a", message_id="msg-a"
+        )
+        other_session_run = _run(
+            session, user_id="user-a", chat_id="chat-b", message_id="msg-b"
+        )
+        other_user_run = _run(
+            session, user_id="user-b", chat_id="chat-c", message_id="msg-c"
+        )
+        matching = Agents.start_job(
+            run_id=matching_run.id,
+            user_id="user-a",
+            kind="subagent",
+            label="matching",
+            idempotency_key="provider:matching",
+            provider_job_id="provider-matching",
+            db=session,
+        )
+        completed = Agents.start_job(
+            run_id=matching_run.id,
+            user_id="user-a",
+            kind="subagent",
+            label="completed",
+            idempotency_key="provider:completed",
+            provider_job_id="provider-completed",
+            db=session,
+        )
+        Agents.finish_job(completed.id, "completed", db=session)
+        Agents.start_job(
+            run_id=matching_run.id,
+            user_id="user-a",
+            kind="terminal",
+            label="ordinary",
+            idempotency_key="tool:ordinary",
+            db=session,
+        )
+        Agents.start_job(
+            run_id=other_session_run.id,
+            user_id="user-a",
+            kind="subagent",
+            label="other session",
+            idempotency_key="provider:other-session",
+            provider_job_id="provider-other-session",
+            db=session,
+        )
+        Agents.start_job(
+            run_id=other_user_run.id,
+            user_id="user-b",
+            kind="subagent",
+            label="other user",
+            idempotency_key="provider:other-user",
+            provider_job_id="provider-other-user",
+            db=session,
+        )
+
+        active = Agents.list_active_provider_jobs(
+            "user-a", session_id=matching_run.session_id, db=session
+        )
+
+        assert [job.id for job in active] == [matching.id]
+
+
+def test_active_provider_job_resource_holds_are_paginated_and_workspace_scoped():
+    engine = _database()
+    with Session(engine, expire_on_commit=False) as session:
+        session.add_all([_chat("chat-a", "user-a"), _chat("chat-b", "user-b")])
+        session.commit()
+        run_a = _run(session, user_id="user-a", chat_id="chat-a", message_id="msg-a")
+        run_b = _run(session, user_id="user-b", chat_id="chat-b", message_id="msg-b")
+        active_a = Agents.start_job(
+            run_id=run_a.id,
+            user_id="user-a",
+            kind="subagent",
+            label="active a",
+            idempotency_key="provider:active-a",
+            provider_job_id="provider-active-a",
+            db=session,
+        )
+        active_b = Agents.start_job(
+            run_id=run_b.id,
+            user_id="user-b",
+            kind="subagent",
+            label="active b",
+            idempotency_key="provider:active-b",
+            provider_job_id="provider-active-b",
+            db=session,
+        )
+        completed = Agents.start_job(
+            run_id=run_a.id,
+            user_id="user-a",
+            kind="subagent",
+            label="completed",
+            idempotency_key="provider:completed-hold",
+            provider_job_id="provider-completed-hold",
+            db=session,
+        )
+        Agents.finish_job(completed.id, "completed", db=session)
+        Agents.start_job(
+            run_id=run_a.id,
+            user_id="user-a",
+            kind="terminal",
+            label="ordinary",
+            idempotency_key="tool:ordinary-hold",
+            db=session,
+        )
+
+        first, cursor, has_more = Agents.list_active_provider_job_resource_holds(
+            limit=1, db=session
+        )
+        assert has_more is True and cursor == first[0]["hold_id"]
+        second, next_cursor, has_more = (
+            Agents.list_active_provider_job_resource_holds(
+                cursor=cursor, limit=1, db=session
+            )
+        )
+
+        assert has_more is False and next_cursor is None
+        holds = {item["hold_id"]: item for item in [*first, *second]}
+        assert set(holds) == {active_a.id, active_b.id}
+        assert holds[active_a.id]["workspace_id"] == "workspace-user-a"
+        assert holds[active_b.id]["workspace_id"] == "workspace-user-b"
+
+
+def test_provider_job_relay_state_tracks_activity_and_last_finish():
+    engine = _database()
+    with Session(engine, expire_on_commit=False) as session:
+        session.add(_chat("chat-a", "user-a"))
+        session.commit()
+        run = _run(session, user_id="user-a", chat_id="chat-a", message_id="msg-a")
+        provider_job = Agents.start_job(
+            run_id=run.id,
+            user_id="user-a",
+            kind="subagent",
+            label="background",
+            idempotency_key="provider:background",
+            provider_job_id="subagent-1",
+            db=session,
+        )
+        Agents.start_job(
+            run_id=run.id,
+            user_id="user-a",
+            kind="terminal",
+            label="ordinary",
+            idempotency_key="tool:ordinary",
+            db=session,
+        )
+
+        assert Agents.provider_job_relay_state("user-a", run_id=run.id, db=session) == (
+            True,
+            None,
+        )
+
+        finished = Agents.finish_job(provider_job.id, "completed", db=session)
+        assert finished is not None and finished.finished_at is not None
+        assert Agents.provider_job_relay_state("user-a", run_id=run.id, db=session) == (
+            False,
+            finished.finished_at,
+        )
+        assert Agents.provider_job_relay_state(
+            "other-user", run_id=run.id, db=session
+        ) == (False, None)
+
+
+def test_recovery_and_cancel_leave_provider_jobs_owned_by_the_harness_session():
+    engine = _database()
+    with Session(engine, expire_on_commit=False) as session:
+        session.add(_chat("chat-a", "user-a"))
+        session.commit()
+        run = _run(session, user_id="user-a", chat_id="chat-a", message_id="msg-a")
+        claimed = Agents.claim_run(run.id, "worker-a", 90_000, db=session)
+        assert claimed is not None
+        Agents.mark_run_running(
+            run.id,
+            "worker-a",
+            claimed.lease_generation,
+            90_000,
+            db=session,
+        )
+        job = Agents.start_job(
+            run_id=run.id,
+            user_id="user-a",
+            kind="subagent",
+            label="background research",
+            idempotency_key="dsh-job:chat-a:job-1",
+            provider_job_id="job-1",
+            lease_owner="worker-a",
+            lease_generation=claimed.lease_generation,
+            db=session,
+        )
+        stored = session.get(AgentRun, run.id)
+        stored.lease_expires_at = 1
+        session.commit()
+
+        recovered, _cursor, _has_more = Agents.recover_expired_runs(3, db=session)
+        assert recovered == [run.id]
+        assert session.get(AgentJob, job.id).status == "running"
+
+        cancelled = Agents.request_cancel(
+            run_id=run.id,
+            user_id="user-a",
+            db=session,
+        )
+        assert cancelled is not None and cancelled.status == "cancelled"
+        assert session.get(AgentJob, job.id).status == "running"
+
+
+def test_runtime_restart_interrupts_only_matching_session_provider_jobs():
+    engine = _database()
+    with Session(engine, expire_on_commit=False) as session:
+        session.add_all(
+            [
+                _chat("chat-a", "user-a"),
+                _chat("chat-b", "user-a"),
+                _chat("chat-c", "user-b"),
+            ]
+        )
+        session.commit()
+        origin_run = _run(
+            session,
+            user_id="user-a",
+            chat_id="chat-a",
+            message_id="msg-a",
+        )
+        matching = Agents.start_job(
+            run_id=origin_run.id,
+            user_id="user-a",
+            kind="subagent",
+            label="matching",
+            idempotency_key="provider:matching",
+            provider_job_id="provider-matching",
+            db=session,
+        )
+        Agents.finish_run(origin_run.id, "completed", db=session)
+        current_run = _run(
+            session,
+            user_id="user-a",
+            chat_id="chat-a",
+            message_id="msg-b",
+        )
+        other_session_run = _run(
+            session,
+            user_id="user-a",
+            chat_id="chat-b",
+            message_id="msg-c",
+        )
+        other_user_run = _run(
+            session,
+            user_id="user-b",
+            chat_id="chat-c",
+            message_id="msg-d",
+        )
+
+        current = Agents.start_job(
+            run_id=current_run.id,
+            user_id="user-a",
+            kind="subagent",
+            label="current",
+            idempotency_key="provider:current",
+            provider_job_id="provider-current",
+            db=session,
+        )
+        other_session = Agents.start_job(
+            run_id=other_session_run.id,
+            user_id="user-a",
+            kind="subagent",
+            label="other session",
+            idempotency_key="provider:other-session",
+            provider_job_id="provider-other-session",
+            db=session,
+        )
+        other_user = Agents.start_job(
+            run_id=other_user_run.id,
+            user_id="user-b",
+            kind="subagent",
+            label="other user",
+            idempotency_key="provider:other-user",
+            provider_job_id="provider-other-user",
+            db=session,
+        )
+        ordinary = Agents.start_job(
+            run_id=origin_run.id,
+            user_id="user-a",
+            kind="terminal",
+            label="ordinary tool",
+            idempotency_key="tool:ordinary",
+            db=session,
+        )
+
+        interrupted = Agents.interrupt_active_provider_jobs(
+            "user-a",
+            harness_session_id=origin_run.harness_session_id,
+            db=session,
+        )
+
+        assert {item.id for item in interrupted} == {matching.id, current.id}
+        for job in (matching, current):
+            stored = session.get(AgentJob, job.id)
+            assert stored.status == "interrupted"
+            assert stored.error["code"] == "harness_runtime_restarted"
+            assert stored.finished_at is not None
+        for job in (other_session, other_user, ordinary):
+            assert session.get(AgentJob, job.id).status == "running"

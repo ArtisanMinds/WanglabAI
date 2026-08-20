@@ -61,6 +61,7 @@
 	import PinnedModelList from './Sidebar/PinnedModelList.svelte';
 	import { slide } from 'svelte/transition';
 	import HotkeyHint from '../common/HotkeyHint.svelte';
+	import FolderOpen from '../icons/FolderOpen.svelte';
 
 	const BREAKPOINT = 768;
 
@@ -699,7 +700,21 @@
 					</Tooltip>
 				</div>
 
-				{#if $user?.role === 'admin' || $user?.permissions?.workspace?.models || $user?.permissions?.workspace?.prompts || $user?.permissions?.workspace?.tools || $user?.permissions?.workspace?.skills}
+				<div>
+					<Tooltip content={$i18n.t('Projects')} placement="right">
+						<a
+							class="cursor-pointer flex rounded-xl hover:bg-gray-100 dark:hover:bg-gray-850 transition group"
+							href="/projects"
+							on:click={itemClickHandler}
+							aria-label={$i18n.t('Projects')}
+							draggable="false"
+						>
+							<div class="self-center flex items-center justify-center size-9"><FolderOpen className="size-4.5" /></div>
+						</a>
+					</Tooltip>
+				</div>
+
+				{#if $user?.role === 'admin' || $user?.permissions?.workspace?.models}
 					<div class="">
 						<Tooltip content={$i18n.t('Workspace')} placement="right">
 							<a
@@ -903,7 +918,21 @@
 						</button>
 					</div>
 
-					{#if $user?.role === 'admin' || $user?.permissions?.workspace?.models || $user?.permissions?.workspace?.prompts || $user?.permissions?.workspace?.tools || $user?.permissions?.workspace?.skills}
+					<div class="px-[0.4375rem] flex justify-center text-gray-800 dark:text-gray-200">
+						<a
+							id="sidebar-projects-button"
+							class="grow flex items-center space-x-3 rounded-2xl px-2.5 py-2 hover:bg-gray-100 dark:hover:bg-gray-900 transition"
+							href="/projects"
+							on:click={itemClickHandler}
+							draggable="false"
+							aria-label={$i18n.t('Projects')}
+						>
+							<div class="self-center"><FolderOpen className="size-4.5" /></div>
+							<div class="flex self-center translate-y-[0.5px]"><div class="self-center text-sm font-primary">{$i18n.t('Projects')}</div></div>
+						</a>
+					</div>
+
+					{#if $user?.role === 'admin' || $user?.permissions?.workspace?.models}
 						<div class="px-[0.4375rem] flex justify-center text-gray-800 dark:text-gray-200">
 							<a
 								id="sidebar-workspace-button"

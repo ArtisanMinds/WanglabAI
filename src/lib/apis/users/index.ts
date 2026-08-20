@@ -321,6 +321,32 @@ export const getAllUsers = async (token: string) => {
 	return res;
 };
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+	typeof value === 'object' && value !== null && !Array.isArray(value);
+
+export const sanitizeUserSettings = <T>(settings: T): T => {
+	if (!isRecord(settings) || !isRecord(settings.ui)) return settings;
+
+	const sanitized: Record<string, unknown> = { ...settings };
+	const ui = { ...settings.ui };
+	delete ui.toolServers;
+	delete ui.params;
+	delete ui.system;
+	delete ui.webSearch;
+	delete ui.directConnections;
+	delete ui.showFloatingActionButtons;
+	delete ui.floatingActionButtons;
+	delete ui.defaultUploadContext;
+	delete ui.insertPromptAsRichText;
+	// User-owned terminal URLs and keys are not part of WanglabAI's product
+	// surface. Terminals are provisioned and scoped by the Wanglab project;
+	// never hydrate legacy direct-connection settings into the browser.
+	delete ui.terminalServers;
+
+	sanitized.ui = ui;
+	return sanitized as T;
+};
+
 export const getUserSettings = async (token: string) => {
 	let error = null;
 	const res = await fetch(`${WEBUI_API_BASE_URL}/users/user/settings`, {
@@ -344,7 +370,7 @@ export const getUserSettings = async (token: string) => {
 		throw error;
 	}
 
-	return res;
+	return sanitizeUserSettings(res);
 };
 
 export const updateUserSettings = async (token: string, settings: object) => {
@@ -356,9 +382,7 @@ export const updateUserSettings = async (token: string, settings: object) => {
 			'Content-Type': 'application/json',
 			Authorization: `Bearer ${token}`
 		},
-		body: JSON.stringify({
-			...settings
-		})
+		body: JSON.stringify(sanitizeUserSettings(settings))
 	})
 		.then(async (res) => {
 			if (!res.ok) throw await res.json();

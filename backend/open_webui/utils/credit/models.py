@@ -1,6 +1,8 @@
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from typing import List, Union, Optional
 
+from open_webui.utils.response import normalize_usage
+
 
 class CompletionTokensDetails(BaseModel):
     model_config = ConfigDict(extra="allow")
@@ -10,13 +12,23 @@ class CompletionTokensDetails(BaseModel):
 class PromptTokensDetails(BaseModel):
     model_config = ConfigDict(extra="allow")
     cached_tokens: Optional[int] = None
+    cached_tokens_write: Optional[int] = None
 
 
 class CompletionUsage(BaseModel):
     model_config = ConfigDict(extra="allow")
-    total_tokens: int
-    prompt_tokens: int
-    completion_tokens: int
+    # Providers are allowed to omit any bucket, including total_tokens.  In
+    # particular, DSH/New API may expose disjoint usage buckets without a
+    # provider-computed total.  Never make validation invent that field.
+    total_tokens: Optional[int] = None
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    input_tokens: Optional[int] = None
+    output_tokens: Optional[int] = None
+    uncached_input_tokens: Optional[int] = None
+    cache_read_tokens: Optional[int] = None
+    cache_write_tokens: Optional[int] = None
+    reasoning_tokens: Optional[int] = None
     prompt_tokens_details: Optional[PromptTokensDetails] = None
     completion_tokens_details: Optional[CompletionTokensDetails] = None
     input_tokens_details: Optional[PromptTokensDetails] = None
@@ -27,34 +39,10 @@ class CompletionUsage(BaseModel):
     def format_input(cls, data: dict) -> dict:
         if not isinstance(data, dict):
             return data
-        # standard tokens
-        input_tokens = data.pop("input_tokens", None)
-        prompt_tokens = (
-            input_tokens
-            if input_tokens is not None
-            else data.pop("prompt_tokens", 0) or data.pop("promptTokenCount", 0)
-        )
-        output_tokens = data.pop("output_tokens", None)
-        completion_tokens = (
-            output_tokens
-            if output_tokens is not None
-            else data.pop("completion_tokens", 0)
-            or data.pop("candidatesTokenCount", 0)
-        )
-        total_tokens = (
-            data.pop("total_tokens", 0)
-            or data.pop("totalTokenCount", 0)
-            or (prompt_tokens + completion_tokens)
-        )
-        # update data
-        data.update(
-            {
-                "prompt_tokens": prompt_tokens,
-                "completion_tokens": completion_tokens,
-                "total_tokens": total_tokens,
-            }
-        )
-        return data
+        normalized = normalize_usage(dict(data))
+        if not normalized:
+            return data
+        return {**data, **normalized}
 
 
 class ChatCompletionMessage(BaseModel):

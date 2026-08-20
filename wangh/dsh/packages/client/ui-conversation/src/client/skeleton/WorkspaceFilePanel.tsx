@@ -1,0 +1,683 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import type { FormEvent, KeyboardEvent as ReactKeyboardEvent } from 'react'
+import {
+  IconChevronLeftOutline14,
+  IconChevronRightOutline14,
+  IconCheckOutline16,
+  IconCloseOutline16,
+  IconDownloadOutline16,
+  IconCodeOutline16,
+  IconDataOutline16,
+  IconFolderClose16,
+  IconFullscreenOutline16,
+  IconPlusOutline16,
+  ReadBlock,
+  Tooltip,
+} from '@deepseek-ai/dsh-client-ui-primitives'
+import type {
+  DirectoryListing,
+  IWorkspaces,
+  WorkspaceFileView,
+} from '@deepseek-ai/dsh-client-runtime/client'
+import type { ReadBlockLabels } from '@deepseek-ai/dsh-client-ui-primitives'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import css from './WorkspaceFilePanel.module.css'
+
+interface WorkspaceFilePanelProps {
+  sessionId: import('@deepseek-ai/dsh-client-runtime/client').SessionId
+  cwd: string | undefined
+  /** Omit the path to start at the session's fenced workspace root. */
+  path?: string
+  /** Initial folder for the full Workspace surface; file details ignore it. */
+  initialDirectory?: string
+  workspaces: Pick<IWorkspaces, 'readFile' | 'listDirectory'> &
+    Partial<Pick<IWorkspaces, 'createDirectory'>>
+  onOpenFile: (path: string) => void
+  /** Persist folder navigation in the owning DSH session store. */
+  onDirectoryChange?: (path: string) => void
+  /** Full workspace uses the resident explorer/viewer split; details stays compact. */
+  layout?: 'details' | 'workspace'
+  t: TranslateNS<'conversation'>
+}
+
+const LANGUAGES: Record<string, string> = {
+  c: 'c',
+  cc: 'cpp',
+  cpp: 'cpp',
+  css: 'css',
+  go: 'go',
+  h: 'c',
+  hpp: 'cpp',
+  html: 'html',
+  htm: 'html',
+  java: 'java',
+  js: 'javascript',
+  jsx: 'jsx',
+  json: 'json',
+  md: 'markdown',
+  mjs: 'javascript',
+  py: 'python',
+  rb: 'ruby',
+  rs: 'rust',
+  sh: 'bash',
+  sql: 'sql',
+  ts: 'typescript',
+  tsx: 'tsx',
+  txt: 'plaintext',
+  text: 'plaintext',
+  log: 'plaintext',
+  properties: 'ini',
+  rst: 'markdown',
+  vue: 'vue',
+  xml: 'xml',
+  yaml: 'yaml',
+  yml: 'yaml',
+  bat: 'shell',
+  conf: 'ini',
+  config: 'ini',
+  csv: 'csv',
+  dockerfile: 'dockerfile',
+  env: 'shell',
+  ini: 'ini',
+  ipynb: 'json',
+  ps1: 'powershell',
+  toml: 'toml',
+  hcl: 'hcl',
+}
+
+const IMAGE_EXTENSIONS = new Set(['avif', 'bmp', 'gif', 'ico', 'jpeg', 'jpg', 'png', 'svg', 'webp'])
+
+const MEDIA_TYPE_BY_EXTENSION: Record<string, string> = {
+  avif: 'image/avif',
+  bmp: 'image/bmp',
+  gif: 'image/gif',
+  ico: 'image/x-icon',
+  jpeg: 'image/jpeg',
+  jpg: 'image/jpeg',
+  pdf: 'application/pdf',
+  png: 'image/png',
+  svg: 'image/svg+xml',
+  webp: 'image/webp',
+}
+
+function extension(path: string): string {
+  const name = path.split(/[\\/]/).at(-1) ?? path
+  if (name.toLowerCase() === 'dockerfile') return 'dockerfile'
+  const dot = name.lastIndexOf('.')
+  return dot < 0 ? '' : name.slice(dot + 1).toLowerCase()
+}
+
+function languageFor(path: string): string | undefined {
+  return LANGUAGES[extension(path)]
+}
+
+/**
+ * MIME values can come from a browser Blob (`type`), the host preview RPC, or
+ * an older WangH relay (`media_type`).  Keep the presentation and viewer
+ * routing on one canonical value; parameters and casing must not make a PDF
+ * render as an opaque download.
+ */
+function normalizedMediaType(view: WorkspaceFileView): string {
+  const legacy = (view as WorkspaceFileView & { media_type?: unknown }).media_type
+  const primary = typeof view.mediaType === 'string' ? view.mediaType : ''
+  const legacyValue = typeof legacy === 'string' ? legacy : ''
+  const normalize = (value: string): string => value.split(';', 1)[0]?.trim().toLowerCase() || ''
+  const primaryValue = normalize(primary)
+  const legacyValueNormalized = normalize(legacyValue)
+  const value =
+    primaryValue !== '' && primaryValue !== 'application/octet-stream' && primaryValue !== 'binary/octet-stream'
+      ? primaryValue
+      : legacyValueNormalized || primaryValue
+  if (
+    value !== '' &&
+    value !== 'application/octet-stream' &&
+    value !== 'binary/octet-stream'
+  ) return value
+  return MEDIA_TYPE_BY_EXTENSION[extension(view.path)] ?? (value || 'application/octet-stream')
+}
+
+function parentPath(path: string): string {
+  const normalized = path.replace(/[\\/]+$/, '')
+  const index = Math.max(normalized.lastIndexOf('/'), normalized.lastIndexOf('\\'))
+  if (index <= 0) return normalized.slice(0, 1) || normalized
+  if (index === 2 && /^[A-Za-z]:$/.test(normalized.slice(0, index))) {
+    return `${normalized.slice(0, index)}${normalized[index]}`
+  }
+  return normalized.slice(0, index)
+}
+
+function inside(root: string | undefined, path: string): boolean {
+  if (root === undefined) return false
+  const normalize = (value: string): string => {
+    const slash = value.replaceAll('\\', '/')
+    const trimmed = slash.replace(/\/+$/, '')
+    return trimmed || (slash.startsWith('/') ? '/' : '')
+  }
+  const cleanRoot = normalize(root)
+  const cleanPath = normalize(path)
+  if (cleanRoot === '/') return cleanPath.startsWith('/')
+  return cleanPath === cleanRoot || cleanPath.startsWith(`${cleanRoot}/`)
+}
+
+function linesOf(content: string): { number: number; text: string }[] {
+  const lines = content.split(/\r?\n/)
+  return lines.map((text, index) => ({ number: index + 1, text }))
+}
+
+function dataUrl(view: WorkspaceFileView): string {
+  const mediaType = normalizedMediaType(view)
+  if (view.encoding === 'base64') return `data:${mediaType};base64,${view.content}`
+  return `data:${mediaType};charset=utf-8,${encodeURIComponent(view.content)}`
+}
+
+/** Keep large browser previews off the iframe URL bar and release them on file changes. */
+function useBinaryUrl(view: WorkspaceFileView): string {
+  const fallback = useMemo(() => dataUrl(view), [view])
+  const mediaType = normalizedMediaType(view)
+  const [url, setUrl] = useState(fallback)
+
+  useEffect(() => {
+    setUrl(fallback)
+    if (view.encoding !== 'base64' || typeof URL.createObjectURL !== 'function') return
+    let objectUrl: string | undefined
+    try {
+      const raw = atob(view.content)
+      const bytes = new Uint8Array(raw.length)
+      for (let index = 0; index < raw.length; index++) bytes[index] = raw.charCodeAt(index)
+      objectUrl = URL.createObjectURL(new Blob([bytes], { type: mediaType }))
+      setUrl(objectUrl)
+    } catch {
+      // Host validation already guarantees base64. Keep the data URL fallback
+      // for older browser carriers without Blob URL support.
+    }
+    return () => {
+      if (objectUrl !== undefined) URL.revokeObjectURL(objectUrl)
+    }
+  }, [fallback, view.content, view.encoding, mediaType])
+
+  return url
+}
+
+function formatBytes(size: number): string {
+  if (size < 1024) return `${String(size)} B`
+  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`
+  return `${(size / (1024 * 1024)).toFixed(1)} MB`
+}
+
+function fileIcon(path: string) {
+  return languageFor(path) === undefined ? IconDataOutline16 : IconCodeOutline16
+}
+
+function fileKindLabel(path: string, mediaType: string, t: TranslateNS<'conversation'>): string {
+  if (mediaType === 'application/pdf' || extension(path) === 'pdf') return t('file.pdf')
+  if (mediaType.startsWith('image/') || IMAGE_EXTENSIONS.has(extension(path)))
+    return t('file.image')
+  if (languageFor(path) !== undefined || mediaType.startsWith('text/')) return t('file.code')
+  return t('file.binary')
+}
+
+function readBlockLabels(t: TranslateNS<'conversation'>): ReadBlockLabels {
+  return {
+    showing: (shown, total) => t('read.showing', { shown, total }),
+    copy: t('copy'),
+    copied: t('copied'),
+    collapseAria: t('read.collapseAria'),
+    collapse: t('read.collapse'),
+    expandAria: hidden => t('read.expandAria', { n: hidden }),
+    expand: hidden => t('read.expandRest', { n: hidden }),
+  }
+}
+
+function PdfPreview({
+  view,
+  title,
+  t,
+}: {
+  view: WorkspaceFileView
+  title: string
+  t: TranslateNS<'conversation'>
+}) {
+  const root = useRef<HTMLDivElement>(null)
+  const url = useBinaryUrl(view)
+  const source = `${url}#toolbar=1&navpanes=0&view=FitH`
+
+  return (
+    <div className={css.pdf} ref={root} data-pdf-preview="">
+      <div className={css.pdfToolbar}>
+        <span className={css.pdfKind}>{t('file.pdf')}</span>
+        <span className={css.pdfTitle} title={title}>
+          {title.split(/[\\/]/).at(-1) ?? title}
+        </span>
+        <div className={css.pdfActions}>
+          <Tooltip label={t('file.fullscreen')} side="bottom" delayMs={400}>
+            <button
+              type="button"
+              className={css.iconButton}
+              aria-label={t('file.fullscreen')}
+              onClick={() => {
+                const element = root.current
+                if (element !== null && typeof element.requestFullscreen === 'function') {
+                  void element.requestFullscreen()
+                }
+              }}
+            >
+              <IconFullscreenOutline16 />
+            </button>
+          </Tooltip>
+          <Tooltip label={t('file.download')} side="bottom" delayMs={400}>
+            <a
+              className={css.iconButton}
+              aria-label={t('file.download')}
+              href={url}
+              download={title.split(/[\\/]/).at(-1) ?? 'document.pdf'}
+            >
+              <IconDownloadOutline16 />
+            </a>
+          </Tooltip>
+        </div>
+      </div>
+      <iframe className={css.document} title={title} src={source} referrerPolicy="no-referrer" />
+    </div>
+  )
+}
+
+function focusEntry(list: HTMLUListElement | null, index: number): void {
+  const buttons = list?.querySelectorAll<HTMLButtonElement>('button[data-workspace-entry]')
+  if (buttons === undefined || buttons.length === 0) return
+  const next = Math.max(0, Math.min(buttons.length - 1, index))
+  buttons[next]?.focus()
+}
+
+function handleEntryKeyDown(
+  event: ReactKeyboardEvent<HTMLButtonElement>,
+  index: number,
+  list: HTMLUListElement | null,
+): void {
+  if (
+    event.key !== 'ArrowDown' &&
+    event.key !== 'ArrowUp' &&
+    event.key !== 'Home' &&
+    event.key !== 'End'
+  )
+    return
+  const buttons = list?.querySelectorAll<HTMLButtonElement>('button[data-workspace-entry]')
+  if (buttons === undefined || buttons.length === 0) return
+  event.preventDefault()
+  if (event.key === 'Home') focusEntry(list, 0)
+  else if (event.key === 'End') focusEntry(list, buttons.length - 1)
+  else focusEntry(list, index + (event.key === 'ArrowDown' ? 1 : -1))
+}
+
+/** Native DSH workspace file surface: folder breadcrumbs plus bounded previews. */
+export function WorkspaceFilePanel({
+  sessionId,
+  cwd,
+  path,
+  initialDirectory,
+  workspaces,
+  onOpenFile,
+  onDirectoryChange,
+  layout = 'details',
+  t,
+}: WorkspaceFilePanelProps) {
+  const [view, setView] = useState<WorkspaceFileView | null>(null)
+  const [directory, setDirectory] = useState(() =>
+    path === undefined ? (initialDirectory ?? cwd ?? '') : parentPath(path))
+  const [listing, setListing] = useState<DirectoryListing | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [directoryLoading, setDirectoryLoading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [folderEditorOpen, setFolderEditorOpen] = useState(false)
+  const [folderName, setFolderName] = useState('')
+  const [folderError, setFolderError] = useState<string | null>(null)
+  const [folderCreating, setFolderCreating] = useState(false)
+  const [directoryRevision, setDirectoryRevision] = useState(0)
+  const folderInputRef = useRef<HTMLInputElement>(null)
+  const entriesRef = useRef<HTMLUListElement>(null)
+
+  // The panel instance is retained while the details surface switches from
+  // one file to another. Keep the folder navigator anchored to the new file's
+  // parent instead of leaving it on the previous preview directory.
+  useEffect(() => {
+    setDirectory(path === undefined ? (initialDirectory ?? cwd ?? '') : parentPath(path))
+  }, [cwd, initialDirectory, path])
+
+  const openDirectory = (next: string) => {
+    setDirectory(next)
+    onDirectoryChange?.(next)
+  }
+
+  useEffect(() => {
+    if (path === undefined) {
+      setLoading(false)
+      setError(null)
+      setView(null)
+      return
+    }
+    let disposed = false
+    const controller = new AbortController()
+    setLoading(true)
+    setError(null)
+    setView(null)
+    void workspaces
+      .readFile(sessionId, path, controller.signal)
+      .then((next) => {
+        if (disposed) return
+        setView(next)
+        setLoading(false)
+      })
+      .catch((reason: unknown) => {
+        if (disposed || controller.signal.aborted) return
+        setLoading(false)
+        setError(reason instanceof Error ? reason.message : String(reason))
+      })
+    return () => {
+      disposed = true
+      controller.abort()
+    }
+  }, [path, sessionId, workspaces])
+
+  useEffect(() => {
+    // An unavailable cwd is not an opportunity to browse an ambient host
+    // directory.  Omitting the path asks the host for this session's already
+    // fenced root, which the WangH proxy pins server-side.
+    if (cwd !== undefined && !inside(cwd, directory)) {
+      setListing(null)
+      return
+    }
+    let disposed = false
+    const controller = new AbortController()
+    setDirectoryLoading(true)
+    void workspaces
+      .listDirectory(directory || undefined, controller.signal, sessionId)
+      .then((next) => {
+        if (disposed) return
+        setListing(next)
+        if (directory === '' && next.path !== '') setDirectory(next.path)
+        setDirectoryLoading(false)
+      })
+      .catch(() => {
+        if (disposed || controller.signal.aborted) return
+        setListing(null)
+        setDirectoryLoading(false)
+      })
+    return () => {
+      disposed = true
+      controller.abort()
+    }
+  }, [cwd, directory, sessionId, workspaces, directoryRevision])
+
+  useEffect(() => {
+    if (folderEditorOpen) folderInputRef.current?.focus()
+  }, [folderEditorOpen])
+
+  const canCreateFolder =
+    typeof workspaces.createDirectory === 'function' &&
+    cwd !== undefined &&
+    inside(cwd, directory) &&
+    !directoryLoading
+
+  const cancelFolder = () => {
+    if (folderCreating) return
+    setFolderEditorOpen(false)
+    setFolderName('')
+    setFolderError(null)
+  }
+
+  const createFolder = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!canCreateFolder || workspaces.createDirectory === undefined) return
+    const name = folderName.trim()
+    if (!name || name === '.' || name === '..' || /[/\\]/.test(name)) {
+      setFolderError(t('file.invalidFolderName'))
+      return
+    }
+    setFolderCreating(true)
+    setFolderError(null)
+    try {
+      await workspaces.createDirectory(directory, name, sessionId)
+      setFolderEditorOpen(false)
+      setFolderName('')
+      setDirectoryRevision(value => value + 1)
+    } catch (reason: unknown) {
+      setFolderError(reason instanceof Error ? reason.message : String(reason))
+    } finally {
+      setFolderCreating(false)
+    }
+  }
+
+  const lang = useMemo(() => path === undefined ? undefined : languageFor(path), [path])
+  const mediaType = view === null ? '' : normalizedMediaType(view)
+  const isPdf =
+    path !== undefined && view?.encoding === 'base64' && (mediaType === 'application/pdf' || extension(path) === 'pdf')
+  const isImage =
+    path !== undefined && view?.encoding === 'base64' &&
+    (mediaType.startsWith('image/') || IMAGE_EXTENSIONS.has(extension(path)))
+  const textLines = view?.encoding === 'utf8' ? linesOf(view.content) : []
+  const title = view === null ? (path === undefined ? directory : path) : view.path
+  const rootMode = path === undefined
+
+  const browser = (
+    <aside className={css.browser} aria-label={t('file.explorer')}>
+      <div className={css.toolbar}>
+        <button
+          type="button"
+          className={css.back}
+          aria-label={t('file.parent')}
+          disabled={cwd === undefined || !inside(cwd, directory) || directory === cwd}
+          onClick={() => { openDirectory(parentPath(directory)) }}
+        >
+          <IconChevronLeftOutline14 />
+        </button>
+        <div className={css.path} title={directory}>
+          {directory}
+        </div>
+        {workspaces.createDirectory !== undefined && (
+          <Tooltip label={t('file.newFolder')} side="bottom" delayMs={400}>
+            <button
+              type="button"
+              className={css.iconButton}
+              aria-label={t('file.newFolder')}
+              disabled={!canCreateFolder}
+              onClick={() => {
+                setFolderError(null)
+                setFolderEditorOpen(true)
+              }}
+            >
+              <IconPlusOutline16 />
+            </button>
+          </Tooltip>
+        )}
+      </div>
+
+      {folderEditorOpen && (
+        <form className={css.newFolder} onSubmit={(event) => { void createFolder(event) }}>
+          <label className={css.newFolderLabel} htmlFor="dsh-new-folder">
+            {t('file.newFolder')}
+          </label>
+          <input
+            ref={folderInputRef}
+            id="dsh-new-folder"
+            className={css.newFolderInput}
+            value={folderName}
+            onChange={(event) => { setFolderName(event.target.value) }}
+            placeholder={t('file.newFolderName')}
+            autoComplete="off"
+            disabled={folderCreating}
+          />
+          <button
+            type="submit"
+            className={css.iconButton}
+            aria-label={t('file.createFolder')}
+            disabled={folderCreating || folderName.trim() === ''}
+          >
+            <IconCheckOutline16 />
+          </button>
+          <button
+            type="button"
+            className={css.iconButton}
+            aria-label={t('file.cancelFolder')}
+            disabled={folderCreating}
+            onClick={cancelFolder}
+          >
+            <IconCloseOutline16 />
+          </button>
+          {folderError !== null && <div className={css.newFolderError} role="alert">{folderError}</div>}
+        </form>
+      )}
+
+      {listing !== null && listing.crumbs.length > 0 && (
+        <nav className={css.crumbs} aria-label={t('file.breadcrumbs')}>
+          {listing.crumbs
+            .filter(crumb => inside(cwd, crumb.path))
+            .map(crumb => (
+              <button
+                type="button"
+                className={css.crumb}
+                key={crumb.path}
+                onClick={() => {
+                  openDirectory(crumb.path)
+                }}
+              >
+                {crumb.name}
+              </button>
+            ))}
+        </nav>
+      )}
+
+      <div className={css.entryViewport}>
+        {listing !== null && listing.entries.length > 0 && (
+          <ul ref={entriesRef} className={css.entries} aria-label={t('file.entries')}>
+            {listing.entries.map((entry, index) => {
+              const file = entry.kind === 'file'
+              const FileIcon = fileIcon(entry.path)
+              return (
+                <li className={css.entryItem} key={entry.path}>
+                  <button
+                    type="button"
+                    className={file ? css.file : css.folder}
+                    data-workspace-entry=""
+                    data-active={file && !rootMode && entry.path === title ? '' : undefined}
+                    aria-current={file && !rootMode && entry.path === title ? 'page' : undefined}
+                    aria-label={
+                      entry.kind === 'file'
+                        ? `${entry.name}${entry.size === undefined ? '' : `, ${formatBytes(entry.size)}`}`
+                        : `${entry.name}, ${t('file.folders')}`
+                    }
+                    aria-keyshortcuts="ArrowDown ArrowUp Home End"
+                    title={entry.path}
+                    onKeyDown={(event) => {
+                      handleEntryKeyDown(event, index, entriesRef.current)
+                    }}
+                    onClick={() => {
+                      if (file) onOpenFile(entry.path)
+                      else openDirectory(entry.path)
+                    }}
+                  >
+                    {file ? (
+                      <>
+                        <span className={css.entryMarker} aria-hidden />
+                        <FileIcon className={css.fileIcon} />
+                      </>
+                    ) : (
+                      <>
+                        <IconChevronRightOutline14 className={css.entryMarker} />
+                        <IconFolderClose16 className={css.folderIcon} />
+                      </>
+                    )}
+                    <span className={css.entryName}>{entry.name}</span>
+                    {file && entry.size !== undefined && (
+                      <span className={css.entrySize}>{formatBytes(entry.size)}</span>
+                    )}
+                  </button>
+                </li>
+              )
+            })}
+          </ul>
+        )}
+        {listing !== null && listing.entries.length === 0 && !directoryLoading && (
+          <div className={css.emptyFolder} role="status">
+            {t('file.emptyFolder')}
+          </div>
+        )}
+        {listing?.truncated === true && (
+          <div className={css.truncated} role="status">
+            {t('file.truncated')}
+          </div>
+        )}
+        {directoryLoading && <div className={css.status}>{t('file.loadingFolder')}</div>}
+      </div>
+    </aside>
+  )
+
+  const preview = (
+    <section className={css.viewer} aria-label={t('file.viewer')}>
+      {path !== undefined && (
+        <div className={css.viewerToolbar}>
+          {(() => {
+            const FileIcon = fileIcon(title)
+            return <FileIcon className={css.viewerIcon} />
+          })()}
+          <span className={css.viewerTitle} title={title}>
+            {title.split(/[\\/]/).at(-1) ?? title}
+          </span>
+          <span className={css.meta} data-file-media-type={mediaType}>
+            {view === null ? '' : formatBytes(view.size)}
+          </span>
+        </div>
+      )}
+      <div
+        className={css.preview}
+        data-workspace-root={rootMode || undefined}
+        data-preview-kind={isPdf ? 'pdf' : isImage ? 'image' : view?.encoding === 'utf8' ? 'code' : 'binary'}
+      >
+        {loading && <div className={css.status}>{t('file.loading')}</div>}
+        {!loading && error !== null && <div className={css.error}>{error}</div>}
+        {!loading && error === null && view !== null && view.encoding === 'utf8' && (
+          <ReadBlock
+            label={title}
+            lines={textLines}
+            totalLines={textLines.length}
+            lang={lang}
+            maxLines={layout === 'workspace' ? Number.MAX_SAFE_INTEGER : 40}
+            surface={layout === 'workspace' ? 'editor' : 'card'}
+            labels={readBlockLabels(t)}
+            className={css.codePreview}
+          />
+        )}
+        {!loading && error === null && view !== null && isPdf && (
+          <PdfPreview view={view} title={title} t={t} />
+        )}
+        {!loading && error === null && view !== null && isImage && (
+          <img className={css.image} src={dataUrl(view)} alt={title} />
+        )}
+        {!loading &&
+          error === null &&
+          view !== null &&
+          view.encoding === 'base64' &&
+          !isPdf &&
+          !isImage && (
+          <div className={css.binary}>
+            <div className={css.binaryTitle}>{fileKindLabel(title, mediaType, t)}</div>
+            <div className={css.binaryMime}>{mediaType}</div>
+            <div className={css.binaryMeta}>{formatBytes(view.size)}</div>
+            <a
+              className={css.download}
+              href={dataUrl(view)}
+              download={title.split(/[\\/]/).at(-1) ?? 'download'}
+            >
+              {t('file.download')}
+            </a>
+          </div>
+        )}
+      </div>
+    </section>
+  )
+
+  return (
+    <div className={css.root} data-workspace-file-panel="" data-layout={layout}>
+      {browser}
+      {preview}
+    </div>
+  )
+}

@@ -22,6 +22,11 @@ from open_webui.env import (
 from open_webui.models.users import UserModel
 from open_webui.utils.anthropic_replay import strip_anthropic_private_fields
 from open_webui.utils.credit.usage import CreditDeduct
+from open_webui.utils.new_api_billing import (
+    extract_new_api_request_id,
+    resolve_new_api_usage,
+    settle_credit_deduct_from_new_api,
+)
 from open_webui.utils.headers import include_user_info_headers
 from open_webui.utils.provider_models import resolve_connection_model
 
@@ -574,20 +579,23 @@ async def _gemini_stream_to_openai(
                 prompt_tokens = int(usage_metadata.get("promptTokenCount") or 0)
                 completion_tokens = int(usage_metadata.get("candidatesTokenCount") or 0)
                 thoughts_tokens = int(usage_metadata.get("thoughtsTokenCount") or 0)
-                total_tokens = int(usage_metadata.get("totalTokenCount") or 0)
-                completion_tokens += thoughts_tokens
-                if total_tokens <= 0:
-                    total_tokens = prompt_tokens + completion_tokens
                 usage = {
                     "prompt_tokens": prompt_tokens,
                     "completion_tokens": completion_tokens,
-                    "total_tokens": total_tokens,
                     "prompt_tokens_details": {
                         "cached_tokens": int(
                             usage_metadata.get("cachedContentTokenCount") or 0
                         )
                     },
+                    "completion_tokens_details": {
+                        "reasoning_tokens": thoughts_tokens
+                    },
+                    "provider_usage": usage_metadata,
                 }
+                if "totalTokenCount" in usage_metadata:
+                    usage["total_tokens"] = int(
+                        usage_metadata.get("totalTokenCount") or 0
+                    )
                 yield _openai_chunk(stream_id, model, usage=usage).encode()
 
     if not _is_explicit_gemini_finish_reason(upstream_finish_reason):
@@ -643,10 +651,6 @@ def _gemini_response_to_openai(response_data: dict, model: str) -> dict:
     prompt_tokens = int(usage_metadata.get("promptTokenCount") or 0)
     completion_tokens = int(usage_metadata.get("candidatesTokenCount") or 0)
     thoughts_tokens = int(usage_metadata.get("thoughtsTokenCount") or 0)
-    completion_tokens += thoughts_tokens
-    total_tokens = int(usage_metadata.get("totalTokenCount") or 0)
-    if total_tokens <= 0:
-        total_tokens = prompt_tokens + completion_tokens
 
     message: dict[str, Any] = {"role": "assistant", "content": content_text}
     if tool_calls:
@@ -667,10 +671,20 @@ def _gemini_response_to_openai(response_data: dict, model: str) -> dict:
         "usage": {
             "prompt_tokens": prompt_tokens,
             "completion_tokens": completion_tokens,
-            "total_tokens": total_tokens,
             "prompt_tokens_details": {
                 "cached_tokens": int(usage_metadata.get("cachedContentTokenCount") or 0)
             },
+            "completion_tokens_details": {"reasoning_tokens": thoughts_tokens},
+            "provider_usage": usage_metadata,
+            **(
+                {
+                    "total_tokens": int(
+                        usage_metadata.get("totalTokenCount") or 0
+                    )
+                }
+                if "totalTokenCount" in usage_metadata
+                else {}
+            ),
         },
     }
 
@@ -792,6 +806,7 @@ async def generate_chat_completion(
 
         if stream and "text/event-stream" in response.headers.get("Content-Type", ""):
             streaming = True
+            request_id = extract_new_api_request_id(response.headers)
 
             async def _stream_generator():
                 try:
@@ -800,12 +815,22 @@ async def generate_chat_completion(
                         model_id=frontend_model,
                         body=form_data,
                         is_stream=True,
+                        idempotency_key=(
+                            f"provider:{request_id}" if request_id else None
+                        ),
                     ) as credit_deduct:
                         async for chunk in _gemini_stream_to_openai(
                             response, frontend_model
                         ):
                             credit_deduct.run(response=chunk)
                             yield chunk
+                        await settle_credit_deduct_from_new_api(
+                            credit_deduct,
+                            base_url=url,
+                            api_key=key,
+                            headers=response.headers,
+                            session=session,
+                        )
                         yield credit_deduct.usage_message
                 finally:
                     response.close()
@@ -824,11 +849,24 @@ async def generate_chat_completion(
         response_data = await response.json()
         openai_response = _gemini_response_to_openai(response_data, frontend_model)
 
+        request_id = extract_new_api_request_id(response.headers)
+        if request_id:
+            enriched, _record = await resolve_new_api_usage(
+                openai_response.get("usage"),
+                base_url=url,
+                api_key=key,
+                headers=response.headers,
+                request_id=request_id,
+                session=session,
+            )
+            openai_response["usage"] = enriched
+
         with CreditDeduct(
             user=user,
             model_id=frontend_model,
             body=form_data,
             is_stream=False,
+            idempotency_key=(f"provider:{request_id}" if request_id else None),
         ) as credit_deduct:
             credit_deduct.run(response=openai_response)
             return credit_deduct.add_usage_to_resp(openai_response)

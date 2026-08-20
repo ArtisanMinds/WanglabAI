@@ -2,14 +2,12 @@
 	import { toast } from 'svelte-sonner';
 	import dayjs from 'dayjs';
 
-	import { createEventDispatcher, onDestroy } from 'svelte';
+	import { onDestroy } from 'svelte';
 	import { onMount, tick, getContext } from 'svelte';
 	import type { Writable } from 'svelte/store';
 	import type { i18n as i18nType } from 'i18next';
 
 	const i18n = getContext<Writable<i18nType>>('i18n');
-
-	const dispatch = createEventDispatcher();
 
 	import { models, settings, user } from '$lib/stores';
 	import {
@@ -27,8 +25,6 @@
 	import Image from '$lib/components/common/Image.svelte';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import WebSearchResults from './ResponseMessage/WebSearchResults.svelte';
-	import Sparkles from '$lib/components/icons/Sparkles.svelte';
-
 	import DeleteConfirmDialog from '$lib/components/common/ConfirmDialog.svelte';
 
 	import Error from './Error.svelte';
@@ -91,8 +87,25 @@
 			};
 		}[];
 		usage?: {
+			uncached_input_tokens?: number;
+			cache_read_tokens?: number;
+			cache_write_tokens?: number;
+			input_tokens?: number;
+			prompt_tokens?: number;
+			output_tokens?: number;
+			completion_tokens?: number;
+			reasoning_tokens?: number;
+			total_tokens?: number;
+			cache_hit_ratio?: number;
+			time_to_first_token_ms?: number;
 			first_token_ms?: number;
+			tokens_per_second?: number;
+			llm_time_ms?: number;
+			tool_time_ms?: number;
+			agent_turns?: number;
+			agent_steps?: number;
 			total_time_ms?: number;
+			cost?: number | string;
 			total_cost?: number | string;
 			total_price?: number | string;
 			[key: string]: unknown;
@@ -113,7 +126,6 @@
 	export let chatId = '';
 	export let history;
 	export let messageId;
-	export let selectedModels = [];
 
 	let message: MessageType = structuredClone(history.messages[messageId]);
 	$: if (history.messages) {
@@ -140,7 +152,6 @@
 	export let editMessage: Function;
 	export let saveMessage: Function;
 	export let rateMessage: Function;
-	export let actionMessage: Function;
 	export let deleteMessage: Function;
 
 	$: {
@@ -152,7 +163,6 @@
 	export let submitMessage: Function;
 	export let regenerateResponse: Function;
 
-	export let addMessages: Function;
 	export let onBranchMessage: Function = () => {};
 	export let branchingMessageId: string | null = null;
 	export let branchSupported = false;
@@ -178,8 +188,8 @@
 	let messageIndexEdit = false;
 
 	const formatDurationMs = (value: unknown) => {
-		const ms = Number(value ?? 0);
-		if (!Number.isFinite(ms) || ms <= 0) {
+		const ms = Number(value);
+		if (!Number.isFinite(ms) || ms < 0) {
 			return '-';
 		}
 		if (ms < 1000) {
@@ -193,39 +203,100 @@
 
 	const formatUsageCost = (value: unknown) => {
 		if (value === null || value === undefined || value === '') {
-			return '0';
+			return '-';
 		}
-		return typeof value === 'number' ? String(value) : String(value);
+		const number = Number(value);
+		return Number.isFinite(number)
+			? new Intl.NumberFormat(undefined, { maximumFractionDigits: 8 }).format(number)
+			: String(value);
 	};
+
+	const usageNumber = (
+		usage: NonNullable<MessageType['usage']>,
+		...keys: (keyof NonNullable<MessageType['usage']>)[]
+	): number | null => {
+		for (const key of keys) {
+			const value = usage[key];
+			if (value === null || value === undefined || value === '') continue;
+			const number = Number(value);
+			if (Number.isFinite(number)) return number;
+		}
+		return null;
+	};
+
+	const formatUsageTokens = (value: number) =>
+		new Intl.NumberFormat(undefined, {
+			notation: value >= 10_000 ? 'compact' : 'standard',
+			maximumFractionDigits: 1
+		}).format(value);
 
 	const getUsageSummary = (usage: MessageType['usage']) => {
 		if (!usage) {
 			return '';
 		}
 
-		const cost = usage.total_cost ?? usage.total_price ?? 0;
+		const uncachedInput = usageNumber(usage, 'uncached_input_tokens');
+		const cacheRead = usageNumber(usage, 'cache_read_tokens');
+		const cacheWrite = usageNumber(usage, 'cache_write_tokens');
+		const input = usageNumber(usage, 'input_tokens', 'prompt_tokens');
+		const output = usageNumber(usage, 'output_tokens', 'completion_tokens');
+		const reasoning = usageNumber(usage, 'reasoning_tokens');
+		const total = usageNumber(usage, 'total_tokens');
+		const ttft = usageNumber(usage, 'time_to_first_token_ms', 'first_token_ms');
+		const tokensPerSecond = usageNumber(usage, 'tokens_per_second');
+		const llmTime = usageNumber(usage, 'llm_time_ms');
+		const toolTime = usageNumber(usage, 'tool_time_ms');
+		const turns = usageNumber(usage, 'agent_turns');
+		const steps = usageNumber(usage, 'agent_steps');
+		const totalTime = usageNumber(usage, 'total_time_ms');
+		const cost = usage.total_cost ?? usage.total_price ?? usage.cost;
+		const promptBuckets = [uncachedInput, cacheRead, cacheWrite];
+		const billedInput = promptBuckets.every((value) => value !== null)
+			? promptBuckets.reduce<number>((sum, value) => sum + (value ?? 0), 0)
+			: null;
+		const reportedCacheHit = usageNumber(usage, 'cache_hit_ratio');
+		const cacheHit =
+			billedInput === 0
+				? null
+				: (reportedCacheHit ??
+					(billedInput !== null && cacheRead !== null ? cacheRead / billedInput : null));
+		const lines: string[] = [];
+		const tokenLine = (label: string, value: number | null) => {
+			if (value !== null) lines.push(`${label}: ${formatUsageTokens(value)}`);
+		};
 
-		return [
-			`${$i18n.t('First Token Time')}: ${formatDurationMs(usage.first_token_ms)}`,
-			`${$i18n.t('Total Time')}: ${formatDurationMs(usage.total_time_ms)}`,
-			`${$i18n.t('Total Cost')}: ${formatUsageCost(cost)}`
-		].join('\n');
+		if (uncachedInput !== null) {
+			tokenLine($i18n.t('Uncached input'), uncachedInput);
+		} else {
+			tokenLine($i18n.t('Input'), input);
+		}
+		tokenLine($i18n.t('Cache read'), cacheRead);
+		tokenLine($i18n.t('Cache write'), cacheWrite);
+		tokenLine($i18n.t('Output'), output);
+		tokenLine($i18n.t('Reasoning'), reasoning);
+		tokenLine($i18n.t('Total'), total);
+		if (cacheHit !== null) {
+			const ratio = cacheHit <= 1 ? cacheHit * 100 : cacheHit;
+			lines.push(`${$i18n.t('Cache hit')}: ${Math.max(0, ratio).toFixed(1)}%`);
+		}
+		if (ttft !== null) lines.push(`TTFT: ${formatDurationMs(ttft)}`);
+		if (tokensPerSecond !== null) lines.push(`TPS: ${tokensPerSecond.toFixed(1)}`);
+		if (llmTime !== null) lines.push(`${$i18n.t('LLM time')}: ${formatDurationMs(llmTime)}`);
+		if (toolTime !== null) lines.push(`${$i18n.t('Tool time')}: ${formatDurationMs(toolTime)}`);
+		if (turns !== null) lines.push(`${$i18n.t('Turn')}: ${formatUsageTokens(turns)}`);
+		if (steps !== null) lines.push(`${$i18n.t('Steps')}: ${formatUsageTokens(steps)}`);
+		if (totalTime !== null) {
+			lines.push(`${$i18n.t('Total Time')}: ${formatDurationMs(totalTime)}`);
+		}
+		if (cost !== null && cost !== undefined && cost !== '') {
+			lines.push(`${$i18n.t('Provider cost')}: ${formatUsageCost(cost)}`);
+		}
+
+		return lines.join('\n');
 	};
 
 	const triggerRegenerateResponse = () => {
 		regenerateResponse(message);
-
-		(model?.actions ?? []).forEach((action) => {
-			dispatch('action', {
-				id: action.id,
-				event: {
-					id: 'regenerate-response',
-					data: {
-						messageId: message.id
-					}
-				}
-			});
-		});
 	};
 
 	const copyToClipboard = async (text) => {
@@ -583,14 +654,8 @@
 								<!-- unless message.error === true which is legacy error handling, where the error message is stored in message.content -->
 								<ContentRenderer
 									id={`${chatId}-${message.id}`}
-									messageId={message.id}
-									{history}
-									{selectedModels}
 									content={message.content}
 									sources={message.sources}
-									floatingButtons={message?.done &&
-										!readOnly &&
-										($settings?.showFloatingActionButtons ?? true)}
 									save={!readOnly}
 									preview={!readOnly}
 									{editCodeBlock}
@@ -601,9 +666,6 @@
 										if (citationsElement) {
 											citationsElement?.showSourceModal(id);
 										}
-									}}
-									onAddMessages={({ modelId, parentId, messages }) => {
-										addMessages({ modelId, parentId, messages });
 									}}
 									onSave={({ raw, oldContent, newContent }) => {
 										history.messages[message.id].content = history.messages[
@@ -858,7 +920,6 @@
 								{/if}
 
 								{#if !readOnly}
-
 									{#if isLastMessage && ($user?.role === 'admin' || ($user?.permissions?.chat?.regenerate_response ?? true))}
 										<Tooltip content={$i18n.t('Regenerate')} placement="bottom">
 											<button
@@ -925,41 +986,10 @@
 											</Tooltip>
 										{/if}
 									{/if}
-
-									{#each model?.actions ?? [] as action}
-										<Tooltip content={action.name} placement="bottom">
-											<button
-												type="button"
-												aria-label={action.name}
-												class="{isLastMessage || ($settings?.highContrastMode ?? false)
-													? 'visible'
-													: 'invisible group-hover:visible'} p-1.5 hover:bg-black/5 dark:hover:bg-white/5 rounded-lg dark:hover:text-white hover:text-black transition"
-												on:click={() => {
-													actionMessage(action.id, message);
-												}}
-											>
-												{#if action?.icon}
-													<div class="size-4">
-														<img
-															src={action.icon}
-															class="w-4 h-4 {action.icon.includes('data:image/svg')
-																? 'dark:invert-[80%]'
-																: ''}"
-															style="fill: currentColor;"
-															alt={action.name}
-														/>
-													</div>
-												{:else}
-													<Sparkles strokeWidth="2.1" className="size-4" />
-												{/if}
-											</button>
-										</Tooltip>
-									{/each}
 								{/if}
 							{/if}
 						{/if}
 					</div>
-
 				{/if}
 			</div>
 		</div>

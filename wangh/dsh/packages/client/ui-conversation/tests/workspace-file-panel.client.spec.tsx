@@ -1,0 +1,643 @@
+// @vitest-environment jsdom
+/** Native DSH workspace preview acceptance: text, PDF, image, folders, and errors. */
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { bindSnapshotSelector, makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
+import { zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/zh.ts'
+import type {
+  DirectoryListing,
+  SessionId, SessionListState,
+  WorkspaceFileView,
+} from '@deepseek-ai/dsh-client-runtime/client'
+import { createSnapshotStore } from '@deepseek-ai/dsh-client-runtime/client'
+import { WorkspaceExplorer } from '../src/client/skeleton/WorkspaceExplorer.tsx'
+import { WorkspaceFilePanel } from '../src/client/skeleton/WorkspaceFilePanel.tsx'
+import type { ChatStoreState } from '../src/client/contract/views.ts'
+import { zh } from '../src/client/locales.ts'
+
+afterEach(cleanup)
+
+const t = makeTranslate(zh, commonZh)
+const SESSION = 'preview-session' as SessionId
+const SESSION_ONE = 'session-one' as SessionId
+const SESSION_TWO = 'session-two' as SessionId
+const useSessions = bindSnapshotSelector(createSnapshotStore<SessionListState>({
+  ids: [SESSION, SESSION_ONE, SESSION_TWO],
+  byId: {
+    [SESSION]: { id: SESSION, displayTitle: 'Preview', cwd: '/workspace', running: false, blank: false, updatedAt: 1 },
+    [SESSION_ONE]: { id: SESSION_ONE, displayTitle: 'One', cwd: '/workspace/one', running: false, blank: false, updatedAt: 1 },
+    [SESSION_TWO]: { id: SESSION_TWO, displayTitle: 'Two', cwd: '/workspace/two', running: false, blank: false, updatedAt: 1 },
+  },
+  current: SESSION,
+  phase: 'ready',
+  subagentsByParent: {},
+  jobsBySession: {},
+  currentAddress: undefined,
+}))
+
+function listing(path: string): DirectoryListing {
+  return {
+    path,
+    home: '/workspace',
+    crumbs: [
+      { name: 'workspace', path: '/workspace', hidden: false },
+      ...(path === '/workspace' ? [] : [{ name: path.split('/').at(-1) ?? path, path, hidden: false }]),
+    ],
+    entries: [
+      { name: 'src', path: `${path}/src`, hidden: false },
+      { name: 'docs', path: `${path}/docs`, hidden: false },
+    ],
+    truncated: false,
+  }
+}
+
+function workspaces(
+  view: WorkspaceFileView | Error,
+  directories = listing('/workspace'),
+  createDirectory?: (path: string, name: string, sessionId?: SessionId) => Promise<string>,
+) {
+  return {
+    readFile: vi.fn(async () => {
+      if (view instanceof Error) throw view
+      return view
+    }),
+    listDirectory: vi.fn(async () => directories),
+    ...(createDirectory === undefined ? {} : { createDirectory }),
+  }
+}
+
+const noopOpenFile = () => undefined
+
+function workspaceStore(directory: string | null = null) {
+  const useStore = bindSnapshotSelector(createSnapshotStore<ChatStoreState>({
+    selection: null,
+    draft: '',
+    view: 'workspace',
+    inspect: null,
+    file: null,
+    workspaceDirectory: directory,
+  }))
+  return {
+    useStore,
+    actions: { setWorkspaceDirectory: vi.fn() } as never,
+  }
+}
+
+describe('WorkspaceFilePanel', () => {
+  it('starts at the session workspace root without reading a file', async () => {
+    const directories = listing('/workspace')
+    directories.entries = [
+      { name: 'docs', path: '/workspace/docs', hidden: false, kind: 'directory' },
+      { name: 'readme.md', path: '/workspace/readme.md', hidden: false, kind: 'file', size: 12 },
+    ]
+    const fs = workspaces(new Error('readFile must not be called'), directories)
+    const openFile = vi.fn()
+    render(
+      <WorkspaceFilePanel
+        sessionId={SESSION}
+        cwd="/workspace"
+        workspaces={fs}
+        onOpenFile={openFile}
+        t={t}
+      />,
+    )
+
+    const file = await screen.findByRole('button', { name: /readme\.md/ })
+    expect(screen.getByRole('list', { name: '项目文件和文件夹' })).toBeTruthy()
+    expect(fs.readFile).not.toHaveBeenCalled()
+    expect(fs.listDirectory).toHaveBeenCalledWith('/workspace', expect.any(AbortSignal), SESSION)
+    file.click()
+    expect(openFile).toHaveBeenCalledWith('/workspace/readme.md')
+  })
+
+  it('renders UTF-8 source through the line-numbered DSH ReadBlock and loads parent folders', async () => {
+    const fs = workspaces({
+      path: '/workspace/src/main.ts',
+      mediaType: 'text/typescript',
+      encoding: 'utf8',
+      content: 'const answer = 42\nreturn answer',
+      size: 31,
+    })
+    render(
+      <WorkspaceFilePanel
+        sessionId={SESSION}
+        cwd="/workspace"
+        path="/workspace/src/main.ts"
+        workspaces={fs}
+        onOpenFile={noopOpenFile}
+        t={t}
+      />,
+    )
+
+    await vi.waitFor(() => {
+      const content = document.querySelectorAll('[class*="_content_"]')
+      expect([...content].some(node => node.textContent?.includes('const answer = 42'))).toBe(true)
+    })
+    expect(screen.getByText('/workspace/src/main.ts')).toBeTruthy()
+    expect(screen.getByText('main.ts')).toBeTruthy()
+    expect(screen.getByText('src')).toBeTruthy()
+    expect(fs.readFile).toHaveBeenCalledWith(SESSION, '/workspace/src/main.ts', expect.any(AbortSignal))
+    expect(fs.listDirectory).toHaveBeenCalledWith('/workspace/src', expect.any(AbortSignal), SESSION)
+  })
+
+  it('uses the full-height DSH editor presentation in the Workspace layout', async () => {
+    const fs = workspaces({
+      path: '/workspace/src/main.ts',
+      mediaType: 'text/typescript',
+      encoding: 'utf8',
+      content: 'const answer = 42',
+      size: 17,
+    })
+    render(
+      <WorkspaceFilePanel
+        sessionId={SESSION}
+        cwd="/workspace"
+        path="/workspace/src/main.ts"
+        workspaces={fs}
+        onOpenFile={noopOpenFile}
+        layout="workspace"
+        t={t}
+      />,
+    )
+
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-read-surface="editor"]')?.textContent).toContain('const answer = 42')
+    })
+    expect(document.querySelector('[data-preview-kind="code"]')).not.toBeNull()
+    expect(screen.queryByRole('button', { name: /展开其余/u })).toBeNull()
+  })
+
+  it('starts at an explicitly requested Workspace directory without decoding it as a file', async () => {
+    const directories = listing('/workspace/docs')
+    const fs = workspaces(new Error('readFile must not be called'), directories)
+    render(
+      <WorkspaceFilePanel
+        sessionId={SESSION}
+        cwd="/workspace"
+        initialDirectory="/workspace/docs"
+        workspaces={fs}
+        onOpenFile={noopOpenFile}
+        layout="workspace"
+        t={t}
+      />,
+    )
+
+    await vi.waitFor(() => {
+      expect(fs.listDirectory).toHaveBeenCalledWith('/workspace/docs', expect.any(AbortSignal), SESSION)
+    })
+    expect(fs.readFile).not.toHaveBeenCalled()
+  })
+
+  it('uses the native DSH PDF surface with browser controls and download', async () => {
+    const fs = workspaces({
+      path: '/workspace/docs/report.pdf',
+      mediaType: 'application/pdf',
+      encoding: 'base64',
+      content: 'JVBERi0xLjc=',
+      size: 8,
+    })
+    render(
+      <WorkspaceFilePanel
+        sessionId={SESSION}
+        cwd="/workspace"
+        path="/workspace/docs/report.pdf"
+        workspaces={fs}
+        onOpenFile={noopOpenFile}
+        t={t}
+      />,
+    )
+
+    await vi.waitFor(() => { expect(document.querySelector('iframe')).not.toBeNull() })
+    const frame = document.querySelector('iframe')!
+    expect(frame.title).toBe('/workspace/docs/report.pdf')
+    expect(frame.getAttribute('src')).toMatch(/(?:data:application\/pdf;base64,JVBERi0xLjc=|blob:[^#]+)#toolbar=1&navpanes=0&view=FitH/)
+    expect(document.querySelector('[data-pdf-preview]')).not.toBeNull()
+    expect(screen.getByLabelText('下载文件').getAttribute('download')).toBe('report.pdf')
+  })
+
+  it('accepts legacy media_type payloads and MIME parameters for PDF routing', async () => {
+    const fs = workspaces({
+      path: '/workspace/docs/legacy-report.bin',
+      mediaType: 'application/octet-stream',
+      encoding: 'base64',
+      content: 'JVBERi0xLjc=',
+      size: 8,
+      // WangH's first relay used snake_case; keep this compatibility at the
+      // boundary while DSH continues to expose its canonical mediaType field.
+      media_type: 'Application/PDF; charset=binary',
+    } as WorkspaceFileView & { media_type: string })
+    render(
+      <WorkspaceFilePanel
+        sessionId={SESSION}
+        cwd="/workspace"
+        path="/workspace/docs/legacy-report.bin"
+        workspaces={fs}
+        onOpenFile={noopOpenFile}
+        t={t}
+      />,
+    )
+
+    await vi.waitFor(() => { expect(document.querySelector('iframe')).not.toBeNull() })
+    expect(document.querySelector('[data-pdf-preview]')).not.toBeNull()
+    expect(document.querySelector('[data-file-media-type]')?.getAttribute('data-file-media-type')).toBe('application/pdf')
+  })
+
+  it('uses a data URL image preview and retains the native file title', async () => {
+    const fs = workspaces({
+      path: '/workspace/assets/diagram.png',
+      mediaType: 'application/octet-stream',
+      encoding: 'base64',
+      content: 'iVBORw0KGgo=',
+      size: 8,
+    })
+    render(
+      <WorkspaceFilePanel
+        sessionId={SESSION}
+        cwd="/workspace"
+        path="/workspace/assets/diagram.png"
+        workspaces={fs}
+        onOpenFile={noopOpenFile}
+        t={t}
+      />,
+    )
+
+    const image = await screen.findByAltText('/workspace/assets/diagram.png')
+    expect(image.getAttribute('src')).toBe('data:image/png;base64,iVBORw0KGgo=')
+  })
+
+  it('shows a typed read failure without leaving a loading state', async () => {
+    const fs = workspaces(new Error('workspace file read failed: file-not-found'))
+    render(
+      <WorkspaceFilePanel
+        sessionId={SESSION}
+        cwd="/workspace"
+        path="/workspace/missing.txt"
+        workspaces={fs}
+        onOpenFile={noopOpenFile}
+        t={t}
+      />,
+    )
+
+    expect(await screen.findByText('workspace file read failed: file-not-found')).toBeTruthy()
+    expect(screen.queryByText('载入文件…')).toBeNull()
+  })
+
+  it('does not browse outside the session workspace when cwd is present', async () => {
+    const fs = workspaces({
+      path: '/other/secret.txt',
+      mediaType: 'text/plain',
+      encoding: 'utf8',
+      content: 'secret',
+      size: 6,
+    })
+    render(
+      <WorkspaceFilePanel
+        sessionId={SESSION}
+        cwd="/workspace"
+        path="/other/secret.txt"
+        workspaces={fs}
+        onOpenFile={noopOpenFile}
+        t={t}
+      />,
+    )
+    await vi.waitFor(() => { expect(fs.readFile).toHaveBeenCalledTimes(1) })
+    expect(fs.listDirectory).not.toHaveBeenCalled()
+  })
+
+  it('opens regular files from the session-scoped workspace listing in the same details store', async () => {
+    const directories = listing('/workspace/src')
+    directories.entries = [
+      { name: 'components', path: '/workspace/src/components', hidden: false, kind: 'directory' },
+      { name: 'main.ts', path: '/workspace/src/main.ts', hidden: false, kind: 'file', size: 31 },
+    ]
+    const fs = workspaces({
+      path: '/workspace/src/readme.md',
+      mediaType: 'text/markdown',
+      encoding: 'utf8',
+      content: '# Read me',
+      size: 9,
+    }, directories)
+    const openFile = vi.fn()
+    render(
+      <WorkspaceFilePanel
+        sessionId={SESSION}
+        cwd="/workspace"
+        path="/workspace/src/readme.md"
+        workspaces={fs}
+        onOpenFile={openFile}
+        t={t}
+      />,
+    )
+
+    const row = await screen.findByRole('button', { name: /main\.ts/ })
+    row.click()
+    expect(openFile).toHaveBeenCalledWith('/workspace/src/main.ts')
+    expect(fs.listDirectory).toHaveBeenCalledWith('/workspace/src', expect.any(AbortSignal), SESSION)
+  })
+
+  it('keeps the selected file highlighted, opens folders, and reports empty or bounded levels', async () => {
+    const directories = listing('/workspace/src')
+    directories.entries = [
+      { name: 'components', path: '/workspace/src/components', hidden: false, kind: 'directory' },
+      { name: 'readme.md', path: '/workspace/src/readme.md', hidden: false, kind: 'file', size: 9 },
+    ]
+    const fs = workspaces({
+      path: '/workspace/src/readme.md',
+      mediaType: 'text/markdown',
+      encoding: 'utf8',
+      content: '# Read me',
+      size: 9,
+    }, directories)
+    render(
+      <WorkspaceFilePanel
+        sessionId={SESSION}
+        cwd="/workspace"
+        path="/workspace/src/readme.md"
+        workspaces={fs}
+        onOpenFile={vi.fn()}
+        t={t}
+      />,
+    )
+    const selected = await screen.findByRole('button', { name: /readme\.md/ })
+    expect(selected.getAttribute('data-active')).toBe('')
+    const folder = screen.getByRole('button', { name: /components/ })
+    folder.click()
+    await vi.waitFor(() => {
+      expect(fs.listDirectory).toHaveBeenCalledWith('/workspace/src/components', expect.any(AbortSignal), SESSION)
+    })
+
+    cleanup()
+    const empty = listing('/workspace/empty')
+    empty.entries = []
+    const emptyFs = workspaces({
+      path: '/workspace/empty/empty.txt', mediaType: 'text/plain', encoding: 'utf8', content: '', size: 0,
+    }, empty)
+    render(
+      <WorkspaceFilePanel
+        sessionId={SESSION}
+        cwd="/workspace"
+        path="/workspace/empty/empty.txt"
+        workspaces={emptyFs}
+        onOpenFile={vi.fn()}
+        t={t}
+      />,
+    )
+    expect(await screen.findByText('此文件夹为空')).toBeTruthy()
+
+    cleanup()
+    const bounded = listing('/workspace/large')
+    bounded.truncated = true
+    const boundedFs = workspaces({
+      path: '/workspace/large/file.txt', mediaType: 'text/plain', encoding: 'utf8', content: 'x', size: 1,
+    }, bounded)
+    render(
+      <WorkspaceFilePanel
+        sessionId={SESSION}
+        cwd="/workspace"
+        path="/workspace/large/file.txt"
+        workspaces={boundedFs}
+        onOpenFile={vi.fn()}
+        t={t}
+      />,
+    )
+    expect(await screen.findByText('文件夹内容过多，仅显示前 1000 项')).toBeTruthy()
+  })
+
+  it('keeps file-list keyboard navigation bounded with Home and End', async () => {
+    const directories = listing('/workspace')
+    directories.entries = [
+      { name: 'a.txt', path: '/workspace/a.txt', hidden: false, kind: 'file', size: 1 },
+      { name: 'b.txt', path: '/workspace/b.txt', hidden: false, kind: 'file', size: 1 },
+    ]
+    const fs = workspaces({
+      path: '/workspace/a.txt', mediaType: 'text/plain', encoding: 'utf8', content: 'a', size: 1,
+    }, directories)
+    render(
+      <WorkspaceFilePanel
+        sessionId={SESSION}
+        cwd="/workspace"
+        path="/workspace/a.txt"
+        workspaces={fs}
+        onOpenFile={noopOpenFile}
+        t={t}
+      />,
+    )
+
+    const first = await screen.findByRole('button', { name: /a\.txt/ })
+    const second = screen.getByRole('button', { name: /b\.txt/ })
+    second.focus()
+    fireEvent.keyDown(second, { key: 'Home' })
+    expect(document.activeElement).toBe(first)
+    fireEvent.keyDown(first, { key: 'End' })
+    expect(document.activeElement).toBe(second)
+  })
+
+  it('creates a child folder through the native DSH workspace capability and refreshes the listing', async () => {
+    const directories = listing('/workspace')
+    directories.entries = []
+    const createDirectory = vi.fn(async (path: string, name: string, sessionId?: SessionId) => {
+      expect(sessionId).toBe(SESSION)
+      return `${path}/${name}`
+    })
+    const fs = workspaces({
+      path: '/workspace/readme.md', mediaType: 'text/plain', encoding: 'utf8', content: 'read me', size: 7,
+    }, directories, createDirectory)
+    render(
+      <WorkspaceFilePanel
+        sessionId={SESSION}
+        cwd="/workspace"
+        path="/workspace/readme.md"
+        workspaces={fs}
+        onOpenFile={noopOpenFile}
+        t={t}
+      />,
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: '新建文件夹' }))
+    const input = screen.getByPlaceholderText('文件夹名称')
+    fireEvent.change(input, { target: { value: ' reports ' } })
+    fireEvent.click(screen.getByRole('button', { name: '创建文件夹' }))
+
+    await vi.waitFor(() => {
+      expect(createDirectory).toHaveBeenCalledWith('/workspace', 'reports', SESSION)
+      expect(fs.listDirectory).toHaveBeenCalledTimes(2)
+    })
+    expect(screen.queryByPlaceholderText('文件夹名称')).toBeNull()
+  })
+
+  it('rejects unsafe folder names locally and surfaces host creation failures', async () => {
+    const directories = listing('/workspace')
+    directories.entries = []
+    const createDirectory = vi.fn(async () => {
+      throw new Error('folder already exists')
+    })
+    const fs = workspaces({
+      path: '/workspace/readme.md', mediaType: 'text/plain', encoding: 'utf8', content: 'read me', size: 7,
+    }, directories, createDirectory)
+    render(
+      <WorkspaceFilePanel
+        sessionId={SESSION}
+        cwd="/workspace"
+        path="/workspace/readme.md"
+        workspaces={fs}
+        onOpenFile={noopOpenFile}
+        t={t}
+      />,
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: '新建文件夹' }))
+    fireEvent.change(screen.getByPlaceholderText('文件夹名称'), { target: { value: '../escape' } })
+    fireEvent.click(screen.getByRole('button', { name: '创建文件夹' }))
+    expect(await screen.findByText('请输入不含路径分隔符的文件夹名称')).toBeTruthy()
+    expect(createDirectory).not.toHaveBeenCalled()
+
+    fireEvent.change(screen.getByPlaceholderText('文件夹名称'), { target: { value: 'reports' } })
+    fireEvent.click(screen.getByRole('button', { name: '创建文件夹' }))
+    expect(await screen.findByText('folder already exists')).toBeTruthy()
+  })
+})
+
+describe('WorkspaceExplorer', () => {
+  it('uses the DSH resident explorer and viewer layout for the project surface', async () => {
+    const directories = listing('/workspace')
+    directories.entries = [
+      { name: 'main.ts', path: '/workspace/main.ts', hidden: false, kind: 'file', size: 12 },
+    ]
+    const fs = workspaces({
+      path: '/workspace/main.ts', mediaType: 'text/typescript', encoding: 'utf8', content: 'export {}', size: 9,
+    }, directories)
+    const store = workspaceStore()
+    render(
+      <WorkspaceExplorer
+        sessionId={SESSION}
+        useSessions={useSessions}
+        {...store}
+        workspaces={fs}
+        t={t}
+      />,
+    )
+
+    const panel = document.querySelector('[data-workspace-file-panel]')
+    expect(panel?.getAttribute('data-layout')).toBe('workspace')
+    expect(document.querySelector('[data-conversation-composer-overlay]')).not.toBeNull()
+    expect(screen.getByLabelText('项目资源管理器')).toBeTruthy()
+    expect(screen.getByLabelText('文件预览')).toBeTruthy()
+    fireEvent.click(await screen.findByRole('button', { name: /main\.ts/ }))
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-read]')?.textContent).toContain('export {}')
+    })
+  })
+
+  it('forwards the optional native folder capability into the DSH explorer surface', async () => {
+    const directories = listing('/workspace')
+    directories.entries = []
+    const createDirectory = vi.fn(async (path: string, name: string, sessionId?: SessionId) => {
+      expect(path).toBe('/workspace')
+      expect(name).toBe('notes')
+      expect(sessionId).toBe(SESSION)
+      return `${path}/${name}`
+    })
+    const fs = {
+      readFile: vi.fn(async () => {
+        throw new Error('readFile must not be called')
+      }),
+      listDirectory: vi.fn(async () => directories),
+      createDirectory,
+    }
+    const store = workspaceStore()
+    render(
+      <WorkspaceExplorer
+        sessionId={SESSION}
+        useSessions={useSessions}
+        {...store}
+        workspaces={fs}
+        t={t}
+      />,
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: '新建文件夹' }))
+    fireEvent.change(screen.getByPlaceholderText('文件夹名称'), { target: { value: 'notes' } })
+    fireEvent.click(screen.getByRole('button', { name: '创建文件夹' }))
+    await vi.waitFor(() => {
+      expect(createDirectory).toHaveBeenCalledWith('/workspace', 'notes', SESSION)
+    })
+  })
+
+  it('drops the selected file synchronously when the bound session or project changes', async () => {
+    const firstListing = listing('/workspace/one')
+    firstListing.entries = [
+      { name: 'main.ts', path: '/workspace/one/main.ts', hidden: false, kind: 'file', size: 12 },
+    ]
+    const secondListing = listing('/workspace/two')
+    secondListing.entries = [
+      { name: 'readme.md', path: '/workspace/two/readme.md', hidden: false, kind: 'file', size: 9 },
+    ]
+    const fs = {
+      readFile: vi.fn(async (sessionId: SessionId, path: string): Promise<WorkspaceFileView> => ({
+        path,
+        mediaType: 'text/plain',
+        encoding: 'utf8',
+        content: `${sessionId}:${path}`,
+        size: 1,
+      })),
+      listDirectory: vi.fn(async (path?: string) =>
+        path === '/workspace/two' ? secondListing : firstListing),
+    }
+    const store = workspaceStore()
+    const view = render(
+      <WorkspaceExplorer
+        sessionId={SESSION_ONE}
+        useSessions={useSessions}
+        {...store}
+        workspaces={fs}
+        t={t}
+      />,
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: /main\.ts/ }))
+    await vi.waitFor(() => {
+      expect(fs.readFile).toHaveBeenCalledWith(
+        'session-one',
+        '/workspace/one/main.ts',
+        expect.any(AbortSignal),
+      )
+    })
+
+    view.rerender(
+      <WorkspaceExplorer
+        sessionId={SESSION_TWO}
+        useSessions={useSessions}
+        {...store}
+        workspaces={fs}
+        t={t}
+      />,
+    )
+
+    expect(fs.readFile).toHaveBeenCalledTimes(1)
+    expect(document.querySelector('[data-workspace-root]')).not.toBeNull()
+    expect(await screen.findByRole('button', { name: /readme\.md/ })).toBeTruthy()
+    expect(document.body.textContent).not.toContain('/workspace/one/main.ts')
+  })
+
+  it('restores the folder selected by the DSH show-in-folder action', async () => {
+    const directories = listing('/workspace/docs')
+    directories.entries = [
+      { name: 'report.pdf', path: '/workspace/docs/report.pdf', hidden: false, kind: 'file', size: 8 },
+    ]
+    const fs = workspaces(new Error('readFile must not be called'), directories)
+    const store = workspaceStore('/workspace/docs')
+    render(
+      <WorkspaceExplorer
+        sessionId={SESSION}
+        useSessions={useSessions}
+        {...store}
+        workspaces={fs}
+        t={t}
+      />,
+    )
+
+    expect(await screen.findByRole('button', { name: /report\.pdf/ })).toBeTruthy()
+    expect(fs.listDirectory).toHaveBeenCalledWith('/workspace/docs', expect.any(AbortSignal), SESSION)
+    expect(fs.readFile).not.toHaveBeenCalled()
+  })
+})

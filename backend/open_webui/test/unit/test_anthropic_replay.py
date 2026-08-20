@@ -408,6 +408,119 @@ def test_non_streaming_and_anthropic_compatibility_round_trip_replay():
         REDACTED_BLOCK,
     ]
 
+    streamed_request = convert_anthropic_to_openai_payload(
+        {
+            "model": "claude-test",
+            "stream": True,
+            "messages": [{"role": "user", "content": "hello"}],
+        }
+    )
+    assert streamed_request["stream_options"] == {"include_usage": True}
+
+
+def test_non_streaming_harness_reasoning_becomes_anthropic_thinking():
+    converted = convert_openai_to_anthropic_response(
+        {
+            "id": "chatcmpl-harness",
+            "model": "model-1",
+            "choices": [
+                {
+                    "message": {
+                        "role": "assistant",
+                        "reasoning_content": "Check the workspace first.",
+                        "content": "The report is ready.",
+                    },
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+        },
+        "model-1",
+    )
+
+    assert converted["content"] == [
+        {"type": "thinking", "thinking": "Check the workspace first."},
+        {"type": "text", "text": "The report is ready."},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_harness_stream_error_stays_an_anthropic_error():
+    async def stream():
+        yield (
+            'data: {"error":{"message":"Harness failed",'
+            '"type":"agent_runtime_error"}}\n\n'
+        ).encode()
+        yield b"data: [DONE]\n\n"
+
+    converted = [
+        chunk
+        async for chunk in openai_stream_to_anthropic_stream(stream(), "model-1")
+    ]
+    text = b"".join(converted).decode()
+
+    assert 'event: error\ndata: {"type": "error"' in text
+    assert '"message": "Harness failed"' in text
+    assert "event: message_stop" not in text
+
+
+@pytest.mark.asyncio
+async def test_harness_stream_reassembles_frames_with_anthropic_delta_usage():
+    payload = (
+        'data: {"choices":[{"delta":{"reasoning_content":"Check."},'
+        '"finish_reason":null}]}\n\n'
+        'data: {"choices":[{"delta":{"content":"Done."},'
+        '"finish_reason":"stop"}]}\n\n'
+        'data: {"choices":[],"usage":{"prompt_tokens":10,'
+        '"completion_tokens":3,"prompt_tokens_details":'
+        '{"cached_tokens":4,"cached_tokens_write":2}}}\n\n'
+        "data: [DONE]\n\n"
+    ).encode()
+
+    start = 0
+
+    async def stream():
+        nonlocal start
+        for end in (9, 37, 81, 143, len(payload)):
+            if end > start:
+                yield payload[start:end]
+            start = end
+
+    converted = [
+        chunk
+        async for chunk in openai_stream_to_anthropic_stream(stream(), "model-1")
+    ]
+    events = [
+        json.loads(line.removeprefix("data:").strip())
+        for line in b"".join(converted).decode().splitlines()
+        if line.startswith("data:")
+    ]
+
+    assert any(
+        event.get("delta") == {"type": "thinking_delta", "thinking": "Check."}
+        for event in events
+    )
+    message_delta = next(event for event in events if event["type"] == "message_delta")
+    assert message_delta["usage"] == {"output_tokens": 3}
+    assert events[-1]["type"] == "message_stop"
+
+
+@pytest.mark.asyncio
+async def test_stream_transport_failure_is_not_reported_as_success():
+    async def stream():
+        yield b'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n'
+        raise RuntimeError("transport closed")
+
+    converted = [
+        chunk
+        async for chunk in openai_stream_to_anthropic_stream(stream(), "model-1")
+    ]
+    text = b"".join(converted).decode()
+
+    assert '"type": "error"' in text
+    assert '"message": "transport closed"' in text
+    assert "event: message_stop" not in text
+
 
 def test_private_replay_is_removed_before_non_anthropic_forwarding():
     messages = [

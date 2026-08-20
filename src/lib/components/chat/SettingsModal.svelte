@@ -16,14 +16,10 @@
 	import DataControls from './Settings/DataControls.svelte';
 	import Search from '../icons/Search.svelte';
 	import XMark from '../icons/XMark.svelte';
-	import Connections from './Settings/Connections.svelte';
-	import Integrations from './Settings/Integrations.svelte';
 	import DatabaseSettings from '../icons/DatabaseSettings.svelte';
 	import SettingsAlt from '../icons/SettingsAlt.svelte';
-	import Link from '../icons/Link.svelte';
 	import UserCircle from '../icons/UserCircle.svelte';
 	import InfoCircle from '../icons/InfoCircle.svelte';
-	import WrenchAlt from '../icons/WrenchAlt.svelte';
 	import AppNotification from '../icons/AppNotification.svelte';
 	import UserBadgeCheck from '../icons/UserBadgeCheck.svelte';
 
@@ -76,30 +72,10 @@
 			id: 'general',
 			title: 'General',
 			keywords: [
-				'advancedparams',
-				'advancedparameters',
-				'advanced params',
-				'advanced parameters',
-				'configuration',
-				'defaultparameters',
-				'default parameters',
-				'defaultsettings',
-				'default settings',
 				'general',
-				'keepalive',
-				'keep alive',
 				'languages',
 				'notifications',
-				'requestmode',
-				'request mode',
-				'systemparameters',
-				'system parameters',
-				'systemprompt',
-				'system prompt',
-				'systemsettings',
-				'system settings',
 				'theme',
-				'translate',
 				'webuisettings',
 				'webui settings'
 			]
@@ -113,11 +89,9 @@
 				'always collapse codeblocks',
 				'always collapse code blocks',
 				'always expand details',
-				'always on web search',
 				'always play notification sound',
 				'alwayscollapsecodeblocks',
 				'alwaysexpanddetails',
-				'alwaysonwebsearch',
 				'alwaysplaynotificationsound',
 				'android',
 				'auto chat tags',
@@ -216,42 +190,9 @@
 				'widescreen mode',
 				'widescreenmode',
 				'whatsnew',
-				'whats new',
-				'websearchinchat',
-				'web search in chat'
+				'whats new'
 			]
 		},
-		{
-			id: 'connections',
-			title: 'Connections',
-			keywords: [
-				'addconnection',
-				'add connection',
-				'manageconnections',
-				'manage connections',
-				'manage direct connections',
-				'managedirectconnections',
-				'settings'
-			]
-		},
-		{
-			id: 'tools',
-			title: 'Integrations',
-			keywords: [
-				'addconnection',
-				'add connection',
-				'integrations',
-				'managetools',
-				'manage tools',
-				'manage tool servers',
-				'managetoolservers',
-				'open terminal',
-				'openterminal',
-				'terminal',
-				'settings'
-			]
-		},
-
 		{
 			id: 'data_controls',
 			title: 'Data Controls',
@@ -408,37 +349,12 @@
 		{
 			id: 'admin:connections',
 			title: 'Connections',
-			keywords: ['connections', 'openai', 'api', 'base url', 'direct connections', 'proxy']
+			keywords: ['connections', 'openai', 'api', 'base url', 'proxy']
 		},
 		{
 			id: 'admin:models',
 			title: 'Models',
 			keywords: ['models', 'delete', 'create', 'edit', 'import', 'export']
-		},
-		{
-			id: 'admin:integrations',
-			title: 'Integrations',
-			keywords: ['tools', 'integrations', 'plugins', 'extensions', 'functions', 'openapi', 'server']
-		},
-		{
-			id: 'admin:documents',
-			title: 'Documents',
-			keywords: ['documents', 'files', 'upload', 'pdf', 'ocr', 'mineru', 'docx', 'pptx', 'xlsx']
-		},
-		{
-			id: 'admin:web',
-			title: 'Web Search',
-			keywords: ['native web search', 'web search']
-		},
-		{
-			id: 'admin:code-execution',
-			title: 'Code Execution',
-			keywords: ['code execution', 'python', 'compiler', 'jupyter', 'interpreter']
-		},
-		{
-			id: 'admin:interface',
-			title: 'Interface',
-			keywords: ['interface', 'ui', 'appearance', 'banners', 'tasks', 'prompt suggestions', 'tags']
 		},
 		{
 			id: 'admin:db',
@@ -455,17 +371,6 @@
 
 	const getAvailableSettings = () => {
 		const personalSettings = allSettings.filter((tab) => {
-			if (tab.id === 'connections') {
-				return $config?.features?.enable_direct_connections;
-			}
-
-			if (tab.id === 'tools') {
-				return (
-					$user?.role === 'admin' ||
-					($user?.role === 'user' && $user?.permissions?.features?.direct_tool_servers)
-				);
-			}
-
 			if (tab.id === 'interface') {
 				return $user?.role === 'admin' || ($user?.permissions?.settings?.interface ?? true);
 			}
@@ -512,10 +417,7 @@
 	};
 
 	const getModels = async () => {
-		return await _getModels(
-			localStorage.token,
-			$config?.features?.enable_direct_connections && ($settings?.directConnections ?? null)
-		);
+		return await _getModels(localStorage.token);
 	};
 
 	let selectedTab = 'general';
@@ -552,7 +454,7 @@
 		availableSettings = getAvailableSettings();
 		setFilteredSettings();
 
-		config.subscribe((configData) => {
+		config.subscribe(() => {
 			availableSettings = getAvailableSettings();
 			setFilteredSettings();
 		});
@@ -650,58 +552,6 @@
 								</div>
 								<div class=" self-center">{$i18n.t('Interface')}</div>
 							</button>
-						{:else if tabId === 'connections'}
-							{#if $user?.role === 'admin' || ($user?.role === 'user' && $config?.features?.enable_direct_connections)}
-								<button
-									role="tab"
-									aria-controls="tab-connections"
-									aria-selected={selectedTab === 'connections'}
-									class={`px-0.5 md:px-2.5 py-1 min-w-fit rounded-xl flex-1 md:flex-none flex text-left transition
-								${
-									selectedTab === 'connections'
-										? ($settings?.highContrastMode ?? false)
-											? 'dark:bg-gray-800 bg-gray-200'
-											: ''
-										: ($settings?.highContrastMode ?? false)
-											? 'hover:bg-gray-200 dark:hover:bg-gray-800'
-											: 'text-gray-300 dark:text-gray-600 hover:text-gray-700 dark:hover:text-white'
-								}`}
-									on:click={() => {
-										selectedTab = 'connections';
-									}}
-								>
-									<div class=" self-center mr-2">
-										<Link strokeWidth="2" />
-									</div>
-									<div class=" self-center">{$i18n.t('Connections')}</div>
-								</button>
-							{/if}
-						{:else if tabId === 'tools'}
-							{#if $user?.role === 'admin' || ($user?.role === 'user' && $user?.permissions?.features?.direct_tool_servers)}
-								<button
-									role="tab"
-									aria-controls="tab-tools"
-									aria-selected={selectedTab === 'tools'}
-									class={`px-0.5 md:px-2.5 py-1 min-w-fit rounded-xl flex-1 md:flex-none flex text-left transition
-								${
-									selectedTab === 'tools'
-										? ($settings?.highContrastMode ?? false)
-											? 'dark:bg-gray-800 bg-gray-200'
-											: ''
-										: ($settings?.highContrastMode ?? false)
-											? 'hover:bg-gray-200 dark:hover:bg-gray-800'
-											: 'text-gray-300 dark:text-gray-600 hover:text-gray-700 dark:hover:text-white'
-								}`}
-									on:click={() => {
-										selectedTab = 'tools';
-									}}
-								>
-									<div class=" self-center mr-2">
-										<WrenchAlt strokeWidth="2" />
-									</div>
-									<div class=" self-center">{$i18n.t('Integrations')}</div>
-								</button>
-							{/if}
 						{:else if tabId === 'data_controls'}
 							<button
 								role="tab"
@@ -856,8 +706,6 @@
 			>
 				{#if selectedTab === 'general'}
 					<General
-						{getModels}
-						{saveSettings}
 						on:save={() => {
 							toast.success($i18n.t('Settings saved successfully!'));
 						}}
@@ -866,20 +714,6 @@
 					<Interface
 						{saveSettings}
 						on:save={() => {
-							toast.success($i18n.t('Settings saved successfully!'));
-						}}
-					/>
-				{:else if selectedTab === 'connections'}
-					<Connections
-						saveSettings={async (updated) => {
-							await saveSettings(updated);
-							toast.success($i18n.t('Settings saved successfully!'));
-						}}
-					/>
-				{:else if selectedTab === 'tools'}
-					<Integrations
-						saveSettings={async (updated) => {
-							await saveSettings(updated);
 							toast.success($i18n.t('Settings saved successfully!'));
 						}}
 					/>
@@ -897,10 +731,7 @@
 				{:else if selectedTab === 'about'}
 					<About />
 				{:else if selectedTab.startsWith('admin:') && $user?.role === 'admin'}
-					<AdminSettings
-						selectedTab={selectedTab.replace('admin:', '')}
-						contentOnly={true}
-					/>
+					<AdminSettings selectedTab={selectedTab.replace('admin:', '')} contentOnly={true} />
 				{/if}
 			</div>
 		</div>

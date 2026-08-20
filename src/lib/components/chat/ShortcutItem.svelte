@@ -1,9 +1,9 @@
 <script lang="ts">
 	import { getContext, onMount } from 'svelte';
 	import Tooltip from '../common/Tooltip.svelte';
-	import type { Shortcut } from '$lib/shortcuts';
+	import type { ShortcutDefinition } from '$lib/shortcuts';
 
-	export let shortcut: Shortcut;
+	export let shortcut: ShortcutDefinition;
 	export let isMac: boolean;
 
 	const i18n = getContext('i18n');

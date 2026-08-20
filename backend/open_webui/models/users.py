@@ -881,6 +881,13 @@ class UsersTable:
             # Delete User Chats
             result = Chats.delete_chats_by_user_id(id, db=db)
             if result:
+                # Agent rows are intentionally user-scoped but do not all carry
+                # a User foreign key, so database cascades cannot remove them.
+                from open_webui.models.agents import Agents
+                from open_webui.models.storage import StorageLedger
+
+                Agents.delete_user_data(id, db=db)
+                StorageLedger.delete_user_data(id, db=db)
                 with get_db_context(db) as db:
                     # Delete User
                     db.query(User).filter_by(id=id).delete()

@@ -46,12 +46,8 @@
 
 	export let sendMessage: Function = () => {};
 	export let regenerateResponse: Function = () => {};
-	export let mergeResponses: Function = () => {};
-
-	export let chatActionHandler: Function = () => {};
 	export let showMessage: Function = () => {};
 	export let submitMessage: Function = () => {};
-	export let addMessages: Function = () => {};
 	export let onBranchMessage: Function = () => {};
 	export let branchingMessageId: string | null = null;
 	export let branchSupported = false;
@@ -481,10 +477,6 @@
 		}
 	};
 
-	const actionMessage = async (actionId, message, event = null) => {
-		await chatActionHandler(chatId, actionId, message.model, message.id, event);
-	};
-
 	const saveMessage = async (messageId, message) => {
 		if (!history.messages?.[messageId]) {
 			return;
@@ -570,7 +562,6 @@
 							<Message
 								{chatId}
 								bind:history
-								{selectedModels}
 								messageId={message.id}
 								idx={messageIdx}
 								{user}
@@ -581,12 +572,9 @@
 								{editMessage}
 								{deleteMessage}
 								{rateMessage}
-								{actionMessage}
 								{saveMessage}
 								{submitMessage}
 								{regenerateResponse}
-								{mergeResponses}
-								{addMessages}
 								{onBranchMessage}
 								{branchingMessageId}
 								{branchSupported}

@@ -1,0 +1,91 @@
+import { describe, expect, it } from 'vitest';
+
+import {
+	hasHarnessConversationStarted,
+	isDshBoundChat,
+	normalizeDshAgentPreset,
+	resolveNewChatAgentPreset,
+	resolveNewChatModelSelection
+} from './wangh';
+
+describe('normalizeDshAgentPreset', () => {
+	it('uses only the DSH presets shipped by WanglabAI', () => {
+		expect(normalizeDshAgentPreset('standard')).toBe('standard');
+		expect(normalizeDshAgentPreset(' STANDARD ')).toBe('standard');
+		expect(normalizeDshAgentPreset('minimal')).toBe('minimal');
+		expect(normalizeDshAgentPreset('creator')).toBe('creator');
+		expect(() => normalizeDshAgentPreset('creation')).toThrow('Unsupported DSH agent preset');
+		expect(() => normalizeDshAgentPreset('cordis')).toThrow('Unsupported DSH agent preset');
+		expect(() => normalizeDshAgentPreset('legacy-profile')).toThrow('Unsupported DSH agent preset');
+	});
+});
+
+describe('resolveNewChatAgentPreset', () => {
+	it('uses one explicit project default or minimal', () => {
+		expect(resolveNewChatAgentPreset('creator')).toBe('creator');
+		expect(resolveNewChatAgentPreset(undefined)).toBe('minimal');
+		expect(() => resolveNewChatAgentPreset('unsupported')).toThrow('Unsupported DSH agent preset');
+	});
+});
+
+describe('hasHarnessConversationStarted', () => {
+	it('keeps an empty DSH session switchable', () => {
+		expect(hasHarnessConversationStarted({ messages: {}, currentId: null })).toBe(false);
+	});
+
+	it('locks the preset once local history depends on its tool composition', () => {
+		expect(
+			hasHarnessConversationStarted({
+				messages: { one: { id: 'one', role: 'user', content: 'hello' } },
+				currentId: 'one'
+			})
+		).toBe(true);
+	});
+});
+
+describe('isDshBoundChat', () => {
+	it('does not treat a drawing mode preset alone as a DSH binding', () => {
+		expect(isDshBoundChat('drawing', { agentPreset: 'creator' })).toBe(false);
+		expect(isDshBoundChat('unresolved', { agentPreset: 'minimal' })).toBe(false);
+	});
+
+	it('keeps explicit and durable DSH bindings authoritative', () => {
+		expect(isDshBoundChat('dsh', { agentPreset: 'minimal' })).toBe(true);
+		expect(isDshBoundChat('unresolved', { wangh_surface: 'dsh' })).toBe(true);
+		expect(isDshBoundChat('unresolved', { harness_session_id: 'session-1' })).toBe(true);
+		expect(isDshBoundChat('drawing', { wangh_surface: 'dsh' })).toBe(true);
+	});
+});
+
+describe('resolveNewChatModelSelection', () => {
+	it('preserves the intended model until detached model discovery completes', () => {
+		expect(resolveNewChatModelSelection(['gemini-2.5-pro'], [], ['fallback'])).toEqual([
+			'gemini-2.5-pro'
+		]);
+		expect(
+			resolveNewChatModelSelection(
+				['gemini-2.5-pro'],
+				[{ id: 'gemini-2.5-pro' }, { id: 'image-1', info: { meta: { hidden: false } } }],
+				['fallback']
+			)
+		).toEqual(['gemini-2.5-pro']);
+	});
+
+	it('falls back deterministically without selecting hidden or unavailable models', () => {
+		expect(
+			resolveNewChatModelSelection(
+				['removed-model'],
+				[
+					{ id: 'hidden', info: { meta: { hidden: true } } },
+					{ id: 'drawing-model' },
+					{ id: 'chat-model' }
+				],
+				['chat-model']
+			)
+		).toEqual(['chat-model']);
+
+		expect(
+			resolveNewChatModelSelection(['removed-model'], [{ id: 'drawing-model' }], ['also-removed'])
+		).toEqual(['drawing-model']);
+	});
+});

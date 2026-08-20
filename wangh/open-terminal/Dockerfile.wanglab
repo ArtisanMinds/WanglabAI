@@ -1,0 +1,21 @@
+# syntax=docker/dockerfile:1
+
+# Keep the large system-tool layer pinned while replacing every OpenTerminal
+# Python module and its entrypoint with the Wanglab-maintained source tree.
+FROM ghcr.io/open-webui/open-terminal@sha256:ee855702c25308da58d036880e6a33f2be630123c44c58dbd874c20425b012f2
+
+USER root
+
+RUN rm -rf /usr/local/lib/python3.12/site-packages/open_terminal
+COPY open_terminal /usr/local/lib/python3.12/site-packages/open_terminal
+COPY entrypoint.sh /app/entrypoint.sh
+
+RUN chmod 0755 /app/entrypoint.sh \
+    && chmod -R a+rX /usr/local/lib/python3.12/site-packages/open_terminal \
+    && chown -R root:root /usr/local/lib/python3.12/site-packages/open_terminal
+
+USER user
+WORKDIR /home/user
+
+ENTRYPOINT ["/usr/bin/tini", "--", "/app/entrypoint.sh"]
+CMD ["run"]

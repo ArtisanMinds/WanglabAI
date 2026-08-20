@@ -1,5 +1,75 @@
 # 更新日志
 
+## [0.6.0-preview] - 2026.08.21
+
+这是 WanglabHarness 的首个预览版本。聊天主路径由 OpenWebUI 控制面、WangH 多租户编排、DSH 原生 Agent 运行时、隔离 Terminal 和 New API 计费边界共同组成。
+
+### Added
+
+- 引入 DSH 原生对话界面和 Agent loop，统一承载普通对话、trajectory、工具调用、文件操作、分支、队列、断线恢复与 usage 展示
+- 新增 OpenAI Chat Completions、OpenAI Responses、Anthropic Messages 与 Gemini GenerateContent 四种 DSH 原生 provider 协议路由
+- 新增稳定的 `wanglab-model-<hash>` 托管路由，使 OpenWebUI 模型别名可以安全映射到 DSH provider，同时不向浏览器暴露连接密钥
+- 新增 Wanglab 项目管理，包括创建、编辑、归档、恢复、删除、默认模型、默认 Agent preset 和对话项目绑定
+- 新增每对话默认工作区；未选择项目时使用 `.wangh/chats/<opaque-chat-id>`，项目对话继续共享 `.projects/<project-id>`
+- 新增右上角工作区/项目入口和项目管理入口，使用户可以在创建对话前选择共享项目，也可以直接使用当前对话的隔离工作区
+- 新增每用户隔离 Agent/Terminal、持久化 HOME、DSH state、workspace、XFS project quota、CPU/内存限制和共享资源池准入
+- 新增登录预热、Terminal 策略同步、Agent 容器恢复、运行 lease/heartbeat、取消轮询和过期任务恢复
+- 新增 New API request-id 收据关联、provider usage 保存、积分幂等结算与待结算恢复
+- 新增候选环境的安全 rollout 和浏览器 E2E 脚本，固定使用 `127.0.0.1:9876` 并验证生产容器、镜像和端口未变化
+
+### Changed
+
+- 模型选择页现在只展示 OpenWebUI 管理员已启用、当前用户有权访问、连接有效且非图片生成的模型，不再扫描或暴露数据库中的全部模型
+- DSH/pi-ai 模型目录成为 reasoning/thinking 档位的唯一权威；WangH 只投影显示名、描述、头像和可见性，不再伪造 `reasoning` 或 `reasoningEfforts`
+- 模型协议严格跟随启用连接的 `api_type`；未知非空协议会明确失败，不再静默降级为 Chat Completions
+- DSH 会话创建后立即选择 OpenWebUI 当前对话模型，后续模型切换通过真实 `session.selectModel` 提交并持久化
+- 模型选择、reasoning 档位和 Agent preset 分离：模型能力由 DSH 目录决定，Preset 固定投影为 Minimal、Standard 与 Creator
+- DSH 嵌入页保留 OpenWebUI 顶部导航；工作区入口移至右上角，原生文件视图继续处理浏览、预览和执行结果
+- Terminal 生命周期改为每用户复用一个 `default` context；对话和项目隔离由受控 cwd 完成，避免每个对话创建一个常驻终端
+- 外部 `/api/v1/chat/completions`、`/api/v1/responses`、`/api/v1/messages` 与 Gemini 兼容入口继续保留，但不再作为浏览器 DSH 对话的上下文或工具执行主路径
+- usage 结构按 uncached input、cache read、cache write、output 与 reasoning 分桶保存；权威费用只来自精确关联的 New API consume log
+- Docker 构建上下文排除候选运行数据、备份、依赖目录和 DSH 构建产物，降低误打包运行时数据与本地缓存的风险
+
+### Fixed
+
+- 修复新 DSH 对话先显示 OpenWebUI 模型、加载后又跳到 DSH 全局默认模型的问题
+- 修复错误传入通用 `low` 档位导致部分 Claude、GPT 和其他模型拒绝执行并产生空回复的问题
+- 修复模型切换接口返回伪成功但没有改变 DSH 会话状态的问题；无效模型现在返回 `model-unavailable`
+- 修复模型选择后刷新、恢复或下一次运行仍使用旧模型的问题
+- 修复新对话加载时 OpenAI 图标、DSH 品牌图标和默认鲸鱼图标依次闪烁造成的割裂感
+- 修复透明模型头像下方仍叠加 `W`、其他模型图标与默认对话标志同时显示的问题
+- 修复模型回复使用通用品牌头像而不是 OpenWebUI 已配置模型头像的问题
+- 修复未选择项目时工作区含义不明确、无法进入项目管理以及已创建对话可能被静默改绑的问题
+- 修复一个用户打开多个对话时创建大量 Terminal context 和常驻容器的问题
+- 修复 DSH workspace bootstrap 可以提交浏览器自选 cwd 或 workspace id 的隔离风险；创建请求现在固定到服务端计算的会话目录
+- 修复未知协议、失效连接、隐藏模型和未授权模型可能进入 DSH 目录或被错误回退的问题
+- 修复 provider token、cache token 与 reasoning token 在部分兼容响应中重复统计或被当作本地权威账单的问题
+
+### Security
+
+- DSH scoped proxy 对 session、workspace、文件路径、模型与 preset 进行聊天所有权和租户范围校验
+- 模型连接密钥仅在服务端生成的短期运行配置和认证 relay 中使用，不进入浏览器模型目录或持久化 transcript
+- 默认工作区使用不可逆 chat id 摘要，拒绝路径穿越与符号链接逃逸；项目工作区只接受服务端绑定的项目 id
+- Agent 容器保持非 privileged 且不挂载 Docker socket；控制面只向候选 Terminal 策略下发受限镜像、配额和资源限制
+- 候选 rollout 对 Compose 项目名、服务集、端口、卷、Terminal namespace、生产镜像和生产端口执行 fail-closed 校验
+
+### Removed
+
+- 移除 OpenWebUI 旧 Agent panel、第二套聊天消息/工具主路径和无效的 `session.selectModel` 兼容成功分支
+- 移除旧 Functions、Tools、Prompts、Skills、Retrieval、Pyodide、Code Interpreter 和重复 Terminal 连接管理入口
+- 移除由模型页字段猜测 DSH reasoning 档位、按模型家族猜测协议以及为未知模型注入默认思考等级的逻辑
+- 移除已废弃的检索加载器、旧工具路由和不再可达的前端组件，减少重复能力与运行时冲突
+
+### Verification
+
+- 后端单元测试：272 项通过；模型创建/选择回归组新增覆盖后为 42 项通过
+- DSH conversation 与 primitives 测试：101 项通过；DSH host 构建与 TypeScript 类型检查通过
+- agent-runtime 资源准入测试：5 项通过
+- OpenWebUI 生产构建通过；前端工具测试 15 项通过
+- 候选运行态 RPC 通过：DSH 模型目录、reasoning 档位、头像、真实模型切换持久化、对话 workspace cwd 与 Terminal 文件读写
+- 候选浏览器 E2E：4 个场景通过（23 秒）；候选 Terminal 控制面最终仅保留每用户一个 `default` context
+- `git diff --check`、翻译 JSON 解析与核心 Python Black 检查通过
+
 ## [0.5.10] - 2026.08.11
 
 ### Fixed

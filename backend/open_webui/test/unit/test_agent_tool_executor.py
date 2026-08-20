@@ -1,0 +1,267 @@
+import asyncio
+import os
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+import pytest
+from fastapi import HTTPException
+from pydantic import ValidationError
+
+os.environ.setdefault("ENABLE_DB_MIGRATIONS", "False")
+
+from open_webui.routers import agent_runtime
+from open_webui.utils import tools as tool_utils
+
+
+def _form(**overrides):
+    values = {
+        "run_id": "run-1",
+        "user_id": "user-1",
+        "session_id": "harness-1",
+        "name": "lookup",
+        "tool_id": "tool-1",
+        "call_id": "call-1",
+        "arguments": {"query": "status"},
+    }
+    values.update(overrides)
+    return agent_runtime.ToolExecuteForm(**values)
+
+
+def _request():
+    return SimpleNamespace(
+        app=SimpleNamespace(
+            state=SimpleNamespace(TOOLS={}, MODELS={"model-1": {"id": "model-1"}})
+        ),
+        state=SimpleNamespace(),
+        cookies={},
+    )
+
+
+def _run():
+    return SimpleNamespace(
+        id="run-1",
+        session_id="agent-session-1",
+        user_id="user-1",
+        harness_session_id="harness-1",
+        model_id="model-1",
+        status="running",
+    )
+
+
+def _session():
+    return SimpleNamespace(
+        id="agent-session-1",
+        user_id="user-1",
+        harness_session_id="harness-1",
+    )
+
+
+def _user():
+    return SimpleNamespace(id="user-1", model_dump=lambda: {"id": "user-1"})
+
+
+def _payload(tool_ids=None):
+    return {
+        "version": 1,
+        "form_data": {
+            "model": "model-1",
+            "messages": [{"role": "user", "content": "hello"}],
+            "tool_ids": ["tool-1"] if tool_ids is None else tool_ids,
+        },
+        "metadata": {"session_id": "browser-session-1"},
+    }
+
+
+def _patch_runtime(*, tools):
+    receipts = {}
+
+    def get_receipt(_run_id, dedupe_key, **_kwargs):
+        return receipts.get(dedupe_key)
+
+    def append_receipt(_run_id, _event_type, data, **kwargs):
+        event = SimpleNamespace(data=data)
+        receipts[kwargs["dedupe_key"]] = event
+        return event
+
+    return (
+        patch.object(agent_runtime, "verify_internal_runtime_token", return_value=True),
+        patch.object(agent_runtime.Agents, "get_run", return_value=_run()),
+        patch.object(agent_runtime.Agents, "get_session", return_value=_session()),
+        patch.object(agent_runtime.Users, "get_user_by_id", return_value=_user()),
+        patch.object(agent_runtime, "load_agent_run_payload", return_value=_payload()),
+        patch.object(agent_runtime, "get_tools", new=AsyncMock(return_value=tools)),
+        patch.object(
+            agent_runtime, "create_token", return_value="delegated-user-token"
+        ),
+        patch.object(
+            agent_runtime.Agents,
+            "get_event_by_dedupe_key",
+            side_effect=get_receipt,
+        ),
+        patch.object(agent_runtime.Agents, "append_event", side_effect=append_receipt),
+    )
+
+
+def test_tool_execute_form_is_strict_and_requires_capability_identity():
+    with pytest.raises(ValidationError):
+        _form(run_id=123)
+    with pytest.raises(ValidationError):
+        agent_runtime.ToolExecuteForm(
+            run_id="run-1",
+            user_id="user-1",
+            session_id="harness-1",
+            name="lookup",
+            tool_id="tool-1",
+            arguments={},
+        )
+
+
+def test_harness_tool_executes_sync_callable_with_delegated_user_identity():
+    request = _request()
+    tool = {
+        "tool_id": "tool-1",
+        "callable": lambda query: {"query": query, "ok": True},
+    }
+    patches = _patch_runtime(tools={"lookup": tool})
+    with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5] as get_tools, patches[6], patches[7], patches[8] as append_event:
+        result = asyncio.run(
+            agent_runtime.execute_harness_tool(
+                request,
+                _form(),
+                authorization="Bearer runtime-token",
+            )
+        )
+
+    assert result == {"ok": True, "result": {"query": "status", "ok": True}}
+    assert request.state.agent_runtime_dispatch is True
+    assert request.state.token.credentials == "delegated-user-token"
+    assert get_tools.await_args.args[3]["__model__"] == {"id": "model-1"}
+    assert append_event.call_args.args[1] == "tool.executor.receipt"
+
+
+def test_harness_tool_rejects_tool_outside_persisted_run_allowlist():
+    request = _request()
+    patches = _patch_runtime(tools={})
+    with patches[0], patches[1], patches[2], patches[3], patch.object(
+        agent_runtime, "load_agent_run_payload", return_value=_payload(["tool-2"])
+    ), patches[5] as get_tools, patches[6], patches[7], patches[8]:
+        with pytest.raises(HTTPException) as error:
+            asyncio.run(
+                agent_runtime.execute_harness_tool(
+                    request,
+                    _form(),
+                    authorization="Bearer runtime-token",
+                )
+            )
+
+    assert error.value.status_code == 403
+    get_tools.assert_not_awaited()
+
+
+def test_harness_tool_retry_replays_durable_receipt_without_side_effect():
+    request = _request()
+    calls = 0
+
+    def execute(query):
+        nonlocal calls
+        calls += 1
+        return {"query": query, "calls": calls}
+
+    patches = _patch_runtime(
+        tools={"lookup": {"tool_id": "tool-1", "callable": execute}}
+    )
+    with (
+        patches[0],
+        patches[1],
+        patches[2],
+        patches[3],
+        patches[4],
+        patches[5],
+        patches[6],
+        patches[7],
+        patches[8],
+    ):
+        first = asyncio.run(
+            agent_runtime.execute_harness_tool(
+                request, _form(), authorization="Bearer runtime-token"
+            )
+        )
+        second = asyncio.run(
+            agent_runtime.execute_harness_tool(
+                request, _form(), authorization="Bearer runtime-token"
+            )
+        )
+
+    assert (
+        first
+        == second
+        == {
+            "ok": True,
+            "result": {"query": "status", "calls": 1},
+        }
+    )
+    assert calls == 1
+
+
+def test_persisted_tool_loader_lazily_initializes_registry():
+    request = SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace()),
+        state=SimpleNamespace(),
+    )
+    user = SimpleNamespace(
+        id="user-1", role="user", model_dump=lambda: {"id": "user-1"}
+    )
+    module = SimpleNamespace(echo=lambda text: text)
+    tool = SimpleNamespace(
+        id="tool-1",
+        user_id="user-1",
+        specs=[
+            {
+                "name": "echo",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"text": {"type": "string"}},
+                },
+            }
+        ],
+    )
+
+    with (
+        patch.object(tool_utils.Tools, "get_tool_by_id", return_value=tool),
+        patch.object(tool_utils.Groups, "get_groups_by_member_id", return_value=[]),
+        patch.object(
+            tool_utils,
+            "load_tool_module_by_id",
+            return_value=(module, {}),
+        ),
+    ):
+        loaded = asyncio.run(
+            tool_utils.get_tools(
+                request,
+                ["tool-1"],
+                user,
+                {"__user__": {"id": "user-1"}},
+            )
+        )
+
+    assert request.app.state.TOOLS["tool-1"] is module
+    assert loaded["echo"]["tool_id"] == "tool-1"
+
+
+def test_external_tool_server_capability_is_not_resolved():
+    request = _request()
+    user = SimpleNamespace(
+        id="user-1", role="user", model_dump=lambda: {"id": "user-1"}
+    )
+
+    with patch.object(tool_utils.Groups, "get_groups_by_member_id", return_value=[]):
+        loaded = asyncio.run(
+            tool_utils.get_tools(
+                request,
+                ["server:legacy-openapi"],
+                user,
+                {"__user__": {"id": "user-1"}},
+            )
+        )
+
+    assert loaded == {}

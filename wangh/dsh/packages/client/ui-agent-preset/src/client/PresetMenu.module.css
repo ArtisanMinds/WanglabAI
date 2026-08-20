@@ -1,0 +1,29 @@
+.option {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+}
+
+.mark {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--preset-mode-color);
+}
+
+.option[data-mode='minimal'],
+.mark[data-mode='minimal'] {
+  --preset-mode-color: var(--dsw-alias-state-business-primary);
+}
+
+.option[data-mode='standard'],
+.mark[data-mode='standard'] {
+  --preset-mode-color: var(--dsw-alias-label-primary);
+}
+
+.option[data-mode='creator'],
+.mark[data-mode='creator'] {
+  --preset-mode-color: var(--dsw-alias-state-warn-primary);
+}

@@ -29,6 +29,11 @@ from open_webui.utils.anthropic_replay import (
     normalize_anthropic_replay,
 )
 from open_webui.utils.credit.usage import CreditDeduct
+from open_webui.utils.new_api_billing import (
+    extract_new_api_request_id,
+    resolve_new_api_usage,
+    settle_credit_deduct_from_new_api,
+)
 from open_webui.utils.headers import include_user_info_headers
 from open_webui.utils.provider_models import resolve_connection_model
 
@@ -57,7 +62,8 @@ def _normalize_anthropic_api_base(url: str) -> str:
 
     parts = urlsplit(base)
     path = parts.path.rstrip("/")
-    path = f"{path}/v1" if path else "/v1"
+    if not path.endswith("/v1"):
+        path = f"{path}/v1" if path else "/v1"
 
     return urlunsplit(
         (parts.scheme, parts.netloc, path, parts.query, parts.fragment)
@@ -901,6 +907,7 @@ async def _anthropic_stream_to_openai(
     completion_tokens: Optional[int] = None
     cache_read_tokens = 0
     cache_write_tokens = 0
+    provider_usage: dict[str, Any] = {}
     done_sent = False
     replay_sent = False
 
@@ -962,6 +969,7 @@ async def _anthropic_stream_to_openai(
             if event_type == "message_start":
                 usage = event.get("message", {}).get("usage") or {}
                 if isinstance(usage, dict) and usage.get("input_tokens") is not None:
+                    provider_usage.update(usage)
                     prompt_tokens = int(usage.get("input_tokens") or 0)
                     cache_read_tokens = int(usage.get("cache_read_input_tokens") or 0)
                     cache_write_tokens = int(
@@ -1214,6 +1222,7 @@ async def _anthropic_stream_to_openai(
                 delta = event.get("delta") or {}
                 usage = event.get("usage") or {}
                 if isinstance(usage, dict) and usage.get("output_tokens") is not None:
+                    provider_usage.update(usage)
                     completion_tokens = int(usage.get("output_tokens") or 0)
 
                 finish_reason = _claude_stop_reason_to_openai(delta.get("stop_reason"))
@@ -1234,11 +1243,16 @@ async def _anthropic_stream_to_openai(
                     usage_payload = {
                         "prompt_tokens": adjusted_input,
                         "completion_tokens": completion_tokens,
-                        "total_tokens": adjusted_input + completion_tokens,
+                        "input_tokens": adjusted_input,
+                        "uncached_input_tokens": prompt_tokens,
+                        "output_tokens": completion_tokens,
+                        "cache_read_tokens": cache_read_tokens,
+                        "cache_write_tokens": cache_write_tokens,
                         "prompt_tokens_details": {
                             "cached_tokens": cache_read_tokens,
                             "cached_tokens_write": cache_write_tokens,
                         },
+                        "provider_usage": dict(provider_usage),
                     }
 
                 if delta.get("stop_reason"):
@@ -1381,11 +1395,16 @@ def _anthropic_response_to_openai(response_data: dict, model: str) -> dict:
         "usage": {
             "prompt_tokens": adjusted_input,
             "completion_tokens": output_tokens,
-            "total_tokens": adjusted_input + output_tokens,
+            "input_tokens": adjusted_input,
+            "uncached_input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "cache_read_tokens": cache_read,
+            "cache_write_tokens": cache_write,
             "prompt_tokens_details": {
                 "cached_tokens": cache_read,
                 "cached_tokens_write": cache_write,
             },
+            "provider_usage": dict(usage),
         },
     }
 
@@ -1521,6 +1540,7 @@ async def generate_chat_completion(
 
         if stream and "text/event-stream" in response.headers.get("Content-Type", ""):
             streaming = True
+            request_id = extract_new_api_request_id(response.headers)
 
             async def _stream_generator():
                 try:
@@ -1529,12 +1549,22 @@ async def generate_chat_completion(
                         model_id=frontend_model,
                         body=form_data,
                         is_stream=True,
+                        idempotency_key=(
+                            f"provider:{request_id}" if request_id else None
+                        ),
                     ) as credit_deduct:
                         async for chunk in _anthropic_stream_to_openai(
                             response, frontend_model
                         ):
                             credit_deduct.run(response=chunk)
                             yield chunk
+                        await settle_credit_deduct_from_new_api(
+                            credit_deduct,
+                            base_url=url,
+                            api_key=key,
+                            headers=response.headers,
+                            session=session,
+                        )
                         yield credit_deduct.usage_message
                 finally:
                     response.close()
@@ -1553,11 +1583,24 @@ async def generate_chat_completion(
         response_data = await response.json()
         openai_response = _anthropic_response_to_openai(response_data, frontend_model)
 
+        request_id = extract_new_api_request_id(response.headers)
+        if request_id:
+            enriched, _record = await resolve_new_api_usage(
+                openai_response.get("usage"),
+                base_url=url,
+                api_key=key,
+                headers=response.headers,
+                request_id=request_id,
+                session=session,
+            )
+            openai_response["usage"] = enriched
+
         with CreditDeduct(
             user=user,
             model_id=frontend_model,
             body=form_data,
             is_stream=False,
+            idempotency_key=(f"provider:{request_id}" if request_id else None),
         ) as credit_deduct:
             credit_deduct.run(response=openai_response)
             return credit_deduct.add_usage_to_resp(openai_response)

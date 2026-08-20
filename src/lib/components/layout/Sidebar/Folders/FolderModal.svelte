@@ -8,9 +8,6 @@
 	import { toast } from 'svelte-sonner';
 	import { page } from '$app/stores';
 	import { goto } from '$app/navigation';
-	import { user, config } from '$lib/stores';
-
-	import Textarea from '$lib/components/common/Textarea.svelte';
 	import { getFolderById } from '$lib/apis/folders';
 	const i18n = getContext('i18n');
 
@@ -26,21 +23,12 @@
 	let meta = {
 		background_image_url: null
 	};
-	let data = {
-		system_prompt: '',
-		files: []
-	};
+	let data = {};
 
 	let loading = false;
 
 	const submitHandler = async () => {
 		loading = true;
-
-		if ((data?.files ?? []).some((file) => file.status === 'uploading')) {
-			toast.error($i18n.t('Please wait until all files are uploaded.'));
-			loading = false;
-			return;
-		}
 
 		await onSubmit({
 			name,
@@ -63,10 +51,7 @@
 			meta = folder.meta || {
 				background_image_url: null
 			};
-			data = folder.data || {
-				system_prompt: '',
-				files: []
-			};
+			data = folder.data || {};
 		}
 
 		focusInput();
@@ -90,10 +75,7 @@
 		meta = {
 			background_image_url: null
 		};
-		data = {
-			system_prompt: '',
-			files: []
-		};
+		data = {};
 	}
 </script>
 
@@ -198,25 +180,6 @@
 							</button>
 						</div>
 					</div>
-
-					<hr class=" border-gray-50 dark:border-gray-850/30 my-2.5 w-full" />
-
-					{#if $user?.role === 'admin' || ($user?.permissions.chat?.system_prompt ?? true)}
-						<div class="my-1">
-							<div class="mb-2 text-xs text-gray-500">{$i18n.t('System Prompt')}</div>
-							<div>
-								<Textarea
-									className=" text-sm w-full bg-transparent outline-hidden "
-									placeholder={$i18n.t(
-										'Write your model system prompt content here\ne.g.) You are Mario from Super Mario Bros, acting as an assistant.'
-									)}
-									maxSize={200}
-									bind:value={data.system_prompt}
-								/>
-							</div>
-						</div>
-					{/if}
-
 					<div class="flex justify-end pt-3 text-sm font-medium gap-1.5">
 						<button
 							class="px-3.5 py-1.5 text-sm font-medium bg-black hover:bg-gray-950 text-white dark:bg-white dark:text-black dark:hover:bg-gray-100 transition rounded-full flex flex-row space-x-1 items-center {loading

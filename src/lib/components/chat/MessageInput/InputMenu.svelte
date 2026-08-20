@@ -1,23 +1,12 @@
 <script lang="ts">
 	import { DropdownMenu } from 'bits-ui';
-	import { getContext, onMount, tick } from 'svelte';
-	import { fly } from 'svelte/transition';
+	import { getContext } from 'svelte';
 	import { flyAndScale } from '$lib/utils/transitions';
-
-	import { user, tools as _tools, mobile } from '$lib/stores';
 
 	import Dropdown from '$lib/components/common/Dropdown.svelte';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
-	import DocumentArrowUp from '$lib/components/icons/DocumentArrowUp.svelte';
 	import Camera from '$lib/components/icons/Camera.svelte';
 	import Clip from '$lib/components/icons/Clip.svelte';
-	import ChatBubbleOval from '$lib/components/icons/ChatBubbleOval.svelte';
-	import Refresh from '$lib/components/icons/Refresh.svelte';
-	import Agile from '$lib/components/icons/Agile.svelte';
-	import ClockRotateRight from '$lib/components/icons/ClockRotateRight.svelte';
-	import ChevronRight from '$lib/components/icons/ChevronRight.svelte';
-	import ChevronLeft from '$lib/components/icons/ChevronLeft.svelte';
-	import Chats from './InputMenu/Chats.svelte';
 
 	const i18n = getContext('i18n');
 
@@ -33,15 +22,12 @@
 	export let onClose: Function;
 
 	let show = false;
-	let tab = '';
 
 	let fileUploadEnabled = true;
-	$: fileUploadEnabled =
-		fileUploadCapableModels.length === selectedModels.length &&
-		($user?.role === 'admin' || ($user?.permissions?.chat?.file_upload ?? true));
+	$: fileUploadEnabled = fileUploadCapableModels.length === selectedModels.length;
 
 	let imageUploadEnabled = true;
-	$: imageUploadEnabled = selectedModels.length > 0;
+	$: imageUploadEnabled = fileUploadEnabled && selectedModels.length > 0;
 
 	let pickerUploadEnabled = true;
 	$: pickerUploadEnabled = fileUploadEnabled || imageUploadEnabled;
@@ -53,10 +39,6 @@
 	const getUploadFilesTooltip = () => {
 		if (pickerUploadEnabled) {
 			return '';
-		}
-
-		if ($user?.role !== 'admin' && !($user?.permissions?.chat?.file_upload ?? true)) {
-			return $i18n.t('You do not have permission to upload files.');
 		}
 
 		if (fileUploadCapableModels.length !== selectedModels.length) {
@@ -85,21 +67,6 @@
 			console.log(inputFiles);
 			inputFilesHandler(inputFiles);
 		}
-	};
-
-	const onSelect = (item) => {
-		if (files.find((f) => f.id === item.id)) {
-			return;
-		}
-		files = [
-			...files,
-			{
-				...item,
-				status: 'processed'
-			}
-		];
-
-		show = false;
 	};
 </script>
 
@@ -134,9 +101,8 @@
 			align="start"
 			transition={flyAndScale}
 		>
-			{#if tab === ''}
-				<div in:fly={{ x: -20, duration: 150 }}>
-					<Tooltip content={getUploadFilesTooltip()} className="w-full">
+			<div>
+				<Tooltip content={getUploadFilesTooltip()} className="w-full">
 						<DropdownMenu.Item
 							class="flex gap-2 items-center px-3 py-1.5 text-sm select-none cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800/50 rounded-xl {!pickerUploadEnabled
 								? 'opacity-50'
@@ -150,9 +116,9 @@
 							<Clip />
 							<div class="line-clamp-1">{$i18n.t('Upload Files')}</div>
 						</DropdownMenu.Item>
-					</Tooltip>
+				</Tooltip>
 
-					<Tooltip content={getImageUploadTooltip()} className="w-full">
+				<Tooltip content={getImageUploadTooltip()} className="w-full">
 						<DropdownMenu.Item
 							class="flex gap-2 items-center px-3 py-1.5 text-sm select-none cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800/50  rounded-xl {!imageUploadEnabled
 								? 'opacity-50'
@@ -174,58 +140,8 @@
 							<Camera />
 							<div class=" line-clamp-1">{$i18n.t('Capture')}</div>
 						</DropdownMenu.Item>
-					</Tooltip>
-
-					<Tooltip
-						content={fileUploadCapableModels.length !== selectedModels.length
-							? $i18n.t('Model(s) do not support file upload')
-							: !fileUploadEnabled
-								? $i18n.t('You do not have permission to upload files.')
-								: ''}
-						className="w-full"
-					>
-						<button
-							class="flex gap-2 w-full items-center px-3 py-1.5 text-sm cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800/50 rounded-xl {!fileUploadEnabled
-								? 'opacity-50'
-								: ''}"
-							on:click={() => {
-								tab = 'chats';
-							}}
-						>
-							<ClockRotateRight />
-
-							<div class="flex items-center w-full justify-between">
-								<div class=" line-clamp-1">
-									{$i18n.t('Reference Chats')}
-								</div>
-
-								<div class="text-gray-500">
-									<ChevronRight />
-								</div>
-							</div>
-						</button>
-					</Tooltip>
-				</div>
-			{:else if tab === 'chats'}
-				<div in:fly={{ x: 20, duration: 150 }}>
-					<button
-						class="flex w-full justify-between gap-2 items-center px-3 py-1.5 text-sm select-none cursor-pointer rounded-xl hover:bg-gray-50 dark:hover:bg-gray-800/50"
-						on:click={() => {
-							tab = '';
-						}}
-					>
-						<ChevronLeft />
-
-						<div class="flex items-center w-full justify-between">
-							<div>
-								{$i18n.t('Chats')}
-							</div>
-						</div>
-					</button>
-
-					<Chats {onSelect} />
-				</div>
-			{/if}
+				</Tooltip>
+			</div>
 		</DropdownMenu.Content>
 	</div>
 </Dropdown>

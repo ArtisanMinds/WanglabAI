@@ -20,6 +20,82 @@ from open_webui.utils.headers import include_user_info_headers
 log = logging.getLogger(__name__)
 
 
+def _usage_int(value) -> int:
+    try:
+        return max(0, int(value or 0))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
+def _anthropic_usage_from_openai(value) -> dict:
+    usage = value if isinstance(value, dict) else {}
+    prompt_details = usage.get("prompt_tokens_details")
+    prompt_details = prompt_details if isinstance(prompt_details, dict) else {}
+    cache_read = _usage_int(
+        usage.get("cache_read_tokens") or prompt_details.get("cached_tokens")
+    )
+    cache_write = _usage_int(
+        usage.get("cache_write_tokens")
+        or prompt_details.get("cached_tokens_write")
+    )
+    prompt_total = _usage_int(
+        usage.get("prompt_tokens") or usage.get("input_tokens")
+    )
+    uncached = usage.get("uncached_input_tokens")
+    input_tokens = (
+        _usage_int(uncached)
+        if uncached is not None
+        else max(0, prompt_total - cache_read - cache_write)
+    )
+    result = {
+        "input_tokens": input_tokens,
+        "output_tokens": _usage_int(
+            usage.get("completion_tokens") or usage.get("output_tokens")
+        ),
+    }
+    if cache_read:
+        result["cache_read_input_tokens"] = cache_read
+    if cache_write:
+        result["cache_creation_input_tokens"] = cache_write
+    return result
+
+
+def _sse_frame_boundary(buffer: str):
+    boundaries = []
+    for separator in ("\r\n\r\n", "\n\n", "\r\r"):
+        index = buffer.find(separator)
+        if index >= 0:
+            boundaries.append((index, len(separator)))
+    return min(boundaries) if boundaries else None
+
+
+async def _complete_sse_frames(source):
+    buffer = ""
+    iterator = source.__aiter__()
+    try:
+        async for chunk in iterator:
+            buffer += (
+                chunk.decode("utf-8", errors="replace")
+                if isinstance(chunk, bytes)
+                else str(chunk)
+            )
+            while True:
+                boundary = _sse_frame_boundary(buffer)
+                if boundary is None:
+                    break
+                index, separator_length = boundary
+                frame = buffer[:index]
+                buffer = buffer[index + separator_length :]
+                if frame.strip():
+                    yield frame
+        if buffer.strip():
+            yield buffer
+    finally:
+        close = getattr(iterator, "aclose", None)
+        if close is not None:
+            await close()
+
+
 def is_anthropic_url(url: str) -> bool:
     """Check if the URL is an Anthropic API endpoint."""
     return "api.anthropic.com" in url
@@ -290,6 +366,13 @@ def convert_anthropic_to_openai_payload(anthropic_payload: dict) -> dict:
             else:
                 openai_payload[param] = anthropic_payload[param]
 
+    # OpenAI-compatible providers put the authoritative final token counts in
+    # a usage-only SSE chunk.  Anthropic's streaming adapter cannot recover
+    # output usage when that chunk is omitted, so explicitly request it for
+    # every streamed conversion.  This has no effect on non-streaming calls.
+    if anthropic_payload.get("stream") is True:
+        openai_payload["stream_options"] = {"include_usage": True}
+
     # Tools conversion: Anthropic → OpenAI
     if "tools" in anthropic_payload:
         openai_tools = []
@@ -353,6 +436,16 @@ def convert_openai_to_anthropic_response(
     replay = normalize_anthropic_replay(message.get(ANTHROPIC_REPLAY_FIELD))
     if replay:
         content.extend(replay["thinking_blocks"])
+    else:
+        reasoning_content = (
+            message.get("reasoning_content")
+            or message.get("reasoning")
+            or message.get("thinking")
+        )
+        if reasoning_content:
+            content.append(
+                {"type": "thinking", "thinking": str(reasoning_content)}
+            )
 
     msg_content = (
         replay.get("visible_content", message.get("content"))
@@ -385,11 +478,7 @@ def convert_openai_to_anthropic_response(
         )
 
     # Usage
-    openai_usage = openai_response.get("usage", {})
-    usage = {
-        "input_tokens": openai_usage.get("prompt_tokens", 0),
-        "output_tokens": openai_usage.get("completion_tokens", 0),
-    }
+    usage = _anthropic_usage_from_openai(openai_response.get("usage"))
 
     return {
         "id": openai_response.get("id", f"msg_{_uuid.uuid4().hex[:24]}"),
@@ -416,7 +505,6 @@ async def openai_stream_to_anthropic_stream(openai_stream_generator, model: str 
     import uuid as _uuid
 
     msg_id = f"msg_{_uuid.uuid4().hex[:24]}"
-    input_tokens = 0
     output_tokens = 0
     stop_reason = "end_turn"
 
@@ -449,8 +537,9 @@ async def openai_stream_to_anthropic_stream(openai_stream_generator, model: str 
     }
     yield f"event: message_start\ndata: {json.dumps(message_start)}\n\n".encode()
 
+    frames = _complete_sse_frames(openai_stream_generator)
     try:
-        async for chunk in openai_stream_generator:
+        async for chunk in frames:
             if isinstance(chunk, bytes):
                 chunk = chunk.decode("utf-8", errors="ignore")
 
@@ -471,14 +560,32 @@ async def openai_stream_to_anthropic_stream(openai_stream_generator, model: str 
                 except (json.JSONDecodeError, TypeError):
                     continue
 
+                stream_error = data.get("error")
+                if stream_error:
+                    if not isinstance(stream_error, dict):
+                        stream_error = {"message": str(stream_error)}
+                    error_event = {
+                        "type": "error",
+                        "error": {
+                            "type": "api_error",
+                            "message": str(
+                                stream_error.get("message")
+                                or stream_error.get("detail")
+                                or "Wanglab Harness request failed"
+                            ),
+                        },
+                    }
+                    yield (
+                        f"event: error\ndata: {json.dumps(error_event)}\n\n"
+                    ).encode()
+                    return
+
                 choices = data.get("choices", [])
                 if not choices:
                     # Check for usage in the final chunk
                     if data.get("usage"):
-                        input_tokens = data["usage"].get("prompt_tokens", input_tokens)
-                        output_tokens = data["usage"].get(
-                            "completion_tokens", output_tokens
-                        )
+                        anthropic_usage = _anthropic_usage_from_openai(data["usage"])
+                        output_tokens = anthropic_usage["output_tokens"]
                     continue
 
                 delta = choices[0].get("delta", {})
@@ -486,10 +593,8 @@ async def openai_stream_to_anthropic_stream(openai_stream_generator, model: str 
 
                 # Update usage if present
                 if data.get("usage"):
-                    input_tokens = data["usage"].get("prompt_tokens", input_tokens)
-                    output_tokens = data["usage"].get(
-                        "completion_tokens", output_tokens
-                    )
+                    anthropic_usage = _anthropic_usage_from_openai(data["usage"])
+                    output_tokens = anthropic_usage["output_tokens"]
 
                 provider_event = delta.get(ANTHROPIC_STREAM_EVENT_FIELD)
                 if isinstance(provider_event, dict):
@@ -672,6 +777,14 @@ async def openai_stream_to_anthropic_stream(openai_stream_generator, model: str 
 
     except Exception as e:
         log.error(f"Error in Anthropic stream conversion: {e}")
+        error_event = {
+            "type": "error",
+            "error": {"type": "api_error", "message": str(e)},
+        }
+        yield f"event: error\ndata: {json.dumps(error_event)}\n\n".encode()
+        return
+    finally:
+        await frames.aclose()
 
     # Close any open text block
     if text_block_open:
@@ -697,6 +810,8 @@ async def openai_stream_to_anthropic_stream(openai_stream_generator, model: str 
             "stop_reason": stop_reason,
             "stop_sequence": None,
         },
+        # Anthropic's streaming schema only permits cumulative output_tokens
+        # in message_delta. Input/cache usage belongs to message_start.
         "usage": {"output_tokens": output_tokens},
     }
     yield f"event: message_delta\ndata: {json.dumps(message_delta)}\n\n".encode()

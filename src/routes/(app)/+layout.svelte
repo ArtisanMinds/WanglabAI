@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { toast } from 'svelte-sonner';
 	import { onMount, tick, getContext } from 'svelte';
 	import { openDB, deleteDB } from 'idb';
 	import fileSaver from 'file-saver';
@@ -9,29 +8,20 @@
 	import { page } from '$app/stores';
 	import { fade } from 'svelte/transition';
 
-	import { getModels, getToolServersData } from '$lib/apis';
-	import { getTools } from '$lib/apis/tools';
-	import { getBanners } from '$lib/apis/configs';
-	import { getTerminalServers } from '$lib/apis/terminal';
-	import { getUserSettings } from '$lib/apis/users';
-
+import { getModels } from '$lib/apis';
+import { getBanners } from '$lib/apis/configs';
+import { getUserSettings, sanitizeUserSettings } from '$lib/apis/users';
 	import { WEBUI_API_BASE_URL } from '$lib/constants';
 
 	import {
 		config,
 		user,
-		settings,
-		models,
-		tools,
-		functions,
-		tags,
-		banners,
-		showSettings,
+	settings,
+	models,
+	banners,
+	showSettings,
 		showShortcuts,
 		showChangelog,
-		toolServers,
-		terminalServers,
-		selectedTerminalId,
 		showSearch,
 		showSidebar,
 		showControls,
@@ -95,6 +85,7 @@
 				userSettings = {};
 			}
 		}
+		userSettings = sanitizeUserSettings(userSettings);
 
 		if (userSettings?.ui) {
 			settings.set(userSettings.ui);
@@ -106,94 +97,12 @@
 	};
 
 	const setModels = async () => {
-		models.set(
-			await getModels(
-				localStorage.token,
-				$config?.features?.enable_direct_connections ? ($settings?.directConnections ?? null) : null
-			)
-		);
-	};
-
-	const setToolServers = async () => {
-		let toolServersData = await getToolServersData($settings?.toolServers ?? []);
-		toolServersData = toolServersData.filter((data) => {
-			if (!data || data.error) {
-				toast.error(
-					$i18n.t(`Failed to connect to {{URL}} OpenAPI tool server`, {
-						URL: data?.url
-					})
-				);
-				return false;
-			}
-			return true;
-		});
-		toolServers.set(toolServersData);
-
-		// Inject enabled terminal servers as always-on tool servers
-		const enabledTerminals = ($settings?.terminalServers ?? []).filter((s) => s.enabled);
-		if (enabledTerminals.length > 0) {
-			let terminalServersData = await getToolServersData(
-				enabledTerminals.map((t) => ({
-					url: t.url,
-					auth_type: t.auth_type ?? 'bearer',
-					key: t.key ?? '',
-					path: t.path ?? '/openapi.json',
-					config: { enable: true }
-				}))
-			);
-			terminalServersData = terminalServersData
-				.filter((data) => {
-					if (!data || data.error) {
-						toast.error(
-							$i18n.t(`Failed to connect to {{URL}} terminal server`, {
-								URL: data?.url
-							})
-						);
-						return false;
-					}
-					return true;
-				})
-				.map((data, i) => ({
-					...data,
-					key: enabledTerminals[i]?.key ?? ''
-				}));
-
-			terminalServers.set(terminalServersData);
-		} else {
-			terminalServers.set([]);
-		}
-
-		// Fetch terminal servers the user has access to (for FileNav + terminal_id)
-		const systemTerminals = await getTerminalServers(localStorage.token);
-		if (systemTerminals.length > 0) {
-			// Store with proxy URL and session key for FileNav file browsing
-			const terminalEntries = systemTerminals.map((t) => ({
-				id: t.id,
-				url: `${WEBUI_API_BASE_URL}/terminals/${t.id}`,
-				name: t.name,
-				key: localStorage.token,
-				agent_policy_enabled: t.agent_policy_enabled,
-				agent_default: t.agent_default
-			}));
-			terminalServers.update((existing) => [...existing, ...terminalEntries]);
-
-			if ($config?.agent?.enabled && !$selectedTerminalId) {
-				const agentDefault = systemTerminals.find(
-					(terminal) => terminal.agent_policy_enabled && terminal.agent_default
-				);
-				if (agentDefault) selectedTerminalId.set(agentDefault.id);
-			}
-		}
+		models.set(await getModels(localStorage.token));
 	};
 
 	const setBanners = async () => {
 		const bannersData = await getBanners(localStorage.token);
 		banners.set(bannersData);
-	};
-
-	const setTools = async () => {
-		const toolsData = await getTools(localStorage.token);
-		tools.set(toolsData);
 	};
 
 	const openSettingsFromUrl = async () => {
@@ -238,14 +147,12 @@
 		await Promise.all([
 			checkLocalDBChats(),
 			setBanners().catch((e) => console.error('Failed to load banners:', e)),
-			setTools().catch((e) => console.error('Failed to load tools:', e)),
 			setUserSettings().catch((e) => console.error('Failed to load user settings:', e))
 		]);
 
 		// Provider discovery can be slow or unreachable. Load it after settings are
 		// available, but do not hold the whole application shell open for it.
 		setModels().catch((e) => console.error('Failed to load models:', e));
-		setToolServers().catch((e) => console.error('Failed to load tool servers:', e));
 
 		// Helper function to check if the pressed keys match the shortcut definition
 		const isShortcutMatch = (event: KeyboardEvent, shortcut): boolean => {

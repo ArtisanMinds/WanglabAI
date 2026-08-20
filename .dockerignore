@@ -4,6 +4,20 @@
 docs
 kubernetes
 node_modules
+**/node_modules
+**/.venv
+**/.pytest_cache
+**/.ruff_cache
+**/.mypy_cache
+**/__pycache__
+**/cypress/videos
+**/cypress/screenshots
+wangh/dsh/node_modules
+wangh/dsh/**/lib
+wangh/dsh/**/dist
+wangh/dsh/apps/web/build
+wangh/dsh/.pnpm-store
+**/.dsh-build
 /.venv
 /.pytest_cache
 /.ruff_cache
@@ -13,6 +27,11 @@ node_modules
 /build
 /package
 /subproject
+/candidate-backups
+# Candidate Terminals state is a runtime bind mount and may be owned by the
+# root daemon. Never send it as part of a build context.
+/.candidate-data
+/wanglab-harness-candidate*
 .env
 .env.*
 vite.config.js.timestamp-*

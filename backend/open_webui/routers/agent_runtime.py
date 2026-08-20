@@ -1,19 +1,35 @@
 import asyncio
+import hashlib
+import inspect
+import json
+import logging
 import time
-from typing import Optional
+from contextlib import asynccontextmanager
+from datetime import timedelta
+from types import SimpleNamespace
+from typing import Any, AsyncIterator, Optional
 
-from fastapi import APIRouter, Header, HTTPException, Request, status
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Header, HTTPException, Query, Request, status
+from fastapi.encoders import jsonable_encoder
+from pydantic import BaseModel, ConfigDict, Field, StrictStr
 
 from open_webui.env import AGENT_RUNTIME_LEASE_MS, AGENT_RUNTIME_MAX_ATTEMPTS
-from open_webui.models.agents import AgentLeaseLost, Agents
+from open_webui.models.agents import ACTIVE_RUN_STATUSES, AgentLeaseLost, Agents
+from open_webui.models.users import Users
 from open_webui.utils.agent_runtime import (
     attach_run_metadata,
+    load_agent_run_payload,
     finish_agent_run,
     verify_internal_runtime_token,
 )
+from open_webui.utils.auth import create_token
+from open_webui.utils.harness_runtime import cleanup_harness_run_relay_resources
+from open_webui.utils.tools import get_tools
 
 router = APIRouter()
+log = logging.getLogger(__name__)
+_tool_execution_lock_guard = asyncio.Lock()
+_tool_execution_locks: dict[tuple[str, str], tuple[asyncio.Lock, int]] = {}
 
 
 class ClaimForm(BaseModel):
@@ -28,6 +44,95 @@ class HeartbeatForm(ClaimForm):
 class RecoverForm(BaseModel):
     cursor: Optional[str] = Field(default=None, max_length=100)
     limit: int = Field(default=200, ge=1, le=1000)
+
+
+class ToolExecuteForm(BaseModel):
+    """Run-scoped capability passed from the DSH tool adapter.
+
+    The body is deliberately scoped to an existing AgentRun.  Tool ids are
+    never accepted as authority by themselves: the endpoint reloads the
+    encrypted request payload and checks both the user and Harness session
+    before resolving a callable through OpenWebUI's access-control layer.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    run_id: StrictStr = Field(min_length=1, max_length=200)
+    user_id: StrictStr = Field(min_length=1, max_length=200)
+    session_id: StrictStr = Field(min_length=1, max_length=200)
+    name: StrictStr = Field(min_length=1, max_length=200)
+    tool_id: StrictStr = Field(min_length=1, max_length=200)
+    call_id: StrictStr = Field(min_length=1, max_length=200)
+    arguments: dict[str, Any] = Field(default_factory=dict)
+
+
+@asynccontextmanager
+async def _tool_execution_lock(run_id: str, call_id: str) -> AsyncIterator[None]:
+    """Serialize retries for one DSH call without retaining completed locks."""
+
+    key = (run_id, call_id)
+    async with _tool_execution_lock_guard:
+        lock, users = _tool_execution_locks.get(key, (asyncio.Lock(), 0))
+        _tool_execution_locks[key] = (lock, users + 1)
+    await lock.acquire()
+    try:
+        yield
+    finally:
+        lock.release()
+        async with _tool_execution_lock_guard:
+            current = _tool_execution_locks.get(key)
+            if current is not None and current[0] is lock:
+                remaining = current[1] - 1
+                if remaining <= 0:
+                    _tool_execution_locks.pop(key, None)
+                else:
+                    _tool_execution_locks[key] = (lock, remaining)
+
+
+def _tool_receipt_key(call_id: str) -> str:
+    return f"tool-executor:{call_id}:settled"
+
+
+def _tool_arguments_digest(arguments: dict[str, Any]) -> str:
+    encoded = json.dumps(
+        arguments, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _tool_receipt_response(
+    event, form_data: ToolExecuteForm, arguments_digest: str
+) -> dict[str, Any]:
+    data = event.data if isinstance(getattr(event, "data", None), dict) else {}
+    if (
+        data.get("name") != form_data.name
+        or data.get("tool_id") != form_data.tool_id
+        or data.get("session_id") != form_data.session_id
+        or data.get("arguments_digest") != arguments_digest
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Tool call identity conflicts with a durable receipt",
+        )
+    if data.get("ok") is not True:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Tool execution failed",
+        )
+    return {"ok": True, "result": data.get("result")}
+
+
+async def _cleanup_finished_harness_run(request: Request, run) -> None:
+    if run is None:
+        return
+    try:
+        await cleanup_harness_run_relay_resources(request=request, run_id=run.id)
+    except Exception as error:
+        log.warning(
+            "Wanglab Harness could not clean relay resources for run %s: %s",
+            run.id,
+            error,
+        )
 
 
 def _runtime_auth(
@@ -50,6 +155,229 @@ async def runtime_health(
     return {"status": True, "version": 1}
 
 
+@router.post("/tools/execute")
+async def execute_harness_tool(
+    request: Request,
+    form_data: ToolExecuteForm,
+    authorization: Optional[str] = Header(default=None),
+    x_agent_runtime_token: Optional[str] = Header(default=None),
+):
+    """Execute one WangH/OpenWebUI tool on behalf of the DSH agent loop.
+
+    DSH remains the only component that decides *when* a tool runs and owns
+    the tool-call/result events.  This endpoint is only the narrow capability
+    bridge for a callable that WangH has already authorized for this run.
+    """
+
+    _runtime_auth(authorization, x_agent_runtime_token)
+    run = Agents.get_run(form_data.run_id, user_id=form_data.user_id)
+    if run is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Agent run not found"
+        )
+    session = Agents.get_session(run.session_id, user_id=form_data.user_id)
+    if (
+        session is None
+        or run.harness_session_id != form_data.session_id
+        or session.harness_session_id != form_data.session_id
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Tool session does not match the Agent run",
+        )
+    if run.status not in ACTIVE_RUN_STATUSES:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Agent run is no longer accepting tool calls",
+        )
+
+    user = await asyncio.to_thread(Users.get_user_by_id, form_data.user_id)
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="User not found"
+        )
+
+    try:
+        payload = load_agent_run_payload(run.id)
+    except (TypeError, ValueError) as error:
+        log.warning(
+            "Could not load tool authorization payload for run %s: %s", run.id, error
+        )
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Agent run authorization payload is unavailable",
+        ) from error
+
+    form_payload = payload.get("form_data")
+    if not isinstance(form_payload, dict):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="Invalid Agent run payload"
+        )
+    raw_tool_ids = form_payload.get("tool_ids")
+    if not isinstance(raw_tool_ids, list) or any(
+        not isinstance(value, str) or not value for value in raw_tool_ids
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Invalid persisted tool authorization",
+        )
+    if len(raw_tool_ids) > 128 or len(set(raw_tool_ids)) != len(raw_tool_ids):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Invalid persisted tool authorization",
+        )
+    tool_ids = list(raw_tool_ids)
+    if form_data.tool_id not in tool_ids:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Tool capability is not part of the persisted Agent request",
+        )
+    if not tool_ids:
+        # Arbitrary API function schemas have no server-side implementation;
+        # they must be executed by the caller, never interpreted as Python.
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="This tool has no WangH server implementation",
+        )
+
+    metadata = payload.get("metadata")
+    if not isinstance(metadata, dict):
+        metadata = {}
+    messages = form_payload.get("messages")
+    files = form_payload.get("files")
+    models = getattr(request.app.state, "MODELS", {})
+    model = models.get(run.model_id) if hasattr(models, "get") else None
+    user_payload = (
+        user.model_dump() if hasattr(user, "model_dump") else dict(user.__dict__)
+    )
+    extra_params = {
+        "__event_emitter__": None,
+        "__event_call__": None,
+        "__chat_id__": metadata.get("chat_id"),
+        "__session_id__": metadata.get("session_id") or form_data.session_id,
+        "__message_id__": metadata.get("message_id"),
+        "__task__": metadata.get("task"),
+        "__task_body__": metadata.get("task_body"),
+        "__oauth_token__": None,
+        "__model__": model,
+        "__user__": user_payload,
+        "__metadata__": metadata,
+        "__messages__": messages if isinstance(messages, list) else [],
+        "__files__": files if isinstance(files, list) else [],
+        "__request__": request,
+    }
+
+    # Session-authenticated local tool bridges expect a user JWT, while this
+    # private route is authenticated with the runtime HMAC. Mark the delegated
+    # request so the adapter refreshes the short-lived user credential at call
+    # time instead of forwarding the control-plane secret.
+    request.state.agent_runtime_dispatch = True
+    request.state.token = SimpleNamespace(
+        credentials=create_token({"id": user.id}, expires_delta=timedelta(minutes=15))
+    )
+
+    receipt_key = _tool_receipt_key(form_data.call_id)
+    try:
+        arguments_digest = _tool_arguments_digest(form_data.arguments)
+    except (TypeError, ValueError) as error:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Tool arguments are not JSON serializable",
+        ) from error
+    async with _tool_execution_lock(run.id, form_data.call_id):
+        receipt = await asyncio.to_thread(
+            Agents.get_event_by_dedupe_key,
+            run.id,
+            receipt_key,
+            user_id=user.id,
+        )
+        if receipt is not None:
+            return _tool_receipt_response(receipt, form_data, arguments_digest)
+
+        try:
+            loaded = await get_tools(request, tool_ids, user, extra_params)
+        except Exception as error:
+            log.warning("Could not resolve WangH tools for run %s: %s", run.id, error)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="WangH tool registry is unavailable",
+            ) from error
+
+        selected = loaded.get(form_data.name)
+        if selected is None:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Tool is not authorized for this Agent run",
+            )
+        selected_tool_id = str(selected.get("tool_id") or "")
+        if selected_tool_id != form_data.tool_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Tool capability does not match the requested tool",
+            )
+        if selected_tool_id not in tool_ids:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Tool is not part of the persisted Agent request",
+            )
+        callable_tool = selected.get("callable")
+        if not callable(callable_tool):
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Tool is not executable",
+            )
+
+        receipt_data: dict[str, Any] = {
+            "name": form_data.name,
+            "tool_id": form_data.tool_id,
+            "call_id": form_data.call_id,
+            "session_id": form_data.session_id,
+            "arguments_digest": arguments_digest,
+        }
+        try:
+            result = callable_tool(**form_data.arguments)
+            if inspect.isawaitable(result):
+                result = await result
+            # Ensure the response can cross the DSH JSON wire. jsonable_encoder
+            # preserves Pydantic/dataclass results without starting a second
+            # OpenWebUI tool loop.
+            encoded = jsonable_encoder(result)
+            receipt_data.update({"ok": True, "result": encoded})
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            log.info(
+                "WangH tool %s failed for run %s: %s", form_data.name, run.id, error
+            )
+            receipt_data.update({"ok": False, "error": "Tool execution failed"})
+            await asyncio.to_thread(
+                Agents.append_event,
+                run.id,
+                "tool.executor.receipt",
+                receipt_data,
+                dedupe_key=receipt_key,
+                ignorable=True,
+                lease_owner=getattr(run, "lease_owner", None),
+                lease_generation=getattr(run, "lease_generation", None),
+            )
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Tool execution failed",
+            ) from error
+
+        receipt = await asyncio.to_thread(
+            Agents.append_event,
+            run.id,
+            "tool.executor.receipt",
+            receipt_data,
+            dedupe_key=receipt_key,
+            ignorable=True,
+            lease_owner=getattr(run, "lease_owner", None),
+            lease_generation=getattr(run, "lease_generation", None),
+        )
+        return _tool_receipt_response(receipt, form_data, arguments_digest)
+
+
 @router.post("/recover")
 async def recover_runs(
     request: Request,
@@ -65,6 +393,25 @@ async def recover_runs(
     )
     return {
         "run_ids": run_ids,
+        "next_cursor": next_cursor,
+        "has_more": has_more,
+    }
+
+
+@router.get("/resource-holds")
+async def active_provider_job_resource_holds(
+    cursor: Optional[str] = Query(default=None, max_length=100),
+    limit: int = Query(default=200, ge=1, le=1000),
+    authorization: Optional[str] = Header(default=None),
+    x_agent_runtime_token: Optional[str] = Header(default=None),
+):
+    _runtime_auth(authorization, x_agent_runtime_token)
+    items, next_cursor, has_more = Agents.list_active_provider_job_resource_holds(
+        cursor=cursor,
+        limit=limit,
+    )
+    return {
+        "items": items,
         "next_cursor": next_cursor,
         "has_more": has_more,
     }
@@ -162,7 +509,8 @@ async def execute_run(
                     await execution
                 except asyncio.CancelledError:
                     pass
-                finish_agent_run(metadata, "cancelled")
+                finished = finish_agent_run(metadata, "cancelled")
+                await _cleanup_finished_harness_run(request, finished)
                 return {"status": False, "cancelled": True}
             if time.monotonic() - last_heartbeat >= max(5.0, form_data.lease_ms / 3000):
                 if not Agents.heartbeat_run(
@@ -178,7 +526,8 @@ async def execute_run(
         result = await execution
         current = Agents.get_run(run.id)
         if current and current.status not in {"completed", "failed", "cancelled"}:
-            finish_agent_run(metadata, "completed")
+            current = finish_agent_run(metadata, "completed")
+        await _cleanup_finished_harness_run(request, current)
         return result if result is not None else {"status": True}
     except BaseException as error:
         if not execution.done():
@@ -186,9 +535,12 @@ async def execute_run(
         current = Agents.get_run(run.id)
         try:
             if current and current.cancel_requested:
-                finish_agent_run(metadata, "cancelled")
+                current = finish_agent_run(metadata, "cancelled")
             else:
-                finish_agent_run(metadata, "failed", error={"message": str(error)})
+                current = finish_agent_run(
+                    metadata, "failed", error={"message": str(error)}
+                )
         except AgentLeaseLost:
             pass
+        await _cleanup_finished_harness_run(request, current)
         raise

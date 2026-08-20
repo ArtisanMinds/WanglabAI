@@ -2,27 +2,20 @@
 	import { toast } from 'svelte-sonner';
 
 	import { onMount, getContext, tick } from 'svelte';
-	import { models, tools, functions, user } from '$lib/stores';
-	import { WEBUI_BASE_URL, DEFAULT_CAPABILITIES } from '$lib/constants';
-
-	import { getTools } from '$lib/apis/tools';
-	import { getFunctions } from '$lib/apis/functions';
+	import { models, user } from '$lib/stores';
+	import {
+		WEBUI_BASE_URL,
+		DEFAULT_CAPABILITIES,
+		LEGACY_REASONING_FIELDS
+	} from '$lib/constants';
 
 	import AdvancedParams from '$lib/components/chat/Settings/Advanced/AdvancedParams.svelte';
 	import Tags from '$lib/components/common/Tags.svelte';
-	import ToolsSelector from '$lib/components/workspace/Models/ToolsSelector.svelte';
-	import SkillsSelector from '$lib/components/workspace/Models/SkillsSelector.svelte';
-	import FiltersSelector from '$lib/components/workspace/Models/FiltersSelector.svelte';
-	import ActionsSelector from '$lib/components/workspace/Models/ActionsSelector.svelte';
 	import Capabilities from '$lib/components/workspace/Models/Capabilities.svelte';
 	import LongTextEditor from '$lib/components/common/LongTextEditor.svelte';
 	import AccessControl from '../common/AccessControl.svelte';
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import XMark from '$lib/components/icons/XMark.svelte';
-	import DefaultFiltersSelector from './DefaultFiltersSelector.svelte';
-	import DefaultFeatures from './DefaultFeatures.svelte';
-	import BuiltinTools from './BuiltinTools.svelte';
-	import PromptSuggestions from './PromptSuggestions.svelte';
 	import AccessControlModal from '../common/AccessControlModal.svelte';
 	import LockClosed from '$lib/components/icons/LockClosed.svelte';
 	import { updateModelAccessGrants } from '$lib/apis/models';
@@ -81,40 +74,23 @@
 		};
 	};
 
-	let system = '';
-	let info = {
+	let info: any = {
 		id: '',
 		base_model_id: null,
 		name: '',
 		meta: {
 			profile_image_url: `${WEBUI_BASE_URL}/static/favicon.png`,
 			description: '',
-			suggestion_prompts: null,
 			tags: []
 		},
-		params: {
-			system: ''
-		},
+		params: {},
 		price: createDefaultPrice()
 	};
 
-	let params = {
-		system: ''
-	};
-
-	let toolIds = [];
-	let skillIds = [];
-
-	let filterIds = [];
-	let defaultFilterIds = [];
+	let params: any = {};
 
 	let capabilities = { ...DEFAULT_CAPABILITIES };
-	let defaultFeatureIds = [];
-	let builtinTools = {};
-
-	let actionIds = [];
 	let accessGrants = [];
-
 	const submitHandler = async () => {
 		loading = true;
 
@@ -135,7 +111,13 @@
 			return;
 		}
 
-		info.params = { ...info.params, ...params };
+			info.params = { ...info.params, ...params };
+			delete info.params.function_calling;
+			for (const key of LEGACY_REASONING_FIELDS) {
+				delete info[key];
+				delete info.meta[key];
+				delete info.params[key];
+			}
 
 		// In edit mode, access grants are saved immediately via AccessControlModal
 		// onChange handler. Including them here would race with that save and
@@ -150,63 +132,19 @@
 			info.meta.description = null;
 		}
 
-		if (toolIds.length > 0) {
-			info.meta.toolIds = toolIds;
-		} else {
-			if (info.meta.toolIds) {
-				delete info.meta.toolIds;
-			}
+		for (const key of [
+			'suggestion_prompts',
+			'toolIds',
+			'skillIds',
+			'filterIds',
+			'defaultFilterIds',
+			'actionIds',
+			'defaultFeatureIds',
+			'builtinTools'
+		]) {
+			delete info.meta[key];
 		}
-
-		if (skillIds.length > 0) {
-			info.meta.skillIds = skillIds;
-		} else {
-			if (info.meta.skillIds) {
-				delete info.meta.skillIds;
-			}
-		}
-
-		if (filterIds.length > 0) {
-			info.meta.filterIds = filterIds;
-		} else {
-			if (info.meta.filterIds) {
-				delete info.meta.filterIds;
-			}
-		}
-
-		if (defaultFilterIds.length > 0) {
-			info.meta.defaultFilterIds = defaultFilterIds;
-		} else {
-			if (info.meta.defaultFilterIds) {
-				delete info.meta.defaultFilterIds;
-			}
-		}
-
-		if (actionIds.length > 0) {
-			info.meta.actionIds = actionIds;
-		} else {
-			if (info.meta.actionIds) {
-				delete info.meta.actionIds;
-			}
-		}
-
-		if (defaultFeatureIds.length > 0) {
-			info.meta.defaultFeatureIds = defaultFeatureIds;
-		} else {
-			if (info.meta.defaultFeatureIds) {
-				delete info.meta.defaultFeatureIds;
-			}
-		}
-
-		if (Object.keys(builtinTools).length > 0) {
-			info.meta.builtinTools = builtinTools;
-		} else {
-			if (info.meta.builtinTools) {
-				delete info.meta.builtinTools;
-			}
-		}
-
-		info.params.system = system.trim() === '' ? null : system;
+		delete info.params.system;
 		info.params.stop = params.stop
 			? (typeof params.stop === 'string' ? params.stop.split(',') : params.stop).filter((s) =>
 					s.trim()
@@ -229,9 +167,6 @@
 	};
 
 	onMount(async () => {
-		await tools.set((await getTools(localStorage.token).catch(() => null)) ?? []);
-		await functions.set((await getFunctions(localStorage.token).catch(() => null)) ?? []);
-
 		// Scroll to top 'workspace-container' element
 		const workspaceContainer = document.getElementById('workspace-container');
 		if (workspaceContainer) {
@@ -260,24 +195,17 @@
 				}
 			}
 
-			system = model?.params?.system ?? '';
-
-			params = { ...params, ...model?.params };
+				params = { ...params, ...model?.params };
+				delete params.system;
+				delete params.function_calling;
+				for (const key of LEGACY_REASONING_FIELDS) delete params[key];
 			params.stop = params?.stop
 				? (typeof params.stop === 'string' ? params.stop.split(',') : (params?.stop ?? [])).join(
 						','
 					)
 				: null;
 
-			toolIds = model?.meta?.toolIds ?? [];
-			skillIds = model?.meta?.skillIds ?? [];
-			filterIds = model?.meta?.filterIds ?? [];
-			defaultFilterIds = model?.meta?.defaultFilterIds ?? [];
-			actionIds = model?.meta?.actionIds ?? [];
-
 			capabilities = { ...capabilities, ...(model?.meta?.capabilities ?? {}) };
-			defaultFeatureIds = model?.meta?.defaultFeatureIds ?? [];
-			builtinTools = model?.meta?.builtinTools ?? {};
 
 			accessGrants = model?.access_grants ?? [];
 
@@ -570,7 +498,7 @@
 									<div>
 										<select
 											class="text-sm w-full bg-transparent outline-hidden"
-											placeholder={$i18n.t('Select a base model (e.g. llama3, gpt-4o)')}
+											placeholder={$i18n.t('Select a base model (e.g. llama3, deepseek-v4)')}
 											bind:value={info.base_model_id}
 											required
 										>
@@ -753,21 +681,6 @@
 						</div>
 
 						<div class="mt-2">
-							<div class="my-1">
-								<div class=" text-xs font-medium mb-2">{$i18n.t('System Prompt')}</div>
-								<div>
-									<LongTextEditor
-										className=" text-sm w-full bg-transparent outline-hidden resize-none overflow-y-hidden "
-										placeholder={$i18n.t(
-											'Write your model system prompt content here\ne.g.) You are Mario from Super Mario Bros, acting as an assistant.'
-										)}
-										rows={4}
-										showHistoryControls={false}
-										bind:value={system}
-									/>
-								</div>
-							</div>
-
 							<div class="flex w-full justify-between">
 								<div class=" self-center text-xs font-medium">
 									{$i18n.t('Advanced Params')}
@@ -798,107 +711,9 @@
 
 					<hr class=" border-gray-100/30 dark:border-gray-850/30 my-2" />
 
-					<div class="my-2">
-						<div class="flex w-full justify-between items-center">
-							<div class="flex w-full justify-between items-center">
-								<div class=" self-center text-xs font-medium text-gray-500">
-									{$i18n.t('Prompts')}
-								</div>
-
-								<button
-									class="p-1 text-xs flex rounded-sm transition"
-									type="button"
-									on:click={() => {
-										if ((info?.meta?.suggestion_prompts ?? null) === null) {
-											info.meta.suggestion_prompts = [{ content: '', title: ['', ''] }];
-										} else {
-											info.meta.suggestion_prompts = null;
-										}
-									}}
-								>
-									{#if (info?.meta?.suggestion_prompts ?? null) === null}
-										<span class="ml-2 self-center">{$i18n.t('Default')}</span>
-									{:else}
-										<span class="ml-2 self-center">{$i18n.t('Custom')}</span>
-									{/if}
-								</button>
-							</div>
-						</div>
-
-						{#if info?.meta?.suggestion_prompts}
-							<PromptSuggestions bind:promptSuggestions={info.meta.suggestion_prompts} />
-						{/if}
-					</div>
-
-					<div class="my-4">
-						<ToolsSelector bind:selectedToolIds={toolIds} tools={$tools ?? []} />
-					</div>
-
-					<div class="my-4">
-						<SkillsSelector bind:selectedSkillIds={skillIds} />
-					</div>
-
-					{#if ($functions ?? []).filter((func) => func.type === 'filter').length > 0 || ($functions ?? []).filter((func) => func.type === 'action').length > 0}
-						<hr class=" border-gray-100/30 dark:border-gray-850/30 my-4" />
-
-						{#if ($functions ?? []).filter((func) => func.type === 'filter').length > 0}
-							<div class="my-4">
-								<FiltersSelector
-									bind:selectedFilterIds={filterIds}
-									filters={($functions ?? []).filter((func) => func.type === 'filter')}
-								/>
-							</div>
-
-							{@const toggleableFilters = $functions.filter(
-								(func) =>
-									func.type === 'filter' &&
-									(filterIds.includes(func.id) || func?.is_global) &&
-									func?.meta?.toggle
-							)}
-
-							{#if toggleableFilters.length > 0}
-								<div class="my-4">
-									<DefaultFiltersSelector
-										bind:selectedFilterIds={defaultFilterIds}
-										filters={toggleableFilters}
-									/>
-								</div>
-							{/if}
-						{/if}
-
-						{#if ($functions ?? []).filter((func) => func.type === 'action').length > 0}
-							<div class="my-4">
-								<ActionsSelector
-									bind:selectedActionIds={actionIds}
-									actions={($functions ?? []).filter((func) => func.type === 'action')}
-								/>
-							</div>
-						{/if}
-					{/if}
-
-					<hr class=" border-gray-100/30 dark:border-gray-850/30 my-4" />
-
 					<div class="my-4">
 						<Capabilities bind:capabilities />
 					</div>
-
-					{#if Object.keys(capabilities).filter((key) => capabilities[key]).length > 0}
-						{@const availableFeatures = Object.entries(capabilities)
-							.filter(([key, value]) => value && ['web_search', 'code_interpreter'].includes(key))
-							.map(([key, value]) => key)}
-
-						{#if availableFeatures.length > 0}
-							<div class="my-4">
-								<DefaultFeatures {availableFeatures} bind:featureIds={defaultFeatureIds} />
-							</div>
-						{/if}
-					{/if}
-
-					{#if capabilities.builtin_tools}
-						<div class="my-4">
-							<BuiltinTools bind:builtinTools />
-						</div>
-					{/if}
 
 					<hr class=" border-gray-100/30 dark:border-gray-850/30 my-4" />
 

@@ -2,8 +2,17 @@ x.py
 yarn.lock
 .DS_Store
 node_modules
+**/node_modules/
 /build
 /.svelte-kit
+**/.svelte-kit/
+**/.venv/
+**/.pytest_cache/
+**/.ruff_cache/
+**/.mypy_cache/
+**/__pycache__/
+/.candidate-data/
+/candidate-backups/
 /package
 .env
 .env.*

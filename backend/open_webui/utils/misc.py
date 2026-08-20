@@ -601,7 +601,7 @@ def sanitize_metadata(metadata: dict) -> dict:
     Return a JSON-safe copy of a metadata dict for database storage.
 
     The middleware metadata accumulates non-serializable Python objects
-    (e.g. callable tool functions, MCP client instances) that cause
+    (e.g. callable tool functions or provider objects) that cause
     PostgreSQL JSON inserts to fail.  This helper strips those out while
     preserving the primitive data needed for file-to-chat linking.
     """
@@ -774,13 +774,27 @@ async def cleanup_response(
 
 
 async def stream_wrapper(
-    user, model_id, form_data, response, session, content_handler=None
+    user,
+    model_id,
+    form_data,
+    response,
+    session,
+    content_handler=None,
+    *,
+    billing_base_url: str = "",
+    billing_api_key: str = "",
+    provider_request_id: str | None = None,
+    credit_idempotency_key: str | None = None,
 ):
     """
     Wrap a stream to ensure cleanup happens even if streaming is interrupted.
     This is more reliable than BackgroundTask which may not run if client disconnects.
     """
     from open_webui.utils.credit.usage import CreditDeduct
+    from open_webui.utils.new_api_billing import (
+        extract_new_api_request_id,
+        resolve_new_api_usage,
+    )
 
     def is_done_marker(chunk) -> bool:
         if isinstance(chunk, bytes):
@@ -801,6 +815,7 @@ async def stream_wrapper(
             model_id=model_id,
             body=form_data,
             is_stream=True,
+            idempotency_key=credit_idempotency_key,
         ) as credit_deduct:
             # change to avoid multi \n\n cause message lose
             async for chunk in stream:
@@ -809,6 +824,25 @@ async def stream_wrapper(
                 credit_deduct.run(response=chunk)
                 yield chunk
 
+            request_id = (
+                provider_request_id
+                or extract_new_api_request_id(getattr(response, "headers", None))
+            )
+            if request_id and billing_base_url:
+                usage = credit_deduct.usage.model_dump(
+                    exclude_unset=True, exclude_none=True
+                )
+                enriched, _record = await resolve_new_api_usage(
+                    usage,
+                    base_url=billing_base_url,
+                    api_key=billing_api_key,
+                    request_id=request_id,
+                    session=session,
+                )
+                # Feed the authoritative/pending usage through the same
+                # validator used for provider chunks before emitting the final
+                # usage event and leaving the CreditDeduct context.
+                credit_deduct.run({"choices": [], "usage": enriched})
             yield credit_deduct.usage_message
             yield "data: [DONE]\n\n"
     finally:

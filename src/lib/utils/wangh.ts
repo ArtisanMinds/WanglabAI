@@ -1,0 +1,116 @@
+/** Modes exposed by WangH. DSH owns the composition and its selector. */
+export const DSH_AGENT_PRESETS = ['minimal', 'standard', 'creator'] as const;
+export type DshAgentPreset = (typeof DSH_AGENT_PRESETS)[number];
+
+type ChatModelChoice = {
+	id?: unknown;
+	info?: unknown;
+};
+
+/** Validate one canonical public mode. Invalid data is a protocol error. */
+export const normalizeDshAgentPreset = (value: unknown): DshAgentPreset => {
+	const candidate = String(value ?? '')
+		.trim()
+		.toLowerCase();
+	if (!DSH_AGENT_PRESETS.includes(candidate as DshAgentPreset)) {
+		throw new Error(`Unsupported DSH agent preset: ${String(value ?? '')}`);
+	}
+	return candidate as DshAgentPreset;
+};
+
+/**
+ * Resolve the mode for a new project-bound conversation. A project default is
+ * an explicit product choice and takes precedence over the per-browser
+ * preference; existing sessions keep their persisted DSH preset instead.
+ */
+export const resolveNewChatAgentPreset = (
+	projectDefault: unknown
+): DshAgentPreset => {
+	if (projectDefault === undefined || projectDefault === null || projectDefault === '') {
+		return 'minimal';
+	}
+	return normalizeDshAgentPreset(projectDefault);
+};
+
+export const hasHarnessConversationStarted = (history: unknown): boolean => {
+	if (!history || typeof history !== 'object') return false;
+	const messages = (history as { messages?: unknown }).messages;
+	if (!messages || typeof messages !== 'object' || Array.isArray(messages)) return false;
+
+	return Object.values(messages).some((message) => {
+		if (!message || typeof message !== 'object') return false;
+		const role = (message as { role?: unknown }).role;
+		return role === 'user' || role === 'assistant';
+	});
+};
+
+/**
+ * Decide whether a persisted chat belongs to the DSH conversation surface.
+ *
+ * `agentPreset` is deliberately not considered here: the drawing compatibility
+ * surface stores the same field for the mode selector, but it has no DSH
+ * session. The explicit surface/session marker is authoritative when model
+ * discovery is temporarily incomplete.
+ */
+export const isDshBoundChat = (
+	surface: unknown,
+	chatContent: unknown
+): boolean => {
+	const payload =
+		chatContent && typeof chatContent === 'object' && !Array.isArray(chatContent)
+			? (chatContent as Record<string, unknown>)
+			: {};
+	const explicitBinding =
+		payload.wangh_surface === 'dsh' ||
+		payload.wanghSurface === 'dsh' ||
+		(typeof payload.harness_session_id === 'string' && payload.harness_session_id.trim().length > 0) ||
+		(typeof payload.dsh_session_id === 'string' && payload.dsh_session_id.trim().length > 0);
+
+	// An explicit DSH binding is authoritative. The outer OpenWebUI model field is
+	// only a sidebar/bootstrap projection and must not switch an existing native
+	// conversation back to the legacy drawing/message renderer.
+	if (explicitBinding) return true;
+	return surface === 'dsh';
+};
+
+const modelIds = (value: unknown): string[] => {
+	if (!Array.isArray(value)) return [];
+	return [...new Set(value.map((id) => String(id ?? '').trim()).filter(Boolean))];
+};
+
+/**
+ * Resolve a blank chat's model without discarding its preference while the
+ * asynchronously loaded model catalog is still empty.
+ */
+export const resolveNewChatModelSelection = (
+	preferred: unknown,
+	availableModels: ChatModelChoice[],
+	defaults: unknown = []
+): string[] => {
+	const preferredIds = modelIds(preferred);
+	const defaultIds = modelIds(defaults);
+	const availableIds = availableModels
+		.filter((model) => {
+			const info = model?.info as { meta?: { hidden?: boolean } } | null | undefined;
+			return !(info?.meta?.hidden ?? false);
+		})
+		.map((model) => String(model?.id ?? '').trim())
+		.filter(Boolean);
+
+	// Model discovery is detached from the application shell. Keeping these
+	// ids lets Chat.svelte resolve the intended DSH/drawing surface as soon as
+	// the catalog arrives instead of replacing the preference with an empty id.
+	if (availableIds.length === 0) {
+		const pending = preferredIds.length > 0 ? preferredIds : defaultIds;
+		return pending.length > 0 ? pending : [''];
+	}
+
+	const available = new Set(availableIds);
+	const resolvedPreferred = preferredIds.filter((id) => available.has(id));
+	if (resolvedPreferred.length > 0) return resolvedPreferred;
+
+	const resolvedDefaults = defaultIds.filter((id) => available.has(id));
+	if (resolvedDefaults.length > 0) return resolvedDefaults;
+
+	return [availableIds[0]];
+};

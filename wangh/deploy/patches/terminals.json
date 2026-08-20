@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "source": "terminals",
+  "repository": "https://github.com/open-webui/terminals.git",
+  "upstream_commit": "f4105f845e98cc29c56dc46a789ca4c6082eea9f",
+  "version": "0.2.1",
+  "patch_level": "wanglab-1",
+  "patch_sha256": "f7c17b6183cf2f5558a0603154e978741b716f6fc745ae0fed0bc2e097c2e8ac",
+  "source_fingerprint": "fe8ea9f064383a7e4f9c244535a853c926a0ed32127a2e4a579bf90ca5c5fdfa",
+  "files": [
+    ".github/pull_request_template.md",
+    ".github/workflows/docker-build.yml",
+    ".gitignore",
+    "README.md",
+    "terminals/config.py",
+    "terminals/routers/auth.py",
+    "terminals/routers/proxy.py",
+    "tests/test_auth.py",
+    "tests/test_wanglab_quota.py",
+    "uv.lock"
+  ]
+}

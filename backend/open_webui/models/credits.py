@@ -5,7 +5,19 @@ from typing import List, Optional
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import JSON, BigInteger, Column, Integer, Numeric, String, func, cast, or_
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    Column,
+    Integer,
+    Numeric,
+    String,
+    UniqueConstraint,
+    cast,
+    func,
+    or_,
+)
+from sqlalchemy.exc import IntegrityError
 
 from open_webui.internal.db import Base, get_db
 
@@ -32,8 +44,17 @@ class CreditLog(Base):
     user_id = Column(String, index=True, nullable=False)
     credit = Column(Numeric(precision=24, scale=12))
     detail = Column(JSON, nullable=True)
+    idempotency_key = Column(String, nullable=True)
 
     created_at = Column(BigInteger, index=True)
+
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id",
+            "idempotency_key",
+            name="uq_credit_log_user_idempotency",
+        ),
+    )
 
 
 ####################
@@ -56,6 +77,7 @@ class CreditLogModel(BaseModel):
     user_id: str
     credit: Decimal = Field(default_factory=lambda: Decimal("0"))
     detail: dict = Field(default_factory=lambda: {})
+    idempotency_key: Optional[str] = None
     created_at: int = Field(default_factory=lambda: int(time.time()))
 
 
@@ -106,6 +128,7 @@ class AddCreditForm(BaseModel):
     user_id: str
     amount: Decimal
     detail: SetCreditFormDetail
+    idempotency_key: Optional[str] = None
 
 
 class SetCreditForm(BaseModel):
@@ -179,13 +202,45 @@ class CreditsTable:
         return self.get_credit_by_user_id(user_id=form_data.user_id)
 
     def add_credit_by_user_id(self, form_data: AddCreditForm) -> Optional[CreditModel]:
+        credit, _created = self.add_credit_by_user_id_once(form_data)
+        return credit
+
+    def add_credit_by_user_id_once(
+        self, form_data: AddCreditForm
+    ) -> tuple[Optional[CreditModel], bool]:
+        """Apply one credit mutation, deduplicating a keyed settlement."""
         credit_model = self.init_credit_by_user_id(user_id=form_data.user_id)
         log = CreditLogModel(
             user_id=form_data.user_id,
             credit=credit_model.credit + form_data.amount,
             detail=form_data.detail.model_dump(),
+            idempotency_key=form_data.idempotency_key,
         )
         with get_db() as db:
+            if form_data.idempotency_key:
+                existing = (
+                    db.query(CreditLog)
+                    .filter(
+                        CreditLog.user_id == form_data.user_id,
+                        CreditLog.idempotency_key == form_data.idempotency_key,
+                    )
+                    .first()
+                )
+                if existing is not None:
+                    current = (
+                        db.query(Credit)
+                        .filter(Credit.user_id == form_data.user_id)
+                        .first()
+                    )
+                    return (
+                        (
+                            CreditModel.model_validate(current)
+                            if current is not None
+                            else None
+                        ),
+                        False,
+                    )
+
             db.add(CreditLog(**log.model_dump()))
             db.query(Credit).filter(Credit.user_id == form_data.user_id).update(
                 {
@@ -194,8 +249,27 @@ class CreditsTable:
                 },
                 synchronize_session=False,
             )
-            db.commit()
-        return self.get_credit_by_user_id(form_data.user_id)
+            try:
+                db.commit()
+            except IntegrityError:
+                # A concurrent finalizer inserted the same settlement.  The
+                # entire losing transaction, including its balance update, is
+                # rolled back by the unique constraint.
+                db.rollback()
+                current = (
+                    db.query(Credit)
+                    .filter(Credit.user_id == form_data.user_id)
+                    .first()
+                )
+                return (
+                    (
+                        CreditModel.model_validate(current)
+                        if current is not None
+                        else None
+                    ),
+                    False,
+                )
+        return self.get_credit_by_user_id(form_data.user_id), True
 
 
 Credits = CreditsTable()

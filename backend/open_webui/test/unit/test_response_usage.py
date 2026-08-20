@@ -15,14 +15,17 @@ class NormalizeUsageTest(unittest.TestCase):
         cache_write,
         output,
         reasoning,
-        total,
+        total=None,
     ):
         self.assertEqual(usage["uncached_input_tokens"], uncached_input)
         self.assertEqual(usage["cache_read_tokens"], cache_read)
         self.assertEqual(usage["cache_write_tokens"], cache_write)
         self.assertEqual(usage["output_tokens"], output)
         self.assertEqual(usage["reasoning_tokens"], reasoning)
-        self.assertEqual(usage["total_tokens"], total)
+        if total is None:
+            self.assertNotIn("total_tokens", usage)
+        else:
+            self.assertEqual(usage["total_tokens"], total)
 
     def test_openai_responses_input_includes_cached_tokens(self):
         usage = normalize_usage(
@@ -64,10 +67,9 @@ class NormalizeUsageTest(unittest.TestCase):
             cache_write=0,
             output=20,
             reasoning=15,
-            total=120,
         )
 
-    def test_anthropic_input_excludes_cache_read_and_write(self):
+    def test_anthropic_reported_total_is_not_recomputed(self):
         usage = normalize_usage(
             {
                 "input_tokens": 25,
@@ -86,7 +88,7 @@ class NormalizeUsageTest(unittest.TestCase):
             cache_write=10,
             output=7,
             reasoning=0,
-            total=122,
+            total=32,
         )
         self.assertEqual(normalize_usage(usage), usage)
 
@@ -109,10 +111,9 @@ class NormalizeUsageTest(unittest.TestCase):
             cache_write=10,
             output=7,
             reasoning=0,
-            total=122,
         )
 
-    def test_gemini_raw_usage_includes_cached_and_thought_tokens(self):
+    def test_gemini_raw_usage_separates_cached_and_thought_tokens(self):
         usage = normalize_usage(
             {
                 "promptTokenCount": 50,
@@ -134,6 +135,79 @@ class NormalizeUsageTest(unittest.TestCase):
             total=65,
         )
 
+    def test_dsh_native_token_usage_keeps_input_bucket_disjoint(self):
+        # DSH's TokenUsage uses camelCase and ``inputTokens`` is already the
+        # OpenAI-compatible projection.
+        usage = normalize_usage(
+            {
+                "inputTokens": 10,
+                "cacheReadTokens": 4,
+                "cacheWriteTokens": 1,
+                "outputTokens": 6,
+                "reasoningTokens": 2,
+                "totalTokens": 21,
+            }
+        )
+
+        self.assertEqual(usage["input_tokens"], 15)
+        self.assertEqual(usage["prompt_tokens"], 15)
+        self.assert_buckets(
+            usage,
+            uncached_input=10,
+            cache_read=4,
+            cache_write=1,
+            output=6,
+            reasoning=2,
+            total=21,
+        )
+
+    def test_dsh_token_usage_projection_keeps_uncached_input_with_cache_buckets(self):
+        # Session projections expose the same DSH disjoint buckets with the
+        # explicit ``uncachedInputTokens`` name. It must not fall through to
+        # the OpenAI-compatible zero-input default.
+        usage = normalize_usage(
+            {
+                "uncachedInputTokens": 10,
+                "cacheReadTokens": 4,
+                "cacheWriteTokens": 1,
+                "outputTokens": 6,
+            }
+        )
+
+        self.assertEqual(usage["input_tokens"], 15)
+        self.assertEqual(usage["prompt_tokens"], 15)
+        self.assert_buckets(
+            usage,
+            uncached_input=10,
+            cache_read=4,
+            cache_write=1,
+            output=6,
+            reasoning=0,
+        )
+
+    def test_completion_usage_preserves_canonical_buckets(self):
+        from open_webui.utils.credit.models import CompletionUsage
+
+        usage = CompletionUsage.model_validate(
+            {
+                "input_tokens": 100,
+                "input_tokens_details": {
+                    "cached_tokens": 40,
+                    "cached_tokens_write": 10,
+                },
+                "output_tokens": 25,
+                "output_tokens_details": {"reasoning_tokens": 5},
+            }
+        )
+
+        self.assertEqual(usage.prompt_tokens, 100)
+        self.assertEqual(usage.completion_tokens, 25)
+        self.assertEqual(usage.uncached_input_tokens, 50)
+        self.assertEqual(usage.cache_read_tokens, 40)
+        self.assertEqual(usage.cache_write_tokens, 10)
+        self.assertEqual(usage.reasoning_tokens, 5)
+        self.assertIsNone(usage.total_tokens)
+
     def test_missing_optional_fields_produce_zero_buckets(self):
         usage = normalize_usage({"completion_tokens": 4})
 
@@ -144,7 +218,6 @@ class NormalizeUsageTest(unittest.TestCase):
             cache_write=0,
             output=4,
             reasoning=0,
-            total=4,
         )
 
     def test_reported_total_survives_when_provider_omits_buckets(self):
@@ -184,7 +257,6 @@ class NormalizeUsageTest(unittest.TestCase):
             cache_write=2,
             output=9,
             reasoning=3,
-            total=31,
         )
         self.assertEqual(usage["prompt_tokens"], 13)
         self.assertEqual(usage["completion_tokens"], 9)

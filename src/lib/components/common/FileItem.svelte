@@ -267,7 +267,9 @@
 							{#if !loading && size}
 								<div class="text-gray-500 text-xs capitalize">{formatFileSize(size)}</div>
 							{:else if !loading}
-								<div class="text-gray-500 text-xs capitalize">{type}</div>
+								<div class="text-gray-500 text-xs capitalize">
+									{type}
+								</div>
 							{/if}
 						</div>
 					</div>

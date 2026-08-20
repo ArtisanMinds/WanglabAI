@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "sources": {
+    "dsh": {
+      "upstream_url": "https://github.com/deepseek-ai/deepseek-harness.git",
+      "tracking_ref": "refs/heads/master",
+      "commit": "141eb6fef83422698aef7a981029e843e8161534",
+      "version": "0.1.0-rc.8",
+      "version_file": "apps/cli/package.json",
+      "version_format": "json",
+      "destination": "wangh/dsh",
+      "patch_level": "wanglab-1",
+      "patch_file": "wangh/deploy/patches/dsh.patch",
+      "patch_manifest": "wangh/deploy/patches/dsh.json",
+      "compatibility_manifest": "wangh/runtime/dsh-source.json",
+      "exclude": [
+        "node_modules/",
+        "__pycache__/",
+        ".sessions/",
+        ".artifacts/",
+        ".playwright-mcp/",
+        "**/lib/",
+        "**/dist/",
+        "**/.vite/",
+        "**/.generated-*",
+        "**/.typert-*",
+        "**/.contract-probe-*",
+        "**/*contract-probe-*",
+        ".dsh-build/",
+        "scripts/staged-lint-probe-*.ts",
+        "*.tsbuildinfo"
+      ]
+    },
+    "terminals": {
+      "upstream_url": "https://github.com/open-webui/terminals.git",
+      "tracking_ref": "refs/heads/main",
+      "commit": "f4105f845e98cc29c56dc46a789ca4c6082eea9f",
+      "version": "0.2.1",
+      "version_file": "pyproject.toml",
+      "version_format": "toml",
+      "destination": "wangh/terminals",
+      "patch_level": "wanglab-1",
+      "patch_file": "wangh/deploy/patches/terminals.patch",
+      "patch_manifest": "wangh/deploy/patches/terminals.json",
+      "prefer_local": [
+        "README.md"
+      ],
+      "exclude": [
+        "data/",
+        "__pycache__/",
+        ".venv/",
+        ".pytest_cache/",
+        "*.pyc"
+      ]
+    },
+    "open-terminal": {
+      "upstream_url": "https://github.com/open-webui/open-terminal.git",
+      "tracking_ref": "refs/heads/main",
+      "commit": "c6c2b8274142841184a4287be9b1a62c7ef423a4",
+      "version": "0.11.35",
+      "version_file": "pyproject.toml",
+      "version_format": "toml",
+      "destination": "wangh/open-terminal",
+      "patch_level": "wanglab-1",
+      "patch_file": "wangh/deploy/patches/open-terminal.patch",
+      "patch_manifest": "wangh/deploy/patches/open-terminal.json",
+      "prefer_local": [
+        "README.md"
+      ],
+      "exclude": [
+        "__pycache__/",
+        ".venv/",
+        ".pytest_cache/",
+        "*.pyc"
+      ]
+    }
+  }
+}

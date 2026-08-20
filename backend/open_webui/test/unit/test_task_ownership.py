@@ -201,25 +201,22 @@ def test_registration_cleanup_failure_preserves_original_exception():
         coroutine = user_coroutine()
         original_task_ids = set(task_module.tasks)
 
-        with (
-            patch.object(
-                task_module,
-                "redis_save_task",
-                AsyncMock(side_effect=RuntimeError("register-error")),
-            ),
-            patch.object(
-                task_module,
-                "redis_cleanup_task",
-                AsyncMock(side_effect=RuntimeError("cleanup-error")),
-            ) as cleanup,
-            pytest.raises(RuntimeError, match="register-error"),
-        ):
-            await task_module.create_task(
-                redis,
-                coroutine,
-                id="chat-failed",
-                user_id="user-1",
-            )
+        with patch.object(
+            task_module,
+            "redis_save_task",
+            AsyncMock(side_effect=RuntimeError("register-error")),
+        ), patch.object(
+            task_module,
+            "redis_cleanup_task",
+            AsyncMock(side_effect=RuntimeError("cleanup-error")),
+        ) as cleanup:
+            with pytest.raises(RuntimeError, match="register-error"):
+                await task_module.create_task(
+                    redis,
+                    coroutine,
+                    id="chat-failed",
+                    user_id="user-1",
+                )
 
         assert coroutine.cr_frame is None
         assert set(task_module.tasks) == original_task_ids

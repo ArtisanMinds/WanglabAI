@@ -1,8 +1,7 @@
 <script lang="ts">
 	import { toast } from 'svelte-sonner';
 
-	import { tick, getContext, onMount, createEventDispatcher } from 'svelte';
-	const dispatch = createEventDispatcher();
+	import { tick, getContext, onMount } from 'svelte';
 	const i18n = getContext('i18n');
 
 	import { settings } from '$lib/stores';
@@ -13,7 +12,6 @@
 	import UserMessage from './UserMessage.svelte';
 
 	export let chatId;
-	export let selectedModels = [];
 	export let idx = 0;
 
 	export let history;
@@ -30,13 +28,9 @@
 	export let saveMessage;
 	export let deleteMessage;
 	export let rateMessage;
-	export let actionMessage;
 	export let submitMessage;
 
 	export let regenerateResponse;
-	export let mergeResponses;
-
-	export let addMessages;
 	export let onBranchMessage: Function = () => {};
 	export let branchingMessageId: string | null = null;
 	export let branchSupported = false;
@@ -81,7 +75,6 @@
 				{chatId}
 				{history}
 				{messageId}
-				{selectedModels}
 				isLastMessage={messageId === history.currentId}
 				siblings={history.messages[history.messages[messageId].parentId]?.childrenIds ?? []}
 				{gotoMessage}
@@ -91,11 +84,9 @@
 				{editMessage}
 				{saveMessage}
 				{rateMessage}
-				{actionMessage}
 				{submitMessage}
 				{deleteMessage}
 				{regenerateResponse}
-				{addMessages}
 				{onBranchMessage}
 				{branchingMessageId}
 				{branchSupported}
@@ -109,19 +100,15 @@
 					bind:history
 					{chatId}
 					{messageId}
-					{selectedModels}
 					isLastMessage={messageId === history?.currentId}
 					{updateChat}
 					{editMessage}
 					{saveMessage}
 					{rateMessage}
-					{actionMessage}
 					{submitMessage}
 					{deleteMessage}
 					{regenerateResponse}
-					{mergeResponses}
 					{triggerScroll}
-					{addMessages}
 					{onBranchMessage}
 					{branchingMessageId}
 					{branchSupported}

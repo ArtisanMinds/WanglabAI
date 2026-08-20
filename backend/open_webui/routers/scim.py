@@ -27,6 +27,7 @@ from open_webui.constants import ERROR_MESSAGES
 
 from open_webui.config import OAUTH_PROVIDERS
 from open_webui.env import SCIM_AUTH_PROVIDER
+from open_webui.utils.agent_terminal import purge_agent_terminal_user
 
 
 from sqlalchemy.orm import Session
@@ -789,6 +790,15 @@ async def delete_user(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to delete user",
+        )
+
+    try:
+        await purge_agent_terminal_user(request, user_id)
+    except Exception as error:
+        log.warning(
+            "SCIM user %s was deleted but Harness workspace purge failed: %s",
+            user_id,
+            error,
         )
 
     return None

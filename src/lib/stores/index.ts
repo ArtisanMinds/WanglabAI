@@ -3,7 +3,7 @@ import { type Writable, writable } from 'svelte/store';
 import type { ModelConfig } from '$lib/apis';
 import type { Banner } from '$lib/types';
 import type { Socket } from 'socket.io-client';
-import type { TerminalConnection } from '$lib/apis/terminal';
+import type { WanglabProject } from '$lib/apis/projects';
 
 import emojiShortCodes from '$lib/emoji-shortcodes.json';
 
@@ -53,6 +53,8 @@ export const tags = writable([]);
 export const folders = writable([]);
 
 export const selectedFolder = writable(null);
+/** Project context applied to newly created conversations. */
+export const selectedProject: Writable<WanglabProject | null> = writable(null);
 
 type FolderChatListItem = {
 	id: string;
@@ -76,16 +78,6 @@ export const refreshFolderChatLists = async (
 
 export const models: Writable<Model[]> = writable([]);
 
-export const tools = writable(null);
-export const skills = writable(null);
-export const functions = writable(null);
-
-export const toolServers = writable([]);
-export const terminalServers: Writable<TerminalConnection[]> = writable([]);
-
-// Persistent Pyodide worker for code interpreter FS
-export const pyodideWorker: Writable<Worker | null> = writable(null);
-
 export const banners: Writable<Banner[]> = writable([]);
 
 export const settings: Writable<Settings> = writable({});
@@ -107,10 +99,6 @@ export const showChangelog = writable(false);
 export const showControls = writable(false);
 export const showEmbeds = writable(false);
 export const showArtifacts = writable(false);
-export const showFileNav = writable(false);
-export const showFileNavPath: Writable<string | null> = writable(null);
-export const showFileNavDir: Writable<string | null> = writable(null);
-export const selectedTerminalId: Writable<string | null> = writable(null);
 
 export const artifactCode = writable(null);
 export const artifactContents = writable(null);
@@ -139,9 +127,8 @@ export interface OpenAIModel extends BaseModel {
 }
 
 type Settings = {
-	pinnedModels?: never[];
-	toolServers?: never[];
-	terminalServers?: TerminalConnection[];
+	pinnedModels?: string[];
+	enableMessageQueue?: boolean;
 	detectArtifacts?: boolean;
 	showUpdateToast?: boolean;
 	showChangelog?: boolean;
@@ -153,7 +140,6 @@ type Settings = {
 	notifications?: any;
 	imageCompression?: boolean;
 	imageCompressionSize?: any;
-	defaultUploadContext?: 'full' | 'focused';
 	textScale?: number;
 	widescreenMode?: null;
 	largeTextAsFile?: boolean;
@@ -162,14 +148,12 @@ type Settings = {
 	richTextInput?: boolean;
 	params?: any;
 	userLocation?: any;
-	webSearch?: any;
 	splitLargeChunks?(body: any, splitLargeChunks: any): unknown;
 	backgroundImageUrl?: null;
 	landingPageMode?: string;
 	iframeSandboxAllowForms?: boolean;
 	iframeSandboxAllowSameOrigin?: boolean;
 	scrollOnBranchChange?: boolean;
-	directConnections?: null;
 	chatBubble?: boolean;
 	copyFormatted?: boolean;
 	models?: string[];
@@ -199,12 +183,12 @@ type TitleSettings = {
 
 type Config = {
 	license_metadata: any;
+	user_count?: number;
 	status: boolean;
 	name: string;
 	version: string;
 	default_locale: string;
 	default_models: string;
-	default_prompt_suggestions: PromptSuggestion[];
 	features: {
 		auth: boolean;
 		auth_trusted_header: boolean;
@@ -212,11 +196,9 @@ type Config = {
 		enable_signup: boolean;
 		enable_signup_verify: boolean;
 		enable_login_form: boolean;
-		enable_web_search?: boolean;
 		enable_admin_export: boolean;
 		enable_admin_chat_access: boolean;
 		enable_admin_analytics: boolean;
-		enable_direct_connections: boolean;
 		enable_version_update_check: boolean;
 	};
 	oauth: {
@@ -233,13 +215,7 @@ type Config = {
 		workspace_quota_bytes?: number;
 		cpu_limit?: number;
 		memory_limit?: number;
-		auto_skills?: boolean;
 	};
-};
-
-type PromptSuggestion = {
-	content: string;
-	title: [string, string];
 };
 
 export type SessionUser = {

@@ -53,6 +53,7 @@ class Chat(Base):
 
     meta = Column(JSON, server_default="{}")
     folder_id = Column(Text, nullable=True)
+    project_id = Column(BigInteger, nullable=True, index=True)
 
     __table_args__ = (
         # Performance indexes for common queries
@@ -86,6 +87,7 @@ class ChatModel(BaseModel):
 
     meta: dict = {}
     folder_id: Optional[str] = None
+    project_id: Optional[int] = None
 
 
 class ChatFile(Base):
@@ -128,6 +130,7 @@ class ChatFileModel(BaseModel):
 class ChatForm(BaseModel):
     chat: dict
     folder_id: Optional[str] = None
+    project_id: Optional[int] = None
 
 
 class ChatImportForm(ChatForm):
@@ -162,6 +165,7 @@ class ChatResponse(BaseModel):
     pinned: Optional[bool] = False
     meta: dict = {}
     folder_id: Optional[str] = None
+    project_id: Optional[int] = None
 
 
 class ChatTitleIdResponse(BaseModel):
@@ -308,6 +312,7 @@ class ChatTable:
                     ),
                     "chat": self._clean_null_bytes(form_data.chat),
                     "folder_id": form_data.folder_id,
+                    "project_id": form_data.project_id,
                     "created_at": int(time.time()),
                     "updated_at": int(time.time()),
                 }
@@ -352,6 +357,7 @@ class ChatTable:
                 "meta": form_data.meta,
                 "pinned": form_data.pinned,
                 "folder_id": form_data.folder_id,
+                "project_id": form_data.project_id,
                 "created_at": (
                     form_data.created_at if form_data.created_at else int(time.time())
                 ),
@@ -402,6 +408,8 @@ class ChatTable:
         self,
         id: str,
         chat: dict,
+        project_id: Optional[int] = None,
+        update_project: bool = False,
         db: Optional[Session] = None,
     ) -> Optional[ChatModel]:
         try:
@@ -416,6 +424,8 @@ class ChatTable:
                     if "title" in chat
                     else "New Chat"
                 )
+                if update_project:
+                    chat_item.project_id = project_id
 
                 chat_item.updated_at = int(time.time())
 
@@ -938,6 +948,9 @@ class ChatTable:
     ) -> list[ChatModel]:
         with get_db_context(db) as db:
             query = db.query(Chat).filter_by(user_id=user_id)
+            if filter and "project_id" in filter:
+                project_id = filter.get("project_id")
+                query = query.filter(Chat.project_id.is_(None) if project_id is None else Chat.project_id == project_id)
             if not include_archived:
                 query = query.filter_by(archived=False)
 

@@ -1,0 +1,15 @@
+.row {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr);
+  align-items: start;
+  gap: 10px;
+  min-width: 0;
+}
+
+.mark {
+  margin-top: 2px;
+}
+
+.content {
+  min-width: 0;
+}

@@ -542,14 +542,11 @@ def convert_responses_to_chat_completions(
 
     usage = responses_data.get("usage", {}) or {}
     if isinstance(usage, dict):
+        usage = dict(usage)
         if usage.get("input_tokens") is not None and usage.get("prompt_tokens") is None:
             usage["prompt_tokens"] = usage.get("input_tokens", 0)
         if usage.get("output_tokens") is not None and usage.get("completion_tokens") is None:
             usage["completion_tokens"] = usage.get("output_tokens", 0)
-        if usage.get("total_tokens") is None:
-            usage["total_tokens"] = (usage.get("prompt_tokens", 0) or 0) + (
-                usage.get("completion_tokens", 0) or 0
-            )
 
     finish_reason = _responses_finish_reason(output)
 
@@ -1024,19 +1021,17 @@ async def responses_events_to_chat_completions_sse(
                 provider_response_id = str(response["id"])
             usage_obj = None
             if isinstance(usage, dict):
-                input_tokens = usage.get("input_tokens", 0) or 0
-                output_tokens = usage.get("output_tokens", 0) or 0
-                cached_tokens = 0
+                usage_obj = dict(usage)
+                if usage.get("input_tokens") is not None:
+                    usage_obj.setdefault("prompt_tokens", usage.get("input_tokens", 0))
+                if usage.get("output_tokens") is not None:
+                    usage_obj.setdefault("completion_tokens", usage.get("output_tokens", 0))
                 input_details = usage.get("input_tokens_details", {})
-                if isinstance(input_details, dict):
-                    cached_tokens = input_details.get("cached_tokens", 0) or 0
-                usage_obj = {
-                    **usage,
-                    "prompt_tokens": input_tokens,
-                    "completion_tokens": output_tokens,
-                    "total_tokens": input_tokens + output_tokens,
-                    "prompt_tokens_details": {"cached_tokens": cached_tokens},
-                }
+                if isinstance(input_details, dict) and input_details.get("cached_tokens") is not None:
+                    usage_obj.setdefault(
+                        "prompt_tokens_details",
+                        {"cached_tokens": input_details.get("cached_tokens", 0) or 0},
+                    )
 
             response_output = (
                 response.get("output")

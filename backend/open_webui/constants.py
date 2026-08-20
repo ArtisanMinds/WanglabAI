@@ -93,20 +93,7 @@ class ERROR_MESSAGES(str, Enum):
     DUPLICATE_CONTENT = (
         "Duplicate content detected. Please provide unique content to proceed."
     )
-    FILE_NOT_PROCESSED = "Extracted content is not available for this file. Please ensure that the file is processed before proceeding."
 
     INVALID_PASSWORD = lambda err="": (
         err if err else "The password does not meet the required validation criteria."
     )
-
-
-class TASKS(str, Enum):
-    def __str__(self) -> str:
-        return super().__str__()
-
-    DEFAULT = lambda task="": f"{task if task else 'generation'}"
-    TITLE_GENERATION = "title_generation"
-    EMOJI_GENERATION = "emoji_generation"
-    IMAGE_PROMPT_GENERATION = "image_prompt_generation"
-    FUNCTION_CALLING = "function_calling"
-    MOA_RESPONSE_GENERATION = "moa_response_generation"

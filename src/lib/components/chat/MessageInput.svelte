@@ -9,43 +9,14 @@
 
 	const dispatch = createEventDispatcher();
 
-	import {
-		type Model,
-		mobile,
-		settings,
-		models,
-		config,
-		tools,
-		toolServers,
-		terminalServers,
-		user as _user,
-		selectedTerminalId
-	} from '$lib/stores';
+	import { type Model, mobile, settings, models, config } from '$lib/stores';
 
-	import {
-		convertHeicToJpeg,
-		compressImage,
-		extractCurlyBraceWords,
-		extractInputVariables,
-		getAge,
-		getCurrentDateTime,
-		getFormattedDate,
-		getFormattedTime,
-		getUserPosition,
-		getUserTimezone,
-		getWeekday
-	} from '$lib/utils';
+	import { convertHeicToJpeg, compressImage } from '$lib/utils';
 	import { uploadFile } from '$lib/apis/files';
-	import { getSessionUser } from '$lib/apis/auths';
-	import { getTools } from '$lib/apis/tools';
 
 	import { WEBUI_API_BASE_URL, PASTED_TEXT_CHARACTER_LIMIT } from '$lib/constants';
 
-	import { getSuggestionRenderer } from '../common/RichTextInput/suggestions';
-
 	import InputMenu from './MessageInput/InputMenu.svelte';
-
-	import ToolServersModal from './ToolServersModal.svelte';
 
 	import RichTextInput from '../common/RichTextInput.svelte';
 	import Tooltip from '../common/Tooltip.svelte';
@@ -53,30 +24,7 @@
 	import Image from '../common/Image.svelte';
 	import Spinner from '../common/Spinner.svelte';
 
-	import XMark from '../icons/XMark.svelte';
-	import GlobeAlt from '../icons/GlobeAlt.svelte';
-	import Wrench from '../icons/Wrench.svelte';
-	import Sparkles from '../icons/Sparkles.svelte';
-
-	import InputVariablesModal from './MessageInput/InputVariablesModal.svelte';
-	import Cloud from '../icons/Cloud.svelte';
-	import IntegrationsMenu from './MessageInput/IntegrationsMenu.svelte';
-	import TerminalMenu from './MessageInput/TerminalMenu.svelte';
-	import ThinkingModeSelector from './MessageInput/ThinkingModeSelector.svelte';
-	import TokenArc from './MessageInput/TokenArc.svelte';
-	import Component from '../icons/Component.svelte';
 	import PlusAlt from '../icons/PlusAlt.svelte';
-	import {
-		estimateFileTokens,
-		estimateTokens,
-		getAttachmentContentType,
-		isImageAttachment
-	} from '$lib/utils/tokenEstimation';
-	import { getContextLimits, fetchContextLimits } from '$lib/stores/contextLimits';
-
-	import CommandSuggestionList from './MessageInput/CommandSuggestionList.svelte';
-	import Knobs from '../icons/Knobs.svelte';
-	import ValvesModal from '../workspace/common/ValvesModal.svelte';
 	import QueuedMessageItem from './MessageInput/QueuedMessageItem.svelte';
 
 	const i18n = getContext('i18n');
@@ -102,177 +50,21 @@
 
 	export let prompt = '';
 	export let files = [];
-	export let chatFiles = [];
-
-	export let selectedToolIds = [];
-	export let selectedFilterIds = [];
-
-	export let webSearchEnabled = false;
-	export let codeInterpreterEnabled = false;
-
-	type ThinkingMode =
-		| 'flash'
-		| 'chat'
-		| 'instant'
-		| 'think'
-		| 'search'
-		| 'low'
-		| 'medium'
-		| 'high'
-		| 'xhigh'
-		| 'max';
-	const THINKING_ORDER: ThinkingMode[] = [
-		'flash',
-		'chat',
-		'instant',
-		'think',
-		'search',
-		'low',
-		'medium',
-		'high',
-		'xhigh',
-		'max'
-	];
-	const THINKING_ORDER_INDEX: Record<ThinkingMode, number> = {
-		flash: 0,
-		chat: 1,
-		instant: 2,
-		think: 3,
-		search: 4,
-		low: 5,
-		medium: 6,
-		high: 7,
-		xhigh: 8,
-		max: 8
-	};
-
-	export let reasoningEffort: ThinkingMode = 'instant';
-
-	const normalizeThinkingMode = (value: unknown): ThinkingMode => {
-		const v = String(value ?? '')
-			.trim()
-			.toLowerCase();
-
-		if (v === 'none') return 'instant';
-		if (v === 'xhigh') return 'max';
-		if ((THINKING_ORDER as string[]).includes(v)) return v as ThinkingMode;
-		return 'instant';
-	};
-
-	const resolveThinkingAlias = (value: ThinkingMode, allowed: ThinkingMode[]): ThinkingMode => {
-		if (allowed.includes(value)) {
-			return value;
-		}
-
-		if (value === 'max' && allowed.includes('xhigh')) return 'xhigh';
-		if (value === 'xhigh' && allowed.includes('max')) return 'max';
-
-		return value;
-	};
-
-	const sortThinkingModes = (modes: unknown[]): ThinkingMode[] => {
-		const normalized = modes.map(normalizeThinkingMode);
-		const unique = Array.from(new Set(normalized));
-		return unique.sort((a, b) => THINKING_ORDER_INDEX[a] - THINKING_ORDER_INDEX[b]);
-	};
-
-	const clampThinkingMode = (desired: ThinkingMode, allowed: ThinkingMode[]) => {
-		const resolvedDesired = resolveThinkingAlias(desired, allowed);
-		if (allowed.includes(resolvedDesired)) {
-			return resolvedDesired;
-		}
-
-		const desiredIdx = THINKING_ORDER_INDEX[resolvedDesired];
-		let best: ThinkingMode | null = null;
-		let bestIdx = -1;
-
-		for (const opt of allowed) {
-			const idx = THINKING_ORDER_INDEX[opt];
-			if (idx <= desiredIdx && idx > bestIdx) {
-				best = opt;
-				bestIdx = idx;
-			}
-		}
-
-		return (best ?? allowed[0] ?? 'instant') as ThinkingMode;
-	};
-
-	type ProviderAwareModel = Model & {
-		thinking_modes?: unknown[];
-		thinking_default?: unknown;
-		has_user_valves?: boolean;
-		info?: Model['info'] & {
-			meta?: Model['info'] extends { meta?: infer M }
-				? M & {
-						thinking_modes?: unknown[];
-						thinking_default?: unknown;
-				  }
-				: {
-						thinking_modes?: unknown[];
-						thinking_default?: unknown;
-				  };
-		};
-	};
-
-	const getThinkingModesFromModel = (model: ProviderAwareModel | null) =>
-		sortThinkingModes(model?.thinking_modes ?? model?.info?.meta?.thinking_modes ?? []);
-
-	const getThinkingDefaultFromModel = (model: ProviderAwareModel | null, options: ThinkingMode[]) =>
-		normalizeThinkingMode(
-			model?.thinking_default ?? model?.info?.meta?.thinking_default ?? options[0] ?? 'instant'
-		);
-
-	const hasModelUserValves = (model: ProviderAwareModel | null) => Boolean(model?.has_user_valves);
-
-	$: selectedThinkingModelId = selectedModelIds.length === 1 ? selectedModelIds[0] : null;
-	$: selectedThinkingModel = selectedThinkingModelId
-		? (($models.find((m) => m.id === selectedThinkingModelId) as ProviderAwareModel | undefined) ??
-			null)
-		: null;
-	$: thinkingModesFromModel = getThinkingModesFromModel(selectedThinkingModel);
-
-	$: thinkingOptions = thinkingModesFromModel;
-	$: thinkingDefault = getThinkingDefaultFromModel(selectedThinkingModel, thinkingOptions);
-	$: selectedThinkingModelHasUserValves = hasModelUserValves(selectedThinkingModel);
-
-	$: if (thinkingOptions.length > 0) {
-		reasoningEffort = resolveThinkingAlias(normalizeThinkingMode(reasoningEffort), thinkingOptions);
-		if (!thinkingOptions.includes(reasoningEffort)) {
-			reasoningEffort = clampThinkingMode(reasoningEffort, thinkingOptions);
-		}
-	}
-
-	let showTerminalMenu = false;
 
 	export let messageQueue: { id: string; prompt: string; files: unknown[] }[] = [];
 	export let onQueueSendNow: (id: string) => void = () => {};
 	export let onQueueEdit: (id: string) => void = () => {};
 	export let onQueueDelete: (id: string) => void = () => {};
 
-	let inputContent = null;
-
-	let showInputVariablesModal = false;
-	let inputVariablesModalCallback: (variableValues: Record<string, string>) => void = () => {};
-	let inputVariables: Record<string, string> = {};
-	let inputVariableValues: Record<string, string> = {};
-
-	let showValvesModal = false;
-	let selectedValvesType = 'tool'; // 'tool' or 'function'
-	let selectedValvesItemId = null;
-	let integrationsMenuCloseOnOutsideClick = true;
 	$: trimmedPrompt = String(prompt ?? '').trim();
 	$: hasPromptText = trimmedPrompt.length > 0;
-	$: canSubmitMessage = hasPromptText && !uploadPending;
+	$: canSubmitMessage = (hasPromptText || files.length > 0) && !uploadPending;
 
 	const dispatchSubmitIfAllowed = () => {
-		if (hasPromptText) {
+		if (canSubmitMessage) {
 			dispatch('submit', prompt);
 		}
 	};
-
-	$: if (!showValvesModal) {
-		integrationsMenuCloseOnOutsideClick = true;
-	}
 
 	$: onChange({
 		prompt,
@@ -284,130 +76,8 @@
 					user: undefined,
 					access_grants: undefined
 				};
-			}),
-		selectedToolIds,
-		selectedFilterIds,
-		webSearchEnabled,
-		codeInterpreterEnabled
+			})
 	});
-
-	$: currentModelId = selectedModelIds?.[0] ?? '';
-	$: contextLimits = getContextLimits(currentModelId);
-	let _fetchingModelId = '';
-	$: if (currentModelId) {
-		const modelId = currentModelId;
-		_fetchingModelId = modelId;
-		fetchContextLimits(localStorage.token, modelId).then((limits) => {
-			// Guard against stale responses from a slower request
-			if (_fetchingModelId === modelId) {
-				contextLimits = limits;
-			}
-		});
-	}
-	const fileTokenCache = new WeakMap<object, { key: string; tokens: number }>();
-	const messageTokenCache = new WeakMap<
-		object,
-		{
-			content: unknown;
-			imageAttachmentKey: string;
-			tokens: number;
-		}
-	>();
-	$: promptTokens = estimateTokens(prompt);
-	function _estimateFileTokens(f: Record<string, unknown> | null | undefined): number {
-		if (!f || typeof f !== 'object') {
-			return estimateFileTokens(f);
-		}
-
-		const content = f?.file?.data?.content ?? f?.content ?? '';
-		const contentSize =
-			typeof content === 'string' ? content.length : Array.isArray(content) ? content.length : 0;
-		const cacheKey = [
-			f?.id ?? f?.itemId ?? f?.url ?? '',
-			f?.type ?? '',
-			getAttachmentContentType(f),
-			Number(f?.file?.data?.estimated_tokens ?? f?.estimated_tokens ?? 0),
-			contentSize
-		].join('|');
-
-		const cached = fileTokenCache.get(f);
-		if (!cached || cached.key !== cacheKey) {
-			const tokens = estimateFileTokens(f);
-			fileTokenCache.set(f, { key: cacheKey, tokens });
-			f._estimatedTokens = tokens;
-			return tokens;
-		}
-
-		f._estimatedTokens = cached.tokens;
-		return cached.tokens;
-	}
-	function _estimateMessageTokens(msg: Record<string, unknown> | null | undefined): number {
-		if (!msg || typeof msg !== 'object') {
-			return estimateTokens(msg?.content ?? '');
-		}
-
-		const content = msg?.merged?.content ?? msg?.content ?? '';
-		const hasEmbeddedImageParts =
-			Array.isArray(content) && content.some((part) => part?.type === 'image_url');
-		const imageFiles =
-			hasEmbeddedImageParts || !Array.isArray(msg?.files)
-				? []
-				: msg.files.filter((file) => isImageAttachment(file));
-		const imageFileTokens = imageFiles.map((file) => _estimateFileTokens(file));
-		const imageAttachmentKey = imageFiles
-			.map(
-				(file, index) =>
-					`${file?.id ?? file?.itemId ?? file?.url ?? file?.name ?? ''}:${imageFileTokens[index]}`
-			)
-			.join('|');
-
-		const cached = messageTokenCache.get(msg);
-		if (cached && cached.content === content && cached.imageAttachmentKey === imageAttachmentKey) {
-			msg._estimatedTokens = cached.tokens;
-			return cached.tokens;
-		}
-
-		const tokens = estimateTokens(content) + imageFileTokens.reduce((sum, t) => sum + t, 0);
-
-		messageTokenCache.set(msg, {
-			content,
-			imageAttachmentKey,
-			tokens
-		});
-		msg._estimatedTokens = tokens;
-		return tokens;
-	}
-	$: fileTokensList = files.map(_estimateFileTokens);
-	$: fileTokens = fileTokensList.reduce((sum, t) => sum + t, 0);
-	$: chatFileTokensList = chatFiles.map(_estimateFileTokens);
-	$: chatFileTokens = chatFileTokensList.reduce((sum, t) => sum + t, 0);
-	$: historyTokens = (() => {
-		if (!history?.currentId || !history?.messages) return 0;
-		let tokens = 0;
-		let id = history.currentId;
-		while (id && history.messages[id]) {
-			const msg = history.messages[id];
-			tokens += _estimateMessageTokens(msg);
-			id = msg.parentId;
-		}
-		return tokens;
-	})();
-	$: lastAssistantTokens = (() => {
-		if (!history?.currentId || !history?.messages) return 0;
-		let id = history.currentId;
-		while (id && history.messages[id]) {
-			const msg = history.messages[id];
-			if (msg.role === 'assistant') {
-				return _estimateMessageTokens(msg);
-			}
-			id = msg.parentId;
-		}
-		return 0;
-	})();
-	$: totalEstimatedTokens = isImageModel
-		? promptTokens + lastAssistantTokens
-		: promptTokens + fileTokens + chatFileTokens + historyTokens;
-	$: overContextWarning = totalEstimatedTokens > contextLimits.max;
 
 	const refreshFileItem = (
 		fileItem: Record<string, unknown>,
@@ -419,255 +89,20 @@
 
 	const PROGRESS_UI_UPDATE_INTERVAL_MS = 500;
 
-	const getProcessingStatus = (event: Record<string, unknown> | null | undefined) => {
-		const phase = event?.phase;
-		const status = event?.status;
-
-		if (phase === 'waiting' || status === 'pending') {
-			return 'waiting';
-		}
-		if (phase === 'failed' || status === 'failed') {
-			return 'failed';
-		}
-		if (phase === 'completed' || status === 'completed') {
-			return 'processing';
-		}
-		return 'processing';
-	};
-
-	const inputVariableHandler = async (text: string): Promise<string> => {
-		inputVariables = extractInputVariables(text);
-
-		// No variables? return the original text immediately.
-		if (Object.keys(inputVariables).length === 0) {
-			return text;
-		}
-
-		// Show modal and wait for the user's input.
-		showInputVariablesModal = true;
-		return await new Promise<string>((resolve) => {
-			inputVariablesModalCallback = (variableValues) => {
-				inputVariableValues = { ...inputVariableValues, ...variableValues };
-				replaceVariables(inputVariableValues);
-				showInputVariablesModal = false;
-				resolve(text);
-			};
-		});
-	};
-
-	const textVariableHandler = async (text: string) => {
-		if (text.includes('{{CLIPBOARD}}')) {
-			const clipboardText = await navigator.clipboard.readText().catch(() => {
-				toast.error($i18n.t('Failed to read clipboard contents'));
-				return '{{CLIPBOARD}}';
-			});
-
-			const clipboardItems = await navigator.clipboard.read().catch((err) => {
-				console.error('Failed to read clipboard items:', err);
-				return [];
-			});
-
-			for (const item of clipboardItems) {
-				for (const type of item.types) {
-					if (type.startsWith('image/')) {
-						const blob = await item.getType(type);
-						const file = new File([blob], `clipboard-image.${type.split('/')[1]}`, {
-							type: type
-						});
-
-						inputFilesHandler([file]);
-					}
-				}
-			}
-
-			text = text.replaceAll('{{CLIPBOARD}}', clipboardText.replaceAll('\r\n', '\n'));
-		}
-
-		if (text.includes('{{USER_LOCATION}}')) {
-			let location;
-			try {
-				location = await getUserPosition();
-			} catch {
-				toast.error($i18n.t('Location access not allowed'));
-				location = 'LOCATION_UNKNOWN';
-			}
-			text = text.replaceAll('{{USER_LOCATION}}', String(location));
-		}
-
-		const sessionUser = await getSessionUser(localStorage.token);
-
-		if (text.includes('{{USER_NAME}}')) {
-			const name = sessionUser?.name || 'User';
-			text = text.replaceAll('{{USER_NAME}}', name);
-		}
-
-		if (text.includes('{{USER_EMAIL}}')) {
-			const email = sessionUser?.email || '';
-
-			if (email) {
-				text = text.replaceAll('{{USER_EMAIL}}', email);
-			}
-		}
-
-		if (text.includes('{{USER_BIO}}')) {
-			const bio = sessionUser?.bio || '';
-
-			if (bio) {
-				text = text.replaceAll('{{USER_BIO}}', bio);
-			}
-		}
-
-		if (text.includes('{{USER_GENDER}}')) {
-			const gender = sessionUser?.gender || '';
-
-			if (gender) {
-				text = text.replaceAll('{{USER_GENDER}}', gender);
-			}
-		}
-
-		if (text.includes('{{USER_BIRTH_DATE}}')) {
-			const birthDate = sessionUser?.date_of_birth || '';
-
-			if (birthDate) {
-				text = text.replaceAll('{{USER_BIRTH_DATE}}', birthDate);
-			}
-		}
-
-		if (text.includes('{{USER_AGE}}')) {
-			const birthDate = sessionUser?.date_of_birth || '';
-
-			if (birthDate) {
-				// calculate age using date
-				const age = getAge(birthDate);
-				text = text.replaceAll('{{USER_AGE}}', age);
-			}
-		}
-
-		if (text.includes('{{USER_LANGUAGE}}')) {
-			const language = localStorage.getItem('locale') || 'en-US';
-			text = text.replaceAll('{{USER_LANGUAGE}}', language);
-		}
-
-		if (text.includes('{{CURRENT_DATE}}')) {
-			const date = getFormattedDate();
-			text = text.replaceAll('{{CURRENT_DATE}}', date);
-		}
-
-		if (text.includes('{{CURRENT_TIME}}')) {
-			const time = getFormattedTime();
-			text = text.replaceAll('{{CURRENT_TIME}}', time);
-		}
-
-		if (text.includes('{{CURRENT_DATETIME}}')) {
-			const dateTime = getCurrentDateTime();
-			text = text.replaceAll('{{CURRENT_DATETIME}}', dateTime);
-		}
-
-		if (text.includes('{{CURRENT_TIMEZONE}}')) {
-			const timezone = getUserTimezone();
-			text = text.replaceAll('{{CURRENT_TIMEZONE}}', timezone);
-		}
-
-		if (text.includes('{{CURRENT_WEEKDAY}}')) {
-			const weekday = getWeekday();
-			text = text.replaceAll('{{CURRENT_WEEKDAY}}', weekday);
-		}
-
-		return text;
-	};
-
-	const replaceVariables = (variables: Record<string, string>) => {
-		const chatInput = document.getElementById('chat-input');
-
-		if (chatInput) {
-			chatInputElement.replaceVariables(variables);
-			chatInputElement.focus();
-		}
-	};
-
 	export const setText = async (text?: string, cb?: (text: string) => void) => {
 		const chatInput = document.getElementById('chat-input');
 
 		if (chatInput) {
-			if (text !== '') {
-				text = await textVariableHandler(text || '');
-			}
-
 			chatInputElement?.setText(text);
 			chatInputElement?.focus();
-
-			if (text !== '') {
-				text = await inputVariableHandler(text);
-			}
 
 			await tick();
 			if (cb) await cb(text);
 		}
 	};
 
-	const getCommand = () => {
-		const chatInput = document.getElementById('chat-input');
-		let word = '';
-
-		if (chatInput) {
-			word = chatInputElement?.getWordAtDocPos();
-		}
-
-		return word;
-	};
-
-	const replaceCommandWithText = (text) => {
-		const chatInput = document.getElementById('chat-input');
-		if (!chatInput) return;
-
-		chatInputElement?.replaceCommandWithText(text);
-	};
-
-	const insertTextAtCursor = async (text: string) => {
-		const chatInput = document.getElementById('chat-input');
-		if (!chatInput) return;
-
-		text = await textVariableHandler(text);
-
-		if (command) {
-			replaceCommandWithText(text);
-		} else {
-			chatInputElement?.insertContent(text);
-		}
-
-		await tick();
-		text = await inputVariableHandler(text);
-		await tick();
-
-		const chatInputContainer = document.getElementById('chat-input-container');
-		if (chatInputContainer) {
-			chatInputContainer.scrollTop = chatInputContainer.scrollHeight;
-		}
-
-		await tick();
-		if (chatInput) {
-			chatInput.focus();
-			chatInput.dispatchEvent(new Event('input'));
-
-			const words = extractCurlyBraceWords(prompt);
-
-			if (words.length > 0) {
-				await tick();
-			} else {
-				chatInput.scrollTop = chatInput.scrollHeight;
-			}
-		}
-	};
-
-	let command = '';
-	export let showCommands = false;
-	$: showCommands =
-		['/', '#', '@', '$'].includes(command?.charAt(0)) || '\\#' === command?.slice(0, 2);
-	let suggestions = null;
-
-	let showTools = false;
-
 	let loaded = false;
+	const suggestions = [];
 	let isComposing = false;
 	// Safari has a bug where compositionend is not triggered correctly #16615
 	// when using the virtual keyboard on iOS.
@@ -723,62 +158,25 @@
 	let activeSelectedModels = [];
 	$: activeSelectedModels = selectedModels;
 
-	let visionCapableModels = [];
-	$: visionCapableModels = activeSelectedModels.filter(
-		(model) => $models.find((m) => m.id === model)?.info?.meta?.capabilities?.vision ?? true
-	);
-
 	let fileUploadCapableModels = [];
-	$: fileUploadCapableModels = activeSelectedModels.filter(
-		(model) => $models.find((m) => m.id === model)?.info?.meta?.capabilities?.file_upload ?? true
-	);
-
-	$: isImageModel = activeSelectedModels.some(
-		(model) => $models.find((m) => m.id === model)?.info?.meta?.capabilities?.is_image_model
-	);
-
-	let webSearchCapableModels = [];
-	$: webSearchCapableModels = activeSelectedModels.filter((model) => {
-		const modelItem = $models.find((m) => m.id === model) as any;
-		const apiType =
-			modelItem?.api_type ?? modelItem?.openai?.api_type ?? modelItem?.info?.meta?.api_type ?? '';
-		return (
-			['responses', 'anthropic', 'gemini'].includes(apiType) &&
-			(modelItem?.info?.meta?.capabilities?.web_search ?? true)
+	const isDrawingModel = (model: Model | undefined) => {
+		const capabilities = (model?.info?.meta?.capabilities ?? {}) as Record<string, unknown>;
+		const modelType = String((model as (Model & { type?: string }) | undefined)?.type ?? '');
+		return Boolean(
+			capabilities.is_image_model === true || ['image', 'image_generation'].includes(modelType)
 		);
-	});
-
-	let codeInterpreterCapableModels = [];
-	$: codeInterpreterCapableModels = activeSelectedModels.filter(
-		(model) =>
-			$models.find((m) => m.id === model)?.info?.meta?.capabilities?.code_interpreter ?? true
-	);
-
-	let toggleFilters = [];
-	$: toggleFilters = activeSelectedModels
-		.map((id) => ($models.find((model) => model.id === id) || {})?.filters ?? [])
-		.reduce((acc, filters) => acc.filter((f1) => filters.some((f2) => f2.id === f1.id)));
-
-	let showToolsButton = false;
-	$: showToolsButton = ($tools ?? []).length > 0 || ($toolServers ?? []).length > 0;
-
-	let showWebSearchButton = false;
-	$: showWebSearchButton =
-		activeSelectedModels.length === webSearchCapableModels.length &&
-		$config?.features?.enable_web_search &&
-		($_user.role === 'admin' || $_user?.permissions?.features?.web_search);
-
-	let showCodeInterpreterButton = false;
-	$: showCodeInterpreterButton =
-		!$selectedTerminalId &&
-		activeSelectedModels.length === codeInterpreterCapableModels.length &&
-		$config?.features?.enable_code_interpreter &&
-		($_user.role === 'admin' || $_user?.permissions?.features?.code_interpreter);
-
-	// Disable code interpreter when terminal is active (mutually exclusive)
-	$: if ($selectedTerminalId && codeInterpreterEnabled) {
-		codeInterpreterEnabled = false;
-	}
+	};
+	$: isImageModel =
+		activeSelectedModels.length > 0 &&
+		activeSelectedModels.every((model) =>
+			isDrawingModel($models.find((candidate) => candidate.id === model))
+		);
+	$: fileUploadCapableModels = isImageModel
+		? activeSelectedModels.filter(
+				(model) =>
+					$models.find((m) => m.id === model)?.info?.meta?.capabilities?.file_upload ?? true
+			)
+		: activeSelectedModels;
 
 	const scrollToBottom = () => {
 		const element = document.getElementById('messages-container');
@@ -826,43 +224,27 @@
 		}
 	};
 
-	const uploadFileHandler = async (file, process = true, itemData = {}) => {
+	const uploadFileHandler = async (file, itemData = {}) => {
 		const isImageFile = file?.type?.startsWith('image/');
-
-		if (!isImageFile) {
-			if ($_user?.role !== 'admin' && !($_user?.permissions?.chat?.file_upload ?? true)) {
-				toast.error($i18n.t('You do not have permission to upload files.'));
-				return null;
-			}
-
-			if (fileUploadCapableModels.length !== activeSelectedModels.length) {
-				toast.error($i18n.t('Model(s) do not support file upload'));
-				return null;
-			}
-		}
+		const useImageModelUpload = isImageModel && isImageFile;
 
 		const tempItemId = uuidv4();
-		const fileItem = {
+		const fileItem: any = {
 			type: 'file',
 			file: '',
 			id: null,
 			url: '',
 			name: file.name,
-			content_type: '',
+			content_type: file.type || 'application/octet-stream',
 			status: 'uploading',
 			size: file.size,
-				error: '',
-				itemId: tempItemId,
-				...($settings?.defaultUploadContext === 'full' ? { context: 'full' } : {}),
-				progress: {
+			error: '',
+			itemId: tempItemId,
+			progress: {
 				phase: 'uploading',
 				uploadLoaded: 0,
 				uploadTotal: file.size,
-				uploadPercent: 0,
-				processPercent: 0,
-				completedPages: 0,
-				totalPages: 0,
-				queuedAhead: null
+				uploadPercent: 0
 			},
 			...itemData
 		};
@@ -876,85 +258,49 @@
 
 		try {
 			let lastUploadProgressUpdateAt = 0;
-			let lastProcessProgressUpdateAt = 0;
-			let lastProcessPhase = 'uploading';
-
-			// During the file upload, file content is automatically extracted.
-			const uploadedFile = await uploadFile(localStorage.token, file, null, process, {
-				onUploadProgress: ({ loaded, total, percent }) => {
-					const now = Date.now();
-					const forceUpdate = percent >= 100 || (total > 0 && loaded >= total);
-					if (!forceUpdate && now - lastUploadProgressUpdateAt < PROGRESS_UI_UPDATE_INTERVAL_MS) {
-						return;
-					}
-					lastUploadProgressUpdateAt = now;
-
-					refreshFileItem(fileItem, {
-						status: 'uploading',
-						progress: {
-							...(fileItem.progress ?? {}),
-							phase: 'uploading',
-							uploadLoaded: loaded,
-							uploadTotal: total || file.size,
-							uploadPercent: percent
-						}
-					});
-				},
-				onProcessProgress: (event) => {
-					const status = getProcessingStatus(event);
-					const phase = `${event?.phase ?? (status === 'waiting' ? 'waiting' : 'processing')}`;
-					const processPercent = Number(event?.progress ?? 0);
-					const now = Date.now();
-					const forceUpdate =
-						phase !== lastProcessPhase ||
-						status === 'failed' ||
-						event?.status === 'completed' ||
-						processPercent >= 100;
-
-					if (!forceUpdate && now - lastProcessProgressUpdateAt < PROGRESS_UI_UPDATE_INTERVAL_MS) {
-						return;
-					}
-					lastProcessPhase = phase;
-					lastProcessProgressUpdateAt = now;
-
-					refreshFileItem(fileItem, {
-						status,
-						progress: {
-							...(fileItem.progress ?? {}),
-							phase,
-							uploadLoaded: file.size,
-							uploadTotal: file.size,
-							uploadPercent: 100,
-							processPercent,
-							completedPages: Number(event?.completed_pages ?? 0),
-							totalPages: Number(event?.total_pages ?? 0),
-							queuedAhead: event?.queued_ahead ?? null
-						}
-					});
+			const onUploadProgress = ({ loaded, total, percent }) => {
+				const now = Date.now();
+				const forceUpdate = percent >= 100 || (total > 0 && loaded >= total);
+				if (!forceUpdate && now - lastUploadProgressUpdateAt < PROGRESS_UI_UPDATE_INTERVAL_MS) {
+					return;
 				}
-			});
+				lastUploadProgressUpdateAt = now;
+				refreshFileItem(fileItem, {
+					status: 'uploading',
+					progress: {
+						...(fileItem.progress ?? {}),
+						phase: 'uploading',
+						uploadLoaded: loaded,
+						uploadTotal: total || file.size,
+						uploadPercent: percent
+					}
+				});
+			};
+
+			const uploadedFile: any = useImageModelUpload
+				? await uploadFile(localStorage.token, file, null, false, { onUploadProgress })
+				: null;
 
 			if (uploadedFile) {
-				if (uploadedFile.error) {
+				if ('error' in uploadedFile && uploadedFile.error) {
 					console.warn('File upload warning:', uploadedFile.error);
 					toast.warning(uploadedFile.error);
 				}
 
-				fileItem.status = 'uploaded';
-				fileItem.progress = {
-					...(fileItem.progress ?? {}),
-					phase: 'completed',
-					uploadLoaded: file.size,
-					uploadTotal: file.size,
-					uploadPercent: 100,
-					processPercent: 100
-				};
-				fileItem.file = uploadedFile;
-				fileItem.id = uploadedFile.id;
-				fileItem.content_type = uploadedFile.meta?.content_type || uploadedFile.content_type;
-				fileItem.url = `${uploadedFile.id}`;
-
-				files = files;
+					fileItem.status = 'uploaded';
+					fileItem.progress = {
+						...(fileItem.progress ?? {}),
+						phase: 'completed',
+						uploadLoaded: file.size,
+						uploadTotal: file.size,
+						uploadPercent: 100
+					};
+					fileItem.content_type =
+						uploadedFile.meta?.content_type || uploadedFile.content_type || fileItem.content_type;
+					fileItem.file = uploadedFile;
+					fileItem.id = uploadedFile.id;
+					fileItem.url = `${uploadedFile.id}`;
+					files = files;
 			} else {
 				files = files.filter((item) => item?.itemId !== tempItemId);
 			}
@@ -965,7 +311,17 @@
 	};
 
 	const inputFilesHandler = async (inputFiles) => {
+		if (isImageModel) {
+			const imageFiles = inputFiles.filter((file) => file?.type?.startsWith('image/'));
+			if (imageFiles.length !== inputFiles.length) {
+				toast.error($i18n.t('Drawing models only accept image files.'));
+			}
+			inputFiles = imageFiles;
+			if (inputFiles.length === 0) return;
+		}
+
 		if (
+			isImageModel &&
 			($config?.file?.max_count ?? null) !== null &&
 			files.length + inputFiles.length > $config?.file?.max_count
 		) {
@@ -979,6 +335,7 @@
 
 		inputFiles.forEach(async (file) => {
 			if (
+				isImageModel &&
 				($config?.file?.max_size ?? null) !== null &&
 				file.size > ($config?.file?.max_size ?? 0) * 1024 * 1024
 			) {
@@ -990,7 +347,7 @@
 				return;
 			}
 
-			if (file['type'].startsWith('image/')) {
+			if (file['type'].startsWith('image/') && isImageModel) {
 				const compressImageHandler = async (imageUrl, settings = {}, config = {}) => {
 					// Quick shortcut so we don’t do unnecessary work.
 					const settingsCompression = settings?.imageCompression ?? false;
@@ -1038,12 +395,12 @@
 					const blob = await (await fetch(imageUrl)).blob();
 					const compressedFile = new File([blob], file.name, { type: file.type });
 
-					uploadFileHandler(compressedFile, selectedModels.length !== visionCapableModels.length);
+					void uploadFileHandler(compressedFile);
 				};
 
 				reader.readAsDataURL(file['type'] === 'image/heic' ? await convertHeicToJpeg(file) : file);
 			} else {
-				uploadFileHandler(file);
+				void uploadFileHandler(file);
 			}
 		});
 	};
@@ -1102,52 +459,6 @@
 	};
 
 	onMount(() => {
-		suggestions = [
-			{
-				char: '@',
-				render: getSuggestionRenderer(CommandSuggestionList, {
-					i18n,
-					onSelect: () => {
-						document.getElementById('chat-input')?.focus();
-					},
-
-					insertTextHandler: insertTextAtCursor
-				})
-			},
-			{
-				char: '/',
-				render: getSuggestionRenderer(CommandSuggestionList, {
-					i18n,
-					onSelect: () => {
-						document.getElementById('chat-input')?.focus();
-					},
-
-					insertTextHandler: insertTextAtCursor
-				})
-			},
-			{
-				char: '#',
-				render: getSuggestionRenderer(CommandSuggestionList, {
-					i18n,
-					onSelect: () => {
-						document.getElementById('chat-input')?.focus();
-					},
-
-					insertTextHandler: insertTextAtCursor
-				})
-			},
-			{
-				char: '$',
-				render: getSuggestionRenderer(CommandSuggestionList, {
-					i18n,
-					onSelect: () => {
-						document.getElementById('chat-input')?.focus();
-					},
-
-					insertTextHandler: insertTextAtCursor
-				})
-			}
-		];
 		loaded = true;
 
 		window.setTimeout(() => {
@@ -1173,8 +484,6 @@
 				dropzoneElement.addEventListener('drop', onDrop);
 				dropzoneElement.addEventListener('dragleave', onDragLeave);
 			}
-
-			tools.set(await getTools(localStorage.token));
 		};
 		initialize();
 
@@ -1195,27 +504,6 @@
 		};
 	});
 </script>
-
-<ToolServersModal bind:show={showTools} {selectedToolIds} />
-
-<InputVariablesModal
-	bind:show={showInputVariablesModal}
-	variables={inputVariables}
-	onSave={inputVariablesModalCallback}
-/>
-
-<ValvesModal
-	bind:show={showValvesModal}
-	userValves={true}
-	type={selectedValvesType}
-	id={selectedValvesItemId ?? null}
-	on:save={async () => {
-		await tick();
-	}}
-	on:close={() => {
-		integrationsMenuCloseOnOutsideClick = true;
-	}}
-/>
 
 {#if loaded}
 	<div class="w-full font-primary">
@@ -1405,9 +693,9 @@
 									dir={$settings?.chatDirection ?? 'auto'}
 								>
 									{#each files as file, fileIdx}
-										{#if file.type === 'image' || (file?.content_type ?? '').startsWith('image/')}
+										{#if isImageModel && (file.type === 'image' || (file?.content_type ?? '').startsWith('image/'))}
 											{@const fileUrl =
-												file.url.startsWith('data') || file.url.startsWith('http')
+												file.url?.startsWith('data') || file.url?.startsWith('http')
 													? file.url
 													: `${WEBUI_API_BASE_URL}/files/${file.url}${file?.content_type ? '/content' : ''}`}
 											<div class=" relative group">
@@ -1417,26 +705,6 @@
 														alt=""
 														imageClassName=" size-10 rounded-xl object-cover"
 													/>
-													{#if selectedModels.length !== visionCapableModels.length}
-														<Tooltip
-															className=" absolute top-1 left-1"
-															content={$i18n.t('Use MinerU to help read images')}
-														>
-															<svg
-																xmlns="http://www.w3.org/2000/svg"
-																viewBox="0 0 24 24"
-																fill="currentColor"
-																aria-hidden="true"
-																class="size-4 fill-yellow-300"
-															>
-																<path
-																	fill-rule="evenodd"
-																	d="M9.401 3.003c1.155-2 4.043-2 5.197 0l7.355 12.748c1.154 2-.29 4.5-2.599 4.5H4.645c-2.309 0-3.752-2.5-2.598-4.5L9.4 3.003ZM12 8.25a.75.75 0 0 1 .75.75v3.75a.75.75 0 0 1-1.5 0V9a.75.75 0 0 1 .75-.75Zm0 8.25a.75.75 0 1 0 0-1.5.75.75 0 0 0 0 1.5Z"
-																	clip-rule="evenodd"
-																/>
-															</svg>
-														</Tooltip>
-													{/if}
 												</div>
 												<div class=" absolute -top-1 -right-1">
 													<button
@@ -1471,7 +739,6 @@
 												name={file.name}
 												type={file.type}
 												size={file?.size}
-												estimatedTokens={file._estimatedTokens ?? 0}
 												loading={['uploading', 'waiting', 'processing'].includes(file.status)}
 												progress={file.progress}
 												dismissible={true}
@@ -1511,15 +778,12 @@
 													editable={true}
 													onChange={(content) => {
 														prompt = content.md;
-														inputContent = content;
-														command = getCommand();
 													}}
 													json={true}
 													richText={$settings?.richTextInput ?? true}
 													messageInput={true}
 													showFormattingToolbar={$settings?.showFormattingToolbar ?? false}
 													floatingMenuPlacement={'top-start'}
-													insertPromptAsRichText={$settings?.insertPromptAsRichText ?? false}
 													shiftEnter={!($settings?.ctrlEnterToSend ?? false) &&
 														!$mobile &&
 														!(
@@ -1539,9 +803,6 @@
 														e = e.detail.event;
 
 														const isCtrlPressed = e.ctrlKey || e.metaKey; // metaKey is for Cmd key on Mac
-														const suggestionsContainerElement =
-															document.getElementById('suggestions-container');
-
 														if (e.key === 'Escape') {
 															stopResponse();
 														}
@@ -1563,41 +824,31 @@
 															}
 														}
 
-														if (!suggestionsContainerElement) {
-															if (
-																!$mobile ||
-																!(
-																	'ontouchstart' in window ||
-																	navigator.maxTouchPoints > 0 ||
-																	navigator.msMaxTouchPoints > 0
-																)
-															) {
-																if (inOrNearComposition(e)) {
-																	return;
-																}
-
-																// Uses keyCode '13' for Enter key for chinese/japanese keyboards.
-																//
-																// Depending on the user's settings, it will send the message
-																// either when Enter is pressed or when Ctrl+Enter is pressed.
-																const enterPressed =
-																	($settings?.ctrlEnterToSend ?? false)
-																		? (e.key === 'Enter' || e.keyCode === 13) && isCtrlPressed
-																		: (e.key === 'Enter' || e.keyCode === 13) && !e.shiftKey;
-
-																if (enterPressed) {
-																	e.preventDefault();
-																	dispatchSubmitIfAllowed();
-																}
+														if (
+															!$mobile ||
+															!(
+																'ontouchstart' in window ||
+																navigator.maxTouchPoints > 0 ||
+																navigator.msMaxTouchPoints > 0
+															)
+														) {
+															if (inOrNearComposition(e)) {
+																return;
 															}
-														}
 
-														if (e.key === 'Escape') {
-															selectedToolIds = [];
-															selectedFilterIds = [];
+															// Uses keyCode '13' for Enter key for chinese/japanese keyboards.
+															//
+															// Depending on the user's settings, it will send the message
+															// either when Enter is pressed or when Ctrl+Enter is pressed.
+															const enterPressed =
+																($settings?.ctrlEnterToSend ?? false)
+																	? (e.key === 'Enter' || e.keyCode === 13) && isCtrlPressed
+																	: (e.key === 'Enter' || e.keyCode === 13) && !e.shiftKey;
 
-															webSearchEnabled = false;
-															codeInterpreterEnabled = false;
+															if (enterPressed) {
+																e.preventDefault();
+																dispatchSubmitIfAllowed();
+															}
 														}
 													}}
 													on:paste={async (e) => {
@@ -1622,7 +873,7 @@
 																				}
 																			);
 
-																			await uploadFileHandler(file, true, { context: 'full' });
+																			await uploadFileHandler(file);
 																		}
 																	}
 																} else {
@@ -1651,12 +902,7 @@
 										{screenCaptureHandler}
 										{inputFilesHandler}
 										uploadFilesHandler={() => {
-											filesInputElement.accept =
-												fileUploadCapableModels.length === activeSelectedModels.length &&
-												($_user?.role === 'admin' ||
-													($_user?.permissions?.chat?.file_upload ?? true))
-													? ''
-													: 'image/*';
+											filesInputElement.accept = isImageModel ? 'image/*' : '';
 											filesInputElement.click();
 										}}
 										onClose={async () => {
@@ -1674,179 +920,6 @@
 										</div>
 									</InputMenu>
 
-									{#if showWebSearchButton || showCodeInterpreterButton || showToolsButton || (toggleFilters && toggleFilters.length > 0)}
-										<div
-											class="flex self-center w-[1px] h-4 mx-1 bg-gray-200/50 dark:bg-gray-800/50"
-										></div>
-
-										<IntegrationsMenu
-											{selectedModels}
-											{toggleFilters}
-											{showWebSearchButton}
-											{showCodeInterpreterButton}
-											bind:selectedToolIds
-											bind:selectedFilterIds
-											bind:webSearchEnabled
-											bind:codeInterpreterEnabled
-											closeOnOutsideClick={integrationsMenuCloseOnOutsideClick}
-											onShowValves={(e) => {
-												const { type, id } = e;
-												selectedValvesType = type;
-												selectedValvesItemId = id;
-												showValvesModal = true;
-												integrationsMenuCloseOnOutsideClick = false;
-											}}
-											onClose={async () => {
-												await tick();
-
-												const chatInput = document.getElementById('chat-input');
-												chatInput?.focus();
-											}}
-										>
-											<div
-												id="integration-menu-button"
-												class="bg-transparent hover:bg-gray-100 text-gray-700 dark:text-white dark:hover:bg-gray-800 rounded-full size-8 flex justify-center items-center outline-hidden focus:outline-hidden"
-											>
-												<Component className="size-4.5" strokeWidth="1.5" />
-											</div>
-										</IntegrationsMenu>
-									{/if}
-
-									{#if selectedModelIds.length === 1}
-										{#if thinkingOptions.length > 0}
-											<div class="ml-1 flex gap-1.5">
-												<ThinkingModeSelector
-													bind:reasoningEffort
-													options={thinkingOptions}
-													modelId={selectedThinkingModelId}
-													defaultOption={thinkingDefault}
-												/>
-											</div>
-										{:else if selectedThinkingModelHasUserValves}
-											<div class="ml-1 flex gap-1.5">
-												<Tooltip content={$i18n.t('Valves')} placement="top">
-													<button
-														type="button"
-														id="model-valves-button"
-														class="bg-transparent hover:bg-gray-100 text-gray-700 dark:text-white dark:hover:bg-gray-800 rounded-full size-8 flex justify-center items-center outline-hidden focus:outline-hidden"
-														on:click={() => {
-															selectedValvesType = 'function';
-															selectedValvesItemId = selectedModelIds[0]?.split('.')[0];
-															showValvesModal = true;
-														}}
-													>
-														<Knobs className="size-4" strokeWidth="1.5" />
-													</button>
-												</Tooltip>
-											</div>
-										{/if}
-									{/if}
-
-									<div class="ml-1 flex gap-1.5">
-										{#if (selectedToolIds ?? []).length > 0}
-											<Tooltip
-												content={$i18n.t('{{COUNT}} Available Tools', {
-													COUNT: (selectedToolIds ?? []).length
-												})}
-											>
-												<button
-													class="translate-y-[0.5px] px-1 flex gap-1 items-center text-gray-600 dark:text-gray-300 hover:text-gray-700 dark:hover:text-gray-200 rounded-lg self-center transition"
-													aria-label="Available Tools"
-													type="button"
-													on:click={() => {
-														showTools = !showTools;
-													}}
-												>
-													<Wrench className="size-4" strokeWidth="1.75" />
-
-													<span class="text-sm">
-														{(selectedToolIds ?? []).length}
-													</span>
-												</button>
-											</Tooltip>
-										{/if}
-
-										{#each selectedFilterIds as filterId}
-											{@const filter = toggleFilters.find((f) => f.id === filterId)}
-											{#if filter}
-												<Tooltip content={filter?.name} placement="top">
-													<button
-														on:click|preventDefault={() => {
-															selectedFilterIds = selectedFilterIds.filter((id) => id !== filterId);
-														}}
-														type="button"
-														class="group p-[7px] flex gap-1.5 items-center text-sm rounded-full transition-colors duration-300 focus:outline-hidden max-w-full overflow-hidden {selectedFilterIds.includes(
-															filterId
-														)
-															? 'text-sky-500 dark:text-sky-300 bg-sky-50 hover:bg-sky-100 dark:bg-sky-400/10 dark:hover:bg-sky-600/10 border border-sky-200/40 dark:border-sky-500/20'
-															: 'bg-transparent text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800 '} capitalize"
-													>
-														{#if filter?.icon}
-															<div class="size-4 items-center flex justify-center">
-																<img
-																	src={filter.icon}
-																	class="size-3.5 {filter.icon.includes('data:image/svg')
-																		? 'dark:invert-[80%]'
-																		: ''}"
-																	style="fill: currentColor;"
-																	alt={filter.name}
-																/>
-															</div>
-														{:else}
-															<Sparkles className="size-4" strokeWidth="1.75" />
-														{/if}
-														<div class="hidden group-hover:block">
-															<XMark className="size-4" strokeWidth="1.75" />
-														</div>
-													</button>
-												</Tooltip>
-											{/if}
-										{/each}
-
-										{#if webSearchEnabled}
-											<Tooltip content={$i18n.t('Web Search')} placement="top">
-												<button
-													on:click|preventDefault={() => (webSearchEnabled = !webSearchEnabled)}
-													type="button"
-													class="group p-[7px] flex gap-1.5 items-center text-sm rounded-full transition-colors duration-300 focus:outline-hidden max-w-full overflow-hidden {webSearchEnabled ||
-													($settings?.webSearch ?? false) === 'always'
-														? ' text-sky-500 dark:text-sky-300 bg-sky-50 hover:bg-sky-100 dark:bg-sky-400/10 dark:hover:bg-sky-600/10 border border-sky-200/40 dark:border-sky-500/20'
-														: 'bg-transparent text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800 '}"
-												>
-													<GlobeAlt className="size-4" strokeWidth="1.75" />
-													<div class="hidden group-hover:block">
-														<XMark className="size-4" strokeWidth="1.75" />
-													</div>
-												</button>
-											</Tooltip>
-										{/if}
-
-										{#if codeInterpreterEnabled}
-											<Tooltip content={$i18n.t('Code Interpreter')} placement="top">
-												<button
-													aria-label={codeInterpreterEnabled
-														? $i18n.t('Disable Code Interpreter')
-														: $i18n.t('Enable Code Interpreter')}
-													aria-pressed={codeInterpreterEnabled}
-													on:click|preventDefault={() =>
-														(codeInterpreterEnabled = !codeInterpreterEnabled)}
-													type="button"
-													class=" group p-[7px] flex gap-1.5 items-center text-sm transition-colors duration-300 max-w-full overflow-hidden {codeInterpreterEnabled
-														? ' text-sky-500 dark:text-sky-300 bg-sky-50 hover:bg-sky-100 dark:bg-sky-400/10 dark:hover:bg-sky-700/10 border border-sky-200/40 dark:border-sky-500/20'
-														: 'bg-transparent text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800 '} {($settings?.highContrastMode ??
-													false)
-														? 'm-1'
-														: 'focus:outline-hidden rounded-full'}"
-												>
-													<Cloud className="size-3.5" strokeWidth="2" />
-
-													<div class="hidden group-hover:block">
-														<XMark className="size-4" strokeWidth="1.75" />
-													</div>
-												</button>
-											</Tooltip>
-										{/if}
-									</div>
 								</div>
 
 								<div class="self-end flex space-x-1 mr-1 shrink-0 gap-[0.5px]">
@@ -1877,28 +950,11 @@
 											</Tooltip>
 										</div>
 									{:else}
-										{#if !history?.currentId || history.messages[history.currentId]?.done == true}
-											<!-- Terminal Server Selector -->
-											{#if ($terminalServers ?? []).length > 0 || ($settings?.terminalServers ?? []).some((s) => s.url)}
-												<TerminalMenu bind:show={showTerminalMenu} />
-											{/if}
-
-											<TokenArc
-												usedTokens={totalEstimatedTokens}
-												maxTokens={contextLimits.max}
-												recommendedTokens={contextLimits.recommended}
-											/>
-										{/if}
-
 										<div class=" flex items-center">
 											<Tooltip
-												content={overContextWarning
-													? $i18n.t('context exceeds limit')
-													: files.length > 0 && !hasPromptText
-														? $i18n.t('Please enter a prompt to accompany your files')
-														: uploadPending
-															? $i18n.t('Waiting for upload...')
-															: $i18n.t('Send message')}
+												content={uploadPending
+													? $i18n.t('Waiting for upload...')
+													: $i18n.t('Send message')}
 											>
 												<button
 													id="send-message-button"

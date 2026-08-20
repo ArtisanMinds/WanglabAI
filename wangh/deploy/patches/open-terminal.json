@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "source": "open-terminal",
+  "repository": "https://github.com/open-webui/open-terminal.git",
+  "upstream_commit": "c6c2b8274142841184a4287be9b1a62c7ef423a4",
+  "version": "0.11.35",
+  "patch_level": "wanglab-1",
+  "patch_sha256": "1da4e6823f7de2bada67727c34845166bbedd6695ba82831b7ca9595d7d06505",
+  "source_fingerprint": "30225edb76093df518ceaae57d4ba2e98a386a52edbe26a246bbc02926c3268f",
+  "files": [
+    ".github/workflows/docker.yml",
+    ".github/workflows/release.yml",
+    "Dockerfile.wanglab",
+    "README.md"
+  ]
+}

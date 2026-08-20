@@ -11,7 +11,7 @@
 	import { goto } from '$app/navigation';
 	const i18n = getContext('i18n');
 
-	import { WEBUI_NAME, config, models as _models, settings, user } from '$lib/stores';
+	import { WEBUI_NAME, models as _models, settings, user } from '$lib/stores';
 	import { WEBUI_API_BASE_URL, WEBUI_BASE_URL } from '$lib/constants';
 	import {
 		createNewModel,
@@ -120,12 +120,7 @@
 			getModelList();
 		}
 
-		await _models.set(
-			await getModels(
-				localStorage.token,
-				$config?.features?.enable_direct_connections && ($settings?.directConnections ?? null)
-			)
-		);
+		await _models.set(await getModels(localStorage.token));
 	};
 
 	const cloneModelHandler = async (model) => {
@@ -159,12 +154,7 @@
 			getModelList();
 		}
 
-		await _models.set(
-			await getModels(
-				localStorage.token,
-				$config?.features?.enable_direct_connections && ($settings?.directConnections ?? null)
-			)
-		);
+		await _models.set(await getModels(localStorage.token));
 	};
 
 	const copyLinkHandler = async (model) => {
@@ -302,12 +292,7 @@
 						}
 					}
 
-					await _models.set(
-						await getModels(
-							localStorage.token,
-							$config?.features?.enable_direct_connections && ($settings?.directConnections ?? null)
-						)
-					);
+					await _models.set(await getModels(localStorage.token));
 
 					page = 1;
 					getModelList();
@@ -583,11 +568,7 @@
 																	on:change={async () => {
 																		toggleModelById(localStorage.token, model.id);
 																		_models.set(
-																			await getModels(
-																				localStorage.token,
-																				$config?.features?.enable_direct_connections &&
-																					($settings?.directConnections ?? null)
-																			)
+																			await getModels(localStorage.token)
 																		);
 																	}}
 																/>

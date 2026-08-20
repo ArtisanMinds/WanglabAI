@@ -14,6 +14,10 @@ from open_webui.env import (
     AIOHTTP_CLIENT_TIMEOUT,
 )
 from open_webui.utils.credit.usage import CreditDeduct
+from open_webui.utils.new_api_billing import (
+    extract_new_api_request_id,
+    resolve_new_api_usage,
+)
 from open_webui.utils.anthropic_replay import strip_anthropic_private_fields
 from open_webui.utils.misc import (
     cleanup_response,
@@ -103,6 +107,7 @@ async def generate_chat_completion(
 
         if "text/event-stream" in response.headers.get("Content-Type", ""):
             streaming = True
+            provider_request_id = extract_new_api_request_id(response.headers)
             return StreamingResponse(
                 stream_wrapper(
                     user,
@@ -111,6 +116,14 @@ async def generate_chat_completion(
                     response,
                     session,
                     stream_chunks_handler,
+                    billing_base_url=url,
+                    billing_api_key=key,
+                    provider_request_id=provider_request_id,
+                    credit_idempotency_key=(
+                        f"provider:{provider_request_id}"
+                        if provider_request_id
+                        else None
+                    ),
                 ),
                 status_code=response.status,
                 headers=dict(response.headers),
@@ -126,11 +139,26 @@ async def generate_chat_completion(
                 return JSONResponse(status_code=response.status, content=response_data)
             return PlainTextResponse(status_code=response.status, content=response_data)
 
+        provider_request_id = extract_new_api_request_id(response.headers)
+        if provider_request_id and isinstance(response_data, dict):
+            enriched, _record = await resolve_new_api_usage(
+                response_data.get("usage"),
+                base_url=url,
+                api_key=key,
+                headers=response.headers,
+                request_id=provider_request_id,
+                session=session,
+            )
+            response_data["usage"] = enriched
+
         with CreditDeduct(
             user=user,
             model_id=model_id,
             body=form_data,
             is_stream=False,
+            idempotency_key=(
+                f"provider:{provider_request_id}" if provider_request_id else None
+            ),
         ) as credit_deduct:
             credit_deduct.run(response=response_data)
             return credit_deduct.add_usage_to_resp(response_data)

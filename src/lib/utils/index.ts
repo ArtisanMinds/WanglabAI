@@ -1,4 +1,3 @@
-import type { Writable } from 'svelte/store';
 import { v4 as uuidv4 } from 'uuid';
 import sha256 from 'js-sha256';
 import { WEBUI_BASE_URL } from '$lib/constants';
@@ -13,8 +12,6 @@ dayjs.extend(relativeTime);
 dayjs.extend(isToday);
 dayjs.extend(isYesterday);
 dayjs.extend(localizedFormat);
-
-import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.mjs?url';
 
 import { marked } from 'marked';
 import markedExtension from '$lib/utils/marked/extension';
@@ -920,20 +917,6 @@ export const blobToFile = (blob, fileName) => {
 	return file;
 };
 
-export const getPromptVariables = (user_name, user_location, user_email = '') => {
-	return {
-		'{{USER_NAME}}': user_name,
-		'{{USER_EMAIL}}': user_email || 'Unknown',
-		'{{USER_LOCATION}}': user_location || 'Unknown',
-		'{{CURRENT_DATETIME}}': getCurrentDateTime(),
-		'{{CURRENT_DATE}}': getFormattedDate(),
-		'{{CURRENT_TIME}}': getFormattedTime(),
-		'{{CURRENT_WEEKDAY}}': getWeekday(),
-		'{{CURRENT_TIMEZONE}}': getUserTimezone(),
-		'{{USER_LANGUAGE}}': localStorage.getItem('locale') || 'en-US'
-	};
-};
-
 /**
  * This function is used to replace placeholders in a template string with the provided prompt.
  * The placeholders can be in the following formats:
@@ -1161,129 +1144,6 @@ export const getLineCount = (text) => {
 	return text ? text.split('\n').length : 0;
 };
 
-// Helper function to recursively resolve OpenAPI schema into JSON schema format
-function resolveSchema(schemaRef, components, resolvedSchemas = new Set()) {
-	if (!schemaRef) return {};
-
-	if (schemaRef['$ref']) {
-		const refPath = schemaRef['$ref'];
-		const schemaName = refPath.split('/').pop();
-
-		if (resolvedSchemas.has(schemaName)) {
-			// Avoid infinite recursion on circular references
-			return {};
-		}
-		resolvedSchemas.add(schemaName);
-		const referencedSchema = components.schemas[schemaName];
-		return resolveSchema(referencedSchema, components, resolvedSchemas);
-	}
-
-	if (schemaRef.type) {
-		const schemaObj = { type: schemaRef.type };
-
-		if (schemaRef.description) {
-			schemaObj.description = schemaRef.description;
-		}
-
-		switch (schemaRef.type) {
-			case 'object':
-				schemaObj.properties = {};
-				schemaObj.required = schemaRef.required || [];
-				for (const [propName, propSchema] of Object.entries(schemaRef.properties || {})) {
-					schemaObj.properties[propName] = resolveSchema(propSchema, components);
-				}
-				break;
-
-			case 'array':
-				schemaObj.items = resolveSchema(schemaRef.items, components);
-				break;
-
-			default:
-				// for primitive types (string, integer, etc.), just use as is
-				break;
-		}
-		return schemaObj;
-	}
-
-	// fallback for schemas without explicit type
-	return {};
-}
-
-// Main conversion function
-export const convertOpenApiToToolPayload = (openApiSpec) => {
-	const toolPayload = [];
-
-	// Guard against invalid or non-OpenAPI specs (e.g., MCP-style configs)
-	if (!openApiSpec || !openApiSpec.paths) {
-		return toolPayload;
-	}
-
-	for (const [path, methods] of Object.entries(openApiSpec.paths)) {
-		for (const [method, operation] of Object.entries(methods)) {
-			if (operation?.operationId) {
-				const tool = {
-					name: operation.operationId,
-					description: operation.description || operation.summary || 'No description available.',
-					parameters: {
-						type: 'object',
-						properties: {},
-						required: []
-					}
-				};
-
-				// Extract path and query parameters
-				if (operation.parameters) {
-					operation.parameters.forEach((param) => {
-						const paramName = param?.name;
-						if (!paramName) return;
-						const paramSchema = param?.schema ?? {};
-						let description = paramSchema.description || param.description || '';
-						if (paramSchema.enum && Array.isArray(paramSchema.enum)) {
-							description += `. Possible values: ${paramSchema.enum.join(', ')}`;
-						}
-						tool.parameters.properties[paramName] = {
-							type: paramSchema.type,
-							description: description
-						};
-
-						if (param.required) {
-							tool.parameters.required.push(paramName);
-						}
-					});
-				}
-
-				// Extract and recursively resolve requestBody if available
-				if (operation.requestBody) {
-					const content = operation.requestBody.content;
-					if (content && content['application/json']) {
-						const requestSchema = content['application/json'].schema;
-						const resolvedRequestSchema = resolveSchema(requestSchema, openApiSpec.components);
-
-						if (resolvedRequestSchema.properties) {
-							tool.parameters.properties = {
-								...tool.parameters.properties,
-								...resolvedRequestSchema.properties
-							};
-
-							if (resolvedRequestSchema.required) {
-								tool.parameters.required = [
-									...new Set([...tool.parameters.required, ...resolvedRequestSchema.required])
-								];
-							}
-						} else if (resolvedRequestSchema.type === 'array') {
-							tool.parameters = resolvedRequestSchema; // special case when root schema is an array
-						}
-					}
-				}
-
-				toolPayload.push(tool);
-			}
-		}
-	}
-
-	return toolPayload;
-};
-
 export const slugify = (str: string): string => {
 	return (
 		str
@@ -1431,180 +1291,6 @@ export const parseJsonValue = (value: string): any => {
 	}
 
 	return value;
-};
-
-type ReadableStreamWithAsyncIterator<T> = ReadableStream<T> & {
-	[Symbol.asyncIterator]?: () => AsyncIterableIterator<T>;
-};
-
-function ensureReadableStreamAsyncIterator() {
-	if (typeof ReadableStream === 'undefined') {
-		return;
-	}
-
-	const prototype = ReadableStream.prototype as ReadableStreamWithAsyncIterator<unknown>;
-	if (prototype[Symbol.asyncIterator]) {
-		return;
-	}
-
-	Object.defineProperty(prototype, Symbol.asyncIterator, {
-		value: async function* (this: ReadableStream<unknown>) {
-			const reader = this.getReader();
-			try {
-				while (true) {
-					const { done, value } = await reader.read();
-					if (done) {
-						return;
-					}
-					yield value;
-				}
-			} finally {
-				reader.releaseLock();
-			}
-		},
-		configurable: true,
-		writable: true
-	});
-}
-
-async function ensurePDFjsLoaded() {
-	ensureReadableStreamAsyncIterator();
-	if (!window.pdfjsLib) {
-		const pdfjs = await import('pdfjs-dist');
-		pdfjs.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
-		if (!window.pdfjsLib) {
-			throw new Error('pdfjsLib is required for PDF extraction');
-		}
-	}
-	return window.pdfjsLib;
-}
-
-export const extractContentFromFile = async (file: File) => {
-	// Known text file extensions for extra fallback
-	const textExtensions = [
-		'.txt',
-		'.md',
-		'.csv',
-		'.json',
-		'.js',
-		'.ts',
-		'.css',
-		'.html',
-		'.xml',
-		'.yaml',
-		'.yml',
-		'.rtf'
-	];
-
-	function getExtension(filename: string) {
-		const dot = filename.lastIndexOf('.');
-		return dot === -1 ? '' : filename.substr(dot).toLowerCase();
-	}
-
-	// Uses pdfjs to extract text from PDF
-	async function extractPdfText(file: File) {
-		const pdfjsLib = await ensurePDFjsLoaded();
-		const arrayBuffer = await file.arrayBuffer();
-		const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
-		let allText = '';
-		for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
-			const page = await pdf.getPage(pageNum);
-			const content = await page.getTextContent();
-			const strings = content.items.map((item: any) => item.str);
-			allText += strings.join(' ') + '\n';
-		}
-		return allText;
-	}
-
-	// Reads file as text using FileReader
-	function readAsText(file: File) {
-		return new Promise((resolve, reject) => {
-			const reader = new FileReader();
-			reader.onload = () => resolve(reader.result);
-			reader.onerror = reject;
-			reader.readAsText(file);
-		});
-	}
-
-	function parseDocxXmlText(xml: string) {
-		const parser = new DOMParser();
-		const doc = parser.parseFromString(xml, 'application/xml');
-		const paragraphs = Array.from(doc.getElementsByTagNameNS('*', 'p'))
-			.map((paragraph) =>
-				Array.from(paragraph.getElementsByTagNameNS('*', 't'))
-					.map((node) => node.textContent ?? '')
-					.join('')
-					.trim()
-			)
-			.filter(Boolean);
-		return paragraphs.join('\n\n').trim();
-	}
-
-	async function extractDocxTextFromZip(arrayBuffer: ArrayBuffer) {
-		const { default: JSZip } = await import('jszip');
-		const zip = await JSZip.loadAsync(arrayBuffer);
-		const relevantEntries = Object.keys(zip.files).filter((name) =>
-			/^word\/(document|header\d*|footer\d*|footnotes|endnotes|comments)\.xml$/.test(name)
-		);
-
-		const sections = await Promise.all(
-			relevantEntries.map(async (name) => {
-				const entry = zip.file(name);
-				if (!entry) return '';
-				const xml = await entry.async('text');
-				return parseDocxXmlText(xml);
-			})
-		);
-
-		return sections.filter(Boolean).join('\n\n').trim();
-	}
-
-	async function extractDocxText(file: File) {
-		const arrayBuffer = await file.arrayBuffer();
-		try {
-			const { default: mammoth } = await import('mammoth');
-			const result = await mammoth.extractRawText({ arrayBuffer });
-			const text = result.value?.trim?.() ? result.value : '';
-			if (text) {
-				return text;
-			}
-		} catch {}
-
-		const fallbackText = await extractDocxTextFromZip(arrayBuffer);
-		if (fallbackText) {
-			return fallbackText;
-		}
-
-		throw new Error(`Unsupported or unreadable DOCX file: ${file.name}`);
-	}
-
-	const type = file.type || '';
-	const ext = getExtension(file.name);
-
-	// PDF check
-	if (type === 'application/pdf' || ext === '.pdf') {
-		return await extractPdfText(file);
-	}
-
-	// DOCX check
-	if (
-		type === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
-		ext === '.docx'
-	) {
-		return await extractDocxText(file);
-	}
-
-	// Text check (plain or common text-based)
-	if (type.startsWith('text/') || textExtensions.includes(ext)) {
-		return await readAsText(file);
-	}
-
-	// Fallback: try to read as text, if decodable
-	try {
-		return await readAsText(file);
-	} catch (err) {
-		throw new Error('Unsupported or non-text file type: ' + (file.name || type));
-	}
 };
 
 export const getAge = (birthDate) => {
@@ -1790,21 +1476,4 @@ export const parseFrontmatter = (content) => {
 
 export const formatSkillName = (name) => {
 	return name.replace(/[-_]/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
-};
-
-/**
- * Open the file browser panel to display a specific file.
- * Used by both the direct tool execution path (client-side) and the
- * backend event path (server-side) so behaviour is consistent.
- *
- * Stores are passed in by the caller to keep this utility pure.
- */
-export const displayFileHandler = (
-	path: string,
-	stores: { showControls: Writable<boolean>; showFileNavPath: Writable<string | null> }
-) => {
-	if (path) {
-		stores.showControls.set(true);
-		stores.showFileNavPath.set(path);
-	}
 };

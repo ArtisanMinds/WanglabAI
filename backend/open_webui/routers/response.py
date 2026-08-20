@@ -7,6 +7,7 @@ import hashlib
 import re
 from copy import deepcopy
 from typing import Optional
+from urllib.parse import urlsplit, urlunsplit
 
 import aiohttp
 from fastapi import Request
@@ -19,6 +20,11 @@ from open_webui.env import (
     WEBUI_SECRET_KEY,
 )
 from open_webui.utils.credit.usage import CreditDeduct
+from open_webui.utils.new_api_billing import (
+    extract_new_api_request_id,
+    resolve_new_api_usage,
+    settle_credit_deduct_from_new_api,
+)
 from open_webui.utils.misc import (
     cleanup_response,
 )
@@ -32,10 +38,14 @@ log = logging.getLogger(__name__)
 
 
 def _normalize_responses_base_url(url: str) -> str:
-    base = (url or "").strip().rstrip("/")
-    if not base or base.endswith("/v1"):
+    base = (url or "").strip()
+    if not base:
         return base
-    return f"{base}/v1"
+    parts = urlsplit(base)
+    path = parts.path.rstrip("/")
+    if not path.endswith("/v1"):
+        path = f"{path}/v1" if path else "/v1"
+    return urlunsplit((parts.scheme, parts.netloc, path, parts.query, parts.fragment)).rstrip("/")
 
 
 def _is_gpt_5_6(model: str) -> bool:
@@ -307,17 +317,31 @@ async def generate_chat_completion(
 
         if "text/event-stream" in response.headers.get("Content-Type", ""):
             streaming = True
+            request_id = extract_new_api_request_id(response.headers)
 
             async def _stream_gen():
                 try:
                     with CreditDeduct(
-                        user=user, model_id=model_id, body=form_data, is_stream=True
+                        user=user,
+                        model_id=model_id,
+                        body=form_data,
+                        is_stream=True,
+                        idempotency_key=(
+                            f"provider:{request_id}" if request_id else None
+                        ),
                     ) as credit_deduct:
                         async for chunk in responses_stream_to_chat_completions(
                             response, model_id
                         ):
                             credit_deduct.run(response=chunk)
                             yield chunk
+                        await settle_credit_deduct_from_new_api(
+                            credit_deduct,
+                            base_url=url,
+                            api_key=key,
+                            headers=response.headers,
+                            session=session,
+                        )
                         yield credit_deduct.usage_message.encode()
                 finally:
                     response.close()
@@ -345,11 +369,24 @@ async def generate_chat_completion(
             response_data, model_id=model_id
         )
 
+        request_id = extract_new_api_request_id(response.headers)
+        if request_id:
+            enriched, _record = await resolve_new_api_usage(
+                openai_response.get("usage"),
+                base_url=url,
+                api_key=key,
+                headers=response.headers,
+                request_id=request_id,
+                session=session,
+            )
+            openai_response["usage"] = enriched
+
         with CreditDeduct(
             user=user,
             model_id=model_id,
             body=form_data,
             is_stream=False,
+            idempotency_key=(f"provider:{request_id}" if request_id else None),
         ) as credit_deduct:
             credit_deduct.run(response=openai_response)
             return credit_deduct.add_usage_to_resp(openai_response)

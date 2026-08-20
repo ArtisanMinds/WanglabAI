@@ -19,14 +19,109 @@ export type AgentUsage = {
 	output_tokens: number;
 	reasoning_tokens: number;
 	total_tokens: number;
-	[key: string]: number;
+	input_tokens?: number;
+	prompt_tokens?: number;
+	completion_tokens?: number;
+	cache_hit_ratio?: number;
+	time_to_first_token_ms?: number;
+	first_token_ms?: number;
+	tokens_per_second?: number;
+	llm_time_ms?: number;
+	tool_time_ms?: number;
+	agent_turns?: number;
+	agent_steps?: number;
+	cost?: number;
+	total_cost?: number;
+	input_cost?: number;
+	output_cost?: number;
+	prompt_cost?: number;
+	completion_cost?: number;
+	total_price?: number;
+	cost_in_usd_ticks?: number;
+	[key: string]: number | undefined;
+};
+
+export type DshTokenUsageProjection = {
+	uncachedInputTokens: number;
+	cacheReadTokens: number;
+	cacheWriteTokens: number;
+	outputTokens: number;
+	/** Informational only: included in outputTokens, never added to totals. */
+	reasoningTokens?: number;
+};
+
+export type DshSessionStatsProjection = {
+	turns: number;
+	steps: number;
+	llmMs: number;
+	toolMs: number;
+	ttftMs: number;
+	ttftSteps: number;
+	decodeMs: number;
+	decodeTokens: number;
+};
+
+export type DshContextPressureProjection = {
+	contextWindow?: number;
+	pressureTokens?: number;
+	projectedTokens?: number;
+};
+
+export type DshContextBreakdownProjection = {
+	systemTokens: number;
+	toolsTokens: number;
+	messageTokens: number;
+};
+
+export type DshSubagentTimingProjection = {
+	settledMs: number;
+	active?: {
+		since: number;
+		through: number;
+	};
+};
+
+export type DshSessionProjections = {
+	tokenUsage?: DshTokenUsageProjection;
+	sessionStats?: DshSessionStatsProjection;
+	contextPressure?: DshContextPressureProjection;
+	contextBreakdown?: DshContextBreakdownProjection;
+	subagentTiming?: DshSubagentTimingProjection;
+	[key: string]: unknown;
+};
+
+export type DshSubagentCatalogEntry = {
+	kind: 'child' | 'diagnostic' | (string & {});
+	id: string;
+	activity?: 'running' | 'inactive' | (string & {});
+	hasChildren?: boolean;
+	mode?: 'one-shot' | 'continuable' | (string & {});
+	label?: string;
+	reason?: string;
+	projections?: DshSessionProjections;
+	projections_as_of_seq?: number;
+};
+
+export type DshSubagentCatalog = {
+	parent_session_id: string;
+	parent_available: boolean;
+	entries: DshSubagentCatalogEntry[];
+	refreshed_at: number;
+};
+
+export type AgentSessionHarness = {
+	session_id: string;
+	projections: DshSessionProjections;
+	projection_seqs: Record<string, number>;
+	subagents?: DshSubagentCatalog;
 };
 
 export type AgentRun = {
 	id: string;
 	session_id: string;
 	user_id?: string;
-	chat_id: string;
+	chat_id: string | null;
+	harness_session_id: string;
 	message_id: string;
 	parent_run_id: string | null;
 	model_id: string;
@@ -53,13 +148,15 @@ export type AgentRunDetails = AgentRun & {
 export type AgentSession = {
 	id: string;
 	user_id?: string;
-	chat_id: string;
+	chat_id: string | null;
+	harness_session_id: string;
 	workspace_id: string | null;
 	model_id: string | null;
 	protocol: string;
 	status: string;
 	current_run_id: string | null;
 	last_event_seq: number;
+	harness?: AgentSessionHarness;
 	context_state?: Record<string, unknown>;
 	context_version: number;
 	context_source_seq: number;
@@ -71,7 +168,7 @@ export type AgentEvent = {
 	event_id: string;
 	session_id: string;
 	run_id: string;
-	chat_id: string;
+	chat_id: string | null;
 	message_id: string | null;
 	seq: number;
 	version: number;
@@ -80,7 +177,7 @@ export type AgentEvent = {
 	step: number | null;
 	data: unknown;
 	source_event_seqs: number[];
-	surface_op: string | null;
+	surface_op: string | Record<string, unknown> | null;
 	ignorable: boolean;
 	created_at: number;
 };
@@ -102,6 +199,16 @@ export type AgentJob = {
 	result?: Record<string, unknown> | unknown[] | string | null;
 	error: Record<string, unknown> | string | null;
 	resource_limits?: Record<string, unknown>;
+	dsh_job?: {
+		id: string;
+		kind?: string;
+		label?: string;
+		status: string;
+		detail?: unknown;
+		startedAt?: number;
+		finishedAt?: number;
+		[key: string]: unknown;
+	};
 	started_at: number;
 	heartbeat_at: number;
 	updated_at: number;
@@ -119,7 +226,7 @@ export type AgentWorkspaceLimits = {
 
 export type AgentWorkspace = {
 	id: string;
-	project_id: number;
+	project_id: number | null;
 	used_bytes: number;
 	quota_bytes: number;
 	available_bytes: number;
@@ -133,18 +240,26 @@ export type AgentWorkspace = {
 	limits: AgentWorkspaceLimits;
 };
 
+export type AgentRuntimeStatus = {
+	state: 'idle' | 'available' | 'busy' | 'congested' | 'unavailable';
+	active_workspaces: number;
+	queued: number;
+	delayed: number;
+	waiting: number;
+	capacity: number;
+	cpu_demand_ratio: number;
+	memory_reservation_ratio: number;
+	shared_cpu_cores: number;
+	shared_memory_bytes: number;
+	user_cpu_limit: number;
+	user_memory_limit_bytes: number;
+	updated_at: number | null;
+};
+
 export type AgentEventPage = {
 	items: AgentEvent[];
 	next_seq: number;
 	has_more: boolean;
-};
-
-export type AgentPanelPage = {
-	session: AgentSession | null;
-	runs: AgentRun[];
-	selected_run: AgentRunDetails | null;
-	jobs: AgentJob[];
-	events: AgentEventPage;
 };
 
 export class AgentApiError extends Error {
@@ -168,6 +283,7 @@ export class AgentApiError extends Error {
 type RequestOptions = {
 	method?: 'GET' | 'POST';
 	signal?: AbortSignal;
+	body?: unknown;
 };
 
 const request = async <T>(
@@ -180,8 +296,10 @@ const request = async <T>(
 		signal: options.signal,
 		headers: {
 			Accept: 'application/json',
-			Authorization: `Bearer ${token}`
-		}
+			Authorization: `Bearer ${token}`,
+			...(options.body === undefined ? {} : { 'Content-Type': 'application/json' })
+		},
+		...(options.body === undefined ? {} : { body: JSON.stringify(options.body) })
 	});
 
 	if (!response.ok) {
@@ -209,31 +327,6 @@ export const getAgentRuns = async (
 		signal: options.signal
 	});
 	return response.items;
-};
-
-export const getAgentPanel = (
-	token: string,
-	options: {
-		chatId: string;
-		selectedRunId?: string;
-		eventAfterSeq?: number;
-		eventTail?: boolean;
-		eventLimit?: number;
-		runLimit?: number;
-		jobLimit?: number;
-		signal?: AbortSignal;
-	}
-): Promise<AgentPanelPage> => {
-	const search = new URLSearchParams({
-		chat_id: options.chatId,
-		event_after_seq: String(options.eventAfterSeq ?? -1),
-		event_tail: String(options.eventTail ?? false),
-		event_limit: String(options.eventLimit ?? 500),
-		run_limit: String(options.runLimit ?? 12),
-		job_limit: String(options.jobLimit ?? 25)
-	});
-	if (options.selectedRunId) search.set('selected_run_id', options.selectedRunId);
-	return request(token, `/panel?${search.toString()}`, { signal: options.signal });
 };
 
 export const getAgentWorkspace = (token: string, signal?: AbortSignal): Promise<AgentWorkspace> =>
@@ -265,6 +358,19 @@ export const cancelAgentRun = (
 	signal?: AbortSignal
 ): Promise<AgentRun> =>
 	request(token, `/runs/${encodeURIComponent(runId)}/cancel`, { method: 'POST', signal });
+
+export const respondAgentInteraction = (
+	token: string,
+	runId: string,
+	rpcId: string,
+	value: Record<string, unknown>,
+	signal?: AbortSignal
+): Promise<Record<string, unknown>> =>
+	request(
+		token,
+		`/runs/${encodeURIComponent(runId)}/interactions/${encodeURIComponent(rpcId)}/respond`,
+		{ method: 'POST', body: { value }, signal }
+	);
 
 export const getAgentSession = async (
 	token: string,

@@ -21,6 +21,7 @@ from open_webui.models.chats import (
 )
 from open_webui.models.tags import TagModel, Tags
 from open_webui.models.folders import Folders
+from open_webui.models.projects import ProjectsTable
 from open_webui.internal.db import get_session
 
 from open_webui.config import ENABLE_ADMIN_CHAT_ACCESS, ENABLE_ADMIN_EXPORT
@@ -33,12 +34,231 @@ from open_webui.utils.auth import get_admin_user, get_verified_user
 from open_webui.utils.access_control import has_permission
 
 log = logging.getLogger(__name__)
+Projects = ProjectsTable()
 
 router = APIRouter()
 
-BRANCH_FILE_TYPES = {"doc", "text", "file", "folder", "collection", "chat"}
+
+async def _verify_project_access(project_id: Optional[int], user_id: str, db: Session) -> None:
+    if project_id is None:
+        return
+    if Projects.get_project_by_id(project_id, user_id, db=db) is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="WanglabAI project not found",
+        )
+
+
+async def _sync_chat_project_session(
+    chat_id: str, user_id: str, project_id: Optional[int], db: Session
+) -> None:
+    try:
+        from open_webui.models.agents import Agents
+
+        session = Agents.get_session_by_chat(chat_id, user_id, db=db)
+        if session is not None:
+            Agents.bind_session_to_project(
+                session.id, user_id=user_id, project_id=project_id, db=db
+            )
+    except Exception:
+        log.warning(
+            "Could not sync WanglabAI chat project to runtime session",
+            exc_info=True,
+        )
+
+
+
 BRANCH_NUMBER_SUFFIX = re.compile(r"\s+-\s+\((\d+)\)$")
 LEGACY_BRANCH_SUFFIX = re.compile(r"\s+-\s+(?:branch|分支)$", re.IGNORECASE)
+
+
+def _is_harness_attachment(value: object) -> bool:
+    if not isinstance(value, dict):
+        return False
+    attachment_type = value.get("type")
+    if attachment_type == "workspace_file":
+        return isinstance(value.get("path"), str) and bool(value["path"].strip())
+    content_type = str(value.get("content_type") or "").lower()
+    return attachment_type == "image" or (
+        attachment_type == "file" and content_type.startswith("image/")
+    )
+
+
+def _normalize_attachments(value: object) -> list[dict]:
+    if not isinstance(value, list):
+        return []
+    attachments = []
+    seen = set()
+    for item in value:
+        if not _is_harness_attachment(item):
+            continue
+        serialized = json.dumps(item, sort_keys=True, ensure_ascii=False)
+        if serialized in seen:
+            continue
+        seen.add(serialized)
+        attachments.append(deepcopy(item))
+    return attachments
+
+
+def _normalize_message_attachments(message: object) -> None:
+    if not isinstance(message, dict) or "files" not in message:
+        return
+    attachments = _normalize_attachments(message.get("files"))
+    if attachments:
+        message["files"] = attachments
+    else:
+        message.pop("files", None)
+
+
+def _normalize_chat_payload(value: object) -> dict:
+    payload = deepcopy(value) if isinstance(value, dict) else {}
+
+    attachments = _normalize_attachments(payload.get("files"))
+    if attachments:
+        payload["files"] = attachments
+    else:
+        payload.pop("files", None)
+
+    history = payload.get("history")
+    messages = history.get("messages") if isinstance(history, dict) else None
+    if isinstance(messages, dict):
+        for message in messages.values():
+            _normalize_message_attachments(message)
+
+    flat_messages = payload.get("messages")
+    if isinstance(flat_messages, list):
+        for message in flat_messages:
+            _normalize_message_attachments(message)
+    return payload
+
+
+def _is_dsh_native_chat(
+    chat: object,
+    *,
+    user_id: Optional[str] = None,
+    db: Optional[Session] = None,
+) -> bool:
+    """Return whether DSH, rather than legacy chat JSON, owns this chat.
+
+    ``history`` is retained as a small sidebar compatibility projection for
+    native conversations.  Any operation that rebuilds or publishes that
+    projection must therefore fail closed when the explicit WangH marker or a
+    durable AgentSession is present.
+    """
+
+    payload = getattr(chat, "chat", None)
+    if isinstance(payload, dict):
+        if str(payload.get("wangh_surface") or "").strip().lower() == "dsh":
+            return True
+        for key in ("harness_session_id", "dsh_session_id"):
+            value = payload.get(key)
+            if isinstance(value, str) and value.strip():
+                return True
+
+    chat_id = getattr(chat, "id", None)
+    owner_id = user_id or getattr(chat, "user_id", None)
+    if not chat_id or not owner_id or db is None:
+        return False
+    try:
+        from open_webui.models.agents import Agents
+
+        return Agents.get_session_by_chat(str(chat_id), str(owner_id), db=db) is not None
+    except Exception:
+        # Ownership checks are security boundaries. If the runtime table is
+        # temporarily unavailable, refuse the legacy operation instead of
+        # risking a transcript fork or export through the fallback path.
+        log.warning("Could not inspect DSH session binding for chat %s", chat_id, exc_info=True)
+        return True
+
+
+def _reject_legacy_dsh_operation(
+    chat: object,
+    *,
+    operation: str,
+    user_id: Optional[str] = None,
+    db: Optional[Session] = None,
+) -> None:
+    if _is_dsh_native_chat(chat, user_id=user_id, db=db):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"Native WanglabAI conversations are managed by DSH; "
+                f"legacy chat {operation} is unavailable"
+            ),
+        )
+
+
+_LEGACY_PROJECTION_KEYS = frozenset(
+    {
+        "history",
+        "messages",
+        "params",
+        "task_ids",
+        "taskIds",
+        "selectionThreads",
+        "files",
+    }
+)
+
+
+def _reject_dsh_projection_update(
+    chat: object,
+    payload: object,
+    *,
+    user_id: Optional[str] = None,
+    db: Optional[Session] = None,
+) -> None:
+    """Reject writes that would make legacy JSON authoritative for DSH."""
+
+    if not _is_dsh_native_chat(chat, user_id=user_id, db=db):
+        return
+    if not isinstance(payload, dict):
+        return
+    changed = sorted(_LEGACY_PROJECTION_KEYS.intersection(payload.keys()))
+    if not changed:
+        return
+    raise HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail=(
+            "Native WanglabAI conversations keep transcript and usage in DSH; "
+            f"legacy fields cannot be updated ({', '.join(changed)})"
+        ),
+    )
+
+
+def _chat_response_payload(
+    chat: object,
+    *,
+    user_id: Optional[str] = None,
+    db: Optional[Session] = None,
+) -> dict:
+    """Project a chat for read-only consumers without leaking DSH transcript.
+
+    The legacy chat row is still used for title/folder/sidebar metadata. DSH
+    prompt text and usage live in its event store; returning the placeholder
+    history from a generic chat GET would make the old TXT/PDF/JSON exporters a
+    second transcript surface.
+    """
+
+    if hasattr(chat, "model_dump"):
+        model = chat.model_dump()
+    elif isinstance(chat, dict):
+        model = dict(chat)
+    else:
+        model = dict(vars(chat))
+    payload = model.get("chat")
+    if not _is_dsh_native_chat(chat, user_id=user_id, db=db) or not isinstance(payload, dict):
+        return model
+    projected = deepcopy(payload)
+    projected["history"] = {"messages": {}, "currentId": None}
+    projected["messages"] = []
+    projected["params"] = {}
+    projected.pop("taskIds", None)
+    projected.pop("task_ids", None)
+    projected.pop("selectionThreads", None)
+    projected.pop("files", None)
+    model["chat"] = projected
+    return model
 
 
 def _next_branch_title(
@@ -116,7 +336,7 @@ def _build_branch_history(
 
 
 def _append_branch_file(files: list[dict], seen: set[str], file: object) -> None:
-    if not isinstance(file, dict) or file.get("type") not in BRANCH_FILE_TYPES:
+    if not _is_harness_attachment(file):
         return
     serialized = json.dumps(file, sort_keys=True, ensure_ascii=False)
     if serialized in seen:
@@ -146,7 +366,7 @@ def _collect_branch_files(
         if not isinstance(message, dict):
             continue
         for file in message.get("files") or []:
-            if isinstance(file, dict) and file.get("type") in BRANCH_FILE_TYPES:
+            if _is_harness_attachment(file):
                 has_message_file_metadata = True
                 break
         if has_message_file_metadata:
@@ -208,7 +428,7 @@ def _build_branch_chat(
     payload["originalChatId"] = source_chat_id
     payload["branchPointMessageId"] = message_id_map[branch_point_message_id]
     payload.pop("messages", None)
-    return payload
+    return _normalize_chat_payload(payload)
 
 
 ############################
@@ -450,8 +670,19 @@ async def create_new_chat(
     db: Session = Depends(get_session),
 ):
     try:
-        chat = Chats.insert_new_chat(user.id, form_data, db=db)
+        await _verify_project_access(form_data.project_id, user.id, db)
+        chat = Chats.insert_new_chat(
+            user.id,
+            form_data.model_copy(
+                update={"chat": _normalize_chat_payload(form_data.chat)}
+            ),
+            db=db,
+        )
+        if chat:
+            await _sync_chat_project_session(chat.id, user.id, chat.project_id, db)
         return ChatResponse(**chat.model_dump())
+    except HTTPException:
+        raise
     except Exception as e:
         log.exception(e)
         raise HTTPException(
@@ -471,8 +702,24 @@ async def import_chats(
     db: Session = Depends(get_session),
 ):
     try:
-        chats = Chats.import_chats(user.id, form_data.chats, db=db)
+        # Imported chats may carry a WanglabAI project id. Resolve it against
+        # the importing user before writing any row; otherwise a crafted
+        # import could attach a chat to another tenant's project.
+        for item in form_data.chats:
+            await _verify_project_access(item.project_id, user.id, db)
+        chats = Chats.import_chats(
+            user.id,
+            [
+                item.model_copy(
+                    update={"chat": _normalize_chat_payload(item.chat)}
+                )
+                for item in form_data.chats
+            ],
+            db=db,
+        )
         return chats
+    except HTTPException:
+        raise
     except Exception as e:
         log.exception(e)
         raise HTTPException(
@@ -648,7 +895,16 @@ async def get_all_user_chats_in_db(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=ERROR_MESSAGES.ACCESS_PROHIBITED,
         )
-    return [ChatResponse(**chat.model_dump()) for chat in Chats.get_chats(db=db)]
+    return [
+        ChatResponse(
+            **_chat_response_payload(
+                chat,
+                user_id=getattr(chat, "user_id", None),
+                db=db,
+            )
+        )
+        for chat in Chats.get_chats(db=db)
+    ]
 
 
 ############################
@@ -798,6 +1054,12 @@ async def get_shared_chat_by_id(
         chat = Chats.get_chat_by_id(share_id, db=db)
 
     if chat:
+        _reject_legacy_dsh_operation(
+            chat,
+            operation="sharing",
+            user_id=getattr(chat, "user_id", None),
+            db=db,
+        )
         return ChatResponse(**chat.model_dump())
 
     else:
@@ -849,7 +1111,7 @@ async def get_chat_by_id(
     chat = Chats.get_chat_by_id_and_user_id(id, user.id, db=db)
 
     if chat:
-        return ChatResponse(**chat.model_dump())
+        return ChatResponse(**_chat_response_payload(chat, user_id=user.id, db=db))
 
     else:
         raise HTTPException(
@@ -871,14 +1133,70 @@ async def update_chat_by_id(
 ):
     chat = Chats.get_chat_by_id_and_user_id(id, user.id, db=db)
     if chat:
-        updated_chat = {**chat.chat, **form_data.chat}
-        chat = Chats.update_chat_by_id(id, updated_chat, db=db)
+        _reject_dsh_projection_update(
+            chat,
+            form_data.chat,
+            user_id=user.id,
+            db=db,
+        )
+        await _verify_project_access(form_data.project_id, user.id, db)
+        updated_chat = _normalize_chat_payload({**chat.chat, **form_data.chat})
+        update_project = "project_id" in form_data.model_fields_set
+        chat = Chats.update_chat_by_id(
+            id,
+            updated_chat,
+            project_id=form_data.project_id,
+            update_project=update_project,
+            db=db,
+        )
+        if chat and update_project:
+            await _sync_chat_project_session(chat.id, user.id, chat.project_id, db)
         return ChatResponse(**chat.model_dump())
     else:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=ERROR_MESSAGES.ACCESS_PROHIBITED,
         )
+
+
+class ChatProjectBindingForm(BaseModel):
+    project_id: Optional[int] = None
+
+
+@router.post("/{id}/project", response_model=Optional[ChatResponse])
+async def bind_chat_to_project(
+    id: str,
+    form_data: ChatProjectBindingForm,
+    user=Depends(get_verified_user),
+    db: Session = Depends(get_session),
+):
+    """Bind or unbind one owned chat to one owned WanglabAI project.
+
+    This explicit endpoint is used by the project manager. The existing chat
+    update endpoint remains compatible with older clients and delegates to
+    the same ownership and durable-session synchronization helpers.
+    """
+    chat = Chats.get_chat_by_id_and_user_id(id, user.id, db=db)
+    if chat is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=ERROR_MESSAGES.NOT_FOUND,
+        )
+    await _verify_project_access(form_data.project_id, user.id, db)
+    updated = Chats.update_chat_by_id(
+        id,
+        chat.chat,
+        project_id=form_data.project_id,
+        update_project=True,
+        db=db,
+    )
+    if updated is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=ERROR_MESSAGES.NOT_FOUND,
+        )
+    await _sync_chat_project_session(id, user.id, form_data.project_id, db)
+    return ChatResponse(**updated.model_dump())
 
 
 ############################
@@ -909,6 +1227,13 @@ async def update_chat_message_by_id(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=ERROR_MESSAGES.ACCESS_PROHIBITED,
         )
+
+    _reject_legacy_dsh_operation(
+        chat,
+        operation="message updates",
+        user_id=chat.user_id,
+        db=db,
+    )
 
     chat = Chats.upsert_message_to_chat_by_id_and_message_id(
         id,
@@ -972,6 +1297,13 @@ async def send_chat_message_event_by_id(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=ERROR_MESSAGES.ACCESS_PROHIBITED,
         )
+
+    _reject_legacy_dsh_operation(
+        chat,
+        operation="message events",
+        user_id=chat.user_id,
+        db=db,
+    )
 
     event_emitter = get_event_emitter(
         {
@@ -1099,6 +1431,17 @@ async def branch_chat_by_id(
             status_code=status.HTTP_401_UNAUTHORIZED, detail=ERROR_MESSAGES.DEFAULT()
         )
 
+    _reject_legacy_dsh_operation(
+        chat,
+        operation="branching",
+        user_id=user.id,
+        db=db,
+    )
+
+    # A branch inherits the source project's durable DSH context. Keep the
+    # binding only while the project is still owned and active.
+    await _verify_project_access(chat.project_id, user.id, db)
+
     branch_point_message_id = form_data.branch_point_message_id.strip()
     if not branch_point_message_id:
         raise HTTPException(
@@ -1130,6 +1473,7 @@ async def branch_chat_by_id(
                 meta=deepcopy(chat.meta or {}),
                 pinned=False,
                 folder_id=chat.folder_id,
+                project_id=chat.project_id,
             )
         ],
         db=db,
@@ -1160,12 +1504,20 @@ async def clone_chat_by_id(
 ):
     chat = Chats.get_chat_by_id_and_user_id(id, user.id, db=db)
     if chat:
+        _reject_legacy_dsh_operation(
+            chat,
+            operation="cloning",
+            user_id=user.id,
+            db=db,
+        )
+        await _verify_project_access(chat.project_id, user.id, db)
         updated_chat = {
             **chat.chat,
             "originalChatId": chat.id,
             "branchPointMessageId": chat.chat["history"]["currentId"],
             "title": form_data.title if form_data.title else f"Clone of {chat.title}",
         }
+        updated_chat = _normalize_chat_payload(updated_chat)
 
         chats = Chats.import_chats(
             user.id,
@@ -1176,6 +1528,7 @@ async def clone_chat_by_id(
                         "meta": chat.meta,
                         "pinned": chat.pinned,
                         "folder_id": chat.folder_id,
+                        "project_id": chat.project_id,
                     }
                 )
             ],
@@ -1212,12 +1565,19 @@ async def clone_shared_chat_by_id(
         chat = Chats.get_chat_by_share_id(id, db=db)
 
     if chat:
+        _reject_legacy_dsh_operation(
+            chat,
+            operation="cloning",
+            user_id=getattr(chat, "user_id", None),
+            db=db,
+        )
         updated_chat = {
             **chat.chat,
             "originalChatId": chat.id,
             "branchPointMessageId": chat.chat["history"]["currentId"],
             "title": f"Clone of {chat.title}",
         }
+        updated_chat = _normalize_chat_payload(updated_chat)
 
         chats = Chats.import_chats(
             user.id,
@@ -1301,6 +1661,12 @@ async def share_chat_by_id(
     chat = Chats.get_chat_by_id_and_user_id(id, user.id, db=db)
 
     if chat:
+        _reject_legacy_dsh_operation(
+            chat,
+            operation="sharing",
+            user_id=user.id,
+            db=db,
+        )
         if chat.share_id:
             shared_chat = Chats.update_shared_chat_by_chat_id(chat.id, db=db)
             return ChatResponse(**shared_chat.model_dump())
@@ -1367,6 +1733,8 @@ async def update_chat_folder_id_by_id(
         chat = Chats.update_chat_folder_id_by_id_and_user_id(
             id, user.id, form_data.folder_id, db=db
         )
+        if chat:
+            await _sync_chat_project_session(chat.id, user.id, chat.project_id, db)
         return ChatResponse(**chat.model_dump())
     else:
         raise HTTPException(

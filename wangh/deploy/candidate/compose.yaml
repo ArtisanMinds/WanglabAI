@@ -1,0 +1,171 @@
+name: wanglabai-candidate
+
+services:
+  postgres:
+    image: ${CANDIDATE_POSTGRES_IMAGE:-postgres:17}
+    container_name: wanglabai-candidate-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${CANDIDATE_POSTGRES_DB:-wanglabai_candidate}
+      POSTGRES_USER: ${CANDIDATE_POSTGRES_USER:-wanglabai_candidate}
+      POSTGRES_PASSWORD: ${CANDIDATE_POSTGRES_PASSWORD:?set CANDIDATE_POSTGRES_PASSWORD in .env}
+    volumes:
+      - wanglabai-candidate-postgres:/var/lib/postgresql/data
+    networks:
+      - wanglabai-candidate
+    healthcheck:
+      test:
+        ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  redis:
+    image: ${CANDIDATE_REDIS_IMAGE:-redis:7-alpine}
+    container_name: wanglabai-candidate-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--save", "60", "1"]
+    volumes:
+      - wanglabai-candidate-redis:/data
+    networks:
+      - wanglabai-candidate
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  webui:
+    image: ${CANDIDATE_WEBUI_IMAGE:-wanglabai}
+    container_name: wanglabai-candidate-webui
+    restart: unless-stopped
+    # The combined image starts WebUI, the Terminals orchestrator, and the
+    # Redis worker in one control-plane container. Root is required only for
+    # Docker/XFS administration; the WebUI and worker drop to `user` in the
+    # image entrypoint.
+    user: "0:0"
+    # Terminals applies one XFS project quota per isolated workspace. Docker
+    # otherwise strips the project-quota ioctl capability even for root.
+    cap_add:
+      - SYS_ADMIN
+    # xfs_quota resolves the XFS mount's backing device from mountinfo.  The
+    # candidate service must see the same loop devices as the host; without
+    # these mappings xfs_quota exits zero while reporting "No such device".
+    # These devices are candidate-only and are never added to production.
+    devices:
+      - "${CANDIDATE_XFS_QUOTA_DEVICE:-/dev/loop14}:${CANDIDATE_XFS_QUOTA_DEVICE:-/dev/loop14}:rwm"
+      - "${CANDIDATE_XFS_QUOTA_CONTROL_DEVICE:-/dev/loop-control}:${CANDIDATE_XFS_QUOTA_CONTROL_DEVICE:-/dev/loop-control}:rwm"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${CANDIDATE_HOST_PORT:-9876}:8080"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      WANGLAB_ROLE: all
+      PORT: 8080
+      # The candidate UI is served on this same loopback origin. Do not leave
+      # the control plane on the framework's wildcard CORS default.
+      CORS_ALLOW_ORIGIN: ${CANDIDATE_CORS_ALLOW_ORIGIN:-http://127.0.0.1:9876;http://localhost:9876}
+      DATABASE_URL: postgresql://${CANDIDATE_POSTGRES_USER:-wanglabai_candidate}:${CANDIDATE_POSTGRES_PASSWORD:?set CANDIDATE_POSTGRES_PASSWORD in .env}@postgres:5432/${CANDIDATE_POSTGRES_DB:-wanglabai_candidate}
+      REDIS_URL: redis://redis:6379/0
+      WEBSOCKET_REDIS_URL: redis://redis:6379/0
+      REDIS_KEY_PREFIX: wanglabai-candidate
+      AGENT_QUEUE_PREFIX: wanglabai-candidate:agent-runtime
+      AGENT_REDIS_URL: redis://redis:6379/0
+      ENABLE_AGENT_RUNTIME: "true"
+      # Dispatch directly inside the unified control-plane image. PostgreSQL
+      # run state provides recovery; Redis remains available for other app
+      # coordination but receives no Agent queue entries in this profile.
+      AGENT_RUNTIME_LOCAL_DISPATCH: "true"
+      AGENT_RUNTIME_LOCAL_CONCURRENCY: ${CANDIDATE_LOCAL_CONCURRENCY:-4}
+      AGENT_RUNTIME_WORKER: "false"
+      # Authentication schedules the isolated Agent container before the first
+      # prompt. The request path remains a fallback for direct API clients.
+      AGENT_RUNTIME_PREWARM_ON_AUTH: ${CANDIDATE_AGENT_PREWARM_ON_AUTH:-true}
+      AGENT_RUNTIME_PREWARM_TIMEOUT_SECONDS: ${CANDIDATE_AGENT_PREWARM_TIMEOUT_SECONDS:-20}
+      AGENT_RUNTIME_PREWARM_SUCCESS_TTL_SECONDS: ${CANDIDATE_AGENT_PREWARM_SUCCESS_TTL_SECONDS:-300}
+      WANGLAB_ENFORCE_NEW_API_CONFIG: "true"
+      AGENT_RUNTIME_INTERNAL_URL: http://127.0.0.1:8080/internal/v1
+      AGENT_RUNTIME_SECRET: ${CANDIDATE_RUNTIME_SECRET:?set CANDIDATE_RUNTIME_SECRET in .env}
+      WEBUI_SECRET_KEY: ${CANDIDATE_WEBUI_SECRET_KEY:?set CANDIDATE_WEBUI_SECRET_KEY in .env}
+      ENABLE_OPENAI_API: "true"
+      OPENAI_API_BASE_URL: ${CANDIDATE_NEW_API_BASE_URL:-http://host.docker.internal:4433/v1}
+      OPENAI_API_KEY: ${CANDIDATE_NEW_API_KEY:?set CANDIDATE_NEW_API_KEY in .env}
+      AGENT_DEFAULT_TERMINAL_ID: wanglabai-candidate-terminal
+      AGENT_TERMINAL_POLICY_ID: wanglabai-candidate
+      AGENT_TERMINAL_POLICY_AUTOCONFIGURE: ${AGENT_TERMINAL_POLICY_AUTOCONFIGURE:-false}
+      AGENT_TERMINAL_IMAGE: ${CANDIDATE_AGENT_IMAGE:-wanglabai}
+      # DSH providers call the authenticated New API relay on the WebUI
+      # control plane. Port 8000 belongs only to isolated Agent containers.
+      AGENT_HARNESS_GATEWAY_URL: http://webui:8080
+      AGENT_HARNESS_PUBLIC_GATEWAY_URL: http://webui:8080
+      AGENT_WORKSPACE_QUOTA_BYTES: ${CANDIDATE_WORKSPACE_QUOTA_BYTES:-2147483648}
+      AGENT_WORKSPACE_HARD_QUOTA: ${CANDIDATE_WORKSPACE_HARD_QUOTA:-1}
+      AGENT_USER_CPU_CORES: ${CANDIDATE_USER_CPU_CORES:-4}
+      AGENT_USER_MEMORY_BYTES: ${CANDIDATE_USER_MEMORY_BYTES:-4294967296}
+      AGENT_SHARED_CPU_CORES: ${CANDIDATE_SHARED_CPU_CORES:-16}
+      AGENT_SHARED_MEMORY_BYTES: ${CANDIDATE_SHARED_MEMORY_BYTES:-34359738368}
+      AGENT_MAX_CONCURRENT_JOBS_PER_USER: ${CANDIDATE_MAX_CONCURRENT_JOBS_PER_USER:-1}
+      TERMINALS_HOST: 127.0.0.1
+      TERMINALS_PORT: 3000
+      TERMINALS_BACKEND: docker
+      TERMINALS_API_KEY: ${CANDIDATE_TERMINALS_API_KEY:?set CANDIDATE_TERMINALS_API_KEY in .env}
+      TERMINALS_OPEN_WEBUI_URL: http://127.0.0.1:8080
+      TERMINALS_DOCKER_NETWORK: wanglabai-candidate
+      TERMINALS_DOCKER_HOST: 127.0.0.1
+      TERMINALS_DOCKER_DATA_DIR: ${CANDIDATE_AGENT_DATA_DIR:-/home/SATA/WanglabAI/wanglab-harness-candidate}
+      TERMINALS_AGENT_DATA_DIR: ${CANDIDATE_AGENT_DATA_DIR:-/home/SATA/WanglabAI/wanglab-harness-candidate}
+      TERMINALS_AGENT_STATE_DIR: ${CANDIDATE_AGENT_DATA_DIR:-/home/SATA/WanglabAI/wanglab-harness-candidate}/state
+      TERMINALS_AGENT_WORKSPACE_DIR: ${CANDIDATE_AGENT_DATA_DIR:-/home/SATA/WanglabAI/wanglab-harness-candidate}/workspaces
+      TERMINALS_AGENT_WORKSPACE_QUOTA_MODE: ${CANDIDATE_WORKSPACE_QUOTA_MODE:-required}
+      # One XFS project id is assigned to each user's HOME, DSH state, and
+      # workspace.  This is the advertised 2 GiB persistent-data boundary.
+      TERMINALS_AGENT_QUOTA_SCOPE: ${CANDIDATE_AGENT_QUOTA_SCOPE:-user-persistent}
+      TERMINALS_AGENT_REQUIRE_SATA: ${CANDIDATE_REQUIRE_SATA:-true}
+      TERMINALS_AGENT_CONTAINER_UID: ${CANDIDATE_AGENT_CONTAINER_UID:-1000}
+      TERMINALS_AGENT_CONTAINER_GID: ${CANDIDATE_AGENT_CONTAINER_GID:-1000}
+      TERMINALS_AGENT_CGROUP_PARENT: ${CANDIDATE_AGENT_CGROUP_PARENT:-/wanglabai-candidate-harness}
+      TERMINALS_INSTANCE_NAMESPACE: wanglabai-candidate
+      TERMINALS_IMAGE: ${CANDIDATE_AGENT_IMAGE:-wanglabai}
+      TERMINALS_MAX_CPU: ${CANDIDATE_MAX_CPU:-4}
+      TERMINALS_MAX_MEMORY: ${CANDIDATE_MAX_MEMORY:-4G}
+      TERMINALS_MAX_STORAGE: ${CANDIDATE_MAX_STORAGE:-2G}
+      TERMINALS_IDLE_TIMEOUT_MINUTES: ${CANDIDATE_TERMINALS_IDLE_TIMEOUT_MINUTES:-30}
+      TERMINALS_ENABLE_UI: "false"
+      TERMINALS_DATABASE_URL: sqlite+aiosqlite:////app/data/terminals.db
+      TERMINAL_SERVER_CONNECTIONS: >-
+        [{"id":"wanglabai-candidate-terminal","name":"Wanglab Candidate Terminal","url":"http://127.0.0.1:3000","path":"/openapi.json","key":"${CANDIDATE_TERMINALS_API_KEY:?set CANDIDATE_TERMINALS_API_KEY in .env}","auth_type":"bearer","enabled":true,"config":{"agent_policy_enabled":true,"agent_policy_id":"wanglabai-candidate","access_grants":[{"principal_type":"user","principal_id":"*","permission":"read"}]}}]
+      ENABLE_SIGNUP: ${CANDIDATE_ENABLE_SIGNUP:-false}
+      ENABLE_PERSISTENT_CONFIG: ${CANDIDATE_ENABLE_PERSISTENT_CONFIG:-true}
+    volumes:
+      - wanglabai-candidate-webui-data:/app/backend/data
+      - /var/run/docker.sock:/var/run/docker.sock
+      - wanglabai-candidate-terminals:/app/data
+      # The source and target intentionally remain identical. The backend
+      # passes these host paths to the Docker daemon for isolated Agent binds.
+      - type: bind
+        source: ${CANDIDATE_AGENT_DATA_DIR:-/home/SATA/WanglabAI/wanglab-harness-candidate}
+        target: ${CANDIDATE_AGENT_DATA_DIR:-/home/SATA/WanglabAI/wanglab-harness-candidate}
+        bind:
+          create_host_path: true
+    networks:
+      - wanglabai-candidate
+
+networks:
+  wanglabai-candidate:
+    name: wanglabai-candidate
+    driver: bridge
+
+volumes:
+  wanglabai-candidate-postgres:
+    name: wanglabai-candidate-postgres
+  wanglabai-candidate-redis:
+    name: wanglabai-candidate-redis
+  wanglabai-candidate-terminals:
+    name: wanglabai-candidate-terminals
+  wanglabai-candidate-webui-data:
+    name: wanglabai-candidate-webui-data

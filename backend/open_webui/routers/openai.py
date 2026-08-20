@@ -52,6 +52,10 @@ from open_webui.utils.provider_models import (
 
 from open_webui.utils.auth import get_admin_user, get_verified_user
 from open_webui.utils.credit.usage import CreditDeduct
+from open_webui.utils.new_api_billing import (
+    extract_new_api_request_id,
+    resolve_new_api_usage,
+)
 from open_webui.utils.headers import include_user_info_headers
 from open_webui.utils.anthropic import is_anthropic_url, get_anthropic_models
 from open_webui.utils.anthropic_replay import strip_anthropic_private_fields
@@ -86,6 +90,23 @@ def _normalize_openai_api_base_url(url: str) -> str:
 
 def _normalize_anthropic_api_base_url(url: str) -> str:
     return _append_api_suffix(url, "/v1")
+
+
+def _credit_idempotency_key(request: Request, *identities: object) -> str | None:
+    prefix = str(
+        getattr(request.state, "credit_idempotency_prefix", "") or ""
+    ).strip()
+    if not prefix:
+        return None
+    for identity in identities:
+        value = str(identity or "").strip()
+        if value:
+            # Provider/New API request ids are stable across retries.  DSH
+            # relay calls retain their run-scoped prefix; ordinary OpenAI
+            # calls still need a provider-scoped key so a repeated finalizer
+            # cannot deduct the same receipt twice.
+            return f"{prefix}:{value}" if prefix else f"provider:{value}"
+    return None
 
 
 async def send_get_request(
@@ -329,6 +350,19 @@ async def get_all_models_responses(request: Request, user: UserModel) -> list:
             continue
 
         api_type = api_config.get("api_type", "")
+        configured_cache_key, configured_cache_retention = next(
+            (
+                (key, api_config.get(key))
+                for key in (
+                    "cache_retention",
+                    "cacheRetention",
+                    "prompt_cache_retention",
+                )
+                if isinstance(api_config.get(key), str)
+                and api_config.get(key).strip()
+            ),
+            (None, None),
+        )
         configured_models = build_configured_model_entries(
             api_type, api_config.get("model_ids", [])
         )
@@ -342,6 +376,14 @@ async def get_all_models_responses(request: Request, user: UserModel) -> list:
                     "openai": {"id": model_info["id"]},
                     "urlIdx": idx,
                     "api_type": api_type,
+                    # Keep the provider's exact model id beside the user-facing
+                    # alias. DSH uses this opaque id when resolving its native
+                    # catalog; no reasoning vocabulary is copied here.
+                    **(
+                        {"catalogModelId": model_info["model"]}
+                        if model_info.get("model")
+                        else {}
+                    ),
                     **(
                         {"provider_family": model_info["provider_family"]}
                         if model_info.get("provider_family")
@@ -349,10 +391,13 @@ async def get_all_models_responses(request: Request, user: UserModel) -> list:
                     ),
                     **(
                         {
-                            "thinking_modes": model_info["thinking_modes"],
-                            "thinking_default": model_info["thinking_default"],
+                            (
+                                "prompt_cache_retention"
+                                if configured_cache_key == "prompt_cache_retention"
+                                else "cache_retention"
+                            ): configured_cache_retention
                         }
-                        if model_info.get("thinking_modes")
+                        if configured_cache_retention is not None
                         else {}
                     ),
                 }
@@ -449,12 +494,6 @@ async def get_all_models(request: Request, user: UserModel) -> dict[str, list]:
                     "urlIdx": idx,
                 }
 
-                if model.get("thinking_modes"):
-                    model_entry["thinking_modes"] = model["thinking_modes"]
-                    model_entry["thinking_default"] = model.get(
-                        "thinking_default", model["thinking_modes"][0]
-                    )
-
                 models[model_id] = model_entry
 
         return models
@@ -501,16 +540,13 @@ async def get_models(
                     "urlIdx": url_idx,
                     "api_type": api_type,
                     **(
-                        {"provider_family": model_info["provider_family"]}
-                        if model_info.get("provider_family")
+                        {"catalogModelId": model_info["model"]}
+                        if model_info.get("model")
                         else {}
                     ),
                     **(
-                        {
-                            "thinking_modes": model_info["thinking_modes"],
-                            "thinking_default": model_info["thinking_default"],
-                        }
-                        if model_info.get("thinking_modes")
+                        {"provider_family": model_info["provider_family"]}
+                        if model_info.get("provider_family")
                         else {}
                     ),
                 }
@@ -724,7 +760,8 @@ async def _generate_grok_imagine_image(
                 content={"error": {"message": "Image provider returned no images"}},
             )
 
-        usage = response_data.get("usage") or {}
+        usage = response_data.get("usage")
+        usage = dict(usage) if isinstance(usage, dict) else {}
         chat_response = {
             "id": f"image-{int(time.time())}",
             "object": "chat.completion",
@@ -740,18 +777,22 @@ async def _generate_grok_imagine_image(
                     "finish_reason": "stop",
                 }
             ],
-            "usage": {
-                "prompt_tokens": 0,
-                "completion_tokens": 1,
-                "total_tokens": 1,
-                **(
-                    {"cost_in_usd_ticks": usage.get("cost_in_usd_ticks")}
-                    if isinstance(usage, dict)
-                    and usage.get("cost_in_usd_ticks") is not None
-                    else {}
-                ),
-            },
+            # Image accounting is a provider fact.  Do not manufacture a
+            # one-token completion to force the text-model price path.
+            "usage": usage,
         }
+
+        provider_request_id = extract_new_api_request_id(response.headers)
+        if provider_request_id:
+            enriched, _record = await resolve_new_api_usage(
+                chat_response.get("usage"),
+                base_url=url,
+                api_key=key,
+                headers=response.headers,
+                request_id=provider_request_id,
+                session=session,
+            )
+            chat_response["usage"] = enriched
 
         with CreditDeduct(
             user=user,
@@ -765,13 +806,13 @@ async def _generate_grok_imagine_image(
         await cleanup_response(response, session)
 
 
-@router.post("/chat/completions")
 async def generate_chat_completion(
     request: Request,
     form_data: dict,
     user=Depends(get_verified_user),
     bypass_filter: Optional[bool] = False,
     bypass_system_prompt: bool = False,
+    bypass_model_params: bool = False,
 ):
     check_credit_by_user_id(user_id=user.id, form_data=form_data, request=request)
 
@@ -796,14 +837,15 @@ async def generate_chat_completion(
             payload["model"] = base_model_id
             model_id = base_model_id
 
-        params = model_info.params.model_dump()
+        if not bypass_model_params:
+            params = model_info.params.model_dump()
 
-        if params:
-            system = params.pop("system", None)
+            if params:
+                system = params.pop("system", None)
 
-            payload = apply_model_params_to_body_openai(params, payload)
-            if not bypass_system_prompt:
-                payload = apply_system_prompt_to_body(system, payload, metadata, user)
+                payload = apply_model_params_to_body_openai(params, payload)
+                if not bypass_system_prompt:
+                    payload = apply_system_prompt_to_body(system, payload, metadata, user)
 
         if not bypass_filter and user.role == "user":
             user_group_ids = {
@@ -981,6 +1023,14 @@ async def generate_chat_completion(
             cookies=cookies,
             ssl=AIOHTTP_CLIENT_SESSION_SSL,
         )
+        # Harness relay consumes the New API billing join key after the
+        # provider stream closes.  Keep it on request state because the
+        # historical non-stream path returns a plain dict and therefore
+        # cannot carry upstream response headers without changing the public
+        # OpenAI response shape.
+        upstream_request_id = r.headers.get("X-Oneapi-Request-Id")
+        if upstream_request_id:
+            request.state.new_api_request_id = upstream_request_id
 
         if r.status >= 400:
             try:
@@ -994,9 +1044,24 @@ async def generate_chat_completion(
         if "text/event-stream" in r.headers.get("Content-Type", ""):
             streaming = True
 
+            provider_request_id = extract_new_api_request_id(r.headers)
+            if provider_request_id:
+                request.state.new_api_request_id = provider_request_id
+
             return StreamingResponse(
                 stream_wrapper(
-                    user, model_id, form_data, r, session, stream_chunks_handler
+                    user,
+                    model_id,
+                    form_data,
+                    r,
+                    session,
+                    stream_chunks_handler,
+                    billing_base_url=url,
+                    billing_api_key=key,
+                    provider_request_id=provider_request_id,
+                    credit_idempotency_key=_credit_idempotency_key(
+                        request, provider_request_id
+                    ),
                 ),
                 status_code=r.status,
                 headers=dict(r.headers),
@@ -1008,119 +1073,35 @@ async def generate_chat_completion(
                 log.error(e)
                 response = await r.text()
 
+            provider_request_id = extract_new_api_request_id(r.headers)
+            if provider_request_id:
+                request.state.new_api_request_id = provider_request_id
+                usage = response.get("usage") if isinstance(response, dict) else None
+                enriched, _record = await resolve_new_api_usage(
+                    usage if isinstance(usage, dict) else {},
+                    base_url=url,
+                    api_key=key,
+                    request_id=provider_request_id,
+                )
+                if isinstance(response, dict):
+                    response["usage"] = enriched
+
             with CreditDeduct(
                 user=user,
                 model_id=model_id,
                 body=form_data,
                 is_stream=False,
+                idempotency_key=_credit_idempotency_key(
+                    request,
+                    provider_request_id,
+                    response.get("id") if isinstance(response, dict) else None,
+                ),
             ) as credit_deduct:
                 credit_deduct.run(response=response)
                 return credit_deduct.add_usage_to_resp(response)
     except Exception as e:
         log.exception(e)
 
-        raise HTTPException(
-            status_code=r.status if r else 500,
-            detail="Open WebUI: Server Connection Error",
-        )
-    finally:
-        if not streaming:
-            await cleanup_response(r, session)
-
-
-async def embeddings(request: Request, form_data: dict, user):
-    if user:
-        check_credit_by_user_id(user_id=user.id, form_data={}, request=request)
-
-    idx = 0
-    body = json.dumps(form_data)
-    model_id = form_data.get("model")
-    models = request.app.state.OPENAI_MODELS
-    if not models or model_id not in models:
-        await get_all_models(request, user=user)
-        models = request.app.state.OPENAI_MODELS
-    if model_id in models:
-        idx = models[model_id]["urlIdx"]
-
-    url = request.app.state.config.OPENAI_API_BASE_URLS[idx]
-    key = request.app.state.config.OPENAI_API_KEYS[idx]
-    api_config = request.app.state.config.OPENAI_API_CONFIGS.get(
-        str(idx),
-        request.app.state.config.OPENAI_API_CONFIGS.get(url, {}),  # Legacy support
-    )
-
-    r = None
-    session = None
-    streaming = False
-
-    headers, cookies = await get_headers_and_cookies(
-        request, url, key, api_config, user=user
-    )
-    try:
-        session = aiohttp.ClientSession(
-            trust_env=True,
-            timeout=aiohttp.ClientTimeout(total=AIOHTTP_CLIENT_TIMEOUT),
-        )
-        r = await session.request(
-            method="POST",
-            url=f"{_normalize_openai_api_base_url(url)}/embeddings",
-            data=body,
-            headers=headers,
-            cookies=cookies,
-        )
-
-        if r.status >= 400:
-            try:
-                response_data = await r.json()
-            except Exception:
-                response_data = await r.text()
-            if isinstance(response_data, (dict, list)):
-                return JSONResponse(status_code=r.status, content=response_data)
-            return PlainTextResponse(status_code=r.status, content=response_data)
-
-        if "text/event-stream" in r.headers.get("Content-Type", ""):
-            if user:
-                with CreditDeduct(
-                    user=user,
-                    model_id=model_id,
-                    body={
-                        "messages": [{"role": "user", "content": form_data["input"]}]
-                    },
-                    is_stream=False,
-                ) as credit_deduct:
-                    credit_deduct.run(form_data["input"])
-            streaming = True
-            return StreamingResponse(
-                stream_wrapper(user, model_id, form_data, r, session),
-                status_code=r.status,
-                headers=dict(r.headers),
-            )
-        else:
-            try:
-                response_data = await r.json()
-            except Exception:
-                response_data = await r.text()
-
-            if user:
-                with CreditDeduct(
-                    user=user,
-                    model_id=model_id,
-                    body={
-                        "messages": [{"role": "user", "content": form_data["input"]}]
-                    },
-                    is_stream=False,
-                ) as credit_deduct:
-                    if "usage" in response_data:
-                        credit_deduct.is_official_usage = True
-                        prompt_tokens = response_data["usage"]["prompt_tokens"]
-                        credit_deduct.usage.prompt_tokens = prompt_tokens
-                        credit_deduct.usage.total_tokens = prompt_tokens
-                    else:
-                        credit_deduct.run(form_data["input"])
-
-            return response_data
-    except Exception as e:
-        log.exception(e)
         raise HTTPException(
             status_code=r.status if r else 500,
             detail="Open WebUI: Server Connection Error",

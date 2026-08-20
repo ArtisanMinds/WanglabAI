@@ -1,4 +1,3 @@
-import asyncio
 import os
 from types import SimpleNamespace
 
@@ -14,13 +13,15 @@ def test_policy_match_accepts_equivalent_resource_units():
         "cpu_limit": "4.0",
         "memory_limit": str(4 * 1024**3),
         "storage": str(5 * 1024**3),
-        "storage_mode": "per-user",
+        "storage_mode": "workspace",
+        "idle_timeout_minutes": 30,
     }
     actual = {
         "cpu_limit": "4",
         "memory_limit": "4Gi",
         "storage": "5Gi",
-        "storage_mode": "per-user",
+        "storage_mode": "workspace",
+        "idle_timeout_minutes": "30",
         "image": "open-terminal:latest",
     }
 
@@ -32,7 +33,8 @@ def test_policy_match_rejects_lower_or_shared_limits():
         "cpu_limit": "4",
         "memory_limit": "4Gi",
         "storage": "5Gi",
-        "storage_mode": "per-user",
+        "storage_mode": "workspace",
+        "idle_timeout_minutes": 30,
     }
 
     assert not agent_terminal.policy_matches(
@@ -41,6 +43,17 @@ def test_policy_match_rejects_lower_or_shared_limits():
     assert not agent_terminal.policy_matches(
         {**expected, "storage_mode": "shared"}, expected
     )
+    assert not agent_terminal.policy_matches(
+        {**expected, "idle_timeout_minutes": 0}, expected
+    )
+
+
+def test_expected_agent_policy_enables_idle_reaping():
+    policy = agent_terminal.expected_agent_policy()
+
+    assert policy["idle_timeout_minutes"] == 30
+    assert policy["env"]["DSH_PERMISSION_MODE"] == "danger-full-access"
+    assert policy["env"]["AGENT_MAX_CONCURRENT_JOBS_PER_USER"] == "1"
 
 
 def test_agent_session_auth_header_is_refreshed_per_tool_call(monkeypatch):
@@ -66,118 +79,35 @@ def test_agent_session_auth_header_is_refreshed_per_tool_call(monkeypatch):
     assert [item[0] for item in issued] == [{"id": "user-a"}, {"id": "user-a"}]
 
 
-def test_terminal_specs_use_policy_endpoint(monkeypatch):
-    captured = []
-    configured = []
-
-    async def ensure_policy(connection):
-        configured.append(connection["id"])
-
-    async def get_servers(configs):
-        captured.extend(configs)
-        return [{"id": config["info"]["id"]} for config in configs]
-
-    monkeypatch.setattr(agent_terminal, "ensure_agent_terminal_policy", ensure_policy)
-    monkeypatch.setattr(tools, "get_tool_servers_data", get_servers)
-    request = SimpleNamespace(
-        app=SimpleNamespace(
-            state=SimpleNamespace(
-                config=SimpleNamespace(
-                    TERMINAL_SERVER_CONNECTIONS=[
-                        {
-                            "id": "agent-terminal",
-                            "name": "Agent Terminal",
-                            "url": "http://terminals:3000",
-                            "key": "key",
-                            "auth_type": "bearer",
-                            "enabled": True,
-                            "path": "/custom-openapi.json",
-                            "config": {
-                                "agent_policy_enabled": True,
-                                "agent_policy_id": "wanglab-private",
-                            },
-                        }
-                    ]
-                ),
-                redis=None,
-            )
-        )
-    )
-
-    result = asyncio.run(tools.set_terminal_servers(request))
-
-    assert result == [{"id": "agent-terminal"}]
-    assert configured == ["agent-terminal"]
-    assert captured[0]["url"] == "http://terminals:3000/p/wanglab-private"
-    assert captured[0]["path"] == "/openapi.json"
+def test_admin_config_router_does_not_expose_terminal_server_management():
+    assert not any(route.path == "/terminal_servers" for route in configs.router.routes)
 
 
-def test_terminal_config_is_not_saved_when_candidate_validation_fails(monkeypatch):
-    saved = []
+def test_config_import_export_projection_removes_legacy_remote_capabilities():
+    source = {
+        "version": 7,
+        "model": {"kept": True},
+        "direct": {"enable": True},
+        "tool_server": {"connections": [{"url": "https://tool.invalid"}]},
+        "tool_servers": [{"url": "https://tool-plural.invalid"}],
+        "terminal_server": {
+            "connections": [{"url": "http://terminal.internal", "key": "secret"}]
+        },
+        "terminal_servers": [{"url": "http://terminal-plural.internal"}],
+        "ui": {
+            "toolServers": [{"url": "https://browser-tool.invalid"}],
+            "terminalServers": [{"url": "http://browser-terminal.invalid"}],
+            "directConnections": [{"url": "https://direct.invalid"}],
+            "theme": "dark",
+        },
+    }
 
-    class Config:
-        TERMINAL_SERVER_CONNECTIONS = [{"id": "existing"}]
+    projected = configs.without_legacy_config(source)
 
-        def __setattr__(self, name, value):
-            if name == "TERMINAL_SERVER_CONNECTIONS":
-                saved.append(value)
-            super().__setattr__(name, value)
-
-    async def fail_validation(_connections):
-        raise RuntimeError("invalid terminal policy")
-
-    monkeypatch.setattr(configs, "load_terminal_servers", fail_validation)
-    request = SimpleNamespace(
-        app=SimpleNamespace(
-            state=SimpleNamespace(config=Config(), TERMINAL_SERVERS=[], redis=None)
-        )
-    )
-    form = configs.TerminalServersConfigForm(
-        TERMINAL_SERVER_CONNECTIONS=[
-            configs.TerminalServerConnection(
-                id="candidate",
-                name="Candidate",
-                url="http://terminal:3000",
-            )
-        ]
-    )
-
-    try:
-        asyncio.run(configs.set_terminal_servers_config(request, form, user=object()))
-    except RuntimeError as exc:
-        assert str(exc) == "invalid terminal policy"
-    else:
-        raise AssertionError("candidate validation should fail")
-
-    assert saved == []
-    assert request.app.state.config.TERMINAL_SERVER_CONNECTIONS == [{"id": "existing"}]
-
-
-def test_tool_http_session_is_reused_and_closed(monkeypatch):
-    created = []
-
-    class Session:
-        closed = False
-
-        async def close(self):
-            self.closed = True
-
-    def new_session():
-        session = Session()
-        created.append(session)
-        return session
-
-    async def exercise():
-        tools._tool_http_session = None
-        first = await tools.get_tool_http_session()
-        second = await tools.get_tool_http_session()
-        await tools.close_tool_http_session()
-        return first, second
-
-    monkeypatch.setattr(tools, "_new_tool_http_session", new_session)
-    first, second = asyncio.run(exercise())
-
-    assert first is second
-    assert created == [first]
-    assert first.closed is True
-    assert tools._tool_http_session is None
+    assert projected == {
+        "version": 7,
+        "model": {"kept": True},
+        "ui": {"theme": "dark"},
+    }
+    # The projection must not mutate the object supplied by the caller.
+    assert source["terminal_server"]["connections"][0]["key"] == "secret"

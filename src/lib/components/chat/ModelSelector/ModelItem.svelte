@@ -41,6 +41,13 @@
 	let contextMax = 0;
 
 	const getModelCapabilities = (model: any) => model?.info?.meta?.capabilities ?? {};
+	const isImageGenerationModel = (model: any) => {
+		const capabilities = getModelCapabilities(model);
+		return Boolean(
+			capabilities?.is_image_model === true ||
+				['image', 'image_generation'].includes(String(model?.type ?? ''))
+		);
+	};
 
 	const getLocaleNumber = (value: number, lang: string, maxFractionDigits: number) =>
 		new Intl.NumberFormat(lang || 'en-US', {
@@ -131,6 +138,9 @@
 		}
 
 		if (capability === 'file') {
+			if (!isImageGenerationModel(model)) {
+				return true;
+			}
 			if (typeof capabilities?.file_upload === 'boolean') {
 				return capabilities.file_upload;
 			}
@@ -158,7 +168,7 @@
 	$: supportsText = supportsCapability(item.model, 'text');
 	$: supportsVision = supportsCapability(item.model, 'vision');
 	$: supportsFile = supportsCapability(item.model, 'file');
-	$: supportsImageGen = getModelCapabilities(item.model)?.is_image_model === true;
+	$: supportsImageGen = isImageGenerationModel(item.model);
 	$: textCapabilityTooltip = getCapabilityTooltip(
 		supportsText,
 		'Supports text conversation',

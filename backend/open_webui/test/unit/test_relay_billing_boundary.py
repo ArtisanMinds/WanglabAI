@@ -1,0 +1,123 @@
+from decimal import Decimal
+from types import SimpleNamespace
+
+import pytest
+
+from open_webui.routers import agents as agents_router
+
+
+def _settlement_args(cost):
+    return {
+        "user": SimpleNamespace(id="user-relay"),
+        "run": SimpleNamespace(id="run-relay"),
+        "model_id": "model-relay",
+        "usage": {"output_tokens": 3},
+        "cost": cost,
+        "settlement_key": "agent-relay:run-relay:req-relay",
+        "api_path": "/api/v1/wanglab/agents/relay",
+    }
+
+
+def test_relay_credit_requires_joined_new_api_receipt(monkeypatch):
+    calls = []
+
+    monkeypatch.setattr(agents_router.Models, "get_model_by_id", lambda *_args: None)
+
+    def add_credit(form_data):
+        calls.append(form_data)
+        return None, True
+
+    monkeypatch.setattr(agents_router.Credits, "add_credit_by_user_id_once", add_credit)
+
+    # A provider estimate, even when numerically valid, is never a billable
+    # relay charge.
+    assert not agents_router._settle_relay_credit(
+        **_settlement_args({"total_price": 0.5})
+    )
+    assert not agents_router._settle_relay_credit(
+        **_settlement_args(
+            {"total_price": 0.5, "new_api_billing_source": "new_api"}
+        )
+    )
+    assert not agents_router._settle_relay_credit(
+        **_settlement_args(
+            {
+                "total_price": 0.5,
+                "new_api_request_id": "req-relay",
+                "new_api_billing_source": "new_api",
+                "new_api_billing_pending": True,
+            }
+        )
+    )
+    assert calls == []
+
+    # Only a completed, request-id-bound New API consume record can mutate
+    # the balance.
+    assert agents_router._settle_relay_credit(
+        **_settlement_args(
+            {
+                "total_price": 0.5,
+                "new_api_request_id": "req-relay",
+                "new_api_billing_source": "new_api",
+            }
+        )
+    )
+    assert len(calls) == 1
+    assert calls[0].amount == Decimal("-0.5")
+    assert calls[0].detail.usage["price_source"] == "new_api"
+
+
+def test_native_openai_relay_resolves_managed_alias_route():
+    model = {
+        "id": "Deepseek",
+        "urlIdx": 1,
+        "api_type": "anthropic",
+        "provider_family": "deepseek",
+        "catalogModelId": "deepseek-v4-flash",
+    }
+    provider_model = agents_router._native_openai_provider_model(
+        {"Deepseek v4 flash": {"id": "Deepseek v4 flash", "urlIdx": 1}},
+        lookup_id="Deepseek",
+        model_id="Deepseek",
+        model=model,
+    )
+
+    assert provider_model is model
+    assert agents_router._native_openai_upstream_model(
+        {
+            "api_type": "anthropic",
+            "model_ids": ["Deepseek v4 flash;deepseek-v4-flash"],
+        },
+        model_id="Deepseek",
+        model=model,
+    ) == "deepseek-v4-flash"
+
+
+@pytest.mark.asyncio
+async def test_relay_provider_estimate_is_audit_only_without_new_api_id(monkeypatch):
+    recorded = []
+
+    monkeypatch.setattr(
+        agents_router.Agents,
+        "record_usage",
+        lambda **kwargs: recorded.append(kwargs),
+    )
+    monkeypatch.setattr(
+        agents_router.Credits,
+        "add_credit_by_user_id_once",
+        lambda *_args, **_kwargs: pytest.fail("provider estimate must not be billed"),
+    )
+
+    await agents_router._record_relay_usage(
+        run=SimpleNamespace(id="run-estimate", model_id="model-estimate", protocol="openai-completions"),
+        user_id="user-estimate",
+        raw_usage={"output_tokens": 2, "total_price": 0.75},
+        provider_response_id="provider-estimate",
+        request_hash="hash-estimate",
+        credit_user=SimpleNamespace(id="user-estimate"),
+        credit_model_id="model-estimate",
+        credit_api_path="/relay",
+    )
+
+    assert len(recorded) == 1
+    assert recorded[0]["cost"]["total_price"] == 0.75

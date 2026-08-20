@@ -1,0 +1,26 @@
+- id: agent-presets
+  config:
+    default: standard
+
+# A first-prompt title request is a second provider call before the user's
+# answer can be delivered.  Wanglab persists the deterministic DSH fallback
+# title and lets the UI rename sessions explicitly, so keep the chat hot path
+# to one model request.  Set WANGLAB_DSH_AUTO_TITLE=true for deployments that
+# deliberately want the auxiliary title call.
+- id: session-title-llm
+  disabled: !!js process.env.WANGLAB_DSH_AUTO_TITLE !== 'true'
+
+- id: jobs
+  config:
+    maxConcurrentJobsPerOwner: !!js Math.max(1, Number(process.env.AGENT_MAX_CONCURRENT_JOBS_PER_USER || 1))
+
+- id: web-search-deepseek
+  name: '@deepseek-ai/dsh-web-search-deepseek'
+  config:
+    apiKeyEnv: DEEPSEEK_API_KEY
+
+- id: web-runtime
+  config:
+    printUrl: false
+    surfaceContext: false
+    trustedHosts: !!js ctx.webStartup.trustedHosts

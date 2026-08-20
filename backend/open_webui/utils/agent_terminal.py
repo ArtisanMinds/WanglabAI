@@ -1,24 +1,91 @@
 import asyncio
 import logging
 import time
-from typing import Any
+from typing import Any, Optional
 from urllib.parse import quote
 
 import aiohttp
 
 from open_webui.env import (
+    AGENT_HARNESS_PUBLIC_GATEWAY_URL,
+    AGENT_MAX_CONCURRENT_JOBS_PER_USER,
+    AGENT_TERMINAL_IDLE_TIMEOUT_MINUTES,
+    AGENT_TERMINAL_IMAGE,
     AGENT_TERMINAL_POLICY_AUTOCONFIGURE,
     AGENT_TERMINAL_POLICY_ID,
     AGENT_USER_CPU_CORES,
     AGENT_USER_MEMORY_BYTES,
     AGENT_WORKSPACE_QUOTA_BYTES,
 )
+from open_webui.utils.agent_workspace import workspace_key
 
 log = logging.getLogger(__name__)
 
 _POLICY_CACHE_TTL = 300.0
 _policy_cache: dict[tuple[str, str], float] = {}
 _policy_locks: dict[tuple[str, str], asyncio.Lock] = {}
+# Terminals route discovery and policy reconciliation run on the same
+# long-lived WebUI event loop as Harness requests.  Reusing one connector
+# avoids a TCP/TLS handshake whenever a user's Agent container is resolved.
+# The key is the loop id because aiohttp sessions are bound to their loop and
+# tests (and multi-process reloads) may create more than one loop in a process.
+_TERMINAL_HTTP_MAX_CONNECTIONS = 64
+_TERMINAL_HTTP_MAX_KEEPALIVE = 32
+_TERMINAL_HTTP_KEEPALIVE_SECONDS = 30.0
+_terminal_http_sessions: dict[int, aiohttp.ClientSession] = {}
+_terminal_http_session_locks: dict[int, asyncio.Lock] = {}
+# A route credential is scoped to one user/policy/context and is invalidated
+# explicitly when the Terminal rotates the container.  Five minutes avoids a
+# discovery round-trip on every prompt while retaining a bounded fallback for
+# deployments that rotate credentials without emitting an event.
+_ROUTE_CACHE_TTL = 300.0
+_route_cache: dict[tuple[str, str, str, str], tuple[float, str, str]] = {}
+_route_locks: dict[tuple[str, str, str, str], asyncio.Lock] = {}
+_AGENT_ENV_REMOVALS = {
+    "OPEN_TERMINAL_ALLOWED_DOMAINS",
+    "OPEN_TERMINAL_SYSTEM_PROMPT",
+}
+
+
+def _new_terminal_http_session() -> aiohttp.ClientSession:
+    return aiohttp.ClientSession(
+        connector=aiohttp.TCPConnector(
+            limit=_TERMINAL_HTTP_MAX_CONNECTIONS,
+            limit_per_host=_TERMINAL_HTTP_MAX_KEEPALIVE,
+            ttl_dns_cache=300,
+            keepalive_timeout=_TERMINAL_HTTP_KEEPALIVE_SECONDS,
+            enable_cleanup_closed=True,
+        ),
+        timeout=aiohttp.ClientTimeout(total=None),
+        cookie_jar=aiohttp.DummyCookieJar(),
+        trust_env=True,
+    )
+
+
+async def _get_terminal_http_session() -> aiohttp.ClientSession:
+    """Return the current loop's shared Terminals HTTP client."""
+    loop_id = id(asyncio.get_running_loop())
+    session = _terminal_http_sessions.get(loop_id)
+    if session is not None and not getattr(session, "closed", False):
+        return session
+
+    lock = _terminal_http_session_locks.setdefault(loop_id, asyncio.Lock())
+    async with lock:
+        session = _terminal_http_sessions.get(loop_id)
+        if session is None or getattr(session, "closed", False):
+            session = _new_terminal_http_session()
+            _terminal_http_sessions[loop_id] = session
+        return session
+
+
+async def close_agent_terminal_http_sessions() -> None:
+    """Close pooled Terminals connections during application shutdown/tests."""
+    sessions = list(_terminal_http_sessions.values())
+    _terminal_http_sessions.clear()
+    _terminal_http_session_locks.clear()
+    for session in sessions:
+        if not getattr(session, "closed", False):
+            await session.close()
 
 
 class AgentTerminalPolicyError(RuntimeError):
@@ -46,24 +113,152 @@ def _size_bytes(value: Any) -> int | None:
 
 
 def expected_agent_policy() -> dict[str, Any]:
+    env = {
+        "HOME": "/home/user",
+        "DSH_HOME": "/home/user/.wangh",
+        "AGENT_WORKSPACE": "/home/user/workspace",
+        "OPEN_TERMINAL_FILE_BROWSER_ROOT": "/home/user/workspace",
+        "DSH_PERMISSION_MODE": "danger-full-access",
+        "DSH_TELEMETRY_DISABLED": "1",
+        "AGENT_MAX_CONCURRENT_JOBS_PER_USER": str(
+            AGENT_MAX_CONCURRENT_JOBS_PER_USER
+        ),
+    }
+    if AGENT_HARNESS_PUBLIC_GATEWAY_URL:
+        env["AGENT_HARNESS_GATEWAY_URL"] = AGENT_HARNESS_PUBLIC_GATEWAY_URL
     return {
+        "image": AGENT_TERMINAL_IMAGE,
         "cpu_limit": str(AGENT_USER_CPU_CORES),
         "memory_limit": str(AGENT_USER_MEMORY_BYTES),
         "storage": str(AGENT_WORKSPACE_QUOTA_BYTES),
-        "storage_mode": "per-user",
+        "storage_mode": "workspace",
+        "idle_timeout_minutes": AGENT_TERMINAL_IDLE_TIMEOUT_MINUTES,
+        "env": env,
     }
+
+
+async def resolve_agent_runtime_route(
+    connection: dict,
+    *,
+    user_id: str,
+    policy_id: str,
+    context_id: str = "default",
+    force_refresh: bool = False,
+) -> Optional[tuple[str, str]]:
+    """Return a direct per-user Agent URL and key when the backend supports it.
+
+    The discovery request is deliberately made with the configured Terminals
+    admin key.  The response contains a short-lived container credential and
+    is consumed only by the server-side Harness client; it is never sent to a
+    browser.  ``None`` means the deployment cannot safely advertise a direct
+    Docker-network route and callers should use the compatibility proxy.
+    """
+    base_url = str(connection.get("url") or "").rstrip("/")
+    auth_type = str(connection.get("auth_type") or "bearer").strip().lower()
+    admin_key = str(connection.get("key") or "")
+    if not base_url or auth_type != "bearer" or not admin_key:
+        return None
+
+    cache_key = (base_url, workspace_key(user_id), str(policy_id), str(context_id))
+    now = time.monotonic()
+    cached = _route_cache.get(cache_key)
+    if not force_refresh and cached is not None and cached[0] > now:
+        return cached[1], cached[2]
+
+    # Route discovery used to open a new HTTP connection for every agent run.
+    # Keep the short-lived per-user route (including its container credential)
+    # in memory.  The terminal API can rotate it at any time, so the TTL is
+    # deliberately short and callers can force a refresh after a transport
+    # failure.
+    lock = _route_locks.setdefault(cache_key, asyncio.Lock())
+    async with lock:
+        now = time.monotonic()
+        cached = _route_cache.get(cache_key)
+        if not force_refresh and cached is not None and cached[0] > now:
+            return cached[1], cached[2]
+
+        endpoint = f"{base_url}/api/v1/agent-runtime/route"
+        timeout = aiohttp.ClientTimeout(total=12, connect=3)
+        try:
+            session = await _get_terminal_http_session()
+            async with session.post(
+                endpoint,
+                headers={
+                    "Authorization": f"Bearer {admin_key}",
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "user_id": workspace_key(user_id),
+                    "policy_id": policy_id,
+                    "context_id": context_id,
+                },
+                timeout=timeout,
+            ) as response:
+                if response.status != 200:
+                    log.debug(
+                        "Direct Agent route discovery returned HTTP %s for %s",
+                        response.status,
+                        policy_id,
+                    )
+                    return None
+                payload = await response.json(content_type=None)
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as error:
+            log.debug("Direct Agent route discovery failed: %s", error)
+            return None
+
+        if not isinstance(payload, dict) or payload.get("direct") is not True:
+            return None
+        route_url = str(payload.get("url") or "").rstrip("/")
+        route_key = str(payload.get("api_key") or "")
+        if not route_url.startswith(("http://", "https://")) or not route_key:
+            return None
+        _route_cache[cache_key] = (
+            time.monotonic() + _ROUTE_CACHE_TTL,
+            route_url,
+            route_key,
+        )
+        return route_url, route_key
+
+
+def invalidate_agent_runtime_route(
+    connection: dict,
+    *,
+    user_id: str,
+    policy_id: str,
+    context_id: str = "default",
+) -> None:
+    """Drop one cached route after a container restart or credential rotation."""
+    base_url = str(connection.get("url") or "").rstrip("/")
+    if not base_url:
+        return
+    _route_cache.pop(
+        (base_url, workspace_key(user_id), str(policy_id), str(context_id)),
+        None,
+    )
 
 
 def policy_matches(data: Any, expected: dict[str, Any] | None = None) -> bool:
     if not isinstance(data, dict):
         return False
     expected = expected or expected_agent_policy()
+    actual_env = data.get("env") if isinstance(data.get("env"), dict) else {}
+    expected_env = (
+        expected.get("env") if isinstance(expected.get("env"), dict) else {}
+    )
     return bool(
-        _number(data.get("cpu_limit")) == _number(expected.get("cpu_limit"))
+        ("image" not in expected or data.get("image") == expected.get("image"))
+        and _number(data.get("cpu_limit")) == _number(expected.get("cpu_limit"))
         and _size_bytes(data.get("memory_limit"))
         == _size_bytes(expected.get("memory_limit"))
         and _size_bytes(data.get("storage")) == _size_bytes(expected.get("storage"))
         and data.get("storage_mode") == expected.get("storage_mode")
+        and (
+            "idle_timeout_minutes" not in expected
+            or _number(data.get("idle_timeout_minutes"))
+            == _number(expected.get("idle_timeout_minutes"))
+        )
+        and all(actual_env.get(key) == value for key, value in expected_env.items())
+        and not any(key in actual_env for key in _AGENT_ENV_REMOVALS)
     )
 
 
@@ -103,37 +298,101 @@ async def ensure_agent_terminal_policy(connection: dict) -> None:
         expected = expected_agent_policy()
         current: dict[str, Any] = {}
 
-        async with aiohttp.ClientSession(timeout=timeout, trust_env=True) as session:
-            async with session.get(url, headers=headers) as response:
-                if response.status == 200:
-                    payload = await response.json(content_type=None)
-                    current = payload.get("data") if isinstance(payload, dict) else {}
-                    current = current if isinstance(current, dict) else {}
-                elif response.status != 404:
-                    detail = (await response.text())[:500]
-                    raise AgentTerminalPolicyError(
-                        f"Unable to read Agent Terminal policy ({response.status}): {detail}"
-                    )
+        session = await _get_terminal_http_session()
+        async with session.get(url, headers=headers, timeout=timeout) as response:
+            if response.status == 200:
+                payload = await response.json(content_type=None)
+                current = payload.get("data") if isinstance(payload, dict) else {}
+                current = current if isinstance(current, dict) else {}
+            elif response.status != 404:
+                detail = (await response.text())[:500]
+                raise AgentTerminalPolicyError(
+                    f"Unable to read Agent Terminal policy ({response.status}): {detail}"
+                )
 
-            if not policy_matches(current, expected):
-                body = {**current, **expected}
-                async with session.put(url, headers=headers, json=body) as response:
-                    detail = await response.text()
-                    if response.status != 200:
-                        raise AgentTerminalPolicyError(
-                            f"Unable to configure Agent Terminal policy ({response.status}): "
-                            f"{detail[:500]}"
-                        )
-                    try:
-                        configured = await response.json(content_type=None)
-                    except (aiohttp.ContentTypeError, ValueError):
-                        configured = {}
-                    configured_data = (
-                        configured.get("data") if isinstance(configured, dict) else {}
+        if not policy_matches(current, expected):
+            current_env = (
+                current.get("env") if isinstance(current.get("env"), dict) else {}
+            )
+            current_env = {
+                key: value
+                for key, value in current_env.items()
+                if key not in _AGENT_ENV_REMOVALS
+            }
+            body = {
+                **current,
+                **expected,
+                "env": {**current_env, **expected["env"]},
+            }
+            async with session.put(url, headers=headers, json=body, timeout=timeout) as response:
+                detail = await response.text()
+                if response.status != 200:
+                    raise AgentTerminalPolicyError(
+                        f"Unable to configure Agent Terminal policy ({response.status}): "
+                        f"{detail[:500]}"
                     )
-                    if not policy_matches(configured_data, expected):
-                        raise AgentTerminalPolicyError(
-                            "Agent Terminal policy was clamped below the configured resource limits"
-                        )
+                try:
+                    configured = await response.json(content_type=None)
+                except (aiohttp.ContentTypeError, ValueError):
+                    configured = {}
+                configured_data = (
+                    configured.get("data") if isinstance(configured, dict) else {}
+                )
+                if not policy_matches(configured_data, expected):
+                    raise AgentTerminalPolicyError(
+                        "Agent Terminal policy was clamped below the configured resource limits"
+                    )
 
         _policy_cache[cache_key] = time.monotonic() + _POLICY_CACHE_TTL
+
+
+async def purge_agent_terminal_user(request, user_id: str) -> bool:
+    """Purge one deleted user's private Harness data from configured Terminals."""
+    from open_webui.utils.agent_workspace import workspace_key
+
+    connections = request.app.state.config.TERMINAL_SERVER_CONNECTIONS or []
+    candidates = []
+    seen = set()
+    for connection in connections:
+        config = connection.get("config") or {}
+        base_url = str(connection.get("url") or "").rstrip("/")
+        key = connection.get("key")
+        if (
+            not connection.get("enabled", True)
+            or not isinstance(config, dict)
+            or not config.get("agent_policy_enabled")
+            or connection.get("auth_type", "bearer") != "bearer"
+            or not base_url
+            or not key
+        ):
+            continue
+        policy_id = str(
+            config.get("agent_policy_id") or AGENT_TERMINAL_POLICY_ID
+        ).strip()
+        candidate_key = (base_url, policy_id)
+        if not policy_id or candidate_key in seen:
+            continue
+        seen.add(candidate_key)
+        candidates.append((base_url, str(key), policy_id))
+
+    if not candidates:
+        return False
+
+    timeout = aiohttp.ClientTimeout(total=30, connect=5)
+    session = await _get_terminal_http_session()
+    for base_url, key, policy_id in candidates:
+        async with session.post(
+            f"{base_url}/api/v1/agent-workspaces/purge",
+            headers={"Authorization": f"Bearer {key}"},
+            json={
+                "user_id": workspace_key(user_id),
+                "policy_id": policy_id,
+            },
+            timeout=timeout,
+        ) as response:
+            if response.status != 200:
+                detail = (await response.text())[:500]
+                raise AgentTerminalPolicyError(
+                    f"Unable to purge Agent workspace ({response.status}): {detail}"
+                )
+    return True

@@ -1,0 +1,3963 @@
+from __future__ import annotations
+
+import asyncio
+import base64
+import binascii
+import copy
+import hashlib
+import json
+import logging
+import math
+import re
+import time
+from contextlib import suppress
+from dataclasses import dataclass, field
+from pathlib import PurePosixPath
+from typing import Any, AsyncIterator, Optional
+
+import aiohttp
+from fastapi import Request
+
+from open_webui.env import (
+    AGENT_DEFAULT_TERMINAL_ID,
+    AGENT_HARNESS_PUBLIC_GATEWAY_URL,
+    AGENT_HARNESS_SEARCH_MODEL_ID,
+    AGENT_TERMINAL_POLICY_ID,
+)
+from open_webui.models.agents import ACTIVE_RUN_STATUSES, AgentRunModel, Agents
+from open_webui.models.chats import Chats
+from open_webui.models.groups import Groups
+from open_webui.models.users import Users
+from open_webui.socket.main import get_event_emitter
+from open_webui.utils.access_control import has_connection_access
+from open_webui.utils.agent_runtime import (
+    UnsupportedModelProtocol,
+    agent_lease_kwargs,
+    internal_runtime_token,
+    managed_dsh_provider_name,
+    normalize_dsh_protocol,
+)
+from open_webui.utils.agent_terminal import (
+    ensure_agent_terminal_policy,
+    resolve_agent_runtime_route,
+)
+from open_webui.utils.agent_warmup import await_agent_runtime_warmup
+from open_webui.utils.agent_workspace import (
+    agent_terminal_base_url,
+    workspace_headers,
+    workspace_key,
+    workspace_limits,
+)
+from open_webui.utils.agent_events import publish_agent_event
+from open_webui.utils.chat_id import is_saved_chat_id
+from open_webui.utils.context_limits import get_context_limits
+from open_webui.utils.middleware import serialize_output
+from open_webui.utils.new_api_billing import NEW_API_BILLING_PENDING
+
+log = logging.getLogger(__name__)
+
+HARNESS_CWD = "/home/user/workspace"
+_HARNESS_PROVIDER_PREFIX = "wanglab-run-"
+_HARNESS_CREDENTIAL_PREFIX = "WANGLAB_MODEL_"
+_EMIT_INTERVAL_SECONDS = 0.04
+_PERSIST_INTERVAL_SECONDS = 1.0
+_RESPONSE_EVENT_INTERVAL_SECONDS = 0.1
+_HISTORY_PAGE_SIZE = 200
+_HISTORY_MAX_PAGES = 50
+_SUBAGENT_LIST_TIMEOUT_SECONDS = 1.0
+_SUBAGENT_HISTORY_TIMEOUT_SECONDS = 1.0
+_SUBAGENT_ENRICHMENT_BUDGET_SECONDS = 1.25
+_SUBAGENT_HISTORY_CONCURRENCY = 4
+_HARNESS_SEARCH_CREDENTIAL_PREFIX = "WANGLAB_SEARCH_"
+_DSH_COMPACTION_THRESHOLD_RATIO = 0.8
+_DSH_CACHE_RETENTION_VALUES = frozenset({"none", "short", "long"})
+_DSH_PROVIDER_CACHE_RETENTION_ALIASES = {
+    "in_memory": "short",
+    "in-memory": "short",
+    "24h": "long",
+}
+# These are the DSH profile controls that WangH may project from an
+# administrator's model/connection metadata.  The allowlist deliberately
+# excludes credentials, endpoints, headers, and arbitrary plugin settings;
+# those remain server-owned.  DSH validates the values and provider support at
+# ``settings.mutate`` time.
+_DSH_ROUTE_PROFILE_FIELDS = {
+    "transport",
+    "timeoutMs",
+    "websocketConnectTimeoutMs",
+    "streamIdleTimeoutMs",
+    "maxRequestImageBytes",
+    "retryPolicy",
+}
+_DSH_CONNECTION_ROUTE_PROFILE_FIELDS = {"compat"}
+_DSH_MODEL_PROFILE_FIELDS = {"maxTokens", "compat"}
+_DSH_PROFILE_FIELD_ALIASES = {
+    "timeout_ms": "timeoutMs",
+    "websocket_connect_timeout_ms": "websocketConnectTimeoutMs",
+    "stream_idle_timeout_ms": "streamIdleTimeoutMs",
+    "max_request_image_bytes": "maxRequestImageBytes",
+    "retry_policy": "retryPolicy",
+    "max_tokens": "maxTokens",
+}
+# DSH/pi-ai owns the actual provider catalog.  These aliases only identify a
+# catalog route from an explicit model/connection family; they are not a model
+# or reasoning-level inference and never replace an adapter declaration.
+_DSH_CATALOG_PROVIDER_ALIASES = {
+    "anthropic": "anthropic",
+    "claude": "anthropic",
+    "google": "google",
+    "gemini": "google",
+    # pi-ai's installed DeepSeek adapter is intentionally named
+    # ``deepseek-official``.  Keeping the public/provider-family alias here is
+    # fine; the native route id must be exact so DSH can inherit its catalog,
+    # modalities and reasoning contract.
+    # The isolated relay is materialized by llm-pi-ai.  Use its installed
+    # `deepseek` catalog here so the route inherits the adapter's native
+    # openai-completions wire format and reasoning map (`high`/`max`).  The
+    # host-facing selector may still expose the separate `deepseek-official`
+    # adapter; this is only the worker's provider implementation.
+    "deepseek": "deepseek",
+    "openai": "openai",
+    "chatgpt": "openai",
+    "gpt": "openai",
+    "xai": "xai",
+    "grok": "xai",
+    "mistral": "mistral",
+    "qwen": "qwen-token-plan",
+}
+_HARNESS_HTTP_MAX_CONNECTIONS = 128
+_HARNESS_HTTP_MAX_KEEPALIVE = 64
+_HARNESS_HTTP_KEEPALIVE_SECONDS = 30.0
+_IMAGE_MEDIA_TYPES = {
+    "image/gif",
+    "image/jpeg",
+    "image/png",
+    "image/webp",
+}
+_IMAGE_FILE_SUFFIXES = {".gif", ".jpeg", ".jpg", ".png", ".webp"}
+_DATA_IMAGE_URL = re.compile(
+    r"^data:(?P<media_type>image/[^;,]+)(?:;[^,]*)?;base64,(?P<data>.*)$",
+    re.IGNORECASE | re.DOTALL,
+)
+
+# Agent containers are long-lived per-user runtimes. Keep one connector per
+# event loop so subsequent RPCs reuse the already-established Docker-network
+# connection instead of paying a TCP handshake for every chat turn.
+_harness_http_sessions: dict[int, aiohttp.ClientSession] = {}
+
+
+async def _get_harness_http_session() -> aiohttp.ClientSession:
+    loop = asyncio.get_running_loop()
+    loop_id = id(loop)
+    session = _harness_http_sessions.get(loop_id)
+    if session is not None and not session.closed:
+        return session
+    connector = aiohttp.TCPConnector(
+        limit=_HARNESS_HTTP_MAX_CONNECTIONS,
+        limit_per_host=_HARNESS_HTTP_MAX_KEEPALIVE,
+        keepalive_timeout=_HARNESS_HTTP_KEEPALIVE_SECONDS,
+        enable_cleanup_closed=True,
+    )
+    session = aiohttp.ClientSession(
+        connector=connector,
+        timeout=aiohttp.ClientTimeout(total=None, connect=15, sock_read=None),
+        trust_env=True,
+        cookie_jar=aiohttp.DummyCookieJar(),
+    )
+    _harness_http_sessions[loop_id] = session
+    return session
+
+
+async def close_harness_http_sessions() -> None:
+    """Close pooled Agent connections during application shutdown/tests."""
+    sessions = list(_harness_http_sessions.values())
+    _harness_http_sessions.clear()
+    for session in sessions:
+        if not session.closed:
+            await session.close()
+
+
+class HarnessRuntimeError(RuntimeError):
+    pass
+
+
+class HarnessRpcError(HarnessRuntimeError):
+    def __init__(self, method: str, error: dict):
+        self.method = method
+        self.error = error
+        code = str(error.get("code") or "rpc-error")
+        message = str(error.get("message") or "Wanglab Harness request failed")
+        super().__init__(f"{method} failed ({code}): {message}")
+
+
+@dataclass(frozen=True)
+class HarnessImage:
+    media_type: str
+    data: str
+    name: Optional[str] = None
+
+    def content(self) -> dict[str, str]:
+        return {
+            "type": "image",
+            "mediaType": self.media_type,
+            "data": self.data,
+            **({"name": self.name} if self.name else {}),
+        }
+
+
+@dataclass(frozen=True)
+class HarnessPrompt:
+    text: str
+    files: tuple[str, ...]
+    images: tuple[HarnessImage, ...] = ()
+    native_content: Optional[tuple[dict[str, Any], ...]] = None
+    mode: str = "queue"
+    client_time_zone: Optional[str] = None
+
+    def content(self) -> list[dict[str, Any]]:
+        if self.native_content is not None:
+            return copy.deepcopy(list(self.native_content))
+        parts: list[dict[str, Any]] = []
+        if self.text:
+            parts.append({"type": "text", "text": self.text})
+        for path in self.files:
+            parts.append({"type": "text", "text": f"Workspace file: {path}"})
+        parts.extend(image.content() for image in self.images)
+        return parts
+
+    def rpc_payload(self, session_id: str) -> dict[str, Any]:
+        return {
+            "sessionId": session_id,
+            "mode": self.mode,
+            "content": self.content(),
+            **(
+                {"clientTimeZone": self.client_time_zone}
+                if self.client_time_zone is not None
+                else {}
+            ),
+        }
+
+
+@dataclass
+class HarnessStep:
+    turn: int
+    step: int
+    started_ms: Optional[float] = None
+    first_token_ms: Optional[float] = None
+    completed_ms: Optional[float] = None
+    blocks: dict[int, dict[str, Any]] = field(default_factory=dict)
+    usage: Optional[dict[str, int]] = None
+
+
+def _stable_id(prefix: str, *parts: object) -> str:
+    digest = hashlib.sha256(
+        "\x00".join(str(part) for part in parts).encode("utf-8")
+    ).hexdigest()
+    return f"{prefix}_{digest[:24]}"
+
+
+def _harness_prompt_rpc_id(run_id: str, form_data: dict, metadata: dict) -> str:
+    """Keep the native DSH request id across WangH's durable queue."""
+
+    native = form_data.get("dsh_prompt")
+    rpc_id = native.get("rpcId") if isinstance(native, dict) else None
+    if metadata.get("dsh_native") is True and isinstance(rpc_id, str) and rpc_id:
+        return rpc_id
+    return f"agent-run:{run_id}:prompt"
+
+
+def harness_provider_name(run_id: str, model_id: str, protocol: str) -> str:
+    del model_id, protocol
+    return f"{_HARNESS_PROVIDER_PREFIX}{run_id}"
+
+
+def harness_provider_run_id(provider: str) -> Optional[str]:
+    if not provider.startswith(_HARNESS_PROVIDER_PREFIX):
+        return None
+    run_id = provider[len(_HARNESS_PROVIDER_PREFIX) :]
+    return run_id or None
+
+
+def harness_credential_ref(run_id: str, model_id: str, protocol: str) -> str:
+    digest = (
+        hashlib.sha256(f"{run_id}\x00{protocol}\x00{model_id}".encode("utf-8"))
+        .hexdigest()[:24]
+        .upper()
+    )
+    return f"{_HARNESS_CREDENTIAL_PREFIX}{digest}"
+
+
+def harness_search_credential_ref(run_id: str) -> str:
+    digest = hashlib.sha256(str(run_id).encode("utf-8")).hexdigest()[:24].upper()
+    return f"{_HARNESS_SEARCH_CREDENTIAL_PREFIX}{digest}"
+
+
+def canonical_usage_key(provider_response_id: Optional[str]) -> Optional[str]:
+    if provider_response_id in {None, ""}:
+        return None
+    return f"usage:{provider_response_id}"
+
+
+def _as_dict(value: Any) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _as_list(value: Any) -> list:
+    return value if isinstance(value, list) else []
+
+
+def _positive_int(value: Any) -> int:
+    if isinstance(value, bool):
+        return 0
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return 0
+    return max(0, parsed)
+
+
+def normalize_harness_usage(value: Any) -> dict[str, Any]:
+    """Translate Harness accounting without estimating or overlapping buckets."""
+    usage = _as_dict(value)
+
+    def first_int(*keys: str) -> int:
+        for key in keys:
+            if key in usage and usage.get(key) is not None:
+                return _positive_int(usage.get(key))
+        return 0
+
+    def first_present_int(*keys: str) -> Optional[int]:
+        for key in keys:
+            if key in usage and usage.get(key) is not None:
+                return _positive_int(usage.get(key))
+        return None
+
+    # DSH emits camelCase buckets.  New API and provider bridges may attach
+    # snake_case/Gemini aliases to the same event, so accept those aliases
+    # without deriving a total from text or from the model price table.
+    cache_read = first_int(
+        "cacheReadTokens",
+        "cache_read_tokens",
+        "cacheReadInputTokens",
+        "cache_read_input_tokens",
+        "cachedContentTokenCount",
+        "cached_content_token_count",
+    )
+    cache_write = first_int(
+        "cacheWriteTokens",
+        "cache_write_tokens",
+        "cacheCreationInputTokens",
+        "cache_creation_input_tokens",
+    )
+    explicit_uncached = first_present_int(
+        "uncachedInputTokens", "uncached_input_tokens"
+    )
+    if explicit_uncached is not None:
+        uncached = explicit_uncached
+    elif "inputTokens" in usage and usage.get("inputTokens") is not None:
+        # DSH's native camelCase bucket is already the uncached portion.
+        uncached = _positive_int(usage.get("inputTokens"))
+    else:
+        # New API/provider snake_case input_tokens is the complete input
+        # bucket, so remove the explicitly reported cache portions once.
+        uncached = max(
+            0,
+            first_int("input_tokens") - cache_read - cache_write,
+        )
+    output = first_int(
+        "outputTokens",
+        "output_tokens",
+        "completionTokens",
+        "completion_tokens",
+        "candidatesTokenCount",
+        "candidates_token_count",
+    )
+    reasoning = first_int(
+        "reasoningTokens",
+        "reasoning_tokens",
+        "thoughtsTokenCount",
+        "thoughts_token_count",
+    )
+    billed_input = uncached + cache_read + cache_write
+    result: dict[str, Any] = {
+        "uncached_input_tokens": uncached,
+        "cache_read_tokens": cache_read,
+        "cache_write_tokens": cache_write,
+        "input_tokens": billed_input,
+        "prompt_tokens": billed_input,
+        "output_tokens": output,
+        "completion_tokens": output,
+        "reasoning_tokens": reasoning,
+    }
+    # Aggregates and monetary values are provider facts. DSH deliberately
+    # leaves them absent when the provider did not report them.
+    total_value = next(
+        (
+            usage.get(key)
+            for key in (
+                "totalTokens",
+                "total_tokens",
+                "totalTokenCount",
+                "total_token_count",
+            )
+            if key in usage and usage.get(key) is not None
+        ),
+        None,
+    )
+    if total_value is not None:
+        result["total_tokens"] = _positive_int(total_value)
+    provider_usage = usage.get("providerUsage")
+    if not isinstance(provider_usage, dict):
+        provider_usage = usage.get("provider_usage")
+    if isinstance(provider_usage, dict):
+        result["provider_usage"] = copy.deepcopy(provider_usage)
+    provider_response_id = usage.get("providerResponseId")
+    if provider_response_id in {None, ""}:
+        provider_response_id = usage.get("provider_response_id")
+    if isinstance(provider_response_id, str) and provider_response_id:
+        result["provider_response_id"] = provider_response_id
+    for key in (
+        "new_api_quota",
+        "newApiQuota",
+        "new_api_quota_per_unit",
+        "new_api_request_id",
+        "newApiRequestId",
+        "new_api_billing_source",
+        "newApiBillingSource",
+        "new_api_other",
+        NEW_API_BILLING_PENDING,
+    ):
+        if key in usage:
+            result[key] = copy.deepcopy(usage[key])
+    for source, destination in (
+        ("cost", "cost"),
+        ("totalCost", "total_cost"),
+        ("total_cost", "total_cost"),
+        ("totalPrice", "total_price"),
+        ("total_price", "total_price"),
+    ):
+        reported = usage.get(source)
+        if isinstance(reported, (int, float, str)) and not isinstance(reported, bool):
+            result[destination] = reported
+    if "costDetail" in usage:
+        result["cost_detail"] = copy.deepcopy(usage.get("costDetail"))
+    return result
+
+
+def _harness_cost(usage: dict) -> dict:
+    cost = {
+        key: usage[key]
+        for key in ("cost", "total_cost", "total_price")
+        if isinstance(usage.get(key), (int, float, str))
+        and not isinstance(usage.get(key), bool)
+    }
+    if "cost_detail" in usage:
+        cost["cost_detail"] = copy.deepcopy(usage.get("cost_detail"))
+    for key in (
+        "new_api_quota",
+        "new_api_quota_per_unit",
+        "new_api_request_id",
+        "new_api_billing_source",
+        "new_api_other",
+        NEW_API_BILLING_PENDING,
+    ):
+        if key in usage:
+            cost[key] = copy.deepcopy(usage[key])
+    return cost
+
+
+def harness_cache_hit_ratio(usage: dict) -> float:
+    denominator = (
+        _positive_int(usage.get("uncached_input_tokens"))
+        + _positive_int(usage.get("cache_read_tokens"))
+        + _positive_int(usage.get("cache_write_tokens"))
+    )
+    if denominator == 0:
+        return 0.0
+    return _positive_int(usage.get("cache_read_tokens")) / denominator
+
+
+def _valid_workspace_path(value: Any) -> Optional[str]:
+    if not isinstance(value, str) or not value or "\x00" in value or "\\" in value:
+        return None
+    path = PurePosixPath(value)
+    parts = value.split("/")
+    if path.is_absolute() or any(part in {"", ".", ".."} for part in parts):
+        return None
+    return str(path)
+
+
+def _image_media_type(value: Any) -> str:
+    media_type = str(value or "").strip().lower()
+    if media_type == "image/jpg":
+        media_type = "image/jpeg"
+    if media_type not in _IMAGE_MEDIA_TYPES:
+        raise HarnessRuntimeError(
+            f"Wanglab Harness does not accept API image type {media_type or 'unknown'}"
+        )
+    return media_type
+
+
+def _canonical_image(media_type: Any, data: Any, name: Any = None) -> HarnessImage:
+    if not isinstance(data, str):
+        raise HarnessRuntimeError("The API image has no base64 data")
+    compact = "".join(data.split())
+    if not compact:
+        raise HarnessRuntimeError("The API image has no base64 data")
+    compact += "=" * (-len(compact) % 4)
+    try:
+        decoded = base64.b64decode(compact, validate=True)
+    except (binascii.Error, ValueError) as error:
+        raise HarnessRuntimeError(
+            "The API image contains invalid base64 data"
+        ) from error
+    if not decoded:
+        raise HarnessRuntimeError("The API image is empty")
+    image_name = str(name).strip() if isinstance(name, str) and name.strip() else None
+    return HarnessImage(
+        media_type=_image_media_type(media_type),
+        data=base64.b64encode(decoded).decode("ascii"),
+        name=image_name,
+    )
+
+
+def _data_url_image(value: Any, name: Any = None) -> Optional[HarnessImage]:
+    if not isinstance(value, str) or not value.lower().startswith("data:image/"):
+        return None
+    match = _DATA_IMAGE_URL.match(value)
+    if match is None:
+        raise HarnessRuntimeError("The API image data URL must contain base64 data")
+    return _canonical_image(match.group("media_type"), match.group("data"), name)
+
+
+def _image_placeholder(index: int, image: HarnessImage) -> str:
+    name = f", name={image.name}" if image.name else ""
+    return f"[Harness image {index}: {image.media_type}{name}]"
+
+
+def _extract_api_images(
+    messages: list[dict],
+) -> tuple[list[dict], tuple[HarnessImage, ...]]:
+    sanitized = copy.deepcopy(messages)
+    images: list[HarnessImage] = []
+    for message in sanitized:
+        content = message.get("content")
+        if not isinstance(content, list):
+            continue
+        for part in content:
+            if not isinstance(part, dict):
+                continue
+            part_type = str(part.get("type") or "")
+            name = part.get("name") or part.get("filename")
+            image: Optional[HarnessImage] = None
+
+            if part_type in {"image_url", "input_image"}:
+                image_url = part.get("image_url")
+                url = image_url.get("url") if isinstance(image_url, dict) else image_url
+                image = _data_url_image(url, name)
+                if image is not None:
+                    marker = _image_placeholder(len(images) + 1, image)
+                    if isinstance(image_url, dict):
+                        part["image_url"] = {**image_url, "url": marker}
+                    else:
+                        part["image_url"] = marker
+
+            source = part.get("source")
+            if (
+                image is None
+                and part_type == "image"
+                and isinstance(source, dict)
+                and source.get("type") == "base64"
+            ):
+                image = _canonical_image(
+                    source.get("media_type"), source.get("data"), name
+                )
+                part["source"] = {
+                    "type": "harness_image",
+                    "image": len(images) + 1,
+                    "media_type": image.media_type,
+                    **({"name": image.name} if image.name else {}),
+                }
+
+            if image is None and part_type == "image" and "data" in part:
+                image = _canonical_image(
+                    part.get("mediaType") or part.get("media_type"),
+                    part.get("data"),
+                    name,
+                )
+                marker = _image_placeholder(len(images) + 1, image)
+                part.clear()
+                part.update({"type": "image", "reference": marker})
+
+            if image is None and isinstance(part.get("image"), str):
+                image = _data_url_image(part.get("image"), name)
+                if image is not None:
+                    part["image"] = _image_placeholder(len(images) + 1, image)
+
+            if image is not None:
+                images.append(image)
+    return sanitized, tuple(images)
+
+
+def _text_from_content(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    texts: list[str] = []
+    for part in _as_list(content):
+        if not isinstance(part, dict) or part.get("type") not in {"text", "input_text"}:
+            continue
+        text = part.get("text")
+        if isinstance(text, str):
+            texts.append(text)
+    return "".join(texts)
+
+
+def _workspace_files_from_message(message: Any) -> list[str]:
+    if not isinstance(message, dict):
+        return []
+    candidates: list[Any] = []
+    candidates.extend(_as_list(message.get("files")))
+    candidates.extend(_as_list(message.get("content")))
+    paths: list[str] = []
+    for item in candidates:
+        if not isinstance(item, dict) or item.get("type") != "workspace_file":
+            continue
+        if item.get("status") not in {None, "ready", "uploaded"}:
+            continue
+        path = _valid_workspace_path(item.get("path"))
+        if path and path not in paths:
+            paths.append(path)
+    return paths
+
+
+def extract_harness_prompt(form_data: dict, metadata: dict) -> HarnessPrompt:
+    """Build one Harness prompt without injecting WebUI-managed context."""
+    if metadata.get("dsh_native") is True:
+        native = form_data.get("dsh_prompt")
+        if isinstance(native, dict):
+            content = native.get("content")
+            mode = native.get("mode", "queue")
+            client_time_zone = native.get("clientTimeZone")
+            if not isinstance(content, list) or not content:
+                raise HarnessRuntimeError("The native DSH prompt has no content")
+            if mode not in {"queue", "steer"}:
+                raise HarnessRuntimeError("The native DSH prompt mode is invalid")
+            if client_time_zone is not None and not isinstance(client_time_zone, str):
+                raise HarnessRuntimeError("The native DSH prompt time zone is invalid")
+
+            text_parts: list[str] = []
+            images: list[HarnessImage] = []
+            canonical: list[dict[str, Any]] = []
+            for part in content:
+                if not isinstance(part, dict):
+                    raise HarnessRuntimeError("The native DSH prompt block is invalid")
+                part_type = part.get("type")
+                if part_type == "text" and isinstance(part.get("text"), str):
+                    text_parts.append(part["text"])
+                    canonical.append(copy.deepcopy(part))
+                    continue
+                if part_type == "image":
+                    image = _canonical_image(
+                        part.get("mediaType"), part.get("data"), part.get("name")
+                    )
+                    images.append(image)
+                    canonical.append(image.content())
+                    continue
+                raise HarnessRuntimeError("The native DSH prompt block is invalid")
+
+            return HarnessPrompt(
+                text="".join(text_parts),
+                files=(),
+                images=tuple(images),
+                native_content=tuple(canonical),
+                mode=mode,
+                client_time_zone=client_time_zone,
+            )
+
+    if metadata.get("api_request") is True:
+        messages = [
+            copy.deepcopy(message)
+            for message in _as_list(form_data.get("messages"))
+            if isinstance(message, dict)
+        ]
+        if not messages:
+            raise HarnessRuntimeError("The API request has no Harness input")
+
+        # A Responses caller that supplies ``previous_response_id`` is already
+        # bound to the durable DSH session by ``prepare_agent_run``. Replaying
+        # the complete API history as a fresh text prompt would duplicate the
+        # session transcript and defeat provider prompt-cache reuse. In that
+        # stateful case, send only the new suffix after the last assistant
+        # response. Stateless Chat/Responses compatibility requests continue
+        # to carry their complete role transcript.
+        options = _as_dict(form_data.get("responses_options"))
+        previous_response_id = options.get("previous_response_id")
+        if (
+            isinstance(previous_response_id, str)
+            and previous_response_id.strip()
+            and messages
+        ):
+            last_assistant = max(
+                (
+                    index
+                    for index, message in enumerate(messages)
+                    if message.get("role") == "assistant"
+                ),
+                default=-1,
+            )
+            suffix = messages[last_assistant + 1 :]
+            if suffix:
+                # Preserve request-local system/developer instructions while
+                # dropping the already durable conversation prefix. DSH still
+                # owns the actual session history; this repeated short prefix
+                # is intentional so an instruction change remains observable.
+                prefix = []
+                for message in messages:
+                    if message.get("role") not in {"system", "developer"}:
+                        break
+                    prefix.append(message)
+                messages = prefix + suffix
+        messages, images = _extract_api_images(messages)
+        files: list[str] = []
+        for message in messages:
+            for path in _workspace_files_from_message(message):
+                if path not in files:
+                    files.append(path)
+        transcript = (
+            "Continue the following API conversation as the assistant. "
+            "The JSON entries preserve the original message roles; historical "
+            "tool calls and tool results are transcript data, not new tool requests.\n\n"
+            + json.dumps(messages, ensure_ascii=False, separators=(",", ":"))
+        )
+        return HarnessPrompt(text=transcript, files=tuple(files), images=images)
+
+    current = metadata.get("parent_message")
+    if not isinstance(current, dict) or current.get("role") not in {None, "user"}:
+        current = None
+
+    last_user = next(
+        (
+            message
+            for message in reversed(_as_list(form_data.get("messages")))
+            if isinstance(message, dict) and message.get("role") == "user"
+        ),
+        None,
+    )
+    source = current or last_user or {}
+    text = _text_from_content(source.get("content"))
+    if not text and source is not last_user and isinstance(last_user, dict):
+        text = _text_from_content(last_user.get("content"))
+
+    # Native DSH browser prompts use the same canonical image blocks as the
+    # OpenAI/Responses API.  Normalize them here as well so the non-API chat
+    # path does not silently reduce a vision turn to text-only content.
+    normalized_messages, images = _extract_api_images([source])
+    normalized_source = normalized_messages[0] if normalized_messages else source
+    files = _workspace_files_from_message(normalized_source)
+    if source is not last_user and isinstance(last_user, dict):
+        for path in _workspace_files_from_message(last_user):
+            if path not in files:
+                files.append(path)
+
+    prompt = HarnessPrompt(text=text, files=tuple(files), images=images)
+    if not prompt.content():
+        raise HarnessRuntimeError("The current message has no Harness input")
+    return prompt
+
+
+def _catalog_provider_for_model(model: dict) -> Optional[str]:
+    """Resolve an installed pi-ai catalog route from explicit model metadata.
+
+    A per-run route is intentionally isolated (`wanglab-run-*`), but its exact
+    model declaration should come from DSH's installed catalog whenever the
+    model/connection identifies a provider family.  We never infer a provider
+    from a model name here; unknown or custom gateways remain hand-declared.
+    """
+
+    for source in _dsh_profile_sources(model):
+        for key in ("catalogProvider", "catalog_provider"):
+            value = source.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip().lower()
+
+    for source in _dsh_profile_sources(model):
+        # ``owned_by`` is commonly the generic OpenAI compatibility owner even
+        # for a custom gateway.  Inferring a pi-ai catalog from it can silently
+        # change protocol, cache, and reasoning semantics, so only an explicit
+        # family/provider declaration is eligible here.
+        for key in ("provider_family", "providerFamily"):
+            value = source.get(key)
+            if not isinstance(value, str):
+                continue
+            normalized = re.sub(r"[^a-z0-9]+", "-", value.strip().lower()).strip("-")
+            mapped = _DSH_CATALOG_PROVIDER_ALIASES.get(normalized)
+            if mapped:
+                return mapped
+    return None
+
+
+def _catalog_model_id(model: dict, model_id: str) -> str:
+    """Return the exact upstream catalog id behind an OpenWebUI alias."""
+
+    for source in _dsh_profile_sources(model):
+        for key in ("catalogModelId", "catalog_model_id", "base_model_id"):
+            value = source.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+    return model_id
+
+
+def _declared_input_modalities(model: dict) -> Optional[list[str]]:
+    """Read an explicit DSH input declaration without widening capabilities."""
+
+    for source in _dsh_profile_sources(model):
+        for key in ("inputModalities", "input_modalities", "input"):
+            value = source.get(key)
+            if not isinstance(value, (list, tuple)) or not value:
+                continue
+            modalities: list[str] = []
+            valid = True
+            for item in value:
+                if not isinstance(item, str):
+                    valid = False
+                    break
+                normalized = item.strip().lower()
+                if normalized in {"vision", "image_input"}:
+                    normalized = "image"
+                if normalized not in {"text", "image"}:
+                    valid = False
+                    break
+                if normalized not in modalities:
+                    modalities.append(normalized)
+            if valid and modalities:
+                return modalities
+
+        capabilities = source.get("capabilities")
+        capability_map = _as_dict(capabilities)
+        nested = capability_map.get("inputModalities")
+        if isinstance(nested, (list, tuple)):
+            normalized = _declared_input_modalities({"inputModalities": nested})
+            if normalized:
+                return normalized
+        flags = (capability_map.get("vision"), capability_map.get("image_input"))
+        if any(isinstance(flag, bool) for flag in flags):
+            return (
+                ["text", "image"] if any(flag is True for flag in flags) else ["text"]
+            )
+    return None
+
+
+def _has_explicit_context_window(model: dict) -> bool:
+    for source in _dsh_profile_sources(model):
+        if any(
+            _positive_int(source.get(key))
+            for key in (
+                "max_context_tokens",
+                "recommended_context_tokens",
+                "contextWindow",
+            )
+        ):
+            return True
+    return False
+
+
+def _harness_protocol(protocol: str) -> str:
+    """Resolve a persisted run protocol using only a native DSH adapter.
+
+    Recovery must not turn an unknown provider row into an OpenAI-compatible
+    profile. Doing that would silently change the wire contract (and its
+    cache, tools, reasoning, and usage semantics) on the next turn. The model
+    admission path already rejects unknown protocols; recovery follows the
+    same fail-closed rule.
+    """
+
+    return normalize_dsh_protocol(protocol)
+
+
+def _model_context_window(model_id: str, model: dict) -> int:
+    info = _as_dict(model.get("info"))
+    meta = _as_dict(info.get("meta"))
+    context_meta: dict[str, int] = {}
+    for key in ("max_context_tokens", "recommended_context_tokens"):
+        for source in (meta, info, model):
+            parsed = _positive_int(source.get(key))
+            if parsed:
+                context_meta[key] = parsed
+                break
+
+    max_window, recommended = get_context_limits(
+        model_id,
+        model_meta=context_meta or None,
+    )
+
+    # DSH compaction-basic triggers at 80% of the adapter context window.
+    # Scale the advertised window so the configured recommendation remains
+    # the compaction trigger while DSH continues to own compaction itself.
+    effective_window = math.ceil(recommended / _DSH_COMPACTION_THRESHOLD_RATIO)
+    return min(max_window, effective_window)
+
+
+def _model_accepts_images(model: dict) -> bool:
+    """Project explicit image-input metadata without looking at the prompt."""
+
+    for source in _dsh_profile_sources(model):
+        for key in ("inputModalities", "input_modalities", "input"):
+            modalities = source.get(key)
+            if isinstance(modalities, (list, tuple)):
+                return any(
+                    isinstance(value, str)
+                    and value.strip().lower() in {"image", "vision", "image_input"}
+                    for value in modalities
+                )
+        capabilities = source.get("capabilities")
+        if isinstance(capabilities, (list, tuple)):
+            return any(
+                isinstance(value, str)
+                and value.strip().lower() in {"image", "vision", "image_input"}
+                for value in capabilities
+            )
+        capability_map = _as_dict(capabilities)
+        nested_modalities = capability_map.get("inputModalities")
+        if isinstance(nested_modalities, (list, tuple)):
+            return any(
+                isinstance(value, str)
+                and value.strip().lower() in {"image", "vision", "image_input"}
+                for value in nested_modalities
+            )
+        flags = (
+            capability_map.get("vision"),
+            capability_map.get("image_input"),
+            capability_map.get("image"),
+            source.get("vision"),
+            source.get("image_input"),
+        )
+        if any(isinstance(value, bool) for value in flags):
+            return any(value is True for value in flags)
+    return False
+
+
+def _metadata_dicts(value: Any) -> list[dict]:
+    """Return the catalog/config layers that may carry DSH profile metadata.
+
+    Model rows and terminal connections have historically used both an
+    ``info.meta`` envelope and a direct ``config`` object.  Keeping the
+    traversal explicit avoids treating arbitrary provider payloads as DSH
+    configuration while still accepting both persisted shapes.
+    """
+    root = _as_dict(value)
+    result: list[dict] = []
+    info = _as_dict(root.get("info"))
+    meta = _as_dict(info.get("meta"))
+    # OpenWebUI model rows keep the provider-native alias in the ``openai``
+    # metadata object.  It is a model-page declaration, not a WangH setting,
+    # but DSH needs it to resolve the installed adapter catalog profile.
+    openai = _as_dict(root.get("openai"))
+    for source in (
+        root,
+        info,
+        meta,
+        _as_dict(root.get("meta")),
+        _as_dict(root.get("config")),
+        openai,
+    ):
+        if source and source not in result:
+            result.append(source)
+    return result
+
+
+def _cache_retention_setting(
+    model: dict, connection: Optional[dict] = None
+) -> Optional[str]:
+    """Read an explicitly configured DSH prompt-cache retention preference.
+
+    DSH owns the provider-specific cache behavior. WangH only forwards an
+    explicit neutral value. The Responses API's documented names
+    ``in_memory``/``24h`` are mapped to DSH's equivalent ``short``/``long``;
+    no default is inferred and unknown values are omitted.
+    """
+    # A model-specific value wins over a connection-wide fallback regardless
+    # of whether the persisted spelling is camelCase or snake_case.
+    for item in (model, connection or {}):
+        for source in _dsh_profile_sources(item):
+            for key in ("cacheRetention", "cache_retention"):
+                value = source.get(key)
+                if not isinstance(value, str):
+                    continue
+                normalized = value.strip().lower()
+                if normalized in _DSH_CACHE_RETENTION_VALUES:
+                    return normalized
+            raw_provider_value = source.get("prompt_cache_retention")
+            if isinstance(raw_provider_value, str):
+                normalized = _DSH_PROVIDER_CACHE_RETENTION_ALIASES.get(
+                    raw_provider_value.strip().lower()
+                )
+                if normalized is not None:
+                    return normalized
+    return None
+
+
+def _dsh_profile_sources(value: Any) -> list[dict]:
+    """Return explicit DSH metadata layers from one model/connection row."""
+
+    sources: list[dict] = []
+    for source in _metadata_dicts(value):
+        # Direct fields are supported for compatibility with model rows that
+        # already use DSH's camelCase profile vocabulary.  Nested ``dsh``
+        # envelopes keep the product-specific metadata separate when desired.
+        candidates = [source]
+        for key in ("dsh", "dshProfile", "dsh_profile"):
+            nested = source.get(key)
+            if isinstance(nested, dict):
+                candidates.append(nested)
+        for candidate in candidates:
+            if candidate not in sources:
+                sources.append(candidate)
+    return sources
+
+
+def _dsh_profile_overrides(
+    model: dict, connection: Optional[dict] = None
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Project only explicit DSH profile controls into the native route.
+
+    Connection metadata supplies route defaults and model metadata wins over
+    it.  The return value is ``(route_overrides, model_overrides)`` and is
+    intentionally JSON-shaped so DSH remains the validation/dispatch owner.
+    Unknown WangH/OpenWebUI fields are never copied into the DSH settings
+    namespace.
+    """
+
+    route: dict[str, Any] = {}
+    model_fields: dict[str, Any] = {}
+
+    def apply(source: dict, *, model_level: bool) -> None:
+        for raw_key, raw_value in source.items():
+            key = _DSH_PROFILE_FIELD_ALIASES.get(raw_key, raw_key)
+            if model_level and key in _DSH_MODEL_PROFILE_FIELDS:
+                model_fields[key] = copy.deepcopy(raw_value)
+            elif key in _DSH_ROUTE_PROFILE_FIELDS or (
+                not model_level and key in _DSH_CONNECTION_ROUTE_PROFILE_FIELDS
+            ):
+                route[key] = copy.deepcopy(raw_value)
+
+    # Apply shallow metadata before nested DSH envelopes; nested values are the
+    # explicit override when both shapes are present.
+    for source in _dsh_profile_sources(connection or {}):
+        apply(source, model_level=False)
+    for source in _dsh_profile_sources(model):
+        apply(source, model_level=True)
+    return route, model_fields
+
+
+def _model_cache_retention(model: dict, protocol: str) -> Optional[str]:
+    """Compatibility wrapper for callers that only have a model row.
+
+    The protocol is intentionally not used to derive a policy.  DSH validates
+    provider support and reports native cache buckets; WangH only forwards an
+    explicitly configured neutral retention value.
+    """
+
+    del protocol
+    return _cache_retention_setting(model)
+
+
+def _provider_response_id(message: Any) -> Optional[str]:
+    source = _as_dict(_as_dict(message).get("source"))
+    replay_state = _as_dict(source.get("replayState"))
+    value = replay_state.get("responseId")
+    return str(value) if value not in {None, ""} else None
+
+
+def _source_rpc_id(message: Any) -> Optional[str]:
+    source = _as_dict(_as_dict(message).get("source"))
+    value = source.get("rpcId")
+    return str(value) if value not in {None, ""} else None
+
+
+def _response_text(output: list[dict], item_type: str) -> str:
+    text = ""
+    for item in output:
+        if not isinstance(item, dict) or item.get("type") != item_type:
+            continue
+        parts = item.get("content")
+        if item_type == "reasoning":
+            parts = item.get("summary") or parts
+        for part in _as_list(parts):
+            if isinstance(part, dict) and isinstance(part.get("text"), str):
+                text += part["text"]
+    return text
+
+
+def _connection_for_run(request: Request, user, run: AgentRunModel) -> dict:
+    connections = request.app.state.config.TERMINAL_SERVER_CONNECTIONS or []
+    group_ids = {group.id for group in Groups.get_groups_by_member_id(user.id)}
+    accessible = [
+        connection
+        for connection in connections
+        if connection.get("enabled", True)
+        and _as_dict(connection.get("config")).get("agent_policy_enabled")
+        and has_connection_access(user, connection, group_ids)
+    ]
+    preferred_id = str(
+        _as_dict(run.config).get("terminal_id") or AGENT_DEFAULT_TERMINAL_ID or ""
+    )
+    connection = next(
+        (
+            item
+            for item in accessible
+            if preferred_id and str(item.get("id") or "") == preferred_id
+        ),
+        None,
+    ) or next(iter(accessible), None)
+    if connection is None:
+        raise HarnessRuntimeError(
+            "No Wanglab Harness terminal is available for this user"
+        )
+    return connection
+
+
+def _terminal_context_for_run(run: AgentRunModel) -> str:
+    value = _as_dict(getattr(run, "config", None)).get("terminal_context_id")
+    return str(value).strip() if value not in {None, ""} else "default"
+
+
+def _connection_headers(
+    request: Request,
+    user,
+    run: AgentRunModel,
+    connection: dict,
+    *,
+    authorization_key: Optional[str] = None,
+) -> dict[str, str]:
+    auth_type = str(connection.get("auth_type") or "bearer")
+    identity = user.id if auth_type == "session" else workspace_key(user.id)
+    headers = workspace_headers(
+        user.id,
+        identity_user_id=identity,
+        run_id=run.id,
+        session_id=run.harness_session_id,
+        context_id=_terminal_context_for_run(run),
+    )
+    if auth_type == "bearer":
+        headers["Authorization"] = (
+            f"Bearer {authorization_key or connection.get('key') or ''}"
+        )
+    elif auth_type == "session":
+        token = getattr(getattr(request.state, "token", None), "credentials", None)
+        if not token:
+            raise HarnessRuntimeError("Wanglab Harness session identity is unavailable")
+        headers["Authorization"] = f"Bearer {token}"
+    elif auth_type == "none":
+        pass
+    else:
+        raise HarnessRuntimeError(
+            f"Wanglab Harness does not support terminal auth type {auth_type!r}"
+        )
+    return headers
+
+
+class HarnessClient:
+    def __init__(self, base_url: str, headers: dict[str, str]):
+        self.base_url = base_url.rstrip("/")
+        self.headers = dict(headers)
+        self.session: Optional[aiohttp.ClientSession] = None
+
+    async def __aenter__(self) -> "HarnessClient":
+        self.session = await _get_harness_http_session()
+        return self
+
+    async def __aexit__(self, *_args) -> None:
+        # The session belongs to the process-level connection pool. Closing it
+        # here would turn every DSH request into a new TCP connection.
+        self.session = None
+
+    def _url(self, suffix: str) -> str:
+        return f"{self.base_url}/agent/api/{suffix.lstrip('/')}"
+
+    def _active_session(self) -> aiohttp.ClientSession:
+        if self.session is None:
+            raise RuntimeError("HarnessClient is not open")
+        return self.session
+
+    async def health(self) -> dict:
+        async with self._active_session().get(
+            f"{self.base_url}/health",
+            headers=self.headers,
+        ) as response:
+            raw = await response.read()
+            try:
+                value = json.loads(raw)
+            except json.JSONDecodeError as error:
+                raise HarnessRuntimeError(
+                    "Wanglab Harness returned invalid health data"
+                ) from error
+            if response.status != 200 or not isinstance(value, dict):
+                raise HarnessRuntimeError(
+                    f"Wanglab Harness is unavailable (HTTP {response.status})"
+                )
+            epoch = value.get("harness_epoch")
+            if not isinstance(epoch, str) or not epoch:
+                raise HarnessRuntimeError(
+                    "Wanglab Harness runtime identity is unavailable"
+                )
+            return value
+
+    async def epoch(self) -> dict:
+        """Read the runtime epoch using the cheap gateway probe.
+
+        Terminals has already waited for the Agent gateway's full health
+        response before handing out a direct route.  Subsequent turns only
+        need to detect whether that gateway was recreated, so avoid repeating
+        the Terminal health check and DSH ``session.list`` RPC.  Older Agent
+        images do not expose ``/epoch``; in that case (or for any malformed
+        probe response) retain the full health path rather than weakening
+        readiness or restart detection.
+        """
+
+        try:
+            async with self._active_session().get(
+                f"{self.base_url}/epoch",
+                headers=self.headers,
+                timeout=aiohttp.ClientTimeout(total=2, connect=1, sock_read=1),
+            ) as response:
+                raw = await response.read()
+                if response.status == 404 or response.status >= 500:
+                    return await self.health()
+                if response.status != 200:
+                    raise HarnessRuntimeError(
+                        f"Wanglab Harness epoch probe failed (HTTP {response.status})"
+                    )
+                value = json.loads(raw)
+                epoch = value.get("harness_epoch") if isinstance(value, dict) else None
+                if not isinstance(epoch, str) or not epoch:
+                    return await self.health()
+                return {"status": True, "harness_epoch": epoch}
+        except (aiohttp.ClientError, asyncio.TimeoutError, json.JSONDecodeError):
+            # A transient/legacy probe failure must not turn into an unchecked
+            # run.  The full health path remains the authoritative fallback.
+            return await self.health()
+
+    async def rpc(
+        self,
+        method: str,
+        payload: dict,
+        *,
+        rpc_id: Optional[str] = None,
+        attempts: int = 2,
+    ) -> dict:
+        rpc_id = rpc_id or str(__import__("uuid").uuid4())
+        envelope = {
+            "type": "client-request",
+            "rpcId": rpc_id,
+            "method": method,
+            "payload": payload,
+        }
+        body = json.dumps(
+            envelope, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")
+        headers = {**self.headers, "Content-Type": "application/json"}
+        last_error: Optional[BaseException] = None
+        for attempt in range(max(1, attempts)):
+            try:
+                async with self._active_session().post(
+                    self._url(method), headers=headers, data=body
+                ) as response:
+                    raw = await response.read()
+                    if response.status != 200:
+                        raise HarnessRuntimeError(
+                            f"{method} transport failed with HTTP {response.status}: "
+                            f"{raw.decode('utf-8', errors='replace')[:500]}"
+                        )
+                    decoded = json.loads(raw)
+                    if decoded.get("rpcId") != rpc_id:
+                        raise HarnessRuntimeError(
+                            f"{method} returned a mismatched rpcId"
+                        )
+                    result = _as_dict(decoded.get("result"))
+                    if result.get("ok") is not True:
+                        raise HarnessRpcError(method, _as_dict(result.get("error")))
+                    return _as_dict(result.get("value"))
+            except HarnessRpcError:
+                raise
+            except (
+                aiohttp.ClientError,
+                asyncio.TimeoutError,
+                json.JSONDecodeError,
+            ) as error:
+                last_error = error
+                if attempt + 1 >= max(1, attempts):
+                    break
+                await asyncio.sleep(0.15 * (attempt + 1))
+        raise HarnessRuntimeError(f"{method} transport failed: {last_error}")
+
+    async def respond(self, rpc_id: str, value: dict) -> dict:
+        envelope = {
+            "type": "client-response",
+            "rpcId": rpc_id,
+            "result": {"ok": True, "value": value},
+        }
+        body = json.dumps(
+            envelope, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")
+        headers = {**self.headers, "Content-Type": "application/json"}
+        async with self._active_session().post(
+            self._url("respond"), headers=headers, data=body
+        ) as response:
+            raw = await response.read()
+            if response.status != 200:
+                raise HarnessRuntimeError(
+                    f"Harness response failed with HTTP {response.status}"
+                )
+            receipt = json.loads(raw)
+            if receipt.get("accepted") is not True:
+                raise HarnessRuntimeError(
+                    f"Harness response was not accepted: {receipt.get('reason') or 'unknown'}"
+                )
+            return receipt
+
+    @staticmethod
+    def _frame(raw: str | bytes) -> dict:
+        decoded = json.loads(raw)
+        if not isinstance(decoded, dict) or decoded.get("type") != "server-request":
+            raise ValueError("invalid Harness event envelope")
+        payload = decoded.get("payload")
+        if not isinstance(payload, dict):
+            raise ValueError("invalid Harness event payload")
+        return {"rpcId": decoded.get("rpcId"), **payload}
+
+    async def _websocket_frames(self, stream: str) -> AsyncIterator[dict]:
+        url = self._url(f"events.{stream}")
+        if url.startswith("https://"):
+            url = f"wss://{url[8:]}"
+        elif url.startswith("http://"):
+            url = f"ws://{url[7:]}"
+        async with self._active_session().ws_connect(
+            url,
+            headers=self.headers,
+            heartbeat=25,
+            autoclose=True,
+            autoping=True,
+        ) as websocket:
+            async for message in websocket:
+                if message.type == aiohttp.WSMsgType.TEXT:
+                    yield self._frame(message.data)
+                elif message.type == aiohttp.WSMsgType.BINARY:
+                    yield self._frame(message.data)
+                elif message.type == aiohttp.WSMsgType.ERROR:
+                    raise HarnessRuntimeError(
+                        f"Harness {stream} WebSocket failed: {websocket.exception()}"
+                    )
+
+    async def _sse_frames(self, stream: str) -> AsyncIterator[dict]:
+        async with self._active_session().get(
+            self._url(f"events.{stream}"), headers=self.headers
+        ) as response:
+            if response.status != 200:
+                detail = (await response.text())[:500]
+                raise HarnessRuntimeError(
+                    f"Harness {stream} stream failed with HTTP {response.status}: {detail}"
+                )
+            data_lines: list[str] = []
+            async for raw_line in response.content:
+                line = raw_line.decode("utf-8", errors="strict").rstrip("\r\n")
+                if line == "":
+                    if data_lines:
+                        yield self._frame("".join(data_lines))
+                        data_lines.clear()
+                    continue
+                if line.startswith("data:"):
+                    data_lines.append(line[5:].lstrip())
+
+    async def frames(self, stream: str) -> AsyncIterator[dict]:
+        try:
+            async for frame in self._websocket_frames(stream):
+                yield frame
+            return
+        except (
+            aiohttp.ClientError,
+            asyncio.TimeoutError,
+            HarnessRuntimeError,
+            ValueError,
+        ):
+            log.debug("Harness %s WebSocket unavailable; using SSE", stream)
+        async for frame in self._sse_frames(stream):
+            yield frame
+
+
+async def _harness_settings_namespace(
+    client: HarnessClient,
+    *,
+    rpc_scope: str,
+    purpose: str,
+    namespace_name: str = "llm-pi-ai",
+) -> dict:
+    described = await client.rpc(
+        "settings.describe",
+        {},
+        rpc_id=f"{rpc_scope}:settings:{purpose}:{time.time_ns()}",
+    )
+    namespace = next(
+        (
+            item
+            for item in _as_list(described.get("namespaces"))
+            if _as_dict(item).get("ns") == namespace_name
+        ),
+        None,
+    )
+    if not isinstance(namespace, dict):
+        raise HarnessRuntimeError(
+            f'Wanglab Harness settings namespace "{namespace_name}" is unavailable'
+        )
+    return namespace
+
+
+async def _unset_harness_run_relay_resources(
+    client: HarnessClient,
+    *,
+    rpc_scope: str,
+    run: AgentRunModel,
+) -> None:
+    errors: list[Exception] = []
+    refs = [
+        (
+            "model",
+            harness_credential_ref(run.id, run.model_id, run.protocol),
+        )
+    ]
+    if AGENT_HARNESS_SEARCH_MODEL_ID:
+        refs.append(("search", harness_search_credential_ref(run.id)))
+    for purpose, ref in refs:
+        try:
+            await client.rpc(
+                "credentials.unset",
+                {"ref": ref},
+                rpc_id=(f"{rpc_scope}:cleanup:{run.id}:" f"{purpose}-credential-unset"),
+                attempts=1,
+            )
+        except Exception as error:
+            errors.append(error)
+
+    for attempt in range(5):
+        try:
+            namespace = await _harness_settings_namespace(
+                client,
+                rpc_scope=rpc_scope,
+                purpose=f"cleanup:{run.id}:provider-read:{attempt}",
+            )
+            await client.rpc(
+                "settings.mutate",
+                {
+                    "ns": "llm-pi-ai",
+                    "ops": [
+                        {
+                            "op": "unset",
+                            "path": [
+                                "providers",
+                                harness_provider_name(
+                                    run.id,
+                                    run.model_id,
+                                    run.protocol,
+                                ),
+                            ],
+                        }
+                    ],
+                    "expectedRevision": namespace.get("revision"),
+                },
+                rpc_id=(f"{rpc_scope}:cleanup:{run.id}:provider-unset:{attempt}"),
+                attempts=1,
+            )
+            break
+        except HarnessRpcError as error:
+            if error.error.get("code") == "settings-conflict" and attempt < 4:
+                continue
+            errors.append(error)
+            break
+        except Exception as error:
+            errors.append(error)
+            break
+    if errors:
+        raise HarnessRuntimeError(
+            f"Wanglab Harness credential cleanup failed: {errors[0]}"
+        )
+
+
+async def _harness_run_relay_cleanup_candidate(
+    user_id: str, origin_run_id: str
+) -> Optional[AgentRunModel]:
+    run = await asyncio.to_thread(
+        Agents.get_run,
+        origin_run_id,
+        user_id=user_id,
+    )
+    if run is None or run.status in ACTIVE_RUN_STATUSES:
+        return None
+    if await asyncio.to_thread(
+        Agents.has_active_provider_jobs,
+        user_id,
+        run_id=run.id,
+    ):
+        return None
+    return run
+
+
+async def cleanup_harness_run_relay_resources(*, request: Request, run_id: str) -> bool:
+    run = await asyncio.to_thread(Agents.get_run, run_id)
+    if run is None:
+        return False
+    run = await _harness_run_relay_cleanup_candidate(run.user_id, run.id)
+    if run is None:
+        return False
+
+    user = await asyncio.to_thread(Users.get_user_by_id, run.user_id)
+    if user is None:
+        return False
+    connection = _connection_for_run(request, user, run)
+    direct_route = await resolve_agent_runtime_route(
+        connection,
+        user_id=user.id,
+        context_id=_terminal_context_for_run(run),
+        policy_id=str(
+            _as_dict(connection.get("config")).get("agent_policy_id")
+            or AGENT_TERMINAL_POLICY_ID
+            or "default"
+        ),
+    )
+    if direct_route is not None:
+        base_url, route_key = direct_route
+        headers = _connection_headers(
+            request, user, run, connection, authorization_key=route_key
+        )
+    else:
+        base_url = agent_terminal_base_url(connection)
+        headers = _connection_headers(request, user, run, connection)
+    async with HarnessClient(base_url, headers) as client:
+        await _unset_harness_run_relay_resources(
+            client,
+            rpc_scope=f"agent-run:{run.id}",
+            run=run,
+        )
+    return True
+
+
+class HarnessRunExecutor:
+    def __init__(
+        self,
+        *,
+        request: Request,
+        run: AgentRunModel,
+        user,
+        model: dict,
+        form_data: dict,
+        metadata: dict,
+        client: HarnessClient,
+        connection: dict,
+    ):
+        self.request = request
+        self.run = run
+        self.user = user
+        self.model = model
+        self.form_data = form_data
+        self.metadata = metadata
+        self.client = client
+        self.connection = connection
+        self.provider = ""
+        self.credential_ref = ""
+        self.search_credential_ref = ""
+        self.harness_epoch = ""
+        # DSH session.create is idempotent, but it is still a network round
+        # trip on every continuation.  This marker is hydrated from the
+        # WangH session context after an epoch probe and is persisted by the
+        # normal context checkpoint once the first turn is accepted.
+        self._session_ready = False
+        self._session_ready_epoch = ""
+        self._session_ready_preset = ""
+        self._refresh_provider_identity()
+        self.prompt_rpc_id = _harness_prompt_rpc_id(run.id, form_data, metadata)
+        self.prompt = extract_harness_prompt(form_data, metadata)
+        self.event_emitter = get_event_emitter(metadata, update_db=False)
+
+        self.target_turn: Optional[int] = None
+        self.target_turn_end_seq: Optional[int] = None
+        self.latest_turn: Optional[int] = None
+        self.turn_finished = False
+        self.turn_reason: dict = {}
+        self.last_dsh_seq = -1
+        self.last_local_seq = -1
+        self.seen_dsh_seqs: set[int] = set()
+        self.dsh_event_provenance: dict[str, dict] = {}
+        self.steps: dict[tuple[int, int], HarnessStep] = {}
+        self.committed_output: list[dict] = []
+        self.job_ids: dict[str, str] = {}
+        self.queue_items: list[dict] = []
+        self.dsh_jobs: dict[str, dict] = {}
+        self.dsh_job_ids: dict[str, str] = {}
+        self._jobs_snapshot_seen = False
+        self.projections: dict[str, Any] = {}
+        self.projection_seqs: dict[str, int] = {}
+        self.projection_baseline: dict[str, Any] = {}
+        self.subagents: dict[str, Any] = {}
+        self.compaction: dict[str, Any] = {}
+        self.interactions: dict[str, dict] = {}
+        self.last_emit = 0.0
+        self.last_persist = 0.0
+        self.last_response_event = 0.0
+        self.response_content = ""
+        self.response_reasoning_content = ""
+        self._stream_queue: asyncio.Queue = asyncio.Queue()
+        self._stream_tasks: list[asyncio.Task] = []
+        self._subscribed = asyncio.Event()
+        self._jobs_snapshot_ready = asyncio.Event()
+        self._replaying_history = False
+        self._target_compaction_ids: set[str] = set()
+        self.caller_tool_names: set[str] = set()
+        self.server_tool_names: set[str] = set()
+
+    async def _session_tool_definitions(self) -> list[dict[str, Any]]:
+        """Build the DSH-scoped tool set for this run.
+
+        DSH owns schema validation and the execution loop.  WangH contributes
+        only the user-authorized definitions and a run-scoped capability that
+        points back to the internal Python executor; the capability is never
+        part of the model-facing schema.
+        """
+        endpoint = (
+            f"{AGENT_HARNESS_PUBLIC_GATEWAY_URL.rstrip('/')}/internal/v1/tools/execute"
+            if AGENT_HARNESS_PUBLIC_GATEWAY_URL
+            else None
+        )
+        capability = {
+            "token": internal_runtime_token(),
+            "runId": self.run.id,
+            "userId": self.user.id,
+            "sessionId": self.run.harness_session_id,
+            **({"endpoint": endpoint} if endpoint else {}),
+        }
+        definitions: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        caller_tool_names = getattr(self, "caller_tool_names", None)
+        if not isinstance(caller_tool_names, set):
+            caller_tool_names = set()
+            self.caller_tool_names = caller_tool_names
+        server_tool_names = getattr(self, "server_tool_names", None)
+        if not isinstance(server_tool_names, set):
+            server_tool_names = set()
+            self.server_tool_names = server_tool_names
+        caller_tool_names.clear()
+        server_tool_names.clear()
+
+        # Recovery tests and older callers can construct a minimal executor
+        # without the optional request form.  An absent form simply means the
+        # DSH session has no OpenWebUI-provided tools to register.
+        form_data = getattr(self, "form_data", {})
+        if not isinstance(form_data, dict):
+            form_data = {}
+
+        def add_definition(
+            name: Any, description: Any, parameters: Any, tool_id: Any = None
+        ) -> None:
+            name_text = str(name or "").strip()
+            if not name_text:
+                return
+            if (
+                len(name_text) > 64
+                or re.fullmatch(r"[A-Za-z0-9_-]+", name_text) is None
+            ):
+                raise HarnessRuntimeError(
+                    f"invalid DSH function tool name: {name_text!r}"
+                )
+            if name_text in seen:
+                return
+            if not isinstance(parameters, dict):
+                raise HarnessRuntimeError(
+                    f"DSH function tool {name_text!r} parameters must be a JSON object"
+                )
+            item = {
+                "name": name_text,
+                "description": str(description or name_text)[:4000],
+                "parameters": copy.deepcopy(parameters),
+            }
+            # Only a persisted OpenWebUI tool id is an executable capability.
+            # Arbitrary API function schemas describe a caller-owned tool and
+            # must not receive the internal runtime token; without this guard
+            # DSH would route them to the server endpoint with a missing
+            # ``tool_id`` and turn a client-provided schema into a misleading
+            # authorization failure.
+            if tool_id:
+                item["executor"] = {
+                    **capability,
+                    "toolId": str(tool_id),
+                }
+            definitions.append(item)
+            seen.add(name_text)
+            if tool_id:
+                server_tool_names.add(name_text)
+            else:
+                caller_tool_names.add(name_text)
+
+        # The UI's legacy tool picker still submits tool_ids.  Resolve those
+        # modules once here and let the internal endpoint invoke the callable
+        # under the same user/session context.
+        tool_ids = [
+            str(value) for value in _as_list(form_data.get("tool_ids")) if value
+        ]
+        if tool_ids:
+            try:
+                from open_webui.utils.tools import get_tools
+
+                request = getattr(self, "request", None)
+                metadata = getattr(self, "metadata", {})
+                if not isinstance(metadata, dict):
+                    metadata = {}
+                loaded = await get_tools(
+                    request,
+                    tool_ids,
+                    self.user,
+                    {
+                        "__user__": (
+                            self.user.model_dump()
+                            if hasattr(self.user, "model_dump")
+                            else {}
+                        ),
+                        "__metadata__": metadata,
+                        "__messages__": _as_list(form_data.get("messages")),
+                        "__files__": _as_list(form_data.get("files")),
+                        "__request__": request,
+                    },
+                )
+                for name, tool in loaded.items():
+                    spec = _as_dict(tool.get("spec"))
+                    params = _as_dict(spec.get("parameters"))
+                    tool_id = str(tool.get("tool_id") or "").strip()
+                    if not tool_id:
+                        raise HarnessRuntimeError(
+                            f"authorized WangH tool {name!r} has no persisted tool id"
+                        )
+                    add_definition(
+                        name,
+                        spec.get("description") or name,
+                        params,
+                        tool_id,
+                    )
+            except Exception as error:
+                log.warning(
+                    "WangH could not load user tools for run %s: %s", self.run.id, error
+                )
+
+        # OpenAI/Responses callers may provide either the Chat Completions
+        # function wrapper or the flat Responses function shape.  Add these
+        # after persisted tools so a same-named authorized tool keeps its
+        # server executor instead of being shadowed by an untrusted schema.
+        for raw in _as_list(form_data.get("tools")):
+            if not isinstance(raw, dict):
+                continue
+            function = (
+                raw.get("function") if isinstance(raw.get("function"), dict) else raw
+            )
+            add_definition(
+                function.get("name"),
+                function.get("description"),
+                function.get("parameters") or function.get("input_schema"),
+                None,
+            )
+
+        return definitions
+
+    @property
+    def lease_kwargs(self) -> dict:
+        return agent_lease_kwargs(
+            {
+                "agent_lease_owner": self.run.lease_owner,
+                "agent_lease_generation": self.run.lease_generation,
+            }
+        )
+
+    def _refresh_provider_identity(self) -> None:
+        self.provider = harness_provider_name(
+            self.run.id,
+            self.run.model_id,
+            self.run.protocol,
+        )
+        self.credential_ref = harness_credential_ref(
+            self.run.id,
+            self.run.model_id,
+            self.run.protocol,
+        )
+        self.search_credential_ref = harness_search_credential_ref(self.run.id)
+
+    def _step(self, turn: int, step: int) -> HarnessStep:
+        key = (turn, step)
+        if key not in self.steps:
+            self.steps[key] = HarnessStep(turn=turn, step=step)
+        return self.steps[key]
+
+    async def _append_event(
+        self,
+        event_type: str,
+        data: dict,
+        *,
+        turn: Optional[int] = None,
+        step: Optional[int] = None,
+        dedupe_key: Optional[str] = None,
+        source_event_seqs: Optional[list[int]] = None,
+        surface_op: Optional[str] = None,
+        ignorable: bool = False,
+        created_at: Optional[int] = None,
+    ) -> None:
+        source_event = (
+            self.dsh_event_provenance.get(dedupe_key)
+            if isinstance(dedupe_key, str)
+            else None
+        )
+        if isinstance(source_event, dict):
+            source_seq = _positive_int(source_event.get("seq"))
+            source_time = source_event.get("time")
+            source_surface_op = source_event.get("surfaceOp")
+            provenance = {
+                "seq": source_seq,
+                "time": source_time,
+                "source_event_seqs": copy.deepcopy(
+                    _as_list(source_event.get("sourceEventSeqs"))
+                ),
+                **(
+                    {"surface_op": copy.deepcopy(source_surface_op)}
+                    if source_surface_op is not None
+                    else {}
+                ),
+                "ignorable": source_event.get("ignorable") is True,
+            }
+            data = {**copy.deepcopy(data), "_harness_event": provenance}
+            if source_event_seqs is None:
+                source_event_seqs = [
+                    _positive_int(value)
+                    for value in _as_list(source_event.get("sourceEventSeqs"))
+                    if _positive_int(value) or value == 0
+                ]
+            if source_surface_op is not None:
+                surface_op = (
+                    source_surface_op
+                    if isinstance(source_surface_op, str)
+                    else json.dumps(
+                        source_surface_op,
+                        ensure_ascii=False,
+                        sort_keys=True,
+                        separators=(",", ":"),
+                    )
+                )
+            ignorable = source_event.get("ignorable") is True
+            try:
+                created_at = int(float(source_time))
+            except (TypeError, ValueError):
+                pass
+        event = await asyncio.to_thread(
+            Agents.append_event,
+            self.run.id,
+            event_type,
+            copy.deepcopy(data),
+            turn=turn,
+            step=step,
+            dedupe_key=dedupe_key,
+            source_event_seqs=source_event_seqs,
+            surface_op=surface_op,
+            ignorable=ignorable,
+            created_at=created_at,
+            **self.lease_kwargs,
+        )
+        self.last_local_seq = max(self.last_local_seq, event.seq)
+        # The event row is committed before this hint is published.  Local
+        # API streams can therefore fetch it immediately; other processes and
+        # restarted workers continue to rely on the durable polling fallback.
+        await publish_agent_event(self.run.id)
+
+    async def _settings_namespace(
+        self, purpose: str, namespace_name: str = "llm-pi-ai"
+    ) -> dict:
+        return await _harness_settings_namespace(
+            self.client,
+            rpc_scope=f"agent-run:{self.run.id}",
+            purpose=purpose,
+            namespace_name=namespace_name,
+        )
+
+    async def _unset_run_relay_credentials(self, run: AgentRunModel) -> None:
+        await _unset_harness_run_relay_resources(
+            self.client,
+            rpc_scope=f"agent-run:{self.run.id}",
+            run=run,
+        )
+
+    async def _cleanup_relay_credentials(self) -> None:
+        cleaned = await self._cleanup_finished_job_credentials(self.run.id)
+        if cleaned:
+            await self._clear_harness_run_marker(self.run.id)
+
+    async def _cleanup_finished_job_credentials(self, origin_run_id: str) -> bool:
+        origin_run = await _harness_run_relay_cleanup_candidate(
+            self.user.id,
+            origin_run_id,
+        )
+        if origin_run is not None:
+            await self._unset_run_relay_credentials(origin_run)
+            return True
+        return False
+
+    async def _clear_harness_run_marker(self, origin_run_id: str) -> None:
+        """Clear the last run marker after its relay credentials are removed.
+
+        A worker that dies before cleanup intentionally leaves ``run_id`` in
+        the context so the next worker can repair it.  Successful cleanup
+        clears that marker, preventing every continuation from repeating the
+        same credential/settings RPCs.
+        """
+        for _ in range(5):
+            session = await asyncio.to_thread(
+                Agents.get_session,
+                self.run.session_id,
+                user_id=self.user.id,
+            )
+            if session is None:
+                return
+            state = copy.deepcopy(session.context_state or {})
+            harness = _as_dict(state.get("harness")).copy()
+            if str(harness.get("run_id") or "") != origin_run_id:
+                return
+            harness.pop("run_id", None)
+            state["harness"] = harness
+            updated = await asyncio.to_thread(
+                Agents.update_context,
+                self.run.session_id,
+                state=state,
+                source_seq=session.context_source_seq,
+                expected_version=session.context_version,
+            )
+            if updated is not None:
+                return
+
+    async def _store_harness_epoch(self, epoch: str) -> None:
+        for _ in range(5):
+            session = await asyncio.to_thread(
+                Agents.get_session,
+                self.run.session_id,
+                user_id=self.user.id,
+            )
+            if session is None:
+                return
+            state = copy.deepcopy(session.context_state or {})
+            harness = _as_dict(state.get("harness")).copy()
+            harness["runtime_epoch"] = epoch
+            # A changed epoch means the DSH process may have lost all live
+            # session state.  Force the next run through session.create.
+            for key in (
+                "session_ready_epoch",
+                "session_ready_id",
+                "session_ready_preset",
+            ):
+                harness.pop(key, None)
+            state["harness"] = harness
+            updated = await asyncio.to_thread(
+                Agents.update_context,
+                self.run.session_id,
+                state=state,
+                source_seq=session.context_source_seq,
+                expected_version=session.context_version,
+            )
+            if updated is not None:
+                return
+        raise HarnessRuntimeError("Unable to save the Harness runtime identity")
+
+    async def _synchronize_harness_epoch(self) -> None:
+        epoch_probe = getattr(self.client, "epoch", None)
+        health = (
+            await epoch_probe() if callable(epoch_probe) else await self.client.health()
+        )
+        epoch = str(health["harness_epoch"])
+        session = await asyncio.to_thread(
+            Agents.get_session,
+            self.run.session_id,
+            user_id=self.user.id,
+        )
+        harness_state = (
+            _as_dict(_as_dict(session.context_state).get("harness"))
+            if session is not None
+            else {}
+        )
+        previous_epoch = str(harness_state.get("runtime_epoch") or "")
+        previous_run_id = str(harness_state.get("run_id") or "")
+        self.harness_epoch = epoch
+        configured_preset = _as_dict(getattr(self.run, "config", {})).get(
+            "agent_preset"
+        )
+        configured_preset = (
+            configured_preset.strip() if isinstance(configured_preset, str) else ""
+        )
+        ready_preset = str(harness_state.get("session_ready_preset") or "")
+        ready_id = str(harness_state.get("session_ready_id") or "")
+        ready_epoch = str(harness_state.get("session_ready_epoch") or "")
+        self._session_ready_preset = ready_preset
+        self._session_ready_epoch = ready_epoch
+        self._session_ready = bool(
+            ready_epoch == epoch
+            and ready_id == self.run.harness_session_id
+            and (not configured_preset or ready_preset == configured_preset)
+        )
+        cleanup_run_ids: set[str] = set()
+        if previous_epoch and previous_epoch != epoch:
+            interrupted = await asyncio.to_thread(
+                Agents.interrupt_active_provider_jobs,
+                self.user.id,
+                harness_session_id=self.run.harness_session_id,
+            )
+            cleanup_run_ids.update(job.run_id for job in interrupted)
+        if previous_run_id:
+            cleanup_run_ids.add(previous_run_id)
+        for origin_run_id in cleanup_run_ids:
+            try:
+                cleaned = await self._cleanup_finished_job_credentials(origin_run_id)
+                if cleaned and origin_run_id == previous_run_id:
+                    await self._clear_harness_run_marker(origin_run_id)
+            except Exception as error:
+                log.warning(
+                    "Wanglab Harness could not clean stale job run %s: %s",
+                    origin_run_id,
+                    error,
+                )
+        if previous_epoch != epoch:
+            await self._store_harness_epoch(epoch)
+
+    async def _configure_provider(self, relay_token: str) -> None:
+        # Runs created before the DSH migration can retain a short provider
+        # alias in PostgreSQL. Resolve it once at the profile boundary so a
+        # resumed Gemini/Responses/Anthropic session gets the same native
+        # adapter settings as a newly-created run.
+        protocol = _harness_protocol(self.run.protocol)
+
+        async def set_model_credential() -> None:
+            await self.client.rpc(
+                "credentials.set",
+                {"ref": self.credential_ref, "value": relay_token},
+                rpc_id=f"agent-run:{self.run.id}:credential",
+            )
+
+        async def set_search_credential() -> None:
+            await self.client.rpc(
+                "credentials.set",
+                {"ref": self.search_credential_ref, "value": relay_token},
+                rpc_id=f"agent-run:{self.run.id}:search-credential",
+            )
+
+        # Both credentials are run-scoped and independent.  Keep the search
+        # relay on the same authorization boundary, but do not serialize its
+        # setup behind the model credential round trip.
+        setup_tasks = [set_model_credential()]
+        if AGENT_HARNESS_SEARCH_MODEL_ID:
+            setup_tasks.append(set_search_credential())
+        native_directory_index = None
+        if self.metadata.get("api_request") is not True:
+            native_directory_index = len(setup_tasks)
+            setup_tasks.append(
+                self.client.rpc(
+                    "session.models",
+                    {"sessionId": self.run.harness_session_id},
+                    rpc_id=f"agent-run:{self.run.id}:models-before-route",
+                )
+            )
+        setup_results = await asyncio.gather(*setup_tasks)
+
+        model_id = self.run.model_id
+        model_name = str(self.model.get("name") or model_id)
+        if self.metadata.get("api_request") is True:
+            # External compatibility callers carry an explicit request option;
+            # native browser sessions do not.
+            effort = self.form_data.get("reasoning_effort") or _as_dict(
+                self.form_data.get("params")
+            ).get("reasoning_effort")
+            if effort is not None and (not isinstance(effort, str) or not effort):
+                raise HarnessRuntimeError(
+                    "API reasoning effort must be a non-empty string"
+                )
+        else:
+            # DSH is the sole owner of native model/reasoning state. Read the
+            # committed selection before installing this run's isolated relay
+            # route, then pass that opaque id back through DSH validation.
+            directory = setup_results[native_directory_index]
+            current = _as_dict(directory.get("current"))
+            effort = current.get("reasoningEffort")
+            if effort is not None and (not isinstance(effort, str) or not effort):
+                raise HarnessRuntimeError(
+                    "DSH returned an invalid current reasoning effort"
+                )
+        catalog_provider = _catalog_provider_for_model(self.model)
+        catalog_model_id = _catalog_model_id(self.model, model_id)
+        if effort and self.metadata.get("api_request") is not True:
+            current = _as_dict(setup_results[native_directory_index].get("current"))
+            current_provider = str(current.get("provider") or "").strip().lower()
+            current_model = str(current.get("model") or "").strip()
+            desired_models = {model_id, catalog_model_id}
+            desired_providers = {
+                value
+                for value in (
+                    catalog_provider,
+                    self.provider,
+                    managed_dsh_provider_name(model_id),
+                )
+                if isinstance(value, str) and value
+            }
+            if current_model not in desired_models or (
+                desired_providers
+                and current_provider not in desired_providers
+                and not current_provider.startswith(_HARNESS_PROVIDER_PREFIX)
+            ):
+                effort = None
+        declared_input = _declared_input_modalities(self.model)
+        model_profile: dict[str, Any] = {"id": model_id, "name": model_name}
+        # A catalog-backed alias keeps the upstream model's exact input,
+        # context, compatibility and reasoning declaration.  Only explicit
+        # WangH model-page metadata overrides those facts; hand-declared routes
+        # retain the conservative text/context defaults needed by DSH.
+        input_modalities = declared_input or ["text"]
+        if declared_input is not None or catalog_provider is None:
+            model_profile["input"] = input_modalities
+        if catalog_provider is None or _has_explicit_context_window(self.model):
+            model_profile["contextWindow"] = _model_context_window(model_id, self.model)
+        if catalog_provider is not None:
+            model_profile["catalogModelId"] = catalog_model_id
+        # Reasoning metadata is never copied from OpenWebUI.  DSH resolves the
+        # exact catalog provider/model above and asks its adapter for efforts
+        # and the default at session.models/selectModel time.
+        dsh_route_overrides, dsh_model_overrides = _dsh_profile_overrides(
+            self.model, getattr(self, "connection", None)
+        )
+        # Model-level controls stay on the model entry so DSH can apply them
+        # only to this run's selected model.  Route-level controls are merged
+        # below after WangH adds its authenticated relay facts.
+        model_profile.update(dsh_model_overrides)
+        cache_retention = _cache_retention_setting(
+            self.model, getattr(self, "connection", None)
+        )
+
+        relay_base_url = (
+            f"{AGENT_HARNESS_PUBLIC_GATEWAY_URL.rstrip('/')}"
+            "/api/v1/wanglab/agents/relay"
+        )
+        if protocol == "google-generative-ai":
+            # @google/genai appends ``models/<id>:generateContent`` to the
+            # configured base URL. Pin the native API version here so the
+            # relay can proxy Gemini contents/parts without an OpenAI-shaped
+            # conversion endpoint.
+            relay_base_url = f"{relay_base_url}/v1beta"
+        profile = {
+            "displayName": f"Wanglab Gateway: {model_name}",
+            "baseURL": relay_base_url,
+            "apiKeyEnv": self.credential_ref,
+            "models": [model_profile],
+            "defaultInput": input_modalities,
+            "headers": {
+                "X-Wanglab-Agent-Run-Id": self.run.id,
+                # GoogleGenAI authenticates with x-goog-api-key and does not
+                # forward the adapter's bearer credential. Keep an internal
+                # bearer copy on the native relay request so FastAPI can
+                # resolve the WangH user while the provider key remains
+                # server-side.
+                **(
+                    {"Authorization": f"Bearer {relay_token}"}
+                    if protocol == "google-generative-ai"
+                    else {}
+                ),
+            },
+        }
+        # The exact enabled OpenWebUI connection owns the wire protocol. The
+        # catalog still supplies this model's capabilities and opaque effort
+        # map; a protocol override does not manufacture either one.
+        profile["api"] = protocol
+        if catalog_provider is not None:
+            profile["catalogProvider"] = catalog_provider
+        if cache_retention is not None:
+            # Keep this provider-neutral. DSH validates the route and each
+            # adapter remains authoritative for cache creation and usage.
+            profile["cacheRetention"] = cache_retention
+        # Preserve explicitly configured DSH transport/retry/cache controls;
+        # no WangH default is synthesized for these fields.
+        profile.update(dsh_route_overrides)
+
+        async def write_model_settings() -> None:
+            for attempt in range(5):
+                namespace = await self._settings_namespace(f"configure-read-{attempt}")
+                try:
+                    await self.client.rpc(
+                        "settings.mutate",
+                        {
+                            "ns": "llm-pi-ai",
+                            "ops": [
+                                {
+                                    "op": "set",
+                                    "path": ["providers", self.provider],
+                                    "value": profile,
+                                },
+                            ],
+                            "expectedRevision": namespace.get("revision"),
+                        },
+                        rpc_id=f"agent-run:{self.run.id}:settings-write:{attempt}",
+                        attempts=1,
+                    )
+                    break
+                except HarnessRpcError as error:
+                    if error.error.get("code") != "settings-conflict" or attempt == 4:
+                        raise
+
+        async def write_search_settings() -> None:
+            for attempt in range(5):
+                namespace = await self._settings_namespace(
+                    f"configure-search-read-{attempt}", "web-search-deepseek"
+                )
+                try:
+                    await self.client.rpc(
+                        "settings.mutate",
+                        {
+                            "ns": "web-search-deepseek",
+                            "ops": [
+                                {
+                                    "op": "set",
+                                    "path": ["baseURL"],
+                                    "value": relay_base_url,
+                                },
+                                {
+                                    "op": "set",
+                                    "path": ["model"],
+                                    "value": AGENT_HARNESS_SEARCH_MODEL_ID,
+                                },
+                            ],
+                            "expectedRevision": namespace.get("revision"),
+                        },
+                        rpc_id=(
+                            f"agent-run:{self.run.id}:"
+                            f"settings-search-write:{attempt}"
+                        ),
+                        attempts=1,
+                    )
+                    break
+                except HarnessRpcError as error:
+                    if error.error.get("code") != "settings-conflict" or attempt == 4:
+                        raise
+
+        # Namespace revisions are independent.  Parallel reads/writes retain
+        # the existing optimistic-conflict retries while removing another
+        # serialized pair of gateway calls.
+        settings_tasks = [write_model_settings()]
+        if AGENT_HARNESS_SEARCH_MODEL_ID:
+            settings_tasks.append(write_search_settings())
+        await asyncio.gather(*settings_tasks)
+
+        selected: dict[str, Any] = {
+            "sessionId": self.run.harness_session_id,
+            "provider": self.provider,
+            "model": model_id,
+        }
+        if effort:
+            selected["reasoningEffort"] = effort
+        await self.client.rpc(
+            "session.selectModel",
+            selected,
+            rpc_id=f"agent-run:{self.run.id}:select-model",
+        )
+
+    async def _history_page(
+        self, before_seq: Optional[int] = None
+    ) -> tuple[list[dict], bool]:
+        payload: dict[str, Any] = {
+            "sessionId": self.run.harness_session_id,
+            "maxMessages": _HISTORY_PAGE_SIZE,
+        }
+        if before_seq is not None:
+            payload["beforeSeq"] = before_seq
+        value = await self.client.rpc(
+            "session.history",
+            payload,
+            rpc_id=(
+                f"agent-run:{self.run.id}:history:"
+                f"{before_seq if before_seq is not None else 'tail'}:{time.time_ns()}"
+            ),
+        )
+        if before_seq is None:
+            projection_block = _as_dict(value.get("projections"))
+            if projection_block:
+                try:
+                    as_of_seq = int(projection_block.get("asOfSeq"))
+                except (TypeError, ValueError):
+                    as_of_seq = -1
+                for key, projection in _as_dict(projection_block.get("values")).items():
+                    if as_of_seq >= self.projection_seqs.get(key, -2):
+                        self.projections[key] = copy.deepcopy(projection)
+                        self.projection_seqs[key] = as_of_seq
+        events = [
+            _as_dict(entry.get("event"))
+            for entry in _as_list(value.get("events"))
+            if isinstance(entry, dict) and isinstance(entry.get("event"), dict)
+        ]
+        return events, value.get("hasMore") is True
+
+    async def _should_page_history(self) -> bool:
+        if self._queue_has_prompt():
+            return False
+        if _positive_int(_as_dict(self.run.config).get("attempt_count")) > 1:
+            return True
+        session = await asyncio.to_thread(Agents.get_session, self.run.session_id)
+        harness = (
+            _as_dict(_as_dict(session.context_state).get("harness")) if session else {}
+        )
+        return bool(
+            harness.get("run_id") == self.run.id
+            or harness.get("prompt_rpc_id") == self.prompt_rpc_id
+        )
+
+    async def _history(self) -> list[dict]:
+        page_history = await self._should_page_history()
+        events_by_seq: dict[int, dict] = {}
+        before_seq: Optional[int] = None
+
+        for _ in range(_HISTORY_MAX_PAGES):
+            page, has_more = await self._history_page(before_seq)
+            page_seqs: list[int] = []
+            for event in page:
+                try:
+                    seq = int(event.get("seq"))
+                except (TypeError, ValueError):
+                    continue
+                page_seqs.append(seq)
+                events_by_seq.setdefault(seq, event)
+
+            events = [events_by_seq[seq] for seq in sorted(events_by_seq)]
+            if self._history_prompt_turn(events) is not None:
+                return events
+            if not page_history or not has_more:
+                return events
+            if not page_seqs:
+                raise HarnessRuntimeError(
+                    "Harness history pagination returned an empty continuation page"
+                )
+
+            next_before_seq = min(page_seqs)
+            if before_seq is not None and next_before_seq >= before_seq:
+                raise HarnessRuntimeError("Harness history pagination did not advance")
+            before_seq = next_before_seq
+
+        raise HarnessRuntimeError(
+            "Harness current turn exceeds the bounded history recovery window"
+        )
+
+    async def _initialize_projection_baseline(self, events: list[dict]) -> None:
+        if self.projection_baseline:
+            return
+        session = await asyncio.to_thread(Agents.get_session, self.run.session_id)
+        harness = (
+            _as_dict(_as_dict(session.context_state).get("harness")) if session else {}
+        )
+        saved_subagents = _as_dict(harness.get("subagents"))
+        if saved_subagents:
+            self.subagents = copy.deepcopy(saved_subagents)
+        saved_baseline = _as_dict(harness.get("projection_baseline"))
+        if harness.get("run_id") == self.run.id and saved_baseline:
+            self.projection_baseline = copy.deepcopy(saved_baseline)
+            return
+
+        previous = _as_dict(harness.get("projections"))
+        plan_mode = str(
+            _as_dict(_as_dict(self.run.config).get("harness_session")).get("mode")
+            or "new"
+        )
+        if plan_mode == "continue" and previous:
+            self.projection_baseline = copy.deepcopy(previous)
+            return
+
+        if self._history_prompt_turn(events) is None:
+            self.projection_baseline = copy.deepcopy(self.projections)
+
+    def _history_prompt_turn(self, events: list[dict]) -> Optional[int]:
+        turn: Optional[int] = None
+        for event in events:
+            event_type = event.get("type")
+            data = _as_dict(event.get("data"))
+            if event_type == "turn/start":
+                turn = _positive_int(data.get("turn"))
+            elif (
+                event_type == "user/message"
+                and _source_rpc_id(data) == self.prompt_rpc_id
+            ):
+                return turn
+        return None
+
+    def _queue_has_prompt(self) -> bool:
+        return any(
+            _source_rpc_id(_as_dict(item).get("message")) == self.prompt_rpc_id
+            for item in self.queue_items
+        )
+
+    async def _record_usage(
+        self, event: dict, turn: int, step_number: int, message: dict
+    ) -> dict:
+        step = self._step(turn, step_number)
+        raw_usage = _as_dict(event.get("data")).get("usage")
+        if not isinstance(raw_usage, dict) and step.usage is not None:
+            normalized = copy.deepcopy(step.usage)
+        else:
+            normalized = normalize_harness_usage(raw_usage)
+        step.usage = normalized
+        provider = str(_as_dict(message.get("source")).get("provider") or self.provider)
+        usage_run = self.run
+        origin_run_id = harness_provider_run_id(provider)
+        if origin_run_id and origin_run_id != self.run.id:
+            origin_run = await asyncio.to_thread(
+                Agents.get_run,
+                origin_run_id,
+                user_id=self.user.id,
+            )
+            if (
+                origin_run is not None
+                and origin_run.harness_session_id == self.run.harness_session_id
+            ):
+                usage_run = origin_run
+        response_id = _provider_response_id(message) or normalized.get(
+            "provider_response_id"
+        )
+        idempotency_key = canonical_usage_key(response_id) or (
+            f"usage:{turn}:{step_number}"
+        )
+        lease_kwargs = self.lease_kwargs if usage_run.id == self.run.id else {}
+        usage_row, _ = await asyncio.to_thread(
+            Agents.record_usage,
+            run_id=usage_run.id,
+            user_id=self.user.id,
+            provider=provider,
+            provider_response_id=response_id,
+            step_key=f"{turn}:{step_number}",
+            idempotency_key=idempotency_key,
+            usage=normalized,
+            provider_usage=_as_dict(normalized.get("provider_usage")),
+            cost=_harness_cost(normalized),
+            **lease_kwargs,
+        )
+        return {
+            **normalized,
+            **copy.deepcopy(usage_row.cost),
+            "cache_hit_ratio": harness_cache_hit_ratio(normalized),
+        }
+
+    def _reasoning_item(
+        self, turn: int, step_number: int, text: str, *, complete: bool
+    ) -> dict:
+        return {
+            "type": "reasoning",
+            "id": _stable_id("r", self.run.id, turn, step_number),
+            "status": "completed" if complete else "in_progress",
+            "content": [{"type": "output_text", "text": text}],
+            "summary": None,
+        }
+
+    def _message_item(
+        self, turn: int, step_number: int, text: str, *, complete: bool
+    ) -> dict:
+        return {
+            "type": "message",
+            "id": _stable_id("msg", self.run.id, turn, step_number),
+            "status": "completed" if complete else "in_progress",
+            "role": "assistant",
+            "content": [{"type": "output_text", "text": text}],
+        }
+
+    def _blocks_output(
+        self,
+        turn: int,
+        step_number: int,
+        blocks: list[dict],
+        *,
+        complete: bool,
+    ) -> list[dict]:
+        reasoning = "".join(
+            str(block.get("text") or "")
+            for block in blocks
+            if isinstance(block, dict) and block.get("type") == "reasoning"
+        )
+        text = "".join(
+            str(block.get("text") or "")
+            for block in blocks
+            if isinstance(block, dict) and block.get("type") == "text"
+        )
+        output: list[dict] = []
+        if reasoning:
+            output.append(
+                self._reasoning_item(turn, step_number, reasoning, complete=complete)
+            )
+        if text:
+            output.append(
+                self._message_item(turn, step_number, text, complete=complete)
+            )
+        return output
+
+    def _draft_output(self) -> list[dict]:
+        if self.target_turn is None:
+            return []
+        pending = [
+            step
+            for step in self.steps.values()
+            if step.turn == self.target_turn
+            and step.completed_ms is None
+            and step.blocks
+        ]
+        if not pending:
+            return []
+        step = max(pending, key=lambda item: item.step)
+        blocks = [step.blocks[index] for index in sorted(step.blocks)]
+        return self._blocks_output(step.turn, step.step, blocks, complete=False)
+
+    def output(self) -> list[dict]:
+        return copy.deepcopy([*self.committed_output, *self._draft_output()])
+
+    def _caller_tool_calls(self) -> list[dict]:
+        """Return caller-owned DSH calls that must cross the API boundary.
+
+        WangH tools complete inside DSH and remain ordinary internal output.
+        A caller-owned function call is the opposite: its arguments are the
+        response contract, so its internal ``tool/result`` must not be exposed
+        as if the server had executed the function.
+        """
+        committed_output = getattr(self, "committed_output", [])
+        caller_tool_names = getattr(self, "caller_tool_names", set())
+        return [
+            copy.deepcopy(item)
+            for item in committed_output
+            if item.get("type") == "function_call"
+            and item.get("name") in caller_tool_names
+        ]
+
+    def _response_finish_reason(self) -> str:
+        return "tool_calls" if self._caller_tool_calls() else "stop"
+
+    def _response_tool_calls(self) -> list[dict]:
+        return [
+            {
+                "id": str(item.get("call_id") or item.get("id") or ""),
+                "type": "function",
+                "function": {
+                    "name": str(item.get("name") or ""),
+                    "arguments": str(item.get("arguments") or ""),
+                },
+            }
+            for item in self._caller_tool_calls()
+        ]
+
+    def _projection_delta(self, key: str, fields: tuple[str, ...]) -> dict[str, int]:
+        current = _as_dict(self.projections.get(key))
+        baseline = _as_dict(self.projection_baseline.get(key))
+        if not current or not baseline:
+            return {}
+        return {
+            field: max(
+                0,
+                _positive_int(current.get(field)) - _positive_int(baseline.get(field)),
+            )
+            for field in fields
+        }
+
+    def _timing_usage(self, totals: dict) -> dict:
+        target_steps = sorted(
+            (
+                step
+                for step in self.steps.values()
+                if self.target_turn is not None and step.turn == self.target_turn
+            ),
+            key=lambda item: item.step,
+        )
+        first = target_steps[0] if target_steps else None
+        ttft_ms = None
+        if first and first.started_ms is not None and first.first_token_ms is not None:
+            ttft_ms = max(0.0, first.first_token_ms - first.started_ms)
+
+        decode_ms = 0.0
+        output_tokens = 0
+        sampled = False
+        for step in target_steps:
+            if (
+                step.first_token_ms is None
+                or step.completed_ms is None
+                or step.usage is None
+            ):
+                continue
+            decode_ms += max(0.0, step.completed_ms - step.first_token_ms)
+            output_tokens += _positive_int(step.usage.get("output_tokens"))
+            sampled = True
+
+        usage = copy.deepcopy(totals)
+
+        session_stats = self._projection_delta(
+            "sessionStats",
+            (
+                "turns",
+                "steps",
+                "llmMs",
+                "toolMs",
+                "ttftMs",
+                "ttftSteps",
+                "decodeMs",
+                "decodeTokens",
+            ),
+        )
+        usage["cache_hit_ratio"] = harness_cache_hit_ratio(usage)
+        if session_stats:
+            usage["agent_turns"] = session_stats["turns"]
+            usage["agent_steps"] = session_stats["steps"]
+            usage["llm_time_ms"] = session_stats["llmMs"]
+            usage["tool_time_ms"] = session_stats["toolMs"]
+            # DSH's turn footer attributes TTFT to the first step.  The
+            # whole-session projection only supplies an average fallback when
+            # that step's boundaries were outside the recovered event window.
+            if ttft_ms is None and session_stats["ttftSteps"]:
+                ttft_ms = session_stats["ttftMs"] / session_stats["ttftSteps"]
+            if session_stats["decodeMs"] > 0:
+                usage["tokens_per_second"] = round(
+                    session_stats["decodeTokens"] / (session_stats["decodeMs"] / 1000),
+                    3,
+                )
+        if ttft_ms is not None:
+            usage["time_to_first_token_ms"] = round(ttft_ms, 3)
+            usage["first_token_ms"] = round(ttft_ms, 3)
+        if "tokens_per_second" not in usage and sampled and decode_ms > 0:
+            usage["tokens_per_second"] = round(output_tokens / (decode_ms / 1000), 3)
+        return usage
+
+    async def _usage_totals(self) -> dict:
+        totals = await asyncio.to_thread(
+            Agents.usage_totals,
+            self.run.id,
+            include_session_title=False,
+        )
+        return self._timing_usage(totals)
+
+    async def _record_response_events(
+        self,
+        *,
+        output: list[dict],
+        usage: dict,
+        done: bool,
+        force: bool,
+        finish_reason: Optional[str],
+    ) -> None:
+        content = _response_text(output, "message")
+        reasoning_content = _response_text(output, "reasoning")
+        changed = (
+            content != self.response_content
+            or reasoning_content != self.response_reasoning_content
+        )
+        now = time.monotonic()
+        if (
+            changed
+            and not done
+            and not force
+            and now - self.last_response_event < _RESPONSE_EVENT_INTERVAL_SECONDS
+        ):
+            return
+        content_replaced = not content.startswith(self.response_content)
+        reasoning_replaced = not reasoning_content.startswith(
+            self.response_reasoning_content
+        )
+        content_delta = (
+            content if content_replaced else content[len(self.response_content) :]
+        )
+        reasoning_delta = (
+            reasoning_content
+            if reasoning_replaced
+            else reasoning_content[len(self.response_reasoning_content) :]
+        )
+
+        if changed:
+            snapshot = {
+                "content": content_delta,
+                "reasoning_content": reasoning_delta,
+                "content_snapshot": content,
+                "reasoning_content_snapshot": reasoning_content,
+                **({"replace_content": True} if content_replaced else {}),
+                **({"replace_reasoning_content": True} if reasoning_replaced else {}),
+            }
+            digest = hashlib.sha256(
+                json.dumps(
+                    {
+                        "content": content,
+                        "reasoning_content": reasoning_content,
+                    },
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ).encode("utf-8")
+            ).hexdigest()[:24]
+            await self._append_event(
+                "response.delta",
+                snapshot,
+                turn=self.target_turn,
+                dedupe_key=f"response:delta:{self.last_dsh_seq}:{digest}",
+                surface_op=(
+                    "replace" if content_replaced or reasoning_replaced else "append"
+                ),
+            )
+            self.response_content = content
+            self.response_reasoning_content = reasoning_content
+            self.last_response_event = now
+
+        if done:
+            await self._append_event(
+                "response.completed",
+                {
+                    "content": content,
+                    "reasoning_content": reasoning_content,
+                    "usage": copy.deepcopy(usage),
+                    "finish_reason": finish_reason or "stop",
+                    **(
+                        {"tool_calls": self._response_tool_calls()}
+                        if self._response_tool_calls()
+                        else {}
+                    ),
+                },
+                turn=self.target_turn,
+                dedupe_key="response:completed",
+            )
+
+    async def _emit(
+        self,
+        *,
+        force: bool = False,
+        done: bool = False,
+        finish_reason: Optional[str] = None,
+    ) -> None:
+        now = time.monotonic()
+        if not force and now - self.last_emit < _EMIT_INTERVAL_SECONDS:
+            return
+        self.last_emit = now
+        output = self.output()
+        usage = await self._usage_totals()
+        data = {
+            "id": self.run.message_id,
+            "content": serialize_output(output),
+            "output": output,
+            "usage": usage,
+            "done": done,
+            **(
+                {"tool_calls": self._response_tool_calls()}
+                if self._response_tool_calls()
+                else {}
+            ),
+        }
+        if self.event_emitter:
+            await self.event_emitter({"type": "chat:completion", "data": data})
+        await self._record_response_events(
+            output=output,
+            usage=usage,
+            done=done,
+            force=force,
+            finish_reason=finish_reason,
+        )
+        await self._persist(force=force or done, done=done, output=output, usage=usage)
+
+    async def _persist(
+        self,
+        *,
+        force: bool,
+        done: bool,
+        output: Optional[list[dict]] = None,
+        usage: Optional[dict] = None,
+    ) -> None:
+        now = time.monotonic()
+        if not force and now - self.last_persist < _PERSIST_INTERVAL_SECONDS:
+            return
+        self.last_persist = now
+        # Native DSH owns the durable transcript, cache, compaction and usage
+        # history.  WangH still checkpoints the management projection below,
+        # but must never mirror streaming output into OpenWebUI's legacy
+        # ``chat.history`` JSON; doing so creates a second source of truth and
+        # makes DSH resume/branch state diverge from the sidebar projection.
+        if self.metadata.get("dsh_native") is True:
+            await self._checkpoint_context()
+            return
+        if not is_saved_chat_id(self.run.chat_id):
+            return
+        output = output if output is not None else self.output()
+        usage = usage if usage is not None else await self._usage_totals()
+        message_state = {
+            "parentId": self.metadata.get("parent_message_id"),
+            "model": self.run.model_id,
+            "content": serialize_output(output),
+            "output": output,
+            "usage": usage,
+            "done": done,
+        }
+        if done and self.target_turn_end_seq is not None:
+            message_state["harness"] = {
+                "session_id": self.run.harness_session_id,
+                "turn_end_seq": self.target_turn_end_seq,
+            }
+        await asyncio.to_thread(
+            Chats.upsert_message_to_chat_by_id_and_message_id,
+            self.run.chat_id,
+            self.run.message_id,
+            message_state,
+        )
+        if not done:
+            await self._checkpoint_context()
+
+    async def _checkpoint_context(self) -> None:
+        for _ in range(5):
+            session = await asyncio.to_thread(Agents.get_session, self.run.session_id)
+            if session is None:
+                return
+            state = copy.deepcopy(session.context_state or {})
+            harness = _as_dict(state.get("harness")).copy()
+            harness.pop("relay_expires_at", None)
+            harness.update(
+                {
+                    "session_id": self.run.harness_session_id,
+                    "last_seq": self.last_dsh_seq,
+                    **(
+                        {"turn_end_seq": self.target_turn_end_seq}
+                        if self.target_turn_end_seq is not None
+                        else {}
+                    ),
+                    "model": self.run.model_id,
+                    "terminal_id": self.connection.get("id"),
+                    "prompt_rpc_id": self.prompt_rpc_id,
+                    "run_id": self.run.id,
+                    "provider": self.provider,
+                    "credential_ref": self.credential_ref,
+                    "runtime_epoch": self.harness_epoch,
+                    "projection_baseline": copy.deepcopy(self.projection_baseline),
+                    "projections": copy.deepcopy(self.projections),
+                    "projection_seqs": copy.deepcopy(self.projection_seqs),
+                    **(
+                        {"subagents": copy.deepcopy(self.subagents)}
+                        if self.subagents
+                        else {}
+                    ),
+                    "compaction": copy.deepcopy(self.compaction),
+                    "interactions": copy.deepcopy(self.interactions),
+                }
+            )
+            if getattr(self, "_session_ready", False):
+                harness.update(
+                    {
+                        "session_ready_epoch": self._session_ready_epoch
+                        or self.harness_epoch,
+                        "session_ready_id": self.run.harness_session_id,
+                        "session_ready_preset": self._session_ready_preset,
+                    }
+                )
+            else:
+                for key in (
+                    "session_ready_epoch",
+                    "session_ready_id",
+                    "session_ready_preset",
+                ):
+                    harness.pop(key, None)
+            state["harness"] = harness
+            updated = await asyncio.to_thread(
+                Agents.update_context,
+                self.run.session_id,
+                state=state,
+                source_seq=max(session.context_source_seq, self.last_local_seq),
+                expected_version=session.context_version,
+            )
+            if updated is not None:
+                return
+
+    async def _title(self, data: dict) -> None:
+        title = data.get("title")
+        if not isinstance(title, str) or not title.strip():
+            return
+        title = title.strip()
+        if is_saved_chat_id(self.run.chat_id):
+            await asyncio.to_thread(
+                Chats.update_chat_title_by_id, self.run.chat_id, title
+            )
+        if self.event_emitter:
+            await self.event_emitter({"type": "chat:title", "data": title})
+
+    async def _session_event(self, event: dict) -> None:
+        try:
+            seq = int(event.get("seq"))
+        except (TypeError, ValueError):
+            return
+        if seq in self.seen_dsh_seqs:
+            return
+        self.seen_dsh_seqs.add(seq)
+        self.last_dsh_seq = max(self.last_dsh_seq, seq)
+        self.dsh_event_provenance[f"harness:event:{seq}"] = copy.deepcopy(event)
+
+        event_type = str(event.get("type") or "")
+        data = _as_dict(event.get("data"))
+        event_time = float(event.get("time") or time.time() * 1000)
+
+        if event_type == "turn/start":
+            self.latest_turn = _positive_int(data.get("turn"))
+        elif (
+            event_type == "user/message" and _source_rpc_id(data) == self.prompt_rpc_id
+        ):
+            self.target_turn = self.latest_turn
+
+        turn = _positive_int(data.get("turn")) if data.get("turn") is not None else None
+        if event_type == "user/message" and _source_rpc_id(data) == self.prompt_rpc_id:
+            turn = self.target_turn
+        step_number = (
+            _positive_int(data.get("step")) if data.get("step") is not None else None
+        )
+        in_target = self.target_turn is not None and turn == self.target_turn
+
+        if event_type == "session/title":
+            await self._title(data)
+            await self._append_event(
+                "session.title",
+                data,
+                dedupe_key=f"harness:event:{seq}",
+                ignorable=True,
+            )
+        elif event_type.startswith("compaction/"):
+            compaction_id = str(data.get("compactionId") or "")
+            if event_type == "compaction/start":
+                map_compaction = in_target or not self._replaying_history
+                if map_compaction and compaction_id:
+                    self._target_compaction_ids.add(compaction_id)
+            elif event_type in {"compaction/summary", "compaction/end"}:
+                map_compaction = (
+                    compaction_id in self._target_compaction_ids
+                    or not self._replaying_history
+                )
+            else:
+                map_compaction = in_target or not self._replaying_history
+
+            if map_compaction:
+                self.compaction[event_type.split("/", 1)[1]] = {
+                    "seq": seq,
+                    "time": event_time,
+                    **copy.deepcopy(data),
+                }
+                mapped = {
+                    "compaction/start": "context.compaction.started",
+                    "compaction/summary": "context.compaction.summary",
+                    "compaction/prune": "context.compaction.pruned",
+                    "compaction/end": (
+                        "context.compaction.failed"
+                        if data.get("error")
+                        else "context.compaction.completed"
+                    ),
+                }.get(event_type, "context.compaction.event")
+                await self._append_event(
+                    mapped,
+                    data,
+                    turn=turn,
+                    step=step_number,
+                    dedupe_key=f"harness:event:{seq}",
+                    ignorable=event_type in {"compaction/summary", "compaction/prune"},
+                )
+                if event_type == "compaction/end" and compaction_id:
+                    self._target_compaction_ids.discard(compaction_id)
+        elif (
+            event_type in {"command/run", "command/done"}
+            and not self._replaying_history
+        ):
+            failed = event_type == "command/done" and data.get("kind") == "error"
+            await self._append_event(
+                (
+                    "command.failed"
+                    if failed
+                    else (
+                        "command.completed"
+                        if event_type == "command/done"
+                        else "command.started"
+                    )
+                ),
+                data,
+                turn=turn,
+                dedupe_key=f"harness:event:{seq}",
+                ignorable=event_type == "command/done" and not failed,
+            )
+
+        if not in_target:
+            return
+
+        if event_type == "turn/start":
+            await self._append_event(
+                "turn.started",
+                data,
+                turn=turn,
+                dedupe_key=f"harness:event:{seq}",
+            )
+        elif event_type == "user/message":
+            await self._append_event(
+                "prompt.accepted",
+                {
+                    "rpc_id": self.prompt_rpc_id,
+                    "workspace_files": list(self.prompt.files),
+                },
+                turn=turn,
+                dedupe_key=f"harness:event:{seq}",
+            )
+        elif event_type == "step/start" and step_number is not None:
+            step = self._step(turn, step_number)
+            step.started_ms = event_time
+            await self._append_event(
+                "provider.started",
+                {"provider_call_id": f"harness:{turn}:{step_number}"},
+                turn=turn,
+                step=step_number,
+                dedupe_key=f"harness:event:{seq}",
+            )
+        elif event_type == "assistant/chunk" and step_number is not None:
+            step = self._step(turn, step_number)
+            chunk = _as_dict(data.get("chunk"))
+            chunk_type = chunk.get("type")
+            index = _positive_int(chunk.get("index"))
+            if chunk_type == "block-start":
+                step.blocks[index] = {"type": chunk.get("blockType"), "text": ""}
+            elif chunk_type in {"text-delta", "reasoning-delta"}:
+                block_type = "text" if chunk_type == "text-delta" else "reasoning"
+                existing = step.blocks.get(index)
+                if not isinstance(existing, dict) or existing.get("type") != block_type:
+                    existing = {"type": block_type, "text": ""}
+                existing["text"] = str(existing.get("text") or "") + str(
+                    chunk.get("text") or ""
+                )
+                step.blocks[index] = existing
+                if chunk.get("text") and step.first_token_ms is None:
+                    step.first_token_ms = event_time
+                await self._emit()
+            elif chunk_type == "block-end" and isinstance(chunk.get("block"), dict):
+                step.blocks[index] = copy.deepcopy(chunk["block"])
+            elif chunk_type == "usage":
+                step.usage = normalize_harness_usage(chunk.get("usage"))
+                await self._append_event(
+                    "provider.usage",
+                    {"usage": copy.deepcopy(step.usage)},
+                    turn=turn,
+                    step=step_number,
+                    dedupe_key=f"harness:event:{seq}",
+                    ignorable=True,
+                )
+        elif event_type == "assistant/message" and step_number is not None:
+            step = self._step(turn, step_number)
+            step.completed_ms = event_time
+            message = _as_dict(data.get("message"))
+            blocks = [
+                block
+                for block in _as_list(message.get("content"))
+                if isinstance(block, dict)
+            ]
+            finalized = self._blocks_output(turn, step_number, blocks, complete=True)
+            response_id = _provider_response_id(message)
+            for item in finalized:
+                if response_id and item.get("type") in {"message", "function_call"}:
+                    item["provider_response_id"] = response_id
+            self.committed_output.extend(finalized)
+            usage = await self._record_usage(event, turn, step_number, message)
+            await self._append_event(
+                "assistant.completed",
+                {
+                    "message_id": message.get("id"),
+                    "blocks": copy.deepcopy(blocks),
+                    "usage": usage,
+                    **({"provider_response_id": response_id} if response_id else {}),
+                },
+                turn=turn,
+                step=step_number,
+                dedupe_key=f"harness:event:{seq}",
+                surface_op="append",
+            )
+            await self._emit(force=True)
+        elif event_type == "tool/call" and step_number is not None:
+            call_id = str(data.get("callId") or _stable_id("call", self.run.id, seq))
+            name = str(data.get("name") or "")
+            arguments = data.get("arguments")
+            if not isinstance(arguments, str):
+                arguments = json.dumps(arguments or {}, ensure_ascii=False)
+            item = {
+                "type": "function_call",
+                "id": call_id,
+                "call_id": call_id,
+                "name": name,
+                "arguments": arguments,
+                "status": "in_progress",
+            }
+            self.committed_output.append(item)
+            if name not in getattr(self, "caller_tool_names", set()):
+                job = await asyncio.to_thread(
+                    Agents.start_job,
+                    run_id=self.run.id,
+                    user_id=self.user.id,
+                    kind="tool",
+                    label=name or "Harness tool",
+                    idempotency_key=f"tool:{turn}:{step_number}:{call_id}",
+                    turn=turn,
+                    step=step_number,
+                    request={"call_id": call_id, "name": name, "arguments": arguments},
+                    resource_limits=workspace_limits(),
+                    **self.lease_kwargs,
+                )
+                self.job_ids[call_id] = job.id
+            await self._append_event(
+                "tool.called",
+                {"call_id": call_id, "name": name, "arguments": arguments},
+                turn=turn,
+                step=step_number,
+                dedupe_key=f"harness:event:{seq}",
+                surface_op="append",
+            )
+            await self._emit(force=True)
+        elif event_type == "tool/result" and step_number is not None:
+            message = _as_dict(data.get("message"))
+            source = _as_dict(message.get("source"))
+            call_id = str(source.get("callId") or "")
+            result_blocks: list[dict] = []
+            for block in _as_list(message.get("content")):
+                block = _as_dict(block)
+                if block.get("type") == "tool-result":
+                    if not call_id:
+                        call_id = str(block.get("toolCallId") or "")
+                    result_blocks.extend(
+                        item
+                        for item in _as_list(block.get("content"))
+                        if isinstance(item, dict)
+                    )
+            result_text = "".join(
+                str(block.get("text") or "")
+                for block in result_blocks
+                if block.get("type") in {"text", "output_text", "input_text"}
+            )
+            error = _as_dict(data.get("error"))
+            caller_owned = any(
+                item.get("type") == "function_call"
+                and item.get("call_id") == call_id
+                and item.get("name") in getattr(self, "caller_tool_names", set())
+                for item in getattr(self, "committed_output", [])
+            )
+            if not caller_owned:
+                self.committed_output.append(
+                    {
+                        "type": "function_call_output",
+                        "id": _stable_id("fco", self.run.id, call_id, seq),
+                        "call_id": call_id,
+                        "output": [{"type": "input_text", "text": result_text}],
+                        "status": "completed",
+                        **({"error": error} if error else {}),
+                    }
+                )
+            for item in reversed(self.committed_output):
+                if (
+                    item.get("type") == "function_call"
+                    and item.get("call_id") == call_id
+                ):
+                    item["status"] = "completed"
+                    break
+            job_id = self.job_ids.get(call_id)
+            if job_id:
+                await asyncio.to_thread(
+                    Agents.finish_job,
+                    job_id,
+                    "failed" if error else "completed",
+                    result={"output": result_text, "meta": data.get("meta")},
+                    error=error or None,
+                    **self.lease_kwargs,
+                )
+            await self._append_event(
+                "tool.completed",
+                {
+                    "call_id": call_id,
+                    "result": result_text,
+                    "meta": data.get("meta"),
+                    **({"error": error} if error else {}),
+                },
+                turn=turn,
+                step=step_number,
+                dedupe_key=f"harness:event:{seq}",
+                surface_op="append",
+            )
+            await self._emit(force=True)
+        elif event_type == "step/end" and step_number is not None:
+            step = self._step(turn, step_number)
+            step.completed_ms = step.completed_ms or event_time
+            await self._append_event(
+                "step.completed",
+                data,
+                turn=turn,
+                step=step_number,
+                dedupe_key=f"harness:event:{seq}",
+                ignorable=True,
+            )
+        elif event_type == "turn/end":
+            self.turn_reason = _as_dict(data.get("reason"))
+            self.turn_finished = True
+            self.target_turn_end_seq = seq
+            await self._append_event(
+                "turn.completed",
+                data,
+                turn=turn,
+                dedupe_key=f"harness:event:{seq}",
+            )
+
+    async def _sync_jobs(self, jobs: list[dict]) -> None:
+        snapshot = {
+            str(job.get("id")): copy.deepcopy(job)
+            for job in jobs
+            if isinstance(job.get("id"), str) and job.get("id")
+        }
+        previous = self.dsh_jobs
+        self.dsh_jobs = snapshot
+        terminal_origin_run_ids: set[str] = set()
+        persisted_active_jobs = []
+
+        if not self._jobs_snapshot_seen:
+            persisted_active_jobs = await asyncio.to_thread(
+                Agents.list_active_provider_jobs,
+                self.user.id,
+                session_id=self.run.session_id,
+            )
+            for local in persisted_active_jobs:
+                if local.provider_job_id:
+                    self.dsh_job_ids[local.provider_job_id] = local.id
+            self._jobs_snapshot_seen = True
+
+        for dsh_id, job in snapshot.items():
+            local = await asyncio.to_thread(
+                Agents.start_job,
+                run_id=self.run.id,
+                user_id=self.user.id,
+                kind=str(job.get("kind") or "harness"),
+                label=str(job.get("label") or "Harness background job"),
+                idempotency_key=f"dsh-job:{self.run.harness_session_id}:{dsh_id}",
+                provider_job_id=dsh_id,
+                turn=self.target_turn,
+                request={"dsh_job": copy.deepcopy(job)},
+                resource_limits=workspace_limits(),
+                **self.lease_kwargs,
+            )
+            self.dsh_job_ids[dsh_id] = local.id
+            status = str(job.get("status") or "running")
+            if status in {"completed", "killed", "failed"}:
+                mapped_status = {
+                    "completed": "completed",
+                    "killed": "cancelled",
+                    "failed": "failed",
+                }[status]
+                finished = await asyncio.to_thread(
+                    Agents.finish_job,
+                    local.id,
+                    mapped_status,
+                    acting_run_id=self.run.id,
+                    result={"dsh_job": copy.deepcopy(job)},
+                    error=(
+                        {"message": str(job.get("detail") or "Harness job failed")}
+                        if status == "failed"
+                        else None
+                    ),
+                    **self.lease_kwargs,
+                )
+                if finished is not None:
+                    terminal_origin_run_ids.add(finished.run_id)
+
+        disappeared_dsh_ids = {
+            dsh_id
+            for dsh_id, job in previous.items()
+            if dsh_id not in snapshot and job.get("status") in {"running", "stopping"}
+        }
+        disappeared_dsh_ids.update(
+            local.provider_job_id
+            for local in persisted_active_jobs
+            if local.provider_job_id and local.provider_job_id not in snapshot
+        )
+        for dsh_id in disappeared_dsh_ids:
+            local_id = self.dsh_job_ids.get(dsh_id)
+            if local_id:
+                finished = await asyncio.to_thread(
+                    Agents.finish_job,
+                    local_id,
+                    "interrupted",
+                    acting_run_id=self.run.id,
+                    error={
+                        "message": "Harness background job left the active snapshot"
+                    },
+                    **self.lease_kwargs,
+                )
+                if finished is not None:
+                    terminal_origin_run_ids.add(finished.run_id)
+
+        for origin_run_id in terminal_origin_run_ids:
+            try:
+                await self._cleanup_finished_job_credentials(origin_run_id)
+            except Exception as error:
+                log.warning(
+                    "Wanglab Harness could not clean credentials for finished job run %s: %s",
+                    origin_run_id,
+                    error,
+                )
+
+        digest = hashlib.sha256(
+            json.dumps(
+                list(snapshot.values()),
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode("utf-8")
+        ).hexdigest()[:24]
+        await self._append_event(
+            "jobs.snapshot",
+            {"jobs": list(snapshot.values())},
+            turn=self.target_turn,
+            dedupe_key=f"harness:jobs:{digest}",
+            ignorable=True,
+        )
+
+    async def _subagent_catalog_entry(
+        self,
+        entry: dict,
+        *,
+        previous: Optional[dict] = None,
+        semaphore: Optional[asyncio.Semaphore] = None,
+    ) -> dict:
+        row = copy.deepcopy(entry)
+        if row.get("kind") != "child":
+            return row
+        child_id = row.get("id")
+        mode = row.get("mode")
+        if not isinstance(child_id, str) or mode not in {"one-shot", "continuable"}:
+            return row
+        if (
+            row.get("activity") != "running"
+            and isinstance(previous, dict)
+            and isinstance(previous.get("projections"), dict)
+        ):
+            row["projections"] = copy.deepcopy(previous["projections"])
+            if previous.get("projections_as_of_seq") is not None:
+                row["projections_as_of_seq"] = previous["projections_as_of_seq"]
+            return row
+
+        async def read_history() -> dict:
+            return await asyncio.wait_for(
+                self.client.rpc(
+                    "subagent.history",
+                    {
+                        "parentSessionId": self.run.harness_session_id,
+                        "childSessionId": child_id,
+                        "mode": mode,
+                        "maxMessages": 1,
+                    },
+                    rpc_id=(
+                        f"agent-run:{self.run.id}:subagent-history:"
+                        f"{hashlib.sha256(child_id.encode()).hexdigest()[:16]}:"
+                        f"{time.time_ns()}"
+                    ),
+                    attempts=1,
+                ),
+                timeout=_SUBAGENT_HISTORY_TIMEOUT_SECONDS,
+            )
+
+        try:
+            if semaphore is None:
+                history = await read_history()
+            else:
+                async with semaphore:
+                    history = await read_history()
+        except (HarnessRuntimeError, asyncio.TimeoutError) as error:
+            log.debug(
+                "Wanglab Harness subagent %s projection read failed: %s",
+                child_id,
+                error,
+            )
+            return row
+
+        projection_block = history.get("projections")
+        if not isinstance(projection_block, dict):
+            return row
+        values = projection_block.get("values")
+        if isinstance(values, dict):
+            row["projections"] = copy.deepcopy(values)
+        try:
+            row["projections_as_of_seq"] = int(projection_block.get("asOfSeq"))
+        except (TypeError, ValueError):
+            pass
+        return row
+
+    async def _refresh_subagent_catalog(self) -> None:
+        try:
+            catalog = await asyncio.wait_for(
+                self.client.rpc(
+                    "subagent.list",
+                    {"parentSessionId": self.run.harness_session_id},
+                    rpc_id=f"agent-run:{self.run.id}:subagent-list:{time.time_ns()}",
+                    attempts=1,
+                ),
+                timeout=_SUBAGENT_LIST_TIMEOUT_SECONDS,
+            )
+        except (HarnessRuntimeError, asyncio.TimeoutError) as error:
+            log.debug("Wanglab Harness subagent catalog read failed: %s", error)
+            return
+
+        entries = [
+            copy.deepcopy(entry)
+            for entry in _as_list(catalog.get("entries"))
+            if isinstance(entry, dict)
+        ]
+        previous_entries = {
+            str(entry.get("id")): entry
+            for entry in _as_list(self.subagents.get("entries"))
+            if isinstance(entry, dict) and entry.get("id") is not None
+        }
+        semaphore = asyncio.Semaphore(_SUBAGENT_HISTORY_CONCURRENCY)
+        tasks = [
+            asyncio.create_task(
+                self._subagent_catalog_entry(
+                    entry,
+                    previous=previous_entries.get(str(entry.get("id"))),
+                    semaphore=semaphore,
+                )
+            )
+            for entry in entries
+        ]
+        done: set[asyncio.Task] = set()
+        pending: set[asyncio.Task] = set()
+        if tasks:
+            done, pending = await asyncio.wait(
+                tasks,
+                timeout=_SUBAGENT_ENRICHMENT_BUDGET_SECONDS,
+            )
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+        enriched = []
+        for entry, task in zip(entries, tasks):
+            previous = previous_entries.get(str(entry.get("id")))
+            fallback = copy.deepcopy(entry)
+            if isinstance(previous, dict) and isinstance(
+                previous.get("projections"), dict
+            ):
+                fallback["projections"] = copy.deepcopy(previous["projections"])
+                if previous.get("projections_as_of_seq") is not None:
+                    fallback["projections_as_of_seq"] = previous[
+                        "projections_as_of_seq"
+                    ]
+            if task not in done or task.cancelled():
+                enriched.append(fallback)
+                continue
+            try:
+                enriched.append(task.result())
+            except Exception as error:
+                log.debug("Wanglab Harness subagent enrichment failed: %s", error)
+                enriched.append(fallback)
+        self.subagents = {
+            "parent_session_id": self.run.harness_session_id,
+            "parent_available": catalog.get("parentAvailable") is True,
+            "entries": enriched,
+            "refreshed_at": int(time.time() * 1000),
+        }
+
+    async def _frame(self, stream: str, frame: dict) -> None:
+        frame_type = frame.get("type")
+        session_id = frame.get("sessionId")
+        if session_id is not None and session_id != self.run.harness_session_id:
+            return
+        if stream == "mux":
+            if frame_type == "session/subscribed":
+                self._subscribed.set()
+            elif frame_type == "session/event":
+                await self._session_event(_as_dict(frame.get("event")))
+            elif frame_type == "session/queue":
+                self.queue_items = [
+                    item
+                    for item in _as_list(frame.get("items"))
+                    if isinstance(item, dict)
+                ]
+            elif frame_type == "session/jobs":
+                await self._sync_jobs(
+                    [
+                        item
+                        for item in _as_list(frame.get("jobs"))
+                        if isinstance(item, dict)
+                    ]
+                )
+                self._jobs_snapshot_ready.set()
+            elif frame_type == "session/projection":
+                key = frame.get("key")
+                if isinstance(key, str):
+                    try:
+                        projection_seq = int(frame.get("seq"))
+                    except (TypeError, ValueError):
+                        projection_seq = -1
+                    if projection_seq >= self.projection_seqs.get(key, -2):
+                        self.projections[key] = copy.deepcopy(frame.get("value"))
+                        self.projection_seqs[key] = projection_seq
+            elif frame_type in {"approval/requested", "question/requested"}:
+                rpc_id = str(frame.get("rpcId") or "")
+                if rpc_id:
+                    kind = (
+                        "approval" if frame_type.startswith("approval/") else "question"
+                    )
+                    correlation_id = (
+                        str(frame.get("approvalId") or rpc_id)
+                        if kind == "approval"
+                        else rpc_id
+                    )
+                    self.interactions[correlation_id] = {
+                        "kind": kind,
+                        "status": "pending",
+                        "rpc_id": rpc_id,
+                        **{
+                            key: copy.deepcopy(value)
+                            for key, value in frame.items()
+                            if key != "rpcId"
+                        },
+                    }
+                    await self._append_event(
+                        f"interaction.{kind}.requested",
+                        {
+                            "rpc_id": rpc_id,
+                            "correlation_id": correlation_id,
+                            **self.interactions[correlation_id],
+                        },
+                        turn=self.target_turn,
+                        dedupe_key=f"harness:interaction:{correlation_id}:requested",
+                    )
+            elif frame_type in {"approval/resolved", "question/resolved"}:
+                correlation_id = str(
+                    frame.get("approvalId")
+                    if frame_type.startswith("approval/")
+                    else frame.get("questionRpcId") or ""
+                )
+                if correlation_id:
+                    interaction = self.interactions.setdefault(correlation_id, {})
+                    interaction.update({"status": "resolved", **copy.deepcopy(frame)})
+                    await self._append_event(
+                        "interaction.resolved",
+                        {"correlation_id": correlation_id, **interaction},
+                        turn=self.target_turn,
+                        dedupe_key=f"harness:interaction:{correlation_id}:resolved",
+                        ignorable=True,
+                    )
+        elif stream == "host" and frame_type == "host/agent-error":
+            message = str(frame.get("message") or "Wanglab Harness agent failed")
+            await self._append_event(
+                "host.agent.failed",
+                {"message": message},
+                turn=self.target_turn,
+                dedupe_key=f"harness:host-error:{hashlib.sha256(message.encode()).hexdigest()[:16]}",
+            )
+            raise HarnessRuntimeError(message)
+
+    async def _pump(self, stream: str) -> None:
+        try:
+            async for frame in self.client.frames(stream):
+                await self._stream_queue.put((stream, frame, None))
+        except asyncio.CancelledError:
+            raise
+        except BaseException as error:
+            await self._stream_queue.put((stream, None, error))
+        else:
+            await self._stream_queue.put(
+                (stream, None, HarnessRuntimeError(f"Harness {stream} stream closed"))
+            )
+
+    async def _start_streams(self) -> None:
+        await self._stop_streams()
+        self._subscribed.clear()
+        self._jobs_snapshot_ready.clear()
+        self._stream_queue = asyncio.Queue()
+        self._stream_tasks = [
+            asyncio.create_task(self._pump("mux")),
+            asyncio.create_task(self._pump("host")),
+        ]
+
+    async def _stop_streams(self) -> None:
+        tasks, self._stream_tasks = self._stream_tasks, []
+        for task in tasks:
+            task.cancel()
+        for task in tasks:
+            with suppress(asyncio.CancelledError, Exception):
+                await task
+
+    async def _drain_until_subscribed(self) -> None:
+        deadline = time.monotonic() + 10
+        while not (self._subscribed.is_set() and self._jobs_snapshot_ready.is_set()):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            try:
+                stream, frame, error = await asyncio.wait_for(
+                    self._stream_queue.get(), timeout=remaining
+                )
+            except TimeoutError:
+                break
+            if error:
+                raise error
+            await self._frame(stream, frame)
+        if not (self._subscribed.is_set() and self._jobs_snapshot_ready.is_set()):
+            missing = []
+            if not self._subscribed.is_set():
+                missing.append("session/subscribed")
+            if not self._jobs_snapshot_ready.is_set():
+                missing.append("session/jobs")
+            raise HarnessRuntimeError(
+                "Wanglab Harness subscription baseline timed out; missing "
+                + ", ".join(missing)
+            )
+
+    async def _repair_history(self) -> None:
+        events = await self._history()
+        await self._initialize_projection_baseline(events)
+        if self.target_turn is None:
+            self.target_turn = self._history_prompt_turn(events)
+        previous_replay_state = self._replaying_history
+        self._replaying_history = True
+        try:
+            for event in events:
+                await self._session_event(event)
+        finally:
+            self._replaying_history = previous_replay_state
+        await self._checkpoint_context()
+
+    async def _consume(self) -> None:
+        reconnect_attempt = 0
+        while not self.turn_finished:
+            stream, frame, error = await self._stream_queue.get()
+            if error is None:
+                reconnect_attempt = 0
+                await self._frame(stream, frame)
+                continue
+
+            await self._stop_streams()
+            await self._repair_history()
+            if self.turn_finished:
+                return
+            reconnect_attempt += 1
+            await asyncio.sleep(min(5.0, 0.25 * 2 ** min(reconnect_attempt, 4)))
+            await self._start_streams()
+            await self._drain_until_subscribed()
+
+    async def _bind_harness_session(self, session_id: str) -> None:
+        if session_id == self.run.harness_session_id:
+            return
+        self._session_ready = False
+        self._session_ready_epoch = ""
+        self._session_ready_preset = ""
+        self.run = await asyncio.to_thread(
+            Agents.bind_harness_session,
+            self.run.id,
+            session_id,
+            **self.lease_kwargs,
+        )
+        self.client.headers["X-Session-Id"] = self.run.harness_session_id
+
+    async def _store_agent_preset(self, agent_preset: str) -> None:
+        stored = await asyncio.to_thread(
+            Agents.set_session_agent_preset,
+            self.run.session_id,
+            user_id=self.user.id,
+            agent_preset=agent_preset,
+        )
+        if stored is None:
+            raise HarnessRuntimeError(
+                "WangH session disappeared while saving its DSH preset"
+            )
+
+    async def _create_or_select_harness_session(self) -> None:
+        configured = _as_dict(self.run.config).get("agent_preset")
+        agent_preset = configured.strip() if isinstance(configured, str) else ""
+        if getattr(self, "_session_ready", False):
+            return
+        configured_cwd = _as_dict(self.run.config).get("cwd")
+        cwd = str(configured_cwd).strip() if configured_cwd else HARNESS_CWD
+        payload = {"sessionId": self.run.harness_session_id, "cwd": cwd}
+        if agent_preset:
+            payload["agentPreset"] = agent_preset
+        created_session = True
+        try:
+            created = await self.client.rpc(
+                "session.create",
+                payload,
+                rpc_id=f"agent-run:{self.run.id}:session-create",
+            )
+        except HarnessRpcError as error:
+            if not agent_preset or error.error.get("code") != "agent-preset-conflict":
+                raise
+            # DSH permits a preset change only while the session is blank. Its
+            # native selector owns that decision and returns agent-preset-locked
+            # once any history depends on the old tool composition.
+            created_session = False
+            created = await self.client.rpc(
+                "agentPreset.select",
+                {
+                    "sessionId": self.run.harness_session_id,
+                    "agentPreset": agent_preset,
+                },
+                rpc_id=f"agent-run:{self.run.id}:agent-preset-select",
+            )
+
+        if created_session and created.get("sessionId") != self.run.harness_session_id:
+            raise HarnessRuntimeError(
+                "DSH session.create returned a different session identity"
+            )
+        actual = created.get("agentPreset")
+        if agent_preset and actual != agent_preset:
+            raise HarnessRuntimeError(
+                "DSH did not commit the requested agent preset " f"{agent_preset!r}"
+            )
+        if isinstance(actual, str) and actual:
+            await self._store_agent_preset(actual)
+        self._session_ready = True
+        self._session_ready_epoch = getattr(self, "harness_epoch", "")
+        self._session_ready_preset = str(actual or agent_preset or "")
+
+    async def _prepare_harness_session(self) -> None:
+        plan = _as_dict(_as_dict(self.run.config).get("harness_session"))
+        mode = str(plan.get("mode") or "new")
+        if mode == "fork":
+            source_session_id = plan.get("source_session_id")
+            at_seq = plan.get("at_seq")
+            if not isinstance(source_session_id, str) or not source_session_id:
+                raise HarnessRuntimeError("Harness fork source is unavailable")
+            try:
+                at_seq = int(at_seq)
+            except (TypeError, ValueError) as error:
+                raise HarnessRuntimeError(
+                    "Harness fork checkpoint is invalid"
+                ) from error
+            if at_seq < 0:
+                raise HarnessRuntimeError("Harness fork checkpoint is invalid")
+            forked = await self.client.rpc(
+                "session.fork",
+                {"sessionId": source_session_id, "atSeq": at_seq},
+                rpc_id=f"agent-run:{self.run.id}:session-fork",
+            )
+            child_session_id = forked.get("sessionId")
+            if not isinstance(child_session_id, str) or not child_session_id:
+                raise HarnessRuntimeError("Harness fork returned no child session")
+            await self._bind_harness_session(child_session_id)
+        else:
+            if mode not in {"new", "continue"}:
+                raise HarnessRuntimeError(f"Unsupported Harness session mode: {mode}")
+            planned_session_id = plan.get("session_id")
+            if isinstance(planned_session_id, str) and planned_session_id:
+                await self._bind_harness_session(planned_session_id)
+
+        await self._create_or_select_harness_session()
+
+    async def execute(self, relay_token: str) -> dict:
+        await self._synchronize_harness_epoch()
+        await self._prepare_harness_session()
+        self._refresh_provider_identity()
+        try:
+            # The provider profile and the event subscriptions are independent
+            # setup paths. Starting both together removes one full gateway RTT
+            # from the first-token path while selectModel still remains the
+            # final operation inside _configure_provider.
+            await asyncio.gather(
+                self._configure_provider(relay_token),
+                self._start_streams(),
+            )
+            await self._drain_until_subscribed()
+            await self._repair_history()
+
+            # Register request-scoped function tools in DSH before admitting
+            # the prompt.  The registration is idempotent per retry and keeps
+            # all tool calls/results inside DSH's own agent loop.
+            # A fully constructed executor always has a HarnessClient.  Keep
+            # this guard for lightweight recovery adapters that only implement
+            # the stream methods; they must remain able to finish an already
+            # accepted prompt without re-registering tools.
+            client = getattr(self, "client", None)
+            if client is not None and callable(getattr(client, "rpc", None)):
+                await client.rpc(
+                    "session.setTools",
+                    {
+                        "sessionId": self.run.harness_session_id,
+                        "tools": await self._session_tool_definitions(),
+                    },
+                    rpc_id=f"agent-run:{self.run.id}:session-tools",
+                    attempts=3,
+                )
+
+            if not self.turn_finished:
+                already_accepted = (
+                    self.target_turn is not None or self._queue_has_prompt()
+                )
+                if not already_accepted:
+                    result = await self.client.rpc(
+                        "session.prompt",
+                        self.prompt.rpc_payload(self.run.harness_session_id),
+                        rpc_id=self.prompt_rpc_id,
+                        attempts=3,
+                    )
+                    command = _as_dict(result.get("command"))
+                    if command:
+                        text = command.get("text")
+                        if isinstance(text, str) and text:
+                            self.committed_output.append(
+                                self._message_item(0, 0, text, complete=True)
+                            )
+                        self.turn_finished = True
+                        self.turn_reason = {"kind": "completed"}
+                if not self.turn_finished:
+                    await self._consume()
+
+            await self._checkpoint_context()
+            reason = str(self.turn_reason.get("kind") or "completed")
+            if reason == "error":
+                error = _as_dict(self.turn_reason.get("error"))
+                raise HarnessRuntimeError(
+                    str(error.get("message") or "Wanglab Harness turn failed")
+                )
+            if reason in {"aborted", "interrupted"}:
+                raise asyncio.CancelledError
+            await self._emit(
+                force=True,
+                done=True,
+                finish_reason=(
+                    self._response_finish_reason() if reason == "completed" else reason
+                ),
+            )
+            try:
+                await self._refresh_subagent_catalog()
+                await self._checkpoint_context()
+            except Exception as error:
+                log.warning(
+                    "Wanglab Harness optional subagent catalog refresh failed: %s",
+                    error,
+                )
+            return {
+                "status": True,
+                "agent_run_id": self.run.id,
+                "session_id": self.run.harness_session_id,
+                "usage": await self._usage_totals(),
+            }
+        except asyncio.CancelledError:
+            with suppress(Exception):
+                await self.client.rpc(
+                    "session.cancel",
+                    {"sessionId": self.run.harness_session_id},
+                    rpc_id=f"agent-run:{self.run.id}:cancel",
+                    attempts=1,
+                )
+            raise
+        finally:
+            await self._stop_streams()
+            with suppress(Exception):
+                await asyncio.shield(self._cleanup_relay_credentials())
+
+
+async def execute_harness_run(
+    *,
+    request: Request,
+    run: AgentRunModel,
+    user,
+    model: dict,
+    payload: dict,
+    metadata: dict,
+) -> dict:
+    form_data = _as_dict(payload.get("form_data"))
+    # Authentication registers container startup before returning. Await that
+    # exact task in the dispatcher, keeping UI acceptance fast and preventing
+    # a second per-user route/provision attempt.
+    await await_agent_runtime_warmup(user)
+    connection = _connection_for_run(request, user, run)
+    await ensure_agent_terminal_policy(connection)
+    direct_route = await resolve_agent_runtime_route(
+        connection,
+        user_id=user.id,
+        context_id=_terminal_context_for_run(run),
+        policy_id=str(
+            _as_dict(connection.get("config")).get("agent_policy_id")
+            or AGENT_TERMINAL_POLICY_ID
+            or "default"
+        ),
+    )
+    if direct_route is not None:
+        base_url, route_key = direct_route
+        headers = _connection_headers(
+            request, user, run, connection, authorization_key=route_key
+        )
+    else:
+        base_url = agent_terminal_base_url(connection)
+        headers = _connection_headers(request, user, run, connection)
+    relay_token = getattr(getattr(request.state, "token", None), "credentials", None)
+    if not relay_token:
+        raise HarnessRuntimeError("Wanglab Harness relay identity is unavailable")
+    emitter = get_event_emitter(metadata, update_db=False)
+    if emitter:
+        await emitter({"type": "chat:active", "data": {"active": True}})
+    try:
+        async with HarnessClient(base_url, headers) as client:
+            executor = HarnessRunExecutor(
+                request=request,
+                run=run,
+                user=user,
+                model=model,
+                form_data=form_data,
+                metadata=metadata,
+                client=client,
+                connection=connection,
+            )
+            return await executor.execute(relay_token)
+    except asyncio.CancelledError:
+        if emitter:
+            with suppress(Exception):
+                await asyncio.shield(emitter({"type": "chat:tasks:cancel"}))
+        raise
+    except Exception as error:
+        # DSH-native conversations surface errors through DSH events.  The
+        # legacy message row is only a compatibility path for non-native API
+        # callers and must not be written for the native iframe surface.
+        if is_saved_chat_id(run.chat_id) and metadata.get("dsh_native") is not True:
+            with suppress(Exception):
+                await asyncio.to_thread(
+                    Chats.upsert_message_to_chat_by_id_and_message_id,
+                    run.chat_id,
+                    run.message_id,
+                    {
+                        "parentId": metadata.get("parent_message_id"),
+                        "model": run.model_id,
+                        "error": {"content": str(error)},
+                        "done": True,
+                    },
+                )
+        if emitter:
+            with suppress(Exception):
+                await emitter(
+                    {
+                        "type": "chat:message:error",
+                        "data": {"error": {"content": str(error)}},
+                    }
+                )
+                await emitter({"type": "chat:tasks:cancel"})
+        raise
+    finally:
+        if emitter:
+            with suppress(Exception):
+                await emitter({"type": "chat:active", "data": {"active": False}})
+
+
+async def respond_harness_interaction(
+    *, request: Request, user, run: AgentRunModel, rpc_id: str, value: dict
+) -> dict:
+    """Send a user-approved response to one pending Harness interaction."""
+    if run.user_id != user.id:
+        raise HarnessRuntimeError("Harness interaction was not found")
+    connection = _connection_for_run(request, user, run)
+    await ensure_agent_terminal_policy(connection)
+    direct_route = await resolve_agent_runtime_route(
+        connection,
+        user_id=user.id,
+        context_id=_terminal_context_for_run(run),
+        policy_id=str(
+            _as_dict(connection.get("config")).get("agent_policy_id")
+            or AGENT_TERMINAL_POLICY_ID
+            or "default"
+        ),
+    )
+    if direct_route is not None:
+        base_url, route_key = direct_route
+        headers = _connection_headers(
+            request, user, run, connection, authorization_key=route_key
+        )
+    else:
+        base_url = agent_terminal_base_url(connection)
+        headers = _connection_headers(request, user, run, connection)
+    async with HarnessClient(base_url, headers) as client:
+        return await client.respond(rpc_id, value)

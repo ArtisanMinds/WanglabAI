@@ -1,6 +1,5 @@
 <script lang="ts">
 	import { marked } from 'marked';
-	import DOMPurify from 'dompurify';
 
 	marked.use({
 		breaks: true,
@@ -121,8 +120,8 @@
 	const i18n = getContext('i18n');
 	const eventDispatch = createEventDispatcher();
 
-	import { Fragment, DOMParser } from 'prosemirror-model';
-	import { EditorState, Plugin, PluginKey, TextSelection, Selection } from 'prosemirror-state';
+	import { Fragment } from 'prosemirror-model';
+	import { EditorState, Plugin, PluginKey, TextSelection } from 'prosemirror-state';
 	import { Decoration, DecorationSet } from 'prosemirror-view';
 	import { Editor, Extension, markInputRule, mergeAttributes } from '@tiptap/core';
 
@@ -292,7 +291,6 @@
 	export let messageInput = false;
 	export let shiftEnter = false;
 	export let largeTextAsFile = false;
-	export let insertPromptAsRichText = false;
 	export let floatingMenuPlacement = 'bottom-start';
 
 	let content = null;
@@ -339,115 +337,6 @@
 		const word = text.slice(wordStart, wordEnd);
 
 		return word;
-	};
-
-	// Returns {start, end} of the word at pos
-	function getWordBoundsAtPos(doc, pos) {
-		const resolvedPos = doc.resolve(pos);
-		const textBlock = resolvedPos.parent;
-		const paraStart = resolvedPos.start();
-		const text = textBlock.textContent;
-
-		const offset = resolvedPos.parentOffset;
-		let wordStart = offset,
-			wordEnd = offset;
-		while (wordStart > 0 && !/\s/.test(text[wordStart - 1])) wordStart--;
-		while (wordEnd < text.length && !/\s/.test(text[wordEnd])) wordEnd++;
-		return {
-			start: paraStart + wordStart,
-			end: paraStart + wordEnd
-		};
-	}
-
-	export const replaceCommandWithText = async (text) => {
-		const { state, dispatch } = editor.view;
-		const { selection } = state;
-		const pos = selection.from;
-
-		// Get the plain text of this document
-		// const docText = state.doc.textBetween(0, state.doc.content.size, '\n', '\n');
-
-		// Find the word boundaries at cursor
-		const { start, end } = getWordBoundsAtPos(state.doc, pos);
-
-		let tr = state.tr;
-
-		if (insertPromptAsRichText) {
-			const htmlContent = DOMPurify.sanitize(
-				marked
-					.parse(text, {
-						breaks: true,
-						gfm: true
-					})
-					.trim()
-			);
-
-			// Create a temporary div to parse HTML
-			const tempDiv = document.createElement('div');
-			tempDiv.innerHTML = htmlContent;
-
-			// Convert HTML to ProseMirror nodes
-			const fragment = DOMParser.fromSchema(state.schema).parse(tempDiv);
-
-			// Extract just the content, not the wrapper paragraphs
-			const content = fragment.content;
-			let nodesToInsert = [];
-
-			content.forEach((node) => {
-				if (node.type.name === 'paragraph') {
-					// If it's a paragraph, extract its content
-					nodesToInsert.push(...node.content.content);
-				} else {
-					nodesToInsert.push(node);
-				}
-			});
-
-			tr = tr.replaceWith(start, end, nodesToInsert);
-			// Calculate new position
-			const newPos = start + nodesToInsert.reduce((sum, node) => sum + node.nodeSize, 0);
-			tr = tr.setSelection(Selection.near(tr.doc.resolve(newPos)));
-		} else {
-			if (text.includes('\n')) {
-				// Split the text into lines and create a <p> node for each line
-				const lines = text.split('\n');
-				const nodes = lines.map(
-					(line, index) =>
-						index === 0
-							? state.schema.text(line ? line : []) // First line is plain text
-							: state.schema.nodes.paragraph.create({}, line ? state.schema.text(line) : undefined) // Subsequent lines are paragraphs
-				);
-
-				// Build and dispatch the transaction to replace the word at cursor
-				tr = tr.replaceWith(start, end, nodes);
-
-				let newSelectionPos;
-
-				// +1 because the insert happens at start, so last para starts at (start + sum of all previous nodes' sizes)
-				let lastPos = start;
-				for (let i = 0; i < nodes.length; i++) {
-					lastPos += nodes[i].nodeSize;
-				}
-				// Place cursor inside the last paragraph at its end
-				newSelectionPos = lastPos;
-
-				tr = tr.setSelection(TextSelection.near(tr.doc.resolve(newSelectionPos)));
-			} else {
-				tr = tr.replaceWith(
-					start,
-					end, // replace this range
-					text !== '' ? state.schema.text(text) : []
-				);
-
-				tr = tr.setSelection(
-					state.selection.constructor.near(tr.doc.resolve(start + text.length + 1))
-				);
-			}
-		}
-
-		dispatch(tr);
-
-		await tick();
-		// selectNextTemplate(state, dispatch);
 	};
 
 	export const setText = (text: string) => {
@@ -729,10 +618,10 @@
 		editor = new Editor({
 			element: element,
 			extensions: [
-					StarterKit.configure({
-						link: link,
-						code: false, // Disabled in favor of FixedCode (see workaround above)
-						...(messageInput ? { italic: false } : {}),
+				StarterKit.configure({
+					link: link,
+					code: false, // Disabled in favor of FixedCode (see workaround above)
+					...(messageInput ? { italic: false } : {}),
 					// When rich text is on, ListKit + CodeBlockLowlight provide these.
 					// Disable StarterKit's equivalents to avoid duplicate extension names.
 					...(richText
@@ -749,9 +638,9 @@
 					// with the Toggle Sidebar shortcut). When rich text is on, the user
 					// can undo strikethrough via the toolbar, so the shortcut is fine.
 					...(richText ? {} : { strike: false })
-					}),
-					FixedCode,
-					...(messageInput ? [PromptItalic] : []),
+				}),
+				FixedCode,
+				...(messageInput ? [PromptItalic] : []),
 				...(dragHandle ? [ListItemDragHandle] : []),
 				Placeholder.configure({ placeholder: () => _placeholder, showOnlyWhenEditable: false }),
 				SelectionDecoration,

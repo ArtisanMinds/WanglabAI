@@ -418,8 +418,6 @@ ENABLE_REALTIME_CHAT_SAVE = (
     os.environ.get("ENABLE_REALTIME_CHAT_SAVE", "False").lower() == "true"
 )
 
-RAG_SYSTEM_CONTEXT = os.environ.get("RAG_SYSTEM_CONTEXT", "False").lower() == "true"
-
 ####################################
 # REDIS
 ####################################
@@ -714,6 +712,9 @@ AGENT_RUNTIME_SECRET = os.environ.get("AGENT_RUNTIME_SECRET", "")
 AGENT_QUEUE_PREFIX = os.environ.get(
     "AGENT_QUEUE_PREFIX", f"{REDIS_KEY_PREFIX}:agent-runtime"
 )
+AGENT_RESOURCE_POOL_ID = (
+    os.environ.get("AGENT_RESOURCE_POOL_ID", "default").strip() or "default"
+)
 
 try:
     AGENT_RUNTIME_LEASE_MS = max(
@@ -736,38 +737,77 @@ try:
 except (TypeError, ValueError):
     AGENT_RUNTIME_MAX_ATTEMPTS = 3
 
+# In the unified candidate image the Python control plane can dispatch a run
+# directly to WangH. PostgreSQL run state is the recovery boundary in this
+# mode; Redis queues are reserved for deployments using the separate worker.
+AGENT_RUNTIME_LOCAL_DISPATCH = (
+    os.environ.get("AGENT_RUNTIME_LOCAL_DISPATCH", "false").lower()
+    in {"1", "true", "yes", "on"}
+)
+try:
+    AGENT_RUNTIME_LOCAL_CONCURRENCY = max(
+        1, int(os.environ.get("AGENT_RUNTIME_LOCAL_CONCURRENCY", "4"))
+    )
+except (TypeError, ValueError):
+    AGENT_RUNTIME_LOCAL_CONCURRENCY = 4
+
+AGENT_RUNTIME_WORKER = (
+    os.environ.get("AGENT_RUNTIME_WORKER", "true").lower()
+    in {"1", "true", "yes", "on"}
+)
+
+# Provision the user's isolated WangH container as soon as the authenticated
+# session is established.  The task is best-effort and deduplicated in
+# ``utils.agent_warmup``; disabling it is useful for installations that do not
+# expose the Terminal backend to the WebUI process.
+AGENT_RUNTIME_PREWARM_ON_AUTH = (
+    os.environ.get("AGENT_RUNTIME_PREWARM_ON_AUTH", "true").lower()
+    in {"1", "true", "yes", "on"}
+)
+try:
+    AGENT_RUNTIME_PREWARM_TIMEOUT_SECONDS = max(
+        1.0, float(os.environ.get("AGENT_RUNTIME_PREWARM_TIMEOUT_SECONDS", "20"))
+    )
+except (TypeError, ValueError):
+    AGENT_RUNTIME_PREWARM_TIMEOUT_SECONDS = 20.0
+try:
+    AGENT_RUNTIME_PREWARM_SUCCESS_TTL_SECONDS = max(
+        1.0,
+        float(os.environ.get("AGENT_RUNTIME_PREWARM_SUCCESS_TTL_SECONDS", "300")),
+    )
+except (TypeError, ValueError):
+    AGENT_RUNTIME_PREWARM_SUCCESS_TTL_SECONDS = 300.0
+
 AGENT_DEFAULT_TERMINAL_ID = os.environ.get("AGENT_DEFAULT_TERMINAL_ID", "")
 AGENT_TERMINAL_POLICY_ID = os.environ.get("AGENT_TERMINAL_POLICY_ID", "default")
+AGENT_TERMINAL_IMAGE = os.environ.get(
+    "AGENT_TERMINAL_IMAGE", "wanglabai"
+)
+AGENT_HARNESS_GATEWAY_URL = os.environ.get(
+    "AGENT_HARNESS_GATEWAY_URL", "http://open-webui:8080"
+).rstrip("/")
+AGENT_HARNESS_PUBLIC_GATEWAY_URL = os.environ.get(
+    "AGENT_HARNESS_PUBLIC_GATEWAY_URL", AGENT_HARNESS_GATEWAY_URL
+).rstrip("/")
+AGENT_HARNESS_SEARCH_MODEL_ID = (
+    os.environ.get("AGENT_HARNESS_SEARCH_MODEL_ID", "deepseek-v4-flash").strip()
+    or None
+)
 AGENT_TERMINAL_POLICY_AUTOCONFIGURE = (
     os.environ.get("AGENT_TERMINAL_POLICY_AUTOCONFIGURE", "True").lower() == "true"
 )
-AGENT_AUTO_SKILLS = os.environ.get("AGENT_AUTO_SKILLS", "True").lower() == "true"
-
-AGENT_WORKSPACE_ROOT = Path(
-    os.environ.get("AGENT_WORKSPACE_ROOT", DATA_DIR / "agent-workspaces")
-).resolve()
-AGENT_WORKSPACE_QUOTA_MODE = os.environ.get(
-    "AGENT_WORKSPACE_QUOTA_MODE", "auto"
-).lower()
-AGENT_WORKSPACE_XFS_MOUNT = os.environ.get("AGENT_WORKSPACE_XFS_MOUNT", "")
-
+try:
+    AGENT_TERMINAL_IDLE_TIMEOUT_MINUTES = max(
+        0, int(os.environ.get("AGENT_TERMINAL_IDLE_TIMEOUT_MINUTES", "30"))
+    )
+except (TypeError, ValueError):
+    AGENT_TERMINAL_IDLE_TIMEOUT_MINUTES = 30
 try:
     AGENT_WORKSPACE_QUOTA_BYTES = max(
-        1, int(os.environ.get("AGENT_WORKSPACE_QUOTA_BYTES", str(5 * 1024**3)))
+        1, int(os.environ.get("AGENT_WORKSPACE_QUOTA_BYTES", str(2 * 1024**3)))
     )
 except (TypeError, ValueError):
-    AGENT_WORKSPACE_QUOTA_BYTES = 5 * 1024**3
-
-try:
-    AGENT_WORKSPACE_USAGE_CACHE_TTL_SECONDS = min(
-        300.0,
-        max(
-            0.0,
-            float(os.environ.get("AGENT_WORKSPACE_USAGE_CACHE_TTL_SECONDS", "15")),
-        ),
-    )
-except (TypeError, ValueError):
-    AGENT_WORKSPACE_USAGE_CACHE_TTL_SECONDS = 15.0
+    AGENT_WORKSPACE_QUOTA_BYTES = 2 * 1024**3
 
 try:
     AGENT_USER_CPU_CORES = float(os.environ.get("AGENT_USER_CPU_CORES", "4"))
@@ -785,7 +825,7 @@ except (TypeError, ValueError):
     AGENT_USER_MEMORY_BYTES = 4 * 1024**3
 
 try:
-    AGENT_SHARED_CPU_CORES = float(os.environ.get("AGENT_SHARED_CPU_CORES", "8"))
+    AGENT_SHARED_CPU_CORES = float(os.environ.get("AGENT_SHARED_CPU_CORES", "16"))
     if not math.isfinite(AGENT_SHARED_CPU_CORES):
         raise ValueError("AGENT_SHARED_CPU_CORES must be finite")
     AGENT_SHARED_CPU_CORES = min(
@@ -796,15 +836,15 @@ try:
         ),
     )
 except (TypeError, ValueError):
-    AGENT_SHARED_CPU_CORES = 8.0
+    AGENT_SHARED_CPU_CORES = 16.0
 
 try:
     AGENT_SHARED_MEMORY_BYTES = max(
         AGENT_USER_MEMORY_BYTES,
-        int(os.environ.get("AGENT_SHARED_MEMORY_BYTES", str(16 * 1024**3))),
+        int(os.environ.get("AGENT_SHARED_MEMORY_BYTES", str(32 * 1024**3))),
     )
 except (TypeError, ValueError):
-    AGENT_SHARED_MEMORY_BYTES = 16 * 1024**3
+    AGENT_SHARED_MEMORY_BYTES = 32 * 1024**3
 
 try:
     AGENT_MAX_CONCURRENT_JOBS_PER_USER = max(
@@ -812,35 +852,6 @@ try:
     )
 except (TypeError, ValueError):
     AGENT_MAX_CONCURRENT_JOBS_PER_USER = 1
-
-AGENT_AUTO_SELECT_TERMINAL = (
-    os.environ.get("AGENT_AUTO_SELECT_TERMINAL", "True").lower() == "true"
-)
-AGENT_CONTEXT_COMPACTION = (
-    os.environ.get("AGENT_CONTEXT_COMPACTION", "True").lower() == "true"
-)
-
-try:
-    AGENT_CONTEXT_TRIGGER_RATIO = min(
-        0.95,
-        max(0.5, float(os.environ.get("AGENT_CONTEXT_TRIGGER_RATIO", "0.85"))),
-    )
-except (TypeError, ValueError):
-    AGENT_CONTEXT_TRIGGER_RATIO = 0.85
-
-try:
-    AGENT_CONTEXT_KEEP_RECENT_MESSAGES = max(
-        4, int(os.environ.get("AGENT_CONTEXT_KEEP_RECENT_MESSAGES", "10"))
-    )
-except (TypeError, ValueError):
-    AGENT_CONTEXT_KEEP_RECENT_MESSAGES = 10
-
-try:
-    AGENT_CONTEXT_SUMMARY_MAX_TOKENS = max(
-        512, int(os.environ.get("AGENT_CONTEXT_SUMMARY_MAX_TOKENS", "4096"))
-    )
-except (TypeError, ValueError):
-    AGENT_CONTEXT_SUMMARY_MAX_TOKENS = 4096
 
 try:
     AGENT_EVENT_PAGE_SIZE = min(
@@ -956,25 +967,6 @@ else:
     except Exception:
         AIOHTTP_CLIENT_TIMEOUT_MODEL_LIST = 10
 
-
-AIOHTTP_CLIENT_TIMEOUT_TOOL_SERVER_DATA = os.environ.get(
-    "AIOHTTP_CLIENT_TIMEOUT_TOOL_SERVER_DATA", "10"
-)
-
-if AIOHTTP_CLIENT_TIMEOUT_TOOL_SERVER_DATA == "":
-    AIOHTTP_CLIENT_TIMEOUT_TOOL_SERVER_DATA = None
-else:
-    try:
-        AIOHTTP_CLIENT_TIMEOUT_TOOL_SERVER_DATA = int(
-            AIOHTTP_CLIENT_TIMEOUT_TOOL_SERVER_DATA
-        )
-    except Exception:
-        AIOHTTP_CLIENT_TIMEOUT_TOOL_SERVER_DATA = 10
-
-
-AIOHTTP_CLIENT_SESSION_TOOL_SERVER_SSL = (
-    os.environ.get("AIOHTTP_CLIENT_SESSION_TOOL_SERVER_SSL", "True").lower() == "true"
-)
 
 AIOHTTP_CLIENT_READ_BUFFER_SIZE = int(
     os.environ.get("AIOHTTP_CLIENT_READ_BUFFER_SIZE", 4 * 1024 * 1024)

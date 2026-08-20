@@ -25,6 +25,7 @@
 	} from '$lib/apis/chats';
 	import { chats, folders, settings, theme, user } from '$lib/stores';
 	import { createMessagesList } from '$lib/utils';
+	import { isDshBoundChat } from '$lib/utils/wangh';
 	import { downloadChatAsPDF } from '$lib/apis/utils';
 	import Download from '$lib/components/icons/Download.svelte';
 	import Folder from '$lib/components/icons/Folder.svelte';
@@ -47,6 +48,10 @@
 	let pinned = false;
 
 	let chat = null;
+	let dshNative = false;
+	let chatOwnershipKnown = false;
+	let legacyActionsVisible = false;
+	let chatLoadGeneration = 0;
 	let showFullMessages = false;
 
 	const pinHandler = async () => {
@@ -57,6 +62,20 @@
 	const checkPinned = async () => {
 		pinned = await getChatPinnedStatusById(localStorage.token, chatId);
 	};
+
+	const loadChatOwnership = async () => {
+		const generation = ++chatLoadGeneration;
+		dshNative = false;
+		chatOwnershipKnown = false;
+		const loaded = await getChatById(localStorage.token, chatId).catch(() => null);
+		if (generation !== chatLoadGeneration) return;
+			chat = loaded;
+			const payload = loaded?.chat;
+			dshNative = isDshBoundChat('unresolved', payload);
+			chatOwnershipKnown = true;
+	};
+
+	$: legacyActionsVisible = chatOwnershipKnown && !dshNative;
 
 	const getChatAsText = async (chat) => {
 		const history = chat.chat.history;
@@ -69,6 +88,7 @@
 	};
 
 	const downloadTxt = async () => {
+		if (!legacyActionsVisible) return;
 		const chat = await getChatById(localStorage.token, chatId);
 		if (!chat) {
 			return;
@@ -83,6 +103,7 @@
 	};
 
 	const downloadPdf = async () => {
+		if (!legacyActionsVisible) return;
 		chat = await getChatById(localStorage.token, chatId);
 		if (!chat) {
 			return;
@@ -244,6 +265,7 @@
 	};
 
 	const downloadJSONExport = async () => {
+		if (!legacyActionsVisible) return;
 		const chat = await getChatById(localStorage.token, chatId);
 
 		if (chat) {
@@ -256,6 +278,7 @@
 
 	$: if (show) {
 		checkPinned();
+		void loadChatOwnership();
 	}
 </script>
 
@@ -299,7 +322,7 @@
 			align="start"
 			transition={flyAndScale}
 		>
-			{#if $user?.role === 'admin' || ($user.permissions?.chat?.share ?? true)}
+			{#if legacyActionsVisible && ($user?.role === 'admin' || ($user.permissions?.chat?.share ?? true))}
 				<DropdownMenu.Item
 					draggable="false"
 					class="flex gap-2 items-center px-3 py-1.5 text-sm  cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800  rounded-xl"
@@ -312,7 +335,7 @@
 				</DropdownMenu.Item>
 			{/if}
 
-			{#if $user?.role === 'admin' || ($user.permissions?.chat?.export ?? true)}
+			{#if legacyActionsVisible && ($user?.role === 'admin' || ($user.permissions?.chat?.export ?? true))}
 				<DropdownMenu.Sub>
 					<DropdownMenu.SubTrigger
 						draggable="false"
@@ -389,16 +412,18 @@
 				{/if}
 			</DropdownMenu.Item>
 
-			<DropdownMenu.Item
-				draggable="false"
-				class="flex gap-2 items-center px-3 py-1.5 text-sm  cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800 rounded-xl"
-				on:click={() => {
-					cloneChatHandler();
-				}}
-			>
-				<DocumentDuplicate strokeWidth="1.5" />
-				<div class="flex items-center">{$i18n.t('Clone')}</div>
-			</DropdownMenu.Item>
+			{#if legacyActionsVisible}
+				<DropdownMenu.Item
+					draggable="false"
+					class="flex gap-2 items-center px-3 py-1.5 text-sm  cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800 rounded-xl"
+					on:click={() => {
+						cloneChatHandler();
+					}}
+				>
+					<DocumentDuplicate strokeWidth="1.5" />
+					<div class="flex items-center">{$i18n.t('Clone')}</div>
+				</DropdownMenu.Item>
+			{/if}
 
 			{#if chatId && $folders.length > 0}
 				<DropdownMenu.Sub>

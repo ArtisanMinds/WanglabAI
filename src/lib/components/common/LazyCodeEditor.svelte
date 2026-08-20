@@ -8,6 +8,7 @@
 	export let boilerplate = '';
 	export let lang = '';
 	export let wrapCode = false;
+	export let readOnly = false;
 	export let onSave: (() => void | Promise<void>) | undefined = undefined;
 	export let onChange: ((value: string) => void) | undefined = undefined;
 	export let preload = true;
@@ -16,7 +17,6 @@
 	let CodeEditorComponent: typeof import('./CodeEditor.svelte').default | null = null;
 	let editorRef: {
 		focus?: () => void;
-		formatPythonCodeHandler?: () => Promise<boolean>;
 	} | null = null;
 
 	let loadPromise: Promise<typeof import('./CodeEditor.svelte').default> | null = null;
@@ -42,12 +42,6 @@
 		editorRef?.focus?.();
 	};
 
-	export const formatPythonCodeHandler = async () => {
-		await loadEditor();
-		await tick();
-		return (await editorRef?.formatPythonCodeHandler?.()) ?? false;
-	};
-
 	onMount(() => {
 		if (preload) {
 			void loadEditor();
@@ -64,6 +58,7 @@
 		{boilerplate}
 		{lang}
 		{wrapCode}
+		{readOnly}
 		{onSave}
 		{onChange}
 	/>

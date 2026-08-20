@@ -1,0 +1,3128 @@
+"""Authenticated same-origin proxy for the native DSH Web application.
+
+The browser talks only to ``/api/v1/wanglab/dsh/chats/{chat_id}``.  This router
+resolves the current user's private Agent container and adds its short-lived
+credential on the server side, so neither the Terminal administration key nor
+the container route key crosses the browser boundary.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import binascii
+import json
+import logging
+import os
+import re
+import uuid
+from dataclasses import dataclass
+from typing import Optional
+from urllib.parse import quote
+
+import aiohttp
+from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, status
+from fastapi.responses import Response, StreamingResponse
+from starlette.background import BackgroundTask
+
+from open_webui.env import (
+    AGENT_DEFAULT_TERMINAL_ID,
+    AGENT_HARNESS_PUBLIC_GATEWAY_URL,
+    AGENT_TERMINAL_POLICY_ID,
+    AGENT_USER_CPU_CORES,
+    AGENT_USER_MEMORY_BYTES,
+    AGENT_WORKSPACE_QUOTA_BYTES,
+    BYPASS_MODEL_ACCESS_CONTROL,
+    ENABLE_AGENT_RUNTIME,
+)
+from open_webui.models.agents import ACTIVE_RUN_STATUSES, AgentRunConflict, Agents
+from open_webui.models.chats import Chats
+from open_webui.models.models import Models
+from open_webui.routers.agent_files import WORKSPACE_ROOT, get_agent_terminal_connection
+from open_webui.utils.agent_terminal import (
+    ensure_agent_terminal_policy,
+    invalidate_agent_runtime_route,
+    resolve_agent_runtime_route,
+)
+from open_webui.utils.agent_workspace import (
+    agent_terminal_base_url,
+    conversation_workspace_path,
+    workspace_headers,
+    workspace_key,
+)
+from open_webui.utils.auth import get_verified_user, get_verified_user_by_token
+from open_webui.utils.agent_runtime import (
+    UnsupportedModelProtocol,
+    enqueue_agent_run,
+    finish_agent_run,
+    is_image_model,
+    managed_dsh_provider_name,
+    prepare_agent_run,
+    protocol_for_model,
+)
+from open_webui.utils.local_agent_dispatch import enqueue_local_agent_run
+from open_webui.utils.dsh_presets import (
+    DSH_AGENT_PRESET_CREATOR,
+    DSH_PUBLIC_AGENT_PRESETS,
+    DSH_WIRE_AGENT_PRESETS,
+    normalize_dsh_agent_preset,
+)
+from open_webui.utils.models import check_model_access, get_all_models
+
+log = logging.getLogger(__name__)
+
+BYPASS_ADMIN_ACCESS_CONTROL = (
+    os.environ.get("BYPASS_ADMIN_ACCESS_CONTROL", "False").lower() == "true"
+)
+
+router = APIRouter()
+
+DSH_WEB_BASE_PATH = "/api/v1/wanglab/dsh"
+# Static DSH files are immutable build output.  Keep them below the same
+# authenticated namespace as the chat proxy, but outside ``/chats/{id}`` so a
+# browser can reuse one copy while switching conversations.
+DSH_STATIC_BASE_PATH = DSH_WEB_BASE_PATH
+_HOP_BY_HOP_HEADERS = frozenset(
+    {
+        "connection",
+        "keep-alive",
+        "proxy-authenticate",
+        "proxy-authorization",
+        "te",
+        "trailer",
+        "transfer-encoding",
+        "upgrade",
+    }
+)
+_REQUEST_HEADERS = frozenset(
+    {
+        "accept",
+        "accept-language",
+        "cache-control",
+        "content-type",
+        "if-match",
+        "if-modified-since",
+        "if-none-match",
+        "if-unmodified-since",
+        "range",
+        "user-agent",
+    }
+)
+_PRIVATE_PATH_PREFIXES = ("api", "plugins/events")
+_STATIC_DOCUMENT_PATHS = frozenset(
+    {
+        "manifest.webmanifest",
+        "favicon.svg",
+        "favicon.ico",
+        "apple-touch-icon.png",
+    }
+)
+# These are the DSH methods whose payload contains a session identity.  Keep
+# the list in sync with DSH's host/apiproxy RpcMethodMap: WangH validates the
+# boundary, but DSH remains the owner of the method semantics and responses.
+_SESSION_SCOPED_RPC_METHODS = frozenset(
+    {
+        "session.list",
+        "session.search",
+        "session.create",
+        "session.history",
+        "session.models",
+        "session.selectModel",
+        "session.setTools",
+        "session.rename",
+        "session.fork",
+        "session.prompt",
+        "session.attachment",
+        "session.updateQueue",
+        "session.cancel",
+        "subagent.list",
+        "subagent.history",
+        "subagent.prompt",
+        "subagent.interrupt",
+        "host.listDirectory",
+        "host.createDirectory",
+        "host.readFile",
+        "host.openPath",
+        "host.pickDirectory",
+        "workspace.insertSessionBefore",
+        "workspace.archiveSession",
+        "workspace.list",
+        "workspace.create",
+        "workspace.rename",
+        "workspace.delete",
+        "workspace.insertBefore",
+        "skill.list",
+        "agentPreset.select",
+        "goal.create",
+        "goal.edit",
+        "goal.pause",
+        "goal.resume",
+        "goal.complete",
+        "goal.clear",
+    }
+)
+_SESSION_ID_REQUIRED_RPC_METHODS = frozenset(
+    {
+        "session.history",
+        "session.models",
+        "session.selectModel",
+        "session.setTools",
+        "session.rename",
+        "session.fork",
+        "session.prompt",
+        "session.attachment",
+        "session.updateQueue",
+        "session.cancel",
+        "workspace.insertSessionBefore",
+        "workspace.archiveSession",
+        "skill.list",
+        "agentPreset.select",
+        "goal.create",
+        "goal.edit",
+        "goal.pause",
+        "goal.resume",
+        "goal.complete",
+        "goal.clear",
+        "host.readFile",
+    }
+)
+_SUBAGENT_RPC_METHODS = frozenset(
+    {"subagent.list", "subagent.history", "subagent.prompt", "subagent.interrupt"}
+)
+_OPTIONAL_SESSION_ID_RPC_METHODS = frozenset(
+    {"host.listDirectory", "host.createDirectory"}
+)
+_DISABLED_AGENT_PRESET_METHODS = frozenset(
+    {"agentPreset.copy", "agentPreset.openDocument", "agentPreset.remove"}
+)
+_DSH_SCOPE_SESSION_LIMIT = 512
+# DSH owns the durable lineage.  This small process-local index only remembers
+# child ids observed on the wire so a browser can continue a fork immediately;
+# a reconnect repopulates it from session.list/subagent.list.  It is never a
+# transcript or usage cache and is safe to discard on process restart.
+_dsh_scope_sessions: dict[tuple[str, str], set[str]] = {}
+# Workspace ids are opaque DSH registry identifiers.  Keep only ids observed
+# in this chat's filtered workspace baseline so mutation RPCs cannot target a
+# different project even when a client fabricates a valid-looking id.
+_dsh_scope_workspaces: dict[tuple[str, str], set[str]] = {}
+_proxy_sessions: dict[int, aiohttp.ClientSession] = {}
+_proxy_session_locks: dict[int, asyncio.Lock] = {}
+_catalog_sync_locks: dict[tuple[int, str, str], asyncio.Lock] = {}
+
+
+@dataclass(frozen=True)
+class DshProxyTarget:
+    """One server-only route to a user's DSH Web host."""
+
+    base_url: str
+    headers: dict[str, str]
+    connection: dict
+    policy_id: str
+    context_id: str
+    direct: bool
+
+
+@dataclass(frozen=True)
+class DshChatContext:
+    """Owned WangH chat and the durable DSH session bound to it."""
+
+    chat_id: str
+    chat: object
+    session: object
+
+    @property
+    def harness_session_id(self) -> str:
+        return str(self.session.harness_session_id)
+
+    @property
+    def terminal_context_id(self) -> str:
+        # A user owns one provisioned Agent/Terminal. Project and chat
+        # isolation is expressed by cwd, not by spawning runtime contexts.
+        return "default"
+
+    @property
+    def storage_namespace(self) -> str:
+        return f"wangh:{self.session.user_id}:{self.chat_id}"
+
+    @property
+    def workspace_root(self) -> str:
+        project_id = _session_value(self.session, "project_id")
+        return conversation_workspace_path(self.chat_id, project_id)
+
+
+def _new_proxy_session() -> aiohttp.ClientSession:
+    return aiohttp.ClientSession(
+        connector=aiohttp.TCPConnector(
+            limit=128,
+            limit_per_host=64,
+            ttl_dns_cache=300,
+            keepalive_timeout=30,
+            enable_cleanup_closed=True,
+        ),
+        timeout=aiohttp.ClientTimeout(
+            total=None,
+            connect=12,
+            sock_connect=12,
+            sock_read=None,
+        ),
+        cookie_jar=aiohttp.DummyCookieJar(),
+        auto_decompress=False,
+        skip_auto_headers={"Accept-Encoding"},
+        trust_env=True,
+    )
+
+
+async def _get_proxy_session() -> aiohttp.ClientSession:
+    loop_id = id(asyncio.get_running_loop())
+    session = _proxy_sessions.get(loop_id)
+    if session is not None and not session.closed:
+        return session
+
+    lock = _proxy_session_locks.setdefault(loop_id, asyncio.Lock())
+    async with lock:
+        session = _proxy_sessions.get(loop_id)
+        if session is None or session.closed:
+            session = _new_proxy_session()
+            _proxy_sessions[loop_id] = session
+        return session
+
+
+async def close_dsh_web_proxy_sessions() -> None:
+    """Close pooled proxy transports during application shutdown and tests."""
+
+    sessions = list(_proxy_sessions.values())
+    _proxy_sessions.clear()
+    _proxy_session_locks.clear()
+    for session in sessions:
+        if not session.closed:
+            await session.close()
+
+
+def _policy_id(connection: dict) -> str:
+    config = connection.get("config") or {}
+    configured = (
+        str(config.get("agent_policy_id") or "").strip()
+        if isinstance(config, dict)
+        else ""
+    )
+    return configured or str(AGENT_TERMINAL_POLICY_ID or "default")
+
+
+def _scoped_base_path(chat_id: str) -> str:
+    """Return the browser-visible DSH prefix for one owned chat."""
+
+    # ``chat_id`` is a path segment, not a path.  Quote it here even though
+    # FastAPI has already decoded it so a crafted id can never create another
+    # proxy segment when this value is injected into HTML.
+    return f"{DSH_WEB_BASE_PATH}/chats/{quote(str(chat_id), safe='')}"
+
+
+def _model_icon_url(model_id: str) -> str | None:
+    """Return the same-origin profile-image route for an authorized model.
+
+    The image endpoint performs its own authenticated lookup.  Keeping only
+    the opaque model id in the bootstrap avoids copying provider metadata or
+    credentials into the DSH document while letting the native Hero render
+    WangH's configured model avatar.
+    """
+
+    value = str(model_id or "").strip()
+    if not value:
+        return None
+    return f"/api/v1/models/model/profile/image?id={quote(value, safe='')}"
+
+
+def _chat_value(chat: object, key: str, default=None):
+    if isinstance(chat, dict):
+        return chat.get(key, default)
+    return getattr(chat, key, default)
+
+
+def _chat_model_id(chat: object) -> str:
+    payload = _chat_value(chat, "chat", {})
+    if not isinstance(payload, dict):
+        payload = {}
+    for key in ("model", "model_id"):
+        value = payload.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    models = payload.get("models")
+    if isinstance(models, list):
+        for value in models:
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+    return ""
+
+
+def _session_value(session: object, key: str, default=None):
+    if isinstance(session, dict):
+        return session.get(key, default)
+    return getattr(session, key, default)
+
+
+def _json_script_value(value: object) -> str:
+    """Serialize a bootstrap value without allowing ``</script>`` injection."""
+
+    return (
+        json.dumps(value, ensure_ascii=True)
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("&", "\\u0026")
+    )
+
+
+def _load_authorized_model(request: Request, user, model_id: str) -> dict:
+    """Load one model from WangH's configured catalog and enforce access."""
+
+    models = getattr(request.app.state, "MODELS", {}) or {}
+    getter = getattr(models, "get", None)
+    model = getter(model_id) if callable(getter) else None
+    model_info = None
+    if model is None and model_id:
+        model_info = Models.get_model_by_id(model_id)
+        if model_info is not None:
+            model = (
+                model_info.model_dump()
+                if hasattr(model_info, "model_dump")
+                else dict(model_info)
+            )
+    if not model_id or not isinstance(model, dict):
+        raise ValueError("WanglabAI chat model is unavailable")
+    if not model.get("id"):
+        model = {**model, "id": model_id}
+    if not BYPASS_MODEL_ACCESS_CONTROL and (
+        getattr(user, "role", "user") != "admin" or not BYPASS_ADMIN_ACCESS_CONTROL
+    ):
+        if model_info is None:
+            model_info = Models.get_model_by_id(model_id)
+        try:
+            check_model_access(user, model, model_info=model_info)
+        except Exception as error:
+            raise PermissionError(
+                "WanglabAI model is not available to this user"
+            ) from error
+    return model
+
+
+def _resolve_chat_context(
+    user,
+    chat_id: str,
+    request: Optional[Request] = None,
+) -> DshChatContext:
+    """Resolve an owned chat and its already-bound AgentSession.
+
+    A newly-created WebUI chat has no AgentSession until its first turn.  The
+    scoped surface still needs a stable identity to boot DSH, so route calls
+    lazily create the *empty* durable session/workspace using the chat's
+    persisted model/project.  No provider request or credit is made here;
+    prompt admission still performs the full model authorization and
+    ``prepare_agent_run`` path.
+    """
+
+    chat = Chats.get_chat_by_id(chat_id)
+    if chat is None or str(_chat_value(chat, "user_id", "")) != str(user.id):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="WanglabAI chat not found",
+        )
+    session = Agents.get_session_by_chat(chat_id, user.id)
+    if session is None and request is not None:
+        model_id = _chat_model_id(chat)
+        if model_id:
+            try:
+                model = _load_authorized_model(request, user, model_id)
+                chat_payload = _chat_value(chat, "chat", {})
+                agent_preset = None
+                if isinstance(chat_payload, dict):
+                    candidate_preset = chat_payload.get("agentPreset")
+                    if candidate_preset is not None and str(candidate_preset).strip():
+                        agent_preset = _wire_dsh_agent_preset(candidate_preset)
+                workspace = Agents.get_or_create_workspace(
+                    workspace_id=workspace_key(user.id),
+                    user_id=user.id,
+                    terminal_id=AGENT_DEFAULT_TERMINAL_ID or None,
+                    policy_id=AGENT_TERMINAL_POLICY_ID,
+                    project_id=_chat_value(chat, "project_id"),
+                    quota_bytes=AGENT_WORKSPACE_QUOTA_BYTES,
+                    cpu_limit=str(AGENT_USER_CPU_CORES),
+                    memory_limit=str(AGENT_USER_MEMORY_BYTES),
+                )
+                session = Agents.get_or_create_session(
+                    user_id=user.id,
+                    chat_id=chat_id,
+                    harness_session_id=chat_id,
+                    model_id=model_id,
+                    protocol=protocol_for_model(model),
+                    workspace_id=workspace.id,
+                    project_id=_chat_value(chat, "project_id"),
+                    agent_preset=agent_preset,
+                )
+            except PermissionError as error:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="WanglabAI chat model not found",
+                ) from error
+            except ValueError as error:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="WanglabAI chat model is not configured",
+                ) from error
+            except Exception as error:
+                log.warning(
+                    "Could not initialize DSH chat session %s: %s", chat_id, error
+                )
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="WanglabAI chat session is unavailable",
+                ) from error
+    if session is None or not _session_value(session, "harness_session_id"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="WanglabAI chat session is not initialized",
+        )
+    chat_project_id = _chat_value(chat, "project_id")
+    if _session_value(session, "project_id") != chat_project_id:
+        try:
+            rebound = Agents.bind_session_to_project(
+                _session_value(session, "id"),
+                user_id=user.id,
+                project_id=chat_project_id,
+            )
+            if rebound is not None:
+                session = rebound
+        except Exception:
+            log.warning(
+                "Could not sync DSH chat project binding %s", chat_id, exc_info=True
+            )
+    return DshChatContext(chat_id=str(chat_id), chat=chat, session=session)
+
+
+def _rpc_response(rpc_id: object, result: dict) -> Response:
+    """Build a DSH server-response envelope without importing its Node code."""
+
+    correlation = str(rpc_id or "wangh-invalid-rpc")
+    body = {
+        "type": "server-response",
+        "rpcId": correlation,
+        "result": result,
+    }
+    return Response(
+        content=json.dumps(body, ensure_ascii=True, separators=(",", ":")),
+        status_code=status.HTTP_200_OK,
+        media_type="application/json",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+def _rpc_ok(rpc_id: object, value: dict) -> Response:
+    return _rpc_response(rpc_id, {"ok": True, "value": value})
+
+
+def _rpc_error(
+    rpc_id: object,
+    *,
+    code: str,
+    message: str,
+    details: Optional[dict] = None,
+) -> Response:
+    return _rpc_response(
+        rpc_id,
+        {
+            "ok": False,
+            "error": {
+                "code": code,
+                "message": message,
+                "details": details or {},
+            },
+        },
+    )
+
+
+def _model_for_chat(
+    request: Request, user, context: DshChatContext
+) -> tuple[str, dict]:
+    """Resolve and authorize the model persisted on the WangH session/chat."""
+
+    model_id = str(_session_value(context.session, "model_id") or "").strip()
+    if not model_id:
+        model_id = _chat_model_id(context.chat)
+    model = _load_authorized_model(request, user, model_id)
+    return model_id, model
+
+
+def _model_value(model: dict, key: str, default=None):
+    """Read public catalog metadata through WangH's normalized model layers."""
+
+    info = model.get("info") if isinstance(model.get("info"), dict) else {}
+    meta = info.get("meta") if isinstance(info.get("meta"), dict) else {}
+    openai = model.get("openai") if isinstance(model.get("openai"), dict) else {}
+    sources = (model, info, meta, openai)
+    for source in sources:
+        value = source.get(key)
+        if value is not None:
+            return value
+    for source in sources:
+        for namespace in ("dsh", "dshProfile", "dsh_profile"):
+            nested = source.get(namespace)
+            if not isinstance(nested, dict):
+                continue
+            value = nested.get(key)
+            if value is not None:
+                return value
+    return default
+
+
+def _enabled_model_connection(request: Request, model: dict) -> Optional[dict]:
+    """Return the enabled OpenWebUI connection backing one normalized model."""
+
+    raw_index = _model_value(model, "urlIdx")
+    if isinstance(raw_index, bool):
+        return None
+    try:
+        index = int(raw_index)
+    except (TypeError, ValueError):
+        return None
+    if index < 0:
+        return None
+
+    app_config = getattr(getattr(request.app, "state", None), "config", None)
+    base_urls = getattr(app_config, "OPENAI_API_BASE_URLS", ()) or ()
+    if not isinstance(base_urls, (list, tuple)) or index >= len(base_urls):
+        return None
+    if not str(base_urls[index] or "").strip():
+        return None
+
+    api_configs = getattr(app_config, "OPENAI_API_CONFIGS", {}) or {}
+    getter = getattr(api_configs, "get", None)
+    connection = getter(str(index), {}) if callable(getter) else {}
+    if not isinstance(connection, dict) or connection.get("enable", True) is False:
+        return None
+    return {**connection, "urlIdx": index}
+
+
+def _authorized_model_catalog(request: Request, user) -> dict[str, dict]:
+    """Return the model-page rows this user may expose through DSH."""
+
+    configured = getattr(request.app.state, "MODELS", {}) or {}
+    items = configured.items() if hasattr(configured, "items") else []
+    authorized: dict[str, dict] = {}
+    for configured_id, candidate in items:
+        if not isinstance(candidate, dict):
+            continue
+        model_id = str(candidate.get("id") or configured_id or "").strip()
+        if (
+            not model_id
+            or candidate.get("is_active") is False
+            or _model_value(candidate, "hidden") is True
+        ):
+            continue
+        try:
+            model = _load_authorized_model(request, user, model_id)
+            connection = _enabled_model_connection(request, model)
+            if connection is None:
+                continue
+            # The connection owns the wire contract. Replace stale model-page
+            # metadata rather than letting a renamed model imply a protocol.
+            model = {
+                **model,
+                "urlIdx": connection["urlIdx"],
+                "api_type": str(connection.get("api_type") or "").strip(),
+            }
+            # The DSH directory is not a projection of every legacy provider
+            # row.  A model with an explicit protocol that WangH cannot
+            # relay must stay out of the conversational picker until an
+            # administrator configures a supported DSH adapter.
+            protocol_for_model(model)
+        except (PermissionError, ValueError):
+            continue
+        if (
+            not isinstance(model, dict)
+            or _model_value(model, "hidden") is True
+            or is_image_model(model)
+        ):
+            continue
+        authorized[model_id] = model
+    return authorized
+
+
+def _dsh_catalog_provider(model: dict) -> Optional[str]:
+    """Return the installed DSH provider named by one model-page row.
+
+    This is an identity mapping only.  It never describes or translates a
+    reasoning effort; the provider adapter remains the sole source of that
+    metadata and its validation.
+    """
+
+    for key in ("catalogProvider", "catalog_provider"):
+        value = _model_value(model, key)
+        if isinstance(value, str) and value.strip():
+            return value.strip().lower()
+    family = str(_model_value(model, "provider_family") or "").strip().lower()
+    normalized = re.sub(r"[^a-z0-9]+", "-", family).strip("-")
+    return {
+        # The browser-facing DSH adapter keeps this public route id.  The
+        # isolated worker uses pi-ai's catalog route ``deepseek``; matching
+        # below treats those two identifiers as the same native model.
+        "deepseek": "deepseek-official",
+        "claude": "anthropic",
+        "anthropic": "anthropic",
+        "gemini": "google",
+        "google": "google",
+        "chatgpt": "openai",
+        "gpt": "openai",
+        "openai": "openai",
+        "responses": "openai",
+        "grok": "xai",
+        "xai": "xai",
+        "mistral": "mistral",
+        "qwen": "qwen-token-plan",
+    }.get(normalized)
+
+
+def _pi_ai_catalog_provider(model: dict) -> Optional[str]:
+    """Return the installed pi-ai catalog route used for capability lookup."""
+
+    provider = _dsh_catalog_provider(model)
+    return "deepseek" if provider == "deepseek-official" else provider
+
+
+def _dsh_catalog_model_id(model_id: str, model: dict) -> str:
+    """Return the native DSH id behind one model-page display alias."""
+
+    value = _model_value(model, "catalogModelId")
+    return value.strip() if isinstance(value, str) and value.strip() else model_id
+
+
+def _dsh_model_matches(
+    provider: object,
+    wire_model_id: object,
+    model_id: str,
+    model: dict,
+) -> bool:
+    provider_id = str(provider or "").strip().lower()
+    wire_id = str(wire_model_id or "").strip()
+    if wire_id not in {model_id, _dsh_catalog_model_id(model_id, model)}:
+        return False
+    expected = _dsh_catalog_provider(model)
+    if provider_id == managed_dsh_provider_name(model_id):
+        return True
+    if not expected:
+        return True
+    expected = expected.lower()
+    # A run-scoped route is a deliberate DSH alias route. Its model id is
+    # still authoritative, so provider identity is not used to reject it.
+    if provider_id.startswith("wanglab-run-") or provider_id in {
+        "wangh",
+        "wanglab-openwebui",
+        "",
+    }:
+        return True
+    if provider_id == expected:
+        return True
+    return {provider_id, expected} == {"deepseek", "deepseek-official"}
+
+
+def _find_authorized_dsh_model(
+    provider: object,
+    wire_model_id: object,
+    authorized: dict[str, dict],
+) -> tuple[str, dict] | None:
+    for model_id, model in authorized.items():
+        if _dsh_model_matches(provider, wire_model_id, model_id, model):
+            return model_id, model
+    return None
+
+
+def _project_model_page_display(model_id: str, model: dict, source: dict) -> dict:
+    """Overlay model-page presentation while leaving DSH capabilities intact."""
+
+    projected = dict(source)
+    projected["id"] = model_id
+    projected["name"] = str(model.get("name") or model_id).strip() or model_id
+    description = _model_value(model, "description")
+    if isinstance(description, str) and description.strip():
+        projected["description"] = description.strip()
+    else:
+        projected.pop("description", None)
+    icon_url = _model_icon_url(model_id)
+    if icon_url:
+        projected["iconUrl"] = icon_url
+    else:
+        projected.pop("iconUrl", None)
+    # Deliberately do not add reasoning/input metadata here. Those fields are
+    # copied only when DSH returned them for this exact provider/model.
+    return projected
+
+
+def _project_model_groups(
+    groups: object,
+    authorized: dict[str, dict],
+) -> list[dict]:
+    """Apply model-page policy/display data to DSH's native catalog."""
+
+    projected_groups: list[dict] = []
+    if not isinstance(groups, list):
+        groups = []
+    for raw_group in groups:
+        if not isinstance(raw_group, dict) or not isinstance(
+            raw_group.get("models"), list
+        ):
+            continue
+        projected_models: list[dict] = []
+        for raw_model in raw_group["models"]:
+            if not isinstance(raw_model, dict):
+                continue
+            match = _find_authorized_dsh_model(
+                raw_group.get("id"), raw_model.get("id"), authorized
+            )
+            if match is None:
+                continue
+            model_id, model = match
+            if str(raw_group.get("id") or "") != managed_dsh_provider_name(model_id):
+                continue
+            projected_models.append(
+                _project_model_page_display(model_id, model, raw_model)
+            )
+        if projected_models:
+            group = dict(raw_group)
+            group["models"] = projected_models
+            projected_groups.append(group)
+    return projected_groups
+
+
+def _project_llm_models_response(
+    body: bytes,
+    request: Request,
+    user,
+) -> bytes:
+    """Project WangH visibility/display onto DSH's host-owned catalog."""
+
+    try:
+        envelope = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return body
+    if not isinstance(envelope, dict):
+        return body
+    result = envelope.get("result")
+    value = result.get("value") if isinstance(result, dict) else None
+    if (
+        not isinstance(result, dict)
+        or result.get("ok") is not True
+        or not isinstance(value, dict)
+    ):
+        return body
+    authorized = _authorized_model_catalog(request, user)
+
+    value["groups"] = _project_model_groups(value.get("groups"), authorized)
+    visible_providers = {managed_dsh_provider_name(model_id) for model_id in authorized}
+    failures = value.get("failures")
+    value["failures"] = (
+        [
+            failure
+            for failure in failures
+            if isinstance(failure, dict)
+            and str(failure.get("id") or "").strip().lower() in visible_providers
+        ]
+        if isinstance(failures, list)
+        else []
+    )
+
+    result = dict(result)
+    result["value"] = value
+    envelope = dict(envelope)
+    envelope["result"] = result
+    return json.dumps(envelope, ensure_ascii=True, separators=(",", ":")).encode(
+        "utf-8"
+    )
+
+
+def _project_session_model_state_response(
+    body: bytes,
+    request: Request,
+    user,
+) -> bytes:
+    """Expose only the authorized current selection from session.models."""
+
+    try:
+        envelope = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return body
+    result = envelope.get("result") if isinstance(envelope, dict) else None
+    value = result.get("value") if isinstance(result, dict) else None
+    if not isinstance(value, dict) or result.get("ok") is not True:
+        return body
+
+    authorized = _authorized_model_catalog(request, user)
+    current = value.get("current")
+    if isinstance(current, dict):
+        match = _find_authorized_dsh_model(
+            current.get("provider"), current.get("model"), authorized
+        )
+        if match is not None:
+            model_id, _model = match
+            current = dict(current)
+            current["provider"] = managed_dsh_provider_name(model_id)
+            current["model"] = model_id
+            value["current"] = current
+            # The managed route was synchronized before this RPC. A removed
+            # run-scoped route may be the durable native selection, but its
+            # public equivalent remains routable and is what the UI submits.
+            value["routable"] = True
+        else:
+            value["routable"] = False
+    value["groups"] = []
+    value["failures"] = []
+    return json.dumps(envelope, ensure_ascii=True, separators=(",", ":")).encode(
+        "utf-8"
+    )
+
+
+def _normalize_session_model_selection(
+    envelope: dict,
+    request: Request,
+    user,
+) -> tuple[dict, tuple[str, dict] | None]:
+    """Translate a model-page alias to a DSH native id without touching effort."""
+
+    payload = envelope["payload"]
+    authorized = _authorized_model_catalog(request, user)
+    provider = payload.get("provider")
+    model_value = str(payload.get("model") or "").strip()
+    model = authorized.get(model_value)
+    match = (model_value, model) if model is not None else None
+    if match is None:
+        match = _find_authorized_dsh_model(provider, model_value, authorized)
+    if match is None:
+        return envelope, None
+    model_id, model = match
+    normalized_payload = dict(payload)
+    normalized_payload["provider"] = managed_dsh_provider_name(model_id)
+    normalized_payload["model"] = model_id
+    return {**envelope, "payload": normalized_payload}, match
+
+
+def _persist_dsh_selection_response(
+    body: bytes,
+    request: Request,
+    user,
+    context: DshChatContext,
+) -> tuple[bytes, Optional[Response]]:
+    """Persist only a selection DSH accepted, then project its alias back."""
+
+    try:
+        envelope = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return body, None
+    if not isinstance(envelope, dict):
+        return body, None
+    result = envelope.get("result")
+    selected = (
+        result.get("value", {}).get("selected") if isinstance(result, dict) else None
+    )
+    if (
+        not isinstance(result, dict)
+        or result.get("ok") is not True
+        or not isinstance(selected, dict)
+    ):
+        return body, None
+    authorized = _authorized_model_catalog(request, user)
+    match = _find_authorized_dsh_model(
+        selected.get("provider"), selected.get("model"), authorized
+    )
+    if match is None:
+        return body, _rpc_error(
+            envelope.get("rpcId"),
+            code="model-unavailable",
+            message="the selected DSH model is not available in WanglabAI model management",
+            details={
+                "provider": selected.get("provider"),
+                "model": selected.get("model"),
+            },
+        )
+    model_id, model = match
+    try:
+        persisted = Agents.set_session_model(
+            str(_session_value(context.session, "id", "")),
+            user_id=str(user.id),
+            model_id=model_id,
+            protocol=protocol_for_model(model),
+        )
+    except Exception:
+        log.exception(
+            "Could not persist DSH model selection for chat %s", context.chat_id
+        )
+        return body, _rpc_error(
+            envelope.get("rpcId"),
+            code="internal",
+            message="WanglabAI could not persist the selected model",
+            details={"sessionId": context.harness_session_id},
+        )
+    if persisted is None:
+        return body, _rpc_error(
+            envelope.get("rpcId"),
+            code="session-not-found",
+            message="the WanglabAI session is no longer available",
+            details={"sessionId": context.harness_session_id},
+        )
+    projected = dict(selected)
+    projected["model"] = model_id
+    result = dict(result)
+    value = dict(result.get("value") or {})
+    value["selected"] = projected
+    result["value"] = value
+    envelope["result"] = result
+    return (
+        json.dumps(envelope, ensure_ascii=True, separators=(",", ":")).encode("utf-8"),
+        None,
+    )
+
+
+def _wire_dsh_agent_preset(value: object) -> str:
+    """Return the native DSH id for one of the three public modes."""
+
+    return normalize_dsh_agent_preset(value)
+
+
+def _public_dsh_agent_preset(value: object) -> str:
+    """Translate one native DSH id to the public vocabulary."""
+
+    wire = _wire_dsh_agent_preset(value)
+    return "creator" if wire == DSH_AGENT_PRESET_CREATOR else wire
+
+
+def _preset_rpc_error(rpc_id: object, value: object) -> Response:
+    """Build a stable error for hidden/invalid preset RPCs."""
+
+    return _rpc_error(
+        rpc_id,
+        code="agent-preset-not-found",
+        message="the requested WangH agent mode is unavailable",
+        details={
+            "agentPreset": str(value or ""),
+            "available": list(DSH_PUBLIC_AGENT_PRESETS),
+        },
+    )
+
+
+def _rewrite_agent_preset_roster(body: bytes) -> Optional[bytes]:
+    """Project DSH's three shipped modes and discard custom compositions."""
+
+    try:
+        envelope = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(envelope, dict):
+        return None
+    result = envelope.get("result")
+    value = result.get("value") if isinstance(result, dict) else None
+    presets = value.get("presets") if isinstance(value, dict) else None
+    if (
+        not isinstance(result, dict)
+        or result.get("ok") is not True
+        or not isinstance(presets, list)
+    ):
+        return None
+
+    visible: list[dict] = []
+    seen: set[str] = set()
+    for item in presets:
+        if not isinstance(item, dict):
+            continue
+        raw_id = str(item.get("id") or "").strip().lower()
+        if raw_id not in DSH_WIRE_AGENT_PRESETS:
+            continue
+        public_id = _public_dsh_agent_preset(raw_id)
+        if public_id in seen:
+            continue
+        seen.add(public_id)
+        projected = dict(item)
+        projected["id"] = public_id
+        if raw_id == DSH_AGENT_PRESET_CREATOR:
+            projected.setdefault("name", "WangH Creator")
+            projected.setdefault("description", "Build agents and workflows")
+        visible.append(projected)
+
+    value = dict(value)
+    order = {preset: index for index, preset in enumerate(DSH_PUBLIC_AGENT_PRESETS)}
+    visible.sort(key=lambda item: order[item["id"]])
+    value["presets"] = visible
+    value["authorable"] = False
+    value["hasDocument"] = False
+    default = str(value.get("default") or "").strip().lower()
+    if default in DSH_WIRE_AGENT_PRESETS:
+        value["default"] = _public_dsh_agent_preset(default)
+    else:
+        value.pop("default", None)
+    result = dict(result)
+    result["value"] = value
+    envelope = dict(envelope)
+    envelope["result"] = result
+    return json.dumps(envelope, ensure_ascii=True, separators=(",", ":")).encode(
+        "utf-8"
+    )
+
+
+def _rewrite_public_agent_preset_fields(body: bytes) -> Optional[bytes]:
+    """Project native ``cordis`` ids in session summaries to ``creator``."""
+
+    try:
+        payload = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+
+    changed = False
+
+    def visit(value: object) -> None:
+        nonlocal changed
+        if isinstance(value, dict):
+            for key, item in list(value.items()):
+                if key in {"agentPreset", "agent_preset"} and isinstance(item, str):
+                    try:
+                        projected = _public_dsh_agent_preset(item)
+                    except ValueError:
+                        del value[key]
+                        changed = True
+                    else:
+                        if projected != item:
+                            value[key] = projected
+                            changed = True
+                else:
+                    visit(item)
+        elif isinstance(value, list):
+            for item in value:
+                visit(item)
+
+    visit(payload)
+    if not changed:
+        return body
+    return json.dumps(payload, ensure_ascii=True, separators=(",", ":")).encode("utf-8")
+
+
+def _managed_catalog_profile(model_id: str, model: dict) -> dict:
+    """Build a selectable DSH route without declaring reasoning capability."""
+
+    protocol = protocol_for_model(model)
+    relay_base_url = (
+        f"{AGENT_HARNESS_PUBLIC_GATEWAY_URL.rstrip('/')}" "/api/v1/wanglab/agents/relay"
+    )
+    if protocol == "google-generative-ai":
+        relay_base_url = f"{relay_base_url}/v1beta"
+
+    model_profile = {
+        "id": model_id,
+        "name": str(model.get("name") or model_id).strip() or model_id,
+    }
+    catalog_provider = _pi_ai_catalog_provider(model)
+    catalog_model_id = _dsh_catalog_model_id(model_id, model)
+    if catalog_provider is not None:
+        model_profile["catalogModelId"] = catalog_model_id
+
+    profile = {
+        "displayName": str(model.get("name") or model_id).strip() or model_id,
+        "api": protocol,
+        "baseURL": relay_base_url,
+        # This route exists for catalog/selection only. Native prompts enter
+        # WangH admission and receive a run-scoped credential before dispatch.
+        "apiKeyEnv": "WANGLAB_DSH_CATALOG_ONLY",
+        "models": [model_profile],
+    }
+    if catalog_provider is not None:
+        profile["catalogProvider"] = catalog_provider
+    return profile
+
+
+def _contains_profile(actual: object, expected: object) -> bool:
+    """Compare a requested settings fragment against schema-materialized data."""
+
+    if isinstance(expected, dict):
+        return isinstance(actual, dict) and all(
+            key in actual and _contains_profile(actual[key], value)
+            for key, value in expected.items()
+        )
+    if isinstance(expected, list):
+        return (
+            isinstance(actual, list)
+            and len(actual) == len(expected)
+            and all(
+                _contains_profile(actual_item, expected_item)
+                for actual_item, expected_item in zip(actual, expected)
+            )
+        )
+    return actual == expected
+
+
+async def _target_rpc(
+    target: DshProxyTarget,
+    method: str,
+    payload: dict,
+    *,
+    rpc_id: str,
+) -> dict:
+    """Call one private DSH RPC while keeping its route key server-side."""
+
+    envelope = {
+        "type": "client-request",
+        "rpcId": rpc_id,
+        "method": method,
+        "payload": payload,
+    }
+    session = await _get_proxy_session()
+    headers = {**target.headers, "Content-Type": "application/json"}
+    async with session.post(
+        _upstream_url(target, f"api/{method}", ""),
+        headers=headers,
+        data=json.dumps(envelope, ensure_ascii=True, separators=(",", ":")).encode(
+            "utf-8"
+        ),
+        timeout=aiohttp.ClientTimeout(total=12),
+    ) as response:
+        raw = await response.read()
+    if response.status != status.HTTP_200_OK:
+        raise RuntimeError(f"DSH {method} returned HTTP {response.status}")
+    try:
+        decoded = json.loads(raw)
+    except json.JSONDecodeError as error:
+        raise RuntimeError(f"DSH {method} returned invalid JSON") from error
+    result = decoded.get("result") if isinstance(decoded, dict) else None
+    if not isinstance(result, dict) or result.get("ok") is not True:
+        rpc_error = result.get("error") if isinstance(result, dict) else None
+        code = (
+            rpc_error.get("code") if isinstance(rpc_error, dict) else "invalid-response"
+        )
+        message = rpc_error.get("message") if isinstance(rpc_error, dict) else ""
+        raise RuntimeError(f"DSH {method} failed: {code}: {message}")
+    value = result.get("value")
+    return value if isinstance(value, dict) else {}
+
+
+async def _sync_managed_model_routes(
+    request: Request,
+    user,
+    context: DshChatContext,
+) -> None:
+    """Make the user's live DSH catalog match authorized OpenWebUI models."""
+
+    target = await _resolve_target(
+        request,
+        user,
+        context_id=context.terminal_context_id,
+    )
+    loop_id = id(asyncio.get_running_loop())
+    lock_key = (loop_id, str(user.id), target.context_id)
+    lock = _catalog_sync_locks.setdefault(lock_key, asyncio.Lock())
+    async with lock:
+        authorized = _authorized_model_catalog(request, user)
+        expected = {
+            managed_dsh_provider_name(model_id): _managed_catalog_profile(
+                model_id, model
+            )
+            for model_id, model in authorized.items()
+        }
+        for attempt in range(5):
+            described = await _target_rpc(
+                target,
+                "settings.describe",
+                {},
+                rpc_id=f"wangh-model-catalog:describe:{attempt}:{uuid.uuid4().hex}",
+            )
+            namespace = next(
+                (
+                    item
+                    for item in described.get("namespaces", [])
+                    if isinstance(item, dict) and item.get("ns") == "llm-pi-ai"
+                ),
+                None,
+            )
+            if not isinstance(namespace, dict):
+                raise RuntimeError('DSH settings namespace "llm-pi-ai" is unavailable')
+            value = namespace.get("value")
+            providers = value.get("providers") if isinstance(value, dict) else {}
+            providers = providers if isinstance(providers, dict) else {}
+            ops = [
+                {"op": "unset", "path": ["providers", provider]}
+                for provider in providers
+                if (
+                    provider.startswith("wanglab-model-")
+                    or provider == "wanglab-openwebui"
+                )
+                and provider not in expected
+            ]
+            ops.extend(
+                {
+                    "op": "set",
+                    "path": ["providers", provider],
+                    "value": profile,
+                }
+                for provider, profile in expected.items()
+                if not _contains_profile(providers.get(provider), profile)
+            )
+            if not ops:
+                return
+            try:
+                await _target_rpc(
+                    target,
+                    "settings.mutate",
+                    {
+                        "ns": "llm-pi-ai",
+                        "ops": ops,
+                        "expectedRevision": namespace.get("revision"),
+                    },
+                    rpc_id=f"wangh-model-catalog:mutate:{attempt}:{uuid.uuid4().hex}",
+                )
+                return
+            except RuntimeError as error:
+                if "settings-conflict" not in str(error) or attempt == 4:
+                    raise
+
+
+async def _ensure_model_catalog(
+    request: Request,
+    user,
+    context: DshChatContext,
+) -> None:
+    """Refresh policy rows and register their selectable native DSH routes."""
+
+    try:
+        await get_all_models(request, user=user, refresh=True)
+    except Exception:
+        log.warning(
+            "Could not refresh WangH model catalog before DSH RPC", exc_info=True
+        )
+    try:
+        await _sync_managed_model_routes(request, user, context)
+    except Exception:
+        # Keep the last good DSH settings document on transient failures.
+        log.warning("Could not synchronize WangH models into DSH", exc_info=True)
+
+
+async def _select_initial_context_model(
+    target: DshProxyTarget,
+    request: Request,
+    user,
+    context: DshChatContext,
+) -> dict:
+    """Select the OpenWebUI chat model after DSH creates its native session."""
+
+    model_id, _model = _model_for_chat(request, user, context)
+    if model_id not in _authorized_model_catalog(request, user):
+        raise PermissionError("WanglabAI chat model is unavailable in DSH")
+    value = await _target_rpc(
+        target,
+        "session.selectModel",
+        {
+            "sessionId": context.harness_session_id,
+            "provider": managed_dsh_provider_name(model_id),
+            "model": model_id,
+        },
+        rpc_id=f"wangh-initial-model:{context.chat_id}:{uuid.uuid4().hex}",
+    )
+    selected = value.get("selected")
+    if not isinstance(selected, dict):
+        raise RuntimeError("DSH session.selectModel returned no selected model")
+    return selected
+
+
+def _stable_prompt_ids(user_id: str, chat_id: str, rpc_id: str) -> tuple[str, str]:
+    seed = f"wangh-dsh:{user_id}:{chat_id}:{rpc_id}"
+    assistant_id = str(uuid.uuid5(uuid.NAMESPACE_URL, seed))
+    user_message_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{seed}:user"))
+    return user_message_id, assistant_id
+
+
+def _persist_dsh_placeholders(
+    context: DshChatContext,
+    *,
+    user_message_id: str,
+    assistant_message_id: str,
+    text: str,
+    parent_message_id: Optional[str],
+    model_id: str,
+) -> None:
+    """Compatibility hook retained for callers that monkeypatch the old hook.
+
+    DSH-native conversations do not create OpenWebUI user/assistant placeholder
+    messages anymore.  The DSH session/event store is the only transcript; the
+    WangH chat row is limited to title/project/sidebar metadata.  Keeping this
+    no-op symbol avoids breaking third-party integrations that imported the
+    private helper while making the legacy write impossible by construction.
+    """
+
+    del (
+        context,
+        user_message_id,
+        assistant_message_id,
+        text,
+        parent_message_id,
+        model_id,
+    )
+    return
+
+
+_DSH_IMAGE_MEDIA_TYPES = frozenset(
+    {"image/png", "image/jpeg", "image/webp", "image/gif"}
+)
+_DSH_MAX_IMAGE_BYTES = 5 * 1024 * 1024
+_DSH_MAX_IMAGES_PER_PROMPT = 20
+_DSH_MAX_PROMPT_IMAGE_BYTES = 100 * 1024 * 1024
+
+
+def _prompt_content(content: object) -> tuple[str, list[dict], Optional[str]]:
+    """Validate native DSH text/image blocks without changing their wire shape.
+
+    DSH owns attachment persistence and provider-specific image conversion after
+    admission.  WangH only enforces the same bounded intake contract here and
+    carries the canonical blocks into the encrypted run payload.
+    """
+
+    if not isinstance(content, list) or not content:
+        return "", [], "PROMPT_EMPTY"
+    chunks: list[str] = []
+    normalized: list[dict] = []
+    image_count = 0
+    image_bytes = 0
+    for part in content:
+        if not isinstance(part, dict):
+            return "", [], "PROMPT_BLOCK_INVALID"
+        kind = str(part.get("type") or "")
+        if kind == "text":
+            value = part.get("text")
+            if not isinstance(value, str):
+                return "", [], "PROMPT_TEXT_INVALID"
+            chunks.append(value)
+            normalized.append({"type": "text", "text": value})
+        elif kind == "image":
+            media_type = str(part.get("mediaType") or "").strip().lower()
+            if media_type == "image/jpg":
+                media_type = "image/jpeg"
+            if media_type not in _DSH_IMAGE_MEDIA_TYPES:
+                return "", [], "IMAGE_MEDIA_TYPE_UNSUPPORTED"
+            data = part.get("data")
+            if not isinstance(data, str) or not data.strip():
+                return "", [], "IMAGE_DATA_INVALID"
+            compact = "".join(data.split())
+            compact += "=" * (-len(compact) % 4)
+            try:
+                decoded = base64.b64decode(compact, validate=True)
+            except (binascii.Error, ValueError):
+                return "", [], "IMAGE_DATA_INVALID"
+            if not decoded:
+                return "", [], "IMAGE_DATA_INVALID"
+            image_count += 1
+            image_bytes += len(decoded)
+            if image_count > _DSH_MAX_IMAGES_PER_PROMPT:
+                return "", [], "IMAGE_TOO_MANY"
+            if len(decoded) > _DSH_MAX_IMAGE_BYTES:
+                return "", [], "IMAGE_TOO_LARGE"
+            if image_bytes > _DSH_MAX_PROMPT_IMAGE_BYTES:
+                return "", [], "IMAGE_TOTAL_TOO_LARGE"
+            image = {
+                "type": "image",
+                "mediaType": media_type,
+                "data": base64.b64encode(decoded).decode("ascii"),
+            }
+            name = part.get("name")
+            if isinstance(name, str) and name.strip():
+                image["name"] = name.strip()[:255]
+            normalized.append(image)
+        else:
+            return "", [], "PROMPT_BLOCK_INVALID"
+    text = "".join(chunks)
+    if not text.strip() and image_count == 0:
+        return "", [], "PROMPT_EMPTY"
+    return text, normalized, None
+
+
+def _prompt_text(content: object) -> tuple[str, Optional[str]]:
+    """Compatibility projection for callers that only need prompt text."""
+
+    text, _normalized, reason = _prompt_content(content)
+    return text, reason
+
+
+def _dsh_scope_key(context: DshChatContext) -> tuple[str, str]:
+    user_id = _session_value(context.session, "user_id") or _chat_value(
+        context.chat, "user_id", ""
+    )
+    return str(user_id or ""), str(context.chat_id)
+
+
+def _dsh_allowed_session_ids(context: DshChatContext) -> set[str]:
+    """Return the root plus DSH descendants observed for this chat."""
+
+    root = context.harness_session_id
+    known = _dsh_scope_sessions.setdefault(_dsh_scope_key(context), {root})
+    known.add(root)
+    return known
+
+
+def _dsh_allowed_workspace_ids(context: DshChatContext) -> set[str]:
+    return _dsh_scope_workspaces.setdefault(_dsh_scope_key(context), set())
+
+
+def _remember_dsh_workspace(context: DshChatContext, workspace_id: object) -> None:
+    value = str(workspace_id or "").strip()
+    if value:
+        _dsh_allowed_workspace_ids(context).add(value)
+
+
+def _remember_dsh_session(context: DshChatContext, session_id: object) -> None:
+    value = str(session_id or "").strip()
+    if not value:
+        return
+    known = _dsh_allowed_session_ids(context)
+    known.add(value)
+    # Bound the best-effort index.  The root must always remain available;
+    # DSH's durable session.list is the source for repopulating evicted ids.
+    if len(known) > _DSH_SCOPE_SESSION_LIMIT:
+        root = context.harness_session_id
+        for stale in list(known):
+            if len(known) <= _DSH_SCOPE_SESSION_LIMIT:
+                break
+            if stale != root:
+                known.remove(stale)
+
+
+def _remember_dsh_lineage(
+    context: DshChatContext,
+    items: object,
+    *,
+    child_key: str = "sessionId",
+    parent_key: str = "parentSessionId",
+) -> None:
+    """Remember only rows whose parent is already inside this chat scope."""
+
+    if not isinstance(items, list):
+        return
+    known = _dsh_allowed_session_ids(context)
+    pending = [item for item in items if isinstance(item, dict)]
+    changed = True
+    while changed:
+        changed = False
+        for item in pending:
+            child = str(item.get(child_key) or item.get("id") or "").strip()
+            parent = str(item.get(parent_key) or "").strip()
+            if not child or child in known:
+                continue
+            if parent and parent in known:
+                known.add(child)
+                changed = True
+
+
+def _scoped_session_allowed(context: DshChatContext, value: object) -> bool:
+    candidate = str(value or "").strip()
+    return bool(candidate) and candidate in _dsh_allowed_session_ids(context)
+
+
+def _workspace_path_is_scoped(context: DshChatContext, value: object) -> bool:
+    """Check a DSH host path without trusting a browser-supplied cwd."""
+
+    raw = str(value or "").strip()
+    if not raw:
+        return False
+    root = os.path.realpath(context.workspace_root)
+    candidate = os.path.realpath(raw if os.path.isabs(raw) else os.path.join(root, raw))
+    try:
+        return os.path.commonpath((root, candidate)) == root
+    except ValueError:
+        # Different drives on Windows (or malformed paths) are outside the
+        # project even when a string prefix happens to match.
+        return False
+
+
+def _scope_rpc_error(
+    envelope: dict,
+    *,
+    code: str,
+    message: str,
+    details: Optional[dict] = None,
+) -> Response:
+    return _rpc_error(
+        envelope.get("rpcId"), code=code, message=message, details=details or {}
+    )
+
+
+def _validate_scoped_rpc_envelope(
+    context: DshChatContext,
+    envelope: object,
+) -> Optional[Response]:
+    """Reject RPCs that address a session outside the current chat surface."""
+
+    if not isinstance(envelope, dict):
+        return _rpc_error(
+            "wangh-invalid-rpc",
+            code="bad-request",
+            message="invalid DSH client-request message",
+            details={"issues": []},
+        )
+    method = envelope.get("method")
+    if method in _DISABLED_AGENT_PRESET_METHODS:
+        payload = envelope.get("payload")
+        agent_preset = payload.get("agentPreset") if isinstance(payload, dict) else ""
+        return _rpc_error(
+            envelope.get("rpcId"),
+            code="agent-preset-read-only",
+            message="WangH exposes only the three shipped DSH agent modes",
+            details={
+                "agentPreset": str(agent_preset or ""),
+                "reason": "custom agent presets are disabled",
+            },
+        )
+    if method not in _SESSION_SCOPED_RPC_METHODS:
+        return None
+    payload = envelope.get("payload")
+    if not isinstance(payload, dict):
+        return _rpc_error(
+            envelope.get("rpcId"),
+            code="bad-request",
+            message="DSH RPC payload is invalid",
+            details={"issues": []},
+        )
+    if method in _SUBAGENT_RPC_METHODS:
+        parent = payload.get("parentSessionId")
+        if not _scoped_session_allowed(context, parent):
+            return _scope_rpc_error(
+                envelope,
+                code="session-not-found",
+                message="the requested DSH parent session is not bound to this chat",
+                details={"parentSessionId": str(parent or "")},
+            )
+        child = payload.get("childSessionId")
+        # DSH validates direct-child ownership.  We only require a non-empty
+        # child id here so a freshly-created child can make its first request;
+        # an arbitrary id cannot read data because DSH returns subagent-not-found.
+        if method != "subagent.list" and child is not None and not str(child).strip():
+            return _scope_rpc_error(
+                envelope,
+                code="bad-request",
+                message="DSH child session id is invalid",
+                details={"issues": []},
+            )
+    elif method in _SESSION_ID_REQUIRED_RPC_METHODS:
+        requested = payload.get("sessionId")
+        if requested is None:
+            return _scope_rpc_error(
+                envelope,
+                code="bad-request",
+                message="DSH RPC sessionId is required in a chat-scoped surface",
+                details={"issues": []},
+            )
+        if not _scoped_session_allowed(context, requested):
+            return _scope_rpc_error(
+                envelope,
+                code="session-not-found",
+                message="the requested DSH session is not bound to this chat",
+                details={"sessionId": str(requested)},
+            )
+    elif method in _OPTIONAL_SESSION_ID_RPC_METHODS:
+        requested = payload.get("sessionId")
+        if requested is not None and not _scoped_session_allowed(context, requested):
+            return _scope_rpc_error(
+                envelope,
+                code="session-not-found",
+                message="the requested DSH session is not bound to this chat",
+                details={"sessionId": str(requested)},
+            )
+    elif method == "session.create":
+        requested = payload.get("sessionId")
+        # A chat surface owns one canonical root.  DSH fork/subagent APIs are
+        # the only supported way to create descendants, so a guessed id cannot
+        # create a second unbound root through the proxy.
+        if requested is not None and str(requested) != context.harness_session_id:
+            return _scope_rpc_error(
+                envelope,
+                code="session-not-found",
+                message="the requested DSH session is not bound to this chat",
+                details={"sessionId": str(requested)},
+            )
+
+    if method in {
+        "workspace.rename",
+        "workspace.delete",
+        "workspace.insertBefore",
+        "workspace.insertSessionBefore",
+    }:
+        workspace_id = payload.get("workspaceId")
+        if not isinstance(workspace_id, str) or not workspace_id.strip():
+            return _scope_rpc_error(
+                envelope,
+                code="workspace-not-found",
+                message="a DSH workspace id is required",
+                details={"workspaceId": str(workspace_id or "")},
+            )
+        if workspace_id.strip() not in _dsh_allowed_workspace_ids(context):
+            return _scope_rpc_error(
+                envelope,
+                code="workspace-not-found",
+                message="the requested DSH workspace is not bound to this project",
+                details={"workspaceId": workspace_id},
+            )
+
+    # Directory/workspace mutations are still DSH-native, but their path must
+    # remain in this chat's project root.  DSH performs the actual filesystem
+    # authorization after this WangH tenant check.
+    if method in {
+        "host.listDirectory",
+        "host.createDirectory",
+        "host.readFile",
+        "host.openPath",
+        "workspace.create",
+    }:
+        path = payload.get("path")
+        if path is not None and not _workspace_path_is_scoped(context, path):
+            return _scope_rpc_error(
+                envelope,
+                code="workspace-forbidden",
+                message="the requested path is outside this WanglabAI project",
+                details={"path": str(path)},
+            )
+    if method in {"session.create", "agentPreset.select"} and "agentPreset" in payload:
+        requested_preset = payload.get("agentPreset")
+        try:
+            _wire_dsh_agent_preset(requested_preset)
+        except ValueError:
+            return _preset_rpc_error(envelope.get("rpcId"), requested_preset)
+    return None
+
+
+def _normalize_scoped_rpc_envelope(
+    context: DshChatContext,
+    envelope: object,
+) -> object:
+    """Pin ``session.create`` to the chat's id and project workspace.
+
+    The native DSH workspace bootstrap can issue a create before it has
+    observed the session list.  A browser-supplied workspace id must never be
+    allowed to escape the WangH project boundary, so the scoped proxy sends a
+    canonical payload upstream even when the client omitted or guessed fields.
+    Other RPCs retain their exact wire envelope.
+    """
+
+    if not isinstance(envelope, dict):
+        return envelope
+    payload = envelope.get("payload")
+    if not isinstance(payload, dict):
+        return envelope
+    method = envelope.get("method")
+    if method not in {
+        "session.create",
+        "agentPreset.select",
+        "host.listDirectory",
+        "host.createDirectory",
+        "host.readFile",
+        "host.openPath",
+        "workspace.create",
+    }:
+        return envelope
+    normalized = dict(payload)
+    if "agentPreset" in normalized:
+        normalized["agentPreset"] = _wire_dsh_agent_preset(normalized["agentPreset"])
+    if method in _OPTIONAL_SESSION_ID_RPC_METHODS and "sessionId" not in normalized:
+        normalized["sessionId"] = context.harness_session_id
+    if method == "session.create":
+        normalized["sessionId"] = context.harness_session_id
+        normalized["cwd"] = context.workspace_root
+        normalized.pop("workspaceId", None)
+    if method in {
+        "host.listDirectory",
+        "host.createDirectory",
+        "host.readFile",
+        "host.openPath",
+        "workspace.create",
+    }:
+        raw_path = normalized.get("path")
+        if method == "host.listDirectory" and not isinstance(raw_path, str):
+            normalized["path"] = context.workspace_root
+        elif isinstance(raw_path, str):
+            raw_path = raw_path.strip()
+            if raw_path and not os.path.isabs(raw_path):
+                normalized["path"] = os.path.join(context.workspace_root, raw_path)
+    return {**envelope, "payload": normalized}
+
+
+def _filter_scoped_json_response(
+    path: str,
+    body: bytes,
+    context: DshChatContext,
+) -> Optional[bytes]:
+    """Limit list/search/workspace projections to the bound chat session."""
+
+    normalized = path.strip("/")
+    if normalized not in {
+        "api/session.list",
+        "api/session.search",
+        "api/workspace.list",
+    }:
+        return None
+    try:
+        payload = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    result = payload.get("result")
+    if not isinstance(result, dict) or result.get("ok") is not True:
+        return None
+    value = result.get("value")
+    if not isinstance(value, dict):
+        return None
+    session_id = context.harness_session_id
+    if normalized in {"api/session.list", "api/session.search"}:
+        items = value.get("items")
+        if isinstance(items, list):
+            # Learn DSH's descendant lineage before filtering.  The browser
+            # may fork a root and immediately request child history; both are
+            # still part of this chat surface, while unrelated roots remain
+            # invisible.
+            _remember_dsh_lineage(context, items)
+            allowed = _dsh_allowed_session_ids(context)
+            value["items"] = [
+                item
+                for item in items
+                if isinstance(item, dict) and str(item.get("sessionId")) in allowed
+            ]
+    else:
+        allowed = _dsh_allowed_session_ids(context)
+        items = value.get("items")
+        if isinstance(items, list):
+            scoped_items = []
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                item_sessions = item.get("sessionIds")
+                if isinstance(item_sessions, list):
+                    item["sessionIds"] = [
+                        item_id for item_id in item_sessions if str(item_id) in allowed
+                    ]
+                item_path = item.get("path")
+                # Keep the project root *and every descendant workspace*,
+                # including empty folders.  The old equality check admitted
+                # only the root itself, which made a newly-created DSH folder
+                # disappear until it had a session attached to it.
+                in_project = isinstance(item_path, str) and _workspace_path_is_scoped(
+                    context, item_path
+                )
+                if in_project or item.get("sessionIds"):
+                    scoped_items.append(item)
+                    _remember_dsh_workspace(context, item.get("workspaceId"))
+            value["items"] = scoped_items
+        archived = value.get("archivedSessionIds")
+        if isinstance(archived, list):
+            value["archivedSessionIds"] = [
+                item_id for item_id in archived if str(item_id) in allowed
+            ]
+    filtered = json.dumps(payload, ensure_ascii=True, separators=(",", ":")).encode(
+        "utf-8"
+    )
+    rewritten = _rewrite_public_agent_preset_fields(filtered)
+    return rewritten if rewritten is not None else filtered
+
+
+def _remember_scoped_rpc_response(
+    path: str,
+    body: bytes,
+    context: DshChatContext,
+) -> None:
+    """Record DSH child ids without making WangH a second history store."""
+
+    normalized = path.strip("/")
+    try:
+        payload = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return
+    if not isinstance(payload, dict):
+        return
+    result = payload.get("result")
+    value = result.get("value") if isinstance(result, dict) else None
+    if not isinstance(result, dict) or result.get("ok") is not True:
+        return
+    if normalized == "api/session.fork" and isinstance(value, dict):
+        _remember_dsh_session(context, value.get("sessionId"))
+    elif normalized == "api/subagent.list" and isinstance(value, dict):
+        entries = value.get("entries")
+        if isinstance(entries, list):
+            # subagent.list is always addressed to the validated parent; all
+            # returned child ids therefore belong to this chat scope.
+            for entry in entries:
+                if isinstance(entry, dict):
+                    _remember_dsh_session(context, entry.get("id"))
+
+
+def _active_dsh_run_for_context(context: DshChatContext, user, session_id: str):
+    """Resolve the active WangH run that owns a DSH session, if any.
+
+    Queue/steer are DSH operations, not new WangH turns.  The lookup is kept
+    tenant- and chat-scoped so forwarding an active-session prompt cannot be
+    used to reach another user's AgentRun.
+    """
+
+    try:
+        session = Agents.get_session_by_harness_id(session_id, str(user.id))
+    except Exception:
+        # A lightweight API/unit environment may not have the Agent tables
+        # mounted yet.  Treat that as "no live run" and let normal admission
+        # create the durable row; production databases always take this path.
+        log.debug("Unable to inspect active DSH run", exc_info=True)
+        return None
+    if session is None or not session.current_run_id:
+        return None
+    if session.project_id != _session_value(context.session, "project_id"):
+        return None
+    try:
+        run = Agents.get_run(session.current_run_id, user_id=str(user.id))
+    except Exception:
+        log.debug("Unable to load active DSH run", exc_info=True)
+        return None
+    if run is None or run.chat_id != context.chat_id:
+        return None
+    if run.harness_session_id != session_id or run.status not in ACTIVE_RUN_STATUSES:
+        return None
+    # A queued worker has not necessarily created the DSH session yet.  DSH
+    # owns queue/steer once its worker is connected; let the normal admission
+    # path report a deterministic busy response until then.
+    if run.status not in {"leased", "running"}:
+        return None
+    return run
+
+
+async def _forward_active_dsh_prompt(
+    request: Request,
+    user,
+    context: DshChatContext,
+    envelope: dict,
+    run,
+) -> Response:
+    """Forward queue/steer to the live DSH session without creating a run.
+
+    DSH remains authoritative for queue ordering, steer semantics, history and
+    usage.  The existing AgentRun's relay credentials and executor consume the
+    resulting events, so the additional prompt is still charged by the same
+    New API/usage finalizer and never bypasses WangH tenant checks.
+    """
+
+    target = await _resolve_target(
+        request,
+        user,
+        context_id=context.terminal_context_id,
+    )
+    session = await _get_proxy_session()
+    url = _upstream_url(target, "api/session.prompt", "")
+    headers = {
+        **target.headers,
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+        "X-Session-Id": run.harness_session_id,
+    }
+    body = json.dumps(envelope, ensure_ascii=True, separators=(",", ":")).encode()
+    try:
+        async with session.post(url, data=body, headers=headers) as upstream:
+            response_body = await upstream.read()
+            response_headers = _response_headers(upstream.headers)
+            response_headers["Cache-Control"] = "private, no-store"
+            response_headers["Content-Type"] = "application/json"
+            return Response(
+                content=response_body,
+                status_code=upstream.status,
+                headers=response_headers,
+            )
+    except (aiohttp.ClientError, asyncio.TimeoutError) as error:
+        if target.direct:
+            invalidate_agent_runtime_route(
+                target.connection,
+                user_id=user.id,
+                policy_id=target.policy_id,
+                context_id=target.context_id,
+            )
+        log.info(
+            "DSH active prompt forwarding unavailable for run %s: %s", run.id, error
+        )
+        return _rpc_error(
+            envelope.get("rpcId"),
+            code="runtime-unavailable",
+            message="WanglabAI conversation runtime is reconnecting",
+            details={},
+        )
+
+
+async def _handoff_scoped_prompt(
+    request: Request,
+    user,
+    context: DshChatContext,
+    envelope: object,
+) -> Response:
+    """Admit one native DSH prompt through WangH's durable AgentRun path."""
+
+    if not isinstance(envelope, dict):
+        return _rpc_error(
+            "wangh-invalid-rpc",
+            code="bad-request",
+            message="invalid DSH client-request message",
+            details={"issues": []},
+        )
+    rpc_id = envelope.get("rpcId")
+    if not isinstance(rpc_id, str) or not rpc_id:
+        return _rpc_error(
+            "wangh-invalid-rpc",
+            code="bad-request",
+            message="session.prompt rpcId must be a non-empty string",
+            details={"issues": []},
+        )
+    if (
+        envelope.get("type") != "client-request"
+        or envelope.get("method") != "session.prompt"
+    ):
+        return _rpc_error(
+            rpc_id,
+            code="bad-request",
+            message="request is not a session.prompt client request",
+            details={"issues": []},
+        )
+    payload = envelope.get("payload")
+    if not isinstance(payload, dict):
+        return _rpc_error(
+            rpc_id,
+            code="bad-request",
+            message="session.prompt payload is invalid",
+            details={"issues": []},
+        )
+    requested_session = str(payload.get("sessionId") or "").strip()
+    if not _scoped_session_allowed(context, requested_session):
+        return _rpc_error(
+            rpc_id,
+            code="session-not-found",
+            message="the requested DSH session is not bound to this chat",
+            details={"sessionId": requested_session or context.harness_session_id},
+        )
+    mode = payload.get("mode")
+    if mode not in {"queue", "steer"}:
+        return _rpc_error(
+            rpc_id,
+            code="bad-request",
+            message="session.prompt mode must be queue or steer",
+            details={"issues": []},
+        )
+    if "clientTimeZone" in payload and not isinstance(
+        payload.get("clientTimeZone"), str
+    ):
+        return _rpc_error(
+            rpc_id,
+            code="bad-request",
+            message="session.prompt clientTimeZone must be a string",
+            details={"issues": []},
+        )
+    text, prompt_content, attachment_reason = _prompt_content(payload.get("content"))
+    if attachment_reason:
+        code = (
+            "attachment-error"
+            if attachment_reason.startswith("IMAGE")
+            else "bad-request"
+        )
+        details = (
+            {"reason": attachment_reason}
+            if code == "attachment-error"
+            else {"issues": []}
+        )
+        return _rpc_error(
+            rpc_id,
+            code=code,
+            message=(
+                "DSH prompt attachment is invalid"
+                if code == "attachment-error"
+                else "session.prompt content is invalid"
+            ),
+            details=details,
+        )
+    if not ENABLE_AGENT_RUNTIME:
+        return _rpc_error(
+            rpc_id,
+            code="internal",
+            message="WanglabAI Agent runtime is unavailable",
+            details={},
+        )
+
+    # Once a DSH turn is live, queue and steer must go straight to DSH's
+    # native session protocol.  Creating a second AgentRun here would either
+    # be rejected as a WangH conflict or fork a transcript outside DSH's own
+    # queue semantics and cache/usage accounting.
+    active_run = _active_dsh_run_for_context(context, user, requested_session)
+    if active_run is not None:
+        return await _forward_active_dsh_prompt(
+            request, user, context, envelope, active_run
+        )
+
+    run = None
+    created = False
+    try:
+        model_id, model = _model_for_chat(request, user, context)
+        rpc_text = str(rpc_id or "")
+        user_message_id, assistant_message_id = _stable_prompt_ids(
+            str(user.id), context.chat_id, rpc_text or text[:128]
+        )
+        current_message = {
+            "id": user_message_id,
+            "role": "user",
+            "content": (
+                text
+                if not any(part.get("type") == "image" for part in prompt_content)
+                else prompt_content
+            ),
+        }
+        # Native DSH owns continuation and branch lineage.  The legacy
+        # OpenWebUI history projection is intentionally never used as parent.
+        parent_message_id = None
+        metadata = {
+            "user_id": user.id,
+            "chat_id": context.chat_id,
+            "message_id": assistant_message_id,
+            # DSH owns branch/continuation state.  Do not derive a parent from
+            # the legacy OpenWebUI history projection.
+            "parent_message_id": None,
+            "parent_message": current_message,
+            "session_id": _session_value(context.session, "id"),
+            # Root prompts use the chat-bound id. A native DSH fork/descendant
+            # carries its own durable id through the same WangH admission and
+            # is attached to the root chat only for ownership/billing.
+            "harness_session_id": requested_session,
+            "project_id": _session_value(context.session, "project_id"),
+            "dsh_native": True,
+            "api_request": False,
+        }
+        form_data = {
+            "model": model_id,
+            "messages": [current_message],
+            # Preserve the native DSH request as the durable worker input.  The
+            # legacy-shaped message above exists only for WangH admission
+            # metadata; it must not become the source used to reconstruct the
+            # eventual session.prompt call.
+            "dsh_prompt": {
+                # Preserve DSH's browser-minted request identity all the way
+                # through the durable WangH queue.  Worker retries then append
+                # the same user-rpc event instead of manufacturing a second
+                # prompt identity at the Agent boundary.
+                "rpcId": rpc_id,
+                "mode": mode,
+                "content": prompt_content,
+                **(
+                    {"clientTimeZone": payload["clientTimeZone"]}
+                    if isinstance(payload.get("clientTimeZone"), str)
+                    else {}
+                ),
+            },
+            "metadata": metadata,
+        }
+        run, created = prepare_agent_run(
+            user_id=user.id,
+            chat_id=context.chat_id,
+            message_id=assistant_message_id,
+            model_id=model_id,
+            model=model,
+            form_data=form_data,
+            metadata=metadata,
+            api_request=False,
+        )
+        if created:
+            # Compatibility hook only: the implementation is intentionally a
+            # no-op for DSH-native sessions, so no legacy transcript is
+            # materialized in the WangH chat JSON.
+            _persist_dsh_placeholders(
+                context,
+                user_message_id=user_message_id,
+                assistant_message_id=assistant_message_id,
+                text=text,
+                parent_message_id=None,
+                model_id=model_id,
+            )
+            if getattr(request.app.state, "local_agent_dispatcher", None) is not None:
+                await enqueue_local_agent_run(request.app, run.id)
+            else:
+                await enqueue_agent_run(
+                    getattr(request.app.state, "redis", None), run.id
+                )
+        return _rpc_ok(rpc_id, {"accepted": True})
+    except AgentRunConflict as error:
+        return _rpc_error(
+            rpc_id,
+            code="agent-busy",
+            message=str(error),
+            details={"reason": error.code},
+        )
+    except PermissionError as error:
+        return _rpc_error(
+            rpc_id,
+            code="model-unavailable",
+            message=str(error),
+            details={
+                "provider": "wangh",
+                "model": str(_session_value(context.session, "model_id") or ""),
+            },
+        )
+    except UnsupportedModelProtocol as error:
+        return _rpc_error(
+            rpc_id,
+            code="model-unavailable",
+            message=str(error),
+            details={
+                "provider": "wangh",
+                "model": str(_session_value(context.session, "model_id") or ""),
+            },
+        )
+    except HTTPException as error:
+        return _rpc_error(
+            rpc_id,
+            code="internal",
+            message=str(error.detail),
+            details={},
+        )
+    except Exception as error:
+        if run is not None and created:
+            try:
+                finish_agent_run(
+                    {
+                        "agent_run_id": run.id,
+                        "agent_turn": getattr(run, "current_turn", 1),
+                    },
+                    "failed",
+                    error={"message": str(error)},
+                )
+            except Exception:
+                log.warning(
+                    "Could not fail DSH run after queue handoff error", exc_info=True
+                )
+        log.warning("DSH prompt handoff failed for chat %s: %s", context.chat_id, error)
+        return _rpc_error(
+            rpc_id,
+            code="internal",
+            message="WanglabAI could not queue this prompt",
+            details={},
+        )
+
+
+async def _resolve_target(
+    request: Request | WebSocket,
+    user,
+    *,
+    context_id: str = "default",
+    force_refresh: bool = False,
+) -> DshProxyTarget:
+    """Resolve one user's private gateway without exposing its credentials."""
+
+    connection = get_agent_terminal_connection(request, user)
+    await ensure_agent_terminal_policy(connection)
+    policy_id = _policy_id(connection)
+    direct_route = await resolve_agent_runtime_route(
+        connection,
+        user_id=user.id,
+        policy_id=policy_id,
+        context_id=context_id,
+        force_refresh=force_refresh,
+    )
+    if direct_route is not None:
+        route_url, route_key = direct_route
+        return DshProxyTarget(
+            base_url=f"{route_url.rstrip('/')}/agent",
+            headers={"Authorization": f"Bearer {route_key}"},
+            connection=connection,
+            policy_id=policy_id,
+            context_id=context_id,
+            direct=True,
+        )
+
+    # Older or non-Docker Terminals deployments cannot advertise a directly
+    # reachable container address.  Keep the same isolation contract through
+    # the policy proxy, still with all credentials held by WangH.
+    if str(
+        connection.get("auth_type") or "bearer"
+    ).lower() != "bearer" or not connection.get("key"):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="WanglabAI conversation runtime is unavailable",
+        )
+    identity = workspace_key(user.id)
+    headers = workspace_headers(
+        user.id,
+        identity_user_id=identity,
+        context_id=context_id,
+    )
+    headers["Authorization"] = f"Bearer {connection['key']}"
+    return DshProxyTarget(
+        base_url=f"{agent_terminal_base_url(connection).rstrip('/')}/agent",
+        headers=headers,
+        connection=connection,
+        policy_id=policy_id,
+        context_id=context_id,
+        direct=False,
+    )
+
+
+def _upstream_url(target: DshProxyTarget, path: str, query: str) -> str:
+    if (
+        "\x00" in path
+        or "\\" in path
+        or any(part in {".", ".."} for part in path.split("/"))
+    ):
+        raise HTTPException(status_code=400, detail="Invalid DSH Web path")
+    encoded_path = "/".join(
+        quote(part, safe="!$&'()*+,;=:@~") for part in path.split("/")
+    )
+    url = f"{target.base_url}/{encoded_path}"
+    return f"{url}?{query}" if query else url
+
+
+def _request_headers(request: Request, target: DshProxyTarget) -> dict[str, str]:
+    headers = {
+        key: value
+        for key, value in request.headers.items()
+        if key.lower() in _REQUEST_HEADERS
+    }
+    headers["Accept-Encoding"] = "identity"
+    headers.update(target.headers)
+    return headers
+
+
+def _response_headers(headers: "aiohttp.typedefs.LooseHeaders") -> dict[str, str]:
+    return {
+        str(key): str(value)
+        for key, value in headers.items()
+        if str(key).lower()
+        not in _HOP_BY_HOP_HEADERS
+        | {
+            "content-length",
+            "set-cookie",
+            "x-frame-options",
+        }
+    }
+
+
+def rewrite_dsh_html(
+    html: str,
+    base_path: str = DSH_WEB_BASE_PATH,
+    *,
+    static_base_path: Optional[str] = None,
+    session_id: Optional[str] = None,
+    storage_namespace: Optional[str] = None,
+    embedded: bool = False,
+    workspace_root: Optional[str] = None,
+    model_icon_url: Optional[str] = None,
+) -> str:
+    """Make DSH's root-relative Web entry safe below WangH's proxy prefix.
+
+    The optional globals are emitted for a chat-scoped surface.  The default
+    base path remains useful to isolated rewrite tests, but WangH exposes no
+    unscoped browser route.
+    """
+
+    normalized = "/" + base_path.strip("/")
+    static_normalized = (
+        "/" + static_base_path.strip("/")
+        if static_base_path is not None
+        else normalized
+    )
+    assignments = ["window.__DSH_BASE_PATH__ = " f"{_json_script_value(normalized)}"]
+    if static_base_path is not None:
+        assignments.append(
+            "window.__DSH_STATIC_BASE_PATH__ = "
+            f"{_json_script_value(static_normalized)}"
+        )
+    if session_id:
+        assignments.append(
+            "window.__DSH_SESSION_ID__ = " f"{_json_script_value(str(session_id))}"
+        )
+    if storage_namespace:
+        assignments.append(
+            "window.__DSH_STORAGE_NAMESPACE__ = "
+            f"{_json_script_value(str(storage_namespace))}"
+        )
+    if embedded:
+        assignments.append("window.__DSH_EMBEDDED__ = true")
+    if workspace_root:
+        assignments.append(
+            "window.__DSH_WORKSPACE_ROOT__ = "
+            f"{_json_script_value(str(workspace_root))}"
+        )
+    if model_icon_url:
+        assignments.append(
+            "window.__DSH_MODEL_ICON_URL__ = "
+            f"{_json_script_value(str(model_icon_url))}"
+        )
+    if len(assignments) == 1:
+        bootstrap = f"<script>{assignments[0]}</script>"
+    else:
+        bootstrap = f"<script>{'; '.join(assignments)};</script>"
+    head = re.search(r"<head(?:\s[^>]*)?>", html, flags=re.IGNORECASE)
+    if head is not None:
+        html = f"{html[:head.end()]}{bootstrap}{html[head.end():]}"
+    else:
+        html = f"{bootstrap}{html}"
+
+    # Vite entry assets and the PWA metadata are HTML attributes.  The DSH
+    # boot graph is an inline JSON object whose bundle URLs live under
+    # /plugins.  Keep API links chat-scoped, while immutable browser assets
+    # use one stable authenticated prefix shared by every chat.
+    def rewrite_attribute(match: re.Match[str]) -> str:
+        prefix = match.group("prefix")
+        path = match.group("path")
+        if static_base_path is not None and (
+            path.startswith("assets/")
+            or path.startswith("plugins/")
+            or path in _STATIC_DOCUMENT_PATHS
+        ):
+            return f"{prefix}{static_normalized}/{path}"
+        return f"{prefix}{normalized}/{path}"
+
+    html = re.sub(
+        r"(?P<prefix>\b(?:src|href)\s*=\s*['\"])/(?P<path>(?!/)[^'\"]*)",
+        rewrite_attribute,
+        html,
+        flags=re.IGNORECASE,
+    )
+    plugin_prefix = static_normalized if static_base_path is not None else normalized
+    html = html.replace('"/plugins/', f'"{plugin_prefix}/plugins/')
+    html = html.replace("'/plugins/", f"'{plugin_prefix}/plugins/")
+    return html
+
+
+def _is_html(content_type: str) -> bool:
+    return content_type.split(";", 1)[0].strip().lower() == "text/html"
+
+
+def _is_private_path(path: str, content_type: str) -> bool:
+    normalized = path.strip("/")
+    return _is_html(content_type) or any(
+        normalized == prefix or normalized.startswith(f"{prefix}/")
+        for prefix in _PRIVATE_PATH_PREFIXES
+    )
+
+
+def _is_static_resource_path(path: str) -> bool:
+    """Whether *path* is immutable DSH browser output, not an RPC channel."""
+
+    normalized = path.strip("/")
+    if normalized in _STATIC_DOCUMENT_PATHS:
+        return False
+    if normalized == "plugins/events" or normalized.startswith("plugins/events/"):
+        return False
+    if normalized.startswith("assets/"):
+        return True
+    if not normalized.startswith("plugins/"):
+        return False
+    bundle = normalized.removeprefix("plugins/")
+    # ClientModuleRegistry exposes only scoped package bundles and their maps.
+    # Keep this deliberately narrow so a future dynamic /plugins endpoint is
+    # never accidentally assigned an immutable cache policy.
+    return bundle.endswith("/client.js") or bundle.endswith("/client.js.map")
+
+
+def _is_static_plugin_bundle_path(path: str) -> bool:
+    normalized = path.strip("/")
+    return normalized.startswith("plugins/") and _is_static_resource_path(normalized)
+
+
+def _static_cache_control(path: str, status_code: int, content_type: str) -> str | None:
+    """Return a browser cache policy for a successful immutable file response."""
+
+    if not _is_static_resource_path(path):
+        return None
+    if status_code < 200 or status_code >= 400 or _is_html(content_type):
+        # Never cache a frontend fallback page under an asset URL.
+        return None
+    return "private, max-age=31536000, immutable"
+
+
+async def _release_response(response: aiohttp.ClientResponse) -> None:
+    response.release()
+
+
+async def _proxy_http(
+    request: Request,
+    path: str,
+    user,
+    *,
+    context: Optional[DshChatContext] = None,
+) -> Response:
+    request_body = None
+    normalized_envelope = None
+    if context is None and path.strip("/") == "api/session.prompt":
+        # A bare DSH surface must never become an alternate execution path:
+        # only a chat-scoped request can create an AgentRun and enter WangH's
+        # model/credit/relay boundary.
+        return _rpc_error(
+            "wangh-unscoped-rpc",
+            code="internal",
+            message="DSH prompts must be opened from an owned WangH chat",
+            details={},
+        )
+    if context is not None and path.strip("/") == "api/session.export":
+        requested = request.query_params.get("sessionId")
+        if requested != context.harness_session_id:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="WanglabAI session export is not available for this chat",
+            )
+    if (
+        context is not None
+        and request.method not in {"GET", "HEAD"}
+        and path.strip("/").startswith("api/")
+    ):
+        # The DSH fetch carrier sends a JSON-RPC envelope.  Read it once for
+        # WangH admission; Starlette's Request caches ``body()``, so a later
+        # stream fallback remains safe for malformed/non-intercepted bodies.
+        request_body = await request.body()
+        try:
+            envelope = json.loads(request_body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            if path.strip("/") == "api/session.prompt":
+                return _rpc_error(
+                    "wangh-invalid-rpc",
+                    code="bad-request",
+                    message="DSH request body is not valid JSON",
+                    details={"issues": []},
+                )
+            envelope = None
+        if path.strip("/") == "api/session.prompt":
+            return await _handoff_scoped_prompt(request, user, context, envelope)
+        if envelope is not None:
+            rejected = _validate_scoped_rpc_envelope(context, envelope)
+            if rejected is not None:
+                return rejected
+            normalized_path = path.strip("/")
+            if normalized_path in {
+                "api/llm.models",
+                "api/session.create",
+                "api/session.models",
+                "api/session.selectModel",
+            }:
+                # DSH owns catalog capabilities and selection validation.
+                # WangH only applies model-page visibility/display policy and
+                # translates the public alias at this wire edge.
+                await _ensure_model_catalog(request, user, context)
+                if normalized_path == "api/session.selectModel":
+                    envelope, selection = _normalize_session_model_selection(
+                        envelope, request, user
+                    )
+                    if selection is None:
+                        payload = envelope.get("payload") or {}
+                        return _rpc_error(
+                            envelope.get("rpcId"),
+                            code="model-unavailable",
+                            message="the requested model is not available in WanglabAI model management",
+                            details={
+                                "provider": payload.get("provider"),
+                                "model": payload.get("model"),
+                            },
+                        )
+            normalized_envelope = _normalize_scoped_rpc_envelope(context, envelope)
+            request_body = json.dumps(
+                normalized_envelope,
+                ensure_ascii=True,
+                separators=(",", ":"),
+            ).encode("utf-8")
+    target = await _resolve_target(
+        request,
+        user,
+        context_id=context.terminal_context_id if context is not None else "default",
+    )
+    session = await _get_proxy_session()
+    try:
+        upstream = await session.request(
+            request.method,
+            _upstream_url(target, path, request.url.query),
+            headers=_request_headers(request, target),
+            data=(
+                request_body
+                if request_body is not None
+                else request.stream() if request.method not in {"GET", "HEAD"} else None
+            ),
+            allow_redirects=False,
+        )
+    except (aiohttp.ClientError, asyncio.TimeoutError) as error:
+        if target.direct:
+            invalidate_agent_runtime_route(
+                target.connection,
+                user_id=user.id,
+                policy_id=target.policy_id,
+                context_id=target.context_id,
+            )
+        log.info("DSH Web upstream unavailable for user %s: %s", user.id, error)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="WanglabAI conversation runtime is starting",
+        ) from error
+
+    content_type = upstream.headers.get("content-type", "")
+    headers = _response_headers(upstream.headers)
+    if (
+        upstream.status in {status.HTTP_401_UNAUTHORIZED, status.HTTP_403_FORBIDDEN}
+        and target.direct
+    ):
+        invalidate_agent_runtime_route(
+            target.connection,
+            user_id=user.id,
+            policy_id=target.policy_id,
+            context_id=target.context_id,
+        )
+
+    if (
+        context is not None
+        and path.strip("/")
+        in {
+            "api/llm.models",
+            "api/session.create",
+            "api/session.models",
+            "api/session.selectModel",
+        }
+        and content_type.split(";", 1)[0].strip().lower() == "application/json"
+    ):
+        body = await upstream.read()
+        upstream.release()
+        if path.strip("/") == "api/llm.models":
+            body = _project_llm_models_response(body, request, user)
+        elif path.strip("/") == "api/session.create":
+            try:
+                decoded = json.loads(body.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                decoded = None
+            result = decoded.get("result") if isinstance(decoded, dict) else None
+            if isinstance(result, dict) and result.get("ok") is True:
+                try:
+                    await _select_initial_context_model(
+                        target,
+                        request,
+                        user,
+                        context,
+                    )
+                except Exception as error:
+                    log.warning(
+                        "Could not select initial DSH model for chat %s: %s",
+                        context.chat_id,
+                        error,
+                    )
+                    return _rpc_error(
+                        decoded.get("rpcId"),
+                        code="model-unavailable",
+                        message="WanglabAI could not select the conversation model",
+                        details={"model": _session_value(context.session, "model_id")},
+                    )
+        elif path.strip("/") == "api/session.models":
+            body = _project_session_model_state_response(body, request, user)
+        else:
+            body, persistence_error = _persist_dsh_selection_response(
+                body, request, user, context
+            )
+            if persistence_error is not None:
+                return persistence_error
+        headers["Cache-Control"] = "private, no-store"
+        headers["Content-Type"] = content_type
+        return Response(content=body, status_code=upstream.status, headers=headers)
+
+    if _is_html(content_type):
+        body = await upstream.read()
+        upstream.release()
+        try:
+            html = body.decode(upstream.charset or "utf-8")
+        except (LookupError, UnicodeDecodeError):
+            html = body.decode("utf-8", errors="replace")
+        headers["Cache-Control"] = "private, no-store"
+        headers["Content-Type"] = content_type or "text/html; charset=utf-8"
+        return Response(
+            content=rewrite_dsh_html(
+                html,
+                (
+                    _scoped_base_path(context.chat_id)
+                    if context is not None
+                    else DSH_WEB_BASE_PATH
+                ),
+                static_base_path=DSH_STATIC_BASE_PATH,
+                session_id=context.harness_session_id if context is not None else None,
+                storage_namespace=(
+                    context.storage_namespace if context is not None else None
+                ),
+                embedded=context is not None,
+                workspace_root=context.workspace_root if context is not None else None,
+                model_icon_url=(
+                    _model_icon_url(
+                        str(_session_value(context.session, "model_id") or "").strip()
+                        or _chat_model_id(context.chat)
+                    )
+                    if context is not None
+                    else None
+                ),
+            ),
+            status_code=upstream.status,
+            headers=headers,
+        )
+
+    # DSH records the selection in its own event log. Mirror the committed
+    # result into WangH's AgentSession so a later run/reconnect composes the
+    # same preset even when the native host is replaced or cold-started. The
+    # browser sees the WangH alias while durable state keeps the native id.
+    if (
+        context is not None
+        and path.strip("/") == "api/agentPreset.select"
+        and content_type.split(";", 1)[0].strip().lower() == "application/json"
+    ):
+        body = await upstream.read()
+        upstream.release()
+        try:
+            envelope = json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            envelope = None
+        if isinstance(envelope, dict):
+            result = envelope.get("result")
+            value = result.get("value") if isinstance(result, dict) else None
+            selected = value.get("agentPreset") if isinstance(value, dict) else None
+            if (
+                isinstance(result, dict)
+                and result.get("ok") is True
+                and isinstance(selected, str)
+            ):
+                try:
+                    selected_wire = _wire_dsh_agent_preset(selected)
+                    persisted = Agents.set_session_agent_preset(
+                        session_id=str(
+                            _session_value(
+                                context.session, "id", context.harness_session_id
+                            )
+                        ),
+                        user_id=str(_session_value(context.session, "user_id", "")),
+                        agent_preset=selected_wire,
+                    )
+                    if persisted is None:
+                        return _rpc_error(
+                            envelope.get("rpcId"),
+                            code="session-not-found",
+                            message="the WangH session is no longer available",
+                            details={"sessionId": context.harness_session_id},
+                        )
+                    value = dict(value)
+                    value["agentPreset"] = _public_dsh_agent_preset(selected_wire)
+                    result = dict(result)
+                    result["value"] = value
+                    envelope = dict(envelope)
+                    envelope["result"] = result
+                    body = json.dumps(
+                        envelope, ensure_ascii=True, separators=(",", ":")
+                    ).encode("utf-8")
+                except ValueError as error:
+                    return _rpc_error(
+                        envelope.get("rpcId"),
+                        code="agent-preset-not-found",
+                        message=str(error),
+                        details={"agentPreset": selected},
+                    )
+                except Exception:
+                    log.exception(
+                        "Could not persist DSH agent preset for chat %s",
+                        context.chat_id,
+                    )
+                    return _rpc_error(
+                        envelope.get("rpcId"),
+                        code="internal",
+                        message="WangH could not persist the selected agent preset",
+                        details={"sessionId": context.harness_session_id},
+                    )
+        headers["Cache-Control"] = "private, no-store"
+        headers["Content-Type"] = content_type
+        return Response(content=body, status_code=upstream.status, headers=headers)
+
+    if (
+        path.strip("/") == "api/agentPreset.list"
+        and content_type.split(";", 1)[0].strip().lower() == "application/json"
+    ):
+        body = await upstream.read()
+        upstream.release()
+        rewritten = _rewrite_agent_preset_roster(body)
+        headers["Cache-Control"] = "private, no-store"
+        headers["Content-Type"] = content_type
+        return Response(
+            content=rewritten if rewritten is not None else body,
+            status_code=upstream.status,
+            headers=headers,
+        )
+
+    if (
+        context is not None
+        and path.strip("/")
+        in {"api/session.list", "api/session.search", "api/workspace.list"}
+        and content_type.split(";", 1)[0].strip().lower() == "application/json"
+    ):
+        body = await upstream.read()
+        upstream.release()
+        filtered = _filter_scoped_json_response(path, body, context)
+        headers["Cache-Control"] = "private, no-store"
+        headers["Content-Type"] = content_type
+        return Response(
+            content=filtered if filtered is not None else body,
+            status_code=upstream.status,
+            headers=headers,
+        )
+
+    if (
+        context is not None
+        and path.strip("/") in {"api/session.fork", "api/subagent.list"}
+        and content_type.split(";", 1)[0].strip().lower() == "application/json"
+    ):
+        body = await upstream.read()
+        upstream.release()
+        _remember_scoped_rpc_response(path, body, context)
+        rewritten = _rewrite_public_agent_preset_fields(body)
+        headers["Cache-Control"] = "private, no-store"
+        headers["Content-Type"] = content_type
+        return Response(
+            content=rewritten if rewritten is not None else body,
+            status_code=upstream.status,
+            headers=headers,
+        )
+
+    if (
+        context is not None
+        and path.strip("/") == "api/host.pickDirectory"
+        and content_type.split(";", 1)[0].strip().lower() == "application/json"
+    ):
+        body = await upstream.read()
+        upstream.release()
+        try:
+            envelope = json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            envelope = None
+        if isinstance(envelope, dict):
+            result = envelope.get("result")
+            value = result.get("value") if isinstance(result, dict) else None
+            picked = value.get("path") if isinstance(value, dict) else None
+            if (
+                isinstance(picked, str)
+                and picked
+                and not _workspace_path_is_scoped(context, picked)
+            ):
+                return _rpc_error(
+                    envelope.get("rpcId"),
+                    code="workspace-forbidden",
+                    message="directory selection is restricted to this WanglabAI project",
+                    details={"path": picked},
+                )
+        headers["Cache-Control"] = "private, no-store"
+        headers["Content-Type"] = content_type
+        return Response(content=body, status_code=upstream.status, headers=headers)
+
+    if (
+        context is not None
+        and path.strip("/").startswith("api/session.")
+        and content_type.split(";", 1)[0].strip().lower() == "application/json"
+    ):
+        body = await upstream.read()
+        upstream.release()
+        rewritten = _rewrite_public_agent_preset_fields(body)
+        headers["Cache-Control"] = "private, no-store"
+        headers["Content-Type"] = content_type
+        return Response(
+            content=rewritten if rewritten is not None else body,
+            status_code=upstream.status,
+            headers=headers,
+        )
+
+    static_cache_control = _static_cache_control(path, upstream.status, content_type)
+    if static_cache_control is not None:
+        headers["Cache-Control"] = static_cache_control
+    elif _is_private_path(path, content_type):
+        headers["Cache-Control"] = "private, no-store"
+    return StreamingResponse(
+        upstream.content.iter_chunked(64 * 1024),
+        status_code=upstream.status,
+        headers=headers,
+        background=BackgroundTask(_release_response, upstream),
+    )
+
+
+async def _proxy_dsh_static_path(
+    request: Request,
+    user,
+    root: str,
+    path: str = "",
+) -> Response:
+    """Proxy one authenticated, chat-neutral DSH static resource."""
+
+    suffix = path.strip("/")
+    if root == "plugins" and not _is_static_plugin_bundle_path(f"plugins/{suffix}"):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="DSH static resource not found",
+        )
+    upstream_path = f"{root}/{suffix}" if suffix else root
+    return await _proxy_http(request, upstream_path, user)
+
+
+@router.api_route("/assets", methods=["GET", "HEAD"])
+@router.api_route("/assets/", methods=["GET", "HEAD"])
+@router.api_route("/assets/{path:path}", methods=["GET", "HEAD"])
+async def dsh_web_static_asset_proxy(
+    request: Request,
+    path: str = "",
+    user=Depends(get_verified_user),
+) -> Response:
+    return await _proxy_dsh_static_path(request, user, "assets", path)
+
+
+@router.api_route("/plugins", methods=["GET", "HEAD"])
+@router.api_route("/plugins/", methods=["GET", "HEAD"])
+@router.api_route("/plugins/{path:path}", methods=["GET", "HEAD"])
+async def dsh_web_static_plugin_proxy(
+    request: Request,
+    path: str = "",
+    user=Depends(get_verified_user),
+) -> Response:
+    return await _proxy_dsh_static_path(request, user, "plugins", path)
+
+
+@router.api_route("/manifest.webmanifest", methods=["GET", "HEAD"])
+@router.api_route("/favicon.svg", methods=["GET", "HEAD"])
+@router.api_route("/favicon.ico", methods=["GET", "HEAD"])
+@router.api_route("/apple-touch-icon.png", methods=["GET", "HEAD"])
+async def dsh_web_static_document_proxy(
+    request: Request,
+    user=Depends(get_verified_user),
+) -> Response:
+    return await _proxy_http(request, request.url.path.rsplit("/", 1)[-1], user)
+
+
+@router.api_route(
+    "/chats/{chat_id}",
+    methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+)
+@router.api_route(
+    "/chats/{chat_id}/",
+    methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+)
+async def dsh_web_chat_root(
+    request: Request,
+    chat_id: str,
+    user=Depends(get_verified_user),
+) -> Response:
+    context = _resolve_chat_context(user, chat_id, request)
+    return await _proxy_http(request, "", user, context=context)
+
+
+@router.api_route(
+    "/chats/{chat_id}/{path:path}",
+    methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+)
+async def dsh_web_chat_proxy(
+    request: Request,
+    chat_id: str,
+    path: str,
+    user=Depends(get_verified_user),
+) -> Response:
+    context = _resolve_chat_context(user, chat_id, request)
+    return await _proxy_http(request, path, user, context=context)
+
+
+async def _websocket_user(websocket: WebSocket):
+    token = websocket.cookies.get("token")
+    if not token:
+        return None
+    return await get_verified_user_by_token(token, websocket.app.state.redis)
+
+
+async def _client_to_upstream(
+    websocket: WebSocket,
+    upstream: aiohttp.ClientWebSocketResponse,
+    *,
+    session_id: Optional[str] = None,
+    context: Optional[DshChatContext] = None,
+) -> None:
+    while True:
+        message = await websocket.receive()
+        if message["type"] == "websocket.disconnect":
+            return
+        if message.get("text") is not None:
+            if session_id is not None and not _scoped_websocket_text_allowed(
+                message["text"], session_id, context=context
+            ):
+                # A chat-scoped socket must never be usable as a second route
+                # into another DSH session.  Close with a policy error instead
+                # of forwarding the frame and relying on the upstream filter.
+                await websocket.close(
+                    code=1008, reason="session is not bound to this chat"
+                )
+                return
+            await upstream.send_str(message["text"])
+        elif message.get("bytes") is not None:
+            await upstream.send_bytes(message["bytes"])
+
+
+def _scoped_websocket_text_allowed(
+    value: object,
+    session_id: str,
+    *,
+    context: Optional[DshChatContext] = None,
+) -> bool:
+    """Check an inbound JSON frame without changing a legal DSH envelope.
+
+    DSH's browser event sockets are downlinks, but keeping this guard in the
+    WangH proxy prevents an older/custom client from using the carrier to
+    address a different session. Frames with no explicit session identity are
+    left untouched because they are valid for stream-level protocol messages.
+    """
+
+    if not isinstance(value, str):
+        return False
+    try:
+        envelope = json.loads(value)
+    except (TypeError, json.JSONDecodeError):
+        return False
+    if not isinstance(envelope, dict):
+        return False
+    for key in ("payload", "params"):
+        payload = envelope.get(key)
+        if not isinstance(payload, dict):
+            continue
+        frame_session = payload.get("sessionId")
+        if frame_session is not None:
+            allowed = (
+                _scoped_session_allowed(context, frame_session)
+                if context is not None
+                else str(frame_session) == str(session_id)
+            )
+            if not allowed:
+                return False
+    return True
+
+
+async def _upstream_to_client(
+    websocket: WebSocket,
+    upstream: aiohttp.ClientWebSocketResponse,
+    *,
+    session_id: Optional[str] = None,
+    context: Optional[DshChatContext] = None,
+) -> None:
+    async for message in upstream:
+        if message.type == aiohttp.WSMsgType.TEXT:
+            if session_id is not None:
+                try:
+                    envelope = json.loads(message.data)
+                except (TypeError, json.JSONDecodeError):
+                    envelope = None
+                if isinstance(envelope, dict):
+                    payload = envelope.get("payload")
+                    frame_session = (
+                        payload.get("sessionId") if isinstance(payload, dict) else None
+                    )
+                    if frame_session is not None:
+                        allowed = (
+                            _scoped_session_allowed(context, frame_session)
+                            if context is not None
+                            else str(frame_session) == str(session_id)
+                        )
+                        if not allowed:
+                            continue
+            await websocket.send_text(message.data)
+        elif message.type == aiohttp.WSMsgType.BINARY:
+            await websocket.send_bytes(message.data)
+        elif message.type in {
+            aiohttp.WSMsgType.CLOSE,
+            aiohttp.WSMsgType.CLOSED,
+            aiohttp.WSMsgType.ERROR,
+        }:
+            return
+
+
+async def _proxy_websocket(
+    websocket: WebSocket,
+    path: str,
+    user,
+    *,
+    context: Optional[DshChatContext] = None,
+) -> None:
+    target = await _resolve_target(
+        websocket,
+        user,
+        context_id=context.terminal_context_id if context is not None else "default",
+    )
+    session = await _get_proxy_session()
+    url = _upstream_url(target, path, websocket.url.query)
+    url = re.sub(r"^http://", "ws://", url)
+    url = re.sub(r"^https://", "wss://", url)
+    offered = [
+        value.strip()
+        for value in websocket.headers.get("sec-websocket-protocol", "").split(",")
+        if value.strip()
+    ]
+    try:
+        upstream = await session.ws_connect(
+            url,
+            headers=target.headers,
+            protocols=offered,
+            autoclose=True,
+            autoping=True,
+            heartbeat=30,
+            max_msg_size=0,
+        )
+    except (aiohttp.ClientError, asyncio.TimeoutError) as error:
+        if target.direct:
+            invalidate_agent_runtime_route(
+                target.connection,
+                user_id=user.id,
+                policy_id=target.policy_id,
+                context_id=target.context_id,
+            )
+        log.info("DSH WebSocket upstream unavailable for user %s: %s", user.id, error)
+        await websocket.close(code=1013, reason="Conversation runtime is starting")
+        return
+
+    await websocket.accept(subprotocol=upstream.protocol or None)
+    tasks = {
+        asyncio.create_task(
+            _client_to_upstream(
+                websocket,
+                upstream,
+                session_id=context.harness_session_id if context is not None else None,
+                context=context,
+            )
+        ),
+        asyncio.create_task(
+            _upstream_to_client(
+                websocket,
+                upstream,
+                session_id=context.harness_session_id if context is not None else None,
+                context=context,
+            )
+        ),
+    }
+    try:
+        _, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+    finally:
+        await upstream.close()
+        try:
+            await websocket.close()
+        except RuntimeError:
+            pass
+
+
+@router.websocket("/chats/{chat_id}/{path:path}")
+async def dsh_websocket_chat_proxy(
+    websocket: WebSocket,
+    chat_id: str,
+    path: str,
+) -> None:
+    user = await _websocket_user(websocket)
+    if user is None:
+        await websocket.close(code=4401, reason="Not authenticated")
+        return
+    try:
+        context = _resolve_chat_context(user, chat_id)
+    except HTTPException as error:
+        await websocket.close(
+            code=4404 if error.status_code == 404 else 4409,
+            reason=str(error.detail),
+        )
+        return
+    await _proxy_websocket(websocket, path, user, context=context)
+
+
+__all__ = [
+    "DSH_WEB_BASE_PATH",
+    "DSH_STATIC_BASE_PATH",
+    "close_dsh_web_proxy_sessions",
+    "rewrite_dsh_html",
+    "router",
+]

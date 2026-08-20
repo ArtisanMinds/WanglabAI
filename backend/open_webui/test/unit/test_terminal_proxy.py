@@ -1,6 +1,5 @@
 import asyncio
 import importlib.util
-import json
 import sys
 import types
 from pathlib import Path
@@ -9,18 +8,15 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from starlette.requests import Request
 
+from open_webui.utils.legacy_api import is_removed_api_path
+
 
 def _load_terminal_module():
-    async def get_verified_user():
-        return None
-
     class Groups:
         @staticmethod
         def get_groups_by_member_id(_user_id):
             return []
 
-    auth = types.ModuleType("open_webui.utils.auth")
-    auth.get_verified_user = get_verified_user
     access_control = types.ModuleType("open_webui.utils.access_control")
     access_control.has_connection_access = lambda *_args: True
     groups = types.ModuleType("open_webui.models.groups")
@@ -36,7 +32,6 @@ def _load_terminal_module():
     with patch.dict(
         sys.modules,
         {
-            auth.__name__: auth,
             access_control.__name__: access_control,
             groups.__name__: groups,
         },
@@ -53,6 +48,7 @@ def _request(
     *,
     method: str = "GET",
     connections: list[dict] | None = None,
+    query_string: bytes = b"",
 ) -> Request:
     return Request(
         {
@@ -62,7 +58,7 @@ def _request(
             "scheme": "http",
             "path": "/",
             "raw_path": b"/",
-            "query_string": b"",
+            "query_string": query_string,
             "headers": headers,
             "client": ("127.0.0.1", 1234),
             "server": ("test", 80),
@@ -77,7 +73,63 @@ def _request(
     )
 
 
-def test_regular_terminal_headers_preserve_session_and_verified_user():
+def _agent_connection(**overrides):
+    return {
+        "id": "terminal-a",
+        "url": "http://terminal.internal",
+        "enabled": True,
+        "auth_type": "bearer",
+        "key": "private-terminal-key",
+        "config": {"agent_policy_enabled": True},
+        **overrides,
+    }
+
+
+def test_terminal_module_has_no_public_router():
+    assert not hasattr(terminals, "router")
+
+    main_source = (Path(__file__).parents[2] / "main.py").read_text()
+    assert "include_router(terminals.router" not in main_source
+    assert 'prefix="/api/v1/terminals"' not in main_source
+
+
+def test_removed_capability_paths_are_tombstoned_before_spa_fallback():
+    for path in (
+        "/api/v1/terminals",
+        "/api/v1/terminals/terminal-a/files/list",
+        "/api/v1/configs/terminal_servers",
+        "/api/v1/configs/tool_servers/verify",
+        "/api/v1/tools",
+        "/api/v1/functions/function-a",
+        "/api/v1/prompts",
+        "/api/v1/skills/skill-a",
+    ):
+        assert is_removed_api_path(path) is True
+
+    assert is_removed_api_path("/api/v1/wanglab/dsh/chats/chat-a/") is False
+    assert is_removed_api_path("/api/v1/wanglab/agents/workspace/list") is False
+
+
+def test_internal_gateway_has_an_explicit_workspace_path_allowlist():
+    assert terminals._normalize_workspace_path("//files//list") == "files/list"
+    assert terminals._normalize_workspace_path("workspace/status") == "workspace/status"
+
+    for path in (
+        "api/terminals",
+        "api/v1/policies",
+        "p/default/files/list",
+        "health",
+        "../files/list",
+    ):
+        try:
+            terminals._normalize_workspace_path(path)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"legacy Terminal path was accepted: {path}")
+
+
+def test_regular_terminal_headers_remove_browser_credentials_and_identity():
     request = _request(
         [
             (b"host", b"webui.test"),
@@ -127,10 +179,7 @@ def test_agent_terminal_headers_use_server_derived_workspace_identity():
         headers = terminals._upstream_headers(
             request,
             "verified-user",
-            {
-                "auth_type": "bearer",
-                "config": {"agent_policy_enabled": True},
-            },
+            _agent_connection(),
         )
 
     workspace_headers.assert_called_once_with(
@@ -142,36 +191,6 @@ def test_agent_terminal_headers_use_server_derived_workspace_identity():
     assert headers["X-User-Id"] == "full-sha256"
     assert headers["X-Workspace-Id"] == "full-sha256"
     assert "x-agent-cpu-cores" not in headers
-
-
-def test_session_agent_headers_keep_authenticated_identity():
-    request = _request([(b"x-agent-run-id", b"run-1")])
-    workspace = {
-        "X-User-Id": "verified-user",
-        "X-Workspace-Id": "full-sha256",
-    }
-
-    agent_workspace = types.ModuleType("open_webui.utils.agent_workspace")
-    workspace_headers = MagicMock(return_value=workspace)
-    agent_workspace.workspace_headers = workspace_headers
-    with patch.dict(sys.modules, {agent_workspace.__name__: agent_workspace}):
-        headers = terminals._upstream_headers(
-            request,
-            "verified-user",
-            {
-                "auth_type": "session",
-                "config": {"agent_policy_enabled": True},
-            },
-        )
-
-    workspace_headers.assert_called_once_with(
-        "verified-user",
-        identity_user_id="verified-user",
-        session_id=None,
-        context_id="default",
-    )
-    assert headers["X-User-Id"] == "verified-user"
-    assert headers["X-Workspace-Id"] == "full-sha256"
 
 
 def test_streamed_response_releases_upstream_synchronously():
@@ -190,114 +209,34 @@ def test_streamed_response_releases_upstream_synchronously():
     response.release.assert_called_once_with()
 
 
-def test_terminal_http_session_is_reused():
+def test_terminal_http_session_is_reused_and_closed():
     session = MagicMock()
     session.closed = False
+    session.close = AsyncMock()
 
-    async def get_twice():
+    async def exercise_pool():
         terminals._terminal_http_session = session
         first = await terminals._get_terminal_http_session()
         second = await terminals._get_terminal_http_session()
+        await terminals.close_terminal_proxy_sessions()
         return first, second
 
-    try:
-        first, second = asyncio.run(get_twice())
-    finally:
-        terminals._terminal_http_session = None
-
+    first, second = asyncio.run(exercise_pool())
     assert first is session
     assert second is session
+    session.close.assert_awaited_once_with()
+    assert terminals._terminal_http_session is None
 
 
-def test_terminal_management_paths_are_not_user_proxy_paths():
-    assert terminals._is_terminal_management_path("api/v1/policies") is True
-    assert terminals._is_terminal_management_path("/api//v1/terminals/refresh") is True
-    assert terminals._is_terminal_management_path("p/unlimited/files/list") is True
-    assert terminals._is_terminal_management_path("api/config") is False
-    assert terminals._is_terminal_management_path("files/list") is False
-
-
-def test_signed_terminal_session_is_bound_to_server_and_user():
-    session_id = terminals._new_terminal_session_id("terminal-a", "user-a")
-
-    assert terminals._owns_terminal_session(session_id, "terminal-a", "user-a") is True
-    assert terminals._owns_terminal_session(session_id, "terminal-b", "user-a") is False
-    assert terminals._owns_terminal_session(session_id, "terminal-a", "user-b") is False
-    assert (
-        terminals._owns_terminal_session("legacy-session", "terminal-a", "user-a")
-        is False
-    )
-
-
-def test_rewritten_terminal_response_headers_drop_stale_content_length():
-    headers = {
-        "Content-Type": "application/json",
-        "Content-Length": "999",
-        "ETag": '"upstream"',
-        "Connection": "keep-alive",
-    }
-
-    filtered = terminals._rewritten_response_headers(headers)
-
-    assert filtered == {"Content-Type": "application/json", "ETag": '"upstream"'}
-
-
-def test_agent_default_only_selects_policy_enabled_terminal():
-    request = SimpleNamespace(
-        app=SimpleNamespace(
-            state=SimpleNamespace(
-                config=SimpleNamespace(
-                    TERMINAL_SERVER_CONNECTIONS=[
-                        {
-                            "id": "regular",
-                            "url": "http://regular",
-                            "enabled": True,
-                            "config": {},
-                        },
-                        {
-                            "id": "agent-a",
-                            "url": "http://agent-a",
-                            "enabled": True,
-                            "config": {"agent_policy_enabled": True},
-                        },
-                        {
-                            "id": "agent-b",
-                            "url": "http://agent-b",
-                            "enabled": True,
-                            "config": {"agent_policy_enabled": True},
-                        },
-                    ]
-                )
-            )
-        )
-    )
-    user = SimpleNamespace(id="user-a")
-
-    with patch.object(terminals, "AGENT_DEFAULT_TERMINAL_ID", "regular"):
-        result = asyncio.run(terminals.list_terminal_servers(request, user))
-    defaults = [item["id"] for item in result if item["agent_default"]]
-    assert defaults == ["agent-a"]
-
-    with patch.object(terminals, "AGENT_DEFAULT_TERMINAL_ID", "agent-b"):
-        result = asyncio.run(terminals.list_terminal_servers(request, user))
-    defaults = [item["id"] for item in result if item["agent_default"]]
-    assert defaults == ["agent-b"]
-
-
-def test_disabled_terminal_connection_returns_not_found_without_proxying():
-    connection = {
-        "id": "terminal-a",
-        "url": "http://terminal.internal",
-        "enabled": False,
-    }
-    request = _request([], connections=[connection])
+def test_non_agent_terminal_connection_is_never_proxied():
+    request = _request([], connections=[_agent_connection(config={})])
 
     with patch.object(
         terminals, "_get_terminal_http_session", new=AsyncMock()
     ) as upstream:
         response = asyncio.run(
             terminals.proxy_terminal(
-                "terminal-a", "health", request, SimpleNamespace(id="user-a")
+                "terminal-a", "files/list", request, SimpleNamespace(id="user-a")
             )
         )
 
@@ -305,14 +244,8 @@ def test_disabled_terminal_connection_returns_not_found_without_proxying():
     upstream.assert_not_awaited()
 
 
-def test_terminal_management_api_is_not_proxied():
-    connection = {
-        "id": "terminal-a",
-        "url": "http://terminal.internal",
-        "enabled": True,
-        "auth_type": "bearer",
-    }
-    request = _request([], connections=[connection])
+def test_disallowed_terminal_path_is_rejected_before_upstream_access():
+    request = _request([], connections=[_agent_connection()])
 
     with patch.object(
         terminals, "_get_terminal_http_session", new=AsyncMock()
@@ -330,98 +263,64 @@ def test_terminal_management_api_is_not_proxied():
     upstream.assert_not_awaited()
 
 
-def test_http_terminal_session_is_not_accessible_to_another_user():
-    connection = {
-        "id": "terminal-a",
-        "url": "http://terminal.internal",
-        "enabled": True,
-        "auth_type": "bearer",
-    }
-    foreign_session = terminals._new_terminal_session_id("terminal-a", "user-b")
-
-    for method in ("GET", "DELETE"):
-        request = _request([], method=method, connections=[connection])
-        with patch.object(
-            terminals, "_get_terminal_http_session", new=AsyncMock()
-        ) as upstream:
-            response = asyncio.run(
-                terminals.proxy_terminal(
-                    "terminal-a",
-                    f"api/terminals/{foreign_session}",
-                    request,
-                    SimpleNamespace(id="user-a"),
-                )
-            )
-
-        assert response.status_code == 404
-        upstream.assert_not_awaited()
-
-
-def test_terminal_list_only_returns_sessions_owned_by_current_user():
-    connection = {
-        "id": "terminal-a",
-        "url": "http://terminal.internal",
-        "enabled": True,
-        "auth_type": "bearer",
-        "key": "internal-key",
-    }
-    owned = terminals._new_terminal_session_id("terminal-a", "user-a")
-    foreign = terminals._new_terminal_session_id("terminal-a", "user-b")
+def test_allowlisted_workspace_request_uses_internal_agent_route_and_key():
+    connection = _agent_connection()
+    request = _request(
+        [(b"x-user-id", b"forged-user")],
+        connections=[connection],
+        query_string=b"directory=%2Fhome%2Fuser%2Fworkspace",
+    )
     upstream_response = SimpleNamespace(
         status=200,
-        headers={"Content-Type": "application/json", "Content-Length": "999"},
-        read=AsyncMock(
-            return_value=json.dumps(
-                [{"id": owned}, {"id": foreign}, {"id": "legacy-session"}]
-            ).encode()
-        ),
+        headers={"Content-Type": "application/json"},
+        content=SimpleNamespace(iter_chunked=lambda _size: _empty_chunks()),
         release=MagicMock(),
     )
     session = SimpleNamespace(request=AsyncMock(return_value=upstream_response))
-    request = _request([], connections=[connection])
 
-    with patch.object(
+    class AgentTerminalPolicyError(RuntimeError):
+        pass
+
+    async def ensure_agent_terminal_policy(_connection):
+        return None
+
+    agent_terminal = types.ModuleType("open_webui.utils.agent_terminal")
+    agent_terminal.AgentTerminalPolicyError = AgentTerminalPolicyError
+    agent_terminal.ensure_agent_terminal_policy = ensure_agent_terminal_policy
+    agent_workspace = types.ModuleType("open_webui.utils.agent_workspace")
+    agent_workspace.agent_terminal_base_url = lambda _connection: "http://agent.internal"
+    agent_workspace.workspace_headers = lambda *_args, **_kwargs: {
+        "X-User-Id": "derived-user",
+        "X-Workspace-Id": "derived-workspace",
+    }
+
+    with patch.dict(
+        sys.modules,
+        {
+            agent_terminal.__name__: agent_terminal,
+            agent_workspace.__name__: agent_workspace,
+        },
+    ), patch.object(
         terminals,
         "_get_terminal_http_session",
         new=AsyncMock(return_value=session),
     ):
         response = asyncio.run(
             terminals.proxy_terminal(
-                "terminal-a",
-                "api/terminals",
-                request,
-                SimpleNamespace(id="user-a"),
+                "terminal-a", "files/list", request, SimpleNamespace(id="user-a")
             )
         )
 
     assert response.status_code == 200
-    assert json.loads(response.body) == [{"id": owned}]
-    assert int(response.headers["content-length"]) == len(response.body)
-    assert response.headers["content-length"] != "999"
+    session.request.assert_awaited_once()
+    kwargs = session.request.await_args.kwargs
+    assert kwargs["url"] == (
+        "http://agent.internal/files/list?directory=%2Fhome%2Fuser%2Fworkspace"
+    )
+    assert kwargs["headers"]["Authorization"] == "Bearer private-terminal-key"
+    assert kwargs["headers"]["X-User-Id"] == "derived-user"
 
 
-def test_websocket_terminal_session_is_not_accessible_to_another_user():
-    ws = SimpleNamespace(accept=AsyncMock(), close=AsyncMock())
-    user = SimpleNamespace(id="user-a")
-    connection = {
-        "id": "terminal-a",
-        "url": "http://terminal.internal",
-        "enabled": True,
-        "auth_type": "bearer",
-    }
-    foreign_session = terminals._new_terminal_session_id("terminal-a", "user-b")
-
-    with (
-        patch.object(
-            terminals,
-            "_resolve_authenticated_connection",
-            new=AsyncMock(return_value=(user, connection, {})),
-        ),
-        patch.object(
-            terminals, "_get_terminal_ws_session", new=AsyncMock()
-        ) as upstream,
-    ):
-        asyncio.run(terminals.ws_terminal(ws, "terminal-a", foreign_session))
-
-    ws.close.assert_awaited_once_with(code=4004, reason="Terminal session not found")
-    upstream.assert_not_awaited()
+async def _empty_chunks():
+    if False:
+        yield b""

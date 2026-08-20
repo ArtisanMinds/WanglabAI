@@ -4,7 +4,10 @@ import os
 
 os.environ.setdefault("ENABLE_DB_MIGRATIONS", "False")
 
-from open_webui.routers.anthropic import _anthropic_stream_to_openai
+from open_webui.routers.anthropic import (
+    _anthropic_response_to_openai,
+    _anthropic_stream_to_openai,
+)
 from open_webui.routers.gemini import (
     _gemini_response_to_openai,
     _gemini_stream_to_openai,
@@ -100,6 +103,64 @@ def test_anthropic_message_stop_emits_done():
     assert payloads[-1]["choices"][0]["finish_reason"] == "stop"
 
 
+def test_anthropic_usage_is_disjoint_and_does_not_invent_total():
+    chunks = _collect(
+        _anthropic_stream_to_openai,
+        [
+            {
+                "type": "message_start",
+                "message": {
+                    "usage": {
+                        "input_tokens": 7,
+                        "cache_read_input_tokens": 11,
+                        "cache_creation_input_tokens": 3,
+                    }
+                },
+            },
+            {
+                "type": "message_delta",
+                "delta": {"stop_reason": "end_turn"},
+                "usage": {"output_tokens": 5},
+            },
+            {"type": "message_stop"},
+        ],
+    )
+    payloads, done = _payloads(chunks)
+    usage = next(payload["usage"] for payload in payloads if payload.get("usage"))
+
+    assert done is True
+    assert usage["input_tokens"] == 21
+    assert usage["uncached_input_tokens"] == 7
+    assert usage["cache_read_tokens"] == 11
+    assert usage["cache_write_tokens"] == 3
+    assert usage["output_tokens"] == 5
+    assert usage["provider_usage"] == {
+        "input_tokens": 7,
+        "cache_read_input_tokens": 11,
+        "cache_creation_input_tokens": 3,
+        "output_tokens": 5,
+    }
+    assert "total_tokens" not in usage
+
+    response = _anthropic_response_to_openai(
+        {
+            "id": "msg-1",
+            "content": [{"type": "text", "text": "answer"}],
+            "stop_reason": "end_turn",
+            "usage": {
+                "input_tokens": 7,
+                "cache_read_input_tokens": 11,
+                "cache_creation_input_tokens": 3,
+                "output_tokens": 5,
+            },
+        },
+        "test-model",
+    )
+    assert response["usage"]["input_tokens"] == 21
+    assert response["usage"]["uncached_input_tokens"] == 7
+    assert "total_tokens" not in response["usage"]
+
+
 def test_gemini_requires_explicit_finish_reason_before_done():
     chunks = _collect(
         _gemini_stream_to_openai,
@@ -167,6 +228,51 @@ def test_gemini_explicit_finish_reason_emits_done_and_preserves_semantics():
     assert done is True
     assert not any("error" in payload for payload in payloads)
     assert payloads[-1]["choices"][0]["finish_reason"] == "length"
+
+
+def test_gemini_stream_keeps_reasoning_separate_and_does_not_invent_total():
+    chunks = _collect(
+        _gemini_stream_to_openai,
+        [
+            {
+                "candidates": [{"finishReason": "STOP"}],
+                "usageMetadata": {
+                    "promptTokenCount": 50,
+                    "candidatesTokenCount": 10,
+                    "thoughtsTokenCount": 5,
+                    "cachedContentTokenCount": 30,
+                },
+            }
+        ],
+    )
+    payloads, done = _payloads(chunks)
+    usage = next(payload["usage"] for payload in payloads if payload.get("usage"))
+
+    assert done is True
+    assert usage["prompt_tokens"] == 50
+    assert usage["completion_tokens"] == 10
+    assert usage["completion_tokens_details"]["reasoning_tokens"] == 5
+    assert "total_tokens" not in usage
+
+
+def test_gemini_response_does_not_invent_total_tokens():
+    response = _gemini_response_to_openai(
+        {
+            "candidates": [{"content": {"parts": [{"text": "answer"}]}}],
+            "usageMetadata": {
+                "promptTokenCount": 50,
+                "candidatesTokenCount": 10,
+                "thoughtsTokenCount": 5,
+            },
+        },
+        "test-model",
+    )
+
+    assert response["usage"]["completion_tokens"] == 10
+    assert response["usage"]["completion_tokens_details"] == {
+        "reasoning_tokens": 5
+    }
+    assert "total_tokens" not in response["usage"]
 
 
 def test_gemini_missing_tool_id_is_deterministic():

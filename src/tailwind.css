@@ -1,4 +1,12 @@
-@import 'tailwindcss';
+/*
+ * Tailwind v4 otherwise walks the repository root while discovering sources.
+ * The candidate deployment bind-mounts root-owned workspace state under
+ * `.candidate-data`; scanning that runtime tree makes a host build fail with
+ * EACCES and needlessly couples asset compilation to workspace permissions.
+ * Keep source discovery explicit and limited to this frontend tree.
+ */
+@import 'tailwindcss' source(none);
+@source './';
 
 @config '../tailwind.config.js';
 

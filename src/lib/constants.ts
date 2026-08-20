@@ -8,104 +8,32 @@ export const WEBUI_BASE_URL = browser ? (dev ? `http://${WEBUI_HOSTNAME}` : ``) 
 export const WEBUI_API_BASE_URL = `${WEBUI_BASE_URL}/api/v1`;
 
 export const OPENAI_API_BASE_URL = `${WEBUI_BASE_URL}/openai`;
-export const RETRIEVAL_API_BASE_URL = `${WEBUI_BASE_URL}/api/v1/retrieval`;
 
 export const WEBUI_VERSION = APP_VERSION;
 export const WEBUI_BUILD_HASH = APP_BUILD_HASH;
-export const SUPPORTED_FILE_TYPE = [
-	'application/pdf',
-	'text/plain',
-	'text/csv',
-	'text/xml',
-	'text/html',
-	'text/x-python',
-	'text/css',
-	'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-	'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-	'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-	'application/octet-stream',
-	'application/x-javascript',
-	'text/markdown',
-	'audio/mpeg',
-	'audio/wav',
-	'audio/ogg',
-	'audio/x-m4a'
-];
-
-export const SUPPORTED_FILE_EXTENSIONS = [
-	'md',
-	'rst',
-	'go',
-	'py',
-	'java',
-	'sh',
-	'bat',
-	'ps1',
-	'cmd',
-	'js',
-	'ts',
-	'css',
-	'cpp',
-	'hpp',
-	'h',
-	'c',
-	'cs',
-	'htm',
-	'html',
-	'sql',
-	'log',
-	'ini',
-	'pl',
-	'pm',
-	'r',
-	'dart',
-	'dockerfile',
-	'env',
-	'php',
-	'hs',
-	'hsc',
-	'lua',
-	'nginxconf',
-	'conf',
-	'm',
-	'mm',
-	'plsql',
-	'perl',
-	'rb',
-	'rs',
-	'db2',
-	'scala',
-	'bash',
-	'swift',
-	'vue',
-	'svelte',
-	'docx',
-	'pdf',
-	'csv',
-	'txt',
-	'xlsx',
-	'pptx',
-	'json',
-	'yaml',
-	'yml',
-	'toml',
-	'jsx',
-	'tsx',
-	'lhs'
-];
 
 export const DEFAULT_CAPABILITIES = {
 	text: true,
 	vision: true,
 	file_upload: true,
-	web_search: true,
 	is_image_model: false,
-	code_interpreter: true,
 	citations: true,
 	status_updates: true,
-	usage: undefined,
-	builtin_tools: true
+	usage: undefined
 };
+
+/** Legacy model fields removed from OpenWebUI model metadata.
+ * DSH owns reasoning levels and validates them against its upstream catalog.
+ */
+export const LEGACY_REASONING_FIELDS = [
+	'reasoning_effort',
+	'reasoning_tags',
+	'reasoningEfforts',
+	'defaultEffort',
+	'thinking_modes',
+	'thinking_default',
+	'thinkingBudgets'
+] as const;
 
 export const PASTED_TEXT_CHARACTER_LIMIT = 1000;
 

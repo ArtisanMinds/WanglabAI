@@ -23,14 +23,6 @@
 			label: $i18n.t('Image Generation'),
 			description: $i18n.t('Supports image generation')
 		},
-		web_search: {
-			label: $i18n.t('Web Search'),
-			description: $i18n.t('Supports web search')
-		},
-		code_interpreter: {
-			label: $i18n.t('Code Interpreter'),
-			description: $i18n.t('Supports code execution')
-		},
 		citations: {
 			label: $i18n.t('Citations'),
 			description: $i18n.t('Displays citations in the response')
@@ -38,25 +30,25 @@
 	};
 
 	// Always-on capabilities, hidden from UI
-	const alwaysOnCapabilities = ['usage', 'status_updates', 'builtin_tools'];
+	const alwaysOnCapabilities = ['usage', 'status_updates'];
 
 	export let capabilities: {
 		text?: boolean;
 		vision?: boolean;
 		file_upload?: boolean;
-		web_search?: boolean;
 		is_image_model?: boolean;
-		code_interpreter?: boolean;
 		usage?: boolean;
 		citations?: boolean;
 		status_updates?: boolean;
-		builtin_tools?: boolean;
 	} = {};
 
 	// Force always-on capabilities to true
 	$: {
 		for (const cap of alwaysOnCapabilities) {
 			capabilities[cap] = true;
+		}
+		if (capabilities.is_image_model !== true) {
+			capabilities.file_upload = true;
 		}
 	}
 
@@ -72,6 +64,7 @@
 			<div class=" flex items-center gap-2 mr-3">
 				<Checkbox
 					state={capabilities[capability] ? 'checked' : 'unchecked'}
+					disabled={capability === 'file_upload' && capabilities.is_image_model !== true}
 					on:change={(e) => {
 						capabilities[capability] = e.detail === 'checked';
 					}}

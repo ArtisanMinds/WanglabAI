@@ -5,8 +5,7 @@
 	import { flyAndScale } from '$lib/utils/transitions';
 	import { createEventDispatcher, onMount, getContext, tick } from 'svelte';
 
-	import { user, models, mobile, settings, config } from '$lib/stores';
-	import { getModels } from '$lib/apis';
+	import { user, mobile, settings } from '$lib/stores';
 
 	import ChevronDown from '$lib/components/icons/ChevronDown.svelte';
 	import Check from '$lib/components/icons/Check.svelte';
@@ -239,18 +238,10 @@
 	>
 		<div
 			class="flex w-full text-left px-0.5 bg-transparent truncate {triggerClassName} justify-between {($settings?.highContrastMode ??
-			false)
-				? 'dark:placeholder-gray-100 placeholder-gray-800'
-				: 'placeholder-gray-400'}"
+				false)
+					? 'dark:placeholder-gray-100 placeholder-gray-800'
+					: 'placeholder-gray-400'}"
 			role="presentation"
-			on:mouseenter={async () => {
-				models.set(
-					await getModels(
-						localStorage.token,
-						$config?.features?.enable_direct_connections && ($settings?.directConnections ?? null)
-					)
-				);
-			}}
 		>
 			{#if selectedModel}
 				{selectedModel.label}

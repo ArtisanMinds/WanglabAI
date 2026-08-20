@@ -28,7 +28,7 @@
 		{#if files.length > 0}
 			<div class="flex items-center gap-1 shrink-0">
 				{#each files as file}
-					{#if file.type === 'image' || (file?.content_type ?? '').startsWith('image/')}
+						{#if file.type === 'image' || (file?.content_type ?? '').startsWith('image/')}
 						{@const fileUrl =
 							file.url?.startsWith('data') || file.url?.startsWith('http')
 								? file.url

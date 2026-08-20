@@ -1,14 +1,16 @@
-type ShortcutRegistry = {
-	[key in Shortcut]?: {
-		name: string;
-		keys: string[];
-		category: string;
-		tooltip?: string;
-		setting?: {
-			id: string;
-			value: any;
-		};
+export type ShortcutDefinition = {
+	name: string;
+	keys: string[];
+	category: string;
+	tooltip?: string;
+	setting?: {
+		id: string;
+		value: unknown;
 	};
+};
+
+type ShortcutRegistry = {
+	[key in Shortcut]?: ShortcutDefinition;
 };
 
 export enum Shortcut {
@@ -28,8 +30,6 @@ export enum Shortcut {
 	FOCUS_INPUT = 'focusInput',
 	PREVENT_FILE_CREATION = 'preventFileCreation',
 	NAVIGATE_PROMPT_HISTORY_UP = 'navigatePromptHistoryUp',
-	ATTACH_FILE = 'attachFile',
-	ADD_PROMPT = 'addPrompt',
 	TALK_TO_MODEL = 'talkToModel',
 
 	//Message
@@ -95,16 +95,6 @@ export const shortcuts: ShortcutRegistry = {
 		keys: ['mod', 'shift', 'V'],
 		category: 'Input',
 		tooltip: 'Only active when "Paste Large Text as File" setting is toggled on.'
-	},
-	[Shortcut.ATTACH_FILE]: {
-		name: 'Attach File From Knowledge',
-		keys: ['#'],
-		category: 'Input'
-	},
-	[Shortcut.ADD_PROMPT]: {
-		name: 'Add Custom Prompt',
-		keys: ['/'],
-		category: 'Input'
 	},
 	[Shortcut.TALK_TO_MODEL]: {
 		name: 'Talk to Model',

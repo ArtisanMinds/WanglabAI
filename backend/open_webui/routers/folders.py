@@ -1,11 +1,6 @@
 import logging
-import os
-import shutil
-import uuid
-from pathlib import Path
 from typing import Optional
 from pydantic import BaseModel
-import mimetypes
 
 
 from open_webui.models.folders import (
@@ -16,26 +11,34 @@ from open_webui.models.folders import (
     Folders,
 )
 from open_webui.models.chats import Chats
-from open_webui.models.files import Files
-
-
-from open_webui.config import UPLOAD_DIR
 from open_webui.constants import ERROR_MESSAGES
 from open_webui.internal.db import get_session
 from sqlalchemy.orm import Session
 
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status, Request
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi import APIRouter, Depends, HTTPException, status, Request
 
 
-from open_webui.utils.auth import get_admin_user, get_verified_user
+from open_webui.utils.auth import get_verified_user
 from open_webui.utils.access_control import has_permission
 
 log = logging.getLogger(__name__)
 
 
 router = APIRouter()
+
+
+def _without_legacy_files(folder: FolderModel) -> FolderModel:
+    data = dict(folder.data or {})
+    data.pop("files", None)
+    return FolderModel(**{**folder.model_dump(), "data": data or None})
+
+
+def _strip_legacy_files(form_data: FolderForm | FolderUpdateForm):
+    if form_data.data is not None:
+        form_data.data = dict(form_data.data)
+        form_data.data.pop("files", None)
+    return form_data
 
 
 ############################
@@ -78,24 +81,6 @@ async def get_folders(
                 folder.id, user.id, None, db=db
             )
 
-        if folder.data:
-            if "files" in folder.data:
-                valid_files = []
-                for file in folder.data["files"]:
-
-                    if file.get("type") == "file":
-                        if Files.check_access_by_user_id(
-                            file.get("id"), user.id, "read", db=db
-                        ):
-                            valid_files.append(file)
-                    else:
-                        valid_files.append(file)
-
-                folder.data["files"] = valid_files
-                Folders.update_folder_by_id_and_user_id(
-                    folder.id, user.id, FolderUpdateForm(data=folder.data), db=db
-                )
-
         folder_list.append(FolderNameIdResponse(**folder.model_dump()))
 
     return folder_list
@@ -112,6 +97,7 @@ def create_folder(
     user=Depends(get_verified_user),
     db: Session = Depends(get_session),
 ):
+    form_data = _strip_legacy_files(form_data)
     folder = Folders.get_folder_by_parent_id_and_user_id_and_name(
         form_data.parent_id, user.id, form_data.name, db=db
     )
@@ -147,7 +133,7 @@ async def get_folder_by_id(
 ):
     folder = Folders.get_folder_by_id_and_user_id(id, user.id, db=db)
     if folder:
-        return folder
+        return _without_legacy_files(folder)
     else:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -167,6 +153,7 @@ async def update_folder_name_by_id(
     user=Depends(get_verified_user),
     db: Session = Depends(get_session),
 ):
+    form_data = _strip_legacy_files(form_data)
     folder = Folders.get_folder_by_id_and_user_id(id, user.id, db=db)
     if folder:
 

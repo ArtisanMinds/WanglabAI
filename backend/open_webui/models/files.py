@@ -131,7 +131,7 @@ class FilesTable:
             file_data = form_data.model_dump()
 
             # Sanitize meta to remove non-JSON-serializable objects
-            # (e.g. callable tool functions, MCP client instances from middleware)
+            # (e.g. callable tool functions or provider objects from middleware)
             if file_data.get("meta"):
                 file_data["meta"] = sanitize_metadata(file_data["meta"])
 

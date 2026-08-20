@@ -1,0 +1,3 @@
+name: Wanglab Harness
+description: 基于 DSH 的完整 Agent，支持文件、Shell、搜索、Skills、计划、目标、子代理、工作流与上下文压缩。
+order: 0

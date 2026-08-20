@@ -5,7 +5,6 @@
 
 	import { getChatList } from '$lib/apis/chats';
 	import {
-		config,
 		user,
 		models as availableModels,
 		selectedFolder,
@@ -16,7 +15,6 @@
 	import { sanitizeResponseContent } from '$lib/utils';
 	import { WEBUI_API_BASE_URL } from '$lib/constants';
 
-	import Suggestions from './Suggestions.svelte';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import MessageInput from './MessageInput.svelte';
 	import FolderPlaceholder from './Placeholder/FolderPlaceholder.svelte';
@@ -24,19 +22,6 @@
 
 	const dispatch = createEventDispatcher();
 	const i18n = getContext('i18n');
-
-	type ThinkingMode =
-		| 'flash'
-		| 'chat'
-		| 'none'
-		| 'instant'
-		| 'think'
-		| 'search'
-		| 'low'
-		| 'medium'
-		| 'high'
-		| 'xhigh'
-		| 'max';
 
 	export let createMessagePair: ((prompt: string) => void) | undefined;
 	export let stopResponse: (() => void) | undefined;
@@ -46,15 +31,7 @@
 	export let prompt = '';
 	export let files: unknown[] = [];
 	export let messageInput = null;
-	export let selectedToolIds: string[] = [];
-	export let selectedFilterIds: string[] = [];
-	export let showCommands = false;
-	export let codeInterpreterEnabled = false;
-	export let webSearchEnabled = false;
-	export let reasoningEffort: ThinkingMode = 'instant';
-	export let onSelect: (event: unknown) => void = () => {};
 	export let onChange: (event: unknown) => void = () => {};
-	export let toolServers: unknown[] = [];
 	export let dragged = false;
 
 	let models: Model[] = [];
@@ -176,14 +153,7 @@
 					bind:files
 					bind:prompt
 					bind:autoScroll
-					bind:reasoningEffort
-					bind:selectedToolIds
-					bind:selectedFilterIds
-					bind:codeInterpreterEnabled
-					bind:webSearchEnabled
-					bind:showCommands
 					bind:dragged
-					{toolServers}
 					{stopResponse}
 					{createMessagePair}
 					placeholder={$i18n.t('How can I help you today?')}
@@ -202,18 +172,6 @@
 			in:fade={{ duration: 200, delay: 200 }}
 		>
 			<FolderPlaceholder folder={$selectedFolder} />
-		</div>
-	{:else}
-		<div class="mx-auto max-w-2xl font-primary mt-2" in:fade={{ duration: 200, delay: 200 }}>
-			<div class="mx-5">
-				<Suggestions
-					suggestionPrompts={selectedModel?.info?.meta?.suggestion_prompts ??
-						$config?.default_prompt_suggestions ??
-						[]}
-					inputValue={prompt}
-					{onSelect}
-				/>
-			</div>
 		</div>
 	{/if}
 </div>

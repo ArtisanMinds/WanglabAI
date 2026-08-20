@@ -46,8 +46,6 @@ dependencies = [
     "asgiref==3.11.1",
 
     "tiktoken",
-    "mcp==1.26.0",
-
     "openai",
     "anthropic",
     "google-genai==1.66.0",

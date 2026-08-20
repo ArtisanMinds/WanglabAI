@@ -1,8 +1,7 @@
 <script lang="ts">
-	import { config, models, settings, user } from '$lib/stores';
-	import { createEventDispatcher, onMount, onDestroy, getContext } from 'svelte';
+	import { config, settings } from '$lib/stores';
+	import { createEventDispatcher, onMount, getContext } from 'svelte';
 	import { toast } from 'svelte-sonner';
-	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import { updateUserInfo } from '$lib/apis/users';
 	import { getUserPosition } from '$lib/utils';
 	import { setTextScale } from '$lib/utils/text-scale';
@@ -10,7 +9,6 @@
 	import Minus from '$lib/components/icons/Minus.svelte';
 	import Plus from '$lib/components/icons/Plus.svelte';
 	import Switch from '$lib/components/common/Switch.svelte';
-	import ManageFloatingActionButtonsModal from './Interface/ManageFloatingActionButtonsModal.svelte';
 	import ManageImageCompressionModal from './Interface/ManageImageCompressionModal.svelte';
 
 	const dispatch = createEventDispatcher();
@@ -28,7 +26,6 @@
 
 	let responseAutoCopy = false;
 	let widescreenMode = false;
-	let splitLargeChunks = false;
 	let scrollOnBranchChange = true;
 	let userLocation = false;
 
@@ -46,7 +43,6 @@
 
 	let richTextInput = true;
 	let showFormattingToolbar = false;
-	let insertPromptAsRichText = false;
 
 	let largeTextAsFile = false;
 
@@ -64,26 +60,19 @@
 	let renderMarkdownInPreviews = true;
 	let showChatTitleInTab = true;
 
-	let showFloatingActionButtons = true;
-	let floatingActionButtons = null;
-
 	let imageCompression = false;
 	let imageCompressionSize = {
 		width: '',
 		height: ''
 	};
-	let defaultUploadContext: 'full' | 'focused' = 'focused';
 	// chat export
 	let stylizedPdfExport = true;
 
 	let hapticFeedback = false;
 
-	let webSearch = null;
-
 	let iframeSandboxAllowSameOrigin = false;
 	let iframeSandboxAllowForms = false;
 
-	let showManageFloatingActionButtonsModal = false;
 	let showManageImageCompressionModal = false;
 
 	let textScale = null;
@@ -165,11 +154,6 @@
 		});
 	};
 
-	const toggleWebSearch = async () => {
-		webSearch = webSearch === null ? 'always' : null;
-		saveSettings({ webSearch: webSearch });
-	};
-
 	const setTextScaleHandler = (scale) => {
 		textScale = scale;
 		setTextScale(textScale);
@@ -194,7 +178,6 @@
 
 		richTextInput = $settings?.richTextInput ?? true;
 		showFormattingToolbar = $settings?.showFormattingToolbar ?? false;
-		insertPromptAsRichText = $settings?.insertPromptAsRichText ?? false;
 
 		enableMessageQueue = $settings?.enableMessageQueue ?? true;
 
@@ -209,7 +192,6 @@
 		landingPageMode = $settings?.landingPageMode ?? '';
 		chatBubble = $settings?.chatBubble ?? true;
 		widescreenMode = $settings?.widescreenMode ?? false;
-		splitLargeChunks = $settings?.splitLargeChunks ?? false;
 		scrollOnBranchChange = $settings?.scrollOnBranchChange ?? true;
 
 		chatDirection = $settings?.chatDirection ?? 'auto';
@@ -227,32 +209,17 @@
 		hapticFeedback = $settings?.hapticFeedback ?? false;
 		ctrlEnterToSend = $settings?.ctrlEnterToSend ?? false;
 
-		showFloatingActionButtons = $settings?.showFloatingActionButtons ?? true;
-		floatingActionButtons = $settings?.floatingActionButtons ?? null;
-
 		imageCompression = $settings?.imageCompression ?? false;
 		imageCompressionSize = $settings?.imageCompressionSize ?? { width: '', height: '' };
-		defaultUploadContext = $settings?.defaultUploadContext ?? 'focused';
 		defaultModelId = $settings?.models?.at(0) ?? '';
 		if ($config?.default_models) {
 			defaultModelId = $config.default_models.split(',')[0];
 		}
 
 		backgroundImageUrl = $settings?.backgroundImageUrl ?? null;
-		webSearch = $settings?.webSearch ?? null;
-
 		textScale = $settings?.textScale ?? null;
 	});
 </script>
-
-<ManageFloatingActionButtonsModal
-	bind:show={showManageFloatingActionButtonsModal}
-	{floatingActionButtons}
-	onSave={(buttons) => {
-		floatingActionButtons = buttons;
-		saveSettings({ floatingActionButtons });
-	}}
-/>
 
 <ManageImageCompressionModal
 	bind:show={showManageImageCompressionModal}
@@ -836,59 +803,6 @@
 				</div>
 			</div>
 
-			<div>
-				<div class=" py-0.5 flex w-full justify-between">
-					<div id="floating-action-buttons-label" class=" self-center text-xs">
-						{$i18n.t('Floating Quick Actions')}
-					</div>
-
-					<div class="flex items-center gap-3 p-1">
-						{#if showFloatingActionButtons}
-							<button
-								class="text-xs text-gray-700 dark:text-gray-400 underline"
-								type="button"
-								aria-label={$i18n.t('Open Modal To Manage Floating Quick Actions')}
-								on:click={() => {
-									showManageFloatingActionButtonsModal = true;
-								}}
-							>
-								{$i18n.t('Manage')}
-							</button>
-						{/if}
-
-						<Switch
-							ariaLabelledbyId="floating-action-buttons-label"
-							tooltip={true}
-							bind:state={showFloatingActionButtons}
-							on:change={() => {
-								saveSettings({ showFloatingActionButtons });
-							}}
-						/>
-					</div>
-				</div>
-			</div>
-
-			<div>
-				<div class=" py-0.5 flex w-full justify-between">
-					<div id="web-search-in-chat-label" class=" self-center text-xs">
-						{$i18n.t('Web Search in Chat')}
-					</div>
-
-					<button
-						aria-labelledby="web-search-in-chat-label web-search-state"
-						class="p-1 px-3 text-xs flex rounded-sm transition"
-						on:click={() => {
-							toggleWebSearch();
-						}}
-						type="button"
-					>
-						<span class="ml-2 self-center" id="web-search-state"
-							>{webSearch === 'always' ? $i18n.t('Always') : $i18n.t('Default')}</span
-						>
-					</button>
-				</div>
-			</div>
-
 			<div class=" my-2 text-sm font-medium">{$i18n.t('Input')}</div>
 
 			<div>
@@ -947,25 +861,6 @@
 								bind:state={showFormattingToolbar}
 								on:change={() => {
 									saveSettings({ showFormattingToolbar });
-								}}
-							/>
-						</div>
-					</div>
-				</div>
-
-				<div>
-					<div class=" py-0.5 flex w-full justify-between">
-						<div id="insert-prompt-as-rich-text-label" class=" self-center text-xs">
-							{$i18n.t('Insert Prompt as Rich Text')}
-						</div>
-
-						<div class="flex items-center gap-2 p-1">
-							<Switch
-								ariaLabelledbyId="insert-prompt-as-rich-text-label"
-								tooltip={true}
-								bind:state={insertPromptAsRichText}
-								on:change={() => {
-									saveSettings({ insertPromptAsRichText });
 								}}
 							/>
 						</div>
@@ -1052,24 +947,6 @@
 			</div>
 
 			<div class=" my-2 text-sm font-medium">{$i18n.t('File')}</div>
-
-			<div>
-				<div class=" py-0.5 flex w-full justify-between">
-					<label for="default-upload-mode" class="self-center text-xs">
-						{$i18n.t('Default Upload Mode')}
-					</label>
-
-					<select
-						id="default-upload-mode"
-						class="max-w-56 rounded-lg border border-gray-100 bg-transparent px-2.5 py-1.5 text-xs outline-hidden dark:border-gray-800 dark:bg-gray-850"
-						bind:value={defaultUploadContext}
-						on:change={() => saveSettings({ defaultUploadContext })}
-					>
-						<option value="focused">{$i18n.t('Using Focused Retrieval')}</option>
-						<option value="full">{$i18n.t('Using Entire Document')}</option>
-					</select>
-				</div>
-			</div>
 
 			<div>
 				<div class=" py-0.5 flex w-full justify-between">
