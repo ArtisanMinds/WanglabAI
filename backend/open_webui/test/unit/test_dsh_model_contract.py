@@ -365,7 +365,6 @@ def test_session_models_projects_only_current_state(monkeypatch):
     assert value["current"] == {
         "provider": dsh_web.managed_dsh_provider_name("flash-alias"),
         "model": "flash-alias",
-        "reasoningEffort": "high",
     }
     assert value["routable"] is True
     assert value["groups"] == []

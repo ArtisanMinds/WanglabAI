@@ -135,7 +135,7 @@ describe('conversation slot inject API', () => {
     // Assembly has no session side effects: opening the event window belongs
     // to the runtime watch path, not the inject factory.
     expect(b.sessionFake.open).not.toHaveBeenCalled()
-    expect(injected.views.list().map(v => v.id)).toEqual(['chat', 'workspace'])
+    expect(injected.views.list().map(v => v.id)).toEqual(['chat'])
 
     const chatView = b.chatViewApi(ROOT)
     chatView.injected.loadOlder()
@@ -253,7 +253,7 @@ describe('conversation slot inject API', () => {
     await b.runtime.dispose()
   })
 
-  it('openFile routes produced-file folders into the native workspace view', async () => {
+  it('openFile routes produced-file folders into the right-side workspace drawer', async () => {
     const b = await bench()
     const { instance, injected } = b.chatViewApi(ROOT)
     instance.actions.setFile({ path: '/proj/old.ts' })
@@ -264,11 +264,11 @@ describe('conversation slot inject API', () => {
     expect(instance.store.getSnapshot()).toMatchObject({
       file: null,
       selection: null,
-      view: 'workspace',
+      view: null,
       workspaceDirectory: '/proj',
     })
-    expect(b.layoutFake.closeDetails).toHaveBeenCalledTimes(1)
-    expect(b.layoutFake.openDetails).not.toHaveBeenCalled()
+    expect(b.layoutFake.openDetails).toHaveBeenCalledTimes(1)
+    expect(b.layoutFake.closeDetails).not.toHaveBeenCalled()
     await b.runtime.dispose()
   })
 
@@ -355,11 +355,11 @@ describe('conversation slot inject API', () => {
     await Promise.resolve() // ledger notifications batch per microtask
     expect(listener).toHaveBeenCalled()
     expect(injected.views.version()).toBeGreaterThan(before)
-    expect(injected.views.list().map(v => v.id)).toEqual(['chat', 'chat2', 'workspace'])
+    expect(injected.views.list().map(v => v.id)).toEqual(['chat', 'chat2'])
     // Label falls back to the id when a rider declares none.
     const off2 = b.slots.register(
       { name: 'conversation.view', id: 'bare', order: 6 } as never, (() => null) as never)
-    expect(injected.views.list().map(v => v.label)).toEqual(['对话', 'X', 'bare', '工作区'])
+    expect(injected.views.list().map(v => v.label)).toEqual(['对话', 'X', 'bare'])
     off()
     off2()
     unsub()

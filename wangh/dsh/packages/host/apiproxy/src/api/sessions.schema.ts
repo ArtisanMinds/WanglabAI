@@ -175,6 +175,8 @@ export const modelCatalogModelSchema = z.object({
   iconUrl: z.string().min(1).optional(),
   inputModalities: z.array(z.union([z.literal('text'), z.literal('image')])).min(1).optional(),
   reasoning: modelReasoningSchema.optional(),
+  groupLabel: z.string().min(1).optional(),
+  preferredReasoningEffort: z.string().min(1).optional(),
 }) satisfies z.ZodType<Wire<ModelCatalogModel>>
 
 /** One successfully loaded provider group. */
@@ -182,6 +184,7 @@ export const modelProviderGroupSchema = z.object({
   id: z.string().min(1),
   name: z.string().min(1),
   iconUrl: z.string().min(1).optional(),
+  label: z.string().min(1).optional(),
   models: z.array(modelCatalogModelSchema),
 }) satisfies z.ZodType<Wire<ModelProviderGroup>>
 

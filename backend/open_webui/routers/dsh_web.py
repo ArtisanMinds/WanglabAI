@@ -38,6 +38,7 @@ from open_webui.env import (
 from open_webui.models.agents import ACTIVE_RUN_STATUSES, AgentRunConflict, Agents
 from open_webui.models.chats import Chats
 from open_webui.models.models import Models
+from open_webui.models.users import Users
 from open_webui.routers.agent_files import WORKSPACE_ROOT, get_agent_terminal_connection
 from open_webui.utils.agent_terminal import (
     ensure_agent_terminal_policy,
@@ -208,6 +209,41 @@ _dsh_scope_workspaces: dict[tuple[str, str], set[str]] = {}
 _proxy_sessions: dict[int, aiohttp.ClientSession] = {}
 _proxy_session_locks: dict[int, asyncio.Lock] = {}
 _catalog_sync_locks: dict[tuple[int, str, str], asyncio.Lock] = {}
+
+
+def _dsh_title_from_prompt(text: str) -> Optional[str]:
+    """Build a stable sidebar title without a second model request."""
+
+    if not isinstance(text, str):
+        return None
+    # Keep the title readable when the first prompt is pasted markdown or a
+    # multiline request.  This is deliberately conservative: the transcript
+    # remains native DSH data and the title is only sidebar metadata.
+    title = re.sub(r"[`*_~>#]", "", text)
+    title = re.sub(r"\s+", " ", title).strip(" \t\r\n-:;")
+    if not title:
+        return None
+    if len(title) > 72:
+        title = f"{title[:69].rstrip()}..."
+    return title
+
+
+def _maybe_title_dsh_chat(context: DshChatContext, prompt_text: str) -> None:
+    """Set a first-turn title only while the WangH row is still untitled."""
+
+    title = _dsh_title_from_prompt(prompt_text)
+    if title is None:
+        return
+    try:
+        current = Chats.get_chat_title_by_id(context.chat_id)
+        normalized = str(current or "").strip().casefold()
+        if normalized not in {"", "new chat", "new conversation", "新对话"}:
+            return
+        Chats.update_chat_title_by_id(context.chat_id, title)
+    except Exception:
+        # A title must never make a valid prompt fail. The next sidebar refresh
+        # will still expose the durable chat row if the update was unavailable.
+        log.debug("Could not set initial DSH chat title", exc_info=True)
 
 
 @dataclass(frozen=True)
@@ -572,6 +608,87 @@ def _model_value(model: dict, key: str, default=None):
     return default
 
 
+def _user_settings_dict(user) -> dict:
+    """Return a detached JSON-compatible view of one user's settings."""
+
+    value = getattr(user, "settings", None)
+    if hasattr(value, "model_dump"):
+        value = value.model_dump()
+    return dict(value) if isinstance(value, dict) else {}
+
+
+def _reasoning_effort_preferences(user) -> dict[str, str]:
+    """Read the per-user, per-model effort memory without a process global."""
+
+    wangh = _user_settings_dict(user).get("wangh")
+    if not isinstance(wangh, dict):
+        return {}
+    raw = wangh.get("reasoning_efforts")
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        str(model_id): str(effort).strip()
+        for model_id, effort in raw.items()
+        if str(model_id).strip() and isinstance(effort, str) and effort.strip()
+    }
+
+
+def _remember_reasoning_effort(user, model_id: str, effort: object) -> None:
+    """Persist one explicit selection while preserving unrelated user settings."""
+
+    user_id = str(getattr(user, "id", "")).strip()
+    model_key = str(model_id or "").strip()
+    if not user_id or not model_key:
+        return
+    # Re-read immediately before the write so a concurrent UI preference update
+    # is not overwritten by the stale auth dependency object.
+    latest = Users.get_user_by_id(user_id) or user
+    settings = _user_settings_dict(latest)
+    wangh = settings.get("wangh")
+    wangh = dict(wangh) if isinstance(wangh, dict) else {}
+    preferences = wangh.get("reasoning_efforts")
+    preferences = dict(preferences) if isinstance(preferences, dict) else {}
+    normalized = str(effort or "").strip()
+    if normalized:
+        preferences[model_key] = normalized
+    else:
+        preferences.pop(model_key, None)
+    wangh["reasoning_efforts"] = preferences
+    Users.update_user_settings_by_id(user_id, {"wangh": wangh})
+
+
+def _model_tags(model: dict) -> list[str]:
+    """Normalize OpenWebUI administrator tags for DSH grouping labels."""
+
+    raw = _model_value(model, "tags")
+    values = raw if isinstance(raw, list) else [raw]
+    tags: list[str] = []
+    for value in values:
+        if isinstance(value, dict):
+            value = value.get("name")
+        if not isinstance(value, str):
+            continue
+        label = value.strip()
+        if label and label not in tags:
+            tags.append(label)
+    return tags
+
+
+def _display_model_description(model_name: str, value: object) -> str | None:
+    """Avoid repeating a model name in the compact selector description."""
+
+    if not isinstance(value, str):
+        return None
+    description = value.strip()
+    if not description or description.casefold() == model_name.casefold():
+        return None
+    # Admin descriptions often start with "<model>:" or "<model> -" after
+    # being copied from the model page. Remove that redundant prefix only.
+    prefix = re.compile(rf"^{re.escape(model_name)}\s*[:\-|]\s*", re.I)
+    description = prefix.sub("", description).strip()
+    return description or None
+
+
 def _enabled_model_connection(request: Request, model: dict) -> Optional[dict]:
     """Return the enabled OpenWebUI connection backing one normalized model."""
 
@@ -738,12 +855,24 @@ def _project_model_page_display(model_id: str, model: dict, source: dict) -> dic
 
     projected = dict(source)
     projected["id"] = model_id
-    projected["name"] = str(model.get("name") or model_id).strip() or model_id
-    description = _model_value(model, "description")
-    if isinstance(description, str) and description.strip():
-        projected["description"] = description.strip()
+    display_name = str(model.get("name") or model_id).strip() or model_id
+    projected["name"] = display_name
+    description = _display_model_description(
+        display_name, _model_value(model, "description")
+    )
+    if description is not None:
+        projected["description"] = description
     else:
         projected.pop("description", None)
+    tags = _model_tags(model)
+    if tags:
+        projected["tags"] = tags
+        # The first administrator tag is the compact group label. Keep the
+        # provider route id untouched so selection/routing remains exact.
+        projected["groupLabel"] = tags[0]
+    else:
+        projected.pop("tags", None)
+        projected.pop("groupLabel", None)
     icon_url = _model_icon_url(model_id)
     if icon_url:
         projected["iconUrl"] = icon_url
@@ -757,6 +886,7 @@ def _project_model_page_display(model_id: str, model: dict, source: dict) -> dic
 def _project_model_groups(
     groups: object,
     authorized: dict[str, dict],
+    preferences: dict[str, str] | None = None,
 ) -> list[dict]:
     """Apply model-page policy/display data to DSH's native catalog."""
 
@@ -780,12 +910,32 @@ def _project_model_groups(
             model_id, model = match
             if str(raw_group.get("id") or "") != managed_dsh_provider_name(model_id):
                 continue
-            projected_models.append(
-                _project_model_page_display(model_id, model, raw_model)
-            )
+            projected = _project_model_page_display(model_id, model, raw_model)
+            preferred = (preferences or {}).get(model_id)
+            raw_reasoning = raw_model.get("reasoning")
+            raw_efforts = raw_reasoning.get("efforts") if isinstance(raw_reasoning, dict) else None
+            valid_efforts = {
+                str(item.get("id"))
+                for item in raw_efforts
+                if isinstance(item, dict) and str(item.get("id") or "").strip()
+            } if isinstance(raw_efforts, list) else set()
+            if preferred and preferred in valid_efforts:
+                projected["preferredReasoningEffort"] = preferred
+            else:
+                projected.pop("preferredReasoningEffort", None)
+            projected_models.append(projected)
         if projected_models:
             group = dict(raw_group)
             group["models"] = projected_models
+            labels = {
+                str(item.get("groupLabel") or "").strip()
+                for item in projected_models
+                if str(item.get("groupLabel") or "").strip()
+            }
+            if len(labels) == 1:
+                group["label"] = next(iter(labels))
+            else:
+                group.pop("label", None)
             projected_groups.append(group)
     return projected_groups
 
@@ -813,7 +963,9 @@ def _project_llm_models_response(
         return body
     authorized = _authorized_model_catalog(request, user)
 
-    value["groups"] = _project_model_groups(value.get("groups"), authorized)
+    value["groups"] = _project_model_groups(
+        value.get("groups"), authorized, _reasoning_effort_preferences(user)
+    )
     visible_providers = {managed_dsh_provider_name(model_id) for model_id in authorized}
     failures = value.get("failures")
     value["failures"] = (
@@ -863,6 +1015,14 @@ def _project_session_model_state_response(
             current = dict(current)
             current["provider"] = managed_dsh_provider_name(model_id)
             current["model"] = model_id
+            # DSH may materialize an adapter default in its current selection.
+            # WangH deliberately exposes only the user's explicit memory, so a
+            # provider default is never presented as a chosen UI effort.
+            preferred = _reasoning_effort_preferences(user).get(model_id)
+            if preferred:
+                current["reasoningEffort"] = preferred
+            else:
+                current.pop("reasoningEffort", None)
             value["current"] = current
             # The managed route was synchronized before this RPC. A removed
             # run-scoped route may be the durable native selection, but its
@@ -906,6 +1066,7 @@ def _persist_dsh_selection_response(
     request: Request,
     user,
     context: DshChatContext,
+    requested_effort: object = None,
 ) -> tuple[bytes, Optional[Response]]:
     """Persist only a selection DSH accepted, then project its alias back."""
 
@@ -964,8 +1125,17 @@ def _persist_dsh_selection_response(
             message="the WanglabAI session is no longer available",
             details={"sessionId": context.harness_session_id},
         )
+    # Persist only an explicit user choice. DSH can return a materialized
+    # provider default in `selected`; that is runtime state, not a preference.
+    if isinstance(requested_effort, str) and requested_effort.strip():
+        _remember_reasoning_effort(user, model_id, requested_effort)
     projected = dict(selected)
     projected["model"] = model_id
+    explicit_effort = str(requested_effort or "").strip()
+    if explicit_effort:
+        projected["reasoningEffort"] = explicit_effort
+    else:
+        projected.pop("reasoningEffort", None)
     result = dict(result)
     value = dict(result.get("value") or {})
     value["selected"] = projected
@@ -1306,16 +1476,35 @@ async def _select_initial_context_model(
     model_id, _model = _model_for_chat(request, user, context)
     if model_id not in _authorized_model_catalog(request, user):
         raise PermissionError("WanglabAI chat model is unavailable in DSH")
-    value = await _target_rpc(
-        target,
-        "session.selectModel",
-        {
-            "sessionId": context.harness_session_id,
-            "provider": managed_dsh_provider_name(model_id),
-            "model": model_id,
-        },
-        rpc_id=f"wangh-initial-model:{context.chat_id}:{uuid.uuid4().hex}",
-    )
+    selection_payload = {
+        "sessionId": context.harness_session_id,
+        "provider": managed_dsh_provider_name(model_id),
+        "model": model_id,
+    }
+    preferred = _reasoning_effort_preferences(user).get(model_id)
+    if preferred:
+        selection_payload["reasoningEffort"] = preferred
+    try:
+        value = await _target_rpc(
+            target,
+            "session.selectModel",
+            selection_payload,
+            rpc_id=f"wangh-initial-model:{context.chat_id}:{uuid.uuid4().hex}",
+        )
+    except RuntimeError:
+        if not preferred:
+            raise
+        # A stale preference (for example after an administrator changes the
+        # adapter catalog) must not make a new conversation unusable. Retry
+        # once with provider behavior and clear only this user's stale value.
+        _remember_reasoning_effort(user, model_id, None)
+        selection_payload.pop("reasoningEffort", None)
+        value = await _target_rpc(
+            target,
+            "session.selectModel",
+            selection_payload,
+            rpc_id=f"wangh-initial-model-retry:{context.chat_id}:{uuid.uuid4().hex}",
+        )
     selected = value.get("selected")
     if not isinstance(selected, dict):
         raise RuntimeError("DSH session.selectModel returned no selected model")
@@ -2137,6 +2326,7 @@ async def _handoff_scoped_prompt(
                 await enqueue_agent_run(
                     getattr(request.app.state, "redis", None), run.id
                 )
+            _maybe_title_dsh_chat(context, text)
         return _rpc_ok(rpc_id, {"accepted": True})
     except AgentRunConflict as error:
         return _rpc_error(
@@ -2604,8 +2794,13 @@ async def _proxy_http(
         elif path.strip("/") == "api/session.models":
             body = _project_session_model_state_response(body, request, user)
         else:
+            requested_effort = None
+            if isinstance(normalized_envelope, dict):
+                request_payload = normalized_envelope.get("payload")
+                if isinstance(request_payload, dict):
+                    requested_effort = request_payload.get("reasoningEffort")
             body, persistence_error = _persist_dsh_selection_response(
-                body, request, user, context
+                body, request, user, context, requested_effort
             )
             if persistence_error is not None:
                 return persistence_error

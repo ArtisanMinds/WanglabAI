@@ -130,6 +130,10 @@ export interface ModelCatalogModel {
   inputModalities?: readonly ModelModality[]
   /** Exact-route reasoning metadata when the adapter exposes it. */
   reasoning?: ModelReasoning
+  /** Optional administrator tag used as the model's visible grouping label. */
+  groupLabel?: string
+  /** WangH's current user's last explicit effort for this model, when any. */
+  preferredReasoningEffort?: string
 }
 
 /** One provider and the models it advertised successfully. */
@@ -140,6 +144,8 @@ export interface ModelProviderGroup {
   name: string
   /** Optional provider mark for grouped selectors. */
   iconUrl?: string
+  /** Administrator-facing model tag used as the visible group heading. */
+  label?: string
   /** Models in provider-preferred order. */
   models: ModelCatalogModel[]
 }

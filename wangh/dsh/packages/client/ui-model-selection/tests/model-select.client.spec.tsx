@@ -31,7 +31,9 @@ const reasoning = {
 
 function state(overrides: Partial<ModelDirectoryState> = {}): ModelDirectoryState {
   return {
-    current: { provider: 'deepseek-official', model: 'deepseek-v4-flash' },
+    // An effort is shown only when the session reports the user's explicit
+    // selection; reasoning.defaultEffort is intentionally not materialized.
+    current: { provider: 'deepseek-official', model: 'deepseek-v4-flash', reasoningEffort: 'high' },
     routable: true,
     groups: [{
       id: 'deepseek-official',
@@ -82,7 +84,7 @@ describe('ModelSelect reasoning effort', () => {
     })
   })
 
-  it('offers provider default only when the adapter does not configure a model default', () => {
+  it('does not render a Default effort row when the user has no explicit choice', () => {
     const directory = createSnapshotStore(state({
       groups: [{
         id: 'provider',
@@ -104,12 +106,10 @@ describe('ModelSelect reasoning effort', () => {
       t={t}
     />)
 
-    fireEvent.click(screen.getByRole('button', {
-      name: '选择模型，当前 Model，推理等级 Default',
-    }))
+    fireEvent.click(screen.getByRole('button', { name: '选择模型，当前 Model' }))
     fireEvent.click(screen.getByRole('menuitem', { name: /推理等级/ }))
     expect(screen.getAllByRole('menuitemradio').map(item => item.textContent))
-      .toEqual(['Default', 'Standard'])
+      .toEqual(['Standard'])
   })
 
   it('prompts for a selection when the current model is no longer advertised', () => {

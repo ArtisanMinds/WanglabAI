@@ -57,15 +57,13 @@ describe('apply wiring', () => {
     await b.runtime.dispose()
   })
 
-  it('registers Chat and the native Workspace view in DSH order', async () => {
+  it('registers Chat as the center view; workspace is supplied by the details drawer', async () => {
     const b = await bench()
     const entries = b.slots.entries('conversation.view')
-    expect(entries.map(e => e.options.id)).toEqual(['chat', 'workspace'])
+    expect(entries.map(e => e.options.id)).toEqual(['chat'])
     // Labels are locale thunks resolving through the zh dictionary.
     expect(resolveSlotLabel(entries[0]?.options.label)).toBe('对话')
-    expect(resolveSlotLabel(entries[1]?.options.label)).toBe('工作区')
     expect(entries[0]?.options.order).toBe(0)
-    expect(entries[1]?.options.order).toBe(20)
     // Declaring is claiming: the chat entry's registration put the hole on
     // the ledger with the contract's kind/scope.
     const nodeSlot = b.slots.spec('conversation.chat.node')
@@ -74,13 +72,13 @@ describe('apply wiring', () => {
     await b.runtime.dispose()
   })
 
-  it('keeps the composed DSH view order Chat, Trajectory, Workspace', async () => {
+  it('keeps the composed DSH center-view order Chat, Trajectory', async () => {
     const b = await bench()
     const off = b.slots.register({
       name: 'conversation.view', id: 'trajectory', order: 10, label: 'Trajectory',
     } as never, (() => null) as never)
     expect(b.slots.entries('conversation.view').map(entry => entry.options.id))
-      .toEqual(['chat', 'trajectory', 'workspace'])
+      .toEqual(['chat', 'trajectory'])
     off()
     await b.runtime.dispose()
   })

@@ -69,6 +69,7 @@ export function DetailsPanel({
 }: DetailsPanelProps) {
   const selection = useStore(s => s.selection)
   const file = useStore(s => s.file ?? null)
+  const workspaceDirectory = useStore(s => s.workspaceDirectory ?? null)
   // Session workspace root: an omitted or relative terminal cwd resolves
   // against it, which the pure presenter cannot see.
   const sessionCwd = useSessions(list => list.byId[sessionId]?.cwd)
@@ -93,7 +94,17 @@ export function DetailsPanel({
       )
     }
     if (selection === null || callId === undefined) {
-      return <div className={css.empty}>{t('details.empty')}</div>
+      return (
+        <WorkspaceFilePanel
+          sessionId={sessionId}
+          cwd={sessionCwd}
+          {...(workspaceDirectory === null ? {} : { initialDirectory: workspaceDirectory })}
+          workspaces={workspaces}
+          onOpenFile={(path) => { actions.setFile({ path }) }}
+          onDirectoryChange={(path) => { actions.setWorkspaceDirectory(path) }}
+          t={t}
+        />
+      )
     }
     if (material === null) {
       return <div className={css.empty}>{t('details.notInWindow')}</div>
@@ -132,7 +143,7 @@ export function DetailsPanel({
     <div className={css.root}>
       <div className={css.header}>
         <div className={css.title}>
-          {file === null ? (selection === null ? t('details.title') : material?.name ?? selection.toolName ?? t('details.title')) : file.path}
+          {file === null ? (selection === null ? t('workspace.title') : material?.name ?? selection.toolName ?? t('details.title')) : file.path}
         </div>
         <button
           type="button" className={css.close} aria-label={t('details.close')}

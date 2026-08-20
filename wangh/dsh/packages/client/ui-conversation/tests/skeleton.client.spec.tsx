@@ -299,12 +299,12 @@ describe('Hero chrome', () => {
 })
 
 describe('ConversationRoot resident composer', () => {
-  it('opens the native Workspace view without replacing DSH session chrome or composer', () => {
+  it('keeps Chat as the center view when a workspace URL hint is present', () => {
     window.history.replaceState(null, '', '/?surface=workspace')
     const b = mount(conversationSnapshot())
 
-    expect(b.view.getByRole('tab', { name: 'Workspace' }).getAttribute('aria-selected')).toBe('true')
-    expect(b.view.getByTestId('view-workspace')).toBeTruthy()
+    expect(b.view.getByRole('tab', { name: 'Chat' }).getAttribute('aria-selected')).toBe('true')
+    expect(b.view.getByTestId('view-chat')).toBeTruthy()
     expect(b.view.getByRole('textbox')).toBeTruthy()
     expect(b.slotCalls).toContain('conversation.composer.bar')
 

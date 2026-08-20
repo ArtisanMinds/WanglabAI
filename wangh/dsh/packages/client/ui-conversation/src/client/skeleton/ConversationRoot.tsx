@@ -12,12 +12,6 @@ import css from './ConversationRoot.module.css'
 /** Full props composed from the slot contract. */
 export type ConversationRootProps = ConversationSlotProps
 
-/** `surface` is presentation-only; session/project identity never comes from a URL query. */
-function isWorkspaceSurface(): boolean {
-  if (typeof window === 'undefined') return false
-  return new URLSearchParams(window.location.search).get('surface') === 'workspace'
-}
-
 export function ConversationRoot({
   sessionId, useSession, useSessions, useWorkspaces, useInput, useComposerBlock,
   renderSlot, renderSlotChain, selectWorkspace, t,
@@ -34,8 +28,9 @@ export function ConversationRoot({
   // send; its reason is already localized by whoever raised it.
   const composerBlock = useComposerBlock(block => block)
   const embedded = dshEmbedded()
-  const workspaceSurface = isWorkspaceSurface()
-  const initialView = workspaceSurface ? 'workspace' : undefined
+  // Workspace is a resident right-side drawer. The URL surface hint is
+  // consumed by WorkspaceUtility, while Chat remains the center view.
+  const initialView = undefined
 
   const [pickerOpen, setPickerOpen] = useState(false)
   const [pendingWorkspaceId, setPendingWorkspaceId] = useState<WorkspaceId | undefined>()

@@ -14,7 +14,7 @@ import type { ViewTab } from './contract/views.ts'
 import type {
   ApprovalWait, ChatNodeTurnDataInjected, ChatScrollPosition, ChatViewInjected, ComposerBarInjected,
   ComposerChainProps, ConversationInjected, ConversationSessionHeaderInjected, ConversationSessionInjected,
-  DetailsInjected, WorkspaceExplorerInjected,
+  DetailsInjected,
 } from './contract/slots.ts'
 import type { InputNotice } from './input/contract.ts'
 import { createChatStore } from './stores.ts'
@@ -35,7 +35,7 @@ import { queueDockEntry } from './queue/QueueDock.tsx'
 import { ConversationRoot } from './skeleton/ConversationRoot.tsx'
 import { ConversationSession, ConversationSessionHeader } from './skeleton/ConversationSession.tsx'
 import { DetailsPanel } from './skeleton/DetailsPanel.tsx'
-import { WorkspaceExplorer } from './skeleton/WorkspaceExplorer.tsx'
+import { WorkspaceUtility } from './skeleton/WorkspaceUtility.tsx'
 import { en, NS, zh, type ConversationKey } from './locales.ts'
 import { registerConversationNodes } from './conversation-nodes/register.ts'
 import { registerChatNodeRenderers } from './chat/register-node-renderers.ts'
@@ -270,6 +270,17 @@ export function apply(ctx: Context): void {
     }),
   }, ConversationSessionHeader)
 
+  // The workspace is a right-side drawer. It stays out of the conversation
+  // view ring so opening it never replaces the transcript or remounts a
+  // session/Terminal connection.
+  slots.register({
+    name: 'conversation.session.header.utilities',
+    id: 'workspace-drawer',
+    order: 0,
+    locale: NS,
+    inject: (): { open: () => void } => ({ open: () => { layout.openDetails() } }),
+  }, WorkspaceUtility)
+
   // The default composer body: its own single slot inside the composer
   // chain's fallback. Public machine surface arrives via the
   // provide channel above; the keyboard command face and the stop/retry
@@ -410,8 +421,7 @@ export function apply(ctx: Context): void {
             actions.setWorkspaceDirectory(resolved)
             actions.setFile(null)
             actions.select(null)
-            actions.setView('workspace')
-            layout.closeDetails()
+            layout.openDetails()
             return
           }
           // Keep file inspection in the native DSH details surface. The Host
@@ -447,19 +457,6 @@ export function apply(ctx: Context): void {
       }
     },
   }, ChatView)
-
-  // Workspace is a native DSH conversation view, not an alternate document
-  // root. It therefore keeps the Session header, view ring, composer, and all
-  // session-scoped runtime guarantees while browsing WangH-fenced files.
-  slots.register({
-    name: 'conversation.view',
-    id: 'workspace',
-    order: 20,
-    label: () => t('view.workspace'),
-    locale: NS,
-    store: chatStore,
-    inject: (): WorkspaceExplorerInjected => ({ workspaces }),
-  }, WorkspaceExplorer)
 
   // Session stats stick with the composer (composer.dock = stats-line family).
   slots.register({ name: 'conversation.composer.dock', id: 'stats', order: 0, locale: NS }, StatsLine)

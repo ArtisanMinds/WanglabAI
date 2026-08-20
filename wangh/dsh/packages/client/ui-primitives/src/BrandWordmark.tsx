@@ -10,6 +10,7 @@ interface WangHWindow extends Window {
   __DSH_SESSION_ID__?: unknown
   __DSH_MODEL_ICON_URL__?: unknown
   __DSH_MODEL_ICON_URLS__?: unknown
+  __DSH_MODEL_ICON_BY_ID__?: unknown
   __DSH_MODEL_IDENTITY__?: unknown
 }
 
@@ -64,9 +65,16 @@ function scopedModelIconUrl(identity?: ModelIdentity): string | undefined {
     ]
     const exact = safeModelIconUrl(raw)
     if (exact !== undefined) return exact
-    // An output with explicit provenance must never inherit the composer's
-    // current model avatar.  Missing historical metadata keeps its
-    // provider-letter fallback instead.
+    // Some adapters report their native provider alias in message provenance
+    // while the selector uses WangH's managed route. A unique model-id map is
+    // still exact enough to recover that output avatar; ambiguous ids stay on
+    // the provider-letter fallback rather than borrowing the current model.
+    if (typeof dshWindow.__DSH_MODEL_ICON_BY_ID__ === 'object'
+      && dshWindow.__DSH_MODEL_ICON_BY_ID__ !== null) {
+      const byId = (dshWindow.__DSH_MODEL_ICON_BY_ID__ as Record<string, unknown>)[identity.model]
+      const recovered = safeModelIconUrl(byId)
+      if (recovered !== undefined) return recovered
+    }
     return undefined
   }
   if (identity !== undefined) return undefined

@@ -11,7 +11,7 @@
 **本次候选滚动:** `refresh-all` 后 `matched=0 refreshed=0 skipped_active=0`；候选正式 rollout 后仅刷新 idle Agent，生产/独立旧容器镜像未触碰。
 **实际运行态:** 候选 WebUI 与 1 个按用户隔离的常驻 Agent 容器均 healthy；Terminal 控制面最终只存在该用户的 `default` context，候选数据库中的活动 `AgentRun`/`AgentJob` 均为 `0`。
 **源码冻结:** `0.6.0-preview` 已包含 DSH 原生模型目录、reasoning、协议、workspace、Terminal 和三模式投影；其后完成候选 RPC、文件读写和浏览器验收。
-**Git 交付态:** 当前工作树包含本次预览版本的完整源码、vendor overlay 和发布文档，提交动作在本报告更新后完成；镜像 ID 与源码回归证据在下方固定记录。
+**Git 交付态:** 本次预览版本的源码、vendor overlay 和发布文档已完成收口提交；镜像 ID 与源码回归证据在下方固定记录。
 
 ## 0. 当前结论
 
@@ -377,7 +377,7 @@ git checkout --
 
 另外两项属于上线产品决策，而非实现遗漏：迁移旧空 `api_type` 数据后是否删除兼容 fallback，以及公共 `/responses`、`/messages` 是否继续作为商业兼容承诺。
 
-本地最后交付动作只剩：整理并提交/归档当前工作树，记录最终 commit；若要求 OCI `revision` 与该 commit 完全一致，再从该 commit 重建一次候选镜像。完成该动作前继续只允许候选 `9876`，不得切换生产。
+本次源码收口提交已完成；若要求 OCI `revision` 与该 commit 完全一致，再从该 commit 重建一次候选镜像。后续操作继续只允许候选 `9876`，不得切换生产。
 
 ## 10. 安全复核命令
 

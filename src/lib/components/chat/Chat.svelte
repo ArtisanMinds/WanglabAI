@@ -315,6 +315,45 @@
 		});
 	};
 
+	// DSH keeps its transcript in the native session store, so the legacy
+	// socket title event is not emitted. Re-read only the small WangH chat row
+	// after a prompt admission, then refresh the sidebar from the same source.
+	const handleDshPromptAccepted = () => {
+		const currentTitle = String($chatTitle ?? '').trim().toLocaleLowerCase();
+		if (currentTitle && !['new chat', 'new conversation', '新对话'].includes(currentTitle)) {
+			// The first admitted prompt owns title creation. Once the local row has
+			// a stable title, later prompts must not trigger another sidebar round
+			// trip or make the DSH surface wait on OpenWebUI metadata.
+			return;
+		}
+		const targetChatId = $chatId;
+		const operationGeneration = chatLoadGeneration;
+		if (!targetChatId || !isActiveChatGeneration(targetChatId, operationGeneration)) return;
+		void getChatById(localStorage.token, targetChatId).then((updatedChat) => {
+			if (!updatedChat || !isActiveChatGeneration(targetChatId, operationGeneration)) return;
+			chat = updatedChat;
+			chatTitle.set(updatedChat.title);
+			const folderId = updatedChat.folder_id ?? updatedChat.folderId ?? null;
+			const refreshes: Promise<unknown>[] = [
+				refreshChatListForGeneration(targetChatId, operationGeneration),
+			];
+			if (folderId) {
+				refreshes.push(refreshFolderChatLists(folderId, updatedChat));
+			}
+			if (updatedChat.pinned === true) {
+				refreshes.push(
+					getPinnedChatList(localStorage.token).then((pinned) => pinnedChats.set(pinned))
+				);
+			}
+			void Promise.all(refreshes).catch(() => {
+				// Sidebar metadata is best effort after the native prompt is admitted.
+			});
+		}).catch(() => {
+			// The prompt is already admitted; a transient metadata refresh should
+			// not interrupt the native conversation surface.
+		});
+	};
+
 	$: if (chatIdProp) {
 		navigateHandler();
 	}
@@ -2472,7 +2511,12 @@
 								class:pt-12={dshActive}
 							>
 								{#if centralConversation}
-									<DshSurface chatId={$chatId} surface={dshSurface} locale={$i18n.language} />
+									<DshSurface
+										chatId={$chatId}
+										surface={dshSurface}
+										locale={$i18n.language}
+										onPromptAccepted={handleDshPromptAccepted}
+									/>
 								{:else if dshBootstrapError}
 									<div
 										class="flex h-full flex-col items-center justify-center gap-3 px-6 text-center text-sm text-gray-500 dark:text-gray-400"

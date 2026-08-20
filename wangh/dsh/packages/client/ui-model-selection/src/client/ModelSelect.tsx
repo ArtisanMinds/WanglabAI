@@ -28,10 +28,10 @@ import css from './ModelSelect.module.css'
 /** Which pane the dropdown shows: the two-row root or one drilled-in list. */
 type Pane = 'root' | 'model' | 'effort'
 
-/** One dynamic effort row; undefined means preserve the provider default. */
+/** One explicit effort row advertised by the selected model. */
 interface EffortChoice {
   key: string
-  effort: string | undefined
+  effort: string
   label: string
   description?: string
 }
@@ -96,9 +96,9 @@ export function ModelSelect(
       selection: {
         provider: group.id,
         model: model.id,
-        ...model.reasoning?.defaultEffort === undefined
+        ...model.preferredReasoningEffort === undefined
           ? {}
-          : { reasoningEffort: model.reasoning.defaultEffort },
+          : { reasoningEffort: model.preferredReasoningEffort },
       } satisfies ModelSelection,
     }))), [state.groups])
   const selectedIndex = state.current === null
@@ -106,25 +106,20 @@ export function ModelSelect(
     : choices.findIndex(c => c.selection.provider === state.current?.provider && c.selection.model === state.current.model)
   const currentChoice = choices[selectedIndex]
   const reasoning = currentChoice?.model.reasoning
-  const effectiveEffort = state.current?.reasoningEffort ?? reasoning?.defaultEffort
+  const effectiveEffort = state.current?.reasoningEffort
   const effortLabel = reasoning === undefined
     ? undefined
     : effectiveEffort === undefined
-      ? t('effort.providerDefault')
+      ? undefined
       : reasoning.efforts.find(level => level.id === effectiveEffort)?.name ?? effectiveEffort
   const effortChoices = useMemo<readonly EffortChoice[]>(() => reasoning === undefined
     ? []
-    : [
-      ...reasoning.defaultEffort === undefined
-        ? [{ key: 'provider-default', effort: undefined, label: t('effort.providerDefault') }]
-        : [],
-      ...reasoning.efforts.map((effort: ModelReasoningEffort) => ({
+    : reasoning.efforts.map((effort: ModelReasoningEffort) => ({
         key: `effort:${effort.id}`,
         effort: effort.id,
         label: effort.name,
         ...effort.description === undefined ? {} : { description: effort.description },
-      })),
-    ], [reasoning, t])
+      })), [reasoning])
   const busy = state.status === 'selecting'
 
   const reload = (force = false): void => {
@@ -291,7 +286,7 @@ export function ModelSelect(
               {reasoning !== undefined && (
                 <button ref={itemRef()} type="button" role="menuitem" className={css.cell} onClick={() => { setPane('effort') }}>
                   <span className={css.cellLabel}>{t('menu.effort')}</span>
-                  <span className={css.cellValue}>{effortLabel}</span>
+                  {effortLabel !== undefined && <span className={css.cellValue}>{effortLabel}</span>}
                   <IconChevronRightOutline14 className={css.cellChevron} />
                 </button>
               )}
@@ -326,7 +321,7 @@ export function ModelSelect(
                           fallback={group.name}
                           className={css.providerIcon}
                         />
-                        <span>{group.name}</span>
+                        <span>{group.label ?? group.name}</span>
                       </div>
                       {group.models.map((model) => {
                         const selected = state.current?.provider === group.id && state.current.model === model.id
@@ -344,9 +339,9 @@ export function ModelSelect(
                               choose({
                                 provider: group.id,
                                 model: model.id,
-                                ...model.reasoning?.defaultEffort === undefined
+                                ...model.preferredReasoningEffort === undefined
                                   ? {}
-                                  : { reasoningEffort: model.reasoning.defaultEffort },
+                                  : { reasoningEffort: model.preferredReasoningEffort },
                               })
                             }}
                           >

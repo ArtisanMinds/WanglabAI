@@ -10,6 +10,7 @@
 	export let chatId: string;
 	export let surface: 'conversation' | 'workspace' = 'conversation';
 	export let locale = '';
+	export let onPromptAccepted: (text: string) => void = () => {};
 
 	type Phase = 'starting' | 'loading' | 'ready' | 'error';
 
@@ -77,6 +78,19 @@
 	};
 
 	const handleMessage = (event: MessageEvent) => {
+		// The native DSH service emits this only after WangH has admitted the
+		// prompt. Keep the source check tight: a chat iframe must not refresh a
+		// different sidebar row through a forged window message.
+		if (
+			event.origin === window.origin &&
+			event.source === frame?.contentWindow &&
+			typeof event.data === 'object' &&
+			event.data !== null &&
+			event.data.type === 'wangh:dsh:prompt-accepted'
+		) {
+			onPromptAccepted(typeof event.data.text === 'string' ? event.data.text : '');
+			return;
+		}
 		if (!isDshReadyMessage(event, window.origin, frame?.contentWindow ?? null)) return;
 		if (phase === 'loading' || phase === 'starting') phase = 'ready';
 		showStartupHint = false;

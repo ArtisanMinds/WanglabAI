@@ -16,6 +16,7 @@ interface WangHModelIconWindow extends Window {
   __DSH_SESSION_ID__?: unknown
   __DSH_MODEL_ICON_URL__?: unknown
   __DSH_MODEL_ICON_URLS__?: unknown
+  __DSH_MODEL_ICON_BY_ID__?: unknown
   __DSH_MODEL_IDENTITY__?: unknown
 }
 
@@ -45,12 +46,22 @@ function publishEmbeddedModelDirectory(
     return undefined
   }
   const iconUrls: Record<string, string> = {}
+  const iconById: Record<string, string> = {}
+  const duplicateIds = new Set<string>()
   for (const group of groups) {
     for (const model of group.models) {
       const iconUrl = safeIcon(model.iconUrl ?? group.iconUrl)
-      if (iconUrl !== undefined) iconUrls[modelIdentityKey(group.id, model.id)] = iconUrl
+      if (iconUrl !== undefined) {
+        iconUrls[modelIdentityKey(group.id, model.id)] = iconUrl
+        if (iconById[model.id] !== undefined && iconById[model.id] !== iconUrl) {
+          duplicateIds.add(model.id)
+        } else {
+          iconById[model.id] = iconUrl
+        }
+      }
     }
   }
+  for (const id of duplicateIds) delete iconById[id]
   const currentModel = groups
     .find(group => group.id === current?.provider)
     ?.models.find(entry => entry.id === current?.model)
@@ -58,6 +69,7 @@ function publishEmbeddedModelDirectory(
   const iconUrl = safeIcon(currentModel?.iconUrl ?? currentGroup?.iconUrl)
   target.__DSH_MODEL_ICON_URL__ = iconUrl
   target.__DSH_MODEL_ICON_URLS__ = iconUrls
+  target.__DSH_MODEL_ICON_BY_ID__ = iconById
   target.__DSH_MODEL_IDENTITY__ = current === null
     ? undefined
     : { provider: current.provider, model: current.model }

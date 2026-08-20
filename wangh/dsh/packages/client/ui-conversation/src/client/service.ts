@@ -75,6 +75,17 @@ interface ImageUrlEntry {
   readonly pending: Promise<string>
 }
 
+/** Notify the embedding WangH shell after a native prompt is admitted. */
+function notifyEmbeddedPromptAccepted(sessionId: SessionId, text: string): void {
+  if (typeof window === 'undefined' || window.parent === window) return
+  const origin = window.location.origin
+  window.parent.postMessage({
+    type: 'wangh:dsh:prompt-accepted',
+    sessionId,
+    text,
+  }, origin === 'null' ? '*' : origin)
+}
+
 /** Unsupported browser-declared image type, localized by the UI boundary. */
 export class UnsupportedImageMediaTypeError extends Error {
   /** Browser-declared MIME value, possibly empty. */
@@ -131,6 +142,7 @@ export class ConversationController extends Service implements IConversation {
     const session = this.scopedSession('send')
     const result = await session.prompt([{ type: 'text', text }], 'queue')
     if (!result.ok) throw new Error(`conversation.send failed: ${result.error.code}: ${result.error.message}`)
+    notifyEmbeddedPromptAccepted(session.sessionId, text)
   }
 
   /**
@@ -157,6 +169,7 @@ export class ConversationController extends Service implements IConversation {
     const content = [...uploaded, ...(text === '' ? [] : [{ type: 'text' as const, text }])]
     const result = await session.prompt(content, mode, signal)
     if (!result.ok) return { kind: 'error' }
+    notifyEmbeddedPromptAccepted(session.sessionId, text)
     this.releaseDraftImages(attachments)
     return { kind: 'success' }
   }
