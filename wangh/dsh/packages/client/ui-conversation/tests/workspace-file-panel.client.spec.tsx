@@ -5,11 +5,17 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { bindSnapshotSelector, makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import { zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/zh.ts'
 import type {
+  ConversationSnapshot,
   DirectoryListing,
-  SessionId, SessionListState,
+  SessionId, SessionListState, WorkspaceListState,
   WorkspaceFileView,
 } from '@deepseek-ai/dsh-client-runtime/client'
-import { createSnapshotStore } from '@deepseek-ai/dsh-client-runtime/client'
+import {
+  createSnapshotStore, EMPTY_CHAT_SNAPSHOT, EMPTY_CONVERSATION_VIEWS,
+} from '@deepseek-ai/dsh-client-runtime/client'
+import type { SessionProviderComponent } from '@deepseek-ai/dsh-client-ui-slots'
+import { createChatStore } from '../src/client/stores.ts'
+import { DetailsPanel } from '../src/client/skeleton/DetailsPanel.tsx'
 import { WorkspaceExplorer } from '../src/client/skeleton/WorkspaceExplorer.tsx'
 import { WorkspaceFilePanel } from '../src/client/skeleton/WorkspaceFilePanel.tsx'
 import type { ChatStoreState } from '../src/client/contract/views.ts'
@@ -21,6 +27,7 @@ const t = makeTranslate(zh, commonZh)
 const SESSION = 'preview-session' as SessionId
 const SESSION_ONE = 'session-one' as SessionId
 const SESSION_TWO = 'session-two' as SessionId
+const SessionProviderStub: SessionProviderComponent = ({ children }) => children(SESSION)
 const useSessions = bindSnapshotSelector(createSnapshotStore<SessionListState>({
   ids: [SESSION, SESSION_ONE, SESSION_TWO],
   byId: {
@@ -83,7 +90,96 @@ function workspaceStore(directory: string | null = null) {
   }
 }
 
+function conversationSnapshot(): ConversationSnapshot {
+  return {
+    sessionId: SESSION,
+    views: EMPTY_CONVERSATION_VIEWS,
+    chat: EMPTY_CHAT_SNAPSHOT,
+    nodes: [],
+    turnTimings: new Map(),
+    turnEnds: new Map(),
+    partial: null,
+    runningCalls: [],
+    pending: [],
+    queue: [],
+    running: false,
+    composerPhase: 'active',
+    removed: false,
+    openState: 'open',
+    openError: null,
+    hasMore: false,
+    loadingOlder: false,
+    promptError: null,
+    blank: false,
+    subagent: null,
+    lastAgentError: null,
+  }
+}
+
 describe('WorkspaceFilePanel', () => {
+  it('opens files inside the resident Workspace drawer', async () => {
+    const directories = listing('/workspace')
+    directories.entries = [
+      { name: 'main.ts', path: '/workspace/main.ts', hidden: false, kind: 'file', size: 9 },
+    ]
+    const fs = workspaces({
+      path: '/workspace/main.ts',
+      mediaType: 'text/typescript',
+      encoding: 'utf8',
+      content: 'export {}',
+      size: 9,
+    }, directories)
+    const chat = createChatStore().create()
+    chat.actions.setDetailsMode('workspace')
+    const workspaceList = createSnapshotStore<WorkspaceListState>({
+      items: [],
+      archivedSessionIds: [],
+      state: 'idle',
+      phase: 'ready',
+      error: null,
+      baselinesReady: true,
+      recentWorkspaceId: undefined,
+    })
+    const snapshot = conversationSnapshot()
+    render(
+      <DetailsPanel
+        SessionProvider={SessionProviderStub}
+        renderSlot={() => null}
+        sessionId={SESSION}
+        useSession={bindSnapshotSelector({
+          getSnapshot: () => snapshot,
+          subscribe: () => () => {},
+        })}
+        useSessions={useSessions}
+        useWorkspaces={bindSnapshotSelector(workspaceList)}
+        useProjection={(() => undefined)}
+        useInput={(() => { throw new Error('unused') })}
+        inputActions={{
+          setDraft: () => {},
+          addImages: () => true,
+          removeImage: () => {},
+          pruneImages: () => {},
+          submit: () => {},
+        }}
+        useStore={bindSnapshotSelector(chat)}
+        actions={chat.actions}
+        closeDetails={vi.fn()}
+        workspaces={fs}
+        t={t}
+      />,
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: /main\.ts/ }))
+    await vi.waitFor(() => {
+      expect(fs.readFile).toHaveBeenCalledWith(
+        SESSION,
+        '/workspace/main.ts',
+        expect.any(AbortSignal),
+      )
+      expect(document.querySelector('[data-read]')?.textContent).toContain('export {}')
+    })
+  })
+
   it('starts at the session workspace root without reading a file', async () => {
     const directories = listing('/workspace')
     directories.entries = [

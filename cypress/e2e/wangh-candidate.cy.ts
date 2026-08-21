@@ -221,13 +221,15 @@ describe('WangH candidate product surface', () => {
 		cy.visit('/projects');
 		cy.get('[data-project-id]', { timeout: 30000 }).first().click();
 
-		dshBody().find('[data-workspace-explorer]', { timeout: 60000 }).should('be.visible');
-		dshBody().find('[data-workspace-file-panel]').should('have.attr', 'data-layout', 'workspace');
-		dshBody().find('header').should('be.visible');
-		dshBody().find('[role="tab"]').should('have.length.at.least', 2);
+		// Workspace is the resident details drawer, not a replacement for Chat.
+		// The surface query opens it once while the conversation and composer
+		// remain mounted in the center column.
+		dshBody().find('[data-mode="workspace"]', { timeout: 60000 }).should('be.visible');
 		dshBody()
-			.contains('[role="tab"]', /Workspace|工作区/)
-			.should('have.attr', 'aria-selected', 'true');
+			.find('[data-mode="workspace"] [data-workspace-file-panel]')
+			.should('be.visible')
+			.and('have.attr', 'data-layout', 'workspace');
+		dshBody().find('[data-conversation-scroll]').should('be.visible');
 		dshBody().find('[data-composer-card]').should('be.visible');
 
 		dshBody().contains('button', 'agent-runtime.ts').click();

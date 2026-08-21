@@ -124,6 +124,7 @@ export function DetailsPanel({
           <WorkspaceFilePanel
             sessionId={sessionId}
             cwd={sessionCwd}
+            {...(file === null ? {} : { path: file.path })}
             {...(workspaceDirectory === null ? {} : { initialDirectory: workspaceDirectory })}
             workspaces={workspaces}
             onOpenFile={(path) => { actions.setFile({ path }) }}
