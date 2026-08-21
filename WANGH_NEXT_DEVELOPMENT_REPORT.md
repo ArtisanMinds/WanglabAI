@@ -1,31 +1,32 @@
 # WanglabAI / WangH / DSH 开发交接报告
 
-**报告日期:** 2026-08-21  
-**候选地址:** `http://127.0.0.1:9876`  
-**生产地址:** `http://127.0.0.1:3001`（禁止触碰）  
-**候选镜像:** `wanglabai:0.6.0-preview`  
-**候选镜像 ID:** `sha256:3c826ecb3c4f0282f92c4f0703a6cb4ecdbd35baafcd1b3a868be109c10cc692`  
-**候选状态:** WebUI 与候选 Agent 均 healthy  
-**浏览器 E2E:** 候选脚本最近一次真实执行为 `4 passing (23s)`  
-**候选 Agent 策略:** `wanglabai:0.6.0-preview`（滚动刷新后持久化 HOME/DSH state/workspace 绑定保持不变）
-**本次候选滚动:** `refresh-all` 后 `matched=0 refreshed=0 skipped_active=0`；候选正式 rollout 后仅刷新 idle Agent，生产/独立旧容器镜像未触碰。
+**报告日期:** 2026-08-22<br>
+**候选地址:** `http://127.0.0.1:9876`<br>
+**生产地址:** `http://127.0.0.1:3001`（禁止触碰）<br>
+**候选镜像:** `wanglabai:0.6.0-rc.1-bf6de76c1-202608220015`<br>
+**候选镜像 ID:** `sha256:736468e30aa249036358da2660f03bcffc1cca66fdbdafdff1ddc6f391d3c5f6`<br>
+**候选状态:** WebUI 与候选 Agent 均 healthy<br>
+**浏览器验收:** 仓库 Playwright `1.61.1` + Chromium 无头验证通过；Cypress 因宿主机缺少 `Xvfb` 未启动<br>
+**候选 Agent 策略:** `wanglabai:0.6.0-rc.1-bf6de76c1-202608220015`（持久化 HOME/DSH state/workspace 绑定保持不变）
+**本次候选滚动:** WebUI image 与 Terminal policy image 已同步；候选 Agent 使用 RC.1 镜像，生产/独立旧容器镜像未触碰。
 **实际运行态:** 候选 WebUI 与 1 个按用户隔离的常驻 Agent 容器均 healthy；Terminal 控制面最终只存在该用户的 `default` context，候选数据库中的活动 `AgentRun`/`AgentJob` 均为 `0`。
-**源码冻结:** `0.6.0-preview` 已包含 DSH 原生模型目录、reasoning、协议、workspace、Terminal 和三模式投影；其后完成候选 RPC、文件读写和浏览器验收。
-**Git 交付态:** 本次预览版本的源码、vendor overlay 和发布文档已完成收口提交；镜像 ID 与源码回归证据在下方固定记录。
+**源码冻结:** `0.6.0-rc.1` 提交 `bf6de76c1` 直接建立在不可变 preview 提交 `4394fa644` 上；没有 amend、覆盖或移动旧版本。
+**Git 交付态:** RC.1 源码、vendor overlay 和发布元数据已独立提交；本报告作为后续验证记录单独提交，不改变 release commit。
 
 ## 0. 当前结论
 
-### 0.1 最终验收（2026-08-21）
+### 0.1 最终验收（2026-08-22）
 
-- DSH `llm.models` 已实测返回 DeepSeek、Claude、GPT、Gemini 等模型各自声明的原生 reasoning 档位；WanglabAI 不从模型页生成或归一化 thinking 档位。
-- 候选真实 chat 已完成 `session.create`、`session.models` 和 `session.selectModel`；`Claude opus 4.6/high -> ChatGPT 4o` 往返选择原样返回，并分别持久化为 `anthropic-messages` 与 `openai-completions`。
-- 模型页只投影名称、描述、头像、隐藏和授权；DeepSeek 显示信息已实测正确，`ChatGPT 4o` 仍保留在模型管理目录，隐藏的 `ChatGPT 4o mini` 不进入 DSH 目录。
+- 模型选择器只投影 OpenWebUI 管理员启用且当前用户有权访问的模型；实测按 `China / Claude / Openai / Grok / Google` 管理员标签分组。
+- 模型行和回复使用 OpenWebUI 模型头像；模型简介位于空对话标语下，选择菜单保留悬浮简介与输入模态 icon，不再显示冲突的默认 `W` 标识。
+- `Claude opus 4.8` 实测提供 `Off / Minimal / Low / Medium / High / Xhigh / Max`；不提供 `Default`，首次从有效档位规则化随机选择，后续按用户和模型恢复上次选择，已验证 `High` 跨新对话持久化。
+- DSH `session.create`、`session.models` 和 `session.selectModel` 使用模型声明的 OpenAI Chat、Responses、Anthropic Messages 或 Gemini `v1beta` 协议，不由 WangH 重拼 provider payload。
 - DSH `agentPreset.list` 已实测只返回 `minimal / standard / creator`，顺序固定，且不允许自定义 preset。
 - 兼容 API 仍可携带请求级 `reasoning_effort`；浏览器 DSH 对话的强度选择只走 DSH `session.models` / `session.selectModel`。
 - 候选地址为 `http://127.0.0.1:9876`；生产 `3001`、生产容器和生产数据卷未触碰。
 - 候选 DSH `host.listDirectory` 返回对话 cwd `/home/user/workspace/.wangh/chats/<sha256(chat_id)>`；Terminal 使用同一用户 `default` context 在该 cwd 执行 `pwd`，并完成临时文件写入、读取、删除。
 
-当前不再有功能开发待办。候选环境已具备 Python、pytest 和可用的 `DISPLAY=:1`；最终验证同时包含后端、前端、DSH、agent-runtime、浏览器 E2E、真实 RPC 与 Terminal 文件操作。
+当前没有 RC.1 发布阻断项。已知残余是生产 bundle 禁用 node HMR 时，正确的 scoped endpoint `/api/v1/wanglab/dsh/plugins/events` 返回 `404`；这是开发热更新能力缺失，不是旧根路径回归，若后续修复必须进入新的语义版本提交。
 
 WanglabAI 已从“OpenWebUI 自己实现 Agent”迁移为以下边界：
 
@@ -272,56 +273,42 @@ provider estimate、本地模型价格或无法关联 request id 的 usage 不�
 
 测试记录分为“早期分阶段覆盖”和“最终候选回归”。这些集合相互重叠，不能把数字相加，也不能用最终较小的定向集合解释为覆盖倒退。
 
-最终候选对应的最后一轮证据：
+RC.1 最终候选对应的最后一轮证据：
 
 ```text
-WangH 后端单元测试:                                272 passed
-DSH conversation/primitives/UI tests:              101 passed
-Agent runtime tests:                                 5 passed
-WangH Frontend targeted tests:                      15 passed
-DSH host build/typecheck:                           passed
-OpenWebUI production build:                         passed
-候选浏览器 E2E:                              4 passing (23s)
-真实候选 RPC + Terminal 文件读写:                   passed
+WangH 后端聚焦测试:                                 28 passed
+DSH UI/layout/HMR/model/workspace tests:             58 passed
+RC.1 镜像构建与版本一致性:                          passed
+候选 WebUI/Agent health:                            passed
+Playwright 1.61.1 + Chromium 无头验收:              passed
+真实候选 workspace + Terminal pwd/open/close:       passed
 git diff --check:                                   passed
+Cypress 候选 E2E:                                   blocked (spawn Xvfb ENOENT)
 ```
 
 此前分阶段累计还执行过后端完整/定向 `390 passed`、Harness relay/workspace/storage `109 passed`、New API/relay billing/Responses `30 passed`、usage/New API `35 passed`、DSH/protocol/cache `34 passed`、配额专项 `12 passed` 和 DSH 产品定向 `680 passed`。这些数字保留为历史覆盖证据，不代表一条最终聚合命令。
 
 上游 DSH 全仓库测试没有被冒充为本版本的聚合通过数字；本版本只记录与 WanglabHarness 产品契约直接相关的 client/host、provider、workspace、usage、UI 和浏览器回归。这样可以把上游 fixture 的环境差异与本次发布的功能证据明确分开。
 
-真实浏览器命令：
-
-```bash
-DISPLAY=:1 XAUTHORITY=/run/user/1001/gdm/Xauthority \
-  bash wangh/deploy/candidate/run-e2e.sh
-```
-
-结果：
-
-```text
-4 passing (23s)
-```
+仓库 Cypress 13.15.0 候选 E2E 已尝试，但宿主机没有 `Xvfb`，启动阶段返回 `Error: spawn Xvfb ENOENT`。因此本轮没有沿用 preview 的 `4 passing` 作为 RC.1 结果，而是使用仓库 Playwright 1.61.1 和 Chromium 无头完成同一候选地址的浏览器验收。
 
 覆盖：
 
-1. 浏览器真实登录，旧 Open Terminal/工具服务器入口不存在；
-2. 项目管理可访问，OpenWebUI 原始模型选择器和消息树不再成为对话主界面；
-3. DSH 原生 composer 通过 `session.prompt` 发出请求；
-4. DSH iframe 文档只请求一次，避免重复冷启动；
-5. DSH 原生 workspace、代码读取、PDF viewer 和移动端纵向布局可用。
+1. 浏览器真实登录，空对话右上角 workspace 与 Terminal 入口存在；
+2. workspace 使用右侧抽屉和对话专属默认目录；
+3. OpenWebUI 管理模型按管理员标签分组，显示模型头像、模态能力和原生 reasoning 档位；
+4. 修改模型 effort 后，新对话重新选择同一模型可恢复上次档位；
+5. Terminal 打开后在会话 cwd 执行 `pwd` 并可关闭，已有用户 Agent/Terminal 容器被复用，没有为每个对话创建常驻容器。
 
-`run-e2e.sh` 只允许 `http://127.0.0.1:9876`，在候选数据库创建/重置专用测试用户，使用仓库已安装 Cypress，不访问生产凭证和生产数据。
+浏览器验收只访问 `http://127.0.0.1:9876`，使用候选测试账号 `wangh-e2e@invalid.test`，不访问生产凭证和生产数据。
 
-候选镜像 `wanglabai:0.6.0-preview` 的最后一次真实结果为：
+候选镜像 `wanglabai:0.6.0-rc.1-bf6de76c1-202608220015` 的最后一次真实结果为：
 
 ```text
-4 passing (23s)
-
-本次源码回归还包括 WangH 后端 `272 passed`、DSH UI/host `101 passed`、WangH 前端 `15 passed` 和 agent-runtime `5 passed`；真实 RPC 验证了模型目录、reasoning、头像、选择持久化、对话 cwd 与 Terminal 文件操作。
+后端 `28 passed`，DSH UI `58 passed`，Playwright 浏览器验收通过；真实候选验证了管理员模型目录、标签分组、reasoning、头像、选择持久化、对话 cwd 与 Terminal 生命周期。
 ```
 
-同时已确认 `candidate` 和生产 `/health` 均返回 `{"status":true}`；生产容器 image、ID 和 3001 端口映射未改变。清理仅删除了无容器引用的旧候选镜像、候选 E2E 截图/视频和本地 Python/DSH 缓存；通过非全局的 `docker builder prune -f` 释放的 dangling BuildKit cache 未涉及任何数据卷。仍被旧独立容器引用的 image 未强制删除。
+同时已确认候选 `/health` 返回 `{"status":true}`；生产容器仍为 `wanglabai:0.5.10` 且 3001 端口映射未改变。镜像审计没有发现可安全删除的 dangling image：唯一无标签镜像仍被健康容器引用；preview、RC.1、生产镜像和所有数据卷均保留，未执行全局 prune。
 
 ## 8. 候选部署与生产保护
 
