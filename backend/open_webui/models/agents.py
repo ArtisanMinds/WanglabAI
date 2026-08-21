@@ -797,6 +797,75 @@ class AgentsTable:
             session.refresh(item)
             return AgentSessionModel.model_validate(item)
 
+    def bind_empty_chat_workspace(
+        self,
+        chat_id: str,
+        *,
+        user_id: str,
+        project_id: Optional[int],
+        harness_session_id: str,
+        db: Optional[Session] = None,
+    ) -> AgentSessionModel:
+        """Atomically rebind an empty chat and rotate its native DSH identity."""
+
+        # Imported locally to keep the model modules' existing dependency
+        # direction: Chat already references AgentSession through its FK table.
+        from open_webui.models.chats import Chat
+
+        with _db_context(db) as session:
+            _begin_sqlite_write(session)
+            chat = (
+                session.query(Chat)
+                .filter(Chat.id == chat_id, Chat.user_id == user_id)
+                .with_for_update()
+                .first()
+            )
+            item = (
+                session.query(AgentSession)
+                .filter(
+                    AgentSession.chat_id == chat_id,
+                    AgentSession.user_id == user_id,
+                )
+                .with_for_update()
+                .first()
+            )
+            if chat is None or item is None:
+                raise ValueError("WanglabAI chat session not found")
+            if (
+                session.query(AgentRun.id)
+                .filter(AgentRun.chat_id == chat_id, AgentRun.user_id == user_id)
+                .first()
+                is not None
+            ):
+                raise AgentRunConflict(
+                    "Workspace is locked after the first message",
+                    code="workspace-locked",
+                )
+
+            project = self._assert_project_access(
+                session, user_id=user_id, project_id=project_id
+            )
+            if project is not None and project.archived:
+                raise ValueError("WanglabAI project is archived")
+
+            chat.project_id = project_id
+            chat.updated_at = int(time.time())
+            item.project_id = project_id
+            item.harness_session_id = harness_session_id
+            item.current_run_id = None
+            state = copy.deepcopy(item.context_state or {})
+            if project is None:
+                state.pop("project", None)
+            else:
+                state["project"] = self._project_context(project)
+            if state != (item.context_state or {}):
+                item.context_state = state
+                item.context_version += 1
+            item.updated_at = _now_ms()
+            session.commit()
+            session.refresh(item)
+            return AgentSessionModel.model_validate(item)
+
     def set_session_agent_preset(
         self,
         session_id: str,

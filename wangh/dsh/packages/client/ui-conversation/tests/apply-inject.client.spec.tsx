@@ -372,7 +372,15 @@ describe('details inject API', () => {
     const b = await bench()
     const entry = b.entryOf('details')
     const injected = (entry.inject as unknown as () => DetailsInjected)()
-    expect(Object.keys(injected)).toEqual(['closeDetails', 'workspaces'])
+    expect(Object.keys(injected)).toEqual([
+      'closeDetails',
+      'workspaces',
+      'workspaceBinding',
+      'bindWorkspace',
+      'createTerminal',
+      'connectTerminal',
+      'closeTerminal',
+    ])
     expect(injected.workspaces).toBe(b.runtime.workspaces)
     injected.closeDetails()
     expect(b.layoutFake.closeDetails).toHaveBeenCalledTimes(1)

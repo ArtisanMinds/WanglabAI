@@ -18,6 +18,7 @@ interface WangHModelIconWindow extends Window {
   __DSH_MODEL_ICON_URLS__?: unknown
   __DSH_MODEL_ICON_BY_ID__?: unknown
   __DSH_MODEL_IDENTITY__?: unknown
+  __DSH_MODEL_DESCRIPTION__?: unknown
 }
 
 function modelIdentityKey(provider: string, model: string): string {
@@ -73,7 +74,12 @@ function publishEmbeddedModelDirectory(
   target.__DSH_MODEL_IDENTITY__ = current === null
     ? undefined
     : { provider: current.provider, model: current.model }
+  const description = currentModel?.description?.trim() || undefined
+  target.__DSH_MODEL_DESCRIPTION__ = description
   window.dispatchEvent(new CustomEvent('wangh:model-icon', { detail: iconUrl ?? null }))
+  window.dispatchEvent(new CustomEvent('wangh:model-metadata', {
+    detail: { description: description ?? null },
+  }))
 }
 
 /** Directory snapshot both entries render from. */

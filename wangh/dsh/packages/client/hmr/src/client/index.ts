@@ -75,6 +75,16 @@ export const name = 'client-hmr'
 /** Required services: the vendored Loader (entry governance) and the client module system (boot provide, service name `modules`). */
 export const inject = ['loader', 'modules']
 
+interface EmbeddedHostGlobals {
+  __DSH_STATIC_BASE_PATH__?: unknown
+}
+
+function eventSourceEndpoint(): string {
+  const value = (globalThis as typeof globalThis & EmbeddedHostGlobals).__DSH_STATIC_BASE_PATH__
+  if (typeof value !== 'string' || value.trim() === '') return EVENTS_ENDPOINT
+  return `${value.replace(/\/+$/, '')}${EVENTS_ENDPOINT}`
+}
+
 /** Find the loader entry whose module specifier is `id` (entry tree ids are random; the package name lives in `options.name`). */
 function findEntry(loader: Loader, id: string): Entry | undefined {
   for (const entry of loader.entries()) {
@@ -164,7 +174,7 @@ export function apply(ctx: Context): void {
   }
 
   ctx.effect(() => {
-    const source = new EventSource(EVENTS_ENDPOINT)
+    const source = new EventSource(eventSourceEndpoint())
     source.addEventListener('message', (event: MessageEvent<string>) => {
       let frame: PluginsEventFrame
       try {

@@ -15,6 +15,8 @@ import json
 import logging
 import os
 import re
+import secrets
+import time
 import uuid
 from dataclasses import dataclass
 from typing import Optional
@@ -38,6 +40,7 @@ from open_webui.env import (
 from open_webui.models.agents import ACTIVE_RUN_STATUSES, AgentRunConflict, Agents
 from open_webui.models.chats import Chats
 from open_webui.models.models import Models
+from open_webui.models.projects import ProjectsTable
 from open_webui.models.users import Users
 from open_webui.routers.agent_files import WORKSPACE_ROOT, get_agent_terminal_connection
 from open_webui.utils.agent_terminal import (
@@ -69,6 +72,7 @@ from open_webui.utils.dsh_presets import (
     normalize_dsh_agent_preset,
 )
 from open_webui.utils.models import check_model_access, get_all_models
+from open_webui.utils.provider_models import build_configured_model_entries
 
 log = logging.getLogger(__name__)
 
@@ -208,7 +212,18 @@ _dsh_scope_sessions: dict[tuple[str, str], set[str]] = {}
 _dsh_scope_workspaces: dict[tuple[str, str], set[str]] = {}
 _proxy_sessions: dict[int, aiohttp.ClientSession] = {}
 _proxy_session_locks: dict[int, asyncio.Lock] = {}
-_catalog_sync_locks: dict[tuple[int, str, str], asyncio.Lock] = {}
+_catalog_ensure_locks: dict[tuple[int, str, str, str], asyncio.Lock] = {}
+_catalog_ensure_completed: dict[tuple[int, str, str, str], float] = {}
+_catalog_sync_locks: dict[tuple[int, str, str, str], asyncio.Lock] = {}
+_catalog_sync_completed: dict[tuple[int, str, str, str], tuple[str, float]] = {}
+_terminal_locks: dict[tuple[int, str, str], asyncio.Lock] = {}
+_terminal_leases: dict[tuple[int, str, str], str] = {}
+_terminal_expiry_tasks: dict[tuple[int, str, str], asyncio.Task] = {}
+_terminal_attached: set[tuple[tuple[int, str, str], str]] = set()
+_CATALOG_ENSURE_TTL_SECONDS = 5.0
+_CATALOG_SYNC_TTL_SECONDS = 10.0
+_TERMINAL_ATTACH_TIMEOUT_SECONDS = 20.0
+Projects = ProjectsTable()
 
 
 def _dsh_title_from_prompt(text: str) -> Optional[str]:
@@ -286,6 +301,45 @@ class DshChatContext:
         return conversation_workspace_path(self.chat_id, project_id)
 
 
+def _workspace_binding_payload(user, context: DshChatContext) -> dict[str, object]:
+    """Return the current per-chat binding and owned selectable projects."""
+
+    current_id = _session_value(context.session, "project_id")
+    projects = Projects.get_projects_by_user_id(
+        str(user.id), include_archived=False, include_deleted=False
+    )
+    locked = bool(Agents.list_runs(str(user.id), chat_id=context.chat_id, limit=1))
+    return {
+        "projectId": int(current_id) if current_id is not None else None,
+        "root": context.workspace_root,
+        "locked": locked,
+        "projects": [
+            {
+                "id": int(project.id),
+                "name": project.name,
+                "description": project.description,
+            }
+            for project in projects
+        ],
+    }
+
+
+def _workspace_harness_session_id(
+    user_id: str,
+    chat_id: str,
+    project_id: int | None,
+) -> str:
+    """Derive one stable DSH identity for a chat/workspace binding."""
+
+    scope = str(project_id) if project_id is not None else "conversation"
+    return str(
+        uuid.uuid5(
+            uuid.NAMESPACE_URL,
+            f"wangh:workspace:{user_id}:{chat_id}:{scope}",
+        )
+    )
+
+
 def _new_proxy_session() -> aiohttp.ClientSession:
     return aiohttp.ClientSession(
         connector=aiohttp.TCPConnector(
@@ -329,6 +383,16 @@ async def close_dsh_web_proxy_sessions() -> None:
     sessions = list(_proxy_sessions.values())
     _proxy_sessions.clear()
     _proxy_session_locks.clear()
+    _catalog_ensure_locks.clear()
+    _catalog_ensure_completed.clear()
+    _catalog_sync_locks.clear()
+    _catalog_sync_completed.clear()
+    for task in _terminal_expiry_tasks.values():
+        task.cancel()
+    _terminal_expiry_tasks.clear()
+    _terminal_locks.clear()
+    _terminal_leases.clear()
+    _terminal_attached.clear()
     for session in sessions:
         if not session.closed:
             await session.close()
@@ -366,6 +430,56 @@ def _model_icon_url(model_id: str) -> str | None:
     if not value:
         return None
     return f"/api/v1/models/model/profile/image?id={quote(value, safe='')}"
+
+
+def _embedded_model_metadata(
+    request: Request,
+    user,
+    context: DshChatContext,
+) -> dict[str, object]:
+    """Build the permission-filtered model snapshot needed before DSH boots."""
+
+    authorized = _authorized_model_catalog(request, user)
+    icon_urls: dict[str, str] = {}
+    icon_by_id: dict[str, str] = {}
+    for model_id in authorized:
+        icon_url = _model_icon_url(model_id)
+        if icon_url is None:
+            continue
+        provider = managed_dsh_provider_name(model_id)
+        identity_key = json.dumps(
+            [provider, model_id], ensure_ascii=True, separators=(",", ":")
+        )
+        icon_urls[identity_key] = icon_url
+        icon_by_id[model_id] = icon_url
+
+    current_id = (
+        str(_session_value(context.session, "model_id") or "").strip()
+        or _chat_model_id(context.chat)
+    )
+    current = authorized.get(current_id)
+    if current is None:
+        return {
+            "identity": None,
+            "description": None,
+            "icon_url": None,
+            "icon_urls": icon_urls,
+            "icon_by_id": icon_by_id,
+        }
+
+    name = str(current.get("name") or current_id).strip() or current_id
+    return {
+        "identity": {
+            "provider": managed_dsh_provider_name(current_id),
+            "model": current_id,
+        },
+        "description": _display_model_description(
+            name, _model_value(current, "description")
+        ),
+        "icon_url": _model_icon_url(current_id),
+        "icon_urls": icon_urls,
+        "icon_by_id": icon_by_id,
+    }
 
 
 def _chat_value(chat: object, key: str, default=None):
@@ -690,31 +804,103 @@ def _display_model_description(model_name: str, value: object) -> str | None:
 
 
 def _enabled_model_connection(request: Request, model: dict) -> Optional[dict]:
-    """Return the enabled OpenWebUI connection backing one normalized model."""
+    """Return the enabled OpenWebUI connection backing one normalized model.
+
+    ``get_all_models`` normally annotates a managed row with ``urlIdx``.  A
+    persisted administrator row can predate that annotation, however (or use
+    the provider id while the connection stores a display alias).  Resolve
+    those rows against the enabled connection's parsed ``model_ids`` as a
+    compatibility path so an otherwise valid managed model is not silently
+    omitted from DSH.
+    """
 
     raw_index = _model_value(model, "urlIdx")
+    has_explicit_index = raw_index not in (None, "") and not isinstance(raw_index, bool)
     if isinstance(raw_index, bool):
-        return None
-    try:
-        index = int(raw_index)
-    except (TypeError, ValueError):
-        return None
-    if index < 0:
-        return None
-
+        index = -1
+    else:
+        try:
+            index = int(raw_index)
+        except (TypeError, ValueError):
+            index = -1
     app_config = getattr(getattr(request.app, "state", None), "config", None)
     base_urls = getattr(app_config, "OPENAI_API_BASE_URLS", ()) or ()
-    if not isinstance(base_urls, (list, tuple)) or index >= len(base_urls):
-        return None
-    if not str(base_urls[index] or "").strip():
+    api_configs = getattr(app_config, "OPENAI_API_CONFIGS", {}) or {}
+    if not isinstance(base_urls, (list, tuple)) or not isinstance(api_configs, dict):
         return None
 
-    api_configs = getattr(app_config, "OPENAI_API_CONFIGS", {}) or {}
-    getter = getattr(api_configs, "get", None)
-    connection = getter(str(index), {}) if callable(getter) else {}
-    if not isinstance(connection, dict) or connection.get("enable", True) is False:
+    def model_key(value: object) -> str:
+        return re.sub(r"[^a-z0-9]+", "", str(value or "").casefold())
+
+    requested = {
+        model_key(model.get("id")),
+        model_key(model.get("name")),
+        model_key(_model_value(model, "catalogModelId")),
+    }
+    requested.discard("")
+
+    def entry_for_model(connection: dict) -> Optional[dict]:
+        entries = build_configured_model_entries(
+            connection.get("api_type"), connection.get("model_ids", [])
+        )
+        for entry in entries:
+            candidates = {
+                model_key(entry.get("id")),
+                model_key(entry.get("display_name")),
+                model_key(entry.get("model")),
+                model_key(entry.get("instant_model")),
+                model_key(entry.get("think_model")),
+            }
+            candidates.discard("")
+            if requested.intersection(candidates):
+                return entry
         return None
-    return {**connection, "urlIdx": index}
+
+    def usable(
+        index_value: object,
+        connection: object,
+        *,
+        allow_unmatched: bool = False,
+    ) -> Optional[dict]:
+        try:
+            connection_index = int(index_value)
+        except (TypeError, ValueError):
+            return None
+        if connection_index < 0 or connection_index >= len(base_urls):
+            return None
+        if not str(base_urls[connection_index] or "").strip():
+            return None
+        if not isinstance(connection, dict) or connection.get("enable", True) is False:
+            return None
+        entry = entry_for_model(connection)
+        configured_ids = connection.get("model_ids")
+        has_model_map = isinstance(configured_ids, (list, tuple)) and bool(configured_ids)
+        if requested and has_model_map and entry is None:
+            return None
+        if requested and not has_model_map and not allow_unmatched:
+            return None
+        result = {**connection, "urlIdx": connection_index}
+        if entry is not None:
+            result["_configured_model_entry"] = entry
+        return result
+
+    # Prefer the annotation from get_all_models when it points at a usable
+    # connection, then fall back to alias matching across enabled connections.
+    if index >= 0:
+        result = usable(index, api_configs.get(str(index), {}), allow_unmatched=True)
+        if result is not None:
+            return result
+        # An explicitly persisted index is authoritative.  Do not silently
+        # rebind a disabled/stale row to another connection.
+        if has_explicit_index:
+            return None
+    elif has_explicit_index:
+        return None
+    for candidate_index, connection in api_configs.items():
+        result = usable(candidate_index, connection)
+        if result is not None:
+            return result
+    return None
 
 
 def _authorized_model_catalog(request: Request, user) -> dict[str, dict]:
@@ -727,8 +913,11 @@ def _authorized_model_catalog(request: Request, user) -> dict[str, dict]:
         if not isinstance(candidate, dict):
             continue
         model_id = str(candidate.get("id") or configured_id or "").strip()
+        info = candidate.get("info")
         if (
             not model_id
+            or not isinstance(info, dict)
+            or str(info.get("id") or "").strip() != model_id
             or candidate.get("is_active") is False
             or _model_value(candidate, "hidden") is True
         ):
@@ -745,6 +934,17 @@ def _authorized_model_catalog(request: Request, user) -> dict[str, dict]:
                 "urlIdx": connection["urlIdx"],
                 "api_type": str(connection.get("api_type") or "").strip(),
             }
+            configured_entry = connection.get("_configured_model_entry")
+            if isinstance(configured_entry, dict):
+                # Preserve explicit administrator metadata, filling only the
+                # provider identity fields that older rows did not persist.
+                for key in ("catalogModelId", "provider_family"):
+                    if model.get(key) in (None, "") and configured_entry.get("model"):
+                        model[key] = (
+                            configured_entry["model"]
+                            if key == "catalogModelId"
+                            else configured_entry.get("provider_family")
+                        )
             # The DSH directory is not a projection of every legacy provider
             # row.  A model with an explicit protocol that WangH cannot
             # relay must stay out of the conversational picker until an
@@ -1369,25 +1569,35 @@ async def _sync_managed_model_routes(
     request: Request,
     user,
     context: DshChatContext,
+    *,
+    target: DshProxyTarget | None = None,
 ) -> None:
     """Make the user's live DSH catalog match authorized OpenWebUI models."""
 
-    target = await _resolve_target(
-        request,
-        user,
-        context_id=context.terminal_context_id,
-    )
+    if target is None:
+        target = await _resolve_target(
+            request,
+            user,
+            context_id=context.terminal_context_id,
+        )
+    authorized = _authorized_model_catalog(request, user)
+    expected = {
+        managed_dsh_provider_name(model_id): _managed_catalog_profile(model_id, model)
+        for model_id, model in authorized.items()
+    }
+    signature = json.dumps(expected, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
     loop_id = id(asyncio.get_running_loop())
-    lock_key = (loop_id, str(user.id), target.context_id)
+    lock_key = (loop_id, str(user.id), target.context_id, target.base_url)
     lock = _catalog_sync_locks.setdefault(lock_key, asyncio.Lock())
     async with lock:
-        authorized = _authorized_model_catalog(request, user)
-        expected = {
-            managed_dsh_provider_name(model_id): _managed_catalog_profile(
-                model_id, model
-            )
-            for model_id, model in authorized.items()
-        }
+        now = time.monotonic()
+        completed = _catalog_sync_completed.get(lock_key)
+        if (
+            completed is not None
+            and completed[0] == signature
+            and now - completed[1] < _CATALOG_SYNC_TTL_SECONDS
+        ):
+            return
         for attempt in range(5):
             described = await _target_rpc(
                 target,
@@ -1427,6 +1637,7 @@ async def _sync_managed_model_routes(
                 if not _contains_profile(providers.get(provider), profile)
             )
             if not ops:
+                _catalog_sync_completed[lock_key] = (signature, time.monotonic())
                 return
             try:
                 await _target_rpc(
@@ -1439,6 +1650,7 @@ async def _sync_managed_model_routes(
                     },
                     rpc_id=f"wangh-model-catalog:mutate:{attempt}:{uuid.uuid4().hex}",
                 )
+                _catalog_sync_completed[lock_key] = (signature, time.monotonic())
                 return
             except RuntimeError as error:
                 if "settings-conflict" not in str(error) or attempt == 4:
@@ -1449,20 +1661,121 @@ async def _ensure_model_catalog(
     request: Request,
     user,
     context: DshChatContext,
-) -> None:
+) -> DshProxyTarget:
     """Refresh policy rows and register their selectable native DSH routes."""
 
-    try:
-        await get_all_models(request, user=user, refresh=True)
-    except Exception:
-        log.warning(
-            "Could not refresh WangH model catalog before DSH RPC", exc_info=True
-        )
-    try:
-        await _sync_managed_model_routes(request, user, context)
-    except Exception:
-        # Keep the last good DSH settings document on transient failures.
-        log.warning("Could not synchronize WangH models into DSH", exc_info=True)
+    target = await _resolve_target(
+        request,
+        user,
+        context_id=context.terminal_context_id,
+    )
+    loop_id = id(asyncio.get_running_loop())
+    cache_key = (loop_id, str(user.id), target.context_id, target.base_url)
+    lock = _catalog_ensure_locks.setdefault(cache_key, asyncio.Lock())
+    async with lock:
+        completed = _catalog_ensure_completed.get(cache_key)
+        if (
+            completed is not None
+            and time.monotonic() - completed < _CATALOG_ENSURE_TTL_SECONDS
+        ):
+            return target
+        try:
+            await get_all_models(request, user=user, refresh=False)
+        except Exception:
+            log.warning(
+                "Could not load WangH model catalog before DSH RPC", exc_info=True
+            )
+        try:
+            await _sync_managed_model_routes(
+                request,
+                user,
+                context,
+                target=target,
+            )
+        except Exception:
+            # Keep the last good DSH settings document on transient failures.
+            log.warning("Could not synchronize WangH models into DSH", exc_info=True)
+        _catalog_ensure_completed[cache_key] = time.monotonic()
+        return target
+
+
+def _catalog_reasoning_efforts(
+    catalog: dict,
+    *,
+    provider: str,
+    model_id: str,
+) -> list[str]:
+    """Return DSH-declared effort ids for one exact selectable route."""
+
+    groups = catalog.get("groups")
+    if not isinstance(groups, list):
+        return []
+    for group in groups:
+        if (
+            not isinstance(group, dict)
+            or str(group.get("id") or "").strip() != provider
+            or not isinstance(group.get("models"), list)
+        ):
+            continue
+        for model in group["models"]:
+            if (
+                not isinstance(model, dict)
+                or str(model.get("id") or "").strip() != model_id
+            ):
+                continue
+            reasoning = model.get("reasoning")
+            raw_efforts = (
+                reasoning.get("efforts") if isinstance(reasoning, dict) else None
+            )
+            if not isinstance(raw_efforts, list):
+                return []
+            efforts: list[str] = []
+            for item in raw_efforts:
+                effort = (
+                    str(item.get("id") or "").strip()
+                    if isinstance(item, dict)
+                    else ""
+                )
+                if effort and effort not in efforts:
+                    efforts.append(effort)
+            return efforts
+    return []
+
+
+async def _initial_reasoning_effort(
+    target: DshProxyTarget,
+    user,
+    *,
+    provider: str,
+    model_id: str,
+) -> str | None:
+    """Reuse a valid user choice or choose one DSH-declared active effort."""
+
+    catalog = await _target_rpc(
+        target,
+        "llm.models",
+        {},
+        rpc_id=f"wangh-reasoning-catalog:{uuid.uuid4().hex}",
+    )
+    efforts = _catalog_reasoning_efforts(
+        catalog,
+        provider=provider,
+        model_id=model_id,
+    )
+    latest_user = Users.get_user_by_id(str(getattr(user, "id", ""))) or user
+    preferred = _reasoning_effort_preferences(latest_user).get(model_id)
+    if preferred in efforts:
+        return preferred
+    if preferred:
+        _remember_reasoning_effort(user, model_id, None)
+    if not efforts:
+        return None
+    active = [
+        effort
+        for effort in efforts
+        if effort.casefold() not in {"off", "none", "disabled"}
+    ]
+    return secrets.choice(active or efforts)
 
 
 async def _select_initial_context_model(
@@ -1481,9 +1794,14 @@ async def _select_initial_context_model(
         "provider": managed_dsh_provider_name(model_id),
         "model": model_id,
     }
-    preferred = _reasoning_effort_preferences(user).get(model_id)
-    if preferred:
-        selection_payload["reasoningEffort"] = preferred
+    effort = await _initial_reasoning_effort(
+        target,
+        user,
+        provider=selection_payload["provider"],
+        model_id=model_id,
+    )
+    if effort:
+        selection_payload["reasoningEffort"] = effort
     try:
         value = await _target_rpc(
             target,
@@ -1492,7 +1810,7 @@ async def _select_initial_context_model(
             rpc_id=f"wangh-initial-model:{context.chat_id}:{uuid.uuid4().hex}",
         )
     except RuntimeError:
-        if not preferred:
+        if not effort:
             raise
         # A stale preference (for example after an administrator changes the
         # adapter catalog) must not make a new conversation unusable. Retry
@@ -1508,6 +1826,8 @@ async def _select_initial_context_model(
     selected = value.get("selected")
     if not isinstance(selected, dict):
         raise RuntimeError("DSH session.selectModel returned no selected model")
+    if effort and selection_payload.get("reasoningEffort") == effort:
+        _remember_reasoning_effort(user, model_id, effort)
     return selected
 
 
@@ -2457,6 +2777,105 @@ def _upstream_url(target: DshProxyTarget, path: str, query: str) -> str:
     return f"{url}?{query}" if query else url
 
 
+def _terminal_session_id(user_id: str, chat_id: str) -> str:
+    return str(
+        uuid.uuid5(uuid.NAMESPACE_URL, f"wangh:terminal:{user_id}:{chat_id}")
+    )
+
+
+def _terminal_key(user_id: str, chat_id: str) -> tuple[int, str, str]:
+    return id(asyncio.get_running_loop()), str(user_id), str(chat_id)
+
+
+def _terminal_target(target: DshProxyTarget) -> DshProxyTarget:
+    if not target.base_url.rstrip("/").endswith("/agent"):
+        raise RuntimeError("WangH terminal target has no Agent root")
+    return DshProxyTarget(
+        base_url=target.base_url.rstrip("/")[: -len("/agent")],
+        headers=target.headers,
+        connection=target.connection,
+        policy_id=target.policy_id,
+        context_id=target.context_id,
+        direct=target.direct,
+    )
+
+
+def _terminal_auth_token(target: DshProxyTarget) -> str:
+    authorization = str(target.headers.get("Authorization") or "")
+    scheme, _, token = authorization.partition(" ")
+    if scheme.casefold() != "bearer" or not token:
+        raise RuntimeError("WangH terminal route has no bearer credential")
+    return token
+
+
+async def _terminal_http(
+    target: DshProxyTarget,
+    method: str,
+    path: str,
+    terminal_id: str,
+    *,
+    payload: dict | None = None,
+) -> tuple[int, bytes]:
+    root = _terminal_target(target)
+    headers = {**root.headers, "X-Session-Id": terminal_id}
+    data = None
+    if payload is not None:
+        headers["Content-Type"] = "application/json"
+        data = json.dumps(payload, ensure_ascii=True, separators=(",", ":")).encode(
+            "utf-8"
+        )
+    session = await _get_proxy_session()
+    async with session.request(
+        method,
+        _upstream_url(root, path, ""),
+        headers=headers,
+        data=data,
+        timeout=aiohttp.ClientTimeout(total=15),
+    ) as response:
+        return response.status, await response.read()
+
+
+def _terminal_failure(body: bytes, fallback: str) -> str:
+    try:
+        payload = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return fallback
+    if not isinstance(payload, dict):
+        return fallback
+    detail = payload.get("detail") or payload.get("error")
+    return str(detail).strip() if detail else fallback
+
+
+async def _delete_terminal(
+    target: DshProxyTarget,
+    terminal_id: str,
+) -> None:
+    try:
+        await _terminal_http(target, "DELETE", f"api/terminals/{terminal_id}", terminal_id)
+    except Exception:
+        log.debug("Could not delete scoped WangH terminal %s", terminal_id, exc_info=True)
+
+
+async def _expire_unattached_terminal(
+    key: tuple[int, str, str],
+    lease: str,
+    target: DshProxyTarget,
+    terminal_id: str,
+) -> None:
+    try:
+        await asyncio.sleep(_TERMINAL_ATTACH_TIMEOUT_SECONDS)
+        if _terminal_leases.get(key) != lease or (key, lease) in _terminal_attached:
+            return
+        _terminal_leases.pop(key, None)
+        await _delete_terminal(target, terminal_id)
+    except asyncio.CancelledError:
+        return
+    finally:
+        task = _terminal_expiry_tasks.get(key)
+        if task is asyncio.current_task():
+            _terminal_expiry_tasks.pop(key, None)
+
+
 def _request_headers(request: Request, target: DshProxyTarget) -> dict[str, str]:
     headers = {
         key: value
@@ -2492,6 +2911,11 @@ def rewrite_dsh_html(
     embedded: bool = False,
     workspace_root: Optional[str] = None,
     model_icon_url: Optional[str] = None,
+    model_identity: Optional[dict[str, str]] = None,
+    model_description: Optional[str] = None,
+    model_icon_urls: Optional[dict[str, str]] = None,
+    model_icon_by_id: Optional[dict[str, str]] = None,
+    workspace: Optional[dict[str, object]] = None,
 ) -> str:
     """Make DSH's root-relative Web entry safe below WangH's proxy prefix.
 
@@ -2532,6 +2956,30 @@ def rewrite_dsh_html(
         assignments.append(
             "window.__DSH_MODEL_ICON_URL__ = "
             f"{_json_script_value(str(model_icon_url))}"
+        )
+    if model_identity is not None:
+        assignments.append(
+            "window.__DSH_MODEL_IDENTITY__ = "
+            f"{_json_script_value(model_identity)}"
+        )
+    if model_description:
+        assignments.append(
+            "window.__DSH_MODEL_DESCRIPTION__ = "
+            f"{_json_script_value(str(model_description))}"
+        )
+    if model_icon_urls is not None:
+        assignments.append(
+            "window.__DSH_MODEL_ICON_URLS__ = "
+            f"{_json_script_value(model_icon_urls)}"
+        )
+    if model_icon_by_id is not None:
+        assignments.append(
+            "window.__DSH_MODEL_ICON_BY_ID__ = "
+            f"{_json_script_value(model_icon_by_id)}"
+        )
+    if workspace is not None:
+        assignments.append(
+            "window.__WANGH_WORKSPACE__ = " f"{_json_script_value(workspace)}"
         )
     if len(assignments) == 1:
         bootstrap = f"<script>{assignments[0]}</script>"
@@ -2630,6 +3078,7 @@ async def _proxy_http(
 ) -> Response:
     request_body = None
     normalized_envelope = None
+    target: DshProxyTarget | None = None
     if context is None and path.strip("/") == "api/session.prompt":
         # A bare DSH surface must never become an alternate execution path:
         # only a chat-scoped request can create an AgentRun and enter WangH's
@@ -2683,7 +3132,7 @@ async def _proxy_http(
                 # DSH owns catalog capabilities and selection validation.
                 # WangH only applies model-page visibility/display policy and
                 # translates the public alias at this wire edge.
-                await _ensure_model_catalog(request, user, context)
+                target = await _ensure_model_catalog(request, user, context)
                 if normalized_path == "api/session.selectModel":
                     envelope, selection = _normalize_session_model_selection(
                         envelope, request, user
@@ -2699,17 +3148,38 @@ async def _proxy_http(
                                 "model": payload.get("model"),
                             },
                         )
+                    payload = envelope.get("payload")
+                    if (
+                        isinstance(payload, dict)
+                        and not str(payload.get("reasoningEffort") or "").strip()
+                    ):
+                        model_id, _model = selection
+                        effort = await _initial_reasoning_effort(
+                            target,
+                            user,
+                            provider=managed_dsh_provider_name(model_id),
+                            model_id=model_id,
+                        )
+                        if effort:
+                            envelope = {
+                                **envelope,
+                                "payload": {
+                                    **payload,
+                                    "reasoningEffort": effort,
+                                },
+                            }
             normalized_envelope = _normalize_scoped_rpc_envelope(context, envelope)
             request_body = json.dumps(
                 normalized_envelope,
                 ensure_ascii=True,
                 separators=(",", ":"),
             ).encode("utf-8")
-    target = await _resolve_target(
-        request,
-        user,
-        context_id=context.terminal_context_id if context is not None else "default",
-    )
+    if target is None:
+        target = await _resolve_target(
+            request,
+            user,
+            context_id=context.terminal_context_id if context is not None else "default",
+        )
     session = await _get_proxy_session()
     try:
         upstream = await session.request(
@@ -2817,6 +3287,16 @@ async def _proxy_http(
             html = body.decode("utf-8", errors="replace")
         headers["Cache-Control"] = "private, no-store"
         headers["Content-Type"] = content_type or "text/html; charset=utf-8"
+        model_metadata = (
+            _embedded_model_metadata(request, user, context)
+            if context is not None
+            else {}
+        )
+        workspace = (
+            _workspace_binding_payload(user, context)
+            if context is not None
+            else None
+        )
         return Response(
             content=rewrite_dsh_html(
                 html,
@@ -2832,14 +3312,12 @@ async def _proxy_http(
                 ),
                 embedded=context is not None,
                 workspace_root=context.workspace_root if context is not None else None,
-                model_icon_url=(
-                    _model_icon_url(
-                        str(_session_value(context.session, "model_id") or "").strip()
-                        or _chat_model_id(context.chat)
-                    )
-                    if context is not None
-                    else None
-                ),
+                model_icon_url=model_metadata.get("icon_url"),
+                model_identity=model_metadata.get("identity"),
+                model_description=model_metadata.get("description"),
+                model_icon_urls=model_metadata.get("icon_urls"),
+                model_icon_by_id=model_metadata.get("icon_by_id"),
+                workspace=workspace,
             ),
             status_code=upstream.status,
             headers=headers,
@@ -3077,6 +3555,155 @@ async def dsh_web_static_document_proxy(
     return await _proxy_http(request, request.url.path.rsplit("/", 1)[-1], user)
 
 
+@router.get("/chats/{chat_id}/_wangh/workspace")
+async def dsh_chat_workspace(
+    request: Request,
+    chat_id: str,
+    user=Depends(get_verified_user),
+) -> dict[str, object]:
+    context = _resolve_chat_context(user, chat_id, request)
+    return _workspace_binding_payload(user, context)
+
+
+@router.put("/chats/{chat_id}/_wangh/workspace")
+async def bind_dsh_chat_workspace(
+    request: Request,
+    chat_id: str,
+    user=Depends(get_verified_user),
+) -> dict[str, object]:
+    context = _resolve_chat_context(user, chat_id, request)
+    try:
+        body = await request.json()
+    except (TypeError, ValueError):
+        body = None
+    if not isinstance(body, dict) or "projectId" not in body:
+        raise HTTPException(status_code=400, detail="projectId is required")
+    raw_project_id = body.get("projectId")
+    if raw_project_id is None:
+        project_id = None
+    elif isinstance(raw_project_id, bool):
+        raise HTTPException(status_code=400, detail="projectId is invalid")
+    else:
+        try:
+            project_id = int(raw_project_id)
+        except (TypeError, ValueError) as error:
+            raise HTTPException(status_code=400, detail="projectId is invalid") from error
+        if project_id <= 0:
+            raise HTTPException(status_code=400, detail="projectId is invalid")
+
+    current_id = _session_value(context.session, "project_id")
+    if current_id == project_id:
+        return {**_workspace_binding_payload(user, context), "reload": False}
+    try:
+        Agents.bind_empty_chat_workspace(
+            context.chat_id,
+            user_id=str(user.id),
+            project_id=project_id,
+            harness_session_id=_workspace_harness_session_id(
+                str(user.id), context.chat_id, project_id
+            ),
+        )
+    except AgentRunConflict as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    rebound = _resolve_chat_context(user, chat_id, request)
+    return {**_workspace_binding_payload(user, rebound), "reload": True}
+
+
+@router.post("/chats/{chat_id}/_wangh/terminal")
+async def create_dsh_chat_terminal(
+    request: Request,
+    chat_id: str,
+    user=Depends(get_verified_user),
+) -> dict[str, str]:
+    context = _resolve_chat_context(user, chat_id, request)
+    target = await _resolve_target(
+        request, user, context_id=context.terminal_context_id
+    )
+    key = _terminal_key(str(user.id), context.chat_id)
+    terminal_id = _terminal_session_id(str(user.id), context.chat_id)
+    lock = _terminal_locks.setdefault(key, asyncio.Lock())
+    async with lock:
+        expiry = _terminal_expiry_tasks.pop(key, None)
+        if expiry is not None:
+            expiry.cancel()
+        previous = _terminal_leases.pop(key, None)
+        if previous is not None:
+            _terminal_attached.discard((key, previous))
+        # The id is deterministic, so a crashed browser or WebUI worker cannot
+        # leave an unbounded family of shells in the user's shared runtime.
+        await _delete_terminal(target, terminal_id)
+        cwd_status, cwd_body = await _terminal_http(
+            target,
+            "POST",
+            "files/cwd",
+            terminal_id,
+            payload={"path": context.workspace_root},
+        )
+        if cwd_status >= 400:
+            raise HTTPException(
+                status_code=502,
+                detail=_terminal_failure(cwd_body, "Could not open workspace directory"),
+            )
+        create_status, create_body = await _terminal_http(
+            target, "POST", "api/terminals", terminal_id
+        )
+        if create_status >= 400:
+            raise HTTPException(
+                status_code=502,
+                detail=_terminal_failure(create_body, "Could not create terminal"),
+            )
+        try:
+            created = json.loads(create_body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as error:
+            await _delete_terminal(target, terminal_id)
+            raise HTTPException(status_code=502, detail="Invalid terminal response") from error
+        if not isinstance(created, dict) or str(created.get("id") or "") != terminal_id:
+            await _delete_terminal(target, terminal_id)
+            raise HTTPException(status_code=502, detail="Terminal identity mismatch")
+
+        lease = uuid.uuid4().hex
+        _terminal_leases[key] = lease
+        _terminal_expiry_tasks[key] = asyncio.create_task(
+            _expire_unattached_terminal(key, lease, target, terminal_id)
+        )
+        return {
+            "lease": lease,
+            "wsPath": (
+                f"{_scoped_base_path(context.chat_id)}/_wangh/terminal/ws"
+                f"?lease={quote(lease, safe='')}"
+            ),
+            "closePath": (
+                f"{_scoped_base_path(context.chat_id)}/_wangh/terminal"
+                f"?lease={quote(lease, safe='')}"
+            ),
+        }
+
+
+@router.delete("/chats/{chat_id}/_wangh/terminal", status_code=204)
+async def close_dsh_chat_terminal(
+    request: Request,
+    chat_id: str,
+    user=Depends(get_verified_user),
+) -> Response:
+    context = _resolve_chat_context(user, chat_id, request)
+    key = _terminal_key(str(user.id), context.chat_id)
+    lease = str(request.query_params.get("lease") or "")
+    if not lease or _terminal_leases.get(key) != lease:
+        return Response(status_code=204)
+    target = await _resolve_target(
+        request, user, context_id=context.terminal_context_id
+    )
+    _terminal_leases.pop(key, None)
+    _terminal_attached.discard((key, lease))
+    expiry = _terminal_expiry_tasks.pop(key, None)
+    if expiry is not None:
+        expiry.cancel()
+    await _delete_terminal(target, _terminal_session_id(str(user.id), context.chat_id))
+    return Response(status_code=204)
+
+
 @router.api_route(
     "/chats/{chat_id}",
     methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
@@ -3287,6 +3914,94 @@ async def _proxy_websocket(
         await asyncio.gather(*tasks, return_exceptions=True)
     finally:
         await upstream.close()
+        try:
+            await websocket.close()
+        except RuntimeError:
+            pass
+
+
+@router.websocket("/chats/{chat_id}/_wangh/terminal/ws")
+async def dsh_chat_terminal_websocket(
+    websocket: WebSocket,
+    chat_id: str,
+) -> None:
+    user = await _websocket_user(websocket)
+    if user is None:
+        await websocket.close(code=4401, reason="Not authenticated")
+        return
+    try:
+        context = _resolve_chat_context(user, chat_id)
+    except HTTPException as error:
+        await websocket.close(code=4404, reason=str(error.detail))
+        return
+    key = _terminal_key(str(user.id), context.chat_id)
+    lease = str(websocket.query_params.get("lease") or "")
+    if not lease or _terminal_leases.get(key) != lease:
+        await websocket.close(code=4409, reason="Terminal lease expired")
+        return
+
+    target = await _resolve_target(
+        websocket, user, context_id=context.terminal_context_id
+    )
+    terminal_id = _terminal_session_id(str(user.id), context.chat_id)
+    root = _terminal_target(target)
+    url = _upstream_url(root, f"api/terminals/{terminal_id}", "")
+    url = re.sub(r"^http://", "ws://", url)
+    url = re.sub(r"^https://", "wss://", url)
+    if not target.direct:
+        url = (
+            f"{url}?user_id={quote(workspace_key(str(user.id)), safe='')}"
+            f"&context_id={quote(context.terminal_context_id, safe='')}"
+        )
+    session = await _get_proxy_session()
+    upstream = None
+    try:
+        upstream = await session.ws_connect(
+            url,
+            autoclose=True,
+            autoping=True,
+            heartbeat=30,
+            max_msg_size=0,
+        )
+        # Direct routes authenticate OpenTerminal itself. Compatibility routes
+        # authenticate the Terminals proxy, which performs the container auth.
+        await upstream.send_str(
+            json.dumps(
+                {"type": "auth", "token": _terminal_auth_token(target)},
+                ensure_ascii=True,
+                separators=(",", ":"),
+            )
+        )
+        if _terminal_leases.get(key) != lease:
+            await upstream.close()
+            await websocket.close(code=4409, reason="Terminal lease expired")
+            return
+        _terminal_attached.add((key, lease))
+        expiry = _terminal_expiry_tasks.pop(key, None)
+        if expiry is not None:
+            expiry.cancel()
+        await websocket.accept()
+        tasks = {
+            asyncio.create_task(_client_to_upstream(websocket, upstream)),
+            asyncio.create_task(_upstream_to_client(websocket, upstream)),
+        }
+        _, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+    except (aiohttp.ClientError, asyncio.TimeoutError, RuntimeError) as error:
+        log.info("Scoped terminal WebSocket unavailable for user %s: %s", user.id, error)
+        try:
+            await websocket.close(code=1013, reason="Terminal is starting")
+        except RuntimeError:
+            pass
+    finally:
+        if upstream is not None:
+            await upstream.close()
+        if _terminal_leases.get(key) == lease:
+            _terminal_leases.pop(key, None)
+            _terminal_attached.discard((key, lease))
+            await _delete_terminal(target, terminal_id)
         try:
             await websocket.close()
         except RuntimeError:

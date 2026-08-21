@@ -12,6 +12,7 @@
  * (HoverCard's grace close), which a `pointer-events: none` card cannot do. */
 .card {
   --dsw-hovercard-bg: #2C2C2E;
+  --dsw-hovercard-label: #FFFFFF;
   position: fixed;
   z-index: 100;
   box-sizing: border-box;
@@ -20,6 +21,7 @@
   border-radius: 12px;
   background: var(--dsw-hovercard-bg);
   box-shadow: var(--dsw-shadow-lv3);
+  color: var(--dsw-hovercard-label);
 }
 
 .copyable {
@@ -38,7 +40,7 @@
 }
 
 .copied {
-  color: #FFFFFF;
+  color: inherit;
   font-size: 14px;
   line-height: 20px;
   text-align: center;

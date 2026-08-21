@@ -21,7 +21,6 @@
 
 	import ChatPlus from '../icons/ChatPlus.svelte';
 	import EllipsisHorizontal from '../icons/EllipsisHorizontal.svelte';
-	import ProjectSelector from './ProjectSelector.svelte';
 	import { WEBUI_API_BASE_URL } from '$lib/constants';
 
 	const i18n = getContext('i18n');
@@ -101,7 +100,6 @@
 				</div>
 
 				<div class="self-start flex flex-none items-center gap-1 text-gray-600 dark:text-gray-400">
-					<ProjectSelector disabled={Boolean(chat?.id)} />
 					<!-- <div class="md:hidden flex self-center w-[1px] h-5 mx-2 bg-gray-300 dark:bg-stone-700" /> -->
 
 					{#if $mobile && chat && chat.id}

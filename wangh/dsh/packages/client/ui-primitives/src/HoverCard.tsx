@@ -30,7 +30,7 @@ import css from './HoverCard.module.css'
  */
 export function HoverCard({
   anchor, content, openDelayMs = 500, disabled = false,
-  copyText, copyLabel = '复制', copiedLabel = '复制成功',
+  copyText, copyLabel = '复制', copiedLabel = '复制成功', side = 'right',
 }: {
   anchor: ReactNode
   content: ReactNode
@@ -39,6 +39,7 @@ export function HoverCard({
   copyText?: string | undefined
   copyLabel?: string | undefined
   copiedLabel?: string | undefined
+  side?: 'left' | 'right' | undefined
 }) {
   const rootRef = useRef<HTMLSpanElement>(null)
   const cardRef = useRef<HTMLDivElement>(null)
@@ -107,8 +108,11 @@ export function HoverCard({
       if (wrapper === null) return
       const r = wrapper.getBoundingClientRect()
       const h = cardRef.current?.offsetHeight ?? 0
+      const w = cardRef.current?.offsetWidth ?? 244
       const top = r.top + h > window.innerHeight - 8 ? window.innerHeight - h - 8 : r.top
-      setPos({ left: r.right + 8, top })
+      const desiredLeft = side === 'left' ? r.left - w - 8 : r.right + 8
+      const left = Math.max(8, Math.min(desiredLeft, window.innerWidth - w - 8))
+      setPos({ left, top })
     }
     place()
     window.addEventListener('scroll', place, true)
@@ -117,7 +121,7 @@ export function HoverCard({
       window.removeEventListener('scroll', place, true)
       window.removeEventListener('resize', place)
     }
-  }, [open])
+  }, [open, side])
 
   // The first placement ran before the card mounted (height read 0): once the
   // card's real height is measurable, correct the bottom-edge clamp. The

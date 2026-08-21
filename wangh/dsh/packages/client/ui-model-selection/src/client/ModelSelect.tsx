@@ -16,10 +16,12 @@ import {
   type KeyboardEvent, type FocusEvent,
 } from 'react'
 import clsx from 'clsx'
-import type { ModelReasoningEffort, ModelSelection } from '@deepseek-ai/dsh-api-remotes/client'
+import type {
+  ModelProviderGroup, ModelReasoningEffort, ModelSelection,
+} from '@deepseek-ai/dsh-api-remotes/client'
 import {
   IconCheckOutline16, IconChevronDownOutline14, IconChevronRightOutline14,
-  IconPaperclipOutline16, IconWarningOutline16, Toast,
+  HoverCard, IconImageOutline16, IconWarningOutline16, Toast,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ModelSelectInjected } from './slots.ts'
@@ -34,6 +36,33 @@ interface EffortChoice {
   effort: string
   label: string
   description?: string
+}
+
+interface ModelChoice {
+  group: ModelProviderGroup
+  model: ModelProviderGroup['models'][number]
+  selection: ModelSelection
+}
+
+interface DisplayGroup {
+  key: string
+  label: string
+  choices: ModelChoice[]
+}
+
+/**
+ * Administrator tags are user-authored display data.  Normalize the small
+ * amount of formatting variance that commonly appears in those tags so
+ * `Claude`, ` Claude `, and full-width/duplicated whitespace become one
+ * visible group while the first spelling remains the label users recognize.
+ */
+function displayGroupLabel(value: unknown, fallback: string): { key: string; label: string } {
+  const label = String(value ?? '')
+    .normalize('NFKC')
+    .replace(/\s+/gu, ' ')
+    .trim()
+  const resolved = label || fallback.trim() || 'Other'
+  return { key: resolved.toLocaleLowerCase(), label: resolved }
 }
 
 function CatalogIcon({ src, fallback, className }: {
@@ -89,18 +118,46 @@ export function ModelSelect(
   const itemRefs = useRef<(HTMLButtonElement | null)[]>([])
   const id = useId()
 
-  const choices = useMemo(() => state.groups.flatMap(group =>
-    group.models.map(model => ({
-      group,
-      model,
-      selection: {
-        provider: group.id,
-        model: model.id,
-        ...model.preferredReasoningEffort === undefined
-          ? {}
-          : { reasoningEffort: model.preferredReasoningEffort },
-      } satisfies ModelSelection,
-    }))), [state.groups])
+  const displayGroups = useMemo<readonly DisplayGroup[]>(() => {
+    const byLabel = new Map<string, DisplayGroup>()
+    const seenModels = new Set<string>()
+    for (const group of state.groups) {
+      for (const model of group.models) {
+        const modelKey = `${group.id}:${model.id}`
+        // A provider may expose the same model through a native and an alias
+        // route.  It is still one OpenWebUI-managed choice; rendering it twice
+        // makes the tag look like a repeated heading and makes selection
+        // appear to change when it has not.
+        if (seenModels.has(modelKey)) continue
+        seenModels.add(modelKey)
+        const { key, label } = displayGroupLabel(
+          model.groupLabel ?? group.label ?? group.name,
+          group.name,
+        )
+        let display = byLabel.get(key)
+        if (display === undefined) {
+          display = { key, label, choices: [] }
+          byLabel.set(key, display)
+        }
+        display.choices.push({
+          group,
+          model,
+          selection: {
+            provider: group.id,
+            model: model.id,
+            ...model.preferredReasoningEffort === undefined
+              ? {}
+              : { reasoningEffort: model.preferredReasoningEffort },
+          },
+        })
+      }
+    }
+    return [...byLabel.values()]
+  }, [state.groups])
+  const choices = useMemo(
+    () => displayGroups.flatMap(group => group.choices),
+    [displayGroups],
+  )
   const selectedIndex = state.current === null
     ? -1
     : choices.findIndex(c => c.selection.provider === state.current?.provider && c.selection.model === state.current.model)
@@ -311,64 +368,83 @@ export function ModelSelect(
                 </div>
               ))}
               <div className={clsx(css.groups, 'scrollable')}>
-                {state.groups.map((group) => {
-                  const headingId = `${id}-${group.id}`
+                {displayGroups.map((displayGroup, groupIndex) => {
+                  const headingId = `${id}-group-${groupIndex}`
+                  const firstChoice = displayGroup.choices[0]
                   return (
-                    <section role="group" aria-labelledby={headingId} className={css.group} key={group.id}>
+                    <section role="group" aria-labelledby={headingId} className={css.group} key={displayGroup.key}>
                       <div className={css.groupTitle} id={headingId}>
                         <CatalogIcon
-                          src={group.iconUrl ?? group.models.find(model => model.iconUrl !== undefined)?.iconUrl}
-                          fallback={group.name}
+                          src={firstChoice?.model.iconUrl ?? firstChoice?.group.iconUrl}
+                          fallback={displayGroup.label}
                           className={css.providerIcon}
                         />
-                        <span>{group.label ?? group.name}</span>
+                        <span>{displayGroup.label}</span>
                       </div>
-                      {group.models.map((model) => {
+                      {displayGroup.choices.map(({ group, model }) => {
                         const selected = state.current?.provider === group.id && state.current.model === model.id
+                        const imageInput = model.inputModalities?.includes('image') === true
                         return (
-                          <button
-                            ref={itemRef()}
-                            type="button"
-                            role="menuitemradio"
-                            aria-checked={selected}
-                            className={clsx(css.option, selected && css.selected)}
-                            key={model.id}
-                            title={model.name}
+                          <HoverCard
+                            key={`${group.id}:${model.id}`}
+                            side="left"
                             disabled={busy}
-                            onClick={() => {
-                              choose({
-                                provider: group.id,
-                                model: model.id,
-                                ...model.preferredReasoningEffort === undefined
-                                  ? {}
-                                  : { reasoningEffort: model.preferredReasoningEffort },
-                              })
-                            }}
-                          >
-                            <CatalogIcon
-                              src={model.iconUrl ?? group.iconUrl}
-                              fallback={model.name || group.name}
-                              className={css.modelIcon}
-                            />
-                            <span className={css.optionCopy}>
-                              <span className={css.modelName}>{model.name}</span>
-                              {model.description !== undefined && (
-                                <span className={css.description}>{model.description}</span>
-                              )}
-                            </span>
-                            {model.inputModalities?.includes('image') === true && (
-                              <span
-                                className={css.imageModality}
-                                aria-label={t('modality.image')}
-                                title={t('modality.image')}
+                            anchor={(
+                              <button
+                                ref={itemRef()}
+                                type="button"
+                                role="menuitemradio"
+                                aria-checked={selected}
+                                className={clsx(css.option, selected && css.selected)}
+                                disabled={busy}
+                                onClick={() => {
+                                  choose({
+                                    provider: group.id,
+                                    model: model.id,
+                                    ...model.preferredReasoningEffort === undefined
+                                      ? {}
+                                      : { reasoningEffort: model.preferredReasoningEffort },
+                                  })
+                                }}
                               >
-                                <IconPaperclipOutline16 size={12} />
-                              </span>
+                                <CatalogIcon
+                                  src={model.iconUrl ?? group.iconUrl}
+                                  fallback={model.name || group.name}
+                                  className={css.modelIcon}
+                                />
+                                <span className={css.optionCopy}>
+                                  <span className={css.modelName}>{model.name}</span>
+                                </span>
+                                {imageInput && (
+                                  <span
+                                    className={css.imageModality}
+                                    aria-label={t('modality.image')}
+                                    title={t('modality.image')}
+                                    data-model-capability="image-input"
+                                  >
+                                    <IconImageOutline16 size={14} />
+                                  </span>
+                                )}
+                                <span className={css.check}>
+                                  {selected ? <IconCheckOutline16 /> : null}
+                                </span>
+                              </button>
                             )}
-                            <span className={css.check}>
-                              {selected ? <IconCheckOutline16 /> : null}
-                            </span>
-                          </button>
+                            content={(
+                              <div className={css.preview}>
+                                <div className={css.previewName}>{model.name}</div>
+                                {model.description !== undefined && (
+                                  <div className={css.previewDescription}>{model.description}</div>
+                                )}
+                                {imageInput && (
+                                  <div className={css.previewCapability}>
+                                    <IconImageOutline16 size={14} />
+                                    <span>{t('modality.image')}</span>
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          />
                         )
                       })}
                     </section>

@@ -1,4 +1,6 @@
-import { IconFolderOpenOutline16 } from '@deepseek-ai/dsh-client-ui-primitives'
+import {
+  IconFolderOpenOutline16, IconTerminalOutline16, Tooltip,
+} from '@deepseek-ai/dsh-client-ui-primitives'
 import { useEffect, useRef } from 'react'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
@@ -9,10 +11,10 @@ export type WorkspaceUtilityProps =
   PropsRuntime<'conversation.session.header.utilities'>
   & PropsLocale<'conversation'>
   & ConversationHeaderActionOwnerProps
-  & { open: () => void }
+  & { openWorkspace: () => void; openTerminal: () => void }
 
 /** Opens the resident right-side workspace drawer without replacing Chat. */
-export function WorkspaceUtility({ open, t }: WorkspaceUtilityProps) {
+export function WorkspaceUtility({ openWorkspace, openTerminal, t }: WorkspaceUtilityProps) {
   const openedFromQuery = useRef(false)
   useEffect(() => {
     // Slot injection may recreate `open` while the session store settles. The
@@ -22,18 +24,31 @@ export function WorkspaceUtility({ open, t }: WorkspaceUtilityProps) {
     if (typeof window !== 'undefined'
       && new URLSearchParams(window.location.search).get('surface') === 'workspace') {
       openedFromQuery.current = true
-      open()
+      openWorkspace()
     }
-  }, [open])
+  }, [openWorkspace])
   return (
-    <button
-      type="button"
-      className={css.button}
-      aria-label={t('workspace.open')}
-      title={t('workspace.open')}
-      onClick={open}
-    >
-      <IconFolderOpenOutline16 />
-    </button>
+    <div className={css.root}>
+      <Tooltip label={t('workspace.open')} side="bottom" delayMs={400}>
+        <button
+          type="button"
+          className={css.button}
+          aria-label={t('workspace.open')}
+          onClick={openWorkspace}
+        >
+          <IconFolderOpenOutline16 />
+        </button>
+      </Tooltip>
+      <Tooltip label={t('terminal.open')} side="bottom" delayMs={400}>
+        <button
+          type="button"
+          className={css.button}
+          aria-label={t('terminal.open')}
+          onClick={openTerminal}
+        >
+          <IconTerminalOutline16 />
+        </button>
+      </Tooltip>
+    </div>
   )
 }

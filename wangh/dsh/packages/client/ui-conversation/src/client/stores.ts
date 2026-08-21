@@ -3,7 +3,7 @@
  * The plugin creates its handle at apply time so identity follows the fiber.
  */
 import { defineStore, type EngineStoreHandle } from '@deepseek-ai/dsh-client-runtime/client'
-import type { CallId, ChatStoreState, OpenFileTarget, SelectionTarget } from './contract/views.ts'
+import type { CallId, ChatStoreState, DetailsMode, OpenFileTarget, SelectionTarget } from './contract/views.ts'
 
 /** Declared action shape used to give the exported factory a stable return type. */
 type ChatActions = {
@@ -13,6 +13,7 @@ type ChatActions = {
   setInspect: (draft: ChatStoreState, target: { callId: CallId } | null) => void
   setFile: (draft: ChatStoreState, target: OpenFileTarget | null) => void
   setWorkspaceDirectory: (draft: ChatStoreState, path: string | null) => void
+  setDetailsMode: (draft: ChatStoreState, mode: DetailsMode) => void
 }
 
 /**
@@ -31,6 +32,7 @@ export function createChatStore(): EngineStoreHandle<ChatStoreState, ChatActions
       inspect: null,
       file: null,
       workspaceDirectory: null,
+      detailsMode: 'details',
     }),
     persist: 'dsh.conversation.chat',
     actions: {
@@ -40,6 +42,7 @@ export function createChatStore(): EngineStoreHandle<ChatStoreState, ChatActions
       setInspect: (d, target: { callId: CallId } | null) => { d.inspect = target },
       setFile: (d, target: OpenFileTarget | null) => { d.file = target },
       setWorkspaceDirectory: (d, path: string | null) => { d.workspaceDirectory = path },
+      setDetailsMode: (d, mode: DetailsMode) => { d.detailsMode = mode },
     },
   })
 }

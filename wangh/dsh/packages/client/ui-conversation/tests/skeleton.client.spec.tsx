@@ -50,6 +50,7 @@ afterEach(() => {
   delete (window as Window & { __DSH_EMBEDDED__?: unknown }).__DSH_EMBEDDED__
   delete (window as Window & { __DSH_SESSION_ID__?: unknown }).__DSH_SESSION_ID__
   delete (window as Window & { __DSH_MODEL_ICON_URL__?: unknown }).__DSH_MODEL_ICON_URL__
+  delete (window as Window & { __DSH_MODEL_DESCRIPTION__?: unknown }).__DSH_MODEL_DESCRIPTION__
   vi.unstubAllGlobals()
 })
 beforeEach(() => {
@@ -291,10 +292,20 @@ describe('Hero chrome', () => {
       configurable: true,
       value: '/api/v1/models/model/profile/image?id=demo',
     })
+    Object.defineProperty(window, '__DSH_MODEL_DESCRIPTION__', {
+      configurable: true,
+      writable: true,
+      value: 'A model for long-running coding work',
+    })
     const renderSlot = vi.fn<HeroShellProps['renderSlot']>(() => null)
     const view = render(<HeroShell t={makeTranslate(en, commonEn)} renderSlot={renderSlot} />)
     expect(view.getByAltText('Current model avatar')).toBeTruthy()
+    expect(view.getByText('A model for long-running coding work')).toBeTruthy()
     expect(renderSlot).not.toHaveBeenCalled()
+
+    ;(window as Window & { __DSH_MODEL_DESCRIPTION__?: string }).__DSH_MODEL_DESCRIPTION__ = 'Updated model description'
+    act(() => { window.dispatchEvent(new CustomEvent('wangh:model-metadata')) })
+    expect(view.getByText('Updated model description')).toBeTruthy()
   })
 })
 
@@ -438,6 +449,8 @@ describe('ConversationRoot resident composer', () => {
     expect(b.view.queryByRole('button', { name: '切换工作区' })).toBeNull()
     expect(b.slotCalls).not.toContain('conversation.hero.workspace')
     expect(b.slotCalls).toContain('conversation.hero.agentPreset')
+    expect(b.slotCalls).toContain('conversation.session.header.utilities')
+    expect(b.view.container.querySelector('header')?.getAttribute('aria-hidden')).toBeNull()
   })
 
   it('settling phase: a summary that does not prove the session blank hides the composer while it opens', () => {

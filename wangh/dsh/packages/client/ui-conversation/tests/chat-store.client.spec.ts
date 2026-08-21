@@ -19,6 +19,7 @@ describe('createChatStore', () => {
       inspect: null,
       file: null,
       workspaceDirectory: null,
+      detailsMode: 'details',
     })
   })
 
@@ -40,6 +41,9 @@ describe('createChatStore', () => {
     expect(store.store.getSnapshot().inspect).toEqual({ callId: 'c1' })
     store.actions.setInspect(null)
     expect(store.store.getSnapshot().inspect).toBeNull()
+
+    store.actions.setDetailsMode('terminal')
+    expect(store.store.getSnapshot().detailsMode).toBe('terminal')
   })
 
   it('persists per scope key and rehydrates a fresh instance', () => {

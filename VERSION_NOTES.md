@@ -1,5 +1,22 @@
 # 更新日志
 
+## [0.6.0-rc.1] - 2026.08.21
+
+这是在不可变 `0.6.0-preview` 基础上收口的候选发布版本。RC.1 保留 preview 的完整功能边界，并补齐嵌入式空对话入口、候选运行验证和发布元数据；preview 提交与镜像不被覆盖。
+
+### Release
+
+- 将 OpenWebUI 管理模型、DSH 原生目录、reasoning effort、模型头像/能力图标、workspace 右侧抽屉和按需 Terminal 生命周期作为同一条 WanglabHarness 对话主路径发布
+- 保留 Chat 与 Trajectory 的中心视图，项目绑定、文件浏览、文件预览和 Terminal 继续由可折叠右侧 details surface 承载
+- 候选部署固定使用独立 `wanglabai:0.6.0-rc.1-*` 镜像与 `127.0.0.1:9876`，生产 `open-webui`、`wanglabai:0.5.10`、`3001` 端口和数据卷保持不变
+
+### Verification
+
+- 后端模型/workspace 聚焦测试 `28 passed`
+- DSH UI、layout、HMR、模型选择和 workspace/Terminal 定向测试 `58 passed`
+- TypeScript、WebUI 构建、`git diff --check` 和 Markdown 链接检查通过
+- 候选 `/health` 返回 `200 {"status":true}`；最终浏览器检查继续覆盖模型头像、分组、effort、右侧抽屉和 Terminal lease
+
 ## [0.6.0-preview] - 2026.08.21
 
 这是 WanglabHarness 的首个预览版本。聊天主路径由 OpenWebUI 控制面、WangH 多租户编排、DSH 原生 Agent 运行时、隔离 Terminal 和 New API 计费边界共同组成。
@@ -11,7 +28,10 @@
 - 新增稳定的 `wanglab-model-<hash>` 托管路由，使 OpenWebUI 模型别名可以安全映射到 DSH provider，同时不向浏览器暴露连接密钥
 - 新增 Wanglab 项目管理，包括创建、编辑、归档、恢复、删除、默认模型、默认 Agent preset 和对话项目绑定
 - 新增每对话默认工作区；未选择项目时使用 `.wangh/chats/<opaque-chat-id>`，项目对话继续共享 `.projects/<project-id>`
-- 新增右上角工作区/项目入口和项目管理入口，使用户可以在创建对话前选择共享项目，也可以直接使用当前对话的隔离工作区
+- 新增右上角独立的工作区与 Terminal 图标入口；右侧可折叠抽屉同时承载项目绑定、原生文件浏览和按需交互式终端，不再用弹窗或切换对话主视图
+- 新增空对话工作区原子绑定：一次事务同步 OpenWebUI chat、WangH Agent session、项目上下文与确定性 DSH session id，发送首条消息后自动锁定
+- 新增按对话确定性 PTY 与短期租约；仅在用户打开 Terminal 时创建，关闭抽屉、断开连接、组件卸载或连接超时都会删除
+- 新增每用户、每模型 reasoning 档位记忆；首次使用时只从 DSH 声明的有效档位中随机选择，并优先排除 `off`、`none` 与 `disabled`
 - 新增每用户隔离 Agent/Terminal、持久化 HOME、DSH state、workspace、XFS project quota、CPU/内存限制和共享资源池准入
 - 新增登录预热、Terminal 策略同步、Agent 容器恢复、运行 lease/heartbeat、取消轮询和过期任务恢复
 - 新增 New API request-id 收据关联、provider usage 保存、积分幂等结算与待结算恢复
@@ -20,12 +40,17 @@
 ### Changed
 
 - 模型选择页现在只展示 OpenWebUI 管理员已启用、当前用户有权访问、连接有效且非图片生成的模型，不再扫描或暴露数据库中的全部模型
+- 模型选择页按管理员为模型设置的第一个标签合并分组；同属 Claude、China、OpenAI 等标签的模型只显示一个组标题
+- 模型简介移到新对话 `Create future here` 标语下方，最长显示两行；选择菜单保持紧凑，完整简介通过原生悬浮信息卡查看
+- 模型输入能力改用明确的图片模态 icon 展示，避免与上传附件按钮混淆；模型行不再重复描述文本
 - DSH/pi-ai 模型目录成为 reasoning/thinking 档位的唯一权威；WangH 只投影显示名、描述、头像和可见性，不再伪造 `reasoning` 或 `reasoningEfforts`
 - 模型协议严格跟随启用连接的 `api_type`；未知非空协议会明确失败，不再静默降级为 Chat Completions
 - DSH 会话创建后立即选择 OpenWebUI 当前对话模型，后续模型切换通过真实 `session.selectModel` 提交并持久化
 - 模型选择、reasoning 档位和 Agent preset 分离：模型能力由 DSH 目录决定，Preset 固定投影为 Minimal、Standard 与 Creator
 - DSH 嵌入页保留 OpenWebUI 顶部导航；工作区入口移至右上角，原生文件视图继续处理浏览、预览和执行结果
-- Terminal 生命周期改为每用户复用一个 `default` context；对话和项目隔离由受控 cwd 完成，避免每个对话创建一个常驻终端
+- Terminal 生命周期改为每用户复用一个 `default` context；对话和项目隔离由服务端受控 cwd 完成，避免每个对话创建一个常驻终端或用户容器
+- 模型目录加载增加按用户、运行时和目标地址的短 TTL 与并发去重，初始化不再为同一页面反复刷新 provider 目录和设置文档
+- 新对话不再继承不可见的全局项目选择；从项目页显式进入时仍保留一次性项目意图，普通入口直接使用对话自己的默认工作区
 - 外部 `/api/v1/chat/completions`、`/api/v1/responses`、`/api/v1/messages` 与 Gemini 兼容入口继续保留，但不再作为浏览器 DSH 对话的上下文或工具执行主路径
 - usage 结构按 uncached input、cache read、cache write、output 与 reasoning 分桶保存；权威费用只来自精确关联的 New API consume log
 - Docker 构建上下文排除候选运行数据、备份、依赖目录和 DSH 构建产物，降低误打包运行时数据与本地缓存的风险
@@ -37,10 +62,15 @@
 - 修复模型切换接口返回伪成功但没有改变 DSH 会话状态的问题；无效模型现在返回 `model-unavailable`
 - 修复模型选择后刷新、恢复或下一次运行仍使用旧模型的问题
 - 修复新对话加载时 OpenAI 图标、DSH 品牌图标和默认鲸鱼图标依次闪烁造成的割裂感
+- 修复首屏缺少模型身份、简介和头像映射，导致真实 DSH 目录到达前出现错误 icon、空简介或品牌跳变的问题
 - 修复透明模型头像下方仍叠加 `W`、其他模型图标与默认对话标志同时显示的问题
 - 修复模型回复使用通用品牌头像而不是 OpenWebUI 已配置模型头像的问题
+- 修复相同管理员标签在每个模型前重复显示、Claude 模型无法聚合为一组以及模型简介挤出横向滚动条的问题
+- 修复图片输入能力显示成回形针附件 icon，用户无法判断其含义的问题
+- 修复 reasoning 菜单出现虚构 `default`、首次固定选中错误档位、不同用户或不同模型互相覆盖上次选择的问题
 - 修复未选择项目时工作区含义不明确、无法进入项目管理以及已创建对话可能被静默改绑的问题
 - 修复一个用户打开多个对话时创建大量 Terminal context 和常驻容器的问题
+- 修复 Terminal 创建返回非法响应或浏览器来不及连接时遗留 PTY 的问题；所有失败与超时分支都会清理确定性终端 id
 - 修复 DSH workspace bootstrap 可以提交浏览器自选 cwd 或 workspace id 的隔离风险；创建请求现在固定到服务端计算的会话目录
 - 修复未知协议、失效连接、隐藏模型和未授权模型可能进入 DSH 目录或被错误回退的问题
 - 修复 provider token、cache token 与 reasoning token 在部分兼容响应中重复统计或被当作本地权威账单的问题
@@ -50,6 +80,8 @@
 - DSH scoped proxy 对 session、workspace、文件路径、模型与 preset 进行聊天所有权和租户范围校验
 - 模型连接密钥仅在服务端生成的短期运行配置和认证 relay 中使用，不进入浏览器模型目录或持久化 transcript
 - 默认工作区使用不可逆 chat id 摘要，拒绝路径穿越与符号链接逃逸；项目工作区只接受服务端绑定的项目 id
+- Terminal WebSocket 只接受当前用户、当前 chat 和当前租约；浏览器只能看到 scoped WebSocket/关闭路径，无法选择其他 cwd、context 或 PTY id
+- 工作区改绑只接受当前用户拥有且未归档、未删除的项目，并在首个 Agent run 后拒绝变更，防止执行中途改变文件边界
 - Agent 容器保持非 privileged 且不挂载 Docker socket；控制面只向候选 Terminal 策略下发受限镜像、配额和资源限制
 - 候选 rollout 对 Compose 项目名、服务集、端口、卷、Terminal namespace、生产镜像和生产端口执行 fail-closed 校验
 
@@ -58,6 +90,7 @@
 - 移除 OpenWebUI 旧 Agent panel、第二套聊天消息/工具主路径和无效的 `session.selectModel` 兼容成功分支
 - 移除旧 Functions、Tools、Prompts、Skills、Retrieval、Pyodide、Code Interpreter 和重复 Terminal 连接管理入口
 - 移除由模型页字段猜测 DSH reasoning 档位、按模型家族猜测协议以及为未知模型注入默认思考等级的逻辑
+- 移除 Navbar 中重复的全局 `ProjectSelector` 和对话时反复回流的项目选择状态；工作区绑定统一进入右侧抽屉
 - 移除已废弃的检索加载器、旧工具路由和不再可达的前端组件，减少重复能力与运行时冲突
 
 ### Verification

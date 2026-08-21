@@ -98,7 +98,9 @@ export function AppFrame({
   const embedded = dshEmbedded()
   const detailsSession = useSessions((s) => {
     const current = s.current
-    return current !== undefined && s.byId[current]?.blank === false ? current : undefined
+    return current !== undefined && (embedded || s.byId[current]?.blank === false)
+      ? current
+      : undefined
   })
   const frameRef = useRef<HTMLDivElement | null>(null)
   const [viewport, setViewport] = useState(() => window.innerWidth)

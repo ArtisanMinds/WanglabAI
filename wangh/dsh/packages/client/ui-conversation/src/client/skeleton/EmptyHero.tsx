@@ -4,7 +4,7 @@
 // ConversationRoot so the textarea survives the hero → composer flip); CSS
 // positions it over this shell's glow area during the hero phase.
 
-import { useId } from 'react'
+import { useEffect, useId, useState } from 'react'
 import type { ReactNode, RefObject } from 'react'
 import {
   IconChevronDownOutline14, IconFolderClose16, IconFolderOpen16, WangHMark,
@@ -15,6 +15,19 @@ import css from './HeroShell.module.css'
 
 /** The owner's locale seat type, passed to hero chrome as a plain prop. */
 type HeroTranslate = ConversationSlotProps['t']
+
+interface EmbeddedHeroWindow extends Window {
+  __DSH_EMBEDDED__?: unknown
+  __DSH_MODEL_DESCRIPTION__?: unknown
+}
+
+function embeddedModelDescription(): string | undefined {
+  if (typeof window === 'undefined') return undefined
+  const target = window as EmbeddedHeroWindow
+  if (target.__DSH_EMBEDDED__ !== true) return undefined
+  const value = target.__DSH_MODEL_DESCRIPTION__
+  return typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined
+}
 
 /**
  * Basename label for the workspace chip (the shared derivation);
@@ -115,6 +128,13 @@ export interface HeroShellProps {
  * @returns the centered hero element tree.
  */
 export function HeroShell({ t, renderSlot, children }: HeroShellProps) {
+  const [modelDescription, setModelDescription] = useState(embeddedModelDescription)
+  useEffect(() => {
+    const refresh = (): void => { setModelDescription(embeddedModelDescription()) }
+    refresh()
+    window.addEventListener('wangh:model-metadata', refresh)
+    return () => { window.removeEventListener('wangh:model-metadata', refresh) }
+  }, [])
   return (
     <div className={css.root}>
       <div className={css.stack}>
@@ -130,6 +150,11 @@ export function HeroShell({ t, renderSlot, children }: HeroShellProps) {
           <span className={css.headlineText}>{t('hero.headline')}</span>
         </div>
         <div className={css.body}>
+          {modelDescription !== undefined && (
+            <div className={css.modelDescription} aria-live="polite">
+              {modelDescription}
+            </div>
+          )}
           {/* The resident composer (ConversationRoot's root-owned scrollport;
               the workspace row rides the stack above the card) is CSS-centered
               in that scroll body during hero — see

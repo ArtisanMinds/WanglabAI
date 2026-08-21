@@ -2,10 +2,21 @@ import asyncio
 import json
 from types import SimpleNamespace
 
+import pytest
+from fastapi import HTTPException
+
 from open_webui.routers import dsh_web
 
 
 def _request(models, *, connections=None):
+    for model_id, model in models.items():
+        if not isinstance(model, dict):
+            continue
+        info = model.get("info")
+        if isinstance(info, dict):
+            info.setdefault("id", model_id)
+        elif "info" not in model:
+            model["info"] = {"id": model_id}
     connections = connections or {
         1: {"enable": True, "api_type": "responses"},
     }
@@ -61,7 +72,175 @@ def test_project_context_reuses_terminal_and_shares_project_workspace():
     assert context.workspace_root == "/home/user/workspace/.projects/42"
 
 
-def test_initial_model_selection_uses_managed_route_without_inventing_effort(
+def test_workspace_bind_uses_owned_project_and_deterministic_session(monkeypatch):
+    context = _model_context()
+    context.session.project_id = None
+    rebound = _model_context()
+    rebound.session.project_id = 42
+    request = SimpleNamespace(json=lambda: asyncio.sleep(0, result={"projectId": 42}))
+    calls = []
+
+    monkeypatch.setattr(
+        dsh_web,
+        "_resolve_chat_context",
+        lambda *_args, **_kwargs: rebound if calls else context,
+    )
+
+    def bind(chat_id, **values):
+        calls.append((chat_id, values))
+
+    monkeypatch.setattr(dsh_web.Agents, "bind_empty_chat_workspace", bind)
+    monkeypatch.setattr(
+        dsh_web,
+        "_workspace_binding_payload",
+        lambda _user, value: {
+            "projectId": getattr(value.session, "project_id", None),
+            "root": value.workspace_root,
+            "locked": False,
+            "projects": [],
+        },
+    )
+
+    result = asyncio.run(
+        dsh_web.bind_dsh_chat_workspace(request, "chat-a", _user())
+    )
+
+    assert result["projectId"] == 42
+    assert result["reload"] is True
+    assert calls == [
+        (
+            "chat-a",
+            {
+                "user_id": "user-a",
+                "project_id": 42,
+                "harness_session_id": dsh_web._workspace_harness_session_id(
+                    "user-a", "chat-a", 42
+                ),
+            },
+        )
+    ]
+
+
+def test_terminal_lease_sets_scoped_cwd_and_deletes_on_close(monkeypatch):
+    context = _model_context()
+    target = SimpleNamespace()
+    calls = []
+
+    async def resolve_target(*_args, **_kwargs):
+        return target
+
+    async def delete_terminal(given_target, terminal_id):
+        calls.append(("delete", given_target, terminal_id, None))
+
+    async def terminal_http(given_target, method, path, terminal_id, *, payload=None):
+        calls.append((method, given_target, terminal_id, (path, payload)))
+        if path == "api/terminals":
+            return 200, json.dumps({"id": terminal_id}).encode()
+        return 200, b"{}"
+
+    monkeypatch.setattr(dsh_web, "_resolve_chat_context", lambda *_args, **_kwargs: context)
+    monkeypatch.setattr(dsh_web, "_resolve_target", resolve_target)
+    monkeypatch.setattr(dsh_web, "_delete_terminal", delete_terminal)
+    monkeypatch.setattr(dsh_web, "_terminal_http", terminal_http)
+
+    async def scenario():
+        created = await dsh_web.create_dsh_chat_terminal(
+            SimpleNamespace(), "chat-a", _user()
+        )
+        response = await dsh_web.close_dsh_chat_terminal(
+            SimpleNamespace(query_params={"lease": created["lease"]}),
+            "chat-a",
+            _user(),
+        )
+        return created, response
+
+    created, response = asyncio.run(scenario())
+    terminal_id = dsh_web._terminal_session_id("user-a", "chat-a")
+    assert response.status_code == 204
+    assert created["wsPath"].endswith(f"lease={created['lease']}")
+    assert calls == [
+        ("delete", target, terminal_id, None),
+        ("POST", target, terminal_id, ("files/cwd", {"path": context.workspace_root})),
+        ("POST", target, terminal_id, ("api/terminals", None)),
+        ("delete", target, terminal_id, None),
+    ]
+
+
+def test_terminal_invalid_create_response_deletes_the_new_pty(monkeypatch):
+    context = _model_context()
+    deleted = []
+
+    async def resolve_target(*_args, **_kwargs):
+        return SimpleNamespace()
+
+    async def delete_terminal(_target, terminal_id):
+        deleted.append(terminal_id)
+
+    async def terminal_http(_target, _method, path, _terminal_id, *, payload=None):
+        return (200, b"not-json") if path == "api/terminals" else (200, b"{}")
+
+    monkeypatch.setattr(dsh_web, "_resolve_chat_context", lambda *_args, **_kwargs: context)
+    monkeypatch.setattr(dsh_web, "_resolve_target", resolve_target)
+    monkeypatch.setattr(dsh_web, "_delete_terminal", delete_terminal)
+    monkeypatch.setattr(dsh_web, "_terminal_http", terminal_http)
+
+    with pytest.raises(HTTPException, match="Invalid terminal response"):
+        asyncio.run(
+            dsh_web.create_dsh_chat_terminal(SimpleNamespace(), "chat-a", _user())
+        )
+
+    terminal_id = dsh_web._terminal_session_id("user-a", "chat-a")
+    assert deleted == [terminal_id, terminal_id]
+
+
+def test_embedded_model_metadata_is_ready_before_directory_rpc(monkeypatch):
+    model = {
+        "id": "flash-alias",
+        "name": "Claude Sonnet",
+        "urlIdx": 1,
+        "api_type": "responses",
+        "info": {
+            "id": "flash-alias",
+            "meta": {
+                "description": "Claude Sonnet: Fast coding model",
+                "profile_image_url": "/irrelevant-admin-value",
+            },
+        },
+    }
+    request = _request({"flash-alias": model})
+    monkeypatch.setattr(dsh_web, "_load_authorized_model", lambda *_args: model)
+
+    metadata = dsh_web._embedded_model_metadata(
+        request, _user(), _model_context()
+    )
+
+    provider = dsh_web.managed_dsh_provider_name("flash-alias")
+    icon_url = "/api/v1/models/model/profile/image?id=flash-alias"
+    assert metadata == {
+        "identity": {"provider": provider, "model": "flash-alias"},
+        "description": "Fast coding model",
+        "icon_url": icon_url,
+        "icon_urls": {json.dumps([provider, "flash-alias"], separators=(",", ":")): icon_url},
+        "icon_by_id": {"flash-alias": icon_url},
+    }
+
+    html = dsh_web.rewrite_dsh_html(
+        "<html><head></head><body></body></html>",
+        session_id="dsh-a",
+        embedded=True,
+        model_icon_url=metadata["icon_url"],
+        model_identity=metadata["identity"],
+        model_description=metadata["description"],
+        model_icon_urls=metadata["icon_urls"],
+        model_icon_by_id=metadata["icon_by_id"],
+    )
+    assert "window.__DSH_MODEL_IDENTITY__" in html
+    assert "window.__DSH_MODEL_DESCRIPTION__ = \"Fast coding model\"" in html
+    assert "window.__DSH_MODEL_ICON_URLS__" in html
+    assert html.index("window.__DSH_MODEL_IDENTITY__") < html.index("</head>")
+
+
+def test_initial_model_selection_uses_managed_route_and_random_active_effort(
     monkeypatch,
 ):
     model = {
@@ -73,28 +252,40 @@ def test_initial_model_selection_uses_managed_route_without_inventing_effort(
     }
     request = _request({"flash-alias": model})
     context = _model_context()
-    observed = {}
+    observed = []
+    remembered = []
+    user = _user()
 
     async def target_rpc(_target, method, payload, *, rpc_id):
-        observed.update(method=method, payload=payload, rpc_id=rpc_id)
+        observed.append((method, payload, rpc_id))
+        if method == "llm.models":
+            return _llm_models_response()["result"]["value"]
         return {"selected": payload}
 
     monkeypatch.setattr(dsh_web, "_load_authorized_model", lambda *_args: model)
     monkeypatch.setattr(dsh_web, "_target_rpc", target_rpc)
+    monkeypatch.setattr(dsh_web.Users, "get_user_by_id", lambda _user_id: user)
+    monkeypatch.setattr(
+        dsh_web,
+        "_remember_reasoning_effort",
+        lambda _user, model_id, effort: remembered.append((model_id, effort)),
+    )
+    monkeypatch.setattr(dsh_web.secrets, "choice", lambda efforts: efforts[-1])
     selected = asyncio.run(
         dsh_web._select_initial_context_model(
-            SimpleNamespace(), request, _user(), context
+            SimpleNamespace(), request, user, context
         )
     )
 
-    assert observed["method"] == "session.selectModel"
-    assert observed["payload"] == {
+    assert [item[0] for item in observed] == ["llm.models", "session.selectModel"]
+    assert observed[1][1] == {
         "sessionId": "dsh-a",
         "provider": dsh_web.managed_dsh_provider_name("flash-alias"),
         "model": "flash-alias",
+        "reasoningEffort": "max",
     }
-    assert "reasoningEffort" not in observed["payload"]
-    assert selected == observed["payload"]
+    assert selected == observed[1][1]
+    assert remembered == [("flash-alias", "max")]
 
 
 def test_session_create_selects_chat_model_before_returning_success(monkeypatch):
@@ -210,6 +401,73 @@ def _llm_models_response(*, model_id="flash-alias", provider=None):
             },
         },
     }
+
+
+def test_initial_effort_reuses_a_valid_per_user_model_choice(monkeypatch):
+    user = SimpleNamespace(
+        id="user-a",
+        settings={"wangh": {"reasoning_efforts": {"flash-alias": "low"}}},
+    )
+
+    async def target_rpc(_target, method, payload, *, rpc_id):
+        assert method == "llm.models"
+        assert payload == {}
+        return _llm_models_response()["result"]["value"]
+
+    monkeypatch.setattr(dsh_web, "_target_rpc", target_rpc)
+    monkeypatch.setattr(dsh_web.Users, "get_user_by_id", lambda _user_id: user)
+    monkeypatch.setattr(
+        dsh_web,
+        "_remember_reasoning_effort",
+        lambda *_args: (_ for _ in ()).throw(AssertionError("must not rewrite")),
+    )
+
+    effort = asyncio.run(
+        dsh_web._initial_reasoning_effort(
+            SimpleNamespace(),
+            user,
+            provider=dsh_web.managed_dsh_provider_name("flash-alias"),
+            model_id="flash-alias",
+        )
+    )
+
+    assert effort == "low"
+
+
+def test_initial_effort_replaces_a_stale_choice_and_excludes_off(monkeypatch):
+    user = SimpleNamespace(
+        id="user-a",
+        settings={"wangh": {"reasoning_efforts": {"flash-alias": "legacy"}}},
+    )
+    remembered = []
+
+    async def target_rpc(_target, method, payload, *, rpc_id):
+        return _llm_models_response()["result"]["value"]
+
+    monkeypatch.setattr(dsh_web, "_target_rpc", target_rpc)
+    monkeypatch.setattr(dsh_web.Users, "get_user_by_id", lambda _user_id: user)
+    monkeypatch.setattr(
+        dsh_web,
+        "_remember_reasoning_effort",
+        lambda _user, model_id, effort: remembered.append((model_id, effort)),
+    )
+    monkeypatch.setattr(
+        dsh_web.secrets,
+        "choice",
+        lambda efforts: efforts[0],
+    )
+
+    effort = asyncio.run(
+        dsh_web._initial_reasoning_effort(
+            SimpleNamespace(),
+            user,
+            provider=dsh_web.managed_dsh_provider_name("flash-alias"),
+            model_id="flash-alias",
+        )
+    )
+
+    assert effort == "low"
+    assert remembered == [("flash-alias", None)]
 
 
 def test_agent_preset_roster_exposes_only_three_public_modes():
@@ -403,6 +661,30 @@ def test_model_page_visibility_is_the_local_filter(monkeypatch):
     assert list(authorized) == ["visible", "chatgpt-4o"]
 
 
+def test_model_directory_excludes_upstream_rows_without_an_admin_record(monkeypatch):
+    models = {
+        "managed": {
+            "id": "managed",
+            "name": "Managed",
+            "urlIdx": 1,
+            "api_type": "responses",
+        },
+        "discovered-only": {
+            "id": "discovered-only",
+            "name": "Discovered only",
+            "urlIdx": 1,
+            "api_type": "responses",
+            "info": {"id": "another-model"},
+        },
+    }
+    request = _request(models)
+    monkeypatch.setattr(
+        dsh_web, "_load_authorized_model", lambda *_args: models[_args[-1]]
+    )
+
+    assert list(dsh_web._authorized_model_catalog(request, _user())) == ["managed"]
+
+
 def test_model_directory_requires_an_enabled_connection(monkeypatch):
     models = {
         "enabled": {
@@ -446,6 +728,33 @@ def test_model_directory_requires_an_enabled_connection(monkeypatch):
 
     assert list(authorized) == ["enabled"]
     assert authorized["enabled"]["api_type"] == "anthropic"
+
+
+def test_model_directory_recovers_connection_for_legacy_admin_alias(monkeypatch):
+    model = {
+        "id": "Claude sonnet 4.6",
+        "name": "Claude sonnet 4.6",
+        "info": {"id": "Claude sonnet 4.6"},
+        # Older persisted rows did not retain the provider annotation.
+    }
+    request = _request(
+        {model["id"]: model},
+        connections={
+            1: {
+                "enable": True,
+                "api_type": "anthropic",
+                "model_ids": ["Claude sonnet 4.6;claude-sonnet-4-6"],
+            }
+        },
+    )
+    monkeypatch.setattr(dsh_web, "_load_authorized_model", lambda *_args: model)
+
+    authorized = dsh_web._authorized_model_catalog(request, _user())
+
+    assert list(authorized) == ["Claude sonnet 4.6"]
+    assert authorized["Claude sonnet 4.6"]["urlIdx"] == 1
+    assert authorized["Claude sonnet 4.6"]["api_type"] == "anthropic"
+    assert authorized["Claude sonnet 4.6"]["catalogModelId"] == "claude-sonnet-4-6"
 
 
 def test_selection_maps_model_page_alias_and_leaves_effort_opaque(monkeypatch):

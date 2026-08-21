@@ -8,7 +8,9 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 import open_webui.internal.db as db_module
 
-from open_webui.models.agents import AgentSession, AgentWorkspace, Agents
+from open_webui.models.agents import (
+    AgentRun, AgentRunConflict, AgentSession, AgentWorkspace, Agents,
+)
 from open_webui.models.chats import Chat, ChatImportForm, Chats
 from open_webui.models.projects import Project, ProjectForm, ProjectUpdateForm, ProjectsTable
 
@@ -27,6 +29,7 @@ def db(monkeypatch):
     Project.__table__.create(engine)
     AgentWorkspace.__table__.create(engine)
     AgentSession.__table__.create(engine)
+    AgentRun.__table__.create(engine)
     with Session(engine, expire_on_commit=False) as session:
         yield session
 
@@ -154,3 +157,77 @@ def test_imported_chat_keeps_project_binding(db):
     )
     assert len(imported) == 1
     assert imported[0].project_id == project.id
+
+
+def test_empty_chat_workspace_binding_is_atomic_and_locks_after_first_run(db):
+    projects = ProjectsTable()
+    first = projects.create_project("user-a", ProjectForm(name="First"), db=db)
+    second = projects.create_project(
+        "user-a",
+        ProjectForm(name="Second", terminal_context_id="ignored-context"),
+        db=db,
+    )
+    chat = Chat(
+        id="chat-bind",
+        user_id="user-a",
+        title="Binding",
+        chat={},
+        project_id=first.id,
+        created_at=1,
+        updated_at=1,
+    )
+    db.add(chat)
+    db.commit()
+    workspace = Agents.get_or_create_workspace(
+        workspace_id="workspace-bind",
+        user_id="user-a",
+        quota_bytes=2 * 1024**3,
+        cpu_limit="4",
+        memory_limit="4GiB",
+        db=db,
+    )
+    original = Agents.get_or_create_session(
+        user_id="user-a",
+        chat_id=chat.id,
+        model_id="model",
+        protocol="openai-responses",
+        workspace_id=workspace.id,
+        project_id=first.id,
+        db=db,
+    )
+
+    rebound = Agents.bind_empty_chat_workspace(
+        chat.id,
+        user_id="user-a",
+        project_id=second.id,
+        harness_session_id="dsh-second",
+        db=db,
+    )
+
+    assert rebound.id == original.id
+    assert rebound.project_id == second.id
+    assert rebound.harness_session_id == "dsh-second"
+    assert rebound.context_state["project"]["project_id"] == second.id
+    assert db.get(Chat, chat.id).project_id == second.id
+
+    Agents.create_run(
+        session_id=rebound.id,
+        user_id="user-a",
+        chat_id=chat.id,
+        message_id="message-1",
+        model_id="model",
+        protocol="openai-responses",
+        request_payload="encrypted",
+        db=db,
+    )
+    with pytest.raises(AgentRunConflict, match="locked") as error:
+        Agents.bind_empty_chat_workspace(
+            chat.id,
+            user_id="user-a",
+            project_id=first.id,
+            harness_session_id="dsh-first",
+            db=db,
+        )
+    assert error.value.code == "workspace-locked"
+    assert db.get(Chat, chat.id).project_id == second.id
+    assert db.get(AgentSession, rebound.id).harness_session_id == "dsh-second"

@@ -13,10 +13,25 @@ import type { ConversationSnapshot, RunningToolCall, ToolCallBlock, ToolResultNo
 import type { DetailsSlotProps } from '../contract/slots.ts'
 import { findToolCall } from '../chat/tool-node-reader.ts'
 import { WorkspaceFilePanel } from './WorkspaceFilePanel.tsx'
+import { WorkspaceBinding } from './WorkspaceBinding.tsx'
+import { TerminalPanel } from './TerminalPanel.tsx'
 import css from './DetailsPanel.module.css'
 
 /** Full props composed by reference from the contract (automatic shares & injected share). */
-export type DetailsPanelProps = DetailsSlotProps
+type HostDetailsKeys = 'workspaceBinding' | 'bindWorkspace' | 'createTerminal' | 'connectTerminal' | 'closeTerminal'
+export type DetailsPanelProps = Omit<DetailsSlotProps, HostDetailsKeys>
+  & Partial<Pick<DetailsSlotProps, HostDetailsKeys>>
+
+const unavailableWorkspace = async (): Promise<void> => {
+  throw new Error('WanglabHarness workspace binding is unavailable')
+}
+const unavailableTerminal = async (): Promise<never> => {
+  throw new Error('WanglabHarness terminal is unavailable')
+}
+const unavailableSocket = (): never => {
+  throw new Error('WanglabHarness terminal is unavailable')
+}
+const closeUnavailableTerminal = (): void => {}
 
 /**
  * Selected call material: the call's display name and args plus the frozen
@@ -65,11 +80,18 @@ function rawResultText(block: ToolCallBlock): string {
 }
 
 export function DetailsPanel({
-  useSession, useSessions, sessionId, useStore, actions, renderSlot, closeDetails, workspaces, t,
+  useSession, useSessions, sessionId, useStore, actions, renderSlot, closeDetails, workspaces,
+  workspaceBinding = null,
+  bindWorkspace = unavailableWorkspace,
+  createTerminal = unavailableTerminal,
+  connectTerminal = unavailableSocket,
+  closeTerminal = closeUnavailableTerminal,
+  t,
 }: DetailsPanelProps) {
   const selection = useStore(s => s.selection)
   const file = useStore(s => s.file ?? null)
   const workspaceDirectory = useStore(s => s.workspaceDirectory ?? null)
+  const detailsMode = useStore(s => s.detailsMode ?? 'details')
   // Session workspace root: an omitted or relative terminal cwd resolves
   // against it, which the pure presenter cannot see.
   const sessionCwd = useSessions(list => list.byId[sessionId]?.cwd)
@@ -81,6 +103,37 @@ export function DetailsPanel({
     (a, b) => shallowEqual(a, b))
 
   const detailsBody = (() => {
+    if (detailsMode === 'terminal') {
+      return (
+        <TerminalPanel
+          createTerminal={createTerminal}
+          connectTerminal={connectTerminal}
+          closeTerminal={closeTerminal}
+          t={t}
+        />
+      )
+    }
+    if (detailsMode === 'workspace') {
+      return (
+        <>
+          <WorkspaceBinding
+            workspaceBinding={workspaceBinding}
+            bindWorkspace={bindWorkspace}
+            t={t}
+          />
+          <WorkspaceFilePanel
+            sessionId={sessionId}
+            cwd={sessionCwd}
+            {...(workspaceDirectory === null ? {} : { initialDirectory: workspaceDirectory })}
+            workspaces={workspaces}
+            onOpenFile={(path) => { actions.setFile({ path }) }}
+            onDirectoryChange={(path) => { actions.setWorkspaceDirectory(path) }}
+            layout="workspace"
+            t={t}
+          />
+        </>
+      )
+    }
     if (file !== null) {
       return (
         <WorkspaceFilePanel
@@ -94,17 +147,7 @@ export function DetailsPanel({
       )
     }
     if (selection === null || callId === undefined) {
-      return (
-        <WorkspaceFilePanel
-          sessionId={sessionId}
-          cwd={sessionCwd}
-          {...(workspaceDirectory === null ? {} : { initialDirectory: workspaceDirectory })}
-          workspaces={workspaces}
-          onOpenFile={(path) => { actions.setFile({ path }) }}
-          onDirectoryChange={(path) => { actions.setWorkspaceDirectory(path) }}
-          t={t}
-        />
-      )
+      return <div className={css.empty}>{t('details.empty')}</div>
     }
     if (material === null) {
       return <div className={css.empty}>{t('details.notInWindow')}</div>
@@ -143,18 +186,29 @@ export function DetailsPanel({
     <div className={css.root}>
       <div className={css.header}>
         <div className={css.title}>
-          {file === null ? (selection === null ? t('workspace.title') : material?.name ?? selection.toolName ?? t('details.title')) : file.path}
+          {detailsMode === 'terminal'
+            ? t('terminal.title')
+            : detailsMode === 'workspace'
+              ? t('workspace.title')
+              : file === null
+                ? material?.name ?? selection?.toolName ?? t('details.title')
+                : file.path}
         </div>
         <button
           type="button" className={css.close} aria-label={t('details.close')}
-          onClick={() => { actions.setFile(null); closeDetails() }}
+          onClick={() => {
+            actions.setDetailsMode('workspace')
+            actions.setFile(null)
+            actions.select(null)
+            closeDetails()
+          }}
         >
           <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden>
             <path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
           </svg>
         </button>
       </div>
-      <div className={css.body}>{detailsBody}</div>
+      <div className={css.body} data-mode={detailsMode}>{detailsBody}</div>
     </div>
   )
 }

@@ -14,7 +14,7 @@ import type { ViewTab } from './contract/views.ts'
 import type {
   ApprovalWait, ChatNodeTurnDataInjected, ChatScrollPosition, ChatViewInjected, ComposerBarInjected,
   ComposerChainProps, ConversationInjected, ConversationSessionHeaderInjected, ConversationSessionInjected,
-  DetailsInjected,
+  DetailsInjected, TerminalLease, WorkspaceBindingState, WorkspaceProject,
 } from './contract/slots.ts'
 import type { InputNotice } from './input/contract.ts'
 import { createChatStore } from './stores.ts'
@@ -110,6 +110,61 @@ function selectApproval({ interactions }: ComposerChainProps): ApprovalWait | nu
   return interactions.find((i): i is ApprovalWait => i.kind === 'approval') ?? null
 }
 
+interface WanghHostWindow extends Window {
+  __DSH_BASE_PATH__?: unknown
+  __WANGH_WORKSPACE__?: unknown
+}
+
+function hostWindow(): WanghHostWindow | null {
+  return typeof window === 'undefined' ? null : window as WanghHostWindow
+}
+
+function workspaceBindingFromHost(host: WanghHostWindow | null): WorkspaceBindingState | null {
+  const value = host?.__WANGH_WORKSPACE__
+  if (typeof value !== 'object' || value === null) return null
+  const candidate = value as Partial<WorkspaceBindingState>
+  if (typeof candidate.root !== 'string' || !Array.isArray(candidate.projects)) return null
+  const projects = candidate.projects.filter((item): item is WorkspaceProject => (
+    typeof item === 'object' && item !== null
+    && typeof (item as WorkspaceProject).id === 'number'
+    && typeof (item as WorkspaceProject).name === 'string'
+  ))
+  return {
+    projectId: typeof candidate.projectId === 'number' ? candidate.projectId : null,
+    root: candidate.root,
+    locked: candidate.locked === true,
+    projects,
+  }
+}
+
+function hostBasePath(host: WanghHostWindow | null): string {
+  const value = host?.__DSH_BASE_PATH__
+  if (typeof value !== 'string' || value === '') {
+    throw new Error('WanglabHarness host route is unavailable')
+  }
+  return value.replace(/\/$/, '')
+}
+
+async function responseError(response: Response, label: string): Promise<Error> {
+  const fallback = `${label} (${String(response.status)})`
+  try {
+    const payload = await response.json() as { detail?: unknown }
+    return new Error(typeof payload.detail === 'string' && payload.detail !== '' ? payload.detail : fallback)
+  } catch {
+    return new Error(fallback)
+  }
+}
+
+function terminalLease(value: unknown): TerminalLease | null {
+  if (typeof value !== 'object' || value === null) return null
+  const candidate = value as Partial<TerminalLease>
+  return typeof candidate.lease === 'string' && candidate.lease !== ''
+    && typeof candidate.wsPath === 'string' && candidate.wsPath !== ''
+    && typeof candidate.closePath === 'string' && candidate.closePath !== ''
+    ? { lease: candidate.lease, wsPath: candidate.wsPath, closePath: candidate.closePath }
+    : null
+}
+
 /** Mounts the conversation plugin.
  * @param ctx - Client root context.
  */
@@ -118,6 +173,45 @@ export function apply(ctx: Context): void {
   const workspaces = ctx.workspaces
   const layout = ctx.layout
   const slots = ctx.slots
+  const host = hostWindow()
+  const workspaceBinding = workspaceBindingFromHost(host)
+  const closeTerminal = (path: string): void => {
+    void fetch(path, { method: 'DELETE', credentials: 'same-origin', keepalive: true })
+  }
+  const createTerminal = async (): Promise<TerminalLease> => {
+    const response = await fetch(`${hostBasePath(host)}/_wangh/terminal`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json' },
+    })
+    if (!response.ok) throw await responseError(response, 'Terminal request failed')
+    const value = await response.json() as unknown
+    const lease = terminalLease(value)
+    if (lease === null) {
+      const closePath = typeof value === 'object' && value !== null
+        ? (value as { closePath?: unknown }).closePath
+        : undefined
+      if (typeof closePath === 'string' && closePath !== '') closeTerminal(closePath)
+      throw new Error('Invalid terminal response')
+    }
+    return lease
+  }
+  const connectTerminal = (path: string): WebSocket => {
+    if (host === null) throw new Error('WanglabHarness host route is unavailable')
+    const url = new URL(path, host.location.href)
+    url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
+    return new WebSocket(url.href)
+  }
+  const bindWorkspace = async (projectId: number | null): Promise<void> => {
+    const response = await fetch(`${hostBasePath(host)}/_wangh/workspace`, {
+      method: 'PUT',
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ projectId }),
+    })
+    if (!response.ok) throw await responseError(response, 'Workspace request failed')
+    host?.location.reload()
+  }
 
   registerConversationNodes(ctx)
   registerChatNodeRenderers(ctx)
@@ -278,7 +372,21 @@ export function apply(ctx: Context): void {
     id: 'workspace-drawer',
     order: 0,
     locale: NS,
-    inject: (): { open: () => void } => ({ open: () => { layout.openDetails() } }),
+    store: chatStore,
+    inject: (_sessionId: SessionId, actions: BoundActions<typeof chatStore>) => ({
+      openWorkspace: () => {
+        actions.setDetailsMode('workspace')
+        actions.setFile(null)
+        actions.select(null)
+        layout.openDetails()
+      },
+      openTerminal: () => {
+        actions.setDetailsMode('terminal')
+        actions.setFile(null)
+        actions.select(null)
+        layout.openDetails()
+      },
+    }),
   }, WorkspaceUtility)
 
   // The default composer body: its own single slot inside the composer
@@ -404,6 +512,7 @@ export function apply(ctx: Context): void {
       const scoped = scopedConversation(sessions, sessionId)
       return {
         openDetails: (target) => {
+          actions.setDetailsMode('details')
           actions.select(target)
           layout.openDetails()
         },
@@ -421,6 +530,7 @@ export function apply(ctx: Context): void {
             actions.setWorkspaceDirectory(resolved)
             actions.setFile(null)
             actions.select(null)
+            actions.setDetailsMode('workspace')
             layout.openDetails()
             return
           }
@@ -430,6 +540,7 @@ export function apply(ctx: Context): void {
           // its retry/error state contract.
           actions.setFile({ path: resolved })
           actions.select(null)
+          actions.setDetailsMode('workspace')
           layout.openDetails()
         },
         loadOlder: () => { void scoped.loadOlder() },
@@ -484,6 +595,11 @@ export function apply(ctx: Context): void {
     inject: (): DetailsInjected => ({
       closeDetails: () => { layout.closeDetails() },
       workspaces,
+      workspaceBinding,
+      bindWorkspace,
+      createTerminal,
+      connectTerminal,
+      closeTerminal,
     }),
   }, DetailsPanel)
 

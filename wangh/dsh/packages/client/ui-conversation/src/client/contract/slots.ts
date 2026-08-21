@@ -798,6 +798,28 @@ export type ComposerAttachmentsProps =
 /** Full props of the attachment plugin's message-gallery entry. */
 export type MessageImagesProps = PropsRuntime<'conversation.message.images'> & PropsLocale<'conversation'>
 
+/** One OpenWebUI project available as a durable conversation workspace. */
+export interface WorkspaceProject {
+  id: number
+  name: string
+  description?: string | null
+}
+
+/** Host-owned workspace binding injected into the conversation details panel. */
+export interface WorkspaceBindingState {
+  projectId: number | null
+  root: string
+  locked: boolean
+  projects: readonly WorkspaceProject[]
+}
+
+/** Short-lived authorization returned before an interactive terminal connects. */
+export interface TerminalLease {
+  lease: string
+  wsPath: string
+  closePath: string
+}
+
 /**
  * Injected share of the details slot: the panel is otherwise a pure reader of
  * the shared chat store, but its close button is a layout orchestration call.
@@ -808,6 +830,16 @@ export interface DetailsInjected {
   /** Host-backed workspace file operations used by the native explorer. */
   workspaces: Pick<IWorkspaces, 'readFile' | 'listDirectory'>
     & Partial<Pick<IWorkspaces, 'createDirectory'>>
+  /** Initial host binding embedded with the page; a successful change reloads it. */
+  workspaceBinding: WorkspaceBindingState | null
+  /** Atomically bind an empty conversation to its selected OpenWebUI project. */
+  bindWorkspace: (projectId: number | null) => Promise<void>
+  /** Create one deterministic, chat-scoped interactive terminal lease. */
+  createTerminal: () => Promise<TerminalLease>
+  /** Connect the browser socket to an already-authorized terminal lease. */
+  connectTerminal: (path: string) => WebSocket
+  /** Release a terminal lease and its underlying PTY. */
+  closeTerminal: (path: string) => void
 }
 
 /** Full details-slot props: selection store, Tool output seat, injected close callback, and locale. */

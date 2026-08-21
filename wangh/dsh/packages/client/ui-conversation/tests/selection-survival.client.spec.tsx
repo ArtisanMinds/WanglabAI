@@ -111,6 +111,7 @@ describe('selection survives on the store seat', () => {
       inspect: null,
       file: null,
       workspaceDirectory: null,
+      detailsMode: 'details',
     })
     await b.runtime.dispose()
   })

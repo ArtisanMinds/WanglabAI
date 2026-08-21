@@ -71,7 +71,10 @@
 	import EventConfirmDialog from '../common/ConfirmDialog.svelte';
 	import Spinner from '../common/Spinner.svelte';
 	import { getBanners } from '$lib/apis/configs';
-	import { consumeDshWorkspaceRequest } from '$lib/utils/dshSurface';
+	import {
+		consumeDshWorkspaceRequest,
+		DSH_WORKSPACE_INTENT_KEY
+	} from '$lib/utils/dshSurface';
 	import {
 		isDshBoundChat,
 		normalizeDshAgentPreset,
@@ -867,6 +870,12 @@
 		loading = true;
 		if (!setOwnedChatId('')) return;
 		chatTitle.set('');
+		// A regular New Chat always starts in its own isolated directory. The
+		// project page sets a one-shot intent before launching a project chat.
+		if (sessionStorage.getItem(DSH_WORKSPACE_INTENT_KEY) !== '1') {
+			selectedProject.set(null);
+			localStorage.removeItem('wanglab.selectedProjectId');
+		}
 
 		const defaultModels = $config?.default_models ? $config?.default_models.split(',') : [];
 

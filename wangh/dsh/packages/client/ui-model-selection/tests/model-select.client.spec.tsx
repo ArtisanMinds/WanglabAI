@@ -192,10 +192,59 @@ describe('ModelSelect reasoning effort', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: /模型/ }))
     expect(within(screen.getByRole('menuitemradio', { name: /Vision/ }))
       .getByLabelText('支持图像输入')).toBeTruthy()
+    expect(screen.getByRole('menuitemradio', { name: /Vision/ })
+      .querySelector('[data-model-capability="image-input"] svg')).toBeTruthy()
     expect(within(screen.getByRole('menuitemradio', { name: 'Text' }))
       .queryByLabelText('支持图像输入')).toBeNull()
     expect(within(screen.getByRole('menuitemradio', { name: 'Unknown' }))
       .queryByLabelText('支持图像输入')).toBeNull()
+  })
+
+  it('visually merges equal administrator tags while preserving each provider route', async () => {
+    const directory = createSnapshotStore<ModelDirectoryState>(state({
+      groups: [
+        {
+          id: 'anthropic-primary',
+          name: 'Anthropic primary',
+          label: 'Claude',
+          models: [{ id: 'opus-4.6', name: 'Claude Opus 4.6', description: 'Long tasks' }],
+        },
+        {
+          id: 'anthropic-secondary',
+          name: 'Anthropic secondary',
+          models: [{
+            id: 'opus-4.8',
+            name: 'Claude Opus 4.8',
+            description: 'Latest general model',
+            groupLabel: 'claude',
+          }],
+        },
+      ],
+      current: { provider: 'anthropic-primary', model: 'opus-4.6' },
+    }))
+    const select = vi.fn().mockResolvedValue(true)
+    render(<ModelSelect
+      locked={false}
+      available
+      directory={directory}
+      load={vi.fn()}
+      select={select}
+      t={t}
+    />)
+
+    fireEvent.click(screen.getByRole('button', { name: /选择模型|当前/ }))
+    fireEvent.click(screen.getByRole('menuitem', { name: /模型/ }))
+
+    expect(screen.getAllByText('Claude', { exact: true })).toHaveLength(1)
+    expect(screen.queryByText('Long tasks')).toBeNull()
+    expect(screen.queryByText('Latest general model')).toBeNull()
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Claude Opus 4.8' }))
+    await waitFor(() => {
+      expect(select).toHaveBeenCalledWith({
+        provider: 'anthropic-secondary',
+        model: 'opus-4.8',
+      })
+    })
   })
 
   it('renders no Agent-bound control for an addressed subagent session', () => {

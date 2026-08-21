@@ -22,7 +22,8 @@ function mount(props: {
   disabled?: boolean
   copyText?: string
   copyLabel?: string
-  copiedLabel?: string
+    copiedLabel?: string
+    side?: 'left' | 'right'
 } = {}) {
   const view = render(
     <HoverCard anchor={<span>row</span>} content={<div>card body</div>} {...props} />,
@@ -64,6 +65,21 @@ describe('HoverCard', () => {
     fireEvent.pointerEnter(wrapper)
     act(() => { vi.advanceTimersByTime(50) })
     expect(screen.getByText('card body')).toBeTruthy()
+  })
+
+  it('can place the preview left of a right-edge anchor', () => {
+    const offsetWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetWidth')
+    Object.defineProperty(HTMLElement.prototype, 'offsetWidth', { configurable: true, get: () => 244 })
+    try {
+      const { wrapper } = mount({ side: 'left' })
+      fireEvent.pointerEnter(wrapper)
+      act(() => { vi.advanceTimersByTime(500) })
+      const card = screen.getByText('card body').parentElement as HTMLElement
+      expect(card.style.left).toBe('8px')
+    } finally {
+      if (offsetWidth === undefined) Reflect.deleteProperty(HTMLElement.prototype, 'offsetWidth')
+      else Object.defineProperty(HTMLElement.prototype, 'offsetWidth', offsetWidth)
+    }
   })
 
   it('pointerleave before the delay cancels the pending open', () => {

@@ -302,6 +302,16 @@ describe('AppFrame', () => {
     expect(frame.querySelectorAll('[class*="handle"]')).toHaveLength(1)
   })
 
+  it('embedded mode can open workspace details for a blank conversation', () => {
+    vi.stubGlobal('__DSH_EMBEDDED__', true)
+    selectedSessionBlank.current = true
+    const { frame, instance } = mountFrame()
+
+    act(() => { instance.actions.openDetails() })
+    expect(frame.style.gridTemplateColumns).toBe('minmax(0, 1fr) 360px')
+    expect(frame.querySelectorAll('[class*="handle"]')).toHaveLength(1)
+  })
+
   it('embedded mode keeps the center responsive and auto-closes details when too narrow', () => {
     vi.stubGlobal('__DSH_EMBEDDED__', true)
     frameWidth = 700

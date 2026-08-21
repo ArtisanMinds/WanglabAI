@@ -4,6 +4,7 @@
    a 2px active bar. */
 
 .root {
+  position: relative;
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -48,6 +49,24 @@
    column space; the root-owned scrollport and composer remain below it. */
 .headerHidden {
   display: none;
+}
+
+/* WangH keeps filesystem and Terminal controls reachable on a blank chat
+   without restoring native DSH breadcrumbs or tabs over the hero. */
+.headerUtilitiesOnly {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  z-index: 3;
+}
+
+.headerUtilitiesOnly::after {
+  display: none;
+}
+
+.headerUtilitiesOnly .titleRow {
+  justify-content: flex-end;
 }
 
 .titleRow {

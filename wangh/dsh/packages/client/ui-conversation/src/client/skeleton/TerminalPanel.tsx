@@ -1,0 +1,145 @@
+import { useEffect, useRef, useState } from 'react'
+import { Terminal } from '@xterm/xterm'
+import { FitAddon } from '@xterm/addon-fit'
+import { WebLinksAddon } from '@xterm/addon-web-links'
+import '@xterm/xterm/css/xterm.css'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import type { DetailsInjected } from '../contract/slots.ts'
+import css from './TerminalPanel.module.css'
+
+type TerminalPanelProps = Pick<
+  DetailsInjected,
+  'createTerminal' | 'connectTerminal' | 'closeTerminal'
+> & { t: TranslateNS<'conversation'> }
+
+export function TerminalPanel({
+  createTerminal, connectTerminal, closeTerminal, t,
+}: TerminalPanelProps) {
+  const host = useRef<HTMLDivElement>(null)
+  const [attempt, setAttempt] = useState(0)
+  const [phase, setPhase] = useState<'connecting' | 'ready' | 'error'>('connecting')
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    const element = host.current
+    if (element === null) {
+      setPhase('error')
+      setError(t('terminal.unavailable'))
+      return
+    }
+
+    const styles = getComputedStyle(element)
+    const themeToken = (name: string): string => styles.getPropertyValue(name).trim()
+    let disposed = false
+    let socket: WebSocket | undefined
+    let closePath: string | undefined
+    const terminal = new Terminal({
+      allowTransparency: true,
+      convertEol: true,
+      cursorBlink: true,
+      cursorStyle: 'bar',
+      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+      fontSize: 12,
+      lineHeight: 1.25,
+      scrollback: 5000,
+      theme: {
+        background: themeToken('--dsw-alias-bg-layer-1'),
+        foreground: themeToken('--dsw-alias-label-primary'),
+        cursor: themeToken('--dsw-alias-state-business-primary'),
+        selectionBackground: themeToken('--dsw-alias-interactive-bg-hover-solid'),
+      },
+    })
+    const fit = new FitAddon()
+    terminal.loadAddon(fit)
+    terminal.loadAddon(new WebLinksAddon())
+    terminal.open(element)
+
+    const sendSize = (): void => {
+      try {
+        fit.fit()
+      } catch {
+        return
+      }
+      if (socket?.readyState === WebSocket.OPEN) {
+        socket.send(JSON.stringify({ type: 'resize', cols: terminal.cols, rows: terminal.rows }))
+      }
+    }
+    const observer = typeof ResizeObserver === 'undefined'
+      ? undefined
+      : new ResizeObserver(sendSize)
+    observer?.observe(element)
+    const data = terminal.onData((value) => {
+      if (socket?.readyState === WebSocket.OPEN) socket.send(new TextEncoder().encode(value))
+    })
+    const binary = terminal.onBinary((value) => {
+      if (socket?.readyState !== WebSocket.OPEN) return
+      const bytes = new Uint8Array(value.length)
+      for (let index = 0; index < value.length; index++) bytes[index] = value.charCodeAt(index)
+      socket.send(bytes)
+    })
+
+    setPhase('connecting')
+    setError('')
+    void createTerminal().then((lease) => {
+      if (disposed) {
+        closeTerminal(lease.closePath)
+        return
+      }
+      closePath = lease.closePath
+      socket = connectTerminal(lease.wsPath)
+      socket.binaryType = 'arraybuffer'
+      socket.onopen = () => {
+        if (disposed) return
+        setPhase('ready')
+        sendSize()
+        terminal.focus()
+      }
+      socket.onmessage = (event) => {
+        if (typeof event.data === 'string') terminal.write(event.data)
+        else if (event.data instanceof ArrayBuffer) terminal.write(new Uint8Array(event.data))
+        else if (event.data instanceof Blob) {
+          void event.data.arrayBuffer().then(value => { terminal.write(new Uint8Array(value)) })
+        }
+      }
+      socket.onerror = () => {
+        if (disposed) return
+        setPhase('error')
+        setError(t('terminal.unavailable'))
+      }
+      socket.onclose = (event) => {
+        if (disposed || event.code === 1000) return
+        setPhase('error')
+        setError(event.reason || t('terminal.unavailable'))
+      }
+    }).catch((reason) => {
+      if (disposed) return
+      setPhase('error')
+      setError(reason instanceof Error ? reason.message : String(reason))
+    })
+
+    return () => {
+      disposed = true
+      observer?.disconnect()
+      data.dispose()
+      binary.dispose()
+      socket?.close(1000, 'Terminal panel closed')
+      if (closePath !== undefined) closeTerminal(closePath)
+      terminal.dispose()
+    }
+  }, [attempt, closeTerminal, connectTerminal, createTerminal, t])
+
+  return (
+    <div className={css.root} data-interactive-terminal="" data-phase={phase}>
+      <div ref={host} className={css.host} />
+      {phase === 'connecting' && <div className={css.status}>{t('terminal.connecting')}</div>}
+      {phase === 'error' && (
+        <div className={css.failure} role="alert">
+          <span>{error}</span>
+          <button type="button" onClick={() => { setAttempt(value => value + 1) }}>
+            {t('terminal.retry')}
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}

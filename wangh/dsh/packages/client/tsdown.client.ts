@@ -10,7 +10,7 @@
  */
 import { readFile } from 'node:fs/promises'
 import { existsSync, globSync, readFileSync } from 'node:fs'
-import { isBuiltin } from 'node:module'
+import { createRequire, isBuiltin } from 'node:module'
 import { basename, dirname, isAbsolute, relative, resolve as resolvePath, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { UserConfig } from 'tsdown'
@@ -580,6 +580,17 @@ const SOURCEMAP_COMMENT = /\n\/\/# sourceMappingURL=.*\s*$/
 
 /** Resolve an emitted JS asset import against its source-tree counterpart. */
 function sourceAssetPath(source: string, importer: string): string {
+  // Global styles may be owned by an installed dependency (for example
+  // xterm's browser reset). Resolve those through Node's package exports
+  // before applying the source/lib rebase used for package-local assets.
+  if (!source.startsWith('.') && !isAbsolute(source)) {
+    try {
+      return createRequire(importer).resolve(source)
+    } catch {
+      // Let the normal path calculation produce the diagnostic for a missing
+      // package or an unsupported stylesheet specifier.
+    }
+  }
   const emitted = resolvePath(dirname(importer), source)
   if (existsSync(emitted)) return emitted
   const boundary = emitted.indexOf(TYPES_MARKER)

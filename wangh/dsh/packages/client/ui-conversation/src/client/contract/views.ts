@@ -15,6 +15,9 @@ export interface ViewTab { id: string; label: string }
 /** One file target opened in the native DSH details surface. */
 export interface OpenFileTarget { path: string }
 
+/** Resident right-panel surfaces owned by the conversation session. */
+export type DetailsMode = 'workspace' | 'terminal' | 'details'
+
 /**
  * Per-session state shared by conversation, chat-view, and details slots.
  * Unknown persisted view ids fall back to the stable Chat view.
@@ -36,4 +39,6 @@ export interface ChatStoreState {
   file: OpenFileTarget | null
   /** Last directory opened in the native Workspace view. Missing on older persisted snapshots. */
   workspaceDirectory?: string | null
+  /** Active resident right-panel surface. Missing snapshots default to workspace. */
+  detailsMode?: DetailsMode
 }
