@@ -38,17 +38,18 @@
   name: '@deepseek-ai/dsh-fs-sandbox'
   disabled: !!js process.env.WANGLAB_ROLE === 'dsh-worker'
 
-- id: wanglab-executor-fs
-  name: '/opt/wangh/wanglab-executor-fs.mjs'
-  disabled: !!js process.env.WANGLAB_ROLE !== 'dsh-worker'
+- insert:
+    - id: wanglab-executor-fs
+      name: '/opt/wangh/wanglab-executor-fs.mjs'
+      disabled: !!js process.env.WANGLAB_ROLE !== 'dsh-worker'
+
+    - id: wanglab-executor-subprocess
+      name: '/opt/wangh/wanglab-executor-subprocess.mjs'
+      disabled: !!js process.env.WANGLAB_ROLE !== 'dsh-worker'
 
 - id: subprocess
   name: '@deepseek-ai/dsh-subprocess-local'
   disabled: !!js process.env.WANGLAB_ROLE === 'dsh-worker'
-
-- id: wanglab-executor-subprocess
-  name: '/opt/wangh/wanglab-executor-subprocess.mjs'
-  disabled: !!js process.env.WANGLAB_ROLE !== 'dsh-worker'
 
 - id: web-search-deepseek
   name: '@deepseek-ai/dsh-web-search-deepseek'
