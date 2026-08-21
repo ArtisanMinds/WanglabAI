@@ -18,12 +18,12 @@
     - img
     - text: 关闭
   - heading "Agent 预设" [level=2]
-  - paragraph: 预设即一个会话的 Agent 所运行的插件组装 —— 它的工具、提示词与能力。复制一份既有预设改成自己的，或用「创造模式」让 Agent 帮你创建。
+  - paragraph: 预设即一个会话的 Agent 所运行的插件组装 —— 它的工具、提示词与能力。复制一份既有预设，即可改成自己的。
   - heading "内置" [level=3]
   - list:
     - listitem:
       - 'button "当前使用: 创造" [disabled] [pressed]':
-        - text: 创造 内置 当前使用 功能完整的编码 Agent，支持文件编辑、Shell、文件与网页检索、Skills、计划、目标、子代理和工作流。
+        - text: 创造 内置 当前使用 完整的WangH Agent工作区，支持编码、文件、 Shell、检索、计划与工作流。
         - code: standard
       - 'button "查看: 创造"':
         - img
@@ -32,33 +32,13 @@
         - img
         - text: 复制
     - listitem:
-      - 'button "设为默认: PTC 模式"':
-        - text: PTC 模式 内置 具备创造的全部能力，并通过 Code Mode SDK 呈现工具，让模型用一个 TypeScript 程序组合多步操作。
-        - code: code
-      - 'button "查看: PTC 模式"':
-        - img
-        - text: 查看
-      - 'button "复制: PTC 模式"':
-        - img
-        - text: 复制
-    - listitem:
-      - 'button "设为默认: 极简模式"':
-        - text: 极简模式 内置 仅提供持久 bash 与 str_replace_editor 的双工具编码 Agent。
+      - 'button "设为默认: 极简"':
+        - text: 极简 内置 专注编码，提供持久 Shell 与文件编辑。
         - code: minimal
-      - 'button "查看: 极简模式"':
+      - 'button "查看: 极简"':
         - img
         - text: 查看
-      - 'button "复制: 极简模式"':
-        - img
-        - text: 复制
-    - listitem:
-      - 'button "设为默认: 创造模式"':
-        - text: 创造模式 内置 用于创建自定义 Agent preset：具备创造的全部能力，并提供运行时检查、插件实验和 preset 创作指导。
-        - code: cordis
-      - 'button "查看: 创造模式"':
-        - img
-        - text: 查看
-      - 'button "复制: 创造模式"':
+      - 'button "复制: 极简"':
         - img
         - text: 复制
   - heading "自定义" [level=3]
@@ -91,6 +71,3 @@
       - 'button "删除: 幽灵预设"':
         - img
         - text: 删除
-  - button "用「创造模式」创作自定义预设":
-    - img
-    - text: 用「创造模式」创作自定义预设

@@ -22,8 +22,3 @@
 .mark[data-mode='standard'] {
   --preset-mode-color: var(--dsw-alias-label-primary);
 }
-
-.option[data-mode='creator'],
-.mark[data-mode='creator'] {
-  --preset-mode-color: var(--dsw-alias-state-warn-primary);
-}

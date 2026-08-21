@@ -1685,10 +1685,19 @@ index 47a8733b7f..3ca86ec96f 100644
  import * as McpClient from '@deepseek-ai/dsh-mcp-client/src/index.ts'
  
 diff --git a/apps/web/tests/agent-preset-authoring.e2e.ts b/apps/web/tests/agent-preset-authoring.e2e.ts
-index 1a27f96c6e..e300a7c589 100644
+index 1a27f96c6e..eb9e79ea6a 100644
 --- a/apps/web/tests/agent-preset-authoring.e2e.ts
 +++ b/apps/web/tests/agent-preset-authoring.e2e.ts
-@@ -87,7 +87,7 @@ describe('web e2e: agent-preset authoring is a host-side copy', () => {
+@@ -20,7 +20,7 @@ import {
+   captureStableAria, compareOrRefreshGolden, launchWebScaffold, watchConsole,
+   webSnapshotMode, type WebScaffold,
+ } from './scaffold.ts'
+-import { ZH_BROWSER_LOCALE, connectFreshWorkspaceZh, saveFailureShot } from './support.ts'
++import { ZH_BROWSER_LOCALE, saveFailureShot } from './support.ts'
+ 
+ const SNAPSHOT_DIR = fileURLToPath(new URL('./snapshots/agent-preset-authoring', import.meta.url))
+ const SECTION_EXPECTED = join(SNAPSHOT_DIR, 'section.expected.md')
+@@ -87,26 +87,26 @@ describe('web e2e: agent-preset authoring is a host-side copy', () => {
      await dialog.waitFor({ timeout: 10_000 })
      await dialog.getByRole('button', { name: 'Agent 预设' }).click()
      await dialog.getByRole('heading', { name: 'Agent 预设' }).waitFor({ timeout: 10_000 })
@@ -1697,9 +1706,14 @@ index 1a27f96c6e..e300a7c589 100644
  
      const snapshot = await captureStableAria(page, '[role="dialog"]', scaffold.workspaceCwd)
  
-@@ -97,16 +97,16 @@ describe('web e2e: agent-preset authoring is a host-side copy', () => {
+     await compareOrRefreshGolden(SECTION_EXPECTED, snapshot, MODE)
+-    // The intro carries the guidance a create button used to imply, and the
+-    // shipped rows offer view/copy but never delete or a location — their
++    // The intro names duplication as the creation path, and the shipped rows
++    // offer view/copy but never delete or a location — their
      // install is overwritten by upgrades and is not the user's to manage.
-     expect(snapshot).toContain('或用「创造模式」让 Agent 帮你创建')
+-    expect(snapshot).toContain('或用「创造模式」让 Agent 帮你创建')
++    expect(snapshot).toContain('复制一份既有预设，即可改成自己的')
      expect(snapshot).not.toContain('新建预设')
 -    expect(snapshot).toContain('查看: 标准模式')
 -    expect(snapshot).not.toContain('删除: 标准模式')
@@ -1718,20 +1732,137 @@ index 1a27f96c6e..e300a7c589 100644
      await viewer.waitFor({ timeout: 10_000 })
  
      // The real shipped composition, not a golden: the viewer shows whatever
-@@ -180,7 +180,7 @@ describe('web e2e: agent-preset authoring is a host-side copy', () => {
-     // creator entry so the place to author a preset never disappears.
-     expect(await dialog.getByRole('heading', { name: '自定义' }).count()).toBe(1)
-     expect(await dialog.getByRole('button', { name: '用「创造模式」创作自定义预设' }).count()).toBe(1)
+@@ -120,11 +120,11 @@ describe('web e2e: agent-preset authoring is a host-side copy', () => {
+     await viewer.waitFor({ state: 'detached', timeout: 10_000 })
+   }, 60_000)
+ 
+-  it('copies 极简模式 whole under a new id and lands in its files', async () => {
++  it('copies 极简 whole under a new id and lands in its files', async () => {
+     onTestFailed(() => saveFailureShot(page, 'web-e2e-preset-authoring-copy'))
+     const dialog = settingsDialog()
+-    await dialog.getByRole('button', { name: '复制: 极简模式' }).click()
+-    const copyDialog = page.getByRole('dialog', { name: '复制预设 · 复制自 极简模式' })
++    await dialog.getByRole('button', { name: '复制: 极简' }).click()
++    const copyDialog = page.getByRole('dialog', { name: '复制预设 · 复制自 极简' })
+     await copyDialog.waitFor({ timeout: 10_000 })
+ 
+     const dialogSnapshot = await captureStableAria(
+@@ -176,11 +176,7 @@ describe('web e2e: agent-preset authoring is a host-side copy', () => {
+ 
+     await expect.poll(async () => dialog.getByText('我的模式').count(), { timeout: 10_000 }).toBe(0)
+     expect(existsSync(join(userRoot, 'my-agent'))).toBe(false)
+-    // The custom group outlives its only member: the heading stays with the
+-    // creator entry so the place to author a preset never disappears.
+-    expect(await dialog.getByRole('heading', { name: '自定义' }).count()).toBe(1)
+-    expect(await dialog.getByRole('button', { name: '用「创造模式」创作自定义预设' }).count()).toBe(1)
 -    expect(await dialog.getByText('标准模式').count()).toBeGreaterThan(0)
-+    expect(await dialog.getByText('创造').count()).toBeGreaterThan(0)
++    expect(await dialog.getByRole('heading', { name: '自定义' }).count()).toBe(0)
    }, 60_000)
  
    it('marks damaged presets broken and clears a ghost through delete', async () => {
+@@ -223,8 +219,8 @@ describe('web e2e: agent-preset authoring is a host-side copy', () => {
+     await expect.poll(async () => dialog.getByText('幽灵预设').count(), { timeout: 10_000 }).toBe(0)
+     expect(existsSync(join(userRoot, 'ghost'))).toBe(false)
+ 
+-    await dialog.getByRole('button', { name: '复制: 极简模式' }).click()
+-    const copyDialog = page.getByRole('dialog', { name: '复制预设 · 复制自 极简模式' })
++    await dialog.getByRole('button', { name: '复制: 极简' }).click()
++    const copyDialog = page.getByRole('dialog', { name: '复制预设 · 复制自 极简' })
+     await copyDialog.waitFor({ timeout: 10_000 })
+     await copyDialog.getByPlaceholder('my-agent').fill('ghost')
+     await copyDialog.getByRole('button', { name: '创建' }).click()
+@@ -240,39 +236,6 @@ describe('web e2e: agent-preset authoring is a host-side copy', () => {
+     await rm(join(userRoot, 'broken-yaml'), { recursive: true, force: true })
+   }, 60_000)
+ 
+-  it('starts a creator-mode session from the section', async () => {
+-    onTestFailed(() => saveFailureShot(page, 'web-e2e-preset-authoring-creator'))
+-    // Without a workspace the flow only stages (there is no session to land
+-    // in until one is connected); connect first so the gesture carries all
+-    // the way to a composed host session.
+-    await settingsDialog().getByRole('button', { name: '关闭' }).last().click()
+-    await connectFreshWorkspaceZh(page, scaffold.workspaceCwd)
+-    await page.getByRole('button', { name: '设置', exact: true }).click()
+-    const dialog = settingsDialog()
+-    await dialog.waitFor({ timeout: 10_000 })
+-    await dialog.getByRole('button', { name: 'Agent 预设' }).click()
+-    await dialog.getByRole('button', { name: '用「创造模式」创作自定义预设' }).click()
+-
+-    // Leaving settings is part of the gesture: the flow lands on the
+-    // new-session screen with the self-referential preset staged, and the
+-    // blank session the flow produces composes from it on the host.
+-    await dialog.waitFor({ state: 'detached', timeout: 10_000 })
+-    await page.getByRole('button', { name: '创造模式' }).waitFor({ timeout: 10_000 })
+-    await expect.poll(async () => {
+-      const response = await fetch(`${scaffold.baseUrl}/api/session.list`, {
+-        method: 'POST',
+-        headers: { 'content-type': 'application/json' },
+-        body: JSON.stringify({
+-          type: 'client-request', rpcId: 'creator-draft-stage', method: 'session.list', payload: {},
+-        }),
+-      })
+-      const body = await response.json() as {
+-        result: { value?: { sessions: unknown[] } }
+-      }
+-      return JSON.stringify(body.result.value?.sessions ?? body.result)
+-    }, { timeout: 15_000 }).toContain('"agentPreset":"cordis"')
+-  }, 60_000)
+-
+   it('drove every surface without a page error or a stream warning', () => {
+     expect(tripwire.pageErrors).toEqual([])
+     expect(tripwire.warnings).toEqual([])
 diff --git a/apps/web/tests/agent-preset-selection.e2e.ts b/apps/web/tests/agent-preset-selection.e2e.ts
-index 7a512c9b90..684d9e62ea 100644
+index 7a512c9b90..60d18eb1e3 100644
 --- a/apps/web/tests/agent-preset-selection.e2e.ts
 +++ b/apps/web/tests/agent-preset-selection.e2e.ts
-@@ -202,12 +202,12 @@ describe('web e2e: agent-preset selection', () => {
+@@ -11,7 +11,6 @@
+ //
+ // Zero model calls: no replay fixture mounts, so a stray stream fails loud.
+ import { fileURLToPath } from 'node:url'
+-import { mkdir, writeFile } from 'node:fs/promises'
+ import { join } from 'node:path'
+ import type { Browser, Page } from 'playwright'
+ import { chromium } from 'playwright'
+@@ -34,30 +33,6 @@ const HEADER_EXPECTED = join(SNAPSHOT_DIR, 'header.expected.md')
+ const SHIPPED_PRESETS = fileURLToPath(new URL('../../cli/config/agent-presets', import.meta.url))
+ const MODE = webSnapshotMode()
+ const SEED_ID = 'agent-preset-selection-web-e2e'
+-/** A project skill only a preset that mounts `skill-filesystem` can discover. */
+-const SKILL_NAME = 'preset-catalog-demo'
+-
+-/**
+- * Seed one project skill under the connected workspace.
+- *
+- * Local skill discovery is a PRESET row, so this file is visible through
+- * `standard` and invisible through `minimal` — which makes the '/' menu's
+- * skill group a statement about the session's composition.
+- * @param workspaceCwd - the scaffold's temp project parent.
+- */
+-async function seedWorkspaceSkill(workspaceCwd: string): Promise<void> {
+-  const directory = join(workspaceCwd, 'workspace', '.agents', 'skills', SKILL_NAME)
+-  await mkdir(directory, { recursive: true })
+-  await writeFile(join(directory, 'SKILL.md'), [
+-    '---',
+-    `name: ${SKILL_NAME}`,
+-    'description: Prove the slash catalog follows the session composition',
+-    '---',
+-    '',
+-    'Body.',
+-    '',
+-  ].join('\n'))
+-}
+ 
+ /**
+  * A settled one-turn session with no model content: this lane asserts chrome
+@@ -180,7 +155,6 @@ describe('web e2e: agent-preset selection', () => {
+     // session rather than an echo of the current default.
+     const seededId = await seedSession(scaffold, seedLog(), SEED_ID, 'minimal')
+     await seedSubagent(scaffold, seededId)
+-    await seedWorkspaceSkill(scaffold.workspaceCwd)
+     browser = await chromium.launch()
+     page = await newEnglishPage(browser)
+     tripwire = watchConsole(page)
+@@ -202,12 +176,12 @@ describe('web e2e: agent-preset selection', () => {
      await compareOrRefreshGolden(HERO_EXPECTED, snapshot, MODE)
      // The chip opens on the deployment default, by the name that preset
      // publishes rather than its directory name.
@@ -1746,24 +1877,79 @@ index 7a512c9b90..684d9e62ea 100644
      const menu = page.getByRole('menu')
      await menu.waitFor({ timeout: 10_000 })
  
-@@ -223,7 +223,7 @@ describe('web e2e: agent-preset selection', () => {
+@@ -216,15 +190,16 @@ describe('web e2e: agent-preset selection', () => {
+     await compareOrRefreshGolden(MENU_EXPECTED, snapshot, MODE)
+     // Every shipped preset, each with the sentence saying what it composes —
+     // the id alone never said what a preset does.
+-    expect(snapshot).toContain('Minimal mode')
+-    expect(snapshot).toContain('Creator mode')
++    expect(snapshot).toContain('Minimal')
++    expect(snapshot).not.toContain('PTC mode')
++    expect(snapshot).not.toContain('Creator mode')
+     await page.keyboard.press('Escape')
+   })
  
    it('applies the staged pick to the blank session, and the host honors it', async () => {
      onTestFailed(() => saveFailureShot(page, 'web-e2e-agent-preset-stage'))
 -    await page.getByRole('button', { name: 'Standard mode' }).click()
+-    await page.getByRole('menuitem', { name: /Minimal mode/ }).click()
 +    await page.getByRole('button', { name: 'Create' }).click()
-     await page.getByRole('menuitem', { name: /Minimal mode/ }).click()
++    await page.getByRole('menuitem', { name: /^Minimal/ }).click()
  
      // The chip stages; the blank session the workspace connect produced is
-@@ -257,7 +257,7 @@ describe('web e2e: agent-preset selection', () => {
+     // what the stage lands on. The host's own answer is what comes back.
+@@ -237,12 +212,10 @@ describe('web e2e: agent-preset selection', () => {
+     onTestFailed(() => saveFailureShot(page, 'web-e2e-agent-preset-slash-catalog'))
+     const composer = page.locator('textarea:enabled').last()
+ 
+-    // `minimal` mounts neither the compaction group nor plan mode nor local
+-    // skill discovery, so the catalog the composer warmed under the
+-    // deployment default must not survive the switch.
++    // `minimal` mounts neither the compaction group nor plan mode, so the
++    // catalog the composer warmed under the deployment default must not
++    // survive the switch.
+     await composer.fill('/')
+-    await expect.poll(() => menuOptions(page), { timeout: 15_000 })
+-      .not.toEqual(expect.arrayContaining([expect.stringContaining(SKILL_NAME)]))
+     const onMinimal = await menuOptions(page)
+     expect(onMinimal.some(option => option.startsWith('compact'))).toBe(false)
+     expect(onMinimal.some(option => option.startsWith('plan'))).toBe(false)
+@@ -256,13 +229,14 @@ describe('web e2e: agent-preset selection', () => {
+     // against its list row, so a row that never reprojected the first switch
      // answers "already standard" and sends nothing — and restores the catalog
      // instead of leaving the session reading the narrower composition.
-     await page.getByRole('button', { name: 'Minimal mode' }).click()
+-    await page.getByRole('button', { name: 'Minimal mode' }).click()
 -    await page.getByRole('menuitem', { name: /^Standard mode/ }).first().click()
++    await page.getByRole('button', { name: 'Minimal' }).click()
 +    await page.getByRole('menuitem', { name: /^Create/ }).first().click()
      await expect.poll(() => livePreset(scaffold.baseUrl), { timeout: 15_000 }).toBe('standard')
  
      await composer.fill('/')
+-    await expect.poll(() => menuOptions(page), { timeout: 15_000 })
+-      .toEqual(expect.arrayContaining([expect.stringContaining(SKILL_NAME)]))
++    await expect.poll(async () => (await menuOptions(page)).some(option => option.startsWith('compact')), {
++      timeout: 15_000,
++    }).toBe(true)
+     const onStandard = await menuOptions(page)
+     expect(onStandard.some(option => option.startsWith('compact'))).toBe(true)
+     expect(onStandard.some(option => option.startsWith('plan'))).toBe(true)
+@@ -280,13 +254,13 @@ describe('web e2e: agent-preset selection', () => {
+     const snapshot = await captureStableAria(page, '[class*="titleRow"]', scaffold.workspaceCwd)
+ 
+     await compareOrRefreshGolden(HEADER_EXPECTED, snapshot, MODE)
+-    expect(snapshot).toContain('Minimal mode')
++    expect(snapshot).toContain('Minimal')
+     expect(snapshot).toContain('button "1 subagent"')
+-    expect(snapshot.indexOf('Minimal mode')).toBeLessThan(snapshot.indexOf('button "1 subagent"'))
++    expect(snapshot.indexOf('Minimal')).toBeLessThan(snapshot.indexOf('button "1 subagent"'))
+     expect(snapshot.indexOf('button "1 subagent"')).toBeLessThan(snapshot.indexOf('button "Session log"'))
+     // Static chrome, not a control: the header can only report a composition
+     // the host would refuse to change.
+-    expect(snapshot).not.toContain('button "Minimal mode"')
++    expect(snapshot).not.toContain('button "Minimal"')
+   })
+ 
+   it('drove every surface without a page error or a stream warning', () => {
 diff --git a/apps/web/tests/details-session-lifecycle.e2e.ts b/apps/web/tests/details-session-lifecycle.e2e.ts
 index 7f507c59d2..a4aaf13f73 100644
 --- a/apps/web/tests/details-session-lifecycle.e2e.ts
@@ -1875,18 +2061,35 @@ index 295e861b95..301702e47d 100644
  import { launchWebScaffold, type WebScaffold } from './scaffold.ts'
  
  const FILE_REFERENCE_PROMPT = fileURLToPath(new URL(
+diff --git a/apps/web/tests/snapshots/agent-preset-authoring/copy-dialog.expected.md b/apps/web/tests/snapshots/agent-preset-authoring/copy-dialog.expected.md
+index dc4045c5cc..56a767e6c4 100644
+--- a/apps/web/tests/snapshots/agent-preset-authoring/copy-dialog.expected.md
++++ b/apps/web/tests/snapshots/agent-preset-authoring/copy-dialog.expected.md
+@@ -1,5 +1,5 @@
+-- dialog "复制预设 · 复制自 极简模式":
+-  - heading "复制预设 · 复制自 极简模式" [level=2]
++- dialog "复制预设 · 复制自 极简":
++  - heading "复制预设 · 复制自 极简" [level=2]
+   - button "关闭":
+     - img
+   - paragraph: 整个预设会在本机复制一份。标识符将成为目录名，事后无法更改；其余内容之后直接在预设自己的文件里编辑。
 diff --git a/apps/web/tests/snapshots/agent-preset-authoring/created.expected.md b/apps/web/tests/snapshots/agent-preset-authoring/created.expected.md
-index d82f48d8c1..0ca389182e 100644
+index d82f48d8c1..87ab9f9dff 100644
 --- a/apps/web/tests/snapshots/agent-preset-authoring/created.expected.md
 +++ b/apps/web/tests/snapshots/agent-preset-authoring/created.expected.md
-@@ -22,18 +22,18 @@
+@@ -18,47 +18,27 @@
+     - img
+     - text: 关闭
+   - heading "Agent 预设" [level=2]
+-  - paragraph: 预设即一个会话的 Agent 所运行的插件组装 —— 它的工具、提示词与能力。复制一份既有预设改成自己的，或用「创造模式」让 Agent 帮你创建。
++  - paragraph: 预设即一个会话的 Agent 所运行的插件组装 —— 它的工具、提示词与能力。复制一份既有预设，即可改成自己的。
    - heading "内置" [level=3]
    - list:
      - listitem:
 -      - 'button "当前使用: 标准模式" [disabled] [pressed]':
 -        - text: 标准模式 内置 当前使用 功能完整的编码 Agent，支持文件编辑、Shell、文件与网页检索、Skills、计划、目标、子代理和工作流。
 +      - 'button "当前使用: 创造" [disabled] [pressed]':
-+        - text: 创造 内置 当前使用 功能完整的编码 Agent，支持文件编辑、Shell、文件与网页检索、Skills、计划、目标、子代理和工作流。
++        - text: 创造 内置 当前使用 完整的WangH Agent工作区，支持编码、文件、 Shell、检索、计划与工作流。
          - code: standard
 -      - 'button "查看: 标准模式"':
 +      - 'button "查看: 创造"':
@@ -1897,33 +2100,64 @@ index d82f48d8c1..0ca389182e 100644
          - img
          - text: 复制
      - listitem:
-       - 'button "设为默认: PTC 模式"':
+-      - 'button "设为默认: PTC 模式"':
 -        - text: PTC 模式 内置 具备标准模式的全部能力，并通过 Code Mode SDK 呈现工具，让模型用一个 TypeScript 程序组合多步操作。
-+        - text: PTC 模式 内置 具备创造的全部能力，并通过 Code Mode SDK 呈现工具，让模型用一个 TypeScript 程序组合多步操作。
-         - code: code
-       - 'button "查看: PTC 模式"':
+-        - code: code
+-      - 'button "查看: PTC 模式"':
+-        - img
+-        - text: 查看
+-      - 'button "复制: PTC 模式"':
+-        - img
+-        - text: 复制
+-    - listitem:
+-      - 'button "设为默认: 极简模式"':
+-        - text: 极简模式 内置 仅提供持久 bash 与 str_replace_editor 的双工具编码 Agent。
++      - 'button "设为默认: 极简"':
++        - text: 极简 内置 专注编码，提供持久 Shell 与文件编辑。
+         - code: minimal
+-      - 'button "查看: 极简模式"':
++      - 'button "查看: 极简"':
          - img
-@@ -53,7 +53,7 @@
-         - text: 复制
-     - listitem:
-       - 'button "设为默认: 创造模式"':
+         - text: 查看
+-      - 'button "复制: 极简模式"':
+-        - img
+-        - text: 复制
+-    - listitem:
+-      - 'button "设为默认: 创造模式"':
 -        - text: 创造模式 内置 用于创建自定义 Agent preset：具备标准模式的全部能力，并提供运行时检查、插件实验和 preset 创作指导。
-+        - text: 创造模式 内置 用于创建自定义 Agent preset：具备创造的全部能力，并提供运行时检查、插件实验和 preset 创作指导。
-         - code: cordis
-       - 'button "查看: 创造模式"':
+-        - code: cordis
+-      - 'button "查看: 创造模式"':
+-        - img
+-        - text: 查看
+-      - 'button "复制: 创造模式"':
++      - 'button "复制: 极简"':
          - img
+         - text: 复制
+   - heading "自定义" [level=3]
+@@ -79,6 +59,3 @@
+       - paragraph:
+         - text: 预设文件：
+         - code: {{presetRoot}}/my-agent
+-  - button "用「创造模式」创作自定义预设":
+-    - img
+-    - text: 用「创造模式」创作自定义预设
 diff --git a/apps/web/tests/snapshots/agent-preset-authoring/damaged.expected.md b/apps/web/tests/snapshots/agent-preset-authoring/damaged.expected.md
-index 0869bd7f3f..2479b582ab 100644
+index 0869bd7f3f..ea582e1a59 100644
 --- a/apps/web/tests/snapshots/agent-preset-authoring/damaged.expected.md
 +++ b/apps/web/tests/snapshots/agent-preset-authoring/damaged.expected.md
-@@ -22,18 +22,18 @@
+@@ -18,47 +18,27 @@
+     - img
+     - text: 关闭
+   - heading "Agent 预设" [level=2]
+-  - paragraph: 预设即一个会话的 Agent 所运行的插件组装 —— 它的工具、提示词与能力。复制一份既有预设改成自己的，或用「创造模式」让 Agent 帮你创建。
++  - paragraph: 预设即一个会话的 Agent 所运行的插件组装 —— 它的工具、提示词与能力。复制一份既有预设，即可改成自己的。
    - heading "内置" [level=3]
    - list:
      - listitem:
 -      - 'button "当前使用: 标准模式" [disabled] [pressed]':
 -        - text: 标准模式 内置 当前使用 功能完整的编码 Agent，支持文件编辑、Shell、文件与网页检索、Skills、计划、目标、子代理和工作流。
 +      - 'button "当前使用: 创造" [disabled] [pressed]':
-+        - text: 创造 内置 当前使用 功能完整的编码 Agent，支持文件编辑、Shell、文件与网页检索、Skills、计划、目标、子代理和工作流。
++        - text: 创造 内置 当前使用 完整的WangH Agent工作区，支持编码、文件、 Shell、检索、计划与工作流。
          - code: standard
 -      - 'button "查看: 标准模式"':
 +      - 'button "查看: 创造"':
@@ -1934,33 +2168,64 @@ index 0869bd7f3f..2479b582ab 100644
          - img
          - text: 复制
      - listitem:
-       - 'button "设为默认: PTC 模式"':
+-      - 'button "设为默认: PTC 模式"':
 -        - text: PTC 模式 内置 具备标准模式的全部能力，并通过 Code Mode SDK 呈现工具，让模型用一个 TypeScript 程序组合多步操作。
-+        - text: PTC 模式 内置 具备创造的全部能力，并通过 Code Mode SDK 呈现工具，让模型用一个 TypeScript 程序组合多步操作。
-         - code: code
-       - 'button "查看: PTC 模式"':
+-        - code: code
+-      - 'button "查看: PTC 模式"':
+-        - img
+-        - text: 查看
+-      - 'button "复制: PTC 模式"':
+-        - img
+-        - text: 复制
+-    - listitem:
+-      - 'button "设为默认: 极简模式"':
+-        - text: 极简模式 内置 仅提供持久 bash 与 str_replace_editor 的双工具编码 Agent。
++      - 'button "设为默认: 极简"':
++        - text: 极简 内置 专注编码，提供持久 Shell 与文件编辑。
+         - code: minimal
+-      - 'button "查看: 极简模式"':
++      - 'button "查看: 极简"':
          - img
-@@ -53,7 +53,7 @@
-         - text: 复制
-     - listitem:
-       - 'button "设为默认: 创造模式"':
+         - text: 查看
+-      - 'button "复制: 极简模式"':
+-        - img
+-        - text: 复制
+-    - listitem:
+-      - 'button "设为默认: 创造模式"':
 -        - text: 创造模式 内置 用于创建自定义 Agent preset：具备标准模式的全部能力，并提供运行时检查、插件实验和 preset 创作指导。
-+        - text: 创造模式 内置 用于创建自定义 Agent preset：具备创造的全部能力，并提供运行时检查、插件实验和 preset 创作指导。
-         - code: cordis
-       - 'button "查看: 创造模式"':
+-        - code: cordis
+-      - 'button "查看: 创造模式"':
+-        - img
+-        - text: 查看
+-      - 'button "复制: 创造模式"':
++      - 'button "复制: 极简"':
          - img
+         - text: 复制
+   - heading "自定义" [level=3]
+@@ -91,6 +71,3 @@
+       - 'button "删除: 幽灵预设"':
+         - img
+         - text: 删除
+-  - button "用「创造模式」创作自定义预设":
+-    - img
+-    - text: 用「创造模式」创作自定义预设
 diff --git a/apps/web/tests/snapshots/agent-preset-authoring/section.expected.md b/apps/web/tests/snapshots/agent-preset-authoring/section.expected.md
-index c8d983cb34..bf5effeece 100644
+index c8d983cb34..72ad2025cf 100644
 --- a/apps/web/tests/snapshots/agent-preset-authoring/section.expected.md
 +++ b/apps/web/tests/snapshots/agent-preset-authoring/section.expected.md
-@@ -22,18 +22,18 @@
+@@ -18,50 +18,26 @@
+     - img
+     - text: 关闭
+   - heading "Agent 预设" [level=2]
+-  - paragraph: 预设即一个会话的 Agent 所运行的插件组装 —— 它的工具、提示词与能力。复制一份既有预设改成自己的，或用「创造模式」让 Agent 帮你创建。
++  - paragraph: 预设即一个会话的 Agent 所运行的插件组装 —— 它的工具、提示词与能力。复制一份既有预设，即可改成自己的。
    - heading "内置" [level=3]
    - list:
      - listitem:
 -      - 'button "当前使用: 标准模式" [disabled] [pressed]':
 -        - text: 标准模式 内置 当前使用 功能完整的编码 Agent，支持文件编辑、Shell、文件与网页检索、Skills、计划、目标、子代理和工作流。
 +      - 'button "当前使用: 创造" [disabled] [pressed]':
-+        - text: 创造 内置 当前使用 功能完整的编码 Agent，支持文件编辑、Shell、文件与网页检索、Skills、计划、目标、子代理和工作流。
++        - text: 创造 内置 当前使用 完整的WangH Agent工作区，支持编码、文件、 Shell、检索、计划与工作流。
          - code: standard
 -      - 'button "查看: 标准模式"':
 +      - 'button "查看: 创造"':
@@ -1971,26 +2236,70 @@ index c8d983cb34..bf5effeece 100644
          - img
          - text: 复制
      - listitem:
-       - 'button "设为默认: PTC 模式"':
+-      - 'button "设为默认: PTC 模式"':
 -        - text: PTC 模式 内置 具备标准模式的全部能力，并通过 Code Mode SDK 呈现工具，让模型用一个 TypeScript 程序组合多步操作。
-+        - text: PTC 模式 内置 具备创造的全部能力，并通过 Code Mode SDK 呈现工具，让模型用一个 TypeScript 程序组合多步操作。
-         - code: code
-       - 'button "查看: PTC 模式"':
+-        - code: code
+-      - 'button "查看: PTC 模式"':
+-        - img
+-        - text: 查看
+-      - 'button "复制: PTC 模式"':
+-        - img
+-        - text: 复制
+-    - listitem:
+-      - 'button "设为默认: 极简模式"':
+-        - text: 极简模式 内置 仅提供持久 bash 与 str_replace_editor 的双工具编码 Agent。
++      - 'button "设为默认: 极简"':
++        - text: 极简 内置 专注编码，提供持久 Shell 与文件编辑。
+         - code: minimal
+-      - 'button "查看: 极简模式"':
++      - 'button "查看: 极简"':
          - img
-@@ -53,7 +53,7 @@
+         - text: 查看
+-      - 'button "复制: 极简模式"':
++      - 'button "复制: 极简"':
+         - img
          - text: 复制
-     - listitem:
-       - 'button "设为默认: 创造模式"':
+-    - listitem:
+-      - 'button "设为默认: 创造模式"':
 -        - text: 创造模式 内置 用于创建自定义 Agent preset：具备标准模式的全部能力，并提供运行时检查、插件实验和 preset 创作指导。
-+        - text: 创造模式 内置 用于创建自定义 Agent preset：具备创造的全部能力，并提供运行时检查、插件实验和 preset 创作指导。
-         - code: cordis
-       - 'button "查看: 创造模式"':
-         - img
+-        - code: cordis
+-      - 'button "查看: 创造模式"':
+-        - img
+-        - text: 查看
+-      - 'button "复制: 创造模式"':
+-        - img
+-        - text: 复制
+-  - heading "自定义" [level=3]
+-  - button "用「创造模式」创作自定义预设":
+-    - img
+-    - text: 用「创造模式」创作自定义预设
+diff --git a/apps/web/tests/snapshots/agent-preset-selection/header.expected.md b/apps/web/tests/snapshots/agent-preset-selection/header.expected.md
+index 612edbc213..de0ca2ebef 100644
+--- a/apps/web/tests/snapshots/agent-preset-selection/header.expected.md
++++ b/apps/web/tests/snapshots/agent-preset-selection/header.expected.md
+@@ -1,10 +1,14 @@
+ - navigation "Session hierarchy":
+   - button "Seeded turn" [disabled]
+ - img
+-- text: Minimal mode
++- text: Minimal
+ - button "1 subagent":
+   - text: 1 subagent
+   - img
+ - button "Session log":
+   - text: Session log
+   - img
++- button "Open workspace panel":
++  - img
++- button "Open terminal":
++  - img
 diff --git a/apps/web/tests/snapshots/agent-preset-selection/hero.expected.md b/apps/web/tests/snapshots/agent-preset-selection/hero.expected.md
-index a320fa3e2f..a68b7f7f4b 100644
+index a320fa3e2f..e3e2837166 100644
 --- a/apps/web/tests/snapshots/agent-preset-selection/hero.expected.md
 +++ b/apps/web/tests/snapshots/agent-preset-selection/hero.expected.md
-@@ -2,7 +2,7 @@
+@@ -1,8 +1,8 @@
+-- button "Choose workspace":
++- button "Switch workspace":
    - img
    - text: workspace
    - img
@@ -2001,21 +2310,20 @@ index a320fa3e2f..a68b7f7f4b 100644
 +  - text: Create
    - img
 diff --git a/apps/web/tests/snapshots/agent-preset-selection/menu.expected.md b/apps/web/tests/snapshots/agent-preset-selection/menu.expected.md
-index 9e3116d353..96b2698998 100644
+index 9e3116d353..e4edf51504 100644
 --- a/apps/web/tests/snapshots/agent-preset-selection/menu.expected.md
 +++ b/apps/web/tests/snapshots/agent-preset-selection/menu.expected.md
-@@ -1,7 +1,7 @@
+@@ -1,7 +1,5 @@
  - menu:
 -  - menuitem "Standard mode Full coding agent with file editing, shell, file and web search, skills, planning, goals, subagents, and workflows.":
 -    - text: Standard mode Full coding agent with file editing, shell, file and web search, skills, planning, goals, subagents, and workflows.
-+  - menuitem "Create Full coding agent with file editing, shell, file and web search, skills, planning, goals, subagents, and workflows.":
-+    - text: Create Full coding agent with file editing, shell, file and web search, skills, planning, goals, subagents, and workflows.
++  - menuitem "Create Complete work The full WangH agent workspace for coding, files, shell, search, planning, and workflows.":
++    - text: Create Complete work The full WangH agent workspace for coding, files, shell, search, planning, and workflows.
      - img
 -  - menuitem "PTC mode All Standard mode capabilities, with tools exposed through the Code Mode SDK so the model can combine multi-step operations in one TypeScript program."
-+  - menuitem "PTC mode All Create capabilities, with tools exposed through the Code Mode SDK so the model can combine multi-step operations in one TypeScript program."
-   - menuitem "Minimal mode Two-tool coding agent with persistent bash and str_replace_editor."
+-  - menuitem "Minimal mode Two-tool coding agent with persistent bash and str_replace_editor."
 -  - menuitem "Creator mode Built for creating custom agent presets, with all Standard mode capabilities plus runtime inspection, plugin experiments, and preset-authoring guidance."
-+  - menuitem "Creator mode Built for creating custom agent presets, with all Create capabilities plus runtime inspection, plugin experiments, and preset-authoring guidance."
++  - menuitem "Minimal Focused work A focused coding agent with persistent shell and file editing."
 diff --git a/apps/web/tests/snapshots/bash-abort-row/ui.expected.md b/apps/web/tests/snapshots/bash-abort-row/ui.expected.md
 index 1081ab6fea..7ba8ee989d 100644
 --- a/apps/web/tests/snapshots/bash-abort-row/ui.expected.md
@@ -2955,6 +3263,22 @@ index b39e720600..99d8394a57 100644
      expect(await page.locator('textarea').first().isVisible()).toBe(true)
  
      releaseHistory()
+diff --git a/apps/web/tests/startup-rpc-budget.e2e.ts b/apps/web/tests/startup-rpc-budget.e2e.ts
+index 135ff15e23..2eac3ee379 100644
+--- a/apps/web/tests/startup-rpc-budget.e2e.ts
++++ b/apps/web/tests/startup-rpc-budget.e2e.ts
+@@ -44,9 +44,9 @@ describe('startup RPC budget', () => {
+       if (url.pathname.startsWith('/api/')) calls.push(url.pathname.slice('/api/'.length))
+     })
+     await page.goto(scaffold.baseUrl)
+-    // Boot settles when the workspace picker is interactive; the trailing wait
++    // Boot settles when the default-workspace trigger is interactive; the trailing wait
+     // absorbs the first-connection reset wave the budget must include.
+-    await page.getByRole('textbox', { name: 'Choose workspace' }).waitFor({ timeout: 30_000 })
++    await page.getByRole('textbox', { name: 'Default workspace' }).waitFor({ timeout: 30_000 })
+     await page.waitForTimeout(3000)
+     const describeCount = calls.filter(method => method === 'settings.describe').length
+     expect(describeCount, `startup /api calls:\n${calls.join('\n')}`).toBe(DESCRIBE_BUDGET)
 diff --git a/apps/web/tests/steering.e2e.ts b/apps/web/tests/steering.e2e.ts
 index 43fccd65b5..5fb88b4481 100644
 --- a/apps/web/tests/steering.e2e.ts
@@ -2968,6 +3292,41 @@ index 43fccd65b5..5fb88b4481 100644
    }, 120_000)
  
    afterAll(async () => {
+diff --git a/apps/web/tests/support.ts b/apps/web/tests/support.ts
+index 3a1cd94782..3c164f8d43 100644
+--- a/apps/web/tests/support.ts
++++ b/apps/web/tests/support.ts
+@@ -57,9 +57,9 @@ export function probeFreePort(): Promise<number> {
+ /**
+  * Drive the hero's workspace picker through the composed directory dialog
+  * until the live composer unlocks. A fresh world has no Workspace, so the boot
+- * lands in the Workspace-trigger view state (startup auto-selection has nothing to
+- * select); every scenario that types into the composer must connect one
+- * first. With nothing to list, activating the textarea raises the dialog directly —
++ * lands on WangH's default-workspace trigger (startup auto-selection has
++ * nothing to select); every scenario that types into the composer must
++ * connect one first. With nothing to list, activating the textarea raises the dialog directly —
+  * adding a workspace is the picker's only entry. The directory is staged here
+  * and adopted through the path editor, which is idempotent across the repeated
+  * connects a scenario may make; creating a folder from inside the dialog (the
+@@ -73,7 +73,7 @@ export function probeFreePort(): Promise<number> {
+  */
+ export async function connectFreshWorkspace(page: Page, root: string, name = 'workspace'): Promise<void> {
+   mkdirSync(join(root, name), { recursive: true })
+-  await page.getByRole('textbox', { name: 'Choose workspace' }).click()
++  await page.getByRole('textbox', { name: 'Default workspace' }).click()
+   const dialog = page.getByRole('dialog', { name: 'Select Workspace Directory' })
+   await dialog.waitFor({ timeout: 10_000 })
+   await dialog.getByRole('button', { name: 'Edit path' }).click()
+@@ -98,7 +98,7 @@ export async function connectFreshWorkspace(page: Page, root: string, name = 'wo
+  */
+ export async function connectFreshWorkspaceZh(page: Page, root: string, name = 'workspace'): Promise<void> {
+   mkdirSync(join(root, name), { recursive: true })
+-  await page.getByRole('textbox', { name: '选择工作区' }).click()
++  await page.getByRole('textbox', { name: '默认工作区' }).click()
+   const dialog = page.getByRole('dialog', { name: '选择工作区目录' })
+   await dialog.waitFor({ timeout: 10_000 })
+   await dialog.getByRole('button', { name: '编辑路径' }).click()
 diff --git a/apps/web/tests/workspace-management.e2e.ts b/apps/web/tests/workspace-management.e2e.ts
 index 21913181bf..f53e3fef6f 100644
 --- a/apps/web/tests/workspace-management.e2e.ts
@@ -6635,6 +6994,54 @@ index 44aab8cf1b..39cd9908c2 100644
    const emitted = resolvePath(dirname(importer), source)
    if (existsSync(emitted)) return emitted
    const boundary = emitted.indexOf(TYPES_MARKER)
+diff --git a/packages/client/ui-agent-preset/README.md b/packages/client/ui-agent-preset/README.md
+index f0fdff4b1f..23777f80a2 100644
+--- a/packages/client/ui-agent-preset/README.md
++++ b/packages/client/ui-agent-preset/README.md
+@@ -26,7 +26,7 @@ Options and the current default both come from one `agentPreset.list` call. The
+ 
+ A locally authored preset is exactly as privileged as the plugins it names, so the list marks `user` rows rather than presenting every preset as shipped and vetted.
+ 
+-Preset files publish one unlocalized `name` and `description`, which Web uses for every `user` row and unknown `system` row. For the four shipped ids (`standard`, `code`, `minimal`, and `cordis`), Web resolves both fields from its active locale only when the roster marks the row `system`; an identically named `user` preset keeps its file metadata.
++Preset files publish one unlocalized `name` and `description`, which Web uses for every `user` row and unknown `system` row. For the two WangH product ids (`standard` and `minimal`), Web resolves both fields from its active locale only when the roster marks the row `system`; an identically named `user` preset keeps its file metadata. Legacy system presets `code` and `cordis` remain valid on the host wire for old sessions but are absent from WangH product surfaces.
+ 
+ The row re-reads on `settings/changed` for its own namespace and on `connection/reset`: the roster is a live directory and the default is a settings field, so an external edit or a reconnect can both move it.
+ 
+@@ -38,9 +38,7 @@ The browser edits no composition text. Editing YAML in a web textarea was a weak
+ 
+ A preset publishes its own description, of any length, and the grid sizes every card row alike — so an unbounded description would set the height of the whole roster. Cards clamp it to four lines and offer the rest in a tooltip, attached only while the text is actually cut off. The clamp is CSS, so the whole description stays in the accessibility tree whatever the card shows.
+ 
+-A shipped preset opens in the read-only viewer. It is the known-good composition a copy starts from, so reading it is the point; it offers no location and no delete — its install is overwritten by upgrades and is not the user's to manage. The intro carries the guidance a create button used to imply: duplicate an existing preset and make it yours, or let the agent draft one in Creator mode.
+-
+-Beside copying sits the conversational entry: when the roster carries the self-referential `cordis` preset, a dashed add-card (the Models page's affordance) stages it and starts a new session — the section closes the settings panel through the shell's owner-prop `close` and the new-session chip's own applier composes the blank session the workspace flow produces. The seat keeps a late roster load from regressing the display: staged pick first, then the composition the current session already carries, then the deployment default.
++A shipped preset opens in the read-only viewer. It is the known-good composition a copy starts from, so reading it is the point; it offers no location and no delete — its install is overwritten by upgrades and is not the user's to manage. The intro directs the user to duplicate an existing preset and edit the copy.
+ 
+ The dialog mirrors the host's own containment rule (`[a-z0-9][a-z0-9-]*`) and refuses a name already in use — a copy never overwrites. Both checks are conveniences: the host re-applies them and its answer is what the dialog reports on failure.
+ 
+diff --git a/packages/client/ui-agent-preset/README.zh.md b/packages/client/ui-agent-preset/README.zh.md
+index 7d78d50c91..68658de624 100644
+--- a/packages/client/ui-agent-preset/README.zh.md
++++ b/packages/client/ui-agent-preset/README.zh.md
+@@ -26,7 +26,7 @@ chip 以部署默认值打开，其选择是**暂存**的——该界面先于
+ 
+ 本地创作的 preset 的权限恰好等于它所引用的插件，因此列表会标注 `user` 行，而不是把每个 preset 都呈现为随附且已审核的。
+ 
+-preset 文件提供一套未国际化的 `name` 与 `description`，Web 将其用于所有 `user` 行和未知的 `system` 行。对于四个随附 id（`standard`、`code`、`minimal` 与 `cordis`），只有名单将该行标记为 `system` 时，Web 才会从当前 locale 解析这两个字段；同名的 `user` preset 仍使用其文件元数据。
++preset 文件提供一套未国际化的 `name` 与 `description`，Web 将其用于所有 `user` 行和未知的 `system` 行。对于 WangH 的两个产品 id（`standard` 与 `minimal`），只有名单将该行标记为 `system` 时，Web 才会从当前 locale 解析这两个字段；同名的 `user` preset 仍使用其文件元数据。旧的系统 preset `code` 与 `cordis` 为了旧会话仍可在宿主传输层解析，但不出现在 WangH 产品界面中。
+ 
+ 本行在自身命名空间的 `settings/changed` 以及 `connection/reset` 时重新读取：名单是一个活动目录，默认值是一项设置，外部编辑与重新连接都可能改变它。
+ 
+@@ -38,9 +38,7 @@ preset 文件提供一套未国际化的 `name` 与 `description`，Web 将其
+ 
+ preset 自行发布描述，长度不限，而网格让每一行卡片等高——因此不加约束的描述会决定整份名单的高度。卡片把描述截断为四行，其余内容由 tooltip 承载，且仅在文本确实被裁切时才挂载。截断由 CSS 完成，因此无论卡片显示多少，完整描述始终留在无障碍树中。
+ 
+-随附 preset 在只读查看器中打开。它是副本据以出发的已知良好组装，因此能读到它正是意义所在；它不提供位置也不提供删除——它的安装目录会被升级覆盖，不归用户管理。开篇引导语承担了从前创建按钮所暗示的信息：复制一份既有预设改成自己的，或用「创造模式」让 Agent 帮你创建。
+-
+-复制旁边是对话式入口：名单携带自指的 `cordis` preset 时，一张虚线添加卡（模型页的同款样式）会暂存它并开启新会话——分区经外壳的 owner-prop `close` 关闭设置面板，新会话 chip 自己的应用器负责组装工作区流程产出的空白会话。seat 会防止晚到的名单加载回退显示：暂存选择优先，其次是当前会话已携带的组装，最后才是部署默认值。
++随附 preset 在只读查看器中打开。它是副本据以出发的已知良好组装，因此能读到它正是意义所在；它不提供位置也不提供删除——它的安装目录会被升级覆盖，不归用户管理。开篇引导用户复制既有预设，再编辑它的副本。
+ 
+ 对话框复刻宿主自身的约束规则（`[a-z0-9][a-z0-9-]*`），并拒绝已被占用的名称——复制从不覆写。这两项检查只是便利：宿主会重新校验，失败时对话框报告的正是宿主的答复。
+ 
 diff --git a/packages/client/ui-agent-preset/src/client/AgentPresetLabel.module.css b/packages/client/ui-agent-preset/src/client/AgentPresetLabel.module.css
 index 6d2cdd814b..0c2ad2029a 100644
 --- a/packages/client/ui-agent-preset/src/client/AgentPresetLabel.module.css
@@ -6692,46 +7099,103 @@ index 3e98310cca..8ba44f31bd 100644
        {text?.name ?? preset}
      </span>
 diff --git a/packages/client/ui-agent-preset/src/client/AgentPresetSeat.module.css b/packages/client/ui-agent-preset/src/client/AgentPresetSeat.module.css
-index 55fe22e81b..8dd20ecae7 100644
+index 55fe22e81b..4ecafa1a10 100644
 --- a/packages/client/ui-agent-preset/src/client/AgentPresetSeat.module.css
 +++ b/packages/client/ui-agent-preset/src/client/AgentPresetSeat.module.css
-@@ -26,6 +26,35 @@
+@@ -26,69 +26,43 @@
    background: var(--dsw-alias-interactive-bg-hover);
  }
  
+-.seat:disabled {
+-  cursor: default;
+-  color: var(--dsw-alias-label-quaternary);
 +/* WangH's two user-facing modes keep a small semantic color cue in the
 +   hero chip. The host may still report custom presets; those use the neutral
 +   base styles above. */
 +.modeMinimal {
 +  color: var(--dsw-alias-state-business-primary);
-+}
-+
+ }
+ 
+-.seatIcon {
+-  flex: none;
+-  color: var(--dsw-alias-label-primary);
 +.modeMinimal:not(:disabled):hover,
 +.modeMinimal[aria-expanded='true'] {
 +  background: var(--dsw-alias-state-business-tertiary);
-+}
-+
+ }
+ 
+-/* Introduce cue: the icon eases in on an overshoot-free expo curve (duration
+-   matches INTRO_TEXT_DELAY_MS, so the characters start the moment it lands),
+-   then the name's characters fade up on a stagger (delays set inline per
+-   character). All chars occupy their width from the start, so nothing
+-   reflows mid-run. */
+-.introIcon {
+-  animation: seat-icon-in 0.15s cubic-bezier(0.16, 1, 0.3, 1) both;
 +.modeMinimal .seatIcon {
 +  color: var(--dsw-alias-state-business-primary);
-+}
-+
+ }
+ 
+-@keyframes seat-icon-in {
+-  from {
+-    opacity: 0;
+-    transform: scale(0.5);
+-  }
+-
+-  to {
+-    opacity: 1;
+-    transform: scale(1);
+-  }
 +.modeStandard {
 +  color: var(--dsw-alias-label-primary);
-+}
-+
+ }
+ 
+-/* Wraps the staggered characters into one flex item, so the chip's gap
+-   applies around the name as a whole rather than between characters. */
+-.introText {
+-  display: inline-block;
+-  white-space: pre;
 +.modeStandard:not(:disabled):hover,
 +.modeStandard[aria-expanded='true'] {
 +  background: var(--dsw-alias-interactive-bg-hover);
-+}
-+
+ }
+ 
+-.introChar {
+-  display: inline-block;
+-  white-space: pre;
+-  opacity: 0;
+-  animation: seat-char-in 0.4s ease-out forwards;
 +.modeStandard .seatIcon {
 +  color: var(--dsw-alias-label-primary);
-+}
-+
- .seat:disabled {
-   cursor: default;
-   color: var(--dsw-alias-label-quaternary);
-@@ -111,9 +140,42 @@
+ }
+ 
+-@keyframes seat-char-in {
+-  from {
+-    opacity: 0;
+-    transform: translateY(4px);
+-  }
+-
+-  to {
+-    opacity: 1;
+-    transform: none;
+-  }
++.seat:disabled {
++  cursor: default;
++  color: var(--dsw-alias-label-quaternary);
+ }
+ 
+-@media (prefers-reduced-motion: reduce) {
+-  .introIcon,
+-  .introChar {
+-    animation: none;
+-    opacity: 1;
+-  }
++.seatIcon {
++  flex: none;
++  color: var(--dsw-alias-label-primary);
+ }
+ 
+ .chevron {
+@@ -111,9 +85,38 @@
    color: var(--dsw-alias-label-primary);
  }
  
@@ -6757,10 +7221,6 @@ index 55fe22e81b..8dd20ecae7 100644
 +  --preset-mode-color: var(--dsw-alias-label-primary);
 +}
 +
-+.item[data-mode='creator'] {
-+  --preset-mode-color: var(--dsw-alias-state-warn-primary);
-+}
-+
  .itemDesc {
    font-size: 12px;
    line-height: 16px;
@@ -6775,7 +7235,7 @@ index 55fe22e81b..8dd20ecae7 100644
 +  white-space: normal;
 +}
 diff --git a/packages/client/ui-agent-preset/src/client/AgentPresetSeat.tsx b/packages/client/ui-agent-preset/src/client/AgentPresetSeat.tsx
-index f7350076c2..14e586f99c 100644
+index f7350076c2..9208ad207d 100644
 --- a/packages/client/ui-agent-preset/src/client/AgentPresetSeat.tsx
 +++ b/packages/client/ui-agent-preset/src/client/AgentPresetSeat.tsx
 @@ -19,7 +19,7 @@ import { IconAgentPresetOutline16, IconChevronDownOutline14, Menu } from '@deeps
@@ -6787,7 +7247,46 @@ index f7350076c2..14e586f99c 100644
  import css from './AgentPresetSeat.module.css'
  
  /** Registration-side business face for the hero chip. */
-@@ -79,6 +79,12 @@ export function AgentPresetSeat({ load, select, introduced, useAgentPresetSeat,
+@@ -32,29 +32,6 @@ export interface AgentPresetSeatInjected {
+   load: () => Promise<void>
+   /** Stage one preset for the next session. */
+   select: (id: string) => Promise<void>
+-  /** Clear the one-shot introduce cue once the chip has played it. */
+-  introduced: () => void
+-}
+-
+-/* Introduce timeline: the icon eases in first (the CSS animation shares this
+-   duration); the name's characters start fading up the moment it lands, each
+-   taking the fade duration to settle. The cue clears after the last one. The
+-   stagger is capped twice: per tick for short CJK names, and by one shared
+-   reveal window so a long Latin name finishes in the same time as its CJK
+-   counterpart instead of dragging the run out per character. */
+-const INTRO_TEXT_DELAY_MS = 150
+-const INTRO_CHAR_STAGGER_MS = 40
+-const INTRO_TEXT_REVEAL_MS = 200
+-const INTRO_CHAR_FADE_MS = 400
+-
+-/**
+- * Per-character start offset for the introduce reveal.
+- * @param count - character count of the shown preset name.
+- * @returns milliseconds between successive character starts.
+- */
+-function introStaggerMs(count: number): number {
+-  if (count <= 1) return 0
+-  return Math.min(INTRO_CHAR_STAGGER_MS, INTRO_TEXT_REVEAL_MS / (count - 1))
+ }
+ 
+ /** Full component props. */
+@@ -68,7 +45,7 @@ export type AgentPresetSeatProps =
+  * @param props - composed slot props.
+  * @returns the chip, or null when the deployment composes no presets.
+  */
+-export function AgentPresetSeat({ load, select, introduced, useAgentPresetSeat, t }: AgentPresetSeatProps) {
++export function AgentPresetSeat({ load, select, useAgentPresetSeat, t }: AgentPresetSeatProps) {
+   const state = useAgentPresetSeat(snapshot => snapshot)
+   const [open, setOpen] = useState(false)
+ 
+@@ -79,65 +56,36 @@ export function AgentPresetSeat({ load, select, introduced, useAgentPresetSeat,
    const chosen = state.options.find(option => option.id === state.current)
    const chosenText = chosen === undefined ? undefined : presetDisplayText(chosen, t)
    const label = chosenText?.name ?? state.current
@@ -6799,8 +7298,53 @@ index f7350076c2..14e586f99c 100644
 +      : undefined
    const ready = state.options.length > 0 && state.current !== ''
  
-   // The introduce cue: the pick was staged from another screen (the settings
-@@ -131,13 +137,18 @@ export function AgentPresetSeat({ load, select, introduced, useAgentPresetSeat,
+-  // The introduce cue: the pick was staged from another screen (the settings
+-  // creator entry), so the chip announces it — the icon eases in and each
+-  // character of the name fades up on a stagger (CSS owns the motion; this
+-  // effect only arms it and acknowledges the cue once the run is over).
+-  const [introducing, setIntroducing] = useState(false)
+-  useEffect(() => {
+-    if (!state.introduce || !ready) return
+-    const characters = Array.from(label)
+-    if (characters.length === 0 || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+-      introduced()
+-      return
+-    }
+-    setIntroducing(true)
+-    const done = window.setTimeout(() => {
+-      setIntroducing(false)
+-      introduced()
+-    }, INTRO_TEXT_DELAY_MS + (characters.length - 1) * introStaggerMs(characters.length) + INTRO_CHAR_FADE_MS)
+-    return () => { window.clearTimeout(done) }
+-  }, [state.introduce, ready, label, introduced])
+-
+   // Nothing to choose between: the deployment composes no presets and every
+   // session shares the host composition.
+   if (!ready) return null
+ 
+-  // One wrapper span: the chip is a flex row with a gap, so loose character
+-  // spans would each pick up the gap between them.
+-  const characters = Array.from(label)
+-  const stagger = introStaggerMs(characters.length)
+-  const shownLabel = introducing
+-    ? (
+-      <span className={css.introText}>
+-        {characters.map((character, index) => (
+-          <span
+-            key={index}
+-            className={css.introChar}
+-            style={{ animationDelay: `${INTRO_TEXT_DELAY_MS + index * stagger}ms` }}
+-          >
+-            {character}
+-          </span>
+-        ))}
+-      </span>
+-    )
+-    : label
+-
+   return (
+     <Menu
+       open={open}
        onClose={() => { setOpen(false) }}
        items={state.options.map((option) => {
          const text = presetDisplayText(option, t)
@@ -6821,7 +7365,7 @@ index f7350076c2..14e586f99c 100644
                <span className={css.itemDesc}>{text.description ?? t('noDescription')}</span>
              </span>
            ),
-@@ -153,11 +164,12 @@ export function AgentPresetSeat({ load, select, introduced, useAgentPresetSeat,
+@@ -153,15 +101,16 @@ export function AgentPresetSeat({ load, select, introduced, useAgentPresetSeat,
        anchor={(
          <button
            type="button"
@@ -6835,7 +7379,51 @@ index f7350076c2..14e586f99c 100644
 +          aria-busy={state.busy}
            onClick={() => { setOpen(value => !value) }}
          >
-           <IconAgentPresetOutline16 className={introducing ? `${css.seatIcon} ${css.introIcon}` : css.seatIcon} />
+-          <IconAgentPresetOutline16 className={introducing ? `${css.seatIcon} ${css.introIcon}` : css.seatIcon} />
+-          {shownLabel}
++          <IconAgentPresetOutline16 className={css.seatIcon} />
++          {label}
+           <IconChevronDownOutline14 className={css.chevron} />
+         </button>
+       )}
+diff --git a/packages/client/ui-agent-preset/src/client/AgentPresetSection.module.css b/packages/client/ui-agent-preset/src/client/AgentPresetSection.module.css
+index 0a8d2fa8a3..3077b866a6 100644
+--- a/packages/client/ui-agent-preset/src/client/AgentPresetSection.module.css
++++ b/packages/client/ui-agent-preset/src/client/AgentPresetSection.module.css
+@@ -377,33 +377,3 @@
+ .deleteConfirm:hover:not(:disabled) {
+   background: var(--dsw-alias-interactive-bg-hover-danger);
+ }
+-
+-/* The conversational authoring entry, after the card grid in the spot the
+-   create button vacated. Dashed like the Models page's add affordances: it
+-   reads as a place a preset will appear, not a command. */
+-.creatorButton {
+-  box-sizing: border-box;
+-  align-self: stretch;
+-  display: flex;
+-  align-items: center;
+-  justify-content: center;
+-  gap: 6px;
+-  height: 44px;
+-  border: 1px dashed var(--dsw-alias-border-l3);
+-  border-radius: 12px;
+-  font: inherit;
+-  font-size: 14px;
+-  line-height: 22px;
+-  background: transparent;
+-  color: var(--dsw-alias-label-primary);
+-  cursor: pointer;
+-}
+-
+-.creatorButton:hover:not(:disabled) {
+-  background: var(--dsw-alias-interactive-bg-hover);
+-}
+-
+-.creatorButton:disabled {
+-  opacity: 0.4;
+-  cursor: default;
+-}
 diff --git a/packages/client/ui-agent-preset/src/client/AgentPresetSection.tsx b/packages/client/ui-agent-preset/src/client/AgentPresetSection.tsx
 index cac8452f00..10dbb7b6dd 100644
 --- a/packages/client/ui-agent-preset/src/client/AgentPresetSection.tsx
@@ -6915,10 +7503,10 @@ index cac8452f00..10dbb7b6dd 100644
        })}
 diff --git a/packages/client/ui-agent-preset/src/client/PresetMenu.module.css b/packages/client/ui-agent-preset/src/client/PresetMenu.module.css
 new file mode 100644
-index 0000000000..2ff1465158
+index 0000000000..60afd599c7
 --- /dev/null
 +++ b/packages/client/ui-agent-preset/src/client/PresetMenu.module.css
-@@ -0,0 +1,29 @@
+@@ -0,0 +1,24 @@
 +.option {
 +  display: inline-flex;
 +  min-width: 0;
@@ -6942,11 +7530,6 @@ index 0000000000..2ff1465158
 +.option[data-mode='standard'],
 +.mark[data-mode='standard'] {
 +  --preset-mode-color: var(--dsw-alias-label-primary);
-+}
-+
-+.option[data-mode='creator'],
-+.mark[data-mode='creator'] {
-+  --preset-mode-color: var(--dsw-alias-state-warn-primary);
 +}
 diff --git a/packages/client/ui-agent-preset/src/client/PresetMenu.tsx b/packages/client/ui-agent-preset/src/client/PresetMenu.tsx
 index 4b78d8ce6e..9c5448d366 100644
@@ -6999,7 +7582,7 @@ index 4b78d8ce6e..9c5448d366 100644
            <IconChevronDownOutline14 className={chevronClassName} />
          </button>
 diff --git a/packages/client/ui-agent-preset/src/client/index.ts b/packages/client/ui-agent-preset/src/client/index.ts
-index e28039fe45..ae1b5946b4 100644
+index e28039fe45..db96da69e1 100644
 --- a/packages/client/ui-agent-preset/src/client/index.ts
 +++ b/packages/client/ui-agent-preset/src/client/index.ts
 @@ -90,16 +90,9 @@ export function apply(ctx: ClientContext): void {
@@ -7020,7 +7603,15 @@ index e28039fe45..ae1b5946b4 100644
      const api = (scope.get('connection') as ConnectionHandle).api
      const seat = new AgentPresetSeatController(api, (): SeatSessionSummary | undefined => {
        const state = scope.sessions.list.getSnapshot()
-@@ -152,16 +145,6 @@ export function apply(ctx: ClientContext): void {
+@@ -119,7 +112,6 @@ export function apply(ctx: ClientContext): void {
+       hooks: { agentPresetSeat: seat.store },
+       load: () => seat.load(),
+       select: (id: string) => seat.select(id),
+-      introduced: () => { seat.introduced() },
+     })
+ 
+     const labelInjected = (): AgentPresetLabelInjected => ({
+@@ -152,16 +144,6 @@ export function apply(ctx: ClientContext): void {
        // a preset authored to be used is missing from the one place it is used.
        const readRoster = (): void => { void seat.load() }
        rosterReaders.add(readRoster)
@@ -7037,7 +7628,7 @@ index e28039fe45..ae1b5946b4 100644
        const chip = scope.slots.register({
          name: 'conversation.hero.agentPreset',
          locale: 'settings.agentPreset',
-@@ -180,7 +163,6 @@ export function apply(ctx: ClientContext): void {
+@@ -180,7 +162,6 @@ export function apply(ctx: ClientContext): void {
          settingsMoved()
          presetSelected()
          rosterReaders.delete(readRoster)
@@ -7045,7 +7636,7 @@ index e28039fe45..ae1b5946b4 100644
          chip()
          label()
        }
-@@ -198,7 +180,6 @@ export function apply(ctx: ClientContext): void {
+@@ -198,7 +179,6 @@ export function apply(ctx: ClientContext): void {
      setCopyName: (name: string) => { section.setCopyName(name) },
      confirmCopy: () => section.confirmCopy(),
      openLocation: (id: string) => section.openLocation(id),
@@ -7204,7 +7795,7 @@ index de19803a29..6a85570823 100644
      name: preset.name ?? preset.id,
      ...preset.description === undefined ? {} : { description: preset.description },
 diff --git a/packages/client/ui-agent-preset/src/client/seat-store.ts b/packages/client/ui-agent-preset/src/client/seat-store.ts
-index c91e77bbd5..6456fddd43 100644
+index c91e77bbd5..1f9f740ed0 100644
 --- a/packages/client/ui-agent-preset/src/client/seat-store.ts
 +++ b/packages/client/ui-agent-preset/src/client/seat-store.ts
 @@ -14,7 +14,7 @@ import type { IApiClient } from '@deepseek-ai/dsh-api-remotes/client'
@@ -7216,7 +7807,25 @@ index c91e77bbd5..6456fddd43 100644
  import type { AgentPresetOption } from './settings-store.ts'
  
  /** Hero-chip snapshot. */
-@@ -62,6 +62,9 @@ export class AgentPresetSeatController {
+@@ -26,16 +26,10 @@ export interface AgentPresetSeatState {
+   /** A rejected apply's message, cleared by the next attempt. */
+   error: string | null
+   busy: boolean
+-  /**
+-   * One-shot cue that the chip should introduce itself (the creator-draft
+-   * entry staged the pick from another screen, so the user never touched the
+-   * chip); the renderer clears it via `introduced()` once played.
+-   */
+-  introduce: boolean
+ }
+ 
+ const INITIAL: AgentPresetSeatState = {
+-  options: [], current: '', error: null, busy: false, introduce: false,
++  options: [], current: '', error: null, busy: false,
+ }
+ 
+ /** One session's identity and whether it has started. */
+@@ -62,6 +56,9 @@ export class AgentPresetSeatController {
    /** Set while a pick is waiting for a session; cleared once applied. */
    private staged: string | undefined
  
@@ -7226,7 +7835,7 @@ index c91e77bbd5..6456fddd43 100644
    constructor(
      private readonly api: Pick<IApiClient, 'agentPresets'>,
      /** The session the hero is about to hand over to, when there is one. */
-@@ -78,6 +81,11 @@ export class AgentPresetSeatController {
+@@ -78,6 +75,11 @@ export class AgentPresetSeatController {
      this.store.set({ ...this.store.getSnapshot(), ...patch })
    }
  
@@ -7238,7 +7847,7 @@ index c91e77bbd5..6456fddd43 100644
    /**
     * Read the roster and open the chip on the deployment default.
     * @returns once the snapshot reflects the host.
-@@ -89,17 +97,31 @@ export class AgentPresetSeatController {
+@@ -89,17 +91,32 @@ export class AgentPresetSeatController {
          this.set({ error: response.result.error.message })
          return
        }
@@ -7253,6 +7862,7 @@ index c91e77bbd5..6456fddd43 100644
 +      // snapping to the deployment default makes a late load mislabel the
 +      // session and can stage an unsafe replacement.
 +      const visibleSessionPreset = sessionPreset !== 'code' && sessionPreset !== 'PTC'
++        && sessionPreset !== 'cordis' && sessionPreset !== 'creator'
 +        ? sessionPreset
 +        : undefined
 +      const visibleStagedPreset = this.staged !== undefined
@@ -7273,15 +7883,41 @@ index c91e77bbd5..6456fddd43 100644
          error: null,
        })
      } catch (error) {
-@@ -114,7 +136,6 @@ export class AgentPresetSeatController {
+@@ -114,31 +131,9 @@ export class AgentPresetSeatController {
     * @returns once the stage settled, and the apply too when one happened.
     */
    async select(id: string): Promise<void> {
 -    if (this.store.getSnapshot().busy) return
-     this.stage(id)
-     await this.apply()
+-    this.stage(id)
+-    await this.apply()
+-  }
+-
+-  /**
+-   * Stage a pick WITHOUT the immediate apply, for a flow that starts the
+-   * receiving session after the pick (the settings section's creator entry).
+-   * `select()`'s immediate apply would meet the still-current running session
+-   * and drop the stage as unservable; staging alone leaves it for the
+-   * list-change applier, which fires when the started session becomes
+-   * current.
+-   * @param id - the preset to stage.
+-   * @param introduce - true when the stage came from another screen and the
+-   * chip should announce itself on the session it lands on.
+-   */
+-  stage(id: string, introduce = false): void {
+     this.staged = id
+-    this.set({ current: id, error: null, introduce })
+-  }
+-
+-  /** Acknowledge the introduction cue once the chip has played it. */
+-  introduced(): void {
+-    if (!this.store.getSnapshot().introduce) return
+-    this.set({ introduce: false })
++    this.set({ current: id, error: null })
++    await this.apply()
    }
-@@ -149,29 +170,76 @@ export class AgentPresetSeatController {
+ 
+   /**
+@@ -149,29 +144,76 @@ export class AgentPresetSeatController {
     * @returns once the switch settled, or immediately when there is nothing to do.
     */
    async apply(): Promise<void> {
@@ -7378,7 +8014,7 @@ index c91e77bbd5..6456fddd43 100644
    }
  }
 diff --git a/packages/client/ui-agent-preset/src/client/section-store.ts b/packages/client/ui-agent-preset/src/client/section-store.ts
-index 0499d24a3b..1789e93c53 100644
+index 0499d24a3b..126988216a 100644
 --- a/packages/client/ui-agent-preset/src/client/section-store.ts
 +++ b/packages/client/ui-agent-preset/src/client/section-store.ts
 @@ -16,7 +16,9 @@
@@ -7398,15 +8034,15 @@ index 0499d24a3b..1789e93c53 100644
      if (roster === undefined) return
 -    const { presets, authorable, hasDocument } = roster
 +    // Keep the management page in lockstep with the pickers: the host may
-+    // still report the legacy system `code` composition, but WangH deliberately
-+    // keeps that internal PTC mode out of every user-facing surface.
++    // still report the legacy system `code` and `cordis` compositions, but
++    // WangH keeps both internal modes out of every user-facing surface.
 +    const presets = visiblePresetRoster(roster.presets)
 +    const { authorable, hasDocument } = roster
      if (presets.length === 0) {
        // Nothing to manage leaves nothing to keep a dialog open over.
        this.set({ status: 'unavailable', rows: [], authorable, hasDocument, copy: null, view: null })
 diff --git a/packages/client/ui-agent-preset/src/client/settings-store.ts b/packages/client/ui-agent-preset/src/client/settings-store.ts
-index cf770151bd..86f801f839 100644
+index cf770151bd..d6c42151a3 100644
 --- a/packages/client/ui-agent-preset/src/client/settings-store.ts
 +++ b/packages/client/ui-agent-preset/src/client/settings-store.ts
 @@ -91,6 +91,27 @@ export interface RosterValue {
@@ -7414,13 +8050,13 @@ index cf770151bd..86f801f839 100644
  export type RosterRead = { ok: true; value: RosterValue } | { ok: false; error: string }
  
 +/**
-+ * DSH still understands the legacy `code` composition on the host wire, but
-+ * WangH does not expose that internal PTC mode as a user-facing choice.  Keep
-+ * user-authored presets (including one coincidentally named `code`) intact;
-+ * only the shipped legacy row is hidden from product surfaces.
++ * DSH still understands the legacy `code` and `cordis` compositions on the
++ * host wire, but WangH exposes only its Minimal and Create product modes.
++ * Keep user-authored presets with coincidentally matching ids intact; only
++ * the shipped legacy rows are hidden from product surfaces.
 + */
 +export function isVisiblePreset(preset: Pick<RosterPreset, 'id' | 'trust'>): boolean {
-+  return !(preset.trust === 'system' && preset.id === 'code')
++  return !(preset.trust === 'system' && (preset.id === 'code' || preset.id === 'cordis'))
 +}
 +
 +/**
@@ -7495,11 +8131,97 @@ index cf770151bd..86f801f839 100644
        options: presetOptions(presets),
        // A roster can mark nothing default: settings can name a preset that
        // was since deleted, and the picker still has to show something.
+diff --git a/packages/client/ui-agent-preset/tests/apply.client.spec.ts b/packages/client/ui-agent-preset/tests/apply.client.spec.ts
+index 835f8cf0b8..63ef1d2444 100644
+--- a/packages/client/ui-agent-preset/tests/apply.client.spec.ts
++++ b/packages/client/ui-agent-preset/tests/apply.client.spec.ts
+@@ -505,81 +505,4 @@ describe('ui-agent-preset apply', () => {
+     expect(label.hooks.agentPresets.getSnapshot().options).toEqual([{ id: 'standard', trust: 'system' }])
+   })
+ 
+-  it('stages the creator preset and starts a session from the section', async () => {
+-    const { ctx, slots } = await bench()
+-    declareRoot(slots)
+-    const conversation = declareConversation(slots)
+-    ctx.provide('conversation', {} as never)
+-    ctx.provide('sessions', sessionsDouble({ byId: {} }) as never)
+-    const workspaces = workspacesDouble()
+-    ctx.provide('workspaces', workspaces as never)
+-    await ctx.plugin({ inject: [...inject, 'conversation', 'sessions', 'workspaces'], apply }).await()
+-    const section = (slots.entries('settings.section')[0]!.inject as unknown as () => AgentPresetSectionInjected)()
+-    const seat = (slots.entries('conversation.hero.agentPreset')[0]!
+-      .inject as unknown as () => AgentPresetSeatInjected)()
+-
+-    section.startCreatorDraft?.()
+-
+-    // The pick is staged on the chip's own controller — the session the
+-    // workspace start produces is what the stage lands on — and exactly one
+-    // new-session flow began.
+-    expect(section.startCreatorDraft).toBeDefined()
+-    expect(seat.hooks.agentPresetSeat.getSnapshot().current).toBe('cordis')
+-    expect(workspaces.starts).toHaveLength(1)
+-
+-    // A cross-screen stage carries the introduce cue; the chip acknowledges
+-    // it once, and a repeat acknowledgement leaves the snapshot untouched.
+-    expect(seat.hooks.agentPresetSeat.getSnapshot().introduce).toBe(true)
+-    seat.introduced()
+-    const acknowledged = seat.hooks.agentPresetSeat.getSnapshot()
+-    expect(acknowledged.introduce).toBe(false)
+-    seat.introduced()
+-    expect(seat.hooks.agentPresetSeat.getSnapshot()).toBe(acknowledged)
+-    conversation()
+-  })
+-
+-  it('keeps the applied composition when the roster load lands late', async () => {
+-    const { ctx, slots, calls } = await bench()
+-    declareRoot(slots)
+-    const conversation = declareConversation(slots)
+-    ctx.provide('conversation', {} as never)
+-    const state: {
+-      current?: string
+-      byId: Record<string, { id: string; blank: boolean; agentPreset?: string }>
+-    } = { byId: {} }
+-    const sessions = sessionsDouble(state)
+-    ctx.provide('sessions', sessions as never)
+-    ctx.provide('workspaces', workspacesDouble() as never)
+-    await ctx.plugin({ inject: [...inject, 'conversation', 'sessions', 'workspaces'], apply }).await()
+-    const section = (slots.entries('settings.section')[0]!.inject as unknown as () => AgentPresetSectionInjected)()
+-    const seat = (slots.entries('conversation.hero.agentPreset')[0]!
+-      .inject as unknown as () => AgentPresetSeatInjected)()
+-
+-    section.startCreatorDraft?.()
+-    state.current = 's1'
+-    state.byId['s1'] = { id: 's1', blank: true }
+-    sessions.notify()
+-    await vi.waitFor(() => { expect(calls).toContain('select:cordis') })
+-
+-    // The chip mounts with the flow's session, so its roster load can land
+-    // AFTER the stage was consumed; the session's own composition is what
+-    // the display must keep — not the deployment default.
+-    state.byId['s1'] = { id: 's1', blank: true, agentPreset: 'cordis' }
+-    await seat.load()
+-
+-    expect(seat.hooks.agentPresetSeat.getSnapshot().current).toBe('cordis')
+-    conversation()
+-  })
+-
+-  it('offers no creator draft while the conversation flow is absent', async () => {
+-    const { ctx, slots } = await bench()
+-    declareRoot(slots)
+-
+-    await ctx.plugin({ inject: [...inject], apply }).await()
+-
+-    // No conversation scope mounted: the face omits the affordance and the
+-    // section hides its button rather than staging into nowhere.
+-    const section = (slots.entries('settings.section')[0]!.inject as unknown as () => AgentPresetSectionInjected)()
+-    expect(section.startCreatorDraft).toBeUndefined()
+-  })
+ })
 diff --git a/packages/client/ui-agent-preset/tests/components.client.spec.tsx b/packages/client/ui-agent-preset/tests/components.client.spec.tsx
-index b7fc7c2dec..12845e8b97 100644
+index b7fc7c2dec..179457e361 100644
 --- a/packages/client/ui-agent-preset/tests/components.client.spec.tsx
 +++ b/packages/client/ui-agent-preset/tests/components.client.spec.tsx
-@@ -37,6 +37,7 @@ const SEAT_READY: AgentPresetSeatState = {
+@@ -37,11 +37,11 @@ const SEAT_READY: AgentPresetSeatState = {
    current: 'standard',
    options: [
      { id: 'standard', trust: 'system', name: '标准模式', description: '完整的编码 agent。' },
@@ -7507,7 +8229,20 @@ index b7fc7c2dec..12845e8b97 100644
      { id: 'mine', trust: 'user' },
    ],
    busy: false,
-@@ -221,6 +222,10 @@ describe('the new-session chip', () => {
+   error: null,
+-  introduce: false,
+ }
+ 
+ function renderRow(state: Partial<AgentPresetSettingsState> = {}) {
+@@ -60,7 +60,6 @@ function renderSeat(state: Partial<AgentPresetSeatState> = {}) {
+   const actions = {
+     load: vi.fn(() => Promise.resolve()),
+     select: vi.fn(() => Promise.resolve()),
+-    introduced: vi.fn(),
+   }
+   render(<AgentPresetSeat {...({
+     ...actions,
+@@ -221,6 +220,10 @@ describe('the new-session chip', () => {
      // in for the name.
      expect(screen.getByText(en.noDescription)).toBeTruthy()
      expect(screen.getByText('mine')).toBeTruthy()
@@ -7518,7 +8253,7 @@ index b7fc7c2dec..12845e8b97 100644
    })
  
    it('falls back to the id when the staged preset published no name', () => {
-@@ -245,10 +250,11 @@ describe('the new-session chip', () => {
+@@ -245,10 +248,11 @@ describe('the new-session chip', () => {
      expect(screen.getByRole('button').getAttribute('aria-expanded')).toBe('false')
    })
  
@@ -7532,7 +8267,102 @@ index b7fc7c2dec..12845e8b97 100644
    })
  
    it('shows a refused switch on the trigger', () => {
-@@ -375,6 +381,14 @@ describe('the session-header label', () => {
+@@ -277,94 +281,6 @@ describe('the new-session chip', () => {
+   })
+ })
+ 
+-describe('the chip introduce cue', () => {
+-  afterEach(() => {
+-    vi.useRealTimers()
+-    vi.unstubAllGlobals()
+-  })
+-
+-  /** Character spans carry inline animation delays; nothing else does. */
+-  function delayedChars(): HTMLElement[] {
+-    return Array.from(screen.getByRole('button').querySelectorAll<HTMLElement>('[style]'))
+-  }
+-
+-  it('reveals a long Latin name inside the shared window, then acknowledges', () => {
+-    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false })))
+-    vi.useFakeTimers()
+-    const actions = renderSeat({
+-      current: 'creator',
+-      options: [{ id: 'creator', trust: 'user', name: 'CreatorMode' }],
+-      introduce: true,
+-    })
+-
+-    // Eleven characters split the 200ms window into 20ms steps, where the
+-    // fixed 40ms tick would have doubled the run for a Latin name.
+-    const chars = delayedChars()
+-    expect(chars.map(span => span.textContent).join('')).toBe('CreatorMode')
+-    expect(chars[0]!.style.animationDelay).toBe('150ms')
+-    expect(chars[1]!.style.animationDelay).toBe('170ms')
+-    expect(chars[10]!.style.animationDelay).toBe('350ms')
+-
+-    // 150 delay + 200 window + 400 fade: acknowledged only once the last
+-    // character has settled, and the label is plain text again after.
+-    act(() => { vi.advanceTimersByTime(749) })
+-    expect(actions.introduced).not.toHaveBeenCalled()
+-    act(() => { vi.advanceTimersByTime(1) })
+-    expect(actions.introduced).toHaveBeenCalledTimes(1)
+-    expect(delayedChars()).toHaveLength(0)
+-  })
+-
+-  it('keeps the per-tick cap for a short CJK name', () => {
+-    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false })))
+-    vi.useFakeTimers()
+-    renderSeat({
+-      current: 'creator',
+-      options: [{ id: 'creator', trust: 'user', name: '创造模式' }],
+-      introduce: true,
+-    })
+-
+-    // Four characters fit under the window, so the 40ms tick applies as-is.
+-    const chars = delayedChars()
+-    expect(chars).toHaveLength(4)
+-    expect(chars[1]!.style.animationDelay).toBe('190ms')
+-    expect(chars[3]!.style.animationDelay).toBe('270ms')
+-  })
+-
+-  it('starts a one-character name with no stagger at all', () => {
+-    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false })))
+-    vi.useFakeTimers()
+-    const actions = renderSeat({
+-      current: 'creator',
+-      options: [{ id: 'creator', trust: 'user', name: 'C' }],
+-      introduce: true,
+-    })
+-
+-    expect(delayedChars()[0]!.style.animationDelay).toBe('150ms')
+-    act(() => { vi.advanceTimersByTime(550) })
+-    expect(actions.introduced).toHaveBeenCalledTimes(1)
+-  })
+-
+-  it('skips the run under reduced motion and acknowledges at once', () => {
+-    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true })))
+-    const actions = renderSeat({ introduce: true })
+-
+-    expect(actions.introduced).toHaveBeenCalledTimes(1)
+-    expect(delayedChars()).toHaveLength(0)
+-  })
+-
+-  it('acknowledges an empty staged name without arming a run', () => {
+-    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false })))
+-    const actions = renderSeat({
+-      current: 'creator',
+-      options: [{ id: 'creator', trust: 'user', name: '' }],
+-      introduce: true,
+-    })
+-
+-    expect(actions.introduced).toHaveBeenCalledTimes(1)
+-    expect(delayedChars()).toHaveLength(0)
+-  })
+-})
+-
+ describe('the session-header label', () => {
+   it('names the preset the session runs, and never offers a switch', async () => {
+     const { load } = renderLabel({ blank: false, agentPreset: 'standard' })
+@@ -375,6 +291,14 @@ describe('the session-header label', () => {
      expect(screen.getByTitle(en.presetStandardDescription).textContent).toBe(en.presetStandardName)
    })
  
@@ -7593,24 +8423,97 @@ index 02623e7d7b..d97dea317f 100644
 +  })
  })
 diff --git a/packages/client/ui-agent-preset/tests/section.client.spec.tsx b/packages/client/ui-agent-preset/tests/section.client.spec.tsx
-index 3fdea20bfe..275aec9885 100644
+index 3fdea20bfe..a2bc30c5de 100644
 --- a/packages/client/ui-agent-preset/tests/section.client.spec.tsx
 +++ b/packages/client/ui-agent-preset/tests/section.client.spec.tsx
-@@ -126,9 +126,9 @@ describe('the preset list', () => {
+@@ -40,14 +40,12 @@ const READY: AgentPresetSectionState = {
+  */
+ function renderSection(
+   state: Partial<AgentPresetSectionState> = {},
+-  options: { creator?: boolean } = {},
+ ) {
+   const store = createSnapshotStore<AgentPresetSectionState>({ ...READY, ...state })
+   const actions = {
+     load: vi.fn(() => Promise.resolve()),
+     // The shell-owned section affordance (SettingsSectionOwnerProps.close).
+     close: vi.fn(),
+-    ...options.creator === false ? {} : { startCreatorDraft: vi.fn() },
+     view: vi.fn(() => Promise.resolve()),
+     closeView: vi.fn(),
+     beginCopy: vi.fn(),
+@@ -122,13 +120,10 @@ describe('the preset list', () => {
+     expect(screen.queryByRole('heading', { name: en.customGroup })).toBeNull()
+   })
+ 
+-  it('leads with the two ways a preset is created', () => {
++  it('explains that duplication creates a custom preset', () => {
      renderSection()
  
-     // The page has no create button: the intro is what tells a first-time
+-    // The page has no create button: the intro is what tells a first-time
 -    // reader that copying an existing preset — or drafting one in Creator
 -    // mode — IS the way to make one.
 -    expect(screen.getByText(new RegExp('Creator mode'))).toBeTruthy()
-+    // reader that copying an existing preset — or drafting one in Creator — IS
-+    // the way to make one.
-+    expect(screen.getByText(new RegExp('Creator'))).toBeTruthy()
++    expect(screen.getByText(new RegExp('Duplicate an existing one'))).toBeTruthy()
    })
  
    it('picks a preset by clicking its card, and the one in use is inert', () => {
+@@ -240,54 +235,6 @@ describe('the preset list', () => {
+     expect(actions.view).toHaveBeenCalledWith('standard')
+   })
+ 
+-  it('starts a creator-mode draft session and leaves settings', () => {
+-    const actions = renderSection({
+-      rows: [...READY.rows, { id: 'cordis', trust: 'system', isDefault: false, name: '创造模式' }],
+-    })
+-
+-    fireEvent.click(screen.getByRole('button', { name: en.creatorDraft }))
+-
+-    expect(actions.startCreatorDraft).toHaveBeenCalledTimes(1)
+-    // Leaving settings is part of the gesture: the flow lands in the new
+-    // session, not behind the modal.
+-    expect(actions.close).toHaveBeenCalledTimes(1)
+-  })
+-
+-  it('keeps the empty custom group on screen: heading plus the creator entry', () => {
+-    renderSection({
+-      rows: [
+-        { id: 'standard', trust: 'system', isDefault: true, name: '标准模式' },
+-        { id: 'cordis', trust: 'system', isDefault: false, name: '创造模式' },
+-      ],
+-    })
+-
+-    // No member yet, but the place where one's own preset will appear stays.
+-    expect(screen.getByRole('heading', { name: en.customGroup })).toBeTruthy()
+-    expect(screen.getByRole('button', { name: en.creatorDraft })).toBeTruthy()
+-    expect(screen.queryByText(`· ${en.userTrust}`)).toBeNull()
+-  })
+-
+-  it('hides the creator entry without the flow or the preset, disables it without a root', () => {
+-    renderSection()
+-    expect(screen.queryByRole('button', { name: en.creatorDraft })).toBeNull()
+-    cleanup()
+-
+-    renderSection({
+-      rows: [...READY.rows, { id: 'cordis', trust: 'system', isDefault: false, name: '创造模式' }],
+-    }, { creator: false })
+-    expect(screen.queryByRole('button', { name: en.creatorDraft })).toBeNull()
+-    cleanup()
+-
+-    const actions = renderSection({
+-      authorable: false,
+-      rows: [...READY.rows, { id: 'cordis', trust: 'system', isDefault: false, name: '创造模式' }],
+-    })
+-    const disabled = screen.getByRole('button', { name: en.creatorDraft })
+-    expect(disabled).toHaveProperty('disabled', true)
+-    fireEvent.click(disabled)
+-    expect(actions.startCreatorDraft).not.toHaveBeenCalled()
+-  })
+-
+   it('shows a page-level failure without hiding the list', () => {
+     renderSection({ error: 'settings are read-only' })
+ 
 diff --git a/packages/client/ui-agent-preset/tests/settings-store.client.spec.ts b/packages/client/ui-agent-preset/tests/settings-store.client.spec.ts
-index 36b6f2a188..54515f6bb2 100644
+index 36b6f2a188..06da368574 100644
 --- a/packages/client/ui-agent-preset/tests/settings-store.client.spec.ts
 +++ b/packages/client/ui-agent-preset/tests/settings-store.client.spec.ts
 @@ -9,7 +9,8 @@ import { describe, expect, it } from 'vitest'
@@ -7623,41 +8526,48 @@ index 36b6f2a188..54515f6bb2 100644
  } from '../src/client/settings-store.ts'
  
  /** Controller over a real mirror derived from the same fake wire. */
-@@ -65,6 +66,19 @@ function fakeApi(
+@@ -65,6 +66,24 @@ function fakeApi(
  }
  
  describe('the agent-preset settings controller', () => {
-+  it('defines visibility by trust so a user preset named code remains addressable', () => {
++  it('hides legacy system presets while preserving user presets with the same ids', () => {
 +    expect(isVisiblePreset({ id: 'code', trust: 'system' })).toBe(false)
 +    expect(isVisiblePreset({ id: 'code', trust: 'user' })).toBe(true)
++    expect(isVisiblePreset({ id: 'cordis', trust: 'system' })).toBe(false)
++    expect(isVisiblePreset({ id: 'cordis', trust: 'user' })).toBe(true)
 +    expect(visiblePresetRoster([
 +      { id: 'code', trust: 'system' as const },
++      { id: 'cordis', trust: 'system' as const },
 +      { id: 'standard', trust: 'system' as const },
 +      { id: 'code', trust: 'user' as const },
++      { id: 'cordis', trust: 'user' as const },
 +    ])).toEqual([
 +      { id: 'standard', trust: 'system' },
 +      { id: 'code', trust: 'user' },
++      { id: 'cordis', trust: 'user' },
 +    ])
 +  })
 +
    it('disables the control when this browser may not write settings', async () => {
      const controller = derivedController(fakeApi([
        { id: 'standard', trust: 'system', isDefault: true },
-@@ -96,6 +110,22 @@ describe('the agent-preset settings controller', () => {
+@@ -96,6 +115,24 @@ describe('the agent-preset settings controller', () => {
      ])
    })
  
-+  it('hides only the built-in legacy code preset while retaining user presets', async () => {
++  it('hides built-in legacy presets while retaining user presets', async () => {
 +    const controller = new AgentPresetSettingsController(fakeApi([
 +      { id: 'code', trust: 'system', isDefault: true },
++      { id: 'cordis', trust: 'system', isDefault: false },
 +      { id: 'standard', trust: 'system', isDefault: false },
 +      { id: 'code', trust: 'user', isDefault: false },
++      { id: 'cordis', trust: 'user', isDefault: false },
 +    ]))
 +
 +    await controller.load()
 +
 +    const state = controller.store.getSnapshot()
-+    expect(state.options.map(option => option.id)).toEqual(['standard', 'code'])
++    expect(state.options.map(option => option.id)).toEqual(['standard', 'code', 'cordis'])
 +    // A hidden default must never leave the selector naming an option that is
 +    // absent from its menu; the first visible preset is the honest fallback.
 +    expect(state.currentValue).toBe('standard')
@@ -7666,7 +8576,7 @@ index 36b6f2a188..54515f6bb2 100644
    it('offers no broken preset: the pickers choose the NEXT session\'s composition', async () => {
      const controller = derivedController(fakeApi([
        { id: 'standard', trust: 'system', isDefault: true },
-@@ -246,8 +276,15 @@ describe('the new-session chip controller', () => {
+@@ -246,8 +283,15 @@ describe('the new-session chip controller', () => {
    function chip(
      presets: { id: string; trust: 'system' | 'user'; isDefault: boolean }[],
      current: { id: string; blank: boolean; agentPreset?: string } | undefined,
@@ -7683,7 +8593,7 @@ index 36b6f2a188..54515f6bb2 100644
      const api = {
        agentPresets: {
          list: () => {
-@@ -256,12 +293,14 @@ describe('the new-session chip controller', () => {
+@@ -256,12 +300,14 @@ describe('the new-session chip controller', () => {
              ? { rpcId: 'r', result: { ok: true as const, value: { presets } } }
              : { rpcId: 'r', result: { ok: false as const, error: { code: 'internal', message: options.failList, details: {} } } })
          },
@@ -7701,15 +8611,15 @@ index 36b6f2a188..54515f6bb2 100644
          },
        },
      } as unknown as IApiClient
-@@ -287,6 +326,18 @@ describe('the new-session chip controller', () => {
+@@ -287,6 +333,18 @@ describe('the new-session chip controller', () => {
      ])
    })
  
-+  it('does not expose a legacy system code preset from a replayed session', async () => {
++  it.each(['code', 'cordis'])('does not expose legacy system preset %s from a replayed session', async (legacy) => {
 +    const controller = chip([
-+      { id: 'code', trust: 'system', isDefault: true },
++      { id: legacy, trust: 'system', isDefault: true },
 +      { id: 'standard', trust: 'system', isDefault: false },
-+    ], { id: 's1', blank: true, agentPreset: 'code' })
++    ], { id: 's1', blank: true, agentPreset: legacy })
 +
 +    await controller.load()
 +
@@ -7720,7 +8630,7 @@ index 36b6f2a188..54515f6bb2 100644
    it('shows the first preset when the roster marks none default', async () => {
      const controller = chip([{ id: 'minimal', trust: 'system', isDefault: false }], undefined)
  
-@@ -400,16 +451,34 @@ describe('the new-session chip controller', () => {
+@@ -400,16 +458,34 @@ describe('the new-session chip controller', () => {
        .toMatchObject({ current: 'standard', busy: false, error: 'socket closed' })
    })
  

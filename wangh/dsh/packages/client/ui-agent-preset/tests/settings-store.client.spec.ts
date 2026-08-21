@@ -66,16 +66,21 @@ function fakeApi(
 }
 
 describe('the agent-preset settings controller', () => {
-  it('defines visibility by trust so a user preset named code remains addressable', () => {
+  it('hides legacy system presets while preserving user presets with the same ids', () => {
     expect(isVisiblePreset({ id: 'code', trust: 'system' })).toBe(false)
     expect(isVisiblePreset({ id: 'code', trust: 'user' })).toBe(true)
+    expect(isVisiblePreset({ id: 'cordis', trust: 'system' })).toBe(false)
+    expect(isVisiblePreset({ id: 'cordis', trust: 'user' })).toBe(true)
     expect(visiblePresetRoster([
       { id: 'code', trust: 'system' as const },
+      { id: 'cordis', trust: 'system' as const },
       { id: 'standard', trust: 'system' as const },
       { id: 'code', trust: 'user' as const },
+      { id: 'cordis', trust: 'user' as const },
     ])).toEqual([
       { id: 'standard', trust: 'system' },
       { id: 'code', trust: 'user' },
+      { id: 'cordis', trust: 'user' },
     ])
   })
 
@@ -110,17 +115,19 @@ describe('the agent-preset settings controller', () => {
     ])
   })
 
-  it('hides only the built-in legacy code preset while retaining user presets', async () => {
+  it('hides built-in legacy presets while retaining user presets', async () => {
     const controller = new AgentPresetSettingsController(fakeApi([
       { id: 'code', trust: 'system', isDefault: true },
+      { id: 'cordis', trust: 'system', isDefault: false },
       { id: 'standard', trust: 'system', isDefault: false },
       { id: 'code', trust: 'user', isDefault: false },
+      { id: 'cordis', trust: 'user', isDefault: false },
     ]))
 
     await controller.load()
 
     const state = controller.store.getSnapshot()
-    expect(state.options.map(option => option.id)).toEqual(['standard', 'code'])
+    expect(state.options.map(option => option.id)).toEqual(['standard', 'code', 'cordis'])
     // A hidden default must never leave the selector naming an option that is
     // absent from its menu; the first visible preset is the honest fallback.
     expect(state.currentValue).toBe('standard')
@@ -326,11 +333,11 @@ describe('the new-session chip controller', () => {
     ])
   })
 
-  it('does not expose a legacy system code preset from a replayed session', async () => {
+  it.each(['code', 'cordis'])('does not expose legacy system preset %s from a replayed session', async (legacy) => {
     const controller = chip([
-      { id: 'code', trust: 'system', isDefault: true },
+      { id: legacy, trust: 'system', isDefault: true },
       { id: 'standard', trust: 'system', isDefault: false },
-    ], { id: 's1', blank: true, agentPreset: 'code' })
+    ], { id: 's1', blank: true, agentPreset: legacy })
 
     await controller.load()
 

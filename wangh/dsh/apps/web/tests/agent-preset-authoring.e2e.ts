@@ -20,7 +20,7 @@ import {
   captureStableAria, compareOrRefreshGolden, launchWebScaffold, watchConsole,
   webSnapshotMode, type WebScaffold,
 } from './scaffold.ts'
-import { ZH_BROWSER_LOCALE, connectFreshWorkspaceZh, saveFailureShot } from './support.ts'
+import { ZH_BROWSER_LOCALE, saveFailureShot } from './support.ts'
 
 const SNAPSHOT_DIR = fileURLToPath(new URL('./snapshots/agent-preset-authoring', import.meta.url))
 const SECTION_EXPECTED = join(SNAPSHOT_DIR, 'section.expected.md')
@@ -92,10 +92,10 @@ describe('web e2e: agent-preset authoring is a host-side copy', () => {
     const snapshot = await captureStableAria(page, '[role="dialog"]', scaffold.workspaceCwd)
 
     await compareOrRefreshGolden(SECTION_EXPECTED, snapshot, MODE)
-    // The intro carries the guidance a create button used to imply, and the
-    // shipped rows offer view/copy but never delete or a location — their
+    // The intro names duplication as the creation path, and the shipped rows
+    // offer view/copy but never delete or a location — their
     // install is overwritten by upgrades and is not the user's to manage.
-    expect(snapshot).toContain('或用「创造模式」让 Agent 帮你创建')
+    expect(snapshot).toContain('复制一份既有预设，即可改成自己的')
     expect(snapshot).not.toContain('新建预设')
     expect(snapshot).toContain('查看: 创造')
     expect(snapshot).not.toContain('删除: 创造')
@@ -120,11 +120,11 @@ describe('web e2e: agent-preset authoring is a host-side copy', () => {
     await viewer.waitFor({ state: 'detached', timeout: 10_000 })
   }, 60_000)
 
-  it('copies 极简模式 whole under a new id and lands in its files', async () => {
+  it('copies 极简 whole under a new id and lands in its files', async () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-preset-authoring-copy'))
     const dialog = settingsDialog()
-    await dialog.getByRole('button', { name: '复制: 极简模式' }).click()
-    const copyDialog = page.getByRole('dialog', { name: '复制预设 · 复制自 极简模式' })
+    await dialog.getByRole('button', { name: '复制: 极简' }).click()
+    const copyDialog = page.getByRole('dialog', { name: '复制预设 · 复制自 极简' })
     await copyDialog.waitFor({ timeout: 10_000 })
 
     const dialogSnapshot = await captureStableAria(
@@ -176,11 +176,7 @@ describe('web e2e: agent-preset authoring is a host-side copy', () => {
 
     await expect.poll(async () => dialog.getByText('我的模式').count(), { timeout: 10_000 }).toBe(0)
     expect(existsSync(join(userRoot, 'my-agent'))).toBe(false)
-    // The custom group outlives its only member: the heading stays with the
-    // creator entry so the place to author a preset never disappears.
-    expect(await dialog.getByRole('heading', { name: '自定义' }).count()).toBe(1)
-    expect(await dialog.getByRole('button', { name: '用「创造模式」创作自定义预设' }).count()).toBe(1)
-    expect(await dialog.getByText('创造').count()).toBeGreaterThan(0)
+    expect(await dialog.getByRole('heading', { name: '自定义' }).count()).toBe(0)
   }, 60_000)
 
   it('marks damaged presets broken and clears a ghost through delete', async () => {
@@ -223,8 +219,8 @@ describe('web e2e: agent-preset authoring is a host-side copy', () => {
     await expect.poll(async () => dialog.getByText('幽灵预设').count(), { timeout: 10_000 }).toBe(0)
     expect(existsSync(join(userRoot, 'ghost'))).toBe(false)
 
-    await dialog.getByRole('button', { name: '复制: 极简模式' }).click()
-    const copyDialog = page.getByRole('dialog', { name: '复制预设 · 复制自 极简模式' })
+    await dialog.getByRole('button', { name: '复制: 极简' }).click()
+    const copyDialog = page.getByRole('dialog', { name: '复制预设 · 复制自 极简' })
     await copyDialog.waitFor({ timeout: 10_000 })
     await copyDialog.getByPlaceholder('my-agent').fill('ghost')
     await copyDialog.getByRole('button', { name: '创建' }).click()
@@ -238,39 +234,6 @@ describe('web e2e: agent-preset authoring is a host-side copy', () => {
     await cleanup.getByRole('button', { name: '删除', exact: true }).click()
     await cleanup.waitFor({ state: 'detached', timeout: 10_000 })
     await rm(join(userRoot, 'broken-yaml'), { recursive: true, force: true })
-  }, 60_000)
-
-  it('starts a creator-mode session from the section', async () => {
-    onTestFailed(() => saveFailureShot(page, 'web-e2e-preset-authoring-creator'))
-    // Without a workspace the flow only stages (there is no session to land
-    // in until one is connected); connect first so the gesture carries all
-    // the way to a composed host session.
-    await settingsDialog().getByRole('button', { name: '关闭' }).last().click()
-    await connectFreshWorkspaceZh(page, scaffold.workspaceCwd)
-    await page.getByRole('button', { name: '设置', exact: true }).click()
-    const dialog = settingsDialog()
-    await dialog.waitFor({ timeout: 10_000 })
-    await dialog.getByRole('button', { name: 'Agent 预设' }).click()
-    await dialog.getByRole('button', { name: '用「创造模式」创作自定义预设' }).click()
-
-    // Leaving settings is part of the gesture: the flow lands on the
-    // new-session screen with the self-referential preset staged, and the
-    // blank session the flow produces composes from it on the host.
-    await dialog.waitFor({ state: 'detached', timeout: 10_000 })
-    await page.getByRole('button', { name: '创造模式' }).waitFor({ timeout: 10_000 })
-    await expect.poll(async () => {
-      const response = await fetch(`${scaffold.baseUrl}/api/session.list`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          type: 'client-request', rpcId: 'creator-draft-stage', method: 'session.list', payload: {},
-        }),
-      })
-      const body = await response.json() as {
-        result: { value?: { sessions: unknown[] } }
-      }
-      return JSON.stringify(body.result.value?.sessions ?? body.result)
-    }, { timeout: 15_000 }).toContain('"agentPreset":"cordis"')
   }, 60_000)
 
   it('drove every surface without a page error or a stream warning', () => {

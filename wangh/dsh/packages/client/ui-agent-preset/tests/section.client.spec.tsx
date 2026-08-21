@@ -40,14 +40,12 @@ const READY: AgentPresetSectionState = {
  */
 function renderSection(
   state: Partial<AgentPresetSectionState> = {},
-  options: { creator?: boolean } = {},
 ) {
   const store = createSnapshotStore<AgentPresetSectionState>({ ...READY, ...state })
   const actions = {
     load: vi.fn(() => Promise.resolve()),
     // The shell-owned section affordance (SettingsSectionOwnerProps.close).
     close: vi.fn(),
-    ...options.creator === false ? {} : { startCreatorDraft: vi.fn() },
     view: vi.fn(() => Promise.resolve()),
     closeView: vi.fn(),
     beginCopy: vi.fn(),
@@ -122,13 +120,10 @@ describe('the preset list', () => {
     expect(screen.queryByRole('heading', { name: en.customGroup })).toBeNull()
   })
 
-  it('leads with the two ways a preset is created', () => {
+  it('explains that duplication creates a custom preset', () => {
     renderSection()
 
-    // The page has no create button: the intro is what tells a first-time
-    // reader that copying an existing preset — or drafting one in Creator — IS
-    // the way to make one.
-    expect(screen.getByText(new RegExp('Creator'))).toBeTruthy()
+    expect(screen.getByText(new RegExp('Duplicate an existing one'))).toBeTruthy()
   })
 
   it('picks a preset by clicking its card, and the one in use is inert', () => {
@@ -238,54 +233,6 @@ describe('the preset list', () => {
     expect(actions.openLocation).toHaveBeenCalledWith('mine')
     expect(actions.beginCopy).toHaveBeenCalledWith('mine')
     expect(actions.view).toHaveBeenCalledWith('standard')
-  })
-
-  it('starts a creator-mode draft session and leaves settings', () => {
-    const actions = renderSection({
-      rows: [...READY.rows, { id: 'cordis', trust: 'system', isDefault: false, name: '创造模式' }],
-    })
-
-    fireEvent.click(screen.getByRole('button', { name: en.creatorDraft }))
-
-    expect(actions.startCreatorDraft).toHaveBeenCalledTimes(1)
-    // Leaving settings is part of the gesture: the flow lands in the new
-    // session, not behind the modal.
-    expect(actions.close).toHaveBeenCalledTimes(1)
-  })
-
-  it('keeps the empty custom group on screen: heading plus the creator entry', () => {
-    renderSection({
-      rows: [
-        { id: 'standard', trust: 'system', isDefault: true, name: '标准模式' },
-        { id: 'cordis', trust: 'system', isDefault: false, name: '创造模式' },
-      ],
-    })
-
-    // No member yet, but the place where one's own preset will appear stays.
-    expect(screen.getByRole('heading', { name: en.customGroup })).toBeTruthy()
-    expect(screen.getByRole('button', { name: en.creatorDraft })).toBeTruthy()
-    expect(screen.queryByText(`· ${en.userTrust}`)).toBeNull()
-  })
-
-  it('hides the creator entry without the flow or the preset, disables it without a root', () => {
-    renderSection()
-    expect(screen.queryByRole('button', { name: en.creatorDraft })).toBeNull()
-    cleanup()
-
-    renderSection({
-      rows: [...READY.rows, { id: 'cordis', trust: 'system', isDefault: false, name: '创造模式' }],
-    }, { creator: false })
-    expect(screen.queryByRole('button', { name: en.creatorDraft })).toBeNull()
-    cleanup()
-
-    const actions = renderSection({
-      authorable: false,
-      rows: [...READY.rows, { id: 'cordis', trust: 'system', isDefault: false, name: '创造模式' }],
-    })
-    const disabled = screen.getByRole('button', { name: en.creatorDraft })
-    expect(disabled).toHaveProperty('disabled', true)
-    fireEvent.click(disabled)
-    expect(actions.startCreatorDraft).not.toHaveBeenCalled()
   })
 
   it('shows a page-level failure without hiding the list', () => {

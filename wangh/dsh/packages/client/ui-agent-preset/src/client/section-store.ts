@@ -167,8 +167,8 @@ export class AgentPresetSectionController {
     const roster = await beginRosterRead(this.api, this.store)
     if (roster === undefined) return
     // Keep the management page in lockstep with the pickers: the host may
-    // still report the legacy system `code` composition, but WangH deliberately
-    // keeps that internal PTC mode out of every user-facing surface.
+    // still report the legacy system `code` and `cordis` compositions, but
+    // WangH keeps both internal modes out of every user-facing surface.
     const presets = visiblePresetRoster(roster.presets)
     const { authorable, hasDocument } = roster
     if (presets.length === 0) {

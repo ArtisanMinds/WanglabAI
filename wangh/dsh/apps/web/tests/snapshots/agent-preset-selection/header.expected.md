@@ -1,10 +1,14 @@
 - navigation "Session hierarchy":
   - button "Seeded turn" [disabled]
 - img
-- text: Minimal mode
+- text: Minimal
 - button "1 subagent":
   - text: 1 subagent
   - img
 - button "Session log":
   - text: Session log
+  - img
+- button "Open workspace panel":
+  - img
+- button "Open terminal":
   - img

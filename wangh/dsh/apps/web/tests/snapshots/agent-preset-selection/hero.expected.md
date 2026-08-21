@@ -1,4 +1,4 @@
-- button "Choose workspace":
+- button "Switch workspace":
   - img
   - text: workspace
   - img

@@ -92,13 +92,13 @@ export interface RosterValue {
 export type RosterRead = { ok: true; value: RosterValue } | { ok: false; error: string }
 
 /**
- * DSH still understands the legacy `code` composition on the host wire, but
- * WangH does not expose that internal PTC mode as a user-facing choice.  Keep
- * user-authored presets (including one coincidentally named `code`) intact;
- * only the shipped legacy row is hidden from product surfaces.
+ * DSH still understands the legacy `code` and `cordis` compositions on the
+ * host wire, but WangH exposes only its Minimal and Create product modes.
+ * Keep user-authored presets with coincidentally matching ids intact; only
+ * the shipped legacy rows are hidden from product surfaces.
  */
 export function isVisiblePreset(preset: Pick<RosterPreset, 'id' | 'trust'>): boolean {
-  return !(preset.trust === 'system' && preset.id === 'code')
+  return !(preset.trust === 'system' && (preset.id === 'code' || preset.id === 'cordis'))
 }
 
 /**

@@ -26,16 +26,10 @@ export interface AgentPresetSeatState {
   /** A rejected apply's message, cleared by the next attempt. */
   error: string | null
   busy: boolean
-  /**
-   * One-shot cue that the chip should introduce itself (the creator-draft
-   * entry staged the pick from another screen, so the user never touched the
-   * chip); the renderer clears it via `introduced()` once played.
-   */
-  introduce: boolean
 }
 
 const INITIAL: AgentPresetSeatState = {
-  options: [], current: '', error: null, busy: false, introduce: false,
+  options: [], current: '', error: null, busy: false,
 }
 
 /** One session's identity and whether it has started. */
@@ -107,6 +101,7 @@ export class AgentPresetSeatController {
       // snapping to the deployment default makes a late load mislabel the
       // session and can stage an unsafe replacement.
       const visibleSessionPreset = sessionPreset !== 'code' && sessionPreset !== 'PTC'
+        && sessionPreset !== 'cordis' && sessionPreset !== 'creator'
         ? sessionPreset
         : undefined
       const visibleStagedPreset = this.staged !== undefined
@@ -136,30 +131,9 @@ export class AgentPresetSeatController {
    * @returns once the stage settled, and the apply too when one happened.
    */
   async select(id: string): Promise<void> {
-    this.stage(id)
-    await this.apply()
-  }
-
-  /**
-   * Stage a pick WITHOUT the immediate apply, for a flow that starts the
-   * receiving session after the pick (the settings section's creator entry).
-   * `select()`'s immediate apply would meet the still-current running session
-   * and drop the stage as unservable; staging alone leaves it for the
-   * list-change applier, which fires when the started session becomes
-   * current.
-   * @param id - the preset to stage.
-   * @param introduce - true when the stage came from another screen and the
-   * chip should announce itself on the session it lands on.
-   */
-  stage(id: string, introduce = false): void {
     this.staged = id
-    this.set({ current: id, error: null, introduce })
-  }
-
-  /** Acknowledge the introduction cue once the chip has played it. */
-  introduced(): void {
-    if (!this.store.getSnapshot().introduce) return
-    this.set({ introduce: false })
+    this.set({ current: id, error: null })
+    await this.apply()
   }
 
   /**

@@ -1,7 +1,5 @@
 - menu:
-  - menuitem "Create Full coding agent with file editing, shell, file and web search, skills, planning, goals, subagents, and workflows.":
-    - text: Create Full coding agent with file editing, shell, file and web search, skills, planning, goals, subagents, and workflows.
+  - menuitem "Create Complete work The full WangH agent workspace for coding, files, shell, search, planning, and workflows.":
+    - text: Create Complete work The full WangH agent workspace for coding, files, shell, search, planning, and workflows.
     - img
-  - menuitem "PTC mode All Create capabilities, with tools exposed through the Code Mode SDK so the model can combine multi-step operations in one TypeScript program."
-  - menuitem "Minimal mode Two-tool coding agent with persistent bash and str_replace_editor."
-  - menuitem "Creator mode Built for creating custom agent presets, with all Create capabilities plus runtime inspection, plugin experiments, and preset-authoring guidance."
+  - menuitem "Minimal Focused work A focused coding agent with persistent shell and file editing."
