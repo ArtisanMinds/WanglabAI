@@ -17,6 +17,7 @@ def test_auth_warmup_deduplicates_concurrent_requests(monkeypatch):
         calls.append((_request, _user))
         await asyncio.sleep(0)
 
+    monkeypatch.setattr(agent_warmup, "AGENT_RUNTIME_PREWARM_ON_AUTH", True)
     monkeypatch.setattr(agent_warmup, "_warm", fake_warm)
     agent_warmup._inflight.clear()
     agent_warmup._successful_until.clear()

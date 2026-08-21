@@ -98,25 +98,30 @@ COPY --from=dsh-build /opt/deepseek-harness/vendor/schemastery /opt/deepseek-har
 
 RUN ln -s /opt/dsh-runtime/lib/bin.js /usr/local/bin/dsh \
     && chmod 0755 /opt/dsh-runtime/lib/bin.js \
-    && mkdir -p /opt/dsh-runtime/node_modules/@deepseek-ai \
-    # Make every vendored first-party package visible from the installation
-    # root.  DSH still creates the per-profile fallback at runtime.
-    && for package_dir in /opt/dsh-runtime/node_modules/.pnpm/@deepseek-ai+*/node_modules/@deepseek-ai/*; do \
-         if [ -f "$package_dir/package.json" ]; then \
-           package_name="${package_dir##*/}"; \
-           link="/opt/dsh-runtime/node_modules/@deepseek-ai/$package_name"; \
-           if [ ! -e "$link" ] && [ ! -L "$link" ]; then \
-             ln -s "$package_dir" "$link"; \
+    # Make every first-party package visible from the installation root.
+    # DSH still creates the per-profile fallback at runtime.
+    && for package_scope in deepseek-ai wanglab-ai; do \
+         mkdir -p "/opt/dsh-runtime/node_modules/@$package_scope"; \
+         for package_dir in /opt/dsh-runtime/node_modules/.pnpm/@${package_scope}+*/node_modules/@${package_scope}/*; do \
+           if [ -f "$package_dir/package.json" ]; then \
+             package_name="${package_dir##*/}"; \
+             link="/opt/dsh-runtime/node_modules/@$package_scope/$package_name"; \
+             if [ ! -e "$link" ] && [ ! -L "$link" ]; then \
+               ln -s "$package_dir" "$link"; \
+             fi; \
            fi; \
-         fi; \
+         done; \
        done
 
 COPY wangh/runtime/gateway.py ./
+COPY wangh/runtime/wanglab-executor-fs.mjs ./
+COPY wangh/runtime/wanglab-executor-subprocess.mjs ./
 COPY wangh/runtime/wanglab.patch.yml ./wanglab.patch.yml
 COPY wangh/runtime/entrypoint.sh /app/entrypoint.sh
 COPY wangh/runtime/prepare-dsh-modules.sh /opt/wangh/prepare-dsh-modules.sh
 
-RUN chmod 0755 /app/entrypoint.sh /app/open-terminal-entrypoint.sh /opt/wangh/prepare-dsh-modules.sh \
+RUN ln -s /opt/dsh-runtime/node_modules /opt/wangh/node_modules \
+    && chmod 0755 /app/entrypoint.sh /app/open-terminal-entrypoint.sh /opt/wangh/prepare-dsh-modules.sh \
     && chown -R user:user /opt/dsh-runtime /opt/deepseek-harness /opt/wangh
 
 USER user
@@ -188,7 +193,7 @@ RUN python3 -m pip install --no-cache-dir /opt/terminals \
     && rm -rf /opt/terminals \
     && mkdir -p /app/data
 
-# A Terminal-created Agent uses this same image with WANGLAB_ROLE=agent.
+# A Terminal-created execution container uses this image with WANGLAB_ROLE=executor.
 COPY --from=runtime-base /app/entrypoint.sh /app/dsh-entrypoint.sh
 COPY --from=runtime-base /app/open-terminal-entrypoint.sh /app/open-terminal-entrypoint.sh
 COPY --from=runtime-base /opt/wangh/prepare-dsh-modules.sh /app/prepare-dsh-modules.sh

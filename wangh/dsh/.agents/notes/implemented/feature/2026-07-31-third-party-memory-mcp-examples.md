@@ -43,7 +43,7 @@ Project identity remains provider-owned: Memorix and Engram use the DSH working 
 
 ## Model guidance
 
-The examples do not patch `@deepseek-ai/dsh-system-prompt`: a config patch replaces a row's complete config and could erase an existing persona. The README instead offers one optional additive instruction:
+The examples do not patch `@wanglab-ai/wangh-system-prompt`: a config patch replaces a row's complete config and could erase an existing persona. The README instead offers one optional additive instruction:
 
 > When the user asks you to remember something, call a memory write tool. When historical information may be relevant, search memory and use relevant results.
 

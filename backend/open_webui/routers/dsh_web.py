@@ -37,6 +37,12 @@ from open_webui.env import (
     BYPASS_MODEL_ACCESS_CONTROL,
     ENABLE_AGENT_RUNTIME,
 )
+from open_webui.utils.harness_pool import (
+    HarnessPoolConfigurationError,
+    assigned_harness_worker,
+    harness_worker_headers,
+    select_harness_worker,
+)
 from open_webui.models.agents import ACTIVE_RUN_STATUSES, AgentRunConflict, Agents
 from open_webui.models.chats import Chats
 from open_webui.models.models import Models
@@ -66,7 +72,6 @@ from open_webui.utils.agent_runtime import (
 )
 from open_webui.utils.local_agent_dispatch import enqueue_local_agent_run
 from open_webui.utils.dsh_presets import (
-    DSH_AGENT_PRESET_CREATOR,
     DSH_PUBLIC_AGENT_PRESETS,
     DSH_WIRE_AGENT_PRESETS,
     normalize_dsh_agent_preset,
@@ -220,8 +225,8 @@ _terminal_locks: dict[tuple[int, str, str], asyncio.Lock] = {}
 _terminal_leases: dict[tuple[int, str, str], str] = {}
 _terminal_expiry_tasks: dict[tuple[int, str, str], asyncio.Task] = {}
 _terminal_attached: set[tuple[tuple[int, str, str], str]] = set()
-_CATALOG_ENSURE_TTL_SECONDS = 5.0
-_CATALOG_SYNC_TTL_SECONDS = 10.0
+_CATALOG_ENSURE_TTL_SECONDS = 30.0
+_CATALOG_SYNC_TTL_SECONDS = 60.0
 _TERMINAL_ATTACH_TIMEOUT_SECONDS = 20.0
 Projects = ProjectsTable()
 
@@ -605,6 +610,7 @@ def _resolve_chat_context(
                     protocol=protocol_for_model(model),
                     workspace_id=workspace.id,
                     project_id=_chat_value(chat, "project_id"),
+                    harness_worker_url=select_harness_worker(chat_id),
                     agent_preset=agent_preset,
                 )
             except PermissionError as error:
@@ -903,12 +909,12 @@ def _enabled_model_connection(request: Request, model: dict) -> Optional[dict]:
     return None
 
 
-def _authorized_model_catalog(request: Request, user) -> dict[str, dict]:
-    """Return the model-page rows this user may expose through DSH."""
+def _managed_model_catalog(request: Request) -> dict[str, dict]:
+    """Return active administrator-managed models supported by DSH."""
 
     configured = getattr(request.app.state, "MODELS", {}) or {}
     items = configured.items() if hasattr(configured, "items") else []
-    authorized: dict[str, dict] = {}
+    managed: dict[str, dict] = {}
     for configured_id, candidate in items:
         if not isinstance(candidate, dict):
             continue
@@ -923,7 +929,7 @@ def _authorized_model_catalog(request: Request, user) -> dict[str, dict]:
         ):
             continue
         try:
-            model = _load_authorized_model(request, user, model_id)
+            model = {**candidate, "id": model_id}
             connection = _enabled_model_connection(request, model)
             if connection is None:
                 continue
@@ -957,6 +963,19 @@ def _authorized_model_catalog(request: Request, user) -> dict[str, dict]:
             or _model_value(model, "hidden") is True
             or is_image_model(model)
         ):
+            continue
+        managed[model_id] = model
+    return managed
+
+
+def _authorized_model_catalog(request: Request, user) -> dict[str, dict]:
+    """Return administrator-managed models visible to one user."""
+
+    authorized: dict[str, dict] = {}
+    for model_id, model in _managed_model_catalog(request).items():
+        try:
+            _load_authorized_model(request, user, model_id)
+        except (PermissionError, ValueError):
             continue
         authorized[model_id] = model
     return authorized
@@ -1348,16 +1367,15 @@ def _persist_dsh_selection_response(
 
 
 def _wire_dsh_agent_preset(value: object) -> str:
-    """Return the native DSH id for one of the three public modes."""
+    """Return the native DSH id for one of the two public modes."""
 
     return normalize_dsh_agent_preset(value)
 
 
 def _public_dsh_agent_preset(value: object) -> str:
-    """Translate one native DSH id to the public vocabulary."""
+    """Validate one DSH id against the public WangH vocabulary."""
 
-    wire = _wire_dsh_agent_preset(value)
-    return "creator" if wire == DSH_AGENT_PRESET_CREATOR else wire
+    return _wire_dsh_agent_preset(value)
 
 
 def _preset_rpc_error(rpc_id: object, value: object) -> Response:
@@ -1375,7 +1393,7 @@ def _preset_rpc_error(rpc_id: object, value: object) -> Response:
 
 
 def _rewrite_agent_preset_roster(body: bytes) -> Optional[bytes]:
-    """Project DSH's three shipped modes and discard custom compositions."""
+    """Project WangH's two work modes and discard other compositions."""
 
     try:
         envelope = json.loads(body.decode("utf-8"))
@@ -1407,9 +1425,6 @@ def _rewrite_agent_preset_roster(body: bytes) -> Optional[bytes]:
         seen.add(public_id)
         projected = dict(item)
         projected["id"] = public_id
-        if raw_id == DSH_AGENT_PRESET_CREATOR:
-            projected.setdefault("name", "WangH Creator")
-            projected.setdefault("description", "Build agents and workflows")
         visible.append(projected)
 
     value = dict(value)
@@ -1433,7 +1448,7 @@ def _rewrite_agent_preset_roster(body: bytes) -> Optional[bytes]:
 
 
 def _rewrite_public_agent_preset_fields(body: bytes) -> Optional[bytes]:
-    """Project native ``cordis`` ids in session summaries to ``creator``."""
+    """Remove session preset fields outside WangH's two public modes."""
 
     try:
         payload = json.loads(body.decode("utf-8"))
@@ -1579,15 +1594,27 @@ async def _sync_managed_model_routes(
             request,
             user,
             context_id=context.terminal_context_id,
+            affinity_key=context.harness_session_id,
+            agent_session=context.session,
         )
-    authorized = _authorized_model_catalog(request, user)
+    shared = target.policy_id == "shared-dsh"
+    authorized = (
+        _managed_model_catalog(request)
+        if shared
+        else _authorized_model_catalog(request, user)
+    )
     expected = {
         managed_dsh_provider_name(model_id): _managed_catalog_profile(model_id, model)
         for model_id, model in authorized.items()
     }
     signature = json.dumps(expected, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
     loop_id = id(asyncio.get_running_loop())
-    lock_key = (loop_id, str(user.id), target.context_id, target.base_url)
+    lock_key = (
+        loop_id,
+        "shared" if shared else str(user.id),
+        target.context_id,
+        target.base_url,
+    )
     lock = _catalog_sync_locks.setdefault(lock_key, asyncio.Lock())
     async with lock:
         now = time.monotonic()
@@ -1668,9 +1695,16 @@ async def _ensure_model_catalog(
         request,
         user,
         context_id=context.terminal_context_id,
+        affinity_key=context.harness_session_id,
+        agent_session=context.session,
     )
     loop_id = id(asyncio.get_running_loop())
-    cache_key = (loop_id, str(user.id), target.context_id, target.base_url)
+    cache_key = (
+        loop_id,
+        "shared" if target.policy_id == "shared-dsh" else str(user.id),
+        target.context_id,
+        target.base_url,
+    )
     lock = _catalog_ensure_locks.setdefault(cache_key, asyncio.Lock())
     async with lock:
         completed = _catalog_ensure_completed.get(cache_key)
@@ -2070,7 +2104,7 @@ def _validate_scoped_rpc_envelope(
         return _rpc_error(
             envelope.get("rpcId"),
             code="agent-preset-read-only",
-            message="WangH exposes only the three shipped DSH agent modes",
+            message="WangH exposes only the minimal and standard agent modes",
             details={
                 "agentPreset": str(agent_preset or ""),
                 "reason": "custom agent presets are disabled",
@@ -2412,6 +2446,8 @@ async def _forward_active_dsh_prompt(
         request,
         user,
         context_id=context.terminal_context_id,
+        affinity_key=context.harness_session_id,
+        agent_session=context.session,
     )
     session = await _get_proxy_session()
     url = _upstream_url(target, "api/session.prompt", "")
@@ -2591,6 +2627,12 @@ async def _handoff_scoped_prompt(
             # carries its own durable id through the same WangH admission and
             # is attached to the root chat only for ownership/billing.
             "harness_session_id": requested_session,
+            # A fork or subagent is materialized on the root session's DSH
+            # worker. Preserve that placement when its own AgentRun starts.
+            "harness_affinity_key": context.harness_session_id,
+            "harness_worker_url": assigned_harness_worker(
+                _session_value(context.session, "context_state", {})
+            ),
             "project_id": _session_value(context.session, "project_id"),
             "dsh_native": True,
             "api_request": False,
@@ -2706,14 +2748,14 @@ async def _handoff_scoped_prompt(
         )
 
 
-async def _resolve_target(
+async def _resolve_terminal_target(
     request: Request | WebSocket,
     user,
     *,
     context_id: str = "default",
     force_refresh: bool = False,
 ) -> DshProxyTarget:
-    """Resolve one user's private gateway without exposing its credentials."""
+    """Resolve one user's private execution gateway without exposing credentials."""
 
     connection = get_agent_terminal_connection(request, user)
     await ensure_agent_terminal_policy(connection)
@@ -2760,6 +2802,47 @@ async def _resolve_target(
         policy_id=policy_id,
         context_id=context_id,
         direct=False,
+    )
+
+
+async def _resolve_target(
+    request: Request | WebSocket,
+    user,
+    *,
+    context_id: str = "default",
+    affinity_key: str = "default",
+    agent_session: object | None = None,
+    force_refresh: bool = False,
+) -> DshProxyTarget:
+    """Resolve the shared hot DSH gateway, with a legacy per-user fallback."""
+
+    shared_worker = select_harness_worker(
+        affinity_key,
+        assigned_worker=assigned_harness_worker(
+            _session_value(agent_session, "context_state", {})
+        ),
+    )
+    if shared_worker:
+        try:
+            headers = harness_worker_headers()
+        except HarnessPoolConfigurationError as error:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=str(error),
+            ) from error
+        return DshProxyTarget(
+            base_url=f"{shared_worker}/agent",
+            headers=headers,
+            connection={},
+            policy_id="shared-dsh",
+            context_id=context_id,
+            direct=False,
+        )
+    return await _resolve_terminal_target(
+        request,
+        user,
+        context_id=context_id,
+        force_refresh=force_refresh,
     )
 
 
@@ -3179,6 +3262,10 @@ async def _proxy_http(
             request,
             user,
             context_id=context.terminal_context_id if context is not None else "default",
+            affinity_key=(
+                context.harness_session_id if context is not None else str(user.id)
+            ),
+            agent_session=context.session if context is not None else None,
         )
     session = await _get_proxy_session()
     try:
@@ -3618,7 +3705,7 @@ async def create_dsh_chat_terminal(
     user=Depends(get_verified_user),
 ) -> dict[str, str]:
     context = _resolve_chat_context(user, chat_id, request)
-    target = await _resolve_target(
+    target = await _resolve_terminal_target(
         request, user, context_id=context.terminal_context_id
     )
     key = _terminal_key(str(user.id), context.chat_id)
@@ -3634,6 +3721,20 @@ async def create_dsh_chat_terminal(
         # The id is deterministic, so a crashed browser or WebUI worker cannot
         # leave an unbounded family of shells in the user's shared runtime.
         await _delete_terminal(target, terminal_id)
+        mkdir_status, mkdir_body = await _terminal_http(
+            target,
+            "POST",
+            "files/mkdir",
+            terminal_id,
+            payload={"path": context.workspace_root},
+        )
+        if mkdir_status >= 400:
+            raise HTTPException(
+                status_code=502,
+                detail=_terminal_failure(
+                    mkdir_body, "Could not create workspace directory"
+                ),
+            )
         cwd_status, cwd_body = await _terminal_http(
             target,
             "POST",
@@ -3692,7 +3793,7 @@ async def close_dsh_chat_terminal(
     lease = str(request.query_params.get("lease") or "")
     if not lease or _terminal_leases.get(key) != lease:
         return Response(status_code=204)
-    target = await _resolve_target(
+    target = await _resolve_terminal_target(
         request, user, context_id=context.terminal_context_id
     )
     _terminal_leases.pop(key, None)
@@ -3856,6 +3957,10 @@ async def _proxy_websocket(
         websocket,
         user,
         context_id=context.terminal_context_id if context is not None else "default",
+        affinity_key=(
+            context.harness_session_id if context is not None else str(user.id)
+        ),
+        agent_session=context.session if context is not None else None,
     )
     session = await _get_proxy_session()
     url = _upstream_url(target, path, websocket.url.query)
@@ -3940,7 +4045,7 @@ async def dsh_chat_terminal_websocket(
         await websocket.close(code=4409, reason="Terminal lease expired")
         return
 
-    target = await _resolve_target(
+    target = await _resolve_terminal_target(
         websocket, user, context_id=context.terminal_context_id
     )
     terminal_id = _terminal_session_id(str(user.id), context.chat_id)

@@ -94,7 +94,10 @@ import sys
 data = json.loads(sys.argv[1])
 assert data.get("name") == "wanglabai-candidate", "unexpected compose project"
 services = data.get("services") or {}
-assert set(services) == {"postgres", "redis", "webui"}, "unexpected service set"
+assert set(services) == {
+    "postgres", "redis", "dsh-worker-1", "dsh-worker-2",
+    "dsh-worker-3", "dsh-worker-4", "webui"
+}, "unexpected service set"
 for name, service in services.items():
     text = json.dumps(service, sort_keys=True).lower()
     assert "open-webui" not in text and "openwebui" not in text, f"production name in {name} service"

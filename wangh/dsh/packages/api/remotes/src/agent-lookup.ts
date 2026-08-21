@@ -1,7 +1,7 @@
 /** Host BFF policy for resolving Remote Agent and Session identities. */
 
 import type { Context } from '@deepseek-ai/cordis'
-import type { Agent, AgentOptions, AgentSetup } from '@deepseek-ai/dsh-agent'
+import type { Agent, AgentHandle, AgentOptions, AgentSetup } from '@deepseek-ai/dsh-agent'
 import type { Session, SessionEvent, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-persistence'
 import { TypertLookupFailure } from '@deepseek-ai/dsh-typert-protocol'
@@ -36,6 +36,15 @@ export interface ApiRemoteAgentOptions {
   readonly setup?: (
     session: { meta: SessionHeader; events: readonly SessionEvent[] },
   ) => AgentSetup | Promise<AgentSetup>
+  /** Optional Host owner for cold Agent retention and idle-retirement fencing. */
+  readonly lifecycle?: {
+    /** Wait until an in-progress retirement for this identity reaches quiescence. */
+    beforeResolve(sessionId: SessionId): Promise<void>
+    /** Retain the ownership capability returned by a successful cold resume. */
+    retain(handle: AgentHandle): void
+    /** Record use of the exact live Agent returned to the caller. */
+    touch(agent: Agent): void
+  }
 }
 
 /** Cold identity absent from the durable session store. */
@@ -134,8 +143,12 @@ export function createApiRemoteAgentResolver(
   }
 
   const agentFor = async (sessionId: SessionId): Promise<ApiRemoteAgentResult> => {
+    await options.lifecycle?.beforeResolve(sessionId)
     const fenced = fencedLiveAgent(sessionId)
-    if (fenced !== undefined) return fenced
+    if (fenced !== undefined) {
+      if ('agent' in fenced) options.lifecycle?.touch(fenced.agent)
+      return fenced
+    }
     const attached = ctx.sessions.get(sessionId)
     if (attached !== undefined && hasApiRemoteSubagentOwner(ctx, attached, undefined)) {
       return { error: apiRemoteSubagentOwnershipError(sessionId) }
@@ -164,6 +177,7 @@ export function createApiRemoteAgentResolver(
             ...options.agentOptions === undefined ? {} : { agentOptions: options.agentOptions() },
             ...setup === undefined ? {} : { setup },
           })
+          options.lifecycle?.retain(handle)
           return handle.agent
         } finally {
           resumes.delete(sessionId)
@@ -172,7 +186,9 @@ export function createApiRemoteAgentResolver(
       resumes.set(sessionId, resume)
     }
     try {
-      return { agent: await resume }
+      const agent = await resume
+      options.lifecycle?.touch(agent)
+      return { agent }
     } catch (error: unknown) {
       if (error instanceof ApiRemoteSessionNotFound) {
         return { error: { code: 'session-not-found', message: error.message, details: { sessionId } } }
@@ -181,7 +197,10 @@ export function createApiRemoteAgentResolver(
         return { error: apiRemoteSubagentOwnershipError(error.sessionId) }
       }
       const fenced = fencedLiveAgent(sessionId)
-      if (fenced !== undefined) return fenced
+      if (fenced !== undefined) {
+        if ('agent' in fenced) options.lifecycle?.touch(fenced.agent)
+        return fenced
+      }
       const attached = ctx.sessions.get(sessionId)
       if (attached !== undefined && hasApiRemoteSubagentOwner(ctx, attached, undefined)) {
         return { error: apiRemoteSubagentOwnershipError(sessionId) }

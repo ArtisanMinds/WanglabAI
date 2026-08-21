@@ -490,6 +490,7 @@ class Backend(ABC):
                     continue
                 except Exception:
                     log.exception("Failed to tear down %s", key)
+                    continue
                 try:
                     await asyncio.wait_for(
                         self._apply_due_reset(user_id, policy_id, context_id, spec),

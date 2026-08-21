@@ -71,7 +71,10 @@ from open_webui.utils.new_api_billing import (
     resolve_new_api_usage,
 )
 from open_webui.utils.models import check_model_access, get_all_models
-from open_webui.utils.provider_models import resolve_connection_model
+from open_webui.utils.provider_models import (
+    build_configured_model_entries,
+    resolve_connection_model,
+)
 from open_webui.utils.response import USAGE_COST_KEYS, normalize_usage
 from open_webui.routers.anthropic import (
     _build_anthropic_headers,
@@ -459,6 +462,145 @@ def _normalize_relay_run_protocol(run):
     return run.model_copy(update={"protocol": protocol})
 
 
+def _relay_model_identity_values(model_id: str, model: dict) -> dict[str, set[str]]:
+    """Collect the administrator id, catalog id, and configured aliases.
+
+    The relay receives the id emitted by a DSH provider, while OpenWebUI may
+    persist a different display id. Keep the buckets separate so exact model
+    ids win over catalog aliases when more than one row happens to advertise
+    the same provider model.
+    """
+
+    info = model.get("info") if isinstance(model.get("info"), dict) else {}
+    meta = info.get("meta") if isinstance(info.get("meta"), dict) else {}
+    openai = model.get("openai") if isinstance(model.get("openai"), dict) else {}
+
+    def values(*candidates: object) -> set[str]:
+        return {
+            value.strip()
+            for value in (str(item) if isinstance(item, str) else "" for item in candidates)
+            if value.strip()
+        }
+
+    catalog = values(
+        model.get("catalogModelId"),
+        model.get("catalog_model_id"),
+        model.get("base_model_id"),
+        info.get("catalogModelId"),
+        info.get("catalog_model_id"),
+        info.get("base_model_id"),
+        meta.get("catalogModelId"),
+        meta.get("catalog_model_id"),
+        meta.get("base_model_id"),
+        openai.get("catalogModelId"),
+        openai.get("catalog_model_id"),
+    )
+    administrator = values(
+        model_id,
+        model.get("id"),
+        info.get("id"),
+    )
+    aliases = values(
+        model.get("name"),
+        info.get("name"),
+        openai.get("id"),
+        openai.get("name"),
+    )
+    return {
+        "administrator": administrator,
+        "catalog": catalog,
+        "aliases": aliases,
+    }
+
+
+def _relay_model_matches_search_id(
+    requested_model: str, model_id: str, model: dict
+) -> tuple[int, int] | None:
+    """Return a match rank for one authorized model-page row.
+
+    Rank 0 is an exact administrator id, rank 1 is the provider/catalog id,
+    and rank 2 is a configured display alias. The second tuple member makes
+    the case-insensitive fallback deterministic without changing the primary
+    precedence.
+    """
+
+    target = str(requested_model or "").strip()
+    if not target:
+        return None
+    identities = _relay_model_identity_values(model_id, model)
+    exact_target = target
+    folded_target = target.casefold()
+    ranked = (
+        (0, identities["administrator"]),
+        (1, identities["catalog"]),
+        (2, identities["aliases"]),
+    )
+    for rank, bucket in ranked:
+        if exact_target in bucket:
+            return rank, 0
+    for rank, bucket in ranked:
+        if folded_target in {value.casefold() for value in bucket}:
+            return rank, 1
+    return None
+
+
+async def _resolve_search_relay_model(
+    request: Request, user, requested_model: str
+) -> tuple[str, dict]:
+    """Resolve the configured search id through the authorized DSH catalog.
+
+    Search is a server-owned capability, so it must never fall back to the
+    raw ``OPENAI_MODELS`` discovery map. The DSH catalog applies OpenWebUI's
+    access checks, enabled-connection checks, and protocol validation first.
+    One refresh is allowed to recover a stale model cache after an administrator
+    renames a display alias.
+    """
+
+    try:
+        # Import lazily to keep the relay router independent during application
+        # startup. ``dsh_web`` owns the canonical administrator model filter.
+        from open_webui.routers.dsh_web import _authorized_model_catalog
+    except ImportError as error:  # pragma: no cover - packaging failure
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Harness search model catalog is unavailable",
+        ) from error
+
+    for attempt in range(2):
+        if not getattr(request.app.state, "MODELS", None):
+            await get_all_models(request, user=user)
+        catalog = _authorized_model_catalog(request, user)
+        matches: list[tuple[tuple[int, int], str, dict]] = []
+        for model_id, model in catalog.items():
+            if not isinstance(model, dict):
+                continue
+            match = _relay_model_matches_search_id(requested_model, model_id, model)
+            if match is not None:
+                matches.append((match, str(model_id), model))
+        if matches:
+            matches.sort(key=lambda item: (item[0], item[1].casefold()))
+            _, model_id, model = matches[0]
+            try:
+                if protocol_for_model(model) != "anthropic-messages":
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="Harness search model must use Anthropic Messages",
+                    )
+            except UnsupportedModelProtocol as error:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Harness search model must use Anthropic Messages",
+                ) from error
+            return model_id, model
+        if attempt == 0:
+            await get_all_models(request, refresh=True, user=user)
+
+    raise HTTPException(
+        status_code=status.HTTP_404_NOT_FOUND,
+        detail="Harness configured search model is not an authorized OpenWebUI model",
+    )
+
+
 async def _relay_run_and_model(
     request: Request,
     user,
@@ -505,7 +647,7 @@ async def _relay_run_and_model(
     relay_model_id = (
         AGENT_HARNESS_SEARCH_MODEL_ID if search_model_requested else run.model_id
     )
-    if requested_model != relay_model_id:
+    if not search_model_requested and requested_model != relay_model_id:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Harness relay model does not match the Agent run",
@@ -518,14 +660,19 @@ async def _relay_run_and_model(
             status_code=status.HTTP_409_CONFLICT,
             detail="Direct Connections are not supported by Wanglab Harness",
         )
-    if not request.app.state.MODELS:
-        await get_all_models(request, user=user)
-    model = request.app.state.MODELS.get(relay_model_id)
-    if not isinstance(model, dict):
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Harness relay model was not found",
+    if search_model_requested:
+        relay_model_id, model = await _resolve_search_relay_model(
+            request, user, str(requested_model or relay_model_id)
         )
+    else:
+        if not request.app.state.MODELS:
+            await get_all_models(request, user=user)
+        model = request.app.state.MODELS.get(relay_model_id)
+        if not isinstance(model, dict):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Harness relay model was not found",
+            )
     if not BYPASS_MODEL_ACCESS_CONTROL and (
         user.role != "admin" or not BYPASS_ADMIN_ACCESS_CONTROL
     ):
@@ -1787,15 +1934,102 @@ async def harness_gemini_native_relay(
 
 
 async def _anthropic_upstream(
-    request: Request, model_id: str
+    request: Request, model_id: str, *, model: dict | None = None
 ) -> tuple[str, str, dict, str]:
-    model_info = Models.get_model_by_id(model_id)
-    if model_info and model_info.base_model_id:
-        model_id = model_info.base_model_id
+    """Resolve an authorized model-page alias to its Anthropic connection.
 
-    if not request.app.state.OPENAI_MODELS or model_id not in request.app.state.OPENAI_MODELS:
+    ``OPENAI_MODELS`` is an upstream discovery cache and can legitimately lack
+    a row when an administrator configured a display alias only. The model
+    page's ``urlIdx`` and configured ``model_ids`` are the durable fallbacks;
+    neither path bypasses the authorization performed by the caller.
+    """
+
+    if model is None:
+        model = getattr(request.app.state, "MODELS", {}).get(model_id)
+        if not isinstance(model, dict):
+            model = None
+    model_info = Models.get_model_by_id(model_id)
+    if model is None and model_info is not None:
+        model = (
+            model_info.model_dump()
+            if hasattr(model_info, "model_dump")
+            else dict(model_info)
+        )
+    if model is None:
+        model = {"id": model_id}
+    catalog_model_id = _relay_catalog_model_id(model, model_id)
+    lookup_ids = [model_id, catalog_model_id]
+    identities = _relay_model_identity_values(model_id, model)
+    all_identities = set().union(*identities.values())
+    lookup_ids.extend(sorted(all_identities))
+
+    provider_models = getattr(request.app.state, "OPENAI_MODELS", {}) or {}
+    provider_model = next(
+        (
+            provider_models.get(candidate)
+            for candidate in lookup_ids
+            if isinstance(provider_models.get(candidate), dict)
+            and "urlIdx" in provider_models.get(candidate, {})
+        ),
+        None,
+    )
+    if provider_model is None:
         await get_all_models(request)
-    provider_model = request.app.state.OPENAI_MODELS.get(model_id)
+        provider_models = getattr(request.app.state, "OPENAI_MODELS", {}) or {}
+        provider_model = next(
+            (
+                provider_models.get(candidate)
+                for candidate in lookup_ids
+                if isinstance(provider_models.get(candidate), dict)
+                and "urlIdx" in provider_models.get(candidate, {})
+            ),
+            None,
+        )
+
+    # A managed DSH catalog row retains the enabled connection index even when
+    # the upstream /models endpoint omitted the alias.
+    if provider_model is None:
+        raw_index = model.get("urlIdx")
+        if raw_index not in (None, "") and not isinstance(raw_index, bool):
+            try:
+                provider_model = {"urlIdx": int(raw_index)}
+            except (TypeError, ValueError):
+                provider_model = None
+
+    # Last, resolve a configured display alias directly from model_ids. This
+    # covers legacy rows where neither the model page nor the discovery cache
+    # retained catalogModelId.
+    if provider_model is None:
+        config = getattr(request.app.state, "config", None)
+        api_configs = getattr(config, "OPENAI_API_CONFIGS", {}) or {}
+        for index, api_config in api_configs.items():
+            if not isinstance(api_config, dict) or not api_config.get("enable", True):
+                continue
+            entries = build_configured_model_entries(
+                api_config.get("api_type"), api_config.get("model_ids", [])
+            )
+            for entry in entries:
+                aliases = {
+                    str(entry.get(key) or "").strip()
+                    for key in (
+                        "id",
+                        "display_name",
+                        "name",
+                        "model",
+                        "instant_model",
+                        "think_model",
+                    )
+                }
+                aliases.discard("")
+                if all_identities.intersection(aliases):
+                    provider_model = {
+                        "urlIdx": int(index),
+                        "_configured_model_entry": entry,
+                    }
+                    break
+            if provider_model is not None:
+                break
+
     if not isinstance(provider_model, dict) or "urlIdx" not in provider_model:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -1814,10 +2048,23 @@ async def _anthropic_upstream(
         str(idx),
         request.app.state.config.OPENAI_API_CONFIGS.get(url, {}),
     )
-    mapping = resolve_connection_model(
-        "anthropic", api_config.get("model_ids", []), model_id
+    if str(api_config.get("api_type") or "").strip().lower() != "anthropic":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Harness Anthropic relay connection uses a non-Anthropic protocol",
+        )
+    mapping = None
+    for candidate in lookup_ids:
+        mapping = resolve_connection_model(
+            "anthropic", api_config.get("model_ids", []), candidate
+        )
+        if mapping is not None:
+            break
+    if mapping is None and isinstance(provider_model.get("_configured_model_entry"), dict):
+        mapping = provider_model["_configured_model_entry"]
+    upstream_model = str(
+        (mapping or {}).get("model") or catalog_model_id or model_id
     )
-    upstream_model = str((mapping or {}).get("model") or model_id)
     return url, key, api_config, upstream_model
 
 
@@ -1836,7 +2083,7 @@ async def harness_anthropic_messages_relay(
         AGENT_HARNESS_SEARCH_MODEL_ID
         and requested_model == AGENT_HARNESS_SEARCH_MODEL_ID
     )
-    run, _model, direct = await _relay_run_and_model(
+    run, model, direct = await _relay_run_and_model(
         request,
         user,
         requested_model=requested_model,
@@ -1844,7 +2091,20 @@ async def harness_anthropic_messages_relay(
         allow_search_model=True,
         search_run_id=search_run_id,
     )
-    if not search_model_requested and _relay_protocol(run) != "anthropic-messages":
+    if search_model_requested:
+        try:
+            search_protocol = protocol_for_model(model)
+        except UnsupportedModelProtocol as error:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Harness search model must use Anthropic Messages",
+            ) from error
+        if search_protocol != "anthropic-messages":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Harness search model must use Anthropic Messages",
+            )
+    elif _relay_protocol(run) != "anthropic-messages":
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Harness relay protocol does not match Anthropic Messages",
@@ -1855,9 +2115,9 @@ async def harness_anthropic_messages_relay(
             detail="Server-side Anthropic relay is unavailable for a browser-only connection",
         )
 
-    relay_model_id = str(requested_model)
+    relay_model_id = str(model.get("id") or requested_model)
     url, key, api_config, upstream_model = await _anthropic_upstream(
-        request, relay_model_id
+        request, relay_model_id, model=model
     )
     payload = _anthropic_relay_payload(form_data, upstream_model)
     # Hash the exact provider payload, including the mapped model.  This is

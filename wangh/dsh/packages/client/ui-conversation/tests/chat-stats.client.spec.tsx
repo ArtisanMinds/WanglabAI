@@ -212,13 +212,19 @@ describe('StatsLine', () => {
     expect(emptyView.container.textContent).toBe('')
   })
 
-  it('renders every DSH usage bucket when the current projection carries reasoning', () => {
+  it('keeps the DSH cache percentage and shows only non-zero reasoning detail', () => {
     const { source } = makeSource({ nodes: [assistant(1, 1)] })
     const view = render(<StatsLine {...props(source, { tokenUsage: FULL_USAGE })} />)
     expect(view.container.textContent)
       .toBe(
-        '1 turns · 1 steps| Input 10 tok · Cache read 90 tok · Cache write 2 tok| Output 5 tok · Reasoning 3 tok',
+        '1 turns · 1 steps| Cache hit 88%| Input 102 tok · Output 5 tok| Reasoning 3 tok',
       )
+
+    view.rerender(<StatsLine {...props(source, {
+      tokenUsage: { ...FULL_USAGE, reasoningTokens: 0 },
+    })} />)
+    expect(view.container.textContent)
+      .toBe('1 turns · 1 steps| Cache hit 88%| Input 102 tok · Output 5 tok')
   })
 
   it('keeps provider cost out of the DSH conversation stats row', () => {

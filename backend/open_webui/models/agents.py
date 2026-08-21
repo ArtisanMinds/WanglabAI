@@ -666,6 +666,7 @@ class AgentsTable:
         workspace_id: Optional[str],
         project_id: Optional[int] = None,
         harness_session_id: Optional[str] = None,
+        harness_worker_url: Optional[str] = None,
         agent_preset: Optional[str] = None,
         db: Optional[Session] = None,
     ) -> AgentSessionModel:
@@ -683,13 +684,22 @@ class AgentsTable:
                 item.model_id = model_id
                 item.protocol = protocol
                 item.updated_at = now
+                state = copy.deepcopy(item.context_state or {})
+                changed = False
+                if harness_worker_url:
+                    harness = copy.deepcopy(state.get("harness") or {})
+                    if not harness.get("worker_url"):
+                        harness["worker_url"] = harness_worker_url
+                        state["harness"] = harness
+                        changed = True
                 if project is not None:
-                    state = copy.deepcopy(item.context_state or {})
                     project_context = self._project_context(project)
                     if state.get("project") != project_context:
                         state["project"] = project_context
-                        item.context_state = state
-                        item.context_version += 1
+                        changed = True
+                if changed:
+                    item.context_state = state
+                    item.context_version += 1
 
             lookup = session.query(AgentSession).filter(
                 AgentSession.user_id == user_id
@@ -704,9 +714,9 @@ class AgentsTable:
             item = lookup.with_for_update().first()
             now = _now_ms()
             if item is None:
-                context_state = (
-                    {"agent_preset": agent_preset} if agent_preset else {}
-                )
+                context_state = {"agent_preset": agent_preset} if agent_preset else {}
+                if harness_worker_url:
+                    context_state["harness"] = {"worker_url": harness_worker_url}
                 if project is not None:
                     context_state["project"] = self._project_context(project)
                 item = AgentSession(

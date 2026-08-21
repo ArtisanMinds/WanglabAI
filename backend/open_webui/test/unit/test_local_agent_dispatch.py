@@ -3,11 +3,80 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 from types import SimpleNamespace
 
 import pytest
 
 from open_webui.utils import local_agent_dispatch as dispatch_module
+
+
+@pytest.mark.asyncio
+async def test_dispatcher_runs_64_independent_sessions_concurrently(monkeypatch):
+    limit = 64
+    release = asyncio.Event()
+    saturated = asyncio.Event()
+    active = 0
+    peak = 0
+
+    def run(run_id):
+        return SimpleNamespace(
+            id=run_id,
+            session_id=f"session-{run_id}",
+            task_id=f"task-{run_id}",
+            current_turn=1,
+            current_step=0,
+            lease_owner=f"owner-{run_id}",
+            lease_generation=1,
+        )
+
+    async def execute_run(_request, _run):
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        if active == limit:
+            saturated.set()
+        try:
+            await release.wait()
+        finally:
+            active -= 1
+
+    async def publish(_run_id):
+        return None
+
+    async def cleanup(**_kwargs):
+        return None
+
+    monkeypatch.setattr(dispatch_module, "AGENT_RUNTIME_LOCAL_CONCURRENCY", limit)
+    monkeypatch.setattr(
+        dispatch_module.Agents, "claim_run", lambda run_id, *_args: run(run_id)
+    )
+    monkeypatch.setattr(
+        dispatch_module.Agents, "mark_run_running", lambda run_id, *_args: run(run_id)
+    )
+    monkeypatch.setattr(dispatch_module, "publish_agent_event", publish)
+    monkeypatch.setattr(dispatch_module, "finish_agent_run", lambda *_args, **_kwargs: None)
+    monkeypatch.setitem(
+        sys.modules,
+        "open_webui.utils.harness_runtime",
+        SimpleNamespace(cleanup_harness_run_relay_resources=cleanup),
+    )
+
+    app = SimpleNamespace(state=SimpleNamespace(agent_execute_run=execute_run))
+    dispatcher = dispatch_module.LocalAgentDispatcher(app)
+    tasks = [
+        asyncio.create_task(dispatcher._execute(f"run-{index}"))
+        for index in range(limit + 16)
+    ]
+    try:
+        await asyncio.wait_for(saturated.wait(), timeout=5)
+        assert peak == limit
+    finally:
+        release.set()
+        await asyncio.gather(*tasks)
+
+    assert peak == limit
+    assert active == 0
 
 
 @pytest.mark.asyncio

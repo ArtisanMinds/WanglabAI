@@ -1,5 +1,24 @@
 name: wanglabai-candidate
 
+x-dsh-worker: &dsh-worker
+  image: ${CANDIDATE_WANGLAB_IMAGE:-wanglabai}
+  restart: unless-stopped
+  environment:
+    WANGLAB_ROLE: dsh-worker
+    AGENT_HARNESS_DSH_KEY: ${CANDIDATE_HARNESS_DSH_KEY:?set CANDIDATE_HARNESS_DSH_KEY in .env}
+    AGENT_RUNTIME_SECRET: ${CANDIDATE_RUNTIME_SECRET:?set CANDIDATE_RUNTIME_SECRET in .env}
+    AGENT_HARNESS_GATEWAY_URL: http://webui:8080
+    AGENT_MAX_CONCURRENT_JOBS_PER_USER: ${CANDIDATE_MAX_CONCURRENT_JOBS_PER_USER:-1}
+    WANGLAB_DSH_AGENT_IDLE_TIMEOUT_MINUTES: ${CANDIDATE_DSH_AGENT_IDLE_TIMEOUT_MINUTES:-10}
+    WANGLAB_DSH_AGENT_REAP_INTERVAL_SECONDS: ${CANDIDATE_DSH_AGENT_REAP_INTERVAL_SECONDS:-30}
+    DSH_TELEMETRY_DISABLED: "1"
+  expose:
+    - "8000"
+  cpus: ${CANDIDATE_DSH_WORKER_CPU_CORES:-4}
+  mem_limit: ${CANDIDATE_DSH_WORKER_MEMORY:-4G}
+  networks:
+    - wanglabai-candidate
+
 services:
   postgres:
     image: ${CANDIDATE_POSTGRES_IMAGE:-postgres:17}
@@ -35,6 +54,30 @@ services:
       timeout: 3s
       retries: 30
 
+  dsh-worker-1:
+    <<: *dsh-worker
+    container_name: wanglabai-candidate-dsh-worker-1
+    volumes:
+      - wanglabai-candidate-dsh-worker-1-state:/home/user/.wangh
+
+  dsh-worker-2:
+    <<: *dsh-worker
+    container_name: wanglabai-candidate-dsh-worker-2
+    volumes:
+      - wanglabai-candidate-dsh-worker-2-state:/home/user/.wangh
+
+  dsh-worker-3:
+    <<: *dsh-worker
+    container_name: wanglabai-candidate-dsh-worker-3
+    volumes:
+      - wanglabai-candidate-dsh-worker-3-state:/home/user/.wangh
+
+  dsh-worker-4:
+    <<: *dsh-worker
+    container_name: wanglabai-candidate-dsh-worker-4
+    volumes:
+      - wanglabai-candidate-dsh-worker-4-state:/home/user/.wangh
+
   webui:
     image: ${CANDIDATE_WEBUI_IMAGE:-wanglabai}
     container_name: wanglabai-candidate-webui
@@ -60,6 +103,14 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      dsh-worker-1:
+        condition: service_healthy
+      dsh-worker-2:
+        condition: service_healthy
+      dsh-worker-3:
+        condition: service_healthy
+      dsh-worker-4:
+        condition: service_healthy
     ports:
       - "127.0.0.1:${CANDIDATE_HOST_PORT:-9876}:8080"
     extra_hosts:
@@ -81,16 +132,16 @@ services:
       # run state provides recovery; Redis remains available for other app
       # coordination but receives no Agent queue entries in this profile.
       AGENT_RUNTIME_LOCAL_DISPATCH: "true"
-      AGENT_RUNTIME_LOCAL_CONCURRENCY: ${CANDIDATE_LOCAL_CONCURRENCY:-4}
+      AGENT_RUNTIME_LOCAL_CONCURRENCY: ${CANDIDATE_LOCAL_CONCURRENCY:-64}
       AGENT_RUNTIME_WORKER: "false"
-      # Authentication schedules the isolated Agent container before the first
-      # prompt. The request path remains a fallback for direct API clients.
-      AGENT_RUNTIME_PREWARM_ON_AUTH: ${CANDIDATE_AGENT_PREWARM_ON_AUTH:-true}
-      AGENT_RUNTIME_PREWARM_TIMEOUT_SECONDS: ${CANDIDATE_AGENT_PREWARM_TIMEOUT_SECONDS:-20}
-      AGENT_RUNTIME_PREWARM_SUCCESS_TTL_SECONDS: ${CANDIDATE_AGENT_PREWARM_SUCCESS_TTL_SECONDS:-300}
+      # Login and ordinary chat stay container-free. The first filesystem,
+      # subprocess, or Terminal request lazily provisions one user executor.
+      AGENT_RUNTIME_PREWARM_ON_AUTH: "false"
       WANGLAB_ENFORCE_NEW_API_CONFIG: "true"
       AGENT_RUNTIME_INTERNAL_URL: http://127.0.0.1:8080/internal/v1
       AGENT_RUNTIME_SECRET: ${CANDIDATE_RUNTIME_SECRET:?set CANDIDATE_RUNTIME_SECRET in .env}
+      AGENT_HARNESS_DSH_URLS: http://dsh-worker-1:8000,http://dsh-worker-2:8000,http://dsh-worker-3:8000,http://dsh-worker-4:8000
+      AGENT_HARNESS_DSH_KEY: ${CANDIDATE_HARNESS_DSH_KEY:?set CANDIDATE_HARNESS_DSH_KEY in .env}
       WEBUI_SECRET_KEY: ${CANDIDATE_WEBUI_SECRET_KEY:?set CANDIDATE_WEBUI_SECRET_KEY in .env}
       ENABLE_OPENAI_API: "true"
       OPENAI_API_BASE_URL: ${CANDIDATE_NEW_API_BASE_URL:-http://host.docker.internal:4433/v1}
@@ -169,3 +220,11 @@ volumes:
     name: wanglabai-candidate-terminals
   wanglabai-candidate-webui-data:
     name: wanglabai-candidate-webui-data
+  wanglabai-candidate-dsh-worker-1-state:
+    name: wanglabai-candidate-dsh-worker-1-state
+  wanglabai-candidate-dsh-worker-2-state:
+    name: wanglabai-candidate-dsh-worker-2-state
+  wanglabai-candidate-dsh-worker-3-state:
+    name: wanglabai-candidate-dsh-worker-3-state
+  wanglabai-candidate-dsh-worker-4-state:
+    name: wanglabai-candidate-dsh-worker-4-state

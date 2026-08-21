@@ -13,7 +13,7 @@ describe('normalizeDshAgentPreset', () => {
 		expect(normalizeDshAgentPreset('standard')).toBe('standard');
 		expect(normalizeDshAgentPreset(' STANDARD ')).toBe('standard');
 		expect(normalizeDshAgentPreset('minimal')).toBe('minimal');
-		expect(normalizeDshAgentPreset('creator')).toBe('creator');
+		expect(() => normalizeDshAgentPreset('creator')).toThrow('Unsupported DSH agent preset');
 		expect(() => normalizeDshAgentPreset('creation')).toThrow('Unsupported DSH agent preset');
 		expect(() => normalizeDshAgentPreset('cordis')).toThrow('Unsupported DSH agent preset');
 		expect(() => normalizeDshAgentPreset('legacy-profile')).toThrow('Unsupported DSH agent preset');
@@ -22,7 +22,7 @@ describe('normalizeDshAgentPreset', () => {
 
 describe('resolveNewChatAgentPreset', () => {
 	it('uses one explicit project default or minimal', () => {
-		expect(resolveNewChatAgentPreset('creator')).toBe('creator');
+		expect(resolveNewChatAgentPreset('standard')).toBe('standard');
 		expect(resolveNewChatAgentPreset(undefined)).toBe('minimal');
 		expect(() => resolveNewChatAgentPreset('unsupported')).toThrow('Unsupported DSH agent preset');
 	});

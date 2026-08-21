@@ -13,7 +13,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import {
-  Button, IconBrowseOutline16, IconCopyOutline16, IconFolderOpenOutline16, IconPlusOutline16, IconTrashOutline16, Modal, Tooltip,
+  Button, IconBrowseOutline16, IconCopyOutline16, IconFolderOpenOutline16, IconTrashOutline16, Modal, Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { SnapshotStore } from '@deepseek-ai/dsh-client-runtime/client'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
@@ -45,12 +45,6 @@ export interface AgentPresetSectionInjected {
   confirmCopy: () => Promise<void>
   /** Open one preset's directory, or reveal its path where there is no desktop. */
   openLocation: (id: string) => Promise<void>
-  /**
-   * Stage the self-referential preset and start a new session on it — the
-   * guided way to author a preset, beside copying. Absent when the surface
-   * is composed without the conversation flow to land the session in.
-   */
-  startCreatorDraft?: () => void
   /** Ask for delete confirmation, or dismiss it with null. */
   confirmDelete: (id: string | null) => void
   /** Delete the preset awaiting confirmation. */
@@ -204,30 +198,6 @@ export function AgentPresetSection(props: AgentPresetSectionProps): ReactNode {
     )
   }
 
-  /* The guided alternative to copying: the self-referential preset can
-     read this very composition and author a new one in conversation.
-     Offered only where that preset is actually on the roster and a
-     session can be landed; without a writable root the draft could
-     never be discovered, so the reason rides the disabled button. */
-  const creatorButton = props.startCreatorDraft !== undefined && state.rows.some(row => row.id === 'cordis')
-    ? (
-      <button
-        type="button"
-        className={css.creatorButton}
-        disabled={!state.authorable}
-        title={state.authorable ? undefined : t('duplicateUnavailable')}
-        onClick={() => {
-          props.startCreatorDraft?.()
-          props.close()
-        }}
-      >
-        {/* Same glyph as the Models page's add affordances. */}
-        <IconPlusOutline16 size={14} />
-        {t('creatorDraft')}
-      </button>
-    )
-    : null
-
   return (
     <div className={css.section}>
       <h2 className={css.title}>{t('nav')}</h2>
@@ -237,10 +207,7 @@ export function AgentPresetSection(props: AgentPresetSectionProps): ReactNode {
         const group = state.rows
           .filter(row => row.trust === trust)
           .map(row => ({ row, text: presetDisplayText(row, t) }))
-        // The custom group is where a preset of one's own will appear, so it
-        // stays on screen even while empty: heading plus the creator entry.
-        const tail = trust === 'user' ? creatorButton : null
-        if (group.length === 0 && tail === null) return null
+        if (group.length === 0) return null
         return (
           <section key={trust} className={css.group}>
             <h3 className={css.groupHead}>{heading}</h3>
@@ -357,7 +324,6 @@ export function AgentPresetSection(props: AgentPresetSectionProps): ReactNode {
                 ))}
               </ul>
             )}
-            {tail}
           </section>
         )
       })}

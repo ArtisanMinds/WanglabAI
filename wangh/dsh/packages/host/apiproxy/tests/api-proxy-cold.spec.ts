@@ -686,6 +686,87 @@ describe('subagent ownership fence', () => {
   })
 })
 
+describe('Host-owned idle Agent retirement', () => {
+  it('keeps pending work live, then retires memory without removing the durable conversation', async () => {
+    vi.useFakeTimers()
+    const ctx = new Context()
+    const abort = new AbortController()
+    try {
+      await ctx.plugin(SessionStore)
+      await ctx.plugin(AgentRegistry)
+      await ctx.plugin(UserQuestionService)
+      ctx.provide('sessionPersistence', {} as never)
+      ctx.provide('workspaceRegistry', {
+        list: () => [],
+        archivedSessionIds: [],
+      } as never)
+      let inboxPending = true
+      const disposals: Array<ReturnType<typeof vi.fn>> = []
+      vi.spyOn(ctx.agents, 'create').mockImplementation(async (options) => {
+        const session = ctx.sessions.prepare(options.sessionId, {
+          meta: options.meta ?? {},
+        })
+        const detachSession = ctx.sessions.enter(session)
+        ctx.sessions.announce(session)
+        const agent = {
+          id: session.id,
+          session,
+          status: 'idle',
+          ctx,
+          options: options.agentOptions ?? { provider: 'p', model: 'm' },
+          inbox: {
+            get hasPending() { return inboxPending },
+            nextTurn: [],
+            nextStep: [],
+          },
+        } as unknown as Agent
+        const detachAgent = ctx.agents.enter(agent, undefined)
+        ctx.agents.announce(agent)
+        const dispose = vi.fn(async () => {
+          detachAgent()
+          detachSession()
+        })
+        disposals.push(dispose)
+        return { agent, dispose }
+      })
+      const api = createApiProxy(ctx, {
+        defaultModelSelection: () => ({ provider: 'p', model: 'm' }),
+        cwd: '/tmp',
+        liveAgentIdleTimeoutMs: 100,
+        liveAgentReapIntervalMs: 10,
+      })
+      const hostFrames: string[] = []
+      const consume = (async () => {
+        for await (const envelope of api.events.host(request({}), abort.signal)) {
+          hostFrames.push(envelope.payload.type)
+        }
+      })()
+
+      const created = await api.sessions.create(request({ cwd: '/tmp' }))
+      if (!created.result.ok) throw new Error('session create failed')
+      const sessionId = created.result.value.sessionId
+      await vi.advanceTimersByTimeAsync(200)
+      expect(disposals[0]).not.toHaveBeenCalled()
+      expect(ctx.agents.get(sessionId)).toBeDefined()
+
+      inboxPending = false
+      await vi.advanceTimersByTimeAsync(200)
+      expect(disposals[0]).toHaveBeenCalledOnce()
+      expect(ctx.agents.get(sessionId)).toBeUndefined()
+      expect(ctx.sessions.get(sessionId)).toBeUndefined()
+      expect(hostFrames).toContain('host/session-added')
+      expect(hostFrames).not.toContain('host/session-removed')
+
+      abort.abort()
+      await consume
+    } finally {
+      abort.abort()
+      await ctx.fiber.dispose()
+      vi.useRealTimers()
+    }
+  })
+})
+
 describe('degenerate composition (no persistence, no factory)', () => {
   it('list skips the cold merge and history reports missing persistence as internal', async () => {
     const ctx = new Context()

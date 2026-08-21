@@ -29,6 +29,10 @@ from open_webui.utils.agent_workspace import (
     workspace_key,
     workspace_limits,
 )
+from open_webui.utils.harness_pool import (
+    assigned_harness_worker,
+    select_harness_worker,
+)
 from open_webui.utils.response import merge_usage, normalize_usage
 from open_webui.utils.dsh_presets import (
     requested_dsh_agent_preset,
@@ -793,6 +797,19 @@ def prepare_agent_run(
             )
         )
     )
+    requested_worker = metadata.get("harness_worker_url")
+    requested_worker = (
+        str(requested_worker).strip().rstrip("/")
+        if isinstance(requested_worker, str) and requested_worker.strip()
+        else None
+    )
+    harness_affinity_key = str(
+        metadata.get("harness_affinity_key") or harness_session_id
+    )
+    harness_worker_url = select_harness_worker(
+        harness_affinity_key,
+        assigned_worker=requested_worker,
+    )
     session_chat_id = (
         None
         if requested_harness_session_id
@@ -819,6 +836,7 @@ def prepare_agent_run(
         protocol=protocol,
         workspace_id=workspace.id,
         project_id=metadata.get("project_id"),
+        harness_worker_url=harness_worker_url,
         # No WangH default exists.  An omitted preset is deliberate: DSH's
         # native roster/session.create chooses its own default.
         agent_preset=requested_agent_preset,
@@ -826,6 +844,11 @@ def prepare_agent_run(
     persisted_agent_preset = str(
         (agent_session.context_state or {}).get("agent_preset") or ""
     ).strip()
+    persisted_harness_worker = assigned_harness_worker(agent_session.context_state)
+    harness_worker_url = select_harness_worker(
+        harness_affinity_key,
+        assigned_worker=persisted_harness_worker or harness_worker_url,
+    )
     # A previously committed DSH selection is only a resume hint.  A brand
     # new session with no hint must reach DSH without an invented WangH mode.
     agent_preset = requested_agent_preset or persisted_agent_preset or None
@@ -885,6 +908,7 @@ def prepare_agent_run(
             ),
             "limits": workspace_limits(),
             "agent_preset": agent_preset,
+            "harness_worker_url": harness_worker_url,
             "harness_session": harness_session,
         },
     )

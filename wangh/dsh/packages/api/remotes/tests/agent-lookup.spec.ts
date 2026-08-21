@@ -67,11 +67,41 @@ describe('API Remote Agent resolver races', () => {
       if (published === undefined) throw new Error('Session was not published')
       return { agent: stubAgent(ctx, published), dispose: () => Promise.resolve() }
     })
+    const retain = vi.fn()
+    const touch = vi.fn()
 
-    const result = await createApiRemoteAgentResolver(ctx, {})(sessionId)
+    const result = await createApiRemoteAgentResolver(ctx, {
+      lifecycle: { beforeResolve: () => Promise.resolve(), retain, touch },
+    })(sessionId)
 
     expect(result).toMatchObject({ agent: { id: sessionId } })
+    if ('error' in result) throw new Error('resume unexpectedly failed')
     expect(resume).toHaveBeenCalledWith({ resumeSessionId: sessionId })
+    expect(retain).toHaveBeenCalledWith(expect.objectContaining({ agent: result.agent }))
+    expect(touch).toHaveBeenCalledWith(result.agent)
+    await ctx.fiber.dispose()
+  })
+
+  it('waits for Host retirement before returning and touching a live Agent', async () => {
+    const ctx = await createContext()
+    const sessionId = sid('retirement-fence')
+    const session = ctx.sessions.create(sessionId, { meta: { cwd: '/proj' } })
+    const live = stubAgent(ctx, session)
+    ctx.agents.register(live)
+    const gate = Promise.withResolvers<void>()
+    const beforeResolve = vi.fn(() => gate.promise)
+    const touch = vi.fn()
+    const resolver = createApiRemoteAgentResolver(ctx, {
+      lifecycle: { beforeResolve, retain: vi.fn(), touch },
+    })
+
+    const resolving = resolver(sessionId)
+    await vi.waitFor(() => { expect(beforeResolve).toHaveBeenCalledWith(sessionId) })
+    expect(touch).not.toHaveBeenCalled()
+    gate.resolve()
+
+    await expect(resolving).resolves.toEqual({ agent: live })
+    expect(touch).toHaveBeenCalledWith(live)
     await ctx.fiber.dispose()
   })
 

@@ -1,5 +1,5 @@
 /** Modes exposed by WangH. DSH owns the composition and its selector. */
-export const DSH_AGENT_PRESETS = ['minimal', 'standard', 'creator'] as const;
+export const DSH_AGENT_PRESETS = ['minimal', 'standard'] as const;
 export type DshAgentPreset = (typeof DSH_AGENT_PRESETS)[number];
 
 type ChatModelChoice = {

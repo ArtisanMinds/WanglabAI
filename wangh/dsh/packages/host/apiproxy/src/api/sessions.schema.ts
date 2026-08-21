@@ -280,8 +280,6 @@ export const sessionSelectModelValueSchema = z.object({
 const sessionToolExecutorSchema = z.object({
   token: z.string().min(1).max(4096),
   runId: z.string().min(1).max(200),
-  userId: z.string().min(1).max(200),
-  sessionId: sessionIdSchema,
   toolId: z.string().min(1).max(200).optional(),
   endpoint: z.string().url().max(2048).optional(),
 })

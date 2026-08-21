@@ -5,12 +5,22 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import shutil
+import signal
+import stat as stat_module
+import subprocess
 import time
 import uuid
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import AsyncIterator, NoReturn
+
+if os.name == "posix":
+    import fcntl
+    import pty
+    import struct
+    import termios
 
 import httpx
 from fastapi import (
@@ -33,6 +43,11 @@ from websockets.exceptions import ConnectionClosed
 TERMINAL_ORIGIN = "http://127.0.0.1:8001"
 HARNESS_ORIGIN = "http://127.0.0.1:8765"
 HARNESS_EPOCH = str(uuid.uuid4())
+GATEWAY_MODE = os.environ.get("AGENT_GATEWAY_MODE", "agent").strip().lower()
+if GATEWAY_MODE not in {"agent", "executor", "dsh-worker"}:
+    raise RuntimeError("AGENT_GATEWAY_MODE must be agent, executor, or dsh-worker")
+HAS_TERMINAL = GATEWAY_MODE in {"agent", "executor"}
+HAS_HARNESS = GATEWAY_MODE in {"agent", "dsh-worker"}
 HOP_HEADERS = {
     "connection",
     "keep-alive",
@@ -54,6 +69,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
+        await _shutdown_executor_terminals()
+        await _shutdown_executor_processes()
         await app.state.client.aclose()
 
 
@@ -99,8 +116,12 @@ async def _prompt_receipt_rpc_lock(rpc_id: str) -> AsyncIterator[None]:
 
 def _upstream(path: str) -> tuple[str, str, bool]:
     if path == "agent" or path.startswith("agent/"):
+        if not HAS_HARNESS:
+            raise HTTPException(status_code=404, detail="DSH is not hosted here")
         relative = path[5:].lstrip("/")
         return HARNESS_ORIGIN, relative, True
+    if not HAS_TERMINAL:
+        raise HTTPException(status_code=404, detail="Terminal is not hosted here")
     return TERMINAL_ORIGIN, path, False
 
 
@@ -150,22 +171,25 @@ async def _harness_ready(client: httpx.AsyncClient) -> bool:
 
 @app.get("/health")
 async def health(request: Request) -> JSONResponse:
-    terminal = False
-    try:
-        response = await request.app.state.client.get(
-            f"{TERMINAL_ORIGIN}/health", timeout=2
-        )
-        terminal = response.status_code == 200
-    except httpx.HTTPError:
-        pass
-    harness = await _harness_ready(request.app.state.client)
-    ready = terminal and harness
+    terminal = None
+    if HAS_TERMINAL:
+        terminal = False
+        try:
+            response = await request.app.state.client.get(
+                f"{TERMINAL_ORIGIN}/health", timeout=2
+            )
+            terminal = response.status_code == 200
+        except httpx.HTTPError:
+            pass
+    harness = await _harness_ready(request.app.state.client) if HAS_HARNESS else None
+    ready = bool((terminal is not False) and (harness is not False))
     return JSONResponse(
         {
             "status": ready,
             "terminal": terminal,
             "harness": harness,
             "harness_epoch": HARNESS_EPOCH,
+            "mode": GATEWAY_MODE,
         },
         status_code=200 if ready else 503,
     )
@@ -458,8 +482,1256 @@ def _verify_terminal_headers(headers) -> None:
         )
 
 
+def _verify_harness_headers(headers) -> None:
+    expected = os.environ.get("AGENT_HARNESS_DSH_KEY", "")
+    if not expected:
+        if GATEWAY_MODE == "dsh-worker":
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Shared DSH authentication is not configured",
+            )
+        expected = os.environ.get("OPEN_TERMINAL_API_KEY", "")
+    if not expected:
+        return
+    scheme, _, supplied = headers.get("authorization", "").partition(" ")
+    if scheme.lower() != "bearer" or not hmac.compare_digest(supplied, expected):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or missing API key",
+        )
+
+
 def _verify_terminal_key(request: Request) -> None:
+    if not HAS_TERMINAL:
+        raise HTTPException(status_code=404, detail="Terminal is not hosted here")
     _verify_terminal_headers(request.headers)
+
+
+def _decode_base64url(value: str) -> bytes:
+    padding = "=" * (-len(value) % 4)
+    try:
+        return base64.urlsafe_b64decode(f"{value}{padding}")
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid executor capability",
+        ) from exc
+
+
+def _executor_claims(headers) -> dict[str, object]:
+    if not HAS_TERMINAL:
+        raise HTTPException(status_code=404, detail="Executor is not hosted here")
+    route_key = os.environ.get("OPEN_TERMINAL_API_KEY", "")
+    scheme, _, token = headers.get("authorization", "").partition(" ")
+    if not route_key or scheme.lower() != "bearer" or not token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or missing executor capability",
+        )
+    encoded, separator, supplied_signature = token.partition(".")
+    if not separator or not encoded or not supplied_signature:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid executor capability",
+        )
+    expected = hmac.new(
+        route_key.encode("utf-8"), encoded.encode("ascii"), hashlib.sha256
+    ).digest()
+    supplied = _decode_base64url(supplied_signature)
+    if not hmac.compare_digest(supplied, expected):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid executor capability",
+        )
+    try:
+        claims = json.loads(_decode_base64url(encoded))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid executor capability",
+        ) from exc
+    now = int(time.time())
+    if (
+        not isinstance(claims, dict)
+        or claims.get("v") != 1
+        or not isinstance(claims.get("run"), str)
+        or not isinstance(claims.get("session"), str)
+        or not isinstance(claims.get("cwd"), str)
+        or not isinstance(claims.get("exp"), int)
+        or claims["exp"] < now
+        or claims["exp"] > now + 300
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Expired or invalid executor capability",
+        )
+    root = _workspace_root()
+    cwd = Path(claims["cwd"]).resolve(strict=False)
+    try:
+        cwd.relative_to(root)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Executor workspace escapes its private root",
+        ) from exc
+    cwd.mkdir(mode=0o700, parents=True, exist_ok=True)
+    claims["cwd"] = str(cwd)
+    return claims
+
+
+def _executor_fs_error(code: str, message: str, status_code: int = 400) -> NoReturn:
+    raise HTTPException(
+        status_code=status_code,
+        detail={"code": code, "message": message},
+    )
+
+
+def _executor_path(
+    claims: dict[str, object],
+    value: object,
+    *,
+    cwd: object | None = None,
+    follow_final: bool = True,
+) -> Path:
+    root = Path(str(claims["cwd"])).resolve(strict=True)
+    base = root
+    if cwd is not None and cwd != "":
+        if not isinstance(cwd, (str, os.PathLike)):
+            _executor_fs_error("FS_SANDBOX_DENIED", "cwd must be a path", 400)
+        requested_cwd = Path(str(cwd))
+        base = (
+            requested_cwd
+            if requested_cwd.is_absolute()
+            else root / requested_cwd
+        ).resolve(strict=False)
+        try:
+            base.relative_to(root)
+        except ValueError:
+            _executor_fs_error("FS_SANDBOX_DENIED", "cwd escapes the executor workspace", 403)
+    if not isinstance(value, (str, os.PathLike)):
+        _executor_fs_error("FS_NOT_FOUND", "file path must be text")
+    path = Path(str(value or ""))
+    if not str(path) or "\x00" in str(path):
+        _executor_fs_error("FS_NOT_FOUND", "file path must be non-empty")
+    candidate = path if path.is_absolute() else base / path
+    if follow_final:
+        resolved = candidate.resolve(strict=False)
+    else:
+        resolved = candidate.parent.resolve(strict=False) / candidate.name
+    try:
+        resolved.relative_to(root)
+    except ValueError:
+        _executor_fs_error("FS_SANDBOX_DENIED", "path escapes the executor workspace", 403)
+    return resolved
+
+
+def _executor_version(info: os.stat_result) -> str:
+    identity = ":".join(
+        str(value)
+        for value in (
+            info.st_dev,
+            info.st_ino,
+            info.st_mode,
+            info.st_size,
+            info.st_mtime_ns,
+            info.st_ctime_ns,
+        )
+    )
+    return hashlib.sha256(identity.encode("ascii")).hexdigest()
+
+
+def _executor_file_type(mode: int, *, include_symlink: bool = False) -> str:
+    if include_symlink and stat_module.S_ISLNK(mode):
+        return "symlink"
+    if stat_module.S_ISREG(mode):
+        return "file"
+    if stat_module.S_ISDIR(mode):
+        return "directory"
+    return "other"
+
+
+def _executor_info(path: Path, *, follow: bool = True) -> dict[str, object] | None:
+    try:
+        info = path.stat() if follow else path.lstat()
+    except FileNotFoundError:
+        return None
+    except PermissionError as exc:
+        _executor_fs_error("FS_PERMISSION_DENIED", str(exc), 403)
+    return {
+        "version": _executor_version(info),
+        "type": _executor_file_type(info.st_mode, include_symlink=not follow),
+        **({"size": info.st_size} if stat_module.S_ISREG(info.st_mode) else {}),
+    }
+
+
+def _executor_read_text(path: Path) -> str:
+    try:
+        content = path.read_bytes()
+    except FileNotFoundError:
+        _executor_fs_error("FS_NOT_FOUND", f'file not found: "{path}"', 404)
+    except PermissionError as exc:
+        _executor_fs_error("FS_PERMISSION_DENIED", str(exc), 403)
+    if b"\x00" in content:
+        _executor_fs_error("FS_NOT_TEXT", f'file is not UTF-8 text: "{path}"', 415)
+    try:
+        return content.decode("utf-8")
+    except UnicodeDecodeError:
+        _executor_fs_error("FS_NOT_TEXT", f'file is not UTF-8 text: "{path}"', 415)
+
+
+def _executor_atomic_write(path: Path, content: str, *, create_only: bool) -> None:
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    temporary = path.parent / f".{path.name}.{uuid.uuid4().hex}.wangh"
+    try:
+        with temporary.open("x", encoding="utf-8", newline="") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if create_only:
+            try:
+                os.link(temporary, path)
+            except FileExistsError:
+                _executor_fs_error(
+                    "FS_NOT_OBSERVED",
+                    f'cannot overwrite existing "{path}" without reading it first',
+                    409,
+                )
+        else:
+            os.replace(temporary, path)
+    except OSError as exc:
+        if exc.errno in {errno.EDQUOT, errno.ENOSPC}:
+            _executor_fs_error("FS_IO_ERROR", "Executor workspace quota exceeded", 413)
+        raise
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _executor_fs_operation(
+    claims: dict[str, object], body: dict[str, object]
+) -> dict[str, object]:
+    action = body.get("action")
+    if action == "resolve":
+        path = _executor_path(claims, body.get("path"), cwd=body.get("cwd"))
+        return {"targetKey": str(path), "displayPath": str(path)}
+    if action == "lstat":
+        path = _executor_path(
+            claims, body.get("path"), cwd=body.get("cwd"), follow_final=False
+        )
+        return {"info": _executor_info(path, follow=False)}
+
+    path = _executor_path(claims, body.get("target"))
+    if action == "stat":
+        return {"info": _executor_info(path)}
+    if action == "readText":
+        return {"content": _executor_read_text(path)}
+    if action == "readBytes":
+        try:
+            maximum = int(body.get("maxBytes") or 0)
+        except (TypeError, ValueError):
+            maximum = 0
+        if maximum <= 0:
+            _executor_fs_error("FS_IO_ERROR", "maxBytes must be positive")
+        try:
+            info = path.stat()
+            if info.st_size > maximum:
+                _executor_fs_error("FS_TOO_LARGE", f'file exceeds {maximum} bytes', 413)
+            content = path.read_bytes()
+        except FileNotFoundError:
+            _executor_fs_error("FS_NOT_FOUND", f'file not found: "{path}"', 404)
+        if len(content) > maximum:
+            _executor_fs_error("FS_TOO_LARGE", f'file exceeds {maximum} bytes', 413)
+        return {"content": base64.b64encode(content).decode("ascii")}
+    if action == "listDir":
+        if not path.is_dir():
+            _executor_fs_error("FS_NOT_DIRECTORY", f'not a directory: "{path}"', 404)
+        entries: list[dict[str, object]] = []
+        for child in sorted(path.iterdir(), key=lambda item: item.name):
+            try:
+                resolved = _executor_path(claims, child)
+            except HTTPException:
+                continue
+            info = _executor_info(resolved)
+            if info is None:
+                continue
+            entries.append(
+                {
+                    "name": child.name,
+                    "type": info["type"],
+                    "target": {
+                        "targetKey": str(resolved),
+                        "displayPath": str(resolved),
+                    },
+                    "version": info["version"],
+                    **({"size": info["size"]} if "size" in info else {}),
+                }
+            )
+        return {"entries": entries}
+    if action == "writeText":
+        content = body.get("content")
+        if not isinstance(content, str):
+            _executor_fs_error("FS_IO_ERROR", "write content must be text")
+        before_info = _executor_info(path)
+        if before_info is not None and before_info["type"] != "file":
+            _executor_fs_error("FS_NOT_REGULAR_FILE", f'not a regular file: "{path}"')
+        expected = body.get("expected")
+        create_only = isinstance(expected, dict) and expected.get("kind") == "createIfAbsent"
+        if create_only and before_info is not None:
+            _executor_fs_error(
+                "FS_NOT_OBSERVED",
+                f'cannot overwrite existing "{path}" without reading it first',
+                409,
+            )
+        if isinstance(expected, dict) and expected.get("kind") == "replaceIfVersion":
+            if before_info is None or before_info["version"] != expected.get("version"):
+                _executor_fs_error("FS_STALE_VERSION", f'file changed: "{path}"', 409)
+        before = None
+        if before_info is not None and int(before_info.get("size") or 0) < 10 * 1024 * 1024:
+            try:
+                before = _executor_read_text(path).replace("\r\n", "\n").replace("\r", "\n")
+            except HTTPException:
+                before = None
+        _executor_atomic_write(path, content, create_only=create_only)
+        after_info = _executor_info(path)
+        return {
+            "operation": "update" if before_info is not None else "create",
+            "version": after_info["version"] if after_info else "missing-after-write",
+            "before": before,
+            "after": content.replace("\r\n", "\n").replace("\r", "\n"),
+        }
+    if action == "editText":
+        before_info = _executor_info(path)
+        if before_info is None:
+            _executor_fs_error("FS_STALE_VERSION", f'file changed: "{path}"', 409)
+        if before_info["type"] != "file":
+            _executor_fs_error("FS_NOT_REGULAR_FILE", f'not a regular file: "{path}"')
+        expected = body.get("expected")
+        if isinstance(expected, dict) and before_info["version"] != expected.get("version"):
+            _executor_fs_error("FS_STALE_VERSION", f'file changed: "{path}"', 409)
+        edit = body.get("edit")
+        if not isinstance(edit, dict) or not isinstance(edit.get("oldString"), str):
+            _executor_fs_error("FS_IO_ERROR", "invalid literal edit")
+        old = edit["oldString"]
+        new = edit.get("newString")
+        if not old or not isinstance(new, str):
+            _executor_fs_error("FS_IO_ERROR", "invalid literal edit")
+        original_storage = _executor_read_text(path)
+        line_ending = "\r\n" if "\r\n" in original_storage else "\n"
+        original = original_storage.replace("\r\n", "\n").replace("\r", "\n")
+        normalized_old = old.replace("\r\n", "\n").replace("\r", "\n")
+        normalized_new = new.replace("\r\n", "\n").replace("\r", "\n")
+        matches = original.count(normalized_old)
+        if matches == 0:
+            _executor_fs_error("FS_EDIT_NOT_FOUND", f'literal text not found in "{path}"', 409)
+        if matches > 1 and edit.get("replaceAll") is not True:
+            _executor_fs_error("FS_AMBIGUOUS_EDIT", f'literal text is not unique in "{path}"', 409)
+        after = (
+            original.replace(normalized_old, normalized_new)
+            if edit.get("replaceAll") is True
+            else original.replace(normalized_old, normalized_new, 1)
+        )
+        stored = after if line_ending == "\n" else after.replace("\n", "\r\n")
+        _executor_atomic_write(path, stored, create_only=False)
+        after_info = _executor_info(path)
+        return {
+            "version": after_info["version"] if after_info else "missing-after-write",
+            "before": original,
+            "after": after,
+        }
+    _executor_fs_error("FS_IO_ERROR", "Unknown executor filesystem action")
+
+
+@app.post("/executor/v1/fs")
+async def executor_filesystem(request: Request) -> dict[str, object]:
+    claims = _executor_claims(request.headers)
+    try:
+        body = await request.json()
+    except (TypeError, ValueError, json.JSONDecodeError) as exc:
+        raise HTTPException(status_code=400, detail="Invalid executor request") from exc
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Invalid executor request")
+    return await asyncio.to_thread(_executor_fs_operation, claims, body)
+
+
+_SENSITIVE_ENV = re.compile(r"KEY|PASSWORD|SECRET|TOKEN", re.IGNORECASE)
+
+
+class _ExecutorOutput:
+    def __init__(self, max_bytes: int, spill_max_bytes: int | None, spill_path: Path):
+        self.max_bytes = max(1, min(max_bytes, 16 * 1024 * 1024))
+        self.spill_max_bytes = (
+            max(1, min(spill_max_bytes, 256 * 1024 * 1024))
+            if spill_max_bytes is not None
+            else None
+        )
+        self.spill_path = spill_path
+        self.data = bytearray()
+        self.base_offset = 0
+        self.total_bytes = 0
+        self.spill_valid = self.spill_max_bytes is not None
+
+    def append(self, chunk: bytes) -> None:
+        if self.spill_valid:
+            if self.total_bytes + len(chunk) <= int(self.spill_max_bytes or 0):
+                self.spill_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                with self.spill_path.open("ab") as handle:
+                    handle.write(chunk)
+            else:
+                self.spill_valid = False
+                self.spill_path.unlink(missing_ok=True)
+        self.data.extend(chunk)
+        self.total_bytes += len(chunk)
+        overflow = len(self.data) - self.max_bytes
+        if overflow > 0:
+            del self.data[:overflow]
+            self.base_offset += overflow
+
+    def read_from(self, offset: int) -> dict[str, object]:
+        lossy = offset < self.base_offset
+        start = self.base_offset if lossy else min(offset, self.total_bytes)
+        index = max(0, start - self.base_offset)
+        return {
+            "data": base64.b64encode(bytes(self.data[index:])).decode("ascii"),
+            "start_offset": start,
+            "next_offset": self.total_bytes,
+            "lossy": lossy,
+            **(
+                {"spill_path": str(self.spill_path)}
+                if self.spill_valid and self.spill_path.exists()
+                else {}
+            ),
+        }
+
+
+class _ExecutorProcess:
+    def __init__(
+        self,
+        *,
+        process_id: str,
+        run_id: str,
+        session_id: str,
+        cwd: str,
+        process: asyncio.subprocess.Process,
+        stdout: _ExecutorOutput,
+        stderr: _ExecutorOutput,
+        grace_ms: int,
+    ):
+        self.id = process_id
+        self.run_id = run_id
+        self.session_id = session_id
+        self.cwd = cwd
+        self.process = process
+        self.stdout = stdout
+        self.stderr = stderr
+        self.grace_ms = grace_ms
+        self.finished_at: float | None = None
+        self.termination_signal: str | None = None
+        self.done = asyncio.create_task(self._wait())
+
+    async def _pump(
+        self, reader: asyncio.StreamReader | None, output: _ExecutorOutput
+    ) -> None:
+        if reader is None:
+            return
+        while chunk := await reader.read(64 * 1024):
+            output.append(chunk)
+
+    async def _wait(self) -> None:
+        pumps = (
+            asyncio.create_task(self._pump(self.process.stdout, self.stdout)),
+            asyncio.create_task(self._pump(self.process.stderr, self.stderr)),
+        )
+        # asyncio's wait() also waits for inherited pipe descriptors to close.
+        # A background child can keep those descriptors open after the command
+        # exits, so observe the root return code before reaping its session.
+        while self.process.returncode is None:
+            await asyncio.sleep(0.01)
+        members = _session_members(self.process.pid)
+        members.pop(self.process.pid, None)
+        _signal_process_members(members, signal.SIGTERM)
+        survivors = await _wait_process_members(
+            members, max(0.001, self.grace_ms / 1000)
+        )
+        _signal_process_members(survivors, signal.SIGKILL)
+        await _wait_process_members(survivors, max(0.001, self.grace_ms / 1000))
+        try:
+            await asyncio.wait_for(
+                asyncio.gather(*pumps),
+                timeout=max(0.001, self.grace_ms / 1000),
+            )
+        except asyncio.TimeoutError:
+            for task in pumps:
+                task.cancel()
+            await asyncio.gather(*pumps, return_exceptions=True)
+        self.finished_at = time.monotonic()
+        if self.process.returncode is not None and self.process.returncode < 0:
+            try:
+                self.termination_signal = signal.Signals(-self.process.returncode).name
+            except ValueError:
+                self.termination_signal = "SIGKILL"
+
+    async def terminate(self) -> None:
+        if self.done.done():
+            await self.done
+            return
+        if self.process.returncode is None:
+            try:
+                os.killpg(self.process.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+        try:
+            await asyncio.wait_for(
+                asyncio.shield(self.done), timeout=max(0.001, self.grace_ms / 1000)
+            )
+            return
+        except asyncio.TimeoutError:
+            pass
+        if self.process.returncode is None:
+            try:
+                os.killpg(self.process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        await self.done
+
+    def outcome(self) -> dict[str, object] | None:
+        if not self.done.done() or self.process.returncode is None:
+            return None
+        return {
+            "exit_code": self.process.returncode if self.process.returncode >= 0 else None,
+            "signal": self.termination_signal,
+        }
+
+
+_executor_processes: dict[str, _ExecutorProcess] = {}
+_EXECUTOR_PROCESS_RETENTION_SECONDS = 300
+
+
+def _prune_executor_processes() -> None:
+    now = time.monotonic()
+    for process_id, managed in list(_executor_processes.items()):
+        if managed.finished_at is not None and now - managed.finished_at > _EXECUTOR_PROCESS_RETENTION_SECONDS:
+            _executor_processes.pop(process_id, None)
+
+
+async def _shutdown_executor_processes() -> None:
+    active = list(_executor_processes.values())
+    _executor_processes.clear()
+    if active:
+        await asyncio.gather(
+            *(managed.terminate() for managed in active), return_exceptions=True
+        )
+
+
+def _executor_process_for(claims: dict[str, object], process_id: str) -> _ExecutorProcess:
+    _prune_executor_processes()
+    managed = _executor_processes.get(process_id)
+    if (
+        managed is None
+        or managed.run_id != claims["run"]
+        or managed.session_id != claims["session"]
+        or managed.cwd != claims["cwd"]
+    ):
+        raise HTTPException(status_code=404, detail="Executor process not found")
+    return managed
+
+
+def _executor_child_environment(explicit: object) -> dict[str, str]:
+    environment = {
+        key: value
+        for key, value in os.environ.items()
+        if not _SENSITIVE_ENV.search(key) and not key.upper().startswith("DSH_")
+    }
+    if explicit is None:
+        return environment
+    if not isinstance(explicit, dict):
+        raise HTTPException(status_code=400, detail="Executor environment is invalid")
+    for key, value in explicit.items():
+        if not isinstance(key, str) or not key or "\x00" in key or "=" in key:
+            raise HTTPException(status_code=400, detail="Executor environment is invalid")
+        if value is None:
+            environment.pop(key, None)
+        elif isinstance(value, str) and "\x00" not in value:
+            environment[key] = value
+        else:
+            raise HTTPException(status_code=400, detail="Executor environment is invalid")
+    return environment
+
+
+def _executor_output_config(value: object, spill_path: Path) -> _ExecutorOutput:
+    if isinstance(value, str) and value in {"pipe", "inherit"}:
+        return _ExecutorOutput(1024 * 1024, None, spill_path)
+    if not isinstance(value, dict):
+        raise HTTPException(status_code=400, detail="Executor stdio mode is invalid")
+    try:
+        maximum = int(value.get("maxBytes") or 0)
+        spill = value.get("spill")
+        spill_maximum = (
+            int(spill.get("maxBytes") or 0) if isinstance(spill, dict) else None
+        )
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="Executor stdio limit is invalid") from exc
+    if maximum <= 0 or (spill_maximum is not None and spill_maximum <= 0):
+        raise HTTPException(status_code=400, detail="Executor stdio limit is invalid")
+    return _ExecutorOutput(maximum, spill_maximum, spill_path)
+
+
+@app.post("/executor/v1/executable")
+async def executor_resolve_executable(request: Request) -> dict[str, str]:
+    claims = _executor_claims(request.headers)
+    body = await request.json()
+    if not isinstance(body, dict) or not isinstance(body.get("command"), str):
+        raise HTTPException(status_code=400, detail="Executable name is required")
+    command = body["command"]
+    if not command or "\x00" in command:
+        raise HTTPException(status_code=400, detail="Executable name is invalid")
+    environment = _executor_child_environment(body.get("env"))
+    if "/" in command:
+        candidate = _executor_path(claims, command)
+        resolved = str(candidate) if candidate.is_file() and os.access(candidate, os.X_OK) else None
+    else:
+        resolved = shutil.which(command, path=environment.get("PATH"))
+    if not resolved:
+        raise HTTPException(status_code=404, detail=f"Executable not found: {command}")
+    return {"path": resolved}
+
+
+@app.post("/executor/v1/processes")
+async def executor_spawn_process(request: Request) -> dict[str, object]:
+    claims = _executor_claims(request.headers)
+    body = await request.json()
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Invalid executor process request")
+    argv = body.get("argv")
+    if (
+        not isinstance(argv, list)
+        or not argv
+        or len(argv) > 1024
+        or any(not isinstance(value, str) or not value or "\x00" in value for value in argv)
+    ):
+        raise HTTPException(status_code=400, detail="Executor argv is invalid")
+    try:
+        grace_ms = int(body.get("graceMs") or 0)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="Executor grace period is invalid") from exc
+    if grace_ms <= 0 or grace_ms > 2_147_483_647:
+        raise HTTPException(status_code=400, detail="Executor grace period is invalid")
+    _prune_executor_processes()
+    try:
+        limit = max(1, int(os.environ.get("AGENT_EXECUTOR_MAX_PROCESSES", "8")))
+    except ValueError:
+        limit = 8
+    active = sum(
+        1 for managed in _executor_processes.values() if managed.process.returncode is None
+    )
+    if active >= limit:
+        raise HTTPException(status_code=429, detail="Executor process limit reached")
+    cwd = _executor_path(claims, body.get("cwd") or claims["cwd"])
+    if not cwd.is_dir():
+        raise HTTPException(status_code=404, detail="Executor cwd was not found")
+    environment = _executor_child_environment(body.get("env"))
+    stdio = body.get("stdio")
+    if not isinstance(stdio, dict):
+        raise HTTPException(status_code=400, detail="Executor stdio is invalid")
+    stdin_mode = stdio.get("stdin")
+    if not (isinstance(stdin_mode, str) and stdin_mode in {"ignore", "pipe"}) and not (
+        isinstance(stdin_mode, dict) and isinstance(stdin_mode.get("data"), str)
+    ):
+        raise HTTPException(status_code=400, detail="Executor stdin mode is invalid")
+    process_id = uuid.uuid4().hex
+    spill_root = Path(str(claims["cwd"])) / ".wangh-runtime" / "processes" / process_id
+    stdout = _executor_output_config(stdio.get("stdout"), spill_root / "stdout.log")
+    stderr = _executor_output_config(stdio.get("stderr"), spill_root / "stderr.log")
+    try:
+        process = await asyncio.create_subprocess_exec(
+            *argv,
+            cwd=str(cwd),
+            env=environment,
+            stdin=(asyncio.subprocess.DEVNULL if stdin_mode == "ignore" else asyncio.subprocess.PIPE),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            start_new_session=True,
+        )
+    except (FileNotFoundError, PermissionError, OSError) as exc:
+        raise HTTPException(status_code=400, detail=f"Executor spawn failed: {exc}") from exc
+    managed = _ExecutorProcess(
+        process_id=process_id,
+        run_id=str(claims["run"]),
+        session_id=str(claims["session"]),
+        cwd=str(claims["cwd"]),
+        process=process,
+        stdout=stdout,
+        stderr=stderr,
+        grace_ms=grace_ms,
+    )
+    _executor_processes[process_id] = managed
+    if isinstance(stdin_mode, dict):
+        assert process.stdin is not None
+        process.stdin.write(stdin_mode["data"].encode("utf-8"))
+        await process.stdin.drain()
+        process.stdin.close()
+    return {"id": process_id, "pid": process.pid}
+
+
+@app.post("/executor/v1/processes/{process_id}/poll")
+async def executor_poll_process(
+    request: Request, process_id: str
+) -> dict[str, object]:
+    claims = _executor_claims(request.headers)
+    managed = _executor_process_for(claims, process_id)
+    body = await request.json()
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Invalid process poll")
+    try:
+        stdout_offset = max(0, int(body.get("stdoutOffset") or 0))
+        stderr_offset = max(0, int(body.get("stderrOffset") or 0))
+        wait_ms = min(1000, max(0, int(body.get("waitMs") or 0)))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="Invalid process output offset") from exc
+    if wait_ms and managed.outcome() is None:
+        try:
+            await asyncio.wait_for(
+                asyncio.shield(managed.done), timeout=wait_ms / 1000
+            )
+        except asyncio.TimeoutError:
+            pass
+    return {
+        "stdout": managed.stdout.read_from(stdout_offset),
+        "stderr": managed.stderr.read_from(stderr_offset),
+        "outcome": managed.outcome(),
+    }
+
+
+@app.post("/executor/v1/processes/{process_id}/input")
+async def executor_process_input(
+    request: Request, process_id: str
+) -> dict[str, bool]:
+    claims = _executor_claims(request.headers)
+    managed = _executor_process_for(claims, process_id)
+    body = await request.json()
+    if not isinstance(body, dict) or not isinstance(body.get("data"), str):
+        raise HTTPException(status_code=400, detail="Invalid process input")
+    if managed.process.stdin is None or managed.process.returncode is not None:
+        raise HTTPException(status_code=409, detail="Executor process stdin is closed")
+    if body.get("close") is True:
+        managed.process.stdin.close()
+    else:
+        managed.process.stdin.write(body["data"].encode("utf-8"))
+        await managed.process.stdin.drain()
+    return {"status": True}
+
+
+@app.delete("/executor/v1/processes/{process_id}")
+async def executor_terminate_process(
+    request: Request, process_id: str
+) -> dict[str, bool]:
+    claims = _executor_claims(request.headers)
+    managed = _executor_process_for(claims, process_id)
+    await managed.terminate()
+    return {"status": True}
+
+
+def _proc_stat(process_id: int) -> tuple[int, int, str, str] | None:
+    """Return process group, session, state, and start identity on Linux."""
+
+    try:
+        value = Path(f"/proc/{process_id}/stat").read_text(encoding="utf-8")
+    except (FileNotFoundError, PermissionError, OSError):
+        return None
+    close = value.rfind(")")
+    if close < 0:
+        return None
+    fields = value[close + 2 :].split()
+    if len(fields) < 20:
+        return None
+    try:
+        return int(fields[2]), int(fields[3]), fields[0], fields[19]
+    except (TypeError, ValueError):
+        return None
+
+
+def _process_identity_alive(process_id: int, started: str) -> bool:
+    info = _proc_stat(process_id)
+    return info is not None and info[3] == started and info[2] not in {"Z", "X", "x"}
+
+
+def _session_members(session_id: int) -> dict[int, str]:
+    members: dict[int, str] = {}
+    try:
+        entries = os.listdir("/proc")
+    except OSError:
+        return members
+    for entry in entries:
+        if not entry.isdigit():
+            continue
+        process_id = int(entry)
+        info = _proc_stat(process_id)
+        if info is None or info[1] != session_id or info[2] in {"Z", "X", "x"}:
+            continue
+        members[process_id] = info[3]
+    return members
+
+
+def _signal_process_members(
+    members: dict[int, str], requested: signal.Signals
+) -> None:
+    for process_id, started in members.items():
+        if not _process_identity_alive(process_id, started):
+            continue
+        with suppress(ProcessLookupError, PermissionError):
+            os.kill(process_id, requested)
+
+
+async def _wait_process_members(
+    members: dict[int, str], timeout_seconds: float
+) -> dict[int, str]:
+    until = time.monotonic() + timeout_seconds
+    survivors = members
+    while survivors and time.monotonic() < until:
+        await asyncio.sleep(min(0.025, max(0.001, until - time.monotonic())))
+        survivors = {
+            process_id: started
+            for process_id, started in survivors.items()
+            if _process_identity_alive(process_id, started)
+        }
+    return survivors
+
+
+def _process_group_waits_on_stdin(process_group_id: int) -> bool:
+    """Conservatively detect a Linux foreground group blocked in read(0)."""
+
+    read_syscall = 63 if os.uname().machine in {"aarch64", "arm64"} else 0
+    try:
+        entries = os.listdir("/proc")
+    except OSError:
+        return False
+    for entry in entries:
+        if not entry.isdigit():
+            continue
+        process_id = int(entry)
+        info = _proc_stat(process_id)
+        if info is None or info[0] != process_group_id:
+            continue
+        try:
+            tasks = os.listdir(f"/proc/{process_id}/task")
+        except OSError:
+            continue
+        for task_id in tasks:
+            try:
+                fields = Path(
+                    f"/proc/{process_id}/task/{task_id}/syscall"
+                ).read_text(encoding="ascii").split()
+                if len(fields) >= 2 and int(fields[0]) == read_syscall and int(
+                    fields[1], 0
+                ) == 0:
+                    return True
+            except (FileNotFoundError, PermissionError, OSError, ValueError):
+                continue
+    return False
+
+
+class _ExecutorTerminal:
+    def __init__(
+        self,
+        *,
+        terminal_id: str,
+        run_id: str,
+        session_id: str,
+        cwd: str,
+        process: asyncio.subprocess.Process,
+        master_fd: int,
+        output: _ExecutorOutput,
+        grace_ms: int,
+    ):
+        self.id = terminal_id
+        self.run_id = run_id
+        self.session_id = session_id
+        self.cwd = cwd
+        self.process = process
+        self.master_fd = master_fd
+        self.output = output
+        self.grace_ms = grace_ms
+        self.finished_at: float | None = None
+        self.termination_signal: str | None = None
+        self.output_ended = False
+        self.closing = False
+        self.changed = asyncio.Event()
+        self.operation_lock = asyncio.Lock()
+        self.cleanup: asyncio.Task[None] | None = None
+        self.root_started = (_proc_stat(process.pid) or (0, 0, "", ""))[3]
+        os.set_blocking(master_fd, False)
+        asyncio.get_running_loop().add_reader(master_fd, self._read_ready)
+        self.done = asyncio.create_task(self._wait())
+
+    def _finish_output(self) -> None:
+        if self.output_ended:
+            return
+        self.output_ended = True
+        with suppress(Exception):
+            asyncio.get_running_loop().remove_reader(self.master_fd)
+        with suppress(OSError):
+            os.close(self.master_fd)
+        self.changed.set()
+
+    def _read_ready(self) -> None:
+        if self.output_ended:
+            return
+        while True:
+            try:
+                chunk = os.read(self.master_fd, 64 * 1024)
+            except BlockingIOError:
+                break
+            except OSError as error:
+                if error.errno == errno.EIO:
+                    self._finish_output()
+                    return
+                self._finish_output()
+                return
+            if not chunk:
+                self._finish_output()
+                return
+            self.output.append(chunk)
+            self.changed.set()
+
+    async def _wait(self) -> None:
+        await self.process.wait()
+        self._read_ready()
+        if not self.output_ended:
+            await asyncio.sleep(0)
+            self._read_ready()
+        self._finish_output()
+        self.finished_at = time.monotonic()
+        if self.process.returncode is not None and self.process.returncode < 0:
+            try:
+                self.termination_signal = signal.Signals(-self.process.returncode).name
+            except ValueError:
+                self.termination_signal = "SIGKILL"
+        self.changed.set()
+
+    def outcome(self) -> dict[str, object] | None:
+        if not self.done.done() or self.process.returncode is None:
+            return None
+        return {
+            "exit_code": self.process.returncode if self.process.returncode >= 0 else None,
+            "signal": self.termination_signal,
+        }
+
+    async def wait_for_change(self, offset: int, wait_ms: int) -> None:
+        if self.output.total_bytes > offset or self.outcome() is not None or not wait_ms:
+            return
+        self.changed.clear()
+        if self.output.total_bytes > offset or self.outcome() is not None:
+            return
+        try:
+            await asyncio.wait_for(self.changed.wait(), timeout=wait_ms / 1000)
+        except asyncio.TimeoutError:
+            pass
+
+    async def write(self, data: str) -> None:
+        encoded = data.encode("utf-8")
+        async with self.operation_lock:
+            if self.closing or self.process.returncode is not None or self.output_ended:
+                raise HTTPException(status_code=409, detail="Executor terminal is closed")
+            view = memoryview(encoded)
+            while view:
+                try:
+                    written = os.write(self.master_fd, view)
+                    view = view[written:]
+                except BlockingIOError:
+                    ready = asyncio.get_running_loop().create_future()
+                    asyncio.get_running_loop().add_writer(
+                        self.master_fd,
+                        lambda: ready.done() or ready.set_result(None),
+                    )
+                    try:
+                        await ready
+                    finally:
+                        asyncio.get_running_loop().remove_writer(self.master_fd)
+                except OSError as error:
+                    raise HTTPException(
+                        status_code=409, detail="Executor terminal is closed"
+                    ) from error
+
+    async def inspect_foreground(self) -> dict[str, object] | None:
+        async with self.operation_lock:
+            if self.closing or self.process.returncode is not None or self.output_ended:
+                return None
+            try:
+                process_group_id = os.tcgetpgrp(self.master_fd)
+            except OSError:
+                return None
+            if process_group_id <= 0:
+                return None
+            return {
+                "process_group_id": process_group_id,
+                "input_waiting": await asyncio.to_thread(
+                    _process_group_waits_on_stdin, process_group_id
+                ),
+            }
+
+    async def signal_foreground(self, signal_name: str) -> int:
+        signals = {
+            "SIGINT": signal.SIGINT,
+            "SIGTERM": signal.SIGTERM,
+            "SIGKILL": signal.SIGKILL,
+            "SIGTSTP": signal.SIGTSTP,
+            "SIGHUP": signal.SIGHUP,
+        }
+        requested = signals.get(signal_name)
+        if requested is None:
+            raise HTTPException(status_code=400, detail="Executor terminal signal is invalid")
+        async with self.operation_lock:
+            if self.closing or self.process.returncode is not None or self.output_ended:
+                raise HTTPException(status_code=409, detail="Executor terminal is closed")
+            try:
+                process_group_id = os.tcgetpgrp(self.master_fd)
+            except OSError as error:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Executor terminal foreground process is unavailable",
+                ) from error
+            if signal_name == "SIGKILL" and process_group_id == self.process.pid:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Refusing to SIGKILL the terminal shell",
+                )
+            try:
+                os.killpg(process_group_id, requested)
+            except ProcessLookupError as error:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Executor terminal foreground process is unavailable",
+                ) from error
+            return process_group_id
+
+    async def _wait_members(
+        self, members: dict[int, str], timeout_seconds: float
+    ) -> dict[int, str]:
+        until = time.monotonic() + timeout_seconds
+        survivors = members
+        while survivors and time.monotonic() < until:
+            await asyncio.sleep(min(0.025, max(0.001, until - time.monotonic())))
+            survivors = {
+                process_id: started
+                for process_id, started in survivors.items()
+                if _process_identity_alive(process_id, started)
+            }
+        return survivors
+
+    @staticmethod
+    def _signal_members(members: dict[int, str], requested: signal.Signals) -> None:
+        for process_id, started in members.items():
+            if not _process_identity_alive(process_id, started):
+                continue
+            with suppress(ProcessLookupError, PermissionError):
+                os.kill(process_id, requested)
+
+    async def _terminate(self) -> None:
+        self.closing = True
+        async with self.operation_lock:
+            members = _session_members(self.process.pid)
+            if self.root_started and _process_identity_alive(
+                self.process.pid, self.root_started
+            ):
+                members[self.process.pid] = self.root_started
+            self._signal_members(members, signal.SIGTERM)
+        survivors = await self._wait_members(members, self.grace_ms / 1000)
+        self._signal_members(survivors, signal.SIGKILL)
+        survivors = await self._wait_members(survivors, self.grace_ms / 1000)
+        if survivors:
+            raise RuntimeError(
+                "Executor terminal cleanup failed; surviving pids: "
+                + ", ".join(str(value) for value in sorted(survivors))
+            )
+        await self.done
+
+    async def terminate(self) -> None:
+        if self.cleanup is None:
+            self.cleanup = asyncio.create_task(self._terminate())
+        await self.cleanup
+
+
+_executor_terminals: dict[str, _ExecutorTerminal] = {}
+_EXECUTOR_TERMINAL_RETENTION_SECONDS = 300
+
+
+def _prune_executor_terminals() -> None:
+    now = time.monotonic()
+    for terminal_id, managed in list(_executor_terminals.items()):
+        if managed.finished_at is not None and now - managed.finished_at > _EXECUTOR_TERMINAL_RETENTION_SECONDS:
+            _executor_terminals.pop(terminal_id, None)
+
+
+async def _shutdown_executor_terminals() -> None:
+    active = list(_executor_terminals.values())
+    _executor_terminals.clear()
+    if active:
+        await asyncio.gather(
+            *(managed.terminate() for managed in active), return_exceptions=True
+        )
+
+
+def _executor_terminal_for(
+    claims: dict[str, object], terminal_id: str
+) -> _ExecutorTerminal:
+    _prune_executor_terminals()
+    managed = _executor_terminals.get(terminal_id)
+    if (
+        managed is None
+        or managed.run_id != claims["run"]
+        or managed.session_id != claims["session"]
+        or managed.cwd != claims["cwd"]
+    ):
+        raise HTTPException(status_code=404, detail="Executor terminal not found")
+    return managed
+
+
+def _terminal_child_setup(slave_fd: int):
+    def setup() -> None:
+        os.setsid()
+        fcntl.ioctl(slave_fd, termios.TIOCSCTTY, 0)
+
+    return setup
+
+
+@app.post("/executor/v1/terminals")
+async def executor_spawn_terminal(request: Request) -> dict[str, object]:
+    claims = _executor_claims(request.headers)
+    if os.name != "posix":
+        raise HTTPException(status_code=501, detail="Executor PTY is unavailable")
+    body = await request.json()
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Invalid executor terminal request")
+    argv = body.get("argv")
+    if (
+        not isinstance(argv, list)
+        or not argv
+        or len(argv) > 1024
+        or any(not isinstance(value, str) or not value or "\x00" in value for value in argv)
+    ):
+        raise HTTPException(status_code=400, detail="Executor terminal argv is invalid")
+    try:
+        rows = int(body.get("rows") or 0)
+        cols = int(body.get("cols") or 0)
+        grace_ms = int(body.get("graceMs") or 0)
+    except (TypeError, ValueError) as error:
+        raise HTTPException(status_code=400, detail="Executor terminal options are invalid") from error
+    if not 1 <= rows <= 1000 or not 1 <= cols <= 1000:
+        raise HTTPException(status_code=400, detail="Executor terminal dimensions are invalid")
+    if grace_ms <= 0 or grace_ms > 2_147_483_647:
+        raise HTTPException(status_code=400, detail="Executor terminal grace period is invalid")
+    _prune_executor_terminals()
+    try:
+        limit = max(1, int(os.environ.get("AGENT_EXECUTOR_MAX_TERMINALS", "4")))
+    except ValueError:
+        limit = 4
+    active = sum(
+        1 for managed in _executor_terminals.values() if managed.process.returncode is None
+    )
+    if active >= limit:
+        raise HTTPException(status_code=429, detail="Executor terminal limit reached")
+    cwd = _executor_path(claims, body.get("cwd") or claims["cwd"])
+    if not cwd.is_dir():
+        raise HTTPException(status_code=404, detail="Executor cwd was not found")
+    environment = _executor_child_environment(body.get("env"))
+    terminal_id = uuid.uuid4().hex
+    spill_root = Path(str(claims["cwd"])) / ".wangh-runtime" / "terminals" / terminal_id
+    output = _ExecutorOutput(16 * 1024 * 1024, None, spill_root / "output.log")
+    master_fd, slave_fd = pty.openpty()
+    try:
+        fcntl.ioctl(
+            slave_fd,
+            termios.TIOCSWINSZ,
+            struct.pack("HHHH", rows, cols, 0, 0),
+        )
+        process = await asyncio.create_subprocess_exec(
+            *argv,
+            cwd=str(cwd),
+            env=environment,
+            stdin=slave_fd,
+            stdout=slave_fd,
+            stderr=slave_fd,
+            preexec_fn=_terminal_child_setup(slave_fd),
+        )
+    except (FileNotFoundError, PermissionError, OSError, subprocess.SubprocessError) as error:
+        with suppress(OSError):
+            os.close(master_fd)
+        raise HTTPException(status_code=400, detail=f"Executor terminal spawn failed: {error}") from error
+    finally:
+        with suppress(OSError):
+            os.close(slave_fd)
+    managed = _ExecutorTerminal(
+        terminal_id=terminal_id,
+        run_id=str(claims["run"]),
+        session_id=str(claims["session"]),
+        cwd=str(claims["cwd"]),
+        process=process,
+        master_fd=master_fd,
+        output=output,
+        grace_ms=grace_ms,
+    )
+    _executor_terminals[terminal_id] = managed
+    return {"id": terminal_id, "pid": process.pid}
+
+
+@app.post("/executor/v1/terminals/{terminal_id}/poll")
+async def executor_poll_terminal(
+    request: Request, terminal_id: str
+) -> dict[str, object]:
+    claims = _executor_claims(request.headers)
+    managed = _executor_terminal_for(claims, terminal_id)
+    body = await request.json()
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Invalid terminal poll")
+    try:
+        offset = max(0, int(body.get("offset") or 0))
+        wait_ms = min(1000, max(0, int(body.get("waitMs") or 0)))
+    except (TypeError, ValueError) as error:
+        raise HTTPException(status_code=400, detail="Invalid terminal output offset") from error
+    await managed.wait_for_change(offset, wait_ms)
+    return {"output": managed.output.read_from(offset), "outcome": managed.outcome()}
+
+
+@app.post("/executor/v1/terminals/{terminal_id}/input")
+async def executor_terminal_input(
+    request: Request, terminal_id: str
+) -> dict[str, bool]:
+    claims = _executor_claims(request.headers)
+    managed = _executor_terminal_for(claims, terminal_id)
+    body = await request.json()
+    if not isinstance(body, dict) or not isinstance(body.get("data"), str):
+        raise HTTPException(status_code=400, detail="Invalid terminal input")
+    await managed.write(body["data"])
+    return {"status": True}
+
+
+@app.post("/executor/v1/terminals/{terminal_id}/foreground")
+async def executor_terminal_foreground(
+    request: Request, terminal_id: str
+) -> dict[str, object]:
+    claims = _executor_claims(request.headers)
+    managed = _executor_terminal_for(claims, terminal_id)
+    return {"foreground": await managed.inspect_foreground()}
+
+
+@app.post("/executor/v1/terminals/{terminal_id}/signal")
+async def executor_terminal_signal(
+    request: Request, terminal_id: str
+) -> dict[str, int]:
+    claims = _executor_claims(request.headers)
+    managed = _executor_terminal_for(claims, terminal_id)
+    body = await request.json()
+    if not isinstance(body, dict) or not isinstance(body.get("signal"), str):
+        raise HTTPException(status_code=400, detail="Invalid terminal signal")
+    return {"process_group_id": await managed.signal_foreground(body["signal"])}
+
+
+@app.delete("/executor/v1/terminals/{terminal_id}")
+async def executor_terminate_terminal(
+    request: Request, terminal_id: str
+) -> dict[str, bool]:
+    claims = _executor_claims(request.headers)
+    managed = _executor_terminal_for(claims, terminal_id)
+    await managed.terminate()
+    return {"status": True}
 
 
 def _prompt_receipt_path() -> Path:
@@ -1205,13 +2477,16 @@ async def purge_workspace_trash(request: Request) -> dict[str, int]:
     methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
 )
 async def proxy_http(request: Request, path: str) -> StreamingResponse:
-    _verify_terminal_key(request)
     normalized_path = path.strip("/")
+    origin, relative, harness = _upstream(path)
+    if harness:
+        _verify_harness_headers(request.headers)
+    else:
+        _verify_terminal_headers(request.headers)
     if request.method == "POST" and normalized_path.startswith("agent/api/"):
         method = normalized_path.removeprefix("agent/api/")
         if method in _RECEIPT_METHODS:
             return await _proxy_harness_mutation(request, method)
-    origin, relative, harness = _upstream(path)
     url = httpx.URL(f"{origin}/{relative}").copy_with(
         query=request.url.query.encode("utf-8")
     )
@@ -1273,10 +2548,14 @@ async def _upstream_to_client(websocket: WebSocket, upstream) -> None:
 
 @app.websocket("/{path:path}")
 async def proxy_websocket(websocket: WebSocket, path: str) -> None:
-    origin, relative, harness = _upstream(path)
+    try:
+        origin, relative, harness = _upstream(path)
+    except HTTPException:
+        await websocket.close(code=4404, reason="Route is not hosted here")
+        return
     if harness:
         try:
-            _verify_terminal_headers(websocket.headers)
+            _verify_harness_headers(websocket.headers)
         except HTTPException:
             await websocket.close(code=4401, reason="Invalid or missing API key")
             return

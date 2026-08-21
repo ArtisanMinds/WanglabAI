@@ -31,8 +31,3 @@
   color: var(--dsw-alias-label-primary);
   background: var(--dsw-alias-fill-tsp-secondary);
 }
-
-.modeCreator {
-  color: var(--dsw-alias-state-warn-label);
-  background: var(--dsw-alias-state-warn-tertiary);
-}

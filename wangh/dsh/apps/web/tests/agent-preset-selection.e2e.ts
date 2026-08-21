@@ -202,12 +202,12 @@ describe('web e2e: agent-preset selection', () => {
     await compareOrRefreshGolden(HERO_EXPECTED, snapshot, MODE)
     // The chip opens on the deployment default, by the name that preset
     // publishes rather than its directory name.
-    expect(snapshot).toContain('Standard mode')
+    expect(snapshot).toContain('Create')
   })
 
   it('names every preset and what it is for', async () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-agent-preset-menu'))
-    await page.getByRole('button', { name: 'Standard mode' }).click()
+    await page.getByRole('button', { name: 'Create' }).click()
     const menu = page.getByRole('menu')
     await menu.waitFor({ timeout: 10_000 })
 
@@ -223,7 +223,7 @@ describe('web e2e: agent-preset selection', () => {
 
   it('applies the staged pick to the blank session, and the host honors it', async () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-agent-preset-stage'))
-    await page.getByRole('button', { name: 'Standard mode' }).click()
+    await page.getByRole('button', { name: 'Create' }).click()
     await page.getByRole('menuitem', { name: /Minimal mode/ }).click()
 
     // The chip stages; the blank session the workspace connect produced is
@@ -257,23 +257,8 @@ describe('web e2e: agent-preset selection', () => {
     // answers "already standard" and sends nothing — and restores the catalog
     // instead of leaving the session reading the narrower composition.
     await page.getByRole('button', { name: 'Minimal mode' }).click()
-    await page.getByRole('menuitem', { name: /^Standard mode/ }).first().click()
+    await page.getByRole('menuitem', { name: /^Create/ }).first().click()
     await expect.poll(() => livePreset(scaffold.baseUrl), { timeout: 15_000 }).toBe('standard')
-
-    console.log('[TRACE TEST skill rpc]', JSON.stringify(await page.evaluate(async () => {
-      const sessionList = await fetch('/api/session.list', {
-        method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ type: 'client-request', rpcId: 'trace-session', method: 'session.list', payload: {} }),
-      })
-      const sessionBody = await sessionList.json() as { result: { value?: { items: { sessionId: string }[] } } }
-      const id = sessionBody.result.value?.items.find(item => item.sessionId !== 'agent-preset-selection-web-e2e')?.sessionId
-      if (id === undefined) return { id }
-      const response = await fetch('/api/skill.list', {
-        method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ type: 'client-request', rpcId: 'trace-skills', method: 'skill.list', payload: { sessionId: id } }),
-      })
-      return { id, body: await response.json() }
-    })))
 
     await composer.fill('/')
     await expect.poll(() => menuOptions(page), { timeout: 15_000 })

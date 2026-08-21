@@ -139,7 +139,7 @@ def test_terminal_lease_sets_scoped_cwd_and_deletes_on_close(monkeypatch):
         return 200, b"{}"
 
     monkeypatch.setattr(dsh_web, "_resolve_chat_context", lambda *_args, **_kwargs: context)
-    monkeypatch.setattr(dsh_web, "_resolve_target", resolve_target)
+    monkeypatch.setattr(dsh_web, "_resolve_terminal_target", resolve_target)
     monkeypatch.setattr(dsh_web, "_delete_terminal", delete_terminal)
     monkeypatch.setattr(dsh_web, "_terminal_http", terminal_http)
 
@@ -160,6 +160,7 @@ def test_terminal_lease_sets_scoped_cwd_and_deletes_on_close(monkeypatch):
     assert created["wsPath"].endswith(f"lease={created['lease']}")
     assert calls == [
         ("delete", target, terminal_id, None),
+        ("POST", target, terminal_id, ("files/mkdir", {"path": context.workspace_root})),
         ("POST", target, terminal_id, ("files/cwd", {"path": context.workspace_root})),
         ("POST", target, terminal_id, ("api/terminals", None)),
         ("delete", target, terminal_id, None),
@@ -180,7 +181,7 @@ def test_terminal_invalid_create_response_deletes_the_new_pty(monkeypatch):
         return (200, b"not-json") if path == "api/terminals" else (200, b"{}")
 
     monkeypatch.setattr(dsh_web, "_resolve_chat_context", lambda *_args, **_kwargs: context)
-    monkeypatch.setattr(dsh_web, "_resolve_target", resolve_target)
+    monkeypatch.setattr(dsh_web, "_resolve_terminal_target", resolve_target)
     monkeypatch.setattr(dsh_web, "_delete_terminal", delete_terminal)
     monkeypatch.setattr(dsh_web, "_terminal_http", terminal_http)
 
@@ -470,7 +471,7 @@ def test_initial_effort_replaces_a_stale_choice_and_excludes_off(monkeypatch):
     assert remembered == [("flash-alias", None)]
 
 
-def test_agent_preset_roster_exposes_only_three_public_modes():
+def test_agent_preset_roster_exposes_only_two_public_modes():
     response = {
         "type": "server-response",
         "rpcId": "preset-list",
@@ -498,12 +499,11 @@ def test_agent_preset_roster_exposes_only_three_public_modes():
     assert [item["id"] for item in value["presets"]] == [
         "minimal",
         "standard",
-        "creator",
     ]
     assert value["default"] == "standard"
     assert value["authorable"] is False
     assert value["hasDocument"] is False
-    assert all(item["id"] not in {"code", "mine"} for item in value["presets"])
+    assert all(item["id"] not in {"code", "cordis", "mine"} for item in value["presets"])
 
 
 def test_agent_preset_roster_does_not_invent_a_default():
@@ -819,6 +819,119 @@ def test_managed_profile_uses_connection_wire_and_never_declares_reasoning():
     assert "reasoning" not in profile
     assert "reasoningEfforts" not in profile
     assert "reasoningEfforts" not in profile["models"][0]
+
+
+def test_shared_catalog_sync_never_unsets_a_model_hidden_from_one_user(monkeypatch):
+    models = {
+        "alpha": {"id": "alpha", "name": "Alpha", "api_type": "responses"},
+        "beta": {"id": "beta", "name": "Beta", "api_type": "responses"},
+    }
+    target = dsh_web.DshProxyTarget(
+        base_url="http://dsh-worker-1:8000/agent",
+        headers={},
+        connection={},
+        policy_id="shared-dsh",
+        context_id="default",
+        direct=False,
+    )
+    beta_provider = dsh_web.managed_dsh_provider_name("beta")
+    stale_provider = dsh_web.managed_dsh_provider_name("stale")
+    observed = []
+
+    async def target_rpc(_target, method, payload, *, rpc_id):
+        observed.append((method, payload, rpc_id))
+        if method == "settings.describe":
+            return {
+                "namespaces": [
+                    {
+                        "ns": "llm-pi-ai",
+                        "revision": 7,
+                        "value": {
+                            "providers": {
+                                beta_provider: dsh_web._managed_catalog_profile(
+                                    "beta", models["beta"]
+                                ),
+                                stale_provider: {"displayName": "Stale"},
+                            }
+                        },
+                    }
+                ]
+            }
+        return {}
+
+    monkeypatch.setattr(dsh_web, "_managed_model_catalog", lambda _request: models)
+    monkeypatch.setattr(
+        dsh_web,
+        "_authorized_model_catalog",
+        lambda _request, _user: {"alpha": models["alpha"]},
+    )
+    monkeypatch.setattr(dsh_web, "_target_rpc", target_rpc)
+    monkeypatch.setattr(dsh_web, "_catalog_sync_locks", {})
+    monkeypatch.setattr(dsh_web, "_catalog_sync_completed", {})
+
+    asyncio.run(
+        dsh_web._sync_managed_model_routes(
+            SimpleNamespace(), _user(), _model_context(), target=target
+        )
+    )
+
+    mutate = next(payload for method, payload, _rpc_id in observed if method == "settings.mutate")
+    unset_providers = {
+        operation["path"][-1]
+        for operation in mutate["ops"]
+        if operation["op"] == "unset"
+    }
+    assert unset_providers == {stale_provider}
+    assert beta_provider not in unset_providers
+
+
+def test_shared_catalog_sync_runs_once_for_each_worker(monkeypatch):
+    models = {
+        "alpha": {"id": "alpha", "name": "Alpha", "api_type": "responses"},
+    }
+    targets = [
+        dsh_web.DshProxyTarget(
+            base_url=f"http://dsh-worker-{index}:8000/agent",
+            headers={},
+            connection={},
+            policy_id="shared-dsh",
+            context_id="default",
+            direct=False,
+        )
+        for index in (1, 2)
+    ]
+    calls = {target.base_url: [] for target in targets}
+
+    async def target_rpc(target, method, payload, *, rpc_id):
+        calls[target.base_url].append(method)
+        if method == "settings.describe":
+            return {
+                "namespaces": [
+                    {
+                        "ns": "llm-pi-ai",
+                        "revision": 1,
+                        "value": {"providers": {}},
+                    }
+                ]
+            }
+        return {}
+
+    monkeypatch.setattr(dsh_web, "_managed_model_catalog", lambda _request: models)
+    monkeypatch.setattr(dsh_web, "_target_rpc", target_rpc)
+    monkeypatch.setattr(dsh_web, "_catalog_sync_locks", {})
+    monkeypatch.setattr(dsh_web, "_catalog_sync_completed", {})
+
+    async def scenario():
+        for target in targets:
+            await dsh_web._sync_managed_model_routes(
+                SimpleNamespace(), _user(), _model_context(), target=target
+            )
+
+    asyncio.run(scenario())
+
+    assert calls == {
+        target.base_url: ["settings.describe", "settings.mutate"] for target in targets
+    }
 
 
 def test_selection_persists_only_the_model_route(monkeypatch):

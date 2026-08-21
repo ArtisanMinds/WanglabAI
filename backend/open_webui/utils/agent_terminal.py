@@ -1,4 +1,8 @@
 import asyncio
+import base64
+import hashlib
+import hmac
+import json
 import logging
 import time
 from typing import Any, Optional
@@ -90,6 +94,38 @@ async def close_agent_terminal_http_sessions() -> None:
 
 class AgentTerminalPolicyError(RuntimeError):
     pass
+
+
+def mint_executor_route_token(
+    route_key: str,
+    *,
+    run_id: str,
+    session_id: str,
+    cwd: str,
+    expires_at: int,
+) -> str:
+    """Mint a short-lived executor capability signed by its private route key."""
+
+    if not route_key:
+        raise ValueError("Executor route key is required")
+    payload = json.dumps(
+        {
+            "v": 1,
+            "run": str(run_id),
+            "session": str(session_id),
+            "cwd": str(cwd),
+            "exp": int(expires_at),
+        },
+        ensure_ascii=True,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    encoded = base64.urlsafe_b64encode(payload).rstrip(b"=")
+    signature = hmac.new(route_key.encode("utf-8"), encoded, hashlib.sha256).digest()
+    return (
+        f"{encoded.decode('ascii')}."
+        f"{base64.urlsafe_b64encode(signature).rstrip(b'=').decode('ascii')}"
+    )
 
 
 def _number(value: Any) -> float | None:

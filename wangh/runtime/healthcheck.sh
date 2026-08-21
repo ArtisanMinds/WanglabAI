@@ -5,7 +5,7 @@ case "${WANGLAB_ROLE:-webui}" in
   terminals)
     exec curl --silent --fail http://127.0.0.1:3000/health >/dev/null
     ;;
-  agent)
+  agent|executor|dsh-worker)
     exec curl --silent --fail http://127.0.0.1:8000/health >/dev/null
     ;;
   webui)

@@ -95,7 +95,6 @@ export function apply(ctx: ClientContext): void {
     const abort = new AbortController()
     const promise = (async () => {
       const { result } = await skills.list({ sessionId }, abort.signal)
-      console.error('[TRACE ui-skill.fetch]', sessionId, result.ok ? result.value.skills.map(skill => skill.name) : result.error)
       if (!result.ok) throw new Error(`skill.list failed: ${result.error.code}: ${result.error.message}`)
       return result.value.skills
     })()
@@ -116,7 +115,6 @@ export function apply(ctx: ClientContext): void {
   }
 
   const invalidate = (key: SessionId): void => {
-    console.error('[TRACE ui-skill.invalidate]', key, fetches.has(key))
     const entry = fetches.get(key)
     if (entry === undefined) return
     fetches.delete(key)

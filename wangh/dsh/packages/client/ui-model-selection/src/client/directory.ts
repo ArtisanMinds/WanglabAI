@@ -106,7 +106,7 @@ export interface ModelDirectoryState {
 
 /** One session's shared directory controller; disposed with the session scope. */
 export class ModelDirectory {
-  private static readonly FRESH_MS = 10_000
+  private static readonly FRESH_MS = 60_000
 
   /** The shared snapshot both entries render from (uSES-safe store). */
   readonly store: SnapshotStore<ModelDirectoryState> = createSnapshotStore<ModelDirectoryState>({

@@ -2,7 +2,7 @@
   - img
   - text: workspace
   - img
-- button "Standard mode":
+- button "Create":
   - img
-  - text: Standard mode
+  - text: Create
   - img

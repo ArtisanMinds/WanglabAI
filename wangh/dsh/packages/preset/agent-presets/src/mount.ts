@@ -356,14 +356,6 @@ export async function mountPreset(agentCtx: Context, preset: AgentPreset): Promi
     /* v8 ignore next -- the subclass constructor runs before `await()` settles for every mounted tree */
     if (subtree === undefined) throw new Error('mounted subtree did not publish its entry tree')
     const { tree, fiber } = subtree
-    console.error('[TRACE mountPreset tree]', preset.id, [...tree.entries()].map(entry => ({
-      id: entry.options.id,
-      name: entry.options.name,
-      disabled: entry.disabled,
-      started: entry.fiber !== undefined,
-      group: Boolean(entry.options.group),
-      nested: entry.subtree !== undefined,
-    })))
     const unusable = inactiveRows(tree)
     if (unusable.length > 0) {
       throw new Error(`${String(unusable.length)} row(s) did not activate:\n${unusable.join('\n')}`)

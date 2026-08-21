@@ -38,7 +38,6 @@ const SEAT_READY: AgentPresetSeatState = {
   options: [
     { id: 'standard', trust: 'system', name: '标准模式', description: '完整的编码 agent。' },
     { id: 'minimal', trust: 'system' },
-    { id: 'creator', trust: 'system', name: 'WangH Creator', description: 'Build agents.' },
     { id: 'mine', trust: 'user' },
   ],
   busy: false,
@@ -227,9 +226,6 @@ describe('the new-session chip', () => {
     const standardMenuLabel = screen.getAllByText(en.presetStandardName)
       .find(element => element.closest('[role="menu"]') !== null)
     expect(standardMenuLabel?.closest('[data-mode]')?.getAttribute('data-mode')).toBe('standard')
-    // WangH's scoped proxy exposes native `cordis` as `creator`; it must still
-    // receive the localized Creator copy and its own visual accent.
-    expect(screen.getByText(en.presetCordisName).closest('[data-mode]')?.getAttribute('data-mode')).toBe('creator')
   })
 
   it('falls back to the id when the staged preset published no name', () => {
@@ -385,12 +381,12 @@ describe('the session-header label', () => {
     expect(screen.getByTitle(en.presetStandardDescription).textContent).toBe(en.presetStandardName)
   })
 
-  it('localizes and colors the public Creator alias in the session header', () => {
+  it('does not treat the former creator alias as a product mode', () => {
     renderLabel({ blank: false, agentPreset: 'creator' })
 
-    const label = screen.getByTitle(en.presetCordisDescription)
-    expect(label.textContent).toBe(en.presetCordisName)
-    expect(label.getAttribute('data-mode')).toBe('creator')
+    const label = screen.getByTitle(en.headerHint)
+    expect(label.textContent).toBe('creator')
+    expect(label.getAttribute('data-mode')).toBeNull()
   })
 
   it('falls back to the id, and to the generic hint, when metadata is absent', () => {

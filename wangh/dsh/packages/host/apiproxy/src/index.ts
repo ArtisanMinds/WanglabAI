@@ -59,6 +59,17 @@ export interface Config {
    * @default 1024
    */
   coldBlankProbeMaxBytes?: number
+  /**
+   * Retire an idle Host-owned Agent after this many minutes while preserving
+   * its durable Session. Zero disables retirement.
+   * @default 0
+   */
+  liveAgentIdleTimeoutMinutes?: number
+  /**
+   * Scan interval for idle Host-owned Agents in seconds.
+   * @default 60
+   */
+  liveAgentReapIntervalSeconds?: number
 }
 
 /**
@@ -77,6 +88,8 @@ export class ApiProxyService extends Service implements ApiProxy {
     sessionExportCompressionLevel: z.number().step(1).min(0).max(9)
       .default(DEFAULT_SESSION_LOG_COMPRESSION_LEVEL) as z<SessionLogCompressionLevel>,
     coldBlankProbeMaxBytes: z.natural().default(DEFAULT_COLD_BLANK_PROBE_MAX_BYTES),
+    liveAgentIdleTimeoutMinutes: z.natural().default(0),
+    liveAgentReapIntervalSeconds: z.number().step(1).min(1).default(60),
   })
 
   readonly sessions: ApiProxy['sessions']
@@ -106,6 +119,8 @@ export class ApiProxyService extends Service implements ApiProxy {
       ...(config.coldBlankProbeMaxBytes === undefined
         ? {}
         : { coldBlankProbeMaxBytes: config.coldBlankProbeMaxBytes }),
+      liveAgentIdleTimeoutMs: (config.liveAgentIdleTimeoutMinutes ?? 0) * 60_000,
+      liveAgentReapIntervalMs: (config.liveAgentReapIntervalSeconds ?? 60) * 1_000,
     })
     this.sessions = api.sessions
     this.subagents = api.subagents

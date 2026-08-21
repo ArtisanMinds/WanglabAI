@@ -26,9 +26,9 @@
   background: var(--dsw-alias-interactive-bg-hover);
 }
 
-/* WangH's three user-facing modes keep a small semantic color cue in the
+/* WangH's two user-facing modes keep a small semantic color cue in the
    hero chip. The host may still report custom presets; those use the neutral
-   base styles above rather than inventing a fourth product color. */
+   base styles above. */
 .modeMinimal {
   color: var(--dsw-alias-state-business-primary);
 }
@@ -53,19 +53,6 @@
 
 .modeStandard .seatIcon {
   color: var(--dsw-alias-label-primary);
-}
-
-.modeCreator {
-  color: var(--dsw-alias-state-warn-label);
-}
-
-.modeCreator:not(:disabled):hover,
-.modeCreator[aria-expanded='true'] {
-  background: var(--dsw-alias-state-warn-tertiary);
-}
-
-.modeCreator .seatIcon {
-  color: var(--dsw-alias-state-warn-primary);
 }
 
 .seat:disabled {

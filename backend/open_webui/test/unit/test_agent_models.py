@@ -448,6 +448,48 @@ def test_dsh_agent_preset_is_a_durable_session_projection():
         )
 
 
+def test_dsh_worker_assignment_is_pinned_on_first_session_admission():
+    engine = _database()
+    with Session(engine, expire_on_commit=False) as session:
+        session.add(_chat("chat-worker", "user-worker"))
+        session.commit()
+        workspace = Agents.get_or_create_workspace(
+            workspace_id="workspace-worker",
+            user_id="user-worker",
+            terminal_id=None,
+            policy_id="default",
+            quota_bytes=1024,
+            cpu_limit="4",
+            memory_limit="4294967296",
+            db=session,
+        )
+        created = Agents.get_or_create_session(
+            user_id="user-worker",
+            chat_id="chat-worker",
+            model_id="model",
+            protocol="openai-completions",
+            workspace_id=workspace.id,
+            harness_worker_url="http://dsh-worker-2:8000",
+            db=session,
+        )
+        assert created.context_state["harness"]["worker_url"] == (
+            "http://dsh-worker-2:8000"
+        )
+
+        adopted = Agents.get_or_create_session(
+            user_id="user-worker",
+            chat_id="chat-worker",
+            model_id="model",
+            protocol="openai-completions",
+            workspace_id=workspace.id,
+            harness_worker_url="http://dsh-worker-4:8000",
+            db=session,
+        )
+        assert adopted.context_state["harness"]["worker_url"] == (
+            "http://dsh-worker-2:8000"
+        )
+
+
 def test_dsh_model_selection_is_tenant_scoped_and_durable():
     engine = _database()
     with Session(engine, expire_on_commit=False) as session:

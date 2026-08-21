@@ -16,8 +16,6 @@ from open_webui.utils import tools as tool_utils
 def _form(**overrides):
     values = {
         "run_id": "run-1",
-        "user_id": "user-1",
-        "session_id": "harness-1",
         "name": "lookup",
         "tool_id": "tool-1",
         "call_id": "call-1",
@@ -108,12 +106,12 @@ def test_tool_execute_form_is_strict_and_requires_capability_identity():
     with pytest.raises(ValidationError):
         agent_runtime.ToolExecuteForm(
             run_id="run-1",
-            user_id="user-1",
-            session_id="harness-1",
             name="lookup",
             tool_id="tool-1",
             arguments={},
         )
+    with pytest.raises(ValidationError):
+        _form(user_id="fabricated-user")
 
 
 def test_harness_tool_executes_sync_callable_with_delegated_user_identity():

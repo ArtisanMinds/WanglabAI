@@ -1,0 +1,494 @@
+import { createHmac } from 'node:crypto';
+import { PassThrough, Writable } from 'node:stream';
+import z from '@deepseek-ai/schemastery';
+import { SubprocessRuntime } from '@deepseek-ai/dsh-subprocess';
+
+const RUN_PROVIDER_PREFIX = 'wanglab-run-';
+const ROUTE_REFRESH_SKEW_SECONDS = 15;
+
+export const name = 'wanglab-executor-subprocess';
+
+export const Config = z.object({
+	gatewayURL: z.string().default(
+		process.env.AGENT_HARNESS_GATEWAY_URL ?? 'http://webui:8080'
+	)
+});
+
+function internalRuntimeToken() {
+	const secret = process.env.AGENT_RUNTIME_SECRET;
+	if (!secret) {
+		throw new Error('wanglab-executor-subprocess: AGENT_RUNTIME_SECRET is required');
+	}
+	return createHmac('sha256', secret)
+		.update('wanglab-agent-runtime-v1')
+		.digest('hex');
+}
+
+function initiatingRunId(ctx) {
+	const agent = ctx.get('agents')?.currentInitiator();
+	const provider =
+		agent?.session.requestContext()?.provider ??
+		agent?.session.requestHeader()?.config?.provider ??
+		agent?.options?.provider;
+	if (typeof provider !== 'string' || !provider.startsWith(RUN_PROVIDER_PREFIX)) {
+		throw new Error('wanglab-executor-subprocess: no active Wanglab AgentRun route');
+	}
+	const runId = provider.slice(RUN_PROVIDER_PREFIX.length);
+	if (!runId) throw new Error('wanglab-executor-subprocess: AgentRun route is empty');
+	return runId;
+}
+
+function errorDetail(payload, fallback) {
+	if (typeof payload?.detail === 'string') return payload.detail;
+	if (typeof payload?.detail?.message === 'string') return payload.detail.message;
+	return fallback;
+}
+
+class ExecutorRouter {
+	constructor(gatewayURL) {
+		this.gatewayURL = gatewayURL;
+		this.routes = new Map();
+	}
+
+	async route(runId, refresh = false) {
+		const current = this.routes.get(runId);
+		const now = Math.floor(Date.now() / 1000);
+		if (!refresh && current?.value?.expires_at > now + ROUTE_REFRESH_SKEW_SECONDS) {
+			return current.value;
+		}
+		if (!refresh && current?.pending) return current.pending;
+		const pending = this.fetchRoute(runId);
+		this.routes.set(runId, { pending });
+		try {
+			const value = await pending;
+			this.routes.set(runId, { value });
+			return value;
+		} catch (error) {
+			if (this.routes.get(runId)?.pending === pending) this.routes.delete(runId);
+			throw error;
+		}
+	}
+
+	async fetchRoute(runId) {
+		const response = await fetch(
+			new URL('/internal/v1/executor/route', this.gatewayURL),
+			{
+				method: 'POST',
+				headers: {
+					authorization: `Bearer ${internalRuntimeToken()}`,
+					'content-type': 'application/json'
+				},
+				body: JSON.stringify({ run_id: runId })
+			}
+		);
+		const payload = await response.json().catch(() => undefined);
+		if (!response.ok || typeof payload?.url !== 'string' || typeof payload?.token !== 'string') {
+			throw new Error(
+				`executor route failed: ${errorDetail(payload, `HTTP ${response.status}`)}`
+			);
+		}
+		return payload;
+	}
+
+	async request(runId, path, { method = 'POST', body, signal } = {}) {
+		for (let attempt = 0; attempt < 2; attempt++) {
+			const route = await this.route(runId, attempt > 0);
+			const response = await fetch(new URL(path, route.url), {
+				method,
+				headers: {
+					authorization: `Bearer ${route.token}`,
+					...(body === undefined ? {} : { 'content-type': 'application/json' })
+				},
+				...(body === undefined ? {} : { body: JSON.stringify(body) }),
+				signal
+			});
+			const payload = await response.json().catch(() => undefined);
+			if (response.status === 401 && attempt === 0) continue;
+			if (!response.ok) {
+				throw new Error(errorDetail(payload, `executor request failed with HTTP ${response.status}`));
+			}
+			return payload;
+		}
+		throw new Error('executor capability expired');
+	}
+}
+
+class RemoteOutputReader {
+	constructor(maxBytes) {
+		this.maxBytes = maxBytes;
+		this.data = Buffer.alloc(0);
+		this.baseOffset = 0;
+		this.totalBytes = 0;
+		this.spillPath = undefined;
+	}
+
+	push(frame) {
+		const chunk = Buffer.from(frame.data ?? '', 'base64');
+		const start = Number(frame.start_offset ?? 0);
+		const next = Number(frame.next_offset ?? start + chunk.length);
+		if (frame.lossy === true || start > this.totalBytes || start < this.baseOffset) {
+			this.data = chunk;
+			this.baseOffset = start;
+		} else {
+			const overlap = Math.max(0, this.totalBytes - start);
+			this.data = Buffer.concat([this.data, chunk.subarray(overlap)]);
+		}
+		this.totalBytes = next;
+		if (this.data.length > this.maxBytes) {
+			const overflow = this.data.length - this.maxBytes;
+			this.data = this.data.subarray(overflow);
+			this.baseOffset += overflow;
+		}
+		if (typeof frame.spill_path === 'string') this.spillPath = frame.spill_path;
+	}
+
+	readFrom(fromByte) {
+		const lossy = fromByte < this.baseOffset;
+		const index = lossy ? 0 : Math.max(0, fromByte - this.baseOffset);
+		return {
+			text: this.data.subarray(index).toString('utf8'),
+			nextOffset: this.totalBytes,
+			lossy,
+			...(this.spillPath === undefined ? {} : { spillPath: this.spillPath })
+		};
+	}
+}
+
+class DeferredInput extends Writable {
+	constructor(handle) {
+		super({ decodeStrings: false });
+		this.handle = handle;
+	}
+
+	_write(chunk, _encoding, callback) {
+		this.handle.sendInput(Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk), false)
+			.then(() => callback(), callback);
+	}
+
+	_final(callback) {
+		this.handle.sendInput('', true).then(() => callback(), callback);
+	}
+}
+
+function outputMode(mode) {
+	if (typeof mode === 'string') return mode;
+	return {
+		maxBytes: mode.maxBytes,
+		...(mode.spill === undefined ? {} : { spill: { maxBytes: mode.spill.maxBytes } })
+	};
+}
+
+class RemoteProcessHandle {
+	constructor(router, runId, spec) {
+		this.router = router;
+		this.runId = runId;
+		this.spec = spec;
+		this.remoteId = undefined;
+		this.remotePid = -1;
+		this.terminateRequested = false;
+		this.stdoutOffset = 0;
+		this.stderrOffset = 0;
+		this.stdoutReader = typeof spec.stdio.stdout === 'object'
+			? new RemoteOutputReader(spec.stdio.stdout.maxBytes)
+			: undefined;
+		this.stderrReader = typeof spec.stdio.stderr === 'object'
+			? new RemoteOutputReader(spec.stdio.stderr.maxBytes)
+			: undefined;
+		this.stdout = spec.stdio.stdout === 'pipe' ? new PassThrough() : undefined;
+		this.stderr = spec.stdio.stderr === 'pipe' ? new PassThrough() : undefined;
+		this.collected = {
+			...(this.stdoutReader ? { stdout: this.stdoutReader } : {}),
+			...(this.stderrReader ? { stderr: this.stderrReader } : {})
+		};
+		this.stdin = spec.stdio.stdin === 'pipe' ? new DeferredInput(this) : undefined;
+		this.ready = Promise.withResolvers();
+		this.done = this.run();
+		this.done.catch(() => {});
+		spec.signal?.addEventListener('abort', () => this.terminate(), { once: true });
+		if (spec.signal?.aborted) this.terminate();
+	}
+
+	get pid() {
+		return this.remotePid;
+	}
+
+	async run() {
+		try {
+			const created = await this.router.request(this.runId, '/executor/v1/processes', {
+				body: {
+					argv: [...this.spec.argv],
+					cwd: this.spec.cwd,
+					env: this.spec.env,
+					graceMs: this.spec.graceMs,
+					stdio: {
+						stdin: this.spec.stdio.stdin,
+						stdout: outputMode(this.spec.stdio.stdout),
+						stderr: outputMode(this.spec.stdio.stderr)
+					}
+				},
+				signal: this.spec.signal
+			});
+			this.remoteId = created.id;
+			this.remotePid = created.pid;
+			this.ready.resolve();
+			if (this.terminateRequested) await this.terminateRemote();
+			for (;;) {
+				const status = await this.router.request(
+					this.runId,
+					`/executor/v1/processes/${encodeURIComponent(this.remoteId)}/poll`,
+					{ body: {
+						stdoutOffset: this.stdoutOffset,
+						stderrOffset: this.stderrOffset,
+						waitMs: 250
+					} }
+				);
+				this.consume('stdout', status.stdout, this.spec.stdio.stdout);
+				this.consume('stderr', status.stderr, this.spec.stdio.stderr);
+				if (status.outcome) {
+					this.stdout?.end();
+					this.stderr?.end();
+					return {
+						exitCode: status.outcome.exit_code ?? null,
+						signal: status.outcome.signal ?? null
+					};
+				}
+			}
+		} catch (error) {
+			this.ready.reject(error);
+			this.stdout?.destroy(error);
+			this.stderr?.destroy(error);
+			throw error;
+		}
+	}
+
+	consume(stream, frame, mode) {
+		const chunk = Buffer.from(frame?.data ?? '', 'base64');
+		if (mode === 'pipe') {
+			if (frame?.lossy) throw new Error(`executor ${stream} pipe lost output`);
+			if (chunk.length) this[stream].write(chunk);
+		} else if (mode === 'inherit') {
+			if (chunk.length) process[stream].write(chunk);
+		} else {
+			this[`${stream}Reader`].push(frame);
+		}
+		this[`${stream}Offset`] = Number(frame?.next_offset ?? this[`${stream}Offset`]);
+	}
+
+	async sendInput(data, close) {
+		await this.ready.promise;
+		return this.router.request(
+			this.runId,
+			`/executor/v1/processes/${encodeURIComponent(this.remoteId)}/input`,
+			{ body: { data, close } }
+		);
+	}
+
+	terminate() {
+		if (this.terminateRequested) return;
+		this.terminateRequested = true;
+		void this.ready.promise.then(() => this.terminateRemote()).catch(() => {});
+	}
+
+	async terminateRemote() {
+		if (!this.remoteId) return;
+		await this.router.request(
+			this.runId,
+			`/executor/v1/processes/${encodeURIComponent(this.remoteId)}`,
+			{ method: 'DELETE' }
+		);
+	}
+
+	async waitForExit(signal) {
+		if (signal?.aborted) return false;
+		if (!signal) {
+			await this.done;
+			return true;
+		}
+		return new Promise((resolve, reject) => {
+			const onAbort = () => { cleanup(); resolve(false); };
+			const cleanup = () => signal.removeEventListener('abort', onAbort);
+			signal.addEventListener('abort', onAbort, { once: true });
+			this.done.then(
+				() => { cleanup(); resolve(true); },
+				(error) => { cleanup(); reject(error); }
+			);
+		});
+	}
+}
+
+class RemoteTerminalHandle {
+	constructor(router, runId, spec, created) {
+		this.router = router;
+		this.runId = runId;
+		this.spec = spec;
+		this.remoteId = created.id;
+		this.pid = created.pid;
+		this.output = new PassThrough();
+		this.offset = 0;
+		this.closing = false;
+		this.cleanup = undefined;
+		this.inflight = new Set();
+		this.outcome = Promise.withResolvers();
+		this.done = this.outcome.promise;
+		this.done.catch(() => {});
+		this.polling = this.poll();
+		this.polling.catch(() => {});
+	}
+
+	static async create(router, runId, spec) {
+		const created = await router.request(runId, '/executor/v1/terminals', {
+			body: {
+				argv: [...spec.argv],
+				cwd: spec.cwd,
+				env: spec.env,
+				rows: spec.rows,
+				cols: spec.cols,
+				graceMs: spec.graceMs
+			},
+			signal: spec.signal
+		});
+		if (typeof created?.id !== 'string' || !Number.isSafeInteger(created?.pid)) {
+			throw new Error('executor terminal returned an invalid allocation');
+		}
+		return new RemoteTerminalHandle(router, runId, spec, created);
+	}
+
+	tracked(promise) {
+		this.inflight.add(promise);
+		void promise.finally(() => this.inflight.delete(promise)).catch(() => {});
+		return promise;
+	}
+
+	async poll() {
+		try {
+			for (;;) {
+				const status = await this.tracked(this.router.request(
+					this.runId,
+					`/executor/v1/terminals/${encodeURIComponent(this.remoteId)}/poll`,
+					{ body: { offset: this.offset, waitMs: 250 } }
+				));
+				const frame = status?.output;
+				if (frame?.lossy) throw new Error('executor terminal transport lost output');
+				const chunk = Buffer.from(frame?.data ?? '', 'base64');
+				if (chunk.length) this.output.write(chunk);
+				this.offset = Number(frame?.next_offset ?? this.offset);
+				if (status?.outcome) {
+					this.output.end();
+					this.outcome.resolve({
+						exitCode: status.outcome.exit_code ?? null,
+						signal: status.outcome.signal ?? null
+					});
+					return;
+				}
+			}
+		} catch (error) {
+			this.output.destroy(error);
+			this.outcome.reject(error);
+			throw error;
+		}
+	}
+
+	async write(data) {
+		if (this.closing) throw new Error('executor terminal is closing');
+		await this.tracked(this.router.request(
+			this.runId,
+			`/executor/v1/terminals/${encodeURIComponent(this.remoteId)}/input`,
+			{ body: { data } }
+		));
+	}
+
+	async inspectForeground() {
+		if (this.closing) return undefined;
+		const value = await this.tracked(this.router.request(
+			this.runId,
+			`/executor/v1/terminals/${encodeURIComponent(this.remoteId)}/foreground`,
+			{ body: {} }
+		));
+		const foreground = value?.foreground;
+		if (!foreground || !Number.isSafeInteger(foreground.process_group_id)) return undefined;
+		return {
+			processGroupId: foreground.process_group_id,
+			inputWaiting: foreground.input_waiting === true
+		};
+	}
+
+	async signalForeground(signal) {
+		if (this.closing) throw new Error('executor terminal is closing');
+		const value = await this.tracked(this.router.request(
+			this.runId,
+			`/executor/v1/terminals/${encodeURIComponent(this.remoteId)}/signal`,
+			{ body: { signal } }
+		));
+		if (!Number.isSafeInteger(value?.process_group_id)) {
+			throw new Error('executor terminal returned an invalid foreground process group');
+		}
+		return value.process_group_id;
+	}
+
+	terminate() {
+		if (this.cleanup) return this.cleanup;
+		this.closing = true;
+		this.cleanup = (async () => {
+			await Promise.allSettled([...this.inflight]);
+			await this.router.request(
+				this.runId,
+				`/executor/v1/terminals/${encodeURIComponent(this.remoteId)}`,
+				{ method: 'DELETE' }
+			);
+			await this.polling;
+			await Promise.allSettled([...this.inflight]);
+		})();
+		return this.cleanup;
+	}
+}
+
+export class WanglabExecutorSubprocessRuntime extends SubprocessRuntime {
+	static Config = Config;
+
+	constructor(ctx, config) {
+		super(ctx);
+		this.router = new ExecutorRouter(config.gatewayURL);
+		this.live = new Set();
+		ctx.effect(() => async () => {
+			const handles = [...this.live];
+			const terminations = handles.map(handle => Promise.resolve(handle.terminate()));
+			await Promise.allSettled([...terminations, ...handles.map(handle => handle.done)]);
+		}, 'wanglab executor subprocess teardown');
+	}
+
+	async resolveExecutable(command, env, signal) {
+		const runId = initiatingRunId(this.ctx);
+		const value = await this.router.request(runId, '/executor/v1/executable', {
+			body: { command, env },
+			signal
+		});
+		return value.path;
+	}
+
+	spawn(spec) {
+		const handle = new RemoteProcessHandle(this.router, initiatingRunId(this.ctx), spec);
+		this.live.add(handle);
+		void handle.done.finally(() => this.live.delete(handle)).catch(() => {});
+		return handle;
+	}
+
+	async spawnTerminal(spec) {
+		const handle = await RemoteTerminalHandle.create(
+			this.router,
+			initiatingRunId(this.ctx),
+			spec
+		);
+		this.live.add(handle);
+		const release = async () => {
+			try {
+				await handle.terminate();
+			} finally {
+				this.live.delete(handle);
+			}
+		};
+		void handle.done.then(release, release).catch(() => {});
+		return handle;
+	}
+}
+
+export default WanglabExecutorSubprocessRuntime;

@@ -75,7 +75,7 @@ function CatalogIcon({ src, fallback, className }: {
   const initial = fallback.trim().charAt(0).toUpperCase() || '?'
   return (
     <span className={className} aria-hidden="true">
-      <span className={css.iconFallback}>{initial}</span>
+      {(src === undefined || failed) && <span className={css.iconFallback}>{initial}</span>}
       {src !== undefined && !failed && (
         <img
           src={src}

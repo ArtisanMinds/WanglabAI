@@ -3,6 +3,7 @@ import hashlib
 import inspect
 import json
 import logging
+import posixpath
 import time
 from contextlib import asynccontextmanager
 from datetime import timedelta
@@ -23,7 +24,16 @@ from open_webui.utils.agent_runtime import (
     verify_internal_runtime_token,
 )
 from open_webui.utils.auth import create_token
-from open_webui.utils.harness_runtime import cleanup_harness_run_relay_resources
+from open_webui.utils.harness_runtime import (
+    cleanup_harness_run_relay_resources,
+    connection_for_run,
+)
+from open_webui.utils.agent_terminal import (
+    ensure_agent_terminal_policy,
+    mint_executor_route_token,
+    resolve_agent_runtime_route,
+)
+from open_webui.env import AGENT_TERMINAL_POLICY_ID
 from open_webui.utils.tools import get_tools
 
 router = APIRouter()
@@ -58,12 +68,40 @@ class ToolExecuteForm(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     run_id: StrictStr = Field(min_length=1, max_length=200)
-    user_id: StrictStr = Field(min_length=1, max_length=200)
-    session_id: StrictStr = Field(min_length=1, max_length=200)
     name: StrictStr = Field(min_length=1, max_length=200)
     tool_id: StrictStr = Field(min_length=1, max_length=200)
     call_id: StrictStr = Field(min_length=1, max_length=200)
     arguments: dict[str, Any] = Field(default_factory=dict)
+
+
+class ExecutorRouteForm(BaseModel):
+    """Resolve one active run without accepting tenant identity from the caller."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    run_id: StrictStr = Field(min_length=1, max_length=200)
+
+
+def _executor_cwd(run) -> str:
+    config = run.config if isinstance(run.config, dict) else {}
+    cwd = str(config.get("cwd") or "").strip()
+    workspace_root = "/home/user/workspace"
+    if not cwd or "\x00" in cwd or "\\" in cwd:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Agent run has no valid executor workspace",
+        )
+    normalized = posixpath.normpath(cwd)
+    try:
+        contained = posixpath.commonpath([workspace_root, normalized]) == workspace_root
+    except ValueError:
+        contained = False
+    if not normalized.startswith("/") or not contained:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Agent run executor workspace is outside its private root",
+        )
+    return normalized
 
 
 @asynccontextmanager
@@ -101,13 +139,16 @@ def _tool_arguments_digest(arguments: dict[str, Any]) -> str:
 
 
 def _tool_receipt_response(
-    event, form_data: ToolExecuteForm, arguments_digest: str
+    event,
+    form_data: ToolExecuteForm,
+    arguments_digest: str,
+    session_id: str,
 ) -> dict[str, Any]:
     data = event.data if isinstance(getattr(event, "data", None), dict) else {}
     if (
         data.get("name") != form_data.name
         or data.get("tool_id") != form_data.tool_id
-        or data.get("session_id") != form_data.session_id
+        or data.get("session_id") != session_id
         or data.get("arguments_digest") != arguments_digest
     ):
         raise HTTPException(
@@ -155,6 +196,74 @@ async def runtime_health(
     return {"status": True, "version": 1}
 
 
+@router.post("/executor/route")
+async def resolve_executor_route(
+    request: Request,
+    form_data: ExecutorRouteForm,
+    authorization: Optional[str] = Header(default=None),
+    x_agent_runtime_token: Optional[str] = Header(default=None),
+):
+    """Lazily resolve the private execution world for one active AgentRun."""
+
+    _runtime_auth(authorization, x_agent_runtime_token)
+    run = Agents.get_run(form_data.run_id)
+    if run is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Agent run not found"
+        )
+    if run.status not in ACTIVE_RUN_STATUSES and not Agents.has_active_provider_jobs(
+        run.user_id, run_id=run.id
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Agent run is no longer accepting executor calls",
+        )
+    user = await asyncio.to_thread(Users.get_user_by_id, run.user_id)
+    if user is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+    session = Agents.get_session(run.session_id, user_id=run.user_id)
+    if session is None or session.harness_session_id != run.harness_session_id:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Agent run has no matching Harness session",
+        )
+
+    connection = connection_for_run(request, user, run)
+    await ensure_agent_terminal_policy(connection)
+    config = connection.get("config") if isinstance(connection.get("config"), dict) else {}
+    policy_id = str(config.get("agent_policy_id") or AGENT_TERMINAL_POLICY_ID or "default")
+    run_config = run.config if isinstance(run.config, dict) else {}
+    context_id = str(run_config.get("terminal_context_id") or "default")
+    direct_route = await resolve_agent_runtime_route(
+        connection,
+        user_id=run.user_id,
+        context_id=context_id,
+        policy_id=policy_id,
+        force_refresh=True,
+    )
+    if direct_route is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="A direct Wanglab executor route is unavailable",
+        )
+    route_url, route_key = direct_route
+    cwd = _executor_cwd(run)
+    expires_at = int(time.time()) + 120
+    return {
+        "url": route_url,
+        "token": mint_executor_route_token(
+            route_key,
+            run_id=run.id,
+            session_id=run.harness_session_id,
+            cwd=cwd,
+            expires_at=expires_at,
+        ),
+        "cwd": cwd,
+        "session_id": run.harness_session_id,
+        "expires_at": expires_at,
+    }
+
+
 @router.post("/tools/execute")
 async def execute_harness_tool(
     request: Request,
@@ -170,16 +279,15 @@ async def execute_harness_tool(
     """
 
     _runtime_auth(authorization, x_agent_runtime_token)
-    run = Agents.get_run(form_data.run_id, user_id=form_data.user_id)
+    run = Agents.get_run(form_data.run_id)
     if run is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Agent run not found"
         )
-    session = Agents.get_session(run.session_id, user_id=form_data.user_id)
+    session = Agents.get_session(run.session_id, user_id=run.user_id)
     if (
         session is None
-        or run.harness_session_id != form_data.session_id
-        or session.harness_session_id != form_data.session_id
+        or session.harness_session_id != run.harness_session_id
     ):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -191,7 +299,7 @@ async def execute_harness_tool(
             detail="Agent run is no longer accepting tool calls",
         )
 
-    user = await asyncio.to_thread(Users.get_user_by_id, form_data.user_id)
+    user = await asyncio.to_thread(Users.get_user_by_id, run.user_id)
     if user is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="User not found"
@@ -254,7 +362,7 @@ async def execute_harness_tool(
         "__event_emitter__": None,
         "__event_call__": None,
         "__chat_id__": metadata.get("chat_id"),
-        "__session_id__": metadata.get("session_id") or form_data.session_id,
+        "__session_id__": metadata.get("session_id") or run.harness_session_id,
         "__message_id__": metadata.get("message_id"),
         "__task__": metadata.get("task"),
         "__task_body__": metadata.get("task_body"),
@@ -292,7 +400,9 @@ async def execute_harness_tool(
             user_id=user.id,
         )
         if receipt is not None:
-            return _tool_receipt_response(receipt, form_data, arguments_digest)
+            return _tool_receipt_response(
+                receipt, form_data, arguments_digest, run.harness_session_id
+            )
 
         try:
             loaded = await get_tools(request, tool_ids, user, extra_params)
@@ -331,7 +441,7 @@ async def execute_harness_tool(
             "name": form_data.name,
             "tool_id": form_data.tool_id,
             "call_id": form_data.call_id,
-            "session_id": form_data.session_id,
+            "session_id": run.harness_session_id,
             "arguments_digest": arguments_digest,
         }
         try:
@@ -375,7 +485,9 @@ async def execute_harness_tool(
             lease_owner=getattr(run, "lease_owner", None),
             lease_generation=getattr(run, "lease_generation", None),
         )
-        return _tool_receipt_response(receipt, form_data, arguments_digest)
+        return _tool_receipt_response(
+            receipt, form_data, arguments_digest, run.harness_session_id
+        )
 
 
 @router.post("/recover")

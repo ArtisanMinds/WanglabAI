@@ -194,28 +194,20 @@ export const StatsLine = memo(function StatsLine({ useSession, useProjection, t 
   // compaction. Gated on actual token activity: a session whose steps all
   // settled without billing (e.g. every request failed) shows its counts
   // without a zero-token group. Current projections expose all five provider
-  // buckets directly; reasoning is displayed as output detail and is never
-  // added to output again. Keep the aggregate rendering only for an older
-  // gateway projection that predates the reasoning bucket.
+  // buckets directly. The compact DSH presentation remains cache-hit share
+  // plus aggregate input/output; reasoning is extra output detail only when
+  // a provider actually reports a non-zero amount.
   if (usage !== undefined
     && (billedInputTokens(usage) > 0 || usage.outputTokens > 0)) {
-    if (typeof (usage as Partial<TokenUsageProjection>).reasoningTokens === 'number') {
-      groups.push(t('stats.promptTokens', {
-        input: formatTokens(usage.uncachedInputTokens),
-        cacheRead: formatTokens(usage.cacheReadTokens),
-        cacheWrite: formatTokens(usage.cacheWriteTokens),
-      }))
-      groups.push(t('stats.outputTokens', {
-        output: formatTokens(usage.outputTokens),
-        reasoning: formatTokens(usage.reasoningTokens),
-      }))
-    } else {
-      const cacheHit = cacheHitPercent(usage)
-      if (cacheHit !== null) groups.push(t('stats.cacheHit', { percent: cacheHit }))
-      groups.push(t('stats.tokens', {
-        input: formatTokens(billedInputTokens(usage)),
-        output: formatTokens(usage.outputTokens),
-      }))
+    const cacheHit = cacheHitPercent(usage)
+    if (cacheHit !== null) groups.push(t('stats.cacheHit', { percent: cacheHit }))
+    groups.push(t('stats.tokens', {
+      input: formatTokens(billedInputTokens(usage)),
+      output: formatTokens(usage.outputTokens),
+    }))
+    const reasoning = (usage as Partial<TokenUsageProjection>).reasoningTokens
+    if (typeof reasoning === 'number' && reasoning > 0) {
+      groups.push(t('stats.reasoningTokens', { reasoning: formatTokens(reasoning) }))
     }
   }
   const line = groups.join(' | ')

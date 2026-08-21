@@ -79,8 +79,13 @@
   config:
     - id: fs-local
       name: '@deepseek-ai/dsh-fs-local'
+      disabled: !!js process.env.WANGLAB_ROLE === 'dsh-worker'
       config:
         cwd: !!js process.env.DSH_CWD ?? process.cwd()
+
+    - id: executor-fs
+      name: '/opt/wangh/wanglab-executor-fs.mjs'
+      disabled: !!js process.env.WANGLAB_ROLE !== 'dsh-worker'
 
     - id: str-replace-editor
       name: '@deepseek-ai/dsh-tool-str-replace-editor'

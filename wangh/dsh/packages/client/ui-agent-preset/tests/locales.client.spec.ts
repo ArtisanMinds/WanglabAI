@@ -1,7 +1,7 @@
-/** Web-localized copy for the three WangH modes and file copy for every other row. */
+/** Web-localized copy for the two WangH modes and file copy for every other row. */
 
 import { describe, expect, it } from 'vitest'
-import { en, presetDisplayText, zh } from '../src/client/locales.ts'
+import { en, presetDisplayText, wanghPresetMode, zh } from '../src/client/locales.ts'
 
 const translate = (bundle: typeof en) => (key: keyof typeof en): string => bundle[key]
 
@@ -9,8 +9,6 @@ describe('preset display copy', () => {
   it.each([
     ['standard', 'presetStandardName', 'presetStandardDescription', 'presetStandardTagline'],
     ['minimal', 'presetMinimalName', 'presetMinimalDescription', 'presetMinimalTagline'],
-    ['cordis', 'presetCordisName', 'presetCordisDescription', 'presetCordisTagline'],
-    ['creator', 'presetCordisName', 'presetCordisDescription', 'presetCordisTagline'],
   ] as const)('localizes the shipped %s preset in English and Chinese', (id, nameKey, descriptionKey, taglineKey) => {
     const preset = { id, trust: 'system' as const, name: 'file name', description: 'file description' }
 
@@ -29,5 +27,10 @@ describe('preset display copy', () => {
       .toEqual(fileCopy)
     expect(presetDisplayText({ id: 'bare', trust: 'user' }, translate(en)))
       .toEqual({ name: 'bare' })
+  })
+
+  it('does not turn native cordis or the former creator alias into product modes', () => {
+    expect(wanghPresetMode('cordis')).toBeUndefined()
+    expect(wanghPresetMode('creator')).toBeUndefined()
   })
 })

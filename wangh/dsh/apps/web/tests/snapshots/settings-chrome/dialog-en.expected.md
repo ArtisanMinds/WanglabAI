@@ -18,8 +18,8 @@
     - img
     - text: Close
   - text: Agent preset Applies to sessions you start from now on. Running sessions keep the preset they began with.
-  - button "Standard mode":
-    - text: Standard mode
+  - button "Create":
+    - text: Create
     - img
   - text: Permission Choose the default permission mode for new sessions
   - button "Workspace Write":

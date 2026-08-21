@@ -24,6 +24,12 @@ from open_webui.env import (
     AGENT_HARNESS_SEARCH_MODEL_ID,
     AGENT_TERMINAL_POLICY_ID,
 )
+from open_webui.utils.harness_pool import (
+    HarnessPoolConfigurationError,
+    assigned_harness_worker,
+    harness_worker_headers,
+    select_harness_worker,
+)
 from open_webui.models.agents import ACTIVE_RUN_STATUSES, AgentRunModel, Agents
 from open_webui.models.chats import Chats
 from open_webui.models.groups import Groups
@@ -41,7 +47,6 @@ from open_webui.utils.agent_terminal import (
     ensure_agent_terminal_policy,
     resolve_agent_runtime_route,
 )
-from open_webui.utils.agent_warmup import await_agent_runtime_warmup
 from open_webui.utils.agent_workspace import (
     agent_terminal_base_url,
     workspace_headers,
@@ -144,6 +149,24 @@ _DATA_IMAGE_URL = re.compile(
 # event loop so subsequent RPCs reuse the already-established Docker-network
 # connection instead of paying a TCP handshake for every chat turn.
 _harness_http_sessions: dict[int, aiohttp.ClientSession] = {}
+
+
+async def _harness_worker_for_run(run: AgentRunModel) -> str | None:
+    """Resolve the worker pinned when this durable run was admitted."""
+
+    assigned = str(_as_dict(run.config).get("harness_worker_url") or "").strip()
+    if not assigned:
+        session = await asyncio.to_thread(
+            Agents.get_session,
+            run.session_id,
+            user_id=run.user_id,
+        )
+        if session is not None:
+            assigned = assigned_harness_worker(session.context_state) or ""
+    return select_harness_worker(
+        run.harness_session_id,
+        assigned_worker=assigned or None,
+    )
 
 
 async def _get_harness_http_session() -> aiohttp.ClientSession:
@@ -1088,7 +1111,7 @@ def _response_text(output: list[dict], item_type: str) -> str:
     return text
 
 
-def _connection_for_run(request: Request, user, run: AgentRunModel) -> dict:
+def connection_for_run(request: Request, user, run: AgentRunModel) -> dict:
     connections = request.app.state.config.TERMINAL_SERVER_CONNECTIONS or []
     group_ids = {group.id for group in Groups.get_groups_by_member_id(user.id)}
     accessible = [
@@ -1511,25 +1534,33 @@ async def cleanup_harness_run_relay_resources(*, request: Request, run_id: str) 
     user = await asyncio.to_thread(Users.get_user_by_id, run.user_id)
     if user is None:
         return False
-    connection = _connection_for_run(request, user, run)
-    direct_route = await resolve_agent_runtime_route(
-        connection,
-        user_id=user.id,
-        context_id=_terminal_context_for_run(run),
-        policy_id=str(
-            _as_dict(connection.get("config")).get("agent_policy_id")
-            or AGENT_TERMINAL_POLICY_ID
-            or "default"
-        ),
-    )
-    if direct_route is not None:
-        base_url, route_key = direct_route
-        headers = _connection_headers(
-            request, user, run, connection, authorization_key=route_key
-        )
+    shared_worker = await _harness_worker_for_run(run)
+    if shared_worker:
+        base_url = shared_worker
+        try:
+            headers = harness_worker_headers()
+        except HarnessPoolConfigurationError as error:
+            raise HarnessRuntimeError(str(error)) from error
     else:
-        base_url = agent_terminal_base_url(connection)
-        headers = _connection_headers(request, user, run, connection)
+        connection = connection_for_run(request, user, run)
+        direct_route = await resolve_agent_runtime_route(
+            connection,
+            user_id=user.id,
+            context_id=_terminal_context_for_run(run),
+            policy_id=str(
+                _as_dict(connection.get("config")).get("agent_policy_id")
+                or AGENT_TERMINAL_POLICY_ID
+                or "default"
+            ),
+        )
+        if direct_route is not None:
+            base_url, route_key = direct_route
+            headers = _connection_headers(
+                request, user, run, connection, authorization_key=route_key
+            )
+        else:
+            base_url = agent_terminal_base_url(connection)
+            headers = _connection_headers(request, user, run, connection)
     async with HarnessClient(base_url, headers) as client:
         await _unset_harness_run_relay_resources(
             client,
@@ -1628,8 +1659,6 @@ class HarnessRunExecutor:
         capability = {
             "token": internal_runtime_token(),
             "runId": self.run.id,
-            "userId": self.user.id,
-            "sessionId": self.run.harness_session_id,
             **({"endpoint": endpoint} if endpoint else {}),
         }
         definitions: list[dict[str, Any]] = []
@@ -3852,30 +3881,34 @@ async def execute_harness_run(
     metadata: dict,
 ) -> dict:
     form_data = _as_dict(payload.get("form_data"))
-    # Authentication registers container startup before returning. Await that
-    # exact task in the dispatcher, keeping UI acceptance fast and preventing
-    # a second per-user route/provision attempt.
-    await await_agent_runtime_warmup(user)
-    connection = _connection_for_run(request, user, run)
-    await ensure_agent_terminal_policy(connection)
-    direct_route = await resolve_agent_runtime_route(
-        connection,
-        user_id=user.id,
-        context_id=_terminal_context_for_run(run),
-        policy_id=str(
-            _as_dict(connection.get("config")).get("agent_policy_id")
-            or AGENT_TERMINAL_POLICY_ID
-            or "default"
-        ),
-    )
-    if direct_route is not None:
-        base_url, route_key = direct_route
-        headers = _connection_headers(
-            request, user, run, connection, authorization_key=route_key
-        )
+    connection = connection_for_run(request, user, run)
+    shared_worker = await _harness_worker_for_run(run)
+    if shared_worker:
+        base_url = shared_worker
+        try:
+            headers = harness_worker_headers()
+        except HarnessPoolConfigurationError as error:
+            raise HarnessRuntimeError(str(error)) from error
     else:
-        base_url = agent_terminal_base_url(connection)
-        headers = _connection_headers(request, user, run, connection)
+        await ensure_agent_terminal_policy(connection)
+        direct_route = await resolve_agent_runtime_route(
+            connection,
+            user_id=user.id,
+            context_id=_terminal_context_for_run(run),
+            policy_id=str(
+                _as_dict(connection.get("config")).get("agent_policy_id")
+                or AGENT_TERMINAL_POLICY_ID
+                or "default"
+            ),
+        )
+        if direct_route is not None:
+            base_url, route_key = direct_route
+            headers = _connection_headers(
+                request, user, run, connection, authorization_key=route_key
+            )
+        else:
+            base_url = agent_terminal_base_url(connection)
+            headers = _connection_headers(request, user, run, connection)
     relay_token = getattr(getattr(request.state, "token", None), "credentials", None)
     if not relay_token:
         raise HarnessRuntimeError("Wanglab Harness relay identity is unavailable")
@@ -3939,25 +3972,33 @@ async def respond_harness_interaction(
     """Send a user-approved response to one pending Harness interaction."""
     if run.user_id != user.id:
         raise HarnessRuntimeError("Harness interaction was not found")
-    connection = _connection_for_run(request, user, run)
-    await ensure_agent_terminal_policy(connection)
-    direct_route = await resolve_agent_runtime_route(
-        connection,
-        user_id=user.id,
-        context_id=_terminal_context_for_run(run),
-        policy_id=str(
-            _as_dict(connection.get("config")).get("agent_policy_id")
-            or AGENT_TERMINAL_POLICY_ID
-            or "default"
-        ),
-    )
-    if direct_route is not None:
-        base_url, route_key = direct_route
-        headers = _connection_headers(
-            request, user, run, connection, authorization_key=route_key
-        )
+    connection = connection_for_run(request, user, run)
+    shared_worker = await _harness_worker_for_run(run)
+    if shared_worker:
+        base_url = shared_worker
+        try:
+            headers = harness_worker_headers()
+        except HarnessPoolConfigurationError as error:
+            raise HarnessRuntimeError(str(error)) from error
     else:
-        base_url = agent_terminal_base_url(connection)
-        headers = _connection_headers(request, user, run, connection)
+        await ensure_agent_terminal_policy(connection)
+        direct_route = await resolve_agent_runtime_route(
+            connection,
+            user_id=user.id,
+            context_id=_terminal_context_for_run(run),
+            policy_id=str(
+                _as_dict(connection.get("config")).get("agent_policy_id")
+                or AGENT_TERMINAL_POLICY_ID
+                or "default"
+            ),
+        )
+        if direct_route is not None:
+            base_url, route_key = direct_route
+            headers = _connection_headers(
+                request, user, run, connection, authorization_key=route_key
+            )
+        else:
+            base_url = agent_terminal_base_url(connection)
+            headers = _connection_headers(request, user, run, connection)
     async with HarnessClient(base_url, headers) as client:
         return await client.respond(rpc_id, value)

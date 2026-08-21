@@ -746,22 +746,21 @@ AGENT_RUNTIME_LOCAL_DISPATCH = (
 )
 try:
     AGENT_RUNTIME_LOCAL_CONCURRENCY = max(
-        1, int(os.environ.get("AGENT_RUNTIME_LOCAL_CONCURRENCY", "4"))
+        1, int(os.environ.get("AGENT_RUNTIME_LOCAL_CONCURRENCY", "64"))
     )
 except (TypeError, ValueError):
-    AGENT_RUNTIME_LOCAL_CONCURRENCY = 4
+    AGENT_RUNTIME_LOCAL_CONCURRENCY = 64
 
 AGENT_RUNTIME_WORKER = (
     os.environ.get("AGENT_RUNTIME_WORKER", "true").lower()
     in {"1", "true", "yes", "on"}
 )
 
-# Provision the user's isolated WangH container as soon as the authenticated
-# session is established.  The task is best-effort and deduplicated in
-# ``utils.agent_warmup``; disabling it is useful for installations that do not
-# expose the Terminal backend to the WebUI process.
+# Optional compatibility warmup for deployments that intentionally provision
+# an executor at authentication time. WangH leaves this disabled: ordinary
+# login and chat use the shared DSH pool and create no user container.
 AGENT_RUNTIME_PREWARM_ON_AUTH = (
-    os.environ.get("AGENT_RUNTIME_PREWARM_ON_AUTH", "true").lower()
+    os.environ.get("AGENT_RUNTIME_PREWARM_ON_AUTH", "false").lower()
     in {"1", "true", "yes", "on"}
 )
 try:
@@ -789,6 +788,18 @@ AGENT_HARNESS_GATEWAY_URL = os.environ.get(
 AGENT_HARNESS_PUBLIC_GATEWAY_URL = os.environ.get(
     "AGENT_HARNESS_PUBLIC_GATEWAY_URL", AGENT_HARNESS_GATEWAY_URL
 ).rstrip("/")
+# Optional shared, always-hot DSH gateway.  When unset, legacy deployments keep
+# resolving DSH through the per-user Agent route.  Candidate/production profiles
+# can migrate independently without changing the public WebUI contract.
+AGENT_HARNESS_DSH_URL = os.environ.get("AGENT_HARNESS_DSH_URL", "").rstrip("/")
+AGENT_HARNESS_DSH_URLS = tuple(
+    value.rstrip("/")
+    for value in os.environ.get("AGENT_HARNESS_DSH_URLS", "").split(",")
+    if value.strip()
+)
+if not AGENT_HARNESS_DSH_URLS and AGENT_HARNESS_DSH_URL:
+    AGENT_HARNESS_DSH_URLS = (AGENT_HARNESS_DSH_URL,)
+AGENT_HARNESS_DSH_KEY = os.environ.get("AGENT_HARNESS_DSH_KEY", "")
 AGENT_HARNESS_SEARCH_MODEL_ID = (
     os.environ.get("AGENT_HARNESS_SEARCH_MODEL_ID", "deepseek-v4-flash").strip()
     or None

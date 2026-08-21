@@ -25,9 +25,9 @@
   - img
   - text: workspace
   - img
-- button "Standard mode":
+- button "Create":
   - img
-  - text: Standard mode
+  - text: Create
   - img
 - textbox "Describe what you want to build"
 - button "Commands":

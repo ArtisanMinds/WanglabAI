@@ -189,8 +189,6 @@ export interface SessionToolDefinition {
   executor?: {
     token: string
     runId: string
-    userId: string
-    sessionId: string
     toolId?: string
     endpoint?: string
   }

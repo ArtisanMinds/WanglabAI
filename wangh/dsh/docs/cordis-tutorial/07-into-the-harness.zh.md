@@ -74,7 +74,7 @@ export function apply(ctx: Context) {
 ## 组合并运行
 
 ```yaml
-- name: '@deepseek-ai/dsh-system-prompt'
+- name: '@wanglab-ai/wangh-system-prompt'
 - name: '@deepseek-ai/dsh-tools'
 - name: './tool-logger.ts'
 - name: './greet-tool.ts'

@@ -84,9 +84,7 @@ export function AgentPresetSeat({ load, select, introduced, useAgentPresetSeat, 
     ? css.modeMinimal
     : mode === 'standard'
       ? css.modeStandard
-      : mode === 'creator'
-        ? css.modeCreator
-        : undefined
+      : undefined
   const ready = state.options.length > 0 && state.current !== ''
 
   // The introduce cue: the pick was staged from another screen (the settings

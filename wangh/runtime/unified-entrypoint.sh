@@ -2,13 +2,13 @@
 set -Eeuo pipefail
 
 # One image serves the WanglabAI control plane, the Terminals orchestrator,
-# and isolated DSH agents. A role starts only the processes it owns. The
+# and isolated Harness executors. A role starts only the processes it owns. The
 # `all` role co-locates WebUI and Terminals to remove an avoidable service hop;
-# user Agent runtimes are still separate containers with private state,
-# workspace mounts, cgroups, and API keys.
+# user executors are still separate containers with private workspace mounts,
+# cgroups, and API keys. DSH workers are shared, always-hot services.
 ROLE="${WANGLAB_ROLE:-webui}"
 
-if [[ "$ROLE" == "agent" ]]; then
+if [[ "$ROLE" == "agent" || "$ROLE" == "executor" || "$ROLE" == "dsh-worker" ]]; then
     exec /app/dsh-entrypoint.sh "$@"
 fi
 
@@ -28,7 +28,7 @@ if [[ "$ROLE" == "terminals" ]]; then
 fi
 
 if [[ "$ROLE" != "webui" && "$ROLE" != "all" ]]; then
-    echo "WANGLAB_ROLE must be webui, agent, terminals, or all" >&2
+    echo "WANGLAB_ROLE must be webui, all, terminals, agent, executor, or dsh-worker" >&2
     exit 64
 fi
 

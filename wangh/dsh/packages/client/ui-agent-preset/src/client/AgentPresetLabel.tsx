@@ -64,9 +64,7 @@ export function AgentPresetLabel({
     ? css.modeMinimal
     : mode === 'standard'
       ? css.modeStandard
-      : mode === 'creator'
-        ? css.modeCreator
-        : undefined
+      : undefined
   return (
     <span
       className={`${css.label}${modeClass === undefined ? '' : ` ${modeClass}`}`}

@@ -11,6 +11,13 @@ COMPOSE_FILE="$SCRIPT_DIR/compose.yaml"
 ENV_FILE="${CANDIDATE_ENV_FILE:-$SCRIPT_DIR/.env}"
 PROJECT="wanglabai-candidate"
 WEBUI_CONTAINER="wanglabai-candidate-webui"
+DSH_SERVICES=(dsh-worker-1 dsh-worker-2 dsh-worker-3 dsh-worker-4)
+DSH_CONTAINERS=(
+  wanglabai-candidate-dsh-worker-1
+  wanglabai-candidate-dsh-worker-2
+  wanglabai-candidate-dsh-worker-3
+  wanglabai-candidate-dsh-worker-4
+)
 REFRESH_ALL=false
 DRY_RUN=false
 
@@ -23,10 +30,10 @@ usage() {
   cat <<'EOF'
 Usage: rollout.sh [--env-file FILE] [--refresh-all] [--dry-run]
 
-Updates only wanglabai-candidate/webui, synchronizes the candidate Terminal
-policy image, and refreshes matching idle Agent containers without resetting
-HOME, DSH state, or workspace data. --refresh-all also stops active candidate
-Agent containers; use it only during an announced candidate maintenance window.
+Updates only the candidate's four shared DSH workers and WebUI, synchronizes the
+candidate executor policy image, and refreshes matching idle executors without
+resetting user HOME or workspace data. --refresh-all also stops active candidate
+executors; use it only during an announced candidate maintenance window.
 EOF
 }
 
@@ -86,7 +93,14 @@ def check(condition, message):
 
 check(data.get("name") == "wanglabai-candidate", "unexpected Compose project")
 services = data.get("services") or {}
-check(set(services) == {"postgres", "redis", "webui"}, "unexpected service set")
+check(
+    set(services)
+    == {
+        "postgres", "redis", "dsh-worker-1", "dsh-worker-2",
+        "dsh-worker-3", "dsh-worker-4", "webui",
+    },
+    "unexpected service set",
+)
 webui = services["webui"]
 check(
     webui.get("container_name") == "wanglabai-candidate-webui",
@@ -98,12 +112,45 @@ port = ports[0]
 check(str(port.get("published")) == "9876", "candidate host port must be 9876")
 check(str(port.get("target")) == "8080", "candidate container port must be 8080")
 check(port.get("host_ip") == "127.0.0.1", "candidate port must bind loopback")
+for name in ("dsh-worker-1", "dsh-worker-2", "dsh-worker-3", "dsh-worker-4"):
+    worker = services[name]
+    suffix = name.rsplit("-", 1)[-1]
+    check(
+        worker.get("container_name") == f"wanglabai-candidate-dsh-worker-{suffix}",
+        f"unexpected {name} container",
+    )
+    check(not worker.get("ports"), f"{name} must not publish a host port")
+    worker_environment = worker.get("environment") or {}
+    check(worker_environment.get("WANGLAB_ROLE") == "dsh-worker", f"{name} role mismatch")
+    check(bool(worker_environment.get("AGENT_HARNESS_DSH_KEY")), f"{name} key is missing")
+    check(
+        worker_environment.get("AGENT_RUNTIME_SECRET")
+        == (webui.get("environment") or {}).get("AGENT_RUNTIME_SECRET"),
+        f"{name} runtime secret mismatch",
+    )
 volumes = data.get("volumes") or {}
 check(volumes, "candidate volumes are missing")
 for name, value in volumes.items():
     external_name = (value or {}).get("name", name)
     check(external_name.startswith("wanglabai-candidate-"), f"unsafe volume {external_name}")
 environment = webui.get("environment") or {}
+check(
+    environment.get("AGENT_HARNESS_DSH_URLS")
+    == (
+        "http://dsh-worker-1:8000,http://dsh-worker-2:8000,"
+        "http://dsh-worker-3:8000,http://dsh-worker-4:8000"
+    ),
+    "candidate shared DSH pool mismatch",
+)
+check(bool(environment.get("AGENT_HARNESS_DSH_KEY")), "candidate shared DSH key is missing")
+check(
+    str(environment.get("AGENT_RUNTIME_PREWARM_ON_AUTH")).lower() == "false",
+    "candidate must not provision executors during authentication",
+)
+check(
+    int(environment.get("AGENT_RUNTIME_LOCAL_CONCURRENCY") or 0) >= 64,
+    "candidate local Agent concurrency must be at least 64",
+)
 check(
     environment.get("TERMINALS_INSTANCE_NAMESPACE") == "wanglabai-candidate",
     "candidate Terminal namespace invariant failed",
@@ -124,15 +171,26 @@ webui = data["services"]["webui"]
 environment = webui.get("environment") or {}
 print(webui.get("image") or "")
 print(environment.get("AGENT_TERMINAL_IMAGE") or "")
+print(data["services"]["dsh-worker-1"].get("image") or "")
+print(data["services"]["dsh-worker-2"].get("image") or "")
+print(data["services"]["dsh-worker-3"].get("image") or "")
+print(data["services"]["dsh-worker-4"].get("image") or "")
 ' <<<"$resolved_config"
 )
 unset resolved_config
 
 webui_image="${image_refs[0]:-}"
 agent_image="${image_refs[1]:-}"
-[[ -n "$webui_image" && -n "$agent_image" ]] || die "candidate image is not configured"
-[[ "$webui_image" == "$agent_image" ]] \
-  || die "candidate WebUI and Agent images must be the same immutable build"
+dsh_worker_1_image="${image_refs[2]:-}"
+dsh_worker_2_image="${image_refs[3]:-}"
+dsh_worker_3_image="${image_refs[4]:-}"
+dsh_worker_4_image="${image_refs[5]:-}"
+[[ -n "$webui_image" && -n "$agent_image" && -n "$dsh_worker_1_image" && -n "$dsh_worker_2_image" && -n "$dsh_worker_3_image" && -n "$dsh_worker_4_image" ]] \
+  || die "candidate image is not configured"
+for image in "$agent_image" "$dsh_worker_1_image" "$dsh_worker_2_image" "$dsh_worker_3_image" "$dsh_worker_4_image"; do
+  [[ "$webui_image" == "$image" ]] \
+    || die "candidate WebUI, DSH workers, and executor must use the same immutable build"
+done
 [[ "$webui_image" != "wanglabai:0.5.10" ]] || die "refusing the production image"
 docker image inspect "$webui_image" >/dev/null 2>&1 \
   || die "candidate image is not present locally: $webui_image"
@@ -159,16 +217,34 @@ if [[ "$DRY_RUN" == true ]]; then
   exit 0
 fi
 
-"${compose[@]}" up -d --no-deps webui
+wait_healthy() {
+  local container="$1"
+  local label="$2"
+  local health=""
+  for _attempt in $(seq 1 60); do
+    health="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$container" 2>/dev/null || true)"
+    [[ "$health" == "healthy" ]] && return 0
+    [[ "$health" != "unhealthy" ]] || die "$label became unhealthy"
+    sleep 2
+  done
+  die "$label did not become healthy"
+}
 
-for _attempt in $(seq 1 60); do
-  health="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$WEBUI_CONTAINER" 2>/dev/null || true)"
-  [[ "$health" == "healthy" ]] && break
-  [[ "$health" != "unhealthy" ]] || die "candidate WebUI became unhealthy"
-  sleep 2
+# Bring up the shared hot pool before switching WebUI traffic to it. Updating
+# one worker at a time keeps the remaining state shards available.
+for index in "${!DSH_SERVICES[@]}"; do
+  service="${DSH_SERVICES[$index]}"
+  container="${DSH_CONTAINERS[$index]}"
+  "${compose[@]}" up -d --no-deps "$service"
+  wait_healthy "$container" "candidate $service"
+  [[ "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}/{{index .Config.Labels "com.docker.compose.service"}}' "$container")" == "$PROJECT/$service" ]] \
+    || die "candidate $service ownership check failed"
+  [[ "$(docker inspect -f '{{.Image}}' "$container")" == "$(docker image inspect -f '{{.Id}}' "$webui_image")" ]] \
+    || die "candidate $service is not running the requested image"
 done
-[[ "$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$WEBUI_CONTAINER")" == "healthy" ]] \
-  || die "candidate WebUI did not become healthy"
+
+"${compose[@]}" up -d --no-deps webui
+wait_healthy "$WEBUI_CONTAINER" "candidate WebUI"
 [[ "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}/{{index .Config.Labels "com.docker.compose.service"}}' "$WEBUI_CONTAINER")" == "$PROJECT/webui" ]] \
   || die "candidate container ownership check failed"
 [[ "$(docker inspect -f '{{.Image}}' "$WEBUI_CONTAINER")" == "$(docker image inspect -f '{{.Id}}' "$webui_image")" ]] \

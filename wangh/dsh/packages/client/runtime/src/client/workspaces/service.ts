@@ -252,15 +252,11 @@ export class WorkspaceRuntime implements IWorkspaces {
    * @returns the created directory's absolute path.
    */
   async createDirectory(path: string, name: string, sessionId?: SessionId): Promise<string> {
-    const owner = sessionId ?? this.sessions.list.getSnapshot().current
-    if (owner === undefined) {
-      throw new DirectoryBrowseError({
-        code: 'session-not-found',
-        message: 'a current Wanglab conversation is required to create a folder',
-        details: { sessionId: 'none' as SessionId },
-      })
-    }
-    const response = await this.api.host.createDirectory({ sessionId: owner, path, name }, undefined)
+    const response = await this.api.host.createDirectory({
+      ...(sessionId === undefined ? {} : { sessionId }),
+      path,
+      name,
+    }, undefined)
     if (!response.result.ok) throw new DirectoryBrowseError(response.result.error)
     return response.result.value.path
   }

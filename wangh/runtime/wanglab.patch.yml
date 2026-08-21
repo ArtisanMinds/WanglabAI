@@ -1,6 +1,26 @@
+- id: api-gateway
+  config:
+    # Workers stay hot; only durable, currently idle Session objects retire.
+    liveAgentIdleTimeoutMinutes: !!js Number(process.env.WANGLAB_DSH_AGENT_IDLE_TIMEOUT_MINUTES || 10)
+    liveAgentReapIntervalSeconds: !!js Number(process.env.WANGLAB_DSH_AGENT_REAP_INTERVAL_SECONDS || 30)
+
 - id: agent-presets
   config:
     default: standard
+
+# The production candidate serves immutable DSH assets.  HMR is only useful
+# for a local source watcher and otherwise polls a route that the authenticated
+# WangH surface deliberately does not expose.  Message feedback is not part of
+# the Wanglab conversation contract; disabling both faces also removes the
+# orphaned "Annotating" controls and their storage RPCs.
+- id: client-hmr
+  disabled: true
+
+- id: message-feedback
+  disabled: true
+
+- id: ui-message-feedback
+  disabled: true
 
 # A first-prompt title request is a second provider call before the user's
 # answer can be delivered.  Wanglab persists the deterministic DSH fallback
@@ -13,6 +33,22 @@
 - id: jobs
   config:
     maxConcurrentJobsPerOwner: !!js Math.max(1, Number(process.env.AGENT_MAX_CONCURRENT_JOBS_PER_USER || 1))
+
+- id: fs-sandbox
+  name: '@deepseek-ai/dsh-fs-sandbox'
+  disabled: !!js process.env.WANGLAB_ROLE === 'dsh-worker'
+
+- id: wanglab-executor-fs
+  name: '/opt/wangh/wanglab-executor-fs.mjs'
+  disabled: !!js process.env.WANGLAB_ROLE !== 'dsh-worker'
+
+- id: subprocess
+  name: '@deepseek-ai/dsh-subprocess-local'
+  disabled: !!js process.env.WANGLAB_ROLE === 'dsh-worker'
+
+- id: wanglab-executor-subprocess
+  name: '/opt/wangh/wanglab-executor-subprocess.mjs'
+  disabled: !!js process.env.WANGLAB_ROLE !== 'dsh-worker'
 
 - id: web-search-deepseek
   name: '@deepseek-ai/dsh-web-search-deepseek'

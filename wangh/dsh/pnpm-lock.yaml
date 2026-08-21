@@ -393,9 +393,6 @@ importers:
       '@deepseek-ai/dsh-subprocess':
         specifier: workspace:^
         version: link:../../packages/subprocess/subprocess
-      '@deepseek-ai/dsh-system-prompt':
-        specifier: workspace:^
-        version: link:../../packages/core/system-prompt
       '@deepseek-ai/dsh-terminal':
         specifier: workspace:^
         version: link:../../packages/terminal/terminal
@@ -498,6 +495,9 @@ importers:
       '@deepseek-ai/schemastery':
         specifier: link:../../vendor/schemastery
         version: link:../../vendor/schemastery
+      '@wanglab-ai/wangh-system-prompt':
+        specifier: workspace:^
+        version: link:../../packages/core/system-prompt
       commander:
         specifier: ^15.0.0
         version: 15.0.0
@@ -820,9 +820,6 @@ importers:
       '@deepseek-ai/dsh-subprocess-local':
         specifier: workspace:*
         version: link:../packages/subprocess/subprocess-local
-      '@deepseek-ai/dsh-system-prompt':
-        specifier: workspace:*
-        version: link:../packages/core/system-prompt
       '@deepseek-ai/dsh-terminal':
         specifier: workspace:*
         version: link:../packages/terminal/terminal
@@ -922,6 +919,9 @@ importers:
       '@deepseek-ai/dsh-workflow-worker-thread':
         specifier: workspace:*
         version: link:../packages/workflow/workflow-worker-thread
+      '@wanglab-ai/wangh-system-prompt':
+        specifier: workspace:*
+        version: link:../packages/core/system-prompt
 
   native/landlock-run:
     devDependencies:
@@ -1144,12 +1144,12 @@ importers:
       '@deepseek-ai/dsh-launch-environment':
         specifier: workspace:^
         version: link:../../util/launch-environment
-      '@deepseek-ai/dsh-system-prompt':
-        specifier: workspace:^
-        version: link:../../core/system-prompt
       '@types/js-yaml':
         specifier: ^4.0.9
         version: 4.0.9
+      '@wanglab-ai/wangh-system-prompt':
+        specifier: workspace:^
+        version: link:../../core/system-prompt
 
   packages/boot/cmdline:
     devDependencies:
@@ -1336,9 +1336,6 @@ importers:
       '@deepseek-ai/dsh-subprocess-local':
         specifier: workspace:^
         version: link:../../subprocess/subprocess-local
-      '@deepseek-ai/dsh-system-prompt':
-        specifier: workspace:^
-        version: link:../../core/system-prompt
       '@deepseek-ai/dsh-token-meter':
         specifier: workspace:^
         version: link:../../llm/token-meter
@@ -1414,6 +1411,9 @@ importers:
       '@deepseek-ai/dsh-workflow-worker-thread':
         specifier: workspace:^
         version: link:../../workflow/workflow-worker-thread
+      '@wanglab-ai/wangh-system-prompt':
+        specifier: workspace:^
+        version: link:../../core/system-prompt
     devDependencies:
       '@deepseek-ai/cordis':
         specifier: workspace:^
@@ -1681,7 +1681,7 @@ importers:
       '@deepseek-ai/dsh-shell-env':
         specifier: workspace:^
         version: link:../../shell/shell-env
-      '@deepseek-ai/dsh-system-prompt':
+      '@wanglab-ai/wangh-system-prompt':
         specifier: workspace:^
         version: link:../../core/system-prompt
 
@@ -2174,12 +2174,12 @@ importers:
       '@deepseek-ai/dsh-invariants':
         specifier: workspace:^
         version: link:../../runtime-diagnostics/invariants
-      '@deepseek-ai/dsh-system-prompt':
-        specifier: workspace:^
-        version: link:../../core/system-prompt
       '@types/react':
         specifier: ~18.3.1
         version: 18.3.31
+      '@wanglab-ai/wangh-system-prompt':
+        specifier: workspace:^
+        version: link:../../core/system-prompt
       react:
         specifier: ^18.2.0
         version: 18.3.1
@@ -3282,9 +3282,6 @@ importers:
       '@deepseek-ai/dsh-invariants':
         specifier: workspace:^
         version: link:../../runtime-diagnostics/invariants
-      '@deepseek-ai/dsh-system-prompt':
-        specifier: workspace:^
-        version: link:../../core/system-prompt
       '@deepseek-ai/dsh-tools':
         specifier: workspace:^
         version: link:../../core/tools
@@ -3294,6 +3291,9 @@ importers:
       '@types/react':
         specifier: ~18.3.1
         version: 18.3.31
+      '@wanglab-ai/wangh-system-prompt':
+        specifier: workspace:^
+        version: link:../../core/system-prompt
       react:
         specifier: ^18.2.0
         version: 18.3.1
@@ -3635,15 +3635,15 @@ importers:
       '@deepseek-ai/dsh-session':
         specifier: workspace:^
         version: link:../../core/session
-      '@deepseek-ai/dsh-system-prompt':
-        specifier: workspace:^
-        version: link:../../core/system-prompt
       '@deepseek-ai/dsh-tool-fs':
         specifier: workspace:^
         version: link:../../fs/tool-fs
       '@deepseek-ai/dsh-tools':
         specifier: workspace:^
         version: link:../../core/tools
+      '@wanglab-ai/wangh-system-prompt':
+        specifier: workspace:^
+        version: link:../../core/system-prompt
 
   packages/context/file-reference:
     dependencies:
@@ -3682,12 +3682,12 @@ importers:
       '@deepseek-ai/dsh-invariants':
         specifier: workspace:^
         version: link:../../runtime-diagnostics/invariants
-      '@deepseek-ai/dsh-system-prompt':
-        specifier: workspace:^
-        version: link:../../core/system-prompt
       '@deepseek-ai/dsh-tools':
         specifier: workspace:^
         version: link:../../core/tools
+      '@wanglab-ai/wangh-system-prompt':
+        specifier: workspace:^
+        version: link:../../core/system-prompt
 
   packages/context/session-reference:
     dependencies:
@@ -3756,12 +3756,12 @@ importers:
       '@deepseek-ai/dsh-session':
         specifier: workspace:^
         version: link:../../core/session
-      '@deepseek-ai/dsh-system-prompt':
-        specifier: workspace:^
-        version: link:../../core/system-prompt
       '@deepseek-ai/dsh-tools':
         specifier: workspace:^
         version: link:../../core/tools
+      '@wanglab-ai/wangh-system-prompt':
+        specifier: workspace:^
+        version: link:../../core/system-prompt
 
   packages/context/tmux-context:
     dependencies:
@@ -3787,7 +3787,7 @@ importers:
       '@deepseek-ai/dsh-shell':
         specifier: workspace:^
         version: link:../../shell/shell
-      '@deepseek-ai/dsh-system-prompt':
+      '@wanglab-ai/wangh-system-prompt':
         specifier: workspace:^
         version: link:../../core/system-prompt
 
@@ -3808,15 +3808,15 @@ importers:
       '@deepseek-ai/dsh-session':
         specifier: workspace:^
         version: link:../session
-      '@deepseek-ai/dsh-system-prompt':
-        specifier: workspace:^
-        version: link:../system-prompt
       '@deepseek-ai/dsh-typert-protocol':
         specifier: workspace:^
         version: link:../../typert/protocol
       '@deepseek-ai/dsh-typert-registry':
         specifier: workspace:^
         version: link:../../typert/registry
+      '@wanglab-ai/wangh-system-prompt':
+        specifier: workspace:^
+        version: link:../system-prompt
 
   packages/core/agent-default-model:
     dependencies:
@@ -3873,12 +3873,12 @@ importers:
       '@deepseek-ai/dsh-settings':
         specifier: workspace:^
         version: link:../../settings/settings
-      '@deepseek-ai/dsh-system-prompt':
-        specifier: workspace:^
-        version: link:../system-prompt
       '@deepseek-ai/dsh-tools':
         specifier: workspace:^
         version: link:../tools
+      '@wanglab-ai/wangh-system-prompt':
+        specifier: workspace:^
+        version: link:../system-prompt
 
   packages/core/agent-tool-presentation:
     dependencies:
@@ -3904,12 +3904,12 @@ importers:
       '@deepseek-ai/dsh-session':
         specifier: workspace:^
         version: link:../session
-      '@deepseek-ai/dsh-system-prompt':
-        specifier: workspace:^
-        version: link:../system-prompt
       '@deepseek-ai/dsh-tools':
         specifier: workspace:^
         version: link:../tools
+      '@wanglab-ai/wangh-system-prompt':
+        specifier: workspace:^
+        version: link:../system-prompt
 
   packages/core/scope:
     devDependencies:
@@ -3990,12 +3990,12 @@ importers:
       '@deepseek-ai/dsh-session':
         specifier: workspace:^
         version: link:../session
-      '@deepseek-ai/dsh-system-prompt':
-        specifier: workspace:^
-        version: link:../system-prompt
       '@deepseek-ai/dsh-user-approval':
         specifier: workspace:^
         version: link:../../interaction/user-approval
+      '@wanglab-ai/wangh-system-prompt':
+        specifier: workspace:^
+        version: link:../system-prompt
 
   packages/credentials/credentials:
     devDependencies:
@@ -4144,12 +4144,12 @@ importers:
       '@deepseek-ai/dsh-session-query-sqlite':
         specifier: workspace:^
         version: link:../../session-query/session-query-sqlite
-      '@deepseek-ai/dsh-system-prompt':
-        specifier: workspace:^
-        version: link:../../core/system-prompt
       '@deepseek-ai/dsh-tools':
         specifier: workspace:^
         version: link:../../core/tools
+      '@wanglab-ai/wangh-system-prompt':
+        specifier: workspace:^
+        version: link:../../core/system-prompt
 
   packages/examples/agent-spine-demo:
     dependencies:
@@ -4238,9 +4238,6 @@ importers:
       '@deepseek-ai/dsh-subprocess-local':
         specifier: workspace:^
         version: link:../../subprocess/subprocess-local
-      '@deepseek-ai/dsh-system-prompt':
-        specifier: workspace:^
-        version: link:../../core/system-prompt
       '@deepseek-ai/dsh-tool-bash':
         specifier: workspace:^
         version: link:../../shell/tool-bash
@@ -4262,6 +4259,9 @@ importers:
       '@deepseek-ai/node-addon-landlock-run':
         specifier: workspace:^
         version: link:../../../native/landlock-run/packages/entry
+      '@wanglab-ai/wangh-system-prompt':
+        specifier: workspace:^
+        version: link:../../core/system-prompt
 
   packages/examples/jsonrpc-demo:
     dependencies:
@@ -4370,15 +4370,15 @@ importers:
       '@deepseek-ai/dsh-subagent-spawn-in-process':
         specifier: workspace:^
         version: link:../../subagent/subagent-spawn-in-process
-      '@deepseek-ai/dsh-system-prompt':
-        specifier: workspace:^
-        version: link:../../core/system-prompt
       '@deepseek-ai/dsh-tool-subagent-control':
         specifier: workspace:^
         version: link:../../subagent/tool-subagent-control
       '@deepseek-ai/dsh-tools':
         specifier: workspace:^
         version: link:../../core/tools
+      '@wanglab-ai/wangh-system-prompt':
+        specifier: workspace:^
+        version: link:../../core/system-prompt
 
   packages/extensions/cordis-client-runner:
     devDependencies:
@@ -4479,12 +4479,12 @@ importers:
       '@deepseek-ai/dsh-session':
         specifier: workspace:^
         version: link:../../core/session
-      '@deepseek-ai/dsh-system-prompt':
-        specifier: workspace:^
-        version: link:../../core/system-prompt
       '@deepseek-ai/dsh-tools':
         specifier: workspace:^
         version: link:../../core/tools
+      '@wanglab-ai/wangh-system-prompt':
+        specifier: workspace:^
+        version: link:../../core/system-prompt
 
   packages/extensions/ui-cordis:
     devDependencies:
@@ -4740,15 +4740,15 @@ importers:
       '@deepseek-ai/dsh-session':
         specifier: workspace:^
         version: link:../../core/session
-      '@deepseek-ai/dsh-system-prompt':
-        specifier: workspace:^
-        version: link:../../core/system-prompt
       '@deepseek-ai/dsh-tools':
         specifier: workspace:^
         version: link:../../core/tools
       '@deepseek-ai/dsh-user-approval':
         specifier: workspace:^
         version: link:../../interaction/user-approval
+      '@wanglab-ai/wangh-system-prompt':
+        specifier: workspace:^
+        version: link:../../core/system-prompt
 
   packages/fs/tool-fs-search:
     dependencies:
@@ -4786,15 +4786,15 @@ importers:
       '@deepseek-ai/dsh-subprocess-local':
         specifier: workspace:^
         version: link:../../subprocess/subprocess-local
-      '@deepseek-ai/dsh-system-prompt':
-        specifier: workspace:^
-        version: link:../../core/system-prompt
       '@deepseek-ai/dsh-timeout':
         specifier: workspace:^
         version: link:../../util/timeout
       '@deepseek-ai/dsh-tools':
         specifier: workspace:^
         version: link:../../core/tools
+      '@wanglab-ai/wangh-system-prompt':
+        specifier: workspace:^
+        version: link:../../core/system-prompt
 
   packages/fs/tool-str-replace-editor:
     dependencies:
@@ -4835,12 +4835,12 @@ importers:
       '@deepseek-ai/dsh-session':
         specifier: workspace:^
         version: link:../../core/session
-      '@deepseek-ai/dsh-system-prompt':
-        specifier: workspace:^
-        version: link:../../core/system-prompt
       '@deepseek-ai/dsh-tools':
         specifier: workspace:^
         version: link:../../core/tools
+      '@wanglab-ai/wangh-system-prompt':
+        specifier: workspace:^
+        version: link:../../core/system-prompt
 
   packages/goal/command-goal:
     devDependencies:
@@ -4935,12 +4935,12 @@ importers:
       '@deepseek-ai/dsh-session':
         specifier: workspace:^
         version: link:../../core/session
-      '@deepseek-ai/dsh-system-prompt':
-        specifier: workspace:^
-        version: link:../../core/system-prompt
       '@deepseek-ai/dsh-tools':
         specifier: workspace:^
         version: link:../../core/tools
+      '@wanglab-ai/wangh-system-prompt':
+        specifier: workspace:^
+        version: link:../../core/system-prompt
 
   packages/goal/tool-goal:
     dependencies:
@@ -4969,12 +4969,12 @@ importers:
       '@deepseek-ai/dsh-session':
         specifier: workspace:^
         version: link:../../core/session
-      '@deepseek-ai/dsh-system-prompt':
-        specifier: workspace:^
-        version: link:../../core/system-prompt
       '@deepseek-ai/dsh-tools':
         specifier: workspace:^
         version: link:../../core/tools
+      '@wanglab-ai/wangh-system-prompt':
+        specifier: workspace:^
+        version: link:../../core/system-prompt
 
   packages/guard/repeat-tool-reminder:
     dependencies:
@@ -5255,6 +5255,9 @@ importers:
       '@deepseek-ai/dsh-typert-registry':
         specifier: workspace:^
         version: link:../../typert/registry
+      '@wanglab-ai/wangh-system-prompt':
+        specifier: workspace:^
+        version: link:../../core/system-prompt
 
   packages/host/directory-picker:
     devDependencies:
@@ -5493,15 +5496,15 @@ importers:
       '@deepseek-ai/dsh-llm':
         specifier: workspace:^
         version: link:../../llm/llm
-      '@deepseek-ai/dsh-system-prompt':
-        specifier: workspace:^
-        version: link:../../core/system-prompt
       '@deepseek-ai/dsh-tools':
         specifier: workspace:^
         version: link:../../core/tools
       '@deepseek-ai/dsh-user-questions':
         specifier: workspace:^
         version: link:../user-questions
+      '@wanglab-ai/wangh-system-prompt':
+        specifier: workspace:^
+        version: link:../../core/system-prompt
 
   packages/interaction/user-approval:
     dependencies:
@@ -5530,7 +5533,7 @@ importers:
       '@deepseek-ai/dsh-session':
         specifier: workspace:^
         version: link:../../core/session
-      '@deepseek-ai/dsh-system-prompt':
+      '@wanglab-ai/wangh-system-prompt':
         specifier: workspace:^
         version: link:../../core/system-prompt
 
@@ -5634,12 +5637,12 @@ importers:
       '@deepseek-ai/dsh-session':
         specifier: workspace:^
         version: link:../../core/session
-      '@deepseek-ai/dsh-system-prompt':
-        specifier: workspace:^
-        version: link:../../core/system-prompt
       '@deepseek-ai/dsh-tools':
         specifier: workspace:^
         version: link:../../core/tools
+      '@wanglab-ai/wangh-system-prompt':
+        specifier: workspace:^
+        version: link:../../core/system-prompt
 
   packages/llm/llm:
     dependencies:
@@ -5785,15 +5788,15 @@ importers:
       '@deepseek-ai/dsh-session-persistence-sqlite':
         specifier: workspace:^
         version: link:../../session/session-persistence-sqlite
-      '@deepseek-ai/dsh-system-prompt':
-        specifier: workspace:^
-        version: link:../../core/system-prompt
       '@deepseek-ai/dsh-timeout':
         specifier: workspace:^
         version: link:../../util/timeout
       '@deepseek-ai/dsh-tools':
         specifier: workspace:^
         version: link:../../core/tools
+      '@wanglab-ai/wangh-system-prompt':
+        specifier: workspace:^
+        version: link:../../core/system-prompt
 
   packages/llm/token-meter:
     dependencies:
@@ -5914,9 +5917,6 @@ importers:
       '@deepseek-ai/dsh-subprocess-local':
         specifier: workspace:^
         version: link:../../subprocess/subprocess-local
-      '@deepseek-ai/dsh-system-prompt':
-        specifier: workspace:^
-        version: link:../../core/system-prompt
       '@deepseek-ai/dsh-timeout':
         specifier: workspace:^
         version: link:../../util/timeout
@@ -5926,6 +5926,9 @@ importers:
       '@deepseek-ai/dsh-tools':
         specifier: workspace:^
         version: link:../../core/tools
+      '@wanglab-ai/wangh-system-prompt':
+        specifier: workspace:^
+        version: link:../../core/system-prompt
 
   packages/mcp/mcp-client:
     dependencies:
@@ -6003,15 +6006,15 @@ importers:
       '@deepseek-ai/dsh-session-projection':
         specifier: workspace:^
         version: link:../../session/session-projection
-      '@deepseek-ai/dsh-system-prompt':
-        specifier: workspace:^
-        version: link:../../core/system-prompt
       '@deepseek-ai/dsh-tools':
         specifier: workspace:^
         version: link:../../core/tools
       '@deepseek-ai/dsh-user-questions':
         specifier: workspace:^
         version: link:../../interaction/user-questions
+      '@wanglab-ai/wangh-system-prompt':
+        specifier: workspace:^
+        version: link:../../core/system-prompt
 
   packages/preset/agent-presets:
     dependencies:
@@ -6061,12 +6064,12 @@ importers:
       '@deepseek-ai/dsh-settings-file':
         specifier: workspace:^
         version: link:../../settings/settings-file
-      '@deepseek-ai/dsh-system-prompt':
-        specifier: workspace:^
-        version: link:../../core/system-prompt
       '@deepseek-ai/dsh-tools':
         specifier: workspace:^
         version: link:../../core/tools
+      '@wanglab-ai/wangh-system-prompt':
+        specifier: workspace:^
+        version: link:../../core/system-prompt
 
   packages/preset/persona:
     dependencies:
@@ -6083,7 +6086,7 @@ importers:
       '@deepseek-ai/dsh-scope':
         specifier: workspace:^
         version: link:../../core/scope
-      '@deepseek-ai/dsh-system-prompt':
+      '@wanglab-ai/wangh-system-prompt':
         specifier: workspace:^
         version: link:../../core/system-prompt
 
@@ -6161,7 +6164,7 @@ importers:
       '@deepseek-ai/dsh-session':
         specifier: workspace:^
         version: link:../../core/session
-      '@deepseek-ai/dsh-system-prompt':
+      '@wanglab-ai/wangh-system-prompt':
         specifier: workspace:^
         version: link:../../core/system-prompt
 
@@ -6219,12 +6222,12 @@ importers:
       '@deepseek-ai/dsh-session-persistence-jsonl':
         specifier: workspace:^
         version: link:../../session/session-persistence-jsonl
-      '@deepseek-ai/dsh-system-prompt':
-        specifier: workspace:^
-        version: link:../../core/system-prompt
       '@deepseek-ai/dsh-tools':
         specifier: workspace:^
         version: link:../../core/tools
+      '@wanglab-ai/wangh-system-prompt':
+        specifier: workspace:^
+        version: link:../../core/system-prompt
 
   packages/sdk/client:
     devDependencies:
@@ -6438,9 +6441,6 @@ importers:
       '@deepseek-ai/dsh-session-title':
         specifier: workspace:^
         version: link:../../session/session-title
-      '@deepseek-ai/dsh-system-prompt':
-        specifier: workspace:^
-        version: link:../../core/system-prompt
       '@deepseek-ai/dsh-timeout':
         specifier: workspace:^
         version: link:../../util/timeout
@@ -6450,6 +6450,9 @@ importers:
       '@deepseek-ai/dsh-tools':
         specifier: workspace:^
         version: link:../../core/tools
+      '@wanglab-ai/wangh-system-prompt':
+        specifier: workspace:^
+        version: link:../../core/system-prompt
 
   packages/session/session-checkpoint-policy:
     devDependencies:
@@ -6483,12 +6486,12 @@ importers:
       '@deepseek-ai/dsh-session-persistence-jsonl':
         specifier: workspace:^
         version: link:../session-persistence-jsonl
-      '@deepseek-ai/dsh-system-prompt':
-        specifier: workspace:^
-        version: link:../../core/system-prompt
       '@deepseek-ai/dsh-tools':
         specifier: workspace:^
         version: link:../../core/tools
+      '@wanglab-ai/wangh-system-prompt':
+        specifier: workspace:^
+        version: link:../../core/system-prompt
 
   packages/session/session-persistence:
     devDependencies:
@@ -7081,9 +7084,6 @@ importers:
       '@deepseek-ai/dsh-subprocess-local':
         specifier: workspace:^
         version: link:../../subprocess/subprocess-local
-      '@deepseek-ai/dsh-system-prompt':
-        specifier: workspace:^
-        version: link:../../core/system-prompt
       '@deepseek-ai/dsh-tool-jobs':
         specifier: workspace:^
         version: link:../../jobs/tool-jobs
@@ -7093,6 +7093,9 @@ importers:
       '@deepseek-ai/dsh-user-approval':
         specifier: workspace:^
         version: link:../../interaction/user-approval
+      '@wanglab-ai/wangh-system-prompt':
+        specifier: workspace:^
+        version: link:../../core/system-prompt
 
   packages/shell/tool-bash-persistent:
     dependencies:
@@ -7130,9 +7133,6 @@ importers:
       '@deepseek-ai/dsh-subprocess-local':
         specifier: workspace:^
         version: link:../../subprocess/subprocess-local
-      '@deepseek-ai/dsh-system-prompt':
-        specifier: workspace:^
-        version: link:../../core/system-prompt
       '@deepseek-ai/dsh-terminal':
         specifier: workspace:^
         version: link:../../terminal/terminal
@@ -7145,6 +7145,9 @@ importers:
       '@deepseek-ai/dsh-tools':
         specifier: workspace:^
         version: link:../../core/tools
+      '@wanglab-ai/wangh-system-prompt':
+        specifier: workspace:^
+        version: link:../../core/system-prompt
 
   packages/shell/tool-pwsh:
     dependencies:
@@ -7191,9 +7194,6 @@ importers:
       '@deepseek-ai/dsh-subprocess-local':
         specifier: workspace:^
         version: link:../../subprocess/subprocess-local
-      '@deepseek-ai/dsh-system-prompt':
-        specifier: workspace:^
-        version: link:../../core/system-prompt
       '@deepseek-ai/dsh-tool-jobs':
         specifier: workspace:^
         version: link:../../jobs/tool-jobs
@@ -7203,6 +7203,9 @@ importers:
       '@deepseek-ai/dsh-user-approval':
         specifier: workspace:^
         version: link:../../interaction/user-approval
+      '@wanglab-ai/wangh-system-prompt':
+        specifier: workspace:^
+        version: link:../../core/system-prompt
 
   packages/shell/tool-pwsh-persistent:
     dependencies:
@@ -7243,9 +7246,6 @@ importers:
       '@deepseek-ai/dsh-subprocess-local':
         specifier: workspace:^
         version: link:../../subprocess/subprocess-local
-      '@deepseek-ai/dsh-system-prompt':
-        specifier: workspace:^
-        version: link:../../core/system-prompt
       '@deepseek-ai/dsh-terminal':
         specifier: workspace:^
         version: link:../../terminal/terminal
@@ -7258,6 +7258,9 @@ importers:
       '@deepseek-ai/dsh-tools':
         specifier: workspace:^
         version: link:../../core/tools
+      '@wanglab-ai/wangh-system-prompt':
+        specifier: workspace:^
+        version: link:../../core/system-prompt
 
   packages/skill/skill:
     dependencies:
@@ -7809,9 +7812,6 @@ importers:
       '@deepseek-ai/dsh-subagent':
         specifier: workspace:^
         version: link:../subagent
-      '@deepseek-ai/dsh-system-prompt':
-        specifier: workspace:^
-        version: link:../../core/system-prompt
       '@deepseek-ai/dsh-tool-fs':
         specifier: workspace:^
         version: link:../../fs/tool-fs
@@ -7821,6 +7821,9 @@ importers:
       '@deepseek-ai/dsh-user-approval':
         specifier: workspace:^
         version: link:../../interaction/user-approval
+      '@wanglab-ai/wangh-system-prompt':
+        specifier: workspace:^
+        version: link:../../core/system-prompt
 
   packages/subagent/subagent-spawn-in-process:
     dependencies:
@@ -7916,15 +7919,15 @@ importers:
       '@deepseek-ai/dsh-subagent-spawn-in-process':
         specifier: workspace:^
         version: link:../subagent-spawn-in-process
-      '@deepseek-ai/dsh-system-prompt':
-        specifier: workspace:^
-        version: link:../../core/system-prompt
       '@deepseek-ai/dsh-tool-jobs':
         specifier: workspace:^
         version: link:../../jobs/tool-jobs
       '@deepseek-ai/dsh-tools':
         specifier: workspace:^
         version: link:../../core/tools
+      '@wanglab-ai/wangh-system-prompt':
+        specifier: workspace:^
+        version: link:../../core/system-prompt
 
   packages/subagent/tool-subagent-control:
     devDependencies:
@@ -8007,15 +8010,15 @@ importers:
       '@deepseek-ai/dsh-subagent-spawn-in-process':
         specifier: workspace:^
         version: link:../subagent-spawn-in-process
-      '@deepseek-ai/dsh-system-prompt':
-        specifier: workspace:^
-        version: link:../../core/system-prompt
       '@deepseek-ai/dsh-tool-subagent-control':
         specifier: workspace:^
         version: link:../tool-subagent-control
       '@deepseek-ai/dsh-tools':
         specifier: workspace:^
         version: link:../../core/tools
+      '@wanglab-ai/wangh-system-prompt':
+        specifier: workspace:^
+        version: link:../../core/system-prompt
 
   packages/subprocess/subprocess:
     devDependencies:
@@ -8151,9 +8154,6 @@ importers:
       '@deepseek-ai/dsh-subprocess-local':
         specifier: workspace:^
         version: link:../../subprocess/subprocess-local
-      '@deepseek-ai/dsh-system-prompt':
-        specifier: workspace:^
-        version: link:../../core/system-prompt
       '@deepseek-ai/dsh-terminal':
         specifier: workspace:^
         version: link:../terminal
@@ -8166,6 +8166,9 @@ importers:
       '@deepseek-ai/dsh-tools':
         specifier: workspace:^
         version: link:../../core/tools
+      '@wanglab-ai/wangh-system-prompt':
+        specifier: workspace:^
+        version: link:../../core/system-prompt
 
   packages/test-support/acp-snapshot:
     dependencies:
@@ -8209,12 +8212,12 @@ importers:
       '@deepseek-ai/dsh-session':
         specifier: workspace:^
         version: link:../../core/session
-      '@deepseek-ai/dsh-system-prompt':
-        specifier: workspace:^
-        version: link:../../core/system-prompt
       '@deepseek-ai/dsh-tools':
         specifier: workspace:^
         version: link:../../core/tools
+      '@wanglab-ai/wangh-system-prompt':
+        specifier: workspace:^
+        version: link:../../core/system-prompt
 
   packages/test-support/client-runtime:
     dependencies:
@@ -8353,15 +8356,15 @@ importers:
       '@deepseek-ai/dsh-session-projection':
         specifier: workspace:^
         version: link:../../session/session-projection
-      '@deepseek-ai/dsh-system-prompt':
-        specifier: workspace:^
-        version: link:../../core/system-prompt
       '@deepseek-ai/dsh-tools':
         specifier: workspace:^
         version: link:../../core/tools
       '@deepseek-ai/dsh-user-questions':
         specifier: workspace:^
         version: link:../../interaction/user-questions
+      '@wanglab-ai/wangh-system-prompt':
+        specifier: workspace:^
+        version: link:../../core/system-prompt
 
   packages/typert/generator:
     dependencies:
@@ -8531,9 +8534,6 @@ importers:
       '@deepseek-ai/dsh-spill-policy':
         specifier: workspace:^
         version: link:../../spill/spill-policy
-      '@deepseek-ai/dsh-system-prompt':
-        specifier: workspace:^
-        version: link:../../core/system-prompt
       '@deepseek-ai/dsh-tool-call-timeout-policy':
         specifier: workspace:^
         version: link:../../guard/timeout-policy
@@ -8552,6 +8552,9 @@ importers:
       '@types/turndown':
         specifier: ^5.0.6
         version: 5.0.6
+      '@wanglab-ai/wangh-system-prompt':
+        specifier: workspace:^
+        version: link:../../core/system-prompt
 
   packages/web/web:
     dependencies:
@@ -8699,9 +8702,6 @@ importers:
       '@deepseek-ai/dsh-subagent-spawn-in-process':
         specifier: workspace:^
         version: link:../../subagent/subagent-spawn-in-process
-      '@deepseek-ai/dsh-system-prompt':
-        specifier: workspace:^
-        version: link:../../core/system-prompt
       '@deepseek-ai/dsh-tools':
         specifier: workspace:^
         version: link:../../core/tools
@@ -8711,6 +8711,9 @@ importers:
       '@deepseek-ai/dsh-workflow-worker-thread':
         specifier: workspace:^
         version: link:../workflow-worker-thread
+      '@wanglab-ai/wangh-system-prompt':
+        specifier: workspace:^
+        version: link:../../core/system-prompt
 
   packages/workflow/tool-workflow:
     dependencies:
@@ -8736,9 +8739,6 @@ importers:
       '@deepseek-ai/dsh-subagent':
         specifier: workspace:^
         version: link:../../subagent/subagent
-      '@deepseek-ai/dsh-system-prompt':
-        specifier: workspace:^
-        version: link:../../core/system-prompt
       '@deepseek-ai/dsh-tools':
         specifier: workspace:^
         version: link:../../core/tools
@@ -8748,6 +8748,9 @@ importers:
       '@deepseek-ai/dsh-workflow-worker-thread':
         specifier: workspace:^
         version: link:../workflow-worker-thread
+      '@wanglab-ai/wangh-system-prompt':
+        specifier: workspace:^
+        version: link:../../core/system-prompt
 
   packages/workflow/workflow:
     devDependencies:
@@ -8806,15 +8809,15 @@ importers:
       '@deepseek-ai/dsh-subagent-spawn-in-process':
         specifier: workspace:^
         version: link:../../subagent/subagent-spawn-in-process
-      '@deepseek-ai/dsh-system-prompt':
-        specifier: workspace:^
-        version: link:../../core/system-prompt
       '@deepseek-ai/dsh-tools':
         specifier: workspace:^
         version: link:../../core/tools
       '@deepseek-ai/dsh-workflow':
         specifier: workspace:^
         version: link:../workflow
+      '@wanglab-ai/wangh-system-prompt':
+        specifier: workspace:^
+        version: link:../../core/system-prompt
       tsx:
         specifier: ^4.19.2
         version: 4.22.4
@@ -9095,9 +9098,6 @@ importers:
       '@deepseek-ai/dsh-subprocess-local':
         specifier: workspace:^
         version: link:../../packages/subprocess/subprocess-local
-      '@deepseek-ai/dsh-system-prompt':
-        specifier: workspace:^
-        version: link:../../packages/core/system-prompt
       '@deepseek-ai/dsh-terminal':
         specifier: workspace:^
         version: link:../../packages/terminal/terminal
@@ -9197,6 +9197,9 @@ importers:
       '@deepseek-ai/schemastery':
         specifier: link:../../vendor/schemastery
         version: link:../../vendor/schemastery
+      '@wanglab-ai/wangh-system-prompt':
+        specifier: workspace:^
+        version: link:../../packages/core/system-prompt
 
   vendor/cordis:
     dependencies:

@@ -639,9 +639,9 @@ def _agent_container_config(
     terminal_env.pop("OPEN_TERMINAL_ALLOWED_DOMAINS", None)
     terminal_env.update(
         {
-            # The unified Wanglab image serves the control plane by default.
-            # Terminal-created containers are isolated agent runtimes only.
-            "WANGLAB_ROLE": "agent",
+            # The DSH agent loop runs in the shared hot worker pool. A
+            # Terminal-created container owns only this user's execution world.
+            "WANGLAB_ROLE": "executor",
             "HOME": "/home/user",
             "DSH_HOME": "/home/user/.wangh",
             "AGENT_WORKSPACE": "/home/user/workspace",

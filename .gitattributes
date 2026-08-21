@@ -36,6 +36,9 @@
 .gitattributes text eol=lf
 .gitignore text eol=lf
 
+# Generated vendor overlays preserve upstream bytes, including whitespace.
+wangh/deploy/patches/*.patch text eol=lf whitespace=-trailing-space
+
 # Prettier and other dotfiles
 .prettierrc text eol=lf
 .prettierignore text eol=lf

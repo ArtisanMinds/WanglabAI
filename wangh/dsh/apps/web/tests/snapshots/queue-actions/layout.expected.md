@@ -2,7 +2,7 @@
   - navigation "Session hierarchy":
     - button "workspace" [disabled]
   - img
-  - text: Standard mode
+  - text: Create
   - button "Session log":
     - text: Session log
     - img
@@ -18,10 +18,10 @@
   - img
   - img
   - text: Context injection goal
-- button "Context injection @deepseek-ai/dsh-system-prompt":
+- button "Context injection @wanglab-ai/wangh-system-prompt":
   - img
   - img
-  - text: Context injection @deepseek-ai/dsh-system-prompt
+  - text: Context injection @wanglab-ai/wangh-system-prompt
 - paragraph: partial
 - status: Deep diving...
 - region "To-dos":

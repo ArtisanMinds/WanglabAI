@@ -6,14 +6,13 @@ export type AgentPresetSettingsKey =
   | 'nav' | 'sectionIntro' | 'builtIn' | 'setDefault' | 'view'
   | 'presetStandardName' | 'presetStandardDescription'
   | 'presetMinimalName' | 'presetMinimalDescription'
-  | 'presetCordisName' | 'presetCordisDescription'
-  | 'presetStandardTagline' | 'presetMinimalTagline' | 'presetCordisTagline'
+  | 'presetStandardTagline' | 'presetMinimalTagline'
   | 'duplicate' | 'duplicateUnavailable' | 'delete' | 'presetId' | 'presetIdPlaceholder' | 'copyOf'
   | 'displayName' | 'displayNamePlaceholder'
   | 'inUse' | 'noDescription' | 'builtInGroup' | 'customGroup'
   | 'brokenBadge' | 'brokenNoCopy'
   | 'composition' | 'cancel' | 'close' | 'retry'
-  | 'copyTitle' | 'copyIntro' | 'create' | 'creating' | 'creatorDraft'
+  | 'copyTitle' | 'copyIntro' | 'create' | 'creating'
   | 'openLocation' | 'showLocation' | 'revealedPathLabel'
   | 'idRequired' | 'idInvalid' | 'idTaken'
   | 'deleteTitle' | 'deleteDescription' | 'deleteConfirm' | 'deleting'
@@ -30,22 +29,18 @@ export const en: Record<AgentPresetSettingsKey, string> = {
   nav: 'Agent presets',
   sectionIntro:
     'A preset is the plugin composition one session\'s agent runs — its tools, prompt, and capabilities. '
-    + 'Duplicate an existing one and make it yours, or let the agent draft one for you in Creator.',
+    + 'Duplicate an existing one and make it yours.',
   builtIn: 'Built-in',
   setDefault: 'Set as default',
   view: 'View',
-  presetStandardName: 'Standard',
+  presetStandardName: 'Create',
   presetStandardDescription:
     'The full WangH agent workspace for coding, files, shell, search, planning, and workflows.',
-  presetStandardTagline: 'Ready for real work',
+  presetStandardTagline: 'Complete work',
   presetMinimalName: 'Minimal',
   presetMinimalDescription:
     'A focused coding agent with persistent shell and file editing.',
-  presetMinimalTagline: 'Fast and focused',
-  presetCordisName: 'Creator',
-  presetCordisDescription:
-    'A workspace for creating custom agents, plugins, and workflows.',
-  presetCordisTagline: 'More creative',
+  presetMinimalTagline: 'Focused work',
   duplicate: 'Duplicate',
   duplicateUnavailable: 'This deployment has no writable preset directory',
   delete: 'Delete',
@@ -70,7 +65,6 @@ export const en: Record<AgentPresetSettingsKey, string> = {
     + 'be changed later; everything else is edited in the preset\'s own files.',
   create: 'Create',
   creating: 'Creating…',
-  creatorDraft: 'Draft a custom preset with Creator',
   openLocation: 'Open folder',
   showLocation: 'Show location',
   revealedPathLabel: 'Preset files:',
@@ -94,19 +88,16 @@ export const zh: Record<AgentPresetSettingsKey, string> = {
   seatHint: '即将开始的这个会话所用的 Agent 预设',
   headerHint: '本会话运行的 Agent 预设，开始时即固定',
   nav: 'Agent 预设',
-  sectionIntro: '预设即一个会话的 Agent 所运行的插件组装 —— 它的工具、提示词与能力。复制一份既有预设改成自己的，或用「创作者」让 Agent 帮你创建。',
+  sectionIntro: '预设即一个会话的 Agent 所运行的插件组装 —— 它的工具、提示词与能力。复制一份既有预设，即可改成自己的。',
   builtIn: '内置',
   setDefault: '设为默认',
   view: '查看',
-  presetStandardName: '标准',
-  presetStandardDescription: '完整的 WangH Agent 工作区，支持编码、文件、Shell、检索、计划与工作流。',
-  presetStandardTagline: '完整、平衡',
+  presetStandardName: '创造',
+  presetStandardDescription: '完整的WangH Agent工作区，支持编码、文件、 Shell、检索、计划与工作流。',
+  presetStandardTagline: '完整工作',
   presetMinimalName: '极简',
   presetMinimalDescription: '专注编码，提供持久 Shell 与文件编辑。',
-  presetMinimalTagline: '快速、专注',
-  presetCordisName: '创作者',
-  presetCordisDescription: '用于创建自定义 Agent、插件与工作流。',
-  presetCordisTagline: '更有创造力',
+  presetMinimalTagline: '专注工作',
   duplicate: '复制',
   duplicateUnavailable: '此部署未配置可写的预设目录',
   delete: '删除',
@@ -129,7 +120,6 @@ export const zh: Record<AgentPresetSettingsKey, string> = {
   copyIntro: '整个预设会在本机复制一份。标识符将成为目录名，事后无法更改；其余内容之后直接在预设自己的文件里编辑。',
   create: '创建',
   creating: '正在创建…',
-  creatorDraft: '用「创作者」创作自定义预设',
   openLocation: '打开目录',
   showLocation: '查看路径',
   revealedPathLabel: '预设文件：',
@@ -164,13 +154,12 @@ export interface PresetDisplayText {
   readonly tagline?: string
 }
 
-/** The three product modes WangH exposes over DSH's native preset ids. */
-export type WanghPresetMode = 'minimal' | 'standard' | 'creator'
+/** The two product modes WangH exposes. */
+export type WanghPresetMode = 'minimal' | 'standard'
 
-/** Resolve native (`cordis`) and public (`creator`) ids to one visual mode. */
+/** Resolve a public preset id to its visual mode. */
 export function wanghPresetMode(id: string): WanghPresetMode | undefined {
   if (id === 'minimal' || id === 'standard') return id
-  if (id === 'cordis' || id === 'creator') return 'creator'
   return undefined
 }
 
@@ -186,9 +175,6 @@ const BUILT_IN_PRESET_KEYS: Readonly<Record<WanghPresetMode, PresetLocaleKeys>> 
   },
   minimal: {
     name: 'presetMinimalName', description: 'presetMinimalDescription', tagline: 'presetMinimalTagline',
-  },
-  creator: {
-    name: 'presetCordisName', description: 'presetCordisDescription', tagline: 'presetCordisTagline',
   },
 }
 

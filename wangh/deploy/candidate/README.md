@@ -6,30 +6,38 @@ Compose project. The only host port it publishes is `127.0.0.1:9876`.
 
 ## Start
 
-Build one image containing the OpenWebUI control plane, DSH Agent runtime, and
-Terminals orchestrator. The service role is selected at runtime with
-`WANGLAB_ROLE`; no second Terminals image is needed:
+Build one image containing the OpenWebUI control plane, DSH runtime, executor,
+and Terminals orchestrator. `WANGLAB_ROLE` selects the process set, so every
+service and lazily provisioned executor uses the same immutable image:
 
 ```bash
 docker build --progress=plain -f Dockerfile -t wanglabai \
   --build-arg BUILD_HASH="$(git rev-parse HEAD)" .
 ```
 
-The candidate Compose file runs the WebUI, Terminals orchestrator, and WangH
-local dispatcher together with `WANGLAB_ROLE=all`. Fresh runs are handed to
-DSH directly inside the control-plane process; durable PostgreSQL run state is
-scanned for queued or expired work after a restart. The Redis queue is used
-only by deployments that enable the separate worker. Dynamically created user
-containers still receive `WANGLAB_ROLE=agent` and remain isolated from the
-control plane. The image is therefore complete without making user workspaces
-share a process or quota.
+The candidate boots four baseline `WANGLAB_ROLE=dsh-worker` shards. A worker is
+a multi-session DSH service, not a user process: the same four hot processes
+serve 500-1,000 registered accounts with 20 or more users routinely online.
+Rendezvous hashing chooses a worker only on a session's first admission; WangH
+then persists that assignment, so account creation and cold conversations add
+no processes. Each worker has its own persistent DSH state volume and contains
+no user HOME or workspace. The WebUI admits up to 64 concurrent runs by default,
+leaving headroom above that normal online population, while each user remains
+limited to one active execution job. Increase the
+admission limit or deploy additional stateful shards from measured peak active
+turns, not from the registered-user count; existing sessions stay on their
+recorded shard until a separate durable migration mechanism exists.
 
-After authentication, the control plane schedules a deduplicated warmup for
-the user's private Agent container. This overlaps Docker/DSH startup with the
-initial shell and model discovery requests; direct API clients still retain a
-lazy warmup fallback. The browser and all server routes use the single
-published WebUI port, while Terminal and DSH listeners stay on the internal
-container network.
+Authentication and ordinary model chat do not provision a user container. The
+first filesystem, Shell, or UI Terminal operation lazily creates one temporary
+`WANGLAB_ROLE=executor` container for that actively executing user. It does not
+contain DSH. The user's conversations reuse it while active, and server-derived
+per-chat or per-project cwd paths keep their files separate. The executor runs
+only OpenTerminal and the capability gateway, then is removed after 30 idle
+minutes without deleting HOME or workspace data. Therefore 1,000 accounts do not
+mean 1,000 containers: only users currently using execution capabilities occupy
+an executor. The browser publishes only the WebUI port; DSH, Terminals, and
+executor listeners remain on the candidate Docker network.
 
 Prepare a private workspace mount and candidate cgroup on the host. The mount
 must be XFS with project quotas for the enforced 2 GiB limit:
@@ -50,11 +58,12 @@ limit covers HOME/XDG caches, DSH state, and workspace files together.  Set the
 scope to `workspace` only when the product wording and UI intentionally mean a
 workspace-only limit.
 
-Copy `.env.example` to `.env`, replace every `replace-with-...` value with a
-random secret, set `CANDIDATE_NEW_API_KEY` to a candidate New API token, then
-validate and start only the candidate project. The default New API endpoint is
-the host-published `http://host.docker.internal:4433/v1`; override
-`CANDIDATE_NEW_API_BASE_URL` when New API is on another private network:
+Copy `.env.example` to `.env`, replace every `replace-with-...` value, including
+the shared DSH worker key, with an independent random secret, and set
+`CANDIDATE_NEW_API_KEY` to a candidate New API token. Then validate and start
+only the candidate project. The default New API endpoint is the host-published
+`http://host.docker.internal:4433/v1`; override `CANDIDATE_NEW_API_BASE_URL`
+when New API is on another private network:
 
 ```bash
 cp wangh/deploy/candidate/.env.example wangh/deploy/candidate/.env
@@ -74,13 +83,13 @@ wangh/deploy/candidate/rollout.sh --dry-run
 wangh/deploy/candidate/rollout.sh
 ```
 
-The helper updates only `wanglabai-candidate/webui`, waits for health, then
-synchronizes the `wanglabai-candidate` Terminal policy to the same Agent image.
-It refreshes only idle candidate Agent containers and never resets HOME, DSH
-state, or workspace data. During an announced candidate maintenance window,
-`--refresh-all` also rolls active candidate Agents. The script records the
-production image ID and 3001 mapping before the rollout and refuses success if
-either changes.
+The helper updates the four candidate DSH workers one at a time, waits for their
+health, switches the candidate WebUI to the pool, and synchronizes the Terminal
+policy to the same executor image. It refreshes only idle candidate executors
+and never resets HOME or workspace data. During an announced candidate
+maintenance window, `--refresh-all` also rolls active executors. The script
+records the production image ID and 3001 mapping before the rollout and refuses
+success if either changes.
 
 Open `http://127.0.0.1:9876`. Do not use the root production Compose file,
 `--project-name open-webui`, `docker compose down -v`, or a production volume.

@@ -9,7 +9,7 @@ import { homedir } from 'node:os'
 import { basename, dirname, extname, join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { installModelSelection } from '@deepseek-ai/dsh-agent'
-import type { Agent, ModelSelection, ModelSelectionRef, AgentOptions, AgentStatus } from '@deepseek-ai/dsh-agent'
+import type { Agent, AgentHandle, ModelSelection, ModelSelectionRef, AgentOptions, AgentStatus } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent-presets/types'
 import { AttachmentError, admitEncodedImages } from '@deepseek-ai/dsh-attachment'
 import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
@@ -674,6 +674,10 @@ export interface ApiProxyDefaults {
   sessionExportCompressionLevel?: SessionLogCompressionLevel
   /** Maximum artifact size eligible for one cold blankness read. */
   coldBlankProbeMaxBytes?: number
+  /** Idle lifetime for Host-owned live Agents in milliseconds; zero or absent disables retirement. */
+  liveAgentIdleTimeoutMs?: number
+  /** Interval for scanning Host-owned live Agents in milliseconds. */
+  liveAgentReapIntervalMs?: number
   /**
    * Whether handing a path to the native opener can work at all — the
    * `hasDocument` capability the preset roster reports, and the switch
@@ -1188,8 +1192,6 @@ function wanghToolDefinition(tool: SessionToolDefinition): ToolDefinition {
         },
         body: JSON.stringify({
           run_id: executor.runId,
-          user_id: executor.userId,
-          session_id: executor.sessionId,
           tool_id: executor.toolId,
           name: tool.name,
           call_id: exec.callId,
@@ -1277,6 +1279,107 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
   const muxQueues = new Set<FrameQueue<RpcRequest<MuxFrame>>>()
   const imageAdmissionChains = new WeakMap<Agent, Promise<void>>()
 
+  const idleTimeoutMs = defaults.liveAgentIdleTimeoutMs ?? 0
+  const reapIntervalMs = defaults.liveAgentReapIntervalMs ?? 0
+  if (!Number.isFinite(idleTimeoutMs) || idleTimeoutMs < 0) {
+    throw new Error('liveAgentIdleTimeoutMs must be a finite non-negative number')
+  }
+  if (idleTimeoutMs > 0 && (!Number.isFinite(reapIntervalMs) || reapIntervalMs <= 0)) {
+    throw new Error('liveAgentReapIntervalMs must be a finite positive number when idle retirement is enabled')
+  }
+
+  interface OwnedAgentRecord {
+    readonly handle: AgentHandle
+    lastUsedAt: number
+  }
+  const ownedAgentHandles = new Map<SessionId, OwnedAgentRecord>()
+  const agentEvictions = new Map<SessionId, Promise<void>>()
+  const retiringSessionIds = new Set<SessionId>()
+
+  const agentLifecycle = {
+    async beforeResolve(sessionId: SessionId): Promise<void> {
+      for (;;) {
+        const eviction = agentEvictions.get(sessionId)
+        if (eviction === undefined) break
+        await eviction
+      }
+      const record = ownedAgentHandles.get(sessionId)
+      if (record !== undefined) record.lastUsedAt = Date.now()
+    },
+    retain(handle: AgentHandle): void {
+      const existing = ownedAgentHandles.get(handle.agent.id)
+      if (existing !== undefined && existing.handle.agent !== handle.agent
+        && ctx.agents.get(handle.agent.id) === existing.handle.agent) {
+        throw new Error(`Host already owns another live Agent for session "${handle.agent.id}"`)
+      }
+      ownedAgentHandles.set(handle.agent.id, { handle, lastUsedAt: Date.now() })
+    },
+    touch(agent: Agent): void {
+      const record = ownedAgentHandles.get(agent.id)
+      if (record?.handle.agent === agent) record.lastUsedAt = Date.now()
+    },
+  }
+
+  const hasPendingInteraction = (sessionId: SessionId): boolean =>
+    [...pendingQuestions.values()].some(pending => pending.sessionId === sessionId)
+    || [...pendingApprovals.values()].some(pending => pending.sessionId === sessionId)
+
+  const retireAgent = (record: OwnedAgentRecord): Promise<void> => {
+    const { agent } = record.handle
+    retiringSessionIds.add(agent.id)
+    const eviction = Promise.resolve()
+      .then(() => record.handle.dispose())
+      .catch((error: unknown) => {
+        ctx.logger.warn(`api-proxy: idle Agent "${agent.id}" retirement failed: ${String(error)}`)
+      })
+      .finally(() => {
+        if (ownedAgentHandles.get(agent.id) === record) {
+          if (ctx.agents.get(agent.id) === agent) record.lastUsedAt = Date.now()
+          else ownedAgentHandles.delete(agent.id)
+        }
+        retiringSessionIds.delete(agent.id)
+        if (agentEvictions.get(agent.id) === eviction) agentEvictions.delete(agent.id)
+      })
+    agentEvictions.set(agent.id, eviction)
+    return eviction
+  }
+
+  const reapIdleAgents = async (): Promise<void> => {
+    // Without durable storage, detaching a Session would destroy the only copy.
+    if (ctx.get('sessionPersistence') === undefined) return
+    const now = Date.now()
+    const jobs = ctx.get('jobs')
+    const retirements: Promise<void>[] = []
+    for (const record of ownedAgentHandles.values()) {
+      const { agent } = record.handle
+      if (agentEvictions.has(agent.id) || ctx.agents.get(agent.id) !== agent) continue
+      if (agent.status !== 'idle' || agent.inbox.hasPending) continue
+      if (now - record.lastUsedAt < idleTimeoutMs || hasPendingInteraction(agent.id)) continue
+      if (jobs?.list(agent).some(job => job.status === 'running' || job.status === 'stopping')) continue
+      retirements.push(retireAgent(record))
+    }
+    await Promise.all(retirements)
+  }
+
+  if (idleTimeoutMs > 0) {
+    let reapChain = Promise.resolve()
+    const scheduleReap = (): void => {
+      reapChain = reapChain
+        .then(() => ctx.agents.withoutInitiator(reapIdleAgents))
+        .catch((error: unknown) => {
+          ctx.logger.warn(`api-proxy: idle Agent reaper failed: ${String(error)}`)
+        })
+    }
+    ctx.effect(() => {
+      const timer = setInterval(scheduleReap, reapIntervalMs)
+      timer.unref()
+      return async () => {
+        clearInterval(timer)
+        await reapChain
+      }
+    }, 'api-proxy: idle Agent reaper')
+  }
+
   function disposeSessionTools(sessionId: SessionId): void {
     const disposers = sessionToolDisposers.get(sessionId)
     if (disposers === undefined) return
@@ -1289,7 +1392,12 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
   // Drop host-side disposer references with the live agent so a resumed
   // session never retains tools or closures from the previous composition.
   ctx.on('agent/disposed', ({ agent }: { agent: Agent }) => {
+    const record = ownedAgentHandles.get(agent.id)
+    if (record?.handle.agent === agent) ownedAgentHandles.delete(agent.id)
     disposeSessionTools(agent.id)
+  })
+  ctx.on('agent/status', ({ agent }: { agent: Agent }) => {
+    agentLifecycle.touch(agent)
   })
   ctx.on('session/disposed', (session: Session) => {
     disposeSessionTools(session.id)
@@ -1434,6 +1542,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
     agentOptions,
     setup: async ({ meta, events }) =>
       (await composeAgent(resolveSessionPreset({ header: meta, events }))).setup,
+    lifecycle: agentLifecycle,
   })
 
   /** Send one transient frame to every connected mux consumer. */
@@ -1787,6 +1896,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
     checkPersistedIdentity: boolean,
     presetId?: string,
   ): Promise<Agent> {
+    await agentLifecycle.beforeResolve(sessionId)
     let creation = sessionCreations.get(sessionId)
     if (creation === undefined) {
       creation = (async () => {
@@ -1795,7 +1905,10 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
         if (attached !== undefined && hasSubagentOwner(attached, live)) {
           throw new SubagentSessionOwnership(sessionId)
         }
-        if (live !== undefined) return live
+        if (live !== undefined) {
+          agentLifecycle.touch(live)
+          return live
+        }
 
         const persistence = checkPersistedIdentity ? ctx.get('sessionPersistence') : undefined
         const stored = persistence === undefined
@@ -1820,11 +1933,13 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
           // session's history was produced under that composition, and
           // rebuilding it differently would replay tool calls the model can no
           // longer make.
-          return (await ctx.agents.resume({
+          const handle = await ctx.agents.resume({
             resumeSessionId: sessionId,
             agentOptions: agentOptions(),
             setup: (await composeAgent(storedPreset)).setup,
-          })).agent
+          })
+          agentLifecycle.retain(handle)
+          return handle.agent
         }
 
         try {
@@ -1833,7 +1948,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
           throw new Error(`failed to ensure project directory "${cwd}": ${String(error)}`, { cause: error })
         }
         const composition = await composeAgent(presetId)
-        return (await ctx.agents.create({
+        const handle = await ctx.agents.create({
           sessionId,
           agentOptions: agentOptions(),
           meta: {
@@ -1841,13 +1956,16 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
             ...composition.agentPreset === undefined ? {} : { agentPreset: composition.agentPreset },
           },
           setup: composition.setup,
-        })).agent
+        })
+        agentLifecycle.retain(handle)
+        return handle.agent
       })().catch((error: unknown) => {
         // Another Host entry path may have published the same identity while
         // this operation crossed an asynchronous persistence/filesystem step.
         const live = ctx.agents.get(sessionId)
         if (live !== undefined) {
           if (hasSubagentOwner(live.session, live)) throw new SubagentSessionOwnership(sessionId)
+          agentLifecycle.touch(live)
           return live
         }
         const attached = ctx.sessions.get(sessionId)
@@ -1861,6 +1979,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
       sessionCreations.set(sessionId, creation)
     }
     const agent = await creation
+    agentLifecycle.touch(agent)
     if (hasSubagentOwner(agent.session, agent)) throw new SubagentSessionOwnership(sessionId)
     // Beside the cwd check for the same reason, and after the await so it
     // covers every path that yields a live agent — freshly created, adopted
@@ -2477,13 +2596,6 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
           try {
             for (const tool of tools) {
               validateSessionToolWireDefinition(tool)
-              if (tool.executor !== undefined && tool.executor.sessionId !== sessionId) {
-                return err(request, {
-                  code: 'internal',
-                  message: `tool "${tool.name}" executor session does not match ${sessionId}`,
-                  details: {},
-                })
-              }
               if (nextDefinitions.has(tool.name)) {
                 return err(request, {
                   code: 'internal',
@@ -2632,7 +2744,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
         // plane, composing nothing would leave the child with no tools at all.
         const forkComposition = await composeAgent(resolveSessionPreset(source))
         try {
-          await ctx.agents.create({
+          const handle = await ctx.agents.create({
             sessionId: childId,
             seed: events.slice(0, cut),
             meta: {
@@ -2646,6 +2758,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
             agentOptions: agentOptions(),
             setup: forkComposition.setup,
           })
+          agentLifecycle.retain(handle)
         } catch (error: unknown) {
           return err(request, {
             code: 'internal',
@@ -4215,7 +4328,9 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
             }))
           }),
           ctx.on('session/disposed', (session: Session) => {
-            queue.push(frame({ type: 'host/session-removed', sessionId: session.id }))
+            if (!retiringSessionIds.has(session.id)) {
+              queue.push(frame({ type: 'host/session-removed', sessionId: session.id }))
+            }
           }),
           ctx.on('agent/status', ({ agent, status }: { agent: Agent; status: AgentStatus }) => {
             queue.push(frame({ type: 'host/session-status', sessionId: agent.id, running: status === 'running' }))

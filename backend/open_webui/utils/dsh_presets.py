@@ -3,14 +3,12 @@ from typing import Any, Optional
 
 DSH_AGENT_PRESET_MINIMAL = "minimal"
 DSH_AGENT_PRESET_STANDARD = "standard"
-DSH_AGENT_PRESET_CREATOR = "cordis"
 
-# The browser surface exposes exactly these three DSH compositions.  The
-# public creator label is translated to DSH's native ``cordis`` id only at the
-# proxy boundary.
-DSH_PUBLIC_AGENT_PRESETS = ("minimal", "standard", "creator")
+# WangH exposes two deliberate work modes. Native DSH compositions such as
+# ``cordis`` remain implementation details and are not selectable here.
+DSH_PUBLIC_AGENT_PRESETS = ("minimal", "standard")
 DSH_WIRE_AGENT_PRESETS = frozenset(
-    {DSH_AGENT_PRESET_MINIMAL, DSH_AGENT_PRESET_STANDARD, DSH_AGENT_PRESET_CREATOR}
+    {DSH_AGENT_PRESET_MINIMAL, DSH_AGENT_PRESET_STANDARD}
 )
 
 
@@ -18,8 +16,6 @@ def normalize_dsh_agent_preset(value: Any) -> str:
     """Validate one canonical public or native DSH preset id."""
 
     candidate = str(value or "").strip().lower()
-    if candidate == "creator":
-        candidate = DSH_AGENT_PRESET_CREATOR
     if candidate not in DSH_WIRE_AGENT_PRESETS:
         raise ValueError(f"Unsupported DSH agent preset: {value!r}")
     return candidate

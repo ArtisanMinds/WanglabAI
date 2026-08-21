@@ -200,6 +200,36 @@ describe('ModelSelect reasoning effort', () => {
       .queryByLabelText('支持图像输入')).toBeNull()
   })
 
+  it('does not render a fallback letter behind a transparent catalog icon', () => {
+    const iconUrl = 'data:image/png;base64,iVBORw0KGgo='
+    const directory = createSnapshotStore<ModelDirectoryState>(state({
+      groups: [{
+        id: 'xai',
+        name: 'Grok',
+        iconUrl,
+        models: [{ id: 'grok-4.2', name: 'Grok 4.2', iconUrl }],
+      }],
+      current: { provider: 'xai', model: 'grok-4.2' },
+    }))
+    render(<ModelSelect
+      locked={false}
+      available
+      directory={directory}
+      load={vi.fn()}
+      select={vi.fn().mockResolvedValue(true)}
+      t={t}
+    />)
+
+    const triggerIcon = screen.getByRole('button', { name: '选择模型，当前 Grok 4.2' })
+      .querySelector('img')?.parentElement
+    expect(triggerIcon?.textContent).toBe('')
+    fireEvent.click(screen.getByRole('button', { name: '选择模型，当前 Grok 4.2' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: /模型/ }))
+    const modelIcon = screen.getByRole('menuitemradio', { name: 'Grok 4.2' })
+      .querySelector('img')?.parentElement
+    expect(modelIcon?.textContent).toBe('')
+  })
+
   it('visually merges equal administrator tags while preserving each provider route', async () => {
     const directory = createSnapshotStore<ModelDirectoryState>(state({
       groups: [

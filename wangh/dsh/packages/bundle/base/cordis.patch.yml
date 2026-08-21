@@ -427,7 +427,7 @@
     # The deployment persona is a deployment choice; plan-mode and tool plugins own
     # their own prompt sections.
     - id: system-prompt
-      name: '@deepseek-ai/dsh-system-prompt'
+      name: '@wanglab-ai/wangh-system-prompt'
       config:
         persona: ''
 

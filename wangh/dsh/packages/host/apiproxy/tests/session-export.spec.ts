@@ -125,16 +125,20 @@ async function responseBytes(response: Response): Promise<Uint8Array> {
   return new Uint8Array(await response.arrayBuffer())
 }
 
+const API_PROXY_CONFIG_DEFAULTS = {
+  sessionExportCompressionLevel: 6,
+  coldBlankProbeMaxBytes: 1024,
+  liveAgentIdleTimeoutMinutes: 0,
+  liveAgentReapIntervalSeconds: 60,
+}
+
 describe('session export compression config', () => {
   it('defaults to level 6 and rejects values outside the integer 0-9 range', () => {
-    expect(ApiProxyService.Config({})).toEqual({
-      sessionExportCompressionLevel: 6,
-      coldBlankProbeMaxBytes: 1024,
-    })
+    expect(ApiProxyService.Config({})).toEqual(API_PROXY_CONFIG_DEFAULTS)
     expect(ApiProxyService.Config({ sessionExportCompressionLevel: 0 }))
-      .toEqual({ sessionExportCompressionLevel: 0, coldBlankProbeMaxBytes: 1024 })
+      .toEqual({ ...API_PROXY_CONFIG_DEFAULTS, sessionExportCompressionLevel: 0 })
     expect(ApiProxyService.Config({ sessionExportCompressionLevel: 9 }))
-      .toEqual({ sessionExportCompressionLevel: 9, coldBlankProbeMaxBytes: 1024 })
+      .toEqual({ ...API_PROXY_CONFIG_DEFAULTS, sessionExportCompressionLevel: 9 })
     for (const value of [-1, 10, 1.5]) {
       expect(() => ApiProxyService.Config({ sessionExportCompressionLevel: value } as never)).toThrow()
     }
@@ -144,11 +148,30 @@ describe('session export compression config', () => {
 describe('cold blank probe config', () => {
   it('accepts a per-Session byte bound including zero and rejects invalid bounds', () => {
     expect(ApiProxyService.Config({ coldBlankProbeMaxBytes: 0 }))
-      .toEqual({ sessionExportCompressionLevel: 6, coldBlankProbeMaxBytes: 0 })
+      .toEqual({ ...API_PROXY_CONFIG_DEFAULTS, coldBlankProbeMaxBytes: 0 })
     expect(ApiProxyService.Config({ coldBlankProbeMaxBytes: 2048 }))
-      .toEqual({ sessionExportCompressionLevel: 6, coldBlankProbeMaxBytes: 2048 })
+      .toEqual({ ...API_PROXY_CONFIG_DEFAULTS, coldBlankProbeMaxBytes: 2048 })
     for (const value of [-1, 1.5]) {
       expect(() => ApiProxyService.Config({ coldBlankProbeMaxBytes: value })).toThrow()
+    }
+  })
+})
+
+describe('live Agent retirement config', () => {
+  it('accepts a disabled timeout or positive scan interval and rejects invalid values', () => {
+    expect(ApiProxyService.Config({
+      liveAgentIdleTimeoutMinutes: 10,
+      liveAgentReapIntervalSeconds: 30,
+    })).toEqual({
+      ...API_PROXY_CONFIG_DEFAULTS,
+      liveAgentIdleTimeoutMinutes: 10,
+      liveAgentReapIntervalSeconds: 30,
+    })
+    for (const value of [-1, 1.5]) {
+      expect(() => ApiProxyService.Config({ liveAgentIdleTimeoutMinutes: value })).toThrow()
+    }
+    for (const value of [0, -1, 1.5]) {
+      expect(() => ApiProxyService.Config({ liveAgentReapIntervalSeconds: value })).toThrow()
     }
   })
 })
