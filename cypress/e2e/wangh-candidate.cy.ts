@@ -242,6 +242,22 @@ describe('WangH candidate product surface', () => {
 		dshBody().contains('button', 'billing-report.pdf').click();
 		cy.wait('@dshReadFile');
 		dshBody().find('[data-pdf-preview]').should('be.visible');
+		dshBody().find('[data-workspace-file-panel]').should(($panel) => {
+			const panel = $panel[0] as HTMLElement;
+			const browser = panel.querySelector('aside');
+			const viewer = panel.querySelector('section');
+			expect(browser, 'workspace explorer').not.to.equal(null);
+			expect(viewer, 'workspace viewer').not.to.equal(null);
+			const panelBox = panel.getBoundingClientRect();
+			const browserBox = browser!.getBoundingClientRect();
+			const viewerBox = viewer!.getBoundingClientRect();
+			expect(viewerBox.width, 'workspace viewer width').to.be.greaterThan(0);
+			if (panelBox.width <= 480) {
+				expect(viewerBox.top, 'narrow drawer viewer below explorer').to.be.at.least(
+					browserBox.bottom - 1
+				);
+			}
+		});
 		dshBody()
 			.find('[data-pdf-preview] iframe')
 			.should('have.attr', 'src')

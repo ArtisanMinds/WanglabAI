@@ -676,8 +676,10 @@ export function WorkspaceFilePanel({
 
   return (
     <div className={css.root} data-workspace-file-panel="" data-layout={layout}>
-      {browser}
-      {preview}
+      <div className={css.layout}>
+        {browser}
+        {preview}
+      </div>
     </div>
   )
 }
