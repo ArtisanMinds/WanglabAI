@@ -175,8 +175,16 @@ export function apply(ctx: Context): void {
   const slots = ctx.slots
   const host = hostWindow()
   const workspaceBinding = workspaceBindingFromHost(host)
-  const closeTerminal = (path: string): void => {
+  const activeTerminalClosePaths = new Set<string>()
+  const requestTerminalClose = (path: string): void => {
     void fetch(path, { method: 'DELETE', credentials: 'same-origin', keepalive: true })
+  }
+  const closeTerminal = (path: string): void => {
+    if (!activeTerminalClosePaths.delete(path)) return
+    requestTerminalClose(path)
+  }
+  const closeActiveTerminals = (): void => {
+    for (const path of activeTerminalClosePaths) closeTerminal(path)
   }
   const createTerminal = async (): Promise<TerminalLease> => {
     const response = await fetch(`${hostBasePath(host)}/_wangh/terminal`, {
@@ -191,9 +199,10 @@ export function apply(ctx: Context): void {
       const closePath = typeof value === 'object' && value !== null
         ? (value as { closePath?: unknown }).closePath
         : undefined
-      if (typeof closePath === 'string' && closePath !== '') closeTerminal(closePath)
+      if (typeof closePath === 'string' && closePath !== '') requestTerminalClose(closePath)
       throw new Error('Invalid terminal response')
     }
+    activeTerminalClosePaths.add(lease.closePath)
     return lease
   }
   const connectTerminal = (path: string): WebSocket => {
@@ -383,6 +392,7 @@ export function apply(ctx: Context): void {
     store: chatStore,
     inject: (_sessionId: SessionId, actions: BoundActions<typeof chatStore>) => ({
       openWorkspace: () => {
+        closeActiveTerminals()
         actions.setDetailsMode('workspace')
         actions.setFile(null)
         actions.select(null)
@@ -523,6 +533,7 @@ export function apply(ctx: Context): void {
       const scoped = scopedConversation(sessions, sessionId)
       return {
         openDetails: (target) => {
+          closeActiveTerminals()
           actions.setDetailsMode('details')
           actions.select(target)
           layout.openDetails()
@@ -538,6 +549,7 @@ export function apply(ctx: Context): void {
           // that action inside the native Workspace view instead of trying
           // to decode a directory as a file in the details pane.
           if (workspaceRootAlias || path.endsWith('/') || path.endsWith('\\')) {
+            closeActiveTerminals()
             actions.setWorkspaceDirectory(resolved)
             actions.setFile(null)
             actions.select(null)
@@ -549,6 +561,7 @@ export function apply(ctx: Context): void {
           // workspace service remains the source of file bytes (PDF/code/image
           // renderers), while the Promise-shaped callback lets ChatView retain
           // its retry/error state contract.
+          closeActiveTerminals()
           actions.setFile({ path: resolved })
           actions.select(null)
           actions.setDetailsMode('workspace')
@@ -611,6 +624,7 @@ export function apply(ctx: Context): void {
       createTerminal,
       connectTerminal,
       closeTerminal,
+      closeActiveTerminals,
     }),
   }, DetailsPanel)
 

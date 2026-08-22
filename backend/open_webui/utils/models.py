@@ -20,7 +20,7 @@ from open_webui.config import (
 
 from open_webui.env import BYPASS_MODEL_ACCESS_CONTROL, GLOBAL_LOG_LEVEL
 from open_webui.models.users import UserModel
-from open_webui.utils.provider_models import build_configured_model_entries
+from open_webui.utils.provider_models import build_connection_model_entries
 
 logging.basicConfig(stream=sys.stdout, level=GLOBAL_LOG_LEVEL)
 log = logging.getLogger(__name__)
@@ -89,9 +89,7 @@ async def get_all_models(request, refresh: bool = False, user: UserModel = None)
         if not isinstance(api_config, dict) or not api_config.get("enable", True):
             continue
         api_type = api_config.get("api_type", "")
-        for entry in build_configured_model_entries(
-            api_type, api_config.get("model_ids", [])
-        ):
+        for entry in build_connection_model_entries(api_config):
             provider_aliases.setdefault(
                 model_key(entry.get("id")),
                 {

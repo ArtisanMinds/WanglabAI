@@ -1,9 +1,18 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
+import { bindSnapshotSelector, makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
+import {
+  createSnapshotStore, EMPTY_CHAT_SNAPSHOT, EMPTY_CONVERSATION_VIEWS,
+} from '@deepseek-ai/dsh-client-runtime/client'
+import type {
+  ConversationSnapshot, SessionId, SessionListState, WorkspaceListState,
+} from '@deepseek-ai/dsh-client-runtime/client'
+import type { SessionProviderComponent } from '@deepseek-ai/dsh-client-ui-slots'
 import { en as commonEn } from '@deepseek-ai/dsh-client-locale/src/locales/en.ts'
 import { en } from '../src/client/locales.ts'
+import { createChatStore } from '../src/client/stores.ts'
+import { DetailsPanel } from '../src/client/skeleton/DetailsPanel.tsx'
 import { TerminalPanel } from '../src/client/skeleton/TerminalPanel.tsx'
 import { WorkspaceBinding } from '../src/client/skeleton/WorkspaceBinding.tsx'
 
@@ -35,6 +44,62 @@ class ResizeObserverStub {
 }
 
 const t = makeTranslate(en, commonEn)
+const SESSION = 'terminal-session' as SessionId
+const SessionProviderStub: SessionProviderComponent = ({ children }) => children(SESSION)
+
+function conversationSnapshot(): ConversationSnapshot {
+  return {
+    sessionId: SESSION,
+    views: EMPTY_CONVERSATION_VIEWS,
+    chat: EMPTY_CHAT_SNAPSHOT,
+    nodes: [],
+    turnTimings: new Map(),
+    turnEnds: new Map(),
+    partial: null,
+    runningCalls: [],
+    pending: [],
+    queue: [],
+    running: false,
+    composerPhase: 'active',
+    removed: false,
+    openState: 'open',
+    openError: null,
+    hasMore: false,
+    loadingOlder: false,
+    promptError: null,
+    blank: false,
+    subagent: null,
+    lastAgentError: null,
+  }
+}
+
+function sessionList(): SessionListState {
+  return {
+    ids: [SESSION],
+    byId: {
+      [SESSION]: {
+        id: SESSION, displayTitle: 'Terminal', cwd: '/workspace', running: false, blank: false, updatedAt: 1,
+      },
+    },
+    current: SESSION,
+    phase: 'ready',
+    subagentsByParent: {},
+    jobsBySession: {},
+    currentAddress: undefined,
+  }
+}
+
+function workspaceList(): WorkspaceListState {
+  return {
+    items: [],
+    archivedSessionIds: [],
+    state: 'idle',
+    phase: 'ready',
+    error: null,
+    baselinesReady: true,
+    recentWorkspaceId: undefined,
+  }
+}
 
 beforeEach(() => {
   vi.stubGlobal('ResizeObserver', ResizeObserverStub)
@@ -77,6 +142,75 @@ describe('WanglabHarness workspace binding', () => {
 })
 
 describe('WanglabHarness terminal panel', () => {
+  it('releases the active lease before the details drawer closes', async () => {
+    const chat = createChatStore().create()
+    chat.actions.setDetailsMode('terminal')
+    const socket = {
+      readyState: WebSocket.CONNECTING,
+      binaryType: 'blob',
+      send: vi.fn(),
+      close: vi.fn(),
+      onopen: null,
+      onmessage: null,
+      onerror: null,
+      onclose: null,
+    } as unknown as WebSocket
+    const closeDetails = vi.fn()
+    const closeActiveTerminals = vi.fn()
+    const closeTerminal = vi.fn()
+    const snapshot = conversationSnapshot()
+    const view = render(
+      <DetailsPanel
+        SessionProvider={SessionProviderStub}
+        renderSlot={() => null}
+        sessionId={SESSION}
+        useSession={bindSnapshotSelector({ getSnapshot: () => snapshot, subscribe: () => () => {} })}
+        useSessions={bindSnapshotSelector(createSnapshotStore(sessionList()))}
+        useWorkspaces={bindSnapshotSelector(createSnapshotStore(workspaceList()))}
+        useProjection={(() => undefined)}
+        useInput={(() => { throw new Error('unused') })}
+        inputActions={{
+          setDraft: () => {},
+          addImages: () => true,
+          removeImage: () => {},
+          pruneImages: () => {},
+          submit: () => {},
+        }}
+        useStore={bindSnapshotSelector(chat)}
+        actions={chat.actions}
+        closeDetails={closeDetails}
+        workspaces={{
+          readFile: async () => ({
+            path: '', mediaType: 'text/plain', encoding: 'utf8', content: '', size: 0,
+          }),
+          listDirectory: async () => ({
+            path: '/', home: '/', crumbs: [], entries: [], truncated: false,
+          }),
+        }}
+        createTerminal={async () => ({
+          lease: 'lease-panel',
+          wsPath: '/terminal/ws?lease=lease-panel',
+          closePath: '/terminal?lease=lease-panel',
+        })}
+        connectTerminal={() => socket}
+        closeTerminal={closeTerminal}
+        closeActiveTerminals={closeActiveTerminals}
+        t={t}
+      />,
+    )
+
+    await act(async () => { await Promise.resolve(); await Promise.resolve() })
+    fireEvent.click(view.getByRole('button', { name: 'Close details' }))
+
+    expect(closeActiveTerminals).toHaveBeenCalledOnce()
+    expect(closeActiveTerminals.mock.invocationCallOrder[0]).toBeLessThan(
+      closeDetails.mock.invocationCallOrder[0] ?? Number.MAX_SAFE_INTEGER,
+    )
+    expect(closeTerminal).toHaveBeenCalledWith('/terminal?lease=lease-panel')
+    expect(chat.store.getSnapshot().detailsMode).toBe('workspace')
+    expect(closeDetails).toHaveBeenCalledOnce()
+  })
+
   it('connects one lease and releases both socket and PTY when unmounted', async () => {
     const socket = {
       readyState: WebSocket.CONNECTING,

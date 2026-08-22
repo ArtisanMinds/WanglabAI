@@ -840,6 +840,8 @@ export interface DetailsInjected {
   connectTerminal: (path: string) => WebSocket
   /** Release a terminal lease and its underlying PTY. */
   closeTerminal: (path: string) => void
+  /** Release every terminal lease still owned by this plugin instance. */
+  closeActiveTerminals: () => void
 }
 
 /** Full details-slot props: selection store, Tool output seat, injected close callback, and locale. */

@@ -18,13 +18,15 @@ WangH 配置的 New API 网关通过 OpenAI Responses 接受原生 Web 搜索，
 
 在嵌入式 WangH 对话中，OpenWebUI 管理员管理、已启用、经过访问控制的模型名册是完整可见集合。宿主为每个可见模型同步一条不透明 DSH 路由，并且只投影显示名、简介、模型图标、输入模态和第一个管理员标签。浏览器将相同标签的模型合并到一个可见分组，并在悬浮卡片中显示简介，不在选择行中重复简介。图片能力使用图片标识，不使用附件操作标识。
 
+一条 OpenWebUI 连接只选择一种原生 API，并以 OpenCode 风格的 `models` 映射保存模型；映射键是精确的上游模型 id，值包含 `name` 和可选 `family` 等展示元数据。推理等级绝不会改选另一个上游 id。原有 `model_ids` 分号列表仍可读取，保证现有连接继续路由；管理员保存编辑后的连接时只写入结构化映射，新建连接界面也不再提供 `mix_think`。
+
 精确模型的推理等级 id、标签、顺序、简介、默认值和校验仍以 DSH 为真源。WangH 按用户和 OpenWebUI 模型 id 保存上次显式选择的等级。首次选择模型时，从 DSH 声明的等级中随机选择；只要存在启用等级，就排除 `off`、`none` 和 `disabled`，且不创建虚构的 `default` 等级。已保存但不再声明的值会在选择前被丢弃。
 
 初始 HTML 在 DSH 客户端启动前包含选定模型的身份、简介、精确图标和经过权限过滤的图标映射。目录在真实模型切换后刷新这些值。目录刷新与同步使用短时有界缓存，并按用户和运行时合并并发请求，因此页面导航不会重复昂贵的提供方发现，同时仍能快速看到管理员变更。
 
 ### 对话所有的 workspace
 
-即使没有选择 OpenWebUI 项目，每个 chat 也有 workspace。默认根目录是服务端生成的 `.wangh/chats` 下不透明路径；选择自有项目后则使用该项目共享的 `.projects/<project-id>` 根目录。右侧详情抽屉包含当前绑定、文件系统浏览器和项目管理链接。普通新 chat 会清除继承的全局项目选择；从项目页明确导航仍保留为一次性意图。
+即使没有选择 OpenWebUI 项目，每个 chat 也有 workspace。默认根目录是服务端生成的 `.wangh/chats` 下不透明路径；选择自有项目后则使用该项目共享的 `.projects/<project-id>` 根目录。右侧详情抽屉包含当前绑定、文件系统浏览器和项目管理链接。嵌入 frame 无法并排容纳 DSH 的中栏与详情栏最小宽度时，已打开的抽屉会按首选宽度覆盖对话右侧，且宽度不超过 frame；DSH 独立运行时仍保留三栏让步行为。普通新 chat 会清除继承的全局项目选择；从项目页明确导航仍保留为一次性意图。
 
 空白浏览器路由使用一个短期 DSH session id，不插入 OpenWebUI chat 记录。只有第一条被接受的 prompt 才会原子插入该记录并绑定已有 DSH session。Workspace 与 Terminal 使用草稿 session 的服务端生成根目录，不创建侧栏记录：Workspace 立即打开抽屉，并在后台执行幂等绑定请求；Terminal 则等待有效 PTY 租约。嵌入 bootstrap 只会在 prompt 的 JSON-RPC 响应包含 `accepted: true` 后报告 prompt 已准入；父页面仅接受来自当前同源 frame 的该事件，随后替换 URL 并刷新侧栏。
 
@@ -64,7 +66,7 @@ run 范围的 Responses 路由会根据当前 Agent run 校验已签名的搜索
 
 ## 验证
 
-后端测试固定管理员专属模型投影、首标签元数据、精确等级保留与按用户记忆、确定性 workspace 和 Terminal id、仅由 prompt 触发的草稿物化、草稿状态下的工具访问、空 chat 原子绑定、首个 run 后锁定、Terminal 先设置 cwd 再创建的顺序、无效创建响应后的清理，以及 run 范围的 Responses 搜索路由。提供方测试固定搜索完成证明、结构化结果与 URL citation 处理、URL 过滤、请求日志和拒绝普通正文。客户端测试固定合并模型分组、悬浮简介、图片能力标识、不发送物化事件的 Workspace 与 Terminal 访问、workspace 绑定、Terminal 连接和延迟租约清理。类型检查、GUI 测试、构建后 Web 回放、OpenWebUI Svelte 检查、生产构建和独立候选浏览器运行覆盖组合后的界面。
+后端测试固定管理员专属模型投影、结构化与旧式连接模型解析、首标签元数据、精确等级保留与按用户记忆、确定性 workspace 和 Terminal id、仅由 prompt 触发的草稿物化、草稿状态下的工具访问、空 chat 原子绑定、首个 run 后锁定、Terminal 先设置 cwd 再创建的顺序、无效创建响应后的清理，以及 run 范围的 Responses 搜索路由。原生中继测试固定 Chat Completions、Responses、Anthropic Messages 与 Gemini 的载荷恒等性，包括适配器拥有的缓存、推理、metadata、工具和 replay 字段。提供方测试固定搜索完成证明、结构化结果与 URL citation 处理、URL 过滤、请求日志和拒绝普通正文。客户端测试固定合并模型分组、悬浮简介、图片能力标识、不发送物化事件的 Workspace 与 Terminal 访问、嵌入式抽屉非零几何、workspace 绑定、Terminal 连接，以及租约持续到显式关闭。类型检查、GUI 测试、构建后 Web 回放、OpenWebUI Svelte 检查、生产构建和独立候选浏览器运行覆盖组合后的界面。
 
 ## 后果
 

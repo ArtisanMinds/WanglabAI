@@ -14,7 +14,10 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import type { ReactNode } from 'react'
 import type { PropsRenderSlots, PropsRuntime, PropsStore } from '@deepseek-ai/dsh-client-ui-slots'
 import { dshEmbedded } from '@deepseek-ai/dsh-client-runtime/client'
-import { computeColumns, SIDEBAR_AUTO_COLLAPSE, SIDEBAR_DEFAULT } from './columns.ts'
+import {
+  clampWidth, computeColumns, DETAILS_MAX, DETAILS_MIN,
+  SIDEBAR_AUTO_COLLAPSE, SIDEBAR_DEFAULT,
+} from './columns.ts'
 import type { createLayoutStore } from './stores.ts'
 import css from './AppFrame.module.css'
 
@@ -30,8 +33,8 @@ function CenterColumn(props: { children?: ReactNode }) {
 }
 
 /** Details column grid item; width 0 keeps the subtree mounted (never unmount on close). */
-function DetailsColumn(props: { children?: ReactNode }) {
-  return <div className={css.detailsCol}>{props.children}</div>
+function DetailsColumn(props: { children?: ReactNode; overlayWidth?: number }) {
+  return <div className={css.detailsCol} style={{ width: props.overlayWidth }}>{props.children}</div>
 }
 
 /**
@@ -154,6 +157,19 @@ export function AppFrame({
   )
   const colsRef = useRef(cols)
   colsRef.current = cols
+  // WangH's host shell can leave less than CENTER_MIN + DETAILS_MIN for the
+  // embedded frame. Keep the standalone concession chain unchanged, but let
+  // an explicitly opened embedded panel occupy a right-side overlay instead
+  // of deriving an invisible zero-width column.
+  const detailsOverlay = embedded
+    && detailsSession !== undefined
+    && panels.details !== 0
+    && cols.details === 0
+  const displayedDetails = detailsOverlay
+    ? Math.min(viewport, clampWidth(panels.details, DETAILS_MIN, DETAILS_MAX))
+    : cols.details
+  const displayedDetailsRef = useRef(displayedDetails)
+  displayedDetailsRef.current = displayedDetails
 
   // The drag base is the rendered width captured at drag start (grabbing a
   // concession-clamped panel must not jump back to the stored preference);
@@ -165,7 +181,7 @@ export function AppFrame({
   const [dragging, setDragging] = useState(false)
   const onDragEnd = useCallback(() => { setDragging(false) }, [])
   const onSidebarStart = useCallback(() => { sidebarBase.current = colsRef.current.sidebar; setDragging(true) }, [])
-  const onDetailsStart = useCallback(() => { detailsBase.current = colsRef.current.details; setDragging(true) }, [])
+  const onDetailsStart = useCallback(() => { detailsBase.current = displayedDetailsRef.current; setDragging(true) }, [])
   const onSidebarDrag = useCallback((dx: number) => {
     actions.setSidebar(sidebarBase.current + dx)
   }, [actions])
@@ -184,7 +200,8 @@ export function AppFrame({
       }}
       data-embedded={embedded || undefined}
       data-sidebar-collapsed={sidebarCollapsed || undefined}
-      data-details-collapsed={cols.details === 0 || undefined}
+      data-details-collapsed={displayedDetails === 0 || undefined}
+      data-details-overlay={detailsOverlay || undefined}
       data-dragging={dragging || undefined}
     >
       {!embedded && <div className={css.sidebarCol}>
@@ -205,14 +222,16 @@ export function AppFrame({
             is session-maybe; the strict details entry naturally renders
             empty while no session is current. */}
         <CenterColumn>{renderSlot('conversation', {})}</CenterColumn>
-        <DetailsColumn>{renderSlot('details', {})}</DetailsColumn>
+        <DetailsColumn {...(detailsOverlay ? { overlayWidth: displayedDetails } : {})}>
+          {renderSlot('details', {})}
+        </DetailsColumn>
       </>
       <div className={css.overlayLayer} data-shell-overlay>
         {renderSlot('shell.overlay', {})}
       </div>
       {/* The collapsed rail is fixed-width: no resize handle while closed. */}
       {!embedded && !sidebarCollapsed && <DragHandle side="sidebar" left={cols.sidebar} onStart={onSidebarStart} onDrag={onSidebarDrag} onEnd={onDragEnd} />}
-      {cols.details > 0 && <DragHandle side="details" left={viewport - cols.details} onStart={onDetailsStart} onDrag={onDetailsDrag} onEnd={onDragEnd} />}
+      {displayedDetails > 0 && <DragHandle side="details" left={viewport - displayedDetails} onStart={onDetailsStart} onDrag={onDetailsDrag} onEnd={onDragEnd} />}
     </div>
   )
 }

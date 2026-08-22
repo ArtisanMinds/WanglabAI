@@ -6,6 +6,34 @@ import pytest
 from open_webui.routers import agents as agents_router
 
 
+def test_native_relay_payloads_preserve_dsh_protocol_fields():
+    nested = {
+        "messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}]}],
+        "tools": [{"name": "read", "input_schema": {"type": "object"}}],
+        "metadata": {"session_id": "stable-session"},
+        "thinking": {"type": "enabled", "budget_tokens": 4096},
+        "reasoning": {"effort": "high"},
+        "prompt_cache_key": "stable-session",
+    }
+    source = {"model": "display-alias", **nested}
+
+    for mapper in (
+        agents_router._openai_relay_payload,
+        agents_router._responses_relay_payload,
+        agents_router._anthropic_relay_payload,
+    ):
+        mapped = mapper(source, "provider-model-id")
+        assert mapped == {"model": "provider-model-id", **nested}
+        assert mapped is not source
+        assert mapped["messages"] is source["messages"]
+
+    gemini = agents_router._gemini_relay_payload(source)
+    assert gemini == source
+    assert gemini is not source
+    assert gemini["messages"] is source["messages"]
+    assert source["model"] == "display-alias"
+
+
 def _settlement_args(cost):
     return {
         "user": SimpleNamespace(id="user-relay"),

@@ -206,12 +206,15 @@ async def generate_chat_completion(
     model_id: str = "",
 ):
     from open_webui.routers.openai import get_headers_and_cookies
-    from open_webui.utils.provider_models import resolve_connection_model
+    from open_webui.utils.provider_models import (
+        connection_model_source,
+        resolve_connection_model,
+    )
 
     payload = {**form_data}
     metadata = payload.pop("metadata", None)
     mapping = resolve_connection_model(
-        "responses", (api_config or {}).get("model_ids", []), payload.get("model", "")
+        "responses", connection_model_source(api_config), payload.get("model", "")
     )
     if mapping and mapping.get("model"):
         payload["model"] = mapping["model"]

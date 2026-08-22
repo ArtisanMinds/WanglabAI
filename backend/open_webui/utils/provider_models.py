@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
+
 def _clean_part(value: Any) -> str:
     return str(value or "").strip()
 
@@ -29,6 +30,37 @@ def _split_model_name(text: str) -> str:
 def _provider_family(display_name: str) -> str:
     text = _clean_part(display_name)
     return text.split()[0].lower() if text else ""
+
+
+def _build_structured_entry(
+    provider: str, raw: dict[str, Any]
+) -> Optional[dict[str, Any]]:
+    """Normalize one OpenCode-style model entry.
+
+    A connection owns the provider and wire API. The ``models`` record key is
+    the exact upstream model id, while the normalized ``id`` and ``name`` are
+    presentation aliases for existing OpenWebUI consumers. DSH owns reasoning
+    variants, so this configuration never maps an effort to another model id.
+    """
+
+    model_name = _split_model_name(_clean_part(raw.get("id") or raw.get("model")))
+    display_name = _clean_part(
+        raw.get("name") or raw.get("display_name") or model_name
+    )
+    family = _clean_part(raw.get("family") or raw.get("provider_family"))
+    if not model_name or not display_name:
+        return None
+    return {
+        "provider": provider,
+        "display_name": display_name,
+        # Existing OpenWebUI consumers address configured display aliases by
+        # ``id``. Keep that normalized view while ``model`` remains the exact
+        # provider identity used on the wire.
+        "id": display_name,
+        "name": display_name,
+        "provider_family": family or _provider_family(display_name),
+        "model": model_name,
+    }
 
 
 def _build_response_entry(parts: list[str]) -> Optional[dict[str, Any]]:
@@ -117,6 +149,9 @@ def _build_mix_think_entry(parts: list[str]) -> Optional[dict[str, Any]]:
 
 def parse_connection_model_entry(api_type: Optional[str], raw: Any) -> Optional[dict[str, Any]]:
     provider = _clean_part(api_type).lower()
+    if isinstance(raw, dict):
+        return _build_structured_entry(provider, raw)
+
     parts = [part for part in _split_mapping_entry(raw) if part]
     if not parts:
         return None
@@ -152,24 +187,65 @@ def parse_connection_model_entry(api_type: Optional[str], raw: Any) -> Optional[
 
 
 def build_configured_model_entries(
-    api_type: Optional[str], model_ids: list[Any]
+    api_type: Optional[str], models: Any
 ) -> list[dict[str, Any]]:
     entries: list[dict[str, Any]] = []
-    for raw in model_ids or []:
+    if isinstance(models, dict):
+        raw_entries = []
+        for model_id, config in models.items():
+            if not isinstance(config, dict):
+                continue
+            # The mapping key is the stable model identity. Do not let a
+            # duplicated nested id make routing depend on insertion details.
+            raw_entries.append({**config, "id": model_id})
+    elif isinstance(models, (list, tuple)):
+        raw_entries = models
+    else:
+        raw_entries = []
+
+    for raw in raw_entries:
         parsed = parse_connection_model_entry(api_type, raw)
         if parsed:
             entries.append(parsed)
     return entries
 
 
+def connection_model_source(config: Any) -> Any:
+    """Return structured models, falling back to the legacy list when absent."""
+
+    if not isinstance(config, dict):
+        return []
+    if "models" in config:
+        return config.get("models")
+    return config.get("model_ids", [])
+
+
+def build_connection_model_entries(config: Any) -> list[dict[str, Any]]:
+    """Normalize the configured models for one provider connection."""
+
+    if not isinstance(config, dict):
+        return []
+    return build_configured_model_entries(
+        config.get("api_type"), connection_model_source(config)
+    )
+
+
+def has_configured_connection_models(config: Any) -> bool:
+    """Return whether a connection explicitly limits its model directory."""
+
+    source = connection_model_source(config)
+    return isinstance(source, (dict, list, tuple)) and bool(source)
+
+
 def resolve_connection_model(
-    api_type: Optional[str], model_ids: list[Any], requested_model: str
+    api_type: Optional[str], models: Any, requested_model: str
 ) -> Optional[dict[str, Any]]:
     target = _clean_part(requested_model)
     if not target:
         return None
 
-    for entry in build_configured_model_entries(api_type, model_ids):
+    folded_target = target.casefold()
+    for entry in build_configured_model_entries(api_type, models):
         candidates = {
             _clean_part(entry.get("id")),
             _clean_part(entry.get("display_name")),
@@ -177,7 +253,9 @@ def resolve_connection_model(
             _clean_part(entry.get("instant_model")),
             _clean_part(entry.get("think_model")),
         }
-        if target in candidates:
+        if target in candidates or folded_target in {
+            candidate.casefold() for candidate in candidates
+        }:
             return entry
 
     return None

@@ -28,7 +28,10 @@ from open_webui.utils.new_api_billing import (
     settle_credit_deduct_from_new_api,
 )
 from open_webui.utils.headers import include_user_info_headers
-from open_webui.utils.provider_models import resolve_connection_model
+from open_webui.utils.provider_models import (
+    connection_model_source,
+    resolve_connection_model,
+)
 
 log = logging.getLogger(__name__)
 
@@ -54,7 +57,7 @@ def _resolve_gemini_target_model(
     api_config: Optional[dict], requested_model: str, effort: str
 ) -> tuple[str, str]:
     mapping = resolve_connection_model(
-        "gemini", (api_config or {}).get("model_ids", []), requested_model
+        "gemini", connection_model_source(api_config), requested_model
     )
     if not mapping:
         return requested_model, effort

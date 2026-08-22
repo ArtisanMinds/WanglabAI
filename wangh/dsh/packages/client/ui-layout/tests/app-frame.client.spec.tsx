@@ -312,13 +312,26 @@ describe('AppFrame', () => {
     expect(frame.querySelectorAll('[class*="handle"]')).toHaveLength(1)
   })
 
-  it('embedded mode keeps the center responsive and auto-closes details when too narrow', () => {
+  it('embedded mode overlays details without shrinking the center when too narrow', () => {
     vi.stubGlobal('__DSH_EMBEDDED__', true)
     frameWidth = 700
-    const { frame, instance } = mountFrame()
+    const { frame, instance, getByTestId } = mountFrame()
     act(() => { instance.actions.openDetails() })
     expect(frame.style.gridTemplateColumns).toBe('minmax(0, 1fr) 0px')
+    expect(frame.dataset.detailsOverlay).toBe('true')
+    expect(frame.hasAttribute('data-details-collapsed')).toBe(false)
+    expect(getByTestId('details-content').parentElement?.style.width).toBe('360px')
     expect(frame.querySelector('[class*="centerCol"]')).toBeTruthy()
+    expect(frame.querySelectorAll('[class*="handle"]')).toHaveLength(1)
+  })
+
+  it('embedded details overlay stays inside a viewport narrower than its preferred width', () => {
+    vi.stubGlobal('__DSH_EMBEDDED__', true)
+    frameWidth = 240
+    const { frame, instance, getByTestId } = mountFrame()
+    act(() => { instance.actions.openDetails() })
+    expect(frame.dataset.detailsOverlay).toBe('true')
+    expect(getByTestId('details-content').parentElement?.style.width).toBe('240px')
   })
 })
 

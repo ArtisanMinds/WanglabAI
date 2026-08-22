@@ -17,6 +17,12 @@
 	import XMark from '$lib/components/icons/XMark.svelte';
 	import Textarea from './common/Textarea.svelte';
 
+	type ConnectionModel = {
+		id: string;
+		name: string;
+		family?: string;
+	};
+
 	export let onSubmit: (connection: unknown) => Promise<void> | void = () => {};
 	export let onDelete: () => void = () => {};
 
@@ -41,15 +47,74 @@
 	let tags = [];
 
 	let modelId = '';
-	let modelIds = [];
+	let modelName = '';
+	let modelIds: ConnectionModel[] = [];
 
 	let loading = false;
 
-	const getNormalizedModelIds = () => {
-		const draft = modelId.trim();
-		const next = draft ? [...modelIds, draft] : [...modelIds];
-		return next.map((value) => value.trim()).filter(Boolean);
+	const normalizedModel = (idValue: unknown, nameValue?: unknown, familyValue?: unknown) => {
+		const id = String(idValue ?? '')
+			.split(',', 1)[0]
+			.trim();
+		if (!id) return null;
+		const name = String(nameValue ?? '').trim() || id;
+		const family = String(familyValue ?? '').trim();
+		return { id, name, ...(family ? { family } : {}) } satisfies ConnectionModel;
 	};
+
+	const legacyModel = (value: unknown, legacyApiType: string) => {
+		if (value && typeof value === 'object' && !Array.isArray(value)) {
+			const entry = value as Record<string, unknown>;
+			return normalizedModel(
+				entry.id ?? entry.model,
+				entry.name ?? entry.display_name,
+				entry.family ?? entry.provider_family
+			);
+		}
+		const parts = String(value ?? '')
+			.split(';')
+			.map((part) => part.trim())
+			.filter(Boolean);
+		if (parts.length === 0) return null;
+		const upstreamIndex = legacyApiType === 'mix_think' && parts.length >= 3 ? 1 : parts.length - 1;
+		return normalizedModel(
+			parts[upstreamIndex],
+			parts.length > 1 ? parts[0] : parts[upstreamIndex]
+		);
+	};
+
+	const readModels = (config: Record<string, unknown> | null | undefined) => {
+		const structured = config?.models;
+		if (structured && typeof structured === 'object' && !Array.isArray(structured)) {
+			return Object.entries(structured as Record<string, unknown>)
+				.map(([id, value]) => {
+					const entry =
+						value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
+					return normalizedModel(id, entry.name, entry.family);
+				})
+				.filter((entry): entry is ConnectionModel => entry !== null);
+		}
+		const legacy = Array.isArray(config?.model_ids) ? config.model_ids : [];
+		const legacyApiType = String(config?.api_type ?? '');
+		return legacy
+			.map((value) => legacyModel(value, legacyApiType))
+			.filter((entry): entry is ConnectionModel => entry !== null);
+	};
+
+	const upsertModel = (models: ConnectionModel[], model: ConnectionModel) => [
+		...models.filter((entry) => entry.id !== model.id),
+		model
+	];
+
+	const getNormalizedModels = () => {
+		const draft = normalizedModel(modelId, modelName);
+		return draft ? upsertModel(modelIds, draft) : [...modelIds];
+	};
+
+	const serializeModels = (models: ConnectionModel[]) =>
+		Object.fromEntries(
+			models.map(({ id, name, family }) => [id, { name, ...(family ? { family } : {}) }])
+		);
 
 	const verifyOpenAIHandler = async () => {
 		url = normalizeConnectionUrl(url);
@@ -92,10 +157,11 @@
 	};
 
 	const addModelHandler = () => {
-		const value = modelId.trim();
-		if (value) {
-			modelIds = [...modelIds, value];
+		const model = normalizedModel(modelId, modelName);
+		if (model) {
+			modelIds = upsertModel(modelIds, model);
 			modelId = '';
+			modelName = '';
 		}
 	};
 
@@ -103,31 +169,14 @@
 		return (input || '').trim().replace(/\/+$/, '');
 	};
 
-	$: modelFieldLabel =
-		apiType === 'gemini' ||
-		apiType === 'anthropic' ||
-		apiType === 'responses' ||
-		apiType === 'mix_think'
-			? $i18n.t('Model Mapping')
-			: $i18n.t('Model IDs');
-
-	$: modelFieldPlaceholder =
+	$: modelIdPlaceholder =
 		apiType === 'gemini'
-			? 'Gemini 3.7 Flash;gemini-3.7-flash'
+			? 'gemini-3.7-flash'
 			: apiType === 'anthropic'
-				? 'Claude sonnet 4.6;claude-sonnet-4-6'
+				? 'claude-sonnet-4-6'
 				: apiType === 'responses'
-					? 'ChatGPT 5.6;gpt-5.6'
-					: apiType === 'mix_think'
-						? 'Deepseek;deepseek-chat;deepseek-reasoner'
-						: $i18n.t('Add a model ID');
-
-	$: modelFieldTooltip =
-		apiType === 'responses'
-			? 'ChatGPT 5.6;gpt-5.6 | Grok 4.6;grok-4.6'
-			: modelFieldPlaceholder !== $i18n.t('Add a model ID')
-				? modelFieldPlaceholder
-				: '';
+					? 'gpt-5.6'
+					: $i18n.t('Provider model ID');
 
 	const submitHandler = async () => {
 		loading = true;
@@ -153,7 +202,7 @@
 		}
 
 		url = normalizeConnectionUrl(url);
-		modelIds = getNormalizedModelIds();
+		modelIds = getNormalizedModels();
 
 		const connection = {
 			url,
@@ -161,7 +210,7 @@
 			config: {
 				enable: enable,
 				tags: tags,
-				model_ids: modelIds,
+				models: serializeModels(modelIds),
 				connection_type: connectionType,
 				auth_type,
 				headers: headers ? JSON.parse(headers) : undefined,
@@ -182,6 +231,7 @@
 			headers = '';
 			tags = [];
 			modelId = '';
+			modelName = '';
 			modelIds = [];
 		} finally {
 			loading = false;
@@ -200,10 +250,10 @@
 
 			enable = connection.config?.enable ?? true;
 			tags = connection.config?.tags ?? [];
-			modelIds = connection.config?.model_ids ?? [];
-
 			connectionType = connection.config?.connection_type ?? 'external';
-			apiType = connection.config?.api_type ?? '';
+			apiType =
+				connection.config?.api_type === 'mix_think' ? '' : (connection.config?.api_type ?? '');
+			modelIds = readModels(connection.config);
 		}
 	};
 
@@ -412,7 +462,7 @@
 								<div>
 									<button
 										on:click={() => {
-											const types = ['', 'responses', 'anthropic', 'gemini', 'mix_think'];
+											const types = ['', 'responses', 'anthropic', 'gemini'];
 											const idx = types.indexOf(apiType);
 											apiType = types[(idx + 1) % types.length];
 										}}
@@ -426,8 +476,6 @@
 											{$i18n.t('Claude Message')}
 										{:else if apiType === 'gemini'}
 											{$i18n.t('Google Gemini')}
-										{:else if apiType === 'mix_think'}
-											{$i18n.t('Mix Think')}
 										{:else}
 											{$i18n.t('Chat Completions')}
 										{/if}
@@ -442,21 +490,24 @@
 									class={`mb-0.5 text-xs text-gray-500
 								${($settings?.highContrastMode ?? false) ? 'text-gray-800 dark:text-gray-100' : ''}`}
 								>
-									{modelFieldLabel}
+									{$i18n.t('Models')}
 								</div>
 							</div>
 
 							{#if modelIds.length > 0}
 								<ul class="flex flex-col">
-									{#each modelIds as modelId, modelIdx}
+									{#each modelIds as model, modelIdx}
 										<li class=" flex gap-2 w-full justify-between items-center">
-											<div class=" text-sm flex-1 py-1 rounded-lg">
-												{modelId}
+											<div class="min-w-0 flex-1 py-1 rounded-lg">
+												<div class="truncate text-sm">{model.name}</div>
+												<div class="truncate text-[11px] text-gray-500 dark:text-gray-400">
+													{model.id}
+												</div>
 											</div>
 											<div class="shrink-0">
 												<button
 													aria-label={$i18n.t(`Remove {{MODELID}} from list.`, {
-														MODELID: modelId
+														MODELID: model.id
 													})}
 													type="button"
 													on:click={() => {
@@ -481,27 +532,30 @@
 						{/if}
 
 						<div class="flex gap-2 w-full justify-between items-center">
-							<label class="sr-only" for="add-model-id-input">{$i18n.t('Add a model ID')}</label>
-							<div class="text-sm flex-1 py-1 rounded-lg">
-								<Tooltip content={modelId.trim() ? '' : modelFieldTooltip}>
-									<input
-										class="w-full text-sm bg-transparent {modelId
-											? ''
-											: 'text-gray-500'} {($settings?.highContrastMode ?? false)
-											? 'dark:placeholder:text-gray-100 placeholder:text-gray-700'
-											: 'placeholder:text-gray-300 dark:placeholder:text-gray-700 outline-hidden'}"
-										bind:value={modelId}
-										id="add-model-id-input"
-										list={apiType === 'responses' ? 'responses-model-mappings' : undefined}
-										placeholder={modelFieldPlaceholder}
-									/>
-									{#if apiType === 'responses'}
-										<datalist id="responses-model-mappings">
-											<option value="ChatGPT 5.6;gpt-5.6"></option>
-											<option value="Grok 4.6;grok-4.6"></option>
-										</datalist>
-									{/if}
-								</Tooltip>
+							<div class="grid min-w-0 flex-1 grid-cols-2 gap-2 py-1">
+								<label class="sr-only" for="add-model-id-input"
+									>{$i18n.t('Provider model ID')}</label
+								>
+								<input
+									class="w-full min-w-0 bg-transparent text-sm outline-hidden placeholder:text-gray-300 dark:placeholder:text-gray-700"
+									bind:value={modelId}
+									id="add-model-id-input"
+									list={apiType === 'responses' ? 'responses-model-ids' : undefined}
+									placeholder={modelIdPlaceholder}
+								/>
+								<label class="sr-only" for="add-model-name-input">{$i18n.t('Display name')}</label>
+								<input
+									class="w-full min-w-0 bg-transparent text-sm outline-hidden placeholder:text-gray-300 dark:placeholder:text-gray-700"
+									bind:value={modelName}
+									id="add-model-name-input"
+									placeholder={$i18n.t('Display name')}
+								/>
+								{#if apiType === 'responses'}
+									<datalist id="responses-model-ids">
+										<option value="gpt-5.6"></option>
+										<option value="grok-4.6"></option>
+									</datalist>
+								{/if}
 							</div>
 							<div class="shrink-0">
 								<button

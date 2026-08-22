@@ -1,6 +1,6 @@
 # WanglabAI
 
-WanglabAI `0.6.0-rc.4` 是一个以 OpenWebUI 为控制面、DSH 为原生 Agent
+WanglabAI `0.6.0-rc.5` 是一个以 OpenWebUI 为控制面、DSH 为原生 Agent
 界面与会话运行时、Terminals/OpenTerminal 为隔离执行边界的多租户 Harness。
 
 当前候选环境只发布 [http://127.0.0.1:9876](http://127.0.0.1:9876)。生产
@@ -43,6 +43,11 @@ Interpreter、浏览器直连 Terminal/Tool Server 管理入口已经移除或�
 WangH 只公开 `minimal` 与 `standard` 两种工作模式；不再公开 Creator、Cordis 或
 DSH 的内部 composition。管理员管理的模型是用户模型目录的唯一来源，模型协议、
 头像、标签和访问权限不由 DSH 数据库自行扩充。
+
+连接配置使用 OpenCode 风格的协议级 `api_type` 与精确上游模型 `models` 映射；显示
+名称和 family 只是元数据，不参与路由。Chat Completions、Responses、Anthropic
+Messages 与 Gemini `v1beta` 请求由 DSH 原生适配器生成，WangH relay 只替换服务端
+解析出的上游模型 id，不重写消息、工具、thinking、reasoning 或未来扩展字段。
 
 ## 候选开发
 

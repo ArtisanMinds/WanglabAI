@@ -52,7 +52,10 @@ async def generate_chat_completion(
     model_id: str = "",
 ):
     from open_webui.routers.openai import get_headers_and_cookies
-    from open_webui.utils.provider_models import resolve_connection_model
+    from open_webui.utils.provider_models import (
+        connection_model_source,
+        resolve_connection_model,
+    )
 
     payload = {**form_data}
     metadata = payload.pop("metadata", None)
@@ -60,9 +63,10 @@ async def generate_chat_completion(
 
     effort = _normalize_effort(payload.pop("reasoning_effort", None))
 
-    model_ids = (api_config or {}).get("model_ids", [])
     api_type = (api_config or {}).get("api_type", "")
-    cfg = resolve_connection_model(api_type, model_ids, payload.get("model", "")) or {}
+    cfg = resolve_connection_model(
+        api_type, connection_model_source(api_config), payload.get("model", "")
+    ) or {}
 
     upstream_model = _resolve_upstream_model(cfg, effort)
     if not upstream_model:

@@ -1,5 +1,50 @@
 # 更新日志
 
+## [0.6.0-rc.5] - 2026.08.22
+
+RC.5 收口两个仍阻止真实使用的问题：嵌入 WangH 后 Workspace/Terminal 虽然完成后端 RPC 与 PTY 建立却被布局压成不可见的 `0px` 列，以及管理员连接继续用自定义模型字符串表达协议和模型变体，导致路由语义不稳定、reasoning 被错误建模为另一个模型并降低缓存复用。本版本不覆盖 `v0.6.0-rc.4`，只发布新的不可变候选镜像到 `127.0.0.1:9876`。
+
+### Added
+
+- 新增 OpenCode 风格的连接级模型配置：`api_type` 明确选择 `chat`、`responses`、`messages` 或 `gemini`，`models` 以精确上游模型 id 为键，并只携带显示名称与可选 family 元数据
+- 新增结构化模型映射的解析、校验、去重和路由回归；管理员模型目录、DSH relay、兼容 API、搜索辅助路由与模型发现共享同一个解析器
+- 新增四协议 payload 恒等测试，固定 `messages`、`tools`、`thinking`、`reasoning`、`metadata`、prompt cache key 和未知嵌套扩展字段在 relay 前后保持不变
+- 新增嵌入式窄视口浏览器断言：Workspace 与 Terminal 抽屉必须具有非零矩形、位于 iframe 内，并且 Terminal 在用户显式关闭前不能发送 PTY lease 删除请求
+
+### Changed
+
+- reasoning effort 不再通过附加模型 id、`mix_think` 或连接别名表达；DSH 继续根据模型适配器声明可用等级，并按用户、按模型保存上一次明确选择
+- 新建连接只展示四种真实供应商协议，不再允许创建 `mix_think`；编辑旧连接时仍可读取并迁移其 instant model 到 Chat Completions
+- 管理员重新保存连接时写入结构化 `models`；旧 `model_ids` 分号格式保持只读兼容，避免现有部署必须一次性迁移
+- WangH relay 只把管理员选择解析为精确上游模型 id。消息拼接、工具 schema、thinking/reasoning、缓存字段、流事件与 usage 继续由 DSH 对应原生适配器拥有
+- 独立 DSH 保留原三列让步布局；只有 WangH 嵌入模式在中心区与详情区无法并排时使用 iframe 内右侧覆盖抽屉
+
+### Fixed
+
+- 修复 WangH iframe 宽度小于 `CENTER_MIN + DETAILS_MIN` 时详情列被布局算法折叠为 `0px`，造成 Workspace/Terminal 点击成功、网络请求成功但用户看不到任何面板的问题
+- 修复覆盖抽屉虽已显示、却仍位于新对话头部交互层下方的问题；文件、Terminal 与关闭按钮现在拥有完整点击区域，关闭 Terminal 会立即发送幂等 lease `DELETE` 并释放 PTY
+- 修复覆盖抽屉拖拽仍以让步后的零宽度作为基准，首次拖动发生跳变的问题；拖拽现在使用实际显示宽度并受 iframe 可用宽度约束
+- 修复连接配置把显示名、推理等级和上游模型 id 混在同一字符串中，导致相同模型产生多个不稳定路由身份、缓存键难以复用的问题
+- 修复不同模型协议经过通用 OpenWebUI payload 规范化的风险；Chat Completions、Responses、Messages 与 Gemini 现在分别验证只替换 `model` 或完整保留 Gemini body
+
+### Compatibility
+
+- OpenWebUI 管理员启用且当前用户有权访问的模型仍是 DSH 选择器唯一数据源；结构化连接配置不会重新引入数据库全量模型、图片模型或失效 provider
+- 模型显示名和 family 不参与 provider 路由，修改 UI 文案或分组不会改变上游模型身份与缓存语义
+- 共享的四个热 DSH Worker、每用户最多四个并发任务、按需 executor、对话 cwd、计费准入与 New API 权威 receipt 边界保持不变
+
+### Verification
+
+- 后端模型配置与四协议 relay 聚焦回归 `66 passed`；Python 编译和 `git diff --check` 通过
+- DSH `ui-layout` 全包 `63 passed`，全部 host/client GUI 测试 `4030 passed / 1 skipped`，严格 client TypeScript 检查通过
+- DSH `test:web` 既存基线为 `219 passed / 50 failed / 15 skipped`；失败集中于上游旧快照和 fixture，本版本没有用刷新快照掩盖该基线
+- DSH 双语配对、Agent Note 格式与 Markdown 行宽校验通过
+- OpenWebUI 全仓 `svelte-check` 仍有既存的 `370 errors / 89 files` 类型债务；输出未包含本次修改的 `AddConnectionModal.svelte`，该基线债务未混入 RC.5 修复范围
+- 最终不可变镜像 `1f1dd302e04d` 已部署到 `127.0.0.1:9876`；四个共享 DSH Worker、WebUI 与按需 executor 全部健康，生产 `3001 / wanglabai:0.5.10` 在滚动前后保持不变
+- 真实 Chromium 验收通过：空白草稿不落库，首次 Prompt 只创建一个对话且收到原生生成标题，Workspace 为 `359x659`，Terminal 为 `341x641`，显式关闭收到 lease `DELETE 204`，原生 `web_search` 完成并返回助手答案
+- `390x844` 窄屏验收通过：Workspace 为 `359x743`，Terminal 为 `341x725`；xterm 实际执行命令并显示 `WANGH_TERMINAL_OK`，随后显式释放 PTY
+- 仓库 Cypress 启动器因测试宿主未安装 `Xvfb` 无法启动；相同产品流程由仓库锁定 Chromium 的 headless Playwright 直接完成，不以 DOM mock 或请求替身代替真实候选服务
+
 ## [0.6.0-rc.4] - 2026.08.22
 
 RC.4 是面向真实候选验收的兼容性修订：继续使用共享热 DSH Worker，补齐四种原生模型协议、模型目录、联网搜索、权威计费、Markdown 思考区以及 Workspace/Terminal 的端到端验证。该候选只部署到 `127.0.0.1:9876`，不覆盖生产 `3001` 或既有 RC 标签。

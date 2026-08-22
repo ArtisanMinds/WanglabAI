@@ -59,6 +59,13 @@
   right: 0;
   left: 0;
   z-index: 3;
+  padding-right: 60px;
+  pointer-events: none;
+}
+
+.headerUtilitiesOnly button,
+.headerUtilitiesOnly a {
+  pointer-events: auto;
 }
 
 .headerUtilitiesOnly::after {

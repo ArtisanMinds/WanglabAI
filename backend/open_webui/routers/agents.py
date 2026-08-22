@@ -60,7 +60,9 @@ from open_webui.utils.new_api_billing import (
 )
 from open_webui.utils.models import check_model_access, get_all_models
 from open_webui.utils.provider_models import (
-    build_configured_model_entries,
+    build_connection_model_entries,
+    connection_model_source,
+    has_configured_connection_models,
     resolve_connection_model,
 )
 from open_webui.utils.credit.utils import ensure_nonnegative_credit
@@ -569,13 +571,11 @@ def _relay_connection_protocol(api_config: dict) -> str:
 def _configured_entry_for_identities(
     api_config: dict, identities: dict[str, set[str]]
 ) -> dict | None:
-    """Match a configured ``model_ids`` entry case-insensitively."""
+    """Match one configured connection model entry case-insensitively."""
 
     targets = set().union(*identities.values())
     folded = {value.casefold() for value in targets}
-    for entry in build_configured_model_entries(
-        api_config.get("api_type"), api_config.get("model_ids", [])
-    ):
+    for entry in build_connection_model_entries(api_config):
         candidates = {
             str(entry.get(key) or "").strip()
             for key in (
@@ -606,7 +606,7 @@ async def _resolve_native_relay_connection(
     """Resolve an authorized model row to one native provider connection.
 
     ``OPENAI_MODELS`` is only a discovery cache and may omit administrator
-    display aliases.  The durable model row and configured ``model_ids`` are
+    display aliases.  The durable model row and configured model record are
     therefore first-class sources.  A connection is accepted only when it is
     enabled and its configured protocol exactly matches the DSH run protocol.
     """
@@ -687,8 +687,7 @@ async def _resolve_native_relay_connection(
             wrong_protocol = True
             continue
         entry = _configured_entry_for_identities(api_config, identities)
-        configured_ids = api_config.get("model_ids")
-        has_model_map = isinstance(configured_ids, (list, tuple)) and bool(configured_ids)
+        has_model_map = has_configured_connection_models(api_config)
         if has_model_map and entry is None:
             # A configured connection with an explicit model map must not be
             # used for an unrelated administrator row.
@@ -1764,10 +1763,10 @@ def _native_openai_upstream_model(
 
     catalog_model_id = _relay_catalog_model_id(model, model_id)
     api_type = str(api_config.get("api_type") or "").strip().lower()
-    model_ids = api_config.get("model_ids", [])
-    mapping = resolve_connection_model(api_type, model_ids, catalog_model_id)
+    models = connection_model_source(api_config)
+    mapping = resolve_connection_model(api_type, models, catalog_model_id)
     if mapping is None and catalog_model_id != model_id:
-        mapping = resolve_connection_model(api_type, model_ids, model_id)
+        mapping = resolve_connection_model(api_type, models, model_id)
     return str((mapping or {}).get("model") or catalog_model_id or model_id)
 
 
@@ -1982,6 +1981,12 @@ def _gemini_native_request_url(
     )
 
 
+def _gemini_relay_payload(form_data: dict) -> dict:
+    """Return DSH's native Gemini request without provider-field conversion."""
+
+    return dict(form_data)
+
+
 async def _gemini_upstream(
     request: Request, model_id: str, *, model: dict | None = None
 ) -> tuple[str, str, dict, str]:
@@ -2047,7 +2052,7 @@ async def harness_gemini_native_relay(
     url, key, api_config, upstream_model = await _gemini_upstream(
         request, run.model_id, model=model
     )
-    payload = dict(form_data)
+    payload = _gemini_relay_payload(form_data)
     request_hash = hashlib.sha256(
         json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str).encode()
     ).hexdigest()

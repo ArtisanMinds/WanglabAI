@@ -15,7 +15,7 @@ function signInThroughBrowser() {
 	}
 
 	cy.visit('/auth');
-	cy.window().then((win) => win.localStorage.setItem('version', '0.6.0-rc.4'));
+	cy.window().then((win) => win.localStorage.setItem('version', '0.6.0-rc.5'));
 	cy.get('#email').should('be.visible').type(email);
 	cy.get('#password').should('be.visible').type(password, { log: false });
 	cy.get('#auth-container form button[type="submit"]').click();
@@ -188,6 +188,7 @@ describe('WangH candidate product surface', () => {
 	});
 
 	it('opens Workspace and Terminal without persisting an empty chat, then releases the PTY', () => {
+		cy.viewport(900, 760);
 		signInThroughBrowser();
 		candidateChats().then((before) => {
 			const beforeIds = new Set(before.map((chat) => chat.id));
@@ -212,6 +213,18 @@ describe('WangH candidate product surface', () => {
 				.find('[data-mode="workspace"] [data-workspace-file-panel]')
 				.should('be.visible')
 				.and('have.attr', 'data-layout', 'workspace');
+			dshBody()
+				.find('[data-details-overlay]')
+				.should(($frame) => {
+					const frameRect = $frame[0]!.getBoundingClientRect();
+					const panel = $frame.find('[data-mode="workspace"]')[0];
+					expect(panel, 'workspace details panel').to.exist;
+					const panelRect = panel!.getBoundingClientRect();
+					expect(panelRect.width, 'workspace panel width').to.be.greaterThan(0);
+					expect(panelRect.height, 'workspace panel height').to.be.greaterThan(0);
+					expect(panelRect.left, 'workspace panel left edge').to.be.at.least(frameRect.left);
+					expect(panelRect.right, 'workspace panel right edge').to.be.at.most(frameRect.right + 1);
+				});
 			waitForNewChats(beforeIds, 0);
 
 			dshBody()
@@ -226,9 +239,14 @@ describe('WangH candidate product surface', () => {
 				.should('eq', 200);
 			dshBody()
 				.find('[data-interactive-terminal][data-phase="ready"]', { timeout: 120000 })
-				.should('be.visible')
+				.should(($terminal) => {
+					const rect = $terminal[0]!.getBoundingClientRect();
+					expect(rect.width, 'terminal width').to.be.greaterThan(0);
+					expect(rect.height, 'terminal height').to.be.greaterThan(0);
+				})
 				.find('.xterm-screen')
 				.should('exist');
+			cy.get('@dshTerminalClose.all').should('have.length', 0);
 			dshBody()
 				.find('button[aria-label]')
 				.filter((_, element) =>

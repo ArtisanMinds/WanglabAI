@@ -46,7 +46,8 @@ from open_webui.utils.misc import (
     stream_wrapper,
 )
 from open_webui.utils.provider_models import (
-    build_configured_model_entries,
+    build_connection_model_entries,
+    connection_model_source,
     resolve_connection_model,
 )
 
@@ -363,9 +364,7 @@ async def get_all_models_responses(request: Request, user: UserModel) -> list:
             ),
             (None, None),
         )
-        configured_models = build_configured_model_entries(
-            api_type, api_config.get("model_ids", [])
-        )
+        configured_models = build_connection_model_entries(api_config)
         model_list = {
             "object": "list",
             "data": [
@@ -526,9 +525,7 @@ async def get_models(
             request.app.state.config.OPENAI_API_CONFIGS.get(url, {}),
         )
         api_type = api_config.get("api_type", "")
-        configured_models = build_configured_model_entries(
-            api_type, api_config.get("model_ids", [])
-        )
+        configured_models = build_connection_model_entries(api_config)
         models = {
             "object": "list",
             "data": [
@@ -898,7 +895,7 @@ async def generate_chat_completion(
 
     configured_mapping = resolve_connection_model(
         api_config.get("api_type", ""),
-        api_config.get("model_ids", []),
+        connection_model_source(api_config),
         payload.get("model", ""),
     )
     upstream_model = str(

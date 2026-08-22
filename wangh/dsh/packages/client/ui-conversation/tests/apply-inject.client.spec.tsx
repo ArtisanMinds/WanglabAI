@@ -389,6 +389,7 @@ describe('details inject API', () => {
       'createTerminal',
       'connectTerminal',
       'closeTerminal',
+      'closeActiveTerminals',
     ])
     expect(injected.workspaces).toBe(b.runtime.workspaces)
     injected.closeDetails()
@@ -448,6 +449,16 @@ describe('details inject API', () => {
         '/api/v1/wanglab/dsh/chats/draft-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/_wangh/terminal',
         expect.objectContaining({ method: 'POST', credentials: 'same-origin' }),
       )
+      details.closeActiveTerminals()
+      expect(fetchMock).toHaveBeenLastCalledWith(
+        '/terminal?lease=lease-a',
+        expect.objectContaining({
+          method: 'DELETE', credentials: 'same-origin', keepalive: true,
+        }),
+      )
+      const callsAfterClose = fetchMock.mock.calls.length
+      details.closeTerminal('/terminal?lease=lease-a')
+      expect(fetchMock).toHaveBeenCalledTimes(callsAfterClose)
       expect(parent.postMessage).not.toHaveBeenCalled()
     } finally {
       await b?.runtime.dispose()

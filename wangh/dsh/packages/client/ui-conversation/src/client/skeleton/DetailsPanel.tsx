@@ -18,7 +18,13 @@ import { TerminalPanel } from './TerminalPanel.tsx'
 import css from './DetailsPanel.module.css'
 
 /** Full props composed by reference from the contract (automatic shares & injected share). */
-type HostDetailsKeys = 'workspaceBinding' | 'bindWorkspace' | 'createTerminal' | 'connectTerminal' | 'closeTerminal'
+type HostDetailsKeys =
+  | 'workspaceBinding'
+  | 'bindWorkspace'
+  | 'createTerminal'
+  | 'connectTerminal'
+  | 'closeTerminal'
+  | 'closeActiveTerminals'
 export type DetailsPanelProps = Omit<DetailsSlotProps, HostDetailsKeys>
   & Partial<Pick<DetailsSlotProps, HostDetailsKeys>>
 
@@ -86,6 +92,7 @@ export function DetailsPanel({
   createTerminal = unavailableTerminal,
   connectTerminal = unavailableSocket,
   closeTerminal = closeUnavailableTerminal,
+  closeActiveTerminals = closeUnavailableTerminal,
   t,
 }: DetailsPanelProps) {
   const selection = useStore(s => s.selection)
@@ -106,6 +113,7 @@ export function DetailsPanel({
     if (detailsMode === 'terminal') {
       return (
         <TerminalPanel
+          key={sessionId}
           createTerminal={createTerminal}
           connectTerminal={connectTerminal}
           closeTerminal={closeTerminal}
@@ -198,6 +206,7 @@ export function DetailsPanel({
         <button
           type="button" className={css.close} aria-label={t('details.close')}
           onClick={() => {
+            if (detailsMode === 'terminal') closeActiveTerminals()
             actions.setDetailsMode('workspace')
             actions.setFile(null)
             actions.select(null)

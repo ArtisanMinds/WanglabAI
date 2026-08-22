@@ -42,6 +42,18 @@
   border-left: 1px solid var(--dsw-alias-border-l2);
 }
 
+/* The embedded host can be narrower than the standalone three-column floor.
+   In that case details covers the conversation edge and remains fully usable. */
+.frame[data-details-overlay] .detailsCol {
+  position: absolute;
+  inset-block: 0;
+  right: 0;
+  z-index: 1;
+  max-width: 100%;
+  background: var(--dsw-alias-bg-base);
+  box-shadow: var(--dsw-shadow-lv3);
+}
+
 /* The details subtree stays mounted at zero width, so its border must not paint
    a 1px seam. The collapsed sidebar instead retains a bordered compact rail. */
 .frame[data-details-collapsed] .detailsCol {

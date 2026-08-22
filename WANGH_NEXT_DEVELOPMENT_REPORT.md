@@ -1,6 +1,6 @@
 # WangH 运行时与所有权说明
 
-**状态:** `0.6.0-rc.4` 候选
+**状态:** `0.6.0-rc.5` 候选
 
 **目标容量:** 500–1,000 注册用户、20+ 日常在线用户
 
@@ -139,14 +139,25 @@ Pyodide、Code Interpreter、浏览器直连 Tool/Terminal Server 管理、认�
 WangH 不复制 DSH 的上下文拼接、compaction、Agent loop、模型 effort、标题或工具卡片。
 DSH 内部的 composition 也不直接成为产品模式；当前只公开 `minimal` 与 `standard`。
 
+管理员连接以一个协议级 `api_type` 和一个精确上游模型 id 到显示元数据的 `models`
+映射描述。协议决定 DSH 使用 Chat Completions、Responses、Anthropic Messages 或
+Gemini `v1beta` 原生适配器；模型映射只解决管理员目录与上游 id，不复制 effort、
+上下文或工具语义。reasoning 等级及用户按模型记忆继续由 DSH 管理。
+
 ## 6. 当前验证与发布边界
 
-RC.4 门禁覆盖：后端 Workspace/Terminal/模型/草稿/搜索/计费定向测试、DSH provider
+RC.5 门禁覆盖：后端 Workspace/Terminal/模型/草稿/搜索/计费定向测试、DSH provider
 与 UI 合约、Python 编译、前端构建、候选 Docker 构建以及真实浏览器 E2E。浏览器
 验收已经覆盖空白对话、首次 Prompt、原生标题、管理员模型目录、Workspace、Terminal
 PTY 释放和真实 `web_search_call`。Chat Completions、Responses、Anthropic Messages 与
 Gemini `v1beta` 还必须各有一条真实成功请求和 New API 权威计费 receipt；本地 payload
 转换或本地估价不能替代这项检查。
+
+嵌入式 DSH 的可用宽度可能小于独立三列布局的最小宽度。此时已打开的 Workspace
+或 Terminal 必须成为 iframe 内的右侧覆盖抽屉并保留挂载状态，不能被布局让步算法
+压成 `0px`，也不能让中心会话头部覆盖抽屉的指针命中层。独立 DSH 继续使用原三列
+布局；浏览器验收必须直接检查抽屉的非零矩形、xterm 连接、关闭按钮可点击以及显式
+关闭后收到 PTY lease `DELETE 204`，而不是只断言按钮或请求存在。
 
 DSH 的 `standard` preset composition 保持上游源码原样，WangH 只做产品名、租户边界、
 管理员模型和计费投影。模型通道的临时上游错误必须通过绕过 WangH 的同协议直连复现

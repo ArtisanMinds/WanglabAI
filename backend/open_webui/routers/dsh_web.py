@@ -77,7 +77,10 @@ from open_webui.utils.dsh_presets import (
     normalize_dsh_agent_preset,
 )
 from open_webui.utils.models import check_model_access, get_all_models
-from open_webui.utils.provider_models import build_configured_model_entries
+from open_webui.utils.provider_models import (
+    build_connection_model_entries,
+    has_configured_connection_models,
+)
 from open_webui.utils.credit.utils import ensure_nonnegative_credit
 
 log = logging.getLogger(__name__)
@@ -1038,9 +1041,7 @@ def _enabled_model_connection(request: Request, model: dict) -> Optional[dict]:
     requested.discard("")
 
     def entry_for_model(connection: dict) -> Optional[dict]:
-        entries = build_configured_model_entries(
-            connection.get("api_type"), connection.get("model_ids", [])
-        )
+        entries = build_connection_model_entries(connection)
         for entry in entries:
             candidates = {
                 model_key(entry.get("id")),
@@ -1071,8 +1072,7 @@ def _enabled_model_connection(request: Request, model: dict) -> Optional[dict]:
         if not isinstance(connection, dict) or connection.get("enable", True) is False:
             return None
         entry = entry_for_model(connection)
-        configured_ids = connection.get("model_ids")
-        has_model_map = isinstance(configured_ids, (list, tuple)) and bool(configured_ids)
+        has_model_map = has_configured_connection_models(connection)
         if requested and has_model_map and entry is None:
             return None
         if requested and not has_model_map and not allow_unmatched:
