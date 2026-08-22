@@ -1,10 +1,15 @@
 import os
 from types import SimpleNamespace
 
+import pytest
+from fastapi import HTTPException
+
 os.environ.setdefault("ENABLE_DB_MIGRATIONS", "False")
 
 from open_webui.utils import agent_terminal
+from open_webui.utils import access_control
 from open_webui.utils import tools
+from open_webui.models.groups import Groups
 from open_webui.routers import configs
 
 
@@ -54,6 +59,74 @@ def test_expected_agent_policy_enables_idle_reaping():
     assert policy["idle_timeout_minutes"] == 30
     assert policy["env"]["DSH_PERMISSION_MODE"] == "danger-full-access"
     assert policy["env"]["AGENT_MAX_CONCURRENT_JOBS_PER_USER"] == "4"
+    assert policy["env"]["OPEN_TERMINAL_MAX_SESSIONS"] == "4"
+    assert policy["env"]["AGENT_EXECUTOR_MAX_TERMINALS"] == "4"
+
+
+def test_agent_terminal_connection_prefers_configured_authorized_policy(monkeypatch):
+    connections = [
+        {
+            "id": "fallback",
+            "enabled": True,
+            "config": {"agent_policy_enabled": True},
+        },
+        {
+            "id": "preferred",
+            "enabled": True,
+            "config": {"agent_policy_enabled": True},
+        },
+        {
+            "id": "disabled",
+            "enabled": False,
+            "config": {"agent_policy_enabled": True},
+        },
+    ]
+    request = SimpleNamespace(
+        app=SimpleNamespace(
+            state=SimpleNamespace(
+                config=SimpleNamespace(TERMINAL_SERVER_CONNECTIONS=connections)
+            )
+        )
+    )
+    user = SimpleNamespace(id="user-a")
+    monkeypatch.setattr(Groups, "get_groups_by_member_id", lambda _user_id: [])
+    monkeypatch.setattr(
+        access_control,
+        "has_connection_access",
+        lambda _user, connection, _group_ids: connection["id"] != "fallback",
+    )
+    monkeypatch.setattr(agent_terminal, "AGENT_DEFAULT_TERMINAL_ID", "preferred")
+
+    assert (
+        agent_terminal.get_agent_terminal_connection(request, user)["id"]
+        == "preferred"
+    )
+
+
+def test_agent_terminal_connection_rejects_missing_authorized_policy(monkeypatch):
+    request = SimpleNamespace(
+        app=SimpleNamespace(
+            state=SimpleNamespace(
+                config=SimpleNamespace(
+                    TERMINAL_SERVER_CONNECTIONS=[
+                        {
+                            "id": "plain-terminal",
+                            "enabled": True,
+                            "config": {"agent_policy_enabled": False},
+                        }
+                    ]
+                )
+            )
+        )
+    )
+    monkeypatch.setattr(Groups, "get_groups_by_member_id", lambda _user_id: [])
+
+    with pytest.raises(HTTPException) as error:
+        agent_terminal.get_agent_terminal_connection(
+            request, SimpleNamespace(id="user-a")
+        )
+
+    assert error.value.status_code == 503
 
 
 def test_agent_session_auth_header_is_refreshed_per_tool_call(monkeypatch):

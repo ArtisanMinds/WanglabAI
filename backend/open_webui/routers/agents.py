@@ -35,10 +35,6 @@ from open_webui.models.projects import (
     ProjectUpdateForm,
 )
 from open_webui.models.users import Users
-from open_webui.routers.agent_files import (
-    get_agent_terminal_connection,
-    get_workspace_status,
-)
 from open_webui.utils.agent_runtime import (
     UnsupportedModelProtocol,
     cancel_agent_run,
@@ -47,14 +43,6 @@ from open_webui.utils.agent_runtime import (
     load_agent_run_payload,
     normalize_dsh_protocol,
     protocol_for_model,
-)
-from open_webui.utils.agent_workspace import (
-    workspace_key,
-    workspace_limits,
-)
-from open_webui.utils.agent_terminal import (
-    ensure_agent_terminal_policy,
-    resolve_agent_runtime_route,
 )
 from open_webui.utils.auth import decode_token, get_verified_user
 from open_webui.utils.harness_runtime import (
@@ -2861,46 +2849,6 @@ async def list_agent_runs(
     user=Depends(get_verified_user),
 ):
     return {"items": Agents.list_runs(user.id, chat_id=chat_id, limit=limit)}
-
-
-@router.get("/workspace")
-async def get_agent_workspace(request: Request, user=Depends(get_verified_user)):
-    status_data = await get_workspace_status(request, user)
-    status_data.setdefault("quota_reason", "Wanglab Harness workspace quota")
-    status_data.update(
-        {
-            "id": workspace_key(user.id),
-            "limits": workspace_limits(),
-        }
-    )
-    Agents.update_workspace(
-        user.id,
-        project_id=status_data.get("project_id"),
-        used_bytes=status_data["used_bytes"],
-    )
-    return status_data
-
-
-@router.post("/runtime/warmup", status_code=status.HTTP_200_OK)
-async def warmup_agent_runtime(request: Request, user=Depends(get_verified_user)):
-    """Start the user's isolated Wanglab runtime before the first prompt.
-
-    The call intentionally waits for the gateway health check, but the WebUI
-    invokes it fire-and-forget during application startup. This moves Docker
-    and DSH cold-start work out of the first conversation request while
-    preserving one container, workspace, and resource policy per user.
-    """
-    await get_workspace_status(request, user)
-    connection = get_agent_terminal_connection(request, user)
-    config = connection.get("config") if isinstance(connection.get("config"), dict) else {}
-    policy_id = str(config.get("agent_policy_id") or "default")
-    await ensure_agent_terminal_policy(connection)
-    direct_route = await resolve_agent_runtime_route(
-        connection,
-        user_id=user.id,
-        policy_id=policy_id,
-    )
-    return {"status": "ready", "direct": direct_route is not None}
 
 
 @router.get("/runs/{run_id}")

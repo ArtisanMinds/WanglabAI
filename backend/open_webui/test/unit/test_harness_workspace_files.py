@@ -11,7 +11,7 @@ from starlette.responses import StreamingResponse
 os.environ.setdefault("ENABLE_DB_MIGRATIONS", "False")
 
 from open_webui.routers import agent_files
-from open_webui.utils import harness_runtime
+from open_webui.utils import agent_workspace, harness_runtime
 
 
 def _request(method="DELETE"):
@@ -57,7 +57,7 @@ async def test_workspace_status_always_uses_get_for_terminal_proxy(monkeypatch):
         {
             "type": "http",
             "method": "POST",
-            "path": "/api/v1/wanglab/agents/runtime/warmup",
+            "path": "/api/v1/wanglab/agents/workspace/purge-deleted",
             "query_string": b"",
             "headers": [
                 (b"content-type", b"application/json"),
@@ -245,9 +245,11 @@ def test_file_only_legacy_attachment_is_not_harness_input():
 
 
 def test_workspace_api_maps_terminal_paths_to_browser_paths():
-    assert agent_files._workspace_path(agent_files.WORKSPACE_ROOT) == "."
+    assert agent_files._workspace_path(agent_workspace.AGENT_WORKSPACE_ROOT) == "."
     assert (
-        agent_files._workspace_path(f"{agent_files.WORKSPACE_ROOT}/reports/result.txt")
+        agent_files._workspace_path(
+            f"{agent_workspace.AGENT_WORKSPACE_ROOT}/reports/result.txt"
+        )
         == "reports/result.txt"
     )
 

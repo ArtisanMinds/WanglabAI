@@ -13,6 +13,8 @@ RC.3 修复 RC.2 候选环境中四条用户可见回归：空白新对话提前
 
 ### Changed
 
+- Workspace 根路径、项目/对话目录和附件目录统一由 `agent_workspace` 定义；Terminal 连接选择、policy 与 route discovery 统一由 `agent_terminal` 管理，文件、Run 与 DSH 路由不再互相反向导入
+- 用户执行 policy 同时下发 `OPEN_TERMINAL_MAX_SESSIONS=4` 与 `AGENT_EXECUTOR_MAX_TERMINALS=4`，UI PTY 和模型工具 PTY 不再沿用 OpenTerminal 的宽松默认值 `16`
 - 对话记录改为首次 `session.prompt` 被 WangH 接受时创建；用户显式打开 Workspace 或 Terminal 时也会物化当前草稿，因为这两项操作需要稳定的对话 cwd
 - Workspace 与 Terminal 统一回到 DSH 原生右侧 details drawer；中心 Chat、Trajectory 与 composer 保持挂载，不再由 OpenWebUI 伪造无响应按钮或弹窗
 - Terminal 使用 OpenTerminal 原生 `mkdir -> cwd -> PTY -> WebSocket` 协议，并使用确定性 PTY id、短期连接租约和断开销毁语义
@@ -23,6 +25,8 @@ RC.3 修复 RC.2 候选环境中四条用户可见回归：空白新对话提前
 
 ### Fixed
 
+- 删除认证时 executor 预热任务、环境开关和 `/runtime/warmup`，登录、注册、会话查询和空白新对话在代码层面保证不创建用户容器
+- 删除无前端调用且与真实 Workspace 文件前缀重名的 `/agents/workspace` 状态入口；两个旧 WangH 路径现在返回明确 `404`，不会回落到 SPA HTML
 - 修复访问 `/` 或点击新对话、尚未输入任何内容时就生成一条 `New Chat` 记录的问题
 - 修复 Workspace 与 Terminal 图标可见但点击后没有文件抽屉、xterm 或真实后端请求的问题
 - 修复候选运行时仍读取旧的每用户并发 `1` 配置，导致用户自己的多个独立任务被错误串行化的问题
@@ -38,6 +42,7 @@ RC.3 修复 RC.2 候选环境中四条用户可见回归：空白新对话提前
 
 ### Verification
 
+- Terminal 连接授权选择、统一 Workspace 根、两类 PTY policy 上限和旧入口 tombstone 已加入定向回归
 - 后端草稿、模型目录、Workspace、Terminal 与搜索别名定向测试通过
 - Python 编译、WebUI 构建、DSH/Terminal 合约测试与 `git diff --check` 纳入 RC.3 门禁
 - 候选浏览器验收覆盖空白页不新增对话、首次 Prompt 只新增一条、DSH 原生标题、真实文件抽屉、xterm 生命周期，以及带已完成原生搜索调用和有效来源的“今日马斯克新闻”联网搜索

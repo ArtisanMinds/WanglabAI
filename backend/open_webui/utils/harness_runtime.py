@@ -48,6 +48,7 @@ from open_webui.utils.agent_terminal import (
     resolve_agent_runtime_route,
 )
 from open_webui.utils.agent_workspace import (
+    AGENT_WORKSPACE_ROOT,
     agent_terminal_base_url,
     workspace_headers,
     workspace_key,
@@ -61,7 +62,6 @@ from open_webui.utils.new_api_billing import NEW_API_BILLING_PENDING
 
 log = logging.getLogger(__name__)
 
-HARNESS_CWD = "/home/user/workspace"
 _HARNESS_PROVIDER_PREFIX = "wanglab-run-"
 _HARNESS_CREDENTIAL_PREFIX = "WANGLAB_MODEL_"
 _EMIT_INTERVAL_SECONDS = 0.04
@@ -3697,7 +3697,11 @@ class HarnessRunExecutor:
         if getattr(self, "_session_ready", False):
             return
         configured_cwd = _as_dict(self.run.config).get("cwd")
-        cwd = str(configured_cwd).strip() if configured_cwd else HARNESS_CWD
+        cwd = (
+            str(configured_cwd).strip()
+            if configured_cwd
+            else AGENT_WORKSPACE_ROOT
+        )
         payload = {"sessionId": self.run.harness_session_id, "cwd": cwd}
         if agent_preset:
             payload["agentPreset"] = agent_preset

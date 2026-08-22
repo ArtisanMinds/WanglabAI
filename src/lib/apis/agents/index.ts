@@ -215,31 +215,6 @@ export type AgentJob = {
 	finished_at: number | null;
 };
 
-export type AgentWorkspaceLimits = {
-	workspace_quota_bytes: number;
-	cpu_cores: number;
-	memory_bytes: number;
-	max_concurrent_jobs: number;
-	shared_cpu_cores: number;
-	shared_memory_bytes: number;
-};
-
-export type AgentWorkspace = {
-	id: string;
-	project_id: number | null;
-	used_bytes: number;
-	quota_bytes: number;
-	available_bytes: number;
-	hard_quota: boolean;
-	quota_reason?: string;
-	pool?: {
-		total_bytes: number;
-		used_bytes: number;
-		available_bytes: number;
-	};
-	limits: AgentWorkspaceLimits;
-};
-
 export type AgentRuntimeStatus = {
 	state: 'idle' | 'available' | 'busy' | 'congested' | 'unavailable';
 	active_workspaces: number;
@@ -328,9 +303,6 @@ export const getAgentRuns = async (
 	});
 	return response.items;
 };
-
-export const getAgentWorkspace = (token: string, signal?: AbortSignal): Promise<AgentWorkspace> =>
-	request(token, '/workspace', { signal });
 
 export const getAgentRun = (
 	token: string,

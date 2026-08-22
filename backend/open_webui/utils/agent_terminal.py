@@ -11,6 +11,7 @@ from urllib.parse import quote
 import aiohttp
 
 from open_webui.env import (
+    AGENT_DEFAULT_TERMINAL_ID,
     AGENT_HARNESS_PUBLIC_GATEWAY_URL,
     AGENT_MAX_CONCURRENT_JOBS_PER_USER,
     AGENT_TERMINAL_IDLE_TIMEOUT_MINUTES,
@@ -21,7 +22,7 @@ from open_webui.env import (
     AGENT_USER_MEMORY_BYTES,
     AGENT_WORKSPACE_QUOTA_BYTES,
 )
-from open_webui.utils.agent_workspace import workspace_key
+from open_webui.utils.agent_workspace import AGENT_WORKSPACE_ROOT, workspace_key
 
 log = logging.getLogger(__name__)
 
@@ -96,6 +97,44 @@ class AgentTerminalPolicyError(RuntimeError):
     pass
 
 
+def get_agent_terminal_connection(request: Any, user: Any) -> dict:
+    """Return the single authorized executor orchestrator for a WangH user."""
+
+    # Keep policy discovery with the Terminal owner. Lazy imports preserve the
+    # small route-token helper's isolated import surface used by runtime tests.
+    from fastapi import HTTPException, status
+
+    from open_webui.models.groups import Groups
+    from open_webui.utils.access_control import has_connection_access
+
+    connections = request.app.state.config.TERMINAL_SERVER_CONNECTIONS or []
+    group_ids = {group.id for group in Groups.get_groups_by_member_id(user.id)}
+    accessible = [
+        connection
+        for connection in connections
+        if isinstance(connection, dict)
+        and connection.get("enabled", True)
+        and isinstance(connection.get("config"), dict)
+        and connection["config"].get("agent_policy_enabled")
+        and has_connection_access(user, connection, group_ids)
+    ]
+    selected = next(
+        (
+            connection
+            for connection in accessible
+            if AGENT_DEFAULT_TERMINAL_ID
+            and connection.get("id") == AGENT_DEFAULT_TERMINAL_ID
+        ),
+        None,
+    ) or next(iter(accessible), None)
+    if not selected or not selected.get("id"):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Wanglab Harness workspace is unavailable",
+        )
+    return selected
+
+
 def mint_executor_route_token(
     route_key: str,
     *,
@@ -152,13 +191,17 @@ def expected_agent_policy() -> dict[str, Any]:
     env = {
         "HOME": "/home/user",
         "DSH_HOME": "/home/user/.wangh",
-        "AGENT_WORKSPACE": "/home/user/workspace",
-        "OPEN_TERMINAL_FILE_BROWSER_ROOT": "/home/user/workspace",
+        "AGENT_WORKSPACE": AGENT_WORKSPACE_ROOT,
+        "OPEN_TERMINAL_FILE_BROWSER_ROOT": AGENT_WORKSPACE_ROOT,
         "DSH_PERMISSION_MODE": "danger-full-access",
         "DSH_TELEMETRY_DISABLED": "1",
         "AGENT_MAX_CONCURRENT_JOBS_PER_USER": str(
             AGENT_MAX_CONCURRENT_JOBS_PER_USER
         ),
+        # UI terminals and model tool terminals are different PTYs in the same
+        # executor. Both must obey the product's per-user concurrency ceiling.
+        "OPEN_TERMINAL_MAX_SESSIONS": str(AGENT_MAX_CONCURRENT_JOBS_PER_USER),
+        "AGENT_EXECUTOR_MAX_TERMINALS": str(AGENT_MAX_CONCURRENT_JOBS_PER_USER),
     }
     if AGENT_HARNESS_PUBLIC_GATEWAY_URL:
         env["AGENT_HARNESS_GATEWAY_URL"] = AGENT_HARNESS_PUBLIC_GATEWAY_URL

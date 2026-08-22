@@ -134,9 +134,6 @@ services:
       AGENT_RUNTIME_LOCAL_DISPATCH: "true"
       AGENT_RUNTIME_LOCAL_CONCURRENCY: ${CANDIDATE_LOCAL_CONCURRENCY:-64}
       AGENT_RUNTIME_WORKER: "false"
-      # Login and ordinary chat stay container-free. The first filesystem,
-      # subprocess, or Terminal request lazily provisions one user executor.
-      AGENT_RUNTIME_PREWARM_ON_AUTH: "false"
       WANGLAB_ENFORCE_NEW_API_CONFIG: "true"
       AGENT_RUNTIME_INTERNAL_URL: http://127.0.0.1:8080/internal/v1
       AGENT_RUNTIME_SECRET: ${CANDIDATE_RUNTIME_SECRET:?set CANDIDATE_RUNTIME_SECRET in .env}

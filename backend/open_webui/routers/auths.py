@@ -79,7 +79,6 @@ from open_webui.utils.redis import (
     get_redis_client,
 )
 from open_webui.utils.rate_limit import RateLimiter
-from open_webui.utils.agent_warmup import start_agent_runtime_warmup
 
 from typing import Optional, List
 
@@ -211,10 +210,6 @@ async def get_session_user(
     )
 
     credit = Credits.init_credit_by_user_id(user.id)
-
-    # Register before returning so an immediate first run can share the task.
-    # This awaits task creation only, never Docker or DSH startup.
-    await start_agent_runtime_warmup(request, user)
 
     return {
         "token": token,
@@ -417,7 +412,6 @@ async def signin(
         )
 
     if user:
-        await start_agent_runtime_warmup(request, user)
         return create_session_response(request, user, db, response, set_cookie=True)
     else:
         raise HTTPException(400, detail=ERROR_MESSAGES.INVALID_CRED)
@@ -541,7 +535,6 @@ async def signup(
             form_data.profile_image_url,
             db=db,
         )
-        await start_agent_runtime_warmup(request, user)
         return create_session_response(request, user, db, response, set_cookie=True)
     except HTTPException:
         raise

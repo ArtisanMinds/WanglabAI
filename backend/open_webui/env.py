@@ -756,27 +756,6 @@ AGENT_RUNTIME_WORKER = (
     in {"1", "true", "yes", "on"}
 )
 
-# Optional compatibility warmup for deployments that intentionally provision
-# an executor at authentication time. WangH leaves this disabled: ordinary
-# login and chat use the shared DSH pool and create no user container.
-AGENT_RUNTIME_PREWARM_ON_AUTH = (
-    os.environ.get("AGENT_RUNTIME_PREWARM_ON_AUTH", "false").lower()
-    in {"1", "true", "yes", "on"}
-)
-try:
-    AGENT_RUNTIME_PREWARM_TIMEOUT_SECONDS = max(
-        1.0, float(os.environ.get("AGENT_RUNTIME_PREWARM_TIMEOUT_SECONDS", "20"))
-    )
-except (TypeError, ValueError):
-    AGENT_RUNTIME_PREWARM_TIMEOUT_SECONDS = 20.0
-try:
-    AGENT_RUNTIME_PREWARM_SUCCESS_TTL_SECONDS = max(
-        1.0,
-        float(os.environ.get("AGENT_RUNTIME_PREWARM_SUCCESS_TTL_SECONDS", "300")),
-    )
-except (TypeError, ValueError):
-    AGENT_RUNTIME_PREWARM_SUCCESS_TTL_SECONDS = 300.0
-
 AGENT_DEFAULT_TERMINAL_ID = os.environ.get("AGENT_DEFAULT_TERMINAL_ID", "")
 AGENT_TERMINAL_POLICY_ID = os.environ.get("AGENT_TERMINAL_POLICY_ID", "default")
 AGENT_TERMINAL_IMAGE = os.environ.get(

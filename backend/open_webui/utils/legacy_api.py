@@ -15,15 +15,24 @@ REMOVED_API_PREFIXES = frozenset(
     }
 )
 
+# Exact WangH paths removed after their lifecycle moved to the native DSH
+# surface. They must not shadow the live workspace subroutes below them.
+REMOVED_API_PATHS = frozenset(
+    {
+        "/api/v1/wanglab/agents/runtime/warmup",
+        "/api/v1/wanglab/agents/workspace",
+    }
+)
+
 
 def is_removed_api_path(path: object) -> bool:
     """Return whether *path* addresses a removed legacy capability surface."""
 
     normalized = str(path or "").rstrip("/") or "/"
-    return any(
+    return normalized in REMOVED_API_PATHS or any(
         normalized == prefix or normalized.startswith(f"{prefix}/")
         for prefix in REMOVED_API_PREFIXES
     )
 
 
-__all__ = ["REMOVED_API_PREFIXES", "is_removed_api_path"]
+__all__ = ["REMOVED_API_PATHS", "REMOVED_API_PREFIXES", "is_removed_api_path"]

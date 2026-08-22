@@ -144,8 +144,8 @@ check(
 )
 check(bool(environment.get("AGENT_HARNESS_DSH_KEY")), "candidate shared DSH key is missing")
 check(
-    str(environment.get("AGENT_RUNTIME_PREWARM_ON_AUTH")).lower() == "false",
-    "candidate must not provision executors during authentication",
+    "AGENT_RUNTIME_PREWARM_ON_AUTH" not in environment,
+    "candidate must not reintroduce authentication-time executor warmup",
 )
 check(
     int(environment.get("AGENT_RUNTIME_LOCAL_CONCURRENCY") or 0) >= 64,

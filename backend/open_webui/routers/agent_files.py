@@ -7,53 +7,27 @@ from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import Response
-from open_webui.env import AGENT_DEFAULT_TERMINAL_ID, AGENT_WORKSPACE_QUOTA_BYTES
-from open_webui.models.groups import Groups
+from open_webui.env import AGENT_WORKSPACE_QUOTA_BYTES
 from open_webui.models.projects import ProjectModel, ProjectsTable
 from open_webui.models.storage import StorageLedger, StorageQuotaExceeded
 from open_webui.routers.terminals import proxy_terminal
-from open_webui.utils.access_control import has_connection_access
 from open_webui.utils.auth import get_verified_user
-from open_webui.utils.agent_workspace import workspace_key
+from open_webui.utils.agent_terminal import get_agent_terminal_connection
+from open_webui.utils.agent_workspace import (
+    AGENT_WORKSPACE_ATTACHMENTS_DIRECTORY,
+    AGENT_WORKSPACE_PROJECTS_DIRECTORY,
+    AGENT_WORKSPACE_ROOT,
+    workspace_key,
+)
 
 router = APIRouter()
 log = logging.getLogger(__name__)
 
-WORKSPACE_ROOT = "/home/user/workspace"
 # Native DSH attachments are kept in one product-owned directory. The caller
 # never has to choose a workspace path; the directory is still inside the
 # user's isolated Terminal workspace and participates in the same quota ledger.
-DEFAULT_UPLOAD_DIRECTORY = ".attachments"
-PROJECTS_DIRECTORY = ".projects"
+DEFAULT_UPLOAD_DIRECTORY = AGENT_WORKSPACE_ATTACHMENTS_DIRECTORY
 Projects = ProjectsTable()
-
-
-def get_agent_terminal_connection(request: Request, user) -> dict:
-    connections = request.app.state.config.TERMINAL_SERVER_CONNECTIONS or []
-    group_ids = {group.id for group in Groups.get_groups_by_member_id(user.id)}
-    accessible = [
-        connection
-        for connection in connections
-        if connection.get("enabled", True)
-        and isinstance(connection.get("config"), dict)
-        and connection["config"].get("agent_policy_enabled")
-        and has_connection_access(user, connection, group_ids)
-    ]
-    selected = next(
-        (
-            connection
-            for connection in accessible
-            if AGENT_DEFAULT_TERMINAL_ID
-            and connection.get("id") == AGENT_DEFAULT_TERMINAL_ID
-        ),
-        None,
-    ) or next(iter(accessible), None)
-    if not selected or not selected.get("id"):
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Wanglab Harness workspace is unavailable",
-        )
-    return selected
 
 
 def _agent_terminal_id(request: Request, user) -> str:
@@ -110,12 +84,16 @@ def _project_for_user(project_id: int | None, user):
 
 def _project_prefix(project_id: int | None) -> str:
     project_id = _normalize_project_id(project_id)
-    return f"{PROJECTS_DIRECTORY}/{project_id}" if project_id is not None else ""
+    return (
+        f"{AGENT_WORKSPACE_PROJECTS_DIRECTORY}/{project_id}"
+        if project_id is not None
+        else ""
+    )
 
 
 def _project_root(project_id: int | None) -> str:
     prefix = _project_prefix(project_id)
-    return f"{WORKSPACE_ROOT}/{prefix}" if prefix else WORKSPACE_ROOT
+    return f"{AGENT_WORKSPACE_ROOT}/{prefix}" if prefix else AGENT_WORKSPACE_ROOT
 
 
 def _terminal_path(path: str, project_id: int | None = None) -> str:
@@ -353,9 +331,9 @@ async def _list(request: Request, user, directory: str, project_id: int | None =
 
 
 async def get_workspace_status(request: Request, user, project_id: int | None = None, project=None) -> dict:
-    # This helper is also called by POST /runtime/warmup. The Terminal gateway
-    # exposes workspace/status as GET, so do not leak the caller's method into
-    # the internal proxy request.
+    # Quota reconciliation can be called from mutating file routes. The
+    # Terminal gateway exposes workspace/status as GET, so never leak the
+    # caller's method or body into the internal proxy request.
     if project_id is not None:
         project = project or _project_for_user(project_id, user)
         await _ensure_project_root(request, user, project_id)

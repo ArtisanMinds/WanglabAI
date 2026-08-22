@@ -12,6 +12,14 @@ from open_webui.env import (
 )
 
 
+# One private executor filesystem is shared by a user's conversations. These
+# paths are server-owned: browsers select a project, never an arbitrary cwd.
+AGENT_WORKSPACE_ROOT = "/home/user/workspace"
+AGENT_WORKSPACE_ATTACHMENTS_DIRECTORY = ".attachments"
+AGENT_WORKSPACE_PROJECTS_DIRECTORY = ".projects"
+AGENT_WORKSPACE_CHATS_DIRECTORY = ".wangh/chats"
+
+
 def workspace_key(user_id: str) -> str:
     return hashlib.sha256(user_id.encode("utf-8")).hexdigest()
 
@@ -19,8 +27,11 @@ def workspace_key(user_id: str) -> str:
 def project_workspace_path(project_id: int | None) -> str:
     """Return the private Terminal path used as a project's DSH cwd."""
     if project_id is None:
-        return "/home/user/workspace"
-    return f"/home/user/workspace/.projects/{int(project_id)}"
+        return AGENT_WORKSPACE_ROOT
+    return (
+        f"{AGENT_WORKSPACE_ROOT}/{AGENT_WORKSPACE_PROJECTS_DIRECTORY}/"
+        f"{int(project_id)}"
+    )
 
 
 def conversation_workspace_path(
@@ -34,7 +45,7 @@ def conversation_workspace_path(
     if not normalized_chat_id:
         return project_workspace_path(None)
     digest = hashlib.sha256(normalized_chat_id.encode("utf-8")).hexdigest()
-    return f"/home/user/workspace/.wangh/chats/{digest}"
+    return f"{AGENT_WORKSPACE_ROOT}/{AGENT_WORKSPACE_CHATS_DIRECTORY}/{digest}"
 
 
 def agent_terminal_base_url(connection: dict) -> str:

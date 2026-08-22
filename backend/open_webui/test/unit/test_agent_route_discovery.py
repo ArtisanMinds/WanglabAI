@@ -16,6 +16,7 @@ from pathlib import Path
 def _load_helper():
     env = types.ModuleType("open_webui.env")
     for name, value in {
+        "AGENT_DEFAULT_TERMINAL_ID": "",
         "AGENT_HARNESS_PUBLIC_GATEWAY_URL": "http://webui:8080",
         "AGENT_MAX_CONCURRENT_JOBS_PER_USER": 1,
         "AGENT_TERMINAL_IDLE_TIMEOUT_MINUTES": 30,
@@ -29,6 +30,7 @@ def _load_helper():
         setattr(env, name, value)
 
     workspace = types.ModuleType("open_webui.utils.agent_workspace")
+    workspace.AGENT_WORKSPACE_ROOT = "/home/user/workspace"
     workspace.workspace_key = lambda user_id: hashlib.sha256(
         user_id.encode("utf-8")
     ).hexdigest()

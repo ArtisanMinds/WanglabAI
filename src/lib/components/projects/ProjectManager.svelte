@@ -399,7 +399,12 @@
 			aria-label={$i18n.t('Close workspace')}
 			on:click={closeProject}
 		></button>
-		<div class="navigator-detail" role="dialog" aria-modal="true" aria-label={selectedWorkspaceProject.name}>
+		<div
+			class="navigator-detail"
+			role="dialog"
+			aria-modal="true"
+			aria-label={selectedWorkspaceProject.name}
+		>
 			{#key selectedWorkspaceProject.id}
 				<ProjectWorkspace
 					project={selectedWorkspaceProject}
@@ -487,8 +492,7 @@
 	.project-form-heading,
 	.project-form-actions,
 	.tree-heading,
-	.archived-row,
-	.detail-empty {
+	.archived-row {
 		display: flex;
 		min-width: 0;
 		align-items: center;
@@ -512,8 +516,7 @@
 	.navigator-state p,
 	.tree-heading h2,
 	.tree-heading h3,
-	.tree-empty,
-	.detail-empty p {
+	.tree-empty {
 		margin: 0;
 	}
 
@@ -736,8 +739,7 @@
 		line-height: 1.125rem;
 	}
 
-	.navigator-state :global(.empty-icon),
-	.detail-empty :global(.empty-icon) {
+	.navigator-state :global(.empty-icon) {
 		width: 1.5rem;
 		height: 1.5rem;
 		color: var(--project-muted);
@@ -995,17 +997,14 @@
 	}
 
 	@keyframes workspace-in {
-		from { transform: translateX(1.5rem); opacity: 0.8; }
-		to { transform: translateX(0); opacity: 1; }
-	}
-
-	.detail-empty {
-		width: 100%;
-		min-height: 18rem;
-		justify-content: center;
-		gap: 0.5rem;
-		color: var(--project-muted);
-		font-size: 0.75rem;
+		from {
+			transform: translateX(1.5rem);
+			opacity: 0.8;
+		}
+		to {
+			transform: translateX(0);
+			opacity: 1;
+		}
 	}
 
 	.tree-list,

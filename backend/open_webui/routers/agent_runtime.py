@@ -33,6 +33,7 @@ from open_webui.utils.agent_terminal import (
     mint_executor_route_token,
     resolve_agent_runtime_route,
 )
+from open_webui.utils.agent_workspace import AGENT_WORKSPACE_ROOT
 from open_webui.env import AGENT_TERMINAL_POLICY_ID
 from open_webui.utils.tools import get_tools
 
@@ -85,7 +86,6 @@ class ExecutorRouteForm(BaseModel):
 def _executor_cwd(run) -> str:
     config = run.config if isinstance(run.config, dict) else {}
     cwd = str(config.get("cwd") or "").strip()
-    workspace_root = "/home/user/workspace"
     if not cwd or "\x00" in cwd or "\\" in cwd:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -93,7 +93,10 @@ def _executor_cwd(run) -> str:
         )
     normalized = posixpath.normpath(cwd)
     try:
-        contained = posixpath.commonpath([workspace_root, normalized]) == workspace_root
+        contained = (
+            posixpath.commonpath([AGENT_WORKSPACE_ROOT, normalized])
+            == AGENT_WORKSPACE_ROOT
+        )
     except ValueError:
         contained = False
     if not normalized.startswith("/") or not contained:

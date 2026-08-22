@@ -48,9 +48,9 @@ from open_webui.models.chats import ChatForm, Chats
 from open_webui.models.models import Models
 from open_webui.models.projects import ProjectsTable
 from open_webui.models.users import Users
-from open_webui.routers.agent_files import WORKSPACE_ROOT, get_agent_terminal_connection
 from open_webui.utils.agent_terminal import (
     ensure_agent_terminal_policy,
+    get_agent_terminal_connection,
     invalidate_agent_runtime_route,
     resolve_agent_runtime_route,
 )

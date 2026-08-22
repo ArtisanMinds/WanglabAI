@@ -108,6 +108,8 @@ def test_removed_capability_paths_are_tombstoned_before_spa_fallback():
 
     assert is_removed_api_path("/api/v1/wanglab/dsh/chats/chat-a/") is False
     assert is_removed_api_path("/api/v1/wanglab/agents/workspace/list") is False
+    assert is_removed_api_path("/api/v1/wanglab/agents/workspace") is True
+    assert is_removed_api_path("/api/v1/wanglab/agents/runtime/warmup") is True
 
 
 def test_internal_gateway_has_an_explicit_workspace_path_allowlist():

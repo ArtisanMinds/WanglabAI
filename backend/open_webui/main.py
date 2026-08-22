@@ -274,9 +274,6 @@ from open_webui.utils.local_agent_dispatch import (
     start_local_agent_dispatcher,
     stop_local_agent_dispatcher,
 )
-from open_webui.utils.agent_warmup import (
-    stop_agent_runtime_warmups,
-)
 from open_webui.utils.legacy_api import is_removed_api_path
 
 from open_webui.tasks import (
@@ -435,7 +432,6 @@ async def lifespan(app: FastAPI):
         except Exception:
             log.exception("Pending New API billing worker stopped with an error")
     await stop_local_agent_dispatcher(app)
-    await stop_agent_runtime_warmups()
     await close_harness_http_sessions()
     await close_terminal_proxy_sessions()
     await close_agent_terminal_http_sessions()
