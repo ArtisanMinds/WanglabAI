@@ -13,6 +13,7 @@ import type {
   WebSearchRequest,
   WebSearchResult,
   WebSearchSource,
+  WebSearchRoute,
 } from '@deepseek-ai/dsh-web'
 import type { CredentialRef } from '@deepseek-ai/dsh-credentials'
 import type {} from '@deepseek-ai/dsh-session'
@@ -81,7 +82,7 @@ export interface DeepSeekAnthropicSearchLlmRequest {
       }]
     }]
     readonly tools: readonly [{
-      readonly type: 'web_search_20250305'
+      readonly type: 'web_search_20260209'
       readonly name: 'web_search'
       readonly max_uses: number
     }]
@@ -100,8 +101,6 @@ export interface DeepSeekResponsesSearchLlmRequest {
     readonly tools: readonly [{ readonly type: 'web_search' }]
     readonly max_tool_calls: number
     readonly max_output_tokens: number
-    /** Keep the auxiliary search turn from spending its whole budget on hidden reasoning. */
-    readonly reasoning: { readonly effort: 'low' }
     readonly text: {
       readonly format: {
         readonly type: 'json_schema'
@@ -297,6 +296,7 @@ export function mapResponsesResponse(response: ResponsesSearchResponse): WebSear
 
   if (sourcesByUrl.size === 0) {
     throw new WebError(
+      // oxlint-disable-next-line typescript/no-unnecessary-condition -- mutated by addStructured closures above
       structuredDocumentSeen
         ? 'Responses search provider returned no valid HTTP search sources'
         : 'Responses search provider returned no valid web_search_results document',
@@ -323,7 +323,7 @@ function responseSources(value: unknown): ResponsesSearchSource[] {
     }
   }
   if (Array.isArray(value)) {
-    return value.flatMap(item => {
+    return value.flatMap((item) => {
       const source = sourceRecord(item)
       return source === undefined ? [] : [source]
     })
@@ -360,11 +360,15 @@ function addResponseAnnotations(
   const text = typeof part.text === 'string' ? part.text : typeof part.output_text === 'string' ? part.output_text : ''
   for (const annotation of part.annotations ?? []) {
     if (annotation.type !== undefined && annotation.type !== 'url_citation') continue
-    const indexedSnippet = Number.isInteger(annotation.start_index)
-      && Number.isInteger(annotation.end_index)
-      && annotation.start_index! >= 0
-      && annotation.end_index! > annotation.start_index!
-      ? text.slice(annotation.start_index!, annotation.end_index!)
+    const start = annotation.start_index
+    const end = annotation.end_index
+    const indexedSnippet = typeof start === 'number'
+      && typeof end === 'number'
+      && Number.isInteger(start)
+      && Number.isInteger(end)
+      && start >= 0
+      && end > start
+      ? text.slice(start, end)
       : undefined
     add({
       ...annotation,
@@ -414,6 +418,10 @@ export class DeepSeekSearchProvider implements WebSearchProvider {
       && isPositiveInteger(options.maxUses)
   }
 
+  supportsRoute(route: WebSearchRoute): boolean {
+    return route.provider === 'deepseek' || route.provider === 'deepseek-official'
+  }
+
   async search(request: WebSearchRequest, signal?: AbortSignal): Promise<WebSearchResult> {
     // One snapshot for the whole operation: credential resolution awaits, and a
     // settings write landing inside that await must not send the key resolved
@@ -434,11 +442,6 @@ export class DeepSeekSearchProvider implements WebSearchProvider {
         tools: [{ type: 'web_search' as const }],
         max_tool_calls: options.maxUses,
         max_output_tokens: options.maxTokens,
-        // Search is an auxiliary retrieval turn.  A high/default reasoning
-        // budget can exhaust Responses before it emits the schema document,
-        // leaving only a completed web_search_call and causing a false
-        // "no valid web_search_results" failure.
-        reasoning: { effort: 'low' as const },
         text: {
           format: {
             type: 'json_schema' as const,
@@ -479,7 +482,7 @@ export class DeepSeekSearchProvider implements WebSearchProvider {
           role: 'user' as const,
           content: [{ type: 'text' as const, text: `Perform a web search for the query: ${request.query}` }],
         }],
-        tools: [{ type: 'web_search_20250305' as const, name: 'web_search' as const, max_uses: options.maxUses }],
+        tools: [{ type: 'web_search_20260209' as const, name: 'web_search' as const, max_uses: options.maxUses }],
       } satisfies DeepSeekAnthropicSearchLlmRequest['body']
       body = anthropicBody
       options.recordRequest?.({ endpoint, apiVersion: options.apiVersion, body: anthropicBody })

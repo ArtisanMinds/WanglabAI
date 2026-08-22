@@ -56,11 +56,6 @@
   overflow-y: auto;
 }
 
-.body[data-mode='terminal'] {
-  padding: 10px;
-  overflow: hidden;
-}
-
 .empty {
   padding: 8px 0;
   font-size: 13px;

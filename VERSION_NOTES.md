@@ -1,5 +1,86 @@
 # 更新日志
 
+## [0.6.0-rc.6] - 2026.08.22
+
+RC.6 把 WanglabHarness 从协议和界面拼接收敛为明确的运行时契约：模型请求与联网
+搜索按当前模型的原生协议执行，reasoning 默认值回归 DSH adapter，Workspace
+成为会话目录的真实文件浏览器，Terminal 成为可独立关闭和释放 PTY 的底部 Dock。
+本版本只构建新的不可变候选镜像并部署到 `127.0.0.1:9876`，不覆盖任何既有 RC
+标签，也不修改生产 `3001 / wanglabai:0.5.10`。
+
+### Added
+
+- 新增按运行路由冻结的搜索上下文；一次工具调用内的多个查询共享同一
+  provider、model 与 protocol，模型切换和并发用户不会串线
+- 新增 DeepSeek Messages 原生 `web_search_20260209`、Claude Messages 原生
+  `web_search_20260318`、GPT/Grok Responses `web_search` 与 Gemini
+  `googleSearch` relay、引用和 grounding 解析
+- 新增会话级 `host.listDirectory`、`host.createDirectory` 与 `host.readFile` RPC，
+  支持右侧目录树、面包屑、新建文件夹、文本/代码/图片/PDF/二进制有界预览
+- 新增独立 `shell.bottom` Terminal Dock；xterm 只在用户打开时加载，关闭或切换
+  会话会断开 WebSocket、发送幂等 lease `DELETE` 并释放 PTY
+- 新增窄屏详情覆盖层：正常列布局无法容纳已打开 Workspace 时，不再把它压成
+  不可见的 `0px` 列
+
+### Changed
+
+- 未设置 reasoning 偏好时不再生成 `default` 或随机 effort，直接省略该字段，
+  由 DSH 模型 adapter 根据精确模型能力选择；用户明确选择后按用户和模型记录
+- Chat Completions、OpenAI Responses、Anthropic Messages 与 Gemini 保持各自
+  request body、工具、thinking/reasoning、流事件、usage 与缓存语义
+- Chat-only 模型的搜索使用管理员配置的中立搜索 provider；不支持目标路由时返回
+  结构化可用性错误，不再静默落入 DeepSeek parser
+- Workspace 从会话视图环移到右侧常驻 drawer，Terminal 从 details mode 移到
+  独立底部行；二者可以同时打开，Chat、Trajectory 与 composer 不会被卸载
+- `skill` registry 与 `skill-filesystem` 恢复为 host 单实例；standard preset 仅保留
+  面向模型的 `tool-skill`，项目技能根由当前会话 cwd 决定
+
+### Fixed
+
+- 修复 GPT、Claude 或 Gemini 搜索结果被 DeepSeek 专用文档解析器拒绝并显示
+  `DeepSeek Responses returned no valid web_search_results document` 的问题
+- 修复共享 DSH worker 通过进程全局搜索配置导致不同用户、不同模型相互覆盖路由
+  的并发风险
+- 修复首次进入模型时强制或随机选择思考等级，造成用户偏好不稳定和缓存身份漂移
+  的问题
+- 修复产出文件的“在文件夹中显示”、读取工具文件路径和顶部文件按钮执行回调后
+  面板仍被布局压为零宽，看起来完全没有反应的问题
+- 修复 Terminal 与 Workspace 互相替换、关闭面板后 PTY 仍存活、切换对话保留旧
+  Terminal，以及 xterm 在首屏无条件加载造成初始化开销的问题
+- 修复 preset 内重复挂载 filesystem provider 导致 host RPC 无法找到正确 package
+  scope identity、项目 Skills 发现边界与会话 cwd 不一致的问题
+
+### Compatibility And Capacity
+
+- OpenWebUI 管理员启用且当前用户有权访问的模型仍是选择器唯一来源；数据库全量
+  模型、图片模型、失效连接和过时别名不会进入 DSH catalog
+- 四个常驻热 DSH Worker 继续服务多用户 Session，不是每用户启动一个 DSH；单
+  用户并发上限保持 `4`，executor 只在首次文件、Shell 或 Terminal 操作时懒创建
+- 负余额在创建 Run、物化 Chat 或调用 provider 前拒绝；四种协议继续使用 New API
+  request id 与权威 consume log 做幂等结算
+- 浏览器不能指定 executor、workspace root、terminal id 或 lease；全部身份和路径
+  由服务端从已认证用户与 Session 绑定派生
+
+### Verification
+
+- DSH provider-specific search、model selection、Workspace/Terminal 客户端聚焦回归
+  已通过；候选镜像内的 DSH host/client/web build 成功
+- 后端模型、reasoning、搜索 relay、Workspace RPC 契约在安装
+  `pytest-asyncio` 后 `70 passed`
+- 候选 immutable 镜像为
+  `wanglabai:0.6.0-rc.6-20260822-2150`，image digest
+  `sha256:1f360b53bbb17822f09e0d7712840baff4c7edcd31b59acf938b04ffe0f7ecf5`；
+  WebUI、四个共享 DSH Worker 与新建的按需 executor 已滚动到该镜像并保持
+  healthy；已有 active executor 按 idle-only rollout 策略保持运行，未被强制中断
+- HTTP/API 冒烟确认冷启动时空白 draft 可直接读取 Workspace、Terminal 可建立并
+  关闭 lease（`DELETE 204`），且未产生额外聊天记录；模型目录预热后仍只返回管理员
+  授权模型。Cypress 宿主缺少 `Xvfb`，本轮未宣称浏览器套件通过
+- provider 路由审计确认 OpenCode 风格的 `provider/model` 身份与模型原生 variant、
+  reasoning、cache 语义保持分离；DeepSeek Messages、Anthropic Messages、OpenAI
+  Responses 和 Gemini `googleSearch` 使用各自 hosted-search wire
+- 生产 `open-webui` 仍为 `wanglabai:0.5.10`、`3001`；已清理未被容器引用的旧 RC
+  镜像，保留生产、当前候选和运行时基础镜像
+
 ## [0.6.0-rc.5] - 2026.08.22
 
 RC.5 收口两个仍阻止真实使用的问题：嵌入 WangH 后 Workspace/Terminal 虽然完成后端 RPC 与 PTY 建立却被布局压成不可见的 `0px` 列，以及管理员连接继续用自定义模型字符串表达协议和模型变体，导致路由语义不稳定、reasoning 被错误建模为另一个模型并降低缓存复用。本版本不覆盖 `v0.6.0-rc.4`，只发布新的不可变候选镜像到 `127.0.0.1:9876`。

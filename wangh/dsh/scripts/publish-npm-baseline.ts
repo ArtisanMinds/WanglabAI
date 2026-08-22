@@ -35,7 +35,12 @@ const DEPENDENCY_SECTIONS = [
 ] as const
 const RELEASE_MANIFEST_NAME = 'manifest.json'
 const RELEASE_ENTRY_PACKAGE = '@deepseek-ai/dsh'
+const WANGLAB_SYSTEM_PROMPT_PACKAGE = '@wanglab-ai/wangh-system-prompt'
 const LATEST_DIST_TAG = 'latest'
+
+function isHarnessPackageName(name: string): boolean {
+  return name.startsWith('@deepseek-ai/') || name === WANGLAB_SYSTEM_PROMPT_PACKAGE
+}
 const POSIX_WEB_PROBE = String.raw`
 import errno, os, pty, select, signal, sys, time
 node, bin_path, cwd, timeout_seconds = sys.argv[1:]
@@ -260,8 +265,8 @@ class WorkspacePackageSet {
       const isVendored = manifestPath.startsWith('vendor/')
       // Vendored packages are rescoped too (vendor/README.md), so publication
       // never carries an upstream name that would squat it on the registry.
-      if (!name.startsWith('@deepseek-ai/')) {
-        throw new Error(`${manifestPath} must name an @deepseek-ai package`)
+      if (!isHarnessPackageName(name)) {
+        throw new Error(`${manifestPath} must name an @deepseek-ai package or ${WANGLAB_SYSTEM_PROMPT_PACKAGE}`)
       }
       if (name === '@deepseek-ai/dsh-root') {
         throw new Error(`${manifestPath} unexpectedly selected the workspace root`)
@@ -805,7 +810,7 @@ function parsePackedPackage(value: unknown, index: number): PackedPackage {
   if (origin !== 'harness' && origin !== 'vendor') {
     throw new Error(`invalid package origin in release manifest: ${JSON.stringify(origin)}`)
   }
-  if (origin === 'harness' && (!name.startsWith('@deepseek-ai/') || name === '@deepseek-ai/dsh-root')) {
+  if (origin === 'harness' && (!isHarnessPackageName(name) || name === '@deepseek-ai/dsh-root')) {
     throw new Error(`invalid package name in release manifest: ${name}`)
   }
   return {

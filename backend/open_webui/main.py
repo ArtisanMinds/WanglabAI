@@ -265,6 +265,7 @@ from open_webui.utils.agent_runtime import (
 from open_webui.utils.harness_runtime import (
     close_harness_http_sessions,
     execute_harness_run,
+    harness_search_route,
 )
 from open_webui.utils.agent_terminal import close_agent_terminal_http_sessions
 from open_webui.routers.terminals import close_terminal_proxy_sessions
@@ -949,26 +950,36 @@ async def _execute_agent_run(request: Request, run):
     if user is None:
         raise ValueError("Agent run user not found")
 
-    # The worker's HMAC is not a user identity. Harness receives a run-scoped
-    # user token for model relay and session-authenticated connections.
-    request.state.token = HTTPAuthorizationCredentials(
-        scheme="Bearer",
-        credentials=create_token(
-            data={
-                "id": user.id,
-                "harness_relay": True,
-                "harness_search": True,
-                "agent_run_id": run.id,
-            },
-        ),
-    )
-
     metadata = payload.get("metadata") or {}
     if not request.app.state.MODELS:
         await get_all_models(request, user=user)
     model = request.app.state.MODELS.get(run.model_id)
     if not isinstance(model, dict):
         raise ValueError("Agent run model not found")
+
+    # The worker's HMAC is not a user identity. Harness receives a signed,
+    # run-scoped token. Search routing is immutable token data so concurrent
+    # sessions on one hot DSH worker cannot overwrite each other's provider.
+    search_route = harness_search_route(request, run)
+    token_data = {
+        "id": user.id,
+        "harness_relay": True,
+        "harness_search": search_route is not None,
+        "agent_run_id": run.id,
+    }
+    if search_route is not None:
+        token_data.update(
+            {
+                "search_model_id": search_route["model_id"],
+                "search_protocol": search_route["protocol"],
+                "search_family": search_route["family"],
+                "search_uses_run_model": search_route["uses_run_model"],
+            }
+        )
+    request.state.token = HTTPAuthorizationCredentials(
+        scheme="Bearer",
+        credentials=create_token(data=token_data),
+    )
 
     attach_run_metadata(metadata, run)
     request.state.metadata = metadata

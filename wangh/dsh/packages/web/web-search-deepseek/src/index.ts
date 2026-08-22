@@ -6,6 +6,7 @@
  */
 
 import { createHash } from 'node:crypto'
+import { Buffer } from 'node:buffer'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type {} from '@deepseek-ai/dsh-agent'
@@ -24,6 +25,13 @@ import {
   DEEPSEEK_DEFAULT_PROTOCOL,
 } from './provider.ts'
 import type { DeepSeekSearchProtocol, DeepSeekSearchProviderOptions } from './provider.ts'
+import {
+  HostedSearchProvider,
+} from './hosted-provider.ts'
+import type {
+  HostedSearchProviderOptions,
+  HostedSearchRequestRecord,
+} from './hosted-provider.ts'
 
 export {
   DeepSeekSearchProvider,
@@ -35,11 +43,25 @@ export {
   DEEPSEEK_DEFAULT_PROTOCOL,
   DEEPSEEK_PROVIDER_ID,
 } from './provider.ts'
+export {
+  HostedSearchProvider,
+  HOSTED_SEARCH_PROVIDER_ID,
+  mapHostedAnthropicResponse,
+  mapHostedGeminiResponse,
+  mapHostedResponsesResponse,
+} from './hosted-provider.ts'
 export type {
   DeepSeekSearchLlmRequest,
   DeepSeekSearchProtocol,
   DeepSeekSearchProviderOptions,
 } from './provider.ts'
+export type {
+  HostedSearchFamily,
+  HostedSearchProtocol,
+  HostedSearchProviderOptions,
+  HostedSearchRequestRecord,
+  HostedSearchRoute,
+} from './hosted-provider.ts'
 
 /** Cordis plugin name used by loader diagnostics. */
 export const name = 'web-search-deepseek'
@@ -50,6 +72,7 @@ export const inject = ['web']
 const DEFAULT_API_KEY_ENV = 'DEEPSEEK_API_KEY'
 const WANGLAB_PROVIDER_PREFIX = 'wanglab-run-'
 const WANGLAB_SEARCH_CREDENTIAL_PREFIX = 'WANGLAB_SEARCH_'
+const WANGLAB_GATEWAY_URL_ENV = 'AGENT_HARNESS_GATEWAY_URL'
 
 /** Plugin config (all optional — `apply` fills env-var and constant defaults). */
 export interface Config {
@@ -99,7 +122,9 @@ export const WEB_SEARCH_DEEPSEEK_SETTINGS_NAMESPACE = settingsNamespace('web-sea
 /** Resolve the Wanglab control-plane run that initiated the current tool call. */
 function initiatingWanglabRunId(ctx: Context): string | undefined {
   const initiator = ctx.get('agents')?.currentInitiator()
-  const provider = initiator?.session.requestContext()?.provider ?? initiator?.options.provider
+  const provider = initiator?.session.requestHeader()?.config.provider
+    ?? initiator?.session.requestContext()?.provider
+    ?? initiator?.options.provider
   if (typeof provider !== 'string' || !provider.startsWith(WANGLAB_PROVIDER_PREFIX)) return undefined
   const runId = provider.slice(WANGLAB_PROVIDER_PREFIX.length)
   return runId.length > 0 ? runId : undefined
@@ -109,6 +134,67 @@ function initiatingWanglabRunId(ctx: Context): string | undefined {
 function wanglabSearchCredentialRef(runId: string): string {
   const digest = createHash('sha256').update(runId, 'utf8').digest('hex')
   return `${WANGLAB_SEARCH_CREDENTIAL_PREFIX}${digest.slice(0, 24).toUpperCase()}`
+}
+
+/** Read only the signed search route claims; the WangH relay verifies the JWT. */
+function wanglabSearchRoute(token: string): {
+  protocol: string
+  model: string
+  family: string
+  usesRunModel: boolean
+} {
+  const encoded = token.split('.')[1]
+  if (encoded === undefined) throw new Error('WangH search credential has no JWT payload')
+  let claims: unknown
+  try {
+    claims = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as unknown
+  } catch (error: unknown) {
+    throw new Error(`WangH search credential payload is invalid: ${String(error)}`)
+  }
+  if (typeof claims !== 'object' || claims === null) {
+    throw new Error('WangH search credential payload is not an object')
+  }
+  const route = claims as Record<string, unknown>
+  const protocol = route.search_protocol
+  const model = route.search_model_id
+  const family = route.search_family
+  if (typeof protocol !== 'string' || protocol.trim().length === 0) throw new Error('WangH search credential names no protocol')
+  if (typeof model !== 'string' || model.trim().length === 0) {
+    throw new Error('WangH search credential names no model')
+  }
+  if (typeof family !== 'string' || family.trim().length === 0) {
+    throw new Error('WangH search credential names no model family')
+  }
+  return {
+    protocol: protocol.trim(),
+    model: model.trim(),
+    family: family.trim(),
+    usesRunModel: route.search_uses_run_model === true,
+  }
+}
+
+/** Resolve the operation-scoped hosted-search route for the current WangH run. */
+function resolveHostedOptions(ctx: Context, config: Config): HostedSearchProviderOptions | undefined {
+  const runId = initiatingWanglabRunId(ctx)
+  const gatewayURL = launchEnvironmentOf(ctx).get(WANGLAB_GATEWAY_URL_ENV)?.value
+  if (runId === undefined || gatewayURL === undefined || gatewayURL.length === 0) return undefined
+  const ref = credentialRef(wanglabSearchCredentialRef(runId))
+  return {
+    resolveCredential: async () => {
+      const credentials = ctx.get('credentials')
+      if (credentials !== undefined) return (await credentials.resolve(ref))?.value
+      return launchEnvironmentOf(ctx).get(ref)?.value
+    },
+    credentialRef: ref,
+    resolveRoute: wanglabSearchRoute,
+    baseURL: `${gatewayURL.replace(/\/$/u, '')}/api/v1/wanglab/agents/relay/runs/${encodeURIComponent(runId)}`,
+    apiVersion: config.apiVersion ?? DEEPSEEK_DEFAULT_API_VERSION,
+    maxTokens: config.maxTokens ?? DEEPSEEK_DEFAULT_MAX_TOKENS,
+    maxUses: config.maxUses ?? DEEPSEEK_DEFAULT_MAX_USES,
+    recordRequest: (request: HostedSearchRequestRecord) => {
+      ctx.get('agents')?.currentInitiator()?.session.append('web/hosted-search-request', request)
+    },
+  }
 }
 
 /**
@@ -141,9 +227,7 @@ function resolveOptions(ctx: Context, config: Config): DeepSeekSearchProviderOpt
     },
     apiKeyEnv,
     protocol: config.protocol ?? DEEPSEEK_DEFAULT_PROTOCOL,
-    baseURL: runId === undefined
-      ? configuredBaseURL
-      : `${configuredBaseURL.replace(/\/$/, '')}/runs/${encodeURIComponent(runId)}`,
+    baseURL: configuredBaseURL,
     model: config.model ?? DEEPSEEK_DEFAULT_MODEL,
     apiVersion: config.apiVersion ?? DEEPSEEK_DEFAULT_API_VERSION,
     maxTokens: config.maxTokens ?? DEEPSEEK_DEFAULT_MAX_TOKENS,
@@ -169,4 +253,5 @@ export function apply(ctx: Context, config: Config): void {
     onChange: () => {},
   })
   ctx.web.registerSearchProvider(new DeepSeekSearchProvider(() => resolveOptions(ctx, current())))
+  ctx.web.registerSearchProvider(new HostedSearchProvider(() => resolveHostedOptions(ctx, current())))
 }

@@ -13,7 +13,7 @@
 | `web_search` | `queries`（必填 string[]） | 用于发现信息。返回可选答案与来源 URL。它会并发执行 1 至 `searchMaxQueries` 个不同搜索，按轮询顺序合并来源，再应用组合后的 `searchMaxResults` 上限。单元素数组执行一次搜索。完全相同的查询只执行一次。任何搜索失败都会中止批次中的其余搜索；批次结算完毕后调用才返回错误。两个上限都不面向模型。 |
 | `web_fetch` | `url`（string） | 获取特定 URL。HTML 主体渲染为 markdown（turndown，带 GFM 表格／删除线）；文本主体原样通过。非 2xx 状态会报告，而非报错。工具调用超时是部署策略（`dsh-tool-call-timeout-policy`），不是模型参数。 |
 
-两个工具都选择并发调度，因为提供方读取会返回内容，不会修改父 agent（智能体）的状态。
+两个工具都选择并发调度，因为提供方读取会返回内容，不会修改父 agent（智能体）的状态。`web_search` 在执行入口只读取一次最新的不可变 `request/header` provider／model 路由，并让所有并发查询复用同一个冻结对象；切换模型不会重新定向正在执行的批次。
 
 规范化后的服务结果也是标准工具值：`WebSearchResult` 与 `WebFetchResult`。原生渲染器会保留下文所述的答案、来源和抓取正文文本；提供方对搜索结果数量和正文大小的上限仍属于获取限制，而非仅用于呈现的截断。
 

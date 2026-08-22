@@ -229,7 +229,7 @@ describe('WorkspaceFilePanel', () => {
       const content = document.querySelectorAll('[class*="_content_"]')
       expect([...content].some(node => node.textContent?.includes('const answer = 42'))).toBe(true)
     })
-    expect(screen.getByText('/workspace/src/main.ts')).toBeTruthy()
+    expect(screen.getByText('/src/main.ts')).toBeTruthy()
     expect(screen.getByText('main.ts')).toBeTruthy()
     expect(screen.getByText('src')).toBeTruthy()
     expect(fs.readFile).toHaveBeenCalledWith(SESSION, '/workspace/src/main.ts', expect.any(AbortSignal))
@@ -305,7 +305,7 @@ describe('WorkspaceFilePanel', () => {
 
     await vi.waitFor(() => { expect(document.querySelector('iframe')).not.toBeNull() })
     const frame = document.querySelector('iframe')!
-    expect(frame.title).toBe('/workspace/docs/report.pdf')
+    expect(frame.title).toBe('/docs/report.pdf')
     expect(frame.getAttribute('src')).toMatch(/(?:data:application\/pdf;base64,JVBERi0xLjc=|blob:[^#]+)#toolbar=1&navpanes=0&view=FitH/)
     expect(document.querySelector('[data-pdf-preview]')).not.toBeNull()
     expect(screen.getByLabelText('下载文件').getAttribute('download')).toBe('report.pdf')
@@ -357,7 +357,7 @@ describe('WorkspaceFilePanel', () => {
       />,
     )
 
-    const image = await screen.findByAltText('/workspace/assets/diagram.png')
+    const image = await screen.findByAltText('/assets/diagram.png')
     expect(image.getAttribute('src')).toBe('data:image/png;base64,iVBORw0KGgo=')
   })
 
@@ -396,8 +396,11 @@ describe('WorkspaceFilePanel', () => {
         t={t}
       />,
     )
-    await vi.waitFor(() => { expect(fs.readFile).toHaveBeenCalledTimes(1) })
-    expect(fs.listDirectory).not.toHaveBeenCalled()
+    expect(await screen.findByText('只能查看当前对话工作区内的文件')).toBeTruthy()
+    expect(fs.readFile).not.toHaveBeenCalled()
+    await vi.waitFor(() => {
+      expect(fs.listDirectory).toHaveBeenCalledWith('/workspace', expect.any(AbortSignal), SESSION)
+    })
   })
 
   it('opens regular files from the session-scoped workspace listing in the same details store', async () => {

@@ -33,6 +33,14 @@ describe('client bundle build faces', () => {
     expect(development?.entry).toEqual({ client: 'src/client/index.ts' })
     expect(artifact?.entry).toEqual({ client: 'lib/types/client/index.js' })
   })
+
+  it('keeps relative dynamic imports inside the package module-table artifact', () => {
+    const [config] = clientConfigs()
+    expect(config?.outputOptions).toMatchObject({
+      codeSplitting: false,
+      entryFileNames: 'client.js',
+    })
+  })
 })
 
 function clientSourceMapPath(packagePath: string): string {

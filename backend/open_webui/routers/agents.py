@@ -17,7 +17,6 @@ from pydantic import BaseModel, Field
 from open_webui.config import BYPASS_ADMIN_ACCESS_CONTROL
 from open_webui.env import (
     AGENT_EVENT_PAGE_SIZE,
-    AGENT_HARNESS_SEARCH_MODEL_ID,
     AIOHTTP_CLIENT_READ_BUFFER_SIZE,
     AIOHTTP_CLIENT_SESSION_SSL,
     AIOHTTP_CLIENT_TIMEOUT,
@@ -48,6 +47,7 @@ from open_webui.utils.auth import decode_token, get_verified_user
 from open_webui.utils.harness_runtime import (
     canonical_usage_key,
     harness_provider_name,
+    hosted_search_family_for_model,
     respond_harness_interaction,
 )
 from open_webui.utils.new_api_billing import (
@@ -793,10 +793,17 @@ async def _resolve_search_relay_model(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="Harness search model has an unsupported native protocol",
                 ) from error
-            if search_protocol not in {"anthropic-messages", "openai-responses"}:
+            if search_protocol not in {
+                "anthropic-messages",
+                "openai-responses",
+                "google-generative-ai",
+            }:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Harness search model must use Anthropic Messages or OpenAI Responses",
+                    detail=(
+                        "Harness search model must use Anthropic Messages, "
+                        "OpenAI Responses, or Gemini"
+                    ),
                 )
             return model_id, model
         if attempt == 0:
@@ -857,15 +864,25 @@ async def _relay_run_and_model(
     search_run_id: str | None = None,
 ):
     claims = _relay_claims(request)
+    claimed_search_model = str(claims.get("search_model_id") or "").strip()
+    claimed_search_protocol = str(claims.get("search_protocol") or "").strip()
+    claimed_search_family = str(claims.get("search_family") or "").strip()
     search_model_requested = bool(
         allow_search_model
-        and AGENT_HARNESS_SEARCH_MODEL_ID
-        and requested_model == AGENT_HARNESS_SEARCH_MODEL_ID
+        and claimed_search_model
+        and requested_model == claimed_search_model
     )
     if search_model_requested:
         token_run_id = str(claims.get("agent_run_id") or "")
         if (
             claims.get("harness_search") is not True
+            or claimed_search_protocol
+            not in {
+                "anthropic-messages",
+                "openai-responses",
+                "google-generative-ai",
+            }
+            or not claimed_search_family
             or run_header
             or not token_run_id
             or (search_run_id is not None and search_run_id != token_run_id)
@@ -901,9 +918,7 @@ async def _relay_run_and_model(
         },
     )
     run = _normalize_relay_run_protocol(run)
-    relay_model_id = (
-        AGENT_HARNESS_SEARCH_MODEL_ID if search_model_requested else run.model_id
-    )
+    relay_model_id = claimed_search_model if search_model_requested else run.model_id
     if not search_model_requested and requested_model != relay_model_id:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -918,12 +933,33 @@ async def _relay_run_and_model(
             detail="Direct Connections are not supported by Wanglab Harness",
         )
     if search_model_requested:
-        relay_model_id, model = await _resolve_search_relay_model(
-            request, user, str(requested_model or relay_model_id)
-        )
+        if claims.get("search_uses_run_model") is True:
+            if (
+                claimed_search_model != str(run.model_id)
+                or claimed_search_protocol != _relay_protocol(run)
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Harness search route does not match the Agent run",
+                )
+            relay_model_id, model = await _resolve_authorized_relay_model(
+                request, user, claimed_search_model
+            )
+        else:
+            relay_model_id, model = await _resolve_search_relay_model(
+                request, user, claimed_search_model
+            )
     else:
         relay_model_id, model = await _resolve_authorized_relay_model(
             request, user, str(relay_model_id)
+        )
+    if search_model_requested and (
+        hosted_search_family_for_model(model, claimed_search_protocol)
+        != claimed_search_family
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Harness search family does not match the authorized model",
         )
     if not BYPASS_MODEL_ACCESS_CONTROL and (
         user.role != "admin" or not BYPASS_ADMIN_ACCESS_CONTROL
@@ -2017,6 +2053,7 @@ async def harness_gemini_native_relay(
     form_data: dict,
     x_wanglab_agent_run_id: str | None = Header(default=None),
     user=Depends(get_verified_user),
+    search_run_id: str | None = None,
 ):
     """Proxy DSH's native Gemini contents/parts request byte-for-byte.
 
@@ -2042,15 +2079,30 @@ async def harness_gemini_native_relay(
         user,
         requested_model=requested_model,
         run_header=x_wanglab_agent_run_id,
+        allow_search_model=search_run_id is not None,
+        search_run_id=search_run_id,
     )
-    if _relay_protocol(run) != "google-generative-ai":
+    search_model_requested = search_run_id is not None
+    if search_model_requested:
+        try:
+            search_protocol = protocol_for_model(model)
+        except UnsupportedModelProtocol as error:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Harness search model must use Gemini",
+            ) from error
+        protocol_matches = search_protocol == "google-generative-ai"
+    else:
+        protocol_matches = _relay_protocol(run) == "google-generative-ai"
+    if not protocol_matches:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Harness relay protocol does not match Gemini native API",
         )
 
+    relay_model_id = str(model.get("id") or requested_model)
     url, key, api_config, upstream_model = await _gemini_upstream(
-        request, run.model_id, model=model
+        request, relay_model_id, model=model
     )
     payload = _gemini_relay_payload(form_data)
     request_hash = hashlib.sha256(
@@ -2098,7 +2150,7 @@ async def harness_gemini_native_relay(
                             billing_base_url=url,
                             billing_api_key=key,
                             credit_user=user,
-                            credit_model_id=run.model_id,
+                            credit_model_id=relay_model_id,
                             credit_api_path="/api/v1/agents/relay/v1beta/models",
                             request_purpose=_relay_request_purpose(request),
                         )
@@ -2126,7 +2178,7 @@ async def harness_gemini_native_relay(
                 billing_base_url=url,
                 billing_api_key=key,
                 credit_user=user,
-                credit_model_id=run.model_id,
+                credit_model_id=relay_model_id,
                 credit_api_path="/api/v1/agents/relay/v1beta/models",
                 request_purpose=_relay_request_purpose(request),
             )
@@ -2134,6 +2186,29 @@ async def harness_gemini_native_relay(
     finally:
         if not streaming and upstream is not None:
             upstream.close()
+
+
+@router.post(
+    "/relay/runs/{search_run_id}/v1beta/models/{model_path:path}",
+    include_in_schema=False,
+)
+async def harness_search_gemini_native_relay(
+    search_run_id: str,
+    model_path: str,
+    request: Request,
+    form_data: dict,
+    user=Depends(get_verified_user),
+):
+    """Run one Gemini googleSearch request under the signed exact-run route."""
+
+    return await harness_gemini_native_relay(
+        model_path=model_path,
+        request=request,
+        form_data=form_data,
+        x_wanglab_agent_run_id=None,
+        user=user,
+        search_run_id=search_run_id,
+    )
 
 
 async def _anthropic_upstream(
@@ -2162,9 +2237,7 @@ async def harness_anthropic_messages_relay(
     request_purpose = _relay_request_purpose(request)
     requested_model = form_data.get("model")
     search_model_requested = bool(
-        AGENT_HARNESS_SEARCH_MODEL_ID
-        and requested_model == AGENT_HARNESS_SEARCH_MODEL_ID
-        and (search_run_id is not None or not x_wanglab_agent_run_id)
+        search_run_id is not None or not x_wanglab_agent_run_id
     )
     run, model, direct = await _relay_run_and_model(
         request,
@@ -2390,9 +2463,7 @@ async def _harness_openai_responses_relay(
     request_purpose = _relay_request_purpose(request)
     requested_model = form_data.get("model")
     search_model_requested = bool(
-        AGENT_HARNESS_SEARCH_MODEL_ID
-        and requested_model == AGENT_HARNESS_SEARCH_MODEL_ID
-        and (search_run_id is not None or not x_wanglab_agent_run_id)
+        search_run_id is not None or not x_wanglab_agent_run_id
     )
     run, model, direct = await _relay_run_and_model(
         request,

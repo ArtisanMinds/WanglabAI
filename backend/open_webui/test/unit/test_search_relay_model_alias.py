@@ -48,29 +48,171 @@ def _catalog(monkeypatch, rows):
 
 
 @pytest.mark.parametrize(
-    ("api_type", "expected"),
+    ("family", "api_type", "expected"),
     [
-        ("anthropic", "anthropic-messages"),
-        ("responses", "openai-responses"),
+        ("deepseek", "anthropic", "deepseek"),
+        ("claude", "anthropic", "anthropic"),
+        ("openai", "responses", "openai"),
+        ("grok", "responses", "xai"),
+        ("gemini", "gemini", "google"),
     ],
 )
-def test_harness_search_protocol_uses_managed_model(monkeypatch, api_type, expected):
-    monkeypatch.setattr(
-        harness_runtime,
-        "AGENT_HARNESS_SEARCH_MODEL_ID",
-        "deepseek-v4-flash",
-    )
+def test_hosted_search_family_requires_matching_model_and_protocol(
+    family, api_type, expected
+):
+    model = {"provider_family": family, "api_type": api_type}
+
+    assert harness_runtime.hosted_search_family_for_model(model) == expected
+
+
+def test_deepseek_is_not_treated_as_claude_only_because_the_wire_is_messages():
+    model = {"provider_family": "deepseek", "api_type": "anthropic"}
+
+    assert harness_runtime.hosted_search_family_for_model(model) == "deepseek"
+    assert harness_runtime.hosted_search_family_for_model(model) != "anthropic"
+
+
+@pytest.mark.parametrize(
+    ("family", "protocol", "expected_family"),
+    [
+        ("claude", "anthropic-messages", "anthropic"),
+        ("deepseek", "anthropic-messages", "deepseek"),
+        ("openai", "openai-responses", "openai"),
+        ("grok", "openai-responses", "xai"),
+        ("gemini", "google-generative-ai", "google"),
+    ],
+)
+def test_harness_search_route_uses_supported_conversation_model(
+    family, protocol, expected_family
+):
     request = _request(
         models={
-            "Deepseek v4 flash": {
-                "id": "Deepseek v4 flash",
-                "catalogModelId": "deepseek-v4-flash",
-                "api_type": api_type,
+            "managed-chat": {
+                "id": "managed-chat",
+                "provider_family": family,
+                "api_type": protocol,
             }
         }
     )
+    run = SimpleNamespace(model_id="managed-chat", protocol=protocol)
 
-    assert harness_runtime._search_protocol_for_request(request) == expected
+    assert harness_runtime.harness_search_route(request, run) == {
+        "model_id": "managed-chat",
+        "protocol": protocol,
+        "family": expected_family,
+        "uses_run_model": True,
+    }
+
+
+def test_harness_search_route_keeps_chat_protocol_without_configured_fallback(
+    monkeypatch,
+):
+    monkeypatch.setattr(harness_runtime, "AGENT_HARNESS_SEARCH_MODEL_ID", "")
+    request = _request()
+    run = SimpleNamespace(model_id="chat-model", protocol="openai-completions")
+
+    assert harness_runtime.harness_search_route(request, run) == {
+        "model_id": "chat-model",
+        "protocol": "openai-completions",
+        "family": "custom",
+        "uses_run_model": True,
+    }
+
+
+def test_harness_search_route_uses_admin_hosted_model_for_chat(monkeypatch):
+    monkeypatch.setattr(
+        harness_runtime,
+        "AGENT_HARNESS_SEARCH_MODEL_ID",
+        "Search GPT",
+    )
+    request = _request(
+        models={
+            "Search GPT": {
+                "id": "Search GPT",
+                "catalogModelId": "gpt-5-mini",
+                "api_type": "responses",
+                "provider_family": "openai",
+            }
+        }
+    )
+    run = SimpleNamespace(model_id="chat-model", protocol="openai-completions")
+
+    assert harness_runtime.harness_search_route(request, run) == {
+        "model_id": "Search GPT",
+        "protocol": "openai-responses",
+        "family": "openai",
+        "uses_run_model": False,
+    }
+
+
+@pytest.mark.asyncio
+async def test_search_relay_rejects_signed_family_mismatching_authorized_model(
+    monkeypatch,
+):
+    run = SimpleNamespace(
+        id="run-family",
+        status="running",
+        finished_at=None,
+        model_id="Conversation Chat",
+        protocol="openai-completions",
+        chat_id="chat-family",
+        message_id="message-family",
+    )
+    request = SimpleNamespace(state=SimpleNamespace(metadata={}))
+    monkeypatch.setattr(
+        agents_router,
+        "_relay_claims",
+        lambda _request: {
+            "harness_relay": True,
+            "harness_search": True,
+            "agent_run_id": run.id,
+            "search_model_id": "Search Claude",
+            "search_protocol": "anthropic-messages",
+            "search_family": "deepseek",
+            "search_uses_run_model": False,
+        },
+    )
+    monkeypatch.setattr(
+        agents_router.Agents,
+        "get_run",
+        lambda run_id, user_id: run
+        if (run_id, user_id) == (run.id, "user-search")
+        else None,
+    )
+    monkeypatch.setattr(agents_router, "ensure_nonnegative_credit", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        agents_router,
+        "load_agent_run_payload",
+        lambda _run_id: {"metadata": {}},
+    )
+
+    async def resolve_search_model(_request, _user, model_id):
+        assert model_id == "Search Claude"
+        return model_id, {
+            "id": model_id,
+            "api_type": "anthropic",
+            "provider_family": "claude",
+        }
+
+    monkeypatch.setattr(
+        agents_router,
+        "_resolve_search_relay_model",
+        resolve_search_model,
+    )
+
+    with pytest.raises(HTTPException) as raised:
+        await agents_router._relay_run_and_model(
+            request,
+            _user(),
+            requested_model="Search Claude",
+            run_header=None,
+            allow_search_model=True,
+        )
+
+    assert raised.value.status_code == 403
+    assert raised.value.detail == (
+        "Harness search family does not match the authorized model"
+    )
 
 
 @pytest.mark.asyncio
@@ -511,3 +653,98 @@ async def test_search_responses_relay_rejects_anthropic_search_before_dispatch(
 
     assert raised.value.status_code == 400
     assert raised.value.detail == "Harness search model must use OpenAI Responses"
+
+
+@pytest.mark.asyncio
+async def test_search_gemini_relay_preserves_native_google_search(monkeypatch):
+    run = SimpleNamespace(
+        id="run-gemini-search",
+        model_id="Managed Chat",
+        protocol="openai-completions",
+    )
+    model = {"id": "Search Gemini", "api_type": "gemini"}
+    user = _user()
+    request = SimpleNamespace(headers={}, state=SimpleNamespace(metadata={}))
+    observed = {}
+
+    async def resolve_run(*_args, **kwargs):
+        observed["resolve"] = kwargs
+        return run, model, False
+
+    async def gemini_upstream(_request, model_id, *, model):
+        observed["upstream"] = (model_id, model)
+        return (
+            "https://provider.test/v1beta",
+            "provider-key",
+            {"api_type": "gemini"},
+            "gemini-2.5-pro",
+        )
+
+    class FakeResponse:
+        status = 200
+        headers = {"Content-Type": "application/json"}
+
+        async def read(self):
+            return json.dumps(
+                {
+                    "candidates": [],
+                    "usageMetadata": {
+                        "promptTokenCount": 1,
+                        "candidatesTokenCount": 1,
+                    },
+                }
+            ).encode()
+
+        def close(self):
+            observed["closed"] = True
+
+    class FakeSession:
+        async def post(self, url, **kwargs):
+            observed["post"] = (url, kwargs)
+            return FakeResponse()
+
+    async def async_value(value):
+        return value
+
+    async def record_usage(**kwargs):
+        observed["billing"] = kwargs
+
+    monkeypatch.setattr(agents_router, "_relay_run_and_model", resolve_run)
+    monkeypatch.setattr(agents_router, "_gemini_upstream", gemini_upstream)
+    monkeypatch.setattr(
+        agents_router,
+        "_build_gemini_headers",
+        lambda *_args, **_kwargs: {},
+    )
+    monkeypatch.setattr(
+        agents_router,
+        "_get_relay_http_session",
+        lambda: async_value(FakeSession()),
+    )
+    monkeypatch.setattr(agents_router, "_record_relay_usage", record_usage)
+
+    payload = {
+        "contents": [{"role": "user", "parts": [{"text": "news"}]}],
+        "tools": [{"googleSearch": {}}],
+    }
+    response = await agents_router.harness_gemini_native_relay(
+        "Search Gemini:generateContent",
+        request,
+        payload,
+        None,
+        user,
+        "run-gemini-search",
+    )
+
+    assert response.status_code == 200
+    assert observed["resolve"]["allow_search_model"] is True
+    assert observed["resolve"]["search_run_id"] == "run-gemini-search"
+    assert observed["upstream"] == ("Search Gemini", model)
+    post_url, post_kwargs = observed["post"]
+    assert post_url == (
+        "https://provider.test/v1beta/models/gemini-2.5-pro:generateContent"
+    )
+    assert post_kwargs["json"] == payload
+    assert post_kwargs["json"]["tools"] == [{"googleSearch": {}}]
+    assert observed["billing"]["credit_model_id"] == "Search Gemini"
+    assert observed["closed"] is True

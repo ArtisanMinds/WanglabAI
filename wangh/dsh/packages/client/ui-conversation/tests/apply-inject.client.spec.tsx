@@ -25,6 +25,7 @@ import type {
   ConversationSessionInjected, DetailsInjected,
 } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { createChatStore } from '../src/client/stores.ts'
+import type { TerminalDockInjected } from '../src/client/contract/slots.ts'
 
 // The service reads its initial locale from the browser; these specs assert
 // the shipped Chinese copy, so they state the browser they assume.
@@ -57,7 +58,12 @@ async function bench() {
     summary: { title: 'R', displayTitle: 'R', cwd: '/proj' },
     session: sessionFake,
   })
-  const layoutFake = { openDetails: vi.fn(), closeDetails: vi.fn() }
+  const layoutFake = {
+    openDetails: vi.fn(),
+    closeDetails: vi.fn(),
+    openTerminal: vi.fn(),
+    closeTerminal: vi.fn(),
+  }
   runtime.provide('layout', layoutFake)
   const locale = new LocaleRuntime(runtime.ctx)
   runtime.provide('locale', locale)
@@ -68,6 +74,7 @@ async function bench() {
   await runtime.root.declare({
     'conversation': { kind: 'single', scope: 'session-maybe' },
     'details': { kind: 'single', scope: 'session' },
+    'shell.bottom': { kind: 'single', scope: 'session' },
   }, (_p: { renderSlot?: unknown }) => null)
 
   const feature = await runtime.mount({ inject: [...inject], apply })
@@ -75,7 +82,7 @@ async function bench() {
   // The host face (store resolution) exists only inside the installed
   // renderer, so materialize it the way the shell does.
   runtime.renderRoot()
-  const entryOf = (key: 'conversation' | 'conversation.session' | 'conversation.session.header' | 'conversation.session.header.utilities' | 'conversation.composer.bar' | 'conversation.view' | 'details') =>
+  const entryOf = (key: 'conversation' | 'conversation.session' | 'conversation.session.header' | 'conversation.session.header.utilities' | 'conversation.composer.bar' | 'conversation.view' | 'details' | 'shell.bottom') =>
     runtime.slots.entries(key)[0]!
   /** Resolve store instance + call the inject the way the outlet would. */
   const conversationApi = (id: SessionId) => {
@@ -386,10 +393,6 @@ describe('details inject API', () => {
       'workspaces',
       'workspaceBinding',
       'bindWorkspace',
-      'createTerminal',
-      'connectTerminal',
-      'closeTerminal',
-      'closeActiveTerminals',
     ])
     expect(injected.workspaces).toBe(b.runtime.workspaces)
     injected.closeDetails()
@@ -410,10 +413,10 @@ describe('details inject API', () => {
       ok: true,
       json: async () => init?.method === 'POST'
         ? {
-            lease: 'lease-a',
-            wsPath: '/terminal/ws?lease=lease-a',
-            closePath: '/terminal?lease=lease-a',
-          }
+          lease: 'lease-a',
+          wsPath: '/terminal/ws?lease=lease-a',
+          closePath: '/terminal?lease=lease-a',
+        }
         : { projectId: null, root: '/workspace', locked: false, projects: [] },
     } as Response))
     Object.defineProperty(window, 'parent', { configurable: true, value: parent })
@@ -439,8 +442,10 @@ describe('details inject API', () => {
       // accepted prompt.
       expect(parent.postMessage).not.toHaveBeenCalled()
 
-      const details = (b.entryOf('details').inject as unknown as () => DetailsInjected)()
-      await expect(details.createTerminal()).resolves.toEqual({
+      b.workspaceUtilityApi(ROOT).openTerminal()
+      expect(b.layoutFake.openTerminal).toHaveBeenCalledTimes(1)
+      const terminal = (b.entryOf('shell.bottom').inject as unknown as () => TerminalDockInjected)()
+      await expect(terminal.createTerminal()).resolves.toEqual({
         lease: 'lease-a',
         wsPath: '/terminal/ws?lease=lease-a',
         closePath: '/terminal?lease=lease-a',
@@ -449,7 +454,7 @@ describe('details inject API', () => {
         '/api/v1/wanglab/dsh/chats/draft-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/_wangh/terminal',
         expect.objectContaining({ method: 'POST', credentials: 'same-origin' }),
       )
-      details.closeActiveTerminals()
+      terminal.closeTerminal('/terminal?lease=lease-a')
       expect(fetchMock).toHaveBeenLastCalledWith(
         '/terminal?lease=lease-a',
         expect.objectContaining({
@@ -457,8 +462,10 @@ describe('details inject API', () => {
         }),
       )
       const callsAfterClose = fetchMock.mock.calls.length
-      details.closeTerminal('/terminal?lease=lease-a')
+      terminal.closeTerminal('/terminal?lease=lease-a')
       expect(fetchMock).toHaveBeenCalledTimes(callsAfterClose)
+      terminal.closeDock()
+      expect(b.layoutFake.closeTerminal).toHaveBeenCalledTimes(1)
       expect(parent.postMessage).not.toHaveBeenCalled()
     } finally {
       await b?.runtime.dispose()

@@ -24,6 +24,12 @@ Each seam request carries exactly one `query`. The `dsh-tool-web` consumer accep
 interface WebSearchRequest {
   readonly query: string
   /**
+   * Exact conversation route that produced this tool call. Consumers capture
+   * it once before dispatching any parallel searches; providers must not read
+   * a mutable model selection while the request is in flight.
+   */
+  readonly route?: WebSearchRoute
+  /**
    * Upper bound on returned sources; the seam truncates to it. Omitted = no
    * bound. `dsh-tool-web` always sets it. A provider whose API supports a
    * result-count control (Exa's `numResults`) should apply it at the request
@@ -146,7 +152,9 @@ Generated from source by `scripts/gen-cordis-catalog.ts` (verified fresh by `pnp
 
 The web access service. Registered as `ctx.web` (one instance per context).
 
-Selection semantics (resolved at execution time, never order-dependent):
+Search first resolves a route-aware provider against the immutable route on the request. If none claims it, or the claimant explicitly reports `WEB_SEARCH_ROUTE_UNSUPPORTED`, the ordinary configured provider is the neutral fallback. Selection is never registration-order-dependent.
+
+Ordinary selection semantics:
 
 - A configured id that is registered and `available()` → that provider.
 - A configured id not registered → `WEB_PROVIDER_CONFIGURED_MISSING`.
@@ -196,5 +204,5 @@ async search(request: WebSearchRequest, signal?: AbortSignal): Promise<WebSearch
 async fetch(request: WebFetchRequest, signal?: AbortSignal): Promise<WebFetchResult>
 ```
 
-Source: [`packages/web/web/src/index.ts:74`](../../packages/web/web/src/index.ts)
+Source: [`packages/web/web/src/index.ts:81`](../../packages/web/web/src/index.ts)
 <!-- END GENERATED cordis-surface -->

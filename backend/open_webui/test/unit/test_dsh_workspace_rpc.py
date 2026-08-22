@@ -1,0 +1,382 @@
+import asyncio
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from open_webui.routers import dsh_web
+
+
+def _user():
+    return SimpleNamespace(id="user-a", role="user")
+
+
+def _context():
+    return dsh_web.DshChatContext(
+        chat_id="chat-a",
+        chat=SimpleNamespace(user_id="user-a", chat={}),
+        session=SimpleNamespace(
+            id="agent-session-a",
+            user_id="user-a",
+            harness_session_id="dsh-a",
+            model_id="model-a",
+            context_state={},
+        ),
+    )
+
+
+def _rpc_request(method: str, payload: dict, rpc_id: str = "rpc-a"):
+    body = json.dumps(
+        {
+            "type": "client-request",
+            "rpcId": rpc_id,
+            "method": method,
+            "payload": payload,
+        }
+    ).encode()
+    return SimpleNamespace(
+        method="POST",
+        headers={},
+        url=SimpleNamespace(query=""),
+        body=lambda: asyncio.sleep(0, result=body),
+    )
+
+
+def _result(response):
+    return json.loads(response.body)["result"]
+
+
+def _executor_target():
+    return dsh_web.DshProxyTarget(
+        base_url="http://executor.test/agent",
+        headers={"Authorization": "Bearer route-key"},
+        connection={},
+        policy_id="policy-a",
+        context_id="default",
+        direct=True,
+    )
+
+
+def test_directory_rpc_uses_executor_and_caps_the_dsh_listing(monkeypatch):
+    context = _context()
+    target = _executor_target()
+    calls = []
+    list_attempts = 0
+    raw_entries = [
+        {
+            "name": f"file-{index:04d}.txt",
+            "type": "file",
+            "size": index,
+        }
+        for index in range(dsh_web._WORKSPACE_DIRECTORY_MAX_ENTRIES + 1)
+    ]
+
+    async def resolve_terminal(*_args, **kwargs):
+        assert kwargs == {"context_id": "default"}
+        return target
+
+    async def reject_shared_target(*_args, **_kwargs):
+        raise AssertionError("workspace RPC must not use the shared DSH worker")
+
+    async def terminal_http(
+        given_target,
+        method,
+        path,
+        terminal_id,
+        *,
+        payload=None,
+        query=None,
+        max_response_bytes=None,
+    ):
+        nonlocal list_attempts
+        calls.append(
+            (
+                given_target,
+                method,
+                path,
+                terminal_id,
+                payload,
+                query,
+                max_response_bytes,
+            )
+        )
+        if path == "files/list":
+            list_attempts += 1
+            if list_attempts == 1:
+                return 404, b'{"detail":"Directory not found"}'
+            return 200, json.dumps({"entries": raw_entries}).encode()
+        return 200, b"{}"
+
+    monkeypatch.setattr(dsh_web, "_resolve_terminal_target", resolve_terminal)
+    monkeypatch.setattr(dsh_web, "_resolve_target", reject_shared_target)
+    monkeypatch.setattr(dsh_web, "_terminal_http", terminal_http)
+
+    response = asyncio.run(
+        dsh_web._proxy_http(
+            _rpc_request("host.listDirectory", {}),
+            "api/host.listDirectory",
+            _user(),
+            context=context,
+        )
+    )
+
+    result = _result(response)
+    assert result["ok"] is True
+    listing = result["value"]
+    assert listing["path"] == context.workspace_root
+    assert listing["home"] == context.workspace_root
+    assert listing["crumbs"] == [
+        {
+            "name": context.workspace_root.rsplit("/", 1)[-1],
+            "path": context.workspace_root,
+            "hidden": False,
+            "kind": "directory",
+        }
+    ]
+    assert len(listing["entries"]) == dsh_web._WORKSPACE_DIRECTORY_MAX_ENTRIES
+    assert listing["entries"][0] == {
+        "name": "file-0000.txt",
+        "path": f"{context.workspace_root}/file-0000.txt",
+        "hidden": False,
+        "kind": "file",
+        "size": 0,
+    }
+    assert listing["truncated"] is True
+    terminal_id = dsh_web._terminal_session_id("user-a", context.chat_id)
+    assert calls == [
+        (
+            target,
+            "GET",
+            "files/list",
+            terminal_id,
+            None,
+            {"directory": context.workspace_root},
+            None,
+        ),
+        (
+            target,
+            "POST",
+            "files/mkdir",
+            terminal_id,
+            {"path": context.workspace_root},
+            None,
+            None,
+        ),
+        (
+            target,
+            "GET",
+            "files/list",
+            terminal_id,
+            None,
+            {"directory": context.workspace_root},
+            None,
+        ),
+    ]
+
+
+def test_create_directory_probes_parent_then_creates_in_executor(monkeypatch):
+    context = _context()
+    target = _executor_target()
+    calls = []
+
+    async def resolve_terminal(*_args, **_kwargs):
+        return target
+
+    async def terminal_http(
+        _target,
+        method,
+        path,
+        _terminal_id,
+        *,
+        payload=None,
+        query=None,
+        max_response_bytes=None,
+    ):
+        calls.append((method, path, payload, query, max_response_bytes))
+        if path == "files/list":
+            return 200, b'{"entries":[]}'
+        return 200, b"{}"
+
+    monkeypatch.setattr(dsh_web, "_resolve_terminal_target", resolve_terminal)
+    monkeypatch.setattr(dsh_web, "_terminal_http", terminal_http)
+
+    response = asyncio.run(
+        dsh_web._proxy_http(
+            _rpc_request(
+                "host.createDirectory",
+                {"sessionId": "dsh-a", "path": ".", "name": "notes"},
+            ),
+            "api/host.createDirectory",
+            _user(),
+            context=context,
+        )
+    )
+
+    assert _result(response) == {
+        "ok": True,
+        "value": {"path": f"{context.workspace_root}/notes"},
+    }
+    assert calls == [
+        (
+            "GET",
+            "files/list",
+            None,
+            {"directory": context.workspace_root},
+            None,
+        ),
+        (
+            "POST",
+            "files/mkdir",
+            {"path": f"{context.workspace_root}/notes"},
+            None,
+            None,
+        ),
+    ]
+
+
+def test_read_file_returns_the_dsh_file_view_from_executor(monkeypatch):
+    context = _context()
+    target = _executor_target()
+    calls = []
+
+    async def resolve_terminal(*_args, **_kwargs):
+        return target
+
+    async def terminal_http(
+        _target,
+        method,
+        path,
+        _terminal_id,
+        *,
+        payload=None,
+        query=None,
+        max_response_bytes=None,
+    ):
+        calls.append((method, path, payload, query, max_response_bytes))
+        if path == "files/view":
+            return 200, b"# Executor file\n"
+        return 200, b"{}"
+
+    monkeypatch.setattr(dsh_web, "_resolve_terminal_target", resolve_terminal)
+    monkeypatch.setattr(dsh_web, "_terminal_http", terminal_http)
+
+    response = asyncio.run(
+        dsh_web._proxy_http(
+            _rpc_request(
+                "host.readFile",
+                {"sessionId": "dsh-a", "path": "notes/readme.md"},
+            ),
+            "api/host.readFile",
+            _user(),
+            context=context,
+        )
+    )
+
+    path = f"{context.workspace_root}/notes/readme.md"
+    assert _result(response) == {
+        "ok": True,
+        "value": {
+            "path": path,
+            "mediaType": "text/markdown",
+            "encoding": "utf8",
+            "content": "# Executor file\n",
+            "size": 16,
+        },
+    }
+    assert calls[-1] == (
+        "GET",
+        "files/view",
+        None,
+        {"path": path},
+        dsh_web._WORKSPACE_FILE_MAX_BYTES,
+    )
+
+
+@pytest.mark.parametrize(
+    ("method", "payload", "error_code"),
+    (
+        (
+            "host.listDirectory",
+            {"path": "/etc"},
+            "directory-outside-workspace",
+        ),
+        (
+            "host.createDirectory",
+            {"path": "/etc", "name": "notes"},
+            "directory-outside-workspace",
+        ),
+        (
+            "host.readFile",
+            {"sessionId": "dsh-a", "path": "/etc"},
+            "file-outside-workspace",
+        ),
+    ),
+)
+def test_workspace_rpc_rejects_paths_outside_the_fixed_chat_root(
+    monkeypatch, method, payload, error_code
+):
+    async def resolve_terminal(*_args, **_kwargs):
+        raise AssertionError("an outside path must be rejected before provisioning")
+
+    monkeypatch.setattr(dsh_web, "_resolve_terminal_target", resolve_terminal)
+    response = asyncio.run(
+        dsh_web._proxy_http(
+            _rpc_request(method, payload),
+            f"api/{method}",
+            _user(),
+            context=_context(),
+        )
+    )
+
+    result = _result(response)
+    assert result["ok"] is False
+    assert result["error"]["code"] == error_code
+    assert result["error"]["details"] == {"sessionId": "dsh-a", "path": "/etc"}
+
+
+def test_terminal_http_encodes_query_and_stops_oversized_responses(monkeypatch):
+    observed = {}
+
+    class Content:
+        async def readexactly(self, size):
+            assert size == 5
+            return b"12345"
+
+    class Upstream:
+        status = 200
+        content = Content()
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+    class Session:
+        def request(self, method, url, **kwargs):
+            observed.update({"method": method, "url": url, **kwargs})
+            return Upstream()
+
+    async def get_proxy_session():
+        return Session()
+
+    monkeypatch.setattr(dsh_web, "_get_proxy_session", get_proxy_session)
+    status_code, body = asyncio.run(
+        dsh_web._terminal_http(
+            _executor_target(),
+            "GET",
+            "files/view",
+            "terminal-a",
+            query={"path": "/home/user/workspace/a b.txt"},
+            max_response_bytes=4,
+        )
+    )
+
+    assert status_code == 413
+    assert body == b""
+    assert observed["method"] == "GET"
+    assert (
+        observed["url"]
+        == "http://executor.test/files/view?path=%2Fhome%2Fuser%2Fworkspace%2Fa+b.txt"
+    )
+    assert observed["headers"]["X-Session-Id"] == "terminal-a"

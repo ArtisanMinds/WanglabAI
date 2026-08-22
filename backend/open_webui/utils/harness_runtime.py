@@ -77,6 +77,8 @@ _SUBAGENT_ENRICHMENT_BUDGET_SECONDS = 1.25
 _SUBAGENT_HISTORY_CONCURRENCY = 4
 _HARNESS_SEARCH_CREDENTIAL_PREFIX = "WANGLAB_SEARCH_"
 _DSH_COMPACTION_THRESHOLD_RATIO = 0.8
+_DSH_TITLE_RECONCILE_TIMEOUT_SECONDS = 30.0
+_DSH_TITLE_RECONCILE_POLL_SECONDS = 0.5
 try:
     _HARNESS_EPOCH_CACHE_TTL_SECONDS = max(
         0.25,
@@ -86,6 +88,7 @@ except (TypeError, ValueError):
     _HARNESS_EPOCH_CACHE_TTL_SECONDS = 2.0
 _harness_epoch_cache: dict[tuple[int, str], tuple[float, dict[str, Any]]] = {}
 _harness_epoch_locks: dict[tuple[int, str], asyncio.Lock] = {}
+_dsh_title_reconcile_tasks: dict[str, asyncio.Task] = {}
 _DSH_CACHE_RETENTION_VALUES = frozenset({"none", "short", "long"})
 _DSH_PROVIDER_CACHE_RETENTION_ALIASES = {
     "in_memory": "short",
@@ -204,6 +207,12 @@ async def _get_harness_http_session() -> aiohttp.ClientSession:
 
 async def close_harness_http_sessions() -> None:
     """Close pooled Agent connections during application shutdown/tests."""
+    title_tasks = list(_dsh_title_reconcile_tasks.values())
+    _dsh_title_reconcile_tasks.clear()
+    for task in title_tasks:
+        task.cancel()
+    if title_tasks:
+        await asyncio.gather(*title_tasks, return_exceptions=True)
     sessions = list(_harness_http_sessions.values())
     _harness_http_sessions.clear()
     for session in sessions:
@@ -334,6 +343,38 @@ def canonical_usage_key(provider_response_id: Optional[str]) -> Optional[str]:
 
 def _as_dict(value: Any) -> dict:
     return value if isinstance(value, dict) else {}
+
+
+def _user_reasoning_effort(user, model_id: str) -> Optional[str]:
+    """Return this user's last explicit effort for one exact model id."""
+
+    user_id = str(getattr(user, "id", "")).strip()
+    latest = Users.get_user_by_id(user_id) if user_id else None
+    settings = getattr(latest or user, "settings", None)
+    if hasattr(settings, "model_dump"):
+        settings = settings.model_dump()
+    wangh = _as_dict(settings).get("wangh")
+    preferences = _as_dict(wangh).get("reasoning_efforts")
+    effort = _as_dict(preferences).get(model_id)
+    return effort.strip() if isinstance(effort, str) and effort.strip() else None
+
+
+def _clear_user_reasoning_effort(user, model_id: str) -> None:
+    """Remove one stale explicit effort without changing other user settings."""
+
+    user_id = str(getattr(user, "id", "")).strip()
+    if not user_id:
+        return
+    latest = Users.get_user_by_id(user_id) or user
+    settings = getattr(latest, "settings", None)
+    if hasattr(settings, "model_dump"):
+        settings = settings.model_dump()
+    settings = dict(settings) if isinstance(settings, dict) else {}
+    wangh = dict(_as_dict(settings.get("wangh")))
+    preferences = dict(_as_dict(wangh.get("reasoning_efforts")))
+    preferences.pop(model_id, None)
+    wangh["reasoning_efforts"] = preferences
+    Users.update_user_settings_by_id(user_id, {"wangh": wangh})
 
 
 def _as_list(value: Any) -> list:
@@ -853,6 +894,125 @@ def _title_copies_prompt(title: str, candidates: tuple[str, ...]) -> bool:
     return len(normalized_title) > 160
 
 
+def _provider_title_from_history(
+    events: object, candidates: tuple[str, ...]
+) -> str | None:
+    """Select a real DSH provider title from a history page.
+
+    DSH emits a deterministic prefix immediately, then may publish the LLM
+    title a few seconds later.  The prefix is useful in the native DSH UI as a
+    temporary projection, but must never become the OpenWebUI sidebar title.
+    """
+
+    for event in reversed(_as_list(events)):
+        if not isinstance(event, dict) or event.get("type") != "session/title":
+            continue
+        data = _as_dict(event.get("data"))
+        source = _as_dict(data.get("source"))
+        if source.get("kind") != "provider":
+            continue
+        title = data.get("title")
+        if not isinstance(title, str) or not title.strip():
+            continue
+        title = title.strip()
+        if _title_copies_prompt(title, candidates):
+            continue
+        return title
+    return None
+
+
+async def _reconcile_dsh_title(
+    *,
+    task_key: str,
+    chat_id: str,
+    session_id: str,
+    base_url: str,
+    headers: dict[str, str],
+    candidates: tuple[str, ...],
+) -> None:
+    """Converge the OpenWebUI sidebar title after DSH's async title LLM.
+
+    The native DSH event stream stays independent from the WangH executor. A
+    title request can therefore finish after the model turn and after the
+    executor closes its stream. This short-lived background reader keeps the
+    first-token path fast while still persisting the authoritative provider
+    title for OpenWebUI's chat list.
+    """
+
+    try:
+        deadline = time.monotonic() + _DSH_TITLE_RECONCILE_TIMEOUT_SECONDS
+        async with HarnessClient(base_url, headers) as client:
+            while time.monotonic() < deadline:
+                try:
+                    value = await client.rpc(
+                        "session.history",
+                        {"sessionId": session_id, "maxMessages": _HISTORY_PAGE_SIZE},
+                        rpc_id=f"wangh-title-reconcile:{task_key}:{time.time_ns()}",
+                        attempts=1,
+                    )
+                except (HarnessRuntimeError, asyncio.TimeoutError):
+                    value = {}
+                title = _provider_title_from_history(
+                    _as_list(_as_dict(value).get("events")), candidates
+                )
+                if title is not None:
+                    current = await asyncio.to_thread(Chats.get_chat_title_by_id, chat_id)
+                    # A user rename wins over an in-flight automatic title.
+                    if current is None or str(current).strip() not in {
+                        "",
+                        "New Chat",
+                        "New Conversation",
+                        "新对话",
+                    }:
+                        return
+                    await asyncio.to_thread(
+                        Chats.update_chat_title_by_id,
+                        chat_id,
+                        title,
+                    )
+                    log.info("Persisted DSH provider title for chat %s", chat_id)
+                    return
+                await asyncio.sleep(_DSH_TITLE_RECONCILE_POLL_SECONDS)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        log.debug("DSH title reconciliation failed for chat %s", chat_id, exc_info=True)
+    finally:
+        current = asyncio.current_task()
+        if _dsh_title_reconcile_tasks.get(task_key) is current:
+            _dsh_title_reconcile_tasks.pop(task_key, None)
+
+
+def _schedule_dsh_title_reconciliation(
+    *,
+    run: AgentRunModel,
+    base_url: str,
+    headers: dict[str, str],
+    candidates: tuple[str, ...],
+) -> None:
+    """Start one deduplicated, non-blocking DSH title projection reader."""
+
+    chat_id = str(run.chat_id or "").strip()
+    session_id = str(run.harness_session_id or "").strip()
+    if not chat_id or not session_id or not is_saved_chat_id(chat_id):
+        return
+    task_key = str(run.id)
+    prior = _dsh_title_reconcile_tasks.get(task_key)
+    if prior is not None and not prior.done():
+        return
+    _dsh_title_reconcile_tasks[task_key] = asyncio.create_task(
+        _reconcile_dsh_title(
+            task_key=task_key,
+            chat_id=chat_id,
+            session_id=session_id,
+            base_url=base_url,
+            headers=dict(headers),
+            candidates=tuple(candidates),
+        ),
+        name=f"wangh-title:{task_key}",
+    )
+
+
 def _catalog_provider_for_model(model: dict) -> Optional[str]:
     """Resolve an installed pi-ai catalog route from explicit model metadata.
 
@@ -884,23 +1044,56 @@ def _catalog_provider_for_model(model: dict) -> Optional[str]:
     return None
 
 
-def _search_protocol_for_request(request: Request) -> str:
-    """Use the configured search model's native wire protocol.
+_HOSTED_SEARCH_FAMILY_PROTOCOLS = {
+    "anthropic": "anthropic-messages",
+    "deepseek": "anthropic-messages",
+    "google": "google-generative-ai",
+    "openai": "openai-responses",
+    "xai": "openai-responses",
+}
 
-    The web-search plugin can emit either Messages or Responses. Hard-coding
-    Responses at WangH's settings boundary sends a Responses document to an
-    Anthropic connection when the administrator configured the stock DeepSeek
-    search model, which is exactly the failure the provider parser reports as
-    a missing ``web_search_results`` document.
+
+def hosted_search_family_for_model(
+    model: dict, protocol: str | None = None
+) -> str | None:
+    """Return the model family whose native hosted-search wire is valid.
+
+    A connection protocol is only a transport. DeepSeek and Claude can both
+    travel over Anthropic Messages while requiring different server-tool
+    versions, so family and protocol are validated independently and then
+    signed into the run credential.
     """
 
-    forced = str(os.environ.get("AGENT_HARNESS_SEARCH_PROTOCOL") or "").strip()
-    if forced:
+    provider = _catalog_provider_for_model(model)
+    family = {
+        "anthropic": "anthropic",
+        "claude": "anthropic",
+        "deepseek": "deepseek",
+        "deepseek-official": "deepseek",
+        "google": "google",
+        "gemini": "google",
+        "openai": "openai",
+        "chatgpt": "openai",
+        "xai": "xai",
+        "grok": "xai",
+    }.get(str(provider or "").strip().lower())
+    if family is None:
+        return None
+    if protocol is None:
         try:
-            return normalize_dsh_protocol(forced)
+            protocol = protocol_for_model(model)
         except UnsupportedModelProtocol:
-            log.warning("Ignoring unsupported AGENT_HARNESS_SEARCH_PROTOCOL=%s", forced)
-    target = re.sub(r"[^a-z0-9]+", "", AGENT_HARNESS_SEARCH_MODEL_ID.casefold())
+            return None
+    return family if _HOSTED_SEARCH_FAMILY_PROTOCOLS[family] == protocol else None
+
+
+def _configured_search_model_route(request: Request) -> dict[str, Any] | None:
+    """Resolve the administrator search model without consulting discovery rows."""
+
+    target_id = str(AGENT_HARNESS_SEARCH_MODEL_ID or "").strip()
+    target = re.sub(r"[^a-z0-9]+", "", target_id.casefold())
+    if not target:
+        return None
     configured = getattr(getattr(request.app, "state", None), "MODELS", {}) or {}
     items = configured.items() if hasattr(configured, "items") else []
     for configured_id, candidate in items:
@@ -915,17 +1108,55 @@ def _search_protocol_for_request(request: Request) -> str:
         info = candidate.get("info")
         if isinstance(info, dict):
             aliases.update((info.get("id"), info.get("name")))
-        if target and any(
+        if not any(
             target == re.sub(r"[^a-z0-9]+", "", str(alias or "").casefold())
             for alias in aliases
         ):
-            try:
-                return protocol_for_model(candidate)
-            except UnsupportedModelProtocol:
-                break
-    # DSH's provider default is Anthropic Messages and it is the compatible
-    # path for the stock DeepSeek search endpoint.
-    return "anthropic-messages"
+            continue
+        try:
+            protocol = protocol_for_model(candidate)
+        except UnsupportedModelProtocol:
+            return None
+        family = hosted_search_family_for_model(candidate, protocol)
+        if family is None:
+            return None
+        model_id = str(candidate.get("id") or configured_id or target_id).strip()
+        return {
+            "model_id": model_id,
+            "protocol": protocol,
+            "family": family,
+            "uses_run_model": False,
+        }
+    return None
+
+
+def harness_search_route(request: Request, run: AgentRunModel) -> dict[str, Any] | None:
+    """Choose one immutable search route for a run.
+
+    A model uses its own hosted search only when both its explicit catalog
+    family and wire protocol support that tool. Otherwise the administrator's
+    search model is used. With no valid fallback, the exact run route remains
+    signed so DSH can reject hosted search locally and use its neutral provider.
+    """
+
+    protocol = _harness_protocol(run.protocol)
+    configured_models = getattr(getattr(request.app, "state", None), "MODELS", {}) or {}
+    run_model = (
+        configured_models.get(str(run.model_id), {})
+        if hasattr(configured_models, "get")
+        else {}
+    )
+    family = hosted_search_family_for_model(run_model, protocol)
+    if family is None:
+        configured = _configured_search_model_route(request)
+        if configured is not None:
+            return configured
+    return {
+        "model_id": str(run.model_id),
+        "protocol": protocol,
+        "family": family or "custom",
+        "uses_run_model": True,
+    }
 
 
 def _catalog_model_id(model: dict, model_id: str) -> str:
@@ -1579,8 +1810,7 @@ async def _unset_harness_run_relay_resources(
             harness_credential_ref(run.id, run.model_id, run.protocol),
         )
     ]
-    if AGENT_HARNESS_SEARCH_MODEL_ID:
-        refs.append(("search", harness_search_credential_ref(run.id)))
+    refs.append(("search", harness_search_credential_ref(run.id)))
     for purpose, ref in refs:
         try:
             await client.rpc(
@@ -2191,6 +2421,7 @@ class HarnessRunExecutor:
         # resumed Gemini/Responses/Anthropic session gets the same native
         # adapter settings as a newly-created run.
         protocol = _harness_protocol(self.run.protocol)
+        search_route = harness_search_route(self.request, self.run)
 
         async def set_model_credential() -> None:
             await self.client.rpc(
@@ -2210,19 +2441,9 @@ class HarnessRunExecutor:
         # relay on the same authorization boundary, but do not serialize its
         # setup behind the model credential round trip.
         setup_tasks = [set_model_credential()]
-        if AGENT_HARNESS_SEARCH_MODEL_ID:
+        if search_route is not None:
             setup_tasks.append(set_search_credential())
-        native_directory_index = None
-        if self.metadata.get("api_request") is not True:
-            native_directory_index = len(setup_tasks)
-            setup_tasks.append(
-                self.client.rpc(
-                    "session.models",
-                    {"sessionId": self.run.harness_session_id},
-                    rpc_id=f"agent-run:{self.run.id}:models-before-route",
-                )
-            )
-        setup_results = await asyncio.gather(*setup_tasks)
+        await asyncio.gather(*setup_tasks)
 
         model_id = self.run.model_id
         model_name = str(self.model.get("name") or model_id)
@@ -2237,38 +2458,12 @@ class HarnessRunExecutor:
                     "API reasoning effort must be a non-empty string"
                 )
         else:
-            # DSH is the sole owner of native model/reasoning state. Read the
-            # committed selection before installing this run's isolated relay
-            # route, then pass that opaque id back through DSH validation.
-            directory = setup_results[native_directory_index]
-            current = _as_dict(directory.get("current"))
-            effort = current.get("reasoningEffort")
-            if effort is not None and (not isinstance(effort, str) or not effort):
-                raise HarnessRuntimeError(
-                    "DSH returned an invalid current reasoning effort"
-                )
+            # Only a user's explicit, exact-model choice crosses this layer.
+            # With no choice the field remains absent and DSH's adapter owns
+            # the model-specific default without a catalog round trip.
+            effort = _user_reasoning_effort(self.user, model_id)
         catalog_provider = _catalog_provider_for_model(self.model)
         catalog_model_id = _catalog_model_id(self.model, model_id)
-        if effort and self.metadata.get("api_request") is not True:
-            current = _as_dict(setup_results[native_directory_index].get("current"))
-            current_provider = str(current.get("provider") or "").strip().lower()
-            current_model = str(current.get("model") or "").strip()
-            desired_models = {model_id, catalog_model_id}
-            desired_providers = {
-                value
-                for value in (
-                    catalog_provider,
-                    self.provider,
-                    managed_dsh_provider_name(model_id),
-                )
-                if isinstance(value, str) and value
-            }
-            if current_model not in desired_models or (
-                desired_providers
-                and current_provider not in desired_providers
-                and not current_provider.startswith(_HARNESS_PROVIDER_PREFIX)
-            ):
-                effort = None
         declared_input = _declared_input_modalities(self.model)
         model_profile: dict[str, Any] = {"id": model_id, "name": model_name}
         # A catalog-backed alias keeps the upstream model's exact input,
@@ -2365,53 +2560,10 @@ class HarnessRunExecutor:
                     if error.error.get("code") != "settings-conflict" or attempt == 4:
                         raise
 
-        async def write_search_settings() -> None:
-            for attempt in range(5):
-                namespace = await self._settings_namespace(
-                    f"configure-search-read-{attempt}", "web-search-deepseek"
-                )
-                try:
-                    await self.client.rpc(
-                        "settings.mutate",
-                        {
-                            "ns": "web-search-deepseek",
-                            "ops": [
-                                {
-                                    "op": "set",
-                                    "path": ["baseURL"],
-                                    "value": relay_base_url,
-                                },
-                                {
-                                    "op": "set",
-                                    "path": ["protocol"],
-                                    "value": _search_protocol_for_request(self.request),
-                                },
-                                {
-                                    "op": "set",
-                                    "path": ["model"],
-                                    "value": AGENT_HARNESS_SEARCH_MODEL_ID,
-                                },
-                            ],
-                            "expectedRevision": namespace.get("revision"),
-                        },
-                        rpc_id=(
-                            f"agent-run:{self.run.id}:"
-                            f"settings-search-write:{attempt}"
-                        ),
-                        attempts=1,
-                    )
-                    break
-                except HarnessRpcError as error:
-                    if error.error.get("code") != "settings-conflict" or attempt == 4:
-                        raise
-
-        # Namespace revisions are independent.  Parallel reads/writes retain
-        # the existing optimistic-conflict retries while removing another
-        # serialized pair of gateway calls.
-        settings_tasks = [write_model_settings()]
-        if AGENT_HARNESS_SEARCH_MODEL_ID:
-            settings_tasks.append(write_search_settings())
-        await asyncio.gather(*settings_tasks)
+        # Search route selection lives in the signed run credential. Mutating
+        # one shared settings namespace here created cross-run races and two
+        # avoidable setup RPCs for every prompt.
+        await write_model_settings()
 
         selected: dict[str, Any] = {
             "sessionId": self.run.harness_session_id,
@@ -2420,11 +2572,29 @@ class HarnessRunExecutor:
         }
         if effort:
             selected["reasoningEffort"] = effort
-        await self.client.rpc(
-            "session.selectModel",
-            selected,
-            rpc_id=f"agent-run:{self.run.id}:select-model",
-        )
+        try:
+            await self.client.rpc(
+                "session.selectModel",
+                selected,
+                rpc_id=f"agent-run:{self.run.id}:select-model",
+            )
+        except HarnessRpcError as error:
+            if (
+                self.metadata.get("api_request") is True
+                or not effort
+                or error.error.get("code") != "model-unavailable"
+            ):
+                raise
+            # An administrator may have changed the model adapter after this
+            # preference was saved. Clear only the stale exact-model value and
+            # let DSH resolve the model's current default once.
+            _clear_user_reasoning_effort(self.user, model_id)
+            selected.pop("reasoningEffort", None)
+            await self.client.rpc(
+                "session.selectModel",
+                selected,
+                rpc_id=f"agent-run:{self.run.id}:select-model-default",
+            )
 
     async def _history_page(
         self, before_seq: Optional[int] = None
@@ -4075,7 +4245,19 @@ async def execute_harness_run(
                 client=client,
                 connection=connection,
             )
-            return await executor.execute(relay_token)
+            result = await executor.execute(relay_token)
+            if metadata.get("dsh_native") is True:
+                # DSH's title LLM is intentionally asynchronous and may finish
+                # after the turn stream closes. Persist it through a detached
+                # history reader so the first response is never held hostage by
+                # sidebar metadata.
+                _schedule_dsh_title_reconciliation(
+                    run=run,
+                    base_url=base_url,
+                    headers=headers,
+                    candidates=executor._title_prompt_candidates,
+                )
+            return result
     except asyncio.CancelledError:
         if emitter:
             with suppress(Exception):

@@ -2,7 +2,9 @@
 
 [English](README.md) | 中文
 
-由 [DeepSeek](https://deepseek.com) 支持的 `WebSearchProvider`，用于 harness [web 能力 seam](../web/README.md)（`ctx.web`）。它同时支持 Anthropic 兼容 Messages 原生搜索与 OpenAI Responses 原生搜索，并把经过验证的结构化来源映射为 seam 规范化的 `WebSearchResult`。
+用于 harness [web 能力 seam](../web/README.md)（`ctx.web`）的搜索提供方。本包保留 [DeepSeek](https://deepseek.com) 直连提供方，同时注册按路由绑定的 WangH Hosted provider。后者同时依据已授权模型族与传输协议选择原生工具：DeepSeek Messages `web_search_20260209`、Claude Messages `web_search_20260318`、OpenAI／xAI Responses `web_search` 或 Gemini `googleSearch`。
+
+Hosted provider 只接受 `wanglab-run-*` 路由，并在发送前把签名 token 中的 family／protocol／model 与不可变工具请求及管理员授权模型逐项核对。Chat Completions 模型在管理员已配置搜索模型时使用该签名路由；没有该配置时，不支持的路由会向 `ctx.web` 返回 `WEB_SEARCH_ROUTE_UNSUPPORTED`，再由 seam 选择已配置的中立回退。两条路径都不会误入 DeepSeek 请求或响应 mapper。
 
 这是一个**实现**包：它向 `ctx.web` 注册提供方，通过可选的 `ctx.credentials` seam 为每次搜索解析凭据，若存在发起请求的 agent（智能体）会话，还会在其中记录该辅助请求，且不注册面向模型的工具。与 `@deepseek-ai/dsh-llm-deepseek` 一样，它是函数／命名空间插件（`inject: ['web']`）。两种协议格式都是提供方私有细节，并不使该提供方依赖 `ctx.llm`。
 
@@ -39,6 +41,8 @@ Exa 和 Perplexity 提供专用搜索端点，DeepSeek 则没有。该提供方�
 
 ## 映射
 
+按路由绑定的 Hosted provider 分别解析各协议的原生证据：Messages 的结果块与引用、Responses 的已完成搜索调用及 URL annotation／action source，以及 Gemini 的 grounding chunk／support。它不要求自定义 Responses JSON 文档，也不会强制设置 reasoning effort。面向用户的 Hosted 错误会标明实际 protocol／model，或统一写作 `Hosted search`，不会误写 DeepSeek。
+
 该提供方不信任 DeepSeek 生成的答案正文作为 `content`，因此省略 `content`。Messages 映射 `web_search_result` 条目及按 URL 标识的引用摘录；Responses 只映射已完成搜索之后输出的严格 JSON 文档。两条路径都会验证 HTTP(S) URL 并按 URL 去重，空的可选字符串不会进入结果。
 
 结果按 URL 去重，因为一次请求可能在多次搜索中呈现同一页面。DeepSeek 公开 `maxUses` 而非结果数量旋钮，因此 seam 会强制执行 `maxResults`：截断 `sources[]` 并设置 `truncated`。
@@ -47,7 +51,7 @@ Exa 和 Perplexity 提供专用搜索端点，DeepSeek 则没有。该提供方�
 
 ## 请求日志
 
-由 agent 发起的搜索会在发出请求前一刻，向相应会话追加仅用于日志的 `web/deepseek-search-llm-request` 会话事件。其中包含已解析端点与不含密钥的精确 JSON 请求体；Messages 还会记录 API 版本。事件不包含标头和凭据。发出请求前发生凭据处理失败或取消时不会创建事件；发出请求后才发生 HTTP 或响应失败时，本次请求尝试仍保留持久记录。在 agent 之外通过程序直接调用提供方时，没有发起会话可供记录。
+发送前，DeepSeek 直连搜索追加 `web/deepseek-search-llm-request`，按路由绑定的 Hosted 搜索追加 `web/hosted-search-request`。两者都记录不含密钥的精确端点／请求体；Hosted 事件还记录实际 protocol／model。事件不包含标头和凭据。发出前的凭据失败或取消不会创建事件；发出后的 HTTP 或响应失败仍会保留本次尝试。
 
 ## 模型体验
 

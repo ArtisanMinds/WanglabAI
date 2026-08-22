@@ -70,6 +70,13 @@ const VENDORED_LIBRARY = /^@deepseek-ai\/(cosmokit|schemastery)(\/|$)/
 
 /** Generated descriptor/codec contribution with no shared runtime identity. */
 const GENERATED_REMOTE = /^@deepseek-ai\/dsh-[a-z0-9]+(?:-[a-z0-9]+)*\/remote$/
+const WANGLAB_SYSTEM_PROMPT = '@wanglab-ai/wangh-system-prompt'
+
+function isHarnessPackageSpecifier(source: string): boolean {
+  return source.startsWith('@deepseek-ai/')
+    || source === WANGLAB_SYSTEM_PROMPT
+    || source.startsWith(`${WANGLAB_SYSTEM_PROMPT}/`)
+}
 
 /**
  * Workspace mode replaces an empty config array with the root defaults. A
@@ -485,7 +492,7 @@ function clientConfig(id: string, entry: string): UserConfig {
       // Cross-plugin collaboration goes through cordis services instead.
       name: 'dsh-client-bundle-purity',
       resolveId(source: string) {
-        if (!source.startsWith('@deepseek-ai/')) return null
+        if (!isHarnessPackageSpecifier(source)) return null
         if (isRequested(source)) return null // requested module-table row: external wins
         if (VENDORED_LIBRARY.test(source)) return null // vendored library: inline, no shared identity
         if (INLINE_SAFE.test(source) || GENERATED_REMOTE.test(source)) return null // wire contribution: inline is the point
@@ -554,6 +561,10 @@ function clientConfig(id: string, entry: string): UserConfig {
     }],
     outputOptions: {
       entryFileNames: 'client.js',
+      // One graph row maps to exactly one closure-factory artifact. Relative
+      // dynamic chunks are not module-table entries; preserve import() as an
+      // execution boundary inside client.js instead of emitting sibling files.
+      codeSplitting: false,
       // The map is served from /plugins/<scoped-package>/client.js.map. The
       // browser resolves its local sources back into URLs that mirror the
       // /packages/<group>/<package>/src directories; sourcesContent keeps them usable

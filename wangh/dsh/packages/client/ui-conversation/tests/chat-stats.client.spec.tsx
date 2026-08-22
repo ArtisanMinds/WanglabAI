@@ -212,13 +212,11 @@ describe('StatsLine', () => {
     expect(emptyView.container.textContent).toBe('')
   })
 
-  it('keeps the DSH cache percentage and shows only non-zero reasoning detail', () => {
+  it('keeps the DSH cache percentage without duplicating reasoning in the footer', () => {
     const { source } = makeSource({ nodes: [assistant(1, 1)] })
     const view = render(<StatsLine {...props(source, { tokenUsage: FULL_USAGE })} />)
     expect(view.container.textContent)
-      .toBe(
-        '1 turns · 1 steps| Cache hit 88%| Input 102 tok · Output 5 tok| Reasoning 3 tok',
-      )
+      .toBe('1 turns · 1 steps| Cache hit 88%| Input 102 tok · Output 5 tok')
 
     view.rerender(<StatsLine {...props(source, {
       tokenUsage: { ...FULL_USAGE, reasoningTokens: 0 },

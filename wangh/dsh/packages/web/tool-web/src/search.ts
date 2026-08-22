@@ -234,9 +234,15 @@ async function runSearchQueries(
   queries: string[],
   maxResults: number,
   signal: AbortSignal,
+  route: import('@deepseek-ai/dsh-web').WebSearchRoute | undefined,
 ): Promise<WebSearchResult> {
+  const requestFor = (query: string) => ({
+    query,
+    maxResults,
+    ...route === undefined ? {} : { route },
+  })
   if (queries.length === 1) {
-    return ctx.web.search({ query: queries[0] as string, maxResults }, signal)
+    return ctx.web.search(requestFor(queries[0] as string), signal)
   }
   const controller = new AbortController()
   const batchSignal = AbortSignal.any([signal, controller.signal])
@@ -244,7 +250,7 @@ async function runSearchQueries(
   const results: WebSearchResult[] = []
   const searches = queries.map(async (query, index) => {
     try {
-      results[index] = await ctx.web.search({ query, maxResults }, batchSignal)
+      results[index] = await ctx.web.search(requestFor(query), batchSignal)
     } catch (error) {
       if (firstFailure === undefined) firstFailure = { error }
       controller.abort(error)
@@ -363,7 +369,11 @@ export function applyWebSearchTool(
     isConcurrencySafe: () => true,
     async execute(args, exec) {
       const queries = parseSearchArgs(args, maxQueries)
-      const result = await runSearchQueries(ctx, queries, maxResults, exec.signal)
+      const config = exec.agent?.session.requestHeader()?.config
+      const route = config === undefined
+        ? undefined
+        : Object.freeze({ provider: config.provider, model: config.model })
+      const result = await runSearchQueries(ctx, queries, maxResults, exec.signal, route)
       return {
         ...result.content !== undefined ? { content: result.content } : {},
         sources: result.sources.map(projectSource),

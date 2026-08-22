@@ -1,6 +1,6 @@
 # WanglabAI
 
-WanglabAI `0.6.0-rc.5` 是一个以 OpenWebUI 为控制面、DSH 为原生 Agent
+WanglabAI `0.6.0-rc.6` 是一个以 OpenWebUI 为控制面、DSH 为原生 Agent
 界面与会话运行时、Terminals/OpenTerminal 为隔离执行边界的多租户 Harness。
 
 当前候选环境只发布 [http://127.0.0.1:9876](http://127.0.0.1:9876)。生产
@@ -11,7 +11,7 @@ WanglabAI `0.6.0-rc.5` 是一个以 OpenWebUI 为控制面、DSH 为原生 Agent
 - OpenWebUI 保留登录、用户/组权限、管理员模型管理、左侧对话与文件夹、附件、
   订阅/余额及兼容 API。
 - DSH 原生界面负责 Chat、Trajectory、模型选择、reasoning effort、标题、
-  Workspace 抽屉、Terminal 抽屉、工具循环和会话恢复。
+  Workspace 右侧文件层、底部 Terminal Dock、工具循环和会话恢复。
 - WangH 控制面负责模型可见性投影、Chat/DSH Session 绑定、Run 准入、项目绑定、
   cwd 派生、搜索中继、计费和多租户校验。
 - Terminals 为正在使用执行能力的用户懒创建一个隔离 executor；executor 不运行

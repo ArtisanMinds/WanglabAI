@@ -16,6 +16,12 @@ import { HarnessError } from '@deepseek-ai/dsh-llm'
 export interface WebSearchRequest {
   readonly query: string
   /**
+   * Exact conversation route that produced this tool call. Consumers capture
+   * it once before dispatching any parallel searches; providers must not read
+   * a mutable model selection while the request is in flight.
+   */
+  readonly route?: WebSearchRoute
+  /**
    * Upper bound on returned sources; the seam truncates to it. Omitted = no
    * bound. `dsh-tool-web` always sets it. A provider whose API supports a
    * result-count control (Exa's `numResults`) should apply it at the request
@@ -23,6 +29,16 @@ export interface WebSearchRequest {
    * regardless.
    */
   readonly maxResults?: number
+}
+
+/** Immutable identity of the model request that produced one search call. */
+export interface WebSearchRoute {
+  /** Registered conversation provider route. */
+  readonly provider: string
+  /** Exact model id on that route. */
+  readonly model: string
+  /** Wire protocol when the caller can prove it; a signed provider route may fill it later. */
+  readonly protocol?: string
 }
 
 /**
@@ -103,6 +119,11 @@ export interface WebSearchProvider {
   readonly id: string
   /** Cheap local usability check; must not make network calls. */
   available(): boolean
+  /**
+   * Claim an exact conversation route. Providers without this method are
+   * neutral fallbacks selected by `WebRuntimeConfig.searchProvider`.
+   */
+  supportsRoute?(route: WebSearchRoute): boolean
   /** Run one search; honor `signal` for cancellation. */
   search(request: WebSearchRequest, signal?: AbortSignal): Promise<WebSearchResult>
 }

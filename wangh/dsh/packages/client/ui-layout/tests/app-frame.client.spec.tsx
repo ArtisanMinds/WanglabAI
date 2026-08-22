@@ -5,8 +5,8 @@
  * path), a recording renderSlot stub, and a render-prop SessionProvider stub
  * (the real one is framework-wired to the renderer host; its own behavior is
  * ui-renderer's spec territory). Drag sequences (pointer capture + rAF flush),
- * concession response to viewport change, and details staying mounted at
- * zero width are the preserved behavior assertions. jsdom has no layout
+ * concession response to viewport change, and closed details unmounting are
+ * the preserved behavior assertions. jsdom has no layout
  * engine, so the frame width comes from a mocked getBoundingClientRect and
  * resizes are driven through the ResizeObserver stub.
  */
@@ -61,6 +61,7 @@ function mountFrame() {
     if (key === 'sidebar') return <div data-testid="sidebar-content" />
     if (key === 'conversation') return <div data-testid="center-content" />
     if (key === 'details') return <div data-testid="details-content" />
+    if (key === 'shell.bottom') return <div data-testid="terminal-content" />
     if (key === 'conversation.empty') return <div data-testid="empty-content" />
     return <div data-testid="other-content" />
   }) as AppFrameProps['renderSlot']
@@ -145,13 +146,13 @@ describe('AppFrame', () => {
   it('renders the session pair with empty owner shares (sessionId is framework-standard)', () => {
     const { slotCalls, getByTestId } = mountFrame()
     expect(getByTestId('center-content')).toBeTruthy()
-    expect(getByTestId('details-content')).toBeTruthy()
+    expect(() => getByTestId('details-content')).toThrow()
     const keys = slotCalls.map(c => c.key)
     expect(keys).toContain('conversation')
-    expect(keys).toContain('details')
+    expect(keys).not.toContain('details')
     expect(keys).not.toContain('conversation.empty')
     expect(slotCalls.find(c => c.key === 'conversation')!.props).toEqual({})
-    expect(slotCalls.find(c => c.key === 'details')!.props).toEqual({})
+    expect(slotCalls.find(c => c.key === 'details')).toBeUndefined()
   })
 
   it('keeps the conversation slot mounted while no session is current', () => {
@@ -169,7 +170,7 @@ describe('AppFrame', () => {
     baselinesReady.current = false
     const { slotCalls } = mountFrame()
     expect(slotCalls.map(c => c.key)).toContain('conversation')
-    expect(slotCalls.map(c => c.key)).toContain('details')
+    expect(slotCalls.map(c => c.key)).not.toContain('details')
   })
 
   it('ignores unselected states and closes only when the Session id changes', () => {
@@ -244,11 +245,20 @@ describe('AppFrame', () => {
     expect(instance.getSnapshot().details).toBe(320)
   })
 
-  it('details column stays mounted at zero width', () => {
+  it('details column unmounts at zero width', () => {
     const { frame, getByTestId } = mountFrame()
     expect(tracks(frame)).toEqual([280, 0])
-    expect(getByTestId('details-content')).toBeTruthy()
+    expect(() => getByTestId('details-content')).toThrow()
     expect(frame.hasAttribute('data-details-collapsed')).toBe(true)
+  })
+
+  it('mounts and unmounts the bottom terminal row', () => {
+    const { instance, getByTestId } = mountFrame()
+    expect(() => getByTestId('terminal-content')).toThrow()
+    act(() => { instance.actions.openTerminal() })
+    expect(getByTestId('terminal-content')).toBeTruthy()
+    act(() => { instance.actions.closeTerminal() })
+    expect(() => getByTestId('terminal-content')).toThrow()
   })
 
   it('closed sidebar keeps its compact rail with mounted slot content and collapsed owner props', () => {
@@ -290,7 +300,7 @@ describe('AppFrame', () => {
     expect(frame.dataset.embedded).toBe('true')
     expect(frame.style.gridTemplateColumns).toBe('minmax(0, 1fr) 0px')
     expect(getByTestId('center-content')).toBeTruthy()
-    expect(getByTestId('details-content')).toBeTruthy()
+    expect(() => getByTestId('details-content')).toThrow()
     expect(frame.querySelector('[data-testid="sidebar-content"]')).toBeNull()
     expect(slotCalls.map(call => call.key)).not.toContain('sidebar')
     expect(frame.querySelectorAll('[class*="handle"]')).toHaveLength(0)
@@ -343,6 +353,15 @@ describe('AppFrame — narrow-viewport auto-collapse', () => {
     expect(frame.hasAttribute('data-sidebar-collapsed')).toBe(true)
     expect(slotCalls.filter(c => c.key === 'sidebar').at(-1)!.props).toEqual({ collapsed: true, width: SIDEBAR_COLLAPSED })
     expect(frame.querySelectorAll('[class*="handle"]')).toHaveLength(0)
+  })
+
+  it('overlays an explicitly opened details panel when columns cannot fit', () => {
+    frameWidth = 780
+    const { frame, instance, getByTestId } = mountFrame()
+    act(() => { instance.actions.openDetails() })
+    expect(frame.dataset.detailsOverlay).toBe('true')
+    expect(frame.hasAttribute('data-details-collapsed')).toBe(false)
+    expect(getByTestId('details-content').parentElement?.style.width).toBe('360px')
   })
 
   it('narrow toggle re-expands over the squeezed center and back', () => {

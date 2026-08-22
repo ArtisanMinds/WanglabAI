@@ -157,7 +157,11 @@ export interface PresetDisplayText {
 /** The two product modes WangH exposes. */
 export type WanghPresetMode = 'minimal' | 'standard'
 
-/** Resolve a public preset id to its visual mode. */
+/**
+ * Resolve a public preset id to its visual mode.
+ * @param id - host preset id.
+ * @returns the visible WangH mode, or `undefined` for hidden and user presets.
+ */
 export function wanghPresetMode(id: string): WanghPresetMode | undefined {
   if (id === 'minimal' || id === 'standard') return id
   return undefined

@@ -16,7 +16,7 @@ export interface ViewTab { id: string; label: string }
 export interface OpenFileTarget { path: string }
 
 /** Resident right-panel surfaces owned by the conversation session. */
-export type DetailsMode = 'workspace' | 'terminal' | 'details'
+export type DetailsMode = 'workspace' | 'details'
 
 /**
  * Per-session state shared by conversation, chat-view, and details slots.

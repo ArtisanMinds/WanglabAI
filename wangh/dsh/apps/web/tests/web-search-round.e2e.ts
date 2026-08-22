@@ -207,7 +207,7 @@ describe('web e2e: shipped default web search', () => {
       })
       const tools = (request.body as { tools?: unknown }).tools
       expect(tools).toHaveLength(1)
-      expect((tools as unknown[])[0]).toMatchObject({ type: 'web_search_20250305', name: 'web_search' })
+      expect((tools as unknown[])[0]).toMatchObject({ type: 'web_search_20260209', name: 'web_search' })
     }
 
     const auxiliaryRequests = sessionEvents.filter(

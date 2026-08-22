@@ -15,6 +15,7 @@ import type {
   WebSearchProvider,
   WebSearchRequest,
   WebSearchResult,
+  WebSearchRoute,
 } from './types.ts'
 import { WebError } from './types.ts'
 
@@ -29,6 +30,7 @@ export type {
   WebSearchProvider,
   WebSearchRequest,
   WebSearchResult,
+  WebSearchRoute,
   WebSearchSource,
 } from './types.ts'
 
@@ -62,7 +64,12 @@ export interface WebRuntimeConfig {
 /**
  * The web access service. Registered as `ctx.web` (one instance per context).
  *
- * Selection semantics (resolved at execution time, never order-dependent):
+ * Search first resolves a route-aware provider against the immutable route on
+ * the request. If none claims it, or the claimant explicitly reports
+ * `WEB_SEARCH_ROUTE_UNSUPPORTED`, the ordinary configured provider is the
+ * neutral fallback. Selection is never registration-order-dependent.
+ *
+ * Ordinary selection semantics:
  * - A configured id that is registered and `available()` → that provider.
  * - A configured id not registered → `WEB_PROVIDER_CONFIGURED_MISSING`.
  * - A configured id registered but unavailable →
@@ -138,12 +145,43 @@ export class WebRuntime extends Service {
    * @returns the provider's results, capped to `request.maxResults`.
    */
   async search(request: WebSearchRequest, signal?: AbortSignal): Promise<WebSearchResult> {
+    const routed = request.route === undefined
+      ? undefined
+      : resolveRoutedProvider(request.route, this.searchProviders)
+    let result: WebSearchResult
+    if (routed !== undefined) {
+      try {
+        result = await routed.search(request, signal)
+      } catch (error: unknown) {
+        if (!(error instanceof WebError) || error.code !== 'WEB_SEARCH_ROUTE_UNSUPPORTED') throw error
+        result = await this.searchFallback(request, signal, routed.id)
+      }
+    } else {
+      result = await this.searchFallback(request, signal)
+    }
+    return capSources(result, request.maxResults)
+  }
+
+  /** Execute the configured or single neutral provider for a routed miss. */
+  private async searchFallback(
+    request: WebSearchRequest,
+    signal?: AbortSignal,
+    excludedId?: string,
+  ): Promise<WebSearchResult> {
+    const providers = this.searchProviderId === undefined
+      ? new Map([...this.searchProviders].filter(([, provider]) => provider.supportsRoute === undefined))
+      : this.searchProviders
     const provider = resolveProvider({
-      providers: this.searchProviders,
+      providers,
       ...this.searchProviderId !== undefined ? { configuredId: this.searchProviderId } : {},
     })
-    const result = await provider.search(request, signal)
-    return capSources(result, request.maxResults)
+    if (provider.id === excludedId) {
+      throw new WebError(
+        `routed search provider "${provider.id}" declined the protocol and no distinct neutral fallback is configured`,
+        'WEB_PROVIDER_UNAVAILABLE',
+      )
+    }
+    return provider.search(request, signal)
   }
 
   /**
@@ -166,6 +204,31 @@ export class WebRuntime extends Service {
 interface ResolvableProvider {
   readonly id: string
   available(): boolean
+}
+
+/** Resolve exactly one usable provider that claims the immutable model route. */
+function resolveRoutedProvider<P extends WebSearchProvider>(
+  route: WebSearchRoute,
+  providers: ReadonlyMap<string, P>,
+): P | undefined {
+  const claiming = [...providers.values()].filter(provider => provider.supportsRoute?.(route) === true)
+  if (claiming.length === 0) return undefined
+  const usable = claiming.filter(provider => provider.available())
+  if (usable.length === 0) {
+    const ids = claiming.map(provider => provider.id).join(', ')
+    throw new WebError(
+      `search route ${route.provider}/${route.model} is claimed only by unavailable providers (${ids})`,
+      'WEB_ROUTED_PROVIDER_UNAVAILABLE',
+    )
+  }
+  if (usable.length > 1) {
+    const ids = usable.map(provider => provider.id).join(', ')
+    throw new WebError(
+      `search route ${route.provider}/${route.model} is claimed by multiple providers (${ids})`,
+      'WEB_ROUTED_PROVIDER_AMBIGUOUS',
+    )
+  }
+  return usable[0]
 }
 
 /** Resolve the selected provider or throw the matching {@link WebError}. */

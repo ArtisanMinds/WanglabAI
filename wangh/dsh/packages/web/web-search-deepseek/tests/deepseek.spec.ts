@@ -325,7 +325,7 @@ describe('DeepSeekSearchProvider request mapping', () => {
       model: 'deepseek-chat',
       max_tokens: 4096,
       messages: [{ role: 'user', content: [{ type: 'text', text: 'Perform a web search for the query: hello' }] }],
-      tools: [{ type: 'web_search_20250305', name: 'web_search', max_uses: 5 }],
+      tools: [{ type: 'web_search_20260209', name: 'web_search', max_uses: 5 }],
     }
     expect(JSON.parse(init.body as string)).toEqual(body)
     expect(recordRequest).toHaveBeenCalledOnce()
@@ -361,7 +361,6 @@ describe('DeepSeekSearchProvider request mapping', () => {
       tools: [{ type: 'web_search' }],
       max_tool_calls: 5,
       max_output_tokens: 4096,
-      reasoning: { effort: 'low' },
       text: {
         format: {
           type: 'json_schema',

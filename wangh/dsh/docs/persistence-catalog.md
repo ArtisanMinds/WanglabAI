@@ -1004,4 +1004,15 @@ Source: [`packages/core/session/src/types.ts:264`](../packages/core/session/src/
 'web/deepseek-search-llm-request': DeepSeekSearchLlmRequest
 ```
 
-Source: [`packages/web/web-search-deepseek/src/provider.ts:83`](../packages/web/web-search-deepseek/src/provider.ts)
+Source: [`packages/web/web-search-deepseek/src/provider.ts:124`](../packages/web/web-search-deepseek/src/provider.ts)
+
+<a id="webhosted-search-request--log-only"></a>
+
+#### `web/hosted-search-request` — log-only
+
+```ts persistence-catalog
+/** Secret-free auxiliary request sent through the exact run model's hosted search. */
+'web/hosted-search-request': HostedSearchRequestRecord
+```
+
+Source: [`packages/web/web-search-deepseek/src/hosted-provider.ts:41`](../packages/web/web-search-deepseek/src/hosted-provider.ts)

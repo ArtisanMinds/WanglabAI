@@ -30,6 +30,8 @@ interface WorkspaceFilePanelProps {
   path?: string
   /** Initial folder for the full Workspace surface; file details ignore it. */
   initialDirectory?: string
+  /** Semantic label for the fenced root (never expose its internal path). */
+  rootLabel?: string
   workspaces: Pick<IWorkspaces, 'readFile' | 'listDirectory'> &
     Partial<Pick<IWorkspaces, 'createDirectory'>>
   onOpenFile: (path: string) => void
@@ -159,9 +161,46 @@ function inside(root: string | undefined, path: string): boolean {
   return cleanPath === cleanRoot || cleanPath.startsWith(`${cleanRoot}/`)
 }
 
-function linesOf(content: string): { number: number; text: string }[] {
-  const lines = content.split(/\r?\n/)
-  return lines.map((text, index) => ({ number: index + 1, text }))
+function relativePath(root: string | undefined, path: string): string {
+  if (root === undefined || !inside(root, path)) return path.split(/[\\/]/).at(-1) ?? path
+  const normalizedRoot = root.replaceAll('\\', '/').replace(/\/+$/u, '')
+  const normalizedPath = path.replaceAll('\\', '/')
+  const relative = normalizedPath.slice(normalizedRoot.length).replace(/^\/+/, '')
+  return relative === '' ? '/' : `/${relative}`
+}
+
+const TEXT_PREVIEW_MAX_LINES = 2_000
+const TEXT_PREVIEW_MAX_CHARS = 512_000
+
+function linesOf(content: string, lineLimit: number, characterLimit: number): {
+  lines: { number: number; text: string }[]
+  total: number
+  truncated: boolean
+} {
+  const lines: { number: number; text: string }[] = []
+  let start = 0
+  let number = 1
+  let remaining = characterLimit
+  let truncated = false
+  const append = (end: number): void => {
+    if (number > lineLimit || remaining === 0) {
+      truncated = true
+      return
+    }
+    const length = Math.min(end - start, remaining)
+    lines.push({ number, text: content.slice(start, start + length) })
+    remaining -= length
+    if (start + length < end) truncated = true
+  }
+  for (let index = 0; index < content.length; index++) {
+    if (content[index] !== '\n') continue
+    const end = index > start && content[index - 1] === '\r' ? index - 1 : index
+    append(end)
+    number += 1
+    start = index + 1
+  }
+  append(content.length)
+  return { lines, total: number, truncated }
 }
 
 function dataUrl(view: WorkspaceFileView): string {
@@ -314,6 +353,7 @@ export function WorkspaceFilePanel({
   cwd,
   path,
   initialDirectory,
+  rootLabel,
   workspaces,
   onOpenFile,
   onDirectoryChange,
@@ -326,6 +366,7 @@ export function WorkspaceFilePanel({
   const [listing, setListing] = useState<DirectoryListing | null>(null)
   const [loading, setLoading] = useState(true)
   const [directoryLoading, setDirectoryLoading] = useState(false)
+  const [directoryError, setDirectoryError] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [folderEditorOpen, setFolderEditorOpen] = useState(false)
   const [folderName, setFolderName] = useState('')
@@ -354,6 +395,12 @@ export function WorkspaceFilePanel({
       setView(null)
       return
     }
+    if (cwd !== undefined && !inside(cwd, path)) {
+      setLoading(false)
+      setError(t('file.outsideWorkspace'))
+      setView(null)
+      return
+    }
     let disposed = false
     const controller = new AbortController()
     setLoading(true)
@@ -375,7 +422,7 @@ export function WorkspaceFilePanel({
       disposed = true
       controller.abort()
     }
-  }, [path, sessionId, workspaces])
+  }, [cwd, path, sessionId, t, workspaces])
 
   useEffect(() => {
     // An unavailable cwd is not an opportunity to browse an ambient host
@@ -383,11 +430,15 @@ export function WorkspaceFilePanel({
     // fenced root, which the WangH proxy pins server-side.
     if (cwd !== undefined && !inside(cwd, directory)) {
       setListing(null)
+      setDirectoryLoading(false)
+      setDirectoryError(null)
+      setDirectory(cwd)
       return
     }
     let disposed = false
     const controller = new AbortController()
     setDirectoryLoading(true)
+    setDirectoryError(null)
     void workspaces
       .listDirectory(directory || undefined, controller.signal, sessionId)
       .then((next) => {
@@ -396,10 +447,11 @@ export function WorkspaceFilePanel({
         if (directory === '' && next.path !== '') setDirectory(next.path)
         setDirectoryLoading(false)
       })
-      .catch(() => {
+      .catch((reason: unknown) => {
         if (disposed || controller.signal.aborted) return
         setListing(null)
         setDirectoryLoading(false)
+        setDirectoryError(reason instanceof Error ? reason.message : String(reason))
       })
     return () => {
       disposed = true
@@ -453,8 +505,14 @@ export function WorkspaceFilePanel({
   const isImage =
     path !== undefined && view?.encoding === 'base64' &&
     (mediaType.startsWith('image/') || IMAGE_EXTENSIONS.has(extension(path)))
-  const textLines = view?.encoding === 'utf8' ? linesOf(view.content) : []
+  const textWindow = useMemo(
+    () => view?.encoding === 'utf8'
+      ? linesOf(view.content, TEXT_PREVIEW_MAX_LINES, TEXT_PREVIEW_MAX_CHARS)
+      : { lines: [], total: 0, truncated: false },
+    [view],
+  )
   const title = view === null ? (path === undefined ? directory : path) : view.path
+  const displayTitle = relativePath(cwd, title)
   const rootMode = path === undefined
 
   const browser = (
@@ -469,8 +527,8 @@ export function WorkspaceFilePanel({
         >
           <IconChevronLeftOutline14 />
         </button>
-        <div className={css.path} title={directory}>
-          {directory}
+        <div className={css.path} title={relativePath(cwd, directory)}>
+          {relativePath(cwd, directory)}
         </div>
         {workspaces.createDirectory !== undefined && (
           <Tooltip label={t('file.newFolder')} side="bottom" delayMs={400}>
@@ -539,7 +597,7 @@ export function WorkspaceFilePanel({
                   openDirectory(crumb.path)
                 }}
               >
-                {crumb.name}
+                {crumb.path === listing.home && rootLabel?.trim() !== '' ? rootLabel : crumb.name}
               </button>
             ))}
         </nav>
@@ -565,7 +623,7 @@ export function WorkspaceFilePanel({
                         : `${entry.name}, ${t('file.folders')}`
                     }
                     aria-keyshortcuts="ArrowDown ArrowUp Home End"
-                    title={entry.path}
+                    title={relativePath(cwd, entry.path)}
                     onKeyDown={(event) => {
                       handleEntryKeyDown(event, index, entriesRef.current)
                     }}
@@ -605,6 +663,14 @@ export function WorkspaceFilePanel({
             {t('file.truncated')}
           </div>
         )}
+        {directoryError !== null && !directoryLoading && (
+          <div className={css.directoryError} role="alert">
+            <span>{directoryError}</span>
+            <button type="button" onClick={() => { setDirectoryRevision(value => value + 1) }}>
+              {t('file.retryFolder')}
+            </button>
+          </div>
+        )}
         {directoryLoading && <div className={css.status}>{t('file.loadingFolder')}</div>}
       </div>
     </aside>
@@ -618,7 +684,7 @@ export function WorkspaceFilePanel({
             const FileIcon = fileIcon(title)
             return <FileIcon className={css.viewerIcon} />
           })()}
-          <span className={css.viewerTitle} title={title}>
+          <span className={css.viewerTitle} title={displayTitle}>
             {title.split(/[\\/]/).at(-1) ?? title}
           </span>
           <span className={css.meta} data-file-media-type={mediaType}>
@@ -635,21 +701,24 @@ export function WorkspaceFilePanel({
         {!loading && error !== null && <div className={css.error}>{error}</div>}
         {!loading && error === null && view !== null && view.encoding === 'utf8' && (
           <ReadBlock
-            label={title}
-            lines={textLines}
-            totalLines={textLines.length}
+            label={displayTitle}
+            lines={textWindow.lines}
+            totalLines={textWindow.total}
             lang={lang}
-            maxLines={layout === 'workspace' ? Number.MAX_SAFE_INTEGER : 40}
+            maxLines={layout === 'workspace' ? TEXT_PREVIEW_MAX_LINES : 40}
             surface={layout === 'workspace' ? 'editor' : 'card'}
             labels={readBlockLabels(t)}
             className={css.codePreview}
           />
         )}
+        {!loading && error === null && view?.encoding === 'utf8' && textWindow.truncated && (
+          <div className={css.truncated} role="status">{t('file.previewTruncated')}</div>
+        )}
         {!loading && error === null && view !== null && isPdf && (
-          <PdfPreview view={view} title={title} t={t} />
+          <PdfPreview view={view} title={displayTitle} t={t} />
         )}
         {!loading && error === null && view !== null && isImage && (
-          <img className={css.image} src={dataUrl(view)} alt={title} />
+          <img className={css.image} src={dataUrl(view)} alt={displayTitle} />
         )}
         {!loading &&
           error === null &&
@@ -658,13 +727,13 @@ export function WorkspaceFilePanel({
           !isPdf &&
           !isImage && (
           <div className={css.binary}>
-            <div className={css.binaryTitle}>{fileKindLabel(title, mediaType, t)}</div>
+            <div className={css.binaryTitle}>{fileKindLabel(displayTitle, mediaType, t)}</div>
             <div className={css.binaryMime}>{mediaType}</div>
             <div className={css.binaryMeta}>{formatBytes(view.size)}</div>
             <a
               className={css.download}
               href={dataUrl(view)}
-              download={title.split(/[\\/]/).at(-1) ?? 'download'}
+              download={displayTitle.split(/[\\/]/).at(-1) ?? 'download'}
             >
               {t('file.download')}
             </a>

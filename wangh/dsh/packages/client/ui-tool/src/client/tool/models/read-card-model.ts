@@ -18,7 +18,11 @@ import type { ReadBlockLabels, ReadBlockLine, ReadBlockProps } from '@deepseek-a
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import { relativizeToCwd, type ToolCallBlock } from './tool-call-model.ts'
 
-/** Locale bridge shared by every DSH read-card render site. */
+/**
+ * Locale bridge shared by every DSH read-card render site.
+ * @param t - conversation namespace translator.
+ * @returns localized labels and formatter callbacks for {@link ReadBlock}.
+ */
 export function readBlockLabels(t: TranslateNS<'conversation'>): ReadBlockLabels {
   return {
     showing: (shown, total) => t('read.showing', { shown, total }),

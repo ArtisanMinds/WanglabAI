@@ -15,7 +15,7 @@ function signInThroughBrowser() {
 	}
 
 	cy.visit('/auth');
-	cy.window().then((win) => win.localStorage.setItem('version', '0.6.0-rc.5'));
+	cy.window().then((win) => win.localStorage.setItem('version', '0.6.0-rc.6'));
 	cy.get('#email').should('be.visible').type(email);
 	cy.get('#password').should('be.visible').type(password, { log: false });
 	cy.get('#auth-container form button[type="submit"]').click();
@@ -200,7 +200,9 @@ describe('WangH candidate product surface', () => {
 			dshBody()
 				.find('button[aria-label]')
 				.filter((_, element) =>
-					/Open workspace panel|打开工作区面板/i.test(element.getAttribute('aria-label') ?? '')
+					/Open files panel|Open workspace panel|打开文件面板|打开工作区面板/i.test(
+						element.getAttribute('aria-label') ?? ''
+					)
 				)
 				.should('be.visible')
 				.click();
@@ -246,14 +248,24 @@ describe('WangH candidate product surface', () => {
 				})
 				.find('.xterm-screen')
 				.should('exist');
+			// The Workspace remains a right-side drawer while Terminal owns the
+			// independent bottom row; opening either surface must not replace the other.
+			dshBody()
+				.find('[data-mode="workspace"] [data-workspace-file-panel]')
+				.should('be.visible');
+			dshBody().find('[data-shell-bottom] [data-terminal-dock]').should('be.visible');
 			cy.get('@dshTerminalClose.all').should('have.length', 0);
 			dshBody()
 				.find('button[aria-label]')
 				.filter((_, element) =>
-					/Close details|关闭详情/i.test(element.getAttribute('aria-label') ?? '')
+					/Close terminal|关闭终端/i.test(element.getAttribute('aria-label') ?? '')
 				)
 				.click();
 			cy.wait('@dshTerminalClose', { timeout: 60000 }).its('response.statusCode').should('eq', 204);
+			dshBody().find('[data-terminal-dock]').should('not.exist');
+			dshBody()
+				.find('[data-mode="workspace"] [data-workspace-file-panel]')
+				.should('be.visible');
 			waitForNewChats(beforeIds, 0);
 		});
 	});

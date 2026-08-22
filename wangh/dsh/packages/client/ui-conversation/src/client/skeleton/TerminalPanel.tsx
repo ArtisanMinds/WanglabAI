@@ -4,11 +4,11 @@ import { FitAddon } from '@xterm/addon-fit'
 import { WebLinksAddon } from '@xterm/addon-web-links'
 import '@xterm/xterm/css/xterm.css'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
-import type { DetailsInjected } from '../contract/slots.ts'
+import type { TerminalDockInjected } from '../contract/slots.ts'
 import css from './TerminalPanel.module.css'
 
 type TerminalPanelProps = Pick<
-  DetailsInjected,
+  TerminalDockInjected,
   'createTerminal' | 'connectTerminal' | 'closeTerminal'
 > & { t: TranslateNS<'conversation'> }
 
@@ -98,7 +98,7 @@ export function TerminalPanel({
         if (typeof event.data === 'string') terminal.write(event.data)
         else if (event.data instanceof ArrayBuffer) terminal.write(new Uint8Array(event.data))
         else if (event.data instanceof Blob) {
-          void event.data.arrayBuffer().then(value => { terminal.write(new Uint8Array(value)) })
+          void event.data.arrayBuffer().then((value) => { terminal.write(new Uint8Array(value)) })
         }
       }
       socket.onerror = () => {
@@ -111,7 +111,7 @@ export function TerminalPanel({
         setPhase('error')
         setError(event.reason || t('terminal.unavailable'))
       }
-    }).catch((reason) => {
+    }).catch((reason: unknown) => {
       if (disposed) return
       setPhase('error')
       setError(reason instanceof Error ? reason.message : String(reason))

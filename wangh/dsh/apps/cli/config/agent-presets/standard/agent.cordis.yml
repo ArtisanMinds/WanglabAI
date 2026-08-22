@@ -77,14 +77,9 @@
 
 # ── skills ──────────────────────────────────────────────────────────────────
 
-# The skill REGISTRY lives in the host composition and is layered per scope:
-# these rows register into THIS preset's layer of it, so they need no realm.
-# `skill-filesystem` contributes local-root discovery for agents on this preset, and
-# `tool-skill` gives them the catalog and loader; the merged catalog also
-# carries whatever the deployment registered globally (repository plugins).
-- id: skill-filesystem
-  name: '@deepseek-ai/dsh-skill-filesystem'
-
+# The registry and filesystem provider are host-owned and shared by all agents.
+# Only the model-facing loader is selected by this preset; this keeps one
+# bounded watcher/catalog for the whole process and avoids an isolated fs view.
 - id: tool-skill
   name: '@deepseek-ai/dsh-tool-skill'
 

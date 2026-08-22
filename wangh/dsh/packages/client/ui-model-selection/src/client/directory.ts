@@ -47,22 +47,23 @@ function publishEmbeddedModelDirectory(
     return undefined
   }
   const iconUrls: Record<string, string> = {}
-  const iconById: Record<string, string> = {}
+  const iconById = new Map<string, string>()
   const duplicateIds = new Set<string>()
   for (const group of groups) {
     for (const model of group.models) {
       const iconUrl = safeIcon(model.iconUrl ?? group.iconUrl)
       if (iconUrl !== undefined) {
         iconUrls[modelIdentityKey(group.id, model.id)] = iconUrl
-        if (iconById[model.id] !== undefined && iconById[model.id] !== iconUrl) {
+        const previousIconUrl = iconById.get(model.id)
+        if (previousIconUrl !== undefined && previousIconUrl !== iconUrl) {
           duplicateIds.add(model.id)
-        } else {
-          iconById[model.id] = iconUrl
+          iconById.delete(model.id)
+        } else if (!duplicateIds.has(model.id)) {
+          iconById.set(model.id, iconUrl)
         }
       }
     }
   }
-  for (const id of duplicateIds) delete iconById[id]
   const currentModel = groups
     .find(group => group.id === current?.provider)
     ?.models.find(entry => entry.id === current?.model)
@@ -70,7 +71,7 @@ function publishEmbeddedModelDirectory(
   const iconUrl = safeIcon(currentModel?.iconUrl ?? currentGroup?.iconUrl)
   target.__DSH_MODEL_ICON_URL__ = iconUrl
   target.__DSH_MODEL_ICON_URLS__ = iconUrls
-  target.__DSH_MODEL_ICON_BY_ID__ = iconById
+  target.__DSH_MODEL_ICON_BY_ID__ = Object.fromEntries(iconById)
   target.__DSH_MODEL_IDENTITY__ = current === null
     ? undefined
     : { provider: current.provider, model: current.model }
@@ -135,6 +136,7 @@ export class ModelDirectory {
   /**
    * Refresh the advisory directory (both entries call this on open).
    * Failure preserves the last good groups and current selection.
+   * @param force - bypass the short directory freshness window.
    * @returns the fresh directory value.
    */
   async load(force = false): Promise<SessionModels> {

@@ -14,7 +14,7 @@ import type { ViewTab } from './contract/views.ts'
 import type {
   ApprovalWait, ChatNodeTurnDataInjected, ChatScrollPosition, ChatViewInjected, ComposerBarInjected,
   ComposerChainProps, ConversationInjected, ConversationSessionHeaderInjected, ConversationSessionInjected,
-  DetailsInjected, TerminalLease, WorkspaceBindingState, WorkspaceProject,
+  DetailsInjected, TerminalDockInjected, TerminalLease, WorkspaceBindingState, WorkspaceProject,
 } from './contract/slots.ts'
 import type { InputNotice } from './input/contract.ts'
 import { createChatStore } from './stores.ts'
@@ -35,6 +35,7 @@ import { queueDockEntry } from './queue/QueueDock.tsx'
 import { ConversationRoot } from './skeleton/ConversationRoot.tsx'
 import { ConversationSession, ConversationSessionHeader } from './skeleton/ConversationSession.tsx'
 import { DetailsPanel } from './skeleton/DetailsPanel.tsx'
+import { TerminalDock } from './skeleton/TerminalDock.tsx'
 import { WorkspaceUtility } from './skeleton/WorkspaceUtility.tsx'
 import { en, NS, zh, type ConversationKey } from './locales.ts'
 import { registerConversationNodes } from './conversation-nodes/register.ts'
@@ -116,7 +117,7 @@ interface WanghHostWindow extends Window {
 }
 
 function hostWindow(): WanghHostWindow | null {
-  return typeof window === 'undefined' ? null : window as WanghHostWindow
+  return typeof window === 'undefined' ? null : window
 }
 
 function workspaceBindingFromHost(host: WanghHostWindow | null): WorkspaceBindingState | null {
@@ -132,6 +133,9 @@ function workspaceBindingFromHost(host: WanghHostWindow | null): WorkspaceBindin
   return {
     projectId: typeof candidate.projectId === 'number' ? candidate.projectId : null,
     root: candidate.root,
+    ...(typeof candidate.label === 'string' && candidate.label.trim() !== ''
+      ? { label: candidate.label }
+      : {}),
     locked: candidate.locked === true,
     projects,
   }
@@ -175,6 +179,8 @@ export function apply(ctx: Context): void {
   const slots = ctx.slots
   const host = hostWindow()
   const workspaceBinding = workspaceBindingFromHost(host)
+  let materializedWorkspaceBasePath: string | undefined
+  let materializedWorkspaceRequest: Promise<void> | undefined
   const activeTerminalClosePaths = new Set<string>()
   const requestTerminalClose = (path: string): void => {
     void fetch(path, { method: 'DELETE', credentials: 'same-origin', keepalive: true })
@@ -219,16 +225,47 @@ export function apply(ctx: Context): void {
       body: JSON.stringify({ projectId }),
     })
     if (!response.ok) throw await responseError(response, 'Workspace request failed')
-    host?.location.reload()
+    // The host returns `reload: false` when the requested project is already
+    // bound.  Avoid tearing down the DSH iframe in that no-op case; reload is
+    // only needed after a real session/workspace rebind.
+    let shouldReload = true
+    try {
+      const payload = await response.json() as unknown
+      if (typeof payload === 'object' && payload !== null
+        && (payload as { reload?: unknown }).reload === false) {
+        shouldReload = false
+      }
+    } catch {
+      // Older hosts may return an empty success body. Keep their historical
+      // behavior and reload unless the explicit false flag was received.
+    }
+    if (shouldReload) host?.location.reload()
   }
-  const materializeWorkspace = async (): Promise<void> => {
-    const response = await fetch(`${hostBasePath(host)}/_wangh/workspace`, {
-      method: 'GET',
-      credentials: 'same-origin',
-      headers: { Accept: 'application/json' },
+  const materializeWorkspace = (): Promise<void> => {
+    const basePath = hostBasePath(host)
+    if (materializedWorkspaceBasePath === basePath && materializedWorkspaceRequest !== undefined) {
+      return materializedWorkspaceRequest
+    }
+    const request = (async (): Promise<void> => {
+      const response = await fetch(`${basePath}/_wangh/workspace`, {
+        method: 'GET',
+        credentials: 'same-origin',
+        headers: { Accept: 'application/json' },
+      })
+      if (!response.ok) throw await responseError(response, 'Workspace request failed')
+    })()
+    materializedWorkspaceBasePath = basePath
+    materializedWorkspaceRequest = request
+    void request.catch(() => {
+      // A transient failure must not poison later attempts to open the drawer.
+      if (materializedWorkspaceRequest === request) {
+        materializedWorkspaceBasePath = undefined
+        materializedWorkspaceRequest = undefined
+      }
     })
-    if (!response.ok) throw await responseError(response, 'Workspace request failed')
+    return request
   }
+  ctx.effect(() => () => { closeActiveTerminals() }, 'ui-conversation: terminal lease cleanup')
 
   registerConversationNodes(ctx)
   registerChatNodeRenderers(ctx)
@@ -392,7 +429,6 @@ export function apply(ctx: Context): void {
     store: chatStore,
     inject: (_sessionId: SessionId, actions: BoundActions<typeof chatStore>) => ({
       openWorkspace: () => {
-        closeActiveTerminals()
         actions.setDetailsMode('workspace')
         actions.setFile(null)
         actions.select(null)
@@ -402,10 +438,7 @@ export function apply(ctx: Context): void {
         })
       },
       openTerminal: () => {
-        actions.setDetailsMode('terminal')
-        actions.setFile(null)
-        actions.select(null)
-        layout.openDetails()
+        layout.openTerminal()
       },
     }),
   }, WorkspaceUtility)
@@ -533,13 +566,12 @@ export function apply(ctx: Context): void {
       const scoped = scopedConversation(sessions, sessionId)
       return {
         openDetails: (target) => {
-          closeActiveTerminals()
           actions.setDetailsMode('details')
           actions.select(target)
           layout.openDetails()
         },
         fileMentions: owner => ctx.get('chatFileMentions')?.forClosing(owner),
-        openFile: async (path) => {
+        openFile: (path) => {
           const cwd = sessions.list.getSnapshot().byId[sessionId]?.cwd
           const workspaceRootAlias = path === '.' || path === './' || path === '.\\'
           const resolved = workspaceRootAlias && cwd !== undefined
@@ -549,23 +581,22 @@ export function apply(ctx: Context): void {
           // that action inside the native Workspace view instead of trying
           // to decode a directory as a file in the details pane.
           if (workspaceRootAlias || path.endsWith('/') || path.endsWith('\\')) {
-            closeActiveTerminals()
             actions.setWorkspaceDirectory(resolved)
             actions.setFile(null)
             actions.select(null)
             actions.setDetailsMode('workspace')
             layout.openDetails()
-            return
+            return Promise.resolve()
           }
           // Keep file inspection in the native DSH details surface. The Host
           // workspace service remains the source of file bytes (PDF/code/image
           // renderers), while the Promise-shaped callback lets ChatView retain
           // its retry/error state contract.
-          closeActiveTerminals()
           actions.setFile({ path: resolved })
           actions.select(null)
           actions.setDetailsMode('workspace')
           layout.openDetails()
+          return Promise.resolve()
         },
         loadOlder: () => { void scoped.loadOlder() },
         loadImage: attachment => conversation.resolveImage(sessionId, attachment),
@@ -621,11 +652,18 @@ export function apply(ctx: Context): void {
       workspaces,
       workspaceBinding,
       bindWorkspace,
+    }),
+  }, DetailsPanel)
+
+  slots.inject('shell.bottom', () => slots.register({
+    name: 'shell.bottom',
+    locale: NS,
+    inject: (): TerminalDockInjected => ({
       createTerminal,
       connectTerminal,
       closeTerminal,
-      closeActiveTerminals,
+      closeDock: () => { layout.closeTerminal() },
     }),
-  }, DetailsPanel)
+  }, TerminalDock))
 
 }

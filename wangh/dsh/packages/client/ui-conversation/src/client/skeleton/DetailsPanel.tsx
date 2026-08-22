@@ -14,31 +14,18 @@ import type { DetailsSlotProps } from '../contract/slots.ts'
 import { findToolCall } from '../chat/tool-node-reader.ts'
 import { WorkspaceFilePanel } from './WorkspaceFilePanel.tsx'
 import { WorkspaceBinding } from './WorkspaceBinding.tsx'
-import { TerminalPanel } from './TerminalPanel.tsx'
 import css from './DetailsPanel.module.css'
 
 /** Full props composed by reference from the contract (automatic shares & injected share). */
 type HostDetailsKeys =
   | 'workspaceBinding'
   | 'bindWorkspace'
-  | 'createTerminal'
-  | 'connectTerminal'
-  | 'closeTerminal'
-  | 'closeActiveTerminals'
 export type DetailsPanelProps = Omit<DetailsSlotProps, HostDetailsKeys>
   & Partial<Pick<DetailsSlotProps, HostDetailsKeys>>
 
-const unavailableWorkspace = async (): Promise<void> => {
-  throw new Error('WanglabHarness workspace binding is unavailable')
-}
-const unavailableTerminal = async (): Promise<never> => {
-  throw new Error('WanglabHarness terminal is unavailable')
-}
-const unavailableSocket = (): never => {
-  throw new Error('WanglabHarness terminal is unavailable')
-}
-const closeUnavailableTerminal = (): void => {}
-
+const unavailableWorkspace = (): Promise<void> => Promise.reject(
+  new Error('WanglabHarness workspace binding is unavailable'),
+)
 /**
  * Selected call material: the call's display name and args plus the frozen
  * block slice it came from. `block` is a snapshot-cached reference, so the
@@ -89,10 +76,6 @@ export function DetailsPanel({
   useSession, useSessions, sessionId, useStore, actions, renderSlot, closeDetails, workspaces,
   workspaceBinding = null,
   bindWorkspace = unavailableWorkspace,
-  createTerminal = unavailableTerminal,
-  connectTerminal = unavailableSocket,
-  closeTerminal = closeUnavailableTerminal,
-  closeActiveTerminals = closeUnavailableTerminal,
   t,
 }: DetailsPanelProps) {
   const selection = useStore(s => s.selection)
@@ -110,17 +93,6 @@ export function DetailsPanel({
     (a, b) => shallowEqual(a, b))
 
   const detailsBody = (() => {
-    if (detailsMode === 'terminal') {
-      return (
-        <TerminalPanel
-          key={sessionId}
-          createTerminal={createTerminal}
-          connectTerminal={connectTerminal}
-          closeTerminal={closeTerminal}
-          t={t}
-        />
-      )
-    }
     if (detailsMode === 'workspace') {
       return (
         <>
@@ -132,6 +104,7 @@ export function DetailsPanel({
           <WorkspaceFilePanel
             sessionId={sessionId}
             cwd={sessionCwd}
+            rootLabel={workspaceBinding?.label ?? t('workspace.conversation')}
             {...(file === null ? {} : { path: file.path })}
             {...(workspaceDirectory === null ? {} : { initialDirectory: workspaceDirectory })}
             workspaces={workspaces}
@@ -195,19 +168,16 @@ export function DetailsPanel({
     <div className={css.root}>
       <div className={css.header}>
         <div className={css.title}>
-          {detailsMode === 'terminal'
-            ? t('terminal.title')
-            : detailsMode === 'workspace'
-              ? t('workspace.title')
-              : file === null
-                ? material?.name ?? selection?.toolName ?? t('details.title')
-                : file.path}
+          {detailsMode === 'workspace'
+            ? t('workspace.title')
+            : file === null
+              ? material?.name ?? selection?.toolName ?? t('details.title')
+              : file.path}
         </div>
         <button
           type="button" className={css.close} aria-label={t('details.close')}
           onClick={() => {
-            if (detailsMode === 'terminal') closeActiveTerminals()
-            actions.setDetailsMode('workspace')
+            actions.setDetailsMode('details')
             actions.setFile(null)
             actions.select(null)
             closeDetails()

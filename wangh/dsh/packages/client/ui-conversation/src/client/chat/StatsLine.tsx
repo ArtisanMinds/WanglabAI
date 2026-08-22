@@ -193,10 +193,9 @@ export const StatsLine = memo(function StatsLine({ useSession, useProjection, t 
   // Billing rides the durable projection, so these survive paging and
   // compaction. Gated on actual token activity: a session whose steps all
   // settled without billing (e.g. every request failed) shows its counts
-  // without a zero-token group. Current projections expose all five provider
-  // buckets directly. The compact DSH presentation remains cache-hit share
-  // plus aggregate input/output; reasoning is extra output detail only when
-  // a provider actually reports a non-zero amount.
+  // without a zero-token group. DSH's compact footer exposes cache-hit share
+  // plus aggregate input/output; reasoning belongs to the expandable
+  // assistant reasoning row and is not repeated as a counter here.
   if (usage !== undefined
     && (billedInputTokens(usage) > 0 || usage.outputTokens > 0)) {
     const cacheHit = cacheHitPercent(usage)
@@ -205,10 +204,6 @@ export const StatsLine = memo(function StatsLine({ useSession, useProjection, t 
       input: formatTokens(billedInputTokens(usage)),
       output: formatTokens(usage.outputTokens),
     }))
-    const reasoning = (usage as Partial<TokenUsageProjection>).reasoningTokens
-    if (typeof reasoning === 'number' && reasoning > 0) {
-      groups.push(t('stats.reasoningTokens', { reasoning: formatTokens(reasoning) }))
-    }
   }
   const line = groups.join(' | ')
   // The row elides with ellipsis when overlong; a delayed hover tooltip carries

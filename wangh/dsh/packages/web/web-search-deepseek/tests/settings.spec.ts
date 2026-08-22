@@ -70,7 +70,14 @@ async function searchOnce(ctx: Context): Promise<string> {
   const fetchSpy = vi.spyOn(globalThis, 'fetch')
     .mockImplementation(() => Promise.resolve(jsonResponse(ONE_RESULT)))
   fetchSpy.mockClear()
-  await ctx.web.search({ query: 'anything' })
+  await ctx.web.search({
+    query: 'anything',
+    route: {
+      provider: 'deepseek-official',
+      model: 'deepseek-v4-flash',
+      protocol: 'anthropic-messages',
+    },
+  })
   return String((fetchSpy.mock.calls.at(-1)?.[0] as URL | string | undefined) ?? '')
 }
 

@@ -24,6 +24,8 @@ import {
 } from '@deepseek-ai/dsh-tool-web'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { ToolResult } from '@deepseek-ai/dsh-tools'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import { Session, SessionId } from '@deepseek-ai/dsh-session'
 import { parseSearchArgs } from '../src/search.ts'
 
 const testToolSignal = new AbortController().signal
@@ -515,6 +517,40 @@ describe('tool-web execution through the real registry', () => {
     expect(out.isError).toBe(false)
     expect(out.value).toEqual(result)
     expect(out.content.map(b => b.type === 'text' ? b.text : '').join('')).toContain('[A](https://a.test)')
+    await fiber.dispose()
+  })
+
+  it('captures one exact request-header route for every query in the tool call', async () => {
+    const seen: unknown[] = []
+    const provider: WebSearchProvider = {
+      id: 'stub-search',
+      available: () => true,
+      search: (request) => {
+        seen.push(request.route)
+        return Promise.resolve({ sources: [], truncated: false })
+      },
+    }
+    const { ctx, fiber } = await mountTools({ webConfig: { searchProvider: 'stub-search' }, search: provider })
+    const session = Session.create(SessionId('search-route-session'))
+    session.append('request/header', {
+      header: { config: { provider: 'wanglab-run-exact', model: 'exact-model' } },
+      reason: 'initial',
+    })
+    const agent = { session } as unknown as Agent
+    const out = await ctx.tools.execute({
+      signal: testToolSignal,
+      callId: CallId('route-call'),
+      name: 'web_search',
+      arguments: { queries: ['one', 'two'] },
+      agent,
+    })
+    expect(out.isError).toBe(false)
+    expect(seen).toEqual([
+      { provider: 'wanglab-run-exact', model: 'exact-model' },
+      { provider: 'wanglab-run-exact', model: 'exact-model' },
+    ])
+    expect(seen[0]).toBe(seen[1])
+    expect(Object.isFrozen(seen[0])).toBe(true)
     await fiber.dispose()
   })
 

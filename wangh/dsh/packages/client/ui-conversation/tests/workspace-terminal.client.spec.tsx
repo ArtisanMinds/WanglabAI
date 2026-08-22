@@ -1,18 +1,12 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { bindSnapshotSelector, makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
-import {
-  createSnapshotStore, EMPTY_CHAT_SNAPSHOT, EMPTY_CONVERSATION_VIEWS,
-} from '@deepseek-ai/dsh-client-runtime/client'
-import type {
-  ConversationSnapshot, SessionId, SessionListState, WorkspaceListState,
-} from '@deepseek-ai/dsh-client-runtime/client'
-import type { SessionProviderComponent } from '@deepseek-ai/dsh-client-ui-slots'
+import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
+import type { SessionId } from '@deepseek-ai/dsh-client-runtime/client'
 import { en as commonEn } from '@deepseek-ai/dsh-client-locale/src/locales/en.ts'
 import { en } from '../src/client/locales.ts'
-import { createChatStore } from '../src/client/stores.ts'
-import { DetailsPanel } from '../src/client/skeleton/DetailsPanel.tsx'
+import type { TerminalDockSlotProps } from '../src/client/contract/slots.ts'
+import { TerminalDock } from '../src/client/skeleton/TerminalDock.tsx'
 import { TerminalPanel } from '../src/client/skeleton/TerminalPanel.tsx'
 import { WorkspaceBinding } from '../src/client/skeleton/WorkspaceBinding.tsx'
 
@@ -35,7 +29,7 @@ vi.mock('@xterm/addon-fit', () => ({
   FitAddon: class FitAddonStub { fit(): void {} },
 }))
 vi.mock('@xterm/addon-web-links', () => ({
-  WebLinksAddon: class WebLinksAddonStub {},
+  WebLinksAddon: class WebLinksAddonStub { dispose(): void {} },
 }))
 
 class ResizeObserverStub {
@@ -45,61 +39,6 @@ class ResizeObserverStub {
 
 const t = makeTranslate(en, commonEn)
 const SESSION = 'terminal-session' as SessionId
-const SessionProviderStub: SessionProviderComponent = ({ children }) => children(SESSION)
-
-function conversationSnapshot(): ConversationSnapshot {
-  return {
-    sessionId: SESSION,
-    views: EMPTY_CONVERSATION_VIEWS,
-    chat: EMPTY_CHAT_SNAPSHOT,
-    nodes: [],
-    turnTimings: new Map(),
-    turnEnds: new Map(),
-    partial: null,
-    runningCalls: [],
-    pending: [],
-    queue: [],
-    running: false,
-    composerPhase: 'active',
-    removed: false,
-    openState: 'open',
-    openError: null,
-    hasMore: false,
-    loadingOlder: false,
-    promptError: null,
-    blank: false,
-    subagent: null,
-    lastAgentError: null,
-  }
-}
-
-function sessionList(): SessionListState {
-  return {
-    ids: [SESSION],
-    byId: {
-      [SESSION]: {
-        id: SESSION, displayTitle: 'Terminal', cwd: '/workspace', running: false, blank: false, updatedAt: 1,
-      },
-    },
-    current: SESSION,
-    phase: 'ready',
-    subagentsByParent: {},
-    jobsBySession: {},
-    currentAddress: undefined,
-  }
-}
-
-function workspaceList(): WorkspaceListState {
-  return {
-    items: [],
-    archivedSessionIds: [],
-    state: 'idle',
-    phase: 'ready',
-    error: null,
-    baselinesReady: true,
-    recentWorkspaceId: undefined,
-  }
-}
 
 beforeEach(() => {
   vi.stubGlobal('ResizeObserver', ResizeObserverStub)
@@ -114,7 +53,7 @@ afterEach(() => {
 })
 
 describe('WanglabHarness workspace binding', () => {
-  it('shows the current scoped path and binds an owned project once', async () => {
+  it('hides the host root and binds an owned project once', async () => {
     const bindWorkspace = vi.fn(() => Promise.resolve())
     const view = render(
       <WorkspaceBinding
@@ -132,7 +71,7 @@ describe('WanglabHarness workspace binding', () => {
       />,
     )
 
-    expect(view.getByText('/home/user/workspace/.wangh/chats/opaque')).toBeTruthy()
+    expect(view.queryByText('/home/user/workspace/.wangh/chats/opaque')).toBeNull()
     fireEvent.change(view.getByRole('combobox'), { target: { value: '2' } })
     await act(async () => { await Promise.resolve() })
     expect(bindWorkspace).toHaveBeenCalledOnce()
@@ -142,81 +81,32 @@ describe('WanglabHarness workspace binding', () => {
 })
 
 describe('WanglabHarness terminal panel', () => {
-  it('releases the active lease before the details drawer closes', async () => {
-    const chat = createChatStore().create()
-    chat.actions.setDetailsMode('terminal')
-    const socket = {
-      readyState: WebSocket.CONNECTING,
-      binaryType: 'blob',
-      send: vi.fn(),
-      close: vi.fn(),
-      onopen: null,
-      onmessage: null,
-      onerror: null,
-      onclose: null,
-    } as unknown as WebSocket
-    const closeDetails = vi.fn()
-    const closeActiveTerminals = vi.fn()
-    const closeTerminal = vi.fn()
-    const snapshot = conversationSnapshot()
+  it('uses a dedicated bottom-dock close action', () => {
+    const closeDock = vi.fn()
+    const props = {
+      sessionId: SESSION,
+      createTerminal: () => new Promise(() => {}),
+      connectTerminal: vi.fn(),
+      closeTerminal: vi.fn(),
+      closeDock,
+      t,
+    } as unknown as TerminalDockSlotProps
     const view = render(
-      <DetailsPanel
-        SessionProvider={SessionProviderStub}
-        renderSlot={() => null}
-        sessionId={SESSION}
-        useSession={bindSnapshotSelector({ getSnapshot: () => snapshot, subscribe: () => () => {} })}
-        useSessions={bindSnapshotSelector(createSnapshotStore(sessionList()))}
-        useWorkspaces={bindSnapshotSelector(createSnapshotStore(workspaceList()))}
-        useProjection={(() => undefined)}
-        useInput={(() => { throw new Error('unused') })}
-        inputActions={{
-          setDraft: () => {},
-          addImages: () => true,
-          removeImage: () => {},
-          pruneImages: () => {},
-          submit: () => {},
-        }}
-        useStore={bindSnapshotSelector(chat)}
-        actions={chat.actions}
-        closeDetails={closeDetails}
-        workspaces={{
-          readFile: async () => ({
-            path: '', mediaType: 'text/plain', encoding: 'utf8', content: '', size: 0,
-          }),
-          listDirectory: async () => ({
-            path: '/', home: '/', crumbs: [], entries: [], truncated: false,
-          }),
-        }}
-        createTerminal={async () => ({
-          lease: 'lease-panel',
-          wsPath: '/terminal/ws?lease=lease-panel',
-          closePath: '/terminal?lease=lease-panel',
-        })}
-        connectTerminal={() => socket}
-        closeTerminal={closeTerminal}
-        closeActiveTerminals={closeActiveTerminals}
-        t={t}
-      />,
+      <TerminalDock {...props} />,
     )
 
-    await act(async () => { await Promise.resolve(); await Promise.resolve() })
-    fireEvent.click(view.getByRole('button', { name: 'Close details' }))
-
-    expect(closeActiveTerminals).toHaveBeenCalledOnce()
-    expect(closeActiveTerminals.mock.invocationCallOrder[0]).toBeLessThan(
-      closeDetails.mock.invocationCallOrder[0] ?? Number.MAX_SAFE_INTEGER,
-    )
-    expect(closeTerminal).toHaveBeenCalledWith('/terminal?lease=lease-panel')
-    expect(chat.store.getSnapshot().detailsMode).toBe('workspace')
-    expect(closeDetails).toHaveBeenCalledOnce()
+    expect(view.container.querySelector('[data-terminal-dock]')).not.toBeNull()
+    fireEvent.click(view.getByRole('button', { name: 'Close terminal' }))
+    expect(closeDock).toHaveBeenCalledOnce()
   })
 
   it('connects one lease and releases both socket and PTY when unmounted', async () => {
+    const socketClose = vi.fn()
     const socket = {
       readyState: WebSocket.CONNECTING,
       binaryType: 'blob',
       send: vi.fn(),
-      close: vi.fn(),
+      close: socketClose,
       onopen: null,
       onmessage: null,
       onerror: null,
@@ -247,7 +137,7 @@ describe('WanglabHarness terminal panel', () => {
     expect(xterm.focused).toHaveBeenCalledOnce()
 
     view.unmount()
-    expect(socket.close).toHaveBeenCalledWith(1000, 'Terminal panel closed')
+    expect(socketClose).toHaveBeenCalledWith(1000, 'Terminal panel closed')
     expect(closeTerminal).toHaveBeenCalledWith('/terminal?lease=lease-a')
     expect(xterm.disposed).toHaveBeenCalledOnce()
   })

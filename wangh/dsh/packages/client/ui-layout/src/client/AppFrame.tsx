@@ -1,5 +1,5 @@
 /**
- * Three-column shell frame, registered into the built-in 'root' slot (the web
+ * Three-column, two-row shell frame, registered into the built-in 'root' slot (the web
  * shell renders only 'root'). Owns the grid tracks (sidebar | center |
  * details), the drag handles (pointer capture + rAF throttle), the concession
  * chain (columns.ts), and the child-slot render decisions: the sidebar slot
@@ -24,7 +24,7 @@ import css from './AppFrame.module.css'
 /** Full composed props: runtime share + child-slot render share + store share. */
 export type AppFrameProps =
   & PropsRuntime<'root'>
-  & PropsRenderSlots<'sidebar' | 'conversation' | 'details' | 'shell.overlay'>
+  & PropsRenderSlots<'sidebar' | 'conversation' | 'details' | 'shell.bottom' | 'shell.overlay'>
   & PropsStore<ReturnType<typeof createLayoutStore>>
 
 /** Center column grid item (session-body building block). */
@@ -32,7 +32,7 @@ function CenterColumn(props: { children?: ReactNode }) {
   return <div className={css.centerCol}>{props.children}</div>
 }
 
-/** Details column grid item; width 0 keeps the subtree mounted (never unmount on close). */
+/** Details column grid item. */
 function DetailsColumn(props: { children?: ReactNode; overlayWidth?: number }) {
   return <div className={css.detailsCol} style={{ width: props.overlayWidth }}>{props.children}</div>
 }
@@ -99,6 +99,7 @@ export function AppFrame({
   // host can enable embedded mode before boot (the normal path) and tests or
   // a shell transition can still rerender deterministically.
   const embedded = dshEmbedded()
+  const currentSession = useSessions(s => s.current)
   const detailsSession = useSessions((s) => {
     const current = s.current
     return current !== undefined && (embedded || s.byId[current]?.blank === false)
@@ -116,6 +117,12 @@ export function AppFrame({
     }
     lastSession.current = detailsSession
   }, [actions, detailsSession])
+
+  const lastTerminalSession = useRef(currentSession)
+  useLayoutEffect(() => {
+    if (lastTerminalSession.current !== currentSession) actions.closeTerminal()
+    lastTerminalSession.current = currentSession
+  }, [actions, currentSession])
 
   // Track the frame's own box (not the window): rAF-throttled ResizeObserver.
   useEffect(() => {
@@ -157,12 +164,10 @@ export function AppFrame({
   )
   const colsRef = useRef(cols)
   colsRef.current = cols
-  // WangH's host shell can leave less than CENTER_MIN + DETAILS_MIN for the
-  // embedded frame. Keep the standalone concession chain unchanged, but let
-  // an explicitly opened embedded panel occupy a right-side overlay instead
-  // of deriving an invisible zero-width column.
-  const detailsOverlay = embedded
-    && detailsSession !== undefined
+  // A narrow shell can leave less than CENTER_MIN + DETAILS_MIN. Keep the
+  // concession chain for normal columns, but never turn an explicitly opened
+  // panel into an invisible zero-width column: use a right-side overlay.
+  const detailsOverlay = detailsSession !== undefined
     && panels.details !== 0
     && cols.details === 0
   const displayedDetails = detailsOverlay
@@ -170,6 +175,7 @@ export function AppFrame({
     : cols.details
   const displayedDetailsRef = useRef(displayedDetails)
   displayedDetailsRef.current = displayedDetails
+  const terminalOpen = currentSession !== undefined && panels.terminalOpen
 
   // The drag base is the rendered width captured at drag start (grabbing a
   // concession-clamped panel must not jump back to the stored preference);
@@ -202,6 +208,7 @@ export function AppFrame({
       data-sidebar-collapsed={sidebarCollapsed || undefined}
       data-details-collapsed={displayedDetails === 0 || undefined}
       data-details-overlay={detailsOverlay || undefined}
+      data-terminal-open={terminalOpen || undefined}
       data-dragging={dragging || undefined}
     >
       {!embedded && <div className={css.sidebarCol}>
@@ -222,10 +229,17 @@ export function AppFrame({
             is session-maybe; the strict details entry naturally renders
             empty while no session is current. */}
         <CenterColumn>{renderSlot('conversation', {})}</CenterColumn>
-        <DetailsColumn {...(detailsOverlay ? { overlayWidth: displayedDetails } : {})}>
-          {renderSlot('details', {})}
-        </DetailsColumn>
+        {displayedDetails > 0 && (
+          <DetailsColumn {...(detailsOverlay ? { overlayWidth: displayedDetails } : {})}>
+            {renderSlot('details', {})}
+          </DetailsColumn>
+        )}
       </>
+      {terminalOpen && (
+        <div className={css.bottomRow} data-shell-bottom="">
+          {renderSlot('shell.bottom', {})}
+        </div>
+      )}
       <div className={css.overlayLayer} data-shell-overlay>
         {renderSlot('shell.overlay', {})}
       </div>

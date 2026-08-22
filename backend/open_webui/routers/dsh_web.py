@@ -13,14 +13,14 @@ import base64
 import binascii
 import json
 import logging
+import mimetypes
 import os
 import re
-import secrets
 import time
 import uuid
 from dataclasses import dataclass
 from typing import Optional
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 import aiohttp
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, status
@@ -234,6 +234,8 @@ _draft_cleanup_at = 0.0
 _CATALOG_ENSURE_TTL_SECONDS = 30.0
 _CATALOG_SYNC_TTL_SECONDS = 60.0
 _TERMINAL_ATTACH_TIMEOUT_SECONDS = 20.0
+_WORKSPACE_DIRECTORY_MAX_ENTRIES = 1000
+_WORKSPACE_FILE_MAX_BYTES = 16 * 1024 * 1024
 _DRAFT_CLEANUP_INTERVAL_SECONDS = 60.0
 try:
     _DRAFT_TTL_SECONDS = max(
@@ -334,10 +336,18 @@ def _workspace_binding_payload(user, context: DshChatContext) -> dict[str, objec
     projects = Projects.get_projects_by_user_id(
         str(user.id), include_archived=False, include_deleted=False
     )
+    current_project = next(
+        (project for project in projects if current_id is not None and int(project.id) == int(current_id)),
+        None,
+    )
     locked = bool(Agents.list_runs(str(user.id), chat_id=context.chat_id, limit=1))
     return {
         "projectId": int(current_id) if current_id is not None else None,
         "root": context.workspace_root,
+        # The filesystem root remains an opaque, server-derived path.  A
+        # project name is the only server-owned label; the unbound fallback is
+        # localized by DSH from `workspace.conversation`.
+        **({"label": current_project.name} if current_project is not None else {}),
         "locked": locked,
         "projects": [
             {
@@ -1291,6 +1301,30 @@ def _dsh_catalog_model_id(model_id: str, model: dict) -> str:
     return value.strip() if isinstance(value, str) and value.strip() else model_id
 
 
+async def _ensure_openwebui_model_state(request: Request, user) -> None:
+    """Warm the managed model snapshot for cold, non-DSH catalog requests.
+
+    The normal DSH ``llm.models`` RPC calls ``_ensure_model_catalog`` and
+    therefore refreshes OpenWebUI's model state before projecting it.  The
+    right-side Workspace and bottom Terminal surfaces can be opened first,
+    though, and their REST routes resolve a draft context before that RPC.
+    A single cold-start fill here removes that ordering dependency without
+    adding a database/provider request once the in-process snapshot exists.
+    """
+
+    state = getattr(getattr(request, "app", None), "state", None)
+    if state is None or getattr(state, "MODELS", None):
+        return
+    try:
+        await get_all_models(request, user=user, refresh=False)
+    except Exception:
+        # The DSH catalog path still owns its normal retry/error handling.  A
+        # transient provider outage must not turn a harmless drawer request
+        # into an unhandled exception; the context resolver will report the
+        # precise unavailable-model response if no managed rows remain.
+        log.warning("Could not warm WangH model state before scoped surface", exc_info=True)
+
+
 def _public_dsh_group_name(model_id: str, model: dict) -> str:
     """Return the stable selector group derived from the admin model tag."""
 
@@ -2028,83 +2062,21 @@ async def _ensure_model_catalog(
         return target
 
 
-def _catalog_reasoning_efforts(
-    catalog: dict,
-    *,
-    provider: str,
-    model_id: str,
-) -> list[str]:
-    """Return DSH-declared effort ids for one exact selectable route."""
+def _preferred_reasoning_effort(user, model_id: str) -> str | None:
+    """Return only this user's last explicit effort for the exact model.
 
-    groups = catalog.get("groups")
-    if not isinstance(groups, list):
-        return []
-    for group in groups:
-        if (
-            not isinstance(group, dict)
-            or str(group.get("id") or "").strip() != provider
-            or not isinstance(group.get("models"), list)
-        ):
-            continue
-        for model in group["models"]:
-            if (
-                not isinstance(model, dict)
-                or str(model.get("id") or "").strip() != model_id
-            ):
-                continue
-            reasoning = model.get("reasoning")
-            raw_efforts = (
-                reasoning.get("efforts") if isinstance(reasoning, dict) else None
-            )
-            if not isinstance(raw_efforts, list):
-                return []
-            efforts: list[str] = []
-            for item in raw_efforts:
-                effort = (
-                    str(item.get("id") or "").strip()
-                    if isinstance(item, dict)
-                    else ""
-                )
-                if effort and effort not in efforts:
-                    efforts.append(effort)
-            return efforts
-    return []
+    DSH owns the model capability catalog, validation, and adapter default.  A
+    missing WangH preference therefore stays missing instead of causing a
+    catalog fetch or a guessed/random effort.
+    """
 
-
-async def _initial_reasoning_effort(
-    target: DshProxyTarget,
-    user,
-    *,
-    provider: str,
-    model_id: str,
-) -> str | None:
-    """Reuse a valid user choice or choose one DSH-declared active effort."""
-
-    catalog = await _target_rpc(
-        target,
-        "llm.models",
-        {},
-        rpc_id=f"wangh-reasoning-catalog:{uuid.uuid4().hex}",
-    )
-    efforts = _catalog_reasoning_efforts(
-        catalog,
-        provider=provider,
-        model_id=model_id,
-    )
     latest_user = Users.get_user_by_id(str(getattr(user, "id", ""))) or user
     preferred = _reasoning_effort_preferences(latest_user).get(model_id)
-    if preferred in efforts:
-        return preferred
-    if preferred:
-        _remember_reasoning_effort(user, model_id, None)
-    if not efforts:
-        return None
-    active = [
-        effort
-        for effort in efforts
-        if effort.casefold() not in {"off", "none", "disabled"}
-    ]
-    return secrets.choice(active or efforts)
+    return (
+        preferred.strip()
+        if isinstance(preferred, str) and preferred.strip()
+        else None
+    )
 
 
 async def _select_initial_context_model(
@@ -2123,12 +2095,7 @@ async def _select_initial_context_model(
         "provider": managed_dsh_provider_name(model_id),
         "model": model_id,
     }
-    effort = await _initial_reasoning_effort(
-        target,
-        user,
-        provider=selection_payload["provider"],
-        model_id=model_id,
-    )
+    effort = _preferred_reasoning_effort(user, model_id)
     if effort:
         selection_payload["reasoningEffort"] = effort
     try:
@@ -2155,8 +2122,6 @@ async def _select_initial_context_model(
     selected = value.get("selected")
     if not isinstance(selected, dict):
         raise RuntimeError("DSH session.selectModel returned no selected model")
-    if effort and selection_payload.get("reasoningEffort") == effort:
-        _remember_reasoning_effort(user, model_id, effort)
     return selected
 
 
@@ -2507,6 +2472,26 @@ def _validate_scoped_rpc_envelope(
     }:
         path = payload.get("path")
         if path is not None and not _workspace_path_is_scoped(context, path):
+            if method == "host.readFile":
+                return _scope_rpc_error(
+                    envelope,
+                    code="file-outside-workspace",
+                    message="file access is limited to the current conversation workspace",
+                    details={
+                        "sessionId": context.harness_session_id,
+                        "path": str(path),
+                    },
+                )
+            if method in {"host.listDirectory", "host.createDirectory"}:
+                return _scope_rpc_error(
+                    envelope,
+                    code="directory-outside-workspace",
+                    message="directory access is limited to the current conversation workspace",
+                    details={
+                        "sessionId": context.harness_session_id,
+                        "path": str(path),
+                    },
+                )
             return _scope_rpc_error(
                 envelope,
                 code="workspace-forbidden",
@@ -3211,6 +3196,8 @@ async def _terminal_http(
     terminal_id: str,
     *,
     payload: dict | None = None,
+    query: dict[str, str] | None = None,
+    max_response_bytes: int | None = None,
 ) -> tuple[int, bytes]:
     root = _terminal_target(target)
     headers = {**root.headers, "X-Session-Id": terminal_id}
@@ -3223,12 +3210,20 @@ async def _terminal_http(
     session = await _get_proxy_session()
     async with session.request(
         method,
-        _upstream_url(root, path, ""),
+        _upstream_url(root, path, urlencode(query or {})),
         headers=headers,
         data=data,
         timeout=aiohttp.ClientTimeout(total=15),
     ) as response:
-        return response.status, await response.read()
+        if max_response_bytes is None:
+            return response.status, await response.read()
+        try:
+            body = await response.content.readexactly(max_response_bytes + 1)
+        except asyncio.IncompleteReadError as error:
+            body = error.partial
+        if len(body) > max_response_bytes:
+            return status.HTTP_413_CONTENT_TOO_LARGE, b""
+        return response.status, body
 
 
 def _terminal_failure(body: bytes, fallback: str) -> str:
@@ -3240,6 +3235,388 @@ def _terminal_failure(body: bytes, fallback: str) -> str:
         return fallback
     detail = payload.get("detail") or payload.get("error")
     return str(detail).strip() if detail else fallback
+
+
+def _terminal_json_object(body: bytes) -> dict | None:
+    try:
+        payload = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def _workspace_rpc_path(context: DshChatContext, value: object) -> str | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    raw = value.strip()
+    path = os.path.normpath(
+        raw if os.path.isabs(raw) else os.path.join(context.workspace_root, raw)
+    )
+    return path if _workspace_path_is_scoped(context, path) else None
+
+
+def _workspace_directory_crumbs(
+    context: DshChatContext, path: str
+) -> list[dict[str, object]]:
+    root = os.path.normpath(context.workspace_root)
+    crumbs: list[dict[str, object]] = [
+        {
+            "name": os.path.basename(root) or root,
+            "path": root,
+            "hidden": False,
+            "kind": "directory",
+        }
+    ]
+    relative = os.path.relpath(path, root)
+    if relative == ".":
+        return crumbs
+    current = root
+    for part in relative.split(os.sep):
+        current = os.path.join(current, part)
+        crumbs.append(
+            {
+                "name": part,
+                "path": current,
+                "hidden": False,
+                "kind": "directory",
+            }
+        )
+    return crumbs
+
+
+def _workspace_name_is_safe(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and bool(value.strip())
+        and value not in {".", ".."}
+        and "/" not in value
+        and "\\" not in value
+        and "\x00" not in value
+    )
+
+
+def _workspace_directory_entries(
+    context: DshChatContext,
+    parent: str,
+    entries: list,
+) -> tuple[list[dict[str, object]], bool]:
+    projected: list[dict[str, object]] = []
+    truncated = False
+    for item in entries:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("name")
+        kind = item.get("type")
+        if not _workspace_name_is_safe(name) or kind not in {"directory", "file"}:
+            continue
+        child = os.path.normpath(os.path.join(parent, name))
+        if not _workspace_path_is_scoped(context, child):
+            continue
+        if len(projected) == _WORKSPACE_DIRECTORY_MAX_ENTRIES:
+            truncated = True
+            break
+        row: dict[str, object] = {
+            "name": name,
+            "path": child,
+            "hidden": name.startswith("."),
+            "kind": kind,
+        }
+        size = item.get("size")
+        if kind == "file" and isinstance(size, int) and not isinstance(size, bool):
+            row["size"] = max(0, size)
+        projected.append(row)
+    return projected, truncated
+
+
+def _workspace_media_type(path: str) -> str:
+    media_type, _encoding = mimetypes.guess_type(path)
+    return media_type or "application/octet-stream"
+
+
+def _workspace_media_type_is_text(media_type: str) -> bool:
+    return media_type.startswith("text/") or media_type in {
+        "application/json",
+        "application/javascript",
+        "application/sql",
+        "application/toml",
+        "application/xml",
+        "application/yaml",
+    }
+
+
+def _workspace_file_error(
+    rpc_id: object,
+    context: DshChatContext,
+    path: str,
+    *,
+    code: str,
+    message: str,
+    size: int | None = None,
+) -> Response:
+    details: dict[str, object] = {
+        "sessionId": context.harness_session_id,
+        "path": path,
+    }
+    if code == "file-too-large":
+        details.update(
+            {
+                "size": size or _WORKSPACE_FILE_MAX_BYTES + 1,
+                "maxBytes": _WORKSPACE_FILE_MAX_BYTES,
+            }
+        )
+    return _rpc_error(rpc_id, code=code, message=message, details=details)
+
+
+async def _terminal_workspace_listing(
+    target: DshProxyTarget,
+    terminal_id: str,
+    context: DshChatContext,
+    path: str,
+) -> tuple[int, bytes]:
+    status_code, body = await _terminal_http(
+        target,
+        "GET",
+        "files/list",
+        terminal_id,
+        query={"directory": path},
+    )
+    if status_code != status.HTTP_404_NOT_FOUND or os.path.normpath(
+        path
+    ) != os.path.normpath(context.workspace_root):
+        return status_code, body
+    mkdir_status, mkdir_body = await _terminal_http(
+        target,
+        "POST",
+        "files/mkdir",
+        terminal_id,
+        payload={"path": context.workspace_root},
+    )
+    if mkdir_status >= 400:
+        return mkdir_status, mkdir_body
+    return await _terminal_http(
+        target,
+        "GET",
+        "files/list",
+        terminal_id,
+        query={"directory": path},
+    )
+
+
+async def _proxy_executor_host_rpc(
+    request: Request,
+    user,
+    context: DshChatContext,
+    envelope: dict,
+) -> Response:
+    """Serve DSH's chat filesystem RPCs from the user's executor."""
+
+    rpc_id = envelope.get("rpcId")
+    method = envelope.get("method")
+    payload = envelope.get("payload")
+    if not isinstance(payload, dict):
+        return _rpc_error(
+            rpc_id,
+            code="bad-request",
+            message="DSH workspace RPC payload is invalid",
+            details={"issues": []},
+        )
+    path = _workspace_rpc_path(context, payload.get("path"))
+    if path is None:
+        return _rpc_error(
+            rpc_id,
+            code="bad-request",
+            message="DSH workspace path is invalid",
+            details={"issues": []},
+        )
+    name = payload.get("name")
+    if method == "host.createDirectory" and not _workspace_name_is_safe(name):
+        return _rpc_error(
+            rpc_id,
+            code="bad-request",
+            message="host.createDirectory requires one directory name",
+            details={"issues": []},
+        )
+
+    try:
+        target = await _resolve_terminal_target(
+            request,
+            user,
+            context_id=context.terminal_context_id,
+        )
+        terminal_id = _terminal_session_id(str(user.id), context.chat_id)
+        if method == "host.listDirectory":
+            list_status, list_body = await _terminal_workspace_listing(
+                target, terminal_id, context, path
+            )
+            if list_status >= 400:
+                return _rpc_error(
+                    rpc_id,
+                    code="directory-unreadable",
+                    message="the requested conversation directory is unavailable",
+                    details={"path": path},
+                )
+            listing = _terminal_json_object(list_body)
+            raw_entries = listing.get("entries") if listing is not None else None
+            if not isinstance(raw_entries, list):
+                return _rpc_error(
+                    rpc_id,
+                    code="internal",
+                    message="WanglabAI received an invalid directory listing",
+                    details={},
+                )
+            entries, truncated = _workspace_directory_entries(
+                context, path, raw_entries
+            )
+            return _rpc_ok(
+                rpc_id,
+                {
+                    "path": path,
+                    "home": context.workspace_root,
+                    "crumbs": _workspace_directory_crumbs(context, path),
+                    "entries": entries,
+                    "truncated": truncated,
+                },
+            )
+
+        if method == "host.createDirectory":
+            child = os.path.normpath(os.path.join(path, name))
+            if not _workspace_path_is_scoped(context, child):
+                return _rpc_error(
+                    rpc_id,
+                    code="directory-outside-workspace",
+                    message="directory access is limited to the current conversation workspace",
+                    details={
+                        "sessionId": context.harness_session_id,
+                        "path": child,
+                    },
+                )
+            parent_status, parent_body = await _terminal_workspace_listing(
+                target, terminal_id, context, path
+            )
+            parent_listing = _terminal_json_object(parent_body)
+            parent_entries = (
+                parent_listing.get("entries") if parent_listing is not None else None
+            )
+            if parent_status >= 400 or not isinstance(parent_entries, list):
+                return _rpc_error(
+                    rpc_id,
+                    code="directory-unreadable",
+                    message="the parent conversation directory is unavailable",
+                    details={"path": path},
+                )
+            if any(
+                isinstance(item, dict) and item.get("name") == name
+                for item in parent_entries
+            ):
+                return _rpc_error(
+                    rpc_id,
+                    code="directory-exists",
+                    message=f'directory "{name}" already exists',
+                    details={"path": child},
+                )
+            create_status, _create_body = await _terminal_http(
+                target,
+                "POST",
+                "files/mkdir",
+                terminal_id,
+                payload={"path": child},
+            )
+            if create_status >= 400:
+                return _rpc_error(
+                    rpc_id,
+                    code="directory-create-failed",
+                    message="WanglabAI could not create the conversation directory",
+                    details={"path": child},
+                )
+            return _rpc_ok(rpc_id, {"path": child})
+
+        if method == "host.readFile":
+            read_status, content = await _terminal_http(
+                target,
+                "GET",
+                "files/view",
+                terminal_id,
+                query={"path": path},
+                max_response_bytes=_WORKSPACE_FILE_MAX_BYTES,
+            )
+            if read_status == status.HTTP_404_NOT_FOUND:
+                return _workspace_file_error(
+                    rpc_id,
+                    context,
+                    path,
+                    code="file-not-found",
+                    message="the requested conversation file was not found",
+                )
+            if read_status == status.HTTP_413_CONTENT_TOO_LARGE:
+                return _workspace_file_error(
+                    rpc_id,
+                    context,
+                    path,
+                    code="file-too-large",
+                    message=f"file exceeds the {_WORKSPACE_FILE_MAX_BYTES} byte preview limit",
+                )
+            if read_status >= 400:
+                return _workspace_file_error(
+                    rpc_id,
+                    context,
+                    path,
+                    code="file-unreadable",
+                    message="the requested conversation file is unreadable",
+                )
+            media_type = _workspace_media_type(path)
+            text_content: str | None = None
+            try:
+                text_content = content.decode("utf-8")
+            except UnicodeDecodeError:
+                if _workspace_media_type_is_text(media_type):
+                    return _workspace_file_error(
+                        rpc_id,
+                        context,
+                        path,
+                        code="file-unreadable",
+                        message="the requested text file is not valid UTF-8",
+                    )
+            if text_content is not None and (
+                _workspace_media_type_is_text(media_type)
+                or media_type == "application/octet-stream"
+            ):
+                encoding = "utf8"
+                encoded_content = text_content
+                if media_type == "application/octet-stream":
+                    media_type = "text/plain"
+            else:
+                encoding = "base64"
+                encoded_content = base64.b64encode(content).decode("ascii")
+            return _rpc_ok(
+                rpc_id,
+                {
+                    "path": path,
+                    "mediaType": media_type,
+                    "encoding": encoding,
+                    "content": encoded_content,
+                    "size": len(content),
+                },
+            )
+    except Exception as error:
+        log.info(
+            "Executor workspace RPC %s unavailable for user %s: %s",
+            method,
+            user.id,
+            error,
+        )
+        return _rpc_error(
+            rpc_id,
+            code="internal",
+            message="WanglabAI conversation workspace is reconnecting",
+            details={},
+        )
+
+    return _rpc_error(
+        rpc_id,
+        code="bad-request",
+        message="unsupported WanglabAI workspace RPC",
+        details={"issues": []},
+    )
 
 
 async def _delete_terminal(
@@ -3574,27 +3951,23 @@ async def _proxy_http(
                                 "model": payload.get("model"),
                             },
                         )
-                    payload = envelope.get("payload")
-                    if (
-                        isinstance(payload, dict)
-                        and not str(payload.get("reasoningEffort") or "").strip()
-                    ):
-                        model_id, _model = selection
-                        effort = await _initial_reasoning_effort(
-                            target,
-                            user,
-                            provider=managed_dsh_provider_name(model_id),
-                            model_id=model_id,
-                        )
-                        if effort:
-                            envelope = {
-                                **envelope,
-                                "payload": {
-                                    **payload,
-                                    "reasoningEffort": effort,
-                                },
-                            }
             normalized_envelope = _normalize_scoped_rpc_envelope(context, envelope)
+            if (
+                envelope.get("method")
+                in {
+                    "host.listDirectory",
+                    "host.createDirectory",
+                    "host.readFile",
+                }
+                and normalized_path == f"api/{envelope.get('method')}"
+                and isinstance(normalized_envelope, dict)
+            ):
+                return await _proxy_executor_host_rpc(
+                    request,
+                    user,
+                    context,
+                    normalized_envelope,
+                )
             request_body = json.dumps(
                 normalized_envelope,
                 ensure_ascii=True,
@@ -3991,6 +4364,7 @@ async def dsh_chat_workspace(
     chat_id: str,
     user=Depends(get_verified_user),
 ) -> dict[str, object]:
+    await _ensure_openwebui_model_state(request, user)
     context = _resolve_chat_context(user, chat_id, request)
     # Reading the drawer is not a conversation turn.  A browser draft keeps
     # its nullable-chat AgentSession and becomes a sidebar row only when the
@@ -4004,6 +4378,7 @@ async def bind_dsh_chat_workspace(
     chat_id: str,
     user=Depends(get_verified_user),
 ) -> dict[str, object]:
+    await _ensure_openwebui_model_state(request, user)
     context = _resolve_chat_context(user, chat_id, request)
     try:
         body = await request.json()
@@ -4059,6 +4434,7 @@ async def create_dsh_chat_terminal(
     chat_id: str,
     user=Depends(get_verified_user),
 ) -> dict[str, str]:
+    await _ensure_openwebui_model_state(request, user)
     context = _resolve_chat_context(user, chat_id, request)
     target = await _resolve_terminal_target(
         request, user, context_id=context.terminal_context_id
@@ -4143,6 +4519,7 @@ async def close_dsh_chat_terminal(
     chat_id: str,
     user=Depends(get_verified_user),
 ) -> Response:
+    await _ensure_openwebui_model_state(request, user)
     context = _resolve_chat_context(user, chat_id, request)
     key = _terminal_key(str(user.id), context.chat_id)
     lease = str(request.query_params.get("lease") or "")
@@ -4173,6 +4550,7 @@ async def dsh_web_chat_root(
     chat_id: str,
     user=Depends(get_verified_user),
 ) -> Response:
+    await _ensure_openwebui_model_state(request, user)
     context = _resolve_chat_context(user, chat_id, request)
     return await _proxy_http(request, "", user, context=context)
 
@@ -4187,6 +4565,7 @@ async def dsh_web_chat_proxy(
     path: str,
     user=Depends(get_verified_user),
 ) -> Response:
+    await _ensure_openwebui_model_state(request, user)
     context = _resolve_chat_context(user, chat_id, request)
     return await _proxy_http(request, path, user, context=context)
 
@@ -4390,6 +4769,7 @@ async def dsh_chat_terminal_websocket(
         await websocket.close(code=4401, reason="Not authenticated")
         return
     try:
+        await _ensure_openwebui_model_state(websocket, user)
         context = _resolve_chat_context(user, chat_id)
     except HTTPException as error:
         await websocket.close(code=4404, reason=str(error.detail))
@@ -4479,6 +4859,7 @@ async def dsh_websocket_chat_proxy(
         await websocket.close(code=4401, reason="Not authenticated")
         return
     try:
+        await _ensure_openwebui_model_state(websocket, user)
         context = _resolve_chat_context(user, chat_id)
     except HTTPException as error:
         await websocket.close(

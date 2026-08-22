@@ -281,13 +281,13 @@ const sessionToolExecutorSchema = z.object({
   token: z.string().min(1).max(4096),
   runId: z.string().min(1).max(200),
   toolId: z.string().min(1).max(200).optional(),
-  endpoint: z.string().url().max(2048).optional(),
+  endpoint: z.url().max(2048).optional(),
 })
 
-/** Session-scoped DSH function tool definition. */
 /** OpenAI-compatible function names accepted by the DSH tool wire. */
 const sessionToolNameSchema = z.string().trim().min(1).max(64).regex(/^[A-Za-z0-9_-]+$/)
 
+/** Session-scoped DSH function tool definition. */
 export const sessionToolDefinitionSchema = z.object({
   name: sessionToolNameSchema,
   description: z.string().max(4000),

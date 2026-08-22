@@ -60,7 +60,6 @@ export function WorkspaceBinding({ workspaceBinding: binding, bindWorkspace, t }
           </a>
         </Tooltip>
       </div>
-      <div className={css.path} title={binding.root}>{binding.root}</div>
       {error !== null && <div className={css.error} role="alert">{error}</div>}
     </div>
   )

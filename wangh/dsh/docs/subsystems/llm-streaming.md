@@ -270,19 +270,36 @@ Per-call token accounting. Counts are **disjoint**: `inputTokens` is uncached in
 
 ```ts type-equiv
 /**
- * Token accounting for one model call (cache fields are optional).
+ * Accounting for one model call, including disjoint token projections and
+ * optional provider-reported totals, cost, response identity, and raw usage.
  *
  * Counts are DISJOINT: `inputTokens` is uncached input only; cached input is
  * reported separately as `cacheReadTokens`/`cacheWriteTokens` (billed input =
  * sum of the three). Adapters whose providers fold cache hits into a total
- * prompt count (DeepSeek's `prompt_tokens`) subtract them out.
+ * prompt count (DeepSeek's `prompt_tokens`) subtract them out. Optional totals
+ * and monetary fields are copied only when the provider reports them; adapters
+ * never derive either from token buckets or local pricing.
  */
 interface TokenUsage {
   inputTokens: number
   outputTokens: number
+  /** Provider-reported aggregate token count; never derived from the projected buckets. */
+  totalTokens?: number
   cacheReadTokens?: number
   cacheWriteTokens?: number
   reasoningTokens?: number
+  /** Complete provider usage payload, including fields the adapter does not project. */
+  providerUsage?: ProviderUsage
+  /** Opaque response id from the successful provider response. */
+  providerResponseId?: ProviderResponseId
+  /** Provider-reported generic charge, retained without currency conversion. */
+  cost?: ProviderCost
+  /** Provider-reported total charge, retained without calculation. */
+  totalCost?: ProviderCost
+  /** Provider-reported total price, retained without calculation. */
+  totalPrice?: ProviderCost
+  /** Provider-reported cost breakdown, retained without interpretation. */
+  costDetail?: ProviderUsageValue
 }
 ```
 
@@ -390,6 +407,8 @@ interface LlmProviderInfo {
   id: string
   /** Human-readable provider name for selectors and diagnostics. */
   name: string
+  /** Optional provider mark for visual model directories. */
+  iconUrl?: string
 }
 ```
 
@@ -437,6 +456,8 @@ interface LlmModelInfo {
   name: string
   /** Optional user-facing distinction from otherwise similar models. */
   description?: string
+  /** Optional model mark for selectors and assistant provenance. */
+  iconUrl?: string
   /** Accepted request modalities; absent means unknown, while an explicit omission is negative capability. */
   inputModalities?: readonly ModelModality[]
 }

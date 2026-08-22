@@ -296,7 +296,7 @@ def test_embedded_model_metadata_is_ready_before_directory_rpc(monkeypatch):
     assert html.index("window.__DSH_MODEL_IDENTITY__") < html.index("</head>")
 
 
-def test_initial_model_selection_uses_managed_route_and_random_active_effort(
+def test_initial_model_selection_uses_managed_route_and_remembers_user_effort(
     monkeypatch,
 ):
     model = {
@@ -309,39 +309,32 @@ def test_initial_model_selection_uses_managed_route_and_random_active_effort(
     request = _request({"flash-alias": model})
     context = _model_context()
     observed = []
-    remembered = []
-    user = _user()
+    user = SimpleNamespace(
+        id="user-a",
+        settings={"wangh": {"reasoning_efforts": {"flash-alias": "max"}}},
+    )
 
     async def target_rpc(_target, method, payload, *, rpc_id):
         observed.append((method, payload, rpc_id))
-        if method == "llm.models":
-            return _llm_models_response()["result"]["value"]
         return {"selected": payload}
 
     monkeypatch.setattr(dsh_web, "_load_authorized_model", lambda *_args: model)
     monkeypatch.setattr(dsh_web, "_target_rpc", target_rpc)
     monkeypatch.setattr(dsh_web.Users, "get_user_by_id", lambda _user_id: user)
-    monkeypatch.setattr(
-        dsh_web,
-        "_remember_reasoning_effort",
-        lambda _user, model_id, effort: remembered.append((model_id, effort)),
-    )
-    monkeypatch.setattr(dsh_web.secrets, "choice", lambda efforts: efforts[-1])
     selected = asyncio.run(
         dsh_web._select_initial_context_model(
             SimpleNamespace(), request, user, context
         )
     )
 
-    assert [item[0] for item in observed] == ["llm.models", "session.selectModel"]
-    assert observed[1][1] == {
+    assert [item[0] for item in observed] == ["session.selectModel"]
+    assert observed[0][1] == {
         "sessionId": "dsh-a",
         "provider": dsh_web.managed_dsh_provider_name("flash-alias"),
         "model": "flash-alias",
         "reasoningEffort": "max",
     }
-    assert selected == observed[1][1]
-    assert remembered == [("flash-alias", "max")]
+    assert selected == observed[0][1]
 
 
 def test_session_create_selects_chat_model_before_returning_success(monkeypatch):
@@ -459,71 +452,29 @@ def _llm_models_response(*, model_id="flash-alias", provider=None):
     }
 
 
-def test_initial_effort_reuses_a_valid_per_user_model_choice(monkeypatch):
+def test_preferred_effort_reuses_per_user_model_choice_without_catalog_rpc(
+    monkeypatch,
+):
     user = SimpleNamespace(
         id="user-a",
         settings={"wangh": {"reasoning_efforts": {"flash-alias": "low"}}},
     )
 
-    async def target_rpc(_target, method, payload, *, rpc_id):
-        assert method == "llm.models"
-        assert payload == {}
-        return _llm_models_response()["result"]["value"]
-
-    monkeypatch.setattr(dsh_web, "_target_rpc", target_rpc)
     monkeypatch.setattr(dsh_web.Users, "get_user_by_id", lambda _user_id: user)
-    monkeypatch.setattr(
-        dsh_web,
-        "_remember_reasoning_effort",
-        lambda *_args: (_ for _ in ()).throw(AssertionError("must not rewrite")),
-    )
 
-    effort = asyncio.run(
-        dsh_web._initial_reasoning_effort(
-            SimpleNamespace(),
-            user,
-            provider=dsh_web.managed_dsh_provider_name("flash-alias"),
-            model_id="flash-alias",
-        )
-    )
+    effort = dsh_web._preferred_reasoning_effort(user, "flash-alias")
 
     assert effort == "low"
 
 
-def test_initial_effort_replaces_a_stale_choice_and_excludes_off(monkeypatch):
+def test_preferred_effort_does_not_guess_when_user_has_no_choice(monkeypatch):
     user = SimpleNamespace(
         id="user-a",
-        settings={"wangh": {"reasoning_efforts": {"flash-alias": "legacy"}}},
+        settings={"wangh": {"reasoning_efforts": {}}},
     )
-    remembered = []
-
-    async def target_rpc(_target, method, payload, *, rpc_id):
-        return _llm_models_response()["result"]["value"]
-
-    monkeypatch.setattr(dsh_web, "_target_rpc", target_rpc)
     monkeypatch.setattr(dsh_web.Users, "get_user_by_id", lambda _user_id: user)
-    monkeypatch.setattr(
-        dsh_web,
-        "_remember_reasoning_effort",
-        lambda _user, model_id, effort: remembered.append((model_id, effort)),
-    )
-    monkeypatch.setattr(
-        dsh_web.secrets,
-        "choice",
-        lambda efforts: efforts[0],
-    )
 
-    effort = asyncio.run(
-        dsh_web._initial_reasoning_effort(
-            SimpleNamespace(),
-            user,
-            provider=dsh_web.managed_dsh_provider_name("flash-alias"),
-            model_id="flash-alias",
-        )
-    )
-
-    assert effort == "low"
-    assert remembered == [("flash-alias", None)]
+    assert dsh_web._preferred_reasoning_effort(user, "flash-alias") is None
 
 
 def test_agent_preset_roster_exposes_only_two_public_modes():

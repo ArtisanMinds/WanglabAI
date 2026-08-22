@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import type { Browser, Page } from 'playwright'
 import { chromium } from 'playwright'
 import { afterAll, beforeAll, describe, expect, it, onTestFailed } from 'vitest'
+import { RpcId } from '@deepseek-ai/dsh-host-apiproxy'
 import {
   assertFixtureInventory,
   captureStableAria,
@@ -86,6 +87,16 @@ describe('web e2e: skill invocation policy through the real host', () => {
     await page.goto(scaffold.baseUrl, { waitUntil: 'load' })
     await page.waitForSelector('[class*="frame"]', { timeout: 30_000 })
     await connectFreshWorkspace(page, scaffold.workspaceCwd)
+    const session = scaffold.ctx.sessions.list()[0]
+    if (session === undefined) throw new Error('connected workspace created no session')
+    const listed = await scaffold.ctx.apiProxy.skills.list({
+      rpcId: RpcId('skill-invocation-policy-list'),
+      payload: { sessionId: session.id },
+    })
+    if (!listed.result.ok) throw new Error(`skill.list failed: ${listed.result.error.message}`)
+    expect(listed.result.value.skills.map(skill => skill.name)).toEqual([
+      'policy-shared', 'policy-user-only',
+    ])
   }, 120_000)
 
   afterAll(async () => {

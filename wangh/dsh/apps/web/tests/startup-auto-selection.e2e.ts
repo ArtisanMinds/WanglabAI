@@ -69,7 +69,7 @@ describe('web e2e: startup auto-selection', () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-first-workspace-stable-tree'))
     await page.locator(`${ROOT_PHASE}[data-phase="hero"]`).waitFor({ timeout: 15_000 })
     const headline = page.getByText('Create future here', { exact: true })
-    const mark = headline.locator('xpath=preceding-sibling::span[1]/*[@data-wangh-mark]')
+    const mark = headline.locator('xpath=..').locator('[data-wangh-mark]')
     const markBox = await mark.boundingBox()
     expect(markBox?.width).toBe(34)
     expect(markBox?.height).toBe(34)
@@ -77,7 +77,7 @@ describe('web e2e: startup auto-selection', () => {
     await page.evaluate(() => {
       const refs = {
         root: document.querySelector('div[data-phase="hero"]'),
-        workspaceChip: document.querySelector('[aria-label="Choose workspace"]'),
+        workspaceChip: document.querySelector('[aria-label="Switch workspace"]'),
         scrollBody: document.querySelector('[data-conversation-scroll]'),
         composerSeat: document.querySelector('[data-composer-seat]'),
         textarea: document.querySelector('textarea'),
@@ -95,7 +95,7 @@ describe('web e2e: startup auto-selection', () => {
       return {
         phase: document.querySelector('div[data-phase]')?.getAttribute('data-phase'),
         root: document.querySelector('div[data-phase="hero"]') === before.root,
-        workspaceChip: document.querySelector('[aria-label="Choose workspace"]') === before.workspaceChip,
+        workspaceChip: document.querySelector('[aria-label="Switch workspace"]') === before.workspaceChip,
         scrollBody: document.querySelector('[data-conversation-scroll]') === before.scrollBody,
         composerSeat: document.querySelector('[data-composer-seat]') === before.composerSeat,
         textarea: document.querySelector('textarea') === before.textarea,

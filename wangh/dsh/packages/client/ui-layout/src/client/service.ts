@@ -27,6 +27,10 @@ export interface ILayout {
   openDetails(): void
   /** Close the details panel. */
   closeDetails(): void
+  /** Open the bottom interactive terminal row. */
+  openTerminal(): void
+  /** Close the bottom terminal row. */
+  closeTerminal(): void
 }
 
 /** Cross-plugin panel-action face (ctx.layout). */
@@ -57,6 +61,16 @@ export class LayoutController implements ILayout {
   /** Close the details panel. */
   closeDetails(): void {
     this.#require().closeDetails()
+  }
+
+  /** Open the bottom interactive terminal row. */
+  openTerminal(): void {
+    this.#require().openTerminal()
+  }
+
+  /** Close the bottom terminal row. */
+  closeTerminal(): void {
+    this.#require().closeTerminal()
   }
 
   #require(): PanelActions {

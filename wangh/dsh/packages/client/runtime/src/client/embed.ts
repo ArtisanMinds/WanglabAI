@@ -19,7 +19,10 @@ function globals(): DshEmbedGlobals {
   return globalThis as typeof globalThis & DshEmbedGlobals
 }
 
-/** Return the non-empty storage namespace supplied by the embedding host. */
+/**
+ * Return the non-empty storage namespace supplied by the embedding host.
+ * @returns the namespace, or `undefined` outside a namespaced embed.
+ */
 export function dshStorageNamespace(): string | undefined {
   const value = globals().__DSH_STORAGE_NAMESPACE__
   if (typeof value !== 'string') return undefined
@@ -31,6 +34,8 @@ export function dshStorageNamespace(): string | undefined {
  * Resolve one logical DSH persistence name to its browser storage key.
  * Standalone DSH deliberately keeps its historical keys; embedded DSH gets a
  * host namespace so two WangH users can share an origin without state leaks.
+ * @param name - logical DSH persistence name.
+ * @returns the standalone or host-namespaced browser storage key.
  */
 export function dshStorageKey(name: string): string {
   const namespace = dshStorageNamespace()
@@ -41,7 +46,10 @@ export function dshStorageKey(name: string): string {
   return `dsh.${namespace}.${suffix}`
 }
 
-/** Session selected by an embedding host, if one was supplied. */
+/**
+ * Session selected by an embedding host, if one was supplied.
+ * @returns the injected session id, or `undefined` when absent.
+ */
 export function dshInjectedSessionId(): SessionId | undefined {
   const value = globals().__DSH_SESSION_ID__
   if (typeof value !== 'string') return undefined
@@ -49,7 +57,10 @@ export function dshInjectedSessionId(): SessionId | undefined {
   return sessionId === '' ? undefined : sessionId as SessionId
 }
 
-/** Working directory selected by the embedding WangH chat, when supplied. */
+/**
+ * Working directory selected by the embedding WangH chat, when supplied.
+ * @returns the injected workspace root, or `undefined` when absent.
+ */
 export function dshInjectedWorkspaceRoot(): string | undefined {
   const value = globals().__DSH_WORKSPACE_ROOT__
   if (typeof value !== 'string') return undefined
@@ -57,7 +68,10 @@ export function dshInjectedWorkspaceRoot(): string | undefined {
   return root === '' ? undefined : root
 }
 
-/** Whether the shell is running as a WangH-embedded DSH surface. */
+/**
+ * Whether the shell is running as a WangH-embedded DSH surface.
+ * @returns `true` only when the embedding host explicitly enables the mode.
+ */
 export function dshEmbedded(): boolean {
   return globals().__DSH_EMBEDDED__ === true
 }

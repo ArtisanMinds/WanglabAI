@@ -809,6 +809,8 @@ export interface WorkspaceProject {
 export interface WorkspaceBindingState {
   projectId: number | null
   root: string
+  /** User-facing root name; the server path is intentionally not displayed. */
+  label?: string
   locked: boolean
   projects: readonly WorkspaceProject[]
 }
@@ -834,19 +836,27 @@ export interface DetailsInjected {
   workspaceBinding: WorkspaceBindingState | null
   /** Atomically bind an empty conversation to its selected OpenWebUI project. */
   bindWorkspace: (projectId: number | null) => Promise<void>
+}
+
+/** Host terminal operations injected into the bottom dock. */
+export interface TerminalDockInjected {
   /** Create one deterministic, user-owned interactive terminal lease. */
   createTerminal: () => Promise<TerminalLease>
   /** Connect the browser socket to an already-authorized terminal lease. */
   connectTerminal: (path: string) => WebSocket
   /** Release a terminal lease and its underlying PTY. */
   closeTerminal: (path: string) => void
-  /** Release every terminal lease still owned by this plugin instance. */
-  closeActiveTerminals: () => void
+  /** Close the bottom row; unmounting the panel releases the active lease. */
+  closeDock: () => void
 }
 
 /** Full details-slot props: selection store, Tool output seat, injected close callback, and locale. */
 export type DetailsSlotProps = PropsRuntime<'details'> & PropsRenderSlots<'conversation.details.tool'>
   & PropsStore<ChatStore> & DetailsInjected & PropsLocale<'conversation'>
+
+/** Full props of the strict-session bottom terminal dock. */
+export type TerminalDockSlotProps = PropsRuntime<'shell.bottom'>
+  & TerminalDockInjected & PropsLocale<'conversation'>
 
 /** Owner share common to the hero / New-Session Workspace pickers. */
 export interface EmptyWorkspaceOwnerProps {

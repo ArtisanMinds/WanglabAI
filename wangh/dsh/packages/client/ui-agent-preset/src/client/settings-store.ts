@@ -96,6 +96,8 @@ export type RosterRead = { ok: true; value: RosterValue } | { ok: false; error: 
  * host wire, but WangH exposes only its Minimal and Create product modes.
  * Keep user-authored presets with coincidentally matching ids intact; only
  * the shipped legacy rows are hidden from product surfaces.
+ * @param preset - roster identity and trust classification.
+ * @returns whether WangH exposes the preset in product surfaces.
  */
 export function isVisiblePreset(preset: Pick<RosterPreset, 'id' | 'trust'>): boolean {
   return !(preset.trust === 'system' && (preset.id === 'code' || preset.id === 'cordis'))
@@ -105,6 +107,8 @@ export function isVisiblePreset(preset: Pick<RosterPreset, 'id' | 'trust'>): boo
  * Filter one host roster for WangH surfaces while preserving its order and
  * entry metadata.  Keeping this at the wire boundary makes the settings row,
  * new-session chip, and management section agree on one visible roster.
+ * @param presets - ordered host roster.
+ * @returns the visible roster in the same order.
  */
 export function visiblePresetRoster<T extends Pick<RosterPreset, 'id' | 'trust'>>(
   presets: readonly T[],

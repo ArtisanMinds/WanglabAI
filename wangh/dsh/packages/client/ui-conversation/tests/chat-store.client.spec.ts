@@ -42,8 +42,8 @@ describe('createChatStore', () => {
     store.actions.setInspect(null)
     expect(store.store.getSnapshot().inspect).toBeNull()
 
-    store.actions.setDetailsMode('terminal')
-    expect(store.store.getSnapshot().detailsMode).toBe('terminal')
+    store.actions.setDetailsMode('workspace')
+    expect(store.store.getSnapshot().detailsMode).toBe('workspace')
   })
 
   it('persists per scope key and rehydrates a fresh instance', () => {
