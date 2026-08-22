@@ -2,5 +2,5 @@
 # side as of the last confirmed-consistent state. Both languages carry equal authority;
 # after editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write .agents/notes/implemented/feature/2026-08-21-wangh-embedded-conversation-controls.md
-2026-08-21-wangh-embedded-conversation-controls.md: f51dc0809e0b7c6fca56766dd685896a50bc1a25
-2026-08-21-wangh-embedded-conversation-controls.zh.md: 598f5c072a41ce885705393370725a2ef6f8c9ca
+2026-08-21-wangh-embedded-conversation-controls.md: 181c34629fb54f82ca80494e78854c4f266374b2
+2026-08-21-wangh-embedded-conversation-controls.zh.md: 5e037cfd0fa3b4512613f5d56d6520a2f0eef83c

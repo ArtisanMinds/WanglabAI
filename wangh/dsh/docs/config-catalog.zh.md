@@ -3086,9 +3086,11 @@ export interface Config {
   apiKey?: string
   /** Credential reference resolved for each search; defaults to `DEEPSEEK_API_KEY`. */
   apiKeyEnv?: string
-  /** Anthropic-compatible endpoint base; `/messages` is appended. */
+  /** Endpoint base; `/messages` or `/responses` is appended by {@link protocol}. */
   baseURL?: string
-  /** Anthropic-format model name. Defaults to `deepseek-v4-flash`. */
+  /** Provider wire protocol. Defaults to Anthropic Messages. */
+  protocol?: DeepSeekSearchProtocol
+  /** Provider model name. Defaults to `deepseek-v4-flash`. */
   model?: string
   /** `anthropic-version` header value. Defaults to `2023-06-01`. */
   apiVersion?: string
@@ -3097,9 +3099,12 @@ export interface Config {
   /** Maximum `web_search` server-tool uses per request. Defaults to 5. */
   maxUses?: number
 }
+
+/** Search wire protocols implemented by this provider. */
+export type DeepSeekSearchProtocol = 'anthropic-messages' | 'openai-responses'
 ```
 
-来源：[`packages/web/web-search-deepseek/src/index.ts:49`](../packages/web/web-search-deepseek/src/index.ts)
+来源：[`packages/web/web-search-deepseek/src/index.ts:55`](../packages/web/web-search-deepseek/src/index.ts)
 
 <a id="deepseek-aidsh-web-search-exa"></a>
 

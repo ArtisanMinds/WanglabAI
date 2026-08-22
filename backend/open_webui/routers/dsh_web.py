@@ -3178,6 +3178,36 @@ def rewrite_dsh_html(
         )
     if embedded:
         assignments.append("window.__DSH_EMBEDDED__ = true")
+        assignments.append(
+            """
+(() => {
+  if (window.parent === window || typeof window.fetch !== 'function') return;
+  const nativeFetch = window.fetch.bind(window);
+  window.fetch = async function wanghEmbeddedFetch(input, init) {
+    const response = await nativeFetch(input, init);
+    try {
+      const requestUrl = new URL(
+        input instanceof Request ? input.url : String(input),
+        window.location.href,
+      );
+      if (requestUrl.pathname.endsWith('/api/session.prompt') && response.ok) {
+        void response.clone().json().then((body) => {
+          if (body?.result?.ok !== true || body?.result?.value?.accepted !== true) return;
+          const origin = window.location.origin;
+          window.parent.postMessage({
+            type: 'wangh:dsh:prompt-accepted',
+            sessionId: window.__DSH_SESSION_ID__,
+          }, origin === 'null' ? '*' : origin);
+        }).catch(function ignorePromptBridgeBodyFailure() {});
+      }
+    } catch (_ignoredPromptBridgeUrlFailure) {
+      // Fetch semantics stay authoritative when a nonstandard input cannot be inspected.
+    }
+    return response;
+  };
+})()
+            """.strip()
+        )
     if workspace_root:
         assignments.append(
             "window.__DSH_WORKSPACE_ROOT__ = "

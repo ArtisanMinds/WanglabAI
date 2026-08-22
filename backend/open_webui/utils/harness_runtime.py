@@ -2250,6 +2250,11 @@ class HarnessRunExecutor:
                                 },
                                 {
                                     "op": "set",
+                                    "path": ["protocol"],
+                                    "value": "openai-responses",
+                                },
+                                {
+                                    "op": "set",
                                     "path": ["model"],
                                     "value": AGENT_HARNESS_SEARCH_MODEL_ID,
                                 },

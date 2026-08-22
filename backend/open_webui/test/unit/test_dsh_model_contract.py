@@ -284,6 +284,9 @@ def test_embedded_model_metadata_is_ready_before_directory_rpc(monkeypatch):
     assert "window.__DSH_MODEL_IDENTITY__" in html
     assert "window.__DSH_MODEL_DESCRIPTION__ = \"Fast coding model\"" in html
     assert "window.__DSH_MODEL_ICON_URLS__" in html
+    assert "wanghEmbeddedFetch" in html
+    assert "body?.result?.value?.accepted !== true" in html
+    assert "wangh:dsh:prompt-accepted" in html
     assert html.index("window.__DSH_MODEL_IDENTITY__") < html.index("</head>")
 
 

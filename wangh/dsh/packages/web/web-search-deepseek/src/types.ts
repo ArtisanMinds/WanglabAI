@@ -47,3 +47,33 @@ export interface AnthropicError {
   error?: { message?: string } | string
   message?: string
 }
+
+/** One source returned through the Responses search result JSON schema. */
+export interface ResponsesSearchSource {
+  url: string
+  title: string
+  snippet: string
+  publishedAt: string
+}
+
+/** JSON-schema result emitted only after the Responses model runs web search. */
+export interface ResponsesSearchDocument {
+  results: ResponsesSearchSource[]
+}
+
+/** One output item in an OpenAI Responses search call. */
+export interface ResponsesOutputItem {
+  type?: string
+  status?: string
+  content?: Array<{
+    type?: string
+    text?: string
+  }>
+}
+
+/** OpenAI Responses envelope consumed by the search provider. */
+export interface ResponsesSearchResponse {
+  status?: string
+  error?: { message?: string } | string | null
+  output?: ResponsesOutputItem[]
+}

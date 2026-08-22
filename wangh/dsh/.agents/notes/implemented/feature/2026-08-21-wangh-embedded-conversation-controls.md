@@ -10,6 +10,8 @@ WanglabHarness embeds the DSH Web conversation inside OpenWebUI, but the two pro
 
 Workspace ownership was similarly split between an OpenWebUI project selector and DSH's conversation surface. A user could not tell whether an unselected project meant no filesystem, a global folder, or a conversation folder. Opening a project control as a modal also displaced the conversation instead of behaving like a work surface. Treating each chat as a Terminal context would multiply long-lived runtime state even though WangH already isolates users and can constrain every operation by a server-owned cwd.
 
+WangH's configured New API gateway accepts native Web search through OpenAI Responses but does not preserve Anthropic `web_search_tool_result` blocks. Passing the DSH search provider's Messages request through unchanged therefore produced a successful auxiliary model response without citeable tool results, making the visible `web_search` tool fail after it had reached the provider.
+
 ## Decision
 
 ### Host-projected model directory
@@ -24,7 +26,7 @@ The initial HTML contains the selected model identity, description, exact icon, 
 
 Every chat has a workspace even when no OpenWebUI project is selected. Its default root is a server-derived opaque path below `.wangh/chats`; selecting an owned project uses that project's shared `.projects/<project-id>` root. The right-side details drawer contains the current binding, filesystem explorer, and project-management link. A normal new chat clears inherited global project selection; an explicit project-page navigation remains a one-shot intent.
 
-An empty browser route uses a short-lived DSH session id without inserting an OpenWebUI chat row. The first accepted prompt or the first successful Workspace or Terminal operation atomically inserts that row and binds the existing DSH session. Workspace opens the drawer immediately and performs an idempotent binding request in the background; Terminal waits for a valid PTY lease. After either request succeeds, the embedded frame posts a materialization event, and the parent accepts it only from the current same-origin frame before replacing the URL and refreshing the sidebar.
+An empty browser route uses a short-lived DSH session id without inserting an OpenWebUI chat row. The first accepted prompt or the first successful Workspace or Terminal operation atomically inserts that row and binds the existing DSH session. Workspace opens the drawer immediately and performs an idempotent binding request in the background; Terminal waits for a valid PTY lease. The embedded bootstrap reports a prompt only after its JSON-RPC response contains `accepted: true`; native Workspace and Terminal controls report materialization only after their Host operations succeed. The parent accepts either event only from the current same-origin frame before replacing the URL and refreshing the sidebar.
 
 Only a chat with no Agent run may change its project. One database transaction updates the OpenWebUI chat, WangH Agent session, project context snapshot, and deterministic DSH session id. After the first message, the selector is locked. Browser RPCs cannot submit an arbitrary cwd or DSH workspace id: the proxy rewrites creation and file operations to the server-computed root.
 
@@ -33,6 +35,12 @@ Only a chat with no Agent run may change its project. One database transaction u
 The header exposes separate workspace and terminal icon buttons. Opening Terminal mounts xterm in the same right-side drawer and only then requests a PTY. The server reuses the user's existing `default` runtime context, derives one deterministic PTY id from user and chat, deletes any stale instance, applies the chat-scoped cwd, and creates the replacement in that order.
 
 The browser receives only a short-lived lease plus scoped WebSocket and close paths. Closing the drawer, disconnecting the socket, unmounting the component, replacing a lease, or missing the attachment timeout deletes the PTY. Invalid creation responses also delete the just-created PTY before returning an error. A project or chat therefore changes filesystem scope without creating another long-lived Terminal context.
+
+### Native Web search relay
+
+WangH keeps DSH's native `web_search` tool and provider selection. Run setup configures the DeepSeek search provider for `openai-responses` and a run-scoped relay base. The provider sends one native Responses search request with a strict `web_search_results` JSON schema and accepts sources only when the response also contains a completed `web_search_call`. It validates HTTP(S) URLs, omits empty optional fields, deduplicates by URL, and rejects ordinary prose or malformed JSON.
+
+The run-scoped Responses route authorizes the signed search identity against the current Agent run and resolves the configured search model through the same administrator-managed, access-controlled catalog. It maps only the provider model id, forwards the native Responses request to the selected New API connection, and records auxiliary usage and billing against that search model. Conversation Responses requests retain their existing run-protocol check.
 
 ### Relationship to existing decisions
 
@@ -50,10 +58,14 @@ This integration does not supersede the advisory [LLM catalog](../architecture/2
 
 **Start the PTY with every conversation.** Rejected because most chats never use an interactive terminal. Lazy leases remove idle shells and make close/disconnect a bounded cleanup event.
 
+**Keep the Anthropic Messages search request.** Rejected because the configured gateway completes the model call without preserving `web_search_tool_result`; changing only the dated tool type yields ordinary `tool_use` blocks rather than server results.
+
+**Extract URLs from the provider's answer text.** Rejected because prose is not a search result protocol. The Responses path requires both native-search completion and a schema-valid source document, so a normal model answer cannot make the DSH tool report success.
+
 ## Verification
 
-Backend tests pin administrator-only model projection, first-tag metadata, exact effort preservation and per-user memory, deterministic workspace and terminal ids, draft materialization, atomic empty-chat binding, first-run locking, terminal cwd-before-create ordering, and cleanup after invalid creation responses. Client tests pin merged model groups, hover descriptions, image capability marks, Workspace and Terminal materialization notifications, workspace binding, terminal connection, and late-lease cleanup. Type checking, GUI tests, built Web replay, the OpenWebUI Svelte check, production builds, and an isolated candidate browser run cover the assembled surface.
+Backend tests pin administrator-only model projection, first-tag metadata, exact effort preservation and per-user memory, deterministic workspace and terminal ids, draft materialization, atomic empty-chat binding, first-run locking, terminal cwd-before-create ordering, cleanup after invalid creation responses, and the run-scoped Responses search route. Provider tests pin completed-search proof, schema validation, URL filtering, request logging, and rejection of prose. Client tests pin merged model groups, hover descriptions, image capability marks, Workspace and Terminal materialization notifications, workspace binding, terminal connection, and late-lease cleanup. Type checking, GUI tests, built Web replay, the OpenWebUI Svelte check, production builds, and an isolated candidate browser run cover the assembled surface.
 
 ## Consequences
 
-The selected model identity is stable from the first embedded paint through replies, and the selector reflects the same model roster administrators manage elsewhere in OpenWebUI. Reasoning behavior follows exact DSH capabilities while retaining each user's last valid choice. An abandoned blank page leaves no sidebar chat row and its short-lived DSH session is reaped after the configured TTL. Every materialized conversation has a clear filesystem root, project selection is explicit and immutable once execution begins, and files plus Terminal live beside Chat and Trajectory. The shared runtime keeps one user context while deterministic, leased PTYs prevent an unbounded terminal population. Short catalog caches may delay a just-saved administrator change for at most their configured few seconds; a normal reopen or forced retry then observes it.
+The selected model identity is stable from the first embedded paint through replies, and the selector reflects the same model roster administrators manage elsewhere in OpenWebUI. Reasoning behavior follows exact DSH capabilities while retaining each user's last valid choice. An abandoned blank page leaves no sidebar chat row and its short-lived DSH session is reaped after the configured TTL. Every materialized conversation has a clear filesystem root, project selection is explicit and immutable once execution begins, and files plus Terminal live beside Chat and Trajectory. The shared runtime keeps one user context while deterministic, leased PTYs prevent an unbounded terminal population. Web search again produces DSH-native tool results, at the cost of one schema-constrained auxiliary Responses model turn whose per-source provenance is weaker than a gateway that preserves native result blocks. Short catalog caches may delay a just-saved administrator change for at most their configured few seconds; a normal reopen or forced retry then observes it.

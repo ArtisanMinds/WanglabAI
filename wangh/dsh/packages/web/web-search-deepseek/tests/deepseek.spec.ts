@@ -12,8 +12,11 @@ import {
   DEEPSEEK_PROVIDER_ID,
 } from '@deepseek-ai/dsh-web-search-deepseek'
 import * as deepseekPlugin from '@deepseek-ai/dsh-web-search-deepseek'
-import { citationSnippets, mapAnthropicResponse } from '../src/provider.ts'
-import type { AnthropicResponse } from '@deepseek-ai/dsh-web-search-deepseek/src/types.ts'
+import { citationSnippets, mapAnthropicResponse, mapResponsesResponse } from '../src/provider.ts'
+import type {
+  AnthropicResponse,
+  ResponsesSearchResponse,
+} from '@deepseek-ai/dsh-web-search-deepseek/src/types.ts'
 
 /** Construct the provider over a fixed options value; production passes a live thunk. */
 import type { DeepSeekSearchProviderOptions } from '@deepseek-ai/dsh-web-search-deepseek'
@@ -23,6 +26,7 @@ const searchProvider = (options: DeepSeekSearchProviderOptions): DeepSeekSearchP
 
 const options = {
   apiKey: 'ds-key',
+  protocol: 'anthropic-messages' as const,
   baseURL: 'https://api.deepseek.test/anthropic/v1',
   model: 'deepseek-chat',
   apiVersion: '2023-06-01',
@@ -45,6 +49,39 @@ function searchResponse(): AnthropicResponse {
           { type: 'web_search_result', url: 'https://a.test', title: 'A', page_age: '2026-02-02' },
           { type: 'web_search_result', url: 'https://b.test', title: 'B' },
         ],
+      },
+    ],
+  }
+}
+
+/** A completed Responses search with schema-constrained source output. */
+function responsesSearchResponse(): ResponsesSearchResponse {
+  return {
+    status: 'completed',
+    output: [
+      { type: 'web_search_call', status: 'completed' },
+      {
+        type: 'message',
+        status: 'completed',
+        content: [{
+          type: 'output_text',
+          text: JSON.stringify({
+            results: [
+              {
+                url: 'https://a.test/news',
+                title: 'A',
+                snippet: 'excerpt A',
+                publishedAt: '2026-08-22',
+              },
+              {
+                url: 'https://b.test/news',
+                title: '',
+                snippet: '',
+                publishedAt: '',
+              },
+            ],
+          }),
+        }],
       },
     ],
   }
@@ -146,6 +183,53 @@ describe('mapAnthropicResponse', () => {
   })
 })
 
+describe('mapResponsesResponse', () => {
+  it('requires a completed search and maps the final structured document', () => {
+    expect(mapResponsesResponse(responsesSearchResponse())).toEqual({
+      sources: [
+        {
+          url: 'https://a.test/news',
+          title: 'A',
+          snippet: 'excerpt A',
+          publishedAt: '2026-08-22',
+        },
+        { url: 'https://b.test/news' },
+      ],
+      truncated: false,
+    })
+  })
+
+  it('rejects schema output when no native search completed', () => {
+    const response = responsesSearchResponse()
+    response.output = (response.output ?? []).filter(item => item.type !== 'web_search_call')
+    expect(() => mapResponsesResponse(response))
+      .toThrow(expect.objectContaining({ code: 'WEB_PROVIDER_ERROR' }))
+  })
+
+  it('rejects prose and malformed source documents', () => {
+    expect(() => mapResponsesResponse({
+      output: [
+        { type: 'web_search_call', status: 'completed' },
+        { type: 'message', content: [{ type: 'output_text', text: 'https://prose.test' }] },
+      ],
+    })).toThrow('no valid web_search_results document')
+    expect(() => mapResponsesResponse({
+      output: [
+        { type: 'web_search_call', status: 'completed' },
+        {
+          type: 'message',
+          content: [{
+            type: 'output_text',
+            text: JSON.stringify({
+              results: [{ url: 'file:///etc/passwd', title: '', snippet: '', publishedAt: '' }],
+            }),
+          }],
+        },
+      ],
+    })).toThrow('no valid HTTP search sources')
+  })
+})
+
 describe('DeepSeekSearchProvider availability', () => {
   it('is unavailable without a key', () => {
     expect(searchProvider({ ...options, apiKey: '' }).available()).toBe(false)
@@ -192,6 +276,66 @@ describe('DeepSeekSearchProvider request mapping', () => {
       apiVersion: '2023-06-01',
       body,
     })
+    expect(recordRequest.mock.invocationCallOrder[0]).toBeLessThan(fetchMock.mock.invocationCallOrder[0] ?? 0)
+  })
+
+  it('records and posts the same Responses request with native search and structured output', async () => {
+    const fetchMock = vi.fn(async () => jsonResponse(responsesSearchResponse()))
+    const recordRequest = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    await searchProvider({
+      ...options,
+      protocol: 'openai-responses',
+      baseURL: 'https://api.deepseek.test/v1',
+      recordRequest,
+    }).search({ query: 'latest news', maxResults: 2 })
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
+    expect(url).toBe('https://api.deepseek.test/v1/responses')
+    expect(init).toMatchObject({ method: 'POST', redirect: 'error' })
+    const headers = init.headers as Record<string, string>
+    expect(headers['x-api-key']).toBe('ds-key')
+    expect(headers['authorization']).toBe('Bearer ds-key')
+    expect(headers['anthropic-version']).toBeUndefined()
+    const body = {
+      model: 'deepseek-chat',
+      instructions: 'Call web_search exactly once, then return only JSON matching the schema. Never use Markdown fences.',
+      input: 'Find current web sources for this query: latest news\nReturn up to 2 sources.',
+      tools: [{ type: 'web_search' }],
+      max_tool_calls: 5,
+      max_output_tokens: 4096,
+      text: {
+        format: {
+          type: 'json_schema',
+          name: 'web_search_results',
+          strict: true,
+          schema: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              results: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  additionalProperties: false,
+                  properties: {
+                    url: { type: 'string' },
+                    title: { type: 'string' },
+                    snippet: { type: 'string' },
+                    publishedAt: { type: 'string' },
+                  },
+                  required: ['url', 'title', 'snippet', 'publishedAt'],
+                },
+              },
+            },
+            required: ['results'],
+          },
+        },
+      },
+      store: false,
+    }
+    expect(JSON.parse(init.body as string)).toEqual(body)
+    expect(recordRequest).toHaveBeenCalledOnce()
+    expect(recordRequest).toHaveBeenCalledWith({ endpoint: url, body })
     expect(recordRequest.mock.invocationCallOrder[0]).toBeLessThan(fetchMock.mock.invocationCallOrder[0] ?? 0)
   })
 

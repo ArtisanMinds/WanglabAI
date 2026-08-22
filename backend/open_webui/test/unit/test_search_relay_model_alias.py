@@ -1,3 +1,4 @@
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -260,3 +261,89 @@ async def test_anthropic_upstream_rejects_non_anthropic_connection(monkeypatch):
 
     assert raised.value.status_code == 400
     assert "non-Anthropic" in str(raised.value.detail)
+
+
+@pytest.mark.asyncio
+async def test_search_responses_relay_uses_authorized_search_connection(monkeypatch):
+    run = SimpleNamespace(id="run-search", model_id="conversation-model")
+    model = {"id": "Deepseek v4 flash"}
+    user = _user()
+    request = SimpleNamespace(headers={}, state=SimpleNamespace(metadata={}))
+    observed = {}
+
+    async def resolve_run(*_args, **kwargs):
+        observed["resolve"] = kwargs
+        return run, model, False
+
+    async def anthropic_upstream(_request, model_id, *, model):
+        observed["upstream"] = (model_id, model)
+        return (
+            "https://provider.test/v1",
+            "provider-key",
+            {"api_type": "anthropic"},
+            "deepseek-v4-flash",
+        )
+
+    class FakeResponse:
+        status = 200
+        headers = {"Content-Type": "application/json"}
+
+        async def read(self):
+            return json.dumps(
+                {
+                    "id": "response-search",
+                    "output": [],
+                    "usage": {"input_tokens": 1, "output_tokens": 1},
+                }
+            ).encode()
+
+        def close(self):
+            observed["closed"] = True
+
+    class FakeSession:
+        async def post(self, url, **kwargs):
+            observed["post"] = (url, kwargs)
+            return FakeResponse()
+
+    async def async_value(value):
+        return value
+
+    async def record_usage(**kwargs):
+        observed["billing"] = kwargs
+
+    monkeypatch.setattr(agents_router, "_relay_run_and_model", resolve_run)
+    monkeypatch.setattr(agents_router, "_anthropic_upstream", anthropic_upstream)
+    monkeypatch.setattr(
+        agents_router,
+        "_responses_upstream",
+        lambda *_args, **_kwargs: pytest.fail("conversation Responses route was used"),
+    )
+    monkeypatch.setattr(
+        agents_router,
+        "get_headers_and_cookies",
+        lambda *_args, **_kwargs: async_value(({}, {})),
+    )
+    monkeypatch.setattr(
+        agents_router,
+        "_get_relay_http_session",
+        lambda: async_value(FakeSession()),
+    )
+    monkeypatch.setattr(agents_router, "_record_relay_usage", record_usage)
+
+    response = await agents_router._harness_openai_responses_relay(
+        request,
+        {"model": "deepseek-v4-flash", "input": "query", "store": False},
+        None,
+        user,
+        search_run_id="run-search",
+    )
+
+    assert response.status_code == 200
+    assert observed["resolve"]["allow_search_model"] is True
+    assert observed["resolve"]["search_run_id"] == "run-search"
+    assert observed["upstream"] == ("Deepseek v4 flash", model)
+    post_url, post_kwargs = observed["post"]
+    assert post_url == "https://provider.test/v1/responses"
+    assert post_kwargs["json"]["model"] == "deepseek-v4-flash"
+    assert observed["billing"]["credit_model_id"] == "Deepseek v4 flash"
+    assert observed["closed"] is True

@@ -1,7 +1,7 @@
 /**
- * Register a DeepSeek-backed provider in `ctx.web`. It calls the Anthropic-compatible Messages API
- * with native `web_search_20250305`. The provider reuses `DEEPSEEK_API_KEY` but not
- * `DEEPSEEK_BASE_URL`, because search and chat-completions use different bases.
+ * Register a DeepSeek-backed provider in `ctx.web`. It supports native search
+ * through Anthropic-compatible Messages or OpenAI Responses. The provider
+ * reuses `DEEPSEEK_API_KEY` but not the chat-completions endpoint setting.
  * @module @deepseek-ai/dsh-web-search-deepseek
  */
 
@@ -21,8 +21,9 @@ import {
   DEEPSEEK_DEFAULT_MAX_TOKENS,
   DEEPSEEK_DEFAULT_MAX_USES,
   DEEPSEEK_DEFAULT_MODEL,
+  DEEPSEEK_DEFAULT_PROTOCOL,
 } from './provider.ts'
-import type { DeepSeekSearchProviderOptions } from './provider.ts'
+import type { DeepSeekSearchProtocol, DeepSeekSearchProviderOptions } from './provider.ts'
 
 export {
   DeepSeekSearchProvider,
@@ -31,9 +32,14 @@ export {
   DEEPSEEK_DEFAULT_MAX_TOKENS,
   DEEPSEEK_DEFAULT_MAX_USES,
   DEEPSEEK_DEFAULT_MODEL,
+  DEEPSEEK_DEFAULT_PROTOCOL,
   DEEPSEEK_PROVIDER_ID,
 } from './provider.ts'
-export type { DeepSeekSearchLlmRequest, DeepSeekSearchProviderOptions } from './provider.ts'
+export type {
+  DeepSeekSearchLlmRequest,
+  DeepSeekSearchProtocol,
+  DeepSeekSearchProviderOptions,
+} from './provider.ts'
 
 /** Cordis plugin name used by loader diagnostics. */
 export const name = 'web-search-deepseek'
@@ -51,9 +57,11 @@ export interface Config {
   apiKey?: string
   /** Credential reference resolved for each search; defaults to `DEEPSEEK_API_KEY`. */
   apiKeyEnv?: string
-  /** Anthropic-compatible endpoint base; `/messages` is appended. */
+  /** Endpoint base; `/messages` or `/responses` is appended by {@link protocol}. */
   baseURL?: string
-  /** Anthropic-format model name. Defaults to `deepseek-v4-flash`. */
+  /** Provider wire protocol. Defaults to Anthropic Messages. */
+  protocol?: DeepSeekSearchProtocol
+  /** Provider model name. Defaults to `deepseek-v4-flash`. */
   model?: string
   /** `anthropic-version` header value. Defaults to `2023-06-01`. */
   apiVersion?: string
@@ -70,6 +78,7 @@ export const Config: z<Config> = z.object({
   // renders the resolved section, so a default the schema does not carry reads
   // there as no value at all.
   baseURL: z.string(),
+  protocol: z.union(['anthropic-messages', 'openai-responses'] as const).default(DEEPSEEK_DEFAULT_PROTOCOL),
   model: z.string().default(DEEPSEEK_DEFAULT_MODEL),
   apiVersion: z.string().default(DEEPSEEK_DEFAULT_API_VERSION),
   maxTokens: z.number().step(1).min(1).default(DEEPSEEK_DEFAULT_MAX_TOKENS),
@@ -131,6 +140,7 @@ function resolveOptions(ctx: Context, config: Config): DeepSeekSearchProviderOpt
       return ambient !== undefined && ambient.value.length > 0 ? ambient.value : undefined
     },
     apiKeyEnv,
+    protocol: config.protocol ?? DEEPSEEK_DEFAULT_PROTOCOL,
     baseURL: runId === undefined
       ? configuredBaseURL
       : `${configuredBaseURL.replace(/\/$/, '')}/runs/${encodeURIComponent(runId)}`,

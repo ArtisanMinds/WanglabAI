@@ -448,7 +448,7 @@ index 49ce4b8691..7f8d730730 100644
  
 diff --git a/.agents/notes/implemented/feature/2026-08-21-wangh-embedded-conversation-controls.i18n.yaml b/.agents/notes/implemented/feature/2026-08-21-wangh-embedded-conversation-controls.i18n.yaml
 new file mode 100644
-index 0000000000..665d30b95b
+index 0000000000..f089e181b6
 --- /dev/null
 +++ b/.agents/notes/implemented/feature/2026-08-21-wangh-embedded-conversation-controls.i18n.yaml
 @@ -0,0 +1,6 @@
@@ -456,14 +456,14 @@ index 0000000000..665d30b95b
 +# side as of the last confirmed-consistent state. Both languages carry equal authority;
 +# after editing either side, bring the other along and re-record with:
 +#   pnpm run verify-translation-pairing --write .agents/notes/implemented/feature/2026-08-21-wangh-embedded-conversation-controls.md
-+2026-08-21-wangh-embedded-conversation-controls.md: 4595740134d0e1e60bc348d26ffefb6158042886
-+2026-08-21-wangh-embedded-conversation-controls.zh.md: 70e93e4f4e8e0cfa2b92620d7d778709b636758f
++2026-08-21-wangh-embedded-conversation-controls.md: 181c34629fb54f82ca80494e78854c4f266374b2
++2026-08-21-wangh-embedded-conversation-controls.zh.md: 5e037cfd0fa3b4512613f5d56d6520a2f0eef83c
 diff --git a/.agents/notes/implemented/feature/2026-08-21-wangh-embedded-conversation-controls.md b/.agents/notes/implemented/feature/2026-08-21-wangh-embedded-conversation-controls.md
 new file mode 100644
-index 0000000000..4595740134
+index 0000000000..181c34629f
 --- /dev/null
 +++ b/.agents/notes/implemented/feature/2026-08-21-wangh-embedded-conversation-controls.md
-@@ -0,0 +1,57 @@
+@@ -0,0 +1,71 @@
 +# Agent Note: WangH embedded conversation controls
 +
 +Status: implemented
@@ -475,6 +475,8 @@ index 0000000000..4595740134
 +WanglabHarness embeds the DSH Web conversation inside OpenWebUI, but the two products previously initialized and owned overlapping model, workspace, and terminal controls. The browser could briefly render OpenAI, WangH, and DSH fallback identities before the selected model arrived. The model selector could expose native DSH or database-discovered rows that an OpenWebUI administrator had not enabled, repeat one administrator tag for every model, and present a guessed reasoning level that the exact adapter did not support.
 +
 +Workspace ownership was similarly split between an OpenWebUI project selector and DSH's conversation surface. A user could not tell whether an unselected project meant no filesystem, a global folder, or a conversation folder. Opening a project control as a modal also displaced the conversation instead of behaving like a work surface. Treating each chat as a Terminal context would multiply long-lived runtime state even though WangH already isolates users and can constrain every operation by a server-owned cwd.
++
++WangH's configured New API gateway accepts native Web search through OpenAI Responses but does not preserve Anthropic `web_search_tool_result` blocks. Passing the DSH search provider's Messages request through unchanged therefore produced a successful auxiliary model response without citeable tool results, making the visible `web_search` tool fail after it had reached the provider.
 +
 +## Decision
 +
@@ -490,6 +492,8 @@ index 0000000000..4595740134
 +
 +Every chat has a workspace even when no OpenWebUI project is selected. Its default root is a server-derived opaque path below `.wangh/chats`; selecting an owned project uses that project's shared `.projects/<project-id>` root. The right-side details drawer contains the current binding, filesystem explorer, and project-management link. A normal new chat clears inherited global project selection; an explicit project-page navigation remains a one-shot intent.
 +
++An empty browser route uses a short-lived DSH session id without inserting an OpenWebUI chat row. The first accepted prompt or the first successful Workspace or Terminal operation atomically inserts that row and binds the existing DSH session. Workspace opens the drawer immediately and performs an idempotent binding request in the background; Terminal waits for a valid PTY lease. The embedded bootstrap reports a prompt only after its JSON-RPC response contains `accepted: true`; native Workspace and Terminal controls report materialization only after their Host operations succeed. The parent accepts either event only from the current same-origin frame before replacing the URL and refreshing the sidebar.
++
 +Only a chat with no Agent run may change its project. One database transaction updates the OpenWebUI chat, WangH Agent session, project context snapshot, and deterministic DSH session id. After the first message, the selector is locked. Browser RPCs cannot submit an arbitrary cwd or DSH workspace id: the proxy rewrites creation and file operations to the server-computed root.
 +
 +### Lazy leased terminal
@@ -497,6 +501,12 @@ index 0000000000..4595740134
 +The header exposes separate workspace and terminal icon buttons. Opening Terminal mounts xterm in the same right-side drawer and only then requests a PTY. The server reuses the user's existing `default` runtime context, derives one deterministic PTY id from user and chat, deletes any stale instance, applies the chat-scoped cwd, and creates the replacement in that order.
 +
 +The browser receives only a short-lived lease plus scoped WebSocket and close paths. Closing the drawer, disconnecting the socket, unmounting the component, replacing a lease, or missing the attachment timeout deletes the PTY. Invalid creation responses also delete the just-created PTY before returning an error. A project or chat therefore changes filesystem scope without creating another long-lived Terminal context.
++
++### Native Web search relay
++
++WangH keeps DSH's native `web_search` tool and provider selection. Run setup configures the DeepSeek search provider for `openai-responses` and a run-scoped relay base. The provider sends one native Responses search request with a strict `web_search_results` JSON schema and accepts sources only when the response also contains a completed `web_search_call`. It validates HTTP(S) URLs, omits empty optional fields, deduplicates by URL, and rejects ordinary prose or malformed JSON.
++
++The run-scoped Responses route authorizes the signed search identity against the current Agent run and resolves the configured search model through the same administrator-managed, access-controlled catalog. It maps only the provider model id, forwards the native Responses request to the selected New API connection, and records auxiliary usage and billing against that search model. Conversation Responses requests retain their existing run-protocol check.
 +
 +### Relationship to existing decisions
 +
@@ -514,19 +524,23 @@ index 0000000000..4595740134
 +
 +**Start the PTY with every conversation.** Rejected because most chats never use an interactive terminal. Lazy leases remove idle shells and make close/disconnect a bounded cleanup event.
 +
++**Keep the Anthropic Messages search request.** Rejected because the configured gateway completes the model call without preserving `web_search_tool_result`; changing only the dated tool type yields ordinary `tool_use` blocks rather than server results.
++
++**Extract URLs from the provider's answer text.** Rejected because prose is not a search result protocol. The Responses path requires both native-search completion and a schema-valid source document, so a normal model answer cannot make the DSH tool report success.
++
 +## Verification
 +
-+Backend tests pin administrator-only model projection, first-tag metadata, exact effort preservation and per-user memory, deterministic workspace and terminal ids, atomic empty-chat binding, first-run locking, terminal cwd-before-create ordering, and cleanup after invalid creation responses. Client tests pin merged model groups, hover descriptions, image capability marks, workspace binding, terminal connection, and late-lease cleanup. Type checking, GUI tests, built Web replay, the OpenWebUI Svelte check, production builds, and an isolated candidate browser run cover the assembled surface.
++Backend tests pin administrator-only model projection, first-tag metadata, exact effort preservation and per-user memory, deterministic workspace and terminal ids, draft materialization, atomic empty-chat binding, first-run locking, terminal cwd-before-create ordering, cleanup after invalid creation responses, and the run-scoped Responses search route. Provider tests pin completed-search proof, schema validation, URL filtering, request logging, and rejection of prose. Client tests pin merged model groups, hover descriptions, image capability marks, Workspace and Terminal materialization notifications, workspace binding, terminal connection, and late-lease cleanup. Type checking, GUI tests, built Web replay, the OpenWebUI Svelte check, production builds, and an isolated candidate browser run cover the assembled surface.
 +
 +## Consequences
 +
-+The selected model identity is stable from the first embedded paint through replies, and the selector reflects the same model roster administrators manage elsewhere in OpenWebUI. Reasoning behavior follows exact DSH capabilities while retaining each user's last valid choice. Every conversation has a clear filesystem root, project selection is explicit and immutable once execution begins, and files plus Terminal live beside Chat and Trajectory. The shared runtime keeps one user context while deterministic, leased PTYs prevent an unbounded terminal population. Short catalog caches may delay a just-saved administrator change for at most their configured few seconds; a normal reopen or forced retry then observes it.
++The selected model identity is stable from the first embedded paint through replies, and the selector reflects the same model roster administrators manage elsewhere in OpenWebUI. Reasoning behavior follows exact DSH capabilities while retaining each user's last valid choice. An abandoned blank page leaves no sidebar chat row and its short-lived DSH session is reaped after the configured TTL. Every materialized conversation has a clear filesystem root, project selection is explicit and immutable once execution begins, and files plus Terminal live beside Chat and Trajectory. The shared runtime keeps one user context while deterministic, leased PTYs prevent an unbounded terminal population. Web search again produces DSH-native tool results, at the cost of one schema-constrained auxiliary Responses model turn whose per-source provenance is weaker than a gateway that preserves native result blocks. Short catalog caches may delay a just-saved administrator change for at most their configured few seconds; a normal reopen or forced retry then observes it.
 diff --git a/.agents/notes/implemented/feature/2026-08-21-wangh-embedded-conversation-controls.zh.md b/.agents/notes/implemented/feature/2026-08-21-wangh-embedded-conversation-controls.zh.md
 new file mode 100644
-index 0000000000..70e93e4f4e
+index 0000000000..5e037cfd0f
 --- /dev/null
 +++ b/.agents/notes/implemented/feature/2026-08-21-wangh-embedded-conversation-controls.zh.md
-@@ -0,0 +1,57 @@
+@@ -0,0 +1,71 @@
 +# Agent Note: WangH 嵌入式对话控件
 +
 +Status: implemented
@@ -538,6 +552,8 @@ index 0000000000..70e93e4f4e
 +WanglabHarness 将 DSH Web 对话嵌入 OpenWebUI，但两个产品此前同时初始化并管理相互重叠的模型、workspace 和 Terminal 控件。浏览器可能在选定模型到达前依次短暂显示 OpenAI、WangH 与 DSH 兜底标识。模型选择器可能暴露 OpenWebUI 管理员未启用的 DSH 原生模型或数据库发现模型，为每个模型重复显示同一个管理员标签，并展示精确适配器不支持的猜测推理等级。
 +
 +workspace 所有权也分散在 OpenWebUI 项目选择器与 DSH 对话界面之间。用户无法判断未选择项目表示没有文件系统、全局文件夹还是对话文件夹。以模态框打开项目控件还会取代对话，而不是作为工作界面存在。把每个 chat 都视作一个 Terminal context 会增加长期运行状态，尽管 WangH 已经隔离用户，并能通过服务端管理的 cwd 严格限制每项操作。
++
++WangH 配置的 New API 网关通过 OpenAI Responses 接受原生 Web 搜索，但不会保留 Anthropic `web_search_tool_result` 块。原样转发 DSH 搜索提供方的 Messages 请求会得到成功的辅助模型响应，却没有可引用的工具结果，因此可见的 `web_search` 工具在到达提供方后仍会失败。
 +
 +## 决策
 +
@@ -553,6 +569,8 @@ index 0000000000..70e93e4f4e
 +
 +即使没有选择 OpenWebUI 项目，每个 chat 也有 workspace。默认根目录是服务端生成的 `.wangh/chats` 下不透明路径；选择自有项目后则使用该项目共享的 `.projects/<project-id>` 根目录。右侧详情抽屉包含当前绑定、文件系统浏览器和项目管理链接。普通新 chat 会清除继承的全局项目选择；从项目页明确导航仍保留为一次性意图。
 +
++空白浏览器路由使用一个短期 DSH session id，不插入 OpenWebUI chat 记录。第一条被接受的 prompt，或第一次成功的 Workspace 或 Terminal 操作，会原子插入该记录并绑定已有 DSH session。Workspace 立即打开抽屉，并在后台执行幂等绑定请求；Terminal 则等待有效 PTY 租约。嵌入 bootstrap 只会在 prompt 的 JSON-RPC 响应包含 `accepted: true` 后报告成功；原生 Workspace 与 Terminal 控件只会在各自 Host 操作成功后报告物化。父页面仅接受来自当前同源 frame 的这两类事件，随后替换 URL 并刷新侧栏。
++
 +只有尚无 Agent run 的 chat 可以更换项目。一个数据库事务同时更新 OpenWebUI chat、WangH Agent session、项目上下文快照和确定性 DSH session id。第一条消息之后，选择器会锁定。浏览器 RPC 不能提交任意 cwd 或 DSH workspace id：代理会把创建和文件操作重写到服务端计算的根目录。
 +
 +### 按需租约 Terminal
@@ -560,6 +578,12 @@ index 0000000000..70e93e4f4e
 +顶部栏分别提供 workspace 和 Terminal 图标按钮。打开 Terminal 时，xterm 在同一个右侧抽屉中挂载，随后才请求 PTY。服务端复用用户现有的 `default` 运行时 context，根据用户与 chat 推导一个确定性 PTY id，依次删除任何陈旧实例、应用 chat 范围 cwd，再创建替代实例。
 +
 +浏览器只接收短期租约以及限定范围的 WebSocket 和关闭路径。关闭抽屉、socket 断开、组件卸载、替换租约或超过连接超时都会删除 PTY。创建响应无效时，也会先删除刚创建的 PTY 再返回错误。因此，项目或 chat 只改变文件系统范围，不会创建另一个长期 Terminal context。
++
++### 原生 Web 搜索中继
++
++WangH 保留 DSH 原生 `web_search` 工具与提供方选择。run 初始化会把 DeepSeek 搜索提供方配置为 `openai-responses`，并写入 run 范围的中继基址。提供方通过严格的 `web_search_results` JSON Schema 发送一次原生 Responses 搜索请求，并且只在响应同时包含已完成的 `web_search_call` 时接受来源。它会验证 HTTP(S) URL、省略空的可选字段、按 URL 去重，并拒绝普通正文或格式错误的 JSON。
++
++run 范围的 Responses 路由会根据当前 Agent run 校验已签名的搜索身份，并通过同一个由管理员管理且经过访问控制的目录解析搜索模型。它只映射提供方模型 id，把原生 Responses 请求转发到选定的 New API 连接，并按该搜索模型记录辅助用量和计费。会话 Responses 请求仍保留原有的 run 协议校验。
 +
 +### 与现有决策的关系
 +
@@ -577,13 +601,17 @@ index 0000000000..70e93e4f4e
 +
 +**随每个对话启动 PTY。** 已否决，因为多数 chat 永远不使用交互式 Terminal。按需租约会移除空闲 shell，并使关闭或断开成为有界清理事件。
 +
++**保留 Anthropic Messages 搜索请求。** 已否决，因为已配置网关会完成模型调用，却不保留 `web_search_tool_result`；仅修改带日期的工具类型只会得到普通 `tool_use` 块，而不是服务器结果。
++
++**从提供方答案正文提取 URL。** 已否决，因为普通正文不是搜索结果协议。Responses 路径同时要求原生搜索已完成且来源文档通过 schema 验证，因此普通模型答案无法让 DSH 工具报告成功。
++
 +## 验证
 +
-+后端测试固定管理员专属模型投影、首标签元数据、精确等级保留与按用户记忆、确定性 workspace 和 Terminal id、空 chat 原子绑定、首个 run 后锁定、Terminal 先设置 cwd 再创建的顺序，以及无效创建响应后的清理。客户端测试固定合并模型分组、悬浮简介、图片能力标识、workspace 绑定、Terminal 连接和延迟租约清理。类型检查、GUI 测试、构建后 Web 回放、OpenWebUI Svelte 检查、生产构建和独立候选浏览器运行覆盖组合后的界面。
++后端测试固定管理员专属模型投影、首标签元数据、精确等级保留与按用户记忆、确定性 workspace 和 Terminal id、草稿物化、空 chat 原子绑定、首个 run 后锁定、Terminal 先设置 cwd 再创建的顺序、无效创建响应后的清理，以及 run 范围的 Responses 搜索路由。提供方测试固定搜索完成证明、schema 验证、URL 过滤、请求日志和拒绝普通正文。客户端测试固定合并模型分组、悬浮简介、图片能力标识、Workspace 与 Terminal 物化通知、workspace 绑定、Terminal 连接和延迟租约清理。类型检查、GUI 测试、构建后 Web 回放、OpenWebUI Svelte 检查、生产构建和独立候选浏览器运行覆盖组合后的界面。
 +
 +## 后果
 +
-+从首次嵌入绘制到模型回复，选定模型身份保持稳定；选择器反映管理员在 OpenWebUI 其他位置管理的同一模型名册。推理行为遵循精确 DSH 能力，同时保留每个用户最后一次有效选择。每个对话都有清晰的文件系统根目录，项目选择是显式的，并在执行开始后不可变；文件和 Terminal 与 Chat、Trajectory 并列存在。共享运行时维持一个用户 context，而确定性租约 PTY 防止 Terminal 数量无限增长。短时目录缓存可能让刚保存的管理员变更最多延迟配置的数秒；正常重新打开或强制重试随后会读取变更。
++从首次嵌入绘制到模型回复，选定模型身份保持稳定；选择器反映管理员在 OpenWebUI 其他位置管理的同一模型名册。推理行为遵循精确 DSH 能力，同时保留每个用户最后一次有效选择。放弃的空白页面不会留下侧栏 chat 记录，其短期 DSH session 会在配置的 TTL 后被清理。每个已物化对话都有清晰的文件系统根目录，项目选择是显式的，并在执行开始后不可变；文件和 Terminal 与 Chat、Trajectory 并列存在。共享运行时维持一个用户 context，而确定性租约 PTY 防止 Terminal 数量无限增长。Web 搜索会重新生成 DSH 原生工具结果，其代价是增加一次受 schema 约束的辅助 Responses 模型轮次；与能保留原生结果块的网关相比，每条来源的溯源强度较弱。短时目录缓存可能让刚保存的管理员变更最多延迟配置的数秒；正常重新打开或强制重试随后会读取变更。
 diff --git a/THIRD_PARTY_NOTICES.md b/THIRD_PARTY_NOTICES.md
 index 295eb1868f..fcb8123642 100644
 --- a/THIRD_PARTY_NOTICES.md
@@ -3188,10 +3216,10 @@ index cbac0d4880..4b78a02761 100644
    - img
    - img
 diff --git a/apps/web/tests/snapshots/web-search-round/ui.expected.md b/apps/web/tests/snapshots/web-search-round/ui.expected.md
-index c92014e916..098fc1d77d 100644
+index c92014e916..d0a11ddaaa 100644
 --- a/apps/web/tests/snapshots/web-search-round/ui.expected.md
 +++ b/apps/web/tests/snapshots/web-search-round/ui.expected.md
-@@ -2,7 +2,7 @@
+@@ -2,20 +2,24 @@
    - navigation "Session hierarchy":
      - button "Use web_search once with queries" [disabled]
    - img
@@ -3200,7 +3228,13 @@ index c92014e916..098fc1d77d 100644
    - button "Session log":
      - text: Session log
      - img
-@@ -12,10 +12,10 @@
++  - button "Open workspace panel":
++    - img
++  - button "Open terminal":
++    - img
+   - tablist:
+     - tab "Chat" [selected]
+     - tab "Trajectory"
  - text: Use web_search once with queries ["DeepSeek Harness snapshot search","DeepSeek Harness multi-query search"]. Then reply exactly SEARCH_DONE and stop. {{clock}}
  - button "Copy":
    - img
@@ -3344,7 +3378,7 @@ index 21913181bf..f53e3fef6f 100644
      await dialog.getByRole('button', { name: 'Open', exact: true }).click()
      await dialog.waitFor({ state: 'hidden', timeout: 10_000 })
 diff --git a/docs/config-catalog.i18n.yaml b/docs/config-catalog.i18n.yaml
-index d9fa142513..5e9d169896 100644
+index d9fa142513..df0c709793 100644
 --- a/docs/config-catalog.i18n.yaml
 +++ b/docs/config-catalog.i18n.yaml
 @@ -2,5 +2,5 @@
@@ -3353,10 +3387,10 @@ index d9fa142513..5e9d169896 100644
  #   pnpm run verify-translation-pairing --write docs/config-catalog.md
 -config-catalog.md: 867ddd5ad8351a5cd25af92727466960c55c649a
 -config-catalog.zh.md: 66fe15ee31018f3df95e62e69fe539cdd7570add
-+config-catalog.md: 743269f0317759620af7366dcecb3e6ae41cc7d7
-+config-catalog.zh.md: e181efb529c49164aabab32814e7254355470129
++config-catalog.md: 49de39eb35ce686325e607c36488f313ec645a3c
++config-catalog.zh.md: 11168edb8a3fce85f8be40780e9eee4bbb516eb5
 diff --git a/docs/config-catalog.md b/docs/config-catalog.md
-index 867ddd5ad8..743269f031 100644
+index 867ddd5ad8..49de39eb35 100644
 --- a/docs/config-catalog.md
 +++ b/docs/config-catalog.md
 @@ -290,7 +290,7 @@ export interface GoalConfig {
@@ -3461,16 +3495,35 @@ index 867ddd5ad8..743269f031 100644
  <a id="deepseek-aidsh-terminal-bash"></a>
  
  ## `@deepseek-ai/dsh-terminal-bash`
-@@ -3104,7 +3097,7 @@ export interface Config {
+@@ -3091,9 +3084,11 @@ export interface Config {
+   apiKey?: string
+   /** Credential reference resolved for each search; defaults to `DEEPSEEK_API_KEY`. */
+   apiKeyEnv?: string
+-  /** Anthropic-compatible endpoint base; `/messages` is appended. */
++  /** Endpoint base; `/messages` or `/responses` is appended by {@link protocol}. */
+   baseURL?: string
+-  /** Anthropic-format model name. Defaults to `deepseek-v4-flash`. */
++  /** Provider wire protocol. Defaults to Anthropic Messages. */
++  protocol?: DeepSeekSearchProtocol
++  /** Provider model name. Defaults to `deepseek-v4-flash`. */
+   model?: string
+   /** `anthropic-version` header value. Defaults to `2023-06-01`. */
+   apiVersion?: string
+@@ -3102,9 +3097,12 @@ export interface Config {
+   /** Maximum `web_search` server-tool uses per request. Defaults to 5. */
+   maxUses?: number
  }
++
++/** Search wire protocols implemented by this provider. */
++export type DeepSeekSearchProtocol = 'anthropic-messages' | 'openai-responses'
  ```
  
 -Source: [`packages/web/web-search-deepseek/src/index.ts:46`](../packages/web/web-search-deepseek/src/index.ts)
-+Source: [`packages/web/web-search-deepseek/src/index.ts:49`](../packages/web/web-search-deepseek/src/index.ts)
++Source: [`packages/web/web-search-deepseek/src/index.ts:55`](../packages/web/web-search-deepseek/src/index.ts)
  
  <a id="deepseek-aidsh-web-search-exa"></a>
  
-@@ -3184,6 +3177,33 @@ export interface Config {
+@@ -3184,6 +3182,33 @@ export interface Config {
  
  Source: [`packages/workflow/workflow-worker-thread/src/index.ts:32`](../packages/workflow/workflow-worker-thread/src/index.ts)
  
@@ -3505,7 +3558,7 @@ index 867ddd5ad8..743269f031 100644
  
  These load from a `cordis.yml` entry with no `config:` block; they declare no configuration API.
 diff --git a/docs/config-catalog.zh.md b/docs/config-catalog.zh.md
-index 66fe15ee31..e181efb529 100644
+index 66fe15ee31..11168edb8a 100644
 --- a/docs/config-catalog.zh.md
 +++ b/docs/config-catalog.zh.md
 @@ -292,7 +292,7 @@ export interface GoalConfig {
@@ -3610,16 +3663,35 @@ index 66fe15ee31..e181efb529 100644
  <a id="deepseek-aidsh-terminal-bash"></a>
  
  ## `@deepseek-ai/dsh-terminal-bash`
-@@ -3106,7 +3099,7 @@ export interface Config {
+@@ -3093,9 +3086,11 @@ export interface Config {
+   apiKey?: string
+   /** Credential reference resolved for each search; defaults to `DEEPSEEK_API_KEY`. */
+   apiKeyEnv?: string
+-  /** Anthropic-compatible endpoint base; `/messages` is appended. */
++  /** Endpoint base; `/messages` or `/responses` is appended by {@link protocol}. */
+   baseURL?: string
+-  /** Anthropic-format model name. Defaults to `deepseek-v4-flash`. */
++  /** Provider wire protocol. Defaults to Anthropic Messages. */
++  protocol?: DeepSeekSearchProtocol
++  /** Provider model name. Defaults to `deepseek-v4-flash`. */
+   model?: string
+   /** `anthropic-version` header value. Defaults to `2023-06-01`. */
+   apiVersion?: string
+@@ -3104,9 +3099,12 @@ export interface Config {
+   /** Maximum `web_search` server-tool uses per request. Defaults to 5. */
+   maxUses?: number
  }
++
++/** Search wire protocols implemented by this provider. */
++export type DeepSeekSearchProtocol = 'anthropic-messages' | 'openai-responses'
  ```
  
 -来源：[`packages/web/web-search-deepseek/src/index.ts:46`](../packages/web/web-search-deepseek/src/index.ts)
-+来源：[`packages/web/web-search-deepseek/src/index.ts:49`](../packages/web/web-search-deepseek/src/index.ts)
++来源：[`packages/web/web-search-deepseek/src/index.ts:55`](../packages/web/web-search-deepseek/src/index.ts)
  
  <a id="deepseek-aidsh-web-search-exa"></a>
  
-@@ -3186,6 +3179,33 @@ export interface Config {
+@@ -3186,6 +3184,33 @@ export interface Config {
  
  来源：[`packages/workflow/workflow-worker-thread/src/index.ts:32`](../packages/workflow/workflow-worker-thread/src/index.ts)
  
@@ -8726,7 +8798,7 @@ index ee5275b9b7..d0b29b5d0d 100644
    })
  })
 diff --git a/packages/client/ui-conversation/README.i18n.yaml b/packages/client/ui-conversation/README.i18n.yaml
-index 8131af3495..0b921817f2 100644
+index 8131af3495..17224761d9 100644
 --- a/packages/client/ui-conversation/README.i18n.yaml
 +++ b/packages/client/ui-conversation/README.i18n.yaml
 @@ -2,5 +2,5 @@
@@ -8735,22 +8807,24 @@ index 8131af3495..0b921817f2 100644
  #   pnpm run verify-translation-pairing --write packages/client/ui-conversation/README.md
 -README.md: dae46f4398dcbb6dcd50c0d7bdfac13be14d5dc2
 -README.zh.md: 0b7af0b42eee060f7c827cdc9e06bc07b7bcc4ef
-+README.md: 984a3dd0b163a0400356edbe1621fbce8cc83d0b
-+README.zh.md: 010e71b7d4e64964ff0bbe5f0b89aa9e24ece56a
++README.md: fd2e11d4e4f91dc6a516c3662369f1be7cb12244
++README.zh.md: 9c5759294482b0979922dd503886a178e06b1b0f
 diff --git a/packages/client/ui-conversation/README.md b/packages/client/ui-conversation/README.md
-index dae46f4398..984a3dd0b1 100644
+index dae46f4398..fd2e11d4e4 100644
 --- a/packages/client/ui-conversation/README.md
 +++ b/packages/client/ui-conversation/README.md
-@@ -22,7 +22,7 @@ Logged non-user messages render as a default-collapsed disclosure whose header n
+@@ -22,7 +22,9 @@ Logged non-user messages render as a default-collapsed disclosure whose header n
  
  A Think row stays collapsed by default and exposes live reasoning throughput without expanding the chain of thought: while its reasoning block is the streaming tail, the summary switches from the settled first line to the latest non-blank line and its one-line scrollport follows each delta to the inline end. Expanding the row removes the moving summary and leaves the full reasoning in ordinary page flow, so page reading never fights an internal follower; settlement restores the stable first-line summary at the left edge ([decision](../../../.agents/notes/implemented/feature/2026-08-02-web-thinking-tail-scroll.md)).
  
 -The chat view keeps Tool placement but delegates Tool presentation. Each ordered `tool-call` Conversation Node dispatches through the matching key of `conversation.chat.node`, while the details shell passes the selected call through `conversation.details.tool`. The assembled Web bundle registers [`ui-tool`](../ui-tool/README.md) for that Chat Node key; it renders the Runtime-projected recursive root/child tree and owns per-name dispatch, generic rendering, and render-intent cards. The details seat alone retains a raw-result fallback when that renderer is absent. A path click through the injected `openFile` asks the Host to open that path (relative paths resolve against the session cwd). A Host or OS refusal opens an in-page dialog with the thrown reason and a Retry of the same path; Cancel, Escape, the close control, and a mask click dismiss it ([decision](../../../.agents/notes/implemented/bug-fix/2026-08-18-tool-row-file-open-failure.md)).
 +The chat view keeps Tool placement but delegates Tool presentation. Each ordered `tool-call` Conversation Node dispatches through the matching key of `conversation.chat.node`, while the details shell passes the selected call through `conversation.details.tool`. The assembled Web bundle registers [`ui-tool`](../ui-tool/README.md) for that Chat Node key; it renders the Runtime-projected recursive root/child tree and owns per-name dispatch, generic rendering, and render-intent cards. The details seat alone retains a raw-result fallback when that renderer is absent. A path click through the injected `openFile` resolves relative paths against the session cwd and opens the file in the native DSH details viewer. The produced-files `show in folder` target (`.`) switches to the native Workspace view and persists that directory in the same per-session store; code uses `ReadBlock`'s editor surface, while PDF and image bytes continue through the Host workspace service. A failed file read remains visible in the viewer instead of falling back to an operating-system opener.
++
++In the WangH embedding, a blank DSH session has no OpenWebUI chat row until the Host accepts a prompt or a Workspace or Terminal operation succeeds. The Workspace header action opens the details drawer synchronously, then calls the Host binding route; Terminal reports materialization only after receiving a valid lease. Each success posts `wangh:dsh:materialized` to the parent, which validates the current same-origin frame before promoting the browser draft id. The [embedding decision](../../../.agents/notes/implemented/feature/2026-08-21-wangh-embedded-conversation-controls.md) owns the persistence and isolation policy.
  
  The chat flow projects consecutive model-retry nodes across retry turns into one stable, muted status row updated to the latest attempt; every retry event remains in the runtime snapshot and session log. Its frontend countdown anchors the scheduled delay to client receipt, avoiding host/browser clock skew, rounds remaining time up to seconds, and has a one-second floor. The latest unresolved retry uses a left-to-right text shimmer. Subsequent turn facts distinguish an attempt that started from one cancelled during backoff, while the Host running bit only controls the live animation; the row then shows a static completed or cancelled label. Normal policy rows show the finite retry maximum; always policy rows show `∞`. Activating the row reveals the latest exact retry delay and failure message. The client runtime removes each failed step's streaming tail before its retry node arrives, while the status remains visible after a later attempt succeeds. An unretried terminal failure renders as a persistent inline status at its turn boundary, showing the display-safe durable message and optional error code without offering an action the Host cannot fulfill; AUTH copy never echoes provider-supplied credential fragments.
  
-@@ -40,7 +40,7 @@ Image intake accepts paste and whole-page drop: the bar binds document-level dra
+@@ -40,7 +42,7 @@ Image intake accepts paste and whole-page drop: the bar binds document-level dra
  
  The composer bar declares session-scoped single seats for `'conversation.input.plan'` (right of the local access-mode control) and `'conversation.input.model'` (immediately before the pending indicator and send/stop controls), plus list slots for overlay, dock, left, and right input extensions. Feature packages own each control and its state; ui-conversation supplies placement, the `locked` owner prop, and the standard slot shares. The leading plus button is a Command launcher, not an attachment surface: it asks the session's `InputTriggerController` to open only the `/` trigger's `command` source over the current textarea selection, while ui-input-trigger's existing `MenuView` remains the sole floating menu and pick path. No file row, file input, upload protocol, or second menu component is introduced. While the `plan` projection's effective target is plan mode, InputBar swaps its textarea placeholder to the plan-task wording, localized through the `conversation` locale namespace this package registers (the `placeholder.plan` / `hint.plan` keys) and shared verbatim with the claimed `/plan` command hint (a host-folded value read through the standard-kit `useProjection`; owner-supplied placeholders win). A pending composer takeover remains mounted when another conversation view is active so the blocked agent can still receive its answer; without a pending interaction, the active-session composer belongs to Chat. The composer-bar slot itself is `session-maybe`: with no current session the same bar keeps message actions inert (machine faces absent, `disabled` owner prop), while the whole dashed card opens the existing Workspace picker by pointer and the read-only textarea opens it through Enter or Space. Disabled controls release pointer events to the card, and the card contains `pointerdown` so the open picker's outside-close cannot race a reopen. The bar never swaps in a parallel tree, so the textarea DOM survives Workspace selection; strict-session control seats stay empty until a session exists.
  
@@ -8759,20 +8833,31 @@ index dae46f4398..984a3dd0b1 100644
  
  `src/client/` is organized by domain. `contract/` is the shared face for slot declarations, composed props, and cross-domain types; `skeleton/`, `chat/`, `input/`, `queue/`, and `settings/` keep their implementations internal, while `apply.ts` is their assembly point. The `/client` exports contain only loader entries, service classes, and contract types; components and store factories reach the page through slot registrations.
  
+@@ -57,7 +59,7 @@ None; this package neither assembles nor sends a provider request.
+ ## Known Limitations and Deferred Work
+ 
+ - **The stats-line fallback fold covers the in-window flow only** — without the `sessionStats` projection (an assembly that does not mount the unit), every figure folds the snapshot's assistant `timing` and tool call/result pairs, so nodes outside the loaded event window (older history) are not counted and the numbers grow per loaded page.
+-- **The details panel has no entry point** — `ChatViewInjected.openDetails` is implemented but uncalled, so the raw selected-call display is unreachable in the assembled application. There is no Input/Output/Metadata switch, Prev/Next stepping, or trajectory deep link.
++- **Details navigation remains incomplete** — Workspace, Terminal, and file paths can now open the native details panel, but there is no Input/Output/Metadata switch, Prev/Next stepper, or trajectory deep-link.
+ - **Assistant per-message paging is a reserved slot** — drawn in the design, not implemented. The finalized content IconActions row (copy / clock / branch) ships under the last content-text assistant of each turn that has ended; mid-turn narration, Think-only nodes, and every node of a turn still producing steps stay chrome-free. Branch stays disabled unless that message is also the last transcript node of a completed turn; when enabled, it forks through that turn, increments the inherited title on the client, and opens the child. A fork or rename failure leaves the source selected ([decision](../../../.agents/notes/implemented/bug-fix/2026-08-02-message-fork-actions-require-completed-turn-tail.md)).
+ - **Sent user messages cannot be edited** — user bubbles retain clock and copy; branch lives only under assistant answers ([decision](../../../.agents/notes/implemented/simplification/2026-08-06-user-bubbles-drop-the-branch-action.md)). Editing returns with the capability behind it: a client mutation over a settled user message, plus the host behavior for the turn that already consumed it ([decision](../../../.agents/notes/implemented/simplification/2026-07-31-drop-user-message-edit-stub.md)).
+ - **The sparkle icon for the others tool row is a hand-drawn approximation** — the design glyph's vector geometry is not exportable locally; promotion into ui-primitives waits on an exact export.
 diff --git a/packages/client/ui-conversation/README.zh.md b/packages/client/ui-conversation/README.zh.md
-index 0b7af0b42e..010e71b7d4 100644
+index 0b7af0b42e..9c57592944 100644
 --- a/packages/client/ui-conversation/README.zh.md
 +++ b/packages/client/ui-conversation/README.zh.md
-@@ -20,7 +20,7 @@ Chat 业务行是彼此独立的注册表贡献，不是封闭的内建联合。
+@@ -20,7 +20,9 @@ Chat 业务行是彼此独立的注册表贡献，不是封闭的内建联合。
  
  Think 行默认保持折叠，并在不展开思维链的情况下暴露实时推理（reasoning）吞吐：当推理块是流式输出尾部时，摘要从结算后的首行切换到最新的非空行，其单行滚动区会随每个 delta 追到行内末端。展开该行会移除移动摘要，让完整推理进入普通页面流，因此页面阅读不会与内部跟随器争夺滚动；结算后恢复左对齐的稳定首行摘要（[决策](../../../.agents/notes/implemented/feature/2026-08-02-web-thinking-tail-scroll.md)）。
  
 -聊天视图保留工具的消息流位置，但委托其展示。每个已排序的 `tool-call` Conversation Node 都通过 `conversation.chat.node` 的同名 key 分发；详情壳层则通过 `conversation.details.tool` 传递当前选中的调用。组装后的 Web bundle 为该 Chat Node key 注册 [`ui-tool`](../ui-tool/README.md)，由后者渲染运行时已投影的递归 root/child 树，并负责按名称分发、通用展示和 render-intent 卡片；只有详情席位会在该 renderer 缺席时保留 raw-result fallback。经注入的 `openFile` 点击路径会请 Host 打开该路径（相对路径按会话 cwd 解析）。Host 或操作系统拒绝时，页面内对话框展示抛出的原因，并提供对同一路径的重试；取消、Escape、关闭控件和点击遮罩会关掉对话框（[决策](../../../.agents/notes/implemented/bug-fix/2026-08-18-tool-row-file-open-failure.md)）。
 +聊天视图保留工具的消息流位置，但委托其展示。每个已排序的 `tool-call` Conversation Node 都通过 `conversation.chat.node` 的同名 key 分发；详情壳层则通过 `conversation.details.tool` 传递当前选中的调用。组装后的 Web bundle 为该 Chat Node key 注册 [`ui-tool`](../ui-tool/README.md)，由后者渲染运行时已投影的递归 root/child 树，并负责按名称分发、通用展示和 render-intent 卡片；只有详情席位会在该 renderer 缺席时保留 raw-result fallback。经注入的 `openFile` 会先按会话 cwd 解析相对路径，再在 DSH 原生详情 viewer 中打开文件。产物行的“在文件夹中显示”目标（`.`）会切换到原生 Workspace 视图，并在同一逐会话 store 中保留该目录；代码使用 `ReadBlock` 的 editor 表层，PDF 与图像字节仍经 Host workspace service。文件读取失败会留在 viewer 内展示，不再退回操作系统 opener。
++
++在 WangH 嵌入模式中，空白 DSH 会话在 Host 接受提示词或 Workspace／Terminal 操作成功之前，不会创建 OpenWebUI chat 记录。Workspace 标题栏操作会同步打开详情抽屉，再调用 Host 绑定路由；Terminal 只有在收到有效 lease 后才报告物化。每次成功都会向父页面发送 `wangh:dsh:materialized`，父页面校验当前同源 iframe 后才把浏览器草稿 id 提升为正式对话 id。持久化与隔离策略由[嵌入决策](../../../.agents/notes/implemented/feature/2026-08-21-wangh-embedded-conversation-controls.md)负责。
  
  聊天流会将跨重试轮次连续出现的模型重试节点投影为一个稳定的弱化状态行，并用最新一次尝试更新该行；每个重试事件仍保留在运行时快照与会话日志中。前端倒计时以客户端收到事件的时刻为计划延迟的起点，避免 Host 与浏览器的时钟偏差；剩余时间向上取整到秒，且下限为 1 秒。最近一次尚未完成的重试会显示从左到右的文字渐变动画。后续轮次事实用于区分已开始的尝试与在退避期间取消的尝试，Host 的 running 位只控制实时动画；随后该行会显示静态的已完成或已取消标签。normal 策略行显示有限重试上限；always 策略行显示 `∞`。激活该行会显示最近一次重试的精确延迟和失败消息。客户端运行时会在相应重试节点到达前移除每个失败步骤的流式输出尾部；后续某次尝试成功后，该状态仍保持可见。未进入重试的终态失败会在其轮次边界渲染为持久的内联状态，展示适合显示的持久消息与可选错误码，但不会提供 Host 无法兑现的操作；AUTH 文案绝不会回显提供方给出的凭据片段。
  
-@@ -40,7 +40,7 @@ Host 带 placement 的 `session/queue` 快照也会携带待处理 steering。Qu
+@@ -40,7 +42,7 @@ Host 带 placement 的 `session/queue` 快照也会携带待处理 steering。Qu
  
  输入栏为 `'conversation.input.plan'`（位于本地 access 模式控件右侧）和 `'conversation.input.model'`（渲染在 pending 指示器与发送／停止控件之前）声明会话作用域的单实例 seat，并为 overlay、dock、left 和 right 输入扩展声明列表 slot。各功能包拥有相应控件及其状态；ui-conversation 提供放置位置、`locked` owner prop 和标准 slot share。前置加号按钮是 Command launcher，而非附件入口：它要求当前会话的 `InputTriggerController` 基于 textarea 当前 selection，只打开 `/` trigger 的 `command` source，同时 ui-input-trigger 既有的 `MenuView` 仍是唯一的浮层菜单与 pick 路径。不引入 File 行、file input、上传协议或第二套菜单组件。当 `plan` 投影的有效目标为 plan mode 时，InputBar 将文本框 placeholder 切换为 plan 任务措辞，经本包注册的 `conversation` locale 命名空间（`placeholder.plan` / `hint.plan` 键）本地化，并与已认领 `/plan` 命令的提示逐字共用同一份文案（经标准套件 `useProjection` 读取的 host 折叠值；owner 提供的 placeholder 优先）。另一个会话视图活跃时，待处理的 composer 接管仍保持挂载，使被阻塞的 agent（智能体）仍能收到回答；没有待处理交互时，活跃会话的 composer 归 Chat 所有。composer bar slot 本身为 `session-maybe`：没有当前会话时，同一个 bar 会让消息操作保持不可交互（machine face 均缺席、`disabled` owner prop），整张虚线卡片可经指针打开现有 Workspace picker，只读 textarea 也可通过 Enter 或 Space 打开。禁用控件会把指针事件交给卡片，卡片也会拦下 `pointerdown`，避免已打开 picker 的外点关闭与重新打开发生竞态。它不会换入一棵平行树，因此选择 Workspace 时 textarea DOM 不会被销毁；严格会话作用域的控件 seat 在会话存在之前保持为空。
  
@@ -8781,6 +8866,15 @@ index 0b7af0b42e..010e71b7d4 100644
  
  `src/client/` 按领域组织。`contract/` 是 slot 声明、组合 props 与跨领域类型的共享表层；`skeleton/`、`chat/`、`input/`、`queue/` 和 `settings/` 保持内部实现，`apply.ts` 是它们的组装点。`/client` 导出表层只包含 loader entry、service class 和 contract 类型；组件与 store factory 经 slot 注册抵达页面。
  
+@@ -57,7 +59,7 @@ Host 带 placement 的 `session/queue` 快照也会携带待处理 steering。Qu
+ ## 已知限制与暂缓事项
+ 
+ - **统计行的回退折算只覆盖窗口内消息流**：未组合 `sessionStats` 投影单元的装配中，所有数字由快照的 assistant `timing` 与工具 call/result 配对折算，落在已加载事件窗口之外的节点（更早的历史）不计入，数字随加载页数增长。
+-- **详情面板没有入口**：`ChatViewInjected.openDetails` 虽已实现却无人调用，因此以原始形式显示已选择调用的那部分在组装后的应用中不可达。没有 Input/Output/Metadata 切换、Prev/Next 步进，也没有 trajectory 深链接。
++- **详情面板导航仍不完整**：Workspace、Terminal 与文件路径现在可以打开原生详情面板，但尚无 Input/Output/Metadata 切换、Prev/Next 步进或 trajectory 深链接。
+ - **assistant 逐消息分页是预留 slot**：设计中已有图稿，尚未实现。已定稿的内容 IconActions 行（复制／时钟／分支）只挂在每个已结束轮次中最后一条带 text 内容的 assistant 下；轮次中间的叙述、纯 Think 节点，以及仍在产出步骤的轮次里的所有节点都不带 chrome。除非该消息同时也是已完成轮次的最后一个 transcript 节点，否则分支保持禁用；启用后，它会 fork 到该轮次末尾，在 client 端递增继承标题并打开子会话。fork 或改名失败时源会话保持选中（[决策](../../../.agents/notes/implemented/bug-fix/2026-08-02-message-fork-actions-require-completed-turn-tail.md)）。
+ - **已发送的 user 消息无法编辑**：user 气泡保留时钟和复制；分支只存在于 assistant 回答之下（[决策](../../../.agents/notes/implemented/simplification/2026-08-06-user-bubbles-drop-the-branch-action.md)）。编辑功能要与其背后的能力一起回归：既需要针对已定稿 user 消息的 client 变更，也需要 host 侧对已经消费过它的轮次给出行为（[决策](../../../.agents/notes/implemented/simplification/2026-07-31-drop-user-message-edit-stub.md)）。
+ - **others 工具行的闪光图标是手绘近似版本**：无法在本地导出设计字形的矢量几何；等到存在精确导出后再将其提升到 ui-primitives。
 diff --git a/packages/client/ui-conversation/package.json b/packages/client/ui-conversation/package.json
 index a8596f1209..b8e1f1f9d1 100644
 --- a/packages/client/ui-conversation/package.json
@@ -8796,7 +8890,7 @@ index a8596f1209..b8e1f1f9d1 100644
      "@deepseek-ai/schemastery": "workspace:^"
    },
 diff --git a/packages/client/ui-conversation/src/client/apply.ts b/packages/client/ui-conversation/src/client/apply.ts
-index 294009a09b..1d38317c9f 100644
+index 294009a09b..91feb8a34e 100644
 --- a/packages/client/ui-conversation/src/client/apply.ts
 +++ b/packages/client/ui-conversation/src/client/apply.ts
 @@ -14,7 +14,7 @@ import type { ViewTab } from './contract/views.ts'
@@ -8816,7 +8910,7 @@ index 294009a09b..1d38317c9f 100644
  import { en, NS, zh, type ConversationKey } from './locales.ts'
  import { registerConversationNodes } from './conversation-nodes/register.ts'
  import { registerChatNodeRenderers } from './chat/register-node-renderers.ts'
-@@ -109,6 +110,61 @@ function selectApproval({ interactions }: ComposerChainProps): ApprovalWait | nu
+@@ -109,6 +110,71 @@ function selectApproval({ interactions }: ComposerChainProps): ApprovalWait | nu
    return interactions.find((i): i is ApprovalWait => i.kind === 'approval') ?? null
  }
  
@@ -8855,6 +8949,16 @@ index 294009a09b..1d38317c9f 100644
 +  return value.replace(/\/$/, '')
 +}
 +
++/** Notify the embedding WangH shell after its chat row exists. */
++function notifyEmbeddedMaterialized(host: WanghHostWindow | null): void {
++  if (host === null || host.parent === host) return
++  const origin = host.location.origin
++  host.parent.postMessage(
++    { type: 'wangh:dsh:materialized' },
++    origin === 'null' ? '*' : origin,
++  )
++}
++
 +async function responseError(response: Response, label: string): Promise<Error> {
 +  const fallback = `${label} (${String(response.status)})`
 +  try {
@@ -8878,7 +8982,7 @@ index 294009a09b..1d38317c9f 100644
  /** Mounts the conversation plugin.
   * @param ctx - Client root context.
   */
-@@ -117,6 +173,45 @@ export function apply(ctx: Context): void {
+@@ -117,6 +183,56 @@ export function apply(ctx: Context): void {
    const workspaces = ctx.workspaces
    const layout = ctx.layout
    const slots = ctx.slots
@@ -8903,6 +9007,7 @@ index 294009a09b..1d38317c9f 100644
 +      if (typeof closePath === 'string' && closePath !== '') closeTerminal(closePath)
 +      throw new Error('Invalid terminal response')
 +    }
++    notifyEmbeddedMaterialized(host)
 +    return lease
 +  }
 +  const connectTerminal = (path: string): WebSocket => {
@@ -8919,12 +9024,22 @@ index 294009a09b..1d38317c9f 100644
 +      body: JSON.stringify({ projectId }),
 +    })
 +    if (!response.ok) throw await responseError(response, 'Workspace request failed')
++    notifyEmbeddedMaterialized(host)
 +    host?.location.reload()
++  }
++  const materializeWorkspace = async (): Promise<void> => {
++    const response = await fetch(`${hostBasePath(host)}/_wangh/workspace`, {
++      method: 'GET',
++      credentials: 'same-origin',
++      headers: { Accept: 'application/json' },
++    })
++    if (!response.ok) throw await responseError(response, 'Workspace request failed')
++    notifyEmbeddedMaterialized(host)
 +  }
  
    registerConversationNodes(ctx)
    registerChatNodeRenderers(ctx)
-@@ -269,6 +364,31 @@ export function apply(ctx: Context): void {
+@@ -269,6 +385,34 @@ export function apply(ctx: Context): void {
      }),
    }, ConversationSessionHeader)
  
@@ -8943,6 +9058,9 @@ index 294009a09b..1d38317c9f 100644
 +        actions.setFile(null)
 +        actions.select(null)
 +        layout.openDetails()
++        void materializeWorkspace().catch((error: unknown) => {
++          console.error('Could not materialize the WangH workspace chat', error)
++        })
 +      },
 +      openTerminal: () => {
 +        actions.setDetailsMode('terminal')
@@ -8956,7 +9074,7 @@ index 294009a09b..1d38317c9f 100644
    // The default composer body: its own single slot inside the composer
    // chain's fallback. Public machine surface arrives via the
    // provide channel above; the keyboard command face and the stop/retry
-@@ -392,13 +512,36 @@ export function apply(ctx: Context): void {
+@@ -392,13 +536,36 @@ export function apply(ctx: Context): void {
        const scoped = scopedConversation(sessions, sessionId)
        return {
          openDetails: (target) => {
@@ -8995,7 +9113,7 @@ index 294009a09b..1d38317c9f 100644
          },
          loadOlder: () => { void scoped.loadOlder() },
          loadImage: attachment => conversation.resolveImage(sessionId, attachment),
-@@ -451,6 +594,12 @@ export function apply(ctx: Context): void {
+@@ -451,6 +618,12 @@ export function apply(ctx: Context): void {
      store: chatStore,
      inject: (): DetailsInjected => ({
        closeDetails: () => { layout.closeDetails() },
@@ -12162,10 +12280,44 @@ index 5a4913f0fa..8ff0a7745e 100644
    })
  }
 diff --git a/packages/client/ui-conversation/tests/apply-inject.client.spec.tsx b/packages/client/ui-conversation/tests/apply-inject.client.spec.tsx
-index 1f61399fda..b8bc8ce314 100644
+index 1f61399fda..f92b2afa0e 100644
 --- a/packages/client/ui-conversation/tests/apply-inject.client.spec.tsx
 +++ b/packages/client/ui-conversation/tests/apply-inject.client.spec.tsx
-@@ -233,21 +233,42 @@ describe('conversation slot inject API', () => {
+@@ -75,7 +75,7 @@ async function bench() {
+   // The host face (store resolution) exists only inside the installed
+   // renderer, so materialize it the way the shell does.
+   runtime.renderRoot()
+-  const entryOf = (key: 'conversation' | 'conversation.session' | 'conversation.session.header' | 'conversation.composer.bar' | 'conversation.view' | 'details') =>
++  const entryOf = (key: 'conversation' | 'conversation.session' | 'conversation.session.header' | 'conversation.session.header.utilities' | 'conversation.composer.bar' | 'conversation.view' | 'details') =>
+     runtime.slots.entries(key)[0]!
+   /** Resolve store instance + call the inject the way the outlet would. */
+   const conversationApi = (id: SessionId) => {
+@@ -100,6 +100,14 @@ async function bench() {
+     const entry = entryOf('conversation.composer.bar')
+     return (entry.inject as unknown as (sessionId: SessionId | undefined) => ComposerBarInjected)(id)
+   }
++  const workspaceUtilityApi = (id: SessionId) => {
++    const entry = entryOf('conversation.session.header.utilities')
++    const instance = runtime.storeOf('conversation.session.header.utilities', id) as ChatInstance
++    return (entry.inject as unknown as (
++      sessionId: SessionId,
++      actions: ChatActions,
++    ) => { openWorkspace(): void; openTerminal(): void })(id, instance.actions)
++  }
+   /** Same resolution for the chat entry riding the view ring. */
+   const chatViewApi = (id: SessionId) => {
+     const entry = entryOf('conversation.view')
+@@ -123,7 +131,8 @@ async function bench() {
+   }
+   return {
+     runtime, feature, slots: runtime.slots, entryOf,
+-    conversationApi, conversationHeaderApi, residentApi, composerApi, chatViewApi, inputApi,
++    conversationApi, conversationHeaderApi, residentApi, composerApi, workspaceUtilityApi,
++    chatViewApi, inputApi,
+     sessionFake, layoutFake,
+   }
+ }
+@@ -233,21 +242,42 @@ describe('conversation slot inject API', () => {
      await b.runtime.dispose()
    })
  
@@ -12181,25 +12333,25 @@ index 1f61399fda..b8bc8ce314 100644
 +    expect(instance.store.getSnapshot().file).toEqual({ path: '/proj/src/a.ts' })
 +    expect(instance.store.getSnapshot().selection).toBeNull()
 +    expect(b.layoutFake.openDetails).toHaveBeenCalledTimes(1)
-     await b.runtime.dispose()
-   })
- 
--  it('openFile rejects when the Host cannot open the path', async () => {
++    await b.runtime.dispose()
++  })
++
 +  it('openFile keeps PDF and code paths on the same native details surface', async () => {
-     const b = await bench()
--    b.runtime.workspaces.stub('openPath', () => Promise.reject(new Error('xdg-open is not available')))
--    const { injected } = b.chatViewApi(ROOT)
--    await expect(injected.openFile('src/a.ts')).rejects.toThrow('xdg-open is not available')
++    const b = await bench()
 +    const { instance, injected } = b.chatViewApi(ROOT)
 +    await injected.openFile('reports/a.pdf')
 +    expect(instance.store.getSnapshot().file).toEqual({ path: '/proj/reports/a.pdf' })
 +    expect(b.runtime.workspaces.calls.some(call => call.method === 'openPath')).toBe(false)
 +    expect(b.layoutFake.openDetails).toHaveBeenCalledTimes(1)
-+    await b.runtime.dispose()
-+  })
-+
+     await b.runtime.dispose()
+   })
+ 
+-  it('openFile rejects when the Host cannot open the path', async () => {
 +  it('openFile routes produced-file folders into the right-side workspace drawer', async () => {
-+    const b = await bench()
+     const b = await bench()
+-    b.runtime.workspaces.stub('openPath', () => Promise.reject(new Error('xdg-open is not available')))
+-    const { injected } = b.chatViewApi(ROOT)
+-    await expect(injected.openFile('src/a.ts')).rejects.toThrow('xdg-open is not available')
 +    const { instance, injected } = b.chatViewApi(ROOT)
 +    instance.actions.setFile({ path: '/proj/old.ts' })
 +    instance.actions.select({ turnSeq: 2, callId: 'c1' })
@@ -12217,7 +12369,7 @@ index 1f61399fda..b8bc8ce314 100644
      await b.runtime.dispose()
    })
  
-@@ -351,7 +372,16 @@ describe('details inject API', () => {
+@@ -351,7 +381,16 @@ describe('details inject API', () => {
      const b = await bench()
      const entry = b.entryOf('details')
      const injected = (entry.inject as unknown as () => DetailsInjected)()
@@ -12235,6 +12387,73 @@ index 1f61399fda..b8bc8ce314 100644
      injected.closeDetails()
      expect(b.layoutFake.closeDetails).toHaveBeenCalledTimes(1)
      // The shared handle: details resolves the SAME instance conversation writes.
+@@ -360,4 +399,66 @@ describe('details inject API', () => {
+     expect(details).toBe(conv)
+     await b.runtime.dispose()
+   })
++
++  it('materializes embedded Workspace and Terminal operations only after their Host request succeeds', async () => {
++    const originalFetch = globalThis.fetch
++    const originalParent = Object.getOwnPropertyDescriptor(window, 'parent')
++    const originalBasePath = Object.getOwnPropertyDescriptor(window, '__DSH_BASE_PATH__')
++    const parent = { postMessage: vi.fn() }
++    const fetchMock = vi.fn(async (_input: URL | RequestInfo, init?: RequestInit) => ({
++      ok: true,
++      json: async () => init?.method === 'POST'
++        ? {
++            lease: 'lease-a',
++            wsPath: '/terminal/ws?lease=lease-a',
++            closePath: '/terminal?lease=lease-a',
++          }
++        : { projectId: null, root: '/workspace', locked: false, projects: [] },
++    } as Response))
++    Object.defineProperty(window, 'parent', { configurable: true, value: parent })
++    Object.defineProperty(window, '__DSH_BASE_PATH__', {
++      configurable: true,
++      value: '/api/v1/wanglab/dsh/chats/draft-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
++    })
++    globalThis.fetch = fetchMock
++
++    let b: Awaited<ReturnType<typeof bench>> | undefined
++    try {
++      b = await bench()
++      b.workspaceUtilityApi(ROOT).openWorkspace()
++      expect(b.layoutFake.openDetails).toHaveBeenCalledTimes(1)
++      await vi.waitFor(() => {
++        expect(fetchMock).toHaveBeenCalledWith(
++          '/api/v1/wanglab/dsh/chats/draft-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/_wangh/workspace',
++          expect.objectContaining({ method: 'GET', credentials: 'same-origin' }),
++        )
++      })
++      expect(parent.postMessage).toHaveBeenCalledWith(
++        { type: 'wangh:dsh:materialized' },
++        window.location.origin,
++      )
++
++      const details = (b.entryOf('details').inject as unknown as () => DetailsInjected)()
++      await expect(details.createTerminal()).resolves.toEqual({
++        lease: 'lease-a',
++        wsPath: '/terminal/ws?lease=lease-a',
++        closePath: '/terminal?lease=lease-a',
++      })
++      expect(fetchMock).toHaveBeenLastCalledWith(
++        '/api/v1/wanglab/dsh/chats/draft-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/_wangh/terminal',
++        expect.objectContaining({ method: 'POST', credentials: 'same-origin' }),
++      )
++      expect(parent.postMessage).toHaveBeenCalledTimes(2)
++    } finally {
++      await b?.runtime.dispose()
++      globalThis.fetch = originalFetch
++      if (originalParent === undefined) delete (window as unknown as { parent?: Window }).parent
++      else Object.defineProperty(window, 'parent', originalParent)
++      if (originalBasePath === undefined) {
++        delete (window as Window & { __DSH_BASE_PATH__?: unknown }).__DSH_BASE_PATH__
++      } else {
++        Object.defineProperty(window, '__DSH_BASE_PATH__', originalBasePath)
++      }
++    }
++  })
+ })
 diff --git a/packages/client/ui-conversation/tests/assembly-surfaces.client.spec.tsx b/packages/client/ui-conversation/tests/assembly-surfaces.client.spec.tsx
 index 2a2b67b128..72847fbfcc 100644
 --- a/packages/client/ui-conversation/tests/assembly-surfaces.client.spec.tsx
@@ -23279,11 +23498,204 @@ index 2adad8b79c..d96cc266ae 100644
  import ToolRuntime, { type ToolExecutionResult } from '@deepseek-ai/dsh-tools'
  import WebRuntime from '@deepseek-ai/dsh-web'
  import type { WebSearchProvider, WebSearchResult } from '@deepseek-ai/dsh-web'
+diff --git a/packages/web/web-search-deepseek/README.i18n.yaml b/packages/web/web-search-deepseek/README.i18n.yaml
+index 653d2b654f..432926563b 100644
+--- a/packages/web/web-search-deepseek/README.i18n.yaml
++++ b/packages/web/web-search-deepseek/README.i18n.yaml
+@@ -2,5 +2,5 @@
+ # side as of the last confirmed-consistent state. Both languages carry equal authority;
+ # after editing either side, bring the other along and re-record with:
+ #   pnpm run verify-translation-pairing --write packages/web/web-search-deepseek/README.md
+-README.md: 25162a3e82a05bb17f31a69bc65f6552e42906ad
+-README.zh.md: a7a2566ecb36558c581dd801531bd394eb63dea3
++README.md: 814587a7d811fff6d6ba4b26f6477312de167989
++README.zh.md: 0175e9ee5ee32ad805eba6bfc719fc4fa892a895
+diff --git a/packages/web/web-search-deepseek/README.md b/packages/web/web-search-deepseek/README.md
+index 25162a3e82..814587a7d8 100644
+--- a/packages/web/web-search-deepseek/README.md
++++ b/packages/web/web-search-deepseek/README.md
+@@ -2,15 +2,15 @@
+ 
+ English | [中文](README.zh.md)
+ 
+-A [DeepSeek](https://deepseek.com)-backed `WebSearchProvider` for the harness [web capability seam](../web/README.md) (`ctx.web`). It calls DeepSeek's **Anthropic-compatible Messages API** (`POST {baseURL}/messages`) with the native `web_search_20250305` server tool enabled, and maps the structured `web_search_tool_result` blocks DeepSeek returns into the seam's normalized `WebSearchResult`.
++A [DeepSeek](https://deepseek.com)-backed `WebSearchProvider` for the harness [web capability seam](../web/README.md) (`ctx.web`). It supports Anthropic-compatible Messages native search and OpenAI Responses native search, then maps verified structured sources into the seam's normalized `WebSearchResult`.
+ 
+-This is an **implementation** package: it registers a provider into `ctx.web`, resolves its credential for each search through the optional `ctx.credentials` seam, records the auxiliary request in the initiating Agent session when one exists, and does not register a model-facing tool. Like `@deepseek-ai/dsh-llm-deepseek`, it is a function/namespace plugin (`inject: ['web']`). The Anthropic wire shape is a provider-private detail — it does **not** make this provider depend on `ctx.llm`.
++This is an **implementation** package: it registers a provider into `ctx.web`, resolves its credential for each search through the optional `ctx.credentials` seam, records the auxiliary request in the initiating Agent session when one exists, and does not register a model-facing tool. Like `@deepseek-ai/dsh-llm-deepseek`, it is a function/namespace plugin (`inject: ['web']`). Both wire formats are provider-private details and do not make this provider depend on `ctx.llm`.
+ 
+ ## How it differs from a dedicated search endpoint
+ 
+-Exa and Perplexity expose dedicated search endpoints; DeepSeek does not. Instead this provider issues a **full Messages model call** carrying the `web_search` server tool, so one search costs a complete model turn in latency and tokens — heavier than a pure retrieval endpoint. DeepSeek runs the search server-side and returns **structured** `web_search_tool_result` blocks; the provider parses those blocks and **never scrapes URLs out of model prose**.
++Exa and Perplexity expose dedicated search endpoints; DeepSeek does not. This provider issues a full model call carrying the `web_search` server tool, so one search costs a complete model turn in latency and tokens. Anthropic Messages returns `web_search_tool_result` blocks directly. OpenAI Responses must contain a completed `web_search_call`, then return sources through a strict `web_search_results` JSON schema; the provider parses JSON and never scrapes URLs out of prose.
+ 
+-**Strict mode**: if the response carries no `web_search_tool_result` block (native search did not trigger), the provider throws `WebError` `WEB_PROVIDER_ERROR` rather than degrading to prose-scraping.
++**Strict mode**: Messages requires a `web_search_tool_result` block. Responses requires both a completed `web_search_call` and a schema-valid document containing at least one HTTP(S) source. Missing proof or invalid output throws `WebError` `WEB_PROVIDER_ERROR`.
+ 
+ It reuses the `DEEPSEEK_API_KEY` credential reference (no new secret) but **not** `$DEEPSEEK_BASE_URL`: the search endpoint is the Anthropic-compatible base (`https://api.deepseek.com/anthropic/v1`), distinct from the chat-completions base (`https://api.deepseek.com`) the LLM adapter uses. A mounted credentials service is authoritative; without one, the provider falls back to the launching process environment. The reference is resolved for each search, so a key stored or rotated by the Web Models page reaches the next call without a restart.
+ 
+@@ -20,11 +20,12 @@ It reuses the `DEEPSEEK_API_KEY` credential reference (no new secret) but **not*
+ |---|---|---|
+ | `apiKey` | omitted | Literal DeepSeek API key. Prefer `apiKeyEnv` so no secret enters configuration; a non-empty literal wins. |
+ | `apiKeyEnv` | `DEEPSEEK_API_KEY` | Credential reference resolved for each search through `ctx.credentials`, or from the process environment when that seam is absent. A missing value fails the call as `WEB_PROVIDER_CREDENTIAL_MISSING`. |
+-| `baseURL` | `https://api.deepseek.com/anthropic/v1` | Anthropic-compatible endpoint base; `/messages` is appended. Falls back to `$DEEPSEEK_SEARCH_BASE_URL` from any environment layer; do not reuse `$DEEPSEEK_BASE_URL`, which belongs to the chat-completions LLM adapter. An unparseable value makes the provider unavailable. |
+-| `model` | `deepseek-v4-flash` | Anthropic-format model name. |
++| `baseURL` | `https://api.deepseek.com/anthropic/v1` | Endpoint base; the selected protocol appends `/messages` or `/responses`. Falls back to `$DEEPSEEK_SEARCH_BASE_URL` from any environment layer. An unparseable value makes the provider unavailable. |
++| `protocol` | `anthropic-messages` | Provider wire format: `anthropic-messages` or `openai-responses`. |
++| `model` | `deepseek-v4-flash` | Provider model name. |
+ | `apiVersion` | `2023-06-01` | `anthropic-version` header value. |
+-| `maxTokens` | `4096` | Positive-integer upper bound on generated tokens for the Messages request. |
+-| `maxUses` | `5` | Positive-integer maximum `web_search` server-tool uses per request. |
++| `maxTokens` | `4096` | Positive-integer upper bound on generated tokens for the auxiliary request. |
++| `maxUses` | `5` | Positive-integer maximum native search calls per auxiliary request. |
+ 
+ ```yaml
+ - id: web-search-deepseek
+@@ -38,7 +39,7 @@ The entry above is the base layer of the `web-search-deepseek` Settings section:
+ 
+ ## Mapping
+ 
+-DeepSeek returns no provider-generated answer content this provider trusts as `content`, so `content` is omitted. `sources[]` comes from `web_search_result` items inside `web_search_tool_result` blocks: `url` ← `url`, `title` ← `title`, and `publishedAt` ← `page_age`. Snippets live separately as URL-keyed `cited_text` entries in a text block's `citations[]`; the provider joins them, leaving `snippet` absent when no excerpt exists.
++DeepSeek returns no provider-generated answer content this provider trusts as `content`, so `content` is omitted. Messages maps `web_search_result` items and URL-keyed citation excerpts. Responses maps only the strict JSON document emitted after a completed search call. Both paths validate HTTP(S) URLs and deduplicate by URL; empty optional strings remain absent.
+ 
+ Results are deduplicated by URL because one request may surface the same page across searches. DeepSeek exposes `maxUses`, not a result-count knob, so the seam enforces `maxResults` by truncating `sources[]` and setting `truncated`.
+ 
+@@ -46,7 +47,7 @@ Provider failures become `WEB_PROVIDER_ERROR`; caller cancellation becomes `WEB_
+ 
+ ## Request logging
+ 
+-Immediately before dispatch, a search running under an initiating Agent appends the log-only `web/deepseek-search-llm-request` session event. It contains the resolved endpoint, API version, and exact secret-free JSON body sent to DeepSeek; headers and credentials are excluded. Credential failures and cancellations before dispatch create no event, while later HTTP or response failures leave the attempted request durable. Direct programmatic provider calls outside an Agent have no initiating session to log.
++Immediately before dispatch, a search running under an initiating Agent appends the log-only `web/deepseek-search-llm-request` session event. It contains the resolved endpoint and exact secret-free JSON body; Messages records the API version as well. Headers and credentials are excluded. Credential failures and cancellations before dispatch create no event, while later HTTP or response failures leave the attempted request durable. Direct programmatic provider calls outside an Agent have no initiating session to log.
+ 
+ ## Model Experience
+ 
+@@ -54,7 +55,7 @@ Immediately before dispatch, a search running under an initiating Agent appends
+ 
+ #### What the model sees
+ 
+-A separate DeepSeek model receives exactly `Perform a web search for the query: <query>` as its user text and one native `web_search` server-tool definition. This request is not part of the conversation model's context.
++Messages sends `Perform a web search for the query: <query>` and one native `web_search` definition. Responses sends the query, one native search definition, and a strict source schema. Neither auxiliary request enters the conversation model's context.
+ 
+ #### Token effect
+ 
+@@ -68,7 +69,7 @@ Independent of the conversation request cache. The auxiliary instruction and nat
+ 
+ #### What the model sees
+ 
+-Through [`dsh-tool-web`](../tool-web/README.md), the conversation model sees deduplicated URLs, titles, dates, and citation snippets from structured search blocks; provider prose is not trusted as an answer. This provider's exact failures include the actionable missing-credential message, `DeepSeek search credential resolution failed: <error>`, `DeepSeek search aborted`, `DeepSeek search request failed: <error>`, `DeepSeek returned no web_search_tool_result blocks; the request may not have triggered native web search`, and `DeepSeek returned an unprocessable response body: <error>`; HTTP failures preserve the provider message. The consumer owns the error wrapper.
++Through [`dsh-tool-web`](../tool-web/README.md), the conversation model sees deduplicated URLs, titles, dates, and snippets from verified structured results; provider prose is not trusted as an answer. Missing credentials, cancellation, transport failures, absent native-search proof, invalid result JSON, invalid URLs, and HTTP errors all remain explicit provider errors. The consumer owns the error wrapper.
+ 
+ #### Token effect
+ 
+@@ -80,7 +81,8 @@ Append-only; newly visible content follows the reusable request prefix and does
+ 
+ ## Known Limitations and Deferred Work
+ 
+-- **One search costs a full Messages model turn** — latency plus generated tokens, with up to `maxUses` server-side searches; DeepSeek exposes no dedicated retrieval endpoint.
++- **One search costs a full model turn** — latency plus generated tokens, with up to `maxUses` server-side searches; DeepSeek exposes no dedicated retrieval endpoint.
++- **Responses sources are model-emitted structured data** — the provider requires a completed native search and strict JSON validation, but gateways that omit native result blocks cannot provide the stronger Messages provenance for each individual source.
+ - **Dynamic credential availability resolves inside the operation** — the synchronous `available()` contract can establish that a resolver exists but cannot query an asynchronous credential store. A selected keyless provider therefore fails the search with `WEB_PROVIDER_CREDENTIAL_MISSING`; the stable `web_search` schema remains registered. Caller cancellation races this preflight locally, but cannot force an arbitrary credential backend itself to stop work.
+ - **Over-returned sources still cost tokens** — with no result-count knob on the wire, `maxResults` is enforced only post-hoc by seam truncation.
+ - **Uncited results carry no `snippet`** — a source gains one only when a `text` block citation (`cited_text`) matches its URL.
+diff --git a/packages/web/web-search-deepseek/README.zh.md b/packages/web/web-search-deepseek/README.zh.md
+index a7a2566ecb..0175e9ee5e 100644
+--- a/packages/web/web-search-deepseek/README.zh.md
++++ b/packages/web/web-search-deepseek/README.zh.md
+@@ -2,15 +2,15 @@
+ 
+ [English](README.md) | 中文
+ 
+-由 [DeepSeek](https://deepseek.com) 支持的 `WebSearchProvider`，用于 harness [web 能力 seam](../web/README.md)（`ctx.web`）。它调用 DeepSeek 的 **Anthropic 兼容 Messages API**（`POST {baseURL}/messages`），启用原生 `web_search_20250305` 服务器工具，并把 DeepSeek 返回的结构化 `web_search_tool_result` 块映射为 seam 规范化的 `WebSearchResult`。
++由 [DeepSeek](https://deepseek.com) 支持的 `WebSearchProvider`，用于 harness [web 能力 seam](../web/README.md)（`ctx.web`）。它同时支持 Anthropic 兼容 Messages 原生搜索与 OpenAI Responses 原生搜索，并把经过验证的结构化来源映射为 seam 规范化的 `WebSearchResult`。
+ 
+-这是一个**实现**包：它向 `ctx.web` 注册提供方，通过可选的 `ctx.credentials` seam 为每次搜索解析凭据，若存在发起请求的 agent（智能体）会话，还会在其中记录该辅助请求，且不注册面向模型的工具。与 `@deepseek-ai/dsh-llm-deepseek` 一样，它是函数／命名空间插件（`inject: ['web']`）。Anthropic 协议格式（wire format）是提供方私有细节，并**不**使该提供方依赖 `ctx.llm`。
++这是一个**实现**包：它向 `ctx.web` 注册提供方，通过可选的 `ctx.credentials` seam 为每次搜索解析凭据，若存在发起请求的 agent（智能体）会话，还会在其中记录该辅助请求，且不注册面向模型的工具。与 `@deepseek-ai/dsh-llm-deepseek` 一样，它是函数／命名空间插件（`inject: ['web']`）。两种协议格式都是提供方私有细节，并不使该提供方依赖 `ctx.llm`。
+ 
+ ## 与专用搜索端点的区别
+ 
+-Exa 和 Perplexity 提供专用搜索端点，DeepSeek 则没有。该提供方改为发起一次携带 `web_search` 服务器工具的**完整 Messages 模型调用**，因此一次搜索会产生完整模型轮次的延迟与 token 开销，比纯检索端点更重。DeepSeek 在服务器侧执行搜索，返回**结构化** `web_search_tool_result` 块；提供方解析这些块，**绝不会从模型文本中抓取 URL**。
++Exa 和 Perplexity 提供专用搜索端点，DeepSeek 则没有。该提供方会发起一次携带 `web_search` 服务器工具的完整模型调用，因此一次搜索会产生完整模型轮次的延迟与 token 开销。Anthropic Messages 直接返回 `web_search_tool_result` 块；OpenAI Responses 必须先包含已完成的 `web_search_call`，再通过严格的 `web_search_results` JSON Schema 返回来源。提供方只解析 JSON，绝不从普通正文中抓取 URL。
+ 
+-**严格模式**：如果响应不含 `web_search_tool_result` 块（未触发原生搜索），提供方会抛出 `WebError` `WEB_PROVIDER_ERROR`，而非降级为文本抓取。
++**严格模式**：Messages 必须包含 `web_search_tool_result` 块；Responses 必须同时包含已完成的 `web_search_call` 与至少一个通过 schema 验证的 HTTP(S) 来源。缺少搜索证明或输出无效时均抛出 `WebError` `WEB_PROVIDER_ERROR`。
+ 
+ 它复用 `DEEPSEEK_API_KEY` 凭据引用（不增加密钥），但**不会**复用 `$DEEPSEEK_BASE_URL`：搜索端点使用 Anthropic 兼容基址（`https://api.deepseek.com/anthropic/v1`），不同于 LLM（大语言模型）适配器使用的 chat-completions 基址（`https://api.deepseek.com`）。已挂载的凭据服务具有权威性；没有该服务时，提供方会回退到启动进程的环境变量。每次搜索都会解析该引用，因此在 Web 的 Models 页中存储或轮换的密钥无需重启，即可用于下一次调用。
+ 
+@@ -20,11 +20,12 @@ Exa 和 Perplexity 提供专用搜索端点，DeepSeek 则没有。该提供方
+ |---|---|---|
+ | `apiKey` | 未设置 | DeepSeek API 密钥字面值。优先使用 `apiKeyEnv`，避免密钥进入配置；非空字面值优先。 |
+ | `apiKeyEnv` | `DEEPSEEK_API_KEY` | 每次搜索都会通过 `ctx.credentials` 解析该凭据引用；没有该 seam 时则从进程环境解析。值缺失时，调用以 `WEB_PROVIDER_CREDENTIAL_MISSING` 失败。 |
+-| `baseURL` | `https://api.deepseek.com/anthropic/v1` | Anthropic 兼容端点基址；追加 `/messages`。缺省时回退到任一环境层中的 `$DEEPSEEK_SEARCH_BASE_URL`；禁止复用属于 chat-completions LLM 适配器的 `$DEEPSEEK_BASE_URL`。无法解析时提供方不可用。 |
+-| `model` | `deepseek-v4-flash` | Anthropic 格式模型名称。 |
++| `baseURL` | `https://api.deepseek.com/anthropic/v1` | 端点基址；所选协议会追加 `/messages` 或 `/responses`。缺省时回退到任一环境层中的 `$DEEPSEEK_SEARCH_BASE_URL`。无法解析时提供方不可用。 |
++| `protocol` | `anthropic-messages` | 提供方协议格式：`anthropic-messages` 或 `openai-responses`。 |
++| `model` | `deepseek-v4-flash` | 提供方模型名称。 |
+ | `apiVersion` | `2023-06-01` | `anthropic-version` 标头值。 |
+-| `maxTokens` | `4096` | Messages 请求生成 token 的正整数上限。 |
+-| `maxUses` | `5` | 每次请求使用 `web_search` 服务器工具的正整数上限。 |
++| `maxTokens` | `4096` | 辅助请求生成 token 的正整数上限。 |
++| `maxUses` | `5` | 每次辅助请求调用原生搜索的正整数上限。 |
+ 
+ ```yaml
+ - id: web-search-deepseek
+@@ -38,7 +39,7 @@ Exa 和 Perplexity 提供专用搜索端点，DeepSeek 则没有。该提供方
+ 
+ ## 映射
+ 
+-DeepSeek 返回的提供方生成答案均不被该提供方信任为 `content`，因此省略 `content`。`sources[]` 来自 `web_search_result` 条目，这些条目位于 `web_search_tool_result` 块内：`url` ← `url`、`title` ← `title`、`publishedAt` ← `page_age`。`cited_text` 条目按 URL 标识，单独位于文本块的 `citations[]` 中；提供方会按 URL 将它们关联到相应结果，没有摘录时省略 `snippet`。
++该提供方不信任 DeepSeek 生成的答案正文作为 `content`，因此省略 `content`。Messages 映射 `web_search_result` 条目及按 URL 标识的引用摘录；Responses 只映射已完成搜索之后输出的严格 JSON 文档。两条路径都会验证 HTTP(S) URL 并按 URL 去重，空的可选字符串不会进入结果。
+ 
+ 结果按 URL 去重，因为一次请求可能在多次搜索中呈现同一页面。DeepSeek 公开 `maxUses` 而非结果数量旋钮，因此 seam 会强制执行 `maxResults`：截断 `sources[]` 并设置 `truncated`。
+ 
+@@ -46,7 +47,7 @@ DeepSeek 返回的提供方生成答案均不被该提供方信任为 `content`
+ 
+ ## 请求日志
+ 
+-由 agent 发起的搜索会在发出请求前一刻，向相应会话追加仅用于日志的 `web/deepseek-search-llm-request` 会话事件。其中包含已解析端点、API 版本，以及发送给 DeepSeek 且不含密钥的精确 JSON 请求体；不包含标头和凭据。发出请求前发生凭据处理失败或取消时不会创建事件；发出请求后才发生 HTTP 或响应失败时，本次请求尝试仍保留持久记录。在 agent 之外通过程序直接调用提供方时，没有发起会话可供记录。
++由 agent 发起的搜索会在发出请求前一刻，向相应会话追加仅用于日志的 `web/deepseek-search-llm-request` 会话事件。其中包含已解析端点与不含密钥的精确 JSON 请求体；Messages 还会记录 API 版本。事件不包含标头和凭据。发出请求前发生凭据处理失败或取消时不会创建事件；发出请求后才发生 HTTP 或响应失败时，本次请求尝试仍保留持久记录。在 agent 之外通过程序直接调用提供方时，没有发起会话可供记录。
+ 
+ ## 模型体验
+ 
+@@ -54,7 +55,7 @@ DeepSeek 返回的提供方生成答案均不被该提供方信任为 `content`
+ 
+ #### 模型看到的内容
+ 
+-独立的 DeepSeek 模型会原样接收 `Perform a web search for the query: <query>` 作为用户文本，并收到一个原生 `web_search` 服务器工具定义。该请求不属于会话模型上下文。
++Messages 会发送 `Perform a web search for the query: <query>` 与一个原生 `web_search` 定义；Responses 会发送查询、一个原生搜索定义及严格的来源 schema。两种辅助请求都不会进入会话模型上下文。
+ 
+ #### Token 影响
+ 
+@@ -68,7 +69,7 @@ DeepSeek 返回的提供方生成答案均不被该提供方信任为 `content`
+ 
+ #### 模型看到的内容
+ 
+-通过 [`dsh-tool-web`](../tool-web/README.md)，会话模型会看到结构化搜索块中去重后的 URL、标题、日期与引用 snippet；提供方文本不会作为答案受到信任。该提供方的具体错误消息包括带有处理指引的凭据缺失消息、`DeepSeek search credential resolution failed: <error>`、`DeepSeek search aborted`、`DeepSeek search request failed: <error>`、`DeepSeek returned no web_search_tool_result blocks; the request may not have triggered native web search` 和 `DeepSeek returned an unprocessable response body: <error>`；HTTP 失败保留提供方消息。错误包装属于消费方。
++通过 [`dsh-tool-web`](../tool-web/README.md)，会话模型会看到从经过验证的结构化结果中去重后的 URL、标题、日期与 snippet；提供方正文不会作为答案受到信任。缺少凭据、取消、传输失败、缺少原生搜索证明、结果 JSON 无效、URL 无效及 HTTP 错误都会保留为明确的提供方错误。错误包装属于消费方。
+ 
+ #### Token 影响
+ 
+@@ -80,7 +81,8 @@ DeepSeek 返回的提供方生成答案均不被该提供方信任为 `content`
+ 
+ ## 已知限制与暂缓事项
+ 
+-- **一次搜索需要完整的 Messages 模型轮次**：会产生延迟与生成 token，并且最多执行 `maxUses` 次服务器侧搜索；DeepSeek 不公开专用检索端点。
++- **一次搜索需要完整的模型轮次**：会产生延迟与生成 token，并且最多执行 `maxUses` 次服务器侧搜索；DeepSeek 不公开专用检索端点。
++- **Responses 来源是模型输出的结构化数据**：提供方要求原生搜索已完成并严格验证 JSON，但省略原生结果块的网关无法为每一条来源提供 Messages 路径同等强度的溯源信息。
+ - **动态凭据的可用性在操作内部解析**：同步的 `available()` 约定可以确认解析器存在，但无法查询异步凭据存储。因此，选中的无密钥提供方会使搜索以 `WEB_PROVIDER_CREDENTIAL_MISSING` 失败；稳定的 `web_search` schema 仍保持注册。调用方取消在本地与该预检存在竞态，但无法强制任意凭据后端自行停止工作。
+ - **超量返回的源仍消耗 token**：协议没有结果数量旋钮，`maxResults` 只能由 seam 在事后截断。
+ - **未引用的结果没有 `snippet`**：只有 `text` 块中的引用（`cited_text`）匹配其 URL 时，源才会获得 snippet。
 diff --git a/packages/web/web-search-deepseek/src/index.ts b/packages/web/web-search-deepseek/src/index.ts
-index 455ad437dd..2a37615c0b 100644
+index 455ad437dd..d244a643aa 100644
 --- a/packages/web/web-search-deepseek/src/index.ts
 +++ b/packages/web/web-search-deepseek/src/index.ts
-@@ -5,6 +5,7 @@
+@@ -1,10 +1,11 @@
+ /**
+- * Register a DeepSeek-backed provider in `ctx.web`. It calls the Anthropic-compatible Messages API
+- * with native `web_search_20250305`. The provider reuses `DEEPSEEK_API_KEY` but not
+- * `DEEPSEEK_BASE_URL`, because search and chat-completions use different bases.
++ * Register a DeepSeek-backed provider in `ctx.web`. It supports native search
++ * through Anthropic-compatible Messages or OpenAI Responses. The provider
++ * reuses `DEEPSEEK_API_KEY` but not the chat-completions endpoint setting.
   * @module @deepseek-ai/dsh-web-search-deepseek
   */
  
@@ -23291,7 +23703,34 @@ index 455ad437dd..2a37615c0b 100644
  import type { Context } from '@deepseek-ai/cordis'
  import z from '@deepseek-ai/schemastery'
  import type {} from '@deepseek-ai/dsh-agent'
-@@ -41,6 +42,8 @@ export const name = 'web-search-deepseek'
+@@ -20,8 +21,9 @@ import {
+   DEEPSEEK_DEFAULT_MAX_TOKENS,
+   DEEPSEEK_DEFAULT_MAX_USES,
+   DEEPSEEK_DEFAULT_MODEL,
++  DEEPSEEK_DEFAULT_PROTOCOL,
+ } from './provider.ts'
+-import type { DeepSeekSearchProviderOptions } from './provider.ts'
++import type { DeepSeekSearchProtocol, DeepSeekSearchProviderOptions } from './provider.ts'
+ 
+ export {
+   DeepSeekSearchProvider,
+@@ -30,9 +32,14 @@ export {
+   DEEPSEEK_DEFAULT_MAX_TOKENS,
+   DEEPSEEK_DEFAULT_MAX_USES,
+   DEEPSEEK_DEFAULT_MODEL,
++  DEEPSEEK_DEFAULT_PROTOCOL,
+   DEEPSEEK_PROVIDER_ID,
+ } from './provider.ts'
+-export type { DeepSeekSearchLlmRequest, DeepSeekSearchProviderOptions } from './provider.ts'
++export type {
++  DeepSeekSearchLlmRequest,
++  DeepSeekSearchProtocol,
++  DeepSeekSearchProviderOptions,
++} from './provider.ts'
+ 
+ /** Cordis plugin name used by loader diagnostics. */
+ export const name = 'web-search-deepseek'
+@@ -41,6 +48,8 @@ export const name = 'web-search-deepseek'
  export const inject = ['web']
  
  const DEFAULT_API_KEY_ENV = 'DEEPSEEK_API_KEY'
@@ -23300,7 +23739,29 @@ index 455ad437dd..2a37615c0b 100644
  
  /** Plugin config (all optional — `apply` fills env-var and constant defaults). */
  export interface Config {
-@@ -84,6 +87,21 @@ const SEARCH_BASE_URL_ENV = 'DEEPSEEK_SEARCH_BASE_URL'
+@@ -48,9 +57,11 @@ export interface Config {
+   apiKey?: string
+   /** Credential reference resolved for each search; defaults to `DEEPSEEK_API_KEY`. */
+   apiKeyEnv?: string
+-  /** Anthropic-compatible endpoint base; `/messages` is appended. */
++  /** Endpoint base; `/messages` or `/responses` is appended by {@link protocol}. */
+   baseURL?: string
+-  /** Anthropic-format model name. Defaults to `deepseek-v4-flash`. */
++  /** Provider wire protocol. Defaults to Anthropic Messages. */
++  protocol?: DeepSeekSearchProtocol
++  /** Provider model name. Defaults to `deepseek-v4-flash`. */
+   model?: string
+   /** `anthropic-version` header value. Defaults to `2023-06-01`. */
+   apiVersion?: string
+@@ -67,6 +78,7 @@ export const Config: z<Config> = z.object({
+   // renders the resolved section, so a default the schema does not carry reads
+   // there as no value at all.
+   baseURL: z.string(),
++  protocol: z.union(['anthropic-messages', 'openai-responses'] as const).default(DEEPSEEK_DEFAULT_PROTOCOL),
+   model: z.string().default(DEEPSEEK_DEFAULT_MODEL),
+   apiVersion: z.string().default(DEEPSEEK_DEFAULT_API_VERSION),
+   maxTokens: z.number().step(1).min(1).default(DEEPSEEK_DEFAULT_MAX_TOKENS),
+@@ -84,6 +96,21 @@ const SEARCH_BASE_URL_ENV = 'DEEPSEEK_SEARCH_BASE_URL'
  /** Settings namespace carrying this provider's endpoint, model, and key reference. */
  export const WEB_SEARCH_DEEPSEEK_SETTINGS_NAMESPACE = settingsNamespace('web-search-deepseek')
  
@@ -23322,7 +23783,7 @@ index 455ad437dd..2a37615c0b 100644
  /**
   * Project one resolved section into the options the provider serves its next
   * search with. Environment fallbacks stay here rather than in the provider:
-@@ -93,10 +111,16 @@ export const WEB_SEARCH_DEEPSEEK_SETTINGS_NAMESPACE = settingsNamespace('web-sea
+@@ -93,10 +120,16 @@ export const WEB_SEARCH_DEEPSEEK_SETTINGS_NAMESPACE = settingsNamespace('web-sea
   * @returns options for one search.
   */
  function resolveOptions(ctx: Context, config: Config): DeepSeekSearchProviderOptions {
@@ -23341,19 +23802,585 @@ index 455ad437dd..2a37615c0b 100644
    return {
      ...literalApiKey === undefined ? {} : { apiKey: literalApiKey },
      resolveApiKey: async () => {
-@@ -107,9 +131,9 @@ function resolveOptions(ctx: Context, config: Config): DeepSeekSearchProviderOpt
+@@ -107,9 +140,10 @@ function resolveOptions(ctx: Context, config: Config): DeepSeekSearchProviderOpt
        return ambient !== undefined && ambient.value.length > 0 ? ambient.value : undefined
      },
      apiKeyEnv,
 -    baseURL: config.baseURL
 -      ?? launchEnvironmentOf(ctx).get(SEARCH_BASE_URL_ENV)?.value
 -      ?? DEEPSEEK_DEFAULT_BASE_URL,
++    protocol: config.protocol ?? DEEPSEEK_DEFAULT_PROTOCOL,
 +    baseURL: runId === undefined
 +      ? configuredBaseURL
 +      : `${configuredBaseURL.replace(/\/$/, '')}/runs/${encodeURIComponent(runId)}`,
      model: config.model ?? DEEPSEEK_DEFAULT_MODEL,
      apiVersion: config.apiVersion ?? DEEPSEEK_DEFAULT_API_VERSION,
      maxTokens: config.maxTokens ?? DEEPSEEK_DEFAULT_MAX_TOKENS,
+diff --git a/packages/web/web-search-deepseek/src/provider.ts b/packages/web/web-search-deepseek/src/provider.ts
+index d6805bcacc..5958623719 100644
+--- a/packages/web/web-search-deepseek/src/provider.ts
++++ b/packages/web/web-search-deepseek/src/provider.ts
+@@ -1,8 +1,9 @@
+ /**
+- * DeepSeek search through an Anthropic-compatible Messages model call with the native
+- * `web_search_20250305` server tool. Each search costs a model turn, but returns structured
+- * result blocks; absence of those blocks is an error rather than a prose-scraping fallback.
+- * The wire format and native `fetch` client are provider-private and do not use `ctx.llm`.
++ * DeepSeek search through either Anthropic-compatible Messages native search
++ * blocks or an OpenAI Responses search call with schema-validated sources.
++ * Each search costs a model turn. The provider accepts results only after the
++ * selected protocol proves that web search completed; it never scrapes prose.
++ * The wire formats and native `fetch` client remain provider-private.
+  * @module @deepseek-ai/dsh-web-search-deepseek/provider
+  */
+ 
+@@ -19,6 +20,8 @@ import type {
+   AnthropicError,
+   AnthropicResponse,
+   ContentBlock,
++  ResponsesSearchDocument,
++  ResponsesSearchResponse,
+   TextBlock,
+   WebSearchToolResultBlock,
+ } from './types.ts'
+@@ -46,6 +49,12 @@ export const DEEPSEEK_DEFAULT_MAX_TOKENS = 4096
+ /** Default maximum `web_search` server-tool uses per request. */
+ export const DEEPSEEK_DEFAULT_MAX_USES = 5
+ 
++/** Search wire protocols implemented by this provider. */
++export type DeepSeekSearchProtocol = 'anthropic-messages' | 'openai-responses'
++
++/** Default wire protocol for direct DeepSeek deployments. */
++export const DEEPSEEK_DEFAULT_PROTOCOL: DeepSeekSearchProtocol = 'anthropic-messages'
++
+ /** Attribution header sent on every request. Bump with the package version. */
+ const USER_AGENT = 'deepseek-harness/0.0.1'
+ 
+@@ -53,7 +62,7 @@ const USER_AGENT = 'deepseek-harness/0.0.1'
+  * Exact secret-free DeepSeek Messages request recorded immediately before one
+  * auxiliary search dispatch.
+  */
+-export interface DeepSeekSearchLlmRequest {
++export interface DeepSeekAnthropicSearchLlmRequest {
+   /** Fully resolved Messages endpoint. */
+   readonly endpoint: string
+   /** `anthropic-version` header value. */
+@@ -77,6 +86,35 @@ export interface DeepSeekSearchLlmRequest {
+   }
+ }
+ 
++/** Exact secret-free Responses request recorded before one auxiliary search. */
++export interface DeepSeekResponsesSearchLlmRequest {
++  /** Fully resolved Responses endpoint. */
++  readonly endpoint: string
++  /** Exact JSON body sent to the provider. */
++  readonly body: {
++    readonly model: string
++    readonly instructions: string
++    readonly input: string
++    readonly tools: readonly [{ readonly type: 'web_search' }]
++    readonly max_tool_calls: number
++    readonly max_output_tokens: number
++    readonly text: {
++      readonly format: {
++        readonly type: 'json_schema'
++        readonly name: 'web_search_results'
++        readonly strict: true
++        readonly schema: object
++      }
++    }
++    readonly store: false
++  }
++}
++
++/** Secret-free auxiliary request accepted by either search protocol. */
++export type DeepSeekSearchLlmRequest =
++  | DeepSeekAnthropicSearchLlmRequest
++  | DeepSeekResponsesSearchLlmRequest
++
+ declare module '@deepseek-ai/dsh-session/types' {
+   interface SessionEventMap {
+     /** Secret-free auxiliary DeepSeek search request recorded before dispatch. */
+@@ -92,9 +130,11 @@ export interface DeepSeekSearchProviderOptions {
+   resolveApiKey?: () => Promise<string | undefined>
+   /** Credential reference named by missing-credential diagnostics. */
+   apiKeyEnv?: CredentialRef
+-  /** Endpoint base; `/messages` is appended. */
++  /** Provider wire protocol. */
++  protocol: DeepSeekSearchProtocol
++  /** Endpoint base; the protocol resource is appended. */
+   baseURL: string
+-  /** Anthropic-format model name. */
++  /** Provider model name. */
+   model: string
+   /** `anthropic-version` header value. */
+   apiVersion: string
+@@ -173,6 +213,91 @@ export function mapAnthropicResponse(response: AnthropicResponse): WebSearchResu
+   return { sources, truncated: false }
+ }
+ 
++/**
++ * Map a Responses payload only when it records a completed native search and
++ * its final output is a valid instance of the requested result schema.
++ *
++ * @param response - parsed OpenAI Responses body.
++ * @returns normalized, URL-deduplicated search sources.
++ * @throws {@link WebError} when search did not complete or structured sources are absent.
++ */
++export function mapResponsesResponse(response: ResponsesSearchResponse): WebSearchResult {
++  const output = response.output ?? []
++  const searched = output.some(item => item.type === 'web_search_call' && item.status === 'completed')
++  if (!searched) {
++    throw new WebError(
++      'DeepSeek Responses returned no completed web_search_call',
++      'WEB_PROVIDER_ERROR',
++    )
++  }
++
++  let document: ResponsesSearchDocument | undefined
++  for (let itemIndex = output.length - 1; itemIndex >= 0 && document === undefined; itemIndex -= 1) {
++    const content = output[itemIndex]?.content ?? []
++    for (let partIndex = content.length - 1; partIndex >= 0; partIndex -= 1) {
++      const part = content[partIndex]
++      if (part?.type !== 'output_text' || typeof part.text !== 'string') continue
++      try {
++        const parsed = JSON.parse(part.text) as unknown
++        if (isResponsesSearchDocument(parsed)) document = parsed
++      } catch (_invalidStructuredSearchJson) {
++        // Other output items may precede the schema-constrained final message.
++      }
++      if (document !== undefined) break
++    }
++  }
++  if (document === undefined) {
++    throw new WebError(
++      'DeepSeek Responses returned no valid web_search_results document',
++      'WEB_PROVIDER_ERROR',
++    )
++  }
++
++  const seen = new Set<string>()
++  const sources: WebSearchSource[] = []
++  for (const item of document.results) {
++    if (!isHttpUrl(item.url) || seen.has(item.url)) continue
++    seen.add(item.url)
++    sources.push({
++      url: item.url,
++      ...(item.title.length > 0 ? { title: item.title } : {}),
++      ...(item.snippet.length > 0 ? { snippet: item.snippet } : {}),
++      ...(item.publishedAt.length > 0 ? { publishedAt: item.publishedAt } : {}),
++    })
++  }
++  if (sources.length === 0) {
++    throw new WebError(
++      'DeepSeek Responses returned no valid HTTP search sources',
++      'WEB_PROVIDER_ERROR',
++    )
++  }
++  return { sources, truncated: false }
++}
++
++/** Validate the model-produced document before it enters the Web capability. */
++function isResponsesSearchDocument(value: unknown): value is ResponsesSearchDocument {
++  if (typeof value !== 'object' || value === null) return false
++  const results = (value as { results?: unknown }).results
++  return Array.isArray(results) && results.every((item) => {
++    if (typeof item !== 'object' || item === null) return false
++    const source = item as Record<string, unknown>
++    return typeof source.url === 'string'
++      && typeof source.title === 'string'
++      && typeof source.snippet === 'string'
++      && typeof source.publishedAt === 'string'
++  })
++}
++
++/** Accept citeable HTTP(S) URLs only. */
++function isHttpUrl(value: string): boolean {
++  try {
++    const url = new URL(value)
++    return url.protocol === 'http:' || url.protocol === 'https:'
++  } catch (_invalidSearchSourceUrl) {
++    return false
++  }
++}
++
+ /** The DeepSeek-backed search provider; HTTP redirects fail as `WEB_PROVIDER_ERROR`. */
+ export class DeepSeekSearchProvider implements WebSearchProvider {
+   readonly id = DEEPSEEK_PROVIDER_ID
+@@ -201,37 +326,79 @@ export class DeepSeekSearchProvider implements WebSearchProvider {
+     const options = this.resolveOptions()
+     const apiKey = await this.apiKey(options, signal)
+     throwIfSearchAborted(signal)
+-    const endpoint = `${options.baseURL}/messages`
+-    const body: DeepSeekSearchLlmRequest['body'] = {
+-      model: options.model,
+-      max_tokens: options.maxTokens,
+-      messages: [{
+-        role: 'user',
+-        content: [{ type: 'text', text: `Perform a web search for the query: ${request.query}` }],
+-      }],
+-      tools: [{ type: 'web_search_20250305', name: 'web_search', max_uses: options.maxUses }],
++    const baseURL = options.baseURL.replace(/\/$/u, '')
++    const resultLimit = request.maxResults ?? options.maxUses
++    const responsesProtocol = options.protocol === 'openai-responses'
++    const endpoint = `${baseURL}/${responsesProtocol ? 'responses' : 'messages'}`
++    let body: DeepSeekAnthropicSearchLlmRequest['body'] | DeepSeekResponsesSearchLlmRequest['body']
++    if (responsesProtocol) {
++      const responsesBody = {
++        model: options.model,
++        instructions: 'Call web_search exactly once, then return only JSON matching the schema. Never use Markdown fences.',
++        input: `Find current web sources for this query: ${request.query}\nReturn up to ${resultLimit} sources.`,
++        tools: [{ type: 'web_search' as const }],
++        max_tool_calls: options.maxUses,
++        max_output_tokens: options.maxTokens,
++        text: {
++          format: {
++            type: 'json_schema' as const,
++            name: 'web_search_results' as const,
++            strict: true as const,
++            schema: {
++              type: 'object',
++              additionalProperties: false,
++              properties: {
++                results: {
++                  type: 'array',
++                  items: {
++                    type: 'object',
++                    additionalProperties: false,
++                    properties: {
++                      url: { type: 'string' },
++                      title: { type: 'string' },
++                      snippet: { type: 'string' },
++                      publishedAt: { type: 'string' },
++                    },
++                    required: ['url', 'title', 'snippet', 'publishedAt'],
++                  },
++                },
++              },
++              required: ['results'],
++            },
++          },
++        },
++        store: false as const,
++      } satisfies DeepSeekResponsesSearchLlmRequest['body']
++      body = responsesBody
++      options.recordRequest?.({ endpoint, body: responsesBody })
++    } else {
++      const anthropicBody = {
++        model: options.model,
++        max_tokens: options.maxTokens,
++        messages: [{
++          role: 'user' as const,
++          content: [{ type: 'text' as const, text: `Perform a web search for the query: ${request.query}` }],
++        }],
++        tools: [{ type: 'web_search_20250305' as const, name: 'web_search' as const, max_uses: options.maxUses }],
++      } satisfies DeepSeekAnthropicSearchLlmRequest['body']
++      body = anthropicBody
++      options.recordRequest?.({ endpoint, apiVersion: options.apiVersion, body: anthropicBody })
+     }
+-    options.recordRequest?.({
+-      endpoint,
+-      apiVersion: options.apiVersion,
+-      body,
+-    })
+     throwIfSearchAborted(signal)
+     let response: Response
+     try {
++      const headers: Record<string, string> = {
++        'x-api-key': apiKey,
++        'authorization': `Bearer ${apiKey}`,
++        'content-type': 'application/json',
++        'accept': 'application/json',
++        'user-agent': USER_AGENT,
++      }
++      if (!responsesProtocol) headers['anthropic-version'] = options.apiVersion
+       response = await fetch(endpoint, {
+         method: 'POST',
+         redirect: 'error',
+-        headers: {
+-          // Official DeepSeek expects `x-api-key`; an Anthropic-compatible proxy
+-          // may expect `Authorization: Bearer` — send both so either resolves.
+-          'x-api-key': apiKey,
+-          'authorization': `Bearer ${apiKey}`,
+-          'anthropic-version': options.apiVersion,
+-          'content-type': 'application/json',
+-          'accept': 'application/json',
+-          'user-agent': USER_AGENT,
+-        },
++        headers,
+         body: JSON.stringify(body),
+         ...signal !== undefined ? { signal } : {},
+       })
+@@ -260,8 +427,10 @@ export class DeepSeekSearchProvider implements WebSearchProvider {
+     }
+ 
+     try {
+-      const payload = await response.json() as AnthropicResponse
+-      return mapAnthropicResponse(payload)
++      const payload = await response.json() as unknown
++      return responsesProtocol
++        ? mapResponsesResponse(payload as ResponsesSearchResponse)
++        : mapAnthropicResponse(payload as AnthropicResponse)
+     } catch (error: unknown) {
+       if (signal?.aborted === true || isAbortError(error)) throw searchAborted(signal, error)
+       if (error instanceof WebError) throw error
+diff --git a/packages/web/web-search-deepseek/src/types.ts b/packages/web/web-search-deepseek/src/types.ts
+index 1a22e55aea..f2b64e3c41 100644
+--- a/packages/web/web-search-deepseek/src/types.ts
++++ b/packages/web/web-search-deepseek/src/types.ts
+@@ -47,3 +47,33 @@ export interface AnthropicError {
+   error?: { message?: string } | string
+   message?: string
+ }
++
++/** One source returned through the Responses search result JSON schema. */
++export interface ResponsesSearchSource {
++  url: string
++  title: string
++  snippet: string
++  publishedAt: string
++}
++
++/** JSON-schema result emitted only after the Responses model runs web search. */
++export interface ResponsesSearchDocument {
++  results: ResponsesSearchSource[]
++}
++
++/** One output item in an OpenAI Responses search call. */
++export interface ResponsesOutputItem {
++  type?: string
++  status?: string
++  content?: Array<{
++    type?: string
++    text?: string
++  }>
++}
++
++/** OpenAI Responses envelope consumed by the search provider. */
++export interface ResponsesSearchResponse {
++  status?: string
++  error?: { message?: string } | string | null
++  output?: ResponsesOutputItem[]
++}
+diff --git a/packages/web/web-search-deepseek/tests/deepseek.e2e.ts b/packages/web/web-search-deepseek/tests/deepseek.e2e.ts
+index b318dcda01..c9b57af30a 100644
+--- a/packages/web/web-search-deepseek/tests/deepseek.e2e.ts
++++ b/packages/web/web-search-deepseek/tests/deepseek.e2e.ts
+@@ -6,6 +6,7 @@ import {
+   DEEPSEEK_DEFAULT_MAX_TOKENS,
+   DEEPSEEK_DEFAULT_MAX_USES,
+   DEEPSEEK_DEFAULT_MODEL,
++  DEEPSEEK_DEFAULT_PROTOCOL,
+ } from '@deepseek-ai/dsh-web-search-deepseek'
+ 
+ /** Construct the provider over a fixed options value; production passes a live thunk. */
+@@ -26,6 +27,7 @@ maybe('DeepSeekSearchProvider real API', () => {
+   it.skip('returns citeable sources for a live query via native web_search', async () => {
+     const provider = searchProvider({
+       apiKey: apiKey!,
++      protocol: DEEPSEEK_DEFAULT_PROTOCOL,
+       baseURL: process.env.DEEPSEEK_SEARCH_BASE_URL ?? DEEPSEEK_DEFAULT_BASE_URL,
+       model: process.env.DEEPSEEK_SEARCH_MODEL ?? DEEPSEEK_DEFAULT_MODEL,
+       apiVersion: DEEPSEEK_DEFAULT_API_VERSION,
+diff --git a/packages/web/web-search-deepseek/tests/deepseek.spec.ts b/packages/web/web-search-deepseek/tests/deepseek.spec.ts
+index baf8d55a3e..7e64b32c6a 100644
+--- a/packages/web/web-search-deepseek/tests/deepseek.spec.ts
++++ b/packages/web/web-search-deepseek/tests/deepseek.spec.ts
+@@ -12,8 +12,11 @@ import {
+   DEEPSEEK_PROVIDER_ID,
+ } from '@deepseek-ai/dsh-web-search-deepseek'
+ import * as deepseekPlugin from '@deepseek-ai/dsh-web-search-deepseek'
+-import { citationSnippets, mapAnthropicResponse } from '../src/provider.ts'
+-import type { AnthropicResponse } from '@deepseek-ai/dsh-web-search-deepseek/src/types.ts'
++import { citationSnippets, mapAnthropicResponse, mapResponsesResponse } from '../src/provider.ts'
++import type {
++  AnthropicResponse,
++  ResponsesSearchResponse,
++} from '@deepseek-ai/dsh-web-search-deepseek/src/types.ts'
+ 
+ /** Construct the provider over a fixed options value; production passes a live thunk. */
+ import type { DeepSeekSearchProviderOptions } from '@deepseek-ai/dsh-web-search-deepseek'
+@@ -23,6 +26,7 @@ const searchProvider = (options: DeepSeekSearchProviderOptions): DeepSeekSearchP
+ 
+ const options = {
+   apiKey: 'ds-key',
++  protocol: 'anthropic-messages' as const,
+   baseURL: 'https://api.deepseek.test/anthropic/v1',
+   model: 'deepseek-chat',
+   apiVersion: '2023-06-01',
+@@ -50,6 +54,39 @@ function searchResponse(): AnthropicResponse {
+   }
+ }
+ 
++/** A completed Responses search with schema-constrained source output. */
++function responsesSearchResponse(): ResponsesSearchResponse {
++  return {
++    status: 'completed',
++    output: [
++      { type: 'web_search_call', status: 'completed' },
++      {
++        type: 'message',
++        status: 'completed',
++        content: [{
++          type: 'output_text',
++          text: JSON.stringify({
++            results: [
++              {
++                url: 'https://a.test/news',
++                title: 'A',
++                snippet: 'excerpt A',
++                publishedAt: '2026-08-22',
++              },
++              {
++                url: 'https://b.test/news',
++                title: '',
++                snippet: '',
++                publishedAt: '',
++              },
++            ],
++          }),
++        }],
++      },
++    ],
++  }
++}
++
+ afterEach(() => {
+   vi.unstubAllGlobals()
+ })
+@@ -146,6 +183,53 @@ describe('mapAnthropicResponse', () => {
+   })
+ })
+ 
++describe('mapResponsesResponse', () => {
++  it('requires a completed search and maps the final structured document', () => {
++    expect(mapResponsesResponse(responsesSearchResponse())).toEqual({
++      sources: [
++        {
++          url: 'https://a.test/news',
++          title: 'A',
++          snippet: 'excerpt A',
++          publishedAt: '2026-08-22',
++        },
++        { url: 'https://b.test/news' },
++      ],
++      truncated: false,
++    })
++  })
++
++  it('rejects schema output when no native search completed', () => {
++    const response = responsesSearchResponse()
++    response.output = (response.output ?? []).filter(item => item.type !== 'web_search_call')
++    expect(() => mapResponsesResponse(response))
++      .toThrow(expect.objectContaining({ code: 'WEB_PROVIDER_ERROR' }))
++  })
++
++  it('rejects prose and malformed source documents', () => {
++    expect(() => mapResponsesResponse({
++      output: [
++        { type: 'web_search_call', status: 'completed' },
++        { type: 'message', content: [{ type: 'output_text', text: 'https://prose.test' }] },
++      ],
++    })).toThrow('no valid web_search_results document')
++    expect(() => mapResponsesResponse({
++      output: [
++        { type: 'web_search_call', status: 'completed' },
++        {
++          type: 'message',
++          content: [{
++            type: 'output_text',
++            text: JSON.stringify({
++              results: [{ url: 'file:///etc/passwd', title: '', snippet: '', publishedAt: '' }],
++            }),
++          }],
++        },
++      ],
++    })).toThrow('no valid HTTP search sources')
++  })
++})
++
+ describe('DeepSeekSearchProvider availability', () => {
+   it('is unavailable without a key', () => {
+     expect(searchProvider({ ...options, apiKey: '' }).available()).toBe(false)
+@@ -195,6 +279,66 @@ describe('DeepSeekSearchProvider request mapping', () => {
+     expect(recordRequest.mock.invocationCallOrder[0]).toBeLessThan(fetchMock.mock.invocationCallOrder[0] ?? 0)
+   })
+ 
++  it('records and posts the same Responses request with native search and structured output', async () => {
++    const fetchMock = vi.fn(async () => jsonResponse(responsesSearchResponse()))
++    const recordRequest = vi.fn()
++    vi.stubGlobal('fetch', fetchMock)
++    await searchProvider({
++      ...options,
++      protocol: 'openai-responses',
++      baseURL: 'https://api.deepseek.test/v1',
++      recordRequest,
++    }).search({ query: 'latest news', maxResults: 2 })
++    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
++    expect(url).toBe('https://api.deepseek.test/v1/responses')
++    expect(init).toMatchObject({ method: 'POST', redirect: 'error' })
++    const headers = init.headers as Record<string, string>
++    expect(headers['x-api-key']).toBe('ds-key')
++    expect(headers['authorization']).toBe('Bearer ds-key')
++    expect(headers['anthropic-version']).toBeUndefined()
++    const body = {
++      model: 'deepseek-chat',
++      instructions: 'Call web_search exactly once, then return only JSON matching the schema. Never use Markdown fences.',
++      input: 'Find current web sources for this query: latest news\nReturn up to 2 sources.',
++      tools: [{ type: 'web_search' }],
++      max_tool_calls: 5,
++      max_output_tokens: 4096,
++      text: {
++        format: {
++          type: 'json_schema',
++          name: 'web_search_results',
++          strict: true,
++          schema: {
++            type: 'object',
++            additionalProperties: false,
++            properties: {
++              results: {
++                type: 'array',
++                items: {
++                  type: 'object',
++                  additionalProperties: false,
++                  properties: {
++                    url: { type: 'string' },
++                    title: { type: 'string' },
++                    snippet: { type: 'string' },
++                    publishedAt: { type: 'string' },
++                  },
++                  required: ['url', 'title', 'snippet', 'publishedAt'],
++                },
++              },
++            },
++            required: ['results'],
++          },
++        },
++      },
++      store: false,
++    }
++    expect(JSON.parse(init.body as string)).toEqual(body)
++    expect(recordRequest).toHaveBeenCalledOnce()
++    expect(recordRequest).toHaveBeenCalledWith({ endpoint: url, body })
++    expect(recordRequest.mock.invocationCallOrder[0]).toBeLessThan(fetchMock.mock.invocationCallOrder[0] ?? 0)
++  })
++
+   it('forwards the abort signal', async () => {
+     const fetchMock = vi.fn(async () => jsonResponse(searchResponse()))
+     vi.stubGlobal('fetch', fetchMock)
+diff --git a/packages/web/web-search-deepseek/tests/redirect.spec.ts b/packages/web/web-search-deepseek/tests/redirect.spec.ts
+index e42446e6ec..6ff0cf2735 100644
+--- a/packages/web/web-search-deepseek/tests/redirect.spec.ts
++++ b/packages/web/web-search-deepseek/tests/redirect.spec.ts
+@@ -54,6 +54,7 @@ describe('DeepSeekSearchProvider redirect policy', () => {
+     targetRequests.length = 0
+     const provider = searchProvider({
+       apiKey: TEST_API_KEY,
++      protocol: 'anthropic-messages',
+       baseURL: `${redirectOrigin}/${status}`,
+       model: 'deepseek-chat',
+       apiVersion: '2023-06-01',
 diff --git a/packages/workflow/tool-ralph/package.json b/packages/workflow/tool-ralph/package.json
 index a137c127fe..179ae22a0d 100644
 --- a/packages/workflow/tool-ralph/package.json

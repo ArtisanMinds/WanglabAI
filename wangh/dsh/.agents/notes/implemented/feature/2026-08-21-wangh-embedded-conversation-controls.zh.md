@@ -10,6 +10,8 @@ WanglabHarness 将 DSH Web 对话嵌入 OpenWebUI，但两个产品此前同时�
 
 workspace 所有权也分散在 OpenWebUI 项目选择器与 DSH 对话界面之间。用户无法判断未选择项目表示没有文件系统、全局文件夹还是对话文件夹。以模态框打开项目控件还会取代对话，而不是作为工作界面存在。把每个 chat 都视作一个 Terminal context 会增加长期运行状态，尽管 WangH 已经隔离用户，并能通过服务端管理的 cwd 严格限制每项操作。
 
+WangH 配置的 New API 网关通过 OpenAI Responses 接受原生 Web 搜索，但不会保留 Anthropic `web_search_tool_result` 块。原样转发 DSH 搜索提供方的 Messages 请求会得到成功的辅助模型响应，却没有可引用的工具结果，因此可见的 `web_search` 工具在到达提供方后仍会失败。
+
 ## 决策
 
 ### 宿主投影的模型目录
@@ -24,7 +26,7 @@ workspace 所有权也分散在 OpenWebUI 项目选择器与 DSH 对话界面之
 
 即使没有选择 OpenWebUI 项目，每个 chat 也有 workspace。默认根目录是服务端生成的 `.wangh/chats` 下不透明路径；选择自有项目后则使用该项目共享的 `.projects/<project-id>` 根目录。右侧详情抽屉包含当前绑定、文件系统浏览器和项目管理链接。普通新 chat 会清除继承的全局项目选择；从项目页明确导航仍保留为一次性意图。
 
-空白浏览器路由使用一个短期 DSH session id，不插入 OpenWebUI chat 记录。第一条被接受的 prompt，或第一次成功的 Workspace 或 Terminal 操作，会原子插入该记录并绑定已有 DSH session。Workspace 立即打开抽屉，并在后台执行幂等绑定请求；Terminal 则等待有效 PTY 租约。任一请求成功后，嵌入 frame 都会发送物化事件；父页面仅接受来自当前同源 frame 的事件，随后替换 URL 并刷新侧栏。
+空白浏览器路由使用一个短期 DSH session id，不插入 OpenWebUI chat 记录。第一条被接受的 prompt，或第一次成功的 Workspace 或 Terminal 操作，会原子插入该记录并绑定已有 DSH session。Workspace 立即打开抽屉，并在后台执行幂等绑定请求；Terminal 则等待有效 PTY 租约。嵌入 bootstrap 只会在 prompt 的 JSON-RPC 响应包含 `accepted: true` 后报告成功；原生 Workspace 与 Terminal 控件只会在各自 Host 操作成功后报告物化。父页面仅接受来自当前同源 frame 的这两类事件，随后替换 URL 并刷新侧栏。
 
 只有尚无 Agent run 的 chat 可以更换项目。一个数据库事务同时更新 OpenWebUI chat、WangH Agent session、项目上下文快照和确定性 DSH session id。第一条消息之后，选择器会锁定。浏览器 RPC 不能提交任意 cwd 或 DSH workspace id：代理会把创建和文件操作重写到服务端计算的根目录。
 
@@ -33,6 +35,12 @@ workspace 所有权也分散在 OpenWebUI 项目选择器与 DSH 对话界面之
 顶部栏分别提供 workspace 和 Terminal 图标按钮。打开 Terminal 时，xterm 在同一个右侧抽屉中挂载，随后才请求 PTY。服务端复用用户现有的 `default` 运行时 context，根据用户与 chat 推导一个确定性 PTY id，依次删除任何陈旧实例、应用 chat 范围 cwd，再创建替代实例。
 
 浏览器只接收短期租约以及限定范围的 WebSocket 和关闭路径。关闭抽屉、socket 断开、组件卸载、替换租约或超过连接超时都会删除 PTY。创建响应无效时，也会先删除刚创建的 PTY 再返回错误。因此，项目或 chat 只改变文件系统范围，不会创建另一个长期 Terminal context。
+
+### 原生 Web 搜索中继
+
+WangH 保留 DSH 原生 `web_search` 工具与提供方选择。run 初始化会把 DeepSeek 搜索提供方配置为 `openai-responses`，并写入 run 范围的中继基址。提供方通过严格的 `web_search_results` JSON Schema 发送一次原生 Responses 搜索请求，并且只在响应同时包含已完成的 `web_search_call` 时接受来源。它会验证 HTTP(S) URL、省略空的可选字段、按 URL 去重，并拒绝普通正文或格式错误的 JSON。
+
+run 范围的 Responses 路由会根据当前 Agent run 校验已签名的搜索身份，并通过同一个由管理员管理且经过访问控制的目录解析搜索模型。它只映射提供方模型 id，把原生 Responses 请求转发到选定的 New API 连接，并按该搜索模型记录辅助用量和计费。会话 Responses 请求仍保留原有的 run 协议校验。
 
 ### 与现有决策的关系
 
@@ -50,10 +58,14 @@ workspace 所有权也分散在 OpenWebUI 项目选择器与 DSH 对话界面之
 
 **随每个对话启动 PTY。** 已否决，因为多数 chat 永远不使用交互式 Terminal。按需租约会移除空闲 shell，并使关闭或断开成为有界清理事件。
 
+**保留 Anthropic Messages 搜索请求。** 已否决，因为已配置网关会完成模型调用，却不保留 `web_search_tool_result`；仅修改带日期的工具类型只会得到普通 `tool_use` 块，而不是服务器结果。
+
+**从提供方答案正文提取 URL。** 已否决，因为普通正文不是搜索结果协议。Responses 路径同时要求原生搜索已完成且来源文档通过 schema 验证，因此普通模型答案无法让 DSH 工具报告成功。
+
 ## 验证
 
-后端测试固定管理员专属模型投影、首标签元数据、精确等级保留与按用户记忆、确定性 workspace 和 Terminal id、草稿物化、空 chat 原子绑定、首个 run 后锁定、Terminal 先设置 cwd 再创建的顺序，以及无效创建响应后的清理。客户端测试固定合并模型分组、悬浮简介、图片能力标识、Workspace 与 Terminal 物化通知、workspace 绑定、Terminal 连接和延迟租约清理。类型检查、GUI 测试、构建后 Web 回放、OpenWebUI Svelte 检查、生产构建和独立候选浏览器运行覆盖组合后的界面。
+后端测试固定管理员专属模型投影、首标签元数据、精确等级保留与按用户记忆、确定性 workspace 和 Terminal id、草稿物化、空 chat 原子绑定、首个 run 后锁定、Terminal 先设置 cwd 再创建的顺序、无效创建响应后的清理，以及 run 范围的 Responses 搜索路由。提供方测试固定搜索完成证明、schema 验证、URL 过滤、请求日志和拒绝普通正文。客户端测试固定合并模型分组、悬浮简介、图片能力标识、Workspace 与 Terminal 物化通知、workspace 绑定、Terminal 连接和延迟租约清理。类型检查、GUI 测试、构建后 Web 回放、OpenWebUI Svelte 检查、生产构建和独立候选浏览器运行覆盖组合后的界面。
 
 ## 后果
 
-从首次嵌入绘制到模型回复，选定模型身份保持稳定；选择器反映管理员在 OpenWebUI 其他位置管理的同一模型名册。推理行为遵循精确 DSH 能力，同时保留每个用户最后一次有效选择。放弃的空白页面不会留下侧栏 chat 记录，其短期 DSH session 会在配置的 TTL 后被清理。每个已物化对话都有清晰的文件系统根目录，项目选择是显式的，并在执行开始后不可变；文件和 Terminal 与 Chat、Trajectory 并列存在。共享运行时维持一个用户 context，而确定性租约 PTY 防止 Terminal 数量无限增长。短时目录缓存可能让刚保存的管理员变更最多延迟配置的数秒；正常重新打开或强制重试随后会读取变更。
+从首次嵌入绘制到模型回复，选定模型身份保持稳定；选择器反映管理员在 OpenWebUI 其他位置管理的同一模型名册。推理行为遵循精确 DSH 能力，同时保留每个用户最后一次有效选择。放弃的空白页面不会留下侧栏 chat 记录，其短期 DSH session 会在配置的 TTL 后被清理。每个已物化对话都有清晰的文件系统根目录，项目选择是显式的，并在执行开始后不可变；文件和 Terminal 与 Chat、Trajectory 并列存在。共享运行时维持一个用户 context，而确定性租约 PTY 防止 Terminal 数量无限增长。Web 搜索会重新生成 DSH 原生工具结果，其代价是增加一次受 schema 约束的辅助 Responses 模型轮次；与能保留原生结果块的网关相比，每条来源的溯源强度较弱。短时目录缓存可能让刚保存的管理员变更最多延迟配置的数秒；正常重新打开或强制重试随后会读取变更。

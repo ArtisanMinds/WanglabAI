@@ -238,7 +238,7 @@ describe('WangH candidate product surface', () => {
 	it('keeps native web_search available for current-news requests', () => {
 		signInThroughBrowser();
 		cy.intercept('POST', '**/api/session.prompt').as('searchPrompt');
-		cy.visit('/');
+		cy.visit('/?model=Deepseek%20v4%20flash');
 		dshBody()
 			.find('textarea[data-phase]')
 			.should('be.visible')

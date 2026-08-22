@@ -2312,22 +2312,25 @@ def _anthropic_relay_payload(form_data: dict, upstream_model: str) -> dict:
     return payload
 
 
-@router.post("/relay/v1/responses", include_in_schema=False)
-@router.post("/relay/responses", include_in_schema=False)
-async def harness_openai_responses_relay(
+async def _harness_openai_responses_relay(
     request: Request,
     form_data: dict,
-    x_wanglab_agent_run_id: str | None = Header(default=None),
-    user=Depends(get_verified_user),
+    x_wanglab_agent_run_id: str | None,
+    user,
+    *,
+    search_run_id: str | None = None,
 ):
     request_purpose = _relay_request_purpose(request)
-    run, _model, direct = await _relay_run_and_model(
+    search_model_requested = search_run_id is not None
+    run, model, direct = await _relay_run_and_model(
         request,
         user,
         requested_model=form_data.get("model"),
         run_header=x_wanglab_agent_run_id,
+        allow_search_model=search_model_requested,
+        search_run_id=search_run_id,
     )
-    if _relay_protocol(run) != "openai-responses":
+    if not search_model_requested and _relay_protocol(run) != "openai-responses":
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Harness relay protocol does not match OpenAI Responses",
@@ -2338,7 +2341,14 @@ async def harness_openai_responses_relay(
             detail="Server-side Responses relay is unavailable for a browser-only connection",
         )
 
-    url, key, api_config, upstream_model = await _responses_upstream(request, run)
+    if search_model_requested:
+        relay_model_id = str(model.get("id") or form_data.get("model") or "")
+        url, key, api_config, upstream_model = await _anthropic_upstream(
+            request, relay_model_id, model=model
+        )
+    else:
+        relay_model_id = run.model_id
+        url, key, api_config, upstream_model = await _responses_upstream(request, run)
     payload = _responses_relay_payload(form_data, upstream_model)
     # Keep billing dedupe tied to the bytes WangH actually sends upstream,
     # rather than to the DSH alias before model mapping.
@@ -2398,7 +2408,7 @@ async def harness_openai_responses_relay(
                         billing_base_url=url,
                         billing_api_key=key,
                         credit_user=user,
-                        credit_model_id=run.model_id,
+                        credit_model_id=relay_model_id,
                         credit_api_path="/api/v1/agents/relay/responses",
                         request_purpose=request_purpose,
                     )
@@ -2431,7 +2441,7 @@ async def harness_openai_responses_relay(
                 billing_base_url=url,
                 billing_api_key=key,
                 credit_user=user,
-                credit_model_id=run.model_id,
+                credit_model_id=relay_model_id,
                 credit_api_path="/api/v1/agents/relay/responses",
                 request_purpose=request_purpose,
             )
@@ -2444,6 +2454,38 @@ async def harness_openai_responses_relay(
         if not streaming:
             if upstream is not None:
                 upstream.close()
+
+
+@router.post("/relay/v1/responses", include_in_schema=False)
+@router.post("/relay/responses", include_in_schema=False)
+async def harness_openai_responses_relay(
+    request: Request,
+    form_data: dict,
+    x_wanglab_agent_run_id: str | None = Header(default=None),
+    user=Depends(get_verified_user),
+):
+    return await _harness_openai_responses_relay(
+        request,
+        form_data,
+        x_wanglab_agent_run_id,
+        user,
+    )
+
+
+@router.post("/relay/runs/{search_run_id}/responses", include_in_schema=False)
+async def harness_search_responses_relay(
+    search_run_id: str,
+    request: Request,
+    form_data: dict,
+    user=Depends(get_verified_user),
+):
+    return await _harness_openai_responses_relay(
+        request,
+        form_data,
+        None,
+        user,
+        search_run_id=search_run_id,
+    )
 
 
 def _run_summary(run) -> dict:

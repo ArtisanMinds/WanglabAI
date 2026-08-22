@@ -6,6 +6,7 @@ import {
   DEEPSEEK_DEFAULT_MAX_TOKENS,
   DEEPSEEK_DEFAULT_MAX_USES,
   DEEPSEEK_DEFAULT_MODEL,
+  DEEPSEEK_DEFAULT_PROTOCOL,
 } from '@deepseek-ai/dsh-web-search-deepseek'
 
 /** Construct the provider over a fixed options value; production passes a live thunk. */
@@ -26,6 +27,7 @@ maybe('DeepSeekSearchProvider real API', () => {
   it.skip('returns citeable sources for a live query via native web_search', async () => {
     const provider = searchProvider({
       apiKey: apiKey!,
+      protocol: DEEPSEEK_DEFAULT_PROTOCOL,
       baseURL: process.env.DEEPSEEK_SEARCH_BASE_URL ?? DEEPSEEK_DEFAULT_BASE_URL,
       model: process.env.DEEPSEEK_SEARCH_MODEL ?? DEEPSEEK_DEFAULT_MODEL,
       apiVersion: DEEPSEEK_DEFAULT_API_VERSION,

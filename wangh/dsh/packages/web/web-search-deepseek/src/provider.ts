@@ -1,8 +1,9 @@
 /**
- * DeepSeek search through an Anthropic-compatible Messages model call with the native
- * `web_search_20250305` server tool. Each search costs a model turn, but returns structured
- * result blocks; absence of those blocks is an error rather than a prose-scraping fallback.
- * The wire format and native `fetch` client are provider-private and do not use `ctx.llm`.
+ * DeepSeek search through either Anthropic-compatible Messages native search
+ * blocks or an OpenAI Responses search call with schema-validated sources.
+ * Each search costs a model turn. The provider accepts results only after the
+ * selected protocol proves that web search completed; it never scrapes prose.
+ * The wire formats and native `fetch` client remain provider-private.
  * @module @deepseek-ai/dsh-web-search-deepseek/provider
  */
 
@@ -19,6 +20,8 @@ import type {
   AnthropicError,
   AnthropicResponse,
   ContentBlock,
+  ResponsesSearchDocument,
+  ResponsesSearchResponse,
   TextBlock,
   WebSearchToolResultBlock,
 } from './types.ts'
@@ -46,6 +49,12 @@ export const DEEPSEEK_DEFAULT_MAX_TOKENS = 4096
 /** Default maximum `web_search` server-tool uses per request. */
 export const DEEPSEEK_DEFAULT_MAX_USES = 5
 
+/** Search wire protocols implemented by this provider. */
+export type DeepSeekSearchProtocol = 'anthropic-messages' | 'openai-responses'
+
+/** Default wire protocol for direct DeepSeek deployments. */
+export const DEEPSEEK_DEFAULT_PROTOCOL: DeepSeekSearchProtocol = 'anthropic-messages'
+
 /** Attribution header sent on every request. Bump with the package version. */
 const USER_AGENT = 'deepseek-harness/0.0.1'
 
@@ -53,7 +62,7 @@ const USER_AGENT = 'deepseek-harness/0.0.1'
  * Exact secret-free DeepSeek Messages request recorded immediately before one
  * auxiliary search dispatch.
  */
-export interface DeepSeekSearchLlmRequest {
+export interface DeepSeekAnthropicSearchLlmRequest {
   /** Fully resolved Messages endpoint. */
   readonly endpoint: string
   /** `anthropic-version` header value. */
@@ -77,6 +86,35 @@ export interface DeepSeekSearchLlmRequest {
   }
 }
 
+/** Exact secret-free Responses request recorded before one auxiliary search. */
+export interface DeepSeekResponsesSearchLlmRequest {
+  /** Fully resolved Responses endpoint. */
+  readonly endpoint: string
+  /** Exact JSON body sent to the provider. */
+  readonly body: {
+    readonly model: string
+    readonly instructions: string
+    readonly input: string
+    readonly tools: readonly [{ readonly type: 'web_search' }]
+    readonly max_tool_calls: number
+    readonly max_output_tokens: number
+    readonly text: {
+      readonly format: {
+        readonly type: 'json_schema'
+        readonly name: 'web_search_results'
+        readonly strict: true
+        readonly schema: object
+      }
+    }
+    readonly store: false
+  }
+}
+
+/** Secret-free auxiliary request accepted by either search protocol. */
+export type DeepSeekSearchLlmRequest =
+  | DeepSeekAnthropicSearchLlmRequest
+  | DeepSeekResponsesSearchLlmRequest
+
 declare module '@deepseek-ai/dsh-session/types' {
   interface SessionEventMap {
     /** Secret-free auxiliary DeepSeek search request recorded before dispatch. */
@@ -92,9 +130,11 @@ export interface DeepSeekSearchProviderOptions {
   resolveApiKey?: () => Promise<string | undefined>
   /** Credential reference named by missing-credential diagnostics. */
   apiKeyEnv?: CredentialRef
-  /** Endpoint base; `/messages` is appended. */
+  /** Provider wire protocol. */
+  protocol: DeepSeekSearchProtocol
+  /** Endpoint base; the protocol resource is appended. */
   baseURL: string
-  /** Anthropic-format model name. */
+  /** Provider model name. */
   model: string
   /** `anthropic-version` header value. */
   apiVersion: string
@@ -173,6 +213,91 @@ export function mapAnthropicResponse(response: AnthropicResponse): WebSearchResu
   return { sources, truncated: false }
 }
 
+/**
+ * Map a Responses payload only when it records a completed native search and
+ * its final output is a valid instance of the requested result schema.
+ *
+ * @param response - parsed OpenAI Responses body.
+ * @returns normalized, URL-deduplicated search sources.
+ * @throws {@link WebError} when search did not complete or structured sources are absent.
+ */
+export function mapResponsesResponse(response: ResponsesSearchResponse): WebSearchResult {
+  const output = response.output ?? []
+  const searched = output.some(item => item.type === 'web_search_call' && item.status === 'completed')
+  if (!searched) {
+    throw new WebError(
+      'DeepSeek Responses returned no completed web_search_call',
+      'WEB_PROVIDER_ERROR',
+    )
+  }
+
+  let document: ResponsesSearchDocument | undefined
+  for (let itemIndex = output.length - 1; itemIndex >= 0 && document === undefined; itemIndex -= 1) {
+    const content = output[itemIndex]?.content ?? []
+    for (let partIndex = content.length - 1; partIndex >= 0; partIndex -= 1) {
+      const part = content[partIndex]
+      if (part?.type !== 'output_text' || typeof part.text !== 'string') continue
+      try {
+        const parsed = JSON.parse(part.text) as unknown
+        if (isResponsesSearchDocument(parsed)) document = parsed
+      } catch (_invalidStructuredSearchJson) {
+        // Other output items may precede the schema-constrained final message.
+      }
+      if (document !== undefined) break
+    }
+  }
+  if (document === undefined) {
+    throw new WebError(
+      'DeepSeek Responses returned no valid web_search_results document',
+      'WEB_PROVIDER_ERROR',
+    )
+  }
+
+  const seen = new Set<string>()
+  const sources: WebSearchSource[] = []
+  for (const item of document.results) {
+    if (!isHttpUrl(item.url) || seen.has(item.url)) continue
+    seen.add(item.url)
+    sources.push({
+      url: item.url,
+      ...(item.title.length > 0 ? { title: item.title } : {}),
+      ...(item.snippet.length > 0 ? { snippet: item.snippet } : {}),
+      ...(item.publishedAt.length > 0 ? { publishedAt: item.publishedAt } : {}),
+    })
+  }
+  if (sources.length === 0) {
+    throw new WebError(
+      'DeepSeek Responses returned no valid HTTP search sources',
+      'WEB_PROVIDER_ERROR',
+    )
+  }
+  return { sources, truncated: false }
+}
+
+/** Validate the model-produced document before it enters the Web capability. */
+function isResponsesSearchDocument(value: unknown): value is ResponsesSearchDocument {
+  if (typeof value !== 'object' || value === null) return false
+  const results = (value as { results?: unknown }).results
+  return Array.isArray(results) && results.every((item) => {
+    if (typeof item !== 'object' || item === null) return false
+    const source = item as Record<string, unknown>
+    return typeof source.url === 'string'
+      && typeof source.title === 'string'
+      && typeof source.snippet === 'string'
+      && typeof source.publishedAt === 'string'
+  })
+}
+
+/** Accept citeable HTTP(S) URLs only. */
+function isHttpUrl(value: string): boolean {
+  try {
+    const url = new URL(value)
+    return url.protocol === 'http:' || url.protocol === 'https:'
+  } catch (_invalidSearchSourceUrl) {
+    return false
+  }
+}
+
 /** The DeepSeek-backed search provider; HTTP redirects fail as `WEB_PROVIDER_ERROR`. */
 export class DeepSeekSearchProvider implements WebSearchProvider {
   readonly id = DEEPSEEK_PROVIDER_ID
@@ -201,37 +326,79 @@ export class DeepSeekSearchProvider implements WebSearchProvider {
     const options = this.resolveOptions()
     const apiKey = await this.apiKey(options, signal)
     throwIfSearchAborted(signal)
-    const endpoint = `${options.baseURL}/messages`
-    const body: DeepSeekSearchLlmRequest['body'] = {
-      model: options.model,
-      max_tokens: options.maxTokens,
-      messages: [{
-        role: 'user',
-        content: [{ type: 'text', text: `Perform a web search for the query: ${request.query}` }],
-      }],
-      tools: [{ type: 'web_search_20250305', name: 'web_search', max_uses: options.maxUses }],
+    const baseURL = options.baseURL.replace(/\/$/u, '')
+    const resultLimit = request.maxResults ?? options.maxUses
+    const responsesProtocol = options.protocol === 'openai-responses'
+    const endpoint = `${baseURL}/${responsesProtocol ? 'responses' : 'messages'}`
+    let body: DeepSeekAnthropicSearchLlmRequest['body'] | DeepSeekResponsesSearchLlmRequest['body']
+    if (responsesProtocol) {
+      const responsesBody = {
+        model: options.model,
+        instructions: 'Call web_search exactly once, then return only JSON matching the schema. Never use Markdown fences.',
+        input: `Find current web sources for this query: ${request.query}\nReturn up to ${resultLimit} sources.`,
+        tools: [{ type: 'web_search' as const }],
+        max_tool_calls: options.maxUses,
+        max_output_tokens: options.maxTokens,
+        text: {
+          format: {
+            type: 'json_schema' as const,
+            name: 'web_search_results' as const,
+            strict: true as const,
+            schema: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                results: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    additionalProperties: false,
+                    properties: {
+                      url: { type: 'string' },
+                      title: { type: 'string' },
+                      snippet: { type: 'string' },
+                      publishedAt: { type: 'string' },
+                    },
+                    required: ['url', 'title', 'snippet', 'publishedAt'],
+                  },
+                },
+              },
+              required: ['results'],
+            },
+          },
+        },
+        store: false as const,
+      } satisfies DeepSeekResponsesSearchLlmRequest['body']
+      body = responsesBody
+      options.recordRequest?.({ endpoint, body: responsesBody })
+    } else {
+      const anthropicBody = {
+        model: options.model,
+        max_tokens: options.maxTokens,
+        messages: [{
+          role: 'user' as const,
+          content: [{ type: 'text' as const, text: `Perform a web search for the query: ${request.query}` }],
+        }],
+        tools: [{ type: 'web_search_20250305' as const, name: 'web_search' as const, max_uses: options.maxUses }],
+      } satisfies DeepSeekAnthropicSearchLlmRequest['body']
+      body = anthropicBody
+      options.recordRequest?.({ endpoint, apiVersion: options.apiVersion, body: anthropicBody })
     }
-    options.recordRequest?.({
-      endpoint,
-      apiVersion: options.apiVersion,
-      body,
-    })
     throwIfSearchAborted(signal)
     let response: Response
     try {
+      const headers: Record<string, string> = {
+        'x-api-key': apiKey,
+        'authorization': `Bearer ${apiKey}`,
+        'content-type': 'application/json',
+        'accept': 'application/json',
+        'user-agent': USER_AGENT,
+      }
+      if (!responsesProtocol) headers['anthropic-version'] = options.apiVersion
       response = await fetch(endpoint, {
         method: 'POST',
         redirect: 'error',
-        headers: {
-          // Official DeepSeek expects `x-api-key`; an Anthropic-compatible proxy
-          // may expect `Authorization: Bearer` — send both so either resolves.
-          'x-api-key': apiKey,
-          'authorization': `Bearer ${apiKey}`,
-          'anthropic-version': options.apiVersion,
-          'content-type': 'application/json',
-          'accept': 'application/json',
-          'user-agent': USER_AGENT,
-        },
+        headers,
         body: JSON.stringify(body),
         ...signal !== undefined ? { signal } : {},
       })
@@ -260,8 +427,10 @@ export class DeepSeekSearchProvider implements WebSearchProvider {
     }
 
     try {
-      const payload = await response.json() as AnthropicResponse
-      return mapAnthropicResponse(payload)
+      const payload = await response.json() as unknown
+      return responsesProtocol
+        ? mapResponsesResponse(payload as ResponsesSearchResponse)
+        : mapAnthropicResponse(payload as AnthropicResponse)
     } catch (error: unknown) {
       if (signal?.aborted === true || isAbortError(error)) throw searchAborted(signal, error)
       if (error instanceof WebError) throw error
