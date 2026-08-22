@@ -78,6 +78,7 @@ from open_webui.utils.dsh_presets import (
 )
 from open_webui.utils.models import check_model_access, get_all_models
 from open_webui.utils.provider_models import build_configured_model_entries
+from open_webui.utils.credit.utils import ensure_nonnegative_credit
 
 log = logging.getLogger(__name__)
 
@@ -267,8 +268,16 @@ def _cleanup_expired_dsh_drafts() -> None:
             before_ms=int((time.time() - _DRAFT_TTL_SECONDS) * 1000),
             limit=128,
         )
-        if removed:
-            log.info("Reaped %s abandoned DSH draft session(s)", removed)
+        removed_chats = Chats.delete_expired_empty_draft_chats(
+            before_seconds=int(time.time() - _DRAFT_TTL_SECONDS),
+            limit=128,
+        )
+        if removed or removed_chats:
+            log.info(
+                "Reaped %s abandoned DSH draft session(s) and %s empty chat row(s)",
+                removed,
+                removed_chats,
+            )
     except Exception:
         # Cleanup is best effort and must never make a valid iframe request
         # fail. The next cadence will retry the bounded sweep.
@@ -459,16 +468,51 @@ def _embedded_model_metadata(
     authorized = _authorized_model_catalog(request, user)
     icon_urls: dict[str, str] = {}
     icon_by_id: dict[str, str] = {}
-    for model_id in authorized:
+    for model_id, model in authorized.items():
         icon_url = _model_icon_url(model_id)
         if icon_url is None:
             continue
-        provider = managed_dsh_provider_name(model_id)
-        identity_key = json.dumps(
-            [provider, model_id], ensure_ascii=True, separators=(",", ":")
-        )
-        icon_urls[identity_key] = icon_url
-        icon_by_id[model_id] = icon_url
+        # DSH provenance may carry the managed route, the native catalog
+        # provider, or the opaque catalog model id depending on whether the
+        # response came from a fresh turn or a resumed/replayed turn. Keep one
+        # authenticated OpenWebUI avatar for every exact identity instead of
+        # falling back to a provider letter (the visible G/W collision).
+        providers = {
+            managed_dsh_provider_name(model_id),
+            _public_dsh_group_name(model_id, model),
+            str(_model_value(model, "catalogProvider") or "").strip(),
+            str(_model_value(model, "catalog_provider") or "").strip(),
+            str(_model_value(model, "provider_family") or "").strip(),
+        }
+        providers.discard("")
+        model_aliases = {
+            model_id,
+            str(_model_value(model, "id") or "").strip(),
+            str(_model_value(model, "catalogModelId") or "").strip(),
+        }
+        configured = model.get("_configured_model_entry") if isinstance(model, dict) else None
+        if isinstance(configured, dict):
+            for key in ("id", "model", "display_name", "name", "instant_model", "think_model"):
+                value = str(configured.get(key) or "").strip()
+                if value:
+                    model_aliases.add(value)
+        providers.discard("")
+        model_aliases.discard("")
+        for provider in providers:
+            for model_alias in model_aliases:
+                identity_key = json.dumps(
+                    [provider, model_alias], ensure_ascii=True, separators=(",", ":")
+                )
+                icon_urls[identity_key] = icon_url
+        # Only unique aliases are safe for a model-id-only provenance lookup.
+        # If two administrator rows share an id, BrandWordmark deliberately
+        # refuses to borrow the current model's icon.
+        for model_alias in model_aliases:
+            previous = icon_by_id.get(model_alias)
+            if previous is not None and previous != icon_url:
+                icon_by_id.pop(model_alias, None)
+            elif model_alias not in icon_by_id:
+                icon_by_id[model_alias] = icon_url
 
     current_id = (
         str(_session_value(context.session, "model_id") or "").strip()
@@ -1126,7 +1170,77 @@ def _authorized_model_catalog(request: Request, user) -> dict[str, dict]:
         except (PermissionError, ValueError):
             continue
         authorized[model_id] = model
-    return authorized
+    return _dedupe_model_aliases(authorized)
+
+
+def _model_catalog_identity(model_id: str, model: dict) -> tuple[str, str] | None:
+    """Return the provider/native id used to detect duplicate admin aliases."""
+
+    native_id = str(_model_value(model, "catalogModelId") or "").strip().casefold()
+    provider = str(_dsh_catalog_provider(model) or "").strip().casefold()
+    if not native_id or not provider:
+        return None
+    return provider, native_id
+
+
+def _generic_model_alias(model_id: str, model: dict) -> bool:
+    """Identify a provider-only display alias when a precise row also exists."""
+
+    name = str(model.get("name") or model_id).strip().casefold()
+    provider = str(_model_value(model, "provider_family") or "").strip().casefold()
+    provider = re.sub(r"[^a-z0-9]+", " ", provider).strip()
+    generic = {value for value in (provider, provider.replace(" ", "")) if value}
+    # DeepSeek is the historical spelling used by the stale preset row.
+    generic.update({"deepseek", "deep seek"})
+    return name in generic or bool(model.get("preset") is True)
+
+
+def _dedupe_model_aliases(models: dict[str, dict]) -> dict[str, dict]:
+    """Keep one administrator row per real provider/model identity.
+
+    OpenWebUI may retain a preset such as ``Deepseek`` alongside the explicit
+    ``Deepseek v4 flash`` row.  Both route to the same native model, so exposing
+    both creates ambiguous selection and avatar provenance. Prefer a precise,
+    non-preset administrator row while retaining distinct native ids.
+    """
+
+    selected: dict[tuple[str, str], tuple[tuple[int, int, str], str, dict]] = {}
+    passthrough: dict[str, dict] = {}
+    for model_id, model in models.items():
+        identity = _model_catalog_identity(model_id, model)
+        if identity is None:
+            passthrough[model_id] = model
+            continue
+        rank = (
+            1 if _generic_model_alias(model_id, model) else 0,
+            1 if not _model_tags(model) else 0,
+            str(model_id).casefold(),
+        )
+        current = selected.get(identity)
+        if current is None or rank < current[0]:
+            selected[identity] = (rank, model_id, model)
+    # A few older OpenWebUI rows do not retain ``catalogModelId`` even though
+    # their connection/model map resolves to the same provider.  Once a
+    # precise model exists for that provider, a provider-only preset such as
+    # ``Deepseek`` is still an ambiguous selector and must not leak through as
+    # a passthrough row.  Keep standalone custom rows intact.
+    precise_providers = {
+        identity[0]
+        for identity, (_rank, _model_id, model) in selected.items()
+        if not _generic_model_alias(_model_id, model)
+    }
+    result = {
+        model_id: model
+        for model_id, model in passthrough.items()
+        if not (
+            _generic_model_alias(model_id, model)
+            and str(_dsh_catalog_provider(model) or "").strip().casefold()
+            in precise_providers
+        )
+    }
+    for _identity, (_rank, model_id, model) in selected.items():
+        result[model_id] = model
+    return result
 
 
 def _dsh_catalog_provider(model: dict) -> Optional[str]:
@@ -1177,6 +1291,15 @@ def _dsh_catalog_model_id(model_id: str, model: dict) -> str:
     return value.strip() if isinstance(value, str) and value.strip() else model_id
 
 
+def _public_dsh_group_name(model_id: str, model: dict) -> str:
+    """Return the stable selector group derived from the admin model tag."""
+
+    tags = _model_tags(model)
+    label = tags[0] if tags else str(_model_value(model, "provider_family") or "Models")
+    slug = re.sub(r"[^a-z0-9]+", "-", label.casefold()).strip("-") or "models"
+    return f"wanglab-group-{slug}"
+
+
 def _dsh_model_matches(
     provider: object,
     wire_model_id: object,
@@ -1200,6 +1323,12 @@ def _dsh_model_matches(
         "wanglab-openwebui",
         "",
     }:
+        return True
+    # The browser directory is grouped by the administrator's model tag. The
+    # public group id is presentation-only; the exact model id still selects
+    # the authorized route and is normalized back to the managed provider
+    # before it reaches DSH.
+    if provider_id == _public_dsh_group_name(model_id, model).casefold():
         return True
     if provider_id == expected:
         return True
@@ -1255,9 +1384,16 @@ def _project_model_groups(
     authorized: dict[str, dict],
     preferences: dict[str, str] | None = None,
 ) -> list[dict]:
-    """Apply model-page policy/display data to DSH's native catalog."""
+    """Apply admin visibility and regroup models by their administrator tag.
 
-    projected_groups: list[dict] = []
+    DSH's native catalog commonly emits one provider group per configured
+    WangH route.  That is an implementation detail, not a useful selector
+    hierarchy.  The OpenWebUI tag is the product grouping (Claude, Openai,
+    China, ...), so collect all authorized models under one stable public group
+    while retaining the exact model ids and DSH capabilities.
+    """
+
+    grouped: dict[str, dict] = {}
     if not isinstance(groups, list):
         groups = []
     for raw_group in groups:
@@ -1275,7 +1411,9 @@ def _project_model_groups(
             if match is None:
                 continue
             model_id, model = match
-            if str(raw_group.get("id") or "") != managed_dsh_provider_name(model_id):
+            if not _dsh_model_matches(
+                raw_group.get("id"), raw_model.get("id"), model_id, model
+            ):
                 continue
             projected = _project_model_page_display(model_id, model, raw_model)
             preferred = (preferences or {}).get(model_id)
@@ -1290,21 +1428,22 @@ def _project_model_groups(
                 projected["preferredReasoningEffort"] = preferred
             else:
                 projected.pop("preferredReasoningEffort", None)
-            projected_models.append(projected)
-        if projected_models:
-            group = dict(raw_group)
-            group["models"] = projected_models
-            labels = {
-                str(item.get("groupLabel") or "").strip()
-                for item in projected_models
-                if str(item.get("groupLabel") or "").strip()
-            }
-            if len(labels) == 1:
-                group["label"] = next(iter(labels))
-            else:
-                group.pop("label", None)
-            projected_groups.append(group)
-    return projected_groups
+            group_id = _public_dsh_group_name(model_id, model)
+            group = grouped.get(group_id)
+            if group is None:
+                label = str(projected.get("groupLabel") or raw_group.get("label")
+                            or raw_group.get("name") or "Models").strip()
+                group = {
+                    "id": group_id,
+                    "name": label,
+                    "label": label,
+                    "models": [],
+                }
+                grouped[group_id] = group
+            existing_ids = {str(item.get("id")) for item in group["models"]}
+            if model_id not in existing_ids:
+                group["models"].append(projected)
+    return [group for group in grouped.values() if group["models"]]
 
 
 def _project_llm_models_response(
@@ -1333,7 +1472,14 @@ def _project_llm_models_response(
     value["groups"] = _project_model_groups(
         value.get("groups"), authorized, _reasoning_effort_preferences(user)
     )
-    visible_providers = {managed_dsh_provider_name(model_id) for model_id in authorized}
+    visible_providers = {
+        value
+        for model_id, model in authorized.items()
+        for value in (
+            managed_dsh_provider_name(model_id),
+            _public_dsh_group_name(model_id, model),
+        )
+    }
     failures = value.get("failures")
     value["failures"] = (
         [
@@ -1378,9 +1524,9 @@ def _project_session_model_state_response(
             current.get("provider"), current.get("model"), authorized
         )
         if match is not None:
-            model_id, _model = match
+            model_id, model = match
             current = dict(current)
-            current["provider"] = managed_dsh_provider_name(model_id)
+            current["provider"] = _public_dsh_group_name(model_id, model)
             current["model"] = model_id
             # DSH may materialize an adapter default in its current selection.
             # WangH deliberately exposes only the user's explicit memory, so a
@@ -1497,6 +1643,7 @@ def _persist_dsh_selection_response(
     if isinstance(requested_effort, str) and requested_effort.strip():
         _remember_reasoning_effort(user, model_id, requested_effort)
     projected = dict(selected)
+    projected["provider"] = _public_dsh_group_name(model_id, model)
     projected["model"] = model_id
     explicit_effort = str(requested_effort or "").strip()
     if explicit_effort:
@@ -2746,6 +2893,14 @@ async def _handoff_scoped_prompt(
     created = False
     try:
         model_id, model = _model_for_chat(request, user, context)
+        # Native DSH prompts bypass the legacy OpenWebUI credit dependency.
+        # Reject an already-negative wallet before materializing the chat or
+        # enqueueing a worker job; no provider call is allowed past this gate.
+        ensure_nonnegative_credit(
+            str(user.id),
+            request=request,
+            metadata={"chat_id": context.chat_id},
+        )
         context = await _materialize_dsh_draft(context, user, model_id)
         rpc_text = str(rpc_id or "")
         user_message_id, assistant_message_id = _stable_prompt_ids(
@@ -3009,13 +3164,23 @@ def _upstream_url(target: DshProxyTarget, path: str, query: str) -> str:
 
 
 def _terminal_session_id(user_id: str, chat_id: str) -> str:
+    """Return the one long-lived PTY identity owned by a user.
+
+    ``chat_id`` remains an argument for compatibility with older callers, but
+    it is deliberately excluded from the identity.  Conversations select a
+    cwd inside the same user runtime; they must not create a terminal family.
+    """
+
+    del chat_id
     return str(
-        uuid.uuid5(uuid.NAMESPACE_URL, f"wangh:terminal:{user_id}:{chat_id}")
+        uuid.uuid5(uuid.NAMESPACE_URL, f"wangh:terminal:user:{user_id}")
     )
 
 
 def _terminal_key(user_id: str, chat_id: str) -> tuple[int, str, str]:
-    return id(asyncio.get_running_loop()), str(user_id), str(chat_id)
+    del chat_id
+    # Lease/lock ownership follows the PTY identity, not the browser route.
+    return id(asyncio.get_running_loop()), str(user_id), "user"
 
 
 def _terminal_target(target: DshProxyTarget) -> DshProxyTarget:
@@ -3827,12 +3992,9 @@ async def dsh_chat_workspace(
     user=Depends(get_verified_user),
 ) -> dict[str, object]:
     context = _resolve_chat_context(user, chat_id, request)
-    if _is_dsh_draft_id(context.chat_id):
-        context = await _materialize_dsh_draft(
-            context,
-            user,
-            str(_session_value(context.session, "model_id") or ""),
-        )
+    # Reading the drawer is not a conversation turn.  A browser draft keeps
+    # its nullable-chat AgentSession and becomes a sidebar row only when the
+    # first prompt is admitted.
     return _workspace_binding_payload(user, context)
 
 
@@ -3843,12 +4005,6 @@ async def bind_dsh_chat_workspace(
     user=Depends(get_verified_user),
 ) -> dict[str, object]:
     context = _resolve_chat_context(user, chat_id, request)
-    if _is_dsh_draft_id(context.chat_id):
-        context = await _materialize_dsh_draft(
-            context,
-            user,
-            str(_session_value(context.session, "model_id") or ""),
-        )
     try:
         body = await request.json()
     except (TypeError, ValueError):
@@ -3872,14 +4028,23 @@ async def bind_dsh_chat_workspace(
     if current_id == project_id:
         return {**_workspace_binding_payload(user, context), "reload": False}
     try:
-        Agents.bind_empty_chat_workspace(
-            context.chat_id,
-            user_id=str(user.id),
-            project_id=project_id,
-            harness_session_id=_workspace_harness_session_id(
-                str(user.id), context.chat_id, project_id
-            ),
-        )
+        if _is_dsh_draft_id(context.chat_id):
+            rebound = Agents.bind_draft_session_to_project(
+                context.harness_session_id,
+                user_id=str(user.id),
+                project_id=project_id,
+            )
+            if rebound is None:
+                raise ValueError("WanglabAI draft session not found")
+        else:
+            Agents.bind_empty_chat_workspace(
+                context.chat_id,
+                user_id=str(user.id),
+                project_id=project_id,
+                harness_session_id=_workspace_harness_session_id(
+                    str(user.id), context.chat_id, project_id
+                ),
+            )
     except AgentRunConflict as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     except ValueError as error:
@@ -3895,12 +4060,6 @@ async def create_dsh_chat_terminal(
     user=Depends(get_verified_user),
 ) -> dict[str, str]:
     context = _resolve_chat_context(user, chat_id, request)
-    if _is_dsh_draft_id(context.chat_id):
-        context = await _materialize_dsh_draft(
-            context,
-            user,
-            str(_session_value(context.session, "model_id") or ""),
-        )
     target = await _resolve_terminal_target(
         request, user, context_id=context.terminal_context_id
     )

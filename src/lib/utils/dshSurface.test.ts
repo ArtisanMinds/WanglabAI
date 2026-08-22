@@ -2,10 +2,8 @@ import { describe, expect, it } from 'vitest';
 
 import {
 	consumeDshWorkspaceRequest,
-	DSH_MATERIALIZED_MESSAGE,
 	DSH_READY_MESSAGE,
 	DSH_WORKSPACE_INTENT_KEY,
-	isDshFrameMessage,
 	isDshReadyMessage,
 	requestDshWorkspace
 } from './dshSurface';
@@ -68,28 +66,4 @@ describe('isDshReadyMessage', () => {
 		).toBe(false);
 	});
 
-	it('applies the same active-frame check to materialization messages', () => {
-		const activeFrame = {} as Window;
-		const staleFrame = {} as Window;
-		const event = {
-			origin: 'http://candidate.test',
-			source: activeFrame,
-			data: { type: DSH_MATERIALIZED_MESSAGE }
-		};
-
-		expect(
-			isDshFrameMessage(event, 'http://candidate.test', activeFrame, DSH_MATERIALIZED_MESSAGE)
-		).toBe(true);
-		expect(
-			isDshFrameMessage(
-				{ ...event, source: staleFrame },
-				'http://candidate.test',
-				activeFrame,
-				DSH_MATERIALIZED_MESSAGE
-			)
-		).toBe(false);
-		expect(
-			isDshFrameMessage(event, 'http://other.test', activeFrame, DSH_MATERIALIZED_MESSAGE)
-		).toBe(false);
-	});
 });

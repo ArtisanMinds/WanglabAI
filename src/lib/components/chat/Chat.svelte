@@ -404,22 +404,6 @@
 		return { targetChatId, operationGeneration, newlyMaterialized };
 	};
 
-	const handleDshMaterialized = () => {
-		const adopted = adoptMaterializedDshChat();
-		if (!adopted?.newlyMaterialized) return;
-		const { targetChatId, operationGeneration } = adopted;
-		void getChatById(localStorage.token, targetChatId)
-			.then((updatedChat) => {
-				if (!updatedChat || !isActiveChatGeneration(targetChatId, operationGeneration)) return;
-				chat = updatedChat;
-				chatTitle.set(updatedChat.title);
-				void refreshChatListForGeneration(targetChatId, operationGeneration);
-			})
-			.catch(() => {
-				// The server already committed materialization; a later sidebar refresh can recover metadata.
-			});
-	};
-
 	// DSH keeps its transcript in the native session store. Its title is an
 	// asynchronous native session-title event, so poll the tiny sidebar row
 	// briefly after admission rather than copying the user's prompt.
@@ -2522,7 +2506,6 @@
 										modelId={selectedModels[0] ?? ''}
 										surface={dshSurface}
 										locale={$i18n.language}
-										onMaterialized={handleDshMaterialized}
 										onPromptAccepted={handleDshPromptAccepted}
 									/>
 								{:else if dshBootstrapError}

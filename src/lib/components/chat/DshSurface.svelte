@@ -6,7 +6,6 @@
 	import { WEBUI_API_BASE_URL } from '$lib/constants';
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import {
-		DSH_MATERIALIZED_MESSAGE,
 		DSH_PROMPT_ACCEPTED_MESSAGE,
 		isDshFrameMessage,
 		isDshReadyMessage
@@ -17,7 +16,6 @@
 	export let surface: 'conversation' | 'workspace' = 'conversation';
 	export let locale = '';
 	export let onPromptAccepted: (text: string) => void = () => {};
-	export let onMaterialized: () => void = () => {};
 
 	type Phase = 'starting' | 'loading' | 'ready' | 'error';
 
@@ -101,17 +99,6 @@
 			)
 		) {
 			onPromptAccepted(typeof event.data.text === 'string' ? event.data.text : '');
-			return;
-		}
-		if (
-			isDshFrameMessage(
-				event,
-				window.origin,
-				frame?.contentWindow ?? null,
-				DSH_MATERIALIZED_MESSAGE
-			)
-		) {
-			onMaterialized();
 			return;
 		}
 		if (!isDshReadyMessage(event, window.origin, frame?.contentWindow ?? null)) return;

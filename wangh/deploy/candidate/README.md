@@ -63,7 +63,9 @@ the shared DSH worker key, with an independent random secret, and set
 `CANDIDATE_NEW_API_KEY` to a candidate New API token. Then validate and start
 only the candidate project. The default New API endpoint is the host-published
 `http://host.docker.internal:4433/v1`; override `CANDIDATE_NEW_API_BASE_URL`
-when New API is on another private network:
+when New API is on another private network. `CANDIDATE_SEARCH_MODEL_ID` must
+name an enabled administrator-managed Responses model with native `web_search`
+support; it is independent of the model selected for a conversation:
 
 ```bash
 cp wangh/deploy/candidate/.env.example wangh/deploy/candidate/.env

@@ -400,7 +400,7 @@ describe('details inject API', () => {
     await b.runtime.dispose()
   })
 
-  it('materializes embedded Workspace and Terminal operations only after their Host request succeeds', async () => {
+  it('opens embedded Workspace and Terminal without materializing a draft chat', async () => {
     const originalFetch = globalThis.fetch
     const originalParent = Object.getOwnPropertyDescriptor(window, 'parent')
     const originalBasePath = Object.getOwnPropertyDescriptor(window, '__DSH_BASE_PATH__')
@@ -433,10 +433,10 @@ describe('details inject API', () => {
           expect.objectContaining({ method: 'GET', credentials: 'same-origin' }),
         )
       })
-      expect(parent.postMessage).toHaveBeenCalledWith(
-        { type: 'wangh:dsh:materialized' },
-        window.location.origin,
-      )
+      // Opening a utility is navigation, not a conversation turn.  The host
+      // must keep the draft out of the OpenWebUI sidebar until the first
+      // accepted prompt.
+      expect(parent.postMessage).not.toHaveBeenCalled()
 
       const details = (b.entryOf('details').inject as unknown as () => DetailsInjected)()
       await expect(details.createTerminal()).resolves.toEqual({
@@ -448,7 +448,7 @@ describe('details inject API', () => {
         '/api/v1/wanglab/dsh/chats/draft-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/_wangh/terminal',
         expect.objectContaining({ method: 'POST', credentials: 'same-origin' }),
       )
-      expect(parent.postMessage).toHaveBeenCalledTimes(2)
+      expect(parent.postMessage).not.toHaveBeenCalled()
     } finally {
       await b?.runtime.dispose()
       globalThis.fetch = originalFetch

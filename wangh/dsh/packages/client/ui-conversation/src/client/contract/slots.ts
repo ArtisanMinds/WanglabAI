@@ -834,7 +834,7 @@ export interface DetailsInjected {
   workspaceBinding: WorkspaceBindingState | null
   /** Atomically bind an empty conversation to its selected OpenWebUI project. */
   bindWorkspace: (projectId: number | null) => Promise<void>
-  /** Create one deterministic, chat-scoped interactive terminal lease. */
+  /** Create one deterministic, user-owned interactive terminal lease. */
   createTerminal: () => Promise<TerminalLease>
   /** Connect the browser socket to an already-authorized terminal lease. */
   connectTerminal: (path: string) => WebSocket

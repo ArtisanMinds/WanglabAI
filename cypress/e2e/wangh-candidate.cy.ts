@@ -15,7 +15,7 @@ function signInThroughBrowser() {
 	}
 
 	cy.visit('/auth');
-	cy.window().then((win) => win.localStorage.setItem('version', '0.6.0-rc.3'));
+	cy.window().then((win) => win.localStorage.setItem('version', '0.6.0-rc.4'));
 	cy.get('#email').should('be.visible').type(email);
 	cy.get('#password').should('be.visible').type(password, { log: false });
 	cy.get('#auth-container form button[type="submit"]').click();
@@ -171,7 +171,11 @@ describe('WangH candidate product surface', () => {
 				.should('be.visible')
 				.and('not.be.disabled')
 				.click();
-			cy.wait('@dshPrompt', { timeout: 60000 }).its('response.statusCode').should('eq', 200);
+			cy.wait('@dshPrompt', { timeout: 60000 }).then(({ response }) => {
+				expect(response?.statusCode).to.equal(200);
+				expect(response?.body?.result).to.deep.include({ ok: true });
+				expect(response?.body?.result?.value?.accepted).to.equal(true);
+			});
 			cy.location('pathname', { timeout: 30000 }).should('match', /^\/c\/draft-[0-9a-f]{32}$/);
 			waitForNewChats(beforeIds, 1).then(([created]) => {
 				expect(created.id).to.match(/^draft-[0-9a-f]{32}$/);
@@ -183,7 +187,7 @@ describe('WangH candidate product surface', () => {
 		});
 	});
 
-	it('opens the real Workspace and Terminal, then releases the PTY on close', () => {
+	it('opens Workspace and Terminal without persisting an empty chat, then releases the PTY', () => {
 		signInThroughBrowser();
 		candidateChats().then((before) => {
 			const beforeIds = new Set(before.map((chat) => chat.id));
@@ -203,12 +207,12 @@ describe('WangH candidate product surface', () => {
 				.its('response.statusCode')
 				.should('eq', 200);
 			cy.wait('@dshDirectory', { timeout: 60000 }).its('response.statusCode').should('eq', 200);
-			cy.location('pathname', { timeout: 30000 }).should('match', /^\/c\/draft-[0-9a-f]{32}$/);
+			cy.location('pathname').should('eq', '/');
 			dshBody()
 				.find('[data-mode="workspace"] [data-workspace-file-panel]')
 				.should('be.visible')
 				.and('have.attr', 'data-layout', 'workspace');
-			waitForNewChats(beforeIds, 1);
+			waitForNewChats(beforeIds, 0);
 
 			dshBody()
 				.find('button[aria-label]')
@@ -232,6 +236,7 @@ describe('WangH candidate product surface', () => {
 				)
 				.click();
 			cy.wait('@dshTerminalClose', { timeout: 60000 }).its('response.statusCode').should('eq', 204);
+			waitForNewChats(beforeIds, 0);
 		});
 	});
 
@@ -248,7 +253,11 @@ describe('WangH candidate product surface', () => {
 			.find('button[aria-label]')
 			.filter((_, element) => /Send|发送/i.test(element.getAttribute('aria-label') ?? ''))
 			.click();
-		cy.wait('@searchPrompt', { timeout: 60000 }).its('response.statusCode').should('eq', 200);
+		cy.wait('@searchPrompt', { timeout: 60000 }).then(({ response }) => {
+			expect(response?.statusCode).to.equal(200);
+			expect(response?.body?.result).to.deep.include({ ok: true });
+			expect(response?.body?.result?.value?.accepted).to.equal(true);
+		});
 		dshBody()
 			.find('[data-tool="web_search"]', { timeout: 180000 })
 			.should('be.visible')

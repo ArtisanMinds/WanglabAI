@@ -63,10 +63,12 @@ docker exec -i \
   "$WEBUI_CONTAINER" python - <<'PY'
 import json
 import os
+from decimal import Decimal
 from pathlib import Path
 
 from open_webui.internal.db import get_db_context
 from open_webui.models.auths import Auth, Auths
+from open_webui.models.credits import Credits, SetCreditForm, SetCreditFormDetail
 from open_webui.models.users import User, Users
 from open_webui.utils.auth import get_password_hash
 
@@ -104,6 +106,20 @@ with get_db_context() as db:
     settings["ui"] = ui
     user.settings = settings
     db.commit()
+
+# The candidate account is intentionally isolated from production billing.
+# Reset it before every run so the negative-balance admission test cannot make
+# unrelated browser coverage fail after earlier model smoke calls spend credit.
+Credits.set_credit_by_user_id(
+    SetCreditForm(
+        user_id=user.id,
+        credit=Decimal("1000"),
+        detail=SetCreditFormDetail(
+            api_path="candidate-e2e",
+            api_params={"reason": "candidate browser fixture reset"},
+        ),
+    )
+)
 PY
 
 cd "$ROOT_DIR"

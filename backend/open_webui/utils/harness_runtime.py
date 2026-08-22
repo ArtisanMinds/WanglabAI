@@ -8,6 +8,7 @@ import hashlib
 import json
 import logging
 import math
+import os
 import re
 import time
 from contextlib import suppress
@@ -42,6 +43,7 @@ from open_webui.utils.agent_runtime import (
     internal_runtime_token,
     managed_dsh_provider_name,
     normalize_dsh_protocol,
+    protocol_for_model,
 )
 from open_webui.utils.agent_terminal import (
     ensure_agent_terminal_policy,
@@ -75,6 +77,15 @@ _SUBAGENT_ENRICHMENT_BUDGET_SECONDS = 1.25
 _SUBAGENT_HISTORY_CONCURRENCY = 4
 _HARNESS_SEARCH_CREDENTIAL_PREFIX = "WANGLAB_SEARCH_"
 _DSH_COMPACTION_THRESHOLD_RATIO = 0.8
+try:
+    _HARNESS_EPOCH_CACHE_TTL_SECONDS = max(
+        0.25,
+        float(os.environ.get("WANGLAB_HARNESS_EPOCH_CACHE_TTL_SECONDS", "2")),
+    )
+except (TypeError, ValueError):
+    _HARNESS_EPOCH_CACHE_TTL_SECONDS = 2.0
+_harness_epoch_cache: dict[tuple[int, str], tuple[float, dict[str, Any]]] = {}
+_harness_epoch_locks: dict[tuple[int, str], asyncio.Lock] = {}
 _DSH_CACHE_RETENTION_VALUES = frozenset({"none", "short", "long"})
 _DSH_PROVIDER_CACHE_RETENTION_ALIASES = {
     "in_memory": "short",
@@ -788,6 +799,60 @@ def extract_harness_prompt(form_data: dict, metadata: dict) -> HarnessPrompt:
     return prompt
 
 
+def _title_prompt_candidates(form_data: dict) -> tuple[str, ...]:
+    """Return user-authored text that an automatic title must not echo."""
+
+    candidates: list[str] = []
+    native = form_data.get("dsh_prompt")
+    if isinstance(native, dict):
+        for part in _as_list(native.get("content")):
+            if isinstance(part, dict) and part.get("type") == "text":
+                value = part.get("text")
+                if isinstance(value, str) and value.strip():
+                    candidates.append(value)
+    for message in _as_list(form_data.get("messages")):
+        if not isinstance(message, dict) or message.get("role") != "user":
+            continue
+        value = _text_from_content(message.get("content"))
+        if value.strip():
+            candidates.append(value)
+    return tuple(candidates)
+
+
+def _normalized_title_text(value: object) -> str:
+    if not isinstance(value, str):
+        return ""
+    # Markdown wrappers and surrounding quotes are common in provider output;
+    # remove them only for comparison, never from the persisted title.
+    value = value.strip().strip("`*_#\"' ")
+    return re.sub(r"\s+", " ", value).casefold()
+
+
+def _title_copies_prompt(title: str, candidates: tuple[str, ...]) -> bool:
+    """Reject raw prompt/prefix fallbacks so the sidebar gets a real title."""
+
+    normalized_title = _normalized_title_text(title)
+    if not normalized_title:
+        return True
+    for source in candidates:
+        normalized_source = _normalized_title_text(source)
+        if not normalized_source:
+            continue
+        if normalized_title == normalized_source:
+            return True
+        # DSH's deterministic fallback is often the first words/characters of
+        # the prompt. For sufficiently substantial prompts that is still a
+        # verbatim echo, not a generated conversation title.
+        if (
+            len(normalized_source) >= 24
+            and len(normalized_title) >= 12
+            and normalized_source.startswith(normalized_title)
+            and len(normalized_title) / len(normalized_source) >= 0.55
+        ):
+            return True
+    return len(normalized_title) > 160
+
+
 def _catalog_provider_for_model(model: dict) -> Optional[str]:
     """Resolve an installed pi-ai catalog route from explicit model metadata.
 
@@ -817,6 +882,50 @@ def _catalog_provider_for_model(model: dict) -> Optional[str]:
             if mapped:
                 return mapped
     return None
+
+
+def _search_protocol_for_request(request: Request) -> str:
+    """Use the configured search model's native wire protocol.
+
+    The web-search plugin can emit either Messages or Responses. Hard-coding
+    Responses at WangH's settings boundary sends a Responses document to an
+    Anthropic connection when the administrator configured the stock DeepSeek
+    search model, which is exactly the failure the provider parser reports as
+    a missing ``web_search_results`` document.
+    """
+
+    forced = str(os.environ.get("AGENT_HARNESS_SEARCH_PROTOCOL") or "").strip()
+    if forced:
+        try:
+            return normalize_dsh_protocol(forced)
+        except UnsupportedModelProtocol:
+            log.warning("Ignoring unsupported AGENT_HARNESS_SEARCH_PROTOCOL=%s", forced)
+    target = re.sub(r"[^a-z0-9]+", "", AGENT_HARNESS_SEARCH_MODEL_ID.casefold())
+    configured = getattr(getattr(request.app, "state", None), "MODELS", {}) or {}
+    items = configured.items() if hasattr(configured, "items") else []
+    for configured_id, candidate in items:
+        if not isinstance(candidate, dict):
+            continue
+        aliases = {
+            configured_id,
+            candidate.get("id"),
+            candidate.get("name"),
+            candidate.get("catalogModelId"),
+        }
+        info = candidate.get("info")
+        if isinstance(info, dict):
+            aliases.update((info.get("id"), info.get("name")))
+        if target and any(
+            target == re.sub(r"[^a-z0-9]+", "", str(alias or "").casefold())
+            for alias in aliases
+        ):
+            try:
+                return protocol_for_model(candidate)
+            except UnsupportedModelProtocol:
+                break
+    # DSH's provider default is Anthropic Messages and it is the compatible
+    # path for the stock DeepSeek search endpoint.
+    return "anthropic-messages"
 
 
 def _catalog_model_id(model: dict, model_id: str) -> str:
@@ -1237,28 +1346,51 @@ class HarnessClient:
         readiness or restart detection.
         """
 
-        try:
-            async with self._active_session().get(
-                f"{self.base_url}/epoch",
-                headers=self.headers,
-                timeout=aiohttp.ClientTimeout(total=2, connect=1, sock_read=1),
-            ) as response:
-                raw = await response.read()
-                if response.status == 404 or response.status >= 500:
-                    return await self.health()
-                if response.status != 200:
-                    raise HarnessRuntimeError(
-                        f"Wanglab Harness epoch probe failed (HTTP {response.status})"
-                    )
-                value = json.loads(raw)
-                epoch = value.get("harness_epoch") if isinstance(value, dict) else None
-                if not isinstance(epoch, str) or not epoch:
-                    return await self.health()
-                return {"status": True, "harness_epoch": epoch}
-        except (aiohttp.ClientError, asyncio.TimeoutError, json.JSONDecodeError):
-            # A transient/legacy probe failure must not turn into an unchecked
-            # run.  The full health path remains the authoritative fallback.
-            return await self.health()
+        loop_key = (id(asyncio.get_running_loop()), self.base_url)
+        now = time.monotonic()
+        cached = _harness_epoch_cache.get(loop_key)
+        if cached is not None and cached[0] > now:
+            return dict(cached[1])
+        lock = _harness_epoch_locks.setdefault(loop_key, asyncio.Lock())
+        async with lock:
+            now = time.monotonic()
+            cached = _harness_epoch_cache.get(loop_key)
+            if cached is not None and cached[0] > now:
+                return dict(cached[1])
+            try:
+                async with self._active_session().get(
+                    f"{self.base_url}/epoch",
+                    headers=self.headers,
+                    timeout=aiohttp.ClientTimeout(total=2, connect=1, sock_read=1),
+                ) as response:
+                    raw = await response.read()
+                    if response.status == 404 or response.status >= 500:
+                        value = await self.health()
+                    elif response.status != 200:
+                        raise HarnessRuntimeError(
+                            f"Wanglab Harness epoch probe failed (HTTP {response.status})"
+                        )
+                    else:
+                        decoded = json.loads(raw)
+                        epoch = (
+                            decoded.get("harness_epoch")
+                            if isinstance(decoded, dict)
+                            else None
+                        )
+                        value = (
+                            {"status": True, "harness_epoch": epoch}
+                            if isinstance(epoch, str) and epoch
+                            else await self.health()
+                        )
+            except (aiohttp.ClientError, asyncio.TimeoutError, json.JSONDecodeError):
+                # A transient/legacy probe failure must not turn into an
+                # unchecked run. The full health path remains authoritative.
+                value = await self.health()
+            _harness_epoch_cache[loop_key] = (
+                time.monotonic() + _HARNESS_EPOCH_CACHE_TTL_SECONDS,
+                dict(value),
+            )
+            return dict(value)
 
     async def rpc(
         self,
@@ -1605,6 +1737,7 @@ class HarnessRunExecutor:
         self._refresh_provider_identity()
         self.prompt_rpc_id = _harness_prompt_rpc_id(run.id, form_data, metadata)
         self.prompt = extract_harness_prompt(form_data, metadata)
+        self._title_prompt_candidates = _title_prompt_candidates(form_data)
         self.event_emitter = get_event_emitter(metadata, update_db=False)
 
         self.target_turn: Optional[int] = None
@@ -2251,7 +2384,7 @@ class HarnessRunExecutor:
                                 {
                                     "op": "set",
                                     "path": ["protocol"],
-                                    "value": "openai-responses",
+                                    "value": _search_protocol_for_request(self.request),
                                 },
                                 {
                                     "op": "set",
@@ -2901,6 +3034,12 @@ class HarnessRunExecutor:
         if not isinstance(title, str) or not title.strip():
             return
         title = title.strip()
+        if _title_copies_prompt(title, self._title_prompt_candidates):
+            log.debug(
+                "Ignoring prompt-echo DSH title for run %s",
+                self.run.id,
+            )
+            return
         if is_saved_chat_id(self.run.chat_id):
             await asyncio.to_thread(
                 Chats.update_chat_title_by_id, self.run.chat_id, title

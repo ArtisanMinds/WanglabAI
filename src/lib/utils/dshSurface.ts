@@ -6,7 +6,6 @@
  */
 export const DSH_READY_MESSAGE = 'wangh:dsh:ready';
 export const DSH_PROMPT_ACCEPTED_MESSAGE = 'wangh:dsh:prompt-accepted';
-export const DSH_MATERIALIZED_MESSAGE = 'wangh:dsh:materialized';
 export const DSH_WORKSPACE_INTENT_KEY = 'wangh.openWorkspace';
 
 export function requestDshWorkspace(storage: Pick<Storage, 'setItem'>): void {

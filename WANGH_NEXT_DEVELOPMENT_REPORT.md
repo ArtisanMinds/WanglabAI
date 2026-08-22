@@ -1,6 +1,6 @@
 # WangH 运行时与所有权说明
 
-**状态:** `0.6.0-rc.3` 候选
+**状态:** `0.6.0-rc.4` 候选
 
 **目标容量:** 500–1,000 注册用户、20+ 日常在线用户
 
@@ -141,10 +141,16 @@ DSH 内部的 composition 也不直接成为产品模式；当前只公开 `mini
 
 ## 6. 当前验证与发布边界
 
-RC.3 门禁覆盖：后端 Workspace/Terminal/模型/草稿/搜索定向测试、DSH provider 与
-UI 合约、Python 编译、前端构建、overlay 离线重放、候选 Docker 构建以及真实浏览器
-E2E。浏览器验收必须检查空白对话、首次 Prompt、标题、Workspace、Terminal PTY
-释放和真实 `web_search_call`。
+RC.4 门禁覆盖：后端 Workspace/Terminal/模型/草稿/搜索/计费定向测试、DSH provider
+与 UI 合约、Python 编译、前端构建、候选 Docker 构建以及真实浏览器 E2E。浏览器
+验收已经覆盖空白对话、首次 Prompt、原生标题、管理员模型目录、Workspace、Terminal
+PTY 释放和真实 `web_search_call`。Chat Completions、Responses、Anthropic Messages 与
+Gemini `v1beta` 还必须各有一条真实成功请求和 New API 权威计费 receipt；本地 payload
+转换或本地估价不能替代这项检查。
+
+DSH 的 `standard` preset composition 保持上游源码原样，WangH 只做产品名、租户边界、
+管理员模型和计费投影。模型通道的临时上游错误必须通过绕过 WangH 的同协议直连复现
+后再归因；当前 `Grok 4.2 multi-agent` 的 `503` 已按此规则确认来自 New API 上游。
 
 全仓 `svelte-check` 仍有未触及的 OpenWebUI 基线类型债务；发布记录必须分别列出，
 不能用定向通过掩盖，也不能把基线债务误报为本次 Workspace/Terminal 回归。

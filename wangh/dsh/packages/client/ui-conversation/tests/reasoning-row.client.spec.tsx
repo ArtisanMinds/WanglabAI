@@ -120,4 +120,19 @@ describe('ReasoningRow', () => {
     expect(view.container.querySelector('[class*="ioCard"]')).toBeNull()
     expect(view.container.querySelector('[class*="thinkBody"]')).not.toBeNull()
   })
+
+  it('renders Markdown emphasis inside the expanded Think body', () => {
+    const view = render(
+      <AssistantMarkdown
+        t={t}
+        blocks={[{ kind: 'reasoning', text: '**Planning AI news searches**\nContinue' }]}
+        streaming={false}
+        renderMessageImages={renderMessageImages}
+      />,
+    )
+
+    fireEvent.click(view.getByText('Think'))
+    const strong = view.container.querySelector('[data-reasoning-markdown] strong')
+    expect(strong?.textContent).toBe('Planning AI news searches')
+  })
 })

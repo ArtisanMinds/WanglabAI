@@ -228,6 +228,64 @@ describe('mapResponsesResponse', () => {
       ],
     })).toThrow('no valid HTTP search sources')
   })
+
+  it('accepts the Responses top-level output_text JSON form', () => {
+    expect(mapResponsesResponse({
+      status: 'completed',
+      output: [{ type: 'web_search_call', status: 'completed' }],
+      output_text: JSON.stringify({
+        results: [{ url: 'https://top.test', title: 'Top result' }],
+      }),
+    })).toEqual({
+      sources: [{ url: 'https://top.test', title: 'Top result' }],
+      truncated: false,
+    })
+  })
+
+  it('accepts URL citations when DeepSeek ignores the JSON schema', () => {
+    const text = 'A current result from the provider.'
+    expect(mapResponsesResponse({
+      output: [
+        { type: 'web_search_call', status: 'completed' },
+        {
+          type: 'message',
+          content: [{
+            type: 'output_text',
+            text,
+            annotations: [{
+              type: 'url_citation',
+              url: 'https://citation.test/news',
+              title: 'Citation result',
+              start_index: 2,
+              end_index: 15,
+            }],
+          }],
+        },
+      ],
+    })).toEqual({
+      sources: [{
+        url: 'https://citation.test/news',
+        title: 'Citation result',
+        snippet: 'current resul',
+      }],
+      truncated: false,
+    })
+  })
+
+  it('accepts direct structured sources on the completed search call', () => {
+    expect(mapResponsesResponse({
+      output: [{
+        type: 'web_search_call',
+        status: 'completed',
+        action: {
+          results: [{ url: 'https://action.test', title: 'Action result', snippet: 'excerpt' }],
+        },
+      }],
+    })).toEqual({
+      sources: [{ url: 'https://action.test', title: 'Action result', snippet: 'excerpt' }],
+      truncated: false,
+    })
+  })
 })
 
 describe('DeepSeekSearchProvider availability', () => {
@@ -298,11 +356,12 @@ describe('DeepSeekSearchProvider request mapping', () => {
     expect(headers['anthropic-version']).toBeUndefined()
     const body = {
       model: 'deepseek-chat',
-      instructions: 'Call web_search exactly once, then return only JSON matching the schema. Never use Markdown fences.',
+      instructions: 'Call web_search exactly once, then return only compact JSON matching the schema. Do not explain the search or use Markdown fences.',
       input: 'Find current web sources for this query: latest news\nReturn up to 2 sources.',
       tools: [{ type: 'web_search' }],
       max_tool_calls: 5,
       max_output_tokens: 4096,
+      reasoning: { effort: 'low' },
       text: {
         format: {
           type: 'json_schema',

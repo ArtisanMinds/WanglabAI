@@ -1,5 +1,6 @@
 import logging
 import json
+import re
 import time
 import uuid
 from copy import deepcopy
@@ -1695,6 +1696,64 @@ class ChatTable:
                 return True and self.delete_shared_chat_by_chat_id(id, db=db)
         except Exception:
             return False
+
+    def delete_expired_empty_draft_chats(
+        self,
+        *,
+        before_seconds: int,
+        limit: int = 128,
+        db: Optional[Session] = None,
+    ) -> int:
+        """Remove only abandoned, never-used browser draft rows.
+
+        A draft id is an internal namespace, not a general chat id.  Keep the
+        predicate deliberately narrow so a materialized DSH conversation (or
+        an imported chat that happens to contain a similar string) is never
+        removed by housekeeping.
+        """
+
+        draft_id = re.compile(r"^draft-[0-9a-f]{32}$")
+        with get_db_context(db) as db:
+            candidates = (
+                db.query(Chat)
+                .filter(
+                    Chat.id.like("draft-%"),
+                    Chat.title == "New Chat",
+                    Chat.updated_at < int(before_seconds),
+                    Chat.share_id.is_(None),
+                    Chat.folder_id.is_(None),
+                    Chat.project_id.is_(None),
+                )
+                .order_by(Chat.updated_at.asc(), Chat.id.asc())
+                .limit(max(1, int(limit)))
+                .all()
+            )
+            removed = 0
+            for item in candidates:
+                if draft_id.fullmatch(str(item.id)) is None:
+                    continue
+                payload = item.chat if isinstance(item.chat, dict) else {}
+                history = payload.get("history")
+                history_messages = history.get("messages") if isinstance(history, dict) else None
+                if history_messages:
+                    continue
+                if payload.get("messages") or payload.get("files"):
+                    continue
+                if db.query(ChatMessage.id).filter(ChatMessage.chat_id == item.id).first():
+                    continue
+                if db.query(ChatFile.id).filter(ChatFile.chat_id == item.id).first():
+                    continue
+                db.query(ChatMessage).filter(ChatMessage.chat_id == item.id).delete(
+                    synchronize_session=False
+                )
+                db.query(ChatFile).filter(ChatFile.chat_id == item.id).delete(
+                    synchronize_session=False
+                )
+                db.delete(item)
+                removed += 1
+            if removed:
+                db.commit()
+            return removed
 
     def delete_chats_by_user_id(
         self, user_id: str, db: Optional[Session] = None

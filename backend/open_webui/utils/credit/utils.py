@@ -131,6 +131,15 @@ def check_credit_by_user_id(
 ) -> None:
     form_data = _coerce_dict(form_data)
 
+    # A negative ledger is never a valid state for a new request, including a
+    # locally free model.  The historical free-model fast path below must not
+    # turn an overdraft into an unlimited bypass.
+    ensure_nonnegative_credit(
+        user_id=user_id,
+        request=request,
+        metadata=_coerce_dict(form_data.get("metadata")) or form_data,
+    )
+
     # load model
     model_id = form_data.get("model") or form_data.get("model_id") or ""
     model = Models.get_model_by_id(model_id)
@@ -183,6 +192,42 @@ def check_credit_by_user_id(
                     {"error": {"content": no_credit_message}},
                 )
         raise HTTPException(status_code=403, detail=no_credit_message)
+
+
+def ensure_nonnegative_credit(
+    user_id: str,
+    *,
+    request: Optional[Request] = None,
+    metadata: Optional[dict] = None,
+) -> None:
+    """Reject an already-overdrawn wallet before any provider request.
+
+    DSH-native turns do not use OpenWebUI's legacy ``check_credit`` path, and
+    New API-backed models may have no local price at all.  This narrow gate is
+    therefore shared by both surfaces: it enforces the requested invariant
+    without guessing a local cost or blocking a zero-balance free model.
+    """
+
+    credit = Credits.get_credit_by_user_id(user_id=user_id)
+    if credit is None:
+        return
+    try:
+        negative = Decimal(str(credit.credit)) < 0
+    except (ArithmeticError, TypeError, ValueError):
+        negative = False
+    if not negative:
+        return
+    metadata = _coerce_dict(metadata)
+    message = get_no_credit_message(request=request, metadata=metadata)
+    chat_id = metadata.get("chat_id")
+    message_id = metadata.get("message_id") or metadata.get("id")
+    if chat_id and message_id:
+        Chats.upsert_message_to_chat_by_id_and_message_id(
+            chat_id,
+            message_id,
+            {"error": {"content": message}},
+        )
+    raise HTTPException(status_code=403, detail=message)
 
 
 class ImageURL(BaseModel):

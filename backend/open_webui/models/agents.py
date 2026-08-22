@@ -1062,6 +1062,54 @@ class AgentsTable:
             session.refresh(item)
             return AgentSessionModel.model_validate(item)
 
+    def bind_draft_session_to_project(
+        self,
+        harness_session_id: str,
+        *,
+        user_id: str,
+        project_id: Optional[int],
+        db: Optional[Session] = None,
+    ) -> Optional[AgentSessionModel]:
+        """Bind an unmaterialized browser draft to an owned project.
+
+        Workspace selection is runtime state until the first prompt.  Keeping
+        this operation on the nullable-chat session avoids creating an empty
+        OpenWebUI sidebar row merely because the user opened the drawer.
+        """
+
+        with _db_context(db) as session:
+            _begin_sqlite_write(session)
+            item = (
+                session.query(AgentSession)
+                .filter(
+                    AgentSession.user_id == user_id,
+                    AgentSession.harness_session_id == harness_session_id,
+                    AgentSession.chat_id.is_(None),
+                )
+                .with_for_update()
+                .first()
+            )
+            if item is None:
+                return None
+            project = self._assert_project_access(
+                session, user_id=user_id, project_id=project_id
+            )
+            if project is not None and project.archived:
+                raise ValueError("WanglabAI project is archived")
+            item.project_id = project_id
+            state = copy.deepcopy(item.context_state or {})
+            if project is None:
+                state.pop("project", None)
+            else:
+                state["project"] = self._project_context(project)
+            if state != (item.context_state or {}):
+                item.context_state = state
+                item.context_version += 1
+            item.updated_at = _now_ms()
+            session.commit()
+            session.refresh(item)
+            return AgentSessionModel.model_validate(item)
+
     def delete_draft_session(
         self,
         harness_session_id: str,

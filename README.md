@@ -1,6 +1,6 @@
 # WanglabAI
 
-WanglabAI `0.6.0-rc.3` 是一个以 OpenWebUI 为控制面、DSH 为原生 Agent
+WanglabAI `0.6.0-rc.4` 是一个以 OpenWebUI 为控制面、DSH 为原生 Agent
 界面与会话运行时、Terminals/OpenTerminal 为隔离执行边界的多租户 Harness。
 
 当前候选环境只发布 [http://127.0.0.1:9876](http://127.0.0.1:9876)。生产

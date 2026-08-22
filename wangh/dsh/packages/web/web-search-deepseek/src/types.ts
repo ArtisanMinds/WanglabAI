@@ -51,9 +51,9 @@ export interface AnthropicError {
 /** One source returned through the Responses search result JSON schema. */
 export interface ResponsesSearchSource {
   url: string
-  title: string
-  snippet: string
-  publishedAt: string
+  title?: string | null
+  snippet?: string | null
+  publishedAt?: string | null
 }
 
 /** JSON-schema result emitted only after the Responses model runs web search. */
@@ -65,15 +65,40 @@ export interface ResponsesSearchDocument {
 export interface ResponsesOutputItem {
   type?: string
   status?: string
-  content?: Array<{
-    type?: string
-    text?: string
-  }>
+  role?: string
+  text?: string | null
+  arguments?: unknown
+  output?: unknown
+  action?: unknown
+  results?: unknown
+  content?: ResponsesOutputContent[]
+}
+
+/** A Responses message part, including provider URL-citation annotations. */
+export interface ResponsesOutputContent {
+  type?: string
+  text?: string | null
+  annotations?: ResponsesOutputAnnotation[]
+  output_text?: string | null
+  output?: unknown
+  arguments?: unknown
+}
+
+/** A URL citation emitted by a Responses output-text part. */
+export interface ResponsesOutputAnnotation {
+  type?: string
+  url?: string | null
+  title?: string | null
+  snippet?: string | null
+  cited_text?: string | null
+  start_index?: number | null
+  end_index?: number | null
 }
 
 /** OpenAI Responses envelope consumed by the search provider. */
 export interface ResponsesSearchResponse {
   status?: string
   error?: { message?: string } | string | null
+  output_text?: string | null
   output?: ResponsesOutputItem[]
 }

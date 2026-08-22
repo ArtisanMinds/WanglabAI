@@ -20,8 +20,10 @@ import type {
   AnthropicError,
   AnthropicResponse,
   ContentBlock,
-  ResponsesSearchDocument,
   ResponsesSearchResponse,
+  ResponsesOutputAnnotation,
+  ResponsesOutputContent,
+  ResponsesSearchSource,
   TextBlock,
   WebSearchToolResultBlock,
 } from './types.ts'
@@ -98,6 +100,8 @@ export interface DeepSeekResponsesSearchLlmRequest {
     readonly tools: readonly [{ readonly type: 'web_search' }]
     readonly max_tool_calls: number
     readonly max_output_tokens: number
+    /** Keep the auxiliary search turn from spending its whole budget on hidden reasoning. */
+    readonly reasoning: { readonly effort: 'low' }
     readonly text: {
       readonly format: {
         readonly type: 'json_schema'
@@ -223,69 +227,160 @@ export function mapAnthropicResponse(response: AnthropicResponse): WebSearchResu
  */
 export function mapResponsesResponse(response: ResponsesSearchResponse): WebSearchResult {
   const output = response.output ?? []
-  const searched = output.some(item => item.type === 'web_search_call' && item.status === 'completed')
+  const searched = output.some(
+    item => item.type === 'web_search_call' && item.status === 'completed',
+  )
   if (!searched) {
     throw new WebError(
-      'DeepSeek Responses returned no completed web_search_call',
+      'Responses search provider returned no completed web_search_call',
       'WEB_PROVIDER_ERROR',
     )
   }
 
-  let document: ResponsesSearchDocument | undefined
-  for (let itemIndex = output.length - 1; itemIndex >= 0 && document === undefined; itemIndex -= 1) {
-    const content = output[itemIndex]?.content ?? []
-    for (let partIndex = content.length - 1; partIndex >= 0; partIndex -= 1) {
-      const part = content[partIndex]
-      if (part?.type !== 'output_text' || typeof part.text !== 'string') continue
-      try {
-        const parsed = JSON.parse(part.text) as unknown
-        if (isResponsesSearchDocument(parsed)) document = parsed
-      } catch (_invalidStructuredSearchJson) {
-        // Other output items may precede the schema-constrained final message.
-      }
-      if (document !== undefined) break
+  const sourcesByUrl = new Map<string, WebSearchSource>()
+  let structuredDocumentSeen = false
+  const addSource = (source: ResponsesSearchSource | ResponsesOutputAnnotation): void => {
+    if (typeof source.url !== 'string' || !isHttpUrl(source.url)) return
+    const current = sourcesByUrl.get(source.url)
+    const title = nonEmptyString(source.title)
+    const snippet = nonEmptyString(
+      source.snippet ?? ('cited_text' in source ? source.cited_text : undefined),
+    )
+    const publishedAt = nonEmptyString(
+      'publishedAt' in source ? source.publishedAt : undefined,
+    )
+    if (current === undefined) {
+      sourcesByUrl.set(source.url, {
+        url: source.url,
+        ...(title !== undefined ? { title } : {}),
+        ...(snippet !== undefined ? { snippet } : {}),
+        ...(publishedAt !== undefined ? { publishedAt } : {}),
+      })
+      return
     }
-  }
-  if (document === undefined) {
-    throw new WebError(
-      'DeepSeek Responses returned no valid web_search_results document',
-      'WEB_PROVIDER_ERROR',
-    )
-  }
-
-  const seen = new Set<string>()
-  const sources: WebSearchSource[] = []
-  for (const item of document.results) {
-    if (!isHttpUrl(item.url) || seen.has(item.url)) continue
-    seen.add(item.url)
-    sources.push({
-      url: item.url,
-      ...(item.title.length > 0 ? { title: item.title } : {}),
-      ...(item.snippet.length > 0 ? { snippet: item.snippet } : {}),
-      ...(item.publishedAt.length > 0 ? { publishedAt: item.publishedAt } : {}),
+    // A URL citation often arrives after the structured result and has the
+    // useful title/snippet that the schema response omitted. Merge only empty
+    // fields so the first provider result remains authoritative.
+    sourcesByUrl.set(source.url, {
+      ...current,
+      ...(current.title === undefined && title !== undefined ? { title } : {}),
+      ...(current.snippet === undefined && snippet !== undefined ? { snippet } : {}),
+      ...(current.publishedAt === undefined && publishedAt !== undefined ? { publishedAt } : {}),
     })
   }
-  if (sources.length === 0) {
+
+  const addStructured = (value: unknown): void => {
+    const sources = responseSources(value)
+    if (sources.length > 0) structuredDocumentSeen = true
+    for (const source of sources) addSource(source)
+  }
+
+  // DeepSeek's Responses implementation has returned all of these equivalent
+  // fields over time: strict JSON in output_text, a message output_text part,
+  // and direct `results` under the completed web_search_call action. Parse only
+  // those documented structured fields; prose is never scanned for URLs.
+  addStructured(response.output_text)
+  for (const item of output) {
+    addStructured(item.results)
+    addStructured(item.output)
+    addStructured(item.arguments)
+    addStructured(item.action)
+    for (const part of item.content ?? []) {
+      addStructured(part.output_text)
+      addStructured(part.output)
+      addStructured(part.arguments)
+      addStructured(part.text)
+      addResponseAnnotations(part, addSource)
+    }
+    if (typeof item.text === 'string') addStructured(item.text)
+  }
+
+  if (sourcesByUrl.size === 0) {
     throw new WebError(
-      'DeepSeek Responses returned no valid HTTP search sources',
+      structuredDocumentSeen
+        ? 'Responses search provider returned no valid HTTP search sources'
+        : 'Responses search provider returned no valid web_search_results document',
       'WEB_PROVIDER_ERROR',
     )
   }
-  return { sources, truncated: false }
+
+  return { sources: [...sourcesByUrl.values()], truncated: false }
 }
 
-/** Validate the model-produced document before it enters the Web capability. */
-function isResponsesSearchDocument(value: unknown): value is ResponsesSearchDocument {
-  if (typeof value !== 'object' || value === null) return false
-  const results = (value as { results?: unknown }).results
-  return Array.isArray(results) && results.every((item) => {
-    if (typeof item !== 'object' || item === null) return false
-    const source = item as Record<string, unknown>
-    return typeof source.url === 'string'
-      && typeof source.title === 'string'
-      && typeof source.snippet === 'string'
-      && typeof source.publishedAt === 'string'
-  })
+/** Convert one documented Responses structured field to source records. */
+function responseSources(value: unknown): ResponsesSearchSource[] {
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    if (trimmed.length === 0) return []
+    const unfenced = trimmed
+      .replace(/^```(?:json)?\s*/iu, '')
+      .replace(/\s*```$/u, '')
+      .trim()
+    try {
+      return responseSources(JSON.parse(unfenced) as unknown)
+    } catch (_invalidStructuredSearchJson) {
+      return []
+    }
+  }
+  if (Array.isArray(value)) {
+    return value.flatMap(item => {
+      const source = sourceRecord(item)
+      return source === undefined ? [] : [source]
+    })
+  }
+  if (!isRecord(value)) return []
+  const direct = sourceRecord(value)
+  if (direct !== undefined) return [direct]
+  for (const key of ['results', 'sources', 'web_search_results', 'output', 'action'] as const) {
+    const nested = responseSources(value[key])
+    if (nested.length > 0) return nested
+  }
+  return []
+}
+
+/** Validate one provider source while allowing optional metadata fields. */
+function sourceRecord(value: unknown): ResponsesSearchSource | undefined {
+  if (!isRecord(value) || typeof value.url !== 'string') return undefined
+  return {
+    url: value.url,
+    ...(typeof value.title === 'string' ? { title: value.title } : {}),
+    ...(typeof value.snippet === 'string' ? { snippet: value.snippet } : {}),
+    ...(typeof value.publishedAt === 'string' ? { publishedAt: value.publishedAt } : {}),
+    ...(typeof value.published_at === 'string' && value.publishedAt === undefined
+      ? { publishedAt: value.published_at }
+      : {}),
+  }
+}
+
+/** Merge URL-citation annotations emitted on output_text parts. */
+function addResponseAnnotations(
+  part: ResponsesOutputContent,
+  add: (source: ResponsesOutputAnnotation) => void,
+): void {
+  const text = typeof part.text === 'string' ? part.text : typeof part.output_text === 'string' ? part.output_text : ''
+  for (const annotation of part.annotations ?? []) {
+    if (annotation.type !== undefined && annotation.type !== 'url_citation') continue
+    const indexedSnippet = Number.isInteger(annotation.start_index)
+      && Number.isInteger(annotation.end_index)
+      && annotation.start_index! >= 0
+      && annotation.end_index! > annotation.start_index!
+      ? text.slice(annotation.start_index!, annotation.end_index!)
+      : undefined
+    add({
+      ...annotation,
+      ...(annotation.snippet === undefined && annotation.cited_text === undefined && indexedSnippet !== undefined
+        ? { snippet: indexedSnippet }
+        : {}),
+    })
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value : undefined
 }
 
 /** Accept citeable HTTP(S) URLs only. */
@@ -334,11 +429,16 @@ export class DeepSeekSearchProvider implements WebSearchProvider {
     if (responsesProtocol) {
       const responsesBody = {
         model: options.model,
-        instructions: 'Call web_search exactly once, then return only JSON matching the schema. Never use Markdown fences.',
+        instructions: 'Call web_search exactly once, then return only compact JSON matching the schema. Do not explain the search or use Markdown fences.',
         input: `Find current web sources for this query: ${request.query}\nReturn up to ${resultLimit} sources.`,
         tools: [{ type: 'web_search' as const }],
         max_tool_calls: options.maxUses,
         max_output_tokens: options.maxTokens,
+        // Search is an auxiliary retrieval turn.  A high/default reasoning
+        // budget can exhaust Responses before it emits the schema document,
+        // leaving only a completed web_search_call and causing a false
+        // "no valid web_search_results" failure.
+        reasoning: { effort: 'low' as const },
         text: {
           format: {
             type: 'json_schema' as const,

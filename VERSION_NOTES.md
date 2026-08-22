@@ -1,5 +1,52 @@
 # 更新日志
 
+## [0.6.0-rc.4] - 2026.08.22
+
+RC.4 是面向真实候选验收的兼容性修订：继续使用共享热 DSH Worker，补齐四种原生模型协议、模型目录、联网搜索、权威计费、Markdown 思考区以及 Workspace/Terminal 的端到端验证。该候选只部署到 `127.0.0.1:9876`，不覆盖生产 `3001` 或既有 RC 标签。
+
+### Added
+
+- 新增独立的辅助搜索模型配置。会话模型继续由用户选择，`web_search` 可单独使用管理员启用且真正支持原生搜索的 Responses 模型
+- 新增 Responses 搜索文档的严格校验：只接受完成的 `web_search_call`、有效 JSON Schema 输出及 HTTP(S) 来源，不再把普通文本或空结果伪装成搜索成功
+- 新增管理员模型别名去重：按真实 provider/native model identity 保留精确模型，过滤过时的 provider-only `Deepseek` preset
+- 新增 DSH 原生思考区 Markdown 渲染回归，推理文本中的粗体、列表和代码不再作为字面 Markdown 显示
+- 新增负余额共享准入门：浏览器 DSH prompt 与公共兼容 API 都在创建 Run、物化 Chat 或调用供应商之前拒绝透支账户
+
+### Fixed
+
+- 修复非 DeepSeek 模型被通用 OpenAI payload 错误改写的问题；Chat Completions、OpenAI Responses、Anthropic Messages 与 Gemini `v1beta` 现在分别保留各自原生请求、流事件、工具块和 usage
+- 修复 DeepSeek 会话调用联网搜索时强行使用 Anthropic 搜索格式，最终出现 `DeepSeek Responses returned no valid web_search_results document` 的问题；搜索现由独立的 `ChatGPT 5.5` Responses 路由执行
+- 修复 New API 不支持搜索辅助字段 `max_tool_calls` 时返回 `400` 的问题；只在辅助搜索 relay 删除该可选字段，普通 GPT Responses 请求保持不变
+- 修复搜索错误错误归因给 DeepSeek 的问题；供应商无有效文档时统一报告 Responses search provider，不再误导模型兼容性判断
+- 修复模型目录把数据库发现行、失效连接、图片模型或重复别名混入 DSH 选择器的问题；目录只投影当前用户有权访问的管理员模型，并按 tags 合并分组
+- 修复模型回复、推理区和模型选择器回退到默认 `W` 标识的问题；头像继续使用 OpenWebUI 模型页的原始 icon
+- 思考区使用 DSH 原生 Markdown 渲染；推理等级不显示伪造的 `default`，每个用户按模型记忆上次明确选择，首次会话从适配器声明的可用等级中选择
+- 修复非 DeepSeek 模型按 OpenWebUI 本地价格估算扣费的问题；四种 relay 都以 New API request id 精确关联 consume log，并用真实上游模型、quota 与费用幂等结算
+- 修复空白新对话、打开 Workspace 或 Terminal 时提前写入左侧对话列表的问题；只有首条 prompt 被接受后才物化 Chat，标题继续由 DSH 原生标题模型生成
+- 修复 Workspace/Terminal 图标仅有外观但没有实际后端行为的问题；右侧 details drawer 现在执行真实目录 RPC、PTY 创建、xterm WebSocket、关闭释放与确定性 cwd 隔离
+
+### Compatibility
+
+- `minimal` 与 `standard` 继续直接加载 DSH 随版本发布的真实 preset；WangH 未复制或缩减 standard 的文件、Shell、搜索、Skills、计划、目标、子 Agent、工作流和压缩工具 composition
+- `standard` 只在产品界面本地化为“创造”，不存在第三套 Creator runtime；用户切换模式不会新建另一套 DSH 服务
+- 四个共享 DSH Worker 持续热加载并承载多用户 Session；用户 executor 仍只在文件、Shell 或 Terminal 首次使用时按需创建，单用户并发上限保持 `4`
+
+### Security And Billing
+
+- 负余额实测返回 DSH `result.ok=false`，AgentRun 数量不变且没有供应商调用；JSON-RPC 的 HTTP 载体保持协议要求的 `200`
+- Chat、Responses、Messages 与 Gemini relay 的每次结算都要求 New API 权威 request id；缺少或无法精确匹配的 receipt 进入待对账状态，不回退成本地猜价
+- Workspace 路径、Terminal id、PTY lease、DSH worker、模型连接和搜索凭据继续由服务端从用户与 Session 所有权派生，浏览器不能自行指定
+
+### Verification
+
+- 后端 focused suite `80 passed`，DSH 搜索、推理与 UI suite `69 passed`；DSH host/client/web、Svelte production build 与 `git diff --check` 通过
+- 浏览器候选验收 `6 passing`：认证、空白对话不落库、管理员模型目录、首条 prompt 与原生标题、Workspace/Terminal/PTY 释放、今日新闻原生 `web_search` 全部通过
+- 真实协议矩阵通过：Chat Completions 使用 `ChatGPT 4o mini`，Responses 使用 `ChatGPT 5.5`，Messages 使用 `Claude haiku 4.5`，Gemini `v1beta` 使用 `Gemini 3.5 flash`
+- 四类成功请求均取得 New API 权威 receipt、真实上游模型名与非零实际费用；模型目录 RPC 只返回 18 个可用管理员模型，分为 `China / Claude / Grok / Openai / Google`
+- 候选 WebUI 与四个 DSH Worker 使用同一唯一 immutable `v0.6.0-rc.4-*` 镜像并保持 healthy；生产仍为 `open-webui / wanglabai:0.5.10 / 3001`
+- `Grok 4.2 multi-agent` 当前由 WangH relay 与绕过 WangH 的 New API 直连同时复现相同 `503 Service temporarily unavailable`；该状态属于管理员配置的上游通道，其他 Chat Completions 模型已验证可用
+- `v0.6.0-rc.1`、`v0.6.0-rc.2` 与 `v0.6.0-rc.3` 标签保持不可变
+
 ## [0.6.0-rc.3] - 2026.08.22
 
 RC.3 修复 RC.2 候选环境中四条用户可见回归：空白新对话提前落库、Workspace 与 Terminal 点击无效、联网搜索链路不可用，以及标题直接复制用户首条提示。该版本继续使用 4 个共享多会话 DSH Worker，不创建“每用户一个 DSH”；用户执行器仍只在文件、Shell 或 Terminal 首次使用时按需创建。

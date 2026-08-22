@@ -151,6 +151,9 @@ services:
       # control plane. Port 8000 belongs only to isolated Agent containers.
       AGENT_HARNESS_GATEWAY_URL: http://webui:8080
       AGENT_HARNESS_PUBLIC_GATEWAY_URL: http://webui:8080
+      # Web search is an auxiliary DSH capability and may use a different
+      # administrator-managed model from the active conversation model.
+      AGENT_HARNESS_SEARCH_MODEL_ID: ${CANDIDATE_SEARCH_MODEL_ID:-ChatGPT 5.5}
       AGENT_WORKSPACE_QUOTA_BYTES: ${CANDIDATE_WORKSPACE_QUOTA_BYTES:-2147483648}
       AGENT_WORKSPACE_HARD_QUOTA: ${CANDIDATE_WORKSPACE_HARD_QUOTA:-1}
       AGENT_USER_CPU_CORES: ${CANDIDATE_USER_CPU_CORES:-4}
