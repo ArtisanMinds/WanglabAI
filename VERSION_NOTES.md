@@ -1,5 +1,46 @@
 # 更新日志
 
+## [0.6.0-rc.3] - 2026.08.22
+
+RC.3 修复 RC.2 候选环境中四条用户可见回归：空白新对话提前落库、Workspace 与 Terminal 点击无效、联网搜索链路不可用，以及标题直接复制用户首条提示。该版本继续使用 4 个共享多会话 DSH Worker，不创建“每用户一个 DSH”；用户执行器仍只在文件、Shell 或 Terminal 首次使用时按需创建。
+
+### Added
+
+- 新增浏览器级 DSH 草稿身份。空白页可初始化原生 DSH 界面和模型目录，但不会立即写入 OpenWebUI `chat` 表或左侧对话列表
+- 新增草稿 Session 有界回收，超过 TTL 且从未进入 Run 的浏览器草稿会被批量清理；API Session 与已有对话 Session 不受影响
+- 新增草稿物化失败补偿。Chat 写入、Session 绑定或首次准入任一阶段失败时，自动清理孤立 Chat 与未绑定 Session
+- 新增标题短时同步窗口，等待 DSH 原生 `session/title` 模型结果并更新当前对话、普通侧栏、文件夹列表和置顶列表
+
+### Changed
+
+- 对话记录改为首次 `session.prompt` 被 WangH 接受时创建；用户显式打开 Workspace 或 Terminal 时也会物化当前草稿，因为这两项操作需要稳定的对话 cwd
+- Workspace 与 Terminal 统一回到 DSH 原生右侧 details drawer；中心 Chat、Trajectory 与 composer 保持挂载，不再由 OpenWebUI 伪造无响应按钮或弹窗
+- Terminal 使用 OpenTerminal 原生 `mkdir -> cwd -> PTY -> WebSocket` 协议，并使用确定性 PTY id、短期连接租约和断开销毁语义
+- 单用户执行并发从 1 调整为 4；全局 64 路准入与 4 个共享 DSH Worker 保持不变，500-1,000 注册用户不会线性增加常驻进程
+- DSH 首屏接收当前 OpenWebUI 管理模型 id，模型目录仍只展示管理员启用、连接有效且当前用户可访问的模型
+- 重新启用 DSH `session-title-first-prompt-llm`；标题请求沿用当前会话的原生模型协议、路由与 `purpose=session-title` 语义
+
+### Fixed
+
+- 修复访问 `/` 或点击新对话、尚未输入任何内容时就生成一条 `New Chat` 记录的问题
+- 修复 Workspace 与 Terminal 图标可见但点击后没有文件抽屉、xterm 或真实后端请求的问题
+- 修复候选运行时仍读取旧的每用户并发 `1` 配置，导致用户自己的多个独立任务被错误串行化的问题
+- 修复标题由 WangH 截断并复制首条用户文本，且异步原生标题完成后左侧列表不刷新的问题
+- 修复空白对话首次模型选择晚于 iframe 启动时落到错误全局模型的问题
+- 修复搜索代码仍存在但候选模型映射、Anthropic Messages 中继或运行配置无法真实触发 `web_search` 时缺少端到端证据的问题
+
+### Security
+
+- 草稿 id 必须匹配服务端限定的 `draft-<32 hex>` 形式，并始终绑定当前登录用户；其他用户不能读取、物化或删除该草稿
+- Workspace cwd、Terminal context、PTY id、DSH Worker 地址和搜索凭据继续由服务端从已授权 Session 派生，浏览器不能自行选择
+- 候选发布仍只滚动 `127.0.0.1:9876`；生产 `3001`、生产卷、生产容器以及既有 `v0.6.0-rc.2` 标签保持不变
+
+### Verification
+
+- 后端草稿、模型目录、Workspace、Terminal 与搜索别名定向测试通过
+- Python 编译、WebUI 构建、DSH/Terminal 合约测试与 `git diff --check` 纳入 RC.3 门禁
+- 候选浏览器验收覆盖空白页不新增对话、首次 Prompt 只新增一条、DSH 原生标题、真实文件抽屉、xterm 生命周期与“今日马斯克新闻”联网搜索
+
 ## [0.6.0-rc.2] - 2026.08.22
 
 RC.2 在不移动或覆盖 `v0.6.0-rc.1` 的前提下，修正 WanglabHarness 的运行时边界与高并发容量模型。DSH 改为少量常驻、多会话共享 Worker；用户隔离执行器只在文件、Shell 或 Terminal 首次使用时创建。该候选以 500–1,000 个注册账号、20+ 日常在线用户为基准，账号、登录和冷对话不会各自启动 DSH 或执行容器。

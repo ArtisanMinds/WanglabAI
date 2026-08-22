@@ -297,10 +297,19 @@ class ChatTable:
         return changed
 
     def insert_new_chat(
-        self, user_id: str, form_data: ChatForm, db: Optional[Session] = None
+        self,
+        user_id: str,
+        form_data: ChatForm,
+        db: Optional[Session] = None,
+        chat_id: Optional[str] = None,
     ) -> Optional[ChatModel]:
         with get_db_context(db) as db:
-            id = str(uuid.uuid4())
+            id = str(chat_id or uuid.uuid4())
+            existing = db.get(Chat, id)
+            if existing is not None:
+                if str(existing.user_id) != str(user_id):
+                    raise ValueError("Chat id is already owned by another user")
+                return ChatModel.model_validate(existing)
             chat = ChatModel(
                 **{
                     "id": id,

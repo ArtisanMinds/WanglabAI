@@ -5,12 +5,19 @@
 
 	import { WEBUI_API_BASE_URL } from '$lib/constants';
 	import Spinner from '$lib/components/common/Spinner.svelte';
-	import { isDshReadyMessage } from '$lib/utils/dshSurface';
+	import {
+		DSH_MATERIALIZED_MESSAGE,
+		DSH_PROMPT_ACCEPTED_MESSAGE,
+		isDshFrameMessage,
+		isDshReadyMessage
+	} from '$lib/utils/dshSurface';
 
 	export let chatId: string;
+	export let modelId = '';
 	export let surface: 'conversation' | 'workspace' = 'conversation';
 	export let locale = '';
 	export let onPromptAccepted: (text: string) => void = () => {};
+	export let onMaterialized: () => void = () => {};
 
 	type Phase = 'starting' | 'loading' | 'ready' | 'error';
 
@@ -25,8 +32,12 @@
 	let frame: HTMLIFrameElement | null = null;
 
 	$: workspaceSurface = surface === 'workspace';
-	$: dshLocale = String(locale || '').toLowerCase().startsWith('zh') ? 'zh' : 'en';
-	$: surfaceQuery = `${workspaceSurface ? 'surface=workspace&' : ''}locale=${dshLocale}`;
+	$: dshLocale = String(locale || '')
+		.toLowerCase()
+		.startsWith('zh')
+		? 'zh'
+		: 'en';
+	$: surfaceQuery = `${workspaceSurface ? 'surface=workspace&' : ''}locale=${dshLocale}${modelId ? `&model=${encodeURIComponent(modelId)}` : ''}`;
 	$: surfaceUrl = `${WEBUI_API_BASE_URL}/wanglab/dsh/chats/${encodeURIComponent(chatId)}/?${surfaceQuery}`;
 	$: surfaceLabel = $i18n.t(workspaceSurface ? 'Workspace' : 'Conversation');
 	// The chat id continues to be the server-verified iframe path; no workspace/session path crosses
@@ -82,13 +93,25 @@
 		// prompt. Keep the source check tight: a chat iframe must not refresh a
 		// different sidebar row through a forged window message.
 		if (
-			event.origin === window.origin &&
-			event.source === frame?.contentWindow &&
-			typeof event.data === 'object' &&
-			event.data !== null &&
-			event.data.type === 'wangh:dsh:prompt-accepted'
+			isDshFrameMessage(
+				event,
+				window.origin,
+				frame?.contentWindow ?? null,
+				DSH_PROMPT_ACCEPTED_MESSAGE
+			)
 		) {
 			onPromptAccepted(typeof event.data.text === 'string' ? event.data.text : '');
+			return;
+		}
+		if (
+			isDshFrameMessage(
+				event,
+				window.origin,
+				frame?.contentWindow ?? null,
+				DSH_MATERIALIZED_MESSAGE
+			)
+		) {
+			onMaterialized();
 			return;
 		}
 		if (!isDshReadyMessage(event, window.origin, frame?.contentWindow ?? null)) return;

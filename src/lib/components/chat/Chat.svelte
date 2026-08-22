@@ -71,10 +71,7 @@
 	import EventConfirmDialog from '../common/ConfirmDialog.svelte';
 	import Spinner from '../common/Spinner.svelte';
 	import { getBanners } from '$lib/apis/configs';
-	import {
-		consumeDshWorkspaceRequest,
-		DSH_WORKSPACE_INTENT_KEY
-	} from '$lib/utils/dshSurface';
+	import { consumeDshWorkspaceRequest, DSH_WORKSPACE_INTENT_KEY } from '$lib/utils/dshSurface';
 	import {
 		isDshBoundChat,
 		normalizeDshAgentPreset,
@@ -118,19 +115,30 @@
 			import('./ChatControls.svelte'),
 			import('./Placeholder.svelte'),
 			import('./MessageInput/FilesOverlay.svelte')
-		]).then(([messageInputModule, messagesModule, navigatorModule, controlsModule, placeholderModule, overlayModule]) => {
-			drawingComponents = {
-				MessageInput: messageInputModule.default,
-				Messages: messagesModule.default,
-				ChatNavigator: navigatorModule.default,
-				ChatControls: controlsModule.default,
-				Placeholder: placeholderModule.default,
-				FilesOverlay: overlayModule.default
-			};
-		}).catch((reason: unknown) => {
-			drawingComponentsPromise = null;
-			drawingComponentsError = reason instanceof Error ? reason.message : String(reason);
-		});
+		])
+			.then(
+				([
+					messageInputModule,
+					messagesModule,
+					navigatorModule,
+					controlsModule,
+					placeholderModule,
+					overlayModule
+				]) => {
+					drawingComponents = {
+						MessageInput: messageInputModule.default,
+						Messages: messagesModule.default,
+						ChatNavigator: navigatorModule.default,
+						ChatControls: controlsModule.default,
+						Placeholder: placeholderModule.default,
+						FilesOverlay: overlayModule.default
+					};
+				}
+			)
+			.catch((reason: unknown) => {
+				drawingComponentsPromise = null;
+				drawingComponentsError = reason instanceof Error ? reason.message : String(reason);
+			});
 		return drawingComponentsPromise;
 	};
 
@@ -174,6 +182,9 @@
 	let conversationSurface: ConversationSurface = 'unresolved';
 	let dshBound = false;
 	let dshActive = false;
+	// A browser-only DSH draft keeps the native surface usable without creating
+	// an OpenWebUI chat row until the first prompt is accepted.
+	let dshDraftId = '';
 	// Presentation is owned by the native DSH surface.  The WangH shell only
 	// carries a one-shot intent from the project workspace launcher.
 	let dshSurface: 'conversation' | 'workspace' = 'conversation';
@@ -184,7 +195,7 @@
 	// conversation authority even if stale OpenWebUI model state changes. The
 	// DSH composer owns model and reasoning selection for that session.
 	$: dshActive = dshBound || conversationSurface === 'dsh';
-	$: centralConversation = dshActive && Boolean($chatId);
+	$: centralConversation = dshActive && Boolean($chatId || dshDraftId);
 	$: if (!dshActive && conversationSurface === 'drawing') void loadDrawingComponents();
 
 	// Message queue for storing messages while generating
@@ -221,6 +232,7 @@
 		chatId: string;
 		queued: boolean;
 	} | null = null;
+	let dshTitleRefreshTimer: ReturnType<typeof setTimeout> | null = null;
 	const chatOwner = Symbol();
 	const chatInstance = ++latestChatInstance;
 
@@ -238,7 +250,8 @@
 		chatInstance === latestChatInstance &&
 		activeChatOwner === chatOwner &&
 		generation === chatLoadGeneration &&
-		chatIdProp.trim() === targetChatId &&
+		(chatIdProp.trim() === targetChatId ||
+			(dshDraftId === targetChatId && chatIdProp.trim() === '')) &&
 		$chatId === targetChatId;
 
 	const isActiveChatGeneration = (targetChatId: string, generation: number) =>
@@ -252,10 +265,15 @@
 		!chatDestroyed && chatInstance === latestChatInstance && generation === chatLoadGeneration;
 
 	const invalidatePendingChatOperations = () => {
+		if (dshTitleRefreshTimer !== null) {
+			clearTimeout(dshTitleRefreshTimer);
+			dshTitleRefreshTimer = null;
+		}
 		submissionStartTail = null;
 		firstChatCreation = null;
 		dshBlankChatCreation = null;
 		dshBound = false;
+		dshDraftId = '';
 		dshSurface = 'conversation';
 		dshBootstrapPending = false;
 		dshBootstrapError = '';
@@ -318,43 +336,99 @@
 		});
 	};
 
-	// DSH keeps its transcript in the native session store, so the legacy
-	// socket title event is not emitted. Re-read only the small WangH chat row
-	// after a prompt admission, then refresh the sidebar from the same source.
-	const handleDshPromptAccepted = () => {
-		const currentTitle = String($chatTitle ?? '').trim().toLocaleLowerCase();
-		if (currentTitle && !['new chat', 'new conversation', '新对话'].includes(currentTitle)) {
-			// The first admitted prompt owns title creation. Once the local row has
-			// a stable title, later prompts must not trigger another sidebar round
-			// trip or make the DSH surface wait on OpenWebUI metadata.
-			return;
+	const refreshDshTitle = (targetChatId: string, generation: number, attempt = 0) => {
+		if (!targetChatId || !isActiveChatGeneration(targetChatId, generation)) return;
+		void getChatById(localStorage.token, targetChatId)
+			.then((updatedChat) => {
+				if (!updatedChat || !isActiveChatGeneration(targetChatId, generation)) {
+					if (attempt < 20) {
+						dshTitleRefreshTimer = setTimeout(
+							() => refreshDshTitle(targetChatId, generation, attempt + 1),
+							750
+						);
+					}
+					return;
+				}
+				chat = updatedChat;
+				chatTitle.set(updatedChat.title);
+				const normalized = String(updatedChat.title ?? '')
+					.trim()
+					.toLocaleLowerCase();
+				const titleReady =
+					normalized && !['new chat', 'new conversation', '新对话'].includes(normalized);
+				if (titleReady || attempt >= 20) {
+					const folderId = updatedChat.folder_id ?? updatedChat.folderId ?? null;
+					const refreshes: Promise<unknown>[] = [
+						refreshChatListForGeneration(targetChatId, generation)
+					];
+					if (folderId) refreshes.push(refreshFolderChatLists(folderId, updatedChat));
+					if (updatedChat.pinned === true) {
+						refreshes.push(
+							getPinnedChatList(localStorage.token).then((pinned) => pinnedChats.set(pinned))
+						);
+					}
+					void Promise.all(refreshes).catch(() => {
+						// Sidebar metadata is best effort after the native prompt is admitted.
+					});
+					dshTitleRefreshTimer = null;
+					return;
+				}
+				dshTitleRefreshTimer = setTimeout(
+					() => refreshDshTitle(targetChatId, generation, attempt + 1),
+					750
+				);
+			})
+			.catch(() => {
+				if (attempt < 20) {
+					dshTitleRefreshTimer = setTimeout(
+						() => refreshDshTitle(targetChatId, generation, attempt + 1),
+						750
+					);
+				}
+			});
+	};
+
+	const adoptMaterializedDshChat = () => {
+		let newlyMaterialized = false;
+		if (!$chatId && dshDraftId) {
+			const materializedId = dshDraftId;
+			if (setOwnedChatId(materializedId)) {
+				dshBound = true;
+				newlyMaterialized = true;
+				window.history.replaceState(window.history.state, '', `/c/${materializedId}`);
+			}
 		}
 		const targetChatId = $chatId;
 		const operationGeneration = chatLoadGeneration;
-		if (!targetChatId || !isActiveChatGeneration(targetChatId, operationGeneration)) return;
-		void getChatById(localStorage.token, targetChatId).then((updatedChat) => {
-			if (!updatedChat || !isActiveChatGeneration(targetChatId, operationGeneration)) return;
-			chat = updatedChat;
-			chatTitle.set(updatedChat.title);
-			const folderId = updatedChat.folder_id ?? updatedChat.folderId ?? null;
-			const refreshes: Promise<unknown>[] = [
-				refreshChatListForGeneration(targetChatId, operationGeneration),
-			];
-			if (folderId) {
-				refreshes.push(refreshFolderChatLists(folderId, updatedChat));
-			}
-			if (updatedChat.pinned === true) {
-				refreshes.push(
-					getPinnedChatList(localStorage.token).then((pinned) => pinnedChats.set(pinned))
-				);
-			}
-			void Promise.all(refreshes).catch(() => {
-				// Sidebar metadata is best effort after the native prompt is admitted.
+		if (!targetChatId || !isActiveChatGeneration(targetChatId, operationGeneration)) return null;
+		return { targetChatId, operationGeneration, newlyMaterialized };
+	};
+
+	const handleDshMaterialized = () => {
+		const adopted = adoptMaterializedDshChat();
+		if (!adopted?.newlyMaterialized) return;
+		const { targetChatId, operationGeneration } = adopted;
+		void getChatById(localStorage.token, targetChatId)
+			.then((updatedChat) => {
+				if (!updatedChat || !isActiveChatGeneration(targetChatId, operationGeneration)) return;
+				chat = updatedChat;
+				chatTitle.set(updatedChat.title);
+				void refreshChatListForGeneration(targetChatId, operationGeneration);
+			})
+			.catch(() => {
+				// The server already committed materialization; a later sidebar refresh can recover metadata.
 			});
-		}).catch(() => {
-			// The prompt is already admitted; a transient metadata refresh should
-			// not interrupt the native conversation surface.
-		});
+	};
+
+	// DSH keeps its transcript in the native session store. Its title is an
+	// asynchronous native session-title event, so poll the tiny sidebar row
+	// briefly after admission rather than copying the user's prompt.
+	const handleDshPromptAccepted = () => {
+		const adopted = adoptMaterializedDshChat();
+		if (adopted === null) return;
+		const { targetChatId, operationGeneration } = adopted;
+		if (dshTitleRefreshTimer !== null) clearTimeout(dshTitleRefreshTimer);
+		refreshDshTitle(targetChatId, operationGeneration);
 	};
 
 	$: if (chatIdProp) {
@@ -949,9 +1023,7 @@
 		};
 
 		params = {};
-		agentPreset = resolveNewChatAgentPreset(
-			$selectedProject?.default_profile
-		);
+		agentPreset = resolveNewChatAgentPreset($selectedProject?.default_profile);
 		taskIds = null;
 		messageQueue = [];
 
@@ -961,12 +1033,12 @@
 		// let it turn the retained image-generation surface into a DSH workspace.
 		consumeWorkspaceIntent(initialSurface);
 
-		// The blank row is the durable WangH-to-DSH binding. Start it before the
-		// first paint, but do not make the WangH shell wait for the network round
-		// trip. It contains no projected messages, starts no run, and incurs no
-		// charge by itself.
 		if (initialSurface === 'dsh') {
-			void bootstrapDshBlankChat(operationGeneration);
+			const random =
+				typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+					? crypto.randomUUID().replaceAll('-', '')
+					: `${Date.now()}${Math.random().toString(16).slice(2)}`;
+			dshDraftId = `draft-${random.slice(0, 32)}`;
 		}
 		if (!isCurrentChatOperation(operationGeneration)) return;
 
@@ -1012,6 +1084,7 @@
 
 	const loadChat = async (targetChatId: string, generation: number) => {
 		if (!setOwnedChatId(targetChatId)) return false;
+		dshDraftId = '';
 
 		const loadedChat = await getChatById(localStorage.token, targetChatId).catch(() => null);
 		if (!loadedChat || !isCurrentChatLoad(targetChatId, generation)) return false;
@@ -1078,7 +1151,9 @@
 		params = isBoundToDsh ? {} : (chatContent?.params ?? {});
 		const persistedAgentPreset = chatContent?.agentPreset ?? chatContent?.agent_preset;
 		agentPreset =
-			persistedAgentPreset === undefined || persistedAgentPreset === null || persistedAgentPreset === ''
+			persistedAgentPreset === undefined ||
+			persistedAgentPreset === null ||
+			persistedAgentPreset === ''
 				? 'minimal'
 				: normalizeDshAgentPreset(persistedAgentPreset);
 		autoScroll = true;
@@ -1182,7 +1257,7 @@
 					messages: messages,
 					history: history,
 					params: params,
-						agentPreset
+					agentPreset
 				});
 				if (!isActiveChatGeneration(_chatId, operationGeneration)) return;
 				chat = savedChat;
@@ -1451,90 +1526,17 @@
 	};
 
 	function bootstrapDshBlankChat(operationGeneration: number) {
-		if ($models.length > 0) {
-			const defaultModels = $config?.default_models ? $config.default_models.split(',') : [];
-			const resolvedModels = resolveNewChatModelSelection(selectedModels, $models, defaultModels);
-			if (JSON.stringify(resolvedModels) !== JSON.stringify(selectedModels)) {
-				selectedModels = resolvedModels;
-				return Promise.resolve(undefined);
-			}
+		// DSH drafts are browser-only until the first prompt.  Keep this helper
+		// as a compatibility no-op for old retry paths; it must never call
+		// /chats/new from a blank page.
+		if (!dshDraftId && conversationSurfaceFor(selectedModels, $models) === 'dsh') {
+			const random =
+				typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+					? crypto.randomUUID().replaceAll('-', '')
+					: `${Date.now()}${Math.random().toString(16).slice(2)}`;
+			dshDraftId = `draft-${random.slice(0, 32)}`;
 		}
-		if (
-			!isCurrentChatOperation(operationGeneration) ||
-			$chatId ||
-			conversationSurfaceFor(selectedModels, $models) !== 'dsh'
-		) {
-			return Promise.resolve($chatId || undefined);
-		}
-		if (dshBlankChatCreation?.generation === operationGeneration) {
-			return dshBlankChatCreation.promise;
-		}
-
-		dshBootstrapPending = true;
-		dshBootstrapError = '';
-		const selectionKey = () =>
-			JSON.stringify({
-				models: selectedModels,
-				folderId: $selectedFolder?.id ?? null,
-				projectId: $selectedProject?.id ?? null
-			});
-		const bootstrapSelection = selectionKey();
-		let creationState: typeof dshBlankChatCreation;
-		const promise = createNewChat(
-			localStorage.token,
-			{
-				id: '',
-				title: $i18n.t('New Chat'),
-				models: selectedModels,
-				params,
-				agentPreset,
-				wangh_surface: 'dsh',
-				history,
-				messages: [],
-				tags: [],
-				timestamp: Date.now()
-			},
-			$selectedFolder?.id ?? null,
-			$selectedProject?.id ?? null
-		)
-			.then(async (createdChat) => {
-				if (!createdChat?.id) throw new Error($i18n.t('Failed to start conversation'));
-				if (
-					!isCurrentChatOperation(operationGeneration) ||
-					conversationSurfaceFor(selectedModels, $models) !== 'dsh' ||
-					selectionKey() !== bootstrapSelection
-				) {
-					await deleteChatById(localStorage.token, createdChat.id).catch((value) => {
-						console.error('Failed to remove stale blank conversation:', value);
-					});
-					return undefined;
-				}
-				if (!setOwnedChatId(createdChat.id)) return undefined;
-				chat = createdChat;
-				window.history.replaceState(window.history.state, '', `/c/${createdChat.id}`);
-				void refreshChatListForGeneration(createdChat.id, operationGeneration);
-				return createdChat.id;
-			})
-			.catch((value) => {
-				if (
-					isCurrentChatOperation(operationGeneration) &&
-					conversationSurfaceFor(selectedModels, $models) === 'dsh' &&
-					selectionKey() === bootstrapSelection
-				) {
-					dshBootstrapError = dshBootstrapErrorMessage(value);
-				}
-				return undefined;
-			})
-			.finally(() => {
-				if (dshBlankChatCreation === creationState) {
-					dshBlankChatCreation = null;
-					dshBootstrapPending = false;
-				}
-			});
-
-		creationState = { generation: operationGeneration, promise };
-		dshBlankChatCreation = creationState;
-		return promise;
+		return Promise.resolve(dshDraftId || $chatId || undefined);
 	}
 
 	const retryDshBootstrap = async () => {
@@ -1564,14 +1566,14 @@
 		reconcileBlankChatModelSelection();
 	}
 
-	$: if (
-		!loading &&
-		conversationSurface === 'dsh' &&
-		!$chatId &&
-		!dshBootstrapPending &&
-		!dshBootstrapError
-	) {
-		void bootstrapDshBlankChat(chatLoadGeneration);
+	// A DSH draft is allocated in memory only; the server materializes it on
+	// the first accepted prompt or an explicit workspace/terminal operation.
+	$: if (!chatIdProp && !loading && !$chatId && conversationSurface === 'dsh' && !dshDraftId) {
+		const random =
+			typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+				? crypto.randomUUID().replaceAll('-', '')
+				: `${Date.now()}${Math.random().toString(16).slice(2)}`;
+		dshDraftId = `draft-${random.slice(0, 32)}`;
 	}
 
 	// Model discovery can finish after the homepage has painted. Retry the
@@ -2013,9 +2015,7 @@
 				model: model.id,
 				messages: messages,
 				...(!drawingModel ? { agentPreset } : {}),
-				...(drawingModel
-					? { params: drawingParams }
-					: {}),
+				...(drawingModel ? { params: drawingParams } : {}),
 				model_item: $models.find((m) => m.id === model.id),
 
 				session_id: $socket?.id,
@@ -2332,7 +2332,7 @@
 					history: cleanHistory,
 					messages: createMessagesList(cleanHistory, cleanHistory.currentId),
 					params: params,
-						agentPreset,
+					agentPreset,
 					...(conversationSurfaceFor(selectedModels, $models) === 'dsh' || dshBound
 						? { wangh_surface: 'dsh' }
 						: {})
@@ -2515,15 +2515,14 @@
 						class="flex flex-col flex-auto z-10 w-full @container overflow-hidden"
 					>
 						{#if dshActive}
-							<div
-								class="relative flex min-h-0 w-full flex-auto flex-col"
-								class:pt-12={dshActive}
-							>
+							<div class="relative flex min-h-0 w-full flex-auto flex-col" class:pt-12={dshActive}>
 								{#if centralConversation}
 									<DshSurface
-										chatId={$chatId}
+										chatId={$chatId || dshDraftId}
+										modelId={selectedModels[0] ?? ''}
 										surface={dshSurface}
 										locale={$i18n.language}
+										onMaterialized={handleDshMaterialized}
 										onPromptAccepted={handleDshPromptAccepted}
 									/>
 								{:else if dshBootstrapError}
@@ -2554,9 +2553,16 @@
 							</div>
 						{:else if conversationSurface === 'drawing' && drawingComponents === null}
 							{#if drawingComponentsError}
-								<div class="flex h-full flex-col items-center justify-center gap-3 px-6 text-center text-sm text-gray-500" role="alert">
+								<div
+									class="flex h-full flex-col items-center justify-center gap-3 px-6 text-center text-sm text-gray-500"
+									role="alert"
+								>
 									<p>{drawingComponentsError}</p>
-									<button type="button" class="font-medium hover:underline" on:click={() => void loadDrawingComponents()}>
+									<button
+										type="button"
+										class="font-medium hover:underline"
+										on:click={() => void loadDrawingComponents()}
+									>
 										{$i18n.t('Retry')}
 									</button>
 								</div>
@@ -2663,8 +2669,8 @@
 								<svelte:component
 									this={drawingComponents.Placeholder}
 									{history}
-										{selectedModels}
-										bind:messageInput
+									{selectedModels}
+									bind:messageInput
 									bind:files
 									bind:prompt
 									bind:autoScroll

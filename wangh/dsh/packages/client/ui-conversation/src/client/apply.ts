@@ -145,6 +145,16 @@ function hostBasePath(host: WanghHostWindow | null): string {
   return value.replace(/\/$/, '')
 }
 
+/** Notify the embedding WangH shell after its chat row exists. */
+function notifyEmbeddedMaterialized(host: WanghHostWindow | null): void {
+  if (host === null || host.parent === host) return
+  const origin = host.location.origin
+  host.parent.postMessage(
+    { type: 'wangh:dsh:materialized' },
+    origin === 'null' ? '*' : origin,
+  )
+}
+
 async function responseError(response: Response, label: string): Promise<Error> {
   const fallback = `${label} (${String(response.status)})`
   try {
@@ -194,6 +204,7 @@ export function apply(ctx: Context): void {
       if (typeof closePath === 'string' && closePath !== '') closeTerminal(closePath)
       throw new Error('Invalid terminal response')
     }
+    notifyEmbeddedMaterialized(host)
     return lease
   }
   const connectTerminal = (path: string): WebSocket => {
@@ -210,7 +221,17 @@ export function apply(ctx: Context): void {
       body: JSON.stringify({ projectId }),
     })
     if (!response.ok) throw await responseError(response, 'Workspace request failed')
+    notifyEmbeddedMaterialized(host)
     host?.location.reload()
+  }
+  const materializeWorkspace = async (): Promise<void> => {
+    const response = await fetch(`${hostBasePath(host)}/_wangh/workspace`, {
+      method: 'GET',
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json' },
+    })
+    if (!response.ok) throw await responseError(response, 'Workspace request failed')
+    notifyEmbeddedMaterialized(host)
   }
 
   registerConversationNodes(ctx)
@@ -379,6 +400,9 @@ export function apply(ctx: Context): void {
         actions.setFile(null)
         actions.select(null)
         layout.openDetails()
+        void materializeWorkspace().catch((error: unknown) => {
+          console.error('Could not materialize the WangH workspace chat', error)
+        })
       },
       openTerminal: () => {
         actions.setDetailsMode('terminal')

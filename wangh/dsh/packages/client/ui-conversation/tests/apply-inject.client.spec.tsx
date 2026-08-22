@@ -75,7 +75,7 @@ async function bench() {
   // The host face (store resolution) exists only inside the installed
   // renderer, so materialize it the way the shell does.
   runtime.renderRoot()
-  const entryOf = (key: 'conversation' | 'conversation.session' | 'conversation.session.header' | 'conversation.composer.bar' | 'conversation.view' | 'details') =>
+  const entryOf = (key: 'conversation' | 'conversation.session' | 'conversation.session.header' | 'conversation.session.header.utilities' | 'conversation.composer.bar' | 'conversation.view' | 'details') =>
     runtime.slots.entries(key)[0]!
   /** Resolve store instance + call the inject the way the outlet would. */
   const conversationApi = (id: SessionId) => {
@@ -100,6 +100,14 @@ async function bench() {
     const entry = entryOf('conversation.composer.bar')
     return (entry.inject as unknown as (sessionId: SessionId | undefined) => ComposerBarInjected)(id)
   }
+  const workspaceUtilityApi = (id: SessionId) => {
+    const entry = entryOf('conversation.session.header.utilities')
+    const instance = runtime.storeOf('conversation.session.header.utilities', id) as ChatInstance
+    return (entry.inject as unknown as (
+      sessionId: SessionId,
+      actions: ChatActions,
+    ) => { openWorkspace(): void; openTerminal(): void })(id, instance.actions)
+  }
   /** Same resolution for the chat entry riding the view ring. */
   const chatViewApi = (id: SessionId) => {
     const entry = entryOf('conversation.view')
@@ -123,7 +131,8 @@ async function bench() {
   }
   return {
     runtime, feature, slots: runtime.slots, entryOf,
-    conversationApi, conversationHeaderApi, residentApi, composerApi, chatViewApi, inputApi,
+    conversationApi, conversationHeaderApi, residentApi, composerApi, workspaceUtilityApi,
+    chatViewApi, inputApi,
     sessionFake, layoutFake,
   }
 }
@@ -389,5 +398,67 @@ describe('details inject API', () => {
     const details = b.runtime.storeOf('details', ROOT)
     expect(details).toBe(conv)
     await b.runtime.dispose()
+  })
+
+  it('materializes embedded Workspace and Terminal operations only after their Host request succeeds', async () => {
+    const originalFetch = globalThis.fetch
+    const originalParent = Object.getOwnPropertyDescriptor(window, 'parent')
+    const originalBasePath = Object.getOwnPropertyDescriptor(window, '__DSH_BASE_PATH__')
+    const parent = { postMessage: vi.fn() }
+    const fetchMock = vi.fn(async (_input: URL | RequestInfo, init?: RequestInit) => ({
+      ok: true,
+      json: async () => init?.method === 'POST'
+        ? {
+            lease: 'lease-a',
+            wsPath: '/terminal/ws?lease=lease-a',
+            closePath: '/terminal?lease=lease-a',
+          }
+        : { projectId: null, root: '/workspace', locked: false, projects: [] },
+    } as Response))
+    Object.defineProperty(window, 'parent', { configurable: true, value: parent })
+    Object.defineProperty(window, '__DSH_BASE_PATH__', {
+      configurable: true,
+      value: '/api/v1/wanglab/dsh/chats/draft-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    })
+    globalThis.fetch = fetchMock
+
+    let b: Awaited<ReturnType<typeof bench>> | undefined
+    try {
+      b = await bench()
+      b.workspaceUtilityApi(ROOT).openWorkspace()
+      expect(b.layoutFake.openDetails).toHaveBeenCalledTimes(1)
+      await vi.waitFor(() => {
+        expect(fetchMock).toHaveBeenCalledWith(
+          '/api/v1/wanglab/dsh/chats/draft-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/_wangh/workspace',
+          expect.objectContaining({ method: 'GET', credentials: 'same-origin' }),
+        )
+      })
+      expect(parent.postMessage).toHaveBeenCalledWith(
+        { type: 'wangh:dsh:materialized' },
+        window.location.origin,
+      )
+
+      const details = (b.entryOf('details').inject as unknown as () => DetailsInjected)()
+      await expect(details.createTerminal()).resolves.toEqual({
+        lease: 'lease-a',
+        wsPath: '/terminal/ws?lease=lease-a',
+        closePath: '/terminal?lease=lease-a',
+      })
+      expect(fetchMock).toHaveBeenLastCalledWith(
+        '/api/v1/wanglab/dsh/chats/draft-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/_wangh/terminal',
+        expect.objectContaining({ method: 'POST', credentials: 'same-origin' }),
+      )
+      expect(parent.postMessage).toHaveBeenCalledTimes(2)
+    } finally {
+      await b?.runtime.dispose()
+      globalThis.fetch = originalFetch
+      if (originalParent === undefined) delete (window as unknown as { parent?: Window }).parent
+      else Object.defineProperty(window, 'parent', originalParent)
+      if (originalBasePath === undefined) {
+        delete (window as Window & { __DSH_BASE_PATH__?: unknown }).__DSH_BASE_PATH__
+      } else {
+        Object.defineProperty(window, '__DSH_BASE_PATH__', originalBasePath)
+      }
+    }
   })
 })

@@ -5,6 +5,8 @@
  * error page (401/403/5xx) as well.
  */
 export const DSH_READY_MESSAGE = 'wangh:dsh:ready';
+export const DSH_PROMPT_ACCEPTED_MESSAGE = 'wangh:dsh:prompt-accepted';
+export const DSH_MATERIALIZED_MESSAGE = 'wangh:dsh:materialized';
 export const DSH_WORKSPACE_INTENT_KEY = 'wangh.openWorkspace';
 
 export function requestDshWorkspace(storage: Pick<Storage, 'setItem'>): void {
@@ -24,11 +26,18 @@ export function isDshReadyMessage(
 	expectedOrigin: string,
 	frameWindow: MessageEventSource | null
 ): boolean {
+	return isDshFrameMessage(event, expectedOrigin, frameWindow, DSH_READY_MESSAGE);
+}
+
+export function isDshFrameMessage(
+	event: Pick<MessageEvent, 'origin' | 'source' | 'data'>,
+	expectedOrigin: string,
+	frameWindow: MessageEventSource | null,
+	expectedType: string
+): boolean {
 	if (event.origin !== expectedOrigin || event.source !== frameWindow) return false;
 	const data = event.data;
 	return (
-		typeof data === 'object' &&
-		data !== null &&
-		(data as { type?: unknown }).type === DSH_READY_MESSAGE
+		typeof data === 'object' && data !== null && (data as { type?: unknown }).type === expectedType
 	);
 }

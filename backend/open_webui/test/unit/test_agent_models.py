@@ -370,6 +370,86 @@ def test_delete_user_data_removes_all_agent_rows_without_foreign_key_cascades():
         assert session.query(AgentJob).count() == 0
 
 
+def test_unmaterialized_dsh_drafts_are_reaped_but_api_sessions_are_preserved():
+    engine = _database()
+    with Session(engine, expire_on_commit=False) as session:
+        workspace = Agents.get_or_create_workspace(
+            workspace_id="workspace-drafts",
+            user_id="user-drafts",
+            terminal_id=None,
+            policy_id="default",
+            quota_bytes=1024,
+            cpu_limit="4",
+            memory_limit="4294967296",
+            db=session,
+        )
+        stale = Agents.get_or_create_session(
+            user_id="user-drafts",
+            chat_id=None,
+            harness_session_id="draft-" + "a" * 32,
+            model_id="model",
+            protocol="openai-completions",
+            workspace_id=workspace.id,
+            db=session,
+        )
+        stale_row = session.get(AgentSession, stale.id)
+        assert stale_row is not None
+        stale_row.updated_at = 1
+        api_session = Agents.get_or_create_session(
+            user_id="user-drafts",
+            chat_id=None,
+            harness_session_id="api-persistent",
+            model_id="model",
+            protocol="openai-completions",
+            workspace_id=workspace.id,
+            db=session,
+        )
+        session.get(AgentSession, api_session.id).updated_at = 1
+        session.commit()
+
+        assert (
+            Agents.delete_expired_draft_sessions(before_ms=2, db=session)
+            == 1
+        )
+        assert session.get(AgentSession, stale.id) is None
+        assert session.get(AgentSession, api_session.id) is not None
+
+
+def test_draft_session_compensation_is_tenant_scoped_and_only_unbound():
+    engine = _database()
+    with Session(engine, expire_on_commit=False) as session:
+        workspace = Agents.get_or_create_workspace(
+            workspace_id="workspace-compensation",
+            user_id="user-compensation",
+            terminal_id=None,
+            policy_id="default",
+            quota_bytes=1024,
+            cpu_limit="4",
+            memory_limit="4294967296",
+            db=session,
+        )
+        draft = Agents.get_or_create_session(
+            user_id="user-compensation",
+            chat_id=None,
+            harness_session_id="draft-" + "b" * 32,
+            model_id="model",
+            protocol="openai-completions",
+            workspace_id=workspace.id,
+            db=session,
+        )
+        assert Agents.delete_draft_session(
+            draft.harness_session_id,
+            user_id="other-user",
+            db=session,
+        ) is False
+        assert Agents.delete_draft_session(
+            draft.harness_session_id,
+            user_id="user-compensation",
+            db=session,
+        ) is True
+        assert session.get(AgentSession, draft.id) is None
+
+
 def test_binding_forked_harness_session_makes_worker_retry_continue():
     engine = _database()
     with Session(engine, expire_on_commit=False) as session:

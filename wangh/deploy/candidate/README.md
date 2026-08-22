@@ -23,7 +23,7 @@ then persists that assignment, so account creation and cold conversations add
 no processes. Each worker has its own persistent DSH state volume and contains
 no user HOME or workspace. The WebUI admits up to 64 concurrent runs by default,
 leaving headroom above that normal online population, while each user remains
-limited to one active execution job. Increase the
+limited to four concurrent execution jobs. Increase the
 admission limit or deploy additional stateful shards from measured peak active
 turns, not from the registered-user count; existing sessions stay on their
 recorded shard until a separate durable migration mechanism exists.

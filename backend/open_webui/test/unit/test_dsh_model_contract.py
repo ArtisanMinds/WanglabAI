@@ -121,10 +121,54 @@ def test_workspace_bind_uses_owned_project_and_deterministic_session(monkeypatch
     ]
 
 
-def test_terminal_lease_sets_scoped_cwd_and_deletes_on_close(monkeypatch):
+def test_workspace_open_materializes_a_browser_draft(monkeypatch):
     context = _model_context()
+    context = dsh_web.DshChatContext(
+        chat_id="draft-" + "a" * 32,
+        chat=context.chat,
+        session=context.session,
+    )
+    materialized = []
+
+    async def materialize(given_context, user, model_id):
+        materialized.append((given_context.chat_id, user.id, model_id))
+        return given_context
+
+    monkeypatch.setattr(dsh_web, "_resolve_chat_context", lambda *_args, **_kwargs: context)
+    monkeypatch.setattr(dsh_web, "_materialize_dsh_draft", materialize)
+    monkeypatch.setattr(
+        dsh_web,
+        "_workspace_binding_payload",
+        lambda _user, value: {
+            "projectId": None,
+            "root": value.workspace_root,
+            "locked": False,
+            "projects": [],
+        },
+    )
+
+    result = asyncio.run(
+        dsh_web.dsh_chat_workspace(SimpleNamespace(), context.chat_id, _user())
+    )
+
+    assert result["root"] == context.workspace_root
+    assert materialized == [(context.chat_id, "user-a", "flash-alias")]
+
+
+def test_terminal_lease_sets_scoped_cwd_and_deletes_on_close(monkeypatch):
+    original = _model_context()
+    context = dsh_web.DshChatContext(
+        chat_id="draft-" + "b" * 32,
+        chat=original.chat,
+        session=original.session,
+    )
     target = SimpleNamespace()
     calls = []
+    materialized = []
+
+    async def materialize(given_context, user, model_id):
+        materialized.append((given_context.chat_id, user.id, model_id))
+        return given_context
 
     async def resolve_target(*_args, **_kwargs):
         return target
@@ -139,6 +183,7 @@ def test_terminal_lease_sets_scoped_cwd_and_deletes_on_close(monkeypatch):
         return 200, b"{}"
 
     monkeypatch.setattr(dsh_web, "_resolve_chat_context", lambda *_args, **_kwargs: context)
+    monkeypatch.setattr(dsh_web, "_materialize_dsh_draft", materialize)
     monkeypatch.setattr(dsh_web, "_resolve_terminal_target", resolve_target)
     monkeypatch.setattr(dsh_web, "_delete_terminal", delete_terminal)
     monkeypatch.setattr(dsh_web, "_terminal_http", terminal_http)
@@ -155,9 +200,10 @@ def test_terminal_lease_sets_scoped_cwd_and_deletes_on_close(monkeypatch):
         return created, response
 
     created, response = asyncio.run(scenario())
-    terminal_id = dsh_web._terminal_session_id("user-a", "chat-a")
+    terminal_id = dsh_web._terminal_session_id("user-a", context.chat_id)
     assert response.status_code == 204
     assert created["wsPath"].endswith(f"lease={created['lease']}")
+    assert materialized == [(context.chat_id, "user-a", "flash-alias")]
     assert calls == [
         ("delete", target, terminal_id, None),
         ("POST", target, terminal_id, ("files/mkdir", {"path": context.workspace_root})),

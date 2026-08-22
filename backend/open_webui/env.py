@@ -859,10 +859,10 @@ except (TypeError, ValueError):
 
 try:
     AGENT_MAX_CONCURRENT_JOBS_PER_USER = max(
-        1, int(os.environ.get("AGENT_MAX_CONCURRENT_JOBS_PER_USER", "1"))
+        1, int(os.environ.get("AGENT_MAX_CONCURRENT_JOBS_PER_USER", "4"))
     )
 except (TypeError, ValueError):
-    AGENT_MAX_CONCURRENT_JOBS_PER_USER = 1
+    AGENT_MAX_CONCURRENT_JOBS_PER_USER = 4
 
 try:
     AGENT_EVENT_PAGE_SIZE = min(

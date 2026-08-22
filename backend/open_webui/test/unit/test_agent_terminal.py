@@ -53,7 +53,7 @@ def test_expected_agent_policy_enables_idle_reaping():
 
     assert policy["idle_timeout_minutes"] == 30
     assert policy["env"]["DSH_PERMISSION_MODE"] == "danger-full-access"
-    assert policy["env"]["AGENT_MAX_CONCURRENT_JOBS_PER_USER"] == "1"
+    assert policy["env"]["AGENT_MAX_CONCURRENT_JOBS_PER_USER"] == "4"
 
 
 def test_agent_session_auth_header_is_refreshed_per_tool_call(monkeypatch):

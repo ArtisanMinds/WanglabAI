@@ -44,7 +44,7 @@ from open_webui.utils.harness_pool import (
     select_harness_worker,
 )
 from open_webui.models.agents import ACTIVE_RUN_STATUSES, AgentRunConflict, Agents
-from open_webui.models.chats import Chats
+from open_webui.models.chats import ChatForm, Chats
 from open_webui.models.models import Models
 from open_webui.models.projects import ProjectsTable
 from open_webui.models.users import Users
@@ -225,45 +225,54 @@ _terminal_locks: dict[tuple[int, str, str], asyncio.Lock] = {}
 _terminal_leases: dict[tuple[int, str, str], str] = {}
 _terminal_expiry_tasks: dict[tuple[int, str, str], asyncio.Task] = {}
 _terminal_attached: set[tuple[tuple[int, str, str], str]] = set()
+_draft_materialization_locks: dict[tuple[str, str], asyncio.Lock] = {}
+_draft_cleanup_at = 0.0
 _CATALOG_ENSURE_TTL_SECONDS = 30.0
 _CATALOG_SYNC_TTL_SECONDS = 60.0
 _TERMINAL_ATTACH_TIMEOUT_SECONDS = 20.0
+_DRAFT_CLEANUP_INTERVAL_SECONDS = 60.0
+try:
+    _DRAFT_TTL_SECONDS = max(
+        300,
+        int(os.environ.get("WANGLAB_DSH_DRAFT_TTL_SECONDS", "3600")),
+    )
+except (TypeError, ValueError):
+    _DRAFT_TTL_SECONDS = 3600
 Projects = ProjectsTable()
 
-
-def _dsh_title_from_prompt(text: str) -> Optional[str]:
-    """Build a stable sidebar title without a second model request."""
-
-    if not isinstance(text, str):
-        return None
-    # Keep the title readable when the first prompt is pasted markdown or a
-    # multiline request.  This is deliberately conservative: the transcript
-    # remains native DSH data and the title is only sidebar metadata.
-    title = re.sub(r"[`*_~>#]", "", text)
-    title = re.sub(r"\s+", " ", title).strip(" \t\r\n-:;")
-    if not title:
-        return None
-    if len(title) > 72:
-        title = f"{title[:69].rstrip()}..."
-    return title
+_DSH_DRAFT_ID = re.compile(r"^draft-[0-9a-f]{32}$")
 
 
-def _maybe_title_dsh_chat(context: DshChatContext, prompt_text: str) -> None:
-    """Set a first-turn title only while the WangH row is still untitled."""
+def _is_dsh_draft_id(value: object) -> bool:
+    """Return whether a route id is a browser-minted, non-durable draft."""
 
-    title = _dsh_title_from_prompt(prompt_text)
-    if title is None:
+    return isinstance(value, str) and _DSH_DRAFT_ID.fullmatch(value) is not None
+
+
+def _cleanup_expired_dsh_drafts() -> None:
+    """Opportunistically reap blank browser sessions without adding a worker.
+
+    The DSH document needs a short-lived runtime session before the first
+    prompt, but abandoned tabs must not accumulate rows forever.  A bounded,
+    process-local cadence keeps this off the hot path while making cleanup
+    self-contained for deployments that do not run a separate scheduler.
+    """
+    global _draft_cleanup_at
+    now = time.monotonic()
+    if now - _draft_cleanup_at < _DRAFT_CLEANUP_INTERVAL_SECONDS:
         return
+    _draft_cleanup_at = now
     try:
-        current = Chats.get_chat_title_by_id(context.chat_id)
-        normalized = str(current or "").strip().casefold()
-        if normalized not in {"", "new chat", "new conversation", "新对话"}:
-            return
-        Chats.update_chat_title_by_id(context.chat_id, title)
+        removed = Agents.delete_expired_draft_sessions(
+            before_ms=int((time.time() - _DRAFT_TTL_SECONDS) * 1000),
+            limit=128,
+        )
+        if removed:
+            log.info("Reaped %s abandoned DSH draft session(s)", removed)
     except Exception:
-        # A title must never make a valid prompt fail. The next sidebar refresh
-        # will still expose the durable chat row if the update was unavailable.
-        log.debug("Could not set initial DSH chat title", exc_info=True)
+        # Cleanup is best effort and must never make a valid iframe request
+        # fail. The next cadence will retry the bounded sweep.
+        log.debug("Could not reap abandoned DSH drafts", exc_info=True)
 
 
 @dataclass(frozen=True)
@@ -385,6 +394,7 @@ async def _get_proxy_session() -> aiohttp.ClientSession:
 async def close_dsh_web_proxy_sessions() -> None:
     """Close pooled proxy transports during application shutdown and tests."""
 
+    global _draft_cleanup_at
     sessions = list(_proxy_sessions.values())
     _proxy_sessions.clear()
     _proxy_session_locks.clear()
@@ -398,6 +408,8 @@ async def close_dsh_web_proxy_sessions() -> None:
     _terminal_locks.clear()
     _terminal_leases.clear()
     _terminal_attached.clear()
+    _draft_materialization_locks.clear()
+    _draft_cleanup_at = 0.0
     for session in sessions:
         if not session.closed:
             await session.close()
@@ -574,13 +586,87 @@ def _resolve_chat_context(
     ``prepare_agent_run`` path.
     """
 
+    _cleanup_expired_dsh_drafts()
     chat = Chats.get_chat_by_id(chat_id)
+    draft = False
+    if chat is None and _is_dsh_draft_id(chat_id):
+        # A blank browser surface owns a runtime session before it owns an
+        # OpenWebUI chat row.  Keep the session tenant-scoped and recover it
+        # on reconnect without inventing a sidebar record.
+        draft = True
+        session = Agents.get_session_by_harness_id(chat_id, str(user.id))
+        if session is None and request is not None:
+            requested_model = str(
+                request.query_params.get("model")
+                or request.query_params.get("modelId")
+                or ""
+            ).strip()
+            authorized = _authorized_model_catalog(request, user)
+            model_id = requested_model if requested_model in authorized else next(
+                iter(authorized), ""
+            )
+            if not model_id:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="WanglabAI has no available chat model",
+                )
+            model = _load_authorized_model(request, user, model_id)
+            try:
+                workspace = Agents.get_or_create_workspace(
+                    workspace_id=workspace_key(user.id),
+                    user_id=user.id,
+                    terminal_id=AGENT_DEFAULT_TERMINAL_ID or None,
+                    policy_id=AGENT_TERMINAL_POLICY_ID,
+                    project_id=None,
+                    quota_bytes=AGENT_WORKSPACE_QUOTA_BYTES,
+                    cpu_limit=str(AGENT_USER_CPU_CORES),
+                    memory_limit=str(AGENT_USER_MEMORY_BYTES),
+                )
+                session = Agents.get_or_create_session(
+                    user_id=user.id,
+                    chat_id=None,
+                    harness_session_id=chat_id,
+                    model_id=model_id,
+                    protocol=protocol_for_model(model),
+                    workspace_id=workspace.id,
+                    project_id=None,
+                    harness_worker_url=select_harness_worker(chat_id),
+                    agent_preset=None,
+                )
+            except Exception as error:
+                log.warning("Could not initialize DSH draft %s: %s", chat_id, error)
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="WanglabAI draft session is unavailable",
+                ) from error
+        if session is not None and _session_value(session, "chat_id") is not None:
+            chat = Chats.get_chat_by_id(str(_session_value(session, "chat_id")))
+            draft = chat is None
+        if chat is None and session is not None:
+            model_id = str(_session_value(session, "model_id") or "").strip()
+            chat = {
+                "id": chat_id,
+                "user_id": str(user.id),
+                "title": "New Chat",
+                "project_id": _session_value(session, "project_id"),
+                "chat": {
+                    "title": "New Chat",
+                    "models": [model_id] if model_id else [],
+                    "wangh_surface": "dsh",
+                    "history": {"messages": {}, "currentId": None},
+                    "messages": [],
+                },
+            }
     if chat is None or str(_chat_value(chat, "user_id", "")) != str(user.id):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="WanglabAI chat not found",
         )
-    session = Agents.get_session_by_chat(chat_id, user.id)
+    session = (
+        Agents.get_session_by_harness_id(chat_id, str(user.id))
+        if draft
+        else Agents.get_session_by_chat(chat_id, user.id)
+    )
     if session is None and request is not None:
         model_id = _chat_model_id(chat)
         if model_id:
@@ -651,6 +737,68 @@ def _resolve_chat_context(
                 "Could not sync DSH chat project binding %s", chat_id, exc_info=True
             )
     return DshChatContext(chat_id=str(chat_id), chat=chat, session=session)
+
+
+async def _materialize_dsh_draft(
+    context: DshChatContext,
+    user,
+    model_id: str,
+) -> DshChatContext:
+    """Persist a draft as a sidebar chat at first prompt admission."""
+
+    if not _is_dsh_draft_id(context.chat_id):
+        return context
+    key = (str(user.id), context.chat_id)
+    lock = _draft_materialization_locks.setdefault(key, asyncio.Lock())
+    async with lock:
+        existing = Chats.get_chat_by_id(context.chat_id)
+        if existing is None:
+            project_id = _session_value(context.session, "project_id")
+            payload = {
+                "title": "New Chat",
+                "models": [model_id],
+                "params": {},
+                "wangh_surface": "dsh",
+                "history": {"messages": {}, "currentId": None},
+                "messages": [],
+                "tags": [],
+                "timestamp": int(time.time() * 1000),
+            }
+            created_here = False
+            try:
+                inserted = Chats.insert_new_chat(
+                    str(user.id),
+                    ChatForm(chat=payload, project_id=project_id),
+                    chat_id=context.chat_id,
+                )
+                created_here = inserted is not None and existing is None
+                bound = Agents.bind_draft_session_to_chat(
+                    context.harness_session_id,
+                    chat_id=context.chat_id,
+                    user_id=str(user.id),
+                    project_id=project_id,
+                )
+                if bound is None:
+                    raise RuntimeError("WanglabAI draft session disappeared")
+            except Exception:
+                # Chat and Agent tables use independent model helpers. If the
+                # second write fails, compensate the first one so a failed
+                # prompt cannot leave a sidebar row or an unbound session.
+                removed_draft = Agents.delete_draft_session(
+                    context.harness_session_id,
+                    user_id=str(user.id),
+                )
+                bound_session = Agents.get_session_by_chat(
+                    context.chat_id,
+                    str(user.id),
+                )
+                if created_here and (removed_draft or bound_session is None):
+                    Chats.delete_chat_by_id_and_user_id(
+                        context.chat_id,
+                        str(user.id),
+                    )
+                raise
+        return _resolve_chat_context(user, context.chat_id)
 
 
 def _rpc_response(rpc_id: object, result: dict) -> Response:
@@ -2598,6 +2746,7 @@ async def _handoff_scoped_prompt(
     created = False
     try:
         model_id, model = _model_for_chat(request, user, context)
+        context = await _materialize_dsh_draft(context, user, model_id)
         rpc_text = str(rpc_id or "")
         user_message_id, assistant_message_id = _stable_prompt_ids(
             str(user.id), context.chat_id, rpc_text or text[:128]
@@ -2688,7 +2837,6 @@ async def _handoff_scoped_prompt(
                 await enqueue_agent_run(
                     getattr(request.app.state, "redis", None), run.id
                 )
-            _maybe_title_dsh_chat(context, text)
         return _rpc_ok(rpc_id, {"accepted": True})
     except AgentRunConflict as error:
         return _rpc_error(
@@ -3649,6 +3797,12 @@ async def dsh_chat_workspace(
     user=Depends(get_verified_user),
 ) -> dict[str, object]:
     context = _resolve_chat_context(user, chat_id, request)
+    if _is_dsh_draft_id(context.chat_id):
+        context = await _materialize_dsh_draft(
+            context,
+            user,
+            str(_session_value(context.session, "model_id") or ""),
+        )
     return _workspace_binding_payload(user, context)
 
 
@@ -3659,6 +3813,12 @@ async def bind_dsh_chat_workspace(
     user=Depends(get_verified_user),
 ) -> dict[str, object]:
     context = _resolve_chat_context(user, chat_id, request)
+    if _is_dsh_draft_id(context.chat_id):
+        context = await _materialize_dsh_draft(
+            context,
+            user,
+            str(_session_value(context.session, "model_id") or ""),
+        )
     try:
         body = await request.json()
     except (TypeError, ValueError):
@@ -3705,6 +3865,12 @@ async def create_dsh_chat_terminal(
     user=Depends(get_verified_user),
 ) -> dict[str, str]:
     context = _resolve_chat_context(user, chat_id, request)
+    if _is_dsh_draft_id(context.chat_id):
+        context = await _materialize_dsh_draft(
+            context,
+            user,
+            str(_session_value(context.session, "model_id") or ""),
+        )
     target = await _resolve_terminal_target(
         request, user, context_id=context.terminal_context_id
     )

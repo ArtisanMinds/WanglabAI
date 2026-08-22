@@ -15,7 +15,7 @@ function signInThroughBrowser() {
 	}
 
 	cy.visit('/auth');
-	cy.window().then((win) => win.localStorage.setItem('version', '0.6.0-rc.1'));
+	cy.window().then((win) => win.localStorage.setItem('version', '0.6.0-rc.3'));
 	cy.get('#email').should('be.visible').type(email);
 	cy.get('#password').should('be.visible').type(password, { log: false });
 	cy.get('#auth-container form button[type="submit"]').click();
@@ -51,117 +51,62 @@ function dshBody() {
 	return dshDocument().its('body').should('not.be.empty').then(cy.wrap);
 }
 
-function ensureCandidateProject() {
+type CandidateChat = {
+	id: string;
+	title: string;
+};
+
+function candidateChats(): Cypress.Chainable<CandidateChat[]> {
 	return cy.window().then((win) => {
 		const token = win.localStorage.getItem('token');
 		if (!token) throw new Error('Candidate browser token is unavailable');
-		const headers = { Authorization: `Bearer ${token}` };
 		return cy
-			.request<{ items: Array<{ archived: boolean }> }>({
-				url: '/api/v1/wanglab/agents/projects',
-				headers
+			.request<CandidateChat[]>({
+				url: '/api/v1/chats/all',
+				headers: { Authorization: `Bearer ${token}` },
+				log: false
 			})
-			.then(({ body }) => {
-				if (body.items.some((project) => !project.archived)) return;
-				return cy.request({
-					method: 'POST',
-					url: '/api/v1/wanglab/agents/projects',
-					headers,
-					body: {
-						name: 'WangH E2E Workspace',
-						description: 'Candidate-only DSH workspace viewer fixture',
-						quota_bytes: 2 * 1024 ** 3
-					}
-				});
-			});
+			.its('body');
 	});
 }
 
-type RpcEnvelope = {
-	rpcId?: unknown;
-	payload?: { path?: unknown };
-};
-
-function rpcEnvelope(req: { body: unknown }): RpcEnvelope {
-	const body = typeof req.body === 'string' ? JSON.parse(req.body) : req.body;
-	return typeof body === 'object' && body !== null ? (body as RpcEnvelope) : {};
+function waitForNewChats(
+	before: Set<string>,
+	expected: number,
+	attempts = 40
+): Cypress.Chainable<CandidateChat[]> {
+	return candidateChats().then((chats) => {
+		const created = chats.filter((chat) => !before.has(chat.id));
+		if (created.length === expected) return cy.wrap(created, { log: false });
+		if (attempts <= 0) {
+			throw new Error(`Expected ${expected} new chat(s), found ${created.length}`);
+		}
+		return cy.wait(500, { log: false }).then(() => waitForNewChats(before, expected, attempts - 1));
+	});
 }
 
-function installDshWorkspaceFixtures() {
-	cy.intercept('POST', '**/api/host.listDirectory', (req) => {
-		const envelope = rpcEnvelope(req);
-		const requestedPath = envelope.payload?.path;
-		const root = typeof requestedPath === 'string' && requestedPath ? requestedPath : '/workspace';
-		req.reply({
-			statusCode: 200,
-			body: {
-				type: 'server-response',
-				rpcId: envelope.rpcId,
-				result: {
-					ok: true,
-					value: {
-						path: root,
-						home: root,
-						crumbs: [
-							{
-								name: root.split('/').filter(Boolean).pop() || 'workspace',
-								path: root,
-								hidden: false
-							}
-						],
-						entries: [
-							{
-								name: 'agent-runtime.ts',
-								path: `${root}/agent-runtime.ts`,
-								hidden: false,
-								kind: 'file',
-								size: 73
-							},
-							{
-								name: 'billing-report.pdf',
-								path: `${root}/billing-report.pdf`,
-								hidden: false,
-								kind: 'file',
-								size: 15
-							}
-						],
-						truncated: false
-					}
-				}
-			}
-		});
-	}).as('dshDirectory');
-
-	cy.intercept('POST', '**/api/host.readFile', (req) => {
-		const envelope = rpcEnvelope(req);
-		const path = typeof envelope.payload?.path === 'string' ? envelope.payload.path : '';
-		const pdf = path.endsWith('.pdf');
-		req.reply({
-			statusCode: 200,
-			body: {
-				type: 'server-response',
-				rpcId: envelope.rpcId,
-				result: {
-					ok: true,
-					value: pdf
-						? {
-								path,
-								mediaType: 'application/pdf',
-								encoding: 'base64',
-								content: 'JVBERi0xLjQKJSVFT0YK',
-								size: 15
-							}
-						: {
-								path,
-								mediaType: 'text/typescript',
-								encoding: 'utf8',
-								content: 'export const runtime = "DSH";\nexport const billing = "New API";',
-								size: 65
-							}
-				}
-			}
-		});
-	}).as('dshReadFile');
+function waitForGeneratedTitle(
+	chatId: string,
+	sourcePrompt: string,
+	attempts = 80
+): Cypress.Chainable<CandidateChat> {
+	return candidateChats().then((chats) => {
+		const chat = chats.find((candidate) => candidate.id === chatId);
+		const title = chat?.title?.trim() ?? '';
+		const normalized = title.toLocaleLowerCase();
+		if (
+			chat &&
+			title !== sourcePrompt.trim() &&
+			normalized !== '' &&
+			!['new chat', 'new conversation', '新对话'].includes(normalized)
+		) {
+			return cy.wrap(chat, { log: false });
+		}
+		if (attempts <= 0) throw new Error(`Generated title did not arrive for ${chatId}`);
+		return cy
+			.wait(750, { log: false })
+			.then(() => waitForGeneratedTitle(chatId, sourcePrompt, attempts - 1));
+	});
 }
 
 describe('WangH candidate product surface', () => {
@@ -175,6 +120,18 @@ describe('WangH candidate product surface', () => {
 		// shell.
 		dshBody().find('[data-composer-card]').should('be.visible');
 		cy.contains(/Open Terminal|Tool Servers|工具服务器|Integrations/i).should('not.exist');
+	});
+
+	it('does not persist an untouched new conversation', () => {
+		signInThroughBrowser();
+		candidateChats().then((before) => {
+			const ids = before.map((chat) => chat.id).sort();
+			cy.visit('/');
+			dshBody().find('[data-composer-card]').should('be.visible');
+			candidateChats().then((after) => {
+				expect(after.map((chat) => chat.id).sort()).to.deep.equal(ids);
+			});
+		});
 	});
 
 	it('opens project management and exposes only the native DSH model selector', () => {
@@ -192,89 +149,115 @@ describe('WangH candidate product surface', () => {
 			.should('be.visible');
 	});
 
-	it('renders the native DSH composer and sends through session.prompt', () => {
+	it('materializes one chat on the first prompt and uses the native generated title', () => {
 		signInThroughBrowser();
-		cy.intercept('POST', '**/api/session.prompt').as('dshPrompt');
+		const sourcePrompt =
+			'Please inspect the candidate runtime briefly and answer with exactly one short sentence; this entire instruction must not become the conversation title.';
+		candidateChats().then((before) => {
+			const beforeIds = new Set(before.map((chat) => chat.id));
+			cy.intercept('POST', '**/api/session.prompt').as('dshPrompt');
+			cy.visit('/');
+			dshBody().find('[data-composer-card]').should('be.visible');
+			dshBody()
+				.find('textarea[data-phase]')
+				.should('be.visible')
+				.and('not.be.disabled')
+				.click()
+				.type(sourcePrompt, { delay: 1 })
+				.should('have.value', sourcePrompt);
+			dshBody()
+				.find('button[aria-label]')
+				.filter((_, element) => /Send|发送/i.test(element.getAttribute('aria-label') ?? ''))
+				.should('be.visible')
+				.and('not.be.disabled')
+				.click();
+			cy.wait('@dshPrompt', { timeout: 60000 }).its('response.statusCode').should('eq', 200);
+			cy.location('pathname', { timeout: 30000 }).should('match', /^\/c\/draft-[0-9a-f]{32}$/);
+			waitForNewChats(beforeIds, 1).then(([created]) => {
+				expect(created.id).to.match(/^draft-[0-9a-f]{32}$/);
+				waitForGeneratedTitle(created.id, sourcePrompt).then((titled) => {
+					expect(titled.title).not.to.equal(sourcePrompt);
+				});
+			});
+			dshBody().find('[data-conversation-scroll]').should('exist');
+		});
+	});
+
+	it('opens the real Workspace and Terminal, then releases the PTY on close', () => {
+		signInThroughBrowser();
+		candidateChats().then((before) => {
+			const beforeIds = new Set(before.map((chat) => chat.id));
+			cy.intercept('GET', '**/_wangh/workspace').as('workspaceMaterialize');
+			cy.intercept('POST', '**/api/host.listDirectory').as('dshDirectory');
+			cy.intercept('POST', '**/_wangh/terminal').as('dshTerminalCreate');
+			cy.intercept('DELETE', '**/_wangh/terminal?lease=*').as('dshTerminalClose');
+			cy.visit('/');
+			dshBody()
+				.find('button[aria-label]')
+				.filter((_, element) =>
+					/Open workspace panel|打开工作区面板/i.test(element.getAttribute('aria-label') ?? '')
+				)
+				.should('be.visible')
+				.click();
+			cy.wait('@workspaceMaterialize', { timeout: 60000 })
+				.its('response.statusCode')
+				.should('eq', 200);
+			cy.wait('@dshDirectory', { timeout: 60000 }).its('response.statusCode').should('eq', 200);
+			cy.location('pathname', { timeout: 30000 }).should('match', /^\/c\/draft-[0-9a-f]{32}$/);
+			dshBody()
+				.find('[data-mode="workspace"] [data-workspace-file-panel]')
+				.should('be.visible')
+				.and('have.attr', 'data-layout', 'workspace');
+			waitForNewChats(beforeIds, 1);
+
+			dshBody()
+				.find('button[aria-label]')
+				.filter((_, element) =>
+					/Open terminal|打开终端/i.test(element.getAttribute('aria-label') ?? '')
+				)
+				.should('be.visible')
+				.click();
+			cy.wait('@dshTerminalCreate', { timeout: 120000 })
+				.its('response.statusCode')
+				.should('eq', 200);
+			dshBody()
+				.find('[data-interactive-terminal][data-phase="ready"]', { timeout: 120000 })
+				.should('be.visible')
+				.find('.xterm-screen')
+				.should('exist');
+			dshBody()
+				.find('button[aria-label]')
+				.filter((_, element) =>
+					/Close details|关闭详情/i.test(element.getAttribute('aria-label') ?? '')
+				)
+				.click();
+			cy.wait('@dshTerminalClose', { timeout: 60000 }).its('response.statusCode').should('eq', 204);
+		});
+	});
+
+	it('keeps native web_search available for current-news requests', () => {
+		signInThroughBrowser();
+		cy.intercept('POST', '**/api/session.prompt').as('searchPrompt');
 		cy.visit('/');
-		dshBody().find('[data-composer-card]').should('be.visible');
 		dshBody()
 			.find('textarea[data-phase]')
 			.should('be.visible')
 			.and('not.be.disabled')
-			.click()
-			.type('WangH browser smoke', { delay: 20 })
-			.should('have.value', 'WangH browser smoke');
+			.type('请务必调用 web_search 联网搜索今天马斯克的最新新闻，并用中文列出来源。', { delay: 1 });
 		dshBody()
 			.find('button[aria-label]')
 			.filter((_, element) => /Send|发送/i.test(element.getAttribute('aria-label') ?? ''))
-			.should('be.visible')
-			.and('not.be.disabled')
 			.click();
-		cy.wait('@dshPrompt', { timeout: 60000 }).its('response.statusCode').should('eq', 200);
-		dshBody().find('[data-conversation-scroll]').should('exist');
-	});
-
-	it('uses the native DSH workspace, code reader, and PDF viewer', () => {
-		signInThroughBrowser();
-		installDshWorkspaceFixtures();
-		ensureCandidateProject();
-		cy.visit('/projects');
-		cy.get('[data-project-id]', { timeout: 30000 }).first().click();
-
-		// Workspace is the resident details drawer, not a replacement for Chat.
-		// The surface query opens it once while the conversation and composer
-		// remain mounted in the center column.
-		dshBody().find('[data-mode="workspace"]', { timeout: 60000 }).should('be.visible');
+		cy.wait('@searchPrompt', { timeout: 60000 }).its('response.statusCode').should('eq', 200);
 		dshBody()
-			.find('[data-mode="workspace"] [data-workspace-file-panel]')
+			.find('[data-tool="web_search"]', { timeout: 180000 })
 			.should('be.visible')
-			.and('have.attr', 'data-layout', 'workspace');
-		dshBody().find('[data-conversation-scroll]').should('be.visible');
-		dshBody().find('[data-composer-card]').should('be.visible');
-
-		dshBody().contains('button', 'agent-runtime.ts').click();
-		cy.wait('@dshReadFile');
+			.and('have.attr', 'data-state', 'ok');
 		dshBody()
-			.find('[data-read]')
-			.should('contain.text', 'export const runtime')
-			.and('contain.text', 'DSH');
-
-		dshBody().contains('button', 'billing-report.pdf').click();
-		cy.wait('@dshReadFile');
-		dshBody().find('[data-pdf-preview]').should('be.visible');
-		dshBody().find('[data-workspace-file-panel]').should(($panel) => {
-			const panel = $panel[0] as HTMLElement;
-			const browser = panel.querySelector('aside');
-			const viewer = panel.querySelector('section');
-			expect(browser, 'workspace explorer').not.to.equal(null);
-			expect(viewer, 'workspace viewer').not.to.equal(null);
-			const panelBox = panel.getBoundingClientRect();
-			const browserBox = browser!.getBoundingClientRect();
-			const viewerBox = viewer!.getBoundingClientRect();
-			expect(viewerBox.width, 'workspace viewer width').to.be.greaterThan(0);
-			if (panelBox.width <= 480) {
-				expect(viewerBox.top, 'narrow drawer viewer below explorer').to.be.at.least(
-					browserBox.bottom - 1
-				);
-			}
-		});
-		dshBody()
-			.find('[data-pdf-preview] iframe')
-			.should('have.attr', 'src')
-			.and('include', '#toolbar=1');
-
-		cy.viewport(390, 844);
-		dshBody().find('[data-workspace-file-panel]').should(($panel) => {
-			const panel = $panel[0] as HTMLElement;
-			const browser = panel.querySelector('aside');
-			const viewer = panel.querySelector('section');
-			expect(browser, 'mobile explorer').not.to.equal(null);
-			expect(viewer, 'mobile viewer').not.to.equal(null);
-			const browserBox = browser!.getBoundingClientRect();
-			const viewerBox = viewer!.getBoundingClientRect();
-			expect(viewerBox.top, 'viewer below explorer').to.be.at.least(browserBox.bottom - 1);
-			expect(panel.scrollWidth, 'workspace horizontal overflow').to.be.at.most(panel.clientWidth + 1);
-		});
-		dshBody().find('[data-composer-card]').should('be.visible');
+			.find('[data-assistant-model]', { timeout: 180000 })
+			.should('be.visible')
+			.and(($messages) => {
+				expect($messages.last().text().trim().length).to.be.greaterThan(20);
+			});
 	});
 });

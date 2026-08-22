@@ -24,6 +24,8 @@ workspace 所有权也分散在 OpenWebUI 项目选择器与 DSH 对话界面之
 
 即使没有选择 OpenWebUI 项目，每个 chat 也有 workspace。默认根目录是服务端生成的 `.wangh/chats` 下不透明路径；选择自有项目后则使用该项目共享的 `.projects/<project-id>` 根目录。右侧详情抽屉包含当前绑定、文件系统浏览器和项目管理链接。普通新 chat 会清除继承的全局项目选择；从项目页明确导航仍保留为一次性意图。
 
+空白浏览器路由使用一个短期 DSH session id，不插入 OpenWebUI chat 记录。第一条被接受的 prompt，或第一次成功的 Workspace 或 Terminal 操作，会原子插入该记录并绑定已有 DSH session。Workspace 立即打开抽屉，并在后台执行幂等绑定请求；Terminal 则等待有效 PTY 租约。任一请求成功后，嵌入 frame 都会发送物化事件；父页面仅接受来自当前同源 frame 的事件，随后替换 URL 并刷新侧栏。
+
 只有尚无 Agent run 的 chat 可以更换项目。一个数据库事务同时更新 OpenWebUI chat、WangH Agent session、项目上下文快照和确定性 DSH session id。第一条消息之后，选择器会锁定。浏览器 RPC 不能提交任意 cwd 或 DSH workspace id：代理会把创建和文件操作重写到服务端计算的根目录。
 
 ### 按需租约 Terminal
@@ -50,8 +52,8 @@ workspace 所有权也分散在 OpenWebUI 项目选择器与 DSH 对话界面之
 
 ## 验证
 
-后端测试固定管理员专属模型投影、首标签元数据、精确等级保留与按用户记忆、确定性 workspace 和 Terminal id、空 chat 原子绑定、首个 run 后锁定、Terminal 先设置 cwd 再创建的顺序，以及无效创建响应后的清理。客户端测试固定合并模型分组、悬浮简介、图片能力标识、workspace 绑定、Terminal 连接和延迟租约清理。类型检查、GUI 测试、构建后 Web 回放、OpenWebUI Svelte 检查、生产构建和独立候选浏览器运行覆盖组合后的界面。
+后端测试固定管理员专属模型投影、首标签元数据、精确等级保留与按用户记忆、确定性 workspace 和 Terminal id、草稿物化、空 chat 原子绑定、首个 run 后锁定、Terminal 先设置 cwd 再创建的顺序，以及无效创建响应后的清理。客户端测试固定合并模型分组、悬浮简介、图片能力标识、Workspace 与 Terminal 物化通知、workspace 绑定、Terminal 连接和延迟租约清理。类型检查、GUI 测试、构建后 Web 回放、OpenWebUI Svelte 检查、生产构建和独立候选浏览器运行覆盖组合后的界面。
 
 ## 后果
 
-从首次嵌入绘制到模型回复，选定模型身份保持稳定；选择器反映管理员在 OpenWebUI 其他位置管理的同一模型名册。推理行为遵循精确 DSH 能力，同时保留每个用户最后一次有效选择。每个对话都有清晰的文件系统根目录，项目选择是显式的，并在执行开始后不可变；文件和 Terminal 与 Chat、Trajectory 并列存在。共享运行时维持一个用户 context，而确定性租约 PTY 防止 Terminal 数量无限增长。短时目录缓存可能让刚保存的管理员变更最多延迟配置的数秒；正常重新打开或强制重试随后会读取变更。
+从首次嵌入绘制到模型回复，选定模型身份保持稳定；选择器反映管理员在 OpenWebUI 其他位置管理的同一模型名册。推理行为遵循精确 DSH 能力，同时保留每个用户最后一次有效选择。放弃的空白页面不会留下侧栏 chat 记录，其短期 DSH session 会在配置的 TTL 后被清理。每个已物化对话都有清晰的文件系统根目录，项目选择是显式的，并在执行开始后不可变；文件和 Terminal 与 Chat、Trajectory 并列存在。共享运行时维持一个用户 context，而确定性租约 PTY 防止 Terminal 数量无限增长。短时目录缓存可能让刚保存的管理员变更最多延迟配置的数秒；正常重新打开或强制重试随后会读取变更。

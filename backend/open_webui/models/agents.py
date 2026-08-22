@@ -1013,6 +1013,154 @@ class AgentsTable:
             )
             return AgentSessionModel.model_validate(item) if item else None
 
+    def bind_draft_session_to_chat(
+        self,
+        harness_session_id: str,
+        *,
+        chat_id: str,
+        user_id: str,
+        project_id: Optional[int] = None,
+        db: Optional[Session] = None,
+    ) -> Optional[AgentSessionModel]:
+        """Attach one runtime-only draft session to its first durable chat row.
+
+        Draft sessions are created with ``chat_id`` set to ``NULL`` so opening
+        the blank DSH surface does not create an OpenWebUI sidebar row.  The
+        first admitted prompt calls this method exactly once; subsequent
+        prompts resolve through the normal chat binding.
+        """
+        with _db_context(db) as session:
+            _begin_sqlite_write(session)
+            item = (
+                session.query(AgentSession)
+                .filter(
+                    AgentSession.user_id == user_id,
+                    AgentSession.harness_session_id == harness_session_id,
+                )
+                .with_for_update()
+                .first()
+            )
+            if item is None:
+                return None
+            if item.chat_id is not None and str(item.chat_id) != str(chat_id):
+                raise ValueError("WanglabAI draft session is already bound")
+            existing = (
+                session.query(AgentSession)
+                .filter(
+                    AgentSession.user_id == user_id,
+                    AgentSession.chat_id == chat_id,
+                    AgentSession.id != item.id,
+                )
+                .first()
+            )
+            if existing is not None:
+                raise ValueError("WanglabAI chat session is already bound")
+            item.chat_id = chat_id
+            item.project_id = project_id
+            item.updated_at = _now_ms()
+            session.commit()
+            session.refresh(item)
+            return AgentSessionModel.model_validate(item)
+
+    def delete_draft_session(
+        self,
+        harness_session_id: str,
+        *,
+        user_id: str,
+        db: Optional[Session] = None,
+    ) -> bool:
+        """Remove one unmaterialized browser draft after a failed admission.
+
+        A draft has no chat row and must never be used as a general-purpose
+        session deletion primitive.  The ownership and ``chat_id IS NULL``
+        predicates make this safe to call as compensation after a partial
+        chat/session materialization.
+        """
+        with _db_context(db) as session:
+            _begin_sqlite_write(session)
+            item = (
+                session.query(AgentSession)
+                .filter(
+                    AgentSession.user_id == user_id,
+                    AgentSession.harness_session_id == harness_session_id,
+                    AgentSession.chat_id.is_(None),
+                )
+                .with_for_update()
+                .first()
+            )
+            if item is None:
+                return False
+            # Drafts are not admitted to the AgentRun queue.  Clean any
+            # defensive residual rows before deleting the session so this
+            # helper remains correct on databases without FK cascades.
+            session.query(AgentProjection).filter(
+                AgentProjection.session_id == item.id
+            ).delete(synchronize_session=False)
+            session.query(AgentJob).filter(AgentJob.session_id == item.id).delete(
+                synchronize_session=False
+            )
+            session.query(AgentEvent).filter(
+                AgentEvent.session_id == item.id
+            ).delete(synchronize_session=False)
+            session.query(AgentRun).filter(
+                AgentRun.session_id == item.id
+            ).delete(synchronize_session=False)
+            session.delete(item)
+            session.commit()
+            return True
+
+    def delete_expired_draft_sessions(
+        self,
+        *,
+        before_ms: int,
+        limit: int = 128,
+        db: Optional[Session] = None,
+    ) -> int:
+        """Reap browser-only DSH drafts that were never materialized.
+
+        Only the browser-minted ``draft-`` namespace is eligible.  API
+        sessions with a null chat binding are intentionally left untouched.
+        Active runs are skipped rather than force-removed; a valid prompt
+        materializes before a run can be queued.
+        """
+        with _db_context(db) as session:
+            _begin_sqlite_write(session)
+            candidates = (
+                session.query(AgentSession)
+                .filter(
+                    AgentSession.chat_id.is_(None),
+                    AgentSession.harness_session_id.like("draft-%"),
+                    AgentSession.updated_at < int(before_ms),
+                )
+                .order_by(AgentSession.updated_at.asc())
+                .limit(max(1, int(limit)))
+                .all()
+            )
+            removed = 0
+            for item in candidates:
+                has_run = (
+                    session.query(AgentRun.id)
+                    .filter(AgentRun.session_id == item.id)
+                    .first()
+                    is not None
+                )
+                if has_run:
+                    continue
+                session.query(AgentProjection).filter(
+                    AgentProjection.session_id == item.id
+                ).delete(synchronize_session=False)
+                session.query(AgentJob).filter(AgentJob.session_id == item.id).delete(
+                    synchronize_session=False
+                )
+                session.query(AgentEvent).filter(
+                    AgentEvent.session_id == item.id
+                ).delete(synchronize_session=False)
+                session.delete(item)
+                removed += 1
+            if removed:
+                session.commit()
+            return removed
+
     def create_run(
         self,
         *,
