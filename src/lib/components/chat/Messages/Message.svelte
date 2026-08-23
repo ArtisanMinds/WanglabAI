@@ -27,7 +27,6 @@
 	export let editMessage;
 	export let saveMessage;
 	export let deleteMessage;
-	export let rateMessage;
 	export let submitMessage;
 
 	export let regenerateResponse;
@@ -83,7 +82,6 @@
 				{updateChat}
 				{editMessage}
 				{saveMessage}
-				{rateMessage}
 				{submitMessage}
 				{deleteMessage}
 				{regenerateResponse}
@@ -104,7 +102,6 @@
 					{updateChat}
 					{editMessage}
 					{saveMessage}
-					{rateMessage}
 					{submitMessage}
 					{deleteMessage}
 					{regenerateResponse}

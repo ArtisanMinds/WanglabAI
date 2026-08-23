@@ -25,6 +25,16 @@ except ImportError:
     _WINPTY_AVAILABLE = False
 
 
+def _pty_child_setup(slave_fd: int):
+    """Give a PTY child a controlling terminal as well as a new session."""
+
+    def setup() -> None:
+        os.setsid()
+        fcntl.ioctl(slave_fd, termios.TIOCSCTTY, 0)
+
+    return setup
+
+
 class ProcessRunner(ABC):
     """Unified interface for running a subprocess via PTY or pipes."""
 
@@ -75,7 +85,7 @@ class PtyRunner(ProcessRunner):
                 stderr=slave_fd,
                 cwd=cwd,
                 env=env,
-                start_new_session=True,
+                preexec_fn=_pty_child_setup(slave_fd),
             )
         except Exception:
             os.close(slave_fd)

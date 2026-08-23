@@ -48,6 +48,22 @@
 	export let onTaskClick: Function = () => {};
 	export let onSourceClick: Function = () => {};
 
+	/**
+	 * Details summaries are inline Markdown, not plain labels.  Marked returns
+	 * a paragraph wrapper for an inline string; expose only its inline tokens
+	 * so the existing safe renderer can preserve strong/emphasis/link semantics
+	 * without injecting unsanitized HTML into the collapsible header.
+	 */
+	const inlineSummaryTokens = (value: string): Token[] => {
+		const blocks = marked.lexer(decode(value));
+		return blocks.flatMap((block) => {
+			if (Array.isArray((block as Token & { tokens?: Token[] }).tokens)) {
+				return (block as Token & { tokens: Token[] }).tokens;
+			}
+			return block.type === 'text' ? [block] : [];
+		});
+	};
+
 	const headerComponent = (depth: number) => {
 		return 'h' + depth;
 	};
@@ -329,6 +345,7 @@
 		{@const textContent = decode(token.text || '')
 			.replace(/<summary>.*?<\/summary>/gi, '')
 			.trim()}
+		{@const summaryTokens = inlineSummaryTokens(token.summary || '')}
 
 		{#if token?.attributes?.type === 'tool_calls'}
 			<!-- Tool calls have dedicated handling with ToolCallDisplay component -->
@@ -346,6 +363,19 @@
 				className="w-full space-y-1"
 				dir="auto"
 			>
+				<span slot="title" dir="auto">
+					{#if summaryTokens.length > 0}
+						<MarkdownInlineTokens
+							id={`${id}-${tokenIdx}-summary`}
+							tokens={summaryTokens}
+							{done}
+							{sourceIds}
+							{onSourceClick}
+						/>
+					{:else}
+						{token.summary}
+					{/if}
+				</span>
 				<div class=" mb-1.5" slot="content">
 					<svelte:self
 						id={`${id}-${tokenIdx}-d`}
@@ -367,7 +397,21 @@
 				attributes={token?.attributes}
 				className="w-full space-y-1"
 				dir="auto"
-			/>
+			>
+				<span slot="title" dir="auto">
+					{#if summaryTokens.length > 0}
+						<MarkdownInlineTokens
+							id={`${id}-${tokenIdx}-summary-empty`}
+							tokens={summaryTokens}
+							{done}
+							{sourceIds}
+							{onSourceClick}
+						/>
+					{:else}
+						{token.summary}
+					{/if}
+				</span>
+			</Collapsible>
 		{/if}
 	{:else if token.type === 'html'}
 		<HtmlToken {id} {token} {onSourceClick} />

@@ -374,15 +374,6 @@
 		}
 	};
 
-	const rateMessage = async (messageId, rating) => {
-		history.messages[messageId].annotation = {
-			...history.messages[messageId].annotation,
-			rating: rating
-		};
-
-		await updateChat();
-	};
-
 	const editMessage = async (
 		messageId: string,
 		{ content, files }: { content: string; files?: any[] },
@@ -571,7 +562,6 @@
 								{updateChat}
 								{editMessage}
 								{deleteMessage}
-								{rateMessage}
 								{saveMessage}
 								{submitMessage}
 								{regenerateResponse}

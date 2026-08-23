@@ -45,6 +45,7 @@
 	export let id = '';
 	export let title = null;
 	export let attributes = null;
+	export let dir: 'auto' | 'ltr' | 'rtl' = 'auto';
 
 	export let chevron = false;
 	export let grow = false;
@@ -59,7 +60,7 @@
 	const collapsibleId = uuidv4();
 </script>
 
-<div {id} class={className}>
+<div {id} class={className} {dir}>
 	{#if title !== null}
 		<!-- svelte-ignore a11y-no-static-element-interactions -->
 		<!-- svelte-ignore a11y-click-events-have-key-events -->
@@ -112,7 +113,10 @@
 							{$i18n.t('Analyzing...')}
 						{/if}
 					{:else}
-						{title}
+						<!-- Callers may provide a rendered title (for example a Markdown
+						     reasoning summary); the plain prop remains the fallback for
+						     existing callers. -->
+						<slot name="title">{title}</slot>
 					{/if}
 				</div>
 

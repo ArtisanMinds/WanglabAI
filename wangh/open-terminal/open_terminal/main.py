@@ -52,6 +52,23 @@ except ImportError:
     _PTY_AVAILABLE = False  # Windows
 
 
+def _pty_child_setup(slave_fd: int):
+    """Create a session whose slave PTY is also its controlling terminal.
+
+    ``start_new_session=True`` only calls ``setsid``.  Without ``TIOCSCTTY``
+    shells such as ``/bin/sh`` (and the ``script`` wrapper used for delegated
+    users) start without a controlling terminal and print the noisy
+    ``can't access tty; job control turned off`` warning.  Keep the setup in a
+    pre-exec hook so every interactive endpoint gets the same semantics.
+    """
+
+    def setup() -> None:
+        os.setsid()
+        fcntl.ioctl(slave_fd, termios.TIOCSCTTY, 0)
+
+    return setup
+
+
 def get_system_info() -> str:
     """Gather runtime system metadata for the OpenAPI description."""
     shell = os.environ.get("SHELL", "/bin/sh")
@@ -1476,8 +1493,9 @@ if ENABLE_TERMINAL:
     def _cleanup_session(session_id: str):
         """Clean up a terminal session's resources.
 
-        For PTY sessions the shell is spawned with ``start_new_session=True``,
-        giving it a dedicated process group.  We signal the *entire* group so
+        For PTY sessions the shell is spawned in a new session with the slave
+        PTY as its controlling terminal, giving it a dedicated process group.
+        We signal the *entire* group so
         that background jobs started inside the terminal (e.g. ``sleep 999 &``)
         are also reaped, and always call ``process.wait()`` to avoid zombies.
         """
@@ -1579,7 +1597,7 @@ if ENABLE_TERMINAL:
                     stderr=slave_fd,
                     cwd=cwd,
                     env=spawn_env,
-                    start_new_session=True,
+                    preexec_fn=_pty_child_setup(slave_fd),
                 )
             except Exception:
                 os.close(slave_fd)

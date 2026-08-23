@@ -120,7 +120,6 @@
 			load_duration?: number;
 			usage?: unknown;
 		};
-		annotation?: { type: string; rating: number };
 	}
 
 	export let chatId = '';
@@ -136,7 +135,7 @@
 			if (message.content !== source.content || message.done !== source.done) {
 				message = structuredClone(source);
 			} else if (JSON.stringify(message) !== JSON.stringify(source)) {
-				// Slow path: full comparison for infrequent changes (sources, annotations, status, etc.)
+				// Slow path: full comparison for infrequent changes (sources, status, etc.)
 				message = structuredClone(source);
 			}
 		}
@@ -151,12 +150,10 @@
 	export let updateChat: Function;
 	export let editMessage: Function;
 	export let saveMessage: Function;
-	export let rateMessage: Function;
 	export let deleteMessage: Function;
 
 	$: {
 		void saveMessage;
-		void rateMessage;
 		void submitMessage;
 	}
 
