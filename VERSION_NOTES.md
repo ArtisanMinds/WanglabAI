@@ -75,6 +75,10 @@ LLM 请求，也不再用另一个模型家族的 parser 猜测响应。本版�
 - 修复模型切换时重复拉取目录、先渲染 OpenAI 占位图标再卸载并重建 DSH、以及空
   目录把聊天错误留在 unresolved 状态造成的明显卡顿
 - 修复管理员保存模型后 DSH 选择器最多继续显示 30 秒旧目录的问题
+- 修复折叠状态的 reasoning/trajectory 标题把 `**加粗**` 当作纯文本显示的问题；
+  标题现在复用安全的 Markdown inline token renderer
+- 修复交互式 Shell 只有 PTY slave、却没有 controlling terminal，导致 `/bin/sh`
+  输出 `can't access tty; job control turned off` 的问题
 - 修复 DSH overlay 文档生成把 WangH 私有包误判为第三方依赖，导致清理
   Annotating 后文档生成和 README 配对门禁失败的问题
 - 修复硬编码单用户并发 `1` 使第二个正常对话被拒绝的问题；SQLite 使用
@@ -91,14 +95,16 @@ LLM 请求，也不再用另一个模型家族的 parser 猜测响应。本版�
   workspace cwd、显式关闭及 `DELETE 204` 已通过浏览器链路验证；仅打开空白页不会新增 chat 记录
 - 发布验证覆盖后端协议/目录/搜索/并发、DSH provider/web/tool、文档生成与双语
   配对、前端聚焦单测和 production build；生产容器、数据卷与端口不参与候选滚动
-- 本次候选运行镜像为 `wanglabai:0.6.0-rc.7-20260823-214537`，digest 为
-  `sha256:dc8de2a8c1a933b40c4b27f244268eb9531f4619c9b874281efd8f009a858310`；
+- 本次候选运行镜像为 `wanglabai:0.6.0-rc.7-20260823-151457`，digest 为
+  `sha256:89365ded660f8186b8b4d5f0c0906c46f702181655a48182a1cd3394af3f19de`；
   WebUI 与 4 个 DSH worker 均为 `healthy`，只绑定 `127.0.0.1:9876`。实际 smoke
   覆盖 DeepSeek Chat Completions、Claude Messages、GPT/Grok Responses、Gemini
   Generative AI 四种协议及四路 `web_search`，均完成且无 `AgentRun` 错误；模型
   选择、管理员头像、用户级 reasoning 记忆、Workspace 200、Terminal 200/204
   和空白 draft 不入 chat 列表均已通过 API 链路复核。宿主未安装 `Xvfb`，因此
-  Cypress 浏览器脚本在启动阶段退出，未将该脚本结果计入通过项。
+  Cypress 在启动阶段退出；同一浏览器链路改用仓库已有的 Playwright headless
+  Chromium 实测通过：右侧 Workspace drawer、项目选择器、底部 Terminal dock、
+  `/dev/pts/0` controlling PTY、关闭 lease 及无 Annotating 均符合预期。
 
 ## [0.6.0-rc.6] - 2026.08.22
 
