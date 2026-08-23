@@ -1,6 +1,0 @@
-# Bilingual-pair consistency record (docs/i18n/README.md): the git blob hash of each
-# side as of the last confirmed-consistent state. Both languages carry equal authority;
-# after editing either side, bring the other along and re-record with:
-#   pnpm run verify-translation-pairing --write .agents/notes/implemented/architecture/2026-08-22-route-bound-native-web-search.md
-2026-08-22-route-bound-native-web-search.md: c876b773673ac2fb421aa3675ba08eaf615882a1
-2026-08-22-route-bound-native-web-search.zh.md: ac31de56175816e0795a30bb5c4a6d23d26253a0

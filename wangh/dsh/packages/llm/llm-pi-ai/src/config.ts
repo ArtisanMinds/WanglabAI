@@ -84,6 +84,8 @@ export type {
 export interface PiAiProviderProfile {
   /** Credential reference (environment-variable name) resolved per request through `ctx.credentials`. */
   apiKeyEnv?: string
+  /** Adapter-private stable identity for replaying native metadata across ephemeral route ids. */
+  replayIdentity?: string
   /** Name shown by configuration surfaces; defaults to the route key. */
   displayName?: string
   /** Installed pi-ai provider whose exact model declarations back this route. */
@@ -297,6 +299,7 @@ const modelOverride: z<PiAiModelOverride> = z.object(modelFields)
 
 const profile = z.object({
   apiKeyEnv: z.string().role('credential-ref'),
+  replayIdentity: z.string(),
   displayName: z.string(),
   catalogProvider: z.string(),
   api: z.union(supportedProtocols()),
@@ -382,6 +385,9 @@ export function resolveProfiles(
     }
     if (source.displayName !== undefined && source.displayName.length === 0) {
       throw new Error(`llm-pi-ai: provider "${provider}" has an empty displayName`)
+    }
+    if (source.replayIdentity !== undefined && source.replayIdentity.trim().length === 0) {
+      throw new Error(`llm-pi-ai: provider "${provider}" has an empty replayIdentity`)
     }
     const streamIdleTimeoutMs = source.streamIdleTimeoutMs ?? DEFAULT_STREAM_IDLE_TIMEOUT_MS
     if (!Number.isFinite(streamIdleTimeoutMs)

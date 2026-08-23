@@ -5,6 +5,7 @@ export type DshAgentPreset = (typeof DSH_AGENT_PRESETS)[number];
 type ChatModelChoice = {
 	id?: unknown;
 	info?: unknown;
+	type?: unknown;
 };
 
 /** Validate one canonical public mode. Invalid data is a protocol error. */
@@ -76,6 +77,39 @@ export const isDshBoundChat = (
 const modelIds = (value: unknown): string[] => {
 	if (!Array.isArray(value)) return [];
 	return [...new Set(value.map((id) => String(id ?? '').trim()).filter(Boolean))];
+};
+
+const isDrawingModelChoice = (model: ChatModelChoice): boolean => {
+	const info = model?.info as
+		| { meta?: { capabilities?: { is_image_model?: unknown } } }
+		| null
+		| undefined;
+	return Boolean(
+		info?.meta?.capabilities?.is_image_model === true ||
+			['image', 'image_generation'].includes(String(model?.type ?? ''))
+	);
+};
+
+/**
+ * Resolve a blank conversation without waiting for the full administrator
+ * model directory. Drawing is the exceptional compatibility surface and must
+ * be positively identified by a complete catalog match; every pending or
+ * ordinary conversational selection can boot the native DSH iframe at once.
+ */
+export const resolveBlankChatSurface = (
+	selected: unknown,
+	availableModels: ChatModelChoice[]
+): 'dsh' | 'drawing' => {
+	const requestedIds = modelIds(selected);
+	if (requestedIds.length === 0) return 'dsh';
+
+	const byId = new Map(
+		availableModels.map((model) => [String(model?.id ?? '').trim(), model] as const)
+	);
+	const resolved = requestedIds.map((id) => byId.get(id)).filter(Boolean) as ChatModelChoice[];
+	return resolved.length === requestedIds.length && resolved.every(isDrawingModelChoice)
+		? 'drawing'
+		: 'dsh';
 };
 
 /**

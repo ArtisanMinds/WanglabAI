@@ -737,13 +737,19 @@ try:
 except (TypeError, ValueError):
     AGENT_RUNTIME_MAX_ATTEMPTS = 3
 
+try:
+    AGENT_MAX_CONCURRENT_RUNS_PER_USER = max(
+        1, int(os.environ.get("AGENT_MAX_CONCURRENT_RUNS_PER_USER", "4"))
+    )
+except (TypeError, ValueError):
+    AGENT_MAX_CONCURRENT_RUNS_PER_USER = 4
+
 # In the unified candidate image the Python control plane can dispatch a run
 # directly to WangH. PostgreSQL run state is the recovery boundary in this
 # mode; Redis queues are reserved for deployments using the separate worker.
-AGENT_RUNTIME_LOCAL_DISPATCH = (
-    os.environ.get("AGENT_RUNTIME_LOCAL_DISPATCH", "false").lower()
-    in {"1", "true", "yes", "on"}
-)
+AGENT_RUNTIME_LOCAL_DISPATCH = os.environ.get(
+    "AGENT_RUNTIME_LOCAL_DISPATCH", "false"
+).lower() in {"1", "true", "yes", "on"}
 try:
     AGENT_RUNTIME_LOCAL_CONCURRENCY = max(
         1, int(os.environ.get("AGENT_RUNTIME_LOCAL_CONCURRENCY", "64"))
@@ -751,16 +757,16 @@ try:
 except (TypeError, ValueError):
     AGENT_RUNTIME_LOCAL_CONCURRENCY = 64
 
-AGENT_RUNTIME_WORKER = (
-    os.environ.get("AGENT_RUNTIME_WORKER", "true").lower()
-    in {"1", "true", "yes", "on"}
-)
+AGENT_RUNTIME_WORKER = os.environ.get("AGENT_RUNTIME_WORKER", "true").lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
 
 AGENT_DEFAULT_TERMINAL_ID = os.environ.get("AGENT_DEFAULT_TERMINAL_ID", "")
 AGENT_TERMINAL_POLICY_ID = os.environ.get("AGENT_TERMINAL_POLICY_ID", "default")
-AGENT_TERMINAL_IMAGE = os.environ.get(
-    "AGENT_TERMINAL_IMAGE", "wanglabai"
-)
+AGENT_TERMINAL_IMAGE = os.environ.get("AGENT_TERMINAL_IMAGE", "wanglabai")
 AGENT_HARNESS_GATEWAY_URL = os.environ.get(
     "AGENT_HARNESS_GATEWAY_URL", "http://open-webui:8080"
 ).rstrip("/")
@@ -780,8 +786,7 @@ if not AGENT_HARNESS_DSH_URLS and AGENT_HARNESS_DSH_URL:
     AGENT_HARNESS_DSH_URLS = (AGENT_HARNESS_DSH_URL,)
 AGENT_HARNESS_DSH_KEY = os.environ.get("AGENT_HARNESS_DSH_KEY", "")
 AGENT_HARNESS_SEARCH_MODEL_ID = (
-    os.environ.get("AGENT_HARNESS_SEARCH_MODEL_ID", "deepseek-v4-flash").strip()
-    or None
+    os.environ.get("AGENT_HARNESS_SEARCH_MODEL_ID", "").strip() or None
 )
 AGENT_TERMINAL_POLICY_AUTOCONFIGURE = (
     os.environ.get("AGENT_TERMINAL_POLICY_AUTOCONFIGURE", "True").lower() == "true"

@@ -15,6 +15,7 @@
       "compatibility_manifest": "wangh/runtime/dsh-source.json",
       "exclude": [
         "node_modules/",
+        ".pnpm-store/",
         "__pycache__/",
         ".sessions/",
         ".artifacts/",

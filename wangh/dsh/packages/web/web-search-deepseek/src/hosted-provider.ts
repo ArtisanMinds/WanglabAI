@@ -162,7 +162,7 @@ function isHostedRoute(
   route: HostedSearchRoute,
 ): route is HostedSearchRoute & { protocol: HostedSearchProtocol; family: HostedSearchFamily } {
   if (!isHostedProtocol(route.protocol) || !isHostedFamily(route.family)) return false
-  if (route.protocol === 'anthropic-messages') return route.family === 'anthropic' || route.family === 'deepseek'
+  if (route.protocol === 'anthropic-messages') return route.family === 'anthropic'
   if (route.protocol === 'openai-responses') return route.family === 'openai' || route.family === 'xai'
   return route.family === 'google'
 }
@@ -187,7 +187,7 @@ function prepareHostedRequest(
         max_tokens: options.maxTokens,
         messages: [{ role: 'user', content: [{ type: 'text', text: `Search the web for: ${request.query}` }] }],
         tools: [{
-          type: family === 'deepseek' ? 'web_search_20260209' : 'web_search_20260318',
+          type: 'web_search_20260318',
           name: 'web_search',
           max_uses: options.maxUses,
         }],
@@ -270,7 +270,10 @@ export function mapHostedAnthropicResponse(payload: unknown): WebSearchResult {
     }
   }
   if (!resultBlockSeen) {
-    throw new WebError('Hosted Anthropic Messages search returned no web_search_tool_result block', 'WEB_PROVIDER_ERROR')
+    throw new WebError(
+      'Hosted Anthropic Messages route did not execute native web search',
+      'WEB_SEARCH_ROUTE_UNSUPPORTED',
+    )
   }
   return result(answer, sources)
 }
@@ -284,7 +287,12 @@ export function mapHostedResponsesResponse(payload: unknown): WebSearchResult {
   if (!isRecord(payload)) throw new WebError('Hosted Responses search returned no response object', 'WEB_PROVIDER_ERROR')
   const output = Array.isArray(payload.output) ? payload.output : []
   const searched = output.some(item => isRecord(item) && item.type === 'web_search_call' && item.status === 'completed')
-  if (!searched) throw new WebError('Hosted Responses search returned no completed web_search_call', 'WEB_PROVIDER_ERROR')
+  if (!searched) {
+    throw new WebError(
+      'Hosted Responses route did not execute native web search',
+      'WEB_SEARCH_ROUTE_UNSUPPORTED',
+    )
+  }
   const sources: WebSearchSource[] = []
   const seen = new Set<string>()
   const answer: string[] = typeof payload.output_text === 'string' ? [payload.output_text] : []
@@ -342,7 +350,12 @@ export function mapHostedGeminiResponse(payload: unknown): WebSearchResult {
       })
     })
   }
-  if (!groundingSeen) throw new WebError('Hosted Gemini search returned no grounding metadata', 'WEB_PROVIDER_ERROR')
+  if (!groundingSeen) {
+    throw new WebError(
+      'Hosted Gemini route did not execute native web search',
+      'WEB_SEARCH_ROUTE_UNSUPPORTED',
+    )
+  }
   return result(answer, sources)
 }
 

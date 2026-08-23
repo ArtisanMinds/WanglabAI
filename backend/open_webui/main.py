@@ -958,8 +958,9 @@ async def _execute_agent_run(request: Request, run):
         raise ValueError("Agent run model not found")
 
     # The worker's HMAC is not a user identity. Harness receives a signed,
-    # run-scoped token. Search routing is immutable token data so concurrent
-    # sessions on one hot DSH worker cannot overwrite each other's provider.
+    # run-scoped token. Keep the auxiliary search route immutable in the token
+    # as a compatibility path for provider-native search adapters; the normal
+    # WangH web tool uses the neutral DSH provider and never mutates it.
     search_route = harness_search_route(request, run)
     token_data = {
         "id": user.id,
@@ -1409,7 +1410,10 @@ async def generate_responses(
     """
     previous_response_id = form_data.get("previous_response_id")
     if previous_response_id is not None:
-        if not isinstance(previous_response_id, str) or not previous_response_id.strip():
+        if (
+            not isinstance(previous_response_id, str)
+            or not previous_response_id.strip()
+        ):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail={
@@ -1438,7 +1442,9 @@ async def generate_responses(
     response = await chat_completion(request, chat_payload, user)
     if isinstance(response, StreamingResponse):
         return StreamingResponse(
-            chat_stream_to_responses(response.body_iterator, model=str(form_data.get("model") or "")),
+            chat_stream_to_responses(
+                response.body_iterator, model=str(form_data.get("model") or "")
+            ),
             media_type="text/event-stream",
             headers={
                 "Cache-Control": "no-cache",

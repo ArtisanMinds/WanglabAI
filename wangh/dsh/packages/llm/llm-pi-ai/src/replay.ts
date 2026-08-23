@@ -18,16 +18,28 @@ export type PiAiReplayBlock =
   | { type: 'reasoning'; thinkingSignature?: string; redacted?: boolean }
   | { type: 'tool-call'; thoughtSignature?: string }
 
-/** Versioned response-level half of the pi-ai replay envelope. */
-export interface PiAiReplayResponse {
+/** Fields shared by every response-level pi-ai replay envelope. */
+interface PiAiReplayResponseBase {
   kind: 'pi-ai'
-  version: 2
   api: Api
   provider: string
   model: string
   responseModel?: string
   responseId?: string
   stopReason: AssistantMessage['stopReason']
+}
+
+/** Versioned response-level half of the pi-ai replay envelope. */
+export type PiAiReplayResponse =
+  | PiAiReplayResponseBase & { version: 2 }
+  | PiAiReplayResponseBase & { version: 3; replayIdentity: string }
+
+/** Current route facts that may safely rebind a v3 historical provider. */
+export interface PiAiReplayTarget {
+  replayIdentity: string
+  api: Api
+  provider: string
+  model: string
 }
 
 /** The validated halves of one pi-ai replay envelope. */
@@ -67,12 +79,15 @@ function emptyPiUsage(): PiUsage {
  * order), so `BlockAssembler` prunes an entry with its block whenever assembly
  * removes one.
  * @param message - completed native pi-ai assistant response.
+ * @param replayIdentity - stable route-private identity; when present the projection uses v3.
  * @returns the versioned lossless-JSON replay projection.
  */
-export function toPiReplayState(message: AssistantMessage): ReplayEnvelope {
+export function toPiReplayState(message: AssistantMessage, replayIdentity?: string): ReplayEnvelope {
   const response: PiAiReplayResponse = {
     kind: 'pi-ai',
-    version: 2,
+    ...replayIdentity === undefined
+      ? { version: 2 as const }
+      : { version: 3 as const, replayIdentity },
     api: message.api,
     provider: message.provider,
     model: message.model,
@@ -114,7 +129,13 @@ function readReplayState(value: unknown): PiAiReplayState {
   if (typeof rawResponse !== 'object' || rawResponse === null || Array.isArray(rawResponse)) return invalidReplay('expected a response object')
   const response = rawResponse as Record<string, unknown>
   if (response['kind'] !== 'pi-ai') return invalidReplay('unknown state kind')
-  if (response['version'] !== 2) return invalidReplay(`unsupported version ${String(response['version'])}`)
+  if (response['version'] !== 2 && response['version'] !== 3) {
+    return invalidReplay(`unsupported version ${String(response['version'])}`)
+  }
+  if (response['version'] === 3
+    && (typeof response['replayIdentity'] !== 'string' || response['replayIdentity'].trim().length === 0)) {
+    return invalidReplay('replayIdentity must be a non-empty string')
+  }
   for (const key of ['api', 'provider', 'model'] as const) {
     if (typeof response[key] !== 'string' || response[key].length === 0) return invalidReplay(`${key} must be a non-empty string`)
   }
@@ -176,10 +197,21 @@ function foreignAssistant(message: Message): AssistantMessage {
 }
 
 /** Recombine durable Harness content with validated pi-ai replay metadata. */
-function replayedAssistant(message: Message, source: ModelMessageSource, rawState: unknown): AssistantMessage {
+function replayedAssistant(
+  message: Message,
+  source: ModelMessageSource,
+  rawState: unknown,
+  target?: PiAiReplayTarget,
+): AssistantMessage {
   const state = readReplayState(rawState)
   if (state.response.provider !== source.provider) return invalidReplay('provider does not match assistant source')
   if (state.response.model !== source.model) return invalidReplay('model does not match assistant source')
+  const rebindsV3 = state.response.version === 3
+    && target !== undefined
+    && state.response.replayIdentity === target.replayIdentity
+    && state.response.model === target.model
+    && state.response.api === target.api
+  if (state.response.version === 3 && !rebindsV3) return foreignAssistant(message)
   if (state.blocks.length !== message.content.length) return invalidReplay('block count does not match assistant content')
   const content: AssistantMessage['content'] = message.content.map((block, index) => {
     const replay = state.blocks[index]
@@ -207,11 +239,12 @@ function replayedAssistant(message: Message, source: ModelMessageSource, rawStat
       default: return invalidReplay(`block ${index} has an unsupported Harness type`)
     }
   })
+  const provider = rebindsV3 ? target.provider : state.response.provider
   return {
     role: 'assistant',
     content,
     api: state.response.api,
-    provider: state.response.provider,
+    provider,
     model: state.response.model,
     ...state.response.responseModel === undefined ? {} : { responseModel: state.response.responseModel },
     ...state.response.responseId === undefined ? {} : { responseId: state.response.responseId },
@@ -232,13 +265,18 @@ function replayedAssistant(message: Message, source: ModelMessageSource, rawStat
  * @param message - assistant content with required source and optional adapter-owned replay metadata.
  * @param onDegrade - called with the diagnostic reason when an unusable replay
  *   state falls back to provider-neutral conversion.
+ * @param target - current route facts used only to rebind matching v3 history.
  * @returns a native pi-ai assistant message reconstructed from durable content.
  */
-export function toPiAssistant(message: Message, onDegrade?: (reason: string) => void): AssistantMessage {
+export function toPiAssistant(
+  message: Message,
+  onDegrade?: (reason: string) => void,
+  target?: PiAiReplayTarget,
+): AssistantMessage {
   const source = message.source
   if (source.kind !== 'model' || source.replayState === undefined) return foreignAssistant(message)
   try {
-    return replayedAssistant(message, source, source.replayState)
+    return replayedAssistant(message, source, source.replayState, target)
   } catch (error: unknown) {
     /* v8 ignore next -- replayedAssistant throws only INVALID_REPLAY_STATE LlmErrors today; the
        guard keeps a future non-replay failure loud instead of silently degrading it */

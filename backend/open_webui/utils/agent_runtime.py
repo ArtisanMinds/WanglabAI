@@ -283,6 +283,28 @@ def protocol_for_model(model: Optional[dict]) -> str:
     if explicit_protocol:
         return normalize_dsh_protocol(explicit_protocol)
 
+    # DSH's installed DeepSeek catalog adapter speaks OpenAI-compatible Chat
+    # Completions. A legacy OpenWebUI connection may group DeepSeek and Claude
+    # behind one New API URL and therefore carry ``api_type=anthropic`` at the
+    # connection level. The explicit model family still selects the model
+    # adapter; it must not turn a DeepSeek conversation into Claude Messages.
+    provider_values = (
+        model.get("catalogProvider"),
+        model.get("catalog_provider"),
+        model.get("provider_family"),
+        openai.get("catalogProvider"),
+        openai.get("provider_family"),
+        meta.get("catalogProvider"),
+        meta.get("provider_family"),
+    )
+    normalized_providers = {
+        str(value or "").strip().lower().replace("_", "-")
+        for value in provider_values
+        if str(value or "").strip()
+    }
+    if normalized_providers.intersection({"deepseek", "deepseek-official"}):
+        return "openai-completions"
+
     # ``api_type`` is copied from the exact enabled OpenWebUI connection at the
     # catalog boundary. Model/provider names are presentation and catalog
     # identity only; they must never silently change the configured wire.

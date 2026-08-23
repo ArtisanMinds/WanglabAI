@@ -9,7 +9,7 @@
  * Scope disposal drops the directory (HMR safety).
  */
 import { Context } from '@deepseek-ai/cordis'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createScope } from '@deepseek-ai/dsh-client-runtime/client'
 import type { SessionId } from '@deepseek-ai/dsh-client-runtime/client'
 import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
@@ -54,16 +54,17 @@ const GROUPS = [{
 }]
 
 /** Boot the plugin over fake faces + a stateful fake host (current moves on selectModel). */
-async function bench() {
+async function bench(embedded = false) {
+  vi.stubGlobal('__DSH_EMBEDDED__', embedded)
   const ctx = new Context()
   let current: ModelSelection = { provider: 'deepseek-official', model: 'deepseek-v4-flash' }
-  const calls = { sessionModels: 0, catalogModels: 0, select: 0 }
+  const calls = { sessionModels: 0, select: 0 }
   ctx.provide('connection', { api: {
     sessions: {
       models: () => {
         calls.sessionModels += 1
         return Promise.resolve({
-          result: { ok: true as const, value: { current, routable, groups: [], failures: [] } },
+          result: { ok: true as const, value: { current, routable, groups: GROUPS, failures: [] } },
         })
       },
       selectModel: (payload: { provider: string; model: string; reasoningEffort?: string }) => {
@@ -76,12 +77,6 @@ async function bench() {
             : { reasoningEffort: payload.reasoningEffort },
         }
         return Promise.resolve({ result: { ok: true as const, value: { selected: current } } })
-      },
-    },
-    llm: {
-      models: () => {
-        calls.catalogModels += 1
-        return Promise.resolve({ result: { ok: true as const, value: { groups: GROUPS, failures: [] } } })
       },
     },
   } })
@@ -150,6 +145,8 @@ async function bench() {
 const projection = (id: string) => ({ sessionId: sid(id) })
 
 describe('ui-model-selection dual entry', () => {
+  afterEach(() => { vi.unstubAllGlobals() })
+
   it('registers the /model contribution and the composer model seat', async () => {
     const b = await bench()
     expect(b.contribution().name).toBe('model')
@@ -166,6 +163,7 @@ describe('ui-model-selection dual entry', () => {
     expect(options.map((o: SelectOption) => o.label)).toEqual(['DeepSeek-V4-Flash', 'DeepSeek-V4-Pro'])
     expect(options[0]).toMatchObject({ active: true, detail: 'DeepSeek' })
     expect(options[1]?.active).toBeUndefined()
+    expect(b.calls).toEqual({ sessionModels: 1, select: 0 })
   })
 
   it('a seat selection is the current the popup marks active next — one shared state', async () => {
@@ -266,6 +264,21 @@ describe('ui-model-selection dual entry', () => {
     await expect.poll(() => b.blockOf('s1')).toBeUndefined()
   })
 
+  it('does not reload every embedded directory for shared-worker route churn', async () => {
+    const b = await bench(true)
+    b.mint('s1')
+    const face = b.seat().inject!(sid('s1'))
+    await face.load()
+    expect(b.calls.sessionModels).toBe(1)
+
+    b.ctx.remote.$dispatch('settings/document-updated', ['llm-pi-ai', 2])
+    b.ctx.remote.$dispatch('llm/adapters-updated', [])
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(b.calls.sessionModels).toBe(1)
+  })
+
   it('never blocks on catalog membership alone', async () => {
     const b = await bench()
     b.mint('s1')
@@ -324,6 +337,6 @@ describe('ui-model-selection dual entry', () => {
     })).rejects.toThrow(/unavailable for addressed subagent/)
     b.ctx.emit('connection/reset')
     await Promise.resolve()
-    expect(b.calls).toEqual({ sessionModels: 0, catalogModels: 0, select: 0 })
+    expect(b.calls).toEqual({ sessionModels: 0, select: 0 })
   })
 })

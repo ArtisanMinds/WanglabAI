@@ -60,7 +60,15 @@ from open_webui.utils.agent_events import publish_agent_event
 from open_webui.utils.chat_id import is_saved_chat_id
 from open_webui.utils.context_limits import get_context_limits
 from open_webui.utils.middleware import serialize_output
-from open_webui.utils.new_api_billing import NEW_API_BILLING_PENDING
+from open_webui.utils.new_api_billing import (
+    NEW_API_BILLING_PENDING,
+    new_api_endpoint_identity,
+)
+from open_webui.utils.provider_models import (
+    build_connection_model_entries,
+    connection_model_source,
+    resolve_connection_model,
+)
 
 log = logging.getLogger(__name__)
 
@@ -75,7 +83,6 @@ _SUBAGENT_LIST_TIMEOUT_SECONDS = 1.0
 _SUBAGENT_HISTORY_TIMEOUT_SECONDS = 1.0
 _SUBAGENT_ENRICHMENT_BUDGET_SECONDS = 1.25
 _SUBAGENT_HISTORY_CONCURRENCY = 4
-_HARNESS_SEARCH_CREDENTIAL_PREFIX = "WANGLAB_SEARCH_"
 _DSH_COMPACTION_THRESHOLD_RATIO = 0.8
 _DSH_TITLE_RECONCILE_TIMEOUT_SECONDS = 30.0
 _DSH_TITLE_RECONCILE_POLL_SECONDS = 0.5
@@ -126,16 +133,11 @@ _DSH_CATALOG_PROVIDER_ALIASES = {
     "claude": "anthropic",
     "google": "google",
     "gemini": "google",
-    # pi-ai's installed DeepSeek adapter is intentionally named
-    # ``deepseek-official``.  Keeping the public/provider-family alias here is
-    # fine; the native route id must be exact so DSH can inherit its catalog,
-    # modalities and reasoning contract.
-    # The isolated relay is materialized by llm-pi-ai.  Use its installed
-    # `deepseek` catalog here so the route inherits the adapter's native
-    # openai-completions wire format and reasoning map (`high`/`max`).  The
-    # host-facing selector may still expose the separate `deepseek-official`
-    # adapter; this is only the worker's provider implementation.
+    # llm-pi-ai's installed catalog id is `deepseek`; older persisted aliases
+    # remain accepted only as inputs to the same native adapter.
     "deepseek": "deepseek",
+    "deepseek-ai": "deepseek",
+    "deepseek-official": "deepseek",
     "openai": "openai",
     "chatgpt": "openai",
     "gpt": "openai",
@@ -328,11 +330,6 @@ def harness_credential_ref(run_id: str, model_id: str, protocol: str) -> str:
         .upper()
     )
     return f"{_HARNESS_CREDENTIAL_PREFIX}{digest}"
-
-
-def harness_search_credential_ref(run_id: str) -> str:
-    digest = hashlib.sha256(str(run_id).encode("utf-8")).hexdigest()[:24].upper()
-    return f"{_HARNESS_SEARCH_CREDENTIAL_PREFIX}{digest}"
 
 
 def canonical_usage_key(provider_response_id: Optional[str]) -> Optional[str]:
@@ -956,7 +953,9 @@ async def _reconcile_dsh_title(
                     _as_list(_as_dict(value).get("events")), candidates
                 )
                 if title is not None:
-                    current = await asyncio.to_thread(Chats.get_chat_title_by_id, chat_id)
+                    current = await asyncio.to_thread(
+                        Chats.get_chat_title_by_id, chat_id
+                    )
                     # A user rename wins over an in-flight automatic title.
                     if current is None or str(current).strip() not in {
                         "",
@@ -1025,8 +1024,12 @@ def _catalog_provider_for_model(model: dict) -> Optional[str]:
     for source in _dsh_profile_sources(model):
         for key in ("catalogProvider", "catalog_provider"):
             value = source.get(key)
-            if isinstance(value, str) and value.strip():
-                return value.strip().lower()
+            if not isinstance(value, str):
+                continue
+            normalized = re.sub(r"[^a-z0-9]+", "-", value.strip().lower()).strip("-")
+            if not normalized:
+                continue
+            return _DSH_CATALOG_PROVIDER_ALIASES.get(normalized, normalized)
 
     for source in _dsh_profile_sources(model):
         # ``owned_by`` is commonly the generic OpenAI compatibility owner even
@@ -1046,7 +1049,7 @@ def _catalog_provider_for_model(model: dict) -> Optional[str]:
 
 _HOSTED_SEARCH_FAMILY_PROTOCOLS = {
     "anthropic": "anthropic-messages",
-    "deepseek": "anthropic-messages",
+    "deepseek": "openai-completions",
     "google": "google-generative-ai",
     "openai": "openai-responses",
     "xai": "openai-responses",
@@ -1056,12 +1059,11 @@ _HOSTED_SEARCH_FAMILY_PROTOCOLS = {
 def hosted_search_family_for_model(
     model: dict, protocol: str | None = None
 ) -> str | None:
-    """Return the model family whose native hosted-search wire is valid.
+    """Return the model family and exact DSH conversation protocol.
 
-    A connection protocol is only a transport. DeepSeek and Claude can both
-    travel over Anthropic Messages while requiring different server-tool
-    versions, so family and protocol are validated independently and then
-    signed into the run credential.
+    The signed route preserves DSH's native model protocol. A route-aware
+    provider may serve it directly or decline it so the neutral provider can
+    take over without cross-protocol payload rewriting.
     """
 
     provider = _catalog_provider_for_model(model)
@@ -1140,7 +1142,10 @@ def harness_search_route(request: Request, run: AgentRunModel) -> dict[str, Any]
     """
 
     protocol = _harness_protocol(run.protocol)
-    configured_models = getattr(getattr(request.app, "state", None), "MODELS", {}) or {}
+    configured_models = (
+        getattr(getattr(getattr(request, "app", None), "state", None), "MODELS", {})
+        or {}
+    )
     run_model = (
         configured_models.get(str(run.model_id), {})
         if hasattr(configured_models, "get")
@@ -1235,6 +1240,188 @@ def _harness_protocol(protocol: str) -> str:
     """
 
     return normalize_dsh_protocol(protocol)
+
+
+def harness_replay_identity(
+    session_id: str,
+    protocol: str,
+    model_id: str,
+    catalog_provider: Optional[str],
+    catalog_model_id: str,
+    upstream_route_identity: str,
+) -> str:
+    """Return an opaque model-replay identity stable across runs in one session."""
+
+    normalized_session_id = str(session_id or "").strip()
+    if not normalized_session_id:
+        raise HarnessRuntimeError(
+            "model replay identity requires a durable agent session id"
+        )
+    normalized_upstream_route = str(upstream_route_identity or "").strip()
+    if not normalized_upstream_route:
+        raise HarnessRuntimeError(
+            "model replay identity requires a stable upstream route identity"
+        )
+    material = {
+        "catalog_model_id": str(catalog_model_id).strip(),
+        "catalog_provider": str(catalog_provider or "").strip().lower(),
+        "model_id": str(model_id).strip(),
+        "protocol": _harness_protocol(protocol),
+        "session_id": normalized_session_id,
+        "upstream_route_identity": normalized_upstream_route,
+    }
+    encoded = json.dumps(
+        material,
+        ensure_ascii=True,
+        separators=(",", ":"),
+        sort_keys=True,
+    ).encode("utf-8")
+    digest = hashlib.sha256(b"wanglab-replay-identity-v1\x00" + encoded).hexdigest()
+    return f"wanglab-replay-v1-{digest}"
+
+
+def _upstream_connection_identity(endpoint: str, api_config: Any) -> str:
+    """Fingerprint one LLM connection without retaining its index or secrets."""
+
+    config = api_config if isinstance(api_config, dict) else {}
+    models = [
+        {
+            key: str(entry.get(key) or "")
+            for key in ("id", "display_name", "model", "instant_model", "think_model")
+        }
+        for entry in build_connection_model_entries(config)
+    ]
+    models.sort(key=lambda value: json.dumps(value, sort_keys=True))
+    material = {
+        "api_type": str(config.get("api_type") or "").strip().lower(),
+        "enabled": config.get("enable", True) is not False,
+        "endpoint": endpoint,
+        "models": models,
+    }
+    encoded = json.dumps(
+        material,
+        ensure_ascii=True,
+        separators=(",", ":"),
+        sort_keys=True,
+    ).encode("utf-8")
+    return f"connection:{hashlib.sha256(encoded).hexdigest()}:endpoint:{endpoint}"
+
+
+def _model_upstream_route_identity(
+    request: Request,
+    model: dict,
+    model_id: str,
+    catalog_model_id: str,
+) -> str:
+    """Resolve the model's credential-free upstream route identity."""
+
+    state = getattr(getattr(request, "app", None), "state", None)
+    config = getattr(state, "config", None)
+    urls = getattr(config, "OPENAI_API_BASE_URLS", ()) or ()
+    api_configs = getattr(config, "OPENAI_API_CONFIGS", {}) or {}
+    if not isinstance(api_configs, dict):
+        api_configs = {}
+    raw_indices: list[Any] = []
+    for source in _metadata_dicts(model):
+        if "urlIdx" in source:
+            raw_indices.append(source.get("urlIdx"))
+
+    provider_models = getattr(state, "OPENAI_MODELS", {}) or {}
+    if isinstance(provider_models, dict):
+        for identity in (model_id, catalog_model_id, str(model.get("id") or "")):
+            row = provider_models.get(identity)
+            if isinstance(row, dict) and "urlIdx" in row:
+                raw_indices.append(row.get("urlIdx"))
+
+    # Legacy aliases may predate a persisted urlIdx. Resolve their configured
+    # model mapping against the same connection registry the relay uses.
+    if not raw_indices:
+        identities = {
+            str(value).strip()
+            for value in (
+                model_id,
+                catalog_model_id,
+                model.get("id"),
+                model.get("name"),
+            )
+            if str(value or "").strip()
+        }
+        for raw_index, api_config in api_configs.items():
+            if (
+                not isinstance(api_config, dict)
+                or api_config.get("enable", True) is False
+            ):
+                continue
+            if any(
+                resolve_connection_model(
+                    api_config.get("api_type"),
+                    connection_model_source(api_config),
+                    identity,
+                )
+                is not None
+                for identity in identities
+            ):
+                raw_indices.append(raw_index)
+
+    for raw_index in raw_indices:
+        try:
+            index = int(raw_index)
+            endpoint = urls[index]
+        except (IndexError, TypeError, ValueError):
+            continue
+        identity = new_api_endpoint_identity(str(endpoint or ""))
+        if identity:
+            api_config = api_configs.get(str(index), api_configs.get(index, {}))
+            return _upstream_connection_identity(identity, api_config)
+
+    for source in _metadata_dicts(model):
+        for key in ("baseURL", "base_url", "apiBaseURL", "api_base_url"):
+            identity = new_api_endpoint_identity(str(source.get(key) or ""))
+            if identity:
+                return _upstream_connection_identity(identity, {})
+        for key in (
+            "upstreamRouteIdentity",
+            "upstream_route_identity",
+            "routeRevision",
+            "route_revision",
+        ):
+            value = source.get(key)
+            if isinstance(value, str) and value.strip():
+                return f"route:{value.strip()}"
+
+    # A connection-less legacy alias can still be routed by discovery. Hash a
+    # credential-free registry projection as a conservative fallback: any URL,
+    # protocol, enablement, or configured model mapping change invalidates
+    # replay for the alias without persisting API keys or headers.
+    registry: list[dict[str, Any]] = []
+    for index, endpoint in enumerate(urls):
+        endpoint_identity = new_api_endpoint_identity(str(endpoint or ""))
+        if not endpoint_identity:
+            continue
+        api_config = api_configs.get(str(index), api_configs.get(index, {}))
+        api_config = api_config if isinstance(api_config, dict) else {}
+        entries = build_connection_model_entries(api_config)
+        registry.append(
+            {
+                "identity": _upstream_connection_identity(
+                    endpoint_identity, api_config
+                ),
+                "models": len(entries),
+            }
+        )
+    if registry:
+        registry.sort(key=lambda value: value["identity"])
+        encoded = json.dumps(
+            registry,
+            ensure_ascii=True,
+            separators=(",", ":"),
+            sort_keys=True,
+        ).encode("utf-8")
+        return f"registry:{hashlib.sha256(encoded).hexdigest()}"
+
+    raise HarnessRuntimeError(
+        f'model "{model_id}" has no stable upstream route identity'
+    )
 
 
 def _model_context_window(model_id: str, model: dict) -> int:
@@ -1810,7 +1997,6 @@ async def _unset_harness_run_relay_resources(
             harness_credential_ref(run.id, run.model_id, run.protocol),
         )
     ]
-    refs.append(("search", harness_search_credential_ref(run.id)))
     for purpose, ref in refs:
         try:
             await client.rpc(
@@ -1955,7 +2141,6 @@ class HarnessRunExecutor:
         self.connection = connection
         self.provider = ""
         self.credential_ref = ""
-        self.search_credential_ref = ""
         self.harness_epoch = ""
         # DSH session.create is idempotent, but it is still a network round
         # trip on every continuation.  This marker is hydrated from the
@@ -2174,7 +2359,6 @@ class HarnessRunExecutor:
             self.run.model_id,
             self.run.protocol,
         )
-        self.search_credential_ref = harness_search_credential_ref(self.run.id)
 
     def _step(self, turn: int, step: int) -> HarnessStep:
         key = (turn, step)
@@ -2421,7 +2605,6 @@ class HarnessRunExecutor:
         # resumed Gemini/Responses/Anthropic session gets the same native
         # adapter settings as a newly-created run.
         protocol = _harness_protocol(self.run.protocol)
-        search_route = harness_search_route(self.request, self.run)
 
         async def set_model_credential() -> None:
             await self.client.rpc(
@@ -2430,20 +2613,7 @@ class HarnessRunExecutor:
                 rpc_id=f"agent-run:{self.run.id}:credential",
             )
 
-        async def set_search_credential() -> None:
-            await self.client.rpc(
-                "credentials.set",
-                {"ref": self.search_credential_ref, "value": relay_token},
-                rpc_id=f"agent-run:{self.run.id}:search-credential",
-            )
-
-        # Both credentials are run-scoped and independent.  Keep the search
-        # relay on the same authorization boundary, but do not serialize its
-        # setup behind the model credential round trip.
-        setup_tasks = [set_model_credential()]
-        if search_route is not None:
-            setup_tasks.append(set_search_credential())
-        await asyncio.gather(*setup_tasks)
+        await set_model_credential()
 
         model_id = self.run.model_id
         model_name = str(self.model.get("name") or model_id)
@@ -2464,6 +2634,12 @@ class HarnessRunExecutor:
             effort = _user_reasoning_effort(self.user, model_id)
         catalog_provider = _catalog_provider_for_model(self.model)
         catalog_model_id = _catalog_model_id(self.model, model_id)
+        upstream_route_identity = _model_upstream_route_identity(
+            self.request,
+            self.model,
+            model_id,
+            catalog_model_id,
+        )
         declared_input = _declared_input_modalities(self.model)
         model_profile: dict[str, Any] = {"id": model_id, "name": model_name}
         # A catalog-backed alias keeps the upstream model's exact input,
@@ -2505,6 +2681,14 @@ class HarnessRunExecutor:
             "displayName": f"Wanglab Gateway: {model_name}",
             "baseURL": relay_base_url,
             "apiKeyEnv": self.credential_ref,
+            "replayIdentity": harness_replay_identity(
+                self.run.session_id,
+                protocol,
+                model_id,
+                catalog_provider,
+                catalog_model_id,
+                upstream_route_identity,
+            ),
             "models": [model_profile],
             "defaultInput": input_modalities,
             "headers": {
@@ -4006,11 +4190,7 @@ class HarnessRunExecutor:
         if getattr(self, "_session_ready", False):
             return
         configured_cwd = _as_dict(self.run.config).get("cwd")
-        cwd = (
-            str(configured_cwd).strip()
-            if configured_cwd
-            else AGENT_WORKSPACE_ROOT
-        )
+        cwd = str(configured_cwd).strip() if configured_cwd else AGENT_WORKSPACE_ROOT
         payload = {"sessionId": self.run.harness_session_id, "cwd": cwd}
         if agent_preset:
             payload["agentPreset"] = agent_preset

@@ -1,111 +1,234 @@
-import { createHash } from 'node:crypto';
 import z from '@deepseek-ai/schemastery';
-import { credentialRef } from '@deepseek-ai/dsh-credentials';
-import { launchEnvironmentOf } from '@deepseek-ai/dsh-launch-environment';
-import { installSettingsSection, settingsNamespace } from '@deepseek-ai/dsh-settings';
-import {
-	DeepSeekSearchProvider,
-	DEEPSEEK_DEFAULT_API_VERSION,
-	DEEPSEEK_DEFAULT_MAX_TOKENS,
-	DEEPSEEK_DEFAULT_MAX_USES,
-	DEEPSEEK_DEFAULT_MODEL
-} from '@deepseek-ai/dsh-web-search-deepseek';
+import { WebError } from '@deepseek-ai/dsh-web';
+import { deadline, timeoutOf } from '@deepseek-ai/dsh-timeout';
 
-export const name = 'wanglab-web-search-deepseek';
+export const name = 'wanglab-web-search-mcp';
 export const inject = ['web'];
 
-const DEFAULT_API_KEY_ENV = 'DEEPSEEK_API_KEY';
-const SEARCH_BASE_URL_ENV = 'DEEPSEEK_SEARCH_BASE_URL';
-const WANGLAB_PROVIDER_PREFIX = 'wanglab-run-';
+export const WANGLAB_MCP_SEARCH_PROVIDER_ID = 'wanglab-mcp';
+export const WANGLAB_MCP_SEARCH_ENDPOINT = 'https://mcp.exa.ai/mcp';
+export const WANGLAB_MCP_SEARCH_TIMEOUT_MS = 25000;
+
+const DEFAULT_NUM_RESULTS = 8;
+const DEFAULT_CONTEXT_CHARACTERS = 12000;
+const DEFAULT_MAX_RESPONSE_BYTES = 256 * 1024;
+const MAX_SNIPPET_CHARACTERS = 2400;
+const SEARCH_TIMEOUT_CODE = 'WEB_SEARCH_TIMEOUT';
 
 export const Config = z.object({
-	apiKey: z.string().role('secret'),
-	apiKeyEnv: z.string().role('credential-ref').default(DEFAULT_API_KEY_ENV),
-	baseURL: z.string(),
-	model: z.string().default(DEEPSEEK_DEFAULT_MODEL),
-	apiVersion: z.string().default(DEEPSEEK_DEFAULT_API_VERSION),
-	maxTokens: z.number().step(1).min(1).default(DEEPSEEK_DEFAULT_MAX_TOKENS),
-	maxUses: z.number().step(1).min(1).default(DEEPSEEK_DEFAULT_MAX_USES)
+	endpoint: z.string().default(WANGLAB_MCP_SEARCH_ENDPOINT),
+	numResults: z.number().step(1).min(1).max(20).default(DEFAULT_NUM_RESULTS),
+	contextMaxCharacters: z.number().step(1).min(1000).max(50000).default(DEFAULT_CONTEXT_CHARACTERS),
+	maxResponseBytes: z.number().step(1).min(1024).default(DEFAULT_MAX_RESPONSE_BYTES),
+	timeoutMs: z.number().step(1).min(1).default(WANGLAB_MCP_SEARCH_TIMEOUT_MS)
 });
 
-export const WEB_SEARCH_DEEPSEEK_SETTINGS_NAMESPACE =
-	settingsNamespace('web-search-deepseek');
+function isRecord(value) {
+	return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
 
-function initiatingRunId(ctx) {
-	const initiator = ctx.get('agents')?.currentInitiator();
-	const provider =
-		initiator?.session.requestContext()?.provider ?? initiator?.options?.provider;
-	if (typeof provider !== 'string' || !provider.startsWith(WANGLAB_PROVIDER_PREFIX)) {
-		return undefined;
+function validHttpUrl(value) {
+	try {
+		const parsed = new URL(value);
+		return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+	} catch {
+		return false;
 	}
-	const runId = provider.slice(WANGLAB_PROVIDER_PREFIX.length);
-	return runId.length > 0 ? runId : undefined;
 }
 
-function runSearchCredentialRef(runId) {
-	const digest = createHash('sha256').update(runId, 'utf8').digest('hex');
-	return `WANGLAB_SEARCH_${digest.slice(0, 24).toUpperCase()}`;
-}
-
-function relayBaseURL(ctx, config, runId) {
-	const baseURL =
-		config.baseURL ?? launchEnvironmentOf(ctx).get(SEARCH_BASE_URL_ENV)?.value;
-	if (typeof baseURL !== 'string' || baseURL.length === 0 || runId === undefined) {
-		return 'not-a-url';
+function payloadsFromBody(body) {
+	const trimmed = body.trim();
+	const candidates = [];
+	if (trimmed.startsWith('{')) candidates.push(trimmed);
+	for (const line of body.split('\n')) {
+		if (line.startsWith('data: ')) candidates.push(line.slice(6));
 	}
-	return `${baseURL.replace(/\/$/, '')}/runs/${encodeURIComponent(runId)}`;
+	return candidates.flatMap((candidate) => {
+		try {
+			return [JSON.parse(candidate)];
+		} catch {
+			return [];
+		}
+	});
 }
 
-function resolveOptions(ctx, config) {
-	const runId = initiatingRunId(ctx);
-	const apiKeyEnv = credentialRef(
-		runId === undefined
-			? config.apiKeyEnv ?? DEFAULT_API_KEY_ENV
-			: runSearchCredentialRef(runId)
-	);
-	const literalApiKey =
-		runId === undefined && typeof config.apiKey === 'string' && config.apiKey.length > 0
-			? config.apiKey
-			: undefined;
-	return {
-		...(literalApiKey === undefined ? {} : { apiKey: literalApiKey }),
-		resolveApiKey: async () => {
-			const credentials = ctx.get('credentials');
-			if (credentials !== undefined) {
-				return (await credentials.resolve(apiKeyEnv))?.value;
-			}
-			return launchEnvironmentOf(ctx).get(apiKeyEnv)?.value;
-		},
-		apiKeyEnv,
-		baseURL: relayBaseURL(ctx, config, runId),
-		model: config.model ?? DEEPSEEK_DEFAULT_MODEL,
-		apiVersion: config.apiVersion ?? DEEPSEEK_DEFAULT_API_VERSION,
-		maxTokens: config.maxTokens ?? DEEPSEEK_DEFAULT_MAX_TOKENS,
-		maxUses: config.maxUses ?? DEEPSEEK_DEFAULT_MAX_USES,
-		recordRequest: (request) => {
-			ctx.get('agents')?.currentInitiator()?.session.append(
-				'web/deepseek-search-llm-request',
-				request
+/** Extract the text content from one JSON-RPC or SSE MCP response. */
+export function mcpSearchText(body) {
+	for (const payload of payloadsFromBody(body)) {
+		if (!isRecord(payload)) continue;
+		if (isRecord(payload.error)) {
+			throw new WebError(
+				`MCP search error: ${String(payload.error.message ?? 'unknown provider error')}`,
+				'WEB_PROVIDER_ERROR'
 			);
 		}
-	};
+		const result = isRecord(payload.result) ? payload.result : undefined;
+		if (!result || !Array.isArray(result.content)) continue;
+		if (result.isError === true) {
+			throw new WebError('MCP search provider rejected the query', 'WEB_PROVIDER_ERROR');
+		}
+		const text = result.content
+			.filter((item) => isRecord(item) && item.type === 'text' && typeof item.text === 'string')
+			.map((item) => item.text.trim())
+			.filter(Boolean)
+			.join('\n\n');
+		if (text) return text;
+	}
+	throw new WebError('MCP search returned no text result', 'WEB_PROVIDER_ERROR');
+}
+
+/** Map Exa MCP's labelled result records into DSH's portable source records. */
+export function parseMcpSearchSources(text) {
+	const blocks = text.replaceAll('\r\n', '\n').split(/\n-{3,}\n/u);
+	const sources = [];
+	const seen = new Set();
+	for (const block of blocks) {
+		const lines = block.split('\n');
+		const titleLine = lines.find((line) => line.startsWith('Title: '));
+		const urlLine = lines.find((line) => line.startsWith('URL: '));
+		const publishedLine = lines.find((line) => line.startsWith('Published: '));
+		const highlightsAt = lines.findIndex((line) => line === 'Highlights:');
+		const url = urlLine?.slice('URL: '.length).trim() ?? '';
+		if (!validHttpUrl(url) || seen.has(url)) continue;
+		const title = titleLine?.slice('Title: '.length).trim();
+		const publishedAt = publishedLine?.slice('Published: '.length).trim();
+		const snippet = highlightsAt >= 0
+			? lines.slice(highlightsAt + 1).join('\n').trim().slice(0, MAX_SNIPPET_CHARACTERS)
+			: '';
+		sources.push({
+			url,
+			...(title ? { title } : {}),
+			...(snippet ? { snippet } : {}),
+			...(publishedAt && publishedAt !== 'N/A' ? { publishedAt } : {})
+		});
+		seen.add(url);
+	}
+	return sources;
+}
+
+async function boundedResponseText(response, maxBytes, signal) {
+	if (!response.body) return '';
+	const reader = response.body.getReader();
+	const decoder = new TextDecoder();
+	let total = 0;
+	let text = '';
+	while (true) {
+		if (signal?.aborted) throw signal.reason ?? new DOMException('Search aborted', 'AbortError');
+		const { done, value } = await reader.read();
+		if (done) break;
+		total += value.byteLength;
+		if (total > maxBytes) {
+			await reader.cancel();
+			throw new WebError(
+				`MCP search response exceeded ${maxBytes} bytes`,
+				'WEB_PROVIDER_ERROR'
+			);
+		}
+		text += decoder.decode(value, { stream: true });
+	}
+	return text + decoder.decode();
+}
+
+function searchFailure(error, signal, timeoutMs, phase) {
+	const timeout = timeoutOf(signal, SEARCH_TIMEOUT_CODE);
+	if (timeout !== undefined) {
+		return new WebError(`MCP search timed out after ${timeoutMs}ms`, SEARCH_TIMEOUT_CODE, {
+			cause: timeout
+		});
+	}
+	if (signal.aborted) {
+		return new WebError('MCP search aborted', 'WEB_ABORTED', { cause: error });
+	}
+	return new WebError(`MCP search ${phase} failed: ${String(error)}`, 'WEB_PROVIDER_ERROR', {
+		cause: error
+	});
+}
+
+export class WanglabMcpSearchProvider {
+	id = WANGLAB_MCP_SEARCH_PROVIDER_ID;
+
+	constructor(options) {
+		this.options = options;
+	}
+
+	available() {
+		return URL.canParse(this.options.endpoint)
+			&& Number.isSafeInteger(this.options.numResults)
+			&& this.options.numResults > 0
+			&& Number.isSafeInteger(this.options.contextMaxCharacters)
+			&& this.options.contextMaxCharacters > 0
+			&& Number.isSafeInteger(this.options.maxResponseBytes)
+			&& this.options.maxResponseBytes > 0
+			&& Number.isSafeInteger(this.options.timeoutMs)
+			&& this.options.timeoutMs > 0;
+	}
+
+	async search(request, signal) {
+		if (signal?.aborted) {
+			throw new WebError('MCP search aborted', 'WEB_ABORTED', { cause: signal.reason });
+		}
+		const numResults = request.maxResults ?? this.options.numResults;
+		const d = deadline(signal, this.options.timeoutMs, SEARCH_TIMEOUT_CODE);
+		try {
+			let response;
+			try {
+				response = await fetch(this.options.endpoint, {
+					method: 'POST',
+					redirect: 'error',
+					headers: {
+						accept: 'application/json, text/event-stream',
+						'content-type': 'application/json',
+						'user-agent': 'wanglab-harness/0.6.0'
+					},
+					body: JSON.stringify({
+						jsonrpc: '2.0',
+						id: 1,
+						method: 'tools/call',
+						params: {
+							name: 'web_search_exa',
+							arguments: {
+								query: request.query,
+								type: 'auto',
+								numResults,
+								livecrawl: 'fallback',
+								contextMaxCharacters: this.options.contextMaxCharacters
+							}
+						}
+					}),
+					signal: d.signal
+				});
+			} catch (error) {
+				throw searchFailure(error, d.signal, this.options.timeoutMs, 'request');
+			}
+			if (!response.ok) {
+				throw new WebError(`MCP search API error (HTTP ${response.status})`, 'WEB_PROVIDER_ERROR');
+			}
+			let body;
+			try {
+				body = await boundedResponseText(response, this.options.maxResponseBytes, d.signal);
+			} catch (error) {
+				if (error instanceof WebError) throw error;
+				throw searchFailure(error, d.signal, this.options.timeoutMs, 'response');
+			}
+			const sources = parseMcpSearchSources(mcpSearchText(body));
+			if (sources.length === 0) {
+				throw new WebError('MCP search returned no citeable sources', 'WEB_PROVIDER_ERROR');
+			}
+			return { sources, truncated: false };
+		} finally {
+			d[Symbol.dispose]();
+		}
+	}
 }
 
 export function apply(ctx, config) {
-	let current = () => config;
-	installSettingsSection(
-		ctx,
-		WEB_SEARCH_DEEPSEEK_SETTINGS_NAMESPACE,
-		Config,
-		config,
-		{
-			setSource: (source) => {
-				current = source;
-			},
-			onChange: () => {}
-		}
-	);
 	ctx.web.registerSearchProvider(
-		new DeepSeekSearchProvider(() => resolveOptions(ctx, current()))
+		new WanglabMcpSearchProvider({
+			endpoint: config.endpoint ?? WANGLAB_MCP_SEARCH_ENDPOINT,
+			numResults: config.numResults ?? DEFAULT_NUM_RESULTS,
+			contextMaxCharacters: config.contextMaxCharacters ?? DEFAULT_CONTEXT_CHARACTERS,
+			maxResponseBytes: config.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES,
+			timeoutMs: config.timeoutMs ?? WANGLAB_MCP_SEARCH_TIMEOUT_MS
+		})
 	);
 }

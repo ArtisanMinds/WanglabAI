@@ -8,18 +8,10 @@
   config:
     default: standard
 
-# The production candidate serves immutable DSH assets.  HMR is only useful
+# The production candidate serves immutable DSH assets. HMR is only useful
 # for a local source watcher and otherwise polls a route that the authenticated
-# WangH surface deliberately does not expose.  Message feedback is not part of
-# the Wanglab conversation contract; disabling both faces also removes the
-# orphaned "Annotating" controls and their storage RPCs.
+# WangH surface deliberately does not expose.
 - id: client-hmr
-  disabled: true
-
-- id: message-feedback
-  disabled: true
-
-- id: ui-message-feedback
   disabled: true
 
 # DSH owns title generation.  The first-prompt provider runs asynchronously
@@ -49,10 +41,22 @@
   name: '@deepseek-ai/dsh-subprocess-local'
   disabled: !!js process.env.WANGLAB_ROLE === 'dsh-worker'
 
-- id: web-search-deepseek
-  name: '@deepseek-ai/dsh-web-search-deepseek'
+- id: web
   config:
-    apiKeyEnv: DEEPSEEK_API_KEY
+    searchProvider: wanglab-mcp
+
+# DSH's model adapters own only the provider protocol and tool-call wire shape.
+# The web tool itself runs through the configured neutral provider below. A
+# second hosted-search LLM call multiplies latency, cost, and upstream search
+# calls, and can outlive the tool's 60-second execution budget.
+- id: web-search-deepseek
+  disabled: true
+
+- insert:
+    - id: wanglab-web-search-mcp
+      name: '/opt/wangh/wanglab-search-provider.mjs'
+      config:
+        timeoutMs: 25000
 
 - id: web-runtime
   config:

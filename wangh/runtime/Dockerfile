@@ -65,6 +65,7 @@ RUN ln -s /opt/dsh-runtime/lib/bin.js /usr/local/bin/dsh \
     && chmod 0755 /opt/dsh-runtime/lib/bin.js
 
 COPY wangh/runtime/gateway.py ./
+COPY wangh/runtime/wanglab-search-provider.mjs ./
 COPY wangh/runtime/wanglab.patch.yml ./wanglab.patch.yml
 COPY wangh/runtime/entrypoint.sh /app/entrypoint.sh
 COPY wangh/runtime/prepare-dsh-modules.sh /opt/wangh/prepare-dsh-modules.sh

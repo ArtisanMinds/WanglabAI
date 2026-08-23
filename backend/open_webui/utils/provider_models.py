@@ -27,9 +27,45 @@ def _split_model_name(text: str) -> str:
     return _clean_part(text.split(",", 1)[0])
 
 
-def _provider_family(display_name: str) -> str:
-    text = _clean_part(display_name)
-    return text.split()[0].lower() if text else ""
+_CATALOG_PROVIDER_ALIASES = {
+    "anthropic": "anthropic",
+    "claude": "anthropic",
+    "deepseek": "deepseek",
+    "deepseek-ai": "deepseek",
+    "deepseek-official": "deepseek",
+    "gemini": "google",
+    "google": "google",
+    "gpt": "openai",
+    "chatgpt": "openai",
+    "openai": "openai",
+    "grok": "xai",
+    "xai": "xai",
+}
+
+_KNOWN_PROVIDER_FAMILIES = frozenset(_CATALOG_PROVIDER_ALIASES.values()) | {
+    "mistral",
+    "qwen-token-plan",
+    "qwen-token-plan-cn",
+    "moonshotai",
+    "minimax",
+    "zai",
+}
+
+
+def _catalog_provider(value: Any) -> str:
+    text = _clean_part(value).lower().replace("_", "-")
+    return _CATALOG_PROVIDER_ALIASES.get(text, text)
+
+
+def _legacy_provider_family(provider: str) -> str:
+    """Return only the family proven by a legacy connection protocol."""
+
+    return {
+        "anthropic": "anthropic",
+        "anthropic-messages": "anthropic",
+        "gemini": "google",
+        "google-generative-ai": "google",
+    }.get(provider, "")
 
 
 def _build_structured_entry(
@@ -44,10 +80,16 @@ def _build_structured_entry(
     """
 
     model_name = _split_model_name(_clean_part(raw.get("id") or raw.get("model")))
-    display_name = _clean_part(
-        raw.get("name") or raw.get("display_name") or model_name
+    display_name = _clean_part(raw.get("name") or raw.get("display_name") or model_name)
+    catalog_provider = _catalog_provider(
+        raw.get("catalogProvider") or raw.get("catalog_provider")
     )
     family = _clean_part(raw.get("family") or raw.get("provider_family"))
+    family = _catalog_provider(family) if family else ""
+    if family not in _KNOWN_PROVIDER_FAMILIES:
+        family = ""
+    if not family:
+        family = catalog_provider
     if not model_name or not display_name:
         return None
     return {
@@ -58,8 +100,14 @@ def _build_structured_entry(
         # provider identity used on the wire.
         "id": display_name,
         "name": display_name,
-        "provider_family": family or _provider_family(display_name),
+        "provider_family": family,
         "model": model_name,
+        **{
+            key: raw[key]
+            for key in ("protocol", "api")
+            if raw.get(key) not in (None, "")
+        },
+        **({"catalogProvider": catalog_provider} if catalog_provider else {}),
     }
 
 
@@ -78,7 +126,7 @@ def _build_response_entry(parts: list[str]) -> Optional[dict[str, Any]]:
         "display_name": display_name,
         "id": display_name,
         "name": display_name,
-        "provider_family": _provider_family(display_name),
+        "provider_family": "",
         "model": model_name,
     }
 
@@ -89,8 +137,6 @@ def _build_anthropic_entry(parts: list[str]) -> Optional[dict[str, Any]]:
 
     display_name = _clean_part(parts[0])
     model_name = _split_model_name(parts[1])
-    family = _provider_family(display_name)
-
     if not display_name or not model_name:
         return None
 
@@ -99,7 +145,7 @@ def _build_anthropic_entry(parts: list[str]) -> Optional[dict[str, Any]]:
         "display_name": display_name,
         "id": display_name,
         "name": display_name,
-        "provider_family": family,
+        "provider_family": "anthropic",
         "model": model_name,
     }
 
@@ -119,7 +165,7 @@ def _build_gemini_entry(parts: list[str]) -> Optional[dict[str, Any]]:
         "display_name": display_name,
         "id": display_name,
         "name": display_name,
-        "provider_family": _provider_family(display_name),
+        "provider_family": "google",
         "model": model_name,
     }
 
@@ -141,13 +187,15 @@ def _build_mix_think_entry(parts: list[str]) -> Optional[dict[str, Any]]:
         "display_name": display_name,
         "id": display_name,
         "name": display_name,
-        "provider_family": _provider_family(display_name),
+        "provider_family": "",
         "instant_model": instant_model,
         "think_model": think_model,
     }
 
 
-def parse_connection_model_entry(api_type: Optional[str], raw: Any) -> Optional[dict[str, Any]]:
+def parse_connection_model_entry(
+    api_type: Optional[str], raw: Any
+) -> Optional[dict[str, Any]]:
     provider = _clean_part(api_type).lower()
     if isinstance(raw, dict):
         return _build_structured_entry(provider, raw)
@@ -181,7 +229,7 @@ def parse_connection_model_entry(api_type: Optional[str], raw: Any) -> Optional[
         "display_name": display_name,
         "id": display_name,
         "name": display_name,
-        "provider_family": _provider_family(display_name),
+        "provider_family": _legacy_provider_family(provider),
         "model": model_name,
     }
 

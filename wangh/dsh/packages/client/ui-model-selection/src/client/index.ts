@@ -2,8 +2,8 @@
  * Model selection plugin, browser half — TWO entries over ONE per-session
  * directory owned by ModelDirectoryResolver (`ctx.modelDirectories`). The /model popupSelect
  * contribution and the composer's named `conversation.input.model` seat both
- * load the host catalog (`llm.models`) and session state (`session.models`)
- * in parallel, then submit through `session.selectModel` via the same directory instance,
+ * read the session's provider-grouped directory from one cached `session.models`
+ * request, then submit through `session.selectModel` via the same directory instance,
  * so the host-reported current selection is the single fact both surfaces echo
  * — a switch made in either entry is what the other shows next. Failures
  * ride each entry's own retry surface (popup shell error/retry; seat menu

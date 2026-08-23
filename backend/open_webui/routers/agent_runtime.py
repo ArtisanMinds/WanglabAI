@@ -14,7 +14,11 @@ from fastapi import APIRouter, Header, HTTPException, Query, Request, status
 from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, ConfigDict, Field, StrictStr
 
-from open_webui.env import AGENT_RUNTIME_LEASE_MS, AGENT_RUNTIME_MAX_ATTEMPTS
+from open_webui.env import (
+    AGENT_MAX_CONCURRENT_RUNS_PER_USER,
+    AGENT_RUNTIME_LEASE_MS,
+    AGENT_RUNTIME_MAX_ATTEMPTS,
+)
 from open_webui.models.agents import ACTIVE_RUN_STATUSES, AgentLeaseLost, Agents
 from open_webui.models.users import Users
 from open_webui.utils.agent_runtime import (
@@ -223,7 +227,9 @@ async def resolve_executor_route(
         )
     user = await asyncio.to_thread(Users.get_user_by_id, run.user_id)
     if user is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="User not found"
+        )
     session = Agents.get_session(run.session_id, user_id=run.user_id)
     if session is None or session.harness_session_id != run.harness_session_id:
         raise HTTPException(
@@ -233,8 +239,12 @@ async def resolve_executor_route(
 
     connection = connection_for_run(request, user, run)
     await ensure_agent_terminal_policy(connection)
-    config = connection.get("config") if isinstance(connection.get("config"), dict) else {}
-    policy_id = str(config.get("agent_policy_id") or AGENT_TERMINAL_POLICY_ID or "default")
+    config = (
+        connection.get("config") if isinstance(connection.get("config"), dict) else {}
+    )
+    policy_id = str(
+        config.get("agent_policy_id") or AGENT_TERMINAL_POLICY_ID or "default"
+    )
     run_config = run.config if isinstance(run.config, dict) else {}
     context_id = str(run_config.get("terminal_context_id") or "default")
     direct_route = await resolve_agent_runtime_route(
@@ -288,10 +298,7 @@ async def execute_harness_tool(
             status_code=status.HTTP_404_NOT_FOUND, detail="Agent run not found"
         )
     session = Agents.get_session(run.session_id, user_id=run.user_id)
-    if (
-        session is None
-        or session.harness_session_id != run.harness_session_id
-    ):
+    if session is None or session.harness_session_id != run.harness_session_id:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Tool session does not match the Agent run",
@@ -545,6 +552,7 @@ async def claim_run(
         form_data.worker_id,
         form_data.lease_ms,
         AGENT_RUNTIME_MAX_ATTEMPTS,
+        AGENT_MAX_CONCURRENT_RUNS_PER_USER,
     )
     if run is None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT)

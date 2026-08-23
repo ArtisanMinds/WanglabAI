@@ -103,30 +103,85 @@ def _run(session: Session, *, user_id: str, chat_id: str, message_id: str):
     return run
 
 
-def test_claims_are_serial_per_user_and_parallel_across_users():
+def test_claims_enforce_per_user_limit_and_keep_users_independent():
     engine = _database()
     with Session(engine, expire_on_commit=False) as session:
-        session.add_all(
-            [
-                _chat("chat-a", "user-a"),
-                _chat("chat-b", "user-a"),
-                _chat("chat-c", "user-b"),
-            ]
-        )
+        user_a_chats = [f"chat-a-{index}" for index in range(5)]
+        session.add_all([_chat(chat_id, "user-a") for chat_id in user_a_chats])
+        session.add(_chat("chat-b", "user-b"))
         session.commit()
-        run_a = _run(session, user_id="user-a", chat_id="chat-a", message_id="msg-a")
-        run_b = _run(session, user_id="user-a", chat_id="chat-b", message_id="msg-b")
-        run_c = _run(session, user_id="user-b", chat_id="chat-c", message_id="msg-c")
+        user_a_runs = [
+            _run(
+                session,
+                user_id="user-a",
+                chat_id=chat_id,
+                message_id=f"msg-a-{index}",
+            )
+            for index, chat_id in enumerate(user_a_chats)
+        ]
+        user_b_run = _run(
+            session,
+            user_id="user-b",
+            chat_id="chat-b",
+            message_id="msg-b",
+        )
 
-        assert Agents.claim_run(run_a.id, "worker-a", 90_000, db=session)
+        claimed = [
+            Agents.claim_run(
+                run.id,
+                f"worker-a-{index}",
+                90_000,
+                max_concurrent_runs=4,
+                db=session,
+            )
+            for index, run in enumerate(user_a_runs[:4])
+        ]
+        assert all(claimed)
+
+        first = claimed[0]
+        retried = Agents.claim_run(
+            user_a_runs[0].id,
+            "worker-a-0",
+            90_000,
+            max_concurrent_runs=4,
+            db=session,
+        )
+        assert retried is not None
+        assert retried.lease_generation == first.lease_generation
+        assert retried.lease_expires_at == first.lease_expires_at
+        assert retried.config["attempt_count"] == first.config["attempt_count"] == 1
+
         executing = Agents.get_executing_run_for_user("user-a", db=session)
-        assert executing is not None and executing.id == run_a.id
+        assert executing is not None and executing.id in {
+            run.id for run in user_a_runs[:4]
+        }
         assert Agents.get_executing_run_for_user("missing", db=session) is None
-        assert Agents.claim_run(run_b.id, "worker-b", 90_000, db=session) is None
-        assert Agents.claim_run(run_c.id, "worker-c", 90_000, db=session)
+        assert (
+            Agents.claim_run(
+                user_a_runs[4].id,
+                "worker-a-4",
+                90_000,
+                max_concurrent_runs=4,
+                db=session,
+            )
+            is None
+        )
+        assert Agents.claim_run(
+            user_b_run.id,
+            "worker-b",
+            90_000,
+            max_concurrent_runs=4,
+            db=session,
+        )
 
-        Agents.finish_run(run_a.id, "completed", db=session)
-        assert Agents.claim_run(run_b.id, "worker-b", 90_000, db=session)
+        Agents.finish_run(user_a_runs[0].id, "completed", db=session)
+        assert Agents.claim_run(
+            user_a_runs[4].id,
+            "worker-a-4",
+            90_000,
+            max_concurrent_runs=4,
+            db=session,
+        )
 
 
 def test_pending_new_api_usage_is_discoverable_after_restart():
@@ -167,25 +222,48 @@ def test_pending_new_api_usage_is_discoverable_after_restart():
         assert recovered_run.id == run.id
 
 
-def test_sqlite_concurrent_claims_allow_one_active_run_per_user(tmp_path):
+def test_sqlite_concurrent_claims_atomically_enforce_per_user_limit(tmp_path):
     engine = _concurrent_database(tmp_path / "agent-claims.db")
     with Session(engine, expire_on_commit=False) as session:
-        session.add_all([_chat("chat-a", "user-a"), _chat("chat-b", "user-a")])
+        user_a_chats = [f"chat-a-{index}" for index in range(5)]
+        session.add_all([_chat(chat_id, "user-a") for chat_id in user_a_chats])
+        session.add(_chat("chat-b", "user-b"))
         session.commit()
-        run_a = _run(session, user_id="user-a", chat_id="chat-a", message_id="msg-a")
-        run_b = _run(session, user_id="user-a", chat_id="chat-b", message_id="msg-b")
+        user_a_runs = [
+            _run(
+                session,
+                user_id="user-a",
+                chat_id=chat_id,
+                message_id=f"msg-a-{index}",
+            )
+            for index, chat_id in enumerate(user_a_chats)
+        ]
+        user_b_run = _run(
+            session,
+            user_id="user-b",
+            chat_id="chat-b",
+            message_id="msg-b",
+        )
 
     def claim(item):
         run_id, owner = item
         with Session(engine, expire_on_commit=False) as session:
-            return Agents.claim_run(run_id, owner, 90_000, db=session)
+            return Agents.claim_run(
+                run_id,
+                owner,
+                90_000,
+                max_concurrent_runs=4,
+                db=session,
+            )
 
-    with ThreadPoolExecutor(max_workers=2) as executor:
-        claims = list(
-            executor.map(claim, [(run_a.id, "worker-a"), (run_b.id, "worker-b")])
-        )
+    claims_to_make = [
+        (run.id, f"worker-a-{index}") for index, run in enumerate(user_a_runs)
+    ] + [(user_b_run.id, "worker-b")]
+    with ThreadPoolExecutor(max_workers=len(claims_to_make)) as executor:
+        claims = list(executor.map(claim, claims_to_make))
 
-    assert sum(item is not None for item in claims) == 1
+    assert sum(item is not None for item in claims[:5]) == 4
+    assert claims[5] is not None
 
 
 def test_recovery_requeues_before_tools_but_interrupts_unfinished_tool_calls():
@@ -407,10 +485,7 @@ def test_unmaterialized_dsh_drafts_are_reaped_but_api_sessions_are_preserved():
         session.get(AgentSession, api_session.id).updated_at = 1
         session.commit()
 
-        assert (
-            Agents.delete_expired_draft_sessions(before_ms=2, db=session)
-            == 1
-        )
+        assert Agents.delete_expired_draft_sessions(before_ms=2, db=session) == 1
         assert session.get(AgentSession, stale.id) is None
         assert session.get(AgentSession, api_session.id) is not None
 
@@ -437,16 +512,22 @@ def test_draft_session_compensation_is_tenant_scoped_and_only_unbound():
             workspace_id=workspace.id,
             db=session,
         )
-        assert Agents.delete_draft_session(
-            draft.harness_session_id,
-            user_id="other-user",
-            db=session,
-        ) is False
-        assert Agents.delete_draft_session(
-            draft.harness_session_id,
-            user_id="user-compensation",
-            db=session,
-        ) is True
+        assert (
+            Agents.delete_draft_session(
+                draft.harness_session_id,
+                user_id="other-user",
+                db=session,
+            )
+            is False
+        )
+        assert (
+            Agents.delete_draft_session(
+                draft.harness_session_id,
+                user_id="user-compensation",
+                db=session,
+            )
+            is True
+        )
         assert session.get(AgentSession, draft.id) is None
 
 
@@ -987,9 +1068,7 @@ def test_expire_run_lease_hands_owned_run_to_recovery():
             claimed.lease_generation,
             db=session,
         )
-        recovered_ids, _cursor, _has_more = Agents.recover_expired_runs(
-            3, db=session
-        )
+        recovered_ids, _cursor, _has_more = Agents.recover_expired_runs(3, db=session)
         assert recovered_ids == [run.id]
         recovered = Agents.get_run(run.id, db=session)
         assert recovered is not None and recovered.status == "queued"
@@ -1526,10 +1605,8 @@ def test_active_provider_job_resource_holds_are_paginated_and_workspace_scoped()
             limit=1, db=session
         )
         assert has_more is True and cursor == first[0]["hold_id"]
-        second, next_cursor, has_more = (
-            Agents.list_active_provider_job_resource_holds(
-                cursor=cursor, limit=1, db=session
-            )
+        second, next_cursor, has_more = Agents.list_active_provider_job_resource_holds(
+            cursor=cursor, limit=1, db=session
         )
 
         assert has_more is False and next_cursor is None

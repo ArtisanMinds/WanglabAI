@@ -50,7 +50,7 @@ import type {
 import type { AttachmentStore } from '@deepseek-ai/dsh-attachment'
 import { idleWatchdog, timeoutOf } from '@deepseek-ai/dsh-timeout'
 import type { ResolvedPiAiProviderProfile } from './config.ts'
-import { toPiContext } from './context.ts'
+import { normalizePiContext, toPiContext } from './context.ts'
 import { toStreamChunks } from './stream.ts'
 
 /** One resolution's frozen view: the profiles and the collection built from them. */
@@ -320,9 +320,18 @@ export class PiAiAdapter extends LlmAdapter {
       const onReplayDegrade = (reason: string): void => {
         this.config.onReplayDegrade?.({ provider: options.provider, model: options.model, reason })
       }
-      const context = attachments === undefined
-        ? toPiContext(options, undefined, onReplayDegrade)
-        : await toPiContext(options, attachments, onReplayDegrade, profile.maxRequestImageBytes)
+      const replayTarget = profile.replayIdentity === undefined
+        ? undefined
+        : {
+          replayIdentity: profile.replayIdentity,
+          api: model.api,
+          provider: options.provider,
+          model: options.model,
+        }
+      const convertedContext = attachments === undefined
+        ? toPiContext(options, undefined, onReplayDegrade, undefined, replayTarget)
+        : await toPiContext(options, attachments, onReplayDegrade, profile.maxRequestImageBytes, replayTarget)
+      const context = normalizePiContext(convertedContext, model.api)
       const events = snapshot.models.streamSimple(model, context, {
         ...profileOptions(profile, reasoning, apiKey),
         ...options.temperature === undefined ? {} : { temperature: options.temperature },
@@ -333,7 +342,7 @@ export class PiAiAdapter extends LlmAdapter {
         // Harness-owned and therefore win collisions.
         headers: requestHeaders(profile.headers, options.purpose),
       })
-      const iterator = toStreamChunks(events, model.contextWindow)[Symbol.asyncIterator]()
+      const iterator = toStreamChunks(events, model.contextWindow, profile.replayIdentity)[Symbol.asyncIterator]()
       let exhausted = false
       try {
         while (true) {

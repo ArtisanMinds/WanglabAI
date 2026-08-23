@@ -464,6 +464,23 @@ describe('WebSearchCardController', () => {
     })
   })
 
+  it('does not re-read an unchanged credential reference for unrelated settings updates', async () => {
+    const host = stubSettingsScope<WebSearchSettings>()
+    const credentials = credentialsApi(true)
+    new WebSearchCardController(host.scope, credentials.api)
+    await vi.waitFor(() => { expect(credentials.describe).toHaveBeenCalledTimes(1) })
+
+    host.publish({
+      status: 'ready',
+      writable: true,
+      value: { apiKeyEnv: 'DEEPSEEK_API_KEY', baseURL: 'https://search.test/v1' },
+      user: {},
+    })
+    await Promise.resolve()
+
+    expect(credentials.describe).toHaveBeenCalledTimes(1)
+  })
+
   it('addresses the reference the tab declares rather than the default', async () => {
     const host = stubSettingsScope<WebSearchSettings>()
     const credentials = credentialsApi(false)

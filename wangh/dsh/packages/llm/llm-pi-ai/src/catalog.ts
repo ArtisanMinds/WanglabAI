@@ -872,12 +872,12 @@ export function resolveRouteModels(request: RouteCatalogRequest): RouteCatalog {
     const base = defaults.get(catalogModelId)
     const api = request.api ?? base?.api ?? routeApi
     if (api === undefined) {
-        invalid(provider, `model "${entry.id}" needs an api; installed catalog route "${catalogRoute}" does not describe it, so set the`
-          + ' route\'s api to the wire protocol its endpoint speaks')
+      invalid(provider, `model "${entry.id}" needs an api; installed catalog route "${catalogRoute}" does not describe it, so set the`
+        + ' route\'s api to the wire protocol its endpoint speaks')
     }
     const baseUrl = request.baseURL ?? base?.baseUrl ?? providerBaseUrl
     if (baseUrl === undefined) {
-        invalid(provider, `model "${entry.id}" needs a baseURL; installed catalog route "${catalogRoute}" does not describe this route`)
+      invalid(provider, `model "${entry.id}" needs a baseURL; installed catalog route "${catalogRoute}" does not describe this route`)
     }
     // Capacities fall back to the route's own defaults, so a model listing that
     // discloses nothing but ids still yields a serviceable route. The fallback

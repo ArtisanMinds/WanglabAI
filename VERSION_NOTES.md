@@ -1,5 +1,105 @@
 # 更新日志
 
+## [0.6.0-rc.7] - 2026.08.23
+
+RC.7 修正候选环境中仍会把模型名称、连接协议、推理能力与搜索结果解析器混为一体
+的问题。模型目录和运行时统一采用 DSH 官方 `llm-pi-ai` profile；DeepSeek 固定使用
+OpenAI Chat Completions，Claude、GPT/Grok 与 Gemini 保持各自原生协议。联网搜索
+由各协议编码同一个标准函数工具，实际执行统一交给中立检索 provider，不再启动第二个
+LLM 请求，也不再用另一个模型家族的 parser 猜测响应。本版本只新增不可变候选镜像并部署到
+`127.0.0.1:9876`，保留 `v0.6.0-rc.6` 及生产 `3001 / wanglabai:0.5.10`。
+
+### Added
+
+- 新增官方 DSH/pi-ai provider profile 投影：route 使用 `catalogProvider`、`api`、
+  `baseURL`、`apiKeyEnv`，model 使用 `id` 与 `catalogModelId`；模型能力、上下文、
+  modalities、reasoning effort 和兼容开关由安装的 DSH catalog 继承
+- 新增 `wanglab-mcp` 中立搜索 provider；Chat Completions、Responses、Messages 与
+  Gemini 仍由各自 DSH adapter 编码标准 `web_search` 函数调用，实际搜索只执行一次
+  MCP 请求，不产生辅助模型 token 与额外计费
+- 中立搜索对响应大小、URL、25 秒 deadline、调用方取消、引用来源和错误类型执行
+  有界校验，分别返回 `WEB_PROVIDER_ERROR`、`WEB_SEARCH_TIMEOUT` 与 `WEB_ABORTED`
+- 新增候选数据库幂等迁移，把历史 Anthropic 连接中混入的 DeepSeek 行移动到
+  OpenAI Chat Completions 连接，并为可由原生模型 id 唯一验证的旧行补上
+  `catalogProvider`、`provider_family` 与原生 `protocol`；管理员别名、标签和
+  未知模型不会参与推断，`urlIdx` 保持不变
+- 新增每用户顶层 AgentRun 原子并发上限，默认 `4`；与 DSH background job、UI
+  Terminal PTY 和模型 Shell/Terminal 工具的并发额度独立
+- 新增跨 Run 稳定的私有 `replayIdentity`；它绑定持久会话、原生协议、公开／目录
+  模型及无凭据上游连接指纹，不参与路由、授权、凭据、计费或工具权限
+
+### Changed
+
+- DeepSeek catalog route 固定为 `openai-completions`；Claude 使用
+  `anthropic-messages`，GPT/Grok 使用 `openai-responses`，Gemini 使用
+  `google-generative-ai`。WangH relay 不再把 DeepSeek 请求伪装成 Messages
+- `session.models` 一次返回当前选择和完整授权目录；新对话不再额外请求
+  `llm.models`，管理员启用且当前用户有权访问的模型仍是唯一目录来源
+- 空白对话在管理员模型目录仍异步加载时即可启动 DSH；只有已完整识别为纯生图的
+  模型选择才进入 Drawing，普通聊天不再等待第二次目录请求后重新拼接界面
+- 管理员创建、导入、同步、开关、编辑、授权或删除模型后立即失效组合目录和 DSH
+  Worker 同步快照；普通模型切换继续读取 worker 级热目录，不按对话重复探测 provider
+- WangH 嵌入式模型目录不再响应共享 Worker 中其他 Run 的 `llm-pi-ai` 路由广播；
+  独立 DSH 保留实时失效，嵌入式会话在重连和显式加载时刷新
+- 每次 Prompt 只写入当前模型路由的 run credential；删除已禁用 hosted-search 路径
+  遗留的额外 credential 写入和清理 RPC
+- reasoning 未显式选择时继续省略，不生成 `default` 或随机值；用户明确选择后按
+  用户和模型持久化，实际可选等级和默认值由 DSH catalog adapter 决定
+- 单用户最多同时占用四个有效顶层 Run lease；同一 Run、同一 owner 的重试保持
+  幂等，不增加 attempt 或 lease generation，不同用户之间不互相占用额度
+- DSH 文档图生成器识别 `@wanglab-ai/wangh-*` overlay 包，生成目录和双语文档不再
+  遗漏 `wangh-system-prompt`
+
+### Removed
+
+- 全面删除 Annotating/message-feedback capability：移除 host package、浏览器 UI、
+  RPC/action、composition、测试快照、文档目录、依赖和生成清单，不保留空按钮或
+  隐藏入口
+- 删除候选环境固定搜索模型和 DeepSeek 专用全局搜索默认值；不同会话不会再共享
+  可变的搜索 model/provider 状态
+- 删除模型选择器的重复目录请求和只投影 current model 的临时兼容逻辑
+
+### Fixed
+
+- 修复 Claude 搜索返回 `Hosted Anthropic Messages search returned no
+  web_search_tool_result block`、GPT 搜索等待超时，以及 Responses/Gemini 结果被
+  DeepSeek 专用 `web_search_results` parser 拒绝的问题
+- 修复 Anthropic Messages 兼容网关只保留相邻两条 user 消息中的最后一条，导致
+  Claude 看见运行上下文却看不见用户任务的问题；仅 Messages 协议在序列化时合并
+  相邻 user 内容，其他三种协议的历史保持不变
+- 修复同一会话进入下一 AgentRun 后，Gemini 原生思考／工具签名因 run-scoped
+  provider 变化而丢失的问题；有稳定身份时写 replay v3，旧 v2 保持兼容，身份、
+  API 或模型不匹配时降级为 `dsh-foreign` 并删除签名
+- 修复历史 New API 连接把 DeepSeek 和 Claude 放在同一个 `api_type=anthropic`
+  slot 后，DeepSeek 仍错误发送 Messages 请求的问题
+- 修复模型切换时重复拉取目录、先渲染 OpenAI 占位图标再卸载并重建 DSH、以及空
+  目录把聊天错误留在 unresolved 状态造成的明显卡顿
+- 修复管理员保存模型后 DSH 选择器最多继续显示 30 秒旧目录的问题
+- 修复 DSH overlay 文档生成把 WangH 私有包误判为第三方依赖，导致清理
+  Annotating 后文档生成和 README 配对门禁失败的问题
+- 修复硬编码单用户并发 `1` 使第二个正常对话被拒绝的问题；SQLite 使用
+  `BEGIN IMMEDIATE`，PostgreSQL 使用用户 Workspace 行锁，确保第 5 个并发 Run
+  才被原子拒绝
+
+### Runtime And Verification
+
+- DSH 继续由四个常驻热 Worker 共享多用户 Session；登录、模型切换和空白对话不
+  创建每用户 DSH 进程
+- executor 仍按用户、按需创建并在多个对话间复用；会话 cwd 由服务端派生。关闭
+  Terminal 只释放对应 PTY，executor 在无 PTY/任务后按 30 分钟空闲策略回收
+- Workspace drawer、目录读取、Terminal 创建、WebSocket/xterm、真实 PTY 命令与
+  workspace cwd、显式关闭及 `DELETE 204` 已通过浏览器链路验证；仅打开空白页不会新增 chat 记录
+- 发布验证覆盖后端协议/目录/搜索/并发、DSH provider/web/tool、文档生成与双语
+  配对、前端聚焦单测和 production build；生产容器、数据卷与端口不参与候选滚动
+- 本次候选运行镜像为 `wanglabai:0.6.0-rc.7-20260823-214537`，digest 为
+  `sha256:dc8de2a8c1a933b40c4b27f244268eb9531f4619c9b874281efd8f009a858310`；
+  WebUI 与 4 个 DSH worker 均为 `healthy`，只绑定 `127.0.0.1:9876`。实际 smoke
+  覆盖 DeepSeek Chat Completions、Claude Messages、GPT/Grok Responses、Gemini
+  Generative AI 四种协议及四路 `web_search`，均完成且无 `AgentRun` 错误；模型
+  选择、管理员头像、用户级 reasoning 记忆、Workspace 200、Terminal 200/204
+  和空白 draft 不入 chat 列表均已通过 API 链路复核。宿主未安装 `Xvfb`，因此
+  Cypress 浏览器脚本在启动阶段退出，未将该脚本结果计入通过项。
+
 ## [0.6.0-rc.6] - 2026.08.22
 
 RC.6 把 WanglabHarness 从协议和界面拼接收敛为明确的运行时契约：模型请求与联网

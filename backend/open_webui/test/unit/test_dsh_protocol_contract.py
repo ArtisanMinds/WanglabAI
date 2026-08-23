@@ -53,11 +53,20 @@ def test_protocol_selection_reads_nested_model_metadata():
     )
 
 
-def test_connection_protocol_wins_over_model_family_or_catalog_identity():
+def test_deepseek_catalog_identity_uses_official_chat_completions_adapter():
     assert (
         protocol_for_model({"provider_family": "deepseek", "api_type": "anthropic"})
-        == "anthropic-messages"
+        == "openai-completions"
     )
+    assert (
+        protocol_for_model(
+            {"catalogProvider": "deepseek-official", "api_type": "responses"}
+        )
+        == "openai-completions"
+    )
+
+
+def test_connection_protocol_still_owns_non_deepseek_models():
     assert (
         protocol_for_model({"provider_family": "chatgpt", "api_type": "openai"})
         == "openai-completions"

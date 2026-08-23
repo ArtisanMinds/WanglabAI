@@ -50,6 +50,7 @@ def _catalog(monkeypatch, rows):
 @pytest.mark.parametrize(
     ("family", "api_type", "expected"),
     [
+        ("deepseek", "openai", "deepseek"),
         ("deepseek", "anthropic", "deepseek"),
         ("claude", "anthropic", "anthropic"),
         ("openai", "responses", "openai"),
@@ -65,18 +66,20 @@ def test_hosted_search_family_requires_matching_model_and_protocol(
     assert harness_runtime.hosted_search_family_for_model(model) == expected
 
 
-def test_deepseek_is_not_treated_as_claude_only_because_the_wire_is_messages():
-    model = {"provider_family": "deepseek", "api_type": "anthropic"}
+def test_deepseek_family_forces_chat_completions_despite_legacy_connection_label():
+    model = {"provider_family": "deepseek", "api_type": "openai"}
 
     assert harness_runtime.hosted_search_family_for_model(model) == "deepseek"
-    assert harness_runtime.hosted_search_family_for_model(model) != "anthropic"
+    legacy = {"provider_family": "deepseek", "api_type": "anthropic"}
+    assert harness_runtime.protocol_for_model(legacy) == "openai-completions"
+    assert harness_runtime.hosted_search_family_for_model(legacy) == "deepseek"
 
 
 @pytest.mark.parametrize(
     ("family", "protocol", "expected_family"),
     [
         ("claude", "anthropic-messages", "anthropic"),
-        ("deepseek", "anthropic-messages", "deepseek"),
+        ("deepseek", "openai-completions", "deepseek"),
         ("openai", "openai-responses", "openai"),
         ("grok", "openai-responses", "xai"),
         ("gemini", "google-generative-ai", "google"),
@@ -175,11 +178,13 @@ async def test_search_relay_rejects_signed_family_mismatching_authorized_model(
     monkeypatch.setattr(
         agents_router.Agents,
         "get_run",
-        lambda run_id, user_id: run
-        if (run_id, user_id) == (run.id, "user-search")
-        else None,
+        lambda run_id, user_id: (
+            run if (run_id, user_id) == (run.id, "user-search") else None
+        ),
     )
-    monkeypatch.setattr(agents_router, "ensure_nonnegative_credit", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        agents_router, "ensure_nonnegative_credit", lambda *_args, **_kwargs: None
+    )
     monkeypatch.setattr(
         agents_router,
         "load_agent_run_payload",
@@ -243,7 +248,9 @@ async def test_search_relay_prefers_exact_admin_id_over_catalog_alias(monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_search_relay_resolves_catalog_model_id_to_admin_display_alias(monkeypatch):
+async def test_search_relay_resolves_catalog_model_id_to_admin_display_alias(
+    monkeypatch,
+):
     request = _request()
     alias = {
         "id": "Deepseek v4 flash",
@@ -386,7 +393,9 @@ async def test_anthropic_upstream_maps_display_alias_through_model_ids(monkeypat
 
 
 @pytest.mark.asyncio
-async def test_anthropic_upstream_recovers_missing_discovery_row_from_config(monkeypatch):
+async def test_anthropic_upstream_recovers_missing_discovery_row_from_config(
+    monkeypatch,
+):
     _disable_model_db(monkeypatch)
     model = {
         "id": "Deepseek v4 flash",
@@ -474,12 +483,14 @@ async def test_native_relays_resolve_admin_alias_without_discovery_row(
             request, display["id"], model=display
         )
     else:
-        url, key, config, upstream = await agents_router._resolve_native_relay_connection(
-            request,
-            display["id"],
-            model=display,
-            expected_protocol=expected_protocol,
-            label="OpenAI Chat Completions",
+        url, key, config, upstream = (
+            await agents_router._resolve_native_relay_connection(
+                request,
+                display["id"],
+                model=display,
+                expected_protocol=expected_protocol,
+                label="OpenAI Chat Completions",
+            )
         )
 
     assert url == (
@@ -493,7 +504,52 @@ async def test_native_relays_resolve_admin_alias_without_discovery_row(
 
 
 @pytest.mark.asyncio
-async def test_native_relay_rejects_disabled_connection_before_provider_call(monkeypatch):
+async def test_deepseek_chat_uses_shared_new_api_connection_labelled_messages(
+    monkeypatch,
+):
+    """The model adapter, not a shared gateway label, owns DeepSeek's wire."""
+
+    _disable_model_db(monkeypatch)
+    display = {
+        "id": "Deepseek v4 flash",
+        "name": "Deepseek v4 flash",
+        "urlIdx": 1,
+        "api_type": "anthropic",
+        "provider_family": "deepseek",
+        "catalogProvider": "deepseek-official",
+        "catalogModelId": "deepseek-v4-flash",
+        "info": {"id": "Deepseek v4 flash"},
+    }
+    request = _request(
+        models={display["id"]: display},
+        provider_models={},
+        connections={
+            1: {
+                "enable": True,
+                "api_type": "anthropic",
+                "model_ids": ["Deepseek v4 flash;deepseek-v4-flash"],
+            }
+        },
+    )
+
+    url, key, config, upstream = await agents_router._resolve_native_relay_connection(
+        request,
+        display["id"],
+        model=display,
+        expected_protocol="openai-completions",
+        label="OpenAI Chat Completions",
+    )
+
+    assert url == "https://provider-1.test/v1"
+    assert key == "key-1"
+    assert config["api_type"] == "anthropic"
+    assert upstream == "deepseek-v4-flash"
+
+
+@pytest.mark.asyncio
+async def test_native_relay_rejects_disabled_connection_before_provider_call(
+    monkeypatch,
+):
     _disable_model_db(monkeypatch)
     model = {
         "id": "Managed GPT",

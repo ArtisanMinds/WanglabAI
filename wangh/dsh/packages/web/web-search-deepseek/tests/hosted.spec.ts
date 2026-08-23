@@ -96,6 +96,14 @@ describe('hosted protocol response mapping', () => {
       truncated: false,
     })
   })
+
+  it.each([
+    ['Anthropic Messages', () => mapHostedAnthropicResponse({ content: [{ type: 'text', text: 'No search' }] })],
+    ['OpenAI Responses', () => mapHostedResponsesResponse({ output: [{ type: 'message', content: [] }] })],
+    ['Gemini', () => mapHostedGeminiResponse({ candidates: [{ content: { parts: [] } }] })],
+  ])('declines the %s native route when its response contains no search proof', (_label, map) => {
+    expect(map).toThrow(expect.objectContaining({ code: 'WEB_SEARCH_ROUTE_UNSUPPORTED' }))
+  })
 })
 
 describe('HostedSearchProvider request routing', () => {
@@ -120,25 +128,39 @@ describe('HostedSearchProvider request routing', () => {
     })
   })
 
-  it('uses the DeepSeek server tool on a DeepSeek model over the same Messages wire', async () => {
+  it('lets the runtime use its neutral fallback when Messages returns no native search block', async () => {
     const fetchMock = vi.fn(() => Promise.resolve(jsonResponse({
-      content: [{ type: 'web_search_tool_result', content: [] }],
+      content: [{ type: 'text', text: 'The relay ignored the native search tool.' }],
     })))
     vi.stubGlobal('fetch', fetchMock)
-    await provider({
+    await expect(provider({
       protocol: 'anthropic-messages',
+      family: 'anthropic',
+      model: 'claude-4',
+      usesRunModel: true,
+    }).search({
+      query: 'news',
+      route: { provider: 'wanglab-run-1', model: 'claude-4', protocol: 'anthropic-messages' },
+    })).rejects.toMatchObject({ code: 'WEB_SEARCH_ROUTE_UNSUPPORTED' })
+  })
+
+  it('declines DeepSeek Chat Completions so the neutral provider can search', async () => {
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    await expect(provider({
+      protocol: 'openai-completions',
       family: 'deepseek',
       model: 'deepseek-v4-flash',
       usesRunModel: true,
     }).search({
       query: 'news',
-      route: { provider: 'wanglab-run-1', model: 'deepseek-v4-flash' },
-    })
-    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
-    expect(JSON.parse(init.body as string)).toMatchObject({
-      model: 'deepseek-v4-flash',
-      tools: [{ type: 'web_search_20260209', name: 'web_search', max_uses: 4 }],
-    })
+      route: {
+        provider: 'wanglab-run-1',
+        model: 'deepseek-v4-flash',
+        protocol: 'openai-completions',
+      },
+    })).rejects.toMatchObject({ code: 'WEB_SEARCH_ROUTE_UNSUPPORTED' })
+    expect(fetchMock).not.toHaveBeenCalled()
   })
 
   it('sends Responses native web search without forcing reasoning effort or schema output', async () => {

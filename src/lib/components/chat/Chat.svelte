@@ -75,6 +75,7 @@
 	import {
 		isDshBoundChat,
 		normalizeDshAgentPreset,
+		resolveBlankChatSurface,
 		resolveNewChatAgentPreset,
 		resolveNewChatModelSelection,
 		type DshAgentPreset
@@ -190,7 +191,10 @@
 	let dshSurface: 'conversation' | 'workspace' = 'conversation';
 	let dshBootstrapPending = false;
 	let dshBootstrapError = '';
-	$: conversationSurface = conversationSurfaceFor(selectedModels, $models);
+	$: conversationSurface =
+		!chatIdProp && !$chatId
+			? resolveBlankChatSurface(selectedModels, $models)
+			: conversationSurfaceFor(selectedModels, $models);
 	// Once a chat owns a durable DSH session, the native session remains the
 	// conversation authority even if stale OpenWebUI model state changes. The
 	// DSH composer owns model and reasoning selection for that session.
@@ -1011,7 +1015,7 @@
 		taskIds = null;
 		messageQueue = [];
 
-		const initialSurface = conversationSurfaceFor(selectedModels, $models);
+		const initialSurface = resolveBlankChatSurface(selectedModels, $models);
 		// ProjectWorkspace sets this transient flag immediately before routing to
 		// the blank chat. Consume it only after model routing is known, and never
 		// let it turn the retained image-generation surface into a DSH workspace.
@@ -1513,7 +1517,7 @@
 		// DSH drafts are browser-only until the first prompt.  Keep this helper
 		// as a compatibility no-op for old retry paths; it must never call
 		// /chats/new from a blank page.
-		if (!dshDraftId && conversationSurfaceFor(selectedModels, $models) === 'dsh') {
+		if (!dshDraftId && resolveBlankChatSurface(selectedModels, $models) === 'dsh') {
 			const random =
 				typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
 					? crypto.randomUUID().replaceAll('-', '')
@@ -1528,27 +1532,6 @@
 		dshBootstrapError = '';
 		await bootstrapDshBlankChat(operationGeneration);
 	};
-
-	const reconcileBlankChatModelSelection = () => {
-		const defaultModels = $config?.default_models ? $config.default_models.split(',') : [];
-		const nextModels = resolveNewChatModelSelection(selectedModels, $models, defaultModels);
-		if (JSON.stringify(nextModels) !== JSON.stringify(selectedModels)) {
-			selectedModels = nextModels;
-		}
-	};
-
-	// The application shell intentionally does not wait for provider discovery.
-	// Resolve an empty or stale blank-chat selection when that detached request
-	// finishes; the surface-specific reactive bootstrap below then starts DSH.
-	$: if (
-		!chatIdProp &&
-		!$chatId &&
-		!loading &&
-		$models.length > 0 &&
-		conversationSurface === 'unresolved'
-	) {
-		reconcileBlankChatModelSelection();
-	}
 
 	// A DSH draft is allocated in memory only; the server materializes it on
 	// the first accepted prompt or an explicit workspace/terminal operation.

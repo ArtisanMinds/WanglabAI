@@ -8,11 +8,16 @@
 import { globSync, readFileSync } from 'node:fs'
 import { dirname, resolve, sep } from 'node:path'
 
-const SCOPE = '@deepseek-ai/dsh-'
+const PACKAGE_PREFIXES = ['@deepseek-ai/dsh-', '@wanglab-ai/wangh-'] as const
+
+function shortPackageName(name: string): string | undefined {
+  const prefix = PACKAGE_PREFIXES.find(candidate => name.startsWith(candidate))
+  return prefix === undefined ? undefined : name.slice(prefix.length)
+}
 
 /** One harness package and its in-repo peer-dependency edges. */
 export interface PackageGraphNode {
-  /** Package name with the `@deepseek-ai/dsh-` prefix removed. */
+  /** Package name with its harness-owned npm prefix removed. */
   short: string
   /** Full npm package name. */
   name: string
@@ -38,15 +43,16 @@ export function collectPackageGraph(root: string, groupOrder: readonly string[],
       name: string
       peerDependencies?: Record<string, string>
     }
-    if (!json.name.startsWith(SCOPE)) continue
+    const short = shortPackageName(json.name)
+    if (short === undefined) continue
     const [, group, leaf] = rel.split('/')
     if (group === undefined || leaf === undefined) throw new Error(`${gate}: unexpected package path ${rel}`)
     const deps = Object.keys(json.peerDependencies ?? {})
-      .filter(dep => dep.startsWith(SCOPE))
-      .map(dep => dep.slice(SCOPE.length))
+      .map(shortPackageName)
+      .filter((dep): dep is string => dep !== undefined)
       .sort()
     packages.push({
-      short: json.name.slice(SCOPE.length),
+      short,
       name: json.name,
       group,
       rel: dirname(rel),

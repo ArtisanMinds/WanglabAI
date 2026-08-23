@@ -3,6 +3,7 @@ import json
 from types import SimpleNamespace
 
 import pytest
+from starlette.requests import ClientDisconnect
 
 from open_webui.routers import dsh_web
 
@@ -55,6 +56,37 @@ def _executor_target():
         context_id="default",
         direct=True,
     )
+
+
+def test_scoped_rpc_client_disconnect_finishes_without_contacting_upstream(
+    monkeypatch,
+):
+    async def disconnected_body():
+        raise ClientDisconnect()
+
+    request = SimpleNamespace(
+        method="POST",
+        headers={},
+        url=SimpleNamespace(query=""),
+        body=disconnected_body,
+    )
+
+    async def reject_target_resolution(*_args, **_kwargs):
+        raise AssertionError("a disconnected RPC must not contact an upstream")
+
+    monkeypatch.setattr(dsh_web, "_resolve_target", reject_target_resolution)
+
+    response = asyncio.run(
+        dsh_web._proxy_http(
+            request,
+            "api/session.history",
+            _user(),
+            context=_context(),
+        )
+    )
+
+    assert response.status_code == 499
+    assert response.body == b""
 
 
 def test_directory_rpc_uses_executor_and_caps_the_dsh_listing(monkeypatch):

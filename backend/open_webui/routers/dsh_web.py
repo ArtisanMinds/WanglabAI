@@ -26,6 +26,7 @@ import aiohttp
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, status
 from fastapi.responses import Response, StreamingResponse
 from starlette.background import BackgroundTask
+from starlette.requests import ClientDisconnect
 
 from open_webui.env import (
     AGENT_DEFAULT_TERMINAL_ID,
@@ -249,6 +250,13 @@ Projects = ProjectsTable()
 _DSH_DRAFT_ID = re.compile(r"^draft-[0-9a-f]{32}$")
 
 
+def invalidate_managed_model_catalog_cache() -> None:
+    """Make the next DSH catalog request reconcile every resolved worker."""
+
+    _catalog_ensure_completed.clear()
+    _catalog_sync_completed.clear()
+
+
 def _is_dsh_draft_id(value: object) -> bool:
     """Return whether a route id is a browser-minted, non-durable draft."""
 
@@ -337,7 +345,11 @@ def _workspace_binding_payload(user, context: DshChatContext) -> dict[str, objec
         str(user.id), include_archived=False, include_deleted=False
     )
     current_project = next(
-        (project for project in projects if current_id is not None and int(project.id) == int(current_id)),
+        (
+            project
+            for project in projects
+            if current_id is not None and int(project.id) == int(current_id)
+        ),
         None,
     )
     locked = bool(Agents.list_runs(str(user.id), chat_id=context.chat_id, limit=1))
@@ -503,9 +515,18 @@ def _embedded_model_metadata(
             str(_model_value(model, "id") or "").strip(),
             str(_model_value(model, "catalogModelId") or "").strip(),
         }
-        configured = model.get("_configured_model_entry") if isinstance(model, dict) else None
+        configured = (
+            model.get("_configured_model_entry") if isinstance(model, dict) else None
+        )
         if isinstance(configured, dict):
-            for key in ("id", "model", "display_name", "name", "instant_model", "think_model"):
+            for key in (
+                "id",
+                "model",
+                "display_name",
+                "name",
+                "instant_model",
+                "think_model",
+            ):
                 value = str(configured.get(key) or "").strip()
                 if value:
                     model_aliases.add(value)
@@ -527,10 +548,9 @@ def _embedded_model_metadata(
             elif model_alias not in icon_by_id:
                 icon_by_id[model_alias] = icon_url
 
-    current_id = (
-        str(_session_value(context.session, "model_id") or "").strip()
-        or _chat_model_id(context.chat)
-    )
+    current_id = str(
+        _session_value(context.session, "model_id") or ""
+    ).strip() or _chat_model_id(context.chat)
     current = authorized.get(current_id)
     if current is None:
         return {
@@ -659,8 +679,10 @@ def _resolve_chat_context(
                 or ""
             ).strip()
             authorized = _authorized_model_catalog(request, user)
-            model_id = requested_model if requested_model in authorized else next(
-                iter(authorized), ""
+            model_id = (
+                requested_model
+                if requested_model in authorized
+                else next(iter(authorized), "")
             )
             if not model_id:
                 raise HTTPException(
@@ -1095,12 +1117,24 @@ def _enabled_model_connection(request: Request, model: dict) -> Optional[dict]:
     # Prefer the annotation from get_all_models when it points at a usable
     # connection, then fall back to alias matching across enabled connections.
     if index >= 0:
-        result = usable(index, api_configs.get(str(index), {}), allow_unmatched=True)
+        indexed_connection = api_configs.get(str(index), {})
+        result = usable(index, indexed_connection, allow_unmatched=True)
         if result is not None:
             return result
-        # An explicitly persisted index is authoritative.  Do not silently
-        # rebind a disabled/stale row to another connection.
-        if has_explicit_index:
+        # Provider migration can move an administrator model out of an enabled
+        # connection's explicit model map while the model-page row retains its
+        # old urlIdx. In that one case the map is more current than the stale
+        # annotation, so continue to exact-alias matching below. Disabled,
+        # missing, and unscoped indexed connections remain fail-closed.
+        moved_from_indexed_map = (
+            isinstance(indexed_connection, dict)
+            and indexed_connection.get("enable", True) is not False
+            and index < len(base_urls)
+            and bool(str(base_urls[index] or "").strip())
+            and has_configured_connection_models(indexed_connection)
+            and entry_for_model(indexed_connection) is None
+        )
+        if has_explicit_index and not moved_from_indexed_map:
             return None
     elif has_explicit_index:
         return None
@@ -1146,13 +1180,32 @@ def _managed_model_catalog(request: Request) -> dict[str, dict]:
             if isinstance(configured_entry, dict):
                 # Preserve explicit administrator metadata, filling only the
                 # provider identity fields that older rows did not persist.
-                for key in ("catalogModelId", "provider_family"):
-                    if model.get(key) in (None, "") and configured_entry.get("model"):
-                        model[key] = (
-                            configured_entry["model"]
-                            if key == "catalogModelId"
-                            else configured_entry.get("provider_family")
-                        )
+                for key in (
+                    "catalogModelId",
+                    "provider_family",
+                    "catalogProvider",
+                    "protocol",
+                ):
+                    if model.get(key) not in (None, ""):
+                        continue
+                    if key == "catalogModelId" and not configured_entry.get("model"):
+                        continue
+                    if (
+                        key != "catalogModelId"
+                        and not configured_entry.get(key)
+                        and not (key == "protocol" and configured_entry.get("api"))
+                    ):
+                        continue
+                    if key == "catalogModelId":
+                        model[key] = configured_entry["model"]
+                    elif key == "provider_family":
+                        model[key] = configured_entry.get("provider_family")
+                    elif key == "catalogProvider":
+                        model[key] = configured_entry.get("catalogProvider")
+                    else:
+                        model[key] = configured_entry.get(
+                            "protocol"
+                        ) or configured_entry.get("api")
             # The DSH directory is not a projection of every legacy provider
             # row.  A model with an explicit protocol that WangH cannot
             # relay must stay out of the conversational picker until an
@@ -1322,7 +1375,9 @@ async def _ensure_openwebui_model_state(request: Request, user) -> None:
         # transient provider outage must not turn a harmless drawer request
         # into an unhandled exception; the context resolver will report the
         # precise unavailable-model response if no managed rows remain.
-        log.warning("Could not warm WangH model state before scoped surface", exc_info=True)
+        log.warning(
+            "Could not warm WangH model state before scoped surface", exc_info=True
+        )
 
 
 def _public_dsh_group_name(model_id: str, model: dict) -> str:
@@ -1452,12 +1507,20 @@ def _project_model_groups(
             projected = _project_model_page_display(model_id, model, raw_model)
             preferred = (preferences or {}).get(model_id)
             raw_reasoning = raw_model.get("reasoning")
-            raw_efforts = raw_reasoning.get("efforts") if isinstance(raw_reasoning, dict) else None
-            valid_efforts = {
-                str(item.get("id"))
-                for item in raw_efforts
-                if isinstance(item, dict) and str(item.get("id") or "").strip()
-            } if isinstance(raw_efforts, list) else set()
+            raw_efforts = (
+                raw_reasoning.get("efforts")
+                if isinstance(raw_reasoning, dict)
+                else None
+            )
+            valid_efforts = (
+                {
+                    str(item.get("id"))
+                    for item in raw_efforts
+                    if isinstance(item, dict) and str(item.get("id") or "").strip()
+                }
+                if isinstance(raw_efforts, list)
+                else set()
+            )
             if preferred and preferred in valid_efforts:
                 projected["preferredReasoningEffort"] = preferred
             else:
@@ -1465,8 +1528,12 @@ def _project_model_groups(
             group_id = _public_dsh_group_name(model_id, model)
             group = grouped.get(group_id)
             if group is None:
-                label = str(projected.get("groupLabel") or raw_group.get("label")
-                            or raw_group.get("name") or "Models").strip()
+                label = str(
+                    projected.get("groupLabel")
+                    or raw_group.get("label")
+                    or raw_group.get("name")
+                    or "Models"
+                ).strip()
                 group = {
                     "id": group_id,
                     "name": label,
@@ -1540,7 +1607,7 @@ def _project_session_model_state_response(
     request: Request,
     user,
 ) -> bytes:
-    """Expose only the authorized current selection from session.models."""
+    """Project the complete authorized DSH session model directory."""
 
     try:
         envelope = json.loads(body.decode("utf-8"))
@@ -1552,6 +1619,28 @@ def _project_session_model_state_response(
         return body
 
     authorized = _authorized_model_catalog(request, user)
+    value["groups"] = _project_model_groups(
+        value.get("groups"), authorized, _reasoning_effort_preferences(user)
+    )
+    visible_providers = {
+        provider
+        for model_id, model in authorized.items()
+        for provider in (
+            managed_dsh_provider_name(model_id),
+            _public_dsh_group_name(model_id, model),
+        )
+    }
+    failures = value.get("failures")
+    value["failures"] = (
+        [
+            failure
+            for failure in failures
+            if isinstance(failure, dict)
+            and str(failure.get("id") or "").strip().lower() in visible_providers
+        ]
+        if isinstance(failures, list)
+        else []
+    )
     current = value.get("current")
     if isinstance(current, dict):
         match = _find_authorized_dsh_model(
@@ -1577,8 +1666,6 @@ def _project_session_model_state_response(
             value["routable"] = True
         else:
             value["routable"] = False
-    value["groups"] = []
-    value["failures"] = []
     return json.dumps(envelope, ensure_ascii=True, separators=(",", ":")).encode(
         "utf-8"
     )
@@ -1928,7 +2015,7 @@ async def _sync_managed_model_routes(
         )
     shared = target.policy_id == "shared-dsh"
     authorized = (
-        _managed_model_catalog(request)
+        _dedupe_model_aliases(_managed_model_catalog(request))
         if shared
         else _authorized_model_catalog(request, user)
     )
@@ -1936,7 +2023,9 @@ async def _sync_managed_model_routes(
         managed_dsh_provider_name(model_id): _managed_catalog_profile(model_id, model)
         for model_id, model in authorized.items()
     }
-    signature = json.dumps(expected, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
+    signature = json.dumps(
+        expected, ensure_ascii=True, sort_keys=True, separators=(",", ":")
+    )
     loop_id = id(asyncio.get_running_loop())
     lock_key = (
         loop_id,
@@ -2073,9 +2162,7 @@ def _preferred_reasoning_effort(user, model_id: str) -> str | None:
     latest_user = Users.get_user_by_id(str(getattr(user, "id", ""))) or user
     preferred = _reasoning_effort_preferences(latest_user).get(model_id)
     return (
-        preferred.strip()
-        if isinstance(preferred, str) and preferred.strip()
-        else None
+        preferred.strip() if isinstance(preferred, str) and preferred.strip() else None
     )
 
 
@@ -3157,9 +3244,7 @@ def _terminal_session_id(user_id: str, chat_id: str) -> str:
     """
 
     del chat_id
-    return str(
-        uuid.uuid5(uuid.NAMESPACE_URL, f"wangh:terminal:user:{user_id}")
-    )
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"wangh:terminal:user:{user_id}"))
 
 
 def _terminal_key(user_id: str, chat_id: str) -> tuple[int, str, str]:
@@ -3624,9 +3709,13 @@ async def _delete_terminal(
     terminal_id: str,
 ) -> None:
     try:
-        await _terminal_http(target, "DELETE", f"api/terminals/{terminal_id}", terminal_id)
+        await _terminal_http(
+            target, "DELETE", f"api/terminals/{terminal_id}", terminal_id
+        )
     except Exception:
-        log.debug("Could not delete scoped WangH terminal %s", terminal_id, exc_info=True)
+        log.debug(
+            "Could not delete scoped WangH terminal %s", terminal_id, exc_info=True
+        )
 
 
 async def _expire_unattached_terminal(
@@ -3720,8 +3809,7 @@ def rewrite_dsh_html(
         )
     if embedded:
         assignments.append("window.__DSH_EMBEDDED__ = true")
-        assignments.append(
-            """
+        assignments.append("""
 (() => {
   if (window.parent === window || typeof window.fetch !== 'function') return;
   const nativeFetch = window.fetch.bind(window);
@@ -3748,8 +3836,7 @@ def rewrite_dsh_html(
     return response;
   };
 })()
-            """.strip()
-        )
+            """.strip())
     if workspace_root:
         assignments.append(
             "window.__DSH_WORKSPACE_ROOT__ = "
@@ -3762,8 +3849,7 @@ def rewrite_dsh_html(
         )
     if model_identity is not None:
         assignments.append(
-            "window.__DSH_MODEL_IDENTITY__ = "
-            f"{_json_script_value(model_identity)}"
+            "window.__DSH_MODEL_IDENTITY__ = " f"{_json_script_value(model_identity)}"
         )
     if model_description:
         assignments.append(
@@ -3772,8 +3858,7 @@ def rewrite_dsh_html(
         )
     if model_icon_urls is not None:
         assignments.append(
-            "window.__DSH_MODEL_ICON_URLS__ = "
-            f"{_json_script_value(model_icon_urls)}"
+            "window.__DSH_MODEL_ICON_URLS__ = " f"{_json_script_value(model_icon_urls)}"
         )
     if model_icon_by_id is not None:
         assignments.append(
@@ -3907,7 +3992,13 @@ async def _proxy_http(
         # The DSH fetch carrier sends a JSON-RPC envelope.  Read it once for
         # WangH admission; Starlette's Request caches ``body()``, so a later
         # stream fallback remains safe for malformed/non-intercepted bodies.
-        request_body = await request.body()
+        try:
+            request_body = await request.body()
+        except ClientDisconnect:
+            # The browser can abort an in-flight RPC while switching chats.
+            # Nothing remains to receive an error envelope, so finish this
+            # request quietly instead of surfacing an ASGI traceback.
+            return Response(status_code=499)
         try:
             envelope = json.loads(request_body.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError):
@@ -3930,27 +4021,26 @@ async def _proxy_http(
                 "api/llm.models",
                 "api/session.create",
                 "api/session.models",
-                "api/session.selectModel",
             }:
                 # DSH owns catalog capabilities and selection validation.
                 # WangH only applies model-page visibility/display policy and
                 # translates the public alias at this wire edge.
                 target = await _ensure_model_catalog(request, user, context)
-                if normalized_path == "api/session.selectModel":
-                    envelope, selection = _normalize_session_model_selection(
-                        envelope, request, user
+            if normalized_path == "api/session.selectModel":
+                envelope, selection = _normalize_session_model_selection(
+                    envelope, request, user
+                )
+                if selection is None:
+                    payload = envelope.get("payload") or {}
+                    return _rpc_error(
+                        envelope.get("rpcId"),
+                        code="model-unavailable",
+                        message="the requested model is not available in WanglabAI model management",
+                        details={
+                            "provider": payload.get("provider"),
+                            "model": payload.get("model"),
+                        },
                     )
-                    if selection is None:
-                        payload = envelope.get("payload") or {}
-                        return _rpc_error(
-                            envelope.get("rpcId"),
-                            code="model-unavailable",
-                            message="the requested model is not available in WanglabAI model management",
-                            details={
-                                "provider": payload.get("provider"),
-                                "model": payload.get("model"),
-                            },
-                        )
             normalized_envelope = _normalize_scoped_rpc_envelope(context, envelope)
             if (
                 envelope.get("method")
@@ -3977,7 +4067,9 @@ async def _proxy_http(
         target = await _resolve_target(
             request,
             user,
-            context_id=context.terminal_context_id if context is not None else "default",
+            context_id=(
+                context.terminal_context_id if context is not None else "default"
+            ),
             affinity_key=(
                 context.harness_session_id if context is not None else str(user.id)
             ),
@@ -4096,9 +4188,7 @@ async def _proxy_http(
             else {}
         )
         workspace = (
-            _workspace_binding_payload(user, context)
-            if context is not None
-            else None
+            _workspace_binding_payload(user, context) if context is not None else None
         )
         return Response(
             content=rewrite_dsh_html(
@@ -4395,7 +4485,9 @@ async def bind_dsh_chat_workspace(
         try:
             project_id = int(raw_project_id)
         except (TypeError, ValueError) as error:
-            raise HTTPException(status_code=400, detail="projectId is invalid") from error
+            raise HTTPException(
+                status_code=400, detail="projectId is invalid"
+            ) from error
         if project_id <= 0:
             raise HTTPException(status_code=400, detail="projectId is invalid")
 
@@ -4476,7 +4568,9 @@ async def create_dsh_chat_terminal(
         if cwd_status >= 400:
             raise HTTPException(
                 status_code=502,
-                detail=_terminal_failure(cwd_body, "Could not open workspace directory"),
+                detail=_terminal_failure(
+                    cwd_body, "Could not open workspace directory"
+                ),
             )
         create_status, create_body = await _terminal_http(
             target, "POST", "api/terminals", terminal_id
@@ -4490,7 +4584,9 @@ async def create_dsh_chat_terminal(
             created = json.loads(create_body.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as error:
             await _delete_terminal(target, terminal_id)
-            raise HTTPException(status_code=502, detail="Invalid terminal response") from error
+            raise HTTPException(
+                status_code=502, detail="Invalid terminal response"
+            ) from error
         if not isinstance(created, dict) or str(created.get("id") or "") != terminal_id:
             await _delete_terminal(target, terminal_id)
             raise HTTPException(status_code=502, detail="Terminal identity mismatch")
@@ -4830,7 +4926,9 @@ async def dsh_chat_terminal_websocket(
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
     except (aiohttp.ClientError, asyncio.TimeoutError, RuntimeError) as error:
-        log.info("Scoped terminal WebSocket unavailable for user %s: %s", user.id, error)
+        log.info(
+            "Scoped terminal WebSocket unavailable for user %s: %s", user.id, error
+        )
         try:
             await websocket.close(code=1013, reason="Terminal is starting")
         except RuntimeError:

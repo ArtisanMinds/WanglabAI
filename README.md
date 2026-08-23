@@ -1,6 +1,6 @@
 # WanglabAI
 
-WanglabAI `0.6.0-rc.6` 是一个以 OpenWebUI 为控制面、DSH 为原生 Agent
+WanglabAI `0.6.0-rc.7` 是一个以 OpenWebUI 为控制面、DSH 为原生 Agent
 界面与会话运行时、Terminals/OpenTerminal 为隔离执行边界的多租户 Harness。
 
 当前候选环境只发布 [http://127.0.0.1:9876](http://127.0.0.1:9876)。生产
@@ -44,10 +44,15 @@ WangH 只公开 `minimal` 与 `standard` 两种工作模式；不再公开 Creat
 DSH 的内部 composition。管理员管理的模型是用户模型目录的唯一来源，模型协议、
 头像、标签和访问权限不由 DSH 数据库自行扩充。
 
-连接配置使用 OpenCode 风格的协议级 `api_type` 与精确上游模型 `models` 映射；显示
-名称和 family 只是元数据，不参与路由。Chat Completions、Responses、Anthropic
-Messages 与 Gemini `v1beta` 请求由 DSH 原生适配器生成，WangH relay 只替换服务端
-解析出的上游模型 id，不重写消息、工具、thinking、reasoning 或未来扩展字段。
+DSH 模型路由使用官方 `llm-pi-ai` profile：provider 声明
+`catalogProvider`、`api`、`baseURL`、`apiKeyEnv`，每个模型声明 `id` 与可选的
+`catalogModelId`。OpenWebUI 的 `api_type` 只用于管理员连接发现，不进入 DSH 请求体。
+Chat Completions、Responses、Anthropic Messages 与 Gemini `v1beta` 请求由 DSH 原生
+adapter 生成，WangH relay 只解析精确上游模型 id，不改写消息、工具、thinking、
+reasoning、缓存或 usage 字段。
+
+所有会话模型都通过各自原生协议接收同一个 DSH `web_search` 函数工具；工具执行只
+调用 `wanglab-mcp` 中立检索 provider，不再发起第二个模型请求。
 
 ## 候选开发
 

@@ -1,9 +1,8 @@
 /**
  * Per-session model directory: the ONE state both selection entries share.
  * The /model popup and the composer-seat selector load through the same
- * controller and submit through the same selectModel call. The host catalog
- * comes from llm.models while the per-session current/routable state comes
- * from session.models; neither call is a fallback for the other.
+ * controller and submit through the same selectModel call, so the host stays
+ * the single fact source and the store is one shared echo.
  */
 import type {
   IApiClient, ModelCatalogFailure, ModelProviderGroup, ModelSelection, SessionId, SessionModels,
@@ -128,7 +127,6 @@ export class ModelDirectory {
    */
   constructor(
     private readonly sessions: Pick<IApiClient['sessions'], 'models' | 'selectModel'>,
-    private readonly llm: Pick<IApiClient['llm'], 'models'>,
     private readonly sessionId: SessionId,
     private readonly available: () => boolean,
   ) {}
@@ -158,37 +156,19 @@ export class ModelDirectory {
   private async fetchDirectory(): Promise<SessionModels> {
     const generation = ++this.generation
     this.store.update((s) => { s.status = 'loading'; s.error = null })
-    const [sessionResponse, catalogResponse] = await Promise.all([
-      this.sessions.models({ sessionId: this.sessionId }),
-      this.llm.models({}),
-    ])
-    const sessionResult = sessionResponse.result
-    const catalogResult = catalogResponse.result
+    const { result } = await this.sessions.models({ sessionId: this.sessionId })
     if (this.disposed || generation !== this.generation) {
-      if (!sessionResult.ok) throw new Error(`${sessionResult.error.code}: ${sessionResult.error.message}`)
-      if (!catalogResult.ok) throw new Error(`${catalogResult.error.code}: ${catalogResult.error.message}`)
-      return { ...sessionResult.value, ...catalogResult.value }
+      if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`)
+      return result.value
     }
-    if (!sessionResult.ok) {
+    if (!result.ok) {
       this.store.update((s) => {
         s.status = 'error'
-        s.error = `${sessionResult.error.code}: ${sessionResult.error.message}`
+        s.error = `${result.error.code}: ${result.error.message}`
       })
-      throw new Error(`session.models failed: ${sessionResult.error.code}: ${sessionResult.error.message}`)
+      throw new Error(`session.models failed: ${result.error.code}: ${result.error.message}`)
     }
-    if (!catalogResult.ok) {
-      this.store.update((s) => {
-        s.status = 'error'
-        s.error = `${catalogResult.error.code}: ${catalogResult.error.message}`
-      })
-      throw new Error(`llm.models failed: ${catalogResult.error.code}: ${catalogResult.error.message}`)
-    }
-    const directory: SessionModels = {
-      current: sessionResult.value.current,
-      routable: sessionResult.value.routable,
-      groups: catalogResult.value.groups,
-      failures: catalogResult.value.failures,
-    }
+    const directory = result.value
     const { current, routable, groups, failures } = directory
     this.lastSuccessful = directory
     this.loadedAt = Date.now()

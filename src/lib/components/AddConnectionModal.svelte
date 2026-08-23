@@ -21,6 +21,8 @@
 		id: string;
 		name: string;
 		family?: string;
+		catalogProvider?: string;
+		protocol?: string;
 	};
 
 	export let onSubmit: (connection: unknown) => Promise<void> | void = () => {};
@@ -48,18 +50,78 @@
 
 	let modelId = '';
 	let modelName = '';
+	let catalogProvider = '';
 	let modelIds: ConnectionModel[] = [];
 
 	let loading = false;
 
-	const normalizedModel = (idValue: unknown, nameValue?: unknown, familyValue?: unknown) => {
+	const normalizedCatalogProvider = (value: unknown) => {
+		const provider = String(value ?? '')
+			.trim()
+			.toLowerCase()
+			.replaceAll('_', '-');
+		return (
+			{
+				claude: 'anthropic',
+				'deepseek-ai': 'deepseek',
+				'deepseek-official': 'deepseek',
+				gemini: 'google',
+				chatgpt: 'openai',
+				gpt: 'openai',
+				grok: 'xai'
+			}[provider] ?? provider
+		);
+	};
+
+	// Keep OpenWebUI's short selector values at the UI boundary. Persist the
+	// exact protocol identifiers consumed by DSH's llm-pi-ai catalog.
+	const normalizedProtocol = (value: unknown) => {
+		const protocol = String(value ?? '')
+			.trim()
+			.toLowerCase()
+			.replaceAll('_', '-');
+		return (
+			{
+				'': 'openai-completions',
+				openai: 'openai-completions',
+				chat: 'openai-completions',
+				'chat-completions': 'openai-completions',
+				responses: 'openai-responses',
+				response: 'openai-responses',
+				'openai-response': 'openai-responses',
+				anthropic: 'anthropic-messages',
+				messages: 'anthropic-messages',
+				'anthropic-message': 'anthropic-messages',
+				gemini: 'google-generative-ai',
+				google: 'google-generative-ai',
+				'gemini-content': 'google-generative-ai'
+			}[protocol] ??
+			(protocol || undefined)
+		);
+	};
+
+	const normalizedModel = (
+		idValue: unknown,
+		nameValue?: unknown,
+		familyValue?: unknown,
+		catalogProviderValue?: unknown,
+		protocolValue?: unknown
+	) => {
 		const id = String(idValue ?? '')
 			.split(',', 1)[0]
 			.trim();
 		if (!id) return null;
 		const name = String(nameValue ?? '').trim() || id;
 		const family = String(familyValue ?? '').trim();
-		return { id, name, ...(family ? { family } : {}) } satisfies ConnectionModel;
+		const provider = normalizedCatalogProvider(catalogProviderValue);
+		const protocol = normalizedProtocol(protocolValue);
+		return {
+			id,
+			name,
+			...(family ? { family } : {}),
+			...(provider ? { catalogProvider: provider } : {}),
+			...(protocol ? { protocol } : {})
+		} satisfies ConnectionModel;
 	};
 
 	const legacyModel = (value: unknown, legacyApiType: string) => {
@@ -68,7 +130,9 @@
 			return normalizedModel(
 				entry.id ?? entry.model,
 				entry.name ?? entry.display_name,
-				entry.family ?? entry.provider_family
+				entry.family ?? entry.provider_family,
+				entry.catalogProvider ?? entry.catalog_provider,
+				entry.protocol ?? entry.api ?? legacyApiType
 			);
 		}
 		const parts = String(value ?? '')
@@ -79,7 +143,10 @@
 		const upstreamIndex = legacyApiType === 'mix_think' && parts.length >= 3 ? 1 : parts.length - 1;
 		return normalizedModel(
 			parts[upstreamIndex],
-			parts.length > 1 ? parts[0] : parts[upstreamIndex]
+			parts.length > 1 ? parts[0] : parts[upstreamIndex],
+			undefined,
+			undefined,
+			legacyApiType
 		);
 	};
 
@@ -90,7 +157,13 @@
 				.map(([id, value]) => {
 					const entry =
 						value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
-					return normalizedModel(id, entry.name, entry.family);
+					return normalizedModel(
+						id,
+						entry.name,
+						entry.family ?? entry.provider_family,
+						entry.catalogProvider ?? entry.catalog_provider,
+						entry.protocol ?? entry.api ?? config?.api_type
+					);
 				})
 				.filter((entry): entry is ConnectionModel => entry !== null);
 		}
@@ -107,13 +180,21 @@
 	];
 
 	const getNormalizedModels = () => {
-		const draft = normalizedModel(modelId, modelName);
+		const draft = normalizedModel(modelId, modelName, undefined, catalogProvider, apiType);
 		return draft ? upsertModel(modelIds, draft) : [...modelIds];
 	};
 
 	const serializeModels = (models: ConnectionModel[]) =>
 		Object.fromEntries(
-			models.map(({ id, name, family }) => [id, { name, ...(family ? { family } : {}) }])
+			models.map(({ id, name, family, catalogProvider, protocol }) => [
+				id,
+				{
+					name,
+					...(family ? { family } : {}),
+					...(catalogProvider ? { catalogProvider } : {}),
+					...(normalizedProtocol(protocol) ? { protocol: normalizedProtocol(protocol) } : {})
+				}
+			])
 		);
 
 	const verifyOpenAIHandler = async () => {
@@ -157,11 +238,12 @@
 	};
 
 	const addModelHandler = () => {
-		const model = normalizedModel(modelId, modelName);
+		const model = normalizedModel(modelId, modelName, undefined, catalogProvider, apiType);
 		if (model) {
 			modelIds = upsertModel(modelIds, model);
 			modelId = '';
 			modelName = '';
+			catalogProvider = '';
 		}
 	};
 
@@ -232,6 +314,7 @@
 			tags = [];
 			modelId = '';
 			modelName = '';
+			catalogProvider = '';
 			modelIds = [];
 		} finally {
 			loading = false;
@@ -254,6 +337,7 @@
 			apiType =
 				connection.config?.api_type === 'mix_think' ? '' : (connection.config?.api_type ?? '');
 			modelIds = readModels(connection.config);
+			catalogProvider = '';
 		}
 	};
 
@@ -503,6 +587,11 @@
 												<div class="truncate text-[11px] text-gray-500 dark:text-gray-400">
 													{model.id}
 												</div>
+												{#if model.catalogProvider}
+													<div class="truncate text-[10px] text-gray-400 dark:text-gray-500">
+														DSH: {model.catalogProvider}
+													</div>
+												{/if}
 											</div>
 											<div class="shrink-0">
 												<button
@@ -532,7 +621,7 @@
 						{/if}
 
 						<div class="flex gap-2 w-full justify-between items-center">
-							<div class="grid min-w-0 flex-1 grid-cols-2 gap-2 py-1">
+							<div class="grid min-w-0 flex-1 grid-cols-1 sm:grid-cols-3 gap-2 py-1">
 								<label class="sr-only" for="add-model-id-input"
 									>{$i18n.t('Provider model ID')}</label
 								>
@@ -550,6 +639,22 @@
 									id="add-model-name-input"
 									placeholder={$i18n.t('Display name')}
 								/>
+								<label class="sr-only" for="add-model-provider-input">DSH catalog provider</label>
+								<input
+									class="w-full min-w-0 bg-transparent text-sm outline-hidden placeholder:text-gray-300 dark:placeholder:text-gray-700"
+									bind:value={catalogProvider}
+									id="add-model-provider-input"
+									list="dsh-provider-ids"
+									placeholder="DSH provider (optional)"
+								/>
+								<datalist id="dsh-provider-ids">
+									<option value="anthropic"></option>
+									<option value="deepseek"></option>
+									<option value="google"></option>
+									<option value="openai"></option>
+									<option value="xai"></option>
+									<option value="qwen-token-plan"></option>
+								</datalist>
 								{#if apiType === 'responses'}
 									<datalist id="responses-model-ids">
 										<option value="gpt-5.6"></option>

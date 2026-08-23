@@ -7,8 +7,9 @@
 import { CallId, contentHasImage, LlmError, offloadRequestImages } from '@deepseek-ai/dsh-llm'
 import type { ContentBlock, GenerateOptions, Message } from '@deepseek-ai/dsh-llm'
 import type { AttachmentStore } from '@deepseek-ai/dsh-attachment'
-import type { Context as PiContext, ImageContent, Message as PiMessage, TextContent, Tool as PiTool } from '@earendil-works/pi-ai'
+import type { Api, Context as PiContext, ImageContent, Message as PiMessage, TextContent, Tool as PiTool } from '@earendil-works/pi-ai'
 import { toPiAssistant } from './replay.ts'
+import type { PiAiReplayTarget } from './replay.ts'
 
 /** Join the text blocks of a harness message. */
 function flattenText(message: Message): string {
@@ -96,7 +97,61 @@ function piContext(options: GenerateOptions, messages: PiMessage[]): PiContext {
   }
 }
 
-function textOnlyContext(options: GenerateOptions, onReplayDegrade?: (reason: string) => void): PiContext {
+type PiUserMessage = Extract<PiMessage, { role: 'user' }>
+
+/** Join adjacent user messages into one Anthropic turn without mutating history. */
+function mergeUserContent(
+  first: PiUserMessage['content'],
+  second: PiUserMessage['content'],
+): PiUserMessage['content'] {
+  if (typeof first === 'string' && typeof second === 'string') {
+    return first.length === 0 ? second : second.length === 0 ? first : `${first}\n\n${second}`
+  }
+  const firstBlocks = typeof first === 'string'
+    ? first.length === 0 ? [] : [{ type: 'text' as const, text: first }]
+    : first
+  const secondBlocks = typeof second === 'string'
+    ? second.length === 0 ? [] : [{ type: 'text' as const, text: second }]
+    : second
+  return [
+    ...firstBlocks,
+    ...firstBlocks.length > 0 && secondBlocks.length > 0
+      ? [{ type: 'text' as const, text: '\n\n' }]
+      : [],
+    ...secondBlocks,
+  ]
+}
+
+/**
+ * Normalize protocol-specific context rules after provider-neutral conversion.
+ * @param context - converted pi-ai request context.
+ * @param api - exact protocol selected by the resolved model.
+ * @returns the original context outside Anthropic Messages, otherwise a context with adjacent user messages joined.
+ */
+export function normalizePiContext(context: PiContext, api: Api): PiContext {
+  if (api !== 'anthropic-messages') return context
+  const messages: PiMessage[] = []
+  let changed = false
+  for (const message of context.messages) {
+    const previous = messages.at(-1)
+    if (message.role !== 'user' || previous?.role !== 'user') {
+      messages.push(message)
+      continue
+    }
+    messages[messages.length - 1] = {
+      ...previous,
+      content: mergeUserContent(previous.content, message.content),
+    }
+    changed = true
+  }
+  return changed ? { ...context, messages } : context
+}
+
+function textOnlyContext(
+  options: GenerateOptions,
+  onReplayDegrade?: (reason: string) => void,
+  replayTarget?: PiAiReplayTarget,
+): PiContext {
   const toolNames = new Map<CallId, string>()
   const messages: PiMessage[] = []
   for (const message of options.messages) {
@@ -108,7 +163,7 @@ function textOnlyContext(options: GenerateOptions, onReplayDegrade?: (reason: st
       continue
     }
     if (message.role === 'assistant') {
-      const assistant = toPiAssistant(message, onReplayDegrade)
+      const assistant = toPiAssistant(message, onReplayDegrade, replayTarget)
       for (const block of assistant.content) if (block.type === 'toolCall') toolNames.set(CallId(block.id), block.name)
       messages.push(assistant)
       continue
@@ -139,12 +194,16 @@ function textOnlyContext(options: GenerateOptions, onReplayDegrade?: (reason: st
  * @param options - the harness request; `options.system` maps to pi-ai's single `systemPrompt` slot.
  * @param attachments - absent; selects the synchronous conversion.
  * @param onReplayDegrade - forwarded to {@link toPiAssistant} for each assistant message.
+ * @param maxRequestImageBytes - absent because this overload has no image payload.
+ * @param replayTarget - captured current-route facts for validating version 3 native replay metadata.
  * @returns the pi-ai context; `tools` is omitted when the request declares none.
  */
 export function toPiContext(
   options: GenerateOptions,
   attachments?: undefined,
   onReplayDegrade?: (reason: string) => void,
+  maxRequestImageBytes?: undefined,
+  replayTarget?: PiAiReplayTarget,
 ): PiContext
 /**
  * Convert harness history to a pi-ai Context while resolving durable images.
@@ -156,6 +215,7 @@ export function toPiContext(
  * @param attachments - durable byte resolver for image references.
  * @param onReplayDegrade - forwarded to {@link toPiAssistant} for each assistant message.
  * @param maxRequestImageBytes - request-level bound on base64-encoded image payload; omission leaves every image in place.
+ * @param replayTarget - captured current-route facts for validating version 3 native replay metadata.
  * @returns the asynchronously resolved pi-ai context.
  */
 export function toPiContext(
@@ -163,16 +223,18 @@ export function toPiContext(
   attachments: AttachmentStore,
   onReplayDegrade?: (reason: string) => void,
   maxRequestImageBytes?: number,
+  replayTarget?: PiAiReplayTarget,
 ): Promise<PiContext>
 export function toPiContext(
   options: GenerateOptions,
   attachments?: AttachmentStore,
   onReplayDegrade?: (reason: string) => void,
   maxRequestImageBytes?: number,
+  replayTarget?: PiAiReplayTarget,
 ): PiContext | Promise<PiContext> {
   return attachments === undefined
-    ? textOnlyContext(options, onReplayDegrade)
-    : toPiContextWithImages(options, attachments, onReplayDegrade, maxRequestImageBytes)
+    ? textOnlyContext(options, onReplayDegrade, replayTarget)
+    : toPiContextWithImages(options, attachments, onReplayDegrade, maxRequestImageBytes, replayTarget)
 }
 
 async function toPiContextWithImages(
@@ -180,6 +242,7 @@ async function toPiContextWithImages(
   attachments: AttachmentStore,
   onReplayDegrade?: (reason: string) => void,
   maxRequestImageBytes?: number,
+  replayTarget?: PiAiReplayTarget,
 ): Promise<PiContext> {
   assertSupportedImageRoles(options.messages)
   const requestMessages = offloadRequestImages(options.messages, maxRequestImageBytes)
@@ -195,7 +258,7 @@ async function toPiContextWithImages(
       continue
     }
     if (message.role === 'assistant') {
-      const assistant = toPiAssistant(message, onReplayDegrade)
+      const assistant = toPiAssistant(message, onReplayDegrade, replayTarget)
       for (const block of assistant.content) {
         if (block.type === 'toolCall') toolNames.set(CallId(block.id), block.name)
       }

@@ -7,6 +7,21 @@ from open_webui.socket.utils import RedisDict
 log = logging.getLogger(__name__)
 
 
+async def invalidate_model_directory(request: Request):
+    """Invalidate composed model visibility without rediscovering providers."""
+
+    models_state = getattr(request.app.state, "MODELS", {})
+    if isinstance(models_state, RedisDict):
+        models_state.set({})
+    else:
+        request.app.state.MODELS = {}
+
+    # Import lazily because the DSH router already consumes the model utility.
+    from open_webui.routers import dsh_web
+
+    dsh_web.invalidate_managed_model_catalog_cache()
+
+
 async def invalidate_model_caches(request: Request):
     from open_webui.routers import openai
 
@@ -22,9 +37,4 @@ async def invalidate_model_caches(request: Request):
 
     request.app.state.OPENAI_MODELS = {}
     request.app.state.BASE_MODELS = []
-
-    models_state = getattr(request.app.state, "MODELS", {})
-    if isinstance(models_state, RedisDict):
-        models_state.set({})
-    else:
-        request.app.state.MODELS = {}
+    await invalidate_model_directory(request)

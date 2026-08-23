@@ -429,7 +429,7 @@ describe('toPiContext', () => {
           ...{
             provider: 'deepseek',
             model: 'old',
-            replayState: { response: { kind: 'pi-ai', version: 3 }, blocks: [] },
+            replayState: { response: { kind: 'pi-ai', version: 4 }, blocks: [] },
           },
         },
       })],
@@ -441,7 +441,130 @@ describe('toPiContext', () => {
       model: 'old',
       content: [{ type: 'text', text: 'done' }],
     })
-    expect(onDegrade).toHaveBeenCalledWith(expect.stringContaining('unsupported version 3'))
+    expect(onDegrade).toHaveBeenCalledWith(expect.stringContaining('unsupported version 4'))
+  })
+
+  it('rebinds matching v3 history to the current ephemeral provider', () => {
+    const state = toPiReplayState(assistant({
+      api: 'google-generative-ai',
+      provider: 'wanglab-run-old',
+      model: 'managed-gemini',
+      content: [{
+        type: 'toolCall',
+        id: 'call-search',
+        name: 'web_search',
+        arguments: { query: 'today' },
+        thoughtSignature: 'gemini-thought-signature',
+      }],
+    }), 'stable-session-model')
+    const context = toPiContext({
+      provider: 'wanglab-run-new',
+      model: 'managed-gemini',
+      messages: [createMessage({
+        role: 'assistant',
+        content: [{
+          type: 'tool-call',
+          id: CallId('call-search'),
+          name: 'web_search',
+          arguments: '{"query":"today"}',
+        }],
+        source: {
+          kind: 'model',
+          provider: 'wanglab-run-old',
+          model: 'managed-gemini',
+          replayState: state,
+        },
+      })],
+    }, undefined, undefined, undefined, {
+      replayIdentity: 'stable-session-model',
+      api: 'google-generative-ai',
+      provider: 'wanglab-run-new',
+      model: 'managed-gemini',
+    })
+
+    expect(context.messages[0]).toMatchObject({
+      role: 'assistant',
+      api: 'google-generative-ai',
+      provider: 'wanglab-run-new',
+      model: 'managed-gemini',
+      content: [{
+        type: 'toolCall',
+        thoughtSignature: 'gemini-thought-signature',
+      }],
+    })
+  })
+
+  it.each([
+    ['identity', { replayIdentity: 'other-session', api: 'google-generative-ai', model: 'managed-gemini' }],
+    ['api', { replayIdentity: 'stable-session-model', api: 'openai-responses', model: 'managed-gemini' }],
+    ['model', { replayIdentity: 'stable-session-model', api: 'google-generative-ai', model: 'other-gemini' }],
+  ] as const)('does not rebind v3 history when the current %s differs', (_field, target) => {
+    const state = toPiReplayState(assistant({
+      api: 'google-generative-ai',
+      provider: 'wanglab-run-old',
+      model: 'managed-gemini',
+      content: [{ type: 'text', text: 'done', textSignature: 'signed' }],
+    }), 'stable-session-model')
+    const context = toPiContext({
+      provider: 'wanglab-run-new',
+      model: target.model,
+      messages: [createMessage({
+        role: 'assistant',
+        content: [{ type: 'text', text: 'done' }],
+        source: {
+          kind: 'model',
+          provider: 'wanglab-run-old',
+          model: 'managed-gemini',
+          replayState: state,
+        },
+      })],
+    }, undefined, undefined, undefined, {
+      ...target,
+      provider: 'wanglab-run-new',
+    })
+
+    expect(context.messages[0]).toMatchObject({
+      api: 'dsh-foreign',
+      provider: 'wanglab-run-old',
+      model: 'managed-gemini',
+      content: [{ type: 'text', text: 'done' }],
+    })
+    expect((context.messages[0] as AssistantMessage).content[0]).not.toHaveProperty('textSignature')
+  })
+
+  it('drops v3 signatures when the route id stayed equal but replay identity changed', () => {
+    const state = toPiReplayState(assistant({
+      api: 'google-generative-ai',
+      provider: 'wanglab-run-same',
+      model: 'managed-gemini',
+      content: [{ type: 'text', text: 'done', textSignature: 'must-not-survive' }],
+    }), 'old-upstream')
+    const context = toPiContext({
+      provider: 'wanglab-run-same',
+      model: 'managed-gemini',
+      messages: [createMessage({
+        role: 'assistant',
+        content: [{ type: 'text', text: 'done' }],
+        source: {
+          kind: 'model',
+          provider: 'wanglab-run-same',
+          model: 'managed-gemini',
+          replayState: state,
+        },
+      })],
+    }, undefined, undefined, undefined, {
+      replayIdentity: 'new-upstream',
+      api: 'google-generative-ai',
+      provider: 'wanglab-run-same',
+      model: 'managed-gemini',
+    })
+
+    expect(context.messages[0]).toMatchObject({
+      api: 'dsh-foreign',
+      provider: 'wanglab-run-same',
+      content: [{ type: 'text', text: 'done' }],
+    })
+    expect((context.messages[0] as AssistantMessage).content[0]).not.toHaveProperty('textSignature')
   })
 
   it('degrades the flat pre-envelope replay state a legacy session log carries', () => {
@@ -624,6 +747,25 @@ describe('toStreamChunks', () => {
         },
       },
     ])
+  })
+
+  it('writes v3 replay metadata from the captured profile identity', async () => {
+    const chunks = await collect(toStreamChunks(feed({
+      type: 'done',
+      reason: 'stop',
+      message: assistant({ content: [{ type: 'text', text: 'hi' }] }),
+    }), undefined, 'stable-session-model'))
+
+    expect(chunks.at(-1)).toMatchObject({
+      type: 'finish',
+      replayState: {
+        response: {
+          kind: 'pi-ai',
+          version: 3,
+          replayIdentity: 'stable-session-model',
+        },
+      },
+    })
   })
 
   it('maps thinking events to reasoning blocks', async () => {

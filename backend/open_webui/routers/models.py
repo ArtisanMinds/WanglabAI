@@ -36,6 +36,7 @@ from open_webui.utils.access_control import has_permission, filter_allowed_acces
 from open_webui.config import BYPASS_ADMIN_ACCESS_CONTROL, STATIC_DIR
 from open_webui.internal.db import get_session
 from open_webui.utils.validate import PROFILE_IMAGE_ALLOWED_MIME_TYPES
+from open_webui.utils.model_cache import invalidate_model_directory
 from sqlalchemy.orm import Session
 
 log = logging.getLogger(__name__)
@@ -199,6 +200,7 @@ async def create_new_model(
     else:
         model = Models.insert_new_model(form_data, user.id, db=db)
         if model:
+            await invalidate_model_directory(request)
             return model
         else:
             raise HTTPException(
@@ -300,6 +302,7 @@ async def import_models(
                         Models.insert_new_model(
                             user_id=user.id, form_data=new_model, db=db
                         )
+            await invalidate_model_directory(request)
             return True
         else:
             raise HTTPException(status_code=400, detail="Invalid JSON format")
@@ -324,7 +327,9 @@ async def sync_models(
     user=Depends(get_admin_user),
     db: Session = Depends(get_session),
 ):
-    return Models.sync_models(user.id, form_data.models, db=db)
+    models = Models.sync_models(user.id, form_data.models, db=db)
+    await invalidate_model_directory(request)
+    return models
 
 
 ###########################
@@ -435,7 +440,10 @@ def get_model_profile_image(id: str, user=Depends(get_verified_user)):
 
 @router.post("/model/toggle", response_model=Optional[ModelResponse])
 async def toggle_model_by_id(
-    id: str, user=Depends(get_verified_user), db: Session = Depends(get_session)
+    request: Request,
+    id: str,
+    user=Depends(get_verified_user),
+    db: Session = Depends(get_session),
 ):
     model = Models.get_model_by_id(id, db=db)
     if model:
@@ -453,6 +461,7 @@ async def toggle_model_by_id(
             model = Models.toggle_model_by_id(id, db=db)
 
             if model:
+                await invalidate_model_directory(request)
                 return model
             else:
                 raise HTTPException(
@@ -478,6 +487,7 @@ async def toggle_model_by_id(
 
 @router.post("/model/update", response_model=Optional[ModelModel])
 async def update_model_by_id(
+    request: Request,
     form_data: ModelForm,
     user=Depends(get_verified_user),
     db: Session = Depends(get_session),
@@ -511,6 +521,8 @@ async def update_model_by_id(
     model = Models.update_model_by_id(
         form_data.id, ModelForm(**form_data.model_dump()), db=db
     )
+    if model:
+        await invalidate_model_directory(request)
     return model
 
 
@@ -586,6 +598,7 @@ async def update_model_access_by_id(
         "model", form_data.id, form_data.access_grants, db=db
     )
 
+    await invalidate_model_directory(request)
     return Models.get_model_by_id(form_data.id, db=db)
 
 
@@ -596,6 +609,7 @@ async def update_model_access_by_id(
 
 @router.post("/model/delete", response_model=bool)
 async def delete_model_by_id(
+    request: Request,
     form_data: ModelIdForm,
     user=Depends(get_verified_user),
     db: Session = Depends(get_session),
@@ -624,12 +638,18 @@ async def delete_model_by_id(
         )
 
     result = Models.delete_model_by_id(form_data.id, db=db)
+    if result:
+        await invalidate_model_directory(request)
     return result
 
 
 @router.delete("/delete/all", response_model=bool)
 async def delete_all_models(
-    user=Depends(get_admin_user), db: Session = Depends(get_session)
+    request: Request,
+    user=Depends(get_admin_user),
+    db: Session = Depends(get_session),
 ):
     result = Models.delete_all_models(db=db)
+    if result:
+        await invalidate_model_directory(request)
     return result

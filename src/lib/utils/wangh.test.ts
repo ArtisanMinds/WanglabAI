@@ -4,6 +4,7 @@ import {
 	hasHarnessConversationStarted,
 	isDshBoundChat,
 	normalizeDshAgentPreset,
+	resolveBlankChatSurface,
 	resolveNewChatAgentPreset,
 	resolveNewChatModelSelection
 } from './wangh';
@@ -54,6 +55,24 @@ describe('isDshBoundChat', () => {
 		expect(isDshBoundChat('unresolved', { wangh_surface: 'dsh' })).toBe(true);
 		expect(isDshBoundChat('unresolved', { harness_session_id: 'session-1' })).toBe(true);
 		expect(isDshBoundChat('drawing', { wangh_surface: 'dsh' })).toBe(true);
+	});
+});
+
+describe('resolveBlankChatSurface', () => {
+	it('boots DSH before administrator model discovery has completed', () => {
+		expect(resolveBlankChatSurface(['claude-sonnet'], [])).toBe('dsh');
+		expect(resolveBlankChatSurface([''], [])).toBe('dsh');
+	});
+
+	it('uses drawing only after the complete selection is positively identified as image-only', () => {
+		const catalog = [
+			{ id: 'image-capability', info: { meta: { capabilities: { is_image_model: true } } } },
+			{ id: 'image-type', type: 'image_generation' },
+			{ id: 'chat-model', type: 'chat' }
+		];
+		expect(resolveBlankChatSurface(['image-capability', 'image-type'], catalog)).toBe('drawing');
+		expect(resolveBlankChatSurface(['image-capability', 'chat-model'], catalog)).toBe('dsh');
+		expect(resolveBlankChatSurface(['image-capability', 'still-loading'], catalog)).toBe('dsh');
 	});
 });
 

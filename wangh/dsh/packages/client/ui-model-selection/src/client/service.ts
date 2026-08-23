@@ -15,7 +15,7 @@
 import { Service } from '@deepseek-ai/cordis'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ConnectionHandle, SessionId } from '@deepseek-ai/dsh-api-remotes/client'
-import type { SessionRuntime } from '@deepseek-ai/dsh-client-runtime/client'
+import { dshEmbedded, type SessionRuntime } from '@deepseek-ai/dsh-client-runtime/client'
 import { ModelDirectory } from './directory.ts'
 
 declare module '@deepseek-ai/cordis' {
@@ -49,15 +49,19 @@ export class ModelDirectoryResolver extends Service {
     ctx.on('connection/reset', () => {
       for (const directory of this.live.directories.values()) directory.resetConnected()
     })
-    // Either source can change the directory: registry topology commits and
-    // settings documents that carry provider catalogs or default selection.
+    // Standalone DSH reflects live settings and topology edits. WangH's hot
+    // workers add and remove run-scoped routes in the shared llm-pi-ai section
+    // for every prompt; forwarding those global commits into an embedded chat
+    // would make every connected user reload an unrelated session directory.
     const refresh = (): void => {
       for (const directory of this.live.directories.values()) {
         directory.load(true).catch(() => undefined)
       }
     }
-    ctx.remote.$on('llm/adapters-updated', refresh)
-    ctx.remote.$on('settings/document-updated', refresh)
+    if (!dshEmbedded()) {
+      ctx.remote.$on('llm/adapters-updated', refresh)
+      ctx.remote.$on('settings/document-updated', refresh)
+    }
   }
 
   /**
@@ -76,7 +80,6 @@ export class ModelDirectoryResolver extends Service {
     const connection = this.ctx.get('connection') as ConnectionHandle
     const directory = new ModelDirectory(
       connection.api.sessions,
-      connection.api.llm,
       sessionId,
       () => sessions.subagentAddress(sessionId) === undefined,
     )

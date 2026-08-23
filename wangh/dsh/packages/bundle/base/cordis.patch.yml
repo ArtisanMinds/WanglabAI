@@ -393,12 +393,10 @@
         thresholds: [3, 5, 8]
         argumentsPreviewChars: 500
 
-    # Every mode exposes one stable web_search tool. Route-aware providers bind
-    # the exact conversation model to its native hosted search protocol. Exa is
-    # the explicit neutral fallback for Chat Completions and unknown protocols;
-    # a deployment without EXA_API_KEY fails clearly instead of borrowing the
-    # DeepSeek parser. Fetch stays disabled because its local provider still
-    # defers complete SSRF protection.
+    # Every mode exposes one stable web_search tool. Exa is the explicit neutral
+    # provider; the separate DeepSeek provider can claim only an exact DeepSeek
+    # route when its dedicated search credential is available. Fetch stays
+    # disabled because its local provider still defers complete SSRF protection.
     - id: web
       name: '@deepseek-ai/dsh-web'
       config:

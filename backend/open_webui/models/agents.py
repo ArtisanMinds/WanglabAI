@@ -24,6 +24,7 @@ from sqlalchemy import (
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from open_webui.env import AGENT_MAX_CONCURRENT_RUNS_PER_USER
 from open_webui.internal.db import Base, get_db_context
 from open_webui.models.projects import Project
 from open_webui.utils.response import USAGE_COST_KEYS
@@ -623,9 +624,7 @@ class AgentsTable:
             session.refresh(item)
             return AgentWorkspaceModel.model_validate(item)
 
-    def delete_user_data(
-        self, user_id: str, db: Optional[Session] = None
-    ) -> bool:
+    def delete_user_data(self, user_id: str, db: Optional[Session] = None) -> bool:
         """Delete durable Agent state without relying on database cascades."""
         with _db_context(db) as session:
             run_ids = session.query(AgentRun.id).filter(AgentRun.user_id == user_id)
@@ -680,7 +679,9 @@ class AgentsTable:
 
             def apply_session_values(item: AgentSession, now: int) -> None:
                 item.workspace_id = workspace_id or item.workspace_id
-                item.project_id = project_id if project_id is not None else item.project_id
+                item.project_id = (
+                    project_id if project_id is not None else item.project_id
+                )
                 item.model_id = model_id
                 item.protocol = protocol
                 item.updated_at = now
@@ -701,9 +702,7 @@ class AgentsTable:
                     item.context_state = state
                     item.context_version += 1
 
-            lookup = session.query(AgentSession).filter(
-                AgentSession.user_id == user_id
-            )
+            lookup = session.query(AgentSession).filter(AgentSession.user_id == user_id)
             lookup = (
                 lookup.filter(AgentSession.chat_id == chat_id)
                 if chat_id is not None
@@ -750,8 +749,7 @@ class AgentsTable:
                     lookup.filter(AgentSession.chat_id == chat_id)
                     if chat_id is not None
                     else lookup.filter(
-                        AgentSession.harness_session_id
-                        == resolved_harness_session_id
+                        AgentSession.harness_session_id == resolved_harness_session_id
                     )
                 )
                 item = lookup.with_for_update().one()
@@ -1147,12 +1145,12 @@ class AgentsTable:
             session.query(AgentJob).filter(AgentJob.session_id == item.id).delete(
                 synchronize_session=False
             )
-            session.query(AgentEvent).filter(
-                AgentEvent.session_id == item.id
-            ).delete(synchronize_session=False)
-            session.query(AgentRun).filter(
-                AgentRun.session_id == item.id
-            ).delete(synchronize_session=False)
+            session.query(AgentEvent).filter(AgentEvent.session_id == item.id).delete(
+                synchronize_session=False
+            )
+            session.query(AgentRun).filter(AgentRun.session_id == item.id).delete(
+                synchronize_session=False
+            )
             session.delete(item)
             session.commit()
             return True
@@ -1419,10 +1417,7 @@ class AgentsTable:
             run.harness_session_id = harness_session_id
             config = dict(run.config or {})
             harness_plan = config.get("harness_session")
-            if (
-                isinstance(harness_plan, dict)
-                and harness_plan.get("mode") == "fork"
-            ):
+            if isinstance(harness_plan, dict) and harness_plan.get("mode") == "fork":
                 config["harness_session"] = {
                     "mode": "continue",
                     "session_id": harness_session_id,
@@ -1508,6 +1503,7 @@ class AgentsTable:
         owner: str,
         lease_ms: int,
         max_attempts: int = 3,
+        max_concurrent_runs: int = AGENT_MAX_CONCURRENT_RUNS_PER_USER,
         db: Optional[Session] = None,
     ) -> Optional[AgentRunModel]:
         with _db_context(db) as session:
@@ -1548,8 +1544,15 @@ class AgentsTable:
                 and (run.lease_expires_at or 0) > now
             ):
                 return None
-            other_active = (
-                session.query(AgentRun.id)
+            if (
+                run.lease_owner == owner
+                and run.status in ("leased", "running", "cancelling")
+                and (run.lease_expires_at or 0) > now
+            ):
+                return AgentRunModel.model_validate(run)
+
+            other_active_count = (
+                session.query(func.count(AgentRun.id))
                 .filter(
                     AgentRun.user_id == run.user_id,
                     AgentRun.id != run.id,
@@ -1557,9 +1560,9 @@ class AgentsTable:
                     AgentRun.lease_expires_at.is_not(None),
                     AgentRun.lease_expires_at > now,
                 )
-                .first()
+                .scalar()
             )
-            if other_active:
+            if int(other_active_count or 0) >= max(1, int(max_concurrent_runs)):
                 return None
 
             config = dict(run.config or {})
@@ -2841,6 +2844,7 @@ class AgentsTable:
         db: Optional[Session] = None,
     ) -> tuple[AgentUsageModel, bool]:
         with _db_context(db) as session:
+
             def merge_existing(existing: AgentUsage) -> AgentUsageModel:
                 changed = False
                 token_fields = (
@@ -2874,10 +2878,10 @@ class AgentsTable:
                 # provisional marker written when the response arrived before
                 # the consume log.  Do not leave stale ``pending`` metadata in
                 # the durable receipt after a successful reconciliation.
-                if (
-                    incoming_provider_usage.get("new_api_billing_source")
-                    == "new_api"
-                    and not incoming_provider_usage.get("new_api_billing_pending")
+                if incoming_provider_usage.get(
+                    "new_api_billing_source"
+                ) == "new_api" and not incoming_provider_usage.get(
+                    "new_api_billing_pending"
                 ):
                     merged_provider_usage.pop("new_api_billing_pending", None)
                 if merged_provider_usage != (existing.provider_usage or {}):
@@ -2890,10 +2894,9 @@ class AgentsTable:
 
                 incoming_cost = cost or {}
                 merged_cost = {**(existing.cost or {}), **incoming_cost}
-                if (
-                    incoming_cost.get("new_api_billing_source") == "new_api"
-                    and not incoming_cost.get("new_api_billing_pending")
-                ):
+                if incoming_cost.get(
+                    "new_api_billing_source"
+                ) == "new_api" and not incoming_cost.get("new_api_billing_pending"):
                     merged_cost.pop("new_api_billing_pending", None)
                 if merged_cost != (existing.cost or {}):
                     existing.cost = merged_cost
@@ -3003,9 +3006,7 @@ class AgentsTable:
                         AgentUsage.provider_usage.cast(Text).like(
                             "%new_api_billing_pending%"
                         ),
-                        AgentUsage.cost.cast(Text).like(
-                            "%new_api_billing_pending%"
-                        ),
+                        AgentUsage.cost.cast(Text).like("%new_api_billing_pending%"),
                     )
                 )
                 .order_by(AgentUsage.created_at.asc())

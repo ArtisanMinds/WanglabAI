@@ -7,15 +7,15 @@ from open_webui.utils.provider_models import (
 )
 
 
-def test_openai_alias_entry_keeps_display_name_and_routes_to_provider_id():
-    entry = parse_connection_model_entry("", "ChatGPT 4o;gpt-4o")
+def test_legacy_alias_does_not_infer_provider_from_display_name():
+    entry = parse_connection_model_entry("", "China OpenAI;gpt-4o")
 
     assert entry == {
         "provider": "",
-        "display_name": "ChatGPT 4o",
-        "id": "ChatGPT 4o",
-        "name": "ChatGPT 4o",
-        "provider_family": "chatgpt",
+        "display_name": "China OpenAI",
+        "id": "China OpenAI",
+        "name": "China OpenAI",
+        "provider_family": "",
         "model": "gpt-4o",
     }
 
@@ -32,7 +32,7 @@ def test_structured_models_use_stable_provider_ids_and_display_names():
         "api_type": "responses",
         "models": {
             "gpt-5.6": {"name": "ChatGPT 5.6", "family": "openai"},
-            "grok-4.6": {"name": "Grok 4.6"},
+            "grok-4.6": {"name": "Grok 4.6", "catalogProvider": "xai"},
         },
         "model_ids": ["Ignored legacy alias;ignored-model"],
     }
@@ -51,8 +51,9 @@ def test_structured_models_use_stable_provider_ids_and_display_names():
             "display_name": "Grok 4.6",
             "id": "Grok 4.6",
             "name": "Grok 4.6",
-            "provider_family": "grok",
+            "provider_family": "xai",
             "model": "grok-4.6",
+            "catalogProvider": "xai",
         },
     ]
     assert connection_model_source(config) is config["models"]
@@ -79,5 +80,44 @@ def test_legacy_model_list_remains_read_compatible():
         "model_ids": ["Claude Haiku 4.5;claude-haiku-4-5"],
     }
 
-    assert build_connection_model_entries(config)[0]["model"] == "claude-haiku-4-5"
+    entry = build_connection_model_entries(config)[0]
+    assert entry["model"] == "claude-haiku-4-5"
+    assert entry["provider_family"] == "anthropic"
     assert has_configured_connection_models(config) is True
+
+
+def test_structured_catalog_provider_is_canonical_and_not_derived_from_label():
+    entry = parse_connection_model_entry(
+        "openai",
+        {
+            "id": "deepseek-v4-flash",
+            "name": "China OpenAI",
+            "catalog_provider": "deepseek-official",
+        },
+    )
+
+    assert entry["provider_family"] == "deepseek"
+    assert entry["catalogProvider"] == "deepseek"
+    assert "catalog_provider" not in entry
+
+
+def test_unknown_family_label_is_not_treated_as_provider_identity():
+    entry = parse_connection_model_entry(
+        "responses",
+        {
+            "id": "vendor-latest",
+            "name": "China OpenAI",
+            "family": "China",
+        },
+    )
+
+    assert entry["provider_family"] == ""
+    assert "catalogProvider" not in entry
+
+
+def test_legacy_gemini_family_comes_from_protocol_not_label():
+    entry = parse_connection_model_entry(
+        "gemini", "Internal Production;gemini-3.7-flash"
+    )
+
+    assert entry["provider_family"] == "google"

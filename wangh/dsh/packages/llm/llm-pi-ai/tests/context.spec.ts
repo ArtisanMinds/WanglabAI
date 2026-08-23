@@ -3,7 +3,7 @@ import { AttachmentId } from '@deepseek-ai/dsh-attachment'
 import type { AttachmentStore, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import { CallId, createMessage, createUserMessage, OFFLOADED_IMAGE_TEXT } from '@deepseek-ai/dsh-llm'
 import type { ContentBlock, GenerateOptions, Message } from '@deepseek-ai/dsh-llm'
-import { toPiContext } from '../src/context.ts'
+import { normalizePiContext, toPiContext } from '../src/context.ts'
 import { toPiAssistant } from '../src/replay.ts'
 
 const ref: ImageAttachmentRef = {
@@ -37,6 +37,22 @@ function history(role: 'system' | 'assistant', content: ContentBlock[]): Message
 }
 
 describe('pi-ai request context conversion', () => {
+  it('joins adjacent Anthropic user messages into one protocol turn only', () => {
+    const context = toPiContext(request([
+      user([{ type: 'text', text: 'human task' }]),
+      user([{ type: 'text', text: 'runtime context' }]),
+      history('assistant', [{ type: 'text', text: 'done' }]),
+      user([{ type: 'text', text: 'next task' }]),
+    ]))
+
+    expect(normalizePiContext(context, 'anthropic-messages').messages).toMatchObject([
+      { role: 'user', content: 'human task\n\nruntime context' },
+      { role: 'assistant' },
+      { role: 'user', content: 'next task' },
+    ])
+    expect(normalizePiContext(context, 'openai-responses')).toBe(context)
+  })
+
   it('omits absent and empty request-level optional fields', () => {
     const base = { provider: 'openai', model: 'gpt-4.1', messages: [] }
     expect(toPiContext(base)).toEqual({ messages: [] })

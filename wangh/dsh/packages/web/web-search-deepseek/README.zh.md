@@ -2,17 +2,17 @@
 
 [English](README.md) | 中文
 
-用于 harness [web 能力 seam](../web/README.md)（`ctx.web`）的搜索提供方。本包保留 [DeepSeek](https://deepseek.com) 直连提供方，同时注册按路由绑定的 WangH Hosted provider。后者同时依据已授权模型族与传输协议选择原生工具：DeepSeek Messages `web_search_20260209`、Claude Messages `web_search_20260318`、OpenAI／xAI Responses `web_search` 或 Gemini `googleSearch`。
+用于 harness [web 能力 seam](../web/README.md)（`ctx.web`）的搜索提供方。本包保留 [DeepSeek](https://deepseek.com) 直连提供方，并为 Claude Messages、OpenAI／xAI Responses 和 Gemini 注册按路由绑定的 WangH Hosted provider。DeepSeek 会话保持官方 Chat Completions 适配器；该路由没有 Hosted Search 文档，因此会让出到配置的中立提供方，而不会借用 Claude 的协议。
 
-Hosted provider 只接受 `wanglab-run-*` 路由，并在发送前把签名 token 中的 family／protocol／model 与不可变工具请求及管理员授权模型逐项核对。Chat Completions 模型在管理员已配置搜索模型时使用该签名路由；没有该配置时，不支持的路由会向 `ctx.web` 返回 `WEB_SEARCH_ROUTE_UNSUPPORTED`，再由 seam 选择已配置的中立回退。两条路径都不会误入 DeepSeek 请求或响应 mapper。
+Hosted provider 只接受 `wanglab-run-*` 路由，并在发送前把签名 token 中的 family、protocol 与 model 和不可变工具请求逐项核对。因此，受支持的会话模型使用自己的原生 Hosted Search 工具；不受支持的 Chat Completions 路由会向 `ctx.web` 返回 `WEB_SEARCH_ROUTE_UNSUPPORTED`，再由 seam 选择配置的中立提供方。任何请求都不会从一种模型协议进入另一种协议的解析器。
 
-这是一个**实现**包：它向 `ctx.web` 注册提供方，通过可选的 `ctx.credentials` seam 为每次搜索解析凭据，若存在发起请求的 agent（智能体）会话，还会在其中记录该辅助请求，且不注册面向模型的工具。与 `@deepseek-ai/dsh-llm-deepseek` 一样，它是函数／命名空间插件（`inject: ['web']`）。两种协议格式都是提供方私有细节，并不使该提供方依赖 `ctx.llm`。
+这是一个**实现**包：它向 `ctx.web` 注册一个提供方，通过可选的 `ctx.credentials` seam 为每次搜索解析凭据，若存在发起请求的 agent（智能体）会话，还会在其中记录该辅助请求，且不注册面向模型的工具。与 `@deepseek-ai/dsh-llm-deepseek` 一样，它是函数／命名空间插件（`inject: ['web']`）。两种协议格式都是提供方私有细节，并不使该提供方依赖 `ctx.llm`。
 
 ## 与专用搜索端点的区别
 
 Exa 和 Perplexity 提供专用搜索端点，DeepSeek 则没有。该提供方会发起一次携带 `web_search` 服务器工具的完整模型调用，因此一次搜索会产生完整模型轮次的延迟与 token 开销。Anthropic Messages 直接返回 `web_search_tool_result` 块；OpenAI Responses 必须先包含已完成的 `web_search_call`，再通过严格的 `web_search_results` JSON Schema 返回来源。提供方只解析 JSON，绝不从普通正文中抓取 URL。
 
-**严格模式**：Messages 必须包含 `web_search_tool_result` 块；Responses 必须同时包含已完成的 `web_search_call` 与至少一个通过 schema 验证的 HTTP(S) 来源。缺少搜索证明或输出无效时均抛出 `WebError` `WEB_PROVIDER_ERROR`。
+**证明与回退**：Hosted Messages 必须包含 `web_search_tool_result` 块，Responses 必须包含已完成的 `web_search_call`，Gemini 必须包含 grounding metadata。有效响应若缺少原生搜索证明，会以 `WEB_SEARCH_ROUTE_UNSUPPORTED` 让出该路由，由 `@deepseek-ai/dsh-web` 使用管理员配置的中立搜索提供方。HTTP、凭证、超时、文档损坏等真实 provider 故障仍会直接报错。
 
 它复用 `DEEPSEEK_API_KEY` 凭据引用（不增加密钥），但**不会**复用 `$DEEPSEEK_BASE_URL`：搜索端点使用 Anthropic 兼容基址（`https://api.deepseek.com/anthropic/v1`），不同于 LLM（大语言模型）适配器使用的 chat-completions 基址（`https://api.deepseek.com`）。已挂载的凭据服务具有权威性；没有该服务时，提供方会回退到启动进程的环境变量。每次搜索都会解析该引用，因此在 Web 的 Models 页中存储或轮换的密钥无需重启，即可用于下一次调用。
 
@@ -41,7 +41,7 @@ Exa 和 Perplexity 提供专用搜索端点，DeepSeek 则没有。该提供方�
 
 ## 映射
 
-按路由绑定的 Hosted provider 分别解析各协议的原生证据：Messages 的结果块与引用、Responses 的已完成搜索调用及 URL annotation／action source，以及 Gemini 的 grounding chunk／support。它不要求自定义 Responses JSON 文档，也不会强制设置 reasoning effort。面向用户的 Hosted 错误会标明实际 protocol／model，或统一写作 `Hosted search`，不会误写 DeepSeek。
+按路由绑定的 Hosted provider 分别解析各协议的原生证据：Messages 的结果块与引用、Responses 的已完成搜索调用及 URL annotation 或 action source，以及 Gemini 的 grounding chunk 与 support。它不要求自定义 Responses JSON 文档，也不会强制设置 reasoning effort。面向用户的错误会标明实际 protocol 与 model，或统一写作 `Hosted search`；不会把 Claude、GPT 或 Gemini 的失败错误标成 DeepSeek。
 
 该提供方不信任 DeepSeek 生成的答案正文作为 `content`，因此省略 `content`。Messages 映射 `web_search_result` 条目及按 URL 标识的引用摘录；Responses 只映射已完成搜索之后输出的严格 JSON 文档。两条路径都会验证 HTTP(S) URL 并按 URL 去重，空的可选字符串不会进入结果。
 
@@ -51,7 +51,7 @@ Exa 和 Perplexity 提供专用搜索端点，DeepSeek 则没有。该提供方�
 
 ## 请求日志
 
-发送前，DeepSeek 直连搜索追加 `web/deepseek-search-llm-request`，按路由绑定的 Hosted 搜索追加 `web/hosted-search-request`。两者都记录不含密钥的精确端点／请求体；Hosted 事件还记录实际 protocol／model。事件不包含标头和凭据。发出前的凭据失败或取消不会创建事件；发出后的 HTTP 或响应失败仍会保留本次尝试。
+发送前，DeepSeek 直连搜索追加 `web/deepseek-search-llm-request`，按路由绑定的 Hosted 搜索追加 `web/hosted-search-request`。两者都记录不含密钥的精确端点与请求体；Hosted 事件还会记录实际 protocol 与 model。事件不包含标头和凭据。发出前的凭据失败或取消不会创建事件；发出后的 HTTP 或响应失败仍会保留本次尝试。
 
 ## 模型体验
 

@@ -101,9 +101,7 @@ def test_workspace_bind_uses_owned_project_and_deterministic_session(monkeypatch
         },
     )
 
-    result = asyncio.run(
-        dsh_web.bind_dsh_chat_workspace(request, "chat-a", _user())
-    )
+    result = asyncio.run(dsh_web.bind_dsh_chat_workspace(request, "chat-a", _user()))
 
     assert result["projectId"] == 42
     assert result["reload"] is True
@@ -134,7 +132,9 @@ def test_workspace_open_keeps_a_browser_draft_ephemeral(monkeypatch):
         materialized.append((given_context.chat_id, user.id, model_id))
         return given_context
 
-    monkeypatch.setattr(dsh_web, "_resolve_chat_context", lambda *_args, **_kwargs: context)
+    monkeypatch.setattr(
+        dsh_web, "_resolve_chat_context", lambda *_args, **_kwargs: context
+    )
     monkeypatch.setattr(dsh_web, "_materialize_dsh_draft", materialize)
     monkeypatch.setattr(
         dsh_web,
@@ -182,7 +182,9 @@ def test_terminal_lease_sets_scoped_cwd_and_deletes_on_close(monkeypatch):
             return 200, json.dumps({"id": terminal_id}).encode()
         return 200, b"{}"
 
-    monkeypatch.setattr(dsh_web, "_resolve_chat_context", lambda *_args, **_kwargs: context)
+    monkeypatch.setattr(
+        dsh_web, "_resolve_chat_context", lambda *_args, **_kwargs: context
+    )
     monkeypatch.setattr(dsh_web, "_materialize_dsh_draft", materialize)
     monkeypatch.setattr(dsh_web, "_resolve_terminal_target", resolve_target)
     monkeypatch.setattr(dsh_web, "_delete_terminal", delete_terminal)
@@ -206,7 +208,12 @@ def test_terminal_lease_sets_scoped_cwd_and_deletes_on_close(monkeypatch):
     assert materialized == []
     assert calls == [
         ("delete", target, terminal_id, None),
-        ("POST", target, terminal_id, ("files/mkdir", {"path": context.workspace_root})),
+        (
+            "POST",
+            target,
+            terminal_id,
+            ("files/mkdir", {"path": context.workspace_root}),
+        ),
         ("POST", target, terminal_id, ("files/cwd", {"path": context.workspace_root})),
         ("POST", target, terminal_id, ("api/terminals", None)),
         ("delete", target, terminal_id, None),
@@ -226,7 +233,9 @@ def test_terminal_invalid_create_response_deletes_the_new_pty(monkeypatch):
     async def terminal_http(_target, _method, path, _terminal_id, *, payload=None):
         return (200, b"not-json") if path == "api/terminals" else (200, b"{}")
 
-    monkeypatch.setattr(dsh_web, "_resolve_chat_context", lambda *_args, **_kwargs: context)
+    monkeypatch.setattr(
+        dsh_web, "_resolve_chat_context", lambda *_args, **_kwargs: context
+    )
     monkeypatch.setattr(dsh_web, "_resolve_terminal_target", resolve_target)
     monkeypatch.setattr(dsh_web, "_delete_terminal", delete_terminal)
     monkeypatch.setattr(dsh_web, "_terminal_http", terminal_http)
@@ -257,9 +266,7 @@ def test_embedded_model_metadata_is_ready_before_directory_rpc(monkeypatch):
     request = _request({"flash-alias": model})
     monkeypatch.setattr(dsh_web, "_load_authorized_model", lambda *_args: model)
 
-    metadata = dsh_web._embedded_model_metadata(
-        request, _user(), _model_context()
-    )
+    metadata = dsh_web._embedded_model_metadata(request, _user(), _model_context())
 
     provider = dsh_web.managed_dsh_provider_name("flash-alias")
     icon_url = "/api/v1/models/model/profile/image?id=flash-alias"
@@ -288,7 +295,7 @@ def test_embedded_model_metadata_is_ready_before_directory_rpc(monkeypatch):
         model_icon_by_id=metadata["icon_by_id"],
     )
     assert "window.__DSH_MODEL_IDENTITY__" in html
-    assert "window.__DSH_MODEL_DESCRIPTION__ = \"Fast coding model\"" in html
+    assert 'window.__DSH_MODEL_DESCRIPTION__ = "Fast coding model"' in html
     assert "window.__DSH_MODEL_ICON_URLS__" in html
     assert "wanghEmbeddedFetch" in html
     assert "body?.result?.value?.accepted !== true" in html
@@ -322,9 +329,7 @@ def test_initial_model_selection_uses_managed_route_and_remembers_user_effort(
     monkeypatch.setattr(dsh_web, "_target_rpc", target_rpc)
     monkeypatch.setattr(dsh_web.Users, "get_user_by_id", lambda _user_id: user)
     selected = asyncio.run(
-        dsh_web._select_initial_context_model(
-            SimpleNamespace(), request, user, context
-        )
+        dsh_web._select_initial_context_model(SimpleNamespace(), request, user, context)
     )
 
     assert [item[0] for item in observed] == ["session.selectModel"]
@@ -509,7 +514,9 @@ def test_agent_preset_roster_exposes_only_two_public_modes():
     assert value["default"] == "standard"
     assert value["authorable"] is False
     assert value["hasDocument"] is False
-    assert all(item["id"] not in {"code", "cordis", "mine"} for item in value["presets"])
+    assert all(
+        item["id"] not in {"code", "cordis", "mine"} for item in value["presets"]
+    )
 
 
 def test_agent_preset_roster_does_not_invent_a_default():
@@ -597,7 +604,7 @@ def test_llm_models_does_not_invent_reasoning_from_model_page_fields(monkeypatch
     assert "reasoningEfforts" not in displayed
 
 
-def test_session_models_projects_only_current_state(monkeypatch):
+def test_session_models_projects_current_state_and_directory(monkeypatch):
     model = {
         "id": "flash-alias",
         "name": "Flash",
@@ -631,7 +638,11 @@ def test_session_models_projects_only_current_state(monkeypatch):
         "model": "flash-alias",
     }
     assert value["routable"] is True
-    assert value["groups"] == []
+    assert len(value["groups"]) == 1
+    assert value["groups"][0]["id"] == dsh_web._public_dsh_group_name(
+        "flash-alias", model
+    )
+    assert [item["id"] for item in value["groups"][0]["models"]] == ["flash-alias"]
     assert value["failures"] == []
 
 
@@ -707,8 +718,18 @@ def test_duplicate_generic_deepseek_alias_is_removed(monkeypatch):
         "name": "Deepseek",
         "preset": True,
     }
-    request = _request({precise["id"]: precise, generic["id"]: generic}, connections={1: {"enable": True, "api_type": "anthropic"}})
-    monkeypatch.setattr(dsh_web, "_load_authorized_model", lambda _request, _user, model_id: {precise["id"]: precise, generic["id"]: generic}[model_id])
+    request = _request(
+        {precise["id"]: precise, generic["id"]: generic},
+        connections={1: {"enable": True, "api_type": "anthropic"}},
+    )
+    monkeypatch.setattr(
+        dsh_web,
+        "_load_authorized_model",
+        lambda _request, _user, model_id: {
+            precise["id"]: precise,
+            generic["id"]: generic,
+        }[model_id],
+    )
 
     authorized = dsh_web._authorized_model_catalog(request, _user())
 
@@ -717,9 +738,13 @@ def test_duplicate_generic_deepseek_alias_is_removed(monkeypatch):
 
 def test_model_directory_groups_models_by_admin_tag(monkeypatch):
     claude_a = {
-        "id": "claude-a", "name": "Claude A", "urlIdx": 1,
-        "api_type": "anthropic", "catalogModelId": "claude-a",
-        "provider_family": "claude", "info": {"meta": {"tags": [{"name": "Claude"}]}},
+        "id": "claude-a",
+        "name": "Claude A",
+        "urlIdx": 1,
+        "api_type": "anthropic",
+        "catalogModelId": "claude-a",
+        "provider_family": "claude",
+        "info": {"meta": {"tags": [{"name": "Claude"}]}},
     }
     claude_b = {
         **claude_a,
@@ -732,22 +757,49 @@ def test_model_directory_groups_models_by_admin_tag(monkeypatch):
         "info": {"meta": {"tags": [{"name": "Claude"}]}},
     }
     models = {item["id"]: item for item in (claude_a, claude_b)}
-    request = _request(models, connections={1: {"enable": True, "api_type": "anthropic"}})
-    monkeypatch.setattr(dsh_web, "_load_authorized_model", lambda _request, _user, model_id: models[model_id])
-    assert list(dsh_web._authorized_model_catalog(request, _user())) == ["claude-a", "claude-b"]
+    request = _request(
+        models, connections={1: {"enable": True, "api_type": "anthropic"}}
+    )
+    monkeypatch.setattr(
+        dsh_web,
+        "_load_authorized_model",
+        lambda _request, _user, model_id: models[model_id],
+    )
+    assert list(dsh_web._authorized_model_catalog(request, _user())) == [
+        "claude-a",
+        "claude-b",
+    ]
     raw = {
-        "type": "server-response", "rpcId": "group-test",
-        "result": {"ok": True, "value": {"groups": [
-            {"id": dsh_web.managed_dsh_provider_name("claude-a"), "models": [{"id": "claude-a", "name": "claude-a"}]},
-            {"id": dsh_web.managed_dsh_provider_name("claude-b"), "models": [{"id": "claude-b", "name": "claude-b"}]},
-        ], "failures": []}},
+        "type": "server-response",
+        "rpcId": "group-test",
+        "result": {
+            "ok": True,
+            "value": {
+                "groups": [
+                    {
+                        "id": dsh_web.managed_dsh_provider_name("claude-a"),
+                        "models": [{"id": "claude-a", "name": "claude-a"}],
+                    },
+                    {
+                        "id": dsh_web.managed_dsh_provider_name("claude-b"),
+                        "models": [{"id": "claude-b", "name": "claude-b"}],
+                    },
+                ],
+                "failures": [],
+            },
+        },
     }
 
-    value = json.loads(dsh_web._project_llm_models_response(json.dumps(raw).encode(), request, _user()))["result"]["value"]
+    value = json.loads(
+        dsh_web._project_llm_models_response(json.dumps(raw).encode(), request, _user())
+    )["result"]["value"]
 
     assert len(value["groups"]) == 1
     assert value["groups"][0]["label"] == "Claude"
-    assert [model["id"] for model in value["groups"][0]["models"]] == ["claude-a", "claude-b"]
+    assert [model["id"] for model in value["groups"][0]["models"]] == [
+        "claude-a",
+        "claude-b",
+    ]
 
 
 def test_model_directory_requires_an_enabled_connection(monkeypatch):
@@ -822,6 +874,46 @@ def test_model_directory_recovers_connection_for_legacy_admin_alias(monkeypatch)
     assert authorized["Claude sonnet 4.6"]["catalogModelId"] == "claude-sonnet-4-6"
 
 
+def test_model_directory_rebinds_stale_index_after_protocol_split(monkeypatch):
+    model = {
+        "id": "Deepseek v4 flash",
+        "name": "Deepseek v4 flash",
+        "urlIdx": 1,
+        "info": {"id": "Deepseek v4 flash"},
+    }
+    request = _request(
+        {model["id"]: model},
+        connections={
+            1: {
+                "enable": True,
+                "api_type": "anthropic",
+                "model_ids": ["Claude opus 4.8;claude-opus-4-8"],
+            },
+            4: {
+                "enable": True,
+                "api_type": "openai",
+                "models": [
+                    {
+                        "id": "deepseek-v4-flash",
+                        "name": "Deepseek v4 flash",
+                        "provider_family": "deepseek",
+                        "catalogProvider": "deepseek",
+                        "protocol": "openai-completions",
+                    }
+                ],
+            },
+        },
+    )
+    monkeypatch.setattr(dsh_web, "_load_authorized_model", lambda *_args: model)
+
+    authorized = dsh_web._authorized_model_catalog(request, _user())
+
+    assert authorized[model["id"]]["urlIdx"] == 4
+    assert authorized[model["id"]]["api_type"] == "openai"
+    assert authorized[model["id"]]["catalogModelId"] == "deepseek-v4-flash"
+    assert authorized[model["id"]]["protocol"] == "openai-completions"
+
+
 def test_selection_maps_model_page_alias_and_leaves_effort_opaque(monkeypatch):
     model = {
         "id": "flash-alias",
@@ -872,7 +964,7 @@ def test_managed_profile_uses_connection_wire_and_never_declares_reasoning():
         },
     )
 
-    assert profile["api"] == "anthropic-messages"
+    assert profile["api"] == "openai-completions"
     assert profile["catalogProvider"] == "deepseek"
     assert profile["models"] == [
         {
@@ -940,7 +1032,9 @@ def test_shared_catalog_sync_never_unsets_a_model_hidden_from_one_user(monkeypat
         )
     )
 
-    mutate = next(payload for method, payload, _rpc_id in observed if method == "settings.mutate")
+    mutate = next(
+        payload for method, payload, _rpc_id in observed if method == "settings.mutate"
+    )
     unset_providers = {
         operation["path"][-1]
         for operation in mutate["ops"]
@@ -948,6 +1042,80 @@ def test_shared_catalog_sync_never_unsets_a_model_hidden_from_one_user(monkeypat
     }
     assert unset_providers == {stale_provider}
     assert beta_provider not in unset_providers
+
+
+def test_shared_catalog_sync_drops_duplicate_generic_model_alias(monkeypatch):
+    precise = {
+        "id": "Deepseek v4 flash",
+        "name": "Deepseek v4 flash",
+        "api_type": "responses",
+        "catalogProvider": "deepseek-official",
+        "catalogModelId": "deepseek-v4-flash",
+        "provider_family": "deepseek",
+        "info": {"meta": {"tags": [{"name": "China"}]}},
+    }
+    generic = {
+        **precise,
+        "id": "Deepseek",
+        "name": "Deepseek",
+        "preset": True,
+    }
+    models = {model["id"]: model for model in (generic, precise)}
+    target = dsh_web.DshProxyTarget(
+        base_url="http://dsh-worker-1:8000/agent",
+        headers={},
+        connection={},
+        policy_id="shared-dsh",
+        context_id="default",
+        direct=False,
+    )
+    observed = []
+    generic_provider = dsh_web.managed_dsh_provider_name("Deepseek")
+
+    async def target_rpc(_target, method, payload, *, rpc_id):
+        observed.append((method, payload, rpc_id))
+        if method == "settings.describe":
+            return {
+                "namespaces": [
+                    {
+                        "ns": "llm-pi-ai",
+                        "revision": 1,
+                        "value": {
+                            "providers": {
+                                generic_provider: dsh_web._managed_catalog_profile(
+                                    "Deepseek", generic
+                                )
+                            }
+                        },
+                    }
+                ]
+            }
+        return {}
+
+    monkeypatch.setattr(dsh_web, "_managed_model_catalog", lambda _request: models)
+    monkeypatch.setattr(dsh_web, "_target_rpc", target_rpc)
+    monkeypatch.setattr(dsh_web, "_catalog_sync_locks", {})
+    monkeypatch.setattr(dsh_web, "_catalog_sync_completed", {})
+
+    asyncio.run(
+        dsh_web._sync_managed_model_routes(
+            SimpleNamespace(), _user(), _model_context(), target=target
+        )
+    )
+
+    mutate = next(
+        payload for method, payload, _rpc_id in observed if method == "settings.mutate"
+    )
+    set_providers = {
+        operation["path"][-1] for operation in mutate["ops"] if operation["op"] == "set"
+    }
+    assert set_providers == {dsh_web.managed_dsh_provider_name("Deepseek v4 flash")}
+    assert generic_provider not in set_providers
+    assert {
+        operation["path"][-1]
+        for operation in mutate["ops"]
+        if operation["op"] == "unset"
+    } == {generic_provider}
 
 
 def test_shared_catalog_sync_runs_once_for_each_worker(monkeypatch):
@@ -1042,7 +1210,7 @@ def test_selection_persists_only_the_model_route(monkeypatch):
         "session_id": "agent-session-a",
         "user_id": "user-a",
         "model_id": "flash-alias",
-        "protocol": "openai-responses",
+        "protocol": "openai-completions",
     }
     assert json.loads(body)["result"]["value"]["selected"]["model"] == "flash-alias"
 

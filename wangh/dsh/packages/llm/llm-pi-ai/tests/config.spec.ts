@@ -64,3 +64,16 @@ describe('modality schema boundary', () => {
     expect(absent.providers['acme-gateway']?.defaultInput).toEqual(['text'])
   })
 })
+
+describe('replay identity schema boundary', () => {
+  it('keeps an opaque identity and rejects an empty one', () => {
+    type Materialized = { providers: Record<string, { replayIdentity?: string }> }
+    const configured = routeWith({ replayIdentity: 'stable-route-fingerprint' })() as Materialized
+    expect(configured.providers['acme-gateway']?.replayIdentity).toBe('stable-route-fingerprint')
+    expect(routeWith({ replayIdentity: '' })).not.toThrow()
+    expect(() => { assertServiceable(routeWith({ replayIdentity: '' })() as Config) })
+      .toThrow(/empty replayIdentity/)
+    expect(() => { assertServiceable(routeWith({ replayIdentity: '   ' })() as Config) })
+      .toThrow(/empty replayIdentity/)
+  })
+})

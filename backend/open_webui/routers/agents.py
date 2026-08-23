@@ -130,6 +130,7 @@ async def close_relay_http_sessions() -> None:
         if not session.closed:
             await session.close()
 
+
 _RELAY_GRACE_MS = 4 * 60 * 60 * 1000
 # New API writes token-consumption rows asynchronously.  A relay response must
 # be returned as soon as the model stream completes, but a missing log must not
@@ -415,8 +416,7 @@ def _relay_claims(request: Request) -> dict:
     token = getattr(getattr(request.state, "token", None), "credentials", "")
     claims = decode_token(token) if token and not token.startswith("sk-") else None
     if not isinstance(claims, dict) or not (
-        claims.get("harness_relay") is True
-        or claims.get("harness_search") is True
+        claims.get("harness_relay") is True or claims.get("harness_search") is True
     ):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -469,7 +469,9 @@ def _relay_model_identity_values(model_id: str, model: dict) -> dict[str, set[st
     def values(*candidates: object) -> set[str]:
         return {
             value.strip()
-            for value in (str(item) if isinstance(item, str) else "" for item in candidates)
+            for value in (
+                str(item) if isinstance(item, str) else "" for item in candidates
+            )
             if value.strip()
         }
 
@@ -506,7 +508,9 @@ def _relay_model_identity_values(model_id: str, model: dict) -> dict[str, set[st
     }
 
 
-def _relay_api_config_for_index(request: Request, index: object) -> tuple[str, str, dict]:
+def _relay_api_config_for_index(
+    request: Request, index: object
+) -> tuple[str, str, dict]:
     """Return one enabled provider connection by its persisted index.
 
     OpenWebUI stores connection configuration under string keys in most
@@ -566,6 +570,43 @@ def _relay_connection_protocol(api_config: dict) -> str:
         return normalize_dsh_protocol(api_config.get("api_type"))
     except UnsupportedModelProtocol:
         return ""
+
+
+def _relay_model_entry_protocol(api_config: dict, entry: dict | None) -> str:
+    """Resolve an explicit model-row protocol before the connection fallback."""
+
+    if isinstance(entry, dict):
+        for key in ("protocol", "api"):
+            value = entry.get(key)
+            if value not in (None, ""):
+                try:
+                    return normalize_dsh_protocol(value)
+                except UnsupportedModelProtocol:
+                    return ""
+    return _relay_connection_protocol(api_config)
+
+
+def _is_deepseek_catalog_model(model: dict, entry: dict | None = None) -> bool:
+    """Return whether explicit model metadata selects DSH's DeepSeek adapter."""
+
+    info = model.get("info") if isinstance(model.get("info"), dict) else {}
+    meta = info.get("meta") if isinstance(info.get("meta"), dict) else {}
+    openai = model.get("openai") if isinstance(model.get("openai"), dict) else {}
+    values = []
+    for source in (model, info, meta, openai, entry or {}):
+        values.extend(
+            (
+                source.get("catalogProvider"),
+                source.get("catalog_provider"),
+                source.get("provider_family"),
+            )
+        )
+    normalized = {
+        str(value or "").strip().lower().replace("_", "-")
+        for value in values
+        if str(value or "").strip()
+    }
+    return bool(normalized.intersection({"deepseek", "deepseek-official"}))
 
 
 def _configured_entry_for_identities(
@@ -647,7 +688,10 @@ async def _resolve_native_relay_connection(
             if isinstance(row, dict):
                 raw_indices.append(row.get("urlIdx"))
             for key, row in provider_models.items():
-                if not isinstance(row, dict) or str(key).casefold() != identity.casefold():
+                if (
+                    not isinstance(row, dict)
+                    or str(key).casefold() != identity.casefold()
+                ):
                     continue
                 raw_indices.append(row.get("urlIdx"))
     for raw in raw_indices:
@@ -683,10 +727,23 @@ async def _resolve_native_relay_connection(
             if error.status_code == status.HTTP_404_NOT_FOUND:
                 continue
             raise
-        if _relay_connection_protocol(api_config) != expected_protocol:
+        entry = _configured_entry_for_identities(api_config, identities)
+        connection_protocol = _relay_model_entry_protocol(api_config, entry)
+        # New API exposes Chat Completions and Anthropic Messages on the same
+        # base URL. Older administrator rows grouped DeepSeek and Claude in one
+        # Messages-labelled connection. DSH's explicit DeepSeek catalog route
+        # still owns the wire and posts /chat/completions on that same gateway.
+        deepseek_chat_on_shared_gateway = (
+            expected_protocol == "openai-completions"
+            and connection_protocol == "anthropic-messages"
+            and _is_deepseek_catalog_model(model, entry)
+        )
+        if (
+            connection_protocol != expected_protocol
+            and not deepseek_chat_on_shared_gateway
+        ):
             wrong_protocol = True
             continue
-        entry = _configured_entry_for_identities(api_config, identities)
         has_model_map = has_configured_connection_models(api_config)
         if has_model_map and entry is None:
             # A configured connection with an explicit model map must not be
@@ -706,9 +763,7 @@ async def _resolve_native_relay_connection(
         if expected_protocol == "anthropic-messages":
             detail = "Harness Anthropic relay connection uses a non-Anthropic protocol"
         else:
-            detail = (
-                f"Harness {label} relay connection protocol does not match the selected model"
-            )
+            detail = f"Harness {label} relay connection protocol does not match the selected model"
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=detail,
@@ -815,7 +870,9 @@ async def _resolve_search_relay_model(
     )
 
 
-async def _resolve_authorized_relay_model(request: Request, user, model_id: str) -> tuple[str, dict]:
+async def _resolve_authorized_relay_model(
+    request: Request, user, model_id: str
+) -> tuple[str, dict]:
     """Resolve a relay model only from the administrator-managed catalog."""
 
     try:
@@ -838,7 +895,9 @@ async def _resolve_authorized_relay_model(request: Request, user, model_id: str)
             for candidate_id, candidate in catalog.items():
                 if not isinstance(candidate, dict):
                     continue
-                match = _relay_model_matches_search_id(model_id, candidate_id, candidate)
+                match = _relay_model_matches_search_id(
+                    model_id, candidate_id, candidate
+                )
                 if match is not None:
                     matches.append((match, str(candidate_id), candidate))
         if matches:
@@ -934,10 +993,9 @@ async def _relay_run_and_model(
         )
     if search_model_requested:
         if claims.get("search_uses_run_model") is True:
-            if (
-                claimed_search_model != str(run.model_id)
-                or claimed_search_protocol != _relay_protocol(run)
-            ):
+            if claimed_search_model != str(
+                run.model_id
+            ) or claimed_search_protocol != _relay_protocol(run):
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail="Harness search route does not match the Agent run",
@@ -1092,11 +1150,7 @@ def _settle_relay_credit(
                     **usage,
                     **cost,
                     "total_price": float(total_price),
-                    **(
-                        {"request_purpose": request_purpose}
-                        if request_purpose
-                        else {}
-                    ),
+                    **({"request_purpose": request_purpose} if request_purpose else {}),
                     "price_source": (
                         "new_api"
                         if cost.get("new_api_billing_source") == "new_api"
@@ -1231,7 +1285,9 @@ async def _retry_pending_relay_billing(
                 include_token_buckets=True,
             )
             if credit_user is not None and credit_model_id:
-                settlement_id = provider_request_id or provider_response_id or request_hash
+                settlement_id = (
+                    provider_request_id or provider_response_id or request_hash
+                )
                 await asyncio.to_thread(
                     _settle_relay_credit,
                     user=credit_user,
@@ -1373,7 +1429,9 @@ def _fallback_new_api_endpoint(app: Any, model_id: str) -> str:
     return ""
 
 
-async def reconcile_pending_relay_billing_once(app: Any, *, limit: int | None = None) -> int:
+async def reconcile_pending_relay_billing_once(
+    app: Any, *, limit: int | None = None
+) -> int:
     """Reconcile pending New API receipts from durable ``agent_usage`` rows.
 
     The HTTP request and its detached task can both disappear during a deploy.
@@ -1381,8 +1439,10 @@ async def reconcile_pending_relay_billing_once(app: Any, *, limit: int | None = 
     process can discover the request id, join the authoritative New API log,
     update the same usage row, and apply the same credit idempotency key.
     """
-    batch_size = _RELAY_RECONCILE_BATCH_SIZE if limit is None else min(
-        _RELAY_RECONCILE_BATCH_SIZE, max(1, int(limit))
+    batch_size = (
+        _RELAY_RECONCILE_BATCH_SIZE
+        if limit is None
+        else min(_RELAY_RECONCILE_BATCH_SIZE, max(1, int(limit)))
     )
     before_ms = int(time.time() * 1000) - _RELAY_RECONCILE_MIN_AGE_MS
     async with _RELAY_RECONCILE_LOCK:
@@ -1611,9 +1671,7 @@ async def _record_relay_usage(
         # Keep only a non-secret endpoint identity in the durable receipt. The
         # API key is resolved from the current OpenWebUI connection registry by
         # the restart reconciliation worker.
-        provider_usage["new_api_base_url"] = new_api_endpoint_identity(
-            billing_base_url
-        )
+        provider_usage["new_api_base_url"] = new_api_endpoint_identity(billing_base_url)
     if credit_api_path:
         provider_usage["wanglab_credit_api_path"] = str(credit_api_path)[:256]
     if credit_model_id:
@@ -1933,7 +1991,9 @@ async def _native_openai_completions_relay(
                 credit_api_path="/api/v1/agents/relay/chat/completions",
                 request_purpose=request_purpose,
             )
-        return Response(content=raw, status_code=upstream.status, headers=response_headers)
+        return Response(
+            content=raw, status_code=upstream.status, headers=response_headers
+        )
     finally:
         if not streaming and upstream is not None:
             upstream.close()
@@ -1993,14 +2053,10 @@ def _gemini_native_base_url(url: str) -> str:
         normalized_path = f"{path[:-3]}/v1beta"
     else:
         normalized_path = f"{path}/v1beta"
-    return urlunsplit(
-        (parts.scheme, parts.netloc, normalized_path, parts.query, "")
-    )
+    return urlunsplit((parts.scheme, parts.netloc, normalized_path, parts.query, ""))
 
 
-def _gemini_native_request_url(
-    base_url: str, upstream_model: str, method: str
-) -> str:
+def _gemini_native_request_url(base_url: str, upstream_model: str, method: str) -> str:
     """Append a Gemini resource before any configured gateway query string."""
 
     parts = urlsplit(base_url)
@@ -2106,7 +2162,13 @@ async def harness_gemini_native_relay(
     )
     payload = _gemini_relay_payload(form_data)
     request_hash = hashlib.sha256(
-        json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str).encode()
+        json.dumps(
+            payload,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            default=str,
+        ).encode()
     ).hexdigest()
     headers = _build_gemini_headers(key, api_config, user=user)
     headers["Accept-Encoding"] = "identity"
@@ -2158,7 +2220,10 @@ async def harness_gemini_native_relay(
                         upstream.close()
 
             return StreamingResponse(
-                stream(), status_code=upstream.status, headers=response_headers, media_type=None
+                stream(),
+                status_code=upstream.status,
+                headers=response_headers,
+                media_type=None,
             )
 
         raw = await upstream.read()
@@ -2182,7 +2247,9 @@ async def harness_gemini_native_relay(
                 credit_api_path="/api/v1/agents/relay/v1beta/models",
                 request_purpose=_relay_request_purpose(request),
             )
-        return Response(content=raw, status_code=upstream.status, headers=response_headers)
+        return Response(
+            content=raw, status_code=upstream.status, headers=response_headers
+        )
     finally:
         if not streaming and upstream is not None:
             upstream.close()
@@ -2410,7 +2477,9 @@ async def _responses_upstream(
     model_id = str(run.model_id)
     if model is None:
         state_models = getattr(request.app.state, "MODELS", {}) or {}
-        if hasattr(state_models, "get") and isinstance(state_models.get(model_id), dict):
+        if hasattr(state_models, "get") and isinstance(
+            state_models.get(model_id), dict
+        ):
             model = state_models.get(model_id)
     return await _resolve_native_relay_connection(
         request,
@@ -3003,9 +3072,7 @@ async def delete_wanglab_project(project_id: int, user=Depends(get_verified_user
 
 
 @router.post("/projects/{project_id}/archive", response_model=ProjectModel)
-async def archive_wanglab_project(
-    project_id: int, user=Depends(get_verified_user)
-):
+async def archive_wanglab_project(project_id: int, user=Depends(get_verified_user)):
     project = Projects.archive_project_by_id(project_id, user.id)
     if project is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
@@ -3013,9 +3080,7 @@ async def archive_wanglab_project(
 
 
 @router.post("/projects/{project_id}/restore", response_model=ProjectModel)
-async def restore_wanglab_project(
-    project_id: int, user=Depends(get_verified_user)
-):
+async def restore_wanglab_project(project_id: int, user=Depends(get_verified_user)):
     project = Projects.restore_project_by_id(project_id, user.id)
     if project is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)

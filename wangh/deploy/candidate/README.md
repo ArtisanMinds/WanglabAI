@@ -23,10 +23,11 @@ then persists that assignment, so account creation and cold conversations add
 no processes. Each worker has its own persistent DSH state volume and contains
 no user HOME or workspace. The WebUI admits up to 64 concurrent runs by default,
 leaving headroom above that normal online population, while each user remains
-limited to four concurrent execution jobs. Increase the
-admission limit or deploy additional stateful shards from measured peak active
-turns, not from the registered-user count; existing sessions stay on their
-recorded shard until a separate durable migration mechanism exists.
+limited to four concurrent top-level runs. The separate four-job limit applies
+inside those runs to DSH background jobs and Terminal/tool PTYs. Increase the
+global admission limit or deploy additional stateful shards from measured peak
+active turns, not from the registered-user count; existing sessions stay on
+their recorded shard until a separate durable migration mechanism exists.
 
 Authentication and ordinary model chat do not provision a user container. The
 first filesystem, Shell, or UI Terminal operation lazily creates one temporary
@@ -63,9 +64,8 @@ the shared DSH worker key, with an independent random secret, and set
 `CANDIDATE_NEW_API_KEY` to a candidate New API token. Then validate and start
 only the candidate project. The default New API endpoint is the host-published
 `http://host.docker.internal:4433/v1`; override `CANDIDATE_NEW_API_BASE_URL`
-when New API is on another private network. `CANDIDATE_SEARCH_MODEL_ID` must
-name an enabled administrator-managed Responses model with native `web_search`
-support; it is independent of the model selected for a conversation:
+when New API is on another private network. Web search uses the DSH worker's
+provider-neutral retrieval plugin and does not require a second model setting:
 
 ```bash
 cp wangh/deploy/candidate/.env.example wangh/deploy/candidate/.env

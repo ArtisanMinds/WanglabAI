@@ -15,7 +15,7 @@ function signInThroughBrowser() {
 	}
 
 	cy.visit('/auth');
-	cy.window().then((win) => win.localStorage.setItem('version', '0.6.0-rc.6'));
+	cy.window().then((win) => win.localStorage.setItem('version', '0.6.0-rc.7'));
 	cy.get('#email').should('be.visible').type(email);
 	cy.get('#password').should('be.visible').type(password, { log: false });
 	cy.get('#auth-container form button[type="submit"]').click();
@@ -206,9 +206,12 @@ describe('WangH candidate product surface', () => {
 				)
 				.should('be.visible')
 				.click();
-			cy.wait('@workspaceMaterialize', { timeout: 60000 })
-				.its('response.statusCode')
-				.should('eq', 200);
+			cy.wait('@workspaceMaterialize', { timeout: 60000 }).then(({ response }) => {
+				expect(response?.statusCode).to.equal(200);
+				const root = response?.body?.root;
+				expect(root, 'conversation workspace root').to.be.a('string').and.not.be.empty;
+				cy.wrap(root, { log: false }).as('conversationWorkspaceRoot');
+			});
 			cy.wait('@dshDirectory', { timeout: 60000 }).its('response.statusCode').should('eq', 200);
 			cy.location('pathname').should('eq', '/');
 			dshBody()
@@ -248,11 +251,25 @@ describe('WangH candidate product surface', () => {
 				})
 				.find('.xterm-screen')
 				.should('exist');
+			cy.get<string>('@conversationWorkspaceRoot').then((workspaceRoot) => {
+				dshBody()
+					.find('[data-interactive-terminal][data-phase="ready"] .xterm-helper-textarea')
+					.should('exist')
+					.click({ force: true })
+					.type('printf \'__WANGH_PTY__%s\\n\' "$PWD"', {
+						force: true,
+						parseSpecialCharSequences: false
+					})
+					.type('{enter}', { force: true });
+				dshBody()
+					.find('[data-interactive-terminal] .xterm-rows', { timeout: 30000 })
+					.should(($rows) => {
+						expect($rows.text(), 'PTY command output').to.contain(`__WANGH_PTY__${workspaceRoot}`);
+					});
+			});
 			// The Workspace remains a right-side drawer while Terminal owns the
 			// independent bottom row; opening either surface must not replace the other.
-			dshBody()
-				.find('[data-mode="workspace"] [data-workspace-file-panel]')
-				.should('be.visible');
+			dshBody().find('[data-mode="workspace"] [data-workspace-file-panel]').should('be.visible');
 			dshBody().find('[data-shell-bottom] [data-terminal-dock]').should('be.visible');
 			cy.get('@dshTerminalClose.all').should('have.length', 0);
 			dshBody()
@@ -263,9 +280,7 @@ describe('WangH candidate product surface', () => {
 				.click();
 			cy.wait('@dshTerminalClose', { timeout: 60000 }).its('response.statusCode').should('eq', 204);
 			dshBody().find('[data-terminal-dock]').should('not.exist');
-			dshBody()
-				.find('[data-mode="workspace"] [data-workspace-file-panel]')
-				.should('be.visible');
+			dshBody().find('[data-mode="workspace"] [data-workspace-file-panel]').should('be.visible');
 			waitForNewChats(beforeIds, 0);
 		});
 	});
@@ -298,5 +313,41 @@ describe('WangH candidate product surface', () => {
 			.and(($messages) => {
 				expect($messages.last().text().trim().length).to.be.greaterThan(20);
 			});
+	});
+
+	it('keeps web_search compatible across native provider protocols', () => {
+		signInThroughBrowser();
+		const models = ['ChatGPT 5.5', 'Claude haiku 4.5', 'Gemini 3.5 flash'];
+
+		models.forEach((model, index) => {
+			const promptAlias = `providerSearchPrompt${index}`;
+			cy.intercept('POST', '**/api/session.prompt').as(promptAlias);
+			cy.visit(`/?model=${encodeURIComponent(model)}`);
+			dshBody()
+				.find('textarea[data-phase]')
+				.should('be.visible')
+				.and('not.be.disabled')
+				.type('请调用 web_search 搜索今天马斯克的一条新闻，用中文简短回答并给出来源。', {
+					delay: 1
+				});
+			dshBody()
+				.find('button[aria-label]')
+				.filter((_, element) => /Send|发送/i.test(element.getAttribute('aria-label') ?? ''))
+				.click();
+			cy.wait(`@${promptAlias}`, { timeout: 60000 }).then(({ response }) => {
+				expect(response?.statusCode, `${model} prompt status`).to.equal(200);
+				expect(response?.body?.result?.value?.accepted, `${model} prompt admission`).to.equal(true);
+			});
+			dshBody()
+				.find('[data-tool="web_search"]', { timeout: 180000 })
+				.should('be.visible')
+				.and('have.attr', 'data-state', 'ok');
+			dshBody()
+				.find('[data-assistant-model]', { timeout: 180000 })
+				.should('be.visible')
+				.and(($messages) => {
+					expect($messages.last().text().trim().length, `${model} answer`).to.be.greaterThan(20);
+				});
+		});
 	});
 });

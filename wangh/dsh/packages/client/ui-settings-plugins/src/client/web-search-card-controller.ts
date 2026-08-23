@@ -112,9 +112,11 @@ export class WebSearchCardController {
    * change between the request and its response, and two reads can settle out
    * of order, so a response is published only while it still answers for the
    * reference in force.
+   * @param force - re-read an unchanged reference after an explicit credential event or write.
    */
-  private async readCredential(): Promise<void> {
+  private async readCredential(force = false): Promise<void> {
     const ref = refOf(this.scope.getSnapshot())
+    if (!force && ref === this.credential.ref) return
     if (ref !== this.credential.ref) {
       // A new reference knows nothing yet; keeping the old answer would claim
       // the key is configured under a name nobody has checked.
@@ -153,7 +155,7 @@ export class WebSearchCardController {
    */
   refreshCredential(ref: string): void {
     if (ref !== this.credential.ref) return
-    void this.readCredential()
+    void this.readCredential(true)
   }
 
   /**
@@ -176,7 +178,7 @@ export class WebSearchCardController {
       // Refusals surface through the re-read below: the Host is the only
       // authority on whether the key now exists.
     }
-    await this.readCredential()
+    await this.readCredential(true)
     return this.credential.configured
   }
 }

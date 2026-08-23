@@ -2,17 +2,17 @@
 
 English | [中文](README.zh.md)
 
-Search providers for the harness [web capability seam](../web/README.md) (`ctx.web`). The package keeps the direct [DeepSeek](https://deepseek.com) provider and also registers a route-bound WangH hosted provider. The latter selects the native tool from both the authorized model family and its wire protocol: DeepSeek Messages `web_search_20260209`, Claude Messages `web_search_20260318`, OpenAI/xAI Responses `web_search`, or Gemini `googleSearch`.
+Search providers for the harness [web capability seam](../web/README.md) (`ctx.web`). The package keeps the direct [DeepSeek](https://deepseek.com) provider and registers a route-bound WangH hosted provider for Claude Messages, OpenAI/xAI Responses, and Gemini. DeepSeek conversations keep their official Chat Completions adapter; because that route has no hosted-search document, it declines to the configured provider-neutral fallback instead of borrowing Claude's protocol.
 
-The hosted provider accepts only `wanglab-run-*` routes and validates the signed family/protocol/model claims against the immutable tool request and the administrator-authorized model before dispatch. A Chat Completions model uses the signed administrator search model when one is configured; without one, unsupported routes return `WEB_SEARCH_ROUTE_UNSUPPORTED` to `ctx.web`, which can select its configured neutral fallback. Neither path enters the DeepSeek request or response mapper by accident.
+The hosted provider accepts only `wanglab-run-*` routes and validates the signed family, protocol, and model against the immutable tool request before dispatch. A supported conversation model therefore uses its own native hosted-search tool. An unsupported Chat Completions route returns `WEB_SEARCH_ROUTE_UNSUPPORTED` to `ctx.web`, which selects the configured neutral provider. No request crosses from one model protocol into another parser.
 
-This is an **implementation** package: it registers a provider into `ctx.web`, resolves its credential for each search through the optional `ctx.credentials` seam, records the auxiliary request in the initiating Agent session when one exists, and does not register a model-facing tool. Like `@deepseek-ai/dsh-llm-deepseek`, it is a function/namespace plugin (`inject: ['web']`). Both wire formats are provider-private details and do not make this provider depend on `ctx.llm`.
+This is an **implementation** package: it registers one provider into `ctx.web`, resolves its credential for each search through the optional `ctx.credentials` seam, records the auxiliary request in the initiating Agent session when one exists, and does not register a model-facing tool. Like `@deepseek-ai/dsh-llm-deepseek`, it is a function/namespace plugin (`inject: ['web']`). Both wire formats are provider-private details and do not make this provider depend on `ctx.llm`.
 
 ## How it differs from a dedicated search endpoint
 
 Exa and Perplexity expose dedicated search endpoints; DeepSeek does not. This provider issues a full model call carrying the `web_search` server tool, so one search costs a complete model turn in latency and tokens. Anthropic Messages returns `web_search_tool_result` blocks directly. OpenAI Responses must contain a completed `web_search_call`, then return sources through a strict `web_search_results` JSON schema; the provider parses JSON and never scrapes URLs out of prose.
 
-**Strict mode**: Messages requires a `web_search_tool_result` block. Responses requires both a completed `web_search_call` and a schema-valid document containing at least one HTTP(S) source. Missing proof or invalid output throws `WebError` `WEB_PROVIDER_ERROR`.
+**Proof and fallback**: hosted Messages requires a `web_search_tool_result` block, Responses requires a completed `web_search_call`, and Gemini requires grounding metadata. A valid response without that native-search proof declines the route with `WEB_SEARCH_ROUTE_UNSUPPORTED`, allowing `@deepseek-ai/dsh-web` to use the configured provider-neutral fallback. HTTP, credential, timeout, malformed-document, and other real provider failures remain hard errors.
 
 It reuses the `DEEPSEEK_API_KEY` credential reference (no new secret) but **not** `$DEEPSEEK_BASE_URL`: the search endpoint is the Anthropic-compatible base (`https://api.deepseek.com/anthropic/v1`), distinct from the chat-completions base (`https://api.deepseek.com`) the LLM adapter uses. A mounted credentials service is authoritative; without one, the provider falls back to the launching process environment. The reference is resolved for each search, so a key stored or rotated by the Web Models page reaches the next call without a restart.
 
@@ -41,7 +41,7 @@ The entry above is the base layer of the `web-search-deepseek` Settings section:
 
 ## Mapping
 
-The route-bound hosted provider parses each protocol's native evidence: Messages result blocks and citations, Responses completed search calls plus URL annotations/action sources, and Gemini grounding chunks/supports. It does not require a custom Responses JSON document and does not force a reasoning effort. User-visible hosted errors identify the actual protocol/model or say `Hosted search`, never DeepSeek.
+The route-bound hosted provider parses each protocol's native evidence: Messages result blocks and citations, Responses completed search calls plus URL annotations or action sources, and Gemini grounding chunks and supports. It does not require a custom Responses JSON document and does not force a reasoning effort. User-visible errors identify the actual protocol and model or say `Hosted search`; they never relabel a Claude, GPT, or Gemini failure as DeepSeek.
 
 DeepSeek returns no provider-generated answer content this provider trusts as `content`, so `content` is omitted. Messages maps `web_search_result` items and URL-keyed citation excerpts. Responses maps only the strict JSON document emitted after a completed search call. Both paths validate HTTP(S) URLs and deduplicate by URL; empty optional strings remain absent.
 
@@ -51,7 +51,7 @@ Provider failures become `WEB_PROVIDER_ERROR`; caller cancellation becomes `WEB_
 
 ## Request logging
 
-Immediately before dispatch, direct DeepSeek search appends `web/deepseek-search-llm-request`; route-bound hosted search appends `web/hosted-search-request`. Each contains the exact secret-free endpoint/body and, for hosted search, the actual protocol/model. Headers and credentials are excluded. Credential failures and cancellations before dispatch create no event, while later HTTP or response failures leave the attempted request durable.
+Immediately before dispatch, direct DeepSeek search appends `web/deepseek-search-llm-request`; route-bound hosted search appends `web/hosted-search-request`. Each event contains the exact secret-free endpoint and body, and the hosted event also names the actual protocol and model. Headers and credentials are excluded. Credential failures and cancellations before dispatch create no event, while later HTTP or response failures leave the attempted request durable.
 
 ## Model Experience
 
