@@ -30,6 +30,7 @@ export interface RpcMethodMap {
   'session.selectModel': SessionsApi['selectModel']
   'session.setTools': SessionsApi['setTools']
   'session.rename': SessionsApi['rename']
+  'session.refreshTitle': SessionsApi['refreshTitle']
   'session.fork': SessionsApi['fork']
   'session.prompt': SessionsApi['prompt']
   'session.attachment': SessionsApi['attachment']

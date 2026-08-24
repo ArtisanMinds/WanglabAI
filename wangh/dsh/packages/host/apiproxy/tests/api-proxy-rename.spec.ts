@@ -13,7 +13,7 @@ import SessionStore from '@deepseek-ai/dsh-session'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import type { Agent, AgentHandle, CreateAgentOptions } from '@deepseek-ai/dsh-agent'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import SessionTitleService from '@deepseek-ai/dsh-session-title'
+import SessionTitleService, { SessionTitleProviderId } from '@deepseek-ai/dsh-session-title'
 import UserQuestionService from '@deepseek-ai/dsh-user-questions'
 import type { Session, SessionId } from '@deepseek-ai/dsh-session'
 import type { RpcRequest } from '@deepseek-ai/dsh-host-apiproxy/api/rpc'
@@ -82,6 +82,30 @@ describe('sessions.rename', () => {
     const event = source.events.findLast(item => item.type === 'session/title')
     expect(event?.seq).toBe(renamed.result.value.seq)
     expect(event?.data).toMatchObject({ title: 'new name', source: { kind: 'user' } })
+  })
+
+  it('retries the composed provider through refreshTitle', async () => {
+    const ctx = await composed()
+    const source = liveAgent(ctx, 'session-refresh-title', 1)
+    ctx.sessionTitle.register({
+      id: SessionTitleProviderId('recovery-title'),
+      automatic: 'first-prompt',
+      generate: async request => ({
+        title: 'Recovered provider title',
+        messageSeqs: request.messages.map(message => message.seq),
+      }),
+    })
+
+    const refreshed = await api(ctx).sessions.refreshTitle(
+      request({ sessionId: source.id }),
+      new AbortController().signal,
+    )
+
+    expect(refreshed.result.ok).toBe(true)
+    if (!refreshed.result.ok) return
+    expect(refreshed.result.value.title).toBe('Recovered provider title')
+    expect(source.events.findLast(item => item.type === 'session/title')?.data)
+      .toMatchObject({ title: 'Recovered provider title', source: { kind: 'provider' } })
   })
 
   it('maps only an empty-normalizing title to title-invalid, with a presentable message', async () => {

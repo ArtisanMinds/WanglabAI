@@ -19,16 +19,28 @@ def test_native_unmaterialized_draft_uses_the_existing_harness_session(monkeypat
     )
     run = SimpleNamespace(id="run-a")
 
-    monkeypatch.setattr(agent_runtime, "protocol_for_model", lambda _model: "openai-responses")
-    monkeypatch.setattr(agent_runtime, "select_harness_worker", lambda *_args, **_kwargs: "http://worker")
-    monkeypatch.setattr(agent_runtime.Agents, "get_or_create_workspace", lambda **_kwargs: workspace)
+    monkeypatch.setattr(
+        agent_runtime, "protocol_for_model", lambda _model: "openai-responses"
+    )
+    monkeypatch.setattr(
+        agent_runtime,
+        "select_harness_worker",
+        lambda *_args, **_kwargs: "http://worker",
+    )
+    monkeypatch.setattr(
+        agent_runtime.Agents, "get_or_create_workspace", lambda **_kwargs: workspace
+    )
 
     def get_or_create_session(**kwargs):
         calls.append(kwargs)
         return session
 
-    monkeypatch.setattr(agent_runtime.Agents, "get_or_create_session", get_or_create_session)
-    monkeypatch.setattr(agent_runtime.Agents, "create_run", lambda **_kwargs: (run, False))
+    monkeypatch.setattr(
+        agent_runtime.Agents, "get_or_create_session", get_or_create_session
+    )
+    monkeypatch.setattr(
+        agent_runtime.Agents, "create_run", lambda **_kwargs: (run, False)
+    )
     monkeypatch.setattr(agent_runtime, "encrypt_json", lambda _payload: "encrypted")
 
     result, created = agent_runtime.prepare_agent_run(
@@ -548,6 +560,137 @@ async def test_title_reconciliation_cleans_relay_after_provider_title(monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_title_reconciliation_retries_dsh_provider_once(monkeypatch):
+    lifecycle = []
+    histories = iter(
+        (
+            {
+                "events": [
+                    {
+                        "event": {
+                            "type": "session/title",
+                            "data": {
+                                "title": "搜索今日的马斯克新闻",
+                                "source": {"kind": "fallback"},
+                            },
+                        }
+                    }
+                ]
+            },
+            {
+                "events": [
+                    {
+                        "event": {
+                            "type": "session/title",
+                            "data": {
+                                "title": "马斯克今日动态",
+                                "source": {"kind": "provider"},
+                            },
+                        }
+                    }
+                ]
+            },
+        )
+    )
+
+    class Client:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, _error_type, _error, _traceback):
+            return False
+
+        async def rpc(self, method, payload, **_kwargs):
+            lifecycle.append((method, payload))
+            if method == "session.history":
+                return next(histories)
+            assert method == "session.refreshTitle"
+            return {"title": "马斯克今日动态", "seq": 12}
+
+    def update(chat_id, title, _current_titles):
+        lifecycle.append(("title", chat_id, title))
+        return object()
+
+    monkeypatch.setattr(harness_runtime, "HarnessClient", lambda *_args: Client())
+    monkeypatch.setattr(harness_runtime, "_DSH_TITLE_AUTOMATIC_GRACE_SECONDS", 0)
+    monkeypatch.setattr(harness_runtime, "_DSH_TITLE_RECONCILE_POLL_SECONDS", 0)
+    monkeypatch.setattr(
+        harness_runtime.Chats,
+        "update_chat_title_if_current_in",
+        update,
+    )
+
+    await harness_runtime._reconcile_dsh_title(
+        task_key="run-retry-title",
+        chat_id="chat-retry-title",
+        session_id="session-retry-title",
+        base_url="http://dsh-worker",
+        headers={"x-key": "key"},
+        candidates=("搜索今日的马斯克新闻",),
+        user_id="user-title",
+        cleanup_relay=False,
+    )
+
+    assert lifecycle == [
+        (
+            "session.history",
+            {"sessionId": "session-retry-title", "maxMessages": 200},
+        ),
+        ("session.refreshTitle", {"sessionId": "session-retry-title"}),
+        (
+            "session.history",
+            {"sessionId": "session-retry-title", "maxMessages": 200},
+        ),
+        ("title", "chat-retry-title", "马斯克今日动态"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_title_reconciliation_never_unpins_a_user_title(monkeypatch):
+    calls = []
+
+    class Client:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, _error_type, _error, _traceback):
+            return False
+
+        async def rpc(self, method, _payload, **_kwargs):
+            calls.append(method)
+            assert method == "session.history"
+            return {
+                "events": [
+                    {
+                        "event": {
+                            "type": "session/title",
+                            "data": {
+                                "title": "用户命名",
+                                "source": {"kind": "user"},
+                            },
+                        }
+                    }
+                ]
+            }
+
+    monkeypatch.setattr(harness_runtime, "HarnessClient", lambda *_args: Client())
+    monkeypatch.setattr(harness_runtime, "_DSH_TITLE_AUTOMATIC_GRACE_SECONDS", 0)
+
+    await harness_runtime._reconcile_dsh_title(
+        task_key="run-user-title",
+        chat_id="chat-user-title",
+        session_id="session-user-title",
+        base_url="http://dsh-worker",
+        headers={"x-key": "key"},
+        candidates=("原始问题",),
+        user_id="user-title",
+        cleanup_relay=False,
+    )
+
+    assert calls == ["session.history"]
+
+
+@pytest.mark.asyncio
 async def test_deferred_title_cleanup_waits_for_dispatcher_terminal_state(monkeypatch):
     lifecycle = []
     statuses = iter(("running", "completed"))
@@ -571,8 +714,7 @@ async def test_deferred_title_cleanup_waits_for_dispatcher_terminal_state(monkey
     monkeypatch.setattr(
         harness_runtime.Agents,
         "has_active_provider_jobs",
-        lambda user_id, *, run_id: lifecycle.append(("jobs", user_id, run_id))
-        or False,
+        lambda user_id, *, run_id: lifecycle.append(("jobs", user_id, run_id)) or False,
     )
     monkeypatch.setattr(harness_runtime, "_unset_harness_run_relay_resources", unset)
     monkeypatch.setattr(harness_runtime, "_clear_harness_run_marker", clear)

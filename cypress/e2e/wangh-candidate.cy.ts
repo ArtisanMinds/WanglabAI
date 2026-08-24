@@ -10,20 +10,77 @@ function assertCandidateUrl() {
 	}
 }
 
+function validateStoredSession(expectedEmail: string) {
+	const origin = new URL(String(Cypress.config('baseUrl') || '')).origin;
+	return cy.getAllLocalStorage({ log: false }).then((storage) => {
+		const token = storage[origin]?.token;
+		if (typeof token !== 'string' || token === '') {
+			throw new Error(`Candidate browser token is unavailable for ${origin}`);
+		}
+
+		return cy
+			.request<{ email?: string }>({
+				url: '/api/v1/auths/',
+				headers: { Authorization: `Bearer ${token}` },
+				failOnStatusCode: false,
+				log: false
+			})
+			.then((response) => {
+				expect(response.status, 'restored candidate session status').to.equal(200);
+				expect(response.body.email, 'restored candidate session user').to.equal(expectedEmail);
+			});
+	});
+}
+
+let authenticatedVisitSequence = 0;
+
+function visitAuthenticated(path: string, expectedEmail: string) {
+	const origin = new URL(String(Cypress.config('baseUrl') || '')).origin;
+	return cy.getAllLocalStorage({ log: false }).then((storage) => {
+		const token = storage[origin]?.token;
+		if (typeof token !== 'string' || token === '') {
+			throw new Error(`Candidate browser token is unavailable for ${origin}`);
+		}
+
+		const authAlias = `candidateAuthBootstrap${authenticatedVisitSequence++}`;
+		cy.intercept('GET', '**/api/v1/auths/').as(authAlias);
+		cy.visit(path, {
+			onBeforeLoad(win) {
+				win.localStorage.setItem('token', token);
+			}
+		});
+		cy.wait(`@${authAlias}`, { timeout: 30000 }).then(({ response }) => {
+			expect(response?.statusCode, 'candidate page authentication status').to.equal(200);
+			expect(response?.body?.email, 'candidate page authentication user').to.equal(expectedEmail);
+		});
+		cy.location('pathname', { timeout: 30000 }).should('not.match', /^\/auth(?:\/|$)/);
+	});
+}
+
 function signInThroughBrowser() {
 	if (!email || !password) {
 		throw new Error('Set WANGH_E2E_EMAIL and WANGH_E2E_PASSWORD for the candidate browser E2E');
 	}
+	const expectedEmail = String(email);
 
-	cy.session(['wangh-candidate', email], () => {
-		cy.visit('/auth');
-		cy.window().then((win) => win.localStorage.setItem('version', '0.6.0-rc.12'));
-		cy.get('#email').should('be.visible').type(email);
-		cy.get('#password').should('be.visible').type(password, { log: false });
-		cy.get('#auth-container form button[type="submit"]').click();
-		cy.location('pathname', { timeout: 30000 }).should('not.eq', '/auth');
-	});
-	cy.visit('/');
+	cy.session(
+		['wangh-candidate', expectedEmail],
+		() => {
+			cy.visit('/auth');
+			cy.window().then((win) => win.localStorage.setItem('version', '0.6.0-rc.12'));
+			cy.get('#email').should('be.visible').type(expectedEmail);
+			cy.get('#password').should('be.visible').type(password, { log: false });
+			cy.get('#auth-container form button[type="submit"]').click();
+			cy.location('pathname', { timeout: 30000 }).should('not.match', /^\/auth(?:\/|$)/);
+			validateStoredSession(expectedEmail);
+		},
+		{
+			validate: () => {
+				validateStoredSession(expectedEmail);
+			}
+		}
+	);
+	visitAuthenticated('/', expectedEmail);
 	// The route assertion above is the synchronization point.  Close the
 	// optional changelog only when it is already present; avoid a fixed sleep
 	// that makes the suite slower and still does not guarantee readiness.
@@ -130,7 +187,7 @@ describe('WangH candidate product surface', () => {
 		signInThroughBrowser();
 		candidateChats().then((before) => {
 			const ids = before.map((chat) => chat.id).sort();
-			cy.visit('/');
+			visitAuthenticated('/', String(email));
 			dshBody().find('[data-composer-card]').should('be.visible');
 			candidateChats().then((after) => {
 				expect(after.map((chat) => chat.id).sort()).to.deep.equal(ids);
@@ -140,11 +197,11 @@ describe('WangH candidate product surface', () => {
 
 	it('opens project management and exposes only the native DSH model selector', () => {
 		signInThroughBrowser();
-		cy.visit('/projects');
+		visitAuthenticated('/projects', String(email));
 		cy.contains('Projects', { timeout: 30000 }).should('be.visible');
 		cy.get('input[placeholder*="project" i], input[placeholder*="项目" i]').should('exist');
 
-		cy.visit('/');
+		visitAuthenticated('/', String(email));
 		cy.get('#model-selector-0-button').should('not.exist');
 		cy.get('#messages-container').should('not.exist');
 		dshBody()
@@ -162,7 +219,7 @@ describe('WangH candidate product surface', () => {
 		candidateChats().then((before) => {
 			const beforeIds = new Set(before.map((chat) => chat.id));
 			cy.intercept('POST', '**/api/session.prompt').as('dshPrompt');
-			cy.visit('/?model=ChatGPT%205.5');
+			visitAuthenticated('/?model=ChatGPT%205.5', String(email));
 			dshBody().find('[data-composer-card]').should('be.visible');
 			dshBody()
 				.find('textarea[data-phase]')
@@ -201,7 +258,7 @@ describe('WangH candidate product surface', () => {
 			cy.intercept('POST', '**/api/host.listDirectory').as('dshDirectory');
 			cy.intercept('POST', '**/_wangh/terminal').as('dshTerminalCreate');
 			cy.intercept('DELETE', '**/_wangh/terminal?slot=*&lease=*').as('dshTerminalClose');
-			cy.visit('/');
+			visitAuthenticated('/', String(email));
 			dshBody()
 				.find('button[aria-label]')
 				.filter((_, element) =>
@@ -366,7 +423,7 @@ describe('WangH candidate product surface', () => {
 	it('keeps native web_search available for current-news requests', () => {
 		signInThroughBrowser();
 		cy.intercept('POST', '**/api/session.prompt').as('searchPrompt');
-		cy.visit('/?model=Deepseek%20v4%20flash');
+		visitAuthenticated('/?model=Deepseek%20v4%20flash', String(email));
 		dshBody()
 			.find('textarea[data-phase]')
 			.should('be.visible')
@@ -403,7 +460,7 @@ describe('WangH candidate product surface', () => {
 				const beforeIds = new Set(before.map((chat) => chat.id));
 				const promptAlias = `providerSearchPrompt${index}`;
 				cy.intercept('POST', '**/api/session.prompt').as(promptAlias);
-				cy.visit(`/?model=${encodeURIComponent(model)}`);
+				visitAuthenticated(`/?model=${encodeURIComponent(model)}`, String(email));
 				dshBody()
 					.find('textarea[data-phase]')
 					.should('be.visible')

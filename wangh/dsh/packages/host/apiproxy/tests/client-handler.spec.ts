@@ -54,6 +54,7 @@ function scriptedApi(overrides: {
       }),
       setTools: r => ok(r, { count: r.payload.tools.length }),
       rename: r => ok(r, { title: 'renamed', seq: 0 }),
+      refreshTitle: r => ok(r, { title: 'refreshed', seq: 1 }),
       fork: r => ok(r, { sessionId: sid('s-fork') }),
       prompt: r => ok(r, { accepted: true as const }),
       attachment: r => ok(r, {

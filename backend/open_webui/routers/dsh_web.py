@@ -23,7 +23,7 @@ import weakref
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import AsyncIterator, Optional
-from urllib.parse import quote, urlencode
+from urllib.parse import quote, urlencode, urlsplit
 
 import aiohttp
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, status
@@ -4089,6 +4089,58 @@ async def _terminal_workspace_listing(
     )
 
 
+async def _executor_workspace_read_with_route_retry(
+    request: Request,
+    user,
+    context: DshChatContext,
+    target: DshProxyTarget,
+    operation,
+) -> tuple[DshProxyTarget, int, bytes]:
+    """Refresh one stale direct executor route and replay one read operation."""
+
+    try:
+        status_code, body = await operation(target)
+    except (aiohttp.ClientError, asyncio.TimeoutError):
+        if not target.direct:
+            raise
+    else:
+        if not target.direct or status_code not in {
+            status.HTTP_401_UNAUTHORIZED,
+            status.HTTP_403_FORBIDDEN,
+        }:
+            return target, status_code, body
+
+    invalidate_agent_runtime_route(
+        target.connection,
+        user_id=user.id,
+        policy_id=target.policy_id,
+        context_id=target.context_id,
+    )
+    try:
+        parsed_target = urlsplit(target.base_url)
+        route_host = parsed_target.hostname
+        route_port = parsed_target.port or (
+            443 if parsed_target.scheme == "https" else 80
+        )
+    except ValueError:
+        route_host = None
+        route_port = None
+    if route_host is not None and route_port is not None:
+        for proxy_session in _proxy_sessions.values():
+            connector = getattr(proxy_session, "connector", None)
+            clear_dns_cache = getattr(connector, "clear_dns_cache", None)
+            if callable(clear_dns_cache) and not getattr(connector, "closed", False):
+                clear_dns_cache(host=route_host, port=route_port)
+    refreshed_target = await _resolve_terminal_target(
+        request,
+        user,
+        context_id=context.terminal_context_id,
+        force_refresh=True,
+    )
+    status_code, body = await operation(refreshed_target)
+    return refreshed_target, status_code, body
+
+
 async def _proxy_executor_host_rpc(
     request: Request,
     user,
@@ -4134,8 +4186,16 @@ async def _proxy_executor_host_rpc(
             str(user.id), context.chat_id, context.workspace_root
         )
         if method == "host.listDirectory":
-            list_status, list_body = await _terminal_workspace_listing(
-                target, terminal_id, context, path
+            target, list_status, list_body = (
+                await _executor_workspace_read_with_route_retry(
+                    request,
+                    user,
+                    context,
+                    target,
+                    lambda current_target: _terminal_workspace_listing(
+                        current_target, terminal_id, context, path
+                    ),
+                )
             )
             if list_status >= 400:
                 return _rpc_error(
@@ -4179,8 +4239,16 @@ async def _proxy_executor_host_rpc(
                         "path": child,
                     },
                 )
-            parent_status, parent_body = await _terminal_workspace_listing(
-                target, terminal_id, context, path
+            target, parent_status, parent_body = (
+                await _executor_workspace_read_with_route_retry(
+                    request,
+                    user,
+                    context,
+                    target,
+                    lambda current_target: _terminal_workspace_listing(
+                        current_target, terminal_id, context, path
+                    ),
+                )
             )
             parent_listing = _terminal_json_object(parent_body)
             parent_entries = (
@@ -4220,13 +4288,21 @@ async def _proxy_executor_host_rpc(
             return _rpc_ok(rpc_id, {"path": child})
 
         if method == "host.readFile":
-            read_status, content = await _terminal_http(
-                target,
-                "GET",
-                "files/view",
-                terminal_id,
-                query={"path": path},
-                max_response_bytes=_WORKSPACE_FILE_MAX_BYTES,
+            target, read_status, content = (
+                await _executor_workspace_read_with_route_retry(
+                    request,
+                    user,
+                    context,
+                    target,
+                    lambda current_target: _terminal_http(
+                        current_target,
+                        "GET",
+                        "files/view",
+                        terminal_id,
+                        query={"path": path},
+                        max_response_bytes=_WORKSPACE_FILE_MAX_BYTES,
+                    ),
+                )
             )
             if read_status == status.HTTP_404_NOT_FOUND:
                 return _workspace_file_error(

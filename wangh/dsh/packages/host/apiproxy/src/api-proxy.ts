@@ -2745,6 +2745,39 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
         }
       },
 
+      async refreshTitle(request, signal) {
+        const { sessionId } = request.payload
+        const found = await agentFor(sessionId)
+        if ('error' in found) return err(request, found.error)
+        const titles = ctx.get('sessionTitle')
+        if (titles === undefined) {
+          return err(request, {
+            code: 'internal',
+            message: 'title refresh is unavailable: this deployment mounts no session-title service',
+            details: {},
+          })
+        }
+        try {
+          const refreshed = await titles.refresh(found.agent.session, signal)
+          return ok(request, refreshed === undefined
+            ? {}
+            : { title: refreshed.title, seq: refreshed.eventSeq })
+        } catch (error: unknown) {
+          if (signal.aborted) {
+            return err(request, {
+              code: 'cancelled',
+              message: `title refresh for session "${sessionId}" was cancelled`,
+              details: { sessionId },
+            })
+          }
+          return err(request, {
+            code: 'internal',
+            message: `failed to refresh title for session "${sessionId}": ${String(error)}`,
+            details: {},
+          })
+        }
+      },
+
       async fork(request) {
         const { sessionId, atSeq } = request.payload
         let source: SessionReadState

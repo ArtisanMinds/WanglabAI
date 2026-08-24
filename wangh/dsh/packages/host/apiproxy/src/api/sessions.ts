@@ -346,6 +346,17 @@ export interface SessionsApi {
   Promise<RpcResponse<{ title: string; seq: number }>>
 
   /**
+   * Explicitly retries the composed session-title provider. This is a
+   * recovery boundary for a failed asynchronous first-prompt title; normal
+   * clients continue to consume the automatic projection without calling it.
+   * Session-backed subagents reject with `agent-busy`.
+   */
+  refreshTitle(
+    request: RpcRequest<{ sessionId: SessionId }>,
+    signal: AbortSignal,
+  ): Promise<RpcResponse<{ title?: string; seq?: number }>>
+
+  /**
    * Sends a message. content is core's ContentBlock[] verbatim; mode maps 1:1 — queue→send, steer→steer.
    * A prompt whose content is exactly one text block starting with '/' is a slash command: the host
    * executes it through the command registry (mode-agnostic) and it is never sent to the model. A

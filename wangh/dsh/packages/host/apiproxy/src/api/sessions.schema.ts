@@ -128,6 +128,17 @@ export const sessionRenameValueSchema = z.object({
   seq: z.number().int().nonnegative(),
 }) satisfies z.ZodType<Wire<ResponseValue<'session.rename'>>>
 
+/** session.refreshTitle request payload. */
+export const sessionRefreshTitleRequestSchema = z.object({
+  sessionId: sessionIdSchema,
+}) satisfies z.ZodType<Wire<RequestPayload<'session.refreshTitle'>>>
+
+/** session.refreshTitle response value; an empty session has no snapshot. */
+export const sessionRefreshTitleValueSchema = z.object({
+  title: z.string().min(1).optional(),
+  seq: z.number().int().nonnegative().optional(),
+}) satisfies z.ZodType<Wire<ResponseValue<'session.refreshTitle'>>>
+
 /** session.fork request payload (atSeq anchors the completed-turn cut). */
 export const sessionForkRequestSchema = z.object({
   sessionId: sessionIdSchema,

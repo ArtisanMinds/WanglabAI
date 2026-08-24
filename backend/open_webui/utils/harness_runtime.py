@@ -84,13 +84,13 @@ _SUBAGENT_HISTORY_TIMEOUT_SECONDS = 1.0
 _SUBAGENT_ENRICHMENT_BUDGET_SECONDS = 1.25
 _SUBAGENT_HISTORY_CONCURRENCY = 4
 _DSH_COMPACTION_THRESHOLD_RATIO = 0.8
-_DSH_TITLE_RECONCILE_TIMEOUT_SECONDS = 30.0
+_DSH_TITLE_RECONCILE_TIMEOUT_SECONDS = 72.0
 _DSH_TITLE_RECONCILE_POLL_SECONDS = 0.5
+_DSH_TITLE_AUTOMATIC_GRACE_SECONDS = 2.0
+_DSH_TITLE_REFRESH_TIMEOUT_SECONDS = 65.0
 _DSH_TITLE_CLEANUP_WAIT_SECONDS = 5.0
 _DSH_TITLE_CLEANUP_POLL_SECONDS = 0.05
-_AUTOMATIC_CHAT_TITLES = frozenset(
-    {"", "New Chat", "New Conversation", "新对话"}
-)
+_AUTOMATIC_CHAT_TITLES = frozenset({"", "New Chat", "New Conversation", "新对话"})
 try:
     _HARNESS_EPOCH_CACHE_TTL_SECONDS = max(
         0.25,
@@ -928,6 +928,23 @@ def _provider_title_from_history(
     return None
 
 
+def _latest_title_source_from_history(events: object) -> str | None:
+    """Return the latest durable DSH title source, when one exists."""
+
+    for entry in reversed(_as_list(events)):
+        event = (
+            _as_dict(entry.get("event"))
+            if isinstance(entry, dict) and isinstance(entry.get("event"), dict)
+            else entry
+        )
+        if not isinstance(event, dict) or event.get("type") != "session/title":
+            continue
+        source = _as_dict(_as_dict(event.get("data")).get("source"))
+        kind = source.get("kind")
+        return kind if isinstance(kind, str) and kind else None
+    return None
+
+
 async def _reconcile_dsh_title(
     *,
     task_key: str,
@@ -950,6 +967,8 @@ async def _reconcile_dsh_title(
 
     try:
         deadline = time.monotonic() + _DSH_TITLE_RECONCILE_TIMEOUT_SECONDS
+        refresh_after = time.monotonic() + _DSH_TITLE_AUTOMATIC_GRACE_SECONDS
+        refresh_attempted = False
         async with HarnessClient(base_url, headers) as client:
             try:
                 while time.monotonic() < deadline:
@@ -967,9 +986,8 @@ async def _reconcile_dsh_title(
                         )
                     except (HarnessRuntimeError, asyncio.TimeoutError):
                         value = {}
-                    title = _provider_title_from_history(
-                        _as_list(_as_dict(value).get("events")), candidates
-                    )
+                    history_events = _as_list(_as_dict(value).get("events"))
+                    title = _provider_title_from_history(history_events, candidates)
                     if title is not None:
                         updated = await asyncio.to_thread(
                             Chats.update_chat_title_if_current_in,
@@ -983,7 +1001,49 @@ async def _reconcile_dsh_title(
                             return
                         log.info("Persisted DSH provider title for chat %s", chat_id)
                         return
-                    await asyncio.sleep(_DSH_TITLE_RECONCILE_POLL_SECONDS)
+                    # A user rename is authoritative in both DSH and
+                    # OpenWebUI. Explicit refresh deliberately unpins it, so
+                    # recovery must stop before crossing that boundary.
+                    if _latest_title_source_from_history(history_events) == "user":
+                        return
+
+                    now = time.monotonic()
+                    if not refresh_attempted and now >= refresh_after:
+                        refresh_attempted = True
+                        timeout = min(
+                            _DSH_TITLE_REFRESH_TIMEOUT_SECONDS,
+                            max(0.0, deadline - now),
+                        )
+                        if timeout > 0:
+                            try:
+                                await asyncio.wait_for(
+                                    client.rpc(
+                                        "session.refreshTitle",
+                                        {"sessionId": session_id},
+                                        rpc_id=(
+                                            f"wangh-title-refresh:{task_key}:"
+                                            f"{time.time_ns()}"
+                                        ),
+                                        attempts=1,
+                                    ),
+                                    timeout=timeout,
+                                )
+                            except (HarnessRuntimeError, asyncio.TimeoutError) as error:
+                                log.info(
+                                    "DSH title refresh did not complete for chat %s: %s",
+                                    chat_id,
+                                    error,
+                                )
+                        continue
+
+                    sleep_for = _DSH_TITLE_RECONCILE_POLL_SECONDS
+                    if not refresh_attempted:
+                        sleep_for = min(
+                            sleep_for,
+                            max(0.0, refresh_after - now),
+                        )
+                    if sleep_for > 0:
+                        await asyncio.sleep(sleep_for)
             finally:
                 if cleanup_relay:
                     cleanup_task = asyncio.create_task(

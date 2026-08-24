@@ -48,22 +48,32 @@ DSH Worker；用户执行资源继续按需进入同一个 executor，不为每�
   已解析并限制在当前 Session 内的权威路径，避免展示标签与实际文件错配
 - Terminal 前后端增加稳定 `slot 0..3` 协议，slot 参与 PTY id、进程内 key、Redis
   lease、WebSocket 和 DELETE 校验；slot 0 保持旧 PTY id，避免无意义的兼容迁移
+- 修复用户 executor 轮换后 Files 仍命中旧路由和 `aiohttp` DNS 缓存、持续等待五分钟
+  才恢复的问题；只对目录列表、父目录探测和文件读取清除精确缓存并重试一次，
+  `mkdir` 等非幂等写操作不会在结果不明时重放，也不会回退到共享 DSH Worker
+- 修复首次提示的异步标题请求与主请求并发、上游短暂失败后对话长期停留在默认标题的
+  问题；新增 DSH 原生 `session.refreshTitle`，自动标题等待两秒后最多补偿一次，继续
+  使用当前模型和 DSH `SessionTitleService`，并在发现用户手动标题时立即停止
 
 ### Verification
 
-- DSH 完整 GUI 回归：`3970 passed, 1 skipped`；Workspace、Files、Terminal、布局与
+- DSH 完整 GUI 回归：`3971 passed, 1 skipped`；Workspace、Files、Terminal、布局与
   Boot 聚焦回归：`115 passed`；DSH 完整 Web 组装与无密钥回放：
   `262 passed, 15 skipped`；文档门禁：`28 passed`
 - OpenWebUI iframe/PPTX 桥接回归：`12 passed`；后端 draft、Workspace、Terminal、
   模型目录与 Agent 契约聚焦回归：`66 passed`；DSH 客户端类型检查、生产 Web 构建
   与 `git diff --check` 通过
-- RC.12 候选镜像为 `wanglabai:0.6.0-rc.12-20260825-054301`，Image ID 为
-  `sha256:e66654605d03f336241932e0e427d2072f53088cb6e8a8f6e6a7cc39a6a812a6`；OCI
+- 本次 DSH API Proxy 协议回归 `394 passed`，Host 与 Client TypeScript 类型检查通过；
+  标题恢复和 executor Workspace 路由回归 `40 passed`，持久覆盖层离线回放通过，
+  overlay SHA-256 为 `544f61ac8a071c3fbaf35ec018ca6eff7d1e214c371d15d1e14034f0c6f66c83`
+- RC.12 最终候选镜像为 `wanglabai:0.6.0-rc.12-20260825-065345`，Image ID 为
+  `sha256:fc2528398d293aa058ed94fec752ffa6f093d88f02b815895ca4f5ff16c081ae`；OCI
   version 为 `0.6.0-rc.12`，revision 如实标记为
-  `7b48c5b17e97c957b04440881a93617c387ed966-dirty-rc12`，未伪装为发布提交 SHA
+  `53637f90cf943d355a11eff55c40731719e3e7ff-dirty-rc12-continuation`，未移动或重建
+  既有 `v0.6.0-rc.12` 标签，也未伪装为发布提交 SHA
 - 独立 `9892` 预览的 WebUI、四个共享热 DSH Worker、PostgreSQL 与 Redis 七个服务
   均健康；回收无 PTY 租约的旧 executor 后，浏览器重新触发的 executor 已确认使用
-  同一 `054301` 镜像，RC.11、生产 `3001`、旧 RC 容器与数据卷均未改动
+  同一 `065345` 镜像，RC.11、生产 `3001`、候选 `9876` 与旧 RC 容器和数据卷均未改动
 - 最新镜像真实 Chromium 复验中，认证后 composer 就绪耗时 `1545 ms`；Files 与
   Terminal 的服务端工作目录完全一致，slot `0/1` 两个真实 PTY 均可创建、切换和
   `204` 释放，输出中无 `can't access tty` 或 job-control 错误，浏览器错误为 `0`；
@@ -77,8 +87,13 @@ DSH Worker；用户执行资源继续按需进入同一个 executor，不为每�
 - ChatGPT 5.5、Claude haiku 4.5、Gemini 3.5 flash 与 Grok 4.5 四模型并发联网搜索
   墙钟时间 `65.6s`，Deepseek v4 flash 独立搜索 `62.2s`；五者均由统一
   provider-neutral `web_search` 得到 `state=ok`、正确模型路由、完整回复和异步标题
-- 宿主缺少 `Xvfb`，因此未伪装 Cypress GUI 结果，也未安装系统包；相同候选路径由
-  真实 Chromium/Playwright 覆盖，功能断言和网络响应均通过
+- 最终镜像 Cypress 验收 `7 passing`、`0 failing`、`0 skipped`，耗时 `2:55`；直接
+  复用宿主现有授权显示服务，没有安装系统包。认证、空白草稿、管理员模型目录、
+  DSH 原生标题、Files、双标签真实 PTY 与 `204` 释放、Deepseek 搜索和四种原生协议
+  的 provider-neutral 搜索全部通过，截图为 `0`，测试视频在记录结果后已删除
+- 验收结束后无运行中的 RC.12 用户 executor、PTY WebSocket、Cypress 进程或测试
+  Redis key；误建 RC.13 与两个被替代的 RC.12 中间镜像已删除，构建缓存和仍被运行
+  容器引用的历史镜像保留
 
 ## [0.6.0-rc.11] - 2026.08.24
 

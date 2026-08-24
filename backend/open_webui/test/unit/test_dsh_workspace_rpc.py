@@ -208,6 +208,145 @@ def test_directory_rpc_uses_executor_and_caps_the_dsh_listing(monkeypatch):
     ]
 
 
+@pytest.mark.parametrize("first_result", [asyncio.TimeoutError(), (401, b"")])
+def test_directory_rpc_refreshes_one_stale_executor_route(monkeypatch, first_result):
+    context = _context()
+    stale_target = _executor_target()
+    fresh_target = dsh_web.DshProxyTarget(
+        base_url="http://fresh-executor.test/agent",
+        headers={"Authorization": "Bearer fresh-route-key"},
+        connection=stale_target.connection,
+        policy_id=stale_target.policy_id,
+        context_id=stale_target.context_id,
+        direct=True,
+    )
+    resolutions = []
+    invalidations = []
+    calls = []
+
+    class Connector:
+        closed = False
+
+        def __init__(self):
+            self.cleared = []
+
+        def clear_dns_cache(self, *, host, port):
+            self.cleared.append((host, port))
+
+    connector = Connector()
+    monkeypatch.setattr(
+        dsh_web,
+        "_proxy_sessions",
+        {1: SimpleNamespace(connector=connector)},
+    )
+
+    async def resolve_terminal(*_args, **kwargs):
+        resolutions.append(kwargs)
+        return fresh_target if kwargs.get("force_refresh") else stale_target
+
+    def invalidate(connection, **kwargs):
+        invalidations.append((connection, kwargs))
+
+    async def terminal_http(
+        target,
+        method,
+        path,
+        _terminal_id,
+        *,
+        payload=None,
+        query=None,
+        max_response_bytes=None,
+    ):
+        calls.append((target, method, path, payload, query, max_response_bytes))
+        if target is stale_target:
+            if isinstance(first_result, BaseException):
+                raise first_result
+            return first_result
+        return 200, b'{"entries":[]}'
+
+    async def reject_shared_target(*_args, **_kwargs):
+        raise AssertionError("workspace retry must not use the shared DSH worker")
+
+    monkeypatch.setattr(dsh_web, "_resolve_terminal_target", resolve_terminal)
+    monkeypatch.setattr(dsh_web, "invalidate_agent_runtime_route", invalidate)
+    monkeypatch.setattr(dsh_web, "_resolve_target", reject_shared_target)
+    monkeypatch.setattr(dsh_web, "_terminal_http", terminal_http)
+
+    response = asyncio.run(
+        dsh_web._proxy_http(
+            _rpc_request("host.listDirectory", {}),
+            "api/host.listDirectory",
+            _user(),
+            context=context,
+        )
+    )
+
+    assert _result(response)["ok"] is True
+    assert resolutions == [
+        {"context_id": "default"},
+        {"context_id": "default", "force_refresh": True},
+    ]
+    assert invalidations == [
+        (
+            stale_target.connection,
+            {
+                "user_id": "user-a",
+                "policy_id": "policy-a",
+                "context_id": "default",
+            },
+        )
+    ]
+    assert [call[0] for call in calls] == [stale_target, fresh_target]
+    assert connector.cleared == [("executor.test", 80)]
+
+
+def test_directory_rpc_retries_a_stale_executor_route_only_once(monkeypatch):
+    context = _context()
+    stale_target = _executor_target()
+    fresh_target = dsh_web.DshProxyTarget(
+        base_url="http://fresh-executor.test/agent",
+        headers={"Authorization": "Bearer fresh-route-key"},
+        connection=stale_target.connection,
+        policy_id=stale_target.policy_id,
+        context_id=stale_target.context_id,
+        direct=True,
+    )
+    resolutions = []
+    calls = []
+
+    async def resolve_terminal(*_args, **kwargs):
+        resolutions.append(kwargs)
+        return fresh_target if kwargs.get("force_refresh") else stale_target
+
+    async def terminal_http(target, *_args, **_kwargs):
+        calls.append(target)
+        raise asyncio.TimeoutError()
+
+    monkeypatch.setattr(dsh_web, "_resolve_terminal_target", resolve_terminal)
+    monkeypatch.setattr(
+        dsh_web, "invalidate_agent_runtime_route", lambda *_a, **_k: None
+    )
+    monkeypatch.setattr(dsh_web, "_terminal_http", terminal_http)
+
+    response = asyncio.run(
+        dsh_web._proxy_http(
+            _rpc_request("host.listDirectory", {}),
+            "api/host.listDirectory",
+            _user(),
+            context=context,
+        )
+    )
+
+    result = _result(response)
+    assert result["ok"] is False
+    assert result["error"]["code"] == "internal"
+    assert resolutions == [
+        {"context_id": "default"},
+        {"context_id": "default", "force_refresh": True},
+    ]
+    assert calls == [stale_target, fresh_target]
+
+
 def test_create_directory_probes_parent_then_creates_in_executor(monkeypatch):
     context = _context()
     target = _executor_target()

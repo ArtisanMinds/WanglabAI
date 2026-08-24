@@ -2420,6 +2420,25 @@ function createFixtureWorld(options: FixtureOptions): FixtureWorld {
         const appended = logOf(sessionId).at(-1) as SessionEvent
         return ok(request, { title: normalized, seq: appended.seq })
       },
+      refreshTitle: (request, signal) => {
+        if (signal.aborted) {
+          return err(request, {
+            code: 'cancelled',
+            message: 'fixture title refresh was aborted',
+            details: {},
+          })
+        }
+        const missing = requireSession(request)
+        if (missing !== undefined) return missing
+        const title = logOf(request.payload.sessionId)
+          .findLast(event => (event as { type: string }).type === 'session/title')
+        return ok(request, title === undefined
+          ? {}
+          : {
+            title: (title as unknown as { data: { title: string } }).data.title,
+            seq: title.seq,
+          })
+      },
       fork: (request) => {
         const { sessionId, atSeq } = request.payload
         const source = summaryOf(sessionId)
@@ -3263,6 +3282,7 @@ export class FixtureApiClient extends AbstractApiClient {
       case 'session.selectModel': return this.api.sessions.selectModel(request)
       case 'session.setTools': return this.api.sessions.setTools(request)
       case 'session.rename': return this.api.sessions.rename(request)
+      case 'session.refreshTitle': return this.api.sessions.refreshTitle(request, signal)
       case 'session.fork': return this.api.sessions.fork(request)
       case 'session.prompt': return this.api.sessions.prompt(request)
       case 'session.attachment': return this.api.sessions.attachment(request)
