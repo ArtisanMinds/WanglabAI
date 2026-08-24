@@ -502,10 +502,12 @@ async def test_title_reconciliation_cleans_relay_after_provider_title(monkeypatc
             return {
                 "events": [
                     {
-                        "type": "session/title",
-                        "data": {
-                            "title": "马斯克新闻速览",
-                            "source": {"kind": "provider"},
+                        "event": {
+                            "type": "session/title",
+                            "data": {
+                                "title": "马斯克新闻速览",
+                                "source": {"kind": "provider"},
+                            },
                         },
                     }
                 ]

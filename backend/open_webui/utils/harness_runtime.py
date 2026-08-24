@@ -906,7 +906,12 @@ def _provider_title_from_history(
     temporary projection, but must never become the OpenWebUI sidebar title.
     """
 
-    for event in reversed(_as_list(events)):
+    for entry in reversed(_as_list(events)):
+        event = (
+            _as_dict(entry.get("event"))
+            if isinstance(entry, dict) and isinstance(entry.get("event"), dict)
+            else entry
+        )
         if not isinstance(event, dict) or event.get("type") != "session/title":
             continue
         data = _as_dict(event.get("data"))
