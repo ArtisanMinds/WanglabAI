@@ -6254,7 +6254,7 @@ index 605e2fe328..b90fa0ef95 100644
    - text: Permission Choose the default permission mode for new sessions
    - button "Workspace Write":
 diff --git a/apps/web/tests/snapshots/settings-chrome/dialog.expected.md b/apps/web/tests/snapshots/settings-chrome/dialog.expected.md
-index 89cff5df3f..c60722c098 100644
+index 89cff5df3f..9262aab08b 100644
 --- a/apps/web/tests/snapshots/settings-chrome/dialog.expected.md
 +++ b/apps/web/tests/snapshots/settings-chrome/dialog.expected.md
 @@ -18,8 +18,8 @@
@@ -6263,8 +6263,8 @@ index 89cff5df3f..c60722c098 100644
    - text: Agent 预设 对此后新建的会话生效。运行中的会话保持它开始时的预设。
 -  - button "标准模式":
 -    - text: 标准模式
-+  - button "工作":
-+    - text: 工作
++  - button "Work":
++    - text: Work
      - img
    - text: 权限 选择新会话的默认权限模式
    - button "Workspace Write":
