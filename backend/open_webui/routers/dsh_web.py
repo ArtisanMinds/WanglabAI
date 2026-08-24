@@ -2245,39 +2245,6 @@ def _preferred_reasoning_effort(user, model_id: str) -> str | None:
     )
 
 
-def _catalog_default_reasoning_effort(
-    directory: object,
-    provider: str,
-    model_id: str,
-) -> str | None:
-    """Read the validated default for one exact route from DSH's live catalog."""
-
-    groups = directory.get("groups") if isinstance(directory, dict) else None
-    if not isinstance(groups, list):
-        return None
-    for group in groups:
-        if not isinstance(group, dict) or str(group.get("id") or "") != provider:
-            continue
-        models = group.get("models")
-        if not isinstance(models, list):
-            return None
-        for model in models:
-            if not isinstance(model, dict) or str(model.get("id") or "") != model_id:
-                continue
-            reasoning = model.get("reasoning")
-            if not isinstance(reasoning, dict):
-                return None
-            default = str(reasoning.get("defaultEffort") or "").strip()
-            efforts = reasoning.get("efforts")
-            supported = {
-                str(item.get("id") or "").strip()
-                for item in efforts
-                if isinstance(item, dict)
-            } if isinstance(efforts, list) else set()
-            return default if default and default in supported else None
-    return None
-
-
 async def _select_initial_context_model(
     target: DshProxyTarget,
     request: Request,
@@ -2296,18 +2263,6 @@ async def _select_initial_context_model(
     }
     preferred_effort = _preferred_reasoning_effort(user, model_id)
     effort = preferred_effort
-    if not effort:
-        directory = await _target_rpc(
-            target,
-            "session.models",
-            {"sessionId": context.harness_session_id},
-            rpc_id=f"wangh-initial-model-catalog:{context.chat_id}:{uuid.uuid4().hex}",
-        )
-        effort = _catalog_default_reasoning_effort(
-            directory,
-            managed_dsh_provider_name(model_id),
-            model_id,
-        )
     if effort:
         selection_payload["reasoningEffort"] = effort
     try:
@@ -3092,7 +3047,9 @@ async def _handoff_scoped_prompt(
 
     run = None
     created = False
-    was_draft = _is_dsh_draft_id(context.chat_id)
+    was_draft = _is_dsh_draft_id(context.chat_id) and _session_value(
+        context.session, "chat_id"
+    ) is None
     try:
         model_id, model = _model_for_chat(request, user, context)
         # Native DSH prompts bypass the legacy OpenWebUI credit dependency.
@@ -3140,6 +3097,7 @@ async def _handoff_scoped_prompt(
             ),
             "project_id": _session_value(context.session, "project_id"),
             "dsh_native": True,
+            "dsh_unmaterialized_draft": was_draft,
             "dsh_title_expected": was_draft,
             "api_request": False,
         }

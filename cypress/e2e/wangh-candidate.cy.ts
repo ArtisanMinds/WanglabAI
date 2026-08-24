@@ -16,7 +16,7 @@ function signInThroughBrowser() {
 	}
 
 	cy.visit('/auth');
-	cy.window().then((win) => win.localStorage.setItem('version', '0.6.0-rc.8'));
+	cy.window().then((win) => win.localStorage.setItem('version', '0.6.0-rc.9'));
 	cy.get('#email').should('be.visible').type(email);
 	cy.get('#password').should('be.visible').type(password, { log: false });
 	cy.get('#auth-container form button[type="submit"]').click();

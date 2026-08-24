@@ -160,6 +160,7 @@ FROM runtime-base AS wanglab
 
 USER root
 ARG BUILD_HASH=dev-build
+ARG BUILD_VERSION=0.6.0-rc.9
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
@@ -226,6 +227,9 @@ HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=5 \
 
 LABEL org.opencontainers.image.title="WanglabAI" \
       org.opencontainers.image.description="WangH control plane with embedded DSH and OpenTerminal" \
+      org.opencontainers.image.source="https://github.com/ArtisanMinds/WanglabAI" \
+      org.opencontainers.image.url="https://github.com/ArtisanMinds/WanglabAI" \
+      org.opencontainers.image.version=${BUILD_VERSION} \
       org.opencontainers.image.revision=${BUILD_HASH}
 
 ENTRYPOINT ["/usr/bin/tini", "--", "/app/unified-entrypoint.sh"]

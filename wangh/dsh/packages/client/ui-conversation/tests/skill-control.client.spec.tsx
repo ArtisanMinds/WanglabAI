@@ -25,6 +25,15 @@ const CATALOG: readonly SkillEntry[] = [
     enabled: false,
   },
 ]
+const NEXT_CATALOG: readonly SkillEntry[] = [
+  {
+    name: 'slides',
+    description: 'Create presentations',
+    modelInvocable: true,
+    userInvocable: true,
+    enabled: false,
+  },
+]
 
 afterEach(cleanup)
 
@@ -71,5 +80,66 @@ describe('SkillControl', () => {
     render(<SkillControl {...props({ listSkills: () => Promise.reject(new Error('catalog unavailable')) })} />)
     fireEvent.click(screen.getByRole('button', { name: 'Capabilities' }))
     expect(await screen.findByText('catalog unavailable')).toBeTruthy()
+  })
+
+  it('discards a catalog result from the previous session', async () => {
+    const previous = Promise.withResolvers<readonly SkillEntry[]>()
+    let previousSignal: AbortSignal | undefined
+    const view = render(<SkillControl {...props({
+      sessionId: 'previous-session',
+      listSkills: (signal: AbortSignal) => {
+        previousSignal = signal
+        return previous.promise
+      },
+    })} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Capabilities' }))
+
+    view.rerender(<SkillControl {...props({
+      sessionId: 'next-session',
+      listSkills: () => Promise.resolve(NEXT_CATALOG),
+    })} />)
+    expect(previousSignal?.aborted).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: 'Capabilities' }))
+    expect(await screen.findByRole('menuitem', { name: /slides/i })).toBeTruthy()
+
+    await act(async () => { previous.resolve(CATALOG) })
+    expect(screen.getByRole('button', { name: 'Capabilities 0/1' })).toBeTruthy()
+    expect(screen.queryByText('pdf-reader')).toBeNull()
+  })
+
+  it('discards a selection result from the previous session', async () => {
+    const previous = Promise.withResolvers<readonly string[]>()
+    const view = render(<SkillControl {...props({
+      sessionId: 'previous-session',
+      selectSkills: () => previous.promise,
+    })} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Capabilities' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: /slides/i }))
+
+    view.rerender(<SkillControl {...props({
+      sessionId: 'next-session',
+      listSkills: () => Promise.resolve(NEXT_CATALOG),
+    })} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Capabilities' }))
+    await screen.findByRole('menuitem', { name: /slides/i })
+    expect(screen.getByRole('button', { name: 'Capabilities 0/1' })).toBeTruthy()
+
+    await act(async () => { previous.resolve(['slides']) })
+    expect(screen.getByRole('button', { name: 'Capabilities 0/1' })).toBeTruthy()
+  })
+
+  it('aborts a pending catalog request on unmount', () => {
+    const pending = Promise.withResolvers<readonly SkillEntry[]>()
+    let signal: AbortSignal | undefined
+    const view = render(<SkillControl {...props({
+      listSkills: (nextSignal: AbortSignal) => {
+        signal = nextSignal
+        return pending.promise
+      },
+    })} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Capabilities' }))
+
+    view.unmount()
+    expect(signal?.aborted).toBe(true)
   })
 })

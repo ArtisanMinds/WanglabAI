@@ -1,5 +1,50 @@
 # 更新日志
 
+## [0.6.0-rc.9] - 2026.08.24
+
+RC.9 是 RC.8 真实候选验收后的收口版本。RC.8 的不可变镜像成功启动了四个共享
+DSH Worker、Workspace 和 Terminal，但浏览器测试发现首条 prompt 在 draft Chat
+物化前错误地按 `chat_id` 创建第二个 AgentSession，触发唯一约束后的空结果查询，
+导致标题和所有模型调用都无法开始。RC.9 修复该事务边界，并进一步减少首次模型
+初始化请求、隔离 Skills 异步状态和补齐发布镜像身份。
+
+### Changed
+
+- 首条 native DSH prompt 明确复用 `chat_id=NULL`、以 `harness_session_id` 绑定的
+  browser draft Session；Run 准入成功后再把同一 Session 与 Chat 原子绑定
+- 首次模型选择只调用一次 DSH `session.selectModel`：存在当前用户/精确模型历史偏好
+  时发送该 effort，否则省略字段，由 DSH adapter 返回精确默认值并写回用户偏好
+- Skills 目录和选择结果绑定当前 `sessionId` 生命周期；切换对话、重新挂载或卸载时
+  旧请求不能覆盖新会话状态，待处理目录请求会主动取消
+- Cypress 候选护栏显式支持 RC.7/RC.8/RC.9 的隔离目标，URL 端口必须与声明目标
+  一致，生产 `3001` 仍在配置加载阶段硬拒绝
+- 镜像 OCI `source`、`url`、`version` 与 `revision` 全部由 WanglabHarness 发布参数
+  覆盖，不再继承 OpenTerminal 基础镜像的仓库地址和 `main` 版本
+
+### Fixed
+
+- 修复新对话首条消息返回 `No row was found when one was required`，从而连带导致
+  Grok/Claude/GPT/Gemini/DeepSeek 标题、普通回复和联网搜索全部无法执行的问题
+- 修复首次选模型为读取 adapter 默认值额外串行调用 `session.models`，造成新对话
+  初始化多一次网络往返和目录竞争的问题
+- 修复旧会话的慢 `listSkills` / `selectSkills` 响应覆盖刚切换的新会话，以及组件
+  卸载后仍更新状态的问题
+- 修复 RC.8 E2E 脚本已经支持 `9888`，但 Cypress config 仍只允许 `9876`，导致
+  浏览器在任何业务断言前退出的问题
+
+### Verification
+
+- Backend 全量回归：`393 passed`；首条 draft 准入、reasoning 和标题聚焦回归：
+  `67 passed`
+- OpenWebUI 前端聚焦回归：`15 passed`
+- DSH GUI/Host 全量回归：`3960 passed, 1 skipped`；package TypeScript 与定向
+  Oxlint 通过
+- 在 RC.8 隔离数据副本上以诊断覆盖验证完整浏览器链路：`7 passed`，覆盖空白 draft
+  不落库、首条消息单次物化、原生标题、Workspace drawer、真实 PTY、DeepSeek Chat
+  Completions、GPT Responses、Claude Messages 与 Gemini `v1beta` 的 `web_search`
+- RC.9 不可变镜像、Image ID、七服务健康、OCI 标签及最终 E2E 结果将在构建部署后
+  追加；生产 `3001`、RC.7 `9876`、RC.8 标签/镜像/数据卷均不参与覆盖
+
 ## [0.6.0-rc.8] - 2026.08.24
 
 RC.8 收敛新对话从模型选择、工作模式、Workspace 到执行能力的完整产品语义。首次
@@ -114,8 +159,12 @@ RC.8 收敛新对话从模型选择、工作模式、Workspace 到执行能力�
   个测试；完整独占运行耗时 `518.36s`
 - DSH client TypeScript、OpenWebUI production build、Python compileall、Markdown
   wrap、文档双语配对、链接与引用门禁及 `git diff --check` 均通过
-- 候选镜像、digest、`9888` 健康状态及浏览器实测将在不可变镜像部署后补充；既有
-  RC.7 `9876` 与生产 `3001` 不参与构建或滚动
+- RC.8 不可变镜像为 `wanglabai:0.6.0-rc.8-20260824-201912`，Image ID 为
+  `sha256:0d2ccc46f0a8cc38e327f5dffe301d8e99de28670b4baced5cc2508cb3aa3d45`；WebUI、
+  四个 DSH Worker、PostgreSQL 与 Redis 均健康，且生产 `3001`、RC.7 `9876`
+  未变化
+- RC.8 原始镜像浏览器 E2E 为 `4 passed, 3 failed`；失败均由首次 draft Session
+  重复创建触发，故 RC.8 未被宣告为可用候选，标签和镜像保持冻结并由 RC.9 取代
 
 ## [0.6.0-rc.7] - 2026.08.23
 

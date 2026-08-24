@@ -832,11 +832,23 @@ def prepare_agent_run(
         harness_affinity_key,
         assigned_worker=requested_worker,
     )
+    # A browser draft already owns an AgentSession keyed by its native DSH id,
+    # but deliberately has no OpenWebUI chat row yet.  Looking it up by the
+    # route-shaped chat id would try to insert a second session and collide on
+    # the unique harness-session key before the first prompt can materialize
+    # the chat.  Keep using the native key until draft admission binds it.
+    unmaterialized_dsh_draft = (
+        metadata.get("dsh_native") is True
+        and metadata.get("dsh_unmaterialized_draft") is True
+    )
     session_chat_id = (
         None
-        if requested_harness_session_id
-        and resolved_chat_id
-        and requested_harness_session_id != str(resolved_chat_id)
+        if unmaterialized_dsh_draft
+        or (
+            requested_harness_session_id
+            and resolved_chat_id
+            and requested_harness_session_id != str(resolved_chat_id)
+        )
         else resolved_chat_id
     )
     workspace_id = workspace_key(user_id)

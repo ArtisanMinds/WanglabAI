@@ -6,6 +6,51 @@ import pytest
 from open_webui.utils import agent_runtime, harness_runtime
 
 
+def test_native_unmaterialized_draft_uses_the_existing_harness_session(monkeypatch):
+    calls = []
+    workspace = SimpleNamespace(
+        id="workspace-a",
+        terminal_id=None,
+        policy_id="default",
+    )
+    session = SimpleNamespace(
+        id="session-a",
+        context_state={},
+    )
+    run = SimpleNamespace(id="run-a")
+
+    monkeypatch.setattr(agent_runtime, "protocol_for_model", lambda _model: "openai-responses")
+    monkeypatch.setattr(agent_runtime, "select_harness_worker", lambda *_args, **_kwargs: "http://worker")
+    monkeypatch.setattr(agent_runtime.Agents, "get_or_create_workspace", lambda **_kwargs: workspace)
+
+    def get_or_create_session(**kwargs):
+        calls.append(kwargs)
+        return session
+
+    monkeypatch.setattr(agent_runtime.Agents, "get_or_create_session", get_or_create_session)
+    monkeypatch.setattr(agent_runtime.Agents, "create_run", lambda **_kwargs: (run, False))
+    monkeypatch.setattr(agent_runtime, "encrypt_json", lambda _payload: "encrypted")
+
+    result, created = agent_runtime.prepare_agent_run(
+        user_id="user-a",
+        chat_id="draft-" + "a" * 32,
+        message_id="message-a",
+        model_id="model-a",
+        model={"id": "model-a"},
+        form_data={"model": "model-a", "messages": []},
+        metadata={
+            "dsh_native": True,
+            "dsh_unmaterialized_draft": True,
+            "harness_session_id": "draft-" + "a" * 32,
+        },
+    )
+
+    assert result is run
+    assert created is False
+    assert calls[0]["chat_id"] is None
+    assert calls[0]["harness_session_id"] == "draft-" + "a" * 32
+
+
 def test_native_agent_payload_does_not_carry_a_wangh_effort():
     payload = agent_runtime._minimal_agent_payload(
         model_id="deepseek-v4-flash",

@@ -513,7 +513,13 @@ def test_prompt_enqueue_failure_invokes_exact_draft_rollback(monkeypatch):
         dsh_web, "_stable_prompt_ids", lambda *_args: ("user-message", "assistant-message")
     )
     monkeypatch.setattr(dsh_web, "assigned_harness_worker", lambda *_args: None)
-    monkeypatch.setattr(dsh_web, "prepare_agent_run", lambda **_kwargs: (run, True))
+    admitted = []
+
+    def prepare(**kwargs):
+        admitted.append(kwargs)
+        return run, True
+
+    monkeypatch.setattr(dsh_web, "prepare_agent_run", prepare)
     monkeypatch.setattr(
         dsh_web,
         "_materialize_dsh_draft",
@@ -538,6 +544,8 @@ def test_prompt_enqueue_failure_invokes_exact_draft_rollback(monkeypatch):
 
     body = json.loads(response.body)
     assert body["result"]["error"]["code"] == "internal"
+    assert admitted[0]["metadata"]["dsh_unmaterialized_draft"] is True
+    assert admitted[0]["metadata"]["dsh_title_expected"] is True
     assert rolled_back == [
         (
             "run-a",
@@ -839,7 +847,7 @@ def test_initial_model_selection_uses_managed_route_and_remembers_user_effort(
     assert selected == observed[0][1]
 
 
-def test_initial_model_selection_uses_exact_catalog_default_without_user_choice(
+def test_initial_model_selection_uses_adapter_default_without_catalog_round_trip(
     monkeypatch,
 ):
     model = {
@@ -860,9 +868,7 @@ def test_initial_model_selection_uses_exact_catalog_default_without_user_choice(
 
     async def target_rpc(_target, method, payload, *, rpc_id):
         observed.append((method, payload, rpc_id))
-        if method == "session.models":
-            return _llm_models_response()["result"]["value"]
-        return {"selected": payload}
+        return {"selected": {**payload, "reasoningEffort": "high"}}
 
     monkeypatch.setattr(dsh_web, "_load_authorized_model", lambda *_args: model)
     monkeypatch.setattr(dsh_web, "_target_rpc", target_rpc)
@@ -877,17 +883,13 @@ def test_initial_model_selection_uses_exact_catalog_default_without_user_choice(
         dsh_web._select_initial_context_model(SimpleNamespace(), request, user, context)
     )
 
-    assert [item[0] for item in observed] == [
-        "session.models",
-        "session.selectModel",
-    ]
-    assert observed[1][1] == {
+    assert [item[0] for item in observed] == ["session.selectModel"]
+    assert observed[0][1] == {
         "sessionId": "dsh-a",
         "provider": dsh_web.managed_dsh_provider_name("flash-alias"),
         "model": "flash-alias",
-        "reasoningEffort": "high",
     }
-    assert selected == observed[1][1]
+    assert selected == {**observed[0][1], "reasoningEffort": "high"}
     assert remembered == [("flash-alias", "high")]
 
 

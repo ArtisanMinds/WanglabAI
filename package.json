@@ -1,6 +1,6 @@
 {
 	"name": "open-webui",
-	"version": "0.6.0-rc.8",
+	"version": "0.6.0-rc.9",
 	"private": true,
 	"scripts": {
 		"dev": "vite dev --host",

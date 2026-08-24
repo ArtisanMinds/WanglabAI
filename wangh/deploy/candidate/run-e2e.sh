@@ -20,6 +20,11 @@ case "$TARGET" in
     WEBUI_CONTAINER="wanglabai-rc8-webui"
     EXPECTED_PORT="9888"
     ;;
+  rc9)
+    PROJECT="wanglabai-rc9"
+    WEBUI_CONTAINER="wanglabai-rc9-webui"
+    EXPECTED_PORT="9888"
+    ;;
   *)
     printf 'candidate e2e: unsupported target: %s\n' "$TARGET" >&2
     exit 1

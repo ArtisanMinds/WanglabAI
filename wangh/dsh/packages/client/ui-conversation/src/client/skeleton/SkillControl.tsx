@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import type { SkillEntry } from '@deepseek-ai/dsh-api-remotes/client'
 import {
   IconChevronDownOutline14, IconSkillOutline16, Menu,
@@ -22,6 +22,11 @@ interface SkillControlState {
   error: string | null
 }
 
+interface SkillControlLifecycle {
+  generation: number
+  listAbort: AbortController | null
+}
+
 const INITIAL: SkillControlState = { status: 'idle', skills: [], error: null }
 const ENABLE_ALL = '__enable_all__'
 const DISABLE_ALL = '__disable_all__'
@@ -31,11 +36,18 @@ export function SkillControl({ sessionId, session, listSkills, selectSkills, t }
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [state, setState] = useState<SkillControlState>(INITIAL)
+  const lifecycle = useRef<SkillControlLifecycle>({ generation: 0, listAbort: null })
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    lifecycle.current.generation += 1
     setOpen(false)
     setBusy(false)
     setState(INITIAL)
+    return () => {
+      lifecycle.current.generation += 1
+      lifecycle.current.listAbort?.abort()
+      lifecycle.current.listAbort = null
+    }
   }, [sessionId])
 
   if (!session.blank) return null
@@ -43,13 +55,19 @@ export function SkillControl({ sessionId, session, listSkills, selectSkills, t }
   const load = (): void => {
     if (state.status === 'loading' || state.status === 'ready') return
     const abort = new AbortController()
+    const generation = lifecycle.current.generation
+    lifecycle.current.listAbort = abort
     setState({ status: 'loading', skills: state.skills, error: null })
     void listSkills(abort.signal).then(
-      skills => { setState({ status: 'ready', skills, error: null }) },
-      reason => {
-        if (!abort.signal.aborted) {
-          setState({ status: 'error', skills: [], error: reason instanceof Error ? reason.message : String(reason) })
-        }
+      (skills) => {
+        if (lifecycle.current.generation !== generation) return
+        lifecycle.current.listAbort = null
+        setState({ status: 'ready', skills, error: null })
+      },
+      (reason: unknown) => {
+        if (lifecycle.current.generation !== generation) return
+        lifecycle.current.listAbort = null
+        setState({ status: 'error', skills: [], error: reason instanceof Error ? reason.message : String(reason) })
       },
     )
   }
@@ -57,22 +75,25 @@ export function SkillControl({ sessionId, session, listSkills, selectSkills, t }
   const enabled = state.skills.filter(skill => skill.enabled).map(skill => skill.name)
   const applySelection = async (names: readonly string[]): Promise<void> => {
     if (busy) return
+    const generation = lifecycle.current.generation
     setBusy(true)
     try {
       const selected = new Set(await selectSkills(names))
+      if (lifecycle.current.generation !== generation) return
       setState(current => ({
         status: 'ready',
         error: null,
         skills: current.skills.map(skill => ({ ...skill, enabled: selected.has(skill.name) })),
       }))
     } catch (reason) {
+      if (lifecycle.current.generation !== generation) return
       setState(current => ({
         ...current,
         status: 'error',
         error: reason instanceof Error ? reason.message : String(reason),
       }))
     } finally {
-      setBusy(false)
+      if (lifecycle.current.generation === generation) setBusy(false)
     }
   }
 
@@ -83,18 +104,18 @@ export function SkillControl({ sessionId, session, listSkills, selectSkills, t }
       : state.skills.length === 0
         ? [{ id: '__empty__', label: t('skills.empty'), disabled: true }]
         : [
-            { type: 'label', id: '__title__', text: t('skills.title') },
-            ...state.skills.map(skill => ({
-              id: skill.name,
-              label: (
-                <span className={css.item}>
-                  <span className={css.itemName}>{skill.name}</span>
-                  <span className={css.itemDescription}>{skill.description}</span>
-                </span>
-              ),
-              disabled: busy,
-            })),
-          ]
+          { type: 'label', id: '__title__', text: t('skills.title') },
+          ...state.skills.map(skill => ({
+            id: skill.name,
+            label: (
+              <span className={css.item}>
+                <span className={css.itemName}>{skill.name}</span>
+                <span className={css.itemDescription}>{skill.description}</span>
+              </span>
+            ),
+            disabled: busy,
+          })),
+        ]
   const footer: MenuEntry[] = state.skills.length === 0 ? [] : [
     { id: ENABLE_ALL, label: t('skills.enableAll'), disabled: busy || enabled.length === state.skills.length },
     { id: DISABLE_ALL, label: t('skills.disableAll'), disabled: busy || enabled.length === 0 },
