@@ -1,19 +1,19 @@
 # WanglabAI
 
-WanglabAI `0.6.0-rc.11` 是一个以 OpenWebUI 为控制面、DSH 为原生 Agent
+WanglabAI `0.6.0-rc.12` 是一个以 OpenWebUI 为控制面、DSH 为原生 Agent
 界面与会话运行时、Terminals/OpenTerminal 为隔离执行边界的多租户 Harness。
 
-当前 RC.11 预览发布在 [http://127.0.0.1:9891](http://127.0.0.1:9891)，RC.10
-继续保留在 [http://127.0.0.1:9890](http://127.0.0.1:9890)，RC.9 与 RC.7 分别
-保留在 `9888` 和 `9876`。既有标签、镜像和数据卷保持不变；生产 `3001` 仍运行
-`0.5.10`，预览发布流程不会修改既有候选或生产资产。
+当前 RC.12 预览发布在 [http://127.0.0.1:9892](http://127.0.0.1:9892)，冻结的
+RC.11 继续保留在 [http://127.0.0.1:9891](http://127.0.0.1:9891)。两个版本使用
+独立的容器、网络、队列前缀、Terminal namespace、数据根目录和数据卷；生产
+`3001` 仍运行 `0.5.10`，预览发布流程不会修改 RC.11 或生产资产。
 
 ## 产品主路径
 
 - OpenWebUI 保留登录、用户/组权限、管理员模型管理、左侧对话与文件夹、附件、
   订阅/余额及兼容 API。
 - DSH 原生界面负责 Chat、Trajectory、模型选择、reasoning effort、标题、
-  Workspace 右侧文件层、底部 Terminal Dock、工具循环和会话恢复。
+  右侧 Files 工具区、底部多标签 Terminal Dock、工具循环和会话恢复。
 - WangH 控制面负责模型可见性投影、Chat/DSH Session 绑定、Run 准入、项目绑定、
   cwd 派生、搜索中继、计费和多租户校验。
 - Terminals 为正在使用执行能力的用户懒创建一个隔离 executor；executor 不运行

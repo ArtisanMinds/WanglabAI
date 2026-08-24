@@ -54,9 +54,9 @@ sudo wangh/runtime/setup-resource-pool.sh wanglabai-candidate-harness 16 32G
 With `CANDIDATE_REQUIRE_SATA=true`, startup fails closed unless the user's
 `homes`, `state`, and `workspaces` roots are on the same `/home/SATA` XFS mount
 with `pquota` or `prjquota`; it never falls back to a Docker-root directory for
-user quota data.  The default `CANDIDATE_AGENT_QUOTA_SCOPE=user-persistent`
+user quota data. The default `CANDIDATE_AGENT_QUOTA_SCOPE=user-persistent`
 assigns one XFS project id per user across all three roots, so the 2 GiB hard
-limit covers HOME/XDG caches, DSH state, and workspace files together.  Set the
+limit covers HOME/XDG caches, DSH state, and workspace files together. Set the
 scope to `workspace` only when the product wording and UI intentionally mean a
 workspace-only limit.
 
@@ -102,24 +102,29 @@ to that namespace.
 
 ### Parallel release preview
 
-[`compose.rc11.yaml`](compose.rc11.yaml) is the current release-preview identity layer. It
+[`compose.rc12.yaml`](compose.rc12.yaml) is the current release-preview identity layer. It
 keeps the candidate service topology but moves every container, network, named
 volume, Redis/queue prefix, Terminal id, policy, and executor namespace to
-`wanglabai-rc11`. Use it with a different loopback port, CORS origin, and data
+`wanglabai-rc12`. Use it with a different loopback port, CORS origin, and data
 root so the existing candidate remains untouched:
 
 ```bash
-CANDIDATE_HOST_PORT=9891 \
-CANDIDATE_CORS_ALLOW_ORIGIN='http://127.0.0.1:9891;http://localhost:9891' \
-CANDIDATE_AGENT_DATA_DIR=/home/SATA/WanglabAI/wanglab-harness-candidate/rc11-preview \
-docker compose --project-name wanglabai-rc11 \
+RC12_IMAGE=wanglabai:0.6.0-rc.12-<build-timestamp>
+CANDIDATE_WEBUI_IMAGE="$RC12_IMAGE" \
+CANDIDATE_WANGLAB_IMAGE="$RC12_IMAGE" \
+CANDIDATE_AGENT_IMAGE="$RC12_IMAGE" \
+CANDIDATE_HOST_PORT=9892 \
+CANDIDATE_CORS_ALLOW_ORIGIN='http://127.0.0.1:9892;http://localhost:9892' \
+CANDIDATE_AGENT_DATA_DIR=/home/SATA/WanglabAI/wanglab-harness-candidate/rc12-preview \
+docker compose --project-name wanglabai-rc12 \
   --file wangh/deploy/candidate/compose.yaml \
-  --file wangh/deploy/candidate/compose.rc11.yaml \
+  --file wangh/deploy/candidate/compose.rc12.yaml \
   --env-file wangh/deploy/candidate/.env up -d
 ```
 
-The preview may share an immutable image and the host New API endpoint, but it
-does not share mutable candidate state. The override is not accepted by the
+The preview uses one explicit immutable image for WebUI, the four DSH workers,
+and lazy executors, and may share the host New API endpoint, but it does not
+share mutable candidate state. The override is not accepted by the
 `9876` rollout, restore, or browser helpers; those scripts intentionally remain
 bound to `wanglabai-candidate`.
 
@@ -138,13 +143,36 @@ production user or password. Supply `WANGH_E2E_PASSWORD` only when a stable
 candidate test password is required; otherwise the helper generates one for
 that run. Cypress videos remain under its normal local output directory.
 
-After the isolated RC.11 preview is running, select that exact target explicitly;
-the helper then requires `http://127.0.0.1:9891` and the
-`wanglabai-rc11/webui` Compose labels instead of accepting the ordinary candidate:
+After the isolated RC.12 preview is running, select that exact target explicitly;
+the helper then requires `http://127.0.0.1:9892` and the
+`wanglabai-rc12/webui` Compose labels instead of accepting the ordinary candidate:
 
 ```bash
-WANGH_E2E_TARGET=rc11 wangh/deploy/candidate/run-e2e.sh
+WANGH_E2E_TARGET=rc12 wangh/deploy/candidate/run-e2e.sh
 ```
+
+### Initialize an isolated release model directory
+
+An RC preview has its own database and must not point at a prior RC database at
+runtime. To reproduce the administrator-managed model catalog once, copy only
+the safe model metadata and provider protocol fields from an earlier isolated
+RC. The destination keeps its own New API endpoint and credential; users,
+chats, projects, workspaces, terminal configuration, URLs, headers, and
+source credentials are never copied. The importer retains only a model's
+public `user:*:read` visibility; source-specific user and group grants are
+discarded.
+
+```bash
+python3 wangh/deploy/candidate/seed-managed-model-catalog.py \
+  --source wanglabai-rc11-webui \
+  --target wanglabai-rc12-webui
+```
+
+The utility accepts only `wanglabai-candidate` or `wanglabai-rc*` Compose
+WebUI containers and restarts only the target so its in-memory catalog refreshes.
+It creates a non-login local catalog owner solely for the imported global model
+rows. Re-running it updates that owner’s rows but does not overwrite a model
+which a target administrator created locally.
 
 ## Restore the test dump
 

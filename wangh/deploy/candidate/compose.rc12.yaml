@@ -1,0 +1,56 @@
+name: wanglabai-rc12
+
+services:
+  postgres:
+    container_name: wanglabai-rc12-postgres
+
+  redis:
+    container_name: wanglabai-rc12-redis
+
+  dsh-worker-1:
+    container_name: wanglabai-rc12-dsh-worker-1
+
+  dsh-worker-2:
+    container_name: wanglabai-rc12-dsh-worker-2
+
+  dsh-worker-3:
+    container_name: wanglabai-rc12-dsh-worker-3
+
+  dsh-worker-4:
+    container_name: wanglabai-rc12-dsh-worker-4
+
+  webui:
+    container_name: wanglabai-rc12-webui
+    environment:
+      DEFAULT_MODELS: ${CANDIDATE_DEFAULT_MODELS:-ChatGPT 4o}
+      REDIS_KEY_PREFIX: wanglabai-rc12
+      AGENT_QUEUE_PREFIX: wanglabai-rc12:agent-runtime
+      AGENT_DEFAULT_TERMINAL_ID: wanglabai-rc12-terminal
+      AGENT_TERMINAL_POLICY_ID: wanglabai-rc12
+      AGENT_TERMINAL_POLICY_AUTOCONFIGURE: 'true'
+      TERMINALS_DOCKER_NETWORK: wanglabai-rc12
+      TERMINALS_INSTANCE_NAMESPACE: wanglabai-rc12
+      TERMINAL_SERVER_CONNECTIONS: >-
+        [{"id":"wanglabai-rc12-terminal","name":"Wanglab RC.12 Terminal","url":"http://127.0.0.1:3000","path":"/openapi.json","key":"${CANDIDATE_TERMINALS_API_KEY:?set CANDIDATE_TERMINALS_API_KEY in .env}","auth_type":"bearer","enabled":true,"config":{"agent_policy_enabled":true,"agent_policy_id":"wanglabai-rc12","access_grants":[{"principal_type":"user","principal_id":"*","permission":"read"}]}}]
+
+networks:
+  wanglabai-candidate:
+    name: wanglabai-rc12
+
+volumes:
+  wanglabai-candidate-postgres:
+    name: wanglabai-rc12-postgres
+  wanglabai-candidate-redis:
+    name: wanglabai-rc12-redis
+  wanglabai-candidate-terminals:
+    name: wanglabai-rc12-terminals
+  wanglabai-candidate-webui-data:
+    name: wanglabai-rc12-webui-data
+  wanglabai-candidate-dsh-worker-1-state:
+    name: wanglabai-rc12-dsh-worker-1-state
+  wanglabai-candidate-dsh-worker-2-state:
+    name: wanglabai-rc12-dsh-worker-2-state
+  wanglabai-candidate-dsh-worker-3-state:
+    name: wanglabai-rc12-dsh-worker-3-state
+  wanglabai-candidate-dsh-worker-4-state:
+    name: wanglabai-rc12-dsh-worker-4-state

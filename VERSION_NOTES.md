@@ -1,5 +1,85 @@
 # 更新日志
 
+## [0.6.0-rc.12] - 2026.08.25
+
+RC.12 重新明确 OpenWebUI、DSH、Workspace、Files 与 Terminal 的职责，并移除同一
+对话内模型状态回传导致整份 DSH iframe 重载的主要卡顿。该版本仍使用四个共享热
+DSH Worker；用户执行资源继续按需进入同一个 executor，不为每个用户或每个终端
+标签复制 DSH 进程。
+
+### Product Contract
+
+- 空白对话在首条消息前显示工作区选择，默认是“无工作区”；该状态不挂接共享项目，
+  但底层仍保留服务端派生的对话私有目录作为文件与 Shell 的安全执行范围
+- 用户可以在首条消息前选择自己拥有的项目；首条消息被接受后范围固定，Files、
+  Terminal 与模型文件工具始终使用同一个服务端校验后的目录
+- 右上角统一为真实 Tools 菜单，只列出已经可用的 Files 与 Terminal；Files 使用
+  右侧详情层浏览目录，并实际预览 Markdown、PDF、图片、代码和文本
+- Terminal 固定为底部可调高度 Dock，最多四个标签。每个标签是独立 PTY 和租约，
+  但四者复用同一个用户 executor；隐藏标签保持连接，关闭标签只释放对应 PTY，
+  关闭 Dock 或切换对话会释放全部标签
+- 空白对话选择范围、打开 Files 或打开 Terminal 都不会创建 OpenWebUI Chat；只有
+  首条有效消息被 DSH 接受后才物化持久对话
+
+### Performance
+
+- 同一对话和语言内，OpenWebUI 延迟返回的模型目录或当前模型状态不再重建 iframe，
+  因而不会重复加载 DSH plugin graph、模型目录、会话投影和前端 bundle
+- 首次 iframe URL 仍携带 Host 模型；挂载后由 DSH 持有模型选择。切换对话或语言
+  仍创建新文档，显式 Retry 仍执行真实重载，未放松同源和活动窗口校验
+- xterm 实例与 PTY 只在用户首次打开 Terminal 时创建；新增标签只申请另一
+  个有界 PTY，不创建第二个 executor，也不改变四个共享 DSH Worker
+  的容量模型
+- Files 直接使用 DSH 文档中已经验证的工作范围，打开时不再重复调用 Workspace
+  绑定查询；首个真实请求就是按当前 Session 约束的目录列表
+- 工作区改绑从右侧 Files 面板中移除，只保留首条消息前的单一入口；删去重复组件、
+  文案与分支，避免详情区同时承担目录浏览和会话所有权变更
+
+### Fixed
+
+- 修复模型选择或目录状态晚到时整份原生 DSH 界面闪烁、重新加载并丢失局部状态
+- 修复 Files 与 Terminal 作为两个分散图标时入口语义冲突，统一为可验证的 Tools
+  菜单，同时不伪造尚未实现的 Review、Browser 或 Side chat
+- 修复 Workspace 面板在对话开始后仍提供改绑操作，改为以 `session.blank` 作为唯一
+  可选条件，并把私有目录在产品界面中正确表示为“无工作区”
+- 修复 Markdown 文件只能按源代码查看；现在通过 DSH 原生 Markdown renderer 展示，
+  大文件仍受 2,000 行或 512 KB 的既有限制
+- 修复 Read 工具卡片把模型调用参数重新解析为文件位置；Files 现在使用 Host
+  已解析并限制在当前 Session 内的权威路径，避免展示标签与实际文件错配
+- Terminal 前后端增加稳定 `slot 0..3` 协议，slot 参与 PTY id、进程内 key、Redis
+  lease、WebSocket 和 DELETE 校验；slot 0 保持旧 PTY id，避免无意义的兼容迁移
+
+### Verification
+
+- DSH 完整 GUI 回归：`3970 passed, 1 skipped`；Workspace、Files、Terminal、布局与
+  Boot 聚焦回归：`115 passed`；DSH 完整 Web 组装与无密钥回放：
+  `262 passed, 15 skipped`；文档门禁：`28 passed`
+- OpenWebUI iframe/PPTX 桥接回归：`12 passed`；后端 draft、Workspace、Terminal、
+  模型目录与 Agent 契约聚焦回归：`66 passed`；DSH 客户端类型检查、生产 Web 构建
+  与 `git diff --check` 通过
+- RC.12 候选镜像为 `wanglabai:0.6.0-rc.12-20260825-054301`，Image ID 为
+  `sha256:e66654605d03f336241932e0e427d2072f53088cb6e8a8f6e6a7cc39a6a812a6`；OCI
+  version 为 `0.6.0-rc.12`，revision 如实标记为
+  `7b48c5b17e97c957b04440881a93617c387ed966-dirty-rc12`，未伪装为发布提交 SHA
+- 独立 `9892` 预览的 WebUI、四个共享热 DSH Worker、PostgreSQL 与 Redis 七个服务
+  均健康；回收无 PTY 租约的旧 executor 后，浏览器重新触发的 executor 已确认使用
+  同一 `054301` 镜像，RC.11、生产 `3001`、旧 RC 容器与数据卷均未改动
+- 最新镜像真实 Chromium 复验中，认证后 composer 就绪耗时 `1545 ms`；Files 与
+  Terminal 的服务端工作目录完全一致，slot `0/1` 两个真实 PTY 均可创建、切换和
+  `204` 释放，输出中无 `can't access tty` 或 job-control 错误，浏览器错误为 `0`；
+  空白操作前后 Chat 数保持 `7 -> 7`
+- 宽屏布局实测 Files 为右侧 `358 x 619` 面板，Terminal 为底部 `1387 x 279` Dock；
+  Markdown 加粗、代码、图片和 PDF 预览通过，PPTX 实际渲染为 `1058 x 595`，非白
+  像素 `16500`（`2.62%`），不是空白占位图
+- 同一浏览器文档内切换模型时 iframe navigation 保持 `1 -> 1`；ChatGPT 的 `Low`
+  effort 切换到 Grok 再返回后仍恢复，回复头像直接读取管理员模型图标 URL，不再叠加
+  WangH 默认标志
+- ChatGPT 5.5、Claude haiku 4.5、Gemini 3.5 flash 与 Grok 4.5 四模型并发联网搜索
+  墙钟时间 `65.6s`，Deepseek v4 flash 独立搜索 `62.2s`；五者均由统一
+  provider-neutral `web_search` 得到 `state=ok`、正确模型路由、完整回复和异步标题
+- 宿主缺少 `Xvfb`，因此未伪装 Cypress GUI 结果，也未安装系统包；相同候选路径由
+  真实 Chromium/Playwright 覆盖，功能断言和网络响应均通过
+
 ## [0.6.0-rc.11] - 2026.08.24
 
 RC.11 是 RC.10 真实浏览器验收后的标题持久化收口版本。DSH 已经生成的 provider
@@ -333,7 +413,7 @@ LLM 请求，也不再用另一个模型家族的 parser 猜测响应。本版�
 ### Fixed
 
 - 修复 Claude 搜索返回 `Hosted Anthropic Messages search returned no
-  web_search_tool_result block`、GPT 搜索等待超时，以及 Responses/Gemini 结果被
+web_search_tool_result block`、GPT 搜索等待超时，以及 Responses/Gemini 结果被
   DeepSeek 专用 `web_search_results` parser 拒绝的问题
 - 修复 Anthropic Messages 兼容网关只保留相邻两条 user 消息中的最后一条，导致
   Claude 看见运行上下文却看不见用户任务的问题；仅 Messages 协议在序列化时合并
@@ -796,7 +876,6 @@ RC.2 在不移动或覆盖 `v0.6.0-rc.1` 的前提下，修正 WanglabHarness �
 - 优化聊天滚动体验，减少流式回复结束后页面位置不稳定的问题
 - 增强 URL 与头像内容校验，降低异常链接和异常图片数据带来的风险
 
-
 ## [0.5.5] - 2026.05.11
 
 ### Changed
@@ -807,7 +886,6 @@ RC.2 在不移动或覆盖 `v0.6.0-rc.1` 的前提下，修正 WanglabHarness �
 ### Removed
 
 - 移除残留文案与无效说明
-
 
 ## [0.5.4] - 2026.05.10
 
@@ -822,7 +900,6 @@ RC.2 在不移动或覆盖 `v0.6.0-rc.1` 的前提下，修正 WanglabHarness �
 
 - 设置-界面中新增「代码块自动换行」开关，开启后长代码行自动折行显示，无需横向滚动
 
-
 ## [0.5.3] - 2026.03.26
 
 ### Added
@@ -835,13 +912,11 @@ RC.2 在不移动或覆盖 `v0.6.0-rc.1` 的前提下，修正 WanglabHarness �
 - 展开状态下新增换行提示，会根据当前设置动态显示换行快捷键
 - 优化输入框展开与收起时的过渡动画，使切换更平滑自然
 
-
 ## [0.5.2.1] - 2026.03.25
 
 ### Changed
 
 - 将 Token 相关表述统一调整为词元
-
 
 ## [0.5.2] - 2026.03.24
 
@@ -867,7 +942,6 @@ RC.2 在不移动或覆盖 `v0.6.0-rc.1` 的前提下，修正 WanglabHarness �
 - 移除回复区域的 Regenerate 菜单，统一改为直接使用重新生成按钮
 - 移除部分冗余的聊天界面开关与旧图标组件
 
-
 ## [0.5.1] - 2026.03.20
 
 ### Added
@@ -877,7 +951,6 @@ RC.2 在不移动或覆盖 `v0.6.0-rc.1` 的前提下，修正 WanglabHarness �
 ### Fixed
 
 - 修正图片没有正确的下载到本地数据库的问题。现在可以在“设置-数据-文件”查看本地数据库的文件
-
 
 ## [0.5.0] - 2026.03.18
 
@@ -895,7 +968,6 @@ RC.2 在不移动或覆盖 `v0.6.0-rc.1` 的前提下，修正 WanglabHarness �
 
 - 修正展示逻辑与多语言文案不一致问题
 
-
 ## [0.4.2] - 2026.03.17
 
 ### Removed
@@ -907,7 +979,6 @@ RC.2 在不移动或覆盖 `v0.6.0-rc.1` 的前提下，修正 WanglabHarness �
 ### Fixed
 
 - 修正中文场景下错误的英文描述
-
 
 ## [0.4.0] - 2026.03.16
 
@@ -926,13 +997,11 @@ RC.2 在不移动或覆盖 `v0.6.0-rc.1` 的前提下，修正 WanglabHarness �
 - 移除了临时对话功能
 - 移除了过期的链接
 
-
 ## [0.3.3] - 2026.03.15
 
 ### Added
 
 - 支持模型聚合展示（如 Gemini 3.1 聚合 Flash / Pro / 思考等级）
-
 
 ## [0.3.2] - 2026.03.13
 
@@ -945,13 +1014,11 @@ RC.2 在不移动或覆盖 `v0.6.0-rc.1` 的前提下，修正 WanglabHarness �
 
 - 移除设置界面中的部分多余展示
 
-
 ## [0.3.1] - 2026.03.12
 
 ### Changed
 
 - 增加下拉页面模型的模态能力显示
-
 
 ## [0.3.0] - 2026.03.11
 
@@ -960,13 +1027,11 @@ RC.2 在不移动或覆盖 `v0.6.0-rc.1` 的前提下，修正 WanglabHarness �
 - 新增文件导航与更多文件预览能力，增强聊天中文件查看与处理体验
 - 优化终端连接与切换逻辑，减少重复连接和异常关闭提示
 
-
 ## [0.2.1] - 2026.03.09
 
 ### Fixed
 
 - 修复聊天中图片上传与普通文件上传的权限/能力误绑定问题
-
 
 ## [0.2.0] - 2026.03.08
 
@@ -978,7 +1043,6 @@ RC.2 在不移动或覆盖 `v0.6.0-rc.1` 的前提下，修正 WanglabHarness �
 ### Fixed
 
 - 修复会话导航重置后思考档位残留问题，统一在重置时恢复为 `instant`
-
 
 ## [0.1.1] - 2026.03.07
 
