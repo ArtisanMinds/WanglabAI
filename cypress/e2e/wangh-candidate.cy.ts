@@ -318,37 +318,52 @@ describe('WangH candidate product surface', () => {
 
 	it('keeps web_search compatible across native provider protocols', () => {
 		signInThroughBrowser();
-		const models = ['ChatGPT 5.5', 'Claude haiku 4.5', 'Gemini 3.5 flash'];
+		const models = ['ChatGPT 5.5', 'Claude haiku 4.5', 'Gemini 3.5 flash', 'Grok 4.2'];
 
 		models.forEach((model, index) => {
-			const promptAlias = `providerSearchPrompt${index}`;
-			cy.intercept('POST', '**/api/session.prompt').as(promptAlias);
-			cy.visit(`/?model=${encodeURIComponent(model)}`);
-			dshBody()
-				.find('textarea[data-phase]')
-				.should('be.visible')
-				.and('not.be.disabled')
-				.type('请调用 web_search 搜索今天马斯克的一条新闻，用中文简短回答并给出来源。', {
-					delay: 1
+			const sourcePrompt = '请调用 web_search 搜索今天马斯克的一条新闻，用中文简短回答并给出来源。';
+			candidateChats().then((before) => {
+				const beforeIds = new Set(before.map((chat) => chat.id));
+				const promptAlias = `providerSearchPrompt${index}`;
+				cy.intercept('POST', '**/api/session.prompt').as(promptAlias);
+				cy.visit(`/?model=${encodeURIComponent(model)}`);
+				dshBody()
+					.find('textarea[data-phase]')
+					.should('be.visible')
+					.and('not.be.disabled')
+					.type(sourcePrompt, {
+						delay: 1
+					});
+				dshBody()
+					.find('button[aria-label]')
+					.filter((_, element) => /Send|发送/i.test(element.getAttribute('aria-label') ?? ''))
+					.click();
+				cy.wait(`@${promptAlias}`, { timeout: 60000 }).then(({ response }) => {
+					expect(response?.statusCode, `${model} prompt status`).to.equal(200);
+					expect(response?.body?.result?.value?.accepted, `${model} prompt admission`).to.equal(
+						true
+					);
 				});
-			dshBody()
-				.find('button[aria-label]')
-				.filter((_, element) => /Send|发送/i.test(element.getAttribute('aria-label') ?? ''))
-				.click();
-			cy.wait(`@${promptAlias}`, { timeout: 60000 }).then(({ response }) => {
-				expect(response?.statusCode, `${model} prompt status`).to.equal(200);
-				expect(response?.body?.result?.value?.accepted, `${model} prompt admission`).to.equal(true);
+				dshBody()
+					.find('[data-tool="web_search"]', { timeout: 180000 })
+					.should('be.visible')
+					.and('have.attr', 'data-state', 'ok');
+				dshBody()
+					.find('[data-assistant-model]', { timeout: 180000 })
+					.should('be.visible')
+					.and(($messages) => {
+						expect(
+							$messages.last().attr('data-assistant-model'),
+							`${model} response route`
+						).to.equal(model);
+						expect($messages.last().text().trim().length, `${model} answer`).to.be.greaterThan(20);
+					});
+				waitForNewChats(beforeIds, 1).then(([created]) => {
+					waitForGeneratedTitle(created.id, sourcePrompt).then((titled) => {
+						expect(titled.title, `${model} generated title`).not.to.equal(sourcePrompt);
+					});
+				});
 			});
-			dshBody()
-				.find('[data-tool="web_search"]', { timeout: 180000 })
-				.should('be.visible')
-				.and('have.attr', 'data-state', 'ok');
-			dshBody()
-				.find('[data-assistant-model]', { timeout: 180000 })
-				.should('be.visible')
-				.and(($messages) => {
-					expect($messages.last().text().trim().length, `${model} answer`).to.be.greaterThan(20);
-				});
 		});
 	});
 });
