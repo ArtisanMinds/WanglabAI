@@ -6,17 +6,21 @@ English | [中文](2026-08-22-session-workspace-terminal-surfaces.zh.md)
 
 ## Problem
 
-The Web shell exposed Workspace and Terminal actions without preserving their different product semantics. Workspace needs persistent navigation and file preview beside a conversation. Terminal needs an interactive PTY below the conversation, enough horizontal space, and a lifecycle tied to its visible dock. Putting both in one details mode made one surface replace the other, kept terminal connections alive after close, and allowed narrow layout concessions to reduce an explicitly opened panel to an invisible zero-width column.
+The Web shell exposed Workspace, file, and Terminal actions without preserving their different product semantics. Workspace is a conversation execution-scope choice made before work starts. Files need persistent navigation and preview beside the conversation. Terminal needs interactive PTYs below the conversation, enough horizontal space, and lifecycles tied to visible tabs. Putting scope selection and both tools in one details mode made one surface replace another, allowed workspace binding after execution had started, kept terminal connections alive after close, and allowed narrow layout concessions to reduce an explicitly opened panel to an invisible zero-width column.
 
 WangH also cannot expose host paths directly to a browser. Every directory, file, and terminal operation must remain bound to the authenticated DSH session and its server-derived project root.
 
 ## Decision
 
-Workspace is a session-scoped right-side drawer. It lists directories, creates child folders, and previews bounded files through `host.listDirectory`, `host.createDirectory`, and `host.readFile`. The WangH gateway resolves the session binding, constrains all paths to the conversation workspace, and performs filesystem operations through that user's executor. Produced-file folder actions and file-path rows open this same drawer instead of invoking a native application on the server.
+An empty conversation exposes one Workspace scope control beside the composer. It defaults to **No workspace**, which means no shared project is attached; WangH still derives a private conversation execution root so files and commands remain fenced. The user may instead select one owned project before the first prompt. The first accepted prompt locks the scope, and a non-empty conversation never presents rebinding controls. Opening Files or Terminal does not change that scope.
 
-Terminal is an independent `shell.bottom` slot. Opening it lazily imports xterm, obtains one scoped PTY lease, and connects its WebSocket. Closing the dock unmounts the terminal, closes the socket, and sends an idempotent lease delete. Switching sessions also closes the dock. Workspace and Terminal can therefore stay visible together without replacing the transcript or each other.
+Files is a mode of the session-scoped right details panel, reached from the header Tools menu or a produced-file action. It reads the Host-validated binding injected into the document and opens without a duplicate binding request, then lists directories, creates child folders, and previews bounded Markdown, PDF, image, code, and text files through `host.listDirectory`, `host.createDirectory`, and `host.readFile`. Markdown uses the native renderer rather than a source-only preview. The WangH gateway resolves the locked session scope, constrains all paths to its server-derived root, and performs filesystem operations through that user's executor. The Tools menu lists only surfaces with real registered behavior.
+
+Terminal is an independent `shell.bottom` slot with a draggable height. Opening it lazily imports xterm and creates tab 0; the user may open at most four tabs, identified by stable slots `0..3`. Each tab obtains its own deterministic PTY lease in the same user executor and connects one WebSocket. Inactive tabs remain mounted, preserve their PTY, and fit again when selected. Closing a tab unmounts that panel and sends an idempotent lease delete; closing the dock or switching sessions releases every tab. Files and Terminal can therefore stay visible together without replacing the transcript or each other.
 
 The normal column solver remains authoritative while the center and details columns fit. If it concedes an explicitly opened details panel to zero, the panel becomes a bounded right overlay instead. This rule applies to embedded and standalone narrow shells, so an accepted open action is always visible.
+
+The embedding host loads one DSH document per conversation and language. A late host model echo does not reload that document: after boot, DSH owns model selection and its catalog state. Conversation or language changes still create a new document, and an explicit retry still reloads the current URL. This preserves the plugin graph, model catalog cache, session projection, Files state, and Terminal-independent shell state during ordinary model selection.
 
 ## Alternatives considered
 
@@ -26,12 +30,14 @@ The normal column solver remains authoritative while the center and details colu
 
 **Create one DSH process per user.** Workspace and PTY isolation belongs to session capabilities and executors, not duplicated DSH processes. Shared hot workers can preserve model adapters and caches while user operations remain scoped by signed session identity.
 
+**Treat the private conversation directory as an always-selected Workspace.** This exposes an implementation root as a user project and makes an untouched draft appear bound. The UI calls it No workspace while WangH retains the private root as an execution and security mechanism.
+
 ## Consequences
 
-The right drawer now answers the user question "what files are in this conversation workspace?" and the bottom dock answers "what shell is running in that workspace?". A new conversation remains unpersisted until its first accepted prompt; opening either surface may materialize only the server-side workspace resources needed for the draft and does not create a duplicate DSH worker.
+The pre-prompt control answers "should this conversation share an existing project?", the right panel answers "what files can this conversation access?", and the bottom dock answers "which shells are running in that scope?". A new conversation remains unpersisted until its first accepted prompt; selecting a scope or opening either tool may materialize only the server-side draft resources and does not create an OpenWebUI Chat or a duplicate DSH worker.
 
-The browser never chooses an executor, terminal id, lease, or unrestricted path. The gateway remains responsible for ownership and path checks. File previews are size bounded, directory listings are entry bounded, and closing the visible terminal deterministically releases the PTY.
+The browser chooses only an owned project id and a bounded terminal slot. It never chooses an executor, terminal id, lease, or unrestricted path. The gateway remains responsible for ownership, path, lease, and concurrency checks. File previews are size bounded, directory listings are entry bounded, closing one terminal releases that PTY, and closing the dock releases all four possible slots while retaining one lazily provisioned executor for the active user.
 
 ## Testing
 
-Client tests pin independent layout state, lazy terminal loading, socket and lease cleanup, session switching, path scoping, folder creation, file preview, and narrow overlay geometry. Browser tests pin real `host.listDirectory` and `host.readFile` requests from produced-file and read rows. Backend tests pin session ownership, workspace traversal rejection, terminal-backed directory and file RPCs, size limits, and structured failures.
+Client tests pin pre-prompt-only scope selection, No workspace as the default, the real Tools menu, independent layout state, lazy terminal loading, four stable tabs, height dragging, socket and lease cleanup, session switching, path scoping, folder creation, rendered Markdown, file preview, and narrow overlay geometry. Browser tests pin an untouched draft remaining unpersisted, real `host.listDirectory` and `host.readFile` requests, simultaneous Files and Terminal surfaces, PTY cwd, tab creation and cleanup, and iframe stability across model echoes. Backend tests pin session and project ownership, workspace traversal rejection, terminal-backed directory and file RPCs, bounded slot identities, cross-worker leases, size limits, and structured failures.

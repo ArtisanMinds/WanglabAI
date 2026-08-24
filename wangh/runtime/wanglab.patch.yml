@@ -14,6 +14,19 @@
 - id: client-hmr
   disabled: true
 
+# OpenWebUI administration is the only model directory editor in WangH. The
+# embedded conversation surface also exposes only Files and Terminal actions,
+# so these standalone DSH settings/export entries would add boot work and
+# duplicate controls without an owning WangH workflow.
+- id: ui-settings-models
+  disabled: true
+
+- id: ui-settings-plugin-inventory
+  disabled: true
+
+- id: session-log-download
+  disabled: true
+
 # DSH owns title generation.  The first-prompt provider runs asynchronously
 # after admission and emits a native session/title event; WangH mirrors that
 # event to the sidebar instead of copying the user's prompt.

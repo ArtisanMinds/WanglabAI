@@ -45,7 +45,8 @@ export function GenericToolCard({ toolName, block, cwd, home, openFile, inspect,
   const state = model.state === 'ok' && terminal !== null && terminalFailed(terminal)
     ? 'error'
     : model.state
-  const singleFile = model.filePath !== undefined
+  const filePath = read?.path ?? model.filePath
+  const singleFile = filePath !== undefined
   return (
     <ToolRow
       t={t}
@@ -69,7 +70,7 @@ export function GenericToolCard({ toolName, block, cwd, home, openFile, inspect,
       search={search}
       web={web}
       state={state}
-      filePath={model.filePath}
+      filePath={filePath}
       onOpenFile={singleFile ? openFile : undefined}
       inspect={inspect}
     />

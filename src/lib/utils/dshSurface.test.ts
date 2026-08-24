@@ -1,9 +1,95 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+	DSH_PPTX_PREVIEW_REQUEST_MESSAGE,
+	DSH_PPTX_PREVIEW_RESULT_MESSAGE,
 	DSH_READY_MESSAGE,
-	isDshReadyMessage
+	dshPptxPreviewRequest,
+	dshWorkspaceBindingMessage,
+	isDshReadyMessage,
+	renderDshPptxPreview,
+	resolveDshSurfaceLocation
 } from './dshSurface';
+
+describe('resolveDshSurfaceLocation', () => {
+	it('seeds the first chat document with the host model and locale', () => {
+		expect(
+			resolveDshSurfaceLocation(null, {
+				apiBaseUrl: '/api/v1',
+				chatId: 'draft/a?',
+				modelId: 'openai/gpt 5',
+				locale: 'zh-CN'
+			})
+		).toEqual({
+			chatId: 'draft/a?',
+			locale: 'zh',
+			url: '/api/v1/wanglab/dsh/chats/draft%2Fa%3F/?locale=zh&model=openai%2Fgpt%205'
+		});
+	});
+
+	it('keeps one runtime for host echoes within the same chat', () => {
+		const initial = resolveDshSurfaceLocation(null, {
+			apiBaseUrl: '/api/v1',
+			chatId: 'chat-a',
+			modelId: 'gpt-5',
+			locale: 'en'
+		});
+		const unchanged = resolveDshSurfaceLocation(initial, {
+			apiBaseUrl: '/api/v1',
+			chatId: 'chat-a',
+			modelId: 'claude-sonnet-4',
+			locale: 'en-US'
+		});
+
+		expect(unchanged).toBe(initial);
+		expect(unchanged.url).toContain('model=gpt-5');
+		expect(unchanged.url).toContain('locale=en');
+	});
+
+	it('creates a new document when the embedding language changes', () => {
+		const initial = resolveDshSurfaceLocation(null, {
+			apiBaseUrl: '/api/v1',
+			chatId: 'chat-a',
+			modelId: 'gpt-5',
+			locale: 'en'
+		});
+		const localized = resolveDshSurfaceLocation(initial, {
+			apiBaseUrl: '/api/v1',
+			chatId: 'chat-a',
+			modelId: 'claude-sonnet-4',
+			locale: 'zh-CN'
+		});
+
+		expect(localized).not.toBe(initial);
+		expect(localized).toEqual({
+			chatId: 'chat-a',
+			locale: 'zh',
+			url: '/api/v1/wanglab/dsh/chats/chat-a/?locale=zh&model=claude-sonnet-4'
+		});
+	});
+
+	it('creates a new runtime location when the chat identity changes', () => {
+		const initial = resolveDshSurfaceLocation(null, {
+			apiBaseUrl: '/api/v1',
+			chatId: 'chat-a',
+			modelId: 'gpt-5',
+			locale: 'en'
+		});
+		const next = resolveDshSurfaceLocation(initial, {
+			apiBaseUrl: '/api/v1',
+			chatId: 'chat-b',
+			modelId: 'claude-sonnet-4',
+			locale: 'zh'
+		});
+
+		expect(next).not.toBe(initial);
+		expect(next).toEqual({
+			chatId: 'chat-b',
+			locale: 'zh',
+			url: '/api/v1/wanglab/dsh/chats/chat-b/?locale=zh&model=claude-sonnet-4'
+		});
+	});
+});
 
 describe('isDshReadyMessage', () => {
 	it('accepts only the native same-origin ready signal from the active frame', () => {
@@ -35,5 +121,190 @@ describe('isDshReadyMessage', () => {
 			)
 		).toBe(false);
 	});
+});
 
+describe('PPTX preview bridge', () => {
+	const origin = 'http://candidate.test';
+	const frameWindow = {} as Window;
+	const validData = () => ({
+		type: DSH_PPTX_PREVIEW_REQUEST_MESSAGE,
+		requestId: 'pptx:request-1',
+		sessionId: 'session-a',
+		workspaceRoot: '/workspace/project-a',
+		path: '/workspace/project-a/slides/demo.pptx',
+		buffer: new Uint8Array([1, 2, 3]).buffer
+	});
+
+	it('accepts a bounded workspace-scoped request from the active same-origin frame', () => {
+		const request = dshPptxPreviewRequest(
+			{ origin, source: frameWindow, data: validData() },
+			origin,
+			frameWindow
+		);
+
+		expect(request).toMatchObject({
+			requestId: 'pptx:request-1',
+			sessionId: 'session-a',
+			path: '/workspace/project-a/slides/demo.pptx'
+		});
+		expect(request?.buffer.byteLength).toBe(3);
+		expect(
+			dshPptxPreviewRequest(
+				{ origin, source: frameWindow, data: validData() },
+				origin,
+				frameWindow,
+				{ sessionId: 'session-a', workspaceRoot: '/workspace/project-a' }
+			)
+		).not.toBeNull();
+	});
+
+	it('binds the request to the ready session and workspace identity', () => {
+		const data = validData();
+		expect(
+			dshPptxPreviewRequest(
+				{ origin, source: frameWindow, data },
+				origin,
+				frameWindow,
+				{ sessionId: 'session-b', workspaceRoot: '/workspace/project-a' }
+			)
+		).toBeNull();
+		expect(
+			dshPptxPreviewRequest(
+				{ origin, source: frameWindow, data },
+				origin,
+				frameWindow,
+				{ sessionId: 'session-a', workspaceRoot: '/workspace/project-b' }
+			)
+		).toBeNull();
+	});
+
+	it('accepts only a valid same-frame Workspace identity update', () => {
+		const data = {
+			type: 'wangh:dsh:workspace-bound',
+			sessionId: 'session-b',
+			workspaceRoot: '/workspace/project-b'
+		};
+		expect(
+			dshWorkspaceBindingMessage({ origin, source: frameWindow, data }, origin, frameWindow)
+		).toEqual({ sessionId: 'session-b', workspaceRoot: '/workspace/project-b' });
+		expect(
+			dshWorkspaceBindingMessage(
+				{ origin, source: {} as Window, data },
+				origin,
+				frameWindow
+			)
+		).toBeNull();
+		expect(
+			dshWorkspaceBindingMessage(
+				{ origin, source: frameWindow, data: { ...data, workspaceRoot: '../outside' } },
+				origin,
+				frameWindow
+			)
+		).toBeNull();
+	});
+
+	it('rejects forged sources, invalid sessions, and paths outside the declared workspace', () => {
+		const request = validData();
+		expect(
+			dshPptxPreviewRequest(
+				{ origin: 'http://other.test', source: frameWindow, data: request },
+				origin,
+				frameWindow
+			)
+		).toBeNull();
+		expect(
+			dshPptxPreviewRequest(
+				{ origin, source: {} as Window, data: request },
+				origin,
+				frameWindow
+			)
+		).toBeNull();
+		expect(
+			dshPptxPreviewRequest(
+				{ origin, source: frameWindow, data: { ...request, sessionId: '../session' } },
+				origin,
+				frameWindow
+			)
+		).toBeNull();
+		expect(
+			dshPptxPreviewRequest(
+				{
+					origin,
+					source: frameWindow,
+					data: { ...request, path: '/workspace/project-b/demo.pptx' }
+				},
+				origin,
+				frameWindow
+			)
+		).toBeNull();
+		expect(
+			dshPptxPreviewRequest(
+				{
+					origin,
+					source: frameWindow,
+					data: { ...request, path: '/workspace/project-a/../secret.pptx' }
+				},
+				origin,
+				frameWindow
+			)
+		).toBeNull();
+	});
+
+	it('rejects non-PPTX and oversized payloads before importing the renderer', () => {
+		const request = validData();
+		expect(
+			dshPptxPreviewRequest(
+				{ origin, source: frameWindow, data: { ...request, path: '/workspace/project-a/demo.pdf' } },
+				origin,
+				frameWindow
+			)
+		).toBeNull();
+		expect(
+			dshPptxPreviewRequest(
+				{
+					origin,
+					source: frameWindow,
+					data: { ...request, buffer: new ArrayBuffer(16 * 1024 * 1024 + 1) }
+				},
+				origin,
+				frameWindow
+			)
+		).toBeNull();
+	});
+
+	it('returns only validated PNG slide results and contains renderer failures', async () => {
+		const request = dshPptxPreviewRequest(
+			{ origin, source: frameWindow, data: validData() },
+			origin,
+			frameWindow
+		)!;
+		const success = await renderDshPptxPreview(request, async () => ({
+			images: ['data:image/png;base64,c2xpZGU='],
+			width: 960,
+			height: 540
+		}));
+		expect(success).toEqual({
+			type: DSH_PPTX_PREVIEW_RESULT_MESSAGE,
+			requestId: request.requestId,
+			sessionId: request.sessionId,
+			path: request.path,
+			ok: true,
+			slides: ['data:image/png;base64,c2xpZGU='],
+			width: 960,
+			height: 540
+		});
+
+		await expect(
+			renderDshPptxPreview(request, async () => {
+				throw new Error('zip parse detail must not cross the frame boundary');
+			})
+		).resolves.toEqual({
+			type: DSH_PPTX_PREVIEW_RESULT_MESSAGE,
+			requestId: request.requestId,
+			sessionId: request.sessionId,
+			path: request.path,
+			ok: false,
+			code: 'render-failed'
+		});
+	});
 });

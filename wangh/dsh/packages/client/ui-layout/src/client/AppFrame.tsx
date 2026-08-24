@@ -18,8 +18,12 @@ import {
   clampWidth, computeColumns, DETAILS_MAX, DETAILS_MIN,
   SIDEBAR_AUTO_COLLAPSE, SIDEBAR_DEFAULT,
 } from './columns.ts'
-import type { createLayoutStore } from './stores.ts'
+import {
+  TERMINAL_MIN_HEIGHT, type createLayoutStore,
+} from './stores.ts'
 import css from './AppFrame.module.css'
+
+const TERMINAL_CENTER_MIN_HEIGHT = 180
 
 /** Full composed props: runtime share + child-slot render share + store share. */
 export type AppFrameProps =
@@ -38,10 +42,16 @@ function DetailsColumn(props: { children?: ReactNode; overlayWidth?: number }) {
 }
 
 /**
- * One drag handle: pointer capture, rAF-throttled dx reports against the drag-start origin.
- * `side` keys the hover-reveal CSS to the owning column.
+ * One axis-aware drag handle with pointer capture and rAF-throttled deltas.
+ * `side` keys the cursor and hover affordance for the owned panel edge.
  */
-function DragHandle(props: { side: 'sidebar' | 'details'; left: number; onStart: () => void; onDrag: (dx: number) => void; onEnd: () => void }) {
+function DragHandle(props: {
+  side: 'sidebar' | 'details' | 'terminal'
+  position: number
+  onStart: () => void
+  onDrag: (delta: number) => void
+  onEnd: () => void
+}) {
   const [dragging, setDragging] = useState(false)
   const origin = useRef(0)
   const latest = useRef(0)
@@ -52,19 +62,20 @@ function DragHandle(props: { side: 'sidebar' | 'details'; left: number; onStart:
   const onPointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault()
     e.currentTarget.setPointerCapture(e.pointerId)
-    origin.current = e.clientX
-    latest.current = e.clientX
+    const point = props.side === 'terminal' ? e.clientY : e.clientX
+    origin.current = point
+    latest.current = point
     callbacks.current.onStart()
     setDragging(true)
-  }, [])
+  }, [props.side])
   const onPointerMove = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
     if (!e.currentTarget.hasPointerCapture(e.pointerId)) return
-    latest.current = e.clientX
+    latest.current = props.side === 'terminal' ? e.clientY : e.clientX
     frame.current ??= requestAnimationFrame(() => {
       frame.current = null
       callbacks.current.onDrag(latest.current - origin.current)
     })
-  }, [])
+  }, [props.side])
   const onPointerUp = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
     if (!e.currentTarget.hasPointerCapture(e.pointerId)) return
     e.currentTarget.releasePointerCapture(e.pointerId)
@@ -77,8 +88,9 @@ function DragHandle(props: { side: 'sidebar' | 'details'; left: number; onStart:
   return (
     <div
       className={css.handle}
-      style={{ left: props.left }}
+      style={props.side === 'terminal' ? { top: props.position } : { left: props.position }}
       data-side={props.side}
+      data-axis={props.side === 'terminal' ? 'y' : 'x'}
       data-dragging={dragging || undefined}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
@@ -107,7 +119,10 @@ export function AppFrame({
       : undefined
   })
   const frameRef = useRef<HTMLDivElement | null>(null)
-  const [viewport, setViewport] = useState(() => window.innerWidth)
+  const [viewport, setViewport] = useState(() => ({
+    width: window.innerWidth,
+    height: window.innerHeight,
+  }))
 
   const lastSession = useRef(detailsSession)
   useLayoutEffect(() => {
@@ -133,8 +148,12 @@ export function AppFrame({
     const observer = new ResizeObserver(() => {
       raf ??= requestAnimationFrame(() => {
         raf = null
-        const width = el.getBoundingClientRect().width
-        if (width > 0) setViewport(width)
+        const { width, height } = el.getBoundingClientRect()
+        if (width > 0 && height > 0) {
+          setViewport(current => current.width === width && current.height === height
+            ? current
+            : { width, height })
+        }
       })
     })
     observer.observe(el)
@@ -150,14 +169,14 @@ export function AppFrame({
   // solver stays breakpoint-free: a narrow re-expand passes the preference
   // (or the default when the wide preference is closed) and the center
   // absorbs the squeeze.
-  const narrow = viewport < SIDEBAR_AUTO_COLLAPSE
+  const narrow = viewport.width < SIDEBAR_AUTO_COLLAPSE
   useEffect(() => { actions.setNarrow(narrow) }, [actions, narrow])
   const sidebarCollapsed = embedded || (narrow ? !panels.narrowExpanded : panels.sidebar === 0)
   const sidebarPreference = sidebarCollapsed
     ? 0
     : panels.sidebar === 0 ? SIDEBAR_DEFAULT : panels.sidebar
   const cols = computeColumns(
-    viewport,
+    viewport.width,
     sidebarPreference,
     detailsSession === undefined ? 0 : panels.details,
     { sidebarHidden: embedded },
@@ -171,29 +190,39 @@ export function AppFrame({
     && panels.details !== 0
     && cols.details === 0
   const displayedDetails = detailsOverlay
-    ? Math.min(viewport, clampWidth(panels.details, DETAILS_MIN, DETAILS_MAX))
+    ? Math.min(viewport.width, clampWidth(panels.details, DETAILS_MIN, DETAILS_MAX))
     : cols.details
   const displayedDetailsRef = useRef(displayedDetails)
   displayedDetailsRef.current = displayedDetails
   const terminalOpen = currentSession !== undefined && panels.terminalOpen
+  const terminalMaxHeight = Math.max(
+    TERMINAL_MIN_HEIGHT,
+    viewport.height - TERMINAL_CENTER_MIN_HEIGHT,
+  )
+  const terminalHeight = Math.min(panels.terminalHeight, terminalMaxHeight)
 
   // The drag base is the rendered width captured at drag start (grabbing a
   // concession-clamped panel must not jump back to the stored preference);
   // it stays frozen for the whole gesture so dx deltas do not compound.
   const sidebarBase = useRef(0)
   const detailsBase = useRef(0)
+  const terminalBase = useRef(0)
   // Track-level transitions pause for the whole gesture: eased tracks would
   // detach the column edge from the pointer (AppFrame.module.css).
   const [dragging, setDragging] = useState(false)
   const onDragEnd = useCallback(() => { setDragging(false) }, [])
   const onSidebarStart = useCallback(() => { sidebarBase.current = colsRef.current.sidebar; setDragging(true) }, [])
   const onDetailsStart = useCallback(() => { detailsBase.current = displayedDetailsRef.current; setDragging(true) }, [])
+  const onTerminalStart = useCallback(() => { terminalBase.current = terminalHeight; setDragging(true) }, [terminalHeight])
   const onSidebarDrag = useCallback((dx: number) => {
     actions.setSidebar(sidebarBase.current + dx)
   }, [actions])
   const onDetailsDrag = useCallback((dx: number) => {
     actions.setDetails(detailsBase.current - dx)
   }, [actions])
+  const onTerminalDrag = useCallback((dy: number) => {
+    actions.setTerminalHeight(Math.min(terminalMaxHeight, terminalBase.current - dy))
+  }, [actions, terminalMaxHeight])
 
   return (
     <div
@@ -203,6 +232,9 @@ export function AppFrame({
         gridTemplateColumns: embedded
           ? `minmax(0, 1fr) ${cols.details}px`
           : `${cols.sidebar}px minmax(0, 1fr) ${cols.details}px`,
+        ...(terminalOpen
+          ? { gridTemplateRows: `minmax(0, 1fr) ${String(terminalHeight)}px` }
+          : {}),
       }}
       data-embedded={embedded || undefined}
       data-sidebar-collapsed={sidebarCollapsed || undefined}
@@ -244,8 +276,9 @@ export function AppFrame({
         {renderSlot('shell.overlay', {})}
       </div>
       {/* The collapsed rail is fixed-width: no resize handle while closed. */}
-      {!embedded && !sidebarCollapsed && <DragHandle side="sidebar" left={cols.sidebar} onStart={onSidebarStart} onDrag={onSidebarDrag} onEnd={onDragEnd} />}
-      {displayedDetails > 0 && <DragHandle side="details" left={viewport - displayedDetails} onStart={onDetailsStart} onDrag={onDetailsDrag} onEnd={onDragEnd} />}
+      {!embedded && !sidebarCollapsed && <DragHandle side="sidebar" position={cols.sidebar} onStart={onSidebarStart} onDrag={onSidebarDrag} onEnd={onDragEnd} />}
+      {displayedDetails > 0 && <DragHandle side="details" position={viewport.width - displayedDetails} onStart={onDetailsStart} onDrag={onDetailsDrag} onEnd={onDragEnd} />}
+      {terminalOpen && <DragHandle side="terminal" position={viewport.height - terminalHeight} onStart={onTerminalStart} onDrag={onTerminalDrag} onEnd={onDragEnd} />}
     </div>
   )
 }

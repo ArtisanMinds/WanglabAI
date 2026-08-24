@@ -34,6 +34,7 @@ from starlette.requests import ClientDisconnect
 from open_webui.env import (
     AGENT_DEFAULT_TERMINAL_ID,
     AGENT_HARNESS_PUBLIC_GATEWAY_URL,
+    AGENT_MAX_CONCURRENT_JOBS_PER_USER,
     AGENT_TERMINAL_POLICY_ID,
     AGENT_USER_CPU_CORES,
     AGENT_USER_MEMORY_BYTES,
@@ -81,7 +82,10 @@ from open_webui.utils.dsh_presets import (
     DSH_WIRE_AGENT_PRESETS,
     normalize_dsh_agent_preset,
 )
-from open_webui.utils.models import check_model_access, get_all_models
+from open_webui.utils.models import (
+    check_model_access,
+    get_filtered_models,
+)
 from open_webui.utils.provider_models import (
     build_connection_model_entries,
     has_configured_connection_models,
@@ -233,6 +237,14 @@ _catalog_ensure_locks: weakref.WeakValueDictionary[
 ] = weakref.WeakValueDictionary()
 _catalog_sync_locks: dict[tuple[int, str, str, str], asyncio.Lock] = {}
 _catalog_sync_completed: dict[tuple[int, str, str, str], tuple[str, float]] = {}
+# The OpenWebUI model directory is normally held in ``app.state.MODELS``.  A
+# cold process may not have populated that RedisDict yet (and provider
+# discovery can be unavailable), so keep a very short process-local cache of
+# the normalized administrator directory and fall back to the durable Model
+# rows below.  The cache is explicitly invalidated by model/config writes and
+# the TTL bounds staleness when another worker changes the catalog.
+_managed_model_catalog_cache: tuple[object, float, dict[str, dict]] | None = None
+_MANAGED_MODEL_CATALOG_CACHE_SECONDS = 1.0
 _terminal_locks: weakref.WeakValueDictionary[tuple[int, str, str], asyncio.Lock] = (
     weakref.WeakValueDictionary()
 )
@@ -249,6 +261,7 @@ _draft_cleanup_at = 0.0
 _TERMINAL_ATTACH_TIMEOUT_SECONDS = 20.0
 _TERMINAL_ATTACHED_LEASE_SECONDS = 30
 _TERMINAL_LEASE_CHECK_SECONDS = 2.0
+_TERMINAL_TAB_LIMIT = max(1, min(4, AGENT_MAX_CONCURRENT_JOBS_PER_USER))
 # A cold PTY path has seven sequential 15-second-bounded upstream operations,
 # including cleanup after a malformed create response. Keep the ownership lock
 # beyond that complete window so another WebUI worker cannot mutate the same PTY.
@@ -301,6 +314,8 @@ return 1
 def invalidate_managed_model_catalog_cache() -> None:
     """Make the next DSH catalog request reconcile every resolved worker."""
 
+    global _managed_model_catalog_cache
+    _managed_model_catalog_cache = None
     _catalog_sync_completed.clear()
 
 
@@ -791,17 +806,17 @@ def _resolve_chat_context(
                 or ""
             ).strip()
             authorized = _authorized_model_catalog(request, user)
-            model_id = (
-                requested_model
-                if requested_model in authorized
-                else next(iter(authorized), "")
+            model_id = _initial_authorized_model_id(
+                request,
+                authorized,
+                requested_model,
             )
             if not model_id:
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
                     detail="WanglabAI has no available chat model",
                 )
-            model = _load_authorized_model(request, user, model_id)
+            model = authorized[model_id]
             try:
                 workspace = Agents.get_or_create_workspace(
                     workspace_id=workspace_key(user.id),
@@ -862,7 +877,9 @@ def _resolve_chat_context(
         model_id = _chat_model_id(chat)
         if model_id:
             try:
-                model = _load_authorized_model(request, user, model_id)
+                model = _authorized_model_catalog(request, user).get(model_id)
+                if model is None:
+                    raise PermissionError("WanglabAI chat model is unavailable")
                 chat_payload = _chat_value(chat, "chat", {})
                 agent_preset = None
                 if isinstance(chat_payload, dict):
@@ -1041,7 +1058,9 @@ def _model_for_chat(
     model_id = str(_session_value(context.session, "model_id") or "").strip()
     if not model_id:
         model_id = _chat_model_id(context.chat)
-    model = _load_authorized_model(request, user, model_id)
+    model = _authorized_model_catalog(request, user).get(model_id)
+    if model is None:
+        raise PermissionError("WanglabAI chat model is unavailable")
     return model_id, model
 
 
@@ -1151,7 +1170,33 @@ def _display_model_description(model_name: str, value: object) -> str | None:
     return description or None
 
 
-def _enabled_model_connection(request: Request, model: dict) -> Optional[dict]:
+def _model_connection_directory(
+    request: Request,
+) -> tuple[object, dict, dict[str, tuple[list[dict], bool]]]:
+    """Parse each configured provider directory once for one catalog pass."""
+
+    app_config = getattr(getattr(request.app, "state", None), "config", None)
+    base_urls = getattr(app_config, "OPENAI_API_BASE_URLS", ()) or ()
+    api_configs = getattr(app_config, "OPENAI_API_CONFIGS", {}) or {}
+    if not isinstance(base_urls, (list, tuple)) or not isinstance(api_configs, dict):
+        return (), {}, {}
+    prepared: dict[str, tuple[list[dict], bool]] = {}
+    for index, connection in api_configs.items():
+        if not isinstance(connection, dict):
+            continue
+        prepared[str(index)] = (
+            build_connection_model_entries(connection),
+            has_configured_connection_models(connection),
+        )
+    return base_urls, api_configs, prepared
+
+
+def _enabled_model_connection(
+    request: Request,
+    model: dict,
+    *,
+    directory: tuple[object, dict, dict[str, tuple[list[dict], bool]]] | None = None,
+) -> Optional[dict]:
     """Return the enabled OpenWebUI connection backing one normalized model.
 
     ``get_all_models`` normally annotates a managed row with ``urlIdx``.  A
@@ -1171,11 +1216,9 @@ def _enabled_model_connection(request: Request, model: dict) -> Optional[dict]:
             index = int(raw_index)
         except (TypeError, ValueError):
             index = -1
-    app_config = getattr(getattr(request.app, "state", None), "config", None)
-    base_urls = getattr(app_config, "OPENAI_API_BASE_URLS", ()) or ()
-    api_configs = getattr(app_config, "OPENAI_API_CONFIGS", {}) or {}
-    if not isinstance(base_urls, (list, tuple)) or not isinstance(api_configs, dict):
-        return None
+    if directory is None:
+        directory = _model_connection_directory(request)
+    base_urls, api_configs, prepared_connections = directory
 
     def model_key(value: object) -> str:
         return re.sub(r"[^a-z0-9]+", "", str(value or "").casefold())
@@ -1187,8 +1230,16 @@ def _enabled_model_connection(request: Request, model: dict) -> Optional[dict]:
     }
     requested.discard("")
 
-    def entry_for_model(connection: dict) -> Optional[dict]:
-        entries = build_connection_model_entries(connection)
+    def entry_for_model(
+        index_value: object, connection: dict
+    ) -> tuple[Optional[dict], bool]:
+        prepared = prepared_connections.get(str(index_value))
+        if prepared is None:
+            prepared = (
+                build_connection_model_entries(connection),
+                has_configured_connection_models(connection),
+            )
+        entries, has_model_map = prepared
         for entry in entries:
             candidates = {
                 model_key(entry.get("id")),
@@ -1199,8 +1250,8 @@ def _enabled_model_connection(request: Request, model: dict) -> Optional[dict]:
             }
             candidates.discard("")
             if requested.intersection(candidates):
-                return entry
-        return None
+                return entry, has_model_map
+        return None, has_model_map
 
     def usable(
         index_value: object,
@@ -1218,8 +1269,7 @@ def _enabled_model_connection(request: Request, model: dict) -> Optional[dict]:
             return None
         if not isinstance(connection, dict) or connection.get("enable", True) is False:
             return None
-        entry = entry_for_model(connection)
-        has_model_map = has_configured_connection_models(connection)
+        entry, has_model_map = entry_for_model(index_value, connection)
         if requested and has_model_map and entry is None:
             return None
         if requested and not has_model_map and not allow_unmatched:
@@ -1241,13 +1291,16 @@ def _enabled_model_connection(request: Request, model: dict) -> Optional[dict]:
         # old urlIdx. In that one case the map is more current than the stale
         # annotation, so continue to exact-alias matching below. Disabled,
         # missing, and unscoped indexed connections remain fail-closed.
+        indexed_entry, indexed_has_model_map = entry_for_model(
+            index, indexed_connection
+        )
         moved_from_indexed_map = (
             isinstance(indexed_connection, dict)
             and indexed_connection.get("enable", True) is not False
             and index < len(base_urls)
             and bool(str(base_urls[index] or "").strip())
-            and has_configured_connection_models(indexed_connection)
-            and entry_for_model(indexed_connection) is None
+            and indexed_has_model_map
+            and indexed_entry is None
         )
         if has_explicit_index and not moved_from_indexed_map:
             return None
@@ -1260,11 +1313,90 @@ def _enabled_model_connection(request: Request, model: dict) -> Optional[dict]:
     return None
 
 
+def _managed_model_state_candidates(request: Request) -> list[tuple[str, dict]]:
+    """Read the in-memory model state, with a durable DB fallback.
+
+    ``get_all_models`` normally combines provider discovery with OpenWebUI's
+    Model rows.  Calling it while booting a blank DSH iframe makes model
+    availability depend on a live provider request, which is both slow and
+    unnecessary: administrator model rows already contain the presentation
+    metadata and the connection directory supplies the wire mapping.  Use the
+    warm state when present; otherwise project the durable rows directly.
+    """
+
+    state = getattr(getattr(request.app, "state", None), "MODELS", {}) or {}
+    try:
+        items = list(state.items()) if hasattr(state, "items") else []
+    except Exception:
+        # A transient Redis failure must not hide durable local model rows.
+        log.debug("Could not read OpenWebUI model cache", exc_info=True)
+        items = []
+    if items:
+        return [
+            (str(model_id), model)
+            for model_id, model in items
+            if isinstance(model, dict)
+        ]
+
+    fallback: list[tuple[str, dict]] = []
+    try:
+        persisted = Models.get_all_models()
+    except Exception:
+        log.debug("Could not read durable OpenWebUI model rows", exc_info=True)
+        return fallback
+    for row in persisted:
+        if getattr(row, "is_active", True) is False:
+            continue
+        try:
+            info = row.model_dump()
+        except AttributeError:
+            info = dict(row) if isinstance(row, dict) else {}
+        if not isinstance(info, dict):
+            continue
+        model_id = str(info.get("id") or "").strip()
+        if not model_id:
+            continue
+        candidate = {
+            "id": model_id,
+            "name": str(info.get("name") or model_id),
+            "info": info,
+            # Keep the same marker used by get_all_models for custom rows;
+            # duplicate provider-only aliases can then be removed uniformly.
+            "preset": info.get("base_model_id") is None,
+        }
+        if info.get("base_model_id") not in (None, ""):
+            candidate["base_model_id"] = info["base_model_id"]
+        fallback.append((model_id, candidate))
+    return fallback
+
+
 def _managed_model_catalog(request: Request) -> dict[str, dict]:
     """Return active administrator-managed models supported by DSH."""
 
-    configured = getattr(request.app.state, "MODELS", {}) or {}
-    items = configured.items() if hasattr(configured, "items") else []
+    global _managed_model_catalog_cache
+    request_state = getattr(request, "state", None)
+    cached = (
+        getattr(request_state, "_wangh_managed_model_catalog", None)
+        if request_state is not None
+        else None
+    )
+    if isinstance(cached, dict):
+        return cached
+
+    state_token = getattr(request.app, "state", None)
+    now = time.monotonic()
+    if _managed_model_catalog_cache is not None:
+        cached_state, cached_at, cached_catalog = _managed_model_catalog_cache
+        if (
+            cached_state is state_token
+            and now - cached_at < _MANAGED_MODEL_CATALOG_CACHE_SECONDS
+        ):
+            if request_state is not None:
+                setattr(request_state, "_wangh_managed_model_catalog", cached_catalog)
+            return cached_catalog
+
+    items = _managed_model_state_candidates(request)
+    connection_directory = _model_connection_directory(request)
     managed: dict[str, dict] = {}
     for configured_id, candidate in items:
         if not isinstance(candidate, dict):
@@ -1281,7 +1413,9 @@ def _managed_model_catalog(request: Request) -> dict[str, dict]:
             continue
         try:
             model = {**candidate, "id": model_id}
-            connection = _enabled_model_connection(request, model)
+            connection = _enabled_model_connection(
+                request, model, directory=connection_directory
+            )
             if connection is None:
                 continue
             # The connection owns the wire contract. Replace stale model-page
@@ -1335,20 +1469,69 @@ def _managed_model_catalog(request: Request) -> dict[str, dict]:
         ):
             continue
         managed[model_id] = model
+    _managed_model_catalog_cache = (state_token, now, managed)
+    if request_state is not None:
+        setattr(request_state, "_wangh_managed_model_catalog", managed)
     return managed
 
 
 def _authorized_model_catalog(request: Request, user) -> dict[str, dict]:
     """Return administrator-managed models visible to one user."""
 
-    authorized: dict[str, dict] = {}
-    for model_id, model in _managed_model_catalog(request).items():
-        try:
-            _load_authorized_model(request, user, model_id)
-        except (PermissionError, ValueError):
-            continue
-        authorized[model_id] = model
-    return _dedupe_model_aliases(authorized)
+    request_state = getattr(request, "state", None)
+    user_id = str(getattr(user, "id", ""))
+    cache = (
+        getattr(request_state, "_wangh_authorized_model_catalogs", None)
+        if request_state is not None
+        else None
+    )
+    if isinstance(cache, dict) and user_id in cache:
+        return cache[user_id]
+
+    managed = _managed_model_catalog(request)
+    filtered = get_filtered_models(list(managed.values()), user)
+    authorized = _dedupe_model_aliases(
+        {
+            model_id: managed[model_id]
+            for model in filtered
+            if isinstance(model, dict)
+            and (model_id := str(model.get("id") or "").strip()) in managed
+        }
+    )
+    if request_state is not None:
+        if not isinstance(cache, dict):
+            cache = {}
+            setattr(request_state, "_wangh_authorized_model_catalogs", cache)
+        cache[user_id] = authorized
+    return authorized
+
+
+def _initial_authorized_model_id(
+    request: Request,
+    authorized: dict[str, dict],
+    requested_model: str = "",
+) -> str:
+    """Resolve a new draft model before detached model discovery completes."""
+
+    requested_model = str(requested_model or "").strip()
+    if requested_model in authorized:
+        return requested_model
+
+    configured = getattr(
+        getattr(getattr(request, "app", None), "state", None), "config", None
+    )
+    defaults = getattr(configured, "DEFAULT_MODELS", None)
+    if isinstance(defaults, str):
+        candidates = defaults.split(",")
+    elif isinstance(defaults, (list, tuple)):
+        candidates = defaults
+    else:
+        candidates = ()
+    for candidate in candidates:
+        model_id = str(candidate or "").strip()
+        if model_id in authorized:
+            return model_id
+    return next(iter(authorized), "")
 
 
 def _model_catalog_identity(model_id: str, model: dict) -> tuple[str, str] | None:
@@ -1469,32 +1652,6 @@ def _dsh_catalog_model_id(model_id: str, model: dict) -> str:
     return value.strip() if isinstance(value, str) and value.strip() else model_id
 
 
-async def _ensure_openwebui_model_state(request: Request, user) -> None:
-    """Warm the managed model snapshot for cold, non-DSH catalog requests.
-
-    The normal DSH ``llm.models`` RPC calls ``_ensure_model_catalog`` and
-    therefore refreshes OpenWebUI's model state before projecting it.  The
-    right-side Workspace and bottom Terminal surfaces can be opened first,
-    though, and their REST routes resolve a draft context before that RPC.
-    A single cold-start fill here removes that ordering dependency without
-    adding a database/provider request once the in-process snapshot exists.
-    """
-
-    state = getattr(getattr(request, "app", None), "state", None)
-    if state is None or getattr(state, "MODELS", None):
-        return
-    try:
-        await get_all_models(request, user=user, refresh=False)
-    except Exception:
-        # The DSH catalog path still owns its normal retry/error handling.  A
-        # transient provider outage must not turn a harmless drawer request
-        # into an unhandled exception; the context resolver will report the
-        # precise unavailable-model response if no managed rows remain.
-        log.warning(
-            "Could not warm WangH model state before scoped surface", exc_info=True
-        )
-
-
 async def _resolve_scoped_surface_context(
     request: Request,
     user,
@@ -1515,7 +1672,6 @@ async def _resolve_scoped_surface_context(
             status.HTTP_409_CONFLICT,
         }:
             raise
-    await _ensure_openwebui_model_state(request, user)
     return _resolve_chat_context(user, chat_id, request)
 
 
@@ -2263,14 +2419,6 @@ async def _ensure_model_catalog(
     )
     lock = _catalog_ensure_locks.setdefault(cache_key, asyncio.Lock())
     async with lock:
-        state = getattr(getattr(request, "app", None), "state", None)
-        if state is None or not getattr(state, "MODELS", None):
-            try:
-                await get_all_models(request, user=user, refresh=False)
-            except Exception:
-                log.warning(
-                    "Could not load WangH model catalog before DSH RPC", exc_info=True
-                )
         try:
             await _sync_managed_model_routes(
                 request,
@@ -2307,7 +2455,9 @@ async def _select_initial_context_model(
 ) -> dict:
     """Select the OpenWebUI chat model after DSH creates its native session."""
 
-    model_id, _model = _model_for_chat(request, user, context)
+    model_id = str(_session_value(context.session, "model_id") or "").strip()
+    if not model_id:
+        model_id = _chat_model_id(context.chat)
     if model_id not in _authorized_model_catalog(request, user):
         raise PermissionError("WanglabAI chat model is unavailable in DSH")
     selection_payload = {
@@ -3434,23 +3584,73 @@ def _terminal_scope(
 
 
 def _terminal_session_id(
-    user_id: str, chat_id: str, workspace_root: str | None = None
+    user_id: str,
+    chat_id: str,
+    workspace_root: str | None = None,
+    slot: int = 0,
 ) -> str:
-    """Return a deterministic PTY identity for one user/workspace scope."""
+    """Return a deterministic PTY identity for one user/workspace tab."""
 
     scope = _terminal_scope(user_id, chat_id, workspace_root)
-    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"wangh:terminal:{scope}"))
+    seed = f"wangh:terminal:{scope}"
+    if slot:
+        seed = f"{seed}:slot:{slot}"
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, seed))
 
 
 def _terminal_key(
-    user_id: str, chat_id: str, workspace_root: str | None = None
+    user_id: str,
+    chat_id: str,
+    workspace_root: str | None = None,
+    slot: int = 0,
 ) -> tuple[int, str, str]:
     # Lease/lock ownership follows the workspace scope, not the browser route.
+    scope = _terminal_scope(str(user_id), str(chat_id), workspace_root)
+    if slot:
+        scope = f"{scope}:slot:{slot}"
     return (
         id(asyncio.get_running_loop()),
         str(user_id),
-        _terminal_scope(str(user_id), str(chat_id), workspace_root),
+        scope,
     )
+
+
+def _terminal_slot(value: object) -> int:
+    """Validate one browser terminal tab against the executor session limit."""
+
+    if value in (None, ""):
+        return 0
+    if isinstance(value, bool):
+        raise HTTPException(status_code=400, detail="Invalid terminal slot")
+    if isinstance(value, int):
+        slot = value
+    elif isinstance(value, str) and value.isascii() and value.isdecimal():
+        slot = int(value)
+    else:
+        raise HTTPException(status_code=400, detail="Invalid terminal slot")
+    if slot < 0 or slot >= _TERMINAL_TAB_LIMIT:
+        raise HTTPException(status_code=400, detail="Invalid terminal slot")
+    return slot
+
+
+async def _terminal_slot_from_request(request: Request) -> int:
+    """Read the optional JSON terminal slot without requiring a request body."""
+
+    read_body = getattr(request, "body", None)
+    if not callable(read_body):
+        return 0
+    raw = await read_body()
+    if not raw:
+        return 0
+    try:
+        payload = json.loads(raw)
+    except (TypeError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise HTTPException(
+            status_code=400, detail="Invalid terminal request"
+        ) from error
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Invalid terminal request")
+    return _terminal_slot(payload.get("slot"))
 
 
 def _terminal_coordination_redis(surface):
@@ -5117,12 +5317,13 @@ async def create_dsh_chat_terminal(
     user=Depends(get_verified_user),
 ) -> dict[str, str]:
     context = await _resolve_scoped_surface_context(request, user, chat_id)
+    slot = await _terminal_slot_from_request(request)
     target = await _resolve_terminal_target(
         request, user, context_id=context.terminal_context_id
     )
-    key = _terminal_key(str(user.id), context.chat_id, context.workspace_root)
+    key = _terminal_key(str(user.id), context.chat_id, context.workspace_root, slot)
     terminal_id = _terminal_session_id(
-        str(user.id), context.chat_id, context.workspace_root
+        str(user.id), context.chat_id, context.workspace_root, slot
     )
     redis = _terminal_coordination_redis(request)
     lock = _terminal_locks.setdefault(key, asyncio.Lock())
@@ -5202,11 +5403,11 @@ async def create_dsh_chat_terminal(
             "lease": lease,
             "wsPath": (
                 f"{_scoped_base_path(context.chat_id)}/_wangh/terminal/ws"
-                f"?lease={quote(lease, safe='')}"
+                f"?slot={slot}&lease={quote(lease, safe='')}"
             ),
             "closePath": (
                 f"{_scoped_base_path(context.chat_id)}/_wangh/terminal"
-                f"?lease={quote(lease, safe='')}"
+                f"?slot={slot}&lease={quote(lease, safe='')}"
             ),
         }
 
@@ -5218,9 +5419,10 @@ async def close_dsh_chat_terminal(
     user=Depends(get_verified_user),
 ) -> Response:
     context = await _resolve_scoped_surface_context(request, user, chat_id)
-    key = _terminal_key(str(user.id), context.chat_id, context.workspace_root)
+    slot = _terminal_slot(request.query_params.get("slot"))
+    key = _terminal_key(str(user.id), context.chat_id, context.workspace_root, slot)
     terminal_id = _terminal_session_id(
-        str(user.id), context.chat_id, context.workspace_root
+        str(user.id), context.chat_id, context.workspace_root, slot
     )
     redis = _terminal_coordination_redis(request)
     lease = str(request.query_params.get("lease") or "")
@@ -5256,7 +5458,6 @@ async def dsh_web_chat_root(
     chat_id: str,
     user=Depends(get_verified_user),
 ) -> Response:
-    await _ensure_openwebui_model_state(request, user)
     context = _resolve_chat_context(user, chat_id, request)
     return await _proxy_http(request, "", user, context=context)
 
@@ -5271,7 +5472,6 @@ async def dsh_web_chat_proxy(
     path: str,
     user=Depends(get_verified_user),
 ) -> Response:
-    await _ensure_openwebui_model_state(request, user)
     context = _resolve_chat_context(user, chat_id, request)
     return await _proxy_http(request, path, user, context=context)
 
@@ -5476,13 +5676,15 @@ async def dsh_chat_terminal_websocket(
         return
     try:
         context = _resolve_chat_context(user, chat_id)
+        slot = _terminal_slot(websocket.query_params.get("slot"))
     except HTTPException as error:
-        await websocket.close(code=4404, reason=str(error.detail))
+        code = 4400 if error.status_code == status.HTTP_400_BAD_REQUEST else 4404
+        await websocket.close(code=code, reason=str(error.detail))
         return
-    key = _terminal_key(str(user.id), context.chat_id, context.workspace_root)
+    key = _terminal_key(str(user.id), context.chat_id, context.workspace_root, slot)
     lease = str(websocket.query_params.get("lease") or "")
     terminal_id = _terminal_session_id(
-        str(user.id), context.chat_id, context.workspace_root
+        str(user.id), context.chat_id, context.workspace_root, slot
     )
     redis = _terminal_coordination_redis(websocket)
     if not lease or not await _terminal_lease_matches(
@@ -5585,7 +5787,6 @@ async def dsh_websocket_chat_proxy(
         await websocket.close(code=4401, reason="Not authenticated")
         return
     try:
-        await _ensure_openwebui_model_state(websocket, user)
         context = _resolve_chat_context(user, chat_id)
     except HTTPException as error:
         await websocket.close(

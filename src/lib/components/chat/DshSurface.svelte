@@ -7,8 +7,17 @@
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import {
 		DSH_PROMPT_ACCEPTED_MESSAGE,
+		DSH_PPTX_PREVIEW_REQUEST_MESSAGE,
+		DSH_PPTX_PREVIEW_RESULT_MESSAGE,
+		DSH_WORKSPACE_BOUND_MESSAGE,
+		dshPptxPreviewRequest,
+		dshWorkspaceBindingMessage,
 		isDshFrameMessage,
-		isDshReadyMessage
+		isDshReadyMessage,
+		renderDshPptxPreview,
+		resolveDshSurfaceLocation,
+		type DshPptxPreviewResult,
+		type DshSurfaceLocation
 	} from '$lib/utils/dshSurface';
 
 	export let chatId: string;
@@ -27,21 +36,38 @@
 	let startupHintTimer: ReturnType<typeof setTimeout> | null = null;
 	let showStartupHint = false;
 	let frame: HTMLIFrameElement | null = null;
+	let frameLocation: DshSurfaceLocation | null = null;
+	let frameSessionId: string | null = null;
+	let frameWorkspaceRoot: string | null = null;
+	const activePptxRequests = new Set<string>();
 
-	$: dshLocale = String(locale || '')
-		.toLowerCase()
-		.startsWith('zh')
-		? 'zh'
-		: 'en';
-	$: surfaceQuery = `locale=${dshLocale}${modelId ? `&model=${encodeURIComponent(modelId)}` : ''}`;
-	$: surfaceUrl = `${WEBUI_API_BASE_URL}/wanglab/dsh/chats/${encodeURIComponent(chatId)}/?${surfaceQuery}`;
 	$: surfaceLabel = $i18n.t('Conversation');
 	// The chat id continues to be the server-verified iframe path; no workspace/session path crosses
-	// this browser boundary.
-	$: if (frameSource && frameSource !== surfaceUrl) void start();
+	// this browser boundary. DSH owns model selection after mount, so reactive
+	// model echoes do not restart the runtime; locale still changes the document
+	// because the embedded locale is a boot-time input.
+	$: if (
+		frameSource &&
+		resolveDshSurfaceLocation(frameLocation, {
+			apiBaseUrl: WEBUI_API_BASE_URL,
+			chatId,
+			modelId,
+			locale
+		}) !== frameLocation
+	)
+		void start();
 
-	const start = async () => {
+	const start = () => {
 		const request = ++generation;
+		activePptxRequests.clear();
+		const location = resolveDshSurfaceLocation(frameLocation, {
+			apiBaseUrl: WEBUI_API_BASE_URL,
+			chatId,
+			modelId,
+			locale
+		});
+		frameLocation = location;
+		const surfaceUrl = location.url;
 		if (startupTimer !== null) {
 			clearTimeout(startupTimer);
 			startupTimer = null;
@@ -51,6 +77,8 @@
 			startupHintTimer = null;
 		}
 		phase = 'starting';
+		frameSessionId = null;
+		frameWorkspaceRoot = null;
 		error = '';
 		showStartupHint = false;
 		// The iframe request is authenticated by the same-origin HttpOnly token
@@ -84,7 +112,69 @@
 		phase = 'error';
 	};
 
+	const handlePptxPreviewRequest = async (event: MessageEvent): Promise<boolean> => {
+		const target = frame?.contentWindow ?? null;
+		const request = dshPptxPreviewRequest(event, window.origin, target, {
+			...(frameSessionId === null ? {} : { sessionId: frameSessionId }),
+			...(frameWorkspaceRoot === null ? {} : { workspaceRoot: frameWorkspaceRoot })
+		});
+		if (request === null || target === null) return false;
+		const requestGeneration = generation;
+		const respond = (result: DshPptxPreviewResult) => {
+			if (
+				requestGeneration !== generation ||
+				frame?.contentWindow !== target ||
+				event.origin !== window.origin
+			)
+				return;
+			target.postMessage(result, event.origin);
+		};
+		if (activePptxRequests.has(request.requestId)) return true;
+		if (activePptxRequests.size >= 2) {
+			respond({
+				type: DSH_PPTX_PREVIEW_RESULT_MESSAGE,
+				requestId: request.requestId,
+				sessionId: request.sessionId,
+				path: request.path,
+				ok: false,
+				code: 'busy'
+			});
+			return true;
+		}
+		activePptxRequests.add(request.requestId);
+		try {
+			const result = await renderDshPptxPreview(request, async (buffer) => {
+				const { pptxToImages } = await import('$lib/utils/pptxToHtml');
+				return pptxToImages(buffer);
+			});
+			respond(result);
+		} finally {
+			activePptxRequests.delete(request.requestId);
+		}
+		return true;
+	};
+
 	const handleMessage = (event: MessageEvent) => {
+		if (event.data?.type === DSH_WORKSPACE_BOUND_MESSAGE) {
+			const binding = dshWorkspaceBindingMessage(
+				event,
+				window.origin,
+				frame?.contentWindow ?? null
+			);
+			if (binding !== null) {
+				frameSessionId = binding.sessionId;
+				frameWorkspaceRoot = binding.workspaceRoot;
+			}
+			return;
+		}
+		if (
+			event.data?.type === DSH_PPTX_PREVIEW_REQUEST_MESSAGE &&
+			event.origin === window.origin &&
+			event.source === (frame?.contentWindow ?? null)
+		) {
+			void handlePptxPreviewRequest(event);
+			return;
+		}
 		// The native DSH service emits this only after WangH has admitted the
 		// prompt. Keep the source check tight: a chat iframe must not refresh a
 		// different sidebar row through a forged window message.
@@ -100,6 +190,13 @@
 			return;
 		}
 		if (!isDshReadyMessage(event, window.origin, frame?.contentWindow ?? null)) return;
+		const readyData = event.data as { sessionId?: unknown; workspaceRoot?: unknown };
+		frameSessionId = typeof readyData.sessionId === 'string' && readyData.sessionId.trim() !== ''
+			? readyData.sessionId
+			: null;
+		frameWorkspaceRoot = typeof readyData.workspaceRoot === 'string' && readyData.workspaceRoot.trim() !== ''
+			? readyData.workspaceRoot
+			: null;
 		if (phase === 'loading' || phase === 'starting') phase = 'ready';
 		showStartupHint = false;
 		if (startupHintTimer !== null) {
@@ -124,6 +221,9 @@
 
 	onDestroy(() => {
 		generation += 1;
+		frameSessionId = null;
+		frameWorkspaceRoot = null;
+		activePptxRequests.clear();
 		if (startupTimer !== null) clearTimeout(startupTimer);
 		if (startupHintTimer !== null) clearTimeout(startupHintTimer);
 		window.removeEventListener('online', handleOnline);

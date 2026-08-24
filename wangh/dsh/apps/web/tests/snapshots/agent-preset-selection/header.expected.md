@@ -8,7 +8,5 @@
 - button "Session log":
   - text: Session log
   - img
-- button "Open workspace panel":
-  - img
-- button "Open terminal":
+- button "Open tools":
   - img

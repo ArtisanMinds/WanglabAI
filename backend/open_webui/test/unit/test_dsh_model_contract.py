@@ -8,6 +8,15 @@ from fastapi import HTTPException
 from open_webui.routers import dsh_web
 
 
+@pytest.fixture(autouse=True)
+def _allow_test_catalog_models(monkeypatch):
+    """Keep catalog-shape tests independent from the application database."""
+
+    monkeypatch.setattr(
+        dsh_web, "get_filtered_models", lambda models, _user: list(models)
+    )
+
+
 class _TerminalLeaseRedis:
     """Small Redis script double for cross-worker terminal lease tests."""
 
@@ -62,9 +71,10 @@ def _request(models, *, connections=None):
         OPENAI_API_CONFIGS=api_configs,
     )
     return SimpleNamespace(
+        state=SimpleNamespace(),
         app=SimpleNamespace(
             state=SimpleNamespace(MODELS=models, config=config),
-        )
+        ),
     )
 
 
@@ -84,6 +94,42 @@ def _model_context():
             context_state={},
         ),
     )
+
+
+def test_initial_model_prefers_explicit_then_admin_default():
+    authorized = {"catalog-first": {}, "admin-default": {}, "requested": {}}
+    request = SimpleNamespace(
+        app=SimpleNamespace(
+            state=SimpleNamespace(
+                config=SimpleNamespace(DEFAULT_MODELS="missing, admin-default")
+            )
+        )
+    )
+
+    assert (
+        dsh_web._initial_authorized_model_id(request, authorized, "requested")
+        == "requested"
+    )
+    assert (
+        dsh_web._initial_authorized_model_id(request, authorized, "missing")
+        == "admin-default"
+    )
+
+
+def test_initial_model_falls_back_to_catalog_order_without_admin_default():
+    request = SimpleNamespace(
+        app=SimpleNamespace(
+            state=SimpleNamespace(config=SimpleNamespace(DEFAULT_MODELS=None))
+        )
+    )
+
+    assert (
+        dsh_web._initial_authorized_model_id(
+            request, {"catalog-first": {}, "catalog-second": {}}
+        )
+        == "catalog-first"
+    )
+    assert dsh_web._initial_authorized_model_id(request, {}) == ""
 
 
 def test_chat_context_uses_one_terminal_and_an_opaque_chat_workspace():
@@ -778,6 +824,62 @@ def test_terminal_open_reuses_live_terminal_for_same_workspace(monkeypatch):
     ]
 
 
+def test_terminal_tabs_use_independent_bounded_leases(monkeypatch):
+    context = _model_context()
+    target = SimpleNamespace()
+    observed_ids = []
+
+    async def resolve_target(*_args, **_kwargs):
+        return target
+
+    async def terminal_http(_target, method, path, terminal_id, *, payload=None):
+        observed_ids.append(terminal_id)
+        if method == "GET" and path.startswith("api/terminals/"):
+            return 200, json.dumps({"id": terminal_id}).encode()
+        if method == "GET" and path == "files/cwd":
+            return 200, json.dumps({"cwd": context.workspace_root}).encode()
+        if method == "DELETE" and path == f"api/terminals/{terminal_id}":
+            return 204, b""
+        raise AssertionError(f"unexpected terminal RPC: {method} {path}")
+
+    monkeypatch.setattr(
+        dsh_web, "_resolve_chat_context", lambda *_args, **_kwargs: context
+    )
+    monkeypatch.setattr(dsh_web, "_resolve_terminal_target", resolve_target)
+    monkeypatch.setattr(dsh_web, "_terminal_http", terminal_http)
+
+    async def scenario():
+        async def body():
+            return b'{"slot":1}'
+
+        created = await dsh_web.create_dsh_chat_terminal(
+            SimpleNamespace(body=body), "chat-a", _user()
+        )
+        response = await dsh_web.close_dsh_chat_terminal(
+            SimpleNamespace(query_params={"slot": "1", "lease": created["lease"]}),
+            "chat-a",
+            _user(),
+        )
+        return created, response
+
+    created, response = asyncio.run(scenario())
+    primary_id = dsh_web._terminal_session_id(
+        "user-a", context.chat_id, context.workspace_root
+    )
+    tab_id = dsh_web._terminal_session_id(
+        "user-a", context.chat_id, context.workspace_root, 1
+    )
+    assert response.status_code == 204
+    assert "slot=1" in created["wsPath"]
+    assert "slot=1" in created["closePath"]
+    assert primary_id != tab_id
+    assert observed_ids == [tab_id, tab_id, tab_id]
+
+    for value in (-1, 4, "4", True, "other"):
+        with pytest.raises(HTTPException, match="Invalid terminal slot"):
+            dsh_web._terminal_slot(value)
+
+
 def test_terminal_redis_lease_crosses_post_websocket_and_delete_workers(monkeypatch):
     context = _model_context()
     target = SimpleNamespace()
@@ -1356,6 +1458,124 @@ def test_model_page_visibility_is_the_local_filter(monkeypatch):
     authorized = dsh_web._authorized_model_catalog(request, _user())
 
     assert list(authorized) == ["visible", "chatgpt-4o"]
+
+
+def test_model_directory_batches_access_and_reuses_one_request_cache(monkeypatch):
+    models = {
+        model_id: {
+            "id": model_id,
+            "name": model_id.title(),
+            "urlIdx": 1,
+            "api_type": "responses",
+        }
+        for model_id in ("visible-a", "hidden", "visible-b")
+    }
+    request = _request(models)
+    calls = []
+
+    def filter_models(candidates, user):
+        calls.append(([item["id"] for item in candidates], user.id))
+        return [item for item in candidates if item["id"] != "hidden"]
+
+    monkeypatch.setattr(dsh_web, "get_filtered_models", filter_models)
+    monkeypatch.setattr(
+        dsh_web,
+        "_load_authorized_model",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("directory authorization must not query one model at a time")
+        ),
+    )
+
+    first = dsh_web._authorized_model_catalog(request, _user())
+    second = dsh_web._authorized_model_catalog(request, _user())
+
+    assert list(first) == ["visible-a", "visible-b"]
+    assert second is first
+    assert calls == [(["visible-a", "hidden", "visible-b"], "user-a")]
+
+
+def test_model_directory_falls_back_to_durable_rows_before_provider_discovery(monkeypatch):
+    class PersistedRow:
+        id = "Claude sonnet 4.6"
+        name = "Claude sonnet 4.6"
+        base_model_id = None
+        is_active = True
+
+        def model_dump(self):
+            return {
+                "id": self.id,
+                "user_id": "catalog-owner",
+                "base_model_id": self.base_model_id,
+                "name": self.name,
+                "meta": {"tags": [{"name": "Claude"}]},
+                "params": {},
+                "price": None,
+                "is_active": self.is_active,
+                "updated_at": 1,
+                "created_at": 1,
+            }
+
+    request = _request(
+        {},
+        connections={
+            1: {
+                "enable": True,
+                "api_type": "anthropic",
+                "model_ids": ["Claude sonnet 4.6;claude-sonnet-4-6"],
+            }
+        },
+    )
+    monkeypatch.setattr(dsh_web.Models, "get_all_models", lambda: [PersistedRow()])
+
+    authorized = dsh_web._authorized_model_catalog(request, _user())
+
+    assert list(authorized) == ["Claude sonnet 4.6"]
+    assert authorized["Claude sonnet 4.6"]["urlIdx"] == 1
+    assert authorized["Claude sonnet 4.6"]["catalogModelId"] == "claude-sonnet-4-6"
+
+
+def test_model_directory_parses_each_connection_once(monkeypatch):
+    models = {
+        model_id: {
+            "id": model_id,
+            "name": model_id,
+            "urlIdx": 1,
+            "api_type": "responses",
+        }
+        for model_id in ("model-a", "model-b", "model-c")
+    }
+    request = _request(
+        models,
+        connections={
+            1: {
+                "enable": True,
+                "api_type": "responses",
+                "model_ids": [
+                    "model-a;upstream-a",
+                    "model-b;upstream-b",
+                    "model-c;upstream-c",
+                ],
+            }
+        },
+    )
+    real_parser = dsh_web.build_connection_model_entries
+    calls = []
+
+    def parse_once(connection):
+        calls.append(connection)
+        return real_parser(connection)
+
+    monkeypatch.setattr(dsh_web, "build_connection_model_entries", parse_once)
+
+    assert list(dsh_web._managed_model_catalog(request)) == [
+        "model-a",
+        "model-b",
+        "model-c",
+    ]
+    assert dsh_web._managed_model_catalog(request) is getattr(
+        request.state, "_wangh_managed_model_catalog"
+    )
+    assert len(calls) == 1
 
 
 def test_model_directory_excludes_upstream_rows_without_an_admin_record(monkeypatch):

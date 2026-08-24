@@ -1,7 +1,7 @@
 import {
-  IconFolderOpenOutline16, IconTerminalOutline16, Tooltip,
+  IconFolderOpenOutline16, IconPanelLeftOutline16, IconTerminalOutline16, Menu, Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 import type { ConversationHeaderActionOwnerProps } from '../contract/slots.ts'
@@ -13,8 +13,9 @@ export type WorkspaceUtilityProps =
   & ConversationHeaderActionOwnerProps
   & { openWorkspace: () => void; openTerminal: () => void }
 
-/** Opens the resident right-side workspace drawer without replacing Chat. */
+/** Opens the real file and Terminal surfaces from one compact tool menu. */
 export function WorkspaceUtility({ openWorkspace, openTerminal, t }: WorkspaceUtilityProps) {
+  const [open, setOpen] = useState(false)
   const openedFromQuery = useRef(false)
   useEffect(() => {
     // Slot injection may recreate `open` while the session store settles. The
@@ -28,27 +29,35 @@ export function WorkspaceUtility({ openWorkspace, openTerminal, t }: WorkspaceUt
     }
   }, [openWorkspace])
   return (
-    <div className={css.root}>
-      <Tooltip label={t('workspace.open')} side="bottom" delayMs={400}>
-        <button
-          type="button"
-          className={css.button}
-          aria-label={t('workspace.open')}
-          onClick={openWorkspace}
-        >
-          <IconFolderOpenOutline16 />
-        </button>
-      </Tooltip>
-      <Tooltip label={t('terminal.open')} side="bottom" delayMs={400}>
-        <button
-          type="button"
-          className={css.button}
-          aria-label={t('terminal.open')}
-          onClick={openTerminal}
-        >
-          <IconTerminalOutline16 />
-        </button>
-      </Tooltip>
-    </div>
+    <Menu
+      open={open}
+      align="end"
+      portal
+      compact
+      items={[
+        { id: 'files', label: t('tools.files'), icon: <IconFolderOpenOutline16 /> },
+        { id: 'terminal', label: t('terminal.title'), icon: <IconTerminalOutline16 /> },
+      ]}
+      onClose={() => { setOpen(false) }}
+      onSelect={(id) => {
+        setOpen(false)
+        if (id === 'files') openWorkspace()
+        else if (id === 'terminal') openTerminal()
+      }}
+      anchor={(
+        <Tooltip label={t('tools.open')} side="bottom" delayMs={400}>
+          <button
+            type="button"
+            className={css.button}
+            aria-label={t('tools.open')}
+            aria-haspopup="menu"
+            aria-expanded={open}
+            onClick={() => { setOpen(value => !value) }}
+          >
+            <IconPanelLeftOutline16 className={css.panelIcon} />
+          </button>
+        </Tooltip>
+      )}
+    />
   )
 }

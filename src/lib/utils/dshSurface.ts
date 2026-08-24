@@ -6,6 +6,198 @@
  */
 export const DSH_READY_MESSAGE = 'wangh:dsh:ready';
 export const DSH_PROMPT_ACCEPTED_MESSAGE = 'wangh:dsh:prompt-accepted';
+export const DSH_PPTX_PREVIEW_REQUEST_MESSAGE = 'wangh:dsh:pptx-preview-request';
+export const DSH_PPTX_PREVIEW_RESULT_MESSAGE = 'wangh:dsh:pptx-preview-result';
+export const DSH_WORKSPACE_BOUND_MESSAGE = 'wangh:dsh:workspace-bound';
+
+const DSH_PPTX_MAX_BYTES = 16 * 1024 * 1024;
+const DSH_PPTX_MAX_SLIDES = 500;
+const DSH_BRIDGE_ID = /^[A-Za-z0-9._:-]{1,128}$/;
+
+export interface DshPptxPreviewRequest {
+	type: typeof DSH_PPTX_PREVIEW_REQUEST_MESSAGE;
+	requestId: string;
+	sessionId: string;
+	workspaceRoot: string;
+	path: string;
+	buffer: ArrayBuffer;
+}
+
+export type DshPptxPreviewResult =
+	| {
+			type: typeof DSH_PPTX_PREVIEW_RESULT_MESSAGE;
+			requestId: string;
+			sessionId: string;
+			path: string;
+			ok: true;
+			slides: string[];
+			width: number;
+			height: number;
+	  }
+	| {
+			type: typeof DSH_PPTX_PREVIEW_RESULT_MESSAGE;
+			requestId: string;
+			sessionId: string;
+			path: string;
+			ok: false;
+			code: 'busy' | 'render-failed';
+	  };
+
+function canonicalBridgePath(value: unknown): string | null {
+	if (typeof value !== 'string' || value.length === 0 || value.length > 4096 || value.includes('\0')) {
+		return null;
+	}
+	const slash = value.replaceAll('\\', '/');
+	const drive = /^[A-Za-z]:\//.exec(slash)?.[0].slice(0, 2).toLowerCase();
+	if (!slash.startsWith('/') && drive === undefined) return null;
+	const body = drive === undefined ? slash : slash.slice(2);
+	const parts = body.split('/').filter(Boolean);
+	if (parts.some((part) => part === '.' || part === '..')) return null;
+	const normalized = `/${parts.join('/')}`;
+	return drive === undefined ? normalized : `${drive}${normalized}`;
+}
+
+function bridgePathInside(root: unknown, path: unknown): path is string {
+	const cleanRoot = canonicalBridgePath(root);
+	const cleanPath = canonicalBridgePath(path);
+	if (cleanRoot === null || cleanPath === null) return false;
+	const windows = /^[a-z]:\//.test(cleanRoot);
+	const left = windows ? cleanRoot.toLowerCase() : cleanRoot;
+	const right = windows ? cleanPath.toLowerCase() : cleanPath;
+	return left === '/' ? right.startsWith('/') : right === left || right.startsWith(`${left}/`);
+}
+
+/** Read the server-confirmed session/root after an in-frame Workspace switch. */
+export function dshWorkspaceBindingMessage(
+	event: Pick<MessageEvent, 'origin' | 'source' | 'data'>,
+	expectedOrigin: string,
+	frameWindow: MessageEventSource | null
+): { sessionId: string; workspaceRoot: string } | null {
+	if (!isDshFrameMessage(event, expectedOrigin, frameWindow, DSH_WORKSPACE_BOUND_MESSAGE)) {
+		return null;
+	}
+	const data = event.data as { sessionId?: unknown; workspaceRoot?: unknown };
+	if (
+		typeof data.sessionId !== 'string' ||
+		!DSH_BRIDGE_ID.test(data.sessionId) ||
+		canonicalBridgePath(data.workspaceRoot) === null
+	) {
+		return null;
+	}
+	return { sessionId: data.sessionId, workspaceRoot: data.workspaceRoot as string };
+}
+
+/** Parse one bounded PPTX request from the currently mounted same-origin DSH frame. */
+export function dshPptxPreviewRequest(
+	event: Pick<MessageEvent, 'origin' | 'source' | 'data'>,
+	expectedOrigin: string,
+	frameWindow: MessageEventSource | null,
+	expected?: Readonly<{ sessionId?: string; workspaceRoot?: string }>
+): DshPptxPreviewRequest | null {
+	if (
+		!isDshFrameMessage(event, expectedOrigin, frameWindow, DSH_PPTX_PREVIEW_REQUEST_MESSAGE)
+	) {
+		return null;
+	}
+	const data = event.data as Partial<DshPptxPreviewRequest>;
+	if (
+		typeof data.requestId !== 'string' ||
+		!DSH_BRIDGE_ID.test(data.requestId) ||
+		typeof data.sessionId !== 'string' ||
+		!DSH_BRIDGE_ID.test(data.sessionId) ||
+		(expected?.sessionId !== undefined && data.sessionId !== expected.sessionId) ||
+		typeof data.path !== 'string' ||
+		!data.path.toLowerCase().endsWith('.pptx') ||
+		!bridgePathInside(data.workspaceRoot, data.path) ||
+		(expected?.workspaceRoot !== undefined && data.workspaceRoot !== expected.workspaceRoot) ||
+		!(data.buffer instanceof ArrayBuffer) ||
+		data.buffer.byteLength === 0 ||
+		data.buffer.byteLength > DSH_PPTX_MAX_BYTES
+	) {
+		return null;
+	}
+	return {
+		type: DSH_PPTX_PREVIEW_REQUEST_MESSAGE,
+		requestId: data.requestId,
+		sessionId: data.sessionId,
+		workspaceRoot: data.workspaceRoot as string,
+		path: data.path,
+		buffer: data.buffer
+	};
+}
+
+/** Render a validated request while keeping converter failures off the bridge. */
+export async function renderDshPptxPreview(
+	request: DshPptxPreviewRequest,
+	render: (buffer: ArrayBuffer) => Promise<{ images: string[]; width: number; height: number }>
+): Promise<DshPptxPreviewResult> {
+	const base = {
+		type: DSH_PPTX_PREVIEW_RESULT_MESSAGE,
+		requestId: request.requestId,
+		sessionId: request.sessionId,
+		path: request.path
+	} as const;
+	try {
+		const output = await render(request.buffer);
+		if (
+			!Number.isFinite(output.width) ||
+			!Number.isFinite(output.height) ||
+			output.width <= 0 ||
+			output.height <= 0 ||
+			output.images.length === 0 ||
+			output.images.length > DSH_PPTX_MAX_SLIDES ||
+			!output.images.every(
+				(slide) => typeof slide === 'string' && slide.startsWith('data:image/png;base64,')
+			)
+		) {
+			throw new Error('invalid PPTX preview output');
+		}
+		return {
+			...base,
+			ok: true,
+			slides: output.images,
+			width: output.width,
+			height: output.height
+		};
+	} catch {
+		return { ...base, ok: false, code: 'render-failed' };
+	}
+}
+
+/** One loaded chat document and the URL that created its embedded runtime. */
+export interface DshSurfaceLocation {
+	chatId: string;
+	locale: 'en' | 'zh';
+	url: string;
+}
+
+/**
+ * Resolve the iframe document for a chat and language. The model seeds the
+ * first document only: after DSH has mounted, its session owns model
+ * selection and reloading the plugin graph cannot change an already-created
+ * session model. Locale remains part of the identity because DSH reads the
+ * embedding product's language only during document boot.
+ */
+export function resolveDshSurfaceLocation(
+	current: Readonly<DshSurfaceLocation> | null,
+	request: Readonly<{
+		apiBaseUrl: string;
+		chatId: string;
+		modelId: string;
+		locale: string;
+	}>
+): DshSurfaceLocation {
+	const locale = request.locale.toLowerCase().startsWith('zh') ? 'zh' : 'en';
+	if (current?.chatId === request.chatId && current.locale === locale) return current;
+	const query = `locale=${locale}${
+		request.modelId ? `&model=${encodeURIComponent(request.modelId)}` : ''
+	}`;
+	return {
+		chatId: request.chatId,
+		locale,
+		url: `${request.apiBaseUrl}/wanglab/dsh/chats/${encodeURIComponent(request.chatId)}/?${query}`
+	};
+}
 
 export function isDshReadyMessage(
 	event: Pick<MessageEvent, 'origin' | 'source' | 'data'>,

@@ -805,7 +805,7 @@ export interface WorkspaceProject {
   description?: string | null
 }
 
-/** Host-owned workspace binding injected into the conversation details panel. */
+/** Host-owned workspace binding shared by pre-prompt selection and file-root resolution. */
 export interface WorkspaceBindingState {
   projectId: number | null
   root: string
@@ -828,9 +828,12 @@ export interface TerminalLease {
   closePath: string
 }
 
+/** One of the four bounded interactive PTY slots owned by a conversation. */
+export type TerminalSlot = 0 | 1 | 2 | 3
+
 /**
- * Injected share of the details slot: the panel is otherwise a pure reader of
- * the shared chat store, but its close button is a layout orchestration call.
+ * Injected share of the details slot: the panel reads the shared chat store,
+ * resolves the Host-owned file root, and delegates layout closure.
  */
 export interface DetailsInjected {
   /** Close the details panel (layout geometry stays with ctx.layout). */
@@ -838,16 +841,14 @@ export interface DetailsInjected {
   /** Host-backed workspace file operations used by the native explorer. */
   workspaces: Pick<IWorkspaces, 'readFile' | 'listDirectory'>
     & Partial<Pick<IWorkspaces, 'createDirectory'>>
-  /** Framework-bound Host workspace state shared with the pre-prompt selector. */
+  /** Framework-bound Host workspace state used only to resolve the fenced file root. */
   hooks: { workspaceBinding: ObservableSnapshot<WorkspaceBindingState | null> }
-  /** Atomically bind an empty conversation and return its updated navigation state. */
-  bindWorkspace: (projectId: number | null) => Promise<WorkspaceBindingState>
 }
 
 /** Host terminal operations injected into the bottom dock. */
 export interface TerminalDockInjected {
-  /** Create one deterministic, user-owned interactive terminal lease. */
-  createTerminal: () => Promise<TerminalLease>
+  /** Create or reconnect one deterministic PTY slot in the current user executor. */
+  createTerminal: (slot: TerminalSlot) => Promise<TerminalLease>
   /** Connect the browser socket to an already-authorized terminal lease. */
   connectTerminal: (path: string) => WebSocket
   /** Release a terminal lease and its underlying PTY. */

@@ -111,6 +111,15 @@ function drag(handle: Element, fromX: number, toX: number): void {
   act(() => { handle.dispatchEvent(up) })
 }
 
+function dragTerminal(handle: Element, fromY: number, toY: number): void {
+  const down = new PointerEvent('pointerdown', { pointerId: 2, clientY: fromY, bubbles: true })
+  const move = new PointerEvent('pointermove', { pointerId: 2, clientY: toY, bubbles: true })
+  const up = new PointerEvent('pointerup', { pointerId: 2, clientY: toY, bubbles: true })
+  act(() => { handle.dispatchEvent(down) })
+  act(() => { handle.dispatchEvent(move); vi.advanceTimersByTime(20) })
+  act(() => { handle.dispatchEvent(up) })
+}
+
 beforeEach(() => {
   frameWidth = 1920
   selectedSession.current = 's-test' as SessionId
@@ -121,6 +130,7 @@ beforeEach(() => {
   vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => setTimeout(() => { cb(0) }, 16) as unknown as number)
   vi.stubGlobal('cancelAnimationFrame', (h: number) => { clearTimeout(h) })
   window.innerWidth = frameWidth
+  window.innerHeight = 1080
   Element.prototype.getBoundingClientRect = function () {
     return { width: frameWidth, height: 1080, top: 0, left: 0, right: frameWidth, bottom: 1080, x: 0, y: 0, toJSON: () => ({}) }
   }
@@ -253,12 +263,24 @@ describe('AppFrame', () => {
   })
 
   it('mounts and unmounts the bottom terminal row', () => {
-    const { instance, getByTestId } = mountFrame()
+    const { frame, instance, getByTestId } = mountFrame()
     expect(() => getByTestId('terminal-content')).toThrow()
     act(() => { instance.actions.openTerminal() })
     expect(getByTestId('terminal-content')).toBeTruthy()
+    expect(frame.style.gridTemplateRows).toBe('minmax(0, 1fr) 280px')
+    expect(frame.querySelector('[data-side="terminal"]')).not.toBeNull()
     act(() => { instance.actions.closeTerminal() })
     expect(() => getByTestId('terminal-content')).toThrow()
+    expect(frame.querySelector('[data-side="terminal"]')).toBeNull()
+  })
+
+  it('resizes the bottom terminal row upward without compounding pointer deltas', () => {
+    const { frame, instance } = mountFrame()
+    act(() => { instance.actions.openTerminal() })
+    const handle = frame.querySelector('[data-side="terminal"]')!
+    dragTerminal(handle, 800, 700)
+    expect(instance.getSnapshot().terminalHeight).toBe(380)
+    expect(frame.style.gridTemplateRows).toBe('minmax(0, 1fr) 380px')
   })
 
   it('closed sidebar keeps its compact rail with mounted slot content and collapsed owner props', () => {

@@ -6,17 +6,21 @@ Status: implemented
 
 ## 问题
 
-Web shell 曾经提供 Workspace 与 Terminal 操作，却没有保持二者不同的产品语义。Workspace 需要在对话旁持续提供目录导航与文件预览；Terminal 需要位于对话下方、拥有足够横向空间的交互式 PTY，并让生命周期跟随可见 Dock。把两者塞进同一种 details mode 会使一个界面替换另一个界面、关闭后仍保留终端连接，也会让窄屏布局把已明确打开的面板让步成不可见的零宽列。
+Web shell 曾经提供 Workspace、文件与 Terminal 操作，却没有保持三者不同的产品语义。Workspace 是工作开始前选择的对话执行范围；文件需要在对话旁持续提供导航与预览；Terminal 需要位于对话下方、拥有足够横向空间的交互式 PTY，并让生命周期跟随可见标签页。把范围选择和两种工具塞进同一种 details mode 会使一个界面替换另一个界面、允许在执行开始后改绑 Workspace、关闭后仍保留终端连接，也会让窄屏布局把已明确打开的面板让步成不可见的零宽列。
 
 WangH 也不能把宿主路径直接暴露给浏览器。每个目录、文件与终端操作都必须绑定到已认证的 DSH Session 及其由服务端派生的项目根目录。
 
 ## 决策
 
-Workspace 是会话级右侧抽屉。它通过 `host.listDirectory`、`host.createDirectory` 与 `host.readFile` 浏览目录、创建子目录并预览有界文件。WangH gateway 解析 Session 绑定，把全部路径限制在当前对话 Workspace 内，并通过该用户的 executor 执行文件系统操作。产出文件的文件夹按钮和文件路径行都打开同一个抽屉，不再调用服务器操作系统的原生应用。
+空白对话在输入框旁提供一个 Workspace 范围控件。它默认选择**无工作区**，表示不挂接共享项目；WangH 仍会派生一个对话私有执行根目录，确保文件和命令始终受到范围约束。用户可以在首个 Prompt 前改为选择一个自己拥有的项目。首个 Prompt 被接受后，范围即被锁定；非空对话不再显示改绑控件。打开文件或 Terminal 不会改变该范围。
 
-Terminal 是独立的 `shell.bottom` slot。打开时才延迟导入 xterm、取得一个有作用域的 PTY lease 并连接 WebSocket。关闭 Dock 会卸载终端、关闭 socket，并发送幂等的 lease delete；切换 Session 也会关闭 Dock。因此 Workspace 与 Terminal 可以同时显示，不会替换对话记录或彼此替换。
+文件是会话级右侧详情面板的一种模式，可从页头工具菜单或产出文件操作进入。它读取注入文档且已由 Host 验证的绑定，不再重复请求绑定路由，然后通过 `host.listDirectory`、`host.createDirectory` 与 `host.readFile` 浏览目录、创建子目录，并预览有界的 Markdown、PDF、图像、代码与文本文件。Markdown 使用原生渲染器，不再只显示源代码。WangH 网关解析已锁定的会话范围，把全部路径限制在服务端派生的根目录内，并通过该用户的执行器执行文件系统操作。工具菜单只列出已经注册真实行为的界面。
+
+Terminal 是一个高度可拖动的独立 `shell.bottom` slot。打开时才延迟导入 xterm 并创建标签页 0；用户最多可以打开四个标签页，以稳定 slot `0..3` 标识。每个标签页在同一个用户执行器中取得独立且确定的 PTY lease，并连接一个 WebSocket。非活动标签页保持挂载和 PTY 状态，重新选中时再次适配尺寸。关闭标签页会卸载对应面板并发送幂等 lease delete；关闭 Dock 或切换会话会释放全部标签页。因此文件与 Terminal 可以同时显示，不会替换对话记录或彼此替换。
 
 中心区与详情区能够并排时，正常列布局算法继续生效。若它把已明确打开的详情栏让步为零宽，详情栏就改为有边界的右侧覆盖层。该规则同时适用于嵌入模式与独立窄屏，因此一次已接受的打开操作总会产生可见界面。
+
+嵌入宿主按对话和语言各加载一份 DSH 文档。宿主延迟返回的模型状态不会重新加载该文档：启动后由 DSH 持有模型选择及其目录状态。切换对话或语言仍会创建新文档，显式重试仍会重新加载当前 URL。普通模型选择期间因此可以保留插件图、模型目录缓存、会话投影、文件状态，以及独立于 Terminal 的 shell 状态。
 
 ## 曾考虑的替代方案
 
@@ -26,12 +30,14 @@ Terminal 是独立的 `shell.bottom` slot。打开时才延迟导入 xterm、取
 
 **为每个用户创建一个 DSH 进程。** Workspace 与 PTY 隔离应由 Session capability 和 executor 承担，而不是复制 DSH 进程。共享热 worker 可以保留模型 adapter 与 cache，同时用签名 Session 身份约束用户操作。
 
+**把对话私有目录视为始终已选择的 Workspace。** 这会把实现根目录暴露成用户项目，并让未操作的草稿看起来已经绑定。界面把这种状态称为无工作区，WangH 则继续把私有根目录作为执行与安全机制。
+
 ## 后果
 
-右侧抽屉现在回答“当前对话 Workspace 里有哪些文件”，底部 Dock 回答“当前 Workspace 中运行的是哪个 Shell”。新对话在首个 Prompt 被接受前仍不持久化；打开任一界面最多只会物化草稿所需的服务端 Workspace 资源，不会创建重复 DSH worker。
+Prompt 前的控件回答“这个对话是否需要共享已有项目”，右侧面板回答“这个对话可以访问哪些文件”，底部 Dock 回答“该范围中运行着哪些 Shell”。新对话在首个 Prompt 被接受前仍不持久化；选择范围或打开任一工具最多只会物化草稿所需的服务端资源，不会创建 OpenWebUI Chat 或重复 DSH worker。
 
-浏览器不能选择 executor、terminal id、lease 或无限制路径。gateway 继续负责所有权与路径校验。文件预览有大小上限，目录列表有条目上限，关闭可见 Terminal 会确定性释放 PTY。
+浏览器只能选择自己拥有的项目 id 和有界的 Terminal slot，不能选择执行器、terminal id、lease 或无限制路径。网关继续负责所有权、路径、lease 与并发校验。文件预览有大小上限，目录列表有条目上限，关闭一个 Terminal 会释放对应 PTY，关闭 Dock 会释放四个可能的 slot，同时为活跃用户保留一个按需创建的执行器。
 
 ## 测试
 
-客户端测试固定独立布局状态、Terminal 延迟加载、socket 与 lease 清理、Session 切换、路径约束、目录创建、文件预览和窄屏覆盖几何。浏览器测试固定产出文件和读取行产生真实 `host.listDirectory` 与 `host.readFile` 请求。后端测试固定 Session 所有权、Workspace 越界拒绝、经 Terminal executor 执行的目录与文件 RPC、大小限制及结构化失败。
+客户端测试固定仅在 Prompt 前选择范围、默认无工作区、真实工具菜单、独立布局状态、Terminal 延迟加载、四个稳定标签页、高度拖动、socket 与 lease 清理、会话切换、路径约束、目录创建、Markdown 渲染、文件预览和窄屏覆盖几何。浏览器测试固定未操作的草稿不持久化、真实 `host.listDirectory` 与 `host.readFile` 请求、文件与 Terminal 同时显示、PTY cwd、标签页创建与清理，以及模型状态返回时 iframe 保持稳定。后端测试固定会话与项目所有权、Workspace 越界拒绝、经 Terminal 执行器执行的目录与文件 RPC、有界 slot 身份、跨 worker lease、大小限制及结构化失败。

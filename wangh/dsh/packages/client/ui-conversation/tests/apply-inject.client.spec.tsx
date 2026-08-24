@@ -25,7 +25,7 @@ import type {
   ConversationSessionInjected, DetailsInjected,
 } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { createChatStore } from '../src/client/stores.ts'
-import type { TerminalDockInjected } from '../src/client/contract/slots.ts'
+import type { TerminalDockInjected, WorkspaceBindingState } from '../src/client/contract/slots.ts'
 
 // The service reads its initial locale from the browser; these specs assert
 // the shipped Chinese copy, so they state the browser they assume.
@@ -115,6 +115,13 @@ async function bench() {
       actions: ChatActions,
     ) => { openWorkspace(): void; openTerminal(): void })(id, instance.actions)
   }
+  const workspaceScopeApi = () => {
+    const entry = runtime.slots.entries('conversation.input.left')
+      .find(candidate => candidate.options.id === 'workspace-scope')!
+    return (entry.inject as unknown as () => {
+      bindWorkspace(projectId: number | null): Promise<WorkspaceBindingState>
+    })()
+  }
   /** Same resolution for the chat entry riding the view ring. */
   const chatViewApi = (id: SessionId) => {
     const entry = entryOf('conversation.view')
@@ -138,7 +145,7 @@ async function bench() {
   }
   return {
     runtime, feature, slots: runtime.slots, entryOf,
-    conversationApi, conversationHeaderApi, residentApi, composerApi, workspaceUtilityApi,
+    conversationApi, conversationHeaderApi, residentApi, composerApi, workspaceUtilityApi, workspaceScopeApi,
     chatViewApi, inputApi,
     sessionFake, layoutFake,
   }
@@ -392,7 +399,6 @@ describe('details inject API', () => {
       'closeDetails',
       'workspaces',
       'hooks',
-      'bindWorkspace',
     ])
     expect(injected.workspaces).toBe(b.runtime.workspaces)
     injected.closeDetails()
@@ -408,6 +414,9 @@ describe('details inject API', () => {
     const originalFetch = globalThis.fetch
     const originalParent = Object.getOwnPropertyDescriptor(window, 'parent')
     const originalBasePath = Object.getOwnPropertyDescriptor(window, '__DSH_BASE_PATH__')
+    const originalEmbedded = Object.getOwnPropertyDescriptor(window, '__DSH_EMBEDDED__')
+    const originalSessionId = Object.getOwnPropertyDescriptor(window, '__DSH_SESSION_ID__')
+    const originalWorkspaceRoot = Object.getOwnPropertyDescriptor(window, '__DSH_WORKSPACE_ROOT__')
     const parent = { postMessage: vi.fn() }
     const fetchMock = vi.fn(async (_input: URL | RequestInfo, init?: RequestInit) => ({
       ok: true,
@@ -435,6 +444,7 @@ describe('details inject API', () => {
       configurable: true,
       value: '/api/v1/wanglab/dsh/chats/draft-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
     })
+    Object.defineProperty(window, '__DSH_EMBEDDED__', { configurable: true, value: true })
     globalThis.fetch = fetchMock
 
     let b: Awaited<ReturnType<typeof bench>> | undefined
@@ -442,14 +452,8 @@ describe('details inject API', () => {
       b = await bench()
       b.workspaceUtilityApi(ROOT).openWorkspace()
       expect(b.layoutFake.openDetails).toHaveBeenCalledTimes(1)
-      await vi.waitFor(() => {
-        expect(fetchMock).toHaveBeenCalledWith(
-          '/api/v1/wanglab/dsh/chats/draft-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/_wangh/workspace',
-          expect.objectContaining({ method: 'GET', credentials: 'same-origin' }),
-        )
-      })
-      const details = (b.entryOf('details').inject as unknown as () => DetailsInjected)()
-      await expect(details.bindWorkspace(2)).resolves.toMatchObject({
+      expect(fetchMock).not.toHaveBeenCalled()
+      await expect(b.workspaceScopeApi().bindWorkspace(2)).resolves.toMatchObject({
         projectId: 2,
         root: '/workspace/project-2',
         chatId: 'draft-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
@@ -464,22 +468,30 @@ describe('details inject API', () => {
         args: [{ sessionId: 'session-2', cwd: '/workspace/project-2' }],
       })
       expect(b.runtime.sessions.calls).toContainEqual({ method: 'open', args: ['session-2'] })
-      // Opening a utility is navigation, not a conversation turn.  The host
-      // must keep the draft out of the OpenWebUI sidebar until the first
-      // accepted prompt.
-      expect(parent.postMessage).not.toHaveBeenCalled()
+      // The binding identity update lets the existing Host surface validate
+      // file previews. It is not a prompt admission and cannot create a chat.
+      expect(parent.postMessage).toHaveBeenCalledOnce()
+      expect(parent.postMessage).toHaveBeenCalledWith({
+        type: 'wangh:dsh:workspace-bound',
+        sessionId: 'session-2',
+        workspaceRoot: '/workspace/project-2',
+      }, window.location.origin)
 
       b.workspaceUtilityApi(ROOT).openTerminal()
       expect(b.layoutFake.openTerminal).toHaveBeenCalledTimes(1)
       const terminal = (b.entryOf('shell.bottom').inject as unknown as () => TerminalDockInjected)()
-      await expect(terminal.createTerminal()).resolves.toEqual({
+      await expect(terminal.createTerminal(0)).resolves.toEqual({
         lease: 'lease-a',
         wsPath: '/terminal/ws?lease=lease-a',
         closePath: '/terminal?lease=lease-a',
       })
       expect(fetchMock).toHaveBeenLastCalledWith(
         '/api/v1/wanglab/dsh/chats/draft-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/_wangh/terminal',
-        expect.objectContaining({ method: 'POST', credentials: 'same-origin' }),
+        expect.objectContaining({
+          method: 'POST',
+          credentials: 'same-origin',
+          body: JSON.stringify({ slot: 0 }),
+        }),
       )
       terminal.closeTerminal('/terminal?lease=lease-a')
       expect(fetchMock).toHaveBeenLastCalledWith(
@@ -493,7 +505,7 @@ describe('details inject API', () => {
       expect(fetchMock).toHaveBeenCalledTimes(callsAfterClose)
       terminal.closeDock()
       expect(b.layoutFake.closeTerminal).toHaveBeenCalledTimes(1)
-      expect(parent.postMessage).not.toHaveBeenCalled()
+      expect(parent.postMessage).toHaveBeenCalledOnce()
     } finally {
       await b?.runtime.dispose()
       globalThis.fetch = originalFetch
@@ -503,6 +515,21 @@ describe('details inject API', () => {
         delete (window as Window & { __DSH_BASE_PATH__?: unknown }).__DSH_BASE_PATH__
       } else {
         Object.defineProperty(window, '__DSH_BASE_PATH__', originalBasePath)
+      }
+      if (originalEmbedded === undefined) {
+        delete (window as Window & { __DSH_EMBEDDED__?: unknown }).__DSH_EMBEDDED__
+      } else {
+        Object.defineProperty(window, '__DSH_EMBEDDED__', originalEmbedded)
+      }
+      if (originalSessionId === undefined) {
+        delete (window as Window & { __DSH_SESSION_ID__?: unknown }).__DSH_SESSION_ID__
+      } else {
+        Object.defineProperty(window, '__DSH_SESSION_ID__', originalSessionId)
+      }
+      if (originalWorkspaceRoot === undefined) {
+        delete (window as Window & { __DSH_WORKSPACE_ROOT__?: unknown }).__DSH_WORKSPACE_ROOT__
+      } else {
+        Object.defineProperty(window, '__DSH_WORKSPACE_ROOT__', originalWorkspaceRoot)
       }
     }
   })

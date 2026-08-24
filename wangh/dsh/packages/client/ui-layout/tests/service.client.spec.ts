@@ -18,6 +18,7 @@ function fakePanels(): PanelActions {
     closeDetails: vi.fn(),
     openTerminal: vi.fn(),
     closeTerminal: vi.fn(),
+    setTerminalHeight: vi.fn(),
   }
 }
 
@@ -40,6 +41,7 @@ describe('LayoutController', () => {
     expect(panels.closeTerminal).toHaveBeenCalledTimes(1)
     expect(panels.setSidebar).not.toHaveBeenCalled()
     expect(panels.setDetails).not.toHaveBeenCalled()
+    expect(panels.setTerminalHeight).not.toHaveBeenCalled()
   })
 
   it('fails loud before the root entry wired its actions', () => {

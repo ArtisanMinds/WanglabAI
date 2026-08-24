@@ -6,7 +6,9 @@
  * real engine instance (same create path as production).
  */
 import { beforeEach, describe, expect, it } from 'vitest'
-import { createLayoutStore } from '@deepseek-ai/dsh-client-ui-layout/src/client/stores.ts'
+import {
+  createLayoutStore, TERMINAL_DEFAULT_HEIGHT, TERMINAL_MIN_HEIGHT,
+} from '@deepseek-ai/dsh-client-ui-layout/src/client/stores.ts'
 import {
   DETAILS_DEFAULT, DETAILS_MAX, DETAILS_MIN,
   SIDEBAR_DEFAULT, SIDEBAR_MAX, SIDEBAR_MIN,
@@ -19,7 +21,14 @@ beforeEach(() => { localStorage.clear() })
 describe('createLayoutStore', () => {
   it('initializes the sidebar at its default width, details closed, wide viewport assumed', () => {
     const { store } = createLayoutStore().create()
-    expect(store.getSnapshot()).toEqual({ sidebar: SIDEBAR_DEFAULT, details: 0, terminalOpen: false, narrow: false, narrowExpanded: false })
+    expect(store.getSnapshot()).toEqual({
+      sidebar: SIDEBAR_DEFAULT,
+      details: 0,
+      terminalOpen: false,
+      terminalHeight: TERMINAL_DEFAULT_HEIGHT,
+      narrow: false,
+      narrowExpanded: false,
+    })
   })
 
   it('each create() is an independent instance (factory is not a singleton)', () => {
@@ -55,7 +64,14 @@ describe('createLayoutStore', () => {
     actions.setSidebar(400)
     actions.setNarrow(true)
     actions.toggleSidebar()
-    expect(store.getSnapshot()).toEqual({ sidebar: 400, details: 0, terminalOpen: false, narrow: true, narrowExpanded: true })
+    expect(store.getSnapshot()).toEqual({
+      sidebar: 400,
+      details: 0,
+      terminalOpen: false,
+      terminalHeight: TERMINAL_DEFAULT_HEIGHT,
+      narrow: true,
+      narrowExpanded: true,
+    })
     actions.toggleSidebar()
     expect(store.getSnapshot().narrowExpanded).toBe(false)
     expect(store.getSnapshot().sidebar).toBe(400)
@@ -94,6 +110,17 @@ describe('createLayoutStore', () => {
     expect(store.getSnapshot()).toMatchObject({ details: DETAILS_DEFAULT, terminalOpen: false })
   })
 
+  it('keeps the terminal height preference and enforces its minimum', () => {
+    const { store, actions } = createLayoutStore().create()
+    actions.setTerminalHeight(420.4)
+    expect(store.getSnapshot().terminalHeight).toBe(420)
+    actions.closeTerminal()
+    actions.openTerminal()
+    expect(store.getSnapshot().terminalHeight).toBe(420)
+    actions.setTerminalHeight(1)
+    expect(store.getSnapshot().terminalHeight).toBe(TERMINAL_MIN_HEIGHT)
+  })
+
   it('does not persist panel geometry', () => {
     const first = createLayoutStore().create()
     first.actions.setSidebar(400)
@@ -106,6 +133,7 @@ describe('createLayoutStore', () => {
       sidebar: SIDEBAR_DEFAULT,
       details: 0,
       terminalOpen: false,
+      terminalHeight: TERMINAL_DEFAULT_HEIGHT,
       narrow: false,
       narrowExpanded: false,
     })

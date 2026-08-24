@@ -19,8 +19,7 @@ export function WorkspaceScopeControl({ session, useWorkspaceBinding, bindWorksp
   const binding = useWorkspaceBinding(state => state)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const started = session.chat.legacy.nodes.length > 0
-  if (binding === null || binding.locked || started) return null
+  if (binding === null || binding.locked || !session.blank) return null
 
   const select = async (raw: string): Promise<void> => {
     const projectId = raw === '' ? null : Number(raw)
@@ -37,7 +36,11 @@ export function WorkspaceScopeControl({ session, useWorkspaceBinding, bindWorksp
   }
 
   return (
-    <label className={css.root} title={error ?? t('workspace.fixedAfterStart')}>
+    <label
+      className={css.root}
+      data-workspace-scope=""
+      title={error ?? t('workspace.fixedAfterStart')}
+    >
       <IconFolderOpenOutline16 className={css.icon} />
       <select
         className={css.select}
@@ -51,7 +54,9 @@ export function WorkspaceScopeControl({ session, useWorkspaceBinding, bindWorksp
         {binding.projects.length > 0 && (
           <optgroup label={t('workspace.projectsGroup')}>
             {binding.projects.map(project => (
-              <option key={project.id} value={project.id}>{project.name}</option>
+              <option key={project.id} value={project.id}>
+                {t('workspace.projectScope', { name: project.name })}
+              </option>
             ))}
           </optgroup>
         )}

@@ -8,9 +8,10 @@ import { en } from '../src/client/locales.ts'
 import type { TerminalDockSlotProps } from '../src/client/contract/slots.ts'
 import { TerminalDock } from '../src/client/skeleton/TerminalDock.tsx'
 import { TerminalPanel } from '../src/client/skeleton/TerminalPanel.tsx'
-import { WorkspaceBinding } from '../src/client/skeleton/WorkspaceBinding.tsx'
 
-const xterm = vi.hoisted(() => ({ opened: vi.fn(), disposed: vi.fn(), focused: vi.fn() }))
+const xterm = vi.hoisted(() => ({
+  opened: vi.fn(), disposed: vi.fn(), focused: vi.fn(), fitted: vi.fn(),
+}))
 
 vi.mock('@xterm/xterm', () => ({
   Terminal: class TerminalStub {
@@ -26,7 +27,7 @@ vi.mock('@xterm/xterm', () => ({
   },
 }))
 vi.mock('@xterm/addon-fit', () => ({
-  FitAddon: class FitAddonStub { fit(): void {} },
+  FitAddon: class FitAddonStub { fit(): void { xterm.fitted() } },
 }))
 vi.mock('@xterm/addon-web-links', () => ({
   WebLinksAddon: class WebLinksAddonStub { dispose(): void {} },
@@ -45,52 +46,12 @@ beforeEach(() => {
   xterm.opened.mockClear()
   xterm.disposed.mockClear()
   xterm.focused.mockClear()
+  xterm.fitted.mockClear()
 })
 
 afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
-})
-
-describe('WangH workspace binding', () => {
-  it('hides the host root and binds an owned project once', async () => {
-    const bindWorkspace = vi.fn(() => Promise.resolve({
-      projectId: 2,
-      root: '/home/user/workspace/.projects/2',
-      label: 'Delivery',
-      locked: false,
-      chatId: 'chat-a',
-      sessionId: 'session-a',
-      chatPath: '/c/chat-a',
-      projects: [
-        { id: 1, name: 'Research' },
-        { id: 2, name: 'Delivery' },
-      ],
-    }))
-    const view = render(
-      <WorkspaceBinding
-        workspaceBinding={{
-          projectId: null,
-          root: '/home/user/workspace/.wangh/chats/opaque',
-          locked: false,
-          projects: [
-            { id: 1, name: 'Research' },
-            { id: 2, name: 'Delivery' },
-          ],
-        }}
-        bindWorkspace={bindWorkspace}
-        t={t}
-      />,
-    )
-
-    expect(view.queryByText('/home/user/workspace/.wangh/chats/opaque')).toBeNull()
-    fireEvent.change(view.getByRole('combobox'), { target: { value: '2' } })
-    await act(async () => { await Promise.resolve() })
-    expect(bindWorkspace).toHaveBeenCalledOnce()
-    expect(bindWorkspace).toHaveBeenCalledWith(2)
-    expect((view.getByRole('combobox') as HTMLSelectElement).value).toBe('')
-    expect((view.getByRole('combobox') as HTMLSelectElement).disabled).toBe(false)
-  })
 })
 
 describe('WangH terminal panel', () => {
@@ -111,6 +72,86 @@ describe('WangH terminal panel', () => {
     expect(view.container.querySelector('[data-terminal-dock]')).not.toBeNull()
     fireEvent.click(view.getByRole('button', { name: 'Close terminal' }))
     expect(closeDock).toHaveBeenCalledOnce()
+  })
+
+  it('opens, switches, and closes four bounded PTY tabs', async () => {
+    const closeDock = vi.fn()
+    const createTerminal = vi.fn(() => new Promise<never>(() => {}))
+    const props = {
+      sessionId: SESSION,
+      createTerminal,
+      connectTerminal: vi.fn(),
+      closeTerminal: vi.fn(),
+      closeDock,
+      t,
+    } as unknown as TerminalDockSlotProps
+    const view = render(<TerminalDock {...props} />)
+
+    await act(async () => { await Promise.resolve() })
+    expect(view.getAllByRole('tab')).toHaveLength(1)
+    expect(view.getByRole('tab', { name: 'Terminal 1' }).getAttribute('aria-selected')).toBe('true')
+
+    fireEvent.click(view.getByRole('button', { name: 'New terminal' }))
+    fireEvent.click(view.getByRole('button', { name: 'New terminal' }))
+    fireEvent.click(view.getByRole('button', { name: 'New terminal' }))
+    expect(view.getAllByRole('tab')).toHaveLength(4)
+    expect(view.getByRole('tab', { name: 'Terminal 4' }).getAttribute('aria-selected')).toBe('true')
+    expect((view.getByRole('button', { name: 'Up to 4 terminals' }) as HTMLButtonElement).disabled).toBe(true)
+
+    fireEvent.click(view.getByRole('button', { name: 'Close terminal 4' }))
+    expect(view.getByRole('tab', { name: 'Terminal 3' }).getAttribute('aria-selected')).toBe('true')
+    expect(view.queryByRole('tab', { name: 'Terminal 4' })).toBeNull()
+    expect(closeDock).not.toHaveBeenCalled()
+
+    fireEvent.click(view.getByRole('button', { name: 'Close terminal 1' }))
+    fireEvent.click(view.getByRole('button', { name: 'Close terminal 2' }))
+    fireEvent.click(view.getByRole('button', { name: 'Close terminal 3' }))
+    expect(closeDock).toHaveBeenCalledOnce()
+  })
+
+  it('releases old PTYs and reconnects every tab when the workspace session changes', async () => {
+    const sockets: WebSocket[] = []
+    const createTerminal = vi.fn((slot: number) => Promise.resolve({
+      lease: `lease-${String(createTerminal.mock.calls.length)}`,
+      wsPath: `/terminal/ws?slot=${String(slot)}`,
+      closePath: `/terminal?slot=${String(slot)}&generation=${String(createTerminal.mock.calls.length)}`,
+    }))
+    const connectTerminal = vi.fn(() => {
+      const socket = {
+        readyState: WebSocket.CONNECTING,
+        binaryType: 'blob',
+        send: vi.fn(),
+        close: vi.fn(),
+        onopen: null,
+        onmessage: null,
+        onerror: null,
+        onclose: null,
+      } as unknown as WebSocket
+      sockets.push(socket)
+      return socket
+    })
+    const closeTerminal = vi.fn()
+    const props = {
+      sessionId: SESSION,
+      createTerminal,
+      connectTerminal,
+      closeTerminal,
+      closeDock: vi.fn(),
+      t,
+    } as unknown as TerminalDockSlotProps
+    const view = render(<TerminalDock {...props} />)
+
+    await act(async () => { await Promise.resolve(); await Promise.resolve() })
+    fireEvent.click(view.getByRole('button', { name: 'New terminal' }))
+    await act(async () => { await Promise.resolve(); await Promise.resolve() })
+    expect(createTerminal.mock.calls.map(([slot]) => slot)).toEqual([0, 1])
+
+    view.rerender(<TerminalDock {...props} sessionId={'next-workspace-session' as SessionId} />)
+    await act(async () => { await Promise.resolve(); await Promise.resolve() })
+
+    expect(createTerminal.mock.calls.map(([slot]) => slot)).toEqual([0, 1, 0, 1])
+    expect(closeTerminal).toHaveBeenCalledTimes(2)
+    expect(sockets.slice(0, 2).every(socket => vi.mocked(socket.close).mock.calls.length === 1)).toBe(true)
   })
 
   it('connects one lease and releases both socket and PTY when unmounted', async () => {
@@ -134,6 +175,9 @@ describe('WangH terminal panel', () => {
     const closeTerminal = vi.fn()
     const view = render(
       <TerminalPanel
+        id="terminal-a"
+        slot={0}
+        active
         createTerminal={createTerminal}
         connectTerminal={connectTerminal}
         closeTerminal={closeTerminal}
@@ -142,7 +186,7 @@ describe('WangH terminal panel', () => {
     )
 
     await act(async () => { await Promise.resolve(); await Promise.resolve() })
-    expect(createTerminal).toHaveBeenCalledOnce()
+    expect(createTerminal).toHaveBeenCalledWith(0)
     expect(connectTerminal).toHaveBeenCalledWith('/terminal/ws?lease=lease-a')
     ;(socket as unknown as { readyState: number }).readyState = WebSocket.OPEN
     act(() => { socket.onopen?.(new Event('open')) })
@@ -153,6 +197,57 @@ describe('WangH terminal panel', () => {
     expect(socketClose).toHaveBeenCalledWith(1000, 'Terminal panel closed')
     expect(closeTerminal).toHaveBeenCalledWith('/terminal?lease=lease-a')
     expect(xterm.disposed).toHaveBeenCalledOnce()
+  })
+
+  it('keeps an inactive PTY mounted and refits it when selected', async () => {
+    const socket = {
+      readyState: WebSocket.CONNECTING,
+      binaryType: 'blob',
+      send: vi.fn(),
+      close: vi.fn(),
+      onopen: null,
+      onmessage: null,
+      onerror: null,
+      onclose: null,
+    } as unknown as WebSocket
+    const createTerminal = vi.fn(() => Promise.resolve({
+      lease: 'lease-b',
+      wsPath: '/terminal/ws?slot=1&lease=lease-b',
+      closePath: '/terminal?slot=1&lease=lease-b',
+    }))
+    const connectTerminal = vi.fn(() => socket)
+    const closeTerminal = vi.fn()
+    const view = render(
+      <TerminalPanel
+        id="terminal-b"
+        slot={1}
+        active={false}
+        createTerminal={createTerminal}
+        connectTerminal={connectTerminal}
+        closeTerminal={closeTerminal}
+        t={t}
+      />,
+    )
+
+    await act(async () => { await Promise.resolve(); await Promise.resolve() })
+    ;(socket as unknown as { readyState: number }).readyState = WebSocket.OPEN
+    act(() => { socket.onopen?.(new Event('open')) })
+    expect(xterm.focused).not.toHaveBeenCalled()
+
+    view.rerender(
+      <TerminalPanel
+        id="terminal-b"
+        slot={1}
+        active
+        createTerminal={createTerminal}
+        connectTerminal={connectTerminal}
+        closeTerminal={closeTerminal}
+        t={t}
+      />,
+    )
+    expect(createTerminal).toHaveBeenCalledOnce()
+    expect(xterm.fitted).toHaveBeenCalled()
+    expect(xterm.focused).toHaveBeenCalledOnce()
   })
 
   it('releases a late lease without opening a socket after unmount', async () => {
@@ -170,6 +265,9 @@ describe('WangH terminal panel', () => {
     const closeTerminal = vi.fn()
     const view = render(
       <TerminalPanel
+        id="terminal-late"
+        slot={2}
+        active
         createTerminal={createTerminal}
         connectTerminal={connectTerminal as unknown as () => WebSocket}
         closeTerminal={closeTerminal}
@@ -188,6 +286,7 @@ describe('WangH terminal panel', () => {
     })
 
     expect(connectTerminal).not.toHaveBeenCalled()
+    expect(createTerminal).toHaveBeenCalledWith(2)
     expect(closeTerminal).toHaveBeenCalledWith('/terminal?lease=lease-late')
   })
 })

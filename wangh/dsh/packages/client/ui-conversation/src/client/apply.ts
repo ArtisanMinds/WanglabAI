@@ -15,7 +15,8 @@ import type { ViewTab } from './contract/views.ts'
 import type {
   ApprovalWait, ChatNodeTurnDataInjected, ChatScrollPosition, ChatViewInjected, ComposerBarInjected,
   ComposerChainProps, ConversationInjected, ConversationSessionHeaderInjected, ConversationSessionInjected,
-  DetailsInjected, TerminalDockInjected, TerminalLease, WorkspaceBindingState, WorkspaceProject,
+  DetailsInjected, TerminalDockInjected, TerminalLease, TerminalSlot,
+  WorkspaceBindingState, WorkspaceProject,
 } from './contract/slots.ts'
 import type { InputNotice } from './input/contract.ts'
 import { createChatStore } from './stores.ts'
@@ -116,11 +117,28 @@ function selectApproval({ interactions }: ComposerChainProps): ApprovalWait | nu
 
 interface WanghHostWindow extends Window {
   __DSH_BASE_PATH__?: unknown
+  __DSH_EMBEDDED__?: unknown
+  __DSH_SESSION_ID__?: unknown
+  __DSH_WORKSPACE_ROOT__?: unknown
   __WANGH_WORKSPACE__?: unknown
 }
 
 function hostWindow(): WanghHostWindow | null {
   return typeof window === 'undefined' ? null : window
+}
+
+function publishWorkspaceBinding(host: WanghHostWindow | null, binding: WorkspaceBindingState): void {
+  const sessionId = binding.sessionId
+  if (host === null || host.__DSH_EMBEDDED__ !== true || sessionId === undefined) return
+  host.__DSH_SESSION_ID__ = sessionId
+  host.__DSH_WORKSPACE_ROOT__ = binding.root
+  if (host.parent === host) return
+  const origin = host.location.origin
+  host.parent.postMessage({
+    type: 'wangh:dsh:workspace-bound',
+    sessionId,
+    workspaceRoot: binding.root,
+  }, origin === 'null' ? '*' : origin)
 }
 
 function workspaceBindingFromHost(host: WanghHostWindow | null): WorkspaceBindingState | null {
@@ -215,8 +233,6 @@ export function apply(ctx: Context): void {
   const host = hostWindow()
   const workspaceBinding = workspaceBindingFromHost(host)
   const workspaceBindingStore = createSnapshotStore<WorkspaceBindingState | null>(workspaceBinding)
-  let materializedWorkspaceBasePath: string | undefined
-  let materializedWorkspaceRequest: Promise<void> | undefined
   const activeTerminalClosePaths = new Set<string>()
   const requestTerminalClose = (path: string): void => {
     void fetch(path, { method: 'DELETE', credentials: 'same-origin', keepalive: true })
@@ -228,11 +244,12 @@ export function apply(ctx: Context): void {
   const closeActiveTerminals = (): void => {
     for (const path of activeTerminalClosePaths) closeTerminal(path)
   }
-  const createTerminal = async (): Promise<TerminalLease> => {
+  const createTerminal = async (slot: TerminalSlot): Promise<TerminalLease> => {
     const response = await fetch(`${hostBasePath(host)}/_wangh/terminal`, {
       method: 'POST',
       credentials: 'same-origin',
-      headers: { Accept: 'application/json' },
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ slot }),
     })
     if (!response.ok) throw await responseError(response, 'Terminal request failed')
     const value = await response.json() as unknown
@@ -272,6 +289,7 @@ export function apply(ctx: Context): void {
     // scope. The resident document and model directory stay mounted.
     workspaceBindingStore.set(next)
     if (host !== null) host.__WANGH_WORKSPACE__ = next
+    publishWorkspaceBinding(host, next)
     return next
   }
   const loadBilling = async (signal: AbortSignal): Promise<BillingSummary> => {
@@ -282,30 +300,6 @@ export function apply(ctx: Context): void {
     })
     if (!response.ok) throw await responseError(response, 'Billing request failed')
     return billingSummary(await response.json() as unknown)
-  }
-  const materializeWorkspace = (): Promise<void> => {
-    const basePath = hostBasePath(host)
-    if (materializedWorkspaceBasePath === basePath && materializedWorkspaceRequest !== undefined) {
-      return materializedWorkspaceRequest
-    }
-    const request = (async (): Promise<void> => {
-      const response = await fetch(`${basePath}/_wangh/workspace`, {
-        method: 'GET',
-        credentials: 'same-origin',
-        headers: { Accept: 'application/json' },
-      })
-      if (!response.ok) throw await responseError(response, 'Workspace request failed')
-    })()
-    materializedWorkspaceBasePath = basePath
-    materializedWorkspaceRequest = request
-    void request.catch(() => {
-      // A transient failure must not poison later attempts to open the drawer.
-      if (materializedWorkspaceRequest === request) {
-        materializedWorkspaceBasePath = undefined
-        materializedWorkspaceRequest = undefined
-      }
-    })
-    return request
   }
   ctx.effect(() => () => { closeActiveTerminals() }, 'ui-conversation: terminal lease cleanup')
 
@@ -460,9 +454,8 @@ export function apply(ctx: Context): void {
     }),
   }, ConversationSessionHeader)
 
-  // The workspace is a right-side drawer. It stays out of the conversation
-  // view ring so opening it never replaces the transcript or remounts a
-  // session/Terminal connection.
+  // Files and Terminal share one tool launcher while retaining independent
+  // panel geometry and lifecycle.
   slots.register({
     name: 'conversation.session.header.utilities',
     id: 'workspace-drawer',
@@ -475,9 +468,6 @@ export function apply(ctx: Context): void {
         actions.setFile(null)
         actions.select(null)
         layout.openDetails()
-        void materializeWorkspace().catch((error: unknown) => {
-          console.error('Could not materialize the WangH workspace chat', error)
-        })
       },
       openTerminal: () => {
         layout.openTerminal()
@@ -486,7 +476,7 @@ export function apply(ctx: Context): void {
   }, WorkspaceUtility)
 
   // File scope is chosen where it matters: beside the blank composer, before
-  // the first prompt. The folder button remains a pure right-drawer action.
+  // the first prompt. The tool menu remains a pure right-panel action.
   slots.register({
     name: 'conversation.input.left',
     id: 'workspace-scope',
@@ -734,7 +724,6 @@ export function apply(ctx: Context): void {
       closeDetails: () => { layout.closeDetails() },
       workspaces,
       hooks: { workspaceBinding: workspaceBindingStore },
-      bindWorkspace,
     }),
   }, DetailsPanel)
 

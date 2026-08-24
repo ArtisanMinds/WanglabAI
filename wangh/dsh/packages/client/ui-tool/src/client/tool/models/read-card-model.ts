@@ -48,11 +48,14 @@ export function readBlockLabels(t: TranslateNS<'conversation'>): ReadBlockLabels
 export const CHAT_READ_MAX_LINES = 8
 
 /**
- * The {@link ReadBlock} props this derivation owns. Picked off the primitive's
- * props so the two stay in step; `maxLines`/`className` belong to each render
- * site.
+ * The {@link ReadBlock} props this derivation owns plus the result's
+ * authoritative file path. maxLines/className belong to each render site;
+ * the path drives the summary's open-file action instead of re-resolving the
+ * model-authored call argument.
  */
-export type ReadCardModel = Pick<ReadBlockProps, 'label' | 'lines' | 'totalLines' | 'lang'>
+export type ReadCardModel =
+  Pick<ReadBlockProps, 'label' | 'lines' | 'totalLines' | 'lang'>
+  & { path: string }
 
 /**
  * Derive the read-card props for a tool call, or null when this call is not a
@@ -88,6 +91,7 @@ export function readCardModel(block: ToolCallBlock, sessionCwd?: string, home?: 
   // shape so the card never holds a reference into the runtime's cache.
   const lines: ReadBlockLine[] = result.lines.map(line => ({ number: line.number, text: line.text }))
   return {
+    path: result.path,
     label: result.title ?? abbreviateHomePath(relativizeToCwd(result.path, sessionCwd), home),
     lines,
     totalLines: result.totalLines,

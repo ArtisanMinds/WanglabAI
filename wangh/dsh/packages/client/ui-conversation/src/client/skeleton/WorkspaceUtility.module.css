@@ -1,9 +1,3 @@
-.root {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-}
-
 .button {
   display: grid;
   place-items: center;
@@ -15,6 +9,10 @@
   background: transparent;
   color: var(--dsw-alias-label-secondary);
   cursor: pointer;
+}
+
+.panelIcon {
+  transform: scaleX(-1);
 }
 
 .button:hover {

@@ -18,10 +18,16 @@ import { createChatStore } from '../src/client/stores.ts'
 import { DetailsPanel } from '../src/client/skeleton/DetailsPanel.tsx'
 import { WorkspaceExplorer } from '../src/client/skeleton/WorkspaceExplorer.tsx'
 import { WorkspaceFilePanel } from '../src/client/skeleton/WorkspaceFilePanel.tsx'
+import { pptxPreviewResult, requestPptxPreview } from '../src/client/skeleton/pptx-preview-bridge.ts'
 import type { ChatStoreState } from '../src/client/contract/views.ts'
 import { zh } from '../src/client/locales.ts'
 
-afterEach(cleanup)
+const originalParent = Object.getOwnPropertyDescriptor(window, 'parent')
+afterEach(() => {
+  cleanup()
+  if (originalParent === undefined) delete (window as unknown as { parent?: Window }).parent
+  else Object.defineProperty(window, 'parent', originalParent)
+})
 
 const t = makeTranslate(zh, commonZh)
 const SESSION = 'preview-session' as SessionId
@@ -117,6 +123,103 @@ function conversationSnapshot(): ConversationSnapshot {
 }
 
 describe('WorkspaceFilePanel', () => {
+  it('renders correlated PPTX slides returned by the same-origin Host bridge', async () => {
+    const postMessage = vi.fn()
+    const parent = { postMessage } as unknown as Window
+    Object.defineProperty(window, 'parent', { configurable: true, value: parent })
+    const fs = workspaces({
+      path: '/workspace/slides/demo.pptx',
+      mediaType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      encoding: 'base64',
+      content: 'AQID',
+      size: 3,
+    })
+    render(
+      <WorkspaceFilePanel
+        sessionId={SESSION}
+        cwd="/workspace"
+        path="/workspace/slides/demo.pptx"
+        workspaces={fs}
+        onOpenFile={noopOpenFile}
+        t={t}
+      />,
+    )
+
+    await vi.waitFor(() => { expect(postMessage).toHaveBeenCalledOnce() })
+    const message = postMessage.mock.calls[0]?.[0] as {
+      requestId: string
+      sessionId: string
+      path: string
+      buffer: ArrayBuffer
+    }
+    expect(message).toMatchObject({
+      type: 'wangh:dsh:pptx-preview-request',
+      sessionId: String(SESSION),
+      path: '/workspace/slides/demo.pptx',
+      workspaceRoot: '/workspace',
+    })
+    expect(message.buffer.byteLength).toBe(3)
+    window.dispatchEvent(new MessageEvent('message', {
+      origin: window.location.origin,
+      source: parent,
+      data: {
+        type: 'wangh:dsh:pptx-preview-result',
+        requestId: message.requestId,
+        sessionId: message.sessionId,
+        path: message.path,
+        ok: true,
+        slides: [
+          'data:image/png;base64,c2xpZGUtMQ==',
+          'data:image/png;base64,c2xpZGUtMg==',
+        ],
+        width: 960,
+        height: 540,
+      },
+    }))
+
+    const first = await screen.findByAltText('第 1 页')
+    expect(first.getAttribute('src')).toBe('data:image/png;base64,c2xpZGUtMQ==')
+    fireEvent.click(screen.getByRole('button', { name: '下一页' }))
+    expect((await screen.findByAltText('第 2 页')).getAttribute('src'))
+      .toBe('data:image/png;base64,c2xpZGUtMg==')
+    expect(document.querySelector('[data-pptx-preview]')).not.toBeNull()
+  })
+
+  it('ignores PPTX responses from a stale frame or another file request', () => {
+    const parent = { postMessage: vi.fn() } as unknown as Window
+    Object.defineProperty(window, 'parent', { configurable: true, value: parent })
+    const request = requestPptxPreview({
+      sessionId: String(SESSION),
+      workspaceRoot: '/workspace',
+      path: '/workspace/slides/demo.pptx',
+      content: 'AQID',
+    })
+    const response = {
+      type: 'wangh:dsh:pptx-preview-result',
+      ...request.address,
+      ok: true,
+      slides: ['data:image/png;base64,c2xpZGU='],
+      width: 960,
+      height: 540,
+    }
+    expect(
+      pptxPreviewResult(
+        { origin: window.location.origin, source: {} as Window, data: response },
+        request.address,
+        parent,
+        window.location.origin,
+      ),
+    ).toBeNull()
+    expect(
+      pptxPreviewResult(
+        { origin: window.location.origin, source: parent, data: { ...response, path: '/workspace/other.pptx' } },
+        request.address,
+        parent,
+        window.location.origin,
+      ),
+    ).toBeNull()
+  })
+
   it('opens files inside the resident Workspace drawer', async () => {
     const directories = listing('/workspace')
     directories.entries = [
@@ -165,12 +268,20 @@ describe('WorkspaceFilePanel', () => {
         actions={chat.actions}
         closeDetails={vi.fn()}
         workspaces={fs}
+        useWorkspaceBinding={bindSnapshotSelector(createSnapshotStore({
+          projectId: null,
+          root: '/workspace',
+          locked: false,
+          projects: [],
+        }))}
         t={t}
       />,
     )
 
+    expect(screen.queryByRole('combobox', { name: '选择工作区' })).toBeNull()
     fireEvent.click(await screen.findByRole('button', { name: /main\.ts/ }))
     await vi.waitFor(() => {
+      expect(fs.listDirectory).toHaveBeenCalledWith('/workspace', expect.any(AbortSignal), SESSION)
       expect(fs.readFile).toHaveBeenCalledWith(
         SESSION,
         '/workspace/main.ts',
@@ -200,6 +311,7 @@ describe('WorkspaceFilePanel', () => {
 
     const file = await screen.findByRole('button', { name: /readme\.md/ })
     expect(screen.getByRole('list', { name: '项目文件和文件夹' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'workspace' })).toBeTruthy()
     expect(fs.readFile).not.toHaveBeenCalled()
     expect(fs.listDirectory).toHaveBeenCalledWith('/workspace', expect.any(AbortSignal), SESSION)
     file.click()
@@ -234,6 +346,31 @@ describe('WorkspaceFilePanel', () => {
     expect(screen.getByText('src')).toBeTruthy()
     expect(fs.readFile).toHaveBeenCalledWith(SESSION, '/workspace/src/main.ts', expect.any(AbortSignal))
     expect(fs.listDirectory).toHaveBeenCalledWith('/workspace/src', expect.any(AbortSignal), SESSION)
+  })
+
+  it('renders Markdown files as documents in the right-side viewer', async () => {
+    const fs = workspaces({
+      path: '/workspace/README.md',
+      mediaType: 'text/markdown',
+      encoding: 'utf8',
+      content: '# Release notes\n\n**Ready**',
+      size: 27,
+    })
+    render(
+      <WorkspaceFilePanel
+        sessionId={SESSION}
+        cwd="/workspace"
+        path="/workspace/README.md"
+        workspaces={fs}
+        onOpenFile={noopOpenFile}
+        t={t}
+      />,
+    )
+
+    expect(await screen.findByRole('heading', { name: 'Release notes' })).toBeTruthy()
+    expect(screen.getByText('Ready').tagName).toBe('STRONG')
+    expect(document.querySelector('[data-preview-kind="markdown"]')).not.toBeNull()
+    expect(document.querySelector('[data-markdown-preview]')).not.toBeNull()
   })
 
   it('uses the full-height DSH editor presentation in the Workspace layout', async () => {

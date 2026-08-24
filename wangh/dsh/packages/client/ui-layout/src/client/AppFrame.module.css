@@ -10,10 +10,6 @@
   transition: grid-template-columns var(--ds-transition-duration-slow) var(--ds-ease-in-out);
 }
 
-.frame[data-terminal-open] {
-  grid-template-rows: minmax(0, 1fr) minmax(180px, 34%);
-}
-
 /* Dragging writes widths at pointer cadence; easing them would detach the
    column from the handle. */
 .frame[data-dragging] {
@@ -89,16 +85,30 @@
 .handle {
   grid-row: 1;
   position: absolute;
+  z-index: 2;
+  touch-action: none;
+  /* Rides the same curve as the tracks so the pill stays on the moving
+     border during collapse/expand; paused while dragging (frame rule). */
+  transition:
+    left var(--ds-transition-duration-slow) var(--ds-ease-in-out),
+    top var(--ds-transition-duration-slow) var(--ds-ease-in-out);
+}
+
+.handle[data-axis='x'] {
   top: 0;
   bottom: 0;
   width: 8px;
   margin-left: -4px;
   cursor: col-resize;
-  z-index: 2;
-  touch-action: none;
-  /* Rides the same curve as the tracks so the pill stays on the moving
-     border during collapse/expand; paused while dragging (frame rule). */
-  transition: left var(--ds-transition-duration-slow) var(--ds-ease-in-out);
+}
+
+.handle[data-axis='y'] {
+  left: 0;
+  right: 0;
+  height: 8px;
+  margin-top: -4px;
+  cursor: row-resize;
+  z-index: 4;
 }
 
 .frame[data-dragging] .handle {
@@ -129,6 +139,25 @@
   transition:
     opacity var(--ds-transition-duration-slow) var(--ds-ease-in-out),
     background var(--ds-transition-duration-slow) var(--ds-ease-in-out);
+}
+
+.handle[data-side='terminal']::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 40px;
+  height: 3px;
+  border-radius: 2px;
+  transform: translate(-50%, -50%);
+  background: var(--dsw-alias-border-l3);
+  opacity: 0;
+  transition: opacity var(--ds-transition-duration-slow) var(--ds-ease-in-out);
+}
+
+.handle[data-side='terminal']:hover::after,
+.handle[data-side='terminal'][data-dragging='true']::after {
+  opacity: 1;
 }
 
 .detailsCol:hover ~ .handle[data-side='details']::after,

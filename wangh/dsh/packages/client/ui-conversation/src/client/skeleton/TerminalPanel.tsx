@@ -4,18 +4,26 @@ import { FitAddon } from '@xterm/addon-fit'
 import { WebLinksAddon } from '@xterm/addon-web-links'
 import '@xterm/xterm/css/xterm.css'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
-import type { TerminalDockInjected } from '../contract/slots.ts'
+import type { TerminalDockInjected, TerminalSlot } from '../contract/slots.ts'
 import css from './TerminalPanel.module.css'
 
 type TerminalPanelProps = Pick<
   TerminalDockInjected,
   'createTerminal' | 'connectTerminal' | 'closeTerminal'
-> & { t: TranslateNS<'conversation'> }
+> & {
+  id: string
+  slot: TerminalSlot
+  active: boolean
+  t: TranslateNS<'conversation'>
+}
 
 export function TerminalPanel({
-  createTerminal, connectTerminal, closeTerminal, t,
+  id, slot, active, createTerminal, connectTerminal, closeTerminal, t,
 }: TerminalPanelProps) {
   const host = useRef<HTMLDivElement>(null)
+  const activeRef = useRef(active)
+  activeRef.current = active
+  const activate = useRef<() => void>(() => {})
   const [attempt, setAttempt] = useState(0)
   const [phase, setPhase] = useState<'connecting' | 'ready' | 'error'>('connecting')
   const [error, setError] = useState('')
@@ -55,6 +63,7 @@ export function TerminalPanel({
     terminal.open(element)
 
     const sendSize = (): void => {
+      if (!activeRef.current) return
       try {
         fit.fit()
       } catch {
@@ -63,6 +72,10 @@ export function TerminalPanel({
       if (socket?.readyState === WebSocket.OPEN) {
         socket.send(JSON.stringify({ type: 'resize', cols: terminal.cols, rows: terminal.rows }))
       }
+    }
+    activate.current = () => {
+      sendSize()
+      terminal.focus()
     }
     const observer = typeof ResizeObserver === 'undefined'
       ? undefined
@@ -80,7 +93,7 @@ export function TerminalPanel({
 
     setPhase('connecting')
     setError('')
-    void createTerminal().then((lease) => {
+    void createTerminal(slot).then((lease) => {
       if (disposed) {
         closeTerminal(lease.closePath)
         return
@@ -91,14 +104,15 @@ export function TerminalPanel({
       socket.onopen = () => {
         if (disposed) return
         setPhase('ready')
-        sendSize()
-        terminal.focus()
       }
       socket.onmessage = (event) => {
+        if (disposed) return
         if (typeof event.data === 'string') terminal.write(event.data)
         else if (event.data instanceof ArrayBuffer) terminal.write(new Uint8Array(event.data))
         else if (event.data instanceof Blob) {
-          void event.data.arrayBuffer().then((value) => { terminal.write(new Uint8Array(value)) })
+          void event.data.arrayBuffer().then((value) => {
+            if (!disposed) terminal.write(new Uint8Array(value))
+          })
         }
       }
       socket.onerror = () => {
@@ -119,6 +133,7 @@ export function TerminalPanel({
 
     return () => {
       disposed = true
+      activate.current = () => {}
       observer?.disconnect()
       data.dispose()
       binary.dispose()
@@ -126,10 +141,22 @@ export function TerminalPanel({
       if (closePath !== undefined) closeTerminal(closePath)
       terminal.dispose()
     }
-  }, [attempt, closeTerminal, connectTerminal, createTerminal, t])
+  }, [attempt, closeTerminal, connectTerminal, createTerminal, slot, t])
+
+  useEffect(() => {
+    if (active && phase === 'ready') activate.current()
+  }, [active, phase])
 
   return (
-    <div className={css.root} data-interactive-terminal="" data-phase={phase}>
+    <div
+      id={id}
+      className={css.root}
+      role="tabpanel"
+      hidden={!active}
+      data-interactive-terminal=""
+      data-terminal-slot={slot}
+      data-phase={phase}
+    >
       <div ref={host} className={css.host} />
       {phase === 'connecting' && <div className={css.status}>{t('terminal.connecting')}</div>}
       {phase === 'error' && (

@@ -86,10 +86,12 @@ describe('web e2e: navigation & panes over a rich seeded session', () => {
 
   beforeAll(async () => {
     scaffold = await launchWebScaffold({})
-    // The workspace-aware flow runs sessions in <workspaceCwd>/workspace;
-    // the read targets must live in that session cwd (pre-creation is safe
-    // because the picker adopts an existing directory by path).
-    const sessionCwd = join(scaffold.workspaceCwd, 'workspace')
+    // Record mode creates the live session through the Workspace picker.
+    // Replay seeds normalize the recorded cwd to the scaffold root, so stage
+    // the same read targets in the cwd that each lane actually publishes.
+    const sessionCwd = MODE === 'record'
+      ? join(scaffold.workspaceCwd, 'workspace')
+      : scaffold.workspaceCwd
     await mkdir(sessionCwd, { recursive: true })
     await writeFile(join(sessionCwd, 'nav-a.md'), '# alpha nav\n')
     await writeFile(join(sessionCwd, 'nav-b.md'), '# beta nav\n')
@@ -292,19 +294,22 @@ describe('web e2e: navigation & panes over a rich seeded session', () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-navigation-export'))
     await ensureSeedOpen(page)
     const exportButton = page.getByRole('button', { name: 'Session log' })
-    const filesButton = page.getByRole('button', { name: 'Open workspace panel' })
-    const terminalButton = page.getByRole('button', { name: 'Open terminal' })
+    const toolsButton = page.getByRole('button', { name: 'Open tools' })
     expect(await exportButton.isDisabled()).toBe(false)
     const header = exportButton.locator('xpath=ancestor::header[1]')
-    const [buttonBox, filesBox, terminalBox, headerBox] = await Promise.all([
-      exportButton.boundingBox(), filesButton.boundingBox(), terminalButton.boundingBox(), header.boundingBox(),
+    const [buttonBox, toolsBox, headerBox] = await Promise.all([
+      exportButton.boundingBox(), toolsButton.boundingBox(), header.boundingBox(),
     ])
-    if (buttonBox === null || filesBox === null || terminalBox === null || headerBox === null) {
+    if (buttonBox === null || toolsBox === null || headerBox === null) {
       throw new Error('Session Header export geometry is unavailable')
     }
-    expect(buttonBox.x + buttonBox.width).toBeLessThanOrEqual(filesBox.x)
-    expect(filesBox.x + filesBox.width).toBeLessThanOrEqual(terminalBox.x)
-    expect(headerBox.x + headerBox.width - (terminalBox.x + terminalBox.width)).toBeLessThanOrEqual(32)
+    expect(buttonBox.x + buttonBox.width).toBeLessThanOrEqual(toolsBox.x)
+    expect(headerBox.x + headerBox.width - (toolsBox.x + toolsBox.width)).toBeLessThanOrEqual(32)
+    await toolsButton.click()
+    const toolsMenu = page.getByRole('menu')
+    await expect.poll(() => toolsMenu.getByRole('menuitem').allTextContents(), { timeout: 5_000 })
+      .toEqual(['Files', 'Terminal'])
+    await page.keyboard.press('Escape')
     const responsePromise = page.waitForResponse(response =>
       response.request().method() === 'HEAD'
       && new URL(response.url()).pathname === '/api/session.export', { timeout: 30_000 })
@@ -401,7 +406,7 @@ describe('web e2e: navigation & panes over a rich seeded session', () => {
     await expect.poll(() => page.locator('tr[data-timeline-focus]').count(), { timeout: 10_000 }).toBe(0)
   }, 60_000)
 
-  it.skipIf(MODE === 'record')('keeps bash inline and opens file paths in the workspace panel', async () => {
+  it.skipIf(MODE === 'record')('keeps bash inline and opens file paths in the Files panel', async () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-navigation-details'))
     await ensureSeedOpen(page)
     const bashRow = page.locator('[data-sample="bash"]').first()
@@ -418,7 +423,8 @@ describe('web e2e: navigation & panes over a rich seeded session', () => {
     await expect.poll(() => frame.getAttribute('data-details-collapsed'), { timeout: 5_000 }).toBe('true')
     // Read summaries open the session-scoped file browser and preview. They
     // never hand a server path to the browser host's native application.
-    const fileLink = page.locator('[data-variant="read"] button').first()
+    const navBRow = page.locator('[data-variant="read"]').filter({ hasText: 'nav-b.md' }).first()
+    const fileLink = navBRow.getByRole('button', { name: 'nav-b.md', exact: true })
     await fileLink.waitFor({ timeout: 10_000 })
     const [directoryResponse, fileResponse] = await Promise.all([
       page.waitForResponse(response => new URL(response.url()).pathname === '/api/host.listDirectory'),
@@ -428,8 +434,16 @@ describe('web e2e: navigation & panes over a rich seeded session', () => {
     expect(directoryResponse.status()).toBe(200)
     expect(fileResponse.status()).toBe(200)
     await expect.poll(() => frame.getAttribute('data-details-collapsed'), { timeout: 5_000 }).toBeNull()
-    await page.getByRole('complementary', { name: 'Project explorer' }).waitFor({ timeout: 10_000 })
-    await page.getByText('nav-a.md', { exact: true }).last().waitFor({ timeout: 10_000 })
+    const explorer = page.getByRole('complementary', { name: 'Project explorer' })
+    await explorer.waitFor({ timeout: 10_000 })
+    const navA = explorer.getByRole('button', { name: /^nav-a\.md(?:,|$)/ })
+    await navA.waitFor({ timeout: 10_000 })
+    const navAResponse = page.waitForResponse(
+      response => new URL(response.url()).pathname === '/api/host.readFile',
+    )
+    await navA.click()
+    expect((await navAResponse).status()).toBe(200)
+    await page.getByRole('heading', { name: 'alpha nav', exact: true }).waitFor({ timeout: 10_000 })
   }, 60_000)
 
   it.skipIf(MODE === 'record')('renders the bash row as a terminal card in the real browser', async () => {

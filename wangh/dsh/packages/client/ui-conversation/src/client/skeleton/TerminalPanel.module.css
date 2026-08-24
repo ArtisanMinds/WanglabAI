@@ -8,6 +8,10 @@
   background: var(--dsw-alias-bg-layer-1);
 }
 
+.root[hidden] {
+  display: none;
+}
+
 .host {
   position: absolute;
   inset: 0;

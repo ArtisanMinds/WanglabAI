@@ -11,6 +11,7 @@ import {
   IconFolderClose16,
   IconFullscreenOutline16,
   IconPlusOutline16,
+  MarkdownText,
   ReadBlock,
   Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
@@ -21,6 +22,7 @@ import type {
 } from '@deepseek-ai/dsh-client-runtime/client'
 import type { ReadBlockLabels } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import { pptxPreviewResult, requestPptxPreview } from './pptx-preview-bridge.ts'
 import css from './WorkspaceFilePanel.module.css'
 
 interface WorkspaceFilePanelProps {
@@ -88,6 +90,8 @@ const LANGUAGES: Record<string, string> = {
 }
 
 const IMAGE_EXTENSIONS = new Set(['avif', 'bmp', 'gif', 'ico', 'jpeg', 'jpg', 'png', 'svg', 'webp'])
+const MARKDOWN_EXTENSIONS = new Set(['md', 'markdown', 'mdown', 'mkd', 'rst'])
+const PPTX_MEDIA_TYPE = 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
 
 const MEDIA_TYPE_BY_EXTENSION: Record<string, string> = {
   avif: 'image/avif',
@@ -97,6 +101,7 @@ const MEDIA_TYPE_BY_EXTENSION: Record<string, string> = {
   jpeg: 'image/jpeg',
   jpg: 'image/jpeg',
   pdf: 'application/pdf',
+  pptx: PPTX_MEDIA_TYPE,
   png: 'image/png',
   svg: 'image/svg+xml',
   webp: 'image/webp',
@@ -249,8 +254,10 @@ function fileIcon(path: string) {
 
 function fileKindLabel(path: string, mediaType: string, t: TranslateNS<'conversation'>): string {
   if (mediaType === 'application/pdf' || extension(path) === 'pdf') return t('file.pdf')
+  if (mediaType === PPTX_MEDIA_TYPE || extension(path) === 'pptx') return t('file.presentation')
   if (mediaType.startsWith('image/') || IMAGE_EXTENSIONS.has(extension(path)))
     return t('file.image')
+  if (MARKDOWN_EXTENSIONS.has(extension(path))) return t('file.markdown')
   if (languageFor(path) !== undefined || mediaType.startsWith('text/')) return t('file.code')
   return t('file.binary')
 }
@@ -316,6 +323,153 @@ function PdfPreview({
         </div>
       </div>
       <iframe className={css.document} title={title} src={source} referrerPolicy="no-referrer" />
+    </div>
+  )
+}
+
+type PptxPreviewState =
+  | { phase: 'loading' }
+  | { phase: 'error' }
+  | { phase: 'ready'; slides: string[]; width: number; height: number }
+
+function PptxPreview({
+  sessionId,
+  workspaceRoot,
+  view,
+  title,
+  t,
+}: {
+  sessionId: string
+  workspaceRoot: string | undefined
+  view: WorkspaceFileView
+  title: string
+  t: TranslateNS<'conversation'>
+}) {
+  const root = useRef<HTMLDivElement>(null)
+  const downloadUrl = useBinaryUrl(view)
+  const [state, setState] = useState<PptxPreviewState>({ phase: 'loading' })
+  const [slide, setSlide] = useState(0)
+
+  useEffect(() => {
+    setState({ phase: 'loading' })
+    setSlide(0)
+    if (workspaceRoot === undefined || view.encoding !== 'base64') {
+      setState({ phase: 'error' })
+      return
+    }
+    let disposed = false
+    let timeout: ReturnType<typeof setTimeout> | undefined
+    try {
+      const request = requestPptxPreview({
+        sessionId,
+        workspaceRoot,
+        path: view.path,
+        content: view.content,
+      })
+      const onMessage = (event: MessageEvent) => {
+        const result = pptxPreviewResult(
+          event,
+          request.address,
+          request.parent,
+          request.origin,
+        )
+        if (result === null || disposed) return
+        if (timeout !== undefined) clearTimeout(timeout)
+        window.removeEventListener('message', onMessage)
+        setState(result.ok
+          ? { phase: 'ready', slides: result.slides, width: result.width, height: result.height }
+          : { phase: 'error' })
+      }
+      window.addEventListener('message', onMessage)
+      timeout = setTimeout(() => {
+        if (!disposed) setState({ phase: 'error' })
+        window.removeEventListener('message', onMessage)
+      }, 60_000)
+      return () => {
+        disposed = true
+        if (timeout !== undefined) clearTimeout(timeout)
+        window.removeEventListener('message', onMessage)
+      }
+    } catch {
+      setState({ phase: 'error' })
+    }
+  }, [sessionId, view.content, view.encoding, view.path, workspaceRoot])
+
+  return (
+    <div className={css.presentation} ref={root} data-pptx-preview="">
+      <div className={css.pdfToolbar}>
+        <span className={css.pdfKind}>{t('file.presentation')}</span>
+        <span className={css.pdfTitle} title={title}>
+          {title.split(/[\\/]/).at(-1) ?? title}
+        </span>
+        <div className={css.pdfActions}>
+          <Tooltip label={t('file.fullscreen')} side="bottom" delayMs={400}>
+            <button
+              type="button"
+              className={css.iconButton}
+              aria-label={t('file.fullscreen')}
+              onClick={() => {
+                const element = root.current
+                if (element !== null && typeof element.requestFullscreen === 'function') {
+                  void element.requestFullscreen()
+                }
+              }}
+            >
+              <IconFullscreenOutline16 />
+            </button>
+          </Tooltip>
+          <Tooltip label={t('file.download')} side="bottom" delayMs={400}>
+            <a
+              className={css.iconButton}
+              aria-label={t('file.download')}
+              href={downloadUrl}
+              download={title.split(/[\\/]/).at(-1) ?? 'presentation.pptx'}
+            >
+              <IconDownloadOutline16 />
+            </a>
+          </Tooltip>
+        </div>
+      </div>
+      {state.phase === 'loading' && <div className={css.status}>{t('file.presentationLoading')}</div>}
+      {state.phase === 'error' && (
+        <div className={css.presentationError} role="alert">{t('file.presentationError')}</div>
+      )}
+      {state.phase === 'ready' && (
+        <div className={css.presentationBody}>
+          <div
+            className={css.slideStage}
+            style={{ aspectRatio: `${String(state.width)} / ${String(state.height)}` }}
+          >
+            <img
+              className={css.slide}
+              src={state.slides[slide]}
+              alt={t('file.slideAlt', { n: slide + 1 })}
+              draggable={false}
+            />
+          </div>
+          <div className={css.slideNavigation}>
+            <button
+              type="button"
+              className={css.iconButton}
+              aria-label={t('file.previousSlide')}
+              disabled={slide === 0}
+              onClick={() => { setSlide(current => Math.max(0, current - 1)) }}
+            >
+              <IconChevronLeftOutline14 />
+            </button>
+            <span>{t('file.slideCount', { current: slide + 1, total: state.slides.length })}</span>
+            <button
+              type="button"
+              className={css.iconButton}
+              aria-label={t('file.nextSlide')}
+              disabled={slide === state.slides.length - 1}
+              onClick={() => { setSlide(current => Math.min(state.slides.length - 1, current + 1)) }}
+            >
+              <IconChevronRightOutline14 />
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   )
 }
@@ -505,15 +659,39 @@ export function WorkspaceFilePanel({
   const isImage =
     path !== undefined && view?.encoding === 'base64' &&
     (mediaType.startsWith('image/') || IMAGE_EXTENSIONS.has(extension(path)))
+  const isPptx =
+    path !== undefined && view?.encoding === 'base64' &&
+    (mediaType === PPTX_MEDIA_TYPE || extension(path) === 'pptx')
+  const isMarkdown =
+    path !== undefined && view?.encoding === 'utf8' && MARKDOWN_EXTENSIONS.has(extension(path))
   const textWindow = useMemo(
     () => view?.encoding === 'utf8'
       ? linesOf(view.content, TEXT_PREVIEW_MAX_LINES, TEXT_PREVIEW_MAX_CHARS)
       : { lines: [], total: 0, truncated: false },
     [view],
   )
+  const markdownText = useMemo(() => {
+    if (view?.encoding !== 'utf8') return ''
+    return textWindow.truncated
+      ? textWindow.lines.map(line => line.text).join('\n')
+      : view.content
+  }, [textWindow, view])
+  const markdownCodeLabels = useMemo(
+    () => ({ copyLabel: t('copy'), copiedLabel: t('copied') }),
+    [t],
+  )
   const title = view === null ? (path === undefined ? directory : path) : view.path
   const displayTitle = relativePath(cwd, title)
   const rootMode = path === undefined
+  const previewKind = isPdf
+    ? 'pdf'
+    : isImage
+      ? 'image'
+      : isPptx
+        ? 'presentation'
+        : isMarkdown
+          ? 'markdown'
+          : view?.encoding === 'utf8' ? 'code' : 'binary'
 
   const browser = (
     <aside className={css.browser} aria-label={t('file.explorer')}>
@@ -597,7 +775,7 @@ export function WorkspaceFilePanel({
                   openDirectory(crumb.path)
                 }}
               >
-                {crumb.path === listing.home && rootLabel?.trim() !== '' ? rootLabel : crumb.name}
+                {crumb.path === listing.home && rootLabel?.trim() ? rootLabel : crumb.name}
               </button>
             ))}
         </nav>
@@ -695,11 +873,16 @@ export function WorkspaceFilePanel({
       <div
         className={css.preview}
         data-workspace-root={rootMode || undefined}
-        data-preview-kind={isPdf ? 'pdf' : isImage ? 'image' : view?.encoding === 'utf8' ? 'code' : 'binary'}
+        data-preview-kind={previewKind}
       >
         {loading && <div className={css.status}>{t('file.loading')}</div>}
         {!loading && error !== null && <div className={css.error}>{error}</div>}
-        {!loading && error === null && view !== null && view.encoding === 'utf8' && (
+        {!loading && error === null && view !== null && view.encoding === 'utf8' && isMarkdown && (
+          <div className={css.markdownPreview} data-markdown-preview="">
+            <MarkdownText text={markdownText} codeLabels={markdownCodeLabels} />
+          </div>
+        )}
+        {!loading && error === null && view !== null && view.encoding === 'utf8' && !isMarkdown && (
           <ReadBlock
             label={displayTitle}
             lines={textWindow.lines}
@@ -720,12 +903,22 @@ export function WorkspaceFilePanel({
         {!loading && error === null && view !== null && isImage && (
           <img className={css.image} src={dataUrl(view)} alt={displayTitle} />
         )}
+        {!loading && error === null && view !== null && isPptx && (
+          <PptxPreview
+            sessionId={sessionId}
+            workspaceRoot={cwd}
+            view={view}
+            title={displayTitle}
+            t={t}
+          />
+        )}
         {!loading &&
           error === null &&
           view !== null &&
           view.encoding === 'base64' &&
           !isPdf &&
-          !isImage && (
+          !isImage &&
+          !isPptx && (
           <div className={css.binary}>
             <div className={css.binaryTitle}>{fileKindLabel(displayTitle, mediaType, t)}</div>
             <div className={css.binaryMime}>{mediaType}</div>

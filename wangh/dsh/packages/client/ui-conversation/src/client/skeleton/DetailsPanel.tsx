@@ -13,19 +13,13 @@ import type { ConversationSnapshot, RunningToolCall, ToolCallBlock, ToolResultNo
 import type { DetailsSlotProps, WorkspaceBindingState } from '../contract/slots.ts'
 import { findToolCall } from '../chat/tool-node-reader.ts'
 import { WorkspaceFilePanel } from './WorkspaceFilePanel.tsx'
-import { WorkspaceBinding } from './WorkspaceBinding.tsx'
 import css from './DetailsPanel.module.css'
 
 /** Full props composed by reference from the contract (automatic shares & injected share). */
-type HostDetailsKeys =
-  | 'useWorkspaceBinding'
-  | 'bindWorkspace'
+type HostDetailsKeys = 'useWorkspaceBinding'
 export type DetailsPanelProps = Omit<DetailsSlotProps, HostDetailsKeys>
   & Partial<Pick<DetailsSlotProps, HostDetailsKeys>>
 
-const unavailableWorkspace = (): Promise<WorkspaceBindingState> => Promise.reject(
-  new Error('WangH workspace binding is unavailable'),
-)
 const unavailableWorkspaceBinding = <T,>(
   selector: (state: WorkspaceBindingState | null) => T,
 ): T => selector(null)
@@ -78,7 +72,6 @@ function rawResultText(block: ToolCallBlock): string {
 export function DetailsPanel({
   useSession, useSessions, sessionId, useStore, actions, renderSlot, closeDetails, workspaces,
   useWorkspaceBinding = unavailableWorkspaceBinding,
-  bindWorkspace = unavailableWorkspace,
   t,
 }: DetailsPanelProps) {
   const selection = useStore(s => s.selection)
@@ -100,25 +93,18 @@ export function DetailsPanel({
     if (detailsMode === 'workspace') {
       const workspaceCwd = liveWorkspaceBinding?.root ?? sessionCwd
       return (
-        <>
-          <WorkspaceBinding
-            workspaceBinding={liveWorkspaceBinding}
-            bindWorkspace={bindWorkspace}
-            t={t}
-          />
-          <WorkspaceFilePanel
-            sessionId={sessionId}
-            cwd={workspaceCwd}
-            rootLabel={liveWorkspaceBinding?.label ?? t('workspace.conversation')}
-            {...(file === null ? {} : { path: file.path })}
-            {...(workspaceDirectory === null ? {} : { initialDirectory: workspaceDirectory })}
-            workspaces={workspaces}
-            onOpenFile={(path) => { actions.setFile({ path }) }}
-            onDirectoryChange={(path) => { actions.setWorkspaceDirectory(path) }}
-            layout="workspace"
-            t={t}
-          />
-        </>
+        <WorkspaceFilePanel
+          sessionId={sessionId}
+          cwd={workspaceCwd}
+          rootLabel={liveWorkspaceBinding?.label ?? t('workspace.conversation')}
+          {...(file === null ? {} : { path: file.path })}
+          {...(workspaceDirectory === null ? {} : { initialDirectory: workspaceDirectory })}
+          workspaces={workspaces}
+          onOpenFile={(path) => { actions.setFile({ path }) }}
+          onDirectoryChange={(path) => { actions.setWorkspaceDirectory(path) }}
+          layout="workspace"
+          t={t}
+        />
       )
     }
     if (file !== null) {
@@ -174,7 +160,7 @@ export function DetailsPanel({
       <div className={css.header}>
         <div className={css.title}>
           {detailsMode === 'workspace'
-            ? t('workspace.title')
+            ? t('tools.files')
             : file === null
               ? material?.name ?? selection?.toolName ?? t('details.title')
               : file.path}

@@ -11,11 +11,19 @@ import { AppWebEntry } from '../src/boot.ts'
 const MODULES_ID = '@deepseek-ai/dsh-client-modules'
 const win = globalThis as DshWindow
 const moduleFace = modulesClient as unknown as Record<string, unknown>
+const embedded = globalThis as typeof globalThis & {
+  __DSH_EMBEDDED__?: unknown
+  __DSH_SESSION_ID__?: unknown
+  __DSH_WORKSPACE_ROOT__?: unknown
+}
 
 afterEach(() => {
   vi.restoreAllMocks()
   delete win.__DSH_BOOT__
   delete win.__ModuleLoader__
+  delete embedded.__DSH_EMBEDDED__
+  delete embedded.__DSH_SESSION_ID__
+  delete embedded.__DSH_WORKSPACE_ROOT__
   document.body.innerHTML = ''
 })
 
@@ -85,6 +93,10 @@ describe('plugin activation', () => {
     const container = document.createElement('div')
     document.body.append(container)
     const target = installFacade()
+    embedded.__DSH_EMBEDDED__ = true
+    embedded.__DSH_SESSION_ID__ = 'session-a'
+    embedded.__DSH_WORKSPACE_ROOT__ = '/workspace/project-a'
+    const postMessage = vi.spyOn(window, 'postMessage').mockImplementation(() => {})
     const entries: WebBootEntry[] = [
       { id: 'consumer', url: '/consumer.js', rev: '1' },
       { id: MODULES_ID, url: '/modules.js', rev: '1' },
@@ -130,6 +142,11 @@ describe('plugin activation', () => {
     expect(target.mode).toBe('live')
     expect(events).toEqual(['consumer', 'mount'])
     expect(container.textContent).toBe('mounted')
+    expect(postMessage).toHaveBeenCalledWith({
+      type: 'wangh:dsh:ready',
+      sessionId: 'session-a',
+      workspaceRoot: '/workspace/project-a',
+    }, window.location.origin)
     await entry.dispose()
   })
 })

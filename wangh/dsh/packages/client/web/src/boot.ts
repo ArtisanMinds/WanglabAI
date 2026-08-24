@@ -18,6 +18,8 @@ import './base.css'
 interface EmbeddedGlobals {
   __DSH_EMBEDDED__?: unknown
   __DSH_PARENT_ORIGIN__?: unknown
+  __DSH_SESSION_ID__?: unknown
+  __DSH_WORKSPACE_ROOT__?: unknown
 }
 
 /** Tell the same-origin WangH frame that the dynamic renderer is mounted. */
@@ -36,7 +38,13 @@ function notifyEmbeddedReady(): void {
       // A malformed referrer falls back to the current same-origin proxy.
     }
   }
-  window.parent.postMessage({ type: 'wangh:dsh:ready' }, parentOrigin)
+  const sessionId = globals.__DSH_SESSION_ID__
+  const workspaceRoot = globals.__DSH_WORKSPACE_ROOT__
+  window.parent.postMessage({
+    type: 'wangh:dsh:ready',
+    ...(typeof sessionId === 'string' && sessionId.trim() !== '' ? { sessionId } : {}),
+    ...(typeof workspaceRoot === 'string' && workspaceRoot.trim() !== '' ? { workspaceRoot } : {}),
+  }, parentOrigin)
 }
 
 /** Module transport hook replaced by jsdom tests. */

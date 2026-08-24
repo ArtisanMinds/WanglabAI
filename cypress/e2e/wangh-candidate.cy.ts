@@ -15,12 +15,15 @@ function signInThroughBrowser() {
 		throw new Error('Set WANGH_E2E_EMAIL and WANGH_E2E_PASSWORD for the candidate browser E2E');
 	}
 
-	cy.visit('/auth');
-	cy.window().then((win) => win.localStorage.setItem('version', '0.6.0-rc.10'));
-	cy.get('#email').should('be.visible').type(email);
-	cy.get('#password').should('be.visible').type(password, { log: false });
-	cy.get('#auth-container form button[type="submit"]').click();
-	cy.location('pathname', { timeout: 30000 }).should('not.eq', '/auth');
+	cy.session(['wangh-candidate', email], () => {
+		cy.visit('/auth');
+		cy.window().then((win) => win.localStorage.setItem('version', '0.6.0-rc.12'));
+		cy.get('#email').should('be.visible').type(email);
+		cy.get('#password').should('be.visible').type(password, { log: false });
+		cy.get('#auth-container form button[type="submit"]').click();
+		cy.location('pathname', { timeout: 30000 }).should('not.eq', '/auth');
+	});
+	cy.visit('/');
 	// The route assertion above is the synchronization point.  Close the
 	// optional changelog only when it is already present; avoid a fixed sleep
 	// that makes the suite slower and still does not guarantee readiness.
@@ -159,7 +162,7 @@ describe('WangH candidate product surface', () => {
 		candidateChats().then((before) => {
 			const beforeIds = new Set(before.map((chat) => chat.id));
 			cy.intercept('POST', '**/api/session.prompt').as('dshPrompt');
-			cy.visit('/');
+			cy.visit('/?model=ChatGPT%205.5');
 			dshBody().find('[data-composer-card]').should('be.visible');
 			dshBody()
 				.find('textarea[data-phase]')
@@ -195,27 +198,30 @@ describe('WangH candidate product surface', () => {
 		signInThroughBrowser();
 		candidateChats().then((before) => {
 			const beforeIds = new Set(before.map((chat) => chat.id));
-			cy.intercept('GET', '**/_wangh/workspace').as('workspaceMaterialize');
 			cy.intercept('POST', '**/api/host.listDirectory').as('dshDirectory');
 			cy.intercept('POST', '**/_wangh/terminal').as('dshTerminalCreate');
-			cy.intercept('DELETE', '**/_wangh/terminal?lease=*').as('dshTerminalClose');
+			cy.intercept('DELETE', '**/_wangh/terminal?slot=*&lease=*').as('dshTerminalClose');
 			cy.visit('/');
 			dshBody()
 				.find('button[aria-label]')
 				.filter((_, element) =>
-					/Open files panel|Open workspace panel|打开文件面板|打开工作区面板/i.test(
-						element.getAttribute('aria-label') ?? ''
-					)
+					/^(Open tools|打开工具)$/i.test(element.getAttribute('aria-label') ?? '')
 				)
 				.should('be.visible')
 				.click();
-			cy.wait('@workspaceMaterialize', { timeout: 60000 }).then(({ response }) => {
+			dshBody()
+				.find('[role="menuitem"]')
+				.filter((_, element) => /^(Files|文件)$/i.test(element.textContent?.trim() ?? ''))
+				.should('be.visible')
+				.click();
+			cy.wait('@dshDirectory', { timeout: 60000 }).then(({ response }) => {
 				expect(response?.statusCode).to.equal(200);
-				const root = response?.body?.root;
-				expect(root, 'conversation workspace root').to.be.a('string').and.not.be.empty;
+				const root = response?.body?.result?.value?.path;
+				if (typeof root !== 'string' || root === '') {
+					throw new Error('Conversation workspace root is unavailable');
+				}
 				cy.wrap(root, { log: false }).as('conversationWorkspaceRoot');
 			});
-			cy.wait('@dshDirectory', { timeout: 60000 }).its('response.statusCode').should('eq', 200);
 			cy.location('pathname').should('eq', '/');
 			dshBody()
 				.find('[data-mode="workspace"] [data-workspace-file-panel]')
@@ -226,8 +232,8 @@ describe('WangH candidate product surface', () => {
 				.should(($frame) => {
 					const frameRect = $frame[0]!.getBoundingClientRect();
 					const panel = $frame.find('[data-mode="workspace"]')[0];
-					expect(panel, 'workspace details panel').to.exist;
-					const panelRect = panel!.getBoundingClientRect();
+					if (!panel) throw new Error('Workspace details panel is unavailable');
+					const panelRect = panel.getBoundingClientRect();
 					expect(panelRect.width, 'workspace panel width').to.be.greaterThan(0);
 					expect(panelRect.height, 'workspace panel height').to.be.greaterThan(0);
 					expect(panelRect.left, 'workspace panel left edge').to.be.at.least(frameRect.left);
@@ -238,13 +244,21 @@ describe('WangH candidate product surface', () => {
 			dshBody()
 				.find('button[aria-label]')
 				.filter((_, element) =>
-					/Open terminal|打开终端/i.test(element.getAttribute('aria-label') ?? '')
+					/^(Open tools|打开工具)$/i.test(element.getAttribute('aria-label') ?? '')
 				)
 				.should('be.visible')
 				.click();
-			cy.wait('@dshTerminalCreate', { timeout: 120000 })
-				.its('response.statusCode')
-				.should('eq', 200);
+			dshBody()
+				.find('[role="menuitem"]')
+				.filter((_, element) => /^(Terminal|终端)$/i.test(element.textContent?.trim() ?? ''))
+				.should('be.visible')
+				.click();
+			cy.wait('@dshTerminalCreate', { timeout: 120000 }).then(({ request, response }) => {
+				expect(request.body).to.deep.equal({ slot: 0 });
+				expect(response?.statusCode).to.equal(200);
+				expect(response?.body?.wsPath).to.include('?slot=0&lease=');
+				expect(response?.body?.closePath).to.include('?slot=0&lease=');
+			});
 			dshBody()
 				.find('[data-interactive-terminal][data-phase="ready"]', { timeout: 120000 })
 				.should(($terminal) => {
@@ -275,13 +289,74 @@ describe('WangH candidate product surface', () => {
 			dshBody().find('[data-mode="workspace"] [data-workspace-file-panel]').should('be.visible');
 			dshBody().find('[data-shell-bottom] [data-terminal-dock]').should('be.visible');
 			cy.get('@dshTerminalClose.all').should('have.length', 0);
+
+			// A second tab is a second PTY in the same executor, addressed only by
+			// the bounded slot number. Switching tabs keeps both PTYs mounted.
 			dshBody()
 				.find('button[aria-label]')
 				.filter((_, element) =>
-					/Close terminal|关闭终端/i.test(element.getAttribute('aria-label') ?? '')
+					/^(New terminal|新建终端)$/i.test(element.getAttribute('aria-label') ?? '')
+				)
+				.should('be.visible')
+				.click();
+			cy.wait('@dshTerminalCreate', { timeout: 120000 }).then(({ request, response }) => {
+				expect(request.body).to.deep.equal({ slot: 1 });
+				expect(response?.statusCode).to.equal(200);
+				expect(response?.body?.wsPath).to.include('?slot=1&lease=');
+				expect(response?.body?.closePath).to.include('?slot=1&lease=');
+			});
+			dshBody()
+				.find('[data-interactive-terminal][data-terminal-slot="1"][data-phase="ready"]', {
+					timeout: 120000
+				})
+				.should('be.visible');
+			dshBody()
+				.find('[role="tab"]')
+				.filter((_, element) => /^(Terminal 1|终端 1)$/i.test(element.textContent?.trim() ?? ''))
+				.click();
+			dshBody().find('[data-interactive-terminal][data-terminal-slot="0"]').should('be.visible');
+			dshBody()
+				.find('[data-interactive-terminal][data-terminal-slot="1"]')
+				.should('not.be.visible');
+			dshBody()
+				.find('[role="tab"]')
+				.filter((_, element) => /^(Terminal 2|终端 2)$/i.test(element.textContent?.trim() ?? ''))
+				.click();
+			dshBody().find('[data-interactive-terminal][data-terminal-slot="1"]').should('be.visible');
+			dshBody()
+				.find('button[aria-label]')
+				.filter((_, element) =>
+					/^(Close terminal 2|关闭终端 2)$/i.test(element.getAttribute('aria-label') ?? '')
 				)
 				.click();
-			cy.wait('@dshTerminalClose', { timeout: 60000 }).its('response.statusCode').should('eq', 204);
+			cy.wait('@dshTerminalClose', { timeout: 60000 }).then(({ request, response }) => {
+				const url = new URL(request.url);
+				expect(url.searchParams.get('slot')).to.equal('1');
+				const lease = url.searchParams.get('lease');
+				expect(lease).to.be.a('string');
+				expect(lease).not.to.equal('');
+				expect(response?.statusCode).to.equal(204);
+			});
+			dshBody().find('[data-interactive-terminal][data-terminal-slot="1"]').should('not.exist');
+			dshBody()
+				.find('[role="tab"][aria-selected="true"]')
+				.should(($tab) => {
+					expect($tab.text().trim()).to.match(/^(Terminal 1|终端 1)$/i);
+				});
+			dshBody()
+				.find('button[aria-label]')
+				.filter((_, element) =>
+					/^(Close terminal|关闭终端)$/i.test(element.getAttribute('aria-label') ?? '')
+				)
+				.click();
+			cy.wait('@dshTerminalClose', { timeout: 60000 }).then(({ request, response }) => {
+				const url = new URL(request.url);
+				expect(url.searchParams.get('slot')).to.equal('0');
+				const lease = url.searchParams.get('lease');
+				expect(lease).to.be.a('string');
+				expect(lease).not.to.equal('');
+				expect(response?.statusCode).to.equal(204);
+			});
 			dshBody().find('[data-terminal-dock]').should('not.exist');
 			dshBody().find('[data-mode="workspace"] [data-workspace-file-panel]').should('be.visible');
 			waitForNewChats(beforeIds, 0);

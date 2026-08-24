@@ -1,7 +1,7 @@
 /**
- * The root entry's transient layout store: panel geometry as plain widths in
- * px (0 = closed). Module level exports the factory only — a module-level
- * handle would pin the store's identity in the module
+ * The root entry's transient layout store: column widths, terminal height,
+ * and open state in px/booleans. The module exports the factory only — a
+ * module-level handle would pin the store's identity in the module
  * cache (a de-facto singleton surviving plugin reloads). register() receives
  * the factory (exclusive use: the framework instantiates per entry), AppFrame
  * derives its PropsStore share from the return type, and the service face
@@ -13,9 +13,14 @@ import {
   SIDEBAR_DEFAULT, SIDEBAR_MAX, SIDEBAR_MIN,
 } from './columns.ts'
 
+/** Initial height of the interactive bottom terminal row. */
+export const TERMINAL_DEFAULT_HEIGHT = 280
+/** Lower drag bound of the interactive bottom terminal row. */
+export const TERMINAL_MIN_HEIGHT = 160
+
 /**
- * Layout store state: panel width preferences in px (0 = closed), plus the
- * narrow-viewport pair — `narrow` mirrors AppFrame's breakpoint reading
+ * Layout store state: panel geometry and visibility, plus the narrow-viewport
+ * pair — `narrow` mirrors AppFrame's breakpoint reading
  * (viewport < SIDEBAR_AUTO_COLLAPSE) so toggleSidebar can pick semantics, and
  * `narrowExpanded` is the manual override that re-expands the auto-collapsed
  * sidebar over the squeezed center without rewriting the width preference.
@@ -24,6 +29,7 @@ type LayoutState = {
   sidebar: number
   details: number
   terminalOpen: boolean
+  terminalHeight: number
   narrow: boolean
   narrowExpanded: boolean
 }
@@ -41,14 +47,15 @@ type LayoutActions = {
   closeDetails: (draft: LayoutState) => void
   openTerminal: (draft: LayoutState) => void
   closeTerminal: (draft: LayoutState) => void
+  setTerminalHeight: (draft: LayoutState, px: number) => void
 }
 
 /**
- * Create the layout panel store handle. The preference IS the width, so
- * closing a panel forgets its drag width — reopening restores the contract
- * default. Actions are the complete write set: drag writes clamp
- * into the panel's contract range and never cross the open/closed line;
- * open/close transitions write 0 / the default explicitly. Below the
+ * Create the layout panel store handle. Column preferences are their widths,
+ * so closing a column forgets its drag width and reopening restores its
+ * default. Terminal visibility is independent from its retained drag height.
+ * Actions are the complete write set and keep drag writes inside their lower
+ * bounds; AppFrame applies the viewport-relative terminal ceiling. Below the
  * auto-collapse breakpoint (AppFrame feeds setNarrow) the sidebar toggle
  * flips the narrowExpanded override instead of the preference.
  * @returns the store handle (spec + type + identity + factory in one).
@@ -59,6 +66,7 @@ export function createLayoutStore(): EngineStoreHandle<LayoutState, LayoutAction
       sidebar: SIDEBAR_DEFAULT,
       details: 0,
       terminalOpen: false,
+      terminalHeight: TERMINAL_DEFAULT_HEIGHT,
       narrow: false,
       narrowExpanded: false,
     }),
@@ -82,6 +90,9 @@ export function createLayoutStore(): EngineStoreHandle<LayoutState, LayoutAction
       closeDetails: (d) => { d.details = 0 },
       openTerminal: (d) => { d.terminalOpen = true },
       closeTerminal: (d) => { d.terminalOpen = false },
+      setTerminalHeight: (d, px: number) => {
+        d.terminalHeight = Math.max(TERMINAL_MIN_HEIGHT, Math.round(px))
+      },
     },
   })
   return handle

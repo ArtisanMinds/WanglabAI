@@ -76,7 +76,7 @@ const settled = (over?: Partial<ToolResultNode>): ToolResultNode => ({
 describe('readCardModel', () => {
   it('derives the card from a settled read result view', () => {
     expect(readCardModel(settled())).toEqual({
-      label: 'src/a.ts', lines: sampleLines, totalLines: 180, lang: 'ts',
+      path: 'src/a.ts', label: 'src/a.ts', lines: sampleLines, totalLines: 180, lang: 'ts',
     })
   })
 
@@ -239,11 +239,10 @@ describe('ReadRow keyed toolview', () => {
 
   it('the path summary opens the file through the host', () => {
     const openFile = vi.fn()
-    const view = render(<ReadRow {...{ ...rowProps(settled()), openFile }} />)
+    const block = settled({ resultView: resultRead({ path: '/w/app/generated/a.ts' }) })
+    const view = render(<ReadRow {...{ ...rowProps(block), openFile }} />)
     fireEvent.click(view.getByRole('button', { name: 'src/a.ts' }))
-    // The row derives the file path from args; the chat view resolves it against
-    // the cwd before this callback opens it, so the arg path is what arrives.
-    expect(openFile).toHaveBeenCalledWith('src/a.ts')
+    expect(openFile).toHaveBeenCalledWith('/w/app/generated/a.ts')
   })
 
   it('a running read renders the summary row alone, and its state', () => {
