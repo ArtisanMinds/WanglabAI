@@ -208,6 +208,27 @@ def test_empty_chat_workspace_binding_is_atomic_and_locks_after_first_run(db):
     assert rebound.context_state["project"]["project_id"] == second.id
     assert db.get(Chat, chat.id).project_id == second.id
 
+    repeated = Agents.bind_empty_chat_workspace(
+        chat.id,
+        user_id="user-a",
+        project_id=second.id,
+        harness_session_id="dsh-second",
+        expected_harness_session_id=original.harness_session_id,
+        db=db,
+    )
+    assert repeated.harness_session_id == "dsh-second"
+
+    with pytest.raises(AgentRunConflict, match="another browser") as raced:
+        Agents.bind_empty_chat_workspace(
+            chat.id,
+            user_id="user-a",
+            project_id=first.id,
+            harness_session_id="dsh-competing",
+            expected_harness_session_id=original.harness_session_id,
+            db=db,
+        )
+    assert raced.value.code == "workspace-changed"
+
     Agents.create_run(
         session_id=rebound.id,
         user_id="user-a",

@@ -140,11 +140,6 @@ function resolveReasoningLevel(
   )
 }
 
-/** Keep auxiliary titles fast while staying inside this exact model's catalog. */
-function titleReasoningLevel(model: Model<Api>): ModelThinkingLevel | undefined {
-  return getSupportedThinkingLevels(model).find(level => level !== 'off')
-}
-
 /**
  * Selectable reasoning efforts for one model, or nothing at all.
  *
@@ -300,12 +295,12 @@ export class PiAiAdapter extends LlmAdapter {
     const snapshot = this.current()
     const profile = this.profileOf(snapshot, options.provider)
     const model = this.modelOf(snapshot, options.provider, options.model)
-    const reasoning = resolveReasoningLevel(
-      model,
-      options.purpose === 'session-title'
-        ? titleReasoningLevel(model)
-        : options.reasoningEffort ?? profile.reasoning,
-    )
+    // A title has a tiny visible-output budget and no use for hidden reasoning.
+    // Omitting the common pi-ai option also avoids invalid Anthropic requests
+    // where a thinking budget cannot fit inside the title token cap.
+    const reasoning = options.purpose === 'session-title'
+      ? undefined
+      : resolveReasoningLevel(model, options.reasoningEffort ?? profile.reasoning)
     const apiKey = await this.config.resolveApiKey(options.provider, profile)
 
     const consumer = new AbortController()

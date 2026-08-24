@@ -9,6 +9,8 @@ interface ProviderOptions {
   numResults: number
   contextMaxCharacters: number
   maxResponseBytes: number
+  maxAttempts: number
+  retryBaseDelayMs: number
   timeoutMs: number
 }
 
@@ -30,8 +32,26 @@ const options = (timeoutMs: number) => ({
   numResults: 8,
   contextMaxCharacters: 12_000,
   maxResponseBytes: 256 * 1024,
+  maxAttempts: 3,
+  retryBaseDelayMs: 1,
   timeoutMs,
 })
+
+function searchResponse(): Response {
+  const text = [
+    'Title: Example result',
+    'URL: https://example.com/news',
+    'Published: 2026-08-24',
+    'Highlights:',
+    'Current reporting.',
+  ].join('\n')
+  return new Response(`event: message\ndata: ${JSON.stringify({
+    result: { content: [{ type: 'text', text }] },
+  })}\n\n`, {
+    status: 200,
+    headers: { 'content-type': 'text/event-stream' },
+  })
+}
 
 function abortingFetch(): typeof fetch {
   return vi.fn((_url: string | URL | Request, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
@@ -101,5 +121,27 @@ describe('Wanglab MCP search deadline', () => {
     controller.abort(new Error('caller stopped'))
 
     await rejection
+  })
+
+  it('retries a transient transport failure inside the one search deadline', async () => {
+    const fetcher = vi.fn()
+      .mockRejectedValueOnce(new TypeError('fetch failed'))
+      .mockResolvedValueOnce(searchResponse())
+    vi.stubGlobal('fetch', fetcher)
+
+    await expect(new searchModule.WanglabMcpSearchProvider(options(25_000)).search({ query: 'news' }))
+      .resolves.toMatchObject({
+        sources: [{ url: 'https://example.com/news', title: 'Example result' }],
+      })
+    expect(fetcher).toHaveBeenCalledTimes(2)
+  })
+
+  it('stops after the configured transport-attempt limit', async () => {
+    const fetcher = vi.fn().mockRejectedValue(new TypeError('fetch failed'))
+    vi.stubGlobal('fetch', fetcher)
+
+    await expect(new searchModule.WanglabMcpSearchProvider(options(25_000)).search({ query: 'news' }))
+      .rejects.toMatchObject({ code: 'WEB_PROVIDER_ERROR' })
+    expect(fetcher).toHaveBeenCalledTimes(3)
   })
 })

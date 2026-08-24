@@ -8,6 +8,40 @@ from fastapi import HTTPException
 from open_webui.routers import dsh_web
 
 
+class _TerminalLeaseRedis:
+    """Small Redis script double for cross-worker terminal lease tests."""
+
+    def __init__(self):
+        self.values = {}
+
+    async def set(self, key, value, *, ex=None, nx=False):
+        if nx and key in self.values:
+            return False
+        self.values[key] = value
+        return True
+
+    async def get(self, key):
+        return self.values.get(key)
+
+    async def eval(self, script, _key_count, key, *args):
+        current = self.values.get(key)
+        if script == dsh_web._TERMINAL_COMPARE_DELETE_SCRIPT:
+            if current not in args:
+                return 0
+            self.values.pop(key, None)
+            return 1
+        if script == dsh_web._TERMINAL_ATTACH_SCRIPT:
+            expected, replacement, _ttl = args
+            if current != expected:
+                return 0
+            self.values[key] = replacement
+            return 1
+        if script == dsh_web._TERMINAL_REFRESH_SCRIPT:
+            expected, _ttl = args
+            return int(current == expected)
+        raise AssertionError("unexpected Redis script")
+
+
 def _request(models, *, connections=None):
     for model_id, model in models.items():
         if not isinstance(model, dict):
@@ -75,9 +109,7 @@ def test_project_context_reuses_terminal_and_shares_project_workspace():
 def test_workspace_bind_uses_owned_project_and_deterministic_session(monkeypatch):
     context = _model_context()
     context.session.project_id = None
-    next_id = dsh_web._workspace_harness_session_id(
-        "user-a", "chat-a", 42, "dsh-a"
-    )
+    next_id = dsh_web._workspace_harness_session_id("user-a", "chat-a", 42, "dsh-a")
     rebound = _model_context()
     rebound.session.project_id = 42
     rebound.session.harness_session_id = next_id
@@ -134,6 +166,7 @@ def test_workspace_bind_uses_owned_project_and_deterministic_session(monkeypatch
                 "user_id": "user-a",
                 "project_id": 42,
                 "harness_session_id": next_id,
+                "expected_harness_session_id": "dsh-a",
             },
         )
     ]
@@ -154,9 +187,7 @@ def test_draft_workspace_bind_rotates_the_immutable_cwd_session(monkeypatch):
         chat=context.chat,
         session=context.session,
     )
-    next_id = dsh_web._workspace_harness_session_id(
-        "user-a", draft_id, 42, "dsh-a"
-    )
+    next_id = dsh_web._workspace_harness_session_id("user-a", draft_id, 42, "dsh-a")
     rebound = dsh_web.DshChatContext(
         chat_id=draft_id,
         chat=context.chat,
@@ -207,9 +238,7 @@ def test_draft_workspace_bind_rotates_the_immutable_cwd_session(monkeypatch):
         },
     )
 
-    result = asyncio.run(
-        dsh_web.bind_dsh_chat_workspace(request, draft_id, _user())
-    )
+    result = asyncio.run(dsh_web.bind_dsh_chat_workspace(request, draft_id, _user()))
 
     assert result["sessionId"] == next_id
     assert result["reload"] is False
@@ -268,9 +297,7 @@ def test_workspace_database_failure_archives_unpublished_session(monkeypatch):
     context = _model_context()
     context.session.project_id = None
     request = SimpleNamespace(json=lambda: asyncio.sleep(0, result={"projectId": 42}))
-    next_id = dsh_web._workspace_harness_session_id(
-        "user-a", "chat-a", 42, "dsh-a"
-    )
+    next_id = dsh_web._workspace_harness_session_id("user-a", "chat-a", 42, "dsh-a")
     rpc_calls = []
 
     monkeypatch.setattr(dsh_web, "_resolve_chat_context", lambda *_args: context)
@@ -314,9 +341,7 @@ def test_workspace_old_archive_failure_restores_binding_and_archives_new_session
     context = _model_context()
     context.session.project_id = None
     request = SimpleNamespace(json=lambda: asyncio.sleep(0, result={"projectId": 42}))
-    next_id = dsh_web._workspace_harness_session_id(
-        "user-a", "chat-a", 42, "dsh-a"
-    )
+    next_id = dsh_web._workspace_harness_session_id("user-a", "chat-a", 42, "dsh-a")
     binds = []
     rpc_calls = []
 
@@ -354,6 +379,7 @@ def test_workspace_old_archive_failure_restores_binding_and_archives_new_session
                 "user_id": "user-a",
                 "project_id": 42,
                 "harness_session_id": next_id,
+                "expected_harness_session_id": "dsh-a",
             },
         ),
         (
@@ -362,6 +388,7 @@ def test_workspace_old_archive_failure_restores_binding_and_archives_new_session
                 "user_id": "user-a",
                 "project_id": None,
                 "harness_session_id": "dsh-a",
+                "expected_harness_session_id": next_id,
             },
         ),
     ]
@@ -451,12 +478,14 @@ def test_prompt_admission_conflict_happens_before_draft_materialization(monkeypa
 
     monkeypatch.setattr(dsh_web, "ENABLE_AGENT_RUNTIME", True)
     monkeypatch.setattr(dsh_web, "_active_dsh_run_for_context", lambda *_args: None)
+    monkeypatch.setattr(dsh_web, "_model_for_chat", lambda *_args: ("flash-alias", {}))
     monkeypatch.setattr(
-        dsh_web, "_model_for_chat", lambda *_args: ("flash-alias", {})
+        dsh_web, "ensure_nonnegative_credit", lambda *_args, **_kwargs: None
     )
-    monkeypatch.setattr(dsh_web, "ensure_nonnegative_credit", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(
-        dsh_web, "_stable_prompt_ids", lambda *_args: ("user-message", "assistant-message")
+        dsh_web,
+        "_stable_prompt_ids",
+        lambda *_args: ("user-message", "assistant-message"),
     )
     monkeypatch.setattr(dsh_web, "assigned_harness_worker", lambda *_args: None)
     monkeypatch.setattr(
@@ -505,12 +534,14 @@ def test_prompt_enqueue_failure_invokes_exact_draft_rollback(monkeypatch):
 
     monkeypatch.setattr(dsh_web, "ENABLE_AGENT_RUNTIME", True)
     monkeypatch.setattr(dsh_web, "_active_dsh_run_for_context", lambda *_args: None)
+    monkeypatch.setattr(dsh_web, "_model_for_chat", lambda *_args: ("flash-alias", {}))
     monkeypatch.setattr(
-        dsh_web, "_model_for_chat", lambda *_args: ("flash-alias", {})
+        dsh_web, "ensure_nonnegative_credit", lambda *_args, **_kwargs: None
     )
-    monkeypatch.setattr(dsh_web, "ensure_nonnegative_credit", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(
-        dsh_web, "_stable_prompt_ids", lambda *_args: ("user-message", "assistant-message")
+        dsh_web,
+        "_stable_prompt_ids",
+        lambda *_args: ("user-message", "assistant-message"),
     )
     monkeypatch.setattr(dsh_web, "assigned_harness_worker", lambda *_args: None)
     admitted = []
@@ -525,7 +556,9 @@ def test_prompt_enqueue_failure_invokes_exact_draft_rollback(monkeypatch):
         "_materialize_dsh_draft",
         lambda *_args: asyncio.sleep(0, result=context),
     )
-    monkeypatch.setattr(dsh_web, "_persist_dsh_placeholders", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        dsh_web, "_persist_dsh_placeholders", lambda *_args, **_kwargs: None
+    )
     monkeypatch.setattr(dsh_web, "enqueue_local_agent_run", enqueue)
     monkeypatch.setattr(
         dsh_web.Agents,
@@ -535,7 +568,9 @@ def test_prompt_enqueue_failure_invokes_exact_draft_rollback(monkeypatch):
     monkeypatch.setattr(
         dsh_web,
         "finish_agent_run",
-        lambda *_args, **_kwargs: pytest.fail("rolled-back run must not be failed twice"),
+        lambda *_args, **_kwargs: pytest.fail(
+            "rolled-back run must not be failed twice"
+        ),
     )
 
     response = asyncio.run(
@@ -741,6 +776,100 @@ def test_terminal_open_reuses_live_terminal_for_same_workspace(monkeypatch):
         ("GET", f"api/terminals/{terminal_id}", None),
         ("GET", "files/cwd", None),
     ]
+
+
+def test_terminal_redis_lease_crosses_post_websocket_and_delete_workers(monkeypatch):
+    context = _model_context()
+    target = SimpleNamespace()
+    redis = _TerminalLeaseRedis()
+    deleted = []
+
+    async def resolve_target(*_args, **_kwargs):
+        return target
+
+    async def terminal_http(_target, method, path, terminal_id, *, payload=None):
+        if method == "GET" and path.startswith("api/terminals/"):
+            return 200, json.dumps({"id": terminal_id}).encode()
+        if method == "GET" and path == "files/cwd":
+            return 200, json.dumps({"cwd": context.workspace_root}).encode()
+        raise AssertionError(f"unexpected terminal RPC: {method} {path}")
+
+    async def delete_terminal(_target, terminal_id):
+        deleted.append(terminal_id)
+
+    monkeypatch.setattr(
+        dsh_web, "_resolve_chat_context", lambda *_args, **_kwargs: context
+    )
+    monkeypatch.setattr(dsh_web, "_resolve_terminal_target", resolve_target)
+    monkeypatch.setattr(dsh_web, "_terminal_http", terminal_http)
+    monkeypatch.setattr(dsh_web, "_delete_terminal", delete_terminal)
+
+    def request(**values):
+        return SimpleNamespace(
+            app=SimpleNamespace(state=SimpleNamespace(redis=redis)), **values
+        )
+
+    async def scenario():
+        created = await dsh_web.create_dsh_chat_terminal(request(), "chat-a", _user())
+        key = dsh_web._terminal_key("user-a", context.chat_id, context.workspace_root)
+        terminal_id = dsh_web._terminal_session_id(
+            "user-a", context.chat_id, context.workspace_root
+        )
+        # The attach helper has no dependency on POST worker memory.
+        dsh_web._terminal_leases.clear()
+        assert await dsh_web._attach_terminal_lease(
+            redis, key, terminal_id, created["lease"]
+        )
+        assert await dsh_web._terminal_lease_matches(
+            redis, key, terminal_id, created["lease"], "attached"
+        )
+        response = await dsh_web.close_dsh_chat_terminal(
+            request(query_params={"lease": created["lease"]}),
+            "chat-a",
+            _user(),
+        )
+        return created, response, terminal_id
+
+    created, response, terminal_id = asyncio.run(scenario())
+    assert created["lease"]
+    assert response.status_code == 204
+    assert redis.values == {}
+    assert deleted == [terminal_id]
+
+
+def test_stale_terminal_socket_cannot_release_new_generation():
+    redis = _TerminalLeaseRedis()
+
+    async def scenario():
+        key = dsh_web._terminal_key("user-a", "chat-a", "/workspace/a")
+        terminal_id = dsh_web._terminal_session_id("user-a", "chat-a", "/workspace/a")
+        await dsh_web._issue_terminal_lease(redis, key, terminal_id, "old-generation")
+        assert await dsh_web._attach_terminal_lease(
+            redis, key, terminal_id, "old-generation"
+        )
+        await dsh_web._issue_terminal_lease(redis, key, terminal_id, "new-generation")
+        released = await dsh_web._release_terminal_lease(
+            redis,
+            key,
+            terminal_id,
+            "old-generation",
+            "created",
+            "attached",
+        )
+        current = await dsh_web._terminal_lease_matches(
+            redis, key, terminal_id, "new-generation", "created"
+        )
+        return released, current
+
+    released, current = asyncio.run(scenario())
+    assert released is False
+    assert current is True
+
+
+def test_terminal_lock_outlives_the_bounded_cold_create_path():
+    # Reuse probe (2), stale cleanup (1), setup (2), create (1), and malformed
+    # create cleanup (1) can each consume the 15-second Terminal HTTP deadline.
+    assert dsh_web._TERMINAL_LOCK_SECONDS > 7 * 15
 
 
 def test_embedded_model_metadata_is_ready_before_directory_rpc(monkeypatch):
@@ -1707,6 +1836,11 @@ def test_shared_catalog_sync_runs_once_for_each_worker(monkeypatch):
 
     async def scenario():
         for target in targets:
+            await dsh_web._sync_managed_model_routes(
+                SimpleNamespace(), _user(), _model_context(), target=target
+            )
+            # A stable administrator directory stays hot until explicit model
+            # invalidation; opening another conversation must not probe DSH.
             await dsh_web._sync_managed_model_routes(
                 SimpleNamespace(), _user(), _model_context(), target=target
             )

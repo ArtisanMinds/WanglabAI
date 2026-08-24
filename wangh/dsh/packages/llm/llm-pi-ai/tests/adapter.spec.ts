@@ -96,7 +96,7 @@ describe('PiAiAdapter provider routing', () => {
     expect(server.headers[0]?.['x-deepseek-harness-purpose']).toBe('session-title')
   })
 
-  it('uses the model catalog lowest active reasoning level for session titles', async () => {
+  it('disables reasoning for session titles even when the route and request enable it', async () => {
     const server = await mockServer([{ events: textEvents }])
     const ctx = await harness(server.url, { reasoning: 'max' })
     await assemble(ctx, {
@@ -105,8 +105,41 @@ describe('PiAiAdapter provider routing', () => {
       purpose: 'session-title',
       reasoningEffort: ReasoningEffortId('high'),
     })
-    // This model's catalog exposes off/high/max, so high is its lowest active level.
-    expect(server.requests[0]).toMatchObject({ reasoning_effort: 'high' })
+    expect(server.requests[0]).not.toHaveProperty('reasoning_effort')
+    expect(server.requests[0]).toMatchObject({ thinking: { type: 'disabled' } })
+  })
+
+  it('keeps an Anthropic title below the provider thinking-budget minimum', async () => {
+    const server = await mockServer([{ events: textEvents }])
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmPiAi, {
+      providers: {
+        'claude-route': {
+          apiKeyEnv: 'PI_TEST_KEY',
+          api: 'anthropic-messages',
+          baseURL: server.url,
+          models: [{
+            id: 'claude-test',
+            contextWindow: 200_000,
+            maxTokens: 8192,
+            reasoningEfforts: { off: null, low: 'low', high: 'high' },
+          }],
+        },
+      },
+    })
+    await assemble(ctx, {
+      provider: 'claude-route',
+      model: 'claude-test',
+      messages: [],
+      maxTokens: 64,
+      purpose: 'session-title',
+      reasoningEffort: ReasoningEffortId('high'),
+    })
+    expect(server.paths).toEqual(['/v1/messages'])
+    expect(server.requests[0]).toMatchObject({ max_tokens: 64 })
+    expect(server.requests[0]).toMatchObject({ thinking: { type: 'disabled' } })
+    expect(server.requests[0]).not.toHaveProperty('output_config')
   })
 
   it('forwards common stream options and profile reasoning', async () => {

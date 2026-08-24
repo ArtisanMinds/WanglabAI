@@ -19,8 +19,10 @@ import os
 import re
 import time
 import uuid
+import weakref
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import Optional
+from typing import AsyncIterator, Optional
 from urllib.parse import quote, urlencode
 
 import aiohttp
@@ -38,6 +40,7 @@ from open_webui.env import (
     AGENT_WORKSPACE_QUOTA_BYTES,
     BYPASS_MODEL_ACCESS_CONTROL,
     ENABLE_AGENT_RUNTIME,
+    REDIS_KEY_PREFIX,
 )
 from open_webui.utils.harness_pool import (
     HarnessPoolConfigurationError,
@@ -225,20 +228,33 @@ _dsh_scope_sessions: dict[tuple[str, str], set[str]] = {}
 _dsh_scope_workspaces: dict[tuple[str, str], set[str]] = {}
 _proxy_sessions: dict[int, aiohttp.ClientSession] = {}
 _proxy_session_locks: dict[int, asyncio.Lock] = {}
-_catalog_ensure_locks: dict[tuple[int, str, str, str], asyncio.Lock] = {}
-_catalog_ensure_completed: dict[tuple[int, str, str, str], float] = {}
+_catalog_ensure_locks: weakref.WeakValueDictionary[
+    tuple[int, str, str, str], asyncio.Lock
+] = weakref.WeakValueDictionary()
 _catalog_sync_locks: dict[tuple[int, str, str, str], asyncio.Lock] = {}
 _catalog_sync_completed: dict[tuple[int, str, str, str], tuple[str, float]] = {}
-_terminal_locks: dict[tuple[int, str, str], asyncio.Lock] = {}
+_terminal_locks: weakref.WeakValueDictionary[tuple[int, str, str], asyncio.Lock] = (
+    weakref.WeakValueDictionary()
+)
 _terminal_leases: dict[tuple[int, str, str], str] = {}
 _terminal_expiry_tasks: dict[tuple[int, str, str], asyncio.Task] = {}
 _terminal_attached: set[tuple[tuple[int, str, str], str]] = set()
-_draft_materialization_locks: dict[tuple[str, str], asyncio.Lock] = {}
-_workspace_rebind_locks: dict[tuple[int, str, str], asyncio.Lock] = {}
+_draft_materialization_locks: weakref.WeakValueDictionary[
+    tuple[str, str], asyncio.Lock
+] = weakref.WeakValueDictionary()
+_workspace_rebind_locks: weakref.WeakValueDictionary[
+    tuple[int, str, str], asyncio.Lock
+] = weakref.WeakValueDictionary()
 _draft_cleanup_at = 0.0
-_CATALOG_ENSURE_TTL_SECONDS = 30.0
-_CATALOG_SYNC_TTL_SECONDS = 60.0
 _TERMINAL_ATTACH_TIMEOUT_SECONDS = 20.0
+_TERMINAL_ATTACHED_LEASE_SECONDS = 30
+_TERMINAL_LEASE_CHECK_SECONDS = 2.0
+# A cold PTY path has seven sequential 15-second-bounded upstream operations,
+# including cleanup after a malformed create response. Keep the ownership lock
+# beyond that complete window so another WebUI worker cannot mutate the same PTY.
+_TERMINAL_LOCK_SECONDS = 120
+_TERMINAL_LOCK_WAIT_SECONDS = 8.0
+_TERMINAL_REDIS_PREFIX = f"{REDIS_KEY_PREFIX}:wangh:terminal"
 _WORKSPACE_DIRECTORY_MAX_ENTRIES = 1000
 _WORKSPACE_FILE_MAX_BYTES = 16 * 1024 * 1024
 _DRAFT_CLEANUP_INTERVAL_SECONDS = 60.0
@@ -253,11 +269,38 @@ Projects = ProjectsTable()
 
 _DSH_DRAFT_ID = re.compile(r"^draft-[0-9a-f]{32}$")
 
+_TERMINAL_COMPARE_DELETE_SCRIPT = """
+local current = redis.call('GET', KEYS[1])
+if not current then
+  return 0
+end
+for index = 1, #ARGV do
+  if current == ARGV[index] then
+    redis.call('DEL', KEYS[1])
+    return 1
+  end
+end
+return 0
+"""
+_TERMINAL_ATTACH_SCRIPT = """
+if redis.call('GET', KEYS[1]) ~= ARGV[1] then
+  return 0
+end
+redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3])
+return 1
+"""
+_TERMINAL_REFRESH_SCRIPT = """
+if redis.call('GET', KEYS[1]) ~= ARGV[1] then
+  return 0
+end
+redis.call('EXPIRE', KEYS[1], ARGV[2])
+return 1
+"""
+
 
 def invalidate_managed_model_catalog_cache() -> None:
     """Make the next DSH catalog request reconcile every resolved worker."""
 
-    _catalog_ensure_completed.clear()
     _catalog_sync_completed.clear()
 
 
@@ -374,7 +417,9 @@ def _workspace_binding_payload(user, context: DshChatContext) -> dict[str, objec
         "locked": locked,
         "chatId": chat_id,
         "sessionId": context.harness_session_id,
-        "chatPath": "/" if _is_dsh_draft_id(chat_id) else f"/c/{quote(chat_id, safe='')}",
+        "chatPath": (
+            "/" if _is_dsh_draft_id(chat_id) else f"/c/{quote(chat_id, safe='')}"
+        ),
         "projects": [
             {
                 "id": int(project.id),
@@ -448,7 +493,6 @@ async def close_dsh_web_proxy_sessions() -> None:
     _proxy_sessions.clear()
     _proxy_session_locks.clear()
     _catalog_ensure_locks.clear()
-    _catalog_ensure_completed.clear()
     _catalog_sync_locks.clear()
     _catalog_sync_completed.clear()
     for task in _terminal_expiry_tasks.values():
@@ -631,11 +675,7 @@ def _embedded_model_metadata(
             "model": current_id,
             "name": name,
             "groupLabel": group_label,
-            **(
-                {"reasoningEffort": preferred_effort}
-                if preferred_effort
-                else {}
-            ),
+            **({"reasoningEffort": preferred_effort} if preferred_effort else {}),
         },
         "description": _display_model_description(
             name, _model_value(current, "description")
@@ -1455,6 +1495,30 @@ async def _ensure_openwebui_model_state(request: Request, user) -> None:
         )
 
 
+async def _resolve_scoped_surface_context(
+    request: Request,
+    user,
+    chat_id: str,
+) -> DshChatContext:
+    """Resolve an existing surface without coupling it to model discovery.
+
+    Workspace and Terminal operate on the session's already-bound directory.
+    Only a brand-new draft without an AgentSession needs the administrator
+    model directory once so its initial route can be selected.
+    """
+
+    try:
+        return _resolve_chat_context(user, chat_id)
+    except HTTPException as error:
+        if error.status_code not in {
+            status.HTTP_404_NOT_FOUND,
+            status.HTTP_409_CONFLICT,
+        }:
+            raise
+    await _ensure_openwebui_model_state(request, user)
+    return _resolve_chat_context(user, chat_id, request)
+
+
 def _public_dsh_group_name(model_id: str, model: dict) -> str:
     """Return the stable selector group derived from the admin model tag."""
 
@@ -2114,13 +2178,8 @@ async def _sync_managed_model_routes(
     )
     lock = _catalog_sync_locks.setdefault(lock_key, asyncio.Lock())
     async with lock:
-        now = time.monotonic()
         completed = _catalog_sync_completed.get(lock_key)
-        if (
-            completed is not None
-            and completed[0] == signature
-            and now - completed[1] < _CATALOG_SYNC_TTL_SECONDS
-        ):
+        if completed is not None and completed[0] == signature:
             return
         for attempt in range(5):
             described = await _target_rpc(
@@ -2204,18 +2263,14 @@ async def _ensure_model_catalog(
     )
     lock = _catalog_ensure_locks.setdefault(cache_key, asyncio.Lock())
     async with lock:
-        completed = _catalog_ensure_completed.get(cache_key)
-        if (
-            completed is not None
-            and time.monotonic() - completed < _CATALOG_ENSURE_TTL_SECONDS
-        ):
-            return target
-        try:
-            await get_all_models(request, user=user, refresh=False)
-        except Exception:
-            log.warning(
-                "Could not load WangH model catalog before DSH RPC", exc_info=True
-            )
+        state = getattr(getattr(request, "app", None), "state", None)
+        if state is None or not getattr(state, "MODELS", None):
+            try:
+                await get_all_models(request, user=user, refresh=False)
+            except Exception:
+                log.warning(
+                    "Could not load WangH model catalog before DSH RPC", exc_info=True
+                )
         try:
             await _sync_managed_model_routes(
                 request,
@@ -2226,7 +2281,6 @@ async def _ensure_model_catalog(
         except Exception:
             # Keep the last good DSH settings document on transient failures.
             log.warning("Could not synchronize WangH models into DSH", exc_info=True)
-        _catalog_ensure_completed[cache_key] = time.monotonic()
         return target
 
 
@@ -3047,9 +3101,10 @@ async def _handoff_scoped_prompt(
 
     run = None
     created = False
-    was_draft = _is_dsh_draft_id(context.chat_id) and _session_value(
-        context.session, "chat_id"
-    ) is None
+    was_draft = (
+        _is_dsh_draft_id(context.chat_id)
+        and _session_value(context.session, "chat_id") is None
+    )
     try:
         model_id, model = _model_for_chat(request, user, context)
         # Native DSH prompts bypass the legacy OpenWebUI credit dependency.
@@ -3396,6 +3451,178 @@ def _terminal_key(
         str(user_id),
         _terminal_scope(str(user_id), str(chat_id), workspace_root),
     )
+
+
+def _terminal_coordination_redis(surface):
+    """Return the shared async Redis client, or ``None`` in one-worker dev."""
+
+    return getattr(getattr(getattr(surface, "app", None), "state", None), "redis", None)
+
+
+def _terminal_redis_key(terminal_id: str, *, lock: bool = False) -> str:
+    suffix = "lock" if lock else "lease"
+    return f"{_TERMINAL_REDIS_PREFIX}:{suffix}:{terminal_id}"
+
+
+def _terminal_lease_value(lease: str, state: str) -> str:
+    return f"{state}:{lease}"
+
+
+def _decode_redis_value(value) -> str | None:
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    return str(value) if value is not None else None
+
+
+def _cancel_terminal_expiry(key: tuple[int, str, str]) -> None:
+    task = _terminal_expiry_tasks.pop(key, None)
+    if task is not None and task is not asyncio.current_task():
+        task.cancel()
+
+
+@asynccontextmanager
+async def _terminal_distributed_lock(
+    redis,
+    terminal_id: str,
+) -> AsyncIterator[None]:
+    """Serialize PTY lifecycle changes across WebUI worker processes."""
+
+    if redis is None:
+        yield
+        return
+
+    redis_key = _terminal_redis_key(terminal_id, lock=True)
+    token = uuid.uuid4().hex
+    deadline = asyncio.get_running_loop().time() + _TERMINAL_LOCK_WAIT_SECONDS
+    while not await redis.set(
+        redis_key,
+        token,
+        ex=_TERMINAL_LOCK_SECONDS,
+        nx=True,
+    ):
+        if asyncio.get_running_loop().time() >= deadline:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="WangH terminal is busy; retry opening it",
+            )
+        await asyncio.sleep(0.05)
+
+    try:
+        yield
+    finally:
+        try:
+            await redis.eval(
+                _TERMINAL_COMPARE_DELETE_SCRIPT,
+                1,
+                redis_key,
+                token,
+            )
+        except Exception:
+            log.warning("Could not release WangH terminal lock", exc_info=True)
+
+
+async def _issue_terminal_lease(
+    redis,
+    key: tuple[int, str, str],
+    terminal_id: str,
+    lease: str,
+) -> None:
+    if redis is None:
+        previous = _terminal_leases.pop(key, None)
+        if previous is not None:
+            _terminal_attached.discard((key, previous))
+        _terminal_leases[key] = lease
+        return
+    await redis.set(
+        _terminal_redis_key(terminal_id),
+        _terminal_lease_value(lease, "created"),
+        ex=max(1, int(_TERMINAL_ATTACH_TIMEOUT_SECONDS) + 5),
+    )
+
+
+async def _terminal_lease_matches(
+    redis,
+    key: tuple[int, str, str],
+    terminal_id: str,
+    lease: str,
+    *states: str,
+) -> bool:
+    if redis is None:
+        if _terminal_leases.get(key) != lease:
+            return False
+        attached = (key, lease) in _terminal_attached
+        return any((state == "attached") == attached for state in states)
+    current = _decode_redis_value(await redis.get(_terminal_redis_key(terminal_id)))
+    return current in {_terminal_lease_value(lease, state) for state in states}
+
+
+async def _attach_terminal_lease(
+    redis,
+    key: tuple[int, str, str],
+    terminal_id: str,
+    lease: str,
+) -> bool:
+    if redis is None:
+        if _terminal_leases.get(key) != lease or (key, lease) in _terminal_attached:
+            return False
+        _terminal_attached.add((key, lease))
+        return True
+    result = await redis.eval(
+        _TERMINAL_ATTACH_SCRIPT,
+        1,
+        _terminal_redis_key(terminal_id),
+        _terminal_lease_value(lease, "created"),
+        _terminal_lease_value(lease, "attached"),
+        str(_TERMINAL_ATTACHED_LEASE_SECONDS),
+    )
+    return bool(result)
+
+
+async def _refresh_terminal_lease(
+    redis,
+    key: tuple[int, str, str],
+    terminal_id: str,
+    lease: str,
+) -> bool:
+    if redis is None:
+        return (
+            _terminal_leases.get(key) == lease
+            and (
+                key,
+                lease,
+            )
+            in _terminal_attached
+        )
+    result = await redis.eval(
+        _TERMINAL_REFRESH_SCRIPT,
+        1,
+        _terminal_redis_key(terminal_id),
+        _terminal_lease_value(lease, "attached"),
+        str(_TERMINAL_ATTACHED_LEASE_SECONDS),
+    )
+    return bool(result)
+
+
+async def _release_terminal_lease(
+    redis,
+    key: tuple[int, str, str],
+    terminal_id: str,
+    lease: str,
+    *states: str,
+) -> bool:
+    if redis is None:
+        if not await _terminal_lease_matches(redis, key, terminal_id, lease, *states):
+            return False
+        _terminal_leases.pop(key, None)
+        _terminal_attached.discard((key, lease))
+        return True
+    result = await redis.eval(
+        _TERMINAL_COMPARE_DELETE_SCRIPT,
+        1,
+        _terminal_redis_key(terminal_id),
+        *(_terminal_lease_value(lease, state) for state in states),
+    )
+    return bool(result)
 
 
 def _terminal_target(target: DshProxyTarget) -> DshProxyTarget:
@@ -3898,21 +4125,59 @@ async def _delete_terminal(
 async def _expire_unattached_terminal(
     key: tuple[int, str, str],
     lease: str,
+    redis,
     target: DshProxyTarget,
     terminal_id: str,
 ) -> None:
     try:
         await asyncio.sleep(_TERMINAL_ATTACH_TIMEOUT_SECONDS)
-        if _terminal_leases.get(key) != lease or (key, lease) in _terminal_attached:
-            return
-        _terminal_leases.pop(key, None)
-        await _delete_terminal(target, terminal_id)
+        lock = _terminal_locks.setdefault(key, asyncio.Lock())
+        async with lock:
+            async with _terminal_distributed_lock(redis, terminal_id):
+                released = await _release_terminal_lease(
+                    redis, key, terminal_id, lease, "created"
+                )
+                if released:
+                    await _delete_terminal(target, terminal_id)
     except asyncio.CancelledError:
         return
+    except Exception:
+        # Never delete a PTY when shared ownership could not be proven.
+        log.warning("Could not expire unattached WangH terminal", exc_info=True)
     finally:
         task = _terminal_expiry_tasks.get(key)
         if task is asyncio.current_task():
             _terminal_expiry_tasks.pop(key, None)
+
+
+async def _monitor_terminal_lease(
+    websocket: WebSocket,
+    redis,
+    key: tuple[int, str, str],
+    terminal_id: str,
+    lease: str,
+) -> None:
+    failures = 0
+    while True:
+        await asyncio.sleep(_TERMINAL_LEASE_CHECK_SECONDS)
+        try:
+            current = await _refresh_terminal_lease(redis, key, terminal_id, lease)
+            failures = 0
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            failures += 1
+            if failures < 3:
+                continue
+            current = False
+            log.warning("Lost WangH terminal lease coordination", exc_info=True)
+        if current:
+            continue
+        try:
+            await websocket.close(code=4409, reason="Terminal lease expired")
+        except RuntimeError:
+            pass
+        return
 
 
 def _request_headers(request: Request, target: DshProxyTarget) -> dict[str, str]:
@@ -4645,8 +4910,7 @@ async def dsh_chat_workspace(
     chat_id: str,
     user=Depends(get_verified_user),
 ) -> dict[str, object]:
-    await _ensure_openwebui_model_state(request, user)
-    context = _resolve_chat_context(user, chat_id, request)
+    context = await _resolve_scoped_surface_context(request, user, chat_id)
     # Reading the drawer is not a conversation turn.  A browser draft keeps
     # its nullable-chat AgentSession and becomes a sidebar row only when the
     # first prompt is admitted.
@@ -4659,8 +4923,7 @@ async def bind_dsh_chat_workspace(
     chat_id: str,
     user=Depends(get_verified_user),
 ) -> dict[str, object]:
-    await _ensure_openwebui_model_state(request, user)
-    context = _resolve_chat_context(user, chat_id, request)
+    context = await _resolve_scoped_surface_context(request, user, chat_id)
     try:
         body = await request.json()
     except (TypeError, ValueError):
@@ -4687,7 +4950,7 @@ async def bind_dsh_chat_workspace(
     async with lock:
         # A second tab may have completed the same request while this one was
         # waiting. Re-resolve under the lock before allocating another session.
-        context = _resolve_chat_context(user, chat_id, request)
+        context = _resolve_chat_context(user, chat_id)
         current_id = _session_value(context.session, "project_id")
         if current_id == project_id:
             return {**_workspace_binding_payload(user, context), "reload": False}
@@ -4754,6 +5017,7 @@ async def bind_dsh_chat_workspace(
                     user_id=str(user.id),
                     project_id=project_id,
                     harness_session_id=next_session_id,
+                    expected_harness_session_id=previous_session_id,
                 )
         except Exception as error:
             try:
@@ -4801,6 +5065,7 @@ async def bind_dsh_chat_workspace(
                         user_id=str(user.id),
                         project_id=current_id,
                         harness_session_id=previous_session_id,
+                        expected_harness_session_id=next_session_id,
                     )
                 restored = True
             except Exception:
@@ -4851,8 +5116,7 @@ async def create_dsh_chat_terminal(
     chat_id: str,
     user=Depends(get_verified_user),
 ) -> dict[str, str]:
-    await _ensure_openwebui_model_state(request, user)
-    context = _resolve_chat_context(user, chat_id, request)
+    context = await _resolve_scoped_surface_context(request, user, chat_id)
     target = await _resolve_terminal_target(
         request, user, context_id=context.terminal_context_id
     )
@@ -4860,80 +5124,79 @@ async def create_dsh_chat_terminal(
     terminal_id = _terminal_session_id(
         str(user.id), context.chat_id, context.workspace_root
     )
+    redis = _terminal_coordination_redis(request)
     lock = _terminal_locks.setdefault(key, asyncio.Lock())
     async with lock:
-        expiry = _terminal_expiry_tasks.pop(key, None)
-        if expiry is not None:
-            expiry.cancel()
-        previous = _terminal_leases.pop(key, None)
-        if previous is not None:
-            _terminal_attached.discard((key, previous))
-        # Opening the same workspace again is a reconnect, not a new shell.
-        # Recreating an already-live PTY loses scrollback and leaks the old
-        # process in OpenTerminal when the deterministic X-Session-Id is reused.
-        reusable = await _terminal_is_reusable(
-            target, terminal_id, context.workspace_root
-        )
-        if reusable:
-            created = {"id": terminal_id}
-        else:
-            # The id is deterministic, so a dead/stale session cannot leave an
-            # unbounded family of shells in the user's shared DSH worker.
-            await _delete_terminal(target, terminal_id)
-            mkdir_status, mkdir_body = await _terminal_http(
-                target,
-                "POST",
-                "files/mkdir",
-                terminal_id,
-                payload={"path": context.workspace_root},
+        async with _terminal_distributed_lock(redis, terminal_id):
+            _cancel_terminal_expiry(key)
+            # Opening the same workspace again is a reconnect, not a new shell.
+            # Recreating an already-live PTY loses scrollback and leaks the old
+            # process when the deterministic X-Session-Id is reused.
+            reusable = await _terminal_is_reusable(
+                target, terminal_id, context.workspace_root
             )
-            if mkdir_status >= 400:
-                raise HTTPException(
-                    status_code=502,
-                    detail=_terminal_failure(
-                        mkdir_body, "Could not create workspace directory"
-                    ),
-                )
-            cwd_status, cwd_body = await _terminal_http(
-                target,
-                "POST",
-                "files/cwd",
-                terminal_id,
-                payload={"path": context.workspace_root},
-            )
-            if cwd_status >= 400:
-                raise HTTPException(
-                    status_code=502,
-                    detail=_terminal_failure(
-                        cwd_body, "Could not open workspace directory"
-                    ),
-                )
-            create_status, create_body = await _terminal_http(
-                target, "POST", "api/terminals", terminal_id
-            )
-            if create_status >= 400:
-                raise HTTPException(
-                    status_code=502,
-                    detail=_terminal_failure(create_body, "Could not create terminal"),
-                )
-            try:
-                created = json.loads(create_body.decode("utf-8"))
-            except (UnicodeDecodeError, json.JSONDecodeError) as error:
+            if not reusable:
+                # The id is deterministic, so a dead/stale session cannot leave
+                # an unbounded family of shells in the shared Terminal service.
                 await _delete_terminal(target, terminal_id)
-                raise HTTPException(
-                    status_code=502, detail="Invalid terminal response"
-                ) from error
-            if (
-                not isinstance(created, dict)
-                or str(created.get("id") or "") != terminal_id
-            ):
-                await _delete_terminal(target, terminal_id)
-                raise HTTPException(status_code=502, detail="Terminal identity mismatch")
+                mkdir_status, mkdir_body = await _terminal_http(
+                    target,
+                    "POST",
+                    "files/mkdir",
+                    terminal_id,
+                    payload={"path": context.workspace_root},
+                )
+                if mkdir_status >= 400:
+                    raise HTTPException(
+                        status_code=502,
+                        detail=_terminal_failure(
+                            mkdir_body, "Could not create workspace directory"
+                        ),
+                    )
+                cwd_status, cwd_body = await _terminal_http(
+                    target,
+                    "POST",
+                    "files/cwd",
+                    terminal_id,
+                    payload={"path": context.workspace_root},
+                )
+                if cwd_status >= 400:
+                    raise HTTPException(
+                        status_code=502,
+                        detail=_terminal_failure(
+                            cwd_body, "Could not open workspace directory"
+                        ),
+                    )
+                create_status, create_body = await _terminal_http(
+                    target, "POST", "api/terminals", terminal_id
+                )
+                if create_status >= 400:
+                    raise HTTPException(
+                        status_code=502,
+                        detail=_terminal_failure(
+                            create_body, "Could not create terminal"
+                        ),
+                    )
+                try:
+                    created = json.loads(create_body.decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError) as error:
+                    await _delete_terminal(target, terminal_id)
+                    raise HTTPException(
+                        status_code=502, detail="Invalid terminal response"
+                    ) from error
+                if (
+                    not isinstance(created, dict)
+                    or str(created.get("id") or "") != terminal_id
+                ):
+                    await _delete_terminal(target, terminal_id)
+                    raise HTTPException(
+                        status_code=502, detail="Terminal identity mismatch"
+                    )
 
-        lease = uuid.uuid4().hex
-        _terminal_leases[key] = lease
+            lease = uuid.uuid4().hex
+            await _issue_terminal_lease(redis, key, terminal_id, lease)
         _terminal_expiry_tasks[key] = asyncio.create_task(
-            _expire_unattached_terminal(key, lease, target, terminal_id)
+            _expire_unattached_terminal(key, lease, redis, target, terminal_id)
         )
         return {
             "lease": lease,
@@ -4954,24 +5217,29 @@ async def close_dsh_chat_terminal(
     chat_id: str,
     user=Depends(get_verified_user),
 ) -> Response:
-    await _ensure_openwebui_model_state(request, user)
-    context = _resolve_chat_context(user, chat_id, request)
+    context = await _resolve_scoped_surface_context(request, user, chat_id)
     key = _terminal_key(str(user.id), context.chat_id, context.workspace_root)
+    terminal_id = _terminal_session_id(
+        str(user.id), context.chat_id, context.workspace_root
+    )
+    redis = _terminal_coordination_redis(request)
     lease = str(request.query_params.get("lease") or "")
-    if not lease or _terminal_leases.get(key) != lease:
+    if not lease or not await _terminal_lease_matches(
+        redis, key, terminal_id, lease, "created", "attached"
+    ):
         return Response(status_code=204)
     target = await _resolve_terminal_target(
         request, user, context_id=context.terminal_context_id
     )
-    _terminal_leases.pop(key, None)
-    _terminal_attached.discard((key, lease))
-    expiry = _terminal_expiry_tasks.pop(key, None)
-    if expiry is not None:
-        expiry.cancel()
-    await _delete_terminal(
-        target,
-        _terminal_session_id(str(user.id), context.chat_id, context.workspace_root),
-    )
+    lock = _terminal_locks.setdefault(key, asyncio.Lock())
+    async with lock:
+        async with _terminal_distributed_lock(redis, terminal_id):
+            released = await _release_terminal_lease(
+                redis, key, terminal_id, lease, "created", "attached"
+            )
+            if released:
+                _cancel_terminal_expiry(key)
+                await _delete_terminal(target, terminal_id)
     return Response(status_code=204)
 
 
@@ -5207,22 +5475,24 @@ async def dsh_chat_terminal_websocket(
         await websocket.close(code=4401, reason="Not authenticated")
         return
     try:
-        await _ensure_openwebui_model_state(websocket, user)
         context = _resolve_chat_context(user, chat_id)
     except HTTPException as error:
         await websocket.close(code=4404, reason=str(error.detail))
         return
     key = _terminal_key(str(user.id), context.chat_id, context.workspace_root)
     lease = str(websocket.query_params.get("lease") or "")
-    if not lease or _terminal_leases.get(key) != lease:
+    terminal_id = _terminal_session_id(
+        str(user.id), context.chat_id, context.workspace_root
+    )
+    redis = _terminal_coordination_redis(websocket)
+    if not lease or not await _terminal_lease_matches(
+        redis, key, terminal_id, lease, "created"
+    ):
         await websocket.close(code=4409, reason="Terminal lease expired")
         return
 
     target = await _resolve_terminal_target(
         websocket, user, context_id=context.terminal_context_id
-    )
-    terminal_id = _terminal_session_id(
-        str(user.id), context.chat_id, context.workspace_root
     )
     root = _terminal_target(target)
     url = _upstream_url(root, f"api/terminals/{terminal_id}", "")
@@ -5252,18 +5522,18 @@ async def dsh_chat_terminal_websocket(
                 separators=(",", ":"),
             )
         )
-        if _terminal_leases.get(key) != lease:
+        if not await _attach_terminal_lease(redis, key, terminal_id, lease):
             await upstream.close()
             await websocket.close(code=4409, reason="Terminal lease expired")
             return
-        _terminal_attached.add((key, lease))
-        expiry = _terminal_expiry_tasks.pop(key, None)
-        if expiry is not None:
-            expiry.cancel()
+        _cancel_terminal_expiry(key)
         await websocket.accept()
         tasks = {
             asyncio.create_task(_client_to_upstream(websocket, upstream)),
             asyncio.create_task(_upstream_to_client(websocket, upstream)),
+            asyncio.create_task(
+                _monitor_terminal_lease(websocket, redis, key, terminal_id, lease)
+            ),
         }
         _, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         for task in pending:
@@ -5280,10 +5550,24 @@ async def dsh_chat_terminal_websocket(
     finally:
         if upstream is not None:
             await upstream.close()
-        if _terminal_leases.get(key) == lease:
-            _terminal_leases.pop(key, None)
-            _terminal_attached.discard((key, lease))
-            await _delete_terminal(target, terminal_id)
+        lock = _terminal_locks.setdefault(key, asyncio.Lock())
+        try:
+            async with lock:
+                async with _terminal_distributed_lock(redis, terminal_id):
+                    released = await _release_terminal_lease(
+                        redis,
+                        key,
+                        terminal_id,
+                        lease,
+                        "created",
+                        "attached",
+                    )
+                    if released:
+                        _cancel_terminal_expiry(key)
+                        await _delete_terminal(target, terminal_id)
+        except Exception:
+            # A stale or uncoordinated socket must not delete a possibly newer PTY.
+            log.warning("Could not release WangH terminal socket", exc_info=True)
         try:
             await websocket.close()
         except RuntimeError:

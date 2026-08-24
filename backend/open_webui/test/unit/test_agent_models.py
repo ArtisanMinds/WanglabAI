@@ -530,6 +530,25 @@ def test_draft_workspace_rotation_keeps_route_lookup_and_cleanup():
         assert rotated is not None
         assert rotated.harness_session_id == "workspace-session"
         assert rotated.context_state["draft_route_id"] == route_id
+        repeated = Agents.bind_draft_session_to_project(
+            draft.harness_session_id,
+            user_id="user-rotation",
+            project_id=None,
+            draft_route_id=route_id,
+            next_harness_session_id="workspace-session",
+            db=session,
+        )
+        assert repeated is not None and repeated.id == draft.id
+        with pytest.raises(AgentRunConflict, match="another browser") as raced:
+            Agents.bind_draft_session_to_project(
+                draft.harness_session_id,
+                user_id="user-rotation",
+                project_id=None,
+                draft_route_id=route_id,
+                next_harness_session_id="competing-workspace-session",
+                db=session,
+            )
+        assert raced.value.code == "workspace-changed"
         found = Agents.get_draft_session_by_route_id(
             route_id, "user-rotation", db=session
         )

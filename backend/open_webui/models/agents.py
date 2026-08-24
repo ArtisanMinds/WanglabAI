@@ -837,9 +837,15 @@ class AgentsTable:
         user_id: str,
         project_id: Optional[int],
         harness_session_id: str,
+        expected_harness_session_id: Optional[str] = None,
         db: Optional[Session] = None,
     ) -> AgentSessionModel:
-        """Atomically rebind an empty chat and rotate its native DSH identity."""
+        """Atomically rebind an empty chat and rotate its native DSH identity.
+
+        An expected native id turns the update into a compare-and-swap across
+        WebUI workers. Repeating the same committed target is idempotent;
+        competing targets fail before changing the database binding.
+        """
 
         # Imported locally to keep the model modules' existing dependency
         # direction: Chat already references AgentSession through its FK table.
@@ -864,6 +870,20 @@ class AgentsTable:
             )
             if chat is None or item is None:
                 raise ValueError("WanglabAI chat session not found")
+            current_harness_session_id = str(item.harness_session_id or "")
+            if (
+                expected_harness_session_id is not None
+                and current_harness_session_id != expected_harness_session_id
+            ):
+                if (
+                    current_harness_session_id == harness_session_id
+                    and item.project_id == project_id
+                ):
+                    return AgentSessionModel.model_validate(item)
+                raise AgentRunConflict(
+                    "Workspace changed in another browser session",
+                    code="workspace-changed",
+                )
             if (
                 session.query(AgentRun.id)
                 .filter(AgentRun.chat_id == chat_id, AgentRun.user_id == user_id)
@@ -1150,6 +1170,35 @@ class AgentsTable:
                 .with_for_update()
                 .first()
             )
+            if item is None:
+                item = (
+                    session.query(AgentSession)
+                    .filter(
+                        AgentSession.user_id == user_id,
+                        AgentSession.chat_id.is_(None),
+                        or_(
+                            AgentSession.harness_session_id == draft_route_id,
+                            AgentSession.context_state["draft_route_id"].as_string()
+                            == draft_route_id,
+                        ),
+                    )
+                    .order_by(AgentSession.updated_at.desc())
+                    .with_for_update()
+                    .first()
+                )
+                state = item.context_state if item is not None else None
+                if item is not None:
+                    if (
+                        isinstance(state, dict)
+                        and state.get("draft_route_id") == draft_route_id
+                        and item.harness_session_id == next_harness_session_id
+                        and item.project_id == project_id
+                    ):
+                        return AgentSessionModel.model_validate(item)
+                    raise AgentRunConflict(
+                        "Workspace changed in another browser session",
+                        code="workspace-changed",
+                    )
             if item is None:
                 return None
             project = self._assert_project_access(
