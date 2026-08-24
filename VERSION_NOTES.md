@@ -1,5 +1,45 @@
 # 更新日志
 
+## [0.6.0-rc.11] - 2026.08.24
+
+RC.11 是 RC.10 真实浏览器验收后的标题持久化收口版本。DSH 已经生成的 provider
+标题现在会从原生 `session.history` 包装项中正确解出并条件写回 OpenWebUI Chat；
+用户手工改名仍优先。该版本继续沿用四个共享热 DSH Worker，并以独立 `9891`
+预览验证完整 WanglabHarness 主路径。
+
+### Product Contract
+
+- 新对话首选模型由 OpenWebUI 管理员可见模型决定；初始 reasoning effort 使用 DSH
+  对该模型和协议解析出的默认档位，随后按“用户 + 精确模型”记住上次选择
+- 用户模式只显示 Minimal 与 Work。Minimal 保留文件、Shell、联网检索与按需
+  Skills；Work 提供完整的 WangH Agent 工作区，并增加计划、委派与工作流
+- 新对话可在首条消息前选择“本对话独立文件”或已有项目；首条消息后工作范围固定，
+  文件工具、Workspace 面板与底部 Terminal 始终使用同一服务端派生目录
+- “能力”面板按对话启用或关闭已安装 Skills，并支持全部启用/关闭；选择同样在首条
+  消息后固定。模式负责基础工具组合，能力选择不伪造未安装插件
+- 每轮统计显示本轮费用与对话累计费用；费用未结算时显示明确 pending 状态，不以
+  token 估算冒充 New API 实际账单
+- 上下文快照以“运行环境 / 工作区访问 / 操作确认 / WangH”呈现，不再把内部
+  `sandbox:policy`、`approval:policy` 或错误品牌名直接暴露给用户
+
+### Fixed
+
+- 修复 `session.history` 的 `{event: ...}` 包装未被标题回收器解包，导致 DSH 标题已在
+  原生界面显示、OpenWebUI 侧边栏仍长期停留在 `New Chat` 的问题
+- 候选模型选择器测试改用真实 ARIA 语义，并移除 Cypress 13 不支持的 CSS
+  attribute 大小写标志
+- 候选测试用户显式获得全部管理员启用模型的只读权限，避免从旧候选导入的用户 ID
+  grant 让协议矩阵静默缺少私有模型
+- 跨协议联网验证使用管理员已正确配置且有可用渠道的 `Grok 4.5`，不再把
+  `Grok 4.2 multi-agent` 的上游无渠道错误误判为工具适配失败
+
+### Verification
+
+- 标题聚焦回归：`8 passed`；Workspace、Terminal、模型目录、reasoning、标题、
+  项目与运行模型相关回归：`139 passed`
+- RC.11 不可变镜像、Image ID、七服务健康、OCI 标签和七条浏览器 E2E 将在构建、
+  隔离部署与真实模型验收后追加；生产 `3001` 与 RC.7/8/9/10 均不参与覆盖
+
 ## [0.6.0-rc.10] - 2026.08.24
 
 RC.10 收口 RC.9 浏览器验收中暴露的共享运行时竞态和偶发搜索失败。Workspace 与
@@ -45,8 +85,12 @@ Terminal 不再依赖模型目录初始化；Terminal 的租约、generation、�
 - OpenWebUI 前端聚焦回归：`15 passed`；production build 与 Python compileall 通过
 - 全仓 `svelte-check` 仍报告既有的 `368 errors / 6 warnings`，涉及 89 个未在 RC.10
   修改的旧 OpenWebUI 文件；发布构建与本轮功能测试不依赖该非门禁基线
-- RC.10 不可变镜像、Image ID、七服务健康、OCI 标签及最终七条浏览器 E2E 将在
-  构建部署后追加；生产 `3001` 与 RC.7/8/9 的容器、镜像、标签和卷不参与覆盖
+- RC.10 不可变镜像为 `wanglabai:0.6.0-rc.10-20260824-221009`，Image ID 为
+  `sha256:c10d6ae2df71c9bb3ee90b421cfd7ca914dc2d29f43f0166743a913b515ac821`；
+  七个服务均健康，OCI version/revision 正确，生产 `3001` 与 RC.7/8/9 未变化
+- RC.10 最终浏览器验收为 `5 passed, 2 failed`：Workspace/PTY、空白 draft、DeepSeek
+  搜索及 GPT/Claude/Gemini/Grok 跨协议搜索全部通过；两个失败分别是 Cypress 13
+  不接受 `[attr*=value i]` 与标题历史包装未解包，均由 RC.11 修复
 
 ## [0.6.0-rc.9] - 2026.08.24
 
