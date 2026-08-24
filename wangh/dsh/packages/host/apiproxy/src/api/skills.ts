@@ -18,6 +18,10 @@ export interface SkillEntry {
   readonly whenToUse?: string
   /** False marks a user-only skill (`disable-model-invocation`): invocable here, absent from the model catalog. */
   readonly modelInvocable: boolean
+  /** Whether the user may invoke this skill explicitly with `/name`. */
+  readonly userInvocable: boolean
+  /** Whether this session currently exposes the skill on its permitted surfaces. */
+  readonly enabled: boolean
 }
 
 /**
@@ -28,6 +32,10 @@ export interface SkillEntry {
  * one deterministic path with no dedicated invocation wire.
  */
 export interface SkillsApi {
-  /** Lists the user-invocable skill catalog for the session's project. */
+  /** Lists every model- or user-invocable installed skill and its session selection. */
   list(request: RpcRequest<{ sessionId: SessionId }>): Promise<RpcResponse<{ skills: readonly SkillEntry[] }>>
+
+  /** Replace the enabled skill names for one blank ordinary session. */
+  select(request: RpcRequest<{ sessionId: SessionId; skills: readonly string[] }>):
+  Promise<RpcResponse<{ skills: readonly string[] }>>
 }

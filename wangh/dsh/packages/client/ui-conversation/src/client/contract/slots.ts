@@ -813,6 +813,12 @@ export interface WorkspaceBindingState {
   label?: string
   locked: boolean
   projects: readonly WorkspaceProject[]
+  /** Durable OpenWebUI chat that owns this binding. */
+  chatId?: string
+  /** DSH session identity after a project rebind. */
+  sessionId?: string
+  /** Host route to use if a binding operation ever changes the chat owner. */
+  chatPath?: string
 }
 
 /** Short-lived authorization returned before an interactive terminal connects. */
@@ -832,10 +838,10 @@ export interface DetailsInjected {
   /** Host-backed workspace file operations used by the native explorer. */
   workspaces: Pick<IWorkspaces, 'readFile' | 'listDirectory'>
     & Partial<Pick<IWorkspaces, 'createDirectory'>>
-  /** Initial host binding embedded with the page; a successful change reloads it. */
-  workspaceBinding: WorkspaceBindingState | null
-  /** Atomically bind an empty conversation to its selected OpenWebUI project. */
-  bindWorkspace: (projectId: number | null) => Promise<void>
+  /** Framework-bound Host workspace state shared with the pre-prompt selector. */
+  hooks: { workspaceBinding: ObservableSnapshot<WorkspaceBindingState | null> }
+  /** Atomically bind an empty conversation and return its updated navigation state. */
+  bindWorkspace: (projectId: number | null) => Promise<WorkspaceBindingState>
 }
 
 /** Host terminal operations injected into the bottom dock. */
@@ -852,7 +858,7 @@ export interface TerminalDockInjected {
 
 /** Full details-slot props: selection store, Tool output seat, injected close callback, and locale. */
 export type DetailsSlotProps = PropsRuntime<'details'> & PropsRenderSlots<'conversation.details.tool'>
-  & PropsStore<ChatStore> & DetailsInjected & PropsLocale<'conversation'>
+  & PropsStore<ChatStore> & InjectFace<DetailsInjected> & PropsLocale<'conversation'>
 
 /** Full props of the strict-session bottom terminal dock. */
 export type TerminalDockSlotProps = PropsRuntime<'shell.bottom'>

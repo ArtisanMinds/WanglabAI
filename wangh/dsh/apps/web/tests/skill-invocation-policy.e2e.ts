@@ -95,7 +95,7 @@ describe('web e2e: skill invocation policy through the real host', () => {
     })
     if (!listed.result.ok) throw new Error(`skill.list failed: ${listed.result.error.message}`)
     expect(listed.result.value.skills.map(skill => skill.name)).toEqual([
-      'policy-shared', 'policy-user-only',
+      'policy-model-only', 'policy-shared', 'policy-user-only',
     ])
   }, 120_000)
 

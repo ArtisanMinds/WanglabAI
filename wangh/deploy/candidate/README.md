@@ -99,6 +99,29 @@ The embedded Terminal service uses `TERMINALS_INSTANCE_NAMESPACE=wanglabai-candi
 its dynamically created containers, labels, and discovery queries are confined
 to that namespace.
 
+### Parallel release preview
+
+[`compose.rc8.yaml`](compose.rc8.yaml) is the release-preview identity layer. It
+keeps the candidate service topology but moves every container, network, named
+volume, Redis/queue prefix, Terminal id, policy, and executor namespace to
+`wanglabai-rc8`. Use it with a different loopback port, CORS origin, and data
+root so the existing candidate remains untouched:
+
+```bash
+CANDIDATE_HOST_PORT=9888 \
+CANDIDATE_CORS_ALLOW_ORIGIN='http://127.0.0.1:9888;http://localhost:9888' \
+CANDIDATE_AGENT_DATA_DIR=/home/SATA/WanglabAI/wanglab-harness-candidate/rc8-preview \
+docker compose --project-name wanglabai-rc8 \
+  --file wangh/deploy/candidate/compose.yaml \
+  --file wangh/deploy/candidate/compose.rc8.yaml \
+  --env-file wangh/deploy/candidate/.env up -d
+```
+
+The preview may share an immutable image and the host New API endpoint, but it
+does not share mutable candidate state. The override is not accepted by the
+`9876` rollout, restore, or browser helpers; those scripts intentionally remain
+bound to `wanglabai-candidate`.
+
 ## Browser E2E
 
 Run the candidate-only browser suite after the service is healthy:
@@ -113,6 +136,14 @@ candidate Compose labels, and creates or resets only
 production user or password. Supply `WANGH_E2E_PASSWORD` only when a stable
 candidate test password is required; otherwise the helper generates one for
 that run. Cypress videos remain under its normal local output directory.
+
+After the isolated RC.8 preview is running, select that exact target explicitly;
+the helper then requires `http://127.0.0.1:9888` and the
+`wanglabai-rc8/webui` Compose labels instead of accepting the ordinary candidate:
+
+```bash
+WANGH_E2E_TARGET=rc8 wangh/deploy/candidate/run-e2e.sh
+```
 
 ## Restore the test dump
 

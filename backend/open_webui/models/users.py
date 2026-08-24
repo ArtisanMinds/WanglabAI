@@ -30,6 +30,16 @@ from sqlalchemy.dialects.postgresql import JSONB
 
 import datetime
 
+
+def _begin_sqlite_write(session: Session) -> None:
+    """Lock SQLite before reading JSON that this transaction will replace."""
+
+    if session.get_bind().dialect.name != "sqlite":
+        return
+    connection = session.connection()
+    if not getattr(connection.connection, "in_transaction", False):
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+
 ####################
 # User DB Schema
 ####################
@@ -872,6 +882,57 @@ class UsersTable:
                 return UserModel.model_validate(user)
         except Exception:
             return None
+
+    def update_wangh_reasoning_effort_by_id(
+        self,
+        id: str,
+        model_id: str,
+        effort: Optional[str],
+        db: Optional[Session] = None,
+    ) -> Optional[UserModel]:
+        """Atomically update one model's WangH reasoning preference.
+
+        The regular settings helper replaces a complete top-level value.  A
+        reasoning selection is a single entry inside a shared per-user map, so
+        its read and write must hold the user row lock or concurrent browser
+        tabs can erase each other's model selections.
+        """
+
+        with get_db_context(db) as db:
+            _begin_sqlite_write(db)
+            user = (
+                db.query(User)
+                .filter(User.id == id)
+                .with_for_update()
+                .first()
+            )
+            if user is None:
+                return None
+
+            settings = dict(user.settings) if isinstance(user.settings, dict) else {}
+            existing_wangh = settings.get("wangh")
+            wangh = dict(existing_wangh) if isinstance(existing_wangh, dict) else {}
+            existing_preferences = wangh.get("reasoning_efforts")
+            preferences = (
+                dict(existing_preferences)
+                if isinstance(existing_preferences, dict)
+                else {}
+            )
+            normalized_model = str(model_id).strip()
+            normalized_effort = str(effort or "").strip()
+            if not normalized_model:
+                return UserModel.model_validate(user)
+            if normalized_effort:
+                preferences[normalized_model] = normalized_effort
+            else:
+                preferences.pop(normalized_model, None)
+            wangh["reasoning_efforts"] = preferences
+            settings["wangh"] = wangh
+            user.settings = settings
+            user.updated_at = int(time.time())
+            db.commit()
+            db.refresh(user)
+            return UserModel.model_validate(user)
 
     def delete_user_by_id(self, id: str, db: Optional[Session] = None) -> bool:
         try:

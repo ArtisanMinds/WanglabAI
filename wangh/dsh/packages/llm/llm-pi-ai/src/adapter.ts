@@ -140,6 +140,11 @@ function resolveReasoningLevel(
   )
 }
 
+/** Keep auxiliary titles fast while staying inside this exact model's catalog. */
+function titleReasoningLevel(model: Model<Api>): ModelThinkingLevel | undefined {
+  return getSupportedThinkingLevels(model).find(level => level !== 'off')
+}
+
 /**
  * Selectable reasoning efforts for one model, or nothing at all.
  *
@@ -297,7 +302,9 @@ export class PiAiAdapter extends LlmAdapter {
     const model = this.modelOf(snapshot, options.provider, options.model)
     const reasoning = resolveReasoningLevel(
       model,
-      options.reasoningEffort ?? profile.reasoning,
+      options.purpose === 'session-title'
+        ? titleReasoningLevel(model)
+        : options.reasoningEffort ?? profile.reasoning,
     )
     const apiKey = await this.config.resolveApiKey(options.provider, profile)
 

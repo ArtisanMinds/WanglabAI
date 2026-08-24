@@ -2,11 +2,11 @@
   - navigation "Session hierarchy":
     - button "/user-invoke-demo and confirm the fixtur" [disabled]
   - img
-  - text: Create
+  - text: Work
   - button "Session log":
     - text: Session log
     - img
-  - button "Open files panel":
+  - button "Open workspace panel":
     - img
   - button "Open terminal":
     - img
@@ -16,20 +16,16 @@
 - text: /user-invoke-demo and confirm the fixture wiring {{clock}}
 - button "Copy":
   - img
-- button "Context injection @wanglab-ai/wangh-system-prompt":
+- button "Runtime environment WangH":
   - img
   - img
-  - text: Context injection @wanglab-ai/wangh-system-prompt
-- button "Context injection user-invoke-demo":
+  - text: Runtime environment WangH
+- button "Runtime environment user-invoke-demo":
   - img
   - img
-  - text: Context injection user-invoke-demo
+  - text: Runtime environment user-invoke-demo
 - paragraph: USER_INVOKE_REPLY acknowledged; following the injected skill.
 - button "Copy":
-  - img
-- button "Good response":
-  - img
-- button "Bad response":
   - img
 - button "Branch into a new conversation":
   - img

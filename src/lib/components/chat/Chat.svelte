@@ -37,7 +37,6 @@
 		showArtifacts,
 		artifactContents,
 		selectedFolder,
-		selectedProject,
 		pinnedChats,
 		showEmbeds,
 		refreshFolderChatLists
@@ -62,7 +61,6 @@
 		updateChatFolderIdById
 	} from '$lib/apis/chats';
 	import { generateOpenAIChatCompletion } from '$lib/apis/openai';
-	import { getWanglabProject } from '$lib/apis/projects';
 	import { stopTask, stopTasksByChatId, getTaskIdsByChatId, handleError } from '$lib/apis';
 	import { updateFolderById } from '$lib/apis/folders';
 
@@ -71,7 +69,6 @@
 	import EventConfirmDialog from '../common/ConfirmDialog.svelte';
 	import Spinner from '../common/Spinner.svelte';
 	import { getBanners } from '$lib/apis/configs';
-	import { consumeDshWorkspaceRequest, DSH_WORKSPACE_INTENT_KEY } from '$lib/utils/dshSurface';
 	import {
 		isDshBoundChat,
 		normalizeDshAgentPreset,
@@ -188,7 +185,6 @@
 	let dshDraftId = '';
 	// Presentation is owned by the native DSH surface.  The WangH shell only
 	// carries a one-shot intent from the project workspace launcher.
-	let dshSurface: 'conversation' | 'workspace' = 'conversation';
 	let dshBootstrapPending = false;
 	let dshBootstrapError = '';
 	$: conversationSurface =
@@ -278,7 +274,6 @@
 		dshBlankChatCreation = null;
 		dshBound = false;
 		dshDraftId = '';
-		dshSurface = 'conversation';
 		dshBootstrapPending = false;
 		dshBootstrapError = '';
 		activeResponseBatch = null;
@@ -932,13 +927,6 @@
 		loading = true;
 		if (!setOwnedChatId('')) return;
 		chatTitle.set('');
-		// A regular New Chat always starts in its own isolated directory. The
-		// project page sets a one-shot intent before launching a project chat.
-		if (sessionStorage.getItem(DSH_WORKSPACE_INTENT_KEY) !== '1') {
-			selectedProject.set(null);
-			localStorage.removeItem('wanglab.selectedProjectId');
-		}
-
 		const defaultModels = $config?.default_models ? $config?.default_models.split(',') : [];
 
 		if ($page.url.searchParams.get('models') || $page.url.searchParams.get('model')) {
@@ -1011,16 +999,11 @@
 		};
 
 		params = {};
-		agentPreset = resolveNewChatAgentPreset($selectedProject?.default_profile);
+		agentPreset = resolveNewChatAgentPreset(undefined);
 		taskIds = null;
 		messageQueue = [];
 
 		const initialSurface = resolveBlankChatSurface(selectedModels, $models);
-		// ProjectWorkspace sets this transient flag immediately before routing to
-		// the blank chat. Consume it only after model routing is known, and never
-		// let it turn the retained image-generation surface into a DSH workspace.
-		consumeWorkspaceIntent(initialSurface);
-
 		if (initialSurface === 'dsh') {
 			const random =
 				typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
@@ -1080,23 +1063,7 @@
 		const chatContent = loadedChat.chat;
 		if (!chatContent) return false;
 
-		// Project metadata is a sidebar concern; do not block the DSH surface on
-		// a second API round trip before painting the conversation.  The generation
-		// guard below prevents a slow response from rebinding a newer chat.
-		const projectId = loadedChat.project_id;
-		selectedProject.set(null);
-		if (!projectId) localStorage.removeItem('wanglab.selectedProjectId');
-		const projectPromise = projectId
-			? getWanglabProject(localStorage.token, projectId).catch(() => null)
-			: Promise.resolve(null);
-
 		chat = loadedChat;
-		void projectPromise.then((project) => {
-			if (!isCurrentChatLoad(targetChatId, generation)) return;
-			selectedProject.set(project);
-			if (project) localStorage.setItem('wanglab.selectedProjectId', String(project.id));
-			else localStorage.removeItem('wanglab.selectedProjectId');
-		});
 		selectedModels =
 			(chatContent?.models ?? undefined) !== undefined
 				? chatContent.models
@@ -1120,10 +1087,6 @@
 		const isBoundToDsh = isDshBoundChat(loadedSurface, chatContent);
 		if (!isCurrentChatLoad(targetChatId, generation)) return false;
 		dshBound = isBoundToDsh;
-		// Existing chats always open in their native conversation surface. A
-		// project launcher can still request the workspace explicitly through a
-		// new blank chat, but stale sessionStorage must not leak across chats.
-		dshSurface = 'conversation';
 		let taskRes: { task_ids?: string[] } | null = null;
 		if (!isBoundToDsh) {
 			taskRes = await getTaskIdsByChatId(localStorage.token, targetChatId).catch(() => null);
@@ -1493,12 +1456,6 @@
 		return 'unresolved';
 	}
 
-	const consumeWorkspaceIntent = (surface: ConversationSurface) => {
-		if (surface === 'unresolved' || typeof window === 'undefined') return;
-		if (!consumeDshWorkspaceRequest(sessionStorage)) return;
-		dshSurface = surface === 'dsh' ? 'workspace' : 'conversation';
-	};
-
 	const dshBootstrapErrorMessage = (value: unknown) => {
 		if (value instanceof Error && value.message) return value.message;
 		if (typeof value === 'string' && value) return value;
@@ -1542,10 +1499,6 @@
 				: `${Date.now()}${Math.random().toString(16).slice(2)}`;
 		dshDraftId = `draft-${random.slice(0, 32)}`;
 	}
-
-	// Model discovery can finish after the homepage has painted. Retry the
-	// one-shot presentation decision once the unresolved surface becomes known.
-	$: if (!chatIdProp && !loading && !$chatId) consumeWorkspaceIntent(conversationSurface);
 
 	const validatePromptSubmission = (userPrompt: string, submittedFiles: any[]) => {
 		const promptText = typeof userPrompt === 'string' ? userPrompt.trim() : '';
@@ -2248,7 +2201,7 @@
 						timestamp: Date.now()
 					},
 					selectedFolderId,
-					$selectedProject?.id ?? null
+					null
 				);
 				if (!createdChat?.id || !isActiveChatGeneration('', operationGeneration)) return;
 
@@ -2487,7 +2440,6 @@
 									<DshSurface
 										chatId={$chatId || dshDraftId}
 										modelId={selectedModels[0] ?? ''}
-										surface={dshSurface}
 										locale={$i18n.language}
 										onPromptAccepted={handleDshPromptAccepted}
 									/>

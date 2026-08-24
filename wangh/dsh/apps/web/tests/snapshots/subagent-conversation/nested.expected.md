@@ -8,6 +8,10 @@
   - button "Session log":
     - text: Session log
     - img
+  - button "Open workspace panel":
+    - img
+  - button "Open terminal":
+    - img
   - tablist:
     - tab "Chat" [selected]
     - tab "Trajectory"

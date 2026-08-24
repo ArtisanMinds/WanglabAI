@@ -11,7 +11,7 @@
  * full parse self-heals it.
  */
 
-import { memo, useMemo, useRef } from 'react'
+import { isValidElement, memo, useMemo, useRef } from 'react'
 import type { ReactNode } from 'react'
 import { IncrementalMarkdownParser } from './incremental.ts'
 import { parseGfm, parseGfmWithMath } from './parse.ts'
@@ -48,6 +48,26 @@ function renderSettled(
   )
   const section = renderFootnoteSection(context)
   return section === null ? blocks : [...blocks, '\n', section]
+}
+
+/** Render one compact line through the same safe inline-node projection. */
+function renderInline(text: string, streaming: boolean): ReactNode[] {
+  const root = streaming ? parseGfm(text) : parseGfmWithMath(text)
+  const first = root.children[0]
+  if (first === undefined || (first.type !== 'paragraph' && first.type !== 'heading')) return [text]
+  const targets = createReferenceTargets()
+  collectReferenceTargets(root.children, targets)
+  const rendered = renderBlocks([{ node: first, key: 0 }], {
+    streaming,
+    codeLabels: undefined,
+    fileMentions: undefined,
+    targets,
+    footnoteOrder: [],
+    footnoteCounts: new Map(),
+  })[0]
+  return isValidElement<{ children?: ReactNode }>(rendered)
+    ? [rendered.props.children]
+    : [text]
 }
 
 /**
@@ -153,15 +173,23 @@ class StreamingRenderer {
  * relative links, and unsafe protocols are disabled, while absolute HTTP(S)
  * images render directly.
  */
-export const MarkdownText = memo(function MarkdownText({ text, streaming = false, codeLabels, fileMentions }: {
+export const MarkdownText = memo(function MarkdownText({
+  text, streaming = false, inline = false, codeLabels, fileMentions,
+}: {
   text: string
   streaming?: boolean
+  /** Render one compact line without block wrappers, for disclosure summaries. */
+  inline?: boolean
   codeLabels?: MarkdownCodeLabels | undefined
   fileMentions?: MarkdownFileMentions | undefined
 }) {
   const streamRef = useRef<StreamingRenderer | null>(null)
   const streamLabelsRef = useRef<MarkdownCodeLabels | undefined>(codeLabels)
   const children = useMemo(() => {
+    if (inline) {
+      streamRef.current = null
+      return renderInline(text, streaming)
+    }
     if (!streaming) {
       streamRef.current = null
       return renderSettled(text, codeLabels, fileMentions)
@@ -171,6 +199,8 @@ export const MarkdownText = memo(function MarkdownText({ text, streaming = false
       streamLabelsRef.current = codeLabels
     }
     return streamRef.current.render(text)
-  }, [text, streaming, codeLabels, fileMentions])
-  return <div className={css.markdown}>{children}</div>
+  }, [text, streaming, inline, codeLabels, fileMentions])
+  return inline
+    ? <span className={css.markdownInline}>{children}</span>
+    : <div className={css.markdown}>{children}</div>
 })

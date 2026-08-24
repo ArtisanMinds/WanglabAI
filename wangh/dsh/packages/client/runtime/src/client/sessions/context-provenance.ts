@@ -59,6 +59,16 @@ function joined(names: string[]): string | null {
 }
 
 /**
+ * Keep implementation package ids out of the transcript chrome.  The durable
+ * source still stores the fully-qualified producer id; this projection is
+ * presentation-only and can therefore use the product name users recognize.
+ */
+function producerLabel(plugin: string | null): string | null {
+  if (plugin === '@wanglab-ai/wangh-system-prompt') return 'WangH'
+  return plugin
+}
+
+/**
  * The referenced-session labels of one durable `session-reference` recall
  * source, in first-seen order; empty for every other source shape, including
  * a foreign or older log whose reference entries carry no readable label.
@@ -95,7 +105,7 @@ export function contextProvenance(source: unknown): ContextProvenanceView {
     case 'agent-instructions':
       return { role: 'inject', label: joined(collect(record, 'changes', 'path')) ?? kind }
     case 'plugin':
-      return { role: 'inject', label: readString(record, 'plugin') ?? kind }
+      return { role: 'inject', label: producerLabel(readString(record, 'plugin')) ?? kind }
     // A user-explicit skill invocation names the skill it injected.
     case 'skill-invocation':
       return { role: 'inject', label: readString(record, 'name') ?? kind }

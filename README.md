@@ -1,10 +1,11 @@
 # WanglabAI
 
-WanglabAI `0.6.0-rc.7` 是一个以 OpenWebUI 为控制面、DSH 为原生 Agent
+WanglabAI `0.6.0-rc.8` 是一个以 OpenWebUI 为控制面、DSH 为原生 Agent
 界面与会话运行时、Terminals/OpenTerminal 为隔离执行边界的多租户 Harness。
 
-当前候选环境只发布 [http://127.0.0.1:9876](http://127.0.0.1:9876)。生产
-`3001` 仍运行 `0.5.10`，候选发布流程不会修改生产容器、镜像标签或数据卷。
+当前 RC.8 预览发布在 [http://127.0.0.1:9888](http://127.0.0.1:9888)，RC.7
+继续保留在 [http://127.0.0.1:9876](http://127.0.0.1:9876)。生产 `3001` 仍运行
+`0.5.10`，预览发布流程不会修改既有候选或生产容器、镜像标签和数据卷。
 
 ## 产品主路径
 
@@ -40,8 +41,10 @@ Interpreter、浏览器直连 Terminal/Tool Server 管理入口已经移除或�
 原生模型管理、对话文件夹、附件与兼容聊天/生图接口仍是产品依赖，不属于待删除
 遗留。
 
-WangH 只公开 `minimal` 与 `standard` 两种工作模式；不再公开 Creator、Cordis 或
-DSH 的内部 composition。管理员管理的模型是用户模型目录的唯一来源，模型协议、
+WangH 只公开 `Minimal` 与 `Work` 两种工作模式；`Work` 沿用内部兼容 id
+`standard`，但不再向用户暴露 Standard、Creator、Cordis 或 DSH composition。
+`Minimal` 仍保留文件、Shell、联网检索和按需 Skills；`Work` 提供完整的编码、文件、
+Shell、检索、计划与工作流。管理员管理的模型是用户模型目录的唯一来源，模型协议、
 头像、标签和访问权限不由 DSH 数据库自行扩充。
 
 DSH 模型路由使用官方 `llm-pi-ai` profile：provider 声明

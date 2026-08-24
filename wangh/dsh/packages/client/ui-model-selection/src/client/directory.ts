@@ -18,10 +18,201 @@ interface WangHModelIconWindow extends Window {
   __DSH_MODEL_ICON_BY_ID__?: unknown
   __DSH_MODEL_IDENTITY__?: unknown
   __DSH_MODEL_DESCRIPTION__?: unknown
+  __DSH_MODEL_DIRECTORY_CACHE_KEY__?: unknown
+  __DSH_MODEL_DIRECTORY_REVISION__?: unknown
+  __DSH_BOOT__?: unknown
+}
+
+interface EmbeddedModelIdentity {
+  provider: string
+  model: string
+  name?: string
+  groupLabel?: string
+  reasoningEffort?: string
+}
+
+interface CachedModelDirectory {
+  version: 1
+  revision: string
+  bootRevision: string
+  storedAt: number
+  groups: ModelProviderGroup[]
+}
+
+const MODEL_DIRECTORY_CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1_000
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function validOptionalString(value: unknown): boolean {
+  return value === undefined || typeof value === 'string'
+}
+
+function validCachedGroups(value: unknown): value is ModelProviderGroup[] {
+  if (!Array.isArray(value)) return false
+  return value.every((group) => {
+    if (!isRecord(group) || typeof group.id !== 'string' || typeof group.name !== 'string'
+      || !validOptionalString(group.label) || !validOptionalString(group.iconUrl)
+      || !Array.isArray(group.models)) return false
+    return group.models.every((model) => {
+      if (!isRecord(model) || typeof model.id !== 'string' || typeof model.name !== 'string'
+        || !validOptionalString(model.description) || !validOptionalString(model.iconUrl)
+        || !validOptionalString(model.groupLabel)
+        || !validOptionalString(model.preferredReasoningEffort)) return false
+      if (model.inputModalities !== undefined
+        && (!Array.isArray(model.inputModalities)
+          || !model.inputModalities.every(modality => typeof modality === 'string'))) return false
+      if (model.reasoning === undefined) return true
+      if (!isRecord(model.reasoning) || !Array.isArray(model.reasoning.efforts)
+        || !validOptionalString(model.reasoning.defaultEffort)) return false
+      return model.reasoning.efforts.every(effort => isRecord(effort)
+        && typeof effort.id === 'string'
+        && typeof effort.name === 'string'
+        && validOptionalString(effort.description))
+    })
+  })
+}
+
+function cacheConfiguration(): { key: string; revision: string; bootRevision: string } | undefined {
+  if (typeof window === 'undefined') return undefined
+  const target = window as WangHModelIconWindow
+  const key = target.__DSH_MODEL_DIRECTORY_CACHE_KEY__
+  const revision = target.__DSH_MODEL_DIRECTORY_REVISION__
+  const boot = target.__DSH_BOOT__
+  const bootRevision = isRecord(boot) && typeof boot.rev === 'string' ? boot.rev : undefined
+  if (typeof key !== 'string' || key.trim() === ''
+    || typeof revision !== 'string' || revision.trim() === ''
+    || bootRevision === undefined || bootRevision.trim() === '') return undefined
+  return {
+    key: `dsh.wangh.model-directory.v1.${key.trim()}`,
+    revision: revision.trim(),
+    bootRevision: bootRevision.trim(),
+  }
+}
+
+function cachedModelGroups(): ModelProviderGroup[] | undefined {
+  const config = cacheConfiguration()
+  if (config === undefined) return undefined
+  try {
+    const raw = window.localStorage.getItem(config.key)
+    if (raw === null) return undefined
+    const value: unknown = JSON.parse(raw)
+    if (!isRecord(value) || value.version !== 1
+      || value.revision !== config.revision || value.bootRevision !== config.bootRevision
+      || typeof value.storedAt !== 'number'
+      || Date.now() - value.storedAt > MODEL_DIRECTORY_CACHE_MAX_AGE_MS
+      || !validCachedGroups(value.groups)) return undefined
+    return value.groups
+  } catch {
+    // Storage denial or malformed user-edited data leaves the Host RPC authoritative.
+    return undefined
+  }
+}
+
+function persistModelGroups(groups: readonly ModelProviderGroup[]): void {
+  const config = cacheConfiguration()
+  if (config === undefined) return
+  const value: CachedModelDirectory = {
+    version: 1,
+    revision: config.revision,
+    bootRevision: config.bootRevision,
+    storedAt: Date.now(),
+    groups: [...groups],
+  }
+  try {
+    window.localStorage.setItem(config.key, JSON.stringify(value))
+  } catch {
+    // Private browsing and quota failures affect only this optional warm cache.
+  }
 }
 
 function modelIdentityKey(provider: string, model: string): string {
   return JSON.stringify([provider, model])
+}
+
+function safeEmbeddedModelIcon(raw: unknown): string | undefined {
+  if (typeof window === 'undefined' || typeof raw !== 'string' || raw.trim() === '') return undefined
+  try {
+    const url = new URL(raw, window.location.href)
+    if (url.origin === window.location.origin
+      && url.pathname === '/api/v1/models/model/profile/image') {
+      return url.href
+    }
+  } catch {
+    return undefined
+  }
+  return undefined
+}
+
+function embeddedModelIdentity(): EmbeddedModelIdentity | undefined {
+  if (typeof window === 'undefined') return undefined
+  const target = window as WangHModelIconWindow
+  if (target.__DSH_EMBEDDED__ !== true || typeof target.__DSH_SESSION_ID__ !== 'string') return undefined
+  const value = target.__DSH_MODEL_IDENTITY__
+  if (typeof value !== 'object' || value === null) return undefined
+  const candidate = value as Partial<EmbeddedModelIdentity>
+  if (typeof candidate.provider !== 'string' || candidate.provider.trim() === ''
+    || typeof candidate.model !== 'string' || candidate.model.trim() === '') return undefined
+  return {
+    provider: candidate.provider,
+    model: candidate.model,
+    ...(typeof candidate.name === 'string' && candidate.name.trim() !== '' ? { name: candidate.name } : {}),
+    ...(typeof candidate.groupLabel === 'string' && candidate.groupLabel.trim() !== ''
+      ? { groupLabel: candidate.groupLabel }
+      : {}),
+    ...(typeof candidate.reasoningEffort === 'string' && candidate.reasoningEffort.trim() !== ''
+      ? { reasoningEffort: candidate.reasoningEffort }
+      : {}),
+  }
+}
+
+function initialDirectoryState(): ModelDirectoryState {
+  const identity = embeddedModelIdentity()
+  if (identity === undefined) {
+    return { current: null, routable: null, groups: [], failures: [], status: 'idle', error: null }
+  }
+  const target = window as WangHModelIconWindow
+  const cachedGroups = cachedModelGroups()
+  const cachedMatches = cachedGroups?.flatMap(group => group.models
+    .filter(model => model.id === identity.model)
+    .map(model => ({ group, model }))) ?? []
+  const cachedMatch = cachedMatches.find(match => match.group.id === identity.provider)
+    ?? (cachedMatches.length === 1 ? cachedMatches[0] : undefined)
+  const groupLabel = identity.groupLabel ?? cachedMatch?.model.groupLabel
+    ?? cachedMatch?.group.label ?? cachedMatch?.group.name ?? 'Models'
+  const iconUrl = safeEmbeddedModelIcon(target.__DSH_MODEL_ICON_URL__)
+  const reasoningEffort = identity.reasoningEffort
+    ?? cachedMatch?.model.preferredReasoningEffort
+    ?? cachedMatch?.model.reasoning?.defaultEffort
+  const groups = cachedGroups ?? [{
+    id: identity.provider,
+    name: groupLabel,
+    label: groupLabel,
+    ...(iconUrl === undefined ? {} : { iconUrl }),
+    models: [{
+      id: identity.model,
+      name: identity.name ?? identity.model,
+      groupLabel,
+      ...(iconUrl === undefined ? {} : { iconUrl }),
+      ...(typeof target.__DSH_MODEL_DESCRIPTION__ === 'string'
+        && target.__DSH_MODEL_DESCRIPTION__.trim() !== ''
+        ? { description: target.__DSH_MODEL_DESCRIPTION__ }
+        : {}),
+    }],
+  }]
+  return {
+    current: {
+      provider: cachedMatch?.group.id ?? identity.provider,
+      model: identity.model,
+      ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+    },
+    routable: null,
+    groups,
+    failures: [],
+    status: 'idle',
+    error: null,
+  }
 }
 
 /** Project the Host-owned model directory into embedded input/output marks. */
@@ -32,25 +223,12 @@ function publishEmbeddedModelDirectory(
   if (typeof window === 'undefined') return
   const target = window as WangHModelIconWindow
   if (target.__DSH_EMBEDDED__ !== true || typeof target.__DSH_SESSION_ID__ !== 'string') return
-  const safeIcon = (raw: unknown): string | undefined => {
-    if (typeof raw !== 'string' || raw.trim() === '') return undefined
-    try {
-      const url = new URL(raw, window.location.href)
-      if (url.origin === window.location.origin
-        && url.pathname === '/api/v1/models/model/profile/image') {
-        return url.href
-      }
-    } catch {
-      return undefined
-    }
-    return undefined
-  }
   const iconUrls: Record<string, string> = {}
   const iconById = new Map<string, string>()
   const duplicateIds = new Set<string>()
   for (const group of groups) {
     for (const model of group.models) {
-      const iconUrl = safeIcon(model.iconUrl ?? group.iconUrl)
+      const iconUrl = safeEmbeddedModelIcon(model.iconUrl ?? group.iconUrl)
       if (iconUrl !== undefined) {
         iconUrls[modelIdentityKey(group.id, model.id)] = iconUrl
         const previousIconUrl = iconById.get(model.id)
@@ -67,13 +245,19 @@ function publishEmbeddedModelDirectory(
     .find(group => group.id === current?.provider)
     ?.models.find(entry => entry.id === current?.model)
   const currentGroup = groups.find(group => group.id === current?.provider)
-  const iconUrl = safeIcon(currentModel?.iconUrl ?? currentGroup?.iconUrl)
+  const iconUrl = safeEmbeddedModelIcon(currentModel?.iconUrl ?? currentGroup?.iconUrl)
   target.__DSH_MODEL_ICON_URL__ = iconUrl
   target.__DSH_MODEL_ICON_URLS__ = iconUrls
   target.__DSH_MODEL_ICON_BY_ID__ = Object.fromEntries(iconById)
   target.__DSH_MODEL_IDENTITY__ = current === null
     ? undefined
-    : { provider: current.provider, model: current.model }
+    : {
+        provider: current.provider,
+        model: current.model,
+        name: currentModel?.name ?? current.model,
+        groupLabel: currentModel?.groupLabel ?? currentGroup?.label ?? currentGroup?.name ?? current.provider,
+        ...(current.reasoningEffort === undefined ? {} : { reasoningEffort: current.reasoningEffort }),
+      }
   const description = currentModel?.description?.trim() || undefined
   target.__DSH_MODEL_DESCRIPTION__ = description
   window.dispatchEvent(new CustomEvent('wangh:model-icon', { detail: iconUrl ?? null }))
@@ -109,9 +293,9 @@ export class ModelDirectory {
   private static readonly FRESH_MS = 60_000
 
   /** The shared snapshot both entries render from (uSES-safe store). */
-  readonly store: SnapshotStore<ModelDirectoryState> = createSnapshotStore<ModelDirectoryState>({
-    current: null, routable: null, groups: [], failures: [], status: 'idle', error: null,
-  })
+  readonly store: SnapshotStore<ModelDirectoryState> = createSnapshotStore<ModelDirectoryState>(
+    initialDirectoryState(),
+  )
 
   /** Latest operation wins; an older response never overwrites a newer one. */
   private generation = 0
@@ -180,6 +364,7 @@ export class ModelDirectory {
       s.status = 'ready'
       s.error = null
     })
+    persistModelGroups(groups)
     publishEmbeddedModelDirectory(groups, current)
     return directory
   }
@@ -212,9 +397,27 @@ export class ModelDirectory {
     }
     // The Host validated the route before accepting it, so a selection that
     // landed is by construction one it can serve.
+    const updatedGroups = this.store.getSnapshot().groups.map(group => (
+      group.id !== result.value.selected.provider
+        ? group
+        : {
+            ...group,
+            models: group.models.map(model => (
+              model.id !== result.value.selected.model
+                ? model
+                : {
+                    ...model,
+                    ...(result.value.selected.reasoningEffort === undefined
+                      ? {}
+                      : { preferredReasoningEffort: result.value.selected.reasoningEffort }),
+                  }
+            )),
+          }
+    ))
     this.store.update((s) => {
       s.current = result.value.selected
       s.routable = true
+      s.groups = updatedGroups
       s.status = 'ready'
       s.error = null
     })
@@ -223,15 +426,22 @@ export class ModelDirectory {
         ...this.lastSuccessful,
         current: result.value.selected,
         routable: true,
+        groups: [...updatedGroups],
       }
     }
-    publishEmbeddedModelDirectory(this.store.getSnapshot().groups, result.value.selected)
+    persistModelGroups(updatedGroups)
+    publishEmbeddedModelDirectory(updatedGroups, result.value.selected)
   }
 
   /**
-   * Drop the previous Host generation's projection and repull it. Clearing
-   * first prevents an unconsumed process-local selection from being displayed
-   * while the restarted Host has restored the last logged model selection.
+   * Reconcile the directory after a Host reconnect without blanking the UI.
+   *
+   * The embedded selector is visible while the DSH connection is recovering.
+   * Keeping the last good groups/current selection gives it an immediately
+   * usable bootstrap projection; the next successful `session.models` call
+   * replaces that projection with the Host-authoritative values.  This also
+   * avoids a flash of the fallback OpenAI/WangH mark while model metadata is
+   * being refreshed.
    */
   resetConnected(): void {
     if (this.disposed) return
@@ -240,10 +450,9 @@ export class ModelDirectory {
     this.loadedAt = 0
     this.pendingLoad = undefined
     this.store.update((s) => {
-      s.current = null
-      s.routable = null
-      s.groups = []
-      s.failures = []
+      // Preserve the last successful directory as a warm bootstrap.  A
+      // reconnect must not make the model picker empty for the duration of
+      // the provider/catalog RPCs.
       s.status = 'idle'
       s.error = null
     })

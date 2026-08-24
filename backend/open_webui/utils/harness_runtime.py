@@ -86,6 +86,11 @@ _SUBAGENT_HISTORY_CONCURRENCY = 4
 _DSH_COMPACTION_THRESHOLD_RATIO = 0.8
 _DSH_TITLE_RECONCILE_TIMEOUT_SECONDS = 30.0
 _DSH_TITLE_RECONCILE_POLL_SECONDS = 0.5
+_DSH_TITLE_CLEANUP_WAIT_SECONDS = 5.0
+_DSH_TITLE_CLEANUP_POLL_SECONDS = 0.05
+_AUTOMATIC_CHAT_TITLES = frozenset(
+    {"", "New Chat", "New Conversation", "新对话"}
+)
 try:
     _HARNESS_EPOCH_CACHE_TTL_SECONDS = max(
         0.25,
@@ -926,6 +931,8 @@ async def _reconcile_dsh_title(
     base_url: str,
     headers: dict[str, str],
     candidates: tuple[str, ...],
+    user_id: str,
+    cleanup_relay: bool,
 ) -> None:
     """Converge the OpenWebUI sidebar title after DSH's async title LLM.
 
@@ -939,39 +946,56 @@ async def _reconcile_dsh_title(
     try:
         deadline = time.monotonic() + _DSH_TITLE_RECONCILE_TIMEOUT_SECONDS
         async with HarnessClient(base_url, headers) as client:
-            while time.monotonic() < deadline:
-                try:
-                    value = await client.rpc(
-                        "session.history",
-                        {"sessionId": session_id, "maxMessages": _HISTORY_PAGE_SIZE},
-                        rpc_id=f"wangh-title-reconcile:{task_key}:{time.time_ns()}",
-                        attempts=1,
+            try:
+                while time.monotonic() < deadline:
+                    try:
+                        value = await client.rpc(
+                            "session.history",
+                            {
+                                "sessionId": session_id,
+                                "maxMessages": _HISTORY_PAGE_SIZE,
+                            },
+                            rpc_id=(
+                                f"wangh-title-reconcile:{task_key}:{time.time_ns()}"
+                            ),
+                            attempts=1,
+                        )
+                    except (HarnessRuntimeError, asyncio.TimeoutError):
+                        value = {}
+                    title = _provider_title_from_history(
+                        _as_list(_as_dict(value).get("events")), candidates
                     )
-                except (HarnessRuntimeError, asyncio.TimeoutError):
-                    value = {}
-                title = _provider_title_from_history(
-                    _as_list(_as_dict(value).get("events")), candidates
-                )
-                if title is not None:
-                    current = await asyncio.to_thread(
-                        Chats.get_chat_title_by_id, chat_id
-                    )
-                    # A user rename wins over an in-flight automatic title.
-                    if current is None or str(current).strip() not in {
-                        "",
-                        "New Chat",
-                        "New Conversation",
-                        "新对话",
-                    }:
+                    if title is not None:
+                        updated = await asyncio.to_thread(
+                            Chats.update_chat_title_if_current_in,
+                            chat_id,
+                            title,
+                            _AUTOMATIC_CHAT_TITLES,
+                        )
+                        # The conditional write is the race boundary: a user rename
+                        # that commits first wins over this asynchronous provider.
+                        if updated is None:
+                            return
+                        log.info("Persisted DSH provider title for chat %s", chat_id)
                         return
-                    await asyncio.to_thread(
-                        Chats.update_chat_title_by_id,
-                        chat_id,
-                        title,
+                    await asyncio.sleep(_DSH_TITLE_RECONCILE_POLL_SECONDS)
+            finally:
+                if cleanup_relay:
+                    cleanup_task = asyncio.create_task(
+                        _cleanup_deferred_title_relay(
+                            client=client,
+                            run_id=task_key,
+                            user_id=user_id,
+                        ),
+                        name=f"wangh-title-cleanup:{task_key}",
                     )
-                    log.info("Persisted DSH provider title for chat %s", chat_id)
-                    return
-                await asyncio.sleep(_DSH_TITLE_RECONCILE_POLL_SECONDS)
+                    try:
+                        await asyncio.shield(cleanup_task)
+                    except asyncio.CancelledError:
+                        # Shutdown may cancel reconciliation, but credentials and
+                        # the run-scoped provider must still reach quiescence.
+                        await cleanup_task
+                        raise
     except asyncio.CancelledError:
         raise
     except Exception:
@@ -988,17 +1012,19 @@ def _schedule_dsh_title_reconciliation(
     base_url: str,
     headers: dict[str, str],
     candidates: tuple[str, ...],
-) -> None:
+    user_id: str,
+    cleanup_relay: bool,
+) -> bool:
     """Start one deduplicated, non-blocking DSH title projection reader."""
 
     chat_id = str(run.chat_id or "").strip()
     session_id = str(run.harness_session_id or "").strip()
     if not chat_id or not session_id or not is_saved_chat_id(chat_id):
-        return
+        return False
     task_key = str(run.id)
     prior = _dsh_title_reconcile_tasks.get(task_key)
     if prior is not None and not prior.done():
-        return
+        return True
     _dsh_title_reconcile_tasks[task_key] = asyncio.create_task(
         _reconcile_dsh_title(
             task_key=task_key,
@@ -1007,9 +1033,12 @@ def _schedule_dsh_title_reconciliation(
             base_url=base_url,
             headers=dict(headers),
             candidates=tuple(candidates),
+            user_id=user_id,
+            cleanup_relay=cleanup_relay,
         ),
         name=f"wangh-title:{task_key}",
     )
+    return True
 
 
 def _catalog_provider_for_model(model: dict) -> Optional[str]:
@@ -2071,7 +2100,86 @@ async def _harness_run_relay_cleanup_candidate(
     return run
 
 
+async def _clear_harness_run_marker(
+    *, run: AgentRunModel, user_id: str, origin_run_id: str
+) -> None:
+    """Clear a session marker after its run-scoped relay resources are removed."""
+
+    for _ in range(5):
+        session = await asyncio.to_thread(
+            Agents.get_session,
+            run.session_id,
+            user_id=user_id,
+        )
+        if session is None:
+            return
+        state = copy.deepcopy(session.context_state or {})
+        harness = _as_dict(state.get("harness")).copy()
+        if str(harness.get("run_id") or "") != origin_run_id:
+            return
+        harness.pop("run_id", None)
+        state["harness"] = harness
+        updated = await asyncio.to_thread(
+            Agents.update_context,
+            run.session_id,
+            state=state,
+            source_seq=session.context_source_seq,
+            expected_version=session.context_version,
+        )
+        if updated is not None:
+            return
+
+
+async def _cleanup_deferred_title_relay(
+    *, client: HarnessClient, run_id: str, user_id: str
+) -> bool:
+    """Remove a first-turn route after its asynchronous title request settles."""
+
+    # The title reader is scheduled in ``execute_harness_run``'s ``finally``
+    # block, just before the dispatcher marks the run terminal. A fast title
+    # can therefore arrive while the run still says ``running``. Wait through
+    # that short handoff so the reader remains the cleanup owner instead of
+    # racing the dispatcher's generic cleanup and leaking the per-run route.
+    deadline = time.monotonic() + _DSH_TITLE_CLEANUP_WAIT_SECONDS
+    while True:
+        run = await asyncio.to_thread(
+            Agents.get_run,
+            run_id,
+            user_id=user_id,
+        )
+        if run is None:
+            return False
+        if run.status not in ACTIVE_RUN_STATUSES:
+            if await asyncio.to_thread(
+                Agents.has_active_provider_jobs,
+                user_id,
+                run_id=run.id,
+            ):
+                return False
+            break
+        if time.monotonic() >= deadline:
+            return False
+        await asyncio.sleep(_DSH_TITLE_CLEANUP_POLL_SECONDS)
+    await _unset_harness_run_relay_resources(
+        client,
+        rpc_scope=f"agent-run:{run_id}",
+        run=run,
+    )
+    await _clear_harness_run_marker(
+        run=run,
+        user_id=user_id,
+        origin_run_id=run_id,
+    )
+    return True
+
+
 async def cleanup_harness_run_relay_resources(*, request: Request, run_id: str) -> bool:
+    title_task = _dsh_title_reconcile_tasks.get(str(run_id))
+    if title_task is not None and not title_task.done():
+        # The first-turn title request uses the same run-scoped provider after
+        # the main turn completes. Its reader owns cleanup and must not lose
+        # credentials to the dispatcher's normal post-run finalizer.
+        return False
     run = await asyncio.to_thread(Agents.get_run, run_id)
     if run is None:
         return False
@@ -2115,6 +2223,15 @@ async def cleanup_harness_run_relay_resources(*, request: Request, run_id: str) 
             rpc_scope=f"agent-run:{run.id}",
             run=run,
         )
+    # This finalizer is also the durable fallback when a title reader finishes
+    # before the dispatcher commits the Run's terminal state. Keep the marker
+    # until resources are actually gone, then clear it exactly as the executor
+    # and title-owned cleanup paths do.
+    await _clear_harness_run_marker(
+        run=run,
+        user_id=run.user_id,
+        origin_run_id=run.id,
+    )
     return True
 
 
@@ -2130,6 +2247,7 @@ class HarnessRunExecutor:
         metadata: dict,
         client: HarnessClient,
         connection: dict,
+        defer_relay_cleanup: bool = False,
     ):
         self.request = request
         self.run = run
@@ -2139,6 +2257,7 @@ class HarnessRunExecutor:
         self.metadata = metadata
         self.client = client
         self.connection = connection
+        self.defer_relay_cleanup = defer_relay_cleanup
         self.provider = ""
         self.credential_ref = ""
         self.harness_epoch = ""
@@ -2484,29 +2603,11 @@ class HarnessRunExecutor:
         clears that marker, preventing every continuation from repeating the
         same credential/settings RPCs.
         """
-        for _ in range(5):
-            session = await asyncio.to_thread(
-                Agents.get_session,
-                self.run.session_id,
-                user_id=self.user.id,
-            )
-            if session is None:
-                return
-            state = copy.deepcopy(session.context_state or {})
-            harness = _as_dict(state.get("harness")).copy()
-            if str(harness.get("run_id") or "") != origin_run_id:
-                return
-            harness.pop("run_id", None)
-            state["harness"] = harness
-            updated = await asyncio.to_thread(
-                Agents.update_context,
-                self.run.session_id,
-                state=state,
-                source_seq=session.context_source_seq,
-                expected_version=session.context_version,
-            )
-            if updated is not None:
-                return
+        await _clear_harness_run_marker(
+            run=self.run,
+            user_id=self.user.id,
+            origin_run_id=origin_run_id,
+        )
 
     async def _store_harness_epoch(self, epoch: str) -> None:
         for _ in range(5):
@@ -3384,6 +3485,9 @@ class HarnessRunExecutor:
                 return
 
     async def _title(self, data: dict) -> None:
+        source = _as_dict(data.get("source"))
+        if source.get("kind") != "provider":
+            return
         title = data.get("title")
         if not isinstance(title, str) or not title.strip():
             return
@@ -3395,9 +3499,14 @@ class HarnessRunExecutor:
             )
             return
         if is_saved_chat_id(self.run.chat_id):
-            await asyncio.to_thread(
-                Chats.update_chat_title_by_id, self.run.chat_id, title
+            updated = await asyncio.to_thread(
+                Chats.update_chat_title_if_current_in,
+                self.run.chat_id,
+                title,
+                _AUTOMATIC_CHAT_TITLES,
             )
+            if updated is None:
+                return
         if self.event_emitter:
             await self.event_emitter({"type": "chat:title", "data": title})
 
@@ -4365,8 +4474,9 @@ class HarnessRunExecutor:
             raise
         finally:
             await self._stop_streams()
-            with suppress(Exception):
-                await asyncio.shield(self._cleanup_relay_credentials())
+            if not self.defer_relay_cleanup:
+                with suppress(Exception):
+                    await asyncio.shield(self._cleanup_relay_credentials())
 
 
 async def execute_harness_run(
@@ -4379,6 +4489,11 @@ async def execute_harness_run(
     metadata: dict,
 ) -> dict:
     form_data = _as_dict(payload.get("form_data"))
+    title_candidates = _title_prompt_candidates(form_data)
+    title_expected = metadata.get("dsh_native") is True and (
+        metadata.get("dsh_title_expected") is True
+        or _as_dict(getattr(run, "config", None)).get("expects_session_title") is True
+    )
     connection = connection_for_run(request, user, run)
     shared_worker = await _harness_worker_for_run(run)
     if shared_worker:
@@ -4424,19 +4539,9 @@ async def execute_harness_run(
                 metadata=metadata,
                 client=client,
                 connection=connection,
+                defer_relay_cleanup=title_expected,
             )
             result = await executor.execute(relay_token)
-            if metadata.get("dsh_native") is True:
-                # DSH's title LLM is intentionally asynchronous and may finish
-                # after the turn stream closes. Persist it through a detached
-                # history reader so the first response is never held hostage by
-                # sidebar metadata.
-                _schedule_dsh_title_reconciliation(
-                    run=run,
-                    base_url=base_url,
-                    headers=headers,
-                    candidates=executor._title_prompt_candidates,
-                )
             return result
     except asyncio.CancelledError:
         if emitter:
@@ -4471,6 +4576,29 @@ async def execute_harness_run(
                 await emitter({"type": "chat:tasks:cancel"})
         raise
     finally:
+        if title_expected:
+            # The title provider is independent from the main turn and may
+            # complete after that turn succeeds, fails, or is cancelled.
+            scheduled = _schedule_dsh_title_reconciliation(
+                run=run,
+                base_url=base_url,
+                headers=headers,
+                candidates=title_candidates,
+                user_id=str(user.id),
+                cleanup_relay=True,
+            )
+            if not scheduled:
+                # A malformed/non-persisted chat cannot be reconciled, but its
+                # per-run provider and credential still must be removed.
+                async with HarnessClient(base_url, headers) as cleanup_client:
+                    with suppress(Exception):
+                        await asyncio.shield(
+                            _cleanup_deferred_title_relay(
+                                client=cleanup_client,
+                                run_id=str(run.id),
+                                user_id=str(user.id),
+                            )
+                        )
         if emitter:
             with suppress(Exception):
                 await emitter({"type": "chat:active", "data": {"active": False}})

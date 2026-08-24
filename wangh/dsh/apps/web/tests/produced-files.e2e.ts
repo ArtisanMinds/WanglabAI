@@ -154,7 +154,6 @@ describe('web e2e: a finished turn ends with the files it produced', () => {
       showFolder.click({ clickCount: 1 }),
     ])
     expect(response.status()).toBe(200)
-    await page.getByText('Files', { exact: true }).waitFor({ timeout: 10_000 })
     await page.getByRole('complementary', { name: 'Project explorer' }).waitFor({ timeout: 10_000 })
     expect(await page.locator('[data-workspace-file-panel]').count()).toBe(1)
 

@@ -159,6 +159,8 @@ describe('generateSessionTitleWithLlm', () => {
     })
     expect(options.system).toContain('5 words')
     expect(options.system).toContain('10 CJK characters')
+    expect(options.system).toContain('must not exactly copy any supplied message')
+    expect(options.system).toContain('summarize or rephrase it')
     const prompt = options.messages[0]?.content[0]
     expect(prompt?.type === 'text' && prompt.text).toContain('first prompt')
     expect(prompt?.type === 'text' && prompt.text).toContain('第二个问题')

@@ -28,7 +28,10 @@ import {
   workspaceListRequestSchema, workspaceListValueSchema,
   workspaceRenameRequestSchema, workspaceRenameValueSchema, workspaceViewSchema,
 } from '../src/api/workspace.schema.ts'
-import { skillEntrySchema, skillListRequestSchema, skillListValueSchema } from '../src/api/skills.schema.ts'
+import {
+  skillEntrySchema, skillListRequestSchema, skillListValueSchema,
+  skillSelectRequestSchema, skillSelectValueSchema,
+} from '../src/api/skills.schema.ts'
 import {
   agentPresetEntrySchema, agentPresetListValueSchema, agentPresetOpenDocumentValueSchema,
 } from '../src/api/agent-presets.schema.ts'
@@ -77,6 +80,8 @@ describe('rpcErrorSchema', () => {
     expect(rpcErrorSchema.parse({ code: 'command-error', message: 'm', details: {} }).code).toBe('command-error')
     expect(rpcErrorSchema.parse({ code: 'unknown-command', message: 'm', details: {} }).code).toBe('unknown-command')
     expect(rpcErrorSchema.parse({ code: 'title-invalid', message: 'm', details: { sessionId: 's' } }).code).toBe('title-invalid')
+    expect(rpcErrorSchema.parse({ code: 'skill-selection-locked', message: 'm', details: { sessionId: 's' } }).code).toBe('skill-selection-locked')
+    expect(rpcErrorSchema.parse({ code: 'skill-not-found', message: 'm', details: { sessionId: 's', skill: 'pdf' } }).code).toBe('skill-not-found')
     // The credentials producer still emits this code, so the branch has to stay.
     expect(rpcErrorSchema.parse({ code: 'credential-rejected', message: 'm', details: { ref: 'r' } }).code).toBe('credential-rejected')
     expect(rpcErrorSchema.parse({ code: 'internal', message: 'm', details: {} }).code).toBe('internal')
@@ -448,15 +453,23 @@ describe('skills domain schemas', () => {
     expect(() => skillListRequestSchema.parse({})).toThrow()
     expect(skillListValueSchema.parse({ skills: [] }).skills).toEqual([])
     const value = skillListValueSchema.parse({ skills: [
-      { name: 'commit-helper', description: 'Git commits', whenToUse: 'when committing', modelInvocable: true },
-      { name: 'bare', description: 'No guidance', modelInvocable: false },
+      { name: 'commit-helper', description: 'Git commits', whenToUse: 'when committing', modelInvocable: true, userInvocable: true, enabled: true },
+      { name: 'bare', description: 'No guidance', modelInvocable: false, userInvocable: true, enabled: false },
     ] })
     expect(value.skills[0]?.whenToUse).toBe('when committing')
     expect(value.skills[1]?.whenToUse).toBeUndefined()
     expect(value.skills[1]?.modelInvocable).toBe(false)
-    expect(() => skillEntrySchema.parse({ name: '', description: 'd', modelInvocable: true })).toThrow()
+    expect(() => skillEntrySchema.parse({ name: '', description: 'd', modelInvocable: true, userInvocable: true, enabled: true })).toThrow()
     // modelInvocable is required wire data: an entry without it fails.
     expect(() => skillEntrySchema.parse({ name: 'n', description: 'd' })).toThrow()
+  })
+
+  it('validates the selection request/value pair', () => {
+    expect(skillSelectRequestSchema.parse({ sessionId: 's1', skills: ['pdf', 'slides'] }))
+      .toEqual({ sessionId: 's1', skills: ['pdf', 'slides'] })
+    expect(skillSelectValueSchema.parse({ skills: [] })).toEqual({ skills: [] })
+    expect(() => skillSelectRequestSchema.parse({ sessionId: 's1', skills: [''] })).toThrow()
+    expect(() => skillSelectRequestSchema.parse({ sessionId: 's1' })).toThrow()
   })
 })
 

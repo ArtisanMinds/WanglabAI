@@ -1,3 +1,4 @@
+import asyncio
 from types import SimpleNamespace
 
 import pytest
@@ -189,7 +190,10 @@ def test_upstream_route_identity_recovers_a_legacy_alias_from_model_mapping():
         app=SimpleNamespace(
             state=SimpleNamespace(
                 config=SimpleNamespace(
-                    OPENAI_API_BASE_URLS=["https://unused.example/v1", "https://claude.example/v1"],
+                    OPENAI_API_BASE_URLS=[
+                        "https://unused.example/v1",
+                        "https://claude.example/v1",
+                    ],
                     OPENAI_API_CONFIGS={
                         "1": {
                             "enable": True,
@@ -299,3 +303,398 @@ async def test_native_provider_setup_uses_exact_user_effort_without_catalog_rpc(
             "reasoningEffort": "high",
         }
     ]
+
+
+@pytest.mark.asyncio
+async def test_runtime_title_accepts_only_a_rephrased_provider_title(monkeypatch):
+    updates = []
+    emitted = []
+    executor = object.__new__(harness_runtime.HarnessRunExecutor)
+    executor.run = SimpleNamespace(id="run-a", chat_id="chat-a")
+    executor._title_prompt_candidates = ("今天的马斯克新闻",)
+
+    async def emit(event):
+        emitted.append(event)
+
+    executor.event_emitter = emit
+    monkeypatch.setattr(
+        harness_runtime.Chats,
+        "update_chat_title_if_current_in",
+        lambda chat_id, title, _current_titles: (
+            updates.append((chat_id, title)) or object()
+        ),
+    )
+
+    await executor._title({"title": "临时标题", "source": {"kind": "fallback"}})
+    await executor._title({"title": "今天的马斯克新闻", "source": {"kind": "provider"}})
+    await executor._title(
+        {"title": "马斯克今日动态汇总", "source": {"kind": "provider"}}
+    )
+
+    assert updates == [("chat-a", "马斯克今日动态汇总")]
+    assert emitted == [{"type": "chat:title", "data": "马斯克今日动态汇总"}]
+
+
+@pytest.mark.asyncio
+async def test_runtime_title_does_not_emit_when_conditional_write_loses(monkeypatch):
+    updates = []
+    emitted = []
+    executor = object.__new__(harness_runtime.HarnessRunExecutor)
+    executor.run = SimpleNamespace(id="run-a", chat_id="chat-a")
+    executor._title_prompt_candidates = ("今天的马斯克新闻",)
+
+    async def emit(event):
+        emitted.append(event)
+
+    executor.event_emitter = emit
+
+    def reject_title(chat_id, title, _current_titles):
+        updates.append((chat_id, title))
+        return None
+
+    monkeypatch.setattr(
+        harness_runtime.Chats,
+        "update_chat_title_if_current_in",
+        reject_title,
+    )
+
+    await executor._title(
+        {"title": "马斯克今日动态汇总", "source": {"kind": "provider"}}
+    )
+
+    assert updates == [("chat-a", "马斯克今日动态汇总")]
+    assert emitted == []
+
+
+@pytest.mark.asyncio
+async def test_failed_native_turn_still_schedules_provider_title_reconciliation(
+    monkeypatch,
+):
+    scheduled = []
+    executor_options = []
+
+    class Client:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, _error_type, _error, _traceback):
+            return False
+
+    class Executor:
+        def __init__(self, **kwargs):
+            executor_options.append(kwargs)
+
+        async def execute(self, _relay_token):
+            raise harness_runtime.HarnessRuntimeError("provider unavailable")
+
+    async def worker_for_run(_run):
+        return "http://dsh-worker"
+
+    request = SimpleNamespace(
+        state=SimpleNamespace(token=SimpleNamespace(credentials="relay-token"))
+    )
+    run = SimpleNamespace(
+        id="run-a",
+        chat_id="chat-a",
+        message_id="message-a",
+        model_id="grok",
+        harness_session_id="session-a",
+    )
+    monkeypatch.setattr(harness_runtime, "connection_for_run", lambda *_args: {})
+    monkeypatch.setattr(harness_runtime, "_harness_worker_for_run", worker_for_run)
+    monkeypatch.setattr(
+        harness_runtime, "harness_worker_headers", lambda: {"x-key": "key"}
+    )
+    monkeypatch.setattr(harness_runtime, "HarnessClient", lambda *_args: Client())
+    monkeypatch.setattr(harness_runtime, "HarnessRunExecutor", Executor)
+    monkeypatch.setattr(
+        harness_runtime, "get_event_emitter", lambda *_args, **_kwargs: None
+    )
+    monkeypatch.setattr(
+        harness_runtime,
+        "_schedule_dsh_title_reconciliation",
+        lambda **kwargs: scheduled.append(kwargs) or True,
+    )
+
+    with pytest.raises(
+        harness_runtime.HarnessRuntimeError, match="provider unavailable"
+    ):
+        await harness_runtime.execute_harness_run(
+            request=request,
+            run=run,
+            user=SimpleNamespace(id="user-a"),
+            model={"id": "grok"},
+            payload={
+                "form_data": {
+                    "messages": [{"role": "user", "content": "搜索今日的马斯克新闻"}]
+                }
+            },
+            metadata={"dsh_native": True, "dsh_title_expected": True},
+        )
+
+    assert len(scheduled) == 1
+    assert executor_options[0]["defer_relay_cleanup"] is True
+    assert scheduled[0]["run"] is run
+    assert scheduled[0]["base_url"] == "http://dsh-worker"
+    assert scheduled[0]["candidates"] == ("搜索今日的马斯克新闻",)
+    assert scheduled[0]["cleanup_relay"] is True
+
+
+@pytest.mark.asyncio
+async def test_title_reconciliation_cleans_relay_after_provider_title(monkeypatch):
+    lifecycle = []
+
+    class Client:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, _error_type, _error, _traceback):
+            return False
+
+        async def rpc(self, method, _payload, **_kwargs):
+            assert method == "session.history"
+            lifecycle.append("history")
+            return {
+                "events": [
+                    {
+                        "type": "session/title",
+                        "data": {
+                            "title": "马斯克新闻速览",
+                            "source": {"kind": "provider"},
+                        },
+                    }
+                ]
+            }
+
+    async def cleanup(**kwargs):
+        lifecycle.append(("cleanup", kwargs["run_id"], kwargs["user_id"]))
+        return True
+
+    def update(chat_id, title, _current_titles):
+        lifecycle.append(("title", chat_id, title))
+        return object()
+
+    monkeypatch.setattr(harness_runtime, "HarnessClient", lambda *_args: Client())
+    monkeypatch.setattr(harness_runtime, "_cleanup_deferred_title_relay", cleanup)
+    monkeypatch.setattr(
+        harness_runtime.Chats,
+        "update_chat_title_if_current_in",
+        update,
+    )
+
+    await harness_runtime._reconcile_dsh_title(
+        task_key="run-title",
+        chat_id="chat-title",
+        session_id="session-title",
+        base_url="http://dsh-worker",
+        headers={"x-key": "key"},
+        candidates=("搜索今日的马斯克新闻",),
+        user_id="user-title",
+        cleanup_relay=True,
+    )
+
+    assert lifecycle == [
+        "history",
+        ("title", "chat-title", "马斯克新闻速览"),
+        ("cleanup", "run-title", "user-title"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_deferred_title_cleanup_waits_for_dispatcher_terminal_state(monkeypatch):
+    lifecycle = []
+    statuses = iter(("running", "completed"))
+
+    def get_run(run_id, *, user_id):
+        status = next(statuses)
+        lifecycle.append(("status", status, run_id, user_id))
+        return SimpleNamespace(
+            id=run_id,
+            session_id="session-title",
+            status=status,
+        )
+
+    async def unset(_client, *, rpc_scope, run):
+        lifecycle.append(("unset", rpc_scope, run.status))
+
+    async def clear(*, run, user_id, origin_run_id):
+        lifecycle.append(("clear", run.status, user_id, origin_run_id))
+
+    monkeypatch.setattr(harness_runtime.Agents, "get_run", get_run)
+    monkeypatch.setattr(
+        harness_runtime.Agents,
+        "has_active_provider_jobs",
+        lambda user_id, *, run_id: lifecycle.append(("jobs", user_id, run_id))
+        or False,
+    )
+    monkeypatch.setattr(harness_runtime, "_unset_harness_run_relay_resources", unset)
+    monkeypatch.setattr(harness_runtime, "_clear_harness_run_marker", clear)
+    monkeypatch.setattr(harness_runtime, "_DSH_TITLE_CLEANUP_POLL_SECONDS", 0)
+
+    assert await harness_runtime._cleanup_deferred_title_relay(
+        client=object(),
+        run_id="run-title",
+        user_id="user-title",
+    )
+    assert lifecycle == [
+        ("status", "running", "run-title", "user-title"),
+        ("status", "completed", "run-title", "user-title"),
+        ("jobs", "user-title", "run-title"),
+        ("unset", "agent-run:run-title", "completed"),
+        ("clear", "completed", "user-title", "run-title"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_dispatcher_cleanup_does_not_delete_a_live_title_route(monkeypatch):
+    release = asyncio.Event()
+    title_task = asyncio.create_task(release.wait())
+    harness_runtime._dsh_title_reconcile_tasks["run-title"] = title_task
+
+    def unexpected_get_run(*_args, **_kwargs):
+        raise AssertionError("the live title reader must retain cleanup ownership")
+
+    monkeypatch.setattr(harness_runtime.Agents, "get_run", unexpected_get_run)
+    try:
+        assert not await harness_runtime.cleanup_harness_run_relay_resources(
+            request=SimpleNamespace(),
+            run_id="run-title",
+        )
+    finally:
+        release.set()
+        await title_task
+        harness_runtime._dsh_title_reconcile_tasks.pop("run-title", None)
+
+
+@pytest.mark.asyncio
+async def test_dispatcher_cleanup_recovers_after_title_cleanup_timeout(monkeypatch):
+    lifecycle = []
+    run = SimpleNamespace(
+        id="run-title",
+        user_id="user-title",
+        session_id="session-title",
+        status="running",
+    )
+
+    monkeypatch.setattr(
+        harness_runtime.Agents,
+        "get_run",
+        lambda run_id, **_kwargs: run,
+    )
+    monkeypatch.setattr(
+        harness_runtime.Agents,
+        "has_active_provider_jobs",
+        lambda _user_id, *, run_id: False,
+    )
+    monkeypatch.setattr(harness_runtime, "_DSH_TITLE_CLEANUP_WAIT_SECONDS", 0)
+
+    async def unset(_client, *, rpc_scope, run):
+        lifecycle.append(("unset", rpc_scope, run.status))
+
+    async def clear(*, run, user_id, origin_run_id):
+        lifecycle.append(("clear", run.status, user_id, origin_run_id))
+
+    monkeypatch.setattr(harness_runtime, "_unset_harness_run_relay_resources", unset)
+    monkeypatch.setattr(harness_runtime, "_clear_harness_run_marker", clear)
+
+    # The title-owned path times out while the dispatcher has not committed
+    # the terminal state yet. It leaves both resources and marker intact.
+    assert not await harness_runtime._cleanup_deferred_title_relay(
+        client=object(),
+        run_id=run.id,
+        user_id=run.user_id,
+    )
+    assert lifecycle == []
+
+    class Client:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, _error_type, _error, _traceback):
+            return False
+
+    run.status = "completed"
+    monkeypatch.setattr(
+        harness_runtime.Users,
+        "get_user_by_id",
+        lambda user_id: SimpleNamespace(id=user_id),
+    )
+    monkeypatch.setattr(
+        harness_runtime,
+        "_harness_worker_for_run",
+        lambda _run: asyncio.sleep(0, result="http://dsh-worker"),
+    )
+    monkeypatch.setattr(harness_runtime, "harness_worker_headers", lambda: {})
+    monkeypatch.setattr(harness_runtime, "HarnessClient", lambda *_args: Client())
+
+    assert await harness_runtime.cleanup_harness_run_relay_resources(
+        request=SimpleNamespace(),
+        run_id=run.id,
+    )
+    assert lifecycle == [
+        ("unset", "agent-run:run-title", "completed"),
+        ("clear", "completed", "user-title", "run-title"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_continuation_does_not_start_title_reconciliation(monkeypatch):
+    scheduled = []
+    executor_options = []
+
+    class Client:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, _error_type, _error, _traceback):
+            return False
+
+    class Executor:
+        def __init__(self, **kwargs):
+            executor_options.append(kwargs)
+
+        async def execute(self, _relay_token):
+            return {"status": True}
+
+    async def worker_for_run(_run):
+        return "http://dsh-worker"
+
+    request = SimpleNamespace(
+        state=SimpleNamespace(token=SimpleNamespace(credentials="relay-token"))
+    )
+    run = SimpleNamespace(
+        id="run-b",
+        chat_id="chat-b",
+        message_id="message-b",
+        model_id="grok",
+        harness_session_id="session-b",
+        config={"expects_session_title": False},
+    )
+    monkeypatch.setattr(harness_runtime, "connection_for_run", lambda *_args: {})
+    monkeypatch.setattr(harness_runtime, "_harness_worker_for_run", worker_for_run)
+    monkeypatch.setattr(
+        harness_runtime, "harness_worker_headers", lambda: {"x-key": "key"}
+    )
+    monkeypatch.setattr(harness_runtime, "HarnessClient", lambda *_args: Client())
+    monkeypatch.setattr(harness_runtime, "HarnessRunExecutor", Executor)
+    monkeypatch.setattr(
+        harness_runtime, "get_event_emitter", lambda *_args, **_kwargs: None
+    )
+    monkeypatch.setattr(
+        harness_runtime,
+        "_schedule_dsh_title_reconciliation",
+        lambda **kwargs: scheduled.append(kwargs) or True,
+    )
+
+    result = await harness_runtime.execute_harness_run(
+        request=request,
+        run=run,
+        user=SimpleNamespace(id="user-b"),
+        model={"id": "grok"},
+        payload={"form_data": {"messages": [{"role": "user", "content": "继续"}]}},
+        metadata={"dsh_native": True, "dsh_title_expected": False},
+    )
+
+    assert result == {"status": True}
+    assert executor_options[0]["defer_relay_cleanup"] is False
+    assert scheduled == []

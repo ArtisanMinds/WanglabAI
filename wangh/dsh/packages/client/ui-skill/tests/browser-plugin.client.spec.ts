@@ -23,7 +23,14 @@ import type { ClientSessionContext, InputTriggerSource } from '@deepseek-ai/dsh-
 import { apply, inject } from '../src/client/index.ts'
 import { SkillRow as SkillToolRow } from '../src/client/SkillRow.tsx'
 
-type SkillRow = { name: string; description: string; whenToUse?: string; modelInvocable?: boolean }
+type SkillRow = {
+  name: string
+  description: string
+  whenToUse?: string
+  modelInvocable: boolean
+  userInvocable: boolean
+  enabled: boolean
+}
 type ListResult =
   | { ok: true; value: { skills: SkillRow[] } }
   | { ok: false; error: { code: string; message: string; details: object } }
@@ -81,9 +88,9 @@ async function bench(list: ListFn, addressed?: SessionId, invoke?: InvokeFn) {
 }
 
 const CATALOG: SkillRow[] = [
-  { name: 'commit-helper', description: 'commit flow', modelInvocable: true },
-  { name: 'code-review', description: 'review flow', whenToUse: 'reviews', modelInvocable: true },
-  { name: 'deploy', description: 'deploy flow', modelInvocable: true },
+  { name: 'commit-helper', description: 'commit flow', modelInvocable: true, userInvocable: true, enabled: true },
+  { name: 'code-review', description: 'review flow', whenToUse: 'reviews', modelInvocable: true, userInvocable: true, enabled: true },
+  { name: 'deploy', description: 'deploy flow', modelInvocable: true, userInvocable: true, enabled: true },
 ]
 
 const listOk = (skills: SkillRow[]): ListFn => () => Promise.resolve({ result: { ok: true as const, value: { skills } } })
@@ -369,8 +376,8 @@ describe('pick lands plain text', () => {
 describe('user-only marking', () => {
   it('prefixes the description of candidates the model cannot invoke', async () => {
     const rows: SkillRow[] = [
-      { name: 'shared-skill', description: 'both surfaces', modelInvocable: true },
-      { name: 'user-only-skill', description: 'user surface only', modelInvocable: false },
+      { name: 'shared-skill', description: 'both surfaces', modelInvocable: true, userInvocable: true, enabled: true },
+      { name: 'user-only-skill', description: 'user surface only', modelInvocable: false, userInvocable: true, enabled: true },
     ]
     const { source } = await bench(listOk(rows))
     const candidates = await source.candidates(proj('s1'), req(''))

@@ -97,9 +97,9 @@ export type ApprovalPolicy = 'ask' | 'never'
 export const APPROVAL_POLICIES: readonly ApprovalPolicy[] = ['ask', 'never']
 
 /** Model-facing statement for the deterministic `'never'` policy. */
-const NEVER_SENTENCE = 'Approval prompts are disabled in this session: actions that require approval are rejected automatically — do not request sandbox escalation (do not set `sandbox_permissions`).'
+const NEVER_SENTENCE = 'WangH approvals: disabled for this session. Operations that require approval are rejected automatically; use only the capabilities currently available.'
 /** Model-facing statement for an interactive policy that may still fail closed. */
-const ASK_SENTENCE = 'Approval policy: ask. Operations that require approval may ask through the configured answerers; without an available answerer, the request fails closed.'
+const ASK_SENTENCE = 'WangH approvals: ask when required. An operation may request confirmation through the configured interface; without an available confirmation channel, it is rejected.'
 
 /**
  * The session's approval-policy override: the last `approval/policy` event in

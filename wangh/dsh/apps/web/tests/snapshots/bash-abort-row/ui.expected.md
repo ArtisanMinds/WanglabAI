@@ -4,16 +4,20 @@
   - button "Session log":
     - text: Session log
     - img
+  - button "Open workspace panel":
+    - img
+  - button "Open terminal":
+    - img
   - tablist:
     - tab "Chat" [selected]
     - tab "Trajectory"
 - text: "Run two shell commands: wait for cancellation, then write skipped.txt. {{date}} {{clock}}"
 - button "Copy":
   - img
-- button "Context injection @wanglab-ai/wangh-system-prompt":
+- button "Runtime environment WangH":
   - img
   - img
-  - text: Context injection @wanglab-ai/wangh-system-prompt
+  - text: Runtime environment WangH
 - 'button "Failed Bash Error: tool call aborted" [expanded]':
   - img
   - text: "Failed Bash Error: tool call aborted"

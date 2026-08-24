@@ -1217,6 +1217,11 @@
     },
     {
       "doc": "docs/subsystems/skills.md",
+      "symbol": "SkillRestriction",
+      "source": "packages/skill/skill/src/index.ts"
+    },
+    {
+      "doc": "docs/subsystems/skills.md",
       "symbol": "SkillProviderObservation",
       "source": "packages/skill/skill/src/index.ts"
     },

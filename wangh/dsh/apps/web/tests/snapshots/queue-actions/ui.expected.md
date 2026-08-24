@@ -2,9 +2,13 @@
   - navigation "Session hierarchy":
     - button "Reply with a one-sentence description" [disabled]
   - img
-  - text: Create
+  - text: Work
   - button "Session log":
     - text: Session log
+    - img
+  - button "Open workspace panel":
+    - img
+  - button "Open terminal":
     - img
   - tablist:
     - tab "Chat" [selected]
@@ -12,10 +16,10 @@
 - text: Reply with a one-sentence description of event sourcing, then stop. {{clock}}
 - button "Copy":
   - img
-- button "Context injection @wanglab-ai/wangh-system-prompt":
+- button "Runtime environment WangH":
   - img
   - img
-  - text: Context injection @wanglab-ai/wangh-system-prompt
+  - text: Runtime environment WangH
 - paragraph: partial
 - status: Deep diving...
 - list:

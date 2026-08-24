@@ -12,10 +12,11 @@
 
 import { Context, Service } from '@deepseek-ai/cordis'
 import { assertNever } from '@deepseek-ai/dsh-llm'
-import { NamedEntries, ScopedLayers, scopeChainOf, scopeOf } from '@deepseek-ai/dsh-scope'
+import { AnonymousEntries, NamedEntries, ScopedLayers, scopeChainOf, scopeOf } from '@deepseek-ai/dsh-scope'
 import type { ScopeKey, ScopeLayer } from '@deepseek-ai/dsh-scope'
 import z from '@deepseek-ai/schemastery'
 import type Schema from '@deepseek-ai/schemastery'
+import type {} from './types.ts'
 
 const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 const DEFAULT_COLLECT_CACHE_ENTRIES = 128
@@ -117,6 +118,22 @@ export interface SkillLookupOptions {
 export interface SkillViewOptions extends SkillLookupOptions {
   /** Viewing scope (the calling agent); omitted reads the global layer alone. */
   readonly scope?: ScopeKey | undefined
+  /** Trusted management read that includes skills hidden by scoped restrictions. */
+  readonly includeRestricted?: boolean | undefined
+}
+
+/** Per-scope filter over the merged skill catalog. Restrictions intersect. */
+export interface SkillRestriction {
+  /** Skill names that stay available; an empty list disables every skill. */
+  readonly allow?: readonly string[]
+  /** Skill names removed from discovery and loading. */
+  readonly deny?: readonly string[]
+}
+
+/** One restriction compiled at registration for repeated catalog reads. */
+interface CompiledSkillRestriction {
+  readonly allow?: ReadonlySet<string>
+  readonly deny?: ReadonlySet<string>
 }
 
 /**
@@ -330,6 +347,8 @@ class SkillLayer implements ScopeLayer {
   readonly providers: NamedEntries<RegisteredProvider>
   /** Runtime skills registered through contexts carrying this scope. */
   readonly runtime = new Map<string, SkillDefinition>()
+  /** Catalog filters registered through contexts carrying this scope. */
+  readonly restrictions = new AnonymousEntries<CompiledSkillRestriction>()
 
   constructor(scope: ScopeKey | undefined) {
     this.providers = new NamedEntries(name => new Error(scope === undefined
@@ -339,7 +358,16 @@ class SkillLayer implements ScopeLayer {
 
   /** Whether every contribution table in this aggregate layer is empty. */
   isEmpty(): boolean {
-    return this.providers.isEmpty() && this.runtime.size === 0
+    return this.providers.isEmpty() && this.runtime.size === 0 && this.restrictions.isEmpty()
+  }
+
+  /** Whether every restriction in this layer admits one merged skill name. */
+  admits(name: string): boolean {
+    for (const filter of this.restrictions.values()) {
+      if ((filter.allow !== undefined && !filter.allow.has(name))
+        || (filter.deny !== undefined && filter.deny.has(name))) return false
+    }
+    return true
   }
 }
 
@@ -481,8 +509,11 @@ export class SkillRegistry extends Service {
    */
   async snapshot(options: SkillViewOptions = {}): Promise<SkillCatalogSnapshot> {
     const collected = await this.collect(options)
+    const entries = options.includeRestricted === true
+      ? [...collected.entries.values()]
+      : [...collected.entries.values()].filter(entry => this.admits(entry.candidate.name, options.scope))
     return {
-      skills: [...collected.entries.values()]
+      skills: entries
         .map(entry => toSummary(entry.candidate))
         .sort(compareSkillSummary),
       complete: collected.cacheable,
@@ -504,6 +535,7 @@ export class SkillRegistry extends Service {
     throwIfAborted(options.signal)
     const match = collected.entries.get(name)
     if (match === undefined) return undefined
+    if (options.includeRestricted !== true && !this.admits(name, options.scope)) return undefined
     const definition = await waitWithAbort(
       match.provider.get(match.candidate, options),
       options.signal,
@@ -515,6 +547,39 @@ export class SkillRegistry extends Service {
       return undefined
     }
     return definition
+  }
+
+  /**
+   * Restrict skill discovery and loading for the calling agent scope. Empty
+   * filters and invalid names fail; multiple restrictions intersect.
+   * @param filter - skill allow/deny mask.
+   * @returns the exact disposer that lifts this restriction.
+   */
+  restrict(filter: SkillRestriction): () => void {
+    if (scopeOf(this.ctx) === undefined) {
+      throw new Error('skills.restrict() requires a scoped context (agent.ctx)')
+    }
+    const { allow, deny } = filter
+    if (allow === undefined && deny === undefined) {
+      throw new Error('skills.restrict({}) is a no-op: pass `allow` and/or `deny`')
+    }
+    const names = [...allow ?? [], ...deny ?? []]
+    const invalid = names.find(name => !isSkillName(name))
+    if (invalid !== undefined) throw new Error(`skills.restrict() names invalid skill "${invalid}"`)
+    const compiled: CompiledSkillRestriction = {
+      ...allow === undefined ? {} : { allow: new Set(allow) },
+      ...deny === undefined ? {} : { deny: new Set(deny) },
+    }
+    return this.layers.effect(
+      this.ctx,
+      layer => layer.restrictions.append(compiled),
+      { label: 'skills.restrict()' },
+    )
+  }
+
+  /** Whether every restriction inherited by one scope admits a skill. */
+  private admits(name: string, scope?: ScopeKey): boolean {
+    return this.layers.chainLayers(scope).every(layer => layer.admits(name))
   }
 
   private async collect(options: SkillViewOptions): Promise<CollectResult> {

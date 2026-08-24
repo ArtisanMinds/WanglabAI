@@ -2,7 +2,7 @@
   - navigation "Session hierarchy":
     - button "Use the bash tool to" [disabled]
   - img
-  - text: Create
+  - text: Work
   - button "Session log":
     - text: Session log
     - img
@@ -16,10 +16,10 @@
 - text: "Use the bash tool to run exactly: echo WEB_E2E_OK. Then reply with the single word DONE and stop. {{clock}}"
 - button "Copy":
   - img
-- button "Context injection @wanglab-ai/wangh-system-prompt":
+- button "Runtime environment WangH":
   - img
   - img
-  - text: Context injection @wanglab-ai/wangh-system-prompt
+  - text: Runtime environment WangH
 - button "Think The user wants me to run a simple bash command and reply with \"DONE\".":
   - img
   - img
@@ -34,10 +34,6 @@
   - text: Think The command executed successfully and output "WEB_E2E_OK". I just need to reply with "DONE".
 - paragraph: DONE
 - button "Copy":
-  - img
-- button "Good response":
-  - img
-- button "Bad response":
   - img
 - button "Branch into a new conversation":
   - img

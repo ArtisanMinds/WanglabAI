@@ -2,9 +2,13 @@
   - navigation "Session hierarchy":
     - button "workspace" [disabled]
   - img
-  - text: Create
+  - text: Work
   - button "Session log":
     - text: Session log
+    - img
+  - button "Open workspace panel":
+    - img
+  - button "Open terminal":
     - img
   - tablist:
     - tab "Chat" [selected]
@@ -14,14 +18,14 @@
   - img
   - img
   - text: "goal Goal created Status: active Objective: 做两个turn，每个turn输出随机一个包的文件结构。注意你做完一个turn之后，直接输出内容，停止，我们的系统会帮你再开一个turn，你看着做一个类似的 Rounds: 0/256 Activation: armed Commands: /goal edit <objective>, /goal pause, /goal clear"
-- button "Context injection goal":
+- button "Runtime environment goal":
   - img
   - img
-  - text: Context injection goal
-- button "Context injection @wanglab-ai/wangh-system-prompt":
+  - text: Runtime environment goal
+- button "Runtime environment WangH":
   - img
   - img
-  - text: Context injection @wanglab-ai/wangh-system-prompt
+  - text: Runtime environment WangH
 - 'button "Think The user''s goal is: \"做两个turn，每个turn输出随机一个包的文件结构。注意你做完一个turn之后，直接输出内容，停止，我们的系统会帮你再开一个turn，你看着做一个类似的\" — which translates to: \"Do two turns, each turn output the file structure of a random package. Note that after you finish one turn, directly output the content and stop; our system will help you open another turn, and you just do something similar.\""':
   - img
   - img
@@ -34,10 +38,12 @@
   - img
   - img
   - text: "Tool call get_goal · {}"
-- 'button "Think There''s a `packages` directory. Let me look inside to see what packages are available."':
+- button "Think There's a packages directory. Let me look inside to see what packages are available.":
   - img
   - img
-  - text: "Think There's a `packages` directory. Let me look inside to see what packages are available."
+  - text: Think There's a
+  - code: packages
+  - text: directory. Let me look inside to see what packages are available.
 - button "Bash List packages directory contents":
   - img
   - img
@@ -49,18 +55,22 @@
 - button "Failed Bash Randomly pick one package directory":
   - img
   - text: Failed Bash Randomly pick one package directory
-- 'button "Think shuf is not available on macOS. I''ll use a different approach for random selection. Let me use $RANDOM in bash or use `sort -R` or Python."':
+- button "Think shuf is not available on macOS. I'll use a different approach for random selection. Let me use $RANDOM in bash or use sort -R or Python.":
   - img
   - img
-  - text: "Think shuf is not available on macOS. I'll use a different approach for random selection. Let me use $RANDOM in bash or use `sort -R` or Python."
+  - text: Think shuf is not available on macOS. I'll use a different approach for random selection. Let me use $RANDOM in bash or use
+  - code: sort -R
+  - text: or Python.
 - button "Bash Randomly select one package with Python":
   - img
   - img
   - text: Bash Randomly select one package with Python
-- 'button "Think The random pick for turn 1 is `packages/context/session-reference`. Now I''ll output its file structure. Let me get the file tree."':
+- button "Think The random pick for turn 1 is packages/context/session-reference. Now I'll output its file structure. Let me get the file tree.":
   - img
   - img
-  - text: "Think The random pick for turn 1 is `packages/context/session-reference`. Now I'll output its file structure. Let me get the file tree."
+  - text: Think The random pick for turn 1 is
+  - code: packages/context/session-reference
+  - text: . Now I'll output its file structure. Let me get the file tree.
 - button "Bash List all files in session-reference package":
   - img
   - img
@@ -81,29 +91,29 @@
 - paragraph: 这是一个很典型的轻量 TypeScript 包结构：入口 + 实现 + 测试。这一轮到此结束，等系统开启下一个 turn。
 - button "Copy":
   - img
-- button "Good response":
-  - img
-- button "Bad response":
-  - img
 - button "Branch into a new conversation":
   - img
 - text: {{clock}} Ran for {{duration}} TTFT {{duration}} {{throughput}} tok/s
-- button "Context injection goal":
+- button "Runtime environment goal":
   - img
   - img
-  - text: Context injection goal
-- 'button "Think This is turn 2 of 2. I need to randomly pick another package and output its file structure. In the first turn I picked `packages/context/session-reference`. Let me pick a different one randomly this time."':
+  - text: Runtime environment goal
+- button "Think This is turn 2 of 2. I need to randomly pick another package and output its file structure. In the first turn I picked packages/context/session-reference. Let me pick a different one randomly this time.":
   - img
   - img
-  - text: "Think This is turn 2 of 2. I need to randomly pick another package and output its file structure. In the first turn I picked `packages/context/session-reference`. Let me pick a different one randomly this time."
+  - text: Think This is turn 2 of 2. I need to randomly pick another package and output its file structure. In the first turn I picked
+  - code: packages/context/session-reference
+  - text: . Let me pick a different one randomly this time.
 - button "Bash Randomly select another package with Python":
   - img
   - img
   - text: Bash Randomly select another package with Python
-- 'button "Think The random pick returned the same package as turn 1. Since turn 1 already covered `session-reference`, it would be better to pick a different one for variety. Let me re-roll, excluding the already-covered package."':
+- button "Think The random pick returned the same package as turn 1. Since turn 1 already covered session-reference, it would be better to pick a different one for variety. Let me re-roll, excluding the already-covered package.":
   - img
   - img
-  - text: "Think The random pick returned the same package as turn 1. Since turn 1 already covered `session-reference`, it would be better to pick a different one for variety. Let me re-roll, excluding the already-covered package."
+  - text: Think The random pick returned the same package as turn 1. Since turn 1 already covered
+  - code: session-reference
+  - text: ", it would be better to pick a different one for variety. Let me re-roll, excluding the already-covered package."
 - button "Bash Re-roll excluding the package from turn 1":
   - img
   - img
@@ -112,10 +122,12 @@
   - img
   - img
   - text: Bash List all files in token-meter package
-- 'button "Think This is turn 2 of 2. I''ve output the file structure for `packages/llm/token-meter`. Both turns are done. I should output the content, stop, and then mark the goal as complete since both turns are finished."':
+- button "Think This is turn 2 of 2. I've output the file structure for packages/llm/token-meter. Both turns are done. I should output the content, stop, and then mark the goal as complete since both turns are finished.":
   - img
   - img
-  - text: "Think This is turn 2 of 2. I've output the file structure for `packages/llm/token-meter`. Both turns are done. I should output the content, stop, and then mark the goal as complete since both turns are finished."
+  - text: Think This is turn 2 of 2. I've output the file structure for
+  - code: packages/llm/token-meter
+  - text: . Both turns are done. I should output the content, stop, and then mark the goal as complete since both turns are finished.
 - paragraph:
   - strong: Turn 2 / 2
   - text: — 随机选中的包：
@@ -140,10 +152,10 @@
   - img
   - img
   - text: Tool call update_goal · goal-{{uuid}}
-- 'button "Context injection tool-goal complete: 做两个turn，每个turn输出随机一个包的文件结构。注意你做完一个turn之后，直接输出内容，停止，我们的系统会帮你再开一个turn，你看着做一个类似的"':
+- 'button "Runtime environment tool-goal complete: 做两个turn，每个turn输出随机一个包的文件结构。注意你做完一个turn之后，直接输出内容，停止，我们的系统会帮你再开一个turn，你看着做一个类似的"':
   - img
   - img
-  - text: "Context injection tool-goal complete: 做两个turn，每个turn输出随机一个包的文件结构。注意你做完一个turn之后，直接输出内容，停止，我们的系统会帮你再开一个turn，你看着做一个类似的"
+  - text: "Runtime environment tool-goal complete: 做两个turn，每个turn输出随机一个包的文件结构。注意你做完一个turn之后，直接输出内容，停止，我们的系统会帮你再开一个turn，你看着做一个类似的"
 - paragraph: 两个 turn 都完成了 ✅
 - paragraph:
   - strong: 总结：
@@ -193,10 +205,6 @@
   - code: skill-filesystem
   - text: ）的结构，或者其他格式的输出（比如带文件大小的树形图），随时告诉我。
 - button "Copy":
-  - img
-- button "Good response":
-  - img
-- button "Bad response":
   - img
 - button "Branch into a new conversation":
   - img

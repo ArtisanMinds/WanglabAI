@@ -87,26 +87,26 @@ describe('web e2e: agent-preset authoring is a host-side copy', () => {
     await dialog.waitFor({ timeout: 10_000 })
     await dialog.getByRole('button', { name: 'Agent 预设' }).click()
     await dialog.getByRole('heading', { name: 'Agent 预设' }).waitFor({ timeout: 10_000 })
-    await dialog.getByText('创造').first().waitFor({ timeout: 10_000 })
+    await dialog.getByRole('button', { name: '查看: Work' }).waitFor({ timeout: 10_000 })
 
     const snapshot = await captureStableAria(page, '[role="dialog"]', scaffold.workspaceCwd)
 
     await compareOrRefreshGolden(SECTION_EXPECTED, snapshot, MODE)
-    // The intro names duplication as the creation path, and the shipped rows
-    // offer view/copy but never delete or a location — their
-    // install is overwritten by upgrades and is not the user's to manage.
-    expect(snapshot).toContain('复制一份既有预设，即可改成自己的')
+    // The intro explains the two product modes, and shipped rows offer
+    // view/copy but never delete or a location — their install is overwritten
+    // by upgrades and is not the user's to manage.
+    expect(snapshot).toContain('选择新对话的工作方式')
     expect(snapshot).not.toContain('新建预设')
-    expect(snapshot).toContain('查看: 创造')
-    expect(snapshot).not.toContain('删除: 创造')
+    expect(snapshot).toContain('查看: Work')
+    expect(snapshot).not.toContain('删除: Work')
     expect(snapshot).not.toContain('打开目录')
   }, 60_000)
 
   it('views a shipped composition read-only instead of editing it', async () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-preset-authoring-view'))
     const dialog = settingsDialog()
-    await dialog.getByRole('button', { name: '查看: 创造' }).click()
-    const viewer = page.getByRole('dialog', { name: '查看 · 创造' })
+    await dialog.getByRole('button', { name: '查看: Work' }).click()
+    const viewer = page.getByRole('dialog', { name: '查看 · Work' })
     await viewer.waitFor({ timeout: 10_000 })
 
     // The real shipped composition, not a golden: the viewer shows whatever
@@ -120,11 +120,11 @@ describe('web e2e: agent-preset authoring is a host-side copy', () => {
     await viewer.waitFor({ state: 'detached', timeout: 10_000 })
   }, 60_000)
 
-  it('copies 极简 whole under a new id and lands in its files', async () => {
+  it('copies Minimal whole under a new id and lands in its files', async () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-preset-authoring-copy'))
     const dialog = settingsDialog()
-    await dialog.getByRole('button', { name: '复制: 极简' }).click()
-    const copyDialog = page.getByRole('dialog', { name: '复制预设 · 复制自 极简' })
+    await dialog.getByRole('button', { name: '复制: Minimal' }).click()
+    const copyDialog = page.getByRole('dialog', { name: '复制预设 · 复制自 Minimal' })
     await copyDialog.waitFor({ timeout: 10_000 })
 
     const dialogSnapshot = await captureStableAria(
@@ -161,7 +161,7 @@ describe('web e2e: agent-preset authoring is a host-side copy', () => {
     expect(composition).toBe(await readFile(join(SHIPPED_PRESETS, 'minimal', 'agent.cordis.yml'), 'utf8'))
     const metadata = await readFile(join(userRoot, 'my-agent', 'preset.yml'), 'utf8')
     expect(metadata).toContain('name: 我的模式')
-    expect(metadata).toContain('description: 仅提供持久 bash 与 str_replace_editor 的双工具编码 Agent。')
+    expect(metadata).toContain('description: 轻量但完整的 WangH Agent 工作区，保留文件、Shell、联网检索与按需 Skills，不启用计划、委派和工作流编排。')
     expect(metadata).not.toContain('order:')
   }, 60_000)
 
@@ -219,8 +219,8 @@ describe('web e2e: agent-preset authoring is a host-side copy', () => {
     await expect.poll(async () => dialog.getByText('幽灵预设').count(), { timeout: 10_000 }).toBe(0)
     expect(existsSync(join(userRoot, 'ghost'))).toBe(false)
 
-    await dialog.getByRole('button', { name: '复制: 极简' }).click()
-    const copyDialog = page.getByRole('dialog', { name: '复制预设 · 复制自 极简' })
+    await dialog.getByRole('button', { name: '复制: Minimal' }).click()
+    const copyDialog = page.getByRole('dialog', { name: '复制预设 · 复制自 Minimal' })
     await copyDialog.waitFor({ timeout: 10_000 })
     await copyDialog.getByPlaceholder('my-agent').fill('ghost')
     await copyDialog.getByRole('button', { name: '创建' }).click()

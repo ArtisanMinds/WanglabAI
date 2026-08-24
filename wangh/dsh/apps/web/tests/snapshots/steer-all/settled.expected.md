@@ -2,9 +2,13 @@
   - navigation "Session hierarchy":
     - button "Use the ask_user_question tool to" [disabled]
   - img
-  - text: Create
+  - text: Work
   - button "Session log":
     - text: Session log
+    - img
+  - button "Open workspace panel":
+    - img
+  - button "Open terminal":
     - img
   - tablist:
     - tab "Chat" [selected]
@@ -12,10 +16,10 @@
 - text: Use the ask_user_question tool to ask me exactly one question with id "checkpoint", question "Ready to continue?", header "Checkpoint", and options labeled "Yes" and "No". After I answer, reply with one short sentence acknowledging my answer and stop. {{clock}}
 - button "Copy":
   - img
-- button "Context injection @wanglab-ai/wangh-system-prompt":
+- button "Runtime environment WangH":
   - img
   - img
-  - text: Context injection @wanglab-ai/wangh-system-prompt
+  - text: Runtime environment WangH
 - button "Think The user wants me to ask them a checkpoint question first, then continue with whatever they interject. Let me do exactly that.":
   - img
   - img
@@ -32,10 +36,6 @@
   - img
 - paragraph: "Got it: BANANA and ORANGE."
 - button "Copy":
-  - img
-- button "Good response":
-  - img
-- button "Bad response":
   - img
 - button "Branch into a new conversation":
   - img

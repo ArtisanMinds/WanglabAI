@@ -351,6 +351,16 @@ interface SnapshotSection {
   text: string
 }
 
+/** Friendly UI labels for WangH-owned runtime sections; durable names stay unchanged. */
+function snapshotSectionLabel(name: string, t: Translate): string {
+  switch (name) {
+    case 'sandbox:policy': return t('message.context.snapshot.workspaceAccess')
+    case 'approval:policy': return t('message.context.snapshot.operationConfirmation')
+    case 'harness:identity': return t('message.context.snapshot.wangh')
+    default: return name
+  }
+}
+
 /** Snapshot sections read off the source, or null when the record is unusable. */
 function snapshotSections(source: unknown): SnapshotSection[] | null {
   const record = asRecord(source)
@@ -400,7 +410,7 @@ export function SnapshotBody({ content, source, t }: {
       <dl className={css.sections} data-context-sections>
         {sections.map((section, index) => (
           <div key={index} className={css.section}>
-            <dt className={css.sectionName}>{section.name}</dt>
+            <dt className={css.sectionName}>{snapshotSectionLabel(section.name, t)}</dt>
             <dd className={css.sectionText}>{boundedText(section.text, t)}</dd>
           </div>
         ))}

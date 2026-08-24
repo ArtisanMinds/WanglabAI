@@ -54,7 +54,14 @@ export function ReasoningRow({ text, running, t }: { text: string; running: bool
         collapsedContent={(
           <>
             <span className={css.separator} aria-hidden />
-            <span ref={summaryRef} className={css.summary} data-follow-end={running || undefined}>{summary}</span>
+            <span
+              ref={summaryRef}
+              className={css.summary}
+              data-follow-end={running || undefined}
+              data-reasoning-summary=""
+            >
+              <MarkdownText text={summary} streaming={running} inline />
+            </span>
           </>
         )}
       >

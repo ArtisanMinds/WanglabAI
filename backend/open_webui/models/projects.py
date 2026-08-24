@@ -62,10 +62,6 @@ class ProjectModel(BaseModel):
     name: str
     slug: str
     description: Optional[str] = None
-    type: str = "workspace"
-    root_path: Optional[str] = None
-    default_profile: Optional[str] = None
-    terminal_context_id: Optional[str] = None
     quota_bytes: int = 2 * 1024**3
     meta: dict = Field(default_factory=dict)
     archived: bool = False
@@ -75,12 +71,10 @@ class ProjectModel(BaseModel):
 
 
 class ProjectForm(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     name: str = Field(min_length=1, max_length=200)
     description: Optional[str] = None
-    type: str = "workspace"
-    root_path: Optional[str] = None
-    default_profile: Optional[str] = None
-    terminal_context_id: Optional[str] = None
     quota_bytes: Optional[int] = Field(default=None, gt=0)
     meta: dict = Field(default_factory=dict)
 
@@ -94,12 +88,10 @@ class ProjectForm(BaseModel):
 
 
 class ProjectUpdateForm(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     name: Optional[str] = Field(default=None, min_length=1, max_length=200)
     description: Optional[str] = None
-    type: Optional[str] = None
-    root_path: Optional[str] = None
-    default_profile: Optional[str] = None
-    terminal_context_id: Optional[str] = None
     quota_bytes: Optional[int] = Field(default=None, gt=0)
     meta: Optional[dict] = None
     archived: Optional[bool] = None
@@ -153,10 +145,6 @@ class ProjectsTable:
                 name=name,
                 slug=self._ensure_slug(db, user_id, name),
                 description=form_data.description,
-                type=form_data.type,
-                root_path=form_data.root_path,
-                default_profile=form_data.default_profile,
-                terminal_context_id=form_data.terminal_context_id,
                 quota_bytes=quota_bytes,
                 meta=form_data.meta or {},
                 archived=False,
@@ -231,7 +219,7 @@ class ProjectsTable:
                     raise ValueError("Project name is required")
                 item.name = name
                 item.slug = self._ensure_slug(db, user_id, item.name, project_id=project_id)
-            for key in ("description", "type", "root_path", "default_profile", "terminal_context_id", "quota_bytes", "archived"):
+            for key in ("description", "quota_bytes", "archived"):
                 if key in payload and payload[key] is not None:
                     setattr(item, key, payload[key])
             if "meta" in payload and payload["meta"] is not None:

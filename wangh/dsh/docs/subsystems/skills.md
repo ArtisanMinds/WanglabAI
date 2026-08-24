@@ -189,7 +189,7 @@ type SkillRegistration = Omit<SkillDefinition, 'invocation' | 'provider'> & {
 
 ## Lookup and configuration
 
-Skill lookup is cwd-sensitive because providers may expose workspace-local skills, and its optional signal cancels provider work for the caller. Registry reads additionally take the viewing scope — consumers pass the calling agent, which is its own scope key — through `SkillViewOptions`; the registry consumes `scope` for layer selection, and providers read only their `SkillLookupOptions` contract from the same borrowed options object. Cancellation is checked before and after catalog selection, including cache hits, and races both discovery and full-definition loading. If no git root is found, the local provider treats the supplied cwd itself as the project root.
+Skill lookup is cwd-sensitive because providers may expose workspace-local skills, and its optional signal cancels provider work for the caller. Registry reads additionally take the viewing scope — consumers pass the calling agent, which is its own scope key — through `SkillViewOptions`; the registry consumes `scope` for layer selection, and providers read only their `SkillLookupOptions` contract from the same borrowed options object. A trusted management read may set `includeRestricted` to inspect the complete catalog, while ordinary discovery and loading enforce every restriction inherited by the viewing scope. Cancellation is checked before and after catalog selection, including cache hits, and races both discovery and full-definition loading. If no git root is found, the local provider treats the supplied cwd itself as the project root.
 
 Full definitions are not cached by the registry. Each `get()` calls the winning provider with the selected candidate, so the local provider rereads the current body. A definition whose name no longer matches that candidate is rejected and invalidates the exact provider for rediscovery.
 
@@ -213,6 +213,18 @@ interface SkillLookupOptions {
 interface SkillViewOptions extends SkillLookupOptions {
   /** Viewing scope (the calling agent); omitted reads the global layer alone. */
   readonly scope?: ScopeKey | undefined
+  /** Trusted management read that includes skills hidden by scoped restrictions. */
+  readonly includeRestricted?: boolean | undefined
+}
+```
+
+```ts type-equiv
+/** Per-scope filter over the merged skill catalog. Restrictions intersect. */
+interface SkillRestriction {
+  /** Skill names that stay available; an empty list disables every skill. */
+  readonly allow?: readonly string[]
+  /** Skill names removed from discovery and loading. */
+  readonly deny?: readonly string[]
 }
 ```
 
@@ -302,9 +314,17 @@ async snapshot(options: SkillViewOptions = {}): Promise<SkillCatalogSnapshot>
  * @returns the full skill, including body content, or `undefined`.
  */
 async get(name: string, options: SkillViewOptions = {}): Promise<SkillDefinition | undefined>
+
+/**
+ * Restrict skill discovery and loading for the calling agent scope. Empty
+ * filters and invalid names fail; multiple restrictions intersect.
+ * @param filter - skill allow/deny mask.
+ * @returns the exact disposer that lifts this restriction.
+ */
+restrict(filter: SkillRestriction): () => void
 ```
 
-Source: [`packages/skill/skill/src/index.ts:357`](../../packages/skill/skill/src/index.ts)
+Source: [`packages/skill/skill/src/index.ts:385`](../../packages/skill/skill/src/index.ts)
 
 <a id="skills-events"></a>
 
@@ -327,5 +347,24 @@ A skill provider, runtime contribution, or provider-backed catalog may have chan
 'skills/change'(): void
 ```
 
-Source: [`packages/skill/skill/src/index.ts:297`](../../packages/skill/skill/src/index.ts)
+Source: [`packages/skill/skill/src/index.ts:314`](../../packages/skill/skill/src/index.ts)
+
+<a id="skillsselected--emit"></a>
+
+#### `skills/selected` — emit
+
+One session committed a different enabled Skill set to its durable log.
+
+```ts cordis-catalog
+/**
+ * One session committed a different enabled Skill set to its durable log.
+ * @mode emit
+ * @param sessionId - the session whose Skill selection changed.
+ */
+'skills/selected'(sessionId: SessionId): void
+```
+
+Types: [SessionId](core.md)
+
+Source: [`packages/skill/skill/src/types.ts:11`](../../packages/skill/skill/src/types.ts)
 <!-- END GENERATED cordis-surface -->

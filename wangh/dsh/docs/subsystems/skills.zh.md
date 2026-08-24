@@ -189,7 +189,7 @@ type SkillRegistration = Omit<SkillDefinition, 'invocation' | 'provider'> & {
 
 ## 查找与配置
 
-skill 查找对 cwd 敏感，因为提供方可能暴露工作区本地的 skill；可选的 signal 为调用方取消提供方的工作。注册表读取还通过 `SkillViewOptions` 携带观察 scope——消费方传入调用中的 agent，agent 本身就是自己的 scope key；注册表消费 `scope` 做层选择，提供方只从同一个借用的选项对象中读取其 `SkillLookupOptions` 约定。取消在目录选择前后（包括缓存命中时）都会检查，并与发现和完整定义加载竞争。如果找不到 git root，本地提供方将所提供的 cwd 本身视为项目根目录。
+skill 查找对 cwd 敏感，因为提供方可能暴露工作区本地的 skill；可选的 signal 为调用方取消提供方的工作。注册表读取还通过 `SkillViewOptions` 携带观察 scope——消费方传入调用中的 agent，agent 本身就是自己的 scope key；注册表消费 `scope` 做层选择，提供方只从同一个借用的选项对象中读取其 `SkillLookupOptions` 约定。可信管理读取可设置 `includeRestricted` 检查完整目录，普通发现与加载则执行观察 scope 继承的全部限制。取消在目录选择前后（包括缓存命中时）都会检查，并与发现和完整定义加载竞争。如果找不到 git root，本地提供方将所提供的 cwd 本身视为项目根目录。
 
 注册表不缓存完整定义。每次调用 `get()` 都会携所选候选项调用胜出提供方，因此本地提供方会重新读取当前正文。名称与该候选项不再匹配的定义会被拒绝，并使该提供方实例失效以便重新发现。
 
@@ -213,6 +213,18 @@ interface SkillLookupOptions {
 interface SkillViewOptions extends SkillLookupOptions {
   /** Viewing scope (the calling agent); omitted reads the global layer alone. */
   readonly scope?: ScopeKey | undefined
+  /** Trusted management read that includes skills hidden by scoped restrictions. */
+  readonly includeRestricted?: boolean | undefined
+}
+```
+
+```ts type-equiv
+/** Per-scope filter over the merged skill catalog. Restrictions intersect. */
+interface SkillRestriction {
+  /** Skill names that stay available; an empty list disables every skill. */
+  readonly allow?: readonly string[]
+  /** Skill names removed from discovery and loading. */
+  readonly deny?: readonly string[]
 }
 ```
 
@@ -302,9 +314,17 @@ async snapshot(options: SkillViewOptions = {}): Promise<SkillCatalogSnapshot>
  * @returns the full skill, including body content, or `undefined`.
  */
 async get(name: string, options: SkillViewOptions = {}): Promise<SkillDefinition | undefined>
+
+/**
+ * Restrict skill discovery and loading for the calling agent scope. Empty
+ * filters and invalid names fail; multiple restrictions intersect.
+ * @param filter - skill allow/deny mask.
+ * @returns the exact disposer that lifts this restriction.
+ */
+restrict(filter: SkillRestriction): () => void
 ```
 
-Source: [`packages/skill/skill/src/index.ts:357`](../../packages/skill/skill/src/index.ts)
+Source: [`packages/skill/skill/src/index.ts:385`](../../packages/skill/skill/src/index.ts)
 
 <a id="skills-events"></a>
 
@@ -327,5 +347,24 @@ A skill provider, runtime contribution, or provider-backed catalog may have chan
 'skills/change'(): void
 ```
 
-Source: [`packages/skill/skill/src/index.ts:297`](../../packages/skill/skill/src/index.ts)
+Source: [`packages/skill/skill/src/index.ts:314`](../../packages/skill/skill/src/index.ts)
+
+<a id="skillsselected--emit"></a>
+
+#### `skills/selected` — emit
+
+One session committed a different enabled Skill set to its durable log.
+
+```ts cordis-catalog
+/**
+ * One session committed a different enabled Skill set to its durable log.
+ * @mode emit
+ * @param sessionId - the session whose Skill selection changed.
+ */
+'skills/selected'(sessionId: SessionId): void
+```
+
+Types: [SessionId](core.md)
+
+Source: [`packages/skill/skill/src/types.ts:11`](../../packages/skill/skill/src/types.ts)
 <!-- END GENERATED cordis-surface -->

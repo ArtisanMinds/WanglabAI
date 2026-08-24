@@ -391,7 +391,7 @@ describe('details inject API', () => {
     expect(Object.keys(injected)).toEqual([
       'closeDetails',
       'workspaces',
-      'workspaceBinding',
+      'hooks',
       'bindWorkspace',
     ])
     expect(injected.workspaces).toBe(b.runtime.workspaces)
@@ -417,7 +417,18 @@ describe('details inject API', () => {
           wsPath: '/terminal/ws?lease=lease-a',
           closePath: '/terminal?lease=lease-a',
         }
-        : { projectId: null, root: '/workspace', locked: false, projects: [] },
+        : init?.method === 'PUT'
+          ? {
+            projectId: 2,
+            root: '/workspace/project-2',
+            label: 'Delivery',
+            locked: false,
+            chatId: 'draft-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+            sessionId: 'session-2',
+            chatPath: '/',
+            projects: [{ id: 2, name: 'Delivery' }],
+          }
+          : { projectId: null, root: '/workspace', locked: false, projects: [] },
     } as Response))
     Object.defineProperty(window, 'parent', { configurable: true, value: parent })
     Object.defineProperty(window, '__DSH_BASE_PATH__', {
@@ -437,6 +448,22 @@ describe('details inject API', () => {
           expect.objectContaining({ method: 'GET', credentials: 'same-origin' }),
         )
       })
+      const details = (b.entryOf('details').inject as unknown as () => DetailsInjected)()
+      await expect(details.bindWorkspace(2)).resolves.toMatchObject({
+        projectId: 2,
+        root: '/workspace/project-2',
+        chatId: 'draft-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        sessionId: 'session-2',
+      })
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/v1/wanglab/dsh/chats/draft-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/_wangh/workspace',
+        expect.objectContaining({ method: 'PUT', credentials: 'same-origin' }),
+      )
+      expect(b.runtime.sessions.calls).toContainEqual({
+        method: 'create',
+        args: [{ sessionId: 'session-2', cwd: '/workspace/project-2' }],
+      })
+      expect(b.runtime.sessions.calls).toContainEqual({ method: 'open', args: ['session-2'] })
       // Opening a utility is navigation, not a conversation turn.  The host
       // must keep the draft out of the OpenWebUI sidebar until the first
       // accepted prompt.

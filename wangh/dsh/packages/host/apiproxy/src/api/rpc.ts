@@ -52,6 +52,8 @@ export interface RpcErrorDetailsMap {
   'file-unreadable': { sessionId: SessionId; path: string }
   'agent-preset-read-only': { agentPreset: string; reason: string }
   'agent-preset-locked': { sessionId: SessionId; agentPreset: string }
+  'skill-selection-locked': { sessionId: SessionId }
+  'skill-not-found': { sessionId: SessionId; skill: string }
   'agent-preset-conflict': { sessionId: SessionId; requestedPreset: string; existingPreset?: string }
   'agent-preset-not-found': { agentPreset: string; available: string[] }
   'agent-preset-invalid': { agentPreset: string; reason: string }

@@ -44,6 +44,14 @@ function rowId(providerId: string, modelId: string): string {
   return `${providerId}/${modelId}`
 }
 
+function initialReasoningEffort(model: SessionModels['groups'][number]['models'][number]): string | undefined {
+  if (model.preferredReasoningEffort !== undefined) return model.preferredReasoningEffort
+  const fallback = model.reasoning?.defaultEffort
+  return fallback !== undefined && model.reasoning?.efforts.some(item => item.id === fallback)
+    ? fallback
+    : undefined
+}
+
 /** Flatten the directory into popup rows; failure rows are listed for visibility but never selectable. */
 function optionsOf(directory: SessionModels, t: TranslateNS<'model'>): SelectOption[] {
   const rows: SelectOption[] = []
@@ -81,8 +89,8 @@ function selectionOf(state: ModelDirectoryState, id: string): ModelSelection | u
       if (rowId(group.id, model.id) !== id) continue
       const sameRoute = state.current?.provider === group.id && state.current.model === model.id
       const reasoningEffort = sameRoute
-        ? state.current?.reasoningEffort ?? model.preferredReasoningEffort
-        : model.preferredReasoningEffort
+        ? state.current?.reasoningEffort ?? initialReasoningEffort(model)
+        : initialReasoningEffort(model)
       return {
         provider: group.id,
         model: model.id,

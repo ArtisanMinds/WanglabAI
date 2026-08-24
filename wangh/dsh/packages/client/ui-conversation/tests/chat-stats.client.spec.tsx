@@ -3,7 +3,7 @@
 // acceptance — zero renders during streaming.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, cleanup, fireEvent, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import type {
   AssistantMessageNode, ConversationSnapshot, SessionId, ToolResultNode,
 } from '@deepseek-ai/dsh-client-runtime/client'
@@ -12,7 +12,10 @@ import { bindSnapshotSelector } from '@deepseek-ai/dsh-client-test-runtime'
 import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import { en as commonEn } from '@deepseek-ai/dsh-client-locale/src/locales/en.ts'
 import { zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/zh.ts'
-import { StatsLine, contextOccupancy, deriveStats, formatDuration, formatTokens, type StatsLineProps } from '../src/client/chat/StatsLine.tsx'
+import {
+  MAX_BILLING_ATTEMPTS, StatsLine, billingRetryDelay, contextOccupancy, deriveStats,
+  formatCost, formatDuration, formatTokens, type StatsLineProps,
+} from '../src/client/chat/StatsLine.tsx'
 import { en, zh } from '../src/client/locales.ts'
 import { chatSnapshotFixture } from './chat-snapshot-fixture.client.ts'
 
@@ -166,6 +169,22 @@ describe('formatters', () => {
     expect(formatDuration(45_230)).toBe('45.2s')
     expect(formatDuration(162_000)).toBe('2m42s')
   })
+
+  it('formats settled costs without rounding a small charge to zero', () => {
+    expect(formatCost('0')).toBe('0.00')
+    expect(formatCost('0.0002')).toBe('0.0002')
+    expect(formatCost('0.00000000000000000019')).toBe('1.90e-19')
+    expect(formatCost('-1')).toBeNull()
+  })
+
+  it('backs off billing retries and caps both delay and attempts', () => {
+    expect(billingRetryDelay(0)).toBe(1_000)
+    expect(billingRetryDelay(1)).toBe(2_000)
+    expect(billingRetryDelay(4)).toBe(15_000)
+    expect(billingRetryDelay(5)).toBe(15_000)
+    expect(billingRetryDelay(-3)).toBe(1_000)
+    expect(MAX_BILLING_ATTEMPTS).toBe(8)
+  })
 })
 
 describe('StatsLine', () => {
@@ -237,6 +256,21 @@ describe('StatsLine', () => {
       },
     })} />)
     expect(view.container.textContent).toBe('')
+  })
+
+  it('shows only the Host-settled turn and conversation costs', async () => {
+    const { source } = makeSource({ nodes: [assistant(1, 1)] })
+    const loadBilling = vi.fn().mockResolvedValue({
+      state: 'settled',
+      turnCost: '0.0002',
+      conversationCost: '1.25',
+      currency: 'CNY',
+    })
+    const view = render(<StatsLine {...props(source)} loadBilling={loadBilling} />)
+    await waitFor(() => {
+      expect(view.container.textContent).toContain('This turn ¥0.0002 · Conversation ¥1.25')
+    })
+    expect(loadBilling).toHaveBeenCalledTimes(1)
   })
 
   it('reveals the full line in a delayed hover tooltip only while the row is clipped', () => {

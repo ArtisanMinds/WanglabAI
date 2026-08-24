@@ -6,19 +6,6 @@
  */
 export const DSH_READY_MESSAGE = 'wangh:dsh:ready';
 export const DSH_PROMPT_ACCEPTED_MESSAGE = 'wangh:dsh:prompt-accepted';
-export const DSH_WORKSPACE_INTENT_KEY = 'wangh.openWorkspace';
-
-export function requestDshWorkspace(storage: Pick<Storage, 'setItem'>): void {
-	storage.setItem(DSH_WORKSPACE_INTENT_KEY, '1');
-}
-
-export function consumeDshWorkspaceRequest(
-	storage: Pick<Storage, 'getItem' | 'removeItem'>
-): boolean {
-	if (storage.getItem(DSH_WORKSPACE_INTENT_KEY) !== '1') return false;
-	storage.removeItem(DSH_WORKSPACE_INTENT_KEY);
-	return true;
-}
 
 export function isDshReadyMessage(
 	event: Pick<MessageEvent, 'origin' | 'source' | 'data'>,

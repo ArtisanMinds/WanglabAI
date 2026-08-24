@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import hashlib
 import json
 import logging
 import mimetypes
@@ -167,6 +168,7 @@ _SESSION_SCOPED_RPC_METHODS = frozenset(
         "workspace.delete",
         "workspace.insertBefore",
         "skill.list",
+        "skill.select",
         "agentPreset.select",
         "goal.create",
         "goal.edit",
@@ -191,6 +193,7 @@ _SESSION_ID_REQUIRED_RPC_METHODS = frozenset(
         "workspace.insertSessionBefore",
         "workspace.archiveSession",
         "skill.list",
+        "skill.select",
         "agentPreset.select",
         "goal.create",
         "goal.edit",
@@ -231,6 +234,7 @@ _terminal_leases: dict[tuple[int, str, str], str] = {}
 _terminal_expiry_tasks: dict[tuple[int, str, str], asyncio.Task] = {}
 _terminal_attached: set[tuple[tuple[int, str, str], str]] = set()
 _draft_materialization_locks: dict[tuple[str, str], asyncio.Lock] = {}
+_workspace_rebind_locks: dict[tuple[int, str, str], asyncio.Lock] = {}
 _draft_cleanup_at = 0.0
 _CATALOG_ENSURE_TTL_SECONDS = 30.0
 _CATALOG_SYNC_TTL_SECONDS = 60.0
@@ -338,7 +342,13 @@ class DshChatContext:
 
 
 def _workspace_binding_payload(user, context: DshChatContext) -> dict[str, object]:
-    """Return the current per-chat binding and owned selectable projects."""
+    """Return the current binding plus stable navigation metadata.
+
+    The embedded client applies this response to its resident drawer.  The
+    chat/session identifiers are included even when the route does not change
+    so a host can navigate an exceptional rebind without reloading the whole
+    DSH document or model catalog.
+    """
 
     current_id = _session_value(context.session, "project_id")
     projects = Projects.get_projects_by_user_id(
@@ -353,6 +363,7 @@ def _workspace_binding_payload(user, context: DshChatContext) -> dict[str, objec
         None,
     )
     locked = bool(Agents.list_runs(str(user.id), chat_id=context.chat_id, limit=1))
+    chat_id = str(context.chat_id)
     return {
         "projectId": int(current_id) if current_id is not None else None,
         "root": context.workspace_root,
@@ -361,6 +372,9 @@ def _workspace_binding_payload(user, context: DshChatContext) -> dict[str, objec
         # localized by DSH from `workspace.conversation`.
         **({"label": current_project.name} if current_project is not None else {}),
         "locked": locked,
+        "chatId": chat_id,
+        "sessionId": context.harness_session_id,
+        "chatPath": "/" if _is_dsh_draft_id(chat_id) else f"/c/{quote(chat_id, safe='')}",
         "projects": [
             {
                 "id": int(project.id),
@@ -376,14 +390,15 @@ def _workspace_harness_session_id(
     user_id: str,
     chat_id: str,
     project_id: int | None,
+    previous_session_id: str = "",
 ) -> str:
-    """Derive one stable DSH identity for a chat/workspace binding."""
+    """Derive a retry-stable identity that never reuses an archived binding."""
 
     scope = str(project_id) if project_id is not None else "conversation"
     return str(
         uuid.uuid5(
             uuid.NAMESPACE_URL,
-            f"wangh:workspace:{user_id}:{chat_id}:{scope}",
+            f"wangh:workspace:{user_id}:{chat_id}:{scope}:{previous_session_id}",
         )
     )
 
@@ -443,6 +458,7 @@ async def close_dsh_web_proxy_sessions() -> None:
     _terminal_leases.clear()
     _terminal_attached.clear()
     _draft_materialization_locks.clear()
+    _workspace_rebind_locks.clear()
     _draft_cleanup_at = 0.0
     for session in sessions:
         if not session.closed:
@@ -491,6 +507,43 @@ def _embedded_model_metadata(
     """Build the permission-filtered model snapshot needed before DSH boots."""
 
     authorized = _authorized_model_catalog(request, user)
+    cache_rows = []
+    for model_id, model in sorted(authorized.items()):
+        configured = (
+            model.get("_configured_model_entry") if isinstance(model, dict) else None
+        )
+        configured = configured if isinstance(configured, dict) else {}
+        cache_rows.append(
+            {
+                "id": model_id,
+                "name": str(model.get("name") or ""),
+                "tags": _model_tags(model),
+                "description": str(_model_value(model, "description") or ""),
+                "apiType": str(_model_value(model, "api_type") or ""),
+                "catalogProvider": str(
+                    _model_value(model, "catalogProvider")
+                    or _model_value(model, "catalog_provider")
+                    or ""
+                ),
+                "catalogModel": str(_model_value(model, "catalogModelId") or ""),
+                "configuredModel": str(
+                    configured.get("model")
+                    or configured.get("id")
+                    or configured.get("instant_model")
+                    or configured.get("think_model")
+                    or ""
+                ),
+            }
+        )
+    user_id = str(getattr(user, "id", ""))
+    cache_key = hashlib.sha256(
+        f"wangh-model-directory:{user_id}".encode("utf-8")
+    ).hexdigest()[:24]
+    cache_revision = hashlib.sha256(
+        json.dumps(
+            cache_rows, ensure_ascii=True, sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")
+    ).hexdigest()[:24]
     icon_urls: dict[str, str] = {}
     icon_by_id: dict[str, str] = {}
     for model_id, model in authorized.items():
@@ -559,13 +612,30 @@ def _embedded_model_metadata(
             "icon_url": None,
             "icon_urls": icon_urls,
             "icon_by_id": icon_by_id,
+            "cache_key": cache_key,
+            "cache_revision": cache_revision,
         }
 
     name = str(current.get("name") or current_id).strip() or current_id
+    tags = _model_tags(current)
+    group_label = (
+        tags[0]
+        if tags
+        else str(_model_value(current, "provider_family") or "Models").strip()
+        or "Models"
+    )
+    preferred_effort = _reasoning_effort_preferences(user).get(current_id)
     return {
         "identity": {
             "provider": managed_dsh_provider_name(current_id),
             "model": current_id,
+            "name": name,
+            "groupLabel": group_label,
+            **(
+                {"reasoningEffort": preferred_effort}
+                if preferred_effort
+                else {}
+            ),
         },
         "description": _display_model_description(
             name, _model_value(current, "description")
@@ -573,6 +643,8 @@ def _embedded_model_metadata(
         "icon_url": _model_icon_url(current_id),
         "icon_urls": icon_urls,
         "icon_by_id": icon_by_id,
+        "cache_key": cache_key,
+        "cache_revision": cache_revision,
     }
 
 
@@ -671,7 +743,7 @@ def _resolve_chat_context(
         # OpenWebUI chat row.  Keep the session tenant-scoped and recover it
         # on reconnect without inventing a sidebar record.
         draft = True
-        session = Agents.get_session_by_harness_id(chat_id, str(user.id))
+        session = Agents.get_draft_session_by_route_id(chat_id, str(user.id))
         if session is None and request is not None:
             requested_model = str(
                 request.query_params.get("model")
@@ -742,7 +814,7 @@ def _resolve_chat_context(
             detail="WanglabAI chat not found",
         )
     session = (
-        Agents.get_session_by_harness_id(chat_id, str(user.id))
+        Agents.get_draft_session_by_route_id(chat_id, str(user.id))
         if draft
         else Agents.get_session_by_chat(chat_id, user.id)
     )
@@ -980,28 +1052,31 @@ def _reasoning_effort_preferences(user) -> dict[str, str]:
     }
 
 
-def _remember_reasoning_effort(user, model_id: str, effort: object) -> None:
-    """Persist one explicit selection while preserving unrelated user settings."""
+def _remember_reasoning_effort(user, model_id: str, effort: object) -> dict[str, str]:
+    """Persist one selection and refresh the current request's user view."""
 
     user_id = str(getattr(user, "id", "")).strip()
     model_key = str(model_id or "").strip()
     if not user_id or not model_key:
-        return
-    # Re-read immediately before the write so a concurrent UI preference update
-    # is not overwritten by the stale auth dependency object.
-    latest = Users.get_user_by_id(user_id) or user
-    settings = _user_settings_dict(latest)
-    wangh = settings.get("wangh")
-    wangh = dict(wangh) if isinstance(wangh, dict) else {}
-    preferences = wangh.get("reasoning_efforts")
-    preferences = dict(preferences) if isinstance(preferences, dict) else {}
+        return _reasoning_effort_preferences(user)
     normalized = str(effort or "").strip()
-    if normalized:
-        preferences[model_key] = normalized
-    else:
-        preferences.pop(model_key, None)
-    wangh["reasoning_efforts"] = preferences
-    Users.update_user_settings_by_id(user_id, {"wangh": wangh})
+    saved = Users.update_wangh_reasoning_effort_by_id(
+        user_id,
+        model_key,
+        normalized or None,
+    )
+    if saved is None:
+        raise RuntimeError("WangH reasoning preference owner is unavailable")
+    saved_settings = getattr(saved, "settings", None)
+    if saved_settings is not None:
+        try:
+            setattr(user, "settings", saved_settings)
+        except (AttributeError, TypeError):
+            # Some authentication adapters expose an immutable user view. The
+            # returned preferences still let the committing caller avoid a
+            # stale read; later requests load the stored settings normally.
+            pass
+    return _reasoning_effort_preferences(saved)
 
 
 def _model_tags(model: dict) -> list[str]:
@@ -1759,16 +1834,20 @@ def _persist_dsh_selection_response(
             message="the WanglabAI session is no longer available",
             details={"sessionId": context.harness_session_id},
         )
-    # Persist only an explicit user choice. DSH can return a materialized
-    # provider default in `selected`; that is runtime state, not a preference.
-    if isinstance(requested_effort, str) and requested_effort.strip():
-        _remember_reasoning_effort(user, model_id, requested_effort)
+    # A model switch is an explicit user choice even when the browser omitted
+    # the effort. In that case DSH materializes the exact adapter default in
+    # `selected`; remember that resolved value so this user sees the same
+    # effort the next time they select this exact model.
+    resolved_effort = str(
+        requested_effort or selected.get("reasoningEffort") or ""
+    ).strip()
+    if resolved_effort:
+        _remember_reasoning_effort(user, model_id, resolved_effort)
     projected = dict(selected)
     projected["provider"] = _public_dsh_group_name(model_id, model)
     projected["model"] = model_id
-    explicit_effort = str(requested_effort or "").strip()
-    if explicit_effort:
-        projected["reasoningEffort"] = explicit_effort
+    if resolved_effort:
+        projected["reasoningEffort"] = resolved_effort
     else:
         projected.pop("reasoningEffort", None)
     result = dict(result)
@@ -2166,6 +2245,39 @@ def _preferred_reasoning_effort(user, model_id: str) -> str | None:
     )
 
 
+def _catalog_default_reasoning_effort(
+    directory: object,
+    provider: str,
+    model_id: str,
+) -> str | None:
+    """Read the validated default for one exact route from DSH's live catalog."""
+
+    groups = directory.get("groups") if isinstance(directory, dict) else None
+    if not isinstance(groups, list):
+        return None
+    for group in groups:
+        if not isinstance(group, dict) or str(group.get("id") or "") != provider:
+            continue
+        models = group.get("models")
+        if not isinstance(models, list):
+            return None
+        for model in models:
+            if not isinstance(model, dict) or str(model.get("id") or "") != model_id:
+                continue
+            reasoning = model.get("reasoning")
+            if not isinstance(reasoning, dict):
+                return None
+            default = str(reasoning.get("defaultEffort") or "").strip()
+            efforts = reasoning.get("efforts")
+            supported = {
+                str(item.get("id") or "").strip()
+                for item in efforts
+                if isinstance(item, dict)
+            } if isinstance(efforts, list) else set()
+            return default if default and default in supported else None
+    return None
+
+
 async def _select_initial_context_model(
     target: DshProxyTarget,
     request: Request,
@@ -2182,7 +2294,20 @@ async def _select_initial_context_model(
         "provider": managed_dsh_provider_name(model_id),
         "model": model_id,
     }
-    effort = _preferred_reasoning_effort(user, model_id)
+    preferred_effort = _preferred_reasoning_effort(user, model_id)
+    effort = preferred_effort
+    if not effort:
+        directory = await _target_rpc(
+            target,
+            "session.models",
+            {"sessionId": context.harness_session_id},
+            rpc_id=f"wangh-initial-model-catalog:{context.chat_id}:{uuid.uuid4().hex}",
+        )
+        effort = _catalog_default_reasoning_effort(
+            directory,
+            managed_dsh_provider_name(model_id),
+            model_id,
+        )
     if effort:
         selection_payload["reasoningEffort"] = effort
     try:
@@ -2199,6 +2324,7 @@ async def _select_initial_context_model(
         # adapter catalog) must not make a new conversation unusable. Retry
         # once with provider behavior and clear only this user's stale value.
         _remember_reasoning_effort(user, model_id, None)
+        preferred_effort = None
         selection_payload.pop("reasoningEffort", None)
         value = await _target_rpc(
             target,
@@ -2209,6 +2335,9 @@ async def _select_initial_context_model(
     selected = value.get("selected")
     if not isinstance(selected, dict):
         raise RuntimeError("DSH session.selectModel returned no selected model")
+    resolved_effort = str(selected.get("reasoningEffort") or "").strip()
+    if resolved_effort and not preferred_effort:
+        _remember_reasoning_effort(user, model_id, resolved_effort)
     return selected
 
 
@@ -2963,6 +3092,7 @@ async def _handoff_scoped_prompt(
 
     run = None
     created = False
+    was_draft = _is_dsh_draft_id(context.chat_id)
     try:
         model_id, model = _model_for_chat(request, user, context)
         # Native DSH prompts bypass the legacy OpenWebUI credit dependency.
@@ -2973,7 +3103,6 @@ async def _handoff_scoped_prompt(
             request=request,
             metadata={"chat_id": context.chat_id},
         )
-        context = await _materialize_dsh_draft(context, user, model_id)
         rpc_text = str(rpc_id or "")
         user_message_id, assistant_message_id = _stable_prompt_ids(
             str(user.id), context.chat_id, rpc_text or text[:128]
@@ -3011,6 +3140,7 @@ async def _handoff_scoped_prompt(
             ),
             "project_id": _session_value(context.session, "project_id"),
             "dsh_native": True,
+            "dsh_title_expected": was_draft,
             "api_request": False,
         }
         form_data = {
@@ -3046,24 +3176,64 @@ async def _handoff_scoped_prompt(
             metadata=metadata,
             api_request=False,
         )
-        if created:
-            # Compatibility hook only: the implementation is intentionally a
-            # no-op for DSH-native sessions, so no legacy transcript is
-            # materialized in the WangH chat JSON.
-            _persist_dsh_placeholders(
-                context,
-                user_message_id=user_message_id,
-                assistant_message_id=assistant_message_id,
-                text=text,
-                parent_message_id=None,
-                model_id=model_id,
-            )
-            if getattr(request.app.state, "local_agent_dispatcher", None) is not None:
-                await enqueue_local_agent_run(request.app, run.id)
-            else:
-                await enqueue_agent_run(
-                    getattr(request.app.state, "redis", None), run.id
+        try:
+            # The durable Run is the rollback boundary. Only after it is
+            # admitted may a draft become a visible OpenWebUI sidebar row;
+            # the worker claims the separate per-user execution slot later.
+            context = await _materialize_dsh_draft(context, user, model_id)
+            if created:
+                # Compatibility hook only: the implementation is intentionally
+                # a no-op for DSH-native sessions, so no legacy transcript is
+                # materialized in the WangH chat JSON.
+                _persist_dsh_placeholders(
+                    context,
+                    user_message_id=user_message_id,
+                    assistant_message_id=assistant_message_id,
+                    text=text,
+                    parent_message_id=None,
+                    model_id=model_id,
                 )
+                if (
+                    getattr(request.app.state, "local_agent_dispatcher", None)
+                    is not None
+                ):
+                    await enqueue_local_agent_run(request.app, run.id)
+                else:
+                    await enqueue_agent_run(
+                        getattr(request.app.state, "redis", None), run.id
+                    )
+        except Exception as error:
+            if run is not None and created:
+                rolled_back = False
+                if was_draft:
+                    try:
+                        rolled_back = Agents.rollback_draft_admission(
+                            run.id,
+                            user_id=str(user.id),
+                            chat_id=context.chat_id,
+                        )
+                    except Exception:
+                        log.warning(
+                            "Could not roll back failed DSH draft admission",
+                            exc_info=True,
+                        )
+                if not rolled_back:
+                    try:
+                        finish_agent_run(
+                            {
+                                "agent_run_id": run.id,
+                                "agent_turn": getattr(run, "current_turn", 1),
+                            },
+                            "failed",
+                            error={"message": str(error)},
+                        )
+                    except Exception:
+                        log.warning(
+                            "Could not fail DSH run after handoff error", exc_info=True
+                        )
+                run = None
+                created = False
+            raise
         return _rpc_ok(rpc_id, {"accepted": True})
     except AgentRunConflict as error:
         return _rpc_error(
@@ -3235,22 +3405,39 @@ def _upstream_url(target: DshProxyTarget, path: str, query: str) -> str:
     return f"{url}?{query}" if query else url
 
 
-def _terminal_session_id(user_id: str, chat_id: str) -> str:
-    """Return the one long-lived PTY identity owned by a user.
+def _terminal_scope(
+    user_id: str, chat_id: str, workspace_root: str | None = None
+) -> str:
+    """Return the stable scope that owns one PTY and one lease.
 
-    ``chat_id`` remains an argument for compatibility with older callers, but
-    it is deliberately excluded from the identity.  Conversations select a
-    cwd inside the same user runtime; they must not create a terminal family.
+    A DSH worker is shared, but a shell must never cross a workspace boundary.
+    Project workspaces therefore share a terminal across their conversations;
+    an unbound conversation falls back to its chat id.  The optional argument
+    keeps the two-argument helpers source-compatible with older callers/tests.
     """
 
-    del chat_id
-    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"wangh:terminal:user:{user_id}"))
+    scope = str(workspace_root or chat_id).strip() or str(chat_id)
+    return f"{user_id}:{scope}"
 
 
-def _terminal_key(user_id: str, chat_id: str) -> tuple[int, str, str]:
-    del chat_id
-    # Lease/lock ownership follows the PTY identity, not the browser route.
-    return id(asyncio.get_running_loop()), str(user_id), "user"
+def _terminal_session_id(
+    user_id: str, chat_id: str, workspace_root: str | None = None
+) -> str:
+    """Return a deterministic PTY identity for one user/workspace scope."""
+
+    scope = _terminal_scope(user_id, chat_id, workspace_root)
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"wangh:terminal:{scope}"))
+
+
+def _terminal_key(
+    user_id: str, chat_id: str, workspace_root: str | None = None
+) -> tuple[int, str, str]:
+    # Lease/lock ownership follows the workspace scope, not the browser route.
+    return (
+        id(asyncio.get_running_loop()),
+        str(user_id),
+        _terminal_scope(str(user_id), str(chat_id), workspace_root),
+    )
 
 
 def _terminal_target(target: DshProxyTarget) -> DshProxyTarget:
@@ -3328,6 +3515,36 @@ def _terminal_json_object(body: bytes) -> dict | None:
     except (UnicodeDecodeError, json.JSONDecodeError):
         return None
     return payload if isinstance(payload, dict) else None
+
+
+async def _terminal_is_reusable(
+    target: DshProxyTarget,
+    terminal_id: str,
+    workspace_root: str,
+) -> bool:
+    """Return whether an existing PTY is alive and rooted at ``workspace_root``.
+
+    OpenTerminal deliberately keeps terminal metadata small and does not expose
+    cwd on ``api/terminals/{id}``, so the cwd face is checked separately.  A
+    missing/dead session is a normal cold-start result; malformed or unexpected
+    responses are treated as non-reusable and the caller recreates it.
+    """
+
+    try:
+        status_code, _ = await _terminal_http(
+            target, "GET", f"api/terminals/{terminal_id}", terminal_id
+        )
+        if status_code != 200:
+            return False
+        cwd_status, cwd_body = await _terminal_http(
+            target, "GET", "files/cwd", terminal_id
+        )
+        if cwd_status != 200:
+            return False
+        payload = _terminal_json_object(cwd_body)
+        return payload is not None and payload.get("cwd") == workspace_root
+    except (aiohttp.ClientError, asyncio.TimeoutError, RuntimeError, ValueError):
+        return False
 
 
 def _workspace_rpc_path(context: DshChatContext, value: object) -> str | None:
@@ -3528,7 +3745,9 @@ async def _proxy_executor_host_rpc(
             user,
             context_id=context.terminal_context_id,
         )
-        terminal_id = _terminal_session_id(str(user.id), context.chat_id)
+        terminal_id = _terminal_session_id(
+            str(user.id), context.chat_id, context.workspace_root
+        )
         if method == "host.listDirectory":
             list_status, list_body = await _terminal_workspace_listing(
                 target, terminal_id, context, path
@@ -3777,6 +3996,8 @@ def rewrite_dsh_html(
     model_description: Optional[str] = None,
     model_icon_urls: Optional[dict[str, str]] = None,
     model_icon_by_id: Optional[dict[str, str]] = None,
+    model_directory_cache_key: Optional[str] = None,
+    model_directory_revision: Optional[str] = None,
     workspace: Optional[dict[str, object]] = None,
 ) -> str:
     """Make DSH's root-relative Web entry safe below WangH's proxy prefix.
@@ -3864,6 +4085,16 @@ def rewrite_dsh_html(
         assignments.append(
             "window.__DSH_MODEL_ICON_BY_ID__ = "
             f"{_json_script_value(model_icon_by_id)}"
+        )
+    if model_directory_cache_key:
+        assignments.append(
+            "window.__DSH_MODEL_DIRECTORY_CACHE_KEY__ = "
+            f"{_json_script_value(str(model_directory_cache_key))}"
+        )
+    if model_directory_revision:
+        assignments.append(
+            "window.__DSH_MODEL_DIRECTORY_REVISION__ = "
+            f"{_json_script_value(str(model_directory_revision))}"
         )
     if workspace is not None:
         assignments.append(
@@ -4210,6 +4441,8 @@ async def _proxy_http(
                 model_description=model_metadata.get("description"),
                 model_icon_urls=model_metadata.get("icon_urls"),
                 model_icon_by_id=model_metadata.get("icon_by_id"),
+                model_directory_cache_key=model_metadata.get("cache_key"),
+                model_directory_revision=model_metadata.get("cache_revision"),
                 workspace=workspace,
             ),
             status_code=upstream.status,
@@ -4491,33 +4724,167 @@ async def bind_dsh_chat_workspace(
         if project_id <= 0:
             raise HTTPException(status_code=400, detail="projectId is invalid")
 
-    current_id = _session_value(context.session, "project_id")
-    if current_id == project_id:
-        return {**_workspace_binding_payload(user, context), "reload": False}
-    try:
-        if _is_dsh_draft_id(context.chat_id):
-            rebound = Agents.bind_draft_session_to_project(
-                context.harness_session_id,
-                user_id=str(user.id),
-                project_id=project_id,
+    lock_key = (id(asyncio.get_running_loop()), str(user.id), str(chat_id))
+    lock = _workspace_rebind_locks.setdefault(lock_key, asyncio.Lock())
+    async with lock:
+        # A second tab may have completed the same request while this one was
+        # waiting. Re-resolve under the lock before allocating another session.
+        context = _resolve_chat_context(user, chat_id, request)
+        current_id = _session_value(context.session, "project_id")
+        if current_id == project_id:
+            return {**_workspace_binding_payload(user, context), "reload": False}
+
+        previous_session_id = context.harness_session_id
+        next_session_id = _workspace_harness_session_id(
+            str(user.id),
+            context.chat_id,
+            project_id,
+            previous_session_id,
+        )
+        next_root = conversation_workspace_path(context.chat_id, project_id)
+        target = await _resolve_target(
+            request,
+            user,
+            context_id=context.terminal_context_id,
+            affinity_key=previous_session_id,
+            agent_session=context.session,
+        )
+
+        async def archive(session_id: str) -> None:
+            try:
+                await _target_rpc(
+                    target,
+                    "workspace.archiveSession",
+                    {"sessionId": session_id},
+                    rpc_id=f"wangh-workspace-archive:{chat_id}:{uuid.uuid4().hex}",
+                )
+            except RuntimeError as error:
+                # An absent old session is already released from DSH's live
+                # registry and therefore satisfies the cleanup invariant.
+                if "session-not-found" not in str(error):
+                    raise
+
+        try:
+            created = await _target_rpc(
+                target,
+                "session.create",
+                {"sessionId": next_session_id, "cwd": next_root},
+                rpc_id=f"wangh-workspace-create:{chat_id}:{uuid.uuid4().hex}",
             )
-            if rebound is None:
-                raise ValueError("WanglabAI draft session not found")
-        else:
-            Agents.bind_empty_chat_workspace(
-                context.chat_id,
-                user_id=str(user.id),
-                project_id=project_id,
-                harness_session_id=_workspace_harness_session_id(
-                    str(user.id), context.chat_id, project_id
-                ),
+            if str(created.get("sessionId") or "") != next_session_id:
+                raise RuntimeError("DSH session.create returned a different session id")
+        except Exception as error:
+            raise HTTPException(
+                status_code=503,
+                detail="WanglabAI could not prepare the selected workspace",
+            ) from error
+
+        try:
+            if _is_dsh_draft_id(context.chat_id):
+                rebound_session = Agents.bind_draft_session_to_project(
+                    previous_session_id,
+                    user_id=str(user.id),
+                    project_id=project_id,
+                    draft_route_id=context.chat_id,
+                    next_harness_session_id=next_session_id,
+                )
+                if rebound_session is None:
+                    raise ValueError("WanglabAI draft session not found")
+            else:
+                Agents.bind_empty_chat_workspace(
+                    context.chat_id,
+                    user_id=str(user.id),
+                    project_id=project_id,
+                    harness_session_id=next_session_id,
+                )
+        except Exception as error:
+            try:
+                await archive(next_session_id)
+            except Exception:
+                log.warning(
+                    "Could not archive unused DSH workspace session %s",
+                    next_session_id,
+                    exc_info=True,
+                )
+            if isinstance(error, AgentRunConflict):
+                raise HTTPException(status_code=409, detail=str(error)) from error
+            if isinstance(error, ValueError):
+                raise HTTPException(status_code=404, detail=str(error)) from error
+            log.error(
+                "Could not persist DSH workspace binding for chat %s",
+                chat_id,
+                exc_info=True,
             )
-    except AgentRunConflict as error:
-        raise HTTPException(status_code=409, detail=str(error)) from error
-    except ValueError as error:
-        raise HTTPException(status_code=404, detail=str(error)) from error
-    rebound = _resolve_chat_context(user, chat_id, request)
-    return {**_workspace_binding_payload(user, rebound), "reload": True}
+            raise HTTPException(
+                status_code=503,
+                detail="WanglabAI could not save the selected workspace",
+            ) from error
+
+        try:
+            await archive(previous_session_id)
+        except Exception as error:
+            # Do not publish a binding whose predecessor remains live. Restore
+            # the database first; the browser has not received the new id yet.
+            restored = False
+            try:
+                if _is_dsh_draft_id(context.chat_id):
+                    restored_session = Agents.bind_draft_session_to_project(
+                        next_session_id,
+                        user_id=str(user.id),
+                        project_id=current_id,
+                        draft_route_id=context.chat_id,
+                        next_harness_session_id=previous_session_id,
+                    )
+                    if restored_session is None:
+                        raise RuntimeError("draft workspace rollback lost its session")
+                else:
+                    Agents.bind_empty_chat_workspace(
+                        context.chat_id,
+                        user_id=str(user.id),
+                        project_id=current_id,
+                        harness_session_id=previous_session_id,
+                    )
+                restored = True
+            except Exception:
+                # Keep the newly bound session live when the database could not
+                # be restored. Archiving it here would leave the persisted row
+                # pointing at a session that no longer exists.
+                log.critical(
+                    "Could not restore workspace binding after DSH archive failure for chat %s",
+                    chat_id,
+                    exc_info=True,
+                )
+            if restored:
+                try:
+                    await archive(next_session_id)
+                except Exception:
+                    log.warning(
+                        "Could not archive rolled-back DSH workspace session %s",
+                        next_session_id,
+                        exc_info=True,
+                    )
+            raise HTTPException(
+                status_code=503,
+                detail="WanglabAI could not finish switching workspaces",
+            ) from error
+
+        rebound = _resolve_chat_context(user, chat_id, request)
+        return {**_workspace_binding_payload(user, rebound), "reload": False}
+
+
+@router.get("/chats/{chat_id}/_wangh/billing")
+async def dsh_chat_billing(
+    chat_id: str,
+    user=Depends(get_verified_user),
+) -> dict[str, object]:
+    """Project authoritative WangH settlement into the embedded conversation."""
+
+    context = _resolve_chat_context(user, chat_id)
+    return await asyncio.to_thread(
+        Agents.billing_summary,
+        str(_session_value(context.session, "id")),
+        str(user.id),
+    )
 
 
 @router.post("/chats/{chat_id}/_wangh/terminal")
@@ -4531,8 +4898,10 @@ async def create_dsh_chat_terminal(
     target = await _resolve_terminal_target(
         request, user, context_id=context.terminal_context_id
     )
-    key = _terminal_key(str(user.id), context.chat_id)
-    terminal_id = _terminal_session_id(str(user.id), context.chat_id)
+    key = _terminal_key(str(user.id), context.chat_id, context.workspace_root)
+    terminal_id = _terminal_session_id(
+        str(user.id), context.chat_id, context.workspace_root
+    )
     lock = _terminal_locks.setdefault(key, asyncio.Lock())
     async with lock:
         expiry = _terminal_expiry_tasks.pop(key, None)
@@ -4541,55 +4910,67 @@ async def create_dsh_chat_terminal(
         previous = _terminal_leases.pop(key, None)
         if previous is not None:
             _terminal_attached.discard((key, previous))
-        # The id is deterministic, so a crashed browser or WebUI worker cannot
-        # leave an unbounded family of shells in the user's shared runtime.
-        await _delete_terminal(target, terminal_id)
-        mkdir_status, mkdir_body = await _terminal_http(
-            target,
-            "POST",
-            "files/mkdir",
-            terminal_id,
-            payload={"path": context.workspace_root},
+        # Opening the same workspace again is a reconnect, not a new shell.
+        # Recreating an already-live PTY loses scrollback and leaks the old
+        # process in OpenTerminal when the deterministic X-Session-Id is reused.
+        reusable = await _terminal_is_reusable(
+            target, terminal_id, context.workspace_root
         )
-        if mkdir_status >= 400:
-            raise HTTPException(
-                status_code=502,
-                detail=_terminal_failure(
-                    mkdir_body, "Could not create workspace directory"
-                ),
-            )
-        cwd_status, cwd_body = await _terminal_http(
-            target,
-            "POST",
-            "files/cwd",
-            terminal_id,
-            payload={"path": context.workspace_root},
-        )
-        if cwd_status >= 400:
-            raise HTTPException(
-                status_code=502,
-                detail=_terminal_failure(
-                    cwd_body, "Could not open workspace directory"
-                ),
-            )
-        create_status, create_body = await _terminal_http(
-            target, "POST", "api/terminals", terminal_id
-        )
-        if create_status >= 400:
-            raise HTTPException(
-                status_code=502,
-                detail=_terminal_failure(create_body, "Could not create terminal"),
-            )
-        try:
-            created = json.loads(create_body.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        if reusable:
+            created = {"id": terminal_id}
+        else:
+            # The id is deterministic, so a dead/stale session cannot leave an
+            # unbounded family of shells in the user's shared DSH worker.
             await _delete_terminal(target, terminal_id)
-            raise HTTPException(
-                status_code=502, detail="Invalid terminal response"
-            ) from error
-        if not isinstance(created, dict) or str(created.get("id") or "") != terminal_id:
-            await _delete_terminal(target, terminal_id)
-            raise HTTPException(status_code=502, detail="Terminal identity mismatch")
+            mkdir_status, mkdir_body = await _terminal_http(
+                target,
+                "POST",
+                "files/mkdir",
+                terminal_id,
+                payload={"path": context.workspace_root},
+            )
+            if mkdir_status >= 400:
+                raise HTTPException(
+                    status_code=502,
+                    detail=_terminal_failure(
+                        mkdir_body, "Could not create workspace directory"
+                    ),
+                )
+            cwd_status, cwd_body = await _terminal_http(
+                target,
+                "POST",
+                "files/cwd",
+                terminal_id,
+                payload={"path": context.workspace_root},
+            )
+            if cwd_status >= 400:
+                raise HTTPException(
+                    status_code=502,
+                    detail=_terminal_failure(
+                        cwd_body, "Could not open workspace directory"
+                    ),
+                )
+            create_status, create_body = await _terminal_http(
+                target, "POST", "api/terminals", terminal_id
+            )
+            if create_status >= 400:
+                raise HTTPException(
+                    status_code=502,
+                    detail=_terminal_failure(create_body, "Could not create terminal"),
+                )
+            try:
+                created = json.loads(create_body.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as error:
+                await _delete_terminal(target, terminal_id)
+                raise HTTPException(
+                    status_code=502, detail="Invalid terminal response"
+                ) from error
+            if (
+                not isinstance(created, dict)
+                or str(created.get("id") or "") != terminal_id
+            ):
+                await _delete_terminal(target, terminal_id)
+                raise HTTPException(status_code=502, detail="Terminal identity mismatch")
 
         lease = uuid.uuid4().hex
         _terminal_leases[key] = lease
@@ -4617,7 +4998,7 @@ async def close_dsh_chat_terminal(
 ) -> Response:
     await _ensure_openwebui_model_state(request, user)
     context = _resolve_chat_context(user, chat_id, request)
-    key = _terminal_key(str(user.id), context.chat_id)
+    key = _terminal_key(str(user.id), context.chat_id, context.workspace_root)
     lease = str(request.query_params.get("lease") or "")
     if not lease or _terminal_leases.get(key) != lease:
         return Response(status_code=204)
@@ -4629,7 +5010,10 @@ async def close_dsh_chat_terminal(
     expiry = _terminal_expiry_tasks.pop(key, None)
     if expiry is not None:
         expiry.cancel()
-    await _delete_terminal(target, _terminal_session_id(str(user.id), context.chat_id))
+    await _delete_terminal(
+        target,
+        _terminal_session_id(str(user.id), context.chat_id, context.workspace_root),
+    )
     return Response(status_code=204)
 
 
@@ -4870,7 +5254,7 @@ async def dsh_chat_terminal_websocket(
     except HTTPException as error:
         await websocket.close(code=4404, reason=str(error.detail))
         return
-    key = _terminal_key(str(user.id), context.chat_id)
+    key = _terminal_key(str(user.id), context.chat_id, context.workspace_root)
     lease = str(websocket.query_params.get("lease") or "")
     if not lease or _terminal_leases.get(key) != lease:
         await websocket.close(code=4409, reason="Terminal lease expired")
@@ -4879,7 +5263,9 @@ async def dsh_chat_terminal_websocket(
     target = await _resolve_terminal_target(
         websocket, user, context_id=context.terminal_context_id
     )
-    terminal_id = _terminal_session_id(str(user.id), context.chat_id)
+    terminal_id = _terminal_session_id(
+        str(user.id), context.chat_id, context.workspace_root
+    )
     root = _terminal_target(target)
     url = _upstream_url(root, f"api/terminals/{terminal_id}", "")
     url = re.sub(r"^http://", "ws://", url)

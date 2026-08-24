@@ -2,5 +2,5 @@
 # side as of the last confirmed-consistent state. Both languages carry equal authority;
 # after editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write .agents/notes/implemented/architecture/2026-08-22-wangh-system-prompt-package.md
-2026-08-22-wangh-system-prompt-package.md: c5b925a7f70db56ebdb761b29853d902f957054b
-2026-08-22-wangh-system-prompt-package.zh.md: 24e85a843d173491b3a6b786f9321fdc93f7598f
+2026-08-22-wangh-system-prompt-package.md: 8d3cb049daddc3b43fc9384f55f2b03b634656a3
+2026-08-22-wangh-system-prompt-package.zh.md: dbebc535c606008f74834a893d412e73334ab078

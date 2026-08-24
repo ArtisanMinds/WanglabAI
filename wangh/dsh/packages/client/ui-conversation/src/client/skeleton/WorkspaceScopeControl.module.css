@@ -1,0 +1,43 @@
+.root {
+  display: flex;
+  min-width: 0;
+  max-width: 180px;
+  height: 28px;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px;
+  border-radius: 6px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.root:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.icon {
+  flex: none;
+}
+
+.select {
+  min-width: 0;
+  max-width: 148px;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  line-height: 20px;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.select:disabled {
+  cursor: wait;
+  opacity: 0.6;
+}
+
+.select[aria-invalid='true'] {
+  color: var(--dsw-alias-state-danger-label);
+}

@@ -12,7 +12,7 @@ Status: implemented
 
 ## 决策
 
-`packages/core/system-prompt/` 下的包命名为 `@wanglab-ai/wangh-system-prompt`。解析该包的每个源码导入、workspace 依赖、Cordis 配置项、生成 fixture、快照和锁文件条目都使用这个精确名称。该包仍是既有的 DSH 系统提示词组装服务；其公开 TypeScript API、Cordis 服务名、事件名、配置字段和磁盘路径均不改变。
+`packages/core/system-prompt/` 下的包命名为 `@wanglab-ai/wangh-system-prompt`。解析该包的每个源码导入、workspace 依赖、Cordis 配置项、生成 fixture、快照和锁文件条目都使用这个精确名称。固定身份文本为 `You are WangH, an AI working agent.`。持久上下文来源保留精确包 id，浏览器则把该生产方展示为 `WangH`。该包仍是既有的 DSH 系统提示词组装服务；其公开 TypeScript API、Cordis 服务名、事件名、配置字段和磁盘路径均不改变。
 
 系统不为旧的 `@deepseek-ai/dsh-system-prompt` 包名提供兼容别名。workspace 安装只创建 WangH scope 下的包链接，WangH 上游补丁会记录该重命名，使源码同步将其作为一项由部署拥有的修改整体重新应用。
 
@@ -28,7 +28,7 @@ Status: implemented
 
 ## 影响
 
-WangH 在包级别明确拥有模型侧系统指令组装，而该包的运行时 API 和会话行为保持不变。刷新上游 DSH 时必须重新应用已记录的重命名，新增使用方必须依赖 WangH scope 下的名称。仍引用 `@deepseek-ai/dsh-system-prompt` 的外部配置会解析失败，不会收到静默兼容映射。
+WangH 在包级别明确拥有模型侧系统指令组装和用户可见身份，而该包的运行时 API 和会话事件格式保持不变。刷新上游 DSH 时必须重新应用已记录的重命名，新增使用方必须依赖 WangH scope 下的名称。仍引用 `@deepseek-ai/dsh-system-prompt` 的外部配置会解析失败，不会收到静默兼容映射。
 
 ## 测试
 

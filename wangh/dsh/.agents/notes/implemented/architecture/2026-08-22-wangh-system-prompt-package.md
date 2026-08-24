@@ -12,7 +12,7 @@ The package name appears throughout workspace manifests, source imports, Cordis 
 
 ## Decision
 
-The package at `packages/core/system-prompt/` is named `@wanglab-ai/wangh-system-prompt`. Every source import, workspace dependency, Cordis row, generated fixture, snapshot, and lockfile entry that resolves this package uses that exact name. The package remains the existing DSH system-prompt assembly service; its public TypeScript API, Cordis service name, event names, configuration fields, and on-disk paths do not change.
+The package at `packages/core/system-prompt/` is named `@wanglab-ai/wangh-system-prompt`. Every source import, workspace dependency, Cordis row, generated fixture, snapshot, and lockfile entry that resolves this package uses that exact name. Its fixed identity is `You are WangH, an AI working agent.` The durable context source retains the exact package id, while the browser projects that producer as `WangH`. The package remains the existing DSH system-prompt assembly service; its public TypeScript API, Cordis service name, event names, configuration fields, and on-disk paths do not change.
 
 The old `@deepseek-ai/dsh-system-prompt` package name has no compatibility alias. A workspace installation creates only the WangH-scoped package link, and the WangH upstream patch records the rename so source synchronization reapplies it as one deployment-owned modification.
 
@@ -28,7 +28,7 @@ Other DSH packages retain their existing names. This rename identifies the packa
 
 ## Consequences
 
-WangH has an explicit package-level owner for model-facing system instruction assembly, while the package's runtime API and session behavior remain unchanged. Upstream DSH refreshes must reapply the recorded rename, and newly added consumers must depend on the WangH-scoped name. External configurations that still name `@deepseek-ai/dsh-system-prompt` fail resolution instead of receiving a silent compatibility mapping.
+WangH has an explicit package-level owner and user-visible identity for model-facing system instruction assembly, while the package's runtime API and session event format remain unchanged. Upstream DSH refreshes must reapply the recorded rename, and newly added consumers must depend on the WangH-scoped name. External configurations that still name `@deepseek-ai/dsh-system-prompt` fail resolution instead of receiving a silent compatibility mapping.
 
 ## Testing
 

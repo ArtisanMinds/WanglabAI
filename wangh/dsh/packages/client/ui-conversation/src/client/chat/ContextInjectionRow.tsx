@@ -18,6 +18,14 @@ export interface ContextInjectionRowProps {
   t: ChatViewSlotProps['t']
 }
 
+/** Hide package coordinates for WangH-owned runtime context while preserving foreign producers. */
+function sourceLabel(label: string | null, t: ChatViewSlotProps['t']): string | null {
+  if (label === '@wanglab-ai/wangh-system-prompt' || label === '@deepseek-ai/dsh-system-prompt') {
+    return t('message.context.source.wangh')
+  }
+  return label
+}
+
 /**
  * Render logged context with the Tool calls disclosure chrome from Figma.
  *
@@ -31,6 +39,7 @@ export interface ContextInjectionRowProps {
  */
 export function ContextInjectionRow({ content, source, provenance, form, t }: ContextInjectionRowProps) {
   const [open, setOpen] = useState(false)
+  const label = sourceLabel(provenance.label, t)
   // Resolved rather than declared: a form whose fields are unreadable renders
   // the opaque body, and the marker must say what the row actually shows.
   const { rendered, summary, body } = contextBody(form, { content, source, t })
@@ -43,13 +52,13 @@ export function ContextInjectionRow({ content, source, provenance, form, t }: Co
         : <IconBrowseOutline16 size={14} />}
       chevronClassName={css.chevron}
       title={t(provenance.role === 'recall' ? 'message.contextRecall' : 'message.contextInjection')}
-      collapsedContent={provenance.label === null ? undefined : (
+      collapsedContent={label === null ? undefined : (
         /* ToolRow's separator shape: an aria-hidden dot, so the accessible name
            stays the two readable parts and the two disclosure rows expose one
            name shape. A source that names no producer drops the dot with it. */
         <>
           <span className={css.sep} aria-hidden />
-          <span className={css.source} data-context-source>{provenance.label}</span>
+          <span className={css.source} data-context-source>{label}</span>
           {summary !== null && (
             <>
               <span className={css.sep} aria-hidden />

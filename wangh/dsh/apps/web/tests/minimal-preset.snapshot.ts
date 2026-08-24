@@ -16,15 +16,9 @@ const PROMPT = 'Reply exactly MINIMAL_PRESET_REQUEST_OK and stop.'
 describe('minimal agent preset', () => {
   let scaffold: WebScaffold
   let agentHandle: AgentHandle
-  let disposeInjectedPrompt: () => void
 
   beforeAll(async () => {
     scaffold = await launchWebScaffold({ replayFixture: FIXTURE })
-    disposeInjectedPrompt = scaffold.ctx.systemPrompt.section({
-      name: 'test:injected-prompt',
-      order: 999,
-      text: 'THIS TEXT MUST NOT REACH THE MODEL.',
-    })
     agentHandle = await scaffold.ctx.agents.create({
       sessionId: SessionId('minimal-preset-smoke'),
       meta: { cwd: scaffold.workspaceCwd, agentPreset: 'minimal' },
@@ -36,17 +30,12 @@ describe('minimal agent preset', () => {
   afterAll(async () => {
     const failures: unknown[] = []
     await agentHandle?.dispose().catch((error: unknown) => failures.push(error))
-    try {
-      disposeInjectedPrompt?.()
-    } catch (error: unknown) {
-      failures.push(error)
-    }
     await scaffold?.close().catch((error: unknown) => failures.push(error))
     if (failures.length === 1) throw failures[0]
     if (failures.length > 1) throw new AggregateError(failures, 'minimal preset smoke teardown failed')
   })
 
-  it('sends the exact RL prompt and schemas, then executes the persistent shell and editor', async () => {
+  it('sends the essential workspace prompt and schemas, then executes the persistent shell and editor', async () => {
     agentHandle.agent.followup(createUserMessage({
       content: [{ type: 'text', text: PROMPT }],
       source: { kind: 'user' },
@@ -55,13 +44,14 @@ describe('minimal agent preset', () => {
 
     const requestHeader = agentHandle.agent.session.requestHeader()
     if (requestHeader === undefined) throw new Error('the minimal agent issued no model request')
+    if (requestHeader.system === undefined) throw new Error('the minimal agent issued no system prompt')
     expect(agentHandle.agent.session.events.some(event => event.type === 'user/message'
       && event.data.source.kind === 'plugin'
-      && event.data.source.plugin === '@wanglab-ai/wangh-system-prompt')).toBe(false)
+      && event.data.source.plugin === '@wanglab-ai/wangh-system-prompt')).toBe(true)
     const presetFileSystem = scaffold.ctx.agentPresets.serviceFor(agentHandle.agent, 'fs')
     expect(presetFileSystem).toBeDefined()
     expect(presetFileSystem?.sandboxMode).toBeUndefined()
-    expect(scaffold.ctx.agentPresets.serviceFor(agentHandle.agent, 'compaction')).toBeUndefined()
+    expect(scaffold.ctx.agentPresets.serviceFor(agentHandle.agent, 'compaction')).toBeDefined()
 
     const stateDir = join(scaffold.workspaceCwd, 'persistent-state')
     await mkdir(stateDir)
@@ -98,7 +88,10 @@ describe('minimal agent preset', () => {
       .trimEnd()
 
     expect({
-      prompt: requestHeader.system,
+      prompt: requestHeader.system
+        .replaceAll(process.cwd(), '{{checkout}}')
+        .replaceAll(scaffold.workspaceCwd, '{{cwd}}')
+        .split(scaffold.baseUrl).join('{{webUrl}}'),
       tools: requestHeader.tools?.map(tool => tool.name),
       bash: text(bash),
       editor: text(editor),
@@ -108,10 +101,41 @@ describe('minimal agent preset', () => {
         "editor": "Here's the content of {{cwd}}/preset-smoke.txt with line numbers (which has a total of 2 lines):
            1  MINIMAL_EDITOR_OK
            2",
-        "prompt": "You are a helpful software engineer assistant.",
+        "prompt": "You are WangH, an AI working agent.
+
+      The WangH implementation checkout is at {{checkout}}/. The checkout location and current working directory are separate values and may differ; never infer the working directory from this path. Use pwd to determine the current working directory. Use this checkout only to inspect or extend WangH itself.
+
+      You are interacting with the user through the WangH Web workspace at {{webUrl}}. When the user refers to "this page", "this GUI", or "this app" without naming another target, they mean this GUI. The browser provides no implicit DOM, route, or screenshot context. The client-plugin HMR receiver is active, but client-plugin changes reload without a refresh only while \`pnpm run dev:web\` is also running from this same checkout to rebuild their bundles; verify that watcher before promising automatic updates. Every other change — the apps/web shell and plain packages — requires rebuilding the affected Web artifacts and verifying this existing URL after a page refresh. Starting another server does not update this GUI. The apps/web Vite entry builds the shell but is not a standalone application because only dsh web injects window.__DSH_BOOT__. Do not start a replacement server unless the user asks; if one is needed, use a managed background job and verify its exact URL.
+
+      You are a concise working agent powered by the deepseek-v4-flash model. Your working directory is {{cwd}}.
+
+      Paths prefixed with @ are files explicitly referenced by the user. Use the read tool when their contents are needed; do not claim to have inspected a file before reading it.
+
+      Use the read tool — not shell commands like cat — to inspect text files. Results include line numbers. Use offset and limit to continue reading large files.
+
+      Use the write tool to create files or completely replace file contents. Existing files are overwritten, so read an existing file first (the default fs-observation-policy requires it) and prefer edit for targeted changes.
+
+      Use the edit tool for targeted changes to existing UTF-8 text files. It replaces literal old_string with new_string; by default old_string must appear exactly once. If old_string appears multiple times, provide a more specific old_string or set replace_all to true. Read the file first (the default fs-observation-policy requires it), unless you just created or edited it in this session.
+
+      Use the glob tool — not shell find — to discover files by path pattern. A pattern with no "/" matches basenames at any depth, so "*" matches every file in the tree rather than its top level. Results are files only, never directories, and include hidden and ignored files: a result that fits comes back in modification-time order, while a larger one keeps the modification-time-ordered head.
+
+      Use the grep tool — not shell grep or rg — to search file contents. Use read on a matched file when you need surrounding context.
+
+      Use the web_search tool to discover current information on the web. The required queries array accepts 1–4 non-empty search queries; use a one-item array for a single search. It returns an optional answer plus a list of source URLs. Use the returned source snippets when available, and cite the relevant URLs as markdown links.
+
+      When you successfully create or modify files, mention the primary outputs in your final response. To make those and any other changed-file references clickable in Web, format them as Markdown inline code using the exact file-tool path, or a basename when unique among the files changed in that turn.",
         "tools": [
+          "ask_user_question",
           "bash",
+          "edit",
+          "glob",
+          "grep",
+          "read",
+          "read_image",
+          "skill",
           "str_replace_editor",
+          "web_search",
+          "write",
         ],
       }
     `)

@@ -31,8 +31,7 @@ const reasoning = {
 
 function state(overrides: Partial<ModelDirectoryState> = {}): ModelDirectoryState {
   return {
-    // An effort is shown only when the session reports the user's explicit
-    // selection; reasoning.defaultEffort is intentionally not materialized.
+    // The session reports the persisted user choice after first selection.
     current: { provider: 'deepseek-official', model: 'deepseek-v4-flash', reasoningEffort: 'high' },
     routable: true,
     groups: [{
@@ -84,7 +83,7 @@ describe('ModelSelect reasoning effort', () => {
     })
   })
 
-  it('does not render a Default effort row when the user has no explicit choice', () => {
+  it('materializes the catalog default when the user has no prior choice', () => {
     const directory = createSnapshotStore(state({
       groups: [{
         id: 'provider',
@@ -92,7 +91,10 @@ describe('ModelSelect reasoning effort', () => {
         models: [{
           id: 'model',
           name: 'Model',
-          reasoning: { efforts: [{ id: 'standard', name: 'Standard' }] },
+          reasoning: {
+            efforts: [{ id: 'standard', name: 'Standard' }],
+            defaultEffort: 'standard',
+          },
         }],
       }],
       current: { provider: 'provider', model: 'model' },
@@ -106,7 +108,7 @@ describe('ModelSelect reasoning effort', () => {
       t={t}
     />)
 
-    fireEvent.click(screen.getByRole('button', { name: '选择模型，当前 Model' }))
+    fireEvent.click(screen.getByRole('button', { name: '选择模型，当前 Model，推理等级 Standard' }))
     fireEvent.click(screen.getByRole('menuitem', { name: /推理等级/ }))
     expect(screen.getAllByRole('menuitemradio').map(item => item.textContent))
       .toEqual(['Standard'])

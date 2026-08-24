@@ -13,7 +13,6 @@
 
 	export let chatId: string;
 	export let modelId = '';
-	export let surface: 'conversation' | 'workspace' = 'conversation';
 	export let locale = '';
 	export let onPromptAccepted: (text: string) => void = () => {};
 
@@ -29,15 +28,14 @@
 	let showStartupHint = false;
 	let frame: HTMLIFrameElement | null = null;
 
-	$: workspaceSurface = surface === 'workspace';
 	$: dshLocale = String(locale || '')
 		.toLowerCase()
 		.startsWith('zh')
 		? 'zh'
 		: 'en';
-	$: surfaceQuery = `${workspaceSurface ? 'surface=workspace&' : ''}locale=${dshLocale}${modelId ? `&model=${encodeURIComponent(modelId)}` : ''}`;
+	$: surfaceQuery = `locale=${dshLocale}${modelId ? `&model=${encodeURIComponent(modelId)}` : ''}`;
 	$: surfaceUrl = `${WEBUI_API_BASE_URL}/wanglab/dsh/chats/${encodeURIComponent(chatId)}/?${surfaceQuery}`;
-	$: surfaceLabel = $i18n.t(workspaceSurface ? 'Workspace' : 'Conversation');
+	$: surfaceLabel = $i18n.t('Conversation');
 	// The chat id continues to be the server-verified iframe path; no workspace/session path crosses
 	// this browser boundary.
 	$: if (frameSource && frameSource !== surfaceUrl) void start();
@@ -133,7 +131,7 @@
 	});
 </script>
 
-<section class="dsh-surface" aria-label={surfaceLabel} data-dsh-surface={surface}>
+<section class="dsh-surface" aria-label={surfaceLabel} data-dsh-surface="conversation">
 	<div class="dsh-frame-seat">
 		{#if frameSource}
 			<iframe

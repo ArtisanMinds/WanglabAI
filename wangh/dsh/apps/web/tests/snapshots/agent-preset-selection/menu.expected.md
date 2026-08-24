@@ -1,5 +1,5 @@
 - menu:
-  - menuitem "Create Complete work The full WangH agent workspace for coding, files, shell, search, planning, and workflows.":
-    - text: Create Complete work The full WangH agent workspace for coding, files, shell, search, planning, and workflows.
+  - menuitem "Work Full work The complete WangH Agent workspace for coding, files, Shell, search, planning, and workflows.":
+    - text: Work Full work The complete WangH Agent workspace for coding, files, Shell, search, planning, and workflows.
     - img
-  - menuitem "Minimal Focused work A focused coding agent with persistent shell and file editing."
+  - menuitem "Minimal Essential work A lightweight but complete WangH Agent workspace with files, Shell, Web search, and on-demand Skills, without planning, delegation, or workflow orchestration."

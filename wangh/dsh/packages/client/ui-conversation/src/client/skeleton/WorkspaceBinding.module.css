@@ -7,6 +7,36 @@
   border-bottom: 1px solid var(--dsw-alias-border-l2);
 }
 
+.scope {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.scopeLabel,
+.scopeState {
+  color: var(--dsw-alias-label-caption);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.scopeValue {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--dsw-alias-label-primary);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.scopeState[data-locked] {
+  color: var(--dsw-alias-label-secondary);
+}
+
 .controls {
   display: flex;
   min-width: 0;

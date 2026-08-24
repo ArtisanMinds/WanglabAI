@@ -7,11 +7,25 @@ set -Eeuo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 ROOT_DIR="$(cd -- "$SCRIPT_DIR/../../.." && pwd -P)"
-COMPOSE_FILE="$SCRIPT_DIR/compose.yaml"
 ENV_FILE="${CANDIDATE_ENV_FILE:-$SCRIPT_DIR/.env}"
-PROJECT="wanglabai-candidate"
-WEBUI_CONTAINER="wanglabai-candidate-webui"
-BASE_URL="${CYPRESS_BASE_URL:-http://127.0.0.1:9876}"
+TARGET="${WANGH_E2E_TARGET:-candidate}"
+case "$TARGET" in
+  candidate)
+    PROJECT="wanglabai-candidate"
+    WEBUI_CONTAINER="wanglabai-candidate-webui"
+    EXPECTED_PORT="9876"
+    ;;
+  rc8)
+    PROJECT="wanglabai-rc8"
+    WEBUI_CONTAINER="wanglabai-rc8-webui"
+    EXPECTED_PORT="9888"
+    ;;
+  *)
+    printf 'candidate e2e: unsupported target: %s\n' "$TARGET" >&2
+    exit 1
+    ;;
+esac
+BASE_URL="${CYPRESS_BASE_URL:-http://127.0.0.1:$EXPECTED_PORT}"
 EMAIL="${WANGH_E2E_EMAIL:-wangh-e2e@invalid.test}"
 PASSWORD="${WANGH_E2E_PASSWORD:-}"
 
@@ -20,22 +34,22 @@ die() {
   exit 1
 }
 
-[[ -f "$COMPOSE_FILE" ]] || die "missing candidate compose file"
 [[ -f "$ENV_FILE" ]] || die "missing candidate env file: $ENV_FILE"
 command -v docker >/dev/null 2>&1 || die "docker is required"
 command -v npx >/dev/null 2>&1 || die "npx is required"
 
-python3 - "$BASE_URL" <<'PY'
+python3 - "$BASE_URL" "$EXPECTED_PORT" <<'PY'
 from urllib.parse import urlparse
 import sys
 
 url = urlparse(sys.argv[1])
-if (url.scheme, url.hostname, url.port) != ("http", "127.0.0.1", 9876):
-    raise SystemExit("candidate e2e: refusing any target except http://127.0.0.1:9876")
+expected_port = int(sys.argv[2])
+if (url.scheme, url.hostname, url.port) != ("http", "127.0.0.1", expected_port):
+    raise SystemExit(
+        f"candidate e2e: refusing any target except http://127.0.0.1:{expected_port}"
+    )
 PY
 
-[[ "$PROJECT" == "wanglabai-candidate" && "$WEBUI_CONTAINER" == "wanglabai-candidate-webui" ]] \
-  || die "candidate safety invariant failed"
 [[ "$PROJECT" != *open-webui* && "$WEBUI_CONTAINER" != *open-webui* ]] \
   || die "refusing a production-looking project or container"
 
@@ -126,4 +140,5 @@ cd "$ROOT_DIR"
 CYPRESS_BASE_URL="$BASE_URL" \
   CYPRESS_WANGH_E2E_EMAIL="$EMAIL" \
   CYPRESS_WANGH_E2E_PASSWORD="$PASSWORD" \
+  CYPRESS_WANGH_E2E_PORT="$EXPECTED_PORT" \
   npx --no-install cypress run --spec cypress/e2e/wangh-candidate.cy.ts

@@ -15,6 +15,8 @@ export const skillEntrySchema = z.object({
   description: z.string(),
   whenToUse: z.string().optional(),
   modelInvocable: z.boolean(),
+  userInvocable: z.boolean(),
+  enabled: z.boolean(),
 }) satisfies z.ZodType<Wire<SkillEntry>>
 
 /** skill.list request payload. */
@@ -26,3 +28,14 @@ export const skillListRequestSchema = z.object({
 export const skillListValueSchema = z.object({
   skills: z.array(skillEntrySchema),
 }) satisfies z.ZodType<Wire<ResponseValue<'skill.list'>>>
+
+/** skill.select request payload. */
+export const skillSelectRequestSchema = z.object({
+  sessionId: sessionIdSchema,
+  skills: z.array(z.string().min(1)).max(256),
+}) satisfies z.ZodType<Wire<RequestPayload<'skill.select'>>>
+
+/** skill.select response value. */
+export const skillSelectValueSchema = z.object({
+  skills: z.array(z.string().min(1)),
+}) satisfies z.ZodType<Wire<ResponseValue<'skill.select'>>>

@@ -1,0 +1,104 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it } from 'vitest'
+import type { IApiClient, ModelSelection, SessionId } from '@deepseek-ai/dsh-api-remotes/client'
+import { RpcId } from '@deepseek-ai/dsh-client-connection/client'
+import { ModelDirectory } from '../src/client/directory.ts'
+
+const groups = [{
+  id: 'Claude',
+  name: 'Claude',
+  label: 'Claude',
+  models: [{
+    id: 'sonnet',
+    name: 'Claude Sonnet',
+    groupLabel: 'Claude',
+    reasoning: {
+      efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }, { id: 'max', name: 'Max' }],
+      defaultEffort: 'high',
+    },
+  }],
+}]
+
+function installEmbedIdentity(reasoningEffort?: string): void {
+  Object.assign(window, {
+    __DSH_EMBEDDED__: true,
+    __DSH_SESSION_ID__: 'session-a',
+    __DSH_MODEL_DIRECTORY_CACHE_KEY__: 'user-a',
+    __DSH_MODEL_DIRECTORY_REVISION__: 'catalog-a',
+    __DSH_BOOT__: { rev: 'client-a', entries: [] },
+    __DSH_MODEL_IDENTITY__: {
+      provider: 'managed-sonnet',
+      model: 'sonnet',
+      name: 'Claude Sonnet',
+      groupLabel: 'Claude',
+      ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+    },
+  })
+}
+
+function sessions() {
+  let current: ModelSelection = { provider: 'Claude', model: 'sonnet' }
+  return {
+    models: async () => ({
+      rpcId: RpcId('models'),
+      result: { ok: true as const, value: { current, routable: true, groups, failures: [] } },
+    }),
+    selectModel: async (selection: ModelSelection & { sessionId: SessionId }) => {
+      current = {
+        provider: selection.provider,
+        model: selection.model,
+        ...(selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort }),
+      }
+      return { rpcId: RpcId('select-model'), result: { ok: true as const, value: { selected: current } } }
+    },
+  } satisfies Pick<IApiClient['sessions'], 'models' | 'selectModel'>
+}
+
+afterEach(() => {
+  window.localStorage.clear()
+  for (const key of [
+    '__DSH_EMBEDDED__', '__DSH_SESSION_ID__', '__DSH_MODEL_DIRECTORY_CACHE_KEY__',
+    '__DSH_MODEL_DIRECTORY_REVISION__', '__DSH_BOOT__', '__DSH_MODEL_IDENTITY__',
+    '__DSH_MODEL_ICON_URL__', '__DSH_MODEL_ICON_URLS__', '__DSH_MODEL_ICON_BY_ID__',
+    '__DSH_MODEL_DESCRIPTION__',
+  ]) delete (window as unknown as Record<string, unknown>)[key]
+})
+
+describe('embedded model-directory warm cache', () => {
+  it('restores complete groups and the adapter default before the next Host RPC', async () => {
+    installEmbedIdentity()
+    const api = sessions()
+    const first = new ModelDirectory(api, 'session-a' as SessionId, () => true)
+    await first.load()
+
+    const warm = new ModelDirectory(api, 'session-b' as SessionId, () => true).store.getSnapshot()
+    expect(warm.groups).toEqual(groups)
+    expect(warm.current).toEqual({ provider: 'Claude', model: 'sonnet', reasoningEffort: 'high' })
+    expect(warm.status).toBe('idle')
+  })
+
+  it('writes the user-selected effort into the cached exact model', async () => {
+    installEmbedIdentity()
+    const api = sessions()
+    const first = new ModelDirectory(api, 'session-a' as SessionId, () => true)
+    await first.load()
+    await first.select({ provider: 'Claude', model: 'sonnet', reasoningEffort: 'max' })
+    installEmbedIdentity()
+
+    const warm = new ModelDirectory(api, 'session-b' as SessionId, () => true).store.getSnapshot()
+    expect(warm.current).toEqual({ provider: 'Claude', model: 'sonnet', reasoningEffort: 'max' })
+  })
+
+  it('rejects a cache from another catalog revision', async () => {
+    installEmbedIdentity()
+    const api = sessions()
+    const first = new ModelDirectory(api, 'session-a' as SessionId, () => true)
+    await first.load()
+    Object.assign(window, { __DSH_MODEL_DIRECTORY_REVISION__: 'catalog-b' })
+
+    const cold = new ModelDirectory(api, 'session-b' as SessionId, () => true).store.getSnapshot()
+    expect(cold.groups).toHaveLength(1)
+    expect(cold.groups[0]?.models[0]).not.toHaveProperty('reasoning')
+    expect(cold.current).toEqual({ provider: 'Claude', model: 'sonnet' })
+  })
+})

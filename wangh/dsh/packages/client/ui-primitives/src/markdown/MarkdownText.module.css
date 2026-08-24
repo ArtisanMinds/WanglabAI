@@ -9,6 +9,10 @@
   color: var(--dsw-alias-label-primary);
 }
 
+.markdownInline {
+  display: inline;
+}
+
 .markdown strong {
   font-weight: 600;
 }

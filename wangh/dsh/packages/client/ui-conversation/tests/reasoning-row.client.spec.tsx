@@ -50,7 +50,8 @@ describe('ReasoningRow', () => {
       />,
     )
     expect(view.getByText('运行中')).toBeTruthy()
-    const summary = view.getByText('Newest reasoning tokens')
+    const summary = view.container.querySelector('[data-reasoning-summary]') as HTMLSpanElement
+    expect(summary.textContent).toBe('Newest reasoning tokens')
     Object.defineProperties(summary, {
       scrollWidth: { configurable: true, value: 300 },
       clientWidth: { configurable: true, value: 100 },
@@ -130,6 +131,10 @@ describe('ReasoningRow', () => {
         renderMessageImages={renderMessageImages}
       />,
     )
+
+    const collapsedStrong = view.container.querySelector('[data-reasoning-summary] strong')
+    expect(collapsedStrong?.textContent).toBe('Planning AI news searches')
+    expect(view.queryByText('**Planning AI news searches**')).toBeNull()
 
     fireEvent.click(view.getByText('Think'))
     const strong = view.container.querySelector('[data-reasoning-markdown] strong')

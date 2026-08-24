@@ -20,6 +20,8 @@ import {
 } from '@deepseek-ai/dsh-agent-presets'
 import type {} from '@deepseek-ai/dsh-agent-presets/types'
 import { GoalId } from '@deepseek-ai/dsh-goal'
+import SkillRegistry from '@deepseek-ai/dsh-skill'
+import { createScope } from '@deepseek-ai/dsh-scope'
 import { createApiProxy } from '../src/api-proxy.ts'
 import { describe, expect, it } from 'vitest'
 
@@ -669,6 +671,70 @@ describe('skills over the layered host registry', () => {
 
     expect(response.result).toMatchObject({ ok: true, value: { skills: [] } })
     expect(seen).toEqual([undefined])
+  })
+
+  it('persists an empty selection and enforces disable-all in the agent scope', async () => {
+    const { api, ctx } = await harness()
+    await ctx.plugin(SkillRegistry)
+    ctx.skills.register({
+      name: 'pdf-reader',
+      description: 'Read PDFs',
+      source: 'runtime',
+      content: 'Read the PDF.',
+    })
+    await api.sessions.create(request({ sessionId: SessionId('skill-none') }))
+    const live = ctx.agents.get(SessionId('skill-none'))
+    if (live === undefined) throw new Error('unreachable')
+    const agentScope = createScope(ctx, live)
+    ;(live as { ctx?: Context }).ctx = agentScope.ctx.extend({ agent: live })
+
+    const selected = await api.skills.select(request({
+      sessionId: SessionId('skill-none'),
+      skills: [],
+    }))
+
+    expect(selected.result).toEqual({ ok: true, value: { skills: [] } })
+    const session = ctx.sessions.get(SessionId('skill-none'))
+    const agent = ctx.agents.get(SessionId('skill-none'))
+    if (session === undefined || agent === undefined) throw new Error('unreachable')
+    expect(session.events.at(-1)).toMatchObject({ type: 'skill/selection', data: { skills: [] } })
+    expect(await ctx.skills.list({ scope: agent })).toEqual([])
+    const listed = await api.skills.list(request({ sessionId: SessionId('skill-none') }))
+    expect(listed.result).toMatchObject({
+      ok: true,
+      value: { skills: [{ name: 'pdf-reader', enabled: false }] },
+    })
+    await agentScope.dispose()
+  })
+
+  it('rejects unknown Skills and locks selection after the first turn', async () => {
+    const { api, ctx } = await harness()
+    await ctx.plugin(SkillRegistry)
+    ctx.skills.register({
+      name: 'slides',
+      description: 'Create slides',
+      source: 'runtime',
+      content: 'Create the presentation.',
+    })
+    await api.sessions.create(request({ sessionId: SessionId('skill-locked') }))
+    const live = ctx.agents.get(SessionId('skill-locked'))
+    if (live === undefined) throw new Error('unreachable')
+    const agentScope = createScope(ctx, live)
+    ;(live as { ctx?: Context }).ctx = agentScope.ctx.extend({ agent: live })
+
+    const unknown = await api.skills.select(request({
+      sessionId: SessionId('skill-locked'),
+      skills: ['missing-skill'],
+    }))
+    expect(unknown.result).toMatchObject({ ok: false, error: { code: 'skill-not-found' } })
+
+    ctx.sessions.get(SessionId('skill-locked'))?.append('turn/start', { turn: 0 })
+    const locked = await api.skills.select(request({
+      sessionId: SessionId('skill-locked'),
+      skills: ['slides'],
+    }))
+    expect(locked.result).toMatchObject({ ok: false, error: { code: 'skill-selection-locked' } })
+    await agentScope.dispose()
   })
 })
 

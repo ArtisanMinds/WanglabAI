@@ -9,7 +9,7 @@
  */
 import type { Context } from '@deepseek-ai/cordis'
 import type {
-  RpcResult, SessionId, SubagentAddress,
+  RpcResult, SessionId, SubagentAddress, WorkspaceId,
 } from '@deepseek-ai/dsh-api-remotes/client'
 import type { HostObservable, SessionMaybeProvideInfo } from '@deepseek-ai/dsh-client-ui-slots'
 import type { AgentContext } from '../agents/scope.ts'
@@ -34,6 +34,16 @@ export interface ISessions {
    * (fixture included) reports the same number.
    */
   readonly searchResultLimit: number
+  /**
+   * Create or adopt a host session and make it synchronously addressable.
+   *
+   * Embedded hosts use the explicit `sessionId` plus `cwd` form when an empty
+   * conversation changes workspace; ordinary Workspace flows use
+   * `workspaceId`. The Host remains the authority for conflicts and access.
+   * @param opts - target workspace/directory and optional preallocated id.
+   * @returns the created or adopted session id.
+   */
+  create(opts?: { workspaceId?: WorkspaceId; cwd?: string; sessionId?: SessionId }): Promise<SessionId>
   /**
    * Select a session as current.
    * @param id - session id (must exist in the list; unknown ids fail loud).

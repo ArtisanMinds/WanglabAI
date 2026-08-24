@@ -123,7 +123,8 @@ describe('the preset list', () => {
   it('explains that duplication creates a custom preset', () => {
     renderSection()
 
-    expect(screen.getByText(new RegExp('Duplicate an existing one'))).toBeTruthy()
+    expect(screen.getByText(en.sectionIntro)).toBeTruthy()
+    expect(screen.getByRole('button', { name: `${en.duplicate}: ${en.presetStandardName}` })).toBeTruthy()
   })
 
   it('picks a preset by clicking its card, and the one in use is inert', () => {

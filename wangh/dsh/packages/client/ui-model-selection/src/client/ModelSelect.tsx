@@ -50,6 +50,14 @@ interface DisplayGroup {
   choices: ModelChoice[]
 }
 
+function initialReasoningEffort(model: ModelProviderGroup['models'][number]): string | undefined {
+  if (model.preferredReasoningEffort !== undefined) return model.preferredReasoningEffort
+  const fallback = model.reasoning?.defaultEffort
+  return fallback !== undefined && model.reasoning?.efforts.some(item => item.id === fallback)
+    ? fallback
+    : undefined
+}
+
 /**
  * Administrator tags are user-authored display data.  Normalize the small
  * amount of formatting variance that commonly appears in those tags so
@@ -139,15 +147,16 @@ export function ModelSelect(
           display = { key, label, choices: [] }
           byLabel.set(key, display)
         }
+        const reasoningEffort = initialReasoningEffort(model)
         display.choices.push({
           group,
           model,
           selection: {
             provider: group.id,
             model: model.id,
-            ...model.preferredReasoningEffort === undefined
+            ...reasoningEffort === undefined
               ? {}
-              : { reasoningEffort: model.preferredReasoningEffort },
+              : { reasoningEffort },
           },
         })
       }
@@ -164,6 +173,7 @@ export function ModelSelect(
   const currentChoice = choices[selectedIndex]
   const reasoning = currentChoice?.model.reasoning
   const effectiveEffort = state.current?.reasoningEffort
+    ?? (currentChoice === undefined ? undefined : initialReasoningEffort(currentChoice.model))
   const effortLabel = reasoning === undefined
     ? undefined
     : effectiveEffort === undefined
@@ -398,12 +408,13 @@ export function ModelSelect(
                                 className={clsx(css.option, selected && css.selected)}
                                 disabled={busy}
                                 onClick={() => {
+                                  const reasoningEffort = initialReasoningEffort(model)
                                   choose({
                                     provider: group.id,
                                     model: model.id,
-                                    ...model.preferredReasoningEffort === undefined
+                                    ...reasoningEffort === undefined
                                       ? {}
-                                      : { reasoningEffort: model.preferredReasoningEffort },
+                                      : { reasoningEffort },
                                   })
                                 }}
                               >

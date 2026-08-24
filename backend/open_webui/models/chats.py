@@ -37,6 +37,16 @@ from sqlalchemy.sql.expression import bindparam
 log = logging.getLogger(__name__)
 
 
+def _begin_sqlite_write(session: Session) -> None:
+    """Lock SQLite before a conditional read followed by a JSON update."""
+
+    if session.get_bind().dialect.name != "sqlite":
+        return
+    connection = session.connection()
+    if not getattr(connection.connection, "in_transaction", False):
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+
+
 class Chat(Base):
     __tablename__ = "chat"
 
@@ -455,6 +465,34 @@ class ChatTable:
         chat["title"] = title
 
         return self.update_chat_by_id(id, chat)
+
+    def update_chat_title_if_current_in(
+        self,
+        id: str,
+        title: str,
+        current_titles: set[str] | frozenset[str],
+        db: Optional[Session] = None,
+    ) -> Optional[ChatModel]:
+        """Replace an automatic placeholder without racing a user rename."""
+
+        with get_db_context(db) as db:
+            _begin_sqlite_write(db)
+            item = (
+                db.query(Chat)
+                .filter(Chat.id == id)
+                .with_for_update()
+                .first()
+            )
+            if item is None or str(item.title or "").strip() not in current_titles:
+                return None
+            payload = deepcopy(item.chat) if isinstance(item.chat, dict) else {}
+            payload["title"] = title
+            item.chat = self._clean_null_bytes(payload)
+            item.title = self._clean_null_bytes(title)
+            item.updated_at = int(time.time())
+            db.commit()
+            db.refresh(item)
+            return ChatModel.model_validate(item)
 
     def update_chat_tags_by_id(
         self, id: str, tags: list[str], user

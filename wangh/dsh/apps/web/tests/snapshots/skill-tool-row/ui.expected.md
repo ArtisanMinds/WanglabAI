@@ -4,20 +4,24 @@
   - button "Session log":
     - text: Session log
     - img
+  - button "Open workspace panel":
+    - img
+  - button "Open terminal":
+    - img
   - tablist:
     - tab "Chat" [selected]
     - tab "Trajectory"
 - text: Load the editing-cordis-compositions skill with the skill tool, then reply DONE. {{date}} {{clock}}
 - button "Copy":
   - img
-- button "Context injection @wanglab-ai/wangh-system-prompt":
+- button "Runtime environment WangH":
   - img
   - img
-  - text: Context injection @wanglab-ai/wangh-system-prompt
-- button "Context injection skill-catalog":
+  - text: Runtime environment WangH
+- button "Runtime environment skill-catalog":
   - img
   - img
-  - text: Context injection skill-catalog
+  - text: Runtime environment skill-catalog
 - button "Think Load the requested skill.":
   - img
   - img
@@ -33,10 +37,6 @@
   - text: Think The skill is loaded.
 - paragraph: DONE
 - button "Copy":
-  - img
-- button "Good response":
-  - img
-- button "Bad response":
   - img
 - button "Branch into a new conversation":
   - img

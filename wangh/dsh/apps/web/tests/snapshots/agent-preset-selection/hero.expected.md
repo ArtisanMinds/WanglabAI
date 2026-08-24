@@ -2,7 +2,7 @@
   - img
   - text: workspace
   - img
-- button "Create":
+- button "Work":
   - img
-  - text: Create
+  - text: Work
   - img

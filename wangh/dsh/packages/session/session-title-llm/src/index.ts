@@ -188,6 +188,7 @@ function systemPrompt(config: ResolvedSessionTitleLlmConfig): string {
     'Create a concise title for an AI coding-assistant session from the supplied human messages.',
     'Return only the title on one line, **in plain text of natural language**, with no quotes, prefix, explanation, Markdown, XML, or terminal control codes. No code is allowed.',
     'Use the language of the messages.',
+    'The title must not exactly copy any supplied message. Even when a message already looks like a title, summarize or rephrase it.',
     `Aim for about ${config.targetWords} words in non-CJK languages or ${config.targetCjkCharacters} CJK characters.`,
   ].join('\n')
 }

@@ -35,18 +35,14 @@
 - paragraph: DONE
 - button "Copy":
   - img
-- button "Good response":
-  - img
-- button "Bad response":
-  - img
 - button "Branch into a new conversation":
   - img
 - text: 7/25 {{clock}} Ran for {{duration}} TTFT {{duration}} {{throughput}} tok/s
 - button "compact Compacted 5 history items (~{{tokens}} tokens)"
-- button "Context injection AGENTS.md":
+- button "Runtime environment AGENTS.md":
   - img
   - img
-  - text: Context injection AGENTS.md
+  - text: Runtime environment AGENTS.md
 - textbox "Message the agent"
 - button "Commands":
   - img

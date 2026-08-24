@@ -176,12 +176,12 @@ describe('web e2e: agent-preset selection', () => {
     await compareOrRefreshGolden(HERO_EXPECTED, snapshot, MODE)
     // The chip opens on the deployment default, by the name that preset
     // publishes rather than its directory name.
-    expect(snapshot).toContain('Create')
+    expect(snapshot).toContain('Work')
   })
 
   it('names every preset and what it is for', async () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-agent-preset-menu'))
-    await page.getByRole('button', { name: 'Create' }).click()
+    await page.getByRole('button', { name: 'Work', exact: true }).click()
     const menu = page.getByRole('menu')
     await menu.waitFor({ timeout: 10_000 })
 
@@ -198,7 +198,7 @@ describe('web e2e: agent-preset selection', () => {
 
   it('applies the staged pick to the blank session, and the host honors it', async () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-agent-preset-stage'))
-    await page.getByRole('button', { name: 'Create' }).click()
+    await page.getByRole('button', { name: 'Work', exact: true }).click()
     await page.getByRole('menuitem', { name: /^Minimal/ }).click()
 
     // The chip stages; the blank session the workspace connect produced is
@@ -212,12 +212,11 @@ describe('web e2e: agent-preset selection', () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-agent-preset-slash-catalog'))
     const composer = page.locator('textarea:enabled').last()
 
-    // `minimal` mounts neither the compaction group nor plan mode, so the
-    // catalog the composer warmed under the deployment default must not
-    // survive the switch.
+    // `minimal` keeps context compaction but omits planning and orchestration,
+    // so the catalog must be rebuilt instead of retaining Work-only commands.
     await composer.fill('/')
     const onMinimal = await menuOptions(page)
-    expect(onMinimal.some(option => option.startsWith('compact'))).toBe(false)
+    expect(onMinimal.some(option => option.startsWith('compact'))).toBe(true)
     expect(onMinimal.some(option => option.startsWith('plan'))).toBe(false)
     // The host-plane commands and the client's own contribution are the
     // floor: they belong to no preset and never move.
@@ -230,7 +229,7 @@ describe('web e2e: agent-preset selection', () => {
     // answers "already standard" and sends nothing — and restores the catalog
     // instead of leaving the session reading the narrower composition.
     await page.getByRole('button', { name: 'Minimal' }).click()
-    await page.getByRole('menuitem', { name: /^Create/ }).first().click()
+    await page.getByRole('menuitem', { name: /^Work/ }).first().click()
     await expect.poll(() => livePreset(scaffold.baseUrl), { timeout: 15_000 }).toBe('standard')
 
     await composer.fill('/')

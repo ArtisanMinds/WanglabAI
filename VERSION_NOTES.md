@@ -1,5 +1,122 @@
 # 更新日志
 
+## [0.6.0-rc.8] - 2026.08.24
+
+RC.8 收敛新对话从模型选择、工作模式、Workspace 到执行能力的完整产品语义。首次
+选择模型时直接使用精确模型在 DSH catalog 中声明的 reasoning 默认等级，后续按
+用户和模型恢复其最后一次选择；空白对话可以在首条消息前选择独立目录或已有项目，
+首条消息提交后才物化 Chat 并固定 Workspace。模式只向用户展示 `Minimal` 与
+`Work`，Skills 和能力成为真实的会话级开关。本版本继续使用四个共享热 DSH Worker，
+不会为每位用户启动独立 DSH，也不会修改生产 `3001 / wanglabai:0.5.10`。
+
+### Added
+
+- 新增用户级、精确模型级 reasoning effort 记忆；首次选择读取 DSH adapter 从模型
+  catalog 解析出的 `defaultEffort`，用户主动切换后持久化，其他用户和其他模型互不
+  影响，也不再生成 `default` 字符串或随机等级
+- 新增嵌入式模型目录 warm cache：当前模型、管理员分组、头像、能力与 effort 元数据
+  在重连和新对话间复用，并通过服务端 revision 精确失效，避免先出现占位模型再重建
+  整个 DSH 前端
+- 新增会话级 Skills/Capabilities 控制；浏览器选择写入持久事件，刷新和恢复后仍生效，
+  Host 在执行入口再次过滤禁用能力，不依赖隐藏按钮或只改前端展示
+- 新增每轮费用和对话累计费用展示；金额只读取 New API 权威 receipt，按 request id
+  幂等归属到 AgentRun，前端用有上限的指数退避等待迟到结算，不用 token 数自行估价
+- 新增空白会话 Workspace scope 控件：用户可在首条消息前选择本对话独立目录，或
+  选择自己创建且未归档的共享项目；选择由服务端校验所有权并写入 draft session
+- 新增 Workspace scoped PTY lease：普通对话按 `user + conversation` 隔离，项目对话
+  按 `user + project` 复用；存活 lease 重开 Dock 时复用，关闭时显式释放
+- 新增 WangH 嵌入式会话所有权架构说明，明确 OpenWebUI、DSH、WangH、executor、
+  Workspace、Terminal 与持久 Chat 各自的职责及物化边界
+
+### Changed
+
+- 用户可见模式只保留 `Minimal` 与 `Work`；内部 `standard` id 仅作为兼容契约。
+  Work 描述固定为“完整的WangH Agent工作区，支持编码、文件、 Shell、检索、计划与
+  工作流。”，不再展示 Create/Standard/Creator 等交叉命名
+- Minimal 从纯聊天壳增强为轻量完整工作区，保留文件、Shell、联网检索、Skills、
+  用户询问与上下文压缩，仅移除计划、委派和工作流编排
+- Workspace 固定为右侧可开关抽屉，Terminal 固定为底部 Dock；两者不再占用 Chat/
+  Trajectory 模式，也不会互相替换或通过无行为的伪按钮打开
+- 项目页回归项目 CRUD、搜索与归档，不再维护隐式的全局“当前 Workspace”；每个
+  新对话独立选择 scope，提交首条消息后锁定，避免历史对话 cwd 被后续项目选择改写
+- 标题生成统一进入 AgentRun 收尾路径；Grok、Claude、Gemini、DeepSeek 或主模型
+  调用失败时都可继续同步标题，提示词明确要求概括而不是复制用户原文
+- 标题请求使用当前模型实际支持的最低成本非 `off` reasoning 等级，保持各协议原生
+  请求格式，不再向不支持的模型注入同一个硬编码 effort
+- 模型选择器按 OpenWebUI 管理员标签分组并使用管理员头像；模型简介只在原生悬浮
+  信息中展示，输入/输出 modality 保持图标语义，回复头像直接使用当前模型图标
+- 系统提示、运行时 context injection、sandbox 与 approval 文案统一使用 WangH 产品
+  语义；`@wanglab-ai/wangh-system-prompt` 在界面中显示为简洁的 `WangH`
+- 会话统计恢复 DSH 原生 turns、steps、LLM、tool、TTFT、吞吐、input/output、cache
+  read/write 与 reasoning 数据，不再用自造字段替换，同时追加权威费用而不改变 usage
+- 空白新对话继续保持纯前端 draft；模型目录、Workspace 项目列表和 DSH shell 可以
+  预热，但只有首条有效消息提交后才创建 Chat、Run 和持久会话记录
+
+### Removed
+
+- 删除 OpenWebUI 项目页内重复实现的 `ProjectWorkspace` 文件浏览器、全局 Workspace
+  store、无效的文件夹打开入口及对应翻译；正式文件浏览只由 DSH 右侧 Workspace
+  drawer 提供
+- 删除旧 Standard/Create 用户文案、Creator 暗示和重复的模式介绍，只保留 Work
+  产品名称与内部 `standard` 兼容值
+- 删除系统提示中 DSH 产品名、`sandbox:policy`、`approval:policy` 等面向实现的前缀
+  和生硬快照片段，改为模型可理解且缓存稳定的 WangH 运行边界说明
+- 继续保持 Annotating、Good/Bad 单条消息 feedback、隐藏 capability 与相关测试
+  fixture 全面移除；没有仅隐藏 UI 的残留路径
+
+### Fixed
+
+- 修复模型首次加载没有选择 reasoning、切换模型丢失用户上次 effort，以及不同用户
+  共享偏好的问题；无 reasoning 能力的模型继续不发送 effort
+- 修复模型目录打开数秒后才出现、切换模型时卸载重建前端、OpenAI 占位头像和蓝色
+  DSH 图标交替闪烁，以及默认 W 图标覆盖管理员模型头像的问题
+- 修复 OpenWebUI 管理员未启用或当前用户无权限的数据库模型进入选择器，以及同标签
+  模型没有稳定归组的问题
+- 修复空白新对话一打开就创建持久 Chat、左侧列表加载不到新标题、Grok 等非
+  DeepSeek 模型主调用异常后标题收尾被跳过的问题
+- 修复 Workspace 按钮和 Produced Files 的“在文件夹中显示”看似点击无反应、项目
+  选择回流到聊天内容区、以及首条消息后仍可改变目录边界的问题
+- 修复 Terminal 按钮不能展开、错误放入右侧详情层、重复点击产生多个 PTY、关闭后
+  lease 未释放，以及 `/bin/sh: can't access tty; job control turned off`
+- 修复折叠的 reasoning/trajectory 标题不解析 `**加粗**` 与 inline code 的问题；
+  折叠标题现在复用受限的 Markdown inline renderer
+- 修复 Skills 开关只改变界面、不约束真实工具执行，及恢复会话后丢失用户选择的问题
+- 修复费用 receipt 晚于 turn/end 时永远不显示、轮询频率固定造成额外请求，以及多轮
+  对话只显示最后一次请求金额的问题
+- 修复同一项目的 Terminal 无法在会话间复用、普通对话误共享 cwd，以及已有活跃
+  lease 重开面板时仍创建新终端的问题
+- 修复 steering 浏览器回放中间态与 question composer 异步投影的竞态；完整 replay
+  在单一测试进程下稳定通过
+
+### Capacity And Security
+
+- 继续运行四个常驻热 DSH Worker 服务全部用户；单用户最多四个顶层并发 Run，不把
+  注册用户数映射为 DSH 进程数，500–1,000 个账号与 20+ 常驻用户不会线性扩进程
+- executor 仍按用户懒创建，只承载文件、Shell 与 PTY；DSH Worker 不进入用户容器。
+  Workspace 路径、项目 id、终端 lease 与 cwd 均由服务端从认证用户和 Session 派生
+- Workspace scope 只能在未物化 draft 上设置；项目必须属于当前用户且未归档，首条
+  消息提交后服务端拒绝重绑，浏览器不能越权选择其他用户目录
+- Terminal 和模型工具使用同一用户 executor、不同 PTY；关闭 Terminal 只释放对应
+  lease，不中断同 Workspace 的 AgentRun，空闲 executor 仍按 30 分钟策略回收
+- 余额小于等于零的 Run 继续在物化 Chat 或调用 provider 前拒绝；费用以 New API
+  consume log/receipt 为准，不信任浏览器金额或模型自报 usage
+
+### Verification
+
+- Backend 全量 unit（模型、检索、标题、Workspace、Terminal、计费与并发）：
+  `392 passed`；发布契约聚焦：`123 passed`；标题与 relay 生命周期聚焦：
+  `26 passed`
+- OpenWebUI 前端聚焦回归：`15 passed`
+- DSH GUI/Host 全量测试：`3957 passed, 1 skipped`
+- DSH RC.8 最终聚焦回归：`320 passed`，覆盖模型目录、Workspace/Terminal、
+  Skills、统计、标题、sandbox 与 Host 执行边界的 `16` 个测试文件
+- DSH Web built replay：`79 passed, 1 skipped` 个测试文件，`262 passed, 15 skipped`
+  个测试；完整独占运行耗时 `518.36s`
+- DSH client TypeScript、OpenWebUI production build、Python compileall、Markdown
+  wrap、文档双语配对、链接与引用门禁及 `git diff --check` 均通过
+- 候选镜像、digest、`9888` 健康状态及浏览器实测将在不可变镜像部署后补充；既有
+  RC.7 `9876` 与生产 `3001` 不参与构建或滚动
+
 ## [0.6.0-rc.7] - 2026.08.23
 
 RC.7 修正候选环境中仍会把模型名称、连接协议、推理能力与搜索结果解析器混为一体

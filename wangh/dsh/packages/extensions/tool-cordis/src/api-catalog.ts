@@ -1598,6 +1598,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         parameters: [{ name: 'name', description: 'kebab-case skill name.' }, { name: 'options', description: 'view options; `scope` selects the viewing agent\'s layers, `cwd` selects workspace-sensitive skills, and `signal` cancels work.' }],
         returns: 'the full skill, including body content, or `undefined`.',
       },
+      {
+        signature: 'restrict(filter: SkillRestriction): () => void',
+        description: 'Restrict skill discovery and loading for the calling agent scope. Empty filters and invalid names fail; multiple restrictions intersect.',
+        parameters: [{ name: 'filter', description: 'skill allow/deny mask.' }],
+        returns: 'the exact disposer that lifts this restriction.',
+      },
     ],
   },
   {
@@ -2546,6 +2552,14 @@ export const EVENT_API: readonly EventApiEntry[] = [
     summary: 'A skill provider, runtime contribution, or provider-backed catalog may have changed.',
     description: 'A skill provider, runtime contribution, or provider-backed catalog may have changed. This is an unfiltered invalidation notification; consumers refetch the catalog for their own lookup options. Listener failures are contained and cannot veto the registry mutation.',
     parameters: [],
+  },
+  {
+    name: 'skills/selected',
+    mode: 'emit',
+    signature: '\'skills/selected\'(sessionId: SessionId): void',
+    summary: 'One session committed a different enabled Skill set to its durable log.',
+    description: 'One session committed a different enabled Skill set to its durable log.',
+    parameters: [{ name: 'sessionId', description: 'the session whose Skill selection changed.' }],
   },
   {
     name: 'subagent/end',
@@ -4104,6 +4118,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type SkillResourceBase = {\n    readonly kind: \'directory\';\n    readonly path: string;\n} | {\n    readonly kind: \'url\';\n    readonly url: string;\n} | {\n    readonly kind: \'opaque\';\n    readonly description: string;\n};',
   },
   {
+    name: 'SkillRestriction',
+    declaration: 'export interface SkillRestriction {\n    readonly allow?: readonly string[];\n    readonly deny?: readonly string[];\n}',
+  },
+  {
     name: 'SkillSource',
     declaration: 'export type SkillSource = \'project-dsh\' | \'project-agents\' | \'runtime\' | \'user-dsh\' | \'user-agents\' | \'custom\' | \'bundled\' | (string & {});',
   },
@@ -4113,7 +4131,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SkillViewOptions',
-    declaration: 'export interface SkillViewOptions extends SkillLookupOptions {\n    readonly scope?: ScopeKey | undefined;\n}',
+    declaration: 'export interface SkillViewOptions extends SkillLookupOptions {\n    readonly scope?: ScopeKey | undefined;\n    readonly includeRestricted?: boolean | undefined;\n}',
   },
   {
     name: 'SpawnTeammateRequest',

@@ -10,7 +10,6 @@
 		updateWanglabProject,
 		type WanglabProject
 	} from '$lib/apis/projects';
-	import { selectedProject } from '$lib/stores';
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import Folder from '$lib/components/icons/Folder.svelte';
 	import Search from '$lib/components/icons/Search.svelte';
@@ -20,7 +19,6 @@
 	import ArchiveBox from '$lib/components/icons/ArchiveBox.svelte';
 	import Check from '$lib/components/icons/Check.svelte';
 	import XMark from '$lib/components/icons/XMark.svelte';
-	import ProjectWorkspace from '$lib/components/projects/ProjectWorkspace.svelte';
 
 	const i18n = getContext('i18n');
 	const dispatch = createEventDispatcher<{ changed: WanglabProject[] }>();
@@ -35,9 +33,6 @@
 	let editingId: number | null = null;
 	let name = '';
 	let description = '';
-	let selectedId: number | null = null;
-	$: selectedWorkspaceProject =
-		projects.find((project) => project.id === selectedId && !project.archived) ?? null;
 
 	$: visibleProjects = projects.filter((project) => {
 		const normalized = query.trim().toLocaleLowerCase();
@@ -63,12 +58,6 @@
 		try {
 			const result = await listWanglabProjects(localStorage.token);
 			projects = result.items ?? [];
-			const savedId = Number(localStorage.getItem('wanglab.selectedProjectId'));
-			const saved = projects.find((project) => project.id === savedId && !project.archived);
-			if (saved) {
-				selectedId = saved.id;
-				selectedProject.set(saved);
-			}
 			dispatch('changed', projects);
 		} catch (reason) {
 			error = reason instanceof Error ? reason.message : String(reason);
@@ -112,7 +101,6 @@
 					quota_bytes: DEFAULT_QUOTA
 				});
 				projects = [created, ...projects];
-				selectProject(created);
 				toast.success($i18n.t('Project created'));
 			} else {
 				const updated = await updateWanglabProject(localStorage.token, editingId, {
@@ -120,7 +108,6 @@
 					description: description.trim() || undefined
 				});
 				projects = projects.map((project) => (project.id === updated.id ? updated : project));
-				if (selectedId === updated.id) selectedProject.set(updated);
 				toast.success($i18n.t('Project updated'));
 			}
 			showForm = false;
@@ -133,34 +120,12 @@
 		}
 	};
 
-	const selectProject = (project: WanglabProject) => {
-		if (project.archived) return;
-		selectedId = project.id;
-		selectedProject.set(project);
-		localStorage.setItem('wanglab.selectedProjectId', String(project.id));
-	};
-
-	const openProject = (project: WanglabProject) => {
-		selectProject(project);
-	};
-
-	const closeProject = () => {
-		selectedId = null;
-		selectedProject.set(null);
-		localStorage.removeItem('wanglab.selectedProjectId');
-	};
-
 	const toggleArchive = async (project: WanglabProject) => {
 		try {
 			const updated = await updateWanglabProject(localStorage.token, project.id, {
 				archived: !project.archived
 			});
 			projects = projects.map((item) => (item.id === updated.id ? updated : item));
-			if (updated.archived && selectedId === updated.id) {
-				selectedId = null;
-				selectedProject.set(null);
-				localStorage.removeItem('wanglab.selectedProjectId');
-			}
 			toast.success(updated.archived ? $i18n.t('Project archived') : $i18n.t('Project restored'));
 			dispatch('changed', projects);
 		} catch (reason) {
@@ -178,11 +143,6 @@
 		try {
 			await deleteWanglabProject(localStorage.token, project.id);
 			projects = projects.filter((item) => item.id !== project.id);
-			if (selectedId === project.id) {
-				selectedId = null;
-				selectedProject.set(null);
-				localStorage.removeItem('wanglab.selectedProjectId');
-			}
 			toast.success($i18n.t('Project deleted'));
 			dispatch('changed', projects);
 		} catch (reason) {
@@ -309,29 +269,16 @@
 						<p class="tree-empty">{$i18n.t('No matching projects')}</p>
 					{/if}
 					{#each activeProjects as project (project.id)}
-						<div class:selected-project={selectedId === project.id} class="tree-row">
-							<button
-								type="button"
-								class="tree-select"
-								aria-current={selectedId === project.id ? 'page' : undefined}
-								data-project-id={project.id}
-								on:click={() => openProject(project)}
-							>
+						<div class="tree-row">
+							<div class="tree-select">
 								<span class="project-glyph" aria-hidden="true"><Folder className="size-4" /></span>
 								<span class="tree-copy">
 									<strong>{project.name}</strong>
 									<small>{project.description || project.slug}</small>
 								</span>
-							</button>
+							</div>
 							<div class="tree-meta"><span>{formatBytes(project.quota_bytes)}</span></div>
 							<div class="tree-actions">
-								<button
-									type="button"
-									class="icon-button"
-									on:click={() => selectProject(project)}
-									aria-label={$i18n.t('Use project')}
-									title={$i18n.t('Use project')}><Folder className="size-4" /></button
-								>
 								<button
 									type="button"
 									class="icon-button"
@@ -354,9 +301,6 @@
 									title={$i18n.t('Delete project')}><GarbageBin className="size-4" /></button
 								>
 							</div>
-							{#if selectedId === project.id}<span class="tree-selection"
-									>{$i18n.t('Selected for new conversations')}</span
-								>{/if}
 						</div>
 					{/each}
 				</div>
@@ -389,29 +333,6 @@
 					</div>
 				{/if}
 			</aside>
-		</div>
-	{/if}
-
-	{#if selectedWorkspaceProject}
-		<button
-			type="button"
-			class="workspace-backdrop"
-			aria-label={$i18n.t('Close workspace')}
-			on:click={closeProject}
-		></button>
-		<div
-			class="navigator-detail"
-			role="dialog"
-			aria-modal="true"
-			aria-label={selectedWorkspaceProject.name}
-		>
-			{#key selectedWorkspaceProject.id}
-				<ProjectWorkspace
-					project={selectedWorkspaceProject}
-					onClose={closeProject}
-					onOpenConversation={() => openProject(selectedWorkspaceProject)}
-				/>
-			{/key}
 		</div>
 	{/if}
 </div>
@@ -808,9 +729,7 @@
 		display: grid;
 		min-width: 0;
 		grid-template-columns: minmax(0, 1fr) auto;
-		grid-template-areas:
-			'select meta'
-			'selection selection';
+		grid-template-areas: 'select meta';
 		align-items: center;
 		border: 1px solid transparent;
 		border-radius: 6px;
@@ -819,13 +738,8 @@
 	}
 
 	.tree-row:hover,
-	.tree-row:focus-within,
-	.tree-row.selected-project {
+	.tree-row:focus-within {
 		background: var(--project-hover);
-	}
-
-	.tree-row.selected-project {
-		border-color: var(--project-border);
 	}
 
 	.tree-select {
@@ -841,7 +755,6 @@
 		background: transparent;
 		color: inherit;
 		text-align: left;
-		cursor: pointer;
 	}
 
 	.project-glyph {
@@ -851,10 +764,6 @@
 		flex: none;
 		place-items: center;
 		color: var(--project-muted);
-	}
-
-	.selected-project .project-glyph {
-		color: var(--project-focus);
 	}
 
 	.tree-copy {
@@ -921,14 +830,6 @@
 		visibility: hidden;
 	}
 
-	.tree-selection {
-		grid-area: selection;
-		padding: 0 0.5rem 0.375rem 2.25rem;
-		color: var(--project-focus);
-		font-size: 0.625rem;
-		line-height: 0.875rem;
-	}
-
 	.archived-tree {
 		flex: none;
 		max-height: 13rem;
@@ -970,46 +871,8 @@
 		opacity: 0.65;
 	}
 
-	.navigator-detail {
-		position: fixed;
-		top: 0;
-		right: 0;
-		bottom: 0;
-		z-index: 60;
-		display: flex;
-		width: min(48rem, 100vw);
-		min-width: 0;
-		min-height: 0;
-		align-items: flex-start;
-		overflow: auto;
-		background: var(--project-surface);
-		box-shadow: -0.75rem 0 2.5rem rgb(0 0 0 / 0.18);
-		animation: workspace-in 160ms ease-out;
-	}
-
-	.workspace-backdrop {
-		position: fixed;
-		inset: 0;
-		z-index: 59;
-		border: 0;
-		background: rgb(15 17 21 / 0.28);
-		cursor: pointer;
-	}
-
-	@keyframes workspace-in {
-		from {
-			transform: translateX(1.5rem);
-			opacity: 0.8;
-		}
-		to {
-			transform: translateX(0);
-			opacity: 1;
-		}
-	}
-
 	.tree-list,
-	.archived-tree,
-	.navigator-detail {
+	.archived-tree {
 		scrollbar-color: var(--dsw-alias-scrollbar-bg-l2, #c8c9cc) transparent;
 		scrollbar-width: thin;
 	}
@@ -1041,9 +904,7 @@
 
 		.tree-row {
 			grid-template-columns: minmax(0, 1fr);
-			grid-template-areas:
-				'select'
-				'selection';
+			grid-template-areas: 'select';
 		}
 
 		.tree-meta {
@@ -1088,10 +949,6 @@
 			border-bottom: 1px solid var(--project-border);
 		}
 
-		.navigator-detail {
-			width: 100vw;
-		}
-
 		.tree-actions {
 			display: flex;
 		}
@@ -1112,9 +969,6 @@
 	@media (prefers-reduced-motion: reduce) {
 		.dsh-projects :global(*) {
 			scroll-behavior: auto;
-		}
-		.navigator-detail {
-			animation: none;
 		}
 	}
 </style>

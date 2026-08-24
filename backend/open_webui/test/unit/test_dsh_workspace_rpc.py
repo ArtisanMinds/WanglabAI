@@ -174,7 +174,9 @@ def test_directory_rpc_uses_executor_and_caps_the_dsh_listing(monkeypatch):
         "size": 0,
     }
     assert listing["truncated"] is True
-    terminal_id = dsh_web._terminal_session_id("user-a", context.chat_id)
+    terminal_id = dsh_web._terminal_session_id(
+        "user-a", context.chat_id, context.workspace_root
+    )
     assert calls == [
         (
             target,

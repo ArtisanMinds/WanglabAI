@@ -184,7 +184,7 @@ export class TestSessions implements ISessions {
 
   /** Calls observed on the service-level face, newest last. */
   readonly calls: {
-    method: 'open' | 'openSubagent' | 'setSubagentCatalogOpen' | 'refreshSubagents'
+    method: 'create' | 'open' | 'openSubagent' | 'setSubagentCatalogOpen' | 'refreshSubagents'
       | 'clear' | 'search' | 'fork'
     args: unknown[]
   }[] = []
@@ -396,6 +396,19 @@ export class TestSessions implements ISessions {
     const id = scopeOf(ctx)
     if (id === undefined) return undefined
     return this.records.get(id)?.session
+  }
+
+  /** Create a blank fixture session through the production service contract. */
+  async create(opts: Parameters<ISessions['create']>[0] = {}): Promise<SessionId> {
+    const id = opts.sessionId ?? `session-${this.records.size + 1}` as SessionId
+    this.calls.push({ method: 'create', args: [opts] })
+    if (!this.records.has(id)) {
+      await this.add({
+        id,
+        summary: { blank: true, ...(opts.cwd === undefined ? {} : { cwd: opts.cwd }) },
+      }, { current: false })
+    }
+    return id
   }
 
   /**

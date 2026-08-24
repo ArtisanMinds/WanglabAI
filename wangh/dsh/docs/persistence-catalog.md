@@ -667,6 +667,19 @@ Types: [SessionTitleLlmRequestEventData](subsystems/session-title.md)
 
 Source: [`packages/session/session-title-llm/src/index.ts:43`](../packages/session/session-title-llm/src/index.ts)
 
+### `skill/*`
+
+<a id="skillselection--log-only"></a>
+
+#### `skill/selection` — log-only
+
+```ts persistence-catalog
+/** Log-only Skill selection applied before a session's first turn. */
+'skill/selection': SessionSkillSelectionEventData
+```
+
+Source: [`packages/host/apiproxy/src/api-proxy.ts:129`](../packages/host/apiproxy/src/api-proxy.ts)
+
 ### `step/*`
 
 <a id="stepend--log-only"></a>

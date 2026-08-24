@@ -20,20 +20,24 @@
 - button "Settings":
   - img
   - text: Settings
-- text: Create future here
+- text: Work with WangH
 - button "Switch workspace":
   - img
   - text: workspace
   - img
-- button "Create":
+- button "Work":
   - img
-  - text: Create
+  - text: Work
   - img
 - textbox "Describe what you want to build"
 - button "Commands":
   - img
 - 'button "Access mode, current: Workspace Write"': Workspace Write
 - button "Plan mode on, press to turn off": Plan
+- button "Capabilities":
+  - img
+  - text: Capabilities
+  - img
 - button "Select model, current DeepSeek-V4-Flash":
   - text: DeepSeek-V4-Flash
   - img

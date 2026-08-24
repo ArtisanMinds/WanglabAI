@@ -2,9 +2,13 @@
   - navigation "Session hierarchy":
     - button "workspace" [disabled]
   - img
-  - text: Create
+  - text: Work
   - button "Session log":
     - text: Session log
+    - img
+  - button "Open workspace panel":
+    - img
+  - button "Open terminal":
     - img
   - tablist:
     - tab "Chat" [selected]
@@ -14,14 +18,14 @@
   - img
   - img
   - text: "goal Goal created Status: active Objective: Keep the composer context panels aligned Rounds: 0/256 Activation: armed Commands: /goal edit <objective>, /goal pause, /goal clear"
-- button "Context injection goal":
+- button "Runtime environment goal":
   - img
   - img
-  - text: Context injection goal
-- button "Context injection @wanglab-ai/wangh-system-prompt":
+  - text: Runtime environment goal
+- button "Runtime environment WangH":
   - img
   - img
-  - text: Context injection @wanglab-ai/wangh-system-prompt
+  - text: Runtime environment WangH
 - paragraph: partial
 - status: Deep diving...
 - region "To-dos":

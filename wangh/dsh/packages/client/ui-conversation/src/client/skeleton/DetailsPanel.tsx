@@ -10,7 +10,7 @@ import { Fragment } from 'react'
 import { CodeBlock } from '@deepseek-ai/dsh-client-ui-primitives'
 import { shallowEqual } from '@deepseek-ai/dsh-client-runtime/client'
 import type { ConversationSnapshot, RunningToolCall, ToolCallBlock, ToolResultNode } from '@deepseek-ai/dsh-client-runtime/client'
-import type { DetailsSlotProps } from '../contract/slots.ts'
+import type { DetailsSlotProps, WorkspaceBindingState } from '../contract/slots.ts'
 import { findToolCall } from '../chat/tool-node-reader.ts'
 import { WorkspaceFilePanel } from './WorkspaceFilePanel.tsx'
 import { WorkspaceBinding } from './WorkspaceBinding.tsx'
@@ -18,14 +18,17 @@ import css from './DetailsPanel.module.css'
 
 /** Full props composed by reference from the contract (automatic shares & injected share). */
 type HostDetailsKeys =
-  | 'workspaceBinding'
+  | 'useWorkspaceBinding'
   | 'bindWorkspace'
 export type DetailsPanelProps = Omit<DetailsSlotProps, HostDetailsKeys>
   & Partial<Pick<DetailsSlotProps, HostDetailsKeys>>
 
-const unavailableWorkspace = (): Promise<void> => Promise.reject(
-  new Error('WanglabHarness workspace binding is unavailable'),
+const unavailableWorkspace = (): Promise<WorkspaceBindingState> => Promise.reject(
+  new Error('WangH workspace binding is unavailable'),
 )
+const unavailableWorkspaceBinding = <T,>(
+  selector: (state: WorkspaceBindingState | null) => T,
+): T => selector(null)
 /**
  * Selected call material: the call's display name and args plus the frozen
  * block slice it came from. `block` is a snapshot-cached reference, so the
@@ -74,7 +77,7 @@ function rawResultText(block: ToolCallBlock): string {
 
 export function DetailsPanel({
   useSession, useSessions, sessionId, useStore, actions, renderSlot, closeDetails, workspaces,
-  workspaceBinding = null,
+  useWorkspaceBinding = unavailableWorkspaceBinding,
   bindWorkspace = unavailableWorkspace,
   t,
 }: DetailsPanelProps) {
@@ -82,6 +85,7 @@ export function DetailsPanel({
   const file = useStore(s => s.file ?? null)
   const workspaceDirectory = useStore(s => s.workspaceDirectory ?? null)
   const detailsMode = useStore(s => s.detailsMode ?? 'details')
+  const liveWorkspaceBinding = useWorkspaceBinding(state => state)
   // Session workspace root: an omitted or relative terminal cwd resolves
   // against it, which the pure presenter cannot see.
   const sessionCwd = useSessions(list => list.byId[sessionId]?.cwd)
@@ -94,17 +98,18 @@ export function DetailsPanel({
 
   const detailsBody = (() => {
     if (detailsMode === 'workspace') {
+      const workspaceCwd = liveWorkspaceBinding?.root ?? sessionCwd
       return (
         <>
           <WorkspaceBinding
-            workspaceBinding={workspaceBinding}
+            workspaceBinding={liveWorkspaceBinding}
             bindWorkspace={bindWorkspace}
             t={t}
           />
           <WorkspaceFilePanel
             sessionId={sessionId}
-            cwd={sessionCwd}
-            rootLabel={workspaceBinding?.label ?? t('workspace.conversation')}
+            cwd={workspaceCwd}
+            rootLabel={liveWorkspaceBinding?.label ?? t('workspace.conversation')}
             {...(file === null ? {} : { path: file.path })}
             {...(workspaceDirectory === null ? {} : { initialDirectory: workspaceDirectory })}
             workspaces={workspaces}

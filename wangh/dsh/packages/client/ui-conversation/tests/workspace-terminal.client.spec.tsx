@@ -52,9 +52,21 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-describe('WanglabHarness workspace binding', () => {
+describe('WangH workspace binding', () => {
   it('hides the host root and binds an owned project once', async () => {
-    const bindWorkspace = vi.fn(() => Promise.resolve())
+    const bindWorkspace = vi.fn(() => Promise.resolve({
+      projectId: 2,
+      root: '/home/user/workspace/.projects/2',
+      label: 'Delivery',
+      locked: false,
+      chatId: 'chat-a',
+      sessionId: 'session-a',
+      chatPath: '/c/chat-a',
+      projects: [
+        { id: 1, name: 'Research' },
+        { id: 2, name: 'Delivery' },
+      ],
+    }))
     const view = render(
       <WorkspaceBinding
         workspaceBinding={{
@@ -76,11 +88,12 @@ describe('WanglabHarness workspace binding', () => {
     await act(async () => { await Promise.resolve() })
     expect(bindWorkspace).toHaveBeenCalledOnce()
     expect(bindWorkspace).toHaveBeenCalledWith(2)
-    expect((view.getByRole('combobox') as HTMLSelectElement).disabled).toBe(true)
+    expect((view.getByRole('combobox') as HTMLSelectElement).value).toBe('')
+    expect((view.getByRole('combobox') as HTMLSelectElement).disabled).toBe(false)
   })
 })
 
-describe('WanglabHarness terminal panel', () => {
+describe('WangH terminal panel', () => {
   it('uses a dedicated bottom-dock close action', () => {
     const closeDock = vi.fn()
     const props = {

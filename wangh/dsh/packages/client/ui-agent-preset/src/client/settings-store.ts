@@ -93,7 +93,7 @@ export type RosterRead = { ok: true; value: RosterValue } | { ok: false; error: 
 
 /**
  * DSH still understands the legacy `code` and `cordis` compositions on the
- * host wire, but WangH exposes only its Minimal and Create product modes.
+ * host wire, but WangH exposes only its Minimal and Work product modes.
  * Keep user-authored presets with coincidentally matching ids intact; only
  * the shipped legacy rows are hidden from product surfaces.
  * @param preset - roster identity and trust classification.

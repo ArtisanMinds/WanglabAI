@@ -4,8 +4,9 @@ const password = Cypress.env('WANGH_E2E_PASSWORD');
 function assertCandidateUrl() {
 	const baseUrl = String(Cypress.config('baseUrl') || '');
 	const parsed = new URL(baseUrl);
-	if (parsed.hostname !== '127.0.0.1' || parsed.port !== '9876') {
-		throw new Error(`WangH E2E may only run against 127.0.0.1:9876, got ${baseUrl}`);
+	const expectedPort = String(Cypress.env('WANGH_E2E_PORT') || '9876');
+	if (parsed.hostname !== '127.0.0.1' || parsed.port !== expectedPort) {
+		throw new Error(`WangH E2E may only run against 127.0.0.1:${expectedPort}, got ${baseUrl}`);
 	}
 }
 
@@ -15,7 +16,7 @@ function signInThroughBrowser() {
 	}
 
 	cy.visit('/auth');
-	cy.window().then((win) => win.localStorage.setItem('version', '0.6.0-rc.7'));
+	cy.window().then((win) => win.localStorage.setItem('version', '0.6.0-rc.8'));
 	cy.get('#email').should('be.visible').type(email);
 	cy.get('#password').should('be.visible').type(password, { log: false });
 	cy.get('#auth-container form button[type="submit"]').click();

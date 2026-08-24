@@ -96,6 +96,19 @@ describe('PiAiAdapter provider routing', () => {
     expect(server.headers[0]?.['x-deepseek-harness-purpose']).toBe('session-title')
   })
 
+  it('uses the model catalog lowest active reasoning level for session titles', async () => {
+    const server = await mockServer([{ events: textEvents }])
+    const ctx = await harness(server.url, { reasoning: 'max' })
+    await assemble(ctx, {
+      model: 'deepseek-v4-flash',
+      messages: [],
+      purpose: 'session-title',
+      reasoningEffort: ReasoningEffortId('high'),
+    })
+    // This model's catalog exposes off/high/max, so high is its lowest active level.
+    expect(server.requests[0]).toMatchObject({ reasoning_effort: 'high' })
+  })
+
   it('forwards common stream options and profile reasoning', async () => {
     const server = await mockServer([{ events: textEvents }])
     const ctx = await harness(server.url, {

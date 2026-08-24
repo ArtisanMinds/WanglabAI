@@ -22,7 +22,7 @@ import type { SessionPersistence } from '@deepseek-ai/dsh-session-persistence'
 import { SessionQueryError, type SessionSearchCursor } from '@deepseek-ai/dsh-session-query'
 import { SubagentError } from '@deepseek-ai/dsh-subagent'
 import type { SubagentListEntry as CatalogSubagentListEntry } from '@deepseek-ai/dsh-subagent'
-import { isUserInvocable } from '@deepseek-ai/dsh-skill'
+import { isModelInvocable, isSkillName, isUserInvocable } from '@deepseek-ai/dsh-skill'
 import type { Workspace, WorkspaceRecord } from '@deepseek-ai/dsh-workspace'
 import {
   workspaceDomainState, workspaceRecord, WorkspaceId as brandWorkspaceId,
@@ -77,6 +77,7 @@ import type {} from '@deepseek-ai/dsh-commands'
 // rebuild the api-remotes cycle this direction exists to avoid.
 import type {} from '@deepseek-ai/dsh-cordis-host-runner/types'
 import type {} from '@deepseek-ai/dsh-skill'
+import type {} from '@deepseek-ai/dsh-skill/types'
 import type { FileSystem } from '@deepseek-ai/dsh-fs'
 // The settings/credentials seams: brand guards run at this wire boundary; the
 // service reads stay optional (`ctx.get`) so a composition without either
@@ -115,6 +116,19 @@ import { canOpenNativePath, openNativePath, openNativeTextFile } from './native-
 
 /** Page size when history is called without maxMessages. */
 const DEFAULT_MAX_MESSAGES = 50
+
+/** Durable per-session selection of installed Skills. */
+export interface SessionSkillSelectionEventData {
+  /** Complete enabled-name set; an empty array disables every Skill. */
+  readonly skills: string[]
+}
+
+declare module '@deepseek-ai/dsh-session/types' {
+  interface SessionEventMap {
+    /** Log-only Skill selection applied before a session's first turn. */
+    'skill/selection': SessionSkillSelectionEventData
+  }
+}
 
 /** Provider work budget: at most 100 calls and 2,000 inspected hits. */
 const SESSION_SEARCH_PROVIDER_CALL_LIMIT = 100
@@ -459,6 +473,15 @@ function jobViews(snapshots: readonly JobSnapshot[]): JobView[] {
  */
 function sessionBlank(session: Session): boolean {
   return !session.events.some(event => event.type === 'turn/start')
+}
+
+/** Latest explicit Skill selection, or undefined while every installed Skill is enabled. */
+function sessionSkillSelection(session: Pick<Session, 'events'>): readonly string[] | undefined {
+  for (let index = session.events.length - 1; index >= 0; index -= 1) {
+    const event = session.events[index]
+    if (event?.type === 'skill/selection') return event.data.skills
+  }
+  return undefined
 }
 
 /** Advance the Session-list hint projection by one committed event. */
@@ -1272,6 +1295,10 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
   const sessionToolDisposers = new Map<SessionId, Map<string, () => void>>()
   /** Serialize tool replacement with a prompt/session resume for one session. */
   const sessionToolSwitches = new Map<SessionId, Promise<unknown>>()
+  /** Active scoped Skill restriction for each live session. */
+  const sessionSkillRestrictionDisposers = new Map<SessionId, () => void>()
+  /** Serialize Skill selection changes for one blank session. */
+  const sessionSkillSwitches = new Map<SessionId, Promise<unknown>>()
   /** Serializes path ownership and explicit title checks with Workspace mutations. */
   let workspaceCreationChain = Promise.resolve()
   const pendingQuestions = new Map<RpcId, PendingQuestion>()
@@ -1388,6 +1415,12 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
     sessionToolSwitches.delete(sessionId)
   }
 
+  function disposeSessionSkillRestriction(sessionId: SessionId): void {
+    sessionSkillRestrictionDisposers.get(sessionId)?.()
+    sessionSkillRestrictionDisposers.delete(sessionId)
+    sessionSkillSwitches.delete(sessionId)
+  }
+
   // Agent disposal can happen while the durable Session remains resumable.
   // Drop host-side disposer references with the live agent so a resumed
   // session never retains tools or closures from the previous composition.
@@ -1395,15 +1428,18 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
     const record = ownedAgentHandles.get(agent.id)
     if (record?.handle.agent === agent) ownedAgentHandles.delete(agent.id)
     disposeSessionTools(agent.id)
+    disposeSessionSkillRestriction(agent.id)
   })
   ctx.on('agent/status', ({ agent }: { agent: Agent }) => {
     agentLifecycle.touch(agent)
   })
   ctx.on('session/disposed', (session: Session) => {
     disposeSessionTools(session.id)
+    disposeSessionSkillRestriction(session.id)
   })
   ctx.effect(() => () => {
     for (const sessionId of sessionToolDisposers.keys()) disposeSessionTools(sessionId)
+    for (const sessionId of sessionSkillRestrictionDisposers.keys()) disposeSessionSkillRestriction(sessionId)
   }, 'api-proxy: session tool registry teardown')
 
   /** Serialize image admission with model selection for one agent. */
@@ -1461,6 +1497,25 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
     selectionFor(agent)
   }
 
+  /** Restore the latest logged Skill selection into one unpublished agent scope. */
+  function installSkillSelection(agentCtx: Context): void {
+    const agent = agentCtx.agent
+    if (agent === undefined) throw new Error('api-proxy: Skill setup has no scoped agent')
+    const selected = sessionSkillSelection(agent.session)
+    if (selected === undefined) return
+    const skills = agentCtx.get('skills')
+    if (skills === undefined) {
+      throw new Error('api-proxy: the session records a Skill selection but its composition has no Skill registry')
+    }
+    const dispose = skills.restrict({ allow: selected })
+    sessionSkillRestrictionDisposers.set(agent.id, dispose)
+    agentCtx.effect(() => () => {
+      if (sessionSkillRestrictionDisposers.get(agent.id) === dispose) {
+        sessionSkillRestrictionDisposers.delete(agent.id)
+      }
+    }, 'api-proxy: Skill selection ownership')
+  }
+
   /**
    * Reject an attempt to run an existing session under a different preset.
    *
@@ -1507,6 +1562,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
       return {
         setup: (agentCtx: Context) => {
           installSelection(agentCtx)
+          installSkillSelection(agentCtx)
           return Promise.resolve()
         },
       }
@@ -1517,6 +1573,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
       setup: async (agentCtx: Context) => {
         installSelection(agentCtx)
         await presets.mount(agentCtx, resolvedId)
+        installSkillSelection(agentCtx)
       },
     }
   }
@@ -1627,6 +1684,10 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
     const agent = ctx.agents.get(session.id)
     if (agent?.session !== session) return
     broadcast({ type: 'session/queue', sessionId: session.id, items: queueItems(agent, event.data) })
+  })
+
+  ctx.on('session/event', (session, event) => {
+    if (event.type === 'skill/selection') ctx.emit('skills/selected', session.id)
   })
 
   /** Remove a wait before settling it: synchronous deletion makes the first claimant win. */
@@ -4016,21 +4077,100 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
           return err(request, { code: 'internal', message: 'skill registry is absent: neither this session\'s agent preset nor the host composition mounts @deepseek-ai/dsh-skill', details: {} })
         }
         // The scope presenters resolve in — the live agent, else the recorded
-        // preset's standing key, else the global layer — so a cold session's
-        // '/' popup lists the catalog its composition actually serves.
+        // preset's standing key, else the global layer. Management includes
+        // restricted rows so disabled installed Skills remain switchable.
         const scope = await presenterScopeFor(sessionId, session)
         try {
-          const skills = (await skillRegistry.list({ cwd, scope })).filter(isUserInvocable)
+          const selected = sessionSkillSelection(session)
+          const enabled = selected === undefined ? undefined : new Set(selected)
+          const skills = (await skillRegistry.list({ cwd, scope, includeRestricted: true }))
+            .filter(skill => isModelInvocable(skill) || isUserInvocable(skill))
           return ok(request, {
             skills: skills.map(skill => ({
               name: skill.name,
               description: skill.description,
               ...skill.whenToUse === undefined ? {} : { whenToUse: skill.whenToUse },
               modelInvocable: skill.invocation.modelInvocable,
+              userInvocable: skill.invocation.userInvocable,
+              enabled: enabled?.has(skill.name) ?? true,
             })),
           })
         } catch (error: unknown) {
           return err(request, { code: 'internal', message: `skill listing failed: ${String(error)}`, details: {} })
+        }
+      },
+
+      async select(request) {
+        const { sessionId } = request.payload
+        const previous = sessionSkillSwitches.get(sessionId) ?? Promise.resolve()
+        const operation = previous.then(async (): Promise<RpcResponse<{ skills: readonly string[] }>> => {
+          const found = await agentFor(sessionId)
+          if ('error' in found) return err(request, found.error)
+          const { agent } = found
+          if (!sessionBlank(agent.session)) {
+            return err(request, {
+              code: 'skill-selection-locked',
+              message: `session "${sessionId}" has already started; its Skills are fixed`,
+              details: { sessionId },
+            })
+          }
+          const skillRegistry = agent.ctx.get('skills')
+          if (skillRegistry === undefined || agent.session.header.cwd === undefined) {
+            return err(request, {
+              code: 'internal',
+              message: 'this session composition has no configurable Skill catalog',
+              details: {},
+            })
+          }
+          const requested = new Set(request.payload.skills)
+          const invalid = request.payload.skills.find(name => !isSkillName(name))
+          if (invalid !== undefined) {
+            return err(request, {
+              code: 'skill-not-found',
+              message: `Skill "${invalid}" is not installed in this workspace`,
+              details: { sessionId, skill: invalid },
+            })
+          }
+          try {
+            const catalog = (await skillRegistry.list({
+              cwd: agent.session.header.cwd,
+              scope: agent,
+              includeRestricted: true,
+            })).filter(skill => isModelInvocable(skill) || isUserInvocable(skill))
+            const known = new Set(catalog.map(skill => skill.name))
+            const unknown = request.payload.skills.find(name => !known.has(name))
+            if (unknown !== undefined) {
+              return err(request, {
+                code: 'skill-not-found',
+                message: `Skill "${unknown}" is not installed in this workspace`,
+                details: { sessionId, skill: unknown },
+              })
+            }
+            const selected = catalog.filter(skill => requested.has(skill.name)).map(skill => skill.name)
+            const dispose = skillRegistry.restrict({ allow: selected })
+            try {
+              agent.session.append('skill/selection', { skills: selected })
+            } catch (error: unknown) {
+              dispose()
+              throw error
+            }
+            sessionSkillRestrictionDisposers.get(sessionId)?.()
+            sessionSkillRestrictionDisposers.set(sessionId, dispose)
+            return ok(request, { skills: selected })
+          } catch (error: unknown) {
+            return err(request, {
+              code: 'internal',
+              message: `failed to select session Skills: ${String(error)}`,
+              details: {},
+            })
+          }
+        })
+        const chain = operation.then(() => undefined, () => undefined)
+        sessionSkillSwitches.set(sessionId, chain)
+        try {
+          return await operation
+        } finally {
+          if (sessionSkillSwitches.get(sessionId) === chain) sessionSkillSwitches.delete(sessionId)
         }
       },
     },

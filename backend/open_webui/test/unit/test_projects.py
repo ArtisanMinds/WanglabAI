@@ -4,6 +4,7 @@ os.environ.setdefault("ENABLE_DB_MIGRATIONS", "False")
 os.environ.setdefault("DATABASE_ENABLE_SESSION_SHARING", "True")
 
 import pytest
+from pydantic import ValidationError
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 import open_webui.internal.db as db_module
@@ -32,6 +33,12 @@ def db(monkeypatch):
     AgentRun.__table__.create(engine)
     with Session(engine, expire_on_commit=False) as session:
         yield session
+
+
+def test_project_api_rejects_legacy_runtime_location_fields():
+    for field in ("root_path", "default_profile", "terminal_context_id", "type"):
+        with pytest.raises(ValidationError, match=field):
+            ProjectForm.model_validate({"name": "Project", field: "legacy"})
 
 
 def test_project_crud_archive_delete_restore_and_slug_conflicts(db):
@@ -86,11 +93,7 @@ def test_session_project_binding_is_owned_and_persists_project_context(db):
     projects = ProjectsTable()
     project = projects.create_project(
         "user-a",
-        ProjectForm(
-            name="Runtime",
-            default_profile="creative",
-            terminal_context_id="terminal-a",
-        ),
+        ProjectForm(name="Runtime"),
         db=db,
     )
     chat = Chat(
@@ -122,8 +125,7 @@ def test_session_project_binding_is_owned_and_persists_project_context(db):
         db=db,
     )
     assert session.project_id == project.id
-    assert session.context_state["project"]["default_profile"] == "creative"
-    assert session.context_state["project"]["terminal_context_id"] == "terminal-a"
+    assert session.context_state["project"] == {"project_id": project.id}
 
     with pytest.raises(ValueError, match="project|session"):
         Agents.bind_session_to_project(
@@ -162,11 +164,7 @@ def test_imported_chat_keeps_project_binding(db):
 def test_empty_chat_workspace_binding_is_atomic_and_locks_after_first_run(db):
     projects = ProjectsTable()
     first = projects.create_project("user-a", ProjectForm(name="First"), db=db)
-    second = projects.create_project(
-        "user-a",
-        ProjectForm(name="Second", terminal_context_id="ignored-context"),
-        db=db,
-    )
+    second = projects.create_project("user-a", ProjectForm(name="Second"), db=db)
     chat = Chat(
         id="chat-bind",
         user_id="user-a",

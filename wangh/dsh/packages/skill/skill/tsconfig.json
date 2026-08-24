@@ -22,6 +22,9 @@
       "path": "../../llm/llm"
     },
     {
+      "path": "../../core/session"
+    },
+    {
       "path": "../../runtime-diagnostics/invariants"
     }
   ]

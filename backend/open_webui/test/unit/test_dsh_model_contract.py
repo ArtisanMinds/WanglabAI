@@ -75,10 +75,15 @@ def test_project_context_reuses_terminal_and_shares_project_workspace():
 def test_workspace_bind_uses_owned_project_and_deterministic_session(monkeypatch):
     context = _model_context()
     context.session.project_id = None
+    next_id = dsh_web._workspace_harness_session_id(
+        "user-a", "chat-a", 42, "dsh-a"
+    )
     rebound = _model_context()
     rebound.session.project_id = 42
+    rebound.session.harness_session_id = next_id
     request = SimpleNamespace(json=lambda: asyncio.sleep(0, result={"projectId": 42}))
     calls = []
+    rpc_calls = []
 
     monkeypatch.setattr(
         dsh_web,
@@ -90,12 +95,26 @@ def test_workspace_bind_uses_owned_project_and_deterministic_session(monkeypatch
         calls.append((chat_id, values))
 
     monkeypatch.setattr(dsh_web.Agents, "bind_empty_chat_workspace", bind)
+
+    async def resolve_target(*_args, **_kwargs):
+        return SimpleNamespace()
+
+    async def target_rpc(_target, method, payload, *, rpc_id):
+        rpc_calls.append((method, payload, rpc_id))
+        return {"sessionId": payload["sessionId"]} if method == "session.create" else {}
+
+    monkeypatch.setattr(dsh_web, "_resolve_target", resolve_target)
+    monkeypatch.setattr(dsh_web, "_target_rpc", target_rpc)
+    monkeypatch.setattr(dsh_web, "_workspace_rebind_locks", {})
     monkeypatch.setattr(
         dsh_web,
         "_workspace_binding_payload",
         lambda _user, value: {
             "projectId": getattr(value.session, "project_id", None),
             "root": value.workspace_root,
+            "chatId": value.chat_id,
+            "sessionId": value.harness_session_id,
+            "chatPath": f"/c/{value.chat_id}",
             "locked": False,
             "projects": [],
         },
@@ -104,16 +123,427 @@ def test_workspace_bind_uses_owned_project_and_deterministic_session(monkeypatch
     result = asyncio.run(dsh_web.bind_dsh_chat_workspace(request, "chat-a", _user()))
 
     assert result["projectId"] == 42
-    assert result["reload"] is True
+    assert result["reload"] is False
+    assert result["chatId"] == "chat-a"
+    assert result["sessionId"] == next_id
+    assert result["chatPath"] == "/c/chat-a"
     assert calls == [
         (
             "chat-a",
             {
                 "user_id": "user-a",
                 "project_id": 42,
-                "harness_session_id": dsh_web._workspace_harness_session_id(
-                    "user-a", "chat-a", 42
-                ),
+                "harness_session_id": next_id,
+            },
+        )
+    ]
+    assert [(method, payload) for method, payload, _rpc_id in rpc_calls] == [
+        (
+            "session.create",
+            {"sessionId": next_id, "cwd": rebound.workspace_root},
+        ),
+        ("workspace.archiveSession", {"sessionId": "dsh-a"}),
+    ]
+
+
+def test_draft_workspace_bind_rotates_the_immutable_cwd_session(monkeypatch):
+    draft_id = "draft-" + "d" * 32
+    context = _model_context()
+    context = dsh_web.DshChatContext(
+        chat_id=draft_id,
+        chat=context.chat,
+        session=context.session,
+    )
+    next_id = dsh_web._workspace_harness_session_id(
+        "user-a", draft_id, 42, "dsh-a"
+    )
+    rebound = dsh_web.DshChatContext(
+        chat_id=draft_id,
+        chat=context.chat,
+        session=SimpleNamespace(
+            **{
+                **vars(context.session),
+                "harness_session_id": next_id,
+                "project_id": 42,
+            }
+        ),
+    )
+    request = SimpleNamespace(json=lambda: asyncio.sleep(0, result={"projectId": 42}))
+    calls = []
+    rpc_calls = []
+    monkeypatch.setattr(
+        dsh_web,
+        "_resolve_chat_context",
+        lambda *_args, **_kwargs: rebound if calls else context,
+    )
+
+    def bind(harness_session_id, **values):
+        calls.append((harness_session_id, values))
+        return rebound.session
+
+    monkeypatch.setattr(dsh_web.Agents, "bind_draft_session_to_project", bind)
+
+    async def resolve_target(*_args, **_kwargs):
+        return SimpleNamespace()
+
+    async def target_rpc(_target, method, payload, *, rpc_id):
+        rpc_calls.append((method, payload, rpc_id))
+        return {"sessionId": payload["sessionId"]} if method == "session.create" else {}
+
+    monkeypatch.setattr(dsh_web, "_resolve_target", resolve_target)
+    monkeypatch.setattr(dsh_web, "_target_rpc", target_rpc)
+    monkeypatch.setattr(dsh_web, "_workspace_rebind_locks", {})
+    monkeypatch.setattr(
+        dsh_web,
+        "_workspace_binding_payload",
+        lambda _user, value: {
+            "projectId": value.session.project_id,
+            "root": value.workspace_root,
+            "chatId": value.chat_id,
+            "sessionId": value.harness_session_id,
+            "chatPath": "/",
+            "locked": False,
+            "projects": [],
+        },
+    )
+
+    result = asyncio.run(
+        dsh_web.bind_dsh_chat_workspace(request, draft_id, _user())
+    )
+
+    assert result["sessionId"] == next_id
+    assert result["reload"] is False
+    assert calls == [
+        (
+            "dsh-a",
+            {
+                "user_id": "user-a",
+                "project_id": 42,
+                "draft_route_id": draft_id,
+                "next_harness_session_id": next_id,
+            },
+        )
+    ]
+    assert [(method, payload) for method, payload, _rpc_id in rpc_calls] == [
+        (
+            "session.create",
+            {"sessionId": next_id, "cwd": rebound.workspace_root},
+        ),
+        ("workspace.archiveSession", {"sessionId": "dsh-a"}),
+    ]
+
+
+def test_workspace_create_failure_does_not_change_database_binding(monkeypatch):
+    context = _model_context()
+    context.session.project_id = None
+    request = SimpleNamespace(json=lambda: asyncio.sleep(0, result={"projectId": 42}))
+    binds = []
+
+    monkeypatch.setattr(dsh_web, "_resolve_chat_context", lambda *_args: context)
+    monkeypatch.setattr(
+        dsh_web.Agents,
+        "bind_empty_chat_workspace",
+        lambda *args, **kwargs: binds.append((args, kwargs)),
+    )
+
+    async def resolve_target(*_args, **_kwargs):
+        return SimpleNamespace()
+
+    async def target_rpc(_target, method, _payload, *, rpc_id):
+        assert method == "session.create"
+        raise RuntimeError("worker unavailable")
+
+    monkeypatch.setattr(dsh_web, "_resolve_target", resolve_target)
+    monkeypatch.setattr(dsh_web, "_target_rpc", target_rpc)
+    monkeypatch.setattr(dsh_web, "_workspace_rebind_locks", {})
+
+    with pytest.raises(HTTPException) as raised:
+        asyncio.run(dsh_web.bind_dsh_chat_workspace(request, "chat-a", _user()))
+
+    assert raised.value.status_code == 503
+    assert binds == []
+
+
+def test_workspace_database_failure_archives_unpublished_session(monkeypatch):
+    context = _model_context()
+    context.session.project_id = None
+    request = SimpleNamespace(json=lambda: asyncio.sleep(0, result={"projectId": 42}))
+    next_id = dsh_web._workspace_harness_session_id(
+        "user-a", "chat-a", 42, "dsh-a"
+    )
+    rpc_calls = []
+
+    monkeypatch.setattr(dsh_web, "_resolve_chat_context", lambda *_args: context)
+
+    def bind(*_args, **_kwargs):
+        raise RuntimeError("database unavailable")
+
+    monkeypatch.setattr(dsh_web.Agents, "bind_empty_chat_workspace", bind)
+
+    async def resolve_target(*_args, **_kwargs):
+        return SimpleNamespace()
+
+    async def target_rpc(_target, method, payload, *, rpc_id):
+        rpc_calls.append((method, payload))
+        return {"sessionId": payload["sessionId"]} if method == "session.create" else {}
+
+    monkeypatch.setattr(dsh_web, "_resolve_target", resolve_target)
+    monkeypatch.setattr(dsh_web, "_target_rpc", target_rpc)
+    monkeypatch.setattr(dsh_web, "_workspace_rebind_locks", {})
+
+    with pytest.raises(HTTPException) as raised:
+        asyncio.run(dsh_web.bind_dsh_chat_workspace(request, "chat-a", _user()))
+
+    assert raised.value.status_code == 503
+    assert raised.value.detail == "WanglabAI could not save the selected workspace"
+    assert rpc_calls == [
+        (
+            "session.create",
+            {
+                "sessionId": next_id,
+                "cwd": "/home/user/workspace/.projects/42",
+            },
+        ),
+        ("workspace.archiveSession", {"sessionId": next_id}),
+    ]
+
+
+def test_workspace_old_archive_failure_restores_binding_and_archives_new_session(
+    monkeypatch,
+):
+    context = _model_context()
+    context.session.project_id = None
+    request = SimpleNamespace(json=lambda: asyncio.sleep(0, result={"projectId": 42}))
+    next_id = dsh_web._workspace_harness_session_id(
+        "user-a", "chat-a", 42, "dsh-a"
+    )
+    binds = []
+    rpc_calls = []
+
+    monkeypatch.setattr(dsh_web, "_resolve_chat_context", lambda *_args: context)
+
+    def bind(chat_id, **values):
+        binds.append((chat_id, values))
+        return context.session
+
+    monkeypatch.setattr(dsh_web.Agents, "bind_empty_chat_workspace", bind)
+
+    async def resolve_target(*_args, **_kwargs):
+        return SimpleNamespace()
+
+    async def target_rpc(_target, method, payload, *, rpc_id):
+        rpc_calls.append((method, payload))
+        if method == "session.create":
+            return {"sessionId": payload["sessionId"]}
+        if payload["sessionId"] == "dsh-a":
+            raise RuntimeError("archive failed")
+        return {}
+
+    monkeypatch.setattr(dsh_web, "_resolve_target", resolve_target)
+    monkeypatch.setattr(dsh_web, "_target_rpc", target_rpc)
+    monkeypatch.setattr(dsh_web, "_workspace_rebind_locks", {})
+
+    with pytest.raises(HTTPException) as raised:
+        asyncio.run(dsh_web.bind_dsh_chat_workspace(request, "chat-a", _user()))
+
+    assert raised.value.status_code == 503
+    assert binds == [
+        (
+            "chat-a",
+            {
+                "user_id": "user-a",
+                "project_id": 42,
+                "harness_session_id": next_id,
+            },
+        ),
+        (
+            "chat-a",
+            {
+                "user_id": "user-a",
+                "project_id": None,
+                "harness_session_id": "dsh-a",
+            },
+        ),
+    ]
+    assert rpc_calls == [
+        (
+            "session.create",
+            {
+                "sessionId": next_id,
+                "cwd": "/home/user/workspace/.projects/42",
+            },
+        ),
+        ("workspace.archiveSession", {"sessionId": "dsh-a"}),
+        ("workspace.archiveSession", {"sessionId": next_id}),
+    ]
+
+
+def test_workspace_rollback_failure_does_not_archive_the_persisted_new_session(
+    monkeypatch,
+):
+    context = _model_context()
+    context.session.project_id = None
+    request = SimpleNamespace(json=lambda: asyncio.sleep(0, result={"projectId": 42}))
+    binds = []
+    rpc_calls = []
+
+    monkeypatch.setattr(dsh_web, "_resolve_chat_context", lambda *_args: context)
+
+    def bind(chat_id, **values):
+        binds.append((chat_id, values))
+        if len(binds) == 2:
+            raise RuntimeError("database rollback failed")
+        return context.session
+
+    monkeypatch.setattr(dsh_web.Agents, "bind_empty_chat_workspace", bind)
+
+    async def resolve_target(*_args, **_kwargs):
+        return SimpleNamespace()
+
+    async def target_rpc(_target, method, payload, *, rpc_id):
+        rpc_calls.append((method, payload))
+        if method == "session.create":
+            return {"sessionId": payload["sessionId"]}
+        raise RuntimeError("archive failed")
+
+    monkeypatch.setattr(dsh_web, "_resolve_target", resolve_target)
+    monkeypatch.setattr(dsh_web, "_target_rpc", target_rpc)
+    monkeypatch.setattr(dsh_web, "_workspace_rebind_locks", {})
+
+    with pytest.raises(HTTPException) as raised:
+        asyncio.run(dsh_web.bind_dsh_chat_workspace(request, "chat-a", _user()))
+
+    assert raised.value.status_code == 503
+    assert raised.value.detail == "WanglabAI could not finish switching workspaces"
+    assert len(binds) == 2
+    assert [
+        payload["sessionId"]
+        for method, payload in rpc_calls
+        if method == "workspace.archiveSession"
+    ] == ["dsh-a"]
+
+
+def test_prompt_admission_conflict_happens_before_draft_materialization(monkeypatch):
+    context = _model_context()
+    context = dsh_web.DshChatContext(
+        chat_id="draft-" + "f" * 32,
+        chat=context.chat,
+        session=context.session,
+    )
+    materialized = []
+    request = SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(local_agent_dispatcher=object()))
+    )
+    envelope = {
+        "type": "client-request",
+        "rpcId": "prompt-conflict",
+        "method": "session.prompt",
+        "payload": {
+            "sessionId": "dsh-a",
+            "mode": "queue",
+            "content": [{"type": "text", "text": "hello"}],
+        },
+    }
+
+    async def materialize(*_args):
+        materialized.append(True)
+        return context
+
+    monkeypatch.setattr(dsh_web, "ENABLE_AGENT_RUNTIME", True)
+    monkeypatch.setattr(dsh_web, "_active_dsh_run_for_context", lambda *_args: None)
+    monkeypatch.setattr(
+        dsh_web, "_model_for_chat", lambda *_args: ("flash-alias", {})
+    )
+    monkeypatch.setattr(dsh_web, "ensure_nonnegative_credit", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        dsh_web, "_stable_prompt_ids", lambda *_args: ("user-message", "assistant-message")
+    )
+    monkeypatch.setattr(dsh_web, "assigned_harness_worker", lambda *_args: None)
+    monkeypatch.setattr(
+        dsh_web,
+        "prepare_agent_run",
+        lambda **_kwargs: (_ for _ in ()).throw(
+            dsh_web.AgentRunConflict("busy", code="user-concurrency-limit")
+        ),
+    )
+    monkeypatch.setattr(dsh_web, "_materialize_dsh_draft", materialize)
+
+    response = asyncio.run(
+        dsh_web._handoff_scoped_prompt(request, _user(), context, envelope)
+    )
+
+    body = json.loads(response.body)
+    assert body["result"]["error"]["code"] == "agent-busy"
+    assert materialized == []
+
+
+def test_prompt_enqueue_failure_invokes_exact_draft_rollback(monkeypatch):
+    context = _model_context()
+    context = dsh_web.DshChatContext(
+        chat_id="draft-" + "9" * 32,
+        chat=context.chat,
+        session=context.session,
+    )
+    run = SimpleNamespace(id="run-a", current_turn=1)
+    rolled_back = []
+    request = SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(local_agent_dispatcher=object()))
+    )
+    envelope = {
+        "type": "client-request",
+        "rpcId": "prompt-enqueue-failure",
+        "method": "session.prompt",
+        "payload": {
+            "sessionId": "dsh-a",
+            "mode": "queue",
+            "content": [{"type": "text", "text": "hello"}],
+        },
+    }
+
+    async def enqueue(*_args):
+        raise RuntimeError("queue unavailable")
+
+    monkeypatch.setattr(dsh_web, "ENABLE_AGENT_RUNTIME", True)
+    monkeypatch.setattr(dsh_web, "_active_dsh_run_for_context", lambda *_args: None)
+    monkeypatch.setattr(
+        dsh_web, "_model_for_chat", lambda *_args: ("flash-alias", {})
+    )
+    monkeypatch.setattr(dsh_web, "ensure_nonnegative_credit", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        dsh_web, "_stable_prompt_ids", lambda *_args: ("user-message", "assistant-message")
+    )
+    monkeypatch.setattr(dsh_web, "assigned_harness_worker", lambda *_args: None)
+    monkeypatch.setattr(dsh_web, "prepare_agent_run", lambda **_kwargs: (run, True))
+    monkeypatch.setattr(
+        dsh_web,
+        "_materialize_dsh_draft",
+        lambda *_args: asyncio.sleep(0, result=context),
+    )
+    monkeypatch.setattr(dsh_web, "_persist_dsh_placeholders", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(dsh_web, "enqueue_local_agent_run", enqueue)
+    monkeypatch.setattr(
+        dsh_web.Agents,
+        "rollback_draft_admission",
+        lambda run_id, **values: rolled_back.append((run_id, values)) or True,
+    )
+    monkeypatch.setattr(
+        dsh_web,
+        "finish_agent_run",
+        lambda *_args, **_kwargs: pytest.fail("rolled-back run must not be failed twice"),
+    )
+
+    response = asyncio.run(
+        dsh_web._handoff_scoped_prompt(request, _user(), context, envelope)
+    )
+
+    body = json.loads(response.body)
+    assert body["result"]["error"]["code"] == "internal"
+    assert rolled_back == [
+        (
+            "run-a",
+            {
+                "user_id": "user-a",
+                "chat_id": context.chat_id,
             },
         )
     ]
@@ -202,11 +632,20 @@ def test_terminal_lease_sets_scoped_cwd_and_deletes_on_close(monkeypatch):
         return created, response
 
     created, response = asyncio.run(scenario())
-    terminal_id = dsh_web._terminal_session_id("user-a", context.chat_id)
+    terminal_id = dsh_web._terminal_session_id(
+        "user-a", context.chat_id, context.workspace_root
+    )
     assert response.status_code == 204
     assert created["wsPath"].endswith(f"lease={created['lease']}")
     assert materialized == []
     assert calls == [
+        (
+            "GET",
+            target,
+            terminal_id,
+            (f"api/terminals/{terminal_id}", None),
+        ),
+        ("GET", target, terminal_id, ("files/cwd", None)),
         ("delete", target, terminal_id, None),
         (
             "POST",
@@ -245,8 +684,55 @@ def test_terminal_invalid_create_response_deletes_the_new_pty(monkeypatch):
             dsh_web.create_dsh_chat_terminal(SimpleNamespace(), "chat-a", _user())
         )
 
-    terminal_id = dsh_web._terminal_session_id("user-a", "chat-a")
+    terminal_id = dsh_web._terminal_session_id(
+        "user-a", context.chat_id, context.workspace_root
+    )
     assert deleted == [terminal_id, terminal_id]
+
+
+def test_terminal_open_reuses_live_terminal_for_same_workspace(monkeypatch):
+    context = _model_context()
+    target = SimpleNamespace()
+    calls = []
+
+    async def resolve_target(*_args, **_kwargs):
+        return target
+
+    async def terminal_http(_target, method, path, terminal_id, *, payload=None):
+        calls.append((method, path, payload))
+        if method == "GET" and path.startswith("api/terminals/"):
+            return 200, json.dumps({"id": terminal_id}).encode()
+        if method == "GET" and path == "files/cwd":
+            return 200, json.dumps({"cwd": context.workspace_root}).encode()
+        raise AssertionError(f"unexpected terminal RPC: {method} {path}")
+
+    monkeypatch.setattr(
+        dsh_web, "_resolve_chat_context", lambda *_args, **_kwargs: context
+    )
+    monkeypatch.setattr(dsh_web, "_resolve_terminal_target", resolve_target)
+    monkeypatch.setattr(dsh_web, "_terminal_http", terminal_http)
+
+    async def scenario():
+        first = await dsh_web.create_dsh_chat_terminal(
+            SimpleNamespace(), "chat-a", _user()
+        )
+        second = await dsh_web.create_dsh_chat_terminal(
+            SimpleNamespace(), "chat-a", _user()
+        )
+        return first, second
+
+    first, second = asyncio.run(scenario())
+    assert first["wsPath"].split("lease=")[0] == second["wsPath"].split("lease=")[0]
+    assert first["lease"] != second["lease"]
+    terminal_id = dsh_web._terminal_session_id(
+        "user-a", context.chat_id, context.workspace_root
+    )
+    assert calls == [
+        ("GET", f"api/terminals/{terminal_id}", None),
+        ("GET", "files/cwd", None),
+        ("GET", f"api/terminals/{terminal_id}", None),
+        ("GET", "files/cwd", None),
+    ]
 
 
 def test_embedded_model_metadata_is_ready_before_directory_rpc(monkeypatch):
@@ -267,11 +753,18 @@ def test_embedded_model_metadata_is_ready_before_directory_rpc(monkeypatch):
     monkeypatch.setattr(dsh_web, "_load_authorized_model", lambda *_args: model)
 
     metadata = dsh_web._embedded_model_metadata(request, _user(), _model_context())
+    cache_key = metadata.pop("cache_key")
+    cache_revision = metadata.pop("cache_revision")
 
     provider = dsh_web.managed_dsh_provider_name("flash-alias")
     icon_url = "/api/v1/models/model/profile/image?id=flash-alias"
     assert metadata == {
-        "identity": {"provider": provider, "model": "flash-alias"},
+        "identity": {
+            "provider": provider,
+            "model": "flash-alias",
+            "name": "Claude Sonnet",
+            "groupLabel": "Models",
+        },
         "description": "Fast coding model",
         "icon_url": icon_url,
         "icon_urls": {
@@ -293,10 +786,14 @@ def test_embedded_model_metadata_is_ready_before_directory_rpc(monkeypatch):
         model_description=metadata["description"],
         model_icon_urls=metadata["icon_urls"],
         model_icon_by_id=metadata["icon_by_id"],
+        model_directory_cache_key=cache_key,
+        model_directory_revision=cache_revision,
     )
     assert "window.__DSH_MODEL_IDENTITY__" in html
     assert 'window.__DSH_MODEL_DESCRIPTION__ = "Fast coding model"' in html
     assert "window.__DSH_MODEL_ICON_URLS__" in html
+    assert "window.__DSH_MODEL_DIRECTORY_CACHE_KEY__" in html
+    assert "window.__DSH_MODEL_DIRECTORY_REVISION__" in html
     assert "wanghEmbeddedFetch" in html
     assert "body?.result?.value?.accepted !== true" in html
     assert "wangh:dsh:prompt-accepted" in html
@@ -340,6 +837,58 @@ def test_initial_model_selection_uses_managed_route_and_remembers_user_effort(
         "reasoningEffort": "max",
     }
     assert selected == observed[0][1]
+
+
+def test_initial_model_selection_uses_exact_catalog_default_without_user_choice(
+    monkeypatch,
+):
+    model = {
+        "id": "flash-alias",
+        "urlIdx": 1,
+        "api_type": "responses",
+        "catalogProvider": "deepseek-official",
+        "catalogModelId": "deepseek-v4-flash",
+    }
+    request = _request({"flash-alias": model})
+    context = _model_context()
+    observed = []
+    remembered = []
+    user = SimpleNamespace(
+        id="user-a",
+        settings={"wangh": {"reasoning_efforts": {}}},
+    )
+
+    async def target_rpc(_target, method, payload, *, rpc_id):
+        observed.append((method, payload, rpc_id))
+        if method == "session.models":
+            return _llm_models_response()["result"]["value"]
+        return {"selected": payload}
+
+    monkeypatch.setattr(dsh_web, "_load_authorized_model", lambda *_args: model)
+    monkeypatch.setattr(dsh_web, "_target_rpc", target_rpc)
+    monkeypatch.setattr(dsh_web.Users, "get_user_by_id", lambda _user_id: user)
+    monkeypatch.setattr(
+        dsh_web,
+        "_remember_reasoning_effort",
+        lambda _user, model_id, effort: remembered.append((model_id, effort)),
+    )
+
+    selected = asyncio.run(
+        dsh_web._select_initial_context_model(SimpleNamespace(), request, user, context)
+    )
+
+    assert [item[0] for item in observed] == [
+        "session.models",
+        "session.selectModel",
+    ]
+    assert observed[1][1] == {
+        "sessionId": "dsh-a",
+        "provider": dsh_web.managed_dsh_provider_name("flash-alias"),
+        "model": "flash-alias",
+        "reasoningEffort": "high",
+    }
+    assert selected == observed[1][1]
+    assert remembered == [("flash-alias", "high")]
 
 
 def test_session_create_selects_chat_model_before_returning_success(monkeypatch):
@@ -1186,6 +1735,12 @@ def test_selection_persists_only_the_model_route(monkeypatch):
         return object()
 
     monkeypatch.setattr(dsh_web.Agents, "set_session_model", save)
+    remembered = []
+    monkeypatch.setattr(
+        dsh_web,
+        "_remember_reasoning_effort",
+        lambda _user, model_id, effort: remembered.append((model_id, effort)),
+    )
     response = {
         "type": "server-response",
         "rpcId": "select-1",
@@ -1213,6 +1768,32 @@ def test_selection_persists_only_the_model_route(monkeypatch):
         "protocol": "openai-completions",
     }
     assert json.loads(body)["result"]["value"]["selected"]["model"] == "flash-alias"
+    assert remembered == [("flash-alias", "adapter-owned-v9")]
+
+
+def test_reasoning_effort_write_refreshes_the_request_user(monkeypatch):
+    user = SimpleNamespace(
+        id="user-a",
+        settings={"appearance": {"theme": "dark"}},
+    )
+    stored = SimpleNamespace(
+        settings={
+            "appearance": {"theme": "dark"},
+            "wangh": {"reasoning_efforts": {"managed-gpt": "high"}},
+        }
+    )
+    monkeypatch.setattr(dsh_web.Users, "get_user_by_id", lambda _user_id: user)
+    monkeypatch.setattr(
+        dsh_web.Users,
+        "update_wangh_reasoning_effort_by_id",
+        lambda _user_id, _model_id, _effort: stored,
+    )
+
+    preferences = dsh_web._remember_reasoning_effort(user, "managed-gpt", "high")
+
+    assert preferences == {"managed-gpt": "high"}
+    assert dsh_web._reasoning_effort_preferences(user) == {"managed-gpt": "high"}
+    assert user.settings["appearance"] == {"theme": "dark"}
 
 
 def test_rejected_dsh_selection_is_not_persisted(monkeypatch):

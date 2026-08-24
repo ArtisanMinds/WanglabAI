@@ -2,9 +2,13 @@
   - navigation "Session hierarchy":
     - 'button "Using ONE run_code program: run" [disabled]'
   - img
-  - text: Create
+  - text: Work
   - button "Session log":
     - text: Session log
+    - img
+  - button "Open workspace panel":
+    - img
+  - button "Open terminal":
     - img
   - tablist:
     - tab "Chat" [selected]
@@ -12,14 +16,16 @@
 - text: "Using ONE run_code program: run bash `echo CODE_ROUND_OK`, then read the file missing.txt catching its error in the program. Return an object with both outcomes. Then reply DONE and stop. {{clock}}"
 - button "Copy":
   - img
-- button "Context injection @wanglab-ai/wangh-system-prompt":
+- button "Runtime environment WangH":
   - img
   - img
-  - text: Context injection @wanglab-ai/wangh-system-prompt
-- 'button "Think The user wants me to write a single `run_code` program that:"':
+  - text: Runtime environment WangH
+- button "Think The user wants me to write a single run_code program that:":
   - img
   - img
-  - text: "Think The user wants me to write a single `run_code` program that:"
+  - text: Think The user wants me to write a single
+  - code: run_code
+  - text: "program that:"
 - button "Code Run bash echo and catch missing file read":
   - img
   - img
@@ -35,10 +41,6 @@
   - text: Think The program ran successfully. Let me now reply DONE as instructed.
 - paragraph: DONE
 - button "Copy":
-  - img
-- button "Good response":
-  - img
-- button "Bad response":
   - img
 - button "Branch into a new conversation":
   - img

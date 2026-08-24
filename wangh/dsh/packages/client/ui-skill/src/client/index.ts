@@ -139,7 +139,7 @@ export function apply(ctx: ClientContext): void {
       // Superseded keystroke: the shared fetch stays warm, this caller yields.
       if (signal.aborted) return []
       return skills
-        .filter(skill => skill.name.startsWith(query))
+        .filter(skill => skill.enabled && skill.userInvocable && skill.name.startsWith(query))
         .map(skill => ({
           name: skill.name,
           // The user-only marker rides the description (the menu's only
@@ -153,7 +153,9 @@ export function apply(ctx: ClientContext): void {
       fetchCatalog(session.sessionId).catch(() => {})
     },
     lexicon(session) {
-      return fetches.get(session.sessionId)?.settled?.map(skill => skill.name)
+      return fetches.get(session.sessionId)?.settled
+        ?.filter(skill => skill.enabled && skill.userInvocable)
+        .map(skill => skill.name)
     },
     subscribeLexicon(session, listener) {
       const key = session.sessionId
@@ -180,6 +182,7 @@ export function apply(ctx: ClientContext): void {
   // A preset decides which skill providers an agent reads, so a switched
   // session's cached catalog belongs to the composition it no longer runs.
   ctx.remote.$on('agent-preset/selected', invalidate)
+  ctx.remote.$on('skills/selected', sessionId => invalidate(sessionId as SessionId))
   ctx.on('connection/reset', clearAll)
   ctx.effect(() => {
     const unregister = inputTriggers.registerSource(source)

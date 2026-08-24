@@ -29,7 +29,7 @@ Approval policy: ask. Operations that require approval may ask through the confi
 ##### Never-policy contribution
 
 ```markdown
-Approval prompts are disabled in this session: actions that require approval are rejected automatically — do not request sandbox escalation (do not set `sandbox_permissions`).
+WangH approvals: disabled for this session. Operations that require approval are rejected automatically; use only the capabilities currently available.
 ```
 
 #### Token effect

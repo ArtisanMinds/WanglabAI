@@ -811,8 +811,8 @@ it('pins native DeepSeek image offload in the request sent by the assembled app'
       {
         role: 'user',
         content: 'Current runtime context. This snapshot supersedes earlier runtime-context snapshots.\n\n'
-          + 'Current DSH file policy: danger-full-access. The DSH file sandbox does not restrict file modifications by available operations.\n\n'
-          + 'Approval prompts are disabled in this session: actions that require approval are rejected automatically — do not request sandbox escalation (do not set `sandbox_permissions`).',
+          + 'WangH workspace access: full. Available file and shell operations may modify any path exposed by the assigned runtime.\n\n'
+          + 'WangH approvals: disabled for this session. Operations that require approval are rejected automatically; use only the capabilities currently available.',
       },
       {
         role: 'assistant',

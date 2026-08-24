@@ -6,10 +6,6 @@ export type WanglabProject = {
 	name: string;
 	slug: string;
 	description?: string | null;
-	type: string;
-	root_path?: string | null;
-	default_profile?: string | null;
-	terminal_context_id?: string | null;
 	quota_bytes: number;
 	meta: Record<string, unknown>;
 	archived: boolean;
@@ -21,10 +17,6 @@ export type WanglabProject = {
 export type WanglabProjectForm = {
 	name: string;
 	description?: string;
-	type?: string;
-	root_path?: string;
-	default_profile?: string;
-	terminal_context_id?: string;
 	quota_bytes?: number;
 	meta?: Record<string, unknown>;
 };

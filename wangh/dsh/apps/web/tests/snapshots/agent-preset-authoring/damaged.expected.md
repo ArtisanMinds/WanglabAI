@@ -18,27 +18,27 @@
     - img
     - text: 关闭
   - heading "Agent 预设" [level=2]
-  - paragraph: 预设即一个会话的 Agent 所运行的插件组装 —— 它的工具、提示词与能力。复制一份既有预设，即可改成自己的。
+  - paragraph: 选择新对话的工作方式。Minimal 保留日常工作所需的文件、Shell、联网检索与 Skills；Work 增加计划、委派和工作流。自定义预设仅供管理员进行高级配置。
   - heading "内置" [level=3]
   - list:
     - listitem:
-      - 'button "当前使用: 创造" [disabled] [pressed]':
-        - text: 创造 内置 当前使用 完整的WangH Agent工作区，支持编码、文件、 Shell、检索、计划与工作流。
+      - 'button "当前使用: Work" [disabled] [pressed]':
+        - text: Work 内置 当前使用 完整的WangH Agent工作区，支持编码、文件、 Shell、检索、计划与工作流。
         - code: standard
-      - 'button "查看: 创造"':
+      - 'button "查看: Work"':
         - img
         - text: 查看
-      - 'button "复制: 创造"':
+      - 'button "复制: Work"':
         - img
         - text: 复制
     - listitem:
-      - 'button "设为默认: 极简"':
-        - text: 极简 内置 专注编码，提供持久 Shell 与文件编辑。
+      - 'button "设为默认: Minimal"':
+        - text: Minimal 内置 轻量但完整的 WangH Agent 工作区，保留文件、Shell、联网检索与按需 Skills，不启用计划、委派和工作流编排。
         - code: minimal
-      - 'button "查看: 极简"':
+      - 'button "查看: Minimal"':
         - img
         - text: 查看
-      - 'button "复制: 极简"':
+      - 'button "复制: Minimal"':
         - img
         - text: 复制
   - heading "自定义" [level=3]

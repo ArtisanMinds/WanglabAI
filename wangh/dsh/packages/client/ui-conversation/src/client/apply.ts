@@ -1,8 +1,9 @@
 /** Registers the conversation components, shared store, and service callbacks. */
 import type { Context } from '@deepseek-ai/cordis'
+import type { ConnectionHandle } from '@deepseek-ai/dsh-api-remotes/client'
 import { resolveSlotLabel, type BoundActions } from '@deepseek-ai/dsh-client-ui-slots'
 import {
-  resolveWorkspacePath, type ISessions, type SessionId,
+  createSnapshotStore, resolveWorkspacePath, type ISessions, type SessionId,
 } from '@deepseek-ai/dsh-client-runtime/client'
 // Type-only: the ctx.settingsScope Context merge. Cross-plugin collaboration
 // goes through the service, never a value import (client bundle purity gate).
@@ -28,7 +29,7 @@ import { InputBar } from './skeleton/InputBar.tsx'
 import { EnterBehaviorRow } from './settings/EnterBehaviorRow.tsx'
 import type { EnterBehaviorRowInjected } from './settings/EnterBehaviorRow.tsx'
 import { ChatView } from './chat/ChatView.tsx'
-import { StatsLine } from './chat/StatsLine.tsx'
+import { StatsLine, type BillingSummary } from './chat/StatsLine.tsx'
 import { ApprovalPanel } from './skeleton/ApprovalPanel.tsx'
 import { todoDockEntry } from './skeleton/TodoPanel.tsx'
 import { queueDockEntry } from './queue/QueueDock.tsx'
@@ -37,6 +38,8 @@ import { ConversationSession, ConversationSessionHeader } from './skeleton/Conve
 import { DetailsPanel } from './skeleton/DetailsPanel.tsx'
 import { TerminalDock } from './skeleton/TerminalDock.tsx'
 import { WorkspaceUtility } from './skeleton/WorkspaceUtility.tsx'
+import { WorkspaceScopeControl } from './skeleton/WorkspaceScopeControl.tsx'
+import { SkillControl } from './skeleton/SkillControl.tsx'
 import { en, NS, zh, type ConversationKey } from './locales.ts'
 import { registerConversationNodes } from './conversation-nodes/register.ts'
 import { registerChatNodeRenderers } from './chat/register-node-renderers.ts'
@@ -121,7 +124,11 @@ function hostWindow(): WanghHostWindow | null {
 }
 
 function workspaceBindingFromHost(host: WanghHostWindow | null): WorkspaceBindingState | null {
-  const value = host?.__WANGH_WORKSPACE__
+  return workspaceBindingFromValue(host?.__WANGH_WORKSPACE__)
+}
+
+/** Parse the host binding returned by both the bootstrap document and a live rebind. */
+function workspaceBindingFromValue(value: unknown): WorkspaceBindingState | null {
   if (typeof value !== 'object' || value === null) return null
   const candidate = value as Partial<WorkspaceBindingState>
   if (typeof candidate.root !== 'string' || !Array.isArray(candidate.projects)) return null
@@ -138,13 +145,22 @@ function workspaceBindingFromHost(host: WanghHostWindow | null): WorkspaceBindin
       : {}),
     locked: candidate.locked === true,
     projects,
+    ...(typeof candidate.chatId === 'string' && candidate.chatId.trim() !== ''
+      ? { chatId: candidate.chatId }
+      : {}),
+    ...(typeof candidate.sessionId === 'string' && candidate.sessionId.trim() !== ''
+      ? { sessionId: candidate.sessionId }
+      : {}),
+    ...(typeof candidate.chatPath === 'string' && candidate.chatPath.trim() !== ''
+      ? { chatPath: candidate.chatPath }
+      : {}),
   }
 }
 
 function hostBasePath(host: WanghHostWindow | null): string {
   const value = host?.__DSH_BASE_PATH__
   if (typeof value !== 'string' || value === '') {
-    throw new Error('WanglabHarness host route is unavailable')
+    throw new Error('WangH host route is unavailable')
   }
   return value.replace(/\/$/, '')
 }
@@ -169,6 +185,24 @@ function terminalLease(value: unknown): TerminalLease | null {
     : null
 }
 
+function billingSummary(value: unknown): BillingSummary {
+  if (typeof value !== 'object' || value === null) throw new Error('Invalid billing response')
+  const candidate = value as Record<string, unknown>
+  if (candidate.state === 'empty' || candidate.state === 'pending') return { state: candidate.state }
+  if (candidate.state !== 'settled'
+    || typeof candidate.turnCost !== 'string'
+    || typeof candidate.conversationCost !== 'string'
+    || candidate.currency !== 'CNY') {
+    throw new Error('Invalid billing response')
+  }
+  return {
+    state: 'settled',
+    turnCost: candidate.turnCost,
+    conversationCost: candidate.conversationCost,
+    currency: 'CNY',
+  }
+}
+
 /** Mounts the conversation plugin.
  * @param ctx - Client root context.
  */
@@ -177,8 +211,10 @@ export function apply(ctx: Context): void {
   const workspaces = ctx.workspaces
   const layout = ctx.layout
   const slots = ctx.slots
+  const skills = (ctx.get('connection') as ConnectionHandle).api.skills
   const host = hostWindow()
   const workspaceBinding = workspaceBindingFromHost(host)
+  const workspaceBindingStore = createSnapshotStore<WorkspaceBindingState | null>(workspaceBinding)
   let materializedWorkspaceBasePath: string | undefined
   let materializedWorkspaceRequest: Promise<void> | undefined
   const activeTerminalClosePaths = new Set<string>()
@@ -212,12 +248,12 @@ export function apply(ctx: Context): void {
     return lease
   }
   const connectTerminal = (path: string): WebSocket => {
-    if (host === null) throw new Error('WanglabHarness host route is unavailable')
+    if (host === null) throw new Error('WangH host route is unavailable')
     const url = new URL(path, host.location.href)
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
     return new WebSocket(url.href)
   }
-  const bindWorkspace = async (projectId: number | null): Promise<void> => {
+  const bindWorkspace = async (projectId: number | null): Promise<WorkspaceBindingState> => {
     const response = await fetch(`${hostBasePath(host)}/_wangh/workspace`, {
       method: 'PUT',
       credentials: 'same-origin',
@@ -225,21 +261,27 @@ export function apply(ctx: Context): void {
       body: JSON.stringify({ projectId }),
     })
     if (!response.ok) throw await responseError(response, 'Workspace request failed')
-    // The host returns `reload: false` when the requested project is already
-    // bound.  Avoid tearing down the DSH iframe in that no-op case; reload is
-    // only needed after a real session/workspace rebind.
-    let shouldReload = true
-    try {
-      const payload = await response.json() as unknown
-      if (typeof payload === 'object' && payload !== null
-        && (payload as { reload?: unknown }).reload === false) {
-        shouldReload = false
-      }
-    } catch {
-      // Older hosts may return an empty success body. Keep their historical
-      // behavior and reload unless the explicit false flag was received.
+    const next = workspaceBindingFromValue(await response.json() as unknown)
+    if (next === null) throw new Error('Invalid workspace response')
+    const nextSessionId = next.sessionId as SessionId | undefined
+    if (nextSessionId !== undefined && sessions.list.getSnapshot().current !== nextSessionId) {
+      await sessions.create({ sessionId: nextSessionId, cwd: next.root })
+      sessions.open(nextSessionId)
     }
-    if (shouldReload) host?.location.reload()
+    // A project switch opens a blank session whose immutable cwd is the new
+    // scope. The resident document and model directory stay mounted.
+    workspaceBindingStore.set(next)
+    if (host !== null) host.__WANGH_WORKSPACE__ = next
+    return next
+  }
+  const loadBilling = async (signal: AbortSignal): Promise<BillingSummary> => {
+    const response = await fetch(`${hostBasePath(host)}/_wangh/billing`, {
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json' },
+      signal,
+    })
+    if (!response.ok) throw await responseError(response, 'Billing request failed')
+    return billingSummary(await response.json() as unknown)
   }
   const materializeWorkspace = (): Promise<void> => {
     const basePath = hostBasePath(host)
@@ -443,6 +485,41 @@ export function apply(ctx: Context): void {
     }),
   }, WorkspaceUtility)
 
+  // File scope is chosen where it matters: beside the blank composer, before
+  // the first prompt. The folder button remains a pure right-drawer action.
+  slots.register({
+    name: 'conversation.input.left',
+    id: 'workspace-scope',
+    order: -20,
+    locale: NS,
+    inject: () => ({
+      hooks: { workspaceBinding: workspaceBindingStore },
+      bindWorkspace,
+    }),
+  }, WorkspaceScopeControl)
+
+  // Installed Skills are an explicit per-session capability choice. The
+  // Host owns validation, durability, and execution enforcement; this entry
+  // only projects that catalog while the session is still blank.
+  slots.register({
+    name: 'conversation.input.left',
+    id: 'skills',
+    order: -10,
+    locale: NS,
+    inject: (sessionId: SessionId) => ({
+      listSkills: async (signal: AbortSignal) => {
+        const { result } = await skills.list({ sessionId }, signal)
+        if (!result.ok) throw new Error(`skill.list failed: ${result.error.code}: ${result.error.message}`)
+        return result.value.skills
+      },
+      selectSkills: async (selected: readonly string[]) => {
+        const { result } = await skills.select({ sessionId, skills: selected })
+        if (!result.ok) throw new Error(`skill.select failed: ${result.error.code}: ${result.error.message}`)
+        return result.value.skills
+      },
+    }),
+  }, SkillControl)
+
   // The default composer body: its own single slot inside the composer
   // chain's fallback. Public machine surface arrives via the
   // provide channel above; the keyboard command face and the stop/retry
@@ -625,7 +702,13 @@ export function apply(ctx: Context): void {
   }, ChatView)
 
   // Session stats stick with the composer (composer.dock = stats-line family).
-  slots.register({ name: 'conversation.composer.dock', id: 'stats', order: 0, locale: NS }, StatsLine)
+  slots.register({
+    name: 'conversation.composer.dock',
+    id: 'stats',
+    order: 0,
+    locale: NS,
+    inject: () => ({ loadBilling }),
+  }, StatsLine)
 
   // Class-plugin mount (packages/AGENTS.md service form): the service
   // registers itself as `conversation` and lives on its own child fiber.
@@ -650,7 +733,7 @@ export function apply(ctx: Context): void {
     inject: (): DetailsInjected => ({
       closeDetails: () => { layout.closeDetails() },
       workspaces,
-      workspaceBinding,
+      hooks: { workspaceBinding: workspaceBindingStore },
       bindWorkspace,
     }),
   }, DetailsPanel)

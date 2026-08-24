@@ -3,7 +3,6 @@ import { type Writable, writable } from 'svelte/store';
 import type { ModelConfig } from '$lib/apis';
 import type { Banner } from '$lib/types';
 import type { Socket } from 'socket.io-client';
-import type { WanglabProject } from '$lib/apis/projects';
 
 import emojiShortCodes from '$lib/emoji-shortcodes.json';
 
@@ -53,9 +52,6 @@ export const tags = writable([]);
 export const folders = writable([]);
 
 export const selectedFolder = writable(null);
-/** Project context applied to newly created conversations. */
-export const selectedProject: Writable<WanglabProject | null> = writable(null);
-
 type FolderChatListItem = {
 	id: string;
 	[key: string]: unknown;

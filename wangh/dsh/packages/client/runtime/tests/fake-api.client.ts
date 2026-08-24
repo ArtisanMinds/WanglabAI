@@ -234,6 +234,8 @@ export class FakeApiClient implements IApiClient {
   // skill lists without casts.
   onSkillList: (payload: unknown) => Promise<RpcResponse<{ skills: SkillEntry[] }>>
     = () => Promise.resolve(ok({ skills: [] }))
+  onSkillSelect: (payload: unknown) => Promise<RpcResponse<{ skills: readonly string[] }>>
+    = payload => Promise.resolve(ok({ skills: (payload as { skills: readonly string[] }).skills }))
 
 
   readonly agentPresets: IApiClient['agentPresets'] = {
@@ -254,6 +256,7 @@ export class FakeApiClient implements IApiClient {
 
   readonly skills: IApiClient['skills'] = {
     list: (payload: unknown) => this.record('skill.list', payload, this.onSkillList(payload)),
+    select: (payload: unknown) => this.record('skill.select', payload, this.onSkillSelect(payload)),
   }
 
   readonly goals: IApiClient['goals'] = {

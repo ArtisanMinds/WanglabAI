@@ -2,7 +2,7 @@
 // Mounted on 'conversation.composer.dock' so it sticks with the composer in the
 // active conversation scrollport (see ConversationRoot data-conversation-scroll).
 
-import { Fragment, memo, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ConversationSnapshot, UseProjection } from '@deepseek-ai/dsh-client-runtime/client'
 import type { SnapshotSelectorHook } from '@deepseek-ai/dsh-client-ui-slots'
@@ -156,11 +156,49 @@ export function contextOccupancy(
 export interface StatsLineProps {
   useSession: SnapshotSelectorHook<ConversationSnapshot>
   useProjection: UseProjection
+  /** Optional Host-owned settled billing projection for embedded WangH sessions. */
+  loadBilling?: ((signal: AbortSignal) => Promise<BillingSummary>) | undefined
   /** The owning dock's locale seat. */
   t: ComposerBarProps['t']
 }
 
-export const StatsLine = memo(function StatsLine({ useSession, useProjection, t }: StatsLineProps) {
+export type BillingSummary =
+  | { readonly state: 'empty' | 'pending' }
+  | {
+    readonly state: 'settled'
+    readonly turnCost: string
+    readonly conversationCost: string
+    readonly currency: 'CNY'
+  }
+
+/** Compact an authoritative decimal without turning a small non-zero charge into zero. */
+export function formatCost(raw: string): string | null {
+  const value = Number(raw)
+  if (!Number.isFinite(value) || value < 0) return null
+  if (value === 0) return '0.00'
+  if (value < 0.000001) return value.toExponential(2)
+  return new Intl.NumberFormat(undefined, {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: value < 0.01 ? 6 : 4,
+  }).format(value)
+}
+
+/**
+ * Delay between retries while the Host settles a billing record.  Billing is
+ * eventually consistent, so a fixed one-second poll multiplied by every open
+ * conversation creates needless traffic.  The delay grows exponentially and
+ * is capped to keep a still-pending row responsive.
+ * @param attempt - zero-based retry number after the first request.
+ */
+export function billingRetryDelay(attempt: number): number {
+  const retry = Math.max(0, Math.floor(Number.isFinite(attempt) ? attempt : 0))
+  return Math.min(15_000, 1_000 * 2 ** Math.min(retry, 4))
+}
+
+/** Maximum number of billing fetches for one settled step window. */
+export const MAX_BILLING_ATTEMPTS = 8
+
+export const StatsLine = memo(function StatsLine({ useSession, useProjection, loadBilling, t }: StatsLineProps) {
   const settledNodes = useSession(s => s.chat.legacy.nodes)
   const usage = useProjection('tokenUsage')
   // Every figure rides the durable sessionStats projection, so paging and
@@ -169,6 +207,35 @@ export const StatsLine = memo(function StatsLine({ useSession, useProjection, t 
   // while no projection value is served.
   const projected = useProjection('sessionStats')
   const stats = useMemo(() => projected ?? deriveStats(settledNodes), [projected, settledNodes])
+  const [billing, setBilling] = useState<BillingSummary | undefined>()
+  useEffect(() => {
+    if (loadBilling === undefined || stats.steps === 0) {
+      setBilling(undefined)
+      return
+    }
+    const abort = new AbortController()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let attempts = 0
+    const refresh = async (): Promise<void> => {
+      try {
+        const next = await loadBilling(abort.signal)
+        if (abort.signal.aborted) return
+        setBilling(next)
+        attempts += 1
+        if (next.state === 'pending' && attempts < MAX_BILLING_ATTEMPTS) {
+          timer = setTimeout(() => { void refresh() }, billingRetryDelay(attempts - 1))
+        }
+      } catch (error: unknown) {
+        if (!abort.signal.aborted) console.error('Could not load WangH billing summary', error)
+      }
+    }
+    setBilling(undefined)
+    void refresh()
+    return () => {
+      abort.abort()
+      if (timer !== undefined) clearTimeout(timer)
+    }
+  }, [loadBilling, stats.steps])
   // Pipe-separated groups (figma stats strip); a group with no data drops out whole.
   const groups: string[] = []
   if (stats.steps > 0) {
@@ -204,6 +271,15 @@ export const StatsLine = memo(function StatsLine({ useSession, useProjection, t 
       input: formatTokens(billedInputTokens(usage)),
       output: formatTokens(usage.outputTokens),
     }))
+  }
+  if (billing?.state === 'pending') {
+    groups.push(t('stats.billingPending'))
+  } else if (billing?.state === 'settled') {
+    const turn = formatCost(billing.turnCost)
+    const conversation = formatCost(billing.conversationCost)
+    if (turn !== null && conversation !== null) {
+      groups.push(t('stats.billing', { turn, conversation }))
+    }
   }
   const line = groups.join(' | ')
   // The row elides with ellipsis when overlong; a delayed hover tooltip carries

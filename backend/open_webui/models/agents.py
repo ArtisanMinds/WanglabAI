@@ -2,6 +2,7 @@ import copy
 import time
 import uuid
 from contextlib import nullcontext
+from decimal import Decimal, InvalidOperation
 from typing import Any, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -32,6 +33,9 @@ from open_webui.utils.response import USAGE_COST_KEYS
 ACTIVE_RUN_STATUSES = ("queued", "leased", "running", "cancelling")
 TERMINAL_RUN_STATUSES = ("completed", "failed", "cancelled")
 
+_BILLING_PRICE_KEYS = ("total_price", "total_cost", "cost")
+_TITLE_BILLING_GRACE_MS = 45_000
+
 
 class AgentLeaseLost(RuntimeError):
     pass
@@ -54,6 +58,31 @@ class AgentRunConflict(RuntimeError):
 
 def _now_ms() -> int:
     return int(time.time() * 1000)
+
+
+def _settled_usage_price(cost: object) -> Optional[Decimal]:
+    """Return one authoritative charge from a usage receipt, without alias sums."""
+
+    if not isinstance(cost, dict):
+        return None
+    for key in _BILLING_PRICE_KEYS:
+        value = cost.get(key)
+        if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+            continue
+        try:
+            price = Decimal(str(value))
+        except (InvalidOperation, ValueError):
+            continue
+        if price.is_finite() and price >= 0:
+            return price
+    return None
+
+
+def _decimal_text(value: Decimal) -> str:
+    rendered = format(value, "f")
+    if "." not in rendered:
+        return rendered
+    return rendered.rstrip("0").rstrip(".") or "0"
 
 
 def _db_context(db: Optional[Session]):
@@ -521,11 +550,7 @@ class AgentsTable:
     def _project_context(project: Optional[Project]) -> dict:
         if project is None:
             return {}
-        return {
-            "project_id": int(project.id),
-            "default_profile": project.default_profile,
-            "terminal_context_id": project.terminal_context_id,
-        }
+        return {"project_id": int(project.id)}
 
     def get_or_create_workspace(
         self,
@@ -1011,6 +1036,37 @@ class AgentsTable:
             )
             return AgentSessionModel.model_validate(item) if item else None
 
+    def get_draft_session_by_route_id(
+        self,
+        route_id: str,
+        user_id: str,
+        db: Optional[Session] = None,
+    ) -> Optional[AgentSessionModel]:
+        """Resolve the one unmaterialized session owned by a browser draft route.
+
+        Workspace changes rotate the native DSH session id because its cwd is
+        immutable.  The route id remains stable so the OpenWebUI URL and local
+        draft state do not change while the browser opens the replacement
+        session in place.
+        """
+
+        with _db_context(db) as session:
+            item = (
+                session.query(AgentSession)
+                .filter(
+                    AgentSession.user_id == user_id,
+                    AgentSession.chat_id.is_(None),
+                    or_(
+                        AgentSession.harness_session_id == route_id,
+                        AgentSession.context_state["draft_route_id"].as_string()
+                        == route_id,
+                    ),
+                )
+                .order_by(AgentSession.updated_at.desc())
+                .first()
+            )
+            return AgentSessionModel.model_validate(item) if item else None
+
     def bind_draft_session_to_chat(
         self,
         harness_session_id: str,
@@ -1055,6 +1111,11 @@ class AgentsTable:
                 raise ValueError("WanglabAI chat session is already bound")
             item.chat_id = chat_id
             item.project_id = project_id
+            state = copy.deepcopy(item.context_state or {})
+            state.pop("draft_route_id", None)
+            if state != (item.context_state or {}):
+                item.context_state = state
+                item.context_version += 1
             item.updated_at = _now_ms()
             session.commit()
             session.refresh(item)
@@ -1066,6 +1127,8 @@ class AgentsTable:
         *,
         user_id: str,
         project_id: Optional[int],
+        draft_route_id: str,
+        next_harness_session_id: str,
         db: Optional[Session] = None,
     ) -> Optional[AgentSessionModel]:
         """Bind an unmaterialized browser draft to an owned project.
@@ -1096,6 +1159,7 @@ class AgentsTable:
                 raise ValueError("WanglabAI project is archived")
             item.project_id = project_id
             state = copy.deepcopy(item.context_state or {})
+            state["draft_route_id"] = draft_route_id
             if project is None:
                 state.pop("project", None)
             else:
@@ -1103,6 +1167,8 @@ class AgentsTable:
             if state != (item.context_state or {}):
                 item.context_state = state
                 item.context_version += 1
+            item.harness_session_id = next_harness_session_id
+            item.current_run_id = None
             item.updated_at = _now_ms()
             session.commit()
             session.refresh(item)
@@ -1155,6 +1221,87 @@ class AgentsTable:
             session.commit()
             return True
 
+    def rollback_draft_admission(
+        self,
+        run_id: str,
+        *,
+        user_id: str,
+        chat_id: str,
+        db: Optional[Session] = None,
+    ) -> bool:
+        """Remove one unqueued first prompt and restore its browser-only draft."""
+
+        if not str(chat_id).startswith("draft-"):
+            return False
+        # Imported locally to preserve the existing model dependency direction.
+        from open_webui.models.chat_messages import ChatMessage
+        from open_webui.models.chats import Chat
+
+        with _db_context(db) as session:
+            _begin_sqlite_write(session)
+            run = (
+                session.query(AgentRun)
+                .filter(AgentRun.id == run_id, AgentRun.user_id == user_id)
+                .with_for_update()
+                .first()
+            )
+            if (
+                run is None
+                or run.chat_id != chat_id
+                or run.status != "queued"
+            ):
+                return False
+            item = (
+                session.query(AgentSession)
+                .filter(
+                    AgentSession.id == run.session_id,
+                    AgentSession.user_id == user_id,
+                    AgentSession.chat_id == chat_id,
+                )
+                .with_for_update()
+                .first()
+            )
+            if item is None:
+                return False
+            other_run = (
+                session.query(AgentRun.id)
+                .filter(AgentRun.session_id == item.id, AgentRun.id != run.id)
+                .first()
+            )
+            if other_run is not None:
+                return False
+
+            session.query(AgentUsage).filter(AgentUsage.run_id == run.id).delete(
+                synchronize_session=False
+            )
+            session.query(AgentJob).filter(AgentJob.run_id == run.id).delete(
+                synchronize_session=False
+            )
+            session.query(AgentEvent).filter(AgentEvent.run_id == run.id).delete(
+                synchronize_session=False
+            )
+            session.query(AgentProjection).filter(
+                AgentProjection.session_id == item.id
+            ).delete(synchronize_session=False)
+            session.delete(run)
+            item.chat_id = None
+            item.current_run_id = None
+            item.status = "idle"
+            state = copy.deepcopy(item.context_state or {})
+            state["draft_route_id"] = chat_id
+            item.context_state = state
+            item.context_version += 1
+            item.updated_at = _now_ms()
+            session.query(ChatMessage).filter(ChatMessage.chat_id == chat_id).delete(
+                synchronize_session=False
+            )
+            session.query(Chat).filter(
+                Chat.id == chat_id,
+                Chat.user_id == user_id,
+            ).delete(synchronize_session=False)
+            session.commit()
+            return True
+
     def delete_expired_draft_sessions(
         self,
         *,
@@ -1164,7 +1311,7 @@ class AgentsTable:
     ) -> int:
         """Reap browser-only DSH drafts that were never materialized.
 
-        Only the browser-minted ``draft-`` namespace is eligible.  API
+        Only the browser-minted ``draft-`` route namespace is eligible. API
         sessions with a null chat binding are intentionally left untouched.
         Active runs are skipped rather than force-removed; a valid prompt
         materializes before a run can be queued.
@@ -1175,7 +1322,12 @@ class AgentsTable:
                 session.query(AgentSession)
                 .filter(
                     AgentSession.chat_id.is_(None),
-                    AgentSession.harness_session_id.like("draft-%"),
+                    or_(
+                        AgentSession.harness_session_id.like("draft-%"),
+                        AgentSession.context_state["draft_route_id"]
+                        .as_string()
+                        .like("draft-%"),
+                    ),
                     AgentSession.updated_at < int(before_ms),
                 )
                 .order_by(AgentSession.updated_at.asc())
@@ -3105,6 +3257,104 @@ class AgentsTable:
                     if isinstance(value, (int, float)) and not isinstance(value, bool):
                         totals[key] = totals.get(key, 0) + value
             return totals
+
+    def billing_summary(
+        self,
+        session_id: str,
+        user_id: str,
+        db: Optional[Session] = None,
+    ) -> dict:
+        """Return settled latest-turn and conversation charges for one session.
+
+        Monetary aliases in a receipt describe the same charge, so each row
+        contributes at most one value.  Missing or explicitly pending receipts
+        remain pending instead of being estimated from tokens or reported as
+        zero.  Title generation belongs to the conversation bill but not the
+        user-visible turn bill.
+        """
+
+        with _db_context(db) as session:
+            runs = (
+                session.query(AgentRun)
+                .filter(
+                    AgentRun.session_id == session_id,
+                    AgentRun.user_id == user_id,
+                )
+                .order_by(AgentRun.created_at.asc(), AgentRun.id.asc())
+                .all()
+            )
+            if not runs:
+                return {"state": "empty"}
+
+            latest = runs[-1]
+            run_ids = [run.id for run in runs]
+            rows = (
+                session.query(AgentUsage)
+                .filter(AgentUsage.run_id.in_(run_ids))
+                .order_by(AgentUsage.created_at.asc(), AgentUsage.id.asc())
+                .all()
+            )
+            if latest.status in ACTIVE_RUN_STATUSES:
+                return {"state": "pending", "turn": int(latest.current_turn)}
+            if not rows:
+                return {"state": "empty", "turn": int(latest.current_turn)}
+
+            def total_for(items: list[AgentUsage]) -> Optional[Decimal]:
+                total = Decimal(0)
+                for item in items:
+                    provider_usage = (
+                        item.provider_usage
+                        if isinstance(item.provider_usage, dict)
+                        else {}
+                    )
+                    cost = item.cost if isinstance(item.cost, dict) else {}
+                    if (
+                        provider_usage.get("new_api_billing_pending") is True
+                        or cost.get("new_api_billing_pending") is True
+                    ):
+                        return None
+                    price = _settled_usage_price(cost)
+                    if price is None:
+                        return None
+                    total += price
+                return total
+
+            latest_rows = [item for item in rows if item.run_id == latest.id]
+            title_rows = [
+                item
+                for item in latest_rows
+                if isinstance(item.provider_usage, dict)
+                and item.provider_usage.get("wanglab_request_purpose")
+                == "session-title"
+            ]
+            title_row_ids = {item.id for item in title_rows}
+            turn_rows = [
+                item
+                for item in latest_rows
+                if item.id not in title_row_ids
+            ]
+            if not turn_rows:
+                return {"state": "pending", "turn": int(latest.current_turn)}
+            expects_title = (
+                isinstance(latest.config, dict)
+                and latest.config.get("expects_session_title") is True
+            )
+            title_deadline = int(latest.finished_at or latest.updated_at or 0) + (
+                _TITLE_BILLING_GRACE_MS
+            )
+            if expects_title and not title_rows and _now_ms() < title_deadline:
+                return {"state": "pending", "turn": int(latest.current_turn)}
+            turn_cost = total_for(turn_rows)
+            conversation_cost = total_for(rows)
+            if turn_cost is None or conversation_cost is None:
+                return {"state": "pending", "turn": int(latest.current_turn)}
+            return {
+                "state": "settled",
+                "turn": int(latest.current_turn),
+                "turnCost": _decimal_text(turn_cost),
+                "conversationCost": _decimal_text(conversation_cost),
+                "currency": "CNY",
+            }
 
     def start_job(
         self,

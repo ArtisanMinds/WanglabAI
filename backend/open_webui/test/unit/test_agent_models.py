@@ -1,5 +1,6 @@
 import os
 from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 import pytest
 
@@ -22,6 +23,9 @@ from open_webui.models.agents import (
     Agents,
 )
 from open_webui.models.chats import Chat
+from open_webui.models.chats import Chats
+from open_webui.models.chat_messages import ChatMessage
+from open_webui.models.users import User, Users
 
 AGENT_TABLES = (
     AgentWorkspace.__table__,
@@ -490,6 +494,54 @@ def test_unmaterialized_dsh_drafts_are_reaped_but_api_sessions_are_preserved():
         assert session.get(AgentSession, api_session.id) is not None
 
 
+def test_draft_workspace_rotation_keeps_route_lookup_and_cleanup():
+    engine = _database()
+    route_id = "draft-" + "c" * 32
+    with Session(engine, expire_on_commit=False) as session:
+        workspace = Agents.get_or_create_workspace(
+            workspace_id="workspace-rotation",
+            user_id="user-rotation",
+            terminal_id=None,
+            policy_id="default",
+            quota_bytes=1024,
+            cpu_limit="4",
+            memory_limit="4294967296",
+            db=session,
+        )
+        draft = Agents.get_or_create_session(
+            user_id="user-rotation",
+            chat_id=None,
+            harness_session_id=route_id,
+            model_id="model",
+            protocol="openai-completions",
+            workspace_id=workspace.id,
+            db=session,
+        )
+
+        rotated = Agents.bind_draft_session_to_project(
+            draft.harness_session_id,
+            user_id="user-rotation",
+            project_id=None,
+            draft_route_id=route_id,
+            next_harness_session_id="workspace-session",
+            db=session,
+        )
+
+        assert rotated is not None
+        assert rotated.harness_session_id == "workspace-session"
+        assert rotated.context_state["draft_route_id"] == route_id
+        found = Agents.get_draft_session_by_route_id(
+            route_id, "user-rotation", db=session
+        )
+        assert found is not None and found.id == draft.id
+        row = session.get(AgentSession, draft.id)
+        assert row is not None
+        row.updated_at = 1
+        session.commit()
+        assert Agents.delete_expired_draft_sessions(before_ms=2, db=session) == 1
+        assert session.get(AgentSession, draft.id) is None
+
+
 def test_draft_session_compensation_is_tenant_scoped_and_only_unbound():
     engine = _database()
     with Session(engine, expire_on_commit=False) as session:
@@ -529,6 +581,186 @@ def test_draft_session_compensation_is_tenant_scoped_and_only_unbound():
             is True
         )
         assert session.get(AgentSession, draft.id) is None
+
+
+def test_failed_first_prompt_admission_restores_draft_and_removes_chat():
+    engine = _database()
+    ChatMessage.__table__.create(engine)
+    route_id = "draft-" + "e" * 32
+    with Session(engine, expire_on_commit=False) as session:
+        workspace = Agents.get_or_create_workspace(
+            workspace_id="workspace-admission",
+            user_id="user-admission",
+            terminal_id=None,
+            policy_id="default",
+            quota_bytes=1024,
+            cpu_limit="4",
+            memory_limit="4294967296",
+            db=session,
+        )
+        draft = Agents.get_or_create_session(
+            user_id="user-admission",
+            chat_id=None,
+            harness_session_id=route_id,
+            model_id="model",
+            protocol="openai-completions",
+            workspace_id=workspace.id,
+            db=session,
+        )
+        session.add(_chat(route_id, "user-admission"))
+        session.commit()
+        bound = Agents.bind_draft_session_to_chat(
+            route_id,
+            chat_id=route_id,
+            user_id="user-admission",
+            db=session,
+        )
+        run, created = Agents.create_run(
+            session_id=bound.id,
+            user_id="user-admission",
+            chat_id=route_id,
+            message_id="message-admission",
+            model_id="model",
+            protocol="openai-completions",
+            request_payload="encrypted",
+            db=session,
+        )
+        assert created is True
+
+        assert Agents.rollback_draft_admission(
+            run.id,
+            user_id="user-admission",
+            chat_id=route_id,
+            db=session,
+        ) is True
+
+        restored = session.get(AgentSession, draft.id)
+        assert restored is not None
+        assert restored.chat_id is None
+        assert restored.current_run_id is None
+        assert restored.context_state["draft_route_id"] == route_id
+        assert session.get(AgentRun, run.id) is None
+        assert session.get(Chat, route_id) is None
+
+
+def test_reasoning_preferences_preserve_other_models_and_user_settings(monkeypatch):
+    monkeypatch.setattr(
+        "open_webui.internal.db.DATABASE_ENABLE_SESSION_SHARING", True
+    )
+    engine = _database()
+    User.__table__.create(engine)
+    with Session(engine, expire_on_commit=False) as session:
+        session.add(
+            User(
+                id="user-effort",
+                email="effort@example.invalid",
+                role="user",
+                name="Effort User",
+                profile_image_url="/user.png",
+                settings={"appearance": {"theme": "dark"}},
+                last_active_at=1,
+                updated_at=1,
+                created_at=1,
+            )
+        )
+        session.commit()
+
+        Users.update_wangh_reasoning_effort_by_id(
+            "user-effort", "model-a", "high", db=session
+        )
+        Users.update_wangh_reasoning_effort_by_id(
+            "user-effort", "model-b", "low", db=session
+        )
+        updated = Users.update_wangh_reasoning_effort_by_id(
+            "user-effort", "model-a", None, db=session
+        )
+
+        assert updated is not None
+        assert updated.settings.model_dump()["appearance"] == {"theme": "dark"}
+        assert updated.settings.model_dump()["wangh"]["reasoning_efforts"] == {
+            "model-b": "low"
+        }
+
+
+def test_concurrent_reasoning_preferences_do_not_drop_other_models(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        "open_webui.internal.db.DATABASE_ENABLE_SESSION_SHARING", True
+    )
+    engine = _concurrent_database(tmp_path / "user-reasoning.db")
+    User.__table__.create(engine)
+    with Session(engine, expire_on_commit=False) as session:
+        session.add(
+            User(
+                id="user-effort",
+                email="effort@example.invalid",
+                role="user",
+                name="Effort User",
+                profile_image_url="/user.png",
+                settings={"appearance": {"theme": "dark"}},
+                last_active_at=1,
+                updated_at=1,
+                created_at=1,
+            )
+        )
+        session.commit()
+
+    barrier = Barrier(2)
+
+    def update(preference: tuple[str, str]) -> None:
+        barrier.wait()
+        with Session(engine, expire_on_commit=False) as session:
+            Users.update_wangh_reasoning_effort_by_id(
+                "user-effort", preference[0], preference[1], db=session
+            )
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        list(executor.map(update, [("model-a", "high"), ("model-b", "low")]))
+
+    with Session(engine, expire_on_commit=False) as session:
+        stored = session.get(User, "user-effort")
+        assert stored.settings["appearance"] == {"theme": "dark"}
+        assert stored.settings["wangh"]["reasoning_efforts"] == {
+            "model-a": "high",
+            "model-b": "low",
+        }
+
+
+def test_automatic_title_updates_only_an_unchanged_placeholder(monkeypatch):
+    monkeypatch.setattr(
+        "open_webui.internal.db.DATABASE_ENABLE_SESSION_SHARING", True
+    )
+    engine = _database()
+    with Session(engine, expire_on_commit=False) as session:
+        placeholder = _chat("chat-placeholder", "user-title")
+        placeholder.title = "New Chat"
+        placeholder.chat = {"title": "New Chat", "keep": "value"}
+        renamed = _chat("chat-renamed", "user-title")
+        renamed.title = "My own title"
+        renamed.chat = {"title": "My own title", "keep": "value"}
+        session.add_all([placeholder, renamed])
+        session.commit()
+
+        updated = Chats.update_chat_title_if_current_in(
+            "chat-placeholder",
+            "Generated title",
+            {"New Chat"},
+            db=session,
+        )
+        refused = Chats.update_chat_title_if_current_in(
+            "chat-renamed",
+            "Late generated title",
+            {"New Chat"},
+            db=session,
+        )
+
+        assert updated is not None and updated.title == "Generated title"
+        assert updated.chat == {"title": "Generated title", "keep": "value"}
+        assert refused is None
+        stored = session.get(Chat, "chat-renamed")
+        assert stored.title == "My own title"
+        assert stored.chat == {"title": "My own title", "keep": "value"}
 
 
 def test_binding_forked_harness_session_makes_worker_retry_continue():
@@ -831,6 +1063,150 @@ def test_usage_totals_can_exclude_session_title_cost_from_turn_usage():
         assert all_totals["total_price"] == pytest.approx(0.0003)
         assert turn_totals["new_api_quota"] == 100
         assert turn_totals["total_price"] == pytest.approx(0.0002)
+
+
+def test_billing_summary_uses_one_settled_price_alias_per_receipt():
+    engine = _database()
+    with Session(engine, expire_on_commit=False) as session:
+        session.add(_chat("chat-a", "user-a"))
+        session.commit()
+        first = _run(
+            session,
+            user_id="user-a",
+            chat_id="chat-a",
+            message_id="msg-a",
+        )
+        Agents.record_usage(
+            run_id=first.id,
+            user_id="user-a",
+            provider="wanglab-run-a",
+            step_key="1:1",
+            idempotency_key="usage:first-main",
+            usage={"output_tokens": 5},
+            provider_usage={"wanglab_request_purpose": "chat"},
+            cost={"total_price": 0.2, "total_cost": 0.2, "cost": 0.2},
+            db=session,
+        )
+        Agents.record_usage(
+            run_id=first.id,
+            user_id="user-a",
+            provider="wanglab-run-a",
+            step_key="relay:title",
+            idempotency_key="usage:first-title",
+            usage={"output_tokens": 1},
+            provider_usage={"wanglab_request_purpose": "session-title"},
+            cost={"total_price": 0.05},
+            db=session,
+        )
+        Agents.finish_run(first.id, "completed", db=session)
+
+        second = _run(
+            session,
+            user_id="user-a",
+            chat_id="chat-a",
+            message_id="msg-b",
+        )
+        Agents.record_usage(
+            run_id=second.id,
+            user_id="user-a",
+            provider="wanglab-run-b",
+            step_key="2:1",
+            idempotency_key="usage:second-main",
+            usage={"output_tokens": 7},
+            provider_usage={"wanglab_request_purpose": "chat"},
+            cost={"total_price": 0.3, "new_api_quota": 150000},
+            db=session,
+        )
+        Agents.finish_run(second.id, "completed", db=session)
+
+        assert Agents.billing_summary(
+            second.session_id, "user-a", db=session
+        ) == {
+            "state": "settled",
+            "turn": second.current_turn,
+            "turnCost": "0.3",
+            "conversationCost": "0.55",
+            "currency": "CNY",
+        }
+
+
+def test_billing_summary_never_turns_a_pending_receipt_into_zero():
+    engine = _database()
+    with Session(engine, expire_on_commit=False) as session:
+        session.add(_chat("chat-a", "user-a"))
+        session.commit()
+        run = _run(
+            session,
+            user_id="user-a",
+            chat_id="chat-a",
+            message_id="msg-a",
+        )
+        Agents.record_usage(
+            run_id=run.id,
+            user_id="user-a",
+            provider="wanglab-run-a",
+            step_key="1:1",
+            idempotency_key="usage:pending",
+            usage={"output_tokens": 5},
+            provider_usage={"new_api_billing_pending": True},
+            cost={"new_api_billing_pending": True},
+            db=session,
+        )
+        Agents.finish_run(run.id, "completed", db=session)
+
+        assert Agents.billing_summary(run.session_id, "user-a", db=session) == {
+            "state": "pending",
+            "turn": run.current_turn,
+        }
+
+
+def test_billing_summary_waits_for_title_receipt_through_grace_window(monkeypatch):
+    engine = _database()
+    with Session(engine, expire_on_commit=False) as session:
+        session.add(_chat("chat-title-billing", "user-a"))
+        session.commit()
+        run = _run(
+            session,
+            user_id="user-a",
+            chat_id="chat-title-billing",
+            message_id="msg-title-billing",
+        )
+        stored = session.get(AgentRun, run.id)
+        stored.config = {"expects_session_title": True}
+        session.commit()
+        Agents.record_usage(
+            run_id=run.id,
+            user_id="user-a",
+            provider="wanglab-run-a",
+            step_key="1:1",
+            idempotency_key="usage:main-before-title",
+            usage={"output_tokens": 5},
+            provider_usage={"wanglab_request_purpose": "chat"},
+            cost={"total_price": 0.2},
+            db=session,
+        )
+        finished = Agents.finish_run(run.id, "completed", db=session)
+
+        monkeypatch.setattr(
+            "open_webui.models.agents._now_ms",
+            lambda: int(finished.finished_at) + 44_999,
+        )
+        assert Agents.billing_summary(run.session_id, "user-a", db=session) == {
+            "state": "pending",
+            "turn": run.current_turn,
+        }
+
+        monkeypatch.setattr(
+            "open_webui.models.agents._now_ms",
+            lambda: int(finished.finished_at) + 45_001,
+        )
+        assert Agents.billing_summary(run.session_id, "user-a", db=session) == {
+            "state": "settled",
+            "turn": run.current_turn,
+            "turnCost": "0.2",
+            "conversationCost": "0.2",
+            "currency": "CNY",
+        }
 
 
 def test_sqlite_concurrent_event_sequences_are_atomic(tmp_path):
