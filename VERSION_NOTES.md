@@ -37,8 +37,17 @@ RC.11 是 RC.10 真实浏览器验收后的标题持久化收口版本。DSH 已
 
 - 标题聚焦回归：`8 passed`；Workspace、Terminal、模型目录、reasoning、标题、
   项目与运行模型相关回归：`139 passed`
-- RC.11 不可变镜像、Image ID、七服务健康、OCI 标签和七条浏览器 E2E 将在构建、
-  隔离部署与真实模型验收后追加；生产 `3001` 与 RC.7/8/9/10 均不参与覆盖
+- RC.11 不可变镜像为 `wanglabai:0.6.0-rc.11-20260824-232429`，Image ID 为
+  `sha256:b5e2bfd9823518224b5f3078a025892bd573b468c02e488f31688cd5e7b6db4a`；
+  OCI version 为 `0.6.0-rc.11`，revision 为
+  `4e8fce5eec58b056b3795d31d72b8260dd2070c5`
+- 独立 `9891` 预览的 WebUI、四个共享 DSH Worker、PostgreSQL 与 Redis 七个服务
+  均健康；从 RC.10 仅迁移 `37` 个管理员模型及其 `74` 条当前有效授权，过滤
+  `428` 条已删除模型的孤儿授权，且 `8` 个 URL、密钥与协议槽位一一对齐
+- RC.11 最终浏览器验收为 `7 passed, 0 failed`，覆盖空白 draft、项目与模型选择器、
+  原生标题持久化、Workspace、真实 PTY、当前新闻搜索，以及 DeepSeek Chat
+  Completions、GPT/Grok Responses、Claude Messages 与 Gemini `v1beta` 的跨协议
+  `web_search`；生产 `3001` 与 RC.7/8/9/10 均未覆盖或重启
 
 ## [0.6.0-rc.10] - 2026.08.24
 
