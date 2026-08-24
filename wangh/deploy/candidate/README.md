@@ -102,19 +102,19 @@ to that namespace.
 
 ### Parallel release preview
 
-[`compose.rc9.yaml`](compose.rc9.yaml) is the current release-preview identity layer. It
+[`compose.rc10.yaml`](compose.rc10.yaml) is the current release-preview identity layer. It
 keeps the candidate service topology but moves every container, network, named
 volume, Redis/queue prefix, Terminal id, policy, and executor namespace to
-`wanglabai-rc9`. Use it with a different loopback port, CORS origin, and data
+`wanglabai-rc10`. Use it with a different loopback port, CORS origin, and data
 root so the existing candidate remains untouched:
 
 ```bash
-CANDIDATE_HOST_PORT=9888 \
-CANDIDATE_CORS_ALLOW_ORIGIN='http://127.0.0.1:9888;http://localhost:9888' \
-CANDIDATE_AGENT_DATA_DIR=/home/SATA/WanglabAI/wanglab-harness-candidate/rc9-preview \
-docker compose --project-name wanglabai-rc9 \
+CANDIDATE_HOST_PORT=9890 \
+CANDIDATE_CORS_ALLOW_ORIGIN='http://127.0.0.1:9890;http://localhost:9890' \
+CANDIDATE_AGENT_DATA_DIR=/home/SATA/WanglabAI/wanglab-harness-candidate/rc10-preview \
+docker compose --project-name wanglabai-rc10 \
   --file wangh/deploy/candidate/compose.yaml \
-  --file wangh/deploy/candidate/compose.rc9.yaml \
+  --file wangh/deploy/candidate/compose.rc10.yaml \
   --env-file wangh/deploy/candidate/.env up -d
 ```
 
@@ -138,12 +138,12 @@ production user or password. Supply `WANGH_E2E_PASSWORD` only when a stable
 candidate test password is required; otherwise the helper generates one for
 that run. Cypress videos remain under its normal local output directory.
 
-After the isolated RC.9 preview is running, select that exact target explicitly;
-the helper then requires `http://127.0.0.1:9888` and the
-`wanglabai-rc9/webui` Compose labels instead of accepting the ordinary candidate:
+After the isolated RC.10 preview is running, select that exact target explicitly;
+the helper then requires `http://127.0.0.1:9890` and the
+`wanglabai-rc10/webui` Compose labels instead of accepting the ordinary candidate:
 
 ```bash
-WANGH_E2E_TARGET=rc9 wangh/deploy/candidate/run-e2e.sh
+WANGH_E2E_TARGET=rc10 wangh/deploy/candidate/run-e2e.sh
 ```
 
 ## Restore the test dump

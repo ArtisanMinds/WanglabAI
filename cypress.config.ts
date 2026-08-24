@@ -1,6 +1,6 @@
 import { defineConfig } from 'cypress';
 
-const allowedCandidatePorts = new Set(['9876', '9888']);
+const allowedCandidatePorts = new Set(['9876', '9888', '9890']);
 const expectedCandidatePort = process.env.CYPRESS_WANGH_E2E_PORT ?? '9876';
 const candidateBaseUrl =
 	process.env.CYPRESS_BASE_URL ?? `http://127.0.0.1:${expectedCandidatePort}`;

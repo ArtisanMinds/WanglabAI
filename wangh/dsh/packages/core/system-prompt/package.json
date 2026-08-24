@@ -1,7 +1,7 @@
 {
   "name": "@wanglab-ai/wangh-system-prompt",
   "description": "System prompt assembly registry for WangH",
-  "version": "0.1.0-rc.9",
+  "version": "0.1.0-rc.10",
   "publishConfig": {
     "access": "public"
   },

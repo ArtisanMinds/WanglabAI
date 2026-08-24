@@ -1,5 +1,53 @@
 # 更新日志
 
+## [0.6.0-rc.10] - 2026.08.24
+
+RC.10 收口 RC.9 浏览器验收中暴露的共享运行时竞态和偶发搜索失败。Workspace 与
+Terminal 不再依赖模型目录初始化；Terminal 的租约、generation、锁和心跳由 Redis
+在所有 WebUI Worker 间协调；模型目录按管理员配置签名保持热缓存。标题辅助请求在
+所有 pi-ai 协议上关闭思考，provider-neutral 搜索则在同一个 25 秒截止时间内重试
+纯传输失败。本版本继续使用四个共享热 DSH Worker，并独立发布到 `9890`。
+
+### Changed
+
+- Workspace drawer 和 Terminal Dock 优先解析会话已经固定的目录，只在全新 draft
+  尚无 AgentSession 时加载一次管理员模型目录；打开文件或终端不再等待 provider
+- DSH 管理模型投影以完整配置签名为缓存身份；签名未变时不重复调用
+  `settings.describe`，管理员模型失效事件仍会精确清除所有 Worker 的缓存
+- Workspace 绑定以数据库 compare-and-swap 处理多标签页和多 WebUI Worker 并发；
+  draft 轮换后继续以稳定 `draft_route_id` 查找同一 nullable-chat Session
+- Terminal 的 created/attached lease、generation、分布式互斥和心跳全部写入带发布
+  前缀的 Redis；POST、WebSocket 和 DELETE 可落到不同 WebUI Worker
+- 标题用途不继承主对话 reasoning：OpenAI/Grok/Gemini 省略 effort，Anthropic
+  Messages 明确发送 disabled，从而把小额输出预算全部留给可见标题
+- Exa MCP 搜索只对 `fetch` 传输异常最多重试三次并指数退避；HTTP、解析错误、调用方
+  取消和超时不重试，所有尝试共享原有 25 秒总截止时间
+
+### Fixed
+
+- 修复 Workspace/Terminal 点击后被首次模型目录发现阻塞，表现为按钮无响应或延迟
+  数秒才出现模型选择的问题
+- 修复 Terminal POST 与 WebSocket 落在不同 Worker 时 lease 不可见，以及旧 socket
+  关闭时误删新 generation PTY 的竞态
+- 修复两个标签页同时选择不同 Workspace 时后写覆盖先写，以及 draft 轮换后返回
+  `404` 的问题；冲突现在稳定返回 `409 workspace-changed`
+- 修复 Claude 标题的 thinking 最小预算大于标题 token 上限，并补齐 Grok 等模型的
+  轻量标题路径
+- 修复 provider-neutral 搜索因 Exa MCP 的瞬时 `TypeError: fetch failed` 直接终止，
+  导致 Claude/GPT/Gemini/Grok 表现为各自搜索工具不兼容的问题
+
+### Verification
+
+- Backend 全量回归：`396 passed`；Workspace、Terminal、catalog、reasoning 与标题
+  聚焦回归：`120 passed`
+- DSH pi-ai adapter 与搜索 provider：`54 passed`；DSH host/client TypeScript、定向
+  Oxlint、两次完整 `doc-sync`（每次 `28 passed`）和双语配对均通过
+- OpenWebUI 前端聚焦回归：`15 passed`；production build 与 Python compileall 通过
+- 全仓 `svelte-check` 仍报告既有的 `368 errors / 6 warnings`，涉及 89 个未在 RC.10
+  修改的旧 OpenWebUI 文件；发布构建与本轮功能测试不依赖该非门禁基线
+- RC.10 不可变镜像、Image ID、七服务健康、OCI 标签及最终七条浏览器 E2E 将在
+  构建部署后追加；生产 `3001` 与 RC.7/8/9 的容器、镜像、标签和卷不参与覆盖
+
 ## [0.6.0-rc.9] - 2026.08.24
 
 RC.9 是 RC.8 真实候选验收后的收口版本。RC.8 的不可变镜像成功启动了四个共享
@@ -42,8 +90,12 @@ DSH Worker、Workspace 和 Terminal，但浏览器测试发现首条 prompt 在 
 - 在 RC.8 隔离数据副本上以诊断覆盖验证完整浏览器链路：`7 passed`，覆盖空白 draft
   不落库、首条消息单次物化、原生标题、Workspace drawer、真实 PTY、DeepSeek Chat
   Completions、GPT Responses、Claude Messages 与 Gemini `v1beta` 的 `web_search`
-- RC.9 不可变镜像、Image ID、七服务健康、OCI 标签及最终 E2E 结果将在构建部署后
-  追加；生产 `3001`、RC.7 `9876`、RC.8 标签/镜像/数据卷均不参与覆盖
+- RC.9 不可变镜像为 `wanglabai:0.6.0-rc.9-20260824-210652`，Image ID 为
+  `sha256:7395f667f336ea90966eb0d8c14fc00c7892a2ed36f9ddfb8ba9c56617a5735c`；七个
+  服务均健康，OCI version/revision 正确，生产 `3001` 和 RC.7/8 资产未变化
+- RC.9 原始镜像浏览器 E2E 为 `6 passed, 1 failed`；唯一失败是 Claude 搜索调用
+  Exa MCP 时发生瞬时 `TypeError: fetch failed`，后续四个 DSH Worker 连通性均为
+  HTTP 200；RC.10 在 provider 内的有界重试专门修复该传输失败
 
 ## [0.6.0-rc.8] - 2026.08.24
 
