@@ -145,8 +145,10 @@ describe('WangH candidate product surface', () => {
 		cy.get('#model-selector-0-button').should('not.exist');
 		cy.get('#messages-container').should('not.exist');
 		dshBody()
-			.find('button', { timeout: 30000 })
-			.filter((_, element) => /ChatGPT|Claude|DeepSeek|Gemini|GPT/i.test(element.textContent ?? ''))
+			.find(
+				'button[aria-haspopup="menu"][aria-label*="Select model"], button[aria-haspopup="menu"][aria-label*="选择模型"]',
+				{ timeout: 30000 }
+			)
 			.should('be.visible');
 	});
 
@@ -318,7 +320,7 @@ describe('WangH candidate product surface', () => {
 
 	it('keeps web_search compatible across native provider protocols', () => {
 		signInThroughBrowser();
-		const models = ['ChatGPT 5.5', 'Claude haiku 4.5', 'Gemini 3.5 flash', 'Grok 4.2'];
+		const models = ['ChatGPT 5.5', 'Claude haiku 4.5', 'Gemini 3.5 flash', 'Grok 4.5'];
 
 		models.forEach((model, index) => {
 			const sourcePrompt = '请调用 web_search 搜索今天马斯克的一条新闻，用中文简短回答并给出来源。';

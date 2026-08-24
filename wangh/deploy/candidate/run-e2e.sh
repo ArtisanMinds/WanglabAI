@@ -91,8 +91,10 @@ from decimal import Decimal
 from pathlib import Path
 
 from open_webui.internal.db import get_db_context
+from open_webui.models.access_grants import AccessGrants
 from open_webui.models.auths import Auth, Auths
 from open_webui.models.credits import Credits, SetCreditForm, SetCreditFormDetail
+from open_webui.models.models import Model
 from open_webui.models.users import User, Users
 from open_webui.utils.auth import get_password_hash
 
@@ -130,6 +132,20 @@ with get_db_context() as db:
     settings["ui"] = ui
     user.settings = settings
     db.commit()
+
+    # The disposable ordinary user must be able to exercise every active
+    # administrator-managed model. Restored grants can name user ids from the
+    # source candidate, so relying on them would silently reduce this protocol
+    # matrix to whichever models happen to be public.
+    for (model_id,) in db.query(Model.id).filter(Model.is_active.is_(True)).all():
+        AccessGrants.grant_access(
+            "model",
+            model_id,
+            "user",
+            user.id,
+            "read",
+            db=db,
+        )
 
 # The candidate account is intentionally isolated from production billing.
 # Reset it before every run so the negative-balance admission test cannot make
