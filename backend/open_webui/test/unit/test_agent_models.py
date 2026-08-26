@@ -1240,55 +1240,6 @@ def test_billing_summary_never_turns_a_pending_receipt_into_zero():
         }
 
 
-def test_billing_summary_waits_for_metadata_receipts_through_grace_window(monkeypatch):
-    engine = _database()
-    with Session(engine, expire_on_commit=False) as session:
-        session.add(_chat("chat-title-billing", "user-a"))
-        session.commit()
-        run = _run(
-            session,
-            user_id="user-a",
-            chat_id="chat-title-billing",
-            message_id="msg-title-billing",
-        )
-        stored = session.get(AgentRun, run.id)
-        stored.config = {"expects_session_title": True, "expects_chat_tags": True}
-        session.commit()
-        Agents.record_usage(
-            run_id=run.id,
-            user_id="user-a",
-            provider="wanglab-run-a",
-            step_key="1:1",
-            idempotency_key="usage:main-before-title",
-            usage={"output_tokens": 5},
-            provider_usage={"wanglab_request_purpose": "chat"},
-            cost={"total_price": 0.2},
-            db=session,
-        )
-        finished = Agents.finish_run(run.id, "completed", db=session)
-
-        monkeypatch.setattr(
-            "open_webui.models.agents._now_ms",
-            lambda: int(finished.finished_at) + 74_999,
-        )
-        assert Agents.billing_summary(run.session_id, "user-a", db=session) == {
-            "state": "pending",
-            "turn": run.current_turn,
-        }
-
-        monkeypatch.setattr(
-            "open_webui.models.agents._now_ms",
-            lambda: int(finished.finished_at) + 75_001,
-        )
-        assert Agents.billing_summary(run.session_id, "user-a", db=session) == {
-            "state": "settled",
-            "turn": run.current_turn,
-            "turnCost": "0.2",
-            "conversationCost": "0.2",
-            "currency": "CNY",
-        }
-
-
 def test_sqlite_concurrent_event_sequences_are_atomic(tmp_path):
     engine = _concurrent_database(tmp_path / "agent-events.db")
     with Session(engine, expire_on_commit=False) as session:

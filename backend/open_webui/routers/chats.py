@@ -39,12 +39,6 @@ Projects = ProjectsTable()
 router = APIRouter()
 
 
-async def _rename_dsh_title(request: Request, user, chat_id: str, title: str) -> str:
-    from open_webui.routers.dsh_web import rename_dsh_chat_title
-
-    return await rename_dsh_chat_title(request, user, chat_id, title)
-
-
 async def _verify_project_access(project_id: Optional[int], user_id: str, db: Session) -> None:
     if project_id is None:
         return
@@ -1153,13 +1147,6 @@ async def update_chat_by_id(
             isinstance(requested_title, str)
             and requested_title != str(getattr(chat, "title", ""))
         )
-        if title_changed and _is_dsh_native_chat(chat, user_id=user.id, db=db):
-            updated_chat["title"] = await _rename_dsh_title(
-                request,
-                user,
-                id,
-                requested_title,
-            )
         update_project = "project_id" in form_data.model_fields_set
         chat = Chats.update_chat_by_id(
             id,

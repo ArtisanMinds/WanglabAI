@@ -96,28 +96,6 @@ def _model_context():
     )
 
 
-@pytest.mark.parametrize(
-    ("title", "expected"),
-    [
-        ("New Chat", True),
-        ("新对话", True),
-        ("", True),
-        ("Provider title", False),
-        ("User title", False),
-    ],
-)
-def test_title_generation_uses_persisted_chat_state(title, expected):
-    assert dsh_web._chat_needs_title({"title": title}) is expected
-
-
-@pytest.mark.parametrize(
-    ("meta", "expected"),
-    [({}, True), ({"tags": []}, True), ({"tags": ["manual"]}, False)],
-)
-def test_tag_generation_uses_persisted_chat_state(meta, expected):
-    assert dsh_web._chat_needs_tags({"meta": meta}) is expected
-
-
 def test_initial_model_prefers_explicit_then_admin_default():
     authorized = {"catalog-first": {}, "admin-default": {}, "requested": {}}
     request = SimpleNamespace(
@@ -697,8 +675,8 @@ def test_prompt_enqueue_failure_invokes_exact_draft_rollback(monkeypatch):
     body = json.loads(response.body)
     assert body["result"]["error"]["code"] == "internal"
     assert admitted[0]["metadata"]["dsh_unmaterialized_draft"] is True
-    assert admitted[0]["metadata"]["dsh_title_expected"] is True
-    assert admitted[0]["metadata"]["dsh_tags_expected"] is True
+    assert "dsh_title_expected" not in admitted[0]["metadata"]
+    assert "dsh_tags_expected" not in admitted[0]["metadata"]
     assert rolled_back == [
         (
             "run-a",

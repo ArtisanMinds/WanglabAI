@@ -34,7 +34,6 @@ ACTIVE_RUN_STATUSES = ("queued", "leased", "running", "cancelling")
 TERMINAL_RUN_STATUSES = ("completed", "failed", "cancelled")
 
 _BILLING_PRICE_KEYS = ("total_price", "total_cost", "cost")
-_METADATA_BILLING_GRACE_MS = 75_000
 _METADATA_REQUEST_PURPOSES = frozenset({"session-title", "chat-tags"})
 
 
@@ -3385,27 +3384,6 @@ class AgentsTable:
                 if item.id not in metadata_row_ids
             ]
             if not turn_rows:
-                return {"state": "pending", "turn": int(latest.current_turn)}
-            config = latest.config if isinstance(latest.config, dict) else {}
-            expected_purposes = {
-                purpose
-                for purpose, expected in (
-                    ("session-title", config.get("expects_session_title") is True),
-                    ("chat-tags", config.get("expects_chat_tags") is True),
-                )
-                if expected
-            }
-            received_purposes = {
-                item.provider_usage.get("wanglab_request_purpose")
-                for item in metadata_rows
-            }
-            metadata_deadline = int(latest.finished_at or latest.updated_at or 0) + (
-                _METADATA_BILLING_GRACE_MS
-            )
-            if (
-                not expected_purposes.issubset(received_purposes)
-                and _now_ms() < metadata_deadline
-            ):
                 return {"state": "pending", "turn": int(latest.current_turn)}
             turn_cost = total_for(turn_rows)
             conversation_cost = total_for(rows)

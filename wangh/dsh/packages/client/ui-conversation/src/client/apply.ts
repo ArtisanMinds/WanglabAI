@@ -287,7 +287,12 @@ export function apply(ctx: Context): void {
     if (next === null) throw new Error('Invalid workspace response')
     const nextSessionId = next.sessionId as SessionId | undefined
     if (nextSessionId !== undefined && sessions.list.getSnapshot().current !== nextSessionId) {
-      await sessions.create({ sessionId: nextSessionId, cwd: next.root })
+      // The workspace endpoint already creates this host session. Re-pull
+      // only when its committed increment has not reached this client yet.
+      const listed = sessions.list.getSnapshot().byId[nextSessionId] !== undefined
+      if (!listed) {
+        await sessions.refresh()
+      }
       sessions.open(nextSessionId)
     }
     workspaceBindingStore.set(next)

@@ -437,8 +437,11 @@ export class SessionRuntime implements ISessions {
    * Refresh the real Session baseline, reusing an in-flight pull.
    * @returns completion of the current or newly started baseline pull.
    */
-  refresh(): Promise<void> {
-    return this.manager.refreshList()
+  async refresh(): Promise<void> {
+    await this.manager.refreshList()
+    // The manager notifier is microtask-batched. Publish the completed
+    // baseline before callers inspect `list` or open an externally-created id.
+    this.projectList()
   }
 
   /**

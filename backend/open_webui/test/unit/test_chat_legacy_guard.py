@@ -96,7 +96,7 @@ def test_update_chat_rejects_legacy_projection_for_dsh_chat():
     assert "legacy fields" in str(error.value.detail)
 
 
-def test_user_title_is_committed_to_dsh_before_openwebui(monkeypatch):
+def test_user_title_is_committed_through_openwebui(monkeypatch):
     initial = ChatModel(
         id="chat-a",
         user_id="user-a",
@@ -115,10 +115,6 @@ def test_user_title_is_committed_to_dsh_before_openwebui(monkeypatch):
     calls = []
     emitted = []
 
-    async def rename(_request, _user, chat_id, title):
-        calls.append(("dsh", chat_id, title))
-        return "Normalized title"
-
     def update(chat_id, payload, **_kwargs):
         calls.append(("openwebui", chat_id, payload["title"]))
         return saved
@@ -126,7 +122,6 @@ def test_user_title_is_committed_to_dsh_before_openwebui(monkeypatch):
     async def emit(event):
         emitted.append(event)
 
-    monkeypatch.setattr(chats, "_rename_dsh_title", rename)
     monkeypatch.setattr(
         chats.Chats, "get_chat_by_id_and_user_id", lambda *_args, **_kwargs: initial
     )
@@ -144,10 +139,7 @@ def test_user_title_is_committed_to_dsh_before_openwebui(monkeypatch):
     )
 
     assert result.title == "Normalized title"
-    assert calls == [
-        ("dsh", "chat-a", "  Raw title  "),
-        ("openwebui", "chat-a", "Normalized title"),
-    ]
+    assert calls == [("openwebui", "chat-a", "  Raw title  ")]
     assert emitted == [{"type": "chat:title", "data": "Normalized title"}]
 
 

@@ -184,7 +184,7 @@ export class TestSessions implements ISessions {
 
   /** Calls observed on the service-level face, newest last. */
   readonly calls: {
-    method: 'create' | 'open' | 'openSubagent' | 'setSubagentCatalogOpen' | 'refreshSubagents'
+    method: 'create' | 'refresh' | 'open' | 'openSubagent' | 'setSubagentCatalogOpen' | 'refreshSubagents'
       | 'clear' | 'search' | 'fork'
     args: unknown[]
   }[] = []
@@ -409,6 +409,11 @@ export class TestSessions implements ISessions {
       }, { current: false })
     }
     return id
+  }
+
+  /** Refresh is a no-op for fixtures; production pulls the host catalog. */
+  async refresh(): Promise<void> {
+    this.calls.push({ method: 'refresh', args: [] })
   }
 
   /**

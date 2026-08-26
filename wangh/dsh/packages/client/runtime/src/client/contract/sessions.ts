@@ -45,6 +45,13 @@ export interface ISessions {
    */
   create(opts?: { workspaceId?: WorkspaceId; cwd?: string; sessionId?: SessionId }): Promise<SessionId>
   /**
+   * Pull the host session catalog before adopting an externally-created
+   * session. Embedded hosts may create a session while handling a workspace
+   * bind; refreshing lets the client reuse that row instead of issuing a
+   * duplicate `session.create` RPC.
+   */
+  refresh(): Promise<void>
+  /**
    * Select a session as current.
    * @param id - session id (must exist in the list; unknown ids fail loud).
    */

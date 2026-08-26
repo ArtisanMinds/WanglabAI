@@ -84,12 +84,6 @@ _SUBAGENT_HISTORY_TIMEOUT_SECONDS = 1.0
 _SUBAGENT_ENRICHMENT_BUDGET_SECONDS = 1.25
 _SUBAGENT_HISTORY_CONCURRENCY = 4
 _DSH_COMPACTION_THRESHOLD_RATIO = 0.8
-_DSH_TITLE_RECONCILE_TIMEOUT_SECONDS = 72.0
-_DSH_TITLE_RECONCILE_POLL_SECONDS = 0.5
-_DSH_TITLE_AUTOMATIC_GRACE_SECONDS = 2.0
-_DSH_TITLE_REFRESH_TIMEOUT_SECONDS = 65.0
-_DSH_TITLE_CLEANUP_WAIT_SECONDS = 5.0
-_DSH_TITLE_CLEANUP_POLL_SECONDS = 0.05
 try:
     _HARNESS_EPOCH_CACHE_TTL_SECONDS = max(
         0.25,
@@ -99,7 +93,7 @@ except (TypeError, ValueError):
     _HARNESS_EPOCH_CACHE_TTL_SECONDS = 2.0
 _harness_epoch_cache: dict[tuple[int, str], tuple[float, dict[str, Any]]] = {}
 _harness_epoch_locks: dict[tuple[int, str], asyncio.Lock] = {}
-_dsh_metadata_tasks: dict[str, asyncio.Task] = {}
+_openwebui_title_tasks: dict[str, asyncio.Task] = {}
 _DSH_CACHE_RETENTION_VALUES = frozenset({"none", "short", "long"})
 _DSH_PROVIDER_CACHE_RETENTION_ALIASES = {
     "in_memory": "short",
@@ -213,12 +207,12 @@ async def _get_harness_http_session() -> aiohttp.ClientSession:
 
 async def close_harness_http_sessions() -> None:
     """Close pooled Agent connections during application shutdown/tests."""
-    metadata_tasks = list(_dsh_metadata_tasks.values())
-    _dsh_metadata_tasks.clear()
-    for task in metadata_tasks:
+    title_tasks = list(_openwebui_title_tasks.values())
+    _openwebui_title_tasks.clear()
+    for task in title_tasks:
         task.cancel()
-    if metadata_tasks:
-        await asyncio.gather(*metadata_tasks, return_exceptions=True)
+    if title_tasks:
+        await asyncio.gather(*title_tasks, return_exceptions=True)
     sessions = list(_harness_http_sessions.values())
     _harness_http_sessions.clear()
     for session in sessions:
@@ -841,272 +835,75 @@ def extract_harness_prompt(form_data: dict, metadata: dict) -> HarnessPrompt:
     return prompt
 
 
-def _latest_dsh_title_from_history(events: object) -> tuple[str, str] | None:
-    """Return the latest valid DSH title source and text."""
-
-    for entry in reversed(_as_list(events)):
-        event = (
-            _as_dict(entry.get("event"))
-            if isinstance(entry, dict) and isinstance(entry.get("event"), dict)
-            else entry
-        )
-        if not isinstance(event, dict) or event.get("type") != "session/title":
-            continue
-        data = _as_dict(event.get("data"))
-        source = _as_dict(data.get("source"))
-        kind = source.get("kind")
-        if kind not in {"fallback", "provider", "user"}:
-            continue
-        title = data.get("title")
-        if not isinstance(title, str) or not title.strip():
-            continue
-        return kind, title.strip()
-    return None
-
-
-async def _persist_dsh_provider_title(
-    *, chat_id: str, title: str, event_emitter=None
-) -> bool:
-    title = title.strip()
-    if not title:
-        return False
-    updated = await asyncio.to_thread(
-        Chats.update_chat_title_if_current_in,
-        chat_id,
-        title,
-        PLACEHOLDER_CHAT_TITLES,
-    )
-    if updated is None:
-        return False
-    if event_emitter:
-        try:
-            await event_emitter({"type": "chat:title", "data": title})
-        except Exception:
-            log.debug("Could not broadcast title for chat %s", chat_id, exc_info=True)
-    log.info("Persisted DSH provider title for chat %s", chat_id)
-    return True
-
-
-async def _project_dsh_title(
+async def _run_openwebui_title_task(
+    request: Request,
+    user,
     *,
-    client,
-    task_key: str,
     chat_id: str,
-    session_id: str,
+    model_id: str,
+    fallback_messages: list[dict],
     event_emitter=None,
 ) -> None:
-    deadline = time.monotonic() + _DSH_TITLE_RECONCILE_TIMEOUT_SECONDS
-    refresh_after = time.monotonic() + _DSH_TITLE_AUTOMATIC_GRACE_SECONDS
-    refresh_attempted = False
-    while time.monotonic() < deadline:
-        try:
-            value = await client.rpc(
-                "session.history",
-                {
-                    "sessionId": session_id,
-                    "maxMessages": _HISTORY_PAGE_SIZE,
-                },
-                rpc_id=f"wangh-title-reconcile:{task_key}:{time.time_ns()}",
-                attempts=1,
-            )
-        except (HarnessRuntimeError, asyncio.TimeoutError):
-            value = {}
-        history_events = _as_list(_as_dict(value).get("events"))
-        latest_title = _latest_dsh_title_from_history(history_events)
-        if latest_title is not None and latest_title[0] == "provider":
-            await _persist_dsh_provider_title(
-                chat_id=chat_id,
-                title=latest_title[1],
-                event_emitter=event_emitter,
-            )
-            return
-        if latest_title is not None and latest_title[0] == "user":
-            return
-
-        now = time.monotonic()
-        if not refresh_attempted and now >= refresh_after:
-            refresh_attempted = True
-            timeout = min(
-                _DSH_TITLE_REFRESH_TIMEOUT_SECONDS,
-                max(0.0, deadline - now),
-            )
-            if timeout > 0:
-                try:
-                    await asyncio.wait_for(
-                        client.rpc(
-                            "session.refreshTitle",
-                            {"sessionId": session_id},
-                            rpc_id=f"wangh-title-refresh:{task_key}:{time.time_ns()}",
-                            attempts=1,
-                        ),
-                        timeout=timeout,
-                    )
-                except (HarnessRuntimeError, asyncio.TimeoutError) as error:
-                    log.info(
-                        "DSH title refresh did not complete for chat %s: %s",
-                        chat_id,
-                        error,
-                    )
-            continue
-
-        sleep_for = _DSH_TITLE_RECONCILE_POLL_SECONDS
-        if not refresh_attempted:
-            sleep_for = min(sleep_for, max(0.0, refresh_after - now))
-        if sleep_for > 0:
-            await asyncio.sleep(sleep_for)
-
-
-async def _generate_dsh_tags(
-    *,
-    client,
-    task_key: str,
-    chat_id: str,
-    session_id: str,
-    user_id: str,
-    event_emitter=None,
-) -> None:
+    """Generate one sidebar title through OpenWebUI's provider task path."""
     try:
-        value = await client.rpc(
-            "session.generateTags",
-            {"sessionId": session_id},
-            rpc_id=f"wangh-tags:{task_key}:{time.time_ns()}",
-            attempts=1,
+        title = await asyncio.to_thread(Chats.get_chat_title_by_id, chat_id)
+        if title not in PLACEHOLDER_CHAT_TITLES:
+            return
+        messages = await asyncio.to_thread(Chats.get_messages_map_by_chat_id, chat_id)
+        if isinstance(messages, dict) and messages:
+            source_messages = [
+                value for value in messages.values() if isinstance(value, dict)
+            ]
+        else:
+            source_messages = fallback_messages
+        if not source_messages:
+            return
+        from open_webui.routers.tasks import generate_and_persist_title
+
+        await generate_and_persist_title(
+            request,
+            user,
+            chat_id=chat_id,
+            model_id=model_id,
+            messages=source_messages,
+            event_emitter=event_emitter,
         )
-    except (HarnessRuntimeError, asyncio.TimeoutError) as error:
-        log.info("DSH tag generation did not complete for chat %s: %s", chat_id, error)
-        return
-    tags = _as_list(_as_dict(value).get("tags"))
-    if not 1 <= len(tags) <= 3 or any(
-        not isinstance(tag, str) or not tag.strip() for tag in tags
-    ):
-        return
-    tags = [tag.strip() for tag in tags]
-    updated = await asyncio.to_thread(
-        Chats.update_chat_tags_if_empty,
-        chat_id,
-        tags,
-        user_id,
-    )
-    if updated is None:
-        return
-    if event_emitter:
-        await event_emitter({"type": "chat:tags", "data": tags})
-    log.info("Persisted DSH tags for chat %s", chat_id)
-
-
-async def _reconcile_dsh_metadata(
-    *,
-    task_key: str,
-    chat_id: str,
-    session_id: str,
-    base_url: str,
-    headers: dict[str, str],
-    user_id: str,
-    title_expected: bool,
-    tags_expected: bool,
-    cleanup_relay: bool,
-    event_emitter=None,
-) -> None:
-    try:
-        async with HarnessClient(base_url, headers) as client:
-            try:
-                tasks = []
-                if title_expected:
-                    tasks.append(
-                        _project_dsh_title(
-                            client=client,
-                            task_key=task_key,
-                            chat_id=chat_id,
-                            session_id=session_id,
-                            event_emitter=event_emitter,
-                        )
-                    )
-                if tags_expected:
-                    tasks.append(
-                        _generate_dsh_tags(
-                            client=client,
-                            task_key=task_key,
-                            chat_id=chat_id,
-                            session_id=session_id,
-                            user_id=user_id,
-                            event_emitter=event_emitter,
-                        )
-                    )
-                results = await asyncio.gather(*tasks, return_exceptions=True)
-                for error in results:
-                    if isinstance(error, BaseException):
-                        log.debug(
-                            "DSH metadata reconciliation failed for chat %s: %s",
-                            chat_id,
-                            error,
-                        )
-            finally:
-                if cleanup_relay:
-                    cleanup_task = asyncio.create_task(
-                        _cleanup_deferred_title_relay(
-                            client=client,
-                            run_id=task_key,
-                            user_id=user_id,
-                        ),
-                        name=f"wangh-metadata-cleanup:{task_key}",
-                    )
-                    try:
-                        await asyncio.shield(cleanup_task)
-                    except asyncio.CancelledError:
-                        # Shutdown may cancel reconciliation, but credentials and
-                        # the run-scoped provider must still reach quiescence.
-                        await cleanup_task
-                        raise
     except asyncio.CancelledError:
         raise
-    except Exception:
-        log.debug("DSH metadata reconciliation failed for chat %s", chat_id, exc_info=True)
+    except Exception as error:
+        log.info("OpenWebUI title task failed for chat %s: %s", chat_id, error)
     finally:
-        current = asyncio.current_task()
-        if _dsh_metadata_tasks.get(task_key) is current:
-            _dsh_metadata_tasks.pop(task_key, None)
+        task = asyncio.current_task()
+        if _openwebui_title_tasks.get(chat_id) is task:
+            _openwebui_title_tasks.pop(chat_id, None)
 
 
-def _schedule_dsh_metadata_reconciliation(
+def _schedule_openwebui_title_task(
+    request: Request,
+    user,
     *,
     run: AgentRunModel,
-    base_url: str,
-    headers: dict[str, str],
-    user_id: str,
-    title_expected: bool,
-    tags_expected: bool,
-    cleanup_relay: bool,
-    event_emitter,
-) -> bool:
+    model_id: str,
+    messages: list[dict],
+    event_emitter=None,
+) -> None:
     chat_id = str(run.chat_id or "").strip()
-    session_id = str(run.harness_session_id or "").strip()
-    if (
-        not (title_expected or tags_expected)
-        or not chat_id
-        or not session_id
-        or not is_saved_chat_id(chat_id)
-    ):
-        return False
-    task_key = str(run.id)
-    prior = _dsh_metadata_tasks.get(task_key)
-    if prior is not None and not prior.done():
-        return True
-    _dsh_metadata_tasks[task_key] = asyncio.create_task(
-        _reconcile_dsh_metadata(
-            task_key=task_key,
+    if not chat_id or not is_saved_chat_id(chat_id):
+        return
+    current = _openwebui_title_tasks.get(chat_id)
+    if current is not None and not current.done():
+        return
+    _openwebui_title_tasks[chat_id] = asyncio.create_task(
+        _run_openwebui_title_task(
+            request,
+            user,
             chat_id=chat_id,
-            session_id=session_id,
-            base_url=base_url,
-            headers=dict(headers),
-            user_id=user_id,
-            title_expected=title_expected,
-            tags_expected=tags_expected,
-            cleanup_relay=cleanup_relay,
+            model_id=model_id,
+            fallback_messages=messages,
             event_emitter=event_emitter,
         ),
-        name=f"wangh-metadata:{task_key}",
+        name=f"wangh-openwebui-title:{chat_id}",
     )
-    return True
 
 
 def _catalog_provider_for_model(model: dict) -> Optional[str]:
@@ -2198,53 +1995,7 @@ async def _clear_harness_run_marker(
             return
 
 
-async def _cleanup_deferred_title_relay(
-    *, client: HarnessClient, run_id: str, user_id: str
-) -> bool:
-    """Remove a first-turn route after its asynchronous title request settles."""
-
-    # The title reader is scheduled in ``execute_harness_run``'s ``finally``
-    # block, just before the dispatcher marks the run terminal. A fast title
-    # can therefore arrive while the run still says ``running``. Wait through
-    # that short handoff so the reader remains the cleanup owner instead of
-    # racing the dispatcher's generic cleanup and leaking the per-run route.
-    deadline = time.monotonic() + _DSH_TITLE_CLEANUP_WAIT_SECONDS
-    while True:
-        run = await asyncio.to_thread(
-            Agents.get_run,
-            run_id,
-            user_id=user_id,
-        )
-        if run is None:
-            return False
-        if run.status not in ACTIVE_RUN_STATUSES:
-            if await asyncio.to_thread(
-                Agents.has_active_provider_jobs,
-                user_id,
-                run_id=run.id,
-            ):
-                return False
-            break
-        if time.monotonic() >= deadline:
-            return False
-        await asyncio.sleep(_DSH_TITLE_CLEANUP_POLL_SECONDS)
-    await _unset_harness_run_relay_resources(
-        client,
-        rpc_scope=f"agent-run:{run_id}",
-        run=run,
-    )
-    await _clear_harness_run_marker(
-        run=run,
-        user_id=user_id,
-        origin_run_id=run_id,
-    )
-    return True
-
-
 async def cleanup_harness_run_relay_resources(*, request: Request, run_id: str) -> bool:
-    metadata_task = _dsh_metadata_tasks.get(str(run_id))
-    if metadata_task is not None and not metadata_task.done():
-        return False
     run = await asyncio.to_thread(Agents.get_run, run_id)
     if run is None:
         return False
@@ -2288,10 +2039,6 @@ async def cleanup_harness_run_relay_resources(*, request: Request, run_id: str) 
             rpc_scope=f"agent-run:{run.id}",
             run=run,
         )
-    # This finalizer is also the durable fallback when a title reader finishes
-    # before the dispatcher commits the Run's terminal state. Keep the marker
-    # until resources are actually gone, then clear it exactly as the executor
-    # and title-owned cleanup paths do.
     await _clear_harness_run_marker(
         run=run,
         user_id=run.user_id,
@@ -3587,14 +3334,6 @@ class HarnessRunExecutor:
                 dedupe_key=f"harness:event:{seq}",
                 ignorable=True,
             )
-            source = _as_dict(data.get("source"))
-            title = data.get("title")
-            if source.get("kind") == "provider" and isinstance(title, str):
-                await _persist_dsh_provider_title(
-                    chat_id=str(self.run.chat_id),
-                    title=title,
-                    event_emitter=self.event_emitter,
-                )
         elif event_type.startswith("compaction/"):
             compaction_id = str(data.get("compactionId") or "")
             if event_type == "compaction/start":
@@ -4538,17 +4277,8 @@ async def execute_harness_run(
     metadata: dict,
 ) -> dict:
     form_data = _as_dict(payload.get("form_data"))
-    run_config = _as_dict(getattr(run, "config", None))
     dsh_native = metadata.get("dsh_native") is True
-    title_expected = dsh_native and (
-        metadata.get("dsh_title_expected") is True
-        or run_config.get("expects_session_title") is True
-    )
-    tags_expected = dsh_native and (
-        metadata.get("dsh_tags_expected") is True
-        or run_config.get("expects_chat_tags") is True
-    )
-    metadata_expected = title_expected or tags_expected
+    title_candidate = dsh_native and is_saved_chat_id(run.chat_id)
     connection = connection_for_run(request, user, run)
     shared_worker = await _harness_worker_for_run(run)
     if shared_worker:
@@ -4596,7 +4326,7 @@ async def execute_harness_run(
                 metadata=metadata,
                 client=client,
                 connection=connection,
-                defer_relay_cleanup=metadata_expected,
+                defer_relay_cleanup=False,
             )
             result = await executor.execute(relay_token)
             succeeded = True
@@ -4634,41 +4364,17 @@ async def execute_harness_run(
                 await emitter({"type": "chat:tasks:cancel"})
         raise
     finally:
-        reconcile_title = title_expected and (
+        if title_candidate and (
             succeeded or bool(getattr(executor, "prompt_admitted", False))
-        )
-        reconcile_tags = tags_expected and succeeded
-        if reconcile_title or reconcile_tags:
-            scheduled = _schedule_dsh_metadata_reconciliation(
+        ):
+            _schedule_openwebui_title_task(
+                request,
+                user,
                 run=run,
-                base_url=base_url,
-                headers=headers,
-                user_id=str(user.id),
-                title_expected=reconcile_title,
-                tags_expected=reconcile_tags,
-                cleanup_relay=True,
+                model_id=run.model_id,
+                messages=_as_list(form_data.get("messages")),
                 event_emitter=emitter,
             )
-            if not scheduled:
-                async with HarnessClient(base_url, headers) as cleanup_client:
-                    with suppress(Exception):
-                        await asyncio.shield(
-                            _cleanup_deferred_title_relay(
-                                client=cleanup_client,
-                                run_id=str(run.id),
-                                user_id=str(user.id),
-                            )
-                        )
-        elif metadata_expected:
-            async with HarnessClient(base_url, headers) as cleanup_client:
-                with suppress(Exception):
-                    await asyncio.shield(
-                        _cleanup_deferred_title_relay(
-                            client=cleanup_client,
-                            run_id=str(run.id),
-                            user_id=str(user.id),
-                        )
-                    )
         if emitter:
             with suppress(Exception):
                 await emitter({"type": "chat:active", "data": {"active": False}})

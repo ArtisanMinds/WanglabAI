@@ -449,6 +449,12 @@ describe('details inject API', () => {
     let b: Awaited<ReturnType<typeof bench>> | undefined
     try {
       b = await bench()
+      // The workspace endpoint creates the host session before returning and
+      // the host stream publishes it to the resident client catalog.
+      await b.runtime.sessions.add({
+        id: 'session-2',
+        summary: { cwd: '/workspace/project-2' },
+      }, { current: false })
       b.workspaceUtilityApi(ROOT).openWorkspace()
       expect(b.layoutFake.openDetails).toHaveBeenCalledTimes(1)
       expect(fetchMock).not.toHaveBeenCalled()
@@ -462,10 +468,7 @@ describe('details inject API', () => {
         '/api/v1/wanglab/dsh/chats/draft-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/_wangh/workspace',
         expect.objectContaining({ method: 'PUT', credentials: 'same-origin' }),
       )
-      expect(b.runtime.sessions.calls).toContainEqual({
-        method: 'create',
-        args: [{ sessionId: 'session-2', cwd: '/workspace/project-2' }],
-      })
+      expect(b.runtime.sessions.calls.some(call => call.method === 'create')).toBe(false)
       expect(b.runtime.sessions.calls).toContainEqual({ method: 'open', args: ['session-2'] })
       // The binding identity update lets the existing Host surface validate
       // file previews. It is not a prompt admission and cannot create a chat.

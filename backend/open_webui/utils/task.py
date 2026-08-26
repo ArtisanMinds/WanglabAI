@@ -1,5 +1,64 @@
+import json
+import re
 from datetime import datetime
 from typing import Any, Optional
+
+
+def get_task_model_id(
+    model_id: str,
+    task_model: str | None,
+    task_model_external: str | None,
+    models: dict,
+) -> str:
+    """Use the task model configured for the chat model's connection type."""
+    selected = (
+        task_model
+        if (models.get(model_id) or {}).get("connection_type") == "local"
+        else task_model_external
+    )
+    return selected if selected and selected in models else model_id
+
+
+DEFAULT_TITLE_GENERATION_PROMPT_TEMPLATE = """Generate a concise 3-5 word title for this conversation.
+Reply with one JSON object only: {\"title\": \"...\"}
+Conversation:
+{{MESSAGES:END:4}}"""
+
+
+def title_generation_template(
+    template: str, messages: list[dict] | None, user: Optional[Any] = None
+) -> str:
+    """Expand the standard OpenWebUI title prompt variables."""
+    rendered = prompt_template(template, user)
+    source = messages or []
+    rendered = re.sub(
+        r"\{\{MESSAGES:END:(\d+)\}\}",
+        lambda match: json.dumps(source[-int(match.group(1)) :], ensure_ascii=False),
+        rendered,
+        flags=re.I,
+    )
+    rendered = rendered.replace("{{MESSAGES}}", json.dumps(source, ensure_ascii=False))
+    return rendered
+
+
+def parse_generated_title(value: object) -> str | None:
+    """Extract a non-empty title from a provider response; never use prompt text."""
+    if isinstance(value, dict):
+        value = value.get("title")
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.I | re.S).strip()
+    try:
+        parsed = json.loads(text)
+    except (TypeError, ValueError):
+        return None
+    title = parsed.get("title") if isinstance(parsed, dict) else None
+    if not isinstance(title, str):
+        return None
+    title = re.sub(r"\s+", " ", title).strip()
+    return title[:160] or None
 
 
 def prompt_variables_template(template: str, variables: dict[str, str]) -> str:
@@ -22,8 +81,13 @@ def prompt_template(template: str, user: Optional[Any] = None) -> str:
                     if isinstance(birth_date, str):
                         birth_date = datetime.strptime(birth_date, "%Y-%m-%d")
                     today = datetime.now()
-                    age = today.year - birth_date.year - (
-                        (today.month, today.day) < (birth_date.month, birth_date.day)
+                    age = (
+                        today.year
+                        - birth_date.year
+                        - (
+                            (today.month, today.day)
+                            < (birth_date.month, birth_date.day)
+                        )
                     )
                 except (TypeError, ValueError):
                     pass

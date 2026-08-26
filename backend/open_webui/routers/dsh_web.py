@@ -50,7 +50,7 @@ from open_webui.utils.harness_pool import (
     select_harness_worker,
 )
 from open_webui.models.agents import ACTIVE_RUN_STATUSES, AgentRunConflict, Agents
-from open_webui.models.chats import PLACEHOLDER_CHAT_TITLES, ChatForm, Chats
+from open_webui.models.chats import ChatForm, Chats
 from open_webui.models.models import Models
 from open_webui.models.projects import ProjectForm, ProjectsTable
 from open_webui.models.users import Users
@@ -718,18 +718,6 @@ def _chat_value(chat: object, key: str, default=None):
     if isinstance(chat, dict):
         return chat.get(key, default)
     return getattr(chat, key, default)
-
-
-def _chat_needs_title(chat: object) -> bool:
-    return (
-        str(_chat_value(chat, "title", "") or "").strip()
-        in PLACEHOLDER_CHAT_TITLES
-    )
-
-
-def _chat_needs_tags(chat: object) -> bool:
-    meta = _chat_value(chat, "meta", {})
-    return not isinstance(meta, dict) or not meta.get("tags")
 
 
 def _chat_model_id(chat: object) -> str:
@@ -3315,8 +3303,6 @@ async def _handoff_scoped_prompt(
         _is_dsh_draft_id(context.chat_id)
         and _session_value(context.session, "chat_id") is None
     )
-    title_expected = _chat_needs_title(context.chat)
-    tags_expected = _chat_needs_tags(context.chat)
     try:
         model_id, model = _model_for_chat(request, user, context)
         # Native DSH prompts bypass the legacy OpenWebUI credit dependency.
@@ -3365,8 +3351,6 @@ async def _handoff_scoped_prompt(
             "project_id": _session_value(context.session, "project_id"),
             "dsh_native": True,
             "dsh_unmaterialized_draft": was_draft,
-            "dsh_title_expected": title_expected,
-            "dsh_tags_expected": tags_expected,
             "api_request": False,
         }
         form_data = {

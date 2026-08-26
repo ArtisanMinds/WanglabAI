@@ -4,19 +4,19 @@
 
 RC.13 把 WanglabHarness 收敛为单一 Work 工作流，并修正标题、工作区、能力选择与模型
 切换之间长期交叉的状态所有权。OpenWebUI 继续负责账号、管理员模型目录、Chat 记录和
-侧栏；DSH 负责原生对话、模型协议、reasoning、工具循环与标题生成；用户 executor
+侧栏和标题生成；DSH 负责原生对话、模型协议、reasoning 与工具循环；用户 executor
 只承载按需文件和 PTY，不因登录、打开对话或切换模型而创建或重启。
 
 ### Product Contract
 
-- DSH 原生 `SessionTitleService` 是唯一自动标题生成器；`source.kind=fallback` 只用于
-  DSH 的即时临时显示，只有 `source.kind=provider` 可写入 OpenWebUI `chat.title`
+- OpenWebUI 原生 `/api/v1/tasks/title/completions` 是唯一自动标题生成入口，直接使用管理员
+  配置的任务模型、标题模板和对应 provider adapter，不再读取或回写 DSH 标题元数据
 - OpenWebUI `chat.title` 是数据库、浏览器标题和左侧列表的持久真值；正式标题写入后
   使用标准 `chat:title` 事件刷新现有列表，不由前端轮询、复制首句或猜测历史元数据
 - 自动标题只可原子替换 `New Chat`、`New Conversation`、`新对话` 或空标题；用户手工
   改名优先，任何迟到的 provider 标题都不能覆盖
-- 手工改名先调用 DSH `session.rename` 写入 `source.kind=user`，再提交 OpenWebUI；自动
-  生成失败只通过 DSH 原生 `session.refreshTitle` 补偿，不在前端重组消息或另调标题模型
+- 手工改名和自动标题都只写 OpenWebUI；生成失败不复制用户首句、不调用 DSH
+  `session.refreshTitle`，也不增加第二条兜底链路
 - 产品只保留一个 Work composition；历史 `minimal` 会话迁移到 `standard`，用户直接
   选择真实安装的 Skills；Files 与 Terminal 使用右上角和底部工具栏的直接图标入口
 - 新对话默认不绑定项目，使用用户隔离的 general 工作目录；用户可以在首条消息前
@@ -26,10 +26,8 @@ RC.13 把 WanglabHarness 收敛为单一 Work 工作流，并修正标题、工�
 
 ### Fixed
 
-- 删除前端 750 ms 标题轮询、首句复制、prompt-prefix 判定和相关兜底；修复 DSH 对话
-  因 drawing 分支提前返回而收不到 `chat:title`、侧栏不刷新的问题
-- 标题恢复器直接读取 DSH `session.history` 的标准 `session/title` 事件，在原始异步
-  标题晚于主回复时仍可持久化；临时 fallback 和用户标题不会被错误写回
+- 删除前端 750 ms 标题轮询、首句复制、prompt-prefix 判定、DSH history 投影和相关
+  兜底；OpenWebUI 标题完成后通过标准 `chat:title` 事件刷新侧栏
 - 工作区选择改为真实项目列表、搜索与创建；未选项目不再创建每对话私有目录，也不把
   通用目录计作项目占用，右侧 Files 和底部 Terminal 读取同一绑定结果
 - 删除重复的 Workspace scope 控件和 Minimal/Work 双重配置；Agent 空闲时 Skills 可
@@ -127,9 +125,8 @@ DSH Worker；用户执行资源继续按需进入同一个 executor，不为每�
 - 修复用户 executor 轮换后 Files 仍命中旧路由和 `aiohttp` DNS 缓存、持续等待五分钟
   才恢复的问题；只对目录列表、父目录探测和文件读取清除精确缓存并重试一次，
   `mkdir` 等非幂等写操作不会在结果不明时重放，也不会回退到共享 DSH Worker
-- 修复首次提示的异步标题请求与主请求并发、上游短暂失败后对话长期停留在默认标题的
-  问题；新增 DSH 原生 `session.refreshTitle`，自动标题等待两秒后最多补偿一次，继续
-  使用当前模型和 DSH `SessionTitleService`，并在发现用户手动标题时立即停止
+- 标题生成恢复为 OpenWebUI 原生任务路由，读取持久化的 task model、开关和 prompt；
+  仅原子替换占位标题，用户手工标题不会被迟到的自动结果覆盖
 
 ### Verification
 

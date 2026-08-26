@@ -944,11 +944,6 @@ def prepare_agent_run(
             "agent_preset": agent_preset,
             "harness_worker_url": harness_worker_url,
             "harness_session": harness_session,
-            # The first native browser prompt starts DSH's asynchronous title
-            # provider. Billing keeps that run pending briefly so its later
-            # receipt is included in the conversation total.
-            "expects_session_title": metadata.get("dsh_title_expected") is True,
-            "expects_chat_tags": metadata.get("dsh_tags_expected") is True,
         },
     )
     if created:
