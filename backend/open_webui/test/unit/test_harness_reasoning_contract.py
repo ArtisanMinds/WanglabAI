@@ -363,72 +363,12 @@ async def test_native_provider_setup_uses_exact_user_effort_without_catalog_rpc(
 
 
 @pytest.mark.asyncio
-async def test_runtime_title_accepts_only_a_rephrased_provider_title(monkeypatch):
-    updates = []
-    emitted = []
-    executor = object.__new__(harness_runtime.HarnessRunExecutor)
-    executor.run = SimpleNamespace(id="run-a", chat_id="chat-a")
-    executor._title_prompt_candidates = ("今天的马斯克新闻",)
-
-    async def emit(event):
-        emitted.append(event)
-
-    executor.event_emitter = emit
-    monkeypatch.setattr(
-        harness_runtime.Chats,
-        "update_chat_title_if_current_in",
-        lambda chat_id, title, _current_titles: (
-            updates.append((chat_id, title)) or object()
-        ),
-    )
-
-    await executor._title({"title": "临时标题", "source": {"kind": "fallback"}})
-    await executor._title({"title": "今天的马斯克新闻", "source": {"kind": "provider"}})
-    await executor._title(
-        {"title": "马斯克今日动态汇总", "source": {"kind": "provider"}}
-    )
-
-    assert updates == [("chat-a", "马斯克今日动态汇总")]
-    assert emitted == [{"type": "chat:title", "data": "马斯克今日动态汇总"}]
-
-
-@pytest.mark.asyncio
-async def test_runtime_title_does_not_emit_when_conditional_write_loses(monkeypatch):
-    updates = []
-    emitted = []
-    executor = object.__new__(harness_runtime.HarnessRunExecutor)
-    executor.run = SimpleNamespace(id="run-a", chat_id="chat-a")
-    executor._title_prompt_candidates = ("今天的马斯克新闻",)
-
-    async def emit(event):
-        emitted.append(event)
-
-    executor.event_emitter = emit
-
-    def reject_title(chat_id, title, _current_titles):
-        updates.append((chat_id, title))
-        return None
-
-    monkeypatch.setattr(
-        harness_runtime.Chats,
-        "update_chat_title_if_current_in",
-        reject_title,
-    )
-
-    await executor._title(
-        {"title": "马斯克今日动态汇总", "source": {"kind": "provider"}}
-    )
-
-    assert updates == [("chat-a", "马斯克今日动态汇总")]
-    assert emitted == []
-
-
-@pytest.mark.asyncio
-async def test_failed_native_turn_still_schedules_provider_title_reconciliation(
+async def test_failed_native_turn_reconciles_title_only_after_prompt_admission(
     monkeypatch,
 ):
     scheduled = []
     executor_options = []
+    prompt_admitted = False
 
     class Client:
         async def __aenter__(self):
@@ -440,6 +380,7 @@ async def test_failed_native_turn_still_schedules_provider_title_reconciliation(
     class Executor:
         def __init__(self, **kwargs):
             executor_options.append(kwargs)
+            self.prompt_admitted = prompt_admitted
 
         async def execute(self, _relay_token):
             raise harness_runtime.HarnessRuntimeError("provider unavailable")
@@ -469,7 +410,7 @@ async def test_failed_native_turn_still_schedules_provider_title_reconciliation(
     )
     monkeypatch.setattr(
         harness_runtime,
-        "_schedule_dsh_title_reconciliation",
+        "_schedule_dsh_metadata_reconciliation",
         lambda **kwargs: scheduled.append(kwargs) or True,
     )
 
@@ -486,20 +427,101 @@ async def test_failed_native_turn_still_schedules_provider_title_reconciliation(
                     "messages": [{"role": "user", "content": "搜索今日的马斯克新闻"}]
                 }
             },
-            metadata={"dsh_native": True, "dsh_title_expected": True},
+            metadata={
+                "dsh_native": True,
+                "dsh_title_expected": True,
+                "dsh_tags_expected": True,
+            },
+        )
+
+    assert scheduled == []
+    assert executor_options[0]["defer_relay_cleanup"] is True
+
+    prompt_admitted = True
+    with pytest.raises(
+        harness_runtime.HarnessRuntimeError, match="provider unavailable"
+    ):
+        await harness_runtime.execute_harness_run(
+            request=request,
+            run=run,
+            user=SimpleNamespace(id="user-a"),
+            model={"id": "grok"},
+            payload={
+                "form_data": {
+                    "messages": [{"role": "user", "content": "搜索今日的马斯克新闻"}]
+                }
+            },
+            metadata={
+                "dsh_native": True,
+                "dsh_title_expected": True,
+                "dsh_tags_expected": True,
+            },
         )
 
     assert len(scheduled) == 1
-    assert executor_options[0]["defer_relay_cleanup"] is True
-    assert scheduled[0]["run"] is run
-    assert scheduled[0]["base_url"] == "http://dsh-worker"
-    assert scheduled[0]["candidates"] == ("搜索今日的马斯克新闻",)
-    assert scheduled[0]["cleanup_relay"] is True
+    assert scheduled[0]["title_expected"] is True
+    assert scheduled[0]["tags_expected"] is False
+
+
+@pytest.mark.asyncio
+async def test_provider_title_event_updates_openwebui_immediately(monkeypatch):
+    stored = []
+    appended = []
+    emitted = []
+    executor = object.__new__(harness_runtime.HarnessRunExecutor)
+    executor.seen_dsh_seqs = set()
+    executor.last_dsh_seq = -1
+    executor.dsh_event_provenance = {}
+    executor.latest_turn = None
+    executor.target_turn = None
+    executor.prompt_rpc_id = "prompt-a"
+    executor.run = SimpleNamespace(chat_id="chat-a")
+
+    async def append_event(event_type, data, **kwargs):
+        appended.append((event_type, data, kwargs))
+
+    async def emit(event):
+        emitted.append(event)
+
+    executor._append_event = append_event
+    executor.event_emitter = emit
+    monkeypatch.setattr(
+        harness_runtime.Chats,
+        "update_chat_title_if_current_in",
+        lambda chat_id, title, placeholders: stored.append(
+            (chat_id, title, placeholders)
+        )
+        or object(),
+    )
+
+    await executor._session_event(
+        {
+            "type": "session/title",
+            "seq": 14,
+            "data": {
+                "title": "Inspect candidate runtime briefly",
+                "source": {"kind": "provider"},
+            },
+        }
+    )
+
+    assert appended[0][0] == "session.title"
+    assert stored == [
+        (
+            "chat-a",
+            "Inspect candidate runtime briefly",
+            harness_runtime.PLACEHOLDER_CHAT_TITLES,
+        )
+    ]
+    assert emitted == [
+        {"type": "chat:title", "data": "Inspect candidate runtime briefly"}
+    ]
 
 
 @pytest.mark.asyncio
 async def test_title_reconciliation_cleans_relay_after_provider_title(monkeypatch):
     lifecycle = []
+    emitted = []
 
     class Client:
         async def __aenter__(self):
@@ -513,6 +535,15 @@ async def test_title_reconciliation_cleans_relay_after_provider_title(monkeypatc
             lifecycle.append("history")
             return {
                 "events": [
+                    {
+                        "event": {
+                            "type": "session/title",
+                            "data": {
+                                "title": "更早的自动标题",
+                                "source": {"kind": "provider"},
+                            },
+                        }
+                    },
                     {
                         "event": {
                             "type": "session/title",
@@ -533,6 +564,9 @@ async def test_title_reconciliation_cleans_relay_after_provider_title(monkeypatc
         lifecycle.append(("title", chat_id, title))
         return object()
 
+    async def emit(event):
+        emitted.append(event)
+
     monkeypatch.setattr(harness_runtime, "HarnessClient", lambda *_args: Client())
     monkeypatch.setattr(harness_runtime, "_cleanup_deferred_title_relay", cleanup)
     monkeypatch.setattr(
@@ -541,15 +575,17 @@ async def test_title_reconciliation_cleans_relay_after_provider_title(monkeypatc
         update,
     )
 
-    await harness_runtime._reconcile_dsh_title(
+    await harness_runtime._reconcile_dsh_metadata(
         task_key="run-title",
         chat_id="chat-title",
         session_id="session-title",
         base_url="http://dsh-worker",
         headers={"x-key": "key"},
-        candidates=("搜索今日的马斯克新闻",),
         user_id="user-title",
+        title_expected=True,
+        tags_expected=False,
         cleanup_relay=True,
+        event_emitter=emit,
     )
 
     assert lifecycle == [
@@ -557,6 +593,58 @@ async def test_title_reconciliation_cleans_relay_after_provider_title(monkeypatc
         ("title", "chat-title", "马斯克新闻速览"),
         ("cleanup", "run-title", "user-title"),
     ]
+    assert emitted == [{"type": "chat:title", "data": "马斯克新闻速览"}]
+
+
+@pytest.mark.asyncio
+async def test_tag_reconciliation_persists_and_emits_generated_tags(monkeypatch):
+    lifecycle = []
+    emitted = []
+
+    class Client:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, _error_type, _error, _traceback):
+            return False
+
+        async def rpc(self, method, payload, **_kwargs):
+            lifecycle.append((method, payload))
+            assert method == "session.generateTags"
+            return {"tags": ["模型搜索", "兼容性"]}
+
+    def update(chat_id, tags, user_id):
+        lifecycle.append(("tags", chat_id, tags, user_id))
+        return object()
+
+    async def emit(event):
+        emitted.append(event)
+
+    monkeypatch.setattr(harness_runtime, "HarnessClient", lambda *_args: Client())
+    monkeypatch.setattr(
+        harness_runtime.Chats,
+        "update_chat_tags_if_empty",
+        update,
+    )
+
+    await harness_runtime._reconcile_dsh_metadata(
+        task_key="run-tags",
+        chat_id="chat-tags",
+        session_id="session-tags",
+        base_url="http://dsh-worker",
+        headers={"x-key": "key"},
+        user_id="user-tags",
+        title_expected=False,
+        tags_expected=True,
+        cleanup_relay=False,
+        event_emitter=emit,
+    )
+
+    assert lifecycle == [
+        ("session.generateTags", {"sessionId": "session-tags"}),
+        ("tags", "chat-tags", ["模型搜索", "兼容性"], "user-tags"),
+    ]
+    assert emitted == [{"type": "chat:tags", "data": ["模型搜索", "兼容性"]}]
 
 
 @pytest.mark.asyncio
@@ -620,14 +708,15 @@ async def test_title_reconciliation_retries_dsh_provider_once(monkeypatch):
         update,
     )
 
-    await harness_runtime._reconcile_dsh_title(
+    await harness_runtime._reconcile_dsh_metadata(
         task_key="run-retry-title",
         chat_id="chat-retry-title",
         session_id="session-retry-title",
         base_url="http://dsh-worker",
         headers={"x-key": "key"},
-        candidates=("搜索今日的马斯克新闻",),
         user_id="user-title",
+        title_expected=True,
+        tags_expected=False,
         cleanup_relay=False,
     )
 
@@ -665,6 +754,15 @@ async def test_title_reconciliation_never_unpins_a_user_title(monkeypatch):
                         "event": {
                             "type": "session/title",
                             "data": {
+                                "title": "更早的自动标题",
+                                "source": {"kind": "provider"},
+                            },
+                        }
+                    },
+                    {
+                        "event": {
+                            "type": "session/title",
+                            "data": {
                                 "title": "用户命名",
                                 "source": {"kind": "user"},
                             },
@@ -676,14 +774,15 @@ async def test_title_reconciliation_never_unpins_a_user_title(monkeypatch):
     monkeypatch.setattr(harness_runtime, "HarnessClient", lambda *_args: Client())
     monkeypatch.setattr(harness_runtime, "_DSH_TITLE_AUTOMATIC_GRACE_SECONDS", 0)
 
-    await harness_runtime._reconcile_dsh_title(
+    await harness_runtime._reconcile_dsh_metadata(
         task_key="run-user-title",
         chat_id="chat-user-title",
         session_id="session-user-title",
         base_url="http://dsh-worker",
         headers={"x-key": "key"},
-        candidates=("原始问题",),
         user_id="user-title",
+        title_expected=True,
+        tags_expected=False,
         cleanup_relay=False,
     )
 
@@ -735,10 +834,10 @@ async def test_deferred_title_cleanup_waits_for_dispatcher_terminal_state(monkey
 
 
 @pytest.mark.asyncio
-async def test_dispatcher_cleanup_does_not_delete_a_live_title_route(monkeypatch):
+async def test_dispatcher_cleanup_does_not_delete_live_metadata_route(monkeypatch):
     release = asyncio.Event()
-    title_task = asyncio.create_task(release.wait())
-    harness_runtime._dsh_title_reconcile_tasks["run-title"] = title_task
+    metadata_task = asyncio.create_task(release.wait())
+    harness_runtime._dsh_metadata_tasks["run-title"] = metadata_task
 
     def unexpected_get_run(*_args, **_kwargs):
         raise AssertionError("the live title reader must retain cleanup ownership")
@@ -751,8 +850,8 @@ async def test_dispatcher_cleanup_does_not_delete_a_live_title_route(monkeypatch
         )
     finally:
         release.set()
-        await title_task
-        harness_runtime._dsh_title_reconcile_tasks.pop("run-title", None)
+        await metadata_task
+        harness_runtime._dsh_metadata_tasks.pop("run-title", None)
 
 
 @pytest.mark.asyncio
@@ -827,7 +926,7 @@ async def test_dispatcher_cleanup_recovers_after_title_cleanup_timeout(monkeypat
 
 
 @pytest.mark.asyncio
-async def test_continuation_does_not_start_title_reconciliation(monkeypatch):
+async def test_successful_turn_schedules_only_expected_metadata(monkeypatch):
     scheduled = []
     executor_options = []
 
@@ -871,7 +970,7 @@ async def test_continuation_does_not_start_title_reconciliation(monkeypatch):
     )
     monkeypatch.setattr(
         harness_runtime,
-        "_schedule_dsh_title_reconciliation",
+        "_schedule_dsh_metadata_reconciliation",
         lambda **kwargs: scheduled.append(kwargs) or True,
     )
 
@@ -887,3 +986,18 @@ async def test_continuation_does_not_start_title_reconciliation(monkeypatch):
     assert result == {"status": True}
     assert executor_options[0]["defer_relay_cleanup"] is False
     assert scheduled == []
+
+    result = await harness_runtime.execute_harness_run(
+        request=request,
+        run=run,
+        user=SimpleNamespace(id="user-b"),
+        model={"id": "grok"},
+        payload={"form_data": {"messages": [{"role": "user", "content": "继续"}]}},
+        metadata={"dsh_native": True, "dsh_tags_expected": True},
+    )
+
+    assert result == {"status": True}
+    assert executor_options[1]["defer_relay_cleanup"] is True
+    assert len(scheduled) == 1
+    assert scheduled[0]["title_expected"] is False
+    assert scheduled[0]["tags_expected"] is True

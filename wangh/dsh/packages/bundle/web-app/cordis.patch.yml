@@ -340,6 +340,8 @@
     # A selected WangH workspace is the trust and discovery boundary. Do not
     # walk into an unrelated parent repository (or another user's .git).
     projectRootMode: cwd
+    dshHome: !!js dshHomePath()
+    agentsHome: !!js dshHomePath('agents')
 
 - id: tool-skill
   disabled: true

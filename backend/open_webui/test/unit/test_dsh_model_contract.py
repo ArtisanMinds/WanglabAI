@@ -96,6 +96,28 @@ def _model_context():
     )
 
 
+@pytest.mark.parametrize(
+    ("title", "expected"),
+    [
+        ("New Chat", True),
+        ("新对话", True),
+        ("", True),
+        ("Provider title", False),
+        ("User title", False),
+    ],
+)
+def test_title_generation_uses_persisted_chat_state(title, expected):
+    assert dsh_web._chat_needs_title({"title": title}) is expected
+
+
+@pytest.mark.parametrize(
+    ("meta", "expected"),
+    [({}, True), ({"tags": []}, True), ({"tags": ["manual"]}, False)],
+)
+def test_tag_generation_uses_persisted_chat_state(meta, expected):
+    assert dsh_web._chat_needs_tags({"meta": meta}) is expected
+
+
 def test_initial_model_prefers_explicit_then_admin_default():
     authorized = {"catalog-first": {}, "admin-default": {}, "requested": {}}
     request = SimpleNamespace(
@@ -139,7 +161,7 @@ def test_chat_context_uses_one_terminal_and_an_opaque_chat_workspace():
     }
 
     assert context.terminal_context_id == "default"
-    assert context.workspace_root.startswith("/home/user/workspace/.wangh/chats/")
+    assert context.workspace_root.startswith("/home/user/workspace/.wangh/general/")
     assert "chat-a" not in context.workspace_root
 
 
@@ -337,6 +359,55 @@ def test_workspace_create_failure_does_not_change_database_binding(monkeypatch):
 
     assert raised.value.status_code == 503
     assert binds == []
+
+
+def test_new_workspace_failure_discards_the_unbound_project(monkeypatch):
+    context = _model_context()
+    context.session.project_id = None
+    request = SimpleNamespace(
+        json=lambda: asyncio.sleep(0, result={"create": {"name": "Research"}})
+    )
+    events = []
+
+    monkeypatch.setattr(dsh_web, "_resolve_chat_context", lambda *_args: context)
+    monkeypatch.setattr(
+        dsh_web.Projects,
+        "create_project",
+        lambda user_id, form: (
+            events.append(("create", user_id, form.name))
+            or SimpleNamespace(id=77)
+        ),
+    )
+    monkeypatch.setattr(
+        dsh_web.Projects,
+        "delete_project_by_id",
+        lambda project_id, user_id: events.append(("delete", project_id, user_id))
+        or True,
+    )
+
+    async def resolve_target(*_args, **_kwargs):
+        return SimpleNamespace()
+
+    async def target_rpc(_target, method, payload, *, rpc_id):
+        events.append((method, payload["sessionId"]))
+        raise RuntimeError("worker unavailable")
+
+    monkeypatch.setattr(dsh_web, "_resolve_target", resolve_target)
+    monkeypatch.setattr(dsh_web, "_target_rpc", target_rpc)
+    monkeypatch.setattr(dsh_web, "_workspace_rebind_locks", {})
+
+    with pytest.raises(HTTPException) as raised:
+        asyncio.run(dsh_web.bind_dsh_chat_workspace(request, "chat-a", _user()))
+
+    assert raised.value.status_code == 503
+    assert events == [
+        ("create", "user-a", "Research"),
+        (
+            "session.create",
+            dsh_web._workspace_harness_session_id("user-a", "chat-a", 77, "dsh-a"),
+        ),
+        ("delete", 77, "user-a"),
+    ]
 
 
 def test_workspace_database_failure_archives_unpublished_session(monkeypatch):
@@ -627,6 +698,7 @@ def test_prompt_enqueue_failure_invokes_exact_draft_rollback(monkeypatch):
     assert body["result"]["error"]["code"] == "internal"
     assert admitted[0]["metadata"]["dsh_unmaterialized_draft"] is True
     assert admitted[0]["metadata"]["dsh_title_expected"] is True
+    assert admitted[0]["metadata"]["dsh_tags_expected"] is True
     assert rolled_back == [
         (
             "run-a",
@@ -1264,7 +1336,7 @@ def test_preferred_effort_does_not_guess_when_user_has_no_choice(monkeypatch):
     assert dsh_web._preferred_reasoning_effort(user, "flash-alias") is None
 
 
-def test_agent_preset_roster_exposes_only_two_public_modes():
+def test_agent_preset_roster_exposes_only_work_mode():
     response = {
         "type": "server-response",
         "rpcId": "preset-list",
@@ -1289,10 +1361,7 @@ def test_agent_preset_roster_exposes_only_two_public_modes():
     assert rewritten is not None
     value = json.loads(rewritten)["result"]["value"]
 
-    assert [item["id"] for item in value["presets"]] == [
-        "minimal",
-        "standard",
-    ]
+    assert [item["id"] for item in value["presets"]] == ["standard"]
     assert value["default"] == "standard"
     assert value["authorable"] is False
     assert value["hasDocument"] is False

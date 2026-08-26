@@ -106,11 +106,11 @@ describe('WangH mark', () => {
     const dshWindow = window as Window & {
       __DSH_EMBEDDED__?: unknown
       __DSH_SESSION_ID__?: unknown
-      __DSH_MODEL_ICON_URL__?: unknown
+      __DSH_MODEL_IDENTITY__?: unknown
     }
     dshWindow.__DSH_EMBEDDED__ = true
     dshWindow.__DSH_SESSION_ID__ = 'chat-a'
-    dshWindow.__DSH_MODEL_ICON_URL__ = '/api/v1/models/model/profile/image?id=model-a'
+    dshWindow.__DSH_MODEL_IDENTITY__ = { provider: 'provider-a', model: 'model-a' }
 
     const { container } = render(<primitives.WangHMark alt="Current model avatar" />)
     const mark = container.querySelector('[data-wangh-mark]')!
@@ -125,19 +125,13 @@ describe('WangH mark', () => {
     expect(mark.querySelector('img')).toBeNull()
   })
 
-  it('resolves an exact historical model and never substitutes the current model icon', () => {
+  it('resolves each historical model through its managed profile route', () => {
     const dshWindow = window as Window & {
       __DSH_EMBEDDED__?: unknown
       __DSH_SESSION_ID__?: unknown
-      __DSH_MODEL_ICON_URL__?: unknown
-      __DSH_MODEL_ICON_URLS__?: unknown
     }
     dshWindow.__DSH_EMBEDDED__ = true
     dshWindow.__DSH_SESSION_ID__ = 'chat-a'
-    dshWindow.__DSH_MODEL_ICON_URL__ = '/api/v1/models/model/profile/image?id=current'
-    dshWindow.__DSH_MODEL_ICON_URLS__ = {
-      '["provider-a","model-a"]': '/api/v1/models/model/profile/image?id=model-a',
-    }
 
     const exact = render(<primitives.WangHMark provider="provider-a" model="model-a" />)
     expect(exact.container.querySelector('img')?.getAttribute('src')).toContain('id=model-a')
@@ -146,22 +140,6 @@ describe('WangH mark', () => {
     const missing = render(<primitives.WangHMark provider="provider-b" model="model-b" />)
     expect(missing.container.querySelector('[data-model-provider]')?.getAttribute('data-model-provider'))
       .toBe('provider-b')
-    expect(missing.container.querySelector('img')).toBeNull()
+    expect(missing.container.querySelector('img')?.getAttribute('src')).toContain('id=model-b')
   })
-
-  it.each(['https://example.invalid/model.png', '/api/v1/users/other/profile/image'])
-    ('rejects an unscoped or non-model URL (%s)', (url) => {
-      const dshWindow = window as Window & {
-        __DSH_EMBEDDED__?: unknown
-        __DSH_SESSION_ID__?: unknown
-        __DSH_MODEL_ICON_URL__?: unknown
-      }
-      dshWindow.__DSH_EMBEDDED__ = true
-      dshWindow.__DSH_SESSION_ID__ = 'chat-a'
-      dshWindow.__DSH_MODEL_ICON_URL__ = url
-      const { container } = render(<primitives.WangHMark />)
-      const mark = container.querySelector('[data-wangh-mark]')!
-      expect(mark.getAttribute('data-model-icon-state')).toBe('fallback')
-      expect(mark.querySelector('img')).toBeNull()
-    })
 })

@@ -99,6 +99,9 @@ function fakeApi(overrides: Partial<{ muxFrames: MuxFrame[]; hostFrames: HostFra
       async refreshTitle(request) {
         return { rpcId: request.rpcId, result: { ok: true, value: { title: 'refreshed', seq: 1 } } }
       },
+      async generateTags(request) {
+        return { rpcId: request.rpcId, result: { ok: true, value: { tags: ['tag'] } } }
+      },
       async fork(request) {
         return { rpcId: request.rpcId, result: { ok: true, value: { sessionId: 's-fork' as never } } }
       },
@@ -236,6 +239,14 @@ function fakeApi(overrides: Partial<{ muxFrames: MuxFrame[]; hostFrames: HostFra
       },
       async select(request) {
         return { rpcId: request.rpcId, result: { ok: true, value: { skills: request.payload.skills } } }
+      },
+    },
+    tools: {
+      async list(request) {
+        return { rpcId: request.rpcId, result: { ok: true, value: { tools: [{ name: 'web_search', description: 'Search the web', enabled: true }] } } }
+      },
+      async select(request) {
+        return { rpcId: request.rpcId, result: { ok: true, value: { tools: request.payload.tools } } }
       },
     },
     goals: {
@@ -464,6 +475,17 @@ describe('unary round trip (handler ⇄ client, no network)', () => {
       skills: ['commit-helper'],
     })
     expect(selected.result).toEqual({ ok: true, value: { skills: ['commit-helper'] } })
+  })
+
+  it('round-trips native tool selection through the wire form', async () => {
+    const c = client()
+    const tools = await c.tools.list({ sessionId: 's' as never })
+    expect(tools.result).toEqual({
+      ok: true,
+      value: { tools: [{ name: 'web_search', description: 'Search the web', enabled: true }] },
+    })
+    const selected = await c.tools.select({ sessionId: 's' as never, tools: ['web_search'] })
+    expect(selected.result).toEqual({ ok: true, value: { tools: ['web_search'] } })
   })
 
   it('lets host.pickDirectory finish after the 30-second default unary deadline', async () => {

@@ -8,7 +8,9 @@
   - button "Session log":
     - text: Session log
     - img
-  - button "Open tools":
+  - button "Files":
+    - img
+  - button "Open terminal":
     - img
   - tablist:
     - tab "Chat" [selected]
@@ -26,5 +28,9 @@
 - button "Commands" [disabled]:
   - img
 - 'button "Access mode, current: Custom" [disabled]': Custom
+- button "Skills & Tools":
+  - img
+  - text: Skills & Tools
+  - img
 - button "Stop generating"
 - button "Send message" [disabled]

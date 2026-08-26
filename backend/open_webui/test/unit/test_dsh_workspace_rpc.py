@@ -58,6 +58,36 @@ def _executor_target():
     )
 
 
+@pytest.mark.parametrize(
+    "method",
+    [
+        "session.refreshTitle",
+        "session.generateTags",
+        "skill.list",
+        "skill.select",
+        "tool.list",
+        "tool.select",
+    ],
+)
+def test_session_rpc_is_limited_to_the_chat_session(method):
+    context = _context()
+    allowed = {
+        "rpcId": "metadata",
+        "method": method,
+        "payload": {"sessionId": "dsh-a"},
+    }
+    foreign = {
+        **allowed,
+        "payload": {"sessionId": "dsh-other"},
+    }
+
+    assert dsh_web._validate_scoped_rpc_envelope(context, allowed) is None
+    rejected = dsh_web._validate_scoped_rpc_envelope(context, foreign)
+    result = _result(rejected)
+    assert result["ok"] is False
+    assert result["error"]["code"] == "session-not-found"
+
+
 def test_scoped_rpc_client_disconnect_finishes_without_contacting_upstream(
     monkeypatch,
 ):

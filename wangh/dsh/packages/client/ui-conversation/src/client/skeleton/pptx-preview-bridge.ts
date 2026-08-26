@@ -1,17 +1,20 @@
 /** Same-origin, file-scoped PPTX rendering bridge to the embedding WangH shell. */
 
 export const PPTX_PREVIEW_REQUEST = 'wangh:dsh:pptx-preview-request'
+/** Parent-to-frame message type carrying a completed PPTX preview. */
 export const PPTX_PREVIEW_RESULT = 'wangh:dsh:pptx-preview-result'
 
 const MAX_SLIDES = 500
 let requestSerial = 0
 
+/** Correlation fields shared by one preview request and its result. */
 export interface PptxPreviewAddress {
   requestId: string
   sessionId: string
   path: string
 }
 
+/** Validated success or failure returned by the WangH shell preview host. */
 export type PptxPreviewResult =
   | (PptxPreviewAddress & { ok: true; slides: string[]; width: number; height: number })
   | (PptxPreviewAddress & { ok: false; code: string })
@@ -29,7 +32,11 @@ function decodeBase64(content: string): ArrayBuffer {
   return bytes.buffer
 }
 
-/** Transfer one PPTX to the same-origin parent without adding JSZip to the DSH bundle. */
+/**
+ * Transfer one PPTX to the same-origin parent without adding JSZip to the DSH bundle.
+ * @param input - session, workspace, file path, and base64 PPTX content.
+ * @returns correlation and same-origin parent data used to validate the result.
+ */
 export function requestPptxPreview(input: {
   sessionId: string
   workspaceRoot: string
@@ -54,7 +61,14 @@ export function requestPptxPreview(input: {
   return { address, parent: window.parent, origin: window.location.origin }
 }
 
-/** Accept only the response correlated to the active file request. */
+/**
+ * Accept only the response correlated to the active file request.
+ * @param event - candidate parent-window message.
+ * @param expected - active request correlation fields.
+ * @param parent - parent window that received the request.
+ * @param origin - expected same origin.
+ * @returns a validated preview result, or null for unrelated or malformed messages.
+ */
 export function pptxPreviewResult(
   event: Pick<MessageEvent, 'origin' | 'source' | 'data'>,
   expected: PptxPreviewAddress,

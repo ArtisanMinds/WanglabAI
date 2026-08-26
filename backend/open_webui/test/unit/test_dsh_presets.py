@@ -6,7 +6,6 @@ os.environ.setdefault("ENABLE_DB_MIGRATIONS", "False")
 
 from open_webui.utils import dsh_presets
 from open_webui.utils.dsh_presets import (
-    DSH_AGENT_PRESET_MINIMAL,
     DSH_PUBLIC_AGENT_PRESETS,
     requested_dsh_agent_preset,
     normalize_dsh_agent_preset,
@@ -19,9 +18,9 @@ def test_wangh_does_not_define_a_preset_default():
 
 
 def test_ui_modes_map_only_to_shipped_dsh_presets():
-    assert requested_dsh_agent_preset({"agentPreset": "minimal"}, {}) == DSH_AGENT_PRESET_MINIMAL
+    assert requested_dsh_agent_preset({"agentPreset": "minimal"}, {}) == "standard"
     assert requested_dsh_agent_preset({"agentPreset": "standard"}, {}) == "standard"
-    assert DSH_PUBLIC_AGENT_PRESETS == ("minimal", "standard")
+    assert DSH_PUBLIC_AGENT_PRESETS == ("standard",)
 
 
 def test_absent_preset_leaves_the_existing_dsh_session_authoritative():

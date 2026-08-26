@@ -22,6 +22,7 @@ function scriptedApi(overrides: {
   subagents?: Partial<ApiProxy['subagents']>
   host?: Partial<ApiProxy['host']>
   skills?: Partial<ApiProxy['skills']>
+  tools?: Partial<ApiProxy['tools']>
   agentPresets?: Partial<ApiProxy['agentPresets']>
   events?: Partial<ApiProxy['events']>
   goals?: Partial<ApiProxy['goals']>
@@ -55,6 +56,7 @@ function scriptedApi(overrides: {
       setTools: r => ok(r, { count: r.payload.tools.length }),
       rename: r => ok(r, { title: 'renamed', seq: 0 }),
       refreshTitle: r => ok(r, { title: 'refreshed', seq: 1 }),
+      generateTags: r => ok(r, { tags: ['tag'] }),
       fork: r => ok(r, { sessionId: sid('s-fork') }),
       prompt: r => ok(r, { accepted: true as const }),
       attachment: r => ok(r, {
@@ -96,6 +98,11 @@ function scriptedApi(overrides: {
       list: r => ok(r, { skills: [] }),
       select: r => ok(r, { skills: r.payload.skills }),
       ...overrides.skills,
+    },
+    tools: {
+      list: r => ok(r, { tools: [] }),
+      select: r => ok(r, { tools: r.payload.tools }),
+      ...overrides.tools,
     },
     agentPresets: {
       list: r => ok(r, { presets: [], authorable: false, hasDocument: false }),

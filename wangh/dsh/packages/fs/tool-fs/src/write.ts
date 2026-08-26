@@ -63,7 +63,17 @@ export function applyWriteTool(ctx: Context, sandbox: FsSandboxController): void
   ctx.systemPrompt.section({
     name: 'tool:write',
     order: 101,
-    text: 'Use the write tool to create files or completely replace file contents. Existing files are overwritten, so read an existing file first (the default fs-observation-policy requires it) and prefer edit for targeted changes.',
+    text: (context) => {
+      if (ctx.tools.get('write', context.scope) === undefined) return ''
+      const canRead = ctx.tools.get('read', context.scope) !== undefined
+      const canEdit = ctx.tools.get('edit', context.scope) !== undefined
+      if (canRead && canEdit) {
+        return 'Use the write tool to create files or completely replace file contents. Existing files are overwritten, so read an existing file first (the default fs-observation-policy requires it) and prefer edit for targeted changes.'
+      }
+      return 'Use the write tool to create files or completely replace file contents. Existing files are overwritten.'
+        + (canRead ? ' Read an existing file first because the default fs-observation-policy requires it.' : '')
+        + (canEdit ? ' Prefer edit for targeted changes.' : '')
+    },
   })
 
   ctx.tools.register(defineTool({

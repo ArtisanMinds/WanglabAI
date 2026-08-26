@@ -8,9 +8,6 @@ import css from './BrandWordmark.module.css'
 interface WangHWindow extends Window {
   __DSH_EMBEDDED__?: unknown
   __DSH_SESSION_ID__?: unknown
-  __DSH_MODEL_ICON_URL__?: unknown
-  __DSH_MODEL_ICON_URLS__?: unknown
-  __DSH_MODEL_ICON_BY_ID__?: unknown
   __DSH_MODEL_IDENTITY__?: unknown
 }
 
@@ -25,11 +22,6 @@ export interface BrandWordmarkProps extends IconProps {
   includeMark?: boolean | undefined
 }
 
-/** Read WangH's authenticated model avatar only inside a scoped embed. */
-function modelIdentityKey(provider: string, model: string): string {
-  return JSON.stringify([provider, model])
-}
-
 function currentModelIdentity(): ModelIdentity | undefined {
   if (typeof window === 'undefined') return undefined
   const value = (window as WangHWindow).__DSH_MODEL_IDENTITY__
@@ -40,16 +32,9 @@ function currentModelIdentity(): ModelIdentity | undefined {
     : undefined
 }
 
-function safeModelIconUrl(raw: unknown): string | undefined {
-  if (typeof raw !== 'string' || raw.trim() === '') return undefined
-  try {
-    const url = new URL(raw, window.location.href)
-    if (url.origin !== window.location.origin) return undefined
-    if (url.pathname !== '/api/v1/models/model/profile/image') return undefined
-    return url.href
-  } catch {
-    return undefined
-  }
+function profileIconUrl(model: string): string | undefined {
+  if (typeof window === 'undefined' || model.trim() === '') return undefined
+  return `/api/v1/models/model/profile/image?id=${encodeURIComponent(model)}`
 }
 
 function scopedModelIconUrl(identity?: ModelIdentity): string | undefined {
@@ -58,27 +43,7 @@ function scopedModelIconUrl(identity?: ModelIdentity): string | undefined {
   if (dshWindow.__DSH_EMBEDDED__ !== true) return undefined
   if (typeof dshWindow.__DSH_SESSION_ID__ !== 'string'
     || dshWindow.__DSH_SESSION_ID__.trim() === '') return undefined
-  if (identity !== undefined && typeof dshWindow.__DSH_MODEL_ICON_URLS__ === 'object'
-    && dshWindow.__DSH_MODEL_ICON_URLS__ !== null) {
-    const raw = (dshWindow.__DSH_MODEL_ICON_URLS__ as Record<string, unknown>)[
-      modelIdentityKey(identity.provider, identity.model)
-    ]
-    const exact = safeModelIconUrl(raw)
-    if (exact !== undefined) return exact
-    // Some adapters report their native provider alias in message provenance
-    // while the selector uses WangH's managed route. A unique model-id map is
-    // still exact enough to recover that output avatar; ambiguous ids stay on
-    // the provider-letter fallback rather than borrowing the current model.
-    if (typeof dshWindow.__DSH_MODEL_ICON_BY_ID__ === 'object'
-      && dshWindow.__DSH_MODEL_ICON_BY_ID__ !== null) {
-      const byId = (dshWindow.__DSH_MODEL_ICON_BY_ID__ as Record<string, unknown>)[identity.model]
-      const recovered = safeModelIconUrl(byId)
-      if (recovered !== undefined) return recovered
-    }
-    return undefined
-  }
-  if (identity !== undefined) return undefined
-  return safeModelIconUrl(dshWindow.__DSH_MODEL_ICON_URL__)
+  return profileIconUrl((identity ?? currentModelIdentity())?.model ?? '')
 }
 
 function MarkImage({ iconUrl, size, className, alt, fallback = 'W', identity }: {
@@ -135,21 +100,18 @@ export function WangHMark({ size = 24, className, alt, provider, model }: IconPr
   useEffect(() => {
     const refresh = (): void => { setIconUrl(scopedModelIconUrl(requested)) }
     refresh()
-    window.addEventListener('wangh:model-icon', refresh)
-    return () => { window.removeEventListener('wangh:model-icon', refresh) }
+    window.addEventListener('wangh:model-metadata', refresh)
+    return () => { window.removeEventListener('wangh:model-metadata', refresh) }
   }, [provider, model])
-  // Reset load/error state if an embedded host changes sessions without replacing the tree.
-  const fallbackIdentity = requested ?? currentModelIdentity()
-  const fallback = fallbackIdentity?.provider.trim().charAt(0).toUpperCase() || 'W'
+  const identity = requested ?? currentModelIdentity()
   return (
     <MarkImage
-      key={iconUrl ?? `fallback:${fallback}`}
+      key={iconUrl ?? 'fallback'}
       iconUrl={iconUrl}
       size={size}
       className={className}
       alt={alt}
-      fallback={fallback}
-      identity={fallbackIdentity}
+      identity={identity}
     />
   )
 }

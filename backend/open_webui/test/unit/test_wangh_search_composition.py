@@ -31,6 +31,8 @@ def test_wangh_search_uses_one_neutral_provider_without_hosted_llm_routing():
     rows = {row.get("id"): row for row in _runtime_rows()}
 
     assert rows["web"]["config"]["searchProvider"] == "wanglab-mcp"
+    # Search is enabled through the provider-neutral DSH plugin. The hosted
+    # DeepSeek implementation must not register as a second provider.
     assert rows["web-search-deepseek"]["disabled"] is True
     assert rows["wanglab-web-search-mcp"]["name"] == (
         "/opt/wangh/wanglab-search-provider.mjs"

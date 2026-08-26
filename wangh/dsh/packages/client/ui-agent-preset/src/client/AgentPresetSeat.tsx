@@ -64,9 +64,7 @@ export function AgentPresetSeat({ load, select, useAgentPresetSeat, t }: AgentPr
       : undefined
   const ready = state.options.length > 0 && state.current !== ''
 
-  // Nothing to choose between: the deployment composes no presets and every
-  // session shares the host composition.
-  if (!ready) return null
+  if (!ready || state.options.length < 2) return null
 
   return (
     <Menu

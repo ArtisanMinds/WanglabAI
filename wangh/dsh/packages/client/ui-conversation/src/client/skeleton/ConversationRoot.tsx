@@ -9,6 +9,29 @@ import type { ConversationSlotProps, InputZone } from '../contract/slots.ts'
 import { HeroGlow, HeroShell, WorkspaceChip, workspaceLabel } from './EmptyHero.tsx'
 import css from './ConversationRoot.module.css'
 
+interface WanghWorkspaceWindow extends Window {
+  __DSH_SESSION_ID__?: unknown
+  __WANGH_WORKSPACE__?: unknown
+}
+
+function hostSessionId(
+  value: unknown = typeof window === 'undefined'
+    ? undefined
+    : (window as WanghWorkspaceWindow).__DSH_SESSION_ID__,
+): string | undefined {
+  return typeof value === 'string' && value !== '' ? value : undefined
+}
+
+function hostWorkspaceLabel(
+  value: unknown = typeof window === 'undefined'
+    ? undefined
+    : (window as WanghWorkspaceWindow).__WANGH_WORKSPACE__,
+): string | undefined {
+  if (typeof value !== 'object' || value === null) return undefined
+  const label = (value as { label?: unknown }).label
+  return typeof label === 'string' && label.trim() !== '' ? label.trim() : undefined
+}
+
 /** Full props composed from the slot contract. */
 export type ConversationRootProps = ConversationSlotProps
 
@@ -28,23 +51,36 @@ export function ConversationRoot({
   // send; its reason is already localized by whoever raised it.
   const composerBlock = useComposerBlock(block => block)
   const embedded = dshEmbedded()
-  // Workspace is a resident right-side drawer. The URL surface hint is
-  // consumed by WorkspaceUtility, while Chat remains the center view.
-  const initialView = undefined
 
   const [pickerOpen, setPickerOpen] = useState(false)
+  const [hostWorkspace, setHostWorkspace] = useState(hostWorkspaceLabel)
+  const [hostSession, setHostSession] = useState(hostSessionId)
   const [pendingWorkspaceId, setPendingWorkspaceId] = useState<WorkspaceId | undefined>()
   const [sessionViews, setSessionViews] = useState<Record<string, string>>({})
   const pickerAnchor = useRef<HTMLButtonElement>(null)
   const activeView = sessionId === undefined
     ? 'chat'
-    : sessionViews[sessionId] ?? initialView ?? 'chat'
+    : sessionViews[sessionId] ?? 'chat'
   const onViewChange = useCallback((view: string): void => {
     if (sessionId === undefined) return
     setSessionViews(current => current[sessionId] === view
       ? current
       : { ...current, [sessionId]: view })
   }, [sessionId])
+
+  useEffect(() => {
+    const update = (event: Event): void => {
+      const binding = (event as CustomEvent).detail
+      setHostWorkspace(hostWorkspaceLabel(binding))
+      setHostSession(hostSessionId(
+        typeof binding === 'object' && binding !== null
+          ? (binding as { sessionId?: unknown }).sessionId
+          : undefined,
+      ))
+    }
+    window.addEventListener('wangh:workspace-bound', update)
+    return () => { window.removeEventListener('wangh:workspace-bound', update) }
+  }, [])
 
   // Publishes the seat's live height as --dsh-composer-height on the scroll
   // body so floating controls (ChatView back-to-bottom) clear the composer as
@@ -88,63 +124,53 @@ export function ConversationRoot({
   // The exemption is deliberately open-state-wide, not loading-only: a
   // summary-blank session is the hero before its open starts (`cold`) and
   // after one fails (`error`) for the same reason — there is no history.
-  const settling = activeView === 'chat'
-    && sessionId !== undefined
-    && composerPhase === 'blank'
-    && openState === 'loading'
-    && summaryBlank !== true
-  const hero = sessionId === undefined
+  const hostSessionSettling = embedded && hostSession !== undefined && sessionId !== hostSession
+  const settling = hostSessionSettling
+    || (activeView === 'chat'
+      && sessionId !== undefined
+      && composerPhase === 'blank'
+      && openState === 'loading'
+      && summaryBlank !== true)
+  const hero = !hostSessionSettling && (sessionId === undefined
     || (activeView === 'chat'
       && composerPhase === 'blank'
-      && (openState === 'open' || summaryBlank === true))
+      && (openState === 'open' || summaryBlank === true)))
   const zone: InputZone | undefined =
     session === undefined || inputState === undefined ? undefined : { session, input: inputState }
 
-  // The chip is an optional selector; label resolution walks the flow top-down:
-  //   1. a just-picked workspace (pending) → its title;
-  //   2. cold start, no session yet → WangH's default workspace;
-  //   3. the blank session's workspace is in the list → its title;
-  //   4. list still loading → cwd folder name bridges so the title does not
-  //      flash on refresh (empty cwd → placeholder);
-  //   5. list ready but no owning workspace (deleted from the sidebar) →
-  //      placeholder, never the deleted folder's name via cwd.
-  const chipTitle = pendingWorkspace?.title
-    ?? (sessionId === undefined
-      ? t('hero.defaultWorkspace')
-      : sessionWorkspace?.title
-        ?? (workspaces.phase === 'ready' || cwd === undefined || cwd === ''
-          ? undefined
-          : workspaceLabel(cwd)))
-    // A chat-scoped DSH session is already bound to WangH's private default
-    // workspace.  The picker is optional context, never a gate before the
-    // first prompt; keep a stable product label while the workspace list is
-    // still loading instead of flashing a directory picker.
-    ?? t('hero.defaultWorkspace')
+  const chipTitle = embedded
+    ? hostWorkspace ?? t('workspace.conversationScope')
+    : pendingWorkspace?.title
+      ?? (sessionId === undefined
+        ? t('hero.defaultWorkspace')
+        : sessionWorkspace?.title
+          ?? (workspaces.phase === 'ready' || cwd === undefined || cwd === ''
+            ? undefined
+            : workspaceLabel(cwd)))
+      ?? t('hero.defaultWorkspace')
 
   const heroWorkspaceRow = (
     <div className={css.heroWorkspaceRow}>
-      {!embedded && <>
-        <WorkspaceChip
-          buttonRef={pickerAnchor}
-          label={chipTitle}
-          menuOpen={pickerOpen}
-          onClick={() => { setPickerOpen(open => !open) }}
-          t={t}
-        />
-        {renderSlot('conversation.hero.workspace', {
-          open: pickerOpen,
-          anchorRef: pickerAnchor,
-          selectedId: pendingWorkspaceId ?? sessionWorkspace?.workspaceId,
-          onPick: (workspaceId) => {
-            setPickerOpen(false)
-            setPendingWorkspaceId(workspaceId)
-            void selectWorkspace(workspaceId).catch(() => {
-              setPendingWorkspaceId(current => current === workspaceId ? undefined : current)
-            })
-          },
-          onClose: () => { setPickerOpen(false) },
-        })}
-      </>}
+      <WorkspaceChip
+        buttonRef={pickerAnchor}
+        label={chipTitle}
+        menuOpen={pickerOpen}
+        onClick={() => { setPickerOpen(open => !open) }}
+        t={t}
+      />
+      {renderSlot('conversation.hero.workspace', {
+        open: pickerOpen,
+        anchorRef: pickerAnchor,
+        selectedId: embedded ? undefined : pendingWorkspaceId ?? sessionWorkspace?.workspaceId,
+        onPick: (workspaceId) => {
+          setPickerOpen(false)
+          setPendingWorkspaceId(workspaceId)
+          void selectWorkspace(workspaceId).catch(() => {
+            setPendingWorkspaceId(current => current === workspaceId ? undefined : current)
+          })
+        },
+        onClose: () => { setPickerOpen(false) },
+      })}
       {renderSlot('conversation.hero.agentPreset', {})}
     </div>
   )
@@ -157,14 +183,16 @@ export function ConversationRoot({
   // The server creates/binds a default workspace before exposing a scoped
   // session.  Only an unscoped surface is inert; a missing workspace-list
   // response must not disable the composer or force a directory choice.
-  const inert = sessionId === undefined
+  const inert = sessionId === undefined || hostSessionSettling
   // A raised block is the same inert posture with the blocker's own reason:
   // one disabled textarea, never a second tree. Runtime readiness, rather than
   // a workspace picker, is the only prerequisite for the first prompt.
   const blocked = !inert && composerBlock !== undefined
   const inputBar = renderSlot('conversation.composer.bar', {
     variant: hero ? 'hero' : 'composer',
-    ...(inert
+    ...(hostSessionSettling
+      ? { disabled: true, placeholder: t('placeholder.workspace') }
+      : inert
       ? {
         disabled: true,
         placeholder: t('placeholder.workspace'),
@@ -211,10 +239,7 @@ export function ConversationRoot({
       {composer}
     </div>
   )
-  const sessionViewOwner = {
-    ...(initialView === undefined ? {} : { initialView }),
-    onViewChange,
-  }
+  const sessionViewOwner = { onViewChange }
 
   return (
     <div className={css.root} data-phase={phase}>

@@ -1,5 +1,4 @@
-/** Modes exposed by WangH. DSH owns the composition and its selector. */
-export const DSH_AGENT_PRESETS = ['minimal', 'standard'] as const;
+export const DSH_AGENT_PRESETS = ['standard'] as const;
 export type DshAgentPreset = (typeof DSH_AGENT_PRESETS)[number];
 
 type ChatModelChoice = {
@@ -13,6 +12,7 @@ export const normalizeDshAgentPreset = (value: unknown): DshAgentPreset => {
 	const candidate = String(value ?? '')
 		.trim()
 		.toLowerCase();
+	if (candidate === 'minimal') return 'standard';
 	if (!DSH_AGENT_PRESETS.includes(candidate as DshAgentPreset)) {
 		throw new Error(`Unsupported DSH agent preset: ${String(value ?? '')}`);
 	}
@@ -28,7 +28,7 @@ export const resolveNewChatAgentPreset = (
 	projectDefault: unknown
 ): DshAgentPreset => {
 	if (projectDefault === undefined || projectDefault === null || projectDefault === '') {
-		return 'minimal';
+		return 'standard';
 	}
 	return normalizeDshAgentPreset(projectDefault);
 };

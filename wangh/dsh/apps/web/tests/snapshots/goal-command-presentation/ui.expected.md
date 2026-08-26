@@ -6,7 +6,9 @@
   - button "Session log":
     - text: Session log
     - img
-  - button "Open tools":
+  - button "Files":
+    - img
+  - button "Open terminal":
     - img
   - tablist:
     - tab "Chat" [selected]
@@ -20,9 +22,9 @@
 - button "Commands":
   - img
 - 'button "Access mode, current: Workspace Write"': Workspace Write
-- button "Capabilities":
+- button "Skills & Tools":
   - img
-  - text: Capabilities
+  - text: Skills & Tools
   - img
 - button "Select model, current DeepSeek-V4-Flash":
   - text: DeepSeek-V4-Flash

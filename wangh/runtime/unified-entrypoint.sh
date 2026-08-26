@@ -9,6 +9,8 @@ set -Eeuo pipefail
 ROLE="${WANGLAB_ROLE:-webui}"
 
 if [[ "$ROLE" == "agent" || "$ROLE" == "executor" || "$ROLE" == "dsh-worker" ]]; then
+    export DSH_HOME="${DSH_HOME:-${HOME:-/home/user}/.wangh}"
+    export DSH_AGENTS_HOME="${DSH_AGENTS_HOME:-$DSH_HOME/agents}"
     exec /app/dsh-entrypoint.sh "$@"
 fi
 

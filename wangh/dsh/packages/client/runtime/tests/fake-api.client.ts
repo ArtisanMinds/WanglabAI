@@ -3,7 +3,7 @@
 // deferred-controlled timing). Streams are hand pumps: pushMux/pushHost.
 import type {
   ClientResponse, HostFrame, IApiClient, ModelSelection, MuxFrame,
-  RpcError, RpcReceipt, RpcRequest, RpcResponse, SessionId, SessionModels, SessionSearchItem, SkillEntry,
+  RpcError, RpcReceipt, RpcRequest, RpcResponse, SessionId, SessionModels, SessionSearchItem, SkillEntry, ToolEntry,
   WorkspaceFileView, WorkspaceId, WorkspaceView,
 } from '@deepseek-ai/dsh-api-remotes/client'
 import { RpcId } from '@deepseek-ai/dsh-client-connection/client'
@@ -83,6 +83,8 @@ export class FakeApiClient implements IApiClient {
   onRefreshTitle: (payload: unknown) =>
   Promise<RpcResponse<{ title?: string; seq?: number }>> =
     () => Promise.resolve(ok({ title: 'fk-refreshed', seq: 1 }))
+  onGenerateTags: (payload: unknown) => Promise<RpcResponse<{ tags: string[] }>> =
+    () => Promise.resolve(ok({ tags: ['fake'] }))
   onFork: (payload: unknown) => Promise<RpcResponse<{ sessionId: SessionId }>> = () => Promise.resolve(ok({ sessionId: 'fk-fork' as SessionId }))
   onHistory: (payload: { sessionId: SessionId; beforeSeq?: number; maxMessages?: number })
   => Promise<RpcResponse<{ events: never[]; hasMore: boolean }>> =
@@ -99,7 +101,11 @@ export class FakeApiClient implements IApiClient {
     failures: [],
   }))
   onSetTools: (payload: unknown) => Promise<RpcResponse<{ count: number }>> =
-    (payload) => Promise.resolve(ok({ count: Array.isArray((payload as { tools?: unknown[] }).tools) ? (payload as { tools: unknown[] }).tools.length : 0 }))
+    payload => Promise.resolve(ok({
+      count: Array.isArray((payload as { tools?: unknown[] }).tools)
+        ? (payload as { tools: unknown[] }).tools.length
+        : 0,
+    }))
   onSelectModel: (payload: { provider: string; model: string }) =>
   Promise<RpcResponse<{ selected: ModelSelection }>> =
     payload => Promise.resolve(ok({ selected: { provider: payload.provider, model: payload.model } }))
@@ -162,6 +168,8 @@ export class FakeApiClient implements IApiClient {
     rename: (payload: unknown) => this.record('session.rename', payload, this.onRename(payload)),
     refreshTitle: (payload: unknown) =>
       this.record('session.refreshTitle', payload, this.onRefreshTitle(payload)),
+    generateTags: (payload: unknown) =>
+      this.record('session.generateTags', payload, this.onGenerateTags(payload)),
     fork: (payload: unknown) => this.record('session.fork', payload, this.onFork(payload)),
     prompt: (payload: unknown) => this.record('session.prompt', payload, this.onPrompt(payload)),
     attachment: (payload: unknown) => this.record('session.attachment', payload, this.onAttachment(payload)),
@@ -262,6 +270,16 @@ export class FakeApiClient implements IApiClient {
   readonly skills: IApiClient['skills'] = {
     list: (payload: unknown) => this.record('skill.list', payload, this.onSkillList(payload)),
     select: (payload: unknown) => this.record('skill.select', payload, this.onSkillSelect(payload)),
+  }
+
+  onToolList: (payload: unknown) => Promise<RpcResponse<{ tools: ToolEntry[] }>>
+    = () => Promise.resolve(ok({ tools: [] }))
+  onToolSelect: (payload: unknown) => Promise<RpcResponse<{ tools: readonly string[] }>>
+    = payload => Promise.resolve(ok({ tools: (payload as { tools: readonly string[] }).tools }))
+
+  readonly tools: IApiClient['tools'] = {
+    list: (payload: unknown) => this.record('tool.list', payload, this.onToolList(payload)),
+    select: (payload: unknown) => this.record('tool.select', payload, this.onToolSelect(payload)),
   }
 
   readonly goals: IApiClient['goals'] = {

@@ -32,7 +32,7 @@ from open_webui.utils.harness_pool import (
     select_harness_worker,
 )
 from open_webui.models.agents import ACTIVE_RUN_STATUSES, AgentRunModel, Agents
-from open_webui.models.chats import Chats
+from open_webui.models.chats import PLACEHOLDER_CHAT_TITLES, Chats
 from open_webui.models.groups import Groups
 from open_webui.models.users import Users
 from open_webui.socket.main import get_event_emitter
@@ -90,7 +90,6 @@ _DSH_TITLE_AUTOMATIC_GRACE_SECONDS = 2.0
 _DSH_TITLE_REFRESH_TIMEOUT_SECONDS = 65.0
 _DSH_TITLE_CLEANUP_WAIT_SECONDS = 5.0
 _DSH_TITLE_CLEANUP_POLL_SECONDS = 0.05
-_AUTOMATIC_CHAT_TITLES = frozenset({"", "New Chat", "New Conversation", "新对话"})
 try:
     _HARNESS_EPOCH_CACHE_TTL_SECONDS = max(
         0.25,
@@ -100,7 +99,7 @@ except (TypeError, ValueError):
     _HARNESS_EPOCH_CACHE_TTL_SECONDS = 2.0
 _harness_epoch_cache: dict[tuple[int, str], tuple[float, dict[str, Any]]] = {}
 _harness_epoch_locks: dict[tuple[int, str], asyncio.Lock] = {}
-_dsh_title_reconcile_tasks: dict[str, asyncio.Task] = {}
+_dsh_metadata_tasks: dict[str, asyncio.Task] = {}
 _DSH_CACHE_RETENTION_VALUES = frozenset({"none", "short", "long"})
 _DSH_PROVIDER_CACHE_RETENTION_ALIASES = {
     "in_memory": "short",
@@ -214,12 +213,12 @@ async def _get_harness_http_session() -> aiohttp.ClientSession:
 
 async def close_harness_http_sessions() -> None:
     """Close pooled Agent connections during application shutdown/tests."""
-    title_tasks = list(_dsh_title_reconcile_tasks.values())
-    _dsh_title_reconcile_tasks.clear()
-    for task in title_tasks:
+    metadata_tasks = list(_dsh_metadata_tasks.values())
+    _dsh_metadata_tasks.clear()
+    for task in metadata_tasks:
         task.cancel()
-    if title_tasks:
-        await asyncio.gather(*title_tasks, return_exceptions=True)
+    if metadata_tasks:
+        await asyncio.gather(*metadata_tasks, return_exceptions=True)
     sessions = list(_harness_http_sessions.values())
     _harness_http_sessions.clear()
     for session in sessions:
@@ -842,69 +841,8 @@ def extract_harness_prompt(form_data: dict, metadata: dict) -> HarnessPrompt:
     return prompt
 
 
-def _title_prompt_candidates(form_data: dict) -> tuple[str, ...]:
-    """Return user-authored text that an automatic title must not echo."""
-
-    candidates: list[str] = []
-    native = form_data.get("dsh_prompt")
-    if isinstance(native, dict):
-        for part in _as_list(native.get("content")):
-            if isinstance(part, dict) and part.get("type") == "text":
-                value = part.get("text")
-                if isinstance(value, str) and value.strip():
-                    candidates.append(value)
-    for message in _as_list(form_data.get("messages")):
-        if not isinstance(message, dict) or message.get("role") != "user":
-            continue
-        value = _text_from_content(message.get("content"))
-        if value.strip():
-            candidates.append(value)
-    return tuple(candidates)
-
-
-def _normalized_title_text(value: object) -> str:
-    if not isinstance(value, str):
-        return ""
-    # Markdown wrappers and surrounding quotes are common in provider output;
-    # remove them only for comparison, never from the persisted title.
-    value = value.strip().strip("`*_#\"' ")
-    return re.sub(r"\s+", " ", value).casefold()
-
-
-def _title_copies_prompt(title: str, candidates: tuple[str, ...]) -> bool:
-    """Reject raw prompt/prefix fallbacks so the sidebar gets a real title."""
-
-    normalized_title = _normalized_title_text(title)
-    if not normalized_title:
-        return True
-    for source in candidates:
-        normalized_source = _normalized_title_text(source)
-        if not normalized_source:
-            continue
-        if normalized_title == normalized_source:
-            return True
-        # DSH's deterministic fallback is often the first words/characters of
-        # the prompt. For sufficiently substantial prompts that is still a
-        # verbatim echo, not a generated conversation title.
-        if (
-            len(normalized_source) >= 24
-            and len(normalized_title) >= 12
-            and normalized_source.startswith(normalized_title)
-            and len(normalized_title) / len(normalized_source) >= 0.55
-        ):
-            return True
-    return len(normalized_title) > 160
-
-
-def _provider_title_from_history(
-    events: object, candidates: tuple[str, ...]
-) -> str | None:
-    """Select a real DSH provider title from a history page.
-
-    DSH emits a deterministic prefix immediately, then may publish the LLM
-    title a few seconds later.  The prefix is useful in the native DSH UI as a
-    temporary projection, but must never become the OpenWebUI sidebar title.
-    """
+def _latest_dsh_title_from_history(events: object) -> tuple[str, str] | None:
+    """Return the latest valid DSH title source and text."""
 
     for entry in reversed(_as_list(events)):
         event = (
@@ -916,134 +854,192 @@ def _provider_title_from_history(
             continue
         data = _as_dict(event.get("data"))
         source = _as_dict(data.get("source"))
-        if source.get("kind") != "provider":
+        kind = source.get("kind")
+        if kind not in {"fallback", "provider", "user"}:
             continue
         title = data.get("title")
         if not isinstance(title, str) or not title.strip():
             continue
-        title = title.strip()
-        if _title_copies_prompt(title, candidates):
-            continue
-        return title
+        return kind, title.strip()
     return None
 
 
-def _latest_title_source_from_history(events: object) -> str | None:
-    """Return the latest durable DSH title source, when one exists."""
+async def _persist_dsh_provider_title(
+    *, chat_id: str, title: str, event_emitter=None
+) -> bool:
+    title = title.strip()
+    if not title:
+        return False
+    updated = await asyncio.to_thread(
+        Chats.update_chat_title_if_current_in,
+        chat_id,
+        title,
+        PLACEHOLDER_CHAT_TITLES,
+    )
+    if updated is None:
+        return False
+    if event_emitter:
+        try:
+            await event_emitter({"type": "chat:title", "data": title})
+        except Exception:
+            log.debug("Could not broadcast title for chat %s", chat_id, exc_info=True)
+    log.info("Persisted DSH provider title for chat %s", chat_id)
+    return True
 
-    for entry in reversed(_as_list(events)):
-        event = (
-            _as_dict(entry.get("event"))
-            if isinstance(entry, dict) and isinstance(entry.get("event"), dict)
-            else entry
+
+async def _project_dsh_title(
+    *,
+    client,
+    task_key: str,
+    chat_id: str,
+    session_id: str,
+    event_emitter=None,
+) -> None:
+    deadline = time.monotonic() + _DSH_TITLE_RECONCILE_TIMEOUT_SECONDS
+    refresh_after = time.monotonic() + _DSH_TITLE_AUTOMATIC_GRACE_SECONDS
+    refresh_attempted = False
+    while time.monotonic() < deadline:
+        try:
+            value = await client.rpc(
+                "session.history",
+                {
+                    "sessionId": session_id,
+                    "maxMessages": _HISTORY_PAGE_SIZE,
+                },
+                rpc_id=f"wangh-title-reconcile:{task_key}:{time.time_ns()}",
+                attempts=1,
+            )
+        except (HarnessRuntimeError, asyncio.TimeoutError):
+            value = {}
+        history_events = _as_list(_as_dict(value).get("events"))
+        latest_title = _latest_dsh_title_from_history(history_events)
+        if latest_title is not None and latest_title[0] == "provider":
+            await _persist_dsh_provider_title(
+                chat_id=chat_id,
+                title=latest_title[1],
+                event_emitter=event_emitter,
+            )
+            return
+        if latest_title is not None and latest_title[0] == "user":
+            return
+
+        now = time.monotonic()
+        if not refresh_attempted and now >= refresh_after:
+            refresh_attempted = True
+            timeout = min(
+                _DSH_TITLE_REFRESH_TIMEOUT_SECONDS,
+                max(0.0, deadline - now),
+            )
+            if timeout > 0:
+                try:
+                    await asyncio.wait_for(
+                        client.rpc(
+                            "session.refreshTitle",
+                            {"sessionId": session_id},
+                            rpc_id=f"wangh-title-refresh:{task_key}:{time.time_ns()}",
+                            attempts=1,
+                        ),
+                        timeout=timeout,
+                    )
+                except (HarnessRuntimeError, asyncio.TimeoutError) as error:
+                    log.info(
+                        "DSH title refresh did not complete for chat %s: %s",
+                        chat_id,
+                        error,
+                    )
+            continue
+
+        sleep_for = _DSH_TITLE_RECONCILE_POLL_SECONDS
+        if not refresh_attempted:
+            sleep_for = min(sleep_for, max(0.0, refresh_after - now))
+        if sleep_for > 0:
+            await asyncio.sleep(sleep_for)
+
+
+async def _generate_dsh_tags(
+    *,
+    client,
+    task_key: str,
+    chat_id: str,
+    session_id: str,
+    user_id: str,
+    event_emitter=None,
+) -> None:
+    try:
+        value = await client.rpc(
+            "session.generateTags",
+            {"sessionId": session_id},
+            rpc_id=f"wangh-tags:{task_key}:{time.time_ns()}",
+            attempts=1,
         )
-        if not isinstance(event, dict) or event.get("type") != "session/title":
-            continue
-        source = _as_dict(_as_dict(event.get("data")).get("source"))
-        kind = source.get("kind")
-        return kind if isinstance(kind, str) and kind else None
-    return None
+    except (HarnessRuntimeError, asyncio.TimeoutError) as error:
+        log.info("DSH tag generation did not complete for chat %s: %s", chat_id, error)
+        return
+    tags = _as_list(_as_dict(value).get("tags"))
+    if not 1 <= len(tags) <= 3 or any(
+        not isinstance(tag, str) or not tag.strip() for tag in tags
+    ):
+        return
+    tags = [tag.strip() for tag in tags]
+    updated = await asyncio.to_thread(
+        Chats.update_chat_tags_if_empty,
+        chat_id,
+        tags,
+        user_id,
+    )
+    if updated is None:
+        return
+    if event_emitter:
+        await event_emitter({"type": "chat:tags", "data": tags})
+    log.info("Persisted DSH tags for chat %s", chat_id)
 
 
-async def _reconcile_dsh_title(
+async def _reconcile_dsh_metadata(
     *,
     task_key: str,
     chat_id: str,
     session_id: str,
     base_url: str,
     headers: dict[str, str],
-    candidates: tuple[str, ...],
     user_id: str,
+    title_expected: bool,
+    tags_expected: bool,
     cleanup_relay: bool,
+    event_emitter=None,
 ) -> None:
-    """Converge the OpenWebUI sidebar title after DSH's async title LLM.
-
-    The native DSH event stream stays independent from the WangH executor. A
-    title request can therefore finish after the model turn and after the
-    executor closes its stream. This short-lived background reader keeps the
-    first-token path fast while still persisting the authoritative provider
-    title for OpenWebUI's chat list.
-    """
-
     try:
-        deadline = time.monotonic() + _DSH_TITLE_RECONCILE_TIMEOUT_SECONDS
-        refresh_after = time.monotonic() + _DSH_TITLE_AUTOMATIC_GRACE_SECONDS
-        refresh_attempted = False
         async with HarnessClient(base_url, headers) as client:
             try:
-                while time.monotonic() < deadline:
-                    try:
-                        value = await client.rpc(
-                            "session.history",
-                            {
-                                "sessionId": session_id,
-                                "maxMessages": _HISTORY_PAGE_SIZE,
-                            },
-                            rpc_id=(
-                                f"wangh-title-reconcile:{task_key}:{time.time_ns()}"
-                            ),
-                            attempts=1,
+                tasks = []
+                if title_expected:
+                    tasks.append(
+                        _project_dsh_title(
+                            client=client,
+                            task_key=task_key,
+                            chat_id=chat_id,
+                            session_id=session_id,
+                            event_emitter=event_emitter,
                         )
-                    except (HarnessRuntimeError, asyncio.TimeoutError):
-                        value = {}
-                    history_events = _as_list(_as_dict(value).get("events"))
-                    title = _provider_title_from_history(history_events, candidates)
-                    if title is not None:
-                        updated = await asyncio.to_thread(
-                            Chats.update_chat_title_if_current_in,
+                    )
+                if tags_expected:
+                    tasks.append(
+                        _generate_dsh_tags(
+                            client=client,
+                            task_key=task_key,
+                            chat_id=chat_id,
+                            session_id=session_id,
+                            user_id=user_id,
+                            event_emitter=event_emitter,
+                        )
+                    )
+                results = await asyncio.gather(*tasks, return_exceptions=True)
+                for error in results:
+                    if isinstance(error, BaseException):
+                        log.debug(
+                            "DSH metadata reconciliation failed for chat %s: %s",
                             chat_id,
-                            title,
-                            _AUTOMATIC_CHAT_TITLES,
+                            error,
                         )
-                        # The conditional write is the race boundary: a user rename
-                        # that commits first wins over this asynchronous provider.
-                        if updated is None:
-                            return
-                        log.info("Persisted DSH provider title for chat %s", chat_id)
-                        return
-                    # A user rename is authoritative in both DSH and
-                    # OpenWebUI. Explicit refresh deliberately unpins it, so
-                    # recovery must stop before crossing that boundary.
-                    if _latest_title_source_from_history(history_events) == "user":
-                        return
-
-                    now = time.monotonic()
-                    if not refresh_attempted and now >= refresh_after:
-                        refresh_attempted = True
-                        timeout = min(
-                            _DSH_TITLE_REFRESH_TIMEOUT_SECONDS,
-                            max(0.0, deadline - now),
-                        )
-                        if timeout > 0:
-                            try:
-                                await asyncio.wait_for(
-                                    client.rpc(
-                                        "session.refreshTitle",
-                                        {"sessionId": session_id},
-                                        rpc_id=(
-                                            f"wangh-title-refresh:{task_key}:"
-                                            f"{time.time_ns()}"
-                                        ),
-                                        attempts=1,
-                                    ),
-                                    timeout=timeout,
-                                )
-                            except (HarnessRuntimeError, asyncio.TimeoutError) as error:
-                                log.info(
-                                    "DSH title refresh did not complete for chat %s: %s",
-                                    chat_id,
-                                    error,
-                                )
-                        continue
-
-                    sleep_for = _DSH_TITLE_RECONCILE_POLL_SECONDS
-                    if not refresh_attempted:
-                        sleep_for = min(
-                            sleep_for,
-                            max(0.0, refresh_after - now),
-                        )
-                    if sleep_for > 0:
-                        await asyncio.sleep(sleep_for)
             finally:
                 if cleanup_relay:
                     cleanup_task = asyncio.create_task(
@@ -1052,7 +1048,7 @@ async def _reconcile_dsh_title(
                             run_id=task_key,
                             user_id=user_id,
                         ),
-                        name=f"wangh-title-cleanup:{task_key}",
+                        name=f"wangh-metadata-cleanup:{task_key}",
                     )
                     try:
                         await asyncio.shield(cleanup_task)
@@ -1064,44 +1060,51 @@ async def _reconcile_dsh_title(
     except asyncio.CancelledError:
         raise
     except Exception:
-        log.debug("DSH title reconciliation failed for chat %s", chat_id, exc_info=True)
+        log.debug("DSH metadata reconciliation failed for chat %s", chat_id, exc_info=True)
     finally:
         current = asyncio.current_task()
-        if _dsh_title_reconcile_tasks.get(task_key) is current:
-            _dsh_title_reconcile_tasks.pop(task_key, None)
+        if _dsh_metadata_tasks.get(task_key) is current:
+            _dsh_metadata_tasks.pop(task_key, None)
 
 
-def _schedule_dsh_title_reconciliation(
+def _schedule_dsh_metadata_reconciliation(
     *,
     run: AgentRunModel,
     base_url: str,
     headers: dict[str, str],
-    candidates: tuple[str, ...],
     user_id: str,
+    title_expected: bool,
+    tags_expected: bool,
     cleanup_relay: bool,
+    event_emitter,
 ) -> bool:
-    """Start one deduplicated, non-blocking DSH title projection reader."""
-
     chat_id = str(run.chat_id or "").strip()
     session_id = str(run.harness_session_id or "").strip()
-    if not chat_id or not session_id or not is_saved_chat_id(chat_id):
+    if (
+        not (title_expected or tags_expected)
+        or not chat_id
+        or not session_id
+        or not is_saved_chat_id(chat_id)
+    ):
         return False
     task_key = str(run.id)
-    prior = _dsh_title_reconcile_tasks.get(task_key)
+    prior = _dsh_metadata_tasks.get(task_key)
     if prior is not None and not prior.done():
         return True
-    _dsh_title_reconcile_tasks[task_key] = asyncio.create_task(
-        _reconcile_dsh_title(
+    _dsh_metadata_tasks[task_key] = asyncio.create_task(
+        _reconcile_dsh_metadata(
             task_key=task_key,
             chat_id=chat_id,
             session_id=session_id,
             base_url=base_url,
             headers=dict(headers),
-            candidates=tuple(candidates),
             user_id=user_id,
+            title_expected=title_expected,
+            tags_expected=tags_expected,
             cleanup_relay=cleanup_relay,
+            event_emitter=event_emitter,
         ),
-        name=f"wangh-title:{task_key}",
+        name=f"wangh-metadata:{task_key}",
     )
     return True
 
@@ -2239,11 +2242,8 @@ async def _cleanup_deferred_title_relay(
 
 
 async def cleanup_harness_run_relay_resources(*, request: Request, run_id: str) -> bool:
-    title_task = _dsh_title_reconcile_tasks.get(str(run_id))
-    if title_task is not None and not title_task.done():
-        # The first-turn title request uses the same run-scoped provider after
-        # the main turn completes. Its reader owns cleanup and must not lose
-        # credentials to the dispatcher's normal post-run finalizer.
+    metadata_task = _dsh_metadata_tasks.get(str(run_id))
+    if metadata_task is not None and not metadata_task.done():
         return False
     run = await asyncio.to_thread(Agents.get_run, run_id)
     if run is None:
@@ -2336,10 +2336,10 @@ class HarnessRunExecutor:
         self._refresh_provider_identity()
         self.prompt_rpc_id = _harness_prompt_rpc_id(run.id, form_data, metadata)
         self.prompt = extract_harness_prompt(form_data, metadata)
-        self._title_prompt_candidates = _title_prompt_candidates(form_data)
         self.event_emitter = get_event_emitter(metadata, update_db=False)
 
         self.target_turn: Optional[int] = None
+        self.prompt_admitted = False
         self.target_turn_end_seq: Optional[int] = None
         self.latest_turn: Optional[int] = None
         self.turn_finished = False
@@ -3313,7 +3313,7 @@ class HarnessRunExecutor:
         totals = await asyncio.to_thread(
             Agents.usage_totals,
             self.run.id,
-            include_session_title=False,
+            include_metadata=False,
         )
         return self._timing_usage(totals)
 
@@ -3549,32 +3549,6 @@ class HarnessRunExecutor:
             if updated is not None:
                 return
 
-    async def _title(self, data: dict) -> None:
-        source = _as_dict(data.get("source"))
-        if source.get("kind") != "provider":
-            return
-        title = data.get("title")
-        if not isinstance(title, str) or not title.strip():
-            return
-        title = title.strip()
-        if _title_copies_prompt(title, self._title_prompt_candidates):
-            log.debug(
-                "Ignoring prompt-echo DSH title for run %s",
-                self.run.id,
-            )
-            return
-        if is_saved_chat_id(self.run.chat_id):
-            updated = await asyncio.to_thread(
-                Chats.update_chat_title_if_current_in,
-                self.run.chat_id,
-                title,
-                _AUTOMATIC_CHAT_TITLES,
-            )
-            if updated is None:
-                return
-        if self.event_emitter:
-            await self.event_emitter({"type": "chat:title", "data": title})
-
     async def _session_event(self, event: dict) -> None:
         try:
             seq = int(event.get("seq"))
@@ -3596,6 +3570,7 @@ class HarnessRunExecutor:
             event_type == "user/message" and _source_rpc_id(data) == self.prompt_rpc_id
         ):
             self.target_turn = self.latest_turn
+            self.prompt_admitted = True
 
         turn = _positive_int(data.get("turn")) if data.get("turn") is not None else None
         if event_type == "user/message" and _source_rpc_id(data) == self.prompt_rpc_id:
@@ -3606,13 +3581,20 @@ class HarnessRunExecutor:
         in_target = self.target_turn is not None and turn == self.target_turn
 
         if event_type == "session/title":
-            await self._title(data)
             await self._append_event(
                 "session.title",
                 data,
                 dedupe_key=f"harness:event:{seq}",
                 ignorable=True,
             )
+            source = _as_dict(data.get("source"))
+            title = data.get("title")
+            if source.get("kind") == "provider" and isinstance(title, str):
+                await _persist_dsh_provider_title(
+                    chat_id=str(self.run.chat_id),
+                    title=title,
+                    event_emitter=self.event_emitter,
+                )
         elif event_type.startswith("compaction/"):
             compaction_id = str(data.get("compactionId") or "")
             if event_type == "compaction/start":
@@ -4479,6 +4461,7 @@ class HarnessRunExecutor:
                 already_accepted = (
                     self.target_turn is not None or self._queue_has_prompt()
                 )
+                self.prompt_admitted = already_accepted
                 if not already_accepted:
                     result = await self.client.rpc(
                         "session.prompt",
@@ -4486,6 +4469,7 @@ class HarnessRunExecutor:
                         rpc_id=self.prompt_rpc_id,
                         attempts=3,
                     )
+                    self.prompt_admitted = True
                     command = _as_dict(result.get("command"))
                     if command:
                         text = command.get("text")
@@ -4554,11 +4538,17 @@ async def execute_harness_run(
     metadata: dict,
 ) -> dict:
     form_data = _as_dict(payload.get("form_data"))
-    title_candidates = _title_prompt_candidates(form_data)
-    title_expected = metadata.get("dsh_native") is True and (
+    run_config = _as_dict(getattr(run, "config", None))
+    dsh_native = metadata.get("dsh_native") is True
+    title_expected = dsh_native and (
         metadata.get("dsh_title_expected") is True
-        or _as_dict(getattr(run, "config", None)).get("expects_session_title") is True
+        or run_config.get("expects_session_title") is True
     )
+    tags_expected = dsh_native and (
+        metadata.get("dsh_tags_expected") is True
+        or run_config.get("expects_chat_tags") is True
+    )
+    metadata_expected = title_expected or tags_expected
     connection = connection_for_run(request, user, run)
     shared_worker = await _harness_worker_for_run(run)
     if shared_worker:
@@ -4593,6 +4583,8 @@ async def execute_harness_run(
     emitter = get_event_emitter(metadata, update_db=False)
     if emitter:
         await emitter({"type": "chat:active", "data": {"active": True}})
+    succeeded = False
+    executor = None
     try:
         async with HarnessClient(base_url, headers) as client:
             executor = HarnessRunExecutor(
@@ -4604,9 +4596,10 @@ async def execute_harness_run(
                 metadata=metadata,
                 client=client,
                 connection=connection,
-                defer_relay_cleanup=title_expected,
+                defer_relay_cleanup=metadata_expected,
             )
             result = await executor.execute(relay_token)
+            succeeded = True
             return result
     except asyncio.CancelledError:
         if emitter:
@@ -4641,20 +4634,22 @@ async def execute_harness_run(
                 await emitter({"type": "chat:tasks:cancel"})
         raise
     finally:
-        if title_expected:
-            # The title provider is independent from the main turn and may
-            # complete after that turn succeeds, fails, or is cancelled.
-            scheduled = _schedule_dsh_title_reconciliation(
+        reconcile_title = title_expected and (
+            succeeded or bool(getattr(executor, "prompt_admitted", False))
+        )
+        reconcile_tags = tags_expected and succeeded
+        if reconcile_title or reconcile_tags:
+            scheduled = _schedule_dsh_metadata_reconciliation(
                 run=run,
                 base_url=base_url,
                 headers=headers,
-                candidates=title_candidates,
                 user_id=str(user.id),
+                title_expected=reconcile_title,
+                tags_expected=reconcile_tags,
                 cleanup_relay=True,
+                event_emitter=emitter,
             )
             if not scheduled:
-                # A malformed/non-persisted chat cannot be reconciled, but its
-                # per-run provider and credential still must be removed.
                 async with HarnessClient(base_url, headers) as cleanup_client:
                     with suppress(Exception):
                         await asyncio.shield(
@@ -4664,6 +4659,16 @@ async def execute_harness_run(
                                 user_id=str(user.id),
                             )
                         )
+        elif metadata_expected:
+            async with HarnessClient(base_url, headers) as cleanup_client:
+                with suppress(Exception):
+                    await asyncio.shield(
+                        _cleanup_deferred_title_relay(
+                            client=cleanup_client,
+                            run_id=str(run.id),
+                            user_id=str(user.id),
+                        )
+                    )
         if emitter:
             with suppress(Exception):
                 await emitter({"type": "chat:active", "data": {"active": False}})

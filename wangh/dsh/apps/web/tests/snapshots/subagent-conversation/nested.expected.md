@@ -8,7 +8,9 @@
   - button "Session log":
     - text: Session log
     - img
-  - button "Open tools":
+  - button "Files":
+    - img
+  - button "Open terminal":
     - img
   - tablist:
     - tab "Chat" [selected]

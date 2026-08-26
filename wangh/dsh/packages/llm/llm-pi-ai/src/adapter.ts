@@ -295,10 +295,10 @@ export class PiAiAdapter extends LlmAdapter {
     const snapshot = this.current()
     const profile = this.profileOf(snapshot, options.provider)
     const model = this.modelOf(snapshot, options.provider, options.model)
-    // A title has a tiny visible-output budget and no use for hidden reasoning.
-    // Omitting the common pi-ai option also avoids invalid Anthropic requests
-    // where a thinking budget cannot fit inside the title token cap.
-    const reasoning = options.purpose === 'session-title'
+    // Metadata calls have tiny visible-output budgets and no use for hidden
+    // reasoning. Omitting the option also avoids invalid Anthropic requests
+    // whose thinking budget cannot fit inside the output cap.
+    const reasoning = options.purpose === 'session-title' || options.purpose === 'chat-tags'
       ? undefined
       : resolveReasoningLevel(model, options.reasoningEffort ?? profile.reasoning)
     const apiKey = await this.config.resolveApiKey(options.provider, profile)

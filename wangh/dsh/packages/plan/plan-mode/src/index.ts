@@ -230,7 +230,7 @@ export class PlanModeController extends Service {
       name: 'plan:policy',
       order: 50,
       text: (context) => {
-        if (context.agent === undefined) return ''
+        if (context.agent === undefined || ctx.tools.get(EXIT_PLAN_MODE, context.scope) === undefined) return ''
         const pending = this.pendingIntents.get(context.agent.session)
         return (pending?.active ?? foldPlanMode(context.agent.session.events)) ? this.section : ''
       },

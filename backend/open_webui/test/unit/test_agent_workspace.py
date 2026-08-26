@@ -22,26 +22,20 @@ def test_workspace_identity_is_stable_and_private():
     assert first != second
 
 
-def test_conversation_workspace_is_private_per_chat_and_project_is_shared():
-    first = agent_workspace.conversation_workspace_path("chat-a", None)
-    second = agent_workspace.conversation_workspace_path("chat-b", None)
+def test_conversation_workspace_uses_one_ephemeral_general_area_per_user():
+    first = agent_workspace.conversation_workspace_path(None, "user-a")
+    second = agent_workspace.conversation_workspace_path(None, "user-a")
 
-    assert first.startswith("/home/user/workspace/.wangh/chats/")
+    assert first.startswith("/home/user/workspace/.wangh/general/")
     assert len(first.rsplit("/", 1)[-1]) == 64
-    assert first == agent_workspace.conversation_workspace_path("chat-a", None)
-    assert first != second
-    assert "chat-a" not in first
-    assert agent_workspace.conversation_workspace_path("chat-a", 7) == (
+    assert first == second
+    assert first == agent_workspace.general_workspace_path("user-a")
+    assert first != agent_workspace.general_workspace_path("user-b")
+    assert agent_workspace.conversation_workspace_path(7, "user-a") == (
         "/home/user/workspace/.projects/7"
     )
-    assert agent_workspace.conversation_workspace_path("chat-b", 7) == (
+    assert agent_workspace.conversation_workspace_path(7, "user-a") == (
         "/home/user/workspace/.projects/7"
-    )
-
-
-def test_conversation_workspace_without_chat_identity_uses_user_root():
-    assert agent_workspace.conversation_workspace_path(None, None) == (
-        "/home/user/workspace"
     )
 
 

@@ -27,6 +27,7 @@ import {
   sessionListValueSchema,
   sessionModelsValueSchema,
   sessionPromptValueSchema,
+  sessionGenerateTagsValueSchema,
   sessionRefreshTitleValueSchema,
   sessionRenameValueSchema,
   sessionSearchValueSchema,
@@ -44,6 +45,7 @@ import {
   workspaceRenameValueSchema,
 } from '../api/workspace.schema.ts'
 import { skillListValueSchema, skillSelectValueSchema } from '../api/skills.schema.ts'
+import { toolListValueSchema, toolSelectValueSchema } from '../api/tools.schema.ts'
 import {
   agentPresetCopyValueSchema, agentPresetListValueSchema, agentPresetOpenDocumentValueSchema,
   agentPresetReadValueSchema, agentPresetRemoveValueSchema, agentPresetSelectValueSchema,
@@ -98,6 +100,7 @@ export interface IApiClient {
     setTools(payload: RequestPayload<'session.setTools'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'session.setTools'>>>
     rename(payload: RequestPayload<'session.rename'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'session.rename'>>>
     refreshTitle(payload: RequestPayload<'session.refreshTitle'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'session.refreshTitle'>>>
+    generateTags(payload: RequestPayload<'session.generateTags'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'session.generateTags'>>>
     fork(payload: RequestPayload<'session.fork'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'session.fork'>>>
     prompt(payload: RequestPayload<'session.prompt'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'session.prompt'>>>
     attachment(payload: RequestPayload<'session.attachment'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'session.attachment'>>>
@@ -130,6 +133,10 @@ export interface IApiClient {
   skills: {
     list(payload: RequestPayload<'skill.list'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'skill.list'>>>
     select(payload: RequestPayload<'skill.select'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'skill.select'>>>
+  }
+  tools: {
+    list(payload: RequestPayload<'tool.list'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'tool.list'>>>
+    select(payload: RequestPayload<'tool.select'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'tool.select'>>>
   }
   agentPresets: {
     list(payload: RequestPayload<'agentPreset.list'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'agentPreset.list'>>>
@@ -186,6 +193,7 @@ const UNARY_VALUE_SCHEMAS: { [K in keyof RpcMethodMap]: z.ZodType<Wire<ResponseV
   'session.setTools': sessionSetToolsValueSchema,
   'session.rename': sessionRenameValueSchema,
   'session.refreshTitle': sessionRefreshTitleValueSchema,
+  'session.generateTags': sessionGenerateTagsValueSchema,
   'session.fork': sessionForkValueSchema,
   'session.prompt': sessionPromptValueSchema,
   'session.attachment': sessionAttachmentValueSchema,
@@ -210,6 +218,8 @@ const UNARY_VALUE_SCHEMAS: { [K in keyof RpcMethodMap]: z.ZodType<Wire<ResponseV
   'workspace.archiveSession': workspaceArchiveSessionValueSchema,
   'skill.list': skillListValueSchema,
   'skill.select': skillSelectValueSchema,
+  'tool.list': toolListValueSchema,
+  'tool.select': toolSelectValueSchema,
   'agentPreset.list': agentPresetListValueSchema,
   'agentPreset.select': agentPresetSelectValueSchema,
   'agentPreset.read': agentPresetReadValueSchema,
@@ -430,6 +440,7 @@ export abstract class AbstractApiClient implements IApiClient {
     setTools: (payload, signal) => this.callUnary('session.setTools', payload, signal),
     rename: (payload, signal) => this.callUnary('session.rename', payload, signal),
     refreshTitle: (payload, signal) => this.callUnary('session.refreshTitle', payload, signal),
+    generateTags: (payload, signal) => this.callUnary('session.generateTags', payload, signal),
     fork: (payload, signal) => this.callUnary('session.fork', payload, signal),
     prompt: (payload, signal) => this.callUnary('session.prompt', payload, signal),
     attachment: (payload, signal) => this.callUnary('session.attachment', payload, signal),
@@ -470,6 +481,11 @@ export abstract class AbstractApiClient implements IApiClient {
   readonly skills: IApiClient['skills'] = {
     list: (payload, signal) => this.callUnary('skill.list', payload, signal),
     select: (payload, signal) => this.callUnary('skill.select', payload, signal),
+  }
+
+  readonly tools: IApiClient['tools'] = {
+    list: (payload, signal) => this.callUnary('tool.list', payload, signal),
+    select: (payload, signal) => this.callUnary('tool.select', payload, signal),
   }
 
   // Annotated like every sibling, and load-bearing rather than cosmetic:

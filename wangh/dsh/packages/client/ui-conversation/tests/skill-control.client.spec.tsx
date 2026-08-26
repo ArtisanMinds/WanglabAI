@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { ComponentProps } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { SkillEntry } from '@deepseek-ai/dsh-api-remotes/client'
+import type { SkillEntry, ToolEntry } from '@deepseek-ai/dsh-api-remotes/client'
 import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import { en as commonEn } from '@deepseek-ai/dsh-client-locale/src/locales/en.ts'
 import { en } from '../src/client/locales.ts'
@@ -46,6 +46,8 @@ function props(overrides: Record<string, unknown> = {}): ComponentProps<typeof S
     useWorkspaces: vi.fn(),
     listSkills: vi.fn(() => Promise.resolve(CATALOG)),
     selectSkills: vi.fn((names: readonly string[]) => Promise.resolve(names)),
+    listTools: vi.fn(() => Promise.resolve([])),
+    selectTools: vi.fn((names: readonly string[]) => Promise.resolve(names)),
     t,
     ...overrides,
   } as unknown as ComponentProps<typeof SkillControl>
@@ -58,7 +60,7 @@ describe('SkillControl', () => {
     render(<SkillControl {...props({ listSkills, selectSkills })} />)
 
     expect(listSkills).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole('button', { name: 'Capabilities' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Skills & Tools' }))
     await screen.findByRole('menuitem', { name: /slides/i })
     expect(listSkills).toHaveBeenCalledOnce()
 
@@ -71,14 +73,32 @@ describe('SkillControl', () => {
     expect(screen.getByRole('button', { name: 'Capabilities 2/2' })).toBeTruthy()
   })
 
-  it('removes the control after the first turn starts', () => {
-    const { container } = render(<SkillControl {...props({ session: { blank: false } })} />)
-    expect(container.innerHTML).toBe('')
+  it('persists a native tool toggle through tool.select', async () => {
+    const tools: readonly ToolEntry[] = [
+      { name: 'web_search', description: 'Search the web', enabled: true },
+      { name: 'bash', description: 'Run shell commands', enabled: false },
+    ]
+    const selectTools = vi.fn((names: readonly string[]) => Promise.resolve(names))
+    render(<SkillControl {...props({
+      listSkills: () => Promise.resolve([]),
+      listTools: () => Promise.resolve(tools),
+      selectTools,
+    })} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Skills & Tools' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: /bash/i }))
+    await waitFor(() => { expect(selectTools).toHaveBeenCalledWith(['web_search', 'bash']) })
+    expect(screen.getByRole('button', { name: 'Capabilities 2/2' })).toBeTruthy()
+  })
+
+  it('keeps the control available after the first turn starts', () => {
+    render(<SkillControl {...props({ session: { blank: false } })} />)
+    expect(screen.getByRole('button', { name: 'Skills & Tools' })).toBeTruthy()
   })
 
   it('shows a catalog failure without inventing capabilities', async () => {
     render(<SkillControl {...props({ listSkills: () => Promise.reject(new Error('catalog unavailable')) })} />)
-    fireEvent.click(screen.getByRole('button', { name: 'Capabilities' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Skills & Tools' }))
     expect(await screen.findByText('catalog unavailable')).toBeTruthy()
   })
 
@@ -92,14 +112,14 @@ describe('SkillControl', () => {
         return previous.promise
       },
     })} />)
-    fireEvent.click(screen.getByRole('button', { name: 'Capabilities' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Skills & Tools' }))
 
     view.rerender(<SkillControl {...props({
       sessionId: 'next-session',
       listSkills: () => Promise.resolve(NEXT_CATALOG),
     })} />)
     expect(previousSignal?.aborted).toBe(true)
-    fireEvent.click(screen.getByRole('button', { name: 'Capabilities' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Skills & Tools' }))
     expect(await screen.findByRole('menuitem', { name: /slides/i })).toBeTruthy()
 
     await act(async () => { previous.resolve(CATALOG) })
@@ -113,14 +133,14 @@ describe('SkillControl', () => {
       sessionId: 'previous-session',
       selectSkills: () => previous.promise,
     })} />)
-    fireEvent.click(screen.getByRole('button', { name: 'Capabilities' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Skills & Tools' }))
     fireEvent.click(await screen.findByRole('menuitem', { name: /slides/i }))
 
     view.rerender(<SkillControl {...props({
       sessionId: 'next-session',
       listSkills: () => Promise.resolve(NEXT_CATALOG),
     })} />)
-    fireEvent.click(screen.getByRole('button', { name: 'Capabilities' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Skills & Tools' }))
     await screen.findByRole('menuitem', { name: /slides/i })
     expect(screen.getByRole('button', { name: 'Capabilities 0/1' })).toBeTruthy()
 
@@ -137,7 +157,7 @@ describe('SkillControl', () => {
         return pending.promise
       },
     })} />)
-    fireEvent.click(screen.getByRole('button', { name: 'Capabilities' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Skills & Tools' }))
 
     view.unmount()
     expect(signal?.aborted).toBe(true)

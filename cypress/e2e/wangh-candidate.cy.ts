@@ -67,7 +67,7 @@ function signInThroughBrowser() {
 		['wangh-candidate', expectedEmail],
 		() => {
 			cy.visit('/auth');
-			cy.window().then((win) => win.localStorage.setItem('version', '0.6.0-rc.12'));
+			cy.window().then((win) => win.localStorage.setItem('version', '0.6.0-rc.13'));
 			cy.get('#email').should('be.visible').type(expectedEmail);
 			cy.get('#password').should('be.visible').type(password, { log: false });
 			cy.get('#auth-container form button[type="submit"]').click();
@@ -142,6 +142,7 @@ function waitForNewChats(
 		if (attempts <= 0) {
 			throw new Error(`Expected ${expected} new chat(s), found ${created.length}`);
 		}
+		// eslint-disable-next-line cypress/no-unnecessary-waiting -- Bounded polling waits for asynchronous database projection.
 		return cy.wait(500, { log: false }).then(() => waitForNewChats(before, expected, attempts - 1));
 	});
 }
@@ -164,6 +165,7 @@ function waitForGeneratedTitle(
 			return cy.wrap(chat, { log: false });
 		}
 		if (attempts <= 0) throw new Error(`Generated title did not arrive for ${chatId}`);
+		// eslint-disable-next-line cypress/no-unnecessary-waiting -- Native title generation completes independently from the main turn.
 		return cy
 			.wait(750, { log: false })
 			.then(() => waitForGeneratedTitle(chatId, sourcePrompt, attempts - 1));
@@ -195,6 +197,70 @@ describe('WangH candidate product surface', () => {
 		});
 	});
 
+	it('selects and creates a project before the first prompt without creating a chat', () => {
+		signInThroughBrowser();
+		candidateChats().then((before) => {
+			const beforeIds = new Set(before.map((chat) => chat.id));
+			const projectName = `Candidate workspace ${Date.now()}`;
+			cy.intercept('PUT', '**/_wangh/workspace').as('bindWorkspace');
+			visitAuthenticated('/', String(email));
+			dshBody()
+				.find('button[aria-label]')
+				.filter((_, element) =>
+					/^(Switch workspace|切换工作区)$/i.test(element.getAttribute('aria-label') ?? '')
+				)
+				.should('be.visible')
+				.click();
+			dshBody()
+				.find('input[aria-label]')
+				.filter((_, element) =>
+					/^(Workspace name|工作区名称)$/i.test(element.getAttribute('aria-label') ?? '')
+				)
+				.type(projectName);
+			dshBody()
+				.find('button')
+				.filter((_, element) =>
+					/^(New workspace|新建工作区)$/i.test(element.textContent?.trim() ?? '')
+				)
+				.should('not.be.disabled')
+				.click();
+			cy.wait('@bindWorkspace', { timeout: 60000 }).then(({ request, response }) => {
+				expect(request.body).to.deep.equal({ create: { name: projectName } });
+				expect(response?.statusCode).to.equal(200);
+				const projectId = response?.body?.projectId;
+				expect(projectId).to.be.a('number');
+				cy.wrap(projectId, { log: false }).as('candidateWorkspaceProjectId');
+			});
+			dshBody()
+				.find('button[aria-label]')
+				.filter((_, element) =>
+					/^(Switch workspace|切换工作区)$/i.test(element.getAttribute('aria-label') ?? '')
+				)
+				.should('contain.text', projectName)
+				.click();
+			dshBody()
+				.find('button')
+				.filter((_, element) => /^(No workspace|无工作区)/i.test(element.textContent?.trim() ?? ''))
+				.click();
+			cy.wait('@bindWorkspace', { timeout: 60000 }).then(({ request, response }) => {
+				expect(request.body).to.deep.equal({ projectId: null });
+				expect(response?.statusCode).to.equal(200);
+			});
+			waitForNewChats(beforeIds, 0);
+			cy.get<number>('@candidateWorkspaceProjectId').then((projectId) => {
+				cy.window().then((win) => {
+					const token = win.localStorage.getItem('token');
+					if (!token) throw new Error('Candidate browser token is unavailable');
+					cy.request({
+						method: 'DELETE',
+						url: `/api/v1/wanglab/agents/projects/${projectId}`,
+						headers: { Authorization: `Bearer ${token}` }
+					});
+				});
+			});
+		});
+	});
+
 	it('opens project management and exposes only the native DSH model selector', () => {
 		signInThroughBrowser();
 		visitAuthenticated('/projects', String(email));
@@ -210,6 +276,44 @@ describe('WangH candidate product surface', () => {
 				{ timeout: 30000 }
 			)
 			.should('be.visible');
+	});
+
+	it('switches the DSH model in place without rebuilding the conversation frame', () => {
+		signInThroughBrowser();
+		candidateChats().then((before) => {
+			const beforeIds = new Set(before.map((chat) => chat.id));
+			cy.intercept('POST', '**/api/session.selectModel').as('selectModel');
+			visitAuthenticated('/?model=Deepseek%20v4%20flash', String(email));
+			cy.get('iframe[data-dsh-conversation]', { timeout: 60000 }).then(($frame) => {
+				const frame = $frame[0] as HTMLIFrameElement;
+				const originalWindow = frame.contentWindow;
+				const originalSource = frame.src;
+				dshBody()
+					.find('button[aria-haspopup="menu"][aria-label]')
+					.filter((_, element) =>
+						/^(Select model|选择模型)/i.test(element.getAttribute('aria-label') ?? '')
+					)
+					.click();
+				dshBody()
+					.find('[role="menuitem"]')
+					.filter((_, element) => /^(Model|模型)/i.test(element.textContent?.trim() ?? ''))
+					.click();
+				dshBody()
+					.find('[role="menuitemradio"][aria-checked="false"]', { timeout: 30000 })
+					.first()
+					.click();
+				cy.wait('@selectModel', { timeout: 60000 }).then(({ response }) => {
+					expect(response?.statusCode).to.equal(200);
+					expect(response?.body?.result?.ok).to.equal(true);
+				});
+				cy.get('iframe[data-dsh-conversation]').should(($current) => {
+					const current = $current[0] as HTMLIFrameElement;
+					expect(current.contentWindow).to.equal(originalWindow);
+					expect(current.src).to.equal(originalSource);
+				});
+			});
+			waitForNewChats(beforeIds, 0);
+		});
 	});
 
 	it('materializes one chat on the first prompt and uses the native generated title', () => {
@@ -261,14 +365,7 @@ describe('WangH candidate product surface', () => {
 			visitAuthenticated('/', String(email));
 			dshBody()
 				.find('button[aria-label]')
-				.filter((_, element) =>
-					/^(Open tools|打开工具)$/i.test(element.getAttribute('aria-label') ?? '')
-				)
-				.should('be.visible')
-				.click();
-			dshBody()
-				.find('[role="menuitem"]')
-				.filter((_, element) => /^(Files|文件)$/i.test(element.textContent?.trim() ?? ''))
+				.filter((_, element) => /^(Files|文件)$/i.test(element.getAttribute('aria-label') ?? ''))
 				.should('be.visible')
 				.click();
 			cy.wait('@dshDirectory', { timeout: 60000 }).then(({ response }) => {
@@ -301,13 +398,8 @@ describe('WangH candidate product surface', () => {
 			dshBody()
 				.find('button[aria-label]')
 				.filter((_, element) =>
-					/^(Open tools|打开工具)$/i.test(element.getAttribute('aria-label') ?? '')
+					/^(Open terminal|打开终端)$/i.test(element.getAttribute('aria-label') ?? '')
 				)
-				.should('be.visible')
-				.click();
-			dshBody()
-				.find('[role="menuitem"]')
-				.filter((_, element) => /^(Terminal|终端)$/i.test(element.textContent?.trim() ?? ''))
 				.should('be.visible')
 				.click();
 			cy.wait('@dshTerminalCreate', { timeout: 120000 }).then(({ request, response }) => {

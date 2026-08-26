@@ -24,6 +24,12 @@
 - id: ui-settings-plugin-inventory
   disabled: true
 
+- id: ui-agent-preset
+  disabled: true
+
+- id: ui-workspace
+  disabled: true
+
 - id: session-log-download
   disabled: true
 
@@ -58,10 +64,6 @@
   config:
     searchProvider: wanglab-mcp
 
-# DSH's model adapters own only the provider protocol and tool-call wire shape.
-# The web tool itself runs through the configured neutral provider below. A
-# second hosted-search LLM call multiplies latency, cost, and upstream search
-# calls, and can outlive the tool's 60-second execution budget.
 - id: web-search-deepseek
   disabled: true
 

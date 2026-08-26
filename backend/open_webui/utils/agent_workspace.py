@@ -17,35 +17,35 @@ from open_webui.env import (
 AGENT_WORKSPACE_ROOT = "/home/user/workspace"
 AGENT_WORKSPACE_ATTACHMENTS_DIRECTORY = ".attachments"
 AGENT_WORKSPACE_PROJECTS_DIRECTORY = ".projects"
-AGENT_WORKSPACE_CHATS_DIRECTORY = ".wangh/chats"
+AGENT_GENERAL_WORKSPACE_DIRECTORY = ".wangh/general"
 
 
 def workspace_key(user_id: str) -> str:
     return hashlib.sha256(user_id.encode("utf-8")).hexdigest()
 
 
-def project_workspace_path(project_id: int | None) -> str:
+def project_workspace_path(project_id: int) -> str:
     """Return the private Terminal path used as a project's DSH cwd."""
-    if project_id is None:
-        return AGENT_WORKSPACE_ROOT
     return (
         f"{AGENT_WORKSPACE_ROOT}/{AGENT_WORKSPACE_PROJECTS_DIRECTORY}/"
         f"{int(project_id)}"
     )
 
 
+def general_workspace_path(user_id: str) -> str:
+    """Return the user-isolated cwd for chats without a project."""
+    digest = workspace_key(str(user_id))
+    return f"{AGENT_WORKSPACE_ROOT}/{AGENT_GENERAL_WORKSPACE_DIRECTORY}/{digest}"
+
+
 def conversation_workspace_path(
-    chat_id: str | None,
     project_id: int | None,
+    user_id: str,
 ) -> str:
-    """Return the Terminal cwd for one chat or its explicitly shared project."""
+    """Return the Terminal cwd for a project or the user's general area."""
     if project_id is not None:
         return project_workspace_path(project_id)
-    normalized_chat_id = str(chat_id or "").strip()
-    if not normalized_chat_id:
-        return project_workspace_path(None)
-    digest = hashlib.sha256(normalized_chat_id.encode("utf-8")).hexdigest()
-    return f"{AGENT_WORKSPACE_ROOT}/{AGENT_WORKSPACE_CHATS_DIRECTORY}/{digest}"
+    return general_workspace_path(user_id)
 
 
 def agent_terminal_base_url(connection: dict) -> str:

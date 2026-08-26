@@ -60,7 +60,15 @@ export function apply(ctx: Context, config: Config): void {
   ctx.systemPrompt.section({
     name: 'tool:session-query',
     order: 113,
-    text: PROMPT_TEXT,
+    text: context => [
+      'session_search',
+      'session_event_search',
+      'session_trace',
+      'session_event_trace',
+      'session_event_read',
+    ].every(tool => ctx.tools.get(tool, context.scope) !== undefined)
+      ? PROMPT_TEXT
+      : '',
   })
 
   ctx.tools.register(defineTool({

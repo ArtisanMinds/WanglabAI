@@ -253,18 +253,21 @@ describe('DeepSeekAdapter against a mock server', () => {
     expect(server.headers[0]?.['x-deepseek-harness-compact']).toBe('1')
   })
 
-  it('marks the auxiliary session-title call on the wire', async () => {
-    const server = await mockServer([{ kind: 'sse', events: textEvents }])
-    const ctx = await harness(server.url)
+  it.each(['session-title', 'chat-tags'] as const)(
+    'marks the auxiliary %s call on the wire',
+    async (purpose) => {
+      const server = await mockServer([{ kind: 'sse', events: textEvents }])
+      const ctx = await harness(server.url)
 
-    await assemble(ctx, {
-      model: 'deepseek-v4-flash',
-      messages: [],
-      purpose: 'session-title',
-    })
+      await assemble(ctx, {
+        model: 'deepseek-v4-flash',
+        messages: [],
+        purpose,
+      })
 
-    expect(server.headers[0]?.['x-deepseek-harness-purpose']).toBe('session-title')
-  })
+      expect(server.headers[0]?.['x-deepseek-harness-purpose']).toBe(purpose)
+    },
+  )
 
   it('switches dynamically from the configured low default through off to max', async () => {
     const server = await mockServer([

@@ -20,6 +20,7 @@
 		socket,
 		chatId,
 		chats,
+		tags,
 		currentChatPage,
 		isLastActiveTab,
 		isApp,
@@ -39,7 +40,7 @@
 
 	import { getBackendConfig, getVersion } from '$lib/apis';
 	import { getSessionUser, userSignOut } from '$lib/apis/auths';
-	import { getChatList } from '$lib/apis/chats';
+	import { getAllTags, getChatList } from '$lib/apis/chats';
 
 	import { WEBUI_BASE_URL, WEBUI_BUILD_HASH } from '$lib/constants';
 	import { bestMatchingLanguage } from '$lib/utils';
@@ -224,6 +225,8 @@
 			} else if (type === 'chat:title') {
 				currentChatPage.set(1);
 				await chats.set(await getChatList(localStorage.token, $currentChatPage));
+			} else if (type === 'chat:tags') {
+				tags.set(await getAllTags(localStorage.token));
 			}
 		}
 	};

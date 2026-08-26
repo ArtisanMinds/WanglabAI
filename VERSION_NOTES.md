@@ -1,5 +1,81 @@
 # 更新日志
 
+## [0.6.0-rc.13] - 2026.08.26
+
+RC.13 把 WanglabHarness 收敛为单一 Work 工作流，并修正标题、工作区、能力选择与模型
+切换之间长期交叉的状态所有权。OpenWebUI 继续负责账号、管理员模型目录、Chat 记录和
+侧栏；DSH 负责原生对话、模型协议、reasoning、工具循环与标题生成；用户 executor
+只承载按需文件和 PTY，不因登录、打开对话或切换模型而创建或重启。
+
+### Product Contract
+
+- DSH 原生 `SessionTitleService` 是唯一自动标题生成器；`source.kind=fallback` 只用于
+  DSH 的即时临时显示，只有 `source.kind=provider` 可写入 OpenWebUI `chat.title`
+- OpenWebUI `chat.title` 是数据库、浏览器标题和左侧列表的持久真值；正式标题写入后
+  使用标准 `chat:title` 事件刷新现有列表，不由前端轮询、复制首句或猜测历史元数据
+- 自动标题只可原子替换 `New Chat`、`New Conversation`、`新对话` 或空标题；用户手工
+  改名优先，任何迟到的 provider 标题都不能覆盖
+- 手工改名先调用 DSH `session.rename` 写入 `source.kind=user`，再提交 OpenWebUI；自动
+  生成失败只通过 DSH 原生 `session.refreshTitle` 补偿，不在前端重组消息或另调标题模型
+- 产品只保留一个 Work composition；历史 `minimal` 会话迁移到 `standard`，用户直接
+  选择真实安装的 Skills；Files 与 Terminal 使用右上角和底部工具栏的直接图标入口
+- 新对话默认不绑定项目，使用用户隔离的 general 工作目录；用户可以在首条消息前
+  搜索已有项目或新建项目，选定后 Files、Shell 与 Terminal 共享同一个受控 cwd
+- 模型头像只使用管理员模型自身 identity；模型切换仅更新 DSH 会话路由和 reasoning，
+  不重建 iframe、plugin graph 或 Harness
+
+### Fixed
+
+- 删除前端 750 ms 标题轮询、首句复制、prompt-prefix 判定和相关兜底；修复 DSH 对话
+  因 drawing 分支提前返回而收不到 `chat:title`、侧栏不刷新的问题
+- 标题恢复器直接读取 DSH `session.history` 的标准 `session/title` 事件，在原始异步
+  标题晚于主回复时仍可持久化；临时 fallback 和用户标题不会被错误写回
+- 工作区选择改为真实项目列表、搜索与创建；未选项目不再创建每对话私有目录，也不把
+  通用目录计作项目占用，右侧 Files 和底部 Terminal 读取同一绑定结果
+- 删除重复的 Workspace scope 控件和 Minimal/Work 双重配置；Agent 空闲时 Skills 可
+  调整，并由 Host 持久化到当前会话
+- 模型目录继续只投影 OpenWebUI 管理员可见模型，头像按精确模型 identity 映射；模型
+  状态迟到不再触发 DSH surface 重挂载
+- 联网只注册 provider-neutral `wanglab-mcp` 检索实现；DSH adapter 继续负责 OpenAI
+  Chat/Responses、Anthropic Messages 与 Gemini 协议工具调用，不再同时注册 hosted
+  DeepSeek 搜索造成错误路由
+- 空白页文案统一为 `Create Future Here / 在这里创造未来`，能力入口只展示真实可用项
+- RC.13 候选显式自动配置 `wanglabai-rc13` Terminal policy，Files、Terminal 与工具
+  executor 不再因缺失 policy 返回 `503` 或触发共享 DSH Worker 重启
+- 工作区搜索、名称与描述草稿提升到 DSH 应用生命周期，启动阶段组件重挂载不会截断
+  用户正在输入的项目名称
+- executor 子进程显式消费内部就绪失败；工具路由失败仍按调用返回错误，不再形成未处理
+  Promise rejection 并退出共享 Worker
+- 嵌入页面仅在宿主明确给出不同的 Session id 时进入 settling；普通嵌入测试页不会因
+  缺少 WangH 宿主 id 永久禁用 composer，真实 WangH 切换仍等待 workspace 绑定一致
+- RC.13 Compose 从隔离数据目录动态解析 XFS quota 设备，不再把一次启动时的 loop
+  编号固化到下一次重建；RC.12 的容器、卷、端口和镜像保持独立
+
+### Verification
+
+- DSH 完整 Web 组装与无密钥回放通过：`79 passed, 1 skipped` 个测试文件，
+  `262 passed, 15 skipped` 个用例；完整 GUI 回归通过：`3988 passed, 1 skipped`
+- OpenWebUI Workspace、模型、reasoning、标题、搜索与运行时相关后端回归通过：
+  `193 passed`；标题投影、原生刷新、用户改名和竞态专项复验：`17 passed`
+- OpenWebUI WangH、DSH surface 与项目 API 前端单元测试通过：`25 passed`；生产
+  `npm run build` 与 `git diff --check` 通过
+- DSH 持久 overlay 检查与离线重放通过，SHA-256 为
+  `5cdbb4b3fb6ab4fe48999a15008b8db07b7743f5159927952ee2de1e4f31df55`
+- `npm run check` 仍报告 OpenWebUI 上游既有的 `368 errors / 6 warnings`；本版本涉及的
+  Chat、DSH surface、WangH 工具与 layout 没有新增诊断，ChatItem 的四项诊断可在
+  当前 HEAD 原文件复现，生产构建不受影响
+- RC.13 最终不可变镜像为 `wanglabai:0.6.0-rc.13-20260826-092225`，Image ID 为
+  `sha256:f0bc8657a58ce1f24c53d7c95703e22eb80409e6c2d5047f975a0bffc56b8ef9`；OCI
+  version 为 `0.6.0-rc.13`，revision 如实标记为
+  `5ee434236c8ca0d4bb1627f20c2694088caab077-dirty-rc13-continuation`
+- 独立 `9900` 预览的 WebUI 与四个共享热 DSH Worker 均健康且重启次数为 `0`；RC.13
+  继续复用既有 PostgreSQL 与 Redis，RC.12 的 `9892` 预览、容器、数据卷和镜像未改动
+- 最终镜像 Cypress 验收为 `9 passing`、`0 failing`、`0 skipped`，耗时 `1:41`；覆盖
+  空白草稿不落库、项目创建与选择、模型切换不重建 iframe、DSH 原生标题持久化、
+  Files、真实 PTY 工作目录与关闭、当前新闻检索及四种模型协议的联网检索
+- 验收结束后，测试用户的 `39` 条对话中占位标题为 `0`、活动运行任务为 `0`、遗留
+  测试项目为 `0`；E2E executor、PTY 租约、测试视频及四个 RC.13 中间镜像均已清理
+
 ## [0.6.0-rc.12] - 2026.08.25
 
 RC.12 重新明确 OpenWebUI、DSH、Workspace、Files 与 Terminal 的职责，并移除同一

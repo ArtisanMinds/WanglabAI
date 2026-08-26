@@ -201,6 +201,55 @@ describe('restrict()', () => {
   })
 })
 
+describe('select()', () => {
+  it('selects both inherited and scope-owned model tools while retaining the full catalog', async () => {
+    const ctx = await mount()
+    const { scope, key } = await mintAgentScope(ctx, 'selected')
+    ctx.tools.register(tool('read'))
+    scope.ctx.tools.register(tool('bash'))
+    scope.ctx.systemPrompt.section({
+      name: 'tool:read-guidance',
+      order: 100,
+      text: context => ctx.tools.get('read', context.scope) === undefined ? '' : 'use read',
+    })
+    scope.ctx.systemPrompt.section({
+      name: 'tool:bash-guidance',
+      order: 101,
+      text: context => ctx.tools.get('bash', context.scope) === undefined ? '' : 'use bash',
+    })
+
+    scope.ctx.tools.select(['bash'])
+
+    expect(ctx.tools.selectableSchemas(key).map(item => item.name).sort()).toEqual(['bash', 'read'])
+    expect(ctx.tools.schemas(key).map(item => item.name)).toEqual(['bash'])
+    expect(await run(ctx, 'read', key)).toBe('Error: unknown tool "read"')
+    expect(await run(ctx, 'bash', key)).toBe('ran:bash')
+    const sections = (await ctx.systemPrompt.assemble({ scope: key })).sections
+    expect(sections.find(section => section.name === 'tool:bash-guidance')?.text).toBe('use bash')
+    expect(sections.find(section => section.name === 'tool:read-guidance')?.text).toBe('')
+    expect(ctx.tools.schemas().map(item => item.name)).toEqual(['read'])
+    expect(() => scope.ctx.tools.select(['missing'])).toThrow(/unknown tool "missing"/)
+  })
+
+  it('does not remove control tools registered by a descendant scope', async () => {
+    const ctx = await mount()
+    const parent = await mintAgentScope(ctx, 'parent-selection')
+    parent.scope.ctx.tools.register(tool('read'))
+    parent.scope.ctx.tools.register(tool('bash'))
+    parent.scope.ctx.tools.select(['read'])
+
+    const childKey = { id: 'child-selection' as SessionId } as Agent
+    let childScope!: Scope
+    await ctx.plugin(Object.assign((inner: Context) => {
+      childScope = createScope(inner, childKey, { parent: parent.key })
+    }, { inject: ['tools', 'systemPrompt'] }))
+    childScope.ctx.tools.register(tool('report'))
+
+    expect(ctx.tools.schemas(parent.key).map(item => item.name)).toEqual(['read'])
+    expect(ctx.tools.schemas(childKey).map(item => item.name).sort()).toEqual(['read', 'report'])
+  })
+})
+
 describe('restrict() over an inherited scope layer', () => {
   /** Mint a child scope parented to `parent`, as a subagent's creation window does. */
   async function mintChild(ctx: Context, parentKey: Agent, name: string): Promise<{ scope: Scope; key: Agent }> {

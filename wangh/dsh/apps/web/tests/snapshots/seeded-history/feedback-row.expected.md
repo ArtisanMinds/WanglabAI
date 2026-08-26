@@ -4,7 +4,9 @@
   - button "Session log":
     - text: Session log
     - img
-  - button "Open tools":
+  - button "Files":
+    - img
+  - button "Open terminal":
     - img
   - tablist:
     - tab "Chat" [selected]
@@ -51,6 +53,10 @@
 - button "Commands":
   - img
 - 'button "Access mode, current: Read Only"': Read Only
+- button "Skills & Tools":
+  - img
+  - text: Skills & Tools
+  - img
 - button "Select model, current DeepSeek-V4-Flash":
   - text: DeepSeek-V4-Flash
   - img

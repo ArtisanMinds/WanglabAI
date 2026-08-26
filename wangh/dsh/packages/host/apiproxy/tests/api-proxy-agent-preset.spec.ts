@@ -9,10 +9,13 @@ import { mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
-import AgentRegistry, { type AgentFactory } from '@deepseek-ai/dsh-agent'
-import type { Agent } from '@deepseek-ai/dsh-agent'
+import AgentRegistry, { Inbox, type AgentFactory } from '@deepseek-ai/dsh-agent'
+import type { Agent, AgentHandle } from '@deepseek-ai/dsh-agent'
 import SessionStore, { SessionId, type Session } from '@deepseek-ai/dsh-session'
 import UserQuestionService from '@deepseek-ai/dsh-user-questions'
+import SystemPrompt from '@wanglab-ai/wangh-system-prompt'
+import ToolRuntime from '@deepseek-ai/dsh-tools'
+import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { RpcId, type RpcRequest } from '../src/api/rpc.ts'
 import type { HostFrame } from '../src/api/events.ts'
 import {
@@ -23,7 +26,7 @@ import { GoalId } from '@deepseek-ai/dsh-goal'
 import SkillRegistry from '@deepseek-ai/dsh-skill'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import { createApiProxy } from '../src/api-proxy.ts'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 let nextRpc = 0
 function request<P>(payload: P): RpcRequest<P> {
@@ -32,7 +35,12 @@ function request<P>(payload: P): RpcRequest<P> {
 
 /** Minimal live agent; the gateway only needs identity and its session. */
 function stubAgent(session: Session): Agent {
-  return { id: session.id, session, status: 'idle' } as unknown as Agent
+  return {
+    id: session.id,
+    session,
+    status: 'idle',
+    inbox: new Inbox(session, { inserted: () => {}, discarded: () => {}, claimed: () => {} }),
+  } as unknown as Agent
 }
 
 /**
@@ -110,10 +118,20 @@ async function harness(
 ) {
   const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'dsh-apiproxy-preset-')))
   const ctx = new Context()
+  const handles = new Map<SessionId, AgentHandle>()
+  const coldSessions = new Map<SessionId, { meta: Session['header']; events: Session['events'] }>()
   await ctx.plugin(SessionStore)
   await ctx.plugin(AgentRegistry)
   await ctx.plugin(UserQuestionService)
-  ctx.provide('sessionPersistence', (persistence ?? { list: () => Promise.resolve([]) }) as never)
+  ctx.provide('sessionPersistence', (persistence ?? {
+    list: () => Promise.resolve([...coldSessions.values()].map(snapshot => snapshot.meta)),
+    inspect: (id: SessionId) => {
+      const snapshot = coldSessions.get(id)
+      return snapshot === undefined
+        ? Promise.reject(new Error(`session ${id} not found`))
+        : Promise.resolve(snapshot)
+    },
+  }) as never)
   if (presets !== undefined) ctx.provide('agentPresets', roster(presets, options.userIds) as never)
 
   const factory: AgentFactory = {
@@ -130,10 +148,47 @@ async function harness(
       ;(agent as { ctx?: Context }).ctx = agentCtx
       await options.setup?.(agentCtx)
       const unregister = ctx.agents.register(agent)
-      return { agent, dispose: () => { unregister(); return Promise.resolve() } }
+      const handle: AgentHandle = {
+        agent,
+        dispose: () => {
+          coldSessions.set(agent.id, {
+            meta: structuredClone(agent.session.header),
+            events: structuredClone(agent.session.events),
+          })
+          unregister()
+          handles.delete(agent.id)
+          return Promise.resolve()
+        },
+      }
+      handles.set(agent.id, handle)
+      return handle
     },
-    async resume() {
-      throw new Error('test harness has no persisted sessions')
+    async resume(_ownerCtx, options) {
+      const snapshot = coldSessions.get(options.resumeSessionId)
+      if (snapshot === undefined) throw new Error(`missing test session ${options.resumeSessionId}`)
+      const session = ctx.sessions.get(options.resumeSessionId) ?? ctx.sessions.create(options.resumeSessionId, {
+        seed: snapshot.events,
+        meta: {
+          ...snapshot.meta.cwd === undefined ? {} : { cwd: snapshot.meta.cwd },
+          ...snapshot.meta.agentPreset === undefined ? {} : { agentPreset: snapshot.meta.agentPreset },
+        },
+      })
+      const agent = stubAgent(session)
+      const scope = createScope(ctx, agent)
+      const agentCtx = scope.ctx.extend({ agent })
+      ;(agent as { ctx?: Context }).ctx = agentCtx
+      await options.setup?.(agentCtx)
+      const unregister = ctx.agents.register(agent)
+      const handle: AgentHandle = {
+        agent,
+        dispose: async () => {
+          unregister()
+          handles.delete(agent.id)
+          await scope.dispose()
+        },
+      }
+      handles.set(agent.id, handle)
+      return handle
     },
   }
   ctx.agents.setFactory(factory)
@@ -142,7 +197,36 @@ async function harness(
     cwd,
     ...options.defaults,
   })
-  return { api, ctx, cwd }
+  return { api, ctx, cwd, handles }
+}
+
+/** Small native definition sufficient for catalog, selection, and dispatch-table assertions. */
+function nativeTool(name: string): ToolDefinition {
+  return {
+    name,
+    description: `${name} tool`,
+    parameters: {},
+    output: {
+      schema: { type: 'string' },
+      render: (_args, value) => [{ type: 'text', text: value as string }],
+    },
+    execute: () => Promise.resolve(name),
+  }
+}
+
+/** Install a real scoped tool registry and two configurable tools. */
+async function installTools(ctx: Context): Promise<void> {
+  await ctx.plugin(SystemPrompt)
+  await ctx.plugin(ToolRuntime)
+  ctx.tools.register(nativeTool('bash'))
+  ctx.tools.register(nativeTool('read'))
+}
+
+/** Replace the harness's minimal context with an actual Agent scope. */
+function scopeAgent(ctx: Context, agent: Agent) {
+  const scope = createScope(ctx, agent)
+  ;(agent as { ctx?: Context }).ctx = scope.ctx.extend({ agent })
+  return scope
 }
 
 describe('session.create with an agent preset', () => {
@@ -707,7 +791,7 @@ describe('skills over the layered host registry', () => {
     await agentScope.dispose()
   })
 
-  it('rejects unknown Skills and locks selection after the first turn', async () => {
+  it('rejects unknown Skills and permits selection again while idle', async () => {
     const { api, ctx } = await harness()
     await ctx.plugin(SkillRegistry)
     ctx.skills.register({
@@ -729,12 +813,142 @@ describe('skills over the layered host registry', () => {
     expect(unknown.result).toMatchObject({ ok: false, error: { code: 'skill-not-found' } })
 
     ctx.sessions.get(SessionId('skill-locked'))?.append('turn/start', { turn: 0 })
-    const locked = await api.skills.select(request({
+    const afterTurn = await api.skills.select(request({
       sessionId: SessionId('skill-locked'),
       skills: ['slides'],
     }))
-    expect(locked.result).toMatchObject({ ok: false, error: { code: 'skill-selection-locked' } })
+    expect(afterTurn.result).toMatchObject({ ok: true, value: { skills: ['slides'] } })
     await agentScope.dispose()
+  })
+})
+
+describe('native tools over the scoped registry', () => {
+  it('persists an empty selection and reports every catalog row disabled', async () => {
+    const { api, ctx } = await harness()
+    await installTools(ctx)
+    await api.sessions.create(request({ sessionId: SessionId('tools-none') }))
+    const agent = ctx.agents.get(SessionId('tools-none'))
+    if (agent === undefined) throw new Error('missing tools-none agent')
+    const scope = scopeAgent(ctx, agent)
+
+    const selected = await api.tools.select(request({
+      sessionId: SessionId('tools-none'),
+      tools: [],
+    }))
+
+    expect(selected.result).toEqual({ ok: true, value: { tools: [] } })
+    expect(agent.session.events.at(-1)).toMatchObject({ type: 'tool/selection', data: { tools: [] } })
+    expect(ctx.tools.get('bash', agent)).toBeUndefined()
+    expect(ctx.tools.get('read', agent)).toBeUndefined()
+    const listed = await api.tools.list(request({ sessionId: SessionId('tools-none') }))
+    expect(listed.result).toEqual({
+      ok: true,
+      value: {
+        tools: [
+          { name: 'bash', description: 'bash tool', enabled: false },
+          { name: 'read', description: 'read tool', enabled: false },
+        ],
+      },
+    })
+    await scope.dispose()
+  })
+
+  it('rejects unknown names and selection while the Agent is busy', async () => {
+    const { api, ctx } = await harness()
+    await installTools(ctx)
+    await api.sessions.create(request({ sessionId: SessionId('tools-errors') }))
+    const agent = ctx.agents.get(SessionId('tools-errors'))
+    if (agent === undefined) throw new Error('missing tools-errors agent')
+    const scope = scopeAgent(ctx, agent)
+
+    const unknown = await api.tools.select(request({
+      sessionId: agent.id,
+      tools: ['missing'],
+    }))
+    expect(unknown.result).toMatchObject({
+      ok: false,
+      error: { code: 'tool-not-found', details: { sessionId: agent.id, tool: 'missing' } },
+    })
+
+    ;(agent as { status: string }).status = 'running'
+    const busy = await api.tools.select(request({ sessionId: agent.id, tools: ['read'] }))
+    expect(busy.result).toMatchObject({
+      ok: false,
+      error: { code: 'agent-busy', details: { reason: 'agent-busy' } },
+    })
+    ;(agent as { status: string }).status = 'idle'
+    expect(agent.session.events.some(event => event.type === 'tool/selection')).toBe(false)
+    await scope.dispose()
+  })
+
+  it('replaces one session selection without affecting another session', async () => {
+    const { api, ctx } = await harness()
+    await installTools(ctx)
+    await api.sessions.create(request({ sessionId: SessionId('tools-a') }))
+    await api.sessions.create(request({ sessionId: SessionId('tools-b') }))
+    const first = ctx.agents.get(SessionId('tools-a'))
+    const second = ctx.agents.get(SessionId('tools-b'))
+    if (first === undefined || second === undefined) throw new Error('missing isolation agents')
+    const firstScope = scopeAgent(ctx, first)
+    const secondScope = scopeAgent(ctx, second)
+
+    expect((await api.tools.select(request({ sessionId: first.id, tools: ['read'] }))).result)
+      .toEqual({ ok: true, value: { tools: ['read'] } })
+    expect(ctx.tools.get('read', first)).toBeDefined()
+    expect(ctx.tools.get('bash', first)).toBeUndefined()
+    expect(ctx.tools.get('read', second)).toBeDefined()
+    expect(ctx.tools.get('bash', second)).toBeDefined()
+
+    expect((await api.tools.select(request({ sessionId: first.id, tools: ['bash'] }))).result)
+      .toEqual({ ok: true, value: { tools: ['bash'] } })
+    expect(ctx.tools.get('read', first)).toBeUndefined()
+    expect(ctx.tools.get('bash', first)).toBeDefined()
+    expect(first.session.events.filter(event => event.type === 'tool/selection')).toHaveLength(2)
+    await firstScope.dispose()
+    await secondScope.dispose()
+  })
+
+  it('rolls back a replacement when the durable selection event cannot append', async () => {
+    const { api, ctx } = await harness()
+    await installTools(ctx)
+    await api.sessions.create(request({ sessionId: SessionId('tools-rollback') }))
+    const agent = ctx.agents.get(SessionId('tools-rollback'))
+    if (agent === undefined) throw new Error('missing tools-rollback agent')
+    const scope = scopeAgent(ctx, agent)
+    await api.tools.select(request({ sessionId: agent.id, tools: ['read'] }))
+    vi.spyOn(agent.session, 'append').mockImplementationOnce(() => {
+      throw new Error('persistence failed')
+    })
+
+    const failed = await api.tools.select(request({ sessionId: agent.id, tools: ['bash'] }))
+
+    expect(failed.result).toMatchObject({ ok: false, error: { code: 'internal' } })
+    expect(ctx.tools.get('read', agent)).toBeDefined()
+    expect(ctx.tools.get('bash', agent)).toBeUndefined()
+    expect(agent.session.events.filter(event => event.type === 'tool/selection')).toHaveLength(1)
+    await scope.dispose()
+  })
+
+  it('restores the latest selection before a cold Agent is published', async () => {
+    const { api, ctx, handles } = await harness()
+    await installTools(ctx)
+    await api.sessions.create(request({ sessionId: SessionId('tools-cold') }))
+    const original = ctx.agents.get(SessionId('tools-cold'))
+    if (original === undefined) throw new Error('missing tools-cold agent')
+    const originalScope = scopeAgent(ctx, original)
+    await api.tools.select(request({ sessionId: original.id, tools: ['read'] }))
+    const handle = handles.get(original.id)
+    if (handle === undefined) throw new Error('missing tools-cold handle')
+    await handle.dispose()
+    await originalScope.dispose()
+
+    const resumed = await api.tools.select(request({ sessionId: original.id, tools: ['missing'] }))
+
+    expect(resumed.result).toMatchObject({ ok: false, error: { code: 'tool-not-found' } })
+    const cold = ctx.agents.get(original.id)
+    if (cold === undefined) throw new Error('tools-cold did not resume')
+    expect(ctx.tools.get('read', cold)).toBeDefined()
+    expect(ctx.tools.get('bash', cold)).toBeUndefined()
   })
 })
 

@@ -294,22 +294,19 @@ describe('web e2e: navigation & panes over a rich seeded session', () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-navigation-export'))
     await ensureSeedOpen(page)
     const exportButton = page.getByRole('button', { name: 'Session log' })
-    const toolsButton = page.getByRole('button', { name: 'Open tools' })
+    const filesButton = page.getByRole('button', { name: 'Files' })
+    const terminalButton = page.getByRole('button', { name: 'Open terminal' })
     expect(await exportButton.isDisabled()).toBe(false)
     const header = exportButton.locator('xpath=ancestor::header[1]')
-    const [buttonBox, toolsBox, headerBox] = await Promise.all([
-      exportButton.boundingBox(), toolsButton.boundingBox(), header.boundingBox(),
+    const [buttonBox, filesBox, terminalBox, headerBox] = await Promise.all([
+      exportButton.boundingBox(), filesButton.boundingBox(), terminalButton.boundingBox(), header.boundingBox(),
     ])
-    if (buttonBox === null || toolsBox === null || headerBox === null) {
+    if (buttonBox === null || filesBox === null || terminalBox === null || headerBox === null) {
       throw new Error('Session Header export geometry is unavailable')
     }
-    expect(buttonBox.x + buttonBox.width).toBeLessThanOrEqual(toolsBox.x)
-    expect(headerBox.x + headerBox.width - (toolsBox.x + toolsBox.width)).toBeLessThanOrEqual(32)
-    await toolsButton.click()
-    const toolsMenu = page.getByRole('menu')
-    await expect.poll(() => toolsMenu.getByRole('menuitem').allTextContents(), { timeout: 5_000 })
-      .toEqual(['Files', 'Terminal'])
-    await page.keyboard.press('Escape')
+    expect(buttonBox.x + buttonBox.width).toBeLessThanOrEqual(filesBox.x)
+    expect(filesBox.x + filesBox.width).toBeLessThanOrEqual(terminalBox.x)
+    expect(headerBox.x + headerBox.width - (terminalBox.x + terminalBox.width)).toBeLessThanOrEqual(32)
     const responsePromise = page.waitForResponse(response =>
       response.request().method() === 'HEAD'
       && new URL(response.url()).pathname === '/api/session.export', { timeout: 30_000 })

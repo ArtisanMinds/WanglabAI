@@ -36,6 +36,8 @@ from sqlalchemy.sql.expression import bindparam
 
 log = logging.getLogger(__name__)
 
+PLACEHOLDER_CHAT_TITLES = frozenset({"", "New Chat", "New Conversation", "新对话"})
+
 
 def _begin_sqlite_write(session: Session) -> None:
     """Lock SQLite before a conditional read followed by a JSON update."""
@@ -519,6 +521,55 @@ class ChatTable:
             if removed:
                 self.delete_orphan_tags_for_user(list(removed), user.id, db=db)
 
+            return ChatModel.model_validate(chat)
+
+    def update_chat_tags_if_empty(
+        self,
+        id: str,
+        tags: list[str],
+        user_id: str,
+        db: Optional[Session] = None,
+    ) -> Optional[ChatModel]:
+        with get_db_context(db) as db:
+            _begin_sqlite_write(db)
+            chat = (
+                db.query(Chat)
+                .filter(Chat.id == id, Chat.user_id == user_id)
+                .with_for_update()
+                .first()
+            )
+            meta = chat.meta if chat is not None and isinstance(chat.meta, dict) else {}
+            if chat is None or meta.get("tags"):
+                return None
+
+            names: list[str] = []
+            ids: list[str] = []
+            for raw in tags:
+                name = " ".join(raw.split()) if isinstance(raw, str) else ""
+                tag_id = name.replace(" ", "_").lower()
+                if not name or len(name) > 32 or tag_id == "none" or tag_id in ids:
+                    continue
+                names.append(name)
+                ids.append(tag_id)
+                if len(ids) == 3:
+                    break
+            if not ids:
+                return None
+
+            existing = {
+                row.id
+                for row in db.query(Tag.id).filter(
+                    Tag.id.in_(ids), Tag.user_id == user_id
+                )
+            }
+            db.add_all(
+                Tag(id=tag_id, name=name, user_id=user_id)
+                for tag_id, name in zip(ids, names)
+                if tag_id not in existing
+            )
+            chat.meta = {**meta, "tags": ids}
+            db.commit()
+            db.refresh(chat)
             return ChatModel.model_validate(chat)
 
     def get_chat_title_by_id(self, id: str) -> Optional[str]:

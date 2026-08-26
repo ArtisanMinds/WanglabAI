@@ -102,12 +102,13 @@
 		if (title === '') {
 			toast.error($i18n.t('Title cannot be an empty string.'));
 		} else {
-			await updateChatById(localStorage.token, id, {
+			const updatedChat = await updateChatById(localStorage.token, id, {
 				title: title
 			});
+			const savedTitle = updatedChat?.title ?? title;
 
 			if (id === $chatId) {
-				_chatTitle.set(title);
+				_chatTitle.set(savedTitle);
 			}
 
 			currentChatPage.set(1);

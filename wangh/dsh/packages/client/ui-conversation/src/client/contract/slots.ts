@@ -821,6 +821,9 @@ export interface WorkspaceBindingState {
   chatPath?: string
 }
 
+/** Project selection accepted by the WangH host. */
+export type WorkspaceSelection = number | null | { create: { name: string; description?: string } }
+
 /** Short-lived authorization returned before an interactive terminal connects. */
 export interface TerminalLease {
   lease: string

@@ -356,6 +356,12 @@ export interface SessionsApi {
     signal: AbortSignal,
   ): Promise<RpcResponse<{ title?: string; seq?: number }>>
 
+  /** Generate concise topic tags through the session's selected model route. */
+  generateTags(
+    request: RpcRequest<{ sessionId: SessionId }>,
+    signal: AbortSignal,
+  ): Promise<RpcResponse<{ tags: string[] }>>
+
   /**
    * Sends a message. content is core's ContentBlock[] verbatim; mode maps 1:1 — queue→send, steer→steer.
    * A prompt whose content is exactly one text block starting with '/' is a slash command: the host

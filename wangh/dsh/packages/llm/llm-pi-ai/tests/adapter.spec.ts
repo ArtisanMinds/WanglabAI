@@ -83,31 +83,37 @@ describe('PiAiAdapter provider routing', () => {
     expect(server.headers[0]?.['user-agent']).toBe(userAgent())
   })
 
-  it('forwards auxiliary call purpose without allowing profile override', async () => {
-    const server = await mockServer([{ events: textEvents }])
-    const ctx = await harness(server.url, {
-      headers: { 'x-deepseek-harness-purpose': 'profile-value' },
-    })
-    await assemble(ctx, {
-      model: 'deepseek-v4-flash',
-      messages: [],
-      purpose: 'session-title',
-    })
-    expect(server.headers[0]?.['x-deepseek-harness-purpose']).toBe('session-title')
-  })
+  it.each(['session-title', 'chat-tags'] as const)(
+    'forwards auxiliary %s purpose without allowing profile override',
+    async (purpose) => {
+      const server = await mockServer([{ events: textEvents }])
+      const ctx = await harness(server.url, {
+        headers: { 'x-deepseek-harness-purpose': 'profile-value' },
+      })
+      await assemble(ctx, {
+        model: 'deepseek-v4-flash',
+        messages: [],
+        purpose,
+      })
+      expect(server.headers[0]?.['x-deepseek-harness-purpose']).toBe(purpose)
+    },
+  )
 
-  it('disables reasoning for session titles even when the route and request enable it', async () => {
-    const server = await mockServer([{ events: textEvents }])
-    const ctx = await harness(server.url, { reasoning: 'max' })
-    await assemble(ctx, {
-      model: 'deepseek-v4-flash',
-      messages: [],
-      purpose: 'session-title',
-      reasoningEffort: ReasoningEffortId('high'),
-    })
-    expect(server.requests[0]).not.toHaveProperty('reasoning_effort')
-    expect(server.requests[0]).toMatchObject({ thinking: { type: 'disabled' } })
-  })
+  it.each(['session-title', 'chat-tags'] as const)(
+    'disables reasoning for %s even when the route and request enable it',
+    async (purpose) => {
+      const server = await mockServer([{ events: textEvents }])
+      const ctx = await harness(server.url, { reasoning: 'max' })
+      await assemble(ctx, {
+        model: 'deepseek-v4-flash',
+        messages: [],
+        purpose,
+        reasoningEffort: ReasoningEffortId('high'),
+      })
+      expect(server.requests[0]).not.toHaveProperty('reasoning_effort')
+      expect(server.requests[0]).toMatchObject({ thinking: { type: 'disabled' } })
+    },
+  )
 
   it('keeps an Anthropic title below the provider thinking-budget minimum', async () => {
     const server = await mockServer([{ events: textEvents }])

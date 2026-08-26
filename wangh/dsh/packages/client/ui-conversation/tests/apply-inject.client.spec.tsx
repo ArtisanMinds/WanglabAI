@@ -115,9 +115,8 @@ async function bench() {
       actions: ChatActions,
     ) => { openWorkspace(): void; openTerminal(): void })(id, instance.actions)
   }
-  const workspaceScopeApi = () => {
-    const entry = runtime.slots.entries('conversation.input.left')
-      .find(candidate => candidate.options.id === 'workspace-scope')!
+  const workspacePickerApi = () => {
+    const entry = runtime.slots.entries('conversation.hero.workspace')[0]!
     return (entry.inject as unknown as () => {
       bindWorkspace(projectId: number | null): Promise<WorkspaceBindingState>
     })()
@@ -145,7 +144,7 @@ async function bench() {
   }
   return {
     runtime, feature, slots: runtime.slots, entryOf,
-    conversationApi, conversationHeaderApi, residentApi, composerApi, workspaceUtilityApi, workspaceScopeApi,
+    conversationApi, conversationHeaderApi, residentApi, composerApi, workspaceUtilityApi, workspacePickerApi,
     chatViewApi, inputApi,
     sessionFake, layoutFake,
   }
@@ -453,7 +452,7 @@ describe('details inject API', () => {
       b.workspaceUtilityApi(ROOT).openWorkspace()
       expect(b.layoutFake.openDetails).toHaveBeenCalledTimes(1)
       expect(fetchMock).not.toHaveBeenCalled()
-      await expect(b.workspaceScopeApi().bindWorkspace(2)).resolves.toMatchObject({
+      await expect(b.workspacePickerApi().bindWorkspace(2)).resolves.toMatchObject({
         projectId: 2,
         root: '/workspace/project-2',
         chatId: 'draft-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',

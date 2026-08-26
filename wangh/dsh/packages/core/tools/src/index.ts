@@ -698,6 +698,8 @@ interface ToolView {
   readonly knownNames: ReadonlySet<string>
   /** Current global names that a scoped restriction may name. */
   readonly restrictableNames: ReadonlySet<string>
+  /** Definitions this exact scope may expose or hide through a user selection. */
+  readonly selectable: ReadonlyMap<string, ToolDefinition>
 }
 
 /**
@@ -714,6 +716,7 @@ export type ToolGuard = (execution: Readonly<ToolExecution>) => string | undefin
 class ToolLayer implements ScopeLayer {
   readonly tools: NamedEntries<ToolDefinition>
   readonly restrictions = new AnonymousEntries<CompiledToolRestriction>()
+  readonly selections = new AnonymousEntries<ReadonlySet<string>>()
   readonly guards = new AnonymousEntries<ToolGuard>()
   /**
    * Presentation this scope's agent declared for itself, shadowing the
@@ -730,7 +733,8 @@ class ToolLayer implements ScopeLayer {
 
   /** Whether every contribution table in this aggregate layer is empty. */
   isEmpty(): boolean {
-    return this.tools.isEmpty() && this.restrictions.isEmpty() && this.guards.isEmpty()
+    return this.tools.isEmpty() && this.restrictions.isEmpty()
+      && this.selections.isEmpty() && this.guards.isEmpty()
       && this.mode === undefined
   }
 
@@ -739,6 +743,14 @@ class ToolLayer implements ScopeLayer {
     for (const filter of this.restrictions.values()) {
       if ((filter.allow !== undefined && !filter.allow.has(name))
         || (filter.deny !== undefined && filter.deny.has(name))) return false
+    }
+    return true
+  }
+
+  /** Whether every active user selection in this layer retains one tool name. */
+  selects(name: string): boolean {
+    for (const selection of this.selections.values()) {
+      if (!selection.has(name)) return false
     }
     return true
   }
@@ -1098,6 +1110,31 @@ export class ToolRuntime extends Service {
   }
 
   /**
+   * Select the model-visible tools for the calling scope. Unlike capability
+   * restrictions, this includes tools registered by the scope itself. A
+   * descendant's own control tools remain outside an ancestor's selection.
+   * @param allow - complete set of tool names retained for this scope.
+   * @returns the exact disposer that removes this selection.
+   */
+  select(allow: readonly string[]): () => void {
+    const scope = scopeOf(this.ctx)
+    if (scope === undefined) {
+      throw new Error('tools.select() requires a scoped context (agent.ctx)')
+    }
+    const known = this.view(scope).selectable
+    const unknown = allow.filter(name => !known.has(name))
+    if (unknown.length > 0) {
+      throw new Error(`tools.select() names unknown tool${unknown.length > 1 ? 's' : ''} ${unknown.map(name => `"${name}"`).join(', ')}; selectable tools: ${[...known.keys()].sort().join(', ') || '(none)'}`)
+    }
+    const selected = new Set(allow)
+    return this.layers.effect(
+      this.ctx,
+      layer => layer.selections.append(selected),
+      { label: 'tools.select()' },
+    )
+  }
+
+  /**
    * Register a monotonic guard after the extensible `tools/pre-execute`
    * waterfall. A plain-context guard applies globally; one registered through
    * `agent.ctx` applies only to that agent. Any matching guard may deny by
@@ -1166,12 +1203,18 @@ export class ToolRuntime extends Service {
     const visible = new Map<string, ToolDefinition>()
     const knownNames = new Set<string>()
     const restrictableNames = new Set<string>()
+    const inheritedSelections = own === undefined
+      ? layers
+      : layers.filter(layer => layer !== own)
     for (const [name, definition] of inherited) {
       knownNames.add(name)
       restrictableNames.add(name)
       // Restrictions intersect across the whole chain: any scope on it may
       // mask an inherited name for everything nested inside it.
-      if (layers.every(layer => layer.admits(name))) visible.set(name, definition)
+      if (layers.every(layer => layer.admits(name))
+        && inheritedSelections.every(layer => layer.selects(name))) {
+        visible.set(name, definition)
+      }
     }
     // The scope's own registrations last, shadowing an inherited name and
     // outside the filter above.
@@ -1179,6 +1222,12 @@ export class ToolRuntime extends Service {
       for (const [name, definition] of own.tools.entries()) {
         knownNames.add(name)
         visible.set(name, definition)
+      }
+    }
+    const selectable = new Map(visible)
+    if (own !== undefined) {
+      for (const name of visible.keys()) {
+        if (!own.selects(name)) visible.delete(name)
       }
     }
     // Presentation infrastructure is resolved last and outside capability
@@ -1189,7 +1238,7 @@ export class ToolRuntime extends Service {
     if (this.modeFor(scope) !== 'native') {
       visible.set(RUN_CODE_NAME, this.requireCodeTransport())
     }
-    return { visible, knownNames, restrictableNames }
+    return { visible, knownNames, restrictableNames, selectable }
   }
 
   /**
@@ -1233,6 +1282,15 @@ export class ToolRuntime extends Service {
    */
   schemas(scope?: ScopeKey): ToolSchema[] {
     return [...this.view(scope).visible.values()].map(definition => this.schemaOf(definition, true))
+  }
+
+  /**
+   * Return every tool this scope may expose, including rows hidden by its current selection.
+   * @param scope - viewing scope; omitted for the global catalog.
+   * @returns detached schemas for configurable tools, excluding the reserved transport.
+   */
+  selectableSchemas(scope?: ScopeKey): ToolSchema[] {
+    return [...this.view(scope).selectable.values()].map(definition => this.schemaOf(definition, true))
   }
 
   /** Project visible callable tools onto the generated Code Mode SDK contract. */

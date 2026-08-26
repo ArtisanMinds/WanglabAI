@@ -25,6 +25,7 @@ from open_webui.models.agents import (
 from open_webui.models.chats import Chat
 from open_webui.models.chats import Chats
 from open_webui.models.chat_messages import ChatMessage
+from open_webui.models.tags import Tag
 from open_webui.models.users import User, Users
 
 AGENT_TABLES = (
@@ -41,6 +42,7 @@ AGENT_TABLES = (
 def _database():
     engine = create_engine("sqlite://")
     Chat.__table__.create(engine)
+    Tag.__table__.create(engine)
     for table in AGENT_TABLES:
         table.create(engine)
     return engine
@@ -58,6 +60,7 @@ def _concurrent_database(path):
         connection.execute("PRAGMA busy_timeout=30000")
 
     Chat.__table__.create(engine)
+    Tag.__table__.create(engine)
     for table in AGENT_TABLES:
         table.create(engine)
     return engine
@@ -782,6 +785,53 @@ def test_automatic_title_updates_only_an_unchanged_placeholder(monkeypatch):
         assert stored.chat == {"title": "My own title", "keep": "value"}
 
 
+def test_automatic_tags_write_once_without_overwriting_user_tags(monkeypatch):
+    monkeypatch.setattr(
+        "open_webui.internal.db.DATABASE_ENABLE_SESSION_SHARING", True
+    )
+    engine = _database()
+    with Session(engine, expire_on_commit=False) as session:
+        empty = _chat("chat-empty-tags", "user-tags")
+        empty.meta = {}
+        tagged = _chat("chat-user-tags", "user-tags")
+        tagged.meta = {"tags": ["manual"]}
+        session.add_all([empty, tagged, Tag(id="manual", name="Manual", user_id="user-tags")])
+        session.commit()
+
+        updated = Chats.update_chat_tags_if_empty(
+            empty.id,
+            ["模型 搜索", "兼容性", "模型 搜索"],
+            "user-tags",
+            db=session,
+        )
+        refused = Chats.update_chat_tags_if_empty(
+            tagged.id,
+            ["Late tag"],
+            "user-tags",
+            db=session,
+        )
+        foreign = Chats.update_chat_tags_if_empty(
+            empty.id,
+            ["Foreign tag"],
+            "other-user",
+            db=session,
+        )
+
+        assert updated is not None
+        assert updated.meta["tags"] == ["模型_搜索", "兼容性"]
+        assert refused is None
+        assert foreign is None
+        assert session.get(Chat, tagged.id).meta == {"tags": ["manual"]}
+        assert {
+            (row.id, row.name)
+            for row in session.query(Tag).filter(Tag.user_id == "user-tags")
+        } == {
+            ("manual", "Manual"),
+            ("模型_搜索", "模型 搜索"),
+            ("兼容性", "兼容性"),
+        }
+
+
 def test_binding_forked_harness_session_makes_worker_retry_continue():
     engine = _database()
     with Session(engine, expire_on_commit=False) as session:
@@ -1042,7 +1092,7 @@ def test_usage_totals_excludes_new_api_conversion_metadata():
         assert "new_api_quota_per_unit" not in totals
 
 
-def test_usage_totals_can_exclude_session_title_cost_from_turn_usage():
+def test_usage_totals_can_exclude_metadata_cost_from_turn_usage():
     engine = _database()
     with Session(engine, expire_on_commit=False) as session:
         session.add(_chat("chat-a", "user-a"))
@@ -1063,6 +1113,17 @@ def test_usage_totals_can_exclude_session_title_cost_from_turn_usage():
             run_id=run.id,
             user_id="user-a",
             provider="wanglab-run-run-a",
+            step_key="relay:tags",
+            idempotency_key="usage:tags",
+            usage={},
+            provider_usage={"wanglab_request_purpose": "chat-tags"},
+            cost={"new_api_quota": 25, "total_price": 0.00005},
+            db=session,
+        )
+        Agents.record_usage(
+            run_id=run.id,
+            user_id="user-a",
+            provider="wanglab-run-run-a",
             step_key="relay:title",
             idempotency_key="usage:title",
             usage={},
@@ -1075,11 +1136,11 @@ def test_usage_totals_can_exclude_session_title_cost_from_turn_usage():
         turn_totals = Agents.usage_totals(
             run.id,
             db=session,
-            include_session_title=False,
+            include_metadata=False,
         )
 
-        assert all_totals["new_api_quota"] == 150
-        assert all_totals["total_price"] == pytest.approx(0.0003)
+        assert all_totals["new_api_quota"] == 175
+        assert all_totals["total_price"] == pytest.approx(0.00035)
         assert turn_totals["new_api_quota"] == 100
         assert turn_totals["total_price"] == pytest.approx(0.0002)
 
@@ -1179,7 +1240,7 @@ def test_billing_summary_never_turns_a_pending_receipt_into_zero():
         }
 
 
-def test_billing_summary_waits_for_title_receipt_through_grace_window(monkeypatch):
+def test_billing_summary_waits_for_metadata_receipts_through_grace_window(monkeypatch):
     engine = _database()
     with Session(engine, expire_on_commit=False) as session:
         session.add(_chat("chat-title-billing", "user-a"))
@@ -1191,7 +1252,7 @@ def test_billing_summary_waits_for_title_receipt_through_grace_window(monkeypatc
             message_id="msg-title-billing",
         )
         stored = session.get(AgentRun, run.id)
-        stored.config = {"expects_session_title": True}
+        stored.config = {"expects_session_title": True, "expects_chat_tags": True}
         session.commit()
         Agents.record_usage(
             run_id=run.id,
@@ -1208,7 +1269,7 @@ def test_billing_summary_waits_for_title_receipt_through_grace_window(monkeypatc
 
         monkeypatch.setattr(
             "open_webui.models.agents._now_ms",
-            lambda: int(finished.finished_at) + 44_999,
+            lambda: int(finished.finished_at) + 74_999,
         )
         assert Agents.billing_summary(run.session_id, "user-a", db=session) == {
             "state": "pending",
@@ -1217,7 +1278,7 @@ def test_billing_summary_waits_for_title_receipt_through_grace_window(monkeypatc
 
         monkeypatch.setattr(
             "open_webui.models.agents._now_ms",
-            lambda: int(finished.finished_at) + 45_001,
+            lambda: int(finished.finished_at) + 75_001,
         )
         assert Agents.billing_summary(run.session_id, "user-a", db=session) == {
             "state": "settled",

@@ -13,9 +13,11 @@ import type { Agent, AgentHandle, ModelSelection, ModelSelectionRef, AgentOption
 import type {} from '@deepseek-ai/dsh-agent-presets/types'
 import { AttachmentError, admitEncodedImages } from '@deepseek-ai/dsh-attachment'
 import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
-import { contentHasImage, createUserMessage, freezeMessage, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
+import {
+  BlockAssembler, contentHasImage, createUserMessage, deepFreeze, freezeMessage, ReasoningEffortId,
+} from '@deepseek-ai/dsh-llm'
 import { errorChain } from '@deepseek-ai/dsh-llm'
-import type { ContentBlock, MessageSource } from '@deepseek-ai/dsh-llm'
+import type { ContentBlock, FinishReason, Message, MessageSource } from '@deepseek-ai/dsh-llm'
 import { isAppendSurfaceEvent, isJsonValue } from '@deepseek-ai/dsh-session'
 import type { JsonValue, Session, SessionEvent, SessionEventMap, SessionHeader, SessionId, UserMessage } from '@deepseek-ai/dsh-session'
 import type { SessionPersistence } from '@deepseek-ai/dsh-session-persistence'
@@ -123,10 +125,34 @@ export interface SessionSkillSelectionEventData {
   readonly skills: string[]
 }
 
+/** Durable per-session selection of installed native tools. */
+export interface SessionToolSelectionEventData {
+  /** Complete enabled-name set; an empty array disables every configurable tool. */
+  readonly tools: string[]
+}
+
+/** Exact auxiliary model request used to derive chat tags. */
+export interface SessionChatTagsLlmRequestEventData {
+  /** Human message event seqs represented in the request. */
+  readonly messageSeqs: number[]
+  /** Selected DSH provider and model. */
+  readonly route: { readonly provider: string; readonly model: string }
+  /** Exact auxiliary system instruction. */
+  readonly system: string
+  /** Exact auxiliary message list. */
+  readonly messages: Message[]
+  /** Exact output-token limit. */
+  readonly maxTokens: number
+}
+
 declare module '@deepseek-ai/dsh-session/types' {
   interface SessionEventMap {
     /** Log-only Skill selection applied before a session's first turn. */
     'skill/selection': SessionSkillSelectionEventData
+    /** Log-only native-tool selection restored whenever the session resumes. */
+    'tool/selection': SessionToolSelectionEventData
+    /** Log-only pre-dispatch record for OpenWebUI chat-tag generation. */
+    'session/chat-tags-llm-request': SessionChatTagsLlmRequestEventData
   }
 }
 
@@ -140,6 +166,76 @@ export const DEFAULT_COLD_BLANK_PROBE_MAX_BYTES = 1024
 
 /** Conversation message event types (the pagination counting unit). */
 const MESSAGE_TYPES = new Set(['user/message', 'assistant/message'])
+
+const CHAT_TAGS_MAX_INPUT_CODE_POINTS = 6000
+const CHAT_TAGS_MAX_OUTPUT_TOKENS = 128
+const CHAT_TAGS_TIMEOUT_MS = 60_000
+const CHAT_TAGS_SYSTEM = [
+  'Create 1 to 3 concise topic tags for this AI work session.',
+  'Use the language of the human message and prefer specific subjects or tasks.',
+  'Return exactly one JSON object matching {"tags":["tag"]}.',
+  'Do not return Markdown, explanations, generic labels, or duplicate tags.',
+].join('\n')
+
+/** Human text and event provenance used by one tags request. */
+function chatTagSources(session: Session): Array<{ seq: number; text: string }> {
+  const sources: Array<{ seq: number; text: string }> = []
+  let remaining = CHAT_TAGS_MAX_INPUT_CODE_POINTS
+  for (const event of session.events) {
+    if (event.type !== 'user/message' || event.data.source.kind !== 'user') continue
+    const text = Array.from(event.data.content
+      .filter((block): block is Extract<ContentBlock, { type: 'text' }> => block.type === 'text')
+      .map(block => block.text)
+      .join('\n')
+      .trim()).slice(0, remaining).join('')
+    if (text.length === 0) continue
+    sources.push({ seq: event.seq, text })
+    remaining -= Array.from(text).length
+    if (remaining === 0) break
+  }
+  return sources
+}
+
+/** Convert an auxiliary terminal reason into a generation failure. */
+function chatTagsFinishError(finish: FinishReason): Error | undefined {
+  switch (finish.kind) {
+    case 'stop': return undefined
+    case 'error':
+    case 'aborted': return new Error(finish.failure.message)
+    case 'max-tokens': return new Error('chat tags output reached its token limit')
+    case 'tool-calls': return new Error('chat tags model unexpectedly requested a tool')
+    default: return new Error(`unsupported chat tags finish reason "${String((finish as { kind?: unknown }).kind)}"`)
+  }
+}
+
+/** Parse the exact JSON response and normalize a small unique tag set. */
+function parseChatTags(text: string): string[] {
+  const value: unknown = JSON.parse(text.trim())
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('chat tags response must be a JSON object')
+  }
+  if (Object.keys(value).length !== 1 || !Object.hasOwn(value, 'tags')) {
+    throw new Error('chat tags response must contain only the tags field')
+  }
+  const raw = (value as { tags?: unknown }).tags
+  if (!Array.isArray(raw) || raw.length < 1 || raw.length > 3) {
+    throw new Error('chat tags response must contain 1 to 3 tags')
+  }
+  const tags: string[] = []
+  const seen = new Set<string>()
+  for (const item of raw) {
+    if (typeof item !== 'string') throw new Error('each chat tag must be a string')
+    const tag = item.trim().replace(/\s+/gu, ' ')
+    if (tag.length === 0 || Array.from(tag).length > 32) {
+      throw new Error('each chat tag must contain 1 to 32 characters')
+    }
+    const key = tag.toLocaleLowerCase()
+    if (seen.has(key)) throw new Error('chat tags must be unique')
+    seen.add(key)
+    tags.push(tag)
+  }
+  return tags
+}
 
 /** Validate one prompt as a batch before publishing any durable image object. */
 async function durablePromptContent(ctx: Context, content: readonly PromptContentPart[]): Promise<ContentBlock[]> {
@@ -480,6 +576,15 @@ function sessionSkillSelection(session: Pick<Session, 'events'>): readonly strin
   for (let index = session.events.length - 1; index >= 0; index -= 1) {
     const event = session.events[index]
     if (event?.type === 'skill/selection') return event.data.skills
+  }
+  return undefined
+}
+
+/** Latest explicit native-tool selection, or undefined while every tool is enabled. */
+function sessionToolSelection(session: Pick<Session, 'events'>): readonly string[] | undefined {
+  for (let index = session.events.length - 1; index >= 0; index -= 1) {
+    const event = session.events[index]
+    if (event?.type === 'tool/selection') return event.data.tools
   }
   return undefined
 }
@@ -1229,8 +1334,11 @@ function wanghToolDefinition(tool: SessionToolDefinition): ToolDefinition {
         payload = undefined
       }
       if (!response.ok) {
-        const detail = payload && typeof payload === 'object' && 'detail' in payload
-          ? String((payload as { detail?: unknown }).detail ?? '')
+        const rawDetail = payload && typeof payload === 'object' && 'detail' in payload
+          ? (payload as { detail?: unknown }).detail
+          : undefined
+        const detail = typeof rawDetail === 'string' && rawDetail !== ''
+          ? rawDetail
           : `HTTP ${response.status}`
         throw new Error(`WangH tool ${tool.name} failed: ${detail}`)
       }
@@ -1251,9 +1359,6 @@ const SESSION_TOOL_NAME_PATTERN = /^[A-Za-z0-9_-]+$/
 function validateSessionToolWireDefinition(tool: SessionToolDefinition): void {
   if (tool.name.length > 64 || !SESSION_TOOL_NAME_PATTERN.test(tool.name)) {
     throw new TypeError(`invalid session tool name "${tool.name}"`)
-  }
-  if (tool.parameters === null || typeof tool.parameters !== 'object' || Array.isArray(tool.parameters)) {
-    throw new TypeError(`session tool "${tool.name}" parameters must be a JSON object`)
   }
   if (!isJsonValue(tool.parameters)) {
     throw new TypeError(`session tool "${tool.name}" parameters must be lossless JSON`)
@@ -1299,6 +1404,10 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
   const sessionSkillRestrictionDisposers = new Map<SessionId, () => void>()
   /** Serialize Skill selection changes for one blank session. */
   const sessionSkillSwitches = new Map<SessionId, Promise<unknown>>()
+  /** Active native-tool restriction for each live session. */
+  const sessionToolRestrictionDisposers = new Map<SessionId, () => void>()
+  /** Serialize native-tool selection changes for one session. */
+  const sessionToolSelectionSwitches = new Map<SessionId, Promise<unknown>>()
   /** Serializes path ownership and explicit title checks with Workspace mutations. */
   let workspaceCreationChain = Promise.resolve()
   const pendingQuestions = new Map<RpcId, PendingQuestion>()
@@ -1421,6 +1530,12 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
     sessionSkillSwitches.delete(sessionId)
   }
 
+  function disposeSessionToolRestriction(sessionId: SessionId): void {
+    sessionToolRestrictionDisposers.get(sessionId)?.()
+    sessionToolRestrictionDisposers.delete(sessionId)
+    sessionToolSelectionSwitches.delete(sessionId)
+  }
+
   // Agent disposal can happen while the durable Session remains resumable.
   // Drop host-side disposer references with the live agent so a resumed
   // session never retains tools or closures from the previous composition.
@@ -1429,6 +1544,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
     if (record?.handle.agent === agent) ownedAgentHandles.delete(agent.id)
     disposeSessionTools(agent.id)
     disposeSessionSkillRestriction(agent.id)
+    disposeSessionToolRestriction(agent.id)
   })
   ctx.on('agent/status', ({ agent }: { agent: Agent }) => {
     agentLifecycle.touch(agent)
@@ -1436,10 +1552,12 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
   ctx.on('session/disposed', (session: Session) => {
     disposeSessionTools(session.id)
     disposeSessionSkillRestriction(session.id)
+    disposeSessionToolRestriction(session.id)
   })
   ctx.effect(() => () => {
     for (const sessionId of sessionToolDisposers.keys()) disposeSessionTools(sessionId)
     for (const sessionId of sessionSkillRestrictionDisposers.keys()) disposeSessionSkillRestriction(sessionId)
+    for (const sessionId of sessionToolRestrictionDisposers.keys()) disposeSessionToolRestriction(sessionId)
   }, 'api-proxy: session tool registry teardown')
 
   /** Serialize image admission with model selection for one agent. */
@@ -1516,6 +1634,26 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
     }, 'api-proxy: Skill selection ownership')
   }
 
+  /** Restore the latest logged native-tool selection into one unpublished agent scope. */
+  function installToolSelection(agentCtx: Context): void {
+    const agent = agentCtx.agent
+    if (agent === undefined) throw new Error('api-proxy: tool setup has no scoped agent')
+    const selected = sessionToolSelection(agent.session)
+    if (selected === undefined) return
+    const tools = agentCtx.get('tools')
+    if (tools === undefined) {
+      throw new Error('api-proxy: the session records a tool selection but its composition has no tool registry')
+    }
+    const available = new Set(tools.selectableSchemas(agent).map(tool => tool.name))
+    const dispose = tools.select(selected.filter(name => available.has(name)))
+    sessionToolRestrictionDisposers.set(agent.id, dispose)
+    agentCtx.effect(() => () => {
+      if (sessionToolRestrictionDisposers.get(agent.id) === dispose) {
+        sessionToolRestrictionDisposers.delete(agent.id)
+      }
+    }, 'api-proxy: tool selection ownership')
+  }
+
   /**
    * Reject an attempt to run an existing session under a different preset.
    *
@@ -1563,6 +1701,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
         setup: (agentCtx: Context) => {
           installSelection(agentCtx)
           installSkillSelection(agentCtx)
+          installToolSelection(agentCtx)
           return Promise.resolve()
         },
       }
@@ -1574,6 +1713,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
         installSelection(agentCtx)
         await presets.mount(agentCtx, resolvedId)
         installSkillSelection(agentCtx)
+        installToolSelection(agentCtx)
       },
     }
   }
@@ -2778,6 +2918,76 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
         }
       },
 
+      async generateTags(request, signal) {
+        const { sessionId } = request.payload
+        const found = await agentFor(sessionId)
+        if ('error' in found) return err(request, found.error)
+        const sources = chatTagSources(found.agent.session)
+        if (sources.length === 0) {
+          return err(request, {
+            code: 'internal',
+            message: `cannot generate tags for session "${sessionId}": no human text is available`,
+            details: {},
+          })
+        }
+        const route = selectionFor(found.agent).current
+        const framed = JSON.stringify(sources)
+        const messages: Message[] = [createUserMessage({
+          content: [{ type: 'text', text: `Generate tags from this JSON array of human messages:\n${framed}` }],
+          source: { kind: 'plugin', plugin: 'dsh-host-apiproxy' },
+        })]
+        found.agent.session.append('session/chat-tags-llm-request', {
+          messageSeqs: sources.map(source => source.seq),
+          route: { provider: route.provider, model: route.model },
+          system: CHAT_TAGS_SYSTEM,
+          messages,
+          maxTokens: CHAT_TAGS_MAX_OUTPUT_TOKENS,
+        })
+        const timeout = AbortSignal.timeout(CHAT_TAGS_TIMEOUT_MS)
+        const callSignal = AbortSignal.any([signal, timeout])
+        try {
+          const assembler = new BlockAssembler()
+          for await (const chunk of ctx.llm.stream(deepFreeze({
+            provider: route.provider,
+            model: route.model,
+            messages,
+            system: CHAT_TAGS_SYSTEM,
+            maxTokens: CHAT_TAGS_MAX_OUTPUT_TOKENS,
+            sessionId,
+            purpose: 'chat-tags',
+            signal: callSignal,
+          }))) {
+            callSignal.throwIfAborted()
+            assembler.push(chunk)
+          }
+          callSignal.throwIfAborted()
+          const finishError = chatTagsFinishError(assembler.finish)
+          if (finishError !== undefined) throw finishError
+          const blocks = assembler.blocks()
+          if (blocks.some(block => block.type === 'tool-call')) {
+            throw new Error('chat tags output must contain text only')
+          }
+          const text = blocks
+            .filter((block): block is Extract<(typeof blocks)[number], { type: 'text' }> => block.type === 'text')
+            .map(block => block.text)
+            .join('')
+          return ok(request, { tags: parseChatTags(text) })
+        } catch (error: unknown) {
+          if (signal.aborted || timeout.aborted) {
+            return err(request, {
+              code: 'cancelled',
+              message: `tag generation for session "${sessionId}" was cancelled`,
+              details: {},
+            })
+          }
+          return err(request, {
+            code: 'internal',
+            message: `failed to generate tags for session "${sessionId}": ${String(error)}`,
+            details: {},
+          })
+        }
+      },
+
       async fork(request) {
         const { sessionId, atSeq } = request.payload
         let source: SessionReadState
@@ -3410,7 +3620,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
               details: { path: request.payload.path ?? '' },
             })
           }
-          const fs = ctx.get('fs') as FileSystem | undefined
+          const fs = ctx.get('fs')
           if (fs === undefined) {
             return err(request, {
               code: 'internal',
@@ -3426,7 +3636,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
             root = await fs.resolve(cwd, { signal })
             target = await fs.resolve(requestedPath, { cwd, signal })
           } catch (error: unknown) {
-            if (signal.aborted || isFsErrorCode(error, 'FS_ABORTED')) {
+            if (isFsErrorCode(error, 'FS_ABORTED')) {
               return err(request, { code: 'cancelled', message: 'directory listing was aborted', details: {} })
             }
             return err(request, {
@@ -3481,7 +3691,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
               truncated,
             })
           } catch (error: unknown) {
-            if (signal.aborted || isFsErrorCode(error, 'FS_ABORTED')) {
+            if (isFsErrorCode(error, 'FS_ABORTED')) {
               return err(request, { code: 'cancelled', message: 'directory listing was aborted', details: {} })
             }
             return err(request, {
@@ -3555,7 +3765,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
             details: { path },
           })
         }
-        const fs = ctx.get('fs') as FileSystem | undefined
+        const fs = ctx.get('fs')
         if (fs === undefined) {
           return err(request, {
             code: 'internal',
@@ -3569,7 +3779,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
           root = await fs.resolve(cwd, { signal })
           parent = await fs.resolve(path, { cwd, signal })
         } catch (error: unknown) {
-          if (signal.aborted || isFsErrorCode(error, 'FS_ABORTED')) {
+          if (isFsErrorCode(error, 'FS_ABORTED')) {
             return err(request, { code: 'cancelled', message: 'directory creation was aborted', details: {} })
           }
           return err(request, {
@@ -3595,7 +3805,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
             })
           }
         } catch (error: unknown) {
-          if (signal.aborted || isFsErrorCode(error, 'FS_ABORTED')) {
+          if (isFsErrorCode(error, 'FS_ABORTED')) {
             return err(request, { code: 'cancelled', message: 'directory creation was aborted', details: {} })
           }
           return err(request, {
@@ -3618,7 +3828,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
             })
           }
         } catch (error: unknown) {
-          if (signal.aborted || isFsErrorCode(error, 'FS_ABORTED')) {
+          if (isFsErrorCode(error, 'FS_ABORTED')) {
             return err(request, { code: 'cancelled', message: 'directory creation was aborted', details: {} })
           }
           return err(request, {
@@ -3637,9 +3847,6 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
         }
         try {
           const created = await capability.createDirectory(parent.displayPath, name)
-          if (signal.aborted) {
-            return err(request, { code: 'cancelled', message: 'directory creation was aborted', details: {} })
-          }
           const child = await fs.resolve(created, { cwd, signal })
           if (!fs.contains(root, child)) {
             return err(request, {
@@ -3658,7 +3865,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
           }
           return ok(request, { path: child.displayPath })
         } catch (error: unknown) {
-          if (signal.aborted || isFsErrorCode(error, 'FS_ABORTED')) {
+          if (isFsErrorCode(error, 'FS_ABORTED')) {
             return err(request, { code: 'cancelled', message: 'directory creation was aborted', details: {} })
           }
           return err(request, directoryError(error))
@@ -3686,7 +3893,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
             details: { sessionId, path },
           })
         }
-        const fs = ctx.get('fs') as FileSystem | undefined
+        const fs = ctx.get('fs')
         if (fs === undefined) {
           return err(request, {
             code: 'internal',
@@ -3701,7 +3908,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
           root = await fs.resolve(cwd, { signal })
           target = await fs.resolve(path, { cwd, signal })
         } catch (error: unknown) {
-          if (signal.aborted || isFsErrorCode(error, 'FS_ABORTED')) {
+          if (isFsErrorCode(error, 'FS_ABORTED')) {
             return err(request, { code: 'cancelled', message: 'file read was aborted', details: {} })
           }
           return err(request, {
@@ -3722,7 +3929,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
         try {
           info = await fs.stat(target, signal)
         } catch (error: unknown) {
-          if (signal.aborted || isFsErrorCode(error, 'FS_ABORTED')) {
+          if (isFsErrorCode(error, 'FS_ABORTED')) {
             return err(request, { code: 'cancelled', message: 'file read was aborted', details: {} })
           }
           info = undefined
@@ -3787,7 +3994,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
               size,
             })
           } catch (error: unknown) {
-            if (signal.aborted || isFsErrorCode(error, 'FS_ABORTED')) {
+            if (isFsErrorCode(error, 'FS_ABORTED')) {
               return err(request, { code: 'cancelled', message: 'file read was aborted', details: {} })
             }
             if (isFsErrorCode(error, 'FS_TOO_LARGE')) {
@@ -3797,20 +4004,18 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
                 details: { sessionId, path, size, maxBytes: WORKSPACE_TEXT_MAX_BYTES },
               })
             }
-            if (isFsErrorCode(error, 'FS_NOT_TEXT') && likelyText) {
+            if (isFsErrorCode(error, 'FS_NOT_TEXT')) {
               return err(request, {
                 code: 'file-unreadable',
                 message: `"${path}" is not valid UTF-8 text`,
                 details: { sessionId, path },
               })
             }
-            if (!isFsErrorCode(error, 'FS_NOT_TEXT') && likelyText) {
-              return err(request, {
-                code: 'file-unreadable',
-                message: `unable to read "${path}"`,
-                details: { sessionId, path },
-              })
-            }
+            return err(request, {
+              code: 'file-unreadable',
+              message: `unable to read "${path}"`,
+              details: { sessionId, path },
+            })
           }
         }
 
@@ -3852,7 +4057,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
             size,
           })
         } catch (error: unknown) {
-          if (signal.aborted || isFsErrorCode(error, 'FS_ABORTED')) {
+          if (isFsErrorCode(error, 'FS_ABORTED')) {
             return err(request, { code: 'cancelled', message: 'file read was aborted', details: {} })
           }
           if (isFsErrorCode(error, 'FS_TOO_LARGE')) {
@@ -4080,13 +4285,14 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
       // the view scope is the live agent or the preset's standing key.
       async list(request) {
         const { sessionId } = request.payload
-        const session = ctx.sessions.get(sessionId)
-        if (session === undefined) {
-          return err(request, {
-            code: 'session-not-found',
-            message: `session "${sessionId}" not found (not attached)`,
-            details: { sessionId },
-          })
+        let session: SessionReadState
+        try {
+          session = await readSessionState(sessionId)
+        } catch (error: unknown) {
+          if (error instanceof SessionNotFound) {
+            return err(request, { code: 'session-not-found', message: error.message, details: { sessionId } })
+          }
+          return err(request, { code: 'internal', message: `failed to read session "${sessionId}": ${String(error)}`, details: {} })
         }
         if (session.header.cwd === undefined) {
           // Every served session records its project at create time; a
@@ -4140,11 +4346,14 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
           const found = await agentFor(sessionId)
           if ('error' in found) return err(request, found.error)
           const { agent } = found
-          if (!sessionBlank(agent.session)) {
+          // Skills are session capabilities, not a one-shot composer mode.
+          // They may be changed whenever the agent is idle; changing them
+          // during a run would mutate the tool registry under an active loop.
+          if (agent.status !== 'idle' || agent.inbox.hasPending) {
             return err(request, {
-              code: 'skill-selection-locked',
-              message: `session "${sessionId}" has already started; its Skills are fixed`,
-              details: { sessionId },
+              code: 'agent-busy',
+              message: `session "${sessionId}" is busy; finish the current turn before changing Skills`,
+              details: { reason: 'agent-busy' },
             })
           }
           const skillRegistry = agent.ctx.get('skills')
@@ -4204,6 +4413,108 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
           return await operation
         } finally {
           if (sessionSkillSwitches.get(sessionId) === chain) sessionSkillSwitches.delete(sessionId)
+        }
+      },
+    },
+
+    tools: {
+      async list(request) {
+        const { sessionId } = request.payload
+        let session: SessionReadState
+        try {
+          session = await readSessionState(sessionId)
+        } catch (error: unknown) {
+          if (error instanceof SessionNotFound) {
+            return err(request, { code: 'session-not-found', message: error.message, details: { sessionId } })
+          }
+          return err(request, { code: 'internal', message: `failed to read session "${sessionId}": ${String(error)}`, details: {} })
+        }
+        try {
+          const scope = await presenterScopeFor(sessionId, session)
+          const catalog = scope === undefined
+            ? ctx.tools.schemas()
+            : ctx.tools.selectableSchemas(scope)
+          const selected = sessionToolSelection(session)
+          const enabled = selected === undefined ? undefined : new Set(selected)
+          return ok(request, {
+            tools: catalog
+              .map(tool => ({
+                name: tool.name,
+                description: tool.description,
+                enabled: enabled?.has(tool.name) ?? true,
+              }))
+              .sort((left, right) => left.name.localeCompare(right.name)),
+          })
+        } catch (error: unknown) {
+          return err(request, {
+            code: 'internal',
+            message: `tool listing failed: ${String(error)}`,
+            details: {},
+          })
+        }
+      },
+
+      async select(request) {
+        const { sessionId } = request.payload
+        const previous = sessionToolSelectionSwitches.get(sessionId) ?? Promise.resolve()
+        const operation = previous.then(async (): Promise<RpcResponse<{ tools: readonly string[] }>> => {
+          const found = await agentFor(sessionId)
+          if ('error' in found) return err(request, found.error)
+          const { agent } = found
+          if (agent.status !== 'idle' || agent.inbox.hasPending) {
+            return err(request, {
+              code: 'agent-busy',
+              message: `session "${sessionId}" is busy; finish the current turn before changing tools`,
+              details: { reason: 'agent-busy' },
+            })
+          }
+          const tools = agent.ctx.get('tools')
+          if (tools === undefined) {
+            return err(request, {
+              code: 'internal',
+              message: 'this session composition has no configurable tool catalog',
+              details: {},
+            })
+          }
+          try {
+            const catalog = tools.selectableSchemas(agent)
+            const known = new Set(catalog.map(tool => tool.name))
+            const unknown = request.payload.tools.find(name => !known.has(name))
+            if (unknown !== undefined) {
+              return err(request, {
+                code: 'tool-not-found',
+                message: `tool "${unknown}" is not installed for this session`,
+                details: { sessionId, tool: unknown },
+              })
+            }
+            const requested = new Set(request.payload.tools)
+            const selected = catalog.filter(tool => requested.has(tool.name)).map(tool => tool.name)
+            const dispose = tools.select(selected)
+            try {
+              agent.session.append('tool/selection', { tools: selected })
+            } catch (error: unknown) {
+              dispose()
+              throw error
+            }
+            sessionToolRestrictionDisposers.get(sessionId)?.()
+            sessionToolRestrictionDisposers.set(sessionId, dispose)
+            return ok(request, { tools: selected })
+          } catch (error: unknown) {
+            return err(request, {
+              code: 'internal',
+              message: `failed to select session tools: ${String(error)}`,
+              details: {},
+            })
+          }
+        })
+        const chain = operation.then(() => undefined, () => undefined)
+        sessionToolSelectionSwitches.set(sessionId, chain)
+        try {
+          return await operation
+        } finally {
+          if (sessionToolSelectionSwitches.get(sessionId) === chain) {
+            sessionToolSelectionSwitches.delete(sessionId)
+          }
         }
       },
     },

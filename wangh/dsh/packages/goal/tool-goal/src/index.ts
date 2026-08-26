@@ -189,7 +189,10 @@ export function apply(ctx: Context, config: Config): void {
   ctx.systemPrompt.section({
     name: 'tool:goal',
     order: 114,
-    text: guidance(resolved.blockedAfterConsecutiveRounds),
+    text: context => ['get_goal', 'create_goal', 'update_goal']
+      .every(tool => ctx.tools.get(tool, context.scope) !== undefined)
+      ? guidance(resolved.blockedAfterConsecutiveRounds)
+      : '',
   })
 
   ctx.tools.register(defineTool({

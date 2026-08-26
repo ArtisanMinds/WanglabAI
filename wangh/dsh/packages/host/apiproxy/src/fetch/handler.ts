@@ -24,6 +24,7 @@ import {
   sessionListRequestSchema,
   sessionModelsRequestSchema,
   sessionPromptRequestSchema,
+  sessionGenerateTagsRequestSchema,
   sessionRefreshTitleRequestSchema,
   sessionRenameRequestSchema,
   sessionSearchRequestSchema,
@@ -46,6 +47,7 @@ import {
   workspaceRenameRequestSchema,
 } from '../api/workspace.schema.ts'
 import { skillListRequestSchema, skillSelectRequestSchema } from '../api/skills.schema.ts'
+import { toolListRequestSchema, toolSelectRequestSchema } from '../api/tools.schema.ts'
 import {
   agentPresetCopyRequestSchema, agentPresetListRequestSchema, agentPresetOpenDocumentRequestSchema,
   agentPresetReadRequestSchema, agentPresetRemoveRequestSchema, agentPresetSelectRequestSchema,
@@ -99,6 +101,7 @@ const UNARY_ROUTES: UnaryRoutes = {
   'session.setTools': { schema: sessionSetToolsRequestSchema, invoke: (api, r) => api.sessions.setTools(r) },
   'session.rename': { schema: sessionRenameRequestSchema, invoke: (api, r) => api.sessions.rename(r) },
   'session.refreshTitle': { schema: sessionRefreshTitleRequestSchema, invoke: (api, r, signal) => api.sessions.refreshTitle(r, signal) },
+  'session.generateTags': { schema: sessionGenerateTagsRequestSchema, invoke: (api, r, signal) => api.sessions.generateTags(r, signal) },
   'session.fork': { schema: sessionForkRequestSchema, invoke: (api, r) => api.sessions.fork(r) },
   'session.prompt': { schema: sessionPromptRequestSchema, invoke: (api, r) => api.sessions.prompt(r) },
   'session.attachment': { schema: sessionAttachmentRequestSchema, invoke: (api, r) => api.sessions.attachment(r) },
@@ -123,6 +126,8 @@ const UNARY_ROUTES: UnaryRoutes = {
   'workspace.archiveSession': { schema: workspaceArchiveSessionRequestSchema, invoke: (api, r) => api.workspace.archiveSession(r) },
   'skill.list': { schema: skillListRequestSchema, invoke: (api, r) => api.skills.list(r) },
   'skill.select': { schema: skillSelectRequestSchema, invoke: (api, r) => api.skills.select(r) },
+  'tool.list': { schema: toolListRequestSchema, invoke: (api, r) => api.tools.list(r) },
+  'tool.select': { schema: toolSelectRequestSchema, invoke: (api, r) => api.tools.select(r) },
   'agentPreset.list': { schema: agentPresetListRequestSchema, invoke: (api, r) => api.agentPresets.list(r) },
   'agentPreset.select': { schema: agentPresetSelectRequestSchema, invoke: (api, r) => api.agentPresets.select(r) },
   'agentPreset.read': { schema: agentPresetReadRequestSchema, invoke: (api, r) => api.agentPresets.read(r) },

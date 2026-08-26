@@ -937,8 +937,8 @@ def prepare_agent_run(
             # between ordinary chats and shared projects is a cwd concern.
             "terminal_context_id": "default",
             "cwd": conversation_workspace_path(
-                resolved_chat_id,
                 metadata.get("project_id"),
+                user_id,
             ),
             "limits": workspace_limits(),
             "agent_preset": agent_preset,
@@ -948,6 +948,7 @@ def prepare_agent_run(
             # provider. Billing keeps that run pending briefly so its later
             # receipt is included in the conversation total.
             "expects_session_title": metadata.get("dsh_title_expected") is True,
+            "expects_chat_tags": metadata.get("dsh_tags_expected") is True,
         },
     )
     if created:

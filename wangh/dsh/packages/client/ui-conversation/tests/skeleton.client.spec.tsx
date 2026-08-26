@@ -50,6 +50,7 @@ afterEach(() => {
   delete (window as Window & { __DSH_EMBEDDED__?: unknown }).__DSH_EMBEDDED__
   delete (window as Window & { __DSH_SESSION_ID__?: unknown }).__DSH_SESSION_ID__
   delete (window as Window & { __DSH_MODEL_ICON_URL__?: unknown }).__DSH_MODEL_ICON_URL__
+  delete (window as Window & { __DSH_MODEL_IDENTITY__?: unknown }).__DSH_MODEL_IDENTITY__
   delete (window as Window & { __DSH_MODEL_DESCRIPTION__?: unknown }).__DSH_MODEL_DESCRIPTION__
   vi.unstubAllGlobals()
 })
@@ -272,7 +273,7 @@ describe('Hero chrome', () => {
   it('renders the concise English hero without a preview badge', () => {
     const renderSlot = vi.fn<HeroShellProps['renderSlot']>(() => null)
     const view = render(<HeroShell t={makeTranslate(en, commonEn)} renderSlot={renderSlot} />)
-		expect(view.getByText('Work with WangH')).toBeTruthy()
+    expect(view.getByText('Create Future Here')).toBeTruthy()
     expect(view.queryByText('Preview')).toBeNull()
     expect(renderSlot).toHaveBeenCalledOnce()
     expect(renderSlot.mock.calls[0]?.[0]).toBe('conversation.hero.brand.mark')
@@ -288,9 +289,9 @@ describe('Hero chrome', () => {
   it('uses the WangH model mark directly for an embedded surface', () => {
     Object.defineProperty(window, '__DSH_EMBEDDED__', { configurable: true, value: true })
     Object.defineProperty(window, '__DSH_SESSION_ID__', { configurable: true, value: 'chat-a' })
-    Object.defineProperty(window, '__DSH_MODEL_ICON_URL__', {
+    Object.defineProperty(window, '__DSH_MODEL_IDENTITY__', {
       configurable: true,
-      value: '/api/v1/models/model/profile/image?id=demo',
+      value: { provider: 'openai', model: 'demo' },
     })
     Object.defineProperty(window, '__DSH_MODEL_DESCRIPTION__', {
       configurable: true,
@@ -422,7 +423,7 @@ describe('ConversationRoot resident composer', () => {
     const header = b.view.container.querySelector('header')
     expect(host).not.toBeNull()
     expect(header?.getAttribute('aria-hidden')).toBe('true')
-    expect(b.view.getByText('与 WangH 一起工作')).toBeTruthy()
+    expect(b.view.getByText('在这里创造未来')).toBeTruthy()
     expect(b.view.queryByText('预览版')).toBeNull()
     expect(b.view.queryByTestId('view-chat')).toBeNull()
     // The same machine-backed textarea is live in the hero, and the
@@ -442,22 +443,55 @@ describe('ConversationRoot resident composer', () => {
     expect(b.view.getByText('Selected Folder')).toBeTruthy()
   })
 
-  it('embedded hero leaves workspace selection to the WangH navigation', () => {
+  it('embedded hero keeps workspace selection in the WangH hero', () => {
     Object.defineProperty(window, '__DSH_EMBEDDED__', { configurable: true, value: true })
+    Object.defineProperty(window, '__DSH_SESSION_ID__', { configurable: true, value: SID })
     const b = mount(conversationSnapshot({ composerPhase: 'blank', blank: true }))
 
-    expect(b.view.queryByRole('button', { name: '切换工作区' })).toBeNull()
-    expect(b.slotCalls).not.toContain('conversation.hero.workspace')
+    expect(b.view.getByRole('button', { name: '切换工作区' })).toBeTruthy()
+    expect(b.slotCalls).toContain('conversation.hero.workspace')
     expect(b.slotCalls).toContain('conversation.hero.agentPreset')
     expect(b.slotCalls).toContain('conversation.session.header.utilities')
     expect(b.view.container.querySelector('header')?.getAttribute('aria-hidden')).toBeNull()
+  })
+
+  it('embedded hero stays inert until the DSH session matches the host binding', () => {
+    Object.defineProperty(window, '__DSH_EMBEDDED__', { configurable: true, value: true })
+    Object.defineProperty(window, '__DSH_SESSION_ID__', {
+      configurable: true,
+      value: 'stale-session',
+    })
+    const b = mount(conversationSnapshot({ composerPhase: 'blank', blank: true }))
+
+    expect(b.view.container.querySelector('[data-phase]')?.getAttribute('data-phase')).toBe('settling')
+    expect(b.view.queryByRole('button', { name: '切换工作区' })).toBeNull()
+    expect((b.view.getByRole('textbox') as HTMLTextAreaElement).disabled).toBe(true)
+
+    act(() => {
+      window.dispatchEvent(new CustomEvent('wangh:workspace-bound', {
+        detail: { sessionId: SID, label: 'Conversation files' },
+      }))
+    })
+
+    expect(b.view.container.querySelector('[data-phase]')?.getAttribute('data-phase')).toBe('hero')
+    expect(b.view.getByRole('button', { name: '切换工作区' })).toBeTruthy()
+    expect((b.view.getByRole('textbox') as HTMLTextAreaElement).disabled).toBe(false)
+  })
+
+  it('embedded hosts without a session identity retain the ordinary conversation state', () => {
+    Object.defineProperty(window, '__DSH_EMBEDDED__', { configurable: true, value: true })
+    const b = mount(conversationSnapshot({ composerPhase: 'blank', blank: true }))
+
+    expect(b.view.container.querySelector('[data-phase]')?.getAttribute('data-phase')).toBe('hero')
+    expect(b.view.getByRole('button', { name: '切换工作区' })).toBeTruthy()
+    expect((b.view.getByRole('textbox') as HTMLTextAreaElement).disabled).toBe(false)
   })
 
   it('settling phase: a summary that does not prove the session blank hides the composer while it opens', () => {
     const b = mount(conversationSnapshot({ composerPhase: 'blank', blank: true, openState: 'loading' }))
     const root = b.view.container.querySelector('[data-phase]')
     expect(root?.getAttribute('data-phase')).toBe('settling')
-    expect(b.view.queryByText('与 WangH 一起工作')).toBeNull()
+    expect(b.view.queryByText('在这里创造未来')).toBeNull()
   })
 
   it('settling phase: a session the list has no row for settles conservatively', () => {
@@ -482,7 +516,7 @@ describe('ConversationRoot resident composer', () => {
     // blank the column for the history round-trip.
     const root = b.view.container.querySelector('[data-phase]')
     expect(root?.getAttribute('data-phase')).toBe('hero')
-    expect(b.view.getByText('与 WangH 一起工作')).toBeTruthy()
+    expect(b.view.getByText('在这里创造未来')).toBeTruthy()
     expect(b.view.getByRole('textbox')).toBeTruthy()
   })
 
@@ -500,7 +534,7 @@ describe('ConversationRoot resident composer', () => {
     expect(after.value).toBe('kept across flip')
     expect(b.chat.store.getSnapshot().draft).toBe('kept across flip')
     expect(b.view.container.querySelector('[data-conversation-scroll]')?.contains(after)).toBe(true)
-    expect(b.view.queryByText('与 WangH 一起工作')).toBeNull()
+    expect(b.view.queryByText('在这里创造未来')).toBeNull()
     expect(b.view.getByTestId('view-chat')).toBeTruthy()
   })
 

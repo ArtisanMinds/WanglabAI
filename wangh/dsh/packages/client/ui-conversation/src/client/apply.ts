@@ -39,7 +39,7 @@ import { ConversationSession, ConversationSessionHeader } from './skeleton/Conve
 import { DetailsPanel } from './skeleton/DetailsPanel.tsx'
 import { TerminalDock } from './skeleton/TerminalDock.tsx'
 import { WorkspaceUtility } from './skeleton/WorkspaceUtility.tsx'
-import { WorkspaceScopeControl } from './skeleton/WorkspaceScopeControl.tsx'
+import { ProjectWorkspacePicker } from './skeleton/ProjectWorkspacePicker.tsx'
 import { SkillControl } from './skeleton/SkillControl.tsx'
 import { en, NS, zh, type ConversationKey } from './locales.ts'
 import { registerConversationNodes } from './conversation-nodes/register.ts'
@@ -229,10 +229,11 @@ export function apply(ctx: Context): void {
   const workspaces = ctx.workspaces
   const layout = ctx.layout
   const slots = ctx.slots
-  const skills = (ctx.get('connection') as ConnectionHandle).api.skills
+  const api = (ctx.get('connection') as ConnectionHandle).api
   const host = hostWindow()
   const workspaceBinding = workspaceBindingFromHost(host)
   const workspaceBindingStore = createSnapshotStore<WorkspaceBindingState | null>(workspaceBinding)
+  const workspacePickerDraft = { query: '', name: '', description: '' }
   const activeTerminalClosePaths = new Set<string>()
   const requestTerminalClose = (path: string): void => {
     void fetch(path, { method: 'DELETE', credentials: 'same-origin', keepalive: true })
@@ -270,12 +271,16 @@ export function apply(ctx: Context): void {
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
     return new WebSocket(url.href)
   }
-  const bindWorkspace = async (projectId: number | null): Promise<WorkspaceBindingState> => {
+  const bindWorkspace = async (
+    selection: number | null | { create: { name: string; description?: string } },
+  ): Promise<WorkspaceBindingState> => {
     const response = await fetch(`${hostBasePath(host)}/_wangh/workspace`, {
       method: 'PUT',
       credentials: 'same-origin',
       headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-      body: JSON.stringify({ projectId }),
+      body: JSON.stringify(
+        selection !== null && typeof selection === 'object' ? selection : { projectId: selection },
+      ),
     })
     if (!response.ok) throw await responseError(response, 'Workspace request failed')
     const next = workspaceBindingFromValue(await response.json() as unknown)
@@ -285,10 +290,11 @@ export function apply(ctx: Context): void {
       await sessions.create({ sessionId: nextSessionId, cwd: next.root })
       sessions.open(nextSessionId)
     }
-    // A project switch opens a blank session whose immutable cwd is the new
-    // scope. The resident document and model directory stay mounted.
     workspaceBindingStore.set(next)
-    if (host !== null) host.__WANGH_WORKSPACE__ = next
+    if (host !== null) {
+      host.__WANGH_WORKSPACE__ = next
+      host.dispatchEvent(new CustomEvent('wangh:workspace-bound', { detail: next }))
+    }
     publishWorkspaceBinding(host, next)
     return next
   }
@@ -475,18 +481,18 @@ export function apply(ctx: Context): void {
     }),
   }, WorkspaceUtility)
 
-  // File scope is chosen where it matters: beside the blank composer, before
-  // the first prompt. The tool menu remains a pure right-panel action.
-  slots.register({
-    name: 'conversation.input.left',
-    id: 'workspace-scope',
-    order: -20,
-    locale: NS,
-    inject: () => ({
-      hooks: { workspaceBinding: workspaceBindingStore },
-      bindWorkspace,
-    }),
-  }, WorkspaceScopeControl)
+  if (host?.__DSH_EMBEDDED__ === true) {
+    slots.register({
+      name: 'conversation.hero.workspace',
+      priority: -10,
+      locale: NS,
+      inject: () => ({
+        hooks: { workspaceBinding: workspaceBindingStore },
+        bindWorkspace,
+        draft: workspacePickerDraft,
+      }),
+    }, ProjectWorkspacePicker)
+  }
 
   // Installed Skills are an explicit per-session capability choice. The
   // Host owns validation, durability, and execution enforcement; this entry
@@ -498,14 +504,24 @@ export function apply(ctx: Context): void {
     locale: NS,
     inject: (sessionId: SessionId) => ({
       listSkills: async (signal: AbortSignal) => {
-        const { result } = await skills.list({ sessionId }, signal)
+        const { result } = await api.skills.list({ sessionId }, signal)
         if (!result.ok) throw new Error(`skill.list failed: ${result.error.code}: ${result.error.message}`)
         return result.value.skills
       },
       selectSkills: async (selected: readonly string[]) => {
-        const { result } = await skills.select({ sessionId, skills: selected })
+        const { result } = await api.skills.select({ sessionId, skills: selected })
         if (!result.ok) throw new Error(`skill.select failed: ${result.error.code}: ${result.error.message}`)
         return result.value.skills
+      },
+      listTools: async (signal: AbortSignal) => {
+        const { result } = await api.tools.list({ sessionId }, signal)
+        if (!result.ok) throw new Error(`tool.list failed: ${result.error.code}: ${result.error.message}`)
+        return result.value.tools
+      },
+      selectTools: async (selected: readonly string[]) => {
+        const { result } = await api.tools.select({ sessionId, tools: selected })
+        if (!result.ok) throw new Error(`tool.select failed: ${result.error.code}: ${result.error.message}`)
+        return result.value.tools
       },
     }),
   }, SkillControl)

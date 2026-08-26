@@ -139,6 +139,16 @@ export const sessionRefreshTitleValueSchema = z.object({
   seq: z.number().int().nonnegative().optional(),
 }) satisfies z.ZodType<Wire<ResponseValue<'session.refreshTitle'>>>
 
+/** session.generateTags request payload. */
+export const sessionGenerateTagsRequestSchema = z.object({
+  sessionId: sessionIdSchema,
+}) satisfies z.ZodType<Wire<RequestPayload<'session.generateTags'>>>
+
+/** session.generateTags response value. */
+export const sessionGenerateTagsValueSchema = z.object({
+  tags: z.array(z.string().min(1)).min(1).max(3),
+}) satisfies z.ZodType<Wire<ResponseValue<'session.generateTags'>>>
+
 /** session.fork request payload (atSeq anchors the completed-turn cut). */
 export const sessionForkRequestSchema = z.object({
   sessionId: sessionIdSchema,

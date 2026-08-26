@@ -2439,6 +2439,9 @@ function createFixtureWorld(options: FixtureOptions): FixtureWorld {
             seq: title.seq,
           })
       },
+      generateTags: (request, signal) => signal.aborted
+        ? err(request, { code: 'cancelled', message: 'fixture tag generation was aborted', details: {} })
+        : ok(request, { tags: ['fixture'] }),
       fork: (request) => {
         const { sessionId, atSeq } = request.payload
         const source = summaryOf(sessionId)
@@ -2982,6 +2985,23 @@ function createFixtureWorld(options: FixtureOptions): FixtureWorld {
         return ok(request, { skills: [...request.payload.skills] })
       },
     },
+    tools: {
+      list: (request) => {
+        const missing = requireSession(request)
+        if (missing !== undefined) return missing
+        return ok(request, {
+          tools: [
+            { name: 'read', description: 'Read files from the workspace', enabled: true },
+            { name: 'web_search', description: 'Search the web', enabled: true },
+          ],
+        })
+      },
+      select: (request) => {
+        const missing = requireSession(request)
+        if (missing !== undefined) return missing
+        return ok(request, { tools: [...request.payload.tools] })
+      },
+    },
     goals: {
       // Compatibility face only: old API Proxy payloads and acknowledgements
       // adapt to the canonical fixture Remote implementation above.
@@ -3283,6 +3303,7 @@ export class FixtureApiClient extends AbstractApiClient {
       case 'session.setTools': return this.api.sessions.setTools(request)
       case 'session.rename': return this.api.sessions.rename(request)
       case 'session.refreshTitle': return this.api.sessions.refreshTitle(request, signal)
+      case 'session.generateTags': return this.api.sessions.generateTags(request, signal)
       case 'session.fork': return this.api.sessions.fork(request)
       case 'session.prompt': return this.api.sessions.prompt(request)
       case 'session.attachment': return this.api.sessions.attachment(request)
@@ -3307,6 +3328,8 @@ export class FixtureApiClient extends AbstractApiClient {
       case 'workspace.archiveSession': return this.api.workspace.archiveSession(request)
       case 'skill.list': return this.api.skills.list(request)
       case 'skill.select': return this.api.skills.select(request)
+      case 'tool.list': return this.api.tools.list(request)
+      case 'tool.select': return this.api.tools.select(request)
       case 'agentPreset.list': return this.api.agentPresets.list(request)
       case 'agentPreset.select': return this.api.agentPresets.select(request)
       case 'agentPreset.read': return this.api.agentPresets.read(request)

@@ -99,7 +99,9 @@ export function attachStructuredRuntime(childCtx: Context, schema: ObjectJsonSch
   childCtx.systemPrompt.section({
     name: `tool:${STRUCTURED_OUTPUT_TOOL}`,
     order: 190,
-    text: STRUCTURED_OUTPUT_INSTRUCTION,
+    text: context => childCtx.tools.get(STRUCTURED_OUTPUT_TOOL, context.scope) === undefined
+      ? ''
+      : STRUCTURED_OUTPUT_INSTRUCTION,
   })
 
   // Terminal WITHIN the step. Guards run after the whole pre-execute

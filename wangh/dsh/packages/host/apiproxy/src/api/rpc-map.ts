@@ -9,6 +9,7 @@ import type { HostApi } from './host.ts'
 import type { WorkspaceApi } from './workspace.ts'
 import type { AgentPresetsApi } from './agent-presets.ts'
 import type { SkillsApi } from './skills.ts'
+import type { ToolsApi } from './tools.ts'
 import type { GoalsApi } from './goals.ts'
 import type { SettingsApi } from './settings.ts'
 import type { CredentialsApi } from './credentials.ts'
@@ -31,6 +32,7 @@ export interface RpcMethodMap {
   'session.setTools': SessionsApi['setTools']
   'session.rename': SessionsApi['rename']
   'session.refreshTitle': SessionsApi['refreshTitle']
+  'session.generateTags': SessionsApi['generateTags']
   'session.fork': SessionsApi['fork']
   'session.prompt': SessionsApi['prompt']
   'session.attachment': SessionsApi['attachment']
@@ -55,6 +57,8 @@ export interface RpcMethodMap {
   'workspace.archiveSession': WorkspaceApi['archiveSession']
   'skill.list': SkillsApi['list']
   'skill.select': SkillsApi['select']
+  'tool.list': ToolsApi['list']
+  'tool.select': ToolsApi['select']
   'agentPreset.list': AgentPresetsApi['list']
   'agentPreset.select': AgentPresetsApi['select']
   'agentPreset.read': AgentPresetsApi['read']

@@ -34,7 +34,8 @@ ACTIVE_RUN_STATUSES = ("queued", "leased", "running", "cancelling")
 TERMINAL_RUN_STATUSES = ("completed", "failed", "cancelled")
 
 _BILLING_PRICE_KEYS = ("total_price", "total_cost", "cost")
-_TITLE_BILLING_GRACE_MS = 45_000
+_METADATA_BILLING_GRACE_MS = 75_000
+_METADATA_REQUEST_PURPOSES = frozenset({"session-title", "chat-tags"})
 
 
 class AgentLeaseLost(RuntimeError):
@@ -3252,7 +3253,7 @@ class AgentsTable:
         run_id: str,
         db: Optional[Session] = None,
         *,
-        include_session_title: bool = True,
+        include_metadata: bool = True,
     ) -> dict:
         with _db_context(db) as session:
             row = (
@@ -3288,9 +3289,10 @@ class AgentsTable:
             ).filter(AgentUsage.run_id == run_id)
             for cost, provider_usage in costs:
                 if (
-                    not include_session_title
+                    not include_metadata
                     and isinstance(provider_usage, dict)
-                    and provider_usage.get("wanglab_request_purpose") == "session-title"
+                    and provider_usage.get("wanglab_request_purpose")
+                    in _METADATA_REQUEST_PURPOSES
                 ):
                     continue
                 if not isinstance(cost, dict):
@@ -3369,29 +3371,41 @@ class AgentsTable:
                 return total
 
             latest_rows = [item for item in rows if item.run_id == latest.id]
-            title_rows = [
+            metadata_rows = [
                 item
                 for item in latest_rows
                 if isinstance(item.provider_usage, dict)
                 and item.provider_usage.get("wanglab_request_purpose")
-                == "session-title"
+                in _METADATA_REQUEST_PURPOSES
             ]
-            title_row_ids = {item.id for item in title_rows}
+            metadata_row_ids = {item.id for item in metadata_rows}
             turn_rows = [
                 item
                 for item in latest_rows
-                if item.id not in title_row_ids
+                if item.id not in metadata_row_ids
             ]
             if not turn_rows:
                 return {"state": "pending", "turn": int(latest.current_turn)}
-            expects_title = (
-                isinstance(latest.config, dict)
-                and latest.config.get("expects_session_title") is True
+            config = latest.config if isinstance(latest.config, dict) else {}
+            expected_purposes = {
+                purpose
+                for purpose, expected in (
+                    ("session-title", config.get("expects_session_title") is True),
+                    ("chat-tags", config.get("expects_chat_tags") is True),
+                )
+                if expected
+            }
+            received_purposes = {
+                item.provider_usage.get("wanglab_request_purpose")
+                for item in metadata_rows
+            }
+            metadata_deadline = int(latest.finished_at or latest.updated_at or 0) + (
+                _METADATA_BILLING_GRACE_MS
             )
-            title_deadline = int(latest.finished_at or latest.updated_at or 0) + (
-                _TITLE_BILLING_GRACE_MS
-            )
-            if expects_title and not title_rows and _now_ms() < title_deadline:
+            if (
+                not expected_purposes.issubset(received_purposes)
+                and _now_ms() < metadata_deadline
+            ):
                 return {"state": "pending", "turn": int(latest.current_turn)}
             turn_cost = total_for(turn_rows)
             conversation_cost = total_for(rows)

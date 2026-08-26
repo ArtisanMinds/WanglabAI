@@ -264,18 +264,21 @@ describe('serializeRequest', () => {
     )).toThrow(expect.objectContaining({ code: 'UNSUPPORTED_REASONING_EFFORT' }))
   })
 
-  it('disables thinking for session-title requests without changing adapter defaults', () => {
-    const wire = serializeRequest(
-      request({
-        messages: history,
-        purpose: 'session-title',
-        reasoningEffort: ReasoningEffortId('max'),
-      }),
-      { thinking: 'enabled', reasoningEffort: 'max' },
-    )
-    expect(wire.thinking).toEqual({ type: 'disabled' })
-    expect(wire.reasoning_effort).toBeUndefined()
-  })
+  it.each(['session-title', 'chat-tags'] as const)(
+    'disables thinking for %s requests without changing adapter defaults',
+    (purpose) => {
+      const wire = serializeRequest(
+        request({
+          messages: history,
+          purpose,
+          reasoningEffort: ReasoningEffortId('max'),
+        }),
+        { thinking: 'enabled', reasoningEffort: 'max' },
+      )
+      expect(wire.thinking).toEqual({ type: 'disabled' })
+      expect(wire.reasoning_effort).toBeUndefined()
+    },
+  )
 
   it('omits thinking fields when unset (provider default applies)', () => {
     const wire = serializeRequest(request({ messages: history }))

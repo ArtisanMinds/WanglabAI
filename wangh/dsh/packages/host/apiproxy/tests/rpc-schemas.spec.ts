@@ -33,6 +33,10 @@ import {
   skillSelectRequestSchema, skillSelectValueSchema,
 } from '../src/api/skills.schema.ts'
 import {
+  toolEntrySchema, toolListRequestSchema, toolListValueSchema,
+  toolSelectRequestSchema, toolSelectValueSchema,
+} from '../src/api/tools.schema.ts'
+import {
   agentPresetEntrySchema, agentPresetListValueSchema, agentPresetOpenDocumentValueSchema,
 } from '../src/api/agent-presets.schema.ts'
 import { hostFrameSchema, muxFrameSchema, askUserQuestionItemSchema } from '../src/api/events.schema.ts'
@@ -470,6 +474,19 @@ describe('skills domain schemas', () => {
     expect(skillSelectValueSchema.parse({ skills: [] })).toEqual({ skills: [] })
     expect(() => skillSelectRequestSchema.parse({ sessionId: 's1', skills: [''] })).toThrow()
     expect(() => skillSelectRequestSchema.parse({ sessionId: 's1' })).toThrow()
+  })
+})
+
+describe('native tool domain schemas', () => {
+  it('validates catalog and selection payloads', () => {
+    expect(toolEntrySchema.parse({ name: 'web_search', description: 'Search', enabled: true }))
+      .toEqual({ name: 'web_search', description: 'Search', enabled: true })
+    expect(toolListRequestSchema.parse({ sessionId: 's1' })).toEqual({ sessionId: 's1' })
+    expect(toolListValueSchema.parse({ tools: [] })).toEqual({ tools: [] })
+    expect(toolSelectRequestSchema.parse({ sessionId: 's1', tools: ['web_search'] }))
+      .toEqual({ sessionId: 's1', tools: ['web_search'] })
+    expect(toolSelectValueSchema.parse({ tools: [] })).toEqual({ tools: [] })
+    expect(() => toolSelectRequestSchema.parse({ sessionId: 's1', tools: [''] })).toThrow()
   })
 })
 

@@ -42,20 +42,16 @@
 	const activePptxRequests = new Set<string>();
 
 	$: surfaceLabel = $i18n.t('Conversation');
-	// The chat id continues to be the server-verified iframe path; no workspace/session path crosses
-	// this browser boundary. DSH owns model selection after mount, so reactive
-	// model echoes do not restart the runtime; locale still changes the document
-	// because the embedded locale is a boot-time input.
 	$: if (
 		frameSource &&
 		resolveDshSurfaceLocation(frameLocation, {
 			apiBaseUrl: WEBUI_API_BASE_URL,
 			chatId,
-			modelId,
+			modelId: '',
 			locale
 		}) !== frameLocation
 	)
-		void start();
+		start();
 
 	const start = () => {
 		const request = ++generation;
@@ -81,13 +77,6 @@
 		frameWorkspaceRoot = null;
 		error = '';
 		showStartupHint = false;
-		// The iframe request is authenticated by the same-origin HttpOnly token
-		// cookie.  Do not preflight the document with fetch(): that used to fetch
-		// the complete DSH HTML once and then fetch it again for the iframe,
-		// serialising Terminal route discovery and making a cold chat look stuck.
-		// Keep one iframe node for the lifetime of this surface. Assigning the
-		// same URL directly on retry reloads the document without destroying the
-		// DSH session; ordinary Svelte updates therefore never remount the shell.
 		if (frame !== null && frameSource === surfaceUrl) {
 			frame.src = surfaceUrl;
 		} else {

@@ -50,9 +50,9 @@ from open_webui.utils.harness_pool import (
     select_harness_worker,
 )
 from open_webui.models.agents import ACTIVE_RUN_STATUSES, AgentRunConflict, Agents
-from open_webui.models.chats import ChatForm, Chats
+from open_webui.models.chats import PLACEHOLDER_CHAT_TITLES, ChatForm, Chats
 from open_webui.models.models import Models
-from open_webui.models.projects import ProjectsTable
+from open_webui.models.projects import ProjectForm, ProjectsTable
 from open_webui.models.users import Users
 from open_webui.utils.agent_terminal import (
     ensure_agent_terminal_policy,
@@ -153,6 +153,8 @@ _SESSION_SCOPED_RPC_METHODS = frozenset(
         "session.selectModel",
         "session.setTools",
         "session.rename",
+        "session.refreshTitle",
+        "session.generateTags",
         "session.fork",
         "session.prompt",
         "session.attachment",
@@ -176,6 +178,8 @@ _SESSION_SCOPED_RPC_METHODS = frozenset(
         "workspace.insertBefore",
         "skill.list",
         "skill.select",
+        "tool.list",
+        "tool.select",
         "agentPreset.select",
         "goal.create",
         "goal.edit",
@@ -192,6 +196,8 @@ _SESSION_ID_REQUIRED_RPC_METHODS = frozenset(
         "session.selectModel",
         "session.setTools",
         "session.rename",
+        "session.refreshTitle",
+        "session.generateTags",
         "session.fork",
         "session.prompt",
         "session.attachment",
@@ -201,6 +207,8 @@ _SESSION_ID_REQUIRED_RPC_METHODS = frozenset(
         "workspace.archiveSession",
         "skill.list",
         "skill.select",
+        "tool.list",
+        "tool.select",
         "agentPreset.select",
         "goal.create",
         "goal.edit",
@@ -396,7 +404,10 @@ class DshChatContext:
     @property
     def workspace_root(self) -> str:
         project_id = _session_value(self.session, "project_id")
-        return conversation_workspace_path(self.chat_id, project_id)
+        return conversation_workspace_path(
+            project_id,
+            str(_session_value(self.session, "user_id") or ""),
+        )
 
 
 def _workspace_binding_payload(user, context: DshChatContext) -> dict[str, object]:
@@ -707,6 +718,18 @@ def _chat_value(chat: object, key: str, default=None):
     if isinstance(chat, dict):
         return chat.get(key, default)
     return getattr(chat, key, default)
+
+
+def _chat_needs_title(chat: object) -> bool:
+    return (
+        str(_chat_value(chat, "title", "") or "").strip()
+        in PLACEHOLDER_CHAT_TITLES
+    )
+
+
+def _chat_needs_tags(chat: object) -> bool:
+    meta = _chat_value(chat, "meta", {})
+    return not isinstance(meta, dict) or not meta.get("tags")
 
 
 def _chat_model_id(chat: object) -> str:
@@ -2082,7 +2105,7 @@ def _persist_dsh_selection_response(
 
 
 def _wire_dsh_agent_preset(value: object) -> str:
-    """Return the native DSH id for one of the two public modes."""
+    """Return the native DSH id for WangH's single Work composition."""
 
     return normalize_dsh_agent_preset(value)
 
@@ -2108,7 +2131,7 @@ def _preset_rpc_error(rpc_id: object, value: object) -> Response:
 
 
 def _rewrite_agent_preset_roster(body: bytes) -> Optional[bytes]:
-    """Project WangH's two work modes and discard other compositions."""
+    """Project WangH's single Work composition and discard other rows."""
 
     try:
         envelope = json.loads(body.decode("utf-8"))
@@ -2163,7 +2186,7 @@ def _rewrite_agent_preset_roster(body: bytes) -> Optional[bytes]:
 
 
 def _rewrite_public_agent_preset_fields(body: bytes) -> Optional[bytes]:
-    """Remove session preset fields outside WangH's two public modes."""
+    """Remove session preset fields outside WangH's Work composition."""
 
     try:
         payload = json.loads(body.decode("utf-8"))
@@ -2293,6 +2316,43 @@ async def _target_rpc(
         raise RuntimeError(f"DSH {method} failed: {code}: {message}")
     value = result.get("value")
     return value if isinstance(value, dict) else {}
+
+
+async def rename_dsh_chat_title(
+    request: Request,
+    user,
+    chat_id: str,
+    title: str,
+) -> str:
+    """Commit a user title through DSH before OpenWebUI projects it."""
+
+    context = _resolve_chat_context(user, chat_id)
+    target = await _resolve_target(
+        request,
+        user,
+        context_id=context.terminal_context_id,
+        affinity_key=context.harness_session_id,
+        agent_session=context.session,
+    )
+    try:
+        value = await _target_rpc(
+            target,
+            "session.rename",
+            {"sessionId": context.harness_session_id, "title": title},
+            rpc_id=f"wangh-title-rename:{chat_id}:{uuid.uuid4().hex}",
+        )
+    except RuntimeError as error:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="WanglabAI could not rename this conversation",
+        ) from error
+    normalized = str(value.get("title") or "").strip()
+    if not normalized:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="DSH returned an invalid conversation title",
+        )
+    return normalized
 
 
 async def _sync_managed_model_routes(
@@ -2739,7 +2799,7 @@ def _validate_scoped_rpc_envelope(
         return _rpc_error(
             envelope.get("rpcId"),
             code="agent-preset-read-only",
-            message="WangH exposes only the minimal and standard agent modes",
+            message="WangH exposes one Work composition; select Skills instead",
             details={
                 "agentPreset": str(agent_preset or ""),
                 "reason": "custom agent presets are disabled",
@@ -3255,6 +3315,8 @@ async def _handoff_scoped_prompt(
         _is_dsh_draft_id(context.chat_id)
         and _session_value(context.session, "chat_id") is None
     )
+    title_expected = _chat_needs_title(context.chat)
+    tags_expected = _chat_needs_tags(context.chat)
     try:
         model_id, model = _model_for_chat(request, user, context)
         # Native DSH prompts bypass the legacy OpenWebUI credit dependency.
@@ -3303,7 +3365,8 @@ async def _handoff_scoped_prompt(
             "project_id": _session_value(context.session, "project_id"),
             "dsh_native": True,
             "dsh_unmaterialized_draft": was_draft,
-            "dsh_title_expected": was_draft,
+            "dsh_title_expected": title_expected,
+            "dsh_tags_expected": tags_expected,
             "api_request": False,
         }
         form_data = {
@@ -5204,9 +5267,23 @@ async def bind_dsh_chat_workspace(
         body = await request.json()
     except (TypeError, ValueError):
         body = None
-    if not isinstance(body, dict) or "projectId" not in body:
-        raise HTTPException(status_code=400, detail="projectId is required")
-    raw_project_id = body.get("projectId")
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="workspace selection is required")
+
+    create_form: ProjectForm | None = None
+    if "create" in body:
+        raw_create = body.get("create")
+        if not isinstance(raw_create, dict):
+            raise HTTPException(status_code=400, detail="create is invalid")
+        try:
+            create_form = ProjectForm.model_validate(raw_create)
+        except (TypeError, ValueError) as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+        raw_project_id = None
+    elif "projectId" in body:
+        raw_project_id = body.get("projectId")
+    else:
+        raise HTTPException(status_code=400, detail="projectId or create is required")
     if raw_project_id is None:
         project_id = None
     elif isinstance(raw_project_id, bool):
@@ -5227,6 +5304,27 @@ async def bind_dsh_chat_workspace(
         # A second tab may have completed the same request while this one was
         # waiting. Re-resolve under the lock before allocating another session.
         context = _resolve_chat_context(user, chat_id)
+        created_project_id: int | None = None
+        if create_form is not None:
+            try:
+                project = Projects.create_project(str(user.id), create_form)
+            except (TypeError, ValueError) as error:
+                raise HTTPException(status_code=400, detail=str(error)) from error
+            project_id = project.id
+            created_project_id = project.id
+
+        def discard_created_project() -> None:
+            if created_project_id is None:
+                return
+            try:
+                Projects.delete_project_by_id(created_project_id, str(user.id))
+            except Exception:
+                log.error(
+                    "Could not discard unbound WanglabAI project %s",
+                    created_project_id,
+                    exc_info=True,
+                )
+
         current_id = _session_value(context.session, "project_id")
         if current_id == project_id:
             return {**_workspace_binding_payload(user, context), "reload": False}
@@ -5238,14 +5336,18 @@ async def bind_dsh_chat_workspace(
             project_id,
             previous_session_id,
         )
-        next_root = conversation_workspace_path(context.chat_id, project_id)
-        target = await _resolve_target(
-            request,
-            user,
-            context_id=context.terminal_context_id,
-            affinity_key=previous_session_id,
-            agent_session=context.session,
-        )
+        next_root = conversation_workspace_path(project_id, str(user.id))
+        try:
+            target = await _resolve_target(
+                request,
+                user,
+                context_id=context.terminal_context_id,
+                affinity_key=previous_session_id,
+                agent_session=context.session,
+            )
+        except Exception:
+            discard_created_project()
+            raise
 
         async def archive(session_id: str) -> None:
             try:
@@ -5271,6 +5373,7 @@ async def bind_dsh_chat_workspace(
             if str(created.get("sessionId") or "") != next_session_id:
                 raise RuntimeError("DSH session.create returned a different session id")
         except Exception as error:
+            discard_created_project()
             raise HTTPException(
                 status_code=503,
                 detail="WanglabAI could not prepare the selected workspace",
@@ -5305,9 +5408,12 @@ async def bind_dsh_chat_workspace(
                     exc_info=True,
                 )
             if isinstance(error, AgentRunConflict):
+                discard_created_project()
                 raise HTTPException(status_code=409, detail=str(error)) from error
             if isinstance(error, ValueError):
+                discard_created_project()
                 raise HTTPException(status_code=404, detail=str(error)) from error
+            discard_created_project()
             log.error(
                 "Could not persist DSH workspace binding for chat %s",
                 chat_id,
@@ -5362,6 +5468,7 @@ async def bind_dsh_chat_workspace(
                         next_session_id,
                         exc_info=True,
                     )
+                discard_created_project()
             raise HTTPException(
                 status_code=503,
                 detail="WanglabAI could not finish switching workspaces",

@@ -10,7 +10,7 @@ export type {
   ApprovalResponsePayload, QuestionResponsePayload, HistoryEntry, ToolEventView,
   DirectoryEntry, DirectoryListing, WorkspaceFileView,
   ResponseValue, WorkspaceApi, WorkspaceId, WorkspaceView,
-  SkillsApi, SkillEntry,
+  SkillsApi, SkillEntry, ToolsApi, ToolEntry,
   ModelCatalogFailure, ModelCatalogModel, ModelProviderGroup, ModelReasoning,
   ModelReasoningEffort, ModelSelection, QueueAction, QueuedInboxItem, SessionModels,
   SessionToolDefinition,

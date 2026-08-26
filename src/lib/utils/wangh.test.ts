@@ -13,7 +13,7 @@ describe('normalizeDshAgentPreset', () => {
 	it('uses only the DSH presets shipped by WanglabAI', () => {
 		expect(normalizeDshAgentPreset('standard')).toBe('standard');
 		expect(normalizeDshAgentPreset(' STANDARD ')).toBe('standard');
-		expect(normalizeDshAgentPreset('minimal')).toBe('minimal');
+		expect(normalizeDshAgentPreset('minimal')).toBe('standard');
 		expect(() => normalizeDshAgentPreset('creator')).toThrow('Unsupported DSH agent preset');
 		expect(() => normalizeDshAgentPreset('creation')).toThrow('Unsupported DSH agent preset');
 		expect(() => normalizeDshAgentPreset('cordis')).toThrow('Unsupported DSH agent preset');
@@ -22,9 +22,9 @@ describe('normalizeDshAgentPreset', () => {
 });
 
 describe('resolveNewChatAgentPreset', () => {
-	it('uses one explicit project default or minimal', () => {
+	it('uses one explicit project default or standard', () => {
 		expect(resolveNewChatAgentPreset('standard')).toBe('standard');
-		expect(resolveNewChatAgentPreset(undefined)).toBe('minimal');
+		expect(resolveNewChatAgentPreset(undefined)).toBe('standard');
 		expect(() => resolveNewChatAgentPreset('unsupported')).toThrow('Unsupported DSH agent preset');
 	});
 });

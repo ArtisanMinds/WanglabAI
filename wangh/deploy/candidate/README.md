@@ -102,31 +102,36 @@ to that namespace.
 
 ### Parallel release preview
 
-[`compose.rc12.yaml`](compose.rc12.yaml) is the current release-preview identity layer. It
+[`compose.rc13.yaml`](compose.rc13.yaml) is the current release-preview identity layer. It
 keeps the candidate service topology but moves every container, network, named
 volume, Redis/queue prefix, Terminal id, policy, and executor namespace to
-`wanglabai-rc12`. Use it with a different loopback port, CORS origin, and data
+`wanglabai-rc13`. Use it with a different loopback port, CORS origin, and data
 root so the existing candidate remains untouched:
 
 ```bash
-RC12_IMAGE=wanglabai:0.6.0-rc.12-<build-timestamp>
-CANDIDATE_WEBUI_IMAGE="$RC12_IMAGE" \
-CANDIDATE_WANGLAB_IMAGE="$RC12_IMAGE" \
-CANDIDATE_AGENT_IMAGE="$RC12_IMAGE" \
-CANDIDATE_HOST_PORT=9892 \
-CANDIDATE_CORS_ALLOW_ORIGIN='http://127.0.0.1:9892;http://localhost:9892' \
-CANDIDATE_AGENT_DATA_DIR=/home/SATA/WanglabAI/wanglab-harness-candidate/rc12-preview \
-docker compose --project-name wanglabai-rc12 \
+RC13_DATA_DIR=/home/SATA/WanglabAI/wanglab-harness-rc13
+RC13_XFS_QUOTA_DEVICE="$(findmnt -n -o SOURCE "$RC13_DATA_DIR")"
+test -b "$RC13_XFS_QUOTA_DEVICE"
+export RC13_XFS_QUOTA_DEVICE
+RC13_IMAGE=wanglabai:0.6.0-rc.13-<build-timestamp> \
+RC13_HOST_PORT=9900 \
+CANDIDATE_AGENT_DATA_DIR="$RC13_DATA_DIR" \
+docker compose --project-name wanglabai-rc13 \
   --file wangh/deploy/candidate/compose.yaml \
-  --file wangh/deploy/candidate/compose.rc12.yaml \
+  --file wangh/deploy/candidate/compose.rc13.yaml \
   --env-file wangh/deploy/candidate/.env up -d
 ```
+
+Resolve the device for every recreate instead of retaining a loop number from a
+different preview. Loop assignments can change after a reboot; the WebUI must
+see the backing device of the exact RC.13 XFS mount for project quotas to work.
 
 The preview uses one explicit immutable image for WebUI, the four DSH workers,
 and lazy executors, and may share the host New API endpoint, but it does not
 share mutable candidate state. The override is not accepted by the
 `9876` rollout, restore, or browser helpers; those scripts intentionally remain
-bound to `wanglabai-candidate`.
+bound to `wanglabai-candidate`. The RC.12 preview remains independently available
+on `127.0.0.1:9892`; RC.13 does not reuse its containers, volumes, or image tag.
 
 ## Browser E2E
 
@@ -143,12 +148,12 @@ production user or password. Supply `WANGH_E2E_PASSWORD` only when a stable
 candidate test password is required; otherwise the helper generates one for
 that run. Cypress videos remain under its normal local output directory.
 
-After the isolated RC.12 preview is running, select that exact target explicitly;
-the helper then requires `http://127.0.0.1:9892` and the
-`wanglabai-rc12/webui` Compose labels instead of accepting the ordinary candidate:
+After the isolated RC.13 preview is running, select that exact target explicitly;
+the helper then requires `http://127.0.0.1:9900` and the
+`wanglabai-rc13/webui` Compose labels instead of accepting the ordinary candidate:
 
 ```bash
-WANGH_E2E_TARGET=rc12 wangh/deploy/candidate/run-e2e.sh
+WANGH_E2E_TARGET=rc13 wangh/deploy/candidate/run-e2e.sh
 ```
 
 ### Initialize an isolated release model directory
@@ -164,8 +169,8 @@ discarded.
 
 ```bash
 python3 wangh/deploy/candidate/seed-managed-model-catalog.py \
-  --source wanglabai-rc11-webui \
-  --target wanglabai-rc12-webui
+  --source wanglabai-rc12-webui \
+  --target wanglabai-rc13-webui
 ```
 
 The utility accepts only `wanglabai-candidate` or `wanglabai-rc*` Compose

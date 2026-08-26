@@ -34,6 +34,7 @@
 		currentChatPage,
 		mobile,
 		chatTitle,
+		tags as allTags,
 		showArtifacts,
 		artifactContents,
 		selectedFolder,
@@ -56,6 +57,7 @@
 		deleteChatById,
 		getChatById,
 		getChatList,
+		getAllTags,
 		getPinnedChatList,
 		updateChatById,
 		updateChatFolderIdById
@@ -156,8 +158,6 @@
 	let eventCallback = null;
 
 	let selectedModels = [''];
-	let selectedModelIds = [];
-	$: selectedModelIds = selectedModels;
 
 	let generating = false;
 	let dragged = false;
@@ -175,7 +175,7 @@
 	// Chat Input
 	let prompt = '';
 	let files: any[] = [];
-	let agentPreset: DshAgentPreset = 'minimal';
+	let agentPreset: DshAgentPreset = 'standard';
 	type ConversationSurface = 'unresolved' | 'dsh' | 'drawing';
 	let conversationSurface: ConversationSurface = 'unresolved';
 	let dshBound = false;
@@ -183,14 +183,12 @@
 	// A browser-only DSH draft keeps the native surface usable without creating
 	// an OpenWebUI chat row until the first prompt is accepted.
 	let dshDraftId = '';
-	// Presentation is owned by the native DSH surface.  The WangH shell only
-	// carries a one-shot intent from the project workspace launcher.
-	let dshBootstrapPending = false;
-	let dshBootstrapError = '';
 	$: conversationSurface =
-		!chatIdProp && !$chatId
-			? resolveBlankChatSurface(selectedModels, $models)
-			: conversationSurfaceFor(selectedModels, $models);
+		dshBound || Boolean(dshDraftId)
+			? 'dsh'
+			: !chatIdProp && !$chatId
+				? resolveBlankChatSurface(selectedModels, $models)
+				: conversationSurfaceFor(selectedModels, $models);
 	// Once a chat owns a durable DSH session, the native session remains the
 	// conversation authority even if stale OpenWebUI model state changes. The
 	// DSH composer owns model and reasoning selection for that session.
@@ -214,13 +212,6 @@
 	let ownedChatId = '';
 	let submissionStartTail: { generation: number; promise: Promise<void> } | null = null;
 	let firstChatCreation: { generation: number; promise: Promise<string | undefined> } | null = null;
-	// Conversational chats need an owned id before the DSH iframe can boot. Keep
-	// one in-flight bootstrap per Chat instance so reactive navigation and the
-	// initial page subscription cannot create duplicate blank rows.
-	let dshBlankChatCreation: {
-		generation: number;
-		promise: Promise<string | undefined>;
-	} | null = null;
 	let activeResponseBatch: {
 		generation: number;
 		chatId: string;
@@ -232,7 +223,6 @@
 		chatId: string;
 		queued: boolean;
 	} | null = null;
-	let dshTitleRefreshTimer: ReturnType<typeof setTimeout> | null = null;
 	const chatOwner = Symbol();
 	const chatInstance = ++latestChatInstance;
 
@@ -265,17 +255,10 @@
 		!chatDestroyed && chatInstance === latestChatInstance && generation === chatLoadGeneration;
 
 	const invalidatePendingChatOperations = () => {
-		if (dshTitleRefreshTimer !== null) {
-			clearTimeout(dshTitleRefreshTimer);
-			dshTitleRefreshTimer = null;
-		}
 		submissionStartTail = null;
 		firstChatCreation = null;
-		dshBlankChatCreation = null;
 		dshBound = false;
 		dshDraftId = '';
-		dshBootstrapPending = false;
-		dshBootstrapError = '';
 		activeResponseBatch = null;
 		processingMessageQueueGeneration = null;
 		latestChatListRefresh += 1;
@@ -335,58 +318,6 @@
 		});
 	};
 
-	const refreshDshTitle = (targetChatId: string, generation: number, attempt = 0) => {
-		if (!targetChatId || !isActiveChatGeneration(targetChatId, generation)) return;
-		void getChatById(localStorage.token, targetChatId)
-			.then((updatedChat) => {
-				if (!updatedChat || !isActiveChatGeneration(targetChatId, generation)) {
-					if (attempt < 20) {
-						dshTitleRefreshTimer = setTimeout(
-							() => refreshDshTitle(targetChatId, generation, attempt + 1),
-							750
-						);
-					}
-					return;
-				}
-				chat = updatedChat;
-				chatTitle.set(updatedChat.title);
-				const normalized = String(updatedChat.title ?? '')
-					.trim()
-					.toLocaleLowerCase();
-				const titleReady =
-					normalized && !['new chat', 'new conversation', '新对话'].includes(normalized);
-				if (titleReady || attempt >= 20) {
-					const folderId = updatedChat.folder_id ?? updatedChat.folderId ?? null;
-					const refreshes: Promise<unknown>[] = [
-						refreshChatListForGeneration(targetChatId, generation)
-					];
-					if (folderId) refreshes.push(refreshFolderChatLists(folderId, updatedChat));
-					if (updatedChat.pinned === true) {
-						refreshes.push(
-							getPinnedChatList(localStorage.token).then((pinned) => pinnedChats.set(pinned))
-						);
-					}
-					void Promise.all(refreshes).catch(() => {
-						// Sidebar metadata is best effort after the native prompt is admitted.
-					});
-					dshTitleRefreshTimer = null;
-					return;
-				}
-				dshTitleRefreshTimer = setTimeout(
-					() => refreshDshTitle(targetChatId, generation, attempt + 1),
-					750
-				);
-			})
-			.catch(() => {
-				if (attempt < 20) {
-					dshTitleRefreshTimer = setTimeout(
-						() => refreshDshTitle(targetChatId, generation, attempt + 1),
-						750
-					);
-				}
-			});
-	};
-
 	const adoptMaterializedDshChat = () => {
 		let newlyMaterialized = false;
 		if (!$chatId && dshDraftId) {
@@ -403,15 +334,8 @@
 		return { targetChatId, operationGeneration, newlyMaterialized };
 	};
 
-	// DSH keeps its transcript in the native session store. Its title is an
-	// asynchronous native session-title event, so poll the tiny sidebar row
-	// briefly after admission rather than copying the user's prompt.
 	const handleDshPromptAccepted = () => {
-		const adopted = adoptMaterializedDshChat();
-		if (adopted === null) return;
-		const { targetChatId, operationGeneration } = adopted;
-		if (dshTitleRefreshTimer !== null) clearTimeout(dshTitleRefreshTimer);
-		refreshDshTitle(targetChatId, operationGeneration);
+		adoptMaterializedDshChat();
 	};
 
 	$: if (chatIdProp) {
@@ -492,9 +416,6 @@
 					} catch {
 						sessionStorage.removeItem(`chat-input-${targetChatId}`);
 					}
-				} else {
-					await setDefaults(() => isCurrentChatLoad(targetChatId, loadGeneration));
-					if (!isCurrentChatLoad(targetChatId, loadGeneration)) return;
 				}
 
 				document.getElementById('chat-input')?.focus();
@@ -526,27 +447,6 @@
 			return;
 		}
 		sessionStorage.selectedModels = selectedModelsString;
-	};
-
-	let oldSelectedModelIds = [''];
-	$: if (JSON.stringify(selectedModelIds) !== JSON.stringify(oldSelectedModelIds)) {
-		onSelectedModelIdsChange();
-	}
-
-	const onSelectedModelIdsChange = () => {
-		resetInput();
-		if (!$chatId) dshBootstrapError = '';
-		oldSelectedModelIds = structuredClone(selectedModelIds);
-	};
-
-	const resetInput = () => {
-		if (selectedModelIds.filter((id) => id).length > 0) {
-			setDefaults();
-		}
-	};
-
-	const setDefaults = async (isCurrent = () => true) => {
-		if (!isCurrent()) return;
 	};
 
 	const showMessage = async (message, scroll = true) => {
@@ -611,123 +511,135 @@
 	};
 
 	const chatEventHandler = async (event, cb) => {
+		if (event.chat_id !== $chatId) return;
+		const type = event?.data?.type ?? null;
+		const data = event?.data?.data ?? null;
+		if (type === 'chat:title') {
+			chatTitle.set(data);
+			void refreshChatListForGeneration(event.chat_id, chatLoadGeneration);
+			return;
+		}
+		if (type === 'chat:tags') {
+			const generation = chatLoadGeneration;
+			const [updatedChat, updatedTags] = await Promise.all([
+				getChatById(localStorage.token, event.chat_id).catch(() => null),
+				getAllTags(localStorage.token).catch(() => null)
+			]);
+			if (!isActiveChatGeneration(event.chat_id, generation)) return;
+			if (updatedChat) chat = updatedChat;
+			if (updatedTags) allTags.set(updatedTags);
+			return;
+		}
 		if (conversationSurface !== 'drawing') return;
-		if (event.chat_id === $chatId) {
-			await tick();
-			let message = history.messages[event.message_id];
-			const type = event?.data?.type ?? null;
-			const data = event?.data?.data ?? null;
+		await tick();
+		let message = history.messages[event.message_id];
 
-			if (message) {
-				if (type === 'status') {
-					if (message?.statusHistory) {
-						message.statusHistory.push(data);
-					} else {
-						message.statusHistory = [data];
-					}
-				} else if (type === 'chat:completion') {
-					chatCompletionEventHandler(data, message, event.chat_id);
-				} else if (type === 'chat:tasks:cancel') {
-					finalizeInterruptedResponseMessage(message?.id);
-					const responseBatch = activeResponseBatch;
-					if (
-						responseBatch?.generation === chatLoadGeneration &&
-						responseBatch.chatId === event.chat_id
-					) {
-						responseBatch.messageIds.delete(event.message_id);
-						if (responseBatch.messageIds.size === 0) {
-							activeResponseBatch = null;
-							taskIds = null;
-							await processMessageQueue();
-						}
-					}
-				} else if (type === 'chat:message:delta' || type === 'message') {
-					message.content += data.content;
-				} else if (type === 'chat:message' || type === 'replace') {
-					message.content = data.content;
-				} else if (type === 'chat:message:files' || type === 'files') {
-					message.files = data.files;
-				} else if (type === 'chat:message:embeds' || type === 'embeds') {
-					message.embeds = data.embeds;
-
-					// Auto-scroll to the embed once it's rendered in the DOM
-					await tick();
-					setTimeout(() => {
-						const embedEl = document.getElementById(`${event.message_id}-embeds-container`);
-						if (embedEl) {
-							embedEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
-						}
-					}, 100);
-				} else if (type === 'chat:message:error') {
-					message.error = data.error;
-				} else if (type === 'chat:message:favorite') {
-					// Update message favorite status
-					message.favorite = data.favorite;
-				} else if (type === 'chat:title') {
-					chatTitle.set(data);
-					void refreshChatListForGeneration(event.chat_id, chatLoadGeneration);
-				} else if (type === 'source' || type === 'citation') {
-					if (data?.type === 'code_execution') {
-						// Code execution; update existing code execution by ID, or add new one.
-						if (!message?.code_executions) {
-							message.code_executions = [];
-						}
-
-						const existingCodeExecutionIndex = message.code_executions.findIndex(
-							(execution) => execution.id === data.id
-						);
-
-						if (existingCodeExecutionIndex !== -1) {
-							message.code_executions[existingCodeExecutionIndex] = data;
-						} else {
-							message.code_executions.push(data);
-						}
-
-						message.code_executions = message.code_executions;
-					} else {
-						// Regular source.
-						if (message?.sources) {
-							message.sources.push(data);
-						} else {
-							message.sources = [data];
-						}
-					}
-				} else if (type === 'notification') {
-					const toastType = data?.type ?? 'info';
-					const toastContent = data?.content ?? '';
-
-					if (toastType === 'success') {
-						toast.success(toastContent);
-					} else if (toastType === 'error') {
-						toast.error(toastContent);
-					} else if (toastType === 'warning') {
-						toast.warning(toastContent);
-					} else {
-						toast.info(toastContent);
-					}
-				} else if (type === 'confirmation') {
-					eventCallback = cb;
-
-					eventConfirmationInput = false;
-					showEventConfirmation = true;
-
-					eventConfirmationTitle = data.title;
-					eventConfirmationMessage = data.message;
-				} else if (type === 'input') {
-					eventCallback = cb;
-
-					eventConfirmationInput = true;
-					showEventConfirmation = true;
-
-					eventConfirmationTitle = data.title;
-					eventConfirmationMessage = data.message;
-					eventConfirmationInputPlaceholder = data.placeholder;
-					eventConfirmationInputValue = data?.value ?? '';
-					eventConfirmationInputType = data?.type ?? '';
+		if (message) {
+			if (type === 'status') {
+				if (message?.statusHistory) {
+					message.statusHistory.push(data);
+				} else {
+					message.statusHistory = [data];
 				}
+			} else if (type === 'chat:completion') {
+				chatCompletionEventHandler(data, message, event.chat_id);
+			} else if (type === 'chat:tasks:cancel') {
+				finalizeInterruptedResponseMessage(message?.id);
+				const responseBatch = activeResponseBatch;
+				if (
+					responseBatch?.generation === chatLoadGeneration &&
+					responseBatch.chatId === event.chat_id
+				) {
+					responseBatch.messageIds.delete(event.message_id);
+					if (responseBatch.messageIds.size === 0) {
+						activeResponseBatch = null;
+						taskIds = null;
+						await processMessageQueue();
+					}
+				}
+			} else if (type === 'chat:message:delta' || type === 'message') {
+				message.content += data.content;
+			} else if (type === 'chat:message' || type === 'replace') {
+				message.content = data.content;
+			} else if (type === 'chat:message:files' || type === 'files') {
+				message.files = data.files;
+			} else if (type === 'chat:message:embeds' || type === 'embeds') {
+				message.embeds = data.embeds;
 
-				history.messages[event.message_id] = message;
+				// Auto-scroll to the embed once it's rendered in the DOM
+				await tick();
+				setTimeout(() => {
+					const embedEl = document.getElementById(`${event.message_id}-embeds-container`);
+					if (embedEl) {
+						embedEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+					}
+				}, 100);
+			} else if (type === 'chat:message:error') {
+				message.error = data.error;
+			} else if (type === 'chat:message:favorite') {
+				// Update message favorite status
+				message.favorite = data.favorite;
+			} else if (type === 'source' || type === 'citation') {
+				if (data?.type === 'code_execution') {
+					// Code execution; update existing code execution by ID, or add new one.
+					if (!message?.code_executions) {
+						message.code_executions = [];
+					}
+
+					const existingCodeExecutionIndex = message.code_executions.findIndex(
+						(execution) => execution.id === data.id
+					);
+
+					if (existingCodeExecutionIndex !== -1) {
+						message.code_executions[existingCodeExecutionIndex] = data;
+					} else {
+						message.code_executions.push(data);
+					}
+
+					message.code_executions = message.code_executions;
+				} else {
+					// Regular source.
+					if (message?.sources) {
+						message.sources.push(data);
+					} else {
+						message.sources = [data];
+					}
+				}
+			} else if (type === 'notification') {
+				const toastType = data?.type ?? 'info';
+				const toastContent = data?.content ?? '';
+
+				if (toastType === 'success') {
+					toast.success(toastContent);
+				} else if (toastType === 'error') {
+					toast.error(toastContent);
+				} else if (toastType === 'warning') {
+					toast.warning(toastContent);
+				} else {
+					toast.info(toastContent);
+				}
+			} else if (type === 'confirmation') {
+				eventCallback = cb;
+
+				eventConfirmationInput = false;
+				showEventConfirmation = true;
+
+				eventConfirmationTitle = data.title;
+				eventConfirmationMessage = data.message;
+			} else if (type === 'input') {
+				eventCallback = cb;
+
+				eventConfirmationInput = true;
+				showEventConfirmation = true;
+
+				eventConfirmationTitle = data.title;
+				eventConfirmationMessage = data.message;
+				eventConfirmationInputPlaceholder = data.placeholder;
+				eventConfirmationInputValue = data?.value ?? '';
+				eventConfirmationInputType = data?.type ?? '';
 			}
+
+			history.messages[event.message_id] = message;
 		}
 	};
 
@@ -991,8 +903,6 @@
 
 		autoScroll = true;
 
-		resetInput();
-
 		history = {
 			messages: {},
 			currentId: null
@@ -1073,7 +983,6 @@
 			selectedModels = selectedModels.length > 0 ? [selectedModels[0]] : [''];
 		}
 
-		oldSelectedModelIds = structuredClone(selectedModels);
 		const loadedSurface = conversationSurfaceFor(selectedModels, $models);
 		// DSH owns the transcript, branches, queue and usage for conversational
 		// chats.  The OpenWebUI row is only the sidebar/project binding, so never
@@ -1105,7 +1014,7 @@
 			persistedAgentPreset === undefined ||
 			persistedAgentPreset === null ||
 			persistedAgentPreset === ''
-				? 'minimal'
+				? 'standard'
 				: normalizeDshAgentPreset(persistedAgentPreset);
 		autoScroll = true;
 
@@ -1456,43 +1365,13 @@
 		return 'unresolved';
 	}
 
-	const dshBootstrapErrorMessage = (value: unknown) => {
-		if (value instanceof Error && value.message) return value.message;
-		if (typeof value === 'string' && value) return value;
-		if (
-			typeof value === 'object' &&
-			value !== null &&
-			'detail' in value &&
-			typeof value.detail === 'string'
-		) {
-			return value.detail;
-		}
-		return $i18n.t('Failed to start conversation');
-	};
-
-	function bootstrapDshBlankChat(operationGeneration: number) {
-		// DSH drafts are browser-only until the first prompt.  Keep this helper
-		// as a compatibility no-op for old retry paths; it must never call
-		// /chats/new from a blank page.
-		if (!dshDraftId && resolveBlankChatSurface(selectedModels, $models) === 'dsh') {
-			const random =
-				typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-					? crypto.randomUUID().replaceAll('-', '')
-					: `${Date.now()}${Math.random().toString(16).slice(2)}`;
-			dshDraftId = `draft-${random.slice(0, 32)}`;
-		}
-		return Promise.resolve(dshDraftId || $chatId || undefined);
-	}
-
-	const retryDshBootstrap = async () => {
-		const operationGeneration = chatLoadGeneration;
-		dshBootstrapError = '';
-		await bootstrapDshBlankChat(operationGeneration);
-	};
-
-	// A DSH draft is allocated in memory only; the server materializes it on
-	// the first accepted prompt or an explicit workspace/terminal operation.
-	$: if (!chatIdProp && !loading && !$chatId && conversationSurface === 'dsh' && !dshDraftId) {
+	$: if (
+		!chatIdProp &&
+		!loading &&
+		!$chatId &&
+		resolveBlankChatSurface(selectedModels, $models) === 'dsh' &&
+		!dshDraftId
+	) {
 		const random =
 			typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
 				? crypto.randomUUID().replaceAll('-', '')
@@ -2443,20 +2322,6 @@
 										locale={$i18n.language}
 										onPromptAccepted={handleDshPromptAccepted}
 									/>
-								{:else if dshBootstrapError}
-									<div
-										class="flex h-full flex-col items-center justify-center gap-3 px-6 text-center text-sm text-gray-500 dark:text-gray-400"
-										role="alert"
-									>
-										<p class="max-w-lg">{dshBootstrapError}</p>
-										<button
-											type="button"
-											class="font-medium text-blue-600 hover:underline dark:text-blue-400"
-											on:click={() => void retryDshBootstrap()}
-										>
-											{$i18n.t('Retry')}
-										</button>
-									</div>
 								{:else}
 									<div
 										class="flex h-full items-center justify-center px-6 text-center text-sm text-gray-400"

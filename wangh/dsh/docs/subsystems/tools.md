@@ -513,6 +513,15 @@ register(definition: ToolDefinition): () => void
 restrict(filter: ToolRestriction): () => void
 
 /**
+ * Select the model-visible tools for the calling scope. Unlike capability
+ * restrictions, this includes tools registered by the scope itself. A
+ * descendant's own control tools remain outside an ancestor's selection.
+ * @param allow - complete set of tool names retained for this scope.
+ * @returns the exact disposer that removes this selection.
+ */
+select(allow: readonly string[]): () => void
+
+/**
  * Register a monotonic guard after the extensible `tools/pre-execute`
  * waterfall. A plain-context guard applies globally; one registered through
  * `agent.ctx` applies only to that agent. Any matching guard may deny by
@@ -544,6 +553,13 @@ get(name: string, scope?: ScopeKey): ToolDefinition | undefined
 schemas(scope?: ScopeKey): ToolSchema[]
 
 /**
+ * Return every tool this scope may expose, including rows hidden by its current selection.
+ * @param scope - viewing scope; omitted for the global catalog.
+ * @returns detached schemas for configurable tools, excluding the reserved transport.
+ */
+selectableSchemas(scope?: ScopeKey): ToolSchema[]
+
+/**
  * Classify a pending call through the caller's visible tool definition. Only
  * an exact `true` is parallel; unknown, hidden, undeclared, invalid, or
  * throwing classifiers are exclusive.
@@ -571,7 +587,7 @@ async execute(exec: ToolExecutionInput): Promise<ToolExecutionResult>
 
 Types: [ScopeKey](scope.md)
 
-Source: [`packages/core/tools/src/index.ts:787`](../../packages/core/tools/src/index.ts)
+Source: [`packages/core/tools/src/index.ts:799`](../../packages/core/tools/src/index.ts)
 
 <a id="tools-events"></a>
 

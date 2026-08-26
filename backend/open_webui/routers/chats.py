@@ -39,6 +39,12 @@ Projects = ProjectsTable()
 router = APIRouter()
 
 
+async def _rename_dsh_title(request: Request, user, chat_id: str, title: str) -> str:
+    from open_webui.routers.dsh_web import rename_dsh_chat_title
+
+    return await rename_dsh_chat_title(request, user, chat_id, title)
+
+
 async def _verify_project_access(project_id: Optional[int], user_id: str, db: Session) -> None:
     if project_id is None:
         return
@@ -1128,6 +1134,7 @@ async def get_chat_by_id(
 async def update_chat_by_id(
     id: str,
     form_data: ChatForm,
+    request: Request,
     user=Depends(get_verified_user),
     db: Session = Depends(get_session),
 ):
@@ -1141,6 +1148,18 @@ async def update_chat_by_id(
         )
         await _verify_project_access(form_data.project_id, user.id, db)
         updated_chat = _normalize_chat_payload({**chat.chat, **form_data.chat})
+        requested_title = form_data.chat.get("title")
+        title_changed = (
+            isinstance(requested_title, str)
+            and requested_title != str(getattr(chat, "title", ""))
+        )
+        if title_changed and _is_dsh_native_chat(chat, user_id=user.id, db=db):
+            updated_chat["title"] = await _rename_dsh_title(
+                request,
+                user,
+                id,
+                requested_title,
+            )
         update_project = "project_id" in form_data.model_fields_set
         chat = Chats.update_chat_by_id(
             id,
@@ -1151,6 +1170,13 @@ async def update_chat_by_id(
         )
         if chat and update_project:
             await _sync_chat_project_session(chat.id, user.id, chat.project_id, db)
+        if chat and title_changed:
+            event_emitter = get_event_emitter(
+                {"user_id": user.id, "chat_id": id, "message_id": ""},
+                False,
+            )
+            if event_emitter:
+                await event_emitter({"type": "chat:title", "data": chat.title})
         return ChatResponse(**chat.model_dump())
     else:
         raise HTTPException(
