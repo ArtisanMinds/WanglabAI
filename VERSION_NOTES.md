@@ -61,15 +61,29 @@ OpenWebUI Chat、DSH Session 与工作区记录。
 
 ### Verification
 
-- OpenWebUI 后端完整单元测试 `415 passed`，New API 计费聚焦回归 `42 passed`，前端
-  定向测试 `24 passed`；DSH 定向回归 `365 passed`，production build、overlay 离线
-  重放、OpenWebUI production build 与 `git diff --check` 均通过
-- 浏览器发布验收完成前 `10` 项；最后一项 Grok Responses 联网请求已由 New API
-  返回 `200`，但测试进程在助手回复与标题断言前被外部结束，因此不记为 `11/11`
-- 最终不可变镜像为 `wanglabai:0.6.0-rc.15-20260828-025604`，Image ID 为
-  `sha256:0de76cd62f599ba080b0f198179672218a8ae85b40c3cbb36a2582944687a3fd`；
-  `127.0.0.1:9900` 的 WebUI 与四个共享热 DSH Worker 均健康，运行时与静态资源
-  build hash 均为 `1c0eff2d884625fd1ba8437de047b651bc0c08b1-dirty-rc15-1d69228ce75b`
+- Agent、模型、搜索、标题、计费、Workspace 与 Terminal 后端定向回归
+  `185 passed`；OpenWebUI 前端定向测试 `24 passed`；DSH 完整 GUI 回归
+  `4011 passed, 1 skipped`
+- OpenWebUI 与 DSH production build、`git diff --check` 和 DSH overlay 离线重放通过；
+  overlay SHA-256 为
+  `467aa892dbbb75004f21a5a2988636509cf5c556901e8892e3944ddf2a2ccd7e`
+- 最终不可变镜像 `wanglabai:0.6.0-rc.15-20260828-025604` 已部署到
+  `127.0.0.1:9900`；Image ID 为
+  `sha256:0de76cd62f599ba080b0f198179672218a8ae85b40c3cbb36a2582944687a3fd`，
+  OCI version 为 `0.6.0-rc.15`，revision 为
+  `1c0eff2d884625fd1ba8437de047b651bc0c08b1-dirty-rc15-1d69228ce75b`；WebUI、
+  四个共享热 DSH Worker、原 PostgreSQL 与 Redis 全部健康且重启次数为 `0`
+- 最终真实浏览器 E2E `11 passing`、`0 failing`、`0 skipped`，耗时 `3:12`；覆盖空白
+  草稿不落库、首条消息前选择和创建项目、模型原位切换、按精确模型记忆 reasoning、
+  常驻 iframe 对话重绑定、OpenWebUI 自动标题、Files、真实 PTY Terminal、当前新闻
+  搜索，以及 OpenAI Chat、OpenAI Responses、Anthropic Messages 与 Gemini `v1beta`
+  四种原生协议
+- New API 费用验收等待完整 `65` 秒对账批次边界后读取权威记录，确认本轮与多轮累计
+  金额更新；未通过浏览器 token 单价推算，也未额外轮询受限的 New API 日志端点
+- RC.13 override 使用独立 `RC13_AGENT_DATA_DIR` 与 cgroup parent，避免 executor
+  误入 candidate 数据根；浏览器入口增加项目级 `flock`，同一测试账号不能被并行
+  E2E 清理。验收后旧 RC.12 预览资源与测试数据盘已移除；生产 `3001`、RC.15 数据
+  及唯一正式备份 dump 未修改
 
 ## [0.6.0-rc.14] - 2026.08.27
 
