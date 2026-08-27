@@ -57,7 +57,7 @@ OpenWebUI Chat、DSH Session 与工作区记录。
   管理和 DSH 标题生成入口
 - RC.15 原地升级 `wanglabai-rc13` 测试栈的 WebUI 和四个 DSH worker，继续使用
   `127.0.0.1:9900` 与已恢复的 PostgreSQL、Redis、工作区及状态卷；不新建空数据库，
-  不修改生产 `3001`；发布后移除 RC.12 运行栈、旧预览网络与未使用的测试数据盘
+  不修改生产镜像或数据卷；发布后移除 RC.12 运行栈、旧预览网络与未使用的测试数据盘
 
 ### Verification
 
@@ -82,8 +82,8 @@ OpenWebUI Chat、DSH Session 与工作区记录。
   金额更新；未通过浏览器 token 单价推算，也未额外轮询受限的 New API 日志端点
 - RC.13 override 使用独立 `RC13_AGENT_DATA_DIR` 与 cgroup parent，避免 executor
   误入 candidate 数据根；浏览器入口增加项目级 `flock`，同一测试账号不能被并行
-  E2E 清理。验收后旧 RC.12 预览资源与测试数据盘已移除；生产 `3001`、RC.15 数据
-  及唯一正式备份 dump 未修改
+  E2E 清理。验收后旧 RC.12 预览资源与测试数据盘已移除；生产镜像与数据卷、RC.15
+  数据及唯一正式备份 dump 未修改
 
 ## [0.6.0-rc.14] - 2026.08.27
 
