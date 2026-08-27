@@ -121,7 +121,9 @@ describe('minimal agent preset', () => {
 
       Use the grep tool — not shell grep or rg — to search file contents. Use read on a matched file when you need surrounding context.
 
-      Use the web_search tool to discover current information on the web. The required queries array accepts 1–4 non-empty search queries; use a one-item array for a single search. It returns an optional answer plus a list of source URLs. Use the returned source snippets when available, and cite the relevant URLs as markdown links.
+      Use the web_search tool to discover current information on the web. The required queries array accepts 1–4 non-empty search queries; use a one-item array for a single search. It returns an optional answer plus a list of source URLs. Follow up with web_fetch when you need the full content of a specific result, and cite the relevant URLs as markdown links.
+
+      Use the web_fetch tool to retrieve the content of a specific HTTP(S) URL (for example a result from web_search). It returns the page content decoded to text. Cite the URL as a markdown link when you use its content.
 
       When you successfully create or modify files, mention the primary outputs in your final response. To make those and any other changed-file references clickable in Web, format them as Markdown inline code using the exact file-tool path, or a basename when unique among the files changed in that turn.",
         "tools": [
@@ -134,6 +136,7 @@ describe('minimal agent preset', () => {
           "read_image",
           "skill",
           "str_replace_editor",
+          "web_fetch",
           "web_search",
           "write",
         ],

@@ -104,7 +104,6 @@ export function SkillControl({
     ...enabledTools.map(item => `tool:${item.name}`),
   ]
   const total = state.skills.length + state.tools.length
-  const enabled = enabledSkills.length + enabledTools.length
   const item = (domain: 'skill' | 'tool', value: SkillEntry | ToolEntry): MenuEntry => ({
     id: `${domain}:${value.name}`,
     label: (
@@ -168,7 +167,7 @@ export function SkillControl({
         >
           <IconSkillOutline16 />
           <span className={css.triggerLabel}>
-            {state.status === 'ready' ? t('capabilities.count', { enabled, total }) : t('capabilities.open')}
+            {t('capabilities.open')}
           </span>
           <IconChevronDownOutline14 className={css.chevron} />
         </button>

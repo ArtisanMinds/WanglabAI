@@ -704,6 +704,73 @@ def test_reasoning_preferences_preserve_other_models_and_user_settings(monkeypat
         }
 
 
+def test_custom_modes_preserve_settings_and_other_users(monkeypatch):
+    monkeypatch.setattr(
+        "open_webui.internal.db.DATABASE_ENABLE_SESSION_SHARING", True
+    )
+    engine = _database()
+    User.__table__.create(engine)
+    with Session(engine, expire_on_commit=False) as session:
+        session.add_all(
+            [
+                User(
+                    id="user-modes-a",
+                    email="modes-a@example.invalid",
+                    role="user",
+                    name="Modes A",
+                    profile_image_url="/user.png",
+                    settings={"appearance": {"theme": "dark"}},
+                    last_active_at=1,
+                    updated_at=1,
+                    created_at=1,
+                ),
+                User(
+                    id="user-modes-b",
+                    email="modes-b@example.invalid",
+                    role="user",
+                    name="Modes B",
+                    profile_image_url="/user.png",
+                    settings={"appearance": {"theme": "light"}},
+                    last_active_at=1,
+                    updated_at=1,
+                    created_at=1,
+                ),
+            ]
+        )
+        session.commit()
+
+        updated = Users.update_wangh_agent_modes_by_id(
+            "user-modes-a",
+            lambda _document: {
+                "default": "research",
+                "items": {
+                    "research": {
+                        "name": "Research",
+                        "base": "minimal",
+                        "skills": ["pdf-reader"],
+                    }
+                },
+            },
+            db=session,
+        )
+
+        assert updated == {
+            "default": "research",
+            "items": {
+                "research": {
+                    "name": "Research",
+                    "base": "minimal",
+                    "skills": ["pdf-reader"],
+                }
+            },
+        }
+        user_a = session.get(User, "user-modes-a")
+        user_b = session.get(User, "user-modes-b")
+        assert user_a.settings["appearance"] == {"theme": "dark"}
+        assert user_a.settings["wangh"]["agent_modes"] == updated
+        assert user_b.settings == {"appearance": {"theme": "light"}}
+
+
 def test_concurrent_reasoning_preferences_do_not_drop_other_models(
     tmp_path, monkeypatch
 ):
@@ -1163,8 +1230,18 @@ def test_billing_summary_uses_one_settled_price_alias_per_receipt():
             step_key="1:1",
             idempotency_key="usage:first-main",
             usage={"output_tokens": 5},
-            provider_usage={"wanglab_request_purpose": "chat"},
-            cost={"total_price": 0.2, "total_cost": 0.2, "cost": 0.2},
+            provider_usage={
+                "wanglab_request_purpose": "chat",
+                "new_api_request_id": "req-first-main",
+                "new_api_billing_source": "new_api",
+            },
+            cost={
+                "total_price": 0.2,
+                "total_cost": 0.2,
+                "cost": 0.2,
+                "new_api_request_id": "req-first-main",
+                "new_api_billing_source": "new_api",
+            },
             db=session,
         )
         Agents.record_usage(
@@ -1174,8 +1251,16 @@ def test_billing_summary_uses_one_settled_price_alias_per_receipt():
             step_key="relay:title",
             idempotency_key="usage:first-title",
             usage={"output_tokens": 1},
-            provider_usage={"wanglab_request_purpose": "session-title"},
-            cost={"total_price": 0.05},
+            provider_usage={
+                "wanglab_request_purpose": "session-title",
+                "new_api_request_id": "req-first-title",
+                "new_api_billing_source": "new_api",
+            },
+            cost={
+                "total_price": 0.05,
+                "new_api_request_id": "req-first-title",
+                "new_api_billing_source": "new_api",
+            },
             db=session,
         )
         Agents.finish_run(first.id, "completed", db=session)
@@ -1186,6 +1271,9 @@ def test_billing_summary_uses_one_settled_price_alias_per_receipt():
             chat_id="chat-a",
             message_id="msg-b",
         )
+        session.get(AgentRun, first.id).created_at = 1
+        session.get(AgentRun, second.id).created_at = 2
+        session.commit()
         Agents.record_usage(
             run_id=second.id,
             user_id="user-a",
@@ -1193,10 +1281,30 @@ def test_billing_summary_uses_one_settled_price_alias_per_receipt():
             step_key="2:1",
             idempotency_key="usage:second-main",
             usage={"output_tokens": 7},
-            provider_usage={"wanglab_request_purpose": "chat"},
-            cost={"total_price": 0.3, "new_api_quota": 150000},
+            provider_usage={
+                "wanglab_request_purpose": "chat",
+                "new_api_request_id": "req-second-main",
+                "new_api_billing_source": "new_api",
+            },
+            cost={
+                "total_price": 0.3,
+                "new_api_quota": 150000,
+                "new_api_request_id": "req-second-main",
+                "new_api_billing_source": "new_api",
+            },
             db=session,
         )
+
+        assert Agents.billing_summary(
+            second.session_id, "user-a", db=session
+        ) == {
+            "state": "pending",
+            "turn": second.current_turn,
+            "active": True,
+            "turnCost": "0.3",
+            "conversationCost": "0.55",
+            "currency": "CNY",
+        }
         Agents.finish_run(second.id, "completed", db=session)
 
         assert Agents.billing_summary(
@@ -1237,6 +1345,292 @@ def test_billing_summary_never_turns_a_pending_receipt_into_zero():
         assert Agents.billing_summary(run.session_id, "user-a", db=session) == {
             "state": "pending",
             "turn": run.current_turn,
+            "active": False,
+            "turnCost": "0",
+            "conversationCost": "0",
+            "currency": "CNY",
+        }
+
+
+def test_billing_summary_exposes_zero_cost_while_first_turn_is_active():
+    engine = _database()
+    with Session(engine, expire_on_commit=False) as session:
+        session.add(_chat("chat-a", "user-a"))
+        session.commit()
+        run = _run(
+            session,
+            user_id="user-a",
+            chat_id="chat-a",
+            message_id="msg-a",
+        )
+
+        assert Agents.billing_summary(run.session_id, "user-a", db=session) == {
+            "state": "pending",
+            "turn": run.current_turn,
+            "active": True,
+            "turnCost": "0",
+            "conversationCost": "0",
+            "currency": "CNY",
+        }
+
+
+def test_billing_summary_keeps_previous_turn_total_before_next_receipt():
+    engine = _database()
+    with Session(engine, expire_on_commit=False) as session:
+        session.add(_chat("chat-a", "user-a"))
+        session.commit()
+        first = _run(
+            session,
+            user_id="user-a",
+            chat_id="chat-a",
+            message_id="msg-a",
+        )
+        Agents.record_usage(
+            run_id=first.id,
+            user_id="user-a",
+            provider="wanglab-run-a",
+            step_key="relay:first",
+            idempotency_key="usage:first",
+            usage={},
+            provider_usage={
+                "new_api_request_id": "req-first",
+                "new_api_billing_source": "new_api",
+            },
+            cost={
+                "new_api_request_id": "req-first",
+                "new_api_billing_source": "new_api",
+                "total_price": 0.55,
+            },
+            db=session,
+        )
+        Agents.finish_run(first.id, "completed", db=session)
+        second = _run(
+            session,
+            user_id="user-a",
+            chat_id="chat-a",
+            message_id="msg-b",
+        )
+        session.get(AgentRun, first.id).created_at = 1
+        session.get(AgentRun, second.id).created_at = 2
+        session.commit()
+
+        assert Agents.billing_summary(second.session_id, "user-a", db=session) == {
+            "state": "pending",
+            "turn": second.current_turn,
+            "active": True,
+            "turnCost": "0",
+            "conversationCost": "0.55",
+            "currency": "CNY",
+        }
+
+
+def test_billing_summary_includes_same_chat_runs_from_other_dsh_sessions():
+    engine = _database()
+    with Session(engine, expire_on_commit=False) as session:
+        session.add(_chat("chat-a", "user-a"))
+        session.commit()
+        first = _run(
+            session,
+            user_id="user-a",
+            chat_id="chat-a",
+            message_id="msg-a",
+        )
+        first_session = session.get(AgentSession, first.session_id)
+        fork_session = Agents.get_or_create_session(
+            user_id="user-a",
+            chat_id=None,
+            model_id="model",
+            protocol="openai-completions",
+            workspace_id=first_session.workspace_id,
+            harness_session_id="fork-session",
+            db=session,
+        )
+        fork, created = Agents.create_run(
+            session_id=fork_session.id,
+            user_id="user-a",
+            chat_id="chat-a",
+            message_id="msg-fork",
+            model_id="model",
+            protocol="openai-completions",
+            request_payload="encrypted",
+            parent_run_id=first.id,
+            db=session,
+        )
+        assert created
+        session.get(AgentRun, first.id).created_at = 1
+        session.get(AgentRun, fork.id).created_at = 2
+        session.commit()
+        for run, request_id, price in (
+            (first, "req-first", 0.1),
+            (fork, "req-fork", 0.2),
+        ):
+            Agents.record_usage(
+                run_id=run.id,
+                user_id="user-a",
+                provider="wanglab-run-a",
+                step_key=f"relay:{request_id}",
+                idempotency_key=f"usage:{request_id}",
+                usage={},
+                provider_usage={
+                    "new_api_request_id": request_id,
+                    "new_api_billing_source": "new_api",
+                },
+                cost={
+                    "new_api_request_id": request_id,
+                    "new_api_billing_source": "new_api",
+                    "total_price": price,
+                },
+                db=session,
+            )
+            Agents.finish_run(run.id, "completed", db=session)
+
+        assert Agents.billing_summary(fork.session_id, "user-a", db=session) == {
+            "state": "settled",
+            "turn": fork.current_turn,
+            "turnCost": "0.2",
+            "conversationCost": "0.3",
+            "currency": "CNY",
+        }
+
+
+def test_billing_summary_ignores_dsh_token_mirrors_without_hiding_new_api_cost():
+    engine = _database()
+    with Session(engine, expire_on_commit=False) as session:
+        session.add(_chat("chat-a", "user-a"))
+        session.commit()
+        run = _run(
+            session,
+            user_id="user-a",
+            chat_id="chat-a",
+            message_id="msg-a",
+        )
+        for index in range(2):
+            Agents.record_usage(
+                run_id=run.id,
+                user_id="user-a",
+                provider="wanglab-run-a",
+                provider_response_id=f"response-{index}",
+                step_key=f"1:{index + 1}",
+                idempotency_key=f"usage:response-{index}",
+                usage={"output_tokens": index + 1},
+                provider_usage={},
+                cost={"total_price": 99},
+                db=session,
+            )
+        Agents.record_usage(
+            run_id=run.id,
+            user_id="user-a",
+            provider="wanglab-run-a",
+            step_key="relay:main",
+            idempotency_key="relay-cost:main",
+            usage={},
+            provider_usage={
+                "wanglab_request_purpose": "chat",
+                "new_api_request_id": "req-main",
+                "new_api_billing_source": "new_api",
+            },
+            cost={
+                "new_api_request_id": "req-main",
+                "new_api_billing_source": "new_api",
+                "total_price": 0.043730,
+            },
+            db=session,
+        )
+        Agents.record_usage(
+            run_id=run.id,
+            user_id="user-a",
+            provider="wanglab-run-a",
+            step_key="relay:title",
+            idempotency_key="relay-cost:title",
+            usage={},
+            provider_usage={
+                "wanglab_request_purpose": "session-title",
+                "new_api_request_id": "req-title",
+                "new_api_billing_source": "new_api",
+            },
+            cost={
+                "new_api_request_id": "req-title",
+                "new_api_billing_source": "new_api",
+                "total_price": 0.000088,
+            },
+            db=session,
+        )
+        Agents.finish_run(run.id, "completed", db=session)
+
+        assert Agents.billing_summary(run.session_id, "user-a", db=session) == {
+            "state": "settled",
+            "turn": run.current_turn,
+            "turnCost": "0.04373",
+            "conversationCost": "0.043818",
+            "currency": "CNY",
+        }
+
+
+def test_billing_summary_keeps_identified_receipt_without_price_pending():
+    engine = _database()
+    with Session(engine, expire_on_commit=False) as session:
+        session.add(_chat("chat-a", "user-a"))
+        session.commit()
+        run = _run(
+            session,
+            user_id="user-a",
+            chat_id="chat-a",
+            message_id="msg-a",
+        )
+        Agents.record_usage(
+            run_id=run.id,
+            user_id="user-a",
+            provider="wanglab-run-a",
+            step_key="relay:main",
+            idempotency_key="relay-cost:main",
+            usage={},
+            provider_usage={"new_api_request_id": "req-main"},
+            cost={"new_api_request_id": "req-main"},
+            db=session,
+        )
+        Agents.finish_run(run.id, "completed", db=session)
+
+        assert Agents.billing_summary(run.session_id, "user-a", db=session) == {
+            "state": "pending",
+            "turn": run.current_turn,
+            "active": False,
+            "turnCost": "0",
+            "conversationCost": "0",
+            "currency": "CNY",
+        }
+
+
+def test_billing_summary_keeps_token_mirror_without_receipt_pending():
+    engine = _database()
+    with Session(engine, expire_on_commit=False) as session:
+        session.add(_chat("chat-a", "user-a"))
+        session.commit()
+        run = _run(
+            session,
+            user_id="user-a",
+            chat_id="chat-a",
+            message_id="msg-a",
+        )
+        Agents.record_usage(
+            run_id=run.id,
+            user_id="user-a",
+            provider="wanglab-run-a",
+            step_key="1:1",
+            idempotency_key="usage:1:1",
+            usage={"output_tokens": 5},
+            provider_usage={},
+            cost={},
+            db=session,
+        )
+        Agents.finish_run(run.id, "completed", db=session)
+
+        assert Agents.billing_summary(run.session_id, "user-a", db=session) == {
+            "state": "pending",
+            "turn": run.current_turn,
+            "active": False,
+            "turnCost": "0",
+            "conversationCost": "0",
+            "currency": "CNY",
         }
 
 

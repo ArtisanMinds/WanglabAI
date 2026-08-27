@@ -28,9 +28,9 @@
 - button "Commands" [disabled]:
   - img
 - 'button "Access mode, current: Custom" [disabled]': Custom
-- button "Skills & Tools":
+- button "Skill":
   - img
-  - text: Skills & Tools
+  - text: Skill
   - img
 - button "Stop generating"
 - button "Send message" [disabled]

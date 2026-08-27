@@ -14,6 +14,7 @@ const t = makeTranslate(en, commonEn)
 
 afterEach(() => {
   cleanup()
+  vi.restoreAllMocks()
   window.history.replaceState({}, '', '/')
 })
 
@@ -70,13 +71,15 @@ describe('project workspace picker', () => {
     render(<ProjectWorkspacePicker {...setup.props} />)
 
     await screen.findByRole('dialog', { name: 'Choose workspace' })
+    expect(screen.queryByRole('textbox', { name: 'Workspace name' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'New workspace' }))
     fireEvent.change(screen.getByRole('textbox', { name: 'Workspace name' }), {
       target: { value: 'Launch' },
     })
     fireEvent.change(screen.getByRole('textbox', { name: 'Description (optional)' }), {
       target: { value: 'Q4 launch' },
     })
-    fireEvent.click(screen.getByRole('button', { name: 'New workspace' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }))
 
     await waitFor(() => {
       expect(setup.bindWorkspace).toHaveBeenCalledWith({
@@ -91,15 +94,17 @@ describe('project workspace picker', () => {
     const view = render(<ProjectWorkspacePicker {...setup.props} />)
 
     await screen.findByRole('dialog', { name: 'Choose workspace' })
+    fireEvent.click(screen.getByRole('button', { name: 'New workspace' }))
     fireEvent.change(screen.getByRole('textbox', { name: 'Workspace name' }), {
       target: { value: 'Candidate workspace 1787699999' },
     })
     view.unmount()
     render(<ProjectWorkspacePicker {...setup.props} />)
 
+    fireEvent.click(await screen.findByRole('button', { name: 'New workspace' }))
     expect((await screen.findByRole<HTMLInputElement>('textbox', { name: 'Workspace name' })).value)
       .toBe('Candidate workspace 1787699999')
-    fireEvent.click(screen.getByRole('button', { name: 'New workspace' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }))
     await waitFor(() => {
       expect(setup.bindWorkspace).toHaveBeenCalledWith({
         create: { name: 'Candidate workspace 1787699999' },
@@ -116,6 +121,49 @@ describe('project workspace picker', () => {
     expect(screen.getByRole<HTMLButtonElement>('button', { name: /Delivery/ }).disabled).toBe(true)
     expect(screen.getByRole<HTMLButtonElement>('button', { name: 'New workspace' }).disabled).toBe(true)
     expect(screen.getByText('Fixed after the first message')).toBeTruthy()
+    setup.anchor.remove()
+  })
+
+  it('closes on an outside pointerdown or Escape but not an inside pointerdown', async () => {
+    const setup = pickerProps(binding())
+    render(<ProjectWorkspacePicker {...setup.props} />)
+
+    await screen.findByRole('dialog', { name: 'Choose workspace' })
+    fireEvent.pointerDown(screen.getByRole('textbox', { name: 'Search workspaces' }))
+    expect(setup.props.onClose).not.toHaveBeenCalled()
+
+    fireEvent.pointerDown(document.body)
+    expect(setup.props.onClose).toHaveBeenCalledOnce()
+    vi.mocked(setup.props.onClose).mockClear()
+
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(setup.props.onClose).toHaveBeenCalledOnce()
+    setup.anchor.remove()
+  })
+
+  it('opens above the anchor and clamps horizontally at the viewport edge', async () => {
+    vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(800)
+    vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(600)
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(320)
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(400)
+    const setup = pickerProps(binding())
+    vi.spyOn(setup.anchor, 'getBoundingClientRect').mockReturnValue({
+      bottom: 574,
+      height: 24,
+      left: 700,
+      right: 760,
+      top: 550,
+      width: 60,
+      x: 700,
+      y: 550,
+      toJSON: () => ({}),
+    })
+
+    render(<ProjectWorkspacePicker {...setup.props} />)
+
+    const dialog = await screen.findByRole('dialog', { name: 'Choose workspace' })
+    expect(dialog.style.top).toBe('144px')
+    expect(dialog.style.left).toBe('468px')
     setup.anchor.remove()
   })
 })

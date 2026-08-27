@@ -133,6 +133,34 @@ async function livePreset(baseUrl: string): Promise<string | undefined> {
   return body.result.value?.items.find(item => item.sessionId !== SEED_ID)?.agentPreset
 }
 
+/** Enabled native tools on the blank session used by the mode picker. */
+async function liveTools(baseUrl: string): Promise<string[]> {
+  const sessionsResponse = await fetch(`${baseUrl}/api/session.list`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      type: 'client-request', rpcId: 'agent-preset-tools-session', method: 'session.list', payload: {},
+    }),
+  })
+  const sessions = await sessionsResponse.json() as {
+    result: { value?: { items: { sessionId: string }[] } }
+  }
+  const sessionId = sessions.result.value?.items.find(item => item.sessionId !== SEED_ID)?.sessionId
+  if (sessionId === undefined) return []
+
+  const toolsResponse = await fetch(`${baseUrl}/api/tool.list`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      type: 'client-request', rpcId: 'agent-preset-tools', method: 'tool.list', payload: { sessionId },
+    }),
+  })
+  const tools = await toolsResponse.json() as {
+    result: { value?: { tools: { name: string; enabled: boolean }[] } }
+  }
+  return tools.result.value?.tools.filter(tool => tool.enabled).map(tool => tool.name) ?? []
+}
+
 /** Every option label the trigger menu currently lists. */
 async function menuOptions(page: Page): Promise<string[]> {
   const menu = page.getByRole('listbox', { name: 'Trigger suggestions' })
@@ -190,7 +218,7 @@ describe('web e2e: agent-preset selection', () => {
     await compareOrRefreshGolden(MENU_EXPECTED, snapshot, MODE)
     // Every shipped preset, each with the sentence saying what it composes —
     // the id alone never said what a preset does.
-    expect(snapshot).toContain('Minimal')
+    expect(snapshot).toContain('Chat')
     expect(snapshot).not.toContain('PTC mode')
     expect(snapshot).not.toContain('Creator mode')
     await page.keyboard.press('Escape')
@@ -199,7 +227,7 @@ describe('web e2e: agent-preset selection', () => {
   it('applies the staged pick to the blank session, and the host honors it', async () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-agent-preset-stage'))
     await page.getByRole('button', { name: 'Work', exact: true }).click()
-    await page.getByRole('menuitem', { name: /^Minimal/ }).click()
+    await page.getByRole('menuitem', { name: /^Chat/ }).click()
 
     // The chip stages; the blank session the workspace connect produced is
     // what the stage lands on. The host's own answer is what comes back.
@@ -211,6 +239,10 @@ describe('web e2e: agent-preset selection', () => {
     // the blank session, and this one reads the menu that switch left behind.
     onTestFailed(() => saveFailureShot(page, 'web-e2e-agent-preset-slash-catalog'))
     const composer = page.locator('textarea:enabled').last()
+
+    await expect.poll(() => liveTools(scaffold.baseUrl), { timeout: 15_000 }).toEqual(
+      expect.arrayContaining(['bash', 'str_replace_editor', 'web_search', 'web_fetch']),
+    )
 
     // `minimal` keeps context compaction but omits planning and orchestration,
     // so the catalog must be rebuilt instead of retaining Work-only commands.
@@ -228,7 +260,7 @@ describe('web e2e: agent-preset selection', () => {
     // against its list row, so a row that never reprojected the first switch
     // answers "already standard" and sends nothing — and restores the catalog
     // instead of leaving the session reading the narrower composition.
-    await page.getByRole('button', { name: 'Minimal' }).click()
+    await page.getByRole('button', { name: 'Chat' }).click()
     await page.getByRole('menuitem', { name: /^Work/ }).first().click()
     await expect.poll(() => livePreset(scaffold.baseUrl), { timeout: 15_000 }).toBe('standard')
 
@@ -253,13 +285,13 @@ describe('web e2e: agent-preset selection', () => {
     const snapshot = await captureStableAria(page, '[class*="titleRow"]', scaffold.workspaceCwd)
 
     await compareOrRefreshGolden(HEADER_EXPECTED, snapshot, MODE)
-    expect(snapshot).toContain('Minimal')
+    expect(snapshot).toContain('Chat')
     expect(snapshot).toContain('button "1 subagent"')
-    expect(snapshot.indexOf('Minimal')).toBeLessThan(snapshot.indexOf('button "1 subagent"'))
+    expect(snapshot.indexOf('Chat')).toBeLessThan(snapshot.indexOf('button "1 subagent"'))
     expect(snapshot.indexOf('button "1 subagent"')).toBeLessThan(snapshot.indexOf('button "Session log"'))
     // Static chrome, not a control: the header can only report a composition
     // the host would refuse to change.
-    expect(snapshot).not.toContain('button "Minimal"')
+    expect(snapshot).not.toContain('button "Chat"')
   })
 
   it('drove every surface without a page error or a stream warning', () => {

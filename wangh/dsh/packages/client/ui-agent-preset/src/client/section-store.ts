@@ -1,13 +1,6 @@
 /**
- * Agent-preset management controller: the roster as a list, a copy dialog as
- * the only way a preset is created, and a read-only viewer over the shipped
- * compositions.
- *
- * The browser edits no composition text. A new preset is a host-side copy of
- * an existing one (`{ from, id, name? }` is all that crosses the wire), and
- * everything after creation happens in the preset's own files — which is why
- * the page's other job is getting the user TO those files: open the directory
- * where the host has a desktop, show its path where it does not.
+ * Agent-mode management controller: the roster as a list, a copy dialog for
+ * creating named custom modes, and a read-only viewer over built-in modes.
  *
  * The host stays the single fact source. Every mutation writes through the
  * wire and the page re-reads the roster afterwards, because a copy changes
@@ -20,12 +13,12 @@ import {
   beginRosterRead, messageOf, visiblePresetRoster, writeDefaultPreset,
 } from './settings-store.ts'
 
-/** Ids a preset directory may be named, mirroring the host's own rule. */
+/** Stable custom-mode identifiers accepted by the host. */
 const PRESET_ID = /^[a-z0-9][a-z0-9-]*$/
 
 /** One preset row the page renders. */
 export interface PresetRow {
-  /** Preset id and directory name; the display name falls back to it. */
+  /** Mode id; the display name falls back to it. */
   id: string
   /** Display name the preset published, absent when it published none. */
   name?: string
@@ -37,9 +30,7 @@ export interface PresetRow {
   isDefault: boolean
   /**
    * Why the preset cannot compose a session, absent when it can. A broken
-   * row renders marked and unselectable — its directory still occupies the
-   * id, so deleting it (or fixing the files) is the way out, and this page
-   * is where both of those live.
+   * row renders marked and unselectable.
    */
   broken?: string
 }
@@ -50,7 +41,7 @@ export interface CopyDraft {
   from: string
   /** Display name of the source, for the dialog title. */
   fromTitle: string
-  /** New preset id being typed; the directory name, so it is required. */
+  /** New mode id being typed. */
   id: string
   /** Display name being typed; empty falls back to the id. */
   name: string
@@ -77,8 +68,6 @@ export interface AgentPresetSectionState {
   error: string | null
   /** Whether the deployment configures a root new presets can be written to. */
   authorable: boolean
-  /** Whether the host can open a preset directory on a native desktop. */
-  hasDocument: boolean
   /** Every preset the deployment currently supplies. */
   rows: readonly PresetRow[]
   /** The open copy dialog, or null. */
@@ -89,24 +78,17 @@ export interface AgentPresetSectionState {
   pendingDelete: string | null
   /** Whether a delete is in flight. */
   deleting: boolean
-  /**
-   * Preset directories shown as text because the host has no desktop opener
-   * — the answer `openDocument` gives instead of opening.
-   */
-  revealedPaths: Readonly<Record<string, string>>
 }
 
 const INITIAL: AgentPresetSectionState = {
   status: 'idle',
   error: null,
   authorable: false,
-  hasDocument: false,
   rows: [],
   copy: null,
   view: null,
   pendingDelete: null,
   deleting: false,
-  revealedPaths: {},
 }
 
 /**
@@ -129,7 +111,7 @@ export function draftBlocker(
   return undefined
 }
 
-/** Reads the roster and drives the copy dialog, viewer, and location reveals. */
+/** Reads the roster and drives the copy dialog and built-in viewer. */
 export class AgentPresetSectionController {
   /** Page snapshot the renderer subscribes to. */
   readonly store: SnapshotStore<AgentPresetSectionState> = createSnapshotStore(INITIAL)
@@ -170,24 +152,17 @@ export class AgentPresetSectionController {
     // still report the legacy system `code` and `cordis` compositions, but
     // WangH keeps both internal modes out of every user-facing surface.
     const presets = visiblePresetRoster(roster.presets)
-    const { authorable, hasDocument } = roster
+    const { authorable } = roster
     if (presets.length === 0) {
       // Nothing to manage leaves nothing to keep a dialog open over.
-      this.set({ status: 'unavailable', rows: [], authorable, hasDocument, copy: null, view: null })
+      this.set({ status: 'unavailable', rows: [], authorable, copy: null, view: null })
       return
     }
-    // A reveal outlives a reload but not its preset: a path for a row the
-    // roster no longer lists would be a claim about a directory that is gone.
-    const revealed = this.store.getSnapshot().revealedPaths
-    const kept = Object.fromEntries(
-      Object.entries(revealed).filter(([id]) => presets.some(preset => preset.id === id)))
     this.set({
       status: 'ready',
       error: null,
       authorable,
-      hasDocument,
       rows: presets.map(preset => ({ ...preset })),
-      revealedPaths: kept,
     })
   }
 
@@ -249,12 +224,7 @@ export class AgentPresetSectionController {
     this.patchCopy({ name, error: null })
   }
 
-  /**
-   * Submit the copy, re-read the roster, then take the user to the new
-   * preset's files — the directory opens where the host has a desktop, and
-   * its path appears on the new row where it does not.
-   * @returns once the copy settled and the page reflects it.
-   */
+  /** Submit a named custom mode and re-read the roster. */
   async confirmCopy(): Promise<void> {
     const draft = this.store.getSnapshot().copy
     if (draft === null || draft.saving) return
@@ -274,32 +244,8 @@ export class AgentPresetSectionController {
       this.set({ copy: null })
       await this.load()
       this.rosterChanged()
-      // A preset is its files from here on (the dialog collected nothing
-      // else), so landing in them is the completion, not a follow-up.
-      await this.openLocation(draft.id)
     } catch (error) {
       this.patchCopy({ saving: false, error: messageOf(error) })
-    }
-  }
-
-  /**
-   * Open one preset's directory on the host desktop, or reveal its path on
-   * the row where the deployment has no opener to hand it to.
-   * @param id - the preset whose files the user wants.
-   * @returns once the host answered and the page reflects it.
-   */
-  async openLocation(id: string): Promise<void> {
-    try {
-      const response = await this.api.agentPresets.openDocument({ agentPreset: id })
-      if (!response.result.ok) {
-        this.set({ error: response.result.error.message })
-        return
-      }
-      if (response.result.value.opened) return
-      const { path } = response.result.value
-      this.set({ revealedPaths: { ...this.store.getSnapshot().revealedPaths, [id]: path } })
-    } catch (error) {
-      this.set({ error: messageOf(error) })
     }
   }
 

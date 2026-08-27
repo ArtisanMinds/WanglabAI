@@ -4277,8 +4277,6 @@ async def execute_harness_run(
     metadata: dict,
 ) -> dict:
     form_data = _as_dict(payload.get("form_data"))
-    dsh_native = metadata.get("dsh_native") is True
-    title_candidate = dsh_native and is_saved_chat_id(run.chat_id)
     connection = connection_for_run(request, user, run)
     shared_worker = await _harness_worker_for_run(run)
     if shared_worker:
@@ -4313,8 +4311,6 @@ async def execute_harness_run(
     emitter = get_event_emitter(metadata, update_db=False)
     if emitter:
         await emitter({"type": "chat:active", "data": {"active": True}})
-    succeeded = False
-    executor = None
     try:
         async with HarnessClient(base_url, headers) as client:
             executor = HarnessRunExecutor(
@@ -4329,7 +4325,6 @@ async def execute_harness_run(
                 defer_relay_cleanup=False,
             )
             result = await executor.execute(relay_token)
-            succeeded = True
             return result
     except asyncio.CancelledError:
         if emitter:
@@ -4364,17 +4359,6 @@ async def execute_harness_run(
                 await emitter({"type": "chat:tasks:cancel"})
         raise
     finally:
-        if title_candidate and (
-            succeeded or bool(getattr(executor, "prompt_admitted", False))
-        ):
-            _schedule_openwebui_title_task(
-                request,
-                user,
-                run=run,
-                model_id=run.model_id,
-                messages=_as_list(form_data.get("messages")),
-                event_emitter=emitter,
-            )
         if emitter:
             with suppress(Exception):
                 await emitter({"type": "chat:active", "data": {"active": False}})

@@ -4,7 +4,10 @@ from typing import Any, Optional
 DSH_AGENT_PRESET_MINIMAL = "minimal"
 DSH_AGENT_PRESET_STANDARD = "standard"
 
-DSH_PUBLIC_AGENT_PRESETS = (DSH_AGENT_PRESET_STANDARD,)
+DSH_PUBLIC_AGENT_PRESETS = (
+    DSH_AGENT_PRESET_MINIMAL,
+    DSH_AGENT_PRESET_STANDARD,
+)
 DSH_WIRE_AGENT_PRESETS = frozenset(
     {DSH_AGENT_PRESET_MINIMAL, DSH_AGENT_PRESET_STANDARD}
 )
@@ -14,8 +17,6 @@ def normalize_dsh_agent_preset(value: Any) -> str:
     """Validate one canonical public or native DSH preset id."""
 
     candidate = str(value or "").strip().lower()
-    if candidate == DSH_AGENT_PRESET_MINIMAL:
-        return DSH_AGENT_PRESET_STANDARD
     if candidate not in DSH_WIRE_AGENT_PRESETS:
         raise ValueError(f"Unsupported DSH agent preset: {value!r}")
     return candidate

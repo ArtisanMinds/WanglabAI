@@ -10,15 +10,15 @@
     - button "插件":
       - img
       - text: 插件
-    - button "Agent 预设":
+    - button "模式":
       - img
-      - text: Agent 预设
+      - text: 模式
   - button "打开配置文件"
   - button "关闭":
     - img
     - text: 关闭
-  - heading "Agent 预设" [level=2]
-  - paragraph: 选择新对话的工作方式。Minimal 保留日常工作所需的文件、Shell、联网检索与 Skills；Work 增加计划、委派和工作流。自定义预设仅供管理员进行高级配置。
+  - heading "模式" [level=2]
+  - paragraph: 新对话开始前，直接任务选择 Chat，需要计划与多步工作流时选择 Work；Skill 为当前对话增加能力。自定义模式以 Chat 或 Work 为基础，保存用户命名的 Skill 与工具组合。
   - heading "内置" [level=3]
   - list:
     - listitem:
@@ -32,30 +32,24 @@
         - img
         - text: 复制
     - listitem:
-      - 'button "设为默认: Minimal"':
-        - text: Minimal 内置 轻量但完整的 WangH Agent 工作区，保留文件、Shell、联网检索与按需 Skills，不启用计划、委派和工作流编排。
+      - 'button "设为默认: Chat"':
+        - text: Chat 内置 面向直接任务，内置搜索、网页抓取、文件、代码运行与 Shell，可按需启用 Skill；不加载计划、委派和工作流。
         - code: minimal
-      - 'button "查看: Minimal"':
+      - 'button "查看: Chat"':
         - img
         - text: 查看
-      - 'button "复制: Minimal"':
+      - 'button "复制: Chat"':
         - img
         - text: 复制
-  - heading "自定义" [level=3]
+  - heading "自定义模式" [level=3]
   - list:
     - listitem:
       - 'button "设为默认: 我的模式"':
-        - text: 我的模式 自定义 轻量但完整的 WangH Agent 工作区，保留文件、Shell、联网检索与按需 Skills，不启用计划、委派和工作流编排。
+        - text: 我的模式 自定义 面向直接任务，内置搜索、网页抓取、文件、代码运行与 Shell，可按需启用 Skill；不加载计划、委派和工作流。
         - code: my-agent
-      - 'button "查看路径: 我的模式"':
-        - img
-        - text: 查看路径
       - 'button "复制: 我的模式"':
         - img
         - text: 复制
       - 'button "删除: 我的模式"':
         - img
         - text: 删除
-      - paragraph:
-        - text: 预设文件：
-        - code: {{presetRoot}}/my-agent

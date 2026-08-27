@@ -692,6 +692,7 @@ class AgentsTable:
         harness_session_id: Optional[str] = None,
         harness_worker_url: Optional[str] = None,
         agent_preset: Optional[str] = None,
+        agent_mode: Optional[str] = None,
         db: Optional[Session] = None,
     ) -> AgentSessionModel:
         with _db_context(db) as session:
@@ -739,6 +740,8 @@ class AgentsTable:
             now = _now_ms()
             if item is None:
                 context_state = {"agent_preset": agent_preset} if agent_preset else {}
+                if agent_mode and agent_mode != agent_preset:
+                    context_state["agent_mode"] = agent_mode
                 if harness_worker_url:
                     context_state["harness"] = {"worker_url": harness_worker_url}
                 if project is not None:
@@ -925,6 +928,7 @@ class AgentsTable:
         *,
         user_id: str,
         agent_preset: str,
+        agent_mode: Optional[str] = None,
         db: Optional[Session] = None,
     ) -> Optional[AgentSessionModel]:
         """Persist DSH's committed preset as a WangH session projection."""
@@ -943,7 +947,14 @@ class AgentsTable:
             if item is None:
                 return None
             state = copy.deepcopy(item.context_state or {})
-            if state.get("agent_preset") == agent_preset:
+            if agent_mode and agent_mode != agent_preset:
+                state["agent_mode"] = agent_mode
+            else:
+                state.pop("agent_mode", None)
+            if (
+                state.get("agent_preset") == agent_preset
+                and state == (item.context_state or {})
+            ):
                 model = AgentSessionModel.model_validate(item)
                 session.commit()
                 return model
@@ -3314,28 +3325,38 @@ class AgentsTable:
         user_id: str,
         db: Optional[Session] = None,
     ) -> dict:
-        """Return settled latest-turn and conversation charges for one session.
+        """Return confirmed latest-turn and whole-conversation charges.
 
         Monetary aliases in a receipt describe the same charge, so each row
-        contributes at most one value.  Missing or explicitly pending receipts
-        remain pending instead of being estimated from tokens or reported as
-        zero.  Title generation belongs to the conversation bill but not the
-        user-visible turn bill.
+        contributes at most one value. Confirmed charges remain visible while
+        newer receipts settle; no amount is estimated from tokens. Title
+        generation belongs to the conversation bill but not the turn bill.
         """
 
         with _db_context(db) as session:
-            runs = (
+            anchor = (
                 session.query(AgentRun)
                 .filter(
                     AgentRun.session_id == session_id,
                     AgentRun.user_id == user_id,
                 )
+                .order_by(AgentRun.created_at.desc(), AgentRun.id.desc())
+                .first()
+            )
+            if anchor is None:
+                return {"state": "empty"}
+
+            scope = session.query(AgentRun).filter(AgentRun.user_id == user_id)
+            scope = (
+                scope.filter(AgentRun.chat_id == anchor.chat_id)
+                if anchor.chat_id is not None
+                else scope.filter(AgentRun.session_id == session_id)
+            )
+            runs = (
+                scope
                 .order_by(AgentRun.created_at.asc(), AgentRun.id.asc())
                 .all()
             )
-            if not runs:
-                return {"state": "empty"}
-
             latest = runs[-1]
             run_ids = [run.id for run in runs]
             rows = (
@@ -3344,13 +3365,23 @@ class AgentsTable:
                 .order_by(AgentUsage.created_at.asc(), AgentUsage.id.asc())
                 .all()
             )
-            if latest.status in ACTIVE_RUN_STATUSES:
-                return {"state": "pending", "turn": int(latest.current_turn)}
+            active = latest.status in ACTIVE_RUN_STATUSES
             if not rows:
-                return {"state": "empty", "turn": int(latest.current_turn)}
+                if not active:
+                    return {"state": "empty"}
+                return {
+                    "state": "pending",
+                    "turn": int(latest.current_turn),
+                    "active": True,
+                    "turnCost": "0",
+                    "conversationCost": "0",
+                    "currency": "CNY",
+                }
 
-            def total_for(items: list[AgentUsage]) -> Optional[Decimal]:
+            def total_for(items: list[AgentUsage]) -> tuple[Optional[Decimal], bool]:
                 total = Decimal(0)
+                settled = False
+                pending = False
                 for item in items:
                     provider_usage = (
                         item.provider_usage
@@ -3358,16 +3389,29 @@ class AgentsTable:
                         else {}
                     )
                     cost = item.cost if isinstance(item.cost, dict) else {}
+                    request_id = (
+                        provider_usage.get("new_api_request_id")
+                        or cost.get("new_api_request_id")
+                    )
+                    source = (
+                        provider_usage.get("new_api_billing_source")
+                        or cost.get("new_api_billing_source")
+                    )
                     if (
                         provider_usage.get("new_api_billing_pending") is True
                         or cost.get("new_api_billing_pending") is True
                     ):
-                        return None
+                        pending = True
+                        continue
+                    if source != "new_api" or not request_id:
+                        continue
                     price = _settled_usage_price(cost)
                     if price is None:
-                        return None
+                        pending = True
+                        continue
                     total += price
-                return total
+                    settled = True
+                return (total if settled else None), pending
 
             latest_rows = [item for item in rows if item.run_id == latest.id]
             metadata_rows = [
@@ -3383,19 +3427,26 @@ class AgentsTable:
                 for item in latest_rows
                 if item.id not in metadata_row_ids
             ]
-            if not turn_rows:
-                return {"state": "pending", "turn": int(latest.current_turn)}
-            turn_cost = total_for(turn_rows)
-            conversation_cost = total_for(rows)
-            if turn_cost is None or conversation_cost is None:
-                return {"state": "pending", "turn": int(latest.current_turn)}
-            return {
-                "state": "settled",
+            turn_cost, turn_pending = total_for(turn_rows)
+            conversation_cost, conversation_pending = total_for(rows)
+            pending = (
+                active
+                or turn_pending
+                or conversation_pending
+                or turn_cost is None
+                or conversation_cost is None
+            )
+            result = {
+                "state": "pending" if pending else "settled",
                 "turn": int(latest.current_turn),
-                "turnCost": _decimal_text(turn_cost),
-                "conversationCost": _decimal_text(conversation_cost),
+                **({"active": active} if pending else {}),
+                "turnCost": _decimal_text(turn_cost or Decimal(0)),
+                "conversationCost": _decimal_text(
+                    conversation_cost or Decimal(0)
+                ),
                 "currency": "CNY",
             }
+            return result
 
     def start_job(
         self,

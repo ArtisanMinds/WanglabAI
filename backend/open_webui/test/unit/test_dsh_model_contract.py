@@ -688,6 +688,90 @@ def test_prompt_enqueue_failure_invokes_exact_draft_rollback(monkeypatch):
     ]
 
 
+def test_first_prompt_schedules_one_openwebui_title_after_enqueue(monkeypatch):
+    context = _model_context()
+    context = dsh_web.DshChatContext(
+        chat_id="draft-" + "8" * 32,
+        chat=context.chat,
+        session=context.session,
+    )
+    run = SimpleNamespace(id="run-title", current_turn=1, chat_id=context.chat_id)
+    request = SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(local_agent_dispatcher=object()))
+    )
+    envelope = {
+        "type": "client-request",
+        "rpcId": "prompt-title",
+        "method": "session.prompt",
+        "payload": {
+            "sessionId": "dsh-a",
+            "mode": "queue",
+            "content": [{"type": "text", "text": "summarize the runtime"}],
+        },
+    }
+    created = iter((True, False))
+    enqueued = []
+    scheduled = []
+
+    monkeypatch.setattr(dsh_web, "ENABLE_AGENT_RUNTIME", True)
+    monkeypatch.setattr(dsh_web, "_active_dsh_run_for_context", lambda *_args: None)
+    monkeypatch.setattr(dsh_web, "_model_for_chat", lambda *_args: ("flash-alias", {}))
+    monkeypatch.setattr(
+        dsh_web, "ensure_nonnegative_credit", lambda *_args, **_kwargs: None
+    )
+    monkeypatch.setattr(
+        dsh_web,
+        "_stable_prompt_ids",
+        lambda *_args: ("user-message", "assistant-message"),
+    )
+    monkeypatch.setattr(dsh_web, "assigned_harness_worker", lambda *_args: None)
+    monkeypatch.setattr(
+        dsh_web,
+        "prepare_agent_run",
+        lambda **_kwargs: (run, next(created)),
+    )
+    monkeypatch.setattr(
+        dsh_web,
+        "_materialize_dsh_draft",
+        lambda *_args: asyncio.sleep(0, result=context),
+    )
+    monkeypatch.setattr(
+        dsh_web, "_persist_dsh_placeholders", lambda *_args, **_kwargs: None
+    )
+    monkeypatch.setattr(
+        dsh_web,
+        "enqueue_local_agent_run",
+        lambda _app, run_id: asyncio.sleep(0, result=enqueued.append(run_id)),
+    )
+    monkeypatch.setattr(
+        dsh_web,
+        "get_event_emitter",
+        lambda metadata, **_kwargs: ("emitter", metadata["chat_id"]),
+    )
+    monkeypatch.setattr(
+        dsh_web,
+        "_schedule_openwebui_title_task",
+        lambda *_args, **kwargs: scheduled.append(kwargs),
+    )
+
+    first = asyncio.run(
+        dsh_web._handoff_scoped_prompt(request, _user(), context, envelope)
+    )
+    second = asyncio.run(
+        dsh_web._handoff_scoped_prompt(request, _user(), context, envelope)
+    )
+
+    assert json.loads(first.body)["result"]["value"] == {"accepted": True}
+    assert json.loads(second.body)["result"]["value"] == {"accepted": True}
+    assert enqueued == ["run-title"]
+    assert len(scheduled) == 1
+    assert scheduled[0]["model_id"] == "flash-alias"
+    assert scheduled[0]["messages"] == [
+        {"id": "user-message", "role": "user", "content": "summarize the runtime"}
+    ]
+    assert scheduled[0]["event_emitter"] == ("emitter", context.chat_id)
+
+
 def test_workspace_open_keeps_a_browser_draft_ephemeral(monkeypatch):
     context = _model_context()
     context = dsh_web.DshChatContext(
@@ -1314,7 +1398,9 @@ def test_preferred_effort_does_not_guess_when_user_has_no_choice(monkeypatch):
     assert dsh_web._preferred_reasoning_effort(user, "flash-alias") is None
 
 
-def test_agent_preset_roster_exposes_only_work_mode():
+def test_agent_preset_roster_exposes_built_in_and_current_users_custom_modes(
+    monkeypatch,
+):
     response = {
         "type": "server-response",
         "rpcId": "preset-list",
@@ -1335,20 +1421,52 @@ def test_agent_preset_roster_exposes_only_work_mode():
         },
     }
 
-    rewritten = dsh_web._rewrite_agent_preset_roster(json.dumps(response).encode())
+    user = SimpleNamespace(
+        id="user-a",
+        settings={
+            "wangh": {
+                "agent_modes": {
+                    "default": "research",
+                    "items": {
+                        "research": {
+                            "name": "Research",
+                            "base": "minimal",
+                            "skills": ["pdf-reader"],
+                        }
+                    },
+                }
+            }
+        },
+    )
+    monkeypatch.setattr(dsh_web.Users, "get_user_by_id", lambda _user_id: None)
+
+    rewritten = dsh_web._rewrite_agent_preset_roster(
+        json.dumps(response).encode(), user
+    )
     assert rewritten is not None
     value = json.loads(rewritten)["result"]["value"]
 
-    assert [item["id"] for item in value["presets"]] == ["standard"]
-    assert value["default"] == "standard"
-    assert value["authorable"] is False
+    assert [item["id"] for item in value["presets"]] == [
+        "minimal",
+        "standard",
+        "research",
+    ]
+    assert value["presets"][2] == {
+        "id": "research",
+        "trust": "user",
+        "isDefault": True,
+        "name": "Research",
+        "description": "基于 Chat 的自定义模式；可在首条消息前通过 Skill 调整能力。",
+    }
+    assert value["default"] == "research"
+    assert value["authorable"] is True
     assert value["hasDocument"] is False
     assert all(
         item["id"] not in {"code", "cordis", "mine"} for item in value["presets"]
     )
 
 
-def test_agent_preset_roster_does_not_invent_a_default():
+def test_agent_preset_roster_uses_each_users_own_default_and_modes(monkeypatch):
     response = {
         "type": "server-response",
         "rpcId": "preset-list",
@@ -1367,9 +1485,199 @@ def test_agent_preset_roster_does_not_invent_a_default():
         },
     }
 
-    rewritten = dsh_web._rewrite_agent_preset_roster(json.dumps(response).encode())
-    assert rewritten is not None
-    assert "default" not in json.loads(rewritten)["result"]["value"]
+    users = {
+        "user-a": SimpleNamespace(
+            id="user-a",
+            settings={
+                "wangh": {
+                    "agent_modes": {
+                        "default": "writing",
+                        "items": {
+                            "writing": {"name": "Writing", "base": "minimal"}
+                        },
+                    }
+                }
+            },
+        ),
+        "user-b": SimpleNamespace(
+            id="user-b",
+            settings={
+                "wangh": {
+                    "agent_modes": {
+                        "default": "standard",
+                        "items": {
+                            "release": {"name": "Release", "base": "standard"}
+                        },
+                    }
+                }
+            },
+        ),
+    }
+    monkeypatch.setattr(dsh_web.Users, "get_user_by_id", lambda user_id: users[user_id])
+
+    user_a = json.loads(
+        dsh_web._rewrite_agent_preset_roster(
+            json.dumps(response).encode(), users["user-a"]
+        )
+    )["result"]["value"]
+    user_b = json.loads(
+        dsh_web._rewrite_agent_preset_roster(
+            json.dumps(response).encode(), users["user-b"]
+        )
+    )["result"]["value"]
+
+    assert user_a["default"] == "writing"
+    assert [item["id"] for item in user_a["presets"]] == [
+        "minimal",
+        "standard",
+        "writing",
+    ]
+    assert user_b["default"] == "standard"
+    assert [item["id"] for item in user_b["presets"]] == [
+        "minimal",
+        "standard",
+        "release",
+    ]
+
+
+def test_custom_mode_create_default_and_remove_are_user_scoped(monkeypatch):
+    documents = {
+        "user-a": {"default": "standard", "items": {}},
+        "user-b": {
+            "default": "standard",
+            "items": {"private": {"name": "Private", "base": "minimal"}},
+        },
+    }
+
+    def current_user(user_id):
+        return SimpleNamespace(
+            id=user_id,
+            settings={"wangh": {"agent_modes": documents[user_id]}},
+        )
+
+    def update(user_id, mutate):
+        documents[user_id] = mutate(documents[user_id])
+        return documents[user_id]
+
+    monkeypatch.setattr(dsh_web.Users, "get_user_by_id", current_user)
+    monkeypatch.setattr(dsh_web.Users, "update_wangh_agent_modes_by_id", update)
+    user = current_user("user-a")
+
+    created = dsh_web._local_agent_mode_rpc(
+        user,
+        {
+            "rpcId": "copy-1",
+            "method": "agentPreset.copy",
+            "payload": {
+                "from": "minimal",
+                "agentPreset": "daily-research",
+                "name": "Daily Research",
+            },
+        },
+    )
+    assert json.loads(created.body)["result"] == {
+        "ok": True,
+        "value": {"agentPreset": "daily-research"},
+    }
+    assert documents["user-a"]["items"] == {
+        "daily-research": {"name": "Daily Research", "base": "minimal"}
+    }
+    assert documents["user-b"]["items"] == {
+        "private": {"name": "Private", "base": "minimal"}
+    }
+
+    made_default = dsh_web._local_agent_mode_rpc(
+        user,
+        {
+            "rpcId": "default-1",
+            "method": "settings.update",
+            "payload": {
+                "ns": "agent-presets",
+                "patch": {"default": "daily-research"},
+            },
+        },
+    )
+    assert json.loads(made_default.body)["result"]["ok"] is True
+    assert documents["user-a"]["default"] == "daily-research"
+
+    removed = dsh_web._local_agent_mode_rpc(
+        user,
+        {
+            "rpcId": "remove-1",
+            "method": "agentPreset.remove",
+            "payload": {"agentPreset": "daily-research"},
+        },
+    )
+    assert json.loads(removed.body)["result"] == {"ok": True, "value": {}}
+    assert documents["user-a"] == {"default": "standard", "items": {}}
+
+
+def test_custom_mode_saves_and_reapplies_skill_and_tool_selections(monkeypatch):
+    document = {
+        "default": "standard",
+        "items": {
+            "research": {
+                "name": "Research",
+                "base": "minimal",
+                "skills": ["pdf-reader"],
+                "tools": ["web_search"],
+            }
+        },
+    }
+    user = SimpleNamespace(id="user-a")
+
+    def current_user(_user_id):
+        return SimpleNamespace(
+            id="user-a", settings={"wangh": {"agent_modes": document}}
+        )
+
+    def update(_user_id, mutate):
+        nonlocal document
+        document = mutate(document)
+        return document
+
+    monkeypatch.setattr(dsh_web.Users, "get_user_by_id", current_user)
+    monkeypatch.setattr(dsh_web.Users, "update_wangh_agent_modes_by_id", update)
+    context = _model_context()
+    context.session.context_state = {
+        "agent_preset": "minimal",
+        "agent_mode": "research",
+    }
+
+    dsh_web._save_agent_mode_selection(
+        user, context, "skills", ["slides", "pdf-reader", "slides"]
+    )
+    dsh_web._save_agent_mode_selection(
+        user, context, "tools", ["web_search", "bash"]
+    )
+    assert document["items"]["research"]["skills"] == [
+        "slides",
+        "pdf-reader",
+    ]
+    assert document["items"]["research"]["tools"] == ["web_search", "bash"]
+
+    calls = []
+
+    async def target_rpc(_target, method, payload, *, rpc_id):
+        calls.append((method, payload, rpc_id))
+        return payload
+
+    monkeypatch.setattr(dsh_web, "_target_rpc", target_rpc)
+    asyncio.run(
+        dsh_web._apply_agent_mode_capabilities(
+            SimpleNamespace(), user, context, "research"
+        )
+    )
+    assert [(method, payload) for method, payload, _rpc_id in calls] == [
+        (
+            "skill.select",
+            {"sessionId": "dsh-a", "skills": ["slides", "pdf-reader"]},
+        ),
+        (
+            "tool.select",
+            {"sessionId": "dsh-a", "tools": ["web_search", "bash"]},
+        ),
+    ]
 
 
 def test_llm_models_preserves_dsh_reasoning_modalities_and_order(monkeypatch):
@@ -1433,7 +1741,7 @@ def test_llm_models_does_not_invent_reasoning_from_model_page_fields(monkeypatch
     assert "reasoningEfforts" not in displayed
 
 
-def test_session_models_projects_current_state_and_directory(monkeypatch):
+def test_session_models_preserves_resolved_default_and_directory(monkeypatch):
     model = {
         "id": "flash-alias",
         "name": "Flash",
@@ -1465,6 +1773,7 @@ def test_session_models_projects_current_state_and_directory(monkeypatch):
     assert value["current"] == {
         "provider": dsh_web._public_dsh_group_name("flash-alias", model),
         "model": "flash-alias",
+        "reasoningEffort": "high",
     }
     assert value["routable"] is True
     assert len(value["groups"]) == 1
@@ -1472,7 +1781,50 @@ def test_session_models_projects_current_state_and_directory(monkeypatch):
         "flash-alias", model
     )
     assert [item["id"] for item in value["groups"][0]["models"]] == ["flash-alias"]
+    displayed = value["groups"][0]["models"][0]
+    assert displayed["reasoning"]["defaultEffort"] == "high"
+    assert "preferredReasoningEffort" not in displayed
     assert value["failures"] == []
+
+
+def test_session_models_projects_saved_effort_for_the_exact_user_model(monkeypatch):
+    model = {
+        "id": "flash-alias",
+        "name": "Flash",
+        "urlIdx": 1,
+        "api_type": "responses",
+        "catalogProvider": "deepseek-official",
+        "catalogModelId": "deepseek-v4-flash",
+    }
+    request = _request({"flash-alias": model})
+    monkeypatch.setattr(dsh_web, "_load_authorized_model", lambda *_args: model)
+    user = SimpleNamespace(
+        id="user-a",
+        role="user",
+        settings={"wangh": {"reasoning_efforts": {"flash-alias": "low"}}},
+    )
+    response = _llm_models_response()
+    response["result"]["value"].update(
+        {
+            "current": {
+                "provider": "deepseek-official",
+                "model": "deepseek-v4-flash",
+                "reasoningEffort": "low",
+            },
+            "routable": True,
+        }
+    )
+
+    value = json.loads(
+        dsh_web._project_session_model_state_response(
+            json.dumps(response).encode(), request, user
+        )
+    )["result"]["value"]
+
+    assert value["current"]["reasoningEffort"] == "low"
+    assert (
+        value["groups"][0]["models"][0]["preferredReasoningEffort"] == "low"
+    )
 
 
 def test_model_page_visibility_is_the_local_filter(monkeypatch):

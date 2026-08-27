@@ -10,14 +10,14 @@
     - button "插件":
       - img
       - text: 插件
-    - button "Agent 预设":
+    - button "模式":
       - img
-      - text: Agent 预设
+      - text: 模式
   - button "打开配置文件"
   - button "关闭":
     - img
     - text: 关闭
-  - text: Agent 预设 对此后新建的会话生效。运行中的会话保持它开始时的预设。
+  - text: 默认模式 Chat 处理带基础工具的直接任务；Work 增加完整的 WangH Agent 技能包。
   - button "Work":
     - text: Work
     - img

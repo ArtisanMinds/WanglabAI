@@ -1,8 +1,8 @@
-- dialog "复制预设 · 复制自 Minimal":
-  - heading "复制预设 · 复制自 Minimal" [level=2]
+- dialog "创建自定义模式 · 复制自 Chat":
+  - heading "创建自定义模式 · 复制自 Chat" [level=2]
   - button "关闭":
     - img
-  - paragraph: 整个预设会在本机复制一份。标识符将成为目录名，事后无法更改；其余内容之后直接在预设自己的文件里编辑。
+  - paragraph: 以 Chat 或 Work 为基础创建模式。创建后在首条消息前选择该模式，再通过 Skill 配置并保存它的能力组合。
   - text: 标识符
   - textbox "标识符":
     - /placeholder: my-agent

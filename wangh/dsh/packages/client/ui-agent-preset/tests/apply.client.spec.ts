@@ -197,7 +197,7 @@ describe('ui-agent-preset apply', () => {
     expect(section.component).toBe(AgentPresetSection)
     expect(section.options).toMatchObject({ id: 'agent-presets', order: 20 })
     // The nav label is a locale-following thunk; owners resolve it at read time.
-    expect(resolveSlotLabel(section.options.label)).toBe('Agent 预设')
+    expect(resolveSlotLabel(section.options.label)).toBe('模式')
   })
 
   it('registers into a declaration that arrives after apply', async () => {
@@ -244,13 +244,12 @@ describe('ui-agent-preset apply', () => {
     await section.view('standard')
     section.closeView()
     section.confirmDelete('mine')
-    await Promise.all([section.openLocation('mine'), section.remove()])
+    await section.remove()
 
     // One controller behind every action: the copy the dialog named is the
     // one the roster re-read reflects, and the delete the section confirmed
     // is the one its remove() sees.
     expect(calls).toContain('copy:mine')
-    expect(calls.filter(call => call === 'openDocument:mine').length).toBeGreaterThan(0)
     expect(section.hooks.agentPresetSection.getSnapshot().rows).toHaveLength(2)
   })
 

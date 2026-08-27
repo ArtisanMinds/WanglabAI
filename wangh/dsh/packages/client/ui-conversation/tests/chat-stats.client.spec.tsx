@@ -173,6 +173,8 @@ describe('formatters', () => {
   it('formats settled costs without rounding a small charge to zero', () => {
     expect(formatCost('0')).toBe('0.00')
     expect(formatCost('0.0002')).toBe('0.0002')
+    expect(formatCost('0.043730')).toBe('0.04373')
+    expect(formatCost('0.043818')).toBe('0.043818')
     expect(formatCost('0.00000000000000000019')).toBe('1.90e-19')
     expect(formatCost('-1')).toBeNull()
   })
@@ -180,8 +182,8 @@ describe('formatters', () => {
   it('backs off billing retries and caps both delay and attempts', () => {
     expect(billingRetryDelay(0)).toBe(1_000)
     expect(billingRetryDelay(1)).toBe(2_000)
-    expect(billingRetryDelay(4)).toBe(15_000)
-    expect(billingRetryDelay(5)).toBe(15_000)
+    expect(billingRetryDelay(4)).toBe(5_000)
+    expect(billingRetryDelay(5)).toBe(5_000)
     expect(billingRetryDelay(-3)).toBe(1_000)
     expect(MAX_BILLING_ATTEMPTS).toBe(8)
   })
@@ -270,7 +272,108 @@ describe('StatsLine', () => {
     await waitFor(() => {
       expect(view.container.textContent).toContain('This turn ¥0.0002 · Conversation ¥1.25')
     })
+    expect(view.container.textContent!.indexOf('This turn')).toBeLessThan(
+      view.container.textContent!.indexOf('Cache hit'),
+    )
     expect(loadBilling).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps settled multi-turn totals visible while the current run continues', async () => {
+    const { source } = makeSource({ nodes: [assistant(1, 1)] })
+    const loadBilling = vi.fn().mockResolvedValue({
+      state: 'pending',
+      active: true,
+      turnCost: '0.04373',
+      conversationCost: '0.043818',
+      currency: 'CNY',
+    })
+    const view = render(<StatsLine {...props(source)} loadBilling={loadBilling} />)
+    await waitFor(() => {
+      expect(view.container.textContent)
+        .toContain('This turn ¥0.04373 · Conversation ¥0.043818| Updating cost')
+    })
+  })
+
+  it('shows the previous conversation total before the new turn has a receipt', async () => {
+    const { source } = makeSource({ nodes: [assistant(1, 1)] })
+    const loadBilling = vi.fn().mockResolvedValue({
+      state: 'pending',
+      active: true,
+      turnCost: '0',
+      conversationCost: '0.55',
+      currency: 'CNY',
+    })
+    const view = render(<StatsLine {...props(source)} loadBilling={loadBilling} />)
+    await waitFor(() => {
+      expect(view.container.textContent)
+        .toContain('This turn ¥0.00 · Conversation ¥0.55| Updating cost')
+    })
+  })
+
+  it('loads billing during the first active turn before a step closes', async () => {
+    const { source } = makeSource({ running: true })
+    const loadBilling = vi.fn().mockResolvedValue({
+      state: 'pending', active: true, turnCost: '0', conversationCost: '0', currency: 'CNY',
+    })
+    const view = render(<StatsLine {...props(source)} loadBilling={loadBilling} />)
+
+    await waitFor(() => { expect(loadBilling).toHaveBeenCalledTimes(1) })
+    expect(view.container.textContent)
+      .toContain('This turn ¥0.00 · Conversation ¥0.00| Updating cost')
+  })
+
+  it('refreshes billing when a new turn starts before its first step closes', async () => {
+    const { source, set } = makeSource({ nodes: [assistant(1, 1)] })
+    const loadBilling = vi.fn().mockResolvedValue({
+      state: 'settled', turnCost: '0.25', conversationCost: '0.55', currency: 'CNY',
+    })
+    const view = render(<StatsLine {...props(source, {
+      tokenUsage: USAGE,
+      sessionStats: sessionStats({ turns: 1, steps: 1 }),
+    })} loadBilling={loadBilling} />)
+    await waitFor(() => { expect(loadBilling).toHaveBeenCalledTimes(1) })
+
+    act(() => { set({ running: true }) })
+    await waitFor(() => { expect(loadBilling).toHaveBeenCalledTimes(2) })
+    view.unmount()
+  })
+
+  it('refreshes the cumulative charge as soon as durable usage advances', async () => {
+    const { source } = makeSource({ nodes: [assistant(1, 1)], running: true })
+    const loadBilling = vi.fn()
+      .mockResolvedValueOnce({
+        state: 'pending', active: true, turnCost: '0.20', conversationCost: '0.55', currency: 'CNY',
+      })
+      .mockResolvedValue({
+        state: 'pending', active: true, turnCost: '0.30', conversationCost: '0.85', currency: 'CNY',
+      })
+    const view = render(<StatsLine {...props(source, { tokenUsage: USAGE })} loadBilling={loadBilling} />)
+    await waitFor(() => {
+      expect(view.container.textContent).toContain('This turn ¥0.20 · Conversation ¥0.55')
+    })
+
+    view.rerender(<StatsLine {...props(source, {
+      tokenUsage: { ...USAGE, outputTokens: USAGE.outputTokens + 1 },
+    })} loadBilling={loadBilling} />)
+    await waitFor(() => {
+      expect(loadBilling).toHaveBeenCalledTimes(2)
+      expect(view.container.textContent).toContain('This turn ¥0.30 · Conversation ¥0.85')
+    })
+    view.unmount()
+  })
+
+  it('caps settlement polling even while the run remains active', async () => {
+    vi.useFakeTimers()
+    const { source } = makeSource({ running: true })
+    const loadBilling = vi.fn().mockResolvedValue({
+      state: 'pending', active: true, turnCost: '0', conversationCost: '0', currency: 'CNY',
+    })
+    const view = render(<StatsLine {...props(source)} loadBilling={loadBilling} />)
+
+    await act(async () => { await Promise.resolve() })
+    await act(async () => { await vi.runAllTimersAsync() })
+    expect(loadBilling).toHaveBeenCalledTimes(MAX_BILLING_ATTEMPTS)
+    view.unmount()
   })
 
   it('reveals the full line in a delayed hover tooltip only while the row is clipped', () => {

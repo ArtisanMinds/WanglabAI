@@ -10,14 +10,14 @@
     - button "Plugins":
       - img
       - text: Plugins
-    - button "Agent presets":
+    - button "Modes":
       - img
-      - text: Agent presets
+      - text: Modes
   - button "Open configuration file"
   - button "Close":
     - img
     - text: Close
-  - text: Agent preset Applies to sessions you start from now on. Running sessions keep the preset they began with.
+  - text: Default mode Chat handles direct tasks with core tools. Work adds the complete WangH Agent skill set.
   - button "Work":
     - text: Work
     - img

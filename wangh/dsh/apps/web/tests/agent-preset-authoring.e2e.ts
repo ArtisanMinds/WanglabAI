@@ -1,10 +1,8 @@
-// Web e2e scenario: the agent-preset settings section as copy-only authoring.
-// The browser never edits composition text — a shipped preset opens in a
-// read-only viewer, the copy dialog collects an id and an optional display
-// name, and the host copies the whole directory. The section's other job is
-// getting the user TO the files: this lane pins `nativeOpen: false` (see the
-// overlay), so the location affordance answers the preset directory as text —
-// the deterministic branch a golden can hold on every platform.
+// Web e2e scenario: the mode settings section as copy-only authoring.
+// The browser never edits composition text: a built-in mode opens in a
+// read-only viewer, the copy dialog collects an id and display name, and the
+// host copies the underlying composition. Filesystem details stay hidden from
+// the product-facing mode UI.
 //
 // Zero model calls: no replay fixture mounts, so a stray stream fails loud.
 import { existsSync } from 'node:fs'
@@ -39,7 +37,7 @@ describe('web e2e: agent-preset authoring is a host-side copy', () => {
   let tripwire: ReturnType<typeof watchConsole>
   let userRoot: string
 
-  /** The settings dialog, opened on the Agent-presets section. */
+  /** The settings dialog, opened on the Modes section. */
   function settingsDialog(): Locator {
     return page.getByRole('dialog', { name: '设置' })
   }
@@ -85,8 +83,8 @@ describe('web e2e: agent-preset authoring is a host-side copy', () => {
     await page.getByRole('button', { name: '设置', exact: true }).click()
     const dialog = settingsDialog()
     await dialog.waitFor({ timeout: 10_000 })
-    await dialog.getByRole('button', { name: 'Agent 预设' }).click()
-    await dialog.getByRole('heading', { name: 'Agent 预设' }).waitFor({ timeout: 10_000 })
+    await dialog.getByRole('button', { name: '模式' }).click()
+    await dialog.getByRole('heading', { name: '模式' }).waitFor({ timeout: 10_000 })
     await dialog.getByRole('button', { name: '查看: Work' }).waitFor({ timeout: 10_000 })
 
     const snapshot = await captureStableAria(page, '[role="dialog"]', scaffold.workspaceCwd)
@@ -95,7 +93,7 @@ describe('web e2e: agent-preset authoring is a host-side copy', () => {
     // The intro explains the two product modes, and shipped rows offer
     // view/copy but never delete or a location — their install is overwritten
     // by upgrades and is not the user's to manage.
-    expect(snapshot).toContain('选择新对话的工作方式')
+    expect(snapshot).toContain('直接任务选择 Chat，需要计划与多步工作流时选择 Work')
     expect(snapshot).not.toContain('新建预设')
     expect(snapshot).toContain('查看: Work')
     expect(snapshot).not.toContain('删除: Work')
@@ -120,15 +118,15 @@ describe('web e2e: agent-preset authoring is a host-side copy', () => {
     await viewer.waitFor({ state: 'detached', timeout: 10_000 })
   }, 60_000)
 
-  it('copies Minimal whole under a new id and lands in its files', async () => {
+  it('copies Chat whole under a new custom mode id', async () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-preset-authoring-copy'))
     const dialog = settingsDialog()
-    await dialog.getByRole('button', { name: '复制: Minimal' }).click()
-    const copyDialog = page.getByRole('dialog', { name: '复制预设 · 复制自 Minimal' })
+    await dialog.getByRole('button', { name: '复制: Chat' }).click()
+    const copyDialog = page.getByRole('dialog', { name: '创建自定义模式 · 复制自 Chat' })
     await copyDialog.waitFor({ timeout: 10_000 })
 
     const dialogSnapshot = await captureStableAria(
-      page, '[role="dialog"][aria-label^="复制预设"]', scaffold.workspaceCwd)
+      page, '[role="dialog"][aria-label^="创建自定义模式"]', scaffold.workspaceCwd)
     await compareOrRefreshGolden(COPY_DIALOG_EXPECTED, dialogSnapshot, MODE)
     // Two fields and nothing else: the id is the directory name the host
     // needs up front; description and composition live in the files.
@@ -140,18 +138,15 @@ describe('web e2e: agent-preset authoring is a host-side copy', () => {
     await copyDialog.getByRole('button', { name: '创建' }).click()
     await copyDialog.waitFor({ state: 'detached', timeout: 10_000 })
 
-    // The new row lands in the custom group, and — with no desktop opener —
-    // its directory is revealed as text right away: landing in the files is
-    // the completion of a copy, not a follow-up.
+    // The new row lands in the custom-mode group. Its storage location is an
+    // implementation detail and must not appear in the product UI.
     await dialog.getByText('我的模式').first().waitFor({ timeout: 10_000 })
-    await dialog.getByText('预设文件：').waitFor({ timeout: 10_000 })
     // The copy dialog is detached, so the settings dialog is the only one
     // left (it names itself via aria-labelledby, which a CSS attribute
     // selector cannot address).
-    const snapshot = withPresetRoot(
-      await captureStableAria(page, '[role="dialog"]', scaffold.workspaceCwd))
+    const snapshot = withPresetRoot(await captureStableAria(page, '[role="dialog"]', scaffold.workspaceCwd))
     await compareOrRefreshGolden(CREATED_EXPECTED, snapshot, MODE)
-    expect(snapshot).toContain('{{presetRoot}}/my-agent')
+    expect(snapshot).not.toContain('{{presetRoot}}/my-agent')
 
     // The host copied the whole directory and rewrote only the display
     // metadata: the composition is byte-identical to the shipped source, the
@@ -161,7 +156,7 @@ describe('web e2e: agent-preset authoring is a host-side copy', () => {
     expect(composition).toBe(await readFile(join(SHIPPED_PRESETS, 'minimal', 'agent.cordis.yml'), 'utf8'))
     const metadata = await readFile(join(userRoot, 'my-agent', 'preset.yml'), 'utf8')
     expect(metadata).toContain('name: 我的模式')
-    expect(metadata).toContain('description: 轻量但完整的 WangH Agent 工作区，保留文件、Shell、联网检索与按需 Skills，不启用计划、委派和工作流编排。')
+    expect(metadata).toContain('description: 面向直接任务，内置搜索、网页抓取、文件、代码运行与 Shell，可按需启用 Skill；不加载计划、委派和工作流。')
     expect(metadata).not.toContain('order:')
   }, 60_000)
 
@@ -176,7 +171,7 @@ describe('web e2e: agent-preset authoring is a host-side copy', () => {
 
     await expect.poll(async () => dialog.getByText('我的模式').count(), { timeout: 10_000 }).toBe(0)
     expect(existsSync(join(userRoot, 'my-agent'))).toBe(false)
-    expect(await dialog.getByRole('heading', { name: '自定义' }).count()).toBe(0)
+    expect(await dialog.getByRole('heading', { name: '自定义模式' }).count()).toBe(0)
   }, 60_000)
 
   it('marks damaged presets broken and clears a ghost through delete', async () => {
@@ -191,7 +186,7 @@ describe('web e2e: agent-preset authoring is a host-side copy', () => {
     // The section reads the roster when it mounts; hop away and back.
     const dialog = settingsDialog()
     await dialog.getByRole('button', { name: '通用设置' }).click()
-    await dialog.getByRole('button', { name: 'Agent 预设' }).click()
+    await dialog.getByRole('button', { name: '模式' }).click()
     await dialog.getByText('加载失败').first().waitFor({ timeout: 10_000 })
 
     const snapshot = withPresetRoot(
@@ -219,8 +214,8 @@ describe('web e2e: agent-preset authoring is a host-side copy', () => {
     await expect.poll(async () => dialog.getByText('幽灵预设').count(), { timeout: 10_000 }).toBe(0)
     expect(existsSync(join(userRoot, 'ghost'))).toBe(false)
 
-    await dialog.getByRole('button', { name: '复制: Minimal' }).click()
-    const copyDialog = page.getByRole('dialog', { name: '复制预设 · 复制自 Minimal' })
+    await dialog.getByRole('button', { name: '复制: Chat' }).click()
+    const copyDialog = page.getByRole('dialog', { name: '创建自定义模式 · 复制自 Chat' })
     await copyDialog.waitFor({ timeout: 10_000 })
     await copyDialog.getByPlaceholder('my-agent').fill('ghost')
     await copyDialog.getByRole('button', { name: '创建' }).click()

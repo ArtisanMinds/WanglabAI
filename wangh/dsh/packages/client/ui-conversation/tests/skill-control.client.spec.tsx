@@ -60,7 +60,7 @@ describe('SkillControl', () => {
     render(<SkillControl {...props({ listSkills, selectSkills })} />)
 
     expect(listSkills).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole('button', { name: 'Skills & Tools' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Skill' }))
     await screen.findByRole('menuitem', { name: /slides/i })
     expect(listSkills).toHaveBeenCalledOnce()
 
@@ -70,7 +70,7 @@ describe('SkillControl', () => {
     await waitFor(() => {
       expect(selectSkills).toHaveBeenCalledWith(['pdf-reader', 'slides'])
     })
-    expect(screen.getByRole('button', { name: 'Capabilities 2/2' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Skill' })).toBeTruthy()
   })
 
   it('persists a native tool toggle through tool.select', async () => {
@@ -85,20 +85,20 @@ describe('SkillControl', () => {
       selectTools,
     })} />)
 
-    fireEvent.click(screen.getByRole('button', { name: 'Skills & Tools' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Skill' }))
     fireEvent.click(await screen.findByRole('menuitem', { name: /bash/i }))
     await waitFor(() => { expect(selectTools).toHaveBeenCalledWith(['web_search', 'bash']) })
-    expect(screen.getByRole('button', { name: 'Capabilities 2/2' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Skill' })).toBeTruthy()
   })
 
   it('keeps the control available after the first turn starts', () => {
     render(<SkillControl {...props({ session: { blank: false } })} />)
-    expect(screen.getByRole('button', { name: 'Skills & Tools' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Skill' })).toBeTruthy()
   })
 
   it('shows a catalog failure without inventing capabilities', async () => {
     render(<SkillControl {...props({ listSkills: () => Promise.reject(new Error('catalog unavailable')) })} />)
-    fireEvent.click(screen.getByRole('button', { name: 'Skills & Tools' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Skill' }))
     expect(await screen.findByText('catalog unavailable')).toBeTruthy()
   })
 
@@ -112,18 +112,18 @@ describe('SkillControl', () => {
         return previous.promise
       },
     })} />)
-    fireEvent.click(screen.getByRole('button', { name: 'Skills & Tools' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Skill' }))
 
     view.rerender(<SkillControl {...props({
       sessionId: 'next-session',
       listSkills: () => Promise.resolve(NEXT_CATALOG),
     })} />)
     expect(previousSignal?.aborted).toBe(true)
-    fireEvent.click(screen.getByRole('button', { name: 'Skills & Tools' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Skill' }))
     expect(await screen.findByRole('menuitem', { name: /slides/i })).toBeTruthy()
 
     await act(async () => { previous.resolve(CATALOG) })
-    expect(screen.getByRole('button', { name: 'Capabilities 0/1' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Skill' })).toBeTruthy()
     expect(screen.queryByText('pdf-reader')).toBeNull()
   })
 
@@ -133,19 +133,19 @@ describe('SkillControl', () => {
       sessionId: 'previous-session',
       selectSkills: () => previous.promise,
     })} />)
-    fireEvent.click(screen.getByRole('button', { name: 'Skills & Tools' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Skill' }))
     fireEvent.click(await screen.findByRole('menuitem', { name: /slides/i }))
 
     view.rerender(<SkillControl {...props({
       sessionId: 'next-session',
       listSkills: () => Promise.resolve(NEXT_CATALOG),
     })} />)
-    fireEvent.click(screen.getByRole('button', { name: 'Skills & Tools' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Skill' }))
     await screen.findByRole('menuitem', { name: /slides/i })
-    expect(screen.getByRole('button', { name: 'Capabilities 0/1' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Skill' })).toBeTruthy()
 
     await act(async () => { previous.resolve(['slides']) })
-    expect(screen.getByRole('button', { name: 'Capabilities 0/1' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Skill' })).toBeTruthy()
   })
 
   it('aborts a pending catalog request on unmount', () => {
@@ -157,7 +157,7 @@ describe('SkillControl', () => {
         return pending.promise
       },
     })} />)
-    fireEvent.click(screen.getByRole('button', { name: 'Skills & Tools' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Skill' }))
 
     view.unmount()
     expect(signal?.aborted).toBe(true)

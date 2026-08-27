@@ -50,6 +50,13 @@ class TestModels(AbstractPostgresTest):
         assert data["name"] == "Hello World"
 
         with mock_webui_user(id="2"):
+            response = self.fast_api_client.get(
+                self.create_url("/model/profile/image?id=my-model")
+            )
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == "private, max-age=300"
+
+        with mock_webui_user(id="2"):
             response = self.fast_api_client.delete(
                 self.create_url("/delete?id=my-model")
             )

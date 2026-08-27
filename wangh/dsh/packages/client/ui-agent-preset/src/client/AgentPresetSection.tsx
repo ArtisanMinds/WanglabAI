@@ -1,19 +1,12 @@
 /**
  * Agent-presets settings section: the roster as cards, a copy dialog as the
- * only way a preset is created, and a read-only viewer over the shipped
- * compositions.
- *
- * The browser edits no composition text — a shipped preset opens read-only to
- * be READ (it is the known-good composition a copy starts from), and a custom
- * preset is edited in its own files, which is what the location action leads
- * to. Deleting a preset leaves running sessions alone: a composition is
- * mounted once at session creation and nothing re-reads the file.
+ * way a custom mode is created, and a read-only viewer over built-in modes.
  */
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import {
-  Button, IconBrowseOutline16, IconCopyOutline16, IconFolderOpenOutline16, IconTrashOutline16, Modal, Tooltip,
+  Button, IconBrowseOutline16, IconCopyOutline16, IconTrashOutline16, Modal, Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { SnapshotStore } from '@deepseek-ai/dsh-client-runtime/client'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
@@ -43,8 +36,6 @@ export interface AgentPresetSectionInjected {
   setCopyName: (name: string) => void
   /** Submit the copy. */
   confirmCopy: () => Promise<void>
-  /** Open one preset's directory, or reveal its path where there is no desktop. */
-  openLocation: (id: string) => Promise<void>
   /** Ask for delete confirmation, or dismiss it with null. */
   confirmDelete: (id: string | null) => void
   /** Delete the preset awaiting confirmation. */
@@ -254,38 +245,21 @@ export function AgentPresetSection(props: AgentPresetSectionProps): ReactNode {
                       <code className={css.cardId}>{row.id}</code>
                     </button>
                     <div className={css.cardFoot}>
-                      {/* Shipped presets are the compositions a copy starts
-                        from, so READING one is the point; a custom preset is
-                        edited in its files instead, which the location action
-                        leads to. A broken shipped preset has no readable
-                        composition to offer, so its viewer is withheld; a
-                        broken custom one keeps the location action — the
-                        files are where it gets fixed. */}
-                      {row.trust === 'system'
-                        ? row.broken === undefined
-                          ? (
-                            <button
-                              type="button"
-                              className={css.iconButton}
-                              data-tip={t('view')}
-                              aria-label={`${t('view')}: ${text.name}`}
-                              onClick={() => { void props.view(row.id) }}
-                            >
-                              <IconBrowseOutline16 />
-                            </button>
-                          )
-                          : null
-                        : (
+                      {/* Built-in modes expose their base composition for
+                        inspection. User modes are configured through Skill. */}
+                      {row.trust === 'system' && row.broken === undefined
+                        ? (
                           <button
                             type="button"
                             className={css.iconButton}
-                            data-tip={state.hasDocument ? t('openLocation') : t('showLocation')}
-                            aria-label={`${state.hasDocument ? t('openLocation') : t('showLocation')}: ${text.name}`}
-                            onClick={() => { void props.openLocation(row.id) }}
+                            data-tip={t('view')}
+                            aria-label={`${t('view')}: ${text.name}`}
+                            onClick={() => { void props.view(row.id) }}
                           >
-                            <IconFolderOpenOutline16 />
+                            <IconBrowseOutline16 />
                           </button>
-                        )}
+                        )
+                        : null}
                       <button
                         type="button"
                         className={css.iconButton}
@@ -312,14 +286,6 @@ export function AgentPresetSection(props: AgentPresetSectionProps): ReactNode {
                         )
                         : null}
                     </div>
-                    {state.revealedPaths[row.id] === undefined
-                      ? null
-                      : (
-                        <p className={css.revealedPath}>
-                          <span className={css.revealedPathLabel}>{t('revealedPathLabel')}</span>
-                          <code>{state.revealedPaths[row.id]}</code>
-                        </p>
-                      )}
                   </li>
                 ))}
               </ul>

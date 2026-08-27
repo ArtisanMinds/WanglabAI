@@ -2,4 +2,4 @@
   - menuitem "Work Full work The complete WangH Agent workspace for coding, files, Shell, search, planning, and workflows.":
     - text: Work Full work The complete WangH Agent workspace for coding, files, Shell, search, planning, and workflows.
     - img
-  - menuitem "Minimal Essential work A lightweight but complete WangH Agent workspace with files, Shell, Web search, and on-demand Skills, without planning, delegation, or workflow orchestration."
+  - menuitem "Chat Direct work Direct work with search, Web fetch, files, code execution, Shell, and optional Skills, without planning, delegation, or workflows."

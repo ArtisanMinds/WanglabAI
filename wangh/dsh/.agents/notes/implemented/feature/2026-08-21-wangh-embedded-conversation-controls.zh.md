@@ -24,6 +24,14 @@ WangH 配置的 New API 网关通过 OpenAI Responses 接受原生 Web 搜索，
 
 初始 HTML 在 DSH 客户端启动前包含选定模型的身份、简介、精确图标和经过权限过滤的图标映射。目录在真实模型切换后刷新这些值。目录刷新与同步使用短时有界缓存，并按用户和运行时合并并发请求，因此页面导航不会重复昂贵的提供方发现，同时仍能快速看到管理员变更。
 
+### 对话模式与 Skill
+
+嵌入式产品把 DSH 原生的 `minimal` 和 `standard` 组装投影为 Chat 与 Work。Chat 保留 minimal 工作区的对话、Web 搜索与抓取、文件、用于运行代码和命令的持久 Shell、按需 Skill 和上下文压缩；它不包含计划、目标、后台任务、委派和工作流。Work 携带完整的 WangH Agent 组装。选择其他模型只改变会话的模型路由和推理选择，不会重建任一组装。
+
+对话能力控件名为 Skill，并使用 DSH 原生 Skill 图标。它读取当前会话原生的 `skill.list` 与 `tool.list` 目录，并通过 `skill.select` 和 `tool.select` 提交选择；校验、持久化与执行限制仍由宿主管理。
+
+自定义模式是用户所有、用户命名并基于 Chat 或 Work 的配置，不是第三种随附组装，也不是 Skill 控件。WangH 在每位用户自己的设置中保存模式名称、默认模式、基础模式以及已选 Skill 和工具 id。模式名册只投影当前用户的条目。选择自定义模式时会挂载其原生基础模式并重新应用已保存的选择，之后成功的选择会更新该模式。该机制不会创建自定义模式目录、每模式进程，也不会修改共享 preset。
+
 ### 对话所有的 workspace
 
 即使没有选择 OpenWebUI 项目，每个 chat 也有 workspace。默认根目录是服务端生成的 `.wangh/chats` 下不透明路径；选择自有项目后则使用该项目共享的 `.projects/<project-id>` 根目录。右侧详情抽屉包含当前绑定、文件系统浏览器和项目管理链接。嵌入 frame 无法并排容纳 DSH 的中栏与详情栏最小宽度时，已打开的抽屉会按首选宽度覆盖对话右侧，且宽度不超过 frame；DSH 独立运行时仍保留三栏让步行为。普通新 chat 会清除继承的全局项目选择；从项目页明确导航仍保留为一次性意图。
@@ -44,6 +52,12 @@ WangH 保留 DSH 原生 `web_search` 工具与提供方选择。run 初始化会
 
 run 范围的 Responses 路由会根据当前 Agent run 校验已签名的搜索身份，并通过同一个由管理员管理且经过访问控制的目录解析搜索模型。它只映射提供方模型 id，把原生 Responses 请求转发到选定的 New API 连接，并按该搜索模型记录辅助用量和计费。会话 Responses 请求仍保留原有的 run 协议校验。
 
+### 权威对话计费
+
+通过提供方 request id 关联的 New API 消费记录是 WangH 对话计费的唯一金额来源。提供方响应结束时，中继持久化一条 pending 收据，然后在 New API 最短提交延迟后唤醒共享批量对账器；周期性数据库扫描仍负责进程重启后的恢复。每个请求都不会创建自己的查询任务，提供方报告的价格或 token 估算也绝不会结算为费用。
+
+宿主把嵌入式 DSH session 解析到 OpenWebUI chat id，并汇总该用户和 chat 所有 Agent run 中已确认的收据，包括保存在另一个 DSH session 下的 run。最新 run 提供本轮总额；标题和标签生成只计入对话累计。run 或收据仍处于 pending 状态时，响应会携带已确认的本轮与对话累计金额，只有尚无收据完成结算时才使用零。DSH 底栏会在首个 step 结束前加载该投影，在累计 token 用量增加时刷新，并且即使生成仍在继续也会限制结算轮询次数。
+
 ### 与现有决策的关系
 
 此集成不取代关于建议性 [LLM 目录](../architecture/2026-07-15-llm-model-catalog-and-acp-selection.md)、[Web session 模型选择器](2026-07-24-web-session-model-selector.md)、[pi-ai 每模型推理声明](2026-08-08-pi-ai-per-model-reasoning-declarations.md)、[workspace 输入区选择器](2026-08-07-workspace-picker-composer-entry.md)或[持久 PTY](2026-07-16-persistent-pty-sessions.md)的决策。这些机制仍是 DSH 原生约定。本记录描述范围更窄的 OpenWebUI 嵌入策略，以及把这些机制投影到 WanglabHarness 的服务端边界。
@@ -53,6 +67,8 @@ run 范围的 Responses 路由会根据当前 Agent run 校验已签名的搜索
 **暴露数据库或 DSH 原生目录中的所有模型。** 已否决，因为发现不等于管理员授权。这会重新引入隐藏、禁用、连接失效或租户无权访问的模型，并使 OpenWebUI 模型页失去可信度。
 
 **根据模型名称或 OpenWebUI 元数据猜测推理等级。** 已否决，因为 Claude、GPT、Gemini、DeepSeek 和私有兼容端点具有不同的精确词汇。只有选定的 DSH 适配器能校验协议值。
+
+**把能力控件命名为 Custom，或把 Custom 作为第三种组装交付。** 已否决，因为 Skill 与工具选择改变单个对话的能力，而自定义模式是可命名、可复用的保存结果。混淆两者会让模型切换或能力开关看起来像运行时重建，并错误地赋予用户配置进程级所有权。
 
 **保留全局项目选择器或用模态框打开 workspace 管理。** 已否决，因为 workspace 是对话执行上下文。右侧抽屉让文件和 Terminal 能与 transcript（文本记录）并列显示，而空 chat 原子绑定可防止运行中途切换目录。
 
@@ -64,10 +80,20 @@ run 范围的 Responses 路由会根据当前 Agent run 校验已签名的搜索
 
 **从提供方答案正文提取 URL。** 已否决，因为普通正文不是搜索结果协议。Responses 路径同时要求原生搜索已完成且来源文档通过 schema 验证，因此普通模型答案无法让 DSH 工具报告成功。
 
+**根据 token 估算费用或把费用限定在一个 DSH session。** 已否决，因为只有 New API 知道从上游账户实际扣除的金额，而一个 OpenWebUI 对话可能跨越多个 Agent run 或 DSH session。任一做法都会显示未经确认的价格，或在正常续接时重置可见累计值。
+
 ## 验证
 
 后端测试固定管理员专属模型投影、结构化与旧式连接模型解析、首标签元数据、精确等级保留与按用户记忆、确定性 workspace 和 Terminal id、仅由 prompt 触发的草稿物化、草稿状态下的工具访问、空 chat 原子绑定、首个 run 后锁定、Terminal 先设置 cwd 再创建的顺序、无效创建响应后的清理，以及 run 范围的 Responses 搜索路由。原生中继测试固定 Chat Completions、Responses、Anthropic Messages 与 Gemini 的载荷恒等性，包括适配器拥有的缓存、推理、metadata、工具和 replay 字段。提供方测试固定搜索完成证明、结构化结果与 URL citation 处理、URL 过滤、请求日志和拒绝普通正文。客户端测试固定合并模型分组、悬浮简介、图片能力标识、不发送物化事件的 Workspace 与 Terminal 访问、嵌入式抽屉非零几何、workspace 绑定、Terminal 连接，以及租约持续到显式关闭。类型检查、GUI 测试、构建后 Web 回放、OpenWebUI Svelte 检查、生产构建和独立候选浏览器运行覆盖组合后的界面。
 
+模式测试固定每用户名册与默认值隔离、Chat/Work 基础模式映射、命名自定义模式的创建与删除、Skill 和工具选择的保存与重放，以及 Chat 原生目录包含 Shell、文件编辑、Web 搜索和 Web 抓取，同时排除 Work 编排能力。
+
+计费测试固定首轮零金额展示、结算期间保留已确认值、跨多个 run 和 session 的 chat 累计、本轮排除元数据费用、按事件合并唤醒批量对账、用量驱动的客户端刷新以及有界轮询。
+
 ## 后果
 
 从首次嵌入绘制到模型回复，选定模型身份保持稳定；选择器反映管理员在 OpenWebUI 其他位置管理的同一模型名册。推理行为遵循精确 DSH 能力，同时保留每个用户最后一次有效选择。即使打开过 Workspace 或 Terminal，放弃的空白页面也不会留下侧栏 chat 记录，其短期 DSH session 会在配置的 TTL 后被清理。每个已物化对话都有清晰的文件系统根目录，项目选择是显式的，并在执行开始后不可变；文件和 Terminal 与 Chat、Trajectory 并列存在。共享运行时维持一个用户 context，而确定性租约 PTY 防止 Terminal 数量无限增长。Web 搜索会重新生成 DSH 原生工具结果，其代价是增加一次受 schema 约束的辅助 Responses 模型轮次；与能保留原生结果块的网关相比，每条来源的溯源强度较弱。短时目录缓存可能让刚保存的管理员变更最多延迟配置的数秒；正常重新打开或强制重试随后会读取变更。
+
+Chat 在不携带 Work 编排 schema 的情况下仍可完成普通工作，Custom 则复用这两种已挂载组装，不会增加 DSH 进程。管理员移除某项能力后，自定义模式中保存的 Skill 或工具 id 可能失效；DSH 会明确拒绝该选择，而不会静默替换为另一项能力。
+
+用户会看到持续更新的本轮金额和对话累计金额，同时提供方 telemetry 不会被转换为账单。提供方响应刚结束时，在 New API 发布消费记录前仍可能标记为正在更新；这段时间会继续显示已确认金额。

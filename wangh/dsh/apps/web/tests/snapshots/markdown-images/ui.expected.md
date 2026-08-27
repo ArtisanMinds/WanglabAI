@@ -28,9 +28,9 @@
 - button "Commands":
   - img
 - 'button "Access mode, current: Workspace Write"': Workspace Write
-- button "Skills & Tools":
+- button "Skill":
   - img
-  - text: Skills & Tools
+  - text: Skill
   - img
 - button "Select model, current DeepSeek-V4-Flash":
   - text: DeepSeek-V4-Flash

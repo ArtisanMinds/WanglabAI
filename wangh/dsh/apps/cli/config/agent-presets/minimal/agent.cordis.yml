@@ -1,7 +1,6 @@
-# The `minimal` agent preset: essential workspace capabilities without the
-# orchestration stack. It keeps files, a persistent shell, local/Web search,
-# Skills, user questions, and context compaction, while omitting goals, plan
-# mode, background jobs, delegation, and workflows.
+# Chat is the original minimal workspace: direct conversation, Web search and
+# fetch, files, a persistent Shell, user-selected Skills, and compaction. Work
+# adds planning, goals, background jobs, delegation, and workflows.
 
 - id: persona
   name: '@deepseek-ai/dsh-persona'
@@ -14,11 +13,6 @@
   config:
     maxBytes: 65536
 
-# The PTY registry is an agent-owned service, so it lives in an entry-local
-# realm. The backend still consumes the host sandbox policy and subprocess
-# implementation, while the tool registers into this agent's scoped catalog.
-# Exactly one shell stack mounts per host: the bash stack gates off win32 and
-# its pwsh twin gates off POSIX, mirroring the one-shot shell rows.
 - id: persistent-shell
   name: cordis:group
   group: true
@@ -70,8 +64,6 @@
           * Please avoid commands that may produce a very large amount of output.
           * Please run long lived commands in the background, e.g. 'Start-Job' or start a server with Start-Process.
 
-# The bare local filesystem shadows the host's sandboxed provider only for this
-# preset. The editor shares that realm and requires absolute paths.
 - id: filesystem
   name: cordis:group
   group: true
@@ -130,5 +122,7 @@
 - id: tool-web
   name: '@deepseek-ai/dsh-tool-web'
   config:
-    fetch: false
+    fetch: true
+    fetchTimeoutMs: 60000
+    searchMaxQueries: 1
     searchTimeoutMs: 60000

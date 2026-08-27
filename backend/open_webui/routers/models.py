@@ -43,6 +43,8 @@ log = logging.getLogger(__name__)
 
 router = APIRouter()
 
+_PROFILE_IMAGE_CACHE_CONTROL = "private, max-age=300"
+
 
 def is_valid_model_id(model_id: str) -> bool:
     return model_id and len(model_id) <= 256
@@ -401,7 +403,10 @@ def get_model_profile_image(id: str, user=Depends(get_verified_user)):
             if model.meta.profile_image_url.startswith("http"):
                 return Response(
                     status_code=status.HTTP_302_FOUND,
-                    headers={"Location": model.meta.profile_image_url},
+                    headers={
+                        "Location": model.meta.profile_image_url,
+                        "Cache-Control": _PROFILE_IMAGE_CACHE_CONTROL,
+                    },
                 )
             elif model.meta.profile_image_url.startswith("data:image"):
                 try:
@@ -411,9 +416,13 @@ def get_model_profile_image(id: str, user=Depends(get_verified_user)):
                     media_type = header.split(";")[0].lstrip("data:").lower()
 
                     if media_type not in PROFILE_IMAGE_ALLOWED_MIME_TYPES:
-                        return FileResponse(f"{STATIC_DIR}/favicon.png")
+                        return FileResponse(
+                            f"{STATIC_DIR}/favicon.png",
+                            headers={"Cache-Control": _PROFILE_IMAGE_CACHE_CONTROL},
+                        )
 
                     headers = {
+                        "Cache-Control": _PROFILE_IMAGE_CACHE_CONTROL,
                         "Content-Disposition": "inline",
                         "X-Content-Type-Options": "nosniff",
                     }
@@ -425,12 +434,18 @@ def get_model_profile_image(id: str, user=Depends(get_verified_user)):
                         media_type=media_type,
                         headers=headers,
                     )
-                except Exception as e:
+                except Exception:
                     pass
 
-        return FileResponse(f"{STATIC_DIR}/favicon.png")
+        return FileResponse(
+            f"{STATIC_DIR}/favicon.png",
+            headers={"Cache-Control": _PROFILE_IMAGE_CACHE_CONTROL},
+        )
     else:
-        return FileResponse(f"{STATIC_DIR}/favicon.png")
+        return FileResponse(
+            f"{STATIC_DIR}/favicon.png",
+            headers={"Cache-Control": "no-store"},
+        )
 
 
 ############################

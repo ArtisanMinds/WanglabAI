@@ -33,11 +33,10 @@
 - id: session-log-download
   disabled: true
 
-# DSH owns title generation.  The first-prompt provider runs asynchronously
-# after admission and emits a native session/title event; WangH mirrors that
-# event to the sidebar instead of copying the user's prompt.
+# OpenWebUI owns sidebar title generation and starts it after the first prompt
+# is durably admitted. DSH title generation would duplicate that request.
 - id: session-title-llm
-  disabled: false
+  disabled: true
 
 - id: jobs
   config:

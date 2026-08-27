@@ -132,15 +132,6 @@ async def close_relay_http_sessions() -> None:
 
 
 _RELAY_GRACE_MS = 4 * 60 * 60 * 1000
-# New API writes token-consumption rows asynchronously.  A relay response must
-# be returned as soon as the model stream completes, but a missing log must not
-# become an uncollectable charge when the browser disconnects during the
-# first lookup.  These detached retries only carry the request id and are
-# deduplicated per run/request; the credit write remains database-idempotent.
-_RELAY_BILLING_RETRY_DELAYS = (0.5, 1.0, 2.0, 4.0, 8.0, 15.0, 30.0)
-_RELAY_BILLING_RETRY_TASKS: dict[str, asyncio.Task] = {}
-
-
 def _env_nonnegative_float(name: str, default: float) -> float:
     try:
         value = float(os.environ.get(name, str(default)))
@@ -169,6 +160,11 @@ _RELAY_RECONCILE_MIN_AGE_MS = _env_nonnegative_int(
     "WANGLAB_NEW_API_BILLING_RECONCILE_MIN_AGE_MS", 1000
 )
 _RELAY_RECONCILE_LOCK = asyncio.Lock()
+_RELAY_RECONCILE_WAKE_EVENTS: dict[asyncio.AbstractEventLoop, asyncio.Event] = {}
+_RELAY_RECONCILE_WAKE_TIMERS: dict[
+    asyncio.AbstractEventLoop, asyncio.TimerHandle
+] = {}
+_RELAY_RECONCILE_LATEST_DUE: dict[asyncio.AbstractEventLoop, float] = {}
 # Kept as an injection point for deployments/tests that provide a custom
 # resolver.  The normal path below uses the batch API and never performs one
 # token-log request per receipt.
@@ -1216,174 +1212,6 @@ def _relay_usage_shape(
     return usage, suffix, idempotency_key
 
 
-async def _retry_pending_relay_billing(
-    *,
-    task_key: str,
-    run,
-    user_id: str,
-    raw_usage: dict,
-    provider_response_id: str | None,
-    request_hash: str,
-    provider_request_id: str,
-    billing_base_url: str,
-    billing_api_key: str,
-    credit_user: Any,
-    credit_model_id: str,
-    credit_api_path: str,
-    request_purpose: str | None = None,
-) -> None:
-    """Join a late New API log and settle a previously pending relay row.
-
-    This task is intentionally detached from the HTTP response lifecycle.  A
-    browser disconnect cancels the response coroutine, but must not cancel the
-    authoritative usage lookup or leave the Wanglab credit ledger behind the
-    upstream wallet.  ``Credits.add_credit_by_user_id_once`` and the usage
-    idempotency key make repeated retries harmless.
-    """
-    try:
-        for delay in _RELAY_BILLING_RETRY_DELAYS:
-            if delay:
-                await asyncio.sleep(delay)
-            merged_usage, authoritative = await resolve_new_api_usage(
-                raw_usage,
-                base_url=billing_base_url,
-                api_key=billing_api_key,
-                request_id=provider_request_id,
-            )
-            if authoritative is None:
-                continue
-
-            normalized = normalize_usage(merged_usage)
-            provider_usage = dict(raw_usage)
-            provider_usage["new_api_log"] = authoritative.log
-            provider_usage.pop(NEW_API_BILLING_PENDING, None)
-            provider_usage["new_api_request_id"] = provider_request_id
-            provider_usage["new_api_billing_source"] = "new_api"
-            provider_usage["new_api_base_url"] = new_api_endpoint_identity(
-                billing_base_url
-            )
-            if credit_api_path:
-                provider_usage["wanglab_credit_api_path"] = str(credit_api_path)[:256]
-            if credit_model_id:
-                provider_usage["wanglab_credit_model_id"] = str(credit_model_id)[:256]
-            # A New API request id makes its consume row the only monetary
-            # authority.  Do not let a provisional provider/local price that
-            # survived in ``merged_usage`` fill a missing New API quota.
-            cost = dict(authoritative.cost)
-            cost.pop(NEW_API_BILLING_PENDING, None)
-            if _relay_total_price(cost) is None:
-                # A consume row can become visible before every accounting
-                # field is populated. Keep the durable receipt pending so a
-                # later pass can settle it from New API instead of losing the
-                # charge or falling back to a local estimate.
-                continue
-            usage, suffix, idempotency_key = _relay_usage_shape(
-                provider_response_id=provider_response_id,
-                provider_request_id=provider_request_id,
-                request_hash=request_hash,
-                normalized=normalized,
-                include_token_buckets=True,
-            )
-            if credit_user is not None and credit_model_id:
-                settlement_id = (
-                    provider_request_id or provider_response_id or request_hash
-                )
-                await asyncio.to_thread(
-                    _settle_relay_credit,
-                    user=credit_user,
-                    run=run,
-                    model_id=credit_model_id,
-                    usage=normalized,
-                    cost=cost,
-                    settlement_key=f"agent-relay:{run.id}:{settlement_id}",
-                    api_path=credit_api_path,
-                    request_purpose=request_purpose,
-                )
-            # Apply the credit mutation before clearing the durable pending
-            # marker. If the process dies between these operations, the next
-            # reconciliation pass retries the same credit idempotency key and
-            # then updates the usage row.
-            await asyncio.to_thread(
-                Agents.record_usage,
-                run_id=run.id,
-                user_id=user_id,
-                provider=harness_provider_name(
-                    run.id,
-                    run.model_id,
-                    run.protocol,
-                ),
-                provider_response_id=provider_response_id,
-                step_key=f"relay:{suffix}",
-                idempotency_key=idempotency_key,
-                usage=usage,
-                provider_usage=provider_usage,
-                cost=cost,
-            )
-            return
-        # Keep the pending marker for an operator/reconciliation pass.  Do not
-        # invent a local price after the bounded retry window.
-        log.warning(
-            "New API billing remained pending after relay retries: run=%s request=%s",
-            run.id,
-            provider_request_id,
-        )
-    except asyncio.CancelledError:
-        raise
-    except Exception:
-        log.exception(
-            "Late New API billing reconciliation failed: run=%s request=%s",
-            run.id,
-            provider_request_id,
-        )
-    finally:
-        current = _RELAY_BILLING_RETRY_TASKS.get(task_key)
-        if current is asyncio.current_task():
-            _RELAY_BILLING_RETRY_TASKS.pop(task_key, None)
-
-
-def _schedule_pending_relay_billing(
-    *,
-    run,
-    user_id: str,
-    raw_usage: dict,
-    provider_response_id: str | None,
-    request_hash: str,
-    provider_request_id: str | None,
-    billing_base_url: str,
-    billing_api_key: str,
-    credit_user: Any,
-    credit_model_id: str | None,
-    credit_api_path: str,
-    request_purpose: str | None = None,
-) -> None:
-    """Schedule one detached retry for a pending New API request."""
-    if not provider_request_id or not billing_base_url:
-        return
-    task_key = f"{run.id}:{provider_request_id}"
-    task = _RELAY_BILLING_RETRY_TASKS.get(task_key)
-    if task is not None and not task.done():
-        return
-    if not credit_model_id:
-        credit_model_id = run.model_id
-    _RELAY_BILLING_RETRY_TASKS[task_key] = asyncio.create_task(
-        _retry_pending_relay_billing(
-            task_key=task_key,
-            run=run,
-            user_id=user_id,
-            raw_usage=dict(raw_usage),
-            provider_response_id=provider_response_id,
-            request_hash=request_hash,
-            provider_request_id=provider_request_id,
-            billing_base_url=billing_base_url,
-            billing_api_key=billing_api_key,
-            credit_user=credit_user,
-            credit_model_id=credit_model_id,
-            credit_api_path=credit_api_path,
-            request_purpose=request_purpose,
-        )
-    )
-
-
 def _new_api_connection_for_endpoint(app: Any, endpoint: str) -> tuple[str, str]:
     """Resolve a persisted endpoint identity to the current provider key.
 
@@ -1427,6 +1255,32 @@ def _fallback_new_api_endpoint(app: Any, model_id: str) -> str:
         except (AttributeError, IndexError, KeyError, TypeError, ValueError):
             continue
     return ""
+
+
+def _wake_pending_relay_reconcile() -> None:
+    """Wake the current loop's batch worker when a new receipt becomes queryable."""
+
+    loop = asyncio.get_running_loop()
+    wake = _RELAY_RECONCILE_WAKE_EVENTS.get(loop)
+    if wake is None:
+        return
+
+    due = loop.time() + (_RELAY_RECONCILE_MIN_AGE_MS / 1000)
+    _RELAY_RECONCILE_LATEST_DUE[loop] = due
+    timer = _RELAY_RECONCILE_WAKE_TIMERS.get(loop)
+    if timer is not None and not timer.cancelled():
+        return
+
+    def trigger() -> None:
+        _RELAY_RECONCILE_WAKE_TIMERS.pop(loop, None)
+        wake.set()
+        latest_due = _RELAY_RECONCILE_LATEST_DUE.get(loop)
+        if latest_due is None or latest_due <= loop.time():
+            _RELAY_RECONCILE_LATEST_DUE.pop(loop, None)
+            return
+        _RELAY_RECONCILE_WAKE_TIMERS[loop] = loop.call_at(latest_due, trigger)
+
+    _RELAY_RECONCILE_WAKE_TIMERS[loop] = loop.call_at(due, trigger)
 
 
 async def reconcile_pending_relay_billing_once(
@@ -1635,16 +1489,33 @@ async def reconcile_pending_relay_billing_once(
 
 async def periodic_pending_relay_billing_reconcile(app: Any) -> None:
     """Keep reconciling pending receipts until application shutdown."""
-    while True:
-        try:
-            count = await reconcile_pending_relay_billing_once(app)
-            if count:
-                log.info("Reconciled %d pending New API relay receipt(s)", count)
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            log.exception("Pending New API billing reconciliation pass failed")
-        await asyncio.sleep(_RELAY_RECONCILE_INTERVAL_SECONDS)
+    loop = asyncio.get_running_loop()
+    wake = asyncio.Event()
+    _RELAY_RECONCILE_WAKE_EVENTS[loop] = wake
+    try:
+        while True:
+            wake.clear()
+            try:
+                count = await reconcile_pending_relay_billing_once(app)
+                if count:
+                    log.info("Reconciled %d pending New API relay receipt(s)", count)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("Pending New API billing reconciliation pass failed")
+            try:
+                await asyncio.wait_for(
+                    wake.wait(), timeout=_RELAY_RECONCILE_INTERVAL_SECONDS
+                )
+            except TimeoutError:
+                pass
+    finally:
+        if _RELAY_RECONCILE_WAKE_EVENTS.get(loop) is wake:
+            _RELAY_RECONCILE_WAKE_EVENTS.pop(loop, None)
+        timer = _RELAY_RECONCILE_WAKE_TIMERS.pop(loop, None)
+        if timer is not None:
+            timer.cancel()
+        _RELAY_RECONCILE_LATEST_DUE.pop(loop, None)
 
 
 async def _record_relay_usage(
@@ -1656,7 +1527,6 @@ async def _record_relay_usage(
     request_hash: str,
     provider_request_id: str | None = None,
     billing_base_url: str = "",
-    billing_api_key: str = "",
     credit_user: Any = None,
     credit_model_id: str | None = None,
     credit_api_path: str = "",
@@ -1722,6 +1592,8 @@ async def _record_relay_usage(
         )
 
     await persist_receipt(provider_usage, cost)
+    if billing_pending:
+        _wake_pending_relay_reconcile()
     if not billing_pending and credit_user is not None and credit_model_id:
         settlement_id = provider_request_id or provider_response_id or request_hash
         await asyncio.to_thread(
@@ -1953,7 +1825,6 @@ async def _native_openai_completions_relay(
                             request_hash=request_hash,
                             provider_request_id=provider_request_id,
                             billing_base_url=url,
-                            billing_api_key=key,
                             credit_user=user,
                             credit_model_id=run.model_id,
                             credit_api_path="/api/v1/agents/relay/chat/completions",
@@ -1985,7 +1856,6 @@ async def _native_openai_completions_relay(
                 request_hash=request_hash,
                 provider_request_id=provider_request_id,
                 billing_base_url=url,
-                billing_api_key=key,
                 credit_user=user,
                 credit_model_id=run.model_id,
                 credit_api_path="/api/v1/agents/relay/chat/completions",
@@ -2210,7 +2080,6 @@ async def harness_gemini_native_relay(
                             request_hash=request_hash,
                             provider_request_id=provider_request_id,
                             billing_base_url=url,
-                            billing_api_key=key,
                             credit_user=user,
                             credit_model_id=relay_model_id,
                             credit_api_path="/api/v1/agents/relay/v1beta/models",
@@ -2241,7 +2110,6 @@ async def harness_gemini_native_relay(
                 request_hash=request_hash,
                 provider_request_id=provider_request_id,
                 billing_base_url=url,
-                billing_api_key=key,
                 credit_user=user,
                 credit_model_id=relay_model_id,
                 credit_api_path="/api/v1/agents/relay/v1beta/models",
@@ -2404,7 +2272,6 @@ async def harness_anthropic_messages_relay(
                         request_hash=request_hash,
                         provider_request_id=provider_request_id,
                         billing_base_url=url,
-                        billing_api_key=key,
                         credit_user=user,
                         credit_model_id=relay_model_id,
                         credit_api_path="/api/v1/agents/relay/messages",
@@ -2437,7 +2304,6 @@ async def harness_anthropic_messages_relay(
                     upstream.headers, NEW_API_REQUEST_ID_HEADER
                 ),
                 billing_base_url=url,
-                billing_api_key=key,
                 credit_user=user,
                 credit_model_id=relay_model_id,
                 credit_api_path="/api/v1/agents/relay/messages",
@@ -2643,7 +2509,6 @@ async def _harness_openai_responses_relay(
                         request_hash=request_hash,
                         provider_request_id=provider_request_id,
                         billing_base_url=url,
-                        billing_api_key=key,
                         credit_user=user,
                         credit_model_id=relay_model_id,
                         credit_api_path="/api/v1/agents/relay/responses",
@@ -2676,7 +2541,6 @@ async def _harness_openai_responses_relay(
                     upstream.headers, NEW_API_REQUEST_ID_HEADER
                 ),
                 billing_base_url=url,
-                billing_api_key=key,
                 credit_user=user,
                 credit_model_id=relay_model_id,
                 credit_api_path="/api/v1/agents/relay/responses",

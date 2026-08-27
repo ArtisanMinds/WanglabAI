@@ -1,5 +1,65 @@
 # 更新日志
 
+## [0.6.0-rc.14] - 2026.08.27
+
+RC.14 重新建立 Chat、Work、Custom 三者的产品边界，并把工作区、reasoning effort 与
+New API 计费从临时前端状态收回各自的服务端真值。该版本继续使用四个共享热 DSH
+Worker 与按需用户 executor；登录、空白新对话、切换模型和选择模式都不会创建新的
+DSH 进程或 Terminal 容器。
+
+### Product Contract
+
+- `Chat` 是原 Minimal composition 的正式产品名，默认提供对话、搜索、网页抓取、文件
+  与代码操作、持久 Shell、按需 Skill 和上下文压缩；它不包含计划、目标、后台任务、
+  委派和工作流
+- `Work` 是完整 WangH Agent 技能包，提供编码、文件、Shell、检索与 Skill，并增加
+  计划、目标、任务、委派与工作流；内部 wire id 继续使用 `standard`，不向用户暴露
+  旧名称
+- 对话能力入口只叫 `Skill` 并使用 DSH 原生 Skill 图标；`Custom` 不是能力入口，而是
+  用户以 Chat 或 Work 为基础命名并保存 Skill/Tool 组合的个人模式
+- 模式只在首条消息前确定 Harness composition；切换模型只改变精确模型 route 与
+  reasoning effort，不重建 iframe、Harness 或工具图
+- reasoning effort 首次采用精确管理员模型在 DSH profile 中声明的 `defaultEffort`，
+  之后按用户和模型记忆上一次选择；不存在随机档位或名为 `default` 的伪选项
+- 新对话默认不绑定项目；用户可以在首条消息前搜索已有项目或展开创建表单。选中后
+  Files、模型文件工具和底部 Terminal 使用同一服务端校验 cwd
+- OpenWebUI 仍是自动标题的唯一所有者，使用原生任务模型、模板和 provider adapter；
+  不复制用户首句，也不调用 DSH `session.refreshTitle` 作为失败兜底
+
+### Changed
+
+- Chat composition 补齐 DSH 原生 Web fetch、持久 PTY/Shell、文件系统与编辑器、Skill
+  loader、用户询问和 compaction，同时保持计划、目标、任务、委派与 workflow 未注册
+- Custom 模式存入每个用户自己的 `settings.wangh.agent_modes`，可创建、删除、设为默认
+  并选择；活跃 Custom 的 Skill/Tool 选择由同一用户设置持久化，不写共享 DSH 数据库
+- 工作区选择器改为可搜索的现有项目列表与按需创建表单，支持视口定位、外部点击与
+  Escape 关闭；空白页的选择不会提前物化 OpenWebUI Chat
+- 本轮与当前多轮对话累计费用直接读取 New API 权威记录；第一步出现前也会显示活动
+  Run，并在生成期间持续刷新，不以 token 单价在浏览器内猜测金额
+- 模式解析移除重复的用户表读取；设置更新同步当前请求对象，避免同一交互再次查询
+  数据库。模型目录和对话启动继续复用宿主预载状态，不因模式或模型变更重挂 DSH
+- 删除用户可见的 `Minimal`、`Standard`、`Skills & Tools`、`Capabilities n/n` 与
+  `Agent 预设` 等旧文案；内置模式为 Chat/Work，额外能力入口为 Skill，个人组合归入
+  Custom modes
+
+### Verification
+
+- OpenWebUI 模型、preset、workspace、reasoning 与 billing 相关回归：`273 passed`
+- DSH GUI 完整回归：`3986 passed, 1 skipped`；client typecheck 与 production build
+  均通过
+- Custom 模式浏览器回放：`6 passed`；Chat composition snapshot 与旧文案审计通过
+- 最终不可变镜像 `wanglabai:0.6.0-rc.14-20260827-192842` 已部署到
+  `127.0.0.1:9900`；Image ID 为
+  `sha256:e0c8795fb21bab45064bfc321adaafef15340c39076ee4709ab578183c641bf4`，OCI
+  version 为 `0.6.0-rc.14`，revision 为
+  `bb6051d048dfdb79db49cbb6975ae38fdfc4a1c3-dirty-rc14-33260356f4da`；WebUI 与四个
+  共享热 DSH Worker 全部健康
+- 真实浏览器 E2E `9 passing`：空白对话不落库、Workspace 创建、模型原位切换、
+  OpenWebUI 自动标题、右侧 Files、双 PTY Terminal 与显式释放、DeepSeek 搜索均通过；
+  Chat Completions、Responses、Anthropic Messages 与 Gemini 四种协议的搜索和标题通过
+- `git diff --check` 通过；生产 `3001`、RC.12 `9892` 以及 RC.14 的 PostgreSQL/Redis
+  容器在部署前后保持原 ID，测试 Chat、Project、executor、PTY 与录像已清理
+
 ## [0.6.0-rc.13] - 2026.08.26
 
 RC.13 把 WanglabHarness 收敛为单一 Work 工作流，并修正标题、工作区、能力选择与模型

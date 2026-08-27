@@ -81,8 +81,9 @@ def test_session_rpc_is_limited_to_the_chat_session(method):
         "payload": {"sessionId": "dsh-other"},
     }
 
-    assert dsh_web._validate_scoped_rpc_envelope(context, allowed) is None
-    rejected = dsh_web._validate_scoped_rpc_envelope(context, foreign)
+    user = _user()
+    assert dsh_web._validate_scoped_rpc_envelope(context, allowed, user) is None
+    rejected = dsh_web._validate_scoped_rpc_envelope(context, foreign, user)
     result = _result(rejected)
     assert result["ok"] is False
     assert result["error"]["code"] == "session-not-found"

@@ -206,7 +206,22 @@ function terminalLease(value: unknown): TerminalLease | null {
 function billingSummary(value: unknown): BillingSummary {
   if (typeof value !== 'object' || value === null) throw new Error('Invalid billing response')
   const candidate = value as Record<string, unknown>
-  if (candidate.state === 'empty' || candidate.state === 'pending') return { state: candidate.state }
+  if (candidate.state === 'empty') return { state: 'empty' }
+  if (candidate.state === 'pending') {
+    if (typeof candidate.active !== 'boolean'
+      || typeof candidate.turnCost !== 'string'
+      || typeof candidate.conversationCost !== 'string'
+      || candidate.currency !== 'CNY') {
+      throw new Error('Invalid billing response')
+    }
+    return {
+      state: 'pending',
+      active: candidate.active,
+      turnCost: candidate.turnCost,
+      conversationCost: candidate.conversationCost,
+      currency: 'CNY',
+    }
+  }
   if (candidate.state !== 'settled'
     || typeof candidate.turnCost !== 'string'
     || typeof candidate.conversationCost !== 'string'

@@ -51,9 +51,9 @@
 - button "Commands":
   - img
 - 'button "Access mode, current: Custom"': Custom
-- button "Skills & Tools":
+- button "Skill":
   - img
-  - text: Skills & Tools
+  - text: Skill
   - img
 - button "6% of context used"
 - button "Send message" [disabled]

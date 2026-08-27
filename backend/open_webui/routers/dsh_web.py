@@ -28,9 +28,6 @@ from urllib.parse import quote, urlencode, urlsplit
 import aiohttp
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, status
 from fastapi.responses import Response, StreamingResponse
-from starlette.background import BackgroundTask
-from starlette.requests import ClientDisconnect
-
 from open_webui.env import (
     AGENT_DEFAULT_TERMINAL_ID,
     AGENT_HARNESS_PUBLIC_GATEWAY_URL,
@@ -43,17 +40,21 @@ from open_webui.env import (
     ENABLE_AGENT_RUNTIME,
     REDIS_KEY_PREFIX,
 )
-from open_webui.utils.harness_pool import (
-    HarnessPoolConfigurationError,
-    assigned_harness_worker,
-    harness_worker_headers,
-    select_harness_worker,
-)
 from open_webui.models.agents import ACTIVE_RUN_STATUSES, AgentRunConflict, Agents
 from open_webui.models.chats import ChatForm, Chats
 from open_webui.models.models import Models
 from open_webui.models.projects import ProjectForm, ProjectsTable
 from open_webui.models.users import Users
+from open_webui.socket.main import get_event_emitter
+from open_webui.utils.agent_runtime import (
+    UnsupportedModelProtocol,
+    enqueue_agent_run,
+    finish_agent_run,
+    is_image_model,
+    managed_dsh_provider_name,
+    prepare_agent_run,
+    protocol_for_model,
+)
 from open_webui.utils.agent_terminal import (
     ensure_agent_terminal_policy,
     get_agent_terminal_connection,
@@ -67,21 +68,20 @@ from open_webui.utils.agent_workspace import (
     workspace_key,
 )
 from open_webui.utils.auth import get_verified_user, get_verified_user_by_token
-from open_webui.utils.agent_runtime import (
-    UnsupportedModelProtocol,
-    enqueue_agent_run,
-    finish_agent_run,
-    is_image_model,
-    managed_dsh_provider_name,
-    prepare_agent_run,
-    protocol_for_model,
-)
-from open_webui.utils.local_agent_dispatch import enqueue_local_agent_run
+from open_webui.utils.credit.utils import ensure_nonnegative_credit
 from open_webui.utils.dsh_presets import (
     DSH_PUBLIC_AGENT_PRESETS,
     DSH_WIRE_AGENT_PRESETS,
     normalize_dsh_agent_preset,
 )
+from open_webui.utils.harness_pool import (
+    HarnessPoolConfigurationError,
+    assigned_harness_worker,
+    harness_worker_headers,
+    select_harness_worker,
+)
+from open_webui.utils.harness_runtime import _schedule_openwebui_title_task
+from open_webui.utils.local_agent_dispatch import enqueue_local_agent_run
 from open_webui.utils.models import (
     check_model_access,
     get_filtered_models,
@@ -90,7 +90,8 @@ from open_webui.utils.provider_models import (
     build_connection_model_entries,
     has_configured_connection_models,
 )
-from open_webui.utils.credit.utils import ensure_nonnegative_credit
+from starlette.background import BackgroundTask
+from starlette.requests import ClientDisconnect
 
 log = logging.getLogger(__name__)
 
@@ -226,8 +227,10 @@ _OPTIONAL_SESSION_ID_RPC_METHODS = frozenset(
     {"host.listDirectory", "host.createDirectory"}
 )
 _DISABLED_AGENT_PRESET_METHODS = frozenset(
-    {"agentPreset.copy", "agentPreset.openDocument", "agentPreset.remove"}
+    {"agentPreset.openDocument"}
 )
+_AGENT_MODE_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
+_AGENT_MODE_LIMIT = 32
 _DSH_SCOPE_SESSION_LIMIT = 512
 # DSH owns the durable lineage.  This small process-local index only remembers
 # child ids observed on the wire so a browser can continue a fork immediately;
@@ -829,6 +832,7 @@ def _resolve_chat_context(
                 )
             model = authorized[model_id]
             try:
+                agent_mode, mode = _default_agent_mode(user)
                 workspace = Agents.get_or_create_workspace(
                     workspace_id=workspace_key(user.id),
                     user_id=user.id,
@@ -848,7 +852,8 @@ def _resolve_chat_context(
                     workspace_id=workspace.id,
                     project_id=None,
                     harness_worker_url=select_harness_worker(chat_id),
-                    agent_preset=None,
+                    agent_preset=mode["base"],
+                    agent_mode=agent_mode,
                 )
             except Exception as error:
                 log.warning("Could not initialize DSH draft %s: %s", chat_id, error)
@@ -892,11 +897,13 @@ def _resolve_chat_context(
                 if model is None:
                     raise PermissionError("WanglabAI chat model is unavailable")
                 chat_payload = _chat_value(chat, "chat", {})
-                agent_preset = None
+                candidate_preset = None
                 if isinstance(chat_payload, dict):
                     candidate_preset = chat_payload.get("agentPreset")
-                    if candidate_preset is not None and str(candidate_preset).strip():
-                        agent_preset = _wire_dsh_agent_preset(candidate_preset)
+                if candidate_preset is None or not str(candidate_preset).strip():
+                    agent_mode, mode = _default_agent_mode(user)
+                else:
+                    agent_mode, mode = _agent_mode(user, candidate_preset)
                 workspace = Agents.get_or_create_workspace(
                     workspace_id=workspace_key(user.id),
                     user_id=user.id,
@@ -916,7 +923,8 @@ def _resolve_chat_context(
                     workspace_id=workspace.id,
                     project_id=_chat_value(chat, "project_id"),
                     harness_worker_url=select_harness_worker(chat_id),
-                    agent_preset=agent_preset,
+                    agent_preset=mode["base"],
+                    agent_mode=agent_mode,
                 )
             except PermissionError as error:
                 raise HTTPException(
@@ -977,6 +985,7 @@ async def _materialize_dsh_draft(
                 "title": "New Chat",
                 "models": [model_id],
                 "params": {},
+                "agentPreset": _session_agent_mode(context),
                 "wangh_surface": "dsh",
                 "history": {"messages": {}, "currentId": None},
                 "messages": [],
@@ -1957,14 +1966,10 @@ def _project_session_model_state_response(
             current = dict(current)
             current["provider"] = _public_dsh_group_name(model_id, model)
             current["model"] = model_id
-            # DSH may materialize an adapter default in its current selection.
-            # WangH deliberately exposes only the user's explicit memory, so a
-            # provider default is never presented as a chosen UI effort.
-            preferred = _reasoning_effort_preferences(user).get(model_id)
-            if preferred:
-                current["reasoningEffort"] = preferred
-            else:
-                current.pop("reasoningEffort", None)
+            # session.selectModel resolves this value from the exact model's
+            # reasoning.defaultEffort when the user has no saved preference.
+            # Keep that resolved current value; the projected directory carries
+            # the user's per-model preference for future selections.
             value["current"] = current
             # The managed route was synchronized before this RPC. A removed
             # run-scoped route may be the durable native selection, but its
@@ -2092,20 +2097,74 @@ def _persist_dsh_selection_response(
     )
 
 
-def _wire_dsh_agent_preset(value: object) -> str:
-    """Return the native DSH id for WangH's single Work composition."""
-
-    return normalize_dsh_agent_preset(value)
-
-
-def _public_dsh_agent_preset(value: object) -> str:
-    """Validate one DSH id against the public WangH vocabulary."""
-
-    return _wire_dsh_agent_preset(value)
+def _settings_dict(user) -> dict:
+    settings = getattr(user, "settings", None)
+    if hasattr(settings, "model_dump"):
+        settings = settings.model_dump()
+    return dict(settings) if isinstance(settings, dict) else {}
 
 
-def _preset_rpc_error(rpc_id: object, value: object) -> Response:
+def _agent_mode_document(user) -> dict:
+    wangh = _settings_dict(user).get("wangh")
+    raw = wangh.get("agent_modes") if isinstance(wangh, dict) else None
+    document = dict(raw) if isinstance(raw, dict) else {}
+    items = document.get("items")
+    document["items"] = dict(items) if isinstance(items, dict) else {}
+    document["default"] = str(document.get("default") or "standard").strip().lower()
+    return document
+
+
+def _mode_from_document(document: dict, value: object) -> tuple[str, dict]:
+    mode_id = str(value or "").strip().lower()
+    if mode_id in DSH_WIRE_AGENT_PRESETS:
+        return mode_id, {"base": mode_id}
+    item = document["items"].get(mode_id)
+    if not isinstance(item, dict):
+        raise ValueError(f'Unknown WangH mode: "{mode_id}"')
+    base = normalize_dsh_agent_preset(item.get("base"))
+    return mode_id, {**item, "base": base}
+
+
+def _agent_mode(user, value: object) -> tuple[str, dict]:
+    return _mode_from_document(_agent_mode_document(user), value)
+
+
+def _default_agent_mode(user) -> tuple[str, dict]:
+    document = _agent_mode_document(user)
+    return _mode_from_document(document, document["default"])
+
+
+def _wire_dsh_agent_preset(value: object, user=None) -> str:
+    """Resolve one public WangH mode to its native DSH composition."""
+
+    return (
+        normalize_dsh_agent_preset(value)
+        if user is None
+        else _agent_mode(user, value)[1]["base"]
+    )
+
+
+def _public_dsh_agent_preset(
+    value: object, context: Optional[DshChatContext] = None
+) -> str:
+    """Project a native composition as the current WangH mode."""
+
+    wire = normalize_dsh_agent_preset(value)
+    if context is None:
+        return wire
+    state = _session_value(context.session, "context_state", {})
+    if not isinstance(state, dict) or state.get("agent_preset") != wire:
+        return wire
+    mode = str(state.get("agent_mode") or "").strip().lower()
+    return mode or wire
+
+
+def _preset_rpc_error(rpc_id: object, value: object, user=None) -> Response:
     """Build a stable error for hidden/invalid preset RPCs."""
+
+    available = list(DSH_PUBLIC_AGENT_PRESETS)
+    if user is not None:
+        available.extend(_agent_mode_document(user)["items"])
 
     return _rpc_error(
         rpc_id,
@@ -2113,13 +2172,13 @@ def _preset_rpc_error(rpc_id: object, value: object) -> Response:
         message="the requested WangH agent mode is unavailable",
         details={
             "agentPreset": str(value or ""),
-            "available": list(DSH_PUBLIC_AGENT_PRESETS),
+            "available": available,
         },
     )
 
 
-def _rewrite_agent_preset_roster(body: bytes) -> Optional[bytes]:
-    """Project WangH's single Work composition and discard other rows."""
+def _rewrite_agent_preset_roster(body: bytes, user) -> Optional[bytes]:
+    """Project built-in and per-user WangH modes onto DSH's roster."""
 
     try:
         envelope = json.loads(body.decode("utf-8"))
@@ -2153,17 +2212,37 @@ def _rewrite_agent_preset_roster(body: bytes) -> Optional[bytes]:
         projected["id"] = public_id
         visible.append(projected)
 
+    document = _agent_mode_document(user)
+    default = document["default"]
+    for item in visible:
+        item["isDefault"] = item["id"] == default
+    for mode_id, mode in document["items"].items():
+        if not isinstance(mode, dict):
+            continue
+        base = str(mode.get("base") or "").strip().lower()
+        if not _AGENT_MODE_ID.fullmatch(mode_id) or base not in DSH_WIRE_AGENT_PRESETS:
+            continue
+        name = str(mode.get("name") or mode_id).strip() or mode_id
+        visible.append(
+            {
+                "id": mode_id,
+                "trust": "user",
+                "isDefault": mode_id == default,
+                "name": name,
+                "description": str(
+                    mode.get("description")
+                    or f"基于 {'Chat' if base == 'minimal' else 'Work'} 的自定义模式；可在首条消息前通过 Skill 调整能力。"
+                ),
+            }
+        )
+
     value = dict(value)
     order = {preset: index for index, preset in enumerate(DSH_PUBLIC_AGENT_PRESETS)}
-    visible.sort(key=lambda item: order[item["id"]])
+    visible.sort(key=lambda item: (order.get(item["id"], len(order)), item["id"]))
     value["presets"] = visible
-    value["authorable"] = False
+    value["authorable"] = True
     value["hasDocument"] = False
-    default = str(value.get("default") or "").strip().lower()
-    if default in DSH_WIRE_AGENT_PRESETS:
-        value["default"] = _public_dsh_agent_preset(default)
-    else:
-        value.pop("default", None)
+    value["default"] = default
     result = dict(result)
     result["value"] = value
     envelope = dict(envelope)
@@ -2173,8 +2252,207 @@ def _rewrite_agent_preset_roster(body: bytes) -> Optional[bytes]:
     )
 
 
-def _rewrite_public_agent_preset_fields(body: bytes) -> Optional[bytes]:
-    """Remove session preset fields outside WangH's Work composition."""
+def _update_agent_modes(user, mutate) -> dict:
+    updated = Users.update_wangh_agent_modes_by_id(str(user.id), mutate)
+    if updated is None:
+        raise ValueError("WangH user not found")
+    settings = _settings_dict(user)
+    wangh = settings.get("wangh")
+    wangh = dict(wangh) if isinstance(wangh, dict) else {}
+    wangh["agent_modes"] = updated
+    settings["wangh"] = wangh
+    user.settings = settings
+    return updated
+
+
+def _agent_mode_error(rpc_id: object, mode_id: object, reason: str) -> Response:
+    return _rpc_error(
+        rpc_id,
+        code="agent-preset-invalid",
+        message=reason,
+        details={"agentPreset": str(mode_id or ""), "reason": reason},
+    )
+
+
+def _local_agent_mode_rpc(user, envelope: dict) -> Optional[Response]:
+    """Serve per-user mode management without mutating the shared DSH host."""
+
+    method = envelope.get("method")
+    payload = envelope.get("payload")
+    if not isinstance(payload, dict):
+        return None
+    rpc_id = envelope.get("rpcId")
+
+    if method == "agentPreset.copy":
+        mode_id = str(payload.get("agentPreset") or "").strip().lower()
+        source_id = str(payload.get("from") or "").strip().lower()
+        name = str(payload.get("name") or mode_id).strip()
+        if not _AGENT_MODE_ID.fullmatch(mode_id):
+            return _agent_mode_error(rpc_id, mode_id, "Mode ID must use lowercase letters, numbers, and hyphens")
+        if mode_id in DSH_WIRE_AGENT_PRESETS:
+            return _agent_mode_error(rpc_id, mode_id, "Built-in mode IDs cannot be replaced")
+        if not name or len(name) > 80:
+            return _agent_mode_error(rpc_id, mode_id, "Mode name must contain 1 to 80 characters")
+
+        try:
+            def create(document: dict) -> dict:
+                current = {
+                    "default": str(document.get("default") or "standard").strip().lower(),
+                    "items": dict(document.get("items") or {}),
+                }
+                if mode_id in current["items"]:
+                    raise ValueError("A mode with this ID already exists")
+                if len(current["items"]) >= _AGENT_MODE_LIMIT:
+                    raise ValueError(f"A user may save at most {_AGENT_MODE_LIMIT} custom modes")
+                _, source = _mode_from_document(current, source_id)
+                created = {"name": name, "base": source["base"]}
+                for key in ("skills", "tools"):
+                    if isinstance(source.get(key), list):
+                        created[key] = list(source[key])
+                current["items"][mode_id] = created
+                return current
+
+            _update_agent_modes(user, create)
+        except ValueError as error:
+            return _agent_mode_error(rpc_id, mode_id, str(error))
+        return _rpc_ok(rpc_id, {"agentPreset": mode_id})
+
+    if method == "agentPreset.remove":
+        mode_id = str(payload.get("agentPreset") or "").strip().lower()
+        if mode_id in DSH_WIRE_AGENT_PRESETS:
+            return _agent_mode_error(rpc_id, mode_id, "Built-in modes cannot be deleted")
+        try:
+            def remove(document: dict) -> dict:
+                items = dict(document.get("items") or {})
+                if mode_id not in items:
+                    raise ValueError("Mode not found")
+                items.pop(mode_id)
+                default = str(document.get("default") or "standard").strip().lower()
+                return {
+                    "default": "standard" if default == mode_id else default,
+                    "items": items,
+                }
+
+            _update_agent_modes(user, remove)
+        except ValueError as error:
+            return _agent_mode_error(rpc_id, mode_id, str(error))
+        return _rpc_ok(rpc_id, {})
+
+    if method == "agentPreset.read":
+        mode_id = str(payload.get("agentPreset") or "").strip().lower()
+        if mode_id in DSH_WIRE_AGENT_PRESETS:
+            return None
+        try:
+            _, mode = _agent_mode(user, mode_id)
+        except ValueError:
+            return _preset_rpc_error(rpc_id, mode_id, user)
+        return _rpc_ok(
+            rpc_id,
+            {
+                "agentPreset": mode_id,
+                "trust": "user",
+                "name": str(mode.get("name") or mode_id),
+                "description": str(mode.get("description") or ""),
+                "content": json.dumps(
+                    {
+                        "base": mode["base"],
+                        "skills": mode.get("skills"),
+                        "tools": mode.get("tools"),
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                ),
+            },
+        )
+
+    if method == "agentPreset.openDocument":
+        return _agent_mode_error(
+            rpc_id,
+            payload.get("agentPreset"),
+            "Custom modes are configured with Skill before the first message",
+        )
+
+    if method == "settings.update" and payload.get("ns") == "agent-presets":
+        patch = payload.get("patch")
+        requested = patch.get("default") if isinstance(patch, dict) else None
+        try:
+            mode_id, _ = _agent_mode(user, requested)
+
+            def make_default(document: dict) -> dict:
+                return {
+                    "default": mode_id,
+                    "items": dict(document.get("items") or {}),
+                }
+
+            _update_agent_modes(user, make_default)
+        except ValueError:
+            return _preset_rpc_error(rpc_id, requested, user)
+        return _rpc_ok(
+            rpc_id,
+            {
+                "ns": "agent-presets",
+                "schema": {},
+                "value": {"default": mode_id},
+                "user": {"default": mode_id},
+                "applies": "live",
+                "secrets": [],
+                "revision": int(time.time() * 1000),
+            },
+        )
+
+    return None
+
+
+def _session_agent_mode(context: DshChatContext) -> str:
+    state = _session_value(context.session, "context_state", {})
+    if not isinstance(state, dict):
+        return ""
+    return str(state.get("agent_mode") or state.get("agent_preset") or "").strip().lower()
+
+
+def _save_agent_mode_selection(
+    user, context: DshChatContext, domain: str, selected: list[str]
+) -> None:
+    mode_id = _session_agent_mode(context)
+    if mode_id in DSH_WIRE_AGENT_PRESETS or domain not in {"skills", "tools"}:
+        return
+
+    def save(document: dict) -> dict:
+        items = dict(document.get("items") or {})
+        mode = items.get(mode_id)
+        if not isinstance(mode, dict):
+            return {"default": document.get("default", "standard"), "items": items}
+        items[mode_id] = {**mode, domain: list(dict.fromkeys(selected))}
+        return {"default": document.get("default", "standard"), "items": items}
+
+    _update_agent_modes(user, save)
+
+
+async def _apply_agent_mode_capabilities(
+    target: DshProxyTarget,
+    user,
+    context: DshChatContext,
+    mode_id: str,
+) -> None:
+    _, mode = _agent_mode(user, mode_id)
+    if mode_id in DSH_WIRE_AGENT_PRESETS:
+        return
+    for domain, method in (("skills", "skill.select"), ("tools", "tool.select")):
+        selected = mode.get(domain)
+        if not isinstance(selected, list):
+            continue
+        await _target_rpc(
+            target,
+            method,
+            {"sessionId": context.harness_session_id, domain: selected},
+            rpc_id=f"wangh-mode:{mode_id}:{domain}:{uuid.uuid4().hex}",
+        )
+
+
+def _rewrite_public_agent_preset_fields(
+    body: bytes, context: Optional[DshChatContext] = None
+) -> Optional[bytes]:
+    """Remove session preset fields outside WangH's public modes."""
 
     try:
         payload = json.loads(body.decode("utf-8"))
@@ -2189,7 +2467,7 @@ def _rewrite_public_agent_preset_fields(body: bytes) -> Optional[bytes]:
             for key, item in list(value.items()):
                 if key in {"agentPreset", "agent_preset"} and isinstance(item, str):
                     try:
-                        projected = _public_dsh_agent_preset(item)
+                        projected = _public_dsh_agent_preset(item, context)
                     except ValueError:
                         del value[key]
                         changed = True
@@ -2770,6 +3048,7 @@ def _scope_rpc_error(
 def _validate_scoped_rpc_envelope(
     context: DshChatContext,
     envelope: object,
+    user,
 ) -> Optional[Response]:
     """Reject RPCs that address a session outside the current chat surface."""
 
@@ -2787,7 +3066,10 @@ def _validate_scoped_rpc_envelope(
         return _rpc_error(
             envelope.get("rpcId"),
             code="agent-preset-read-only",
-            message="WangH exposes one Work composition; select Skills instead",
+            message=(
+                "WangH exposes fixed Chat and Work modes; select extra Skills "
+                "and Tools for the conversation"
+            ),
             details={
                 "agentPreset": str(agent_preset or ""),
                 "reason": "custom agent presets are disabled",
@@ -2924,15 +3206,16 @@ def _validate_scoped_rpc_envelope(
     if method in {"session.create", "agentPreset.select"} and "agentPreset" in payload:
         requested_preset = payload.get("agentPreset")
         try:
-            _wire_dsh_agent_preset(requested_preset)
+            _wire_dsh_agent_preset(requested_preset, user)
         except ValueError:
-            return _preset_rpc_error(envelope.get("rpcId"), requested_preset)
+            return _preset_rpc_error(envelope.get("rpcId"), requested_preset, user)
     return None
 
 
 def _normalize_scoped_rpc_envelope(
     context: DshChatContext,
     envelope: object,
+    user,
 ) -> object:
     """Pin ``session.create`` to the chat's id and project workspace.
 
@@ -2961,13 +3244,20 @@ def _normalize_scoped_rpc_envelope(
         return envelope
     normalized = dict(payload)
     if "agentPreset" in normalized:
-        normalized["agentPreset"] = _wire_dsh_agent_preset(normalized["agentPreset"])
+        normalized["agentPreset"] = _wire_dsh_agent_preset(
+            normalized["agentPreset"], user
+        )
     if method in _OPTIONAL_SESSION_ID_RPC_METHODS and "sessionId" not in normalized:
         normalized["sessionId"] = context.harness_session_id
     if method == "session.create":
         normalized["sessionId"] = context.harness_session_id
         normalized["cwd"] = context.workspace_root
         normalized.pop("workspaceId", None)
+        if "agentPreset" not in normalized:
+            mode_id = _session_agent_mode(context)
+            if not mode_id:
+                mode_id, _ = _default_agent_mode(user)
+            normalized["agentPreset"] = _wire_dsh_agent_preset(mode_id, user)
     if method in {
         "host.listDirectory",
         "host.createDirectory",
@@ -3059,7 +3349,7 @@ def _filter_scoped_json_response(
     filtered = json.dumps(payload, ensure_ascii=True, separators=(",", ":")).encode(
         "utf-8"
     )
-    rewritten = _rewrite_public_agent_preset_fields(filtered)
+    rewritten = _rewrite_public_agent_preset_fields(filtered, context)
     return rewritten if rewritten is not None else filtered
 
 
@@ -3411,6 +3701,15 @@ async def _handoff_scoped_prompt(
                 else:
                     await enqueue_agent_run(
                         getattr(request.app.state, "redis", None), run.id
+                    )
+                if was_draft:
+                    _schedule_openwebui_title_task(
+                        request,
+                        user,
+                        run=run,
+                        model_id=model_id,
+                        messages=[current_message],
+                        event_emitter=get_event_emitter(metadata, update_db=False),
                     )
         except Exception as error:
             if run is not None and created:
@@ -4743,6 +5042,7 @@ async def _proxy_http(
 ) -> Response:
     request_body = None
     normalized_envelope = None
+    requested_agent_mode: str | None = None
     target: DshProxyTarget | None = None
     if context is None and path.strip("/") == "api/session.prompt":
         # A bare DSH surface must never become an alternate execution path:
@@ -4790,7 +5090,16 @@ async def _proxy_http(
         if path.strip("/") == "api/session.prompt":
             return await _handoff_scoped_prompt(request, user, context, envelope)
         if envelope is not None:
-            rejected = _validate_scoped_rpc_envelope(context, envelope)
+            local_mode_response = _local_agent_mode_rpc(user, envelope)
+            if local_mode_response is not None:
+                return local_mode_response
+            if envelope.get("method") == "agentPreset.select":
+                raw_payload = envelope.get("payload")
+                if isinstance(raw_payload, dict):
+                    requested_agent_mode = str(
+                        raw_payload.get("agentPreset") or ""
+                    ).strip().lower()
+            rejected = _validate_scoped_rpc_envelope(context, envelope, user)
             if rejected is not None:
                 return rejected
             normalized_path = path.strip("/")
@@ -4818,7 +5127,9 @@ async def _proxy_http(
                             "model": payload.get("model"),
                         },
                     )
-            normalized_envelope = _normalize_scoped_rpc_envelope(context, envelope)
+            normalized_envelope = _normalize_scoped_rpc_envelope(
+                context, envelope, user
+            )
             if (
                 envelope.get("method")
                 in {
@@ -4921,6 +5232,12 @@ async def _proxy_http(
                         user,
                         context,
                     )
+                    mode_id = _session_agent_mode(context)
+                    if not mode_id:
+                        mode_id, _ = _default_agent_mode(user)
+                    await _apply_agent_mode_capabilities(
+                        target, user, context, mode_id
+                    )
                 except Exception as error:
                     log.warning(
                         "Could not select initial DSH model for chat %s: %s",
@@ -4933,6 +5250,9 @@ async def _proxy_http(
                         message="WanglabAI could not select the conversation model",
                         details={"model": _session_value(context.session, "model_id")},
                     )
+                rewritten = _rewrite_public_agent_preset_fields(body, context)
+                if rewritten is not None:
+                    body = rewritten
         elif path.strip("/") == "api/session.models":
             body = _project_session_model_state_response(body, request, user)
         else:
@@ -5020,7 +5340,14 @@ async def _proxy_http(
                 and isinstance(selected, str)
             ):
                 try:
-                    selected_wire = _wire_dsh_agent_preset(selected)
+                    requested_mode = requested_agent_mode or selected
+                    mode_id, mode = _agent_mode(user, requested_mode)
+                    selected_wire = normalize_dsh_agent_preset(selected)
+                    if selected_wire != mode["base"]:
+                        raise ValueError("DSH selected a different base composition")
+                    await _apply_agent_mode_capabilities(
+                        target, user, context, mode_id
+                    )
                     persisted = Agents.set_session_agent_preset(
                         session_id=str(
                             _session_value(
@@ -5029,6 +5356,7 @@ async def _proxy_http(
                         ),
                         user_id=str(_session_value(context.session, "user_id", "")),
                         agent_preset=selected_wire,
+                        agent_mode=mode_id,
                     )
                     if persisted is None:
                         return _rpc_error(
@@ -5038,7 +5366,7 @@ async def _proxy_http(
                             details={"sessionId": context.harness_session_id},
                         )
                     value = dict(value)
-                    value["agentPreset"] = _public_dsh_agent_preset(selected_wire)
+                    value["agentPreset"] = mode_id
                     result = dict(result)
                     result["value"] = value
                     envelope = dict(envelope)
@@ -5074,7 +5402,7 @@ async def _proxy_http(
     ):
         body = await upstream.read()
         upstream.release()
-        rewritten = _rewrite_agent_preset_roster(body)
+        rewritten = _rewrite_agent_preset_roster(body, user)
         headers["Cache-Control"] = "private, no-store"
         headers["Content-Type"] = content_type
         return Response(
@@ -5082,6 +5410,41 @@ async def _proxy_http(
             status_code=upstream.status,
             headers=headers,
         )
+
+    if (
+        context is not None
+        and path.strip("/") in {"api/skill.select", "api/tool.select"}
+        and content_type.split(";", 1)[0].strip().lower() == "application/json"
+    ):
+        body = await upstream.read()
+        upstream.release()
+        try:
+            decoded = json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            decoded = None
+        result = decoded.get("result") if isinstance(decoded, dict) else None
+        value = result.get("value") if isinstance(result, dict) else None
+        domain = "skills" if path.strip("/") == "api/skill.select" else "tools"
+        selected = value.get(domain) if isinstance(value, dict) else None
+        if isinstance(result, dict) and result.get("ok") is True and isinstance(selected, list):
+            try:
+                _save_agent_mode_selection(
+                    user,
+                    context,
+                    domain,
+                    [str(item) for item in selected],
+                )
+            except Exception:
+                log.exception("Could not persist custom mode %s selection", domain)
+                return _rpc_error(
+                    decoded.get("rpcId") if isinstance(decoded, dict) else None,
+                    code="internal",
+                    message="WangH could not save the custom mode configuration",
+                    details={},
+                )
+        headers["Cache-Control"] = "private, no-store"
+        headers["Content-Type"] = content_type
+        return Response(content=body, status_code=upstream.status, headers=headers)
 
     if (
         context is not None
@@ -5108,7 +5471,7 @@ async def _proxy_http(
         body = await upstream.read()
         upstream.release()
         _remember_scoped_rpc_response(path, body, context)
-        rewritten = _rewrite_public_agent_preset_fields(body)
+        rewritten = _rewrite_public_agent_preset_fields(body, context)
         headers["Cache-Control"] = "private, no-store"
         headers["Content-Type"] = content_type
         return Response(
@@ -5154,7 +5517,7 @@ async def _proxy_http(
     ):
         body = await upstream.read()
         upstream.release()
-        rewritten = _rewrite_public_agent_preset_fields(body)
+        rewritten = _rewrite_public_agent_preset_fields(body, context)
         headers["Cache-Control"] = "private, no-store"
         headers["Content-Type"] = content_type
         return Response(

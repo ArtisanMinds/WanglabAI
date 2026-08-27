@@ -1,3 +1,4 @@
+import asyncio
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -149,3 +150,61 @@ async def test_relay_provider_estimate_is_audit_only_without_new_api_id(monkeypa
 
     assert len(recorded) == 1
     assert recorded[0]["cost"]["total_price"] == 0.75
+
+
+@pytest.mark.asyncio
+async def test_pending_receipt_wakes_batch_reconciliation_after_persist(monkeypatch):
+    recorded = []
+    wakes = []
+    monkeypatch.setattr(
+        agents_router.Agents,
+        "record_usage",
+        lambda **kwargs: recorded.append(kwargs),
+    )
+    monkeypatch.setattr(
+        agents_router,
+        "_wake_pending_relay_reconcile",
+        lambda: wakes.append(True),
+    )
+
+    await agents_router._record_relay_usage(
+        run=SimpleNamespace(
+            id="run-pending",
+            model_id="model-pending",
+            protocol="openai-completions",
+        ),
+        user_id="user-pending",
+        raw_usage={"output_tokens": 3},
+        provider_response_id="response-pending",
+        request_hash="hash-pending",
+        provider_request_id="request-pending",
+        billing_base_url="https://new-api.example/v1",
+        credit_user=SimpleNamespace(id="user-pending"),
+        credit_model_id="model-pending",
+        credit_api_path="/relay",
+    )
+
+    assert len(recorded) == 1
+    assert recorded[0]["provider_usage"]["new_api_billing_pending"] is True
+    assert wakes == [True]
+
+
+@pytest.mark.asyncio
+async def test_reconciliation_wake_timer_is_deduplicated_per_event_loop(monkeypatch):
+    loop = asyncio.get_running_loop()
+    wake = asyncio.Event()
+    monkeypatch.setattr(agents_router, "_RELAY_RECONCILE_MIN_AGE_MS", 60_000)
+    agents_router._RELAY_RECONCILE_WAKE_EVENTS[loop] = wake
+    try:
+        agents_router._wake_pending_relay_reconcile()
+        timer = agents_router._RELAY_RECONCILE_WAKE_TIMERS[loop]
+        agents_router._wake_pending_relay_reconcile()
+
+        assert agents_router._RELAY_RECONCILE_WAKE_TIMERS[loop] is timer
+        assert not wake.is_set()
+    finally:
+        timer = agents_router._RELAY_RECONCILE_WAKE_TIMERS.pop(loop, None)
+        if timer is not None:
+            timer.cancel()
+        agents_router._RELAY_RECONCILE_WAKE_EVENTS.pop(loop, None)
+        agents_router._RELAY_RECONCILE_LATEST_DUE.pop(loop, None)

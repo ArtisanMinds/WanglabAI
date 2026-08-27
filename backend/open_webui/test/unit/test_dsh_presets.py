@@ -18,9 +18,9 @@ def test_wangh_does_not_define_a_preset_default():
 
 
 def test_ui_modes_map_only_to_shipped_dsh_presets():
-    assert requested_dsh_agent_preset({"agentPreset": "minimal"}, {}) == "standard"
+    assert requested_dsh_agent_preset({"agentPreset": "minimal"}, {}) == "minimal"
     assert requested_dsh_agent_preset({"agentPreset": "standard"}, {}) == "standard"
-    assert DSH_PUBLIC_AGENT_PRESETS == ("standard",)
+    assert DSH_PUBLIC_AGENT_PRESETS == ("minimal", "standard")
 
 
 def test_absent_preset_leaves_the_existing_dsh_session_authoritative():

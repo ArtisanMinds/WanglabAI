@@ -1,5 +1,6 @@
+import copy
 import time
-from typing import Optional
+from typing import Callable, Optional
 
 from sqlalchemy.orm import Session, defer
 from open_webui.internal.db import Base, JSONField, get_db, get_db_context
@@ -933,6 +934,36 @@ class UsersTable:
             db.commit()
             db.refresh(user)
             return UserModel.model_validate(user)
+
+    def update_wangh_agent_modes_by_id(
+        self,
+        id: str,
+        mutate: Callable[[dict], dict],
+        db: Optional[Session] = None,
+    ) -> Optional[dict]:
+        """Atomically mutate one user's WangH custom-mode document."""
+
+        with get_db_context(db) as db:
+            _begin_sqlite_write(db)
+            user = db.query(User).filter(User.id == id).with_for_update().first()
+            if user is None:
+                return None
+
+            settings = dict(user.settings) if isinstance(user.settings, dict) else {}
+            raw_wangh = settings.get("wangh")
+            wangh = dict(raw_wangh) if isinstance(raw_wangh, dict) else {}
+            raw_modes = wangh.get("agent_modes")
+            modes = copy.deepcopy(raw_modes) if isinstance(raw_modes, dict) else {}
+            updated = mutate(modes)
+            if not isinstance(updated, dict):
+                raise ValueError("WangH agent modes must be an object")
+
+            wangh["agent_modes"] = updated
+            settings["wangh"] = wangh
+            user.settings = settings
+            user.updated_at = int(time.time())
+            db.commit()
+            return copy.deepcopy(updated)
 
     def delete_user_by_id(self, id: str, db: Optional[Session] = None) -> bool:
         try:

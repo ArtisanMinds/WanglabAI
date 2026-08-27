@@ -67,7 +67,7 @@ function signInThroughBrowser() {
 		['wangh-candidate', expectedEmail],
 		() => {
 			cy.visit('/auth');
-			cy.window().then((win) => win.localStorage.setItem('version', '0.6.0-rc.13'));
+			cy.window().then((win) => win.localStorage.setItem('version', '0.6.0-rc.14'));
 			cy.get('#email').should('be.visible').type(expectedEmail);
 			cy.get('#password').should('be.visible').type(password, { log: false });
 			cy.get('#auth-container form button[type="submit"]').click();
@@ -165,7 +165,7 @@ function waitForGeneratedTitle(
 			return cy.wrap(chat, { log: false });
 		}
 		if (attempts <= 0) throw new Error(`Generated title did not arrive for ${chatId}`);
-		// eslint-disable-next-line cypress/no-unnecessary-waiting -- Native title generation completes independently from the main turn.
+		// eslint-disable-next-line cypress/no-unnecessary-waiting -- OpenWebUI title generation completes independently from the main turn.
 		return cy
 			.wait(750, { log: false })
 			.then(() => waitForGeneratedTitle(chatId, sourcePrompt, attempts - 1));
@@ -212,6 +212,13 @@ describe('WangH candidate product surface', () => {
 				.should('be.visible')
 				.click();
 			dshBody()
+				.find('button')
+				.filter((_, element) =>
+					/^(New workspace|新建工作区)$/i.test(element.textContent?.trim() ?? '')
+				)
+				.should('be.visible')
+				.click();
+			dshBody()
 				.find('input[aria-label]')
 				.filter((_, element) =>
 					/^(Workspace name|工作区名称)$/i.test(element.getAttribute('aria-label') ?? '')
@@ -220,7 +227,7 @@ describe('WangH candidate product surface', () => {
 			dshBody()
 				.find('button')
 				.filter((_, element) =>
-					/^(New workspace|新建工作区)$/i.test(element.textContent?.trim() ?? '')
+					/^(Create|创建)$/i.test(element.textContent?.trim() ?? '')
 				)
 				.should('not.be.disabled')
 				.click();
@@ -316,7 +323,7 @@ describe('WangH candidate product surface', () => {
 		});
 	});
 
-	it('materializes one chat on the first prompt and uses the native generated title', () => {
+	it('materializes one chat on the first prompt and uses the OpenWebUI generated title', () => {
 		signInThroughBrowser();
 		const sourcePrompt =
 			'Please inspect the candidate runtime briefly and answer with exactly one short sentence; this entire instruction must not become the conversation title.';
@@ -532,7 +539,8 @@ describe('WangH candidate product surface', () => {
 		});
 		dshBody()
 			.find('[data-tool="web_search"]', { timeout: 180000 })
-			.should('be.visible')
+			.should('have.length.greaterThan', 0)
+			.last()
 			.and('have.attr', 'data-state', 'ok');
 		dshBody()
 			.find('[data-assistant-model]', { timeout: 180000 })
@@ -572,7 +580,8 @@ describe('WangH candidate product surface', () => {
 				});
 				dshBody()
 					.find('[data-tool="web_search"]', { timeout: 180000 })
-					.should('be.visible')
+					.should('have.length.greaterThan', 0)
+					.last()
 					.and('have.attr', 'data-state', 'ok');
 				dshBody()
 					.find('[data-assistant-model]', { timeout: 180000 })

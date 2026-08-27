@@ -163,7 +163,14 @@ export interface StatsLineProps {
 }
 
 export type BillingSummary =
-  | { readonly state: 'empty' | 'pending' }
+  | { readonly state: 'empty' }
+  | {
+    readonly state: 'pending'
+    readonly active: boolean
+    readonly turnCost: string
+    readonly conversationCost: string
+    readonly currency: 'CNY'
+  }
   | {
     readonly state: 'settled'
     readonly turnCost: string
@@ -179,7 +186,7 @@ export function formatCost(raw: string): string | null {
   if (value < 0.000001) return value.toExponential(2)
   return new Intl.NumberFormat(undefined, {
     minimumFractionDigits: 2,
-    maximumFractionDigits: value < 0.01 ? 6 : 4,
+    maximumFractionDigits: 6,
   }).format(value)
 }
 
@@ -192,7 +199,7 @@ export function formatCost(raw: string): string | null {
  */
 export function billingRetryDelay(attempt: number): number {
   const retry = Math.max(0, Math.floor(Number.isFinite(attempt) ? attempt : 0))
-  return Math.min(15_000, 1_000 * 2 ** Math.min(retry, 4))
+  return Math.min(5_000, 1_000 * 2 ** Math.min(retry, 3))
 }
 
 /** Maximum number of billing fetches for one settled step window. */
@@ -200,6 +207,7 @@ export const MAX_BILLING_ATTEMPTS = 8
 
 export const StatsLine = memo(function StatsLine({ useSession, useProjection, loadBilling, t }: StatsLineProps) {
   const settledNodes = useSession(s => s.chat.legacy.nodes)
+  const running = useSession(s => s.running)
   const usage = useProjection('tokenUsage')
   // Every figure rides the durable sessionStats projection, so paging and
   // compaction cannot change any of them; an assembly without the unit falls
@@ -207,9 +215,18 @@ export const StatsLine = memo(function StatsLine({ useSession, useProjection, lo
   // while no projection value is served.
   const projected = useProjection('sessionStats')
   const stats = useMemo(() => projected ?? deriveStats(settledNodes), [projected, settledNodes])
+  const billingUsageVersion = usage === undefined
+    ? ''
+    : [
+        usage.uncachedInputTokens,
+        usage.cacheReadTokens,
+        usage.cacheWriteTokens,
+        usage.outputTokens,
+        usage.reasoningTokens,
+      ].join(':')
   const [billing, setBilling] = useState<BillingSummary | undefined>()
   useEffect(() => {
-    if (loadBilling === undefined || stats.steps === 0) {
+    if (loadBilling === undefined || (!running && stats.steps === 0)) {
       setBilling(undefined)
       return
     }
@@ -229,17 +246,28 @@ export const StatsLine = memo(function StatsLine({ useSession, useProjection, lo
         if (!abort.signal.aborted) console.error('Could not load WangH billing summary', error)
       }
     }
-    setBilling(undefined)
     void refresh()
     return () => {
       abort.abort()
       if (timer !== undefined) clearTimeout(timer)
     }
-  }, [loadBilling, stats.steps])
+  }, [billingUsageVersion, loadBilling, running, stats.steps, stats.turns])
   // Pipe-separated groups (figma stats strip); a group with no data drops out whole.
   const groups: string[] = []
   if (stats.steps > 0) {
     groups.push(t('stats.counts', { turns: stats.turns, steps: stats.steps }))
+  }
+  const turnCost = billing === undefined || billing.state === 'empty' ? null : formatCost(billing.turnCost)
+  const conversationCost = billing === undefined || billing.state === 'empty'
+    ? null
+    : formatCost(billing.conversationCost)
+  if (turnCost !== null && conversationCost !== null) {
+    groups.push(t('stats.billing', { turn: turnCost, conversation: conversationCost }))
+  }
+  if (billing?.state === 'pending') {
+    groups.push(t('stats.billingPending'))
+  }
+  if (stats.steps > 0) {
     const durations: string[] = []
     if (stats.llmMs > 0) durations.push(t('stats.llm', { duration: formatDuration(stats.llmMs) }))
     if (stats.toolMs > 0) durations.push(t('stats.toolCall', { duration: formatDuration(stats.toolMs) }))
@@ -271,15 +299,6 @@ export const StatsLine = memo(function StatsLine({ useSession, useProjection, lo
       input: formatTokens(billedInputTokens(usage)),
       output: formatTokens(usage.outputTokens),
     }))
-  }
-  if (billing?.state === 'pending') {
-    groups.push(t('stats.billingPending'))
-  } else if (billing?.state === 'settled') {
-    const turn = formatCost(billing.turnCost)
-    const conversation = formatCost(billing.conversationCost)
-    if (turn !== null && conversation !== null) {
-      groups.push(t('stats.billing', { turn, conversation }))
-    }
   }
   const line = groups.join(' | ')
   // The row elides with ellipsis when overlong; a delayed hover tooltip carries

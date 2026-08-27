@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { SnapshotStore } from '@deepseek-ai/dsh-client-runtime/client'
 import type { PropsLocale, PropsRuntime, InjectFace } from '@deepseek-ai/dsh-client-ui-slots'
 import type { WorkspaceBindingState, WorkspaceSelection } from '../contract/slots.ts'
@@ -25,6 +25,11 @@ interface AnchorPosition {
   left: number
 }
 
+const VIEWPORT_MARGIN = 12
+const ANCHOR_GAP = 6
+const POPOVER_WIDTH = 320
+const POPOVER_MAX_HEIGHT = 460
+
 /** WangH's project picker. DSH workspaces are deliberately not exposed here. */
 export function ProjectWorkspacePicker({
   open,
@@ -36,39 +41,14 @@ export function ProjectWorkspacePicker({
   t,
 }: ProjectWorkspacePickerProps) {
   const binding = useWorkspaceBinding(state => state)
+  const popoverRef = useRef<HTMLDivElement>(null)
   const [position, setPosition] = useState<AnchorPosition | null>(null)
   const [query, setQuery] = useState(draft.query)
   const [name, setName] = useState(draft.name)
   const [description, setDescription] = useState(draft.description)
+  const [createOpen, setCreateOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-
-  useEffect(() => {
-    if (!open) return
-    const update = (): void => {
-      const rect = anchorRef?.current?.getBoundingClientRect()
-      if (rect === undefined) return
-      const width = Math.min(320, Math.max(260, window.innerWidth - 24))
-      setPosition({
-        top: Math.min(window.innerHeight - 16, rect.bottom + 6),
-        left: Math.max(12, Math.min(rect.left, window.innerWidth - width - 12)),
-      })
-    }
-    update()
-    window.addEventListener('resize', update)
-    window.addEventListener('scroll', update, true)
-    return () => {
-      window.removeEventListener('resize', update)
-      window.removeEventListener('scroll', update, true)
-    }
-  }, [anchorRef, open])
-
-  useEffect(() => {
-    if (open) return
-    draft.query = ''
-    setQuery('')
-    setError(null)
-  }, [draft, open])
 
   const projects = useMemo(() => {
     const needle = query.trim().toLocaleLowerCase()
@@ -78,7 +58,63 @@ export function ProjectWorkspacePicker({
       || (project.description ?? '').toLocaleLowerCase().includes(needle))
   }, [binding?.projects, query])
 
-  if (!open || binding === null || position === null) return null
+  useLayoutEffect(() => {
+    if (!open) return
+    const update = (): void => {
+      const rect = anchorRef?.current?.getBoundingClientRect()
+      if (rect === undefined) return
+      const width = popoverRef.current?.offsetWidth
+        || Math.min(POPOVER_WIDTH, Math.max(0, window.innerWidth - VIEWPORT_MARGIN * 2))
+      const height = popoverRef.current?.offsetHeight
+        || Math.min(POPOVER_MAX_HEIGHT, Math.max(0, window.innerHeight - VIEWPORT_MARGIN * 2))
+      const roomBelow = window.innerHeight - VIEWPORT_MARGIN - rect.bottom - ANCHOR_GAP
+      const roomAbove = rect.top - VIEWPORT_MARGIN - ANCHOR_GAP
+      const top = roomBelow < height && roomAbove > roomBelow
+        ? rect.top - ANCHOR_GAP - height
+        : rect.bottom + ANCHOR_GAP
+      setPosition({
+        top: Math.max(VIEWPORT_MARGIN, Math.min(top, window.innerHeight - height - VIEWPORT_MARGIN)),
+        left: Math.max(VIEWPORT_MARGIN, Math.min(rect.left, window.innerWidth - width - VIEWPORT_MARGIN)),
+      })
+    }
+    update()
+    window.addEventListener('resize', update)
+    window.addEventListener('scroll', update, true)
+    return () => {
+      window.removeEventListener('resize', update)
+      window.removeEventListener('scroll', update, true)
+    }
+  }, [anchorRef, binding?.locked, createOpen, error, open, projects.length])
+
+  useEffect(() => {
+    if (!open) return
+    const closeOutside = (event: PointerEvent): void => {
+      if (!(event.target instanceof Node)) return
+      if (popoverRef.current?.contains(event.target) === true) return
+      if (anchorRef?.current?.contains(event.target) === true) return
+      onClose()
+    }
+    const closeOnEscape = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') onClose()
+    }
+    document.addEventListener('pointerdown', closeOutside)
+    document.addEventListener('keydown', closeOnEscape)
+    return () => {
+      document.removeEventListener('pointerdown', closeOutside)
+      document.removeEventListener('keydown', closeOnEscape)
+    }
+  }, [anchorRef, onClose, open])
+
+  useEffect(() => {
+    if (open) return
+    draft.query = ''
+    setQuery('')
+    setCreateOpen(false)
+    setPosition(null)
+    setError(null)
+  }, [draft, open])
+
+  if (!open || binding === null) return null
 
   const select = async (selection: WorkspaceSelection): Promise<void> => {
     if (busy || binding.locked) return
@@ -102,10 +138,13 @@ export function ProjectWorkspacePicker({
 
   return (
     <div
+      ref={popoverRef}
       className={css.popover}
       role="dialog"
       aria-label={t('workspace.select')}
-      style={{ top: position.top, left: position.left }}
+      style={position === null
+        ? { top: 0, left: 0, visibility: 'hidden' }
+        : { top: position.top, left: position.left }}
       onMouseDown={(event) => { event.stopPropagation() }}
     >
       <input
@@ -119,58 +158,74 @@ export function ProjectWorkspacePicker({
         }}
         autoFocus
       />
-      <button
-        type="button"
-        className={`${css.option} ${binding.projectId === null ? css.selected : ''}`}
-        disabled={busy || binding.locked}
-        onClick={() => { void select(null) }}
-      >
-        <strong>{t('workspace.conversationScope')}</strong>
-        <small>{t('workspace.generalDescription')}</small>
-      </button>
-      {projects.map(project => (
+      <div className={css.options}>
         <button
           type="button"
-          key={project.id}
-          className={`${css.option} ${binding.projectId === project.id ? css.selected : ''}`}
+          className={`${css.option} ${binding.projectId === null ? css.selected : ''}`}
           disabled={busy || binding.locked}
-          onClick={() => { void select(project.id) }}
+          onClick={() => { void select(null) }}
         >
-          <strong>{project.name}</strong>
-          {project.description && <small>{project.description}</small>}
+          <strong>{t('workspace.conversationScope')}</strong>
+          <small>{t('workspace.generalDescription')}</small>
         </button>
-      ))}
-      <div className={css.create}>
-        <input
-          className={css.input}
-          value={name}
-          placeholder={t('workspace.newName')}
-          aria-label={t('workspace.newName')}
-          onChange={(event) => {
-            draft.name = event.currentTarget.value
-            setName(draft.name)
-          }}
-        />
-        <input
-          className={css.input}
-          value={description}
-          placeholder={t('workspace.newDescription')}
-          aria-label={t('workspace.newDescription')}
-          onChange={(event) => {
-            draft.description = event.currentTarget.value
-            setDescription(draft.description)
-          }}
-        />
+        {projects.map(project => (
+          <button
+            type="button"
+            key={project.id}
+            className={`${css.option} ${binding.projectId === project.id ? css.selected : ''}`}
+            disabled={busy || binding.locked}
+            onClick={() => { void select(project.id) }}
+          >
+            <strong>{project.name}</strong>
+            {project.description && <small>{project.description}</small>}
+          </button>
+        ))}
+      </div>
+      <div className={css.createSection}>
         <button
           type="button"
-          className={css.createButton}
-          disabled={busy || binding.locked || name.trim() === ''}
-          onClick={() => {
-            void select({ create: { name: name.trim(), ...(description.trim() ? { description: description.trim() } : {}) } })
-          }}
+          className={css.createToggle}
+          aria-expanded={createOpen}
+          disabled={busy || binding.locked}
+          onClick={() => { setCreateOpen(value => !value) }}
         >
-          {busy ? t('workspace.creating') : t('workspace.new')}
+          {t('workspace.new')}
         </button>
+        {createOpen && (
+          <div className={css.create}>
+            <input
+              className={css.input}
+              value={name}
+              placeholder={t('workspace.newName')}
+              aria-label={t('workspace.newName')}
+              onChange={(event) => {
+                draft.name = event.currentTarget.value
+                setName(draft.name)
+              }}
+              autoFocus
+            />
+            <input
+              className={css.input}
+              value={description}
+              placeholder={t('workspace.newDescription')}
+              aria-label={t('workspace.newDescription')}
+              onChange={(event) => {
+                draft.description = event.currentTarget.value
+                setDescription(draft.description)
+              }}
+            />
+            <button
+              type="button"
+              className={css.createButton}
+              disabled={busy || binding.locked || name.trim() === ''}
+              onClick={() => {
+                void select({ create: { name: name.trim(), ...(description.trim() ? { description: description.trim() } : {}) } })
+              }}
+            >
+              {busy ? t('workspace.creating') : t('workspace.create')}
+            </button>
+          </div>
+        )}
       </div>
       {binding.locked && <div className={css.notice}>{t('workspace.fixedAfterStart')}</div>}
       {error && <div className={css.error} role="alert">{error}</div>}

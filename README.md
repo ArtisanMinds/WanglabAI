@@ -1,9 +1,9 @@
 # WanglabAI
 
-WanglabAI `0.6.0-rc.13` 是一个以 OpenWebUI 为控制面、DSH 为原生 Agent
+WanglabAI `0.6.0-rc.14` 是一个以 OpenWebUI 为控制面、DSH 为原生 Agent
 界面与会话运行时、Terminals/OpenTerminal 为隔离执行边界的多租户 Harness。
 
-当前 RC.13 预览发布在 [http://127.0.0.1:9900](http://127.0.0.1:9900)，冻结的
+当前 RC.14 预览发布在 [http://127.0.0.1:9900](http://127.0.0.1:9900)，冻结的
 RC.12 继续保留在 [http://127.0.0.1:9892](http://127.0.0.1:9892)。两个版本使用
 独立的容器、网络、队列前缀、Terminal namespace、数据根目录和数据卷；生产
 `3001` 仍运行 `0.5.10`，预览发布流程不会修改 RC.12 或生产资产。
@@ -11,9 +11,9 @@ RC.12 继续保留在 [http://127.0.0.1:9892](http://127.0.0.1:9892)。两个版
 ## 产品主路径
 
 - OpenWebUI 保留登录、用户/组权限、管理员模型管理、左侧对话与文件夹、附件、
-  订阅/余额及兼容 API。
-- DSH 原生界面负责 Chat、Trajectory、模型选择、reasoning effort、标题、
-  右侧 Files 工具区、底部多标签 Terminal Dock、工具循环和会话恢复。
+  标题生成、订阅/余额及兼容 API。
+- DSH 原生界面负责 Chat、Trajectory、模型选择、reasoning effort、右侧 Files
+  工具区、底部多标签 Terminal Dock、工具循环和会话恢复。
 - WangH 控制面负责模型可见性投影、Chat/DSH Session 绑定、Run 准入、项目绑定、
   cwd 派生、搜索中继、计费和多租户校验。
 - Terminals 为正在使用执行能力的用户懒创建一个隔离 executor；executor 不运行
@@ -42,11 +42,19 @@ Interpreter、浏览器直连 Terminal/Tool Server 管理入口已经移除或�
 原生模型管理、对话文件夹、附件与兼容聊天/生图接口仍是产品依赖，不属于待删除
 遗留。
 
-WangH 只公开 `Minimal` 与 `Work` 两种工作模式；`Work` 沿用内部兼容 id
-`standard`，但不再向用户暴露 Standard、Creator、Cordis 或 DSH composition。
-`Minimal` 仍保留文件、Shell、联网检索和按需 Skills；`Work` 提供完整的编码、文件、
-Shell、检索、计划与工作流。管理员管理的模型是用户模型目录的唯一来源，模型协议、
-头像、标签和访问权限不由 DSH 数据库自行扩充。
+WangH 公开 `Chat` 与 `Work` 两个内置模式；它们继续沿用 DSH 兼容 id `minimal` 与
+`standard`，但界面不暴露这些内部名称、Cordis composition 或旧 Creator 术语。
+`Chat` 是原 Minimal 的基础能力组合，内置直接对话、搜索、网页抓取、文件与代码操作、
+持久 Shell、按需 Skill 和上下文压缩，不启用计划、目标、后台任务、委派或工作流。
+`Work` 面向更通用的复杂工作，提供编码、文件、Shell、检索与 Skill，并加入完整的
+计划、目标、任务、委派与工作流技能包。
+`Custom` 不是 Skill，而是用户以 Chat 或 Work 为基础命名并保存的个人模式；它持久化
+该用户选择的 Skill 与 Tool 组合。管理员管理的模型是用户模型目录的唯一来源，模型
+协议、头像、标签和访问权限不由 DSH 数据库自行扩充。
+
+模式只在对话开始前决定 Harness 能力组合；切换模型只更新该会话的模型路由与
+reasoning effort，不重挂 DSH 界面，也不重新组装工具图。reasoning effort 初次使用
+模型声明的 `defaultEffort`，随后按用户与精确模型记忆上一次选择。
 
 DSH 模型路由使用官方 `llm-pi-ai` profile：provider 声明
 `catalogProvider`、`api`、`baseURL`、`apiKeyEnv`，每个模型声明 `id` 与可选的

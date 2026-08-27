@@ -363,12 +363,8 @@ async def test_native_provider_setup_uses_exact_user_effort_without_catalog_rpc(
 
 
 @pytest.mark.asyncio
-async def test_failed_native_turn_schedules_openwebui_title_only_after_admission(
-    monkeypatch,
-):
-    scheduled = []
+async def test_native_execution_does_not_schedule_openwebui_title(monkeypatch):
     executor_options = []
-    prompt_admitted = False
 
     class Client:
         async def __aenter__(self):
@@ -380,7 +376,6 @@ async def test_failed_native_turn_schedules_openwebui_title_only_after_admission
     class Executor:
         def __init__(self, **kwargs):
             executor_options.append(kwargs)
-            self.prompt_admitted = prompt_admitted
 
         async def execute(self, _relay_token):
             raise harness_runtime.HarnessRuntimeError("provider unavailable")
@@ -408,12 +403,6 @@ async def test_failed_native_turn_schedules_openwebui_title_only_after_admission
     monkeypatch.setattr(
         harness_runtime, "get_event_emitter", lambda *_args, **_kwargs: None
     )
-    monkeypatch.setattr(
-        harness_runtime,
-        "_schedule_openwebui_title_task",
-        lambda *_args, **kwargs: scheduled.append(kwargs),
-    )
-
     with pytest.raises(
         harness_runtime.HarnessRuntimeError, match="provider unavailable"
     ):
@@ -430,32 +419,7 @@ async def test_failed_native_turn_schedules_openwebui_title_only_after_admission
             metadata={"dsh_native": True},
         )
 
-    assert scheduled == []
     assert executor_options[0]["defer_relay_cleanup"] is False
-
-    prompt_admitted = True
-    with pytest.raises(
-        harness_runtime.HarnessRuntimeError, match="provider unavailable"
-    ):
-        await harness_runtime.execute_harness_run(
-            request=request,
-            run=run,
-            user=SimpleNamespace(id="user-a"),
-            model={"id": "grok"},
-            payload={
-                "form_data": {
-                    "messages": [{"role": "user", "content": "搜索今日的马斯克新闻"}]
-                }
-            },
-            metadata={"dsh_native": True},
-        )
-
-    assert len(scheduled) == 1
-    assert scheduled[0]["model_id"] == "grok"
-    assert scheduled[0]["messages"] == [
-        {"role": "user", "content": "搜索今日的马斯克新闻"}
-    ]
-    assert executor_options[1]["defer_relay_cleanup"] is False
 
 
 @pytest.mark.asyncio
@@ -554,8 +518,7 @@ async def test_openwebui_title_task_deduplicates_only_while_active(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_successful_native_turn_schedules_openwebui_title(monkeypatch):
-    scheduled = []
+async def test_successful_native_turn_does_not_schedule_openwebui_title(monkeypatch):
     executor_options = []
 
     class Client:
@@ -595,12 +558,6 @@ async def test_successful_native_turn_schedules_openwebui_title(monkeypatch):
     monkeypatch.setattr(
         harness_runtime, "get_event_emitter", lambda *_args, **_kwargs: None
     )
-    monkeypatch.setattr(
-        harness_runtime,
-        "_schedule_openwebui_title_task",
-        lambda *_args, **kwargs: scheduled.append(kwargs),
-    )
-
     result = await harness_runtime.execute_harness_run(
         request=request,
         run=run,
@@ -612,8 +569,6 @@ async def test_successful_native_turn_schedules_openwebui_title(monkeypatch):
 
     assert result == {"status": True}
     assert executor_options[0]["defer_relay_cleanup"] is False
-    assert len(scheduled) == 1
-    assert scheduled[0]["model_id"] == "grok"
 
     result = await harness_runtime.execute_harness_run(
         request=request,
@@ -626,4 +581,3 @@ async def test_successful_native_turn_schedules_openwebui_title(monkeypatch):
 
     assert result == {"status": True}
     assert executor_options[1]["defer_relay_cleanup"] is False
-    assert len(scheduled) == 1
