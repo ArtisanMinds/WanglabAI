@@ -393,10 +393,8 @@
         thresholds: [3, 5, 8]
         argumentsPreviewChars: 500
 
-    # Every mode exposes one stable web_search tool. Exa is the explicit neutral
-    # provider; the separate DeepSeek provider can claim only an exact DeepSeek
-    # route when its dedicated search credential is available. Fetch stays
-    # disabled because its local provider still defers complete SSRF protection.
+    # Every mode exposes the same provider-neutral web tools. Deployments select
+    # concrete search and fetch providers without changing the model-facing API.
     - id: web
       name: '@deepseek-ai/dsh-web'
       config:
@@ -413,7 +411,9 @@
     - id: tool-web
       name: '@deepseek-ai/dsh-tool-web'
       config:
-        fetch: false
+        fetch: true
+        searchMaxQueries: 4
+        fetchTimeoutMs: 60000
         searchTimeoutMs: 60000
 
     # ── rows every mode mounts, whose values each overlay may state ──────────────

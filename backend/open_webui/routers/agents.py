@@ -4,7 +4,7 @@ import json
 import logging
 import os
 import time
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from numbers import Number
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -47,15 +47,15 @@ from open_webui.utils.auth import decode_token, get_verified_user
 from open_webui.utils.harness_runtime import (
     canonical_usage_key,
     harness_provider_name,
-    hosted_search_family_for_model,
     respond_harness_interaction,
 )
 from open_webui.utils.new_api_billing import (
     NEW_API_BILLING_PENDING,
     NEW_API_REQUEST_ID_HEADER,
-    new_api_endpoint_identity,
     lookup_new_api_billing_batch,
     merge_new_api_billing_record,
+    new_api_endpoint_identity,
+    new_api_quota_cost,
     resolve_new_api_usage,
 )
 from open_webui.utils.models import check_model_access, get_all_models
@@ -66,7 +66,7 @@ from open_webui.utils.provider_models import (
     resolve_connection_model,
 )
 from open_webui.utils.credit.utils import ensure_nonnegative_credit
-from open_webui.utils.response import USAGE_COST_KEYS, normalize_usage
+from open_webui.utils.response import normalize_usage
 from open_webui.routers.anthropic import (
     _build_anthropic_headers,
     _normalize_anthropic_api_base,
@@ -132,6 +132,8 @@ async def close_relay_http_sessions() -> None:
 
 
 _RELAY_GRACE_MS = 4 * 60 * 60 * 1000
+
+
 def _env_nonnegative_float(name: str, default: float) -> float:
     try:
         value = float(os.environ.get(name, str(default)))
@@ -149,8 +151,8 @@ def _env_nonnegative_int(name: str, default: int) -> int:
 
 
 _RELAY_RECONCILE_INTERVAL_SECONDS = max(
-    5.0,
-    _env_nonnegative_float("WANGLAB_NEW_API_BILLING_RECONCILE_INTERVAL", 5.0),
+    65.0,
+    _env_nonnegative_float("WANGLAB_NEW_API_BILLING_RECONCILE_INTERVAL", 65.0),
 )
 _RELAY_RECONCILE_BATCH_SIZE = min(
     1000,
@@ -161,13 +163,10 @@ _RELAY_RECONCILE_MIN_AGE_MS = _env_nonnegative_int(
 )
 _RELAY_RECONCILE_LOCK = asyncio.Lock()
 _RELAY_RECONCILE_WAKE_EVENTS: dict[asyncio.AbstractEventLoop, asyncio.Event] = {}
-_RELAY_RECONCILE_WAKE_TIMERS: dict[
-    asyncio.AbstractEventLoop, asyncio.TimerHandle
-] = {}
+_RELAY_RECONCILE_WAKE_TIMERS: dict[asyncio.AbstractEventLoop, asyncio.TimerHandle] = {}
 _RELAY_RECONCILE_LATEST_DUE: dict[asyncio.AbstractEventLoop, float] = {}
-# Kept as an injection point for deployments/tests that provide a custom
-# resolver.  The normal path below uses the batch API and never performs one
-# token-log request per receipt.
+# Kept as an injection point for tests. The normal path shares one HTTP session
+# across official token-log snapshots in a durable reconciliation batch.
 _DEFAULT_RESOLVE_NEW_API_USAGE = resolve_new_api_usage
 _HOP_BY_HOP_HEADERS = {
     "connection",
@@ -411,9 +410,7 @@ def _relay_metadata(run, run_metadata: dict, user_id: str) -> dict:
 def _relay_claims(request: Request) -> dict:
     token = getattr(getattr(request.state, "token", None), "credentials", "")
     claims = decode_token(token) if token and not token.startswith("sk-") else None
-    if not isinstance(claims, dict) or not (
-        claims.get("harness_relay") is True or claims.get("harness_search") is True
-    ):
+    if not isinstance(claims, dict) or claims.get("harness_relay") is not True:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Harness relay identity is required",
@@ -770,102 +767,6 @@ async def _resolve_native_relay_connection(
     )
 
 
-def _relay_model_matches_search_id(
-    requested_model: str, model_id: str, model: dict
-) -> tuple[int, int] | None:
-    """Return a match rank for one authorized model-page row.
-
-    Rank 0 is an exact administrator id, rank 1 is the provider/catalog id,
-    and rank 2 is a configured display alias. The second tuple member makes
-    the case-insensitive fallback deterministic without changing the primary
-    precedence.
-    """
-
-    target = str(requested_model or "").strip()
-    if not target:
-        return None
-    identities = _relay_model_identity_values(model_id, model)
-    exact_target = target
-    folded_target = target.casefold()
-    ranked = (
-        (0, identities["administrator"]),
-        (1, identities["catalog"]),
-        (2, identities["aliases"]),
-    )
-    for rank, bucket in ranked:
-        if exact_target in bucket:
-            return rank, 0
-    for rank, bucket in ranked:
-        if folded_target in {value.casefold() for value in bucket}:
-            return rank, 1
-    return None
-
-
-async def _resolve_search_relay_model(
-    request: Request, user, requested_model: str
-) -> tuple[str, dict]:
-    """Resolve the configured search id through the authorized DSH catalog.
-
-    Search is a server-owned capability, so it must never fall back to the
-    raw ``OPENAI_MODELS`` discovery map. The DSH catalog applies OpenWebUI's
-    access checks, enabled-connection checks, and protocol validation first.
-    One refresh is allowed to recover a stale model cache after an administrator
-    renames a display alias.
-    """
-
-    try:
-        # Import lazily to keep the relay router independent during application
-        # startup. ``dsh_web`` owns the canonical administrator model filter.
-        from open_webui.routers.dsh_web import _authorized_model_catalog
-    except ImportError as error:  # pragma: no cover - packaging failure
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Harness search model catalog is unavailable",
-        ) from error
-
-    for attempt in range(2):
-        if not getattr(request.app.state, "MODELS", None):
-            await get_all_models(request, user=user)
-        catalog = _authorized_model_catalog(request, user)
-        matches: list[tuple[tuple[int, int], str, dict]] = []
-        for model_id, model in catalog.items():
-            if not isinstance(model, dict):
-                continue
-            match = _relay_model_matches_search_id(requested_model, model_id, model)
-            if match is not None:
-                matches.append((match, str(model_id), model))
-        if matches:
-            matches.sort(key=lambda item: (item[0], item[1].casefold()))
-            _, model_id, model = matches[0]
-            try:
-                search_protocol = protocol_for_model(model)
-            except UnsupportedModelProtocol as error:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Harness search model has an unsupported native protocol",
-                ) from error
-            if search_protocol not in {
-                "anthropic-messages",
-                "openai-responses",
-                "google-generative-ai",
-            }:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=(
-                        "Harness search model must use Anthropic Messages, "
-                        "OpenAI Responses, or Gemini"
-                    ),
-                )
-            return model_id, model
-        if attempt == 0:
-            await get_all_models(request, refresh=True, user=user)
-
-    raise HTTPException(
-        status_code=status.HTTP_404_NOT_FOUND,
-        detail="Harness configured search model is not an authorized OpenWebUI model",
-    )
-
-
 async def _resolve_authorized_relay_model(
     request: Request, user, model_id: str
 ) -> tuple[str, dict]:
@@ -915,47 +816,15 @@ async def _relay_run_and_model(
     *,
     requested_model: Any,
     run_header: str | None,
-    allow_search_model: bool = False,
-    search_run_id: str | None = None,
 ):
     claims = _relay_claims(request)
-    claimed_search_model = str(claims.get("search_model_id") or "").strip()
-    claimed_search_protocol = str(claims.get("search_protocol") or "").strip()
-    claimed_search_family = str(claims.get("search_family") or "").strip()
-    search_model_requested = bool(
-        allow_search_model
-        and claimed_search_model
-        and requested_model == claimed_search_model
-    )
-    if search_model_requested:
-        token_run_id = str(claims.get("agent_run_id") or "")
-        if (
-            claims.get("harness_search") is not True
-            or claimed_search_protocol
-            not in {
-                "anthropic-messages",
-                "openai-responses",
-                "google-generative-ai",
-            }
-            or not claimed_search_family
-            or run_header
-            or not token_run_id
-            or (search_run_id is not None and search_run_id != token_run_id)
-        ):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Harness search identity does not match",
-            )
-        run_id = token_run_id
-        run = Agents.get_run(run_id, user_id=user.id)
-    else:
-        run_id = str(claims.get("agent_run_id") or "")
-        if claims.get("harness_relay") is not True or run_header != run_id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Harness relay run identity does not match",
-            )
-        run = Agents.get_run(run_id, user_id=user.id)
+    run_id = str(claims.get("agent_run_id") or "")
+    if run_header != run_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Harness relay run identity does not match",
+        )
+    run = Agents.get_run(run_id, user_id=user.id)
     if run is None or not relay_run_eligible(run):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -973,8 +842,8 @@ async def _relay_run_and_model(
         },
     )
     run = _normalize_relay_run_protocol(run)
-    relay_model_id = claimed_search_model if search_model_requested else run.model_id
-    if not search_model_requested and requested_model != relay_model_id:
+    relay_model_id = run.model_id
+    if requested_model != relay_model_id:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Harness relay model does not match the Agent run",
@@ -987,34 +856,9 @@ async def _relay_run_and_model(
             status_code=status.HTTP_409_CONFLICT,
             detail="Direct Connections are not supported by Wanglab Harness",
         )
-    if search_model_requested:
-        if claims.get("search_uses_run_model") is True:
-            if claimed_search_model != str(
-                run.model_id
-            ) or claimed_search_protocol != _relay_protocol(run):
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="Harness search route does not match the Agent run",
-                )
-            relay_model_id, model = await _resolve_authorized_relay_model(
-                request, user, claimed_search_model
-            )
-        else:
-            relay_model_id, model = await _resolve_search_relay_model(
-                request, user, claimed_search_model
-            )
-    else:
-        relay_model_id, model = await _resolve_authorized_relay_model(
-            request, user, str(relay_model_id)
-        )
-    if search_model_requested and (
-        hosted_search_family_for_model(model, claimed_search_protocol)
-        != claimed_search_family
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Harness search family does not match the authorized model",
-        )
+    relay_model_id, model = await _resolve_authorized_relay_model(
+        request, user, str(relay_model_id)
+    )
     if not BYPASS_MODEL_ACCESS_CONTROL and (
         user.role != "admin" or not BYPASS_ADMIN_ACCESS_CONTROL
     ):
@@ -1038,48 +882,8 @@ async def _relay_run_and_model(
     return run, model, False
 
 
-def _relay_cost(usage: dict) -> dict:
-    pending = bool(usage.get(NEW_API_BILLING_PENDING))
-    # A New API request id makes the remote consume log authoritative. Until
-    # that exact consume row is joined, discard every monetary value from the
-    # provider response, including a provider-side estimate. Reconciliation
-    # adds the quota-derived amount back from ``/api/log/token``.
-    pending_local = pending
-    cost = {
-        key: value
-        for key, value in usage.items()
-        if key in USAGE_COST_KEYS
-        and isinstance(value, Number)
-        and not isinstance(value, bool)
-        and not pending_local
-    }
-    if isinstance(usage.get("cost_detail"), dict):
-        cost["cost_detail"] = usage["cost_detail"]
-    for key in (
-        "new_api_quota",
-        "new_api_quota_per_unit",
-        "new_api_request_id",
-        "new_api_billing_source",
-        "new_api_other",
-        "new_api_billing_pending",
-    ):
-        if key in usage:
-            cost[key] = usage[key]
-    return cost
-
-
 def _relay_total_price(cost: dict) -> Decimal | None:
-    for key in ("total_price", "total_cost", "cost"):
-        value = cost.get(key)
-        if value is None or isinstance(value, bool):
-            continue
-        try:
-            amount = Decimal(str(value))
-        except (InvalidOperation, TypeError, ValueError):
-            continue
-        if amount.is_finite() and amount >= 0:
-            return amount
-    return None
+    return new_api_quota_cost(cost.get("new_api_quota"))
 
 
 def _is_authoritative_new_api_cost(cost: dict) -> bool:
@@ -1147,11 +951,7 @@ def _settle_relay_credit(
                     **cost,
                     "total_price": float(total_price),
                     **({"request_purpose": request_purpose} if request_purpose else {}),
-                    "price_source": (
-                        "new_api"
-                        if cost.get("new_api_billing_source") == "new_api"
-                        else "upstream"
-                    ),
+                    "price_source": "new_api",
                 },
                 desc="updated by Wanglab Harness relay",
             ),
@@ -1305,9 +1105,8 @@ async def reconcile_pending_relay_billing_once(
             limit=batch_size,
             before_ms=before_ms,
         )
-        # Resolve endpoint/key first, then fetch one token-log page per
-        # endpoint group.  API keys are held only in memory and never enter a
-        # receipt or log message.
+        # Resolve endpoint/key first. API keys remain in memory and never enter
+        # a receipt or log message.
         groups: dict[tuple[str, str], list[tuple[Any, Any, dict, dict, str]]] = {}
         for usage_row, run in rows:
             provider_usage = (
@@ -1344,9 +1143,8 @@ async def reconcile_pending_relay_billing_once(
 
         settled = 0
         for (configured_url, api_key), group in groups.items():
-            # A custom resolver remains supported as an explicit dependency
-            # injection hook.  The built-in resolver uses one batch fetch for
-            # the whole group.
+            # Tests may inject a resolver. The built-in path uses the exact,
+            # token-scoped New API receipt endpoint.
             resolved: dict[str, tuple[dict, Any]] = {}
             if resolve_new_api_usage is not _DEFAULT_RESOLVE_NEW_API_USAGE:
                 for usage_row, run, provider_usage, stored_cost, request_id in group:
@@ -1556,11 +1354,11 @@ async def _record_relay_usage(
         provider_usage["new_api_billing_source"] = "new_api"
         provider_usage[NEW_API_BILLING_PENDING] = True
         normalized = normalize_usage(provider_usage)
-        cost = _relay_cost(provider_usage)
+        cost = {}
         billing_pending = True
     else:
         normalized = normalize_usage(provider_usage)
-        cost = _relay_cost(provider_usage)
+        cost = {}
     if not normalized and not cost:
         return
     if not provider_response_id and not provider_request_id and not cost:
@@ -1979,7 +1777,6 @@ async def harness_gemini_native_relay(
     form_data: dict,
     x_wanglab_agent_run_id: str | None = Header(default=None),
     user=Depends(get_verified_user),
-    search_run_id: str | None = None,
 ):
     """Proxy DSH's native Gemini contents/parts request byte-for-byte.
 
@@ -2005,22 +1802,8 @@ async def harness_gemini_native_relay(
         user,
         requested_model=requested_model,
         run_header=x_wanglab_agent_run_id,
-        allow_search_model=search_run_id is not None,
-        search_run_id=search_run_id,
     )
-    search_model_requested = search_run_id is not None
-    if search_model_requested:
-        try:
-            search_protocol = protocol_for_model(model)
-        except UnsupportedModelProtocol as error:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Harness search model must use Gemini",
-            ) from error
-        protocol_matches = search_protocol == "google-generative-ai"
-    else:
-        protocol_matches = _relay_protocol(run) == "google-generative-ai"
-    if not protocol_matches:
+    if _relay_protocol(run) != "google-generative-ai":
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Harness relay protocol does not match Gemini native API",
@@ -2123,29 +1906,6 @@ async def harness_gemini_native_relay(
             upstream.close()
 
 
-@router.post(
-    "/relay/runs/{search_run_id}/v1beta/models/{model_path:path}",
-    include_in_schema=False,
-)
-async def harness_search_gemini_native_relay(
-    search_run_id: str,
-    model_path: str,
-    request: Request,
-    form_data: dict,
-    user=Depends(get_verified_user),
-):
-    """Run one Gemini googleSearch request under the signed exact-run route."""
-
-    return await harness_gemini_native_relay(
-        model_path=model_path,
-        request=request,
-        form_data=form_data,
-        x_wanglab_agent_run_id=None,
-        user=user,
-        search_run_id=search_run_id,
-    )
-
-
 async def _anthropic_upstream(
     request: Request, model_id: str, *, model: dict | None = None
 ) -> tuple[str, str, dict, str]:
@@ -2167,35 +1927,16 @@ async def harness_anthropic_messages_relay(
     form_data: dict,
     x_wanglab_agent_run_id: str | None = Header(default=None),
     user=Depends(get_verified_user),
-    search_run_id: str | None = None,
 ):
     request_purpose = _relay_request_purpose(request)
     requested_model = form_data.get("model")
-    search_model_requested = bool(
-        search_run_id is not None or not x_wanglab_agent_run_id
-    )
     run, model, direct = await _relay_run_and_model(
         request,
         user,
         requested_model=requested_model,
         run_header=x_wanglab_agent_run_id,
-        allow_search_model=search_model_requested,
-        search_run_id=search_run_id,
     )
-    if search_model_requested:
-        try:
-            search_protocol = protocol_for_model(model)
-        except UnsupportedModelProtocol as error:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Harness search model must use Anthropic Messages",
-            ) from error
-        if search_protocol != "anthropic-messages":
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Harness search model must use Anthropic Messages",
-            )
-    elif _relay_protocol(run) != "anthropic-messages":
+    if _relay_protocol(run) != "anthropic-messages":
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Harness relay protocol does not match Anthropic Messages",
@@ -2320,23 +2061,6 @@ async def harness_anthropic_messages_relay(
                 upstream.close()
 
 
-@router.post("/relay/runs/{search_run_id}/messages", include_in_schema=False)
-async def harness_search_messages_relay(
-    search_run_id: str,
-    request: Request,
-    form_data: dict,
-    x_wanglab_agent_run_id: str | None = Header(default=None),
-    user=Depends(get_verified_user),
-):
-    return await harness_anthropic_messages_relay(
-        request=request,
-        form_data=form_data,
-        x_wanglab_agent_run_id=x_wanglab_agent_run_id,
-        user=user,
-        search_run_id=search_run_id,
-    )
-
-
 async def _responses_upstream(
     request: Request, run, *, model: dict | None = None
 ) -> tuple[str, str, dict, str]:
@@ -2392,23 +2116,16 @@ async def _harness_openai_responses_relay(
     form_data: dict,
     x_wanglab_agent_run_id: str | None,
     user,
-    *,
-    search_run_id: str | None = None,
 ):
     request_purpose = _relay_request_purpose(request)
     requested_model = form_data.get("model")
-    search_model_requested = bool(
-        search_run_id is not None or not x_wanglab_agent_run_id
-    )
     run, model, direct = await _relay_run_and_model(
         request,
         user,
         requested_model=requested_model,
         run_header=x_wanglab_agent_run_id,
-        allow_search_model=search_model_requested,
-        search_run_id=search_run_id,
     )
-    if not search_model_requested and _relay_protocol(run) != "openai-responses":
+    if _relay_protocol(run) != "openai-responses":
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Harness relay protocol does not match OpenAI Responses",
@@ -2419,40 +2136,11 @@ async def _harness_openai_responses_relay(
             detail="Server-side Responses relay is unavailable for a browser-only connection",
         )
 
-    if search_model_requested:
-        relay_model_id = str(model.get("id") or requested_model or "")
-        try:
-            search_protocol = protocol_for_model(model)
-        except UnsupportedModelProtocol as error:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Harness search model has an unsupported native protocol",
-            ) from error
-        if search_protocol != "openai-responses":
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Harness search model must use OpenAI Responses",
-            )
-        url, key, api_config, upstream_model = await _resolve_native_relay_connection(
-            request,
-            relay_model_id,
-            model=model,
-            expected_protocol="openai-responses",
-            label="Harness Responses search",
-        )
-    else:
-        relay_model_id = run.model_id
-        url, key, api_config, upstream_model = await _responses_upstream(
-            request, run, model=model
-        )
+    relay_model_id = run.model_id
+    url, key, api_config, upstream_model = await _responses_upstream(
+        request, run, model=model
+    )
     payload = _responses_relay_payload(form_data, upstream_model)
-    if search_model_requested:
-        # New API rejects this optional Responses field even when its upstream
-        # model supports the native web_search tool. The dedicated auxiliary
-        # search prompt already requires one search, so omit only this search-
-        # provider limit. Ordinary Responses conversations remain byte-for-byte
-        # DSH payloads apart from model alias mapping.
-        payload.pop("max_tool_calls", None)
     # Keep billing dedupe tied to the bytes WangH actually sends upstream,
     # rather than to the DSH alias before model mapping.
     request_hash = hashlib.sha256(
@@ -2570,22 +2258,6 @@ async def harness_openai_responses_relay(
         form_data,
         x_wanglab_agent_run_id,
         user,
-    )
-
-
-@router.post("/relay/runs/{search_run_id}/responses", include_in_schema=False)
-async def harness_search_responses_relay(
-    search_run_id: str,
-    request: Request,
-    form_data: dict,
-    user=Depends(get_verified_user),
-):
-    return await _harness_openai_responses_relay(
-        request,
-        form_data,
-        None,
-        user,
-        search_run_id=search_run_id,
     )
 
 

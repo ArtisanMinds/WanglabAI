@@ -2,8 +2,6 @@
 	import { onMount, getContext } from 'svelte';
 	import { getUsageConfig, setUsageConfig } from '$lib/apis/configs';
 
-	import Switch from '$lib/components/common/Switch.svelte';
-
 	const i18n = getContext('i18n');
 
 	export let saveHandler: Function;
@@ -36,13 +34,6 @@
 					<div class="mb-2.5 text-base font-medium">{$i18n.t('Credit')}</div>
 					<hr class="border-gray-100 dark:border-gray-850 my-2" />
 
-					<div class="mb-2.5 flex w-full justify-between">
-						<div class="self-center text-xs font-medium">
-							{$i18n.t('No Charge When Empty Response')}
-						</div>
-						<Switch bind:state={config.CREDIT_NO_CHARGE_EMPTY_RESPONSE} />
-					</div>
-
 					<div class="flex mt-2 w-full justify-between">
 						<div class="self-center text-xs font-medium">{$i18n.t('Default Credit for User')}</div>
 					</div>
@@ -55,56 +46,8 @@
 							required
 						/>
 					</div>
-
-					<div class="flex mt-2 w-full justify-between">
-						<div class="self-center text-xs font-medium">{$i18n.t('Minimum Cost Per Request')}</div>
-					</div>
-					<div class="flex mt-2 space-x-2">
-						<input
-							class="w-full rounded-lg py-2 px-4 text-sm bg-gray-50 dark:text-gray-300 dark:bg-gray-850 outline-hidden"
-							bind:value={config.USAGE_CALCULATE_MINIMUM_COST}
-							type="number"
-							step="0.0001"
-							required
-						/>
-					</div>
 				</div>
-
-				<div class="mb-3">
-					<div class="mb-2.5 text-base font-medium">{$i18n.t('Calculate Token')}</div>
-					<hr class="border-gray-100 dark:border-gray-850 my-2" />
-
-					<div class="mt-2 flex w-full justify-between">
-						<div class="self-center text-xs font-medium">{$i18n.t('Model Prefix to Remove')}</div>
-					</div>
-					<div class="text-xs text-gray-400 dark:text-gray-500">
-						{$i18n.t('Remove characters that prefix matched')}
-					</div>
-					<div class="flex mt-2 space-x-2">
-						<input
-							class="w-full rounded-lg py-2 px-4 text-sm bg-gray-50 dark:text-gray-300 dark:bg-gray-850 outline-hidden"
-							bind:value={config.USAGE_CALCULATE_MODEL_PREFIX_TO_REMOVE}
-						/>
-					</div>
-
-					<div class="mt-2 flex w-full justify-between">
-						<div class="self-center text-xs font-medium">{$i18n.t('Default Encoding Model')}</div>
-					</div>
-					<div class="text-xs text-gray-400 dark:text-gray-500">
-						{$i18n.t(
-							'If there is no Usage returned, and the model cannot be matched, then use the tiktoken encoder of this model to calculate the Token'
-						)}
-					</div>
-					<div class="flex mt-2 space-x-2">
-						<input
-							class="w-full rounded-lg py-2 px-4 text-sm bg-gray-50 dark:text-gray-300 dark:bg-gray-850 outline-hidden"
-							bind:value={config.USAGE_DEFAULT_ENCODING_MODEL}
-							required
-						/>
-					</div>
-				</div>
-
-				</div>
+			</div>
 		{/if}
 	</div>
 

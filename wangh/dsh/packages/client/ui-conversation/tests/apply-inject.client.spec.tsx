@@ -74,7 +74,7 @@ async function bench() {
   await runtime.root.declare({
     'conversation': { kind: 'single', scope: 'session-maybe' },
     'details': { kind: 'single', scope: 'session' },
-    'shell.bottom': { kind: 'single', scope: 'session' },
+    'shell.bottom': { kind: 'single', scope: 'session-maybe' },
   }, (_p: { renderSlot?: unknown }) => null)
 
   const feature = await runtime.mount({ inject: [...inject], apply })
@@ -449,12 +449,6 @@ describe('details inject API', () => {
     let b: Awaited<ReturnType<typeof bench>> | undefined
     try {
       b = await bench()
-      // The workspace endpoint creates the host session before returning and
-      // the host stream publishes it to the resident client catalog.
-      await b.runtime.sessions.add({
-        id: 'session-2',
-        summary: { cwd: '/workspace/project-2' },
-      }, { current: false })
       b.workspaceUtilityApi(ROOT).openWorkspace()
       expect(b.layoutFake.openDetails).toHaveBeenCalledTimes(1)
       expect(fetchMock).not.toHaveBeenCalled()
@@ -469,7 +463,8 @@ describe('details inject API', () => {
         expect.objectContaining({ method: 'PUT', credentials: 'same-origin' }),
       )
       expect(b.runtime.sessions.calls.some(call => call.method === 'create')).toBe(false)
-      expect(b.runtime.sessions.calls).toContainEqual({ method: 'open', args: ['session-2'] })
+      expect(b.runtime.sessions.calls).not.toContainEqual({ method: 'open', args: ['session-2'] })
+      expect((window as Window & { __DSH_SESSION_ID__?: unknown }).__DSH_SESSION_ID__).toBe('session-2')
       // The binding identity update lets the existing Host surface validate
       // file previews. It is not a prompt admission and cannot create a chat.
       expect(parent.postMessage).toHaveBeenCalledOnce()
@@ -482,6 +477,10 @@ describe('details inject API', () => {
       b.workspaceUtilityApi(ROOT).openTerminal()
       expect(b.layoutFake.openTerminal).toHaveBeenCalledTimes(1)
       const terminal = (b.entryOf('shell.bottom').inject as unknown as () => TerminalDockInjected)()
+      expect(terminal.hooks.workspaceBinding.getSnapshot()).toMatchObject({
+        root: '/workspace/project-2',
+        sessionId: 'session-2',
+      })
       await expect(terminal.createTerminal(0)).resolves.toEqual({
         lease: 'lease-a',
         wsPath: '/terminal/ws?lease=lease-a',

@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from open_webui.routers import tasks
-from open_webui.utils.task import get_task_model_id
+from open_webui.utils.task import get_task_model_id, parse_generated_title
 
 
 def _request(models):
@@ -28,6 +28,16 @@ def test_task_config_reads_persisted_paths():
         "ENABLE_TITLE_GENERATION": False,
         "TITLE_GENERATION_PROMPT_TEMPLATE": "Title: {{MESSAGES}}",
     }
+
+
+def test_generated_title_extracts_openwebui_json_without_prompt_fallback():
+    assert (
+        parse_generated_title(
+            'Here is the requested title:\n```json\n{"title":"Inspect candidate runtime"}\n```'
+        )
+        == "Inspect candidate runtime"
+    )
+    assert parse_generated_title("Inspect candidate runtime") is None
 
 
 def test_external_title_uses_external_task_model_and_max_tokens():
@@ -109,3 +119,100 @@ def test_ollama_title_uses_max_tokens_without_cross_connection_fallback():
         get_task_model_id("ollama-model", "", "external-title", models)
         == "ollama-model"
     )
+
+
+def test_title_billing_records_only_settled_new_api_quota():
+    recorded = []
+    response = {
+        "id": "title-response",
+        "usage": {
+            "prompt_tokens": 10,
+            "completion_tokens": 2,
+            "new_api_request_id": "request-title",
+            "new_api_billing_source": "new_api",
+            "new_api_quota": 250,
+            "new_api_quota_per_unit": 500000,
+            "total_cost": 0.0005,
+            "total_price": 0.0005,
+        },
+    }
+
+    with (
+        patch.object(
+            tasks.Agents,
+            "list_runs",
+            return_value=[SimpleNamespace(id="run-title")],
+        ),
+        patch.object(
+            tasks.Agents,
+            "record_usage",
+            side_effect=lambda **kwargs: recorded.append(kwargs),
+        ),
+    ):
+        asyncio.run(
+            tasks._record_title_billing(
+                response,
+                user_id="user-title",
+                chat_id="chat-title",
+                model_id="model-title",
+            )
+        )
+
+    assert len(recorded) == 1
+    assert recorded[0]["cost"] == {
+        "new_api_quota": 250,
+        "new_api_quota_per_unit": 500000,
+        "new_api_request_id": "request-title",
+        "new_api_billing_source": "new_api",
+        "total_cost": 0.0005,
+        "total_price": 0.0005,
+    }
+    assert recorded[0]["provider_usage"]["wanglab_request_purpose"] == "session-title"
+
+
+def test_title_billing_persists_pending_receipt_without_estimated_cost():
+    recorded = []
+    wakes = []
+    response = {
+        "usage": {
+            "prompt_tokens": 10,
+            "completion_tokens": 2,
+            "new_api_request_id": "request-title-pending",
+            "new_api_billing_source": "new_api",
+            "new_api_billing_pending": True,
+            "total_cost": 999,
+            "total_price": 999,
+        }
+    }
+
+    with (
+        patch.object(
+            tasks.Agents,
+            "list_runs",
+            return_value=[SimpleNamespace(id="run-title")],
+        ),
+        patch.object(
+            tasks.Agents,
+            "record_usage",
+            side_effect=lambda **kwargs: recorded.append(kwargs),
+        ),
+        patch(
+            "open_webui.routers.agents._wake_pending_relay_reconcile",
+            side_effect=lambda: wakes.append(True),
+        ),
+    ):
+        asyncio.run(
+            tasks._record_title_billing(
+                response,
+                user_id="user-title",
+                chat_id="chat-title",
+                model_id="model-title",
+            )
+        )
+
+    assert len(recorded) == 1
+    assert recorded[0]["cost"] == {}
+    assert recorded[0]["provider_usage"]["new_api_billing_pending"] is True
+    assert "total_cost" not in recorded[0]["provider_usage"]
+    assert "total_price" not in recorded[0]["provider_usage"]
+    assert wakes == [True]

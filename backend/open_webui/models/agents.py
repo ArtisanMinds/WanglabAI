@@ -2,7 +2,7 @@ import copy
 import time
 import uuid
 from contextlib import nullcontext
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from typing import Any, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -28,12 +28,14 @@ from sqlalchemy.orm import Session
 from open_webui.env import AGENT_MAX_CONCURRENT_RUNS_PER_USER
 from open_webui.internal.db import Base, get_db_context
 from open_webui.models.projects import Project
+from open_webui.utils.new_api_billing import (
+    new_api_quota_cost,
+)
 from open_webui.utils.response import USAGE_COST_KEYS
 
 ACTIVE_RUN_STATUSES = ("queued", "leased", "running", "cancelling")
 TERMINAL_RUN_STATUSES = ("completed", "failed", "cancelled")
 
-_BILLING_PRICE_KEYS = ("total_price", "total_cost", "cost")
 _METADATA_REQUEST_PURPOSES = frozenset({"session-title", "chat-tags"})
 
 
@@ -61,21 +63,13 @@ def _now_ms() -> int:
 
 
 def _settled_usage_price(cost: object) -> Optional[Decimal]:
-    """Return one authoritative charge from a usage receipt, without alias sums."""
+    """Return the charge represented by one authoritative New API quota."""
 
-    if not isinstance(cost, dict):
-        return None
-    for key in _BILLING_PRICE_KEYS:
-        value = cost.get(key)
-        if isinstance(value, bool) or not isinstance(value, (int, float, str)):
-            continue
-        try:
-            price = Decimal(str(value))
-        except (InvalidOperation, ValueError):
-            continue
-        if price.is_finite() and price >= 0:
-            return price
-    return None
+    return (
+        new_api_quota_cost(cost.get("new_api_quota"))
+        if isinstance(cost, dict)
+        else None
+    )
 
 
 def _decimal_text(value: Decimal) -> str:
@@ -951,9 +945,8 @@ class AgentsTable:
                 state["agent_mode"] = agent_mode
             else:
                 state.pop("agent_mode", None)
-            if (
-                state.get("agent_preset") == agent_preset
-                and state == (item.context_state or {})
+            if state.get("agent_preset") == agent_preset and state == (
+                item.context_state or {}
             ):
                 model = AgentSessionModel.model_validate(item)
                 session.commit()
@@ -1305,11 +1298,7 @@ class AgentsTable:
                 .with_for_update()
                 .first()
             )
-            if (
-                run is None
-                or run.chat_id != chat_id
-                or run.status != "queued"
-            ):
+            if run is None or run.chat_id != chat_id or run.status != "queued":
                 return False
             item = (
                 session.query(AgentSession)
@@ -2902,12 +2891,7 @@ class AgentsTable:
                         if isinstance(usage.get("provider_usage"), dict)
                         else {}
                     ),
-                    cost={
-                        key: usage[key]
-                        for key in USAGE_COST_KEYS
-                        if isinstance(usage.get(key), (int, float))
-                        and not isinstance(usage.get(key), bool)
-                    },
+                    cost={},
                     created_at=now,
                 )
                 session.add(usage_row)
@@ -3352,11 +3336,7 @@ class AgentsTable:
                 if anchor.chat_id is not None
                 else scope.filter(AgentRun.session_id == session_id)
             )
-            runs = (
-                scope
-                .order_by(AgentRun.created_at.asc(), AgentRun.id.asc())
-                .all()
-            )
+            runs = scope.order_by(AgentRun.created_at.asc(), AgentRun.id.asc()).all()
             latest = runs[-1]
             run_ids = [run.id for run in runs]
             rows = (
@@ -3389,13 +3369,11 @@ class AgentsTable:
                         else {}
                     )
                     cost = item.cost if isinstance(item.cost, dict) else {}
-                    request_id = (
-                        provider_usage.get("new_api_request_id")
-                        or cost.get("new_api_request_id")
+                    request_id = provider_usage.get("new_api_request_id") or cost.get(
+                        "new_api_request_id"
                     )
-                    source = (
-                        provider_usage.get("new_api_billing_source")
-                        or cost.get("new_api_billing_source")
+                    source = provider_usage.get("new_api_billing_source") or cost.get(
+                        "new_api_billing_source"
                     )
                     if (
                         provider_usage.get("new_api_billing_pending") is True
@@ -3423,9 +3401,7 @@ class AgentsTable:
             ]
             metadata_row_ids = {item.id for item in metadata_rows}
             turn_rows = [
-                item
-                for item in latest_rows
-                if item.id not in metadata_row_ids
+                item for item in latest_rows if item.id not in metadata_row_ids
             ]
             turn_cost, turn_pending = total_for(turn_rows)
             conversation_cost, conversation_pending = total_for(rows)
@@ -3441,9 +3417,7 @@ class AgentsTable:
                 "turn": int(latest.current_turn),
                 **({"active": active} if pending else {}),
                 "turnCost": _decimal_text(turn_cost or Decimal(0)),
-                "conversationCost": _decimal_text(
-                    conversation_cost or Decimal(0)
-                ),
+                "conversationCost": _decimal_text(conversation_cost or Decimal(0)),
                 "currency": "CNY",
             }
             return result

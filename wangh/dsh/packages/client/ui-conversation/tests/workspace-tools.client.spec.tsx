@@ -59,6 +59,9 @@ describe('project workspace picker', () => {
 
     expect(await screen.findByRole('dialog', { name: 'Choose workspace' })).toBeTruthy()
     expect(screen.getByText('General area; does not use project storage')).toBeTruthy()
+    expect(screen.getByText('Workspaces')).toBeTruthy()
+    expect(screen.getByRole('button', { name: /No workspace/ }).querySelector('svg')).toBeTruthy()
+    expect(screen.getByRole('button', { name: /Delivery/ }).querySelector('svg')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: /Delivery/ }))
 
     await waitFor(() => { expect(setup.bindWorkspace).toHaveBeenCalledWith(2) })
@@ -164,6 +167,33 @@ describe('project workspace picker', () => {
     const dialog = await screen.findByRole('dialog', { name: 'Choose workspace' })
     expect(dialog.style.top).toBe('144px')
     expect(dialog.style.left).toBe('468px')
+    expect(dialog.style.maxHeight).toBe('460px')
+    setup.anchor.remove()
+  })
+
+  it('always opens above the composer even when there is room below', async () => {
+    vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(800)
+    vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(600)
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(320)
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(100)
+    const setup = pickerProps(binding())
+    vi.spyOn(setup.anchor, 'getBoundingClientRect').mockReturnValue({
+      bottom: 274,
+      height: 24,
+      left: 100,
+      right: 160,
+      top: 250,
+      width: 60,
+      x: 100,
+      y: 250,
+      toJSON: () => ({}),
+    })
+
+    render(<ProjectWorkspacePicker {...setup.props} />)
+
+    const dialog = await screen.findByRole('dialog', { name: 'Choose workspace' })
+    expect(dialog.style.top).toBe('144px')
+    expect(dialog.style.maxHeight).toBe('232px')
     setup.anchor.remove()
   })
 })

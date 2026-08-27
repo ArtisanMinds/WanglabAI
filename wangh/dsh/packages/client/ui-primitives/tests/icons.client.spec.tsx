@@ -13,12 +13,14 @@ afterEach(() => {
     __DSH_SESSION_ID__?: unknown
     __DSH_MODEL_ICON_URL__?: unknown
     __DSH_MODEL_ICON_URLS__?: unknown
+    __DSH_MODEL_ICON_BY_ID__?: unknown
     __DSH_MODEL_IDENTITY__?: unknown
   }
   delete dshWindow.__DSH_EMBEDDED__
   delete dshWindow.__DSH_SESSION_ID__
   delete dshWindow.__DSH_MODEL_ICON_URL__
   delete dshWindow.__DSH_MODEL_ICON_URLS__
+  delete dshWindow.__DSH_MODEL_ICON_BY_ID__
   delete dshWindow.__DSH_MODEL_IDENTITY__
 })
 
@@ -102,14 +104,16 @@ describe('WangH mark', () => {
     expect(mark.querySelector('img')).toBeNull()
   })
 
-  it('loads only a scoped same-origin model icon and falls back on failure', () => {
+  it('loads only a scoped same-origin model icon without substituting a brand letter', () => {
     const dshWindow = window as Window & {
       __DSH_EMBEDDED__?: unknown
       __DSH_SESSION_ID__?: unknown
+      __DSH_MODEL_ICON_URL__?: unknown
       __DSH_MODEL_IDENTITY__?: unknown
     }
     dshWindow.__DSH_EMBEDDED__ = true
     dshWindow.__DSH_SESSION_ID__ = 'chat-a'
+    dshWindow.__DSH_MODEL_ICON_URL__ = '/api/v1/models/model/profile/image?id=model-a'
     dshWindow.__DSH_MODEL_IDENTITY__ = { provider: 'provider-a', model: 'model-a' }
 
     const { container } = render(<primitives.WangHMark alt="Current model avatar" />)
@@ -123,23 +127,32 @@ describe('WangH mark', () => {
     fireEvent.error(mark.querySelector('img')!)
     expect(mark.getAttribute('data-model-icon-state')).toBe('fallback')
     expect(mark.querySelector('img')).toBeNull()
+    expect(mark.textContent).toBe('')
   })
 
-  it('resolves each historical model through its managed profile route', () => {
+  it('resolves each historical model through the exact administrator avatar map', () => {
     const dshWindow = window as Window & {
       __DSH_EMBEDDED__?: unknown
       __DSH_SESSION_ID__?: unknown
+      __DSH_MODEL_ICON_URLS__?: unknown
+      __DSH_MODEL_ICON_BY_ID__?: unknown
     }
     dshWindow.__DSH_EMBEDDED__ = true
     dshWindow.__DSH_SESSION_ID__ = 'chat-a'
+    dshWindow.__DSH_MODEL_ICON_URLS__ = {
+      '["provider-a","native-model"]': '/api/v1/models/model/profile/image?id=managed-model',
+    }
+    dshWindow.__DSH_MODEL_ICON_BY_ID__ = {
+      'model-b': '/api/v1/models/model/profile/image?id=managed-model-b',
+    }
 
-    const exact = render(<primitives.WangHMark provider="provider-a" model="model-a" />)
-    expect(exact.container.querySelector('img')?.getAttribute('src')).toContain('id=model-a')
+    const exact = render(<primitives.WangHMark provider="provider-a" model="native-model" />)
+    expect(exact.container.querySelector('img')?.getAttribute('src')).toContain('id=managed-model')
     exact.unmount()
 
     const missing = render(<primitives.WangHMark provider="provider-b" model="model-b" />)
     expect(missing.container.querySelector('[data-model-provider]')?.getAttribute('data-model-provider'))
       .toBe('provider-b')
-    expect(missing.container.querySelector('img')?.getAttribute('src')).toContain('id=model-b')
+    expect(missing.container.querySelector('img')?.getAttribute('src')).toContain('id=managed-model-b')
   })
 })

@@ -50,6 +50,8 @@ afterEach(() => {
   delete (window as Window & { __DSH_EMBEDDED__?: unknown }).__DSH_EMBEDDED__
   delete (window as Window & { __DSH_SESSION_ID__?: unknown }).__DSH_SESSION_ID__
   delete (window as Window & { __DSH_MODEL_ICON_URL__?: unknown }).__DSH_MODEL_ICON_URL__
+  delete (window as Window & { __DSH_MODEL_ICON_URLS__?: unknown }).__DSH_MODEL_ICON_URLS__
+  delete (window as Window & { __DSH_MODEL_ICON_BY_ID__?: unknown }).__DSH_MODEL_ICON_BY_ID__
   delete (window as Window & { __DSH_MODEL_IDENTITY__?: unknown }).__DSH_MODEL_IDENTITY__
   delete (window as Window & { __DSH_MODEL_DESCRIPTION__?: unknown }).__DSH_MODEL_DESCRIPTION__
   vi.unstubAllGlobals()
@@ -293,6 +295,12 @@ describe('Hero chrome', () => {
       configurable: true,
       value: { provider: 'openai', model: 'demo' },
     })
+    Object.defineProperty(window, '__DSH_MODEL_ICON_URLS__', {
+      configurable: true,
+      value: {
+        [JSON.stringify(['openai', 'demo'])]: '/api/v1/models/model/profile/image?id=demo',
+      },
+    })
     Object.defineProperty(window, '__DSH_MODEL_DESCRIPTION__', {
       configurable: true,
       writable: true,
@@ -455,7 +463,7 @@ describe('ConversationRoot resident composer', () => {
     expect(b.view.container.querySelector('header')?.getAttribute('aria-hidden')).toBeNull()
   })
 
-  it('embedded hero stays inert until the DSH session matches the host binding', () => {
+  it('embedded rebind keeps the hero visible but inert until the DSH session matches', () => {
     Object.defineProperty(window, '__DSH_EMBEDDED__', { configurable: true, value: true })
     Object.defineProperty(window, '__DSH_SESSION_ID__', {
       configurable: true,
@@ -463,8 +471,9 @@ describe('ConversationRoot resident composer', () => {
     })
     const b = mount(conversationSnapshot({ composerPhase: 'blank', blank: true }))
 
-    expect(b.view.container.querySelector('[data-phase]')?.getAttribute('data-phase')).toBe('settling')
-    expect(b.view.queryByRole('button', { name: '切换工作区' })).toBeNull()
+    expect(b.view.container.querySelector('[data-phase]')?.getAttribute('data-phase')).toBe('hero')
+    expect(b.view.getByText('在这里创造未来')).toBeTruthy()
+    expect((b.view.getByRole('button', { name: '切换工作区' }) as HTMLButtonElement).disabled).toBe(true)
     expect((b.view.getByRole('textbox') as HTMLTextAreaElement).disabled).toBe(true)
 
     act(() => {
@@ -475,6 +484,8 @@ describe('ConversationRoot resident composer', () => {
 
     expect(b.view.container.querySelector('[data-phase]')?.getAttribute('data-phase')).toBe('hero')
     expect(b.view.getByRole('button', { name: '切换工作区' })).toBeTruthy()
+    expect(b.view.getByText('Conversation files')).toBeTruthy()
+    expect((b.view.getByRole('button', { name: '切换工作区' }) as HTMLButtonElement).disabled).toBe(false)
     expect((b.view.getByRole('textbox') as HTMLTextAreaElement).disabled).toBe(false)
   })
 

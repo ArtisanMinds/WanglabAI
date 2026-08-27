@@ -8,6 +8,9 @@ import css from './BrandWordmark.module.css'
 interface WangHWindow extends Window {
   __DSH_EMBEDDED__?: unknown
   __DSH_SESSION_ID__?: unknown
+  __DSH_MODEL_ICON_URL__?: unknown
+  __DSH_MODEL_ICON_URLS__?: unknown
+  __DSH_MODEL_ICON_BY_ID__?: unknown
   __DSH_MODEL_IDENTITY__?: unknown
 }
 
@@ -32,9 +35,17 @@ function currentModelIdentity(): ModelIdentity | undefined {
     : undefined
 }
 
-function profileIconUrl(model: string): string | undefined {
-  if (typeof window === 'undefined' || model.trim() === '') return undefined
-  return `/api/v1/models/model/profile/image?id=${encodeURIComponent(model)}`
+function safeProfileIconUrl(value: unknown): string | undefined {
+  if (typeof window === 'undefined' || typeof value !== 'string') return undefined
+  try {
+    const url = new URL(value, window.location.href)
+    return url.origin === window.location.origin
+      && url.pathname === '/api/v1/models/model/profile/image'
+      ? url.href
+      : undefined
+  } catch {
+    return undefined
+  }
 }
 
 function scopedModelIconUrl(identity?: ModelIdentity): string | undefined {
@@ -43,7 +54,19 @@ function scopedModelIconUrl(identity?: ModelIdentity): string | undefined {
   if (dshWindow.__DSH_EMBEDDED__ !== true) return undefined
   if (typeof dshWindow.__DSH_SESSION_ID__ !== 'string'
     || dshWindow.__DSH_SESSION_ID__.trim() === '') return undefined
-  return profileIconUrl((identity ?? currentModelIdentity())?.model ?? '')
+  const selected = identity ?? currentModelIdentity()
+  if (selected === undefined) return undefined
+  const exact = dshWindow.__DSH_MODEL_ICON_URLS__
+  const byId = dshWindow.__DSH_MODEL_ICON_BY_ID__
+  const exactUrl = typeof exact === 'object' && exact !== null
+    ? (exact as Record<string, unknown>)[JSON.stringify([selected.provider, selected.model])]
+    : undefined
+  const modelUrl = typeof byId === 'object' && byId !== null
+    ? (byId as Record<string, unknown>)[selected.model]
+    : undefined
+  return safeProfileIconUrl(identity === undefined ? dshWindow.__DSH_MODEL_ICON_URL__ : undefined)
+    ?? safeProfileIconUrl(exactUrl)
+    ?? safeProfileIconUrl(modelUrl)
 }
 
 function MarkImage({ iconUrl, size, className, alt, fallback = 'W', identity }: {
@@ -68,7 +91,7 @@ function MarkImage({ iconUrl, size, className, alt, fallback = 'W', identity }: 
       data-model-id={identity?.model}
       aria-hidden={alt === undefined || !loaded ? true : undefined}
     >
-      {state === 'fallback' && (
+      {state === 'fallback' && fallback !== '' && (
         <span className={css.fallback} style={{ fontSize: size * 0.54 }} aria-hidden="true">{fallback}</span>
       )}
       {iconUrl !== undefined && !failed && (
@@ -111,6 +134,7 @@ export function WangHMark({ size = 24, className, alt, provider, model }: IconPr
       size={size}
       className={className}
       alt={alt}
+      fallback={identity === undefined ? 'W' : ''}
       identity={identity}
     />
   )

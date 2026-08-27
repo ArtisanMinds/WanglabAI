@@ -1,5 +1,9 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { SnapshotStore } from '@deepseek-ai/dsh-client-runtime/client'
+import {
+  IconCheckOutline16, IconChevronDownOutline14, IconFolderClose16,
+  IconFolderOpenOutline16, IconProjectAddOutline16,
+} from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale, PropsRuntime, InjectFace } from '@deepseek-ai/dsh-client-ui-slots'
 import type { WorkspaceBindingState, WorkspaceSelection } from '../contract/slots.ts'
 import css from './ProjectWorkspacePicker.module.css'
@@ -23,6 +27,7 @@ type ProjectWorkspacePickerProps = PropsRuntime<'conversation.hero.workspace'>
 interface AnchorPosition {
   top: number
   left: number
+  maxHeight: number
 }
 
 const VIEWPORT_MARGIN = 12
@@ -67,14 +72,14 @@ export function ProjectWorkspacePicker({
         || Math.min(POPOVER_WIDTH, Math.max(0, window.innerWidth - VIEWPORT_MARGIN * 2))
       const height = popoverRef.current?.offsetHeight
         || Math.min(POPOVER_MAX_HEIGHT, Math.max(0, window.innerHeight - VIEWPORT_MARGIN * 2))
-      const roomBelow = window.innerHeight - VIEWPORT_MARGIN - rect.bottom - ANCHOR_GAP
-      const roomAbove = rect.top - VIEWPORT_MARGIN - ANCHOR_GAP
-      const top = roomBelow < height && roomAbove > roomBelow
-        ? rect.top - ANCHOR_GAP - height
-        : rect.bottom + ANCHOR_GAP
+      const maxHeight = Math.max(0, Math.min(
+        POPOVER_MAX_HEIGHT,
+        rect.top - VIEWPORT_MARGIN - ANCHOR_GAP,
+      ))
       setPosition({
-        top: Math.max(VIEWPORT_MARGIN, Math.min(top, window.innerHeight - height - VIEWPORT_MARGIN)),
+        top: Math.max(VIEWPORT_MARGIN, rect.top - ANCHOR_GAP - Math.min(height, maxHeight)),
         left: Math.max(VIEWPORT_MARGIN, Math.min(rect.left, window.innerWidth - width - VIEWPORT_MARGIN)),
+        maxHeight,
       })
     }
     update()
@@ -144,7 +149,7 @@ export function ProjectWorkspacePicker({
       aria-label={t('workspace.select')}
       style={position === null
         ? { top: 0, left: 0, visibility: 'hidden' }
-        : { top: position.top, left: position.left }}
+        : { top: position.top, left: position.left, maxHeight: position.maxHeight }}
       onMouseDown={(event) => { event.stopPropagation() }}
     >
       <input
@@ -159,27 +164,40 @@ export function ProjectWorkspacePicker({
         autoFocus
       />
       <div className={css.options}>
-        <button
-          type="button"
-          className={`${css.option} ${binding.projectId === null ? css.selected : ''}`}
-          disabled={busy || binding.locked}
-          onClick={() => { void select(null) }}
-        >
-          <strong>{t('workspace.conversationScope')}</strong>
-          <small>{t('workspace.generalDescription')}</small>
-        </button>
-        {projects.map(project => (
+        <div className={css.section}>
           <button
             type="button"
-            key={project.id}
-            className={`${css.option} ${binding.projectId === project.id ? css.selected : ''}`}
+            className={`${css.option} ${binding.projectId === null ? css.selected : ''}`}
             disabled={busy || binding.locked}
-            onClick={() => { void select(project.id) }}
+            onClick={() => { void select(null) }}
           >
-            <strong>{project.name}</strong>
-            {project.description && <small>{project.description}</small>}
+            <IconFolderClose16 className={css.optionIcon} />
+            <span className={css.optionCopy}>
+              <strong>{t('workspace.conversationScope')}</strong>
+              <small>{t('workspace.generalDescription')}</small>
+            </span>
+            {binding.projectId === null && <IconCheckOutline16 className={css.check} />}
           </button>
-        ))}
+        </div>
+        <div className={css.section}>
+          <div className={css.sectionLabel}>{t('workspace.projectsGroup')}</div>
+          {projects.map(project => (
+            <button
+              type="button"
+              key={project.id}
+              className={`${css.option} ${binding.projectId === project.id ? css.selected : ''}`}
+              disabled={busy || binding.locked}
+              onClick={() => { void select(project.id) }}
+            >
+              <IconFolderOpenOutline16 className={css.optionIcon} />
+              <span className={css.optionCopy}>
+                <strong>{project.name}</strong>
+                {project.description && <small>{project.description}</small>}
+              </span>
+              {binding.projectId === project.id && <IconCheckOutline16 className={css.check} />}
+            </button>
+          ))}
+        </div>
       </div>
       <div className={css.createSection}>
         <button
@@ -189,7 +207,9 @@ export function ProjectWorkspacePicker({
           disabled={busy || binding.locked}
           onClick={() => { setCreateOpen(value => !value) }}
         >
-          {t('workspace.new')}
+          <IconProjectAddOutline16 className={css.optionIcon} />
+          <span>{t('workspace.new')}</span>
+          <IconChevronDownOutline14 className={`${css.createChevron} ${createOpen ? css.expanded : ''}`} />
         </button>
         {createOpen && (
           <div className={css.create}>

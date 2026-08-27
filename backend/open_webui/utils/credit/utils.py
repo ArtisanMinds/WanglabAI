@@ -4,7 +4,7 @@ import ipaddress
 import socket
 from decimal import Decimal
 from io import BytesIO
-from typing import Any, Optional, Union, Tuple
+from typing import Any, Optional, Union
 from urllib.parse import urlparse
 
 import httpx
@@ -12,13 +12,8 @@ from PIL import Image
 from fastapi import HTTPException, Request
 from pydantic import BaseModel
 
-from open_webui.config import (
-    USAGE_CALCULATE_DEFAULT_TOKEN_PRICE,
-    USAGE_CALCULATE_DEFAULT_REQUEST_PRICE,
-)
 from open_webui.models.chats import Chats
 from open_webui.models.credits import Credits
-from open_webui.models.models import Models, ModelModel
 
 
 DEFAULT_NO_CREDIT_MESSAGE_ZH = "余额不足，请联系管理员"
@@ -69,61 +64,6 @@ def get_no_credit_message(
     return DEFAULT_NO_CREDIT_MESSAGE_ZH
 
 
-def get_model_price(
-    model: Optional[ModelModel] = None,
-) -> Tuple[Decimal, Decimal, Decimal, Decimal]:
-    """
-    Returns (prompt_price, completion_price, minimum_credit, request_price).
-    Token prices are per 1M tokens.  request_price is per call.
-    When request_price > 1e-6, per-call pricing overrides token pricing.
-    """
-    zero = Decimal(0)
-    # no model provided
-    if not model or not isinstance(model, ModelModel):
-        return (
-            Decimal(USAGE_CALCULATE_DEFAULT_TOKEN_PRICE.value),
-            Decimal(USAGE_CALCULATE_DEFAULT_TOKEN_PRICE.value),
-            zero,
-            Decimal(USAGE_CALCULATE_DEFAULT_REQUEST_PRICE.value),
-        )
-    # base model
-    if model.base_model_id:
-        base_model = Models.get_model_by_id(model.base_model_id)
-        if base_model:
-            return get_model_price(base_model)
-    # model price
-    model_price = model.price or {}
-    return (
-        Decimal(
-            model_price.get("prompt_price", USAGE_CALCULATE_DEFAULT_TOKEN_PRICE.value)
-        ),
-        Decimal(
-            model_price.get(
-                "completion_price", USAGE_CALCULATE_DEFAULT_TOKEN_PRICE.value
-            )
-        ),
-        Decimal(model_price.get("minimum_credit", 0)),
-        Decimal(
-            model_price.get(
-                "request_price", USAGE_CALCULATE_DEFAULT_REQUEST_PRICE.value
-            )
-        ),
-    )
-
-
-def is_free_request(model_price: list, form_data: dict) -> bool:
-    # Per-call pricing: request_price is the 4th element
-    if len(model_price) >= 4 and float(model_price[3]) > 1e-6:
-        return False
-    # Check prompt_price and completion_price
-    is_free_model = (
-        float(model_price[0]) + float(model_price[1]) <= 0
-        if len(model_price) >= 2
-        else sum(float(price) for price in model_price) <= 0
-    )
-    return is_free_model
-
-
 def check_credit_by_user_id(
     user_id: str,
     form_data: dict,
@@ -131,30 +71,11 @@ def check_credit_by_user_id(
 ) -> None:
     form_data = _coerce_dict(form_data)
 
-    # A negative ledger is never a valid state for a new request, including a
-    # locally free model.  The historical free-model fast path below must not
-    # turn an overdraft into an unlimited bypass.
     ensure_nonnegative_credit(
         user_id=user_id,
         request=request,
         metadata=_coerce_dict(form_data.get("metadata")) or form_data,
     )
-
-    # load model
-    model_id = form_data.get("model") or form_data.get("model_id") or ""
-    model = Models.get_model_by_id(model_id)
-    (
-        prompt_price,
-        completion_price,
-        minimum_credit,
-        request_price,
-    ) = get_model_price(model)
-    # check for free
-    if is_free_request(
-        model_price=[prompt_price, completion_price, minimum_credit, request_price],
-        form_data=form_data,
-    ):
-        return
 
     # Hard subscription expiry check:
     # If user has a subscription record and it is expired, block regardless of balance.
@@ -176,24 +97,6 @@ def check_credit_by_user_id(
                 )
         raise HTTPException(status_code=403, detail=no_credit_message)
 
-    # load credit
-    metadata = _coerce_dict(form_data.get("metadata")) or form_data
-    no_credit_message = get_no_credit_message(request=request, metadata=metadata)
-    credit = Credits.init_credit_by_user_id(user_id=user_id)
-    # check for credit
-    if credit is None or credit.credit <= 0 or credit.credit < minimum_credit:
-        if isinstance(metadata, dict) and metadata:
-            chat_id = metadata.get("chat_id")
-            message_id = metadata.get("message_id") or metadata.get("id")
-            if chat_id and message_id:
-                Chats.upsert_message_to_chat_by_id_and_message_id(
-                    chat_id,
-                    message_id,
-                    {"error": {"content": no_credit_message}},
-                )
-        raise HTTPException(status_code=403, detail=no_credit_message)
-
-
 def ensure_nonnegative_credit(
     user_id: str,
     *,
@@ -202,10 +105,9 @@ def ensure_nonnegative_credit(
 ) -> None:
     """Reject an already-overdrawn wallet before any provider request.
 
-    DSH-native turns do not use OpenWebUI's legacy ``check_credit`` path, and
-    New API-backed models may have no local price at all.  This narrow gate is
-    therefore shared by both surfaces: it enforces the requested invariant
-    without guessing a local cost or blocking a zero-balance free model.
+    New API is the only pricing authority, so admission cannot depend on a
+    local model price. A zero balance may issue one request; a negative ledger
+    is rejected before the next provider call.
     """
 
     credit = Credits.get_credit_by_user_id(user_id=user_id)

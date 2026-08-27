@@ -12,7 +12,7 @@ USER root
 # OpenTerminal is kept as the execution substrate, while its Python surface
 # is replaced by the checked-in Wanglab adapter.  The base image still owns
 # the system tools, tini and the non-root `user` account.
-RUN rm -rf /usr/local/lib/python3.12/site-packages/open_terminal
+RUN rm -rf /app/open_terminal /usr/local/lib/python3.12/site-packages/open_terminal
 COPY wangh/open-terminal/open_terminal /usr/local/lib/python3.12/site-packages/open_terminal
 COPY wangh/open-terminal/entrypoint.sh /app/entrypoint.sh
 RUN chmod 0755 /app/entrypoint.sh \
@@ -144,7 +144,7 @@ ARG BUILD_HASH=dev-build
 WORKDIR /src
 RUN apk add --no-cache git
 COPY package.json package-lock.json ./
-RUN --mount=type=cache,target=/root/.npm npm ci --legacy-peer-deps
+RUN --mount=type=cache,target=/root/.npm CYPRESS_INSTALL_BINARY=0 npm ci --legacy-peer-deps
 COPY . .
 ENV APP_BUILD_HASH=${BUILD_HASH}
 RUN npm run build
@@ -160,7 +160,7 @@ FROM runtime-base AS wanglab
 
 USER root
 ARG BUILD_HASH=dev-build
-ARG BUILD_VERSION=0.6.0-rc.14
+ARG BUILD_VERSION=0.6.0-rc.15
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
@@ -205,6 +205,7 @@ COPY wangh/runtime/ensure-provider-config.py /app/ensure-provider-config.py
 COPY wangh/runtime/healthcheck.sh /app/healthcheck.sh
 
 RUN chmod 0755 /app/unified-entrypoint.sh /app/ensure-provider-config.py /app/dsh-entrypoint.sh /app/prepare-dsh-modules.sh /app/healthcheck.sh \
+    && chmod -R a+rX /app/backend /app/build /app/agent-runtime \
     && mkdir -p /app/backend/data /app/data \
     && chown -R user:user /app/backend /app/build /app/agent-runtime /app/data /app/VERSION_NOTES.md /app/package.json
 

@@ -649,12 +649,15 @@ def test_failed_first_prompt_admission_restores_draft_and_removes_chat():
         )
         assert created is True
 
-        assert Agents.rollback_draft_admission(
-            run.id,
-            user_id="user-admission",
-            chat_id=route_id,
-            db=session,
-        ) is True
+        assert (
+            Agents.rollback_draft_admission(
+                run.id,
+                user_id="user-admission",
+                chat_id=route_id,
+                db=session,
+            )
+            is True
+        )
 
         restored = session.get(AgentSession, draft.id)
         assert restored is not None
@@ -666,9 +669,7 @@ def test_failed_first_prompt_admission_restores_draft_and_removes_chat():
 
 
 def test_reasoning_preferences_preserve_other_models_and_user_settings(monkeypatch):
-    monkeypatch.setattr(
-        "open_webui.internal.db.DATABASE_ENABLE_SESSION_SHARING", True
-    )
+    monkeypatch.setattr("open_webui.internal.db.DATABASE_ENABLE_SESSION_SHARING", True)
     engine = _database()
     User.__table__.create(engine)
     with Session(engine, expire_on_commit=False) as session:
@@ -705,9 +706,7 @@ def test_reasoning_preferences_preserve_other_models_and_user_settings(monkeypat
 
 
 def test_custom_modes_preserve_settings_and_other_users(monkeypatch):
-    monkeypatch.setattr(
-        "open_webui.internal.db.DATABASE_ENABLE_SESSION_SHARING", True
-    )
+    monkeypatch.setattr("open_webui.internal.db.DATABASE_ENABLE_SESSION_SHARING", True)
     engine = _database()
     User.__table__.create(engine)
     with Session(engine, expire_on_commit=False) as session:
@@ -774,9 +773,7 @@ def test_custom_modes_preserve_settings_and_other_users(monkeypatch):
 def test_concurrent_reasoning_preferences_do_not_drop_other_models(
     tmp_path, monkeypatch
 ):
-    monkeypatch.setattr(
-        "open_webui.internal.db.DATABASE_ENABLE_SESSION_SHARING", True
-    )
+    monkeypatch.setattr("open_webui.internal.db.DATABASE_ENABLE_SESSION_SHARING", True)
     engine = _concurrent_database(tmp_path / "user-reasoning.db")
     User.__table__.create(engine)
     with Session(engine, expire_on_commit=False) as session:
@@ -817,9 +814,7 @@ def test_concurrent_reasoning_preferences_do_not_drop_other_models(
 
 
 def test_automatic_title_updates_only_an_unchanged_placeholder(monkeypatch):
-    monkeypatch.setattr(
-        "open_webui.internal.db.DATABASE_ENABLE_SESSION_SHARING", True
-    )
+    monkeypatch.setattr("open_webui.internal.db.DATABASE_ENABLE_SESSION_SHARING", True)
     engine = _database()
     with Session(engine, expire_on_commit=False) as session:
         placeholder = _chat("chat-placeholder", "user-title")
@@ -853,16 +848,16 @@ def test_automatic_title_updates_only_an_unchanged_placeholder(monkeypatch):
 
 
 def test_automatic_tags_write_once_without_overwriting_user_tags(monkeypatch):
-    monkeypatch.setattr(
-        "open_webui.internal.db.DATABASE_ENABLE_SESSION_SHARING", True
-    )
+    monkeypatch.setattr("open_webui.internal.db.DATABASE_ENABLE_SESSION_SHARING", True)
     engine = _database()
     with Session(engine, expire_on_commit=False) as session:
         empty = _chat("chat-empty-tags", "user-tags")
         empty.meta = {}
         tagged = _chat("chat-user-tags", "user-tags")
         tagged.meta = {"tags": ["manual"]}
-        session.add_all([empty, tagged, Tag(id="manual", name="Manual", user_id="user-tags")])
+        session.add_all(
+            [empty, tagged, Tag(id="manual", name="Manual", user_id="user-tags")]
+        )
         session.commit()
 
         updated = Chats.update_chat_tags_if_empty(
@@ -1079,7 +1074,7 @@ def test_dsh_model_selection_is_tenant_scoped_and_durable():
         assert cleared.context_version == 1
 
 
-def test_provider_completion_persists_cost_once_with_usage():
+def test_provider_completion_discards_non_new_api_cost():
     engine = _database()
     with Session(engine, expire_on_commit=False) as session:
         session.add(_chat("chat-a", "user-a"))
@@ -1121,14 +1116,11 @@ def test_provider_completion_persists_cost_once_with_usage():
 
         assert duplicate_event.event_id == first_event.event_id
         assert duplicate_usage.id == first_usage.id
-        assert first_usage.cost == {
-            "total_price": 0.0125,
-            "cost_in_usd_ticks": 125,
-        }
+        assert first_usage.cost == {}
         totals = Agents.usage_totals(run.id, db=session)
         assert totals["reasoning_tokens"] == 3
-        assert totals["total_price"] == 0.0125
-        assert totals["cost_in_usd_ticks"] == 125
+        assert "total_price" not in totals
+        assert "cost_in_usd_ticks" not in totals
 
 
 def test_usage_totals_excludes_new_api_conversion_metadata():
@@ -1239,6 +1231,7 @@ def test_billing_summary_uses_one_settled_price_alias_per_receipt():
                 "total_price": 0.2,
                 "total_cost": 0.2,
                 "cost": 0.2,
+                "new_api_quota": 100000,
                 "new_api_request_id": "req-first-main",
                 "new_api_billing_source": "new_api",
             },
@@ -1258,6 +1251,7 @@ def test_billing_summary_uses_one_settled_price_alias_per_receipt():
             },
             cost={
                 "total_price": 0.05,
+                "new_api_quota": 25000,
                 "new_api_request_id": "req-first-title",
                 "new_api_billing_source": "new_api",
             },
@@ -1295,9 +1289,7 @@ def test_billing_summary_uses_one_settled_price_alias_per_receipt():
             db=session,
         )
 
-        assert Agents.billing_summary(
-            second.session_id, "user-a", db=session
-        ) == {
+        assert Agents.billing_summary(second.session_id, "user-a", db=session) == {
             "state": "pending",
             "turn": second.current_turn,
             "active": True,
@@ -1307,9 +1299,7 @@ def test_billing_summary_uses_one_settled_price_alias_per_receipt():
         }
         Agents.finish_run(second.id, "completed", db=session)
 
-        assert Agents.billing_summary(
-            second.session_id, "user-a", db=session
-        ) == {
+        assert Agents.billing_summary(second.session_id, "user-a", db=session) == {
             "state": "settled",
             "turn": second.current_turn,
             "turnCost": "0.3",
@@ -1400,6 +1390,7 @@ def test_billing_summary_keeps_previous_turn_total_before_next_receipt():
                 "new_api_request_id": "req-first",
                 "new_api_billing_source": "new_api",
                 "total_price": 0.55,
+                "new_api_quota": 275000,
             },
             db=session,
         )
@@ -1479,6 +1470,7 @@ def test_billing_summary_includes_same_chat_runs_from_other_dsh_sessions():
                     "new_api_request_id": request_id,
                     "new_api_billing_source": "new_api",
                     "total_price": price,
+                    "new_api_quota": int(price * 500000),
                 },
                 db=session,
             )
@@ -1533,6 +1525,7 @@ def test_billing_summary_ignores_dsh_token_mirrors_without_hiding_new_api_cost()
                 "new_api_request_id": "req-main",
                 "new_api_billing_source": "new_api",
                 "total_price": 0.043730,
+                "new_api_quota": 21865,
             },
             db=session,
         )
@@ -1552,6 +1545,7 @@ def test_billing_summary_ignores_dsh_token_mirrors_without_hiding_new_api_cost()
                 "new_api_request_id": "req-title",
                 "new_api_billing_source": "new_api",
                 "total_price": 0.000088,
+                "new_api_quota": 44,
             },
             db=session,
         )

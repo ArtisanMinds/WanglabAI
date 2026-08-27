@@ -38,9 +38,6 @@
 			if (usage.total_price !== undefined && usage.total_price !== null) {
 				return `-${Math.round(usage.total_price * 1e6) / 1e6}`;
 			}
-			if (usage.prompt_unit_price || usage.completion_unit_price) {
-				return `-${Math.round(usage.prompt_tokens * usage.prompt_unit_price + usage.completion_tokens * usage.completion_unit_price) / 1e6}`;
-			}
 		}
 		return log?.detail?.desc;
 	};

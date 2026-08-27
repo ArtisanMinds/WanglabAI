@@ -6,16 +6,22 @@
 	import { WEBUI_API_BASE_URL } from '$lib/constants';
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import {
+		DSH_CHAT_REBIND_MESSAGE,
+		DSH_CHAT_REBOUND_MESSAGE,
+		DSH_MODEL_SELECTED_MESSAGE,
 		DSH_PROMPT_ACCEPTED_MESSAGE,
 		DSH_PPTX_PREVIEW_REQUEST_MESSAGE,
 		DSH_PPTX_PREVIEW_RESULT_MESSAGE,
 		DSH_WORKSPACE_BOUND_MESSAGE,
 		dshPptxPreviewRequest,
+		dshModelSelectedMessage,
 		dshWorkspaceBindingMessage,
 		isDshFrameMessage,
 		isDshReadyMessage,
 		renderDshPptxPreview,
 		resolveDshSurfaceLocation,
+		parseDshWorkspaceBinding,
+		type DshChatRebindRequest,
 		type DshPptxPreviewResult,
 		type DshSurfaceLocation
 	} from '$lib/utils/dshSurface';
@@ -24,6 +30,7 @@
 	export let modelId = '';
 	export let locale = '';
 	export let onPromptAccepted: (text: string) => void = () => {};
+	export let onModelSelected: (modelId: string) => void = () => {};
 
 	type Phase = 'starting' | 'loading' | 'ready' | 'error';
 
@@ -39,23 +46,50 @@
 	let frameLocation: DshSurfaceLocation | null = null;
 	let frameSessionId: string | null = null;
 	let frameWorkspaceRoot: string | null = null;
+	let boundChatId = '';
+	let rebindTarget = '';
+	let rebindRequestId = '';
 	const activePptxRequests = new Set<string>();
 
 	$: surfaceLabel = $i18n.t('Conversation');
-	$: if (
-		frameSource &&
-		resolveDshSurfaceLocation(frameLocation, {
-			apiBaseUrl: WEBUI_API_BASE_URL,
-			chatId,
-			modelId: '',
-			locale
-		}) !== frameLocation
-	)
-		start();
+	$: normalizedLocale = locale.toLowerCase().startsWith('zh') ? 'zh' : 'en';
+	$: if (frameSource && frameLocation?.locale !== normalizedLocale) start();
+	$: if (frameSource && phase === 'ready' && chatId !== boundChatId && chatId !== rebindTarget)
+		void rebind();
+
+	const clearStartupTimers = () => {
+		if (startupTimer !== null) clearTimeout(startupTimer);
+		if (startupHintTimer !== null) clearTimeout(startupHintTimer);
+		startupTimer = null;
+		startupHintTimer = null;
+	};
+
+	const armStartupTimers = (request: number) => {
+		clearStartupTimers();
+		showStartupHint = false;
+		startupHintTimer = setTimeout(() => {
+			if (request === generation && phase === 'loading') showStartupHint = true;
+		}, 700);
+		startupTimer = setTimeout(() => {
+			if (request !== generation || phase !== 'loading') return;
+			error = $i18n.t('Conversation runtime is unavailable');
+			phase = 'error';
+			rebindTarget = '';
+		}, 30_000);
+	};
+
+	const markReady = () => {
+		phase = 'ready';
+		showStartupHint = false;
+		clearStartupTimers();
+	};
 
 	const start = () => {
 		const request = ++generation;
 		activePptxRequests.clear();
+		boundChatId = '';
+		rebindTarget = '';
+		rebindRequestId = '';
 		const location = resolveDshSurfaceLocation(frameLocation, {
 			apiBaseUrl: WEBUI_API_BASE_URL,
 			chatId,
@@ -64,14 +98,6 @@
 		});
 		frameLocation = location;
 		const surfaceUrl = location.url;
-		if (startupTimer !== null) {
-			clearTimeout(startupTimer);
-			startupTimer = null;
-		}
-		if (startupHintTimer !== null) {
-			clearTimeout(startupHintTimer);
-			startupHintTimer = null;
-		}
 		phase = 'starting';
 		frameSessionId = null;
 		frameWorkspaceRoot = null;
@@ -83,16 +109,56 @@
 			frameSource = surfaceUrl;
 		}
 		phase = 'loading';
-		// Let the native shell paint first. Only a genuinely cold start gets a
-		// small status badge instead of a blocking full-surface overlay.
-		startupHintTimer = setTimeout(() => {
-			if (request === generation && phase === 'loading') showStartupHint = true;
-		}, 700);
-		startupTimer = setTimeout(() => {
-			if (request !== generation || phase !== 'loading') return;
+		armStartupTimers(request);
+	};
+
+	const rebind = async () => {
+		const target = frame?.contentWindow;
+		if (target === null || target === undefined || chatId === '') return;
+		const request = ++generation;
+		const targetChatId = chatId;
+		rebindTarget = targetChatId;
+		rebindRequestId = '';
+		activePptxRequests.clear();
+		phase = 'loading';
+		error = '';
+		armStartupTimers(request);
+		const basePath = `${WEBUI_API_BASE_URL}/wanglab/dsh/chats/${encodeURIComponent(targetChatId)}`;
+		const modelQuery = modelId ? `?model=${encodeURIComponent(modelId)}` : '';
+		try {
+			const response = await fetch(`${basePath}/_wangh/workspace${modelQuery}`, {
+				credentials: 'same-origin',
+				headers: { Accept: 'application/json' }
+			});
+			if (!response.ok) throw new Error(`HTTP ${response.status}`);
+			const workspace = parseDshWorkspaceBinding(await response.json());
+			if (workspace === null || workspace.chatId !== targetChatId) {
+				throw new Error('Invalid workspace binding');
+			}
+			if (request !== generation || frame?.contentWindow !== target) return;
+			const requestId = crypto.randomUUID();
+			rebindRequestId = requestId;
+			const message: DshChatRebindRequest = {
+				type: DSH_CHAT_REBIND_MESSAGE,
+				requestId,
+				basePath,
+				sessionId: workspace.sessionId,
+				workspaceRoot: workspace.root,
+				workspace
+			};
+			target.postMessage(message, window.origin);
+		} catch {
+			if (request !== generation) return;
+			rebindTarget = '';
 			error = $i18n.t('Conversation runtime is unavailable');
 			phase = 'error';
-		}, 30_000);
+			clearStartupTimers();
+		}
+	};
+
+	const retry = () => {
+		if (frameSource && boundChatId !== chatId) void rebind();
+		else start();
 	};
 
 	const handleFrameError = () => {
@@ -144,6 +210,46 @@
 	};
 
 	const handleMessage = (event: MessageEvent) => {
+		if (event.data?.type === DSH_MODEL_SELECTED_MESSAGE) {
+			const selected = dshModelSelectedMessage(event, window.origin, frame?.contentWindow ?? null);
+			if (selected !== null) onModelSelected(selected);
+			return;
+		}
+		if (
+			isDshFrameMessage(
+				event,
+				window.origin,
+				frame?.contentWindow ?? null,
+				DSH_CHAT_REBOUND_MESSAGE
+			)
+		) {
+			const data = event.data as {
+				requestId?: unknown;
+				sessionId?: unknown;
+				workspaceRoot?: unknown;
+			};
+			if (
+				typeof data.requestId !== 'string' ||
+				data.requestId !== rebindRequestId ||
+				rebindTarget === '' ||
+				typeof data.sessionId !== 'string' ||
+				typeof data.workspaceRoot !== 'string'
+			)
+				return;
+			boundChatId = rebindTarget;
+			rebindTarget = '';
+			rebindRequestId = '';
+			frameSessionId = data.sessionId;
+			frameWorkspaceRoot = data.workspaceRoot;
+			frameLocation = resolveDshSurfaceLocation(null, {
+				apiBaseUrl: WEBUI_API_BASE_URL,
+				chatId: boundChatId,
+				modelId,
+				locale
+			});
+			markReady();
+			return;
+		}
 		if (event.data?.type === DSH_WORKSPACE_BOUND_MESSAGE) {
 			const binding = dshWorkspaceBindingMessage(
 				event,
@@ -180,26 +286,20 @@
 		}
 		if (!isDshReadyMessage(event, window.origin, frame?.contentWindow ?? null)) return;
 		const readyData = event.data as { sessionId?: unknown; workspaceRoot?: unknown };
-		frameSessionId = typeof readyData.sessionId === 'string' && readyData.sessionId.trim() !== ''
-			? readyData.sessionId
-			: null;
-		frameWorkspaceRoot = typeof readyData.workspaceRoot === 'string' && readyData.workspaceRoot.trim() !== ''
-			? readyData.workspaceRoot
-			: null;
-		if (phase === 'loading' || phase === 'starting') phase = 'ready';
-		showStartupHint = false;
-		if (startupHintTimer !== null) {
-			clearTimeout(startupHintTimer);
-			startupHintTimer = null;
-		}
-		if (startupTimer !== null) {
-			clearTimeout(startupTimer);
-			startupTimer = null;
-		}
+		frameSessionId =
+			typeof readyData.sessionId === 'string' && readyData.sessionId.trim() !== ''
+				? readyData.sessionId
+				: null;
+		frameWorkspaceRoot =
+			typeof readyData.workspaceRoot === 'string' && readyData.workspaceRoot.trim() !== ''
+				? readyData.workspaceRoot
+				: null;
+		boundChatId = frameLocation?.chatId ?? chatId;
+		markReady();
 	};
 
 	const handleOnline = () => {
-		if (phase === 'error') void start();
+		if (phase === 'error') retry();
 	};
 
 	onMount(() => {
@@ -213,8 +313,7 @@
 		frameSessionId = null;
 		frameWorkspaceRoot = null;
 		activePptxRequests.clear();
-		if (startupTimer !== null) clearTimeout(startupTimer);
-		if (startupHintTimer !== null) clearTimeout(startupHintTimer);
+		clearStartupTimers();
 		window.removeEventListener('online', handleOnline);
 		window.removeEventListener('message', handleMessage);
 	});
@@ -242,7 +341,7 @@
 		{:else if phase === 'error'}
 			<div class="surface-state surface-error" role="alert">
 				<p>{error}</p>
-				<button type="button" on:click={() => void start()}>{$i18n.t('Retry')}</button>
+				<button type="button" on:click={retry}>{$i18n.t('Retry')}</button>
 			</div>
 		{/if}
 	</div>

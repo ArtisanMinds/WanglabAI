@@ -73,17 +73,15 @@ function displayGroupLabel(value: unknown, fallback: string): { key: string; lab
   return { key: resolved.toLocaleLowerCase(), label: resolved }
 }
 
-function CatalogIcon({ src, fallback, className }: {
+function CatalogIcon({ src, className }: {
   src?: string | undefined
-  fallback: string
   className: string | undefined
 }) {
   const [failed, setFailed] = useState(false)
   useEffect(() => { setFailed(false) }, [src])
-  const initial = fallback.trim().charAt(0).toUpperCase() || '?'
   return (
     <span className={className} aria-hidden="true">
-      {(src === undefined || failed) && <span className={css.iconFallback}>{initial}</span>}
+      {(src === undefined || failed) && <IconImageOutline16 size={14} />}
       {src !== undefined && !failed && (
         <img
           src={src}
@@ -326,7 +324,6 @@ export function ModelSelect(
         {currentChoice !== undefined && (
           <CatalogIcon
             src={currentChoice.model.iconUrl ?? currentChoice.group.iconUrl}
-            fallback={currentChoice.group.name}
             className={css.triggerIcon}
           />
         )}
@@ -386,7 +383,6 @@ export function ModelSelect(
                       <div className={css.groupTitle} id={headingId}>
                         <CatalogIcon
                           src={firstChoice?.model.iconUrl ?? firstChoice?.group.iconUrl}
-                          fallback={displayGroup.label}
                           className={css.providerIcon}
                         />
                         <span>{displayGroup.label}</span>
@@ -420,7 +416,6 @@ export function ModelSelect(
                               >
                                 <CatalogIcon
                                   src={model.iconUrl ?? group.iconUrl}
-                                  fallback={model.name || group.name}
                                   className={css.modelIcon}
                                 />
                                 <span className={css.optionCopy}>

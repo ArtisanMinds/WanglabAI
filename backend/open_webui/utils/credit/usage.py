@@ -8,39 +8,27 @@ import tiktoken
 from fastapi import HTTPException
 from tiktoken import Encoding
 
-from open_webui.config import (
-    CREDIT_NO_CHARGE_EMPTY_RESPONSE,
-    USAGE_CALCULATE_MINIMUM_COST,
-)
 from open_webui.env import GLOBAL_LOG_LEVEL
 from open_webui.models.credits import AddCreditForm, Credits, SetCreditFormDetail
 from open_webui.models.models import Models
 from open_webui.models.users import UserModel
-from open_webui.utils.credit.models import CompletionUsage, ChatCompletion, ChatCompletionChunk
-from open_webui.utils.credit.utils import get_model_price
-from open_webui.utils.new_api_billing import NEW_API_BILLING_PENDING
+from open_webui.utils.credit.models import (
+    CompletionUsage,
+    ChatCompletion,
+    ChatCompletionChunk,
+)
+from open_webui.utils.new_api_billing import (
+    NEW_API_BILLING_PENDING,
+    new_api_quota_cost,
+)
+from open_webui.utils.response import USAGE_COST_KEYS
 
 logger = logging.getLogger(__name__)
 logger.setLevel(GLOBAL_LOG_LEVEL)
 
 
-_UPSTREAM_TOTAL_PRICE_KEYS = ("total_price", "total_cost", "cost")
-
-
-def _nonnegative_decimal(value: Any) -> Optional[Decimal]:
-    if value is None or isinstance(value, bool):
-        return None
-    try:
-        result = Decimal(str(value))
-    except (ArithmeticError, TypeError, ValueError):
-        return None
-    if not result.is_finite() or result < 0:
-        return None
-    return result
-
-
 class ApproximateEncoding:
-    """Reversible offline fallback for context sizing and local usage estimates."""
+    """Reversible offline tokenizer used only for context sizing."""
 
     def encode(self, text: str, *args, **kwargs) -> list[str]:
         value = str(text or "")
@@ -157,7 +145,6 @@ class CreditDeduct:
         idempotency_key: Optional[str] = None,
     ) -> None:
         self.is_error = False
-        self.empty_no_cost = CREDIT_NO_CHARGE_EMPTY_RESPONSE.value
         self.remote_id = ""
         self.user = user
         self.model_id = model_id
@@ -166,12 +153,6 @@ class CreditDeduct:
         self.is_stream = is_stream
         self.idempotency_key = idempotency_key
         self.usage = CompletionUsage(prompt_tokens=0, completion_tokens=0)
-        (
-            self._prompt_unit_price,
-            self._completion_unit_price,
-            _,  # minimum_credit
-            self._request_unit_price,
-        ) = get_model_price(model=self.model)
         self.is_official_usage = False
 
     def __enter__(self):
@@ -180,45 +161,23 @@ class CreditDeduct:
     def __exit__(self, exc_type, exc_val, exc_tb):
         if exc_val or self.is_error:
             return
-        # A New API receipt is written asynchronously.  Do not create a
-        # zero-value CreditLog while the receipt is pending: CreditLog uses
-        # the same idempotency key for the eventual authoritative settlement,
-        # so a provisional row would permanently suppress the real charge
-        # after reconciliation. Provider-side prices are retained in usage
-        # metadata for audit, but are not billable while the New API receipt
-        # is pending.
-        if self.new_api_billing_pending:
+        price_key, price = self.authoritative_price
+        if price is None:
             logger.info(
-                "[credit_deduct] New API billing pending; deferring settlement: %s",
+                "[credit_deduct] authoritative New API billing unavailable; deferring settlement: %s",
                 self.idempotency_key,
             )
             return
-        upstream_key, upstream_price = self.upstream_price
-        usage_source = self.usage.model_dump(exclude_unset=True, exclude_none=True).get(
-            "new_api_billing_source"
-        )
         _credit, created = Credits.add_credit_by_user_id_once(
             form_data=AddCreditForm(
                 user_id=self.user.id,
-                amount=Decimal(-self.total_price),
+                amount=-price,
                 idempotency_key=self.idempotency_key,
                 detail=SetCreditFormDetail(
                     usage={
                         **self.usage_with_cost,
-                        "prompt_unit_price": float(self.prompt_unit_price),
-                        "completion_unit_price": float(self.completion_unit_price),
-                        "request_unit_price": float(self._request_unit_price),
-                        "price_source": (
-                            "new_api"
-                            if usage_source == "new_api"
-                            else ("upstream" if upstream_price is not None else "local")
-                        ),
-                        "upstream_price_key": upstream_key,
-                        "is_calculate": False,
-                        "is_official_usage": self.is_official_usage,
-                        "is_empty_response": self.is_empty_response,
-                        "empty_no_cost": self.empty_no_cost,
-                        "new_api_billing_pending": self.new_api_billing_pending,
+                        "price_source": "new_api",
+                        "upstream_price_key": price_key,
                     },
                     api_params={
                         "model": (
@@ -244,7 +203,7 @@ class CreditDeduct:
             self.model_id,
             self.usage.prompt_tokens,
             self.usage.completion_tokens,
-            self.total_price,
+            price,
         )
 
     @property
@@ -252,87 +211,21 @@ class CreditDeduct:
         return self.usage.completion_tokens <= 0
 
     @property
-    def prompt_unit_price(self) -> Decimal:
-        return self._prompt_unit_price
-
-    @property
-    def prompt_cache_unit_price(self) -> Decimal:
-        return self._prompt_unit_price
-
-    @property
-    def completion_unit_price(self) -> Decimal:
-        return self._completion_unit_price
-
-    @property
-    def prompt_price(self) -> Decimal:
-        if self.is_error or (self.is_empty_response and self.empty_no_cost):
-            return Decimal(0)
-        return self._prompt_unit_price * self.usage.prompt_tokens / 1000 / 1000
-
-    @property
-    def completion_price(self) -> Decimal:
-        if self.is_error or (self.is_empty_response and self.empty_no_cost):
-            return Decimal(0)
-        return self._completion_unit_price * self.usage.completion_tokens / 1000 / 1000
-
-    @property
-    def request_price(self) -> Decimal:
-        if self.is_error or (self.is_empty_response and self.empty_no_cost):
-            return Decimal(0)
-        return self._request_unit_price
-
-    @property
-    def upstream_price(self) -> tuple[Optional[str], Optional[Decimal]]:
+    def authoritative_price(self) -> tuple[Optional[str], Optional[Decimal]]:
         usage = self.usage.model_dump(exclude_unset=True, exclude_none=True)
-        for key in _UPSTREAM_TOTAL_PRICE_KEYS:
-            price = _nonnegative_decimal(usage.get(key))
-            if price is not None:
-                return key, price
-        return None, None
-
-    @property
-    def locally_calculated_price(self) -> Decimal:
-        # A New API response is settled from /api/log/token.  If that log is
-        # temporarily unavailable, never silently charge the configured local
-        # model price; the pending marker is retried by the caller/relay.
-        if self.new_api_billing_pending or self.new_api_billing_source == "new_api":
-            return Decimal(0)
-        if not self.is_official_usage:
-            return Decimal(0)
-        if self._request_unit_price > Decimal("1e-6"):
-            return self.request_price
-        return self.prompt_price + self.completion_price
+        if (
+            self.is_error
+            or self.new_api_billing_pending
+            or self.new_api_billing_source != "new_api"
+            or not self.new_api_request_id
+        ):
+            return None, None
+        price = new_api_quota_cost(usage.get("new_api_quota"))
+        return ("new_api_quota", price) if price is not None else (None, None)
 
     @property
     def total_price(self) -> Decimal:
-        if self.is_error:
-            return Decimal(0)
-        # New API's consume log is the only authoritative bill. A provider
-        # response may carry a provisional price while that log is pending;
-        # never charge or expose it as a settled amount.
-        if self.new_api_billing_pending:
-            return Decimal(0)
-        _, upstream_price = self.upstream_price
-        if upstream_price is not None:
-            # A provider/New API cost is authoritative even when the response
-            # has no completion text (for example a tool-only turn).  The
-            # empty-response policy only applies when there is no upstream
-            # accounting value to preserve.
-            return upstream_price
-        # A response tagged as New API has no trustworthy local price when the
-        # consume log omitted quota/cost.  In particular, do not apply the
-        # configurable minimum charge: that would turn a missing receipt into
-        # a bill and violate the provider-authoritative settlement contract.
-        if self.new_api_billing_source == "new_api":
-            return Decimal(0)
-        if self.is_empty_response and self.empty_no_cost:
-            return Decimal(0)
-        if not self.is_official_usage:
-            return Decimal(0)
-        return max(
-            self.locally_calculated_price,
-            Decimal(USAGE_CALCULATE_MINIMUM_COST.value),
-        )
+        return self.authoritative_price[1] or Decimal(0)
 
     @property
     def new_api_billing_pending(self) -> bool:
@@ -345,6 +238,12 @@ class CreditDeduct:
         value = usage.get("new_api_billing_source")
         return str(value) if value not in {None, ""} else None
 
+    @property
+    def new_api_request_id(self) -> Optional[str]:
+        usage = self.usage.model_dump(exclude_unset=True, exclude_none=True)
+        value = usage.get("new_api_request_id")
+        return str(value).strip() if value not in {None, ""} else None
+
     def add_usage_to_resp(self, response: dict) -> dict:
         if not isinstance(response, dict):
             return response
@@ -353,44 +252,26 @@ class CreditDeduct:
 
     @property
     def usage_with_cost(self) -> dict:
-        upstream_key, upstream_price = self.upstream_price
         usage = self.usage.model_dump(exclude_unset=True, exclude_none=True)
-        upstream_detail = usage.get("cost_detail")
-        cost_detail = (
-            dict(upstream_detail)
-            if isinstance(upstream_detail, dict)
-            else {
-                "request_price": float(self.request_price),
-                "prompt_price": float(self.prompt_price),
-                "completion_price": float(self.completion_price),
-            }
-        )
-        usage_source = usage.get("new_api_billing_source")
-        if usage_source == "new_api":
-            price_source = "new_api"
-        elif upstream_price is not None:
-            price_source = "upstream"
-        else:
-            price_source = "local"
+        price_key, price = self.authoritative_price
+        if price is None:
+            for key in USAGE_COST_KEYS:
+                usage.pop(key, None)
+            usage.pop("cost_detail", None)
+            return usage
+        detail = usage.get("cost_detail")
+        cost_detail = dict(detail) if isinstance(detail, dict) else {}
         cost_detail.update(
             {
-                "price_source": price_source,
-                "upstream_price_key": upstream_key,
-                "is_calculate": False,
-                "is_official_usage": self.is_official_usage,
-                "is_error": self.is_error,
-                "is_empty_response": self.is_empty_response,
-                "empty_no_cost": self.empty_no_cost,
-                "new_api_billing_pending": self.new_api_billing_pending,
+                "price_source": "new_api",
+                "upstream_price_key": price_key,
+                "new_api_billing_pending": False,
             }
         )
-        total_price = float(self.total_price)
-        return {
-            **usage,
-            "total_cost": total_price,
-            "total_price": total_price,
-            "cost_detail": cost_detail,
-        }
+        usage["total_cost"] = float(price)
+        usage["total_price"] = float(price)
+        usage["cost_detail"] = cost_detail
+        return usage
 
     @property
     def usage_message(self) -> str:

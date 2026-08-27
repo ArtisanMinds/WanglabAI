@@ -22,7 +22,6 @@ from fastapi import Request
 from open_webui.env import (
     AGENT_DEFAULT_TERMINAL_ID,
     AGENT_HARNESS_PUBLIC_GATEWAY_URL,
-    AGENT_HARNESS_SEARCH_MODEL_ID,
     AGENT_TERMINAL_POLICY_ID,
 )
 from open_webui.utils.harness_pool import (
@@ -499,41 +498,7 @@ def normalize_harness_usage(value: Any) -> dict[str, Any]:
     ):
         if key in usage:
             result[key] = copy.deepcopy(usage[key])
-    for source, destination in (
-        ("cost", "cost"),
-        ("totalCost", "total_cost"),
-        ("total_cost", "total_cost"),
-        ("totalPrice", "total_price"),
-        ("total_price", "total_price"),
-    ):
-        reported = usage.get(source)
-        if isinstance(reported, (int, float, str)) and not isinstance(reported, bool):
-            result[destination] = reported
-    if "costDetail" in usage:
-        result["cost_detail"] = copy.deepcopy(usage.get("costDetail"))
     return result
-
-
-def _harness_cost(usage: dict) -> dict:
-    cost = {
-        key: usage[key]
-        for key in ("cost", "total_cost", "total_price")
-        if isinstance(usage.get(key), (int, float, str))
-        and not isinstance(usage.get(key), bool)
-    }
-    if "cost_detail" in usage:
-        cost["cost_detail"] = copy.deepcopy(usage.get("cost_detail"))
-    for key in (
-        "new_api_quota",
-        "new_api_quota_per_unit",
-        "new_api_request_id",
-        "new_api_billing_source",
-        "new_api_other",
-        NEW_API_BILLING_PENDING,
-    ):
-        if key in usage:
-            cost[key] = copy.deepcopy(usage[key])
-    return cost
 
 
 def harness_cache_hit_ratio(usage: dict) -> float:
@@ -888,7 +853,7 @@ def _schedule_openwebui_title_task(
     event_emitter=None,
 ) -> None:
     chat_id = str(run.chat_id or "").strip()
-    if not chat_id or not is_saved_chat_id(chat_id):
+    if not chat_id:
         return
     current = _openwebui_title_tasks.get(chat_id)
     if current is not None and not current.done():
@@ -939,123 +904,6 @@ def _catalog_provider_for_model(model: dict) -> Optional[str]:
             if mapped:
                 return mapped
     return None
-
-
-_HOSTED_SEARCH_FAMILY_PROTOCOLS = {
-    "anthropic": "anthropic-messages",
-    "deepseek": "openai-completions",
-    "google": "google-generative-ai",
-    "openai": "openai-responses",
-    "xai": "openai-responses",
-}
-
-
-def hosted_search_family_for_model(
-    model: dict, protocol: str | None = None
-) -> str | None:
-    """Return the model family and exact DSH conversation protocol.
-
-    The signed route preserves DSH's native model protocol. A route-aware
-    provider may serve it directly or decline it so the neutral provider can
-    take over without cross-protocol payload rewriting.
-    """
-
-    provider = _catalog_provider_for_model(model)
-    family = {
-        "anthropic": "anthropic",
-        "claude": "anthropic",
-        "deepseek": "deepseek",
-        "deepseek-official": "deepseek",
-        "google": "google",
-        "gemini": "google",
-        "openai": "openai",
-        "chatgpt": "openai",
-        "xai": "xai",
-        "grok": "xai",
-    }.get(str(provider or "").strip().lower())
-    if family is None:
-        return None
-    if protocol is None:
-        try:
-            protocol = protocol_for_model(model)
-        except UnsupportedModelProtocol:
-            return None
-    return family if _HOSTED_SEARCH_FAMILY_PROTOCOLS[family] == protocol else None
-
-
-def _configured_search_model_route(request: Request) -> dict[str, Any] | None:
-    """Resolve the administrator search model without consulting discovery rows."""
-
-    target_id = str(AGENT_HARNESS_SEARCH_MODEL_ID or "").strip()
-    target = re.sub(r"[^a-z0-9]+", "", target_id.casefold())
-    if not target:
-        return None
-    configured = getattr(getattr(request.app, "state", None), "MODELS", {}) or {}
-    items = configured.items() if hasattr(configured, "items") else []
-    for configured_id, candidate in items:
-        if not isinstance(candidate, dict):
-            continue
-        aliases = {
-            configured_id,
-            candidate.get("id"),
-            candidate.get("name"),
-            candidate.get("catalogModelId"),
-        }
-        info = candidate.get("info")
-        if isinstance(info, dict):
-            aliases.update((info.get("id"), info.get("name")))
-        if not any(
-            target == re.sub(r"[^a-z0-9]+", "", str(alias or "").casefold())
-            for alias in aliases
-        ):
-            continue
-        try:
-            protocol = protocol_for_model(candidate)
-        except UnsupportedModelProtocol:
-            return None
-        family = hosted_search_family_for_model(candidate, protocol)
-        if family is None:
-            return None
-        model_id = str(candidate.get("id") or configured_id or target_id).strip()
-        return {
-            "model_id": model_id,
-            "protocol": protocol,
-            "family": family,
-            "uses_run_model": False,
-        }
-    return None
-
-
-def harness_search_route(request: Request, run: AgentRunModel) -> dict[str, Any] | None:
-    """Choose one immutable search route for a run.
-
-    A model uses its own hosted search only when both its explicit catalog
-    family and wire protocol support that tool. Otherwise the administrator's
-    search model is used. With no valid fallback, the exact run route remains
-    signed so DSH can reject hosted search locally and use its neutral provider.
-    """
-
-    protocol = _harness_protocol(run.protocol)
-    configured_models = (
-        getattr(getattr(getattr(request, "app", None), "state", None), "MODELS", {})
-        or {}
-    )
-    run_model = (
-        configured_models.get(str(run.model_id), {})
-        if hasattr(configured_models, "get")
-        else {}
-    )
-    family = hosted_search_family_for_model(run_model, protocol)
-    if family is None:
-        configured = _configured_search_model_route(request)
-        if configured is not None:
-            return configured
-    return {
-        "model_id": str(run.model_id),
-        "protocol": protocol,
-        "family": family or "custom",
-        "uses_run_model": True,
-    }
 
 
 def _catalog_model_id(model: dict, model_id: str) -> str:
@@ -2865,7 +2713,7 @@ class HarnessRunExecutor:
             idempotency_key=idempotency_key,
             usage=normalized,
             provider_usage=_as_dict(normalized.get("provider_usage")),
-            cost=_harness_cost(normalized),
+            cost={},
             **lease_kwargs,
         )
         return {

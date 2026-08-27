@@ -62,7 +62,7 @@ for source in Models.get_all_models():
     item = source.model_dump()
     exported = {
         key: clone_json(item.get(key))
-        for key in ("id", "base_model_id", "name", "meta", "params", "price", "is_active")
+        for key in ("id", "base_model_id", "name", "meta", "params", "is_active")
     }
     # Public visibility describes catalog intent, not a source user. Do not
     # serialize direct user or group grants into another preview database.
@@ -137,7 +137,6 @@ def clean_models(value):
             continue
         meta = raw.get("meta") if isinstance(raw.get("meta"), dict) else {}
         params = raw.get("params") if isinstance(raw.get("params"), dict) else {}
-        price = raw.get("price") if isinstance(raw.get("price"), dict) else None
         base_model_id = raw.get("base_model_id")
         result.append({
             "id": model_id,
@@ -145,7 +144,6 @@ def clean_models(value):
             "name": name,
             "meta": clone_json(meta),
             "params": clone_json(params),
-            "price": clone_json(price) if price is not None else None,
             "is_active": bool(raw.get("is_active", True)),
             "public_read": bool(raw.get("public_read", False)),
         })
@@ -336,8 +334,8 @@ def _container_python(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", default="wanglabai-rc11-webui")
-    parser.add_argument("--target", default="wanglabai-rc12-webui")
+    parser.add_argument("--source", required=True)
+    parser.add_argument("--target", required=True)
     parser.add_argument(
         "--no-restart",
         action="store_true",

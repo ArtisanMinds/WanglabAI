@@ -133,12 +133,6 @@ export function AppFrame({
     lastSession.current = detailsSession
   }, [actions, detailsSession])
 
-  const lastTerminalSession = useRef(currentSession)
-  useLayoutEffect(() => {
-    if (lastTerminalSession.current !== currentSession) actions.closeTerminal()
-    lastTerminalSession.current = currentSession
-  }, [actions, currentSession])
-
   // Track the frame's own box (not the window): rAF-throttled ResizeObserver.
   useEffect(() => {
     const el = frameRef.current
@@ -267,11 +261,14 @@ export function AppFrame({
           </DetailsColumn>
         )}
       </>
-      {terminalOpen && (
-        <div className={css.bottomRow} data-shell-bottom="">
-          {renderSlot('shell.bottom', {})}
-        </div>
-      )}
+      <div
+        className={css.bottomRow}
+        data-shell-bottom=""
+        hidden={!terminalOpen}
+        aria-hidden={!terminalOpen}
+      >
+        {renderSlot('shell.bottom', { open: terminalOpen })}
+      </div>
       <div className={css.overlayLayer} data-shell-overlay>
         {renderSlot('shell.overlay', {})}
       </div>

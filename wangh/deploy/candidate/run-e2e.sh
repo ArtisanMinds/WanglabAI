@@ -15,31 +15,6 @@ case "$TARGET" in
     WEBUI_CONTAINER="wanglabai-candidate-webui"
     EXPECTED_PORT="9876"
     ;;
-  rc8)
-    PROJECT="wanglabai-rc8"
-    WEBUI_CONTAINER="wanglabai-rc8-webui"
-    EXPECTED_PORT="9888"
-    ;;
-  rc9)
-    PROJECT="wanglabai-rc9"
-    WEBUI_CONTAINER="wanglabai-rc9-webui"
-    EXPECTED_PORT="9888"
-    ;;
-  rc10)
-    PROJECT="wanglabai-rc10"
-    WEBUI_CONTAINER="wanglabai-rc10-webui"
-    EXPECTED_PORT="9890"
-    ;;
-  rc11)
-    PROJECT="wanglabai-rc11"
-    WEBUI_CONTAINER="wanglabai-rc11-webui"
-    EXPECTED_PORT="9891"
-    ;;
-  rc12)
-    PROJECT="wanglabai-rc12"
-    WEBUI_CONTAINER="wanglabai-rc12-webui"
-    EXPECTED_PORT="9892"
-    ;;
   rc13)
     PROJECT="wanglabai-rc13"
     WEBUI_CONTAINER="wanglabai-rc13-webui"
@@ -62,6 +37,10 @@ die() {
 [[ -f "$ENV_FILE" ]] || die "missing candidate env file: $ENV_FILE"
 command -v docker >/dev/null 2>&1 || die "docker is required"
 command -v npx >/dev/null 2>&1 || die "npx is required"
+command -v flock >/dev/null 2>&1 || die "flock is required"
+
+exec 9>"${TMPDIR:-/tmp}/wangh-e2e-${PROJECT}.lock"
+flock -n 9 || die "another ${PROJECT} browser E2E run is active"
 
 python3 - "$BASE_URL" "$EXPECTED_PORT" <<'PY'
 from urllib.parse import urlparse
@@ -93,6 +72,39 @@ if [[ -z "$PASSWORD" ]]; then
   command -v openssl >/dev/null 2>&1 || die "openssl is required when WANGH_E2E_PASSWORD is unset"
   PASSWORD="$(openssl rand -base64 32)"
 fi
+
+cleanup_fixture() {
+  docker exec -i \
+    -e "WANGH_E2E_EMAIL=$EMAIL" \
+    "$WEBUI_CONTAINER" python - <<'PY'
+import os
+
+from open_webui.internal.db import get_db_context
+from open_webui.models.agents import Agents
+from open_webui.models.chats import Chats
+from open_webui.models.projects import Project
+from open_webui.models.users import Users
+
+email = os.environ["WANGH_E2E_EMAIL"].strip().lower()
+if email != "wangh-e2e@invalid.test":
+    raise SystemExit("candidate e2e: refusing to clean a non-candidate test user")
+
+with get_db_context() as db:
+    user = Users.get_user_by_email(email, db=db)
+    if user is None:
+        raise SystemExit(0)
+    Agents.delete_user_data(user.id, db=db)
+    if not Chats.delete_chats_by_user_id(user.id, db=db):
+        raise SystemExit("candidate e2e: could not clean test chats")
+    db.query(Project).filter(Project.user_id == user.id).delete(
+        synchronize_session=False
+    )
+    db.commit()
+PY
+}
+
+trap cleanup_fixture EXIT
+cleanup_fixture
 
 # Password text travels only through the candidate container environment and
 # the Cypress process. Neither command prints it or stores it in this script.
@@ -145,6 +157,9 @@ with get_db_context() as db:
     ui = dict(settings.get("ui") or {})
     ui["version"] = json.loads(Path("/app/package.json").read_text())["version"]
     settings["ui"] = ui
+    wangh = dict(settings.get("wangh") or {})
+    wangh["reasoning_efforts"] = {}
+    settings["wangh"] = wangh
     user.settings = settings
     db.commit()
 

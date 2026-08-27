@@ -96,8 +96,6 @@ class ModelModel(BaseModel):
 
     access_grants: list[AccessGrantModel] = Field(default_factory=list)
 
-    price: Optional[dict] = None
-
     is_active: bool
     updated_at: int  # timestamp in epoch
     created_at: int  # timestamp in epoch
@@ -132,25 +130,6 @@ class ModelAccessListResponse(BaseModel):
     total: int
 
 
-class ModelPriceForm(BaseModel):
-    prompt_price: float = Field(
-        default=0, description="prompt token price for 1m tokens", ge=0
-    )
-    completion_price: float = Field(
-        default=0, description="completion token price for 1m tokens", ge=0
-    )
-    request_price: float = Field(
-        default=0,
-        description="per-call price; when > 1e-6, overrides token pricing",
-        ge=0,
-    )
-    minimum_credit: float = Field(
-        default=0, description="min credit required for this model", ge=0
-    )
-
-    model_config = ConfigDict(extra="ignore")
-
-
 class ModelForm(BaseModel):
     id: str
     base_model_id: Optional[str] = None
@@ -158,7 +137,6 @@ class ModelForm(BaseModel):
     meta: ModelMeta
     params: ModelParams
     access_grants: Optional[list[dict]] = None
-    price: Optional[ModelPriceForm] = None
     is_active: bool = True
 
 

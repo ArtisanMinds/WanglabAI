@@ -32,8 +32,8 @@ describe.skipIf(MODE === 'record')('web e2e: declared reasoning efforts reach th
     scaffold = await launchWebScaffold({ extraOverlayPath: OVERLAY })
     // The whole reasoning offer is the profile: key = selectable level, value
     // = the wire spelling dispatch would send (`max: ultra` renames; the
-    // valueless `off` means "supported, send nothing"). Missing preference is
-    // intentionally absent from the picker and remains adapter-owned.
+    // valueless `off` means "supported, send nothing"). Without an explicit
+    // preference, the adapter selects the lowest declared active level.
     await scaffold.ctx.settings.update(settingsNamespace('llm-pi-ai'), {
       providers: {
         'acme-gateway': {
@@ -76,14 +76,14 @@ describe.skipIf(MODE === 'record')('web e2e: declared reasoning efforts reach th
     const snapshot = await captureStableAria(page, '[role="menu"]', scaffold.workspaceCwd)
     await compareOrRefreshGolden(UI_EXPECTED, snapshot, MODE)
 
-    // Picking a level persists the explicit selection beside provider/model.
-    await page.getByRole('menuitemradio', { name: 'High' }).click()
+    // Picking another level persists the explicit selection beside provider/model.
+    await page.getByRole('menuitemradio', { name: 'Max' }).click()
     await expect.poll(
       async () => readFile(join(scaffold.harnessHome, 'settings.yaml'), 'utf8'),
       { timeout: 10_000 },
-    ).toContain('reasoningEffort: high')
+    ).toContain('reasoningEffort: max')
     await expect.poll(() => trigger.getAttribute('aria-label'), { timeout: 10_000 })
-      .toBe('选择模型，当前 Acme Think，推理等级 High')
+      .toBe('选择模型，当前 Acme Think，推理等级 Max')
     expect(tripwire.pageErrors).toEqual([])
   }, 60_000)
 

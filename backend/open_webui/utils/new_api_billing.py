@@ -1,8 +1,8 @@
 """Authoritative usage lookup for a New API relay.
 
-New API commits the usage log asynchronously.  The response header
-``X-Oneapi-Request-Id`` is the stable join key between the provider response
-and ``GET /api/log/token``.  New API reports quota in ``QuotaPerUnit`` points;
+The response header ``X-Oneapi-Request-Id`` is the stable join key between the
+provider response and New API's official ``GET /api/log/token`` response. New
+API reports quota in ``QuotaPerUnit`` points;
 Wanglab credits use the same unit as the existing credit ledger, so the
 authoritative amount is ``quota / 500000``.  No local model price is used for
 a request that carries a New API request id.
@@ -12,10 +12,8 @@ from __future__ import annotations
 
 import asyncio
 import copy
-import email.utils
 import json
 import logging
-import os
 import time
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
@@ -26,68 +24,15 @@ from urllib.parse import urlsplit, urlunsplit
 import aiohttp
 
 from open_webui.env import AIOHTTP_CLIENT_SESSION_SSL, AIOHTTP_CLIENT_TIMEOUT
+from open_webui.utils.response import USAGE_COST_KEYS
 
 log = logging.getLogger(__name__)
 
 NEW_API_REQUEST_ID_HEADER = "X-Oneapi-Request-Id"
 NEW_API_QUOTA_PER_UNIT = 500000
 NEW_API_BILLING_PENDING = "new_api_billing_pending"
-_DEFAULT_POLL_DELAYS_SECONDS = (0.0, 0.12, 0.35, 0.8, 1.5)
 _DEFAULT_CACHE_TTL_SECONDS = 15.0
 _DEFAULT_MAX_CACHE_ENTRIES = 4096
-_DEFAULT_RATE_LIMIT_COOLDOWN_SECONDS = 5.0
-_MAX_RATE_LIMIT_COOLDOWN_SECONDS = 300.0
-
-
-class _NewAPIRateLimited(Exception):
-    """Internal signal carrying New API's requested retry delay."""
-
-    def __init__(self, retry_after: float | None = None) -> None:
-        super().__init__("New API token-log endpoint returned HTTP 429")
-        self.retry_after = retry_after
-
-
-def _retry_after_seconds(value: Any) -> float:
-    """Parse ``Retry-After`` without allowing an unbounded sleep/cooldown."""
-    fallback = _DEFAULT_RATE_LIMIT_COOLDOWN_SECONDS
-    if value in {None, ""}:
-        return fallback
-    try:
-        seconds = float(str(value).strip())
-    except (TypeError, ValueError):
-        try:
-            date = email.utils.parsedate_to_datetime(str(value))
-            seconds = date.timestamp() - time.time()
-        except (TypeError, ValueError, OverflowError, IndexError):
-            return fallback
-    if seconds != seconds or seconds < 0:
-        return fallback
-    return min(_MAX_RATE_LIMIT_COOLDOWN_SECONDS, seconds)
-
-
-def _env_float(name: str, default: float, *, minimum: float = 0.0) -> float:
-    try:
-        value = float(os.environ.get(name, str(default)))
-    except (TypeError, ValueError):
-        return default
-    if value != value or value < minimum:  # NaN and negative values
-        return default
-    return value
-
-
-def _poll_delays() -> tuple[float, ...]:
-    raw = os.environ.get("WANGLAB_NEW_API_BILLING_POLL_DELAYS", "")
-    if not raw.strip():
-        return _DEFAULT_POLL_DELAYS_SECONDS
-    values: list[float] = []
-    for item in raw.split(","):
-        try:
-            value = float(item.strip())
-        except (TypeError, ValueError):
-            continue
-        if value >= 0 and value == value:
-            values.append(value)
-    return tuple(values) or _DEFAULT_POLL_DELAYS_SECONDS
 
 
 def normalize_new_api_base_url(base_url: str) -> str:
@@ -112,9 +57,7 @@ def normalize_new_api_base_url(base_url: str) -> str:
                 break
     # Query parameters belong to the provider request, not the log endpoint;
     # credentials are supplied via Authorization/query compatibility below.
-    return urlunsplit((parts.scheme, parts.netloc, path, "", "")).rstrip(
-        "/"
-    )
+    return urlunsplit((parts.scheme, parts.netloc, path, "", "")).rstrip("/")
 
 
 def new_api_endpoint_identity(base_url: str) -> str:
@@ -149,12 +92,9 @@ def new_api_log_url(base_url: str) -> str:
     root = normalize_new_api_base_url(base_url)
     if not root:
         return ""
-    # Append the endpoint to the path component.  Concatenating strings would
-    # place ``/api/log/token`` after a query string in provider URLs such as
-    # ``https://gateway/v1?tenant=candidate``.
     parts = urlsplit(root)
     path = f"{parts.path.rstrip('/')}/api/log/token"
-    return urlunsplit((parts.scheme, parts.netloc, path, parts.query, ""))
+    return urlunsplit((parts.scheme, parts.netloc, path, "", ""))
 
 
 def extract_new_api_request_id(headers: Any) -> str | None:
@@ -206,6 +146,40 @@ def _as_number(value: Any) -> Number | None:
     return parsed if parsed.is_finite() else None
 
 
+def new_api_quota_cost(value: Any) -> Decimal | None:
+    """Convert New API's non-negative consume quota into ledger units."""
+
+    quota = _as_number(value)
+    if quota is None or quota < 0:
+        return None
+    return Decimal(quota) / Decimal(NEW_API_QUOTA_PER_UNIT)
+
+
+def authoritative_new_api_cost(usage: Any) -> dict[str, Any]:
+    """Project one settled New API receipt into canonical monetary fields."""
+
+    if not isinstance(usage, dict):
+        return {}
+    request_id = str(usage.get("new_api_request_id") or "").strip()
+    quota = _as_number(usage.get("new_api_quota"))
+    amount = new_api_quota_cost(quota)
+    if (
+        usage.get("new_api_billing_source") != "new_api"
+        or usage.get(NEW_API_BILLING_PENDING) is True
+        or not request_id
+        or amount is None
+    ):
+        return {}
+    return {
+        "new_api_quota": _json_number(quota),
+        "new_api_quota_per_unit": NEW_API_QUOTA_PER_UNIT,
+        "new_api_request_id": request_id,
+        "new_api_billing_source": "new_api",
+        "total_cost": float(amount),
+        "total_price": float(amount),
+    }
+
+
 def _json_number(value: Number | None) -> int | float | str | None:
     """Keep response payloads JSON serializable without losing exact strings."""
 
@@ -232,7 +206,9 @@ def _parse_other(value: Any) -> dict[str, Any]:
     return {}
 
 
-def _usage_sources(log_entry: dict[str, Any], other: dict[str, Any]) -> tuple[dict[str, Any], ...]:
+def _usage_sources(
+    log_entry: dict[str, Any], other: dict[str, Any]
+) -> tuple[dict[str, Any], ...]:
     """Return explicit New API usage containers in precedence order.
 
     New API deployments have serialized provider usage both directly in
@@ -268,7 +244,9 @@ def _iter_request_id_values(value: Any, key_hint: str = "") -> Iterable[str]:
 
     if isinstance(value, dict):
         for key, child in value.items():
-            normalized = "".join(character for character in str(key).lower() if character.isalnum())
+            normalized = "".join(
+                character for character in str(key).lower() if character.isalnum()
+            )
             if normalized in {
                 "requestid",
                 "oneapirequestid",
@@ -298,7 +276,10 @@ def log_matches_request_id(log_entry: Any, request_id: str) -> bool:
         if isinstance(value, (str, int)) and not isinstance(value, bool):
             if str(value).strip() == target:
                 return True
-    return any(value == target for value in _iter_request_id_values(_parse_other(log_entry.get("other"))))
+    return any(
+        value == target
+        for value in _iter_request_id_values(_parse_other(log_entry.get("other")))
+    )
 
 
 def _request_id_from_log(log_entry: dict[str, Any]) -> str:
@@ -326,6 +307,7 @@ def _extract_logs(payload: Any) -> list[dict[str, Any]]:
             nested = data.get(key)
             if isinstance(nested, list):
                 return [item for item in nested if isinstance(item, dict)]
+        return [data]
     for key in ("items", "logs", "list"):
         nested = payload.get(key)
         if isinstance(nested, list):
@@ -336,14 +318,17 @@ def _extract_logs(payload: Any) -> list[dict[str, Any]]:
 def select_new_api_log(payload: Any, request_id: str) -> Optional[dict[str, Any]]:
     """Select the newest consume log with an exact request ID match."""
 
-    matches = [entry for entry in _extract_logs(payload) if log_matches_request_id(entry, request_id)]
+    matches = [
+        entry
+        for entry in _extract_logs(payload)
+        if _as_int(entry.get("type")) == 2 and log_matches_request_id(entry, request_id)
+    ]
     if not matches:
         return None
-    # Prefer a consume record when an installation returns an error and a
-    # consume row for the same ID, then choose the newest durable row.
+    # A request can have more than one consume row after an upstream retry.
+    # The newest durable row is the authoritative one.
     matches.sort(
         key=lambda entry: (
-            1 if _as_int(entry.get("type")) == 2 else 0,
             _as_int(entry.get("created_at")),
             _as_int(entry.get("id")),
         ),
@@ -382,9 +367,7 @@ def new_api_log_usage(log_entry: dict[str, Any]) -> dict[str, Any]:
         "promptTokenCount",
         "prompt_token_count",
     )
-    prompt = _as_int(
-        dsh_input_value if dsh_input_value is not None else prompt_value
-    )
+    prompt = _as_int(dsh_input_value if dsh_input_value is not None else prompt_value)
 
     completion_value = _first_usage_value(
         sources,
@@ -460,76 +443,58 @@ def new_api_log_usage(log_entry: dict[str, Any]) -> dict[str, Any]:
     if request_id not in {None, ""}:
         usage["provider_response_id"] = str(request_id)
 
-    quota_value = _first_usage_value(sources, "quota", "new_api_quota")
+    # Only the consume row's top-level quota is monetary authority. Provider
+    # metadata nested in ``other`` is retained for audit but never billed.
+    quota_value = log_entry.get("quota")
     quota = _as_number(quota_value)
-    if quota is not None:
+    cost = new_api_quota_cost(quota)
+    if cost is not None:
         usage["new_api_quota"] = _json_number(quota)
         usage["new_api_quota_per_unit"] = NEW_API_QUOTA_PER_UNIT
-        # New API's quota is the authoritative billing value.  Keep this as a
-        # JSON number so it can be forwarded through OpenAI-compatible APIs.
-        usage["total_cost"] = float(Decimal(str(quota)) / Decimal(NEW_API_QUOTA_PER_UNIT))
+        usage["total_cost"] = float(cost)
         usage["total_price"] = usage["total_cost"]
     usage["new_api_request_id"] = request_id
     usage["new_api_billing_source"] = "new_api"
 
-    # Preserve explicit channel metadata, but quota-derived cost remains the
-    # canonical value when both are present.
-    for source, destination in (
-        ("cost", "cost"),
-        ("total_cost", "total_cost"),
-        ("total_price", "total_price"),
-        ("cost_in_usd_ticks", "cost_in_usd_ticks"),
-    ):
-        value = other.get(source)
-        if isinstance(value, (str, int, float)) and not isinstance(value, bool):
-            if destination not in {"total_cost", "total_price"} or "total_cost" not in usage:
-                usage[destination] = value
     if other:
         usage["new_api_other"] = other
     return usage
 
 
 def new_api_log_cost(log_entry: dict[str, Any]) -> dict[str, Any]:
-    usage = new_api_log_usage(log_entry)
-    return {
-        key: copy.deepcopy(usage[key])
-        for key in (
-            "new_api_quota",
-            "new_api_quota_per_unit",
-            "new_api_request_id",
-            "new_api_billing_source",
-            "cost",
-            "total_cost",
-            "total_price",
-            "cost_in_usd_ticks",
-            "new_api_other",
-        )
-        if key in usage
-    }
+    return authoritative_new_api_cost(new_api_log_usage(log_entry))
+
+
+def _discard_unverified_cost(usage: dict[str, Any]) -> None:
+    for key in (
+        *USAGE_COST_KEYS,
+        "cost_detail",
+        "new_api_quota",
+        "new_api_quota_per_unit",
+    ):
+        usage.pop(key, None)
 
 
 def mark_new_api_billing_pending(
     usage: dict[str, Any] | None, request_id: str
 ) -> dict[str, Any]:
-    """Mark a response so CreditDeduct cannot fall back to local pricing."""
+    """Mark a response pending and discard unverified monetary fields."""
 
     result = dict(usage) if isinstance(usage, dict) else {}
+    _discard_unverified_cost(result)
     result.setdefault("input_tokens", 0)
     result.setdefault("prompt_tokens", result.get("input_tokens", 0))
     result.setdefault("output_tokens", 0)
     result.setdefault("completion_tokens", result.get("output_tokens", 0))
-    # Do not synthesize a price while the consume log is pending.  Explicit
-    # cost fields already returned by the provider remain valid, however: the
-    # migration contract gives provider accounting precedence over local model
-    # prices.  Callers that create an estimate must mark it as local before
-    # invoking this function; this module never creates one.
     result["new_api_request_id"] = str(request_id).strip()
     result["new_api_billing_source"] = "new_api"
     result[NEW_API_BILLING_PENDING] = True
     return result
 
 
-def _merge_provider_usage(original: dict[str, Any], authoritative: dict[str, Any]) -> dict[str, Any]:
+def _merge_provider_usage(
+    original: dict[str, Any], authoritative: dict[str, Any]
+) -> dict[str, Any]:
     merged = {**original, **authoritative}
     left = original.get("provider_usage")
     right = authoritative.get("provider_usage")
@@ -549,10 +514,14 @@ def merge_new_api_billing_record(
     """Overlay one authoritative consume record onto a pending payload."""
 
     original = dict(usage) if isinstance(usage, dict) else {}
+    _discard_unverified_cost(original)
     merged = _merge_provider_usage(original, record.usage)
-    merged.pop(NEW_API_BILLING_PENDING, None)
-    merged["new_api_request_id"] = str(request_id or record.request_id).strip()
+    target = str(request_id or record.request_id).strip()
+    merged["new_api_request_id"] = target
     merged["new_api_billing_source"] = "new_api"
+    if new_api_quota_cost(merged.get("new_api_quota")) is None:
+        return mark_new_api_billing_pending(merged, target)
+    merged.pop(NEW_API_BILLING_PENDING, None)
     return merged
 
 
@@ -583,8 +552,11 @@ async def resolve_new_api_usage(
         session=session,
     )
     if record is None:
-        return mark_new_api_billing_pending(original, target), None
+        pending = mark_new_api_billing_pending(original, target)
+        pending["new_api_base_url"] = new_api_endpoint_identity(base_url)
+        return pending, None
     merged = merge_new_api_billing_record(original, record, request_id=target)
+    merged["new_api_base_url"] = new_api_endpoint_identity(base_url)
     return merged, record
 
 
@@ -628,7 +600,9 @@ class NewAPIBillingRecord:
     cost: dict[str, Any]
 
     @classmethod
-    def from_log(cls, request_id: str, log_entry: dict[str, Any]) -> "NewAPIBillingRecord":
+    def from_log(
+        cls, request_id: str, log_entry: dict[str, Any]
+    ) -> "NewAPIBillingRecord":
         usage = new_api_log_usage(log_entry)
         return cls(
             request_id=str(request_id),
@@ -638,9 +612,6 @@ class NewAPIBillingRecord:
         )
 
 
-FetchPayload = Callable[[], Awaitable[Any]]
-
-
 async def _fetch_payload(
     *,
     url: str,
@@ -648,10 +619,6 @@ async def _fetch_payload(
     session: aiohttp.ClientSession | None = None,
 ) -> Any:
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
-    # `key` keeps compatibility with older New API releases whose token-log
-    # endpoint predates Authorization middleware.  New releases use the
-    # header; aiohttp URL-encodes the query value and never logs it here.
-    params = {"key": api_key} if api_key else None
     owns_session = session is None
     if owns_session:
         session = aiohttp.ClientSession(
@@ -663,13 +630,8 @@ async def _fetch_payload(
         async with session.get(
             url,
             headers=headers,
-            params=params,
             ssl=AIOHTTP_CLIENT_SESSION_SSL,
         ) as response:
-            if response.status == 429:
-                raise _NewAPIRateLimited(
-                    _retry_after_seconds(response.headers.get("Retry-After"))
-                )
             if response.status >= 400:
                 return None
             try:
@@ -684,97 +646,102 @@ async def _fetch_payload(
 
 
 class NewAPIBillingResolver:
-    """Poll and coalesce New API log lookups.
-
-    The in-flight map makes simultaneous stream-finalization paths share one
-    request.  Successful records are briefly cached so a duplicate relay
-    callback cannot issue another potentially expensive log query; database
-    idempotency remains the final source of truth.
-    """
+    """Match request IDs against one coalesced official token-log snapshot."""
 
     def __init__(
         self,
         *,
-        poll_delays: Iterable[float] | None = None,
         cache_ttl_seconds: float | None = None,
         max_cache_entries: int = _DEFAULT_MAX_CACHE_ENTRIES,
         fetcher: Callable[..., Awaitable[Any]] | None = None,
     ) -> None:
-        self.poll_delays = tuple(
-            max(0.0, float(value)) for value in (poll_delays or _poll_delays())
-        ) or _DEFAULT_POLL_DELAYS_SECONDS
-        self.cache_ttl_seconds = (
-            _env_float("WANGLAB_NEW_API_BILLING_CACHE_TTL", _DEFAULT_CACHE_TTL_SECONDS)
-            if cache_ttl_seconds is None
-            else max(0.0, float(cache_ttl_seconds))
+        self.cache_ttl_seconds = max(
+            0.0,
+            float(
+                _DEFAULT_CACHE_TTL_SECONDS
+                if cache_ttl_seconds is None
+                else cache_ttl_seconds
+            ),
         )
         self.max_cache_entries = max(1, int(max_cache_entries))
         self.fetcher = fetcher
-        self._inflight: dict[tuple[str, str, str], asyncio.Task[Optional[NewAPIBillingRecord]]] = {}
-        # A reconciliation pass usually has many receipts for one relay
-        # endpoint.  Keep one in-flight token-log fetch per endpoint/key so a
-        # batch cannot stampede New API with one request per receipt.
-        self._batch_inflight: dict[tuple[str, str], asyncio.Task[Any]] = {}
+        self._snapshots: dict[tuple[str, str], asyncio.Task[Any]] = {}
         self._cache: dict[tuple[str, str, str], tuple[float, NewAPIBillingRecord]] = {}
-        # New API rate-limits the token-log endpoint independently from model
-        # traffic.  Remember the server's Retry-After per endpoint/key so a
-        # busy reconciliation loop does not turn one 429 into a request storm.
-        self._rate_limit_until: dict[tuple[str, str], float] = {}
         self._lock = asyncio.Lock()
-
-    async def _rate_limited(self, base_url: str, api_key: str) -> bool:
-        key = (normalize_new_api_base_url(base_url), str(api_key or ""))
-        now = time.monotonic()
-        async with self._lock:
-            until = self._rate_limit_until.get(key, 0.0)
-            if until <= now:
-                self._rate_limit_until.pop(key, None)
-                return False
-            return True
-
-    async def _set_rate_limit(
-        self,
-        base_url: str,
-        api_key: str,
-        retry_after: float | None,
-    ) -> None:
-        key = (normalize_new_api_base_url(base_url), str(api_key or ""))
-        delay = (
-            _retry_after_seconds(retry_after)
-            if retry_after is not None
-            else _DEFAULT_RATE_LIMIT_COOLDOWN_SECONDS
-        )
-        async with self._lock:
-            self._rate_limit_until[key] = max(
-                self._rate_limit_until.get(key, 0.0), time.monotonic() + delay
-            )
-
-    async def _clear_inflight(
-        self,
-        key: tuple[str, str, str],
-        task: asyncio.Task[Optional[NewAPIBillingRecord]],
-    ) -> None:
-        async with self._lock:
-            if self._inflight.get(key) is task:
-                self._inflight.pop(key, None)
-
-    def _on_task_done(
-        self,
-        key: tuple[str, str, str],
-        task: asyncio.Task[Optional[NewAPIBillingRecord]],
-    ) -> None:
-        """Remove a completed task even when every waiter disconnects."""
-
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            return
-        loop.create_task(self._clear_inflight(key, task))
 
     @staticmethod
     def _key(base_url: str, api_key: str, request_id: str) -> tuple[str, str, str]:
-        # Keep secrets out of logs and make equivalent URL spellings coalesce.
-        return (normalize_new_api_base_url(base_url), str(api_key or ""), str(request_id).strip())
+        return (
+            normalize_new_api_base_url(base_url),
+            str(api_key or ""),
+            str(request_id).strip(),
+        )
+
+    async def _clear_snapshot(
+        self, key: tuple[str, str], task: asyncio.Task[Any]
+    ) -> None:
+        async with self._lock:
+            if self._snapshots.get(key) is task:
+                self._snapshots.pop(key, None)
+
+    def _snapshot_done(self, key: tuple[str, str], task: asyncio.Task[Any]) -> None:
+        try:
+            asyncio.get_running_loop().create_task(self._clear_snapshot(key, task))
+        except RuntimeError:
+            pass
+
+    async def _fetch_snapshot(
+        self,
+        root: str,
+        api_key: str,
+        session: aiohttp.ClientSession | None,
+    ) -> Any:
+        try:
+            if self.fetcher is not None:
+                return await self.fetcher(
+                    url=new_api_log_url(root), api_key=api_key, session=session
+                )
+            return await _fetch_payload(
+                url=new_api_log_url(root), api_key=api_key, session=None
+            )
+        except Exception:
+            log.exception("New API token-log lookup failed")
+            return None
+
+    async def _snapshot(
+        self,
+        root: str,
+        api_key: str,
+        session: aiohttp.ClientSession | None,
+    ) -> Any:
+        key = (root, api_key)
+        async with self._lock:
+            task = self._snapshots.get(key)
+            if task is None:
+                task = asyncio.create_task(self._fetch_snapshot(root, api_key, session))
+                self._snapshots[key] = task
+                task.add_done_callback(
+                    lambda completed, _key=key: self._snapshot_done(_key, completed)
+                )
+        return await asyncio.shield(task)
+
+    async def _cached(self, key: tuple[str, str, str]) -> Optional[NewAPIBillingRecord]:
+        now = time.monotonic()
+        async with self._lock:
+            cached = self._cache.get(key)
+            if cached and now - cached[0] <= self.cache_ttl_seconds:
+                return cached[1]
+            self._cache.pop(key, None)
+        return None
+
+    async def _store(
+        self, key: tuple[str, str, str], record: NewAPIBillingRecord
+    ) -> None:
+        async with self._lock:
+            self._cache[key] = (time.monotonic(), record)
+            if len(self._cache) > self.max_cache_entries:
+                oldest = min(self._cache, key=lambda item: self._cache[item][0])
+                self._cache.pop(oldest, None)
 
     async def lookup(
         self,
@@ -789,153 +756,17 @@ class NewAPIBillingResolver:
         if not root or not target:
             return None
         key = self._key(root, api_key, target)
-        now = time.monotonic()
-        async with self._lock:
-            cached = self._cache.get(key)
-            if cached and now - cached[0] <= self.cache_ttl_seconds:
-                return cached[1]
-            if cached:
-                self._cache.pop(key, None)
-            task = self._inflight.get(key)
-            if task is None:
-                task = asyncio.create_task(
-                    self._lookup_uncached(
-                        root,
-                        str(api_key or ""),
-                        target,
-                        session=session,
-                    )
-                )
-                self._inflight[key] = task
-                task.add_done_callback(
-                    lambda completed, _key=key: self._on_task_done(_key, completed)
-                )
-        try:
-            # A cancelled HTTP request (for example, a client disconnect while
-            # a stream is finalizing) must not cancel the shared lookup for
-            # other finalizers waiting on the same request ID.
-            record = await asyncio.shield(task)
-            if record is not None:
-                async with self._lock:
-                    self._cache[key] = (time.monotonic(), record)
-                    if len(self._cache) > self.max_cache_entries:
-                        oldest = min(self._cache, key=lambda item: self._cache[item][0])
-                        self._cache.pop(oldest, None)
-            return record
-        finally:
-            if task.done():
-                async with self._lock:
-                    if self._inflight.get(key) is task:
-                        self._inflight.pop(key, None)
-
-    async def _lookup_uncached(
-        self,
-        base_url: str,
-        api_key: str,
-        request_id: str,
-        *,
-        session: aiohttp.ClientSession | None,
-    ) -> Optional[NewAPIBillingRecord]:
-        url = new_api_log_url(base_url)
-        billing_session: aiohttp.ClientSession | None = None
-        if self.fetcher is None:
-            # Do not couple authoritative billing to the upstream model
-            # session.  A browser disconnect closes that session while this
-            # shielded, coalesced task must be allowed to finish.
-            billing_session = aiohttp.ClientSession(
-                trust_env=True,
-                timeout=aiohttp.ClientTimeout(total=AIOHTTP_CLIENT_TIMEOUT),
-            )
-        try:
-            if await self._rate_limited(base_url, api_key):
-                return None
-            for delay in self.poll_delays:
-                if delay:
-                    await asyncio.sleep(delay)
-                if await self._rate_limited(base_url, api_key):
-                    return None
-                if self.fetcher is not None:
-                    try:
-                        payload = await self.fetcher(
-                            url=url,
-                            api_key=api_key,
-                            session=session,
-                        )
-                    except _NewAPIRateLimited as error:
-                        await self._set_rate_limit(
-                            base_url, api_key, error.retry_after
-                        )
-                        return None
-                    except Exception:
-                        log.exception("New API billing fetcher failed")
-                        payload = None
-                else:
-                    try:
-                        payload = await _fetch_payload(
-                            url=url,
-                            api_key=api_key,
-                            session=billing_session,
-                        )
-                    except _NewAPIRateLimited as error:
-                        await self._set_rate_limit(
-                            base_url, api_key, error.retry_after
-                        )
-                        return None
-                selected = select_new_api_log(payload, request_id)
-                if selected is not None:
-                    return NewAPIBillingRecord.from_log(request_id, selected)
+        cached = await self._cached(key)
+        if cached is not None:
+            return cached
+        selected = select_new_api_log(
+            await self._snapshot(root, str(api_key or ""), session), target
+        )
+        if selected is None:
             return None
-        finally:
-            if billing_session is not None:
-                await billing_session.close()
-
-    async def _fetch_batch_payload(
-        self,
-        base_url: str,
-        api_key: str,
-        *,
-        session: aiohttp.ClientSession | None,
-    ) -> Any:
-        """Fetch one complete token-log page for a group of receipts."""
-
-        url = new_api_log_url(base_url)
-        billing_session: aiohttp.ClientSession | None = None
-        if self.fetcher is None:
-            # The provider response session may be closed as soon as the
-            # browser disconnects.  Batch reconciliation owns its own client
-            # session for the same reason as the single-request resolver.
-            billing_session = aiohttp.ClientSession(
-                trust_env=True,
-                timeout=aiohttp.ClientTimeout(total=AIOHTTP_CLIENT_TIMEOUT),
-            )
-        try:
-            if await self._rate_limited(base_url, api_key):
-                return None
-            if self.fetcher is not None:
-                try:
-                    return await self.fetcher(
-                        url=url,
-                        api_key=api_key,
-                        session=session,
-                    )
-                except _NewAPIRateLimited as error:
-                    await self._set_rate_limit(base_url, api_key, error.retry_after)
-                    return None
-                except Exception:
-                    log.exception("New API batch billing fetcher failed")
-                    return None
-            try:
-                return await _fetch_payload(
-                    url=url,
-                    api_key=api_key,
-                    session=billing_session,
-                )
-            except _NewAPIRateLimited as error:
-                await self._set_rate_limit(base_url, api_key, error.retry_after)
-                return None
-        finally:
-            if billing_session is not None:
-                await billing_session.close()
+        record = NewAPIBillingRecord.from_log(target, selected)
+        await self._store(key, record)
+        return record
 
     async def lookup_many(
         self,
@@ -945,14 +776,6 @@ class NewAPIBillingResolver:
         request_ids: Iterable[str],
         session: aiohttp.ClientSession | None = None,
     ) -> dict[str, NewAPIBillingRecord]:
-        """Resolve many request ids with one token-log fetch.
-
-        This intentionally performs one fetch rather than polling.  The
-        durable reconciliation loop calls it again on the next pass when New
-        API has not committed a consume row yet.  That keeps response latency
-        independent of accounting-log propagation and avoids 429 bursts.
-        """
-
         root = normalize_new_api_base_url(base_url)
         targets = {
             str(value or "").strip()
@@ -961,54 +784,24 @@ class NewAPIBillingResolver:
         }
         if not root or not targets:
             return {}
-
-        now = time.monotonic()
         result: dict[str, NewAPIBillingRecord] = {}
         missing: set[str] = set()
-        async with self._lock:
-            for target in targets:
-                key = self._key(root, api_key, target)
-                cached = self._cache.get(key)
-                if cached and now - cached[0] <= self.cache_ttl_seconds:
-                    result[target] = cached[1]
-                else:
-                    if cached:
-                        self._cache.pop(key, None)
-                    missing.add(target)
-
-            if not missing:
-                return result
-
-            endpoint_key = (root, str(api_key or ""))
-            task = self._batch_inflight.get(endpoint_key)
-            if task is None:
-                task = asyncio.create_task(
-                    self._fetch_batch_payload(root, str(api_key or ""), session=session)
-                )
-                self._batch_inflight[endpoint_key] = task
-
-        try:
-            payload = await asyncio.shield(task)
-        finally:
-            if task.done():
-                async with self._lock:
-                    if self._batch_inflight.get(endpoint_key) is task:
-                        self._batch_inflight.pop(endpoint_key, None)
-
+        for target in targets:
+            cached = await self._cached(self._key(root, api_key, target))
+            if cached is None:
+                missing.add(target)
+            else:
+                result[target] = cached
+        if not missing:
+            return result
+        payload = await self._snapshot(root, str(api_key or ""), session)
         for target in missing:
             selected = select_new_api_log(payload, target)
             if selected is None:
                 continue
             record = NewAPIBillingRecord.from_log(target, selected)
             result[target] = record
-            async with self._lock:
-                self._cache[self._key(root, api_key, target)] = (
-                    time.monotonic(),
-                    record,
-                )
-                if len(self._cache) > self.max_cache_entries:
-                    oldest = min(self._cache, key=lambda item: self._cache[item][0])
-                    self._cache.pop(oldest, None)
+            await self._store(self._key(root, api_key, target), record)
         return result
 
 
@@ -1039,7 +832,7 @@ async def lookup_new_api_billing_batch(
     request_ids: Iterable[str],
     session: aiohttp.ClientSession | None = None,
 ) -> dict[str, NewAPIBillingRecord]:
-    """Fetch and match a group of New API receipts in one request."""
+    """Resolve a durable batch from one official token-log snapshot."""
 
     return await _DEFAULT_RESOLVER.lookup_many(
         base_url=base_url,

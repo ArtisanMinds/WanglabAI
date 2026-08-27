@@ -132,6 +132,55 @@ def test_initial_model_falls_back_to_catalog_order_without_admin_default():
     assert dsh_web._initial_authorized_model_id(request, {}) == ""
 
 
+def test_opening_draft_keeps_agent_tables_untouched(monkeypatch):
+    draft_id = "draft-" + "1" * 32
+    request = _request(
+        {
+            "flash-alias": {
+                "id": "flash-alias",
+                "name": "Flash",
+                "api_type": "responses",
+            }
+        }
+    )
+    request.query_params = {"model": "flash-alias"}
+    dsh_web._draft_contexts.clear()
+    monkeypatch.setattr(dsh_web.Chats, "get_chat_by_id", lambda _chat_id: None)
+    monkeypatch.setattr(
+        dsh_web.Agents,
+        "get_draft_session_by_route_id",
+        lambda *_args: None,
+    )
+    monkeypatch.setattr(
+        dsh_web.Agents,
+        "get_or_create_workspace",
+        lambda **_kwargs: pytest.fail("opening a draft must not create a workspace"),
+    )
+    monkeypatch.setattr(
+        dsh_web.Agents,
+        "get_or_create_session",
+        lambda **_kwargs: pytest.fail("opening a draft must not create a session"),
+    )
+    monkeypatch.setattr(
+        dsh_web,
+        "_authorized_model_catalog",
+        lambda *_args: request.app.state.MODELS,
+    )
+    monkeypatch.setattr(
+        dsh_web,
+        "_default_agent_mode",
+        lambda _user: ("minimal", {"base": "minimal"}),
+    )
+
+    context = dsh_web._resolve_chat_context(_user(), draft_id, request)
+    recovered = dsh_web._resolve_chat_context(_user(), draft_id)
+
+    assert context.harness_session_id == draft_id
+    assert context.session["id"] is None
+    assert recovered.harness_session_id == draft_id
+    assert recovered.session["model_id"] == "flash-alias"
+
+
 def test_chat_context_uses_one_terminal_and_an_opaque_chat_workspace():
     context = _model_context()
     context.session.context_state = {

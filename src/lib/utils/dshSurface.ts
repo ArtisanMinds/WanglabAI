@@ -6,6 +6,9 @@
  */
 export const DSH_READY_MESSAGE = 'wangh:dsh:ready';
 export const DSH_PROMPT_ACCEPTED_MESSAGE = 'wangh:dsh:prompt-accepted';
+export const DSH_CHAT_REBIND_MESSAGE = 'wangh:dsh:chat-rebind';
+export const DSH_CHAT_REBOUND_MESSAGE = 'wangh:dsh:chat-rebound';
+export const DSH_MODEL_SELECTED_MESSAGE = 'wangh:dsh:model-selected';
 export const DSH_PPTX_PREVIEW_REQUEST_MESSAGE = 'wangh:dsh:pptx-preview-request';
 export const DSH_PPTX_PREVIEW_RESULT_MESSAGE = 'wangh:dsh:pptx-preview-result';
 export const DSH_WORKSPACE_BOUND_MESSAGE = 'wangh:dsh:workspace-bound';
@@ -21,6 +24,67 @@ export interface DshPptxPreviewRequest {
 	workspaceRoot: string;
 	path: string;
 	buffer: ArrayBuffer;
+}
+
+export interface DshWorkspaceBinding {
+	projectId: number | null;
+	root: string;
+	locked: boolean;
+	chatId: string;
+	sessionId: string;
+	chatPath: string;
+	projects: Array<{ id: number; name: string; description?: string | null }>;
+	label?: string;
+}
+
+export interface DshChatRebindRequest {
+	type: typeof DSH_CHAT_REBIND_MESSAGE;
+	requestId: string;
+	basePath: string;
+	sessionId: string;
+	workspaceRoot: string;
+	workspace: DshWorkspaceBinding;
+}
+
+/** Validate the chat-scoped workspace response before crossing into DSH. */
+export function parseDshWorkspaceBinding(value: unknown): DshWorkspaceBinding | null {
+	if (typeof value !== 'object' || value === null) return null;
+	const binding = value as Partial<DshWorkspaceBinding>;
+	if (
+		(binding.projectId !== null && !Number.isSafeInteger(binding.projectId)) ||
+		typeof binding.root !== 'string' ||
+		canonicalBridgePath(binding.root) === null ||
+		typeof binding.locked !== 'boolean' ||
+		typeof binding.chatId !== 'string' ||
+		!DSH_BRIDGE_ID.test(binding.chatId) ||
+		typeof binding.sessionId !== 'string' ||
+		!DSH_BRIDGE_ID.test(binding.sessionId) ||
+		typeof binding.chatPath !== 'string' ||
+		!binding.chatPath.startsWith('/') ||
+		!Array.isArray(binding.projects)
+	) {
+		return null;
+	}
+	const projects = binding.projects.filter(
+		(project) =>
+			typeof project === 'object' &&
+			project !== null &&
+			Number.isSafeInteger(project.id) &&
+			typeof project.name === 'string'
+	);
+	if (projects.length !== binding.projects.length) return null;
+	return {
+		projectId: binding.projectId,
+		root: binding.root,
+		locked: binding.locked,
+		chatId: binding.chatId,
+		sessionId: binding.sessionId,
+		chatPath: binding.chatPath,
+		projects,
+		...(typeof binding.label === 'string' && binding.label.trim() !== ''
+			? { label: binding.label }
+			: {})
+	};
 }
 
 export type DshPptxPreviewResult =
@@ -44,7 +108,12 @@ export type DshPptxPreviewResult =
 	  };
 
 function canonicalBridgePath(value: unknown): string | null {
-	if (typeof value !== 'string' || value.length === 0 || value.length > 4096 || value.includes('\0')) {
+	if (
+		typeof value !== 'string' ||
+		value.length === 0 ||
+		value.length > 4096 ||
+		value.includes('\0')
+	) {
 		return null;
 	}
 	const slash = value.replaceAll('\\', '/');
@@ -87,6 +156,19 @@ export function dshWorkspaceBindingMessage(
 	return { sessionId: data.sessionId, workspaceRoot: data.workspaceRoot as string };
 }
 
+/** Parse the selected model published by the active embedded DSH document. */
+export function dshModelSelectedMessage(
+	event: Pick<MessageEvent, 'origin' | 'source' | 'data'>,
+	expectedOrigin: string,
+	frameWindow: MessageEventSource | null
+): string | null {
+	if (!isDshFrameMessage(event, expectedOrigin, frameWindow, DSH_MODEL_SELECTED_MESSAGE)) {
+		return null;
+	}
+	const modelId = (event.data as { modelId?: unknown }).modelId;
+	return typeof modelId === 'string' && modelId.trim() !== '' ? modelId : null;
+}
+
 /** Parse one bounded PPTX request from the currently mounted same-origin DSH frame. */
 export function dshPptxPreviewRequest(
 	event: Pick<MessageEvent, 'origin' | 'source' | 'data'>,
@@ -94,9 +176,7 @@ export function dshPptxPreviewRequest(
 	frameWindow: MessageEventSource | null,
 	expected?: Readonly<{ sessionId?: string; workspaceRoot?: string }>
 ): DshPptxPreviewRequest | null {
-	if (
-		!isDshFrameMessage(event, expectedOrigin, frameWindow, DSH_PPTX_PREVIEW_REQUEST_MESSAGE)
-	) {
+	if (!isDshFrameMessage(event, expectedOrigin, frameWindow, DSH_PPTX_PREVIEW_REQUEST_MESSAGE)) {
 		return null;
 	}
 	const data = event.data as Partial<DshPptxPreviewRequest>;

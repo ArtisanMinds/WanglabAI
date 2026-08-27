@@ -271,8 +271,9 @@ export class SessionRuntime implements ISessions {
   private readonly deferredRemovals = new Set<SessionId>()
   /** WangH's embedded session bootstrap is single-flight across reconnects. */
   private embeddedBootstrap: Promise<void> | undefined
-  private readonly injectedSessionId = dshInjectedSessionId()
-  private readonly injectedWorkspaceRoot = dshInjectedWorkspaceRoot()
+  private injectedSessionId = dshInjectedSessionId()
+  private injectedWorkspaceRoot = dshInjectedWorkspaceRoot()
+  private embeddedTargetGeneration = 0
 
   /**
    * @param ctx - client root context (scope fibers mount under it).
@@ -381,6 +382,18 @@ export class SessionRuntime implements ISessions {
    */
   open(id: SessionId): void {
     this.manager.select(id)
+  }
+
+  /**
+   * Retarget a WangH embed before its chat-scoped transport reconnects.
+   * The resident surface keeps its current session visible until the new
+   * transport baseline contains the replacement and opens it.
+   */
+  rebindEmbeddedTarget(sessionId: SessionId, workspaceRoot: string): void {
+    this.embeddedTargetGeneration += 1
+    this.injectedSessionId = sessionId
+    this.injectedWorkspaceRoot = workspaceRoot
+    this.embeddedBootstrap = undefined
   }
 
   /**
@@ -494,8 +507,10 @@ export class SessionRuntime implements ISessions {
     if (injectedSessionId === undefined) return Promise.resolve()
     const active = this.embeddedBootstrap
     if (active !== undefined) return active
+    const targetGeneration = this.embeddedTargetGeneration
     const operation = (async (): Promise<void> => {
       await this.refresh()
+      if (targetGeneration !== this.embeddedTargetGeneration) return
       // The manager notifier is microtask-batched; project immediately so a
       // just-completed baseline is visible before deciding whether to create.
       this.projectList()
@@ -511,9 +526,11 @@ export class SessionRuntime implements ISessions {
           // A concurrent WangH request may have created the same durable row.
           // Re-pull before treating the session as unavailable.
           await this.refresh()
+          if (targetGeneration !== this.embeddedTargetGeneration) return
           this.projectList()
         }
       }
+      if (targetGeneration !== this.embeddedTargetGeneration) return
       if (this.list.getSnapshot().byId[injectedSessionId] !== undefined
         && this.list.getSnapshot().current !== injectedSessionId) {
         this.open(injectedSessionId)

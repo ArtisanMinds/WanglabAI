@@ -72,9 +72,9 @@ export interface ConnectionHandle {
    * throws.
    * @param sinks - frame/state callbacks.
    * @param config - reconnect/backoff tunables.
-   * @returns stop handle for the loop.
+   * @returns lifecycle handle for immediate reconnect and final stop.
    */
-  start(sinks: ConnectionSinks, config?: ConnectionConfig): { stop(): void }
+  start(sinks: ConnectionSinks, config?: ConnectionConfig): { stop(): void; reconnect(): void }
 }
 
 /**
@@ -133,6 +133,7 @@ export function apply(ctx: Context): void {
       }, config ?? {})
       controller.start()
       return {
+        reconnect: () => { controller.reconnect() },
         stop: () => {
           controller.stop()
           publishDescription(undefined)

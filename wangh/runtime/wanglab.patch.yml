@@ -14,17 +14,12 @@
 - id: client-hmr
   disabled: true
 
-# OpenWebUI administration is the only model directory editor in WangH. The
-# embedded conversation surface also exposes only Files and Terminal actions,
-# so these standalone DSH settings/export entries would add boot work and
-# duplicate controls without an owning WangH workflow.
+# OpenWebUI administration remains the only model directory editor. WangH uses
+# DSH's agent-preset UI for Chat, Work, and user-owned custom modes.
 - id: ui-settings-models
   disabled: true
 
 - id: ui-settings-plugin-inventory
-  disabled: true
-
-- id: ui-agent-preset
   disabled: true
 
 - id: ui-workspace
@@ -62,11 +57,22 @@
 - id: web
   config:
     searchProvider: wanglab-mcp
+    fetchProvider: http
+
+- id: tool-web
+  config:
+    fetch: true
+    fetchTimeoutMs: 60000
+    searchMaxQueries: 4
+    searchTimeoutMs: 60000
 
 - id: web-search-deepseek
   disabled: true
 
 - insert:
+    - id: web-fetch-http
+      name: '@deepseek-ai/dsh-web-fetch-http'
+
     - id: wanglab-web-search-mcp
       name: '/opt/wangh/wanglab-search-provider.mjs'
       config:

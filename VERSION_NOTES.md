@@ -1,5 +1,76 @@
 # 更新日志
 
+## [0.6.0-rc.15] - 2026.08.28
+
+RC.15 收敛新对话、模型切换和嵌入式 DSH 的生命周期：`/` 与 `/c/:id` 共享一个常驻
+Chat/iframe，路由变化只重绑定服务端会话，不重新下载前端、重建插件图或启动新的 DSH
+进程。空白草稿在浏览器首次打开时只保留短期内存上下文，首条消息通过准入后才创建
+OpenWebUI Chat、DSH Session 与工作区记录。
+
+### Product Contract
+
+- OpenWebUI 负责认证、管理员模型目录、Chat 记录、左侧列表和唯一标题任务；DSH 负责
+  原生对话、协议 adapter、reasoning、工具循环和可视化；Terminal 只承载按需 PTY
+- `Chat` 与 `Work` 分别映射 DSH `minimal`、`standard`，用户可从任一内置模式创建并
+  命名 Custom 模式；Skill 入口只调整该模式或对话允许的 Skill/Tool 组合
+- 新对话默认不选择项目；首条消息前可选择已有项目或创建项目。Files、Shell、工具与
+  底部 Terminal 始终读取同一个服务端派生 cwd，不接受浏览器提交任意目录
+- 模型切换只调用当前会话的 `session.selectModel`。reasoning 依次采用用户对精确模型
+  的上次选择、DSH profile 显式默认、精确模型声明的最低非 `off` 档位，不按名称猜测
+  或创建 `default` 伪档位
+- 模型列表只投影当前用户可访问的 OpenWebUI 管理员模型；第一管理员标签决定分组，
+  名称、简介、输入输出模态和头像保留模型自身配置，不借用默认 W/G 标志
+
+### Performance And Lifecycle
+
+- 将唯一 Chat 组件提升到应用布局，使 New Chat 与已保存对话之间切换保留同一 DSH
+  iframe；新增同源 rebind 消息与立即重连，避免重新执行静态资源、目录和插件初始化
+- 模型目录增加用户级版本缓存、60 秒热读取和并发 single-flight；首次读取后，新对话
+  与重复打开选择器直接展示缓存，再由宿主目录保持权限和 revision 权威
+- 浏览器 draft 不再因为 workspace GET 写入 AgentSession 或 Workspace；废弃标签页由
+  有界 TTL 清理，首条 prompt 仍在 Run 准入之后原子物化并可完整回滚
+- 模型选择事件同步回 OpenWebUI 的当前模型状态，但不会触发 iframe URL 重建；语言
+  变化才重新装载静态文档，聊天变化使用重绑定
+- Terminal Dock 折叠时保持 PTY 和 xterm 挂载，按工作区复用；全用户最多四个 UI PTY，
+  超出时淘汰最久未使用工作区，显式关闭才释放对应 lease
+
+### Tools, Workspace And Compatibility
+
+- 删除 DeepSeek hosted-search 辅助模型、搜索专用 Responses/Messages relay 与协议猜测；
+  DeepSeek 主模型使用官方 DSH OpenAI Chat Completions 配置
+- Chat 与 Work 都注册 provider-neutral `web_search` 和 `web_fetch`；DSH/pi-ai 按 OpenAI
+  Chat、OpenAI Responses、Anthropic Messages 与 Gemini `v1beta` 原生编码工具调用
+- 搜索 provider 固定为 `wanglab-mcp`，抓取 provider 固定为 DSH HTTP；单步最多四个
+  查询，搜索和抓取分别有明确的 60 秒边界
+- 工作区选择器显示“当前对话”默认项、可搜索项目和按需创建表单；右侧 Files 与底部
+  Terminal 使用同一实时 binding，切换项目不要求重载整个 Harness
+- 保留 OpenWebUI 原生标题生成且仅在首条 prompt 成功入队后调度一次；失败不复制用户
+  首句，也不调用 DSH `session.refreshTitle`
+- 费用行继续读取 New API 权威结算，显示本轮与多轮对话累计金额；生成中保持轮询，
+  不依据 token 数在浏览器猜测价格
+
+### Cleanup
+
+- 删除 hosted search 的模型解析、payload 改写、路由与测试矩阵，以及未使用的运行时
+  搜索配置和旧环境变量
+- 恢复 DSH 原生 agent-preset UI，继续禁用重复的模型管理、插件库存、独立 workspace
+  管理和 DSH 标题生成入口
+- RC.15 原地升级 `wanglabai-rc13` 测试栈的 WebUI 和四个 DSH worker，继续使用
+  `127.0.0.1:9900` 与已恢复的 PostgreSQL、Redis、工作区及状态卷；不新建空数据库，
+  不修改生产 `3001`；发布后移除 RC.12 运行栈、旧预览网络与未使用的测试数据盘
+
+### Verification
+
+- OpenWebUI 后端完整单元测试 `415 passed`，New API 计费聚焦回归 `42 passed`，前端
+  定向测试 `24 passed`；DSH 定向回归 `365 passed`，production build、overlay 离线
+  重放、OpenWebUI production build 与 `git diff --check` 均通过
+- 浏览器发布验收完成前 `10` 项；最后一项 Grok Responses 联网请求已由 New API
+  返回 `200`，但测试进程在助手回复与标题断言前被外部结束，因此不记为 `11/11`
+- 最终不可变镜像为 `wanglabai:0.6.0-rc.15-20260828-025604`，Image ID 为
+  `sha256:0de76cd62f599ba080b0f198179672218a8ae85b40c3cbb36a2582944687a3fd`；
+  `127.0.0.1:9900` 的 WebUI 与四个共享热 DSH Worker 均健康，运行时与静态资源
+  build hash 均为 `1c0eff2d884625fd1ba8437de047b651bc0c08b1-dirty-rc15-1d69228ce75b`
+
 ## [0.6.0-rc.14] - 2026.08.27
 
 RC.14 重新建立 Chat、Work、Custom 三者的产品边界，并把工作区、reasoning effort 与

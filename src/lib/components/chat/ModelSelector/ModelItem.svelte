@@ -55,11 +55,6 @@
 			useGrouping: false
 		}).format(value);
 
-	const toNumber = (value: unknown): number | null => {
-		const number = Number(value);
-		return Number.isFinite(number) ? number : null;
-	};
-
 	const formatContextTooltip = (maxTokens: number, lang: string) => {
 		if (!Number.isFinite(maxTokens) || maxTokens <= 0) {
 			return '';
@@ -67,31 +62,6 @@
 
 		return $i18n.t('{{count}}K context', {
 			count: getLocaleNumber(maxTokens / 1_000, lang, 0)
-		});
-	};
-
-	const formatPriceTooltip = (price: Record<string, unknown> | null, lang: string) => {
-		if (!price) {
-			return '';
-		}
-
-		const requestPrice = toNumber(price.request_price);
-		if (requestPrice !== null && requestPrice > 0) {
-			return $i18n.t('{{price}} / request', {
-				price: getLocaleNumber(requestPrice, lang, 6)
-			});
-		}
-
-		const promptPrice = toNumber(price.prompt_price);
-		const completionPrice = toNumber(price.completion_price);
-
-		if (promptPrice === null && completionPrice === null) {
-			return '';
-		}
-
-		return $i18n.t('Input: {{input}}/M | Output: {{output}}/M', {
-			input: getLocaleNumber(promptPrice ?? 0, lang, 6),
-			output: getLocaleNumber(completionPrice ?? 0, lang, 6)
 		});
 	};
 
@@ -190,10 +160,8 @@
 		'Does not support image generation'
 	);
 	$: lang = $i18n.language ?? 'en-US';
-	$: price = item?.model?.info?.price ?? item?.model?.price ?? null;
 	$: contextMax = getContextLimits(item?.model?.id ?? item?.value ?? '').max;
 	$: contextTooltip = formatContextTooltip(contextMax, lang);
-	$: priceTooltip = formatPriceTooltip(price, lang);
 </script>
 
 <button
@@ -241,11 +209,9 @@
 			</div>
 
 			<div class="flex items-center">
-				<Tooltip content={priceTooltip} placement="top-start">
-					<div class="line-clamp-1">
-						{item.label}
-					</div>
-				</Tooltip>
+				<div class="line-clamp-1">
+					{item.label}
+				</div>
 			</div>
 
 			<div class=" shrink-0 flex items-center gap-2">

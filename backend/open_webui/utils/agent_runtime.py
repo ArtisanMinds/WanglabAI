@@ -874,6 +874,9 @@ def prepare_agent_run(
         # No WangH default exists.  An omitted preset is deliberate: DSH's
         # native roster/session.create chooses its own default.
         agent_preset=requested_agent_preset,
+        agent_mode=(
+            str(metadata.get("agent_mode") or "").strip() or None
+        ),
     )
     persisted_agent_preset = str(
         (agent_session.context_state or {}).get("agent_preset") or ""

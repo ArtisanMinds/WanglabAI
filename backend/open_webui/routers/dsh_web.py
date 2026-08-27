@@ -265,6 +265,7 @@ _terminal_attached: set[tuple[tuple[int, str, str], str]] = set()
 _draft_materialization_locks: weakref.WeakValueDictionary[
     tuple[str, str], asyncio.Lock
 ] = weakref.WeakValueDictionary()
+_draft_contexts: dict[tuple[str, str], dict[str, object]] = {}
 _workspace_rebind_locks: weakref.WeakValueDictionary[
     tuple[int, str, str], asyncio.Lock
 ] = weakref.WeakValueDictionary()
@@ -337,18 +338,16 @@ def _is_dsh_draft_id(value: object) -> bool:
 
 
 def _cleanup_expired_dsh_drafts() -> None:
-    """Opportunistically reap blank browser sessions without adding a worker.
-
-    The DSH document needs a short-lived runtime session before the first
-    prompt, but abandoned tabs must not accumulate rows forever.  A bounded,
-    process-local cadence keeps this off the hot path while making cleanup
-    self-contained for deployments that do not run a separate scheduler.
-    """
+    """Reap abandoned in-memory drafts and rows left by older releases."""
     global _draft_cleanup_at
     now = time.monotonic()
     if now - _draft_cleanup_at < _DRAFT_CLEANUP_INTERVAL_SECONDS:
         return
     _draft_cleanup_at = now
+    cutoff = time.time() - _DRAFT_TTL_SECONDS
+    for key, value in list(_draft_contexts.items()):
+        if float(value.get("updated_at") or 0) < cutoff:
+            _draft_contexts.pop(key, None)
     try:
         removed = Agents.delete_expired_draft_sessions(
             before_ms=int((time.time() - _DRAFT_TTL_SECONDS) * 1000),
@@ -392,7 +391,7 @@ class DshChatContext:
 
     @property
     def harness_session_id(self) -> str:
-        return str(self.session.harness_session_id)
+        return str(_session_value(self.session, "harness_session_id") or "")
 
     @property
     def terminal_context_id(self) -> str:
@@ -402,7 +401,7 @@ class DshChatContext:
 
     @property
     def storage_namespace(self) -> str:
-        return f"wangh:{self.session.user_id}:{self.chat_id}"
+        return f"wangh:{_session_value(self.session, 'user_id')}:{self.chat_id}"
 
     @property
     def workspace_root(self) -> str:
@@ -531,6 +530,7 @@ async def close_dsh_web_proxy_sessions() -> None:
     _terminal_leases.clear()
     _terminal_attached.clear()
     _draft_materialization_locks.clear()
+    _draft_contexts.clear()
     _workspace_rebind_locks.clear()
     _draft_cleanup_at = 0.0
     for session in sessions:
@@ -745,6 +745,87 @@ def _session_value(session: object, key: str, default=None):
     return getattr(session, key, default)
 
 
+def _ephemeral_draft_context(
+    user,
+    chat_id: str,
+    request: Optional[Request],
+) -> Optional[DshChatContext]:
+    key = (str(user.id), chat_id)
+    state = _draft_contexts.get(key)
+    query = getattr(request, "query_params", {}) if request is not None else {}
+    requested_model = str(query.get("model") or query.get("modelId") or "").strip()
+    if state is None or requested_model:
+        if request is None:
+            return None
+        authorized = _authorized_model_catalog(request, user)
+        model_id = _initial_authorized_model_id(request, authorized, requested_model)
+        if not model_id:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="WanglabAI has no available chat model",
+            )
+        model = authorized[model_id]
+        if state is None:
+            agent_mode, mode = _default_agent_mode(user)
+            state = {
+                "model_id": model_id,
+                "protocol": protocol_for_model(model),
+                "project_id": None,
+                "harness_session_id": chat_id,
+                "agent_mode": agent_mode,
+                "agent_preset": mode["base"],
+            }
+            _draft_contexts[key] = state
+        else:
+            state["model_id"] = model_id
+            state["protocol"] = protocol_for_model(model)
+    if state is None:
+        return None
+    state["updated_at"] = time.time()
+    model_id = str(state["model_id"])
+    session = {
+        "id": None,
+        "user_id": str(user.id),
+        "chat_id": None,
+        "harness_session_id": str(state["harness_session_id"]),
+        "model_id": model_id,
+        "protocol": str(state["protocol"]),
+        "project_id": state["project_id"],
+        "context_state": {
+            "agent_mode": state["agent_mode"],
+            "agent_preset": state["agent_preset"],
+        },
+    }
+    chat = {
+        "id": chat_id,
+        "user_id": str(user.id),
+        "title": "New Chat",
+        "project_id": state["project_id"],
+        "chat": {
+            "title": "New Chat",
+            "models": [model_id],
+            "agentPreset": state["agent_mode"],
+            "wangh_surface": "dsh",
+            "history": {"messages": {}, "currentId": None},
+            "messages": [],
+        },
+    }
+    return DshChatContext(chat_id=chat_id, chat=chat, session=session)
+
+
+def _update_ephemeral_draft(
+    user_id: str,
+    chat_id: str,
+    **values: object,
+) -> bool:
+    state = _draft_contexts.get((str(user_id), chat_id))
+    if state is None:
+        return False
+    state.update(values)
+    state["updated_at"] = time.time()
+    return True
+
+
 def _json_script_value(value: object) -> str:
     """Serialize a bootstrap value without allowing ``</script>`` injection."""
 
@@ -794,73 +875,18 @@ def _resolve_chat_context(
     chat_id: str,
     request: Optional[Request] = None,
 ) -> DshChatContext:
-    """Resolve an owned chat and its already-bound AgentSession.
-
-    A newly-created WebUI chat has no AgentSession until its first turn.  The
-    scoped surface still needs a stable identity to boot DSH, so route calls
-    lazily create the *empty* durable session/workspace using the chat's
-    persisted model/project.  No provider request or credit is made here;
-    prompt admission still performs the full model authorization and
-    ``prepare_agent_run`` path.
-    """
+    """Resolve an owned chat or a non-persistent browser draft."""
 
     _cleanup_expired_dsh_drafts()
     chat = Chats.get_chat_by_id(chat_id)
     draft = False
     if chat is None and _is_dsh_draft_id(chat_id):
-        # A blank browser surface owns a runtime session before it owns an
-        # OpenWebUI chat row.  Keep the session tenant-scoped and recover it
-        # on reconnect without inventing a sidebar record.
         draft = True
         session = Agents.get_draft_session_by_route_id(chat_id, str(user.id))
-        if session is None and request is not None:
-            requested_model = str(
-                request.query_params.get("model")
-                or request.query_params.get("modelId")
-                or ""
-            ).strip()
-            authorized = _authorized_model_catalog(request, user)
-            model_id = _initial_authorized_model_id(
-                request,
-                authorized,
-                requested_model,
-            )
-            if not model_id:
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail="WanglabAI has no available chat model",
-                )
-            model = authorized[model_id]
-            try:
-                agent_mode, mode = _default_agent_mode(user)
-                workspace = Agents.get_or_create_workspace(
-                    workspace_id=workspace_key(user.id),
-                    user_id=user.id,
-                    terminal_id=AGENT_DEFAULT_TERMINAL_ID or None,
-                    policy_id=AGENT_TERMINAL_POLICY_ID,
-                    project_id=None,
-                    quota_bytes=AGENT_WORKSPACE_QUOTA_BYTES,
-                    cpu_limit=str(AGENT_USER_CPU_CORES),
-                    memory_limit=str(AGENT_USER_MEMORY_BYTES),
-                )
-                session = Agents.get_or_create_session(
-                    user_id=user.id,
-                    chat_id=None,
-                    harness_session_id=chat_id,
-                    model_id=model_id,
-                    protocol=protocol_for_model(model),
-                    workspace_id=workspace.id,
-                    project_id=None,
-                    harness_worker_url=select_harness_worker(chat_id),
-                    agent_preset=mode["base"],
-                    agent_mode=agent_mode,
-                )
-            except Exception as error:
-                log.warning("Could not initialize DSH draft %s: %s", chat_id, error)
-                raise HTTPException(
-                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                    detail="WanglabAI draft session is unavailable",
-                ) from error
+        if session is None:
+            ephemeral = _ephemeral_draft_context(user, chat_id, request)
+            if ephemeral is not None:
+                return ephemeral
         if session is not None and _session_value(session, "chat_id") is not None:
             chat = Chats.get_chat_by_id(str(_session_value(session, "chat_id")))
             draft = chat is None
@@ -1026,6 +1052,7 @@ async def _materialize_dsh_draft(
                         str(user.id),
                     )
                 raise
+        _draft_contexts.pop((str(user.id), context.chat_id), None)
         return _resolve_chat_context(user, context.chat_id)
 
 
@@ -2046,24 +2073,31 @@ def _persist_dsh_selection_response(
             },
         )
     model_id, model = match
-    try:
-        persisted = Agents.set_session_model(
-            str(_session_value(context.session, "id", "")),
-            user_id=str(user.id),
-            model_id=model_id,
-            protocol=protocol_for_model(model),
+    protocol = protocol_for_model(model)
+    session_id = str(_session_value(context.session, "id") or "")
+    if session_id:
+        try:
+            persisted = Agents.set_session_model(
+                session_id,
+                user_id=str(user.id),
+                model_id=model_id,
+                protocol=protocol,
+            )
+        except Exception:
+            log.exception(
+                "Could not persist DSH model selection for chat %s", context.chat_id
+            )
+            return body, _rpc_error(
+                envelope.get("rpcId"),
+                code="internal",
+                message="WanglabAI could not persist the selected model",
+                details={"sessionId": context.harness_session_id},
+            )
+    else:
+        persisted = _update_ephemeral_draft(
+            str(user.id), context.chat_id, model_id=model_id, protocol=protocol
         )
-    except Exception:
-        log.exception(
-            "Could not persist DSH model selection for chat %s", context.chat_id
-        )
-        return body, _rpc_error(
-            envelope.get("rpcId"),
-            code="internal",
-            message="WanglabAI could not persist the selected model",
-            details={"sessionId": context.harness_session_id},
-        )
-    if persisted is None:
+    if not persisted:
         return body, _rpc_error(
             envelope.get("rpcId"),
             code="session-not-found",
@@ -2820,6 +2854,8 @@ async def _select_initial_context_model(
     selected = value.get("selected")
     if not isinstance(selected, dict):
         raise RuntimeError("DSH session.selectModel returned no selected model")
+    if not _session_value(context.session, "id"):
+        _update_ephemeral_draft(str(user.id), context.chat_id, model_id=model_id)
     resolved_effort = str(selected.get("reasoningEffort") or "").strip()
     if resolved_effort and not preferred_effort:
         _remember_reasoning_effort(user, model_id, resolved_effort)
@@ -3616,6 +3652,11 @@ async def _handoff_scoped_prompt(
                 else prompt_content
             ),
         }
+        mode_id = _session_agent_mode(context)
+        if mode_id:
+            mode_id, mode_config = _agent_mode(user, mode_id)
+        else:
+            mode_id, mode_config = _default_agent_mode(user)
         # Native DSH owns continuation and branch lineage.  The legacy
         # OpenWebUI history projection is intentionally never used as parent.
         parent_message_id = None
@@ -3639,6 +3680,8 @@ async def _handoff_scoped_prompt(
                 _session_value(context.session, "context_state", {})
             ),
             "project_id": _session_value(context.session, "project_id"),
+            "agentPreset": mode_config["base"],
+            "agent_mode": mode_id,
             "dsh_native": True,
             "dsh_unmaterialized_draft": was_draft,
             "api_request": False,
@@ -5348,17 +5391,22 @@ async def _proxy_http(
                     await _apply_agent_mode_capabilities(
                         target, user, context, mode_id
                     )
-                    persisted = Agents.set_session_agent_preset(
-                        session_id=str(
-                            _session_value(
-                                context.session, "id", context.harness_session_id
-                            )
-                        ),
-                        user_id=str(_session_value(context.session, "user_id", "")),
-                        agent_preset=selected_wire,
-                        agent_mode=mode_id,
-                    )
-                    if persisted is None:
+                    session_id = str(_session_value(context.session, "id") or "")
+                    if session_id:
+                        persisted = Agents.set_session_agent_preset(
+                            session_id=session_id,
+                            user_id=str(_session_value(context.session, "user_id", "")),
+                            agent_preset=selected_wire,
+                            agent_mode=mode_id,
+                        )
+                    else:
+                        persisted = _update_ephemeral_draft(
+                            str(user.id),
+                            context.chat_id,
+                            agent_preset=selected_wire,
+                            agent_mode=mode_id,
+                        )
+                    if not persisted:
                         return _rpc_error(
                             envelope.get("rpcId"),
                             code="session-not-found",
@@ -5726,8 +5774,18 @@ async def bind_dsh_chat_workspace(
                 detail="WanglabAI could not prepare the selected workspace",
             ) from error
 
+        ephemeral = not _session_value(context.session, "id")
         try:
-            if _is_dsh_draft_id(context.chat_id):
+            if ephemeral:
+                rebound_session = _update_ephemeral_draft(
+                    str(user.id),
+                    context.chat_id,
+                    project_id=project_id,
+                    harness_session_id=next_session_id,
+                )
+                if not rebound_session:
+                    raise ValueError("WanglabAI draft session not found")
+            elif _is_dsh_draft_id(context.chat_id):
                 rebound_session = Agents.bind_draft_session_to_project(
                     previous_session_id,
                     user_id=str(user.id),
@@ -5778,7 +5836,16 @@ async def bind_dsh_chat_workspace(
             # the database first; the browser has not received the new id yet.
             restored = False
             try:
-                if _is_dsh_draft_id(context.chat_id):
+                if ephemeral:
+                    restored_session = _update_ephemeral_draft(
+                        str(user.id),
+                        context.chat_id,
+                        project_id=current_id,
+                        harness_session_id=previous_session_id,
+                    )
+                    if not restored_session:
+                        raise RuntimeError("draft workspace rollback lost its session")
+                elif _is_dsh_draft_id(context.chat_id):
                     restored_session = Agents.bind_draft_session_to_project(
                         next_session_id,
                         user_id=str(user.id),
@@ -5833,9 +5900,12 @@ async def dsh_chat_billing(
     """Project authoritative WangH settlement into the embedded conversation."""
 
     context = _resolve_chat_context(user, chat_id)
+    session_id = str(_session_value(context.session, "id") or "")
+    if not session_id:
+        return {"state": "empty"}
     return await asyncio.to_thread(
         Agents.billing_summary,
-        str(_session_value(context.session, "id")),
+        session_id,
         str(user.id),
     )
 

@@ -48,10 +48,12 @@ def parse_generated_title(value: object) -> str | None:
     if not isinstance(value, str):
         return None
     text = value.strip()
-    if text.startswith("```"):
-        text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.I | re.S).strip()
+    start = text.find("{")
+    end = text.rfind("}")
+    if start < 0 or end < start:
+        return None
     try:
-        parsed = json.loads(text)
+        parsed = json.loads(text[start : end + 1])
     except (TypeError, ValueError):
         return None
     title = parsed.get("title") if isinstance(parsed, dict) else None

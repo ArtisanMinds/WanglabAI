@@ -1,12 +1,11 @@
 # WanglabAI
 
-WanglabAI `0.6.0-rc.14` 是一个以 OpenWebUI 为控制面、DSH 为原生 Agent
+WanglabAI `0.6.0-rc.15` 是一个以 OpenWebUI 为控制面、DSH 为原生 Agent
 界面与会话运行时、Terminals/OpenTerminal 为隔离执行边界的多租户 Harness。
 
-当前 RC.14 预览发布在 [http://127.0.0.1:9900](http://127.0.0.1:9900)，冻结的
-RC.12 继续保留在 [http://127.0.0.1:9892](http://127.0.0.1:9892)。两个版本使用
-独立的容器、网络、队列前缀、Terminal namespace、数据根目录和数据卷；生产
-`3001` 仍运行 `0.5.10`，预览发布流程不会修改 RC.12 或生产资产。
+当前 RC.15 预览发布在 [http://127.0.0.1:9900](http://127.0.0.1:9900)，原地复用
+`wanglabai-rc13` 测试栈已恢复的数据库、Redis、工作区和状态卷。生产 `3001` 仍运行
+`0.5.10`，预览发布不修改生产数据或容器；旧 RC 预览不再保留。
 
 ## 产品主路径
 
@@ -53,8 +52,9 @@ WangH 公开 `Chat` 与 `Work` 两个内置模式；它们继续沿用 DSH 兼�
 协议、头像、标签和访问权限不由 DSH 数据库自行扩充。
 
 模式只在对话开始前决定 Harness 能力组合；切换模型只更新该会话的模型路由与
-reasoning effort，不重挂 DSH 界面，也不重新组装工具图。reasoning effort 初次使用
-模型声明的 `defaultEffort`，随后按用户与精确模型记忆上一次选择。
+reasoning effort，不重挂 DSH 界面，也不重新组装工具图。reasoning effort 优先使用
+用户对精确模型的上次选择，其次使用 DSH profile 的显式默认；两者都不存在时使用
+该模型由 DSH 声明的最低非 `off` 档位，不按名称猜测，也不创建 `default` 伪档位。
 
 DSH 模型路由使用官方 `llm-pi-ai` profile：provider 声明
 `catalogProvider`、`api`、`baseURL`、`apiKeyEnv`，每个模型声明 `id` 与可选的
@@ -63,8 +63,9 @@ Chat Completions、Responses、Anthropic Messages 与 Gemini `v1beta` 请求由 
 adapter 生成，WangH relay 只解析精确上游模型 id，不改写消息、工具、thinking、
 reasoning、缓存或 usage 字段。
 
-所有会话模型都通过各自原生协议接收同一个 DSH `web_search` 函数工具；工具执行只
-调用 `wanglab-mcp` 中立检索 provider，不再发起第二个模型请求。
+所有会话模型都通过各自原生协议接收 DSH `web_search` 与 `web_fetch` 函数工具；
+搜索调用 `wanglab-mcp` 中立检索 provider，抓取调用 DSH HTTP provider，不再发起
+第二个模型请求，也不把 GPT、Claude、Gemini 或 Grok 的工具调用转成 DeepSeek 搜索。
 
 ## 候选开发
 

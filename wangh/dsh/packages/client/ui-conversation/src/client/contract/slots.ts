@@ -850,13 +850,15 @@ export interface DetailsInjected {
 
 /** Host terminal operations injected into the bottom dock. */
 export interface TerminalDockInjected {
+  /** Live outer workspace binding used as the terminal cache identity. */
+  hooks: { workspaceBinding: ObservableSnapshot<WorkspaceBindingState | null> }
   /** Create or reconnect one deterministic PTY slot in the current user executor. */
   createTerminal: (slot: TerminalSlot) => Promise<TerminalLease>
   /** Connect the browser socket to an already-authorized terminal lease. */
   connectTerminal: (path: string) => WebSocket
   /** Release a terminal lease and its underlying PTY. */
   closeTerminal: (path: string) => void
-  /** Close the bottom row; unmounting the panel releases the active lease. */
+  /** Collapse the bottom row without releasing its active leases. */
   closeDock: () => void
 }
 
@@ -864,9 +866,9 @@ export interface TerminalDockInjected {
 export type DetailsSlotProps = PropsRuntime<'details'> & PropsRenderSlots<'conversation.details.tool'>
   & PropsStore<ChatStore> & InjectFace<DetailsInjected> & PropsLocale<'conversation'>
 
-/** Full props of the strict-session bottom terminal dock. */
+/** Full props of the workspace-persistent bottom terminal dock. */
 export type TerminalDockSlotProps = PropsRuntime<'shell.bottom'>
-  & TerminalDockInjected & PropsLocale<'conversation'>
+  & InjectFace<TerminalDockInjected> & PropsLocale<'conversation'>
 
 /** Owner share common to the hero / New-Session Workspace pickers. */
 export interface EmptyWorkspaceOwnerProps {

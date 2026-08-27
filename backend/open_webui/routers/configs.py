@@ -174,21 +174,13 @@ async def get_banners(
 
 
 class UsageConfigForm(BaseModel):
-    CREDIT_NO_CHARGE_EMPTY_RESPONSE: bool = Field(default=False)
     CREDIT_DEFAULT_CREDIT: float = Field(default=0, ge=0)
-    USAGE_CALCULATE_MODEL_PREFIX_TO_REMOVE: str = Field(default="")
-    USAGE_DEFAULT_ENCODING_MODEL: str = Field(default="gpt-4o")
-    USAGE_CALCULATE_MINIMUM_COST: float = Field(default=0, ge=0)
 
 
 @router.get("/usage", response_model=UsageConfigForm)
 async def get_usage_config(request: Request, _=Depends(get_admin_user)):
     return {
-        "CREDIT_NO_CHARGE_EMPTY_RESPONSE": request.app.state.config.CREDIT_NO_CHARGE_EMPTY_RESPONSE,
         "CREDIT_DEFAULT_CREDIT": request.app.state.config.CREDIT_DEFAULT_CREDIT,
-        "USAGE_CALCULATE_MODEL_PREFIX_TO_REMOVE": request.app.state.config.USAGE_CALCULATE_MODEL_PREFIX_TO_REMOVE,
-        "USAGE_DEFAULT_ENCODING_MODEL": request.app.state.config.USAGE_DEFAULT_ENCODING_MODEL,
-        "USAGE_CALCULATE_MINIMUM_COST": request.app.state.config.USAGE_CALCULATE_MINIMUM_COST,
     }
 
 
@@ -196,24 +188,8 @@ async def get_usage_config(request: Request, _=Depends(get_admin_user)):
 async def set_usage_config(
     request: Request, form_data: UsageConfigForm, _=Depends(get_admin_user)
 ):
-    request.app.state.config.CREDIT_NO_CHARGE_EMPTY_RESPONSE = (
-        form_data.CREDIT_NO_CHARGE_EMPTY_RESPONSE
-    )
     request.app.state.config.CREDIT_DEFAULT_CREDIT = form_data.CREDIT_DEFAULT_CREDIT
-    request.app.state.config.USAGE_CALCULATE_MODEL_PREFIX_TO_REMOVE = (
-        form_data.USAGE_CALCULATE_MODEL_PREFIX_TO_REMOVE
-    )
-    request.app.state.config.USAGE_DEFAULT_ENCODING_MODEL = (
-        form_data.USAGE_DEFAULT_ENCODING_MODEL
-    )
-    request.app.state.config.USAGE_CALCULATE_MINIMUM_COST = (
-        form_data.USAGE_CALCULATE_MINIMUM_COST
-    )
 
     return {
-        "CREDIT_NO_CHARGE_EMPTY_RESPONSE": request.app.state.config.CREDIT_NO_CHARGE_EMPTY_RESPONSE,
         "CREDIT_DEFAULT_CREDIT": request.app.state.config.CREDIT_DEFAULT_CREDIT,
-        "USAGE_CALCULATE_MODEL_PREFIX_TO_REMOVE": request.app.state.config.USAGE_CALCULATE_MODEL_PREFIX_TO_REMOVE,
-        "USAGE_DEFAULT_ENCODING_MODEL": request.app.state.config.USAGE_DEFAULT_ENCODING_MODEL,
-        "USAGE_CALCULATE_MINIMUM_COST": request.app.state.config.USAGE_CALCULATE_MINIMUM_COST,
     }

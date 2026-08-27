@@ -65,6 +65,28 @@ describe('connection lifecycle', () => {
     expect(api.openMuxCount).toBe(0)
   })
 
+  it('forces an immediate fresh generation without waiting for backoff', async () => {
+    const api = new FakeApiClient()
+    let connected = 0
+    const controller = new ConnectionController(api, { onConnected: () => { connected++ } }, {
+      backoffBaseMs: 10_000,
+      backoffFactor: 1,
+      backoffMaxMs: 10_000,
+      streamOpenTimeoutMs: 500,
+    })
+    controller.reconnect()
+    controller.start()
+    try {
+      await vi.waitFor(() => { expect(connected).toBe(1) })
+      controller.reconnect()
+      await vi.waitFor(() => { expect(connected).toBe(2) })
+      expect(api.callsOf('host.describe')).toHaveLength(2)
+      expect(api.openMuxCount).toBe(1)
+    } finally {
+      controller.stop()
+    }
+  })
+
   it('treats describe failure as generation failure and retries', async () => {
     const api = new FakeApiClient()
     const gate = deferred<Awaited<ReturnType<FakeApiClient['onDescribe']>>>()

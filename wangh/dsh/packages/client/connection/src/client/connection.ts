@@ -62,6 +62,8 @@ export class ConnectionController {
   private generation = 0
   private attempt = 0
   private current: AbortController | null = null
+  private retryWait: AbortController | null = null
+  private reconnectRequested = false
   private running = false
   private lastState: ConnectionState | null = null
   private readonly config: Required<ConnectionConfig>
@@ -85,7 +87,18 @@ export class ConnectionController {
   stop(): void {
     this.running = false
     this.current?.abort()
+    this.retryWait?.abort()
     this.current = null
+    this.retryWait = null
+  }
+
+  /** Abort the current streams or retry delay and reconnect without backoff. */
+  reconnect(): void {
+    if (!this.running) return
+    this.attempt = 0
+    this.reconnectRequested = true
+    this.current?.abort()
+    this.retryWait?.abort()
   }
 
   private backoffDelay(attempt: number): number {
@@ -161,10 +174,17 @@ export class ConnectionController {
       await failed
       if (!this.isRunning()) return
       this.emitState('reconnecting')
+      if (this.reconnectRequested) {
+        this.reconnectRequested = false
+        continue
+      }
       this.attempt += 1
       console.warn(`[web-runtime] connection lost, retry #${this.attempt}`)
       const idle = new AbortController()
+      this.retryWait = idle
       await sleep(this.backoffDelay(this.attempt), idle.signal)
+      if (this.retryWait === idle) this.retryWait = null
+      this.reconnectRequested = false
     }
   }
 

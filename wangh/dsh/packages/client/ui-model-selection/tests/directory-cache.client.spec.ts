@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { IApiClient, ModelSelection, SessionId } from '@deepseek-ai/dsh-api-remotes/client'
 import { RpcId } from '@deepseek-ai/dsh-client-connection/client'
 import { ModelDirectory } from '../src/client/directory.ts'
@@ -65,16 +65,23 @@ afterEach(() => {
 })
 
 describe('embedded model-directory warm cache', () => {
-  it('restores complete groups and the adapter default before the next Host RPC', async () => {
+  it('renders cached groups immediately while refreshing the new session from the Host', async () => {
     installEmbedIdentity()
     const api = sessions()
+    const models = vi.spyOn(api, 'models')
     const first = new ModelDirectory(api, 'session-a' as SessionId, () => true)
     await first.load()
 
-    const warm = new ModelDirectory(api, 'session-b' as SessionId, () => true).store.getSnapshot()
+    const directory = new ModelDirectory(api, 'session-b' as SessionId, () => true)
+    const warm = directory.store.getSnapshot()
     expect(warm.groups).toEqual(groups)
     expect(warm.current).toEqual({ provider: 'Claude', model: 'sonnet', reasoningEffort: 'high' })
     expect(warm.status).toBe('idle')
+    await directory.load()
+    expect(models).toHaveBeenCalledTimes(2)
+    expect(directory.store.getSnapshot().current).toEqual({ provider: 'Claude', model: 'sonnet' })
+    await directory.load(true)
+    expect(models).toHaveBeenCalledTimes(3)
   })
 
   it('writes the user-selected effort into the cached exact model', async () => {

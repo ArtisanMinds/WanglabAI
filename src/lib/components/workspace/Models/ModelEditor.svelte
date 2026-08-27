@@ -60,20 +60,6 @@
 		}
 	}
 
-	const createDefaultPrice = () => ({
-		prompt_price: 0,
-		completion_price: 0,
-		request_price: 0,
-		minimum_credit: 0
-	});
-
-	const normalizePrice = (price = {}) => {
-		return {
-			...createDefaultPrice(),
-			...(price ?? {})
-		};
-	};
-
 	let info: any = {
 		id: '',
 		base_model_id: null,
@@ -83,8 +69,7 @@
 			description: '',
 			tags: []
 		},
-		params: {},
-		price: createDefaultPrice()
+		params: {}
 	};
 
 	let params: any = {};
@@ -156,10 +141,6 @@
 			}
 		});
 
-		if (!preset) {
-			info.price = normalizePrice(info.price);
-		}
-
 		await onSubmit(info);
 
 		loading = false;
@@ -222,10 +203,6 @@
 					)
 				)
 			};
-			if (!info.price) {
-				info.price = createDefaultPrice();
-			}
-
 			console.log(model);
 		}
 
@@ -514,73 +491,6 @@
 							{/if}
 
 							{#if !preset}
-								<div class="my-1">
-									<div class="mb-1 flex w-full justify-between items-center">
-										<div class=" self-center text-sm font-semibold">{$i18n.t('Price')}</div>
-									</div>
-								</div>
-								<div class="my-2">
-									<div class="text-xs text-gray-500">
-										{$i18n.t('Unit: per 1M tokens')}
-									</div>
-									<hr class=" border-gray-100 dark:border-gray-850 my-1.5" />
-									<div class="text-xs font-bold">
-										{$i18n.t('Base Configuration')}
-									</div>
-									<div class="mt-1 flex justify-between text-xs">
-										<span class="min-w-36">
-											{$i18n.t('Prompt Token Price')}
-										</span>
-										<input
-											class="w-full flex flex-1 text-xs bg-gray-50 dark:text-gray-300 dark:bg-gray-850 outline-hidden"
-											type="number"
-											step="0.0001"
-											min="0"
-											bind:value={info.price.prompt_price}
-											autocomplete="off"
-										/>
-									</div>
-									<div class="mt-1 flex justify-between text-xs">
-										<span class="min-w-36">
-											{$i18n.t('Completion Token Price')}
-										</span>
-										<input
-											class="w-full flex flex-1 text-xs bg-gray-50 dark:text-gray-300 dark:bg-gray-850 outline-hidden"
-											type="number"
-											step="0.0001"
-											min="0"
-											bind:value={info.price.completion_price}
-											autocomplete="off"
-										/>
-									</div>
-									<div class="mt-1 flex justify-between text-xs">
-										<span class="min-w-36">
-											{$i18n.t('Per-call Price')}
-										</span>
-										<input
-											class="w-full flex flex-1 text-xs bg-gray-50 dark:text-gray-300 dark:bg-gray-850 outline-hidden"
-											type="number"
-											step="0.0001"
-											min="0"
-											bind:value={info.price.request_price}
-											autocomplete="off"
-										/>
-									</div>
-									<div class="mt-1 flex justify-between text-xs">
-										<span class="min-w-36">
-											{$i18n.t('Minimum Credit Required')}
-										</span>
-										<input
-											class="w-full flex flex-1 text-xs bg-gray-50 dark:text-gray-300 dark:bg-gray-850 outline-hidden"
-											type="number"
-											step="0.0001"
-											min="0"
-											bind:value={info.price.minimum_credit}
-											autocomplete="off"
-										/>
-									</div>
-								</div>
-
 								<div class="my-2">
 									<div class="text-xs font-bold">
 										{$i18n.t('Context Length')}

@@ -4,9 +4,12 @@ import {
 	DSH_PPTX_PREVIEW_REQUEST_MESSAGE,
 	DSH_PPTX_PREVIEW_RESULT_MESSAGE,
 	DSH_READY_MESSAGE,
+	DSH_MODEL_SELECTED_MESSAGE,
+	dshModelSelectedMessage,
 	dshPptxPreviewRequest,
 	dshWorkspaceBindingMessage,
 	isDshReadyMessage,
+	parseDshWorkspaceBinding,
 	renderDshPptxPreview,
 	resolveDshSurfaceLocation
 } from './dshSurface';
@@ -123,6 +126,36 @@ describe('isDshReadyMessage', () => {
 	});
 });
 
+describe('embedded chat metadata', () => {
+	it('accepts a selected model only from the active frame', () => {
+		const frame = {} as Window;
+		const event = {
+			origin: 'http://candidate.test',
+			source: frame,
+			data: { type: DSH_MODEL_SELECTED_MESSAGE, modelId: 'claude-sonnet-4' }
+		};
+		expect(dshModelSelectedMessage(event, event.origin, frame)).toBe('claude-sonnet-4');
+		expect(dshModelSelectedMessage(event, event.origin, {} as Window)).toBeNull();
+	});
+
+	it('validates the workspace binding used for a hot chat rebind', () => {
+		const binding = {
+			projectId: null,
+			root: '/workspace/user-a',
+			locked: false,
+			chatId: 'draft-1234567890abcdef1234567890abcdef',
+			sessionId: 'session-a',
+			chatPath: '/',
+			projects: [{ id: 1, name: 'Project', description: null }]
+		};
+		expect(parseDshWorkspaceBinding(binding)).toEqual(binding);
+		expect(parseDshWorkspaceBinding({ ...binding, root: '../outside' })).toBeNull();
+		expect(
+			parseDshWorkspaceBinding({ ...binding, projects: [{ id: '1', name: 'Project' }] })
+		).toBeNull();
+	});
+});
+
 describe('PPTX preview bridge', () => {
 	const origin = 'http://candidate.test';
 	const frameWindow = {} as Window;
@@ -161,20 +194,16 @@ describe('PPTX preview bridge', () => {
 	it('binds the request to the ready session and workspace identity', () => {
 		const data = validData();
 		expect(
-			dshPptxPreviewRequest(
-				{ origin, source: frameWindow, data },
-				origin,
-				frameWindow,
-				{ sessionId: 'session-b', workspaceRoot: '/workspace/project-a' }
-			)
+			dshPptxPreviewRequest({ origin, source: frameWindow, data }, origin, frameWindow, {
+				sessionId: 'session-b',
+				workspaceRoot: '/workspace/project-a'
+			})
 		).toBeNull();
 		expect(
-			dshPptxPreviewRequest(
-				{ origin, source: frameWindow, data },
-				origin,
-				frameWindow,
-				{ sessionId: 'session-a', workspaceRoot: '/workspace/project-b' }
-			)
+			dshPptxPreviewRequest({ origin, source: frameWindow, data }, origin, frameWindow, {
+				sessionId: 'session-a',
+				workspaceRoot: '/workspace/project-b'
+			})
 		).toBeNull();
 	});
 
@@ -188,11 +217,7 @@ describe('PPTX preview bridge', () => {
 			dshWorkspaceBindingMessage({ origin, source: frameWindow, data }, origin, frameWindow)
 		).toEqual({ sessionId: 'session-b', workspaceRoot: '/workspace/project-b' });
 		expect(
-			dshWorkspaceBindingMessage(
-				{ origin, source: {} as Window, data },
-				origin,
-				frameWindow
-			)
+			dshWorkspaceBindingMessage({ origin, source: {} as Window, data }, origin, frameWindow)
 		).toBeNull();
 		expect(
 			dshWorkspaceBindingMessage(
@@ -213,11 +238,7 @@ describe('PPTX preview bridge', () => {
 			)
 		).toBeNull();
 		expect(
-			dshPptxPreviewRequest(
-				{ origin, source: {} as Window, data: request },
-				origin,
-				frameWindow
-			)
+			dshPptxPreviewRequest({ origin, source: {} as Window, data: request }, origin, frameWindow)
 		).toBeNull();
 		expect(
 			dshPptxPreviewRequest(
@@ -254,7 +275,11 @@ describe('PPTX preview bridge', () => {
 		const request = validData();
 		expect(
 			dshPptxPreviewRequest(
-				{ origin, source: frameWindow, data: { ...request, path: '/workspace/project-a/demo.pdf' } },
+				{
+					origin,
+					source: frameWindow,
+					data: { ...request, path: '/workspace/project-a/demo.pdf' }
+				},
 				origin,
 				frameWindow
 			)

@@ -64,9 +64,7 @@ def test_relay_credit_requires_joined_new_api_receipt(monkeypatch):
         **_settlement_args({"total_price": 0.5})
     )
     assert not agents_router._settle_relay_credit(
-        **_settlement_args(
-            {"total_price": 0.5, "new_api_billing_source": "new_api"}
-        )
+        **_settlement_args({"total_price": 0.5, "new_api_billing_source": "new_api"})
     )
     assert not agents_router._settle_relay_credit(
         **_settlement_args(
@@ -86,6 +84,7 @@ def test_relay_credit_requires_joined_new_api_receipt(monkeypatch):
         **_settlement_args(
             {
                 "total_price": 0.5,
+                "new_api_quota": 250000,
                 "new_api_request_id": "req-relay",
                 "new_api_billing_source": "new_api",
             }
@@ -112,18 +111,21 @@ def test_native_openai_relay_resolves_managed_alias_route():
     )
 
     assert provider_model is model
-    assert agents_router._native_openai_upstream_model(
-        {
-            "api_type": "anthropic",
-            "model_ids": ["Deepseek v4 flash;deepseek-v4-flash"],
-        },
-        model_id="Deepseek",
-        model=model,
-    ) == "deepseek-v4-flash"
+    assert (
+        agents_router._native_openai_upstream_model(
+            {
+                "api_type": "anthropic",
+                "model_ids": ["Deepseek v4 flash;deepseek-v4-flash"],
+            },
+            model_id="Deepseek",
+            model=model,
+        )
+        == "deepseek-v4-flash"
+    )
 
 
 @pytest.mark.asyncio
-async def test_relay_provider_estimate_is_audit_only_without_new_api_id(monkeypatch):
+async def test_relay_provider_estimate_is_discarded_without_new_api_id(monkeypatch):
     recorded = []
 
     monkeypatch.setattr(
@@ -138,7 +140,9 @@ async def test_relay_provider_estimate_is_audit_only_without_new_api_id(monkeypa
     )
 
     await agents_router._record_relay_usage(
-        run=SimpleNamespace(id="run-estimate", model_id="model-estimate", protocol="openai-completions"),
+        run=SimpleNamespace(
+            id="run-estimate", model_id="model-estimate", protocol="openai-completions"
+        ),
         user_id="user-estimate",
         raw_usage={"output_tokens": 2, "total_price": 0.75},
         provider_response_id="provider-estimate",
@@ -149,7 +153,7 @@ async def test_relay_provider_estimate_is_audit_only_without_new_api_id(monkeypa
     )
 
     assert len(recorded) == 1
-    assert recorded[0]["cost"]["total_price"] == 0.75
+    assert recorded[0]["cost"] == {}
 
 
 @pytest.mark.asyncio
@@ -208,3 +212,39 @@ async def test_reconciliation_wake_timer_is_deduplicated_per_event_loop(monkeypa
             timer.cancel()
         agents_router._RELAY_RECONCILE_WAKE_EVENTS.pop(loop, None)
         agents_router._RELAY_RECONCILE_LATEST_DUE.pop(loop, None)
+
+
+@pytest.mark.asyncio
+async def test_reconciliation_wake_bypasses_periodic_recovery_interval(monkeypatch):
+    calls = []
+    first_pass = asyncio.Event()
+    second_pass = asyncio.Event()
+
+    async def reconcile(_app):
+        calls.append(asyncio.get_running_loop().time())
+        if len(calls) == 1:
+            first_pass.set()
+        if len(calls) == 2:
+            second_pass.set()
+        return 0
+
+    monkeypatch.setattr(
+        agents_router, "reconcile_pending_relay_billing_once", reconcile
+    )
+    monkeypatch.setattr(agents_router, "_RELAY_RECONCILE_INTERVAL_SECONDS", 60)
+    monkeypatch.setattr(agents_router, "_RELAY_RECONCILE_MIN_AGE_MS", 0)
+
+    task = asyncio.create_task(
+        agents_router.periodic_pending_relay_billing_reconcile(SimpleNamespace())
+    )
+    try:
+        await asyncio.wait_for(first_pass.wait(), timeout=1)
+        for _ in range(5):
+            agents_router._wake_pending_relay_reconcile()
+        await asyncio.wait_for(second_pass.wait(), timeout=1)
+        assert len(calls) == 2
+        assert calls[1] - calls[0] < 1
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task

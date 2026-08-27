@@ -126,6 +126,21 @@ function describableReasoningLevel(
     : undefined
 }
 
+/**
+ * Resolve the initial effort shown and sent for one exact model.
+ * @param model - the resolved model descriptor.
+ * @param configured - the profile's explicit effort, if any.
+ * @returns the supported configured effort, the lowest active declared effort,
+ * or undefined when reasoning is unavailable or the configured value is invalid.
+ */
+function defaultReasoningLevel(
+  model: Model<Api>,
+  configured: ReasoningEffortIdType | ModelThinkingLevel | undefined,
+): ModelThinkingLevel | undefined {
+  if (configured !== undefined) return describableReasoningLevel(model, configured)
+  return getSupportedThinkingLevels(model).find(level => level !== 'off')
+}
+
 /** Validate an explicit Harness/profile effort without invoking pi-ai's clamp. */
 function resolveReasoningLevel(
   model: Model<Api>,
@@ -267,7 +282,7 @@ export class PiAiAdapter extends LlmAdapter {
       const snapshot = this.current()
       const profile = this.profileOf(snapshot, provider)
       const resolvedModel = this.modelOf(snapshot, provider, model)
-      const defaultLevel = describableReasoningLevel(resolvedModel, profile.reasoning)
+      const defaultLevel = defaultReasoningLevel(resolvedModel, profile.reasoning)
       // Only a cap the deployment configured is a request default; the
       // catalog's `maxTokens` sizes the model and stops there.
       const configuredMaxTokens = profile.configuredMaxTokens.get(model)

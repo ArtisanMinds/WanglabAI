@@ -59,7 +59,7 @@ from open_webui.models.credits import Credits
 from open_webui.utils import logger
 from open_webui.utils.audit import AuditLevel, AuditLoggingMiddleware
 from open_webui.utils.chat_id import is_saved_chat_id
-from open_webui.utils.credit.utils import is_free_request, check_credit_by_user_id
+from open_webui.utils.credit.utils import check_credit_by_user_id
 from open_webui.utils.logger import start_logger
 from open_webui.socket.main import (
     MODELS,
@@ -168,11 +168,7 @@ from open_webui.config import (
     ENABLE_ADMIN_EXPORT,
     AppConfig,
     reset_config,
-    CREDIT_NO_CHARGE_EMPTY_RESPONSE,
-    USAGE_CALCULATE_MODEL_PREFIX_TO_REMOVE,
-    USAGE_DEFAULT_ENCODING_MODEL,
     CREDIT_DEFAULT_CREDIT,
-    USAGE_CALCULATE_MINIMUM_COST,
 )
 from open_webui.env import (
     ENABLE_CUSTOM_MODEL_FALLBACK,
@@ -265,7 +261,6 @@ from open_webui.utils.agent_runtime import (
 from open_webui.utils.harness_runtime import (
     close_harness_http_sessions,
     execute_harness_run,
-    harness_search_route,
 )
 from open_webui.utils.agent_terminal import close_agent_terminal_http_sessions
 from open_webui.routers.terminals import close_terminal_proxy_sessions
@@ -580,13 +575,7 @@ app.state.config.FILE_IMAGE_COMPRESSION_HEIGHT = FILE_IMAGE_COMPRESSION_HEIGHT
 # Usage
 ########################################
 
-app.state.config.CREDIT_NO_CHARGE_EMPTY_RESPONSE = CREDIT_NO_CHARGE_EMPTY_RESPONSE
 app.state.config.CREDIT_DEFAULT_CREDIT = CREDIT_DEFAULT_CREDIT
-app.state.config.USAGE_CALCULATE_MODEL_PREFIX_TO_REMOVE = (
-    USAGE_CALCULATE_MODEL_PREFIX_TO_REMOVE
-)
-app.state.config.USAGE_DEFAULT_ENCODING_MODEL = USAGE_DEFAULT_ENCODING_MODEL
-app.state.config.USAGE_CALCULATE_MINIMUM_COST = USAGE_CALCULATE_MINIMUM_COST
 
 ########################################
 #
@@ -801,17 +790,6 @@ if audit_level != AuditLevel.NONE:
 async def get_models(
     request: Request, refresh: bool = False, user=Depends(get_verified_user)
 ):
-    def change_preset_model_price(models: list[dict]):
-        for model in models:
-            base_model_id = model.get("info", {}).get("base_model_id")
-            if not base_model_id:
-                continue
-            base_model = Models.get_model_by_id(model["info"]["base_model_id"])
-            if not base_model:
-                continue
-            model["info"]["price"] = base_model.price
-        return models
-
     all_models = await get_all_models(request, refresh=refresh, user=user)
 
     models = []
@@ -852,7 +830,7 @@ async def get_models(
     log.debug(
         f"/api/models returned filtered models accessible to the user: {json.dumps([model.get('id') for model in models])}"
     )
-    return {"data": change_preset_model_price(models)}
+    return {"data": models}
 
 
 @app.get("/api/models/base")
@@ -957,26 +935,11 @@ async def _execute_agent_run(request: Request, run):
     if not isinstance(model, dict):
         raise ValueError("Agent run model not found")
 
-    # The worker's HMAC is not a user identity. Harness receives a signed,
-    # run-scoped token. Keep the auxiliary search route immutable in the token
-    # as a compatibility path for provider-native search adapters; the normal
-    # WangH web tool uses the neutral DSH provider and never mutates it.
-    search_route = harness_search_route(request, run)
     token_data = {
         "id": user.id,
         "harness_relay": True,
-        "harness_search": search_route is not None,
         "agent_run_id": run.id,
     }
-    if search_route is not None:
-        token_data.update(
-            {
-                "search_model_id": search_route["model_id"],
-                "search_protocol": search_route["protocol"],
-                "search_family": search_route["family"],
-                "search_uses_run_model": search_route["uses_run_model"],
-            }
-        )
     request.state.token = HTTPAuthorizationCredentials(
         scheme="Bearer",
         credentials=create_token(data=token_data),

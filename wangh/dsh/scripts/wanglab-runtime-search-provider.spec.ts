@@ -136,6 +136,39 @@ describe('Wanglab MCP search deadline', () => {
     expect(fetcher).toHaveBeenCalledTimes(2)
   })
 
+  it('honors Retry-After when the provider rate limits a request', async () => {
+    vi.useFakeTimers()
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(new Response(null, {
+        status: 429,
+        headers: { 'retry-after': '1' },
+      }))
+      .mockResolvedValueOnce(searchResponse())
+    vi.stubGlobal('fetch', fetcher)
+
+    const search = new searchModule.WanglabMcpSearchProvider(options(25_000))
+      .search({ query: 'news' })
+    await vi.advanceTimersByTimeAsync(999)
+    expect(fetcher).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
+
+    await expect(search).resolves.toMatchObject({
+      sources: [{ url: 'https://example.com/news' }],
+    })
+    expect(fetcher).toHaveBeenCalledTimes(2)
+  })
+
+  it('retries a transient server response', async () => {
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(searchResponse())
+    vi.stubGlobal('fetch', fetcher)
+
+    await expect(new searchModule.WanglabMcpSearchProvider(options(25_000)).search({ query: 'news' }))
+      .resolves.toMatchObject({ sources: [{ url: 'https://example.com/news' }] })
+    expect(fetcher).toHaveBeenCalledTimes(2)
+  })
+
   it('stops after the configured transport-attempt limit', async () => {
     const fetcher = vi.fn().mockRejectedValue(new TypeError('fetch failed'))
     vi.stubGlobal('fetch', fetcher)

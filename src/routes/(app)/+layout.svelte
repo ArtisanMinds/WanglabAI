@@ -33,6 +33,7 @@ import { getUserSettings, sanitizeUserSettings } from '$lib/apis/users';
 	import ChangelogModal from '$lib/components/ChangelogModal.svelte';
 	import AccountPending from '$lib/components/layout/Overlay/AccountPending.svelte';
 	import Spinner from '$lib/components/common/Spinner.svelte';
+	import Chat from '$lib/components/chat/Chat.svelte';
 	import { Shortcut, shortcuts } from '$lib/shortcuts';
 
 	const i18n = getContext('i18n');
@@ -263,6 +264,8 @@ import { getUserSettings, sanitizeUserSettings } from '$lib/apis/users';
 	$: if (loaded && $page.url) {
 		void openSettingsFromUrl();
 	}
+
+	$: chatRoute = $page.url.pathname === '/' || /^\/c\/[^/]+$/.test($page.url.pathname);
 </script>
 
 <SettingsModal bind:show={$showSettings} />
@@ -334,6 +337,9 @@ import { getUserSettings, sanitizeUserSettings } from '$lib/apis/users';
 				<Sidebar />
 
 				{#if loaded}
+					{#if chatRoute}
+						<Chat chatIdProp={$page.params.id ?? ''} />
+					{/if}
 					<slot />
 				{:else}
 					<div

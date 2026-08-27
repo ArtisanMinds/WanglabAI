@@ -248,6 +248,18 @@ export function apply(ctx: Context): void {
   const host = hostWindow()
   const workspaceBinding = workspaceBindingFromHost(host)
   const workspaceBindingStore = createSnapshotStore<WorkspaceBindingState | null>(workspaceBinding)
+  if (host !== null) {
+    ctx.effect(() => {
+      const updateWorkspaceBinding = (event: Event): void => {
+        const next = workspaceBindingFromValue((event as CustomEvent<unknown>).detail)
+        if (next !== null && workspaceBindingStore.getSnapshot() !== next) {
+          workspaceBindingStore.set(next)
+        }
+      }
+      host.addEventListener('wangh:workspace-bound', updateWorkspaceBinding)
+      return () => { host.removeEventListener('wangh:workspace-bound', updateWorkspaceBinding) }
+    }, 'ui-conversation: embedded workspace binding')
+  }
   const workspacePickerDraft = { query: '', name: '', description: '' }
   const activeTerminalClosePaths = new Set<string>()
   const requestTerminalClose = (path: string): void => {
@@ -301,18 +313,16 @@ export function apply(ctx: Context): void {
     const next = workspaceBindingFromValue(await response.json() as unknown)
     if (next === null) throw new Error('Invalid workspace response')
     const nextSessionId = next.sessionId as SessionId | undefined
+    if (host !== null) {
+      host.__WANGH_WORKSPACE__ = next
+      host.__DSH_SESSION_ID__ = nextSessionId
+      host.__DSH_WORKSPACE_ROOT__ = next.root
+    }
     if (nextSessionId !== undefined && sessions.list.getSnapshot().current !== nextSessionId) {
-      // The workspace endpoint already creates this host session. Re-pull
-      // only when its committed increment has not reached this client yet.
-      const listed = sessions.list.getSnapshot().byId[nextSessionId] !== undefined
-      if (!listed) {
-        await sessions.refresh()
-      }
-      sessions.open(nextSessionId)
+      ctx.emit('runtime/rebind-embedded-target', nextSessionId, next.root)
     }
     workspaceBindingStore.set(next)
     if (host !== null) {
-      host.__WANGH_WORKSPACE__ = next
       host.dispatchEvent(new CustomEvent('wangh:workspace-bound', { detail: next }))
     }
     publishWorkspaceBinding(host, next)
@@ -767,6 +777,7 @@ export function apply(ctx: Context): void {
     name: 'shell.bottom',
     locale: NS,
     inject: (): TerminalDockInjected => ({
+      hooks: { workspaceBinding: workspaceBindingStore },
       createTerminal,
       connectTerminal,
       closeTerminal,

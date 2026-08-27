@@ -167,13 +167,12 @@ function embeddedModelIdentity(): EmbeddedModelIdentity | undefined {
   }
 }
 
-function initialDirectoryState(): ModelDirectoryState {
+function initialDirectoryState(cachedGroups: ModelProviderGroup[] | undefined): ModelDirectoryState {
   const identity = embeddedModelIdentity()
   if (identity === undefined) {
     return { current: null, routable: null, groups: [], failures: [], status: 'idle', error: null }
   }
   const target = window as WangHModelIconWindow
-  const cachedGroups = cachedModelGroups()
   const cachedMatches = cachedGroups?.flatMap(group => group.models
     .filter(model => model.id === identity.model)
     .map(model => ({ group, model }))) ?? []
@@ -252,12 +251,18 @@ function publishEmbeddedModelDirectory(
   target.__DSH_MODEL_IDENTITY__ = current === null
     ? undefined
     : {
-        provider: current.provider,
-        model: current.model,
-        name: currentModel?.name ?? current.model,
-        groupLabel: currentModel?.groupLabel ?? currentGroup?.label ?? currentGroup?.name ?? current.provider,
-        ...(current.reasoningEffort === undefined ? {} : { reasoningEffort: current.reasoningEffort }),
-      }
+      provider: current.provider,
+      model: current.model,
+      name: currentModel?.name ?? current.model,
+      groupLabel: currentModel?.groupLabel ?? currentGroup?.label ?? currentGroup?.name ?? current.provider,
+      ...(current.reasoningEffort === undefined ? {} : { reasoningEffort: current.reasoningEffort }),
+    }
+  if (current !== null && target.parent !== target) {
+    target.parent.postMessage({
+      type: 'wangh:dsh:model-selected',
+      modelId: current.model,
+    }, target.location.origin)
+  }
   const description = currentModel?.description?.trim() || undefined
   target.__DSH_MODEL_DESCRIPTION__ = description
   window.dispatchEvent(new CustomEvent('wangh:model-icon', { detail: iconUrl ?? null }))
@@ -293,9 +298,7 @@ export class ModelDirectory {
   private static readonly FRESH_MS = 60_000
 
   /** The shared snapshot both entries render from (uSES-safe store). */
-  readonly store: SnapshotStore<ModelDirectoryState> = createSnapshotStore<ModelDirectoryState>(
-    initialDirectoryState(),
-  )
+  readonly store: SnapshotStore<ModelDirectoryState>
 
   /** Latest operation wins; an older response never overwrites a newer one. */
   private generation = 0
@@ -313,7 +316,11 @@ export class ModelDirectory {
     private readonly sessions: Pick<IApiClient['sessions'], 'models' | 'selectModel'>,
     private readonly sessionId: SessionId,
     private readonly available: () => boolean,
-  ) {}
+  ) {
+    const cachedGroups = cachedModelGroups()
+    const initial = initialDirectoryState(cachedGroups)
+    this.store = createSnapshotStore<ModelDirectoryState>(initial)
+  }
 
   /**
    * Refresh the advisory directory (both entries call this on open).
@@ -401,18 +408,18 @@ export class ModelDirectory {
       group.id !== result.value.selected.provider
         ? group
         : {
-            ...group,
-            models: group.models.map(model => (
-              model.id !== result.value.selected.model
-                ? model
-                : {
-                    ...model,
-                    ...(result.value.selected.reasoningEffort === undefined
-                      ? {}
-                      : { preferredReasoningEffort: result.value.selected.reasoningEffort }),
-                  }
-            )),
-          }
+          ...group,
+          models: group.models.map(model => (
+            model.id !== result.value.selected.model
+              ? model
+              : {
+                ...model,
+                ...(result.value.selected.reasoningEffort === undefined
+                  ? {}
+                  : { preferredReasoningEffort: result.value.selected.reasoningEffort }),
+              }
+          )),
+        }
     ))
     this.store.update((s) => {
       s.current = result.value.selected

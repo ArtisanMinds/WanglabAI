@@ -1781,45 +1781,8 @@ IMAGES_EDIT_COMFYUI_WORKFLOW_NODES = PersistentConfig(
 ####################################
 
 
-CREDIT_NO_CHARGE_EMPTY_RESPONSE = PersistentConfig(
-    "CREDIT_NO_CHARGE_EMPTY_RESPONSE",
-    "credit.no_charge_empty_response",
-    os.environ.get("CREDIT_NO_CHARGE_EMPTY_RESPONSE", "True").lower() == "true",
-)
-
-
 CREDIT_DEFAULT_CREDIT = PersistentConfig(
     "CREDIT_DEFAULT_CREDIT",
     "credit.default_credit",
     os.environ.get("CREDIT_DEFAULT_CREDIT", "0"),
-)
-
-USAGE_CALCULATE_MODEL_PREFIX_TO_REMOVE = PersistentConfig(
-    "USAGE_CALCULATE_MODEL_PREFIX_TO_REMOVE",
-    "credit.calculate.model_prefix_to_remove",
-    os.environ.get("USAGE_CALCULATE_MODEL_PREFIX_TO_REMOVE", ""),
-)
-
-USAGE_DEFAULT_ENCODING_MODEL = PersistentConfig(
-    "USAGE_DEFAULT_ENCODING_MODEL",
-    "credit.calculate.encoding.default_model",
-    os.environ.get("USAGE_DEFAULT_ENCODING_MODEL", "gpt-4o"),
-)
-
-USAGE_CALCULATE_DEFAULT_REQUEST_PRICE = PersistentConfig(
-    "USAGE_CALCULATE_DEFAULT_REQUEST_PRICE",
-    "credit.calculate.default_request_price",
-    os.environ.get("USAGE_CALCULATE_DEFAULT_REQUEST_PRICE", "0"),
-)
-
-USAGE_CALCULATE_DEFAULT_TOKEN_PRICE = PersistentConfig(
-    "USAGE_CALCULATE_DEFAULT_TOKEN_PRICE",
-    "credit.calculate.default_token_price",
-    os.environ.get("USAGE_CALCULATE_DEFAULT_TOKEN_PRICE", "0"),
-)
-
-USAGE_CALCULATE_MINIMUM_COST = PersistentConfig(
-    "USAGE_CALCULATE_MINIMUM_COST",
-    "credit.calculate.minimum_cost",
-    os.environ.get("USAGE_CALCULATE_MINIMUM_COST", "0"),
 )

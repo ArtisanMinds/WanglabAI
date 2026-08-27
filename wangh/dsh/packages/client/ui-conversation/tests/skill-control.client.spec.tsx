@@ -91,6 +91,40 @@ describe('SkillControl', () => {
     expect(screen.getByRole('button', { name: 'Skill' })).toBeTruthy()
   })
 
+  it('groups Skills and tools with DSH icons and applies bulk selection', async () => {
+    const tools: readonly ToolEntry[] = [
+      { name: 'web_search', description: 'Search the web', enabled: true },
+      { name: 'bash', description: 'Run shell commands', enabled: false },
+    ]
+    const selectSkills = vi.fn((names: readonly string[]) => Promise.resolve(names))
+    const selectTools = vi.fn((names: readonly string[]) => Promise.resolve(names))
+    render(<SkillControl {...props({
+      listTools: () => Promise.resolve(tools),
+      selectSkills,
+      selectTools,
+    })} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Skill' }))
+    const skill = await screen.findByRole('menuitem', { name: /pdf-reader/i })
+    const tool = screen.getByRole('menuitem', { name: /web_search/i })
+    expect(screen.getByText('Skills')).toBeTruthy()
+    expect(screen.getByText('Tools')).toBeTruthy()
+    expect(skill.querySelector('svg')).toBeTruthy()
+    expect(tool.querySelector('svg')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Disable all' }))
+    await waitFor(() => {
+      expect(selectSkills).toHaveBeenLastCalledWith([])
+      expect(selectTools).toHaveBeenLastCalledWith([])
+    })
+
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Enable all' }))
+    await waitFor(() => {
+      expect(selectSkills).toHaveBeenLastCalledWith(['pdf-reader', 'slides'])
+      expect(selectTools).toHaveBeenLastCalledWith(['web_search', 'bash'])
+    })
+  })
+
   it('keeps the control available after the first turn starts', () => {
     render(<SkillControl {...props({ session: { blank: false } })} />)
     expect(screen.getByRole('button', { name: 'Skill' })).toBeTruthy()

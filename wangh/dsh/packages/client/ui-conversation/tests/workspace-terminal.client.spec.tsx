@@ -5,7 +5,7 @@ import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import type { SessionId } from '@deepseek-ai/dsh-client-runtime/client'
 import { en as commonEn } from '@deepseek-ai/dsh-client-locale/src/locales/en.ts'
 import { en } from '../src/client/locales.ts'
-import type { TerminalDockSlotProps } from '../src/client/contract/slots.ts'
+import type { TerminalDockSlotProps, WorkspaceBindingState } from '../src/client/contract/slots.ts'
 import { TerminalDock } from '../src/client/skeleton/TerminalDock.tsx'
 import { TerminalPanel } from '../src/client/skeleton/TerminalPanel.tsx'
 
@@ -41,6 +41,23 @@ class ResizeObserverStub {
 const t = makeTranslate(en, commonEn)
 const SESSION = 'terminal-session' as SessionId
 
+function dockRuntime(workspace: { root: string; sessionId: SessionId }, open = true) {
+  return {
+    open,
+    sessionId: workspace.sessionId,
+    useWorkspaceBinding: <T,>(selector: (state: WorkspaceBindingState | null) => T): T => selector({
+      projectId: null,
+      root: workspace.root,
+      locked: false,
+      projects: [],
+      sessionId: workspace.sessionId,
+    }),
+    useSessions: <T,>(selector: (state: { byId: Record<string, { cwd: string }> }) => T): T => selector({
+      byId: { [workspace.sessionId]: { cwd: workspace.root } },
+    }),
+  }
+}
+
 beforeEach(() => {
   vi.stubGlobal('ResizeObserver', ResizeObserverStub)
   xterm.opened.mockClear()
@@ -57,8 +74,9 @@ afterEach(() => {
 describe('WangH terminal panel', () => {
   it('uses a dedicated bottom-dock close action', () => {
     const closeDock = vi.fn()
+    const workspace = { root: '/workspace/project-a', sessionId: SESSION }
     const props = {
-      sessionId: SESSION,
+      ...dockRuntime(workspace),
       createTerminal: () => new Promise(() => {}),
       connectTerminal: vi.fn(),
       closeTerminal: vi.fn(),
@@ -77,8 +95,9 @@ describe('WangH terminal panel', () => {
   it('opens, switches, and closes four bounded PTY tabs', async () => {
     const closeDock = vi.fn()
     const createTerminal = vi.fn(() => new Promise<never>(() => {}))
+    const workspace = { root: '/workspace/project-a', sessionId: SESSION }
     const props = {
-      sessionId: SESSION,
+      ...dockRuntime(workspace),
       createTerminal,
       connectTerminal: vi.fn(),
       closeTerminal: vi.fn(),
@@ -106,10 +125,12 @@ describe('WangH terminal panel', () => {
     fireEvent.click(view.getByRole('button', { name: 'Close terminal 1' }))
     fireEvent.click(view.getByRole('button', { name: 'Close terminal 2' }))
     fireEvent.click(view.getByRole('button', { name: 'Close terminal 3' }))
+    await act(async () => { await Promise.resolve() })
     expect(closeDock).toHaveBeenCalledOnce()
+    expect(view.queryByRole('tab')).toBeNull()
   })
 
-  it('releases old PTYs and reconnects every tab when the workspace session changes', async () => {
+  it('keeps PTYs across Session changes and caches them per workspace', async () => {
     const sockets: WebSocket[] = []
     const createTerminal = vi.fn((slot: number) => Promise.resolve({
       lease: `lease-${String(createTerminal.mock.calls.length)}`,
@@ -131,27 +152,105 @@ describe('WangH terminal panel', () => {
       return socket
     })
     const closeTerminal = vi.fn()
-    const props = {
-      sessionId: SESSION,
-      createTerminal,
-      connectTerminal,
-      closeTerminal,
-      closeDock: vi.fn(),
-      t,
-    } as unknown as TerminalDockSlotProps
-    const view = render(<TerminalDock {...props} />)
+    const workspace = { root: '/workspace/project-a', sessionId: SESSION }
+    const renderDock = (open = true) => (
+      <TerminalDock {...{
+        ...dockRuntime(workspace, open),
+        createTerminal,
+        connectTerminal,
+        closeTerminal,
+        closeDock: vi.fn(),
+        t,
+      } as unknown as TerminalDockSlotProps} />
+    )
+    const view = render(renderDock())
 
     await act(async () => { await Promise.resolve(); await Promise.resolve() })
     fireEvent.click(view.getByRole('button', { name: 'New terminal' }))
     await act(async () => { await Promise.resolve(); await Promise.resolve() })
     expect(createTerminal.mock.calls.map(([slot]) => slot)).toEqual([0, 1])
 
-    view.rerender(<TerminalDock {...props} sessionId={'next-workspace-session' as SessionId} />)
+    workspace.sessionId = 'next-session-same-workspace' as SessionId
+    view.rerender(renderDock())
     await act(async () => { await Promise.resolve(); await Promise.resolve() })
 
-    expect(createTerminal.mock.calls.map(([slot]) => slot)).toEqual([0, 1, 0, 1])
-    expect(closeTerminal).toHaveBeenCalledTimes(2)
-    expect(sockets.slice(0, 2).every(socket => vi.mocked(socket.close).mock.calls.length === 1)).toBe(true)
+    expect(createTerminal.mock.calls.map(([slot]) => slot)).toEqual([0, 1])
+    expect(closeTerminal).not.toHaveBeenCalled()
+    expect(sockets.every(socket => vi.mocked(socket.close).mock.calls.length === 0)).toBe(true)
+
+    workspace.root = '/workspace/project-b'
+    workspace.sessionId = 'project-b-session' as SessionId
+    view.rerender(renderDock())
+    await act(async () => { await Promise.resolve(); await Promise.resolve() })
+    expect(createTerminal.mock.calls.map(([slot]) => slot)).toEqual([0, 1, 0])
+    expect(closeTerminal).not.toHaveBeenCalled()
+
+    workspace.root = '/workspace/project-a'
+    workspace.sessionId = 'return-to-project-a' as SessionId
+    view.rerender(renderDock())
+    await act(async () => { await Promise.resolve(); await Promise.resolve() })
+    expect(createTerminal.mock.calls.map(([slot]) => slot)).toEqual([0, 1, 0])
+
+    view.rerender(renderDock(false))
+    await act(async () => { await Promise.resolve() })
+    expect(closeTerminal).not.toHaveBeenCalled()
+    expect(sockets.every(socket => vi.mocked(socket.close).mock.calls.length === 0)).toBe(true)
+  })
+
+  it('evicts the least recently used workspace when four PTYs are active', async () => {
+    const createTerminal = vi.fn(() => {
+      const lease = `lease-${String(createTerminal.mock.calls.length)}`
+      return Promise.resolve({
+        lease,
+        wsPath: `/terminal/ws?lease=${lease}`,
+        closePath: `/terminal?lease=${lease}`,
+      })
+    })
+    const connectTerminal = vi.fn(() => ({
+      readyState: WebSocket.CONNECTING,
+      binaryType: 'blob',
+      send: vi.fn(),
+      close: vi.fn(),
+      onopen: null,
+      onmessage: null,
+      onerror: null,
+      onclose: null,
+    }) as unknown as WebSocket)
+    const closeTerminal = vi.fn()
+    const workspace = { root: '/workspace/a', sessionId: SESSION }
+    const renderDock = () => (
+      <TerminalDock {...{
+        ...dockRuntime(workspace),
+        createTerminal,
+        connectTerminal,
+        closeTerminal,
+        closeDock: vi.fn(),
+        t,
+      } as unknown as TerminalDockSlotProps} />
+    )
+    const view = render(renderDock())
+    const selectWorkspace = async (name: string): Promise<void> => {
+      workspace.root = `/workspace/${name}`
+      workspace.sessionId = `${name}-session` as SessionId
+      view.rerender(renderDock())
+      await act(async () => { await Promise.resolve(); await Promise.resolve() })
+    }
+
+    await act(async () => { await Promise.resolve(); await Promise.resolve() })
+    await selectWorkspace('b')
+    await selectWorkspace('c')
+    await selectWorkspace('d')
+    expect(createTerminal).toHaveBeenCalledTimes(4)
+
+    await selectWorkspace('a')
+    expect(createTerminal).toHaveBeenCalledTimes(4)
+    await selectWorkspace('e')
+
+    expect(createTerminal).toHaveBeenCalledTimes(5)
+    expect(closeTerminal).toHaveBeenCalledWith('/terminal?lease=lease-2')
+
+    await selectWorkspace('a')
+    expect(createTerminal).toHaveBeenCalledTimes(5)
   })
 
   it('connects one lease and releases both socket and PTY when unmounted', async () => {

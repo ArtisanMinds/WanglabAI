@@ -70,7 +70,7 @@ async function mount(): Promise<Bench> {
     },
     start: (sinks) => {
       bench.sinks = sinks
-      return { stop: () => {} }
+      return { stop: () => {}, reconnect: () => {} }
     },
   }
   ctx.reflect.provide('connection', handle)

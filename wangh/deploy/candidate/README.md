@@ -100,22 +100,21 @@ The embedded Terminal service uses `TERMINALS_INSTANCE_NAMESPACE=wanglabai-candi
 its dynamically created containers, labels, and discovery queries are confined
 to that namespace.
 
-### Parallel release preview
+### Release preview
 
-[`compose.rc13.yaml`](compose.rc13.yaml) is the current release-preview identity layer. It
-keeps the candidate service topology but moves every container, network, named
-volume, Redis/queue prefix, Terminal id, policy, and executor namespace to
-`wanglabai-rc13`. Use it with a different loopback port, CORS origin, and data
-root so the existing candidate remains untouched:
+[`compose.rc13.yaml`](compose.rc13.yaml) is the long-lived release-preview identity
+layer. RC.15 updates only its WebUI, four DSH workers, and lazy executor image;
+the restored PostgreSQL database, Redis data, workspace root, and state volumes
+remain attached to `wanglabai-rc13` on port `9900`:
 
 ```bash
 RC13_DATA_DIR=/home/SATA/WanglabAI/wanglab-harness-rc13
 RC13_XFS_QUOTA_DEVICE="$(findmnt -n -o SOURCE "$RC13_DATA_DIR")"
 test -b "$RC13_XFS_QUOTA_DEVICE"
 export RC13_XFS_QUOTA_DEVICE
-RC13_IMAGE=wanglabai:0.6.0-rc.13-<build-timestamp> \
+RC13_IMAGE=wanglabai:0.6.0-rc.15-<build-timestamp> \
 RC13_HOST_PORT=9900 \
-CANDIDATE_AGENT_DATA_DIR="$RC13_DATA_DIR" \
+RC13_AGENT_DATA_DIR="$RC13_DATA_DIR" \
 docker compose --project-name wanglabai-rc13 \
   --file wangh/deploy/candidate/compose.yaml \
   --file wangh/deploy/candidate/compose.rc13.yaml \
@@ -130,8 +129,9 @@ The preview uses one explicit immutable image for WebUI, the four DSH workers,
 and lazy executors, and may share the host New API endpoint, but it does not
 share mutable candidate state. The override is not accepted by the
 `9876` rollout, restore, or browser helpers; those scripts intentionally remain
-bound to `wanglabai-candidate`. The RC.12 preview remains independently available
-on `127.0.0.1:9892`; RC.13 does not reuse its containers, volumes, or image tag.
+bound to `wanglabai-candidate`. RC.15 is the only retained release preview and
+replaces the image in the `9900` stack without creating another database or
+release-preview namespace.
 
 ## Browser E2E
 
@@ -148,9 +148,8 @@ production user or password. Supply `WANGH_E2E_PASSWORD` only when a stable
 candidate test password is required; otherwise the helper generates one for
 that run. Cypress videos remain under its normal local output directory.
 
-After the isolated RC.13 preview is running, select that exact target explicitly;
-the helper then requires `http://127.0.0.1:9900` and the
-`wanglabai-rc13/webui` Compose labels instead of accepting the ordinary candidate:
+RC.15 browser acceptance targets `http://127.0.0.1:9900` and verifies the
+`wanglabai-rc13/webui` Compose labels before creating its disposable test account:
 
 ```bash
 WANGH_E2E_TARGET=rc13 wangh/deploy/candidate/run-e2e.sh
@@ -158,10 +157,10 @@ WANGH_E2E_TARGET=rc13 wangh/deploy/candidate/run-e2e.sh
 
 ### Initialize an isolated release model directory
 
-An RC preview has its own database and must not point at a prior RC database at
-runtime. To reproduce the administrator-managed model catalog once, copy only
-the safe model metadata and provider protocol fields from an earlier isolated
-RC. The destination keeps its own New API endpoint and credential; users,
+An RC preview has its own database and must not point at another preview database
+at runtime. When preparing a future isolated preview, copy only the safe model
+metadata and provider protocol fields from the current preview. The destination
+keeps its own New API endpoint and credential; users,
 chats, projects, workspaces, terminal configuration, URLs, headers, and
 source credentials are never copied. The importer retains only a model's
 public `user:*:read` visibility; source-specific user and group grants are
@@ -169,8 +168,8 @@ discarded.
 
 ```bash
 python3 wangh/deploy/candidate/seed-managed-model-catalog.py \
-  --source wanglabai-rc12-webui \
-  --target wanglabai-rc13-webui
+  --source wanglabai-rc13-webui \
+  --target wanglabai-rc16-webui
 ```
 
 The utility accepts only `wanglabai-candidate` or `wanglabai-rc*` Compose

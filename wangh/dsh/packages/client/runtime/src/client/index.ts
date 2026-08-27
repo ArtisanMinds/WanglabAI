@@ -15,6 +15,12 @@ import type { ConversationSnapshot } from './sessions/conversation.ts'
 import type { UseProjection } from './sessions/projection-store.ts'
 import { ConversationEventRegistry } from './conversation/event-registry.ts'
 import { ConversationViewRegistry } from './conversation/view-registry.ts'
+import {
+  DSH_EMBEDDED_REBOUND_MESSAGE,
+  dshEmbedded,
+  dshEmbeddedTargetMessage,
+  setDshEmbeddedTarget,
+} from './embed.ts'
 
 export { isAppendSurfaceEvent, isReplacementSurfaceEvent } from '@deepseek-ai/dsh-session/surface'
 
@@ -166,6 +172,15 @@ declare module '@deepseek-ai/cordis' {
      * @mode emit
      */
     'connection/reset'(): void
+    /**
+     * Retarget the resident WangH embed after its empty conversation changes
+     * workspace. The runtime owns the stream generation, so feature plugins
+     * request the reconnect instead of starting a second connection owner.
+     * @mode emit
+     * @param sessionId - DSH session created for the selected workspace.
+     * @param workspaceRoot - filesystem root bound to that session.
+     */
+    'runtime/rebind-embedded-target'(sessionId: SessionId, workspaceRoot: string): void
   }
   interface Context {
     slots: import('./slots.ts').SlotRegistry
@@ -230,5 +245,27 @@ export function apply(ctx: Context): void {
       }
     },
   })
+  ctx.on('runtime/rebind-embedded-target', (sessionId, workspaceRoot) => {
+    sessions.rebindEmbeddedTarget(sessionId, workspaceRoot)
+    loop.reconnect()
+  })
+  if (typeof window !== 'undefined' && dshEmbedded() && window.parent !== window) {
+    const rebind = (event: MessageEvent): void => {
+      const target = dshEmbeddedTargetMessage(event, window.parent, window.location.origin)
+      if (target === null) return
+      setDshEmbeddedTarget(target)
+      sessions.rebindEmbeddedTarget(target.sessionId, target.workspaceRoot)
+      window.dispatchEvent(new CustomEvent('wangh:workspace-bound', { detail: target.workspace }))
+      loop.reconnect()
+      window.parent.postMessage({
+        type: DSH_EMBEDDED_REBOUND_MESSAGE,
+        requestId: target.requestId,
+        sessionId: target.sessionId,
+        workspaceRoot: target.workspaceRoot,
+      }, event.origin)
+    }
+    window.addEventListener('message', rebind)
+    ctx.effect(() => () => { window.removeEventListener('message', rebind) }, 'runtime: embedded chat rebind')
+  }
   ctx.effect(() => () => { loop.stop() }, 'runtime: connection stream loop')
 }

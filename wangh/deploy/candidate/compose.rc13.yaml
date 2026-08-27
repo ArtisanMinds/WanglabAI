@@ -47,6 +47,7 @@ services:
     ports: !override
       - "127.0.0.1:${RC13_HOST_PORT:-9900}:8080"
     environment:
+      UVICORN_WORKERS: "1"
       CORS_ALLOW_ORIGIN: ${RC13_CORS_ALLOW_ORIGIN:-http://127.0.0.1:9900;http://localhost:9900}
       DATABASE_URL: postgresql://${CANDIDATE_POSTGRES_USER:-wanglabai_candidate}:${CANDIDATE_POSTGRES_PASSWORD:?set CANDIDATE_POSTGRES_PASSWORD in the env file}@postgres:5432/${CANDIDATE_POSTGRES_DB:-wanglabai_candidate}
       REDIS_URL: redis://redis:6379/0
@@ -64,11 +65,11 @@ services:
       TERMINALS_IMAGE: ${RC13_IMAGE:?set RC13_IMAGE in the rc13 env file}
       TERMINALS_DOCKER_NETWORK: wanglabai-rc13
       TERMINALS_INSTANCE_NAMESPACE: wanglabai-rc13
-      TERMINALS_DOCKER_DATA_DIR: ${CANDIDATE_AGENT_DATA_DIR:-/home/SATA/WanglabAI/wanglab-harness-rc13}
-      TERMINALS_AGENT_DATA_DIR: ${CANDIDATE_AGENT_DATA_DIR:-/home/SATA/WanglabAI/wanglab-harness-rc13}
-      TERMINALS_AGENT_STATE_DIR: ${CANDIDATE_AGENT_DATA_DIR:-/home/SATA/WanglabAI/wanglab-harness-rc13}/state
-      TERMINALS_AGENT_WORKSPACE_DIR: ${CANDIDATE_AGENT_DATA_DIR:-/home/SATA/WanglabAI/wanglab-harness-rc13}/workspaces
-      TERMINALS_AGENT_CGROUP_PARENT: ${CANDIDATE_AGENT_CGROUP_PARENT:-/wanglabai-rc13-harness}
+      TERMINALS_DOCKER_DATA_DIR: ${RC13_AGENT_DATA_DIR:-/home/SATA/WanglabAI/wanglab-harness-rc13}
+      TERMINALS_AGENT_DATA_DIR: ${RC13_AGENT_DATA_DIR:-/home/SATA/WanglabAI/wanglab-harness-rc13}
+      TERMINALS_AGENT_STATE_DIR: ${RC13_AGENT_DATA_DIR:-/home/SATA/WanglabAI/wanglab-harness-rc13}/state
+      TERMINALS_AGENT_WORKSPACE_DIR: ${RC13_AGENT_DATA_DIR:-/home/SATA/WanglabAI/wanglab-harness-rc13}/workspaces
+      TERMINALS_AGENT_CGROUP_PARENT: ${RC13_AGENT_CGROUP_PARENT:-/wanglabai-rc13-harness}
       TERMINAL_SERVER_CONNECTIONS: >-
         [{"id":"wanglabai-rc13-terminal","name":"Wanglab RC.13 Terminal","url":"http://127.0.0.1:3000","path":"/openapi.json","key":"${CANDIDATE_TERMINALS_API_KEY:?set CANDIDATE_TERMINALS_API_KEY in the env file}","auth_type":"bearer","enabled":true,"config":{"agent_policy_enabled":true,"agent_policy_id":"wanglabai-rc13","access_grants":[{"principal_type":"user","principal_id":"*","permission":"read"}]}}]
     volumes: !override
@@ -76,8 +77,8 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
       - wanglabai-candidate-terminals:/app/data
       - type: bind
-        source: ${CANDIDATE_AGENT_DATA_DIR:-/home/SATA/WanglabAI/wanglab-harness-rc13}
-        target: ${CANDIDATE_AGENT_DATA_DIR:-/home/SATA/WanglabAI/wanglab-harness-rc13}
+        source: ${RC13_AGENT_DATA_DIR:-/home/SATA/WanglabAI/wanglab-harness-rc13}
+        target: ${RC13_AGENT_DATA_DIR:-/home/SATA/WanglabAI/wanglab-harness-rc13}
         bind:
           create_host_path: true
 

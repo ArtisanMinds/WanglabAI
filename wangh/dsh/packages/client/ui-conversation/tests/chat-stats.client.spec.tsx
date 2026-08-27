@@ -13,7 +13,7 @@ import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import { en as commonEn } from '@deepseek-ai/dsh-client-locale/src/locales/en.ts'
 import { zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/zh.ts'
 import {
-  MAX_BILLING_ATTEMPTS, StatsLine, billingRetryDelay, contextOccupancy, deriveStats,
+  StatsLine, billingRetryDelay, contextOccupancy, deriveStats,
   formatCost, formatDuration, formatTokens, type StatsLineProps,
 } from '../src/client/chat/StatsLine.tsx'
 import { en, zh } from '../src/client/locales.ts'
@@ -179,13 +179,12 @@ describe('formatters', () => {
     expect(formatCost('-1')).toBeNull()
   })
 
-  it('backs off billing retries and caps both delay and attempts', () => {
+  it('backs off billing retries and caps the delay', () => {
     expect(billingRetryDelay(0)).toBe(1_000)
     expect(billingRetryDelay(1)).toBe(2_000)
     expect(billingRetryDelay(4)).toBe(5_000)
     expect(billingRetryDelay(5)).toBe(5_000)
     expect(billingRetryDelay(-3)).toBe(1_000)
-    expect(MAX_BILLING_ATTEMPTS).toBe(8)
   })
 })
 
@@ -362,17 +361,27 @@ describe('StatsLine', () => {
     view.unmount()
   })
 
-  it('caps settlement polling even while the run remains active', async () => {
+  it('keeps polling a pending receipt until it settles', async () => {
     vi.useFakeTimers()
     const { source } = makeSource({ running: true })
-    const loadBilling = vi.fn().mockResolvedValue({
-      state: 'pending', active: true, turnCost: '0', conversationCost: '0', currency: 'CNY',
-    })
+    const loadBilling = vi.fn()
+      .mockResolvedValueOnce({
+        state: 'pending', active: true, turnCost: '0', conversationCost: '0', currency: 'CNY',
+      })
+      .mockResolvedValueOnce({
+        state: 'pending', active: false, turnCost: '0', conversationCost: '0', currency: 'CNY',
+      })
+      .mockResolvedValue({
+        state: 'settled', turnCost: '0.15', conversationCost: '0.45', currency: 'CNY',
+      })
     const view = render(<StatsLine {...props(source)} loadBilling={loadBilling} />)
 
     await act(async () => { await Promise.resolve() })
-    await act(async () => { await vi.runAllTimersAsync() })
-    expect(loadBilling).toHaveBeenCalledTimes(MAX_BILLING_ATTEMPTS)
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000) })
+    expect(loadBilling).toHaveBeenCalledTimes(3)
+    expect(view.container.textContent).toContain('This turn ¥0.15 · Conversation ¥0.45')
+    expect(view.container.textContent).not.toContain('Updating cost')
     view.unmount()
   })
 

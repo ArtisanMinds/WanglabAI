@@ -13,7 +13,7 @@ describe('normalizeDshAgentPreset', () => {
 	it('uses only the DSH presets shipped by WanglabAI', () => {
 		expect(normalizeDshAgentPreset('standard')).toBe('standard');
 		expect(normalizeDshAgentPreset(' STANDARD ')).toBe('standard');
-		expect(normalizeDshAgentPreset('minimal')).toBe('standard');
+		expect(normalizeDshAgentPreset('minimal')).toBe('minimal');
 		expect(() => normalizeDshAgentPreset('creator')).toThrow('Unsupported DSH agent preset');
 		expect(() => normalizeDshAgentPreset('creation')).toThrow('Unsupported DSH agent preset');
 		expect(() => normalizeDshAgentPreset('cordis')).toThrow('Unsupported DSH agent preset');

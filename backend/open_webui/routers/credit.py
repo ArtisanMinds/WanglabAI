@@ -1,13 +1,11 @@
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 
 from open_webui.models.credits import CreditLogSimpleModel, CreditLogs
-from open_webui.models.models import Models, ModelPriceForm
 from open_webui.models.users import UserModel, Users
 from open_webui.utils.auth import get_verified_user, get_admin_user
-from open_webui.utils.models import get_all_models
 
 router = APIRouter()
 
@@ -121,28 +119,6 @@ async def get_all_logs(
 		)
 
 	return {'total': total, 'results': serialized_results}
-
-
-@router.get('/models/price')
-async def get_model_price(request: Request, user: UserModel = Depends(get_admin_user)):
-	return {
-		model['id']: model.get('info', {}).get('price') or {}
-		for model in await get_all_models(request, user)
-		if model.get('info') and not model.get('info', {}).get('base_model_id')
-	}
-
-
-@router.put('/models/price')
-async def update_model_price(
-	form_data: dict[str, dict], _: UserModel = Depends(get_admin_user)
-):
-	for model_id, price in form_data.items():
-		model = Models.get_model_by_id(id=model_id)
-		if not model:
-			continue
-		model.price = ModelPriceForm.model_validate(price).model_dump() if price else None
-		Models.update_model_by_id(id=model_id, model=model)
-	return f'success update price for {len(form_data)} models'
 
 
 class StatisticRequest(BaseModel):

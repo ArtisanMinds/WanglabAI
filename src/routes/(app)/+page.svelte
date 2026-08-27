@@ -2,7 +2,6 @@
 	import { onMount } from 'svelte';
 	import { toast } from 'svelte-sonner';
 
-	import Chat from '$lib/components/chat/Chat.svelte';
 	import { page } from '$app/stores';
 
 	onMount(() => {
@@ -11,5 +10,3 @@
 		}
 	});
 </script>
-
-<Chat />

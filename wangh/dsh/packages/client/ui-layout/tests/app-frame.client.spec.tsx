@@ -262,16 +262,33 @@ describe('AppFrame', () => {
     expect(frame.hasAttribute('data-details-collapsed')).toBe(true)
   })
 
-  it('mounts and unmounts the bottom terminal row', () => {
+  it('keeps the bottom terminal mounted while collapsing its row', () => {
     const { frame, instance, getByTestId } = mountFrame()
-    expect(() => getByTestId('terminal-content')).toThrow()
+    const content = getByTestId('terminal-content')
+    const row = content.closest('[data-shell-bottom]') as HTMLElement
+    expect(row.hidden).toBe(true)
     act(() => { instance.actions.openTerminal() })
-    expect(getByTestId('terminal-content')).toBeTruthy()
+    expect(getByTestId('terminal-content')).toBe(content)
+    expect(row.hidden).toBe(false)
     expect(frame.style.gridTemplateRows).toBe('minmax(0, 1fr) 280px')
     expect(frame.querySelector('[data-side="terminal"]')).not.toBeNull()
     act(() => { instance.actions.closeTerminal() })
-    expect(() => getByTestId('terminal-content')).toThrow()
+    expect(getByTestId('terminal-content')).toBe(content)
+    expect(row.hidden).toBe(true)
     expect(frame.querySelector('[data-side="terminal"]')).toBeNull()
+  })
+
+  it('keeps an open terminal visible when the Session changes', () => {
+    const { frame, instance, rerenderFrame, getByTestId } = mountFrame()
+    act(() => { instance.actions.openTerminal() })
+    const content = getByTestId('terminal-content')
+
+    selectedSession.current = 's-next' as SessionId
+    act(() => { rerenderFrame() })
+
+    expect(getByTestId('terminal-content')).toBe(content)
+    expect((content.closest('[data-shell-bottom]') as HTMLElement).hidden).toBe(false)
+    expect(frame.style.gridTemplateRows).toBe('minmax(0, 1fr) 280px')
   })
 
   it('resizes the bottom terminal row upward without compounding pointer deltas', () => {

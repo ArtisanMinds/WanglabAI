@@ -124,5 +124,5 @@
   config:
     fetch: true
     fetchTimeoutMs: 60000
-    searchMaxQueries: 1
+    searchMaxQueries: 4
     searchTimeoutMs: 60000

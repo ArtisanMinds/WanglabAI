@@ -202,9 +202,6 @@ export function billingRetryDelay(attempt: number): number {
   return Math.min(5_000, 1_000 * 2 ** Math.min(retry, 3))
 }
 
-/** Maximum number of billing fetches for one settled step window. */
-export const MAX_BILLING_ATTEMPTS = 8
-
 export const StatsLine = memo(function StatsLine({ useSession, useProjection, loadBilling, t }: StatsLineProps) {
   const settledNodes = useSession(s => s.chat.legacy.nodes)
   const running = useSession(s => s.running)
@@ -239,7 +236,7 @@ export const StatsLine = memo(function StatsLine({ useSession, useProjection, lo
         if (abort.signal.aborted) return
         setBilling(next)
         attempts += 1
-        if (next.state === 'pending' && attempts < MAX_BILLING_ATTEMPTS) {
+        if (next.state === 'pending') {
           timer = setTimeout(() => { void refresh() }, billingRetryDelay(attempts - 1))
         }
       } catch (error: unknown) {

@@ -255,6 +255,34 @@ describe('embedded WangH bootstrap', () => {
     expect(b.svc.list.getSnapshot().current).toBe('wangh-session')
   })
 
+  it('keeps the old stage visible until a host-rebound session opens', async () => {
+    vi.stubGlobal('__DSH_SESSION_ID__', 'session-a')
+    vi.stubGlobal('__DSH_WORKSPACE_ROOT__', '/workspace/a')
+    const b = bench()
+    await feedList(b, [{ id: 'session-a', cwd: '/workspace/a' }])
+    expect(b.svc.list.getSnapshot().current).toBe('session-a')
+
+    b.svc.rebindEmbeddedTarget(sid('session-b'), '/workspace/b')
+    expect(b.svc.list.getSnapshot().current).toBe('session-a')
+    b.api.onList = () => Promise.resolve(ok({
+      items: [{
+        sessionId: sid('session-b'),
+        cwd: '/workspace/b',
+        updatedAt: 2,
+        running: false,
+        blank: true,
+      }],
+    }) as never)
+    b.svc.handleConnected()
+    for (let i = 0; i < 12; i += 1) await Promise.resolve()
+
+    expect(b.svc.list.getSnapshot().current).toBe('session-b')
+    const historySessions = b.api.callsOf('session.history').map(call =>
+      (call as { sessionId: string }).sessionId)
+    expect(historySessions.at(-1)).toBe('session-b')
+    expect(historySessions.filter(id => id === 'session-b')).toHaveLength(1)
+  })
+
   it('coalesces repeated reconnect callbacks into one injected create', async () => {
     vi.stubGlobal('__DSH_SESSION_ID__', 'wangh-session')
     vi.stubGlobal('__DSH_WORKSPACE_ROOT__', '/home/user/workspace')

@@ -125,16 +125,15 @@ export function ConversationRoot({
   // summary-blank session is the hero before its open starts (`cold`) and
   // after one fails (`error`) for the same reason — there is no history.
   const hostSessionSettling = embedded && hostSession !== undefined && sessionId !== hostSession
-  const settling = hostSessionSettling
-    || (activeView === 'chat'
+  const settling = activeView === 'chat'
       && sessionId !== undefined
       && composerPhase === 'blank'
       && openState === 'loading'
-      && summaryBlank !== true)
-  const hero = !hostSessionSettling && (sessionId === undefined
+      && summaryBlank !== true
+  const hero = sessionId === undefined
     || (activeView === 'chat'
       && composerPhase === 'blank'
-      && (openState === 'open' || summaryBlank === true)))
+      && (openState === 'open' || summaryBlank === true))
   const zone: InputZone | undefined =
     session === undefined || inputState === undefined ? undefined : { session, input: inputState }
 
@@ -155,6 +154,7 @@ export function ConversationRoot({
         buttonRef={pickerAnchor}
         label={chipTitle}
         menuOpen={pickerOpen}
+        disabled={hostSessionSettling}
         onClick={() => { setPickerOpen(open => !open) }}
         t={t}
       />

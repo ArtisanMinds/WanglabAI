@@ -11,8 +11,14 @@ from sqlalchemy.orm import Session
 from open_webui.config import ENABLE_ADMIN_CHAT_ACCESS, get_config_value
 from open_webui.constants import ERROR_MESSAGES
 from open_webui.internal.db import get_session
+from open_webui.models.agents import Agents
 from open_webui.models.chats import Chats, PLACEHOLDER_CHAT_TITLES
 from open_webui.utils.auth import get_verified_user
+from open_webui.utils.new_api_billing import (
+    NEW_API_BILLING_PENDING,
+    authoritative_new_api_cost,
+)
+from open_webui.utils.response import USAGE_COST_KEYS, normalize_usage
 from open_webui.utils.task import (
     DEFAULT_TITLE_GENERATION_PROMPT_TEMPLATE,
     get_task_model_id,
@@ -49,7 +55,9 @@ async def check_active_chats(
 
 def _models_for_request(request: Request) -> dict[str, dict]:
     models = getattr(request.app.state, "MODELS", {}) or {}
-    if not (getattr(request.state, "direct", False) and hasattr(request.state, "model")):
+    if not (
+        getattr(request.state, "direct", False) and hasattr(request.state, "model")
+    ):
         return models
 
     direct_model = request.state.model
@@ -116,6 +124,65 @@ def _title_from_response(response: Any) -> str | None:
     return None
 
 
+async def _record_title_billing(
+    response: Any,
+    *,
+    user_id: str,
+    chat_id: str,
+    model_id: str,
+) -> None:
+    data = _response_data(response) or {}
+    usage = data.get("usage")
+    if not isinstance(usage, dict):
+        return
+    request_id = str(usage.get("new_api_request_id") or "").strip()
+    if usage.get("new_api_billing_source") != "new_api" or not request_id:
+        return
+    runs = await asyncio.to_thread(
+        Agents.list_runs,
+        user_id,
+        chat_id=chat_id,
+        limit=1,
+    )
+    if not runs:
+        return
+
+    run = runs[0]
+    provider_usage = {
+        **usage,
+        "wanglab_request_purpose": "session-title",
+        "wanglab_credit_model_id": model_id,
+        "wanglab_credit_api_path": "/api/v1/tasks/title/completions",
+    }
+    cost = authoritative_new_api_cost(usage)
+    if not cost:
+        for key in (
+            *USAGE_COST_KEYS,
+            "cost_detail",
+            "new_api_quota",
+            "new_api_quota_per_unit",
+        ):
+            provider_usage.pop(key, None)
+        provider_usage[NEW_API_BILLING_PENDING] = True
+
+    await asyncio.to_thread(
+        Agents.record_usage,
+        run_id=run.id,
+        user_id=user_id,
+        provider="new-api:title",
+        provider_response_id=(str(data.get("id") or "").strip() or None),
+        step_key=f"title:{request_id}",
+        idempotency_key=f"title:{request_id}",
+        usage=normalize_usage(usage),
+        provider_usage=provider_usage,
+        cost=cost,
+    )
+    if not cost:
+        from open_webui.routers import agents as agents_router
+
+        agents_router._wake_pending_relay_reconcile()
+
+
 @router.post("/title/completions")
 async def generate_title(
     request: Request,
@@ -165,7 +232,16 @@ async def generate_title(
 
     from open_webui.routers.openai import generate_chat_completion
 
-    return await generate_chat_completion(request, payload, user)
+    response = await generate_chat_completion(request, payload, user)
+    chat_id = str(form_data.get("chat_id") or "").strip()
+    if chat_id:
+        await _record_title_billing(
+            response,
+            user_id=str(user.id),
+            chat_id=chat_id,
+            model_id=task_model_id,
+        )
+    return response
 
 
 async def generate_and_persist_title(

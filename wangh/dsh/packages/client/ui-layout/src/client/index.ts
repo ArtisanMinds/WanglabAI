@@ -72,11 +72,10 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
     'details': { kind: 'single'; scope: 'session'; owner: DetailsOwnerProps }
     /**
      * The frame's bottom row. OCCUPIED by ui-conversation's interactive
-     * terminal dock. The frame renders this strict Session seat only while
-     * ctx.layout has the row open, so closing it unmounts the occupant and
-     * releases its PTY and WebSocket resources.
+     * terminal dock. It stays mounted while collapsed and across Session
+     * changes so workspace-scoped PTYs retain their scrollback.
      */
-    'shell.bottom': { kind: 'single'; scope: 'session'; owner: BottomOwnerProps }
+    'shell.bottom': { kind: 'single'; scope: 'session-maybe'; owner: BottomOwnerProps }
     /**
      * Frame-wide floating layer, above every column and outside their scroll
      * containers. Deliberately generic and unowned by any feature: a badge, a
@@ -112,7 +111,10 @@ export interface ConvOwnerProps {}
 export interface DetailsOwnerProps {}
 
 /** Bottom-row owner share: geometry and lifecycle belong to the frame. */
-export interface BottomOwnerProps {}
+export interface BottomOwnerProps {
+  /** Whether the row is currently visible. */
+  open: boolean
+}
 
 /** Required services (cordis fiber inject — the loader passes all module exports as an object plugin). */
 export const inject = ['slots', 'theme']
@@ -133,7 +135,7 @@ export function apply(ctx: ClientContext): void {
         'sidebar': { kind: 'single', scope: 'root' },
         'conversation': { kind: 'single', scope: 'session-maybe' },
         'details': { kind: 'single', scope: 'session' },
-        'shell.bottom': { kind: 'single', scope: 'session' },
+        'shell.bottom': { kind: 'single', scope: 'session-maybe' },
         'shell.overlay': { kind: 'list', scope: 'root' },
       },
       // Exclusive store: the factory itself — the framework instantiates per

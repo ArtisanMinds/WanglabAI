@@ -1,7 +1,8 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import type { SkillEntry, ToolEntry } from '@deepseek-ai/dsh-api-remotes/client'
 import {
-  IconChevronDownOutline14, IconSkillOutline16, Menu,
+  IconApiOutline14, IconCheckOutline16, IconChevronDownOutline14,
+  IconCloseOutline16, IconSkillOutline16, Menu,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
@@ -23,6 +24,11 @@ interface CapabilityState {
   skills: readonly SkillEntry[]
   tools: readonly ToolEntry[]
   error: string | null
+}
+
+interface CapabilitySelection {
+  skills?: readonly string[]
+  tools?: readonly string[]
 }
 
 const INITIAL: CapabilityState = { status: 'idle', skills: [], tools: [], error: null }
@@ -70,20 +76,28 @@ export function SkillControl({
     )
   }
 
-  const applyDomain = async (domain: 'skill' | 'tool', names: readonly string[]): Promise<void> => {
+  const applySelection = async ({ skills, tools }: CapabilitySelection): Promise<void> => {
     if (busy) return
     const generation = lifecycle.current.generation
     setBusy(true)
     try {
-      const selected = new Set(domain === 'skill' ? await selectSkills(names) : await selectTools(names))
+      const [selectedSkills, selectedTools] = await Promise.all([
+        skills === undefined ? undefined : selectSkills(skills),
+        tools === undefined ? undefined : selectTools(tools),
+      ])
       if (lifecycle.current.generation !== generation) return
+      const skillNames = selectedSkills === undefined ? undefined : new Set(selectedSkills)
+      const toolNames = selectedTools === undefined ? undefined : new Set(selectedTools)
       setState(current => ({
         ...current,
         status: 'ready',
         error: null,
-        [domain === 'skill' ? 'skills' : 'tools']:
-          current[domain === 'skill' ? 'skills' : 'tools']
-            .map(item => ({ ...item, enabled: selected.has(item.name) })),
+        skills: skillNames === undefined
+          ? current.skills
+          : current.skills.map(item => ({ ...item, enabled: skillNames.has(item.name) })),
+        tools: toolNames === undefined
+          ? current.tools
+          : current.tools.map(item => ({ ...item, enabled: toolNames.has(item.name) })),
       }))
     } catch (reason) {
       if (lifecycle.current.generation !== generation) return
@@ -104,8 +118,12 @@ export function SkillControl({
     ...enabledTools.map(item => `tool:${item.name}`),
   ]
   const total = state.skills.length + state.tools.length
+  const enabled = enabledSkills.length + enabledTools.length
   const item = (domain: 'skill' | 'tool', value: SkillEntry | ToolEntry): MenuEntry => ({
     id: `${domain}:${value.name}`,
+    icon: domain === 'skill'
+      ? <IconSkillOutline16 size={14} />
+      : <IconApiOutline14 size={14} />,
     label: (
       <span className={css.item}>
         <span className={css.itemName}>{value.name}</span>
@@ -130,13 +148,36 @@ export function SkillControl({
             : [{ type: 'label' as const, id: '__tools__', text: t('capabilities.tools') },
               ...state.tools.map(value => item('tool', value))]),
         ]
+  const footer: MenuEntry[] = total === 0 ? [] : [
+    {
+      id: '__enable_all__',
+      label: t('capabilities.enableAll'),
+      icon: <IconCheckOutline16 size={14} />,
+      disabled: busy || enabled === total,
+    },
+    {
+      id: '__disable_all__',
+      label: t('capabilities.disableAll'),
+      icon: <IconCloseOutline16 size={14} />,
+      disabled: busy || enabled === 0,
+    },
+  ]
   return (
     <Menu
       open={open}
       onClose={() => { setOpen(false) }}
       items={entries}
+      footer={footer}
       selectedIds={selectedIds}
       onSelect={(id) => {
+        if (id === '__enable_all__' || id === '__disable_all__') {
+          const enable = id === '__enable_all__'
+          void applySelection({
+            skills: enable ? state.skills.map(item => item.name) : [],
+            tools: enable ? state.tools.map(item => item.name) : [],
+          })
+          return
+        }
         const separator = id.indexOf(':')
         if (separator < 1) return
         const domain = id.slice(0, separator)
@@ -146,7 +187,8 @@ export function SkillControl({
         const names = new Set(catalog.filter(value => value.enabled).map(value => value.name))
         if (names.has(name)) names.delete(name)
         else names.add(name)
-        void applyDomain(domain, catalog.filter(value => names.has(value.name)).map(value => value.name))
+        const selected = catalog.filter(value => names.has(value.name)).map(value => value.name)
+        void applySelection(domain === 'skill' ? { skills: selected } : { tools: selected })
       }}
       side="top"
       align="start"

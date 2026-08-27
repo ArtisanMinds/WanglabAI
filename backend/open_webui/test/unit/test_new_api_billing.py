@@ -5,12 +5,11 @@ import pytest
 
 from open_webui.utils.new_api_billing import (
     NewAPIBillingResolver,
-    _NewAPIRateLimited,
     log_matches_request_id,
     mark_new_api_billing_pending,
     new_api_endpoint_identity,
-    new_api_log_usage,
     new_api_log_url,
+    new_api_log_usage,
     normalize_new_api_base_url,
     resolve_new_api_usage,
     select_new_api_log,
@@ -20,7 +19,9 @@ from open_webui.utils.credit.usage import CreditDeduct
 
 
 def test_base_url_removes_only_terminal_v1_segment():
-    assert normalize_new_api_base_url("http://new-api:3000/v1/") == "http://new-api:3000"
+    assert (
+        normalize_new_api_base_url("http://new-api:3000/v1/") == "http://new-api:3000"
+    )
     assert (
         normalize_new_api_base_url("https://gateway.example/openai/v1")
         == "https://gateway.example/openai"
@@ -34,7 +35,7 @@ def test_endpoint_identity_drops_url_credentials_before_persisting():
     )
 
 
-def test_log_url_does_not_append_after_a_provider_query():
+def test_token_log_url_uses_official_endpoint_and_drops_provider_query():
     assert (
         new_api_log_url("https://gateway.example/openai/v1/?tenant=candidate")
         == "https://gateway.example/openai/api/log/token"
@@ -47,9 +48,7 @@ def test_request_id_matching_is_structured_and_exact():
     assert not log_matches_request_id(
         {"other": '{"message":"request_id=req-7"}'}, "req-7"
     )
-    assert log_matches_request_id(
-        {"other": '{"upstream_request_id":"req-7"}'}, "req-7"
-    )
+    assert log_matches_request_id({"other": '{"upstream_request_id":"req-7"}'}, "req-7")
 
 
 def test_select_prefers_consume_log_and_preserves_raw_quota():
@@ -85,27 +84,45 @@ def test_select_prefers_consume_log_and_preserves_raw_quota():
     assert "total_tokens" not in usage
 
 
-def test_pending_marker_does_not_invent_or_discard_provider_cost():
+def test_select_rejects_non_consume_log_even_with_exact_id_and_quota():
+    assert (
+        select_new_api_log(
+            {
+                "data": [
+                    {
+                        "type": 5,
+                        "request_id": "req-not-consume",
+                        "quota": 500000,
+                    }
+                ]
+            },
+            "req-not-consume",
+        )
+        is None
+    )
+
+
+def test_pending_marker_discards_unverified_provider_cost():
     pending = mark_new_api_billing_pending(
         {"prompt_tokens": 4, "completion_tokens": 2, "total_cost": "0.25"},
         "req-7",
     )
     assert pending["new_api_billing_pending"] is True
     assert pending["new_api_request_id"] == "req-7"
-    assert pending["total_cost"] == "0.25"
+    assert "total_cost" not in pending
 
 
 def test_new_api_log_usage_accepts_camel_case_and_nested_other_fields():
     usage = new_api_log_usage(
         {
             "request_id": "req-gemini",
+            "quota": "1250",
             "other": {
                 "promptTokenCount": 50,
                 "candidatesTokenCount": 10,
                 "cachedContentTokenCount": 30,
                 "thoughtsTokenCount": 5,
                 "token_count": 65,
-                "quota": "1250",
             },
         }
     )
@@ -180,6 +197,7 @@ def test_new_api_log_usage_reads_nested_gemini_usage_metadata():
     usage = new_api_log_usage(
         {
             "request_id": "req-gemini-nested",
+            "quota": 900,
             "other": {
                 "usageMetadata": {
                     "promptTokenCount": 40,
@@ -187,7 +205,6 @@ def test_new_api_log_usage_reads_nested_gemini_usage_metadata():
                     "candidatesTokenCount": 9,
                     "thoughtsTokenCount": 4,
                     "totalTokenCount": 53,
-                    "quota": 900,
                 }
             },
         }
@@ -237,18 +254,16 @@ def test_pending_new_api_does_not_create_zero_credit_log(monkeypatch):
     def fail_if_called(*_args, **_kwargs):
         raise AssertionError("pending usage must not write a zero credit log")
 
-    monkeypatch.setattr("open_webui.utils.credit.usage.Credits.add_credit_by_user_id_once", fail_if_called)
+    monkeypatch.setattr(
+        "open_webui.utils.credit.usage.Credits.add_credit_by_user_id_once",
+        fail_if_called,
+    )
     assert credit_deduct.__exit__(None, None, None) is None
 
 
 def test_authoritative_new_api_without_cost_never_falls_back_to_local_price():
     credit_deduct = object.__new__(CreditDeduct)
     credit_deduct.is_error = False
-    credit_deduct.empty_no_cost = False
-    credit_deduct.is_official_usage = True
-    credit_deduct._request_unit_price = 10
-    credit_deduct._prompt_unit_price = 10
-    credit_deduct._completion_unit_price = 10
     credit_deduct.usage = CompletionUsage.model_validate(
         {
             "prompt_tokens": 4,
@@ -256,30 +271,6 @@ def test_authoritative_new_api_without_cost_never_falls_back_to_local_price():
             "new_api_request_id": "req-no-cost",
             "new_api_billing_source": "new_api",
         }
-    )
-
-    assert credit_deduct.total_price == 0
-
-
-def test_authoritative_new_api_without_cost_ignores_minimum_charge(monkeypatch):
-    credit_deduct = object.__new__(CreditDeduct)
-    credit_deduct.is_error = False
-    credit_deduct.empty_no_cost = False
-    credit_deduct.is_official_usage = True
-    credit_deduct._request_unit_price = 10
-    credit_deduct._prompt_unit_price = 10
-    credit_deduct._completion_unit_price = 10
-    credit_deduct.usage = CompletionUsage.model_validate(
-        {
-            "prompt_tokens": 4,
-            "completion_tokens": 2,
-            "new_api_request_id": "req-no-cost-minimum",
-            "new_api_billing_source": "new_api",
-        }
-    )
-    monkeypatch.setattr(
-        "open_webui.utils.credit.usage.USAGE_CALCULATE_MINIMUM_COST.value",
-        "0.25",
     )
 
     assert credit_deduct.total_price == 0
@@ -294,12 +285,33 @@ def test_non_finite_new_api_quota_is_not_billed():
     assert "total_cost" not in usage
 
 
+def test_nested_or_provider_cost_is_never_billing_authority():
+    usage = new_api_log_usage(
+        {
+            "request_id": "req-untrusted-cost",
+            "other": {
+                "quota": 500000,
+                "cost": 4,
+                "total_cost": 5,
+                "total_price": 6,
+            },
+        }
+    )
+
+    assert "new_api_quota" not in usage
+    assert "cost" not in usage
+    assert "total_cost" not in usage
+    assert "total_price" not in usage
+
+
 @pytest.mark.asyncio
 async def test_resolve_marks_missing_log_pending_without_local_estimate(monkeypatch):
     async def missing(**_kwargs):
         return None
 
-    monkeypatch.setattr("open_webui.utils.new_api_billing.lookup_new_api_billing", missing)
+    monkeypatch.setattr(
+        "open_webui.utils.new_api_billing.lookup_new_api_billing", missing
+    )
     usage, record = await resolve_new_api_usage(
         {"prompt_tokens": 4, "completion_tokens": 2, "total_cost": "0.25"},
         base_url="http://new-api:3000/v1",
@@ -308,18 +320,56 @@ async def test_resolve_marks_missing_log_pending_without_local_estimate(monkeypa
     )
     assert record is None
     assert usage["new_api_billing_pending"] is True
-    assert usage["total_cost"] == "0.25"
+    assert "total_cost" not in usage
 
 
 @pytest.mark.asyncio
-async def test_resolver_polls_and_coalesces_concurrent_lookups():
+async def test_resolve_keeps_consume_log_without_top_level_quota_pending(monkeypatch):
+    async def missing_quota(**_kwargs):
+        from open_webui.utils.new_api_billing import NewAPIBillingRecord
+
+        return NewAPIBillingRecord.from_log(
+            "req-no-quota",
+            {
+                "type": 2,
+                "request_id": "req-no-quota",
+                "prompt_tokens": 4,
+                "completion_tokens": 2,
+                "other": {"total_cost": 999, "quota": 500000},
+            },
+        )
+
+    monkeypatch.setattr(
+        "open_webui.utils.new_api_billing.lookup_new_api_billing", missing_quota
+    )
+    usage, record = await resolve_new_api_usage(
+        {
+            "prompt_tokens": 1,
+            "completion_tokens": 1,
+            "new_api_quota": 500000,
+            "total_price": 123,
+        },
+        base_url="http://new-api:3000/v1",
+        api_key="sk-candidate",
+        request_id="req-no-quota",
+    )
+
+    assert record is not None
+    assert usage["new_api_billing_pending"] is True
+    assert usage["new_api_request_id"] == "req-no-quota"
+    assert usage["prompt_tokens"] == 4
+    assert "new_api_quota" not in usage
+    assert "total_cost" not in usage
+    assert "total_price" not in usage
+
+
+@pytest.mark.asyncio
+async def test_resolver_coalesces_concurrent_exact_lookups():
     calls = []
 
     async def fetcher(**kwargs):
         calls.append(kwargs)
         await asyncio.sleep(0)
-        if len(calls) == 1:
-            return {"success": True, "data": []}
         return {
             "success": True,
             "data": [
@@ -334,7 +384,6 @@ async def test_resolver_polls_and_coalesces_concurrent_lookups():
         }
 
     resolver = NewAPIBillingResolver(
-        poll_delays=(0, 0),
         cache_ttl_seconds=60,
         fetcher=fetcher,
     )
@@ -350,9 +399,9 @@ async def test_resolver_polls_and_coalesces_concurrent_lookups():
             request_id="req-7",
         ),
     )
-    assert first is second
+    assert first == second
     assert first.cost["new_api_quota"] == 42
-    assert len(calls) == 2
+    assert len(calls) == 1
 
     # A completed record is cached, so a duplicate relay finalizer does not
     # issue another HTTP request.
@@ -361,9 +410,10 @@ async def test_resolver_polls_and_coalesces_concurrent_lookups():
         api_key="sk-candidate",
         request_id="req-7",
     )
-    assert cached is first
-    assert len(calls) == 2
+    assert cached == first
+    assert len(calls) == 1
     assert calls[0]["url"] == "http://new-api:3000/api/log/token"
+    assert "key=" not in calls[0]["url"]
 
 
 @pytest.mark.asyncio
@@ -382,7 +432,7 @@ async def test_cancelled_waiter_does_not_cancel_shared_lookup():
             "data": [{"type": 2, "request_id": "req-cancel", "quota": 7}],
         }
 
-    resolver = NewAPIBillingResolver(poll_delays=(0,), fetcher=fetcher)
+    resolver = NewAPIBillingResolver(fetcher=fetcher)
     first = asyncio.create_task(
         resolver.lookup(
             base_url="http://new-api:3000/v1",
@@ -414,7 +464,7 @@ async def test_missing_log_returns_none_without_synthesizing_billing():
     async def fetcher(**_kwargs):
         return {"success": True, "data": [{"request_id": "other", "quota": 1}]}
 
-    resolver = NewAPIBillingResolver(poll_delays=(0, 0), fetcher=fetcher)
+    resolver = NewAPIBillingResolver(fetcher=fetcher)
     result = await resolver.lookup(
         base_url="http://new-api:3000/v1",
         api_key="sk-candidate",
@@ -424,7 +474,7 @@ async def test_missing_log_returns_none_without_synthesizing_billing():
 
 
 @pytest.mark.asyncio
-async def test_batch_lookup_fetches_one_page_for_many_receipts():
+async def test_batch_lookup_matches_all_receipts_from_one_official_snapshot():
     calls = []
 
     async def fetcher(**kwargs):
@@ -437,7 +487,7 @@ async def test_batch_lookup_fetches_one_page_for_many_receipts():
             ],
         }
 
-    resolver = NewAPIBillingResolver(fetcher=fetcher, poll_delays=(0,))
+    resolver = NewAPIBillingResolver(fetcher=fetcher)
     records = await resolver.lookup_many(
         base_url="http://new-api:3000/v1",
         api_key="sk-candidate",
@@ -448,18 +498,19 @@ async def test_batch_lookup_fetches_one_page_for_many_receipts():
     assert records["req-a"].cost["new_api_quota"] == 10
     assert records["req-b"].cost["new_api_quota"] == 20
     assert len(calls) == 1
+    assert calls[0]["url"] == "http://new-api:3000/api/log/token"
 
 
 @pytest.mark.asyncio
-async def test_resolver_honors_endpoint_rate_limit_cooldown():
+async def test_missing_receipts_are_not_hidden_by_a_shared_snapshot():
     calls = 0
 
     async def fetcher(**_kwargs):
         nonlocal calls
         calls += 1
-        raise _NewAPIRateLimited(60)
+        return {"success": True, "data": None}
 
-    resolver = NewAPIBillingResolver(fetcher=fetcher, poll_delays=(0, 0))
+    resolver = NewAPIBillingResolver(fetcher=fetcher)
     first = await resolver.lookup(
         base_url="http://new-api:3000/v1",
         api_key="sk-candidate",
@@ -473,4 +524,4 @@ async def test_resolver_honors_endpoint_rate_limit_cooldown():
 
     assert first is None
     assert second is None
-    assert calls == 1
+    assert calls == 2

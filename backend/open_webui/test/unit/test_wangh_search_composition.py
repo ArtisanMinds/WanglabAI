@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import yaml
@@ -31,6 +32,7 @@ def test_wangh_search_uses_one_neutral_provider_without_hosted_llm_routing():
     rows = {row.get("id"): row for row in _runtime_rows()}
 
     assert rows["web"]["config"]["searchProvider"] == "wanglab-mcp"
+    assert rows["web"]["config"]["fetchProvider"] == "http"
     # Search is enabled through the provider-neutral DSH plugin. The hosted
     # DeepSeek implementation must not register as a second provider.
     assert rows["web-search-deepseek"]["disabled"] is True
@@ -38,3 +40,26 @@ def test_wangh_search_uses_one_neutral_provider_without_hosted_llm_routing():
         "/opt/wangh/wanglab-search-provider.mjs"
     )
     assert rows["wanglab-web-search-mcp"]["config"]["timeoutMs"] == 25_000
+    assert rows["tool-web"]["config"] == {
+        "fetch": True,
+        "fetchTimeoutMs": 60_000,
+        "searchMaxQueries": 4,
+        "searchTimeoutMs": 60_000,
+    }
+
+
+def test_wangh_fetch_uses_the_official_http_provider():
+    rows = {row.get("id"): row for row in _runtime_rows()}
+    root = Path(__file__).resolve().parents[4]
+    cli_manifest = json.loads(
+        (root / "wangh/dsh/apps/cli/package.json").read_text(encoding="utf-8")
+    )
+
+    assert rows["web-fetch-http"]["name"] == "@deepseek-ai/dsh-web-fetch-http"
+    assert cli_manifest["dependencies"]["@deepseek-ai/dsh-web-fetch-http"] == "workspace:^"
+
+
+def test_wangh_keeps_the_native_chat_work_and_custom_mode_surface_enabled():
+    rows = {row.get("id"): row for row in _runtime_rows()}
+
+    assert "ui-agent-preset" not in rows

@@ -163,6 +163,16 @@ function waitForRetry(delayMs, signal) {
 	});
 }
 
+function httpRetryDelayMs(response, attempt, baseDelayMs) {
+	const value = response.headers.get('retry-after');
+	if (value !== null) {
+		if (/^\d+$/u.test(value)) return Number(value) * 1000;
+		const at = Date.parse(value);
+		if (!Number.isNaN(at)) return Math.max(0, at - Date.now());
+	}
+	return baseDelayMs * (2 ** (attempt - 1));
+}
+
 export class WanglabMcpSearchProvider {
 	id = WANGLAB_MCP_SEARCH_PROVIDER_ID;
 
@@ -195,6 +205,7 @@ export class WanglabMcpSearchProvider {
 		try {
 			let response;
 			for (let attempt = 1; attempt <= this.options.maxAttempts; attempt += 1) {
+				let retryDelayMs;
 				try {
 					response = await fetch(this.options.endpoint, {
 						method: 'POST',
@@ -221,16 +232,23 @@ export class WanglabMcpSearchProvider {
 						}),
 						signal: d.signal
 					});
-					break;
 				} catch (error) {
 					if (d.signal.aborted || attempt === this.options.maxAttempts) {
 						throw searchFailure(error, d.signal, this.options.timeoutMs, 'request');
 					}
-					try {
-						await waitForRetry(this.options.retryBaseDelayMs * (2 ** (attempt - 1)), d.signal);
-					} catch (waitError) {
-						throw searchFailure(waitError, d.signal, this.options.timeoutMs, 'request');
-					}
+					retryDelayMs = this.options.retryBaseDelayMs * (2 ** (attempt - 1));
+				}
+				if (retryDelayMs === undefined) {
+					const transient = response.status === 429
+						|| (response.status >= 500 && response.status <= 599);
+					if (response.ok || !transient || attempt === this.options.maxAttempts) break;
+					retryDelayMs = httpRetryDelayMs(response, attempt, this.options.retryBaseDelayMs);
+					await response.body?.cancel();
+				}
+				try {
+					await waitForRetry(retryDelayMs, d.signal);
+				} catch (waitError) {
+					throw searchFailure(waitError, d.signal, this.options.timeoutMs, 'request');
 				}
 			}
 			if (response === undefined) {

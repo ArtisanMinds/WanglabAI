@@ -254,11 +254,13 @@
 	const isCurrentChatOperation = (generation: number) =>
 		!chatDestroyed && chatInstance === latestChatInstance && generation === chatLoadGeneration;
 
-	const invalidatePendingChatOperations = () => {
+	const invalidatePendingChatOperations = (preserveDshSurface = false) => {
 		submissionStartTail = null;
 		firstChatCreation = null;
-		dshBound = false;
-		dshDraftId = '';
+		if (!preserveDshSurface) {
+			dshBound = false;
+			dshDraftId = '';
+		}
 		activeResponseBatch = null;
 		processingMessageQueueGeneration = null;
 		latestChatListRefresh += 1;
@@ -338,6 +340,12 @@
 		adoptMaterializedDshChat();
 	};
 
+	const handleDshModelSelected = (modelId: string) => {
+		if (selectedModels.length === 1 && selectedModels[0] === modelId) return;
+		selectedModels = [modelId];
+	};
+	const handleHostNewChat = () => void initNewChat();
+
 	$: if (chatIdProp) {
 		navigateHandler();
 	}
@@ -345,8 +353,9 @@
 	const navigateHandler = async () => {
 		const targetChatId = chatIdProp.trim();
 		const loadGeneration = ++chatLoadGeneration;
-		invalidatePendingChatOperations();
-		loading = true;
+		const retainDshRuntime = dshActive && Boolean($chatId || dshDraftId);
+		invalidatePendingChatOperations(retainDshRuntime);
+		loading = !retainDshRuntime;
 
 		// Save current queue to sessionStorage before navigating away
 		if (messageQueue.length > 0 && $chatId) {
@@ -704,12 +713,11 @@
 	onMount(() => {
 		loading = true;
 		window.addEventListener('message', onMessageHandler);
+		window.addEventListener('wangh:new-chat', handleHostNewChat);
 		$socket?.on('events', chatEventHandler);
 
 		const pageSubscribe = page.subscribe(async (p) => {
-			// The destination Chat instance owns homepage initialization. An instance
-			// leaving /c/:id must not race it and create an orphan blank chat.
-			if (p.url.pathname === '/' && !chatIdProp) {
+			if (p.url.pathname === '/') {
 				await tick();
 				await initNewChat();
 
@@ -758,6 +766,7 @@
 				showControlsSubscribe();
 				selectedFolderSubscribe();
 				window.removeEventListener('message', onMessageHandler);
+				window.removeEventListener('wangh:new-chat', handleHostNewChat);
 				$socket?.off('events', chatEventHandler);
 			} catch (e) {
 				console.error(e);
@@ -835,8 +844,10 @@
 
 	const initNewChat = async () => {
 		const operationGeneration = ++chatLoadGeneration;
-		invalidatePendingChatOperations();
-		loading = true;
+		const retainDshRuntime = dshActive && Boolean($chatId || dshDraftId);
+		const retainedModels = retainDshRuntime ? selectedModels.filter(Boolean) : [];
+		invalidatePendingChatOperations(retainDshRuntime);
+		loading = !retainDshRuntime;
 		if (!setOwnedChatId('')) return;
 		chatTitle.set('');
 		const defaultModels = $config?.default_models ? $config?.default_models.split(',') : [];
@@ -869,7 +880,9 @@
 				}
 			}
 		} else {
-			if ($selectedFolder?.data?.model_ids) {
+			if (retainedModels.length > 0) {
+				selectedModels = retainedModels;
+			} else if ($selectedFolder?.data?.model_ids) {
 				// Set from folder model IDs
 				selectedModels = $selectedFolder?.data?.model_ids;
 			} else {
@@ -920,6 +933,10 @@
 					? crypto.randomUUID().replaceAll('-', '')
 					: `${Date.now()}${Math.random().toString(16).slice(2)}`;
 			dshDraftId = `draft-${random.slice(0, 32)}`;
+			dshBound = false;
+		} else {
+			dshDraftId = '';
+			dshBound = false;
 		}
 		if (!isCurrentChatOperation(operationGeneration)) return;
 
@@ -2321,6 +2338,7 @@
 										modelId={selectedModels[0] ?? ''}
 										locale={$i18n.language}
 										onPromptAccepted={handleDshPromptAccepted}
+										onModelSelected={handleDshModelSelected}
 									/>
 								{:else}
 									<div

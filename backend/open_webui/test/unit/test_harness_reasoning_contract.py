@@ -467,7 +467,7 @@ async def test_provider_title_event_stays_in_dsh_event_stream(monkeypatch):
 @pytest.mark.asyncio
 async def test_openwebui_title_task_deduplicates_only_while_active(monkeypatch):
     calls = []
-    chat_id = "chat-title-once"
+    chat_id = "draft-" + "a" * 32
     release = asyncio.Event()
 
     async def run_title_task(*args, **kwargs):

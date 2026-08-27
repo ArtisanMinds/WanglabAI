@@ -16,7 +16,7 @@ WangH 也不能把宿主路径直接暴露给浏览器。每个目录、文件�
 
 文件是会话级右侧详情面板的一种模式，可从页头工具菜单或产出文件操作进入。它读取注入文档且已由 Host 验证的绑定，不再重复请求绑定路由，然后通过 `host.listDirectory`、`host.createDirectory` 与 `host.readFile` 浏览目录、创建子目录，并预览有界的 Markdown、PDF、图像、代码与文本文件。Markdown 使用原生渲染器，不再只显示源代码。WangH 网关解析已锁定的会话范围，把全部路径限制在服务端派生的根目录内，并通过该用户的执行器执行文件系统操作。工具菜单只列出已经注册真实行为的界面。
 
-Terminal 是一个高度可拖动的独立 `shell.bottom` slot。打开时才延迟导入 xterm 并创建标签页 0；用户最多可以打开四个标签页，以稳定 slot `0..3` 标识。每个标签页在同一个用户执行器中取得独立且确定的 PTY lease，并连接一个 WebSocket。非活动标签页保持挂载和 PTY 状态，重新选中时再次适配尺寸。关闭标签页会卸载对应面板并发送幂等 lease delete；关闭 Dock 或切换会话会释放全部标签页。因此文件与 Terminal 可以同时显示，不会替换对话记录或彼此替换。
+Terminal 是一个高度可拖动的独立 `shell.bottom` slot。打开时才延迟导入 xterm 并创建标签页 0。用户执行器最多同时保留四个 PTY，每个 Workspace 内用稳定 slot `0..3` 标识。每个标签页取得一个独立且按 Workspace 约束的确定性 PTY lease，并连接一个 WebSocket。非活动标签页与折叠后的 Dock 都保持挂载，保留 PTY 状态和滚动记录。同一 Workspace 内切换会话会复用其标签页；切换 Workspace 会保留最近使用的 Workspace 标签页，达到四个 PTY 上限时淘汰最久未使用的 Workspace。关闭标签页或淘汰 Workspace 会卸载对应面板并发送幂等 lease delete。因此文件与 Terminal 可以同时显示，不会替换对话记录或彼此替换。
 
 中心区与详情区能够并排时，正常列布局算法继续生效。若它把已明确打开的详情栏让步为零宽，详情栏就改为有边界的右侧覆盖层。该规则同时适用于嵌入模式与独立窄屏，因此一次已接受的打开操作总会产生可见界面。
 
@@ -36,8 +36,8 @@ Terminal 是一个高度可拖动的独立 `shell.bottom` slot。打开时才延
 
 Prompt 前的控件回答“这个对话是否需要共享已有项目”，右侧面板回答“这个对话可以访问哪些文件”，底部 Dock 回答“该范围中运行着哪些 Shell”。新对话在首个 Prompt 被接受前仍不持久化；选择范围或打开任一工具最多只会物化草稿所需的服务端资源，不会创建 OpenWebUI Chat 或重复 DSH worker。
 
-浏览器只能选择自己拥有的项目 id 和有界的 Terminal slot，不能选择执行器、terminal id、lease 或无限制路径。网关继续负责所有权、路径、lease 与并发校验。文件预览有大小上限，目录列表有条目上限，关闭一个 Terminal 会释放对应 PTY，关闭 Dock 会释放四个可能的 slot，同时为活跃用户保留一个按需创建的执行器。
+浏览器只能选择自己拥有的项目 id 和有界的 Terminal slot，不能选择执行器、terminal id、lease 或无限制路径。网关继续负责所有权、路径、lease 与并发校验。文件预览有大小上限，目录列表有条目上限，关闭一个 Terminal 会释放对应 PTY，折叠 Dock 则保留 PTY，同时继续按需保留活跃用户的执行器。
 
 ## 测试
 
-客户端测试固定仅在 Prompt 前选择范围、默认无工作区、真实工具菜单、独立布局状态、Terminal 延迟加载、四个稳定标签页、高度拖动、socket 与 lease 清理、会话切换、路径约束、目录创建、Markdown 渲染、文件预览和窄屏覆盖几何。浏览器测试固定未操作的草稿不持久化、真实 `host.listDirectory` 与 `host.readFile` 请求、文件与 Terminal 同时显示、PTY cwd、标签页创建与清理，以及模型状态返回时 iframe 保持稳定。后端测试固定会话与项目所有权、Workspace 越界拒绝、经 Terminal 执行器执行的目录与文件 RPC、有界 slot 身份、跨 worker lease、大小限制及结构化失败。
+客户端测试固定仅在 Prompt 前选择范围、默认无工作区、真实工具菜单、独立布局状态、Terminal 延迟加载、四个稳定 PTY、Dock 折叠、同一 Workspace 内切换会话复用、Workspace LRU 淘汰、高度拖动、socket 与 lease 清理、路径约束、目录创建、Markdown 渲染、文件预览和窄屏覆盖几何。浏览器测试固定未操作的草稿不持久化、真实 `host.listDirectory` 与 `host.readFile` 请求、文件与 Terminal 同时显示、PTY cwd、标签页创建与清理，以及模型状态返回时 iframe 保持稳定。后端测试固定会话与项目所有权、Workspace 越界拒绝、经 Terminal 执行器执行的目录与文件 RPC、有界 slot 身份、跨 worker lease、大小限制及结构化失败。

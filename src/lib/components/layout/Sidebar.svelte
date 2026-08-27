@@ -7,7 +7,6 @@
 		user,
 		chats,
 		settings,
-		showSettings,
 		chatId,
 		tags,
 		folders as _folders,
@@ -28,7 +27,7 @@
 		activeChatIds,
 		registerFolderRefreshHandler
 	} from '$lib/stores';
-	import { onMount, getContext, tick, onDestroy } from 'svelte';
+	import { onMount, getContext, tick } from 'svelte';
 
 	const i18n = getContext('i18n');
 
@@ -63,8 +62,6 @@
 	import HotkeyHint from '../common/HotkeyHint.svelte';
 	import FolderOpen from '../icons/FolderOpen.svelte';
 
-	const BREAKPOINT = 768;
-
 	let scrollTop = 0;
 
 	let navElement;
@@ -85,7 +82,10 @@
 	let showFolders = false;
 
 	let folders = {};
-	let folderRegistry = {};
+	let folderRegistry: Record<
+		string,
+		{ setFolderItems?: () => unknown; upsertChat?: (chat: unknown) => unknown }
+	> = {};
 
 	let newFolderId = null;
 
@@ -98,9 +98,7 @@
 			return;
 		}
 
-		const folderList = await getFolders(localStorage.token).catch((error) => {
-			return [];
-		});
+		const folderList = await getFolders(localStorage.token).catch(() => []);
 		_folders.set(folderList.sort((a, b) => b.updated_at - a.updated_at));
 
 		folders = {};
@@ -283,38 +281,20 @@
 		}
 	};
 
-	let draggedOver = false;
-
 	const onDragOver = (e) => {
 		e.preventDefault();
-
-		// Check if a file is being draggedOver.
-		if (e.dataTransfer?.types?.includes('Files')) {
-			draggedOver = true;
-		} else {
-			draggedOver = false;
-		}
 	};
 
-	const onDragLeave = () => {
-		draggedOver = false;
-	};
-
-	const onDrop = async (e) => {
+	const onDrop = (e) => {
 		e.preventDefault();
-		console.log(e); // Log the drop event
 
-		// Perform file drop check and handle it accordingly
 		if (e.dataTransfer?.files) {
 			const inputFiles = Array.from(e.dataTransfer?.files);
 
 			if (inputFiles && inputFiles.length > 0) {
-				console.log(inputFiles); // Log the dropped files
-				inputFilesHandler(inputFiles); // Handle the dropped files
+				inputFilesHandler(inputFiles);
 			}
 		}
-
-		draggedOver = false; // Reset draggedOver status after drop
 	};
 
 	let touchstart;
@@ -354,8 +334,6 @@
 			shiftKey = false;
 		}
 	};
-
-	const onFocus = () => {};
 
 	const onBlur = () => {
 		shiftKey = false;
@@ -397,12 +375,10 @@
 	};
 
 	onMount(() => {
-		try {
-			const width = Number(localStorage.getItem('sidebarWidth'));
-			if (!Number.isNaN(width) && width >= MIN_WIDTH && width <= MAX_WIDTH) {
-				sidebarWidth.set(width);
-			}
-		} catch {}
+		const width = Number(localStorage.getItem('sidebarWidth'));
+		if (!Number.isNaN(width) && width >= MIN_WIDTH && width <= MAX_WIDTH) {
+			sidebarWidth.set(width);
+		}
 
 		document.documentElement.style.setProperty('--sidebar-width', `${$sidebarWidth}px`);
 		sidebarWidth.subscribe((w) => {
@@ -471,14 +447,12 @@
 		window.addEventListener('touchstart', onTouchStart);
 		window.addEventListener('touchend', onTouchEnd);
 
-		window.addEventListener('focus', onFocus);
 		window.addEventListener('blur', onBlur);
 
 		const dropZone = document.getElementById('sidebar');
 		if (dropZone) {
 			dropZone.addEventListener('dragover', onDragOver);
 			dropZone.addEventListener('drop', onDrop);
-			dropZone.addEventListener('dragleave', onDragLeave);
 		}
 
 		const socketInstance = $socket;
@@ -492,9 +466,7 @@
 				return folderRegistry[folderId]?.setFolderItems?.();
 			}
 
-			return Promise.all(
-				Object.values(folderRegistry).map((folder: any) => folder?.setFolderItems?.())
-			);
+			return Promise.all(Object.values(folderRegistry).map((folder) => folder?.setFolderItems?.()));
 		});
 
 		return () => {
@@ -506,13 +478,11 @@
 			window.removeEventListener('touchstart', onTouchStart);
 			window.removeEventListener('touchend', onTouchEnd);
 
-			window.removeEventListener('focus', onFocus);
 			window.removeEventListener('blur', onBlur);
 
 			if (dropZone) {
 				dropZone.removeEventListener('dragover', onDragOver);
 				dropZone.removeEventListener('drop', onDrop);
-				dropZone.removeEventListener('dragleave', onDragLeave);
 			}
 
 			socketInstance?.off('events', chatActiveEventHandler);
@@ -524,7 +494,7 @@
 	const chatActiveEventHandler = (event: {
 		chat_id: string;
 		message_id: string;
-		data: { type: string; data: any };
+		data: { type: string; data: { active: boolean } };
 	}) => {
 		if (event.data?.type === 'chat:active') {
 			const { active } = event.data.data;
@@ -540,9 +510,15 @@
 		}
 	};
 
-	const newChatHandler = async () => {
+	const newChatHandler = (event?: MouseEvent) => {
+		event?.preventDefault();
+		const onHome = window.location.pathname === '/';
+		if (onHome) {
+			window.dispatchEvent(new Event('wangh:new-chat'));
+		}
 		selectedChatId = null;
 		selectedFolder.set(null);
+		if (!onHome) void goto('/');
 
 		setTimeout(() => {
 			if ($mobile) {
@@ -607,7 +583,6 @@
 	type="button"
 	aria-label="New Chat"
 	on:click={() => {
-		goto('/');
 		newChatHandler();
 	}}
 ></button>
@@ -664,13 +639,7 @@
 							class=" cursor-pointer flex rounded-xl hover:bg-gray-100 dark:hover:bg-gray-850 transition group"
 							href="/"
 							draggable="false"
-							on:click={async (e) => {
-								e.stopImmediatePropagation();
-								e.preventDefault();
-
-								goto('/');
-								newChatHandler();
-							}}
+							on:click={newChatHandler}
 							aria-label={$i18n.t('New Chat')}
 						>
 							<div class=" self-center flex items-center justify-center size-9">
@@ -709,7 +678,9 @@
 							aria-label={$i18n.t('Projects')}
 							draggable="false"
 						>
-							<div class="self-center flex items-center justify-center size-9"><FolderOpen className="size-4.5" /></div>
+							<div class="self-center flex items-center justify-center size-9">
+								<FolderOpen className="size-4.5" />
+							</div>
 						</a>
 					</Tooltip>
 				</div>
@@ -928,7 +899,9 @@
 							aria-label={$i18n.t('Projects')}
 						>
 							<div class="self-center"><FolderOpen className="size-4.5" /></div>
-							<div class="flex self-center translate-y-[0.5px]"><div class="self-center text-sm font-primary">{$i18n.t('Projects')}</div></div>
+							<div class="flex self-center translate-y-[0.5px]">
+								<div class="self-center text-sm font-primary">{$i18n.t('Projects')}</div>
+							</div>
 						</a>
 					</div>
 
@@ -991,7 +964,7 @@
 						}}
 						onAddLabel={$i18n.t('New Folder')}
 						on:drop={async (e) => {
-							const { type, id, item } = e.detail;
+							const { type, id } = e.detail;
 
 							if (type === 'folder') {
 								if (folders[id].parent_id === null) {
@@ -1015,7 +988,7 @@
 							bind:folderRegistry
 							{folders}
 							{shiftKey}
-							onDelete={(folderId) => {
+							onDelete={() => {
 								selectedFolder.set(null);
 								initChatList();
 							}}
@@ -1038,7 +1011,7 @@
 					className="px-2 mt-0.5"
 					name={$i18n.t('Chats')}
 					chevron={false}
-					on:change={async (e) => {
+					on:change={() => {
 						selectedFolder.set(null);
 					}}
 					on:import={(e) => {
@@ -1048,9 +1021,7 @@
 						const { type, id, item } = e.detail;
 
 						if (type === 'chat') {
-							let chat = await getChatById(localStorage.token, id).catch((error) => {
-								return null;
-							});
+							let chat = await getChatById(localStorage.token, id).catch(() => null);
 							if (!chat && item) {
 								chat = await importChats(localStorage.token, [
 									{
@@ -1080,7 +1051,7 @@
 								}
 
 								if (chat.pinned) {
-									const res = await toggleChatPinnedStatusById(localStorage.token, chat.id);
+									await toggleChatPinnedStatusById(localStorage.token, chat.id);
 								}
 
 								initChatList();
@@ -1116,9 +1087,7 @@
 										const { type, id, item } = e.detail;
 
 										if (type === 'chat') {
-											let chat = await getChatById(localStorage.token, id).catch((error) => {
-												return null;
-											});
+											let chat = await getChatById(localStorage.token, id).catch(() => null);
 											if (!chat && item) {
 												chat = await importChats(localStorage.token, [
 													{
@@ -1149,10 +1118,7 @@
 												}
 
 												if (!chat.pinned) {
-													const res = await toggleChatPinnedStatusById(
-														localStorage.token,
-														chat.id
-													);
+													await toggleChatPinnedStatusById(localStorage.token, chat.id);
 												}
 
 												initChatList();
@@ -1253,7 +1219,7 @@
 
 								{#if $scrollPaginationEnabled && !allChatsLoaded}
 									<Loader
-										on:visible={(e) => {
+										on:visible={() => {
 											if (!chatListLoading) {
 												loadMoreChats();
 											}

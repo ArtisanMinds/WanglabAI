@@ -1,4 +1,4 @@
-import { lazy, Suspense, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import {
   IconCloseOutline16, IconPlusOutline16, IconTerminalOutline16, Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
@@ -12,46 +12,102 @@ const TerminalPanel = lazy(async () => {
 
 const TERMINAL_SLOTS = [0, 1, 2, 3] as const satisfies readonly TerminalSlot[]
 
+interface WorkspaceTerminals {
+  key: string
+  tabs: readonly TerminalSlot[]
+  active: TerminalSlot | null
+}
+
 /** Bottom-row terminal shell with four bounded PTY tabs in one user executor. */
 export function TerminalDock({
-  sessionId, createTerminal, connectTerminal, closeTerminal, closeDock, t,
+  open, sessionId, useSessions, useWorkspaceBinding,
+  createTerminal, connectTerminal, closeTerminal, closeDock, t,
 }: TerminalDockSlotProps) {
-  const [tabs, setTabs] = useState<readonly TerminalSlot[]>([0])
-  const tabsRef = useRef<readonly TerminalSlot[]>([0])
-  const [active, setActive] = useState<TerminalSlot>(0)
-  const nextSlot = TERMINAL_SLOTS.find(slot => !tabs.includes(slot))
+  const binding = useWorkspaceBinding(state => state)
+  const cwd = useSessions(state => sessionId === undefined ? undefined : state.byId[sessionId]?.cwd)
+  const workspaceKey = binding?.root ?? cwd ?? (sessionId === undefined ? null : `session:${sessionId}`)
+  const [workspaces, setWorkspaces] = useState<readonly WorkspaceTerminals[]>([])
+  const current = workspaces.find(workspace => workspace.key === workspaceKey)
+  const terminalCount = workspaces.reduce((count, workspace) => count + workspace.tabs.length, 0)
+  const nextSlot = terminalCount >= TERMINAL_SLOTS.length
+    ? undefined
+    : TERMINAL_SLOTS.find(slot => !current?.tabs.includes(slot))
+
+  useEffect(() => {
+    if (!open || workspaceKey === null) return
+    setWorkspaces(previous => {
+      const index = previous.findIndex(workspace => workspace.key === workspaceKey)
+      const existing = index < 0 ? undefined : previous[index]
+      const next: WorkspaceTerminals = existing === undefined
+        ? { key: workspaceKey, tabs: [0], active: 0 }
+        : {
+            ...existing,
+            ...(existing.tabs.length === 0 ? { tabs: [0], active: 0 } : {}),
+          }
+      if (index >= 0) {
+        return [...previous.slice(0, index), ...previous.slice(index + 1), next]
+      }
+      let used = previous.reduce((count, workspace) => count + workspace.tabs.length, 0)
+      let first = 0
+      while (used >= TERMINAL_SLOTS.length && first < previous.length) {
+        used -= previous[first]?.tabs.length ?? 0
+        first += 1
+      }
+      return [...previous.slice(first), next]
+    })
+  }, [open, workspaceKey])
+
   const addTab = (): void => {
-    const current = tabsRef.current
-    const slot = TERMINAL_SLOTS.find(candidate => !current.includes(candidate))
-    if (slot === undefined) return
-    const next = [...current, slot] as readonly TerminalSlot[]
-    tabsRef.current = next
-    setTabs(next)
-    setActive(slot)
+    if (workspaceKey === null) return
+    setWorkspaces(previous => {
+      if (previous.reduce((count, workspace) => count + workspace.tabs.length, 0)
+        >= TERMINAL_SLOTS.length) return previous
+      return previous.map(workspace => {
+        if (workspace.key !== workspaceKey) return workspace
+        const slot = TERMINAL_SLOTS.find(candidate => !workspace.tabs.includes(candidate))
+        return slot === undefined
+          ? workspace
+          : { ...workspace, tabs: [...workspace.tabs, slot], active: slot }
+      })
+    })
   }
 
   const closeTab = (slot: TerminalSlot): void => {
-    if (tabs.length === 1) {
-      closeDock()
-      return
-    }
-    const index = tabs.indexOf(slot)
-    const remaining = tabs.filter(candidate => candidate !== slot)
-    tabsRef.current = remaining
-    setTabs(remaining)
-    if (active === slot) {
-      // tabs.length > 1 guarantees that the indexed remaining neighbor exists.
-      setActive(remaining[Math.min(index, remaining.length - 1)] as TerminalSlot)
-    }
+    if (workspaceKey === null || current === undefined) return
+    const closingLast = current.tabs.length === 1
+    setWorkspaces(previous => previous.flatMap(workspace => {
+      if (workspace.key !== workspaceKey) return [workspace]
+      const index = workspace.tabs.indexOf(slot)
+      const tabs = workspace.tabs.filter(candidate => candidate !== slot)
+      if (tabs.length === 0) return []
+      const active = workspace.active === slot
+        ? tabs[Math.min(index, tabs.length - 1)] ?? null
+        : workspace.active
+      return [{ ...workspace, tabs, active }]
+    }))
+    if (closingLast) closeDock()
+  }
+
+  const selectTab = (slot: TerminalSlot): void => {
+    if (workspaceKey === null) return
+    setWorkspaces(previous => previous.map(workspace => workspace.key === workspaceKey
+      ? { ...workspace, active: slot }
+      : workspace))
   }
 
   return (
-    <section className={css.root} aria-label={t('terminal.title')} data-terminal-dock="">
+    <section
+      className={css.root}
+      aria-label={t('terminal.title')}
+      aria-hidden={!open}
+      data-terminal-dock=""
+    >
       <header className={css.header}>
         <div className={css.tabs} role="tablist" aria-label={t('terminal.title')}>
-          {tabs.map((slot) => {
-            const selected = slot === active
+          {current?.tabs.map((slot) => {
+            const selected = slot === current.active
             const tabLabel = t('terminal.tab', { n: slot + 1 })
+            const panelId = `terminal-panel-${encodeURIComponent(current.key)}-${String(slot)}`
             return (
               <div key={slot} className={css.tab} data-active={selected || undefined}>
                 <button
@@ -59,8 +115,8 @@ export function TerminalDock({
                   className={css.tabSelect}
                   role="tab"
                   aria-selected={selected}
-                  aria-controls={`terminal-panel-${String(sessionId)}-${String(slot)}`}
-                  onClick={() => { setActive(slot) }}
+                  aria-controls={panelId}
+                  onClick={() => { selectTab(slot) }}
                 >
                   <IconTerminalOutline16 className={css.icon} />
                   <span>{tabLabel}</span>
@@ -108,18 +164,21 @@ export function TerminalDock({
       </header>
       <div className={css.body}>
         <Suspense fallback={<div className={css.loading}>{t('terminal.connecting')}</div>}>
-          {tabs.map(slot => (
-            <TerminalPanel
-              key={`${String(sessionId)}:${String(slot)}`}
-              id={`terminal-panel-${String(sessionId)}-${String(slot)}`}
-              slot={slot}
-              active={slot === active}
-              createTerminal={createTerminal}
-              connectTerminal={connectTerminal}
-              closeTerminal={closeTerminal}
-              t={t}
-            />
-          ))}
+          {workspaces.flatMap(workspace => workspace.tabs.map(slot => {
+            const panelId = `terminal-panel-${encodeURIComponent(workspace.key)}-${String(slot)}`
+            return (
+              <TerminalPanel
+                key={`${workspace.key}:${String(slot)}`}
+                id={panelId}
+                slot={slot}
+                active={open && workspace.key === workspaceKey && slot === workspace.active}
+                createTerminal={createTerminal}
+                connectTerminal={connectTerminal}
+                closeTerminal={closeTerminal}
+                t={t}
+              />
+            )
+          }))}
         </Suspense>
       </div>
     </section>

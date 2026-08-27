@@ -84,9 +84,6 @@ class CreditLogModel(BaseModel):
 class CreditLogUsage(BaseModel):
     model_config = ConfigDict(from_attributes=True, extra="allow")
     total_price: Optional[Decimal] = None
-    prompt_unit_price: Optional[Decimal] = None
-    completion_unit_price: Optional[Decimal] = None
-    request_unit_price: Optional[Decimal] = None
     feature_price: Optional[Decimal] = None
     completion_tokens: Optional[int] = None
     prompt_tokens: Optional[int] = None

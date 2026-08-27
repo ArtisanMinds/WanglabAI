@@ -9,14 +9,75 @@
 import type { SessionId } from '@deepseek-ai/dsh-api-remotes/client'
 
 interface DshEmbedGlobals {
+  __DSH_BASE_PATH__?: unknown
   __DSH_STORAGE_NAMESPACE__?: unknown
   __DSH_SESSION_ID__?: unknown
   __DSH_WORKSPACE_ROOT__?: unknown
   __DSH_EMBEDDED__?: unknown
+  __WANGH_WORKSPACE__?: unknown
+}
+
+/** Host-to-frame resident runtime retarget message. */
+export const DSH_EMBEDDED_REBIND_MESSAGE = 'wangh:dsh:chat-rebind'
+/** Frame acknowledgement after accepting a resident runtime retarget. */
+export const DSH_EMBEDDED_REBOUND_MESSAGE = 'wangh:dsh:chat-rebound'
+
+/** Validated WangH chat target applied before a transport reconnect. */
+export interface DshEmbeddedTarget {
+  requestId: string
+  basePath: string
+  sessionId: SessionId
+  workspaceRoot: string
+  workspace: Record<string, unknown>
 }
 
 function globals(): DshEmbedGlobals {
   return globalThis as typeof globalThis & DshEmbedGlobals
+}
+
+function validBasePath(value: unknown): value is string {
+  return typeof value === 'string'
+    && value.startsWith('/')
+    && !value.startsWith('//')
+    && !value.includes('?')
+    && !value.includes('#')
+    && !value.split('/').some(part => part === '.' || part === '..')
+}
+
+/** Validate one same-origin host request to retarget the resident DSH runtime. */
+export function dshEmbeddedTargetMessage(
+  event: Pick<MessageEvent, 'origin' | 'source' | 'data'>,
+  parent: MessageEventSource,
+  origin: string,
+): DshEmbeddedTarget | null {
+  if (event.origin !== origin || event.source !== parent
+    || typeof event.data !== 'object' || event.data === null) return null
+  const data = event.data as Record<string, unknown>
+  const workspace = data.workspace
+  if (data.type !== DSH_EMBEDDED_REBIND_MESSAGE
+    || typeof data.requestId !== 'string' || !/^[A-Za-z0-9-]{1,128}$/.test(data.requestId)
+    || !validBasePath(data.basePath)
+    || typeof data.sessionId !== 'string' || !/^[A-Za-z0-9._:-]{1,256}$/.test(data.sessionId)
+    || typeof data.workspaceRoot !== 'string' || data.workspaceRoot.trim() === ''
+    || typeof workspace !== 'object' || workspace === null
+    || (workspace as Record<string, unknown>).sessionId !== data.sessionId
+    || (workspace as Record<string, unknown>).root !== data.workspaceRoot) return null
+  return {
+    requestId: data.requestId,
+    basePath: data.basePath,
+    sessionId: data.sessionId as SessionId,
+    workspaceRoot: data.workspaceRoot,
+    workspace: workspace as Record<string, unknown>,
+  }
+}
+
+/** Commit a validated target before reconnecting the chat-scoped transport. */
+export function setDshEmbeddedTarget(target: DshEmbeddedTarget): void {
+  const host = globals()
+  host.__DSH_BASE_PATH__ = target.basePath
+  host.__DSH_SESSION_ID__ = target.sessionId
+  host.__DSH_WORKSPACE_ROOT__ = target.workspaceRoot
+  host.__WANGH_WORKSPACE__ = target.workspace
 }
 
 /**

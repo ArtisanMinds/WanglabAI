@@ -21,13 +21,14 @@ interface Bench {
   api: FakeApiClient
   sinks: ConnectionSinks | undefined
   stopped: number
+  reconnected: number
 }
 
 async function mount(): Promise<Bench> {
   const ctx = new Context()
   await ctx.plugin(TypertRegistry)
   const api = new FakeApiClient()
-  const bench: Bench = { ctx, api, sinks: undefined, stopped: 0 }
+  const bench: Bench = { ctx, api, sinks: undefined, stopped: 0, reconnected: 0 }
   const handle: ConnectionHandle = {
     api,
     isLoopback: true,
@@ -40,7 +41,10 @@ async function mount(): Promise<Bench> {
     },
     start: (sinks) => {
       bench.sinks = sinks
-      return { stop: () => { bench.stopped += 1 } }
+      return {
+        stop: () => { bench.stopped += 1 },
+        reconnect: () => { bench.reconnected += 1 },
+      }
     },
   }
   ctx.reflect.provide('connection', handle)
@@ -143,6 +147,17 @@ describe('runtime client apply', () => {
 
     expect(rebuild).toHaveBeenCalledOnce()
     rebuild.mockRestore()
+  })
+
+  it('retargets the embedded session through the runtime-owned stream loop', async () => {
+    const bench = await mount()
+    const sessions = bench.ctx.get('sessions') as SessionRuntime
+    const rebind = vi.spyOn(sessions, 'rebindEmbeddedTarget')
+
+    bench.ctx.emit('runtime/rebind-embedded-target', 'workspace-session' as never, '/workspace/project')
+
+    expect(rebind).toHaveBeenCalledWith('workspace-session', '/workspace/project')
+    expect(bench.reconnected).toBe(1)
   })
 
   it('stops the stream loop when the plugin fiber unloads', async () => {
