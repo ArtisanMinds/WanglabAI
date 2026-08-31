@@ -128,6 +128,7 @@ export function ModelSelect(
   const rootRef = useRef<HTMLDivElement | null>(null)
   const triggerRef = useRef<HTMLButtonElement | null>(null)
   const itemRefs = useRef<(HTMLButtonElement | null)[]>([])
+  const mountedDirectoryRef = useRef<typeof directory | null>(null)
   const id = useId()
 
   const displayGroups = useMemo<readonly DisplayGroup[]>(() => {
@@ -198,13 +199,20 @@ export function ModelSelect(
     load(force)
   }
 
-  // Mount-time load resolves the trigger label; every open refreshes.
+  // Cold or stale directories need trigger metadata immediately. A warm
+  // projection can render at once and refresh on first open.
   useEffect(() => {
-    if (available) {
-      lastActionRef.current = 'load'
-      load()
-    }
-  }, [available, load])
+    if (!available || mountedDirectoryRef.current === directory) return
+    mountedDirectoryRef.current = directory
+    const snapshot = directory.getSnapshot()
+    const current = snapshot.current
+    const currentIsAdvertised = current !== null && snapshot.groups.some(group => (
+      group.id === current.provider && group.models.some(model => model.id === current.model)
+    ))
+    if (currentIsAdvertised) return
+    lastActionRef.current = 'load'
+    load()
+  }, [available, directory, load])
 
   useEffect(() => {
     if (!open) return

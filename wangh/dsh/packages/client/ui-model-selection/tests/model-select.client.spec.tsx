@@ -49,6 +49,62 @@ function state(overrides: Partial<ModelDirectoryState> = {}): ModelDirectoryStat
 afterEach(cleanup)
 
 describe('ModelSelect reasoning effort', () => {
+  it('defers a warm directory refresh until the model menu opens', () => {
+    const load = vi.fn()
+    render(<ModelSelect
+      locked={false}
+      available
+      directory={createSnapshotStore(state())}
+      load={load}
+      select={vi.fn().mockResolvedValue(true)}
+      t={t}
+    />)
+
+    expect(load).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: /选择模型|当前/ }))
+    expect(load).toHaveBeenCalledTimes(1)
+  })
+
+  it('loads a cold directory once on mount', () => {
+    const load = vi.fn()
+    const directory = createSnapshotStore(state({ current: null, groups: [], status: 'idle' }))
+    const view = render(<ModelSelect
+      locked={false}
+      available
+      directory={directory}
+      load={load}
+      select={vi.fn().mockResolvedValue(true)}
+      t={t}
+    />)
+
+    expect(load).toHaveBeenCalledTimes(1)
+    view.rerender(<ModelSelect
+      locked={false}
+      available
+      directory={directory}
+      load={vi.fn()}
+      select={vi.fn().mockResolvedValue(true)}
+      t={t}
+    />)
+    expect(load).toHaveBeenCalledTimes(1)
+  })
+
+  it('loads a stale warm directory whose current model is no longer advertised', () => {
+    const load = vi.fn()
+    render(<ModelSelect
+      locked={false}
+      available
+      directory={createSnapshotStore(state({
+        current: { provider: 'deepseek-official', model: 'removed-model' },
+      }))}
+      load={load}
+      select={vi.fn().mockResolvedValue(true)}
+      t={t}
+    />)
+
+    expect(load).toHaveBeenCalledTimes(1)
+  })
+
   it('renders adapter metadata and submits the effort as part of the session selection', async () => {
     const directory = createSnapshotStore<ModelDirectoryState>(state())
     const select = vi.fn(async (selection: ModelSelection) => {

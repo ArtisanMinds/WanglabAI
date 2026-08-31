@@ -509,7 +509,10 @@ describe('WangH candidate product surface', () => {
 		signInThroughBrowser();
 		candidateChats().then((before) => {
 			const beforeIds = new Set(before.map((chat) => chat.id));
+			const uploadFolder = `upload-${Date.now()}`;
 			cy.intercept('POST', '**/api/host.listDirectory').as('dshDirectory');
+			cy.intercept('POST', '**/api/host.createDirectory').as('dshCreateDirectory');
+			cy.intercept('POST', '**/_wangh/workspace/upload?*').as('dshWorkspaceUpload');
 			cy.intercept('POST', '**/_wangh/terminal').as('dshTerminalCreate');
 			cy.intercept('DELETE', '**/_wangh/terminal?slot=*&lease=*').as('dshTerminalClose');
 			visitAuthenticated('/', String(email));
@@ -543,6 +546,51 @@ describe('WangH candidate product surface', () => {
 					expect(panelRect.left, 'workspace panel left edge').to.be.at.least(frameRect.left);
 					expect(panelRect.right, 'workspace panel right edge').to.be.at.most(frameRect.right + 1);
 				});
+			dshBody()
+				.find('button[aria-label]')
+				.filter((_, element) =>
+					/^(New folder|新建文件夹)$/i.test(element.getAttribute('aria-label') ?? '')
+				)
+				.should('be.visible')
+				.click();
+			dshBody()
+				.find('input[placeholder]')
+				.filter((_, element) =>
+					/^(Folder name|文件夹名称)$/i.test(element.getAttribute('placeholder') ?? '')
+				)
+				.type(uploadFolder);
+			dshBody()
+				.find('button[aria-label]')
+				.filter((_, element) =>
+					/^(Create folder|创建文件夹)$/i.test(element.getAttribute('aria-label') ?? '')
+				)
+				.click();
+			cy.wait('@dshCreateDirectory', { timeout: 60000 }).then(({ response }) => {
+				expect(response?.statusCode).to.equal(200);
+				expect(response?.body?.result?.ok).to.equal(true);
+			});
+			dshBody()
+				.find('button[data-workspace-entry]')
+				.filter((_, element) => element.textContent?.includes(uploadFolder) === true)
+				.should('be.visible')
+				.click();
+			dshBody()
+				.find('input[type="file"][data-workspace-upload]')
+				.selectFile({
+					contents: Cypress.Buffer.from('workspace upload'),
+					fileName: 'notes.txt',
+					mimeType: 'text/plain'
+				}, { force: true });
+			cy.wait('@dshWorkspaceUpload', { timeout: 60000 }).then(({ request, response }) => {
+				expect(response?.statusCode).to.equal(200);
+				expect(new URL(request.url).searchParams.get('directory')).to.match(
+					new RegExp(`/${uploadFolder}$`)
+				);
+			});
+			dshBody()
+				.find('button[data-workspace-entry]')
+				.filter((_, element) => element.textContent?.includes('notes.txt') === true)
+				.should('be.visible');
 			waitForNewChats(beforeIds, 0);
 
 			dshBody()
@@ -696,7 +744,7 @@ describe('WangH candidate product surface', () => {
 
 	it('keeps web_search compatible across native provider protocols', () => {
 		signInThroughBrowser();
-		const models = ['ChatGPT 5.5', 'Claude haiku 4.5', 'Gemini 3.5 flash', 'Grok 4.5'];
+		const models = ['ChatGPT 5.5', 'Claude sonnet 5', 'Gemini 3.5 flash', 'Grok 4.5'];
 
 		models.forEach((model, index) => {
 			const sourcePrompt = '请调用 web_search 搜索今天马斯克的一条新闻，用中文简短回答并给出来源。';

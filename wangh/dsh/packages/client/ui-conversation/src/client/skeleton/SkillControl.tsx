@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { SkillEntry } from '@deepseek-ai/dsh-api-remotes/client'
 import {
   IconCheckOutline16, IconChevronDownOutline14,
@@ -25,6 +25,14 @@ interface CapabilityState {
 
 const INITIAL: CapabilityState = { status: 'idle', skills: [], error: null }
 
+type SkillMode = 'chat' | 'work' | 'custom'
+
+function skillMode(agentPreset: string | undefined): SkillMode | undefined {
+  if (agentPreset === 'minimal') return 'chat'
+  if (agentPreset === 'standard') return 'work'
+  return agentPreset === undefined ? undefined : 'custom'
+}
+
 export function SkillControl({
   sessionId, useSessions, listSkills, selectSkills, t,
 }: SkillControlProps) {
@@ -33,8 +41,13 @@ export function SkillControl({
   const [busy, setBusy] = useState(false)
   const [state, setState] = useState<CapabilityState>(INITIAL)
   const lifecycle = useRef({ generation: 0, abort: null as AbortController | null })
+  const mode = skillMode(agentPreset)
+  const modeLabel = mode === undefined ? undefined : t(`capabilities.mode.${mode}`)
+  const modeHint = mode === undefined
+    ? t('capabilities.hint')
+    : t(`capabilities.mode.${mode}.hint`)
 
-  useLayoutEffect(() => {
+  useEffect(() => {
     lifecycle.current.generation += 1
     setOpen(false)
     setBusy(false)
@@ -115,7 +128,12 @@ export function SkillControl({
       ? [{ id: '__error__', label: state.error ?? t('capabilities.error'), disabled: true }]
       : total === 0
         ? [{ id: '__empty__', label: t('capabilities.empty'), disabled: true }]
-        : state.skills.map(item)
+        : [
+          ...(mode === undefined
+            ? []
+            : [{ type: 'label' as const, id: '__mode__', text: t(`capabilities.mode.${mode}.summary`) }]),
+          ...state.skills.map(item),
+        ]
   const footer: MenuEntry[] = total === 0 ? [] : [
     {
       id: '__enable_all__',
@@ -155,10 +173,11 @@ export function SkillControl({
         <button
           type="button"
           className={css.trigger}
+          aria-label={t('capabilities.open')}
           aria-haspopup="menu"
           aria-expanded={open}
           aria-busy={busy || state.status === 'loading'}
-          title={state.error ?? t('capabilities.hint')}
+          title={state.error ?? modeHint}
           onClick={() => {
             const next = !open
             setOpen(next)
@@ -169,6 +188,7 @@ export function SkillControl({
           <span className={css.triggerLabel}>
             {t('capabilities.open')}
           </span>
+          {modeLabel !== undefined && <span className={css.modeLabel}>· {modeLabel}</span>}
           <IconChevronDownOutline14 className={css.chevron} />
         </button>
       )}

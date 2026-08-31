@@ -417,26 +417,28 @@ describe('details inject API', () => {
     const originalSessionId = Object.getOwnPropertyDescriptor(window, '__DSH_SESSION_ID__')
     const originalWorkspaceRoot = Object.getOwnPropertyDescriptor(window, '__DSH_WORKSPACE_ROOT__')
     const parent = { postMessage: vi.fn() }
-    const fetchMock = vi.fn(async (_input: URL | RequestInfo, init?: RequestInit) => ({
+    const fetchMock = vi.fn(async (input: URL | RequestInfo, init?: RequestInit) => ({
       ok: true,
-      json: async () => init?.method === 'POST'
-        ? {
-          lease: 'lease-a',
-          wsPath: '/terminal/ws?lease=lease-a',
-          closePath: '/terminal?lease=lease-a',
-        }
-        : init?.method === 'PUT'
+      json: async () => String(input).includes('/_wangh/workspace/upload?')
+        ? { path: '/workspace/project-2/reports/notes.txt' }
+        : init?.method === 'POST'
           ? {
-            projectId: 2,
-            root: '/workspace/project-2',
-            label: 'Delivery',
-            locked: false,
-            chatId: 'draft-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
-            sessionId: 'session-2',
-            chatPath: '/',
-            projects: [{ id: 2, name: 'Delivery' }],
+            lease: 'lease-a',
+            wsPath: '/terminal/ws?lease=lease-a',
+            closePath: '/terminal?lease=lease-a',
           }
-          : { projectId: null, root: '/workspace', locked: false, projects: [] },
+          : init?.method === 'PUT'
+            ? {
+              projectId: 2,
+              root: '/workspace/project-2',
+              label: 'Delivery',
+              locked: false,
+              chatId: 'draft-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+              sessionId: 'session-2',
+              chatPath: '/',
+              projects: [{ id: 2, name: 'Delivery' }],
+            }
+            : { projectId: null, root: '/workspace', locked: false, projects: [] },
     } as Response))
     Object.defineProperty(window, 'parent', { configurable: true, value: parent })
     Object.defineProperty(window, '__DSH_BASE_PATH__', {
@@ -473,6 +475,17 @@ describe('details inject API', () => {
         sessionId: 'session-2',
         workspaceRoot: '/workspace/project-2',
       }, window.location.origin)
+
+      const details = (b.entryOf('details').inject as unknown as () => DetailsInjected)()
+      const upload = new File(['notes'], 'notes.txt', { type: 'text/plain' })
+      await expect(details.uploadFile?.('/workspace/project-2/reports', upload)).resolves.toBeUndefined()
+      const uploadCall = fetchMock.mock.calls.find(([input]) =>
+        String(input).includes('/_wangh/workspace/upload?'))
+      expect(uploadCall?.[0]).toBe(
+        '/api/v1/wanglab/dsh/chats/draft-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/_wangh/workspace/upload?directory=%2Fworkspace%2Fproject-2%2Freports',
+      )
+      expect(uploadCall?.[1]).toMatchObject({ method: 'POST', credentials: 'same-origin' })
+      expect((uploadCall?.[1]?.body as FormData).get('file')).toBe(upload)
 
       b.workspaceUtilityApi(ROOT).openTerminal()
       expect(b.layoutFake.openTerminal).toHaveBeenCalledTimes(1)

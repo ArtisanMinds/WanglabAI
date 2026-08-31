@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent, FormEvent, KeyboardEvent as ReactKeyboardEvent } from 'react'
 import {
   IconChevronLeftOutline14,
@@ -536,6 +536,7 @@ export function WorkspaceFilePanel({
   const folderInputRef = useRef<HTMLInputElement>(null)
   const uploadInputRef = useRef<HTMLInputElement>(null)
   const entriesRef = useRef<HTMLUListElement>(null)
+  const uploadInputId = useId()
 
   // The panel instance is retained while the details surface switches from
   // one file to another. Keep the folder navigator anchored to the new file's
@@ -625,16 +626,18 @@ export function WorkspaceFilePanel({
     if (folderEditorOpen) folderInputRef.current?.focus()
   }, [folderEditorOpen])
 
+  const listedRoot = listing?.path === directory ? listing.home : undefined
+  const workspaceRoot = cwd ?? listedRoot
+  const directoryIsActive =
+    workspaceRoot !== undefined && inside(workspaceRoot, directory)
   const canCreateFolder =
     typeof workspaces.createDirectory === 'function' &&
-    cwd !== undefined &&
-    inside(cwd, directory) &&
+    directoryIsActive &&
     !directoryLoading &&
     !uploading
   const canUpload =
     uploadFile !== undefined &&
-    cwd !== undefined &&
-    inside(cwd, directory) &&
+    directoryIsActive &&
     !directoryLoading &&
     !folderCreating &&
     !uploading
@@ -718,7 +721,7 @@ export function WorkspaceFilePanel({
     [t],
   )
   const title = view === null ? (path === undefined ? directory : path) : view.path
-  const displayTitle = relativePath(cwd, title)
+  const displayTitle = relativePath(workspaceRoot, title)
   const rootMode = path === undefined
   const previewKind = isPdf
     ? 'pdf'
@@ -734,10 +737,13 @@ export function WorkspaceFilePanel({
     <aside className={css.browser} aria-label={t('file.explorer')}>
       {uploadFile !== undefined && (
         <input
+          id={uploadInputId}
           ref={uploadInputRef}
           className={css.hiddenInput}
           type="file"
           multiple
+          disabled={!canUpload}
+          data-workspace-upload=""
           onChange={(event) => { void uploadFiles(event) }}
         />
       )}
@@ -746,25 +752,39 @@ export function WorkspaceFilePanel({
           type="button"
           className={css.back}
           aria-label={t('file.parent')}
-          disabled={cwd === undefined || !inside(cwd, directory) || directory === cwd}
+          disabled={workspaceRoot === undefined || !directoryIsActive || directory === workspaceRoot}
           onClick={() => { openDirectory(parentPath(directory)) }}
         >
           <IconChevronLeftOutline14 />
         </button>
-        <div className={css.path} title={relativePath(cwd, directory)}>
-          {relativePath(cwd, directory)}
+        <div className={css.path} title={relativePath(workspaceRoot, directory)}>
+          {relativePath(workspaceRoot, directory)}
         </div>
         {uploadFile !== undefined && (
-          <Tooltip label={uploading ? t('file.uploading') : t('file.upload')} side="bottom" delayMs={400}>
-            <button
-              type="button"
+          <Tooltip
+            label={uploading ? t('file.uploading') : t('file.upload')}
+            side="bottom"
+            delayMs={400}
+            disabled={!canUpload}
+          >
+            <label
               className={css.iconButton}
               aria-label={uploading ? t('file.uploading') : t('file.upload')}
-              disabled={!canUpload}
-              onClick={() => { uploadInputRef.current?.click() }}
+              aria-disabled={!canUpload}
+              role="button"
+              tabIndex={canUpload ? 0 : -1}
+              htmlFor={canUpload ? uploadInputId : undefined}
+              onClick={(event) => {
+                if (!canUpload) event.preventDefault()
+              }}
+              onKeyDown={(event) => {
+                if (!canUpload || (event.key !== 'Enter' && event.key !== ' ')) return
+                event.preventDefault()
+                uploadInputRef.current?.click()
+              }}
             >
               <IconPaperclipOutline16 />
-            </button>
+            </label>
           </Tooltip>
         )}
         {workspaces.createDirectory !== undefined && (
@@ -828,7 +848,7 @@ export function WorkspaceFilePanel({
       {listing !== null && listing.crumbs.length > 0 && (
         <nav className={css.crumbs} aria-label={t('file.breadcrumbs')}>
           {listing.crumbs
-            .filter(crumb => inside(cwd, crumb.path))
+            .filter(crumb => inside(workspaceRoot, crumb.path))
             .map(crumb => (
               <button
                 type="button"
@@ -864,7 +884,7 @@ export function WorkspaceFilePanel({
                         : `${entry.name}, ${t('file.folders')}`
                     }
                     aria-keyshortcuts="ArrowDown ArrowUp Home End"
-                    title={relativePath(cwd, entry.path)}
+                    title={relativePath(workspaceRoot, entry.path)}
                     onKeyDown={(event) => {
                       handleEntryKeyDown(event, index, entriesRef.current)
                     }}

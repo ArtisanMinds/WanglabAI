@@ -507,8 +507,19 @@
   cursor: default;
 }
 
+.iconButton[aria-disabled='true'] {
+  opacity: .35;
+  cursor: default;
+}
+
 .hiddenInput {
-  display: none;
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 .uploadError {

@@ -1,7 +1,7 @@
 .trigger {
   display: flex;
   min-width: 0;
-  max-width: 126px;
+  max-width: 168px;
   height: 28px;
   align-items: center;
   gap: 4px;
@@ -25,6 +25,14 @@
 .triggerLabel {
   overflow: hidden;
   min-width: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.modeLabel {
+  overflow: hidden;
+  min-width: 0;
+  color: var(--dsw-alias-label-tertiary);
   text-overflow: ellipsis;
   white-space: nowrap;
 }

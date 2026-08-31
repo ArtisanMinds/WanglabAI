@@ -37,12 +37,16 @@ const NEXT_CATALOG: readonly SkillEntry[] = [
 
 afterEach(cleanup)
 
+const sessions = (preset: string) => (selector: (state: unknown) => unknown) => selector({
+  byId: { 'skill-session': { agentPreset: preset } },
+})
+
 function props(overrides: Record<string, unknown> = {}): ComponentProps<typeof SkillControl> {
   return {
     sessionId: 'skill-session',
     session: { blank: true },
     useSession: vi.fn(),
-    useSessions: vi.fn(),
+    useSessions: sessions('minimal'),
     useWorkspaces: vi.fn(),
     listSkills: vi.fn(() => Promise.resolve(CATALOG)),
     selectSkills: vi.fn((names: readonly string[]) => Promise.resolve(names)),
@@ -58,8 +62,10 @@ describe('SkillControl', () => {
     render(<SkillControl {...props({ listSkills, selectSkills })} />)
 
     expect(listSkills).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: 'Skill' }).textContent).toContain('Chat')
     fireEvent.click(screen.getByRole('button', { name: 'Skill' }))
     await screen.findByRole('menuitem', { name: /slides/i })
+    expect(screen.getByText('Chat · Extra Skills off by default')).toBeTruthy()
     expect(listSkills).toHaveBeenCalledOnce()
 
     await act(async () => {
@@ -130,9 +136,6 @@ describe('SkillControl', () => {
     const listSkills = vi.fn()
       .mockResolvedValueOnce(CATALOG)
       .mockResolvedValueOnce(NEXT_CATALOG)
-    const sessions = (preset: string) => (selector: (state: unknown) => unknown) => selector({
-      byId: { 'skill-session': { agentPreset: preset } },
-    })
     const view = render(<SkillControl {...props({
       listSkills,
       useSessions: sessions('minimal'),
@@ -145,10 +148,22 @@ describe('SkillControl', () => {
       listSkills,
       useSessions: sessions('standard'),
     })} />)
+    expect(screen.getByRole('button', { name: 'Skill' }).textContent).toContain('Work')
     fireEvent.click(screen.getByRole('button', { name: 'Skill' }))
     expect(await screen.findByRole('menuitem', { name: /slides/i })).toBeTruthy()
+    expect(screen.getByText('Work · Installed Skills on by default')).toBeTruthy()
     expect(screen.queryByText('pdf-reader')).toBeNull()
     expect(listSkills).toHaveBeenCalledTimes(2)
+  })
+
+  it('identifies a user-defined mode without exposing its implementation id', async () => {
+    render(<SkillControl {...props({ useSessions: sessions('research-private') })} />)
+
+    const trigger = screen.getByRole('button', { name: 'Skill' })
+    expect(trigger.textContent).toContain('Custom')
+    expect(trigger.textContent).not.toContain('research-private')
+    fireEvent.click(trigger)
+    expect(await screen.findByText('Custom · Saved Skill selection')).toBeTruthy()
   })
 
   it('discards a selection result from the previous session', async () => {

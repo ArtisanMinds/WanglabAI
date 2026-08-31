@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { DropdownMenu } from 'bits-ui';
 	import Fuse from 'fuse.js';
+	import VirtualList from '@sveltejs/svelte-virtual-list';
 
 	import { flyAndScale } from '$lib/utils/transitions';
 	import { getContext, tick } from 'svelte';
@@ -44,6 +45,7 @@
 	$: selectedModel = items.find((item) => item.value === value) ?? null;
 
 	let searchValue = '';
+	let searchInput: HTMLInputElement | null = null;
 
 	let selectedTag = '';
 
@@ -89,8 +91,10 @@
 			(tag) => String(tag.name).toLowerCase() === selectedTag.toLowerCase()
 		);
 
-	$: filteredItems = (searchValue ? fuse.search(searchValue).map(({ item }) => item) : visibleItems)
-		.filter(matchesTag);
+	$: filteredItems = (
+		searchValue ? fuse.search(searchValue).map(({ item }) => item) : visibleItems
+	).filter(matchesTag);
+	$: virtualItems = filteredItems.map((item, index) => ({ item, index }));
 
 	let lastFilterKey = '';
 	let resetGeneration = 0;
@@ -100,7 +104,8 @@
 		void resetView();
 	}
 
-	const getListViewport = () => listContainer;
+	const getListViewport = () =>
+		listContainer?.querySelector<HTMLElement>('svelte-virtual-list-viewport') ?? null;
 
 	const scrollSelectedModelIntoView = async () => {
 		await tick();
@@ -123,9 +128,6 @@
 				behavior: 'instant'
 			});
 		}
-
-		const item = viewport.querySelector(`[data-arrow-selected="true"]`);
-		item?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
 	};
 
 	const resetView = async () => {
@@ -148,23 +150,22 @@
 		await tick();
 		if (generation !== resetGeneration || !show) return;
 		getListViewport()?.scrollTo({ top: targetScrollTop, behavior: 'instant' });
-		await scrollSelectedModelIntoView();
 	};
 
 	const ITEM_HEIGHT = 42;
 	const LIST_HEIGHT = 256;
 
-	let listContainer;
+	const LIST_HEIGHT_CSS = `${LIST_HEIGHT}px`;
+	let listContainer: HTMLDivElement | null = null;
 </script>
 
 <DropdownMenu.Root
 	bind:open={show}
-	onOpenChange={async () => {
+	onOpenChange={(open) => {
+		if (!open) return;
 		searchValue = '';
-		window.setTimeout(() => document.getElementById('model-search-input')?.focus(), 0);
-
 		lastFilterKey = '';
-		void resetView();
+		void tick().then(() => searchInput?.focus());
 	}}
 	closeFocus={false}
 >
@@ -209,7 +210,8 @@
 					<Search className="size-4" strokeWidth="2.5" />
 
 					<input
-						id="model-search-input"
+						id="model-search-input-{id}"
+						bind:this={searchInput}
 						bind:value={searchValue}
 						class="w-full text-sm bg-transparent outline-hidden"
 						placeholder={searchPlaceholder}
@@ -253,7 +255,7 @@
 					>
 						<div
 							class="flex gap-1 w-fit text-center text-sm rounded-full bg-transparent px-1.5 whitespace-nowrap"
-							>
+						>
 							<button
 								class="min-w-fit outline-none px-1.5 py-0.5 {selectedTag === ''
 									? ''
@@ -273,8 +275,8 @@
 											? ''
 											: 'text-gray-300 dark:text-gray-600 hover:text-gray-700 dark:hover:text-white'} transition capitalize"
 										aria-pressed={selectedTag === tag}
-									on:click={() => {
-										selectedTag = tag;
+										on:click={() => {
+											selectedTag = tag;
 										}}
 									>
 										{tag.length > 16 ? `${tag.slice(0, 16)}...` : tag}
@@ -315,26 +317,33 @@
 					{/if}
 				{:else}
 					<div
-						class="max-h-64 overflow-y-auto scrollbar-hidden"
+						class="model-list"
 						role="listbox"
 						aria-label={$i18n.t('Available models')}
 						bind:this={listContainer}
 					>
-						{#each filteredItems as item, index (item.value)}
-							<ModelItem
-								{selectedModelIdx}
-								{item}
-								{index}
-								{value}
-								{pinModelHandler}
-								onClick={() => {
-									value = item.value;
-									selectedModelIdx = index;
+						<VirtualList
+							items={virtualItems}
+							height={LIST_HEIGHT_CSS}
+							itemHeight={ITEM_HEIGHT}
+							let:item={row}
+						>
+							{#key row.item.value}
+								<ModelItem
+									{selectedModelIdx}
+									item={row.item}
+									index={row.index}
+									{value}
+									{pinModelHandler}
+									onClick={() => {
+										value = row.item.value;
+										selectedModelIdx = row.index;
 
-									show = false;
-								}}
-							/>
-						{/each}
+										show = false;
+									}}
+								/>
+							{/key}
+						</VirtualList>
 					</div>
 				{/if}
 			</div>
@@ -348,11 +357,11 @@
 </DropdownMenu.Root>
 
 <style>
-	.scrollbar-hidden {
+	.model-list :global(svelte-virtual-list-viewport) {
 		scrollbar-width: none;
 	}
 
-	.scrollbar-hidden::-webkit-scrollbar {
+	.model-list :global(svelte-virtual-list-viewport::-webkit-scrollbar) {
 		display: none;
 	}
 </style>

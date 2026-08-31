@@ -459,20 +459,6 @@ export type CommandRowProps = PropsRuntime<'conversation.chat.commandview'>
  */
 export type ConvViewProps = PropsRuntime<'conversation.view'>
 
-/** Host-backed file operations injected into the native Workspace view. */
-export interface WorkspaceExplorerInjected {
-  workspaces: Pick<IWorkspaces, 'readFile' | 'listDirectory'>
-    & Partial<Pick<IWorkspaces, 'createDirectory'>>
-  /** Upload one browser file through the embedded Host into the current directory. */
-  uploadFile?: (directory: string, file: File) => Promise<void>
-}
-
-/** Full props of the session-scoped Workspace view entry. */
-export type WorkspaceExplorerSlotProps = ConvViewProps
-  & WorkspaceExplorerInjected
-  & PropsStore<ChatStore>
-  & PropsLocale<'conversation'>
-
 /** The shared chat store handle type declared by the Session header/body, details, and chat-view registrations. */
 export type ChatStore = ReturnType<typeof createChatStore>
 

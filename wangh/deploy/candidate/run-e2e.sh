@@ -159,6 +159,7 @@ with get_db_context() as db:
     settings["ui"] = ui
     wangh = dict(settings.get("wangh") or {})
     wangh["reasoning_efforts"] = {}
+    wangh["agent_modes"] = {"default": "minimal", "items": {}}
     settings["wangh"] = wangh
     user.settings = settings
     db.commit()
