@@ -634,6 +634,30 @@ describe('Chat and Work Skill defaults', () => {
   })
 })
 
+describe('Chat and Work native-tool defaults', () => {
+  it('restores the target preset tool catalog when a blank session changes mode', async () => {
+    const { api, ctx } = await harness(['standard', 'minimal'])
+    await installTools(ctx)
+    const sessionId = SessionId('tools-switch-defaults')
+    await api.sessions.create(request({ sessionId, agentPreset: 'standard' }))
+    const agent = ctx.agents.get(sessionId)
+    if (agent === undefined) throw new Error('missing tools-switch-defaults agent')
+    const scope = scopeAgent(ctx, agent)
+    await api.tools.select(request({ sessionId, tools: ['read'] }))
+
+    const switched = await api.agentPresets.select(request({ sessionId, agentPreset: 'minimal' }))
+
+    expect(switched.result.ok).toBe(true)
+    expect(agent.session.events.filter(event => event.type === 'tool/selection').at(-1))
+      .toMatchObject({ data: { tools: ['bash', 'read'] } })
+    expect((await api.tools.list(request({ sessionId }))).result).toMatchObject({
+      ok: true,
+      value: { tools: [{ name: 'bash', enabled: true }, { name: 'read', enabled: true }] },
+    })
+    await scope.dispose()
+  })
+})
+
 describe('authoring over the wire', () => {
   it('reads a composition with its trust', async () => {
     const { api } = await harness(['standard'])

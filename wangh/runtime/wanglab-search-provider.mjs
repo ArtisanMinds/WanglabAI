@@ -7,7 +7,7 @@ export const inject = ['web'];
 
 export const WANGLAB_MCP_SEARCH_PROVIDER_ID = 'wanglab-mcp';
 export const WANGLAB_MCP_SEARCH_ENDPOINT = 'https://mcp.exa.ai/mcp';
-export const WANGLAB_MCP_SEARCH_TIMEOUT_MS = 25000;
+export const WANGLAB_MCP_SEARCH_TIMEOUT_MS = 55000;
 
 const DEFAULT_NUM_RESULTS = 8;
 const DEFAULT_CONTEXT_CHARACTERS = 10000;

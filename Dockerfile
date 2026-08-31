@@ -62,7 +62,7 @@ RUN test -n "$(find /opt/dsh-runtime/node_modules/.pnpm \
 FROM python:3.12-slim-bookworm AS dsh-worker
 
 ARG BUILD_HASH=dev-build
-ARG BUILD_VERSION=0.6.0-rc.16
+ARG BUILD_VERSION=0.6.0-rc.17
 USER root
 WORKDIR /opt/wangh
 COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
@@ -107,6 +107,7 @@ COPY --chown=user:user --chmod=0644 wangh/runtime/wanglab-executor-fs.mjs ./wang
 COPY --chown=user:user --chmod=0644 wangh/runtime/wanglab-executor-subprocess.mjs ./wanglab-executor-subprocess.mjs
 COPY --chown=user:user --chmod=0644 wangh/runtime/wanglab-search-provider.mjs ./wanglab-search-provider.mjs
 COPY --chown=user:user --chmod=0644 wangh/runtime/wanglab.patch.yml ./wanglab.patch.yml
+COPY --chown=user:user wangh/runtime/bundled-skills ./bundled-skills
 COPY --chmod=0755 wangh/runtime/dsh-worker-entrypoint.sh /app/dsh-worker-entrypoint.sh
 RUN mkdir -p /home/user/.wangh /home/user/workspace \
     && chown -R user:user /home/user
@@ -115,6 +116,7 @@ USER user
 ENV HOME=/home/user \
     DSH_HOME=/home/user/.wangh \
     AGENT_WORKSPACE=/home/user/workspace \
+    DSH_BUNDLED_SKILL_DIR=/opt/wangh/bundled-skills \
     WANGLAB_ROLE=dsh-worker \
     DSH_PERMISSION_MODE=danger-full-access \
     DSH_TELEMETRY_DISABLED=1
@@ -132,7 +134,7 @@ ENTRYPOINT ["/usr/bin/tini", "--", "/app/dsh-worker-entrypoint.sh"]
 FROM open-terminal-source AS executor
 
 ARG BUILD_HASH=dev-build
-ARG BUILD_VERSION=0.6.0-rc.16
+ARG BUILD_VERSION=0.6.0-rc.17
 USER root
 WORKDIR /opt/wangh
 RUN cp /app/entrypoint.sh /app/open-terminal-entrypoint.sh \
@@ -143,6 +145,7 @@ RUN cp /app/entrypoint.sh /app/open-terminal-entrypoint.sh \
         tesseract-ocr-chi-sim \
         tesseract-ocr-chi-tra \
         tini \
+    && python3 -m pip install --no-cache-dir python-docx==1.2.0 \
     && rm -rf /var/lib/apt/lists/*
 COPY --chown=user:user --chmod=0644 wangh/runtime/gateway.py ./gateway.py
 COPY --chmod=0755 wangh/runtime/executor-entrypoint.sh /app/executor-entrypoint.sh
@@ -183,7 +186,7 @@ COPY agent-runtime/src ./src
 FROM python:3.12-slim-bookworm AS wanglab
 
 ARG BUILD_HASH=dev-build
-ARG BUILD_VERSION=0.6.0-rc.16
+ARG BUILD_VERSION=0.6.0-rc.17
 USER root
 WORKDIR /app/backend
 COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node

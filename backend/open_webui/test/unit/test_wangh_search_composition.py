@@ -59,6 +59,16 @@ def test_wangh_fetch_uses_the_official_http_provider():
     assert cli_manifest["dependencies"]["@deepseek-ai/dsh-web-fetch-http"] == "workspace:^"
 
 
+def test_wangh_injects_current_browser_time_without_per_step_prompt_churn():
+    rows = {row.get("id"): row for row in _runtime_rows()}
+
+    assert rows["time-context"] == {
+        "id": "time-context",
+        "name": "@deepseek-ai/dsh-time-context",
+        "config": {"refreshIntervalMs": 60_000},
+    }
+
+
 def test_wangh_keeps_the_native_chat_work_and_custom_mode_surface_enabled():
     rows = {row.get("id"): row for row in _runtime_rows()}
 

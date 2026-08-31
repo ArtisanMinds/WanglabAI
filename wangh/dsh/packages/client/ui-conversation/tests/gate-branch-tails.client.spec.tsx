@@ -12,7 +12,7 @@ import type { SessionProviderComponent } from '@deepseek-ai/dsh-client-ui-slots'
 import type { DetailsSlotProps, DetailsToolOwnerProps, SelectionTarget } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import { zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/zh.ts'
-import { createChatStore } from '../src/client/stores.ts'
+import { createBillingStore, createChatStore } from '../src/client/stores.ts'
 import { AssistantMarkdown, type AssistantMarkdownProps } from '../src/client/chat/AssistantMarkdown.tsx'
 import { StatsLine } from '../src/client/chat/StatsLine.tsx'
 import { DetailsPanel } from '../src/client/skeleton/DetailsPanel.tsx'
@@ -94,11 +94,14 @@ describe('render branch tails', () => {
       ],
     }
     const source = { getSnapshot: () => snap, subscribe: () => () => {} }
+    const billing = createBillingStore().create()
     const view = render(
       <StatsLine
         t={t}
         useSession={bindSnapshotSelector(source) as unknown as UseSession<ConversationSnapshot>}
         useProjection={() => undefined}
+        useStore={bindSnapshotSelector(billing)}
+        actions={billing.actions}
       />,
     )
     expect(view.container.textContent).toBe('2 轮 · 3 步')

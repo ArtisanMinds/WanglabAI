@@ -2550,8 +2550,6 @@ async def _apply_agent_mode_capabilities(
     user,
     context: DshChatContext,
     mode_id: str,
-    *,
-    fresh: bool = False,
 ) -> None:
     _, mode = _agent_mode(user, mode_id)
     session_id = context.harness_session_id
@@ -5387,9 +5385,7 @@ async def _proxy_http(
                     mode_id = _session_agent_mode(context)
                     if not mode_id:
                         mode_id, _ = _default_agent_mode(user)
-                    await _apply_agent_mode_capabilities(
-                        target, user, context, mode_id, fresh=True
-                    )
+                    await _apply_agent_mode_capabilities(target, user, context, mode_id)
                 except Exception as error:
                     log.warning(
                         "Could not select initial DSH model for chat %s: %s",

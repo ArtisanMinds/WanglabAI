@@ -56,12 +56,18 @@ function sessions() {
 
 afterEach(() => {
   window.localStorage.clear()
-  for (const key of [
-    '__DSH_EMBEDDED__', '__DSH_SESSION_ID__', '__DSH_MODEL_DIRECTORY_CACHE_KEY__',
-    '__DSH_MODEL_DIRECTORY_REVISION__', '__DSH_BOOT__', '__DSH_MODEL_IDENTITY__',
-    '__DSH_MODEL_ICON_URL__', '__DSH_MODEL_ICON_URLS__', '__DSH_MODEL_ICON_BY_ID__',
-    '__DSH_MODEL_DESCRIPTION__',
-  ]) delete (window as unknown as Record<string, unknown>)[key]
+  Object.assign(window, {
+    __DSH_EMBEDDED__: undefined,
+    __DSH_SESSION_ID__: undefined,
+    __DSH_MODEL_DIRECTORY_CACHE_KEY__: undefined,
+    __DSH_MODEL_DIRECTORY_REVISION__: undefined,
+    __DSH_BOOT__: undefined,
+    __DSH_MODEL_IDENTITY__: undefined,
+    __DSH_MODEL_ICON_URL__: undefined,
+    __DSH_MODEL_ICON_URLS__: undefined,
+    __DSH_MODEL_ICON_BY_ID__: undefined,
+    __DSH_MODEL_DESCRIPTION__: undefined,
+  })
 })
 
 describe('embedded model-directory warm cache', () => {
@@ -94,6 +100,36 @@ describe('embedded model-directory warm cache', () => {
 
     const warm = new ModelDirectory(api, 'session-b' as SessionId, () => true).store.getSnapshot()
     expect(warm.current).toEqual({ provider: 'Claude', model: 'sonnet', reasoningEffort: 'max' })
+  })
+
+  it('reuses one parsed administrator directory across new-chat controllers', async () => {
+    installEmbedIdentity()
+    const api = sessions()
+    const first = new ModelDirectory(api, 'session-a' as SessionId, () => true)
+    await first.load()
+
+    const second = new ModelDirectory(api, 'session-b' as SessionId, () => true)
+    const third = new ModelDirectory(api, 'session-c' as SessionId, () => true)
+
+    expect(third.store.getSnapshot().groups).toBe(second.store.getSnapshot().groups)
+    expect(third.store.getSnapshot().groups).toEqual(groups)
+  })
+
+  it('replaces a stale effort with the exact model default before selection', async () => {
+    installEmbedIdentity()
+    const api = sessions()
+    const selectModel = vi.spyOn(api, 'selectModel')
+    const directory = new ModelDirectory(api, 'session-a' as SessionId, () => true)
+    await directory.load()
+
+    await directory.select({ provider: 'Claude', model: 'sonnet', reasoningEffort: 'unsupported' })
+
+    expect(selectModel).toHaveBeenLastCalledWith({
+      sessionId: 'session-a',
+      provider: 'Claude',
+      model: 'sonnet',
+      reasoningEffort: 'high',
+    })
   })
 
   it('rejects a cache from another catalog revision', async () => {

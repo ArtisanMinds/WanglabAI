@@ -91,7 +91,7 @@ afterEach(() => {
 describe('Wanglab MCP search deadline', () => {
   it('defaults below the outer DSH tool-call budget', () => {
     expect(new searchModule.Config({}).timeoutMs).toBe(searchModule.WANGLAB_MCP_SEARCH_TIMEOUT_MS)
-    expect(searchModule.WANGLAB_MCP_SEARCH_TIMEOUT_MS).toBe(25_000)
+    expect(searchModule.WANGLAB_MCP_SEARCH_TIMEOUT_MS).toBe(55_000)
   })
 
   it('classifies its own deadline as WEB_SEARCH_TIMEOUT', async () => {

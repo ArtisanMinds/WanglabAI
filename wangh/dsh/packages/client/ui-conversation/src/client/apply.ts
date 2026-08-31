@@ -19,7 +19,7 @@ import type {
   WorkspaceBindingState, WorkspaceProject,
 } from './contract/slots.ts'
 import type { InputNotice } from './input/contract.ts'
-import { createChatStore } from './stores.ts'
+import { createBillingStore, createChatStore } from './stores.ts'
 import { ConversationController, UnsupportedImageMediaTypeError } from './service.ts'
 import type { IConversation } from './service.ts'
 import { ComposerBlockRegistry } from './input/blocks.ts'
@@ -30,7 +30,9 @@ import { InputBar } from './skeleton/InputBar.tsx'
 import { EnterBehaviorRow } from './settings/EnterBehaviorRow.tsx'
 import type { EnterBehaviorRowInjected } from './settings/EnterBehaviorRow.tsx'
 import { ChatView } from './chat/ChatView.tsx'
-import { StatsLine, type BillingSummary } from './chat/StatsLine.tsx'
+import { StatsLine } from './chat/StatsLine.tsx'
+import { TurnCostMetric } from './chat/TurnCostMetric.tsx'
+import type { BillingSummary } from './contract/billing.ts'
 import { ApprovalPanel } from './skeleton/ApprovalPanel.tsx'
 import { todoDockEntry } from './skeleton/TodoPanel.tsx'
 import { queueDockEntry } from './queue/QueueDock.tsx'
@@ -208,7 +210,8 @@ function billingSummary(value: unknown): BillingSummary {
   const candidate = value as Record<string, unknown>
   if (candidate.state === 'empty') return { state: 'empty' }
   if (candidate.state === 'pending') {
-    if (typeof candidate.active !== 'boolean'
+    if (!Number.isSafeInteger(candidate.turn) || Number(candidate.turn) < 0
+      || typeof candidate.active !== 'boolean'
       || typeof candidate.turnCost !== 'string'
       || typeof candidate.conversationCost !== 'string'
       || candidate.currency !== 'CNY') {
@@ -216,6 +219,7 @@ function billingSummary(value: unknown): BillingSummary {
     }
     return {
       state: 'pending',
+      turn: Number(candidate.turn),
       active: candidate.active,
       turnCost: candidate.turnCost,
       conversationCost: candidate.conversationCost,
@@ -223,6 +227,7 @@ function billingSummary(value: unknown): BillingSummary {
     }
   }
   if (candidate.state !== 'settled'
+    || !Number.isSafeInteger(candidate.turn) || Number(candidate.turn) < 0
     || typeof candidate.turnCost !== 'string'
     || typeof candidate.conversationCost !== 'string'
     || candidate.currency !== 'CNY') {
@@ -230,9 +235,21 @@ function billingSummary(value: unknown): BillingSummary {
   }
   return {
     state: 'settled',
+    turn: Number(candidate.turn),
     turnCost: candidate.turnCost,
     conversationCost: candidate.conversationCost,
     currency: 'CNY',
+  }
+}
+
+function fileReference(path: string) {
+  const mention = /\s/u.test(path) ? `@"${path}"` : `@${path}`
+  return {
+    source: 'reference',
+    ref: mention,
+    label: path.split('/').at(-1) ?? path,
+    appearance: 'file' as const,
+    clipboardText: mention,
   }
 }
 
@@ -248,6 +265,7 @@ export function apply(ctx: Context): void {
   const host = hostWindow()
   const workspaceBinding = workspaceBindingFromHost(host)
   const workspaceBindingStore = createSnapshotStore<WorkspaceBindingState | null>(workspaceBinding)
+  const billingStore = createBillingStore()
   if (host !== null) {
     ctx.effect(() => {
       const updateWorkspaceBinding = (event: Event): void => {
@@ -329,22 +347,23 @@ export function apply(ctx: Context): void {
     return next
   }
   const uploadWorkspaceFile = host?.__DSH_EMBEDDED__ === true
-    ? async (directory: string, file: File): Promise<void> => {
-        const body = new FormData()
-        body.append('file', file)
-        const query = new URLSearchParams({ directory })
-        const response = await fetch(`${hostBasePath(host)}/_wangh/workspace/upload?${query}`, {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { Accept: 'application/json' },
-          body,
-        })
-        if (!response.ok) throw await responseError(response, 'Workspace upload failed')
-        const result = await response.json() as { path?: unknown }
-        if (typeof result.path !== 'string' || result.path === '') {
-          throw new Error('Invalid workspace upload response')
-        }
+    ? async (directory: string, file: File): Promise<string> => {
+      const body = new FormData()
+      body.append('file', file)
+      const query = new URLSearchParams({ directory })
+      const response = await fetch(`${hostBasePath(host)}/_wangh/workspace/upload?${query}`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { Accept: 'application/json' },
+        body,
+      })
+      if (!response.ok) throw await responseError(response, 'Workspace upload failed')
+      const result = await response.json() as { path?: unknown }
+      if (typeof result.path !== 'string' || result.path === '') {
+        throw new Error('Invalid workspace upload response')
       }
+      return result.path
+    }
     : undefined
   const loadBilling = async (signal: AbortSignal): Promise<BillingSummary> => {
     const response = await fetch(`${hostBasePath(host)}/_wangh/billing`, {
@@ -359,6 +378,11 @@ export function apply(ctx: Context): void {
 
   registerConversationNodes(ctx)
   registerChatNodeRenderers(ctx)
+  slots.inject('conversation.chat.turnCost', () => slots.register({
+    name: 'conversation.chat.turnCost',
+    locale: NS,
+    store: billingStore,
+  }, TurnCostMetric))
 
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'ui-conversation: dictionaries')
 
@@ -561,6 +585,16 @@ export function apply(ctx: Context): void {
         if (!result.ok) throw new Error(`skill.select failed: ${result.error.code}: ${result.error.message}`)
         return result.value.skills
       },
+      listTools: async (signal: AbortSignal) => {
+        const { result } = await api.tools.list({ sessionId }, signal)
+        if (!result.ok) throw new Error(`tool.list failed: ${result.error.code}: ${result.error.message}`)
+        return result.value.tools
+      },
+      selectTools: async (selected: readonly string[]) => {
+        const { result } = await api.tools.select({ sessionId, tools: selected })
+        if (!result.ok) throw new Error(`tool.select failed: ${result.error.code}: ${result.error.message}`)
+        return result.value.tools
+      },
     }),
   }, SkillControl)
 
@@ -751,6 +785,7 @@ export function apply(ctx: Context): void {
     id: 'stats',
     order: 0,
     locale: NS,
+    store: billingStore,
     inject: () => ({ loadBilling }),
   }, StatsLine)
 
@@ -774,10 +809,22 @@ export function apply(ctx: Context): void {
       'conversation.details.tool': { kind: 'single', scope: 'session' },
     },
     store: chatStore,
-    inject: (): DetailsInjected => ({
+    inject: (sessionId: SessionId): DetailsInjected => ({
       closeDetails: () => { layout.closeDetails() },
       workspaces,
-      ...(uploadWorkspaceFile === undefined ? {} : { uploadFile: uploadWorkspaceFile }),
+      ...(uploadWorkspaceFile === undefined ? {} : {
+        uploadFile: async (directory: string, file: File) => {
+          const path = await uploadWorkspaceFile(directory, file)
+          const shell = inputHub.shell(sessionId)
+          const input = shell.snapshot
+          shell.insertReference(fileReference(path), {
+            start: input.draft.length,
+            end: input.draft.length,
+            draftRev: input.draftRev,
+          })
+          return path
+        },
+      }),
       hooks: { workspaceBinding: workspaceBindingStore },
     }),
   }, DetailsPanel)

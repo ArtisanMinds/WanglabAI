@@ -5,11 +5,13 @@
 import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ConversationSnapshot, UseProjection } from '@deepseek-ai/dsh-client-runtime/client'
-import type { SnapshotSelectorHook } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsStore, SnapshotSelectorHook } from '@deepseek-ai/dsh-client-ui-slots'
 // Type-only: merges the sessionStats key into SessionProjectionMap for useProjection.
 import type {} from '@deepseek-ai/dsh-session-stats/client'
 import type { ContextPressureProjection, TokenUsageProjection } from '@deepseek-ai/dsh-token-meter/client'
 import type { ComposerBarProps } from '../contract/slots.ts'
+import type { BillingSummary } from '../contract/billing.ts'
+import type { createBillingStore } from '../stores.ts'
 import { formatTokensPerSecond } from './message-chrome.ts'
 import { assistantStepReading } from './turn-metrics.ts'
 import css from './StatsLine.module.css'
@@ -153,30 +155,14 @@ export function contextOccupancy(
 }
 
 /** Props: the conversation-snapshot selector plus the projection read seat. */
-export interface StatsLineProps {
+export type StatsLineProps = {
   useSession: SnapshotSelectorHook<ConversationSnapshot>
   useProjection: UseProjection
   /** Optional Host-owned settled billing projection for embedded WangH sessions. */
   loadBilling?: ((signal: AbortSignal) => Promise<BillingSummary>) | undefined
   /** The owning dock's locale seat. */
   t: ComposerBarProps['t']
-}
-
-export type BillingSummary =
-  | { readonly state: 'empty' }
-  | {
-    readonly state: 'pending'
-    readonly active: boolean
-    readonly turnCost: string
-    readonly conversationCost: string
-    readonly currency: 'CNY'
-  }
-  | {
-    readonly state: 'settled'
-    readonly turnCost: string
-    readonly conversationCost: string
-    readonly currency: 'CNY'
-  }
+} & PropsStore<ReturnType<typeof createBillingStore>>
 
 /** Compact an authoritative decimal without turning a small non-zero charge into zero. */
 export function formatCost(raw: string): string | null {
@@ -202,7 +188,9 @@ export function billingRetryDelay(attempt: number): number {
   return Math.min(5_000, 1_000 * 2 ** Math.min(retry, 3))
 }
 
-export const StatsLine = memo(function StatsLine({ useSession, useProjection, loadBilling, t }: StatsLineProps) {
+export const StatsLine = memo(function StatsLine({
+  useSession, useProjection, useStore, actions, loadBilling, t,
+}: StatsLineProps) {
   const settledNodes = useSession(s => s.chat.legacy.nodes)
   const running = useSession(s => s.running)
   const usage = useProjection('tokenUsage')
@@ -215,16 +203,16 @@ export const StatsLine = memo(function StatsLine({ useSession, useProjection, lo
   const billingUsageVersion = usage === undefined
     ? ''
     : [
-        usage.uncachedInputTokens,
-        usage.cacheReadTokens,
-        usage.cacheWriteTokens,
-        usage.outputTokens,
-        usage.reasoningTokens,
-      ].join(':')
-  const [billing, setBilling] = useState<BillingSummary | undefined>()
+      usage.uncachedInputTokens,
+      usage.cacheReadTokens,
+      usage.cacheWriteTokens,
+      usage.outputTokens,
+      usage.reasoningTokens,
+    ].join(':')
+  const billing = useStore(state => state.summary)
   useEffect(() => {
     if (loadBilling === undefined || (!running && stats.steps === 0)) {
-      setBilling(undefined)
+      actions.reset()
       return
     }
     const abort = new AbortController()
@@ -234,7 +222,7 @@ export const StatsLine = memo(function StatsLine({ useSession, useProjection, lo
       try {
         const next = await loadBilling(abort.signal)
         if (abort.signal.aborted) return
-        setBilling(next)
+        actions.apply(next)
         attempts += 1
         if (next.state === 'pending') {
           timer = setTimeout(() => { void refresh() }, billingRetryDelay(attempts - 1))
@@ -248,20 +236,17 @@ export const StatsLine = memo(function StatsLine({ useSession, useProjection, lo
       abort.abort()
       if (timer !== undefined) clearTimeout(timer)
     }
-  }, [billingUsageVersion, loadBilling, running, stats.steps, stats.turns])
+  }, [actions, billingUsageVersion, loadBilling, running, stats.steps, stats.turns])
   // Billing gets a non-truncating line; diagnostics retain the compact ellipsis row.
   const billingGroups: string[] = []
   const diagnosticGroups: string[] = []
   if (stats.steps > 0) {
     diagnosticGroups.push(t('stats.counts', { turns: stats.turns, steps: stats.steps }))
   }
-  const turnCost = billing === undefined || billing.state === 'empty' ? null : formatCost(billing.turnCost)
   const conversationCost = billing === undefined || billing.state === 'empty'
     ? null
     : formatCost(billing.conversationCost)
-  if (turnCost !== null && conversationCost !== null) {
-    billingGroups.push(t('stats.billing', { turn: turnCost, conversation: conversationCost }))
-  }
+  if (conversationCost !== null) billingGroups.push(t('stats.billing', { conversation: conversationCost }))
   if (billing?.state === 'pending') {
     billingGroups.push(t('stats.billingPending'))
   }

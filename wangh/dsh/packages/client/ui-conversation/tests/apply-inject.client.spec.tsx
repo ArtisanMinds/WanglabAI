@@ -393,7 +393,7 @@ describe('details inject API', () => {
   it('details injects the one layout callback; selection rides the shared store instead', async () => {
     const b = await bench()
     const entry = b.entryOf('details')
-    const injected = (entry.inject as unknown as () => DetailsInjected)()
+    const injected = (entry.inject as unknown as (sessionId: SessionId) => DetailsInjected)(ROOT)
     expect(Object.keys(injected)).toEqual([
       'closeDetails',
       'workspaces',
@@ -417,10 +417,13 @@ describe('details inject API', () => {
     const originalSessionId = Object.getOwnPropertyDescriptor(window, '__DSH_SESSION_ID__')
     const originalWorkspaceRoot = Object.getOwnPropertyDescriptor(window, '__DSH_WORKSPACE_ROOT__')
     const parent = { postMessage: vi.fn() }
+    const requestUrl = (input: URL | RequestInfo): string => typeof input === 'string'
+      ? input
+      : input instanceof URL ? input.href : input.url
     const fetchMock = vi.fn(async (input: URL | RequestInfo, init?: RequestInit) => ({
       ok: true,
-      json: async () => String(input).includes('/_wangh/workspace/upload?')
-        ? { path: '/workspace/project-2/reports/notes.txt' }
+      json: async () => requestUrl(input).includes('/_wangh/workspace/upload?')
+        ? { path: 'reports/notes.txt' }
         : init?.method === 'POST'
           ? {
             lease: 'lease-a',
@@ -476,16 +479,25 @@ describe('details inject API', () => {
         workspaceRoot: '/workspace/project-2',
       }, window.location.origin)
 
-      const details = (b.entryOf('details').inject as unknown as () => DetailsInjected)()
+      const details = (b.entryOf('details').inject as unknown as (sessionId: SessionId) => DetailsInjected)(ROOT)
       const upload = new File(['notes'], 'notes.txt', { type: 'text/plain' })
-      await expect(details.uploadFile?.('/workspace/project-2/reports', upload)).resolves.toBeUndefined()
+      await expect(details.uploadFile?.('/workspace/project-2/reports', upload)).resolves.toBe('reports/notes.txt')
       const uploadCall = fetchMock.mock.calls.find(([input]) =>
-        String(input).includes('/_wangh/workspace/upload?'))
+        requestUrl(input).includes('/_wangh/workspace/upload?'))
       expect(uploadCall?.[0]).toBe(
         '/api/v1/wanglab/dsh/chats/draft-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/_wangh/workspace/upload?directory=%2Fworkspace%2Fproject-2%2Freports',
       )
       expect(uploadCall?.[1]).toMatchObject({ method: 'POST', credentials: 'same-origin' })
       expect((uploadCall?.[1]?.body as FormData).get('file')).toBe(upload)
+      expect(b.inputApi(ROOT).state.getSnapshot()).toMatchObject({
+        draft: '@notes.txt ',
+        occurrences: [{
+          source: 'reference',
+          ref: '@reports/notes.txt',
+          label: 'notes.txt',
+          appearance: 'file',
+        }],
+      })
 
       b.workspaceUtilityApi(ROOT).openTerminal()
       expect(b.layoutFake.openTerminal).toHaveBeenCalledTimes(1)

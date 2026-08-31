@@ -1705,6 +1705,25 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
     if (selected !== undefined) replaceSkillSelection(agent, skills, selected, false)
   }
 
+  /** Replace and optionally record one session's native-tool selection. */
+  function replaceToolSelection(
+    agent: Agent,
+    tools: Context['tools'],
+    selected: readonly string[],
+    record: boolean,
+  ): () => void {
+    const dispose = tools.select(selected)
+    try {
+      if (record) agent.session.append('tool/selection', { tools: [...selected] })
+    } catch (error: unknown) {
+      dispose()
+      throw error
+    }
+    sessionToolRestrictionDisposers.get(agent.id)?.()
+    sessionToolRestrictionDisposers.set(agent.id, dispose)
+    return dispose
+  }
+
   /** Restore the latest logged native-tool selection into one unpublished agent scope. */
   function installToolSelection(agentCtx: Context): void {
     const agent = agentCtx.agent
@@ -1716,13 +1735,19 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
       throw new Error('api-proxy: the session records a tool selection but its composition has no tool registry')
     }
     const available = new Set(tools.selectableSchemas(agent).map(tool => tool.name))
-    const dispose = tools.select(selected.filter(name => available.has(name)))
-    sessionToolRestrictionDisposers.set(agent.id, dispose)
+    const dispose = replaceToolSelection(agent, tools, selected.filter(name => available.has(name)), false)
     agentCtx.effect(() => () => {
       if (sessionToolRestrictionDisposers.get(agent.id) === dispose) {
         sessionToolRestrictionDisposers.delete(agent.id)
       }
     }, 'api-proxy: tool selection ownership')
+  }
+
+  /** Reset a blank session to every native tool supplied by its newly selected preset. */
+  function selectPresetTools(agent: Agent): void {
+    const tools = agent.ctx.get('tools')
+    if (tools === undefined) return
+    replaceToolSelection(agent, tools, tools.selectableSchemas(agent).map(tool => tool.name), true)
   }
 
   /**
@@ -4257,6 +4282,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
           try {
             const preset = await presets.recompose(agent.ctx, agentPreset)
             await selectPresetSkills(agent, preset.id)
+            selectPresetTools(agent)
             // Recorded only after the swap committed: the log states what the
             // agent runs, and a rejected mount leaves the previous composition.
             agent.session.append('agent-preset/selected', { agentPreset: preset.id })
@@ -4560,15 +4586,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
             }
             const requested = new Set(request.payload.tools)
             const selected = catalog.filter(tool => requested.has(tool.name)).map(tool => tool.name)
-            const dispose = tools.select(selected)
-            try {
-              agent.session.append('tool/selection', { tools: selected })
-            } catch (error: unknown) {
-              dispose()
-              throw error
-            }
-            sessionToolRestrictionDisposers.get(sessionId)?.()
-            sessionToolRestrictionDisposers.set(sessionId, dispose)
+            replaceToolSelection(agent, tools, selected, true)
             return ok(request, { tools: selected })
           } catch (error: unknown) {
             return err(request, {

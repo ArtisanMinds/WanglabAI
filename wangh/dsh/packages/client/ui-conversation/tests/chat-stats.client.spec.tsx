@@ -17,6 +17,7 @@ import {
   formatCost, formatDuration, formatTokens, type StatsLineProps,
 } from '../src/client/chat/StatsLine.tsx'
 import { en, zh } from '../src/client/locales.ts'
+import { createBillingStore } from '../src/client/stores.ts'
 import { chatSnapshotFixture } from './chat-snapshot-fixture.client.ts'
 
 // Mirrors the real lookup chain (conversation namespace, then common).
@@ -39,6 +40,7 @@ afterEach(() => {
 })
 
 const SID = 's1' as SessionId
+const billingStores = new WeakMap<object, ReturnType<ReturnType<typeof createBillingStore>['create']>>()
 
 const assistant = (seq: number, turn: number, usage?: unknown): AssistantMessageNode => ({
   kind: 'assistant', seq, time: seq * 1_000, turn, step: seq, blocks: [{ kind: 'text', text: `t${seq}` }],
@@ -215,7 +217,18 @@ describe('StatsLine', () => {
     source: { getSnapshot(): ConversationSnapshot; subscribe(fn: () => void): () => void },
     values: Record<string, unknown> = { tokenUsage: USAGE },
   ): StatsLineProps {
-    return { useSession: bindSnapshotSelector(source), useProjection: projections(values), t: tEn }
+    let billing = billingStores.get(source)
+    if (billing === undefined) {
+      billing = createBillingStore().create()
+      billingStores.set(source, billing)
+    }
+    return {
+      useSession: bindSnapshotSelector(source),
+      useProjection: projections(values),
+      useStore: bindSnapshotSelector(billing),
+      actions: billing.actions,
+      t: tEn,
+    }
   }
 
   it('renders the grouped stats row and hides a brand-new empty session', () => {
@@ -259,20 +272,22 @@ describe('StatsLine', () => {
     expect(view.container.textContent).toBe('')
   })
 
-  it('shows only the Host-settled turn and conversation costs', async () => {
+  it('shows only the Host-settled conversation cost in the global row', async () => {
     const { source } = makeSource({ nodes: [assistant(1, 1)] })
     const loadBilling = vi.fn().mockResolvedValue({
       state: 'settled',
+      turn: 1,
       turnCost: '0.0002',
       conversationCost: '1.25',
       currency: 'CNY',
     })
     const view = render(<StatsLine {...props(source)} loadBilling={loadBilling} />)
     await waitFor(() => {
-      expect(view.container.textContent).toContain('This turn ¥0.0002 · Conversation ¥1.25')
+      expect(view.container.textContent).toContain('Conversation ¥1.25')
     })
-    expect(view.container.textContent!.indexOf('This turn')).toBeLessThan(
-      view.container.textContent!.indexOf('Cache hit'),
+    expect(view.container.textContent).not.toContain('This turn')
+    expect(view.container.textContent.indexOf('Conversation')).toBeLessThan(
+      view.container.textContent.indexOf('Cache hit'),
     )
     expect(loadBilling).toHaveBeenCalledTimes(1)
   })
@@ -281,6 +296,7 @@ describe('StatsLine', () => {
     const { source } = makeSource({ nodes: [assistant(1, 1)] })
     const loadBilling = vi.fn().mockResolvedValue({
       state: 'pending',
+      turn: 1,
       active: true,
       turnCost: '0.04373',
       conversationCost: '0.043818',
@@ -289,7 +305,7 @@ describe('StatsLine', () => {
     const view = render(<StatsLine {...props(source)} loadBilling={loadBilling} />)
     await waitFor(() => {
       expect(view.container.textContent)
-        .toContain('This turn ¥0.04373 · Conversation ¥0.043818| Updating cost')
+        .toContain('Conversation ¥0.043818| Updating cost')
     })
   })
 
@@ -297,6 +313,7 @@ describe('StatsLine', () => {
     const { source } = makeSource({ nodes: [assistant(1, 1)] })
     const loadBilling = vi.fn().mockResolvedValue({
       state: 'pending',
+      turn: 1,
       active: true,
       turnCost: '0',
       conversationCost: '0.55',
@@ -305,26 +322,26 @@ describe('StatsLine', () => {
     const view = render(<StatsLine {...props(source)} loadBilling={loadBilling} />)
     await waitFor(() => {
       expect(view.container.textContent)
-        .toContain('This turn ¥0.00 · Conversation ¥0.55| Updating cost')
+        .toContain('Conversation ¥0.55| Updating cost')
     })
   })
 
   it('loads billing during the first active turn before a step closes', async () => {
     const { source } = makeSource({ running: true })
     const loadBilling = vi.fn().mockResolvedValue({
-      state: 'pending', active: true, turnCost: '0', conversationCost: '0', currency: 'CNY',
+      state: 'pending', turn: 1, active: true, turnCost: '0', conversationCost: '0', currency: 'CNY',
     })
     const view = render(<StatsLine {...props(source)} loadBilling={loadBilling} />)
 
     await waitFor(() => { expect(loadBilling).toHaveBeenCalledTimes(1) })
     expect(view.container.textContent)
-      .toContain('This turn ¥0.00 · Conversation ¥0.00| Updating cost')
+      .toContain('Conversation ¥0.00| Updating cost')
   })
 
   it('refreshes billing when a new turn starts before its first step closes', async () => {
     const { source, set } = makeSource({ nodes: [assistant(1, 1)] })
     const loadBilling = vi.fn().mockResolvedValue({
-      state: 'settled', turnCost: '0.25', conversationCost: '0.55', currency: 'CNY',
+      state: 'settled', turn: 1, turnCost: '0.25', conversationCost: '0.55', currency: 'CNY',
     })
     const view = render(<StatsLine {...props(source, {
       tokenUsage: USAGE,
@@ -341,14 +358,14 @@ describe('StatsLine', () => {
     const { source } = makeSource({ nodes: [assistant(1, 1)], running: true })
     const loadBilling = vi.fn()
       .mockResolvedValueOnce({
-        state: 'pending', active: true, turnCost: '0.20', conversationCost: '0.55', currency: 'CNY',
+        state: 'pending', turn: 1, active: true, turnCost: '0.20', conversationCost: '0.55', currency: 'CNY',
       })
       .mockResolvedValue({
-        state: 'pending', active: true, turnCost: '0.30', conversationCost: '0.85', currency: 'CNY',
+        state: 'pending', turn: 1, active: true, turnCost: '0.30', conversationCost: '0.85', currency: 'CNY',
       })
     const view = render(<StatsLine {...props(source, { tokenUsage: USAGE })} loadBilling={loadBilling} />)
     await waitFor(() => {
-      expect(view.container.textContent).toContain('This turn ¥0.20 · Conversation ¥0.55')
+      expect(view.container.textContent).toContain('Conversation ¥0.55')
     })
 
     view.rerender(<StatsLine {...props(source, {
@@ -356,7 +373,7 @@ describe('StatsLine', () => {
     })} loadBilling={loadBilling} />)
     await waitFor(() => {
       expect(loadBilling).toHaveBeenCalledTimes(2)
-      expect(view.container.textContent).toContain('This turn ¥0.30 · Conversation ¥0.85')
+      expect(view.container.textContent).toContain('Conversation ¥0.85')
     })
     view.unmount()
   })
@@ -366,13 +383,13 @@ describe('StatsLine', () => {
     const { source } = makeSource({ running: true })
     const loadBilling = vi.fn()
       .mockResolvedValueOnce({
-        state: 'pending', active: true, turnCost: '0', conversationCost: '0', currency: 'CNY',
+        state: 'pending', turn: 1, active: true, turnCost: '0', conversationCost: '0', currency: 'CNY',
       })
       .mockResolvedValueOnce({
-        state: 'pending', active: false, turnCost: '0', conversationCost: '0', currency: 'CNY',
+        state: 'pending', turn: 1, active: false, turnCost: '0', conversationCost: '0', currency: 'CNY',
       })
       .mockResolvedValue({
-        state: 'settled', turnCost: '0.15', conversationCost: '0.45', currency: 'CNY',
+        state: 'settled', turn: 1, turnCost: '0.15', conversationCost: '0.45', currency: 'CNY',
       })
     const view = render(<StatsLine {...props(source)} loadBilling={loadBilling} />)
 
@@ -380,7 +397,7 @@ describe('StatsLine', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
     await act(async () => { await vi.advanceTimersByTimeAsync(2_000) })
     expect(loadBilling).toHaveBeenCalledTimes(3)
-    expect(view.container.textContent).toContain('This turn ¥0.15 · Conversation ¥0.45')
+    expect(view.container.textContent).toContain('Conversation ¥0.45')
     expect(view.container.textContent).not.toContain('Updating cost')
     view.unmount()
   })

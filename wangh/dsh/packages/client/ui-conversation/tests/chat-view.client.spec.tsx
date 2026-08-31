@@ -31,7 +31,9 @@ import {
   TurnMaxTokensNodeView, UnknownNodeView, UserMessageNodeView,
 } from '../src/client/chat/MessageItem.tsx'
 import { TurnTailNodeView } from '../src/client/chat/TurnTailNodeView.tsx'
+import { TurnCostMetric } from '../src/client/chat/TurnCostMetric.tsx'
 import { formatRunDuration } from '../src/client/chat/message-chrome.ts'
+import { createBillingStore } from '../src/client/stores.ts'
 import { chatSnapshotFixture } from './chat-snapshot-fixture.client.ts'
 
 afterEach(() => {
@@ -166,6 +168,7 @@ function makeHarness(init?: Partial<ConversationSnapshot>) {
   // Selection rides the REAL chat store (same construction path as
   // production; the view reads it through the PropsStore useStore share).
   const chat = createChatStore().create()
+  const billing = createBillingStore().create()
   const t = makeTranslate(zh, commonZh)
   const toolOwners: Array<{
     callId: string
@@ -179,7 +182,11 @@ function makeHarness(init?: Partial<ConversationSnapshot>) {
     opts?.fallback ?? null) as unknown as React.ComponentProps<typeof CommandNodeView>['renderSlot']
   const renderTurnTail = ((_key: string, _owner: object) => null) as unknown as
     React.ComponentProps<typeof TurnTailNodeView>['renderSlotChain']
-  const renderTurnTailSlot = (() => null) as unknown as
+  const renderTurnTailSlot = ((key: string, owner: { turn: number }) => (
+    key === 'conversation.chat.turnCost'
+      ? <TurnCostMetric turn={owner.turn} useStore={bindSnapshotSelector(billing)} t={t} />
+      : null
+  )) as unknown as
     React.ComponentProps<typeof TurnTailNodeView>['renderSlot']
   const renderSlot = ((key: string, owner: object, opts?: {
     fallback?: React.ReactNode
@@ -296,7 +303,7 @@ function makeHarness(init?: Partial<ConversationSnapshot>) {
   const setSelection = (next: SelectionTarget | null): void => { chat.actions.select(next) }
   return {
     set, ChatView, props, openDetails, openFile, loadOlder, inspectCall,
-    chatScroll, forkAt, setSelection, toolOwners,
+    chatScroll, forkAt, setSelection, toolOwners, billing,
   }
 }
 
@@ -629,6 +636,41 @@ describe('ChatView', () => {
     const branchButtons = view.getAllByRole('button', { name: '在新对话中分支' })
     expect(branchButtons).toHaveLength(2)
     expect(branchButtons.map(button => button.getAttribute('aria-disabled'))).toEqual([null, null])
+  })
+
+  it('keeps each authoritative turn cost on its matching completed reply', () => {
+    const h = makeHarness({
+      nodes: [
+        user(1, 'first'),
+        assistant(2, 'first answer', 1),
+        user(3, 'second'),
+        assistant(4, 'second answer', 2),
+      ],
+      turnEnds: new Map([[1, 2], [2, 4]]),
+    })
+    const view = render(<h.ChatView {...h.props} />)
+
+    act(() => {
+      h.billing.actions.apply({
+        state: 'settled',
+        turn: 1,
+        turnCost: '0.010596',
+        conversationCost: '0.010596',
+        currency: 'CNY',
+      })
+      h.billing.actions.apply({
+        state: 'settled',
+        turn: 2,
+        turnCost: '0.06601',
+        conversationCost: '0.076606',
+        currency: 'CNY',
+      })
+    })
+
+    const tails = view.container.querySelectorAll('[data-turn-tail]')
+    expect(tails).toHaveLength(2)
+    expect(within(tails[0] as HTMLElement).getByText('Cost ¥0.010596')).toBeTruthy()
+    expect(within(tails[1] as HTMLElement).getByText('Cost ¥0.06601')).toBeTruthy()
   })
 
   it('withholds assistant IconActions while the turn is still running', () => {

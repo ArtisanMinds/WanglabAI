@@ -149,6 +149,12 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
       scope: 'session'
       owner: AssistantActionOwnerProps
     }
+    /** Authoritative New API charge rendered in one completed turn's metric row. */
+    'conversation.chat.turnCost': {
+      kind: 'single'
+      scope: 'session'
+      owner: TurnCostOwnerProps
+    }
     /**
      * The body of the details panel for the tool call the user selected —
      * one occupant, so taking it means rendering every tool's output, not just
@@ -391,6 +397,11 @@ export interface TurnTailOwnerProps {
 export interface AssistantActionOwnerProps {
   /** Stable identity carried from the `assistant/message` event. */
   messageId: MessageId
+}
+
+/** Identity of the completed turn whose authoritative charge is requested. */
+export interface TurnCostOwnerProps {
+  turn: number
 }
 
 /** Hook constrained to business data published on the current Chat Node's Turn. */
@@ -832,8 +843,8 @@ export interface DetailsInjected {
   /** Host-backed workspace file operations used by the native explorer. */
   workspaces: Pick<IWorkspaces, 'readFile' | 'listDirectory'>
     & Partial<Pick<IWorkspaces, 'createDirectory'>>
-  /** Upload one browser file through the embedded Host into the current directory. */
-  uploadFile?: (directory: string, file: File) => Promise<void>
+  /** Upload one browser file and return its workspace-relative model reference path. */
+  uploadFile?: (directory: string, file: File) => Promise<string>
   /** Framework-bound Host workspace state used only to resolve the fenced file root. */
   hooks: { workspaceBinding: ObservableSnapshot<WorkspaceBindingState | null> }
 }

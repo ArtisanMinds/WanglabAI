@@ -716,7 +716,7 @@ describe('WorkspaceFilePanel', () => {
       }),
       listDirectory: vi.fn(async (path?: string) => path === '/workspace/reports' ? reports : root),
     }
-    const uploadFile = vi.fn(async () => undefined)
+    const uploadFile = vi.fn(async () => 'reports/report.txt')
     render(
       <WorkspaceFilePanel
         sessionId={SESSION}
@@ -755,6 +755,45 @@ describe('WorkspaceFilePanel', () => {
     })
   })
 
+  it('uploads files dropped onto the active Workspace folder', async () => {
+    const root = listing('/workspace')
+    root.entries = []
+    const fs = {
+      readFile: vi.fn(async () => {
+        throw new Error('readFile must not be called')
+      }),
+      listDirectory: vi.fn(async () => root),
+    }
+    const uploadFile = vi.fn(async () => 'brief.pdf')
+    render(
+      <WorkspaceFilePanel
+        sessionId={SESSION}
+        cwd="/workspace"
+        workspaces={fs}
+        uploadFile={uploadFile}
+        onOpenFile={noopOpenFile}
+        t={t}
+      />,
+    )
+
+    const explorer = await screen.findByLabelText('项目资源管理器')
+    await screen.findByText('此文件夹为空')
+    const file = new File(['brief'], 'brief.pdf', { type: 'application/pdf' })
+    const transfer = { types: ['Files'], files: [file], dropEffect: 'none' }
+
+    fireEvent.dragEnter(explorer, { dataTransfer: transfer })
+    expect(screen.getByText('上传到当前文件夹')).toBeTruthy()
+    fireEvent.dragOver(explorer, { dataTransfer: transfer })
+    expect(transfer.dropEffect).toBe('copy')
+    fireEvent.drop(explorer, { dataTransfer: transfer })
+
+    await vi.waitFor(() => {
+      expect(uploadFile).toHaveBeenCalledWith('/workspace', file)
+      expect(fs.listDirectory).toHaveBeenCalledTimes(2)
+    })
+    expect(screen.queryByText('上传到当前文件夹')).toBeNull()
+  })
+
   it('uses the Host listing root instead of a stale session cwd for uploads', async () => {
     const root = listing('/home/user/workspace/.wangh/chats/private-chat')
     root.home = root.path
@@ -769,7 +808,7 @@ describe('WorkspaceFilePanel', () => {
         return root
       }),
     }
-    const uploadFile = vi.fn(async () => undefined)
+    const uploadFile = vi.fn(async () => 'draft.txt')
     render(
       <WorkspaceFilePanel
         sessionId={SESSION}

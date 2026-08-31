@@ -34,9 +34,27 @@
 }
 
 .browser {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.dropTarget {
+  position: absolute;
+  z-index: 3;
+  inset: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  border: 1px dashed var(--dsw-alias-brand-primary);
+  border-radius: 6px;
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-primary);
+  font-size: 12px;
+  line-height: 18px;
+  pointer-events: none;
 }
 
 .root[data-layout='details'] .browser {

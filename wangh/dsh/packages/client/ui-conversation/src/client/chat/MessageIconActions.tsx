@@ -21,6 +21,8 @@ export interface MessageIconActionsProps {
   ttftMs?: number | undefined
   /** Turn decode throughput; rendered as a persistent settled-turn metric. */
   tokensPerSecond?: number | undefined
+  /** Slot-rendered metrics appended to the built-in settled-turn readings. */
+  extraMetrics?: ReactNode
   /** Clock before icons (user) or after (assistant). */
   clock: 'start' | 'end'
   /** Fork the session at this message; omission hides the branch action. */
@@ -44,8 +46,8 @@ export interface MessageIconActionsProps {
  * @returns The actions row element.
  */
 export function MessageIconActions({
-  text, time, runMs, ttftMs, tokensPerSecond, clock, onBranch, branchUnavailable = false, className,
-  extraActions, t,
+  text, time, runMs, ttftMs, tokensPerSecond, extraMetrics, clock, onBranch,
+  branchUnavailable = false, className, extraActions, t,
 }: MessageIconActionsProps) {
   const day = useCalendarDay()
   const reasonId = useId()
@@ -83,18 +85,30 @@ export function MessageIconActions({
   // These readings remain visible after settlement; only the timestamp is
   // hover-revealed.
   const metrics = [
-    runMs === undefined ? undefined : t('message.ranFor', { duration: formatRunDuration(runMs, t) }),
-    ttftMs === undefined ? undefined : t('message.ttft', { seconds: formatLatencySeconds(ttftMs) }),
-    tokensPerSecond === undefined
-      ? undefined
-      : t('message.tokensPerSecond', { tps: formatTokensPerSecond(tokensPerSecond) }),
-  ].filter((value): value is string => value !== undefined)
+    {
+      key: 'run',
+      value: runMs === undefined ? undefined : t('message.ranFor', { duration: formatRunDuration(runMs, t) }),
+    },
+    {
+      key: 'ttft',
+      value: ttftMs === undefined ? undefined : t('message.ttft', { seconds: formatLatencySeconds(ttftMs) }),
+    },
+    {
+      key: 'throughput',
+      value: tokensPerSecond === undefined
+        ? undefined
+        : t('message.tokensPerSecond', { tps: formatTokensPerSecond(tokensPerSecond) }),
+    },
+    { key: 'extra', value: extraMetrics },
+  ].filter((metric): metric is { key: string; value: Exclude<ReactNode, null | undefined | false> } => (
+    metric.value !== undefined && metric.value !== null && metric.value !== false
+  ))
   const metricsEl = metrics.length === 0 ? null : (
     <span className={css.metrics}>
-      {metrics.map((value, index) => (
-        <Fragment key={value}>
+      {metrics.map((metric, index) => (
+        <Fragment key={metric.key}>
           {index > 0 && <><span className={css.metricDot} aria-hidden>·</span>{' '}</>}
-          <span>{value}</span>
+          <span>{metric.value}</span>
         </Fragment>
       ))}
     </span>

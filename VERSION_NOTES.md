@@ -1,5 +1,45 @@
 # 更新日志
 
+## [0.6.0-rc.17] - 2026.09.01
+
+RC.17 修复工作区上传后模型无法引用文件的问题，并把 Chat、Work 的内置能力重新交给
+DSH 原生 preset 一次性装配。新对话继续复用常驻 Harness 与已经解析的管理员模型目录，
+切换模型只更新当前 Session route，不重建 iframe、插件图或 Worker。
+
+### Changed
+
+- Files 以 Host 返回的当前目录为唯一上传目标，不再使用可能过期的 DSH `cwd`；支持
+  文件选择和拖拽多文件上传，成功后立即刷新目录，并把工作区相对路径作为 DSH 文件
+  引用插入输入框。无项目对话使用 `.wangh/chats/<opaque-id>`，项目对话继续使用
+  `.projects/<project-id>`
+- Chat 与 Work 切换不再重复执行 `tool.list`、`tool.select`；内置模式由 DSH preset
+  应用一次默认能力，Custom 模式才叠加用户保存的 Skill/Tool 选择。Chat 提供 Web 与
+  code 能力组，Terminal 和基础文件能力保持内置；Work 增加任务、子代理、工作流与
+  全部已安装 Skill
+- 内置 PDF 与 Word Skill 随 DSH Worker 发布，executor 补齐 PDF、OCR 与 DOCX 运行依赖；
+  Skill 面板直接读取 DSH 原生 Skill/Tool 目录，不维护第二份虚假能力清单
+- 每轮 New API 权威费用按 DSH turn 保存，并显示在对应助手回复的运行指标旁为
+  `Cost ¥...`；输入区底部只显示 `Conversation ¥...`。对话中切换模型不会改写历史轮次
+  的费用，浏览器不进行本地价格估算
+- 保存的 reasoning effort 若不属于当前精确模型声明的档位，选择模型前改用该模型的
+  DSH `defaultEffort`；不按模型名称猜测档位，也不发送 `default` 或其他伪值
+- 新对话与重复打开模型选择器复用同一份已解析管理员目录；只有 cache key、管理员
+  catalog revision 或 client boot revision 变化时才重新解析，模型名称、分组、简介、
+  输入输出模态与自身头像继续以 OpenWebUI 管理员配置为准
+- 搜索保持 provider-neutral `wanglab-mcp`，网页抓取保持 DSH HTTP fetch；MCP 搜索预算
+  恢复为 55 秒，并启用每分钟刷新的 DSH `time-context`，使工具调用获得当前日期时间。
+  DeepSeek hosted search 继续禁用
+
+### Verification
+
+- 后端模型与搜索 `67 passed`，费用 `8 passed`，模式语义 `9 passed`，workspace、模型、
+  搜索组合 `118 passed`
+- DSH 定向集成 `124 passed`，Workspace 面板 `22 passed`，嵌入式上传引用 `1 passed`，
+  上传链路 `36 passed`，会话/项目隔离 `26 passed`，费用与模型 `109 passed`
+- DSH GUI 完整回归 `4032 passed, 1 skipped`（`289` 个测试文件通过）；OpenWebUI 与
+  DSH production build、聚焦 oxlint、Agent Note 格式、翻译配对和 `git diff --check`
+  通过
+
 ## [0.6.0-rc.16] - 2026.08.31
 
 RC.16 把无工作区对话、项目工作区、Files 与 Terminal 收敛到同一条会话路径，并补齐

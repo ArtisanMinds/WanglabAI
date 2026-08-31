@@ -45,7 +45,11 @@ function rowId(providerId: string, modelId: string): string {
 }
 
 function initialReasoningEffort(model: SessionModels['groups'][number]['models'][number]): string | undefined {
-  if (model.preferredReasoningEffort !== undefined) return model.preferredReasoningEffort
+  if (model.preferredReasoningEffort !== undefined
+    && (model.reasoning === undefined
+      || model.reasoning.efforts.some(item => item.id === model.preferredReasoningEffort))) {
+    return model.preferredReasoningEffort
+  }
   const fallback = model.reasoning?.defaultEffort
   return fallback !== undefined && model.reasoning?.efforts.some(item => item.id === fallback)
     ? fallback
@@ -88,8 +92,14 @@ function selectionOf(state: ModelDirectoryState, id: string): ModelSelection | u
     for (const model of group.models) {
       if (rowId(group.id, model.id) !== id) continue
       const sameRoute = state.current?.provider === group.id && state.current.model === model.id
+      const currentEffort = state.current?.reasoningEffort
+      const supportedCurrentEffort = currentEffort !== undefined
+        && (model.reasoning === undefined
+          || model.reasoning.efforts.some(item => item.id === currentEffort))
+        ? currentEffort
+        : undefined
       const reasoningEffort = sameRoute
-        ? state.current?.reasoningEffort ?? initialReasoningEffort(model)
+        ? supportedCurrentEffort ?? initialReasoningEffort(model)
         : initialReasoningEffort(model)
       return {
         provider: group.id,

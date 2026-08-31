@@ -69,7 +69,7 @@ function initialReasoningEffort(model: ModelProviderGroup['models'][number]): st
  * visible group while the first spelling remains the label users recognize.
  */
 function displayGroupLabel(value: unknown, fallback: string): { key: string; label: string } {
-  const label = String(value ?? '')
+  const label = (typeof value === 'string' ? value : '')
     .normalize('NFKC')
     .replace(/\s+/gu, ' ')
     .trim()
@@ -177,8 +177,11 @@ export function ModelSelect(
     : choices.findIndex(c => c.selection.provider === state.current?.provider && c.selection.model === state.current.model)
   const currentChoice = choices[selectedIndex]
   const reasoning = currentChoice?.model.reasoning
-  const effectiveEffort = state.current?.reasoningEffort
-    ?? (currentChoice === undefined ? undefined : initialReasoningEffort(currentChoice.model))
+  const currentEffort = state.current?.reasoningEffort
+  const effectiveEffort = currentEffort !== undefined
+    && reasoning?.efforts.some(level => level.id === currentEffort)
+    ? currentEffort
+    : currentChoice === undefined ? undefined : initialReasoningEffort(currentChoice.model)
   const effortLabel = reasoning === undefined
     ? undefined
     : effectiveEffort === undefined
@@ -187,11 +190,11 @@ export function ModelSelect(
   const effortChoices = useMemo<readonly EffortChoice[]>(() => reasoning === undefined
     ? []
     : reasoning.efforts.map((effort: ModelReasoningEffort) => ({
-        key: `effort:${effort.id}`,
-        effort: effort.id,
-        label: effort.name,
-        ...effort.description === undefined ? {} : { description: effort.description },
-      })), [reasoning])
+      key: `effort:${effort.id}`,
+      effort: effort.id,
+      label: effort.name,
+      ...effort.description === undefined ? {} : { description: effort.description },
+    })), [reasoning])
   const busy = state.status === 'selecting'
 
   const reload = (force = false): void => {

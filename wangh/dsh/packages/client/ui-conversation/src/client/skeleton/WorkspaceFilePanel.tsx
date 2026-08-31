@@ -1,5 +1,10 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
-import type { ChangeEvent, FormEvent, KeyboardEvent as ReactKeyboardEvent } from 'react'
+import type {
+  ChangeEvent,
+  DragEvent as ReactDragEvent,
+  FormEvent,
+  KeyboardEvent as ReactKeyboardEvent,
+} from 'react'
 import {
   IconChevronLeftOutline14,
   IconChevronRightOutline14,
@@ -38,7 +43,7 @@ interface WorkspaceFilePanelProps {
   workspaces: Pick<IWorkspaces, 'readFile' | 'listDirectory'> &
     Partial<Pick<IWorkspaces, 'createDirectory'>>
   /** Upload one browser file into the active directory. */
-  uploadFile?: (directory: string, file: File) => Promise<void>
+  uploadFile?: (directory: string, file: File) => Promise<string>
   onOpenFile: (path: string) => void
   /** Persist folder navigation in the owning DSH session store. */
   onDirectoryChange?: (path: string) => void
@@ -532,10 +537,12 @@ export function WorkspaceFilePanel({
   const [folderCreating, setFolderCreating] = useState(false)
   const [uploading, setUploading] = useState(false)
   const [uploadError, setUploadError] = useState<string | null>(null)
+  const [dropActive, setDropActive] = useState(false)
   const [directoryRevision, setDirectoryRevision] = useState(0)
   const folderInputRef = useRef<HTMLInputElement>(null)
   const uploadInputRef = useRef<HTMLInputElement>(null)
   const entriesRef = useRef<HTMLUListElement>(null)
+  const dragDepthRef = useRef(0)
   const uploadInputId = useId()
   const activeListing = listing !== null && (directory === '' || listing.path === directory)
     ? listing
@@ -681,11 +688,8 @@ export function WorkspaceFilePanel({
     }
   }
 
-  const uploadFiles = async (event: ChangeEvent<HTMLInputElement>) => {
-    const input = event.currentTarget
-    const files = Array.from(input.files ?? [])
-    input.value = ''
-    if (!canUpload || uploadFile === undefined || files.length === 0) return
+  const uploadFiles = async (files: readonly File[]) => {
+    if (!canUpload || files.length === 0) return
     setUploading(true)
     setUploadError(null)
     let uploaded = false
@@ -700,6 +704,38 @@ export function WorkspaceFilePanel({
       setUploading(false)
       if (uploaded) setDirectoryRevision(value => value + 1)
     }
+  }
+
+  const uploadFromInput = (event: ChangeEvent<HTMLInputElement>) => {
+    const input = event.currentTarget
+    const files = Array.from(input.files ?? [])
+    input.value = ''
+    void uploadFiles(files)
+  }
+
+  const containsFiles = (event: ReactDragEvent<HTMLElement>): boolean =>
+    Array.from(event.dataTransfer.types).includes('Files')
+
+  const enterDropTarget = (event: ReactDragEvent<HTMLElement>) => {
+    if (!canUpload || !containsFiles(event)) return
+    event.preventDefault()
+    dragDepthRef.current += 1
+    setDropActive(true)
+  }
+
+  const leaveDropTarget = (event: ReactDragEvent<HTMLElement>) => {
+    if (!dropActive || !containsFiles(event)) return
+    event.preventDefault()
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1)
+    if (dragDepthRef.current === 0) setDropActive(false)
+  }
+
+  const dropFiles = (event: ReactDragEvent<HTMLElement>) => {
+    if (!canUpload || !containsFiles(event)) return
+    event.preventDefault()
+    dragDepthRef.current = 0
+    setDropActive(false)
+    void uploadFiles(Array.from(event.dataTransfer.files))
   }
 
   const lang = useMemo(() => path === undefined ? undefined : languageFor(path), [path])
@@ -744,7 +780,19 @@ export function WorkspaceFilePanel({
           : view?.encoding === 'utf8' ? 'code' : 'binary'
 
   const browser = (
-    <aside className={css.browser} aria-label={t('file.explorer')}>
+    <aside
+      className={css.browser}
+      aria-label={t('file.explorer')}
+      data-drop-active={dropActive || undefined}
+      onDragEnter={enterDropTarget}
+      onDragOver={(event) => {
+        if (!canUpload || !containsFiles(event)) return
+        event.preventDefault()
+        event.dataTransfer.dropEffect = 'copy'
+      }}
+      onDragLeave={leaveDropTarget}
+      onDrop={dropFiles}
+    >
       {uploadFile !== undefined && (
         <input
           id={uploadInputId}
@@ -754,8 +802,14 @@ export function WorkspaceFilePanel({
           multiple
           disabled={!canUpload}
           data-workspace-upload=""
-          onChange={(event) => { void uploadFiles(event) }}
+          onChange={uploadFromInput}
         />
+      )}
+      {dropActive && (
+        <div className={css.dropTarget} role="status">
+          <IconPaperclipOutline16 />
+          <span>{t('file.dropUpload')}</span>
+        </div>
       )}
       <div className={css.toolbar}>
         <button

@@ -1,8 +1,17 @@
 import { useEffect, useRef, useState } from 'react'
-import type { SkillEntry } from '@deepseek-ai/dsh-api-remotes/client'
+import type { ReactNode } from 'react'
+import type { SkillEntry, ToolEntry } from '@deepseek-ai/dsh-api-remotes/client'
 import {
-  IconCheckOutline16, IconChevronDownOutline14,
-  IconCloseOutline16, IconSkillOutline16, Menu,
+  IconAgentPresetOutline16,
+  IconCheckOutline16,
+  IconChevronDownOutline14,
+  IconCloseOutline16,
+  IconCodeOutline16,
+  IconCordisPluginOutline14,
+  IconGlobeOutline14,
+  IconSkillOutline16,
+  IconTerminalOutline16,
+  Menu,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
@@ -11,6 +20,8 @@ import css from './SkillControl.module.css'
 interface SkillControlInjected {
   listSkills: (signal: AbortSignal) => Promise<readonly SkillEntry[]>
   selectSkills: (skills: readonly string[]) => Promise<readonly string[]>
+  listTools: (signal: AbortSignal) => Promise<readonly ToolEntry[]>
+  selectTools: (tools: readonly string[]) => Promise<readonly string[]>
 }
 
 type SkillControlProps = PropsRuntime<'conversation.input.left'>
@@ -20,12 +31,65 @@ type SkillControlProps = PropsRuntime<'conversation.input.left'>
 interface CapabilityState {
   status: 'idle' | 'loading' | 'ready' | 'error'
   skills: readonly SkillEntry[]
+  tools: readonly ToolEntry[]
   error: string | null
 }
 
-const INITIAL: CapabilityState = { status: 'idle', skills: [], error: null }
+const INITIAL: CapabilityState = { status: 'idle', skills: [], tools: [], error: null }
 
 type SkillMode = 'chat' | 'work' | 'custom'
+type ToolGroupId = 'web' | 'code' | 'jobs' | 'agents' | 'workflow'
+
+interface ToolGroup {
+  id: string
+  label: string
+  description: string
+  icon: ReactNode
+  tools: readonly ToolEntry[]
+}
+
+const TOOL_GROUPS: readonly {
+  id: ToolGroupId
+  names: ReadonlySet<string>
+  icon: ReactNode
+}[] = [
+  {
+    id: 'web',
+    names: new Set(['web_search', 'web_fetch']),
+    icon: <IconGlobeOutline14 />,
+  },
+  {
+    id: 'code',
+    names: new Set(['read', 'write', 'edit', 'str_replace_editor', 'glob', 'grep', 'lsp']),
+    icon: <IconCodeOutline16 size={14} />,
+  },
+  {
+    id: 'jobs',
+    names: new Set(['job_output', 'job_list', 'job_kill']),
+    icon: <IconTerminalOutline16 size={14} />,
+  },
+  {
+    id: 'agents',
+    names: new Set([
+      'subagent', 'subagent_fork', 'send_message', 'interrupt_agent', 'list_agents',
+    ]),
+    icon: <IconAgentPresetOutline16 size={14} />,
+  },
+  {
+    id: 'workflow',
+    names: new Set(['workflow', 'ralph']),
+    icon: <IconSkillOutline16 size={14} />,
+  },
+]
+
+const VISIBLE_GROUPS: Record<SkillMode, ReadonlySet<ToolGroupId>> = {
+  chat: new Set(['web', 'code']),
+  // Work keeps the Chat surface and adds the long-running/delegation tools.
+  // The native preset decides which rows are actually enabled; this only
+  // controls which optional groups the user can inspect from the menu.
+  work: new Set(['web', 'code', 'jobs', 'agents', 'workflow']),
+  custom: new Set(['web', 'code', 'jobs', 'agents', 'workflow']),
+}
 
 function skillMode(agentPreset: string | undefined): SkillMode | undefined {
   if (agentPreset === 'minimal') return 'chat'
@@ -33,8 +97,53 @@ function skillMode(agentPreset: string | undefined): SkillMode | undefined {
   return agentPreset === undefined ? undefined : 'custom'
 }
 
+function toolGroups(
+  mode: SkillMode | undefined,
+  tools: readonly ToolEntry[],
+  t: SkillControlProps['t'],
+): readonly ToolGroup[] {
+  if (mode === undefined) return []
+  const grouped = new Set<string>()
+  const groups = TOOL_GROUPS.flatMap((group): ToolGroup[] => {
+    if (!VISIBLE_GROUPS[mode].has(group.id)) return []
+    const matches = tools.filter(tool => group.names.has(tool.name))
+    if (matches.length === 0) return []
+    for (const tool of matches) grouped.add(tool.name)
+    return [{
+      id: `tools:${group.id}`,
+      label: t(`capabilities.group.${group.id}`),
+      description: t(`capabilities.group.${group.id}.hint`),
+      icon: group.icon,
+      tools: matches,
+    }]
+  })
+  if (mode !== 'custom') return groups
+  for (const group of TOOL_GROUPS) {
+    for (const name of group.names) grouped.add(name)
+  }
+  return [
+    ...groups,
+    ...tools.filter(tool => !grouped.has(tool.name)).map(tool => ({
+      id: `tool:${tool.name}`,
+      label: tool.name,
+      description: tool.description,
+      icon: <IconCordisPluginOutline14 size={14} />,
+      tools: [tool],
+    })),
+  ]
+}
+
+function menuLabel(name: string, description: string) {
+  return (
+    <span className={css.item}>
+      <span className={css.itemName}>{name}</span>
+      <span className={css.itemDescription}>{description}</span>
+    </span>
+  )
+}
+
 export function SkillControl({
-  sessionId, useSessions, listSkills, selectSkills, t,
+  sessionId, useSessions, listSkills, selectSkills, listTools, selectTools, t,
 }: SkillControlProps) {
   const agentPreset = useSessions(state => state.byId[sessionId]?.agentPreset)
   const [open, setOpen] = useState(false)
@@ -65,42 +174,53 @@ export function SkillControl({
     const generation = lifecycle.current.generation
     lifecycle.current.abort = abort
     setState(current => ({ ...current, status: 'loading', error: null }))
-    void listSkills(abort.signal).then(
-      (skills) => {
+    void Promise.all([listSkills(abort.signal), listTools(abort.signal)]).then(
+      ([skills, tools]) => {
         if (lifecycle.current.generation !== generation) return
         lifecycle.current.abort = null
-        setState({ status: 'ready', skills, error: null })
+        setState({ status: 'ready', skills, tools, error: null })
       },
       (reason: unknown) => {
         if (lifecycle.current.generation !== generation) return
         lifecycle.current.abort = null
         setState({
-          status: 'error', skills: [],
+          status: 'error', skills: [], tools: [],
           error: reason instanceof Error ? reason.message : String(reason),
         })
       },
     )
   }
 
-  const applySelection = async (skills: readonly string[]): Promise<void> => {
+  const applySelection = async (
+    nextTools: readonly string[] | undefined,
+    nextSkills: readonly string[] | undefined,
+  ): Promise<void> => {
     if (busy) return
     const generation = lifecycle.current.generation
     setBusy(true)
     try {
-      const selectedSkills = await selectSkills(skills)
+      const [selectedTools, selectedSkills] = await Promise.all([
+        nextTools === undefined
+          ? Promise.resolve(state.tools.filter(item => item.enabled).map(item => item.name))
+          : selectTools(nextTools),
+        nextSkills === undefined
+          ? Promise.resolve(state.skills.filter(item => item.enabled).map(item => item.name))
+          : selectSkills(nextSkills),
+      ])
       if (lifecycle.current.generation !== generation) return
-      const selected = new Set(selectedSkills)
+      const toolSet = new Set(selectedTools)
+      const skillSet = new Set(selectedSkills)
       setState(current => ({
         ...current,
         status: 'ready',
         error: null,
-        skills: current.skills.map(item => ({ ...item, enabled: selected.has(item.name) })),
+        tools: current.tools.map(item => ({ ...item, enabled: toolSet.has(item.name) })),
+        skills: current.skills.map(item => ({ ...item, enabled: skillSet.has(item.name) })),
       }))
     } catch (reason) {
       if (lifecycle.current.generation !== generation) return
       setState(current => ({
         ...current,
-        status: 'error',
         error: reason instanceof Error ? reason.message : String(reason),
       }))
     } finally {
@@ -108,46 +228,74 @@ export function SkillControl({
     }
   }
 
-  const enabledSkills = state.skills.filter(item => item.enabled)
-  const selectedIds = enabledSkills.map(item => item.name)
-  const total = state.skills.length
-  const item = (value: SkillEntry): MenuEntry => ({
-    id: value.name,
-    icon: <IconSkillOutline16 size={14} />,
-    label: (
-      <span className={css.item}>
-        <span className={css.itemName}>{value.name}</span>
-        <span className={css.itemDescription}>{value.description}</span>
-      </span>
-    ),
-    disabled: busy,
-  })
+  const groups = toolGroups(mode, state.tools, t)
+  // DSH returns the current mode's enabled state; the full catalog remains
+  // visible so users can add Skills in Chat or turn Work defaults off.
+  const skills = state.skills
+  const enabledTools = new Set(state.tools.filter(item => item.enabled).map(item => item.name))
+  const enabledSkills = new Set(state.skills.filter(item => item.enabled).map(item => item.name))
+  const visibleToolNames = new Set(groups.flatMap(group => group.tools.map(tool => tool.name)))
+  const visibleSkillNames = new Set(skills.map(skill => skill.name))
+  const selectedIds = [
+    ...groups.filter(group => group.tools.every(tool => enabledTools.has(tool.name))).map(group => group.id),
+    ...skills.filter(skill => enabledSkills.has(skill.name)).map(skill => `skill:${skill.name}`),
+  ]
+  const selectableCount = groups.length + skills.length
+  const selectedCount = selectedIds.length
   const entries: MenuEntry[] = state.status === 'loading'
     ? [{ id: '__loading__', label: t('capabilities.loading'), disabled: true }]
     : state.status === 'error'
       ? [{ id: '__error__', label: state.error ?? t('capabilities.error'), disabled: true }]
-      : total === 0
+      : selectableCount === 0
         ? [{ id: '__empty__', label: t('capabilities.empty'), disabled: true }]
         : [
           ...(mode === undefined
             ? []
             : [{ type: 'label' as const, id: '__mode__', text: t(`capabilities.mode.${mode}.summary`) }]),
-          ...state.skills.map(item),
+          ...(groups.length === 0
+            ? []
+            : [{ type: 'label' as const, id: '__tools__', text: t('capabilities.tools') }]),
+          ...groups.map((group): MenuEntry => ({
+            id: group.id,
+            icon: group.icon,
+            label: menuLabel(group.label, group.description),
+            disabled: busy,
+          })),
+          ...(skills.length === 0
+            ? []
+            : [{ type: 'label' as const, id: '__skills__', text: t('capabilities.skills') }]),
+          ...skills.map((skill): MenuEntry => ({
+            id: `skill:${skill.name}`,
+            icon: <IconSkillOutline16 size={14} />,
+            label: menuLabel(skill.name, skill.whenToUse ?? skill.description),
+            disabled: busy,
+          })),
         ]
-  const footer: MenuEntry[] = total === 0 ? [] : [
+  const footer: MenuEntry[] = selectableCount === 0 ? [] : [
     {
       id: '__enable_all__',
       label: t('capabilities.enableAll'),
       icon: <IconCheckOutline16 size={14} />,
-      disabled: busy || enabledSkills.length === total,
+      disabled: busy || selectedCount === selectableCount,
     },
     {
       id: '__disable_all__',
       label: t('capabilities.disableAll'),
       icon: <IconCloseOutline16 size={14} />,
-      disabled: busy || enabledSkills.length === 0,
+      disabled: busy || selectedCount === 0,
     },
   ]
+
+  const bulkSelection = (enable: boolean): void => {
+    const tools = state.tools
+      .filter(tool => visibleToolNames.has(tool.name) ? enable : tool.enabled)
+      .map(tool => tool.name)
+    const selectedSkills = state.skills
+      .filter(skill => visibleSkillNames.has(skill.name) ? enable : skill.enabled)
+      .map(skill => skill.name)
+    void applySelection(tools, selectedSkills)
+  }
+
   return (
     <Menu
       open={open}
@@ -157,14 +305,26 @@ export function SkillControl({
       selectedIds={selectedIds}
       onSelect={(id) => {
         if (id === '__enable_all__' || id === '__disable_all__') {
-          const enable = id === '__enable_all__'
-          void applySelection(enable ? state.skills.map(item => item.name) : [])
+          bulkSelection(id === '__enable_all__')
           return
         }
-        const names = new Set(enabledSkills.map(value => value.name))
-        if (names.has(id)) names.delete(id)
-        else names.add(id)
-        void applySelection(state.skills.filter(value => names.has(value.name)).map(value => value.name))
+        if (id.startsWith('skill:')) {
+          const name = id.slice('skill:'.length)
+          const next = new Set(enabledSkills)
+          if (next.has(name)) next.delete(name)
+          else next.add(name)
+          void applySelection(undefined, state.skills.filter(skill => next.has(skill.name)).map(skill => skill.name))
+          return
+        }
+        const group = groups.find(item => item.id === id)
+        if (group === undefined) return
+        const next = new Set(enabledTools)
+        const enabled = group.tools.every(tool => next.has(tool.name))
+        for (const tool of group.tools) {
+          if (enabled) next.delete(tool.name)
+          else next.add(tool.name)
+        }
+        void applySelection(state.tools.filter(tool => next.has(tool.name)).map(tool => tool.name), undefined)
       }}
       side="top"
       align="start"
@@ -185,9 +345,7 @@ export function SkillControl({
           }}
         >
           <IconSkillOutline16 />
-          <span className={css.triggerLabel}>
-            {t('capabilities.open')}
-          </span>
+          <span className={css.triggerLabel}>{t('capabilities.open')}</span>
           {modeLabel !== undefined && <span className={css.modeLabel}>· {modeLabel}</span>}
           <IconChevronDownOutline14 className={css.chevron} />
         </button>

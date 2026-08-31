@@ -3,6 +3,7 @@
  * The plugin creates its handle at apply time so identity follows the fiber.
  */
 import { defineStore, type EngineStoreHandle } from '@deepseek-ai/dsh-client-runtime/client'
+import type { BillingSummary } from './contract/billing.ts'
 import type { CallId, ChatStoreState, DetailsMode, OpenFileTarget, SelectionTarget } from './contract/views.ts'
 
 /** Declared action shape used to give the exported factory a stable return type. */
@@ -43,6 +44,40 @@ export function createChatStore(): EngineStoreHandle<ChatStoreState, ChatActions
       setFile: (d, target: OpenFileTarget | null) => { d.file = target },
       setWorkspaceDirectory: (d, path: string | null) => { d.workspaceDirectory = path },
       setDetailsMode: (d, mode: DetailsMode) => { d.detailsMode = mode },
+    },
+  })
+}
+
+/** Session-local upstream billing values shared by the stats and turn-footer entries. */
+export interface BillingStoreState {
+  /** Latest authoritative summary used by the conversation-wide stats line. */
+  summary?: BillingSummary | undefined
+  /** Latest authoritative amount observed for each DSH turn. */
+  turnCosts: Record<string, string>
+}
+
+/** Declared action shape for the session-local billing store. */
+type BillingActions = {
+  apply: (draft: BillingStoreState, summary: BillingSummary) => void
+  reset: (draft: BillingStoreState) => void
+}
+
+/**
+ * Declares non-persisted upstream billing state for one session.
+ * @returns the billing store handle.
+ */
+export function createBillingStore(): EngineStoreHandle<BillingStoreState, BillingActions> {
+  return defineStore({
+    init: (): BillingStoreState => ({ turnCosts: {} }),
+    actions: {
+      apply: (draft, summary: BillingSummary) => {
+        draft.summary = summary
+        if (summary.state !== 'empty') draft.turnCosts[String(summary.turn)] = summary.turnCost
+      },
+      reset: (draft) => {
+        draft.summary = undefined
+        draft.turnCosts = {}
+      },
     },
   })
 }

@@ -1740,7 +1740,7 @@ def test_fresh_chat_uses_native_preset_defaults_without_extra_rpcs(monkeypatch):
     monkeypatch.setattr(dsh_web, "_target_rpc", target_rpc)
     asyncio.run(
         dsh_web._apply_agent_mode_capabilities(
-            SimpleNamespace(), _user(), _model_context(), "minimal", fresh=True
+            SimpleNamespace(), _user(), _model_context(), "minimal"
         )
     )
 
@@ -1753,7 +1753,7 @@ def test_fresh_work_uses_the_native_standard_catalog_without_extra_rpcs(monkeypa
     monkeypatch.setattr(dsh_web, "_target_rpc", target_rpc)
     asyncio.run(
         dsh_web._apply_agent_mode_capabilities(
-            SimpleNamespace(), _user(), _model_context(), "standard", fresh=True
+            SimpleNamespace(), _user(), _model_context(), "standard"
         )
     )
 

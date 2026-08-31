@@ -8,6 +8,12 @@
   config:
     default: standard
 
+- insert:
+    - id: time-context
+      name: '@deepseek-ai/dsh-time-context'
+      config:
+        refreshIntervalMs: 60000
+
 # The production candidate serves immutable DSH assets. HMR is only useful
 # for a local source watcher and otherwise polls a route that the authenticated
 # WangH surface deliberately does not expose.

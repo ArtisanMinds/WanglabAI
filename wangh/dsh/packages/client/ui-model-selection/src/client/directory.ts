@@ -39,7 +39,16 @@ interface CachedModelDirectory {
   groups: ModelProviderGroup[]
 }
 
+interface ParsedModelDirectoryCache {
+  key: string
+  revision: string
+  bootRevision: string
+  raw: string
+  groups: ModelProviderGroup[]
+}
+
 const MODEL_DIRECTORY_CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1_000
+let parsedModelDirectoryCache: ParsedModelDirectoryCache | undefined
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -101,16 +110,33 @@ function cachedModelGroups(): ModelProviderGroup[] | undefined {
   try {
     const raw = window.localStorage.getItem(config.key)
     if (raw === null) return undefined
+    if (parsedModelDirectoryCache?.key === config.key
+      && parsedModelDirectoryCache.revision === config.revision
+      && parsedModelDirectoryCache.bootRevision === config.bootRevision
+      && parsedModelDirectoryCache.raw === raw) {
+      return parsedModelDirectoryCache.groups
+    }
     const value: unknown = JSON.parse(raw)
     if (!isRecord(value) || value.version !== 1
       || value.revision !== config.revision || value.bootRevision !== config.bootRevision
       || typeof value.storedAt !== 'number'
       || Date.now() - value.storedAt > MODEL_DIRECTORY_CACHE_MAX_AGE_MS
       || !validCachedGroups(value.groups)) return undefined
+    parsedModelDirectoryCache = {
+      key: config.key,
+      revision: config.revision,
+      bootRevision: config.bootRevision,
+      raw,
+      groups: value.groups,
+    }
     return value.groups
   } catch {
-    // Storage denial or malformed user-edited data leaves the Host RPC authoritative.
-    return undefined
+    // A same-page cache remains usable when storage becomes unavailable.
+    return parsedModelDirectoryCache?.key === config.key
+      && parsedModelDirectoryCache.revision === config.revision
+      && parsedModelDirectoryCache.bootRevision === config.bootRevision
+      ? parsedModelDirectoryCache.groups
+      : undefined
   }
 }
 
@@ -124,8 +150,16 @@ function persistModelGroups(groups: readonly ModelProviderGroup[]): void {
     storedAt: Date.now(),
     groups: [...groups],
   }
+  const raw = JSON.stringify(value)
+  parsedModelDirectoryCache = {
+    key: config.key,
+    revision: config.revision,
+    bootRevision: config.bootRevision,
+    raw,
+    groups: value.groups,
+  }
   try {
-    window.localStorage.setItem(config.key, JSON.stringify(value))
+    window.localStorage.setItem(config.key, raw)
   } catch {
     // Private browsing and quota failures affect only this optional warm cache.
   }
@@ -218,6 +252,27 @@ function initialDirectoryState(cachedGroups: ModelProviderGroup[] | undefined): 
     failures: [],
     status: 'idle',
     error: null,
+  }
+}
+
+/** Keep a submitted effort inside the exact model's adapter-owned catalog. */
+function catalogSelection(
+  selection: ModelSelection,
+  groups: readonly ModelProviderGroup[],
+): ModelSelection {
+  const model = groups
+    .find(group => group.id === selection.provider)
+    ?.models.find(entry => entry.id === selection.model)
+  const reasoning = model?.reasoning
+  if (reasoning === undefined || selection.reasoningEffort === undefined) return selection
+  if (reasoning.efforts.some(effort => effort.id === selection.reasoningEffort)) return selection
+  const fallback = reasoning.defaultEffort
+  return {
+    provider: selection.provider,
+    model: selection.model,
+    ...(fallback !== undefined && reasoning.efforts.some(effort => effort.id === fallback)
+      ? { reasoningEffort: fallback }
+      : {}),
   }
 }
 
@@ -404,15 +459,16 @@ export class ModelDirectory {
  */
   async select(selection: ModelSelection): Promise<void> {
     this.assertAvailable()
+    const normalized = catalogSelection(selection, this.store.getSnapshot().groups)
     const generation = ++this.generation
     this.store.update((s) => { s.status = 'selecting'; s.error = null })
     const { result } = await this.sessions.selectModel({
       sessionId: this.sessionId,
-      provider: selection.provider,
-      model: selection.model,
-      ...selection.reasoningEffort === undefined
+      provider: normalized.provider,
+      model: normalized.model,
+      ...normalized.reasoningEffort === undefined
         ? {}
-        : { reasoningEffort: selection.reasoningEffort },
+        : { reasoningEffort: normalized.reasoningEffort },
     })
     if (this.disposed || generation !== this.generation) {
       if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`)

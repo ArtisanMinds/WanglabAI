@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { ComponentProps } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { SkillEntry } from '@deepseek-ai/dsh-api-remotes/client'
+import type { SkillEntry, ToolEntry } from '@deepseek-ai/dsh-api-remotes/client'
 import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import { en as commonEn } from '@deepseek-ai/dsh-client-locale/src/locales/en.ts'
 import { en } from '../src/client/locales.ts'
@@ -11,7 +11,7 @@ import { SkillControl } from '../src/client/skeleton/SkillControl.tsx'
 const t = makeTranslate(en, commonEn)
 const CATALOG: readonly SkillEntry[] = [
   {
-    name: 'pdf-reader',
+    name: 'pdf',
     description: 'Read PDF documents',
     modelInvocable: true,
     userInvocable: true,
@@ -34,6 +34,20 @@ const NEXT_CATALOG: readonly SkillEntry[] = [
     enabled: false,
   },
 ]
+const TOOLS: readonly ToolEntry[] = [
+  { name: 'bash', description: 'Persistent terminal', enabled: true },
+  { name: 'web_search', description: 'Search the Web', enabled: true },
+  { name: 'web_fetch', description: 'Fetch a Web page', enabled: true },
+  { name: 'write', description: 'Write a file', enabled: true },
+  { name: 'edit', description: 'Edit a file', enabled: true },
+]
+const WORK_TOOLS: readonly ToolEntry[] = [
+  { name: 'bash', description: 'Terminal', enabled: true },
+  { name: 'web_search', description: 'Search the Web', enabled: true },
+  { name: 'write', description: 'Write a file', enabled: true },
+  { name: 'job_list', description: 'List jobs', enabled: true },
+  { name: 'subagent', description: 'Delegate work', enabled: true },
+]
 
 afterEach(cleanup)
 
@@ -50,6 +64,8 @@ function props(overrides: Record<string, unknown> = {}): ComponentProps<typeof S
     useWorkspaces: vi.fn(),
     listSkills: vi.fn(() => Promise.resolve(CATALOG)),
     selectSkills: vi.fn((names: readonly string[]) => Promise.resolve(names)),
+    listTools: vi.fn(() => Promise.resolve(TOOLS)),
+    selectTools: vi.fn((names: readonly string[]) => Promise.resolve(names)),
     t,
     ...overrides,
   } as unknown as ComponentProps<typeof SkillControl>
@@ -65,14 +81,14 @@ describe('SkillControl', () => {
     expect(screen.getByRole('button', { name: 'Skill' }).textContent).toContain('Chat')
     fireEvent.click(screen.getByRole('button', { name: 'Skill' }))
     await screen.findByRole('menuitem', { name: /slides/i })
-    expect(screen.getByText('Chat · Extra Skills off by default')).toBeTruthy()
+    expect(screen.getByText('Chat · Shell and files always available')).toBeTruthy()
     expect(listSkills).toHaveBeenCalledOnce()
 
     await act(async () => {
       fireEvent.click(screen.getByRole('menuitem', { name: /slides/i }))
     })
     await waitFor(() => {
-      expect(selectSkills).toHaveBeenCalledWith(['pdf-reader', 'slides'])
+      expect(selectSkills).toHaveBeenCalledWith(['pdf', 'slides'])
     })
     expect(screen.getByRole('button', { name: 'Skill' })).toBeTruthy()
   })
@@ -82,7 +98,7 @@ describe('SkillControl', () => {
     render(<SkillControl {...props({ selectSkills })} />)
 
     fireEvent.click(screen.getByRole('button', { name: 'Skill' }))
-    const skill = await screen.findByRole('menuitem', { name: /pdf-reader/i })
+    const skill = await screen.findByRole('menuitem', { name: /pdf/i })
     expect(skill.querySelector('svg')).toBeTruthy()
 
     fireEvent.click(screen.getByRole('menuitem', { name: 'Disable all' }))
@@ -92,7 +108,7 @@ describe('SkillControl', () => {
 
     fireEvent.click(screen.getByRole('menuitem', { name: 'Enable all' }))
     await waitFor(() => {
-      expect(selectSkills).toHaveBeenLastCalledWith(['pdf-reader', 'slides'])
+      expect(selectSkills).toHaveBeenLastCalledWith(['pdf', 'slides'])
     })
   })
 
@@ -129,31 +145,40 @@ describe('SkillControl', () => {
 
     await act(async () => { previous.resolve(CATALOG) })
     expect(screen.getByRole('button', { name: 'Skill' })).toBeTruthy()
-    expect(screen.queryByText('pdf-reader')).toBeNull()
+    expect(screen.queryByRole('menuitem', { name: /pdf/i })).toBeNull()
   })
 
   it('reloads the catalog when the same session changes Chat or Work mode', async () => {
     const listSkills = vi.fn()
       .mockResolvedValueOnce(CATALOG)
       .mockResolvedValueOnce(NEXT_CATALOG)
+    const listTools = vi.fn()
+      .mockResolvedValueOnce(TOOLS)
+      .mockResolvedValueOnce(WORK_TOOLS)
     const view = render(<SkillControl {...props({
       listSkills,
+      listTools,
       useSessions: sessions('minimal'),
     })} />)
 
     fireEvent.click(screen.getByRole('button', { name: 'Skill' }))
-    expect(await screen.findByRole('menuitem', { name: /pdf-reader/i })).toBeTruthy()
+    expect(await screen.findByRole('menuitem', { name: /pdf/i })).toBeTruthy()
 
     view.rerender(<SkillControl {...props({
       listSkills,
+      listTools,
       useSessions: sessions('standard'),
     })} />)
     expect(screen.getByRole('button', { name: 'Skill' }).textContent).toContain('Work')
     fireEvent.click(screen.getByRole('button', { name: 'Skill' }))
     expect(await screen.findByRole('menuitem', { name: /slides/i })).toBeTruthy()
-    expect(screen.getByText('Work · Installed Skills on by default')).toBeTruthy()
-    expect(screen.queryByText('pdf-reader')).toBeNull()
+    expect(screen.getByText('Work · Complete work set enabled by default')).toBeTruthy()
+    expect(screen.queryByRole('menuitem', { name: /pdf/i })).toBeNull()
+    expect(screen.getByRole('menuitem', { name: /web/i })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: /code/i })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: /background jobs/i })).toBeTruthy()
     expect(listSkills).toHaveBeenCalledTimes(2)
+    expect(listTools).toHaveBeenCalledTimes(2)
   })
 
   it('identifies a user-defined mode without exposing its implementation id', async () => {
@@ -163,7 +188,7 @@ describe('SkillControl', () => {
     expect(trigger.textContent).toContain('Custom')
     expect(trigger.textContent).not.toContain('research-private')
     fireEvent.click(trigger)
-    expect(await screen.findByText('Custom · Saved Skill selection')).toBeTruthy()
+    expect(await screen.findByText('Custom · Custom capability set')).toBeTruthy()
   })
 
   it('discards a selection result from the previous session', async () => {
