@@ -14,7 +14,7 @@ import type { IApiClient } from '@deepseek-ai/dsh-api-remotes/client'
 import {
   createSnapshotStore, type SessionId, type SnapshotStore,
 } from '@deepseek-ai/dsh-client-runtime/client'
-import { messageOf, presetOptions, visiblePresetRoster } from './settings-store.ts'
+import { messageOf, presetOptions, readRoster, visiblePresetRoster } from './settings-store.ts'
 import type { AgentPresetOption } from './settings-store.ts'
 
 /** Hero-chip snapshot. */
@@ -86,12 +86,12 @@ export class AgentPresetSeatController {
    */
   async load(): Promise<void> {
     try {
-      const response = await this.api.agentPresets.list({})
-      if (!response.result.ok) {
-        this.set({ error: response.result.error.message })
+      const roster = await readRoster(this.api)
+      if (!roster.ok) {
+        this.set({ error: roster.error })
         return
       }
-      const presets = visiblePresetRoster(response.result.value.presets)
+      const presets = visiblePresetRoster(roster.value.presets)
       this.fallback = presets.find(preset => preset.isDefault)?.id ?? presets[0]?.id ?? ''
       const options = presetOptions(presets)
       const sessionPreset = this.currentSession()?.agentPreset

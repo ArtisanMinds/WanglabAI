@@ -1,10 +1,9 @@
 name: wanglabai-candidate
 
 x-dsh-worker: &dsh-worker
-  image: ${CANDIDATE_WANGLAB_IMAGE:-wanglabai}
+  image: ${CANDIDATE_DSH_IMAGE:-wanglabai-dsh-worker}
   restart: unless-stopped
   environment:
-    WANGLAB_ROLE: dsh-worker
     AGENT_HARNESS_DSH_KEY: ${CANDIDATE_HARNESS_DSH_KEY:?set CANDIDATE_HARNESS_DSH_KEY in .env}
     AGENT_RUNTIME_SECRET: ${CANDIDATE_RUNTIME_SECRET:?set CANDIDATE_RUNTIME_SECRET in .env}
     AGENT_HARNESS_GATEWAY_URL: http://webui:8080
@@ -82,8 +81,8 @@ services:
     image: ${CANDIDATE_WEBUI_IMAGE:-wanglabai}
     container_name: wanglabai-candidate-webui
     restart: unless-stopped
-    # The combined image starts WebUI, the Terminals orchestrator, and the
-    # Redis worker in one control-plane container. Root is required only for
+    # The control-plane image starts WebUI and the Terminals orchestrator.
+    # Root is required only for
     # Docker/XFS administration; the WebUI and worker drop to `user` in the
     # image entrypoint.
     user: "0:0"
@@ -116,7 +115,7 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     environment:
-      WANGLAB_ROLE: all
+      WANGLAB_ROLE: control-plane
       PORT: 8080
       # The candidate UI is served on this same loopback origin. Do not leave
       # the control plane on the framework's wildcard CORS default.
@@ -147,9 +146,9 @@ services:
       AGENT_DEFAULT_TERMINAL_ID: wanglabai-candidate-terminal
       AGENT_TERMINAL_POLICY_ID: wanglabai-candidate
       AGENT_TERMINAL_POLICY_AUTOCONFIGURE: ${AGENT_TERMINAL_POLICY_AUTOCONFIGURE:-false}
-      AGENT_TERMINAL_IMAGE: ${CANDIDATE_AGENT_IMAGE:-wanglabai}
+      AGENT_TERMINAL_IMAGE: ${CANDIDATE_EXECUTOR_IMAGE:-wanglabai-executor}
       # DSH providers call the authenticated New API relay on the WebUI
-      # control plane. Port 8000 belongs only to isolated Agent containers.
+      # control plane. Executor port 8000 stays private to this network.
       AGENT_HARNESS_GATEWAY_URL: http://webui:8080
       AGENT_HARNESS_PUBLIC_GATEWAY_URL: http://webui:8080
       AGENT_WORKSPACE_QUOTA_BYTES: ${CANDIDATE_WORKSPACE_QUOTA_BYTES:-2147483648}
@@ -168,18 +167,16 @@ services:
       TERMINALS_DOCKER_HOST: 127.0.0.1
       TERMINALS_DOCKER_DATA_DIR: ${CANDIDATE_AGENT_DATA_DIR:-/home/SATA/WanglabAI/wanglab-harness-candidate}
       TERMINALS_AGENT_DATA_DIR: ${CANDIDATE_AGENT_DATA_DIR:-/home/SATA/WanglabAI/wanglab-harness-candidate}
-      TERMINALS_AGENT_STATE_DIR: ${CANDIDATE_AGENT_DATA_DIR:-/home/SATA/WanglabAI/wanglab-harness-candidate}/state
       TERMINALS_AGENT_WORKSPACE_DIR: ${CANDIDATE_AGENT_DATA_DIR:-/home/SATA/WanglabAI/wanglab-harness-candidate}/workspaces
       TERMINALS_AGENT_WORKSPACE_QUOTA_MODE: ${CANDIDATE_WORKSPACE_QUOTA_MODE:-required}
-      # One XFS project id is assigned to each user's HOME, DSH state, and
-      # workspace.  This is the advertised 2 GiB persistent-data boundary.
+      # One XFS project id covers each user's HOME and workspace.
       TERMINALS_AGENT_QUOTA_SCOPE: ${CANDIDATE_AGENT_QUOTA_SCOPE:-user-persistent}
       TERMINALS_AGENT_REQUIRE_SATA: ${CANDIDATE_REQUIRE_SATA:-true}
       TERMINALS_AGENT_CONTAINER_UID: ${CANDIDATE_AGENT_CONTAINER_UID:-1000}
       TERMINALS_AGENT_CONTAINER_GID: ${CANDIDATE_AGENT_CONTAINER_GID:-1000}
       TERMINALS_AGENT_CGROUP_PARENT: ${CANDIDATE_AGENT_CGROUP_PARENT:-/wanglabai-candidate-harness}
       TERMINALS_INSTANCE_NAMESPACE: wanglabai-candidate
-      TERMINALS_IMAGE: ${CANDIDATE_AGENT_IMAGE:-wanglabai}
+      TERMINALS_IMAGE: ${CANDIDATE_EXECUTOR_IMAGE:-wanglabai-executor}
       TERMINALS_MAX_CPU: ${CANDIDATE_MAX_CPU:-4}
       TERMINALS_MAX_MEMORY: ${CANDIDATE_MAX_MEMORY:-4G}
       TERMINALS_MAX_STORAGE: ${CANDIDATE_MAX_STORAGE:-2G}

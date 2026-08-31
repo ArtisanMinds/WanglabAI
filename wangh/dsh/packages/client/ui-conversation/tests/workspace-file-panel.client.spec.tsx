@@ -292,7 +292,7 @@ describe('WorkspaceFilePanel', () => {
     expect(screen.getByRole('list', { name: '项目文件和文件夹' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'workspace' })).toBeTruthy()
     expect(fs.readFile).not.toHaveBeenCalled()
-    expect(fs.listDirectory).toHaveBeenCalledWith('/workspace', expect.any(AbortSignal), SESSION)
+    expect(fs.listDirectory).toHaveBeenCalledWith(undefined, expect.any(AbortSignal), SESSION)
     file.click()
     expect(openFile).toHaveBeenCalledWith('/workspace/readme.md')
   })
@@ -494,7 +494,7 @@ describe('WorkspaceFilePanel', () => {
     expect(screen.queryByText('载入文件…')).toBeNull()
   })
 
-  it('does not browse outside the session workspace when cwd is present', async () => {
+  it('rejects a direct file target outside a known workspace root before reading it', async () => {
     const fs = workspaces({
       path: '/other/secret.txt',
       mediaType: 'text/plain',
@@ -512,10 +512,33 @@ describe('WorkspaceFilePanel', () => {
         t={t}
       />,
     )
+
     expect(await screen.findByText('只能查看当前对话工作区内的文件')).toBeTruthy()
     expect(fs.readFile).not.toHaveBeenCalled()
+  })
+
+  it('surfaces the Host rejection for a file outside the session workspace', async () => {
+    const fs = {
+      readFile: vi.fn(async () => {
+        throw new Error('file access is limited to the current conversation workspace')
+      }),
+      listDirectory: vi.fn(async () => {
+        throw new Error('directory access is limited to the current conversation workspace')
+      }),
+    }
+    render(
+      <WorkspaceFilePanel
+        sessionId={SESSION}
+        cwd={undefined}
+        path="/other/secret.txt"
+        workspaces={fs}
+        onOpenFile={noopOpenFile}
+        t={t}
+      />,
+    )
+    expect(await screen.findByText('file access is limited to the current conversation workspace')).toBeTruthy()
     await vi.waitFor(() => {
-      expect(fs.listDirectory).toHaveBeenCalledWith('/workspace', expect.any(AbortSignal), SESSION)
+      expect(fs.listDirectory).toHaveBeenCalledWith('/other', expect.any(AbortSignal), SESSION)
     })
   })
 
@@ -732,20 +755,25 @@ describe('WorkspaceFilePanel', () => {
     })
   })
 
-  it('uses the Host listing root while the session cwd projection is still loading', async () => {
-    const root = listing('/workspace')
+  it('uses the Host listing root instead of a stale session cwd for uploads', async () => {
+    const root = listing('/home/user/workspace/.wangh/chats/private-chat')
+    root.home = root.path
+    root.crumbs = [{ name: 'private-chat', path: root.path, hidden: false }]
     root.entries = []
     const fs = {
       readFile: vi.fn(async () => {
         throw new Error('readFile must not be called')
       }),
-      listDirectory: vi.fn(async () => root),
+      listDirectory: vi.fn(async (path?: string) => {
+        if (path !== undefined) throw new Error('stale session cwd must not be requested')
+        return root
+      }),
     }
     const uploadFile = vi.fn(async () => undefined)
     render(
       <WorkspaceFilePanel
         sessionId={SESSION}
-        cwd={undefined}
+        cwd="/workspace/stale-session"
         workspaces={fs}
         uploadFile={uploadFile}
         onOpenFile={noopOpenFile}
@@ -754,8 +782,10 @@ describe('WorkspaceFilePanel', () => {
     )
 
     const uploadButton = await screen.findByRole('button', { name: '上传文件' })
+    await screen.findByText('此文件夹为空')
     await vi.waitFor(() => {
       expect(uploadButton.getAttribute('aria-disabled')).toBe('false')
+      expect(fs.listDirectory).toHaveBeenCalledWith(undefined, expect.any(AbortSignal), SESSION)
     })
     const file = new File(['draft'], 'draft.txt', { type: 'text/plain' })
     const input = document.querySelector<HTMLInputElement>('input[data-workspace-upload]')
@@ -763,7 +793,7 @@ describe('WorkspaceFilePanel', () => {
     fireEvent.change(input as HTMLInputElement, { target: { files: [file] } })
 
     await vi.waitFor(() => {
-      expect(uploadFile).toHaveBeenCalledWith('/workspace', file)
+      expect(uploadFile).toHaveBeenCalledWith(root.path, file)
     })
   })
 

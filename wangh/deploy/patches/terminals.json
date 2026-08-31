@@ -5,8 +5,8 @@
   "upstream_commit": "f4105f845e98cc29c56dc46a789ca4c6082eea9f",
   "version": "0.2.1",
   "patch_level": "wanglab-1",
-  "patch_sha256": "63ef99cd0024196f867dfcf250319c21757450829bed5177048c1e73fc2f507e",
-  "source_fingerprint": "8e08b540383f9b90c33ac5bd583430498ac68e9b18386ef066152c3d3ceb8c94",
+  "patch_sha256": "767e69d3c6dd642f0d98561a39f045f56495f0b8274d1ecc0b8ebaa1586e3a54",
+  "source_fingerprint": "31f9c82c84c18becdfcb30b7c69d31a9b809640b0fa426a18c5397e55540be1c",
   "files": [
     ".github/pull_request_template.md",
     ".github/workflows/docker-build.yml",

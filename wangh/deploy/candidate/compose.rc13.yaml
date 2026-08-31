@@ -15,31 +15,31 @@ services:
       - wanglabai-candidate-redis:/data
 
   dsh-worker-1:
-    image: ${RC13_IMAGE:?set RC13_IMAGE in the rc13 env file}
+    image: ${RC13_DSH_IMAGE:?set RC13_DSH_IMAGE in the rc13 env file}
     container_name: wanglabai-rc13-dsh-worker-1
     volumes:
       - wanglabai-candidate-dsh-worker-1-state:/home/user/.wangh
 
   dsh-worker-2:
-    image: ${RC13_IMAGE:?set RC13_IMAGE in the rc13 env file}
+    image: ${RC13_DSH_IMAGE:?set RC13_DSH_IMAGE in the rc13 env file}
     container_name: wanglabai-rc13-dsh-worker-2
     volumes:
       - wanglabai-candidate-dsh-worker-2-state:/home/user/.wangh
 
   dsh-worker-3:
-    image: ${RC13_IMAGE:?set RC13_IMAGE in the rc13 env file}
+    image: ${RC13_DSH_IMAGE:?set RC13_DSH_IMAGE in the rc13 env file}
     container_name: wanglabai-rc13-dsh-worker-3
     volumes:
       - wanglabai-candidate-dsh-worker-3-state:/home/user/.wangh
 
   dsh-worker-4:
-    image: ${RC13_IMAGE:?set RC13_IMAGE in the rc13 env file}
+    image: ${RC13_DSH_IMAGE:?set RC13_DSH_IMAGE in the rc13 env file}
     container_name: wanglabai-rc13-dsh-worker-4
     volumes:
       - wanglabai-candidate-dsh-worker-4-state:/home/user/.wangh
 
   webui:
-    image: ${RC13_IMAGE:?set RC13_IMAGE in the rc13 env file}
+    image: ${RC13_WEBUI_IMAGE:?set RC13_WEBUI_IMAGE in the rc13 env file}
     container_name: wanglabai-rc13-webui
     devices: !override
       - "${RC13_XFS_QUOTA_DEVICE:?resolve RC13_XFS_QUOTA_DEVICE from the RC.13 data mount}:${RC13_XFS_QUOTA_DEVICE:?resolve RC13_XFS_QUOTA_DEVICE from the RC.13 data mount}:rwm"
@@ -61,13 +61,12 @@ services:
       AGENT_DEFAULT_TERMINAL_ID: wanglabai-rc13-terminal
       AGENT_TERMINAL_POLICY_ID: wanglabai-rc13
       AGENT_TERMINAL_POLICY_AUTOCONFIGURE: "true"
-      AGENT_TERMINAL_IMAGE: ${RC13_IMAGE:?set RC13_IMAGE in the rc13 env file}
-      TERMINALS_IMAGE: ${RC13_IMAGE:?set RC13_IMAGE in the rc13 env file}
+      AGENT_TERMINAL_IMAGE: ${RC13_EXECUTOR_IMAGE:?set RC13_EXECUTOR_IMAGE in the rc13 env file}
+      TERMINALS_IMAGE: ${RC13_EXECUTOR_IMAGE:?set RC13_EXECUTOR_IMAGE in the rc13 env file}
       TERMINALS_DOCKER_NETWORK: wanglabai-rc13
       TERMINALS_INSTANCE_NAMESPACE: wanglabai-rc13
       TERMINALS_DOCKER_DATA_DIR: ${RC13_AGENT_DATA_DIR:-/home/SATA/WanglabAI/wanglab-harness-rc13}
       TERMINALS_AGENT_DATA_DIR: ${RC13_AGENT_DATA_DIR:-/home/SATA/WanglabAI/wanglab-harness-rc13}
-      TERMINALS_AGENT_STATE_DIR: ${RC13_AGENT_DATA_DIR:-/home/SATA/WanglabAI/wanglab-harness-rc13}/state
       TERMINALS_AGENT_WORKSPACE_DIR: ${RC13_AGENT_DATA_DIR:-/home/SATA/WanglabAI/wanglab-harness-rc13}/workspaces
       TERMINALS_AGENT_CGROUP_PARENT: ${RC13_AGENT_CGROUP_PARENT:-/wanglabai-rc13-harness}
       TERMINAL_SERVER_CONNECTIONS: >-

@@ -96,6 +96,16 @@ def _model_context():
     )
 
 
+def test_shared_dsh_resolution_never_falls_back_to_a_user_executor(monkeypatch):
+    monkeypatch.setattr(dsh_web, "select_harness_worker", lambda *_args, **_kwargs: None)
+
+    with pytest.raises(HTTPException) as raised:
+        asyncio.run(dsh_web._resolve_target(SimpleNamespace(), _user()))
+
+    assert raised.value.status_code == 503
+    assert raised.value.detail == "WanglabAI shared DSH pool is not configured"
+
+
 def test_initial_model_prefers_explicit_then_admin_default():
     authorized = {"catalog-first": {}, "admin-default": {}, "requested": {}}
     request = SimpleNamespace(
@@ -1723,14 +1733,9 @@ def test_custom_mode_saves_and_reapplies_skill_and_tool_selections(monkeypatch):
     ]
 
 
-def test_fresh_chat_disables_installed_skills_without_relisting_native_tools(
-    monkeypatch,
-):
-    calls = []
-
-    async def target_rpc(_target, method, payload, *, rpc_id):
-        calls.append((method, payload, rpc_id))
-        return payload
+def test_fresh_chat_uses_native_preset_defaults_without_extra_rpcs(monkeypatch):
+    async def target_rpc(*_args, **_kwargs):
+        raise AssertionError("a fresh Chat session already uses native DSH defaults")
 
     monkeypatch.setattr(dsh_web, "_target_rpc", target_rpc)
     asyncio.run(
@@ -1738,11 +1743,6 @@ def test_fresh_chat_disables_installed_skills_without_relisting_native_tools(
             SimpleNamespace(), _user(), _model_context(), "minimal", fresh=True
         )
     )
-
-    assert [(method, payload) for method, payload, _rpc_id in calls] == [
-        ("skill.select", {"sessionId": "dsh-a", "skills": []}),
-    ]
-
 
 def test_fresh_work_uses_the_native_standard_catalog_without_extra_rpcs(monkeypatch):
     async def target_rpc(*_args, **_kwargs):
@@ -1764,7 +1764,6 @@ def test_fresh_work_uses_the_native_standard_catalog_without_extra_rpcs(monkeypa
         (
             "minimal",
             [
-                ("skill.select", {"sessionId": "dsh-a", "skills": []}),
                 ("tool.list", {"sessionId": "dsh-a"}),
                 (
                     "tool.select",
@@ -1775,11 +1774,6 @@ def test_fresh_work_uses_the_native_standard_catalog_without_extra_rpcs(monkeypa
         (
             "standard",
             [
-                ("skill.list", {"sessionId": "dsh-a"}),
-                (
-                    "skill.select",
-                    {"sessionId": "dsh-a", "skills": ["pdf-reader", "slides"]},
-                ),
                 ("tool.list", {"sessionId": "dsh-a"}),
                 (
                     "tool.select",

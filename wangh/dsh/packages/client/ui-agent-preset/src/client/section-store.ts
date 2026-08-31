@@ -10,7 +10,7 @@
 import type { IApiClient } from '@deepseek-ai/dsh-api-remotes/client'
 import { createSnapshotStore, type SnapshotStore } from '@deepseek-ai/dsh-client-runtime/client'
 import {
-  beginRosterRead, messageOf, visiblePresetRoster, writeDefaultPreset,
+  beginRosterRead, invalidateRoster, messageOf, visiblePresetRoster, writeDefaultPreset,
 } from './settings-store.ts'
 
 /** Stable custom-mode identifiers accepted by the host. */
@@ -242,6 +242,7 @@ export class AgentPresetSectionController {
         return
       }
       this.set({ copy: null })
+      invalidateRoster(this.api)
       await this.load()
       this.rosterChanged()
     } catch (error) {
@@ -276,6 +277,7 @@ export class AgentPresetSectionController {
         return
       }
       this.set({ deleting: false, pendingDelete: null })
+      invalidateRoster(this.api)
       await this.load()
       this.rosterChanged()
     } catch (error) {
@@ -295,6 +297,7 @@ export class AgentPresetSectionController {
       this.set({ error: failure })
       return
     }
+    invalidateRoster(this.api)
     await this.load()
   }
 }

@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-# Roll one already-provisioned candidate WebUI/Agent image without changing
+# Roll one already-provisioned set of candidate runtime images without changing
 # production or deleting candidate user data. The Terminal policy is part of
-# the image rollout: otherwise existing users can keep booting an older DSH
-# host even after the control-plane container has been replaced.
+# the image rollout so existing users cannot keep booting an older executor.
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 COMPOSE_FILE="$SCRIPT_DIR/compose.yaml"
@@ -121,7 +120,6 @@ for name in ("dsh-worker-1", "dsh-worker-2", "dsh-worker-3", "dsh-worker-4"):
     )
     check(not worker.get("ports"), f"{name} must not publish a host port")
     worker_environment = worker.get("environment") or {}
-    check(worker_environment.get("WANGLAB_ROLE") == "dsh-worker", f"{name} role mismatch")
     check(bool(worker_environment.get("AGENT_HARNESS_DSH_KEY")), f"{name} key is missing")
     check(
         worker_environment.get("AGENT_RUNTIME_SECRET")
@@ -180,20 +178,28 @@ print(data["services"]["dsh-worker-4"].get("image") or "")
 unset resolved_config
 
 webui_image="${image_refs[0]:-}"
-agent_image="${image_refs[1]:-}"
+executor_image="${image_refs[1]:-}"
 dsh_worker_1_image="${image_refs[2]:-}"
 dsh_worker_2_image="${image_refs[3]:-}"
 dsh_worker_3_image="${image_refs[4]:-}"
 dsh_worker_4_image="${image_refs[5]:-}"
-[[ -n "$webui_image" && -n "$agent_image" && -n "$dsh_worker_1_image" && -n "$dsh_worker_2_image" && -n "$dsh_worker_3_image" && -n "$dsh_worker_4_image" ]] \
-  || die "candidate image is not configured"
-for image in "$agent_image" "$dsh_worker_1_image" "$dsh_worker_2_image" "$dsh_worker_3_image" "$dsh_worker_4_image"; do
-  [[ "$webui_image" == "$image" ]] \
-    || die "candidate WebUI, DSH workers, and executor must use the same immutable build"
+[[ -n "$webui_image" && -n "$executor_image" && -n "$dsh_worker_1_image" && -n "$dsh_worker_2_image" && -n "$dsh_worker_3_image" && -n "$dsh_worker_4_image" ]] \
+  || die "candidate runtime images are not configured"
+for image in "$dsh_worker_2_image" "$dsh_worker_3_image" "$dsh_worker_4_image"; do
+  [[ "$dsh_worker_1_image" == "$image" ]] \
+    || die "candidate DSH workers must use one immutable DSH image"
 done
-[[ "$webui_image" != "wanglabai:0.5.10" ]] || die "refusing the production image"
-docker image inspect "$webui_image" >/dev/null 2>&1 \
-  || die "candidate image is not present locally: $webui_image"
+for image in "$webui_image" "$dsh_worker_1_image" "$executor_image"; do
+  [[ "$image" != "wanglabai:0.5.10" ]] || die "refusing the production image"
+  docker image inspect "$image" >/dev/null 2>&1 \
+    || die "candidate image is not present locally: $image"
+done
+[[ "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.title"}}' "$webui_image")" == "WanglabAI" ]] \
+  || die "candidate WebUI image has the wrong runtime role"
+[[ "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.title"}}' "$dsh_worker_1_image")" == "WanglabAI DSH Worker" ]] \
+  || die "candidate DSH image has the wrong runtime role"
+[[ "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.title"}}' "$executor_image")" == "WanglabAI Executor" ]] \
+  || die "candidate executor image has the wrong runtime role"
 
 production_present=false
 production_image=""
@@ -210,8 +216,9 @@ if docker container inspect open-webui >/dev/null 2>&1; then
     || die "production port invariant failed"
 fi
 
-printf 'candidate rollout: image=%s refresh=%s\n' \
-  "$webui_image" "$([[ "$REFRESH_ALL" == true ]] && printf all || printf idle)"
+printf 'candidate rollout: webui=%s dsh=%s executor=%s refresh=%s\n' \
+  "$webui_image" "$dsh_worker_1_image" "$executor_image" \
+  "$([[ "$REFRESH_ALL" == true ]] && printf all || printf idle)"
 if [[ "$DRY_RUN" == true ]]; then
   printf 'candidate rollout dry-run: validation passed; no containers or policies changed\n'
   exit 0
@@ -239,7 +246,7 @@ for index in "${!DSH_SERVICES[@]}"; do
   wait_healthy "$container" "candidate $service"
   [[ "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}/{{index .Config.Labels "com.docker.compose.service"}}' "$container")" == "$PROJECT/$service" ]] \
     || die "candidate $service ownership check failed"
-  [[ "$(docker inspect -f '{{.Image}}' "$container")" == "$(docker image inspect -f '{{.Id}}' "$webui_image")" ]] \
+  [[ "$(docker inspect -f '{{.Image}}' "$container")" == "$(docker image inspect -f '{{.Id}}' "$dsh_worker_1_image")" ]] \
     || die "candidate $service is not running the requested image"
 done
 
@@ -253,7 +260,7 @@ wait_healthy "$WEBUI_CONTAINER" "candidate WebUI"
 refresh_idle=true
 [[ "$REFRESH_ALL" == true ]] && refresh_idle=false
 docker exec -i \
-  -e "WANGH_ROLLOUT_AGENT_IMAGE=$agent_image" \
+  -e "WANGH_ROLLOUT_AGENT_IMAGE=$executor_image" \
   -e "WANGH_ROLLOUT_ONLY_IDLE=$refresh_idle" \
   "$WEBUI_CONTAINER" python - <<'PY'
 import json
@@ -267,7 +274,7 @@ from open_webui.utils.agent_terminal import expected_agent_policy, policy_matche
 base_url = "http://127.0.0.1:3000"
 policy_id = "wanglabai-candidate"
 api_key = os.environ["TERMINALS_API_KEY"]
-agent_image = os.environ["WANGH_ROLLOUT_AGENT_IMAGE"]
+executor_image = os.environ["WANGH_ROLLOUT_AGENT_IMAGE"]
 only_idle = os.environ["WANGH_ROLLOUT_ONLY_IDLE"].lower() == "true"
 headers = {
     "Authorization": f"Bearer {api_key}",
@@ -290,8 +297,8 @@ def call(method: str, path: str, body=None, *, allow_missing: bool = False):
 
 
 expected = expected_agent_policy()
-if expected.get("image") != agent_image:
-    raise RuntimeError("candidate Agent image does not match the WebUI runtime environment")
+if expected.get("image") != executor_image:
+    raise RuntimeError("candidate executor image does not match the WebUI runtime environment")
 
 path = f"/api/v1/policies/{quote(policy_id, safe='')}"
 status, response = call("GET", path, allow_missing=True)

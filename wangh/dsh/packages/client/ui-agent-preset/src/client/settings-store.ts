@@ -91,6 +91,34 @@ export interface RosterValue {
 /** The roster, or the message to show in its place. */
 export type RosterRead = { ok: true; value: RosterValue } | { ok: false; error: string }
 
+interface RosterCacheEntry {
+  value?: RosterValue
+  pending?: Promise<RosterRead>
+}
+
+// The settings row, new-session chip, and management page all use the same
+// connection face. Keep one settled roster and one in-flight read for it.
+const rosterCache = new WeakMap<object, RosterCacheEntry>()
+
+function rosterCacheEntry(api: Pick<IApiClient, 'agentPresets'>): RosterCacheEntry {
+  const key = api.agentPresets
+  const existing = rosterCache.get(key)
+  if (existing !== undefined) return existing
+  const created: RosterCacheEntry = {}
+  rosterCache.set(key, created)
+  return created
+}
+
+/** Drop a roster after a host-side directory or settings change. */
+export function invalidateRoster(api: Pick<IApiClient, 'agentPresets'>): void {
+  rosterCache.delete(api.agentPresets)
+}
+
+/** Return the settled roster without starting a wire read. */
+export function cachedRoster(api: Pick<IApiClient, 'agentPresets'>): RosterValue | undefined {
+  return rosterCache.get(api.agentPresets as object)?.value
+}
+
 /**
  * DSH still understands the legacy `code` and `cordis` compositions on the
  * host wire, but WangH exposes only its Minimal and Work product modes.
@@ -126,15 +154,28 @@ export function visiblePresetRoster<T extends Pick<RosterPreset, 'id' | 'trust'>
  * @param api - the agent-preset wire face.
  * @returns the roster, or the message to show in its place.
  */
-export async function readRoster(api: Pick<IApiClient, 'agentPresets'>): Promise<RosterRead> {
-  try {
-    const response = await api.agentPresets.list({})
-    return response.result.ok
-      ? { ok: true, value: response.result.value }
-      : { ok: false, error: response.result.error.message }
-  } catch (error) {
-    return { ok: false, error: messageOf(error) }
-  }
+export function readRoster(api: Pick<IApiClient, 'agentPresets'>): Promise<RosterRead> {
+  const entry = rosterCacheEntry(api)
+  if (entry.value !== undefined) return Promise.resolve({ ok: true, value: entry.value })
+  if (entry.pending !== undefined) return entry.pending
+  const pending = (async (): Promise<RosterRead> => {
+    try {
+      const response = await api.agentPresets.list({})
+      return response.result.ok
+        ? { ok: true, value: response.result.value }
+        : { ok: false, error: response.result.error.message }
+    } catch (error) {
+      return { ok: false, error: messageOf(error) }
+    }
+  })()
+  entry.pending = pending
+  void pending.then((result) => {
+    if (rosterCache.get(api.agentPresets) !== entry) return
+    delete entry.pending
+    if (result.ok) entry.value = result.value
+    else rosterCache.delete(api.agentPresets)
+  })
+  return pending
 }
 
 /**
@@ -154,6 +195,10 @@ export async function beginRosterRead<S extends { status: string; error: string 
 ): Promise<RosterValue | undefined> {
   const before = store.getSnapshot()
   if (before.status === 'loading') return undefined
+  const cached = cachedRoster(api)
+  if (cached !== undefined && (before.status === 'ready' || before.status === 'unavailable')) {
+    return cached
+  }
   store.set({ ...before, status: 'loading', error: null })
   const roster = await readRoster(api)
   if (roster.ok) return roster.value
@@ -286,6 +331,7 @@ export class AgentPresetSettingsController {
     }
     // Re-read rather than trust the patch: the host resolves the default
     // through the same roster the row displays.
+    invalidateRoster(this.api)
     await this.load()
   }
 }

@@ -199,17 +199,20 @@ export function ModelSelect(
     load(force)
   }
 
-  // Cold or stale directories need trigger metadata immediately. A warm
-  // projection can render at once and refresh on first open.
+  // Cold directories and warm projections without native capability metadata
+  // need one background refresh. A complete warm directory renders without an
+  // RPC, while a first-time model still receives its adapter-owned effort.
   useEffect(() => {
     if (!available || mountedDirectoryRef.current === directory) return
     mountedDirectoryRef.current = directory
     const snapshot = directory.getSnapshot()
     const current = snapshot.current
-    const currentIsAdvertised = current !== null && snapshot.groups.some(group => (
-      group.id === current.provider && group.models.some(model => model.id === current.model)
-    ))
-    if (currentIsAdvertised) return
+    const currentModel = current === null
+      ? undefined
+      : snapshot.groups
+        .find(group => group.id === current.provider)
+        ?.models.find(model => model.id === current.model)
+    if (currentModel?.reasoning !== undefined) return
     lastActionRef.current = 'load'
     load()
   }, [available, directory, load])

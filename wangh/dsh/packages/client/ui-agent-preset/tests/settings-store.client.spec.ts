@@ -10,7 +10,7 @@ import type { IApiClient } from '@deepseek-ai/dsh-api-remotes/client'
 import { SettingsDescribeMirror } from '@deepseek-ai/dsh-client-ui-settings/src/client/settings-mirror.ts'
 import {
   AGENT_PRESET_SETTINGS_NS, AgentPresetSettingsController, isVisiblePreset, messageOf,
-  visiblePresetRoster,
+  invalidateRoster, readRoster, visiblePresetRoster,
 } from '../src/client/settings-store.ts'
 
 /** Controller over a real mirror derived from the same fake wire. */
@@ -244,6 +244,31 @@ describe('the agent-preset settings controller', () => {
     await Promise.all([controller.load(), controller.load()])
 
     expect(controller.store.getSnapshot().status).toBe('ready')
+  })
+
+  it('shares one roster read and refreshes only after invalidation', async () => {
+    let calls = 0
+    const agentPresets = {
+      list: async () => {
+        calls += 1
+        return {
+          rpcId: 'r',
+          result: {
+            ok: true as const,
+            value: { presets: [{ id: 'standard', trust: 'system' as const, isDefault: true }] },
+          },
+        }
+      },
+    }
+    const api = { agentPresets } as unknown as IApiClient
+
+    await Promise.all([readRoster(api), readRoster(api)])
+    await readRoster(api)
+    expect(calls).toBe(1)
+
+    invalidateRoster(api)
+    await readRoster(api)
+    expect(calls).toBe(2)
   })
 
   it('reads an Error\'s message and stringifies anything else', () => {

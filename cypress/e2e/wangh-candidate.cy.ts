@@ -66,15 +66,15 @@ function signInThroughBrowser() {
 	cy.session(
 		['wangh-candidate', expectedEmail],
 		() => {
-				cy.intercept('GET', '**/api/config').as('candidateAuthConfig');
-				cy.visit('/auth', {
-					onBeforeLoad(win) {
-						win.localStorage.setItem('version', '0.6.0-rc.16');
-					}
-				});
-				cy.wait('@candidateAuthConfig', { timeout: 30000 });
-				cy.get('#email').should('be.visible').and('be.enabled').type(expectedEmail);
-				cy.get('#password').should('be.visible').and('be.enabled').type(password, { log: false });
+			cy.intercept('GET', '**/api/config').as('candidateAuthConfig');
+			cy.visit('/auth', {
+				onBeforeLoad(win) {
+					win.localStorage.setItem('version', '0.6.0-rc.16');
+				}
+			});
+			cy.wait('@candidateAuthConfig', { timeout: 30000 });
+			cy.get('#email').should('be.visible').and('be.enabled').type(expectedEmail);
+			cy.get('#password').should('be.visible').and('be.enabled').type(password, { log: false });
 			cy.get('#auth-container form button[type="submit"]').click();
 			cy.location('pathname', { timeout: 30000 }).should('not.match', /^\/auth(?:\/|$)/);
 			validateStoredSession(expectedEmail);
@@ -206,6 +206,20 @@ function waitForGeneratedTitle(
 	});
 }
 
+function waitForDirectoryPath(suffix: string, attempts = 4): Cypress.Chainable<string> {
+	return cy.wait('@dshDirectory', { timeout: 60000 }).then(({ response }) => {
+		expect(response?.statusCode).to.equal(200);
+		const path = response?.body?.result?.value?.path;
+		if (typeof path === 'string' && path.endsWith(suffix)) {
+			return cy.wrap(path, { log: false });
+		}
+		if (attempts <= 1) {
+			throw new Error(`Directory ${suffix} did not become active`);
+		}
+		return waitForDirectoryPath(suffix, attempts - 1);
+	});
+}
+
 describe('WangH candidate product surface', () => {
 	before(() => assertCandidateUrl());
 
@@ -227,6 +241,57 @@ describe('WangH candidate product surface', () => {
 			dshBody().find('[data-composer-card]').should('be.visible');
 			candidateChats().then((after) => {
 				expect(after.map((chat) => chat.id).sort()).to.deep.equal(ids);
+			});
+		});
+	});
+
+	it('starts a new DSH conversation by rebinding the resident frame', () => {
+		signInThroughBrowser();
+		candidateChats().then((before) => {
+			const beforeIds = new Set(before.map((chat) => chat.id));
+			visitAuthenticated('/', String(email));
+			dshBody().find('[data-composer-card]').should('be.visible');
+			cy.intercept('GET', '**/_wangh/workspace*').as('newChatWorkspace');
+			cy.get('iframe[data-dsh-conversation]').then(($frame) => {
+				const original = $frame[0] as HTMLIFrameElement;
+				const originalWindow = original.contentWindow;
+				const originalSource = original.src;
+				cy.get('button[aria-label="New Chat"]:visible').first().click();
+				cy.wait('@newChatWorkspace', { timeout: 60000 })
+					.its('response.statusCode')
+					.should('eq', 200);
+				dshBody().find('[data-composer-card]').should('be.visible');
+				cy.get('iframe[data-dsh-conversation]').should(($current) => {
+					const current = $current[0] as HTMLIFrameElement;
+					expect(current.contentWindow).to.equal(originalWindow);
+					expect(current.src).to.equal(originalSource);
+				});
+			});
+			waitForNewChats(beforeIds, 0);
+		});
+	});
+
+	it('keeps the native DSH frame resident when New Chat is clicked from a chat route', () => {
+		signInThroughBrowser();
+		createCandidateDshChat(`Resident frame ${Date.now()}`).then((chat) => {
+			visitAuthenticated(`/c/${chat.id}`, String(email));
+			dshBody().find('[data-composer-card]').should('be.visible');
+			cy.intercept('GET', '**/_wangh/workspace*').as('residentNewChatWorkspace');
+			cy.get('iframe[data-dsh-conversation]').then(($frame) => {
+				const original = $frame[0] as HTMLIFrameElement;
+				const originalWindow = original.contentWindow;
+				const originalSource = original.src;
+				cy.get('button[aria-label="New Chat"]:visible').first().click();
+				cy.wait('@residentNewChatWorkspace', { timeout: 60000 })
+					.its('response.statusCode')
+					.should('eq', 200);
+				cy.location('pathname').should('eq', '/');
+				dshBody().find('[data-composer-card]').should('be.visible');
+				cy.get('iframe[data-dsh-conversation]').should(($current) => {
+					const current = $current[0] as HTMLIFrameElement;
+					expect(current.contentWindow).to.equal(originalWindow);
+					expect(current.src).to.equal(originalSource);
+				});
 			});
 		});
 	});
@@ -574,13 +639,18 @@ describe('WangH candidate product surface', () => {
 				.filter((_, element) => element.textContent?.includes(uploadFolder) === true)
 				.should('be.visible')
 				.click();
+			waitForDirectoryPath(`/${uploadFolder}`);
 			dshBody()
 				.find('input[type="file"][data-workspace-upload]')
-				.selectFile({
-					contents: Cypress.Buffer.from('workspace upload'),
-					fileName: 'notes.txt',
-					mimeType: 'text/plain'
-				}, { force: true });
+				.should('not.be.disabled')
+				.selectFile(
+					{
+						contents: Cypress.Buffer.from('workspace upload'),
+						fileName: 'notes.txt',
+						mimeType: 'text/plain'
+					},
+					{ force: true }
+				);
 			cy.wait('@dshWorkspaceUpload', { timeout: 60000 }).then(({ request, response }) => {
 				expect(response?.statusCode).to.equal(200);
 				expect(new URL(request.url).searchParams.get('directory')).to.match(

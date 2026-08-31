@@ -315,6 +315,41 @@ describe('Web session model selection', () => {
     await ctx.fiber.dispose()
   })
 
+  it('shares one model catalog across host and session reads until its owner changes', async () => {
+    const { ctx, sessionId } = await harness()
+    ctx.llm.registerConfigurableProviders([{
+      provider: 'deepseek-official',
+      displayName: 'DeepSeek',
+      settingsNs: 'llm-deepseek',
+      settingsPath: [],
+    }])
+    const listModels = vi.spyOn(ctx.llm, 'listModels')
+    const api = createApiProxy(ctx, {
+      defaultModelSelection: () => ({ provider: 'deepseek-official', model: 'deepseek-chat' }),
+      cwd: '/tmp',
+    })
+    const providerCount = ctx.llm.listProviders().length
+
+    await Promise.all([
+      api.sessions.models(request({ sessionId })),
+      api.llm.models(request({})),
+      api.llm.models(request({})),
+    ])
+    expect(listModels).toHaveBeenCalledTimes(providerCount)
+
+    await api.sessions.models(request({ sessionId }))
+    expect(listModels).toHaveBeenCalledTimes(providerCount)
+
+    ctx.emit('llm/adapters-updated')
+    await api.llm.models(request({}))
+    expect(listModels).toHaveBeenCalledTimes(providerCount * 2)
+
+    ctx.emit('settings/updated', 'llm-deepseek' as never, {}, {}, 'update')
+    await api.sessions.models(request({ sessionId }))
+    expect(listModels).toHaveBeenCalledTimes(providerCount * 3)
+    await ctx.fiber.dispose()
+  })
+
   it('projects exact-model modalities and falls back to listed metadata only when unresolved', async () => {
     const { ctx, sessionId } = await harness()
     ctx.llm.registerAdapter(['modalities'], new class extends CatalogAdapter {

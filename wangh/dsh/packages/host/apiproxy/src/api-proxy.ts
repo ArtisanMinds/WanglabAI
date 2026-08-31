@@ -1414,6 +1414,27 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
   const pendingApprovals = new Map<RpcId, PendingApproval>()
   const muxQueues = new Set<FrameQueue<RpcRequest<MuxFrame>>>()
   const imageAdmissionChains = new WeakMap<Agent, Promise<void>>()
+  let modelCatalogRequest: ReturnType<typeof buildModelCatalog> | undefined
+
+  const invalidateModelCatalog = (): void => {
+    modelCatalogRequest = undefined
+  }
+  const modelCatalog = (): ReturnType<typeof buildModelCatalog> => {
+    if (modelCatalogRequest !== undefined) return modelCatalogRequest
+    const request = buildModelCatalog(ctx)
+    modelCatalogRequest = request
+    void request.catch(() => {
+      if (modelCatalogRequest === request) modelCatalogRequest = undefined
+    })
+    return request
+  }
+
+  ctx.on('llm/adapters-updated', invalidateModelCatalog)
+  ctx.on('settings/updated', (ns) => {
+    if (ctx.llm.listConfigurableProviders().some(provider => provider.settingsNs === String(ns))) {
+      invalidateModelCatalog()
+    }
+  })
 
   const idleTimeoutMs = defaults.liveAgentIdleTimeoutMs ?? 0
   const reapIntervalMs = defaults.liveAgentReapIntervalMs ?? 0
@@ -1615,23 +1636,73 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
     selectionFor(agent)
   }
 
-  /** Restore the latest logged Skill selection into one unpublished agent scope. */
-  function installSkillSelection(agentCtx: Context): void {
+  /** Return the Skill registry owned by one preset composition or the host. */
+  function skillRegistryFor(agent: Agent, agentCtx: Context = agent.ctx): Context['skills'] | undefined {
+    return ctx.get('agentPresets')?.serviceFor(agent, 'skills') ?? agentCtx.get('skills')
+  }
+
+  /** Replace and optionally record one session's active Skill restriction. */
+  function replaceSkillSelection(
+    agent: Agent,
+    skills: Context['skills'],
+    selected: readonly string[],
+    record: boolean,
+  ): () => void {
+    const dispose = skills.restrict({ allow: selected })
+    try {
+      if (record) agent.session.append('skill/selection', { skills: [...selected] })
+    } catch (error: unknown) {
+      dispose()
+      throw error
+    }
+    sessionSkillRestrictionDisposers.get(agent.id)?.()
+    sessionSkillRestrictionDisposers.set(agent.id, dispose)
+    return dispose
+  }
+
+  /** Restore a logged Skill selection or install the Chat preset's empty default. */
+  function installSkillSelection(agentCtx: Context, agentPreset?: string): void {
     const agent = agentCtx.agent
     if (agent === undefined) throw new Error('api-proxy: Skill setup has no scoped agent')
-    const selected = sessionSkillSelection(agent.session)
+    let selected = sessionSkillSelection(agent.session)
+    let record = false
+    if (selected === undefined && agentPreset === 'minimal' && sessionBlank(agent.session)) {
+      selected = []
+      record = true
+    }
     if (selected === undefined) return
-    const skills = agentCtx.get('skills')
+    const skills = skillRegistryFor(agent, agentCtx)
     if (skills === undefined) {
+      if (record) return
       throw new Error('api-proxy: the session records a Skill selection but its composition has no Skill registry')
     }
-    const dispose = skills.restrict({ allow: selected })
-    sessionSkillRestrictionDisposers.set(agent.id, dispose)
+    const dispose = replaceSkillSelection(agent, skills, selected, record)
     agentCtx.effect(() => () => {
       if (sessionSkillRestrictionDisposers.get(agent.id) === dispose) {
         sessionSkillRestrictionDisposers.delete(agent.id)
       }
     }, 'api-proxy: Skill selection ownership')
+  }
+
+  /** Apply the product defaults when a blank session changes Chat/Work mode. */
+  async function selectPresetSkills(agent: Agent, agentPreset: string): Promise<void> {
+    const skills = skillRegistryFor(agent)
+    if (skills === undefined) return
+    if (agentPreset === 'minimal') {
+      replaceSkillSelection(agent, skills, [], true)
+      return
+    }
+    if (agentPreset === 'standard') {
+      const cwd = agent.session.header.cwd
+      if (cwd === undefined) throw new Error(`session "${agent.id}" has no project cwd`)
+      const selected = (await skills.list({ cwd, scope: agent, includeRestricted: true }))
+        .filter(skill => isModelInvocable(skill) || isUserInvocable(skill))
+        .map(skill => skill.name)
+      replaceSkillSelection(agent, skills, selected, true)
+      return
+    }
+    const selected = sessionSkillSelection(agent.session)
+    if (selected !== undefined) replaceSkillSelection(agent, skills, selected, false)
   }
 
   /** Restore the latest logged native-tool selection into one unpublished agent scope. */
@@ -1712,7 +1783,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
       setup: async (agentCtx: Context) => {
         installSelection(agentCtx)
         await presets.mount(agentCtx, resolvedId)
-        installSkillSelection(agentCtx)
+        installSkillSelection(agentCtx, resolvedId)
         installToolSelection(agentCtx)
       },
     }
@@ -2731,7 +2802,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
         const found = await agentFor(sessionId)
         if ('error' in found) return err(request, found.error)
         const current = selectionFor(found.agent).current
-        const { groups, failures } = await buildModelCatalog(ctx)
+        const { groups, failures } = await modelCatalog()
         const routable = routeServed(current.provider)
         return ok(request, { current: { ...current }, routable, groups, failures })
       },
@@ -4185,6 +4256,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
           }
           try {
             const preset = await presets.recompose(agent.ctx, agentPreset)
+            await selectPresetSkills(agent, preset.id)
             // Recorded only after the swap committed: the log states what the
             // agent runs, and a rejected mount leaves the previous composition.
             agent.session.append('agent-preset/selected', { agentPreset: preset.id })
@@ -4305,8 +4377,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
         // instance is invisible to host contexts, so address it through the
         // live agent (`agents.get` keeps the no-side-effect stance above).
         const live = ctx.agents.get(sessionId)
-        const presets = ctx.get('agentPresets')
-        const scoped = live === undefined ? undefined : presets?.serviceFor(live, 'skills')
+        const scoped = live === undefined ? undefined : skillRegistryFor(live)
         // Same stance as the commands domain: a missing service means no
         // composition mounts dsh-skill, not an empty catalog. `ctx.get` also
         // keeps this handler independent of the gateway plugin's inject list
@@ -4356,7 +4427,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
               details: { reason: 'agent-busy' },
             })
           }
-          const skillRegistry = agent.ctx.get('skills')
+          const skillRegistry = skillRegistryFor(agent)
           if (skillRegistry === undefined || agent.session.header.cwd === undefined) {
             return err(request, {
               code: 'internal',
@@ -4657,7 +4728,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
       },
 
       async models(request) {
-        return ok(request, await buildModelCatalog(ctx))
+        return ok(request, await modelCatalog())
       },
 
       async discoverModels(request, signal) {

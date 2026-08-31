@@ -214,6 +214,19 @@ function nativeTool(name: string): ToolDefinition {
   }
 }
 
+/** Preset-owned Skill registry double with stable installed rows. */
+function skillService(...names: string[]) {
+  const rows = names.map(name => ({
+    name,
+    description: `${name} skill`,
+    invocation: { modelInvocable: true, userInvocable: true },
+  }))
+  return {
+    list: vi.fn(() => Promise.resolve(rows)),
+    restrict: vi.fn(() => vi.fn()),
+  }
+}
+
 /** Install a real scoped tool registry and two configurable tools. */
 async function installTools(ctx: Context): Promise<void> {
   await ctx.plugin(SystemPrompt)
@@ -550,6 +563,74 @@ describe('agentPreset.select', () => {
     expect(response.result.ok).toBe(false)
     if (response.result.ok) throw new Error('unreachable')
     expect(response.result.error.code).toBe('agent-preset-not-found')
+  })
+})
+
+describe('Chat and Work Skill defaults', () => {
+  it('starts a Chat session with installed Skills disabled', async () => {
+    const sessionId = SessionId('skills-chat-default')
+    const registry = skillService('pdf-reader', 'slides')
+    services.set(sessionId, { skills: registry })
+    const { api, ctx } = await harness(['standard', 'minimal'])
+
+    await api.sessions.create(request({ sessionId, agentPreset: 'minimal' }))
+
+    expect(ctx.sessions.get(sessionId)?.events.find(event => event.type === 'skill/selection'))
+      .toMatchObject({ data: { skills: [] } })
+    expect((await api.skills.list(request({ sessionId }))).result).toMatchObject({
+      ok: true,
+      value: { skills: [{ name: 'pdf-reader', enabled: false }, { name: 'slides', enabled: false }] },
+    })
+    expect(registry.restrict).toHaveBeenCalledWith({ allow: [] })
+    services.delete(sessionId)
+    await ctx.fiber.dispose()
+  })
+
+  it('starts a Work session with installed Skills enabled', async () => {
+    const sessionId = SessionId('skills-work-default')
+    const registry = skillService('pdf-reader', 'slides')
+    services.set(sessionId, { skills: registry })
+    const { api, ctx } = await harness(['standard', 'minimal'])
+
+    await api.sessions.create(request({ sessionId, agentPreset: 'standard' }))
+
+    expect(ctx.sessions.get(sessionId)?.events.some(event => event.type === 'skill/selection')).toBe(false)
+    expect((await api.skills.list(request({ sessionId }))).result).toMatchObject({
+      ok: true,
+      value: { skills: [{ name: 'pdf-reader', enabled: true }, { name: 'slides', enabled: true }] },
+    })
+    expect(registry.restrict).not.toHaveBeenCalled()
+    services.delete(sessionId)
+    await ctx.fiber.dispose()
+  })
+
+  it('updates the Skill selection when a blank session switches modes', async () => {
+    const chatId = SessionId('skills-switch-chat')
+    const workId = SessionId('skills-switch-work')
+    const chatRegistry = skillService('pdf-reader', 'slides')
+    const workRegistry = skillService('pdf-reader', 'slides')
+    services.set(chatId, { skills: chatRegistry })
+    services.set(workId, { skills: workRegistry })
+    const { api, ctx } = await harness(['standard', 'minimal'])
+    await api.sessions.create(request({ sessionId: chatId, agentPreset: 'standard' }))
+    await api.sessions.create(request({ sessionId: workId, agentPreset: 'minimal' }))
+
+    await api.agentPresets.select(request({ sessionId: chatId, agentPreset: 'minimal' }))
+    await api.agentPresets.select(request({ sessionId: workId, agentPreset: 'standard' }))
+
+    const chatSelection = ctx.sessions.get(chatId)?.events
+      .filter(event => event.type === 'skill/selection').at(-1)
+    const workSelection = ctx.sessions.get(workId)?.events
+      .filter(event => event.type === 'skill/selection').at(-1)
+    expect(chatSelection).toMatchObject({ data: { skills: [] } })
+    expect(workSelection).toMatchObject({ data: { skills: ['pdf-reader', 'slides'] } })
+    expect((await api.skills.list(request({ sessionId: chatId }))).result)
+      .toMatchObject({ ok: true, value: { skills: [{ enabled: false }, { enabled: false }] } })
+    expect((await api.skills.list(request({ sessionId: workId }))).result)
+      .toMatchObject({ ok: true, value: { skills: [{ enabled: true }, { enabled: true }] } })
+    services.delete(chatId)
+    services.delete(workId)
+    await ctx.fiber.dispose()
   })
 })
 

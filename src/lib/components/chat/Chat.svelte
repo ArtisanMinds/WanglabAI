@@ -344,7 +344,13 @@
 		if (selectedModels.length === 1 && selectedModels[0] === modelId) return;
 		selectedModels = [modelId];
 	};
-	const handleHostNewChat = () => void initNewChat();
+	const handleHostNewChat = (event: Event) => {
+		// Let navigation controls keep this Chat instance and its native DSH
+		// document alive. initNewChat replaces /c/... with / after the frame has
+		// been rebound, so a SvelteKit route transition is unnecessary.
+		event.preventDefault();
+		void initNewChat();
+	};
 
 	$: if (chatIdProp) {
 		navigateHandler();
@@ -905,9 +911,9 @@
 		selectedModels = resolveNewChatModelSelection(selectedModels, $models, defaultModels);
 
 		if ($mobile) {
-			await showControls.set(false);
+			showControls.set(false);
 		}
-		await showArtifacts.set(false);
+		showArtifacts.set(false);
 		if (!isCurrentChatOperation(operationGeneration)) return;
 
 		if (window.location.pathname.includes('/c/')) {

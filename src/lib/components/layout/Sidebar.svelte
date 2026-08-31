@@ -512,13 +512,12 @@
 
 	const newChatHandler = (event?: MouseEvent) => {
 		event?.preventDefault();
-		const onHome = window.location.pathname === '/';
-		if (onHome) {
-			window.dispatchEvent(new Event('wangh:new-chat'));
-		}
+		const handledByResidentChat = !window.dispatchEvent(
+			new Event('wangh:new-chat', { cancelable: true })
+		);
 		selectedChatId = null;
 		selectedFolder.set(null);
-		if (!onHome) void goto('/');
+		if (!handledByResidentChat && window.location.pathname !== '/') void goto('/');
 
 		setTimeout(() => {
 			if ($mobile) {
@@ -635,9 +634,9 @@
 			<div class="-mt-[0.5px]">
 				<div class="">
 					<Tooltip content={$i18n.t('New Chat')} placement="right">
-						<a
+						<button
+							type="button"
 							class=" cursor-pointer flex rounded-xl hover:bg-gray-100 dark:hover:bg-gray-850 transition group"
-							href="/"
 							draggable="false"
 							on:click={newChatHandler}
 							aria-label={$i18n.t('New Chat')}
@@ -645,7 +644,7 @@
 							<div class=" self-center flex items-center justify-center size-9">
 								<PencilSquare className="size-4.5" />
 							</div>
-						</a>
+						</button>
 					</Tooltip>
 				</div>
 
@@ -848,10 +847,9 @@
 			>
 				<div class="pb-1.5">
 					<div class="px-[0.4375rem] flex justify-center text-gray-800 dark:text-gray-200">
-						<a
-							id="sidebar-new-chat-button"
+						<button
+							type="button"
 							class="group grow flex items-center space-x-3 rounded-2xl px-2.5 py-2 hover:bg-gray-100 dark:hover:bg-gray-900 transition outline-none"
-							href="/"
 							draggable="false"
 							on:click={newChatHandler}
 							aria-label={$i18n.t('New Chat')}
@@ -865,7 +863,7 @@
 							</div>
 
 							<HotkeyHint name="newChat" className=" group-hover:visible invisible" />
-						</a>
+						</button>
 					</div>
 
 					<div class="px-[0.4375rem] flex justify-center text-gray-800 dark:text-gray-200">

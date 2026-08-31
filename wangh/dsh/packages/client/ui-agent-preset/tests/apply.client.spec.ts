@@ -262,13 +262,14 @@ describe('ui-agent-preset apply', () => {
     const before = calls.length
 
     ctx.remote.$dispatch('settings/document-updated', ['agent-presets', 1])
-    await vi.waitFor(() => { expect(calls.length).toBe(before + 2) })
+    // Settings and the management section share one roster read.
+    await vi.waitFor(() => { expect(calls.length).toBe(before + 1) })
     const afterRelevant = calls.length
 
     ctx.remote.$dispatch('settings/document-updated', ['llm-deepseek', 1])
     await Promise.resolve()
 
-    // Both surfaces re-read on their own namespace; an unrelated one moves
+    // Both surfaces refresh from the shared roster; an unrelated one moves
     // neither, so this rules out a blanket refresh on every settings write.
     expect(calls.length).toBe(afterRelevant)
   })
@@ -284,7 +285,8 @@ describe('ui-agent-preset apply', () => {
     ctx.emit('connection/reset')
 
     // A reconnect can land on a host whose roster changed under the browser.
-    await vi.waitFor(() => { expect(calls.length).toBe(before + 2) })
+    // The settings row and section share one post-reconnect roster read.
+    await vi.waitFor(() => { expect(calls.length).toBe(before + 1) })
   })
 
   it('leaves the section alone until it has been opened once', async () => {

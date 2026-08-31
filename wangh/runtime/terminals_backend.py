@@ -154,34 +154,24 @@ def _agent_project_id(user_id: str) -> int:
             fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
 
 
-def _agent_paths(user_id: str) -> tuple[Path, Path]:
+def _agent_workspace_path(user_id: str) -> Path:
     data_root = _agent_data_root()
-    state_root = Path(
-        os.environ.get(
-            "TERMINALS_AGENT_STATE_DIR",
-            str(data_root / "state"),
-        )
-    )
     workspace_root = Path(
         os.environ.get(
             "TERMINALS_AGENT_WORKSPACE_DIR",
             str(data_root / "workspaces"),
         )
     )
-    suffix = Path(_agent_user_key(user_id))
-    return (state_root / suffix).resolve(), (workspace_root / suffix).resolve()
+    return (workspace_root / _agent_user_key(user_id)).resolve()
 
 
 def _agent_home_path(user_id: str) -> Path:
     """Return the persistent per-user HOME directory on the candidate disk.
 
-    Agent containers write more than Harness state: OpenTerminal seeds
-    ``~/.local``, shells create dotfiles, and language tools may use XDG
-    caches.  Keeping only ``.wangh`` and ``workspace`` on SATA left those
-    writes in the Docker writable layer, which is both wasteful and capable
-    of exhausting the root filesystem.  The workspace remains a separate
-    bind mount for path isolation; in ``user-persistent`` scope all three
-    roots share one XFS project id and one hard limit.
+    OpenTerminal seeds ``~/.local``, shells create dotfiles, and language tools
+    may use XDG caches. The workspace remains a separate bind mount for path
+    isolation; in ``user-persistent`` scope HOME and the workspace share one
+    XFS project id and one hard limit.
     """
     return (_agent_data_root() / "homes" / _agent_user_key(user_id)).resolve()
 
@@ -189,8 +179,8 @@ def _agent_home_path(user_id: str) -> Path:
 def _agent_quota_scope() -> str:
     """Return the durable-data quota scope used by Agent containers.
 
-    ``user-persistent`` is the candidate default: HOME, DSH state and the
-    workspace share one XFS project id and therefore one hard 2 GiB limit.
+    ``user-persistent`` is the candidate default: HOME and the workspace share
+    one XFS project id and therefore one hard 2 GiB limit.
     Deployments that intentionally expose only workspace files can opt into
     the narrower legacy scope explicitly.
     """
@@ -205,10 +195,10 @@ def _agent_quota_scope() -> str:
 
 
 def _agent_quota_paths(user_id: str) -> tuple[Path, ...]:
-    state_dir, workspace_dir = _agent_paths(user_id)
+    workspace_dir = _agent_workspace_path(user_id)
     if _agent_quota_scope() == _AGENT_QUOTA_SCOPE_WORKSPACE:
         return (workspace_dir,)
-    return (_agent_home_path(user_id), state_dir, workspace_dir)
+    return (_agent_home_path(user_id), workspace_dir)
 
 
 def _agent_container_owner() -> tuple[int, int]:
@@ -474,7 +464,7 @@ def _clear_directory(path: Path) -> None:
 
 def _remove_agent_directories(user_id: str) -> int:
     removed = 0
-    for path in (*_agent_paths(user_id), _agent_home_path(user_id)):
+    for path in (_agent_home_path(user_id), _agent_workspace_path(user_id)):
         try:
             shutil.rmtree(path)
             removed += 1
@@ -603,12 +593,11 @@ def _agent_container_config(
     api_key: str,
     workspace_quota: _WorkspaceQuotaState,
 ) -> dict:
-    state_dir, workspace_dir = _agent_paths(user_id)
+    workspace_dir = _agent_workspace_path(user_id)
     home_dir = _agent_home_path(user_id)
     host_config: dict = {
         "Binds": [
             f"{home_dir}:/home/user",
-            f"{state_dir}:/home/user/.wangh",
             f"{workspace_dir}:/home/user/workspace",
         ],
         "CpuShares": 1024,
@@ -643,10 +632,8 @@ def _agent_container_config(
             # Terminal-created container owns only this user's execution world.
             "WANGLAB_ROLE": "executor",
             "HOME": "/home/user",
-            "DSH_HOME": "/home/user/.wangh",
             "AGENT_WORKSPACE": "/home/user/workspace",
             "OPEN_TERMINAL_FILE_BROWSER_ROOT": "/home/user/workspace",
-            "DSH_PERMISSION_MODE": "danger-full-access",
             "AGENT_WORKSPACE_QUOTA_BYTES": str(workspace_quota.quota_bytes),
             "AGENT_WORKSPACE_HARD_QUOTA": (
                 "1" if workspace_quota.hard_quota else "0"
@@ -761,11 +748,10 @@ class DockerBackend(Backend):
         )
 
         if agent_workspace_mode:
-            state_dir, workspace_dir = _agent_paths(user_id)
+            workspace_dir = _agent_workspace_path(user_id)
             home_dir = _agent_home_path(user_id)
             container_uid, container_gid = _agent_container_owner()
             _prepare_agent_directory(home_dir, container_uid, container_gid)
-            _prepare_agent_directory(state_dir, container_uid, container_gid)
             _prepare_agent_directory(workspace_dir, container_uid, container_gid)
             if s.get("storage"):
                 quota_mode = _workspace_quota_mode()
@@ -795,7 +781,6 @@ class DockerBackend(Backend):
                         )
             binds = [
                 f"{home_dir}:/home/user",
-                f"{state_dir}:/home/user/.wangh",
                 f"{workspace_dir}:/home/user/workspace",
             ]
         else:
@@ -804,7 +789,7 @@ class DockerBackend(Backend):
         host_config: dict = {"Binds": binds}
         if not network_name:
             host_config["PublishAllPorts"] = True
-        # Agent containers persist only their private Harness state and workspace.
+        # Agent containers persist only their private HOME and workspace.
         # Global Terminal mounts may include host paths such as the Docker socket
         # and must not leak into every user's isolated runtime.
         if self._mounts and not agent_workspace_mode:
@@ -858,10 +843,8 @@ class DockerBackend(Backend):
             terminal_env.update(
                 {
                     "HOME": "/home/user",
-                    "DSH_HOME": "/home/user/.wangh",
                     "AGENT_WORKSPACE": "/home/user/workspace",
                     "OPEN_TERMINAL_FILE_BROWSER_ROOT": "/home/user/workspace",
-                    "DSH_PERMISSION_MODE": "danger-full-access",
                 }
             )
         if "OPEN_TERMINAL_ALLOWED_DOMAINS" in terminal_env:
@@ -1302,8 +1285,7 @@ class DockerBackend(Backend):
     ) -> None:
         if (spec or {}).get("storage_mode") == _AGENT_STORAGE_MODE:
             _clear_directory(_agent_home_path(user_id))
-            for path in _agent_paths(user_id):
-                _clear_directory(path)
+            _clear_directory(_agent_workspace_path(user_id))
             return
         _clear_directory(self._home_dir(user_id, context_id).resolve())
 

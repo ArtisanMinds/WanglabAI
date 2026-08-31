@@ -57,7 +57,8 @@ def test_expected_agent_policy_enables_idle_reaping():
     policy = agent_terminal.expected_agent_policy()
 
     assert policy["idle_timeout_minutes"] == 30
-    assert policy["env"]["DSH_PERMISSION_MODE"] == "danger-full-access"
+    assert "DSH_HOME" not in policy["env"]
+    assert "DSH_PERMISSION_MODE" not in policy["env"]
     assert policy["env"]["AGENT_MAX_CONCURRENT_JOBS_PER_USER"] == "4"
     assert policy["env"]["OPEN_TERMINAL_MAX_SESSIONS"] == "4"
     assert policy["env"]["AGENT_EXECUTOR_MAX_TERMINALS"] == "4"

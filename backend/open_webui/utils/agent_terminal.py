@@ -12,7 +12,6 @@ import aiohttp
 
 from open_webui.env import (
     AGENT_DEFAULT_TERMINAL_ID,
-    AGENT_HARNESS_PUBLIC_GATEWAY_URL,
     AGENT_MAX_CONCURRENT_JOBS_PER_USER,
     AGENT_TERMINAL_IDLE_TIMEOUT_MINUTES,
     AGENT_TERMINAL_IMAGE,
@@ -47,6 +46,10 @@ _ROUTE_CACHE_TTL = 300.0
 _route_cache: dict[tuple[str, str, str, str], tuple[float, str, str]] = {}
 _route_locks: dict[tuple[str, str, str, str], asyncio.Lock] = {}
 _AGENT_ENV_REMOVALS = {
+    "AGENT_HARNESS_GATEWAY_URL",
+    "DSH_HOME",
+    "DSH_PERMISSION_MODE",
+    "DSH_TELEMETRY_DISABLED",
     "OPEN_TERMINAL_ALLOWED_DOMAINS",
     "OPEN_TERMINAL_SYSTEM_PROMPT",
 }
@@ -190,11 +193,8 @@ def _size_bytes(value: Any) -> int | None:
 def expected_agent_policy() -> dict[str, Any]:
     env = {
         "HOME": "/home/user",
-        "DSH_HOME": "/home/user/.wangh",
         "AGENT_WORKSPACE": AGENT_WORKSPACE_ROOT,
         "OPEN_TERMINAL_FILE_BROWSER_ROOT": AGENT_WORKSPACE_ROOT,
-        "DSH_PERMISSION_MODE": "danger-full-access",
-        "DSH_TELEMETRY_DISABLED": "1",
         "AGENT_MAX_CONCURRENT_JOBS_PER_USER": str(
             AGENT_MAX_CONCURRENT_JOBS_PER_USER
         ),
@@ -203,8 +203,6 @@ def expected_agent_policy() -> dict[str, Any]:
         "OPEN_TERMINAL_MAX_SESSIONS": str(AGENT_MAX_CONCURRENT_JOBS_PER_USER),
         "AGENT_EXECUTOR_MAX_TERMINALS": str(AGENT_MAX_CONCURRENT_JOBS_PER_USER),
     }
-    if AGENT_HARNESS_PUBLIC_GATEWAY_URL:
-        env["AGENT_HARNESS_GATEWAY_URL"] = AGENT_HARNESS_PUBLIC_GATEWAY_URL
     return {
         "image": AGENT_TERMINAL_IMAGE,
         "cpu_limit": str(AGENT_USER_CPU_CORES),

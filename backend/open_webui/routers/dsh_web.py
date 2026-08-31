@@ -1,9 +1,8 @@
 """Authenticated same-origin proxy for the native DSH Web application.
 
-The browser talks only to ``/api/v1/wanglab/dsh/chats/{chat_id}``.  This router
-resolves the current user's private Agent container and adds its short-lived
-credential on the server side, so neither the Terminal administration key nor
-the container route key crosses the browser boundary.
+The browser talks only to ``/api/v1/wanglab/dsh/chats/{chat_id}``. This router
+routes Harness traffic to the shared DSH pool and workspace or PTY traffic to
+the user's executor without exposing either service credential to the browser.
 """
 
 from __future__ import annotations
@@ -242,9 +241,6 @@ _dsh_scope_sessions: dict[tuple[str, str], set[str]] = {}
 _dsh_scope_workspaces: dict[tuple[str, str], set[str]] = {}
 _proxy_sessions: dict[int, aiohttp.ClientSession] = {}
 _proxy_session_locks: dict[int, asyncio.Lock] = {}
-_catalog_ensure_locks: weakref.WeakValueDictionary[
-    tuple[int, str, str, str], asyncio.Lock
-] = weakref.WeakValueDictionary()
 _catalog_sync_locks: dict[tuple[int, str, str, str], asyncio.Lock] = {}
 _catalog_sync_completed: dict[tuple[int, str, str, str], tuple[str, float]] = {}
 # The OpenWebUI model directory is normally held in ``app.state.MODELS``.  A
@@ -520,7 +516,6 @@ async def close_dsh_web_proxy_sessions() -> None:
     sessions = list(_proxy_sessions.values())
     _proxy_sessions.clear()
     _proxy_session_locks.clear()
-    _catalog_ensure_locks.clear()
     _catalog_sync_locks.clear()
     _catalog_sync_completed.clear()
     for task in _terminal_expiry_tasks.values():
@@ -2593,9 +2588,12 @@ async def _apply_agent_mode_capabilities(
         )
 
     base = mode["base"]
-    if mode_id in DSH_WIRE_AGENT_PRESETS and fresh:
-        if base == "minimal":
-            await select("skills", [])
+    if mode_id in DSH_WIRE_AGENT_PRESETS:
+        # Native DSH owns Chat/Work Skill defaults. A fresh session also starts
+        # with its preset's full tool roster; a blank preset switch only needs
+        # to clear a prior custom tool restriction.
+        if not fresh:
+            await select_all("tools")
         return
 
     for domain in ("skills", "tools"):
@@ -2895,26 +2893,17 @@ async def _ensure_model_catalog(
         affinity_key=context.harness_session_id,
         agent_session=context.session,
     )
-    loop_id = id(asyncio.get_running_loop())
-    cache_key = (
-        loop_id,
-        "shared" if target.policy_id == "shared-dsh" else str(user.id),
-        target.context_id,
-        target.base_url,
-    )
-    lock = _catalog_ensure_locks.setdefault(cache_key, asyncio.Lock())
-    async with lock:
-        try:
-            await _sync_managed_model_routes(
-                request,
-                user,
-                context,
-                target=target,
-            )
-        except Exception:
-            # Keep the last good DSH settings document on transient failures.
-            log.warning("Could not synchronize WangH models into DSH", exc_info=True)
-        return target
+    try:
+        await _sync_managed_model_routes(
+            request,
+            user,
+            context,
+            target=target,
+        )
+    except Exception:
+        # Keep the last good DSH settings document on transient failures.
+        log.warning("Could not synchronize WangH models into DSH", exc_info=True)
+    return target
 
 
 def _preferred_reasoning_effort(user, model_id: str) -> str | None:
@@ -4034,9 +4023,8 @@ async def _resolve_target(
     context_id: str = "default",
     affinity_key: str = "default",
     agent_session: object | None = None,
-    force_refresh: bool = False,
 ) -> DshProxyTarget:
-    """Resolve the shared hot DSH gateway, with a legacy per-user fallback."""
+    """Resolve the shared hot DSH gateway."""
 
     shared_worker = select_harness_worker(
         affinity_key,
@@ -4044,27 +4032,25 @@ async def _resolve_target(
             _session_value(agent_session, "context_state", {})
         ),
     )
-    if shared_worker:
-        try:
-            headers = harness_worker_headers()
-        except HarnessPoolConfigurationError as error:
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail=str(error),
-            ) from error
-        return DshProxyTarget(
-            base_url=f"{shared_worker}/agent",
-            headers=headers,
-            connection={},
-            policy_id="shared-dsh",
-            context_id=context_id,
-            direct=False,
+    if not shared_worker:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="WanglabAI shared DSH pool is not configured",
         )
-    return await _resolve_terminal_target(
-        request,
-        user,
+    try:
+        headers = harness_worker_headers()
+    except HarnessPoolConfigurationError as error:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(error),
+        ) from error
+    return DshProxyTarget(
+        base_url=f"{shared_worker}/agent",
+        headers=headers,
+        connection={},
+        policy_id="shared-dsh",
         context_id=context_id,
-        force_refresh=force_refresh,
+        direct=False,
     )
 
 

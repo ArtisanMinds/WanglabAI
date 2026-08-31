@@ -105,6 +105,27 @@ describe('ModelSelect reasoning effort', () => {
     expect(load).toHaveBeenCalledTimes(1)
   })
 
+  it('hydrates a warm current model whose native capabilities are missing', () => {
+    const load = vi.fn()
+    render(<ModelSelect
+      locked={false}
+      available
+      directory={createSnapshotStore(state({
+        current: { provider: 'deepseek-official', model: 'deepseek-v4-flash' },
+        groups: [{
+          id: 'deepseek-official',
+          name: 'DeepSeek',
+          models: [{ id: 'deepseek-v4-flash', name: 'DeepSeek-V4-Flash' }],
+        }],
+      }))}
+      load={load}
+      select={vi.fn().mockResolvedValue(true)}
+      t={t}
+    />)
+
+    expect(load).toHaveBeenCalledTimes(1)
+  })
+
   it('renders adapter metadata and submits the effort as part of the session selection', async () => {
     const directory = createSnapshotStore<ModelDirectoryState>(state())
     const select = vi.fn(async (selection: ModelSelection) => {

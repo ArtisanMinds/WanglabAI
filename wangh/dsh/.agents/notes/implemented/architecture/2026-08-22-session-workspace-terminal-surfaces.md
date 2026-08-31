@@ -20,7 +20,7 @@ Terminal is an independent `shell.bottom` slot with a draggable height. Opening 
 
 The normal column solver remains authoritative while the center and details columns fit. If it concedes an explicitly opened details panel to zero, the panel becomes a bounded right overlay instead. This rule applies to embedded and standalone narrow shells, so an accepted open action is always visible.
 
-The embedding host loads one DSH document per conversation and language. A late host model echo does not reload that document: after boot, DSH owns model selection and its catalog state. Conversation or language changes still create a new document, and an explicit retry still reloads the current URL. This preserves the plugin graph, model catalog cache, session projection, Files state, and Terminal-independent shell state during ordinary model selection.
+The embedding host keeps one resident DSH document while the conversation surface stays mounted. A conversation change fetches the next Host-validated binding and sends it to that document, which rebinds its Session and reconnects the transport without rebuilding the plugin graph. A language change or explicit retry reloads the document. Late host model echoes do not reload or rebind it: after boot, DSH owns model selection and its catalog state. New Chat and ordinary model selection therefore preserve the plugin graph, model catalog cache, and Terminal-independent shell state while Session projections and Files state retarget to the selected conversation.
 
 ## Alternatives considered
 

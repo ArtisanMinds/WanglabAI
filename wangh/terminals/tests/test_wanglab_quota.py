@@ -87,30 +87,28 @@ def test_agent_home_and_workspace_are_separate_sata_paths(monkeypatch, tmp_path)
     monkeypatch.setenv("TERMINALS_AGENT_DATA_DIR", str(tmp_path))
 
     home = backend._agent_home_path("user-a")
-    state, workspace = backend._agent_paths("user-a")
+    workspace = backend._agent_workspace_path("user-a")
 
     assert home.parent == tmp_path / "homes"
-    assert state.parent == tmp_path / "state"
     assert workspace.parent == tmp_path / "workspaces"
-    assert home != state
     assert home != workspace
 
 
-def test_persistent_quota_scope_covers_home_state_and_workspace(monkeypatch, tmp_path):
+def test_persistent_quota_scope_covers_home_and_workspace(monkeypatch, tmp_path):
     monkeypatch.setenv("TERMINALS_AGENT_DATA_DIR", str(tmp_path))
     monkeypatch.delenv("TERMINALS_AGENT_QUOTA_SCOPE", raising=False)
 
     home = backend._agent_home_path("user-a")
-    state, workspace = backend._agent_paths("user-a")
+    workspace = backend._agent_workspace_path("user-a")
 
     assert backend._agent_quota_scope() == "user-persistent"
-    assert backend._agent_quota_paths("user-a") == (home, state, workspace)
+    assert backend._agent_quota_paths("user-a") == (home, workspace)
 
 
 def test_workspace_quota_scope_remains_an_explicit_legacy_option(monkeypatch, tmp_path):
     monkeypatch.setenv("TERMINALS_AGENT_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("TERMINALS_AGENT_QUOTA_SCOPE", "workspace")
-    _state, workspace = backend._agent_paths("user-a")
+    workspace = backend._agent_workspace_path("user-a")
 
     assert backend._agent_quota_paths("user-a") == (workspace,)
 
@@ -122,7 +120,7 @@ def test_quota_scope_rejects_unknown_values(monkeypatch):
         backend._agent_quota_scope()
 
 
-def test_agent_quota_entrypoint_cannot_drop_home_or_state(monkeypatch, tmp_path):
+def test_agent_quota_entrypoint_cannot_drop_home_or_workspace(monkeypatch, tmp_path):
     monkeypatch.setenv("TERMINALS_AGENT_DATA_DIR", str(tmp_path))
     monkeypatch.delenv("TERMINALS_AGENT_QUOTA_SCOPE", raising=False)
     calls = []
@@ -144,7 +142,7 @@ def test_agent_quota_entrypoint_cannot_drop_home_or_state(monkeypatch, tmp_path)
     result = backend._apply_agent_quota("user-a", 1024)
 
     assert calls == [(backend._agent_quota_paths("user-a"), "user-a", 1024)]
-    assert len(calls[0][0]) == 3
+    assert len(calls[0][0]) == 2
     assert result is expected
 
 
@@ -153,8 +151,7 @@ def test_persistent_quota_rejects_roots_on_different_mounts(monkeypatch, tmp_pat
     other_mount = tmp_path / "other"
     paths = (
         primary_mount / "homes" / "user-a",
-        other_mount / "state" / "user-a",
-        primary_mount / "workspaces" / "user-a",
+        other_mount / "workspaces" / "user-a",
     )
     for path in paths:
         path.mkdir(parents=True)
@@ -173,7 +170,7 @@ def test_apply_quota_assigns_one_project_to_every_persistent_root(
     monkeypatch, tmp_path
 ):
     mount = tmp_path / "pool"
-    paths = tuple(mount / name / "user-a" for name in ("homes", "state", "workspaces"))
+    paths = tuple(mount / name / "user-a" for name in ("homes", "workspaces"))
     for path in paths:
         path.mkdir(parents=True)
 

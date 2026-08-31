@@ -43,11 +43,11 @@ from websockets.exceptions import ConnectionClosed
 TERMINAL_ORIGIN = "http://127.0.0.1:8001"
 HARNESS_ORIGIN = "http://127.0.0.1:8765"
 HARNESS_EPOCH = str(uuid.uuid4())
-GATEWAY_MODE = os.environ.get("AGENT_GATEWAY_MODE", "agent").strip().lower()
-if GATEWAY_MODE not in {"agent", "executor", "dsh-worker"}:
-    raise RuntimeError("AGENT_GATEWAY_MODE must be agent, executor, or dsh-worker")
-HAS_TERMINAL = GATEWAY_MODE in {"agent", "executor"}
-HAS_HARNESS = GATEWAY_MODE in {"agent", "dsh-worker"}
+GATEWAY_MODE = os.environ.get("AGENT_GATEWAY_MODE", "executor").strip().lower()
+if GATEWAY_MODE not in {"executor", "dsh-worker"}:
+    raise RuntimeError("AGENT_GATEWAY_MODE must be executor or dsh-worker")
+HAS_TERMINAL = GATEWAY_MODE == "executor"
+HAS_HARNESS = GATEWAY_MODE == "dsh-worker"
 HOP_HEADERS = {
     "connection",
     "keep-alive",
@@ -485,14 +485,10 @@ def _verify_terminal_headers(headers) -> None:
 def _verify_harness_headers(headers) -> None:
     expected = os.environ.get("AGENT_HARNESS_DSH_KEY", "")
     if not expected:
-        if GATEWAY_MODE == "dsh-worker":
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="Shared DSH authentication is not configured",
-            )
-        expected = os.environ.get("OPEN_TERMINAL_API_KEY", "")
-    if not expected:
-        return
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Shared DSH authentication is not configured",
+        )
     scheme, _, supplied = headers.get("authorization", "").partition(" ")
     if scheme.lower() != "bearer" or not hmac.compare_digest(supplied, expected):
         raise HTTPException(

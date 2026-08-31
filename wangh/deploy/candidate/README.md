@@ -6,18 +6,29 @@ Compose project. The only host port it publishes is `127.0.0.1:9876`.
 
 ## Start
 
-Build one image containing the OpenWebUI control plane, DSH runtime, executor,
-and Terminals orchestrator. `WANGLAB_ROLE` selects the process set, so every
-service and lazily provisioned executor uses the same immutable image:
+Build the three runtime targets. The WebUI image contains only the OpenWebUI
+control plane and Terminals orchestrator, the DSH image contains the native DSH
+runtime and authenticated gateway, and the executor image contains OpenTerminal
+plus the filesystem/process gateway:
 
 ```bash
-docker build --progress=plain -f Dockerfile -t wanglabai \
+BUILD_TAG="0.6.0-rc.16-$(date +%Y%m%d-%H%M%S)"
+docker build --progress=plain -f Dockerfile --target wanglab \
+  -t "wanglabai:${BUILD_TAG}" \
+  --build-arg BUILD_HASH="$(git rev-parse HEAD)" \
+  --build-arg BUILD_VERSION="$(node -p "require('./package.json').version")" .
+docker build --progress=plain -f Dockerfile --target dsh-worker \
+  -t "wanglabai-dsh-worker:${BUILD_TAG}" \
+  --build-arg BUILD_HASH="$(git rev-parse HEAD)" \
+  --build-arg BUILD_VERSION="$(node -p "require('./package.json').version")" .
+docker build --progress=plain -f Dockerfile --target executor \
+  -t "wanglabai-executor:${BUILD_TAG}" \
   --build-arg BUILD_HASH="$(git rev-parse HEAD)" \
   --build-arg BUILD_VERSION="$(node -p "require('./package.json').version")" .
 ```
 
-The candidate boots four baseline `WANGLAB_ROLE=dsh-worker` shards. A worker is
-a multi-session DSH service, not a user process: the same four hot processes
+The candidate boots four DSH worker shards. A worker is a multi-session DSH
+service, not a user process: the same four hot processes
 serve 500-1,000 registered accounts with 20 or more users routinely online.
 Rendezvous hashing chooses a worker only on a session's first admission; WangH
 then persists that assignment, so account creation and cold conversations add
@@ -32,8 +43,8 @@ their recorded shard until a separate durable migration mechanism exists.
 
 Authentication and ordinary model chat do not provision a user container. The
 first filesystem, Shell, or UI Terminal operation lazily creates one temporary
-`WANGLAB_ROLE=executor` container for that actively executing user. It does not
-contain DSH. The user's conversations reuse it while active, and server-derived
+executor container for that actively executing user. It does not contain DSH.
+The user's conversations reuse it while active, and server-derived
 per-chat or per-project cwd paths keep their files separate. The executor runs
 only OpenTerminal and the capability gateway, then is removed after 30 idle
 minutes without deleting HOME or workspace data. Therefore 1,000 accounts do not
@@ -52,11 +63,12 @@ sudo wangh/runtime/setup-resource-pool.sh wanglabai-candidate-harness 16 32G
 ```
 
 With `CANDIDATE_REQUIRE_SATA=true`, startup fails closed unless the user's
-`homes`, `state`, and `workspaces` roots are on the same `/home/SATA` XFS mount
+`homes` and `workspaces` roots are on the same `/home/SATA` XFS mount
 with `pquota` or `prjquota`; it never falls back to a Docker-root directory for
 user quota data. The default `CANDIDATE_AGENT_QUOTA_SCOPE=user-persistent`
-assigns one XFS project id per user across all three roots, so the 2 GiB hard
-limit covers HOME/XDG caches, DSH state, and workspace files together. Set the
+assigns one XFS project id per user across both roots, so the 2 GiB hard limit
+covers HOME/XDG caches and workspace files together. Shared DSH state stays in
+the four worker volumes and is never mounted into an executor. Set the
 scope to `workspace` only when the product wording and UI intentionally mean a
 workspace-only limit.
 
@@ -78,8 +90,9 @@ docker compose --project-name wanglabai-candidate \
   --env-file wangh/deploy/candidate/.env up -d
 ```
 
-For later candidate image updates, change the three candidate image variables
-in `.env` to the same immutable tag and use the guarded rollout helper:
+For later candidate image updates, change `CANDIDATE_WEBUI_IMAGE`,
+`CANDIDATE_DSH_IMAGE`, and `CANDIDATE_EXECUTOR_IMAGE` in `.env` to their matching
+immutable tags and use the guarded rollout helper:
 
 ```bash
 wangh/deploy/candidate/rollout.sh --dry-run
@@ -112,7 +125,9 @@ RC13_DATA_DIR=/home/SATA/WanglabAI/wanglab-harness-rc13
 RC13_XFS_QUOTA_DEVICE="$(findmnt -n -o SOURCE "$RC13_DATA_DIR")"
 test -b "$RC13_XFS_QUOTA_DEVICE"
 export RC13_XFS_QUOTA_DEVICE
-RC13_IMAGE=wanglabai:0.6.0-rc.16-<build-timestamp> \
+RC13_WEBUI_IMAGE=wanglabai:0.6.0-rc.16-<build-timestamp> \
+RC13_DSH_IMAGE=wanglabai-dsh-worker:0.6.0-rc.16-<build-timestamp> \
+RC13_EXECUTOR_IMAGE=wanglabai-executor:0.6.0-rc.16-<build-timestamp> \
 RC13_HOST_PORT=9900 \
 RC13_AGENT_DATA_DIR="$RC13_DATA_DIR" \
 docker compose --project-name wanglabai-rc13 \
@@ -125,8 +140,8 @@ Resolve the device for every recreate instead of retaining a loop number from a
 different preview. Loop assignments can change after a reboot; the WebUI must
 see the backing device of the exact RC.13 XFS mount for project quotas to work.
 
-The preview uses one explicit immutable image for WebUI, the four DSH workers,
-and lazy executors, and may share the host New API endpoint, but it does not
+The preview uses one explicit immutable image per runtime role and may share
+the host New API endpoint, but it does not
 share mutable candidate state. The override is not accepted by the
 `9876` rollout, restore, or browser helpers; those scripts intentionally remain
 bound to `wanglabai-candidate`. RC.16 is the only retained release preview and

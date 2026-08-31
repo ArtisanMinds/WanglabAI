@@ -520,7 +520,7 @@ export function WorkspaceFilePanel({
 }: WorkspaceFilePanelProps) {
   const [view, setView] = useState<WorkspaceFileView | null>(null)
   const [directory, setDirectory] = useState(() =>
-    path === undefined ? (initialDirectory ?? cwd ?? '') : parentPath(path))
+    path === undefined ? (initialDirectory ?? '') : parentPath(path))
   const [listing, setListing] = useState<DirectoryListing | null>(null)
   const [loading, setLoading] = useState(true)
   const [directoryLoading, setDirectoryLoading] = useState(false)
@@ -537,13 +537,26 @@ export function WorkspaceFilePanel({
   const uploadInputRef = useRef<HTMLInputElement>(null)
   const entriesRef = useRef<HTMLUListElement>(null)
   const uploadInputId = useId()
+  const activeListing = listing !== null && (directory === '' || listing.path === directory)
+    ? listing
+    : null
+  const activeDirectory = activeListing?.path ?? directory
+  const workspaceRoot = activeListing?.home ?? listing?.home ?? cwd
+  const requestedDirectory =
+    directory !== '' && listing !== null && !inside(listing.home, directory)
+      ? listing.home
+      : directory
 
   // The panel instance is retained while the details surface switches from
   // one file to another. Keep the folder navigator anchored to the new file's
   // parent instead of leaving it on the previous preview directory.
   useEffect(() => {
-    setDirectory(path === undefined ? (initialDirectory ?? cwd ?? '') : parentPath(path))
-  }, [cwd, initialDirectory, path])
+    setDirectory(path === undefined ? (initialDirectory ?? '') : parentPath(path))
+  }, [cwd, initialDirectory, path, sessionId])
+
+  useEffect(() => {
+    setListing(null)
+  }, [cwd, sessionId])
 
   const openDirectory = (next: string) => {
     setUploadError(null)
@@ -558,7 +571,7 @@ export function WorkspaceFilePanel({
       setView(null)
       return
     }
-    if (cwd !== undefined && !inside(cwd, path)) {
+    if (workspaceRoot !== undefined && !inside(workspaceRoot, path)) {
       setLoading(false)
       setError(t('file.outsideWorkspace'))
       setView(null)
@@ -585,17 +598,17 @@ export function WorkspaceFilePanel({
       disposed = true
       controller.abort()
     }
-  }, [cwd, path, sessionId, t, workspaces])
+  }, [path, sessionId, t, workspaces, workspaceRoot])
 
   useEffect(() => {
-    // An unavailable cwd is not an opportunity to browse an ambient host
-    // directory.  Omitting the path asks the host for this session's already
-    // fenced root, which the WangH proxy pins server-side.
-    if (cwd !== undefined && !inside(cwd, directory)) {
+    // An omitted path asks the Host for this session's fenced root. The Host
+    // owns that root in embedded WangH sessions; cwd is only a projection and
+    // may still describe the previous DSH session while a rebind settles.
+    if (requestedDirectory !== directory) {
       setListing(null)
       setDirectoryLoading(false)
       setDirectoryError(null)
-      setDirectory(cwd)
+      setDirectory(requestedDirectory)
       return
     }
     let disposed = false
@@ -603,11 +616,10 @@ export function WorkspaceFilePanel({
     setDirectoryLoading(true)
     setDirectoryError(null)
     void workspaces
-      .listDirectory(directory || undefined, controller.signal, sessionId)
+      .listDirectory(requestedDirectory || undefined, controller.signal, sessionId)
       .then((next) => {
         if (disposed) return
         setListing(next)
-        if (directory === '' && next.path !== '') setDirectory(next.path)
         setDirectoryLoading(false)
       })
       .catch((reason: unknown) => {
@@ -620,16 +632,14 @@ export function WorkspaceFilePanel({
       disposed = true
       controller.abort()
     }
-  }, [cwd, directory, sessionId, workspaces, directoryRevision])
+  }, [cwd, directory, requestedDirectory, sessionId, workspaces, directoryRevision])
 
   useEffect(() => {
     if (folderEditorOpen) folderInputRef.current?.focus()
   }, [folderEditorOpen])
 
-  const listedRoot = listing?.path === directory ? listing.home : undefined
-  const workspaceRoot = cwd ?? listedRoot
   const directoryIsActive =
-    workspaceRoot !== undefined && inside(workspaceRoot, directory)
+    activeListing !== null && inside(activeListing.home, activeDirectory)
   const canCreateFolder =
     typeof workspaces.createDirectory === 'function' &&
     directoryIsActive &&
@@ -660,7 +670,7 @@ export function WorkspaceFilePanel({
     setFolderCreating(true)
     setFolderError(null)
     try {
-      await workspaces.createDirectory(directory, name, sessionId)
+      await workspaces.createDirectory(activeDirectory, name, sessionId)
       setFolderEditorOpen(false)
       setFolderName('')
       setDirectoryRevision(value => value + 1)
@@ -681,7 +691,7 @@ export function WorkspaceFilePanel({
     let uploaded = false
     try {
       for (const file of files) {
-        await uploadFile(directory, file)
+        await uploadFile(activeDirectory, file)
         uploaded = true
       }
     } catch (reason: unknown) {
@@ -720,7 +730,7 @@ export function WorkspaceFilePanel({
     () => ({ copyLabel: t('copy'), copiedLabel: t('copied') }),
     [t],
   )
-  const title = view === null ? (path === undefined ? directory : path) : view.path
+  const title = view === null ? (path === undefined ? activeDirectory : path) : view.path
   const displayTitle = relativePath(workspaceRoot, title)
   const rootMode = path === undefined
   const previewKind = isPdf
@@ -752,13 +762,13 @@ export function WorkspaceFilePanel({
           type="button"
           className={css.back}
           aria-label={t('file.parent')}
-          disabled={workspaceRoot === undefined || !directoryIsActive || directory === workspaceRoot}
-          onClick={() => { openDirectory(parentPath(directory)) }}
+          disabled={workspaceRoot === undefined || !directoryIsActive || activeDirectory === workspaceRoot}
+          onClick={() => { openDirectory(parentPath(activeDirectory)) }}
         >
           <IconChevronLeftOutline14 />
         </button>
-        <div className={css.path} title={relativePath(workspaceRoot, directory)}>
-          {relativePath(workspaceRoot, directory)}
+        <div className={css.path} title={relativePath(workspaceRoot, activeDirectory)}>
+          {relativePath(workspaceRoot, activeDirectory)}
         </div>
         {uploadFile !== undefined && (
           <Tooltip
@@ -989,7 +999,7 @@ export function WorkspaceFilePanel({
         {!loading && error === null && view !== null && isPptx && (
           <PptxPreview
             sessionId={sessionId}
-            workspaceRoot={cwd}
+            workspaceRoot={workspaceRoot}
             view={view}
             title={displayTitle}
             t={t}

@@ -1,18 +1,9 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-# One image serves the WanglabAI control plane, the Terminals orchestrator,
-# and isolated Harness executors. A role starts only the processes it owns. The
-# `all` role co-locates WebUI and Terminals to remove an avoidable service hop;
-# user executors are still separate containers with private workspace mounts,
-# cgroups, and API keys. DSH workers are shared, always-hot services.
+# This image owns only the WanglabAI control plane and Terminals orchestrator.
+# DSH workers and user executors have dedicated images and entrypoints.
 ROLE="${WANGLAB_ROLE:-webui}"
-
-if [[ "$ROLE" == "agent" || "$ROLE" == "executor" || "$ROLE" == "dsh-worker" ]]; then
-    export DSH_HOME="${DSH_HOME:-${HOME:-/home/user}/.wangh}"
-    export DSH_AGENTS_HOME="${DSH_AGENTS_HOME:-$DSH_HOME/agents}"
-    exec /app/dsh-entrypoint.sh "$@"
-fi
 
 if [[ "$ROLE" == "terminals" ]]; then
     export TERMINALS_HOST="${TERMINALS_HOST:-0.0.0.0}"
@@ -29,12 +20,12 @@ if [[ "$ROLE" == "terminals" ]]; then
     exec terminals serve "$@"
 fi
 
-if [[ "$ROLE" != "webui" && "$ROLE" != "all" ]]; then
-    echo "WANGLAB_ROLE must be webui, all, terminals, agent, executor, or dsh-worker" >&2
+if [[ "$ROLE" != "webui" && "$ROLE" != "control-plane" ]]; then
+    echo "WANGLAB_ROLE must be webui, control-plane, or terminals" >&2
     exit 64
 fi
 
-# `all` is the low-latency control-plane profile. It is intentionally launched
+# `control-plane` is the low-latency combined profile. It is launched
 # as root so the Docker backend can create isolated Agent containers and apply
 # XFS project quotas. The WebUI and worker processes are dropped to `user`.
 run_as_app_user() {
@@ -54,7 +45,6 @@ validate_agent_quota_mount() {
 
     local data_root="${TERMINALS_AGENT_DATA_DIR:-${TERMINALS_DOCKER_DATA_DIR:-/app/data/agent-data}}"
     local workspace_dir="${TERMINALS_AGENT_WORKSPACE_DIR:-$data_root/workspaces}"
-    local state_dir="${TERMINALS_AGENT_STATE_DIR:-$data_root/state}"
     local home_dir="$data_root/homes"
     local quota_scope="${TERMINALS_AGENT_QUOTA_SCOPE:-user-persistent}"
     local require_sata="${TERMINALS_AGENT_REQUIRE_SATA:-false}"
@@ -63,7 +53,7 @@ validate_agent_quota_mount() {
 
     case "$quota_scope" in
         workspace) ;;
-        user-persistent) quota_roots=("$home_dir" "$state_dir" "$workspace_dir") ;;
+        user-persistent) quota_roots=("$home_dir" "$workspace_dir") ;;
         *)
             echo "TERMINALS_AGENT_QUOTA_SCOPE must be workspace or user-persistent" >&2
             exit 78
@@ -142,7 +132,7 @@ start_webui() {
         --workers "$workers" &
     pids+=("$!")
 
-    # In the single-image low-latency profile Python dispatches runs locally.
+    # The combined control plane dispatches runs locally.
     # Keep the Node worker available by default for other deployments, but do
     # not start a second dispatcher when the candidate explicitly disables it.
     if [[ "${ENABLE_AGENT_RUNTIME:-true}" =~ ^([Tt]rue|1|[Yy]es)$ ]] \
@@ -156,9 +146,9 @@ start_webui() {
 export HOME="${HOME:-/home/user}"
 mkdir -p /app/backend/data /app/data
 
-if [[ "$ROLE" == "all" ]]; then
+if [[ "$ROLE" == "control-plane" ]]; then
     if [[ "$(id -u)" != "0" ]]; then
-        echo "WANGLAB_ROLE=all requires a root container for the Terminals Docker backend" >&2
+        echo "WANGLAB_ROLE=control-plane requires a root container for the Terminals Docker backend" >&2
         exit 77
     fi
     validate_agent_quota_mount
