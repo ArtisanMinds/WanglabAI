@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { ComponentProps } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { SkillEntry, ToolEntry } from '@deepseek-ai/dsh-api-remotes/client'
+import type { SkillEntry } from '@deepseek-ai/dsh-api-remotes/client'
 import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import { en as commonEn } from '@deepseek-ai/dsh-client-locale/src/locales/en.ts'
 import { en } from '../src/client/locales.ts'
@@ -46,8 +46,6 @@ function props(overrides: Record<string, unknown> = {}): ComponentProps<typeof S
     useWorkspaces: vi.fn(),
     listSkills: vi.fn(() => Promise.resolve(CATALOG)),
     selectSkills: vi.fn((names: readonly string[]) => Promise.resolve(names)),
-    listTools: vi.fn(() => Promise.resolve([])),
-    selectTools: vi.fn((names: readonly string[]) => Promise.resolve(names)),
     t,
     ...overrides,
   } as unknown as ComponentProps<typeof SkillControl>
@@ -73,55 +71,22 @@ describe('SkillControl', () => {
     expect(screen.getByRole('button', { name: 'Skill' })).toBeTruthy()
   })
 
-  it('persists a native tool toggle through tool.select', async () => {
-    const tools: readonly ToolEntry[] = [
-      { name: 'web_search', description: 'Search the web', enabled: true },
-      { name: 'bash', description: 'Run shell commands', enabled: false },
-    ]
-    const selectTools = vi.fn((names: readonly string[]) => Promise.resolve(names))
-    render(<SkillControl {...props({
-      listSkills: () => Promise.resolve([]),
-      listTools: () => Promise.resolve(tools),
-      selectTools,
-    })} />)
-
-    fireEvent.click(screen.getByRole('button', { name: 'Skill' }))
-    fireEvent.click(await screen.findByRole('menuitem', { name: /bash/i }))
-    await waitFor(() => { expect(selectTools).toHaveBeenCalledWith(['web_search', 'bash']) })
-    expect(screen.getByRole('button', { name: 'Skill' })).toBeTruthy()
-  })
-
-  it('groups Skills and tools with DSH icons and applies bulk selection', async () => {
-    const tools: readonly ToolEntry[] = [
-      { name: 'web_search', description: 'Search the web', enabled: true },
-      { name: 'bash', description: 'Run shell commands', enabled: false },
-    ]
+  it('renders installed Skills with DSH icons and applies bulk selection', async () => {
     const selectSkills = vi.fn((names: readonly string[]) => Promise.resolve(names))
-    const selectTools = vi.fn((names: readonly string[]) => Promise.resolve(names))
-    render(<SkillControl {...props({
-      listTools: () => Promise.resolve(tools),
-      selectSkills,
-      selectTools,
-    })} />)
+    render(<SkillControl {...props({ selectSkills })} />)
 
     fireEvent.click(screen.getByRole('button', { name: 'Skill' }))
     const skill = await screen.findByRole('menuitem', { name: /pdf-reader/i })
-    const tool = screen.getByRole('menuitem', { name: /web_search/i })
-    expect(screen.getByText('Skills')).toBeTruthy()
-    expect(screen.getByText('Tools')).toBeTruthy()
     expect(skill.querySelector('svg')).toBeTruthy()
-    expect(tool.querySelector('svg')).toBeTruthy()
 
     fireEvent.click(screen.getByRole('menuitem', { name: 'Disable all' }))
     await waitFor(() => {
       expect(selectSkills).toHaveBeenLastCalledWith([])
-      expect(selectTools).toHaveBeenLastCalledWith([])
     })
 
     fireEvent.click(screen.getByRole('menuitem', { name: 'Enable all' }))
     await waitFor(() => {
       expect(selectSkills).toHaveBeenLastCalledWith(['pdf-reader', 'slides'])
-      expect(selectTools).toHaveBeenLastCalledWith(['web_search', 'bash'])
     })
   })
 
@@ -159,6 +124,31 @@ describe('SkillControl', () => {
     await act(async () => { previous.resolve(CATALOG) })
     expect(screen.getByRole('button', { name: 'Skill' })).toBeTruthy()
     expect(screen.queryByText('pdf-reader')).toBeNull()
+  })
+
+  it('reloads the catalog when the same session changes Chat or Work mode', async () => {
+    const listSkills = vi.fn()
+      .mockResolvedValueOnce(CATALOG)
+      .mockResolvedValueOnce(NEXT_CATALOG)
+    const sessions = (preset: string) => (selector: (state: unknown) => unknown) => selector({
+      byId: { 'skill-session': { agentPreset: preset } },
+    })
+    const view = render(<SkillControl {...props({
+      listSkills,
+      useSessions: sessions('minimal'),
+    })} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Skill' }))
+    expect(await screen.findByRole('menuitem', { name: /pdf-reader/i })).toBeTruthy()
+
+    view.rerender(<SkillControl {...props({
+      listSkills,
+      useSessions: sessions('standard'),
+    })} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Skill' }))
+    expect(await screen.findByRole('menuitem', { name: /slides/i })).toBeTruthy()
+    expect(screen.queryByText('pdf-reader')).toBeNull()
+    expect(listSkills).toHaveBeenCalledTimes(2)
   })
 
   it('discards a selection result from the previous session', async () => {

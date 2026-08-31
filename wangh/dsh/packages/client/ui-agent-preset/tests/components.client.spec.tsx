@@ -97,16 +97,14 @@ describe('the General-settings row', () => {
     expect(screen.getByRole('button').textContent).toContain(en.presetStandardName)
   })
 
-  it('marks a locally authored option as local', () => {
-    renderRow()
+  it('marks a locally authored option and selected trigger as custom', () => {
+    renderRow({ currentValue: 'mine' })
 
+    expect(screen.getByRole('button').textContent).toBe(`mine · ${en.userTrust}`)
+    expect(screen.getByRole('button').getAttribute('data-mode')).toBeNull()
     fireEvent.click(screen.getByRole('button'))
-
-    // A local preset is exactly as privileged as the plugins it names, so the
-    // list says which rows are local rather than presenting all as vetted.
-    expect(screen.getByText(`mine · ${en.userTrust}`)).toBeTruthy()
-    // The shipped one carries no marker; only local rows are called out.
-    expect(screen.getAllByText(en.presetStandardName)).toHaveLength(2)
+    expect(screen.getAllByText(`mine · ${en.userTrust}`)).toHaveLength(2)
+    expect(screen.getAllByText(en.presetStandardName)).toHaveLength(1)
   })
 
   it('falls back to the id for a preset that published no name', () => {
@@ -127,7 +125,7 @@ describe('the General-settings row', () => {
 
     // A locally authored preset is marked whether or not it named itself.
     expect(screen.getByText(`团队模式 · ${en.userTrust}`)).toBeTruthy()
-    expect(screen.getByText(`mine · ${en.userTrust}`)).toBeTruthy()
+    expect(screen.getAllByText(`mine · ${en.userTrust}`)).toHaveLength(2)
     // A shipped preset with no metadata is listed by id and carries no mark.
     expect(screen.getByText('bare')).toBeTruthy()
   })
@@ -208,6 +206,16 @@ describe('the new-session chip', () => {
     expect(screen.getByRole('button').getAttribute('title')).toBe(en.seatHint)
   })
 
+  it('marks custom options and the selected new-session chip', () => {
+    renderSeat({ current: 'mine' })
+
+    expect(screen.getByRole('button').textContent).toContain(`mine · ${en.userTrust}`)
+    expect(screen.getByRole('button').getAttribute('data-mode')).toBeNull()
+    fireEvent.click(screen.getByRole('button'))
+    expect(screen.getAllByText(`mine · ${en.userTrust}`)).toHaveLength(2)
+    expect(screen.getByText(en.customCapability)).toBeTruthy()
+  })
+
   it('offers each preset with what it is for', () => {
     renderSeat()
 
@@ -219,7 +227,7 @@ describe('the new-session chip', () => {
     // A preset that published none still reads as a row, with its id standing
     // in for the name.
     expect(screen.getByText(en.noDescription)).toBeTruthy()
-    expect(screen.getByText('mine')).toBeTruthy()
+    expect(screen.getByText(`mine · ${en.userTrust}`)).toBeTruthy()
     expect(screen.getByText(en.presetMinimalName).closest('[data-mode]')?.getAttribute('data-mode')).toBe('minimal')
     const standardMenuLabel = screen.getAllByText(en.presetStandardName)
       .find(element => element.closest('[role="menu"]') !== null)
@@ -242,7 +250,7 @@ describe('the new-session chip', () => {
     const actions = renderSeat()
     fireEvent.click(screen.getByRole('button'))
 
-    fireEvent.click(screen.getByText('mine'))
+    fireEvent.click(screen.getByText(`mine · ${en.userTrust}`))
 
     expect(actions.select).toHaveBeenCalledWith('mine')
     expect(screen.getByRole('button').getAttribute('aria-expanded')).toBe('false')
@@ -291,6 +299,14 @@ describe('the session-header label', () => {
     expect(screen.getByTitle(en.presetStandardDescription).textContent).toBe(en.presetStandardName)
   })
 
+  it('marks a custom preset in the session header without applying a mode', () => {
+    renderLabel({ blank: false, agentPreset: 'mine' })
+
+    const label = screen.getByTitle(en.headerHint)
+    expect(label.textContent).toBe(`mine · ${en.userTrust}`)
+    expect(label.getAttribute('data-mode')).toBeNull()
+  })
+
   it('does not treat the former creator alias as a product mode', () => {
     renderLabel({ blank: false, agentPreset: 'creator' })
 
@@ -299,10 +315,10 @@ describe('the session-header label', () => {
     expect(label.getAttribute('data-mode')).toBeNull()
   })
 
-  it('falls back to the id, and to the generic hint, when metadata is absent', () => {
+  it('falls back to the id while retaining resolved custom ownership', () => {
     renderLabel({ blank: true, agentPreset: 'mine' })
 
-    expect(screen.getByTitle(en.headerHint).textContent).toBe('mine')
+    expect(screen.getByTitle(en.headerHint).textContent).toBe(`mine · ${en.userTrust}`)
   })
 
   it('shows the id until the roster resolves it', () => {

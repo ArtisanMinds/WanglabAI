@@ -59,7 +59,10 @@ export function AgentPresetLabel({
   // its internal/PTC name in the session header when an old session replays.
   if (option === undefined && preset === 'code') return null
   const text = option === undefined ? undefined : presetDisplayText(option, t)
-  const mode = wanghPresetMode(preset)
+  const label = option?.trust === 'user'
+    ? `${text?.name ?? preset} · ${t('userTrust')}`
+    : text?.name ?? preset
+  const mode = option?.trust === 'system' ? wanghPresetMode(option.id) : undefined
   const modeClass = mode === 'minimal'
     ? css.modeMinimal
     : mode === 'standard'
@@ -72,7 +75,7 @@ export function AgentPresetLabel({
       title={text?.description ?? t('headerHint')}
     >
       <IconAgentPresetOutline16 size={14} className={css.icon} />
-      {text?.name ?? preset}
+      {label}
     </span>
   )
 }

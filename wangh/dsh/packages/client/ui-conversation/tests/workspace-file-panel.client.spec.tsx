@@ -701,6 +701,58 @@ describe('WorkspaceFilePanel', () => {
     expect(screen.queryByPlaceholderText('文件夹名称')).toBeNull()
   })
 
+  it('uploads browser files into the selected folder and refreshes that folder', async () => {
+    const root = listing('/workspace')
+    root.entries = [
+      { name: 'reports', path: '/workspace/reports', hidden: false, kind: 'directory' },
+    ]
+    const reports = listing('/workspace/reports')
+    reports.entries = []
+    const fs = {
+      readFile: vi.fn(async () => {
+        throw new Error('readFile must not be called')
+      }),
+      listDirectory: vi.fn(async (path?: string) => path === '/workspace/reports' ? reports : root),
+    }
+    const uploadFile = vi.fn(async () => undefined)
+    render(
+      <WorkspaceFilePanel
+        sessionId={SESSION}
+        cwd="/workspace"
+        workspaces={fs}
+        uploadFile={uploadFile}
+        onOpenFile={noopOpenFile}
+        t={t}
+      />,
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: /reports/ }))
+    await vi.waitFor(() => {
+      expect(fs.listDirectory).toHaveBeenCalledWith(
+        '/workspace/reports',
+        expect.any(AbortSignal),
+        SESSION,
+      )
+    })
+
+    const file = new File(['quarterly'], 'report.txt', { type: 'text/plain' })
+    const uploadButton = screen.getByRole('button', { name: '上传文件' })
+    await vi.waitFor(() => {
+      expect(uploadButton.hasAttribute('disabled')).toBe(false)
+    })
+    fireEvent.click(uploadButton)
+    const input = document.querySelector<HTMLInputElement>('input[type="file"]')
+    expect(input).not.toBeNull()
+    fireEvent.change(input as HTMLInputElement, { target: { files: [file] } })
+
+    await vi.waitFor(() => {
+      expect(uploadFile).toHaveBeenCalledWith('/workspace/reports', file)
+      expect(
+        fs.listDirectory.mock.calls.filter(([path]) => path === '/workspace/reports'),
+      ).toHaveLength(2)
+    })
+  })
+
   it('rejects unsafe folder names locally and surfaces host creation failures', async () => {
     const directories = listing('/workspace')
     directories.entries = []

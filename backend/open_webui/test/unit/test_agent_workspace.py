@@ -22,21 +22,32 @@ def test_workspace_identity_is_stable_and_private():
     assert first != second
 
 
-def test_conversation_workspace_uses_one_ephemeral_general_area_per_user():
-    first = agent_workspace.conversation_workspace_path(None, "user-a")
-    second = agent_workspace.conversation_workspace_path(None, "user-a")
+def test_conversation_workspace_isolated_until_a_project_is_selected():
+    first = agent_workspace.conversation_workspace_path(None, "user-a", "chat-a")
+    repeated = agent_workspace.conversation_workspace_path(None, "user-a", "chat-a")
+    second = agent_workspace.conversation_workspace_path(None, "user-a", "chat-b")
 
-    assert first.startswith("/home/user/workspace/.wangh/general/")
-    assert len(first.rsplit("/", 1)[-1]) == 64
-    assert first == second
-    assert first == agent_workspace.general_workspace_path("user-a")
-    assert first != agent_workspace.general_workspace_path("user-b")
-    assert agent_workspace.conversation_workspace_path(7, "user-a") == (
+    assert first == (
+        "/home/user/workspace/.wangh/chats/"
+        f"{agent_workspace.workspace_key('user-a:chat-a')}"
+    )
+    assert first == repeated
+    assert first != second
+    assert first != agent_workspace.conversation_workspace_path(
+        None, "user-b", "chat-a"
+    )
+    assert agent_workspace.conversation_workspace_path(7, "user-a", "chat-a") == (
         "/home/user/workspace/.projects/7"
     )
-    assert agent_workspace.conversation_workspace_path(7, "user-a") == (
+    assert agent_workspace.conversation_workspace_path(7, "user-b", "chat-b") == (
         "/home/user/workspace/.projects/7"
     )
+
+
+@pytest.mark.parametrize("chat_id", ["", ".", "..", "nested/chat", "nested\\chat"])
+def test_conversation_workspace_rejects_invalid_chat_path_segments(chat_id):
+    with pytest.raises(ValueError, match="Invalid conversation workspace id"):
+        agent_workspace.conversation_workspace_path(None, "user-a", chat_id)
 
 
 def _load_gateway():

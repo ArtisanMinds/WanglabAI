@@ -103,7 +103,7 @@ to that namespace.
 ### Release preview
 
 [`compose.rc13.yaml`](compose.rc13.yaml) is the long-lived release-preview identity
-layer. RC.15 updates only its WebUI, four DSH workers, and lazy executor image;
+layer. RC.16 updates only its WebUI, four DSH workers, and lazy executor image;
 the restored PostgreSQL database, Redis data, workspace root, and state volumes
 remain attached to `wanglabai-rc13` on port `9900`:
 
@@ -112,7 +112,7 @@ RC13_DATA_DIR=/home/SATA/WanglabAI/wanglab-harness-rc13
 RC13_XFS_QUOTA_DEVICE="$(findmnt -n -o SOURCE "$RC13_DATA_DIR")"
 test -b "$RC13_XFS_QUOTA_DEVICE"
 export RC13_XFS_QUOTA_DEVICE
-RC13_IMAGE=wanglabai:0.6.0-rc.15-<build-timestamp> \
+RC13_IMAGE=wanglabai:0.6.0-rc.16-<build-timestamp> \
 RC13_HOST_PORT=9900 \
 RC13_AGENT_DATA_DIR="$RC13_DATA_DIR" \
 docker compose --project-name wanglabai-rc13 \
@@ -129,7 +129,7 @@ The preview uses one explicit immutable image for WebUI, the four DSH workers,
 and lazy executors, and may share the host New API endpoint, but it does not
 share mutable candidate state. The override is not accepted by the
 `9876` rollout, restore, or browser helpers; those scripts intentionally remain
-bound to `wanglabai-candidate`. RC.15 is the only retained release preview and
+bound to `wanglabai-candidate`. RC.16 is the only retained release preview and
 replaces the image in the `9900` stack without creating another database or
 release-preview namespace.
 
@@ -148,7 +148,7 @@ production user or password. Supply `WANGH_E2E_PASSWORD` only when a stable
 candidate test password is required; otherwise the helper generates one for
 that run. Cypress videos remain under its normal local output directory.
 
-RC.15 browser acceptance targets `http://127.0.0.1:9900` and verifies the
+RC.16 browser acceptance targets `http://127.0.0.1:9900` and verifies the
 `wanglabai-rc13/webui` Compose labels before creating its disposable test account:
 
 ```bash

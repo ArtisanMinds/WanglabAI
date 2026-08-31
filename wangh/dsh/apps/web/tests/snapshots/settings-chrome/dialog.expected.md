@@ -17,7 +17,7 @@
   - button "关闭":
     - img
     - text: 关闭
-  - text: 默认模式 Chat 处理带基础工具的直接任务；Work 增加完整的 WangH Agent 技能包。
+  - text: 默认模式 Chat 保留核心工具且默认不启用额外 Skill；Work 默认启用全部已安装 Skill。
   - button "Work":
     - text: Work
     - img

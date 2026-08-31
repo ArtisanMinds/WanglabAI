@@ -154,8 +154,7 @@ def test_workspace_api_maps_terminal_paths_to_browser_paths():
     )
     assert scope.relative_path(scope.root) == "."
     assert (
-        scope.relative_path(f"{scope.root}/reports/result.txt")
-        == "reports/result.txt"
+        scope.relative_path(f"{scope.root}/reports/result.txt") == "reports/result.txt"
     )
 
     entry = agent_files._entry(
@@ -206,8 +205,13 @@ def test_general_terminal_paths_are_user_isolated():
     )
     assert first.root != second.root
     assert first.terminal_path("src/main.py") == f"{first.root}/src/main.py"
-    assert first.relative_path(f"{first.root}/reports/result.txt") == "reports/result.txt"
-    assert second.relative_path(f"{second.root}/reports/result.txt") == "reports/result.txt"
+    assert (
+        first.relative_path(f"{first.root}/reports/result.txt") == "reports/result.txt"
+    )
+    assert (
+        second.relative_path(f"{second.root}/reports/result.txt")
+        == "reports/result.txt"
+    )
 
 
 @pytest.mark.asyncio
@@ -235,6 +239,35 @@ async def test_general_upload_is_not_recorded_in_storage_ledger(monkeypatch):
 
     assert result["path"] == "notes.txt"
     assert result["metered"] is False
+
+
+@pytest.mark.asyncio
+async def test_scoped_upload_routes_to_the_bound_dsh_session(monkeypatch):
+    user = SimpleNamespace(id="user-a")
+    root = agent_workspace.conversation_workspace_path(None, user.id, "chat-a")
+    scope = agent_files.WorkspaceScope(user.id, None, None, root)
+    calls = []
+
+    async def ensure_workspace_root(request, _user, _scope, *, session_id=None):
+        calls.append(("ensure", session_id, request.headers.get("x-session-id")))
+
+    async def proxy_json(proxied, _user, terminal_path):
+        calls.append((terminal_path, proxied.headers.get("x-session-id")))
+        return {"path": f"{root}/notes.txt", "size": 12}, 201
+
+    monkeypatch.setattr(agent_files, "_ensure_workspace_root", ensure_workspace_root)
+    monkeypatch.setattr(agent_files, "_proxy_json", proxy_json)
+
+    result = await agent_files.upload_to_workspace(
+        _request("POST"),
+        user,
+        ".",
+        scope,
+        session_id="dsh-a",
+    )
+
+    assert result["path"] == "notes.txt"
+    assert calls == [("ensure", "dsh-a", None), ("files/upload", "dsh-a")]
 
 
 @pytest.mark.asyncio
@@ -302,9 +335,9 @@ async def test_project_upload_defaults_to_private_attachments_directory(monkeypa
     monkeypatch.setattr(
         agent_files.Projects,
         "get_project_by_id",
-        lambda project_id, user_id: project
-        if project_id == 7 and user_id == user.id
-        else None,
+        lambda project_id, user_id: (
+            project if project_id == 7 and user_id == user.id else None
+        ),
     )
 
     async def ensure_workspace_root(_request, _user, scope):
@@ -366,7 +399,9 @@ async def test_project_quota_uses_project_value_but_respects_global_cap(monkeypa
     observed = []
 
     monkeypatch.setattr(agent_files, "AGENT_WORKSPACE_QUOTA_BYTES", global_limit)
-    monkeypatch.setattr(agent_files.Projects, "get_project_by_id", lambda *_args: project)
+    monkeypatch.setattr(
+        agent_files.Projects, "get_project_by_id", lambda *_args: project
+    )
 
     async def list_workspace(*_args):
         return {"path": ".", "entries": []}
@@ -421,6 +456,7 @@ async def test_soft_delete_moves_to_terminal_trash_before_marking_ledger(monkeyp
 
     monkeypatch.setattr(agent_files, "_proxy_json", proxy_json)
     monkeypatch.setattr(agent_files, "_agent_terminal_id", lambda *_args: "terminal")
+
     async def ensure_workspace_root(*_args):
         return None
 
@@ -428,9 +464,9 @@ async def test_soft_delete_moves_to_terminal_trash_before_marking_ledger(monkeyp
     monkeypatch.setattr(
         agent_files.Projects,
         "get_project_by_id",
-        lambda project_id, _user_id: SimpleNamespace(quota_bytes=1024)
-        if project_id == 7
-        else None,
+        lambda project_id, _user_id: (
+            SimpleNamespace(quota_bytes=1024) if project_id == 7 else None
+        ),
     )
     monkeypatch.setattr(
         agent_files.StorageLedger,
@@ -464,6 +500,7 @@ async def test_empty_trash_purges_physical_bytes_before_ledger(monkeypatch):
 
     monkeypatch.setattr(agent_files, "_proxy_json", proxy_json)
     monkeypatch.setattr(agent_files, "_agent_terminal_id", lambda *_args: "terminal")
+
     async def ensure_workspace_root(*_args):
         return None
 
@@ -471,9 +508,9 @@ async def test_empty_trash_purges_physical_bytes_before_ledger(monkeypatch):
     monkeypatch.setattr(
         agent_files.Projects,
         "get_project_by_id",
-        lambda project_id, _user_id: SimpleNamespace(quota_bytes=1024)
-        if project_id == 7
-        else None,
+        lambda project_id, _user_id: (
+            SimpleNamespace(quota_bytes=1024) if project_id == 7 else None
+        ),
     )
     monkeypatch.setattr(agent_files.StorageLedger, "purge_deleted", purge_deleted)
     user = type("User", (), {"id": "user-1"})()

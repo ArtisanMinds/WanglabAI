@@ -2,7 +2,7 @@
 
 /** Locale keys these surfaces render. */
 export type AgentPresetSettingsKey =
-  | 'title' | 'description' | 'loading' | 'error' | 'userTrust' | 'seatHint' | 'headerHint'
+  | 'title' | 'description' | 'loading' | 'error' | 'userTrust' | 'customCapability' | 'seatHint' | 'headerHint'
   | 'nav' | 'sectionIntro' | 'builtIn' | 'setDefault' | 'view'
   | 'presetStandardName' | 'presetStandardDescription'
   | 'presetMinimalName' | 'presetMinimalDescription'
@@ -19,10 +19,11 @@ export type AgentPresetSettingsKey =
 /** English copy. */
 export const en: Record<AgentPresetSettingsKey, string> = {
   title: 'Default mode',
-  description: 'Chat handles direct tasks with core tools. Work adds the complete WangH Agent skill set.',
+  description: 'Chat keeps the core tools and no extra Skills. Work enables the full installed Skill set.',
   loading: 'Loading modes…',
   error: 'Could not load modes.',
   userTrust: 'Custom',
+  customCapability: 'A user-defined tool and Skill configuration copied from Chat or Work.',
   seatHint: 'Mode for the conversation you are about to start',
   headerHint: 'The mode this conversation started with',
   nav: 'Modes',
@@ -34,11 +35,10 @@ export const en: Record<AgentPresetSettingsKey, string> = {
   view: 'View',
   presetStandardName: 'Work',
   presetStandardDescription:
-    'The complete WangH Agent workspace for coding, files, Shell, search, planning, and workflows.',
+    'Core tools, planning, goals, background jobs, delegation, todo, workflows, and all installed Skills.',
   presetStandardTagline: 'Full work',
   presetMinimalName: 'Chat',
-  presetMinimalDescription:
-    'Direct work with search, Web fetch, files, code execution, Shell, and optional Skills, without planning, delegation, or workflows.',
+  presetMinimalDescription: 'Persistent Shell, files, code, Web search and fetch; extra Skills start disabled.',
   presetMinimalTagline: 'Direct work',
   duplicate: 'Duplicate',
   duplicateUnavailable: 'Custom mode storage is unavailable',
@@ -74,10 +74,11 @@ export const en: Record<AgentPresetSettingsKey, string> = {
 /** Simplified Chinese copy. */
 export const zh: Record<AgentPresetSettingsKey, string> = {
   title: '默认模式',
-  description: 'Chat 处理带基础工具的直接任务；Work 增加完整的 WangH Agent 技能包。',
+  description: 'Chat 保留核心工具且默认不启用额外 Skill；Work 默认启用全部已安装 Skill。',
   loading: '正在加载模式…',
   error: '无法加载模式。',
   userTrust: '自定义',
+  customCapability: '从 Chat 或 Work 复制并由用户定义工具与 Skill 组合。',
   seatHint: '即将开始的对话所用的模式',
   headerHint: '本对话开始时采用的模式',
   nav: '模式',
@@ -86,10 +87,10 @@ export const zh: Record<AgentPresetSettingsKey, string> = {
   setDefault: '设为默认',
   view: '查看',
   presetStandardName: 'Work',
-  presetStandardDescription: '完整的WangH Agent工作区，支持编码、文件、 Shell、检索、计划与工作流。',
+  presetStandardDescription: '包含核心工具、计划、目标、后台任务、委派、待办、工作流，并默认启用全部已安装 Skill。',
   presetStandardTagline: '完整工作',
   presetMinimalName: 'Chat',
-  presetMinimalDescription: '面向直接任务，内置搜索、网页抓取、文件、代码运行与 Shell，可按需启用 Skill；不加载计划、委派和工作流。',
+  presetMinimalDescription: '提供持久 Shell、文件、代码、联网搜索与抓取；额外 Skill 默认关闭。',
   presetMinimalTagline: '直接任务',
   duplicate: '复制',
   duplicateUnavailable: '自定义模式存储当前不可用',

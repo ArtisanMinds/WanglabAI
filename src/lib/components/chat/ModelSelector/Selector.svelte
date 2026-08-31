@@ -3,20 +3,26 @@
 	import Fuse from 'fuse.js';
 
 	import { flyAndScale } from '$lib/utils/transitions';
-	import { createEventDispatcher, onMount, getContext, tick } from 'svelte';
+	import { getContext, tick } from 'svelte';
 
-	import { user, mobile, settings } from '$lib/stores';
+	import { user, mobile, settings, type Model } from '$lib/stores';
 
 	import ChevronDown from '$lib/components/icons/ChevronDown.svelte';
-	import Check from '$lib/components/icons/Check.svelte';
 	import Search from '$lib/components/icons/Search.svelte';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
-	import ChatBubbleOval from '$lib/components/icons/ChatBubbleOval.svelte';
 
 	import ModelItem from './ModelItem.svelte';
 
 	const i18n = getContext('i18n');
-	const dispatch = createEventDispatcher();
+	type SelectorModel = Model & {
+		tags?: Array<{ name: string }>;
+	};
+	type SelectorItem = {
+		label: string;
+		value: string;
+		model: SelectorModel;
+		[key: string]: unknown;
+	};
 
 	export let id = '';
 	export let value = '';
@@ -24,128 +30,74 @@
 	export let searchEnabled = true;
 	export let searchPlaceholder = $i18n.t('Search a model');
 
-	export let items: {
-		label: string;
-		value: string;
-		model: Model;
-		// eslint-disable-next-line @typescript-eslint/no-explicit-any
-		[key: string]: any;
-	}[] = [];
+	export let items: SelectorItem[] = [];
 
 	export let className = 'w-[32rem]';
 	export let triggerClassName = 'text-lg';
 
 	export let pinModelHandler: (modelId: string) => void = () => {};
 
-	let tagsContainerElement;
-
 	let show = false;
-	let tags = [];
+	let tags: string[] = [];
 
-	let selectedModel = '';
-	$: selectedModel = items.find((item) => item.value === value) ?? '';
+	let selectedModel: SelectorItem | null = null;
+	$: selectedModel = items.find((item) => item.value === value) ?? null;
 
 	let searchValue = '';
 
 	let selectedTag = '';
-	let selectedConnectionType = '';
 
 	let selectedModelIdx = 0;
 
-	$: visibleItems = items.filter((item) => !(item.model?.info?.meta?.hidden ?? false));
+	const isHidden = (item: SelectorItem) =>
+		Boolean((item.model.info?.meta as { hidden?: boolean } | undefined)?.hidden);
+
+	$: visibleItems = items.filter((item) => !isHidden(item));
 	$: showFilterChips = tags.length > 0;
 
-	const fuse = new Fuse(
-		items.map((item) => {
-			const _item = {
-				...item,
-				modelName: item.model?.name,
-				tags: (item.model?.tags ?? []).map((tag) => tag.name).join(' '),
-				desc: item.model?.info?.meta?.description
-			};
-			return _item;
-		}),
-		{
-			keys: ['value', 'tags', 'modelName'],
-			threshold: 0.4
-		}
-	);
+	const fuse = new Fuse([], {
+		keys: ['value', 'tags', 'modelName'],
+		threshold: 0.4
+	});
+	let indexedItems: SelectorItem[] | null = null;
+	let catalogRevision = 0;
 
-	const updateFuse = () => {
-		if (fuse) {
-			fuse.setCollection(
-				items.map((item) => {
-					const _item = {
-						...item,
-						modelName: item.model?.name,
-						tags: (item.model?.tags ?? []).map((tag) => tag.name).join(' '),
-						desc: item.model?.info?.meta?.description
-					};
-					return _item;
-				})
-			);
-		}
-	};
+	const toFuseItem = (item) => ({
+		...item,
+		modelName: item.model?.name,
+		tags: (item.model?.tags ?? []).map((tag) => tag.name).join(' '),
+		desc: item.model?.info?.meta?.description
+	});
 
-	$: if (items) {
-		updateFuse();
+	$: if (items !== indexedItems) {
+		indexedItems = items;
+		fuse.setCollection(items.filter((item) => !isHidden(item)).map(toFuseItem));
+		catalogRevision += 1;
 	}
 
-	$: filteredItems = (
-		searchValue
-			? fuse
-					.search(searchValue)
-					.map((e) => {
-						return e.item;
-					})
-					.filter((item) => {
-						if (selectedTag === '') {
-							return true;
-						}
+	$: tags = Array.from(
+		new Set(
+			visibleItems.flatMap((item) =>
+				(item.model?.tags ?? []).map((tag) => String(tag.name).toLowerCase())
+			)
+		)
+	).sort((a, b) => a.localeCompare(b));
 
-						return (item.model?.tags ?? [])
-							.map((tag) => tag.name.toLowerCase())
-							.includes(selectedTag.toLowerCase());
-					})
-					.filter((item) => {
-						if (selectedConnectionType === '') {
-							return true;
-						} else if (selectedConnectionType === 'local') {
-							return item.model?.connection_type === 'local';
-						} else if (selectedConnectionType === 'external') {
-							return item.model?.connection_type === 'external';
-						} else if (selectedConnectionType === 'direct') {
-							return item.model?.direct;
-						}
-					})
-			: items
-					.filter((item) => {
-						if (selectedTag === '') {
-							return true;
-						}
-						return (item.model?.tags ?? [])
-							.map((tag) => tag.name.toLowerCase())
-							.includes(selectedTag.toLowerCase());
-					})
-					.filter((item) => {
-						if (selectedConnectionType === '') {
-							return true;
-						} else if (selectedConnectionType === 'local') {
-							return item.model?.connection_type === 'local';
-						} else if (selectedConnectionType === 'external') {
-							return item.model?.connection_type === 'external';
-						} else if (selectedConnectionType === 'direct') {
-							return item.model?.direct;
-						}
-					})
-	).filter((item) => !(item.model?.info?.meta?.hidden ?? false));
+	const matchesTag = (item: SelectorItem) =>
+		!selectedTag ||
+		(item.model?.tags ?? []).some(
+			(tag) => String(tag.name).toLowerCase() === selectedTag.toLowerCase()
+		);
 
-	$: if (
-		selectedTag !== undefined ||
-		selectedConnectionType !== undefined ||
-		searchValue !== undefined
-	) {
-		resetView();
+	$: filteredItems = (searchValue ? fuse.search(searchValue).map(({ item }) => item) : visibleItems)
+		.filter(matchesTag);
+
+	let lastFilterKey = '';
+	let resetGeneration = 0;
+	$: filterKey = `${catalogRevision}\u0000${value}\u0000${searchValue}\u0000${selectedTag}`;
+	$: if (show && filterKey !== lastFilterKey) {
+		lastFilterKey = filterKey;
+		void resetView();
 	}
 
 	const getListViewport = () => listContainer;
@@ -172,14 +124,12 @@
 			});
 		}
 
-		await tick();
-
-		const item = document.querySelector(`[data-arrow-selected="true"]`);
+		const item = viewport.querySelector(`[data-arrow-selected="true"]`);
 		item?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
 	};
 
 	const resetView = async () => {
-		await tick();
+		const generation = ++resetGeneration;
 
 		const selectedInFiltered = filteredItems.findIndex((item) => item.value === value);
 
@@ -196,20 +146,10 @@
 			selectedModelIdx * ITEM_HEIGHT - LIST_HEIGHT / 2 + ITEM_HEIGHT / 2
 		);
 		await tick();
+		if (generation !== resetGeneration || !show) return;
 		getListViewport()?.scrollTo({ top: targetScrollTop, behavior: 'instant' });
 		await scrollSelectedModelIntoView();
 	};
-
-	onMount(async () => {
-		if (items) {
-			tags = items
-				.filter((item) => !(item.model?.info?.meta?.hidden ?? false))
-				.flatMap((item) => item.model?.tags ?? [])
-				.map((tag) => tag.name.toLowerCase());
-			// Remove duplicates and sort
-			tags = Array.from(new Set(tags)).sort((a, b) => a.localeCompare(b));
-		}
-	});
 
 	const ITEM_HEIGHT = 42;
 	const LIST_HEIGHT = 256;
@@ -223,7 +163,8 @@
 		searchValue = '';
 		window.setTimeout(() => document.getElementById('model-search-input')?.focus(), 0);
 
-		resetView();
+		lastFilterKey = '';
+		void resetView();
 	}}
 	closeFocus={false}
 >
@@ -238,9 +179,9 @@
 	>
 		<div
 			class="flex w-full text-left px-0.5 bg-transparent truncate {triggerClassName} justify-between {($settings?.highContrastMode ??
-				false)
-					? 'dark:placeholder-gray-100 placeholder-gray-800'
-					: 'placeholder-gray-400'}"
+			false)
+				? 'dark:placeholder-gray-100 placeholder-gray-800'
+				: 'placeholder-gray-400'}"
 			role="presentation"
 		>
 			{#if selectedModel}
@@ -257,7 +198,8 @@
 			? `w-full`
 			: `${className}`} max-w-[calc(100vw-1rem)] justify-start rounded-2xl  bg-white dark:bg-gray-850 dark:text-white shadow-lg  outline-hidden"
 		transition={flyAndScale}
-		side={$mobile ? 'bottom' : 'bottom-start'}
+		side="bottom"
+		align={$mobile ? 'center' : 'start'}
 		sideOffset={2}
 		alignOffset={-1}
 	>
@@ -274,6 +216,7 @@
 						autocomplete="off"
 						aria-label={$i18n.t('Search In Models')}
 						on:keydown={(e) => {
+							let shouldScroll = false;
 							if (e.code === 'Enter' && filteredItems.length > 0) {
 								value = filteredItems[selectedModelIdx].value;
 								show = false;
@@ -281,15 +224,17 @@
 							} else if (e.code === 'ArrowDown') {
 								e.stopPropagation();
 								selectedModelIdx = Math.min(selectedModelIdx + 1, filteredItems.length - 1);
+								shouldScroll = true;
 							} else if (e.code === 'ArrowUp') {
 								e.stopPropagation();
 								selectedModelIdx = Math.max(selectedModelIdx - 1, 0);
+								shouldScroll = true;
 							} else {
 								// if the user types something, reset to the top selection.
 								selectedModelIdx = 0;
 							}
 
-							void scrollSelectedModelIntoView();
+							if (shouldScroll) void scrollSelectedModelIntoView();
 						}}
 					/>
 				</div>
@@ -308,8 +253,7 @@
 					>
 						<div
 							class="flex gap-1 w-fit text-center text-sm rounded-full bg-transparent px-1.5 whitespace-nowrap"
-							bind:this={tagsContainerElement}
-						>
+							>
 							<button
 								class="min-w-fit outline-none px-1.5 py-0.5 {selectedTag === ''
 									? ''
@@ -329,9 +273,8 @@
 											? ''
 											: 'text-gray-300 dark:text-gray-600 hover:text-gray-700 dark:hover:text-white'} transition capitalize"
 										aria-pressed={selectedTag === tag}
-										on:click={() => {
-											selectedConnectionType = '';
-											selectedTag = tag;
+									on:click={() => {
+										selectedTag = tag;
 										}}
 									>
 										{tag.length > 16 ? `${tag.slice(0, 16)}...` : tag}
@@ -371,7 +314,6 @@
 						</div>
 					{/if}
 				{:else}
-					<!-- svelte-ignore a11y-no-static-element-interactions -->
 					<div
 						class="max-h-64 overflow-y-auto scrollbar-hidden"
 						role="listbox"
@@ -395,7 +337,6 @@
 						{/each}
 					</div>
 				{/if}
-
 			</div>
 
 			<div class="mb-2.5"></div>

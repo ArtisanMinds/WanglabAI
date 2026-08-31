@@ -51,9 +51,13 @@ interface DisplayGroup {
 }
 
 function initialReasoningEffort(model: ModelProviderGroup['models'][number]): string | undefined {
-  if (model.preferredReasoningEffort !== undefined) return model.preferredReasoningEffort
+  const efforts = model.reasoning?.efforts
+  if (model.preferredReasoningEffort !== undefined
+    && (efforts === undefined || efforts.some(item => item.id === model.preferredReasoningEffort))) {
+    return model.preferredReasoningEffort
+  }
   const fallback = model.reasoning?.defaultEffort
-  return fallback !== undefined && model.reasoning?.efforts.some(item => item.id === fallback)
+  return fallback !== undefined && efforts?.some(item => item.id === fallback)
     ? fallback
     : undefined
 }
@@ -73,9 +77,10 @@ function displayGroupLabel(value: unknown, fallback: string): { key: string; lab
   return { key: resolved.toLocaleLowerCase(), label: resolved }
 }
 
-function CatalogIcon({ src, className }: {
+function CatalogIcon({ src, className, eager = false }: {
   src?: string | undefined
   className: string | undefined
+  eager?: boolean
 }) {
   const [failed, setFailed] = useState(false)
   useEffect(() => { setFailed(false) }, [src])
@@ -86,7 +91,8 @@ function CatalogIcon({ src, className }: {
         <img
           src={src}
           alt=""
-          loading="lazy"
+          loading={eager ? 'eager' : 'lazy'}
+          fetchPriority={eager ? 'high' : 'auto'}
           decoding="async"
           referrerPolicy="no-referrer"
           onError={() => { setFailed(true) }}
@@ -325,6 +331,7 @@ export function ModelSelect(
           <CatalogIcon
             src={currentChoice.model.iconUrl ?? currentChoice.group.iconUrl}
             className={css.triggerIcon}
+            eager
           />
         )}
         <span className={css.triggerLabel}>{modelLabel}</span>
@@ -359,7 +366,7 @@ export function ModelSelect(
 
           {pane === 'model' && (
             <>
-              {state.status === 'loading' && (
+              {state.status === 'loading' && choices.length === 0 && (
                 <div className={css.status}>{t('status.loading')}</div>
               )}
               {state.error !== null && lastActionRef.current === 'load' && (
@@ -377,12 +384,12 @@ export function ModelSelect(
               <div className={clsx(css.groups, 'scrollable')}>
                 {displayGroups.map((displayGroup, groupIndex) => {
                   const headingId = `${id}-group-${groupIndex}`
-                  const firstChoice = displayGroup.choices[0]
+                  const groupIcon = displayGroup.choices.find(({ group }) => group.iconUrl !== undefined)?.group.iconUrl
                   return (
                     <section role="group" aria-labelledby={headingId} className={css.group} key={displayGroup.key}>
                       <div className={css.groupTitle} id={headingId}>
                         <CatalogIcon
-                          src={firstChoice?.model.iconUrl ?? firstChoice?.group.iconUrl}
+                          src={groupIcon}
                           className={css.providerIcon}
                         />
                         <span>{displayGroup.label}</span>

@@ -222,6 +222,7 @@ describe('web e2e: agent-preset selection', () => {
     expect(snapshot).not.toContain('PTC mode')
     expect(snapshot).not.toContain('Creator mode')
     await page.keyboard.press('Escape')
+    await menu.waitFor({ state: 'detached', timeout: 10_000 })
   })
 
   it('applies the staged pick to the blank session, and the host honors it', async () => {
@@ -241,7 +242,7 @@ describe('web e2e: agent-preset selection', () => {
     const composer = page.locator('textarea:enabled').last()
 
     await expect.poll(() => liveTools(scaffold.baseUrl), { timeout: 15_000 }).toEqual(
-      expect.arrayContaining(['bash', 'str_replace_editor', 'web_search', 'web_fetch']),
+      expect.arrayContaining(['bash', 'read', 'edit', 'write', 'web_search', 'web_fetch']),
     )
 
     // `minimal` keeps context compaction but omits planning and orchestration,

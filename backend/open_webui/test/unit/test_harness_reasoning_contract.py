@@ -8,6 +8,7 @@ from open_webui.utils import agent_runtime, harness_runtime
 
 def test_native_unmaterialized_draft_uses_the_existing_harness_session(monkeypatch):
     calls = []
+    run_calls = []
     workspace = SimpleNamespace(
         id="workspace-a",
         terminal_id=None,
@@ -38,9 +39,12 @@ def test_native_unmaterialized_draft_uses_the_existing_harness_session(monkeypat
     monkeypatch.setattr(
         agent_runtime.Agents, "get_or_create_session", get_or_create_session
     )
-    monkeypatch.setattr(
-        agent_runtime.Agents, "create_run", lambda **_kwargs: (run, False)
-    )
+
+    def create_run(**kwargs):
+        run_calls.append(kwargs)
+        return run, False
+
+    monkeypatch.setattr(agent_runtime.Agents, "create_run", create_run)
     monkeypatch.setattr(agent_runtime, "encrypt_json", lambda _payload: "encrypted")
 
     result, created = agent_runtime.prepare_agent_run(
@@ -61,6 +65,10 @@ def test_native_unmaterialized_draft_uses_the_existing_harness_session(monkeypat
     assert created is False
     assert calls[0]["chat_id"] is None
     assert calls[0]["harness_session_id"] == "draft-" + "a" * 32
+    assert run_calls[0]["config"]["cwd"] == (
+        "/home/user/workspace/.wangh/chats/"
+        f"{agent_runtime.workspace_key('user-a:draft-' + 'a' * 32)}"
+    )
 
 
 def test_native_agent_payload_does_not_carry_a_wangh_effort():

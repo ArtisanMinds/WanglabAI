@@ -84,26 +84,31 @@
 		clearStartupTimers();
 	};
 
-	const start = () => {
-		const request = ++generation;
-		activePptxRequests.clear();
-		boundChatId = '';
-		rebindTarget = '';
-		rebindRequestId = '';
+	const start = (force = false) => {
 		const location = resolveDshSurfaceLocation(frameLocation, {
 			apiBaseUrl: WEBUI_API_BASE_URL,
 			chatId,
 			modelId,
 			locale
 		});
-		frameLocation = location;
 		const surfaceUrl = location.url;
+		if (!force && frameSource === surfaceUrl) {
+			frameLocation = location;
+			return;
+		}
+
+		const request = ++generation;
+		activePptxRequests.clear();
+		boundChatId = '';
+		rebindTarget = '';
+		rebindRequestId = '';
+		frameLocation = location;
 		phase = 'starting';
 		frameSessionId = null;
 		frameWorkspaceRoot = null;
 		error = '';
 		showStartupHint = false;
-		if (frame !== null && frameSource === surfaceUrl) {
+		if (force && frame !== null && frameSource === surfaceUrl) {
 			frame.src = surfaceUrl;
 		} else {
 			frameSource = surfaceUrl;
@@ -158,7 +163,7 @@
 
 	const retry = () => {
 		if (frameSource && boundChatId !== chatId) void rebind();
-		else start();
+		else start(true);
 	};
 
 	const handleFrameError = () => {

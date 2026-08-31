@@ -17,7 +17,7 @@
   - button "Close":
     - img
     - text: Close
-  - text: Default mode Chat handles direct tasks with core tools. Work adds the complete WangH Agent skill set.
+  - text: Default mode Chat keeps the core tools and no extra Skills. Work enables the full installed Skill set.
   - button "Work":
     - text: Work
     - img

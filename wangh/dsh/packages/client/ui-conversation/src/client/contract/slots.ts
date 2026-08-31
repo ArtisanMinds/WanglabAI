@@ -463,6 +463,8 @@ export type ConvViewProps = PropsRuntime<'conversation.view'>
 export interface WorkspaceExplorerInjected {
   workspaces: Pick<IWorkspaces, 'readFile' | 'listDirectory'>
     & Partial<Pick<IWorkspaces, 'createDirectory'>>
+  /** Upload one browser file through the embedded Host into the current directory. */
+  uploadFile?: (directory: string, file: File) => Promise<void>
 }
 
 /** Full props of the session-scoped Workspace view entry. */
@@ -844,6 +846,8 @@ export interface DetailsInjected {
   /** Host-backed workspace file operations used by the native explorer. */
   workspaces: Pick<IWorkspaces, 'readFile' | 'listDirectory'>
     & Partial<Pick<IWorkspaces, 'createDirectory'>>
+  /** Upload one browser file through the embedded Host into the current directory. */
+  uploadFile?: (directory: string, file: File) => Promise<void>
   /** Framework-bound Host workspace state used only to resolve the fenced file root. */
   hooks: { workspaceBinding: ObservableSnapshot<WorkspaceBindingState | null> }
 }

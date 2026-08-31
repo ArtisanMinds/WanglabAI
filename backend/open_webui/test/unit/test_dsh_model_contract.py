@@ -188,8 +188,9 @@ def test_chat_context_uses_one_terminal_and_an_opaque_chat_workspace():
     }
 
     assert context.terminal_context_id == "default"
-    assert context.workspace_root.startswith("/home/user/workspace/.wangh/general/")
-    assert "chat-a" not in context.workspace_root
+    assert context.workspace_root == (
+        "/home/user/workspace/.wangh/chats/" f"{dsh_web.workspace_key('user-a:chat-a')}"
+    )
 
 
 def test_project_context_reuses_terminal_and_shares_project_workspace():
@@ -401,8 +402,7 @@ def test_new_workspace_failure_discards_the_unbound_project(monkeypatch):
         dsh_web.Projects,
         "create_project",
         lambda user_id, form: (
-            events.append(("create", user_id, form.name))
-            or SimpleNamespace(id=77)
+            events.append(("create", user_id, form.name)) or SimpleNamespace(id=77)
         ),
     )
     monkeypatch.setattr(
@@ -1541,9 +1541,7 @@ def test_agent_preset_roster_uses_each_users_own_default_and_modes(monkeypatch):
                 "wangh": {
                     "agent_modes": {
                         "default": "writing",
-                        "items": {
-                            "writing": {"name": "Writing", "base": "minimal"}
-                        },
+                        "items": {"writing": {"name": "Writing", "base": "minimal"}},
                     }
                 }
             },
@@ -1554,9 +1552,7 @@ def test_agent_preset_roster_uses_each_users_own_default_and_modes(monkeypatch):
                 "wangh": {
                     "agent_modes": {
                         "default": "standard",
-                        "items": {
-                            "release": {"name": "Release", "base": "standard"}
-                        },
+                        "items": {"release": {"name": "Release", "base": "standard"}},
                     }
                 }
             },
@@ -1696,9 +1692,7 @@ def test_custom_mode_saves_and_reapplies_skill_and_tool_selections(monkeypatch):
     dsh_web._save_agent_mode_selection(
         user, context, "skills", ["slides", "pdf-reader", "slides"]
     )
-    dsh_web._save_agent_mode_selection(
-        user, context, "tools", ["web_search", "bash"]
-    )
+    dsh_web._save_agent_mode_selection(user, context, "tools", ["web_search", "bash"])
     assert document["items"]["research"]["skills"] == [
         "slides",
         "pdf-reader",
@@ -1726,6 +1720,142 @@ def test_custom_mode_saves_and_reapplies_skill_and_tool_selections(monkeypatch):
             "tool.select",
             {"sessionId": "dsh-a", "tools": ["web_search", "bash"]},
         ),
+    ]
+
+
+def test_fresh_chat_disables_installed_skills_without_relisting_native_tools(
+    monkeypatch,
+):
+    calls = []
+
+    async def target_rpc(_target, method, payload, *, rpc_id):
+        calls.append((method, payload, rpc_id))
+        return payload
+
+    monkeypatch.setattr(dsh_web, "_target_rpc", target_rpc)
+    asyncio.run(
+        dsh_web._apply_agent_mode_capabilities(
+            SimpleNamespace(), _user(), _model_context(), "minimal", fresh=True
+        )
+    )
+
+    assert [(method, payload) for method, payload, _rpc_id in calls] == [
+        ("skill.select", {"sessionId": "dsh-a", "skills": []}),
+    ]
+
+
+def test_fresh_work_uses_the_native_standard_catalog_without_extra_rpcs(monkeypatch):
+    async def target_rpc(*_args, **_kwargs):
+        raise AssertionError(
+            "a fresh Work session already starts with the native catalog"
+        )
+
+    monkeypatch.setattr(dsh_web, "_target_rpc", target_rpc)
+    asyncio.run(
+        dsh_web._apply_agent_mode_capabilities(
+            SimpleNamespace(), _user(), _model_context(), "standard", fresh=True
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    ("mode_id", "expected"),
+    [
+        (
+            "minimal",
+            [
+                ("skill.select", {"sessionId": "dsh-a", "skills": []}),
+                ("tool.list", {"sessionId": "dsh-a"}),
+                (
+                    "tool.select",
+                    {"sessionId": "dsh-a", "tools": ["bash", "web_search"]},
+                ),
+            ],
+        ),
+        (
+            "standard",
+            [
+                ("skill.list", {"sessionId": "dsh-a"}),
+                (
+                    "skill.select",
+                    {"sessionId": "dsh-a", "skills": ["pdf-reader", "slides"]},
+                ),
+                ("tool.list", {"sessionId": "dsh-a"}),
+                (
+                    "tool.select",
+                    {"sessionId": "dsh-a", "tools": ["bash", "web_search"]},
+                ),
+            ],
+        ),
+    ],
+)
+def test_builtin_mode_switch_replaces_custom_capability_restrictions(
+    monkeypatch, mode_id, expected
+):
+    calls = []
+
+    async def target_rpc(_target, method, payload, *, rpc_id):
+        calls.append((method, payload, rpc_id))
+        if method == "skill.list":
+            return {"skills": [{"name": "pdf-reader"}, {"name": "slides"}]}
+        if method == "tool.list":
+            return {"tools": [{"name": "bash"}, {"name": "web_search"}]}
+        return payload
+
+    monkeypatch.setattr(dsh_web, "_target_rpc", target_rpc)
+    asyncio.run(
+        dsh_web._apply_agent_mode_capabilities(
+            SimpleNamespace(), _user(), _model_context(), mode_id
+        )
+    )
+
+    assert [(method, payload) for method, payload, _rpc_id in calls] == expected
+
+
+@pytest.mark.parametrize(
+    ("mode_id", "base", "expected_skills"),
+    [
+        ("chat-copy", "minimal", []),
+        ("work-copy", "standard", ["pdf-reader", "slides"]),
+    ],
+)
+def test_new_custom_mode_inherits_explicit_base_defaults(
+    monkeypatch, mode_id, base, expected_skills
+):
+    user = SimpleNamespace(
+        id="user-a",
+        settings={
+            "wangh": {
+                "agent_modes": {
+                    "default": mode_id,
+                    "items": {mode_id: {"name": "Copy", "base": base}},
+                }
+            }
+        },
+    )
+    calls = []
+
+    async def target_rpc(_target, method, payload, *, rpc_id):
+        calls.append((method, payload, rpc_id))
+        if method == "skill.list":
+            return {"skills": [{"name": "pdf-reader"}, {"name": "slides"}]}
+        if method == "tool.list":
+            return {"tools": [{"name": "bash"}, {"name": "web_search"}]}
+        return payload
+
+    monkeypatch.setattr(dsh_web, "_target_rpc", target_rpc)
+    asyncio.run(
+        dsh_web._apply_agent_mode_capabilities(
+            SimpleNamespace(), user, _model_context(), mode_id
+        )
+    )
+
+    assert [
+        payload for method, payload, _rpc_id in calls if method == "skill.select"
+    ] == [{"sessionId": "dsh-a", "skills": expected_skills}]
+    assert [method for method, _payload, _rpc_id in calls][-2:] == [
+        "tool.list",
+        "tool.select",
     ]
 
 
@@ -1788,6 +1918,78 @@ def test_llm_models_does_not_invent_reasoning_from_model_page_fields(monkeypatch
     assert "thinking_modes" not in displayed
     assert "thinking_default" not in displayed
     assert "reasoningEfforts" not in displayed
+
+
+def test_llm_models_prefers_managed_route_capabilities_over_native_alias(
+    monkeypatch,
+):
+    """A duplicate native catalog entry must not reintroduce unsupported levels."""
+
+    model = {
+        "id": "Deepseek v4 flash",
+        "name": "Deepseek v4 flash",
+        "urlIdx": 1,
+        "api_type": "responses",
+        "catalogProvider": "deepseek-official",
+        "catalogModelId": "deepseek-v4-flash",
+    }
+    request = _request({model["id"]: model})
+    monkeypatch.setattr(dsh_web, "_load_authorized_model", lambda *_args: model)
+    managed_provider = dsh_web.managed_dsh_provider_name(model["id"])
+    native = {
+        "id": "deepseek",
+        "name": "DeepSeek native",
+        "models": [
+            {
+                "id": "deepseek-v4-flash",
+                "reasoning": {
+                    "efforts": [
+                        {"id": "off"},
+                        {"id": "low"},
+                        {"id": "high"},
+                    ],
+                    "defaultEffort": "low",
+                },
+            }
+        ],
+    }
+    managed = {
+        "id": managed_provider,
+        "name": "WangH managed",
+        "models": [
+            {
+                "id": model["id"],
+                "reasoning": {
+                    "efforts": [
+                        {"id": "off"},
+                        {"id": "high"},
+                        {"id": "max"},
+                    ],
+                    "defaultEffort": "high",
+                },
+            }
+        ],
+    }
+    raw = {
+        "type": "server-response",
+        "rpcId": "duplicate-capabilities",
+        "result": {
+            "ok": True,
+            "value": {"groups": [native, managed], "failures": []},
+        },
+    }
+
+    value = json.loads(
+        dsh_web._project_llm_models_response(json.dumps(raw).encode(), request, _user())
+    )["result"]["value"]
+    displayed = value["groups"][0]["models"][0]
+
+    assert [item["id"] for item in displayed["reasoning"]["efforts"]] == [
+        "off",
+        "high",
+        "max",
+    ]
+    assert displayed["reasoning"]["defaultEffort"] == "high"
 
 
 def test_session_models_preserves_resolved_default_and_directory(monkeypatch):
@@ -1871,9 +2073,7 @@ def test_session_models_projects_saved_effort_for_the_exact_user_model(monkeypat
     )["result"]["value"]
 
     assert value["current"]["reasoningEffort"] == "low"
-    assert (
-        value["groups"][0]["models"][0]["preferredReasoningEffort"] == "low"
-    )
+    assert value["groups"][0]["models"][0]["preferredReasoningEffort"] == "low"
 
 
 def test_model_page_visibility_is_the_local_filter(monkeypatch):
@@ -1942,7 +2142,9 @@ def test_model_directory_batches_access_and_reuses_one_request_cache(monkeypatch
     assert calls == [(["visible-a", "hidden", "visible-b"], "user-a")]
 
 
-def test_model_directory_falls_back_to_durable_rows_before_provider_discovery(monkeypatch):
+def test_model_directory_falls_back_to_durable_rows_before_provider_discovery(
+    monkeypatch,
+):
     class PersistedRow:
         id = "Claude sonnet 4.6"
         name = "Claude sonnet 4.6"

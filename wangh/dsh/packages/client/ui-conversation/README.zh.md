@@ -24,6 +24,10 @@ Think 行默认保持折叠，并在不展开思维链的情况下暴露实时�
 
 在 WangH 嵌入模式中，空白 DSH Session 不对应 OpenWebUI 对话记录。首个 Prompt 前，编辑器会显示范围选择器：**无工作区**使用服务端派生的私有根目录，用户也可以绑定自己拥有的项目；首个 Prompt 被接受后，选择器就会消失。文件直接读取 HTML bootstrap 中已经验证的绑定，不再额外预检绑定路由；Terminal 只在打开时取得 PTY lease。选择范围、打开文件或打开 Terminal 都不会创建 OpenWebUI 对话。只有 Host 接受 Prompt 后，原生文档才会向同源父页面发送 `wangh:dsh:prompt-accepted`，由父页面提升浏览器草稿 id。持久化与隔离策略由[嵌入决策](../../../.agents/notes/implemented/feature/2026-08-21-wangh-embedded-conversation-controls.md)负责。
 
+嵌入式文件工具栏会把浏览器文件上传到资源管理器当前显示的目录。Host 经 WangH 既有 Terminal workspace gateway 携带当前 DSH Session 身份流式转发 multipart 请求，把目标固定在该 chat 的服务端派生根目录内，并在完成后刷新同一目录。未选择项目的对话使用自己的 `.wangh/chats/<hash>` 目录，不计入项目存储；选择项目后继续使用既有项目配额账本。
+
+输入区的 Skill 控件只列出已安装 Skill。Chat 保留原生 Shell、文件、代码、Web 搜索与抓取，并默认关闭已安装 Skill；Work 默认启用完整的已安装 Skill 目录。同一 Session 切换 Chat、Work 或自定义模式时，控件会丢弃旧目录缓存，始终展示当前组装，而不是前一个模式留下的限制。
+
 聊天流会将跨重试轮次连续出现的模型重试节点投影为一个稳定的弱化状态行，并用最新一次尝试更新该行；每个重试事件仍保留在运行时快照与会话日志中。前端倒计时以客户端收到事件的时刻为计划延迟的起点，避免 Host 与浏览器的时钟偏差；剩余时间向上取整到秒，且下限为 1 秒。最近一次尚未完成的重试会显示从左到右的文字渐变动画。后续轮次事实用于区分已开始的尝试与在退避期间取消的尝试，Host 的 running 位只控制实时动画；随后该行会显示静态的已完成或已取消标签。normal 策略行显示有限重试上限；always 策略行显示 `∞`。激活该行会显示最近一次重试的精确延迟和失败消息。客户端运行时会在相应重试节点到达前移除每个失败步骤的流式输出尾部；后续某次尝试成功后，该状态仍保持可见。未进入重试的终态失败会在其轮次边界渲染为持久的内联状态，展示适合显示的持久消息与可选错误码，但不会提供 Host 无法兑现的操作；AUTH 文案绝不会回显提供方给出的凭据片段。
 
 审批通过本包声明的链条接管编辑器：`ApprovalPanel` 注册为按选择器路由的 `'conversation.composer'` 配置项（ui-user-questions 模式），在审批等待未决期间取代 InputBar 占据编辑器（琥珀色条、理由标题、来自运行中调用参数的配对命令行、一次性的拒绝／允许）。`contract/slots.ts` 中的 `PendingApproval` 领域面在运行时 `PendingWait` 载体之上拥有 wire 编码——带审计关联的 `ApprovalResponsePayload` 值；广播的 `approval/resolved` 帧使等待落定并恢复编辑器。运行时 manager 会将所有审批或问题等待通过 `SessionSummary.pendingInteraction` 投影出来，未实例化的会话也不例外；`ui-workspace` 负责其侧边栏呈现。未决等待完全离开消息流：问题（ui-user-questions）与审批（ApprovalPanel）都经编辑器接管作答，不再保留只读占位卡。编辑器底行的 Access 席位挂载 `PermissionSelect`，由 host 计算的 `permissions` 投影经标准工具包 `useProjection` 供数（key 缺席即隐藏 chip）；chip 打开 Menu 原语下拉，其中 kebab-case 预设名渲染为 Title Case 标签；普通安全预设会立即经输入栏注入的 `command` 回调提交 `/permission <preset>`，而 `danger-full-access` 在界面中显示为 `Full access`，选择后先打开页面内的 Modal 风险确认。用户勾选确认项前启用按钮始终不可用；取消、Escape、关闭按钮与点击遮罩都不会提交命令。
@@ -58,7 +62,9 @@ Host 带 placement 的 `session/queue` 快照也会携带待处理 steering。Qu
 
 ## 已知限制与暂缓事项
 
-- **统计行的回退折算只覆盖窗口内消息流**：未组合 `sessionStats` 投影单元的装配中，所有数字由快照的 assistant `timing` 与工具 call/result 配对折算，落在已加载事件窗口之外的节点（更早的历史）不计入，数字随加载页数增长。
+- **统计行的回退折算只覆盖窗口内消息流**：未组合 `sessionStats` 投影单元的装配中，所有数字由快照的 assistant `timing` 与工具 call/result 配对折算，落在已加载事件窗口之外的节点（更早的历史）不计入，数字随加载页数增长。存在该投影时，统计行使用整个会话的汇总值。
+- **已完成 assistant 页脚会保留实测读数**：轮次完成后，最后一条内容 footer 可能显示墙钟耗时、首 token 延迟与解码吞吐。分隔符仅用于视觉呈现，但会保留供辅助技术识别的文本间距；窄消息列中页脚会换行，而不会裁剪读数。时间戳仍只在悬停或获得焦点时显示。
+- **计费是独立的投影分组**：`BillingSummary` 有 `empty`、`pending` 与 `settled` 三种状态；待结算回执使用有界退避重试（1 秒、2 秒、4 秒，然后为 5 秒），只有两个费用值都可用时才显示该分组。计费文本可以换行，而诊断统计在超过单行时仍独立使用省略号。
 - **详情面板导航仍不完整**：文件与工具结果路径共用原生右侧面板，Terminal 则使用独立的底部 Dock；尚无 Input/Output/Metadata 切换、Prev/Next 步进或 trajectory 深链接。
 - **assistant 逐消息分页是预留 slot**：设计中已有图稿，尚未实现。已定稿的内容 IconActions 行（复制／时钟／分支）只挂在每个已结束轮次中最后一条带 text 内容的 assistant 下；轮次中间的叙述、纯 Think 节点，以及仍在产出步骤的轮次里的所有节点都不带 chrome。除非该消息同时也是已完成轮次的最后一个 transcript 节点，否则分支保持禁用；启用后，它会 fork 到该轮次末尾，在 client 端递增继承标题并打开子会话。fork 或改名失败时源会话保持选中（[决策](../../../.agents/notes/implemented/bug-fix/2026-08-02-message-fork-actions-require-completed-turn-tail.md)）。
 - **已发送的 user 消息无法编辑**：user 气泡保留时钟和复制；分支只存在于 assistant 回答之下（[决策](../../../.agents/notes/implemented/simplification/2026-08-06-user-bubbles-drop-the-branch-action.md)）。编辑功能要与其背后的能力一起回归：既需要针对已定稿 user 消息的 client 变更，也需要 host 侧对已经消费过它的轮次给出行为（[决策](../../../.agents/notes/implemented/simplification/2026-07-31-drop-user-message-edit-stub.md)）。

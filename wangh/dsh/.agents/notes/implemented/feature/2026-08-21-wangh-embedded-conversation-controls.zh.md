@@ -26,19 +26,21 @@ Chat Completions、Responses、Messages 与 Gemini 端点的提供方托管搜�
 
 ### 对话模式与 Skill
 
-嵌入式产品把 DSH 原生的 `minimal` 和 `standard` 组装投影为 Chat 与 Work。Chat 保留 minimal 工作区的对话、Web 搜索与抓取、文件、用于运行代码和命令的持久 Shell、按需 Skill 和上下文压缩；它不包含计划、目标、后台任务、委派和工作流。Work 携带完整的 WangH Agent 组装。选择其他模型只改变会话的模型路由和推理选择，不会重建任一组装。
+嵌入式产品把 DSH 原生的 `minimal` 和 `standard` 组装投影为 Chat 与 Work。Chat 保留对话、Web 搜索与抓取、文件、用于运行代码和命令的持久 Shell 和上下文压缩；已安装 Skill 默认关闭，且不包含计划、目标、后台任务、委派和工作流。Work 携带完整的 WangH Agent 组装，并默认启用全部已安装 Skill。选择其他模型只改变会话的模型路由和推理选择，不会重建任一组装。
 
-对话能力控件名为 Skill，并使用 DSH 原生 Skill 图标。它读取当前会话原生的 `skill.list` 与 `tool.list` 目录，并通过 `skill.select` 和 `tool.select` 提交选择；校验、持久化与执行限制仍由宿主管理。
+对话能力控件名为 Skill，并使用 DSH 原生 Skill 图标。它通过 `skill.list` 只列出已安装 Skill，并通过 `skill.select` 提交选择；原生 Shell、文件、代码、搜索与抓取工具属于所选 Chat 或 Work 组装，不伪装成 Skill。切换回内置模式时，会先替换自定义模式留下的能力限制，再展示 Skill 目录。
 
 自定义模式是用户所有、用户命名并基于 Chat 或 Work 的配置，不是第三种随附组装，也不是 Skill 控件。WangH 在每位用户自己的设置中保存模式名称、默认模式、基础模式以及已选 Skill 和工具 id。模式名册只投影当前用户的条目。选择自定义模式时会挂载其原生基础模式并重新应用已保存的选择，之后成功的选择会更新该模式。该机制不会创建自定义模式目录、每模式进程，也不会修改共享 preset。
 
 ### 对话所有的 workspace
 
-即使没有选择 OpenWebUI 项目，每个 chat 也有 workspace。默认根目录是服务端生成的 `.wangh/chats` 下不透明路径；选择自有项目后则使用该项目共享的 `.projects/<project-id>` 根目录。右侧详情抽屉包含当前绑定、文件系统浏览器和项目管理链接。嵌入 frame 无法并排容纳 DSH 的中栏与详情栏最小宽度时，已打开的抽屉会按首选宽度覆盖对话右侧，且宽度不超过 frame；DSH 独立运行时仍保留三栏让步行为。普通新 chat 会清除继承的全局项目选择；从项目页明确导航仍保留为一次性意图。
+即使没有选择 OpenWebUI 项目，每个 chat 也有 workspace。默认根目录是 `.wangh/chats/<hash>`，其中服务端把已认证用户 id 与 chat id 一起哈希；选择自有项目后则使用该项目共享的 `.projects/<project-id>` 根目录。右侧详情抽屉包含当前绑定、文件系统浏览器和项目管理链接。嵌入 frame 无法并排容纳 DSH 的中栏与详情栏最小宽度时，已打开的抽屉会按首选宽度覆盖对话右侧，且宽度不超过 frame；DSH 独立运行时仍保留三栏让步行为。普通新 chat 会清除继承的全局项目选择；从项目页明确导航仍保留为一次性意图。
 
 空白浏览器路由使用一个短期 DSH session id，不插入 OpenWebUI chat 记录。只有第一条被接受的 prompt 才会原子插入该记录并绑定已有 DSH session。Workspace 与 Terminal 使用草稿 session 的服务端生成根目录，不创建侧栏记录：Workspace 立即打开抽屉，并在后台执行幂等绑定请求；Terminal 则等待有效 PTY 租约。嵌入 bootstrap 只会在 prompt 的 JSON-RPC 响应包含 `accepted: true` 后报告 prompt 已准入；父页面仅接受来自当前同源 frame 的该事件，随后替换 URL 并刷新侧栏。
 
 只有尚无 Agent run 的 chat 可以更换项目。一个数据库事务同时更新 OpenWebUI chat、WangH Agent session、项目上下文快照和确定性 DSH session id。第一条消息之后，选择器会锁定。浏览器 RPC 不能提交任意 cwd 或 DSH workspace id：代理会把创建和文件操作重写到服务端计算的根目录。
+
+文件资源管理器通过 chat 作用域的同源路由上传。WangH 经既有 Terminal workspace gateway 携带当前 DSH Session 身份流式转发 multipart 请求，只接受当前根目录或其后代作为目标，并在上传完成后刷新选定目录。未绑定项目的对话使用各自的 `.wangh/chats/<hash>` 目录，不进入项目计量；绑定项目后的上传继续使用既有存储账本与配额。
 
 ### 按需租约 Terminal
 
@@ -84,9 +86,9 @@ WangH 保留 DSH 原生 `web_search` 与 `web_fetch` 工具。所选模型 adapt
 
 ## 验证
 
-后端测试固定管理员专属模型投影、结构化与旧式连接模型解析、首标签元数据、精确等级保留与按用户记忆、确定性 workspace 和 Terminal id、仅由 prompt 触发的草稿物化、草稿状态下的工具访问、空 chat 原子绑定、首个 run 后锁定、Terminal 先设置 cwd 再创建的顺序、无效创建响应后的清理，以及提供方中立搜索注册。原生中继测试固定 Chat Completions、Responses、Anthropic Messages 与 Gemini 的载荷恒等性，包括适配器拥有的缓存、推理、metadata、工具和 replay 字段。提供方测试固定有界 MCP 搜索和 HTTP 抓取结果。客户端测试固定合并模型分组、悬浮简介、图片能力标识、不发送物化事件的 Workspace 与 Terminal 访问、嵌入式抽屉非零几何、workspace 绑定、底部 Dock Terminal 连接、折叠后保活和显式标签释放。类型检查、GUI 测试、构建后 Web 回放、OpenWebUI Svelte 检查、生产构建和独立候选浏览器运行覆盖组合后的界面。
+后端测试固定管理员专属模型投影、结构化与旧式连接模型解析、首标签元数据、精确等级保留与按用户记忆、确定性 workspace 和 Terminal id、仅由 prompt 触发的草稿物化、草稿状态下的工具访问、空 chat 原子绑定、对话根目录 multipart 上传、首个 run 后锁定、Terminal 先设置 cwd 再创建的顺序、无效创建响应后的清理，以及提供方中立搜索注册。原生中继测试固定 Chat Completions、Responses、Anthropic Messages 与 Gemini 的载荷恒等性，包括适配器拥有的缓存、推理、metadata、工具和 replay 字段。提供方测试固定有界 MCP 搜索和 HTTP 抓取结果。客户端测试固定合并模型分组、悬浮简介、图片能力标识、不发送物化事件的 Workspace 与 Terminal 访问、嵌入式抽屉非零几何、workspace 绑定、上传到选定文件夹、底部 Dock Terminal 连接、折叠后保活和显式标签释放。类型检查、GUI 测试、构建后 Web 回放、OpenWebUI Svelte 检查、生产构建和独立候选浏览器运行覆盖组合后的界面。
 
-模式测试固定每用户名册与默认值隔离、Chat/Work 基础模式映射、命名自定义模式的创建与删除、Skill 和工具选择的保存与重放，以及 Chat 原生目录包含 Shell、文件编辑、Web 搜索和 Web 抓取，同时排除 Work 编排能力。
+模式测试固定每用户名册与默认值隔离、Chat/Work 基础模式映射、命名自定义模式的创建与删除、自定义 Skill 和工具选择的保存与重放、Chat 默认关闭已安装 Skill、Work 默认启用全部已安装 Skill，以及切换内置模式时清除旧自定义限制，同时保留原生 Shell、文件编辑、Web 搜索与抓取。
 
 计费测试固定首轮零金额展示、结算期间保留已确认值、跨多个 run 和 session 的 chat 累计、本轮排除元数据费用、按事件合并唤醒批量对账、用量驱动的客户端刷新以及有界轮询。
 

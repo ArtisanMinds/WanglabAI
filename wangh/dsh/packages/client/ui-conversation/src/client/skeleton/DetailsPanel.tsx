@@ -71,6 +71,7 @@ function rawResultText(block: ToolCallBlock): string {
 
 export function DetailsPanel({
   useSession, useSessions, sessionId, useStore, actions, renderSlot, closeDetails, workspaces,
+  uploadFile,
   useWorkspaceBinding = unavailableWorkspaceBinding,
   t,
 }: DetailsPanelProps) {
@@ -100,6 +101,7 @@ export function DetailsPanel({
           {...(file === null ? {} : { path: file.path })}
           {...(workspaceDirectory === null ? {} : { initialDirectory: workspaceDirectory })}
           workspaces={workspaces}
+          {...(uploadFile === undefined ? {} : { uploadFile })}
           onOpenFile={(path) => { actions.setFile({ path }) }}
           onDirectoryChange={(path) => { actions.setWorkspaceDirectory(path) }}
           layout="workspace"

@@ -11,13 +11,13 @@ from open_webui.env import (
     AGENT_WORKSPACE_QUOTA_BYTES,
 )
 
-
 # One private executor filesystem is shared by a user's conversations. These
 # paths are server-owned: browsers select a project, never an arbitrary cwd.
 AGENT_WORKSPACE_ROOT = "/home/user/workspace"
 AGENT_WORKSPACE_ATTACHMENTS_DIRECTORY = ".attachments"
 AGENT_WORKSPACE_PROJECTS_DIRECTORY = ".projects"
 AGENT_GENERAL_WORKSPACE_DIRECTORY = ".wangh/general"
+AGENT_CONVERSATION_WORKSPACE_DIRECTORY = ".wangh/chats"
 
 
 def workspace_key(user_id: str) -> str:
@@ -41,10 +41,26 @@ def general_workspace_path(user_id: str) -> str:
 def conversation_workspace_path(
     project_id: int | None,
     user_id: str,
+    chat_id: str | None = None,
 ) -> str:
-    """Return the Terminal cwd for a project or the user's general area."""
+    """Return the Terminal cwd for a project or one unbound conversation."""
     if project_id is not None:
         return project_workspace_path(project_id)
+    if chat_id is not None:
+        conversation_id = str(chat_id).strip()
+        if (
+            not conversation_id
+            or conversation_id in {".", ".."}
+            or "/" in conversation_id
+            or "\\" in conversation_id
+            or "\x00" in conversation_id
+        ):
+            raise ValueError("Invalid conversation workspace id")
+        digest = workspace_key(f"{user_id}:{conversation_id}")
+        return (
+            f"{AGENT_WORKSPACE_ROOT}/{AGENT_CONVERSATION_WORKSPACE_DIRECTORY}/"
+            f"{digest}"
+        )
     return general_workspace_path(user_id)
 
 

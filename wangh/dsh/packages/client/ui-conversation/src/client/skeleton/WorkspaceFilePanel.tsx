@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { FormEvent, KeyboardEvent as ReactKeyboardEvent } from 'react'
+import type { ChangeEvent, FormEvent, KeyboardEvent as ReactKeyboardEvent } from 'react'
 import {
   IconChevronLeftOutline14,
   IconChevronRightOutline14,
@@ -10,6 +10,7 @@ import {
   IconDataOutline16,
   IconFolderClose16,
   IconFullscreenOutline16,
+  IconPaperclipOutline16,
   IconPlusOutline16,
   MarkdownText,
   ReadBlock,
@@ -36,6 +37,8 @@ interface WorkspaceFilePanelProps {
   rootLabel?: string
   workspaces: Pick<IWorkspaces, 'readFile' | 'listDirectory'> &
     Partial<Pick<IWorkspaces, 'createDirectory'>>
+  /** Upload one browser file into the active directory. */
+  uploadFile?: (directory: string, file: File) => Promise<void>
   onOpenFile: (path: string) => void
   /** Persist folder navigation in the owning DSH session store. */
   onDirectoryChange?: (path: string) => void
@@ -509,6 +512,7 @@ export function WorkspaceFilePanel({
   initialDirectory,
   rootLabel,
   workspaces,
+  uploadFile,
   onOpenFile,
   onDirectoryChange,
   layout = 'details',
@@ -526,8 +530,11 @@ export function WorkspaceFilePanel({
   const [folderName, setFolderName] = useState('')
   const [folderError, setFolderError] = useState<string | null>(null)
   const [folderCreating, setFolderCreating] = useState(false)
+  const [uploading, setUploading] = useState(false)
+  const [uploadError, setUploadError] = useState<string | null>(null)
   const [directoryRevision, setDirectoryRevision] = useState(0)
   const folderInputRef = useRef<HTMLInputElement>(null)
+  const uploadInputRef = useRef<HTMLInputElement>(null)
   const entriesRef = useRef<HTMLUListElement>(null)
 
   // The panel instance is retained while the details surface switches from
@@ -538,6 +545,7 @@ export function WorkspaceFilePanel({
   }, [cwd, initialDirectory, path])
 
   const openDirectory = (next: string) => {
+    setUploadError(null)
     setDirectory(next)
     onDirectoryChange?.(next)
   }
@@ -621,7 +629,15 @@ export function WorkspaceFilePanel({
     typeof workspaces.createDirectory === 'function' &&
     cwd !== undefined &&
     inside(cwd, directory) &&
-    !directoryLoading
+    !directoryLoading &&
+    !uploading
+  const canUpload =
+    uploadFile !== undefined &&
+    cwd !== undefined &&
+    inside(cwd, directory) &&
+    !directoryLoading &&
+    !folderCreating &&
+    !uploading
 
   const cancelFolder = () => {
     if (folderCreating) return
@@ -649,6 +665,27 @@ export function WorkspaceFilePanel({
       setFolderError(reason instanceof Error ? reason.message : String(reason))
     } finally {
       setFolderCreating(false)
+    }
+  }
+
+  const uploadFiles = async (event: ChangeEvent<HTMLInputElement>) => {
+    const input = event.currentTarget
+    const files = Array.from(input.files ?? [])
+    input.value = ''
+    if (!canUpload || uploadFile === undefined || files.length === 0) return
+    setUploading(true)
+    setUploadError(null)
+    let uploaded = false
+    try {
+      for (const file of files) {
+        await uploadFile(directory, file)
+        uploaded = true
+      }
+    } catch (reason: unknown) {
+      setUploadError(reason instanceof Error ? reason.message : String(reason))
+    } finally {
+      setUploading(false)
+      if (uploaded) setDirectoryRevision(value => value + 1)
     }
   }
 
@@ -695,6 +732,15 @@ export function WorkspaceFilePanel({
 
   const browser = (
     <aside className={css.browser} aria-label={t('file.explorer')}>
+      {uploadFile !== undefined && (
+        <input
+          ref={uploadInputRef}
+          className={css.hiddenInput}
+          type="file"
+          multiple
+          onChange={(event) => { void uploadFiles(event) }}
+        />
+      )}
       <div className={css.toolbar}>
         <button
           type="button"
@@ -708,6 +754,19 @@ export function WorkspaceFilePanel({
         <div className={css.path} title={relativePath(cwd, directory)}>
           {relativePath(cwd, directory)}
         </div>
+        {uploadFile !== undefined && (
+          <Tooltip label={uploading ? t('file.uploading') : t('file.upload')} side="bottom" delayMs={400}>
+            <button
+              type="button"
+              className={css.iconButton}
+              aria-label={uploading ? t('file.uploading') : t('file.upload')}
+              disabled={!canUpload}
+              onClick={() => { uploadInputRef.current?.click() }}
+            >
+              <IconPaperclipOutline16 />
+            </button>
+          </Tooltip>
+        )}
         {workspaces.createDirectory !== undefined && (
           <Tooltip label={t('file.newFolder')} side="bottom" delayMs={400}>
             <button
@@ -760,6 +819,10 @@ export function WorkspaceFilePanel({
           </button>
           {folderError !== null && <div className={css.newFolderError} role="alert">{folderError}</div>}
         </form>
+      )}
+
+      {uploadError !== null && (
+        <div className={css.uploadError} role="alert">{uploadError}</div>
       )}
 
       {listing !== null && listing.crumbs.length > 0 && (

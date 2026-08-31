@@ -111,6 +111,7 @@ def _request_with(
     method: str | None = None,
     query: dict[str, object] | None = None,
     body: bytes | None = None,
+    headers: dict[str, str] | None = None,
 ) -> Request:
     scope = dict(request.scope)
     if method is not None:
@@ -126,6 +127,17 @@ def _request_with(
     # the original channel.
     if body is None and method is not None and method.upper() in {"GET", "HEAD"}:
         body = b""
+
+    if headers:
+        replacements = {key.lower().encode("latin-1") for key in headers}
+        scope["headers"] = [
+            (key, value)
+            for key, value in scope.get("headers", [])
+            if key.lower() not in replacements
+        ] + [
+            (key.lower().encode("latin-1"), value.encode("latin-1"))
+            for key, value in headers.items()
+        ]
 
     if body is None:
         return Request(scope, receive=request.receive)
@@ -231,7 +243,11 @@ def _entry(directory: str, item: dict) -> dict:
 
 
 def _quota_bytes(project: ProjectModel | None) -> int:
-    configured = int(project.quota_bytes) if project is not None else int(AGENT_WORKSPACE_QUOTA_BYTES)
+    configured = (
+        int(project.quota_bytes)
+        if project is not None
+        else int(AGENT_WORKSPACE_QUOTA_BYTES)
+    )
     return max(1, min(configured, int(AGENT_WORKSPACE_QUOTA_BYTES)))
 
 
@@ -251,7 +267,13 @@ def _observe_entries(scope: WorkspaceScope, entries: list[dict]) -> None:
             )
 
 
-async def _ensure_workspace_root(request: Request, user, scope: WorkspaceScope) -> None:
+async def _ensure_workspace_root(
+    request: Request,
+    user,
+    scope: WorkspaceScope,
+    *,
+    session_id: str | None = None,
+) -> None:
     cache_key = (scope.user_id, scope.root)
     if cache_key in _workspace_roots_ready:
         return
@@ -259,6 +281,7 @@ async def _ensure_workspace_root(request: Request, user, scope: WorkspaceScope) 
         request,
         method="POST",
         body=json.dumps({"path": scope.root}).encode("utf-8"),
+        headers={"X-Session-Id": session_id} if session_id else None,
     )
     await _proxy_json(create, user, "files/mkdir")
     _workspace_roots_ready.add(cache_key)
@@ -288,16 +311,34 @@ async def _list(request: Request, user, directory: str, scope: WorkspaceScope) -
 @router.post("/upload")
 async def upload_workspace_file(
     request: Request,
-    directory: str = Query(default=DEFAULT_UPLOAD_DIRECTORY, min_length=1, max_length=4096),
+    directory: str = Query(
+        default=DEFAULT_UPLOAD_DIRECTORY, min_length=1, max_length=4096
+    ),
     project_id: int | None = Query(default=None, ge=1),
     user=Depends(get_verified_user),
 ):
     scope = _workspace_scope(user, project_id)
+    return await upload_to_workspace(request, user, directory, scope)
+
+
+async def upload_to_workspace(
+    request: Request,
+    user,
+    directory: str,
+    scope: WorkspaceScope,
+    *,
+    session_id: str | None = None,
+) -> dict:
+    """Stream one multipart file into an already-authorized workspace scope."""
     directory = _relative_path(directory, allow_root=True)
-    await _ensure_workspace_root(request, user, scope)
+    if session_id:
+        await _ensure_workspace_root(request, user, scope, session_id=session_id)
+    else:
+        await _ensure_workspace_root(request, user, scope)
     proxied = _request_with(
         request,
         query={"directory": scope.terminal_path(directory)},
+        headers={"X-Session-Id": session_id} if session_id else None,
     )
     payload, _ = await _proxy_json(proxied, user, "files/upload")
     path = scope.relative_path(payload.get("path"))

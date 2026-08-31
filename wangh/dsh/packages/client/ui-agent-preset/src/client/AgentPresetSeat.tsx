@@ -56,7 +56,8 @@ export function AgentPresetSeat({ load, select, useAgentPresetSeat, t }: AgentPr
   const chosen = state.options.find(option => option.id === state.current)
   const chosenText = chosen === undefined ? undefined : presetDisplayText(chosen, t)
   const label = chosenText?.name ?? state.current
-  const mode = wanghPresetMode(chosen?.id ?? state.current)
+  const selectedLabel = chosen?.trust === 'user' ? `${label} · ${t('userTrust')}` : label
+  const mode = chosen?.trust === 'system' ? wanghPresetMode(chosen.id) : undefined
   const modeClass = mode === 'minimal'
     ? css.modeMinimal
     : mode === 'standard'
@@ -72,7 +73,7 @@ export function AgentPresetSeat({ load, select, useAgentPresetSeat, t }: AgentPr
       onClose={() => { setOpen(false) }}
       items={state.options.map((option) => {
         const text = presetDisplayText(option, t)
-        const optionMode = wanghPresetMode(option.id)
+        const optionMode = option.trust === 'system' ? wanghPresetMode(option.id) : undefined
         return {
           id: option.id,
           // Name and description together: the id alone never says what a
@@ -81,9 +82,14 @@ export function AgentPresetSeat({ load, select, useAgentPresetSeat, t }: AgentPr
             <span className={css.item} data-mode={optionMode}>
               <span className={css.itemHeading}>
                 {optionMode !== undefined && <span className={css.itemMark} aria-hidden="true" />}
-                <span className={css.itemName}>{text.name}</span>
+                <span className={css.itemName}>
+                  {option.trust === 'user' ? `${text.name} · ${t('userTrust')}` : text.name}
+                </span>
               </span>
-              {text.tagline !== undefined && <span className={css.itemTagline}>{text.tagline}</span>}
+              {option.trust === 'user' && <span className={css.itemTagline}>{t('customCapability')}</span>}
+              {option.trust !== 'user' && text.tagline !== undefined && (
+                <span className={css.itemTagline}>{text.tagline}</span>
+              )}
               <span className={css.itemDesc}>{text.description ?? t('noDescription')}</span>
             </span>
           ),
@@ -108,7 +114,7 @@ export function AgentPresetSeat({ load, select, useAgentPresetSeat, t }: AgentPr
           onClick={() => { setOpen(value => !value) }}
         >
           <IconAgentPresetOutline16 className={css.seatIcon} />
-          {label}
+          {selectedLabel}
           <IconChevronDownOutline14 className={css.chevron} />
         </button>
       )}

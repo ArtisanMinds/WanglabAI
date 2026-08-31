@@ -44,7 +44,7 @@ function pickerProps(
 describe('project workspace picker', () => {
   const binding = (): WorkspaceBindingState => ({
     projectId: null,
-    root: '/home/user/workspace/.wangh/general/user-a',
+    root: '/home/user/workspace/.wangh/chats/opaque-a',
     label: 'Personal area',
     locked: false,
     projects: [
@@ -58,7 +58,9 @@ describe('project workspace picker', () => {
     render(<ProjectWorkspacePicker {...setup.props} />)
 
     expect(await screen.findByRole('dialog', { name: 'Choose workspace' })).toBeTruthy()
-    expect(screen.getByText('General area; does not use project storage')).toBeTruthy()
+    expect(
+      screen.getByText('Private directory for this conversation; does not use workspace storage'),
+    ).toBeTruthy()
     expect(screen.getByText('Workspaces')).toBeTruthy()
     expect(screen.getByRole('button', { name: /No workspace/ }).querySelector('svg')).toBeTruthy()
     expect(screen.getByRole('button', { name: /Delivery/ }).querySelector('svg')).toBeTruthy()

@@ -8,6 +8,17 @@ import pytest
 from open_webui.utils import harness_runtime
 
 
+@pytest.fixture(autouse=True)
+def _reset_epoch_state():
+    """Keep process-level epoch state isolated across async test loops."""
+
+    harness_runtime._harness_epoch_cache.clear()
+    harness_runtime._harness_epoch_locks.clear()
+    yield
+    harness_runtime._harness_epoch_cache.clear()
+    harness_runtime._harness_epoch_locks.clear()
+
+
 class _Response:
     def __init__(self, status, payload):
         self.status = status

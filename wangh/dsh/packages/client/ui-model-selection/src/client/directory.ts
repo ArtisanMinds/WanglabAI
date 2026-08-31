@@ -49,6 +49,10 @@ function validOptionalString(value: unknown): boolean {
   return value === undefined || typeof value === 'string'
 }
 
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() !== '' ? value : undefined
+}
+
 function validCachedGroups(value: unknown): value is ModelProviderGroup[] {
   if (!Array.isArray(value)) return false
   return value.every((group) => {
@@ -181,9 +185,12 @@ function initialDirectoryState(cachedGroups: ModelProviderGroup[] | undefined): 
   const groupLabel = identity.groupLabel ?? cachedMatch?.model.groupLabel
     ?? cachedMatch?.group.label ?? cachedMatch?.group.name ?? 'Models'
   const iconUrl = safeEmbeddedModelIcon(target.__DSH_MODEL_ICON_URL__)
-  const reasoningEffort = identity.reasoningEffort
-    ?? cachedMatch?.model.preferredReasoningEffort
-    ?? cachedMatch?.model.reasoning?.defaultEffort
+  const availableEfforts = cachedMatch?.model.reasoning?.efforts ?? []
+  const cachedEffort = cachedMatch?.model.preferredReasoningEffort
+  const defaultEffort = cachedMatch?.model.reasoning?.defaultEffort
+  const reasoningEffort = [identity.reasoningEffort, cachedEffort, defaultEffort]
+    .find(effort => effort !== undefined
+      && (availableEfforts.length === 0 || availableEfforts.some(level => level.id === effort)))
   const groups = cachedGroups ?? [{
     id: identity.provider,
     name: groupLabel,
@@ -240,11 +247,20 @@ function publishEmbeddedModelDirectory(
       }
     }
   }
+  const previousIdentity = target.__DSH_MODEL_IDENTITY__
+  const previous = isRecord(previousIdentity)
+    && previousIdentity.provider === current?.provider
+    && previousIdentity.model === current?.model
+    ? previousIdentity
+    : undefined
   const currentModel = groups
     .find(group => group.id === current?.provider)
     ?.models.find(entry => entry.id === current?.model)
   const currentGroup = groups.find(group => group.id === current?.provider)
-  const iconUrl = safeEmbeddedModelIcon(currentModel?.iconUrl ?? currentGroup?.iconUrl)
+  const currentIcon = safeEmbeddedModelIcon(currentModel?.iconUrl ?? currentGroup?.iconUrl)
+  const iconUrl = currentIcon ?? (currentModel === undefined
+    ? safeEmbeddedModelIcon(target.__DSH_MODEL_ICON_URL__)
+    : undefined)
   target.__DSH_MODEL_ICON_URL__ = iconUrl
   target.__DSH_MODEL_ICON_URLS__ = iconUrls
   target.__DSH_MODEL_ICON_BY_ID__ = Object.fromEntries(iconById)
@@ -253,8 +269,9 @@ function publishEmbeddedModelDirectory(
     : {
       provider: current.provider,
       model: current.model,
-      name: currentModel?.name ?? current.model,
-      groupLabel: currentModel?.groupLabel ?? currentGroup?.label ?? currentGroup?.name ?? current.provider,
+      name: currentModel?.name ?? nonEmptyString(previous?.name) ?? current.model,
+      groupLabel: currentModel?.groupLabel ?? currentGroup?.label ?? currentGroup?.name
+        ?? nonEmptyString(previous?.groupLabel) ?? current.provider,
       ...(current.reasoningEffort === undefined ? {} : { reasoningEffort: current.reasoningEffort }),
     }
   if (current !== null && target.parent !== target) {
@@ -263,7 +280,10 @@ function publishEmbeddedModelDirectory(
       modelId: current.model,
     }, target.location.origin)
   }
-  const description = currentModel?.description?.trim() || undefined
+  const previousDescription = current !== null && currentModel === undefined
+    ? nonEmptyString(target.__DSH_MODEL_DESCRIPTION__)
+    : undefined
+  const description = currentModel?.description?.trim() || previousDescription
   target.__DSH_MODEL_DESCRIPTION__ = description
   window.dispatchEvent(new CustomEvent('wangh:model-icon', { detail: iconUrl ?? null }))
   window.dispatchEvent(new CustomEvent('wangh:model-metadata', {

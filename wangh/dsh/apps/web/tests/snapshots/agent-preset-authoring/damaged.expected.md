@@ -23,7 +23,7 @@
   - list:
     - listitem:
       - 'button "当前使用: Work" [disabled] [pressed]':
-        - text: Work 内置 当前使用 完整的WangH Agent工作区，支持编码、文件、 Shell、检索、计划与工作流。
+        - text: Work 内置 当前使用 包含核心工具、计划、目标、后台任务、委派、待办、工作流，并默认启用全部已安装 Skill。
         - code: standard
       - 'button "查看: Work"':
         - img
@@ -33,7 +33,7 @@
         - text: 复制
     - listitem:
       - 'button "设为默认: Chat"':
-        - text: Chat 内置 面向直接任务，内置搜索、网页抓取、文件、代码运行与 Shell，可按需启用 Skill；不加载计划、委派和工作流。
+        - text: Chat 内置 提供持久 Shell、文件、代码、联网搜索与抓取；额外 Skill 默认关闭。
         - code: minimal
       - 'button "查看: Chat"':
         - img

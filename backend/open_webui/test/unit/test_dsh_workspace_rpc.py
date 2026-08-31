@@ -3,7 +3,8 @@ import json
 from types import SimpleNamespace
 
 import pytest
-from starlette.requests import ClientDisconnect
+from fastapi import HTTPException
+from starlette.requests import ClientDisconnect, Request
 
 from open_webui.routers import dsh_web
 
@@ -43,6 +44,31 @@ def _rpc_request(method: str, payload: dict, rpc_id: str = "rpc-a"):
     )
 
 
+def _upload_request(directory: str, body: bytes) -> Request:
+    sent = False
+
+    async def receive():
+        nonlocal sent
+        if sent:
+            return {"type": "http.request", "body": b"", "more_body": False}
+        sent = True
+        return {"type": "http.request", "body": body, "more_body": False}
+
+    return Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": "/api/v1/wanglab/dsh/chats/chat-a/_wangh/workspace/upload",
+            "query_string": f"directory={directory}".encode(),
+            "headers": [
+                (b"content-type", b"multipart/form-data; boundary=wangh"),
+                (b"content-length", str(len(body)).encode()),
+            ],
+        },
+        receive=receive,
+    )
+
+
 def _result(response):
     return json.loads(response.body)["result"]
 
@@ -56,6 +82,67 @@ def _executor_target():
         context_id="default",
         direct=True,
     )
+
+
+@pytest.mark.asyncio
+async def test_chat_workspace_upload_preserves_multipart_body_and_selected_directory(
+    monkeypatch,
+):
+    context = _context()
+    body = b"--wangh\r\ncontent-disposition: form-data; name=file\r\n\r\nhello\r\n--wangh--"
+    request = _upload_request(f"{context.workspace_root}/reports", body)
+    calls = []
+
+    async def resolve(_request, _user, chat_id):
+        assert chat_id == context.chat_id
+        return context
+
+    async def upload(proxied, user, directory, scope, *, session_id):
+        calls.append((user.id, directory, scope, session_id, await proxied.body()))
+        return {"path": "reports/notes.txt", "status": "ready"}
+
+    monkeypatch.setattr(dsh_web, "_resolve_scoped_surface_context", resolve)
+    monkeypatch.setattr(dsh_web, "upload_to_workspace", upload)
+
+    result = await dsh_web.upload_dsh_chat_workspace_file(
+        request,
+        context.chat_id,
+        _user(),
+    )
+
+    assert result == {"path": "reports/notes.txt", "status": "ready"}
+    user_id, directory, scope, session_id, forwarded_body = calls[0]
+    assert user_id == "user-a"
+    assert directory == "reports"
+    assert scope.root == context.workspace_root
+    assert scope.project_id is None
+    assert session_id == context.harness_session_id
+    assert forwarded_body == body
+
+
+@pytest.mark.asyncio
+async def test_chat_workspace_upload_rejects_a_directory_outside_the_binding(
+    monkeypatch,
+):
+    context = _context()
+
+    async def resolve(_request, _user, _chat_id):
+        return context
+
+    async def reject_upload(*_args):
+        raise AssertionError("an out-of-scope upload must not reach Terminal")
+
+    monkeypatch.setattr(dsh_web, "_resolve_scoped_surface_context", resolve)
+    monkeypatch.setattr(dsh_web, "upload_to_workspace", reject_upload)
+
+    with pytest.raises(HTTPException) as error:
+        await dsh_web.upload_dsh_chat_workspace_file(
+            _upload_request("/tmp", b"multipart"),
+            context.chat_id,
+            _user(),
+        )
+
+    assert error.value.status_code == 400
 
 
 @pytest.mark.parametrize(

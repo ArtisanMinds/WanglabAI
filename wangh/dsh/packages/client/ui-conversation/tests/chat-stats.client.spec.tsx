@@ -392,7 +392,8 @@ describe('StatsLine', () => {
     vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(400)
     const { source } = makeSource({ nodes: [assistant(1, 1)] })
     const view = render(<StatsLine {...props(source)} />)
-    fireEvent.mouseEnter(view.container.firstElementChild!)
+    const diagnostics = view.getByText('1 turns · 1 steps').parentElement!
+    fireEvent.mouseEnter(diagnostics)
     act(() => { vi.advanceTimersByTime(499) })
     expect(view.container.querySelector('[role="tooltip"]')).toBeNull()
     act(() => { vi.advanceTimersByTime(1) })
@@ -404,7 +405,7 @@ describe('StatsLine', () => {
     vi.useFakeTimers()
     const { source } = makeSource({ nodes: [assistant(1, 1)] })
     const view = render(<StatsLine {...props(source)} />)
-    fireEvent.mouseEnter(view.container.firstElementChild!)
+    fireEvent.mouseEnter(view.getByText('1 turns · 1 steps').parentElement!)
     act(() => { vi.advanceTimersByTime(500) })
     expect(view.container.querySelector('[role="tooltip"]')).toBeNull()
   })

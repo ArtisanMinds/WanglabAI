@@ -4,12 +4,13 @@
 
 .actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
-  height: 28px;
+  min-height: 28px;
 }
 
-/* Clock before icons (user figma 388:20051) / after (assistant 43:32997). */
+/* Timestamp before user actions or before assistant metrics. */
 .timeStart {
   padding-right: 12px;
   font-size: 14px;
@@ -26,9 +27,19 @@
   white-space: nowrap;
 }
 
-/* Separator between the clock and the run-time label (time · Ran for 15s). */
-.runTimeDot {
+/* Separator between persistent turn metrics. */
+.metricDot {
   margin: 0 10px;
+}
+
+.metrics {
+  min-width: 0;
+  padding-left: 12px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 14px;
+  line-height: 24px;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 /* Message containers opt in with data-time-hover-root: the time label fades

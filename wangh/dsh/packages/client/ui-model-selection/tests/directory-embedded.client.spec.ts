@@ -8,6 +8,7 @@ interface EmbeddedWindow extends Window {
   __DSH_SESSION_ID__?: unknown
   __DSH_MODEL_ICON_URL__?: unknown
   __DSH_MODEL_IDENTITY__?: unknown
+  __DSH_MODEL_DESCRIPTION__?: unknown
 }
 
 describe('embedded model directory bootstrap', () => {
@@ -19,6 +20,7 @@ describe('embedded model directory bootstrap', () => {
     delete target.__DSH_SESSION_ID__
     delete target.__DSH_MODEL_ICON_URL__
     delete target.__DSH_MODEL_IDENTITY__
+    delete target.__DSH_MODEL_DESCRIPTION__
     if (originalParent !== undefined) Object.defineProperty(window, 'parent', originalParent)
   })
 
@@ -76,5 +78,52 @@ describe('embedded model directory bootstrap', () => {
       type: 'wangh:dsh:model-selected',
       modelId: 'gpt-5',
     }, window.location.origin)
+  })
+
+  it('preserves current metadata when the routable selection is absent from the advisory catalog', async () => {
+    const target = window as EmbeddedWindow
+    Object.assign(target, {
+      __DSH_EMBEDDED__: true,
+      __DSH_SESSION_ID__: 'session-a',
+      __DSH_MODEL_ICON_URL__: `${window.location.origin}/api/v1/models/model/profile/image?id=retired`,
+      __DSH_MODEL_DESCRIPTION__: 'Retired but still routable',
+      __DSH_MODEL_IDENTITY__: {
+        provider: 'Openai',
+        model: 'retired',
+        name: 'GPT Retired',
+        groupLabel: 'OpenAI',
+      },
+    })
+    const models = vi.fn().mockResolvedValue({
+      result: {
+        ok: true,
+        value: {
+          current: { provider: 'Openai', model: 'retired' },
+          routable: true,
+          groups: [{
+            id: 'Openai',
+            name: 'OpenAI',
+            models: [{ id: 'gpt-current', name: 'GPT Current' }],
+          }],
+          failures: [],
+        },
+      },
+    })
+    const directory = new ModelDirectory(
+      { models, selectModel: vi.fn() } as never,
+      'session-a' as SessionId,
+      () => true,
+    )
+
+    await directory.load()
+
+    expect(target.__DSH_MODEL_IDENTITY__).toEqual({
+      provider: 'Openai',
+      model: 'retired',
+      name: 'GPT Retired',
+      groupLabel: 'OpenAI',
+    })
+    expect(target.__DSH_MODEL_ICON_URL__).toContain('id=retired')
+    expect(target.__DSH_MODEL_DESCRIPTION__).toBe('Retired but still routable')
   })
 })

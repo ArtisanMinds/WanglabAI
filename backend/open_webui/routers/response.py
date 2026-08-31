@@ -48,16 +48,6 @@ def _normalize_responses_base_url(url: str) -> str:
     return urlunsplit((parts.scheme, parts.netloc, path, parts.query, parts.fragment)).rstrip("/")
 
 
-def _is_gpt_5_6(model: str) -> bool:
-    return bool(
-        re.search(
-            r"(?:^|[^0-9])gpt[-_. ]?5[-_. ]?6(?:$|[^0-9])",
-            str(model or ""),
-            re.IGNORECASE,
-        )
-    )
-
-
 def _is_grok(model: str) -> bool:
     return bool(
         re.search(
@@ -66,55 +56,6 @@ def _is_grok(model: str) -> bool:
             re.IGNORECASE,
         )
     )
-
-
-def _is_grok_4_5(model: str) -> bool:
-    return bool(
-        re.search(
-            r"(?:^|[^0-9])grok[-_. ]?4[-_. ]?5(?:$|[^0-9])",
-            str(model or ""),
-            re.IGNORECASE,
-        )
-    )
-
-
-def _is_grok_4_6(model: str) -> bool:
-    return bool(
-        re.search(
-            r"(?:^|[^0-9])grok[-_. ]?4[-_. ]?6(?:$|[^0-9])",
-            str(model or ""),
-            re.IGNORECASE,
-        )
-    )
-
-
-def _normalize_responses_effort(value: Optional[str], model: str = "") -> str:
-    effort = str(value or "").strip().lower()
-
-    if _is_gpt_5_6(model):
-        if effort == "high":
-            return "xhigh"
-        if effort in {"low", "medium", "xhigh", "max"}:
-            return effort
-        return "low"
-
-    if _is_grok_4_6(model):
-        if effort == "max":
-            return "xhigh"
-        if effort in {"low", "medium", "high", "xhigh"}:
-            return effort
-        return "high"
-
-    if not effort or effort in {"none", "instant"}:
-        effort = "none"
-    elif effort not in {"low", "medium", "high", "xhigh", "max"}:
-        effort = "none"
-
-    if _is_grok_4_5(model):
-        return effort if effort in {"low", "medium", "high"} else "high"
-    if effort == "max":
-        return "xhigh"
-    return effort
 
 
 def _prompt_cache_key(metadata: Optional[dict], user) -> str:
@@ -218,9 +159,10 @@ async def generate_chat_completion(
     )
     if mapping and mapping.get("model"):
         payload["model"] = mapping["model"]
-    payload["reasoning_effort"] = _normalize_responses_effort(
-        payload.get("reasoning_effort"), payload.get("model", "")
-    )
+    # Reasoning capability and defaults belong to the selected provider/DSH
+    # adapter.  Keep an explicitly supplied value opaque and leave an absent
+    # value absent so the adapter can choose its native default.  In
+    # particular, do not infer or clamp levels from a model display name.
     full_history_payload = deepcopy(payload)
 
     previous_response_id = None

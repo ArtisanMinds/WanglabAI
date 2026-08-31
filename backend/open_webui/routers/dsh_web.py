@@ -45,6 +45,7 @@ from open_webui.models.chats import ChatForm, Chats
 from open_webui.models.models import Models
 from open_webui.models.projects import ProjectForm, ProjectsTable
 from open_webui.models.users import Users
+from open_webui.routers.agent_files import WorkspaceScope, upload_to_workspace
 from open_webui.socket.main import get_event_emitter
 from open_webui.utils.agent_runtime import (
     UnsupportedModelProtocol,
@@ -226,9 +227,7 @@ _SUBAGENT_RPC_METHODS = frozenset(
 _OPTIONAL_SESSION_ID_RPC_METHODS = frozenset(
     {"host.listDirectory", "host.createDirectory"}
 )
-_DISABLED_AGENT_PRESET_METHODS = frozenset(
-    {"agentPreset.openDocument"}
-)
+_DISABLED_AGENT_PRESET_METHODS = frozenset({"agentPreset.openDocument"})
 _AGENT_MODE_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 _AGENT_MODE_LIMIT = 32
 _DSH_SCOPE_SESSION_LIMIT = 512
@@ -409,6 +408,7 @@ class DshChatContext:
         return conversation_workspace_path(
             project_id,
             str(_session_value(self.session, "user_id") or ""),
+            self.chat_id,
         )
 
 
@@ -1824,16 +1824,36 @@ def _project_model_groups(
     while retaining the exact model ids and DSH capabilities.
     """
 
-    grouped: dict[str, dict] = {}
+    # A native pi-ai catalog can still contain the upstream provider group
+    # alongside the WangH-managed route we synchronized for the same model.
+    # Both entries may have the same model id, but their capability metadata
+    # is not interchangeable (for example DeepSeek's native entry may expose
+    # ``low`` while the managed route supports only ``off/high/max``).  Pick
+    # the managed route before projecting anything so a stale native group can
+    # never hide the exact route selected by OpenWebUI.
+    candidates: dict[str, tuple[int, int, int, dict, dict, dict]] = {}
     if not isinstance(groups, list):
         groups = []
-    for raw_group in groups:
+
+    def route_priority(provider: object, model_id: str, model: dict) -> int:
+        provider_id = str(provider or "").strip().casefold()
+        managed = managed_dsh_provider_name(model_id).casefold()
+        public = _public_dsh_group_name(model_id, model).casefold()
+        if provider_id == managed:
+            return 0
+        if provider_id == public:
+            return 1
+        # Keep any other WangH route ahead of a provider's built-in catalog.
+        if provider_id.startswith("wanglab-model-"):
+            return 2
+        return 3
+
+    for group_index, raw_group in enumerate(groups):
         if not isinstance(raw_group, dict) or not isinstance(
             raw_group.get("models"), list
         ):
             continue
-        projected_models: list[dict] = []
-        for raw_model in raw_group["models"]:
+        for model_index, raw_model in enumerate(raw_group["models"]):
             if not isinstance(raw_model, dict):
                 continue
             match = _find_authorized_dsh_model(
@@ -1846,46 +1866,68 @@ def _project_model_groups(
                 raw_group.get("id"), raw_model.get("id"), model_id, model
             ):
                 continue
-            projected = _project_model_page_display(model_id, model, raw_model)
-            preferred = (preferences or {}).get(model_id)
-            raw_reasoning = raw_model.get("reasoning")
-            raw_efforts = (
-                raw_reasoning.get("efforts")
-                if isinstance(raw_reasoning, dict)
-                else None
+            candidate = (
+                route_priority(raw_group.get("id"), model_id, model),
+                group_index,
+                model_index,
+                raw_group,
+                raw_model,
+                model,
             )
-            valid_efforts = (
-                {
-                    str(item.get("id"))
-                    for item in raw_efforts
-                    if isinstance(item, dict) and str(item.get("id") or "").strip()
-                }
-                if isinstance(raw_efforts, list)
-                else set()
-            )
-            if preferred and preferred in valid_efforts:
-                projected["preferredReasoningEffort"] = preferred
-            else:
-                projected.pop("preferredReasoningEffort", None)
-            group_id = _public_dsh_group_name(model_id, model)
-            group = grouped.get(group_id)
-            if group is None:
-                label = str(
-                    projected.get("groupLabel")
-                    or raw_group.get("label")
-                    or raw_group.get("name")
-                    or "Models"
-                ).strip()
-                group = {
-                    "id": group_id,
-                    "name": label,
-                    "label": label,
-                    "models": [],
-                }
-                grouped[group_id] = group
-            existing_ids = {str(item.get("id")) for item in group["models"]}
-            if model_id not in existing_ids:
-                group["models"].append(projected)
+            previous = candidates.get(model_id)
+            if previous is None or candidate[:3] < previous[:3]:
+                candidates[model_id] = candidate
+
+    grouped: dict[str, dict] = {}
+    for (
+        _priority,
+        _group_index,
+        _model_index,
+        raw_group,
+        raw_model,
+        model,
+    ) in sorted(candidates.values(), key=lambda item: (item[1], item[2])):
+        model_id = str(model.get("id") or "").strip()
+        if not model_id:
+            continue
+        projected = _project_model_page_display(model_id, model, raw_model)
+        preferred = (preferences or {}).get(model_id)
+        raw_reasoning = raw_model.get("reasoning")
+        raw_efforts = (
+            raw_reasoning.get("efforts") if isinstance(raw_reasoning, dict) else None
+        )
+        valid_efforts = (
+            {
+                str(item.get("id"))
+                for item in raw_efforts
+                if isinstance(item, dict) and str(item.get("id") or "").strip()
+            }
+            if isinstance(raw_efforts, list)
+            else set()
+        )
+        if preferred and preferred in valid_efforts:
+            projected["preferredReasoningEffort"] = preferred
+        else:
+            projected.pop("preferredReasoningEffort", None)
+        group_id = _public_dsh_group_name(model_id, model)
+        group = grouped.get(group_id)
+        if group is None:
+            label = str(
+                projected.get("groupLabel")
+                or raw_group.get("label")
+                or raw_group.get("name")
+                or "Models"
+            ).strip()
+            group = {
+                "id": group_id,
+                "name": label,
+                "label": label,
+                "models": [],
+            }
+            grouped[group_id] = group
+        existing_ids = {str(item.get("id")) for item in group["models"]}
+        if model_id not in existing_ids:
+            group["models"].append(projected)
     return [group for group in grouped.values() if group["models"]]
 
 
@@ -1993,10 +2035,38 @@ def _project_session_model_state_response(
             current = dict(current)
             current["provider"] = _public_dsh_group_name(model_id, model)
             current["model"] = model_id
-            # session.selectModel resolves this value from the exact model's
-            # reasoning.defaultEffort when the user has no saved preference.
-            # Keep that resolved current value; the projected directory carries
-            # the user's per-model preference for future selections.
+            # Do not carry an effort from a duplicate/native route.  The
+            # selected managed model is the sole capability source; an
+            # unsupported value must disappear so the client lets DSH choose
+            # its native default instead of submitting it again.
+            projected_model = next(
+                (
+                    item
+                    for group in value["groups"]
+                    if group.get("id") == current["provider"]
+                    for item in group.get("models", [])
+                    if item.get("id") == model_id
+                ),
+                None,
+            )
+            effort = current.get("reasoningEffort")
+            reasoning = (
+                projected_model.get("reasoning")
+                if isinstance(projected_model, dict)
+                else None
+            )
+            efforts = reasoning.get("efforts") if isinstance(reasoning, dict) else None
+            supported = (
+                {
+                    str(item.get("id"))
+                    for item in efforts
+                    if isinstance(item, dict) and str(item.get("id") or "").strip()
+                }
+                if isinstance(efforts, list)
+                else set()
+            )
+            if not isinstance(effort, str) or effort not in supported:
+                current.pop("reasoningEffort", None)
             value["current"] = current
             # The managed route was synchronized before this RPC. A removed
             # run-scoped route may be the durable native selection, but its
@@ -2322,22 +2392,35 @@ def _local_agent_mode_rpc(user, envelope: dict) -> Optional[Response]:
         source_id = str(payload.get("from") or "").strip().lower()
         name = str(payload.get("name") or mode_id).strip()
         if not _AGENT_MODE_ID.fullmatch(mode_id):
-            return _agent_mode_error(rpc_id, mode_id, "Mode ID must use lowercase letters, numbers, and hyphens")
+            return _agent_mode_error(
+                rpc_id,
+                mode_id,
+                "Mode ID must use lowercase letters, numbers, and hyphens",
+            )
         if mode_id in DSH_WIRE_AGENT_PRESETS:
-            return _agent_mode_error(rpc_id, mode_id, "Built-in mode IDs cannot be replaced")
+            return _agent_mode_error(
+                rpc_id, mode_id, "Built-in mode IDs cannot be replaced"
+            )
         if not name or len(name) > 80:
-            return _agent_mode_error(rpc_id, mode_id, "Mode name must contain 1 to 80 characters")
+            return _agent_mode_error(
+                rpc_id, mode_id, "Mode name must contain 1 to 80 characters"
+            )
 
         try:
+
             def create(document: dict) -> dict:
                 current = {
-                    "default": str(document.get("default") or "standard").strip().lower(),
+                    "default": str(document.get("default") or "standard")
+                    .strip()
+                    .lower(),
                     "items": dict(document.get("items") or {}),
                 }
                 if mode_id in current["items"]:
                     raise ValueError("A mode with this ID already exists")
                 if len(current["items"]) >= _AGENT_MODE_LIMIT:
-                    raise ValueError(f"A user may save at most {_AGENT_MODE_LIMIT} custom modes")
+                    raise ValueError(
+                        f"A user may save at most {_AGENT_MODE_LIMIT} custom modes"
+                    )
                 _, source = _mode_from_document(current, source_id)
                 created = {"name": name, "base": source["base"]}
                 for key in ("skills", "tools"):
@@ -2354,8 +2437,11 @@ def _local_agent_mode_rpc(user, envelope: dict) -> Optional[Response]:
     if method == "agentPreset.remove":
         mode_id = str(payload.get("agentPreset") or "").strip().lower()
         if mode_id in DSH_WIRE_AGENT_PRESETS:
-            return _agent_mode_error(rpc_id, mode_id, "Built-in modes cannot be deleted")
+            return _agent_mode_error(
+                rpc_id, mode_id, "Built-in modes cannot be deleted"
+            )
         try:
+
             def remove(document: dict) -> dict:
                 items = dict(document.get("items") or {})
                 if mode_id not in items:
@@ -2441,7 +2527,9 @@ def _session_agent_mode(context: DshChatContext) -> str:
     state = _session_value(context.session, "context_state", {})
     if not isinstance(state, dict):
         return ""
-    return str(state.get("agent_mode") or state.get("agent_preset") or "").strip().lower()
+    return (
+        str(state.get("agent_mode") or state.get("agent_preset") or "").strip().lower()
+    )
 
 
 def _save_agent_mode_selection(
@@ -2467,20 +2555,57 @@ async def _apply_agent_mode_capabilities(
     user,
     context: DshChatContext,
     mode_id: str,
+    *,
+    fresh: bool = False,
 ) -> None:
     _, mode = _agent_mode(user, mode_id)
-    if mode_id in DSH_WIRE_AGENT_PRESETS:
-        return
-    for domain, method in (("skills", "skill.select"), ("tools", "tool.select")):
-        selected = mode.get(domain)
-        if not isinstance(selected, list):
-            continue
+    session_id = context.harness_session_id
+
+    async def select(domain: str, selected: list[str]) -> None:
+        singular = domain[:-1]
         await _target_rpc(
             target,
-            method,
-            {"sessionId": context.harness_session_id, domain: selected},
-            rpc_id=f"wangh-mode:{mode_id}:{domain}:{uuid.uuid4().hex}",
+            f"{singular}.select",
+            {"sessionId": session_id, domain: selected},
+            rpc_id=f"wangh-mode:{mode_id}:{domain}:select:{uuid.uuid4().hex}",
         )
+
+    async def select_all(domain: str) -> None:
+        singular = domain[:-1]
+        catalog = await _target_rpc(
+            target,
+            f"{singular}.list",
+            {"sessionId": session_id},
+            rpc_id=f"wangh-mode:{mode_id}:{domain}:list:{uuid.uuid4().hex}",
+        )
+        entries = catalog.get(domain)
+        await select(
+            domain,
+            (
+                [
+                    str(entry.get("name"))
+                    for entry in entries
+                    if isinstance(entry, dict) and str(entry.get("name") or "").strip()
+                ]
+                if isinstance(entries, list)
+                else []
+            ),
+        )
+
+    base = mode["base"]
+    if mode_id in DSH_WIRE_AGENT_PRESETS and fresh:
+        if base == "minimal":
+            await select("skills", [])
+        return
+
+    for domain in ("skills", "tools"):
+        selected = mode.get(domain)
+        if isinstance(selected, list):
+            await select(domain, selected)
+        elif domain == "skills" and base == "minimal":
+            await select(domain, [])
+        else:
+            await select_all(domain)
 
 
 def _rewrite_public_agent_preset_fields(
@@ -5139,9 +5264,9 @@ async def _proxy_http(
             if envelope.get("method") == "agentPreset.select":
                 raw_payload = envelope.get("payload")
                 if isinstance(raw_payload, dict):
-                    requested_agent_mode = str(
-                        raw_payload.get("agentPreset") or ""
-                    ).strip().lower()
+                    requested_agent_mode = (
+                        str(raw_payload.get("agentPreset") or "").strip().lower()
+                    )
             rejected = _validate_scoped_rpc_envelope(context, envelope, user)
             if rejected is not None:
                 return rejected
@@ -5279,7 +5404,7 @@ async def _proxy_http(
                     if not mode_id:
                         mode_id, _ = _default_agent_mode(user)
                     await _apply_agent_mode_capabilities(
-                        target, user, context, mode_id
+                        target, user, context, mode_id, fresh=True
                     )
                 except Exception as error:
                     log.warning(
@@ -5388,9 +5513,7 @@ async def _proxy_http(
                     selected_wire = normalize_dsh_agent_preset(selected)
                     if selected_wire != mode["base"]:
                         raise ValueError("DSH selected a different base composition")
-                    await _apply_agent_mode_capabilities(
-                        target, user, context, mode_id
-                    )
+                    await _apply_agent_mode_capabilities(target, user, context, mode_id)
                     session_id = str(_session_value(context.session, "id") or "")
                     if session_id:
                         persisted = Agents.set_session_agent_preset(
@@ -5474,7 +5597,11 @@ async def _proxy_http(
         value = result.get("value") if isinstance(result, dict) else None
         domain = "skills" if path.strip("/") == "api/skill.select" else "tools"
         selected = value.get(domain) if isinstance(value, dict) else None
-        if isinstance(result, dict) and result.get("ok") is True and isinstance(selected, list):
+        if (
+            isinstance(result, dict)
+            and result.get("ok") is True
+            and isinstance(selected, list)
+        ):
             try:
                 _save_agent_mode_selection(
                     user,
@@ -5651,6 +5778,46 @@ async def dsh_chat_workspace(
     return _workspace_binding_payload(user, context)
 
 
+@router.post("/chats/{chat_id}/_wangh/workspace/upload")
+async def upload_dsh_chat_workspace_file(
+    request: Request,
+    chat_id: str,
+    user=Depends(get_verified_user),
+) -> dict:
+    """Stream one browser file into the selected conversation directory."""
+
+    context = await _resolve_scoped_surface_context(request, user, chat_id)
+    directory = _workspace_rpc_path(
+        context,
+        request.query_params.get("directory") or context.workspace_root,
+    )
+    if directory is None:
+        raise HTTPException(status_code=400, detail="Invalid workspace directory")
+
+    raw_project_id = _session_value(context.session, "project_id")
+    project_id = int(raw_project_id) if raw_project_id is not None else None
+    project = (
+        Projects.get_project_by_id(project_id, str(user.id))
+        if project_id is not None
+        else None
+    )
+    if project_id is not None and project is None:
+        raise HTTPException(status_code=404, detail="WanglabAI project not found")
+    scope = WorkspaceScope(
+        user_id=str(user.id),
+        project_id=project_id,
+        project=project,
+        root=context.workspace_root,
+    )
+    return await upload_to_workspace(
+        request,
+        user,
+        os.path.relpath(directory, context.workspace_root),
+        scope,
+        session_id=context.harness_session_id,
+    )
+
+
 @router.put("/chats/{chat_id}/_wangh/workspace")
 async def bind_dsh_chat_workspace(
     request: Request,
@@ -5731,7 +5898,9 @@ async def bind_dsh_chat_workspace(
             project_id,
             previous_session_id,
         )
-        next_root = conversation_workspace_path(project_id, str(user.id))
+        next_root = conversation_workspace_path(
+            project_id, str(user.id), context.chat_id
+        )
         try:
             target = await _resolve_target(
                 request,

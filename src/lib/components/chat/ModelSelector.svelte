@@ -1,8 +1,9 @@
 <script lang="ts">
-	import { models, showSettings, settings, user, mobile, config } from '$lib/stores';
-	import { onMount, tick, getContext } from 'svelte';
+	import { models, settings, user } from '$lib/stores';
+	import { getContext } from 'svelte';
 	import { toast } from 'svelte-sonner';
 	import Selector from './ModelSelector/Selector.svelte';
+	import { buildModelSelectorItems } from './ModelSelector/catalog';
 	import Tooltip from '../common/Tooltip.svelte';
 
 	import { updateUserSettings } from '$lib/apis/users';
@@ -12,6 +13,12 @@
 	export let disabled = false;
 
 	export let showSetDefault = true;
+
+	// Keep the selector input stable between unrelated chat renders. The previous
+	// inline `$models.map(...)` allocated a new array on every parent update,
+	// forcing Fuse and the dropdown list to rebuild while the menu was opening.
+	$: modelItems = buildModelSelectorItems($models);
+	$: modelIds = new Set($models.map((model) => model.id));
 
 	const saveDefaultModel = async () => {
 		const hasEmptyModel = selectedModels.filter((it) => it === '');
@@ -38,12 +45,11 @@
 		await updateUserSettings(localStorage.token, { ui: $settings });
 	};
 
-	$: if (selectedModels.length > 0 && $models.length > 0) {
-		const _selectedModels = selectedModels.map((model) =>
-			$models.map((m) => m.id).includes(model) ? model : ''
-		);
+	$: if (selectedModels.length > 0 && modelIds.size > 0) {
+		const _selectedModels = selectedModels.map((model) => (modelIds.has(model) ? model : ''));
+		const changed = _selectedModels.some((model, index) => model !== selectedModels[index]);
 
-		if (JSON.stringify(_selectedModels) !== JSON.stringify(selectedModels)) {
+		if (changed || _selectedModels.length !== selectedModels.length) {
 			selectedModels = _selectedModels;
 		}
 	}
@@ -57,11 +63,7 @@
 					<Selector
 						id={`${selectedModelIdx}`}
 						placeholder={$i18n.t('Select a model')}
-						items={$models.map((model) => ({
-							value: model.id,
-							label: model.name,
-							model: model
-						}))}
+						items={modelItems}
 						{pinModelHandler}
 						bind:value={selectedModel}
 					/>

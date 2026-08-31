@@ -160,7 +160,7 @@ FROM runtime-base AS wanglab
 
 USER root
 ARG BUILD_HASH=dev-build
-ARG BUILD_VERSION=0.6.0-rc.15
+ARG BUILD_VERSION=0.6.0-rc.16
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \

@@ -47,14 +47,20 @@ export function PresetMenu({
   options, selectedId, label, t, buttonClassName, chevronClassName,
   disabled, open, onOpenChange, onSelect,
 }: PresetMenuProps) {
-  const selectedMode = wanghPresetMode(selectedId)
+  const selectedOption = options.find(option => option.id === selectedId)
+  const selectedMode = selectedOption?.trust === 'system'
+    ? wanghPresetMode(selectedOption.id)
+    : undefined
+  const selectedLabel = selectedOption?.trust === 'user'
+    ? `${label} · ${t('userTrust')}`
+    : label
   return (
     <Menu
       open={open}
       onClose={() => { onOpenChange(false) }}
       items={options.map((option) => {
         const name = presetDisplayText(option, t).name
-        const mode = wanghPresetMode(option.id)
+        const mode = option.trust === 'system' ? wanghPresetMode(option.id) : undefined
         return {
           id: option.id,
           // All preset surfaces resolve copy the same way; the id is addressing,
@@ -81,12 +87,13 @@ export function PresetMenu({
           aria-haspopup="menu"
           aria-expanded={open}
           disabled={disabled}
+          data-mode={selectedMode}
           onClick={() => { onOpenChange(!open) }}
         >
           {selectedMode !== undefined && (
             <span className={css.mark} data-mode={selectedMode} aria-hidden="true" />
           )}
-          {label}
+          {selectedLabel}
           <IconChevronDownOutline14 className={chevronClassName} />
         </button>
       )}

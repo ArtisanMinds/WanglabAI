@@ -114,6 +114,49 @@ describe('ModelSelect reasoning effort', () => {
       .toEqual(['Standard'])
   })
 
+  it('ignores a preferred effort that the selected model does not support', async () => {
+    const directory = createSnapshotStore(state({
+      groups: [{
+        id: 'provider',
+        name: 'Provider',
+        models: [
+          { id: 'current', name: 'Current' },
+          {
+            id: 'next',
+            name: 'Next',
+            preferredReasoningEffort: 'low',
+            reasoning: {
+              efforts: [{ id: 'high', name: 'High' }],
+              defaultEffort: 'high',
+            },
+          },
+        ],
+      }],
+      current: { provider: 'provider', model: 'current' },
+    }))
+    const select = vi.fn().mockResolvedValue(true)
+    render(<ModelSelect
+      locked={false}
+      available
+      directory={directory}
+      load={vi.fn()}
+      select={select}
+      t={t}
+    />)
+
+    fireEvent.click(screen.getByRole('button', { name: /选择模型|当前/ }))
+    fireEvent.click(screen.getByRole('menuitem', { name: /模型/ }))
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Next' }))
+
+    await waitFor(() => {
+      expect(select).toHaveBeenCalledWith({
+        provider: 'provider',
+        model: 'next',
+        reasoningEffort: 'high',
+      })
+    })
+  })
+
   it('prompts for a selection when the current model is no longer advertised', () => {
     const directory = createSnapshotStore(state({
       current: { provider: 'deepseek-official', model: 'removed-model' },
@@ -200,6 +243,98 @@ describe('ModelSelect reasoning effort', () => {
       .queryByLabelText('支持图像输入')).toBeNull()
     expect(within(screen.getByRole('menuitemradio', { name: 'Unknown' }))
       .queryByLabelText('支持图像输入')).toBeNull()
+  })
+
+  it('keeps warm choices selectable without a loading row during refresh', async () => {
+    const directory = createSnapshotStore(state({
+      status: 'loading',
+      groups: [{
+        id: 'deepseek-official',
+        name: 'DeepSeek',
+        models: [
+          { id: 'deepseek-v4-flash', name: 'DeepSeek-V4-Flash', reasoning },
+          { id: 'deepseek-v4-pro', name: 'DeepSeek-V4-Pro' },
+        ],
+      }],
+    }))
+    const select = vi.fn().mockResolvedValue(true)
+    render(<ModelSelect
+      locked={false}
+      available
+      directory={directory}
+      load={vi.fn()}
+      select={select}
+      t={t}
+    />)
+
+    fireEvent.click(screen.getByRole('button', { name: /选择模型|当前/ }))
+    fireEvent.click(screen.getByRole('menuitem', { name: /模型/ }))
+    expect(screen.queryByText('加载中…')).toBeNull()
+    const choice = screen.getByRole('menuitemradio', { name: 'DeepSeek-V4-Pro' })
+    expect(choice).toHaveProperty('disabled', false)
+    fireEvent.click(choice)
+    await waitFor(() => {
+      expect(select).toHaveBeenCalledWith({
+        provider: 'deepseek-official',
+        model: 'deepseek-v4-pro',
+      })
+    })
+  })
+
+  it('shows loading when no model choices are available', () => {
+    const directory = createSnapshotStore(state({
+      current: null,
+      groups: [],
+      status: 'loading',
+    }))
+    render(<ModelSelect
+      locked={false}
+      available
+      directory={directory}
+      load={vi.fn()}
+      select={vi.fn().mockResolvedValue(true)}
+      t={t}
+    />)
+
+    fireEvent.click(screen.getByRole('button', { name: /选择模型/ }))
+    fireEvent.click(screen.getByRole('menuitem', { name: /模型/ }))
+    expect(screen.getByText(/刷新模型列表/)).toBeTruthy()
+  })
+
+  it('uses group icons for headings and eagerly loads only the selected trigger icon', () => {
+    const groupIcon = 'data:image/png;base64,Z3JvdXA='
+    const modelIcon = 'data:image/png;base64,bW9kZWw='
+    const directory = createSnapshotStore<ModelDirectoryState>(state({
+      groups: [{
+        id: 'xai',
+        name: 'Grok',
+        iconUrl: groupIcon,
+        models: [{ id: 'grok-4.2', name: 'Grok 4.2', iconUrl: modelIcon }],
+      }],
+      current: { provider: 'xai', model: 'grok-4.2' },
+    }))
+    render(<ModelSelect
+      locked={false}
+      available
+      directory={directory}
+      load={vi.fn()}
+      select={vi.fn().mockResolvedValue(true)}
+      t={t}
+    />)
+
+    const trigger = screen.getByRole('button', { name: '选择模型，当前 Grok 4.2' })
+    const triggerImage = trigger.querySelector('img')
+    expect(triggerImage?.getAttribute('src')).toBe(modelIcon)
+    expect(triggerImage?.getAttribute('loading')).toBe('eager')
+
+    fireEvent.click(trigger)
+    fireEvent.click(screen.getByRole('menuitem', { name: /模型/ }))
+    const heading = screen.getByText('Grok', { exact: true }).closest('[role="group"]')
+    const row = screen.getByRole('menuitemradio', { name: 'Grok 4.2' })
+    expect(heading?.querySelector('img')?.getAttribute('src')).toBe(groupIcon)
+    expect(heading?.querySelector('img')?.getAttribute('loading')).toBe('lazy')
+    expect(row.querySelector('img')?.getAttribute('src')).toBe(modelIcon)
+    expect(row.querySelector('img')?.getAttribute('loading')).toBe('lazy')
   })
 
   it('does not render a fallback letter behind a transparent catalog icon', () => {

@@ -328,6 +328,24 @@ export function apply(ctx: Context): void {
     publishWorkspaceBinding(host, next)
     return next
   }
+  const uploadWorkspaceFile = host?.__DSH_EMBEDDED__ === true
+    ? async (directory: string, file: File): Promise<void> => {
+        const body = new FormData()
+        body.append('file', file)
+        const query = new URLSearchParams({ directory })
+        const response = await fetch(`${hostBasePath(host)}/_wangh/workspace/upload?${query}`, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { Accept: 'application/json' },
+          body,
+        })
+        if (!response.ok) throw await responseError(response, 'Workspace upload failed')
+        const result = await response.json() as { path?: unknown }
+        if (typeof result.path !== 'string' || result.path === '') {
+          throw new Error('Invalid workspace upload response')
+        }
+      }
+    : undefined
   const loadBilling = async (signal: AbortSignal): Promise<BillingSummary> => {
     const response = await fetch(`${hostBasePath(host)}/_wangh/billing`, {
       credentials: 'same-origin',
@@ -524,9 +542,9 @@ export function apply(ctx: Context): void {
     }, ProjectWorkspacePicker)
   }
 
-  // Installed Skills are an explicit per-session capability choice. The
-  // Host owns validation, durability, and execution enforcement; this entry
-  // only projects that catalog while the session is still blank.
+  // Installed Skills are the user-selectable layer above Chat/Work's native
+  // tools. The Host applies each mode's defaults and owns validation,
+  // durability, and execution enforcement.
   slots.register({
     name: 'conversation.input.left',
     id: 'skills',
@@ -542,16 +560,6 @@ export function apply(ctx: Context): void {
         const { result } = await api.skills.select({ sessionId, skills: selected })
         if (!result.ok) throw new Error(`skill.select failed: ${result.error.code}: ${result.error.message}`)
         return result.value.skills
-      },
-      listTools: async (signal: AbortSignal) => {
-        const { result } = await api.tools.list({ sessionId }, signal)
-        if (!result.ok) throw new Error(`tool.list failed: ${result.error.code}: ${result.error.message}`)
-        return result.value.tools
-      },
-      selectTools: async (selected: readonly string[]) => {
-        const { result } = await api.tools.select({ sessionId, tools: selected })
-        if (!result.ok) throw new Error(`tool.select failed: ${result.error.code}: ${result.error.message}`)
-        return result.value.tools
       },
     }),
   }, SkillControl)
@@ -769,6 +777,7 @@ export function apply(ctx: Context): void {
     inject: (): DetailsInjected => ({
       closeDetails: () => { layout.closeDetails() },
       workspaces,
+      ...(uploadWorkspaceFile === undefined ? {} : { uploadFile: uploadWorkspaceFile }),
       hooks: { workspaceBinding: workspaceBindingStore },
     }),
   }, DetailsPanel)

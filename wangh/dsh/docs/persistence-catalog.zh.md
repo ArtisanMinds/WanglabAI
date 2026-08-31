@@ -608,6 +608,17 @@ export type SessionEvent<T extends SessionEventType = SessionEventType> = {
 
 ### `session/*`
 
+<a id="sessionchat-tags-llm-request--log-only"></a>
+
+#### `session/chat-tags-llm-request` — log-only
+
+```ts persistence-catalog
+/** Log-only pre-dispatch record for OpenWebUI chat-tag generation. */
+'session/chat-tags-llm-request': SessionChatTagsLlmRequestEventData
+```
+
+来源：[`packages/host/apiproxy/src/api-proxy.ts:155`](../packages/host/apiproxy/src/api-proxy.ts)
+
 <a id="sessionend-seed--log-only"></a>
 
 #### `session/end-seed` — log-only
@@ -680,7 +691,7 @@ export type SessionEvent<T extends SessionEventType = SessionEventType> = {
 'skill/selection': SessionSkillSelectionEventData
 ```
 
-来源：[`packages/host/apiproxy/src/api-proxy.ts:129`](../packages/host/apiproxy/src/api-proxy.ts)
+来源：[`packages/host/apiproxy/src/api-proxy.ts:151`](../packages/host/apiproxy/src/api-proxy.ts)
 
 ### `step/*`
 
@@ -892,6 +903,17 @@ export type SessionEvent<T extends SessionEventType = SessionEventType> = {
 ```
 
 来源：[`packages/core/session/src/types.ts:295`](../packages/core/session/src/types.ts)
+
+<a id="toolselection--log-only"></a>
+
+#### `tool/selection` — log-only
+
+```ts persistence-catalog
+/** Log-only native-tool selection restored whenever the session resumes. */
+'tool/selection': SessionToolSelectionEventData
+```
+
+来源：[`packages/host/apiproxy/src/api-proxy.ts:153`](../packages/host/apiproxy/src/api-proxy.ts)
 
 ### `tool-workflow/*`
 

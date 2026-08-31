@@ -1,5 +1,5 @@
 - menu:
-  - menuitem "Work Full work The complete WangH Agent workspace for coding, files, Shell, search, planning, and workflows.":
-    - text: Work Full work The complete WangH Agent workspace for coding, files, Shell, search, planning, and workflows.
+  - menuitem "Work Full work Core tools, planning, goals, background jobs, delegation, todo, workflows, and all installed Skills.":
+    - text: Work Full work Core tools, planning, goals, background jobs, delegation, todo, workflows, and all installed Skills.
     - img
-  - menuitem "Chat Direct work Direct work with search, Web fetch, files, code execution, Shell, and optional Skills, without planning, delegation, or workflows."
+  - menuitem "Chat Direct work Persistent Shell, files, code, Web search and fetch; extra Skills start disabled."

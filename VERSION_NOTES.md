@@ -1,5 +1,43 @@
 # 更新日志
 
+## [0.6.0-rc.16] - 2026.08.31
+
+RC.16 把无工作区对话、项目工作区、Files 与 Terminal 收敛到同一条会话路径，并补齐
+浏览器文件上传；同时修正管理员模型目录与 DSH 原生能力目录之间的重复路由选择，
+避免把不受支持的 reasoning effort 发送给实际模型。嵌入式 Harness 继续常驻，新对话、
+对话切换和模型切换不再因相同 iframe URL 重复加载前端。
+
+### Changed
+
+- 管理员配置的 WangH route 优先于 DSH 内置的同名模型目录；reasoning effort 只从
+  精确模型声明的档位中选择，不再按模型名推断、改写或补充不支持的默认值
+- 模型目录缓存保留当前模型的名称、分组、简介与自身头像；当前模型头像优先加载，
+  后台目录刷新时不再用默认标识覆盖已经显示的模型元数据
+- 未选择工作区的草稿和正式对话使用稳定的 `.wangh/chats/<opaque-id>` 私有目录；选择
+  项目后仍使用 `.projects/<project-id>`，DSH cwd、Files 与 Terminal 始终指向同一根目录
+- Files 折叠层新增多文件上传入口，上传复用现有 Terminal multipart 网关并携带当前
+  DSH Session；文件进入当前打开目录后立即刷新。对话私有目录不计项目配额，项目目录
+  继续沿用既有配额账本
+- Chat 固定提供持久 Shell、Files、代码、Web 搜索与抓取，额外 Skill 默认关闭；Work
+  增加计划、目标、后台任务、委派、待办与工作流，并默认启用全部已安装 Skill；切换
+  Chat、Work 或 Custom 后重新读取当前会话的 Skill 状态
+- 新对话与模型选择热路径复用稳定目录数组、集合查找和单一 Fuse 索引；搜索输入不再
+  重算完整模型签名，键盘滚动限定在当前弹层，模型/元数据刷新不再重建 Harness iframe
+- 费用在独立的不截断行显示本轮与整段对话累计金额，运行时间、TTFT 与吞吐量在回复
+  完成后保持可见；金额仍只读取 New API 返回的权威结算数据
+- MCP 搜索等待边界调整为 55 秒，避免客户端 25 秒先于正常上游搜索流程终止
+
+### Verification
+
+- 后端完整单元测试 `430 passed`；DSH Web 完整回归 `262 passed, 15 skipped`
+  （`79` 个测试文件通过，`1` 个跳过）
+- DSH workspace、Skill、模型与费用组件定向回归 `69 passed`；OpenWebUI 模型目录
+  定向回归 `1 passed`；宿主 steering E2E `6 passed`
+- OpenWebUI production build 与 DSH 完整 build 通过；文档翻译配对 `988/988`，
+  `git diff --check` 通过
+- 原地更新既有 `wanglabai-rc13` 测试栈与 `127.0.0.1:9900`，不创建或替换数据库、
+  Redis、工作区和状态卷，不操作生产 `3001` 或 New API 数据
+
 ## [0.6.0-rc.15] - 2026.08.28
 
 RC.15 收敛新对话、模型切换和嵌入式 DSH 的生命周期：`/` 与 `/c/:id` 共享一个常驻

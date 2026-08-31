@@ -6,7 +6,7 @@ import css from './WorkspaceExplorer.module.css'
 
 type WorkspaceExplorerProps = Pick<
   WorkspaceExplorerSlotProps,
-  'sessionId' | 'useSessions' | 'useStore' | 'actions' | 'workspaces' | 't'
+  'sessionId' | 'useSessions' | 'useStore' | 'actions' | 'workspaces' | 'uploadFile' | 't'
 >
 
 /**
@@ -20,6 +20,7 @@ export function WorkspaceExplorer({
   useStore,
   actions,
   workspaces,
+  uploadFile,
   t,
 }: WorkspaceExplorerProps) {
   const cwd = useSessions(s => s.byId[sessionId]?.cwd)
@@ -48,6 +49,7 @@ export function WorkspaceExplorer({
         {...(storedDirectory === null ? {} : { initialDirectory: storedDirectory })}
         {...(selectedPath === undefined ? {} : { path: selectedPath })}
         workspaces={workspaces}
+        {...(uploadFile === undefined ? {} : { uploadFile })}
         onOpenFile={(path) => { setSelection({ sessionId, cwd, path }) }}
         onDirectoryChange={(path) => { actions.setWorkspaceDirectory(path) }}
         layout="workspace"

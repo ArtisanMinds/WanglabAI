@@ -507,6 +507,18 @@
   cursor: default;
 }
 
+.hiddenInput {
+  display: none;
+}
+
+.uploadError {
+  margin: 0 6px;
+  color: var(--dsw-alias-state-error-primary);
+  font-size: 11px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+}
+
 .newFolder {
   display: flex;
   min-width: 0;

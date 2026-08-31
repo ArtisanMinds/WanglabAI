@@ -874,9 +874,7 @@ def prepare_agent_run(
         # No WangH default exists.  An omitted preset is deliberate: DSH's
         # native roster/session.create chooses its own default.
         agent_preset=requested_agent_preset,
-        agent_mode=(
-            str(metadata.get("agent_mode") or "").strip() or None
-        ),
+        agent_mode=(str(metadata.get("agent_mode") or "").strip() or None),
     )
     persisted_agent_preset = str(
         (agent_session.context_state or {}).get("agent_preset") or ""
@@ -942,6 +940,7 @@ def prepare_agent_run(
             "cwd": conversation_workspace_path(
                 metadata.get("project_id"),
                 user_id,
+                resolved_chat_id,
             ),
             "limits": workspace_limits(),
             "agent_preset": agent_preset,

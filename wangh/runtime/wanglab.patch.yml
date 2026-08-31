@@ -76,7 +76,7 @@
     - id: wanglab-web-search-mcp
       name: '/opt/wangh/wanglab-search-provider.mjs'
       config:
-        timeoutMs: 25000
+        timeoutMs: 55000
 
 - id: web-runtime
   config:
