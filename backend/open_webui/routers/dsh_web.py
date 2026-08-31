@@ -2587,14 +2587,12 @@ async def _apply_agent_mode_capabilities(
             ),
         )
 
-    base = mode["base"]
+    # Native preset selection already applies built-in Skill/tool defaults.
+    # WangH only overlays saved selections for user-defined modes.
     if mode_id in DSH_WIRE_AGENT_PRESETS:
-        # Native DSH owns Chat/Work Skill defaults. A fresh session also starts
-        # with its preset's full tool roster; a blank preset switch only needs
-        # to clear a prior custom tool restriction.
-        if not fresh:
-            await select_all("tools")
         return
+
+    base = mode["base"]
 
     for domain in ("skills", "tools"):
         selected = mode.get(domain)

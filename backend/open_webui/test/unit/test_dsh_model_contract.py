@@ -1758,33 +1758,9 @@ def test_fresh_work_uses_the_native_standard_catalog_without_extra_rpcs(monkeypa
     )
 
 
-@pytest.mark.parametrize(
-    ("mode_id", "expected"),
-    [
-        (
-            "minimal",
-            [
-                ("tool.list", {"sessionId": "dsh-a"}),
-                (
-                    "tool.select",
-                    {"sessionId": "dsh-a", "tools": ["bash", "web_search"]},
-                ),
-            ],
-        ),
-        (
-            "standard",
-            [
-                ("tool.list", {"sessionId": "dsh-a"}),
-                (
-                    "tool.select",
-                    {"sessionId": "dsh-a", "tools": ["bash", "web_search"]},
-                ),
-            ],
-        ),
-    ],
-)
-def test_builtin_mode_switch_replaces_custom_capability_restrictions(
-    monkeypatch, mode_id, expected
+@pytest.mark.parametrize("mode_id", ["minimal", "standard"])
+def test_builtin_mode_switch_leaves_capability_defaults_to_native_dsh(
+    monkeypatch, mode_id
 ):
     calls = []
 
@@ -1803,7 +1779,7 @@ def test_builtin_mode_switch_replaces_custom_capability_restrictions(
         )
     )
 
-    assert [(method, payload) for method, payload, _rpc_id in calls] == expected
+    assert calls == []
 
 
 @pytest.mark.parametrize(
