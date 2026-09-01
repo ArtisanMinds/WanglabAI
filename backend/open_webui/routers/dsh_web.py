@@ -41,6 +41,7 @@ from open_webui.env import (
 )
 from open_webui.models.agents import ACTIVE_RUN_STATUSES, AgentRunConflict, Agents
 from open_webui.models.chats import ChatForm, Chats
+from open_webui.models.folders import FolderForm, Folders
 from open_webui.models.models import Models
 from open_webui.models.projects import ProjectForm, ProjectsTable
 from open_webui.models.users import Users
@@ -429,6 +430,11 @@ def _workspace_binding_payload(user, context: DshChatContext) -> dict[str, objec
         ),
         None,
     )
+    chat_folder_id = _chat_value(context.chat, "folder_id")
+    if chat_folder_id is None and current_id is not None:
+        project_folder = _find_project_folder(str(user.id), current_id)
+        if project_folder is not None:
+            chat_folder_id = _chat_value(project_folder, "id")
     locked = bool(Agents.list_runs(str(user.id), chat_id=context.chat_id, limit=1))
     chat_id = str(context.chat_id)
     return {
@@ -441,6 +447,7 @@ def _workspace_binding_payload(user, context: DshChatContext) -> dict[str, objec
         "locked": locked,
         "chatId": chat_id,
         "sessionId": context.harness_session_id,
+        "folderId": chat_folder_id,
         "chatPath": (
             "/" if _is_dsh_draft_id(chat_id) else f"/c/{quote(chat_id, safe='')}"
         ),
@@ -740,6 +747,111 @@ def _session_value(session: object, key: str, default=None):
     return getattr(session, key, default)
 
 
+_WANGH_PROJECT_FOLDER_KEY = "wanglab_project_id"
+
+
+def _project_folder_marker(folder: object) -> str | None:
+    meta = _chat_value(folder, "meta", {})
+    if not isinstance(meta, dict):
+        return None
+    value = meta.get(_WANGH_PROJECT_FOLDER_KEY)
+    if value in (None, ""):
+        return None
+    return str(value).strip() or None
+
+
+def _find_project_folder(user_id: str, project_id: object) -> object | None:
+    if project_id in (None, ""):
+        return None
+    folders = Folders.get_folders_by_user_id(str(user_id)) or []
+    expected = str(project_id)
+    return next(
+        (folder for folder in folders if _project_folder_marker(folder) == expected),
+        None,
+    )
+
+
+def _ensure_project_folder(
+    user_id: str,
+    project_id: object,
+    project_name: object,
+) -> object | None:
+    """Return the native sidebar folder owned by one WangH project.
+
+    Folders created by users are never adopted: WangH marks only its own rows
+    with ``meta.wanglab_project_id``.  A name collision receives a short
+    workspace suffix so the native folder uniqueness rule remains intact.
+    """
+
+    name = str(project_name or "").strip()
+    if not name or project_id in (None, ""):
+        return None
+    folders = Folders.get_folders_by_user_id(str(user_id)) or []
+    expected = str(project_id)
+    existing = next(
+        (folder for folder in folders if _project_folder_marker(folder) == expected),
+        None,
+    )
+    if existing is not None:
+        return existing
+    names = {
+        str(_chat_value(folder, "name", "")).strip().casefold() for folder in folders
+    }
+    candidate = name
+    if candidate.casefold() in names:
+        candidate = f"{name} (workspace)"
+        suffix = 2
+        while candidate.casefold() in names:
+            candidate = f"{name} (workspace {suffix})"
+            suffix += 1
+    created = Folders.insert_new_folder(
+        str(user_id),
+        FolderForm(
+            name=candidate,
+            meta={_WANGH_PROJECT_FOLDER_KEY: int(project_id)},
+        ),
+    )
+    if created is None:
+        raise RuntimeError(
+            f"Could not create the conversation folder for project {project_id}"
+        )
+    return created
+
+
+def _sync_project_chat_folder(
+    user_id: str,
+    chat_id: str,
+    previous_project_id: object,
+    project_id: object,
+    project_name: object,
+) -> str | None:
+    """Keep a DSH chat in the native folder owned by its current project."""
+
+    chat = Chats.get_chat_by_id_and_user_id(chat_id, str(user_id))
+    if chat is None:
+        return None
+    current_folder_id = _chat_value(chat, "folder_id")
+    old_folder = _find_project_folder(user_id, previous_project_id)
+    new_folder = _ensure_project_folder(user_id, project_id, project_name)
+    if project_id in (None, ""):
+        target_folder_id = (
+            None
+            if old_folder is not None
+            and current_folder_id == _chat_value(old_folder, "id")
+            else current_folder_id
+        )
+    elif new_folder is not None:
+        target_folder_id = _chat_value(new_folder, "id")
+    else:
+        target_folder_id = current_folder_id
+    if target_folder_id == current_folder_id:
+        return current_folder_id
+    updated = Chats.update_chat_folder_id_by_id_and_user_id(
+        chat_id, str(user_id), target_folder_id
+    )
+    return _chat_value(updated, "folder_id", target_folder_id)
+
+
 def _ephemeral_draft_context(
     user,
     chat_id: str,
@@ -761,11 +873,29 @@ def _ephemeral_draft_context(
             )
         model = authorized[model_id]
         if state is None:
+            raw_project_id = str(query.get("projectId") or "").strip()
+            project_id = None
+            if raw_project_id:
+                try:
+                    project_id = int(raw_project_id)
+                except ValueError as error:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="WanglabAI workspace is invalid",
+                    ) from error
+                if (
+                    project_id <= 0
+                    or Projects.get_project_by_id(project_id, str(user.id)) is None
+                ):
+                    raise HTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail="WanglabAI project not found",
+                    )
             agent_mode, mode = _default_agent_mode(user)
             state = {
                 "model_id": model_id,
                 "protocol": protocol_for_model(model),
-                "project_id": None,
+                "project_id": project_id,
                 "harness_session_id": chat_id,
                 "agent_mode": agent_mode,
                 "agent_preset": mode["base"],
@@ -873,6 +1003,10 @@ def _resolve_chat_context(
     """Resolve an owned chat or a non-persistent browser draft."""
 
     _cleanup_expired_dsh_drafts()
+    if _is_dsh_draft_id(chat_id) and (str(user.id), chat_id) in _draft_contexts:
+        ephemeral = _ephemeral_draft_context(user, chat_id, request)
+        if ephemeral is not None:
+            return ephemeral
     chat = Chats.get_chat_by_id(chat_id)
     draft = False
     if chat is None and _is_dsh_draft_id(chat_id):
@@ -1002,6 +1136,18 @@ async def _materialize_dsh_draft(
         existing = Chats.get_chat_by_id(context.chat_id)
         if existing is None:
             project_id = _session_value(context.session, "project_id")
+            project = (
+                Projects.get_project_by_id(project_id, str(user.id))
+                if project_id is not None
+                else None
+            )
+            if project_id is not None and project is None:
+                raise RuntimeError("WanglabAI project not found")
+            project_folder = _ensure_project_folder(
+                str(user.id),
+                project_id,
+                _chat_value(project, "name"),
+            )
             payload = {
                 "title": "New Chat",
                 "models": [model_id],
@@ -1017,7 +1163,11 @@ async def _materialize_dsh_draft(
             try:
                 inserted = Chats.insert_new_chat(
                     str(user.id),
-                    ChatForm(chat=payload, project_id=project_id),
+                    ChatForm(
+                        chat=payload,
+                        folder_id=_chat_value(project_folder, "id"),
+                        project_id=project_id,
+                    ),
                     chat_id=context.chat_id,
                 )
                 created_here = inserted is not None and existing is None
@@ -1699,21 +1849,8 @@ async def _resolve_scoped_surface_context(
     user,
     chat_id: str,
 ) -> DshChatContext:
-    """Resolve an existing surface without coupling it to model discovery.
+    """Resolve a surface once; only a new draft consumes request model data."""
 
-    Workspace and Terminal operate on the session's already-bound directory.
-    Only a brand-new draft without an AgentSession needs the administrator
-    model directory once so its initial route can be selected.
-    """
-
-    try:
-        return _resolve_chat_context(user, chat_id)
-    except HTTPException as error:
-        if error.status_code not in {
-            status.HTTP_404_NOT_FOUND,
-            status.HTTP_409_CONFLICT,
-        }:
-            raise
     return _resolve_chat_context(user, chat_id, request)
 
 
@@ -2078,8 +2215,15 @@ def _normalize_session_model_selection(
     envelope: dict,
     request: Request,
     user,
+    context: Optional[DshChatContext] = None,
 ) -> tuple[dict, tuple[str, dict] | None]:
-    """Translate a model-page alias to a DSH native id without touching effort."""
+    """Translate a model alias and prevent effort from crossing model routes.
+
+    The model picker can submit a stale effort while its directory refreshes.
+    Keep an explicit effort for the current model, but on a route switch use
+    only that target model's remembered value. An absent target value is
+    intentionally omitted so the native DSH adapter chooses its own default.
+    """
 
     payload = envelope["payload"]
     authorized = _authorized_model_catalog(request, user)
@@ -2095,6 +2239,16 @@ def _normalize_session_model_selection(
     normalized_payload = dict(payload)
     normalized_payload["provider"] = managed_dsh_provider_name(model_id)
     normalized_payload["model"] = model_id
+    if context is not None:
+        current_model_id = str(
+            _session_value(context.session, "model_id") or ""
+        ).strip() or _chat_model_id(context.chat)
+        if model_id != current_model_id:
+            preferred_effort = _preferred_reasoning_effort(user, model_id)
+            if preferred_effort:
+                normalized_payload["reasoningEffort"] = preferred_effort
+            else:
+                normalized_payload.pop("reasoningEffort", None)
     return {**envelope, "payload": normalized_payload}, match
 
 
@@ -2563,43 +2717,17 @@ async def _apply_agent_mode_capabilities(
             rpc_id=f"wangh-mode:{mode_id}:{domain}:select:{uuid.uuid4().hex}",
         )
 
-    async def select_all(domain: str) -> None:
-        singular = domain[:-1]
-        catalog = await _target_rpc(
-            target,
-            f"{singular}.list",
-            {"sessionId": session_id},
-            rpc_id=f"wangh-mode:{mode_id}:{domain}:list:{uuid.uuid4().hex}",
-        )
-        entries = catalog.get(domain)
-        await select(
-            domain,
-            (
-                [
-                    str(entry.get("name"))
-                    for entry in entries
-                    if isinstance(entry, dict) and str(entry.get("name") or "").strip()
-                ]
-                if isinstance(entries, list)
-                else []
-            ),
-        )
-
     # Native preset selection already applies built-in Skill/tool defaults.
-    # WangH only overlays saved selections for user-defined modes.
+    # WangH only overlays lists explicitly saved for user-defined modes. An
+    # omitted domain inherits the selected base preset and stays on DSH's
+    # lazy skill catalog path.
     if mode_id in DSH_WIRE_AGENT_PRESETS:
         return
-
-    base = mode["base"]
 
     for domain in ("skills", "tools"):
         selected = mode.get(domain)
         if isinstance(selected, list):
             await select(domain, selected)
-        elif domain == "skills" and base == "minimal":
-            await select(domain, [])
-        else:
-            await select_all(domain)
 
 
 def _rewrite_public_agent_preset_fields(
@@ -2907,11 +3035,12 @@ def _preferred_reasoning_effort(user, model_id: str) -> str | None:
 
     DSH owns the model capability catalog, validation, and adapter default.  A
     missing WangH preference therefore stays missing instead of causing a
-    catalog fetch or a guessed/random effort.
+    catalog fetch or a guessed/random effort. The verified request user already
+    carries the persisted settings; avoid a second database read on every
+    model switch and new-session initialization.
     """
 
-    latest_user = Users.get_user_by_id(str(getattr(user, "id", ""))) or user
-    preferred = _reasoning_effort_preferences(latest_user).get(model_id)
+    preferred = _reasoning_effort_preferences(user).get(model_id)
     return (
         preferred.strip() if isinstance(preferred, str) and preferred.strip() else None
     )
@@ -2939,28 +3068,12 @@ async def _select_initial_context_model(
     effort = preferred_effort
     if effort:
         selection_payload["reasoningEffort"] = effort
-    try:
-        value = await _target_rpc(
-            target,
-            "session.selectModel",
-            selection_payload,
-            rpc_id=f"wangh-initial-model:{context.chat_id}:{uuid.uuid4().hex}",
-        )
-    except RuntimeError:
-        if not effort:
-            raise
-        # A stale preference (for example after an administrator changes the
-        # adapter catalog) must not make a new conversation unusable. Retry
-        # once with provider behavior and clear only this user's stale value.
-        _remember_reasoning_effort(user, model_id, None)
-        preferred_effort = None
-        selection_payload.pop("reasoningEffort", None)
-        value = await _target_rpc(
-            target,
-            "session.selectModel",
-            selection_payload,
-            rpc_id=f"wangh-initial-model-retry:{context.chat_id}:{uuid.uuid4().hex}",
-        )
+    value = await _target_rpc(
+        target,
+        "session.selectModel",
+        selection_payload,
+        rpc_id=f"wangh-initial-model:{context.chat_id}:{uuid.uuid4().hex}",
+    )
     selected = value.get("selected")
     if not isinstance(selected, dict):
         raise RuntimeError("DSH session.selectModel returned no selected model")
@@ -5264,7 +5377,7 @@ async def _proxy_http(
                 target = await _ensure_model_catalog(request, user, context)
             if normalized_path == "api/session.selectModel":
                 envelope, selection = _normalize_session_model_selection(
-                    envelope, request, user
+                    envelope, request, user, context
                 )
                 if selection is None:
                     payload = envelope.get("payload") or {}
@@ -5846,6 +5959,7 @@ async def bind_dsh_chat_workspace(
         # A second tab may have completed the same request while this one was
         # waiting. Re-resolve under the lock before allocating another session.
         context = _resolve_chat_context(user, chat_id)
+        project = None
         created_project_id: int | None = None
         if create_form is not None:
             try:
@@ -5868,8 +5982,28 @@ async def bind_dsh_chat_workspace(
                 )
 
         current_id = _session_value(context.session, "project_id")
+        ephemeral = not _session_value(context.session, "id")
+
+        if project is None and project_id is not None:
+            project = Projects.get_project_by_id(project_id, str(user.id))
+        if project_id is not None and project is None:
+            discard_created_project()
+            raise HTTPException(status_code=404, detail="WanglabAI project not found")
+        project_name = _chat_value(project, "name")
+
         if current_id == project_id:
-            return {**_workspace_binding_payload(user, context), "reload": False}
+            if ephemeral or _is_dsh_draft_id(context.chat_id):
+                _ensure_project_folder(str(user.id), project_id, project_name)
+            else:
+                _sync_project_chat_folder(
+                    str(user.id),
+                    context.chat_id,
+                    current_id,
+                    project_id,
+                    project_name,
+                )
+            rebound = _resolve_chat_context(user, chat_id, request)
+            return {**_workspace_binding_payload(user, rebound), "reload": False}
 
         previous_session_id = context.harness_session_id
         next_session_id = _workspace_harness_session_id(
@@ -5923,7 +6057,6 @@ async def bind_dsh_chat_workspace(
                 detail="WanglabAI could not prepare the selected workspace",
             ) from error
 
-        ephemeral = not _session_value(context.session, "id")
         try:
             if ephemeral:
                 rebound_session = _update_ephemeral_draft(
@@ -6036,6 +6169,17 @@ async def bind_dsh_chat_workspace(
                 status_code=503,
                 detail="WanglabAI could not finish switching workspaces",
             ) from error
+
+        if ephemeral or _is_dsh_draft_id(context.chat_id):
+            _ensure_project_folder(str(user.id), project_id, project_name)
+        else:
+            _sync_project_chat_folder(
+                str(user.id),
+                context.chat_id,
+                current_id,
+                project_id,
+                project_name,
+            )
 
         rebound = _resolve_chat_context(user, chat_id, request)
         return {**_workspace_binding_payload(user, rebound), "reload": False}

@@ -3,6 +3,7 @@ import { credentialRef } from '@deepseek-ai/dsh-credentials'
 import { KNOWN_SESSION_EVENT_TYPES } from '@deepseek-ai/dsh-session'
 import {
   HostedSearchProvider,
+  wanglabSearchCredentialRef,
   mapHostedAnthropicResponse,
   mapHostedGeminiResponse,
   mapHostedResponsesResponse,
@@ -107,6 +108,14 @@ describe('hosted protocol response mapping', () => {
 })
 
 describe('HostedSearchProvider request routing', () => {
+  it('uses the deterministic per-run credential reference shared with WangH', () => {
+    // Keep this assertion independent of a hand-copied digest while still
+    // proving the public helper emits a valid scoped reference.
+    expect(wanglabSearchCredentialRef('run-1')).toMatch(/^WANGLAB_SEARCH_[0-9A-F]{24}$/u)
+    expect(wanglabSearchCredentialRef('run-1')).toBe(wanglabSearchCredentialRef('run-1'))
+    expect(wanglabSearchCredentialRef('run-1')).not.toBe(wanglabSearchCredentialRef('run-2'))
+  })
+
   it('keeps its diagnostic request event readable after a worker switch', () => {
     expect(KNOWN_SESSION_EVENT_TYPES.has('web/hosted-search-request')).toBe(true)
   })

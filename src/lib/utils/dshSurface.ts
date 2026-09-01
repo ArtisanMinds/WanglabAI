@@ -28,6 +28,8 @@ export interface DshPptxPreviewRequest {
 
 export interface DshWorkspaceBinding {
 	projectId: number | null;
+	/** Native OpenWebUI folder containing this conversation, when a project owns one. */
+	folderId?: string | null;
 	root: string;
 	locked: boolean;
 	chatId: string;
@@ -43,6 +45,7 @@ export interface DshChatRebindRequest {
 	basePath: string;
 	sessionId: string;
 	workspaceRoot: string;
+	modelId: string;
 	workspace: DshWorkspaceBinding;
 }
 
@@ -50,6 +53,13 @@ export interface DshChatRebindRequest {
 export function parseDshWorkspaceBinding(value: unknown): DshWorkspaceBinding | null {
 	if (typeof value !== 'object' || value === null) return null;
 	const binding = value as Partial<DshWorkspaceBinding>;
+	if (
+		binding.folderId !== undefined &&
+		binding.folderId !== null &&
+		(typeof binding.folderId !== 'string' || binding.folderId.trim() === '')
+	) {
+		return null;
+	}
 	if (
 		(binding.projectId !== null && !Number.isSafeInteger(binding.projectId)) ||
 		typeof binding.root !== 'string' ||
@@ -75,6 +85,7 @@ export function parseDshWorkspaceBinding(value: unknown): DshWorkspaceBinding | 
 	if (projects.length !== binding.projects.length) return null;
 	return {
 		projectId: binding.projectId,
+		...(binding.folderId === undefined ? {} : { folderId: binding.folderId }),
 		root: binding.root,
 		locked: binding.locked,
 		chatId: binding.chatId,
@@ -141,19 +152,26 @@ export function dshWorkspaceBindingMessage(
 	event: Pick<MessageEvent, 'origin' | 'source' | 'data'>,
 	expectedOrigin: string,
 	frameWindow: MessageEventSource | null
-): { sessionId: string; workspaceRoot: string } | null {
+): { sessionId: string; workspaceRoot: string; folderId?: string | null } | null {
 	if (!isDshFrameMessage(event, expectedOrigin, frameWindow, DSH_WORKSPACE_BOUND_MESSAGE)) {
 		return null;
 	}
-	const data = event.data as { sessionId?: unknown; workspaceRoot?: unknown };
+	const data = event.data as { sessionId?: unknown; workspaceRoot?: unknown; folderId?: unknown };
 	if (
 		typeof data.sessionId !== 'string' ||
 		!DSH_BRIDGE_ID.test(data.sessionId) ||
-		canonicalBridgePath(data.workspaceRoot) === null
+		canonicalBridgePath(data.workspaceRoot) === null ||
+		(data.folderId !== undefined &&
+			data.folderId !== null &&
+			(typeof data.folderId !== 'string' || data.folderId.trim() === ''))
 	) {
 		return null;
 	}
-	return { sessionId: data.sessionId, workspaceRoot: data.workspaceRoot as string };
+	return {
+		sessionId: data.sessionId,
+		workspaceRoot: data.workspaceRoot as string,
+		...(data.folderId === undefined ? {} : { folderId: data.folderId as string | null })
+	};
 }
 
 /** Parse the selected model published by the active embedded DSH document. */
@@ -264,6 +282,7 @@ export function resolveDshSurfaceLocation(
 		apiBaseUrl: string;
 		chatId: string;
 		modelId: string;
+		projectId?: number | null;
 		locale: string;
 	}>
 ): DshSurfaceLocation {
@@ -271,6 +290,10 @@ export function resolveDshSurfaceLocation(
 	if (current?.chatId === request.chatId && current.locale === locale) return current;
 	const query = `locale=${locale}${
 		request.modelId ? `&model=${encodeURIComponent(request.modelId)}` : ''
+	}${
+		request.projectId !== undefined && request.projectId !== null
+			? `&projectId=${encodeURIComponent(request.projectId)}`
+			: ''
 	}`;
 	return {
 		chatId: request.chatId,

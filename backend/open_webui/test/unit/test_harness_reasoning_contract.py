@@ -133,6 +133,52 @@ def test_deepseek_catalog_route_is_explicit_and_not_name_inferred():
     )
 
 
+def test_search_credential_ref_is_stable_and_distinct_from_model_ref():
+    first = harness_runtime.harness_search_credential_ref("run-a")
+    second = harness_runtime.harness_search_credential_ref("run-a")
+
+    assert first == second
+    assert first.startswith("WANGLAB_SEARCH_")
+    assert first != harness_runtime.harness_credential_ref(
+        "run-a", "managed-gpt", "openai-responses"
+    )
+
+
+@pytest.mark.asyncio
+async def test_relay_cleanup_unsets_model_and_search_credentials(monkeypatch):
+    calls = []
+
+    class Client:
+        async def rpc(self, method, payload, **kwargs):
+            calls.append((method, payload, kwargs))
+            return (
+                {"namespaces": [{"ns": "llm-pi-ai"}]}
+                if method == "settings.describe"
+                else {}
+            )
+
+    run = SimpleNamespace(
+        id="run-a",
+        model_id="managed-gpt",
+        protocol="openai-responses",
+    )
+    await harness_runtime._unset_harness_run_relay_resources(
+        Client(), rpc_scope="test", run=run
+    )
+
+    unset_refs = {
+        payload["ref"]
+        for method, payload, _kwargs in calls
+        if method == "credentials.unset"
+    }
+    assert unset_refs == {
+        harness_runtime.harness_credential_ref(
+            "run-a", "managed-gpt", "openai-responses"
+        ),
+        harness_runtime.harness_search_credential_ref("run-a"),
+    }
+
+
 def test_replay_identity_is_stable_per_session_model_and_native_route():
     values = {
         harness_runtime.harness_replay_identity(
@@ -344,6 +390,14 @@ async def test_native_provider_setup_uses_exact_user_effort_without_catalog_rpc(
     await executor._configure_provider("relay-token")
 
     assert "session.models" not in [method for method, _payload, _kwargs in calls]
+    credential_writes = [
+        payload for method, payload, _kwargs in calls if method == "credentials.set"
+    ]
+    assert {item["ref"] for item in credential_writes} == {
+        "WANGLAB_MODEL_TEST",
+        harness_runtime.harness_search_credential_ref("run-a"),
+    }
+    assert {item["value"] for item in credential_writes} == {"relay-token"}
     writes = [
         payload for method, payload, _kwargs in calls if method == "settings.mutate"
     ]

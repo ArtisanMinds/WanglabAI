@@ -273,6 +273,7 @@ export class SessionRuntime implements ISessions {
   private embeddedBootstrap: Promise<void> | undefined
   private injectedSessionId = dshInjectedSessionId()
   private injectedWorkspaceRoot = dshInjectedWorkspaceRoot()
+  private injectedSessionBlank: boolean | undefined
   private embeddedTargetGeneration = 0
 
   /**
@@ -384,15 +385,16 @@ export class SessionRuntime implements ISessions {
     this.manager.select(id)
   }
 
-  /**
-   * Retarget a WangH embed before its chat-scoped transport reconnects.
-   * The resident surface keeps its current session visible until the new
-   * transport baseline contains the replacement and opens it.
-   */
-  rebindEmbeddedTarget(sessionId: SessionId, workspaceRoot: string): void {
+  /** Retarget a resident WangH embed before its scoped transport reconnects. */
+  rebindEmbeddedTarget(
+    sessionId: SessionId,
+    workspaceRoot: string,
+    blank = false,
+  ): void {
     this.embeddedTargetGeneration += 1
     this.injectedSessionId = sessionId
     this.injectedWorkspaceRoot = workspaceRoot
+    this.injectedSessionBlank = blank
     this.embeddedBootstrap = undefined
   }
 
@@ -487,10 +489,11 @@ export class SessionRuntime implements ISessions {
     this.manager.handleHostEnvelope(envelope)
   }
 
-  /** Rebuild the Session baseline and every opened window after connection. */
-  handleConnected(): void {
+  /** Rebuild wire-derived state after a real transport connection. */
+  handleConnected(retarget = false): Promise<void> {
+    if (retarget) return this.ensureInjectedSession(false)
     this.manager.handleConnected()
-    void this.ensureInjectedSession()
+    return this.ensureInjectedSession()
   }
 
   /**
@@ -502,27 +505,38 @@ export class SessionRuntime implements ISessions {
    * idempotent at the WangH boundary and prevents WorkspaceRuntime from
    * silently minting an unrelated default session.
    */
-  private ensureInjectedSession(): Promise<void> {
+  private ensureInjectedSession(refreshBaseline = true): Promise<void> {
     const injectedSessionId = this.injectedSessionId
     if (injectedSessionId === undefined) return Promise.resolve()
     const active = this.embeddedBootstrap
     if (active !== undefined) return active
+    const injectedWorkspaceRoot = this.injectedWorkspaceRoot
+    const injectedSessionBlank = this.injectedSessionBlank
     const targetGeneration = this.embeddedTargetGeneration
     const operation = (async (): Promise<void> => {
-      await this.refresh()
+      if (refreshBaseline) await this.refresh()
       if (targetGeneration !== this.embeddedTargetGeneration) return
       // The manager notifier is microtask-batched; project immediately so a
       // just-completed baseline is visible before deciding whether to create.
       this.projectList()
       if (this.list.getSnapshot().byId[injectedSessionId] === undefined) {
         try {
-          await this.create({
+          const result = await this.manager.create({
             sessionId: injectedSessionId,
-            ...(this.injectedWorkspaceRoot === undefined
+            ...(injectedWorkspaceRoot === undefined
               ? {}
-              : { cwd: this.injectedWorkspaceRoot }),
+              : { cwd: injectedWorkspaceRoot }),
+            ...(injectedSessionBlank === undefined
+              ? {}
+              : { knownBlank: injectedSessionBlank }),
           })
-        } catch {
+          if (!result.ok) throw new SessionCreateError(result.error, injectedSessionId)
+          if (result.value.sessionId !== injectedSessionId) {
+            throw new Error(`embedded session.create returned ${String(result.value.sessionId)}`)
+          }
+          this.projectList()
+        } catch (error) {
+          if (!refreshBaseline) throw error
           // A concurrent WangH request may have created the same durable row.
           // Re-pull before treating the session as unavailable.
           await this.refresh()
@@ -533,7 +547,9 @@ export class SessionRuntime implements ISessions {
       if (targetGeneration !== this.embeddedTargetGeneration) return
       if (this.list.getSnapshot().byId[injectedSessionId] !== undefined
         && this.list.getSnapshot().current !== injectedSessionId) {
-        this.open(injectedSessionId)
+        // followCurrent opens only the target window; an empty draft skips
+        // both history and the subagent catalog.
+        this.manager.select(injectedSessionId, false)
       }
     })().finally(() => {
       if (this.embeddedBootstrap === operation) this.embeddedBootstrap = undefined
@@ -693,8 +709,12 @@ export class SessionRuntime implements ISessions {
      * validates and the projection masks absent selections), so resolve
      * cannot miss; kept so a future current writer cannot crash the notify. */
     if (record !== undefined) {
-      void record.session.open()
-      void this.manager.refreshSubagents(current)
+      if (snapshot.byId[current].blank) {
+        record.session.openBlank()
+      } else {
+        void record.session.open()
+        void this.manager.refreshSubagents(current)
+      }
     }
   }
 

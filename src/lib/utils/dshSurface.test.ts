@@ -21,12 +21,13 @@ describe('resolveDshSurfaceLocation', () => {
 				apiBaseUrl: '/api/v1',
 				chatId: 'draft/a?',
 				modelId: 'openai/gpt 5',
+				projectId: 42,
 				locale: 'zh-CN'
 			})
 		).toEqual({
 			chatId: 'draft/a?',
 			locale: 'zh',
-			url: '/api/v1/wanglab/dsh/chats/draft%2Fa%3F/?locale=zh&model=openai%2Fgpt%205'
+			url: '/api/v1/wanglab/dsh/chats/draft%2Fa%3F/?locale=zh&model=openai%2Fgpt%205&projectId=42'
 		});
 	});
 
@@ -141,6 +142,7 @@ describe('embedded chat metadata', () => {
 	it('validates the workspace binding used for a hot chat rebind', () => {
 		const binding = {
 			projectId: null,
+			folderId: 'folder-a',
 			root: '/workspace/user-a',
 			locked: false,
 			chatId: 'draft-1234567890abcdef1234567890abcdef',
@@ -150,6 +152,7 @@ describe('embedded chat metadata', () => {
 		};
 		expect(parseDshWorkspaceBinding(binding)).toEqual(binding);
 		expect(parseDshWorkspaceBinding({ ...binding, root: '../outside' })).toBeNull();
+		expect(parseDshWorkspaceBinding({ ...binding, folderId: 42 })).toBeNull();
 		expect(
 			parseDshWorkspaceBinding({ ...binding, projects: [{ id: '1', name: 'Project' }] })
 		).toBeNull();
@@ -211,11 +214,16 @@ describe('PPTX preview bridge', () => {
 		const data = {
 			type: 'wangh:dsh:workspace-bound',
 			sessionId: 'session-b',
-			workspaceRoot: '/workspace/project-b'
+			workspaceRoot: '/workspace/project-b',
+			folderId: 'folder-b'
 		};
 		expect(
 			dshWorkspaceBindingMessage({ origin, source: frameWindow, data }, origin, frameWindow)
-		).toEqual({ sessionId: 'session-b', workspaceRoot: '/workspace/project-b' });
+		).toEqual({
+			sessionId: 'session-b',
+			workspaceRoot: '/workspace/project-b',
+			folderId: 'folder-b'
+		});
 		expect(
 			dshWorkspaceBindingMessage({ origin, source: {} as Window, data }, origin, frameWindow)
 		).toBeNull();

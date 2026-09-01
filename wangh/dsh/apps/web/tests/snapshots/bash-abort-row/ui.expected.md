@@ -11,7 +11,7 @@
   - tablist:
     - tab "Chat" [selected]
     - tab "Trajectory"
-- text: "Run two shell commands: wait for cancellation, then write skipped.txt. {{date}} {{clock}}"
+- text: "Run two shell commands: wait for cancellation, then write skipped.txt."
 - button "Copy":
   - img
 - button "Runtime environment WangH":

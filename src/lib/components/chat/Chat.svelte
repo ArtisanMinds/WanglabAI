@@ -77,6 +77,7 @@
 		resolveBlankChatSurface,
 		resolveNewChatAgentPreset,
 		resolveNewChatModelSelection,
+		wanghProjectIdFromFolder,
 		type DshAgentPreset
 	} from '$lib/utils/wangh';
 
@@ -336,8 +337,30 @@
 		return { targetChatId, operationGeneration, newlyMaterialized };
 	};
 
+	const refreshDshSidebar = (
+		targetChatId: string | undefined = $chatId,
+		folderId?: string | null
+	) => {
+		// DSH owns the transcript, while OpenWebUI owns the sidebar row and its
+		// native folder index. Sidebar owns folder reload ordering so one workspace
+		// change does not fan out through both the registry and the folder index.
+		if (targetChatId) {
+			void refreshChatListForGeneration(targetChatId, chatLoadGeneration);
+		}
+		window.dispatchEvent(
+			new CustomEvent('wangh:sidebar-refresh', {
+				detail: folderId === undefined ? {} : { folderId }
+			})
+		);
+	};
+
 	const handleDshPromptAccepted = () => {
-		adoptMaterializedDshChat();
+		const adopted = adoptMaterializedDshChat();
+		if (adopted?.newlyMaterialized) refreshDshSidebar(adopted.targetChatId);
+	};
+
+	const handleDshWorkspaceBound = (binding: { folderId?: string | null }) => {
+		refreshDshSidebar($chatId || dshDraftId || undefined, binding.folderId);
 	};
 
 	const handleDshModelSelected = (modelId: string) => {
@@ -2083,6 +2106,7 @@
 		}
 
 		const selectedFolderId = $selectedFolder?.id ?? null;
+		const selectedProjectId = wanghProjectIdFromFolder($selectedFolder);
 		let creationPromise: Promise<string | undefined>;
 		creationPromise = (async () => {
 			try {
@@ -2103,7 +2127,7 @@
 						timestamp: Date.now()
 					},
 					selectedFolderId,
-					null
+					selectedProjectId
 				);
 				if (!createdChat?.id || !isActiveChatGeneration('', operationGeneration)) return;
 
@@ -2342,9 +2366,11 @@
 									<DshSurface
 										chatId={$chatId || dshDraftId}
 										modelId={selectedModels[0] ?? ''}
+										projectId={wanghProjectIdFromFolder($selectedFolder)}
 										locale={$i18n.language}
 										onPromptAccepted={handleDshPromptAccepted}
 										onModelSelected={handleDshModelSelected}
+										onWorkspaceBound={handleDshWorkspaceBound}
 									/>
 								{:else}
 									<div

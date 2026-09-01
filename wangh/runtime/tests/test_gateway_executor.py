@@ -307,6 +307,71 @@ async def test_executor_process_exit_reaps_background_processes(
             await managed.terminate()
 
 
+@pytest.mark.asyncio
+async def test_persistent_executor_terminal_follows_session_across_runs(
+    tmp_path: Path, monkeypatch
+):
+    workspace = tmp_path / "workspace"
+    cwd = workspace / "conversation"
+    foreign_cwd = workspace / "other"
+    cwd.mkdir(parents=True)
+    foreign_cwd.mkdir()
+    claims_a = {
+        "v": 1,
+        "run": "run-a",
+        "session": "session-a",
+        "cwd": str(cwd),
+        "persistent_terminal": True,
+        "exp": 1,
+    }
+    claims_b = {**claims_a, "run": "run-b"}
+    current = {"claims": claims_a}
+    monkeypatch.setenv("AGENT_WORKSPACE", str(workspace))
+    monkeypatch.setattr(
+        gateway, "_executor_claims", lambda _headers: current["claims"]
+    )
+    created = await gateway.executor_spawn_terminal(
+        JsonRequest(
+            {
+                "argv": ["/bin/sh"],
+                "cwd": str(cwd),
+                "env": {"TERM": "dumb"},
+                "rows": 24,
+                "cols": 80,
+                "graceMs": 1000,
+            }
+        )
+    )
+    terminal_id = str(created["id"])
+    try:
+        # The PTY is created by one AgentRun and then used by its next run.
+        current["claims"] = claims_b
+        await gateway.executor_terminal_input(
+            JsonRequest({"data": "printf 'persistent-pty-ready\\n'; exit\n"}),
+            terminal_id,
+        )
+        text, outcome = await _poll_terminal(terminal_id)
+        assert "persistent-pty-ready" in text
+        assert outcome == {"exit_code": 0, "signal": None}
+
+        # Session and workspace fences remain mandatory for a persistent token.
+        for foreign in (
+            {**claims_b, "session": "session-b"},
+            {**claims_b, "cwd": str(foreign_cwd)},
+            {**claims_b, "persistent_terminal": False},
+        ):
+            current["claims"] = foreign
+            with pytest.raises(Exception) as error:
+                await gateway.executor_poll_terminal(
+                    JsonRequest({"offset": 0, "waitMs": 0}), terminal_id
+                )
+            assert getattr(error.value, "status_code", None) == 404
+    finally:
+        current["claims"] = claims_b
+        await gateway.executor_terminate_terminal(JsonRequest({}), terminal_id)
+        gateway._executor_terminals.pop(terminal_id, None)
+
+
 def test_executor_capability_rejects_payload_tampering(tmp_path: Path, monkeypatch):
     workspace = tmp_path / "workspace"
     cwd = workspace / "conversation"

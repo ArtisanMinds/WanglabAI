@@ -272,7 +272,7 @@ describe('StatsLine', () => {
     expect(view.container.textContent).toBe('')
   })
 
-  it('shows only the Host-settled conversation cost in the global row', async () => {
+  it('shows the Host-settled conversation cost in the unified stats row', async () => {
     const { source } = makeSource({ nodes: [assistant(1, 1)] })
     const loadBilling = vi.fn().mockResolvedValue({
       state: 'settled',
@@ -285,6 +285,9 @@ describe('StatsLine', () => {
     await waitFor(() => {
       expect(view.container.textContent).toContain('Conversation ¥1.25')
     })
+    expect(view.container.textContent).toBe(
+      '1 turns · 1 steps| Conversation ¥1.25| Cache hit 90%| Input 100 tok · Output 5 tok',
+    )
     expect(view.container.textContent).not.toContain('This turn')
     expect(view.container.textContent.indexOf('Conversation')).toBeLessThan(
       view.container.textContent.indexOf('Cache hit'),

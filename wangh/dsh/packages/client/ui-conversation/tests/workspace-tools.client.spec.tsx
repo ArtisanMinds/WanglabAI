@@ -198,6 +198,32 @@ describe('project workspace picker', () => {
     expect(dialog.style.maxHeight).toBe('232px')
     setup.anchor.remove()
   })
+
+  it('opens below a top-edge anchor instead of collapsing to zero height', async () => {
+    vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(800)
+    vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(600)
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(320)
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(400)
+    const setup = pickerProps(binding())
+    vi.spyOn(setup.anchor, 'getBoundingClientRect').mockReturnValue({
+      bottom: 44,
+      height: 24,
+      left: 100,
+      right: 160,
+      top: 20,
+      width: 60,
+      x: 100,
+      y: 20,
+      toJSON: () => ({}),
+    })
+
+    render(<ProjectWorkspacePicker {...setup.props} />)
+
+    const dialog = await screen.findByRole('dialog', { name: 'Choose workspace' })
+    expect(dialog.style.top).toBe('50px')
+    expect(dialog.style.maxHeight).toBe('460px')
+    setup.anchor.remove()
+  })
 })
 
 describe('workspace utility', () => {

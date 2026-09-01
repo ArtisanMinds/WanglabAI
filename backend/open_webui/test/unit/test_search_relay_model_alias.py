@@ -61,10 +61,19 @@ def test_search_only_claims_are_rejected():
     assert raised.value.detail == "Harness relay identity is required"
 
 
-def test_search_relay_routes_are_not_registered():
+def test_search_relay_routes_are_registered_for_dsh_hosted_requests():
     paths = {route.path for route in agents_router.router.routes}
 
-    assert not any(path.startswith("/relay/runs/") for path in paths)
+    assert "/relay/runs/{run_id}/messages" in paths
+    assert "/relay/runs/{run_id}/responses" in paths
+    assert "/relay/runs/{run_id}/v1beta/models/{model_path:path}" in paths
+
+
+def test_relay_run_identity_rejects_path_header_mismatch():
+    with pytest.raises(HTTPException) as raised:
+        agents_router._relay_run_identity("path-run", "header-run")
+
+    assert raised.value.status_code == 403
 
 
 @pytest.mark.asyncio

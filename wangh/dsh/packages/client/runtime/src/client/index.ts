@@ -180,7 +180,7 @@ declare module '@deepseek-ai/cordis' {
      * @param sessionId - DSH session created for the selected workspace.
      * @param workspaceRoot - filesystem root bound to that session.
      */
-    'runtime/rebind-embedded-target'(sessionId: SessionId, workspaceRoot: string): void
+    'runtime/rebind-embedded-target'(sessionId: SessionId, workspaceRoot: string, blank?: boolean): void
   }
   interface Context {
     slots: import('./slots.ts').SlotRegistry
@@ -213,6 +213,13 @@ export function apply(ctx: Context): void {
     identity: candidate => sessions.scopeOf(candidate),
   })
   const workspaces = new WorkspaceRuntime(ctx, connection.api, sessions)
+  let embeddedRetargetPending = false
+  let embeddedRebound: {
+    requestId: string
+    sessionId: SessionId
+    workspaceRoot: string
+    origin: string
+  } | undefined
   ctx.effect(
     () => workspaces.startInitialSelection(),
     'runtime: initial Workspace selection',
@@ -232,7 +239,22 @@ export function apply(ctx: Context): void {
       if (frame.type === 'host/remote-event') ctx.remote.$dispatch(frame.event, frame.args)
     },
     onConnected: () => {
-      sessions.handleConnected()
+      if (embeddedRetargetPending) {
+        embeddedRetargetPending = false
+        const rebound = embeddedRebound
+        void sessions.handleConnected(true).then(() => {
+          if (rebound === undefined || embeddedRebound !== rebound) return
+          embeddedRebound = undefined
+          window.parent.postMessage({
+            type: DSH_EMBEDDED_REBOUND_MESSAGE,
+            requestId: rebound.requestId,
+            sessionId: rebound.sessionId,
+            workspaceRoot: rebound.workspaceRoot,
+          }, rebound.origin)
+        }).catch(() => undefined)
+        return
+      }
+      void sessions.handleConnected()
       workspaces.handleConnected()
       ctx.emit('connection/reset')
     },
@@ -245,8 +267,9 @@ export function apply(ctx: Context): void {
       }
     },
   })
-  ctx.on('runtime/rebind-embedded-target', (sessionId, workspaceRoot) => {
-    sessions.rebindEmbeddedTarget(sessionId, workspaceRoot)
+  ctx.on('runtime/rebind-embedded-target', (sessionId, workspaceRoot, blank) => {
+    sessions.rebindEmbeddedTarget(sessionId, workspaceRoot, blank)
+    embeddedRetargetPending = true
     loop.reconnect()
   })
   if (typeof window !== 'undefined' && dshEmbedded() && window.parent !== window) {
@@ -254,15 +277,16 @@ export function apply(ctx: Context): void {
       const target = dshEmbeddedTargetMessage(event, window.parent, window.location.origin)
       if (target === null) return
       setDshEmbeddedTarget(target)
-      sessions.rebindEmbeddedTarget(target.sessionId, target.workspaceRoot)
+      sessions.rebindEmbeddedTarget(target.sessionId, target.workspaceRoot, target.blank)
       window.dispatchEvent(new CustomEvent('wangh:workspace-bound', { detail: target.workspace }))
-      loop.reconnect()
-      window.parent.postMessage({
-        type: DSH_EMBEDDED_REBOUND_MESSAGE,
+      embeddedRebound = {
         requestId: target.requestId,
         sessionId: target.sessionId,
         workspaceRoot: target.workspaceRoot,
-      }, event.origin)
+        origin: event.origin,
+      }
+      embeddedRetargetPending = true
+      loop.reconnect()
     }
     window.addEventListener('message', rebind)
     ctx.effect(() => () => { window.removeEventListener('message', rebind) }, 'runtime: embedded chat rebind')

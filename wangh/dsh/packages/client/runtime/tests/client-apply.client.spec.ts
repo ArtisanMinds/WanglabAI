@@ -149,15 +149,39 @@ describe('runtime client apply', () => {
     rebuild.mockRestore()
   })
 
-  it('retargets the embedded session through the runtime-owned stream loop', async () => {
+  it('reconnects the scoped transport but skips global retarget refreshes', async () => {
     const bench = await mount()
     const sessions = bench.ctx.get('sessions') as SessionRuntime
     const rebind = vi.spyOn(sessions, 'rebindEmbeddedTarget')
+    const resets = vi.fn()
+    bench.ctx.on('connection/reset', resets)
 
-    bench.ctx.emit('runtime/rebind-embedded-target', 'workspace-session' as never, '/workspace/project')
-
-    expect(rebind).toHaveBeenCalledWith('workspace-session', '/workspace/project')
+    bench.api.onCreate = () => Promise.resolve(ok({ sessionId: 'workspace-session' as never }))
+    bench.ctx.emit(
+      'runtime/rebind-embedded-target',
+      'workspace-session' as never,
+      '/workspace/project',
+      true,
+    )
     expect(bench.reconnected).toBe(1)
+    expect(bench.api.callsOf('session.list')).toHaveLength(0)
+    expect(bench.api.callsOf('session.create')).toHaveLength(0)
+
+    bench.sinks?.onConnected?.({
+      version: '0', cwd: '/f', attachedSessions: 0, home: '/h', canOpenPath: true,
+    })
+    await flushMicrotasks()
+
+    expect(rebind).toHaveBeenCalledWith('workspace-session', '/workspace/project', true)
+    expect(bench.api.callsOf('session.list')).toHaveLength(0)
+    expect(bench.api.callsOf('workspace.list')).toHaveLength(0)
+    expect(resets).not.toHaveBeenCalled()
+    expect(bench.api.callsOf('session.create')).toEqual([{
+      sessionId: 'workspace-session',
+      cwd: '/workspace/project',
+    }])
+    expect(bench.api.callsOf('session.history')).toHaveLength(0)
+    expect(bench.api.callsOf('subagent.list')).toHaveLength(0)
   })
 
   it('stops the stream loop when the plugin fiber unloads', async () => {

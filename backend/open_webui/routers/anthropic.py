@@ -6,10 +6,8 @@ import logging
 import re
 import time
 import uuid
-from datetime import datetime
 from typing import Any, AsyncIterator, Optional
 from urllib.parse import urljoin, urlsplit, urlunsplit
-from zoneinfo import ZoneInfo
 
 import aiohttp
 from fastapi import Request
@@ -690,35 +688,6 @@ def _append_anthropic_native_tools(
         ):
             out.append({"type": ANTHROPIC_WEB_FETCH_TOOL_TYPE, "name": "web_fetch"})
     return out
-
-
-def _has_deepseek_web_search_tool(tools: list[dict]) -> bool:
-    return any(
-        isinstance(tool, dict) and tool.get("type") == DEEPSEEK_WEB_SEARCH_TOOL_TYPE
-        for tool in tools
-    )
-
-
-def _deepseek_time_context() -> str:
-    timezone = "Asia/Shanghai"
-    now = datetime.now(ZoneInfo(timezone))
-    return (
-        "当前日期是 "
-        f"{now.strftime('%Y-%m-%d')}，当前时间是 "
-        f"{now.strftime('%Y-%m-%d %H:%M:%S')} {timezone}. "
-        f"Weekday: {now.strftime('%A')}. "
-        "When the user says 今天 or today, use this date. "
-        "Do not infer the current date from web search result snippets."
-    )
-
-
-def _prepend_deepseek_time_context(messages: list[dict]) -> None:
-    block = {"type": "text", "text": _deepseek_time_context()}
-    for message in reversed(messages):
-        if message.get("role") != "user":
-            continue
-        message["content"] = [block, *message["content"]]
-        return
 
 
 def _openai_tool_choice_to_anthropic(tool_choice: Any) -> Optional[dict]:
@@ -1447,9 +1416,6 @@ async def generate_chat_completion(
         provider_family=provider_family,
         web_search_enabled=web_search_enabled,
     )
-    if _has_deepseek_web_search_tool(anthropic_tools):
-        _prepend_deepseek_time_context(anthropic_messages)
-
     anthropic_payload: dict[str, Any] = {
         "model": upstream_model,
         "messages": anthropic_messages,

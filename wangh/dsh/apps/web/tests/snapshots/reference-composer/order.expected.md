@@ -11,7 +11,7 @@
   - tablist:
     - tab "Chat" [selected]
     - tab "Trajectory"
-- text: Research notes what changed? Referenced session · Research notes {{clock}}
+- text: Research notes what changed? Referenced session · Research notes
 - button "Copy":
   - img
 - button "Session recall Research notes":

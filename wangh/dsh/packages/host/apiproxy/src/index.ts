@@ -47,6 +47,8 @@ export interface Config {
    * container whose DISPLAY points nowhere a user can see.
    */
   nativeOpen?: boolean
+  /** Persist a session model switch as the standalone DSH default. */
+  persistSelectedModelAsDefault?: boolean
   /**
    * DEFLATE level for every session-log ZIP entry: `0` stores without
    * compression, `1` favors CPU/latency, and `9` favors archive size.
@@ -85,6 +87,7 @@ export class ApiProxyService extends Service implements ApiProxy {
 
   static Config: z<Config> = z.object({
     nativeOpen: z.boolean(),
+    persistSelectedModelAsDefault: z.boolean().default(true),
     sessionExportCompressionLevel: z.number().step(1).min(0).max(9)
       .default(DEFAULT_SESSION_LOG_COMPRESSION_LEVEL) as z<SessionLogCompressionLevel>,
     coldBlankProbeMaxBytes: z.natural().default(DEFAULT_COLD_BLANK_PROBE_MAX_BYTES),
@@ -111,7 +114,9 @@ export class ApiProxyService extends Service implements ApiProxy {
     super(ctx, 'apiProxy')
     const api = createApiProxy(ctx, {
       defaultModelSelection: () => ctx.agentDefaultModel.currentSelection(),
-      saveDefaultModelSelection: selection => ctx.agentDefaultModel.saveSelection(selection),
+      ...(config.persistSelectedModelAsDefault === false
+        ? {}
+        : { saveDefaultModelSelection: (selection) => ctx.agentDefaultModel.saveSelection(selection) }),
       cwd: process.cwd(),
       ...config.nativeOpen === undefined ? {} : { canOpenPath: () => config.nativeOpen as boolean },
       ...(config.sessionExportCompressionLevel === undefined

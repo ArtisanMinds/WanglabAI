@@ -181,8 +181,9 @@ export class SessionManager {
   /**
    * Select a listed Session or a retained catalog-addressed child.
    * @param sessionId - listed or catalog-addressed Session id.
+   * @param refreshCatalog - whether navigation should eagerly refresh children.
    */
-  select(sessionId: SessionId): void {
+  select(sessionId: SessionId, refreshCatalog = true): void {
     const address = this.navigationAddress(sessionId)
     if (!this.summaries.some(summary => summary.sessionId === sessionId) && address === undefined) {
       throw new Error(`sessions.select: unknown session ${sessionId}`)
@@ -197,7 +198,7 @@ export class SessionManager {
     this.selected = sessionId
     // Looking at the session consumes its completion reminder (dot clears).
     this.completedNotifications.delete(sessionId)
-    void this.refreshSubagents(sessionId)
+    if (refreshCatalog) void this.refreshSubagents(sessionId)
     this.notifier.notifyNow()
   }
 
@@ -534,7 +535,12 @@ export class SessionManager {
    * @returns the create result.
    */
   async create(
-    opts: { workspaceId?: WorkspaceId; cwd?: string; sessionId?: SessionId } = {},
+    opts: {
+      workspaceId?: WorkspaceId
+      cwd?: string
+      sessionId?: SessionId
+      knownBlank?: boolean
+    } = {},
   ): Promise<RpcResult<{ sessionId: SessionId }>> {
     try {
       const shared = opts.sessionId === undefined ? {} : { sessionId: opts.sessionId }
@@ -544,7 +550,8 @@ export class SessionManager {
       const { result } = await this.api.sessions.create(payload)
       if (result.ok) {
         this.recordMutation({ kind: 'upsert', summary: {
-          sessionId: result.value.sessionId, updatedAt: Date.now(), running: false, blank: true,
+          sessionId: result.value.sessionId, updatedAt: Date.now(), running: false,
+          blank: opts.knownBlank ?? true,
           ...(opts.cwd !== undefined ? { cwd: opts.cwd } : {}),
           ...(result.value.agentPreset !== undefined ? { agentPreset: result.value.agentPreset } : {}),
         } })
@@ -898,7 +905,7 @@ export class SessionManager {
     }
   }
 
-  /** After each connection generation: refresh the session baseline and rebuild opened windows. */
+  /** After each real connection generation, rebuild wire-derived state. */
   handleConnected(): void {
     void this.refreshList()
     const selectedAddress = this.selected === undefined ? undefined : this.addresses.get(this.selected)

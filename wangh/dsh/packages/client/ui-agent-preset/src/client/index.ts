@@ -173,7 +173,7 @@ export function apply(ctx: ClientContext): void {
 
   const sectionInjected = (): AgentPresetSectionInjected => ({
     hooks: { agentPresetSection: section.store },
-    load: () => section.load(),
+    load: () => section.load(true),
     view: (id: string) => section.view(id),
     closeView: () => { section.closeView() },
     beginCopy: (from: string) => { section.beginCopy(from) },

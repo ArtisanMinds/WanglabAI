@@ -11,7 +11,7 @@
   - tablist:
     - tab "Chat" [selected]
     - tab "Trajectory"
-- text: Render adjacent CJK strong emphasis. {{clock}}
+- text: Render adjacent CJK strong emphasis.
 - button "Copy":
   - img
 - heading "CJK strong emphasis" [level=2]
@@ -44,7 +44,6 @@
   - img
 - button "Branch into a new conversation":
   - img
-- text: {{clock}} Ran for {{duration}}
 - textbox "Message the agent"
 - button "Commands":
   - img

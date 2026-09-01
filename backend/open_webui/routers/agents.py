@@ -418,6 +418,33 @@ def _relay_claims(request: Request) -> dict:
     return claims
 
 
+def _relay_run_identity(
+    path_run_id: str | None,
+    header_run_id: str | None,
+) -> str | None:
+    """Join the optional scoped path and legacy run header.
+
+    DSH hosted-search calls carry the run in the relay URL, while older
+    adapters use ``X-Wanglab-Agent-Run-Id``.  When both are present they are
+    two representations of the same identity, never alternatives.  Reject a
+    mismatch before the JWT/run admission check so a caller cannot select a
+    different run by mixing transports.
+    """
+
+    path_value = str(path_run_id or "").strip() or None
+    header_value = str(header_run_id or "").strip() or None
+    if (
+        path_value is not None
+        and header_value is not None
+        and path_value != header_value
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Harness relay path and header run identities do not match",
+        )
+    return path_value or header_value
+
+
 def _relay_protocol(run) -> str:
     """Resolve a persisted run protocol or reject it fail-closed."""
 
@@ -1768,6 +1795,18 @@ async def _gemini_upstream(
     return native_url, key, api_config, upstream_model
 
 
+@router.post(
+    "/relay/runs/{run_id}/v1beta/models/{model_path:path}",
+    include_in_schema=False,
+)
+@router.post(
+    "/relay/runs/{run_id}/v1/models/{model_path:path}",
+    include_in_schema=False,
+)
+@router.post(
+    "/relay/runs/{run_id}/models/{model_path:path}",
+    include_in_schema=False,
+)
 @router.post("/relay/v1beta/models/{model_path:path}", include_in_schema=False)
 @router.post("/relay/v1/models/{model_path:path}", include_in_schema=False)
 @router.post("/relay/models/{model_path:path}", include_in_schema=False)
@@ -1777,6 +1816,8 @@ async def harness_gemini_native_relay(
     form_data: dict,
     x_wanglab_agent_run_id: str | None = Header(default=None),
     user=Depends(get_verified_user),
+    *,
+    run_id: str | None = None,
 ):
     """Proxy DSH's native Gemini contents/parts request byte-for-byte.
 
@@ -1801,7 +1842,7 @@ async def harness_gemini_native_relay(
         request,
         user,
         requested_model=requested_model,
-        run_header=x_wanglab_agent_run_id,
+        run_header=_relay_run_identity(run_id, x_wanglab_agent_run_id),
     )
     if _relay_protocol(run) != "google-generative-ai":
         raise HTTPException(
@@ -1920,6 +1961,8 @@ async def _anthropic_upstream(
     )
 
 
+@router.post("/relay/runs/{run_id}/v1/messages", include_in_schema=False)
+@router.post("/relay/runs/{run_id}/messages", include_in_schema=False)
 @router.post("/relay/v1/messages", include_in_schema=False)
 @router.post("/relay/messages", include_in_schema=False)
 async def harness_anthropic_messages_relay(
@@ -1927,6 +1970,8 @@ async def harness_anthropic_messages_relay(
     form_data: dict,
     x_wanglab_agent_run_id: str | None = Header(default=None),
     user=Depends(get_verified_user),
+    *,
+    run_id: str | None = None,
 ):
     request_purpose = _relay_request_purpose(request)
     requested_model = form_data.get("model")
@@ -1934,7 +1979,7 @@ async def harness_anthropic_messages_relay(
         request,
         user,
         requested_model=requested_model,
-        run_header=x_wanglab_agent_run_id,
+        run_header=_relay_run_identity(run_id, x_wanglab_agent_run_id),
     )
     if _relay_protocol(run) != "anthropic-messages":
         raise HTTPException(
@@ -2116,6 +2161,7 @@ async def _harness_openai_responses_relay(
     form_data: dict,
     x_wanglab_agent_run_id: str | None,
     user,
+    run_id: str | None = None,
 ):
     request_purpose = _relay_request_purpose(request)
     requested_model = form_data.get("model")
@@ -2123,7 +2169,7 @@ async def _harness_openai_responses_relay(
         request,
         user,
         requested_model=requested_model,
-        run_header=x_wanglab_agent_run_id,
+        run_header=_relay_run_identity(run_id, x_wanglab_agent_run_id),
     )
     if _relay_protocol(run) != "openai-responses":
         raise HTTPException(
@@ -2245,6 +2291,8 @@ async def _harness_openai_responses_relay(
                 upstream.close()
 
 
+@router.post("/relay/runs/{run_id}/v1/responses", include_in_schema=False)
+@router.post("/relay/runs/{run_id}/responses", include_in_schema=False)
 @router.post("/relay/v1/responses", include_in_schema=False)
 @router.post("/relay/responses", include_in_schema=False)
 async def harness_openai_responses_relay(
@@ -2252,12 +2300,15 @@ async def harness_openai_responses_relay(
     form_data: dict,
     x_wanglab_agent_run_id: str | None = Header(default=None),
     user=Depends(get_verified_user),
+    *,
+    run_id: str | None = None,
 ):
     return await _harness_openai_responses_relay(
         request,
         form_data,
         x_wanglab_agent_run_id,
         user,
+        run_id=_relay_run_identity(run_id, x_wanglab_agent_run_id),
     )
 
 

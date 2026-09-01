@@ -15,7 +15,7 @@
   - tablist:
     - tab "Chat" [selected]
     - tab "Trajectory"
-- text: Give one concrete event sourcing example. {{clock}}
+- text: Give one concrete event sourcing example.
 - button "Copy":
   - img
 - status:

@@ -71,7 +71,8 @@ export const inject = ['web']
 
 const DEFAULT_API_KEY_ENV = 'DEEPSEEK_API_KEY'
 const WANGLAB_PROVIDER_PREFIX = 'wanglab-run-'
-const WANGLAB_SEARCH_CREDENTIAL_PREFIX = 'WANGLAB_SEARCH_'
+/** Must stay byte-for-byte aligned with backend `harness_search_credential_ref`. */
+export const WANGLAB_SEARCH_CREDENTIAL_PREFIX = 'WANGLAB_SEARCH_'
 const WANGLAB_GATEWAY_URL_ENV = 'AGENT_HARNESS_GATEWAY_URL'
 
 /** Plugin config (all optional — `apply` fills env-var and constant defaults). */
@@ -131,7 +132,7 @@ function initiatingWanglabRunId(ctx: Context): string | undefined {
 }
 
 /** Credential reference minted by the Wanglab control plane for one run. */
-function wanglabSearchCredentialRef(runId: string): string {
+export function wanglabSearchCredentialRef(runId: string): string {
   const digest = createHash('sha256').update(runId, 'utf8').digest('hex')
   return `${WANGLAB_SEARCH_CREDENTIAL_PREFIX}${digest.slice(0, 24).toUpperCase()}`
 }

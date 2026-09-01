@@ -1,6 +1,20 @@
 export const DSH_AGENT_PRESETS = ['minimal', 'standard'] as const;
 export type DshAgentPreset = (typeof DSH_AGENT_PRESETS)[number];
 
+/** Native sidebar metadata key for folders projected from WangH projects. */
+export const WANGH_PROJECT_FOLDER_KEY = 'wanglab_project_id';
+
+/** Resolve a WangH project folder without adopting ordinary user folders. */
+export const wanghProjectIdFromFolder = (folder: unknown): number | null => {
+	if (!folder || typeof folder !== 'object' || Array.isArray(folder)) return null;
+	const meta = (folder as { meta?: unknown }).meta;
+	if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return null;
+	const value = (meta as Record<string, unknown>)[WANGH_PROJECT_FOLDER_KEY];
+	if (value === null || value === undefined || typeof value === 'boolean') return null;
+	const projectId = Number(value);
+	return Number.isSafeInteger(projectId) && projectId > 0 ? projectId : null;
+};
+
 type ChatModelChoice = {
 	id?: unknown;
 	info?: unknown;
@@ -23,9 +37,7 @@ export const normalizeDshAgentPreset = (value: unknown): DshAgentPreset => {
  * an explicit product choice and takes precedence over the per-browser
  * preference; existing sessions keep their persisted DSH preset instead.
  */
-export const resolveNewChatAgentPreset = (
-	projectDefault: unknown
-): DshAgentPreset => {
+export const resolveNewChatAgentPreset = (projectDefault: unknown): DshAgentPreset => {
 	if (projectDefault === undefined || projectDefault === null || projectDefault === '') {
 		return 'standard';
 	}
@@ -52,10 +64,7 @@ export const hasHarnessConversationStarted = (history: unknown): boolean => {
  * session. The explicit surface/session marker is authoritative when model
  * discovery is temporarily incomplete.
  */
-export const isDshBoundChat = (
-	surface: unknown,
-	chatContent: unknown
-): boolean => {
+export const isDshBoundChat = (surface: unknown, chatContent: unknown): boolean => {
 	const payload =
 		chatContent && typeof chatContent === 'object' && !Array.isArray(chatContent)
 			? (chatContent as Record<string, unknown>)
@@ -63,7 +72,8 @@ export const isDshBoundChat = (
 	const explicitBinding =
 		payload.wangh_surface === 'dsh' ||
 		payload.wanghSurface === 'dsh' ||
-		(typeof payload.harness_session_id === 'string' && payload.harness_session_id.trim().length > 0) ||
+		(typeof payload.harness_session_id === 'string' &&
+			payload.harness_session_id.trim().length > 0) ||
 		(typeof payload.dsh_session_id === 'string' && payload.dsh_session_id.trim().length > 0);
 
 	// An explicit DSH binding is authoritative. The outer OpenWebUI model field is

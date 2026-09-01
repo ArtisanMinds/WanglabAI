@@ -1,6 +1,7 @@
 /* Shared message IconActions row (user + assistant). Parent modules own
    layout offsets via the composed className. Icons stay visible when mounted;
-   the time label is hover-revealed inside a data-time-hover-root scope. */
+   time and runtime/billing readings are hover-revealed inside a
+   data-time-hover-root scope. */
 
 .actions {
   display: flex;
@@ -42,19 +43,18 @@
   overflow-wrap: anywhere;
 }
 
-/* Message containers opt in with data-time-hover-root: the time label fades
-   in on message hover (or keyboard focus within). Opacity keeps the layout
-   stable, and devices without hover keep the label always visible. */
-@media (hover: hover) {
-  [data-time-hover-root] :is(.timeStart, .timeEnd) {
-    opacity: 0;
-    transition: opacity 80ms ease;
-  }
+/* Keep diagnostics in the row so hover does not move the message, but reveal
+   them only for the message interaction that owns them. Keyboard and touch
+   users reveal the same row by focusing an action. */
+[data-time-hover-root] :is(.metrics, .timeStart, .timeEnd) {
+  visibility: hidden;
+  opacity: 0;
+  transition: opacity 80ms ease;
+}
 
-  [data-time-hover-root]:hover :is(.timeStart, .timeEnd),
-  [data-time-hover-root]:focus-within :is(.timeStart, .timeEnd) {
-    opacity: 1;
-  }
+[data-time-hover-root]:is(:hover, :focus-within) :is(.metrics, .timeStart, .timeEnd) {
+  visibility: visible;
+  opacity: 1;
 }
 
 .action {

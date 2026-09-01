@@ -6,8 +6,19 @@ import {
 	normalizeDshAgentPreset,
 	resolveBlankChatSurface,
 	resolveNewChatAgentPreset,
-	resolveNewChatModelSelection
+	resolveNewChatModelSelection,
+	WANGH_PROJECT_FOLDER_KEY,
+	wanghProjectIdFromFolder
 } from './wangh';
+
+describe('wanghProjectIdFromFolder', () => {
+	it('maps only WangH-marked folders', () => {
+		expect(wanghProjectIdFromFolder({ meta: { [WANGH_PROJECT_FOLDER_KEY]: 42 } })).toBe(42);
+		expect(wanghProjectIdFromFolder({ meta: { [WANGH_PROJECT_FOLDER_KEY]: '42' } })).toBe(42);
+		expect(wanghProjectIdFromFolder({ meta: {} })).toBeNull();
+		expect(wanghProjectIdFromFolder({ meta: { [WANGH_PROJECT_FOLDER_KEY]: 0 } })).toBeNull();
+	});
+});
 
 describe('normalizeDshAgentPreset', () => {
 	it('uses only the DSH presets shipped by WanglabAI', () => {

@@ -33,9 +33,10 @@ def test_wangh_search_uses_one_neutral_provider_without_hosted_llm_routing():
 
     assert rows["web"]["config"]["searchProvider"] == "wanglab-mcp"
     assert rows["web"]["config"]["fetchProvider"] == "http"
-    # Search is enabled through the provider-neutral DSH plugin. The hosted
-    # DeepSeek implementation must not register as a second provider.
-    assert rows["web-search-deepseek"]["disabled"] is True
+    # The hosted provider is available for native Claude/Responses/Gemini
+    # routes; unsupported DeepSeek Chat Completions still decline and use this
+    # configured neutral MCP provider.
+    assert rows["web-search-deepseek"]["config"]["apiKeyEnv"] == "DEEPSEEK_API_KEY"
     assert rows["wanglab-web-search-mcp"]["name"] == (
         "/opt/wangh/wanglab-search-provider.mjs"
     )
@@ -59,14 +60,12 @@ def test_wangh_fetch_uses_the_official_http_provider():
     assert cli_manifest["dependencies"]["@deepseek-ai/dsh-web-fetch-http"] == "workspace:^"
 
 
-def test_wangh_injects_current_browser_time_without_per_step_prompt_churn():
+def test_wangh_leaves_time_context_opt_in_to_native_dsh_presets():
     rows = {row.get("id"): row for row in _runtime_rows()}
 
-    assert rows["time-context"] == {
-        "id": "time-context",
-        "name": "@deepseek-ai/dsh-time-context",
-        "config": {"refreshIntervalMs": 60_000},
-    }
+    # DSH's time-context plugin is opt-in. WangH must not turn it into a
+    # process-wide prompt injection through the host patch.
+    assert "time-context" not in rows
 
 
 def test_wangh_keeps_the_native_chat_work_and_custom_mode_surface_enabled():

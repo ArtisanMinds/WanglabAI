@@ -11,7 +11,7 @@
   - tablist:
     - tab "Chat" [selected]
     - tab "Trajectory"
-- text: Load the editing-cordis-compositions skill with the skill tool, then reply DONE. {{date}} {{clock}}
+- text: Load the editing-cordis-compositions skill with the skill tool, then reply DONE.
 - button "Copy":
   - img
 - button "Runtime environment WangH":
@@ -40,7 +40,6 @@
   - img
 - button "Branch into a new conversation":
   - img
-- text: {{date}} {{clock}} Ran for {{duration}} TTFT {{duration}} {{throughput}} tok/s
 - textbox "Message the agent"
 - button "Commands":
   - img

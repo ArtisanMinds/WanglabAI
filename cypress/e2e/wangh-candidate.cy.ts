@@ -69,7 +69,7 @@ function signInThroughBrowser() {
 			cy.intercept('GET', '**/api/config').as('candidateAuthConfig');
 			cy.visit('/auth', {
 				onBeforeLoad(win) {
-					win.localStorage.setItem('version', '0.6.0-rc.17');
+					win.localStorage.setItem('version', '0.6.0-rc.18');
 				}
 			});
 			cy.wait('@candidateAuthConfig', { timeout: 30000 });

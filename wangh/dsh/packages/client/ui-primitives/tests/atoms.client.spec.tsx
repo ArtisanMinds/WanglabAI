@@ -120,6 +120,29 @@ describe('Menu', () => {
     fireEvent.keyDown(document, { key: 'a' })
   })
 
+  it('renders availability switches and exposes explanations on focus', () => {
+    render(
+      <Menu
+        open
+        anchor={<span>trigger</span>}
+        items={[
+          { id: 'web', label: 'Web', tooltip: 'Search current information', toggle: true },
+          { id: 'code', label: 'Code', toggle: true },
+        ]}
+        selectedIds={['web']}
+        onSelect={() => {}}
+        onClose={() => {}}
+      />)
+    const web = screen.getByRole('menuitem', { name: 'Web' })
+    expect(web.getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByRole('menuitem', { name: 'Code' }).getAttribute('aria-pressed')).toBe('false')
+    expect(web.querySelector('svg')).toBeNull()
+    fireEvent.focus(web)
+    expect(screen.getByRole('tooltip').textContent).toBe('Search current information')
+    fireEvent.blur(web)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+
   it('renders a leading icon and a separator between groups', () => {
     render(
       <Menu

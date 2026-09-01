@@ -72,6 +72,21 @@ PUBLIC_API_COMPAT_PATHS = frozenset(
 )
 _MANAGED_DSH_PROVIDER_PREFIX = "wanglab-model-"
 
+_DSH_SEARCH_FAMILY_ALIASES = {
+    "anthropic": "anthropic",
+    "claude": "anthropic",
+    "deepseek": "deepseek",
+    "deepseek-ai": "deepseek",
+    "deepseek-official": "deepseek",
+    "google": "google",
+    "gemini": "google",
+    "openai": "openai",
+    "chatgpt": "openai",
+    "gpt": "openai",
+    "xai": "xai",
+    "grok": "xai",
+}
+
 
 def is_public_api_compat_path(path: Any) -> bool:
     """Return whether *path* uses the legacy public API compatibility shim.
@@ -310,6 +325,61 @@ def protocol_for_model(model: Optional[dict]) -> str:
     # identity only; they must never silently change the configured wire.
     raw = model.get("api_type") or openai.get("api_type") or meta.get("api_type") or ""
     return normalize_dsh_protocol(raw)
+
+
+def provider_family_for_model(
+    model: Optional[dict], protocol: str | None = None
+) -> str:
+    """Return the explicit provider family used by DSH hosted tools.
+
+    Family is catalog metadata, not a display-name guess.  When an older row
+    has no family declaration, the native protocol supplies only the neutral
+    OpenAI/Anthropic/Google family that DSH can prove from its wire contract.
+    """
+
+    model = model if isinstance(model, dict) else {}
+    info = model.get("info") if isinstance(model.get("info"), dict) else {}
+    meta = info.get("meta") if isinstance(info.get("meta"), dict) else {}
+    openai = model.get("openai") if isinstance(model.get("openai"), dict) else {}
+    for source in (model, openai, info, meta):
+        for key in (
+            "catalogProvider",
+            "catalog_provider",
+            "provider_family",
+            "providerFamily",
+            "family",
+        ):
+            value = str(source.get(key) or "").strip().lower().replace("_", "-")
+            if not value:
+                continue
+            return _DSH_SEARCH_FAMILY_ALIASES.get(value, value)
+
+    native_protocol = protocol or protocol_for_model(model)
+    return {
+        "anthropic-messages": "anthropic",
+        "google-generative-ai": "google",
+        "openai-responses": "openai",
+        "openai-completions": "openai",
+    }.get(native_protocol, "")
+
+
+def dsh_search_route_claims(run: Any, model: Optional[dict]) -> dict[str, Any]:
+    """Build the signed route claims consumed by DSH's hosted search plugin."""
+
+    protocol = normalize_dsh_protocol(getattr(run, "protocol", None))
+    family = provider_family_for_model(model, protocol)
+    model_id = str(getattr(run, "model_id", "") or "").strip()
+    uses_run_model = (
+        (protocol == "anthropic-messages" and family == "anthropic")
+        or (protocol == "openai-responses" and family in {"openai", "xai"})
+        or (protocol == "google-generative-ai" and family == "google")
+    )
+    return {
+        "search_protocol": protocol,
+        "search_model_id": model_id,
+        "search_family": family,
+        "search_uses_run_model": uses_run_model,
+    }
 
 
 def should_use_agent_runtime(

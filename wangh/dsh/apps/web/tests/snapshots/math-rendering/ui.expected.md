@@ -11,7 +11,7 @@
   - tablist:
     - tab "Chat" [selected]
     - tab "Trajectory"
-- text: Render this mathematical proof. {{clock}}
+- text: Render this mathematical proof.
 - button "Copy":
   - img
 - heading "Math rendering" [level=2]
@@ -39,7 +39,6 @@
   - img
 - button "Branch into a new conversation":
   - img
-- text: {{clock}} Ran for {{duration}}
 - textbox "Message the agent"
 - button "Commands":
   - img

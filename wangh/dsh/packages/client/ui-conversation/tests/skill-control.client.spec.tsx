@@ -5,10 +5,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SkillEntry, ToolEntry } from '@deepseek-ai/dsh-api-remotes/client'
 import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import { en as commonEn } from '@deepseek-ai/dsh-client-locale/src/locales/en.ts'
-import { en } from '../src/client/locales.ts'
+import { zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/zh.ts'
+import { en, zh } from '../src/client/locales.ts'
 import { SkillControl } from '../src/client/skeleton/SkillControl.tsx'
 
 const t = makeTranslate(en, commonEn)
+const tZh = makeTranslate(zh, commonZh)
 const CATALOG: readonly SkillEntry[] = [
   {
     name: 'pdf',
@@ -47,6 +49,7 @@ const WORK_TOOLS: readonly ToolEntry[] = [
   { name: 'write', description: 'Write a file', enabled: true },
   { name: 'job_list', description: 'List jobs', enabled: true },
   { name: 'subagent', description: 'Delegate work', enabled: true },
+  { name: 'mcp__research__sources', description: 'Collect research sources', enabled: false },
 ]
 
 afterEach(cleanup)
@@ -80,12 +83,22 @@ describe('SkillControl', () => {
     expect(listSkills).not.toHaveBeenCalled()
     expect(screen.getByRole('button', { name: 'Skill' }).textContent).toContain('Chat')
     fireEvent.click(screen.getByRole('button', { name: 'Skill' }))
-    await screen.findByRole('menuitem', { name: /slides/i })
-    expect(screen.getByText('Chat · Shell and files always available')).toBeTruthy()
+    await screen.findByRole('menuitem', { name: /presentations/i })
+    expect(screen.getByText('Chat · Lightweight workspace')).toBeTruthy()
     expect(listSkills).toHaveBeenCalledOnce()
 
+    const pdf = screen.getByRole('menuitem', { name: /pdf/i })
+    const slides = screen.getByRole('menuitem', { name: /presentations/i })
+    expect(pdf.getAttribute('aria-pressed')).toBe('true')
+    expect(slides.getAttribute('aria-pressed')).toBe('false')
+    fireEvent.focus(slides)
+    expect(screen.getByRole('tooltip').textContent).toBe(
+      'Read, create, or edit PPTX presentations in the current workspace when needed',
+    )
+    fireEvent.blur(slides)
+
     await act(async () => {
-      fireEvent.click(screen.getByRole('menuitem', { name: /slides/i }))
+      fireEvent.click(screen.getByRole('menuitem', { name: /presentations/i }))
     })
     await waitFor(() => {
       expect(selectSkills).toHaveBeenCalledWith(['pdf', 'slides'])
@@ -141,7 +154,7 @@ describe('SkillControl', () => {
     })} />)
     expect(previousSignal?.aborted).toBe(true)
     fireEvent.click(screen.getByRole('button', { name: 'Skill' }))
-    expect(await screen.findByRole('menuitem', { name: /slides/i })).toBeTruthy()
+    expect(await screen.findByRole('menuitem', { name: /presentations/i })).toBeTruthy()
 
     await act(async () => { previous.resolve(CATALOG) })
     expect(screen.getByRole('button', { name: 'Skill' })).toBeTruthy()
@@ -171,14 +184,32 @@ describe('SkillControl', () => {
     })} />)
     expect(screen.getByRole('button', { name: 'Skill' }).textContent).toContain('Work')
     fireEvent.click(screen.getByRole('button', { name: 'Skill' }))
-    expect(await screen.findByRole('menuitem', { name: /slides/i })).toBeTruthy()
-    expect(screen.getByText('Work · Complete work set enabled by default')).toBeTruthy()
+    expect(await screen.findByRole('menuitem', { name: /presentations/i })).toBeTruthy()
+    expect(screen.getByText('Work · Complete work environment')).toBeTruthy()
     expect(screen.queryByRole('menuitem', { name: /pdf/i })).toBeNull()
     expect(screen.getByRole('menuitem', { name: /web/i })).toBeTruthy()
     expect(screen.getByRole('menuitem', { name: /code/i })).toBeTruthy()
     expect(screen.getByRole('menuitem', { name: /background jobs/i })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: 'mcp · research · sources' })).toBeTruthy()
     expect(listSkills).toHaveBeenCalledTimes(2)
     expect(listTools).toHaveBeenCalledTimes(2)
+  })
+
+  it('shows only catalog capabilities and localizes known Skills through i18n', async () => {
+    render(<SkillControl {...props({
+      t: tZh,
+      listSkills: () => Promise.resolve([CATALOG[0]!]),
+      listTools: () => Promise.resolve(TOOLS),
+    })} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Skill' }))
+    const pdf = await screen.findByRole('menuitem', { name: 'PDF 文档' })
+    expect(screen.queryByRole('menuitem', { name: /演示文稿|slides/i })).toBeNull()
+    expect(screen.queryByRole('menuitem', { name: /mcp/i })).toBeNull()
+    fireEvent.focus(pdf)
+    expect(screen.getByRole('tooltip').textContent).toBe(
+      '按需读取、提取、OCR 或生成当前工作区中的 PDF',
+    )
   })
 
   it('identifies a user-defined mode without exposing its implementation id', async () => {
@@ -198,14 +229,14 @@ describe('SkillControl', () => {
       selectSkills: () => previous.promise,
     })} />)
     fireEvent.click(screen.getByRole('button', { name: 'Skill' }))
-    fireEvent.click(await screen.findByRole('menuitem', { name: /slides/i }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: /presentations/i }))
 
     view.rerender(<SkillControl {...props({
       sessionId: 'next-session',
       listSkills: () => Promise.resolve(NEXT_CATALOG),
     })} />)
     fireEvent.click(screen.getByRole('button', { name: 'Skill' }))
-    await screen.findByRole('menuitem', { name: /slides/i })
+    await screen.findByRole('menuitem', { name: /presentations/i })
     expect(screen.getByRole('button', { name: 'Skill' })).toBeTruthy()
 
     await act(async () => { previous.resolve(['slides']) })

@@ -1,0 +1,6 @@
+# Bilingual-pair consistency record (docs/i18n/README.md): the git blob hash of each
+# side as of the last confirmed-consistent state. Both languages carry equal authority;
+# after editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write .agents/notes/implemented/architecture/2026-09-01-wangh-workspace-projection-and-lazy-capabilities.md
+2026-09-01-wangh-workspace-projection-and-lazy-capabilities.md: c1f3ac435fc2c72c136fc02041a3c3a68d24ffd9
+2026-09-01-wangh-workspace-projection-and-lazy-capabilities.zh.md: 3e1e6168f8cceaa54a81aa5f47dd11591be50ff8

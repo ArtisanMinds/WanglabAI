@@ -9,6 +9,9 @@ import {
   IconCodeOutline16,
   IconCordisPluginOutline14,
   IconGlobeOutline14,
+  IconImageOutline16,
+  IconIntegrationsOutline16,
+  IconListPenOutline16,
   IconSkillOutline16,
   IconTerminalOutline16,
   Menu,
@@ -60,7 +63,7 @@ const TOOL_GROUPS: readonly {
   },
   {
     id: 'code',
-    names: new Set(['read', 'write', 'edit', 'str_replace_editor', 'glob', 'grep', 'lsp']),
+    names: new Set(['write', 'edit', 'str_replace_editor', 'lsp']),
     icon: <IconCodeOutline16 size={14} />,
   },
   {
@@ -84,9 +87,6 @@ const TOOL_GROUPS: readonly {
 
 const VISIBLE_GROUPS: Record<SkillMode, ReadonlySet<ToolGroupId>> = {
   chat: new Set(['web', 'code']),
-  // Work keeps the Chat surface and adds the long-running/delegation tools.
-  // The native preset decides which rows are actually enabled; this only
-  // controls which optional groups the user can inspect from the menu.
   work: new Set(['web', 'code', 'jobs', 'agents', 'workflow']),
   custom: new Set(['web', 'code', 'jobs', 'agents', 'workflow']),
 }
@@ -117,6 +117,18 @@ function toolGroups(
       tools: matches,
     }]
   })
+  if (mode === 'work') {
+    return [
+      ...groups,
+      ...tools.filter(tool => !grouped.has(tool.name) && tool.name.startsWith('mcp__')).map(tool => ({
+        id: `tool:${tool.name}`,
+        label: tool.name.split('__').filter(Boolean).join(' · '),
+        description: tool.description,
+        icon: <IconCordisPluginOutline14 size={14} />,
+        tools: [tool],
+      })),
+    ]
+  }
   if (mode !== 'custom') return groups
   for (const group of TOOL_GROUPS) {
     for (const name of group.names) grouped.add(name)
@@ -133,13 +145,38 @@ function toolGroups(
   ]
 }
 
-function menuLabel(name: string, description: string) {
-  return (
-    <span className={css.item}>
-      <span className={css.itemName}>{name}</span>
-      <span className={css.itemDescription}>{description}</span>
-    </span>
-  )
+function skillPresentation(skill: SkillEntry, t: SkillControlProps['t']): {
+  label: string
+  description: string
+  icon: ReactNode
+} {
+  const name = skill.name.toLowerCase()
+  if (name === 'pdf') {
+    return {
+      label: t('capabilities.skill.pdf'),
+      description: t('capabilities.skill.pdf.hint'),
+      icon: <IconSkillOutline16 size={14} />,
+    }
+  }
+  if (name === 'word' || name === 'docx') {
+    return {
+      label: t('capabilities.skill.word'),
+      description: t('capabilities.skill.word.hint'),
+      icon: <IconListPenOutline16 size={14} />,
+    }
+  }
+  if (name === 'slides' || name === 'ppt' || name === 'pptx' || name === 'presentation') {
+    return {
+      label: t('capabilities.skill.slides'),
+      description: t('capabilities.skill.slides.hint'),
+      icon: <IconImageOutline16 size={14} />,
+    }
+  }
+  return {
+    label: skill.name,
+    description: skill.whenToUse ?? skill.description,
+    icon: <IconSkillOutline16 size={14} />,
+  }
 }
 
 export function SkillControl({
@@ -229,8 +266,6 @@ export function SkillControl({
   }
 
   const groups = toolGroups(mode, state.tools, t)
-  // DSH returns the current mode's enabled state; the full catalog remains
-  // visible so users can add Skills in Chat or turn Work defaults off.
   const skills = state.skills
   const enabledTools = new Set(state.tools.filter(item => item.enabled).map(item => item.name))
   const enabledSkills = new Set(state.skills.filter(item => item.enabled).map(item => item.name))
@@ -252,24 +287,25 @@ export function SkillControl({
           ...(mode === undefined
             ? []
             : [{ type: 'label' as const, id: '__mode__', text: t(`capabilities.mode.${mode}.summary`) }]),
-          ...(groups.length === 0
-            ? []
-            : [{ type: 'label' as const, id: '__tools__', text: t('capabilities.tools') }]),
           ...groups.map((group): MenuEntry => ({
             id: group.id,
             icon: group.icon,
-            label: menuLabel(group.label, group.description),
+            label: group.label,
+            tooltip: group.description,
+            toggle: true,
             disabled: busy,
           })),
-          ...(skills.length === 0
-            ? []
-            : [{ type: 'label' as const, id: '__skills__', text: t('capabilities.skills') }]),
-          ...skills.map((skill): MenuEntry => ({
-            id: `skill:${skill.name}`,
-            icon: <IconSkillOutline16 size={14} />,
-            label: menuLabel(skill.name, skill.whenToUse ?? skill.description),
-            disabled: busy,
-          })),
+          ...skills.map((skill): MenuEntry => {
+            const presentation = skillPresentation(skill, t)
+            return {
+              id: `skill:${skill.name}`,
+              icon: presentation.icon,
+              label: presentation.label,
+              tooltip: presentation.description,
+              toggle: true,
+              disabled: busy,
+            }
+          }),
         ]
   const footer: MenuEntry[] = selectableCount === 0 ? [] : [
     {
@@ -344,7 +380,7 @@ export function SkillControl({
             if (next) load()
           }}
         >
-          <IconSkillOutline16 />
+          <IconIntegrationsOutline16 />
           <span className={css.triggerLabel}>{t('capabilities.open')}</span>
           {modeLabel !== undefined && <span className={css.modeLabel}>· {modeLabel}</span>}
           <IconChevronDownOutline14 className={css.chevron} />

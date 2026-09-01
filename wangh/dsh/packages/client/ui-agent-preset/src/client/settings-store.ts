@@ -114,6 +114,12 @@ export function invalidateRoster(api: Pick<IApiClient, 'agentPresets'>): void {
   rosterCache.delete(api.agentPresets)
 }
 
+/** Drop a settled roster while preserving a read another surface already started. */
+export function refreshRoster(api: Pick<IApiClient, 'agentPresets'>): void {
+  const entry = rosterCache.get(api.agentPresets)
+  if (entry?.pending === undefined) rosterCache.delete(api.agentPresets)
+}
+
 /** Return the settled roster without starting a wire read. */
 export function cachedRoster(api: Pick<IApiClient, 'agentPresets'>): RosterValue | undefined {
   return rosterCache.get(api.agentPresets as object)?.value

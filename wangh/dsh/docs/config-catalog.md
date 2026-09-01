@@ -802,6 +802,8 @@ export interface Config {
    * container whose DISPLAY points nowhere a user can see.
    */
   nativeOpen?: boolean
+  /** Persist a session model switch as the standalone DSH default. */
+  persistSelectedModelAsDefault?: boolean
   /**
    * DEFLATE level for every session-log ZIP entry: `0` stores without
    * compression, `1` favors CPU/latency, and `9` favors archive size.
@@ -3090,7 +3092,7 @@ export interface Config {
 export type DeepSeekSearchProtocol = 'anthropic-messages' | 'openai-responses'
 ```
 
-Source: [`packages/web/web-search-deepseek/src/index.ts:78`](../packages/web/web-search-deepseek/src/index.ts)
+Source: [`packages/web/web-search-deepseek/src/index.ts:79`](../packages/web/web-search-deepseek/src/index.ts)
 
 <a id="deepseek-aidsh-web-search-exa"></a>
 

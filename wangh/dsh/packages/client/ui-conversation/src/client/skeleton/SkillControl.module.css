@@ -40,27 +40,3 @@
 .chevron {
   flex: none;
 }
-
-.item {
-  display: grid;
-  min-width: 220px;
-  max-width: 320px;
-  gap: 2px;
-}
-
-.itemName {
-  overflow: hidden;
-  color: var(--dsw-alias-label-primary);
-  font-size: 13px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.itemDescription {
-  overflow: hidden;
-  color: var(--dsw-alias-label-secondary);
-  font-size: 11px;
-  line-height: 16px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}

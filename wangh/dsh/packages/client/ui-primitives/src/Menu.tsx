@@ -13,6 +13,7 @@ import type { CSSProperties, ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import clsx from 'clsx'
 import { IconCheckOutline16 } from './icons/index.tsx'
+import { Tooltip } from './Tooltip.tsx'
 import { usePointerGrace } from './pointer-grace.ts'
 import css from './Menu.module.css'
 
@@ -23,6 +24,10 @@ export interface MenuItem {
   disabled?: boolean
   /** Leading icon (figma .Menu_cell gap 8). */
   icon?: ReactNode
+  /** Hover/focus explanation without making the row permanently two lines tall. */
+  tooltip?: string
+  /** Render the selected state as an OpenWebUI-style availability switch. */
+  toggle?: boolean
   /** Destructive row: error-colored text/icon and danger hover fill. */
   danger?: boolean
   /** Nested card opened to the right on hover/focus. */
@@ -209,6 +214,31 @@ export function Menu({ open, anchor, items, selectedId, selectedIds, onSelect, o
     const hasSub = entry.submenu !== undefined && entry.submenu.length > 0
     const subOpen = hasSub && openSubmenuId === entry.id
     const selected = entry.id === selectedId || selectedIds?.includes(entry.id) === true
+    const row = (
+      <button
+        type="button"
+        role="menuitem"
+        className={clsx(css.item, selected && css.selected, entry.danger === true && css.danger)}
+        disabled={entry.disabled}
+        aria-haspopup={hasSub ? 'menu' : undefined}
+        aria-expanded={hasSub ? subOpen : undefined}
+        aria-pressed={entry.toggle === true ? selected : undefined}
+        onFocus={() => { setOpenSubmenuId(hasSub ? entry.id : null) }}
+        onClick={() => {
+          if (hasSub) {
+            setOpenSubmenuId(entry.id)
+            return
+          }
+          onSelect(entry.id)
+        }}
+      >
+        {entry.icon !== undefined && <span className={css.itemIcon}>{entry.icon}</span>}
+        <span className={css.itemLabel}>{entry.label}</span>
+        {entry.toggle === true
+          ? <span className={clsx(css.switch, selected && css.switchOn)} aria-hidden="true" />
+          : selected && <IconCheckOutline16 className={css.check} />}
+      </button>
+    )
     return (
       <div
         key={entry.id}
@@ -216,27 +246,9 @@ export function Menu({ open, anchor, items, selectedId, selectedIds, onSelect, o
         onMouseEnter={() => { setOpenSubmenuId(hasSub ? entry.id : null) }}
         onMouseLeave={() => { setOpenSubmenuId(null) }}
       >
-        <button
-          type="button"
-          role="menuitem"
-          className={clsx(css.item, selected && css.selected, entry.danger === true && css.danger)}
-          disabled={entry.disabled}
-          aria-haspopup={hasSub ? 'menu' : undefined}
-          aria-expanded={hasSub ? subOpen : undefined}
-          onFocus={() => { setOpenSubmenuId(hasSub ? entry.id : null) }}
-          onClick={() => {
-            if (hasSub) {
-              setOpenSubmenuId(entry.id)
-              return
-            }
-            onSelect(entry.id)
-          }}
-        >
-          {entry.icon !== undefined && <span className={css.itemIcon}>{entry.icon}</span>}
-          <span className={css.itemLabel}>{entry.label}</span>
-          {/* Selection marker is a trailing check (figma .Menu_cell), not a fill. */}
-          {selected && <IconCheckOutline16 className={css.check} />}
-        </button>
+        {entry.tooltip === undefined
+          ? row
+          : <Tooltip label={entry.tooltip} side="top" delayMs={250} maxWidth={320}>{row}</Tooltip>}
         {subOpen && entry.submenu !== undefined && (
           <div className={clsx(css.submenu, compact && css.compactList)} role="menu">
             {entry.submenu.map(sub => (

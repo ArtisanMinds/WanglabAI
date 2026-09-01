@@ -11,7 +11,7 @@
   - tablist:
     - tab "Chat" [selected]
     - tab "Trajectory"
-- text: Show the Markdown image policy. {{clock}}
+- text: Show the Markdown image policy.
 - button "Copy":
   - img
 - heading "Markdown images" [level=2]
@@ -23,7 +23,6 @@
   - img
 - button "Branch into a new conversation":
   - img
-- text: {{clock}} Ran for {{duration}}
 - textbox "Message the agent"
 - button "Commands":
   - img

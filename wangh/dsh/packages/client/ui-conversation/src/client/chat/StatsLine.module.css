@@ -12,11 +12,6 @@
   text-align: center;
 }
 
-.billing {
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-
 .diagnostics {
   display: block;
   overflow: hidden;

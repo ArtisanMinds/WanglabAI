@@ -755,7 +755,7 @@ describe('WorkspaceFilePanel', () => {
     })
   })
 
-  it('uploads files dropped onto the active Workspace folder', async () => {
+  it('uploads files dropped anywhere in the active Workspace drawer', async () => {
     const root = listing('/workspace')
     root.entries = []
     const fs = {
@@ -776,16 +776,16 @@ describe('WorkspaceFilePanel', () => {
       />,
     )
 
-    const explorer = await screen.findByLabelText('项目资源管理器')
+    const viewer = await screen.findByLabelText('文件预览')
     await screen.findByText('此文件夹为空')
     const file = new File(['brief'], 'brief.pdf', { type: 'application/pdf' })
     const transfer = { types: ['Files'], files: [file], dropEffect: 'none' }
 
-    fireEvent.dragEnter(explorer, { dataTransfer: transfer })
+    fireEvent.dragEnter(viewer, { dataTransfer: transfer })
     expect(screen.getByText('上传到当前文件夹')).toBeTruthy()
-    fireEvent.dragOver(explorer, { dataTransfer: transfer })
+    fireEvent.dragOver(viewer, { dataTransfer: transfer })
     expect(transfer.dropEffect).toBe('copy')
-    fireEvent.drop(explorer, { dataTransfer: transfer })
+    fireEvent.drop(viewer, { dataTransfer: transfer })
 
     await vi.waitFor(() => {
       expect(uploadFile).toHaveBeenCalledWith('/workspace', file)
@@ -834,6 +834,103 @@ describe('WorkspaceFilePanel', () => {
     await vi.waitFor(() => {
       expect(uploadFile).toHaveBeenCalledWith(root.path, file)
     })
+  })
+
+  it('drops a previous workspace directory before listing a newly bound root', async () => {
+    let root = '/workspace-a'
+    const listDirectory = vi.fn(async (path?: string) => {
+      const activePath = path ?? root
+      const result = listing(activePath)
+      result.home = root
+      result.crumbs = [{ name: root.slice(1), path: root, hidden: false }]
+      result.entries = []
+      return result
+    })
+    const fs = {
+      readFile: vi.fn(async () => { throw new Error('readFile must not be called') }),
+      listDirectory,
+    }
+    const view = render(
+      <WorkspaceFilePanel
+        sessionId={SESSION}
+        cwd="/workspace-a"
+        initialDirectory="/workspace-a/docs"
+        workspaces={fs}
+        onOpenFile={noopOpenFile}
+        t={t}
+      />,
+    )
+
+    await vi.waitFor(() => {
+      expect(listDirectory).toHaveBeenCalledWith(
+        '/workspace-a/docs', expect.any(AbortSignal), SESSION,
+      )
+    })
+    listDirectory.mockClear()
+    root = '/workspace-b'
+    view.rerender(
+      <WorkspaceFilePanel
+        sessionId={SESSION}
+        cwd="/workspace-b"
+        initialDirectory="/workspace-a/docs"
+        workspaces={fs}
+        onOpenFile={noopOpenFile}
+        t={t}
+      />,
+    )
+
+    await vi.waitFor(() => {
+      expect(listDirectory).toHaveBeenCalledWith(undefined, expect.any(AbortSignal), SESSION)
+    })
+    expect(listDirectory.mock.calls.some(([path]) =>
+      typeof path === 'string' && path.startsWith('/workspace-a'))).toBe(false)
+  })
+
+  it('asks the Host for the root when a retained panel moves to another session', async () => {
+    const nextSession = 'next-preview-session' as SessionId
+    const listDirectory = vi.fn(async (path?: string) => {
+      const activePath = path ?? '/workspace'
+      const result = listing(activePath)
+      result.entries = []
+      return result
+    })
+    const fs = {
+      readFile: vi.fn(async () => { throw new Error('readFile must not be called') }),
+      listDirectory,
+    }
+    const view = render(
+      <WorkspaceFilePanel
+        sessionId={SESSION}
+        cwd="/workspace"
+        initialDirectory="/workspace/docs"
+        workspaces={fs}
+        onOpenFile={noopOpenFile}
+        t={t}
+      />,
+    )
+    await vi.waitFor(() => {
+      expect(listDirectory).toHaveBeenCalledWith(
+        '/workspace/docs', expect.any(AbortSignal), SESSION,
+      )
+    })
+    listDirectory.mockClear()
+
+    view.rerender(
+      <WorkspaceFilePanel
+        sessionId={nextSession}
+        cwd="/workspace"
+        workspaces={fs}
+        onOpenFile={noopOpenFile}
+        t={t}
+      />,
+    )
+
+    await vi.waitFor(() => {
+      expect(listDirectory).toHaveBeenCalledWith(
+        undefined, expect.any(AbortSignal), nextSession,
+      )
+    })
+    expect(listDirectory.mock.calls.some(([path]) => path === '/workspace/docs')).toBe(false)
   })
 
   it('rejects unsafe folder names locally and surfaces host creation failures', async () => {

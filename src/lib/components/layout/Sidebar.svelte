@@ -84,8 +84,13 @@
 	let folders = {};
 	let folderRegistry: Record<
 		string,
-		{ setFolderItems?: () => unknown; upsertChat?: (chat: unknown) => unknown }
+		{
+			setFolderItems?: () => unknown;
+			upsertChat?: (chat: unknown) => unknown;
+			reveal?: () => unknown;
+		}
 	> = {};
+	let wanghSidebarRefresh: Promise<void> = Promise.resolve();
 
 	let newFolderId = null;
 
@@ -229,6 +234,25 @@
 		await chats.set([...($chats ? $chats : []), ...newChatList]);
 
 		chatListLoading = false;
+	};
+
+	const wanghSidebarRefreshHandler = (event: Event) => {
+		const detail = (event as CustomEvent<{ folderId?: unknown }>).detail;
+		const updatesSelection = Object.prototype.hasOwnProperty.call(detail ?? {}, 'folderId');
+		const folderId = typeof detail?.folderId === 'string' ? detail.folderId : null;
+		wanghSidebarRefresh = wanghSidebarRefresh.then(async () => {
+			await initFolders();
+			if (updatesSelection) {
+				selectedFolder.set(folderId ? (folders[folderId] ?? null) : null);
+			}
+			if (folderId) showFolders = true;
+			await tick();
+			if (folderId) {
+				await folderRegistry[folderId]?.reveal?.();
+				return;
+			}
+			await Promise.all(Object.values(folderRegistry).map((folder) => folder?.setFolderItems?.()));
+		});
 	};
 
 	const importChatHandler = async (items, pinned = false, folderId = null) => {
@@ -448,6 +472,7 @@
 		window.addEventListener('touchend', onTouchEnd);
 
 		window.addEventListener('blur', onBlur);
+		window.addEventListener('wangh:sidebar-refresh', wanghSidebarRefreshHandler);
 
 		const dropZone = document.getElementById('sidebar');
 		if (dropZone) {
@@ -479,6 +504,7 @@
 			window.removeEventListener('touchend', onTouchEnd);
 
 			window.removeEventListener('blur', onBlur);
+			window.removeEventListener('wangh:sidebar-refresh', wanghSidebarRefreshHandler);
 
 			if (dropZone) {
 				dropZone.removeEventListener('dragover', onDragOver);

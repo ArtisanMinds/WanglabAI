@@ -377,6 +377,16 @@ export class Session implements SessionFace {
     return promise
   }
 
+  /** Open a host-confirmed blank session without an empty history request. */
+  openBlank(): void {
+    if (!this.blankBit || this.openState !== 'cold' || this.openPromise !== null) return
+    this.openState = 'open'
+    this.openError = null
+    this.hasMore = false
+    this.conversation.replaceWindow([], false)
+    this.notifier.markDirty()
+  }
+
   /** Page up: pull one earlier page with the window's first seq as beforeSeq and prepend. */
   async loadOlder(): Promise<void> {
     if (this.openState !== 'open' || !this.hasMore || this.loadingOlder) return

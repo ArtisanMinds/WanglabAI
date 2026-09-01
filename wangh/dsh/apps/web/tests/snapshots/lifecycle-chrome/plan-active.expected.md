@@ -36,7 +36,7 @@
 - button "Plan mode on, press to turn off": Plan
 - button "Skill":
   - img
-  - text: Skill
+  - text: Skill · Work
   - img
 - button "Select model, current DeepSeek-V4-Flash":
   - text: DeepSeek-V4-Flash

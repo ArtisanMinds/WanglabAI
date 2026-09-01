@@ -15,11 +15,11 @@ export interface MessageIconActionsProps {
   text: string
   /** Unix epoch ms for the clock label; omitted for transient messages. */
   time?: number | undefined
-  /** Turn wall time in ms; rendered as a persistent settled-turn metric. */
+  /** Turn wall time in ms; revealed with the settled-turn hover chrome. */
   runMs?: number | undefined
-  /** Turn first-step TTFT in ms; rendered as a persistent settled-turn metric. */
+  /** Turn first-step TTFT in ms; revealed with the settled-turn hover chrome. */
   ttftMs?: number | undefined
-  /** Turn decode throughput; rendered as a persistent settled-turn metric. */
+  /** Turn decode throughput; revealed with the settled-turn hover chrome. */
   tokensPerSecond?: number | undefined
   /** Slot-rendered metrics appended to the built-in settled-turn readings. */
   extraMetrics?: ReactNode
@@ -82,8 +82,7 @@ export function MessageIconActions({
       {formatMessageClock(time, t, day)}
     </span>
   )
-  // These readings remain visible after settlement; only the timestamp is
-  // hover-revealed.
+  // Runtime and billing readings share the timestamp's hover-revealed chrome.
   const metrics = [
     {
       key: 'run',

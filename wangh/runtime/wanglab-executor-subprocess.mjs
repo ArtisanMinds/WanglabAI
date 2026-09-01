@@ -50,26 +50,31 @@ class ExecutorRouter {
 		this.routes = new Map();
 	}
 
-	async route(runId, refresh = false) {
-		const current = this.routes.get(runId);
+	cacheKey(runId, persistentTerminal) {
+		return `${runId}:${persistentTerminal ? 'terminal' : 'run'}`;
+	}
+
+	async route(runId, refresh = false, persistentTerminal = false) {
+		const key = this.cacheKey(runId, persistentTerminal);
+		const current = this.routes.get(key);
 		const now = Math.floor(Date.now() / 1000);
 		if (!refresh && current?.value?.expires_at > now + ROUTE_REFRESH_SKEW_SECONDS) {
 			return current.value;
 		}
 		if (!refresh && current?.pending) return current.pending;
-		const pending = this.fetchRoute(runId);
-		this.routes.set(runId, { pending });
+		const pending = this.fetchRoute(runId, persistentTerminal);
+		this.routes.set(key, { pending });
 		try {
 			const value = await pending;
-			this.routes.set(runId, { value });
+			this.routes.set(key, { value });
 			return value;
 		} catch (error) {
-			if (this.routes.get(runId)?.pending === pending) this.routes.delete(runId);
+			if (this.routes.get(key)?.pending === pending) this.routes.delete(key);
 			throw error;
 		}
 	}
 
-	async fetchRoute(runId) {
+	async fetchRoute(runId, persistentTerminal = false) {
 		const response = await fetch(
 			new URL('/internal/v1/executor/route', this.gatewayURL),
 			{
@@ -78,7 +83,7 @@ class ExecutorRouter {
 					authorization: `Bearer ${internalRuntimeToken()}`,
 					'content-type': 'application/json'
 				},
-				body: JSON.stringify({ run_id: runId })
+				body: JSON.stringify({ run_id: runId, persistent_terminal: persistentTerminal })
 			}
 		);
 		const payload = await response.json().catch(() => undefined);
@@ -90,9 +95,9 @@ class ExecutorRouter {
 		return payload;
 	}
 
-	async request(runId, path, { method = 'POST', body, signal } = {}) {
+	async request(runId, path, { method = 'POST', body, signal, persistentTerminal = false } = {}) {
 		for (let attempt = 0; attempt < 2; attempt++) {
-			const route = await this.route(runId, attempt > 0);
+			const route = await this.route(runId, attempt > 0, persistentTerminal);
 			const response = await fetch(new URL(path, route.url), {
 				method,
 				headers: {
@@ -346,7 +351,8 @@ class RemoteTerminalHandle {
 				cols: spec.cols,
 				graceMs: spec.graceMs
 			},
-			signal: spec.signal
+			signal: spec.signal,
+			persistentTerminal: true
 		});
 		if (typeof created?.id !== 'string' || !Number.isSafeInteger(created?.pid)) {
 			throw new Error('executor terminal returned an invalid allocation');
@@ -366,7 +372,7 @@ class RemoteTerminalHandle {
 				const status = await this.tracked(this.router.request(
 					this.runId,
 					`/executor/v1/terminals/${encodeURIComponent(this.remoteId)}/poll`,
-					{ body: { offset: this.offset, waitMs: 250 } }
+					{ body: { offset: this.offset, waitMs: 250 }, persistentTerminal: true }
 				));
 				const frame = status?.output;
 				if (frame?.lossy) throw new Error('executor terminal transport lost output');
@@ -394,7 +400,7 @@ class RemoteTerminalHandle {
 		await this.tracked(this.router.request(
 			this.runId,
 			`/executor/v1/terminals/${encodeURIComponent(this.remoteId)}/input`,
-			{ body: { data } }
+			{ body: { data }, persistentTerminal: true }
 		));
 	}
 
@@ -403,7 +409,7 @@ class RemoteTerminalHandle {
 		const value = await this.tracked(this.router.request(
 			this.runId,
 			`/executor/v1/terminals/${encodeURIComponent(this.remoteId)}/foreground`,
-			{ body: {} }
+			{ body: {}, persistentTerminal: true }
 		));
 		const foreground = value?.foreground;
 		if (!foreground || !Number.isSafeInteger(foreground.process_group_id)) return undefined;
@@ -418,7 +424,7 @@ class RemoteTerminalHandle {
 		const value = await this.tracked(this.router.request(
 			this.runId,
 			`/executor/v1/terminals/${encodeURIComponent(this.remoteId)}/signal`,
-			{ body: { signal } }
+			{ body: { signal }, persistentTerminal: true }
 		));
 		if (!Number.isSafeInteger(value?.process_group_id)) {
 			throw new Error('executor terminal returned an invalid foreground process group');
@@ -434,7 +440,7 @@ class RemoteTerminalHandle {
 			await this.router.request(
 				this.runId,
 				`/executor/v1/terminals/${encodeURIComponent(this.remoteId)}`,
-				{ method: 'DELETE' }
+				{ method: 'DELETE', persistentTerminal: true }
 			);
 			await this.polling;
 			await Promise.allSettled([...this.inflight]);

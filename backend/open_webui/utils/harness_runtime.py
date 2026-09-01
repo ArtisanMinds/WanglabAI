@@ -73,6 +73,7 @@ log = logging.getLogger(__name__)
 
 _HARNESS_PROVIDER_PREFIX = "wanglab-run-"
 _HARNESS_CREDENTIAL_PREFIX = "WANGLAB_MODEL_"
+_HARNESS_SEARCH_CREDENTIAL_PREFIX = "WANGLAB_SEARCH_"
 _EMIT_INTERVAL_SECONDS = 0.04
 _PERSIST_INTERVAL_SECONDS = 1.0
 _RESPONSE_EVENT_INTERVAL_SECONDS = 0.1
@@ -327,6 +328,19 @@ def harness_credential_ref(run_id: str, model_id: str, protocol: str) -> str:
         .upper()
     )
     return f"{_HARNESS_CREDENTIAL_PREFIX}{digest}"
+
+
+def harness_search_credential_ref(run_id: str) -> str:
+    """Return the stable DSH hosted-search credential ref for one run.
+
+    DSH's route-aware search provider resolves this exact reference from the
+    initiating ``wanglab-run-*`` provider.  Keep it independent of model and
+    protocol so a model switch never strands a search credential under an old
+    model-specific key.
+    """
+
+    digest = hashlib.sha256(str(run_id).encode("utf-8")).hexdigest()[:24].upper()
+    return f"{_HARNESS_SEARCH_CREDENTIAL_PREFIX}{digest}"
 
 
 def canonical_usage_key(provider_response_id: Optional[str]) -> Optional[str]:
@@ -1737,7 +1751,8 @@ async def _unset_harness_run_relay_resources(
         (
             "model",
             harness_credential_ref(run.id, run.model_id, run.protocol),
-        )
+        ),
+        ("search", harness_search_credential_ref(run.id)),
     ]
     for purpose, ref in refs:
         try:
@@ -2367,14 +2382,25 @@ class HarnessRunExecutor:
         # adapter settings as a newly-created run.
         protocol = _harness_protocol(self.run.protocol)
 
-        async def set_model_credential() -> None:
+        async def set_credential(ref: str, purpose: str) -> None:
+            rpc_id = (
+                f"agent-run:{self.run.id}:credential"
+                if purpose == "model"
+                else f"agent-run:{self.run.id}:{purpose}-credential"
+            )
             await self.client.rpc(
                 "credentials.set",
-                {"ref": self.credential_ref, "value": relay_token},
-                rpc_id=f"agent-run:{self.run.id}:credential",
+                {"ref": ref, "value": relay_token},
+                rpc_id=rpc_id,
             )
 
-        await set_model_credential()
+        # The hosted-search adapter uses a separate deterministic reference,
+        # but both credentials carry the same signed run token. Set them in
+        # parallel so enabling route-aware search adds no serial gateway RTT.
+        await asyncio.gather(
+            set_credential(self.credential_ref, "model"),
+            set_credential(harness_search_credential_ref(self.run.id), "search"),
+        )
 
         model_id = self.run.model_id
         model_name = str(self.model.get("name") or model_id)

@@ -243,7 +243,7 @@ describe('embedded WangH bootstrap', () => {
     b.api.onList = () => Promise.resolve(ok({ items: [] }))
     b.api.onCreate = () => Promise.resolve(ok({ sessionId: sid('wangh-session') }))
 
-    b.svc.handleConnected()
+    void b.svc.handleConnected()
     // The connection callback is intentionally synchronous; drain the list,
     // create, and selection microtasks the same way the browser event loop does.
     for (let i = 0; i < 12; i += 1) await Promise.resolve()
@@ -255,32 +255,76 @@ describe('embedded WangH bootstrap', () => {
     expect(b.svc.list.getSnapshot().current).toBe('wangh-session')
   })
 
-  it('keeps the old stage visible until a host-rebound session opens', async () => {
+  it('keeps the old stage visible until a hot-retargeted session is injected', async () => {
     vi.stubGlobal('__DSH_SESSION_ID__', 'session-a')
     vi.stubGlobal('__DSH_WORKSPACE_ROOT__', '/workspace/a')
     const b = bench()
     await feedList(b, [{ id: 'session-a', cwd: '/workspace/a' }])
     expect(b.svc.list.getSnapshot().current).toBe('session-a')
+    const creation = deferred<ReturnType<typeof ok<{ sessionId: SessionId }>>>()
+    b.api.onCreate = () => creation.promise
+    const listCalls = b.api.callsOf('session.list').length
 
-    b.svc.rebindEmbeddedTarget(sid('session-b'), '/workspace/b')
+    b.svc.rebindEmbeddedTarget(sid('session-b'), '/workspace/b', false)
     expect(b.svc.list.getSnapshot().current).toBe('session-a')
-    b.api.onList = () => Promise.resolve(ok({
-      items: [{
-        sessionId: sid('session-b'),
-        cwd: '/workspace/b',
-        updatedAt: 2,
-        running: false,
-        blank: true,
-      }],
-    }) as never)
-    b.svc.handleConnected()
-    for (let i = 0; i < 12; i += 1) await Promise.resolve()
+    const retarget = b.svc.handleConnected(true)
+    creation.resolve(ok({ sessionId: sid('session-b') }))
+    await retarget
+    await Promise.resolve()
 
+    expect(b.api.callsOf('session.list')).toHaveLength(listCalls)
+    expect(b.api.callsOf('session.create')).toEqual([{
+      cwd: '/workspace/b',
+      sessionId: 'session-b',
+    }])
     expect(b.svc.list.getSnapshot().current).toBe('session-b')
     const historySessions = b.api.callsOf('session.history').map(call =>
       (call as { sessionId: string }).sessionId)
     expect(historySessions.at(-1)).toBe('session-b')
     expect(historySessions.filter(id => id === 'session-b')).toHaveLength(1)
+  })
+
+  it('hot-retargets an empty draft without list, history, or subagent RPCs', async () => {
+    const b = bench()
+    await feedList(b, [{ id: 'session-a', cwd: '/workspace/a' }])
+    b.svc.open(sid('session-a'))
+    await Promise.resolve()
+    const histories = b.api.callsOf('session.history').length
+    const catalogs = b.api.callsOf('subagent.list').length
+    const lists = b.api.callsOf('session.list').length
+
+    b.api.onCreate = () => Promise.resolve(ok({ sessionId: sid('draft-b') }))
+    b.svc.rebindEmbeddedTarget(sid('draft-b'), '/workspace/b', true)
+    await b.svc.handleConnected(true)
+    await Promise.resolve()
+
+    expect(b.api.callsOf('session.create')).toEqual([{
+      cwd: '/workspace/b',
+      sessionId: 'draft-b',
+    }])
+    expect(b.svc.list.getSnapshot().current).toBe('draft-b')
+    expect(b.api.callsOf('session.list')).toHaveLength(lists)
+    expect(b.api.callsOf('session.history')).toHaveLength(histories)
+    expect(b.api.callsOf('subagent.list')).toHaveLength(catalogs)
+  })
+
+  it('selects a mirrored target without list or create RPCs', async () => {
+    const b = bench()
+    await feedList(b, [
+      { id: 'session-a', cwd: '/workspace/a' },
+      { id: 'session-b', cwd: '/workspace/b' },
+    ])
+    b.svc.open(sid('session-a'))
+    await Promise.resolve()
+    const lists = b.api.callsOf('session.list').length
+
+    b.svc.rebindEmbeddedTarget(sid('session-b'), '/workspace/b', false)
+    await b.svc.handleConnected(true)
+    await Promise.resolve()
+
+    expect(b.svc.list.getSnapshot().current).toBe('session-b')
+    expect(b.api.callsOf('session.list')).toHaveLength(lists)
+    expect(b.api.callsOf('session.create')).toHaveLength(0)
   })
 
   it('coalesces repeated reconnect callbacks into one injected create', async () => {
@@ -290,8 +334,8 @@ describe('embedded WangH bootstrap', () => {
     b.api.onList = () => Promise.resolve(ok({ items: [] }))
     b.api.onCreate = () => Promise.resolve(ok({ sessionId: sid('wangh-session') }))
 
-    b.svc.handleConnected()
-    b.svc.handleConnected()
+    void b.svc.handleConnected()
+    void b.svc.handleConnected()
     for (let i = 0; i < 12; i += 1) await Promise.resolve()
 
     expect(b.api.callsOf('session.create')).toHaveLength(1)

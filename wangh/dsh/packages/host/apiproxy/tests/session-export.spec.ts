@@ -126,6 +126,7 @@ async function responseBytes(response: Response): Promise<Uint8Array> {
 }
 
 const API_PROXY_CONFIG_DEFAULTS = {
+  persistSelectedModelAsDefault: true,
   sessionExportCompressionLevel: 6,
   coldBlankProbeMaxBytes: 1024,
   liveAgentIdleTimeoutMinutes: 0,

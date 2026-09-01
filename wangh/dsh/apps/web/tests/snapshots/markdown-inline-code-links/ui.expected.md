@@ -11,7 +11,7 @@
   - tablist:
     - tab "Chat" [selected]
     - tab "Trajectory"
-- text: Show the local preview URL. {{clock}}
+- text: Show the local preview URL.
 - button "Copy":
   - img
 - heading "Inline code links" [level=2]
@@ -35,7 +35,6 @@
   - img
 - button "Branch into a new conversation":
   - img
-- text: {{clock}} Ran for {{duration}}
 - textbox "Message the agent"
 - button "Commands":
   - img

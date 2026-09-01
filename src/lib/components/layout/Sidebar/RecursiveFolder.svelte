@@ -286,6 +286,11 @@
 		open = folders[folderId].is_expanded;
 		folderRegistry[folderId] = {
 			setFolderItems,
+			reveal: async () => {
+				open = true;
+				await tick();
+				await setFolderItems();
+			},
 			upsertChat: (chat) => {
 				if (chat.folder_id && chat.folder_id !== folderId) {
 					return;

@@ -80,11 +80,12 @@ class ToolExecuteForm(BaseModel):
 
 
 class ExecutorRouteForm(BaseModel):
-    """Resolve one active run without accepting tenant identity from the caller."""
+    """Resolve a run capability, optionally for a session-persistent PTY."""
 
     model_config = ConfigDict(extra="forbid")
 
     run_id: StrictStr = Field(min_length=1, max_length=200)
+    persistent_terminal: bool = False
 
 
 def _executor_cwd(run) -> str:
@@ -210,7 +211,7 @@ async def resolve_executor_route(
     authorization: Optional[str] = Header(default=None),
     x_agent_runtime_token: Optional[str] = Header(default=None),
 ):
-    """Lazily resolve the private execution world for one active AgentRun."""
+    """Lazily resolve the private execution world for a run capability."""
 
     _runtime_auth(authorization, x_agent_runtime_token)
     run = Agents.get_run(form_data.run_id)
@@ -218,8 +219,10 @@ async def resolve_executor_route(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Agent run not found"
         )
-    if run.status not in ACTIVE_RUN_STATUSES and not Agents.has_active_provider_jobs(
-        run.user_id, run_id=run.id
+    if (
+        not form_data.persistent_terminal
+        and run.status not in ACTIVE_RUN_STATUSES
+        and not Agents.has_active_provider_jobs(run.user_id, run_id=run.id)
     ):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -270,10 +273,12 @@ async def resolve_executor_route(
             session_id=run.harness_session_id,
             cwd=cwd,
             expires_at=expires_at,
+            persistent_terminal=form_data.persistent_terminal,
         ),
         "cwd": cwd,
         "session_id": run.harness_session_id,
         "expires_at": expires_at,
+        "persistent_terminal": form_data.persistent_terminal,
     }
 
 

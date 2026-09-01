@@ -72,12 +72,24 @@ export function ProjectWorkspacePicker({
         || Math.min(POPOVER_WIDTH, Math.max(0, window.innerWidth - VIEWPORT_MARGIN * 2))
       const height = popoverRef.current?.offsetHeight
         || Math.min(POPOVER_MAX_HEIGHT, Math.max(0, window.innerHeight - VIEWPORT_MARGIN * 2))
+      const above = Math.max(0, rect.top - VIEWPORT_MARGIN - ANCHOR_GAP)
+      const below = Math.max(0, window.innerHeight - rect.bottom - VIEWPORT_MARGIN - ANCHOR_GAP)
+      // Keep the picker above the composer when it fits.  A hero anchor can
+      // also sit near the top edge, where the old above-only calculation
+      // produced a zero-height, invisible menu; use the larger side then.
+      const placeAbove = above >= Math.min(height, POPOVER_MAX_HEIGHT) || above >= below
       const maxHeight = Math.max(0, Math.min(
         POPOVER_MAX_HEIGHT,
-        rect.top - VIEWPORT_MARGIN - ANCHOR_GAP,
+        placeAbove ? above : below,
       ))
+      const renderedHeight = Math.min(height, maxHeight)
       setPosition({
-        top: Math.max(VIEWPORT_MARGIN, rect.top - ANCHOR_GAP - Math.min(height, maxHeight)),
+        top: placeAbove
+          ? Math.max(VIEWPORT_MARGIN, rect.top - ANCHOR_GAP - renderedHeight)
+          : Math.min(
+            Math.max(VIEWPORT_MARGIN, rect.bottom + ANCHOR_GAP),
+            Math.max(VIEWPORT_MARGIN, window.innerHeight - maxHeight - VIEWPORT_MARGIN),
+          ),
         left: Math.max(VIEWPORT_MARGIN, Math.min(rect.left, window.innerWidth - width - VIEWPORT_MARGIN)),
         maxHeight,
       })

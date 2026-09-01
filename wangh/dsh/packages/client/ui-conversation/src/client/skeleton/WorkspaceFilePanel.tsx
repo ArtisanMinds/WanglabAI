@@ -182,6 +182,16 @@ function relativePath(root: string | undefined, path: string): string {
   return relative === '' ? '/' : `/${relative}`
 }
 
+function initialBrowserDirectory(
+  cwd: string | undefined,
+  path: string | undefined,
+  initialDirectory: string | undefined,
+): string {
+  if (path !== undefined) return parentPath(path)
+  if (initialDirectory === undefined || initialDirectory === '') return ''
+  return cwd === undefined || inside(cwd, initialDirectory) ? initialDirectory : ''
+}
+
 const TEXT_PREVIEW_MAX_LINES = 2_000
 const TEXT_PREVIEW_MAX_CHARS = 512_000
 
@@ -525,7 +535,7 @@ export function WorkspaceFilePanel({
 }: WorkspaceFilePanelProps) {
   const [view, setView] = useState<WorkspaceFileView | null>(null)
   const [directory, setDirectory] = useState(() =>
-    path === undefined ? (initialDirectory ?? '') : parentPath(path))
+    initialBrowserDirectory(cwd, path, initialDirectory))
   const [listing, setListing] = useState<DirectoryListing | null>(null)
   const [loading, setLoading] = useState(true)
   const [directoryLoading, setDirectoryLoading] = useState(false)
@@ -544,22 +554,31 @@ export function WorkspaceFilePanel({
   const entriesRef = useRef<HTMLUListElement>(null)
   const dragDepthRef = useRef(0)
   const uploadInputId = useId()
-  const activeListing = listing !== null && (directory === '' || listing.path === directory)
+  const browserKey = `${String(sessionId)}\u0000${cwd ?? ''}\u0000${path ?? ''}\u0000${initialDirectory ?? ''}`
+  const browserKeyRef = useRef(browserKey)
+  const browserChanged = browserKeyRef.current !== browserKey
+  if (browserChanged) browserKeyRef.current = browserKey
+  const browserDirectory = browserChanged
+    ? initialBrowserDirectory(cwd, path, initialDirectory)
+    : directory
+  const activeListing = listing !== null && (browserDirectory === '' || listing.path === browserDirectory)
     ? listing
     : null
-  const activeDirectory = activeListing?.path ?? directory
-  const workspaceRoot = activeListing?.home ?? listing?.home ?? cwd
+  const activeDirectory = activeListing?.path ?? browserDirectory
+  const workspaceRoot = browserChanged ? cwd : activeListing?.home ?? listing?.home ?? cwd
   const requestedDirectory =
-    directory !== '' && listing !== null && !inside(listing.home, directory)
+    browserDirectory !== '' && cwd !== undefined && !inside(cwd, browserDirectory)
+      ? ''
+      : browserDirectory !== '' && listing !== null && !inside(listing.home, browserDirectory)
       ? listing.home
-      : directory
+      : browserDirectory
 
   // The panel instance is retained while the details surface switches from
   // one file to another. Keep the folder navigator anchored to the new file's
   // parent instead of leaving it on the previous preview directory.
   useEffect(() => {
-    setDirectory(path === undefined ? (initialDirectory ?? '') : parentPath(path))
-  }, [cwd, initialDirectory, path, sessionId])
+    setDirectory(initialBrowserDirectory(cwd, path, initialDirectory))
+  }, [browserKey, cwd, initialDirectory, path])
 
   useEffect(() => {
     setListing(null)
@@ -783,15 +802,6 @@ export function WorkspaceFilePanel({
     <aside
       className={css.browser}
       aria-label={t('file.explorer')}
-      data-drop-active={dropActive || undefined}
-      onDragEnter={enterDropTarget}
-      onDragOver={(event) => {
-        if (!canUpload || !containsFiles(event)) return
-        event.preventDefault()
-        event.dataTransfer.dropEffect = 'copy'
-      }}
-      onDragLeave={leaveDropTarget}
-      onDrop={dropFiles}
     >
       {uploadFile !== undefined && (
         <input
@@ -804,12 +814,6 @@ export function WorkspaceFilePanel({
           data-workspace-upload=""
           onChange={uploadFromInput}
         />
-      )}
-      {dropActive && (
-        <div className={css.dropTarget} role="status">
-          <IconPaperclipOutline16 />
-          <span>{t('file.dropUpload')}</span>
-        </div>
       )}
       <div className={css.toolbar}>
         <button
@@ -1084,7 +1088,26 @@ export function WorkspaceFilePanel({
   )
 
   return (
-    <div className={css.root} data-workspace-file-panel="" data-layout={layout}>
+    <div
+      className={css.root}
+      data-workspace-file-panel=""
+      data-layout={layout}
+      data-drop-active={dropActive || undefined}
+      onDragEnter={enterDropTarget}
+      onDragOver={(event) => {
+        if (!canUpload || !containsFiles(event)) return
+        event.preventDefault()
+        event.dataTransfer.dropEffect = 'copy'
+      }}
+      onDragLeave={leaveDropTarget}
+      onDrop={dropFiles}
+    >
+      {dropActive && (
+        <div className={css.dropTarget} role="status">
+          <IconPaperclipOutline16 />
+          <span>{t('file.dropUpload')}</span>
+        </div>
+      )}
       <div className={css.layout}>
         {browser}
         {preview}

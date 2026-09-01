@@ -1,5 +1,47 @@
 # 更新日志
 
+## [0.6.0-rc.18] - 2026.09.01
+
+RC.18 将工作区文件、持久终端和 DSH 会话继续收敛到同一条服务端绑定链路，修复跨轮次
+终端路由仍携带首轮 AgentRun 的问题。上传、拖拽、目录浏览和文件预览均使用当前会话
+派生的 workspace root；模型切换仍只更新 DSH Session route，不重建 Harness。
+
+### Changed
+
+- 持久 PTY capability 明确标记为 `persistent_terminal`，同一用户、DSH session 和
+  workspace cwd 可以跨 AgentRun 复用；普通 process 仍严格绑定单次 run，跨 session 或
+  cwd 的请求继续被拒绝。
+- Workspace Files 的选择上传、拖拽上传、目录创建、面包屑、代码/Markdown/PDF/PPTX/
+  图片预览继续走 Host workspace API，上传成功后刷新当前目录并写入文件引用。
+- DSH `tool-skill` 只发布可见 Skill 的摘要目录，正文仅在模型调用 `skill` 或用户显式
+  `/skill` 时加载；WangH 不再强制注入 `time-context`。
+- 统计信息保持单行：本轮 `Cost`、Conversation 累计费用、turn/step、耗时、TTFT、
+  吞吐、Cache hit 和 tokens 统一使用 New API/DSH 权威返回；消息详细指标只在悬浮或
+  聚焦时展开。
+- New Chat 复用同一个 DSH iframe，只重连 chat-scoped 事件传输并直接绑定目标 Session；
+  热切换不再执行 `session.list`、`workspace.list`、旧历史/子代理同步或全局
+  `connection/reset`。空草稿直接打开空会话窗口，不请求 history/subagent 目录。
+- 嵌入式模型切换不再把当前 Session 的选择写成 DSH 共享默认模型，因此不会触发
+  settings 更新和模型/preset/command/skill 目录级联刷新；独立 DSH 保持原有默认行为。
+- 容器化 DSH Worker 显式使用原生 `--no-open`，WangH patch 同步保留
+  `webStartup.openBrowser`，不再在四个常驻 Worker 启动时执行无效的桌面浏览器交接。
+- 版本和 RC13 部署配置统一升级到 `0.6.0-rc.18`，沿用原有 `wanglabai-rc13` 数据库、
+  Redis、workspace 和四个 DSH worker 状态卷，不创建新的开发数据库或备份。
+
+### Verification
+
+- DSH GUI 完整回归 `4035 passed, 1 skipped`；聚焦 UI 回归 `77 passed`，前端工具测试
+  `25 passed`。
+- Project folder/workspace RPC `27 passed`；后端 terminal/workspace `85 passed`；executor
+  PTY `8 passed`；Skill composition `4 passed`。
+- DSH runtime `379 passed`；热绑定、模型与后端 draft 定向回归分别为 `75 passed`、
+  `14 passed`、`75 passed`；DSH Host/Client typecheck、DSH 完整构建和 OpenWebUI
+  production build 通过。
+- `9900` 实栈协议测试中，热 New Chat 的 DSH HTML、Workspace 与 Session 创建分别为
+  `29 ms`、`14 ms`、`76 ms`，模型切换为 `25 ms`；四个 Worker 与 WebUI 均为 healthy。
+- `git diff --check` 通过。全仓 `npm run check` 仍被既有类型检查基线阻塞（`88` 个文件中
+  `363 errors, 6 warnings`），本版本不宣称该项通过。
+
 ## [0.6.0-rc.17] - 2026.09.01
 
 RC.17 修复工作区上传后模型无法引用文件的问题，并把 Chat、Work 的内置能力重新交给
@@ -27,7 +69,7 @@ DSH 原生 preset 一次性装配。新对话继续复用常驻 Harness 与已�
   catalog revision 或 client boot revision 变化时才重新解析，模型名称、分组、简介、
   输入输出模态与自身头像继续以 OpenWebUI 管理员配置为准
 - 搜索保持 provider-neutral `wanglab-mcp`，网页抓取保持 DSH HTTP fetch；MCP 搜索预算
-  恢复为 55 秒，并启用每分钟刷新的 DSH `time-context`，使工具调用获得当前日期时间。
+  保持 55 秒，时间上下文仍由 DSH 原生按需能力决定，不由 WangH 全局注入。
   DeepSeek hosted search 继续禁用
 
 ### Verification

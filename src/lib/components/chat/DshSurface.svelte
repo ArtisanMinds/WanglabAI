@@ -28,9 +28,15 @@
 
 	export let chatId: string;
 	export let modelId = '';
+	export let projectId: number | null = null;
 	export let locale = '';
 	export let onPromptAccepted: (text: string) => void = () => {};
 	export let onModelSelected: (modelId: string) => void = () => {};
+	export let onWorkspaceBound: (binding: {
+		sessionId: string;
+		workspaceRoot: string;
+		folderId?: string | null;
+	}) => void = () => {};
 
 	type Phase = 'starting' | 'loading' | 'ready' | 'error';
 
@@ -89,6 +95,7 @@
 			apiBaseUrl: WEBUI_API_BASE_URL,
 			chatId,
 			modelId,
+			projectId,
 			locale
 		});
 		const surfaceUrl = location.url;
@@ -149,6 +156,7 @@
 				basePath,
 				sessionId: workspace.sessionId,
 				workspaceRoot: workspace.root,
+				modelId,
 				workspace
 			};
 			target.postMessage(message, window.origin);
@@ -250,6 +258,7 @@
 				apiBaseUrl: WEBUI_API_BASE_URL,
 				chatId: boundChatId,
 				modelId,
+				projectId,
 				locale
 			});
 			markReady();
@@ -264,6 +273,7 @@
 			if (binding !== null) {
 				frameSessionId = binding.sessionId;
 				frameWorkspaceRoot = binding.workspaceRoot;
+				onWorkspaceBound(binding);
 			}
 			return;
 		}

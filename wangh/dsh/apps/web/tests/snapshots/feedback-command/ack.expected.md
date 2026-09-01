@@ -13,7 +13,7 @@
   - tablist:
     - tab "Chat" [selected]
     - tab "Trajectory"
-- text: Reply with the single word LIGHTHOUSE and stop. {{clock}}
+- text: Reply with the single word LIGHTHOUSE and stop.
 - button "Copy":
   - img
 - button "Runtime environment WangH":
@@ -29,7 +29,6 @@
   - img
 - button "Branch into a new conversation":
   - img
-- text: {{clock}} Ran for {{duration}} TTFT {{duration}} {{throughput}} tok/s
 - 'button "feedback Feedback recorded for session session-{{uuid}} Anonymous user: {{uuid}}. Session sharing is enabled."':
   - img
   - img
@@ -40,7 +39,7 @@
 - 'button "Access mode, current: Workspace Write"': Workspace Write
 - button "Skill":
   - img
-  - text: Skill
+  - text: Skill · Work
   - img
 - button "Select model, current DeepSeek-V4-Flash":
   - text: DeepSeek-V4-Flash

@@ -15,7 +15,7 @@
   - tablist:
     - tab "Chat" [selected]
     - tab "Trajectory"
-- text: Explain event sourcing in one sentence. {{clock}}
+- text: Explain event sourcing in one sentence.
 - button "Copy":
   - img
 - button "Runtime environment WangH":
@@ -30,7 +30,7 @@
 - 'button "Access mode, current: Custom" [disabled]': Custom
 - button "Skill":
   - img
-  - text: Skill
+  - text: Skill · Work
   - img
 - button "Stop generating"
 - button "Send message" [disabled]

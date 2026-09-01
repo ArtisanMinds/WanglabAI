@@ -807,6 +807,8 @@ export interface WorkspaceProject {
 /** Host-owned workspace binding shared by pre-prompt selection and file-root resolution. */
 export interface WorkspaceBindingState {
   projectId: number | null
+  /** Native OpenWebUI folder containing this conversation, when present. */
+  folderId?: string | null
   root: string
   /** User-facing root name; the server path is intentionally not displayed. */
   label?: string

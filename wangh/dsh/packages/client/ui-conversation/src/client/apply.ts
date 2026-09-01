@@ -140,6 +140,7 @@ function publishWorkspaceBinding(host: WanghHostWindow | null, binding: Workspac
     type: 'wangh:dsh:workspace-bound',
     sessionId,
     workspaceRoot: binding.root,
+    ...(binding.folderId === undefined ? {} : { folderId: binding.folderId }),
   }, origin === 'null' ? '*' : origin)
 }
 
@@ -152,6 +153,9 @@ function workspaceBindingFromValue(value: unknown): WorkspaceBindingState | null
   if (typeof value !== 'object' || value === null) return null
   const candidate = value as Partial<WorkspaceBindingState>
   if (typeof candidate.root !== 'string' || !Array.isArray(candidate.projects)) return null
+  if (candidate.folderId !== undefined
+    && candidate.folderId !== null
+    && (typeof candidate.folderId !== 'string' || candidate.folderId.trim() === '')) return null
   const projects = candidate.projects.filter((item): item is WorkspaceProject => (
     typeof item === 'object' && item !== null
     && typeof (item as WorkspaceProject).id === 'number'
@@ -159,6 +163,7 @@ function workspaceBindingFromValue(value: unknown): WorkspaceBindingState | null
   ))
   return {
     projectId: typeof candidate.projectId === 'number' ? candidate.projectId : null,
+    ...(candidate.folderId === undefined ? {} : { folderId: candidate.folderId }),
     root: candidate.root,
     ...(typeof candidate.label === 'string' && candidate.label.trim() !== ''
       ? { label: candidate.label }

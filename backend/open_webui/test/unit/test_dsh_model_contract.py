@@ -17,6 +17,28 @@ def _allow_test_catalog_models(monkeypatch):
     )
 
 
+@pytest.fixture
+def _workspace_project(monkeypatch):
+    project = SimpleNamespace(id=42, user_id="user-a", name="Research")
+    monkeypatch.setattr(
+        dsh_web.Projects,
+        "get_project_by_id",
+        lambda project_id, user_id: (
+            project if project_id == project.id and user_id == project.user_id else None
+        ),
+    )
+    monkeypatch.setattr(
+        dsh_web,
+        "_ensure_project_folder",
+        lambda *_args: SimpleNamespace(id="folder-project"),
+    )
+    monkeypatch.setattr(
+        dsh_web,
+        "_sync_project_chat_folder",
+        lambda *_args: "folder-project",
+    )
+
+
 class _TerminalLeaseRedis:
     """Small Redis script double for cross-worker terminal lease tests."""
 
@@ -97,7 +119,9 @@ def _model_context():
 
 
 def test_shared_dsh_resolution_never_falls_back_to_a_user_executor(monkeypatch):
-    monkeypatch.setattr(dsh_web, "select_harness_worker", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        dsh_web, "select_harness_worker", lambda *_args, **_kwargs: None
+    )
 
     with pytest.raises(HTTPException) as raised:
         asyncio.run(dsh_web._resolve_target(SimpleNamespace(), _user()))
@@ -212,7 +236,9 @@ def test_project_context_reuses_terminal_and_shares_project_workspace():
     assert context.workspace_root == "/home/user/workspace/.projects/42"
 
 
-def test_workspace_bind_uses_owned_project_and_deterministic_session(monkeypatch):
+def test_workspace_bind_uses_owned_project_and_deterministic_session(
+    monkeypatch, _workspace_project
+):
     context = _model_context()
     context.session.project_id = None
     next_id = dsh_web._workspace_harness_session_id("user-a", "chat-a", 42, "dsh-a")
@@ -285,7 +311,9 @@ def test_workspace_bind_uses_owned_project_and_deterministic_session(monkeypatch
     ]
 
 
-def test_draft_workspace_bind_rotates_the_immutable_cwd_session(monkeypatch):
+def test_draft_workspace_bind_rotates_the_immutable_cwd_session(
+    monkeypatch, _workspace_project
+):
     draft_id = "draft-" + "d" * 32
     context = _model_context()
     context = dsh_web.DshChatContext(
@@ -368,7 +396,9 @@ def test_draft_workspace_bind_rotates_the_immutable_cwd_session(monkeypatch):
     ]
 
 
-def test_workspace_create_failure_does_not_change_database_binding(monkeypatch):
+def test_workspace_create_failure_does_not_change_database_binding(
+    monkeypatch, _workspace_project
+):
     context = _model_context()
     context.session.project_id = None
     request = SimpleNamespace(json=lambda: asyncio.sleep(0, result={"projectId": 42}))
@@ -399,7 +429,9 @@ def test_workspace_create_failure_does_not_change_database_binding(monkeypatch):
     assert binds == []
 
 
-def test_new_workspace_failure_discards_the_unbound_project(monkeypatch):
+def test_new_workspace_failure_discards_the_unbound_project(
+    monkeypatch, _workspace_project
+):
     context = _model_context()
     context.session.project_id = None
     request = SimpleNamespace(
@@ -447,7 +479,9 @@ def test_new_workspace_failure_discards_the_unbound_project(monkeypatch):
     ]
 
 
-def test_workspace_database_failure_archives_unpublished_session(monkeypatch):
+def test_workspace_database_failure_archives_unpublished_session(
+    monkeypatch, _workspace_project
+):
     context = _model_context()
     context.session.project_id = None
     request = SimpleNamespace(json=lambda: asyncio.sleep(0, result={"projectId": 42}))
@@ -490,7 +524,7 @@ def test_workspace_database_failure_archives_unpublished_session(monkeypatch):
 
 
 def test_workspace_old_archive_failure_restores_binding_and_archives_new_session(
-    monkeypatch,
+    monkeypatch, _workspace_project
 ):
     context = _model_context()
     context.session.project_id = None
@@ -560,7 +594,7 @@ def test_workspace_old_archive_failure_restores_binding_and_archives_new_session
 
 
 def test_workspace_rollback_failure_does_not_archive_the_persisted_new_session(
-    monkeypatch,
+    monkeypatch, _workspace_project
 ):
     context = _model_context()
     context.session.project_id = None
@@ -1317,6 +1351,37 @@ def test_initial_model_selection_uses_adapter_default_without_catalog_round_trip
     assert remembered == [("flash-alias", "high")]
 
 
+def test_initial_model_selection_does_not_retry_a_rejected_effort(monkeypatch):
+    model = {
+        "id": "flash-alias",
+        "urlIdx": 1,
+        "api_type": "responses",
+    }
+    request = _request({"flash-alias": model})
+    context = _model_context()
+    user = SimpleNamespace(
+        id="user-a",
+        settings={"wangh": {"reasoning_efforts": {"flash-alias": "stale"}}},
+    )
+    calls = []
+
+    async def target_rpc(_target, method, payload, *, rpc_id):
+        calls.append((method, payload, rpc_id))
+        raise RuntimeError("unsupported effort")
+
+    monkeypatch.setattr(dsh_web, "_load_authorized_model", lambda *_args: model)
+    monkeypatch.setattr(dsh_web, "_target_rpc", target_rpc)
+
+    with pytest.raises(RuntimeError, match="unsupported effort"):
+        asyncio.run(
+            dsh_web._select_initial_context_model(
+                SimpleNamespace(), request, user, context
+            )
+        )
+
+    assert len(calls) == 1
+
+
 def test_session_create_selects_chat_model_before_returning_success(monkeypatch):
     context = _model_context()
     request_body = json.dumps(
@@ -1744,6 +1809,7 @@ def test_fresh_chat_uses_native_preset_defaults_without_extra_rpcs(monkeypatch):
         )
     )
 
+
 def test_fresh_work_uses_the_native_standard_catalog_without_extra_rpcs(monkeypatch):
     async def target_rpc(*_args, **_kwargs):
         raise AssertionError(
@@ -1783,15 +1849,10 @@ def test_builtin_mode_switch_leaves_capability_defaults_to_native_dsh(
 
 
 @pytest.mark.parametrize(
-    ("mode_id", "base", "expected_skills"),
-    [
-        ("chat-copy", "minimal", []),
-        ("work-copy", "standard", ["pdf-reader", "slides"]),
-    ],
+    ("mode_id", "base"),
+    [("chat-copy", "minimal"), ("work-copy", "standard")],
 )
-def test_new_custom_mode_inherits_explicit_base_defaults(
-    monkeypatch, mode_id, base, expected_skills
-):
+def test_new_custom_mode_inherits_native_base_defaults(monkeypatch, mode_id, base):
     user = SimpleNamespace(
         id="user-a",
         settings={
@@ -1807,10 +1868,6 @@ def test_new_custom_mode_inherits_explicit_base_defaults(
 
     async def target_rpc(_target, method, payload, *, rpc_id):
         calls.append((method, payload, rpc_id))
-        if method == "skill.list":
-            return {"skills": [{"name": "pdf-reader"}, {"name": "slides"}]}
-        if method == "tool.list":
-            return {"tools": [{"name": "bash"}, {"name": "web_search"}]}
         return payload
 
     monkeypatch.setattr(dsh_web, "_target_rpc", target_rpc)
@@ -1820,13 +1877,7 @@ def test_new_custom_mode_inherits_explicit_base_defaults(
         )
     )
 
-    assert [
-        payload for method, payload, _rpc_id in calls if method == "skill.select"
-    ] == [{"sessionId": "dsh-a", "skills": expected_skills}]
-    assert [method for method, _payload, _rpc_id in calls][-2:] == [
-        "tool.list",
-        "tool.select",
-    ]
+    assert calls == []
 
 
 def test_llm_models_preserves_dsh_reasoning_modalities_and_order(monkeypatch):
@@ -2468,6 +2519,85 @@ def test_selection_maps_model_page_alias_and_leaves_effort_opaque(monkeypatch):
         "model": "flash-alias",
         "reasoningEffort": "adapter-owned-v9",
     }
+
+
+def test_selection_switch_uses_target_model_effort_memory(monkeypatch):
+    current = {
+        "id": "flash-alias",
+        "name": "Flash",
+        "urlIdx": 1,
+        "api_type": "responses",
+    }
+    target = {
+        "id": "managed-gpt",
+        "name": "GPT",
+        "urlIdx": 1,
+        "api_type": "responses",
+    }
+    request = _request({current["id"]: current, target["id"]: target})
+    context = _model_context()
+    user = SimpleNamespace(
+        id="user-a",
+        settings={"wangh": {"reasoning_efforts": {"managed-gpt": "high"}}},
+    )
+    monkeypatch.setattr(dsh_web.Users, "get_user_by_id", lambda _user_id: user)
+    envelope = {
+        "type": "client-request",
+        "rpcId": "select-switch",
+        "method": "session.selectModel",
+        "payload": {
+            "sessionId": "dsh-a",
+            "provider": "models",
+            "model": "managed-gpt",
+            "reasoningEffort": "low",
+        },
+    }
+
+    normalized, match = dsh_web._normalize_session_model_selection(
+        envelope, request, user, context
+    )
+
+    assert match == ("managed-gpt", target)
+    assert normalized["payload"]["reasoningEffort"] == "high"
+
+
+def test_selection_switch_omits_previous_model_effort_without_target_memory(
+    monkeypatch,
+):
+    current = {
+        "id": "flash-alias",
+        "name": "Flash",
+        "urlIdx": 1,
+        "api_type": "responses",
+    }
+    target = {
+        "id": "managed-gpt",
+        "name": "GPT",
+        "urlIdx": 1,
+        "api_type": "responses",
+    }
+    request = _request({current["id"]: current, target["id"]: target})
+    context = _model_context()
+    user = SimpleNamespace(id="user-a", settings={"wangh": {}})
+    monkeypatch.setattr(dsh_web.Users, "get_user_by_id", lambda _user_id: user)
+    envelope = {
+        "type": "client-request",
+        "rpcId": "select-switch-no-memory",
+        "method": "session.selectModel",
+        "payload": {
+            "sessionId": "dsh-a",
+            "provider": "models",
+            "model": "managed-gpt",
+            "reasoningEffort": "low",
+        },
+    }
+
+    normalized, match = dsh_web._normalize_session_model_selection(
+        envelope, request, user, context
+    )
+
+    assert match == ("managed-gpt", target)
+    assert "reasoningEffort" not in normalized["payload"]
 
 
 def test_managed_profile_uses_connection_wire_and_never_declares_reasoning():

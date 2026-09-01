@@ -27,7 +27,8 @@ trap shutdown TERM INT EXIT
     cd "$AGENT_WORKSPACE"
     exec dsh --profile web --patch /opt/wangh/wanglab.patch.yml \
         --host 127.0.0.1 \
-        --port 8765
+        --port 8765 \
+        --no-open
 ) &
 pids+=("$!")
 

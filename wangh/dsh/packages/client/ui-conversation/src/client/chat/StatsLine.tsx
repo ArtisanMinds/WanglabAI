@@ -237,24 +237,24 @@ export const StatsLine = memo(function StatsLine({
       if (timer !== undefined) clearTimeout(timer)
     }
   }, [actions, billingUsageVersion, loadBilling, running, stats.steps, stats.turns])
-  // Billing gets a non-truncating line; diagnostics retain the compact ellipsis row.
-  const billingGroups: string[] = []
-  const diagnosticGroups: string[] = []
+  // Keep billing and runtime readings in one native DSH stats strip. The
+  // complete strip is the single truncation/tooltip unit below.
+  const groups: string[] = []
   if (stats.steps > 0) {
-    diagnosticGroups.push(t('stats.counts', { turns: stats.turns, steps: stats.steps }))
+    groups.push(t('stats.counts', { turns: stats.turns, steps: stats.steps }))
   }
   const conversationCost = billing === undefined || billing.state === 'empty'
     ? null
     : formatCost(billing.conversationCost)
-  if (conversationCost !== null) billingGroups.push(t('stats.billing', { conversation: conversationCost }))
+  if (conversationCost !== null) groups.push(t('stats.billing', { conversation: conversationCost }))
   if (billing?.state === 'pending') {
-    billingGroups.push(t('stats.billingPending'))
+    groups.push(t('stats.billingPending'))
   }
   if (stats.steps > 0) {
     const durations: string[] = []
     if (stats.llmMs > 0) durations.push(t('stats.llm', { duration: formatDuration(stats.llmMs) }))
     if (stats.toolMs > 0) durations.push(t('stats.toolCall', { duration: formatDuration(stats.toolMs) }))
-    if (durations.length > 0) diagnosticGroups.push(durations.join(' · '))
+    if (durations.length > 0) groups.push(durations.join(' · '))
     const speeds: string[] = []
     if (stats.ttftSteps > 0) {
       speeds.push(t('stats.ttftAverage', { duration: formatDuration(stats.ttftMs / stats.ttftSteps) }))
@@ -264,7 +264,7 @@ export const StatsLine = memo(function StatsLine({
         throughput: formatTokensPerSecond(stats.decodeTokens / (stats.decodeMs / 1_000)),
       }))
     }
-    if (speeds.length > 0) diagnosticGroups.push(speeds.join(' · '))
+    if (speeds.length > 0) groups.push(speeds.join(' · '))
   }
   // Context occupancy deliberately lives on the composer's ContextMeter ring,
   // not here — one home per fact.
@@ -277,15 +277,15 @@ export const StatsLine = memo(function StatsLine({
   if (usage !== undefined
     && (billedInputTokens(usage) > 0 || usage.outputTokens > 0)) {
     const cacheHit = cacheHitPercent(usage)
-    if (cacheHit !== null) diagnosticGroups.push(t('stats.cacheHit', { percent: cacheHit }))
-    diagnosticGroups.push(t('stats.tokens', {
+    if (cacheHit !== null) groups.push(t('stats.cacheHit', { percent: cacheHit }))
+    groups.push(t('stats.tokens', {
       input: formatTokens(billedInputTokens(usage)),
       output: formatTokens(usage.outputTokens),
     }))
   }
-  const diagnosticLine = diagnosticGroups.join(' | ')
-  // The diagnostic row elides with ellipsis when overlong; billing remains
-  // visible on its own wrapping line.
+  const line = groups.join(' | ')
+  // The complete strip elides with ellipsis when overlong; hover exposes the
+  // same authoritative text without adding another visible row.
   const rootRef = useRef<HTMLDivElement | null>(null)
   const [truncated, setTruncated] = useState(false)
   useLayoutEffect(() => {
@@ -297,32 +297,18 @@ export const StatsLine = memo(function StatsLine({
     const observer = new ResizeObserver(measure)
     observer.observe(el)
     return () => { observer.disconnect() }
-  }, [diagnosticLine])
-  if (billingGroups.length === 0 && diagnosticGroups.length === 0) return null
+  }, [line])
+  if (groups.length === 0) return null
   return (
-    <div className={css.root}>
-      {billingGroups.length > 0 && (
-        <div className={css.billing}>
-          {billingGroups.map((group, i) => (
-            <Fragment key={group}>
-              {i > 0 && <><span className={css.sep} aria-hidden>|</span>{' '}</>}
-              <span>{group}</span>
-            </Fragment>
-          ))}
-        </div>
-      )}
-      {diagnosticGroups.length > 0 && (
-        <Tooltip label={diagnosticLine} side="top" delayMs={500} disabled={!truncated}>
-          <div ref={rootRef} className={css.diagnostics}>
-            {diagnosticGroups.map((group, i) => (
-              <Fragment key={group}>
-                {i > 0 && <><span className={css.sep} aria-hidden>|</span>{' '}</>}
-                <span>{group}</span>
-              </Fragment>
-            ))}
-          </div>
-        </Tooltip>
-      )}
-    </div>
+    <Tooltip label={line} side="top" delayMs={500} disabled={!truncated}>
+      <div ref={rootRef} className={`${css.root} ${css.diagnostics}`}>
+        {groups.map((group, i) => (
+          <Fragment key={group}>
+            {i > 0 && <><span className={css.sep} aria-hidden>|</span>{' '}</>}
+            <span>{group}</span>
+          </Fragment>
+        ))}
+      </div>
+    </Tooltip>
   )
 })

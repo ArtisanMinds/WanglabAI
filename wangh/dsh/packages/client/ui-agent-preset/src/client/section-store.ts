@@ -10,7 +10,7 @@
 import type { IApiClient } from '@deepseek-ai/dsh-api-remotes/client'
 import { createSnapshotStore, type SnapshotStore } from '@deepseek-ai/dsh-client-runtime/client'
 import {
-  beginRosterRead, invalidateRoster, messageOf, visiblePresetRoster, writeDefaultPreset,
+  beginRosterRead, invalidateRoster, messageOf, refreshRoster, visiblePresetRoster, writeDefaultPreset,
 } from './settings-store.ts'
 
 /** Stable custom-mode identifiers accepted by the host. */
@@ -143,9 +143,11 @@ export class AgentPresetSectionController {
    * Load the roster. An empty roster means the deployment composes no
    * presets, which is a valid deployment rather than a failure — the section
    * reports `unavailable` and renders nothing.
+   * @param refresh - discard a settled shared roster before reading the live directory.
    * @returns once the snapshot reflects the host.
    */
-  async load(): Promise<void> {
+  async load(refresh = false): Promise<void> {
+    if (refresh) refreshRoster(this.api)
     const roster = await beginRosterRead(this.api, this.store)
     if (roster === undefined) return
     // Keep the management page in lockstep with the pickers: the host may

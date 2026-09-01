@@ -62,7 +62,7 @@ RUN test -n "$(find /opt/dsh-runtime/node_modules/.pnpm \
 FROM python:3.12-slim-bookworm AS dsh-worker
 
 ARG BUILD_HASH=dev-build
-ARG BUILD_VERSION=0.6.0-rc.17
+ARG BUILD_VERSION=0.6.0-rc.18
 USER root
 WORKDIR /opt/wangh
 COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
@@ -134,7 +134,7 @@ ENTRYPOINT ["/usr/bin/tini", "--", "/app/dsh-worker-entrypoint.sh"]
 FROM open-terminal-source AS executor
 
 ARG BUILD_HASH=dev-build
-ARG BUILD_VERSION=0.6.0-rc.17
+ARG BUILD_VERSION=0.6.0-rc.18
 USER root
 WORKDIR /opt/wangh
 RUN cp /app/entrypoint.sh /app/open-terminal-entrypoint.sh \
@@ -186,7 +186,7 @@ COPY agent-runtime/src ./src
 FROM python:3.12-slim-bookworm AS wanglab
 
 ARG BUILD_HASH=dev-build
-ARG BUILD_VERSION=0.6.0-rc.17
+ARG BUILD_VERSION=0.6.0-rc.18
 USER root
 WORKDIR /app/backend
 COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node

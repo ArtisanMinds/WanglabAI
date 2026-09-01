@@ -554,6 +554,7 @@ def _executor_claims(headers) -> dict[str, object]:
         or not isinstance(claims.get("session"), str)
         or not isinstance(claims.get("cwd"), str)
         or not isinstance(claims.get("exp"), int)
+        or not isinstance(claims.get("persistent_terminal", False), bool)
         or claims["exp"] < now
         or claims["exp"] > now + 300
     ):
@@ -572,6 +573,7 @@ def _executor_claims(headers) -> dict[str, object]:
         ) from exc
     cwd.mkdir(mode=0o700, parents=True, exist_ok=True)
     claims["cwd"] = str(cwd)
+    claims["persistent_terminal"] = claims.get("persistent_terminal", False)
     return claims
 
 
@@ -1332,6 +1334,7 @@ class _ExecutorTerminal:
         run_id: str,
         session_id: str,
         cwd: str,
+        persistent_terminal: bool,
         process: asyncio.subprocess.Process,
         master_fd: int,
         output: _ExecutorOutput,
@@ -1341,6 +1344,7 @@ class _ExecutorTerminal:
         self.run_id = run_id
         self.session_id = session_id
         self.cwd = cwd
+        self.persistent_terminal = persistent_terminal
         self.process = process
         self.master_fd = master_fd
         self.output = output
@@ -1572,10 +1576,16 @@ def _executor_terminal_for(
     managed = _executor_terminals.get(terminal_id)
     if (
         managed is None
-        or managed.run_id != claims["run"]
         or managed.session_id != claims["session"]
         or managed.cwd != claims["cwd"]
     ):
+        raise HTTPException(status_code=404, detail="Executor terminal not found")
+    same_run = managed.run_id == claims["run"]
+    persistent_reuse = (
+        managed.persistent_terminal is True
+        and claims.get("persistent_terminal") is True
+    )
+    if not same_run and not persistent_reuse:
         raise HTTPException(status_code=404, detail="Executor terminal not found")
     return managed
 
@@ -1659,6 +1669,7 @@ async def executor_spawn_terminal(request: Request) -> dict[str, object]:
         run_id=str(claims["run"]),
         session_id=str(claims["session"]),
         cwd=str(claims["cwd"]),
+        persistent_terminal=claims.get("persistent_terminal") is True,
         process=process,
         master_fd=master_fd,
         output=output,

@@ -145,6 +145,7 @@ def mint_executor_route_token(
     session_id: str,
     cwd: str,
     expires_at: int,
+    persistent_terminal: bool = False,
 ) -> str:
     """Mint a short-lived executor capability signed by its private route key."""
 
@@ -157,6 +158,7 @@ def mint_executor_route_token(
             "session": str(session_id),
             "cwd": str(cwd),
             "exp": int(expires_at),
+            "persistent_terminal": bool(persistent_terminal),
         },
         ensure_ascii=True,
         sort_keys=True,

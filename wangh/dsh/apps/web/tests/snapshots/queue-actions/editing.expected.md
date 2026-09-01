@@ -13,7 +13,7 @@
   - tablist:
     - tab "Chat" [selected]
     - tab "Trajectory"
-- text: Reply with a one-sentence description of event sourcing, then stop. {{clock}}
+- text: Reply with a one-sentence description of event sourcing, then stop.
 - button "Copy":
   - img
 - button "Runtime environment WangH":
@@ -45,7 +45,7 @@
 - 'button "Access mode, current: Workspace Write"': Workspace Write
 - button "Skill":
   - img
-  - text: Skill
+  - text: Skill · Work
   - img
 - button "Select model, current DeepSeek-V4-Flash":
   - text: DeepSeek-V4-Flash

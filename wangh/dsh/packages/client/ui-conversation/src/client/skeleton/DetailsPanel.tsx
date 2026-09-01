@@ -69,6 +69,16 @@ function rawResultText(block: ToolCallBlock): string {
   return parts.join('\n')
 }
 
+function inside(root: string | undefined, path: string): boolean {
+  if (root === undefined) return true
+  const normalize = (value: string): string =>
+    value.replaceAll('\\', '/').replace(/\/+$/u, '') || '/'
+  const cleanRoot = normalize(root)
+  const cleanPath = normalize(path)
+  return cleanRoot === '/' ? cleanPath.startsWith('/') :
+    cleanPath === cleanRoot || cleanPath.startsWith(`${cleanRoot}/`)
+}
+
 export function DetailsPanel({
   useSession, useSessions, sessionId, useStore, actions, renderSlot, closeDetails, workspaces,
   uploadFile,
@@ -93,13 +103,17 @@ export function DetailsPanel({
   const detailsBody = (() => {
     if (detailsMode === 'workspace') {
       const workspaceCwd = liveWorkspaceBinding?.root ?? sessionCwd
+      const workspaceFile = file !== null && inside(workspaceCwd, file.path) ? file : null
+      const initialDirectory = workspaceDirectory !== null && inside(workspaceCwd, workspaceDirectory)
+        ? workspaceDirectory
+        : null
       return (
         <WorkspaceFilePanel
           sessionId={sessionId}
           cwd={workspaceCwd}
           rootLabel={liveWorkspaceBinding?.label ?? t('workspace.conversation')}
-          {...(file === null ? {} : { path: file.path })}
-          {...(workspaceDirectory === null ? {} : { initialDirectory: workspaceDirectory })}
+          {...(workspaceFile === null ? {} : { path: workspaceFile.path })}
+          {...(initialDirectory === null ? {} : { initialDirectory })}
           workspaces={workspaces}
           {...(uploadFile === undefined ? {} : { uploadFile })}
           onOpenFile={(path) => { actions.setFile({ path }) }}

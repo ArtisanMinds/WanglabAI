@@ -1,5 +1,8 @@
 - id: api-gateway
   config:
+    # OpenWebUI owns the next-chat default. A conversation model switch must
+    # not rewrite DSH's shared settings or invalidate every worker catalog.
+    persistSelectedModelAsDefault: false
     # Workers stay hot; only durable, currently idle Session objects retire.
     liveAgentIdleTimeoutMinutes: !!js Number(process.env.WANGLAB_DSH_AGENT_IDLE_TIMEOUT_MINUTES || 10)
     liveAgentReapIntervalSeconds: !!js Number(process.env.WANGLAB_DSH_AGENT_REAP_INTERVAL_SECONDS || 30)
@@ -7,12 +10,6 @@
 - id: agent-presets
   config:
     default: standard
-
-- insert:
-    - id: time-context
-      name: '@deepseek-ai/dsh-time-context'
-      config:
-        refreshIntervalMs: 60000
 
 # The production candidate serves immutable DSH assets. HMR is only useful
 # for a local source watcher and otherwise polls a route that the authenticated
@@ -71,7 +68,8 @@
     searchTimeoutMs: 60000
 
 - id: web-search-deepseek
-  disabled: true
+  config:
+    apiKeyEnv: DEEPSEEK_API_KEY
 
 - insert:
     - id: web-fetch-http
@@ -84,6 +82,7 @@
 
 - id: web-runtime
   config:
+    openBrowser: !!js ctx.webStartup.openBrowser
     printUrl: false
     surfaceContext: false
     trustedHosts: !!js ctx.webStartup.trustedHosts

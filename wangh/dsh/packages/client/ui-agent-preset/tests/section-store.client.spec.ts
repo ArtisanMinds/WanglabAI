@@ -189,6 +189,19 @@ describe('loading the roster', () => {
     expect(calls.filter(call => call.method === 'list')).toHaveLength(1)
   })
 
+  it('refreshes a settled roster without stacking concurrent refresh reads', async () => {
+    const { controller, calls, presets } = harness()
+    await controller.load()
+    presets.set('later', {
+      trust: 'user', name: 'Later', content: '- id: later\n',
+    })
+
+    await Promise.all([controller.load(true), controller.load(true)])
+
+    expect(calls.filter(call => call.method === 'list')).toHaveLength(2)
+    expect(controller.store.getSnapshot().rows.map(row => row.id)).toContain('later')
+  })
+
   it('surfaces a refusal as the page error', async () => {
     const { controller } = harness({ failList: 'not for you' })
 

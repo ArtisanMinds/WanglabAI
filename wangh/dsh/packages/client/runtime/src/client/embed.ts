@@ -15,6 +15,9 @@ interface DshEmbedGlobals {
   __DSH_WORKSPACE_ROOT__?: unknown
   __DSH_EMBEDDED__?: unknown
   __WANGH_WORKSPACE__?: unknown
+  __DSH_MODEL_IDENTITY__?: unknown
+  __DSH_MODEL_ICON_URL__?: unknown
+  __DSH_MODEL_ICON_BY_ID__?: unknown
 }
 
 /** Host-to-frame resident runtime retarget message. */
@@ -22,12 +25,15 @@ export const DSH_EMBEDDED_REBIND_MESSAGE = 'wangh:dsh:chat-rebind'
 /** Frame acknowledgement after accepting a resident runtime retarget. */
 export const DSH_EMBEDDED_REBOUND_MESSAGE = 'wangh:dsh:chat-rebound'
 
-/** Validated WangH chat target applied before a transport reconnect. */
+/** Validated WangH chat target applied to the resident runtime. */
 export interface DshEmbeddedTarget {
   requestId: string
   basePath: string
   sessionId: SessionId
   workspaceRoot: string
+  modelId: string
+  /** The host route represents an unmaterialized, empty conversation. */
+  blank: boolean
   workspace: Record<string, unknown>
 }
 
@@ -59,6 +65,7 @@ export function dshEmbeddedTargetMessage(
     || !validBasePath(data.basePath)
     || typeof data.sessionId !== 'string' || !/^[A-Za-z0-9._:-]{1,256}$/.test(data.sessionId)
     || typeof data.workspaceRoot !== 'string' || data.workspaceRoot.trim() === ''
+    || typeof data.modelId !== 'string' || data.modelId.trim() === ''
     || typeof workspace !== 'object' || workspace === null
     || (workspace as Record<string, unknown>).sessionId !== data.sessionId
     || (workspace as Record<string, unknown>).root !== data.workspaceRoot) return null
@@ -67,17 +74,33 @@ export function dshEmbeddedTargetMessage(
     basePath: data.basePath,
     sessionId: data.sessionId as SessionId,
     workspaceRoot: data.workspaceRoot,
+    modelId: data.modelId,
+    blank: (workspace as Record<string, unknown>).chatPath === '/',
     workspace: workspace as Record<string, unknown>,
   }
 }
 
-/** Commit a validated target before reconnecting the chat-scoped transport. */
+/** Commit a validated target before hot-retargeting the resident runtime. */
 export function setDshEmbeddedTarget(target: DshEmbeddedTarget): void {
   const host = globals()
   host.__DSH_BASE_PATH__ = target.basePath
   host.__DSH_SESSION_ID__ = target.sessionId
   host.__DSH_WORKSPACE_ROOT__ = target.workspaceRoot
   host.__WANGH_WORKSPACE__ = target.workspace
+  const previous = typeof host.__DSH_MODEL_IDENTITY__ === 'object'
+    && host.__DSH_MODEL_IDENTITY__ !== null
+    ? host.__DSH_MODEL_IDENTITY__ as Record<string, unknown>
+    : {}
+  host.__DSH_MODEL_IDENTITY__ = {
+    provider: typeof previous.provider === 'string' ? previous.provider : 'wangh',
+    model: target.modelId,
+    name: target.modelId,
+  }
+  const icons = host.__DSH_MODEL_ICON_BY_ID__
+  host.__DSH_MODEL_ICON_URL__ = typeof icons === 'object' && icons !== null
+    && typeof (icons as Record<string, unknown>)[target.modelId] === 'string'
+    ? (icons as Record<string, string>)[target.modelId]
+    : undefined
 }
 
 /**
