@@ -448,8 +448,7 @@ describe('ChatView', () => {
     const view = render(<h.ChatView {...h.props} />)
     expect(view.getByText('do the thing')).toBeTruthy()
     expect(view.getByText('running tools')).toBeTruthy()
-    expect(view.container.querySelector('[data-assistant-model="fixture-model"] [data-wangh-mark]')
-      ?.getAttribute('data-model-provider')).toBe('fixture-provider')
+    expect(view.container.querySelector('[data-assistant-model="fixture-model"] [data-wangh-mark]')).toBeNull()
     expect(view.getByTestId('tool-seat-a').textContent).toBe('bash:a')
     expect(view.getByTestId('tool-seat-b').textContent).toBe('bash:b')
     expect([...view.container.querySelectorAll('[data-chat-flow-key]')].map(row => ({
@@ -470,24 +469,21 @@ describe('ChatView', () => {
       ])
   })
 
-  it('does not put the model avatar on a reasoning-only Think row', () => {
+  it('does not put a model avatar on a reasoning-only Think row', () => {
     const h = makeHarness({ nodes: [user(1, 'think'), reasoningAssistant(2, 'checking')] })
     const view = render(<h.ChatView {...h.props} />)
     const row = view.container.querySelector('[data-assistant-model="fixture-model"]')
     expect(row?.querySelector('[data-wangh-mark]')).toBeNull()
-    expect(row?.getAttribute('data-assistant-chrome')).toBe('none')
   })
 
-  it('puts the model avatar beside the reply after a Think row', () => {
+  it('keeps the reply after a Think row free of duplicate model chrome', () => {
     const h = makeHarness({
       nodes: [user(1, 'think'), reasoningThenAssistant(2, 'checking', 'settled answer')],
     })
     const view = render(<h.ChatView {...h.props} />)
     const row = view.container.querySelector('[data-assistant-model="fixture-model"]')
-    const reply = row?.querySelector('[data-assistant-model-content]')
-    expect(reply?.querySelector('[data-wangh-mark]')).not.toBeNull()
-    expect(reply?.textContent).toContain('settled answer')
-    expect(reply?.textContent).not.toContain('checking')
+    expect(row?.querySelector('[data-wangh-mark]')).toBeNull()
+    expect(row?.textContent).toContain('settled answer')
   })
 
   it('does not treat an empty text block as a model reply', () => {
@@ -497,7 +493,6 @@ describe('ChatView', () => {
     const view = render(<h.ChatView {...h.props} />)
     const row = view.container.querySelector('[data-assistant-model="fixture-model"]')
     expect(row?.querySelector('[data-wangh-mark]')).toBeNull()
-    expect(row?.getAttribute('data-assistant-chrome')).toBe('none')
   })
 
   it('renders Host-pending steering at the flow tail and hands off to the durable node', () => {

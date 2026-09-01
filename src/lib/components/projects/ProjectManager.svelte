@@ -89,7 +89,7 @@
 	const saveProject = async () => {
 		const trimmed = name.trim();
 		if (!trimmed) {
-			toast.error($i18n.t('Project name is required'));
+			toast.error($i18n.t('Workspace name is required'));
 			return;
 		}
 		saving = true;
@@ -101,14 +101,14 @@
 					quota_bytes: DEFAULT_QUOTA
 				});
 				projects = [created, ...projects];
-				toast.success($i18n.t('Project created'));
+				toast.success($i18n.t('Workspace created'));
 			} else {
 				const updated = await updateWanglabProject(localStorage.token, editingId, {
 					name: trimmed,
 					description: description.trim() || undefined
 				});
 				projects = projects.map((project) => (project.id === updated.id ? updated : project));
-				toast.success($i18n.t('Project updated'));
+				toast.success($i18n.t('Workspace updated'));
 			}
 			showForm = false;
 			editingId = null;
@@ -126,7 +126,9 @@
 				archived: !project.archived
 			});
 			projects = projects.map((item) => (item.id === updated.id ? updated : item));
-			toast.success(updated.archived ? $i18n.t('Project archived') : $i18n.t('Project restored'));
+			toast.success(
+				updated.archived ? $i18n.t('Workspace archived') : $i18n.t('Workspace restored')
+			);
 			dispatch('changed', projects);
 		} catch (reason) {
 			toast.error(reason instanceof Error ? reason.message : String(reason));
@@ -136,14 +138,14 @@
 	const removeProject = async (project: WanglabProject) => {
 		if (
 			!confirm(
-				$i18n.t('Delete {{name}}? This only removes the project link.', { name: project.name })
+				$i18n.t('Delete {{name}}? This only removes the workspace link.', { name: project.name })
 			)
 		)
 			return;
 		try {
 			await deleteWanglabProject(localStorage.token, project.id);
 			projects = projects.filter((item) => item.id !== project.id);
-			toast.success($i18n.t('Project deleted'));
+			toast.success($i18n.t('Workspace deleted'));
 			dispatch('changed', projects);
 		} catch (reason) {
 			toast.error(reason instanceof Error ? reason.message : String(reason));
@@ -156,19 +158,19 @@
 </script>
 
 <svelte:head>
-	<title>{$i18n.t('Projects')} • WanglabAI</title>
+	<title>{$i18n.t('Workspace')} • WanglabAI</title>
 </svelte:head>
 
 <div class="dsh-projects" data-project-navigator>
 	<header class="navigator-header">
-		<div class="navigator-crumbs" aria-label={$i18n.t('Projects')}>
+		<div class="navigator-crumbs" aria-label={$i18n.t('Workspace')}>
 			<span>{$i18n.t('WanglabAI')}</span><span aria-hidden="true">/</span><span
-				>{$i18n.t('Projects')}</span
+				>{$i18n.t('Workspace')}</span
 			>
 		</div>
 		<div class="navigator-title-row">
 			<div class="navigator-title-copy">
-				<h1>{$i18n.t('Projects')}</h1>
+				<h1>{$i18n.t('Workspace')}</h1>
 				<p>
 					{$i18n.t('Organize conversations, files, and terminal context in one private workspace.')}
 				</p>
@@ -180,19 +182,19 @@
 				disabled={saving}
 			>
 				<Plus className="size-4" strokeWidth="2" />
-				<span>{$i18n.t('New project')}</span>
+				<span>{$i18n.t('New workspace')}</span>
 			</button>
 		</div>
 	</header>
 
 	<div class="navigator-toolbar">
 		<label class="search-field">
-			<span class="sr-only">{$i18n.t('Search projects')}</span>
+			<span class="sr-only">{$i18n.t('Search workspaces')}</span>
 			<Search className="search-icon" />
-			<input type="search" bind:value={query} placeholder={$i18n.t('Search projects')} />
+			<input type="search" bind:value={query} placeholder={$i18n.t('Search workspaces')} />
 		</label>
 		<span class="navigator-count"
-			>{$i18n.t('{{count}} active projects', { count: activeProjects.length })}</span
+			>{$i18n.t('{{count}} active workspaces', { count: activeProjects.length })}</span
 		>
 	</div>
 
@@ -200,7 +202,7 @@
 		<section class="project-form" aria-labelledby="project-form-title">
 			<div class="project-form-heading">
 				<h2 id="project-form-title">
-					{editingId === null ? $i18n.t('Create project') : $i18n.t('Edit project')}
+					{editingId === null ? $i18n.t('Create workspace') : $i18n.t('Edit workspace')}
 				</h2>
 				<button
 					type="button"
@@ -251,22 +253,22 @@
 	{:else if projects.length === 0}
 		<section class="navigator-state navigator-empty">
 			<Folder className="empty-icon" />
-			<h2>{$i18n.t('No projects yet')}</h2>
-			<p>{$i18n.t('Create a project to bind conversations and terminal files.')}</p>
+			<h2>{$i18n.t('No workspaces yet')}</h2>
+			<p>{$i18n.t('Create a workspace to bind conversations and terminal files.')}</p>
 			<button type="button" class="command-button command-button-primary" on:click={beginCreate}>
-				<Plus className="size-4" /><span>{$i18n.t('Create project')}</span>
+				<Plus className="size-4" /><span>{$i18n.t('Create workspace')}</span>
 			</button>
 		</section>
 	{:else}
 		<div class="navigator-layout">
-			<aside class="project-tree" aria-label={$i18n.t('Projects')}>
+			<aside class="project-tree" aria-label={$i18n.t('Workspace')}>
 				<div class="tree-heading">
-					<h2>{$i18n.t('Projects')}</h2>
+					<h2>{$i18n.t('Workspace')}</h2>
 					<span>{activeProjects.length}</span>
 				</div>
 				<div class="tree-list">
 					{#if activeProjects.length === 0}
-						<p class="tree-empty">{$i18n.t('No matching projects')}</p>
+						<p class="tree-empty">{$i18n.t('No matching workspaces')}</p>
 					{/if}
 					{#each activeProjects as project (project.id)}
 						<div class="tree-row">
@@ -283,22 +285,22 @@
 									type="button"
 									class="icon-button"
 									on:click={() => beginEdit(project)}
-									aria-label={$i18n.t('Edit project')}
-									title={$i18n.t('Edit project')}><Pencil className="size-4" /></button
+									aria-label={$i18n.t('Edit workspace')}
+									title={$i18n.t('Edit workspace')}><Pencil className="size-4" /></button
 								>
 								<button
 									type="button"
 									class="icon-button"
 									on:click={() => toggleArchive(project)}
-									aria-label={$i18n.t('Archive project')}
-									title={$i18n.t('Archive project')}><ArchiveBox className="size-4" /></button
+									aria-label={$i18n.t('Archive workspace')}
+									title={$i18n.t('Archive workspace')}><ArchiveBox className="size-4" /></button
 								>
 								<button
 									type="button"
 									class="icon-button danger"
 									on:click={() => removeProject(project)}
-									aria-label={$i18n.t('Delete project')}
-									title={$i18n.t('Delete project')}><GarbageBin className="size-4" /></button
+									aria-label={$i18n.t('Delete workspace')}
+									title={$i18n.t('Delete workspace')}><GarbageBin className="size-4" /></button
 								>
 							</div>
 						</div>
@@ -325,8 +327,8 @@
 									type="button"
 									class="icon-button danger"
 									on:click={() => removeProject(project)}
-									aria-label={$i18n.t('Delete project')}
-									title={$i18n.t('Delete project')}><GarbageBin className="size-4" /></button
+									aria-label={$i18n.t('Delete workspace')}
+									title={$i18n.t('Delete workspace')}><GarbageBin className="size-4" /></button
 								>
 							</div>
 						{/each}

@@ -39,7 +39,7 @@ export const en: Record<AgentPresetSettingsKey, string> = {
   presetStandardTagline: 'Enterprise Suite',
   presetMinimalName: 'Chat',
   presetMinimalDescription: 'Instant execution — Shell, files, code, web search',
-  presetMinimalTagline: 'Quick Dev',
+  presetMinimalTagline: 'Quick Development',
   duplicate: 'Duplicate',
   duplicateUnavailable: 'Custom mode storage is unavailable',
   delete: 'Delete',
@@ -93,7 +93,7 @@ export const zh: Record<AgentPresetSettingsKey, string> = {
   presetMinimalName: 'Chat',
   presetMinimalDescription:
     '即时执行 - Shell、文件、代码、网络搜索\nInstant execution — Shell, files, code, web search',
-  presetMinimalTagline: '快速开发 · Quick Dev',
+  presetMinimalTagline: '快速开发 · Quick Development',
   duplicate: '复制',
   duplicateUnavailable: '自定义模式存储当前不可用',
   delete: '删除',

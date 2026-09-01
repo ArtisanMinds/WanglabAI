@@ -7,7 +7,9 @@ import {
 	resolveBlankChatSurface,
 	resolveNewChatAgentPreset,
 	resolveNewChatModelSelection,
+	shouldReuseBlankDshDraft,
 	WANGH_PROJECT_FOLDER_KEY,
+	wanghFolderIdFromFolder,
 	wanghProjectIdFromFolder
 } from './wangh';
 
@@ -17,6 +19,14 @@ describe('wanghProjectIdFromFolder', () => {
 		expect(wanghProjectIdFromFolder({ meta: { [WANGH_PROJECT_FOLDER_KEY]: '42' } })).toBe(42);
 		expect(wanghProjectIdFromFolder({ meta: {} })).toBeNull();
 		expect(wanghProjectIdFromFolder({ meta: { [WANGH_PROJECT_FOLDER_KEY]: 0 } })).toBeNull();
+	});
+});
+
+describe('wanghFolderIdFromFolder', () => {
+	it('keeps ordinary OpenWebUI folders outside the WangH workspace bridge', () => {
+		expect(wanghFolderIdFromFolder({ id: 'folder-1', meta: { [WANGH_PROJECT_FOLDER_KEY]: 42 } })).toBe('folder-1');
+		expect(wanghFolderIdFromFolder({ id: 'folder-2', meta: {} })).toBeNull();
+		expect(wanghFolderIdFromFolder({ id: 42, meta: { [WANGH_PROJECT_FOLDER_KEY]: 42 } })).toBeNull();
 	});
 });
 
@@ -52,6 +62,27 @@ describe('hasHarnessConversationStarted', () => {
 				currentId: 'one'
 			})
 		).toBe(true);
+	});
+});
+
+describe('shouldReuseBlankDshDraft', () => {
+	it('reuses only an unmaterialized empty DSH draft', () => {
+		const blank = { messages: {}, currentId: null };
+		const started = {
+			messages: { one: { id: 'one', role: 'user', content: 'hello' } },
+			currentId: 'one'
+		};
+		const nonConversationMessage = {
+			messages: { one: { id: 'one', role: 'tool', content: 'result' } },
+			currentId: null
+		};
+
+		expect(shouldReuseBlankDshDraft(true, '', 'draft-current', blank)).toBe(true);
+		expect(shouldReuseBlankDshDraft(true, 'chat-1', 'draft-current', blank)).toBe(false);
+		expect(shouldReuseBlankDshDraft(true, '', '', blank)).toBe(false);
+		expect(shouldReuseBlankDshDraft(true, '', 'draft-current', started)).toBe(false);
+		expect(shouldReuseBlankDshDraft(true, '', 'draft-current', nonConversationMessage)).toBe(false);
+		expect(shouldReuseBlankDshDraft(false, '', 'draft-current', blank)).toBe(false);
 	});
 });
 

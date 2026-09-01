@@ -252,6 +252,7 @@ describe('WorkspaceFilePanel', () => {
           root: '/workspace',
           locked: false,
           projects: [],
+          folders: [],
         }))}
         t={t}
       />,
@@ -289,7 +290,7 @@ describe('WorkspaceFilePanel', () => {
     )
 
     const file = await screen.findByRole('button', { name: /readme\.md/ })
-    expect(screen.getByRole('list', { name: '项目文件和文件夹' })).toBeTruthy()
+    expect(screen.getByRole('list', { name: '工作区文件和文件夹' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'workspace' })).toBeTruthy()
     expect(fs.readFile).not.toHaveBeenCalled()
     expect(fs.listDirectory).toHaveBeenCalledWith(undefined, expect.any(AbortSignal), SESSION)

@@ -32,7 +32,7 @@ type SkillControlProps = PropsRuntime<'conversation.input.left'>
   & InjectFace<SkillControlInjected>
 
 interface CapabilityState {
-  status: 'idle' | 'loading' | 'ready' | 'error'
+  status: 'idle' | 'loading' | 'ready'
   skills: readonly SkillEntry[]
   tools: readonly ToolEntry[]
   error: string | null
@@ -42,6 +42,12 @@ const INITIAL: CapabilityState = { status: 'idle', skills: [], tools: [], error:
 
 type SkillMode = 'chat' | 'work' | 'custom'
 type ToolGroupId = 'web' | 'code' | 'jobs' | 'agents' | 'workflow'
+
+// Shell and file reading are implicit in every WangH session. Optional
+// capabilities stay visible in the native Extensions menu.
+const CORE_TOOL_NAMES = new Set([
+  'bash', 'read', 'read_image', 'glob', 'grep', 'skill', 'ask_user_question',
+])
 
 interface ToolGroup {
   id: string
@@ -80,7 +86,9 @@ const TOOL_GROUPS: readonly {
   },
   {
     id: 'workflow',
-    names: new Set(['workflow', 'ralph']),
+    names: new Set([
+      'workflow', 'ralph', 'todo_write', 'get_goal', 'create_goal', 'update_goal',
+    ]),
     icon: <IconSkillOutline16 size={14} />,
   },
 ]
@@ -96,14 +104,13 @@ function toolGroups(
   tools: readonly ToolEntry[],
   t: SkillControlProps['t'],
 ): readonly ToolGroup[] {
-  // Chat and Work own their core tool catalogs. Only custom modes expose tool
-  // composition here; built-in modes use Extensions for optional Skills.
-  if (mode !== 'custom') return []
-  const grouped = new Set<string>()
+  const visibleGroups = mode === 'chat'
+    ? new Set<ToolGroupId>(['web', 'code'])
+    : new Set<ToolGroupId>(['web', 'code', 'jobs', 'agents', 'workflow'])
   const groups = TOOL_GROUPS.flatMap((group): ToolGroup[] => {
+    if (!visibleGroups.has(group.id)) return []
     const matches = tools.filter(tool => group.names.has(tool.name))
     if (matches.length === 0) return []
-    for (const tool of matches) grouped.add(tool.name)
     return [{
       id: `tools:${group.id}`,
       label: t(`capabilities.group.${group.id}`),
@@ -112,20 +119,24 @@ function toolGroups(
       tools: matches,
     }]
   })
-  for (const group of TOOL_GROUPS) {
-    for (const name of group.names) grouped.add(name)
-  }
+  const knownToolNames = new Set(TOOL_GROUPS.flatMap(group => [...group.names]))
+  const otherTools = tools.filter(tool => (
+    !knownToolNames.has(tool.name) && !CORE_TOOL_NAMES.has(tool.name)
+  ))
+  // Keep provider/MCP additions visible in every user-facing mode. DSH does
+  // not attach group metadata to these entries, so expose each real tool as
+  // its own toggle instead of silently dropping it or inventing a category.
+  groups.push(...otherTools.map(tool => ({
+    id: `tool:${tool.name}`,
+    label: tool.name.startsWith('mcp__')
+      ? tool.name.split('__').filter(Boolean).join(' · ')
+      : tool.name,
+    description: tool.description,
+    icon: <IconCordisPluginOutline14 size={14} />,
+    tools: [tool],
+  })))
   return [
     ...groups,
-    ...tools.filter(tool => !grouped.has(tool.name)).map(tool => ({
-      id: `tool:${tool.name}`,
-      label: tool.name.startsWith('mcp__')
-        ? tool.name.split('__').filter(Boolean).join(' · ')
-        : tool.name,
-      description: tool.description,
-      icon: <IconCordisPluginOutline14 size={14} />,
-      tools: [tool],
-    })),
   ]
 }
 
@@ -195,24 +206,22 @@ export function SkillControl({
     const generation = lifecycle.current.generation
     lifecycle.current.abort = abort
     setState(current => ({ ...current, status: 'loading', error: null }))
-    void Promise.all([
+    void Promise.allSettled([
       listSkills(abort.signal),
-      mode === 'custom' ? listTools(abort.signal) : Promise.resolve([] as readonly ToolEntry[]),
-    ]).then(
-      ([skills, tools]) => {
-        if (lifecycle.current.generation !== generation) return
-        lifecycle.current.abort = null
-        setState({ status: 'ready', skills, tools, error: null })
-      },
-      (reason: unknown) => {
-        if (lifecycle.current.generation !== generation) return
-        lifecycle.current.abort = null
-        setState({
-          status: 'error', skills: [], tools: [],
-          error: reason instanceof Error ? reason.message : String(reason),
-        })
-      },
-    )
+      listTools(abort.signal),
+    ]).then(([skills, tools]) => {
+      if (lifecycle.current.generation !== generation) return
+      lifecycle.current.abort = null
+      const errors = [skills, tools]
+        .filter((result): result is PromiseRejectedResult => result.status === 'rejected')
+        .map(result => result.reason instanceof Error ? result.reason.message : String(result.reason))
+      setState({
+        status: 'ready',
+        skills: skills.status === 'fulfilled' ? skills.value : [],
+        tools: tools.status === 'fulfilled' ? tools.value : [],
+        error: errors.length === 0 ? null : errors.join(' · '),
+      })
+    })
   }
 
   const applySelection = async (
@@ -253,10 +262,18 @@ export function SkillControl({
   }
 
   const groups = toolGroups(mode, state.tools, t)
+  // Installed DSH skills are optional extensions in both modes. The preset
+  // controls their enabled state; the mode only controls which tool groups
+  // are offered in the menu.
   const skills = state.skills
   const enabledTools = new Set(state.tools.filter(item => item.enabled).map(item => item.name))
   const enabledSkills = new Set(state.skills.filter(item => item.enabled).map(item => item.name))
   const visibleToolNames = new Set(groups.flatMap(group => group.tools.map(tool => tool.name)))
+  const selectableToolNames = new Set(
+    state.tools
+      .filter(tool => visibleToolNames.has(tool.name))
+      .map(tool => tool.name),
+  )
   const visibleSkillNames = new Set(skills.map(skill => skill.name))
   const selectedIds = [
     ...groups.filter(group => group.tools.every(tool => enabledTools.has(tool.name))).map(group => group.id),
@@ -266,10 +283,14 @@ export function SkillControl({
   const selectedCount = selectedIds.length
   const entries: MenuEntry[] = state.status === 'loading'
     ? [{ id: '__loading__', label: t('capabilities.loading'), disabled: true }]
-    : state.status === 'error'
-      ? [{ id: '__error__', label: state.error ?? t('capabilities.error'), disabled: true }]
-      : selectableCount === 0
-        ? [{ id: '__empty__', label: t('capabilities.empty'), disabled: true }]
+    : [
+      ...(state.error === null
+        ? []
+        : [{ id: '__error__', label: state.error, disabled: true } satisfies MenuEntry]),
+      ...(selectableCount === 0
+        ? (state.error === null
+            ? [{ id: '__empty__', label: t('capabilities.empty'), disabled: true } satisfies MenuEntry]
+            : [])
         : [
           ...(mode === undefined
             ? []
@@ -293,7 +314,8 @@ export function SkillControl({
               disabled: busy,
             }
           }),
-        ]
+        ]),
+    ]
   const footer: MenuEntry[] = selectableCount === 0 ? [] : [
     {
       id: '__enable_all__',
@@ -310,10 +332,10 @@ export function SkillControl({
   ]
 
   const bulkSelection = (enable: boolean): void => {
-    const tools = groups.length === 0
+    const tools = selectableToolNames.size === 0
       ? undefined
       : state.tools
-        .filter(tool => visibleToolNames.has(tool.name) ? enable : tool.enabled)
+        .filter(tool => selectableToolNames.has(tool.name) ? enable : tool.enabled)
         .map(tool => tool.name)
     const selectedSkills = state.skills
       .filter(skill => visibleSkillNames.has(skill.name) ? enable : skill.enabled)
@@ -349,7 +371,10 @@ export function SkillControl({
           if (enabled) next.delete(tool.name)
           else next.add(tool.name)
         }
-        void applySelection(state.tools.filter(tool => next.has(tool.name)).map(tool => tool.name), undefined)
+        void applySelection(
+          state.tools.filter(tool => next.has(tool.name)).map(tool => tool.name),
+          undefined,
+        )
       }}
       side="top"
       align="start"

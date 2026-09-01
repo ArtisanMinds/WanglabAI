@@ -833,6 +833,7 @@ class AgentsTable:
         *,
         user_id: str,
         project_id: Optional[int],
+        folder_id: Optional[str] = None,
         harness_session_id: str,
         expected_harness_session_id: Optional[str] = None,
         db: Optional[Session] = None,
@@ -875,6 +876,7 @@ class AgentsTable:
                 if (
                     current_harness_session_id == harness_session_id
                     and item.project_id == project_id
+                    and chat.folder_id == folder_id
                 ):
                     return AgentSessionModel.model_validate(item)
                 raise AgentRunConflict(
@@ -899,6 +901,7 @@ class AgentsTable:
                 raise ValueError("WanglabAI project is archived")
 
             chat.project_id = project_id
+            chat.folder_id = folder_id
             chat.updated_at = int(time.time())
             item.project_id = project_id
             item.harness_session_id = harness_session_id
@@ -908,6 +911,10 @@ class AgentsTable:
                 state.pop("project", None)
             else:
                 state["project"] = self._project_context(project)
+            if folder_id is None:
+                state.pop("workspace_folder_id", None)
+            else:
+                state["workspace_folder_id"] = folder_id
             if state != (item.context_state or {}):
                 item.context_state = state
                 item.context_version += 1
@@ -1137,6 +1144,7 @@ class AgentsTable:
             item.project_id = project_id
             state = copy.deepcopy(item.context_state or {})
             state.pop("draft_route_id", None)
+            state.pop("workspace_folder_id", None)
             if state != (item.context_state or {}):
                 item.context_state = state
                 item.context_version += 1
@@ -1151,6 +1159,7 @@ class AgentsTable:
         *,
         user_id: str,
         project_id: Optional[int],
+        folder_id: Optional[str] = None,
         draft_route_id: str,
         next_harness_session_id: str,
         db: Optional[Session] = None,
@@ -1197,6 +1206,12 @@ class AgentsTable:
                         and state.get("draft_route_id") == draft_route_id
                         and item.harness_session_id == next_harness_session_id
                         and item.project_id == project_id
+                        and (
+                            state.get("workspace_folder_id")
+                            if isinstance(state, dict)
+                            else None
+                        )
+                        == folder_id
                     ):
                         return AgentSessionModel.model_validate(item)
                     raise AgentRunConflict(
@@ -1217,6 +1232,10 @@ class AgentsTable:
                 state.pop("project", None)
             else:
                 state["project"] = self._project_context(project)
+            if folder_id is None:
+                state.pop("workspace_folder_id", None)
+            else:
+                state["workspace_folder_id"] = folder_id
             if state != (item.context_state or {}):
                 item.context_state = state
                 item.context_version += 1

@@ -86,7 +86,7 @@
 		selectedFolder.set(folder);
 		if ($page.url.pathname !== '/') await goto('/');
 		window.dispatchEvent(
-			new CustomEvent('wangh:folder-selected', { detail: { folderId: folder.id } })
+			new CustomEvent('wangh:folder-selected', { detail: { folderId: folder.id, folder } })
 		);
 
 		if ($mobile) showSidebar.set(!$showSidebar);

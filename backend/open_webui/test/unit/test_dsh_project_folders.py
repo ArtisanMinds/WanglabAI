@@ -5,9 +5,9 @@ import pytest
 from open_webui.routers import dsh_web
 
 
-def _folder(folder_id: str, name: str, project_id=None):
+def _folder(folder_id: str, name: str, project_id=None, parent_id=None):
     meta = {} if project_id is None else {dsh_web._WANGH_PROJECT_FOLDER_KEY: project_id}
-    return SimpleNamespace(id=folder_id, name=name, meta=meta)
+    return SimpleNamespace(id=folder_id, name=name, meta=meta, parent_id=parent_id)
 
 
 def test_project_folder_never_adopts_a_user_folder(monkeypatch):
@@ -52,131 +52,68 @@ def test_project_folder_reuses_only_its_marked_folder(monkeypatch):
     assert calls == []
 
 
-def test_project_chat_folder_switches_auto_folder_and_preserves_manual_folder(
-    monkeypatch,
-):
-    old = _folder("folder-old", "Old", 1)
-    new = _folder("folder-new", "New", 2)
-    chat = SimpleNamespace(folder_id=old.id)
-    updates = []
+def test_project_folder_tree_uses_native_parent_ids_and_stops_at_other_workspace():
+    root = _folder("root", "Research", 7)
+    child = _folder("child", "API", parent_id="root")
+    nested = _folder("nested", "Release", parent_id="child")
+    foreign_root = _folder("foreign", "Other", 8, parent_id="root")
+    foreign_child = _folder("foreign-child", "Private", parent_id="foreign")
 
+    assert [
+        folder.id
+        for folder in dsh_web._project_folder_tree(
+            [root, child, nested, foreign_root, foreign_child], 7
+        )
+    ] == ["root", "child", "nested"]
+
+
+def test_workspace_folder_selection_accepts_only_owned_descendants(monkeypatch):
+    root = _folder("root", "Research", 7)
+    child = _folder("child", "API", parent_id="root")
+    foreign = _folder("foreign", "Other", 8)
     monkeypatch.setattr(
         dsh_web.Folders,
         "get_folders_by_user_id",
-        lambda _user_id: [old, new],
-    )
-    monkeypatch.setattr(
-        dsh_web.Chats,
-        "get_chat_by_id_and_user_id",
-        lambda *_args: chat,
-    )
-    monkeypatch.setattr(
-        dsh_web.Chats,
-        "update_chat_folder_id_by_id_and_user_id",
-        lambda _chat_id, _user_id, folder_id: updates.append(folder_id)
-        or SimpleNamespace(folder_id=folder_id),
+        lambda _user_id: [root, child, foreign],
     )
 
-    assert dsh_web._sync_project_chat_folder("user-a", "chat-a", 1, 2, "New") == new.id
-    assert updates == [new.id]
-
-    chat.folder_id = "folder-user"
-    updates.clear()
-    assert (
-        dsh_web._sync_project_chat_folder("user-a", "chat-a", 2, None, None)
-        == "folder-user"
-    )
-    assert updates == []
+    selected, _ = dsh_web._select_workspace_folder("user-a", 7, "Research", "child")
+    assert selected == "child"
+    with pytest.raises(ValueError, match="does not belong"):
+        dsh_web._select_workspace_folder("user-a", 7, "Research", "foreign")
 
 
-def test_project_binding_overrides_a_manual_sidebar_folder(monkeypatch):
-    project_folder = _folder("folder-project", "Research", 7)
-    chat = SimpleNamespace(folder_id="folder-manual")
-    updates = []
-
-    monkeypatch.setattr(
-        dsh_web.Folders,
-        "get_folders_by_user_id",
-        lambda _user_id: [project_folder],
-    )
-    monkeypatch.setattr(
-        dsh_web.Chats,
-        "get_chat_by_id_and_user_id",
-        lambda *_args: chat,
-    )
-    monkeypatch.setattr(
-        dsh_web.Chats,
-        "update_chat_folder_id_by_id_and_user_id",
-        lambda _chat_id, _user_id, folder_id: updates.append(folder_id)
-        or SimpleNamespace(folder_id=folder_id),
-    )
-
-    assert (
-        dsh_web._sync_project_chat_folder("user-a", "chat-a", None, 7, "Research")
-        == project_folder.id
-    )
-    assert updates == [project_folder.id]
-
-
-def test_project_chat_folder_creates_missing_auto_folder(monkeypatch):
-    chat = SimpleNamespace(folder_id=None)
-    created = _folder("folder-new", "New", 2)
-    updates = []
-    insert_calls = []
-
-    monkeypatch.setattr(
-        dsh_web.Folders,
-        "get_folders_by_user_id",
-        lambda _user_id: [],
-    )
-    monkeypatch.setattr(
-        dsh_web.Folders,
-        "insert_new_folder",
-        lambda _user_id, form: insert_calls.append(form) or created,
-    )
-    monkeypatch.setattr(
-        dsh_web.Chats,
-        "get_chat_by_id_and_user_id",
-        lambda *_args: chat,
-    )
-    monkeypatch.setattr(
-        dsh_web.Chats,
-        "update_chat_folder_id_by_id_and_user_id",
-        lambda _chat_id, _user_id, folder_id: updates.append(folder_id)
-        or SimpleNamespace(folder_id=folder_id),
-    )
-
-    assert (
-        dsh_web._sync_project_chat_folder("user-a", "chat-a", 2, 2, "New") == created.id
-    )
-    assert len(insert_calls) == 1
-    assert updates == [created.id]
-
-
-def test_workspace_payload_avoids_folder_query_when_chat_is_already_sorted(monkeypatch):
+def test_workspace_payload_projects_native_subspaces(monkeypatch):
+    root = _folder("folder-project", "Research", 7)
+    child = _folder("folder-api", "API", parent_id=root.id)
     context = dsh_web.DshChatContext(
         chat_id="chat-a",
-        chat=SimpleNamespace(user_id="user-a", folder_id="folder-user", chat={}),
+        chat=SimpleNamespace(user_id="user-a", folder_id=child.id, chat={}),
         session=SimpleNamespace(
+            user_id="user-a",
             harness_session_id="dsh-a",
             project_id=7,
         ),
     )
     monkeypatch.setattr(
-        dsh_web.Projects, "get_projects_by_user_id", lambda *_args, **_kwargs: []
+        dsh_web.Projects,
+        "get_projects_by_user_id",
+        lambda *_args, **_kwargs: [SimpleNamespace(id=7, name="Research", description=None)],
     )
     monkeypatch.setattr(dsh_web.Agents, "list_runs", lambda *_args, **_kwargs: [])
-
-    def unexpected_folder_read(*_args, **_kwargs):
-        raise AssertionError("folder index should not be read for a bound chat")
-
     monkeypatch.setattr(
-        dsh_web.Folders, "get_folders_by_user_id", unexpected_folder_read
+        dsh_web.Folders, "get_folders_by_user_id", lambda _user_id: [root, child]
     )
 
     payload = dsh_web._workspace_binding_payload(SimpleNamespace(id="user-a"), context)
 
-    assert payload["folderId"] == "folder-user"
+    assert payload["folderId"] == child.id
+    assert payload["label"] == "Research / API"
+    assert payload["projects"][0]["folderId"] == root.id
+    assert payload["folders"] == [
+        {"id": root.id, "name": "Research", "parentId": None, "projectId": 7},
+        {"id": child.id, "name": "API", "parentId": root.id, "projectId": 7},
+    ]
 
 
 def test_workspace_payload_distinguishes_materialized_draft_route(monkeypatch):
@@ -189,13 +126,22 @@ def test_workspace_payload_distinguishes_materialized_draft_route(monkeypatch):
             id="agent-row",
             user_id="user-a",
             harness_session_id=chat_id,
+            chat_id=chat_id,
             project_id=None,
         ),
     )
     monkeypatch.setattr(
         dsh_web.Projects, "get_projects_by_user_id", lambda *_args, **_kwargs: []
     )
+    monkeypatch.setattr(
+        dsh_web.Folders, "get_folders_by_user_id", lambda _user_id: []
+    )
     monkeypatch.setattr(dsh_web.Agents, "list_runs", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(
+        dsh_web.Chats,
+        "get_chat_by_id",
+        lambda requested_id: SimpleNamespace(id=requested_id, user_id="user-a"),
+    )
 
     payload = dsh_web._workspace_binding_payload(SimpleNamespace(id="user-a"), context)
 
@@ -216,6 +162,9 @@ def test_workspace_payload_uses_root_for_unmaterialized_draft(monkeypatch):
     )
     monkeypatch.setattr(
         dsh_web.Projects, "get_projects_by_user_id", lambda *_args, **_kwargs: []
+    )
+    monkeypatch.setattr(
+        dsh_web.Folders, "get_folders_by_user_id", lambda _user_id: []
     )
     monkeypatch.setattr(dsh_web.Agents, "list_runs", lambda *_args, **_kwargs: [])
 
@@ -249,8 +198,8 @@ async def test_draft_materialization_assigns_the_project_folder(monkeypatch):
     )
     monkeypatch.setattr(
         dsh_web,
-        "_ensure_project_folder",
-        lambda _user_id, _project_id, _name: _folder("folder-wangh", "Research", 7),
+        "_select_workspace_folder",
+        lambda *_args: ("folder-wangh", []),
     )
     monkeypatch.setattr(
         dsh_web.Chats,

@@ -1,5 +1,39 @@
 # 更新日志
 
+## [0.6.0-rc.19] - 2026.09.01
+
+RC.19 收口嵌入式 WangH 的新对话、Workspace、能力目录和标题所有权。选择 Workspace
+或子空间时仍停留在 / 的 New Chat Hero；首条 Prompt 被 Host 接受后才创建一条
+OpenWebUI 对话记录。模型切换只重定向 resident DSH Session，不重载 iframe、Harness 或
+Worker；Files 与 Terminal 继续使用同一服务端派生 cwd。
+
+### Changed
+
+- Workspace picker 使用 OpenWebUI 原生 Workspace 根目录和子文件夹，根目录按钮与嵌套子空间
+  不再同时显示选中；选择操作不会进入空对话，也不会提前创建侧栏记录。
+- 嵌入式 DSH Worker 禁用首轮 LLM 标题插件，避免暂时显示数字或重复请求；OpenWebUI 原生
+  title task 是唯一标题来源，只有有效 provider 输出才替换 New Chat，并投影回 resident
+  DSH 文档。
+- 拓展菜单改为按需读取当前 Session 的原生 tool.list 与 skill.list。Shell、文件读取
+  与检索、Skill loader、用户询问保持隐藏核心能力；Chat 展示实际联网和代码组，Work 增加
+  后台任务、子代理、工作流和已安装文档 Skill。选择通过原生 tool.select/skill.select
+  记录与执行，不再显示合成能力。
+- 文件面板、拖拽上传、目录浏览和 Terminal 保持在同一 Workspace cwd；同一 cwd 的 PTY
+  跨 Agent Run 复用，Workspace 根目录改变才建立新的 DSH Session，仍复用热 Worker。
+- Workspace 和模式切换沿用同一个浏览器文档与缓存目录；连续切换取消过期 rebind 请求，
+  不触发全局连接重建或重复目录加载。
+- 中英文产品文案统一使用 Workspace、Chat、Work、Extensions 和完整的
+  Quick Development/Enterprise Suite 描述；模型输入模态文案提供双语值。
+
+### Verification
+
+- DSH Conversation/runtime 定向回归：36 files / 569 tests；最新 Workspace picker 聚焦
+  回归包含根目录与嵌套子空间的互斥选中状态。
+- OpenWebUI 前端工具测试：27 passed；后端聚焦测试：133 passed；DSH 类型检查通过；
+  git diff --check 通过。
+- 复用现有 wanglabai-rc13 Compose 项目、数据库、Redis、Workspace 和四个 Worker 状态
+  卷；本 RC 不创建或重置数据库，不接触生产 3001 或 New API 存储。
+
 ## [0.6.0-rc.18] - 2026.09.01
 
 RC.18 将工作区文件、持久终端和 DSH 会话继续收敛到同一条服务端绑定链路，修复跨轮次

@@ -50,6 +50,7 @@ function dockRuntime(workspace: { root: string; sessionId: SessionId }, open = t
       root: workspace.root,
       locked: false,
       projects: [],
+      folders: [],
       sessionId: workspace.sessionId,
     }),
     useSessions: <T,>(selector: (state: { byId: Record<string, { cwd: string }> }) => T): T => selector({

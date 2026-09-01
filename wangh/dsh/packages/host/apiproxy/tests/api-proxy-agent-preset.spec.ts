@@ -586,21 +586,24 @@ describe('Chat and Work Skill defaults', () => {
     await ctx.fiber.dispose()
   })
 
-  it('starts a Work session with optional Skills disabled', async () => {
+  it('starts a Work session with installed Skills enabled', async () => {
     const sessionId = SessionId('skills-work-default')
-    const registry = skillService('pdf-reader', 'slides')
+    const registry = skillService('pdf', 'word', 'slides')
     services.set(sessionId, { skills: registry })
     const { api, ctx } = await harness(['standard', 'minimal'])
 
     await api.sessions.create(request({ sessionId, agentPreset: 'standard' }))
 
-    expect(ctx.sessions.get(sessionId)?.events.find(event => event.type === 'skill/selection'))
-      .toMatchObject({ data: { skills: [] } })
+    expect(ctx.sessions.get(sessionId)?.events.some(event => event.type === 'skill/selection')).toBe(false)
     expect((await api.skills.list(request({ sessionId }))).result).toMatchObject({
       ok: true,
-      value: { skills: [{ name: 'pdf-reader', enabled: false }, { name: 'slides', enabled: false }] },
+      value: { skills: [
+        { name: 'pdf', enabled: true },
+        { name: 'word', enabled: true },
+        { name: 'slides', enabled: true },
+      ] },
     })
-    expect(registry.restrict).toHaveBeenCalledWith({ allow: [] })
+    expect(registry.restrict).not.toHaveBeenCalled()
     services.delete(sessionId)
     await ctx.fiber.dispose()
   })
@@ -609,7 +612,7 @@ describe('Chat and Work Skill defaults', () => {
     const chatId = SessionId('skills-switch-chat')
     const workId = SessionId('skills-switch-work')
     const chatRegistry = skillService('pdf-reader', 'slides')
-    const workRegistry = skillService('pdf-reader', 'slides')
+    const workRegistry = skillService('pdf', 'word', 'slides')
     services.set(chatId, { skills: chatRegistry })
     services.set(workId, { skills: workRegistry })
     const { api, ctx } = await harness(['standard', 'minimal'])
@@ -624,11 +627,15 @@ describe('Chat and Work Skill defaults', () => {
     const workSelection = ctx.sessions.get(workId)?.events
       .filter(event => event.type === 'skill/selection').at(-1)
     expect(chatSelection).toMatchObject({ data: { skills: [] } })
-    expect(workSelection).toMatchObject({ data: { skills: [] } })
+    expect(workSelection).toMatchObject({ data: { skills: ['pdf', 'word', 'slides'] } })
     expect((await api.skills.list(request({ sessionId: chatId }))).result)
       .toMatchObject({ ok: true, value: { skills: [{ enabled: false }, { enabled: false }] } })
     expect((await api.skills.list(request({ sessionId: workId }))).result)
-      .toMatchObject({ ok: true, value: { skills: [{ enabled: false }, { enabled: false }] } })
+      .toMatchObject({ ok: true, value: { skills: [
+        { name: 'pdf', enabled: true },
+        { name: 'word', enabled: true },
+        { name: 'slides', enabled: true },
+      ] } })
     services.delete(chatId)
     services.delete(workId)
     await ctx.fiber.dispose()
@@ -639,6 +646,11 @@ describe('Chat and Work native-tool defaults', () => {
   it('restores the target preset tool catalog when a blank session changes mode', async () => {
     const { api, ctx } = await harness(['standard', 'minimal'])
     await installTools(ctx)
+    for (const name of [
+      'read_image', 'glob', 'grep', 'skill', 'ask_user_question', 'web_search', 'write',
+    ]) {
+      ctx.tools.register(nativeTool(name))
+    }
     const sessionId = SessionId('tools-switch-defaults')
     await api.sessions.create(request({ sessionId, agentPreset: 'standard' }))
     const agent = ctx.agents.get(sessionId)
@@ -650,11 +662,28 @@ describe('Chat and Work native-tool defaults', () => {
 
     expect(switched.result.ok).toBe(true)
     expect(agent.session.events.filter(event => event.type === 'tool/selection').at(-1))
-      .toMatchObject({ data: { tools: ['bash', 'read'] } })
-    expect((await api.tools.list(request({ sessionId }))).result).toMatchObject({
-      ok: true,
-      value: { tools: [{ name: 'bash', enabled: true }, { name: 'read', enabled: true }] },
-    })
+      .toMatchObject({
+        data: {
+          tools: [
+            'bash', 'read', 'read_image', 'glob', 'grep', 'skill', 'ask_user_question',
+          ],
+        },
+      })
+    const listed = await api.tools.list(request({ sessionId }))
+    expect(listed.result.ok).toBe(true)
+    if (!listed.result.ok) throw new Error('unreachable')
+    expect(Object.fromEntries(listed.result.value.tools.map(tool => [tool.name, tool.enabled])))
+      .toEqual({
+        bash: true,
+        read: true,
+        read_image: true,
+        glob: true,
+        grep: true,
+        skill: true,
+        ask_user_question: true,
+        web_search: false,
+        write: false,
+      })
     await scope.dispose()
   })
 })

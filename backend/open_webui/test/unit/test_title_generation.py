@@ -38,6 +38,39 @@ def test_generated_title_extracts_openwebui_json_without_prompt_fallback():
         == "Inspect candidate runtime"
     )
     assert parse_generated_title("Inspect candidate runtime") is None
+    assert parse_generated_title('{"title":"25"}') is None
+
+
+def test_numeric_generated_title_is_not_persisted_or_emitted():
+    update_title = AsyncMock()
+    emit = AsyncMock()
+
+    with (
+        patch.object(
+            tasks,
+            "generate_title",
+            AsyncMock(
+                return_value={
+                    "choices": [{"message": {"content": '{"title":"25"}'}}]
+                }
+            ),
+        ),
+        patch.object(tasks.Chats, "update_chat_title_if_current_in", update_title),
+    ):
+        title = asyncio.run(
+            tasks.generate_and_persist_title(
+                _request({}),
+                SimpleNamespace(id="user-title"),
+                chat_id="chat-title",
+                model_id="model-title",
+                messages=[{"role": "user", "content": "Fix workspace loading"}],
+                event_emitter=emit,
+            )
+        )
+
+    assert title is None
+    update_title.assert_not_called()
+    emit.assert_not_awaited()
 
 
 def test_external_title_uses_external_task_model_and_max_tokens():

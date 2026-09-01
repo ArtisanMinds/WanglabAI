@@ -149,7 +149,7 @@ describe('runtime client apply', () => {
     rebuild.mockRestore()
   })
 
-  it('reconnects the scoped transport but skips global retarget refreshes', async () => {
+  it('activates an embedded target without reconnecting the scoped transport', async () => {
     const bench = await mount()
     const sessions = bench.ctx.get('sessions') as SessionRuntime
     const rebind = vi.spyOn(sessions, 'rebindEmbeddedTarget')
@@ -163,16 +163,10 @@ describe('runtime client apply', () => {
       '/workspace/project',
       true,
     )
-    expect(bench.reconnected).toBe(1)
-    expect(bench.api.callsOf('session.list')).toHaveLength(0)
-    expect(bench.api.callsOf('session.create')).toHaveLength(0)
-
-    bench.sinks?.onConnected?.({
-      version: '0', cwd: '/f', attachedSessions: 0, home: '/h', canOpenPath: true,
-    })
     await flushMicrotasks()
 
     expect(rebind).toHaveBeenCalledWith('workspace-session', '/workspace/project', true)
+    expect(bench.reconnected).toBe(0)
     expect(bench.api.callsOf('session.list')).toHaveLength(0)
     expect(bench.api.callsOf('workspace.list')).toHaveLength(0)
     expect(resets).not.toHaveBeenCalled()

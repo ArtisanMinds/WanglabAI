@@ -8,6 +8,7 @@ export const DSH_READY_MESSAGE = 'wangh:dsh:ready';
 export const DSH_PROMPT_ACCEPTED_MESSAGE = 'wangh:dsh:prompt-accepted';
 export const DSH_CHAT_REBIND_MESSAGE = 'wangh:dsh:chat-rebind';
 export const DSH_CHAT_REBOUND_MESSAGE = 'wangh:dsh:chat-rebound';
+export const DSH_CHAT_TITLE_MESSAGE = 'wangh:dsh:chat-title';
 export const DSH_MODEL_SELECTED_MESSAGE = 'wangh:dsh:model-selected';
 export const DSH_PPTX_PREVIEW_REQUEST_MESSAGE = 'wangh:dsh:pptx-preview-request';
 export const DSH_PPTX_PREVIEW_RESULT_MESSAGE = 'wangh:dsh:pptx-preview-result';
@@ -35,7 +36,13 @@ export interface DshWorkspaceBinding {
 	chatId: string;
 	sessionId: string;
 	chatPath: string;
-	projects: Array<{ id: number; name: string; description?: string | null }>;
+	projects: Array<{
+		id: number;
+		name: string;
+		description?: string | null;
+		folderId?: string | null;
+	}>;
+	folders: Array<{ id: string; name: string; parentId: string | null; projectId: number }>;
 	label?: string;
 }
 
@@ -46,6 +53,7 @@ export interface DshChatRebindRequest {
 	sessionId: string;
 	workspaceRoot: string;
 	modelId: string;
+	chatTitle: string | null;
 	workspace: DshWorkspaceBinding;
 }
 
@@ -71,18 +79,32 @@ export function parseDshWorkspaceBinding(value: unknown): DshWorkspaceBinding | 
 		!DSH_BRIDGE_ID.test(binding.sessionId) ||
 		typeof binding.chatPath !== 'string' ||
 		!binding.chatPath.startsWith('/') ||
-		!Array.isArray(binding.projects)
+		!Array.isArray(binding.projects) ||
+		!Array.isArray(binding.folders)
 	) {
 		return null;
 	}
 	const projects = binding.projects.filter(
 		(project) =>
 			typeof project === 'object' &&
-			project !== null &&
-			Number.isSafeInteger(project.id) &&
-			typeof project.name === 'string'
-	);
+				project !== null &&
+				Number.isSafeInteger(project.id) &&
+				typeof project.name === 'string' &&
+				(project.folderId === undefined ||
+					project.folderId === null ||
+					typeof project.folderId === 'string')
+		);
 	if (projects.length !== binding.projects.length) return null;
+	const folders = binding.folders.filter(
+		(folder) =>
+			typeof folder === 'object' &&
+			folder !== null &&
+			typeof folder.id === 'string' &&
+			typeof folder.name === 'string' &&
+			(folder.parentId === null || typeof folder.parentId === 'string') &&
+			Number.isSafeInteger(folder.projectId)
+	);
+	if (folders.length !== binding.folders.length) return null;
 	return {
 		projectId: binding.projectId,
 		...(binding.folderId === undefined ? {} : { folderId: binding.folderId }),
@@ -92,6 +114,7 @@ export function parseDshWorkspaceBinding(value: unknown): DshWorkspaceBinding | 
 		sessionId: binding.sessionId,
 		chatPath: binding.chatPath,
 		projects,
+		folders,
 		...(typeof binding.label === 'string' && binding.label.trim() !== ''
 			? { label: binding.label }
 			: {})
@@ -262,7 +285,7 @@ export async function renderDshPptxPreview(
 	}
 }
 
-/** One loaded chat document and the URL that created its embedded runtime. */
+/** One resident DSH document, its current chat target, and bootstrap URL. */
 export interface DshSurfaceLocation {
 	chatId: string;
 	locale: 'en' | 'zh';
@@ -270,11 +293,8 @@ export interface DshSurfaceLocation {
 }
 
 /**
- * Resolve the iframe document for a chat and language. The model seeds the
- * first document only: after DSH has mounted, its session owns model
- * selection and reloading the plugin graph cannot change an already-created
- * session model. Locale remains part of the identity because DSH reads the
- * embedding product's language only during document boot.
+ * Resolve the resident iframe document. Chat, model, and Workspace changes
+ * retarget the loaded runtime; only a language change rebuilds the document.
  */
 export function resolveDshSurfaceLocation(
 	current: Readonly<DshSurfaceLocation> | null,
@@ -283,16 +303,23 @@ export function resolveDshSurfaceLocation(
 		chatId: string;
 		modelId: string;
 		projectId?: number | null;
+		folderId?: string | null;
 		locale: string;
 	}>
 ): DshSurfaceLocation {
 	const locale = request.locale.toLowerCase().startsWith('zh') ? 'zh' : 'en';
-	if (current?.chatId === request.chatId && current.locale === locale) return current;
+	if (current?.locale === locale) {
+		return current.chatId === request.chatId ? current : { ...current, chatId: request.chatId };
+	}
 	const query = `locale=${locale}${
 		request.modelId ? `&model=${encodeURIComponent(request.modelId)}` : ''
 	}${
 		request.projectId !== undefined && request.projectId !== null
 			? `&projectId=${encodeURIComponent(request.projectId)}`
+			: ''
+	}${
+		request.folderId !== undefined && request.folderId !== null && request.folderId !== ''
+			? `&folderId=${encodeURIComponent(request.folderId)}`
 			: ''
 	}`;
 	return {

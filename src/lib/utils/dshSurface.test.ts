@@ -50,6 +50,26 @@ describe('resolveDshSurfaceLocation', () => {
 		expect(unchanged.url).toContain('locale=en');
 	});
 
+	it('retargets chats without replacing the resident iframe document', () => {
+		const initial = resolveDshSurfaceLocation(null, {
+			apiBaseUrl: '/api/v1',
+			chatId: 'chat-a',
+			modelId: 'gpt-5',
+			projectId: 1,
+			locale: 'en'
+		});
+		const rebound = resolveDshSurfaceLocation(initial, {
+			apiBaseUrl: '/api/v1',
+			chatId: 'chat-b',
+			modelId: 'claude-sonnet-4',
+			projectId: 2,
+			locale: 'en-US'
+		});
+
+		expect(rebound).toEqual({ ...initial, chatId: 'chat-b' });
+		expect(rebound.url).toBe(initial.url);
+	});
+
 	it('creates a new document when the embedding language changes', () => {
 		const initial = resolveDshSurfaceLocation(null, {
 			apiBaseUrl: '/api/v1',
@@ -72,7 +92,7 @@ describe('resolveDshSurfaceLocation', () => {
 		});
 	});
 
-	it('creates a new runtime location when the chat identity changes', () => {
+	it('uses the current chat target when a language change rebuilds the document', () => {
 		const initial = resolveDshSurfaceLocation(null, {
 			apiBaseUrl: '/api/v1',
 			chatId: 'chat-a',
@@ -148,13 +168,21 @@ describe('embedded chat metadata', () => {
 			chatId: 'draft-1234567890abcdef1234567890abcdef',
 			sessionId: 'session-a',
 			chatPath: '/',
-			projects: [{ id: 1, name: 'Project', description: null }]
+			projects: [{ id: 1, name: 'Project', description: null, folderId: 'folder-a' }],
+			folders: [{ id: 'folder-a', name: 'Project', parentId: null, projectId: 1 }]
 		};
 		expect(parseDshWorkspaceBinding(binding)).toEqual(binding);
 		expect(parseDshWorkspaceBinding({ ...binding, root: '../outside' })).toBeNull();
 		expect(parseDshWorkspaceBinding({ ...binding, folderId: 42 })).toBeNull();
 		expect(
 			parseDshWorkspaceBinding({ ...binding, projects: [{ id: '1', name: 'Project' }] })
+		).toBeNull();
+		expect(parseDshWorkspaceBinding({ ...binding, folders: [] })).not.toBeNull();
+		expect(
+			parseDshWorkspaceBinding({
+				...binding,
+				folders: [{ id: 'foreign', name: 'Bad', parentId: 3, projectId: 1 }]
+			})
 		).toBeNull();
 	});
 });

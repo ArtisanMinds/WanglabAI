@@ -398,6 +398,18 @@ export class SessionRuntime implements ISessions {
     this.embeddedBootstrap = undefined
   }
 
+  /** Activate a newly bound embedded target without restarting the stream. */
+  async activateEmbeddedTarget(): Promise<void> {
+    // A workspace switch changes only the DSH session/cwd metadata. The
+    // connection, plugin registry, and loaded model catalog remain resident.
+    // Retry once when a second switch supersedes an in-flight activation.
+    do {
+      const generation = this.embeddedTargetGeneration
+      await this.ensureInjectedSession(false)
+      if (generation === this.embeddedTargetGeneration) return
+    } while (this.injectedSessionId !== undefined)
+  }
+
   /**
    * Open a healthy catalog child through its direct-parent address.
    * @param address - catalog-derived parent and child ids.

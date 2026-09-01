@@ -6,6 +6,26 @@ import { en, presetDisplayText, wanghPresetMode, zh } from '../src/client/locale
 const translate = (bundle: typeof en) => (key: keyof typeof en): string => bundle[key]
 
 describe('preset display copy', () => {
+  it('keeps the published Chat tagline exact in both locales', () => {
+		expect(en.presetMinimalTagline).toBe('Quick Development')
+		expect(zh.presetMinimalTagline).toBe('快速开发 · Quick Development')
+  })
+
+  it('keeps the complete bilingual Chat and Work product copy', () => {
+    expect(en.presetMinimalDescription)
+      .toBe('Instant execution — Shell, files, code, web search')
+    expect(en.presetStandardTagline).toBe('Enterprise Suite')
+    expect(en.presetStandardDescription)
+      .toBe('Complete workflow — Planning, tasks, background jobs, team collaboration, and all capabilities')
+    expect(zh.presetMinimalDescription).toBe(
+      '即时执行 - Shell、文件、代码、网络搜索\nInstant execution — Shell, files, code, web search',
+    )
+    expect(zh.presetStandardTagline).toBe('企业协作 · Enterprise Suite')
+    expect(zh.presetStandardDescription).toBe(
+      '完整工作流 - 规划、任务、后台作业、团队协作及全部技能\nComplete workflow — Planning, tasks, background jobs, team collaboration, and all capabilities',
+    )
+  })
+
   it.each([
     ['standard', 'presetStandardName', 'presetStandardDescription', 'presetStandardTagline'],
     ['minimal', 'presetMinimalName', 'presetMinimalDescription', 'presetMinimalTagline'],

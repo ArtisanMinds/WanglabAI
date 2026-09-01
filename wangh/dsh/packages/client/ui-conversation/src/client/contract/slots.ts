@@ -303,6 +303,8 @@ export interface HeroAgentPresetOwnerProps {
 
 /** Owner share of the strict session content seat. */
 export interface ConversationSessionOwnerProps {
+  /** The embedding host still owns an unmaterialized `/` draft. */
+  hostDraft?: boolean
   /** Presentation-only first view for a newly materialized session scope. */
   initialView?: string
   /** Report the resolved view so the resident root can choose hero/active layout. */
@@ -512,6 +514,8 @@ export interface ConversationSessionHeaderInjected {
   }
   /** Select a real Session through the runtime navigation owner. */
   open: (sessionId: SessionId) => void
+  /** OpenWebUI-owned title projected into an embedded WangH conversation. */
+  hooks: { embeddedChatTitle: ObservableSnapshot<string | undefined> }
 }
 
 /**
@@ -666,7 +670,7 @@ export type ConversationSessionHeaderSlotProps =
   PropsRuntime<'conversation.session.header'>
   & PropsRenderSlots<'conversation.session.header.actions' | 'conversation.session.header.utilities'>
   & PropsStore<ChatStore>
-  & ConversationSessionHeaderInjected
+  & InjectFace<ConversationSessionHeaderInjected>
   & PropsLocale<'conversation'>
 
 /** The pending approval carrier the owner dispatches into the composer chain. */
@@ -802,6 +806,15 @@ export interface WorkspaceProject {
   id: number
   name: string
   description?: string | null
+  folderId?: string | null
+}
+
+/** Native OpenWebUI Folder used as a Workspace root or nested subspace. */
+export interface WorkspaceFolder {
+  id: string
+  name: string
+  parentId: string | null
+  projectId: number
 }
 
 /** Host-owned workspace binding shared by pre-prompt selection and file-root resolution. */
@@ -814,6 +827,7 @@ export interface WorkspaceBindingState {
   label?: string
   locked: boolean
   projects: readonly WorkspaceProject[]
+  folders: readonly WorkspaceFolder[]
   /** Durable OpenWebUI chat that owns this binding. */
   chatId?: string
   /** DSH session identity after a project rebind. */
@@ -822,8 +836,10 @@ export interface WorkspaceBindingState {
   chatPath?: string
 }
 
-/** Project selection accepted by the WangH host. */
-export type WorkspaceSelection = number | null | { create: { name: string; description?: string } }
+/** Workspace or nested subspace selection accepted by the WangH host. */
+export type WorkspaceSelection =
+  | { projectId: number | null; folderId: string | null }
+  | { create: { name: string; description?: string } }
 
 /** Short-lived authorization returned before an interactive terminal connects. */
 export interface TerminalLease {

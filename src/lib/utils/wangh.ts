@@ -15,6 +15,13 @@ export const wanghProjectIdFromFolder = (folder: unknown): number | null => {
 	return Number.isSafeInteger(projectId) && projectId > 0 ? projectId : null;
 };
 
+/** Return the native Folder id only for a folder projected from a WangH project. */
+export const wanghFolderIdFromFolder = (folder: unknown): string | null => {
+	if (wanghProjectIdFromFolder(folder) === null || !folder || typeof folder !== 'object') return null;
+	const id = (folder as { id?: unknown }).id;
+	return typeof id === 'string' && id.trim() !== '' ? id : null;
+};
+
 type ChatModelChoice = {
 	id?: unknown;
 	info?: unknown;
@@ -55,6 +62,19 @@ export const hasHarnessConversationStarted = (history: unknown): boolean => {
 		return role === 'user' || role === 'assistant';
 	});
 };
+
+/** A second New Chat click on the untouched native draft keeps the resident runtime. */
+export const shouldReuseBlankDshDraft = (
+	dshActive: boolean,
+	chatId: string,
+	draftId: string,
+	history: { messages: Record<string, unknown>; currentId: string | null }
+): boolean =>
+	dshActive &&
+	chatId === '' &&
+	draftId !== '' &&
+	history.currentId === null &&
+	Object.keys(history.messages).length === 0;
 
 /**
  * Decide whether a persisted chat belongs to the DSH conversation surface.

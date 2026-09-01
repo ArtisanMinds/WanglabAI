@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   DSH_EMBEDDED_REBIND_MESSAGE,
+  dshEmbeddedChatTitle,
+  dshEmbeddedChatTitleMessage,
   dshEmbeddedTargetMessage,
+  setDshEmbeddedChatTitle,
   setDshEmbeddedTarget,
 } from '../src/client/embed.ts'
 
@@ -36,6 +39,7 @@ describe('embedded chat target', () => {
     delete host.__DSH_MODEL_IDENTITY__
     delete host.__DSH_MODEL_ICON_URL__
     delete host.__DSH_MODEL_ICON_BY_ID__
+    delete host.__WANGH_CHAT_TITLE__
   })
 
   it('validates and commits a same-origin parent target', () => {
@@ -65,6 +69,36 @@ describe('embedded chat target', () => {
     }), parent, origin)
     expect(target?.blank).toBe(true)
   })
+
+  it('carries the OpenWebUI title across a resident chat rebind', () => {
+    const target = dshEmbeddedTargetMessage(message({ chatTitle: '  Generated title  ' }), parent, origin)
+    expect(target?.chatTitle).toBe('Generated title')
+    setDshEmbeddedTarget(target!)
+    expect(dshEmbeddedChatTitle()).toBe('Generated title')
+  })
+
+	it('accepts title updates only for the current same-origin session', () => {
+    const host = globalThis as typeof globalThis & Record<string, unknown>
+    host.__DSH_SESSION_ID__ = 'session-a'
+    const update = (title: unknown, sessionId = 'session-a') => ({
+      origin,
+      source: parent,
+      data: { type: 'wangh:dsh:chat-title', sessionId, title },
+    })
+    expect(dshEmbeddedChatTitleMessage(update('Generated title'), parent, origin))
+      .toEqual({ title: 'Generated title' })
+    expect(dshEmbeddedChatTitleMessage(update('Other', 'session-b'), parent, origin)).toBeNull()
+
+    setDshEmbeddedChatTitle('New Chat')
+		expect(dshEmbeddedChatTitle()).toBeUndefined()
+	})
+
+	it('does not expose numeric placeholder titles in the embedded header', () => {
+		const target = dshEmbeddedTargetMessage(message({ chatTitle: '25' }), parent, origin)
+		expect(target?.chatTitle).toBeUndefined()
+		setDshEmbeddedTarget(target!)
+		expect(dshEmbeddedChatTitle()).toBeUndefined()
+	})
 
   it.each([
     ['origin', { origin: 'https://other.test' }],

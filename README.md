@@ -1,9 +1,9 @@
 # WanglabAI
 
-WanglabAI `0.6.0-rc.18` 是一个以 OpenWebUI 为控制面、DSH 为原生 Agent
+WanglabAI `0.6.0-rc.19` 是一个以 OpenWebUI 为控制面、DSH 为原生 Agent
 界面与会话运行时、Terminals/OpenTerminal 为隔离执行边界的多租户 Harness。
 
-当前 RC.18 预览发布在 [http://127.0.0.1:9900](http://127.0.0.1:9900)，原地复用
+当前 RC.19 预览发布在 [http://127.0.0.1:9900](http://127.0.0.1:9900)，原地复用
 `wanglabai-rc13` 测试栈已恢复的数据库、Redis、工作区和状态卷。`0.5.10` 的生产镜像
 与数据保持独立，预览发布不挂接生产数据卷；旧 RC 预览不再保留。
 
@@ -48,13 +48,14 @@ WangH 公开 `Chat` 与 `Work` 两个内置模式；它们继续沿用 DSH 兼�
 `Work` 面向更通用的复杂工作，提供编码、文件、Shell、检索与 Skill，并加入完整的
 计划、目标、任务、委派与工作流技能包。
 `Custom` 不是 Skill，而是用户以 Chat 或 Work 为基础命名并保存的个人模式；它持久化
-该用户选择的 Skill 与 Tool 组合。管理员管理的模型是用户模型目录的唯一来源，模型
+该用户选择的 Skill 与 Tool 组合。输入区拓展菜单直接读取当前 DSH Session 的原生
+Tool 与 Skill 目录，菜单不生成未安装能力。管理员管理的模型是用户模型目录的唯一来源，模型
 协议、头像、标签和访问权限不由 DSH 数据库自行扩充。
 
 模式只在对话开始前决定 Harness 能力组合；切换模型只更新该会话的模型路由与
 reasoning effort，不重挂 DSH 界面，也不重新组装工具图。reasoning effort 优先使用
-用户对精确模型的上次选择，其次使用 DSH profile 的显式默认；两者都不存在时使用
-该模型由 DSH 声明的最低非 `off` 档位，不按名称猜测，也不创建 `default` 伪档位。
+用户对精确模型的上次选择，否则由 DSH adapter 的 `defaultEffort` 决定；WangH 不按
+模型名称猜测档位，也不创建或发送 `default` 伪档位。
 
 DSH 模型路由使用官方 `llm-pi-ai` profile：provider 声明
 `catalogProvider`、`api`、`baseURL`、`apiKeyEnv`，每个模型声明 `id` 与可选的

@@ -1,5 +1,4 @@
 import { memo, useMemo } from 'react'
-import { WangHMark } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ChatNodeViewProps, TurnTailOwnerProps } from '../contract/slots.ts'
 import { AssistantMarkdown } from './AssistantMarkdown.tsx'
 import css from './AssistantNodeView.module.css'
@@ -23,53 +22,19 @@ export const AssistantNodeView = memo(function AssistantNodeView({
     [fileMentions, owner],
   )
   const provenance = data.finalNode?.provenance
-  const modelContentIndex = data.blocks.findIndex(block => block.kind === 'image'
-    || block.kind === 'other'
-    || (block.kind === 'text' && block.text.trim() !== ''))
-  const showModelMark = modelContentIndex >= 0
   return (
     <div
       className={css.root}
       data-assistant-model={provenance?.model}
-      data-assistant-chrome={showModelMark ? 'model' : 'none'}
     >
-      {modelContentIndex > 0 && (
-        <AssistantMarkdown
-          blocks={data.blocks.slice(0, modelContentIndex)}
-          streaming={false}
-          renderMessageImages={renderMessageImages}
-          t={t}
-        />
-      )}
-      {showModelMark ? (
-        <div className={css.row} data-assistant-model-content>
-          <WangHMark
-            size={24}
-            className={css.mark}
-            provider={provenance?.provider}
-            model={provenance?.model}
-          />
-          <div className={css.content}>
-            <AssistantMarkdown
-              blocks={data.blocks.slice(modelContentIndex)}
-              streaming={data.status === 'running'}
-              interrupted={data.status === 'interrupted'}
-              renderMessageImages={renderMessageImages}
-              mentions={mentions}
-              t={t}
-            />
-          </div>
-        </div>
-      ) : (
-        <AssistantMarkdown
-          blocks={data.blocks}
-          streaming={data.status === 'running'}
-          interrupted={data.status === 'interrupted'}
-          renderMessageImages={renderMessageImages}
-          mentions={mentions}
-          t={t}
-        />
-      )}
+      <AssistantMarkdown
+        blocks={data.blocks}
+        streaming={data.status === 'running'}
+        interrupted={data.status === 'interrupted'}
+        renderMessageImages={renderMessageImages}
+        mentions={mentions}
+        t={t}
+      />
     </div>
   )
 })

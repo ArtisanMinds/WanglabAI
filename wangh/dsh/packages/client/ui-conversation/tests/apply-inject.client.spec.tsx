@@ -25,7 +25,9 @@ import type {
   ConversationSessionInjected, DetailsInjected,
 } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { createChatStore } from '../src/client/stores.ts'
-import type { TerminalDockInjected, WorkspaceBindingState } from '../src/client/contract/slots.ts'
+import type {
+  TerminalDockInjected, WorkspaceBindingState, WorkspaceSelection,
+} from '../src/client/contract/slots.ts'
 
 // The service reads its initial locale from the browser; these specs assert
 // the shipped Chinese copy, so they state the browser they assume.
@@ -118,7 +120,7 @@ async function bench() {
   const workspacePickerApi = () => {
     const entry = runtime.slots.entries('conversation.hero.workspace')[0]!
     return (entry.inject as unknown as () => {
-      bindWorkspace(projectId: number | null): Promise<WorkspaceBindingState>
+      bindWorkspace(selection: WorkspaceSelection): Promise<WorkspaceBindingState>
     })()
   }
   /** Same resolution for the chat entry riding the view ring. */
@@ -439,9 +441,11 @@ describe('details inject API', () => {
               chatId: 'draft-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
               sessionId: 'session-2',
               chatPath: '/',
-              projects: [{ id: 2, name: 'Delivery' }],
+              folderId: 'folder-2',
+              projects: [{ id: 2, name: 'Delivery', folderId: 'folder-2' }],
+              folders: [{ id: 'folder-2', name: 'Delivery', parentId: null, projectId: 2 }],
             }
-            : { projectId: null, root: '/workspace', locked: false, projects: [] },
+            : { projectId: null, root: '/workspace', locked: false, projects: [], folders: [] },
     } as Response))
     Object.defineProperty(window, 'parent', { configurable: true, value: parent })
     Object.defineProperty(window, '__DSH_BASE_PATH__', {
@@ -459,7 +463,10 @@ describe('details inject API', () => {
       b.workspaceUtilityApi(ROOT).openWorkspace()
       expect(b.layoutFake.openDetails).toHaveBeenCalledTimes(1)
       expect(fetchMock).not.toHaveBeenCalled()
-      await expect(b.workspacePickerApi().bindWorkspace(2)).resolves.toMatchObject({
+      await expect(b.workspacePickerApi().bindWorkspace({
+        projectId: 2,
+        folderId: 'folder-2',
+      })).resolves.toMatchObject({
         projectId: 2,
         root: '/workspace/project-2',
         chatId: 'draft-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
@@ -480,7 +487,21 @@ describe('details inject API', () => {
         type: 'wangh:dsh:workspace-bound',
         sessionId: 'session-2',
         workspaceRoot: '/workspace/project-2',
+        folderId: 'folder-2',
       }, window.location.origin)
+
+      // A child-folder selection keeps the same native session and cwd.  The
+      // host binding changes, but activating the resident DSH target again
+      // would add an avoidable round trip and flicker the Hero.
+      const rebindCount = rebound.mock.calls.length
+      await expect(b.workspacePickerApi().bindWorkspace({
+        projectId: 2,
+        folderId: 'folder-2',
+      })).resolves.toMatchObject({
+        sessionId: 'session-2',
+        root: '/workspace/project-2',
+      })
+      expect(rebound).toHaveBeenCalledTimes(rebindCount)
 
       const details = (b.entryOf('details').inject as unknown as (sessionId: SessionId) => DetailsInjected)(ROOT)
       const upload = new File(['notes'], 'notes.txt', { type: 'text/plain' })
@@ -534,7 +555,8 @@ describe('details inject API', () => {
       expect(fetchMock).toHaveBeenCalledTimes(callsAfterClose)
       terminal.closeDock()
       expect(b.layoutFake.closeTerminal).toHaveBeenCalledTimes(1)
-      expect(parent.postMessage).toHaveBeenCalledOnce()
+      // Re-selecting the same workspace is a no-op for the resident frame.
+      expect(parent.postMessage).toHaveBeenCalledTimes(1)
     } finally {
       await b?.runtime.dispose()
       globalThis.fetch = originalFetch

@@ -266,6 +266,7 @@ _draft_contexts: dict[tuple[str, str], dict[str, object]] = {}
 _workspace_rebind_locks: weakref.WeakValueDictionary[
     tuple[int, str, str], asyncio.Lock
 ] = weakref.WeakValueDictionary()
+_workspace_archive_tasks: set[asyncio.Task] = set()
 _draft_cleanup_at = 0.0
 _TERMINAL_ATTACH_TIMEOUT_SECONDS = 20.0
 _TERMINAL_ATTACHED_LEASE_SECONDS = 30
@@ -335,7 +336,13 @@ def _is_dsh_draft_id(value: object) -> bool:
 
 
 def _cleanup_expired_dsh_drafts() -> None:
-    """Reap abandoned in-memory drafts and rows left by older releases."""
+    """Reap only process-local draft metadata.
+
+    Draft cleanup must never delete durable OpenWebUI chats or DSH sessions.
+    Those rows may contain user history and are owned by the development
+    database just like any other conversation.  Durable cleanup, if ever
+    needed, is an explicit operator action outside request handling.
+    """
     global _draft_cleanup_at
     now = time.monotonic()
     if now - _draft_cleanup_at < _DRAFT_CLEANUP_INTERVAL_SECONDS:
@@ -345,25 +352,6 @@ def _cleanup_expired_dsh_drafts() -> None:
     for key, value in list(_draft_contexts.items()):
         if float(value.get("updated_at") or 0) < cutoff:
             _draft_contexts.pop(key, None)
-    try:
-        removed = Agents.delete_expired_draft_sessions(
-            before_ms=int((time.time() - _DRAFT_TTL_SECONDS) * 1000),
-            limit=128,
-        )
-        removed_chats = Chats.delete_expired_empty_draft_chats(
-            before_seconds=int(time.time() - _DRAFT_TTL_SECONDS),
-            limit=128,
-        )
-        if removed or removed_chats:
-            log.info(
-                "Reaped %s abandoned DSH draft session(s) and %s empty chat row(s)",
-                removed,
-                removed_chats,
-            )
-    except Exception:
-        # Cleanup is best effort and must never make a valid iframe request
-        # fail. The next cadence will retry the bounded sweep.
-        log.debug("Could not reap abandoned DSH drafts", exc_info=True)
 
 
 @dataclass(frozen=True)
@@ -431,38 +419,81 @@ def _workspace_binding_payload(user, context: DshChatContext) -> dict[str, objec
         ),
         None,
     )
-    chat_folder_id = _chat_value(context.chat, "folder_id")
-    if chat_folder_id is None and current_id is not None:
-        project_folder = _find_project_folder(str(user.id), current_id)
-        if project_folder is not None:
-            chat_folder_id = _chat_value(project_folder, "id")
+    folders = Folders.get_folders_by_user_id(str(user.id)) or []
+    project_trees = {
+        int(project.id): _project_folder_tree(folders, project.id)
+        for project in projects
+    }
+    current_tree = project_trees.get(int(current_id), []) if current_id is not None else []
+    current_root_id = (
+        str(_chat_value(current_tree[0], "id")) if current_tree else None
+    )
+    chat_folder_id = _workspace_folder_id(context, folders) if current_id is not None else None
+    current_tree_ids = {str(_chat_value(folder, "id")) for folder in current_tree}
+    if chat_folder_id not in current_tree_ids:
+        chat_folder_id = current_root_id
+    label = current_project.name if current_project is not None else None
+    if chat_folder_id is not None and chat_folder_id != current_root_id:
+        by_id = {str(_chat_value(folder, "id")): folder for folder in current_tree}
+        names: list[str] = []
+        cursor = by_id.get(chat_folder_id)
+        while cursor is not None and str(_chat_value(cursor, "id")) != current_root_id:
+            names.append(str(_chat_value(cursor, "name") or ""))
+            parent_id = _chat_value(cursor, "parent_id")
+            cursor = by_id.get(str(parent_id)) if parent_id is not None else None
+        if label and names:
+            label = f"{label} / {' / '.join(reversed(names))}"
     locked = bool(Agents.list_runs(str(user.id), chat_id=context.chat_id, limit=1))
     chat_id = str(context.chat_id)
-    # A materialized chat may retain the browser's ``draft-`` route id.  The
-    # route prefix alone is therefore not a blank-session signal: only the
-    # ephemeral context (which has no AgentSession row id) should bootstrap at
-    # the DSH root.  Persisted chats must advertise their /c/<id> path so the
-    # embedded runtime opens history instead of calling openBlank().
-    ephemeral_draft = not _session_value(context.session, "id")
+    # A DSH session can be persisted before its first prompt without creating
+    # an OpenWebUI chat row.  It is still the New Chat draft until the session
+    # is bound to a chat; a materialized chat may keep the same draft-* route.
+    # The route id is generated before OpenWebUI materializes a Chat row.  The
+    # row is the navigation authority; a persisted AgentSession alone must not
+    # turn a blank Workspace selection into `/c/<id>`.
+    browser_draft = (
+        _is_dsh_draft_id(chat_id)
+        and _session_value(context.session, "chat_id") in (None, "")
+        and Chats.get_chat_by_id(chat_id) is None
+    )
     return {
         "projectId": int(current_id) if current_id is not None else None,
         "root": context.workspace_root,
         # The filesystem root remains an opaque, server-derived path.  A
         # project name is the only server-owned label; the unbound fallback is
         # localized by DSH from `workspace.conversation`.
-        **({"label": current_project.name} if current_project is not None else {}),
+        **({"label": label} if label else {}),
         "locked": locked,
         "chatId": chat_id,
         "sessionId": context.harness_session_id,
         "folderId": chat_folder_id,
-        "chatPath": "/" if ephemeral_draft else f"/c/{quote(chat_id, safe='')}",
+        "chatPath": "/" if browser_draft else f"/c/{quote(chat_id, safe='')}",
         "projects": [
             {
                 "id": int(project.id),
                 "name": project.name,
                 "description": project.description,
+                "folderId": (
+                    str(_chat_value(project_trees[int(project.id)][0], "id"))
+                    if project_trees[int(project.id)]
+                    else None
+                ),
             }
             for project in projects
+        ],
+        "folders": [
+            {
+                "id": str(_chat_value(folder, "id")),
+                "name": str(_chat_value(folder, "name") or ""),
+                "parentId": (
+                    None
+                    if index == 0
+                    else _chat_value(folder, "parent_id")
+                ),
+                "projectId": int(project.id),
+            }
+            for project in projects
+            for index, folder in enumerate(project_trees[int(project.id)])
         ],
     }
 
@@ -482,6 +513,63 @@ def _workspace_harness_session_id(
             f"wangh:workspace:{user_id}:{chat_id}:{scope}:{previous_session_id}",
         )
     )
+
+
+async def _archive_replaced_workspace_session(
+    request: Request,
+    user,
+    *,
+    chat_id: str,
+    previous_session_id: str,
+    context_id: str,
+    affinity_key: str,
+    agent_session: object,
+) -> None:
+    """Archive the superseded native session after a binding commit.
+
+    Workspace selection is a metadata operation.  The embedded runtime owns
+    the one ``session.create`` needed for the new cwd, so the request path must
+    not wait for a second DSH round trip.  Cleanup is best effort and is
+    skipped when another switch has already made this id current.
+    """
+
+    if not previous_session_id:
+        return
+    try:
+        current = _resolve_chat_context(user, chat_id)
+        if current.harness_session_id == previous_session_id:
+            return
+    except Exception:
+        # A route that disappeared still has no user-visible session to keep;
+        # attempt the native archive and let DSH report an absent id.
+        pass
+    try:
+        target = await _resolve_target(
+            request,
+            user,
+            context_id=context_id,
+            affinity_key=affinity_key,
+            agent_session=agent_session,
+        )
+        await _target_rpc(
+            target,
+            "workspace.archiveSession",
+            {"sessionId": previous_session_id},
+            rpc_id=f"wangh-workspace-archive:{chat_id}:{uuid.uuid4().hex}",
+        )
+    except RuntimeError as error:
+        if "session-not-found" not in str(error):
+            log.warning(
+                "Could not archive replaced DSH workspace session %s",
+                previous_session_id,
+                exc_info=True,
+            )
+    except Exception:
+        log.warning(
+            "Could not archive replaced DSH workspace session %s",
+            previous_session_id,
+            exc_info=True,
+        )
 
 
 def _new_proxy_session() -> aiohttp.ClientSession:
@@ -539,6 +627,9 @@ async def close_dsh_web_proxy_sessions() -> None:
     _draft_materialization_locks.clear()
     _draft_contexts.clear()
     _workspace_rebind_locks.clear()
+    for task in _workspace_archive_tasks:
+        task.cancel()
+    _workspace_archive_tasks.clear()
     _draft_cleanup_at = 0.0
     for session in sessions:
         if not session.closed:
@@ -704,14 +795,12 @@ def _embedded_model_metadata(
         else str(_model_value(current, "provider_family") or "Models").strip()
         or "Models"
     )
-    preferred_effort = _reasoning_effort_preferences(user).get(current_id)
     return {
         "identity": {
             "provider": managed_dsh_provider_name(current_id),
             "model": current_id,
             "name": name,
             "groupLabel": group_label,
-            **({"reasoningEffort": preferred_effort} if preferred_effort else {}),
         },
         "description": _display_model_description(
             name, _model_value(current, "description")
@@ -765,10 +854,14 @@ def _project_folder_marker(folder: object) -> str | None:
     return str(value).strip() or None
 
 
-def _find_project_folder(user_id: str, project_id: object) -> object | None:
+def _find_project_folder(
+    user_id: str,
+    project_id: object,
+    folders: list[object] | None = None,
+) -> object | None:
     if project_id in (None, ""):
         return None
-    folders = Folders.get_folders_by_user_id(str(user_id)) or []
+    folders = folders if folders is not None else Folders.get_folders_by_user_id(str(user_id)) or []
     expected = str(project_id)
     return next(
         (folder for folder in folders if _project_folder_marker(folder) == expected),
@@ -780,6 +873,7 @@ def _ensure_project_folder(
     user_id: str,
     project_id: object,
     project_name: object,
+    folders: list[object] | None = None,
 ) -> object | None:
     """Return the native sidebar folder owned by one WangH project.
 
@@ -791,7 +885,7 @@ def _ensure_project_folder(
     name = str(project_name or "").strip()
     if not name or project_id in (None, ""):
         return None
-    folders = Folders.get_folders_by_user_id(str(user_id)) or []
+    folders = folders if folders is not None else Folders.get_folders_by_user_id(str(user_id)) or []
     expected = str(project_id)
     existing = next(
         (folder for folder in folders if _project_folder_marker(folder) == expected),
@@ -823,38 +917,93 @@ def _ensure_project_folder(
     return created
 
 
-def _sync_project_chat_folder(
-    user_id: str,
-    chat_id: str,
-    previous_project_id: object,
-    project_id: object,
-    project_name: object,
-) -> str | None:
-    """Keep a DSH chat in the native folder owned by its current project."""
+def _project_folder_tree(
+    folders: list[object], project_id: object
+) -> list[object]:
+    """Return one Workspace root and its native OpenWebUI Folder descendants."""
 
-    chat = Chats.get_chat_by_id_and_user_id(chat_id, str(user_id))
-    if chat is None:
-        return None
-    current_folder_id = _chat_value(chat, "folder_id")
-    old_folder = _find_project_folder(user_id, previous_project_id)
-    new_folder = _ensure_project_folder(user_id, project_id, project_name)
-    if project_id in (None, ""):
-        target_folder_id = (
-            None
-            if old_folder is not None
-            and current_folder_id == _chat_value(old_folder, "id")
-            else current_folder_id
-        )
-    elif new_folder is not None:
-        target_folder_id = _chat_value(new_folder, "id")
-    else:
-        target_folder_id = current_folder_id
-    if target_folder_id == current_folder_id:
-        return current_folder_id
-    updated = Chats.update_chat_folder_id_by_id_and_user_id(
-        chat_id, str(user_id), target_folder_id
+    root = _find_project_folder("", project_id, folders)
+    if root is None:
+        return []
+    expected = str(project_id)
+    children: dict[str, list[object]] = {}
+    for folder in folders:
+        parent_id = _chat_value(folder, "parent_id")
+        if parent_id is not None:
+            children.setdefault(str(parent_id), []).append(folder)
+    result: list[object] = []
+    seen: set[str] = set()
+    pending = [root]
+    while pending:
+        folder = pending.pop()
+        folder_id = str(_chat_value(folder, "id") or "")
+        if not folder_id or folder_id in seen:
+            continue
+        marker = _project_folder_marker(folder)
+        if marker not in (None, expected):
+            continue
+        seen.add(folder_id)
+        result.append(folder)
+        pending.extend(reversed(children.get(folder_id, [])))
+    return result
+
+
+def _stored_workspace_folder_id(context: DshChatContext) -> str | None:
+    folder_id = _chat_value(context.chat, "folder_id")
+    if folder_id not in (None, ""):
+        return str(folder_id)
+    state = _session_value(context.session, "context_state", {})
+    if isinstance(state, dict):
+        folder_id = state.get("workspace_folder_id")
+        if folder_id not in (None, ""):
+            return str(folder_id)
+    return None
+
+
+def _workspace_folder_id(
+    context: DshChatContext,
+    folders: list[object] | None = None,
+) -> str | None:
+    folder_id = _stored_workspace_folder_id(context)
+    if folder_id is not None:
+        return folder_id
+    project_id = _session_value(context.session, "project_id")
+    root = _find_project_folder(
+        str(_session_value(context.session, "user_id") or ""),
+        project_id,
+        folders,
     )
-    return _chat_value(updated, "folder_id", target_folder_id)
+    root_id = _chat_value(root, "id")
+    return str(root_id) if root_id not in (None, "") else None
+
+
+def _select_workspace_folder(
+    user_id: str,
+    project_id: int | None,
+    project_name: object,
+    requested_folder_id: object,
+) -> tuple[str | None, list[object]]:
+    """Resolve a Folder inside one Workspace without mapping its name to cwd."""
+
+    if project_id is None:
+        if requested_folder_id not in (None, ""):
+            raise ValueError("Workspace folder requires a workspace")
+        return None, Folders.get_folders_by_user_id(str(user_id)) or []
+    folders = Folders.get_folders_by_user_id(str(user_id)) or []
+    root = _ensure_project_folder(
+        str(user_id), project_id, project_name, folders=folders
+    )
+    if root is None:
+        raise RuntimeError("Workspace folder is unavailable")
+    if all(_chat_value(folder, "id") != _chat_value(root, "id") for folder in folders):
+        folders.append(root)
+    selected = str(requested_folder_id or _chat_value(root, "id"))
+    if selected not in {
+        str(_chat_value(folder, "id"))
+        for folder in _project_folder_tree(folders, project_id)
+    }:
+        raise ValueError("Workspace folder does not belong to this workspace")
+    return selected, folders
 
 
 def _ephemeral_draft_context(
@@ -901,6 +1050,7 @@ def _ephemeral_draft_context(
                 "model_id": model_id,
                 "protocol": protocol_for_model(model),
                 "project_id": project_id,
+                "workspace_folder_id": None,
                 "harness_session_id": chat_id,
                 "agent_mode": agent_mode,
                 "agent_preset": mode["base"],
@@ -924,6 +1074,11 @@ def _ephemeral_draft_context(
         "context_state": {
             "agent_mode": state["agent_mode"],
             "agent_preset": state["agent_preset"],
+            **(
+                {"workspace_folder_id": state["workspace_folder_id"]}
+                if state.get("workspace_folder_id")
+                else {}
+            ),
         },
     }
     chat = {
@@ -931,6 +1086,7 @@ def _ephemeral_draft_context(
         "user_id": str(user.id),
         "title": "New Chat",
         "project_id": state["project_id"],
+        "folder_id": state.get("workspace_folder_id"),
         "chat": {
             "title": "New Chat",
             "models": [model_id],
@@ -1026,11 +1182,17 @@ def _resolve_chat_context(
             draft = chat is None
         if chat is None and session is not None:
             model_id = str(_session_value(session, "model_id") or "").strip()
+            context_state = _session_value(session, "context_state", {})
             chat = {
                 "id": chat_id,
                 "user_id": str(user.id),
                 "title": "New Chat",
                 "project_id": _session_value(session, "project_id"),
+                "folder_id": (
+                    context_state.get("workspace_folder_id")
+                    if isinstance(context_state, dict)
+                    else None
+                ),
                 "chat": {
                     "title": "New Chat",
                     "models": [model_id] if model_id else [],
@@ -1153,10 +1315,11 @@ async def _materialize_dsh_draft(
             )
             if project_id is not None and project is None:
                 raise RuntimeError("WanglabAI project not found")
-            project_folder = _ensure_project_folder(
+            workspace_folder_id, _ = _select_workspace_folder(
                 str(user.id),
-                project_id,
+                int(project_id) if project_id is not None else None,
                 _chat_value(project, "name"),
+                _stored_workspace_folder_id(context),
             )
             payload = {
                 "title": "New Chat",
@@ -1175,7 +1338,7 @@ async def _materialize_dsh_draft(
                     str(user.id),
                     ChatForm(
                         chat=payload,
-                        folder_id=_chat_value(project_folder, "id"),
+                        folder_id=workspace_folder_id,
                         project_id=project_id,
                     ),
                     chat_id=context.chat_id,
@@ -2227,13 +2390,7 @@ def _normalize_session_model_selection(
     user,
     context: Optional[DshChatContext] = None,
 ) -> tuple[dict, tuple[str, dict] | None]:
-    """Translate a model alias and prevent effort from crossing model routes.
-
-    The model picker can submit a stale effort while its directory refreshes.
-    Keep an explicit effort for the current model, but on a route switch use
-    only that target model's remembered value. An absent target value is
-    intentionally omitted so the native DSH adapter chooses its own default.
-    """
+    """Translate a public model alias while leaving DSH-owned effort opaque."""
 
     payload = envelope["payload"]
     authorized = _authorized_model_catalog(request, user)
@@ -2249,16 +2406,6 @@ def _normalize_session_model_selection(
     normalized_payload = dict(payload)
     normalized_payload["provider"] = managed_dsh_provider_name(model_id)
     normalized_payload["model"] = model_id
-    if context is not None:
-        current_model_id = str(
-            _session_value(context.session, "model_id") or ""
-        ).strip() or _chat_model_id(context.chat)
-        if model_id != current_model_id:
-            preferred_effort = _preferred_reasoning_effort(user, model_id)
-            if preferred_effort:
-                normalized_payload["reasoningEffort"] = preferred_effort
-            else:
-                normalized_payload.pop("reasoningEffort", None)
     return {**envelope, "payload": normalized_payload}, match
 
 
@@ -3040,22 +3187,6 @@ async def _ensure_model_catalog(
     return target
 
 
-def _preferred_reasoning_effort(user, model_id: str) -> str | None:
-    """Return only this user's last explicit effort for the exact model.
-
-    DSH owns the model capability catalog, validation, and adapter default.  A
-    missing WangH preference therefore stays missing instead of causing a
-    catalog fetch or a guessed/random effort. The verified request user already
-    carries the persisted settings; avoid a second database read on every
-    model switch and new-session initialization.
-    """
-
-    preferred = _reasoning_effort_preferences(user).get(model_id)
-    return (
-        preferred.strip() if isinstance(preferred, str) and preferred.strip() else None
-    )
-
-
 async def _select_initial_context_model(
     target: DshProxyTarget,
     request: Request,
@@ -3074,10 +3205,6 @@ async def _select_initial_context_model(
         "provider": managed_dsh_provider_name(model_id),
         "model": model_id,
     }
-    preferred_effort = _preferred_reasoning_effort(user, model_id)
-    effort = preferred_effort
-    if effort:
-        selection_payload["reasoningEffort"] = effort
     value = await _target_rpc(
         target,
         "session.selectModel",
@@ -3090,7 +3217,7 @@ async def _select_initial_context_model(
     if not _session_value(context.session, "id"):
         _update_ephemeral_draft(str(user.id), context.chat_id, model_id=model_id)
     resolved_effort = str(selected.get("reasoningEffort") or "").strip()
-    if resolved_effort and not preferred_effort:
+    if resolved_effort:
         _remember_reasoning_effort(user, model_id, resolved_effort)
     return selected
 
@@ -3329,6 +3456,13 @@ def _validate_scoped_rpc_envelope(
             details={"issues": []},
         )
     method = envelope.get("method")
+    if method == "session.refreshTitle":
+        return _rpc_error(
+            envelope.get("rpcId"),
+            code="title-host-owned",
+            message="OpenWebUI owns conversation title generation",
+            details={},
+        )
     if method in _DISABLED_AGENT_PRESET_METHODS:
         payload = envelope.get("payload")
         agent_preset = payload.get("agentPreset") if isinstance(payload, dict) else ""
@@ -5116,6 +5250,7 @@ def rewrite_dsh_html(
     model_icon_by_id: Optional[dict[str, str]] = None,
     model_directory_cache_key: Optional[str] = None,
     model_directory_revision: Optional[str] = None,
+    chat_title: Optional[str] = None,
     workspace: Optional[dict[str, object]] = None,
 ) -> str:
     """Make DSH's root-relative Web entry safe below WangH's proxy prefix.
@@ -5213,6 +5348,10 @@ def rewrite_dsh_html(
         assignments.append(
             "window.__DSH_MODEL_DIRECTORY_REVISION__ = "
             f"{_json_script_value(str(model_directory_revision))}"
+        )
+    if chat_title:
+        assignments.append(
+            "window.__WANGH_CHAT_TITLE__ = " f"{_json_script_value(str(chat_title))}"
         )
     if workspace is not None:
         assignments.append(
@@ -5580,6 +5719,11 @@ async def _proxy_http(
                 model_icon_by_id=model_metadata.get("icon_by_id"),
                 model_directory_cache_key=model_metadata.get("cache_key"),
                 model_directory_revision=model_metadata.get("cache_revision"),
+                chat_title=(
+                    str(_chat_value(context.chat, "title") or "")
+                    if context is not None
+                    else None
+                ),
                 workspace=workspace,
             ),
             status_code=upstream.status,
@@ -5936,6 +6080,7 @@ async def bind_dsh_chat_workspace(
         raise HTTPException(status_code=400, detail="workspace selection is required")
 
     create_form: ProjectForm | None = None
+    requested_folder_id: str | None = None
     if "create" in body:
         raw_create = body.get("create")
         if not isinstance(raw_create, dict):
@@ -5947,6 +6092,11 @@ async def bind_dsh_chat_workspace(
         raw_project_id = None
     elif "projectId" in body:
         raw_project_id = body.get("projectId")
+        raw_folder_id = body.get("folderId")
+        if raw_folder_id is not None:
+            requested_folder_id = str(raw_folder_id).strip()
+            if not requested_folder_id:
+                raise HTTPException(status_code=400, detail="folderId is invalid")
     else:
         raise HTTPException(status_code=400, detail="projectId or create is required")
     if raw_project_id is None:
@@ -5993,6 +6143,14 @@ async def bind_dsh_chat_workspace(
 
         current_id = _session_value(context.session, "project_id")
         ephemeral = not _session_value(context.session, "id")
+        # Only the durable OpenWebUI Chat row changes the browser route.  DSH
+        # may already have a persisted blank session, but that is still the
+        # Hero draft until the first prompt is admitted.
+        browser_draft = (
+            _is_dsh_draft_id(context.chat_id)
+            and _session_value(context.session, "chat_id") in (None, "")
+            and Chats.get_chat_by_id(context.chat_id) is None
+        )
 
         if project is None and project_id is not None:
             project = Projects.get_project_by_id(project_id, str(user.id))
@@ -6001,17 +6159,54 @@ async def bind_dsh_chat_workspace(
             raise HTTPException(status_code=404, detail="WanglabAI project not found")
         project_name = _chat_value(project, "name")
 
+        try:
+            folder_id, folders = _select_workspace_folder(
+                str(user.id), project_id, project_name, requested_folder_id
+            )
+        except ValueError as error:
+            discard_created_project()
+            raise HTTPException(status_code=400, detail=str(error)) from error
+        current_folder_id = (
+            _workspace_folder_id(context, folders) if current_id is not None else None
+        )
+
         if current_id == project_id:
-            if ephemeral or _is_dsh_draft_id(context.chat_id):
-                _ensure_project_folder(str(user.id), project_id, project_name)
-            else:
-                _sync_project_chat_folder(
-                    str(user.id),
-                    context.chat_id,
-                    current_id,
-                    project_id,
-                    project_name,
-                )
+            if current_folder_id == folder_id:
+                rebound = _resolve_chat_context(user, chat_id, request)
+                return {**_workspace_binding_payload(user, rebound), "reload": False}
+            try:
+                if ephemeral:
+                    if not _update_ephemeral_draft(
+                        str(user.id),
+                        context.chat_id,
+                        project_id=project_id,
+                        workspace_folder_id=folder_id,
+                    ):
+                        raise ValueError("WanglabAI draft session not found")
+                elif browser_draft:
+                    rebound_session = Agents.bind_draft_session_to_project(
+                        context.harness_session_id,
+                        user_id=str(user.id),
+                        project_id=project_id,
+                        folder_id=folder_id,
+                        draft_route_id=context.chat_id,
+                        next_harness_session_id=context.harness_session_id,
+                    )
+                    if rebound_session is None:
+                        raise ValueError("WanglabAI draft session not found")
+                else:
+                    Agents.bind_empty_chat_workspace(
+                        context.chat_id,
+                        user_id=str(user.id),
+                        project_id=project_id,
+                        folder_id=folder_id,
+                        harness_session_id=context.harness_session_id,
+                        expected_harness_session_id=context.harness_session_id,
+                    )
+            except AgentRunConflict as error:
+                raise HTTPException(status_code=409, detail=str(error)) from error
+            except ValueError as error:
+                raise HTTPException(status_code=404, detail=str(error)) from error
             rebound = _resolve_chat_context(user, chat_id, request)
             return {**_workspace_binding_payload(user, rebound), "reload": False}
 
@@ -6022,66 +6217,73 @@ async def bind_dsh_chat_workspace(
             project_id,
             previous_session_id,
         )
-        next_root = conversation_workspace_path(
-            project_id, str(user.id), context.chat_id
-        )
-        try:
-            target = await _resolve_target(
-                request,
-                user,
-                context_id=context.terminal_context_id,
-                affinity_key=previous_session_id,
-                agent_session=context.session,
+        defer_native_create = ephemeral or browser_draft
+        target: DshProxyTarget | None = None
+        archive = None
+        if not defer_native_create:
+            next_root = conversation_workspace_path(
+                project_id, str(user.id), context.chat_id
             )
-        except Exception:
-            discard_created_project()
-            raise
-
-        async def archive(session_id: str) -> None:
             try:
-                await _target_rpc(
-                    target,
-                    "workspace.archiveSession",
-                    {"sessionId": session_id},
-                    rpc_id=f"wangh-workspace-archive:{chat_id}:{uuid.uuid4().hex}",
+                target = await _resolve_target(
+                    request,
+                    user,
+                    context_id=context.terminal_context_id,
+                    affinity_key=previous_session_id,
+                    agent_session=context.session,
                 )
-            except RuntimeError as error:
-                # An absent old session is already released from DSH's live
-                # registry and therefore satisfies the cleanup invariant.
-                if "session-not-found" not in str(error):
-                    raise
+            except Exception:
+                discard_created_project()
+                raise
 
-        try:
-            created = await _target_rpc(
-                target,
-                "session.create",
-                {"sessionId": next_session_id, "cwd": next_root},
-                rpc_id=f"wangh-workspace-create:{chat_id}:{uuid.uuid4().hex}",
-            )
-            if str(created.get("sessionId") or "") != next_session_id:
-                raise RuntimeError("DSH session.create returned a different session id")
-        except Exception as error:
-            discard_created_project()
-            raise HTTPException(
-                status_code=503,
-                detail="WanglabAI could not prepare the selected workspace",
-            ) from error
+            async def archive(session_id: str) -> None:
+                try:
+                    await _target_rpc(
+                        target,
+                        "workspace.archiveSession",
+                        {"sessionId": session_id},
+                        rpc_id=f"wangh-workspace-archive:{chat_id}:{uuid.uuid4().hex}",
+                    )
+                except RuntimeError as error:
+                    # An absent old session is already released from DSH's live
+                    # registry and therefore satisfies the cleanup invariant.
+                    if "session-not-found" not in str(error):
+                        raise
 
+            try:
+                created = await _target_rpc(
+                    target,
+                    "session.create",
+                    {"sessionId": next_session_id, "cwd": next_root},
+                    rpc_id=f"wangh-workspace-create:{chat_id}:{uuid.uuid4().hex}",
+                )
+                if str(created.get("sessionId") or "") != next_session_id:
+                    raise RuntimeError(
+                        "DSH session.create returned a different session id"
+                    )
+            except Exception as error:
+                discard_created_project()
+                raise HTTPException(
+                    status_code=503,
+                    detail="WanglabAI could not prepare the selected workspace",
+                ) from error
         try:
             if ephemeral:
                 rebound_session = _update_ephemeral_draft(
                     str(user.id),
                     context.chat_id,
                     project_id=project_id,
+                    workspace_folder_id=folder_id,
                     harness_session_id=next_session_id,
                 )
                 if not rebound_session:
                     raise ValueError("WanglabAI draft session not found")
-            elif _is_dsh_draft_id(context.chat_id):
+            elif browser_draft:
                 rebound_session = Agents.bind_draft_session_to_project(
                     previous_session_id,
                     user_id=str(user.id),
                     project_id=project_id,
+                    folder_id=folder_id,
                     draft_route_id=context.chat_id,
                     next_harness_session_id=next_session_id,
                 )
@@ -6092,18 +6294,20 @@ async def bind_dsh_chat_workspace(
                     context.chat_id,
                     user_id=str(user.id),
                     project_id=project_id,
+                    folder_id=folder_id,
                     harness_session_id=next_session_id,
                     expected_harness_session_id=previous_session_id,
                 )
         except Exception as error:
-            try:
-                await archive(next_session_id)
-            except Exception:
-                log.warning(
-                    "Could not archive unused DSH workspace session %s",
-                    next_session_id,
-                    exc_info=True,
-                )
+            if archive is not None:
+                try:
+                    await archive(next_session_id)
+                except Exception:
+                    log.warning(
+                        "Could not archive unused DSH workspace session %s",
+                        next_session_id,
+                        exc_info=True,
+                    )
             if isinstance(error, AgentRunConflict):
                 discard_created_project()
                 raise HTTPException(status_code=409, detail=str(error)) from error
@@ -6121,75 +6325,36 @@ async def bind_dsh_chat_workspace(
                 detail="WanglabAI could not save the selected workspace",
             ) from error
 
-        try:
-            await archive(previous_session_id)
-        except Exception as error:
-            # Do not publish a binding whose predecessor remains live. Restore
-            # the database first; the browser has not received the new id yet.
-            restored = False
-            try:
-                if ephemeral:
-                    restored_session = _update_ephemeral_draft(
-                        str(user.id),
-                        context.chat_id,
-                        project_id=current_id,
-                        harness_session_id=previous_session_id,
-                    )
-                    if not restored_session:
-                        raise RuntimeError("draft workspace rollback lost its session")
-                elif _is_dsh_draft_id(context.chat_id):
-                    restored_session = Agents.bind_draft_session_to_project(
-                        next_session_id,
-                        user_id=str(user.id),
-                        project_id=current_id,
-                        draft_route_id=context.chat_id,
-                        next_harness_session_id=previous_session_id,
-                    )
-                    if restored_session is None:
-                        raise RuntimeError("draft workspace rollback lost its session")
-                else:
-                    Agents.bind_empty_chat_workspace(
-                        context.chat_id,
-                        user_id=str(user.id),
-                        project_id=current_id,
-                        harness_session_id=previous_session_id,
-                        expected_harness_session_id=next_session_id,
-                    )
-                restored = True
-            except Exception:
-                # Keep the newly bound session live when the database could not
-                # be restored. Archiving it here would leave the persisted row
-                # pointing at a session that no longer exists.
-                log.critical(
-                    "Could not restore workspace binding after DSH archive failure for chat %s",
-                    chat_id,
-                    exc_info=True,
+        if defer_native_create:
+            # The resident embedded runtime creates the new native session
+            # after it receives this committed binding. Keep old-session
+            # cleanup off the request path so selecting a Workspace does not
+            # block the Hero.
+            archive_task = asyncio.create_task(
+                _archive_replaced_workspace_session(
+                    request,
+                    user,
+                    chat_id=chat_id,
+                    previous_session_id=previous_session_id,
+                    context_id=context.terminal_context_id,
+                    affinity_key=previous_session_id,
+                    agent_session=context.session,
                 )
-            if restored:
+            )
+        else:
+            async def archive_previous() -> None:
                 try:
-                    await archive(next_session_id)
+                    await archive(previous_session_id)
                 except Exception:
                     log.warning(
-                        "Could not archive rolled-back DSH workspace session %s",
-                        next_session_id,
+                        "Could not archive replaced DSH workspace session %s",
+                        previous_session_id,
                         exc_info=True,
                     )
-                discard_created_project()
-            raise HTTPException(
-                status_code=503,
-                detail="WanglabAI could not finish switching workspaces",
-            ) from error
 
-        if ephemeral or _is_dsh_draft_id(context.chat_id):
-            _ensure_project_folder(str(user.id), project_id, project_name)
-        else:
-            _sync_project_chat_folder(
-                str(user.id),
-                context.chat_id,
-                current_id,
-                project_id,
-                project_name,
-            )
+            archive_task = asyncio.create_task(archive_previous())
+        _workspace_archive_tasks.add(archive_task)
+        archive_task.add_done_callback(_workspace_archive_tasks.discard)
 
         rebound = _resolve_chat_context(user, chat_id, request)
         return {**_workspace_binding_payload(user, rebound), "reload": False}

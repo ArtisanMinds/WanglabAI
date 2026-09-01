@@ -60,7 +60,9 @@ def parse_generated_title(value: object) -> str | None:
     if not isinstance(title, str):
         return None
     title = re.sub(r"\s+", " ", title).strip()
-    return title[:160] or None
+    if not title or title.isdecimal():
+        return None
+    return title[:160]
 
 
 def prompt_variables_template(template: str, variables: dict[str, str]) -> str:

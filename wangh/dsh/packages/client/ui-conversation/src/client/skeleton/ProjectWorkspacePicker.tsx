@@ -1,11 +1,14 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { dshEmbedded } from '@deepseek-ai/dsh-client-runtime/client'
 import type { SnapshotStore } from '@deepseek-ai/dsh-client-runtime/client'
 import {
   IconCheckOutline16, IconChevronDownOutline14, IconFolderClose16,
   IconFolderOpenOutline16, IconProjectAddOutline16,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale, PropsRuntime, InjectFace } from '@deepseek-ai/dsh-client-ui-slots'
-import type { WorkspaceBindingState, WorkspaceSelection } from '../contract/slots.ts'
+import type {
+  WorkspaceBindingState, WorkspaceFolder, WorkspaceSelection,
+} from '../contract/slots.ts'
 import css from './ProjectWorkspacePicker.module.css'
 
 interface ProjectWorkspaceInjected {
@@ -35,7 +38,7 @@ const ANCHOR_GAP = 6
 const POPOVER_WIDTH = 320
 const POPOVER_MAX_HEIGHT = 460
 
-/** WangH's project picker. DSH workspaces are deliberately not exposed here. */
+/** OpenWebUI Workspace and nested Folder picker for the embedded draft hero. */
 export function ProjectWorkspacePicker({
   open,
   anchorRef,
@@ -45,6 +48,7 @@ export function ProjectWorkspacePicker({
   draft,
   t,
 }: ProjectWorkspacePickerProps) {
+  const embedded = dshEmbedded()
   const binding = useWorkspaceBinding(state => state)
   const popoverRef = useRef<HTMLDivElement>(null)
   const [position, setPosition] = useState<AnchorPosition | null>(null)
@@ -60,8 +64,21 @@ export function ProjectWorkspacePicker({
     const list = binding?.projects ?? []
     if (!needle) return list
     return list.filter(project => project.name.toLocaleLowerCase().includes(needle)
-      || (project.description ?? '').toLocaleLowerCase().includes(needle))
-  }, [binding?.projects, query])
+      || (project.description ?? '').toLocaleLowerCase().includes(needle)
+      || (binding?.folders ?? []).some(folder => folder.projectId === project.id
+        && folder.name.toLocaleLowerCase().includes(needle)))
+  }, [binding?.folders, binding?.projects, query])
+
+  const foldersByParent = useMemo(() => {
+    const grouped = new Map<string, WorkspaceFolder[]>()
+    for (const folder of binding?.folders ?? []) {
+      if (folder.parentId === null) continue
+      const children = grouped.get(folder.parentId) ?? []
+      children.push(folder)
+      grouped.set(folder.parentId, children)
+    }
+    return grouped
+  }, [binding?.folders])
 
   useLayoutEffect(() => {
     if (!open) return
@@ -131,7 +148,23 @@ export function ProjectWorkspacePicker({
     setError(null)
   }, [draft, open])
 
-  if (!open || binding === null) return null
+  if (!embedded || !open) return null
+
+  if (binding === null) {
+    return (
+      <div
+        ref={popoverRef}
+        className={css.popover}
+        role="status"
+        aria-label={t('workspace.select')}
+        style={position === null
+          ? { top: 0, left: 0, visibility: 'hidden' }
+          : { top: position.top, left: position.left, maxHeight: position.maxHeight }}
+      >
+        <div className={css.notice}>{t('workspace.loading')}</div>
+      </div>
+    )
+  }
 
   const select = async (selection: WorkspaceSelection): Promise<void> => {
     if (busy || binding.locked) return
@@ -139,7 +172,7 @@ export function ProjectWorkspacePicker({
     setError(null)
     try {
       await bindWorkspace(selection)
-      if (typeof selection === 'object' && selection !== null) {
+      if ('create' in selection) {
         draft.name = ''
         draft.description = ''
         setName('')
@@ -181,7 +214,8 @@ export function ProjectWorkspacePicker({
             type="button"
             className={`${css.option} ${binding.projectId === null ? css.selected : ''}`}
             disabled={busy || binding.locked}
-            onClick={() => { void select(null) }}
+            aria-pressed={binding.projectId === null}
+            onClick={() => { void select({ projectId: null, folderId: null }) }}
           >
             <IconFolderClose16 className={css.optionIcon} />
             <span className={css.optionCopy}>
@@ -193,22 +227,53 @@ export function ProjectWorkspacePicker({
         </div>
         <div className={css.section}>
           <div className={css.sectionLabel}>{t('workspace.projectsGroup')}</div>
-          {projects.map(project => (
-            <button
-              type="button"
-              key={project.id}
-              className={`${css.option} ${binding.projectId === project.id ? css.selected : ''}`}
-              disabled={busy || binding.locked}
-              onClick={() => { void select(project.id) }}
-            >
-              <IconFolderOpenOutline16 className={css.optionIcon} />
-              <span className={css.optionCopy}>
-                <strong>{project.name}</strong>
-                {project.description && <small>{project.description}</small>}
-              </span>
-              {binding.projectId === project.id && <IconCheckOutline16 className={css.check} />}
-            </button>
-          ))}
+          {projects.map(project => {
+            const rootSelected = binding.projectId === project.id
+              && binding.folderId === (project.folderId ?? null)
+            const renderChildren = (parentId: string, depth: number): ReactNode => (
+              (foldersByParent.get(parentId) ?? []).map(folder => {
+                const selected = binding.projectId === project.id && binding.folderId === folder.id
+                return (
+                  <div key={folder.id}>
+                    <button
+                      type="button"
+                      className={`${css.option} ${selected ? css.selected : ''}`}
+                      style={{ paddingLeft: 7 + depth * 18 }}
+                      disabled={busy || binding.locked}
+                      aria-pressed={selected}
+                      onClick={() => { void select({ projectId: project.id, folderId: folder.id }) }}
+                    >
+                      <IconFolderClose16 className={css.optionIcon} />
+                      <span className={css.optionCopy}><strong>{folder.name}</strong></span>
+                      {selected && <IconCheckOutline16 className={css.check} />}
+                    </button>
+                    {renderChildren(folder.id, depth + 1)}
+                  </div>
+                )
+              })
+            )
+            return (
+              <div key={project.id}>
+                <button
+                  type="button"
+                  className={`${css.option} ${rootSelected ? css.selected : ''}`}
+                  disabled={busy || binding.locked}
+                  aria-pressed={rootSelected}
+                  onClick={() => {
+                    void select({ projectId: project.id, folderId: project.folderId ?? null })
+                  }}
+                >
+                  <IconFolderOpenOutline16 className={css.optionIcon} />
+                  <span className={css.optionCopy}>
+                    <strong>{project.name}</strong>
+                    {project.description && <small>{project.description}</small>}
+                  </span>
+                  {rootSelected && <IconCheckOutline16 className={css.check} />}
+                </button>
+                {project.folderId ? renderChildren(project.folderId, 1) : null}
+              </div>
+            )
+          })}
         </div>
       </div>
       <div className={css.createSection}>

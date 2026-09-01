@@ -8,6 +8,7 @@
 	import {
 		DSH_CHAT_REBIND_MESSAGE,
 		DSH_CHAT_REBOUND_MESSAGE,
+		DSH_CHAT_TITLE_MESSAGE,
 		DSH_MODEL_SELECTED_MESSAGE,
 		DSH_PROMPT_ACCEPTED_MESSAGE,
 		DSH_PPTX_PREVIEW_REQUEST_MESSAGE,
@@ -28,9 +29,12 @@
 
 	export let chatId: string;
 	export let modelId = '';
+	export let chatTitle = '';
 	export let projectId: number | null = null;
+	export let folderId: string | null = null;
 	export let locale = '';
-	export let onPromptAccepted: (text: string) => void = () => {};
+	/** Returns true when the host materialized a browser draft into a chat row. */
+	export let onPromptAccepted: (text: string) => boolean | void = () => {};
 	export let onModelSelected: (modelId: string) => void = () => {};
 	export let onWorkspaceBound: (binding: {
 		sessionId: string;
@@ -53,14 +57,27 @@
 	let frameSessionId: string | null = null;
 	let frameWorkspaceRoot: string | null = null;
 	let boundChatId = '';
+	let boundTargetKey = '';
 	let rebindTarget = '';
+	let rebindTargetKey = '';
 	let rebindRequestId = '';
+	let rebindController: AbortController | null = null;
+	let frameStartTargetKey = '';
 	const activePptxRequests = new Set<string>();
 
 	$: surfaceLabel = $i18n.t('Conversation');
 	$: normalizedLocale = locale.toLowerCase().startsWith('zh') ? 'zh' : 'en';
+	$: targetKey = [chatId, modelId, projectId ?? '', folderId ?? ''].join('\u0000');
+	// The document is keyed by locale only. A chat or workspace change is a
+	// session retarget and must use the resident runtime below instead of
+	// rebuilding the iframe and its plugin graph.
 	$: if (frameSource && frameLocation?.locale !== normalizedLocale) start();
-	$: if (frameSource && phase === 'ready' && chatId !== boundChatId && chatId !== rebindTarget)
+	$: if (
+		frameSource &&
+		(phase === 'ready' || rebindTargetKey !== '') &&
+		targetKey !== boundTargetKey &&
+		targetKey !== rebindTargetKey
+	)
 		void rebind();
 
 	const clearStartupTimers = () => {
@@ -90,12 +107,29 @@
 		clearStartupTimers();
 	};
 
+	const publishChatTitle = (title: string) => {
+		const target = frame?.contentWindow;
+		if (phase !== 'ready' || target === null || target === undefined || frameSessionId === null)
+			return;
+		target.postMessage(
+			{
+				type: DSH_CHAT_TITLE_MESSAGE,
+				sessionId: frameSessionId,
+				title: title.trim() || null
+			},
+			window.origin
+		);
+	};
+
+	$: if (phase === 'ready' && frameSessionId !== null) publishChatTitle(chatTitle);
+
 	const start = (force = false) => {
-		const location = resolveDshSurfaceLocation(frameLocation, {
+		const location = resolveDshSurfaceLocation(force ? null : frameLocation, {
 			apiBaseUrl: WEBUI_API_BASE_URL,
 			chatId,
 			modelId,
 			projectId,
+			folderId,
 			locale
 		});
 		const surfaceUrl = location.url;
@@ -105,10 +139,15 @@
 		}
 
 		const request = ++generation;
+		rebindController?.abort();
+		rebindController = null;
 		activePptxRequests.clear();
 		boundChatId = '';
+		boundTargetKey = '';
 		rebindTarget = '';
+		rebindTargetKey = '';
 		rebindRequestId = '';
+		frameStartTargetKey = targetKey;
 		frameLocation = location;
 		phase = 'starting';
 		frameSessionId = null;
@@ -128,19 +167,30 @@
 		const target = frame?.contentWindow;
 		if (target === null || target === undefined || chatId === '') return;
 		const request = ++generation;
+		rebindController?.abort();
+		const controller = new AbortController();
+		rebindController = controller;
 		const targetChatId = chatId;
+		const targetModelId = modelId;
+		const targetProjectId = projectId;
+		const targetFolderId = folderId;
+		const targetKey = [targetChatId, targetModelId, targetProjectId ?? '', targetFolderId ?? ''].join(
+			'\u0000'
+		);
 		rebindTarget = targetChatId;
+		rebindTargetKey = targetKey;
 		rebindRequestId = '';
 		activePptxRequests.clear();
 		phase = 'loading';
 		error = '';
 		armStartupTimers(request);
 		const basePath = `${WEBUI_API_BASE_URL}/wanglab/dsh/chats/${encodeURIComponent(targetChatId)}`;
-		const modelQuery = modelId ? `?model=${encodeURIComponent(modelId)}` : '';
+		const modelQuery = targetModelId ? `?model=${encodeURIComponent(targetModelId)}` : '';
 		try {
 			const response = await fetch(`${basePath}/_wangh/workspace${modelQuery}`, {
 				credentials: 'same-origin',
-				headers: { Accept: 'application/json' }
+				headers: { Accept: 'application/json' },
+				signal: controller.signal
 			});
 			if (!response.ok) throw new Error(`HTTP ${response.status}`);
 			const workspace = parseDshWorkspaceBinding(await response.json());
@@ -156,21 +206,25 @@
 				basePath,
 				sessionId: workspace.sessionId,
 				workspaceRoot: workspace.root,
-				modelId,
+				modelId: targetModelId,
+				chatTitle: chatTitle.trim() || null,
 				workspace
 			};
 			target.postMessage(message, window.origin);
 		} catch {
 			if (request !== generation) return;
 			rebindTarget = '';
+			rebindTargetKey = '';
 			error = $i18n.t('Conversation runtime is unavailable');
 			phase = 'error';
 			clearStartupTimers();
+		} finally {
+			if (rebindController === controller) rebindController = null;
 		}
 	};
 
 	const retry = () => {
-		if (frameSource && boundChatId !== chatId) void rebind();
+		if (frameSource && frameSessionId !== null && boundTargetKey !== targetKey) void rebind();
 		else start(true);
 	};
 
@@ -178,6 +232,13 @@
 		if (phase !== 'loading' && phase !== 'starting') return;
 		error = $i18n.t('Conversation runtime is unavailable');
 		phase = 'error';
+	};
+
+	const handleHostWorkspaceBound = (event: Event) => {
+		const binding = parseDshWorkspaceBinding((event as CustomEvent<unknown>).detail);
+		if (binding === null || binding.chatId !== chatId) return;
+		if (binding.sessionId === frameSessionId && binding.root === frameWorkspaceRoot) return;
+		void rebind();
 	};
 
 	const handlePptxPreviewRequest = async (event: MessageEvent): Promise<boolean> => {
@@ -250,15 +311,18 @@
 			)
 				return;
 			boundChatId = rebindTarget;
+			boundTargetKey = rebindTargetKey;
 			rebindTarget = '';
+			rebindTargetKey = '';
 			rebindRequestId = '';
 			frameSessionId = data.sessionId;
 			frameWorkspaceRoot = data.workspaceRoot;
-			frameLocation = resolveDshSurfaceLocation(null, {
+			frameLocation = resolveDshSurfaceLocation(frameLocation, {
 				apiBaseUrl: WEBUI_API_BASE_URL,
 				chatId: boundChatId,
 				modelId,
 				projectId,
+				folderId,
 				locale
 			});
 			markReady();
@@ -296,7 +360,13 @@
 				DSH_PROMPT_ACCEPTED_MESSAGE
 			)
 		) {
-			onPromptAccepted(typeof event.data.text === 'string' ? event.data.text : '');
+			const materialized = onPromptAccepted(
+				typeof event.data.text === 'string' ? event.data.text : ''
+			);
+			// The draft keeps the same id, so the normal chat-id reactive rebind does
+			// not fire after OpenWebUI creates its sidebar row. Reuse this document
+			// and pull the now-materialized server binding once.
+			if (materialized === true) void rebind();
 			return;
 		}
 		if (!isDshReadyMessage(event, window.origin, frame?.contentWindow ?? null)) return;
@@ -310,7 +380,9 @@
 				? readyData.workspaceRoot
 				: null;
 		boundChatId = frameLocation?.chatId ?? chatId;
+		boundTargetKey = frameStartTargetKey || targetKey;
 		markReady();
+		if (boundTargetKey !== targetKey) void rebind();
 	};
 
 	const handleOnline = () => {
@@ -320,17 +392,21 @@
 	onMount(() => {
 		window.addEventListener('online', handleOnline);
 		window.addEventListener('message', handleMessage);
+		window.addEventListener('wangh:workspace-bound', handleHostWorkspaceBound);
 		void start();
 	});
 
 	onDestroy(() => {
 		generation += 1;
+		rebindController?.abort();
+		rebindController = null;
 		frameSessionId = null;
 		frameWorkspaceRoot = null;
 		activePptxRequests.clear();
 		clearStartupTimers();
 		window.removeEventListener('online', handleOnline);
 		window.removeEventListener('message', handleMessage);
+		window.removeEventListener('wangh:workspace-bound', handleHostWorkspaceBound);
 	});
 </script>
 

@@ -148,7 +148,6 @@ async def test_chat_workspace_upload_rejects_a_directory_outside_the_binding(
 @pytest.mark.parametrize(
     "method",
     [
-        "session.refreshTitle",
         "session.generateTags",
         "skill.list",
         "skill.select",
@@ -174,6 +173,22 @@ def test_session_rpc_is_limited_to_the_chat_session(method):
     result = _result(rejected)
     assert result["ok"] is False
     assert result["error"]["code"] == "session-not-found"
+
+
+def test_dsh_title_refresh_is_disabled_for_openwebui_owned_titles():
+    response = dsh_web._validate_scoped_rpc_envelope(
+        _context(),
+        {
+            "rpcId": "title",
+            "method": "session.refreshTitle",
+            "payload": {"sessionId": "dsh-a"},
+        },
+        _user(),
+    )
+
+    result = _result(response)
+    assert result["ok"] is False
+    assert result["error"]["code"] == "title-host-owned"
 
 
 def test_scoped_rpc_client_disconnect_finishes_without_contacting_upstream(

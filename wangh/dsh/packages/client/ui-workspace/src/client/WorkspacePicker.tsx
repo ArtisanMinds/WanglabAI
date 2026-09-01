@@ -10,6 +10,7 @@
  */
 import type { ReactNode, RefObject } from 'react'
 import { useCallback, useEffect, useState } from 'react'
+import { dshEmbedded } from '@deepseek-ai/dsh-client-runtime/client'
 import {
   Button, IconFolderClose16, IconPlusOutline16, Menu, Modal, type MenuEntry,
 } from '@deepseek-ai/dsh-client-ui-primitives'
@@ -234,6 +235,9 @@ export function WorkspacePicker({
   renderSlot,
   t,
 }: WorkspacePickerProps) {
+  // WangH owns the embedded Hero picker. Keep the generic DSH picker inert
+  // even when plugin activation order made both entries visible.
+  if (dshEmbedded()) return null
   return (
     <WorkspacePickFlow
       t={t}

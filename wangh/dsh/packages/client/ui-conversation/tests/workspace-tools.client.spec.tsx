@@ -15,6 +15,7 @@ const t = makeTranslate(en, commonEn)
 afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
+  delete (globalThis as { __DSH_EMBEDDED__?: unknown }).__DSH_EMBEDDED__
   window.history.replaceState({}, '', '/')
 })
 
@@ -22,6 +23,7 @@ function pickerProps(
   binding: WorkspaceBindingState,
   bindWorkspace = vi.fn(async () => binding),
 ) {
+  ;(globalThis as { __DSH_EMBEDDED__?: unknown }).__DSH_EMBEDDED__ = true
   const source = createSnapshotStore<WorkspaceBindingState | null>(binding)
   const anchor = document.createElement('button')
   document.body.appendChild(anchor)
@@ -48,8 +50,14 @@ describe('project workspace picker', () => {
     label: 'Personal area',
     locked: false,
     projects: [
-      { id: 2, name: 'Delivery', description: 'Release project' },
-      { id: 3, name: 'Research' },
+      { id: 2, name: 'Delivery', description: 'Release project', folderId: 'folder-delivery' },
+      { id: 3, name: 'Research', folderId: 'folder-research' },
+    ],
+    folders: [
+      { id: 'folder-delivery', name: 'Delivery', parentId: null, projectId: 2 },
+      { id: 'folder-api', name: 'API', parentId: 'folder-delivery', projectId: 2 },
+      { id: 'folder-release', name: 'Release', parentId: 'folder-api', projectId: 2 },
+      { id: 'folder-research', name: 'Research', parentId: null, projectId: 3 },
     ],
   })
 
@@ -66,8 +74,47 @@ describe('project workspace picker', () => {
     expect(screen.getByRole('button', { name: /Delivery/ }).querySelector('svg')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: /Delivery/ }))
 
-    await waitFor(() => { expect(setup.bindWorkspace).toHaveBeenCalledWith(2) })
+    await waitFor(() => {
+      expect(setup.bindWorkspace).toHaveBeenCalledWith({
+        projectId: 2,
+        folderId: 'folder-delivery',
+      })
+    })
     expect(setup.props.onClose).toHaveBeenCalledOnce()
+    setup.anchor.remove()
+  })
+
+  it('selects a nested OpenWebUI Folder without navigating or creating a chat', async () => {
+    const setup = pickerProps(binding())
+    render(<ProjectWorkspacePicker {...setup.props} />)
+
+    const release = await screen.findByRole('button', { name: 'Release' })
+    fireEvent.click(release)
+
+    await waitFor(() => {
+      expect(setup.bindWorkspace).toHaveBeenCalledWith({
+        projectId: 2,
+        folderId: 'folder-release',
+      })
+    })
+    expect(window.location.pathname).toBe('/')
+    expect(setup.props.onClose).toHaveBeenCalledOnce()
+    setup.anchor.remove()
+  })
+
+  it('marks only the selected nested space', async () => {
+    const setup = pickerProps({
+      ...binding(),
+      projectId: 2,
+      folderId: 'folder-api',
+    })
+    render(<ProjectWorkspacePicker {...setup.props} />)
+
+    expect((await screen.findByRole('button', { name: /^Delivery/ })).getAttribute('aria-pressed'))
+      .toBe('false')
+    expect(screen.getByRole('button', { name: 'API' }).getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByRole('button', { name: 'Release' }).getAttribute('aria-pressed'))
+      .toBe('false')
     setup.anchor.remove()
   })
 

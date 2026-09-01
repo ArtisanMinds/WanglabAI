@@ -18,12 +18,17 @@ interface DshEmbedGlobals {
   __DSH_MODEL_IDENTITY__?: unknown
   __DSH_MODEL_ICON_URL__?: unknown
   __DSH_MODEL_ICON_BY_ID__?: unknown
+  __WANGH_CHAT_TITLE__?: unknown
 }
 
 /** Host-to-frame resident runtime retarget message. */
 export const DSH_EMBEDDED_REBIND_MESSAGE = 'wangh:dsh:chat-rebind'
 /** Frame acknowledgement after accepting a resident runtime retarget. */
 export const DSH_EMBEDDED_REBOUND_MESSAGE = 'wangh:dsh:chat-rebound'
+/** Host title projection for the current embedded chat. */
+export const DSH_EMBEDDED_CHAT_TITLE_MESSAGE = 'wangh:dsh:chat-title'
+/** Browser event emitted after the host title projection changes. */
+export const DSH_EMBEDDED_CHAT_TITLE_EVENT = 'wangh:chat-title'
 
 /** Validated WangH chat target applied to the resident runtime. */
 export interface DshEmbeddedTarget {
@@ -32,6 +37,7 @@ export interface DshEmbeddedTarget {
   sessionId: SessionId
   workspaceRoot: string
   modelId: string
+  chatTitle?: string
   /** The host route represents an unmaterialized, empty conversation. */
   blank: boolean
   workspace: Record<string, unknown>
@@ -48,6 +54,14 @@ function validBasePath(value: unknown): value is string {
     && !value.includes('?')
     && !value.includes('#')
     && !value.split('/').some(part => part === '.' || part === '..')
+}
+
+function normalizeEmbeddedChatTitle(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const title = value.trim()
+  if (title === '' || ['new chat', 'untitled conversation'].includes(title.toLowerCase())
+    || title === '新对话' || title === '未命名对话' || /^\d+$/u.test(title)) return undefined
+  return title
 }
 
 /** Validate one same-origin host request to retarget the resident DSH runtime. */
@@ -69,12 +83,14 @@ export function dshEmbeddedTargetMessage(
     || typeof workspace !== 'object' || workspace === null
     || (workspace as Record<string, unknown>).sessionId !== data.sessionId
     || (workspace as Record<string, unknown>).root !== data.workspaceRoot) return null
+  const chatTitle = normalizeEmbeddedChatTitle(data.chatTitle)
   return {
     requestId: data.requestId,
     basePath: data.basePath,
     sessionId: data.sessionId as SessionId,
     workspaceRoot: data.workspaceRoot,
     modelId: data.modelId,
+    ...(chatTitle === undefined ? {} : { chatTitle }),
     blank: (workspace as Record<string, unknown>).chatPath === '/',
     workspace: workspace as Record<string, unknown>,
   }
@@ -87,6 +103,7 @@ export function setDshEmbeddedTarget(target: DshEmbeddedTarget): void {
   host.__DSH_SESSION_ID__ = target.sessionId
   host.__DSH_WORKSPACE_ROOT__ = target.workspaceRoot
   host.__WANGH_WORKSPACE__ = target.workspace
+  setDshEmbeddedChatTitle(target.chatTitle)
   const previous = typeof host.__DSH_MODEL_IDENTITY__ === 'object'
     && host.__DSH_MODEL_IDENTITY__ !== null
     ? host.__DSH_MODEL_IDENTITY__ as Record<string, unknown>
@@ -101,6 +118,36 @@ export function setDshEmbeddedTarget(target: DshEmbeddedTarget): void {
     && typeof (icons as Record<string, unknown>)[target.modelId] === 'string'
     ? (icons as Record<string, string>)[target.modelId]
     : undefined
+}
+
+/** Validate one same-origin host title projection for the current session. */
+export function dshEmbeddedChatTitleMessage(
+  event: Pick<MessageEvent, 'origin' | 'source' | 'data'>,
+  parent: MessageEventSource,
+  origin: string,
+): { title?: string } | null {
+  if (event.origin !== origin || event.source !== parent
+    || typeof event.data !== 'object' || event.data === null) return null
+  const data = event.data as Record<string, unknown>
+  if (data.type !== DSH_EMBEDDED_CHAT_TITLE_MESSAGE
+    || data.sessionId !== globals().__DSH_SESSION_ID__
+    || (data.title !== null && typeof data.title !== 'string')) return null
+  const title = normalizeEmbeddedChatTitle(data.title)
+  return title === undefined ? {} : { title }
+}
+
+/** Publish the embedding host's current title to embedded UI surfaces. */
+export function setDshEmbeddedChatTitle(title: string | undefined): void {
+  const host = globals()
+  const normalized = normalizeEmbeddedChatTitle(title)
+  if (normalized === undefined) delete host.__WANGH_CHAT_TITLE__
+  else host.__WANGH_CHAT_TITLE__ = normalized
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event(DSH_EMBEDDED_CHAT_TITLE_EVENT))
+}
+
+/** Current OpenWebUI-owned title for an embedded WangH chat. */
+export function dshEmbeddedChatTitle(): string | undefined {
+  return normalizeEmbeddedChatTitle(globals().__WANGH_CHAT_TITLE__)
 }
 
 /**

@@ -32,6 +32,15 @@ function hostWorkspaceLabel(
   return typeof label === 'string' && label.trim() !== '' ? label.trim() : undefined
 }
 
+function hostWorkspaceIsDraft(
+  value: unknown = typeof window === 'undefined'
+    ? undefined
+    : (window as WanghWorkspaceWindow).__WANGH_WORKSPACE__,
+): boolean {
+  if (typeof value !== 'object' || value === null) return false
+  return (value as { chatPath?: unknown }).chatPath === '/'
+}
+
 /** Full props composed from the slot contract. */
 export type ConversationRootProps = ConversationSlotProps
 
@@ -55,6 +64,7 @@ export function ConversationRoot({
   const [pickerOpen, setPickerOpen] = useState(false)
   const [hostWorkspace, setHostWorkspace] = useState(hostWorkspaceLabel)
   const [hostSession, setHostSession] = useState(hostSessionId)
+  const [hostDraft, setHostDraft] = useState(hostWorkspaceIsDraft)
   const [pendingWorkspaceId, setPendingWorkspaceId] = useState<WorkspaceId | undefined>()
   const [sessionViews, setSessionViews] = useState<Record<string, string>>({})
   const pickerAnchor = useRef<HTMLButtonElement>(null)
@@ -72,6 +82,7 @@ export function ConversationRoot({
     const update = (event: Event): void => {
       const binding = (event as CustomEvent).detail
       setHostWorkspace(hostWorkspaceLabel(binding))
+      setHostDraft(hostWorkspaceIsDraft(binding))
       setHostSession(hostSessionId(
         typeof binding === 'object' && binding !== null
           ? (binding as { sessionId?: unknown }).sessionId
@@ -129,11 +140,12 @@ export function ConversationRoot({
       && sessionId !== undefined
       && composerPhase === 'blank'
       && openState === 'loading'
+      && !hostDraft
       && summaryBlank !== true
   const hero = sessionId === undefined
     || (activeView === 'chat'
-      && composerPhase === 'blank'
-      && (openState === 'open' || summaryBlank === true))
+      && ((embedded && hostDraft)
+        || (composerPhase === 'blank' && (openState === 'open' || summaryBlank === true))))
   const zone: InputZone | undefined =
     session === undefined || inputState === undefined ? undefined : { session, input: inputState }
 
@@ -239,7 +251,7 @@ export function ConversationRoot({
       {composer}
     </div>
   )
-  const sessionViewOwner = { onViewChange }
+  const sessionViewOwner = { onViewChange, hostDraft: embedded && hostDraft }
 
   return (
     <div className={css.root} data-phase={phase}>

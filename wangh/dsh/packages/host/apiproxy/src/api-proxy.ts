@@ -589,6 +589,11 @@ function sessionToolSelection(session: Pick<Session, 'events'>): readonly string
   return undefined
 }
 
+/** Native capabilities available without an Extensions selection. */
+const CORE_NATIVE_TOOL_NAMES = new Set([
+  'bash', 'read', 'read_image', 'glob', 'grep', 'skill', 'ask_user_question',
+])
+
 /** Advance the Session-list hint projection by one committed event. */
 function applySessionListMetadata(state: SessionListMetadata, event: SessionEvent): SessionListMetadata {
   const blank = state.blank && event.type !== 'turn/start'
@@ -1660,15 +1665,13 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
     return dispose
   }
 
-  /** Restore a logged extension selection; blank sessions start with none. */
+  /** Restore a logged selection; Chat starts with optional Skills disabled. */
   function installSkillSelection(agentCtx: Context, agentPreset?: string): void {
     const agent = agentCtx.agent
     if (agent === undefined) throw new Error('api-proxy: Skill setup has no scoped agent')
     let selected = sessionSkillSelection(agent.session)
     let record = false
-    if (selected === undefined
-      && (agentPreset === 'minimal' || agentPreset === 'standard')
-      && sessionBlank(agent.session)) {
+    if (selected === undefined && agentPreset === 'minimal' && sessionBlank(agent.session)) {
       selected = []
       record = true
     }
@@ -1695,7 +1698,16 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
       return
     }
     if (agentPreset === 'standard') {
-      replaceSkillSelection(agent, skills, [], true)
+      const cwd = agent.session.header.cwd
+      if (cwd === undefined) throw new Error(`session "${agent.id}" has no project cwd`)
+      // Work follows the native DSH registry default: every installed Skill is
+      // available until the user explicitly narrows the selection. Persisting
+      // the resolved set after a blank-mode switch keeps that decision stable
+      // across a later resume even if the registry changes in the meantime.
+      const selected = (await skills.list({ cwd, scope: agent, includeRestricted: true }))
+        .filter(skill => isModelInvocable(skill) || isUserInvocable(skill))
+        .map(skill => skill.name)
+      replaceSkillSelection(agent, skills, selected, true)
       return
     }
     const selected = sessionSkillSelection(agent.session)
@@ -1722,17 +1734,26 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
   }
 
   /** Restore the latest logged native-tool selection into one unpublished agent scope. */
-  function installToolSelection(agentCtx: Context): void {
+  function installToolSelection(agentCtx: Context, agentPreset?: string): void {
     const agent = agentCtx.agent
     if (agent === undefined) throw new Error('api-proxy: tool setup has no scoped agent')
-    const selected = sessionToolSelection(agent.session)
+    let selected = sessionToolSelection(agent.session)
+    let record = false
+    if (selected === undefined && agentPreset === 'minimal' && sessionBlank(agent.session)) {
+      const presetTools = agentCtx.get('tools')
+      if (presetTools !== undefined) {
+        selected = presetTools.selectableSchemas(agent).map(tool => tool.name)
+          .filter(name => CORE_NATIVE_TOOL_NAMES.has(name))
+        record = true
+      }
+    }
     if (selected === undefined) return
     const tools = agentCtx.get('tools')
     if (tools === undefined) {
       throw new Error('api-proxy: the session records a tool selection but its composition has no tool registry')
     }
     const available = new Set(tools.selectableSchemas(agent).map(tool => tool.name))
-    const dispose = replaceToolSelection(agent, tools, selected.filter(name => available.has(name)), false)
+    const dispose = replaceToolSelection(agent, tools, selected.filter(name => available.has(name)), record)
     agentCtx.effect(() => () => {
       if (sessionToolRestrictionDisposers.get(agent.id) === dispose) {
         sessionToolRestrictionDisposers.delete(agent.id)
@@ -1741,10 +1762,14 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
   }
 
   /** Reset a blank session to every native tool supplied by its newly selected preset. */
-  function selectPresetTools(agent: Agent): void {
+  function selectPresetTools(agent: Agent, agentPreset: string): void {
     const tools = agent.ctx.get('tools')
     if (tools === undefined) return
-    replaceToolSelection(agent, tools, tools.selectableSchemas(agent).map(tool => tool.name), true)
+    const available = tools.selectableSchemas(agent).map(tool => tool.name)
+    const selected = agentPreset === 'minimal'
+      ? available.filter(name => CORE_NATIVE_TOOL_NAMES.has(name))
+      : available
+    replaceToolSelection(agent, tools, selected, true)
   }
 
   /**
@@ -1806,7 +1831,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
         installSelection(agentCtx)
         await presets.mount(agentCtx, resolvedId)
         installSkillSelection(agentCtx, resolvedId)
-        installToolSelection(agentCtx)
+        installToolSelection(agentCtx, resolvedId)
       },
     }
   }
@@ -4279,7 +4304,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
           try {
             const preset = await presets.recompose(agent.ctx, agentPreset)
             await selectPresetSkills(agent, preset.id)
-            selectPresetTools(agent)
+            selectPresetTools(agent, preset.id)
             // Recorded only after the swap committed: the log states what the
             // agent runs, and a rejected mount leaves the previous composition.
             agent.session.append('agent-preset/selected', { agentPreset: preset.id })
@@ -4425,7 +4450,10 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
               ...skill.whenToUse === undefined ? {} : { whenToUse: skill.whenToUse },
               modelInvocable: skill.invocation.modelInvocable,
               userInvocable: skill.invocation.userInvocable,
-              enabled: enabled?.has(skill.name) ?? false,
+              // An absent selection is the native registry state: every
+              // installed Skill is available.  Chat records `[]` explicitly,
+              // so its optional Skills still render disabled.
+              enabled: enabled?.has(skill.name) ?? true,
             })),
           })
         } catch (error: unknown) {

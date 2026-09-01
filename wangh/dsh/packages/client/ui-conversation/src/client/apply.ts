@@ -3,7 +3,8 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { ConnectionHandle } from '@deepseek-ai/dsh-api-remotes/client'
 import { resolveSlotLabel, type BoundActions } from '@deepseek-ai/dsh-client-ui-slots'
 import {
-  createSnapshotStore, dshEmbedded, resolveWorkspacePath, type ISessions, type SessionId,
+  createSnapshotStore, DSH_EMBEDDED_CHAT_TITLE_EVENT, dshEmbedded, dshEmbeddedChatTitle,
+  resolveWorkspacePath, type ISessions, type SessionId,
 } from '@deepseek-ai/dsh-client-runtime/client'
 // Type-only: the ctx.settingsScope Context merge. Cross-plugin collaboration
 // goes through the service, never a value import (client bundle purity gate).
@@ -16,7 +17,7 @@ import type {
   ApprovalWait, ChatNodeTurnDataInjected, ChatScrollPosition, ChatViewInjected, ComposerBarInjected,
   ComposerChainProps, ConversationInjected, ConversationSessionHeaderInjected, ConversationSessionInjected,
   DetailsInjected, TerminalDockInjected, TerminalLease, TerminalSlot,
-  WorkspaceBindingState, WorkspaceProject,
+  WorkspaceBindingState, WorkspaceFolder, WorkspaceProject, WorkspaceSelection,
 } from './contract/slots.ts'
 import type { InputNotice } from './input/contract.ts'
 import { createBillingStore, createChatStore } from './stores.ts'
@@ -144,6 +145,20 @@ function publishWorkspaceBinding(host: WanghHostWindow | null, binding: Workspac
   }, origin === 'null' ? '*' : origin)
 }
 
+/** Return whether a host binding changes the active workspace projection. */
+function workspaceBindingChanged(
+  previous: WorkspaceBindingState | null,
+  next: WorkspaceBindingState,
+): boolean {
+  if (previous === null) return true
+  return previous.projectId !== next.projectId
+    || (previous.folderId ?? null) !== (next.folderId ?? null)
+    || previous.root !== next.root
+    || previous.sessionId !== next.sessionId
+    || previous.chatPath !== next.chatPath
+    || previous.label !== next.label
+}
+
 function workspaceBindingFromHost(host: WanghHostWindow | null): WorkspaceBindingState | null {
   return workspaceBindingFromValue(host?.__WANGH_WORKSPACE__)
 }
@@ -152,7 +167,9 @@ function workspaceBindingFromHost(host: WanghHostWindow | null): WorkspaceBindin
 function workspaceBindingFromValue(value: unknown): WorkspaceBindingState | null {
   if (typeof value !== 'object' || value === null) return null
   const candidate = value as Partial<WorkspaceBindingState>
-  if (typeof candidate.root !== 'string' || !Array.isArray(candidate.projects)) return null
+  if (typeof candidate.root !== 'string'
+    || !Array.isArray(candidate.projects)
+    || !Array.isArray(candidate.folders)) return null
   if (candidate.folderId !== undefined
     && candidate.folderId !== null
     && (typeof candidate.folderId !== 'string' || candidate.folderId.trim() === '')) return null
@@ -160,7 +177,19 @@ function workspaceBindingFromValue(value: unknown): WorkspaceBindingState | null
     typeof item === 'object' && item !== null
     && typeof (item as WorkspaceProject).id === 'number'
     && typeof (item as WorkspaceProject).name === 'string'
+    && ((item as WorkspaceProject).folderId === undefined
+      || (item as WorkspaceProject).folderId === null
+      || typeof (item as WorkspaceProject).folderId === 'string')
   ))
+  const folders = candidate.folders.filter((item): item is WorkspaceFolder => (
+    typeof item === 'object' && item !== null
+    && typeof (item as WorkspaceFolder).id === 'string'
+    && typeof (item as WorkspaceFolder).name === 'string'
+    && ((item as WorkspaceFolder).parentId === null
+      || typeof (item as WorkspaceFolder).parentId === 'string')
+    && typeof (item as WorkspaceFolder).projectId === 'number'
+  ))
+  if (projects.length !== candidate.projects.length || folders.length !== candidate.folders.length) return null
   return {
     projectId: typeof candidate.projectId === 'number' ? candidate.projectId : null,
     ...(candidate.folderId === undefined ? {} : { folderId: candidate.folderId }),
@@ -170,6 +199,7 @@ function workspaceBindingFromValue(value: unknown): WorkspaceBindingState | null
       : {}),
     locked: candidate.locked === true,
     projects,
+    folders,
     ...(typeof candidate.chatId === 'string' && candidate.chatId.trim() !== ''
       ? { chatId: candidate.chatId }
       : {}),
@@ -270,6 +300,9 @@ export function apply(ctx: Context): void {
   const host = hostWindow()
   const workspaceBinding = workspaceBindingFromHost(host)
   const workspaceBindingStore = createSnapshotStore<WorkspaceBindingState | null>(workspaceBinding)
+  const embeddedChatTitleStore = createSnapshotStore<string | undefined>(
+    dshEmbedded() ? dshEmbeddedChatTitle() : undefined,
+  )
   const billingStore = createBillingStore()
   if (host !== null) {
     ctx.effect(() => {
@@ -282,6 +315,16 @@ export function apply(ctx: Context): void {
       host.addEventListener('wangh:workspace-bound', updateWorkspaceBinding)
       return () => { host.removeEventListener('wangh:workspace-bound', updateWorkspaceBinding) }
     }, 'ui-conversation: embedded workspace binding')
+    ctx.effect(() => {
+      const updateEmbeddedChatTitle = (): void => {
+        const next = dshEmbeddedChatTitle()
+        if (embeddedChatTitleStore.getSnapshot() !== next) embeddedChatTitleStore.set(next)
+      }
+      host.addEventListener(DSH_EMBEDDED_CHAT_TITLE_EVENT, updateEmbeddedChatTitle)
+      return () => {
+        host.removeEventListener(DSH_EMBEDDED_CHAT_TITLE_EVENT, updateEmbeddedChatTitle)
+      }
+    }, 'ui-conversation: embedded chat title')
   }
   const workspacePickerDraft = { query: '', name: '', description: '' }
   const activeTerminalClosePaths = new Set<string>()
@@ -322,15 +365,14 @@ export function apply(ctx: Context): void {
     return new WebSocket(url.href)
   }
   const bindWorkspace = async (
-    selection: number | null | { create: { name: string; description?: string } },
+    selection: WorkspaceSelection,
   ): Promise<WorkspaceBindingState> => {
+    const previous = workspaceBindingStore.getSnapshot()
     const response = await fetch(`${hostBasePath(host)}/_wangh/workspace`, {
       method: 'PUT',
       credentials: 'same-origin',
       headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-      body: JSON.stringify(
-        selection !== null && typeof selection === 'object' ? selection : { projectId: selection },
-      ),
+      body: JSON.stringify(selection),
     })
     if (!response.ok) throw await responseError(response, 'Workspace request failed')
     const next = workspaceBindingFromValue(await response.json() as unknown)
@@ -341,14 +383,22 @@ export function apply(ctx: Context): void {
       host.__DSH_SESSION_ID__ = nextSessionId
       host.__DSH_WORKSPACE_ROOT__ = next.root
     }
-    if (nextSessionId !== undefined && sessions.list.getSnapshot().current !== nextSessionId) {
-      ctx.emit('runtime/rebind-embedded-target', nextSessionId, next.root, true)
+    const bindingChanged = workspaceBindingChanged(previous, next)
+    const targetChanged = previous?.sessionId !== nextSessionId || previous?.root !== next.root
+    const draftStateChanged = previous?.chatPath !== next.chatPath
+    if ((targetChanged || draftStateChanged) && nextSessionId !== undefined) {
+      ctx.emit(
+        'runtime/rebind-embedded-target',
+        nextSessionId,
+        next.root,
+        next.chatPath === '/',
+      )
     }
     workspaceBindingStore.set(next)
     if (host !== null) {
       host.dispatchEvent(new CustomEvent('wangh:workspace-bound', { detail: next }))
     }
-    publishWorkspaceBinding(host, next)
+    if (bindingChanged) publishWorkspaceBinding(host, next)
     return next
   }
   const uploadWorkspaceFile = host?.__DSH_EMBEDDED__ === true
@@ -538,6 +588,7 @@ export function apply(ctx: Context): void {
     inject: (): ConversationSessionHeaderInjected => ({
       views,
       open: (id) => { sessions.open(id) },
+      hooks: { embeddedChatTitle: embeddedChatTitleStore },
     }),
   }, ConversationSessionHeader)
 
@@ -562,18 +613,21 @@ export function apply(ctx: Context): void {
     }),
   }, WorkspaceUtility)
 
-  if (host?.__DSH_EMBEDDED__ === true) {
-    slots.register({
-      name: 'conversation.hero.workspace',
-      priority: -10,
-      locale: NS,
-      inject: () => ({
-        hooks: { workspaceBinding: workspaceBindingStore },
-        bindWorkspace,
-        draft: workspacePickerDraft,
-      }),
-    }, ProjectWorkspacePicker)
-  }
+  // Keep the WangH picker registered at a lower shadowing priority in every
+  // document.  Its component is inert outside an embedded host, while the
+  // generic DSH picker remains available there.  This removes an activation
+  // order race where the generic picker could win before the host flag was
+  // installed and navigate to an empty session.
+  slots.register({
+    name: 'conversation.hero.workspace',
+    priority: -10,
+    locale: NS,
+    inject: () => ({
+      hooks: { workspaceBinding: workspaceBindingStore },
+      bindWorkspace,
+      draft: workspacePickerDraft,
+    }),
+  }, ProjectWorkspacePicker)
 
   // Installed Skills are the user-selectable layer above Chat/Work's native
   // tools. The Host applies each mode's defaults and owns validation,

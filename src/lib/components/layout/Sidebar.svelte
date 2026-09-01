@@ -542,8 +542,10 @@
 			new Event('wangh:new-chat', { cancelable: true })
 		);
 		selectedChatId = null;
-		selectedFolder.set(null);
-		if (!handledByResidentChat && window.location.pathname !== '/') void goto('/');
+		if (!handledByResidentChat) {
+			selectedFolder.set(null);
+			if (window.location.pathname !== '/') void goto('/');
+		}
 
 		setTimeout(() => {
 			if ($mobile) {
@@ -695,12 +697,12 @@
 				</div>
 
 				<div>
-					<Tooltip content={$i18n.t('Projects')} placement="right">
+					<Tooltip content={$i18n.t('Workspace')} placement="right">
 						<a
 							class="cursor-pointer flex rounded-xl hover:bg-gray-100 dark:hover:bg-gray-850 transition group"
 							href="/projects"
 							on:click={itemClickHandler}
-							aria-label={$i18n.t('Projects')}
+							aria-label={$i18n.t('Workspace')}
 							draggable="false"
 						>
 							<div class="self-center flex items-center justify-center size-9">
@@ -712,7 +714,7 @@
 
 				{#if $user?.role === 'admin' || $user?.permissions?.workspace?.models}
 					<div class="">
-						<Tooltip content={$i18n.t('Workspace')} placement="right">
+						<Tooltip content={$i18n.t('Models')} placement="right">
 							<a
 								class=" cursor-pointer flex rounded-xl hover:bg-gray-100 dark:hover:bg-gray-850 transition group"
 								href="/workspace"
@@ -723,7 +725,7 @@
 									goto('/workspace');
 									itemClickHandler();
 								}}
-								aria-label={$i18n.t('Workspace')}
+								aria-label={$i18n.t('Models')}
 								draggable="false"
 							>
 								<div class=" self-center flex items-center justify-center size-9">
@@ -920,11 +922,11 @@
 							href="/projects"
 							on:click={itemClickHandler}
 							draggable="false"
-							aria-label={$i18n.t('Projects')}
+							aria-label={$i18n.t('Workspace')}
 						>
 							<div class="self-center"><FolderOpen className="size-4.5" /></div>
 							<div class="flex self-center translate-y-[0.5px]">
-								<div class="self-center text-sm font-primary">{$i18n.t('Projects')}</div>
+								<div class="self-center text-sm font-primary">{$i18n.t('Workspace')}</div>
 							</div>
 						</a>
 					</div>
@@ -937,7 +939,7 @@
 								href="/workspace"
 								on:click={itemClickHandler}
 								draggable="false"
-								aria-label={$i18n.t('Workspace')}
+								aria-label={$i18n.t('Models')}
 							>
 								<div class="self-center">
 									<svg
@@ -957,7 +959,7 @@
 								</div>
 
 								<div class="flex self-center translate-y-[0.5px]">
-									<div class=" self-center text-sm font-primary">{$i18n.t('Workspace')}</div>
+									<div class=" self-center text-sm font-primary">{$i18n.t('Models')}</div>
 								</div>
 							</a>
 						</div>

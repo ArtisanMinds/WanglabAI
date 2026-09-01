@@ -43,8 +43,10 @@
         fallbackMaxBytes: 40
         maxTitleBytes: 80
 
+    # OpenWebUI owns WangH chat titles; standalone DSH keeps its native task.
     - id: session-title-llm
       name: '@deepseek-ai/dsh-session-title-first-prompt-llm'
+      disabled: !!js process.env.WANGLAB_ROLE === 'dsh-worker'
       config:
         targetWords: 5
         targetCjkCharacters: 10

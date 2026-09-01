@@ -77,6 +77,8 @@
 		resolveBlankChatSurface,
 		resolveNewChatAgentPreset,
 		resolveNewChatModelSelection,
+		shouldReuseBlankDshDraft,
+		wanghFolderIdFromFolder,
 		wanghProjectIdFromFolder,
 		type DshAgentPreset
 	} from '$lib/utils/wangh';
@@ -206,6 +208,9 @@
 	// A browser-only DSH draft keeps the native surface usable without creating
 	// an OpenWebUI chat row until the first prompt is accepted.
 	let dshDraftId = '';
+	let residentDshChatId = '';
+	let workspaceBindController: AbortController | null = null;
+	let workspaceBindKey = '';
 	$: conversationSurface =
 		dshBound || Boolean(dshDraftId)
 			? 'dsh'
@@ -216,7 +221,9 @@
 	// conversation authority even if stale OpenWebUI model state changes. The
 	// DSH composer owns model and reasoning selection for that session.
 	$: dshActive = dshBound || conversationSurface === 'dsh';
-	$: centralConversation = dshActive && Boolean($chatId || dshDraftId);
+	$: if (!dshActive) residentDshChatId = '';
+	$: if (dshActive && ($chatId || dshDraftId)) residentDshChatId = $chatId || dshDraftId;
+	$: centralConversation = dshActive && Boolean(residentDshChatId);
 	$: if (!$selectedFolder) folderLanding = false;
 	$: if (folderLanding) void loadFolderComponents();
 	$: if (!dshActive && conversationSurface === 'drawing') void loadDrawingComponents();
@@ -380,18 +387,57 @@
 		);
 	};
 
-	const handleDshPromptAccepted = () => {
+	const handleDshPromptAccepted = (): boolean => {
 		const adopted = adoptMaterializedDshChat();
 		if (adopted?.newlyMaterialized) refreshDshSidebar(adopted.targetChatId);
+		return adopted?.newlyMaterialized === true;
 	};
 
-	const handleDshWorkspaceBound = (binding: { folderId?: string | null }) => {
-		refreshDshSidebar($chatId || dshDraftId || undefined, binding.folderId);
+	const handleDshWorkspaceBound = () => {
+		// A browser draft has no sidebar row. The first accepted prompt performs
+		// the only refresh needed after OpenWebUI materializes it.
+		if ($chatId) refreshDshSidebar($chatId);
 	};
 
 	const handleDshModelSelected = (modelId: string) => {
 		if (selectedModels.length === 1 && selectedModels[0] === modelId) return;
 		selectedModels = [modelId];
+	};
+	const bindFolderToDshWorkspace = async (folder: any = $selectedFolder) => {
+		const projectId = wanghProjectIdFromFolder(folder);
+		if (projectId === null) return;
+		let targetChatId = residentDshChatId || $chatId || dshDraftId;
+		if (!targetChatId && !chatDestroyed) {
+			await initNewChat();
+			targetChatId = residentDshChatId || $chatId || dshDraftId;
+		}
+		if (!targetChatId) return;
+		const folderId = wanghFolderIdFromFolder(folder);
+		const key = `${targetChatId}:${projectId ?? ''}:${folderId ?? ''}`;
+		if (key === workspaceBindKey) return;
+		workspaceBindKey = key;
+		workspaceBindController?.abort();
+		const controller = new AbortController();
+		workspaceBindController = controller;
+		try {
+			const response = await fetch(
+				`${WEBUI_API_BASE_URL}/wanglab/dsh/chats/${encodeURIComponent(targetChatId)}/_wangh/workspace`,
+				{
+					method: 'PUT',
+					credentials: 'same-origin',
+					headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+					body: JSON.stringify({ projectId, folderId }),
+					signal: controller.signal
+				}
+			);
+			if (!response.ok || controller.signal.aborted) return;
+			const binding = await response.json();
+			window.dispatchEvent(new CustomEvent('wangh:workspace-bound', { detail: binding }));
+		} catch (error) {
+			if (!controller.signal.aborted) console.error('Failed to bind DSH workspace:', error);
+		} finally {
+			if (workspaceBindController === controller) workspaceBindController = null;
+		}
 	};
 	const resetForFolderLanding = () => {
 		chatLoadGeneration += 1;
@@ -409,14 +455,31 @@
 		folderLanding = true;
 	};
 	const handleFolderSelected = (event: Event) => {
-		const folderId = (event as CustomEvent<{ folderId?: unknown }>).detail?.folderId;
-		if (typeof folderId === 'string' && folderId !== '') resetForFolderLanding();
+		const detail = (event as CustomEvent<{ folderId?: unknown; folder?: unknown }>).detail;
+		if (typeof detail?.folderId !== 'string' || detail.folderId === '') return;
+		const folder = detail.folder ?? $selectedFolder;
+		const dshSurface =
+			dshActive || conversationSurface === 'dsh' || resolveBlankChatSurface(selectedModels, $models) === 'dsh';
+		if (dshSurface && wanghProjectIdFromFolder(folder) !== null) {
+			folderLanding = false;
+			void bindFolderToDshWorkspace(folder);
+			return;
+		}
+		resetForFolderLanding();
+	};
+	const retainBlankDshDraft = () => {
+		if (!shouldReuseBlankDshDraft(dshActive, $chatId, dshDraftId, history)) return false;
+		if (`${window.location.pathname}${window.location.search}${window.location.hash}` !== '/') {
+			window.history.replaceState(window.history.state, '', '/');
+		}
+		return true;
 	};
 	const handleHostNewChat = (event: Event) => {
 		// Let navigation controls keep this Chat instance and its native DSH
 		// document alive. initNewChat replaces /c/... with / after the frame has
 		// been rebound, so a SvelteKit route transition is unnecessary.
 		event.preventDefault();
+		if (retainBlankDshDraft()) return;
 		folderLanding = false;
 		if ($selectedFolder) selectedFolder.set(null);
 		void initNewChat();
@@ -929,6 +992,7 @@
 	//////////////////////////
 
 	const initNewChat = async () => {
+		if (retainBlankDshDraft()) return;
 		if (folderLanding && $selectedFolder && !chatIdProp && !$chatId) {
 			loading = false;
 			return;
@@ -1186,6 +1250,8 @@
 
 	onDestroy(() => {
 		chatDestroyed = true;
+		workspaceBindController?.abort();
+		workspaceBindController = null;
 		chatLoadGeneration += 1;
 		invalidatePendingChatOperations();
 		if (inputResizeRAF) {
@@ -2416,7 +2482,33 @@
 						id="chat-pane"
 						class="flex flex-col flex-auto z-10 w-full @container overflow-hidden"
 					>
-						{#if folderLanding && $selectedFolder}
+						{#if dshActive && !folderLanding}
+							<div class="relative flex min-h-0 w-full flex-auto flex-col" class:pt-12={dshActive}>
+								{#if centralConversation}
+									<DshSurface
+										chatId={residentDshChatId}
+										modelId={selectedModels[0] ?? ''}
+										chatTitle={$chatTitle}
+										projectId={wanghProjectIdFromFolder($selectedFolder)}
+										folderId={wanghFolderIdFromFolder($selectedFolder)}
+										locale={$i18n.language}
+										onPromptAccepted={handleDshPromptAccepted}
+										onModelSelected={handleDshModelSelected}
+										onWorkspaceBound={handleDshWorkspaceBound}
+									/>
+								{:else}
+									<div
+										class="flex h-full items-center justify-center px-6 text-center text-sm text-gray-400"
+										role="status"
+									>
+										<span class="dsh-bootstrap-status">
+											<span class="dsh-bootstrap-dot" aria-hidden="true"></span>
+											{$i18n.t('Loading conversation')}
+										</span>
+									</div>
+								{/if}
+							</div>
+						{:else if folderLanding && $selectedFolder}
 							<div class="h-full overflow-y-auto px-4 py-10 md:px-8">
 								<div class="mx-auto w-full max-w-3xl">
 									{#if folderComponents}
@@ -2440,30 +2532,6 @@
 										</div>
 									{/if}
 								</div>
-							</div>
-						{:else if dshActive}
-							<div class="relative flex min-h-0 w-full flex-auto flex-col" class:pt-12={dshActive}>
-								{#if centralConversation}
-									<DshSurface
-										chatId={$chatId || dshDraftId}
-										modelId={selectedModels[0] ?? ''}
-										projectId={wanghProjectIdFromFolder($selectedFolder)}
-										locale={$i18n.language}
-										onPromptAccepted={handleDshPromptAccepted}
-										onModelSelected={handleDshModelSelected}
-										onWorkspaceBound={handleDshWorkspaceBound}
-									/>
-								{:else}
-									<div
-										class="flex h-full items-center justify-center px-6 text-center text-sm text-gray-400"
-										role="status"
-									>
-										<span class="dsh-bootstrap-status">
-											<span class="dsh-bootstrap-dot" aria-hidden="true"></span>
-											{$i18n.t('Loading conversation')}
-										</span>
-									</div>
-								{/if}
 							</div>
 						{:else if conversationSurface === 'drawing' && drawingComponents === null}
 							{#if drawingComponentsError}
@@ -2529,7 +2597,6 @@
 									</div>
 								</div>
 							</div>
-
 							<div class=" pb-2 z-10">
 								<svelte:component
 									this={drawingComponents.MessageInput}

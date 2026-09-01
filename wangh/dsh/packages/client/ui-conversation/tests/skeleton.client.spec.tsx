@@ -54,6 +54,8 @@ afterEach(() => {
   delete (window as Window & { __DSH_MODEL_ICON_BY_ID__?: unknown }).__DSH_MODEL_ICON_BY_ID__
   delete (window as Window & { __DSH_MODEL_IDENTITY__?: unknown }).__DSH_MODEL_IDENTITY__
   delete (window as Window & { __DSH_MODEL_DESCRIPTION__?: unknown }).__DSH_MODEL_DESCRIPTION__
+  delete (window as Window & { __WANGH_WORKSPACE__?: unknown }).__WANGH_WORKSPACE__
+  delete (window as Window & { __WANGH_CHAT_TITLE__?: unknown }).__WANGH_CHAT_TITLE__
   vi.unstubAllGlobals()
 })
 beforeEach(() => {
@@ -104,6 +106,8 @@ function mount(
     omitSummaryRow?: boolean
     /** Classify the selected child as a subagent instead of an ordinary fork. */
     summaryOrigin?: 'subagent'
+    /** Durable title projected by the host; absent exercises display fallbacks. */
+    summaryTitle?: string
     /** A composer block another plugin raised for this session. */
     composerBlock?: { reason: string }
     /** Mutable view ledger used by registration-order regressions. */
@@ -113,9 +117,10 @@ function mount(
   const root = sid('root')
   const rootRow = { id: root, displayTitle: 'Root', running: false, blank: false, updatedAt: 1 }
   const childRow = {
-    id: SID, displayTitle: 'Child', parentId: root, cwd: '/projects/one',
+    id: SID, displayTitle: options.summaryTitle ?? 'Child', parentId: root, cwd: '/projects/one',
     running: false, blank: options.summaryBlank ?? false, updatedAt: 2,
     ...(options.summaryOrigin === undefined ? {} : { origin: options.summaryOrigin }),
+    ...(options.summaryTitle === undefined ? {} : { title: options.summaryTitle }),
   }
   const listed = options.omitSummaryRow !== true
   const sessions = createSnapshotStore<SessionListState>({
@@ -128,6 +133,11 @@ function mount(
   const session = createSnapshotStore<ConversationSnapshot>(snapshot)
   const useSession = bindSnapshotSelector(session)
   const chat = createChatStore().create()
+  const embeddedChatTitle = createSnapshotStore<string | undefined>(
+    typeof (window as Window & { __WANGH_CHAT_TITLE__?: unknown }).__WANGH_CHAT_TITLE__ === 'string'
+      ? (window as Window & { __WANGH_CHAT_TITLE__?: string }).__WANGH_CHAT_TITLE__
+      : undefined,
+  )
   chat.actions.setDraft('ordinary draft')
   const { wiring, sink } = fakeWiring()
   const useInput = bindSnapshotSelector(wiring.state)
@@ -171,6 +181,7 @@ function mount(
           renderSlot={renderSlot as never}
           views={views}
           open={open}
+          useEmbeddedChatTitle={bindSnapshotSelector(embeddedChatTitle)}
           t={t}
           {...sessionOwner}
         />
@@ -265,7 +276,7 @@ function mount(
   }
   const view = render(<ConversationRoot {...props} />)
   return {
-    view, chat, sink, retargetWorkspace, session, slotCalls, seatOwners, open,
+    view, chat, embeddedChatTitle, sink, retargetWorkspace, session, slotCalls, seatOwners, open,
     pickerOwner: () => pickerOwner,
     rerender: () => { view.rerender(<ConversationRoot {...props} />) },
   }
@@ -496,6 +507,69 @@ describe('ConversationRoot resident composer', () => {
     expect(b.view.container.querySelector('[data-phase]')?.getAttribute('data-phase')).toBe('hero')
     expect(b.view.getByRole('button', { name: '切换工作区' })).toBeTruthy()
     expect((b.view.getByRole('textbox') as HTMLTextAreaElement).disabled).toBe(false)
+  })
+
+  it('keeps an embedded host draft on the Hero while its DSH session is already active', () => {
+    Object.defineProperty(window, '__DSH_EMBEDDED__', { configurable: true, value: true })
+    Object.defineProperty(window, '__DSH_SESSION_ID__', {
+      configurable: true,
+      writable: true,
+      value: SID,
+    })
+    Object.defineProperty(window, '__WANGH_WORKSPACE__', {
+      configurable: true,
+      writable: true,
+      value: { sessionId: SID, label: 'Workspace A', chatPath: '/' },
+    })
+    const b = mount(conversationSnapshot({ composerPhase: 'active', blank: false }))
+
+    expect(b.view.container.querySelector('[data-phase]')?.getAttribute('data-phase')).toBe('hero')
+    expect(b.view.getByText('在这里创造未来')).toBeTruthy()
+    expect(b.view.queryByTestId('view-chat')).toBeNull()
+    expect(b.view.queryByRole('button', { name: '未命名对话' })).toBeNull()
+    expect(window.location.pathname).toBe('/')
+
+    act(() => {
+      window.dispatchEvent(new CustomEvent('wangh:workspace-bound', {
+        detail: { sessionId: SID, label: 'Workspace B', chatPath: '/' },
+      }))
+    })
+
+    expect(b.view.container.querySelector('[data-phase]')?.getAttribute('data-phase')).toBe('hero')
+    expect(b.view.getByText('Workspace B')).toBeTruthy()
+    expect(b.view.queryByTestId('view-chat')).toBeNull()
+    expect(window.location.pathname).toBe('/')
+  })
+
+  it('embedded header never exposes a workspace basename or route id while title generation is pending', () => {
+    Object.defineProperty(window, '__DSH_EMBEDDED__', { configurable: true, value: true })
+    const b = mount(conversationSnapshot())
+
+    expect((b.view.getByRole('button', { name: '未命名对话' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(b.view.queryByRole('button', { name: 'Child' })).toBeNull()
+    expect(b.view.queryByText('one')).toBeNull()
+    expect(b.view.queryByText(SID)).toBeNull()
+  })
+
+  it('embedded header uses the OpenWebUI title and ignores the DSH fallback title', () => {
+    Object.defineProperty(window, '__DSH_EMBEDDED__', { configurable: true, value: true })
+    Object.defineProperty(window, '__WANGH_CHAT_TITLE__', {
+      configurable: true,
+      writable: true,
+      value: '生成的对话标题',
+    })
+    const b = mount(conversationSnapshot(), undefined, undefined, {
+      summaryTitle: '用户首句原文',
+    })
+
+    expect(b.embeddedChatTitle.getSnapshot()).toBe('生成的对话标题')
+
+    expect((b.view.getByRole('button', { name: '生成的对话标题' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(b.view.queryByRole('button', { name: '未命名对话' })).toBeNull()
+    expect(b.view.queryByText('用户首句原文')).toBeNull()
+
+    act(() => { b.embeddedChatTitle.set('更新后的标题') })
+    expect(b.view.getByRole('button', { name: '更新后的标题' })).toBeTruthy()
   })
 
   it('settling phase: a summary that does not prove the session blank hides the composer while it opens', () => {

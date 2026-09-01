@@ -36,7 +36,13 @@ function resolveActiveView(
     ?? tabs.find(view => view.id === DEFAULT_VIEW_ID)
 }
 
-function deriveAncestry(list: SessionListState, id: SessionId): readonly Breadcrumb[] {
+function deriveAncestry(
+  list: SessionListState,
+  id: SessionId,
+  embedded: boolean,
+  hostTitle: string | undefined,
+  untitled: string,
+): readonly Breadcrumb[] {
   const chain: Breadcrumb[] = []
   const seen = new Set<SessionId>()
   let cursor: SessionId | undefined = id
@@ -45,7 +51,12 @@ function deriveAncestry(list: SessionListState, id: SessionId): readonly Breadcr
     seen.add(cursor)
     const summary: SessionSummary | undefined = list.byId[cursor]
     if (summary === undefined) break
-    chain.unshift({ id: summary.id, displayTitle: summary.displayTitle })
+    chain.unshift({
+      id: summary.id,
+      displayTitle: embedded && summary.origin !== 'subagent'
+        ? hostTitle ?? untitled
+        : summary.displayTitle,
+    })
     if (summary.origin !== 'subagent') break
     cursor = summary.parentId
   }
@@ -67,17 +78,23 @@ function equalBreadcrumbs(left: readonly Breadcrumb[], right: readonly Breadcrum
  */
 export function ConversationSessionHeader({
   sessionId, useSession, useSessions, useStore, actions,
-  renderSlot, views, open, initialView, onViewChange, t,
+  renderSlot, views, open, useEmbeddedChatTitle, hostDraft = false,
+  initialView, onViewChange, t,
 }: ConversationSessionHeaderProps) {
   useSyncExternalStore(views.subscribe, views.version)
   const tabs = views.list()
   const selectedId = useStore(s => s.view)
   const active = resolveActiveView(tabs, selectedId, initialView)
-  const ancestry = useSessions(s => deriveAncestry(s, sessionId), equalBreadcrumbs)
+  const embedded = dshEmbedded()
+  const hostTitle = useEmbeddedChatTitle(title => title)
+  const ancestry = useSessions(
+    s => deriveAncestry(s, sessionId, embedded, hostTitle, t('session.untitled')),
+    equalBreadcrumbs,
+  )
   const composerPhase = useSession(s => s.composerPhase)
   const blank = useSession(s => s.blank)
-  const hideChrome = blank && composerPhase === 'blank' && active?.id === DEFAULT_VIEW_ID
-  const embedded = dshEmbedded()
+  const hideChrome = active?.id === DEFAULT_VIEW_ID
+    && (hostDraft || (blank && composerPhase === 'blank'))
 
   return (
     <header
@@ -155,7 +172,7 @@ export function ConversationSessionHeader({
 export function ConversationSession({
   sessionId, useSession, useInput, inputActions, useStore, actions,
   renderSlot, views, bindDraftMirror, releaseSessionImages,
-  initialView, onViewChange,
+  hostDraft = false, initialView, onViewChange,
 }: ConversationSessionProps) {
   useSyncExternalStore(views.subscribe, views.version)
   const tabs = views.list()
@@ -190,7 +207,8 @@ export function ConversationSession({
     if (active !== undefined) onViewChange?.(active.id)
   }, [active?.id, onViewChange])
 
-  if (blank && composerPhase === 'blank' && active?.id === DEFAULT_VIEW_ID) return null
+  if (active?.id === DEFAULT_VIEW_ID
+    && (hostDraft || (blank && composerPhase === 'blank'))) return null
   return (
     <div className={css.viewArea}>
       {active !== undefined && renderSlot('conversation.view', {
