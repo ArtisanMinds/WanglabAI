@@ -77,6 +77,21 @@ describe('ui-workspace apply', () => {
     // expect(after.slots.entries('conversation.empty.workspace')[0]!.component).toBe(WorkspacePicker)
   })
 
+  it('leaves the embedded hero to WangH project picker', async () => {
+    const host = globalThis as typeof globalThis & { __DSH_EMBEDDED__?: unknown }
+    const previous = host.__DSH_EMBEDDED__
+    host.__DSH_EMBEDDED__ = true
+    try {
+      const embedded = await bench()
+      declare(embedded.slots, 'conversation.hero.workspace')
+      await embedded.ctx.plugin({ inject: [...inject], apply }).await()
+      expect(embedded.slots.entries('conversation.hero.workspace')).toHaveLength(0)
+    } finally {
+      if (previous === undefined) delete host.__DSH_EMBEDDED__
+      else host.__DSH_EMBEDDED__ = previous
+    }
+  })
+
   it('routes browser actions and picker creation to the services', async () => {
     const b = await bench()
     declare(b.slots, 'sidebar.workspaces', 'conversation.hero.workspace')

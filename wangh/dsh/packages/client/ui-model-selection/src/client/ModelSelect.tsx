@@ -77,10 +77,9 @@ function displayGroupLabel(value: unknown, fallback: string): { key: string; lab
   return { key: resolved.toLocaleLowerCase(), label: resolved }
 }
 
-function CatalogIcon({ src, className, eager = false }: {
+function CatalogIcon({ src, className }: {
   src?: string | undefined
   className: string | undefined
-  eager?: boolean
 }) {
   const [failed, setFailed] = useState(false)
   useEffect(() => { setFailed(false) }, [src])
@@ -91,8 +90,8 @@ function CatalogIcon({ src, className, eager = false }: {
         <img
           src={src}
           alt=""
-          loading={eager ? 'eager' : 'lazy'}
-          fetchPriority={eager ? 'high' : 'auto'}
+          loading="lazy"
+          fetchPriority="auto"
           decoding="async"
           referrerPolicy="no-referrer"
           onError={() => { setFailed(true) }}
@@ -341,13 +340,6 @@ export function ModelSelect(
           }
         }}
       >
-        {currentChoice !== undefined && (
-          <CatalogIcon
-            src={currentChoice.model.iconUrl ?? currentChoice.group.iconUrl}
-            className={css.triggerIcon}
-            eager
-          />
-        )}
         <span className={css.triggerLabel}>{modelLabel}</span>
         {effortLabel !== undefined && <span className={css.triggerEffort}>{effortLabel}</span>}
         <IconChevronDownOutline14 className={clsx(css.chevron, open && css.chevronOpen)} />

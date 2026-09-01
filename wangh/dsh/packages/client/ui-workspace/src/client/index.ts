@@ -10,7 +10,7 @@
  */
 import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
 import type { HostObservable } from '@deepseek-ai/dsh-client-ui-slots'
-import type { ClientContext } from '@deepseek-ai/dsh-client-runtime/client'
+import { dshEmbedded, type ClientContext } from '@deepseek-ai/dsh-client-runtime/client'
 // Type-only: pulls the locale plugin's Context merge (ctx.locale).
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type { WorkspaceBrowserInjected, WorkspacePickerInjected } from './contract/slots.ts'
@@ -120,13 +120,19 @@ export function apply(ctx: ClientContext): void {
     },
     WorkspaceBrowser,
   ))
-  ctx.slots.inject('conversation.hero.workspace', () => ctx.slots.register(
-    {
-      name: 'conversation.hero.workspace',
-      children: { 'conversation.hero.workspace.directoryFlow': { kind: 'single', scope: 'root' } },
-      inject: pickerInjected,
-      locale: NS,
-    },
-    WorkspacePicker,
-  ))
+  // WangH supplies its own project picker in the embedded hero.  Do not
+  // register the generic DSH picker there: both entries target the same root
+  // slot, and a late-loaded generic entry can otherwise win the interaction
+  // and open a native DSH session when the user only meant to choose a folder.
+  if (!dshEmbedded()) {
+    ctx.slots.inject('conversation.hero.workspace', () => ctx.slots.register(
+      {
+        name: 'conversation.hero.workspace',
+        children: { 'conversation.hero.workspace.directoryFlow': { kind: 'single', scope: 'root' } },
+        inject: pickerInjected,
+        locale: NS,
+      },
+      WorkspacePicker,
+    ))
+  }
 }

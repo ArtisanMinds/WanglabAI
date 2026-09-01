@@ -378,7 +378,7 @@ describe('ModelSelect reasoning effort', () => {
     expect(screen.getByText(/刷新模型列表/)).toBeTruthy()
   })
 
-  it('uses group icons for headings and eagerly loads only the selected trigger icon', () => {
+  it('uses group and model icons in the model menu without a trigger avatar', () => {
     const groupIcon = 'data:image/png;base64,Z3JvdXA='
     const modelIcon = 'data:image/png;base64,bW9kZWw='
     const directory = createSnapshotStore<ModelDirectoryState>(state({
@@ -400,9 +400,7 @@ describe('ModelSelect reasoning effort', () => {
     />)
 
     const trigger = screen.getByRole('button', { name: '选择模型，当前 Grok 4.2' })
-    const triggerImage = trigger.querySelector('img')
-    expect(triggerImage?.getAttribute('src')).toBe(modelIcon)
-    expect(triggerImage?.getAttribute('loading')).toBe('eager')
+    expect(trigger.querySelector('img')).toBeNull()
 
     fireEvent.click(trigger)
     fireEvent.click(screen.getByRole('menuitem', { name: /模型/ }))
@@ -434,9 +432,7 @@ describe('ModelSelect reasoning effort', () => {
       t={t}
     />)
 
-    const triggerIcon = screen.getByRole('button', { name: '选择模型，当前 Grok 4.2' })
-      .querySelector('img')?.parentElement
-    expect(triggerIcon?.textContent).toBe('')
+    expect(screen.getByRole('button', { name: '选择模型，当前 Grok 4.2' }).querySelector('img')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: '选择模型，当前 Grok 4.2' }))
     fireEvent.click(screen.getByRole('menuitem', { name: /模型/ }))
     const modelIcon = screen.getByRole('menuitemradio', { name: 'Grok 4.2' })
