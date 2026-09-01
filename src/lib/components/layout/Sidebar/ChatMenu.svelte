@@ -71,7 +71,7 @@
 		if (generation !== chatLoadGeneration) return;
 			chat = loaded;
 			const payload = loaded?.chat;
-			dshNative = isDshBoundChat('unresolved', payload);
+			dshNative = isDshBoundChat(payload);
 			chatOwnershipKnown = true;
 	};
 

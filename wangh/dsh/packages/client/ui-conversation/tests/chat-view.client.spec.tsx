@@ -98,6 +98,21 @@ const assistant = (seq: number, text: string, turn = 1): AssistantMessageNode =>
   kind: 'assistant', seq, time: seq * 1_000, turn, step: 1, blocks: [{ kind: 'text', text }],
   provenance: { provider: 'fixture-provider', model: 'fixture-model' },
 })
+const reasoningAssistant = (seq: number, text: string, turn = 1): AssistantMessageNode => ({
+  kind: 'assistant', seq, time: seq * 1_000, turn, step: 1,
+  blocks: [{ kind: 'reasoning', text }],
+  provenance: { provider: 'fixture-provider', model: 'fixture-model' },
+})
+const reasoningThenAssistant = (
+  seq: number,
+  reasoning: string,
+  text: string,
+  turn = 1,
+): AssistantMessageNode => ({
+  kind: 'assistant', seq, time: seq * 1_000, turn, step: 1,
+  blocks: [{ kind: 'reasoning', text: reasoning }, { kind: 'text', text }],
+  provenance: { provider: 'fixture-provider', model: 'fixture-model' },
+})
 const retry = (seq: number): ModelRetryNode => ({
   kind: 'model-retry', retryId: 'chat-view-retry' as ModelRetryNode['retryId'],
   seq, time: seq * 1_000, turn: 1, step: 0,
@@ -453,6 +468,36 @@ describe('ChatView', () => {
         'fixture:user:1', 'fixture:assistant:2',
         'fixture:tool:a', 'call:a', 'fixture:tool:b', 'call:b',
       ])
+  })
+
+  it('does not put the model avatar on a reasoning-only Think row', () => {
+    const h = makeHarness({ nodes: [user(1, 'think'), reasoningAssistant(2, 'checking')] })
+    const view = render(<h.ChatView {...h.props} />)
+    const row = view.container.querySelector('[data-assistant-model="fixture-model"]')
+    expect(row?.querySelector('[data-wangh-mark]')).toBeNull()
+    expect(row?.getAttribute('data-assistant-chrome')).toBe('none')
+  })
+
+  it('puts the model avatar beside the reply after a Think row', () => {
+    const h = makeHarness({
+      nodes: [user(1, 'think'), reasoningThenAssistant(2, 'checking', 'settled answer')],
+    })
+    const view = render(<h.ChatView {...h.props} />)
+    const row = view.container.querySelector('[data-assistant-model="fixture-model"]')
+    const reply = row?.querySelector('[data-assistant-model-content]')
+    expect(reply?.querySelector('[data-wangh-mark]')).not.toBeNull()
+    expect(reply?.textContent).toContain('settled answer')
+    expect(reply?.textContent).not.toContain('checking')
+  })
+
+  it('does not treat an empty text block as a model reply', () => {
+    const h = makeHarness({
+      nodes: [user(1, 'think'), reasoningThenAssistant(2, 'checking', '')],
+    })
+    const view = render(<h.ChatView {...h.props} />)
+    const row = view.container.querySelector('[data-assistant-model="fixture-model"]')
+    expect(row?.querySelector('[data-wangh-mark]')).toBeNull()
+    expect(row?.getAttribute('data-assistant-chrome')).toBe('none')
   })
 
   it('renders Host-pending steering at the flow tail and hands off to the durable node', () => {

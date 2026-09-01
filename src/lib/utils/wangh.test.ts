@@ -57,15 +57,15 @@ describe('hasHarnessConversationStarted', () => {
 
 describe('isDshBoundChat', () => {
 	it('does not treat a drawing mode preset alone as a DSH binding', () => {
-		expect(isDshBoundChat('drawing', { agentPreset: 'creator' })).toBe(false);
-		expect(isDshBoundChat('unresolved', { agentPreset: 'minimal' })).toBe(false);
+		expect(isDshBoundChat({ agentPreset: 'creator' })).toBe(false);
+		expect(isDshBoundChat({ agentPreset: 'minimal' })).toBe(false);
 	});
 
 	it('keeps explicit and durable DSH bindings authoritative', () => {
-		expect(isDshBoundChat('dsh', { agentPreset: 'minimal' })).toBe(true);
-		expect(isDshBoundChat('unresolved', { wangh_surface: 'dsh' })).toBe(true);
-		expect(isDshBoundChat('unresolved', { harness_session_id: 'session-1' })).toBe(true);
-		expect(isDshBoundChat('drawing', { wangh_surface: 'dsh' })).toBe(true);
+		expect(isDshBoundChat({ wangh_surface: 'dsh' })).toBe(true);
+		expect(isDshBoundChat({ wanghSurface: 'dsh' })).toBe(true);
+		expect(isDshBoundChat({ harness_session_id: 'session-1' })).toBe(true);
+		expect(isDshBoundChat({ dsh_session_id: 'session-1' })).toBe(true);
 	});
 });
 

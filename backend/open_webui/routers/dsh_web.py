@@ -69,6 +69,7 @@ from open_webui.utils.agent_workspace import (
     workspace_key,
 )
 from open_webui.utils.auth import get_verified_user, get_verified_user_by_token
+from open_webui.utils.chat_ownership import has_explicit_dsh_binding
 from open_webui.utils.credit.utils import ensure_nonnegative_credit
 from open_webui.utils.dsh_presets import (
     DSH_PUBLIC_AGENT_PRESETS,
@@ -1042,6 +1043,11 @@ def _resolve_chat_context(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="WanglabAI chat not found",
+        )
+    if not draft and not has_explicit_dsh_binding(_chat_value(chat, "chat", {})):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="OpenWebUI chat is not managed by DSH",
         )
     session = (
         Agents.get_draft_session_by_route_id(chat_id, str(user.id))
@@ -2488,7 +2494,7 @@ def _rewrite_agent_preset_roster(body: bytes, user) -> Optional[bytes]:
                 "name": name,
                 "description": str(
                     mode.get("description")
-                    or f"基于 {'Chat' if base == 'minimal' else 'Work'} 的自定义模式；可在首条消息前通过 Skill 调整能力。"
+                    or f"基于 {'Chat' if base == 'minimal' else 'Work'} 的自定义模式；可在首条消息前通过拓展调整能力。"
                 ),
             }
         )
@@ -2642,7 +2648,7 @@ def _local_agent_mode_rpc(user, envelope: dict) -> Optional[Response]:
         return _agent_mode_error(
             rpc_id,
             payload.get("agentPreset"),
-            "Custom modes are configured with Skill before the first message",
+            "Custom modes are configured with Extensions before the first message",
         )
 
     if method == "settings.update" and payload.get("ns") == "agent-presets":
@@ -3330,8 +3336,8 @@ def _validate_scoped_rpc_envelope(
             envelope.get("rpcId"),
             code="agent-preset-read-only",
             message=(
-                "WangH exposes fixed Chat and Work modes; select extra Skills "
-                "and Tools for the conversation"
+                "WangH exposes fixed Chat and Work modes; select extra extensions "
+                "for the conversation"
             ),
             details={
                 "agentPreset": str(agent_preset or ""),

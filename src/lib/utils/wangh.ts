@@ -61,10 +61,10 @@ export const hasHarnessConversationStarted = (history: unknown): boolean => {
  *
  * `agentPreset` is deliberately not considered here: the drawing compatibility
  * surface stores the same field for the mode selector, but it has no DSH
- * session. The explicit surface/session marker is authoritative when model
- * discovery is temporarily incomplete.
+ * session. Native DSH chats persist an explicit surface/session marker, so the
+ * client never guesses ownership from the selected model or AgentSession rows.
  */
-export const isDshBoundChat = (surface: unknown, chatContent: unknown): boolean => {
+export const isDshBoundChat = (chatContent: unknown): boolean => {
 	const payload =
 		chatContent && typeof chatContent === 'object' && !Array.isArray(chatContent)
 			? (chatContent as Record<string, unknown>)
@@ -76,11 +76,7 @@ export const isDshBoundChat = (surface: unknown, chatContent: unknown): boolean 
 			payload.harness_session_id.trim().length > 0) ||
 		(typeof payload.dsh_session_id === 'string' && payload.dsh_session_id.trim().length > 0);
 
-	// An explicit DSH binding is authoritative. The outer OpenWebUI model field is
-	// only a sidebar/bootstrap projection and must not switch an existing native
-	// conversation back to the legacy drawing/message renderer.
-	if (explicitBinding) return true;
-	return surface === 'dsh';
+	return explicitBinding;
 };
 
 const modelIds = (value: unknown): string[] => {

@@ -227,6 +227,37 @@ def test_chat_context_uses_one_terminal_and_an_opaque_chat_workspace():
     )
 
 
+def test_chat_context_rejects_unmarked_openwebui_chat(monkeypatch):
+    chat = SimpleNamespace(
+        id="chat-a",
+        user_id="user-a",
+        project_id=None,
+        chat={
+            "models": ["flash-alias"],
+            "history": {
+                "messages": {"m": {"role": "user", "content": "keep"}},
+                "currentId": "m",
+            },
+        },
+    )
+    monkeypatch.setattr(dsh_web.Chats, "get_chat_by_id", lambda _chat_id: chat)
+    monkeypatch.setattr(
+        dsh_web.Agents,
+        "get_session_by_chat",
+        lambda *_args: pytest.fail("unmarked chats must not query DSH sessions"),
+    )
+    monkeypatch.setattr(
+        dsh_web.Agents,
+        "get_or_create_session",
+        lambda **_kwargs: pytest.fail("unmarked chats must not create DSH sessions"),
+    )
+
+    with pytest.raises(HTTPException) as error:
+        dsh_web._resolve_chat_context(_user(), "chat-a", SimpleNamespace())
+
+    assert error.value.status_code == 409
+
+
 def test_project_context_reuses_terminal_and_shares_project_workspace():
     context = _model_context()
     context.session.project_id = 42
@@ -1580,7 +1611,7 @@ def test_agent_preset_roster_exposes_built_in_and_current_users_custom_modes(
         "trust": "user",
         "isDefault": True,
         "name": "Research",
-        "description": "基于 Chat 的自定义模式；可在首条消息前通过 Skill 调整能力。",
+        "description": "基于 Chat 的自定义模式；可在首条消息前通过拓展调整能力。",
     }
     assert value["default"] == "research"
     assert value["authorable"] is True

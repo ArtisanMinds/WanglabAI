@@ -9,6 +9,7 @@
 	const { saveAs } = fileSaver;
 
 	import { goto } from '$app/navigation';
+	import { page } from '$app/stores';
 	import { toast } from 'svelte-sonner';
 
 	import { chatId, mobile, selectedFolder, showSidebar } from '$lib/stores';
@@ -74,6 +75,22 @@
 	let clickTimer = null;
 
 	let name = '';
+
+	const selectFolder = async () => {
+		const folder = await getFolderById(localStorage.token, folderId).catch((error) => {
+			toast.error(`${error}`);
+			return null;
+		});
+		if (!folder) return;
+
+		selectedFolder.set(folder);
+		if ($page.url.pathname !== '/') await goto('/');
+		window.dispatchEvent(
+			new CustomEvent('wangh:folder-selected', { detail: { folderId: folder.id } })
+		);
+
+		if ($mobile) showSidebar.set(!$showSidebar);
+	};
 
 	const sortFolderChats = (items) =>
 		[...items].sort(
@@ -629,23 +646,11 @@
 						clickTimer = null;
 					}
 
-					clickTimer = setTimeout(async () => {
-						const folder = await getFolderById(localStorage.token, folderId).catch((error) => {
-							toast.error(`${error}`);
-							return null;
+					clickTimer = setTimeout(() => {
+						void selectFolder().finally(() => {
+							clickTimer = null;
 						});
-
-						if (folder) {
-							await selectedFolder.set(folder);
-						}
-
-						await goto('/');
-
-						if ($mobile) {
-							showSidebar.set(!$showSidebar);
-						}
-						clickTimer = null;
-					}, 100); // 100ms delay (typical double-click threshold)
+					}, 100);
 				}}
 				on:keydown={async (e) => {
 					if (e.key === 'Enter' || e.key === ' ') {
@@ -655,20 +660,7 @@
 							clickTimer = null;
 						}
 
-						const folder = await getFolderById(localStorage.token, folderId).catch((error) => {
-							toast.error(`${error}`);
-							return null;
-						});
-
-						if (folder) {
-							await selectedFolder.set(folder);
-						}
-
-						await goto('/');
-
-						if ($mobile) {
-							showSidebar.set(!$showSidebar);
-						}
+						await selectFolder();
 					}
 				}}
 				on:pointerup={(e) => {

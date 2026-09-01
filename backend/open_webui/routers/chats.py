@@ -32,6 +32,7 @@ from pydantic import BaseModel
 
 from open_webui.utils.auth import get_admin_user, get_verified_user
 from open_webui.utils.access_control import has_permission
+from open_webui.utils.chat_ownership import has_explicit_dsh_binding
 
 log = logging.getLogger(__name__)
 Projects = ProjectsTable()
@@ -140,35 +141,12 @@ def _is_dsh_native_chat(
 ) -> bool:
     """Return whether DSH, rather than legacy chat JSON, owns this chat.
 
-    ``history`` is retained as a small sidebar compatibility projection for
-    native conversations.  Any operation that rebuilds or publishes that
-    projection must therefore fail closed when the explicit WangH marker or a
-    durable AgentSession is present.
+    AgentSession rows predate DSH and are not ownership markers. Native
+    conversations always carry an explicit WangH/session marker in chat JSON.
     """
 
     payload = getattr(chat, "chat", None)
-    if isinstance(payload, dict):
-        if str(payload.get("wangh_surface") or "").strip().lower() == "dsh":
-            return True
-        for key in ("harness_session_id", "dsh_session_id"):
-            value = payload.get(key)
-            if isinstance(value, str) and value.strip():
-                return True
-
-    chat_id = getattr(chat, "id", None)
-    owner_id = user_id or getattr(chat, "user_id", None)
-    if not chat_id or not owner_id or db is None:
-        return False
-    try:
-        from open_webui.models.agents import Agents
-
-        return Agents.get_session_by_chat(str(chat_id), str(owner_id), db=db) is not None
-    except Exception:
-        # Ownership checks are security boundaries. If the runtime table is
-        # temporarily unavailable, refuse the legacy operation instead of
-        # risking a transcript fork or export through the fallback path.
-        log.warning("Could not inspect DSH session binding for chat %s", chat_id, exc_info=True)
-        return True
+    return has_explicit_dsh_binding(payload)
 
 
 def _reject_legacy_dsh_operation(
@@ -250,6 +228,7 @@ def _chat_response_payload(
     if not _is_dsh_native_chat(chat, user_id=user_id, db=db) or not isinstance(payload, dict):
         return model
     projected = deepcopy(payload)
+    projected["wangh_surface"] = "dsh"
     projected["history"] = {"messages": {}, "currentId": None}
     projected["messages"] = []
     projected["params"] = {}

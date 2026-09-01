@@ -3,7 +3,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { ConnectionHandle } from '@deepseek-ai/dsh-api-remotes/client'
 import { resolveSlotLabel, type BoundActions } from '@deepseek-ai/dsh-client-ui-slots'
 import {
-  createSnapshotStore, resolveWorkspacePath, type ISessions, type SessionId,
+  createSnapshotStore, dshEmbedded, resolveWorkspacePath, type ISessions, type SessionId,
 } from '@deepseek-ai/dsh-client-runtime/client'
 // Type-only: the ctx.settingsScope Context merge. Cross-plugin collaboration
 // goes through the service, never a value import (client bundle purity gate).
@@ -497,7 +497,11 @@ export function apply(ctx: Context): void {
             }
           }
         }
-        sessions.open(nextId)
+        // The embedded host already rebinds the active DSH target. Opening the
+        // returned id here navigates the iframe a second time and turns a
+        // workspace pick into a conversation navigation. Standalone DSH still
+        // needs the normal session selection.
+        if (!dshEmbedded()) sessions.open(nextId)
       },
     }),
   }, ConversationRoot)

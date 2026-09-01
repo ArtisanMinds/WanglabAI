@@ -22,15 +22,14 @@ def test_explicit_wangh_surface_marks_chat_as_dsh_native():
     assert chats._is_dsh_native_chat(chat, user_id="user-a", db=object()) is True
 
 
-def test_durable_agent_session_marks_unmarked_chat_as_dsh_native():
+def test_agent_session_does_not_claim_an_unmarked_chat():
     chat = _chat(payload={"history": {"messages": {}}})
-    db = object()
     with patch(
         "open_webui.models.agents.Agents.get_session_by_chat",
         return_value=SimpleNamespace(id="session-a"),
     ) as lookup:
-        assert chats._is_dsh_native_chat(chat, user_id="user-a", db=db) is True
-        lookup.assert_called_once_with("chat-a", "user-a", db=db)
+        assert chats._is_dsh_native_chat(chat, user_id="user-a", db=object()) is False
+        lookup.assert_not_called()
 
 
 def test_legacy_operation_guard_returns_conflict_for_dsh_chat():
@@ -62,20 +61,19 @@ def test_legacy_operation_guard_allows_ordinary_chat():
         )
 
 
-def test_session_lookup_failure_fails_closed_for_legacy_operation():
+def test_agent_session_lookup_is_not_needed_for_legacy_operation():
     chat = _chat(payload={"history": {"messages": {}}})
     with patch(
         "open_webui.models.agents.Agents.get_session_by_chat",
         side_effect=RuntimeError("agent table unavailable"),
-    ):
-        with pytest.raises(HTTPException) as error:
-            chats._reject_legacy_dsh_operation(
-                chat,
-                operation="sharing",
-                user_id="user-a",
-                db=object(),
-            )
-    assert error.value.status_code == 409
+    ) as lookup:
+        chats._reject_legacy_dsh_operation(
+            chat,
+            operation="sharing",
+            user_id="user-a",
+            db=object(),
+        )
+        lookup.assert_not_called()
 
 
 def test_update_chat_rejects_legacy_projection_for_dsh_chat():
@@ -195,3 +193,18 @@ def test_chat_read_projection_keeps_ordinary_legacy_transcript():
     )
     projected = chats._chat_response_payload(chat, user_id="user-a", db=None)
     assert projected["chat"]["history"]["messages"]["m"]["content"] == "keep"
+
+
+def test_chat_read_projection_does_not_infer_dsh_from_agent_session():
+    chat = _chat(
+        payload={"history": {"messages": {"m": {"content": "keep"}}, "currentId": "m"}}
+    )
+    with patch(
+        "open_webui.models.agents.Agents.get_session_by_chat",
+        return_value=SimpleNamespace(id="session-a"),
+    ) as lookup:
+        projected = chats._chat_response_payload(chat, user_id="user-a", db=object())
+
+    assert projected["chat"]["history"]["messages"]["m"]["content"] == "keep"
+    assert "wangh_surface" not in projected["chat"]
+    lookup.assert_not_called()

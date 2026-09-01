@@ -85,12 +85,6 @@ const TOOL_GROUPS: readonly {
   },
 ]
 
-const VISIBLE_GROUPS: Record<SkillMode, ReadonlySet<ToolGroupId>> = {
-  chat: new Set(['web', 'code']),
-  work: new Set(['web', 'code', 'jobs', 'agents', 'workflow']),
-  custom: new Set(['web', 'code', 'jobs', 'agents', 'workflow']),
-}
-
 function skillMode(agentPreset: string | undefined): SkillMode | undefined {
   if (agentPreset === 'minimal') return 'chat'
   if (agentPreset === 'standard') return 'work'
@@ -102,10 +96,11 @@ function toolGroups(
   tools: readonly ToolEntry[],
   t: SkillControlProps['t'],
 ): readonly ToolGroup[] {
-  if (mode === undefined) return []
+  // Chat and Work own their core tool catalogs. Only custom modes expose tool
+  // composition here; built-in modes use Extensions for optional Skills.
+  if (mode !== 'custom') return []
   const grouped = new Set<string>()
   const groups = TOOL_GROUPS.flatMap((group): ToolGroup[] => {
-    if (!VISIBLE_GROUPS[mode].has(group.id)) return []
     const matches = tools.filter(tool => group.names.has(tool.name))
     if (matches.length === 0) return []
     for (const tool of matches) grouped.add(tool.name)
@@ -117,19 +112,6 @@ function toolGroups(
       tools: matches,
     }]
   })
-  if (mode === 'work') {
-    return [
-      ...groups,
-      ...tools.filter(tool => !grouped.has(tool.name) && tool.name.startsWith('mcp__')).map(tool => ({
-        id: `tool:${tool.name}`,
-        label: tool.name.split('__').filter(Boolean).join(' · '),
-        description: tool.description,
-        icon: <IconCordisPluginOutline14 size={14} />,
-        tools: [tool],
-      })),
-    ]
-  }
-  if (mode !== 'custom') return groups
   for (const group of TOOL_GROUPS) {
     for (const name of group.names) grouped.add(name)
   }
@@ -137,7 +119,9 @@ function toolGroups(
     ...groups,
     ...tools.filter(tool => !grouped.has(tool.name)).map(tool => ({
       id: `tool:${tool.name}`,
-      label: tool.name,
+      label: tool.name.startsWith('mcp__')
+        ? tool.name.split('__').filter(Boolean).join(' · ')
+        : tool.name,
       description: tool.description,
       icon: <IconCordisPluginOutline14 size={14} />,
       tools: [tool],
@@ -211,7 +195,10 @@ export function SkillControl({
     const generation = lifecycle.current.generation
     lifecycle.current.abort = abort
     setState(current => ({ ...current, status: 'loading', error: null }))
-    void Promise.all([listSkills(abort.signal), listTools(abort.signal)]).then(
+    void Promise.all([
+      listSkills(abort.signal),
+      mode === 'custom' ? listTools(abort.signal) : Promise.resolve([] as readonly ToolEntry[]),
+    ]).then(
       ([skills, tools]) => {
         if (lifecycle.current.generation !== generation) return
         lifecycle.current.abort = null
@@ -323,9 +310,11 @@ export function SkillControl({
   ]
 
   const bulkSelection = (enable: boolean): void => {
-    const tools = state.tools
-      .filter(tool => visibleToolNames.has(tool.name) ? enable : tool.enabled)
-      .map(tool => tool.name)
+    const tools = groups.length === 0
+      ? undefined
+      : state.tools
+        .filter(tool => visibleToolNames.has(tool.name) ? enable : tool.enabled)
+        .map(tool => tool.name)
     const selectedSkills = state.skills
       .filter(skill => visibleSkillNames.has(skill.name) ? enable : skill.enabled)
       .map(skill => skill.name)

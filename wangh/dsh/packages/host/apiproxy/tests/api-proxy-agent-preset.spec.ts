@@ -586,7 +586,7 @@ describe('Chat and Work Skill defaults', () => {
     await ctx.fiber.dispose()
   })
 
-  it('starts a Work session with installed Skills enabled', async () => {
+  it('starts a Work session with optional Skills disabled', async () => {
     const sessionId = SessionId('skills-work-default')
     const registry = skillService('pdf-reader', 'slides')
     services.set(sessionId, { skills: registry })
@@ -594,12 +594,13 @@ describe('Chat and Work Skill defaults', () => {
 
     await api.sessions.create(request({ sessionId, agentPreset: 'standard' }))
 
-    expect(ctx.sessions.get(sessionId)?.events.some(event => event.type === 'skill/selection')).toBe(false)
+    expect(ctx.sessions.get(sessionId)?.events.find(event => event.type === 'skill/selection'))
+      .toMatchObject({ data: { skills: [] } })
     expect((await api.skills.list(request({ sessionId }))).result).toMatchObject({
       ok: true,
-      value: { skills: [{ name: 'pdf-reader', enabled: true }, { name: 'slides', enabled: true }] },
+      value: { skills: [{ name: 'pdf-reader', enabled: false }, { name: 'slides', enabled: false }] },
     })
-    expect(registry.restrict).not.toHaveBeenCalled()
+    expect(registry.restrict).toHaveBeenCalledWith({ allow: [] })
     services.delete(sessionId)
     await ctx.fiber.dispose()
   })
@@ -623,11 +624,11 @@ describe('Chat and Work Skill defaults', () => {
     const workSelection = ctx.sessions.get(workId)?.events
       .filter(event => event.type === 'skill/selection').at(-1)
     expect(chatSelection).toMatchObject({ data: { skills: [] } })
-    expect(workSelection).toMatchObject({ data: { skills: ['pdf-reader', 'slides'] } })
+    expect(workSelection).toMatchObject({ data: { skills: [] } })
     expect((await api.skills.list(request({ sessionId: chatId }))).result)
       .toMatchObject({ ok: true, value: { skills: [{ enabled: false }, { enabled: false }] } })
     expect((await api.skills.list(request({ sessionId: workId }))).result)
-      .toMatchObject({ ok: true, value: { skills: [{ enabled: true }, { enabled: true }] } })
+      .toMatchObject({ ok: true, value: { skills: [{ enabled: false }, { enabled: false }] } })
     services.delete(chatId)
     services.delete(workId)
     await ctx.fiber.dispose()
@@ -819,8 +820,10 @@ describe('skills over the layered host registry', () => {
         seen.push(options.scope)
         return Promise.resolve([])
       },
+      restrict: () => () => {},
     } as never)
-    await api.sessions.create(request({ sessionId: SessionId('h1'), agentPreset: 'standard' }))
+    const created = await api.sessions.create(request({ sessionId: SessionId('h1'), agentPreset: 'standard' }))
+    expect(created.result).toMatchObject({ ok: true })
 
     const response = await api.skills.list(request({ sessionId: SessionId('h1') }))
 

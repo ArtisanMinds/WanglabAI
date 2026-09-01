@@ -104,6 +104,27 @@
 	} = null;
 	let drawingComponentsPromise: Promise<void> | null = null;
 	let drawingComponentsError = '';
+	let folderComponents: null | { FolderTitle: any; FolderPlaceholder: any } = null;
+	let folderComponentsPromise: Promise<void> | null = null;
+
+	const loadFolderComponents = () => {
+		if (folderComponents !== null) return Promise.resolve();
+		if (folderComponentsPromise !== null) return folderComponentsPromise;
+		folderComponentsPromise = Promise.all([
+			import('./Placeholder/FolderTitle.svelte'),
+			import('./Placeholder/FolderPlaceholder.svelte')
+		])
+			.then(([titleModule, placeholderModule]) => {
+				folderComponents = {
+					FolderTitle: titleModule.default,
+					FolderPlaceholder: placeholderModule.default
+				};
+			})
+			.catch(() => {
+				folderComponentsPromise = null;
+			});
+		return folderComponentsPromise;
+	};
 
 	const loadDrawingComponents = () => {
 		if (drawingComponents !== null) return Promise.resolve();
@@ -181,6 +202,7 @@
 	let conversationSurface: ConversationSurface = 'unresolved';
 	let dshBound = false;
 	let dshActive = false;
+	let folderLanding = false;
 	// A browser-only DSH draft keeps the native surface usable without creating
 	// an OpenWebUI chat row until the first prompt is accepted.
 	let dshDraftId = '';
@@ -195,6 +217,8 @@
 	// DSH composer owns model and reasoning selection for that session.
 	$: dshActive = dshBound || conversationSurface === 'dsh';
 	$: centralConversation = dshActive && Boolean($chatId || dshDraftId);
+	$: if (!$selectedFolder) folderLanding = false;
+	$: if (folderLanding) void loadFolderComponents();
 	$: if (!dshActive && conversationSurface === 'drawing') void loadDrawingComponents();
 
 	// Message queue for storing messages while generating
@@ -209,6 +233,7 @@
 	let branchingMessageId: string | null = null;
 	let processingMessageQueueGeneration: number | null = null;
 	let chatLoadGeneration = 0;
+	let handledHomeKey = '';
 	let chatDestroyed = false;
 	let ownedChatId = '';
 	let submissionStartTail: { generation: number; promise: Promise<void> } | null = null;
@@ -322,6 +347,7 @@
 	};
 
 	const adoptMaterializedDshChat = () => {
+		folderLanding = false;
 		let newlyMaterialized = false;
 		if (!$chatId && dshDraftId) {
 			const materializedId = dshDraftId;
@@ -367,11 +393,32 @@
 		if (selectedModels.length === 1 && selectedModels[0] === modelId) return;
 		selectedModels = [modelId];
 	};
+	const resetForFolderLanding = () => {
+		chatLoadGeneration += 1;
+		invalidatePendingChatOperations(false);
+		setOwnedChatId('');
+		chat = null;
+		history = { messages: {}, currentId: null };
+		params = {};
+		prompt = '';
+		files = [];
+		messageQueue = [];
+		taskIds = null;
+		chatTitle.set('');
+		loading = false;
+		folderLanding = true;
+	};
+	const handleFolderSelected = (event: Event) => {
+		const folderId = (event as CustomEvent<{ folderId?: unknown }>).detail?.folderId;
+		if (typeof folderId === 'string' && folderId !== '') resetForFolderLanding();
+	};
 	const handleHostNewChat = (event: Event) => {
 		// Let navigation controls keep this Chat instance and its native DSH
 		// document alive. initNewChat replaces /c/... with / after the frame has
 		// been rebound, so a SvelteKit route transition is unnecessary.
 		event.preventDefault();
+		folderLanding = false;
+		if ($selectedFolder) selectedFolder.set(null);
 		void initNewChat();
 	};
 
@@ -381,6 +428,7 @@
 
 	const navigateHandler = async () => {
 		const targetChatId = chatIdProp.trim();
+		folderLanding = false;
 		const loadGeneration = ++chatLoadGeneration;
 		const retainDshRuntime = dshActive && Boolean($chatId || dshDraftId);
 		invalidatePendingChatOperations(retainDshRuntime);
@@ -743,19 +791,27 @@
 		loading = true;
 		window.addEventListener('message', onMessageHandler);
 		window.addEventListener('wangh:new-chat', handleHostNewChat);
+		window.addEventListener('wangh:folder-selected', handleFolderSelected);
 		$socket?.on('events', chatEventHandler);
 
 		const pageSubscribe = page.subscribe(async (p) => {
-			if (p.url.pathname === '/') {
-				await tick();
-				await initNewChat();
+			if (p.url.pathname !== '/') {
+				handledHomeKey = '';
+				return;
+			}
 
-				// Re-fetch banners on navigation to homepage so newly configured banners appear
-				try {
-					banners.set(await getBanners(localStorage.token).catch(() => []));
-				} catch (e) {
-					console.error('Failed to refresh banners:', e);
-				}
+			const homeKey = `${p.url.pathname}${p.url.search}`;
+			if (handledHomeKey === homeKey) return;
+			handledHomeKey = homeKey;
+
+			await tick();
+			if (!folderLanding && !$selectedFolder) await initNewChat();
+
+			// Re-fetch banners on navigation to homepage so newly configured banners appear
+			try {
+				banners.set(await getBanners(localStorage.token).catch(() => []));
+			} catch (e) {
+				console.error('Failed to refresh banners:', e);
 			}
 		});
 
@@ -796,6 +852,7 @@
 				selectedFolderSubscribe();
 				window.removeEventListener('message', onMessageHandler);
 				window.removeEventListener('wangh:new-chat', handleHostNewChat);
+				window.removeEventListener('wangh:folder-selected', handleFolderSelected);
 				$socket?.off('events', chatEventHandler);
 			} catch (e) {
 				console.error(e);
@@ -872,6 +929,11 @@
 	//////////////////////////
 
 	const initNewChat = async () => {
+		if (folderLanding && $selectedFolder && !chatIdProp && !$chatId) {
+			loading = false;
+			return;
+		}
+		folderLanding = false;
 		const operationGeneration = ++chatLoadGeneration;
 		const retainDshRuntime = dshActive && Boolean($chatId || dshDraftId);
 		const retainedModels = retainDshRuntime ? selectedModels.filter(Boolean) : [];
@@ -1029,17 +1091,9 @@
 			selectedModels = selectedModels.length > 0 ? [selectedModels[0]] : [''];
 		}
 
-		const loadedSurface = conversationSurfaceFor(selectedModels, $models);
-		// DSH owns the transcript, branches, queue and usage for conversational
-		// chats.  The OpenWebUI row is only the sidebar/project binding, so never
-		// hydrate the legacy history tree for a DSH-bound chat.  Apart from
-		// avoiding a second context source, this removes a large JSON parse from
-		// the first paint.  Rows created before the DSH binding still fall back to
-		// the retained image-generation compatibility surface.
-		// `agentPreset` is shared by the retained drawing surface, so it cannot
-		// identify a DSH conversation. When model discovery is incomplete, an
-		// existing durable session or an explicit WangH marker is authoritative.
-		const isBoundToDsh = isDshBoundChat(loadedSurface, chatContent);
+		// The API projects durable AgentSessions to an explicit marker. Model type
+		// cannot identify ownership because legacy OpenWebUI chats use the same models.
+		const isBoundToDsh = isDshBoundChat(chatContent);
 		if (!isCurrentChatLoad(targetChatId, generation)) return false;
 		dshBound = isBoundToDsh;
 		let taskRes: { task_ids?: string[] } | null = null;
@@ -1415,6 +1469,8 @@
 		!chatIdProp &&
 		!loading &&
 		!$chatId &&
+		!folderLanding &&
+		!$selectedFolder &&
 		resolveBlankChatSurface(selectedModels, $models) === 'dsh' &&
 		!dshDraftId
 	) {
@@ -2360,7 +2416,32 @@
 						id="chat-pane"
 						class="flex flex-col flex-auto z-10 w-full @container overflow-hidden"
 					>
-						{#if dshActive}
+						{#if folderLanding && $selectedFolder}
+							<div class="h-full overflow-y-auto px-4 py-10 md:px-8">
+								<div class="mx-auto w-full max-w-3xl">
+									{#if folderComponents}
+										<svelte:component
+											this={folderComponents.FolderTitle}
+											folder={$selectedFolder}
+											onUpdate={() => refreshFolderChatLists($selectedFolder.id)}
+											onDelete={() => {
+												selectedFolder.set(null);
+												folderLanding = false;
+												void initNewChat();
+											}}
+										/>
+										<svelte:component
+											this={folderComponents.FolderPlaceholder}
+											folder={$selectedFolder}
+										/>
+									{:else}
+										<div class="flex h-48 items-center justify-center">
+											<Spinner className="size-5" />
+										</div>
+									{/if}
+								</div>
+							</div>
+						{:else if dshActive}
 							<div class="relative flex min-h-0 w-full flex-auto flex-col" class:pt-12={dshActive}>
 								{#if centralConversation}
 									<DshSurface

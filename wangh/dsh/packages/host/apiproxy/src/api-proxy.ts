@@ -1660,13 +1660,15 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
     return dispose
   }
 
-  /** Restore a logged Skill selection or install the Chat preset's empty default. */
+  /** Restore a logged extension selection; blank sessions start with none. */
   function installSkillSelection(agentCtx: Context, agentPreset?: string): void {
     const agent = agentCtx.agent
     if (agent === undefined) throw new Error('api-proxy: Skill setup has no scoped agent')
     let selected = sessionSkillSelection(agent.session)
     let record = false
-    if (selected === undefined && agentPreset === 'minimal' && sessionBlank(agent.session)) {
+    if (selected === undefined
+      && (agentPreset === 'minimal' || agentPreset === 'standard')
+      && sessionBlank(agent.session)) {
       selected = []
       record = true
     }
@@ -1693,12 +1695,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
       return
     }
     if (agentPreset === 'standard') {
-      const cwd = agent.session.header.cwd
-      if (cwd === undefined) throw new Error(`session "${agent.id}" has no project cwd`)
-      const selected = (await skills.list({ cwd, scope: agent, includeRestricted: true }))
-        .filter(skill => isModelInvocable(skill) || isUserInvocable(skill))
-        .map(skill => skill.name)
-      replaceSkillSelection(agent, skills, selected, true)
+      replaceSkillSelection(agent, skills, [], true)
       return
     }
     const selected = sessionSkillSelection(agent.session)
@@ -4428,7 +4425,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
               ...skill.whenToUse === undefined ? {} : { whenToUse: skill.whenToUse },
               modelInvocable: skill.invocation.modelInvocable,
               userInvocable: skill.invocation.userInvocable,
-              enabled: enabled?.has(skill.name) ?? true,
+              enabled: enabled?.has(skill.name) ?? false,
             })),
           })
         } catch (error: unknown) {
