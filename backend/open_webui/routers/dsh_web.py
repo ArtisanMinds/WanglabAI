@@ -437,6 +437,12 @@ def _workspace_binding_payload(user, context: DshChatContext) -> dict[str, objec
             chat_folder_id = _chat_value(project_folder, "id")
     locked = bool(Agents.list_runs(str(user.id), chat_id=context.chat_id, limit=1))
     chat_id = str(context.chat_id)
+    # A materialized chat may retain the browser's ``draft-`` route id.  The
+    # route prefix alone is therefore not a blank-session signal: only the
+    # ephemeral context (which has no AgentSession row id) should bootstrap at
+    # the DSH root.  Persisted chats must advertise their /c/<id> path so the
+    # embedded runtime opens history instead of calling openBlank().
+    ephemeral_draft = not _session_value(context.session, "id")
     return {
         "projectId": int(current_id) if current_id is not None else None,
         "root": context.workspace_root,
@@ -448,9 +454,7 @@ def _workspace_binding_payload(user, context: DshChatContext) -> dict[str, objec
         "chatId": chat_id,
         "sessionId": context.harness_session_id,
         "folderId": chat_folder_id,
-        "chatPath": (
-            "/" if _is_dsh_draft_id(chat_id) else f"/c/{quote(chat_id, safe='')}"
-        ),
+        "chatPath": "/" if ephemeral_draft else f"/c/{quote(chat_id, safe='')}",
         "projects": [
             {
                 "id": int(project.id),

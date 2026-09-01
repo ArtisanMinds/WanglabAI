@@ -179,6 +179,51 @@ def test_workspace_payload_avoids_folder_query_when_chat_is_already_sorted(monke
     assert payload["folderId"] == "folder-user"
 
 
+def test_workspace_payload_distinguishes_materialized_draft_route(monkeypatch):
+    """A persisted chat can keep a draft-shaped id but must replay history."""
+    chat_id = "draft-" + "c" * 32
+    context = dsh_web.DshChatContext(
+        chat_id=chat_id,
+        chat=SimpleNamespace(user_id="user-a", folder_id=None, chat={}),
+        session=SimpleNamespace(
+            id="agent-row",
+            user_id="user-a",
+            harness_session_id=chat_id,
+            project_id=None,
+        ),
+    )
+    monkeypatch.setattr(
+        dsh_web.Projects, "get_projects_by_user_id", lambda *_args, **_kwargs: []
+    )
+    monkeypatch.setattr(dsh_web.Agents, "list_runs", lambda *_args, **_kwargs: [])
+
+    payload = dsh_web._workspace_binding_payload(SimpleNamespace(id="user-a"), context)
+
+    assert payload["chatPath"] == f"/c/{chat_id}"
+
+
+def test_workspace_payload_uses_root_for_unmaterialized_draft(monkeypatch):
+    chat_id = "draft-" + "d" * 32
+    context = dsh_web.DshChatContext(
+        chat_id=chat_id,
+        chat=SimpleNamespace(user_id="user-a", folder_id=None, chat={}),
+        session=SimpleNamespace(
+            id=None,
+            user_id="user-a",
+            harness_session_id=chat_id,
+            project_id=None,
+        ),
+    )
+    monkeypatch.setattr(
+        dsh_web.Projects, "get_projects_by_user_id", lambda *_args, **_kwargs: []
+    )
+    monkeypatch.setattr(dsh_web.Agents, "list_runs", lambda *_args, **_kwargs: [])
+
+    payload = dsh_web._workspace_binding_payload(SimpleNamespace(id="user-a"), context)
+
+    assert payload["chatPath"] == "/"
+
+
 @pytest.mark.asyncio
 async def test_draft_materialization_assigns_the_project_folder(monkeypatch):
     draft_id = "draft-" + "a" * 32
