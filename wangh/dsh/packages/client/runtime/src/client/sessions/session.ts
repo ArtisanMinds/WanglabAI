@@ -387,6 +387,27 @@ export class Session implements SessionFace {
     this.notifier.markDirty()
   }
 
+  /** Promote a blank draft to a materialized session and backfill its history once. */
+  async promoteMaterialized(): Promise<void> {
+    const wasBlank = this.blankBit
+    this.blankBit = false
+    if (wasBlank && this.openState === 'open') {
+      this.openGeneration++
+      this.openPromise = null
+      this.openState = 'cold'
+      this.openError = null
+      this.events = []
+      this.views = []
+      this.baseSeq = 0
+      this.hasMore = false
+      this.liveBuffer = []
+      this.subscribedLastSeq = null
+      this.conversation.replaceWindow([], false)
+    }
+    this.notifier.markDirty()
+    await this.open()
+  }
+
   /** Page up: pull one earlier page with the window's first seq as beforeSeq and prepend. */
   async loadOlder(): Promise<void> {
     if (this.openState !== 'open' || !this.hasMore || this.loadingOlder) return

@@ -724,7 +724,7 @@ export class SessionRuntime implements ISessions {
       if (snapshot.byId[current].blank) {
         record.session.openBlank()
       } else {
-        void record.session.open()
+        void record.session.promoteMaterialized()
         void this.manager.refreshSubagents(current)
       }
     }

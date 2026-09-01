@@ -61,6 +61,8 @@
 	let rebindTarget = '';
 	let rebindTargetKey = '';
 	let rebindRequestId = '';
+	let rebindSessionId = '';
+	let rebindWorkspaceRoot = '';
 	let rebindController: AbortController | null = null;
 	let frameStartTargetKey = '';
 	const activePptxRequests = new Set<string>();
@@ -147,6 +149,8 @@
 		rebindTarget = '';
 		rebindTargetKey = '';
 		rebindRequestId = '';
+		rebindSessionId = '';
+		rebindWorkspaceRoot = '';
 		frameStartTargetKey = targetKey;
 		frameLocation = location;
 		phase = 'starting';
@@ -180,6 +184,8 @@
 		rebindTarget = targetChatId;
 		rebindTargetKey = targetKey;
 		rebindRequestId = '';
+		rebindSessionId = '';
+		rebindWorkspaceRoot = '';
 		activePptxRequests.clear();
 		phase = 'loading';
 		error = '';
@@ -200,6 +206,8 @@
 			if (request !== generation || frame?.contentWindow !== target) return;
 			const requestId = crypto.randomUUID();
 			rebindRequestId = requestId;
+			rebindSessionId = workspace.sessionId;
+			rebindWorkspaceRoot = workspace.root;
 			const message: DshChatRebindRequest = {
 				type: DSH_CHAT_REBIND_MESSAGE,
 				requestId,
@@ -237,6 +245,7 @@
 	const handleHostWorkspaceBound = (event: Event) => {
 		const binding = parseDshWorkspaceBinding((event as CustomEvent<unknown>).detail);
 		if (binding === null || binding.chatId !== chatId) return;
+		if (rebindRequestId !== '') return;
 		if (binding.sessionId === frameSessionId && binding.root === frameWorkspaceRoot) return;
 		void rebind();
 	};
@@ -307,7 +316,9 @@
 				data.requestId !== rebindRequestId ||
 				rebindTarget === '' ||
 				typeof data.sessionId !== 'string' ||
-				typeof data.workspaceRoot !== 'string'
+				typeof data.workspaceRoot !== 'string' ||
+				data.sessionId !== rebindSessionId ||
+				data.workspaceRoot !== rebindWorkspaceRoot
 			)
 				return;
 			boundChatId = rebindTarget;
@@ -336,7 +347,7 @@
 			);
 			if (binding !== null) {
 				frameSessionId = binding.sessionId;
-				frameWorkspaceRoot = binding.workspaceRoot;
+				frameWorkspaceRoot = binding.root;
 				onWorkspaceBound(binding);
 			}
 			return;
