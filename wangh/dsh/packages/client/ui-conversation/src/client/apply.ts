@@ -342,7 +342,7 @@ export function apply(ctx: Context): void {
       host.__DSH_WORKSPACE_ROOT__ = next.root
     }
     if (nextSessionId !== undefined && sessions.list.getSnapshot().current !== nextSessionId) {
-      ctx.emit('runtime/rebind-embedded-target', nextSessionId, next.root)
+      ctx.emit('runtime/rebind-embedded-target', nextSessionId, next.root, true)
     }
     workspaceBindingStore.set(next)
     if (host !== null) {

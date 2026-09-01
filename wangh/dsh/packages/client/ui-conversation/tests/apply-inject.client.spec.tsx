@@ -454,6 +454,8 @@ describe('details inject API', () => {
     let b: Awaited<ReturnType<typeof bench>> | undefined
     try {
       b = await bench()
+      const rebound = vi.fn()
+      b.runtime.ctx.on('runtime/rebind-embedded-target', rebound)
       b.workspaceUtilityApi(ROOT).openWorkspace()
       expect(b.layoutFake.openDetails).toHaveBeenCalledTimes(1)
       expect(fetchMock).not.toHaveBeenCalled()
@@ -469,6 +471,7 @@ describe('details inject API', () => {
       )
       expect(b.runtime.sessions.calls.some(call => call.method === 'create')).toBe(false)
       expect(b.runtime.sessions.calls).not.toContainEqual({ method: 'open', args: ['session-2'] })
+      expect(rebound).toHaveBeenCalledWith('session-2', '/workspace/project-2', true)
       expect((window as Window & { __DSH_SESSION_ID__?: unknown }).__DSH_SESSION_ID__).toBe('session-2')
       // The binding identity update lets the existing Host surface validate
       // file previews. It is not a prompt admission and cannot create a chat.
