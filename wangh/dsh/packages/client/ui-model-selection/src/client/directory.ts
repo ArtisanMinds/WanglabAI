@@ -222,9 +222,17 @@ function initialDirectoryState(cachedGroups: ModelProviderGroup[] | undefined): 
   const availableEfforts = cachedMatch?.model.reasoning?.efforts ?? []
   const cachedEffort = cachedMatch?.model.preferredReasoningEffort
   const defaultEffort = cachedMatch?.model.reasoning?.defaultEffort
-  const reasoningEffort = [identity.reasoningEffort, cachedEffort, defaultEffort]
-    .find(effort => effort !== undefined
-      && (availableEfforts.length === 0 || availableEfforts.some(level => level.id === effort)))
+  // An effort is displayable/submittable only when this exact model's DSH
+  // catalog advertised it.  A bootstrap identity or an old local cache may
+  // carry a stale value (for example ``low`` after a route changed); sending
+  // that value before the authoritative session.models response makes DSH
+  // reject the first selection.  When the catalog has no reasoning metadata,
+  // leave the field absent and let the adapter choose its native default.
+  const reasoningEffort = availableEfforts.length === 0
+    ? undefined
+    : [identity.reasoningEffort, cachedEffort, defaultEffort]
+      .find(effort => effort !== undefined
+        && availableEfforts.some(level => level.id === effort))
   const groups = cachedGroups ?? [{
     id: identity.provider,
     name: groupLabel,
@@ -263,8 +271,14 @@ function catalogSelection(
   const model = groups
     .find(group => group.id === selection.provider)
     ?.models.find(entry => entry.id === selection.model)
+  // A caller may submit a freshly loaded/host-authoritative model before the
+  // advisory catalog reaches this controller.  Preserve that opaque request;
+  // only strip an effort when the catalog positively identifies the model as
+  // non-reasoning.
+  if (model === undefined) return selection
   const reasoning = model?.reasoning
-  if (reasoning === undefined || selection.reasoningEffort === undefined) return selection
+  if (reasoning === undefined) return selection
+  if (selection.reasoningEffort === undefined) return selection
   if (reasoning.efforts.some(effort => effort.id === selection.reasoningEffort)) return selection
   const fallback = reasoning.defaultEffort
   return {

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { IApiClient, ModelSelection, SessionId } from '@deepseek-ai/dsh-api-remotes/client'
+import type { IApiClient, ModelProviderGroup, ModelSelection, SessionId } from '@deepseek-ai/dsh-api-remotes/client'
 import { RpcId } from '@deepseek-ai/dsh-client-connection/client'
 import { ModelDirectory } from '../src/client/directory.ts'
 
@@ -36,7 +36,7 @@ function installEmbedIdentity(reasoningEffort?: string): void {
   })
 }
 
-function sessions() {
+function sessions(): Pick<IApiClient['sessions'], 'models' | 'selectModel'> {
   let current: ModelSelection = { provider: 'Claude', model: 'sonnet' }
   return {
     models: async () => ({
@@ -71,6 +71,18 @@ afterEach(() => {
 })
 
 describe('embedded model-directory warm cache', () => {
+  it('does not expose an unverified bootstrap effort when no DSH catalog is cached', () => {
+    installEmbedIdentity('low')
+
+    const state = new ModelDirectory(
+      sessions(),
+      'session-a' as SessionId,
+      () => true,
+    ).store.getSnapshot()
+
+    expect(state.current).toEqual({ provider: 'managed-sonnet', model: 'sonnet' })
+  })
+
   it('renders cached groups immediately while refreshing the new session from the Host', async () => {
     installEmbedIdentity()
     const api = sessions()
@@ -115,6 +127,41 @@ describe('embedded model-directory warm cache', () => {
     expect(third.store.getSnapshot().groups).toEqual(groups)
   })
 
+  it('preserves an opaque effort when the listed model has no reasoning metadata', async () => {
+    installEmbedIdentity()
+    const api = sessions()
+    const catalogWithoutReasoning: ModelProviderGroup[] = [{
+      id: 'Claude',
+      name: 'Claude',
+      label: 'Claude',
+      models: [{ id: 'sonnet', name: 'Claude Sonnet', groupLabel: 'Claude' }],
+    }]
+    api.models = async () => ({
+      rpcId: RpcId('models-no-reasoning'),
+      result: {
+        ok: true as const,
+        value: {
+          current: { provider: 'Claude', model: 'sonnet' },
+          routable: true,
+          groups: catalogWithoutReasoning,
+          failures: [],
+        },
+      },
+    })
+    const selectModel = vi.spyOn(api, 'selectModel')
+    const directory = new ModelDirectory(api, 'session-a' as SessionId, () => true)
+    await directory.load()
+
+    await directory.select({ provider: 'Claude', model: 'sonnet', reasoningEffort: 'low' })
+
+    expect(selectModel).toHaveBeenLastCalledWith({
+      sessionId: 'session-a',
+      provider: 'Claude',
+      model: 'sonnet',
+      reasoningEffort: 'low',
+    })
+  })
+
   it('replaces a stale effort with the exact model default before selection', async () => {
     installEmbedIdentity()
     const api = sessions()
@@ -131,7 +178,6 @@ describe('embedded model-directory warm cache', () => {
       reasoningEffort: 'high',
     })
   })
-
   it('rejects a cache from another catalog revision', async () => {
     installEmbedIdentity()
     const api = sessions()

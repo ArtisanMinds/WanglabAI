@@ -53,7 +53,8 @@ interface DisplayGroup {
 function initialReasoningEffort(model: ModelProviderGroup['models'][number]): string | undefined {
   const efforts = model.reasoning?.efforts
   if (model.preferredReasoningEffort !== undefined
-    && (efforts === undefined || efforts.some(item => item.id === model.preferredReasoningEffort))) {
+    && efforts !== undefined
+    && efforts.some(item => item.id === model.preferredReasoningEffort)) {
     return model.preferredReasoningEffort
   }
   const fallback = model.reasoning?.defaultEffort
