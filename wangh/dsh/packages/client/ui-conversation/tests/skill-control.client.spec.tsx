@@ -81,14 +81,14 @@ function props(overrides: Record<string, unknown> = {}): ComponentProps<typeof S
 }
 
 describe('SkillControl', () => {
-  it('stays visible on an embedded Hero before a session scope is selected', async () => {
+  it('waits for the embedded Hero session before loading extensions', async () => {
     Object.defineProperty(window, '__DSH_SESSION_ID__', {
       configurable: true,
       value: 'hero-session',
     })
     const listTools = vi.fn(() => Promise.resolve(TOOLS))
     const listSkills = vi.fn(() => Promise.resolve(CATALOG))
-    render(<SkillControl {...props({
+    const view = render(<SkillControl {...props({
       sessionId: undefined,
       useSessions: (selector: (state: unknown) => unknown) => selector({ byId: {} }),
       listSkills,
@@ -98,7 +98,19 @@ describe('SkillControl', () => {
     const trigger = screen.getByRole('button', { name: /(?:Extensions|拓展)/ })
     expect(trigger).toBeTruthy()
     fireEvent.click(trigger)
-    await screen.findByRole('menuitem', { name: /presentations/i })
+    expect(await screen.findByRole('menuitem', { name: 'Loading capabilities…' })).toBeTruthy()
+    expect(listSkills).not.toHaveBeenCalled()
+    expect(listTools).not.toHaveBeenCalled()
+
+    view.rerender(<SkillControl {...props({
+      sessionId: undefined,
+      useSessions: (selector: (state: unknown) => unknown) => selector({
+        byId: { 'hero-session': { agentPreset: 'minimal' } },
+      }),
+      listSkills,
+      listTools,
+    })} />)
+    await screen.findByRole('menuitem', { name: /^Search$/i })
     expect(listSkills).toHaveBeenCalledOnce()
     expect(listTools).toHaveBeenCalledOnce()
   })

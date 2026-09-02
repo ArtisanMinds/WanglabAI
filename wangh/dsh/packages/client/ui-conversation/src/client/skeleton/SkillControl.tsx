@@ -188,9 +188,11 @@ export function SkillControl({
   // row.  Once a normal session scope exists its id remains authoritative.
   const [hostSessionId, setHostSessionId] = useState(dshInjectedSessionId)
   const targetSessionId = sessionId ?? hostSessionId
-  const agentPreset = useSessions(state => (
-    targetSessionId === undefined ? undefined : state.byId[targetSessionId]?.agentPreset
+  const runtimeSession = useSessions(state => (
+    targetSessionId === undefined ? undefined : state.byId[targetSessionId]
   ))
+  const agentPreset = runtimeSession?.agentPreset
+  const sessionAvailable = sessionId !== undefined || runtimeSession !== undefined
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [state, setState] = useState<CapabilityState>(INITIAL)
@@ -239,8 +241,8 @@ export function SkillControl({
     setState(INITIAL)
   }, [agentPreset])
 
-  const load = (): void => {
-    if (state.status === 'loading' || state.status === 'ready') return
+  useEffect(() => {
+    if (!open || !sessionAvailable || state.status !== 'idle') return
     const abort = new AbortController()
     const generation = lifecycle.current.generation
     lifecycle.current.abort = abort
@@ -261,7 +263,7 @@ export function SkillControl({
         error: errors.length === 0 ? null : errors.join(' · '),
       })
     })
-  }
+  }, [listSkills, listTools, open, sessionAvailable, state.status])
 
   const applySelection = async (
     nextTools: readonly string[] | undefined,
@@ -317,7 +319,7 @@ export function SkillControl({
   ]
   const selectableCount = groups.length + skills.length
   const selectedCount = selectedIds.length
-  const entries: MenuEntry[] = state.status === 'loading'
+  const entries: MenuEntry[] = state.status === 'loading' || (open && !sessionAvailable)
     ? [{ id: '__loading__', label: t('capabilities.loading'), disabled: true }]
     : [
       ...(state.error === null
@@ -424,12 +426,10 @@ export function SkillControl({
           aria-label={t('capabilities.open')}
           aria-haspopup="menu"
           aria-expanded={open}
-          aria-busy={busy || state.status === 'loading'}
+          aria-busy={busy || state.status === 'loading' || (open && !sessionAvailable)}
           title={state.error ?? modeHint}
           onClick={() => {
-            const next = !open
-            setOpen(next)
-            if (next) load()
+            setOpen(value => !value)
           }}
         >
           <IconIntegrationsOutline16 />
