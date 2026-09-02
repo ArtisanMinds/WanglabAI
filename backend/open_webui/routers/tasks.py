@@ -92,35 +92,74 @@ async def get_task_config(request: Request, user=Depends(get_verified_user)):
 def _response_data(response: Any) -> dict | None:
     if isinstance(response, dict):
         return response
-    body = getattr(response, "body", None)
-    if isinstance(body, bytes):
+    model_dump = getattr(response, "model_dump", None)
+    if callable(model_dump):
         try:
-            value = json.loads(body.decode("utf-8"))
+            value = model_dump()
+        except Exception:
+            value = None
+        if isinstance(value, dict):
+            return value
+    body = getattr(response, "body", None)
+    if isinstance(body, (bytes, bytearray, str)):
+        try:
+            text = body.decode("utf-8") if isinstance(body, (bytes, bytearray)) else body
+            value = json.loads(text)
         except (TypeError, ValueError):
             return None
         return value if isinstance(value, dict) else None
     return None
 
 
+def _title_from_content(value: Any) -> str | None:
+    """Read a title from one Chat/Responses content value.
+
+    This deliberately traverses only text-bearing response fields.  It never
+    treats arbitrary response metadata or the request messages as title text.
+    """
+    if isinstance(value, (str, dict)):
+        title = parse_generated_title(value)
+        if title:
+            return title
+    if isinstance(value, dict):
+        for key in ("text", "content", "output_text"):
+            title = _title_from_content(value.get(key))
+            if title:
+                return title
+    elif isinstance(value, list):
+        for item in value:
+            title = _title_from_content(item)
+            if title:
+                return title
+    return None
+
+
 def _title_from_response(response: Any) -> str | None:
     data = _response_data(response) or {}
+
+    # Responses' canonical flattened field comes first.  Some gateways expose
+    # it as a string, while others retain output-text content blocks.
+    title = _title_from_content(data.get("output_text"))
+    if title:
+        return title
+
     choices = data.get("choices") or []
     if choices and isinstance(choices[0], dict):
         message = choices[0].get("message") or {}
-        raw = message.get("content") or message.get("reasoning_content")
-        title = parse_generated_title(raw)
+        title = _title_from_content(message.get("content"))
+        if not title:
+            title = _title_from_content(message.get("reasoning_content"))
         if title:
             return title
+
     output = data.get("output")
     if isinstance(output, list):
         for item in output:
             if not isinstance(item, dict):
                 continue
-            for part in item.get("content") or []:
-                if isinstance(part, dict):
-                    title = parse_generated_title(part.get("text"))
-                    if title:
-                        return title
+            title = _title_from_content(item.get("content"))
+            if title:
+                return title
     return None
 
 

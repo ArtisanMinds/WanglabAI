@@ -41,6 +41,29 @@ def test_generated_title_extracts_openwebui_json_without_prompt_fallback():
     assert parse_generated_title('{"title":"25"}') is None
 
 
+def test_responses_output_text_is_used_for_title_generation():
+    assert tasks._title_from_response({
+        "output_text": '{"title":"Workspace routing"}',
+    }) == "Workspace routing"
+    assert tasks._title_from_response({
+        "output_text": [
+            {"type": "output_text", "text": '{"title":"Model selection"}'}
+        ],
+    }) == "Model selection"
+
+
+def test_title_response_accepts_structured_content_blocks_without_text_fallback():
+    response = {
+        "output": [{
+            "type": "message",
+            "content": [{"type": "output_text", "text": '{"title":"Terminal setup"}'}],
+        }],
+    }
+    assert tasks._title_from_response(response) == "Terminal setup"
+    assert tasks._title_from_response({"output_text": "Terminal setup"}) is None
+    assert tasks._title_from_response({"output_text": '{"title":"2026-09-02"}'}) is None
+
+
 def test_numeric_generated_title_is_not_persisted_or_emitted():
     update_title = AsyncMock()
     emit = AsyncMock()

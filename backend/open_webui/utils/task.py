@@ -42,25 +42,51 @@ def title_generation_template(
 
 
 def parse_generated_title(value: object) -> str | None:
-    """Extract a non-empty title from a provider response; never use prompt text."""
+    """Extract only a structured model title; never use prompt text as a title.
+
+    OpenWebUI asks the task model for ``{"title": "..."}``.  Providers may
+    wrap that object in a markdown fence or a short preamble, but a bare
+    sentence is not a valid title response: accepting it makes a failed task
+    silently copy arbitrary model/user text into the sidebar.  Responses API
+    callers can pass an already-decoded ``{"title": ...}`` object, so that
+    shape is accepted directly as well.
+    """
     if isinstance(value, dict):
         value = value.get("title")
+        if not isinstance(value, str):
+            return None
+        return _normalize_generated_title(value)
     if not isinstance(value, str):
         return None
+
     text = value.strip()
+    if text.startswith("```"):
+        text = re.sub(
+            r"^```(?:json)?\s*|\s*```$", "", text, flags=re.IGNORECASE | re.DOTALL
+        ).strip()
+    candidates = [text]
     start = text.find("{")
     end = text.rfind("}")
-    if start < 0 or end < start:
+    if start >= 0 and end >= start and text[start : end + 1] != text:
+        candidates.append(text[start : end + 1])
+    for candidate in candidates:
+        try:
+            parsed = json.loads(candidate)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(parsed, dict):
+            title = _normalize_generated_title(parsed.get("title"))
+            if title:
+                return title
+    return None
+
+
+def _normalize_generated_title(value: object) -> str | None:
+    """Normalize one decoded title and reject numeric placeholder output."""
+    if not isinstance(value, str):
         return None
-    try:
-        parsed = json.loads(text[start : end + 1])
-    except (TypeError, ValueError):
-        return None
-    title = parsed.get("title") if isinstance(parsed, dict) else None
-    if not isinstance(title, str):
-        return None
-    title = re.sub(r"\s+", " ", title).strip()
-    if not title or title.isdecimal():
+    title = re.sub(r"\s+", " ", value).strip()
+    if not title or re.fullmatch(r"[\d\s._-]+", title):
         return None
     return title[:160]
 
