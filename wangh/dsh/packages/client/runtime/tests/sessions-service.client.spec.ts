@@ -284,6 +284,34 @@ describe('embedded WangH bootstrap', () => {
     expect(historySessions.filter(id => id === 'session-b')).toHaveLength(1)
   })
 
+  it('keeps only the final A target when B creation is superseded by A', async () => {
+    vi.stubGlobal('__DSH_SESSION_ID__', 'session-a')
+    vi.stubGlobal('__DSH_WORKSPACE_ROOT__', '/workspace/a')
+    const b = bench()
+    await feedList(b, [{ id: 'session-a', cwd: '/workspace/a' }])
+    const initialHistoryCount = b.api.callsOf('session.history').length
+    const creation = deferred<ReturnType<typeof ok<{ sessionId: SessionId }>>>()
+    b.api.onCreate = () => creation.promise
+
+    b.svc.rebindEmbeddedTarget(sid('session-b'), '/workspace/b', false)
+    const bActivation = b.svc.activateEmbeddedTarget()
+    b.svc.rebindEmbeddedTarget(sid('session-a'), '/workspace/a', false)
+    await b.svc.activateEmbeddedTarget()
+    creation.resolve(ok({ sessionId: sid('session-b') }))
+    await bActivation
+    await Promise.resolve()
+
+    expect(b.svc.list.getSnapshot().current).toBe('session-a')
+    expect(b.api.callsOf('session.create')).toEqual([{
+      cwd: '/workspace/b',
+      sessionId: 'session-b',
+    }])
+    const historySessions = b.api.callsOf('session.history').map(call =>
+      (call as { sessionId: string }).sessionId)
+    expect(historySessions.filter(id => id === 'session-b')).toHaveLength(0)
+    expect(historySessions.filter(id => id === 'session-a')).toHaveLength(initialHistoryCount)
+  })
+
   it('hot-retargets an empty draft without list, history, or subagent RPCs', async () => {
     const b = bench()
     await feedList(b, [{ id: 'session-a', cwd: '/workspace/a' }])
