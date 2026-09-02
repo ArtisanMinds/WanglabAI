@@ -1,6 +1,6 @@
 # 更新日志
 
-## [0.6.0-rc.19] - 2026.09.01
+## [0.6.0-rc.19] - 2026.09.02
 
 RC.19 收口嵌入式 WangH 的新对话、Workspace、能力目录和标题所有权。选择 Workspace
 或子空间时仍停留在 / 的 New Chat Hero；首条 Prompt 被 Host 接受后才创建一条
@@ -9,6 +9,15 @@ Worker；Files 与 Terminal 继续使用同一服务端派生 cwd。
 
 ### Changed
 
+- resident DSH 重绑定在 workspace 请求完成前以目标 key 保持 pending 状态；异步
+  `wangh:workspace-bound` 不再重复发起同一 rebind。Session 的 A -> B -> A 快速切换只提交
+  最终 A，不创建过期 B、不为 B 请求历史，也不重复加载 A 的历史窗口。
+- 草稿 Hero 在 Chat 尚未物化时使用 Host 注入的临时 Session 显示 Extensions；RPC 在调用时
+  解析当前目标，Workspace 或模型切换无需重新挂载 conversation surface。
+- OpenWebUI 标题任务可读取 Chat Completions 与 Responses API 的结构化内容；裸文本和纯数字
+  占位符不会写入侧栏，失败时也不复制用户首句或调用 DSH 标题兜底。
+- OpenTerminal 锁定上游升级到 `0.12.3` / `c0273cc3`，保留 WangH 多租户执行、文件与进程
+  取消 overlay，并通过源码指纹和离线重放验证。
 - Workspace picker 使用 OpenWebUI 原生 Workspace 根目录和子文件夹，根目录按钮与嵌套子空间
   不再同时显示选中；选择操作不会进入空对话，也不会提前创建侧栏记录。
 - 嵌入式 DSH Worker 禁用首轮 LLM 标题插件，避免暂时显示数字或重复请求；OpenWebUI 原生
@@ -27,6 +36,10 @@ Worker；Files 与 Terminal 继续使用同一服务端派生 cwd。
 
 ### Verification
 
+- 最新 P0 定向回归：宿主 DSH surface `15/15`；DSH Session、Extensions 与模式文案
+  `70/70`；OpenWebUI 标题生成 `9/9`；Python 模块编译通过。
+- 上游同步器测试 `4/4`；OpenTerminal `check` 与锁定 overlay 离线重放通过；
+  `git diff --check` 通过。
 - DSH Conversation/runtime 定向回归：36 files / 569 tests；最新 Workspace picker 聚焦
   回归包含根目录与嵌套子空间的互斥选中状态。
 - OpenWebUI 前端工具测试：27 passed；后端聚焦测试：133 passed；DSH 类型检查通过；
