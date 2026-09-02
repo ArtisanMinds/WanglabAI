@@ -210,6 +210,20 @@ describe('open', () => {
     expect(api.callsOf('session.history')).toHaveLength(1)
   })
 
+  it('replaces an opened blank draft with durable history exactly once on materialization', async () => {
+    const { api, session } = makeSession()
+    api.onHistory = () => histResponse(plainTurn(10, 3, 'durable question', 'durable answer'))
+
+    session.openBlank()
+    expect(session.getSnapshot()).toMatchObject({ blank: true, openState: 'open', nodes: [] })
+
+    await session.promoteMaterialized()
+
+    expect(api.callsOf('session.history')).toMatchObject([{ sessionId: SID }])
+    expect(session.getSnapshot()).toMatchObject({ blank: false, openState: 'open' })
+    expect(session.getSnapshot().nodes.map(node => node.kind)).toEqual(['user', 'assistant'])
+  })
+
   it('lands an error result in openState=error with the RpcError kept', async () => {
     const { api, session } = makeSession()
     api.onHistory = () => Promise.resolve(err({ code: 'session-not-found', message: 'gone', details: { sessionId: SID } }))
