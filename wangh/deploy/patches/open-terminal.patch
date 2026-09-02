@@ -250,10 +250,10 @@ index 0000000..ca21a28
 +CMD ["run"]
 diff --git a/README.md b/README.md
 deleted file mode 100644
-index 2a79813..0000000
+index d9e3f37..0000000
 --- a/README.md
 +++ /dev/null
-@@ -1,223 +0,0 @@
+@@ -1,245 +0,0 @@
 -# ⚡ Open Terminal
 -
 -A lightweight, self-hosted terminal that gives AI agents and automation tools a dedicated environment to run commands, manage files, and execute code — all through a simple API.
@@ -286,7 +286,7 @@ index 2a79813..0000000
 -|---|---|---|---|---|
 -| **Best for** | AI agent sandboxes | Production / hardened | Edge / CI / minimal footprint | OpenShift restricted SCC |
 -| **Size** | ~4 GB | ~430 MB | ~230 MB | ~430 MB |
--| **Bundled tooling** | Node.js, gcc, ffmpeg, LaTeX, Docker CLI, data science libs | git, curl, jq | git, curl, jq | git, curl, jq |
+-| **Bundled tooling** | Node.js, gcc, ffmpeg, LibreOffice, LaTeX, Docker CLI, data science libs | git, curl, jq | git, curl, jq | git, curl, jq |
 -| **Install packages at runtime** | ✔ (has `sudo`) | ✘ | ✘ | ✘ |
 -| **Multi-user mode** | ✔ | ✘ | ✘ | ✘ |
 -| **Egress firewall** | ✔ | ✔ | ✔ | ✘ |
@@ -301,6 +301,9 @@ index 2a79813..0000000
 -
 -> [!NOTE]
 -> Slim and Alpine don't support `OPEN_TERMINAL_PACKAGES` / `OPEN_TERMINAL_PIP_PACKAGES` / `OPEN_TERMINAL_NPM_PACKAGES`. To add packages, extend [Dockerfile.slim](Dockerfile.slim) or [Dockerfile.alpine](Dockerfile.alpine).
+-
+-> [!NOTE]
+-> The default `latest` image includes LibreOffice for Word, Excel, and PowerPoint to PDF conversions. The `slim`, `alpine`, and `openshift` images stay minimal; build a custom image if those variants need Office conversion tools.
 -
 -> [!NOTE]
 -> The OpenShift image is for restricted non-root pod policies. It does not support runtime package installs, Docker socket access, the iptables egress firewall, or `OPEN_TERMINAL_MULTI_USER=true`. Build a custom image ahead of time when OpenShift users need extra tools.
@@ -420,6 +423,25 @@ index 2a79813..0000000
 -
 -This is a UI hint for clients. It does not restrict terminal commands or file APIs.
 -
+-### External Workspace Storage
+-
+-Open Terminal uses the filesystem it is mounted on. To store workspace files
+-externally, mount that storage into the container:
+-
+-- Single-user: `/home/user`
+-- Multi-user: `/home`
+-
+-This can be a Docker volume, Kubernetes persistent volume, NFS/Azure Files
+-mount, or FUSE mount such as blobfuse, s3fs, or rclone.
+-
+-### Office Previews
+-
+-`GET /files/view?path=...` always returns the original file by default. Clients
+-that want a rendered preview can add `preview=true`; when LibreOffice is
+-available the server can return DOCX and PPTX previews as PDF. When rendered
+-preview support is not available, the same endpoint falls back to returning the
+-original file bytes.
+-
 -## Using with Open WebUI
 -
 -Open Terminal integrates with [Open WebUI](https://github.com/open-webui/open-webui), giving your AI assistants the ability to run commands, manage files, and interact with a terminal right from the AI interface. Make sure to add it under **Open Terminal** in the integrations settings, not as a tool server. Adding it as an Open Terminal connection gives you a built-in file navigation sidebar where you can browse directories, upload, download, and edit files. There are two ways to connect:
@@ -478,10 +500,10 @@ index 2a79813..0000000
 -
 -MIT — see [LICENSE](LICENSE) for details.
 diff --git a/open_terminal/main.py b/open_terminal/main.py
-index 5d8f2e7..50bd86e 100644
+index 7daa2dc..c993ccc 100644
 --- a/open_terminal/main.py
 +++ b/open_terminal/main.py
-@@ -52,6 +52,23 @@ except ImportError:
+@@ -59,6 +59,23 @@ except ImportError:
      _PTY_AVAILABLE = False  # Windows
  
  
@@ -505,7 +527,7 @@ index 5d8f2e7..50bd86e 100644
  def get_system_info() -> str:
      """Gather runtime system metadata for the OpenAPI description."""
      shell = os.environ.get("SHELL", "/bin/sh")
-@@ -1476,8 +1493,9 @@ if ENABLE_TERMINAL:
+@@ -1896,8 +1913,9 @@ if ENABLE_TERMINAL:
      def _cleanup_session(session_id: str):
          """Clean up a terminal session's resources.
  
@@ -517,7 +539,7 @@ index 5d8f2e7..50bd86e 100644
          that background jobs started inside the terminal (e.g. ``sleep 999 &``)
          are also reaped, and always call ``process.wait()`` to avoid zombies.
          """
-@@ -1579,7 +1597,7 @@ if ENABLE_TERMINAL:
+@@ -1999,7 +2017,7 @@ if ENABLE_TERMINAL:
                      stderr=slave_fd,
                      cwd=cwd,
                      env=spawn_env,
