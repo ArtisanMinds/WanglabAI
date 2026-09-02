@@ -218,7 +218,11 @@ export function ConversationRoot({
         ? { blocked: composerBlock, placeholder: composerBlock.reason }
         : hero ? { placeholder: t('placeholder.hero') } : {}),
     overlay: renderSlot('conversation.input.overlay', {}),
-    leftItems: zone === undefined ? null : renderSlot('conversation.input.left', zone),
+    // The Extensions control is a session-maybe seat.  Keep it mounted on the
+    // blank Hero so an embedded draft can configure Chat/Work capabilities
+    // before OpenWebUI materializes a durable chat row; its injected face uses
+    // the host's ephemeral DSH session id during that phase.
+    leftItems: renderSlot('conversation.input.left', zone ?? {}),
     rightItems: zone === undefined ? null : renderSlot('conversation.input.right', zone),
     // Stats band under the card, inside the bar's width column so both
     // share one constraint (composer.dock = stats-line family).

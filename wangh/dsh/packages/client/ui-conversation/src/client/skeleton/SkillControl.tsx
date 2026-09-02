@@ -16,6 +16,7 @@ import {
   IconTerminalOutline16,
   Menu,
 } from '@deepseek-ai/dsh-client-ui-primitives'
+import { dshInjectedSessionId } from '@deepseek-ai/dsh-client-runtime/client'
 import type { MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import css from './SkillControl.module.css'
@@ -177,7 +178,16 @@ function skillPresentation(skill: SkillEntry, t: SkillControlProps['t']): {
 export function SkillControl({
   sessionId, useSessions, listSkills, selectSkills, listTools, selectTools, t,
 }: SkillControlProps) {
-  const agentPreset = useSessions(state => state.byId[sessionId]?.agentPreset)
+  // A WangH draft Hero may not have a current Session scope while the host is
+  // still activating the injected DSH target.  Keep the extension trigger
+  // usable from that Hero by following the host-provided ephemeral id; the
+  // RPC face resolves the same id lazily and therefore does not create a chat
+  // row.  Once a normal session scope exists its id remains authoritative.
+  const [hostSessionId, setHostSessionId] = useState(dshInjectedSessionId)
+  const targetSessionId = sessionId ?? hostSessionId
+  const agentPreset = useSessions(state => (
+    targetSessionId === undefined ? undefined : state.byId[targetSessionId]?.agentPreset
+  ))
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [state, setState] = useState<CapabilityState>(INITIAL)
@@ -189,6 +199,18 @@ export function SkillControl({
     : t(`capabilities.mode.${mode}.hint`)
 
   useEffect(() => {
+    const updateHostSession = (): void => { setHostSessionId(dshInjectedSessionId()) }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('wangh:workspace-bound', updateHostSession)
+    }
+    return () => {
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('wangh:workspace-bound', updateHostSession)
+      }
+    }
+  }, [])
+
+  useEffect(() => {
     lifecycle.current.generation += 1
     setOpen(false)
     setBusy(false)
@@ -198,7 +220,7 @@ export function SkillControl({
       lifecycle.current.abort?.abort()
       lifecycle.current.abort = null
     }
-  }, [sessionId, agentPreset])
+  }, [targetSessionId, agentPreset])
 
   const load = (): void => {
     if (state.status === 'loading' || state.status === 'ready') return
@@ -342,6 +364,8 @@ export function SkillControl({
       .map(skill => skill.name)
     void applySelection(tools, selectedSkills)
   }
+
+  if (targetSessionId === undefined) return null
 
   return (
     <Menu

@@ -54,7 +54,10 @@ const WORK_TOOLS: readonly ToolEntry[] = [
   { name: 'mcp__research__sources', description: 'Collect research sources', enabled: false },
 ]
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  delete (window as Window & { __DSH_SESSION_ID__?: unknown }).__DSH_SESSION_ID__
+})
 
 const sessions = (preset: string) => (selector: (state: unknown) => unknown) => selector({
   byId: { 'skill-session': { agentPreset: preset } },
@@ -77,6 +80,48 @@ function props(overrides: Record<string, unknown> = {}): ComponentProps<typeof S
 }
 
 describe('SkillControl', () => {
+  it('stays visible on an embedded Hero before a session scope is selected', async () => {
+    Object.defineProperty(window, '__DSH_SESSION_ID__', {
+      configurable: true,
+      value: 'hero-session',
+    })
+    const listTools = vi.fn(() => Promise.resolve(TOOLS))
+    const listSkills = vi.fn(() => Promise.resolve(CATALOG))
+    render(<SkillControl {...props({
+      sessionId: undefined,
+      useSessions: (selector: (state: unknown) => unknown) => selector({ byId: {} }),
+      listSkills,
+      listTools,
+    })} />)
+
+    const trigger = screen.getByRole('button', { name: /(?:Extensions|拓展)/ })
+    expect(trigger).toBeTruthy()
+    fireEvent.click(trigger)
+    await screen.findByRole('menuitem', { name: /presentations/i })
+    expect(listSkills).toHaveBeenCalledOnce()
+    expect(listTools).toHaveBeenCalledOnce()
+  })
+
+  it('keeps Chat optional extensions disabled when the host reports an empty selection', async () => {
+    Object.defineProperty(window, '__DSH_SESSION_ID__', {
+      configurable: true,
+      value: 'hero-chat-session',
+    })
+    const disabledTools = TOOLS.map(tool => ({ ...tool, enabled: false }))
+    render(<SkillControl {...props({
+      sessionId: undefined,
+      useSessions: (selector: (state: unknown) => unknown) => selector({ byId: {} }),
+      listSkills: () => Promise.resolve(CATALOG.map(skill => ({ ...skill, enabled: false }))),
+      listTools: () => Promise.resolve(disabledTools),
+    })} />)
+
+    fireEvent.click(screen.getByRole('button', { name: /(?:Extensions|拓展)/ }))
+    const web = await screen.findByRole('menuitem', { name: /web/i })
+    const pdf = screen.getByRole('menuitem', { name: /pdf/i })
+    expect(web.getAttribute('aria-pressed')).toBe('false')
+    expect(pdf.getAttribute('aria-pressed')).toBe('false')
+  })
+
   it('loads only on open and persists an installed Skill toggle', async () => {
     const listSkills = vi.fn(() => Promise.resolve(CATALOG))
     const selectSkills = vi.fn((names: readonly string[]) => Promise.resolve(names))

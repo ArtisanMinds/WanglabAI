@@ -4,7 +4,7 @@ import type { ConnectionHandle } from '@deepseek-ai/dsh-api-remotes/client'
 import { resolveSlotLabel, type BoundActions } from '@deepseek-ai/dsh-client-ui-slots'
 import {
   createSnapshotStore, DSH_EMBEDDED_CHAT_TITLE_EVENT, dshEmbedded, dshEmbeddedChatTitle,
-  resolveWorkspacePath, type ISessions, type SessionId,
+  dshInjectedSessionId, resolveWorkspacePath, type ISessions, type SessionId,
 } from '@deepseek-ai/dsh-client-runtime/client'
 // Type-only: the ctx.settingsScope Context merge. Cross-plugin collaboration
 // goes through the service, never a value import (client bundle purity gate).
@@ -522,7 +522,7 @@ export function apply(ctx: Context): void {
       'conversation.input.overlay': { kind: 'list', scope: 'session' },
       'conversation.input.dock': { kind: 'list', scope: 'session' },
       'conversation.composer.dock': { kind: 'list', scope: 'session' },
-      'conversation.input.left': { kind: 'list', scope: 'session' },
+      'conversation.input.left': { kind: 'list', scope: 'session-maybe' },
       'conversation.input.right': { kind: 'list', scope: 'session' },
       'conversation.hero.brand.mark': { kind: 'single', scope: 'root' },
       'conversation.hero.workspace': { kind: 'single', scope: 'root' },
@@ -613,21 +613,23 @@ export function apply(ctx: Context): void {
     }),
   }, WorkspaceUtility)
 
-  // Keep the WangH picker registered at a lower shadowing priority in every
-  // document.  Its component is inert outside an embedded host, while the
-  // generic DSH picker remains available there.  This removes an activation
-  // order race where the generic picker could win before the host flag was
-  // installed and navigate to an empty session.
-  slots.register({
-    name: 'conversation.hero.workspace',
-    priority: -10,
-    locale: NS,
-    inject: () => ({
-      hooks: { workspaceBinding: workspaceBindingStore },
-      bindWorkspace,
-      draft: workspacePickerDraft,
-    }),
-  }, ProjectWorkspacePicker)
+  // The host writes __DSH_EMBEDDED__ in the bootstrap script before the
+  // document bundle runs. Register one picker for that document only: a
+  // single slot cannot contain an inert fallback, and registering the WangH
+  // entry in standalone DSH would shadow its native picker even when this
+  // component returns null.
+  if (dshEmbedded()) {
+    slots.register({
+      name: 'conversation.hero.workspace',
+      priority: -10,
+      locale: NS,
+      inject: () => ({
+        hooks: { workspaceBinding: workspaceBindingStore },
+        bindWorkspace,
+        draft: workspacePickerDraft,
+      }),
+    }, ProjectWorkspacePicker)
+  }
 
   // Installed Skills are the user-selectable layer above Chat/Work's native
   // tools. The Host applies each mode's defaults and owns validation,
@@ -637,28 +639,39 @@ export function apply(ctx: Context): void {
     id: 'skills',
     order: -10,
     locale: NS,
-    inject: (sessionId: SessionId) => ({
-      listSkills: async (signal: AbortSignal) => {
-        const { result } = await api.skills.list({ sessionId }, signal)
-        if (!result.ok) throw new Error(`skill.list failed: ${result.error.code}: ${result.error.message}`)
-        return result.value.skills
-      },
-      selectSkills: async (selected: readonly string[]) => {
-        const { result } = await api.skills.select({ sessionId, skills: selected })
-        if (!result.ok) throw new Error(`skill.select failed: ${result.error.code}: ${result.error.message}`)
-        return result.value.skills
-      },
-      listTools: async (signal: AbortSignal) => {
-        const { result } = await api.tools.list({ sessionId }, signal)
-        if (!result.ok) throw new Error(`tool.list failed: ${result.error.code}: ${result.error.message}`)
-        return result.value.tools
-      },
-      selectTools: async (selected: readonly string[]) => {
-        const { result } = await api.tools.select({ sessionId, tools: selected })
-        if (!result.ok) throw new Error(`tool.select failed: ${result.error.code}: ${result.error.message}`)
-        return result.value.tools
-      },
-    }),
+    inject: (sessionId: SessionId | undefined) => {
+      // A blank embedded Hero has no selected runtime scope yet, but the host
+      // has already supplied the ephemeral DSH session id.  Resolve it lazily
+      // for every RPC so workspace/model rebinds do not require remounting the
+      // resident extension control.
+      const targetSessionId = (): SessionId => {
+        const target = sessionId ?? dshInjectedSessionId()
+        if (target === undefined) throw new Error('DSH session is not ready')
+        return target
+      }
+      return {
+        listSkills: async (signal: AbortSignal) => {
+          const { result } = await api.skills.list({ sessionId: targetSessionId() }, signal)
+          if (!result.ok) throw new Error(`skill.list failed: ${result.error.code}: ${result.error.message}`)
+          return result.value.skills
+        },
+        selectSkills: async (selected: readonly string[]) => {
+          const { result } = await api.skills.select({ sessionId: targetSessionId(), skills: selected })
+          if (!result.ok) throw new Error(`skill.select failed: ${result.error.code}: ${result.error.message}`)
+          return result.value.skills
+        },
+        listTools: async (signal: AbortSignal) => {
+          const { result } = await api.tools.list({ sessionId: targetSessionId() }, signal)
+          if (!result.ok) throw new Error(`tool.list failed: ${result.error.code}: ${result.error.message}`)
+          return result.value.tools
+        },
+        selectTools: async (selected: readonly string[]) => {
+          const { result } = await api.tools.select({ sessionId: targetSessionId(), tools: selected })
+          if (!result.ok) throw new Error(`tool.select failed: ${result.error.code}: ${result.error.message}`)
+          return result.value.tools
+        },
+      }
+    },
   }, SkillControl)
 
   // The default composer body: its own single slot inside the composer

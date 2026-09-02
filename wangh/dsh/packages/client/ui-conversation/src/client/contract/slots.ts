@@ -225,7 +225,16 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
      * belongs next to the send button, and the docks for anything taller than
      * one row.
      */
-    'conversation.input.left': { kind: 'list'; scope: 'session'; owner: InputZone }
+    /**
+     * Left-side extension control.  This seat remains mounted on the blank
+     * Hero as a session-maybe surface: the embedded host already supplies an
+     * ephemeral DSH target before an OpenWebUI chat row exists, so hiding the
+     * control until a durable session is selected makes the first-message
+     * capability picker disappear.  Its owner is optional in that phase;
+     * extension entries must use their injected target rather than assuming
+     * a conversation snapshot is present.
+     */
+    'conversation.input.left': { kind: 'list'; scope: 'session-maybe'; owner: InputMaybeZone }
     /**
      * The right end of the same tool row, before the primary send button —
      * the seat for a control the user reaches on the way to sending (the
@@ -335,6 +344,12 @@ export interface ConversationHeaderActionOwnerProps {}
 export interface InputZone {
   readonly session: ConversationSnapshot
   readonly input: InputState
+}
+
+/** Owner share for an input-left entry that also renders on the blank Hero. */
+export interface InputMaybeZone {
+  readonly session?: ConversationSnapshot
+  readonly input?: InputState
 }
 
 /**
