@@ -9,8 +9,6 @@ interface ProviderOptions {
   numResults: number
   contextMaxCharacters: number
   maxResponseBytes: number
-  maxAttempts: number
-  retryBaseDelayMs: number
   timeoutMs: number
 }
 
@@ -32,8 +30,6 @@ const options = (timeoutMs: number) => ({
   numResults: 8,
   contextMaxCharacters: 12_000,
   maxResponseBytes: 256 * 1024,
-  maxAttempts: 3,
-  retryBaseDelayMs: 1,
   timeoutMs,
 })
 
@@ -91,7 +87,7 @@ afterEach(() => {
 describe('Wanglab MCP search deadline', () => {
   it('defaults below the outer DSH tool-call budget', () => {
     expect(new searchModule.Config({}).timeoutMs).toBe(searchModule.WANGLAB_MCP_SEARCH_TIMEOUT_MS)
-    expect(searchModule.WANGLAB_MCP_SEARCH_TIMEOUT_MS).toBe(55_000)
+    expect(searchModule.WANGLAB_MCP_SEARCH_TIMEOUT_MS).toBe(25_000)
   })
 
   it('classifies its own deadline as WEB_SEARCH_TIMEOUT', async () => {
@@ -123,58 +119,47 @@ describe('Wanglab MCP search deadline', () => {
     await rejection
   })
 
-  it('retries a transient transport failure inside the one search deadline', async () => {
-    const fetcher = vi.fn()
-      .mockRejectedValueOnce(new TypeError('fetch failed'))
-      .mockResolvedValueOnce(searchResponse())
+  it('returns one successful MCP response without another request', async () => {
+    const fetcher = vi.fn().mockResolvedValue(searchResponse())
     vi.stubGlobal('fetch', fetcher)
 
     await expect(new searchModule.WanglabMcpSearchProvider(options(25_000)).search({ query: 'news' }))
       .resolves.toMatchObject({
         sources: [{ url: 'https://example.com/news', title: 'Example result' }],
       })
-    expect(fetcher).toHaveBeenCalledTimes(2)
-  })
-
-  it('honors Retry-After when the provider rate limits a request', async () => {
-    vi.useFakeTimers()
-    const fetcher = vi.fn()
-      .mockResolvedValueOnce(new Response(null, {
-        status: 429,
-        headers: { 'retry-after': '1' },
-      }))
-      .mockResolvedValueOnce(searchResponse())
-    vi.stubGlobal('fetch', fetcher)
-
-    const search = new searchModule.WanglabMcpSearchProvider(options(25_000))
-      .search({ query: 'news' })
-    await vi.advanceTimersByTimeAsync(999)
     expect(fetcher).toHaveBeenCalledTimes(1)
-    await vi.advanceTimersByTimeAsync(1)
-
-    await expect(search).resolves.toMatchObject({
-      sources: [{ url: 'https://example.com/news' }],
-    })
-    expect(fetcher).toHaveBeenCalledTimes(2)
   })
 
-  it('retries a transient server response', async () => {
+  it('does not repeat a failed transport request', async () => {
     const fetcher = vi.fn()
-      .mockResolvedValueOnce(new Response(null, { status: 503 }))
-      .mockResolvedValueOnce(searchResponse())
-    vi.stubGlobal('fetch', fetcher)
-
-    await expect(new searchModule.WanglabMcpSearchProvider(options(25_000)).search({ query: 'news' }))
-      .resolves.toMatchObject({ sources: [{ url: 'https://example.com/news' }] })
-    expect(fetcher).toHaveBeenCalledTimes(2)
-  })
-
-  it('stops after the configured transport-attempt limit', async () => {
-    const fetcher = vi.fn().mockRejectedValue(new TypeError('fetch failed'))
+      .mockRejectedValue(new TypeError('fetch failed'))
     vi.stubGlobal('fetch', fetcher)
 
     await expect(new searchModule.WanglabMcpSearchProvider(options(25_000)).search({ query: 'news' }))
       .rejects.toMatchObject({ code: 'WEB_PROVIDER_ERROR' })
-    expect(fetcher).toHaveBeenCalledTimes(3)
+    expect(fetcher).toHaveBeenCalledTimes(1)
+  })
+
+  it('returns a provider error for rate limiting without a hidden retry', async () => {
+    const fetcher = vi.fn()
+      .mockResolvedValue(new Response(null, {
+        status: 429,
+        headers: { 'retry-after': '1' },
+      }))
+    vi.stubGlobal('fetch', fetcher)
+
+    await expect(new searchModule.WanglabMcpSearchProvider(options(25_000)).search({ query: 'news' }))
+      .rejects.toMatchObject({ code: 'WEB_PROVIDER_ERROR' })
+    expect(fetcher).toHaveBeenCalledTimes(1)
+  })
+
+  it('returns a provider error for a server failure without a hidden retry', async () => {
+    const fetcher = vi.fn()
+      .mockResolvedValue(new Response(null, { status: 503 }))
+    vi.stubGlobal('fetch', fetcher)
+
+    await expect(new searchModule.WanglabMcpSearchProvider(options(25_000)).search({ query: 'news' }))
+      .rejects.toMatchObject({ code: 'WEB_PROVIDER_ERROR' })
+    expect(fetcher).toHaveBeenCalledTimes(1)
   })
 })

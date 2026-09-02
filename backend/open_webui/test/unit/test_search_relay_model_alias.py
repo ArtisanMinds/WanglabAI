@@ -47,7 +47,9 @@ def _disable_model_db(monkeypatch):
 
 
 def test_search_only_claims_are_rejected():
-    request = SimpleNamespace(state=SimpleNamespace(token=SimpleNamespace(credentials="token")))
+    request = SimpleNamespace(
+        state=SimpleNamespace(token=SimpleNamespace(credentials="token"))
+    )
 
     original = agents_router.decode_token
     agents_router.decode_token = lambda _token: {"harness_search": True}
@@ -96,7 +98,9 @@ async def test_relay_run_requires_the_signed_run_header(monkeypatch):
     monkeypatch.setattr(
         agents_router.Agents,
         "get_run",
-        lambda run_id, user_id: run if (run_id, user_id) == (run.id, "user-search") else None,
+        lambda run_id, user_id: (
+            run if (run_id, user_id) == (run.id, "user-search") else None
+        ),
     )
 
     with pytest.raises(HTTPException) as raised:
@@ -200,12 +204,14 @@ async def test_native_relays_resolve_admin_alias_without_discovery_row(
             request, display["id"], model=display
         )
     else:
-        url, key, config, upstream = await agents_router._resolve_native_relay_connection(
-            request,
-            display["id"],
-            model=display,
-            expected_protocol=expected_protocol,
-            label="OpenAI Chat Completions",
+        url, key, config, upstream = (
+            await agents_router._resolve_native_relay_connection(
+                request,
+                display["id"],
+                model=display,
+                expected_protocol=expected_protocol,
+                label="OpenAI Chat Completions",
+            )
         )
 
     assert url == (
@@ -386,7 +392,9 @@ async def test_responses_relay_forwards_conversation_search_tool_unchanged(monke
 
 
 @pytest.mark.asyncio
-async def test_gemini_relay_keeps_google_search_in_the_conversation_request(monkeypatch):
+async def test_gemini_relay_keeps_google_search_in_the_conversation_request(
+    monkeypatch,
+):
     run = SimpleNamespace(
         id="run-gemini",
         model_id="Managed Gemini",
@@ -440,7 +448,9 @@ async def test_gemini_relay_keeps_google_search_in_the_conversation_request(monk
 
     monkeypatch.setattr(agents_router, "_relay_run_and_model", resolve_run)
     monkeypatch.setattr(agents_router, "_gemini_upstream", gemini_upstream)
-    monkeypatch.setattr(agents_router, "_build_gemini_headers", lambda *_args, **_kwargs: {})
+    monkeypatch.setattr(
+        agents_router, "_build_gemini_headers", lambda *_args, **_kwargs: {}
+    )
     monkeypatch.setattr(
         agents_router,
         "_get_relay_http_session",

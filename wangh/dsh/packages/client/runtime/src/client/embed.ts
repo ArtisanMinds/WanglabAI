@@ -96,9 +96,14 @@ export function dshEmbeddedTargetMessage(
   }
 }
 
-/** Commit a validated target before hot-retargeting the resident runtime. */
-export function setDshEmbeddedTarget(target: DshEmbeddedTarget): void {
+/**
+ * Commit a validated target before hot-retargeting the resident runtime.
+ * @param target - host-selected chat, session, workspace, and model.
+ * @returns whether the chat-scoped transport base changed.
+ */
+export function setDshEmbeddedTarget(target: DshEmbeddedTarget): boolean {
   const host = globals()
+  const transportChanged = host.__DSH_BASE_PATH__ !== target.basePath
   host.__DSH_BASE_PATH__ = target.basePath
   host.__DSH_SESSION_ID__ = target.sessionId
   host.__DSH_WORKSPACE_ROOT__ = target.workspaceRoot
@@ -118,6 +123,7 @@ export function setDshEmbeddedTarget(target: DshEmbeddedTarget): void {
     && typeof (icons as Record<string, unknown>)[target.modelId] === 'string'
     ? (icons as Record<string, string>)[target.modelId]
     : undefined
+  return transportChanged
 }
 
 /** Validate one same-origin host title projection for the current session. */

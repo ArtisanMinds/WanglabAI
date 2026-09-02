@@ -23,8 +23,8 @@
 
 .root[data-layout='workspace'] .layout {
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: minmax(170px, 38%) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) minmax(220px, 38%);
+  grid-template-rows: minmax(0, 1fr);
   gap: 0;
 }
 
@@ -63,7 +63,7 @@
 }
 
 .root[data-layout='workspace'] .browser {
-  border-bottom: 1px solid var(--dsw-alias-border-l2);
+  border-left: 1px solid var(--dsw-alias-border-l2);
   background: var(--dsw-alias-bg-secondary);
 }
 
@@ -326,15 +326,37 @@
 }
 
 .root[data-layout='workspace'] .preview[data-preview-kind='code'],
-.root[data-layout='workspace'] .preview[data-preview-kind='pdf'] {
+.root[data-layout='workspace'] .preview[data-preview-kind='pdf'],
+.root[data-layout='workspace'] .preview[data-preview-kind='word'],
+.root[data-layout='workspace'] .preview[data-preview-kind='html'] {
   padding: 0;
 }
 
 .preview[data-workspace-root] {
-  background:
-    linear-gradient(var(--dsw-alias-border-l2), var(--dsw-alias-border-l2)) center / 48px 1px no-repeat,
-    linear-gradient(90deg, var(--dsw-alias-border-l2), var(--dsw-alias-border-l2)) center / 1px 48px no-repeat;
-  opacity: .45;
+  display: grid;
+  place-items: center;
+}
+
+.emptyPreview {
+  display: flex;
+  max-width: 260px;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  color: var(--dsw-alias-label-tertiary);
+  text-align: center;
+}
+
+.emptyPreview strong {
+  color: var(--dsw-alias-label-primary);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 20px;
+}
+
+.emptyPreview span {
+  font-size: 12px;
+  line-height: 18px;
 }
 
 .viewerToolbar {
@@ -419,6 +441,96 @@
   width: 100vw;
   height: 100vh;
   border: 0;
+}
+
+.word {
+  display: grid;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  grid-template-rows: 36px minmax(0, 1fr);
+  overflow: hidden;
+  background: var(--dsw-alias-bg-secondary);
+}
+
+.word:fullscreen {
+  width: 100vw;
+  height: 100vh;
+}
+
+.wordDocument {
+  width: min(100% - 32px, 760px);
+  min-height: calc(100% - 32px);
+  box-sizing: border-box;
+  margin: 16px auto;
+  overflow: auto;
+  padding: 32px clamp(20px, 6%, 56px);
+  background: var(--dsw-alias-bg-base);
+  box-shadow: var(--dsw-shadow-lv2);
+  color: var(--dsw-alias-label-primary);
+  font-size: 14px;
+  line-height: 1.65;
+}
+
+.wordDocument img {
+  max-width: 100%;
+  height: auto;
+}
+
+.html {
+  display: grid;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  grid-template-rows: 36px minmax(0, 1fr);
+}
+
+.htmlToolbar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-markdown-code-block-banner);
+}
+
+.htmlTab {
+  height: 28px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.htmlTab:hover,
+.htmlTab[data-active] {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.htmlTab:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: 1px;
+}
+
+.htmlFrame,
+.htmlSource {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  box-sizing: border-box;
+  border: 0;
+  background: var(--dsw-alias-bg-base);
+}
+
+.htmlSource {
+  overflow: auto;
 }
 
 .presentationBody {
@@ -675,8 +787,25 @@
 }
 
 @container workspace-file-panel (max-width: 480px) {
+  .root[data-layout='workspace'] .layout {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) minmax(180px, 38%);
+  }
+
+  .root[data-layout='workspace'] .browser {
+    border-top: 1px solid var(--dsw-alias-border-l2);
+    border-left: 0;
+  }
+
   .root[data-layout='workspace'] .preview {
     padding: 8px;
+  }
+
+  .root[data-layout='workspace'] .preview[data-preview-kind='code'],
+  .root[data-layout='workspace'] .preview[data-preview-kind='pdf'],
+  .root[data-layout='workspace'] .preview[data-preview-kind='word'],
+  .root[data-layout='workspace'] .preview[data-preview-kind='html'] {
+    padding: 0;
   }
 }
 

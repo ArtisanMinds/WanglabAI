@@ -16,11 +16,8 @@
 // proves that opening the first blank Session fills the strict outlets without
 // replacing those nodes.
 //
-// The round-trip against a loopback host is far too fast to observe, so this
-// scenario HOLDS the `session.history` response open in the browser's network
-// handler and asserts the visible frame while it is in flight. That wait is
-// what makes the assertions non-vacuous: without the phase exemption, the held
-// window is exactly when `settling` would be painted and the composer hidden.
+// A restored blank summary may still contain command lifecycle events, so the
+// reload pulls history while retaining the Hero throughout that request.
 //
 // Zero model calls: registering a workspace and opening its blank session are
 // host RPCs with no model involvement. A stray stream would fail loud with
@@ -31,7 +28,7 @@ import { afterAll, beforeAll, describe, expect, it, onTestFailed } from 'vitest'
 import { acknowledgeReloadConnectionLoss, launchWebScaffold, watchConsole, type WebScaffold } from './scaffold.ts'
 import { connectFreshWorkspace, newEnglishPage, saveFailureShot } from './support.ts'
 
-/** Wire path of the history round-trip the conversation root waits out (POST /api/session.history). */
+/** Wire path used to prove restored blank sessions recover command-only history. */
 const HISTORY_ROUTE = '**/api/session.history'
 
 /**
@@ -131,12 +128,9 @@ describe('web e2e: startup auto-selection', () => {
     const historyHeld = new Promise<void>((resolve) => { releaseHistory = resolve })
     let historyRequested = (): void => {}
     const historyInFlight = new Promise<void>((resolve) => { historyRequested = resolve })
-    let gated = false
+    let historyRequests = 0
     await page.route(HISTORY_ROUTE, async (route) => {
-      // Only the auto-selection's own round-trip is held; later pages must not
-      // deadlock behind a gate this test has already released.
-      if (gated) { await route.continue(); return }
-      gated = true
+      historyRequests += 1
       historyRequested()
       await historyHeld
       await route.continue()
@@ -146,9 +140,6 @@ describe('web e2e: startup auto-selection', () => {
     await page.reload({ waitUntil: 'commit' })
     await historyInFlight
 
-    // The frame a user sees while the session is still opening: hero phase, the
-    // hero title, and a composer that is actually painted (`settling` hides the
-    // seat with `visibility:hidden`, which Playwright reports as not visible).
     await page.waitForSelector(ROOT_PHASE, { timeout: 15_000 })
     expect(await page.locator(ROOT_PHASE).first().getAttribute('data-phase')).toBe('hero')
     expect(await page.getByText('Create Future Here').isVisible()).toBe(true)
@@ -159,8 +150,7 @@ describe('web e2e: startup auto-selection', () => {
       .waitFor({ timeout: 15_000 })
     acknowledgeReloadConnectionLoss(tripwire, warningsBefore)
 
-    // Settling is not merely absent from the frame sampled above: the root
-    // never entered it at any point of the load.
+    expect(historyRequests).toBe(1)
     expect(await recordedPhases(page)).toEqual(['hero'])
     expect(tripwire.pageErrors).toEqual([])
   }, 120_000)

@@ -1,5 +1,5 @@
 - menu:
-  - menuitem "Work Full work Core tools, planning, goals, background jobs, delegation, todo, workflows, and all installed Skills.":
-    - text: Work Full work Core tools, planning, goals, background jobs, delegation, todo, workflows, and all installed Skills.
+  - menuitem "Work Enterprise Suite Complete workflow — Planning, tasks, background jobs, team collaboration, and all capabilities":
+    - text: Work Enterprise Suite Complete workflow — Planning, tasks, background jobs, team collaboration, and all capabilities
     - img
-  - menuitem "Chat Direct work Persistent Shell, files, code, Web search and fetch; extra Skills start disabled."
+  - menuitem "Chat Quick Development Instant execution — Shell, files, code, web search"

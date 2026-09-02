@@ -139,43 +139,53 @@ def test_unknown_explicit_protocol_never_falls_back_to_openai(protocol):
 
 
 @pytest.mark.parametrize(
-    ("run_protocol", "model", "expected_family", "expected_hosted"),
+    (
+        "run_protocol",
+        "model",
+        "expected_protocol",
+        "expected_family",
+        "expected_hosted",
+    ),
     (
         (
             "anthropic-messages",
             {"provider_family": "claude"},
+            "anthropic-messages",
             "anthropic",
             True,
         ),
         (
             "openai-responses",
             {"catalogProvider": "xai"},
+            "openai-responses",
             "xai",
             True,
         ),
         (
             "google-generative-ai",
             {"api_type": "gemini"},
+            "google-generative-ai",
             "google",
             True,
         ),
         (
             "openai-completions",
             {"provider_family": "deepseek"},
+            "openai-completions",
             "deepseek",
             False,
         ),
     ),
 )
 def test_dsh_search_route_claims_preserve_run_model_and_hosted_support(
-    run_protocol, model, expected_family, expected_hosted
+    run_protocol, model, expected_protocol, expected_family, expected_hosted
 ):
     run = SimpleNamespace(protocol=run_protocol, model_id="managed-model")
 
     claims = dsh_search_route_claims(run, model)
 
     assert claims == {
-        "search_protocol": run_protocol,
+        "search_protocol": expected_protocol,
         "search_model_id": "managed-model",
         "search_family": expected_family,
         "search_uses_run_model": expected_hosted,

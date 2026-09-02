@@ -48,6 +48,7 @@ const TOOLS: readonly ToolEntry[] = [
 const WORK_TOOLS: readonly ToolEntry[] = [
   { name: 'bash', description: 'Terminal', enabled: true },
   { name: 'web_search', description: 'Search the Web', enabled: true },
+  { name: 'web_fetch', description: 'Fetch a Web page', enabled: true },
   { name: 'write', description: 'Write a file', enabled: true },
   { name: 'job_list', description: 'List jobs', enabled: true },
   { name: 'subagent', description: 'Delegate work', enabled: true },
@@ -110,16 +111,48 @@ describe('SkillControl', () => {
     const disabledTools = TOOLS.map(tool => ({ ...tool, enabled: false }))
     render(<SkillControl {...props({
       sessionId: undefined,
-      useSessions: (selector: (state: unknown) => unknown) => selector({ byId: {} }),
+      useSessions: (selector: (state: unknown) => unknown) => selector({
+        byId: { 'hero-chat-session': { agentPreset: 'minimal' } },
+      }),
       listSkills: () => Promise.resolve(CATALOG.map(skill => ({ ...skill, enabled: false }))),
       listTools: () => Promise.resolve(disabledTools),
     })} />)
 
     fireEvent.click(screen.getByRole('button', { name: /(?:Extensions|拓展)/ }))
-    const web = await screen.findByRole('menuitem', { name: /web/i })
-    const pdf = screen.getByRole('menuitem', { name: /pdf/i })
-    expect(web.getAttribute('aria-pressed')).toBe('false')
-    expect(pdf.getAttribute('aria-pressed')).toBe('false')
+    const search = await screen.findByRole('menuitem', { name: /^Search$/i })
+    const fetch = screen.getByRole('menuitem', { name: /fetch/i })
+    expect(search.getAttribute('aria-pressed')).toBe('false')
+    expect(fetch.getAttribute('aria-pressed')).toBe('false')
+    expect(screen.queryByRole('menuitem', { name: /pdf/i })).toBeNull()
+  })
+
+  it('keeps an opened catalog alive while the initial Chat preset resolves', async () => {
+    const skills = Promise.withResolvers<readonly SkillEntry[]>()
+    const tools = Promise.withResolvers<readonly ToolEntry[]>()
+    const listSkills = vi.fn(() => skills.promise)
+    const listTools = vi.fn(() => tools.promise)
+    const unresolved = (selector: (state: unknown) => unknown) => selector({
+      byId: { 'skill-session': { agentPreset: undefined } },
+    })
+    const view = render(<SkillControl {...props({ listSkills, listTools, useSessions: unresolved })} />)
+
+    fireEvent.click(screen.getByRole('button', { name: /(?:Extensions|拓展)/ }))
+    expect(await screen.findByRole('menuitem', { name: 'Loading capabilities…' })).toBeTruthy()
+
+    view.rerender(<SkillControl {...props({
+      listSkills,
+      listTools,
+      useSessions: sessions('minimal'),
+    })} />)
+    await act(async () => {
+      skills.resolve(CATALOG.map(skill => ({ ...skill, enabled: false })))
+      tools.resolve(TOOLS.map(tool => ({ ...tool, enabled: false })))
+    })
+
+    expect(await screen.findByRole('menuitem', { name: /^Search$/i })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /(?:Extensions|拓展)/ }).getAttribute('aria-expanded')).toBe('true')
+    expect(listSkills).toHaveBeenCalledOnce()
+    expect(listTools).toHaveBeenCalledOnce()
   })
 
   it('loads only on open and persists an installed Skill toggle', async () => {
@@ -185,7 +218,8 @@ describe('SkillControl', () => {
     render(<SkillControl {...props({ listTools: () => Promise.reject(new Error('catalog unavailable')) })} />)
     fireEvent.click(screen.getByRole('button', { name: /(?:Extensions|拓展)/ }))
     expect(await screen.findByText('catalog unavailable')).toBeTruthy()
-    expect(screen.queryByRole('menuitem', { name: /web/i })).toBeNull()
+    expect(screen.queryByRole('menuitem', { name: /search/i })).toBeNull()
+    expect(screen.queryByRole('menuitem', { name: /fetch/i })).toBeNull()
     expect(screen.queryByRole('menuitem', { name: /code/i })).toBeNull()
   })
 
@@ -205,7 +239,7 @@ describe('SkillControl', () => {
     const selectTools = vi.fn((names: readonly string[]) => Promise.resolve(names))
     render(<SkillControl {...props({ selectTools })} />)
     fireEvent.click(screen.getByRole('button', { name: /(?:Extensions|拓展)/ }))
-    await screen.findByRole('menuitem', { name: /web/i })
+    await screen.findByRole('menuitem', { name: /^Search$/i })
 
     expect(screen.queryByRole('menuitem', { name: 'bash' })).toBeNull()
     expect(screen.queryByRole('menuitem', { name: 'read' })).toBeNull()
@@ -244,7 +278,7 @@ describe('SkillControl', () => {
     expect(screen.queryByRole('menuitem', { name: /pdf/i })).toBeNull()
   })
 
-  it('keeps installed Skills selectable in Chat and expands tools in Work', async () => {
+  it('keeps Chat focused and exposes installed Skills only in Work', async () => {
     const listSkills = vi.fn(() => Promise.resolve(CATALOG))
     const listTools = vi.fn(() => Promise.resolve(WORK_TOOLS))
     const view = render(<SkillControl {...props({
@@ -254,9 +288,10 @@ describe('SkillControl', () => {
     })} />)
 
     fireEvent.click(screen.getByRole('button', { name: /(?:Extensions|拓展)/ }))
-    expect(await screen.findByRole('menuitem', { name: /web/i })).toBeTruthy()
-    expect(screen.getByRole('menuitem', { name: /pdf/i })).toBeTruthy()
-    expect(screen.getByRole('menuitem', { name: /presentations/i })).toBeTruthy()
+    expect(await screen.findByRole('menuitem', { name: /^Search$/i })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: /fetch/i })).toBeTruthy()
+    expect(screen.queryByRole('menuitem', { name: /pdf/i })).toBeNull()
+    expect(screen.queryByRole('menuitem', { name: /presentations/i })).toBeNull()
 
     view.rerender(<SkillControl {...props({
       listSkills,
@@ -268,7 +303,8 @@ describe('SkillControl', () => {
     expect(await screen.findByRole('menuitem', { name: /presentations/i })).toBeTruthy()
     expect(screen.getByText('Work · Complete work environment')).toBeTruthy()
     expect(screen.getByRole('menuitem', { name: /pdf/i })).toBeTruthy()
-    expect(screen.getByRole('menuitem', { name: /web/i })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: /^Search$/i })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: /fetch/i })).toBeTruthy()
     expect(screen.getByRole('menuitem', { name: /code/i })).toBeTruthy()
     expect(screen.getByRole('menuitem', { name: /background jobs/i })).toBeTruthy()
     expect(screen.getByRole('menuitem', { name: /subagents/i })).toBeTruthy()
@@ -308,7 +344,7 @@ describe('SkillControl', () => {
     expect(trigger.textContent).not.toContain('research-private')
     fireEvent.click(trigger)
     expect(await screen.findByText('Custom · Custom capability set')).toBeTruthy()
-    expect(screen.getByRole('menuitem', { name: /web/i })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: /^Search$/i })).toBeTruthy()
     expect(screen.getByRole('menuitem', { name: /code/i })).toBeTruthy()
     expect(screen.getByRole('menuitem', { name: /background jobs/i })).toBeTruthy()
     expect(screen.getByRole('menuitem', { name: 'mcp · research · sources' })).toBeTruthy()

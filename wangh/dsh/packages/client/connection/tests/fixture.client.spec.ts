@@ -274,6 +274,10 @@ describe('createFixtureApi', () => {
     await new Promise(resolve => setTimeout(resolve, 10)) // let the stream register
     const created = await api.sessions.create(req({}))
     if (!created.result.ok) throw new Error('create failed')
+    expect(created.result.value.projections).toMatchObject({
+      asOfSeq: -1,
+      values: { imageLimits: { maxImagesPerMessage: 20, maxImageDimension: 2000 } },
+    })
     await consuming
     if (!created.result.ok) throw new Error('create failed')
     const createdId = created.result.value.sessionId
@@ -787,7 +791,7 @@ describe('createFixtureApi', () => {
       workspaceId: made.result.value.workspace.workspaceId,
       sessionId: preallocated,
     }))
-    expect(created.result).toEqual({ ok: true, value: { sessionId: preallocated } })
+    expect(created.result).toMatchObject({ ok: true, value: { sessionId: preallocated } })
     const frames = await framesPromise
     expect(frames[0]).toMatchObject({
       type: 'host/workspace-changed', workspace: { sessionIds: [preallocated] },
@@ -803,7 +807,7 @@ describe('createFixtureApi', () => {
       workspaceId: made.result.value.workspace.workspaceId,
       sessionId: preallocated,
     }))
-    expect(retried.result).toEqual({ ok: true, value: { sessionId: preallocated } })
+    expect(retried.result).toMatchObject({ ok: true, value: { sessionId: preallocated } })
     const listed = await api.sessions.list(req({}))
     if (!listed.result.ok) throw new Error('session list failed')
     expect(listed.result.value.items.filter(item => item.sessionId === preallocated)).toHaveLength(1)

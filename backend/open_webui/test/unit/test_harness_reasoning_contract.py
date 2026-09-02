@@ -331,17 +331,7 @@ def test_upstream_route_identity_recovers_a_legacy_alias_from_model_mapping():
     )
 
 
-@pytest.mark.asyncio
-async def test_native_provider_setup_uses_exact_user_effort_without_catalog_rpc(
-    monkeypatch,
-):
-    calls = []
-
-    class Client:
-        async def rpc(self, method, payload, **kwargs):
-            calls.append((method, payload, kwargs))
-            return {}
-
+def _provider_setup_executor(client):
     executor = object.__new__(harness_runtime.HarnessRunExecutor)
     executor.request = SimpleNamespace(
         app=SimpleNamespace(
@@ -372,7 +362,7 @@ async def test_native_provider_setup_uses_exact_user_effort_without_catalog_rpc(
     }
     executor.form_data = {}
     executor.metadata = {}
-    executor.client = Client()
+    executor.client = client
     executor.connection = {}
     executor.provider = "wanglab-run-test"
     executor.credential_ref = "WANGLAB_MODEL_TEST"
@@ -381,6 +371,21 @@ async def test_native_provider_setup_uses_exact_user_effort_without_catalog_rpc(
         return {"revision": 1}
 
     executor._settings_namespace = settings_namespace
+    return executor
+
+
+@pytest.mark.asyncio
+async def test_native_provider_setup_uses_exact_user_effort_without_catalog_rpc(
+    monkeypatch,
+):
+    calls = []
+
+    class Client:
+        async def rpc(self, method, payload, **kwargs):
+            calls.append((method, payload, kwargs))
+            return {}
+
+    executor = _provider_setup_executor(Client())
     monkeypatch.setattr(
         harness_runtime.Users,
         "get_user_by_id",
@@ -422,6 +427,57 @@ async def test_native_provider_setup_uses_exact_user_effort_without_catalog_rpc(
             "reasoningEffort": "high",
         }
     ]
+
+
+@pytest.mark.asyncio
+async def test_native_provider_setup_drops_a_stale_exact_model_effort(monkeypatch):
+    calls = []
+
+    class Client:
+        async def rpc(self, method, payload, **kwargs):
+            calls.append((method, dict(payload), kwargs))
+            if method == "session.selectModel" and "reasoningEffort" in payload:
+                raise harness_runtime.HarnessRpcError(
+                    method,
+                    {
+                        "code": "model-unavailable",
+                        "message": 'model does not support reasoning effort "high"',
+                    },
+                )
+            return {}
+
+    executor = _provider_setup_executor(Client())
+    cleared = []
+    monkeypatch.setattr(
+        harness_runtime.Users,
+        "get_user_by_id",
+        lambda _user_id: executor.user,
+    )
+    monkeypatch.setattr(
+        harness_runtime,
+        "_clear_user_reasoning_effort",
+        lambda user, model_id: cleared.append((user.id, model_id)),
+    )
+
+    await executor._configure_provider("relay-token")
+
+    selections = [
+        payload for method, payload, _kwargs in calls if method == "session.selectModel"
+    ]
+    assert selections == [
+        {
+            "sessionId": "session-a",
+            "provider": "wanglab-run-test",
+            "model": "managed-gpt",
+            "reasoningEffort": "high",
+        },
+        {
+            "sessionId": "session-a",
+            "provider": "wanglab-run-test",
+            "model": "managed-gpt",
+        },
+    ]
+    assert cleared == [("user-a", "managed-gpt")]
 
 
 @pytest.mark.asyncio

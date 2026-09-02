@@ -17,7 +17,7 @@
   - button "Close":
     - img
     - text: Close
-  - text: Default mode Chat keeps the core tools and no extra Skills. Work enables the full installed Skill set.
+  - text: Default mode Chat provides fast development tools. Work provides the complete workflow and all capabilities.
   - button "Work":
     - text: Work
     - img

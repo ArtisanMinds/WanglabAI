@@ -798,6 +798,89 @@ def test_same_workspace_subspace_switch_skips_all_dsh_rpc(
     )]
 
 
+def test_create_native_child_folder_passes_parent_to_folder_table(monkeypatch):
+    context = _model_context()
+    context.session.project_id = None
+    context.session.chat_id = "chat-a"
+    context.chat.folder_id = None
+    parent = SimpleNamespace(id="folder-parent", name="Parent", parent_id=None, meta={})
+    child = SimpleNamespace(
+        id="folder-child", name="Child", parent_id=parent.id, meta={}
+    )
+    folders = [parent]
+    inserted = []
+    bound = []
+    request = SimpleNamespace(
+        json=lambda: asyncio.sleep(
+            0,
+            result={
+                "createFolder": {"name": "Child", "parentId": parent.id}
+            },
+        )
+    )
+    rebound = dsh_web.DshChatContext(
+        chat_id="chat-a",
+        chat=SimpleNamespace(folder_id=child.id),
+        session=context.session,
+    )
+
+    monkeypatch.setattr(
+        dsh_web,
+        "_resolve_chat_context",
+        lambda *_args, **_kwargs: rebound if bound else context,
+    )
+    monkeypatch.setattr(
+        dsh_web.Folders,
+        "get_folder_by_id_and_user_id",
+        lambda folder_id, user_id: parent
+        if (folder_id, user_id) == (parent.id, "user-a")
+        else None,
+    )
+    monkeypatch.setattr(
+        dsh_web.Folders, "get_folders_by_user_id", lambda _user_id: folders
+    )
+
+    def insert(user_id, form, parent_id=None):
+        inserted.append((user_id, form.name, parent_id))
+        folders.append(child)
+        return child
+
+    monkeypatch.setattr(dsh_web.Folders, "insert_new_folder", insert)
+    monkeypatch.setattr(
+        dsh_web.Agents,
+        "bind_empty_chat_workspace",
+        lambda chat_id, **values: bound.append((chat_id, values)),
+    )
+    monkeypatch.setattr(
+        dsh_web,
+        "_resolve_target",
+        lambda *_args, **_kwargs: pytest.fail(
+            "native Folder selection must not rotate the DSH session"
+        ),
+    )
+    monkeypatch.setattr(dsh_web, "_workspace_rebind_locks", {})
+    monkeypatch.setattr(
+        dsh_web,
+        "_workspace_binding_payload",
+        lambda _user, value: {
+            "projectId": None,
+            "folderId": value.chat.folder_id,
+            "root": value.workspace_root,
+            "chatId": value.chat_id,
+            "sessionId": value.harness_session_id,
+            "chatPath": "/c/chat-a",
+            "locked": False,
+            "folders": [],
+        },
+    )
+
+    result = asyncio.run(dsh_web.bind_dsh_chat_workspace(request, "chat-a", _user()))
+
+    assert inserted == [("user-a", "Child", "folder-parent")]
+    assert result["folderId"] == "folder-child"
+    assert bound[0][1]["harness_session_id"] == "dsh-a"
+
+
 def test_prompt_admission_conflict_happens_before_draft_materialization(monkeypatch):
     context = _model_context()
     context = dsh_web.DshChatContext(

@@ -53,7 +53,8 @@ describe('embedded chat target', () => {
       blank: false,
       workspace: { sessionId: 'session-a', root: '/workspace/user-a', chatPath: '/c/chat-a' },
     })
-    setDshEmbeddedTarget(target!)
+    expect(setDshEmbeddedTarget(target!)).toBe(true)
+    expect(setDshEmbeddedTarget(target!)).toBe(false)
     expect(globalThis).toMatchObject({
       __DSH_BASE_PATH__: target?.basePath,
       __DSH_SESSION_ID__: target?.sessionId,
@@ -77,7 +78,7 @@ describe('embedded chat target', () => {
     expect(dshEmbeddedChatTitle()).toBe('Generated title')
   })
 
-	it('accepts title updates only for the current same-origin session', () => {
+  it('accepts title updates only for the current same-origin session', () => {
     const host = globalThis as typeof globalThis & Record<string, unknown>
     host.__DSH_SESSION_ID__ = 'session-a'
     const update = (title: unknown, sessionId = 'session-a') => ({
@@ -90,15 +91,15 @@ describe('embedded chat target', () => {
     expect(dshEmbeddedChatTitleMessage(update('Other', 'session-b'), parent, origin)).toBeNull()
 
     setDshEmbeddedChatTitle('New Chat')
-		expect(dshEmbeddedChatTitle()).toBeUndefined()
-	})
+    expect(dshEmbeddedChatTitle()).toBeUndefined()
+  })
 
-	it('does not expose numeric placeholder titles in the embedded header', () => {
-		const target = dshEmbeddedTargetMessage(message({ chatTitle: '25' }), parent, origin)
-		expect(target?.chatTitle).toBeUndefined()
-		setDshEmbeddedTarget(target!)
-		expect(dshEmbeddedChatTitle()).toBeUndefined()
-	})
+  it('does not expose numeric placeholder titles in the embedded header', () => {
+    const target = dshEmbeddedTargetMessage(message({ chatTitle: '25' }), parent, origin)
+    expect(target?.chatTitle).toBeUndefined()
+    setDshEmbeddedTarget(target!)
+    expect(dshEmbeddedChatTitle()).toBeUndefined()
+  })
 
   it.each([
     ['origin', { origin: 'https://other.test' }],

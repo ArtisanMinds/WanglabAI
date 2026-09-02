@@ -410,7 +410,7 @@ describe('web e2e: seeded history renders through cold resume', () => {
       expect(directoryResponse.status()).toBe(200)
       expect(fileResponse.status()).toBe(200)
       await expect.poll(() => frame.getAttribute('data-details-collapsed'), { timeout: 5_000 }).toBeNull()
-      await page.getByRole('complementary', { name: 'Project explorer' }).waitFor({ timeout: 10_000 })
+      await page.getByRole('complementary', { name: 'Workspace explorer' }).waitFor({ timeout: 10_000 })
       await page.getByText('a.txt', { exact: true }).last().waitFor({ timeout: 10_000 })
       expect(requests).not.toContain('/api/host.openPath')
     } finally {

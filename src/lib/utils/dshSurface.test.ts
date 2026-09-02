@@ -1,15 +1,19 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+	DSH_DOCX_PREVIEW_REQUEST_MESSAGE,
+	DSH_DOCX_PREVIEW_RESULT_MESSAGE,
 	DSH_PPTX_PREVIEW_REQUEST_MESSAGE,
 	DSH_PPTX_PREVIEW_RESULT_MESSAGE,
 	DSH_READY_MESSAGE,
 	DSH_MODEL_SELECTED_MESSAGE,
+	dshDocxPreviewRequest,
 	dshModelSelectedMessage,
 	dshPptxPreviewRequest,
 	dshWorkspaceBindingMessage,
 	isDshReadyMessage,
 	parseDshWorkspaceBinding,
+	renderDshDocxPreview,
 	renderDshPptxPreview,
 	resolveDshSurfaceLocation
 } from './dshSurface';
@@ -31,7 +35,7 @@ describe('resolveDshSurfaceLocation', () => {
 		});
 	});
 
-	it('keeps one runtime for host echoes within the same chat', () => {
+	it('keeps one runtime document when DSH echoes a model selection to the host', () => {
 		const initial = resolveDshSurfaceLocation(null, {
 			apiBaseUrl: '/api/v1',
 			chatId: 'chat-a',
@@ -168,15 +172,11 @@ describe('embedded chat metadata', () => {
 			chatId: 'draft-1234567890abcdef1234567890abcdef',
 			sessionId: 'session-a',
 			chatPath: '/',
-			projects: [{ id: 1, name: 'Project', description: null, folderId: 'folder-a' }],
-			folders: [{ id: 'folder-a', name: 'Project', parentId: null, projectId: 1 }]
+			folders: [{ id: 'folder-a', name: 'Project', parentId: null, projectId: null }]
 		};
 		expect(parseDshWorkspaceBinding(binding)).toEqual(binding);
 		expect(parseDshWorkspaceBinding({ ...binding, root: '../outside' })).toBeNull();
 		expect(parseDshWorkspaceBinding({ ...binding, folderId: 42 })).toBeNull();
-		expect(
-			parseDshWorkspaceBinding({ ...binding, projects: [{ id: '1', name: 'Project' }] })
-		).toBeNull();
 		expect(parseDshWorkspaceBinding({ ...binding, folders: [] })).not.toBeNull();
 		expect(
 			parseDshWorkspaceBinding({
@@ -361,6 +361,81 @@ describe('PPTX preview bridge', () => {
 			})
 		).resolves.toEqual({
 			type: DSH_PPTX_PREVIEW_RESULT_MESSAGE,
+			requestId: request.requestId,
+			sessionId: request.sessionId,
+			path: request.path,
+			ok: false,
+			code: 'render-failed'
+		});
+	});
+});
+
+describe('DOCX preview bridge', () => {
+	const origin = 'http://candidate.test';
+	const frameWindow = {} as Window;
+	const validData = () => ({
+		type: DSH_DOCX_PREVIEW_REQUEST_MESSAGE,
+		requestId: 'docx:request-1',
+		sessionId: 'session-a',
+		workspaceRoot: '/workspace/project-a',
+		path: '/workspace/project-a/docs/brief.docx',
+		buffer: new Uint8Array([1, 2, 3]).buffer
+	});
+
+	it('accepts only the active workspace-scoped DOCX request', () => {
+		const request = dshDocxPreviewRequest(
+			{ origin, source: frameWindow, data: validData() },
+			origin,
+			frameWindow,
+			{ sessionId: 'session-a', workspaceRoot: '/workspace/project-a' }
+		);
+		expect(request).toMatchObject({
+			requestId: 'docx:request-1',
+			sessionId: 'session-a',
+			path: '/workspace/project-a/docs/brief.docx'
+		});
+		expect(request?.buffer.byteLength).toBe(3);
+		expect(
+			dshDocxPreviewRequest(
+				{ origin, source: frameWindow, data: validData() },
+				origin,
+				frameWindow,
+				{ sessionId: 'session-b', workspaceRoot: '/workspace/project-a' }
+			)
+		).toBeNull();
+		expect(
+			dshDocxPreviewRequest(
+				{
+					origin,
+					source: frameWindow,
+					data: { ...validData(), path: '/workspace/project-b/brief.docx' }
+				},
+				origin,
+				frameWindow
+			)
+		).toBeNull();
+	});
+
+	it('returns rendered HTML and contains converter failures', async () => {
+		const request = dshDocxPreviewRequest(
+			{ origin, source: frameWindow, data: validData() },
+			origin,
+			frameWindow
+		)!;
+		await expect(renderDshDocxPreview(request, async () => '<h1>Brief</h1>')).resolves.toEqual({
+			type: DSH_DOCX_PREVIEW_RESULT_MESSAGE,
+			requestId: request.requestId,
+			sessionId: request.sessionId,
+			path: request.path,
+			ok: true,
+			html: '<h1>Brief</h1>'
+		});
+		await expect(
+			renderDshDocxPreview(request, async () => {
+				throw new Error('broken archive');
+			})
+		).resolves.toEqual({
+			type: DSH_DOCX_PREVIEW_RESULT_MESSAGE,
 			requestId: request.requestId,
 			sessionId: request.sessionId,
 			path: request.path,

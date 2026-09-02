@@ -17,7 +17,7 @@
   - button "关闭":
     - img
     - text: 关闭
-  - text: 默认模式 Chat 保留核心工具且默认不启用额外 Skill；Work 默认启用全部已安装 Skill。
+  - text: 默认模式 Chat 用于快速开发；Work 提供完整工作流和全部能力。
   - button "Work":
     - text: Work
     - img

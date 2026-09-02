@@ -37,40 +37,36 @@ function pickerProps(
       selectedId: undefined,
       useWorkspaceBinding: bindSnapshotSelector(source),
       bindWorkspace,
-      draft: { query: '', name: '', description: '' },
+      draft: { query: '', name: '', parentId: null },
       t,
     } as unknown as Parameters<typeof ProjectWorkspacePicker>[0],
   }
 }
 
-describe('project workspace picker', () => {
+describe('conversation folder picker', () => {
   const binding = (): WorkspaceBindingState => ({
     projectId: null,
     root: '/home/user/workspace/.wangh/chats/opaque-a',
     label: 'Personal area',
     locked: false,
-    projects: [
-      { id: 2, name: 'Delivery', description: 'Release project', folderId: 'folder-delivery' },
-      { id: 3, name: 'Research', folderId: 'folder-research' },
-    ],
     folders: [
       { id: 'folder-delivery', name: 'Delivery', parentId: null, projectId: 2 },
       { id: 'folder-api', name: 'API', parentId: 'folder-delivery', projectId: 2 },
       { id: 'folder-release', name: 'Release', parentId: 'folder-api', projectId: 2 },
-      { id: 'folder-research', name: 'Research', parentId: null, projectId: 3 },
+      { id: 'folder-research', name: 'Research', parentId: null, projectId: null },
     ],
   })
 
-  it('starts in the unmetered personal area and reuses an existing project', async () => {
+  it('starts without a folder and selects an existing native folder', async () => {
     const setup = pickerProps(binding())
     render(<ProjectWorkspacePicker {...setup.props} />)
 
-    expect(await screen.findByRole('dialog', { name: 'Choose workspace' })).toBeTruthy()
+    expect(await screen.findByRole('dialog', { name: 'Choose folder' })).toBeTruthy()
     expect(
-      screen.getByText('Private directory for this conversation; does not use workspace storage'),
+      screen.getByText("Use this conversation's private directory without filing it in a folder"),
     ).toBeTruthy()
-    expect(screen.getByText('Workspaces')).toBeTruthy()
-    expect(screen.getByRole('button', { name: /No workspace/ }).querySelector('svg')).toBeTruthy()
+    expect(screen.getByText('Folders')).toBeTruthy()
+    expect(screen.getByRole('button', { name: /No folder/ }).querySelector('svg')).toBeTruthy()
     expect(screen.getByRole('button', { name: /Delivery/ }).querySelector('svg')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: /Delivery/ }))
 
@@ -118,60 +114,60 @@ describe('project workspace picker', () => {
     setup.anchor.remove()
   })
 
-  it('creates and binds a named project from the same picker', async () => {
+  it('creates and selects a native child folder from the same picker', async () => {
     const setup = pickerProps(binding())
     render(<ProjectWorkspacePicker {...setup.props} />)
 
-    await screen.findByRole('dialog', { name: 'Choose workspace' })
-    expect(screen.queryByRole('textbox', { name: 'Workspace name' })).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'New workspace' }))
-    fireEvent.change(screen.getByRole('textbox', { name: 'Workspace name' }), {
+    await screen.findByRole('dialog', { name: 'Choose folder' })
+    expect(screen.queryByRole('textbox', { name: 'Folder name' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'New folder' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Folder name' }), {
       target: { value: 'Launch' },
     })
-    fireEvent.change(screen.getByRole('textbox', { name: 'Description (optional)' }), {
-      target: { value: 'Q4 launch' },
+    fireEvent.change(screen.getByRole('combobox', { name: 'Parent folder' }), {
+      target: { value: 'folder-delivery' },
     })
     fireEvent.click(screen.getByRole('button', { name: 'Create' }))
 
     await waitFor(() => {
       expect(setup.bindWorkspace).toHaveBeenCalledWith({
-        create: { name: 'Launch', description: 'Q4 launch' },
+        createFolder: { name: 'Launch', parentId: 'folder-delivery' },
       })
     })
     setup.anchor.remove()
   })
 
-  it('keeps a project draft when the startup session remounts the picker', async () => {
+  it('keeps a folder draft when the startup session remounts the picker', async () => {
     const setup = pickerProps(binding())
     const view = render(<ProjectWorkspacePicker {...setup.props} />)
 
-    await screen.findByRole('dialog', { name: 'Choose workspace' })
-    fireEvent.click(screen.getByRole('button', { name: 'New workspace' }))
-    fireEvent.change(screen.getByRole('textbox', { name: 'Workspace name' }), {
-      target: { value: 'Candidate workspace 1787699999' },
+    await screen.findByRole('dialog', { name: 'Choose folder' })
+    fireEvent.click(screen.getByRole('button', { name: 'New folder' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Folder name' }), {
+      target: { value: 'Candidate folder 1787699999' },
     })
     view.unmount()
     render(<ProjectWorkspacePicker {...setup.props} />)
 
-    fireEvent.click(await screen.findByRole('button', { name: 'New workspace' }))
-    expect((await screen.findByRole<HTMLInputElement>('textbox', { name: 'Workspace name' })).value)
-      .toBe('Candidate workspace 1787699999')
+    fireEvent.click(await screen.findByRole('button', { name: 'New folder' }))
+    expect((await screen.findByRole<HTMLInputElement>('textbox', { name: 'Folder name' })).value)
+      .toBe('Candidate folder 1787699999')
     fireEvent.click(screen.getByRole('button', { name: 'Create' }))
     await waitFor(() => {
       expect(setup.bindWorkspace).toHaveBeenCalledWith({
-        create: { name: 'Candidate workspace 1787699999' },
+        createFolder: { name: 'Candidate folder 1787699999', parentId: null },
       })
     })
     setup.anchor.remove()
   })
 
-  it('prevents project changes after the first message', async () => {
+  it('prevents folder changes after the first message', async () => {
     const setup = pickerProps({ ...binding(), locked: true })
     render(<ProjectWorkspacePicker {...setup.props} />)
 
-    await screen.findByRole('dialog', { name: 'Choose workspace' })
+    await screen.findByRole('dialog', { name: 'Choose folder' })
     expect(screen.getByRole<HTMLButtonElement>('button', { name: /Delivery/ }).disabled).toBe(true)
-    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'New workspace' }).disabled).toBe(true)
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'New folder' }).disabled).toBe(true)
     expect(screen.getByText('Fixed after the first message')).toBeTruthy()
     setup.anchor.remove()
   })
@@ -180,8 +176,8 @@ describe('project workspace picker', () => {
     const setup = pickerProps(binding())
     render(<ProjectWorkspacePicker {...setup.props} />)
 
-    await screen.findByRole('dialog', { name: 'Choose workspace' })
-    fireEvent.pointerDown(screen.getByRole('textbox', { name: 'Search workspaces' }))
+    await screen.findByRole('dialog', { name: 'Choose folder' })
+    fireEvent.pointerDown(screen.getByRole('textbox', { name: 'Search folders' }))
     expect(setup.props.onClose).not.toHaveBeenCalled()
 
     fireEvent.pointerDown(document.body)
@@ -213,7 +209,7 @@ describe('project workspace picker', () => {
 
     render(<ProjectWorkspacePicker {...setup.props} />)
 
-    const dialog = await screen.findByRole('dialog', { name: 'Choose workspace' })
+    const dialog = await screen.findByRole('dialog', { name: 'Choose folder' })
     expect(dialog.style.top).toBe('144px')
     expect(dialog.style.left).toBe('468px')
     expect(dialog.style.maxHeight).toBe('460px')
@@ -240,7 +236,7 @@ describe('project workspace picker', () => {
 
     render(<ProjectWorkspacePicker {...setup.props} />)
 
-    const dialog = await screen.findByRole('dialog', { name: 'Choose workspace' })
+    const dialog = await screen.findByRole('dialog', { name: 'Choose folder' })
     expect(dialog.style.top).toBe('144px')
     expect(dialog.style.maxHeight).toBe('232px')
     setup.anchor.remove()
@@ -266,7 +262,7 @@ describe('project workspace picker', () => {
 
     render(<ProjectWorkspacePicker {...setup.props} />)
 
-    const dialog = await screen.findByRole('dialog', { name: 'Choose workspace' })
+    const dialog = await screen.findByRole('dialog', { name: 'Choose folder' })
     expect(dialog.style.top).toBe('50px')
     expect(dialog.style.maxHeight).toBe('460px')
     setup.anchor.remove()

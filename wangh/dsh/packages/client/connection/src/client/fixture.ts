@@ -2372,7 +2372,11 @@ function createFixtureWorld(options: FixtureOptions): FixtureWorld {
               if (options.failWorkspaceAttach) return attachFailure(requestedId, workspace.workspaceId)
               attachWorkspace(requestedId)
             }
-            return ok(request, { sessionId: requestedId })
+            const log = logOf(requestedId)
+            return ok(request, {
+              sessionId: requestedId,
+              projections: { asOfSeq: log.length - 1, values: projectionValuesOf(log) },
+            })
           }
         }
         const created: SessionSummary = {
@@ -2397,7 +2401,10 @@ function createFixtureWorld(options: FixtureOptions): FixtureWorld {
           if (workspace !== undefined) attachWorkspace(created.sessionId)
         }
         if (options.dropSessionCreateResponse) throw new Error('fixture: dropped session.create response after publication')
-        return ok(request, { sessionId: created.sessionId })
+        return ok(request, {
+          sessionId: created.sessionId,
+          projections: { asOfSeq: -1, values: projectionValuesOf([]) },
+        })
       },
       rename: (request) => {
         const missing = requireSession(request)

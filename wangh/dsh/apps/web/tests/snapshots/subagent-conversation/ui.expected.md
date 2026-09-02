@@ -50,9 +50,9 @@
 - button "Commands":
   - img
 - 'button "Access mode, current: Custom"': Custom
-- button "Skill":
+- button "Extensions":
   - img
-  - text: Skill · Work
+  - text: Extensions · Work
   - img
 - button "6% of context used"
 - button "Send message" [disabled]

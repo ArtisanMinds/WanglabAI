@@ -23,6 +23,7 @@ wangh/dsh/.pnpm-store
 /.ruff_cache
 /.mypy_cache
 /.coverage
+/.tmp-tests
 /.svelte-kit
 /build
 /package

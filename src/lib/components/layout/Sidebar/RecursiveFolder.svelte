@@ -72,15 +72,10 @@
 	let draggedOver = false;
 	let dragged = false;
 
-	let clickTimer = null;
-
 	let name = '';
 
 	const selectFolder = async () => {
-		const folder = await getFolderById(localStorage.token, folderId).catch((error) => {
-			toast.error(`${error}`);
-			return null;
-		});
+		const folder = folders[folderId];
 		if (!folder) return;
 
 		selectedFolder.set(folder);
@@ -633,33 +628,16 @@
 				role="button"
 				tabindex="0"
 				on:dblclick={(e) => {
-					if (clickTimer) {
-						clearTimeout(clickTimer); // cancel the single-click action
-						clickTimer = null;
-					}
+					e.stopPropagation();
 					renameHandler();
 				}}
 				on:click={async (e) => {
 					e.stopPropagation();
-					if (clickTimer) {
-						clearTimeout(clickTimer);
-						clickTimer = null;
-					}
-
-					clickTimer = setTimeout(() => {
-						void selectFolder().finally(() => {
-							clickTimer = null;
-						});
-					}, 100);
+					await selectFolder();
 				}}
 				on:keydown={async (e) => {
 					if (e.key === 'Enter' || e.key === ' ') {
 						e.preventDefault();
-						if (clickTimer) {
-							clearTimeout(clickTimer);
-							clickTimer = null;
-						}
-
 						await selectFolder();
 					}
 				}}

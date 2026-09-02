@@ -17,7 +17,7 @@ import type {
   ApprovalWait, ChatNodeTurnDataInjected, ChatScrollPosition, ChatViewInjected, ComposerBarInjected,
   ComposerChainProps, ConversationInjected, ConversationSessionHeaderInjected, ConversationSessionInjected,
   DetailsInjected, TerminalDockInjected, TerminalLease, TerminalSlot,
-  WorkspaceBindingState, WorkspaceFolder, WorkspaceProject, WorkspaceSelection,
+  WorkspaceBindingState, WorkspaceFolder, WorkspaceSelection,
 } from './contract/slots.ts'
 import type { InputNotice } from './input/contract.ts'
 import { createBillingStore, createChatStore } from './stores.ts'
@@ -167,29 +167,20 @@ function workspaceBindingFromHost(host: WanghHostWindow | null): WorkspaceBindin
 function workspaceBindingFromValue(value: unknown): WorkspaceBindingState | null {
   if (typeof value !== 'object' || value === null) return null
   const candidate = value as Partial<WorkspaceBindingState>
-  if (typeof candidate.root !== 'string'
-    || !Array.isArray(candidate.projects)
-    || !Array.isArray(candidate.folders)) return null
+  if (typeof candidate.root !== 'string' || !Array.isArray(candidate.folders)) return null
   if (candidate.folderId !== undefined
     && candidate.folderId !== null
     && (typeof candidate.folderId !== 'string' || candidate.folderId.trim() === '')) return null
-  const projects = candidate.projects.filter((item): item is WorkspaceProject => (
-    typeof item === 'object' && item !== null
-    && typeof (item as WorkspaceProject).id === 'number'
-    && typeof (item as WorkspaceProject).name === 'string'
-    && ((item as WorkspaceProject).folderId === undefined
-      || (item as WorkspaceProject).folderId === null
-      || typeof (item as WorkspaceProject).folderId === 'string')
-  ))
   const folders = candidate.folders.filter((item): item is WorkspaceFolder => (
     typeof item === 'object' && item !== null
     && typeof (item as WorkspaceFolder).id === 'string'
     && typeof (item as WorkspaceFolder).name === 'string'
     && ((item as WorkspaceFolder).parentId === null
       || typeof (item as WorkspaceFolder).parentId === 'string')
-    && typeof (item as WorkspaceFolder).projectId === 'number'
+    && ((item as WorkspaceFolder).projectId === null
+      || typeof (item as WorkspaceFolder).projectId === 'number')
   ))
-  if (projects.length !== candidate.projects.length || folders.length !== candidate.folders.length) return null
+  if (folders.length !== candidate.folders.length) return null
   return {
     projectId: typeof candidate.projectId === 'number' ? candidate.projectId : null,
     ...(candidate.folderId === undefined ? {} : { folderId: candidate.folderId }),
@@ -198,7 +189,6 @@ function workspaceBindingFromValue(value: unknown): WorkspaceBindingState | null
       ? { label: candidate.label }
       : {}),
     locked: candidate.locked === true,
-    projects,
     folders,
     ...(typeof candidate.chatId === 'string' && candidate.chatId.trim() !== ''
       ? { chatId: candidate.chatId }
@@ -326,7 +316,7 @@ export function apply(ctx: Context): void {
       }
     }, 'ui-conversation: embedded chat title')
   }
-  const workspacePickerDraft = { query: '', name: '', description: '' }
+  const workspacePickerDraft = { query: '', name: '', parentId: null as string | null }
   const activeTerminalClosePaths = new Set<string>()
   const requestTerminalClose = (path: string): void => {
     void fetch(path, { method: 'DELETE', credentials: 'same-origin', keepalive: true })

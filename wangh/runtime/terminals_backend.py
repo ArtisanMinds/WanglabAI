@@ -601,6 +601,10 @@ def _agent_container_config(
             f"{workspace_dir}:/home/user/workspace",
         ],
         "CpuShares": 1024,
+        # Docker's default seccomp profile masks the Landlock syscalls on the
+        # candidate host. The per-command DSH runner applies the filesystem
+        # policy inside this user-isolated executor container.
+        "SecurityOpt": ["seccomp=unconfined"],
     }
     network_name = _network_name(policy_id, user_id, context_id)
     if network_name:

@@ -64,10 +64,9 @@
 	} from '$lib/apis/chats';
 	import { generateOpenAIChatCompletion } from '$lib/apis/openai';
 	import { stopTask, stopTasksByChatId, getTaskIdsByChatId, handleError } from '$lib/apis';
-	import { updateFolderById } from '$lib/apis/folders';
-
 	import Navbar from '$lib/components/chat/Navbar.svelte';
 	import DshSurface from './DshSurface.svelte';
+	import { parseDshWorkspaceBinding } from '$lib/utils/dshSurface';
 	import EventConfirmDialog from '../common/ConfirmDialog.svelte';
 	import Spinner from '../common/Spinner.svelte';
 	import { getBanners } from '$lib/apis/configs';
@@ -393,10 +392,10 @@
 		return adopted?.newlyMaterialized === true;
 	};
 
-	const handleDshWorkspaceBound = () => {
+	const handleDshWorkspaceBound = (binding: { folderId?: string | null }) => {
 		// A browser draft has no sidebar row. The first accepted prompt performs
 		// the only refresh needed after OpenWebUI materializes it.
-		if ($chatId) refreshDshSidebar($chatId);
+		refreshDshSidebar($chatId || undefined, binding.folderId ?? null);
 	};
 
 	const handleDshModelSelected = (modelId: string) => {
@@ -405,7 +404,6 @@
 	};
 	const bindFolderToDshWorkspace = async (folder: any = $selectedFolder) => {
 		const projectId = wanghProjectIdFromFolder(folder);
-		if (projectId === null) return;
 		let targetChatId = residentDshChatId || $chatId || dshDraftId;
 		if (!targetChatId && !chatDestroyed) {
 			await initNewChat();
@@ -430,11 +428,18 @@
 					signal: controller.signal
 				}
 			);
-			if (!response.ok || controller.signal.aborted) return;
-			const binding = await response.json();
+			if (!response.ok) throw new Error(`HTTP ${response.status}`);
+			if (controller.signal.aborted) return;
+			const binding = parseDshWorkspaceBinding(await response.json());
+			if (binding === null || binding.chatId !== targetChatId) {
+				throw new Error('Invalid workspace binding');
+			}
 			window.dispatchEvent(new CustomEvent('wangh:workspace-bound', { detail: binding }));
 		} catch (error) {
-			if (!controller.signal.aborted) console.error('Failed to bind DSH workspace:', error);
+			if (!controller.signal.aborted) {
+				if (workspaceBindKey === key) workspaceBindKey = '';
+				console.error('Failed to bind DSH workspace:', error);
+			}
 		} finally {
 			if (workspaceBindController === controller) workspaceBindController = null;
 		}
@@ -454,15 +459,18 @@
 		loading = false;
 		folderLanding = true;
 	};
-	const handleFolderSelected = (event: Event) => {
+	const handleFolderSelected = async (event: Event) => {
 		const detail = (event as CustomEvent<{ folderId?: unknown; folder?: unknown }>).detail;
 		if (typeof detail?.folderId !== 'string' || detail.folderId === '') return;
 		const folder = detail.folder ?? $selectedFolder;
 		const dshSurface =
-			dshActive || conversationSurface === 'dsh' || resolveBlankChatSurface(selectedModels, $models) === 'dsh';
-		if (dshSurface && wanghProjectIdFromFolder(folder) !== null) {
+			dshActive ||
+			conversationSurface === 'dsh' ||
+			resolveBlankChatSurface(selectedModels, $models) === 'dsh';
+		if (dshSurface) {
 			folderLanding = false;
-			void bindFolderToDshWorkspace(folder);
+			await initNewChat();
+			await bindFolderToDshWorkspace(folder);
 			return;
 		}
 		resetForFolderLanding();
@@ -832,24 +840,6 @@
 		}
 	};
 
-	const savedModelIds = async () => {
-		if (
-			$selectedFolder &&
-			selectedModels.filter((modelId) => modelId !== '').length > 0 &&
-			JSON.stringify($selectedFolder?.data?.model_ids) !== JSON.stringify(selectedModels)
-		) {
-			await updateFolderById(localStorage.token, $selectedFolder.id, {
-				data: {
-					model_ids: selectedModels
-				}
-			});
-		}
-	};
-
-	$: if (selectedModels !== null) {
-		savedModelIds();
-	}
-
 	onMount(() => {
 		loading = true;
 		window.addEventListener('message', onMessageHandler);
@@ -898,21 +888,10 @@
 			}
 		});
 
-		const selectedFolderSubscribe = selectedFolder.subscribe(async (folder) => {
-			await tick();
-			if (
-				folder?.data?.model_ids &&
-				JSON.stringify(selectedModels) !== JSON.stringify(folder.data.model_ids)
-			) {
-				selectedModels = folder.data.model_ids;
-			}
-		});
-
 		return () => {
 			try {
 				pageSubscribe();
 				showControlsSubscribe();
-				selectedFolderSubscribe();
 				window.removeEventListener('message', onMessageHandler);
 				window.removeEventListener('wangh:new-chat', handleHostNewChat);
 				window.removeEventListener('wangh:folder-selected', handleFolderSelected);
@@ -1037,9 +1016,6 @@
 		} else {
 			if (retainedModels.length > 0) {
 				selectedModels = retainedModels;
-			} else if ($selectedFolder?.data?.model_ids) {
-				// Set from folder model IDs
-				selectedModels = $selectedFolder?.data?.model_ids;
 			} else {
 				if (sessionStorage.selectedModels) {
 					// Set from session storage (temporary selection)

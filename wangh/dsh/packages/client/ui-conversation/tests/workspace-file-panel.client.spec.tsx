@@ -17,6 +17,7 @@ import type { SessionProviderComponent } from '@deepseek-ai/dsh-client-ui-slots'
 import { createChatStore } from '../src/client/stores.ts'
 import { DetailsPanel } from '../src/client/skeleton/DetailsPanel.tsx'
 import { WorkspaceFilePanel } from '../src/client/skeleton/WorkspaceFilePanel.tsx'
+import { docxPreviewResult, requestDocxPreview } from '../src/client/skeleton/docx-preview-bridge.ts'
 import { pptxPreviewResult, requestPptxPreview } from '../src/client/skeleton/pptx-preview-bridge.ts'
 import { zh } from '../src/client/locales.ts'
 
@@ -102,6 +103,87 @@ function conversationSnapshot(): ConversationSnapshot {
 }
 
 describe('WorkspaceFilePanel', () => {
+  it('renders a correlated DOCX document returned by the WangH preview host', async () => {
+    const postMessage = vi.fn()
+    const parent = { postMessage } as unknown as Window
+    Object.defineProperty(window, 'parent', { configurable: true, value: parent })
+    const fs = workspaces({
+      path: '/workspace/docs/brief.docx',
+      mediaType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      encoding: 'base64',
+      content: 'AQID',
+      size: 3,
+    })
+    render(
+      <WorkspaceFilePanel
+        sessionId={SESSION}
+        cwd="/workspace"
+        path="/workspace/docs/brief.docx"
+        workspaces={fs}
+        onOpenFile={noopOpenFile}
+        t={t}
+      />,
+    )
+
+    await vi.waitFor(() => { expect(postMessage).toHaveBeenCalledOnce() })
+    const message = postMessage.mock.calls[0]?.[0] as {
+      requestId: string
+      sessionId: string
+      path: string
+    }
+    expect(message).toMatchObject({
+      type: 'wangh:dsh:docx-preview-request',
+      sessionId: String(SESSION),
+      path: '/workspace/docs/brief.docx',
+    })
+    window.dispatchEvent(new MessageEvent('message', {
+      origin: window.location.origin,
+      source: parent,
+      data: {
+        type: 'wangh:dsh:docx-preview-result',
+        requestId: message.requestId,
+        sessionId: message.sessionId,
+        path: message.path,
+        ok: true,
+        html: '<h1>Quarterly brief</h1><p>Ready</p>',
+      },
+    }))
+
+    expect(await screen.findByRole('heading', { name: 'Quarterly brief' })).toBeTruthy()
+    expect(document.querySelector('[data-docx-preview]')).not.toBeNull()
+    expect(screen.getByLabelText('下载文件').getAttribute('download')).toBe('brief.docx')
+  })
+
+  it('correlates DOCX preview results to the active request', () => {
+    const postMessage = vi.fn()
+    const parent = { postMessage } as unknown as Window
+    Object.defineProperty(window, 'parent', { configurable: true, value: parent })
+    const request = requestDocxPreview({
+      sessionId: String(SESSION),
+      workspaceRoot: '/workspace',
+      path: '/workspace/docs/brief.docx',
+      content: 'AQID',
+    })
+    const response = {
+      type: 'wangh:dsh:docx-preview-result',
+      ...request.address,
+      ok: true,
+      html: '<p>Ready</p>',
+    }
+    expect(docxPreviewResult(
+      { origin: request.origin, source: parent, data: response },
+      request.address,
+      parent,
+      request.origin,
+    )).toEqual({ ...request.address, ok: true, html: '<p>Ready</p>' })
+    expect(docxPreviewResult(
+      { origin: request.origin, source: parent, data: { ...response, path: '/workspace/docs/other.docx' } },
+      request.address,
+      parent,
+      request.origin,
+    )).toBeNull()
+  })
+
   it('renders correlated PPTX slides returned by the same-origin Host bridge', async () => {
     const postMessage = vi.fn()
     const parent = { postMessage } as unknown as Window
@@ -251,7 +333,6 @@ describe('WorkspaceFilePanel', () => {
           projectId: null,
           root: '/workspace',
           locked: false,
-          projects: [],
           folders: [],
         }))}
         t={t}
@@ -351,6 +432,55 @@ describe('WorkspaceFilePanel', () => {
     expect(screen.getByText('Ready').tagName).toBe('STRONG')
     expect(document.querySelector('[data-preview-kind="markdown"]')).not.toBeNull()
     expect(document.querySelector('[data-markdown-preview]')).not.toBeNull()
+  })
+
+  it('previews HTML in a sandbox and keeps source inspection available', async () => {
+    const source = '<!doctype html><html><body><h1>Workspace report</h1></body></html>'
+    const fs = workspaces({
+      path: '/workspace/report.html',
+      mediaType: 'text/html',
+      encoding: 'utf8',
+      content: source,
+      size: source.length,
+    })
+    render(
+      <WorkspaceFilePanel
+        sessionId={SESSION}
+        cwd="/workspace"
+        path="/workspace/report.html"
+        workspaces={fs}
+        onOpenFile={noopOpenFile}
+        layout="workspace"
+        t={t}
+      />,
+    )
+
+    await screen.findByRole('tab', { name: '预览' })
+    const frame = document.querySelector<HTMLIFrameElement>('[data-html-preview] iframe')!
+    expect(frame.getAttribute('sandbox')).toBe('')
+    expect(frame.srcdoc).toBe(source)
+    fireEvent.click(screen.getByRole('tab', { name: '源代码' }))
+    expect(document.querySelector('[data-read-surface="editor"]')?.textContent).toContain('Workspace report')
+  })
+
+  it('places the viewer before the file tree in the full Workspace surface', async () => {
+    const fs = workspaces(new Error('readFile must not be called'))
+    render(
+      <WorkspaceFilePanel
+        sessionId={SESSION}
+        cwd="/workspace"
+        workspaces={fs}
+        onOpenFile={noopOpenFile}
+        layout="workspace"
+        t={t}
+      />,
+    )
+
+    await screen.findByText('打开文件')
+    const layout = document.querySelector('[data-workspace-file-panel]')?.lastElementChild
+    expect(layout?.firstElementChild?.tagName).toBe('SECTION')
+    expect(layout?.lastElementChild?.tagName).toBe('ASIDE')
+    expect(screen.getByText('从右侧工作区文件树中选择一个文件')).toBeTruthy()
   })
 
   it('uses the full-height DSH editor presentation in the Workspace layout', async () => {

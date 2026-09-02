@@ -23,9 +23,9 @@ describe('wanghProjectIdFromFolder', () => {
 });
 
 describe('wanghFolderIdFromFolder', () => {
-	it('keeps ordinary OpenWebUI folders outside the WangH workspace bridge', () => {
+	it('accepts every native OpenWebUI folder', () => {
 		expect(wanghFolderIdFromFolder({ id: 'folder-1', meta: { [WANGH_PROJECT_FOLDER_KEY]: 42 } })).toBe('folder-1');
-		expect(wanghFolderIdFromFolder({ id: 'folder-2', meta: {} })).toBeNull();
+		expect(wanghFolderIdFromFolder({ id: 'folder-2', meta: {} })).toBe('folder-2');
 		expect(wanghFolderIdFromFolder({ id: 42, meta: { [WANGH_PROJECT_FOLDER_KEY]: 42 } })).toBeNull();
 	});
 });

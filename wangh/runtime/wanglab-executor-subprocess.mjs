@@ -5,6 +5,8 @@ import { SubprocessRuntime } from '@deepseek-ai/dsh-subprocess';
 
 const RUN_PROVIDER_PREFIX = 'wanglab-run-';
 const ROUTE_REFRESH_SKEW_SECONDS = 15;
+const EXECUTOR_LANDLOCK = '/usr/local/bin/landlock-run';
+const EXECUTOR_RIPGREP = '/usr/local/bin/rg';
 
 export const name = 'wanglab-executor-subprocess';
 
@@ -183,6 +185,14 @@ function outputMode(mode) {
 	};
 }
 
+function executorArgv(argv) {
+	const values = [...argv];
+	const executable = values[0]?.split('/').at(-1);
+	if (executable === 'landlock-run') values[0] = EXECUTOR_LANDLOCK;
+	if (executable === 'rg') values[0] = EXECUTOR_RIPGREP;
+	return values;
+}
+
 class RemoteProcessHandle {
 	constructor(router, runId, spec) {
 		this.router = router;
@@ -222,7 +232,7 @@ class RemoteProcessHandle {
 		try {
 			const created = await this.router.request(this.runId, '/executor/v1/processes', {
 				body: {
-					argv: [...this.spec.argv],
+					argv: executorArgv(this.spec.argv),
 					cwd: this.spec.cwd,
 					env: this.spec.env,
 					graceMs: this.spec.graceMs,
@@ -344,7 +354,7 @@ class RemoteTerminalHandle {
 	static async create(router, runId, spec) {
 		const created = await router.request(runId, '/executor/v1/terminals', {
 			body: {
-				argv: [...spec.argv],
+					argv: executorArgv(spec.argv),
 				cwd: spec.cwd,
 				env: spec.env,
 				rows: spec.rows,

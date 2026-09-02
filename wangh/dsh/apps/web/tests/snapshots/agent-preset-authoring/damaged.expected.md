@@ -18,12 +18,12 @@
     - img
     - text: 关闭
   - heading "模式" [level=2]
-  - paragraph: 新对话开始前，直接任务选择 Chat，需要计划与多步工作流时选择 Work；Skill 为当前对话增加能力。自定义模式以 Chat 或 Work 为基础，保存用户命名的 Skill 与工具组合。
+  - paragraph: 新对话开始前，直接任务选择 Chat，需要计划与多步工作流时选择 Work；拓展为当前对话增加能力。自定义模式以 Chat 或 Work 为基础，保存用户命名的拓展与工具组合。
   - heading "内置" [level=3]
   - list:
     - listitem:
       - 'button "当前使用: Work" [disabled] [pressed]':
-        - text: Work 内置 当前使用 包含核心工具、计划、目标、后台任务、委派、待办、工作流，并默认启用全部已安装 Skill。
+        - text: Work 内置 当前使用 完整工作流 - 规划、任务、后台作业、团队协作及全部技能 Complete workflow — Planning, tasks, background jobs, team collaboration, and all capabilities
         - code: standard
       - 'button "查看: Work"':
         - img
@@ -33,7 +33,7 @@
         - text: 复制
     - listitem:
       - 'button "设为默认: Chat"':
-        - text: Chat 内置 提供持久 Shell、文件、代码、联网搜索与抓取；额外 Skill 默认关闭。
+        - text: Chat 内置 即时执行 - Shell、文件、代码、网络搜索 Instant execution — Shell, files, code, web search
         - code: minimal
       - 'button "查看: Chat"':
         - img

@@ -816,20 +816,13 @@ export type ComposerAttachmentsProps =
 /** Full props of the attachment plugin's message-gallery entry. */
 export type MessageImagesProps = PropsRuntime<'conversation.message.images'> & PropsLocale<'conversation'>
 
-/** One OpenWebUI project available as a durable conversation workspace. */
-export interface WorkspaceProject {
-  id: number
-  name: string
-  description?: string | null
-  folderId?: string | null
-}
-
-/** Native OpenWebUI Folder used as a Workspace root or nested subspace. */
+/** Native OpenWebUI Folder available for conversation organization. */
 export interface WorkspaceFolder {
   id: string
   name: string
   parentId: string | null
-  projectId: number
+  /** Legacy Project ownership retained only to resolve its existing execution directory. */
+  projectId: number | null
 }
 
 /** Host-owned workspace binding shared by pre-prompt selection and file-root resolution. */
@@ -841,7 +834,6 @@ export interface WorkspaceBindingState {
   /** User-facing root name; the server path is intentionally not displayed. */
   label?: string
   locked: boolean
-  projects: readonly WorkspaceProject[]
   folders: readonly WorkspaceFolder[]
   /** Durable OpenWebUI chat that owns this binding. */
   chatId?: string
@@ -854,7 +846,7 @@ export interface WorkspaceBindingState {
 /** Workspace or nested subspace selection accepted by the WangH host. */
 export type WorkspaceSelection =
   | { projectId: number | null; folderId: string | null }
-  | { create: { name: string; description?: string } }
+  | { createFolder: { name: string; parentId?: string | null } }
 
 /** Short-lived authorization returned before an interactive terminal connects. */
 export interface TerminalLease {

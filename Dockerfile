@@ -8,7 +8,7 @@ FROM node:22-bookworm-slim AS node-runtime
 FROM ${OPEN_TERMINAL_BASE_IMAGE} AS open-terminal-source
 
 USER root
-RUN rm -rf /app/open_terminal /usr/local/lib/python3.12/site-packages/open_terminal
+RUN rm -r /app/open_terminal /usr/local/lib/python3.12/site-packages/open_terminal
 COPY wangh/open-terminal/open_terminal /usr/local/lib/python3.12/site-packages/open_terminal
 COPY wangh/open-terminal/entrypoint.sh /app/entrypoint.sh
 RUN chmod 0755 /app/entrypoint.sh \
@@ -29,9 +29,10 @@ RUN apt-get update \
         build-essential \
         ca-certificates \
         git \
+        musl-tools \
         python3 \
     && npm install --global pnpm@11.7.0 \
-    && rm -rf /var/lib/apt/lists/*
+    && find /var/lib/apt/lists -mindepth 1 -delete
 
 COPY wangh/dsh/package.json \
      wangh/dsh/pnpm-lock.yaml \
@@ -49,6 +50,10 @@ COPY wangh/dsh/website ./website
 
 RUN --mount=type=cache,id=wanglab-dsh-pnpm,target=/root/.local/share/pnpm/store \
     pnpm install --frozen-lockfile
+RUN pnpm --dir native/landlock-run build:native \
+    && launcher="$(find native/landlock-run/packages -path '*/bin/landlock-run' -type f -print -quit)" \
+    && test -n "$launcher" \
+    && install -m 0755 "$launcher" /opt/landlock-run
 RUN pnpm build:lib:host
 RUN pnpm build:lib:client
 RUN pnpm build:web
@@ -58,6 +63,10 @@ RUN pnpm --config.inject-workspace-packages=true \
 RUN test -n "$(find /opt/dsh-runtime/node_modules/.pnpm \
     -path '*/node_modules/@deepseek-ai/dsh-web-frontend/dist/index.html' \
     -print -quit)"
+RUN rg="$(find /opt/dsh-runtime/node_modules/.pnpm \
+    -path '*/node_modules/@vscode/ripgrep-*/bin/rg' -type f -print -quit)" \
+    && test -n "$rg" \
+    && install -m 0755 "$rg" /opt/rg
 
 FROM python:3.12-slim-bookworm AS dsh-worker
 
@@ -81,14 +90,15 @@ RUN apt-get update \
         'websockets>=13.0' \
     && groupadd --gid 1000 user \
     && useradd --uid 1000 --gid 1000 --create-home --shell /bin/bash user \
-    && rm -rf /var/lib/apt/lists/*
+    && find /var/lib/apt/lists -mindepth 1 -delete
 
 COPY --chown=user:user --from=dsh-build /opt/dsh-runtime /opt/dsh-runtime
 COPY --chown=user:user --from=dsh-build /opt/deepseek-harness/vendor/cosmokit /opt/deepseek-harness/vendor/cosmokit
 COPY --chown=user:user --from=dsh-build /opt/deepseek-harness/vendor/schemastery /opt/deepseek-harness/vendor/schemastery
+COPY --from=dsh-build /opt/landlock-run /opt/landlock-run
 RUN ln -s /opt/dsh-runtime/lib/bin.js /usr/local/bin/dsh \
     && chmod 0755 /opt/dsh-runtime/lib/bin.js \
-    && for package_scope in deepseek-ai wanglab-ai; do \
+    && for package_scope in deepseek-ai vscode wanglab-ai; do \
          mkdir -p "/opt/dsh-runtime/node_modules/@$package_scope"; \
          for package_dir in /opt/dsh-runtime/node_modules/.pnpm/@${package_scope}+*/node_modules/@${package_scope}/*; do \
            if [ -f "$package_dir/package.json" ]; then \
@@ -118,7 +128,7 @@ ENV HOME=/home/user \
     AGENT_WORKSPACE=/home/user/workspace \
     DSH_BUNDLED_SKILL_DIR=/opt/wangh/bundled-skills \
     WANGLAB_ROLE=dsh-worker \
-    DSH_PERMISSION_MODE=danger-full-access \
+    DSH_PERMISSION_MODE=workspace-write \
     DSH_TELEMETRY_DISABLED=1
 WORKDIR /home/user/workspace
 RUN dsh --version
@@ -146,7 +156,9 @@ RUN cp /app/entrypoint.sh /app/open-terminal-entrypoint.sh \
         tesseract-ocr-chi-tra \
         tini \
     && python3 -m pip install --no-cache-dir python-docx==1.2.0 \
-    && rm -rf /var/lib/apt/lists/*
+    && find /var/lib/apt/lists -mindepth 1 -delete
+COPY --from=dsh-build /opt/landlock-run /usr/local/bin/landlock-run
+COPY --from=dsh-build /opt/rg /usr/local/bin/rg
 COPY --chown=user:user --chmod=0644 wangh/runtime/gateway.py ./gateway.py
 COPY --chmod=0755 wangh/runtime/executor-entrypoint.sh /app/executor-entrypoint.sh
 RUN chmod 0755 /app/open-terminal-entrypoint.sh
@@ -211,7 +223,7 @@ RUN apt-get update \
         zstd \
     && groupadd --gid 1000 user \
     && useradd --uid 1000 --gid 1000 --create-home --shell /bin/bash user \
-    && rm -rf /var/lib/apt/lists/*
+    && find /var/lib/apt/lists -mindepth 1 -delete
 
 COPY backend/requirements.txt /tmp/wanglab-requirements.txt
 RUN python3 -m pip install --no-cache-dir --upgrade pip \
@@ -228,7 +240,7 @@ COPY wangh/terminals/terminals /opt/terminals/terminals
 COPY wangh/runtime/terminals_backend.py /opt/terminals/terminals/backends/docker.py
 COPY wangh/runtime/terminals_proxy.py /opt/terminals/terminals/routers/proxy.py
 RUN python3 -m pip install --no-cache-dir /opt/terminals \
-    && rm -rf /opt/terminals \
+    && rm -r /opt/terminals \
     && mkdir -p /app/data /app/backend/data
 
 COPY wangh/runtime/unified-entrypoint.sh /app/unified-entrypoint.sh

@@ -431,7 +431,7 @@ describe('web e2e: navigation & panes over a rich seeded session', () => {
     expect(directoryResponse.status()).toBe(200)
     expect(fileResponse.status()).toBe(200)
     await expect.poll(() => frame.getAttribute('data-details-collapsed'), { timeout: 5_000 }).toBeNull()
-    const explorer = page.getByRole('complementary', { name: 'Project explorer' })
+    const explorer = page.getByRole('complementary', { name: 'Workspace explorer' })
     await explorer.waitFor({ timeout: 10_000 })
     const navA = explorer.getByRole('button', { name: /^nav-a\.md(?:,|$)/ })
     await navA.waitFor({ timeout: 10_000 })

@@ -1,9 +1,9 @@
-import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { dshEmbedded } from '@deepseek-ai/dsh-client-runtime/client'
 import type { SnapshotStore } from '@deepseek-ai/dsh-client-runtime/client'
 import {
   IconCheckOutline16, IconChevronDownOutline14, IconFolderClose16,
-  IconFolderOpenOutline16, IconProjectAddOutline16,
+  IconFolderOpenOutline16,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale, PropsRuntime, InjectFace } from '@deepseek-ai/dsh-client-ui-slots'
 import type {
@@ -20,7 +20,7 @@ interface ProjectWorkspaceInjected {
 export interface ProjectWorkspacePickerDraft {
   query: string
   name: string
-  description: string
+  parentId: string | null
 }
 
 type ProjectWorkspacePickerProps = PropsRuntime<'conversation.hero.workspace'>
@@ -38,7 +38,7 @@ const ANCHOR_GAP = 6
 const POPOVER_WIDTH = 320
 const POPOVER_MAX_HEIGHT = 460
 
-/** OpenWebUI Workspace and nested Folder picker for the embedded draft hero. */
+/** Native OpenWebUI Folder picker for the embedded draft hero. */
 export function ProjectWorkspacePicker({
   open,
   anchorRef,
@@ -54,31 +54,38 @@ export function ProjectWorkspacePicker({
   const [position, setPosition] = useState<AnchorPosition | null>(null)
   const [query, setQuery] = useState(draft.query)
   const [name, setName] = useState(draft.name)
-  const [description, setDescription] = useState(draft.description)
+  const [parentId, setParentId] = useState(draft.parentId)
   const [createOpen, setCreateOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  const projects = useMemo(() => {
-    const needle = query.trim().toLocaleLowerCase()
-    const list = binding?.projects ?? []
-    if (!needle) return list
-    return list.filter(project => project.name.toLocaleLowerCase().includes(needle)
-      || (project.description ?? '').toLocaleLowerCase().includes(needle)
-      || (binding?.folders ?? []).some(folder => folder.projectId === project.id
-        && folder.name.toLocaleLowerCase().includes(needle)))
-  }, [binding?.folders, binding?.projects, query])
-
-  const foldersByParent = useMemo(() => {
-    const grouped = new Map<string, WorkspaceFolder[]>()
-    for (const folder of binding?.folders ?? []) {
-      if (folder.parentId === null) continue
-      const children = grouped.get(folder.parentId) ?? []
-      children.push(folder)
-      grouped.set(folder.parentId, children)
+  const folders = useMemo(() => {
+    const source = binding?.folders ?? []
+    const ids = new Set(source.map(folder => folder.id))
+    const children = new Map<string | null, WorkspaceFolder[]>()
+    for (const folder of source) {
+      const parentId = folder.parentId !== null && ids.has(folder.parentId)
+        ? folder.parentId
+        : null
+      const group = children.get(parentId) ?? []
+      group.push(folder)
+      children.set(parentId, group)
     }
-    return grouped
-  }, [binding?.folders])
+    const ordered: Array<{ folder: WorkspaceFolder; depth: number }> = []
+    const visited = new Set<string>()
+    const append = (folder: WorkspaceFolder, depth: number): void => {
+      if (visited.has(folder.id)) return
+      visited.add(folder.id)
+      ordered.push({ folder, depth })
+      for (const child of children.get(folder.id) ?? []) append(child, depth + 1)
+    }
+    for (const folder of children.get(null) ?? []) append(folder, 0)
+    for (const folder of source) append(folder, 0)
+    const needle = query.trim().toLocaleLowerCase()
+    return needle === ''
+      ? ordered
+      : ordered.filter(({ folder }) => folder.name.toLocaleLowerCase().includes(needle))
+  }, [binding?.folders, query])
 
   useLayoutEffect(() => {
     if (!open) return
@@ -118,7 +125,7 @@ export function ProjectWorkspacePicker({
       window.removeEventListener('resize', update)
       window.removeEventListener('scroll', update, true)
     }
-  }, [anchorRef, binding?.locked, createOpen, error, open, projects.length])
+  }, [anchorRef, binding?.locked, createOpen, error, folders.length, open])
 
   useEffect(() => {
     if (!open) return
@@ -172,11 +179,11 @@ export function ProjectWorkspacePicker({
     setError(null)
     try {
       await bindWorkspace(selection)
-      if ('create' in selection) {
+      if ('createFolder' in selection) {
         draft.name = ''
-        draft.description = ''
+        draft.parentId = null
         setName('')
-        setDescription('')
+        setParentId(null)
       }
       onClose()
     } catch (reason) {
@@ -212,9 +219,9 @@ export function ProjectWorkspacePicker({
         <div className={css.section}>
           <button
             type="button"
-            className={`${css.option} ${binding.projectId === null ? css.selected : ''}`}
+            className={`${css.option} ${binding.folderId == null ? css.selected : ''}`}
             disabled={busy || binding.locked}
-            aria-pressed={binding.projectId === null}
+            aria-pressed={binding.folderId == null}
             onClick={() => { void select({ projectId: null, folderId: null }) }}
           >
             <IconFolderClose16 className={css.optionIcon} />
@@ -222,56 +229,31 @@ export function ProjectWorkspacePicker({
               <strong>{t('workspace.conversationScope')}</strong>
               <small>{t('workspace.generalDescription')}</small>
             </span>
-            {binding.projectId === null && <IconCheckOutline16 className={css.check} />}
+            {binding.folderId == null && <IconCheckOutline16 className={css.check} />}
           </button>
         </div>
         <div className={css.section}>
-          <div className={css.sectionLabel}>{t('workspace.projectsGroup')}</div>
-          {projects.map(project => {
-            const rootSelected = binding.projectId === project.id
-              && binding.folderId === (project.folderId ?? null)
-            const renderChildren = (parentId: string, depth: number): ReactNode => (
-              (foldersByParent.get(parentId) ?? []).map(folder => {
-                const selected = binding.projectId === project.id && binding.folderId === folder.id
-                return (
-                  <div key={folder.id}>
-                    <button
-                      type="button"
-                      className={`${css.option} ${selected ? css.selected : ''}`}
-                      style={{ paddingLeft: 7 + depth * 18 }}
-                      disabled={busy || binding.locked}
-                      aria-pressed={selected}
-                      onClick={() => { void select({ projectId: project.id, folderId: folder.id }) }}
-                    >
-                      <IconFolderClose16 className={css.optionIcon} />
-                      <span className={css.optionCopy}><strong>{folder.name}</strong></span>
-                      {selected && <IconCheckOutline16 className={css.check} />}
-                    </button>
-                    {renderChildren(folder.id, depth + 1)}
-                  </div>
-                )
-              })
-            )
+          <div className={css.sectionLabel}>{t('workspace.foldersGroup')}</div>
+          {folders.map(({ folder, depth }) => {
+            const selected = binding.folderId === folder.id
             return (
-              <div key={project.id}>
-                <button
-                  type="button"
-                  className={`${css.option} ${rootSelected ? css.selected : ''}`}
-                  disabled={busy || binding.locked}
-                  aria-pressed={rootSelected}
-                  onClick={() => {
-                    void select({ projectId: project.id, folderId: project.folderId ?? null })
-                  }}
-                >
-                  <IconFolderOpenOutline16 className={css.optionIcon} />
-                  <span className={css.optionCopy}>
-                    <strong>{project.name}</strong>
-                    {project.description && <small>{project.description}</small>}
-                  </span>
-                  {rootSelected && <IconCheckOutline16 className={css.check} />}
-                </button>
-                {project.folderId ? renderChildren(project.folderId, 1) : null}
-              </div>
+              <button
+                key={folder.id}
+                type="button"
+                className={`${css.option} ${selected ? css.selected : ''}`}
+                style={{ paddingLeft: 7 + depth * 18 }}
+                disabled={busy || binding.locked}
+                aria-pressed={selected}
+                onClick={() => {
+                  void select({ projectId: folder.projectId, folderId: folder.id })
+                }}
+              >
+                {selected
+                  ? <IconFolderOpenOutline16 className={css.optionIcon} />
+                  : <IconFolderClose16 className={css.optionIcon} />}
+                <span className={css.optionCopy}><strong>{folder.name}</strong></span>
+                {selected && <IconCheckOutline16 className={css.check} />}
+              </button>
             )
           })}
         </div>
@@ -284,7 +266,7 @@ export function ProjectWorkspacePicker({
           disabled={busy || binding.locked}
           onClick={() => { setCreateOpen(value => !value) }}
         >
-          <IconProjectAddOutline16 className={css.optionIcon} />
+          <IconFolderOpenOutline16 className={css.optionIcon} />
           <span>{t('workspace.new')}</span>
           <IconChevronDownOutline14 className={`${css.createChevron} ${createOpen ? css.expanded : ''}`} />
         </button>
@@ -301,22 +283,26 @@ export function ProjectWorkspacePicker({
               }}
               autoFocus
             />
-            <input
+            <select
               className={css.input}
-              value={description}
-              placeholder={t('workspace.newDescription')}
-              aria-label={t('workspace.newDescription')}
+              value={parentId ?? ''}
+              aria-label={t('workspace.parentFolder')}
               onChange={(event) => {
-                draft.description = event.currentTarget.value
-                setDescription(draft.description)
+                draft.parentId = event.currentTarget.value || null
+                setParentId(draft.parentId)
               }}
-            />
+            >
+              <option value="">{t('workspace.topLevel')}</option>
+              {(binding.folders ?? []).map(folder => (
+                <option key={folder.id} value={folder.id}>{folder.name}</option>
+              ))}
+            </select>
             <button
               type="button"
               className={css.createButton}
               disabled={busy || binding.locked || name.trim() === ''}
               onClick={() => {
-                void select({ create: { name: name.trim(), ...(description.trim() ? { description: description.trim() } : {}) } })
+                void select({ createFolder: { name: name.trim(), parentId } })
               }}
             >
               {busy ? t('workspace.creating') : t('workspace.create')}

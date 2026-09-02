@@ -339,7 +339,8 @@ describe('embedded WangH bootstrap', () => {
   it('backfills the resident draft when first-send materialization keeps its id', async () => {
     const id = sid('draft-a')
     const b = bench()
-    await feedList(b, [{ id, cwd: '/workspace/a', blank: true }])
+    b.api.onCreate = () => Promise.resolve(ok({ sessionId: id }))
+    await b.svc.create({ sessionId: id, cwd: '/workspace/a' })
     b.svc.open(id)
     await Promise.resolve()
     const session = b.svc.binding(id)?.session
@@ -395,6 +396,43 @@ describe('embedded WangH bootstrap', () => {
       cwd: '/home/user/workspace',
       sessionId: 'wangh-session',
     })
+  })
+
+  it('coalesces same-target rebinds while their injected create is pending', async () => {
+    const b = bench()
+    await feedList(b, [{ id: 'session-a', cwd: '/workspace/a' }])
+    const creation = deferred<ReturnType<typeof ok<{ sessionId: SessionId }>>>()
+    b.api.onCreate = () => creation.promise
+
+    b.svc.rebindEmbeddedTarget(sid('session-b'), '/workspace/b', false)
+    const first = b.svc.activateEmbeddedTarget()
+    await Promise.resolve()
+    b.svc.rebindEmbeddedTarget(sid('session-b'), '/workspace/b', false)
+    const second = b.svc.activateEmbeddedTarget()
+    for (let i = 0; i < 4; i += 1) await Promise.resolve()
+
+    expect(b.api.callsOf('session.create')).toHaveLength(1)
+    creation.resolve(ok({ sessionId: sid('session-b') }))
+    await Promise.all([first, second])
+    expect(b.svc.list.getSnapshot().current).toBe('session-b')
+  })
+
+  it('allows a failed injected create to retry on the next activation', async () => {
+    const b = bench()
+    await feedList(b, [{ id: 'session-a', cwd: '/workspace/a' }])
+    b.api.onCreate = vi.fn()
+      .mockRejectedValueOnce(new Error('temporary transport failure'))
+      .mockResolvedValueOnce(ok({ sessionId: sid('session-b') }))
+
+    b.svc.rebindEmbeddedTarget(sid('session-b'), '/workspace/b', false)
+    await expect(b.svc.activateEmbeddedTarget()).rejects.toThrow('temporary transport failure')
+    await b.svc.activateEmbeddedTarget()
+
+    expect(b.api.callsOf('session.create')).toEqual([
+      { cwd: '/workspace/b', sessionId: 'session-b' },
+      { cwd: '/workspace/b', sessionId: 'session-b' },
+    ])
+    expect(b.svc.list.getSnapshot().current).toBe('session-b')
   })
 })
 
@@ -495,6 +533,38 @@ describe('cell (render-layer session kit)', () => {
     // Stage moves: the new occupant opens.
     b.svc.open(sid('s2'))
     expect(historyCalls().map(c => (c.payload as { sessionId: string }).sessionId)).toEqual(['s1', 's2'])
+  })
+
+  it('loads history for a restored blank summary without clearing its blank bit', async () => {
+    const b = bench()
+    await feedList(b, [{ id: 'command-only', blank: true }])
+
+    b.svc.open(sid('command-only'))
+    await Promise.resolve()
+
+    expect(b.api.callsOf('session.history')).toEqual([{
+      sessionId: 'command-only',
+      maxMessages: 50,
+    }])
+    expect(b.svc.binding(sid('command-only'))?.session.getSnapshot()).toMatchObject({
+      blank: true,
+      openState: 'open',
+    })
+  })
+
+  it('skips initial history only for a blank session created by this runtime', async () => {
+    const b = bench()
+    b.api.onCreate = () => Promise.resolve(ok({ sessionId: sid('fresh') }))
+
+    const fresh = await b.svc.create({ cwd: '/workspace/fresh' })
+    b.svc.open(fresh)
+    await Promise.resolve()
+
+    expect(b.api.callsOf('session.history')).toEqual([])
+    expect(b.svc.binding(fresh)?.session.getSnapshot()).toMatchObject({
+      blank: true,
+      openState: 'open',
+    })
   })
 
   it('startup restore: a persisted selection validated by the first projection opens its window unprompted', async () => {

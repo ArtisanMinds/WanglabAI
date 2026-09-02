@@ -6,7 +6,6 @@
 	import {
 		user,
 		chats,
-		settings,
 		chatId,
 		tags,
 		folders as _folders,
@@ -20,7 +19,6 @@
 		socket,
 		config,
 		isApp,
-		models,
 		selectedFolder,
 		WEBUI_NAME,
 		sidebarWidth,
@@ -57,10 +55,9 @@
 	import SearchModal from './SearchModal.svelte';
 	import FolderModal from './Sidebar/Folders/FolderModal.svelte';
 	import Sidebar from '../icons/Sidebar.svelte';
-	import PinnedModelList from './Sidebar/PinnedModelList.svelte';
 	import { slide } from 'svelte/transition';
 	import HotkeyHint from '../common/HotkeyHint.svelte';
-	import FolderOpen from '../icons/FolderOpen.svelte';
+	import Cube from '../icons/Cube.svelte';
 
 	let scrollTop = 0;
 
@@ -76,9 +73,6 @@
 
 	let showCreateFolderModal = false;
 
-	let pinnedModels = [];
-
-	let showPinnedModels = false;
 	let showFolders = false;
 
 	let folders = {};
@@ -93,10 +87,6 @@
 	let wanghSidebarRefresh: Promise<void> = Promise.resolve();
 
 	let newFolderId = null;
-
-	$: if ($selectedFolder) {
-		initFolders();
-	}
 
 	const initFolders = async () => {
 		if ($config?.features?.enable_folders === false) {
@@ -456,12 +446,6 @@
 						}
 					}
 				}
-			}),
-			settings.subscribe((value) => {
-				if (pinnedModels != value?.pinnedModels ?? []) {
-					pinnedModels = value?.pinnedModels ?? [];
-					showPinnedModels = pinnedModels.length > 0;
-				}
 			})
 		];
 
@@ -696,57 +680,20 @@
 					</Tooltip>
 				</div>
 
-				<div>
-					<Tooltip content={$i18n.t('Workspace')} placement="right">
+				{#if $user?.role === 'admin' || $user?.permissions?.workspace?.models}
+					<Tooltip content={$i18n.t('Models')} placement="right">
 						<a
 							class="cursor-pointer flex rounded-xl hover:bg-gray-100 dark:hover:bg-gray-850 transition group"
-							href="/projects"
+							href="/workspace/models"
 							on:click={itemClickHandler}
-							aria-label={$i18n.t('Workspace')}
+							aria-label={$i18n.t('Models')}
 							draggable="false"
 						>
 							<div class="self-center flex items-center justify-center size-9">
-								<FolderOpen className="size-4.5" />
+								<Cube className="size-4.5" />
 							</div>
 						</a>
 					</Tooltip>
-				</div>
-
-				{#if $user?.role === 'admin' || $user?.permissions?.workspace?.models}
-					<div class="">
-						<Tooltip content={$i18n.t('Models')} placement="right">
-							<a
-								class=" cursor-pointer flex rounded-xl hover:bg-gray-100 dark:hover:bg-gray-850 transition group"
-								href="/workspace"
-								on:click={async (e) => {
-									e.stopImmediatePropagation();
-									e.preventDefault();
-
-									goto('/workspace');
-									itemClickHandler();
-								}}
-								aria-label={$i18n.t('Models')}
-								draggable="false"
-							>
-								<div class=" self-center flex items-center justify-center size-9">
-									<svg
-										xmlns="http://www.w3.org/2000/svg"
-										fill="none"
-										viewBox="0 0 24 24"
-										stroke-width="1.5"
-										stroke="currentColor"
-										class="size-4.5"
-									>
-										<path
-											stroke-linecap="round"
-											stroke-linejoin="round"
-											d="M13.5 16.875h3.375m0 0h3.375m-3.375 0V13.5m0 3.375v3.375M6 10.5h2.25a2.25 2.25 0 0 0 2.25-2.25V6a2.25 2.25 0 0 0-2.25-2.25H6A2.25 2.25 0 0 0 3.75 6v2.25A2.25 2.25 0 0 0 6 10.5Zm0 9.75h2.25A2.25 2.25 0 0 0 10.5 18v-2.25a2.25 2.25 0 0 0-2.25-2.25H6a2.25 2.25 0 0 0-2.25 2.25V18A2.25 2.25 0 0 0 6 20.25Zm9.75-9.75H18a2.25 2.25 0 0 0 2.25-2.25V6A2.25 2.25 0 0 0 18 3.75h-2.25A2.25 2.25 0 0 0 13.5 6v2.25a2.25 2.25 0 0 0 2.25 2.25Z"
-										/>
-									</svg>
-								</div>
-							</a>
-						</Tooltip>
-					</div>
 				{/if}
 			</div>
 		</button>
@@ -915,69 +862,25 @@
 						</button>
 					</div>
 
-					<div class="px-[0.4375rem] flex justify-center text-gray-800 dark:text-gray-200">
-						<a
-							id="sidebar-projects-button"
-							class="grow flex items-center space-x-3 rounded-2xl px-2.5 py-2 hover:bg-gray-100 dark:hover:bg-gray-900 transition"
-							href="/projects"
-							on:click={itemClickHandler}
-							draggable="false"
-							aria-label={$i18n.t('Workspace')}
-						>
-							<div class="self-center"><FolderOpen className="size-4.5" /></div>
-							<div class="flex self-center translate-y-[0.5px]">
-								<div class="self-center text-sm font-primary">{$i18n.t('Workspace')}</div>
-							</div>
-						</a>
-					</div>
-
 					{#if $user?.role === 'admin' || $user?.permissions?.workspace?.models}
 						<div class="px-[0.4375rem] flex justify-center text-gray-800 dark:text-gray-200">
 							<a
-								id="sidebar-workspace-button"
+								id="sidebar-workspace-models-button"
 								class="grow flex items-center space-x-3 rounded-2xl px-2.5 py-2 hover:bg-gray-100 dark:hover:bg-gray-900 transition"
-								href="/workspace"
+								href="/workspace/models"
 								on:click={itemClickHandler}
 								draggable="false"
 								aria-label={$i18n.t('Models')}
 							>
-								<div class="self-center">
-									<svg
-										xmlns="http://www.w3.org/2000/svg"
-										fill="none"
-										viewBox="0 0 24 24"
-										stroke-width="2"
-										stroke="currentColor"
-										class="size-4.5"
-									>
-										<path
-											stroke-linecap="round"
-											stroke-linejoin="round"
-											d="M13.5 16.875h3.375m0 0h3.375m-3.375 0V13.5m0 3.375v3.375M6 10.5h2.25a2.25 2.25 0 0 0 2.25-2.25V6a2.25 2.25 0 0 0-2.25-2.25H6A2.25 2.25 0 0 0 3.75 6v2.25A2.25 2.25 0 0 0 6 10.5Zm0 9.75h2.25A2.25 2.25 0 0 0 10.5 18v-2.25a2.25 2.25 0 0 0-2.25-2.25H6a2.25 2.25 0 0 0-2.25 2.25V18A2.25 2.25 0 0 0 6 20.25Zm9.75-9.75H18a2.25 2.25 0 0 0 2.25-2.25V6A2.25 2.25 0 0 0 18 3.75h-2.25A2.25 2.25 0 0 0 13.5 6v2.25a2.25 2.25 0 0 0 2.25 2.25Z"
-										/>
-									</svg>
-								</div>
-
+								<div class="self-center"><Cube className="size-4.5" /></div>
 								<div class="flex self-center translate-y-[0.5px]">
-									<div class=" self-center text-sm font-primary">{$i18n.t('Models')}</div>
+									<div class="self-center text-sm font-primary">{$i18n.t('Models')}</div>
 								</div>
 							</a>
 						</div>
 					{/if}
 				</div>
 
-				{#if ($models ?? []).length > 0 && (($settings?.pinnedModels ?? []).length > 0 || $config?.default_pinned_models)}
-					<Folder
-						id="sidebar-models"
-						bind:open={showPinnedModels}
-						className="px-2 mt-0.5"
-						name={$i18n.t('Models')}
-						chevron={false}
-						dragAndDrop={false}
-					>
-						<PinnedModelList bind:selectedChatId {shiftKey} />
-					</Folder>
-				{/if}
 				{#if $config?.features?.enable_folders && ($user?.role === 'admin' || ($user?.permissions?.features?.folders ?? true))}
 					<Folder
 						id="sidebar-folders"

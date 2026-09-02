@@ -15,9 +15,9 @@ export const wanghProjectIdFromFolder = (folder: unknown): number | null => {
 	return Number.isSafeInteger(projectId) && projectId > 0 ? projectId : null;
 };
 
-/** Return the native Folder id only for a folder projected from a WangH project. */
+/** Return the id of any native OpenWebUI Folder selected for a conversation. */
 export const wanghFolderIdFromFolder = (folder: unknown): string | null => {
-	if (wanghProjectIdFromFolder(folder) === null || !folder || typeof folder !== 'object') return null;
+	if (!folder || typeof folder !== 'object' || Array.isArray(folder)) return null;
 	const id = (folder as { id?: unknown }).id;
 	return typeof id === 'string' && id.trim() !== '' ? id : null;
 };

@@ -49,7 +49,6 @@ function dockRuntime(workspace: { root: string; sessionId: SessionId }, open = t
       projectId: null,
       root: workspace.root,
       locked: false,
-      projects: [],
       folders: [],
       sessionId: workspace.sessionId,
     }),

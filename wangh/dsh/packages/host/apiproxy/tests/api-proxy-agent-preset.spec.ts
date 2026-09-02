@@ -110,6 +110,7 @@ const failingStandingKeys = new Set<string>()
 
 /** Per-agent service instances a mounted preset would own, keyed by session id. */
 const services = new Map<string, Record<string, unknown>>()
+const agentScopes = new WeakMap<Agent, ReturnType<typeof createScope>>()
 
 async function harness(
   presets?: readonly string[],
@@ -144,20 +145,23 @@ async function harness(
       // Setup runs before publication against a context that carries the
       // agent, and the agent reaches back through `agent.ctx` — the pair the
       // gateway's own `installTarget` relies on.
-      const agentCtx = ctx.extend({ agent })
+      const scope = createScope(ctx, agent)
+      agentScopes.set(agent, scope)
+      const agentCtx = scope.ctx.extend({ agent })
       ;(agent as { ctx?: Context }).ctx = agentCtx
       await options.setup?.(agentCtx)
       const unregister = ctx.agents.register(agent)
       const handle: AgentHandle = {
         agent,
-        dispose: () => {
+        dispose: async () => {
           coldSessions.set(agent.id, {
             meta: structuredClone(agent.session.header),
             events: structuredClone(agent.session.events),
           })
           unregister()
           handles.delete(agent.id)
-          return Promise.resolve()
+          agentScopes.delete(agent)
+          await scope.dispose()
         },
       }
       handles.set(agent.id, handle)
@@ -175,6 +179,7 @@ async function harness(
       })
       const agent = stubAgent(session)
       const scope = createScope(ctx, agent)
+      agentScopes.set(agent, scope)
       const agentCtx = scope.ctx.extend({ agent })
       ;(agent as { ctx?: Context }).ctx = agentCtx
       await options.setup?.(agentCtx)
@@ -184,6 +189,7 @@ async function harness(
         dispose: async () => {
           unregister()
           handles.delete(agent.id)
+          agentScopes.delete(agent)
           await scope.dispose()
         },
       }
@@ -237,7 +243,10 @@ async function installTools(ctx: Context): Promise<void> {
 
 /** Replace the harness's minimal context with an actual Agent scope. */
 function scopeAgent(ctx: Context, agent: Agent) {
+  const existing = agentScopes.get(agent)
+  if (existing !== undefined) return existing
   const scope = createScope(ctx, agent)
+  agentScopes.set(agent, scope)
   ;(agent as { ctx?: Context }).ctx = scope.ctx.extend({ agent })
   return scope
 }
@@ -586,7 +595,7 @@ describe('Chat and Work Skill defaults', () => {
     await ctx.fiber.dispose()
   })
 
-  it('starts a Work session with installed Skills enabled', async () => {
+  it('starts a Work session with installed Skills disabled', async () => {
     const sessionId = SessionId('skills-work-default')
     const registry = skillService('pdf', 'word', 'slides')
     services.set(sessionId, { skills: registry })
@@ -594,16 +603,17 @@ describe('Chat and Work Skill defaults', () => {
 
     await api.sessions.create(request({ sessionId, agentPreset: 'standard' }))
 
-    expect(ctx.sessions.get(sessionId)?.events.some(event => event.type === 'skill/selection')).toBe(false)
+    expect(ctx.sessions.get(sessionId)?.events.find(event => event.type === 'skill/selection'))
+      .toMatchObject({ data: { skills: [] } })
     expect((await api.skills.list(request({ sessionId }))).result).toMatchObject({
       ok: true,
       value: { skills: [
-        { name: 'pdf', enabled: true },
-        { name: 'word', enabled: true },
-        { name: 'slides', enabled: true },
+        { name: 'pdf', enabled: false },
+        { name: 'word', enabled: false },
+        { name: 'slides', enabled: false },
       ] },
     })
-    expect(registry.restrict).not.toHaveBeenCalled()
+    expect(registry.restrict).toHaveBeenCalledWith({ allow: [] })
     services.delete(sessionId)
     await ctx.fiber.dispose()
   })
@@ -627,14 +637,14 @@ describe('Chat and Work Skill defaults', () => {
     const workSelection = ctx.sessions.get(workId)?.events
       .filter(event => event.type === 'skill/selection').at(-1)
     expect(chatSelection).toMatchObject({ data: { skills: [] } })
-    expect(workSelection).toMatchObject({ data: { skills: ['pdf', 'word', 'slides'] } })
+    expect(workSelection).toMatchObject({ data: { skills: [] } })
     expect((await api.skills.list(request({ sessionId: chatId }))).result)
       .toMatchObject({ ok: true, value: { skills: [{ enabled: false }, { enabled: false }] } })
     expect((await api.skills.list(request({ sessionId: workId }))).result)
       .toMatchObject({ ok: true, value: { skills: [
-        { name: 'pdf', enabled: true },
-        { name: 'word', enabled: true },
-        { name: 'slides', enabled: true },
+        { name: 'pdf', enabled: false },
+        { name: 'word', enabled: false },
+        { name: 'slides', enabled: false },
       ] } })
     services.delete(chatId)
     services.delete(workId)
@@ -643,6 +653,26 @@ describe('Chat and Work Skill defaults', () => {
 })
 
 describe('Chat and Work native-tool defaults', () => {
+  it('keeps the complete native catalog enabled for Work sessions', async () => {
+    const { api, ctx } = await harness(['standard', 'minimal'])
+    await installTools(ctx)
+    ctx.tools.register(nativeTool('exit_plan_mode'))
+    ctx.tools.register(nativeTool('web_search'))
+
+    const sessionId = SessionId('tools-work-defaults')
+    const created = await api.sessions.create(request({ sessionId, agentPreset: 'standard' }))
+
+    expect(created.result.ok).toBe(true)
+    const agent = ctx.agents.get(sessionId)
+    if (agent === undefined) throw new Error('missing tools-work-defaults agent')
+    expect(agent.session.events.filter(event => event.type === 'tool/selection').at(-1))
+      .toMatchObject({ data: { tools: ['bash', 'read', 'exit_plan_mode', 'web_search'] } })
+    const listed = await api.tools.list(request({ sessionId }))
+    expect(listed.result.ok).toBe(true)
+    if (!listed.result.ok) throw new Error('unreachable')
+    expect(listed.result.value.tools.every(tool => tool.enabled)).toBe(true)
+  })
+
   it('restores the target preset tool catalog when a blank session changes mode', async () => {
     const { api, ctx } = await harness(['standard', 'minimal'])
     await installTools(ctx)
@@ -652,7 +682,8 @@ describe('Chat and Work native-tool defaults', () => {
       ctx.tools.register(nativeTool(name))
     }
     const sessionId = SessionId('tools-switch-defaults')
-    await api.sessions.create(request({ sessionId, agentPreset: 'standard' }))
+    const created = await api.sessions.create(request({ sessionId, agentPreset: 'standard' }))
+    if (!created.result.ok) throw new Error(JSON.stringify(created.result.error))
     const agent = ctx.agents.get(sessionId)
     if (agent === undefined) throw new Error('missing tools-switch-defaults agent')
     const scope = scopeAgent(ctx, agent)

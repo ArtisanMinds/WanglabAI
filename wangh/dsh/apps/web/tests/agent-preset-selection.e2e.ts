@@ -242,7 +242,10 @@ describe('web e2e: agent-preset selection', () => {
     const composer = page.locator('textarea:enabled').last()
 
     await expect.poll(() => liveTools(scaffold.baseUrl), { timeout: 15_000 }).toEqual(
-      expect.arrayContaining(['bash', 'read', 'edit', 'write', 'web_search', 'web_fetch']),
+      expect.arrayContaining(['bash', 'read', 'read_image', 'glob', 'grep', 'skill', 'ask_user_question']),
+    )
+    expect(await liveTools(scaffold.baseUrl)).not.toEqual(
+      expect.arrayContaining(['edit', 'write', 'web_search', 'web_fetch']),
     )
 
     // `minimal` keeps context compaction but omits planning and orchestration,
@@ -264,6 +267,9 @@ describe('web e2e: agent-preset selection', () => {
     await page.getByRole('button', { name: 'Chat' }).click()
     await page.getByRole('menuitem', { name: /^Work/ }).first().click()
     await expect.poll(() => livePreset(scaffold.baseUrl), { timeout: 15_000 }).toBe('standard')
+    await expect.poll(() => liveTools(scaffold.baseUrl), { timeout: 15_000 }).toEqual(
+      expect.arrayContaining(['bash', 'read', 'edit', 'write', 'web_search', 'web_fetch']),
+    )
 
     await composer.fill('/')
     await expect.poll(async () => (await menuOptions(page)).some(option => option.startsWith('compact')), {

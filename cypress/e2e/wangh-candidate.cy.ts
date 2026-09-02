@@ -223,7 +223,7 @@ function waitForDirectoryPath(suffix: string, attempts = 4): Cypress.Chainable<s
 describe('WangH candidate product surface', () => {
 	before(() => assertCandidateUrl());
 
-	it('authenticates in the browser and keeps legacy tool surfaces removed', () => {
+	it('authenticates with constrained access and disabled Chat extensions', () => {
 		signInThroughBrowser();
 		// A successful sign-in now lands directly on the native DSH surface.
 		// `Projects` remains a dedicated management route and is covered below;
@@ -231,6 +231,30 @@ describe('WangH candidate product surface', () => {
 		// shell.
 		dshBody().find('[data-composer-card]').should('be.visible');
 		cy.contains(/Open Terminal|Tool Servers|工具服务器|Integrations/i).should('not.exist');
+		dshBody()
+			.find('button[aria-label]')
+			.filter((_, element) =>
+				/Access mode|访问模式/i.test(element.getAttribute('aria-label') ?? '')
+			)
+			.should('be.visible')
+			.and(($access) => {
+				expect($access.text()).to.match(/Workspace Write/i);
+			});
+		dshBody()
+			.find('button[aria-label]')
+			.filter((_, element) => /^(Extensions|拓展)$/i.test(element.getAttribute('aria-label') ?? ''))
+			.should('be.visible')
+			.click();
+		for (const label of [/^(Search|搜索)$/i, /^(Fetch|网页抓取)$/i, /^(Code|代码)$/i]) {
+			dshBody()
+				.find('[role="menuitem"]')
+				.filter((_, element) => label.test(element.textContent?.trim() ?? ''))
+				.should('have.attr', 'aria-pressed', 'false');
+		}
+		dshBody()
+			.find('[role="menuitem"]')
+			.filter((_, element) => /PDF/i.test(element.textContent?.trim() ?? ''))
+			.should('not.exist');
 	});
 
 	it('does not persist an untouched new conversation', () => {
@@ -296,7 +320,7 @@ describe('WangH candidate product surface', () => {
 		});
 	});
 
-	it('selects and creates a project before the first prompt without creating a chat', () => {
+	it('selects and creates a workspace before the first prompt without creating a chat', () => {
 		signInThroughBrowser();
 		candidateChats().then((before) => {
 			const beforeIds = new Set(before.map((chat) => chat.id));
@@ -356,9 +380,10 @@ describe('WangH candidate product surface', () => {
 				.filter((_, element) => /^(No workspace|无工作区)/i.test(element.textContent?.trim() ?? ''))
 				.click();
 			cy.wait('@bindWorkspace', { timeout: 60000 }).then(({ request, response }) => {
-				expect(request.body).to.deep.equal({ projectId: null });
+				expect(request.body).to.deep.equal({ projectId: null, folderId: null });
 				expect(response?.statusCode).to.equal(200);
 			});
+			dshBody().find('[data-composer-card]', { timeout: 10000 }).should('be.visible');
 			waitForNewChats(beforeIds, 0);
 			cy.get<number>('@candidateWorkspaceProjectId').then((projectId) => {
 				cy.window().then((win) => {
@@ -374,11 +399,26 @@ describe('WangH candidate product surface', () => {
 		});
 	});
 
-	it('opens project management and exposes only the native DSH model selector', () => {
+	it('opens workspace management and exposes only the native DSH model selector', () => {
 		signInThroughBrowser();
-		visitAuthenticated('/projects', String(email));
-		cy.contains('Projects', { timeout: 30000 }).should('be.visible');
-		cy.get('input[placeholder*="project" i], input[placeholder*="项目" i]').should('exist');
+		cy.viewport(1280, 800);
+		visitAuthenticated('/workspace', String(email));
+		cy.contains('h1', /^(Workspace|工作区)$/i, { timeout: 30000 }).should('be.visible');
+		cy.get('input[placeholder*="workspace" i], input[placeholder*="工作区" i]').should('exist');
+		cy.window().then((appWindow) => {
+			cy.get('#sidebar:visible').then(($sidebar) => {
+				cy.get('[data-project-navigator]').should(($workspace) => {
+					const sidebar = $sidebar[0]!.getBoundingClientRect();
+					const workspace = $workspace[0]!.getBoundingClientRect();
+					expect(workspace.left, 'workspace starts after the sidebar').to.be.at.least(
+						sidebar.right - 1
+					);
+					expect(workspace.right, 'workspace stays inside the viewport').to.be.at.most(
+						appWindow.innerWidth + 1
+					);
+				});
+			});
+		});
 
 		visitAuthenticated('/', String(email));
 		cy.get('#model-selector-0-button').should('not.exist');
@@ -395,6 +435,10 @@ describe('WangH candidate product surface', () => {
 		signInThroughBrowser();
 		candidateChats().then((before) => {
 			const beforeIds = new Set(before.map((chat) => chat.id));
+			let workspaceRequests = 0;
+			cy.intercept('GET', '**/_wangh/workspace*', () => {
+				workspaceRequests += 1;
+			});
 			cy.intercept('POST', '**/api/session.selectModel').as('selectModel');
 			visitAuthenticated('/?model=Deepseek%20v4%20flash', String(email));
 			cy.get('iframe[data-dsh-conversation]', { timeout: 60000 }).then(($frame) => {
@@ -418,6 +462,9 @@ describe('WangH candidate product surface', () => {
 				cy.wait('@selectModel', { timeout: 60000 }).then(({ response }) => {
 					expect(response?.statusCode).to.equal(200);
 					expect(response?.body?.result?.ok).to.equal(true);
+				});
+				cy.then(() => {
+					expect(workspaceRequests, 'model selection workspace requests').to.equal(0);
 				});
 				cy.get('iframe[data-dsh-conversation]').should(($current) => {
 					const current = $current[0] as HTMLIFrameElement;
@@ -786,7 +833,23 @@ describe('WangH candidate product surface', () => {
 	it('keeps native web_search available for current-news requests', () => {
 		signInThroughBrowser();
 		cy.intercept('POST', '**/api/session.prompt').as('searchPrompt');
+		cy.intercept('POST', '**/api/tool.select').as('enableSearch');
 		visitAuthenticated('/?model=Deepseek%20v4%20flash', String(email));
+		dshBody()
+			.find('button[aria-label]')
+			.filter((_, element) => /^(Extensions|拓展)$/i.test(element.getAttribute('aria-label') ?? ''))
+			.click();
+		dshBody()
+			.find('[role="menuitem"]')
+			.filter((_, element) => /^(Search|搜索)$/i.test(element.textContent?.trim() ?? ''))
+			.should('have.attr', 'aria-pressed', 'false')
+			.click();
+		cy.wait('@enableSearch', { timeout: 60000 }).then(({ request, response }) => {
+			expect(request.body?.payload?.tools).to.include('web_search');
+			expect(request.body?.payload?.tools).not.to.include('web_fetch');
+			expect(response?.statusCode).to.equal(200);
+			expect(response?.body?.result?.ok).to.equal(true);
+		});
 		dshBody()
 			.find('textarea[data-phase]')
 			.should('be.visible')

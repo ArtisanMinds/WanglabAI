@@ -207,6 +207,20 @@ declare module '@deepseek-ai/cordis' {
 /** Required services: the wire handle and Client Typert registry. */
 export const inject = ['connection', 'typert', 'remote', 'remote.commands']
 
+type StreamReadiness =
+  | { kind: 'ready' }
+  | { kind: 'superseded' }
+  | { kind: 'failed'; error: unknown }
+
+function createStreamReadiness(): {
+  promise: Promise<StreamReadiness>
+  settle: (outcome: StreamReadiness) => void
+} {
+  let settle!: (outcome: StreamReadiness) => void
+  const promise = new Promise<StreamReadiness>((resolve) => { settle = resolve })
+  return { promise, settle }
+}
+
 /** Mounts the browser runtime services and connection stream.
  * @param ctx - Client Cordis context.
  */
@@ -226,6 +240,29 @@ export function apply(ctx: Context): void {
     () => workspaces.startInitialSelection(),
     'runtime: initial Workspace selection',
   )
+  let embeddedRebindGeneration = 0
+  let streamTargetGeneration = 0
+  let streamEpoch = 0
+  let streamReadiness = createStreamReadiness()
+  let streamReadinessPending = true
+  const replaceStreamTarget = (): void => {
+    if (streamReadinessPending) streamReadiness.settle({ kind: 'superseded' })
+    streamTargetGeneration += 1
+    streamEpoch += 1
+    streamReadiness = createStreamReadiness()
+    streamReadinessPending = true
+  }
+  const settleStream = (
+    targetGeneration: number,
+    epoch: number,
+    readiness: typeof streamReadiness,
+    outcome: StreamReadiness,
+  ): void => {
+    if (targetGeneration !== streamTargetGeneration || epoch !== streamEpoch
+      || readiness !== streamReadiness || !streamReadinessPending) return
+    streamReadinessPending = false
+    readiness.settle(outcome)
+  }
   const loop = connection.start({
     onMuxEnvelope: (envelope) => {
       sessions.handleMuxEnvelope(envelope)
@@ -241,15 +278,35 @@ export function apply(ctx: Context): void {
       if (frame.type === 'host/remote-event') ctx.remote.$dispatch(frame.event, frame.args)
     },
     onConnected: () => {
-      void sessions.handleConnected()
+      const targetGeneration = streamTargetGeneration
+      const epoch = streamEpoch
+      const readiness = streamReadiness
+      let activation: Promise<void>
+      try {
+        activation = sessions.handleConnected()
+      } catch (error) {
+        settleStream(targetGeneration, epoch, readiness, { kind: 'failed', error })
+        return
+      }
       workspaces.handleConnected()
       ctx.emit('connection/reset')
+      void activation.then(
+        () => { settleStream(targetGeneration, epoch, readiness, { kind: 'ready' }) },
+        (error: unknown) => {
+          settleStream(targetGeneration, epoch, readiness, { kind: 'failed', error })
+        },
+      )
     },
     onStateChange: (state) => {
       // Generation death fires before any next-generation frame can arrive
       // (reconnect replays flow from stream open, ahead of onConnected):
       // the only safe moment to drop generation-scoped interaction state.
       if (state === 'reconnecting') {
+        streamEpoch += 1
+        if (!streamReadinessPending) {
+          streamReadiness = createStreamReadiness()
+          streamReadinessPending = true
+        }
         sessions.handleDisconnected()
       }
     },
@@ -267,20 +324,49 @@ export function apply(ctx: Context): void {
       }
       const target = dshEmbeddedTargetMessage(event, window.parent, window.location.origin)
       if (target === null) return
-      setDshEmbeddedTarget(target)
+      const requestGeneration = ++embeddedRebindGeneration
+      const transportChanged = setDshEmbeddedTarget(target)
       sessions.rebindEmbeddedTarget(target.sessionId, target.workspaceRoot, target.blank)
       window.dispatchEvent(new CustomEvent('wangh:workspace-bound', { detail: target.workspace }))
-      void sessions.activateEmbeddedTarget().then(() => {
+      if (transportChanged) {
+        replaceStreamTarget()
+        loop.reconnect()
+      }
+      const targetGeneration = streamTargetGeneration
+      const readiness = streamReadiness
+      const waitForStream = transportChanged || streamReadinessPending
+      void (waitForStream
+        ? readiness.promise.then((outcome) => {
+          if (outcome.kind === 'failed') throw outcome.error
+          return outcome.kind === 'ready'
+        })
+        : sessions.activateEmbeddedTarget().then(() => true)
+      ).then((ready) => {
+        if (!ready || requestGeneration !== embeddedRebindGeneration
+          || targetGeneration !== streamTargetGeneration) return
         window.parent.postMessage({
           type: DSH_EMBEDDED_REBOUND_MESSAGE,
           requestId: target.requestId,
           sessionId: target.sessionId,
           workspaceRoot: target.workspaceRoot,
         }, event.origin)
-      }).catch(() => undefined)
+      }).catch((error: unknown) => {
+        if (requestGeneration !== embeddedRebindGeneration
+          || targetGeneration !== streamTargetGeneration) return
+        window.parent.postMessage({
+          type: DSH_EMBEDDED_REBOUND_MESSAGE,
+          requestId: target.requestId,
+          sessionId: target.sessionId,
+          workspaceRoot: target.workspaceRoot,
+          error: error instanceof Error ? error.message : String(error),
+        }, event.origin)
+      })
     }
     window.addEventListener('message', rebind)
     ctx.effect(() => () => { window.removeEventListener('message', rebind) }, 'runtime: embedded chat rebind')
   }
-  ctx.effect(() => () => { loop.stop() }, 'runtime: connection stream loop')
+  ctx.effect(() => () => {
+    if (streamReadinessPending) streamReadiness.settle({ kind: 'superseded' })
+    loop.stop()
+  }, 'runtime: connection stream loop')
 }

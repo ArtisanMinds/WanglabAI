@@ -11,10 +11,14 @@ import { SESSION_SEARCH_RESULT_LIMIT } from '@deepseek-ai/dsh-host-apiproxy/api'
 import TypertRegistry from '@deepseek-ai/dsh-typert-registry'
 import * as RuntimeClient from '../src/client/index.ts'
 import type { ConversationNodeDefinition } from '../src/client/contract/conversation.ts'
+import {
+  DSH_EMBEDDED_REBIND_MESSAGE,
+  DSH_EMBEDDED_REBOUND_MESSAGE,
+} from '../src/client/embed.ts'
 import { Session } from '../src/client/sessions/session.ts'
 import type { SessionRuntime } from '../src/client/sessions/service.ts'
 import type { WorkspaceRuntime } from '../src/client/workspaces/service.ts'
-import { FakeApiClient, fakeRemote, ok } from './fake-api.client.ts'
+import { FakeApiClient, deferred, fakeRemote, ok } from './fake-api.client.ts'
 
 interface Bench {
   ctx: Context
@@ -56,6 +60,16 @@ async function mount(): Promise<Bench> {
 
 async function flushMicrotasks(): Promise<void> {
   for (let i = 0; i < 12; i++) await Promise.resolve()
+}
+
+function embeddedMessage(origin: string, source: Window, data: unknown): MessageEvent {
+  const event = new Event('message')
+  Object.defineProperties(event, {
+    origin: { value: origin },
+    source: { value: source },
+    data: { value: data },
+  })
+  return event as MessageEvent
 }
 
 describe('runtime client apply', () => {
@@ -176,6 +190,173 @@ describe('runtime client apply', () => {
     }])
     expect(bench.api.callsOf('session.history')).toHaveLength(0)
     expect(bench.api.callsOf('subagent.list')).toHaveLength(0)
+  })
+
+  it('reconnects a changed chat stream and acknowledges only after history is ready', async () => {
+    const origin = 'https://wangh.test'
+    const postMessage = vi.fn()
+    const parent = { postMessage } as unknown as Window
+    const embeddedWindow = new EventTarget() as EventTarget & {
+      parent: Window
+      location: { origin: string }
+    }
+    Object.defineProperties(embeddedWindow, {
+      parent: { value: parent },
+      location: { value: { origin } },
+    })
+    vi.stubGlobal('window', embeddedWindow)
+    vi.stubGlobal('__DSH_EMBEDDED__', true)
+    vi.stubGlobal('__DSH_BASE_PATH__', '/api/v1/wanglab/dsh/chats/chat-a')
+    vi.stubGlobal('__DSH_SESSION_ID__', 'session-a')
+    vi.stubGlobal('__DSH_WORKSPACE_ROOT__', '/workspace/a')
+    const bench = await mount()
+    const globals = globalThis as typeof globalThis & {
+      __DSH_SESSION_ID__: string
+      __DSH_WORKSPACE_ROOT__: string
+    }
+    const history = deferred<ReturnType<typeof ok<{ events: never[]; hasMore: boolean }>>>()
+    bench.api.onList = () => Promise.resolve(ok({
+      items: [{
+        sessionId: globals.__DSH_SESSION_ID__,
+        updatedAt: 1,
+        running: false,
+        blank: false,
+        cwd: globals.__DSH_WORKSPACE_ROOT__,
+      }],
+    }) as never)
+    bench.api.onHistory = payload => payload.sessionId === 'session-b'
+      ? history.promise
+      : Promise.resolve(ok({ events: [], hasMore: false }))
+
+    try {
+      bench.sinks?.onConnected?.({
+        version: '0', cwd: '/workspace/a', attachedSessions: 1, home: '/workspace', canOpenPath: true,
+      })
+      await flushMicrotasks()
+
+      embeddedWindow.dispatchEvent(embeddedMessage(origin, parent, {
+        type: DSH_EMBEDDED_REBIND_MESSAGE,
+        requestId: 'request-b',
+        basePath: '/api/v1/wanglab/dsh/chats/chat-b',
+        sessionId: 'session-b',
+        workspaceRoot: '/workspace/b',
+        modelId: 'deepseek-v4-flash',
+        workspace: {
+          projectId: null,
+          root: '/workspace/b',
+          locked: true,
+          chatId: 'chat-b',
+          sessionId: 'session-b',
+          chatPath: '/c/chat-b',
+          folders: [],
+        },
+      }))
+      expect(bench.reconnected).toBe(1)
+      expect(postMessage).not.toHaveBeenCalled()
+
+      bench.sinks?.onStateChange?.('reconnecting')
+      bench.sinks?.onConnected?.({
+        version: '0', cwd: '/workspace/b', attachedSessions: 1, home: '/workspace', canOpenPath: true,
+      })
+      await flushMicrotasks()
+      expect(bench.api.callsOf('session.history')).toContainEqual({
+        sessionId: 'session-b',
+        maxMessages: 50,
+      })
+      expect(postMessage).not.toHaveBeenCalled()
+
+      history.resolve(ok({ events: [], hasMore: false }))
+      await vi.waitFor(() => {
+        expect(postMessage).toHaveBeenCalledWith({
+          type: DSH_EMBEDDED_REBOUND_MESSAGE,
+          requestId: 'request-b',
+          sessionId: 'session-b',
+          workspaceRoot: '/workspace/b',
+        }, origin)
+      })
+    } finally {
+      await bench.ctx.fiber.dispose()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('does not acknowledge a superseded chat during an A to B to A switch', async () => {
+    const origin = 'https://wangh.test'
+    const postMessage = vi.fn()
+    const parent = { postMessage } as unknown as Window
+    const embeddedWindow = new EventTarget() as EventTarget & {
+      parent: Window
+      location: { origin: string }
+    }
+    Object.defineProperties(embeddedWindow, {
+      parent: { value: parent },
+      location: { value: { origin } },
+    })
+    vi.stubGlobal('window', embeddedWindow)
+    vi.stubGlobal('__DSH_EMBEDDED__', true)
+    vi.stubGlobal('__DSH_BASE_PATH__', '/api/v1/wanglab/dsh/chats/chat-a')
+    vi.stubGlobal('__DSH_SESSION_ID__', 'session-a')
+    vi.stubGlobal('__DSH_WORKSPACE_ROOT__', '/workspace/a')
+    const bench = await mount()
+    const globals = globalThis as typeof globalThis & {
+      __DSH_SESSION_ID__: string
+      __DSH_WORKSPACE_ROOT__: string
+    }
+    bench.api.onList = () => Promise.resolve(ok({
+      items: [{
+        sessionId: globals.__DSH_SESSION_ID__,
+        updatedAt: 1,
+        running: false,
+        blank: false,
+        cwd: globals.__DSH_WORKSPACE_ROOT__,
+      }],
+    }) as never)
+
+    const dispatch = (chat: 'a' | 'b', requestId: string): void => {
+      embeddedWindow.dispatchEvent(embeddedMessage(origin, parent, {
+        type: DSH_EMBEDDED_REBIND_MESSAGE,
+        requestId,
+        basePath: `/api/v1/wanglab/dsh/chats/chat-${chat}`,
+        sessionId: `session-${chat}`,
+        workspaceRoot: `/workspace/${chat}`,
+        modelId: 'deepseek-v4-flash',
+        workspace: {
+          projectId: null,
+          root: `/workspace/${chat}`,
+          locked: true,
+          chatId: `chat-${chat}`,
+          sessionId: `session-${chat}`,
+          chatPath: `/c/chat-${chat}`,
+          folders: [],
+        },
+      }))
+    }
+
+    try {
+      bench.sinks?.onConnected?.({
+        version: '0', cwd: '/workspace/a', attachedSessions: 1, home: '/workspace', canOpenPath: true,
+      })
+      await flushMicrotasks()
+
+      dispatch('b', 'request-b')
+      dispatch('a', 'request-a')
+      expect(bench.reconnected).toBe(2)
+
+      bench.sinks?.onStateChange?.('reconnecting')
+      bench.sinks?.onConnected?.({
+        version: '0', cwd: '/workspace/a', attachedSessions: 1, home: '/workspace', canOpenPath: true,
+      })
+      await vi.waitFor(() => { expect(postMessage).toHaveBeenCalledOnce() })
+      expect(postMessage).toHaveBeenCalledWith({
+        type: DSH_EMBEDDED_REBOUND_MESSAGE,
+        requestId: 'request-a',
+        sessionId: 'session-a',
+        workspaceRoot: '/workspace/a',
+      }, origin)
+    } finally {
+      await bench.ctx.fiber.dispose()
+      vi.unstubAllGlobals()
+    }
   })
 
   it('stops the stream loop when the plugin fiber unloads', async () => {

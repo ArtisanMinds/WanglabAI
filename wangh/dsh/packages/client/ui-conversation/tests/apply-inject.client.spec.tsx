@@ -442,10 +442,9 @@ describe('details inject API', () => {
               sessionId: 'session-2',
               chatPath: '/',
               folderId: 'folder-2',
-              projects: [{ id: 2, name: 'Delivery', folderId: 'folder-2' }],
               folders: [{ id: 'folder-2', name: 'Delivery', parentId: null, projectId: 2 }],
             }
-            : { projectId: null, root: '/workspace', locked: false, projects: [], folders: [] },
+            : { projectId: null, root: '/workspace', locked: false, folders: [] },
     } as Response))
     Object.defineProperty(window, 'parent', { configurable: true, value: parent })
     Object.defineProperty(window, '__DSH_BASE_PATH__', {

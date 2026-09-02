@@ -97,6 +97,17 @@ describe('web e2e: skill invocation policy through the real host', () => {
     expect(listed.result.value.skills.map(skill => skill.name)).toEqual([
       'policy-model-only', 'policy-shared', 'policy-user-only',
     ])
+    // Built-in Chat/Work modes keep optional Skills disabled until the user
+    // enables them in Extensions.  Select the two user-invocable entries so
+    // this scenario exercises invocation policy rather than the mode default.
+    const selected = await scaffold.ctx.apiProxy.skills.select({
+      rpcId: RpcId('skill-invocation-policy-select'),
+      payload: { sessionId: session.id, skills: ['policy-shared', 'policy-user-only'] },
+    })
+    expect(selected.result).toMatchObject({
+      ok: true,
+      value: { skills: ['policy-shared', 'policy-user-only'] },
+    })
   }, 120_000)
 
   afterAll(async () => {

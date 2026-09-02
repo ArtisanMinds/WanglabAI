@@ -105,6 +105,7 @@ function questionInteractionStatus(
 /** Instance cluster + frame entry + the session list. */
 export class SessionManager {
   private readonly sessions = new Map<SessionId, Session>()
+  private readonly locallyCreatedBlank = new Set<SessionId>()
   /** Pre-instantiation buffer for answerable requests and the queued-turn snapshot, which history
    *  cannot reconstruct on open. Live requests remain until resolution; queue and replay duplicates
    *  compact by identity. Instantiation replays and clears it, while removal drops it. */
@@ -262,6 +263,12 @@ export class SessionManager {
    */
   drop(sessionId: SessionId): void {
     this.sessions.delete(sessionId)
+    this.locallyCreatedBlank.delete(sessionId)
+  }
+
+  /** Whether this client created the session and therefore knows its history is empty. */
+  canSkipInitialHistory(sessionId: SessionId): boolean {
+    return this.locallyCreatedBlank.has(sessionId)
   }
 
   /**
@@ -316,6 +323,7 @@ export class SessionManager {
       // The sender's local first-send flip mirrors into the list row so the
       // session surfaces (lists filter on blank) before any host frame lands.
       onEngaged: (engaged) => {
+        this.locallyCreatedBlank.delete(engaged.sessionId)
         this.recordMutation({ kind: 'engaged', sessionId: engaged.sessionId })
       },
       projections: this.projectionStore(sessionId),
@@ -549,9 +557,15 @@ export class SessionManager {
         : { ...(opts.cwd === undefined ? {} : { cwd: opts.cwd }), ...shared }
       const { result } = await this.api.sessions.create(payload)
       if (result.ok) {
+        const blank = opts.knownBlank ?? true
+        if (blank) this.locallyCreatedBlank.add(result.value.sessionId)
+        else this.locallyCreatedBlank.delete(result.value.sessionId)
+        if (result.value.projections !== undefined) {
+          this.projectionStore(result.value.sessionId).seed(result.value.projections)
+        }
         this.recordMutation({ kind: 'upsert', summary: {
           sessionId: result.value.sessionId, updatedAt: Date.now(), running: false,
-          blank: opts.knownBlank ?? true,
+          blank,
           ...(opts.cwd !== undefined ? { cwd: opts.cwd } : {}),
           ...(result.value.agentPreset !== undefined ? { agentPreset: result.value.agentPreset } : {}),
         } })
@@ -561,6 +575,7 @@ export class SessionManager {
         // so expose it immediately as Ungrouped while the caller keeps the
         // prompt buffer and decides whether to retry attachment.
         if (publishedSessionId !== undefined) {
+          this.locallyCreatedBlank.add(publishedSessionId)
           this.recordMutation({ kind: 'upsert', summary: {
             sessionId: publishedSessionId,
             updatedAt: Date.now(),
@@ -803,6 +818,7 @@ export class SessionManager {
     const frame = envelope.payload
     switch (frame.type) {
       case 'host/session-added': {
+        if (!frame.blank) this.locallyCreatedBlank.delete(frame.sessionId)
         this.mergeSummary({
           sessionId: frame.sessionId, updatedAt: Date.now(), running: false, blank: frame.blank,
           ...(frame.parentSessionId !== undefined ? { parentSessionId: frame.parentSessionId } : {}),
@@ -821,6 +837,7 @@ export class SessionManager {
         return
       }
       case 'host/session-removed': {
+        this.locallyCreatedBlank.delete(frame.sessionId)
         const summary = this.summaries.find(candidate => candidate.sessionId === frame.sessionId)
         const durableSubagent = summary?.origin === 'subagent' || this.addresses.has(frame.sessionId)
         this.recordMutation(durableSubagent
@@ -868,6 +885,7 @@ export class SessionManager {
         return
       }
       case 'host/session-status': {
+        if (frame.running) this.locallyCreatedBlank.delete(frame.sessionId)
         this.recordMutation({ kind: 'status', sessionId: frame.sessionId, running: frame.running })
         this.sessions.get(frame.sessionId)?.handleRunning(frame.running)
         this.updateCatalogActivity(frame.sessionId, frame.running)

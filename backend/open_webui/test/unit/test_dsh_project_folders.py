@@ -77,13 +77,39 @@ def test_workspace_folder_selection_accepts_only_owned_descendants(monkeypatch):
         lambda _user_id: [root, child, foreign],
     )
 
-    selected, _ = dsh_web._select_workspace_folder("user-a", 7, "Research", "child")
+    selected, _, project_id = dsh_web._select_workspace_folder(
+        "user-a", 7, "Research", "child"
+    )
     assert selected == "child"
+    assert project_id == 7
     with pytest.raises(ValueError, match="does not belong"):
         dsh_web._select_workspace_folder("user-a", 7, "Research", "foreign")
 
 
-def test_workspace_payload_projects_native_subspaces(monkeypatch):
+def test_native_folder_selection_infers_only_legacy_project_ancestry(monkeypatch):
+    legacy_root = _folder("legacy", "Legacy", 7)
+    legacy_child = _folder("legacy-child", "Notes", parent_id="legacy")
+    ordinary = _folder("ordinary", "General")
+    monkeypatch.setattr(
+        dsh_web.Folders,
+        "get_folders_by_user_id",
+        lambda _user_id: [legacy_root, legacy_child, ordinary],
+    )
+
+    selected, _, project_id = dsh_web._select_workspace_folder(
+        "user-a", None, None, "legacy-child"
+    )
+    assert selected == "legacy-child"
+    assert project_id == 7
+
+    selected, _, project_id = dsh_web._select_workspace_folder(
+        "user-a", None, None, "ordinary"
+    )
+    assert selected == "ordinary"
+    assert project_id is None
+
+
+def test_workspace_payload_lists_native_folders_and_legacy_ownership(monkeypatch):
     root = _folder("folder-project", "Research", 7)
     child = _folder("folder-api", "API", parent_id=root.id)
     context = dsh_web.DshChatContext(
@@ -95,11 +121,6 @@ def test_workspace_payload_projects_native_subspaces(monkeypatch):
             project_id=7,
         ),
     )
-    monkeypatch.setattr(
-        dsh_web.Projects,
-        "get_projects_by_user_id",
-        lambda *_args, **_kwargs: [SimpleNamespace(id=7, name="Research", description=None)],
-    )
     monkeypatch.setattr(dsh_web.Agents, "list_runs", lambda *_args, **_kwargs: [])
     monkeypatch.setattr(
         dsh_web.Folders, "get_folders_by_user_id", lambda _user_id: [root, child]
@@ -109,7 +130,7 @@ def test_workspace_payload_projects_native_subspaces(monkeypatch):
 
     assert payload["folderId"] == child.id
     assert payload["label"] == "Research / API"
-    assert payload["projects"][0]["folderId"] == root.id
+    assert "projects" not in payload
     assert payload["folders"] == [
         {"id": root.id, "name": "Research", "parentId": None, "projectId": 7},
         {"id": child.id, "name": "API", "parentId": root.id, "projectId": 7},
@@ -199,7 +220,7 @@ async def test_draft_materialization_assigns_the_project_folder(monkeypatch):
     monkeypatch.setattr(
         dsh_web,
         "_select_workspace_folder",
-        lambda *_args: ("folder-wangh", []),
+        lambda *_args: ("folder-wangh", [], 7),
     )
     monkeypatch.setattr(
         dsh_web.Chats,

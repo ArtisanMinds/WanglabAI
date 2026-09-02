@@ -399,50 +399,17 @@ class DshChatContext:
 
 
 def _workspace_binding_payload(user, context: DshChatContext) -> dict[str, object]:
-    """Return the current binding plus stable navigation metadata.
-
-    The embedded client applies this response to its resident drawer.  The
-    chat/session identifiers are included even when the route does not change
-    so a host can navigate an exceptional rebind without reloading the whole
-    DSH document or model catalog.
-    """
-
+    """Return the current execution root and the user's native Folders."""
     current_id = _session_value(context.session, "project_id")
-    projects = Projects.get_projects_by_user_id(
-        str(user.id), include_archived=False, include_deleted=False
-    )
-    current_project = next(
-        (
-            project
-            for project in projects
-            if current_id is not None and int(project.id) == int(current_id)
-        ),
-        None,
-    )
     folders = Folders.get_folders_by_user_id(str(user.id)) or []
-    project_trees = {
-        int(project.id): _project_folder_tree(folders, project.id)
-        for project in projects
-    }
-    current_tree = project_trees.get(int(current_id), []) if current_id is not None else []
-    current_root_id = (
-        str(_chat_value(current_tree[0], "id")) if current_tree else None
+    by_id = {str(_chat_value(folder, "id")): folder for folder in folders}
+    chat_folder_id = _workspace_folder_id(context, folders)
+    if chat_folder_id not in by_id:
+        chat_folder_id = None
+    lineage = _folder_lineage(chat_folder_id, by_id)
+    label = " / ".join(
+        str(_chat_value(folder, "name") or "") for folder in lineage
     )
-    chat_folder_id = _workspace_folder_id(context, folders) if current_id is not None else None
-    current_tree_ids = {str(_chat_value(folder, "id")) for folder in current_tree}
-    if chat_folder_id not in current_tree_ids:
-        chat_folder_id = current_root_id
-    label = current_project.name if current_project is not None else None
-    if chat_folder_id is not None and chat_folder_id != current_root_id:
-        by_id = {str(_chat_value(folder, "id")): folder for folder in current_tree}
-        names: list[str] = []
-        cursor = by_id.get(chat_folder_id)
-        while cursor is not None and str(_chat_value(cursor, "id")) != current_root_id:
-            names.append(str(_chat_value(cursor, "name") or ""))
-            parent_id = _chat_value(cursor, "parent_id")
-            cursor = by_id.get(str(parent_id)) if parent_id is not None else None
-        if label and names:
-            label = f"{label} / {' / '.join(reversed(names))}"
     locked = bool(Agents.list_runs(str(user.id), chat_id=context.chat_id, limit=1))
     chat_id = str(context.chat_id)
     # A DSH session can be persisted before its first prompt without creating
@@ -459,41 +426,22 @@ def _workspace_binding_payload(user, context: DshChatContext) -> dict[str, objec
     return {
         "projectId": int(current_id) if current_id is not None else None,
         "root": context.workspace_root,
-        # The filesystem root remains an opaque, server-derived path.  A
-        # project name is the only server-owned label; the unbound fallback is
-        # localized by DSH from `workspace.conversation`.
         **({"label": label} if label else {}),
         "locked": locked,
         "chatId": chat_id,
         "sessionId": context.harness_session_id,
         "folderId": chat_folder_id,
         "chatPath": "/" if browser_draft else f"/c/{quote(chat_id, safe='')}",
-        "projects": [
-            {
-                "id": int(project.id),
-                "name": project.name,
-                "description": project.description,
-                "folderId": (
-                    str(_chat_value(project_trees[int(project.id)][0], "id"))
-                    if project_trees[int(project.id)]
-                    else None
-                ),
-            }
-            for project in projects
-        ],
         "folders": [
             {
                 "id": str(_chat_value(folder, "id")),
                 "name": str(_chat_value(folder, "name") or ""),
-                "parentId": (
-                    None
-                    if index == 0
-                    else _chat_value(folder, "parent_id")
+                "parentId": _chat_value(folder, "parent_id"),
+                "projectId": _legacy_project_id_for_folder(
+                    str(_chat_value(folder, "id")), by_id
                 ),
-                "projectId": int(project.id),
             }
-            for project in projects
-            for index, folder in enumerate(project_trees[int(project.id)])
+            for folder in folders
         ],
     }
 
@@ -948,6 +896,35 @@ def _project_folder_tree(
     return result
 
 
+def _folder_lineage(folder_id: str | None, by_id: dict[str, object]) -> list[object]:
+    lineage: list[object] = []
+    seen: set[str] = set()
+    cursor_id = folder_id
+    while cursor_id is not None and cursor_id in by_id and cursor_id not in seen:
+        seen.add(cursor_id)
+        folder = by_id[cursor_id]
+        lineage.append(folder)
+        parent_id = _chat_value(folder, "parent_id")
+        cursor_id = str(parent_id) if parent_id not in (None, "") else None
+    lineage.reverse()
+    return lineage
+
+
+def _legacy_project_id_for_folder(
+    folder_id: str | None, by_id: dict[str, object]
+) -> int | None:
+    for folder in reversed(_folder_lineage(folder_id, by_id)):
+        marker = _project_folder_marker(folder)
+        if marker is None:
+            continue
+        try:
+            project_id = int(marker)
+        except ValueError:
+            return None
+        return project_id if project_id > 0 else None
+    return None
+
+
 def _stored_workspace_folder_id(context: DshChatContext) -> str | None:
     folder_id = _chat_value(context.chat, "folder_id")
     if folder_id not in (None, ""):
@@ -982,14 +959,18 @@ def _select_workspace_folder(
     project_id: int | None,
     project_name: object,
     requested_folder_id: object,
-) -> tuple[str | None, list[object]]:
-    """Resolve a Folder inside one Workspace without mapping its name to cwd."""
+) -> tuple[str | None, list[object], int | None]:
+    """Resolve one owned Folder and its optional legacy Project binding."""
 
-    if project_id is None:
-        if requested_folder_id not in (None, ""):
-            raise ValueError("Workspace folder requires a workspace")
-        return None, Folders.get_folders_by_user_id(str(user_id)) or []
     folders = Folders.get_folders_by_user_id(str(user_id)) or []
+    by_id = {str(_chat_value(folder, "id")): folder for folder in folders}
+    if project_id is None:
+        if requested_folder_id in (None, ""):
+            return None, folders, None
+        selected = str(requested_folder_id)
+        if selected not in by_id:
+            raise ValueError("Folder is not owned by this user")
+        return selected, folders, _legacy_project_id_for_folder(selected, by_id)
     root = _ensure_project_folder(
         str(user_id), project_id, project_name, folders=folders
     )
@@ -997,13 +978,14 @@ def _select_workspace_folder(
         raise RuntimeError("Workspace folder is unavailable")
     if all(_chat_value(folder, "id") != _chat_value(root, "id") for folder in folders):
         folders.append(root)
+        by_id[str(_chat_value(root, "id"))] = root
     selected = str(requested_folder_id or _chat_value(root, "id"))
     if selected not in {
         str(_chat_value(folder, "id"))
         for folder in _project_folder_tree(folders, project_id)
     }:
         raise ValueError("Workspace folder does not belong to this workspace")
-    return selected, folders
+    return selected, folders, project_id
 
 
 def _ephemeral_draft_context(
@@ -1028,7 +1010,9 @@ def _ephemeral_draft_context(
         model = authorized[model_id]
         if state is None:
             raw_project_id = str(query.get("projectId") or "").strip()
+            requested_folder_id = str(query.get("folderId") or "").strip() or None
             project_id = None
+            project = None
             if raw_project_id:
                 try:
                     project_id = int(raw_project_id)
@@ -1037,20 +1021,38 @@ def _ephemeral_draft_context(
                         status_code=status.HTTP_400_BAD_REQUEST,
                         detail="WanglabAI workspace is invalid",
                     ) from error
-                if (
-                    project_id <= 0
-                    or Projects.get_project_by_id(project_id, str(user.id)) is None
-                ):
+                project = Projects.get_project_by_id(project_id, str(user.id))
+                if project_id <= 0 or project is None:
                     raise HTTPException(
                         status_code=status.HTTP_404_NOT_FOUND,
                         detail="WanglabAI project not found",
                     )
+            workspace_folder_id = None
+            if requested_folder_id is not None:
+                try:
+                    workspace_folder_id, _, inferred_project_id = (
+                        _select_workspace_folder(
+                            str(user.id),
+                            project_id,
+                            _chat_value(project, "name"),
+                            requested_folder_id,
+                        )
+                    )
+                except ValueError as error:
+                    raise HTTPException(status_code=400, detail=str(error)) from error
+                if project_id is None and inferred_project_id is not None:
+                    project_id = inferred_project_id
+                    if Projects.get_project_by_id(project_id, str(user.id)) is None:
+                        raise HTTPException(
+                            status_code=status.HTTP_404_NOT_FOUND,
+                            detail="WanglabAI project not found",
+                        )
             agent_mode, mode = _default_agent_mode(user)
             state = {
                 "model_id": model_id,
                 "protocol": protocol_for_model(model),
                 "project_id": project_id,
-                "workspace_folder_id": None,
+                "workspace_folder_id": workspace_folder_id,
                 "harness_session_id": chat_id,
                 "agent_mode": agent_mode,
                 "agent_preset": mode["base"],
@@ -1315,7 +1317,7 @@ async def _materialize_dsh_draft(
             )
             if project_id is not None and project is None:
                 raise RuntimeError("WanglabAI project not found")
-            workspace_folder_id, _ = _select_workspace_folder(
+            workspace_folder_id, _, _ = _select_workspace_folder(
                 str(user.id),
                 int(project_id) if project_id is not None else None,
                 _chat_value(project, "name"),
@@ -6080,8 +6082,22 @@ async def bind_dsh_chat_workspace(
         raise HTTPException(status_code=400, detail="workspace selection is required")
 
     create_form: ProjectForm | None = None
+    create_folder_name: str | None = None
+    create_folder_parent_id: str | None = None
     requested_folder_id: str | None = None
-    if "create" in body:
+    if "createFolder" in body:
+        raw_create_folder = body.get("createFolder")
+        if not isinstance(raw_create_folder, dict):
+            raise HTTPException(status_code=400, detail="createFolder is invalid")
+        create_folder_name = str(raw_create_folder.get("name") or "").strip()
+        if not create_folder_name or "/" in create_folder_name or "\\" in create_folder_name:
+            raise HTTPException(status_code=400, detail="Folder name is invalid")
+        raw_parent_id = raw_create_folder.get("parentId")
+        create_folder_parent_id = (
+            str(raw_parent_id).strip() if raw_parent_id not in (None, "") else None
+        )
+        raw_project_id = None
+    elif "create" in body:
         raw_create = body.get("create")
         if not isinstance(raw_create, dict):
             raise HTTPException(status_code=400, detail="create is invalid")
@@ -6090,7 +6106,7 @@ async def bind_dsh_chat_workspace(
         except (TypeError, ValueError) as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
         raw_project_id = None
-    elif "projectId" in body:
+    elif "projectId" in body or "folderId" in body:
         raw_project_id = body.get("projectId")
         raw_folder_id = body.get("folderId")
         if raw_folder_id is not None:
@@ -6098,7 +6114,9 @@ async def bind_dsh_chat_workspace(
             if not requested_folder_id:
                 raise HTTPException(status_code=400, detail="folderId is invalid")
     else:
-        raise HTTPException(status_code=400, detail="projectId or create is required")
+        raise HTTPException(
+            status_code=400, detail="folderId, createFolder, or projectId is required"
+        )
     if raw_project_id is None:
         project_id = None
     elif isinstance(raw_project_id, bool):
@@ -6129,6 +6147,20 @@ async def bind_dsh_chat_workspace(
             project_id = project.id
             created_project_id = project.id
 
+        if create_folder_name is not None:
+            if create_folder_parent_id is not None and Folders.get_folder_by_id_and_user_id(
+                create_folder_parent_id, str(user.id)
+            ) is None:
+                raise HTTPException(status_code=404, detail="Parent folder not found")
+            created_folder = Folders.insert_new_folder(
+                str(user.id),
+                FolderForm(name=create_folder_name),
+                parent_id=create_folder_parent_id,
+            )
+            if created_folder is None:
+                raise HTTPException(status_code=409, detail="Folder could not be created")
+            requested_folder_id = str(created_folder.id)
+
         def discard_created_project() -> None:
             if created_project_id is None:
                 return
@@ -6157,18 +6189,20 @@ async def bind_dsh_chat_workspace(
         if project_id is not None and project is None:
             discard_created_project()
             raise HTTPException(status_code=404, detail="WanglabAI project not found")
-        project_name = _chat_value(project, "name")
-
         try:
-            folder_id, folders = _select_workspace_folder(
-                str(user.id), project_id, project_name, requested_folder_id
+            folder_id, folders, inferred_project_id = _select_workspace_folder(
+                str(user.id), project_id, _chat_value(project, "name"), requested_folder_id
             )
         except ValueError as error:
             discard_created_project()
             raise HTTPException(status_code=400, detail=str(error)) from error
-        current_folder_id = (
-            _workspace_folder_id(context, folders) if current_id is not None else None
-        )
+        if project_id is None and inferred_project_id is not None:
+            project_id = inferred_project_id
+            project = Projects.get_project_by_id(project_id, str(user.id))
+            if project is None:
+                discard_created_project()
+                raise HTTPException(status_code=404, detail="WanglabAI project not found")
+        current_folder_id = _workspace_folder_id(context, folders)
 
         if current_id == project_id:
             if current_folder_id == folder_id:

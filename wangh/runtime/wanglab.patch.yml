@@ -65,7 +65,7 @@
     fetch: true
     fetchTimeoutMs: 60000
     searchMaxQueries: 4
-    searchTimeoutMs: 60000
+    searchTimeoutMs: 30000
 
 - id: web-search-deepseek
   config:
@@ -78,7 +78,7 @@
     - id: wanglab-web-search-mcp
       name: '/opt/wangh/wanglab-search-provider.mjs'
       config:
-        timeoutMs: 55000
+        timeoutMs: 25000
 
 - id: web-runtime
   config:

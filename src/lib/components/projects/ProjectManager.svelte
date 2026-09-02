@@ -1,48 +1,61 @@
 <script lang="ts">
-	import { getContext, onMount } from 'svelte';
+	import { getContext, onDestroy, onMount, tick } from 'svelte';
 	import { toast } from 'svelte-sonner';
-	import { createEventDispatcher } from 'svelte';
 
 	import {
 		createWanglabProject,
 		deleteWanglabProject,
+		listWanglabProjectChats,
 		listWanglabProjects,
 		updateWanglabProject,
-		type WanglabProject
+		type WanglabProject,
+		type WanglabProjectChat
 	} from '$lib/apis/projects';
+	import Modal from '$lib/components/common/Modal.svelte';
 	import Spinner from '$lib/components/common/Spinner.svelte';
-	import Folder from '$lib/components/icons/Folder.svelte';
-	import Search from '$lib/components/icons/Search.svelte';
-	import Plus from '$lib/components/icons/Plus.svelte';
-	import Pencil from '$lib/components/icons/Pencil.svelte';
-	import GarbageBin from '$lib/components/icons/GarbageBin.svelte';
+	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import ArchiveBox from '$lib/components/icons/ArchiveBox.svelte';
+	import ArrowLeft from '$lib/components/icons/ArrowLeft.svelte';
+	import ArrowRight from '$lib/components/icons/ArrowRight.svelte';
+	import ChatBubbleOval from '$lib/components/icons/ChatBubbleOval.svelte';
 	import Check from '$lib/components/icons/Check.svelte';
+	import FolderOpen from '$lib/components/icons/FolderOpen.svelte';
+	import GarbageBin from '$lib/components/icons/GarbageBin.svelte';
+	import Pencil from '$lib/components/icons/Pencil.svelte';
+	import Plus from '$lib/components/icons/Plus.svelte';
+	import Search from '$lib/components/icons/Search.svelte';
 	import XMark from '$lib/components/icons/XMark.svelte';
 
 	const i18n = getContext('i18n');
-	const dispatch = createEventDispatcher<{ changed: WanglabProject[] }>();
-	const DEFAULT_QUOTA = 2 * 1024 ** 3;
 
 	let projects: WanglabProject[] = [];
+	let chats: WanglabProjectChat[] = [];
+	let selectedProjectId: number | null = null;
 	let loading = true;
+	let chatsLoading = false;
 	let saving = false;
 	let error = '';
+	let chatsError = '';
 	let query = '';
+	let detailOpen = false;
 	let showForm = false;
 	let editingId: number | null = null;
 	let name = '';
 	let description = '';
+	let nameInput: HTMLInputElement;
+	let chatRequest: AbortController | null = null;
 
-	$: visibleProjects = projects.filter((project) => {
-		const normalized = query.trim().toLocaleLowerCase();
-		return (
-			!normalized ||
-			`${project.name} ${project.description ?? ''}`.toLocaleLowerCase().includes(normalized)
-		);
-	});
+	$: normalizedQuery = query.trim().toLocaleLowerCase();
+	$: visibleProjects = projects.filter(
+		(project) =>
+			!normalizedQuery ||
+			`${project.name} ${project.description ?? ''} ${project.slug}`
+				.toLocaleLowerCase()
+				.includes(normalizedQuery)
+	);
 	$: activeProjects = visibleProjects.filter((project) => !project.archived);
 	$: archivedProjects = visibleProjects.filter((project) => project.archived);
+	$: selectedProject = projects.find((project) => project.id === selectedProjectId) ?? null;
 
 	const formatBytes = (value: number) => {
 		if (!Number.isFinite(value) || value <= 0) return '0 B';
@@ -52,13 +65,60 @@
 		return `${amount >= 10 || index === 0 ? amount.toFixed(0) : amount.toFixed(1)} ${units[index]}`;
 	};
 
+	const formatDate = (timestamp: number) =>
+		new Intl.DateTimeFormat($i18n.language, {
+			dateStyle: 'medium',
+			timeStyle: 'short'
+		}).format(timestamp * 1000);
+
+	const loadProjectChats = async (projectId: number) => {
+		chatRequest?.abort();
+		const controller = new AbortController();
+		chatRequest = controller;
+		chats = [];
+		chatsError = '';
+		chatsLoading = true;
+		try {
+			chats = await listWanglabProjectChats(localStorage.token, projectId, {
+				includeArchived: false,
+				limit: 100,
+				signal: controller.signal
+			});
+		} catch (reason) {
+			if (controller.signal.aborted) return;
+			chatsError = reason instanceof Error ? reason.message : String(reason);
+		} finally {
+			if (chatRequest === controller) {
+				chatRequest = null;
+				chatsLoading = false;
+			}
+		}
+	};
+
+	const selectProject = (project: WanglabProject, openDetail = true) => {
+		detailOpen = openDetail;
+		if (selectedProjectId === project.id) return;
+		selectedProjectId = project.id;
+		void loadProjectChats(project.id);
+	};
+
 	const loadProjects = async () => {
 		loading = true;
 		error = '';
 		try {
 			const result = await listWanglabProjects(localStorage.token);
 			projects = result.items ?? [];
-			dispatch('changed', projects);
+			const selected =
+				projects.find((project) => project.id === selectedProjectId) ??
+				projects.find((project) => !project.archived) ??
+				projects[0];
+			if (selected) {
+				selectedProjectId = selected.id;
+				await loadProjectChats(selected.id);
+			} else {
+				selectedProjectId = null;
+				chats = [];
+			}
 		} catch (reason) {
 			error = reason instanceof Error ? reason.message : String(reason);
 		} finally {
@@ -66,53 +126,37 @@
 		}
 	};
 
-	const beginCreate = () => {
-		editingId = null;
-		name = '';
-		description = '';
+	const openForm = async (project?: WanglabProject) => {
+		editingId = project?.id ?? null;
+		name = project?.name ?? '';
+		description = project?.description ?? '';
 		showForm = true;
-	};
-
-	const beginEdit = (project: WanglabProject) => {
-		editingId = project.id;
-		name = project.name;
-		description = project.description ?? '';
-		showForm = true;
-	};
-
-	const cancelForm = () => {
-		if (saving) return;
-		showForm = false;
-		editingId = null;
+		await tick();
+		nameInput?.focus();
 	};
 
 	const saveProject = async () => {
-		const trimmed = name.trim();
-		if (!trimmed) {
-			toast.error($i18n.t('Workspace name is required'));
-			return;
-		}
+		const trimmedName = name.trim();
+		if (!trimmedName) return;
 		saving = true;
 		try {
 			if (editingId === null) {
 				const created = await createWanglabProject(localStorage.token, {
-					name: trimmed,
-					description: description.trim() || undefined,
-					quota_bytes: DEFAULT_QUOTA
+					name: trimmedName,
+					description: description.trim() || undefined
 				});
 				projects = [created, ...projects];
+				selectProject(created);
 				toast.success($i18n.t('Workspace created'));
 			} else {
 				const updated = await updateWanglabProject(localStorage.token, editingId, {
-					name: trimmed,
+					name: trimmedName,
 					description: description.trim() || undefined
 				});
 				projects = projects.map((project) => (project.id === updated.id ? updated : project));
 				toast.success($i18n.t('Workspace updated'));
 			}
 			showForm = false;
-			editingId = null;
-			dispatch('changed', projects);
 		} catch (reason) {
 			toast.error(reason instanceof Error ? reason.message : String(reason));
 		} finally {
@@ -129,7 +173,6 @@
 			toast.success(
 				updated.archived ? $i18n.t('Workspace archived') : $i18n.t('Workspace restored')
 			);
-			dispatch('changed', projects);
 		} catch (reason) {
 			toast.error(reason instanceof Error ? reason.message : String(reason));
 		}
@@ -145,8 +188,13 @@
 		try {
 			await deleteWanglabProject(localStorage.token, project.id);
 			projects = projects.filter((item) => item.id !== project.id);
+			if (selectedProjectId === project.id) {
+				const next = projects.find((item) => !item.archived) ?? projects[0];
+				selectedProjectId = null;
+				if (next) selectProject(next, false);
+				else chats = [];
+			}
 			toast.success($i18n.t('Workspace deleted'));
-			dispatch('changed', projects);
 		} catch (reason) {
 			toast.error(reason instanceof Error ? reason.message : String(reason));
 		}
@@ -155,822 +203,363 @@
 	onMount(() => {
 		void loadProjects();
 	});
+
+	onDestroy(() => {
+		chatRequest?.abort();
+	});
 </script>
 
 <svelte:head>
 	<title>{$i18n.t('Workspace')} • WanglabAI</title>
 </svelte:head>
 
-<div class="dsh-projects" data-project-navigator>
-	<header class="navigator-header">
-		<div class="navigator-crumbs" aria-label={$i18n.t('Workspace')}>
-			<span>{$i18n.t('WanglabAI')}</span><span aria-hidden="true">/</span><span
-				>{$i18n.t('Workspace')}</span
-			>
-		</div>
-		<div class="navigator-title-row">
-			<div class="navigator-title-copy">
-				<h1>{$i18n.t('Workspace')}</h1>
-				<p>
-					{$i18n.t('Organize conversations, files, and terminal context in one private workspace.')}
-				</p>
-			</div>
+<Modal size="sm" bind:show={showForm} className="bg-white dark:bg-gray-900 rounded-2xl">
+	<form class="p-5" on:submit|preventDefault={saveProject}>
+		<div class="mb-5 flex items-center justify-between gap-4">
+			<h2 class="text-lg font-medium text-gray-900 dark:text-gray-100">
+				{editingId === null ? $i18n.t('Create workspace') : $i18n.t('Edit workspace')}
+			</h2>
 			<button
 				type="button"
-				class="command-button command-button-primary"
-				on:click={beginCreate}
-				disabled={saving}
+				class="flex size-8 items-center justify-center rounded-lg text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800"
+				on:click={() => (showForm = false)}
+				aria-label={$i18n.t('Close')}
 			>
-				<Plus className="size-4" strokeWidth="2" />
-				<span>{$i18n.t('New workspace')}</span>
+				<XMark className="size-4" />
 			</button>
 		</div>
+		<label class="mb-4 block">
+			<span class="mb-1.5 block text-xs font-medium text-gray-600 dark:text-gray-400"
+				>{$i18n.t('Name')}</span
+			>
+			<input
+				bind:this={nameInput}
+				bind:value={name}
+				maxlength="120"
+				autocomplete="off"
+				class="h-10 w-full rounded-lg border border-gray-200 bg-transparent px-3 text-sm outline-none focus:border-gray-400 dark:border-gray-700 dark:focus:border-gray-500"
+			/>
+		</label>
+		<label class="block">
+			<span class="mb-1.5 block text-xs font-medium text-gray-600 dark:text-gray-400"
+				>{$i18n.t('Description')}</span
+			>
+			<textarea
+				bind:value={description}
+				maxlength="240"
+				rows="3"
+				class="w-full resize-none rounded-lg border border-gray-200 bg-transparent px-3 py-2 text-sm outline-none focus:border-gray-400 dark:border-gray-700 dark:focus:border-gray-500"
+			></textarea>
+		</label>
+		<div class="mt-5 flex justify-end gap-2">
+			<button
+				type="button"
+				class="h-9 rounded-lg px-3 text-sm hover:bg-gray-100 dark:hover:bg-gray-800"
+				on:click={() => (showForm = false)}
+				disabled={saving}>{$i18n.t('Cancel')}</button
+			>
+			<button
+				type="submit"
+				class="flex h-9 items-center gap-1.5 rounded-lg bg-gray-900 px-3 text-sm text-white hover:bg-gray-800 disabled:opacity-50 dark:bg-gray-100 dark:text-gray-900 dark:hover:bg-white"
+				disabled={saving || !name.trim()}
+			>
+				{#if saving}<Spinner className="size-4" />{:else}<Check className="size-4" />{/if}
+				{$i18n.t('Save')}
+			</button>
+		</div>
+	</form>
+</Modal>
+
+<div class="flex h-full min-h-0 w-full min-w-0 flex-col" data-project-navigator>
+	<header
+		class="flex shrink-0 items-center justify-between gap-4 border-b border-gray-100 px-4 py-3 dark:border-gray-850 md:px-6"
+	>
+		<div class="min-w-0">
+			<h1 class="truncate text-lg font-medium text-gray-900 dark:text-gray-100">
+				{$i18n.t('Workspace')}
+			</h1>
+			<p class="truncate text-xs text-gray-500">
+				{$i18n.t('Organize conversations, files, and terminal context in one private workspace.')}
+			</p>
+		</div>
+		<button
+			type="button"
+			class="flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-gray-900 px-3 text-sm text-white hover:bg-gray-800 dark:bg-gray-100 dark:text-gray-900 dark:hover:bg-white"
+			on:click={() => openForm()}
+		>
+			<Plus className="size-4" strokeWidth="2" />
+			<span class="hidden sm:inline">{$i18n.t('New workspace')}</span>
+		</button>
 	</header>
 
-	<div class="navigator-toolbar">
-		<label class="search-field">
-			<span class="sr-only">{$i18n.t('Search workspaces')}</span>
-			<Search className="search-icon" />
-			<input type="search" bind:value={query} placeholder={$i18n.t('Search workspaces')} />
-		</label>
-		<span class="navigator-count"
-			>{$i18n.t('{{count}} active workspaces', { count: activeProjects.length })}</span
-		>
-	</div>
-
-	{#if showForm}
-		<section class="project-form" aria-labelledby="project-form-title">
-			<div class="project-form-heading">
-				<h2 id="project-form-title">
-					{editingId === null ? $i18n.t('Create workspace') : $i18n.t('Edit workspace')}
-				</h2>
-				<button
-					type="button"
-					class="icon-button"
-					on:click={cancelForm}
-					aria-label={$i18n.t('Close')}
-					title={$i18n.t('Close')}
-				>
-					<XMark className="size-4" />
-				</button>
-			</div>
-			<div class="project-form-fields">
-				<label>
-					<span>{$i18n.t('Name')}</span>
-					<input bind:value={name} maxlength="120" autocomplete="off" />
-				</label>
-				<label>
-					<span>{$i18n.t('Description')}</span>
-					<input bind:value={description} maxlength="240" autocomplete="off" />
-				</label>
-			</div>
-			<div class="project-form-actions">
-				<button type="button" class="command-button" on:click={cancelForm} disabled={saving}
-					>{$i18n.t('Cancel')}</button
-				>
-				<button
-					type="button"
-					class="command-button command-button-primary"
-					on:click={saveProject}
-					disabled={saving}
-				>
-					{#if saving}<Spinner className="size-4" />{:else}<Check className="size-4" />{/if}
-					<span>{$i18n.t('Save')}</span>
-				</button>
-			</div>
-		</section>
-	{/if}
-
 	{#if loading}
-		<div class="navigator-state" role="status"><Spinner className="size-5" /></div>
+		<div class="flex min-h-0 flex-1 items-center justify-center" role="status">
+			<Spinner className="size-5" />
+		</div>
 	{:else if error}
-		<section class="navigator-state navigator-error" role="alert">
-			<p>{error}</p>
-			<button type="button" class="command-button" on:click={loadProjects}
-				>{$i18n.t('Retry')}</button
+		<div class="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
+			<p class="max-w-lg text-sm text-red-600 dark:text-red-400">{error}</p>
+			<button
+				type="button"
+				class="h-9 rounded-lg border border-gray-200 px-3 text-sm hover:bg-gray-50 dark:border-gray-700 dark:hover:bg-gray-800"
+				on:click={loadProjects}>{$i18n.t('Retry')}</button
 			>
-		</section>
+		</div>
 	{:else if projects.length === 0}
-		<section class="navigator-state navigator-empty">
-			<Folder className="empty-icon" />
-			<h2>{$i18n.t('No workspaces yet')}</h2>
-			<p>{$i18n.t('Create a workspace to bind conversations and terminal files.')}</p>
-			<button type="button" class="command-button command-button-primary" on:click={beginCreate}>
-				<Plus className="size-4" /><span>{$i18n.t('Create workspace')}</span>
+		<div class="flex min-h-0 flex-1 flex-col items-center justify-center px-6 pb-16 text-center">
+			<FolderOpen className="mb-3 size-8 text-gray-400" />
+			<h2 class="text-sm font-medium text-gray-900 dark:text-gray-100">
+				{$i18n.t('No workspaces yet')}
+			</h2>
+			<p class="mt-1 max-w-sm text-xs leading-5 text-gray-500">
+				{$i18n.t('Create a workspace to bind conversations and terminal files.')}
+			</p>
+			<button
+				type="button"
+				class="mt-4 flex h-9 items-center gap-1.5 rounded-lg bg-gray-900 px-3 text-sm text-white hover:bg-gray-800 dark:bg-gray-100 dark:text-gray-900"
+				on:click={() => openForm()}
+			>
+				<Plus className="size-4" />{$i18n.t('Create workspace')}
 			</button>
-		</section>
+		</div>
 	{:else}
-		<div class="navigator-layout">
-			<aside class="project-tree" aria-label={$i18n.t('Workspace')}>
-				<div class="tree-heading">
-					<h2>{$i18n.t('Workspace')}</h2>
-					<span>{activeProjects.length}</span>
-				</div>
-				<div class="tree-list">
-					{#if activeProjects.length === 0}
-						<p class="tree-empty">{$i18n.t('No matching workspaces')}</p>
+		<div class="flex min-h-0 flex-1 overflow-hidden">
+			<aside
+				class="{detailOpen
+					? 'hidden md:flex'
+					: 'flex'} w-full min-w-0 shrink-0 flex-col border-r border-gray-100 dark:border-gray-850 md:w-[clamp(17rem,30vw,22rem)]"
+				aria-label={$i18n.t('Workspace')}
+			>
+				<label class="relative m-3 flex h-9 shrink-0 items-center">
+					<span class="sr-only">{$i18n.t('Search workspaces')}</span>
+					<Search className="pointer-events-none absolute left-3 size-3.5 text-gray-400" />
+					<input
+						type="search"
+						bind:value={query}
+						placeholder={$i18n.t('Search workspaces')}
+						class="h-full w-full rounded-lg bg-gray-100/70 pl-9 pr-8 text-sm outline-none placeholder:text-gray-400 focus:bg-gray-100 dark:bg-gray-850/70 dark:focus:bg-gray-850"
+					/>
+					{#if query}
+						<button
+							type="button"
+							class="absolute right-2 flex size-6 items-center justify-center rounded-lg text-gray-400 hover:bg-black/5 dark:hover:bg-white/5"
+							on:click={() => (query = '')}
+							aria-label={$i18n.t('Clear search')}><XMark className="size-3.5" /></button
+						>
 					{/if}
+				</label>
+
+				<div class="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
+					<div class="px-2 pb-1 pt-1 text-[0.6875rem] font-medium uppercase text-gray-400">
+						{$i18n.t('Active workspaces')} · {activeProjects.length}
+					</div>
 					{#each activeProjects as project (project.id)}
-						<div class="tree-row">
-							<div class="tree-select">
-								<span class="project-glyph" aria-hidden="true"><Folder className="size-4" /></span>
-								<span class="tree-copy">
-									<strong>{project.name}</strong>
-									<small>{project.description || project.slug}</small>
-								</span>
-							</div>
-							<div class="tree-meta"><span>{formatBytes(project.quota_bytes)}</span></div>
-							<div class="tree-actions">
-								<button
-									type="button"
-									class="icon-button"
-									on:click={() => beginEdit(project)}
-									aria-label={$i18n.t('Edit workspace')}
-									title={$i18n.t('Edit workspace')}><Pencil className="size-4" /></button
+						<button
+							type="button"
+							class="group mb-0.5 flex min-h-12 w-full items-center gap-3 rounded-lg px-2.5 py-2 text-left transition {selectedProjectId ===
+							project.id
+								? 'bg-gray-100 dark:bg-gray-850'
+								: 'hover:bg-gray-50 dark:hover:bg-gray-850/60'}"
+							on:click={() => selectProject(project)}
+							aria-current={selectedProjectId === project.id ? 'true' : undefined}
+						>
+							<span
+								class="flex size-8 shrink-0 items-center justify-center rounded-lg bg-white text-gray-600 shadow-xs ring-1 ring-gray-100 dark:bg-gray-800 dark:text-gray-300 dark:ring-gray-700"
+							>
+								<FolderOpen className="size-4" />
+							</span>
+							<span class="min-w-0 flex-1">
+								<strong class="block truncate text-sm font-medium text-gray-800 dark:text-gray-200"
+									>{project.name}</strong
 								>
-								<button
-									type="button"
-									class="icon-button"
-									on:click={() => toggleArchive(project)}
-									aria-label={$i18n.t('Archive workspace')}
-									title={$i18n.t('Archive workspace')}><ArchiveBox className="size-4" /></button
+								<small class="block truncate text-xs text-gray-400"
+									>{project.description || project.slug}</small
 								>
-								<button
-									type="button"
-									class="icon-button danger"
-									on:click={() => removeProject(project)}
-									aria-label={$i18n.t('Delete workspace')}
-									title={$i18n.t('Delete workspace')}><GarbageBin className="size-4" /></button
-								>
-							</div>
-						</div>
+							</span>
+							<ArrowRight className="size-3.5 shrink-0 text-gray-300 md:hidden" />
+						</button>
 					{/each}
-				</div>
-				{#if archivedProjects.length > 0}
-					<div class="archived-tree">
-						<div class="tree-heading">
-							<h3>{$i18n.t('Archived')}</h3>
-							<span>{archivedProjects.length}</span>
+
+					{#if activeProjects.length === 0 && archivedProjects.length === 0}
+						<p class="px-3 py-8 text-center text-xs text-gray-400">
+							{$i18n.t('No matching workspaces')}
+						</p>
+					{/if}
+
+					{#if archivedProjects.length > 0}
+						<div
+							class="mt-4 border-t border-gray-100 px-2 pb-1 pt-3 text-[0.6875rem] font-medium uppercase text-gray-400 dark:border-gray-850"
+						>
+							{$i18n.t('Archived')} · {archivedProjects.length}
 						</div>
 						{#each archivedProjects as project (project.id)}
-							<div class="archived-row">
-								<span class="project-glyph archived-glyph" aria-hidden="true"
-									><Folder className="size-4" /></span
-								>
-								<span class="tree-copy"
-									><strong>{project.name}</strong><small>{project.slug}</small></span
-								>
-								<button type="button" class="command-button" on:click={() => toggleArchive(project)}
-									>{$i18n.t('Restore')}</button
-								>
-								<button
-									type="button"
-									class="icon-button danger"
-									on:click={() => removeProject(project)}
-									aria-label={$i18n.t('Delete workspace')}
-									title={$i18n.t('Delete workspace')}><GarbageBin className="size-4" /></button
-								>
-							</div>
+							<button
+								type="button"
+								class="mb-0.5 flex min-h-11 w-full items-center gap-3 rounded-lg px-2.5 py-2 text-left opacity-70 transition {selectedProjectId ===
+								project.id
+									? 'bg-gray-100 dark:bg-gray-850'
+									: 'hover:bg-gray-50 dark:hover:bg-gray-850/60'}"
+								on:click={() => selectProject(project)}
+							>
+								<ArchiveBox className="size-4 shrink-0 text-gray-400" />
+								<span class="min-w-0 flex-1 truncate text-sm">{project.name}</span>
+								<ArrowRight className="size-3.5 shrink-0 text-gray-300 md:hidden" />
+							</button>
 						{/each}
+					{/if}
+				</div>
+			</aside>
+
+			<main
+				class="{detailOpen
+					? 'flex'
+					: 'hidden md:flex'} min-h-0 min-w-0 flex-1 flex-col overflow-y-auto"
+			>
+				{#if selectedProject}
+					<div class="mx-auto w-full max-w-5xl px-4 py-4 md:px-8 md:py-7">
+						<div class="mb-5 flex min-w-0 items-start gap-3">
+							<button
+								type="button"
+								class="flex size-8 shrink-0 items-center justify-center rounded-lg hover:bg-gray-100 dark:hover:bg-gray-850 md:hidden"
+								on:click={() => (detailOpen = false)}
+								aria-label={$i18n.t('Back')}><ArrowLeft className="size-4" /></button
+							>
+							<span
+								class="flex size-10 shrink-0 items-center justify-center rounded-lg bg-gray-100 text-gray-600 dark:bg-gray-850 dark:text-gray-300"
+							>
+								<FolderOpen className="size-5" />
+							</span>
+							<div class="min-w-0 flex-1">
+								<h2 class="truncate text-xl font-medium text-gray-900 dark:text-gray-100">
+									{selectedProject.name}
+								</h2>
+								<p class="mt-0.5 line-clamp-2 text-sm text-gray-500">
+									{selectedProject.description || selectedProject.slug}
+								</p>
+							</div>
+							<div class="flex shrink-0 items-center gap-0.5">
+								<Tooltip content={$i18n.t('Edit workspace')}>
+									<button
+										type="button"
+										class="flex size-8 items-center justify-center rounded-lg text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-850"
+										on:click={() => openForm(selectedProject)}
+										aria-label={$i18n.t('Edit workspace')}><Pencil className="size-4" /></button
+									>
+								</Tooltip>
+								<Tooltip
+									content={selectedProject.archived
+										? $i18n.t('Restore')
+										: $i18n.t('Archive workspace')}
+								>
+									<button
+										type="button"
+										class="flex size-8 items-center justify-center rounded-lg text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-850"
+										on:click={() => toggleArchive(selectedProject)}
+										aria-label={selectedProject.archived
+											? $i18n.t('Restore')
+											: $i18n.t('Archive workspace')}><ArchiveBox className="size-4" /></button
+									>
+								</Tooltip>
+								<Tooltip content={$i18n.t('Delete workspace')}>
+									<button
+										type="button"
+										class="flex size-8 items-center justify-center rounded-lg text-gray-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/30"
+										on:click={() => removeProject(selectedProject)}
+										aria-label={$i18n.t('Delete workspace')}
+										><GarbageBin className="size-4" /></button
+									>
+								</Tooltip>
+							</div>
+						</div>
+
+						<div
+							class="mb-7 grid grid-cols-2 border-y border-gray-100 py-3 dark:border-gray-850 sm:grid-cols-3"
+						>
+							<div class="min-w-0 px-3 first:pl-0">
+								<div class="text-[0.6875rem] text-gray-400">{$i18n.t('Conversations')}</div>
+								<div class="mt-0.5 truncate text-sm font-medium">
+									{chatsLoading ? '—' : chats.length}
+								</div>
+							</div>
+							<div class="min-w-0 border-l border-gray-100 px-3 dark:border-gray-850">
+								<div class="text-[0.6875rem] text-gray-400">{$i18n.t('Storage limit')}</div>
+								<div class="mt-0.5 truncate text-sm font-medium">
+									{formatBytes(selectedProject.quota_bytes)}
+								</div>
+							</div>
+							<div
+								class="col-span-2 mt-3 min-w-0 border-t border-gray-100 px-0 pt-3 dark:border-gray-850 sm:col-span-1 sm:mt-0 sm:border-l sm:border-t-0 sm:px-3 sm:pt-0"
+							>
+								<div class="text-[0.6875rem] text-gray-400">{$i18n.t('Updated')}</div>
+								<div class="mt-0.5 truncate text-sm font-medium">
+									{formatDate(selectedProject.updated_at)}
+								</div>
+							</div>
+						</div>
+
+						<section aria-labelledby="workspace-conversations-heading">
+							<div class="mb-2 flex items-center justify-between gap-3 px-1">
+								<h3 id="workspace-conversations-heading" class="text-sm font-medium">
+									{$i18n.t('Conversations')}
+								</h3>
+								<span class="text-xs text-gray-400">{chats.length}</span>
+							</div>
+
+							{#if chatsLoading}
+								<div class="flex h-28 items-center justify-center" role="status">
+									<Spinner className="size-4" />
+								</div>
+							{:else if chatsError}
+								<div class="flex h-28 flex-col items-center justify-center gap-2 text-center">
+									<p class="text-xs text-red-600 dark:text-red-400">{chatsError}</p>
+									<button
+										type="button"
+										class="rounded-lg px-2.5 py-1.5 text-xs hover:bg-gray-100 dark:hover:bg-gray-850"
+										on:click={() => loadProjectChats(selectedProject.id)}>{$i18n.t('Retry')}</button
+									>
+								</div>
+							{:else if chats.length === 0}
+								<div class="flex h-36 flex-col items-center justify-center text-center">
+									<ChatBubbleOval className="mb-2 size-5 text-gray-400" />
+									<p class="text-sm text-gray-500">
+										{$i18n.t('No conversations in this workspace')}
+									</p>
+								</div>
+							{:else}
+								<div class="divide-y divide-gray-100 dark:divide-gray-850">
+									{#each chats as chat (chat.id)}
+										<a
+											href={`/c/${encodeURIComponent(chat.id)}`}
+											class="group flex min-h-14 items-center gap-3 rounded-lg px-2 py-2 hover:bg-gray-50 dark:hover:bg-gray-850/60"
+										>
+											<span class="flex size-8 shrink-0 items-center justify-center text-gray-400">
+												<ChatBubbleOval className="size-4" />
+											</span>
+											<span class="min-w-0 flex-1">
+												<strong
+													class="block truncate text-sm font-normal text-gray-800 dark:text-gray-200"
+													>{chat.title || $i18n.t('New Chat')}</strong
+												>
+												<small class="block truncate text-xs text-gray-400"
+													>{formatDate(chat.updated_at)}</small
+												>
+											</span>
+											<ArrowRight
+												className="size-3.5 shrink-0 text-gray-300 transition group-hover:translate-x-0.5 group-hover:text-gray-500"
+											/>
+										</a>
+									{/each}
+								</div>
+							{/if}
+						</section>
+					</div>
+				{:else}
+					<div class="flex min-h-0 flex-1 flex-col items-center justify-center px-6 text-center">
+						<FolderOpen className="mb-2 size-6 text-gray-400" />
+						<p class="text-sm text-gray-500">{$i18n.t('Select a workspace')}</p>
 					</div>
 				{/if}
-			</aside>
+			</main>
 		</div>
 	{/if}
 </div>
-
-<style>
-	.dsh-projects {
-		--project-border: var(--dsw-alias-border-l2, rgb(229 231 235 / 0.95));
-		--project-border-strong: var(--dsw-alias-border-l1, rgb(209 213 219 / 0.95));
-		--project-surface: var(--dsw-alias-bg-base, #fff);
-		--project-layer: var(--dsw-alias-bg-layer-1, #fbfbfc);
-		--project-subtle: var(--dsw-alias-bg-module-platform, #f7f7f8);
-		--project-code: var(--dsw-alias-markdown-code-block, #f3f4f5);
-		--project-text: var(--dsw-alias-label-primary, #202124);
-		--project-secondary: var(--dsw-alias-label-secondary, #52555b);
-		--project-muted: var(--dsw-alias-label-tertiary, #73767d);
-		--project-hover: var(--dsw-alias-interactive-bg-hover, #f0f1f2);
-		--project-hover-solid: var(--dsw-alias-interactive-bg-hover-solid, #e9eaec);
-		--project-focus: var(--dsw-alias-brand-primary, #1769e0);
-		--project-danger: var(--dsw-alias-state-error-primary, #c8362e);
-		--project-danger-hover: var(--dsw-alias-interactive-bg-hover-danger, #fff0ef);
-		--project-primary: var(--dsw-alias-button-primary-fill, #202124);
-		--project-primary-hover: var(--dsw-alias-button-primary-hover, #383a3e);
-		--project-primary-text: var(--dsw-alias-label-primary-foreground, #fff);
-		display: flex;
-		width: 100%;
-		min-width: 0;
-		min-height: calc(100dvh - 3.5rem);
-		flex-direction: column;
-		background: var(--project-surface);
-		color: var(--project-text);
-		font-size: 0.8125rem;
-	}
-
-	.dsh-projects :global(*) {
-		box-sizing: border-box;
-	}
-
-	.dsh-projects :global(button),
-	.dsh-projects :global(input) {
-		font: inherit;
-		letter-spacing: 0;
-	}
-
-	.dsh-projects :global(button:focus-visible),
-	.dsh-projects :global(input:focus-visible) {
-		outline: 2px solid var(--project-focus);
-		outline-offset: 1px;
-	}
-
-	.navigator-header {
-		display: grid;
-		gap: 0.375rem;
-		padding: 0.875rem 1rem 0.75rem;
-		border-bottom: 1px solid var(--project-border);
-		background: var(--project-surface);
-	}
-
-	.navigator-crumbs {
-		display: flex;
-		min-width: 0;
-		align-items: center;
-		gap: 0.375rem;
-		overflow: hidden;
-		color: var(--project-muted);
-		font-size: 0.6875rem;
-		line-height: 1rem;
-		white-space: nowrap;
-	}
-
-	.navigator-crumbs span {
-		overflow: hidden;
-		text-overflow: ellipsis;
-	}
-
-	.navigator-title-row,
-	.navigator-title-copy,
-	.navigator-toolbar,
-	.project-form-heading,
-	.project-form-actions,
-	.tree-heading,
-	.archived-row {
-		display: flex;
-		min-width: 0;
-		align-items: center;
-	}
-
-	.navigator-title-row {
-		justify-content: space-between;
-		gap: 1rem;
-	}
-
-	.navigator-title-copy {
-		align-items: flex-start;
-		flex-direction: column;
-		gap: 0.125rem;
-	}
-
-	.navigator-title-copy h1,
-	.navigator-title-copy p,
-	.project-form-heading h2,
-	.navigator-state h2,
-	.navigator-state p,
-	.tree-heading h2,
-	.tree-heading h3,
-	.tree-empty {
-		margin: 0;
-	}
-
-	.navigator-title-copy h1 {
-		font-size: 1rem;
-		font-weight: 600;
-		line-height: 1.375rem;
-	}
-
-	.navigator-title-copy p {
-		max-width: 48rem;
-		color: var(--project-muted);
-		font-size: 0.75rem;
-		line-height: 1.125rem;
-	}
-
-	.command-button,
-	.icon-button {
-		display: inline-flex;
-		flex: none;
-		align-items: center;
-		justify-content: center;
-		border: 1px solid var(--project-border);
-		background: var(--project-surface);
-		color: var(--project-secondary);
-		cursor: pointer;
-	}
-
-	.command-button {
-		min-height: 1.875rem;
-		gap: 0.375rem;
-		padding: 0.25rem 0.625rem;
-		border-radius: 6px;
-		font-size: 0.75rem;
-		font-weight: 500;
-		line-height: 1rem;
-		white-space: nowrap;
-	}
-
-	.command-button:hover:not(:disabled),
-	.icon-button:hover:not(:disabled) {
-		background: var(--project-hover);
-		color: var(--project-text);
-	}
-
-	.command-button-primary {
-		border-color: var(--project-primary);
-		background: var(--project-primary);
-		color: var(--project-primary-text);
-	}
-
-	.command-button-primary:hover:not(:disabled) {
-		border-color: var(--project-primary-hover);
-		background: var(--project-primary-hover);
-		color: var(--project-primary-text);
-	}
-
-	.command-button:disabled,
-	.icon-button:disabled {
-		cursor: default;
-		opacity: 0.45;
-	}
-
-	.icon-button {
-		width: 1.625rem;
-		height: 1.625rem;
-		padding: 0;
-		border-color: transparent;
-		border-radius: 6px;
-	}
-
-	.icon-button.danger {
-		color: var(--project-muted);
-	}
-
-	.icon-button.danger:hover {
-		background: var(--project-danger-hover);
-		color: var(--project-danger);
-	}
-
-	.navigator-toolbar {
-		gap: 0.75rem;
-		padding: 0.5rem 1rem;
-		border-bottom: 1px solid var(--project-border);
-		background: var(--project-subtle);
-	}
-
-	.search-field {
-		position: relative;
-		display: flex;
-		width: min(24rem, 100%);
-		min-width: 0;
-		align-items: center;
-	}
-
-	.search-field :global(.search-icon) {
-		position: absolute;
-		left: 0.5rem;
-		width: 0.875rem;
-		height: 0.875rem;
-		color: var(--project-muted);
-		pointer-events: none;
-	}
-
-	.search-field input {
-		width: 100%;
-		height: 1.875rem;
-		min-width: 0;
-		padding: 0 0.625rem 0 1.75rem;
-		border: 1px solid var(--project-border);
-		border-radius: 6px;
-		background: var(--project-surface);
-		color: var(--project-text);
-		font-size: 0.75rem;
-		outline: none;
-	}
-
-	.search-field input::placeholder {
-		color: var(--project-muted);
-	}
-
-	.search-field input:focus {
-		border-color: var(--project-focus);
-		box-shadow: 0 0 0 1px var(--project-focus);
-	}
-
-	.navigator-count {
-		margin-left: auto;
-		color: var(--project-muted);
-		font-size: 0.6875rem;
-		line-height: 1rem;
-		white-space: nowrap;
-	}
-
-	.project-form {
-		display: grid;
-		gap: 0.75rem;
-		padding: 0.75rem 1rem;
-		border-bottom: 1px solid var(--project-border);
-		background: var(--project-layer);
-	}
-
-	.project-form-heading {
-		justify-content: space-between;
-		gap: 0.75rem;
-	}
-
-	.project-form-heading h2,
-	.navigator-state h2 {
-		font-size: 0.8125rem;
-		font-weight: 600;
-		line-height: 1.125rem;
-	}
-
-	.project-form-fields {
-		display: grid;
-		grid-template-columns: minmax(0, 0.75fr) minmax(0, 1.25fr);
-		gap: 0.75rem;
-	}
-
-	.project-form-fields label {
-		display: grid;
-		min-width: 0;
-		gap: 0.25rem;
-		color: var(--project-secondary);
-		font-size: 0.6875rem;
-		font-weight: 500;
-		line-height: 1rem;
-	}
-
-	.project-form-fields input {
-		width: 100%;
-		height: 2rem;
-		min-width: 0;
-		padding: 0 0.625rem;
-		border: 1px solid var(--project-border-strong);
-		border-radius: 5px;
-		background: var(--project-surface);
-		color: var(--project-text);
-		font-size: 0.75rem;
-		outline: none;
-	}
-
-	.project-form-fields input:focus {
-		border-color: var(--project-focus);
-		box-shadow: 0 0 0 1px var(--project-focus);
-	}
-
-	.project-form-actions {
-		justify-content: flex-end;
-		gap: 0.5rem;
-	}
-
-	.navigator-state {
-		display: flex;
-		min-height: 18rem;
-		align-items: center;
-		justify-content: center;
-		gap: 0.625rem;
-		padding: 2rem 1rem;
-		color: var(--project-muted);
-		text-align: center;
-	}
-
-	.navigator-error,
-	.navigator-empty {
-		flex-direction: column;
-	}
-
-	.navigator-error p {
-		max-width: 40rem;
-		color: var(--project-danger);
-		font-size: 0.75rem;
-		line-height: 1.125rem;
-	}
-
-	.navigator-empty p {
-		max-width: 32rem;
-		font-size: 0.75rem;
-		line-height: 1.125rem;
-	}
-
-	.navigator-state :global(.empty-icon) {
-		width: 1.5rem;
-		height: 1.5rem;
-		color: var(--project-muted);
-	}
-
-	.navigator-layout {
-		display: grid;
-		min-width: 0;
-		min-height: 0;
-		flex: 1;
-		grid-template-columns: minmax(15rem, 28rem);
-		background: var(--project-surface);
-	}
-
-	.project-tree {
-		display: flex;
-		min-width: 0;
-		min-height: 0;
-		flex-direction: column;
-		border-right: 1px solid var(--project-border);
-		background: var(--project-subtle);
-	}
-
-	.tree-heading {
-		height: 2.25rem;
-		flex: none;
-		justify-content: space-between;
-		gap: 0.5rem;
-		padding: 0 0.75rem;
-		border-bottom: 1px solid var(--project-border);
-		color: var(--project-muted);
-	}
-
-	.tree-heading h2,
-	.tree-heading h3,
-	.tree-heading span {
-		font-size: 0.6875rem;
-		font-weight: 500;
-		line-height: 1rem;
-	}
-
-	.tree-heading span {
-		font-family: var(--ds-font-family-code, ui-monospace, SFMono-Regular, Menlo, monospace);
-		font-variant-numeric: tabular-nums;
-	}
-
-	.tree-list {
-		display: grid;
-		flex: 1;
-		align-content: start;
-		gap: 0.125rem;
-		min-height: 0;
-		padding: 0.375rem;
-		overflow-y: auto;
-	}
-
-	.tree-empty {
-		padding: 0.625rem 0.5rem;
-		color: var(--project-muted);
-		font-size: 0.75rem;
-		line-height: 1.125rem;
-	}
-
-	.tree-row {
-		position: relative;
-		display: grid;
-		min-width: 0;
-		grid-template-columns: minmax(0, 1fr) auto;
-		grid-template-areas: 'select meta';
-		align-items: center;
-		border: 1px solid transparent;
-		border-radius: 6px;
-		background: transparent;
-		color: var(--project-text);
-	}
-
-	.tree-row:hover,
-	.tree-row:focus-within {
-		background: var(--project-hover);
-	}
-
-	.tree-select {
-		grid-area: select;
-		display: flex;
-		width: 100%;
-		min-width: 0;
-		min-height: 2.75rem;
-		align-items: center;
-		gap: 0.5rem;
-		padding: 0.375rem 0.25rem 0.375rem 0.5rem;
-		border: 0;
-		background: transparent;
-		color: inherit;
-		text-align: left;
-	}
-
-	.project-glyph {
-		display: grid;
-		width: 1.25rem;
-		height: 1.25rem;
-		flex: none;
-		place-items: center;
-		color: var(--project-muted);
-	}
-
-	.tree-copy {
-		display: flex;
-		min-width: 0;
-		flex: 1;
-		align-items: flex-start;
-		flex-direction: column;
-		gap: 0.0625rem;
-	}
-
-	.tree-copy strong,
-	.tree-copy small {
-		width: 100%;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
-
-	.tree-copy strong {
-		font-size: 0.75rem;
-		font-weight: 500;
-		line-height: 1.125rem;
-	}
-
-	.tree-copy small {
-		color: var(--project-muted);
-		font-size: 0.6875rem;
-		line-height: 1rem;
-	}
-
-	.tree-meta {
-		grid-area: meta;
-		padding-right: 0.5rem;
-		color: var(--project-muted);
-		font-family: var(--ds-font-family-code, ui-monospace, SFMono-Regular, Menlo, monospace);
-		font-size: 0.625rem;
-		font-variant-numeric: tabular-nums;
-		line-height: 1rem;
-		white-space: nowrap;
-	}
-
-	.tree-actions {
-		position: absolute;
-		top: 50%;
-		right: 0.25rem;
-		display: none;
-		align-items: center;
-		gap: 0.0625rem;
-		padding: 0.125rem;
-		border: 1px solid var(--project-border);
-		border-radius: 6px;
-		background: var(--project-surface);
-		transform: translateY(-50%);
-	}
-
-	.tree-row:hover .tree-actions,
-	.tree-row:focus-within .tree-actions {
-		display: flex;
-	}
-
-	.tree-row:hover .tree-meta,
-	.tree-row:focus-within .tree-meta {
-		visibility: hidden;
-	}
-
-	.archived-tree {
-		flex: none;
-		max-height: 13rem;
-		overflow-y: auto;
-		border-top: 1px solid var(--project-border);
-		background: var(--project-layer);
-	}
-
-	.archived-tree .tree-heading {
-		position: sticky;
-		top: 0;
-		z-index: 1;
-		background: var(--project-layer);
-	}
-
-	.archived-row {
-		gap: 0.375rem;
-		min-height: 2.5rem;
-		padding: 0.25rem 0.375rem 0.25rem 0.625rem;
-		border-bottom: 1px solid var(--project-border);
-		color: var(--project-muted);
-	}
-
-	.archived-row:last-child {
-		border-bottom: 0;
-	}
-
-	.archived-row .tree-copy {
-		min-width: 4rem;
-	}
-
-	.archived-row .command-button {
-		min-height: 1.625rem;
-		padding: 0.125rem 0.45rem;
-		font-size: 0.6875rem;
-	}
-
-	.archived-glyph {
-		opacity: 0.65;
-	}
-
-	.tree-list,
-	.archived-tree {
-		scrollbar-color: var(--dsw-alias-scrollbar-bg-l2, #c8c9cc) transparent;
-		scrollbar-width: thin;
-	}
-
-	:global(.dark) .dsh-projects {
-		--project-border: var(--dsw-alias-border-l2, rgb(63 63 70 / 0.95));
-		--project-border-strong: var(--dsw-alias-border-l1, rgb(82 82 91 / 0.95));
-		--project-surface: var(--dsw-alias-bg-base, #18181b);
-		--project-layer: var(--dsw-alias-bg-layer-1, #1d1d20);
-		--project-subtle: var(--dsw-alias-bg-module-platform, #202024);
-		--project-code: var(--dsw-alias-markdown-code-block, #252529);
-		--project-text: var(--dsw-alias-label-primary, #f4f4f5);
-		--project-secondary: var(--dsw-alias-label-secondary, #c4c4ca);
-		--project-muted: var(--dsw-alias-label-tertiary, #a1a1aa);
-		--project-hover: var(--dsw-alias-interactive-bg-hover, #29292d);
-		--project-hover-solid: var(--dsw-alias-interactive-bg-hover-solid, #303035);
-		--project-focus: var(--dsw-alias-brand-primary, #6aa5ff);
-		--project-danger: var(--dsw-alias-state-error-primary, #ff817a);
-		--project-danger-hover: var(--dsw-alias-interactive-bg-hover-danger, #3a2424);
-		--project-primary: var(--dsw-alias-button-primary-fill, #f4f4f5);
-		--project-primary-hover: var(--dsw-alias-button-primary-hover, #d4d4d8);
-		--project-primary-text: var(--dsw-alias-label-primary-foreground, #18181b);
-	}
-
-	@media (max-width: 900px) {
-		.navigator-layout {
-			grid-template-columns: minmax(13.5rem, 28rem);
-		}
-
-		.tree-row {
-			grid-template-columns: minmax(0, 1fr);
-			grid-template-areas: 'select';
-		}
-
-		.tree-meta {
-			display: none;
-		}
-	}
-
-	@media (max-width: 720px) {
-		.dsh-projects {
-			min-height: 100dvh;
-		}
-
-		.navigator-title-row {
-			align-items: flex-start;
-			flex-direction: column;
-		}
-
-		.navigator-title-row .command-button,
-		.navigator-toolbar,
-		.search-field {
-			width: 100%;
-		}
-
-		.navigator-toolbar {
-			align-items: stretch;
-			flex-direction: column;
-			gap: 0.375rem;
-		}
-
-		.navigator-count {
-			margin-left: 0;
-		}
-
-		.project-form-fields,
-		.navigator-layout {
-			grid-template-columns: minmax(0, 1fr);
-		}
-
-		.project-tree {
-			max-height: min(44dvh, 24rem);
-			border-right: 0;
-			border-bottom: 1px solid var(--project-border);
-		}
-
-		.tree-actions {
-			display: flex;
-		}
-
-		.tree-meta {
-			display: none;
-		}
-
-		.tree-select {
-			padding-right: 7.75rem;
-		}
-
-		.archived-row {
-			flex-wrap: wrap;
-		}
-	}
-
-	@media (prefers-reduced-motion: reduce) {
-		.dsh-projects :global(*) {
-			scroll-behavior: auto;
-		}
-	}
-</style>

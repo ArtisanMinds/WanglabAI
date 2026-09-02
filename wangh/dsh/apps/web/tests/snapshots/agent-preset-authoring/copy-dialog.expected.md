@@ -2,7 +2,7 @@
   - heading "创建自定义模式 · 复制自 Chat" [level=2]
   - button "关闭":
     - img
-  - paragraph: 以 Chat 或 Work 为基础创建模式。创建后在首条消息前选择该模式，再通过 Skill 配置并保存它的能力组合。
+  - paragraph: 以 Chat 或 Work 为基础创建模式。创建后在首条消息前选择该模式，再通过拓展配置并保存它的能力组合。
   - text: 标识符
   - textbox "标识符":
     - /placeholder: my-agent

@@ -8,10 +8,11 @@ import {
   IconCloseOutline16,
   IconCodeOutline16,
   IconCordisPluginOutline14,
-  IconGlobeOutline14,
   IconImageOutline16,
   IconIntegrationsOutline16,
+  IconLinkOutline14,
   IconListPenOutline16,
+  IconSearchOutline16,
   IconSkillOutline16,
   IconTerminalOutline16,
   Menu,
@@ -42,7 +43,7 @@ interface CapabilityState {
 const INITIAL: CapabilityState = { status: 'idle', skills: [], tools: [], error: null }
 
 type SkillMode = 'chat' | 'work' | 'custom'
-type ToolGroupId = 'web' | 'code' | 'jobs' | 'agents' | 'workflow'
+type ToolGroupId = 'search' | 'fetch' | 'code' | 'jobs' | 'agents' | 'workflow'
 
 // Shell and file reading are implicit in every WangH session. Optional
 // capabilities stay visible in the native Extensions menu.
@@ -64,9 +65,14 @@ const TOOL_GROUPS: readonly {
   icon: ReactNode
 }[] = [
   {
-    id: 'web',
-    names: new Set(['web_search', 'web_fetch']),
-    icon: <IconGlobeOutline14 />,
+    id: 'search',
+    names: new Set(['web_search']),
+    icon: <IconSearchOutline16 size={14} />,
+  },
+  {
+    id: 'fetch',
+    names: new Set(['web_fetch']),
+    icon: <IconLinkOutline14 size={14} />,
   },
   {
     id: 'code',
@@ -106,8 +112,8 @@ function toolGroups(
   t: SkillControlProps['t'],
 ): readonly ToolGroup[] {
   const visibleGroups = mode === 'chat'
-    ? new Set<ToolGroupId>(['web', 'code'])
-    : new Set<ToolGroupId>(['web', 'code', 'jobs', 'agents', 'workflow'])
+    ? new Set<ToolGroupId>(['search', 'fetch', 'code'])
+    : new Set<ToolGroupId>(['search', 'fetch', 'code', 'jobs', 'agents', 'workflow'])
   const groups = TOOL_GROUPS.flatMap((group): ToolGroup[] => {
     if (!visibleGroups.has(group.id)) return []
     const matches = tools.filter(tool => group.names.has(tool.name))
@@ -124,10 +130,7 @@ function toolGroups(
   const otherTools = tools.filter(tool => (
     !knownToolNames.has(tool.name) && !CORE_TOOL_NAMES.has(tool.name)
   ))
-  // Keep provider/MCP additions visible in every user-facing mode. DSH does
-  // not attach group metadata to these entries, so expose each real tool as
-  // its own toggle instead of silently dropping it or inventing a category.
-  groups.push(...otherTools.map(tool => ({
+  if (mode !== 'chat') groups.push(...otherTools.map(tool => ({
     id: `tool:${tool.name}`,
     label: tool.name.startsWith('mcp__')
       ? tool.name.split('__').filter(Boolean).join(' · ')
@@ -192,6 +195,7 @@ export function SkillControl({
   const [busy, setBusy] = useState(false)
   const [state, setState] = useState<CapabilityState>(INITIAL)
   const lifecycle = useRef({ generation: 0, abort: null as AbortController | null })
+  const previousPreset = useRef(agentPreset)
   const mode = skillMode(agentPreset)
   const modeLabel = mode === undefined ? undefined : t(`capabilities.mode.${mode}`)
   const modeHint = mode === undefined
@@ -211,6 +215,7 @@ export function SkillControl({
   }, [])
 
   useEffect(() => {
+    previousPreset.current = agentPreset
     lifecycle.current.generation += 1
     setOpen(false)
     setBusy(false)
@@ -220,7 +225,19 @@ export function SkillControl({
       lifecycle.current.abort?.abort()
       lifecycle.current.abort = null
     }
-  }, [targetSessionId, agentPreset])
+  }, [targetSessionId])
+
+  useEffect(() => {
+    const previous = previousPreset.current
+    previousPreset.current = agentPreset
+    if (previous === undefined || agentPreset === undefined || previous === agentPreset) return
+    lifecycle.current.generation += 1
+    lifecycle.current.abort?.abort()
+    lifecycle.current.abort = null
+    setOpen(false)
+    setBusy(false)
+    setState(INITIAL)
+  }, [agentPreset])
 
   const load = (): void => {
     if (state.status === 'loading' || state.status === 'ready') return
@@ -284,10 +301,7 @@ export function SkillControl({
   }
 
   const groups = toolGroups(mode, state.tools, t)
-  // Installed DSH skills are optional extensions in both modes. The preset
-  // controls their enabled state; the mode only controls which tool groups
-  // are offered in the menu.
-  const skills = state.skills
+  const skills = mode === 'chat' ? [] : state.skills
   const enabledTools = new Set(state.tools.filter(item => item.enabled).map(item => item.name))
   const enabledSkills = new Set(state.skills.filter(item => item.enabled).map(item => item.name))
   const visibleToolNames = new Set(groups.flatMap(group => group.tools.map(tool => tool.name)))

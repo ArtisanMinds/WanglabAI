@@ -4,7 +4,7 @@ set -Eeuo pipefail
 export HOME="${HOME:-/home/user}"
 export DSH_HOME="${DSH_HOME:-$HOME/.wangh}"
 export AGENT_WORKSPACE="${AGENT_WORKSPACE:-$HOME/workspace}"
-export DSH_PERMISSION_MODE="${DSH_PERMISSION_MODE:-danger-full-access}"
+export DSH_PERMISSION_MODE="${DSH_PERMISSION_MODE:-workspace-write}"
 
 if [[ -z "${AGENT_HARNESS_DSH_KEY:-}" ]]; then
     echo "AGENT_HARNESS_DSH_KEY is required" >&2

@@ -9,11 +9,14 @@
 		DSH_CHAT_REBIND_MESSAGE,
 		DSH_CHAT_REBOUND_MESSAGE,
 		DSH_CHAT_TITLE_MESSAGE,
+		DSH_DOCX_PREVIEW_REQUEST_MESSAGE,
+		DSH_DOCX_PREVIEW_RESULT_MESSAGE,
 		DSH_MODEL_SELECTED_MESSAGE,
 		DSH_PROMPT_ACCEPTED_MESSAGE,
 		DSH_PPTX_PREVIEW_REQUEST_MESSAGE,
 		DSH_PPTX_PREVIEW_RESULT_MESSAGE,
 		DSH_WORKSPACE_BOUND_MESSAGE,
+		dshDocxPreviewRequest,
 		dshPptxPreviewRequest,
 		dshModelSelectedMessage,
 		dshWorkspaceBindingMessage,
@@ -22,9 +25,12 @@
 		renderDshPptxPreview,
 		resolveDshSurfaceLocation,
 		parseDshWorkspaceBinding,
+		renderDshDocxPreview,
 		type DshChatRebindRequest,
+		type DshDocxPreviewResult,
 		type DshPptxPreviewResult,
-		type DshSurfaceLocation
+		type DshSurfaceLocation,
+		type DshWorkspaceBinding
 	} from '$lib/utils/dshSurface';
 
 	export let chatId: string;
@@ -56,6 +62,7 @@
 	let frameLocation: DshSurfaceLocation | null = null;
 	let frameSessionId: string | null = null;
 	let frameWorkspaceRoot: string | null = null;
+	let frameFolderId: string | null = null;
 	let boundChatId = '';
 	let boundTargetKey = '';
 	let rebindTarget = '';
@@ -63,13 +70,15 @@
 	let rebindRequestId = '';
 	let rebindSessionId = '';
 	let rebindWorkspaceRoot = '';
+	let rebindFolderId: string | null = null;
+	let pendingWorkspaceBinding: DshWorkspaceBinding | null = null;
 	let rebindController: AbortController | null = null;
 	let frameStartTargetKey = '';
-	const activePptxRequests = new Set<string>();
+	const activePreviewRequests = new Set<string>();
 
 	$: surfaceLabel = $i18n.t('Conversation');
 	$: normalizedLocale = locale.toLowerCase().startsWith('zh') ? 'zh' : 'en';
-	$: targetKey = [chatId, modelId, projectId ?? '', folderId ?? ''].join('\u0000');
+	$: targetKey = chatId;
 	// The document is keyed by locale only. A chat or workspace change is a
 	// session retarget and must use the resident runtime below instead of
 	// rebuilding the iframe and its plugin graph.
@@ -143,7 +152,7 @@
 		const request = ++generation;
 		rebindController?.abort();
 		rebindController = null;
-		activePptxRequests.clear();
+		activePreviewRequests.clear();
 		boundChatId = '';
 		boundTargetKey = '';
 		rebindTarget = '';
@@ -151,11 +160,14 @@
 		rebindRequestId = '';
 		rebindSessionId = '';
 		rebindWorkspaceRoot = '';
+		rebindFolderId = null;
+		pendingWorkspaceBinding = null;
 		frameStartTargetKey = targetKey;
 		frameLocation = location;
 		phase = 'starting';
 		frameSessionId = null;
 		frameWorkspaceRoot = null;
+		frameFolderId = null;
 		error = '';
 		showStartupHint = false;
 		if (force && frame !== null && frameSource === surfaceUrl) {
@@ -167,7 +179,7 @@
 		armStartupTimers(request);
 	};
 
-	const rebind = async () => {
+	const rebind = async (providedWorkspace?: DshWorkspaceBinding) => {
 		const target = frame?.contentWindow;
 		if (target === null || target === undefined || chatId === '') return;
 		const request = ++generation;
@@ -178,29 +190,35 @@
 		const targetModelId = modelId;
 		const targetProjectId = projectId;
 		const targetFolderId = folderId;
-		const targetKey = [targetChatId, targetModelId, targetProjectId ?? '', targetFolderId ?? ''].join(
-			'\u0000'
-		);
+		const targetKey = targetChatId;
 		rebindTarget = targetChatId;
 		rebindTargetKey = targetKey;
 		rebindRequestId = '';
 		rebindSessionId = '';
 		rebindWorkspaceRoot = '';
-		activePptxRequests.clear();
+		rebindFolderId = null;
+		activePreviewRequests.clear();
 		phase = 'loading';
 		error = '';
 		armStartupTimers(request);
 		const basePath = `${WEBUI_API_BASE_URL}/wanglab/dsh/chats/${encodeURIComponent(targetChatId)}`;
-		const modelQuery = targetModelId ? `?model=${encodeURIComponent(targetModelId)}` : '';
+		const query = new URLSearchParams();
+		if (targetModelId) query.set('model', targetModelId);
+		if (targetProjectId !== null) query.set('projectId', String(targetProjectId));
+		if (targetFolderId) query.set('folderId', targetFolderId);
+		const workspaceUrl = `${basePath}/_wangh/workspace${query.size > 0 ? `?${query}` : ''}`;
 		try {
-			const response = await fetch(`${basePath}/_wangh/workspace${modelQuery}`, {
-				credentials: 'same-origin',
-				headers: { Accept: 'application/json' },
-				signal: controller.signal
-			});
-			if (!response.ok) throw new Error(`HTTP ${response.status}`);
-			const workspace = parseDshWorkspaceBinding(await response.json());
-			if (workspace === null || workspace.chatId !== targetChatId) {
+			let workspace = providedWorkspace;
+			if (workspace === undefined) {
+				const response = await fetch(workspaceUrl, {
+					credentials: 'same-origin',
+					headers: { Accept: 'application/json' },
+					signal: controller.signal
+				});
+				if (!response.ok) throw new Error(`HTTP ${response.status}`);
+				workspace = parseDshWorkspaceBinding(await response.json()) ?? undefined;
+			}
+			if (workspace === undefined || workspace.chatId !== targetChatId) {
 				throw new Error('Invalid workspace binding');
 			}
 			if (request !== generation || frame?.contentWindow !== target) return;
@@ -208,6 +226,7 @@
 			rebindRequestId = requestId;
 			rebindSessionId = workspace.sessionId;
 			rebindWorkspaceRoot = workspace.root;
+			rebindFolderId = workspace.folderId ?? null;
 			const message: DshChatRebindRequest = {
 				type: DSH_CHAT_REBIND_MESSAGE,
 				requestId,
@@ -245,12 +264,22 @@
 	const handleHostWorkspaceBound = (event: Event) => {
 		const binding = parseDshWorkspaceBinding((event as CustomEvent<unknown>).detail);
 		if (binding === null || binding.chatId !== chatId) return;
-		// The request id exists only after the workspace fetch resolves. The
-		// target key is armed before that fetch, so it is the pending-operation
-		// guard for a host binding notification that arrives in either phase.
-		if (rebindTargetKey !== '') return;
-		if (binding.sessionId === frameSessionId && binding.root === frameWorkspaceRoot) return;
-		void rebind();
+		if (
+			binding.projectId !== (projectId ?? null) ||
+			(binding.folderId ?? null) !== (folderId ?? null)
+		)
+			return;
+		if (rebindTargetKey !== '') {
+			pendingWorkspaceBinding = binding;
+			return;
+		}
+		if (
+			binding.sessionId === frameSessionId &&
+			binding.root === frameWorkspaceRoot &&
+			(binding.folderId ?? null) === frameFolderId
+		)
+			return;
+		void rebind(binding);
 	};
 
 	const handlePptxPreviewRequest = async (event: MessageEvent): Promise<boolean> => {
@@ -270,8 +299,8 @@
 				return;
 			target.postMessage(result, event.origin);
 		};
-		if (activePptxRequests.has(request.requestId)) return true;
-		if (activePptxRequests.size >= 2) {
+		if (activePreviewRequests.has(request.requestId)) return true;
+		if (activePreviewRequests.size >= 2) {
 			respond({
 				type: DSH_PPTX_PREVIEW_RESULT_MESSAGE,
 				requestId: request.requestId,
@@ -282,7 +311,7 @@
 			});
 			return true;
 		}
-		activePptxRequests.add(request.requestId);
+		activePreviewRequests.add(request.requestId);
 		try {
 			const result = await renderDshPptxPreview(request, async (buffer) => {
 				const { pptxToImages } = await import('$lib/utils/pptxToHtml');
@@ -290,7 +319,53 @@
 			});
 			respond(result);
 		} finally {
-			activePptxRequests.delete(request.requestId);
+			activePreviewRequests.delete(request.requestId);
+		}
+		return true;
+	};
+
+	const handleDocxPreviewRequest = async (event: MessageEvent): Promise<boolean> => {
+		const target = frame?.contentWindow ?? null;
+		const request = dshDocxPreviewRequest(event, window.origin, target, {
+			...(frameSessionId === null ? {} : { sessionId: frameSessionId }),
+			...(frameWorkspaceRoot === null ? {} : { workspaceRoot: frameWorkspaceRoot })
+		});
+		if (request === null || target === null) return false;
+		const requestGeneration = generation;
+		const respond = (result: DshDocxPreviewResult) => {
+			if (
+				requestGeneration !== generation ||
+				frame?.contentWindow !== target ||
+				event.origin !== window.origin
+			)
+				return;
+			target.postMessage(result, event.origin);
+		};
+		if (activePreviewRequests.has(request.requestId)) return true;
+		if (activePreviewRequests.size >= 2) {
+			respond({
+				type: DSH_DOCX_PREVIEW_RESULT_MESSAGE,
+				requestId: request.requestId,
+				sessionId: request.sessionId,
+				path: request.path,
+				ok: false,
+				code: 'busy'
+			});
+			return true;
+		}
+		activePreviewRequests.add(request.requestId);
+		try {
+			const result = await renderDshDocxPreview(request, async (buffer) => {
+				const [mammoth, { default: DOMPurify }] = await Promise.all([
+					import('mammoth'),
+					import('dompurify')
+				]);
+				const document = await mammoth.convertToHtml({ arrayBuffer: buffer });
+				return DOMPurify.sanitize(document.value);
+			});
+			respond(result);
+		} finally {
+			activePreviewRequests.delete(request.requestId);
 		}
 		return true;
 	};
@@ -313,7 +388,20 @@
 				requestId?: unknown;
 				sessionId?: unknown;
 				workspaceRoot?: unknown;
+				error?: unknown;
 			};
+			if (data.requestId === rebindRequestId && typeof data.error === 'string') {
+				rebindTarget = '';
+				rebindTargetKey = '';
+				rebindRequestId = '';
+				rebindFolderId = null;
+				pendingWorkspaceBinding = null;
+				error = $i18n.t('Conversation runtime is unavailable');
+				phase = 'error';
+				clearStartupTimers();
+				console.error('DSH conversation rebind failed:', data.error);
+				return;
+			}
 			if (
 				typeof data.requestId !== 'string' ||
 				data.requestId !== rebindRequestId ||
@@ -331,6 +419,8 @@
 			rebindRequestId = '';
 			frameSessionId = data.sessionId;
 			frameWorkspaceRoot = data.workspaceRoot;
+			frameFolderId = rebindFolderId;
+			rebindFolderId = null;
 			frameLocation = resolveDshSurfaceLocation(frameLocation, {
 				apiBaseUrl: WEBUI_API_BASE_URL,
 				chatId: boundChatId,
@@ -340,6 +430,16 @@
 				locale
 			});
 			markReady();
+			const pending = pendingWorkspaceBinding;
+			pendingWorkspaceBinding = null;
+			if (
+				pending !== null &&
+				(pending.sessionId !== frameSessionId ||
+					pending.root !== frameWorkspaceRoot ||
+					(pending.folderId ?? null) !== frameFolderId)
+			) {
+				void rebind(pending);
+			}
 			return;
 		}
 		if (event.data?.type === DSH_WORKSPACE_BOUND_MESSAGE) {
@@ -351,6 +451,7 @@
 			if (binding !== null) {
 				frameSessionId = binding.sessionId;
 				frameWorkspaceRoot = binding.root;
+				frameFolderId = binding.folderId ?? null;
 				onWorkspaceBound(binding);
 			}
 			return;
@@ -361,6 +462,14 @@
 			event.source === (frame?.contentWindow ?? null)
 		) {
 			void handlePptxPreviewRequest(event);
+			return;
+		}
+		if (
+			event.data?.type === DSH_DOCX_PREVIEW_REQUEST_MESSAGE &&
+			event.origin === window.origin &&
+			event.source === (frame?.contentWindow ?? null)
+		) {
+			void handleDocxPreviewRequest(event);
 			return;
 		}
 		// The native DSH service emits this only after WangH has admitted the
@@ -393,6 +502,7 @@
 			typeof readyData.workspaceRoot === 'string' && readyData.workspaceRoot.trim() !== ''
 				? readyData.workspaceRoot
 				: null;
+		frameFolderId = folderId ?? null;
 		boundChatId = frameLocation?.chatId ?? chatId;
 		boundTargetKey = frameStartTargetKey || targetKey;
 		markReady();
@@ -416,7 +526,9 @@
 		rebindController = null;
 		frameSessionId = null;
 		frameWorkspaceRoot = null;
-		activePptxRequests.clear();
+		frameFolderId = null;
+		pendingWorkspaceBinding = null;
+		activePreviewRequests.clear();
 		clearStartupTimers();
 		window.removeEventListener('online', handleOnline);
 		window.removeEventListener('message', handleMessage);

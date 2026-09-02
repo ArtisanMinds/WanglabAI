@@ -7,13 +7,11 @@ export const inject = ['web'];
 
 export const WANGLAB_MCP_SEARCH_PROVIDER_ID = 'wanglab-mcp';
 export const WANGLAB_MCP_SEARCH_ENDPOINT = 'https://mcp.exa.ai/mcp';
-export const WANGLAB_MCP_SEARCH_TIMEOUT_MS = 55000;
+export const WANGLAB_MCP_SEARCH_TIMEOUT_MS = 25000;
 
 const DEFAULT_NUM_RESULTS = 8;
 const DEFAULT_CONTEXT_CHARACTERS = 10000;
 const DEFAULT_MAX_RESPONSE_BYTES = 256 * 1024;
-const DEFAULT_MAX_ATTEMPTS = 3;
-const DEFAULT_RETRY_BASE_DELAY_MS = 250;
 const MAX_SNIPPET_CHARACTERS = 2400;
 const SEARCH_TIMEOUT_CODE = 'WEB_SEARCH_TIMEOUT';
 
@@ -22,8 +20,6 @@ export const Config = z.object({
 	numResults: z.number().step(1).min(1).max(20).default(DEFAULT_NUM_RESULTS),
 	contextMaxCharacters: z.number().step(1).min(1000).max(50000).default(DEFAULT_CONTEXT_CHARACTERS),
 	maxResponseBytes: z.number().step(1).min(1024).default(DEFAULT_MAX_RESPONSE_BYTES),
-	maxAttempts: z.number().step(1).min(1).max(5).default(DEFAULT_MAX_ATTEMPTS),
-	retryBaseDelayMs: z.number().step(1).min(0).max(5000).default(DEFAULT_RETRY_BASE_DELAY_MS),
 	timeoutMs: z.number().step(1).min(1).default(WANGLAB_MCP_SEARCH_TIMEOUT_MS)
 });
 
@@ -148,31 +144,6 @@ function searchFailure(error, signal, timeoutMs, phase) {
 	});
 }
 
-function waitForRetry(delayMs, signal) {
-	if (signal.aborted) return Promise.reject(signal.reason);
-	return new Promise((resolve, reject) => {
-		const timer = setTimeout(() => {
-			signal.removeEventListener('abort', abort);
-			resolve();
-		}, delayMs);
-		const abort = () => {
-			clearTimeout(timer);
-			reject(signal.reason);
-		};
-		signal.addEventListener('abort', abort, { once: true });
-	});
-}
-
-function httpRetryDelayMs(response, attempt, baseDelayMs) {
-	const value = response.headers.get('retry-after');
-	if (value !== null) {
-		if (/^\d+$/u.test(value)) return Number(value) * 1000;
-		const at = Date.parse(value);
-		if (!Number.isNaN(at)) return Math.max(0, at - Date.now());
-	}
-	return baseDelayMs * (2 ** (attempt - 1));
-}
-
 export class WanglabMcpSearchProvider {
 	id = WANGLAB_MCP_SEARCH_PROVIDER_ID;
 
@@ -188,10 +159,6 @@ export class WanglabMcpSearchProvider {
 			&& this.options.contextMaxCharacters > 0
 			&& Number.isSafeInteger(this.options.maxResponseBytes)
 			&& this.options.maxResponseBytes > 0
-			&& Number.isSafeInteger(this.options.maxAttempts)
-			&& this.options.maxAttempts > 0
-			&& Number.isSafeInteger(this.options.retryBaseDelayMs)
-			&& this.options.retryBaseDelayMs >= 0
 			&& Number.isSafeInteger(this.options.timeoutMs)
 			&& this.options.timeoutMs > 0;
 	}
@@ -204,55 +171,34 @@ export class WanglabMcpSearchProvider {
 		const d = deadline(signal, this.options.timeoutMs, SEARCH_TIMEOUT_CODE);
 		try {
 			let response;
-			for (let attempt = 1; attempt <= this.options.maxAttempts; attempt += 1) {
-				let retryDelayMs;
-				try {
-					response = await fetch(this.options.endpoint, {
-						method: 'POST',
-						redirect: 'error',
-						headers: {
-							accept: 'application/json, text/event-stream',
-							'content-type': 'application/json',
-							'user-agent': 'wanglab-harness/0.6.0'
-						},
-						body: JSON.stringify({
-							jsonrpc: '2.0',
-							id: 1,
-							method: 'tools/call',
-							params: {
-								name: 'web_search_exa',
-								arguments: {
-									query: request.query,
-									type: 'auto',
-									numResults,
-									livecrawl: 'fallback',
-									contextMaxCharacters: this.options.contextMaxCharacters
-								}
+			try {
+				response = await fetch(this.options.endpoint, {
+					method: 'POST',
+					redirect: 'error',
+					headers: {
+						accept: 'application/json, text/event-stream',
+						'content-type': 'application/json',
+						'user-agent': 'wanglab-harness/0.6.0'
+					},
+					body: JSON.stringify({
+						jsonrpc: '2.0',
+						id: 1,
+						method: 'tools/call',
+						params: {
+							name: 'web_search_exa',
+							arguments: {
+								query: request.query,
+								type: 'auto',
+								numResults,
+								livecrawl: 'fallback',
+								contextMaxCharacters: this.options.contextMaxCharacters
 							}
-						}),
-						signal: d.signal
-					});
-				} catch (error) {
-					if (d.signal.aborted || attempt === this.options.maxAttempts) {
-						throw searchFailure(error, d.signal, this.options.timeoutMs, 'request');
-					}
-					retryDelayMs = this.options.retryBaseDelayMs * (2 ** (attempt - 1));
-				}
-				if (retryDelayMs === undefined) {
-					const transient = response.status === 429
-						|| (response.status >= 500 && response.status <= 599);
-					if (response.ok || !transient || attempt === this.options.maxAttempts) break;
-					retryDelayMs = httpRetryDelayMs(response, attempt, this.options.retryBaseDelayMs);
-					await response.body?.cancel();
-				}
-				try {
-					await waitForRetry(retryDelayMs, d.signal);
-				} catch (waitError) {
-					throw searchFailure(waitError, d.signal, this.options.timeoutMs, 'request');
-				}
-			}
-			if (response === undefined) {
-				throw new WebError('MCP search request produced no response', 'WEB_PROVIDER_ERROR');
+						}
+					}),
+					signal: d.signal
+				});
+			} catch (error) {
+				throw searchFailure(error, d.signal, this.options.timeoutMs, 'request');
 			}
 			if (!response.ok) {
 				throw new WebError(`MCP search API error (HTTP ${response.status})`, 'WEB_PROVIDER_ERROR');
@@ -282,8 +228,6 @@ export function apply(ctx, config) {
 			numResults: config.numResults ?? DEFAULT_NUM_RESULTS,
 			contextMaxCharacters: config.contextMaxCharacters ?? DEFAULT_CONTEXT_CHARACTERS,
 			maxResponseBytes: config.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES,
-			maxAttempts: config.maxAttempts ?? DEFAULT_MAX_ATTEMPTS,
-			retryBaseDelayMs: config.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS,
 			timeoutMs: config.timeoutMs ?? WANGLAB_MCP_SEARCH_TIMEOUT_MS
 		})
 	);

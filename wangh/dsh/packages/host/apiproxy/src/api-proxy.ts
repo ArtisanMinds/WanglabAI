@@ -1665,13 +1665,15 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
     return dispose
   }
 
-  /** Restore a logged selection; Chat starts with optional Skills disabled. */
+  /** Restore a logged selection; Chat and Work start with optional Skills disabled. */
   function installSkillSelection(agentCtx: Context, agentPreset?: string): void {
     const agent = agentCtx.agent
     if (agent === undefined) throw new Error('api-proxy: Skill setup has no scoped agent')
     let selected = sessionSkillSelection(agent.session)
     let record = false
-    if (selected === undefined && agentPreset === 'minimal' && sessionBlank(agent.session)) {
+    if (selected === undefined
+      && (agentPreset === 'minimal' || agentPreset === 'standard')
+      && sessionBlank(agent.session)) {
       selected = []
       record = true
     }
@@ -1693,21 +1695,8 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
   async function selectPresetSkills(agent: Agent, agentPreset: string): Promise<void> {
     const skills = skillRegistryFor(agent)
     if (skills === undefined) return
-    if (agentPreset === 'minimal') {
+    if (agentPreset === 'minimal' || agentPreset === 'standard') {
       replaceSkillSelection(agent, skills, [], true)
-      return
-    }
-    if (agentPreset === 'standard') {
-      const cwd = agent.session.header.cwd
-      if (cwd === undefined) throw new Error(`session "${agent.id}" has no project cwd`)
-      // Work follows the native DSH registry default: every installed Skill is
-      // available until the user explicitly narrows the selection. Persisting
-      // the resolved set after a blank-mode switch keeps that decision stable
-      // across a later resume even if the registry changes in the meantime.
-      const selected = (await skills.list({ cwd, scope: agent, includeRestricted: true }))
-        .filter(skill => isModelInvocable(skill) || isUserInvocable(skill))
-        .map(skill => skill.name)
-      replaceSkillSelection(agent, skills, selected, true)
       return
     }
     const selected = sessionSkillSelection(agent.session)
@@ -1739,11 +1728,15 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
     if (agent === undefined) throw new Error('api-proxy: tool setup has no scoped agent')
     let selected = sessionToolSelection(agent.session)
     let record = false
-    if (selected === undefined && agentPreset === 'minimal' && sessionBlank(agent.session)) {
+    if (selected === undefined
+      && (agentPreset === 'minimal' || agentPreset === 'standard')
+      && sessionBlank(agent.session)) {
       const presetTools = agentCtx.get('tools')
       if (presetTools !== undefined) {
-        selected = presetTools.selectableSchemas(agent).map(tool => tool.name)
-          .filter(name => CORE_NATIVE_TOOL_NAMES.has(name))
+        const available = presetTools.selectableSchemas(agent).map(tool => tool.name)
+        selected = agentPreset === 'minimal'
+          ? available.filter(name => CORE_NATIVE_TOOL_NAMES.has(name))
+          : available
         record = true
       }
     }
@@ -1761,7 +1754,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
     }, 'api-proxy: tool selection ownership')
   }
 
-  /** Reset a blank session to every native tool supplied by its newly selected preset. */
+  /** Reset a blank session to the native tools supplied by its Chat/Work preset. */
   function selectPresetTools(agent: Agent, agentPreset: string): void {
     const tools = agent.ctx.get('tools')
     if (tools === undefined) return
@@ -2811,7 +2804,12 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
         // allowed and the row `session.list` serves for the same session.
         const created = ctx.agents.get(sessionId)
         const createdPreset = created === undefined ? undefined : resolveSessionPreset(created.session)
-        return ok(request, { sessionId, ...createdPreset === undefined ? {} : { agentPreset: createdPreset } })
+        const projections = created === undefined ? undefined : projectionsFor(ctx, created.session)
+        return ok(request, {
+          sessionId,
+          ...createdPreset === undefined ? {} : { agentPreset: createdPreset },
+          ...projections === undefined ? {} : { projections },
+        })
       },
 
       async history(request) {

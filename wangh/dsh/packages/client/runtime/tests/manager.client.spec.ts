@@ -183,11 +183,15 @@ describe('list lifecycle', () => {
 
   it('merges create into the list immediately without waiting for a refresh', async () => {
     const api = new FakeApiClient()
-    api.onCreate = () => Promise.resolve(ok({ sessionId: S2 }))
+    api.onCreate = () => Promise.resolve(ok({
+      sessionId: S2,
+      projections: { asOfSeq: -1, values: { imageLimits: { maxImagesPerMessage: 20 } } },
+    } as never))
     const manager = new SessionManager(api, fakeRemote())
     const result = await manager.create()
     expect(result).toMatchObject({ ok: true, value: { sessionId: S2 } })
     expect(manager.getListSnapshot().items.map(i => i.sessionId)).toEqual([S2])
+    expect(manager.get(S2).projections.get('imageLimits')).toEqual({ maxImagesPerMessage: 20 })
   })
 
   it('retains title projections before list arrival, keeps last-wins by seq, and clears them on removal', async () => {

@@ -46,11 +46,17 @@ function fsError(payload, fallback) {
 
 export class WanglabExecutorFileSystem extends FileSystem {
 	static Config = Config;
+	static inject = ['sandboxPolicy'];
 
 	constructor(ctx, config) {
 		super(ctx);
 		this.config = config;
 		this.routes = new Map();
+		this.defaultMode = ctx.sandboxPolicy.defaultMode;
+	}
+
+	get sandboxMode() {
+		return this.defaultMode;
 	}
 
 	async route(runId, refresh = false) {
@@ -166,17 +172,41 @@ export class WanglabExecutorFileSystem extends FileSystem {
 		return (await this.request('listDir', { target: this.processPath(target) }, signal)).entries;
 	}
 
-	async writeText(target, content, expected, signal) {
+	async writableTarget(target, sandboxPolicy) {
+		const policy = sandboxPolicy ?? this.ctx.sandboxPolicy.resolve();
+		if (policy.mode === 'danger-full-access') return target;
+		if (policy.mode === 'read-only') {
+			throw new FsError(
+				`cannot write "${target.displayPath}": file access denied under read-only mode`,
+				'FS_SANDBOX_DENIED'
+			);
+		}
+		const [fresh, root] = await Promise.all([
+			this.resolve(target.displayPath),
+			this.resolve(policy.workspaceRoot)
+		]);
+		if (!this.contains(root, fresh)) {
+			throw new FsError(
+				`cannot write "${target.displayPath}": file access denied under workspace-write mode`,
+				'FS_SANDBOX_DENIED'
+			);
+		}
+		return fresh;
+	}
+
+	async writeText(target, content, expected, signal, sandboxPolicy) {
+		const writable = await this.writableTarget(target, sandboxPolicy);
 		return this.request('writeText', {
-			target: this.processPath(target),
+			target: this.processPath(writable),
 			content,
 			...(expected ? { expected } : {})
 		}, signal);
 	}
 
-	async editText(target, edit, expected, signal) {
+	async editText(target, edit, expected, signal, sandboxPolicy) {
+		const writable = await this.writableTarget(target, sandboxPolicy);
 		return this.request('editText', {
-			target: this.processPath(target),
+			target: this.processPath(writable),
 			edit,
 			...(expected ? { expected } : {})
 		}, signal);

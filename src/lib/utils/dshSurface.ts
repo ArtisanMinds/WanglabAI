@@ -12,14 +12,27 @@ export const DSH_CHAT_TITLE_MESSAGE = 'wangh:dsh:chat-title';
 export const DSH_MODEL_SELECTED_MESSAGE = 'wangh:dsh:model-selected';
 export const DSH_PPTX_PREVIEW_REQUEST_MESSAGE = 'wangh:dsh:pptx-preview-request';
 export const DSH_PPTX_PREVIEW_RESULT_MESSAGE = 'wangh:dsh:pptx-preview-result';
+export const DSH_DOCX_PREVIEW_REQUEST_MESSAGE = 'wangh:dsh:docx-preview-request';
+export const DSH_DOCX_PREVIEW_RESULT_MESSAGE = 'wangh:dsh:docx-preview-result';
 export const DSH_WORKSPACE_BOUND_MESSAGE = 'wangh:dsh:workspace-bound';
 
 const DSH_PPTX_MAX_BYTES = 16 * 1024 * 1024;
 const DSH_PPTX_MAX_SLIDES = 500;
+const DSH_DOCX_MAX_BYTES = 16 * 1024 * 1024;
+const DSH_DOCX_MAX_HTML = 8 * 1024 * 1024;
 const DSH_BRIDGE_ID = /^[A-Za-z0-9._:-]{1,128}$/;
 
 export interface DshPptxPreviewRequest {
 	type: typeof DSH_PPTX_PREVIEW_REQUEST_MESSAGE;
+	requestId: string;
+	sessionId: string;
+	workspaceRoot: string;
+	path: string;
+	buffer: ArrayBuffer;
+}
+
+export interface DshDocxPreviewRequest {
+	type: typeof DSH_DOCX_PREVIEW_REQUEST_MESSAGE;
 	requestId: string;
 	sessionId: string;
 	workspaceRoot: string;
@@ -36,13 +49,7 @@ export interface DshWorkspaceBinding {
 	chatId: string;
 	sessionId: string;
 	chatPath: string;
-	projects: Array<{
-		id: number;
-		name: string;
-		description?: string | null;
-		folderId?: string | null;
-	}>;
-	folders: Array<{ id: string; name: string; parentId: string | null; projectId: number }>;
+	folders: Array<{ id: string; name: string; parentId: string | null; projectId: number | null }>;
 	label?: string;
 }
 
@@ -79,22 +86,10 @@ export function parseDshWorkspaceBinding(value: unknown): DshWorkspaceBinding | 
 		!DSH_BRIDGE_ID.test(binding.sessionId) ||
 		typeof binding.chatPath !== 'string' ||
 		!binding.chatPath.startsWith('/') ||
-		!Array.isArray(binding.projects) ||
 		!Array.isArray(binding.folders)
 	) {
 		return null;
 	}
-	const projects = binding.projects.filter(
-		(project) =>
-			typeof project === 'object' &&
-				project !== null &&
-				Number.isSafeInteger(project.id) &&
-				typeof project.name === 'string' &&
-				(project.folderId === undefined ||
-					project.folderId === null ||
-					typeof project.folderId === 'string')
-		);
-	if (projects.length !== binding.projects.length) return null;
 	const folders = binding.folders.filter(
 		(folder) =>
 			typeof folder === 'object' &&
@@ -102,7 +97,7 @@ export function parseDshWorkspaceBinding(value: unknown): DshWorkspaceBinding | 
 			typeof folder.id === 'string' &&
 			typeof folder.name === 'string' &&
 			(folder.parentId === null || typeof folder.parentId === 'string') &&
-			Number.isSafeInteger(folder.projectId)
+			(folder.projectId === null || Number.isSafeInteger(folder.projectId))
 	);
 	if (folders.length !== binding.folders.length) return null;
 	return {
@@ -113,7 +108,6 @@ export function parseDshWorkspaceBinding(value: unknown): DshWorkspaceBinding | 
 		chatId: binding.chatId,
 		sessionId: binding.sessionId,
 		chatPath: binding.chatPath,
-		projects,
 		folders,
 		...(typeof binding.label === 'string' && binding.label.trim() !== ''
 			? { label: binding.label }
@@ -134,6 +128,24 @@ export type DshPptxPreviewResult =
 	  }
 	| {
 			type: typeof DSH_PPTX_PREVIEW_RESULT_MESSAGE;
+			requestId: string;
+			sessionId: string;
+			path: string;
+			ok: false;
+			code: 'busy' | 'render-failed';
+	  };
+
+export type DshDocxPreviewResult =
+	| {
+			type: typeof DSH_DOCX_PREVIEW_RESULT_MESSAGE;
+			requestId: string;
+			sessionId: string;
+			path: string;
+			ok: true;
+			html: string;
+	  }
+	| {
+			type: typeof DSH_DOCX_PREVIEW_RESULT_MESSAGE;
 			requestId: string;
 			sessionId: string;
 			path: string;
@@ -285,6 +297,65 @@ export async function renderDshPptxPreview(
 	}
 }
 
+/** Parse one bounded DOCX request from the currently mounted same-origin DSH frame. */
+export function dshDocxPreviewRequest(
+	event: Pick<MessageEvent, 'origin' | 'source' | 'data'>,
+	expectedOrigin: string,
+	frameWindow: MessageEventSource | null,
+	expected?: Readonly<{ sessionId?: string; workspaceRoot?: string }>
+): DshDocxPreviewRequest | null {
+	if (!isDshFrameMessage(event, expectedOrigin, frameWindow, DSH_DOCX_PREVIEW_REQUEST_MESSAGE)) {
+		return null;
+	}
+	const data = event.data as Partial<DshDocxPreviewRequest>;
+	if (
+		typeof data.requestId !== 'string' ||
+		!DSH_BRIDGE_ID.test(data.requestId) ||
+		typeof data.sessionId !== 'string' ||
+		!DSH_BRIDGE_ID.test(data.sessionId) ||
+		(expected?.sessionId !== undefined && data.sessionId !== expected.sessionId) ||
+		typeof data.path !== 'string' ||
+		!data.path.toLowerCase().endsWith('.docx') ||
+		!bridgePathInside(data.workspaceRoot, data.path) ||
+		(expected?.workspaceRoot !== undefined && data.workspaceRoot !== expected.workspaceRoot) ||
+		!(data.buffer instanceof ArrayBuffer) ||
+		data.buffer.byteLength === 0 ||
+		data.buffer.byteLength > DSH_DOCX_MAX_BYTES
+	) {
+		return null;
+	}
+	return {
+		type: DSH_DOCX_PREVIEW_REQUEST_MESSAGE,
+		requestId: data.requestId,
+		sessionId: data.sessionId,
+		workspaceRoot: data.workspaceRoot as string,
+		path: data.path,
+		buffer: data.buffer
+	};
+}
+
+/** Convert a validated DOCX request into bounded, sanitized HTML. */
+export async function renderDshDocxPreview(
+	request: DshDocxPreviewRequest,
+	render: (buffer: ArrayBuffer) => Promise<string>
+): Promise<DshDocxPreviewResult> {
+	const base = {
+		type: DSH_DOCX_PREVIEW_RESULT_MESSAGE,
+		requestId: request.requestId,
+		sessionId: request.sessionId,
+		path: request.path
+	} as const;
+	try {
+		const html = await render(request.buffer);
+		if (typeof html !== 'string' || html.length > DSH_DOCX_MAX_HTML) {
+			throw new Error('invalid DOCX preview output');
+		}
+		return { ...base, ok: true, html };
+	} catch {
+		return { ...base, ok: false, code: 'render-failed' };
+	}
+}
+
 /** One resident DSH document, its current chat target, and bootstrap URL. */
 export interface DshSurfaceLocation {
 	chatId: string;
@@ -293,8 +364,9 @@ export interface DshSurfaceLocation {
 }
 
 /**
- * Resolve the resident iframe document. Chat, model, and Workspace changes
- * retarget the loaded runtime; only a language change rebuilds the document.
+ * Resolve the resident iframe document. Chat and Workspace changes retarget
+ * the loaded runtime; model selection stays inside DSH. Only a language
+ * change rebuilds the document.
  */
 export function resolveDshSurfaceLocation(
 	current: Readonly<DshSurfaceLocation> | null,

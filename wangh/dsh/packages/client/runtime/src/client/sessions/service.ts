@@ -271,6 +271,8 @@ export class SessionRuntime implements ISessions {
   private readonly deferredRemovals = new Set<SessionId>()
   /** WangH's embedded session bootstrap is single-flight across reconnects. */
   private embeddedBootstrap: Promise<void> | undefined
+  /** Concurrent rebinds to the same host-owned id share its create RPC. */
+  private readonly embeddedCreates = new Map<SessionId, ReturnType<SessionManager['create']>>()
   private injectedSessionId = dshInjectedSessionId()
   private injectedWorkspaceRoot = dshInjectedWorkspaceRoot()
   private injectedSessionBlank: boolean | undefined
@@ -398,14 +400,19 @@ export class SessionRuntime implements ISessions {
     this.embeddedBootstrap = undefined
   }
 
-  /** Activate a newly bound embedded target without restarting the stream. */
-  async activateEmbeddedTarget(): Promise<void> {
+  /**
+   * Activate a newly bound embedded target without restarting the stream.
+   * @param refreshBaseline - pull the session list for a new physical stream before activation.
+   */
+  async activateEmbeddedTarget(refreshBaseline = false): Promise<void> {
     // A workspace switch changes only the DSH session/cwd metadata. The
     // connection, plugin registry, and loaded model catalog remain resident.
     // Retry once when a second switch supersedes an in-flight activation.
+    let pullBaseline = refreshBaseline
     do {
       const generation = this.embeddedTargetGeneration
-      await this.ensureInjectedSession(false)
+      await this.ensureInjectedSession(pullBaseline)
+      pullBaseline = false
       if (generation === this.embeddedTargetGeneration) return
     } while (this.injectedSessionId !== undefined)
   }
@@ -503,9 +510,8 @@ export class SessionRuntime implements ISessions {
 
   /** Rebuild wire-derived state after a real transport connection. */
   handleConnected(retarget = false): Promise<void> {
-    if (retarget) return this.ensureInjectedSession(false)
-    this.manager.handleConnected()
-    return this.ensureInjectedSession()
+    if (!retarget) this.manager.handleConnected()
+    return this.activateEmbeddedTarget(!retarget)
   }
 
   /**
@@ -533,15 +539,27 @@ export class SessionRuntime implements ISessions {
       this.projectList()
       if (this.list.getSnapshot().byId[injectedSessionId] === undefined) {
         try {
-          const result = await this.manager.create({
-            sessionId: injectedSessionId,
-            ...(injectedWorkspaceRoot === undefined
-              ? {}
-              : { cwd: injectedWorkspaceRoot }),
-            ...(injectedSessionBlank === undefined
-              ? {}
-              : { knownBlank: injectedSessionBlank }),
-          })
+          let creation = this.embeddedCreates.get(injectedSessionId)
+          if (creation === undefined) {
+            creation = this.manager.create({
+              sessionId: injectedSessionId,
+              ...(injectedWorkspaceRoot === undefined
+                ? {}
+                : { cwd: injectedWorkspaceRoot }),
+              ...(injectedSessionBlank === undefined
+                ? {}
+                : { knownBlank: injectedSessionBlank }),
+            })
+            this.embeddedCreates.set(injectedSessionId, creation)
+          }
+          let result
+          try {
+            result = await creation
+          } finally {
+            if (this.embeddedCreates.get(injectedSessionId) === creation) {
+              this.embeddedCreates.delete(injectedSessionId)
+            }
+          }
           if (!result.ok) throw new SessionCreateError(result.error, injectedSessionId)
           if (result.value.sessionId !== injectedSessionId) {
             throw new Error(`embedded session.create returned ${String(result.value.sessionId)}`)
@@ -563,6 +581,9 @@ export class SessionRuntime implements ISessions {
         // followCurrent opens only the target window; an empty draft skips
         // both history and the subagent catalog.
         this.manager.select(injectedSessionId, false)
+        if (injectedSessionBlank === false) {
+          await this.manager.get(injectedSessionId).promoteMaterialized()
+        }
       } else if (snapshot.current === injectedSessionId && injectedSessionBlank === false) {
         // First-send materialization keeps the same session id. Selection does
         // not move, so followCurrent cannot observe this edge and the session
@@ -727,8 +748,10 @@ export class SessionRuntime implements ISessions {
      * validates and the projection masks absent selections), so resolve
      * cannot miss; kept so a future current writer cannot crash the notify. */
     if (record !== undefined) {
-      if (snapshot.byId[current].blank) {
+      if (snapshot.byId[current].blank && this.manager.canSkipInitialHistory(current)) {
         record.session.openBlank()
+      } else if (snapshot.byId[current].blank) {
+        void record.session.open()
       } else {
         void record.session.promoteMaterialized()
         void this.manager.refreshSubagents(current)

@@ -110,6 +110,27 @@ export async function connectFreshWorkspaceZh(page: Page, root: string, name = '
     .waitFor({ timeout: 15_000 })
 }
 
+/** Enable named optional capabilities through the user-facing Extensions menu. */
+export async function enableExtensions(page: Page, names: readonly string[]): Promise<void> {
+  const trigger = page.getByRole('button', { name: 'Extensions' })
+  await trigger.click()
+  const menu = page.getByRole('menu')
+  await menu.waitFor({ timeout: 10_000 })
+  for (const name of names) {
+    const entry = menu.getByRole('menuitem', { name, exact: true })
+    await entry.waitFor({ timeout: 10_000 })
+    if (await entry.getAttribute('aria-pressed') !== 'true') {
+      await entry.click()
+      await page.waitForFunction(
+        label => [...document.querySelectorAll('[role="menuitem"]')]
+          .some(element => element.textContent?.trim() === label && element.getAttribute('aria-pressed') === 'true'),
+        name,
+      )
+    }
+  }
+  await page.keyboard.press('Escape')
+}
+
 /** Failure evidence goes to the gitignored .artifacts/ (repo convention). */
 export async function saveFailureShot(page: Page, name: string): Promise<void> {
   const dir = fileURLToPath(new URL('../../../.artifacts', import.meta.url))

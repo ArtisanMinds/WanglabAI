@@ -40,6 +40,19 @@ const t = makeTranslate(zh, commonZh)
 const renderMessageImages: AssistantMarkdownProps['renderMessageImages'] = () => null
 
 describe('ReasoningRow', () => {
+  it('does not render a Think row before the first reasoning delta', () => {
+    const view = render(
+      <AssistantMarkdown
+        t={t}
+        blocks={[{ kind: 'reasoning', text: '' }]}
+        streaming
+        renderMessageImages={renderMessageImages}
+      />,
+    )
+
+    expect(view.container.querySelector('[data-reasoning-summary]')).toBeNull()
+  })
+
   it('follows the latest streaming line, scrolls to its end, then restores the settled first line', () => {
     const view = render(
       <AssistantMarkdown

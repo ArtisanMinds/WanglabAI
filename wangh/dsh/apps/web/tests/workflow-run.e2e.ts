@@ -15,7 +15,7 @@ import {
   type WebScaffold,
 } from './scaffold.ts'
 import {
-  connectFreshWorkspace, newEnglishPage, REPO_ROOT, saveFailureShot,
+  connectFreshWorkspace, enableExtensions, newEnglishPage, REPO_ROOT, saveFailureShot,
 } from './support.ts'
 
 const MODE = webSnapshotMode()
@@ -26,7 +26,7 @@ const PARENT_FIXTURE = join(REPO_ROOT, 'examples/acp-agent/tests/snapshots/workf
 const CHILD_FIXTURE = join(REPO_ROOT, 'examples/acp-agent/tests/snapshots/workflow-run/session.1.jsonl')
 const CHILD_PROMPT = 'Reply with exactly the word WF_CHILD_OK and nothing else.'
 
-describe.skipIf(MODE === 'record')('web e2e: durable workflow run in Chat', () => {
+describe.skipIf(MODE === 'record')('web e2e: durable workflow run in Work', () => {
   let scaffold: WebScaffold
   let browser: Browser
   let page: Page
@@ -61,6 +61,7 @@ describe.skipIf(MODE === 'record')('web e2e: durable workflow run in Chat', () =
     await page.goto(scaffold.baseUrl, { waitUntil: 'load' })
     await page.waitForSelector('[class*="frame"]', { timeout: 30_000 })
     await connectFreshWorkspace(page, scaffold.workspaceCwd)
+    await enableExtensions(page, ['Workflows'])
   }, 120_000)
 
   afterAll(async () => {

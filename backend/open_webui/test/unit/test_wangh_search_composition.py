@@ -40,12 +40,12 @@ def test_wangh_search_uses_one_neutral_provider_without_hosted_llm_routing():
     assert rows["wanglab-web-search-mcp"]["name"] == (
         "/opt/wangh/wanglab-search-provider.mjs"
     )
-    assert rows["wanglab-web-search-mcp"]["config"]["timeoutMs"] == 55_000
+    assert rows["wanglab-web-search-mcp"]["config"]["timeoutMs"] == 25_000
     assert rows["tool-web"]["config"] == {
         "fetch": True,
         "fetchTimeoutMs": 60_000,
         "searchMaxQueries": 4,
-        "searchTimeoutMs": 60_000,
+        "searchTimeoutMs": 30_000,
     }
 
 

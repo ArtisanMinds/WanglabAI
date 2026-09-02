@@ -14,6 +14,7 @@ import {
   IconCodeOutline16,
   IconDataOutline16,
   IconFolderClose16,
+  IconFolderOpenOutline16,
   IconFullscreenOutline16,
   IconPaperclipOutline16,
   IconPlusOutline16,
@@ -28,6 +29,7 @@ import type {
 } from '@deepseek-ai/dsh-client-runtime/client'
 import type { ReadBlockLabels } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import { docxPreviewResult, requestDocxPreview } from './docx-preview-bridge.ts'
 import { pptxPreviewResult, requestPptxPreview } from './pptx-preview-bridge.ts'
 import css from './WorkspaceFilePanel.module.css'
 
@@ -100,6 +102,7 @@ const LANGUAGES: Record<string, string> = {
 const IMAGE_EXTENSIONS = new Set(['avif', 'bmp', 'gif', 'ico', 'jpeg', 'jpg', 'png', 'svg', 'webp'])
 const MARKDOWN_EXTENSIONS = new Set(['md', 'markdown', 'mdown', 'mkd', 'rst'])
 const PPTX_MEDIA_TYPE = 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+const DOCX_MEDIA_TYPE = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
 
 const MEDIA_TYPE_BY_EXTENSION: Record<string, string> = {
   avif: 'image/avif',
@@ -110,6 +113,7 @@ const MEDIA_TYPE_BY_EXTENSION: Record<string, string> = {
   jpg: 'image/jpeg',
   pdf: 'application/pdf',
   pptx: PPTX_MEDIA_TYPE,
+  docx: DOCX_MEDIA_TYPE,
   png: 'image/png',
   svg: 'image/svg+xml',
   webp: 'image/webp',
@@ -273,6 +277,8 @@ function fileIcon(path: string) {
 function fileKindLabel(path: string, mediaType: string, t: TranslateNS<'conversation'>): string {
   if (mediaType === 'application/pdf' || extension(path) === 'pdf') return t('file.pdf')
   if (mediaType === PPTX_MEDIA_TYPE || extension(path) === 'pptx') return t('file.presentation')
+  if (mediaType === DOCX_MEDIA_TYPE || extension(path) === 'docx') return t('file.word')
+  if (extension(path) === 'html' || extension(path) === 'htm') return t('file.html')
   if (mediaType.startsWith('image/') || IMAGE_EXTENSIONS.has(extension(path)))
     return t('file.image')
   if (MARKDOWN_EXTENSIONS.has(extension(path))) return t('file.markdown')
@@ -492,6 +498,165 @@ function PptxPreview({
   )
 }
 
+type DocxPreviewState =
+  | { phase: 'loading' }
+  | { phase: 'error' }
+  | { phase: 'ready'; html: string }
+
+function DocxPreview({
+  sessionId,
+  workspaceRoot,
+  view,
+  title,
+  t,
+}: {
+  sessionId: string
+  workspaceRoot: string | undefined
+  view: WorkspaceFileView
+  title: string
+  t: TranslateNS<'conversation'>
+}) {
+  const root = useRef<HTMLDivElement>(null)
+  const downloadUrl = useBinaryUrl(view)
+  const [state, setState] = useState<DocxPreviewState>({ phase: 'loading' })
+
+  useEffect(() => {
+    setState({ phase: 'loading' })
+    if (workspaceRoot === undefined || view.encoding !== 'base64') {
+      setState({ phase: 'error' })
+      return
+    }
+    let disposed = false
+    let timeout: ReturnType<typeof setTimeout> | undefined
+    try {
+      const request = requestDocxPreview({
+        sessionId,
+        workspaceRoot,
+        path: view.path,
+        content: view.content,
+      })
+      const onMessage = (event: MessageEvent) => {
+        const result = docxPreviewResult(event, request.address, request.parent, request.origin)
+        if (result === null || disposed) return
+        if (timeout !== undefined) clearTimeout(timeout)
+        window.removeEventListener('message', onMessage)
+        setState(result.ok ? { phase: 'ready', html: result.html } : { phase: 'error' })
+      }
+      window.addEventListener('message', onMessage)
+      timeout = setTimeout(() => {
+        if (!disposed) setState({ phase: 'error' })
+        window.removeEventListener('message', onMessage)
+      }, 60_000)
+      return () => {
+        disposed = true
+        if (timeout !== undefined) clearTimeout(timeout)
+        window.removeEventListener('message', onMessage)
+      }
+    } catch {
+      setState({ phase: 'error' })
+    }
+  }, [sessionId, view.content, view.encoding, view.path, workspaceRoot])
+
+  return (
+    <div className={css.word} ref={root} data-docx-preview="">
+      <div className={css.pdfToolbar}>
+        <span className={css.pdfKind}>{t('file.word')}</span>
+        <span className={css.pdfTitle} title={title}>
+          {title.split(/[\\/]/).at(-1) ?? title}
+        </span>
+        <div className={css.pdfActions}>
+          <Tooltip label={t('file.fullscreen')} side="bottom" delayMs={400}>
+            <button
+              type="button"
+              className={css.iconButton}
+              aria-label={t('file.fullscreen')}
+              onClick={() => { void root.current?.requestFullscreen() }}
+            >
+              <IconFullscreenOutline16 />
+            </button>
+          </Tooltip>
+          <Tooltip label={t('file.download')} side="bottom" delayMs={400}>
+            <a
+              className={css.iconButton}
+              aria-label={t('file.download')}
+              href={downloadUrl}
+              download={title.split(/[\\/]/).at(-1) ?? 'document.docx'}
+            >
+              <IconDownloadOutline16 />
+            </a>
+          </Tooltip>
+        </div>
+      </div>
+      {state.phase === 'loading' && <div className={css.status}>{t('file.wordLoading')}</div>}
+      {state.phase === 'error' && <div className={css.presentationError}>{t('file.wordError')}</div>}
+      {state.phase === 'ready' && (
+        <article className={css.wordDocument} dangerouslySetInnerHTML={{ __html: state.html }} />
+      )}
+    </div>
+  )
+}
+
+function HtmlPreview({
+  view,
+  title,
+  textWindow,
+  t,
+}: {
+  view: WorkspaceFileView
+  title: string
+  textWindow: ReturnType<typeof linesOf>
+  t: TranslateNS<'conversation'>
+}) {
+  const [source, setSource] = useState(false)
+  return (
+    <div className={css.html} data-html-preview="">
+      <div className={css.htmlToolbar} role="tablist" aria-label={t('file.html')}>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={!source}
+          className={css.htmlTab}
+          data-active={!source || undefined}
+          onClick={() => { setSource(false) }}
+        >
+          {t('file.preview')}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={source}
+          className={css.htmlTab}
+          data-active={source || undefined}
+          onClick={() => { setSource(true) }}
+        >
+          {t('file.source')}
+        </button>
+      </div>
+      {source ? (
+        <div className={css.htmlSource}>
+          <ReadBlock
+            label={title}
+            lines={textWindow.lines}
+            totalLines={textWindow.total}
+            lang="html"
+            maxLines={TEXT_PREVIEW_MAX_LINES}
+            surface="editor"
+            labels={readBlockLabels(t)}
+          />
+        </div>
+      ) : (
+        <iframe
+          className={css.htmlFrame}
+          title={title}
+          sandbox=""
+          referrerPolicy="no-referrer"
+          srcDoc={view.content}
+        />
+      )}
+    </div>
+  )
+}
+
 function focusEntry(list: HTMLUListElement | null, index: number): void {
   const buttons = list?.querySelectorAll<HTMLButtonElement>('button[data-workspace-entry]')
   if (buttons === undefined || buttons.length === 0) return
@@ -566,12 +731,16 @@ export function WorkspaceFilePanel({
     : null
   const activeDirectory = activeListing?.path ?? browserDirectory
   const workspaceRoot = browserChanged ? cwd : activeListing?.home ?? listing?.home ?? cwd
-  const requestedDirectory =
-    browserDirectory !== '' && cwd !== undefined && !inside(cwd, browserDirectory)
-      ? ''
-      : browserDirectory !== '' && listing !== null && !inside(listing.home, browserDirectory)
-      ? listing.home
-      : browserDirectory
+  let requestedDirectory = browserDirectory
+  if (browserDirectory !== '' && cwd !== undefined && !inside(cwd, browserDirectory)) {
+    requestedDirectory = ''
+  } else if (
+    browserDirectory !== '' &&
+    listing !== null &&
+    !inside(listing.home, browserDirectory)
+  ) {
+    requestedDirectory = listing.home
+  }
 
   // The panel instance is retained while the details surface switches from
   // one file to another. Keep the folder navigator anchored to the new file's
@@ -767,8 +936,13 @@ export function WorkspaceFilePanel({
   const isPptx =
     path !== undefined && view?.encoding === 'base64' &&
     (mediaType === PPTX_MEDIA_TYPE || extension(path) === 'pptx')
+  const isDocx =
+    path !== undefined && view?.encoding === 'base64' &&
+    (mediaType === DOCX_MEDIA_TYPE || extension(path) === 'docx')
   const isMarkdown =
     path !== undefined && view?.encoding === 'utf8' && MARKDOWN_EXTENSIONS.has(extension(path))
+  const isHtml =
+    path !== undefined && view?.encoding === 'utf8' && ['html', 'htm'].includes(extension(path))
   const textWindow = useMemo(
     () => view?.encoding === 'utf8'
       ? linesOf(view.content, TEXT_PREVIEW_MAX_LINES, TEXT_PREVIEW_MAX_CHARS)
@@ -788,15 +962,13 @@ export function WorkspaceFilePanel({
   const title = view === null ? (path === undefined ? activeDirectory : path) : view.path
   const displayTitle = relativePath(workspaceRoot, title)
   const rootMode = path === undefined
-  const previewKind = isPdf
-    ? 'pdf'
-    : isImage
-      ? 'image'
-      : isPptx
-        ? 'presentation'
-        : isMarkdown
-          ? 'markdown'
-          : view?.encoding === 'utf8' ? 'code' : 'binary'
+  let previewKind = view?.encoding === 'utf8' ? 'code' : 'binary'
+  if (isHtml) previewKind = 'html'
+  if (isMarkdown) previewKind = 'markdown'
+  if (isDocx) previewKind = 'word'
+  if (isPptx) previewKind = 'presentation'
+  if (isImage) previewKind = 'image'
+  if (isPdf) previewKind = 'pdf'
 
   const browser = (
     <aside
@@ -1028,12 +1200,19 @@ export function WorkspaceFilePanel({
       >
         {loading && <div className={css.status}>{t('file.loading')}</div>}
         {!loading && error !== null && <div className={css.error}>{error}</div>}
+        {!loading && error === null && rootMode && (
+          <div className={css.emptyPreview}>
+            <IconFolderOpenOutline16 size={36} />
+            <strong>{t('file.openTitle')}</strong>
+            <span>{t('file.openHint')}</span>
+          </div>
+        )}
         {!loading && error === null && view !== null && view.encoding === 'utf8' && isMarkdown && (
           <div className={css.markdownPreview} data-markdown-preview="">
             <MarkdownText text={markdownText} codeLabels={markdownCodeLabels} />
           </div>
         )}
-        {!loading && error === null && view !== null && view.encoding === 'utf8' && !isMarkdown && (
+        {!loading && error === null && view !== null && view.encoding === 'utf8' && !isMarkdown && !isHtml && (
           <ReadBlock
             label={displayTitle}
             lines={textWindow.lines}
@@ -1063,13 +1242,32 @@ export function WorkspaceFilePanel({
             t={t}
           />
         )}
+        {!loading && error === null && view !== null && isDocx && (
+          <DocxPreview
+            sessionId={sessionId}
+            workspaceRoot={workspaceRoot}
+            view={view}
+            title={displayTitle}
+            t={t}
+          />
+        )}
+        {!loading && error === null && view !== null && isHtml && (
+          <HtmlPreview
+            key={view.path}
+            view={view}
+            title={displayTitle}
+            textWindow={textWindow}
+            t={t}
+          />
+        )}
         {!loading &&
           error === null &&
           view !== null &&
           view.encoding === 'base64' &&
           !isPdf &&
           !isImage &&
-          !isPptx && (
+          !isPptx &&
+          !isDocx && (
           <div className={css.binary}>
             <div className={css.binaryTitle}>{fileKindLabel(displayTitle, mediaType, t)}</div>
             <div className={css.binaryMime}>{mediaType}</div>
@@ -1109,8 +1307,7 @@ export function WorkspaceFilePanel({
         </div>
       )}
       <div className={css.layout}>
-        {browser}
-        {preview}
+        {layout === 'workspace' ? <>{preview}{browser}</> : <>{browser}{preview}</>}
       </div>
     </div>
   )
