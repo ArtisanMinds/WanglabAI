@@ -224,6 +224,24 @@ describe('open', () => {
     expect(session.getSnapshot().nodes.map(node => node.kind)).toEqual(['user', 'assistant'])
   })
 
+  it('backfills a draft after prompt acceptance has already cleared its blank bit', async () => {
+    const { api, session } = makeSession()
+    api.onHistory = () => histResponse(plainTurn(10, 3, 'accepted question', 'durable answer'))
+
+    session.openBlank()
+    await session.prompt([{ type: 'text', text: 'accepted question' }], 'queue')
+    expect(session.getSnapshot()).toMatchObject({ blank: false, openState: 'open', nodes: [] })
+    expect(api.callsOf('session.history')).toEqual([])
+
+    await session.promoteMaterialized()
+
+    expect(api.callsOf('session.history')).toMatchObject([{ sessionId: SID }])
+    expect(session.getSnapshot().nodes.map(node => node.kind)).toEqual(['user', 'assistant'])
+
+    await session.promoteMaterialized()
+    expect(api.callsOf('session.history')).toHaveLength(1)
+  })
+
   it('lands an error result in openState=error with the RpcError kept', async () => {
     const { api, session } = makeSession()
     api.onHistory = () => Promise.resolve(err({ code: 'session-not-found', message: 'gone', details: { sessionId: SID } }))

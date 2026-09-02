@@ -336,6 +336,30 @@ describe('embedded WangH bootstrap', () => {
     expect(b.api.callsOf('subagent.list')).toHaveLength(catalogs)
   })
 
+  it('backfills the resident draft when first-send materialization keeps its id', async () => {
+    const id = sid('draft-a')
+    const b = bench()
+    await feedList(b, [{ id, cwd: '/workspace/a', blank: true }])
+    b.svc.open(id)
+    await Promise.resolve()
+    const session = b.svc.binding(id)?.session
+    expect(session?.getSnapshot()).toMatchObject({ blank: true, openState: 'open' })
+
+    await session?.prompt([{ type: 'text', text: 'first prompt' }], 'queue')
+    expect(session?.getSnapshot()).toMatchObject({ blank: false, openState: 'open' })
+    expect(b.api.callsOf('session.history')).toEqual([])
+
+    b.svc.rebindEmbeddedTarget(id, '/workspace/a', false)
+    await b.svc.activateEmbeddedTarget()
+
+    expect(b.svc.list.getSnapshot().current).toBe(id)
+    expect(b.api.callsOf('session.history')).toMatchObject([{ sessionId: id }])
+
+    b.svc.rebindEmbeddedTarget(id, '/workspace/a', false)
+    await b.svc.activateEmbeddedTarget()
+    expect(b.api.callsOf('session.history')).toHaveLength(1)
+  })
+
   it('selects a mirrored target without list or create RPCs', async () => {
     const b = bench()
     await feedList(b, [

@@ -98,6 +98,8 @@ export class Session implements SessionFace {
   private firstPromptPendingTurn = false
   /** Empty-log mirror (see ConversationSnapshot.blank); unknown bare sessions begin conservatively blank. */
   private blankBit = true
+  /** True when openBlank deliberately skipped the durable history request. */
+  private historySkippedForBlank = false
   private removed = false
   private promptError: PromptError | null = null
   private lastAgentError: string | null = null
@@ -380,6 +382,7 @@ export class Session implements SessionFace {
   /** Open a host-confirmed blank session without an empty history request. */
   openBlank(): void {
     if (!this.blankBit || this.openState !== 'cold' || this.openPromise !== null) return
+    this.historySkippedForBlank = true
     this.openState = 'open'
     this.openError = null
     this.hasMore = false
@@ -389,9 +392,8 @@ export class Session implements SessionFace {
 
   /** Promote a blank draft to a materialized session and backfill its history once. */
   async promoteMaterialized(): Promise<void> {
-    const wasBlank = this.blankBit
     this.blankBit = false
-    if (wasBlank && this.openState === 'open') {
+    if (this.historySkippedForBlank && this.openState === 'open') {
       this.openGeneration++
       this.openPromise = null
       this.openState = 'cold'
@@ -404,6 +406,7 @@ export class Session implements SessionFace {
       this.subscribedLastSeq = null
       this.conversation.replaceWindow([], false)
     }
+    this.historySkippedForBlank = false
     this.notifier.markDirty()
     await this.open()
   }
@@ -647,6 +650,7 @@ export class Session implements SessionFace {
   /** @param generation - openGeneration at launch; every await re-checks it and a stale pass
    *  drops all writes (resync superseded this open — its outcome belongs to a dead connection). */
   private async doOpen(generation: number): Promise<void> {
+    this.historySkippedForBlank = false
     this.openState = 'loading'
     this.openError = null
     this.notifier.markDirty()

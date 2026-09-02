@@ -557,11 +557,17 @@ export class SessionRuntime implements ISessions {
         }
       }
       if (targetGeneration !== this.embeddedTargetGeneration) return
-      if (this.list.getSnapshot().byId[injectedSessionId] !== undefined
-        && this.list.getSnapshot().current !== injectedSessionId) {
+      const snapshot = this.list.getSnapshot()
+      if (snapshot.byId[injectedSessionId] !== undefined
+        && snapshot.current !== injectedSessionId) {
         // followCurrent opens only the target window; an empty draft skips
         // both history and the subagent catalog.
         this.manager.select(injectedSessionId, false)
+      } else if (snapshot.current === injectedSessionId && injectedSessionBlank === false) {
+        // First-send materialization keeps the same session id. Selection does
+        // not move, so followCurrent cannot observe this edge and the session
+        // must backfill the history that openBlank deliberately skipped.
+        await this.resolve(injectedSessionId)?.session.promoteMaterialized()
       }
     })().finally(() => {
       if (this.embeddedBootstrap === operation) this.embeddedBootstrap = undefined

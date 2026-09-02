@@ -14995,7 +14995,7 @@ index 13aa20d1c8..6c47c86d6f 100644
      void this.refreshList()
      const selectedAddress = this.selected === undefined ? undefined : this.addresses.get(this.selected)
 diff --git a/packages/client/runtime/src/client/sessions/service.ts b/packages/client/runtime/src/client/sessions/service.ts
-index c66da4e0d3..5e945acb85 100644
+index c66da4e0d3..f461a9636e 100644
 --- a/packages/client/runtime/src/client/sessions/service.ts
 +++ b/packages/client/runtime/src/client/sessions/service.ts
 @@ -27,6 +27,7 @@ import type {
@@ -15088,7 +15088,7 @@ index c66da4e0d3..5e945acb85 100644
    }
  
    /**
-@@ -461,9 +501,73 @@ export class SessionRuntime implements ISessions {
+@@ -461,9 +501,79 @@ export class SessionRuntime implements ISessions {
      this.manager.handleHostEnvelope(envelope)
    }
  
@@ -15150,11 +15150,17 @@ index c66da4e0d3..5e945acb85 100644
 +        }
 +      }
 +      if (targetGeneration !== this.embeddedTargetGeneration) return
-+      if (this.list.getSnapshot().byId[injectedSessionId] !== undefined
-+        && this.list.getSnapshot().current !== injectedSessionId) {
++      const snapshot = this.list.getSnapshot()
++      if (snapshot.byId[injectedSessionId] !== undefined
++        && snapshot.current !== injectedSessionId) {
 +        // followCurrent opens only the target window; an empty draft skips
 +        // both history and the subagent catalog.
 +        this.manager.select(injectedSessionId, false)
++      } else if (snapshot.current === injectedSessionId && injectedSessionBlank === false) {
++        // First-send materialization keeps the same session id. Selection does
++        // not move, so followCurrent cannot observe this edge and the session
++        // must backfill the history that openBlank deliberately skipped.
++        await this.resolve(injectedSessionId)?.session.promoteMaterialized()
 +      }
 +    })().finally(() => {
 +      if (this.embeddedBootstrap === operation) this.embeddedBootstrap = undefined
@@ -15164,7 +15170,7 @@ index c66da4e0d3..5e945acb85 100644
    }
  
    /** Drop generation-scoped live interaction state the moment a connection generation dies. */
-@@ -617,8 +721,12 @@ export class SessionRuntime implements ISessions {
+@@ -617,8 +727,12 @@ export class SessionRuntime implements ISessions {
       * validates and the projection masks absent selections), so resolve
       * cannot miss; kept so a future current writer cannot crash the notify. */
      if (record !== undefined) {
@@ -15180,16 +15186,26 @@ index c66da4e0d3..5e945acb85 100644
    }
  
 diff --git a/packages/client/runtime/src/client/sessions/session.ts b/packages/client/runtime/src/client/sessions/session.ts
-index 02939cf28f..22dc62f38c 100644
+index 02939cf28f..e4e97e575f 100644
 --- a/packages/client/runtime/src/client/sessions/session.ts
 +++ b/packages/client/runtime/src/client/sessions/session.ts
-@@ -377,6 +377,37 @@ export class Session implements SessionFace {
+@@ -98,6 +98,8 @@ export class Session implements SessionFace {
+   private firstPromptPendingTurn = false
+   /** Empty-log mirror (see ConversationSnapshot.blank); unknown bare sessions begin conservatively blank. */
+   private blankBit = true
++  /** True when openBlank deliberately skipped the durable history request. */
++  private historySkippedForBlank = false
+   private removed = false
+   private promptError: PromptError | null = null
+   private lastAgentError: string | null = null
+@@ -377,6 +379,38 @@ export class Session implements SessionFace {
      return promise
    }
  
 +  /** Open a host-confirmed blank session without an empty history request. */
 +  openBlank(): void {
 +    if (!this.blankBit || this.openState !== 'cold' || this.openPromise !== null) return
++    this.historySkippedForBlank = true
 +    this.openState = 'open'
 +    this.openError = null
 +    this.hasMore = false
@@ -15199,9 +15215,8 @@ index 02939cf28f..22dc62f38c 100644
 +
 +  /** Promote a blank draft to a materialized session and backfill its history once. */
 +  async promoteMaterialized(): Promise<void> {
-+    const wasBlank = this.blankBit
 +    this.blankBit = false
-+    if (wasBlank && this.openState === 'open') {
++    if (this.historySkippedForBlank && this.openState === 'open') {
 +      this.openGeneration++
 +      this.openPromise = null
 +      this.openState = 'cold'
@@ -15214,6 +15229,7 @@ index 02939cf28f..22dc62f38c 100644
 +      this.subscribedLastSeq = null
 +      this.conversation.replaceWindow([], false)
 +    }
++    this.historySkippedForBlank = false
 +    this.notifier.markDirty()
 +    await this.open()
 +  }
@@ -15221,6 +15237,14 @@ index 02939cf28f..22dc62f38c 100644
    /** Page up: pull one earlier page with the window's first seq as beforeSeq and prepend. */
    async loadOlder(): Promise<void> {
      if (this.openState !== 'open' || !this.hasMore || this.loadingOlder) return
+@@ -616,6 +650,7 @@ export class Session implements SessionFace {
+   /** @param generation - openGeneration at launch; every await re-checks it and a stale pass
+    *  drops all writes (resync superseded this open — its outcome belongs to a dead connection). */
+   private async doOpen(generation: number): Promise<void> {
++    this.historySkippedForBlank = false
+     this.openState = 'loading'
+     this.openError = null
+     this.notifier.markDirty()
 diff --git a/packages/client/runtime/src/client/workspaces/service.ts b/packages/client/runtime/src/client/workspaces/service.ts
 index c23e3b3a6c..cedf721611 100644
 --- a/packages/client/runtime/src/client/workspaces/service.ts
@@ -15630,10 +15654,10 @@ index e5bdaa5f66..6f170722fe 100644
  
    readonly goals: IApiClient['goals'] = {
 diff --git a/packages/client/runtime/tests/session.client.spec.ts b/packages/client/runtime/tests/session.client.spec.ts
-index 19e80dfd5b..aa8b034738 100644
+index 19e80dfd5b..02db2f1f22 100644
 --- a/packages/client/runtime/tests/session.client.spec.ts
 +++ b/packages/client/runtime/tests/session.client.spec.ts
-@@ -210,6 +210,20 @@ describe('open', () => {
+@@ -210,6 +210,38 @@ describe('open', () => {
      expect(api.callsOf('session.history')).toHaveLength(1)
    })
  
@@ -15651,14 +15675,32 @@ index 19e80dfd5b..aa8b034738 100644
 +    expect(session.getSnapshot().nodes.map(node => node.kind)).toEqual(['user', 'assistant'])
 +  })
 +
++  it('backfills a draft after prompt acceptance has already cleared its blank bit', async () => {
++    const { api, session } = makeSession()
++    api.onHistory = () => histResponse(plainTurn(10, 3, 'accepted question', 'durable answer'))
++
++    session.openBlank()
++    await session.prompt([{ type: 'text', text: 'accepted question' }], 'queue')
++    expect(session.getSnapshot()).toMatchObject({ blank: false, openState: 'open', nodes: [] })
++    expect(api.callsOf('session.history')).toEqual([])
++
++    await session.promoteMaterialized()
++
++    expect(api.callsOf('session.history')).toMatchObject([{ sessionId: SID }])
++    expect(session.getSnapshot().nodes.map(node => node.kind)).toEqual(['user', 'assistant'])
++
++    await session.promoteMaterialized()
++    expect(api.callsOf('session.history')).toHaveLength(1)
++  })
++
    it('lands an error result in openState=error with the RpcError kept', async () => {
      const { api, session } = makeSession()
      api.onHistory = () => Promise.resolve(err({ code: 'session-not-found', message: 'gone', details: { sessionId: SID } }))
 diff --git a/packages/client/runtime/tests/sessions-service.client.spec.ts b/packages/client/runtime/tests/sessions-service.client.spec.ts
-index b135b56ebe..591752a77b 100644
+index b135b56ebe..ffe0d8e0bd 100644
 --- a/packages/client/runtime/tests/sessions-service.client.spec.ts
 +++ b/packages/client/runtime/tests/sessions-service.client.spec.ts
-@@ -233,6 +233,147 @@ describe('current selection (migrated from ui-layout, arbitrated into the list s
+@@ -233,6 +233,171 @@ describe('current selection (migrated from ui-layout, arbitrated into the list s
    })
  })
  
@@ -15765,6 +15807,30 @@ index b135b56ebe..591752a77b 100644
 +    expect(b.api.callsOf('subagent.list')).toHaveLength(catalogs)
 +  })
 +
++  it('backfills the resident draft when first-send materialization keeps its id', async () => {
++    const id = sid('draft-a')
++    const b = bench()
++    await feedList(b, [{ id, cwd: '/workspace/a', blank: true }])
++    b.svc.open(id)
++    await Promise.resolve()
++    const session = b.svc.binding(id)?.session
++    expect(session?.getSnapshot()).toMatchObject({ blank: true, openState: 'open' })
++
++    await session?.prompt([{ type: 'text', text: 'first prompt' }], 'queue')
++    expect(session?.getSnapshot()).toMatchObject({ blank: false, openState: 'open' })
++    expect(b.api.callsOf('session.history')).toEqual([])
++
++    b.svc.rebindEmbeddedTarget(id, '/workspace/a', false)
++    await b.svc.activateEmbeddedTarget()
++
++    expect(b.svc.list.getSnapshot().current).toBe(id)
++    expect(b.api.callsOf('session.history')).toMatchObject([{ sessionId: id }])
++
++    b.svc.rebindEmbeddedTarget(id, '/workspace/a', false)
++    await b.svc.activateEmbeddedTarget()
++    expect(b.api.callsOf('session.history')).toHaveLength(1)
++  })
++
 +  it('selects a mirrored target without list or create RPCs', async () => {
 +    const b = bench()
 +    await feedList(b, [
@@ -15806,7 +15872,7 @@ index b135b56ebe..591752a77b 100644
  describe('cell (render-layer session kit)', () => {
    it('resolves an identity-stable {sessionId, session} cell through the current projection', async () => {
      const b = bench()
-@@ -350,6 +491,31 @@ describe('cell (render-layer session kit)', () => {
+@@ -350,6 +515,31 @@ describe('cell (render-layer session kit)', () => {
        vi.unstubAllGlobals()
      }
    })
