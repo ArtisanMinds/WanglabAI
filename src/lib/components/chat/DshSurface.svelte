@@ -245,7 +245,10 @@
 	const handleHostWorkspaceBound = (event: Event) => {
 		const binding = parseDshWorkspaceBinding((event as CustomEvent<unknown>).detail);
 		if (binding === null || binding.chatId !== chatId) return;
-		if (rebindRequestId !== '') return;
+		// The request id exists only after the workspace fetch resolves. The
+		// target key is armed before that fetch, so it is the pending-operation
+		// guard for a host binding notification that arrives in either phase.
+		if (rebindTargetKey !== '') return;
 		if (binding.sessionId === frameSessionId && binding.root === frameWorkspaceRoot) return;
 		void rebind();
 	};
