@@ -326,6 +326,47 @@ describe('SkillControl', () => {
     expect(listTools).toHaveBeenCalledTimes(2)
   })
 
+  it('shows loading instead of an empty catalog when Work opens immediately after switching', async () => {
+    const workSkills = Promise.withResolvers<readonly SkillEntry[]>()
+    const workTools = Promise.withResolvers<readonly ToolEntry[]>()
+    const listSkills = vi.fn()
+      .mockResolvedValueOnce(CATALOG.map(skill => ({ ...skill, enabled: false })))
+      .mockReturnValueOnce(workSkills.promise)
+    const listTools = vi.fn()
+      .mockResolvedValueOnce(TOOLS.map(tool => ({ ...tool, enabled: false })))
+      .mockReturnValueOnce(workTools.promise)
+    const view = render(<SkillControl {...props({
+      listSkills,
+      listTools,
+      useSessions: sessions('minimal'),
+    })} />)
+
+    fireEvent.click(screen.getByRole('button', { name: /(?:Extensions|拓展)/ }))
+    await screen.findByRole('menuitem', { name: /^Search$/i })
+
+    view.rerender(<SkillControl {...props({
+      listSkills,
+      listTools,
+      useSessions: sessions('standard'),
+    })} />)
+    fireEvent.click(screen.getByRole('button', { name: /(?:Extensions|拓展)/ }))
+
+    expect(screen.getByRole('menuitem', { name: 'Loading capabilities…' })).toBeTruthy()
+    expect(screen.queryByRole('menuitem', { name: 'No optional capabilities in this mode' })).toBeNull()
+
+    await act(async () => {
+      workSkills.resolve(CATALOG.map(skill => ({ ...skill, enabled: false })))
+      workTools.resolve(WORK_TOOLS.map(tool => ({ ...tool, enabled: false })))
+    })
+
+    expect(await screen.findByRole('menuitem', { name: /presentations/i })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: /^Search$/i }).getAttribute('aria-pressed')).toBe('false')
+    expect(screen.getByRole('menuitem', { name: /background jobs/i }).getAttribute('aria-pressed')).toBe('false')
+    expect(screen.getByRole('menuitem', { name: /pdf/i }).getAttribute('aria-pressed')).toBe('false')
+    expect(listSkills).toHaveBeenCalledTimes(2)
+    expect(listTools).toHaveBeenCalledTimes(2)
+  })
+
   it('shows only catalog capabilities and localizes known Skills through i18n', async () => {
     render(<SkillControl {...props({
       t: tZh,

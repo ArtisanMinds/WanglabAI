@@ -319,7 +319,7 @@ export function SkillControl({
   ]
   const selectableCount = groups.length + skills.length
   const selectedCount = selectedIds.length
-  const entries: MenuEntry[] = state.status === 'loading' || (open && !sessionAvailable)
+  const entries: MenuEntry[] = state.status === 'loading' || (open && state.status === 'idle')
     ? [{ id: '__loading__', label: t('capabilities.loading'), disabled: true }]
     : [
       ...(state.error === null
