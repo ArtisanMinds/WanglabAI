@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-# Run the browser suite against the disposable candidate only. The script
-# creates (or resets) one ordinary candidate user inside the candidate WebUI
-# database so no production credential is ever needed for browser evidence.
+# Run the browser suite against the candidate-only test account. Existing test
+# conversations and folders are retained; acceptance must never delete data.
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 ROOT_DIR="$(cd -- "$SCRIPT_DIR/../../.." && pwd -P)"
@@ -72,39 +71,6 @@ if [[ -z "$PASSWORD" ]]; then
   command -v openssl >/dev/null 2>&1 || die "openssl is required when WANGH_E2E_PASSWORD is unset"
   PASSWORD="$(openssl rand -base64 32)"
 fi
-
-cleanup_fixture() {
-  docker exec -i \
-    -e "WANGH_E2E_EMAIL=$EMAIL" \
-    "$WEBUI_CONTAINER" python - <<'PY'
-import os
-
-from open_webui.internal.db import get_db_context
-from open_webui.models.agents import Agents
-from open_webui.models.chats import Chats
-from open_webui.models.projects import Project
-from open_webui.models.users import Users
-
-email = os.environ["WANGH_E2E_EMAIL"].strip().lower()
-if email != "wangh-e2e@invalid.test":
-    raise SystemExit("candidate e2e: refusing to clean a non-candidate test user")
-
-with get_db_context() as db:
-    user = Users.get_user_by_email(email, db=db)
-    if user is None:
-        raise SystemExit(0)
-    Agents.delete_user_data(user.id, db=db)
-    if not Chats.delete_chats_by_user_id(user.id, db=db):
-        raise SystemExit("candidate e2e: could not clean test chats")
-    db.query(Project).filter(Project.user_id == user.id).delete(
-        synchronize_session=False
-    )
-    db.commit()
-PY
-}
-
-trap cleanup_fixture EXIT
-cleanup_fixture
 
 # Password text travels only through the candidate container environment and
 # the Cypress process. Neither command prints it or stores it in this script.
@@ -179,8 +145,7 @@ with get_db_context() as db:
         )
 
 # The candidate account is intentionally isolated from production billing.
-# Reset it before every run so the negative-balance admission test cannot make
-# unrelated browser coverage fail after earlier model smoke calls spend credit.
+# Give that dedicated account enough development credit for its smoke request.
 Credits.set_credit_by_user_id(
     SetCreditForm(
         user_id=user.id,

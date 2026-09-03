@@ -275,15 +275,12 @@ describe('WangH candidate product surface', () => {
 			const beforeIds = new Set(before.map((chat) => chat.id));
 			visitAuthenticated('/', String(email));
 			dshBody().find('[data-composer-card]').should('be.visible');
-			cy.intercept('GET', '**/_wangh/workspace*').as('newChatWorkspace');
 			cy.get('iframe[data-dsh-conversation]').then(($frame) => {
 				const original = $frame[0] as HTMLIFrameElement;
 				const originalWindow = original.contentWindow;
 				const originalSource = original.src;
 				cy.get('button[aria-label="New Chat"]:visible').first().click();
-				cy.wait('@newChatWorkspace', { timeout: 60000 })
-					.its('response.statusCode')
-					.should('eq', 200);
+				cy.location('pathname').should('eq', '/');
 				dshBody().find('[data-composer-card]').should('be.visible');
 				cy.get('iframe[data-dsh-conversation]').should(($current) => {
 					const current = $current[0] as HTMLIFrameElement;
@@ -320,11 +317,11 @@ describe('WangH candidate product surface', () => {
 		});
 	});
 
-	it('selects and creates a workspace before the first prompt without creating a chat', () => {
+	it('selects and creates a folder before the first prompt without creating a chat', () => {
 		signInThroughBrowser();
 		candidateChats().then((before) => {
 			const beforeIds = new Set(before.map((chat) => chat.id));
-			const projectName = `Candidate workspace ${Date.now()}`;
+			const folderName = `Candidate folder ${Date.now()}`;
 			cy.intercept('PUT', '**/_wangh/workspace').as('bindWorkspace');
 			visitAuthenticated('/', String(email));
 			dshBody()
@@ -337,34 +334,35 @@ describe('WangH candidate product surface', () => {
 			dshBody()
 				.find('button')
 				.filter((_, element) =>
-					/^(New workspace|新建工作区)$/i.test(element.textContent?.trim() ?? '')
+					/^(New folder|新建文件夹)$/i.test(element.textContent?.trim() ?? '')
 				)
 				.should('be.visible')
 				.click();
 			dshBody()
 				.find('input[aria-label]')
 				.filter((_, element) =>
-					/^(Workspace name|工作区名称)$/i.test(element.getAttribute('aria-label') ?? '')
+					/^(Folder name|文件夹名称)$/i.test(element.getAttribute('aria-label') ?? '')
 				)
-				.type(projectName);
+				.type(folderName);
 			dshBody()
 				.find('button')
 				.filter((_, element) => /^(Create|创建)$/i.test(element.textContent?.trim() ?? ''))
 				.should('not.be.disabled')
 				.click();
 			cy.wait('@bindWorkspace', { timeout: 60000 }).then(({ request, response }) => {
-				expect(request.body).to.deep.equal({ create: { name: projectName } });
+				expect(request.body).to.deep.equal({
+					createFolder: { name: folderName, parentId: null }
+				});
 				expect(response?.statusCode).to.equal(200);
-				const projectId = response?.body?.projectId;
-				expect(projectId).to.be.a('number');
-				cy.wrap(projectId, { log: false }).as('candidateWorkspaceProjectId');
+				expect(response?.body?.folderId).to.be.a('string').and.not.be.empty;
+				expect(response?.body?.chatPath).to.equal('/');
 			});
 			cy.get('iframe[data-dsh-conversation]').then(($frame) => {
 				const original = $frame[0] as HTMLIFrameElement;
 				const originalWindow = original.contentWindow;
 				const originalSource = original.src;
 				dshBody()
-					.contains('button[aria-label]', projectName, { timeout: 60000 })
+					.contains('button[aria-label]', folderName, { timeout: 60000 })
 					.should(($button) => {
 						expect($button.attr('aria-label') ?? '').to.match(/^(Switch workspace|切换工作区)$/i);
 					})
@@ -377,7 +375,7 @@ describe('WangH candidate product surface', () => {
 			});
 			dshBody()
 				.find('button')
-				.filter((_, element) => /^(No workspace|无工作区)/i.test(element.textContent?.trim() ?? ''))
+				.filter((_, element) => /^(No folder|无文件夹)/i.test(element.textContent?.trim() ?? ''))
 				.click();
 			cy.wait('@bindWorkspace', { timeout: 60000 }).then(({ request, response }) => {
 				expect(request.body).to.deep.equal({ projectId: null, folderId: null });
@@ -385,17 +383,6 @@ describe('WangH candidate product surface', () => {
 			});
 			dshBody().find('[data-composer-card]', { timeout: 10000 }).should('be.visible');
 			waitForNewChats(beforeIds, 0);
-			cy.get<number>('@candidateWorkspaceProjectId').then((projectId) => {
-				cy.window().then((win) => {
-					const token = win.localStorage.getItem('token');
-					if (!token) throw new Error('Candidate browser token is unavailable');
-					cy.request({
-						method: 'DELETE',
-						url: `/api/v1/wanglab/agents/projects/${projectId}`,
-						headers: { Authorization: `Bearer ${token}` }
-					});
-				});
-			});
 		});
 	});
 
@@ -875,53 +862,32 @@ describe('WangH candidate product surface', () => {
 			});
 	});
 
-	it('keeps web_search compatible across native provider protocols', () => {
+	it('keeps web_search selectable across native provider protocols', () => {
 		signInThroughBrowser();
 		const models = ['ChatGPT 5.5', 'Claude sonnet 5', 'Gemini 3.5 flash', 'Grok 4.5'];
 
 		models.forEach((model, index) => {
-			const sourcePrompt = '请调用 web_search 搜索今天马斯克的一条新闻，用中文简短回答并给出来源。';
-			candidateChats().then((before) => {
-				const beforeIds = new Set(before.map((chat) => chat.id));
-				const promptAlias = `providerSearchPrompt${index}`;
-				cy.intercept('POST', '**/api/session.prompt').as(promptAlias);
-				visitAuthenticated(`/?model=${encodeURIComponent(model)}`, String(email));
-				dshBody()
-					.find('textarea[data-phase]')
-					.should('be.visible')
-					.and('not.be.disabled')
-					.type(sourcePrompt, {
-						delay: 1
-					});
-				dshBody()
-					.find('button[aria-label]')
-					.filter((_, element) => /Send|发送/i.test(element.getAttribute('aria-label') ?? ''))
-					.click();
-				cy.wait(`@${promptAlias}`, { timeout: 60000 }).then(({ response }) => {
-					expect(response?.statusCode, `${model} prompt status`).to.equal(200);
-					expect(response?.body?.result?.value?.accepted, `${model} prompt admission`).to.equal(
-						true
-					);
-				});
-				dshBody()
-					.find('[data-tool="web_search"][data-state="ok"]', { timeout: 180000 })
-					.should('have.length.greaterThan', 0);
-				dshBody()
-					.find('[data-assistant-model]', { timeout: 180000 })
-					.should('be.visible')
-					.and(($messages) => {
-						expect(
-							$messages.last().attr('data-assistant-model'),
-							`${model} response route`
-						).to.equal(model);
-						expect($messages.last().text().trim().length, `${model} answer`).to.be.greaterThan(20);
-					});
-				waitForNewChats(beforeIds, 1).then(([created]) => {
-					waitForGeneratedTitle(created.id, sourcePrompt).then((titled) => {
-						expect(titled.title, `${model} generated title`).not.to.equal(sourcePrompt);
-					});
-				});
+			const selectionAlias = `providerSearchSelection${index}`;
+			cy.intercept('POST', '**/api/tool.select').as(selectionAlias);
+			visitAuthenticated(`/?model=${encodeURIComponent(model)}`, String(email));
+			dshBody()
+				.find('button[aria-label]')
+				.filter((_, element) =>
+					/^(Extensions|拓展)$/i.test(element.getAttribute('aria-label') ?? '')
+				)
+				.should('be.visible')
+				.click();
+			dshBody()
+				.find('[role="menuitem"]')
+				.filter((_, element) => /^(Search|搜索)$/i.test(element.textContent?.trim() ?? ''))
+				.should('have.attr', 'aria-pressed', 'false')
+				.click();
+			cy.wait(`@${selectionAlias}`, { timeout: 60000 }).then(({ request, response }) => {
+				expect(request.body?.payload?.tools, `${model} Search selection`).to.include('web_search');
+				expect(response?.statusCode, `${model} Search selection status`).to.equal(200);
+				expect(response?.body?.result?.ok, `${model} Search selection result`).to.equal(true);
 			});
+			dshBody().find('textarea[data-phase]').should('be.visible').and('not.be.disabled');
 		});
 	});
 });

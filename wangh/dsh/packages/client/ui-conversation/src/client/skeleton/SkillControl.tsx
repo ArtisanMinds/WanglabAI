@@ -392,6 +392,7 @@ export function SkillControl({
       selectedIds={selectedIds}
       onSelect={(id) => {
         if (id === '__enable_all__' || id === '__disable_all__') {
+          setOpen(false)
           bulkSelection(id === '__enable_all__')
           return
         }
@@ -400,6 +401,7 @@ export function SkillControl({
           const next = new Set(enabledSkills)
           if (next.has(name)) next.delete(name)
           else next.add(name)
+          setOpen(false)
           void applySelection(undefined, state.skills.filter(skill => next.has(skill.name)).map(skill => skill.name))
           return
         }
@@ -411,6 +413,7 @@ export function SkillControl({
           if (enabled) next.delete(tool.name)
           else next.add(tool.name)
         }
+        setOpen(false)
         void applySelection(
           state.tools.filter(tool => next.has(tool.name)).map(tool => tool.name),
           undefined,

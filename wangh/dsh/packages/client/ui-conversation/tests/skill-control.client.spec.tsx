@@ -200,7 +200,7 @@ describe('SkillControl', () => {
     await waitFor(() => {
       expect(selectSkills).toHaveBeenCalledWith(['pdf', 'slides'])
     })
-    expect(screen.getByRole('button', { name: /(?:Extensions|拓展)/ })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /(?:Extensions|拓展)/ }).getAttribute('aria-expanded')).toBe('false')
   })
 
   it('renders installed Skills with DSH icons and applies bulk selection', async () => {
@@ -216,6 +216,7 @@ describe('SkillControl', () => {
       expect(selectSkills).toHaveBeenLastCalledWith([])
     })
 
+    fireEvent.click(screen.getByRole('button', { name: /(?:Extensions|拓展)/ }))
     fireEvent.click(screen.getByRole('menuitem', { name: 'Enable all' }))
     await waitFor(() => {
       expect(selectSkills).toHaveBeenLastCalledWith(['pdf', 'slides'])

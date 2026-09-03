@@ -12,15 +12,7 @@
 	$: modelsManager = $page.url.pathname.startsWith('/workspace/models');
 
 	onMount(async () => {
-		if ($page.url.pathname === '/workspace') {
-			await goto(
-				$user?.role === 'admin' || $user?.permissions?.workspace?.models
-					? '/workspace/models'
-					: '/'
-			);
-			return;
-		}
-		if (!modelsManager || ($user?.role !== 'admin' && !$user?.permissions?.workspace?.models)) {
+		if (modelsManager && $user?.role !== 'admin' && !$user?.permissions?.workspace?.models) {
 			await goto('/');
 			return;
 		}
@@ -31,7 +23,7 @@
 
 <svelte:head>
 	<title>
-			{$i18n.t('Models')} • {$WEBUI_NAME}
+		{modelsManager ? $i18n.t('Models') : $i18n.t('Workspace')} • {$WEBUI_NAME}
 	</title>
 </svelte:head>
 
@@ -88,8 +80,8 @@
 			</nav>
 		{/if}
 
-			<div
-				class="min-h-0 min-w-0 flex-1 max-h-full overflow-y-auto pb-1 px-3 md:px-[18px]"
+		<div
+			class="min-h-0 min-w-0 flex-1 max-h-full overflow-y-auto pb-1 px-3 md:px-[18px]"
 			id="workspace-container"
 		>
 			<slot />

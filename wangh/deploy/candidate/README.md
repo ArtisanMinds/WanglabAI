@@ -157,14 +157,15 @@ wangh/deploy/candidate/run-e2e.sh
 ```
 
 The helper refuses every URL except `http://127.0.0.1:9876`, verifies the
-candidate Compose labels, and creates or resets only
-`wangh-e2e@invalid.test` in the candidate database. It never reads a
-production user or password. Supply `WANGH_E2E_PASSWORD` only when a stable
-candidate test password is required; otherwise the helper generates one for
-that run. Cypress videos remain under its normal local output directory.
+candidate Compose labels, and uses only `wangh-e2e@invalid.test` in the
+candidate database. Existing test conversations and folders are retained; the
+helper never deletes user data. It never reads a production user or password.
+Supply `WANGH_E2E_PASSWORD` only when a stable candidate test password is
+required; otherwise the helper generates one for that run. Cypress videos
+remain under its normal local output directory.
 
 RC.19 browser acceptance targets `http://127.0.0.1:9900` and verifies the
-`wanglabai-rc13/webui` Compose labels before creating its disposable test account:
+`wanglabai-rc13/webui` Compose labels before using the dedicated test account:
 
 ```bash
 WANGH_E2E_TARGET=rc13 wangh/deploy/candidate/run-e2e.sh

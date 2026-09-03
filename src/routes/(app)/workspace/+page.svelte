@@ -1,1 +1,5 @@
-<!-- The parent layout redirects this legacy route to Models or New Chat. -->
+<script lang="ts">
+	import ProjectManager from '$lib/components/projects/ProjectManager.svelte';
+</script>
+
+<ProjectManager />
