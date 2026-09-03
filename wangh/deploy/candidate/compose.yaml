@@ -3,6 +3,9 @@ name: wanglabai-candidate
 x-dsh-worker: &dsh-worker
   image: ${CANDIDATE_DSH_IMAGE:-wanglabai-dsh-worker}
   restart: unless-stopped
+  # DSH probes Landlock here; commands remain isolated in the user executor.
+  security_opt:
+    - seccomp=unconfined
   environment:
     AGENT_HARNESS_DSH_KEY: ${CANDIDATE_HARNESS_DSH_KEY:?set CANDIDATE_HARNESS_DSH_KEY in .env}
     AGENT_RUNTIME_SECRET: ${CANDIDATE_RUNTIME_SECRET:?set CANDIDATE_RUNTIME_SECRET in .env}
