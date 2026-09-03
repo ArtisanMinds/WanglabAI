@@ -35,7 +35,9 @@
 - id: time-context
   name: '@deepseek-ai/dsh-time-context'
   config:
-    refreshIntervalMs: 300000
+    # One durable clock sample is enough for a normal run. It remains available
+    # to the model but does not add a row or prompt token for every tool step.
+    refreshIntervalMs: 86400000
 
 # ── shell ───────────────────────────────────────────────────────────────────
 

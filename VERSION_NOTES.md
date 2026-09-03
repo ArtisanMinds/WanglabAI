@@ -1,5 +1,20 @@
 # 更新日志
 
+## [0.6.0-rc.21] - 2026.09.03
+
+RC.21 修复 DSH 轨迹面板把内部 `time-context` 快照误显示为重复步骤的问题。
+时间快照仍保留在 DSH 持久日志中供模型使用，但不再生成用户可见的轨迹行；默认
+preset 的采样间隔调整为 24 小时，避免长工具链反复追加相同的上下文。修复覆盖
+Trajectory 回放测试，并继续复用 RC13 的唯一开发数据库、Redis、Workspace 和四个
+常驻 Worker 状态卷。
+
+### Verification
+
+- DSH focused tests `213/213` 通过，后端搜索/relay tests `17/17` 通过。
+- RC13 真实浏览器复现：Workspace/Terminal、文件上传、沙箱边界、模式切换和
+  DeepSeek `web_search` 全部通过；搜索完成约 5.4 秒。
+- 生产容器、生产数据和 New API 管理面未访问或修改。
+
 ## [0.6.0-rc.20] - 2026.09.03
 
 RC.20 修复 RC19 候选中联网搜索与拓展多选的阻断问题，并把已完成的对话、Workspace、

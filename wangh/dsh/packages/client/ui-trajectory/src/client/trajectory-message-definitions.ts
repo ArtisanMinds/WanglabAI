@@ -30,6 +30,13 @@ interface InboxState {
 
 type MessageNode = UserMessageNode | SteeringMessageNode | ContextMessageNode
 
+/** Time readings guide the model but are not user-facing conversation rows. */
+function isTimeContextSource(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null) return false
+  const source = value as { readonly kind?: unknown; readonly plugin?: unknown }
+  return source.kind === 'plugin' && source.plugin === 'time-context'
+}
+
 function applySplice(
   previous: ConversationPreviousContext<InboxState> | undefined,
   splice: InboxSplice,
@@ -105,9 +112,11 @@ const trajectoryMessageDefinition: ConversationNodeDefinition<MessageNode> = {
       }
   },
   update: context => context.state,
-  buildViewNode: context => context.state === undefined
-    ? null
-    : trajectoryNode(context, context.state.seq, { kind: 'node', node: context.state }),
+  buildViewNode: context => {
+    if (context.state === undefined) return null
+    if (context.state.kind === 'context' && isTimeContextSource(context.state.source)) return null
+    return trajectoryNode(context, context.state.seq, { kind: 'node', node: context.state })
+  },
 }
 /* jscpd:ignore-end */
 

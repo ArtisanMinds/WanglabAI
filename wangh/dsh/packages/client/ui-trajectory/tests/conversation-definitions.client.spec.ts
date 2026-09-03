@@ -259,6 +259,33 @@ describe('Trajectory conversation Definitions', () => {
     ])
   })
 
+  it('keeps time context in the replay log without adding a trajectory row', () => {
+    const current = snapshot(assembler([
+      at(1, 'turn/start', { turn: 1 }),
+      at(2, 'step/start', { turn: 1, step: 1 }),
+      at(3, 'user/message', {
+        id: 'time-reading',
+        role: 'user',
+        content: [{ type: 'text', text: 'Time sampled while preparing turn 1, step 1' }],
+        source: {
+          kind: 'plugin',
+          plugin: 'time-context',
+          form: 'snapshot',
+          sections: [{ name: 'time-context', text: 'Time sampled while preparing turn 1, step 1' }],
+        },
+      }),
+      at(4, 'user/message', {
+        id: 'human-message',
+        role: 'user',
+        content: [{ type: 'text', text: 'read the document' }],
+        source: { kind: 'user' },
+      }),
+    ]))
+
+    expect(current.eventNodes.some(node => node.seq === 3)).toBe(false)
+    expect(current.eventNodes.find(node => node.seq === 4)?.kind).toBe('user')
+  })
+
   it('classifies claimed inbox input as steering and consumes one inherited prompt change', () => {
     const value = assembler([
       at(1, 'turn/start', { turn: 1 }),
