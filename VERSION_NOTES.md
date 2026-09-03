@@ -1,5 +1,19 @@
 # 更新日志
 
+## [0.6.0-rc.22] - 2026.09.04
+
+RC.22 修复常驻 DSH 会话快速提交下一轮消息时的 Provider 生命周期错误。当前轮仍在
+收尾时进入原生 Queue 的消息继续由同一 AgentRun 观察；执行器会逐轮跟随队列，直到
+最后一轮完成后才释放 `wanglab-run-*` 模型适配器。工具返回后的下一次模型调用不再因
+Provider 被提前清理而报 `NO_ADAPTER`，多轮对话也不会停在无响应状态。
+
+### Verification
+
+- AgentRun、DSH 路由与模型契约测试 `148/148` 通过。
+- RC13 浏览器回归将覆盖连续消息、Workspace、文件上传、Terminal、沙箱与搜索。
+- 发布只更新 RC13 WebUI、四个 DSH Worker 和惰性 Executor 镜像，不重建数据库或
+  Redis，不访问生产数据和 New API 管理面。
+
 ## [0.6.0-rc.21] - 2026.09.03
 
 RC.21 修复 DSH 轨迹面板把内部 `time-context` 快照误显示为重复步骤的问题。

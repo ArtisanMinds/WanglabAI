@@ -1955,6 +1955,8 @@ class HarnessRunExecutor:
         self.committed_output: list[dict] = []
         self.job_ids: dict[str, str] = {}
         self.queue_items: list[dict] = []
+        self._queued_prompt_rpc_ids: set[str] = set()
+        self._followup_turn_pending = False
         self.dsh_jobs: dict[str, dict] = {}
         self.dsh_job_ids: dict[str, str] = {}
         self._jobs_snapshot_seen = False
@@ -3178,16 +3180,32 @@ class HarnessRunExecutor:
         data = _as_dict(event.get("data"))
         event_time = float(event.get("time") or time.time() * 1000)
 
+        event_rpc_id = _source_rpc_id(data) if event_type == "user/message" else None
+        owned_prompt = event_type == "user/message" and (
+            event_rpc_id == self.prompt_rpc_id
+            or event_rpc_id in self._queued_prompt_rpc_ids
+        )
         if event_type == "turn/start":
             self.latest_turn = _positive_int(data.get("turn"))
-        elif (
-            event_type == "user/message" and _source_rpc_id(data) == self.prompt_rpc_id
-        ):
+            if (
+                self._followup_turn_pending
+                and not self._replaying_history
+                and self.target_turn is not None
+                and self.latest_turn > self.target_turn
+            ):
+                self.target_turn = self.latest_turn
+                self.target_turn_end_seq = None
+                self.turn_reason = {}
+                self.turn_finished = False
+                self._followup_turn_pending = False
+        elif owned_prompt:
             self.target_turn = self.latest_turn
             self.prompt_admitted = True
+            if event_rpc_id:
+                self._queued_prompt_rpc_ids.discard(event_rpc_id)
 
         turn = _positive_int(data.get("turn")) if data.get("turn") is not None else None
-        if event_type == "user/message" and _source_rpc_id(data) == self.prompt_rpc_id:
+        if owned_prompt:
             turn = self.target_turn
         step_number = (
             _positive_int(data.get("step")) if data.get("step") is not None else None
@@ -3276,7 +3294,7 @@ class HarnessRunExecutor:
             await self._append_event(
                 "prompt.accepted",
                 {
-                    "rpc_id": self.prompt_rpc_id,
+                    "rpc_id": event_rpc_id or self.prompt_rpc_id,
                     "workspace_files": list(self.prompt.files),
                 },
                 turn=turn,
@@ -3474,7 +3492,11 @@ class HarnessRunExecutor:
             )
         elif event_type == "turn/end":
             self.turn_reason = _as_dict(data.get("reason"))
-            self.turn_finished = True
+            self._followup_turn_pending = (
+                self.turn_reason.get("kind") in {"completed", "max-tokens"}
+                and any(item.get("placement") == "queued" for item in self.queue_items)
+            )
+            self.turn_finished = not self._followup_turn_pending
             self.target_turn_end_seq = seq
             await self._append_event(
                 "turn.completed",
@@ -3755,6 +3777,13 @@ class HarnessRunExecutor:
                     for item in _as_list(frame.get("items"))
                     if isinstance(item, dict)
                 ]
+                self._queued_prompt_rpc_ids.update(
+                    rpc_id
+                    for item in self.queue_items
+                    if item.get("placement") == "queued"
+                    for rpc_id in [_source_rpc_id(item.get("message"))]
+                    if rpc_id
+                )
             elif frame_type == "session/jobs":
                 await self._sync_jobs(
                     [
