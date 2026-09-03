@@ -27,7 +27,9 @@ import type {
 import type { SessionProjectionMap } from '@deepseek-ai/dsh-session-projection/types'
 import type { SnapshotStore } from '../contract/store.ts'
 import { createSnapshotStore } from '../contract/store.ts'
-import { dshInjectedSessionId, dshInjectedWorkspaceRoot } from '../embed.ts'
+import {
+  dshInjectedSessionBlank, dshInjectedSessionId, dshInjectedWorkspaceRoot,
+} from '../embed.ts'
 import type { SessionFace } from '../contract/session.ts'
 import type { AgentContext, ISessions } from '../contract/sessions.ts'
 import { createScope, scopeOf as scopeTagOf } from '../agents/scope.ts'
@@ -275,7 +277,7 @@ export class SessionRuntime implements ISessions {
   private readonly embeddedCreates = new Map<SessionId, ReturnType<SessionManager['create']>>()
   private injectedSessionId = dshInjectedSessionId()
   private injectedWorkspaceRoot = dshInjectedWorkspaceRoot()
-  private injectedSessionBlank: boolean | undefined
+  private injectedSessionBlank = dshInjectedSessionBlank()
   private embeddedTargetGeneration = 0
 
   /**
@@ -313,6 +315,9 @@ export class SessionRuntime implements ISessions {
       injectedSessionId === undefined ? restored.subagentAddress : undefined,
       conversation,
     )
+    if (injectedSessionId !== undefined && this.injectedSessionBlank !== undefined) {
+      this.manager.setEmbeddedBlank(injectedSessionId, this.injectedSessionBlank)
+    }
     this.list = createSnapshotStore<SessionListState>({
       ids: [], byId: {}, current: undefined, phase: 'pending',
       subagentsByParent: {}, jobsBySession: {}, currentAddress: undefined,
@@ -397,6 +402,7 @@ export class SessionRuntime implements ISessions {
     this.injectedSessionId = sessionId
     this.injectedWorkspaceRoot = workspaceRoot
     this.injectedSessionBlank = blank
+    this.manager.setEmbeddedBlank(sessionId, blank)
     this.embeddedBootstrap = undefined
   }
 

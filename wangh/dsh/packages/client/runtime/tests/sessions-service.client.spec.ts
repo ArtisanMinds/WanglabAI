@@ -236,6 +236,27 @@ describe('current selection (migrated from ui-layout, arbitrated into the list s
 describe('embedded WangH bootstrap', () => {
   afterEach(() => { vi.unstubAllGlobals() })
 
+  it('skips cold-start history for a host-owned draft until materialization', async () => {
+    vi.stubGlobal('__DSH_SESSION_ID__', 'wangh-session')
+    vi.stubGlobal('__DSH_WORKSPACE_ROOT__', '/home/user/workspace')
+    vi.stubGlobal('__WANGH_WORKSPACE__', { chatPath: '/' })
+    const b = bench()
+
+    await feedList(b, [{ id: 'wangh-session', blank: false }])
+
+    expect(b.svc.list.getSnapshot().byId[sid('wangh-session')]?.blank).toBe(true)
+    expect(b.api.callsOf('session.history')).toEqual([])
+
+    b.svc.rebindEmbeddedTarget(sid('wangh-session'), '/home/user/workspace', false)
+    await b.svc.activateEmbeddedTarget()
+
+    expect(b.svc.list.getSnapshot().byId[sid('wangh-session')]?.blank).toBe(false)
+    expect(b.api.callsOf('session.history')).toEqual([{
+      sessionId: 'wangh-session',
+      maxMessages: 50,
+    }])
+  })
+
   it('creates the injected session in the injected project cwd when the list is briefly empty', async () => {
     vi.stubGlobal('__DSH_SESSION_ID__', 'wangh-session')
     vi.stubGlobal('__DSH_WORKSPACE_ROOT__', '/home/user/workspace/.projects/7')

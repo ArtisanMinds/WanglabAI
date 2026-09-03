@@ -14821,10 +14821,10 @@ index 4012086c3d..323658aed0 100644
     * @param path - absolute or host-resolvable path.
 diff --git a/packages/client/runtime/src/client/embed.ts b/packages/client/runtime/src/client/embed.ts
 new file mode 100644
-index 0000000000..8451778026
+index 0000000000..de2103c959
 --- /dev/null
 +++ b/packages/client/runtime/src/client/embed.ts
-@@ -0,0 +1,214 @@
+@@ -0,0 +1,226 @@
 +/**
 + * Browser-owned embedding facts shared by the runtime and the shell.
 + *
@@ -15030,6 +15030,18 @@ index 0000000000..8451778026
 +  if (typeof value !== 'string') return undefined
 +  const root = value.trim()
 +  return root === '' ? undefined : root
++}
++
++/**
++ * Whether the host route is still an unmaterialized conversation draft.
++ * @returns the host-owned blank state, or `undefined` without a binding.
++ */
++export function dshInjectedSessionBlank(): boolean | undefined {
++  const workspace = globals().__WANGH_WORKSPACE__
++  if (typeof workspace !== 'object' || workspace === null) return undefined
++  const chatPath = (workspace as { chatPath?: unknown }).chatPath
++  if (typeof chatPath !== 'string' || chatPath.trim() === '') return undefined
++  return chatPath === '/'
 +}
 +
 +/**
@@ -15283,18 +15295,28 @@ index dbd3b2dd30..b61ea6c62e 100644
      case 'skill-invocation':
        return { role: 'inject', label: readString(record, 'name') ?? kind }
 diff --git a/packages/client/runtime/src/client/sessions/manager.ts b/packages/client/runtime/src/client/sessions/manager.ts
-index 13aa20d1c8..110ad47fb0 100644
+index 13aa20d1c8..7712ec8fea 100644
 --- a/packages/client/runtime/src/client/sessions/manager.ts
 +++ b/packages/client/runtime/src/client/sessions/manager.ts
-@@ -105,6 +105,7 @@ function questionInteractionStatus(
+@@ -73,6 +73,7 @@ type SessionListMutation =
+   | { kind: 'remove'; sessionId: SessionId }
+   | { kind: 'status'; sessionId: SessionId; running: boolean }
+   | { kind: 'activity'; sessionId: SessionId; updatedAt: number }
++  | { kind: 'blank'; sessionId: SessionId; blank: boolean }
+   /** Local first-send flip: the sender clears blank without waiting for a host frame. */
+   | { kind: 'engaged'; sessionId: SessionId }
+ 
+@@ -105,6 +106,9 @@ function questionInteractionStatus(
  /** Instance cluster + frame entry + the session list. */
  export class SessionManager {
    private readonly sessions = new Map<SessionId, Session>()
 +  private readonly locallyCreatedBlank = new Set<SessionId>()
++  /** OpenWebUI draft routes remain blank until their first accepted prompt. */
++  private readonly embeddedBlank = new Set<SessionId>()
    /** Pre-instantiation buffer for answerable requests and the queued-turn snapshot, which history
     *  cannot reconstruct on open. Live requests remain until resolution; queue and replay duplicates
     *  compact by identity. Instantiation replays and clears it, while removal drops it. */
-@@ -181,8 +182,9 @@ export class SessionManager {
+@@ -181,8 +185,9 @@ export class SessionManager {
    /**
     * Select a listed Session or a retained catalog-addressed child.
     * @param sessionId - listed or catalog-addressed Session id.
@@ -15305,7 +15327,7 @@ index 13aa20d1c8..110ad47fb0 100644
      const address = this.navigationAddress(sessionId)
      if (!this.summaries.some(summary => summary.sessionId === sessionId) && address === undefined) {
        throw new Error(`sessions.select: unknown session ${sessionId}`)
-@@ -197,7 +199,7 @@ export class SessionManager {
+@@ -197,7 +202,7 @@ export class SessionManager {
      this.selected = sessionId
      // Looking at the session consumes its completion reminder (dot clears).
      this.completedNotifications.delete(sessionId)
@@ -15314,28 +15336,53 @@ index 13aa20d1c8..110ad47fb0 100644
      this.notifier.notifyNow()
    }
  
-@@ -261,6 +263,12 @@ export class SessionManager {
+@@ -261,6 +266,21 @@ export class SessionManager {
     */
    drop(sessionId: SessionId): void {
      this.sessions.delete(sessionId)
 +    this.locallyCreatedBlank.delete(sessionId)
++    this.embeddedBlank.delete(sessionId)
 +  }
 +
 +  /** Whether this client created the session and therefore knows its history is empty. */
 +  canSkipInitialHistory(sessionId: SessionId): boolean {
-+    return this.locallyCreatedBlank.has(sessionId)
++    return this.locallyCreatedBlank.has(sessionId) || this.embeddedBlank.has(sessionId)
++  }
++
++  /** Apply the embedding host's authoritative draft/materialized state. */
++  setEmbeddedBlank(sessionId: SessionId, blank: boolean): void {
++    if (blank) this.embeddedBlank.add(sessionId)
++    else this.embeddedBlank.delete(sessionId)
++    this.recordMutation({ kind: 'blank', sessionId, blank })
++    this.sessions.get(sessionId)?.handleBlank(blank)
    }
  
    /**
-@@ -315,6 +323,7 @@ export class SessionManager {
+@@ -315,6 +335,8 @@ export class SessionManager {
        // The sender's local first-send flip mirrors into the list row so the
        // session surfaces (lists filter on blank) before any host frame lands.
        onEngaged: (engaged) => {
 +        this.locallyCreatedBlank.delete(engaged.sessionId)
++        this.embeddedBlank.delete(engaged.sessionId)
          this.recordMutation({ kind: 'engaged', sessionId: engaged.sessionId })
        },
        projections: this.projectionStore(sessionId),
-@@ -534,7 +543,12 @@ export class SessionManager {
+@@ -448,9 +470,12 @@ export class SessionManager {
+       try {
+         const { result } = await this.api.sessions.list({})
+         if (result.ok) {
++          const incoming = result.value.items.map(summary => this.embeddedBlank.has(summary.sessionId)
++            ? { ...summary, blank: true }
++            : summary)
+           const baseline = this.listPhase === 'pending'
+-            ? result.value.items
+-            : mergeOrderedBaseline(established, result.value.items, summary => summary.sessionId)
++            ? incoming
++            : mergeOrderedBaseline(established, incoming, summary => summary.sessionId)
+           // Seed first observations from the pull-time baseline BEFORE replaying
+           // in-flight mutations, then reconcile the reminders after EVERY
+           // replayed mutation: an edge that happens entirely between mutations
+@@ -534,7 +559,12 @@ export class SessionManager {
     * @returns the create result.
     */
    async create(
@@ -15349,7 +15396,7 @@ index 13aa20d1c8..110ad47fb0 100644
    ): Promise<RpcResult<{ sessionId: SessionId }>> {
      try {
        const shared = opts.sessionId === undefined ? {} : { sessionId: opts.sessionId }
-@@ -543,8 +557,15 @@ export class SessionManager {
+@@ -543,8 +573,15 @@ export class SessionManager {
          : { ...(opts.cwd === undefined ? {} : { cwd: opts.cwd }), ...shared }
        const { result } = await this.api.sessions.create(payload)
        if (result.ok) {
@@ -15366,7 +15413,7 @@ index 13aa20d1c8..110ad47fb0 100644
            ...(opts.cwd !== undefined ? { cwd: opts.cwd } : {}),
            ...(result.value.agentPreset !== undefined ? { agentPreset: result.value.agentPreset } : {}),
          } })
-@@ -554,6 +575,7 @@ export class SessionManager {
+@@ -554,6 +591,7 @@ export class SessionManager {
          // so expose it immediately as Ungrouped while the caller keeps the
          // prompt buffer and decides whether to retry attachment.
          if (publishedSessionId !== undefined) {
@@ -15374,7 +15421,7 @@ index 13aa20d1c8..110ad47fb0 100644
            this.recordMutation({ kind: 'upsert', summary: {
              sessionId: publishedSessionId,
              updatedAt: Date.now(),
-@@ -796,6 +818,7 @@ export class SessionManager {
+@@ -796,6 +834,7 @@ export class SessionManager {
      const frame = envelope.payload
      switch (frame.type) {
        case 'host/session-added': {
@@ -15382,23 +15429,27 @@ index 13aa20d1c8..110ad47fb0 100644
          this.mergeSummary({
            sessionId: frame.sessionId, updatedAt: Date.now(), running: false, blank: frame.blank,
            ...(frame.parentSessionId !== undefined ? { parentSessionId: frame.parentSessionId } : {}),
-@@ -814,6 +837,7 @@ export class SessionManager {
+@@ -814,6 +853,8 @@ export class SessionManager {
          return
        }
        case 'host/session-removed': {
 +        this.locallyCreatedBlank.delete(frame.sessionId)
++        this.embeddedBlank.delete(frame.sessionId)
          const summary = this.summaries.find(candidate => candidate.sessionId === frame.sessionId)
          const durableSubagent = summary?.origin === 'subagent' || this.addresses.has(frame.sessionId)
          this.recordMutation(durableSubagent
-@@ -861,6 +885,7 @@ export class SessionManager {
+@@ -861,6 +902,10 @@ export class SessionManager {
          return
        }
        case 'host/session-status': {
-+        if (frame.running) this.locallyCreatedBlank.delete(frame.sessionId)
++        if (frame.running) {
++          this.locallyCreatedBlank.delete(frame.sessionId)
++          this.embeddedBlank.delete(frame.sessionId)
++        }
          this.recordMutation({ kind: 'status', sessionId: frame.sessionId, running: frame.running })
          this.sessions.get(frame.sessionId)?.handleRunning(frame.running)
          this.updateCatalogActivity(frame.sessionId, frame.running)
-@@ -898,7 +923,7 @@ export class SessionManager {
+@@ -898,7 +943,7 @@ export class SessionManager {
      }
    }
  
@@ -15407,19 +15458,33 @@ index 13aa20d1c8..110ad47fb0 100644
    handleConnected(): void {
      void this.refreshList()
      const selectedAddress = this.selected === undefined ? undefined : this.addresses.get(this.selected)
+@@ -1117,6 +1162,11 @@ function applyMutation(summaries: readonly SessionSummary[], mutation: SessionLi
+         && mutation.updatedAt > summary.updatedAt
+         ? { ...summary, updatedAt: mutation.updatedAt }
+         : summary)
++    case 'blank':
++      return summaries.map(summary => summary.sessionId === mutation.sessionId
++        && summary.blank !== mutation.blank
++        ? { ...summary, blank: mutation.blank }
++        : summary)
+     case 'engaged':
+       return summaries.map(summary => summary.sessionId === mutation.sessionId && summary.blank
+         ? { ...summary, blank: false }
 diff --git a/packages/client/runtime/src/client/sessions/service.ts b/packages/client/runtime/src/client/sessions/service.ts
-index c66da4e0d3..ef7e6ec568 100644
+index c66da4e0d3..a87e1e7ab6 100644
 --- a/packages/client/runtime/src/client/sessions/service.ts
 +++ b/packages/client/runtime/src/client/sessions/service.ts
-@@ -27,6 +27,7 @@ import type {
+@@ -27,6 +27,9 @@ import type {
  import type { SessionProjectionMap } from '@deepseek-ai/dsh-session-projection/types'
  import type { SnapshotStore } from '../contract/store.ts'
  import { createSnapshotStore } from '../contract/store.ts'
-+import { dshInjectedSessionId, dshInjectedWorkspaceRoot } from '../embed.ts'
++import {
++  dshInjectedSessionBlank, dshInjectedSessionId, dshInjectedWorkspaceRoot,
++} from '../embed.ts'
  import type { SessionFace } from '../contract/session.ts'
  import type { AgentContext, ISessions } from '../contract/sessions.ts'
  import { createScope, scopeOf as scopeTagOf } from '../agents/scope.ts'
-@@ -268,6 +269,14 @@ export class SessionRuntime implements ISessions {
+@@ -268,6 +271,14 @@ export class SessionRuntime implements ISessions {
    private watched: SessionId | undefined
    /** Removed-while-staged sessions whose teardown waits for the stage to move away. */
    private readonly deferredRemovals = new Set<SessionId>()
@@ -15429,12 +15494,12 @@ index c66da4e0d3..ef7e6ec568 100644
 +  private readonly embeddedCreates = new Map<SessionId, ReturnType<SessionManager['create']>>()
 +  private injectedSessionId = dshInjectedSessionId()
 +  private injectedWorkspaceRoot = dshInjectedWorkspaceRoot()
-+  private injectedSessionBlank: boolean | undefined
++  private injectedSessionBlank = dshInjectedSessionBlank()
 +  private embeddedTargetGeneration = 0
  
    /**
     * @param ctx - client root context (scope fibers mount under it).
-@@ -285,6 +294,11 @@ export class SessionRuntime implements ISessions {
+@@ -285,6 +296,11 @@ export class SessionRuntime implements ISessions {
        {},
        { persist: { name: 'dsh.sessions.current' } })
      const restored = this.selection.getSnapshot()
@@ -15446,7 +15511,7 @@ index c66da4e0d3..ef7e6ec568 100644
      const conversationEvents = rootCtx.get('conversationEvents')
      const conversationViews = rootCtx.get('conversationViews')
      const conversation = conversationRuntime ?? (
-@@ -295,8 +309,8 @@ export class SessionRuntime implements ISessions {
+@@ -295,10 +311,13 @@ export class SessionRuntime implements ISessions {
      this.manager = new SessionManager(
        api,
        remote,
@@ -15456,8 +15521,13 @@ index c66da4e0d3..ef7e6ec568 100644
 +      injectedSessionId === undefined ? restored.subagentAddress : undefined,
        conversation,
      )
++    if (injectedSessionId !== undefined && this.injectedSessionBlank !== undefined) {
++      this.manager.setEmbeddedBlank(injectedSessionId, this.injectedSessionBlank)
++    }
      this.list = createSnapshotStore<SessionListState>({
-@@ -373,6 +387,36 @@ export class SessionRuntime implements ISessions {
+       ids: [], byId: {}, current: undefined, phase: 'pending',
+       subagentsByParent: {}, jobsBySession: {}, currentAddress: undefined,
+@@ -373,6 +392,37 @@ export class SessionRuntime implements ISessions {
      this.manager.select(id)
    }
  
@@ -15471,6 +15541,7 @@ index c66da4e0d3..ef7e6ec568 100644
 +    this.injectedSessionId = sessionId
 +    this.injectedWorkspaceRoot = workspaceRoot
 +    this.injectedSessionBlank = blank
++    this.manager.setEmbeddedBlank(sessionId, blank)
 +    this.embeddedBootstrap = undefined
 +  }
 +
@@ -15494,7 +15565,7 @@ index c66da4e0d3..ef7e6ec568 100644
    /**
     * Open a healthy catalog child through its direct-parent address.
     * @param address - catalog-derived parent and child ids.
-@@ -427,8 +471,11 @@ export class SessionRuntime implements ISessions {
+@@ -427,8 +477,11 @@ export class SessionRuntime implements ISessions {
     * Refresh the real Session baseline, reusing an in-flight pull.
     * @returns completion of the current or newly started baseline pull.
     */
@@ -15508,7 +15579,7 @@ index c66da4e0d3..ef7e6ec568 100644
    }
  
    /**
-@@ -461,9 +508,93 @@ export class SessionRuntime implements ISessions {
+@@ -461,9 +514,93 @@ export class SessionRuntime implements ISessions {
      this.manager.handleHostEnvelope(envelope)
    }
  
@@ -15605,7 +15676,7 @@ index c66da4e0d3..ef7e6ec568 100644
    }
  
    /** Drop generation-scoped live interaction state the moment a connection generation dies. */
-@@ -617,8 +748,14 @@ export class SessionRuntime implements ISessions {
+@@ -617,8 +754,14 @@ export class SessionRuntime implements ISessions {
       * validates and the projection masks absent selections), so resolve
       * cannot miss; kept so a future current writer cannot crash the notify. */
      if (record !== undefined) {
@@ -16052,15 +16123,16 @@ TcmbQNwNhh)BhzMW<`;qh9w-D{
 
 diff --git a/packages/client/runtime/tests/embed.client.spec.ts b/packages/client/runtime/tests/embed.client.spec.ts
 new file mode 100644
-index 0000000000..2f39f342d4
+index 0000000000..53fbc705a0
 --- /dev/null
 +++ b/packages/client/runtime/tests/embed.client.spec.ts
-@@ -0,0 +1,129 @@
+@@ -0,0 +1,140 @@
 +import { afterEach, describe, expect, it, vi } from 'vitest'
 +import {
 +  DSH_EMBEDDED_REBIND_MESSAGE,
 +  dshEmbeddedChatTitle,
 +  dshEmbeddedChatTitleMessage,
++  dshInjectedSessionBlank,
 +  dshEmbeddedTargetMessage,
 +  setDshEmbeddedChatTitle,
 +  setDshEmbeddedTarget,
@@ -16127,6 +16199,16 @@ index 0000000000..2f39f342d4
 +      workspace: { sessionId: 'session-a', root: '/workspace/user-a', chatPath: '/' },
 +    }), parent, origin)
 +    expect(target?.blank).toBe(true)
++  })
++
++  it('reads the initial host draft state from the injected workspace', () => {
++    const host = globalThis as typeof globalThis & Record<string, unknown>
++    host.__WANGH_WORKSPACE__ = { chatPath: '/' }
++    expect(dshInjectedSessionBlank()).toBe(true)
++    host.__WANGH_WORKSPACE__ = { chatPath: '/c/chat-a' }
++    expect(dshInjectedSessionBlank()).toBe(false)
++    delete host.__WANGH_WORKSPACE__
++    expect(dshInjectedSessionBlank()).toBeUndefined()
 +  })
 +
 +  it('carries the OpenWebUI title across a resident chat rebind', () => {
@@ -16355,15 +16437,36 @@ index 19e80dfd5b..02db2f1f22 100644
      const { api, session } = makeSession()
      api.onHistory = () => Promise.resolve(err({ code: 'session-not-found', message: 'gone', details: { sessionId: SID } }))
 diff --git a/packages/client/runtime/tests/sessions-service.client.spec.ts b/packages/client/runtime/tests/sessions-service.client.spec.ts
-index b135b56ebe..ca65796ac4 100644
+index b135b56ebe..b7138ba86e 100644
 --- a/packages/client/runtime/tests/sessions-service.client.spec.ts
 +++ b/packages/client/runtime/tests/sessions-service.client.spec.ts
-@@ -233,6 +233,209 @@ describe('current selection (migrated from ui-layout, arbitrated into the list s
+@@ -233,6 +233,230 @@ describe('current selection (migrated from ui-layout, arbitrated into the list s
    })
  })
  
 +describe('embedded WangH bootstrap', () => {
 +  afterEach(() => { vi.unstubAllGlobals() })
++
++  it('skips cold-start history for a host-owned draft until materialization', async () => {
++    vi.stubGlobal('__DSH_SESSION_ID__', 'wangh-session')
++    vi.stubGlobal('__DSH_WORKSPACE_ROOT__', '/home/user/workspace')
++    vi.stubGlobal('__WANGH_WORKSPACE__', { chatPath: '/' })
++    const b = bench()
++
++    await feedList(b, [{ id: 'wangh-session', blank: false }])
++
++    expect(b.svc.list.getSnapshot().byId[sid('wangh-session')]?.blank).toBe(true)
++    expect(b.api.callsOf('session.history')).toEqual([])
++
++    b.svc.rebindEmbeddedTarget(sid('wangh-session'), '/home/user/workspace', false)
++    await b.svc.activateEmbeddedTarget()
++
++    expect(b.svc.list.getSnapshot().byId[sid('wangh-session')]?.blank).toBe(false)
++    expect(b.api.callsOf('session.history')).toEqual([{
++      sessionId: 'wangh-session',
++      maxMessages: 50,
++    }])
++  })
 +
 +  it('creates the injected session in the injected project cwd when the list is briefly empty', async () => {
 +    vi.stubGlobal('__DSH_SESSION_ID__', 'wangh-session')
@@ -16568,7 +16671,7 @@ index b135b56ebe..ca65796ac4 100644
  describe('cell (render-layer session kit)', () => {
    it('resolves an identity-stable {sessionId, session} cell through the current projection', async () => {
      const b = bench()
-@@ -332,6 +535,38 @@ describe('cell (render-layer session kit)', () => {
+@@ -332,6 +556,38 @@ describe('cell (render-layer session kit)', () => {
      expect(historyCalls().map(c => (c.payload as { sessionId: string }).sessionId)).toEqual(['s1', 's2'])
    })
  
@@ -16607,7 +16710,7 @@ index b135b56ebe..ca65796ac4 100644
    it('startup restore: a persisted selection validated by the first projection opens its window unprompted', async () => {
      const storage = new Map<string, string>([
        ['dsh.sessions.current', JSON.stringify({ sessionId: 's1' })],
-@@ -350,6 +585,31 @@ describe('cell (render-layer session kit)', () => {
+@@ -350,6 +606,31 @@ describe('cell (render-layer session kit)', () => {
        vi.unstubAllGlobals()
      }
    })

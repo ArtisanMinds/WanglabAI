@@ -3,6 +3,7 @@ import {
   DSH_EMBEDDED_REBIND_MESSAGE,
   dshEmbeddedChatTitle,
   dshEmbeddedChatTitleMessage,
+  dshInjectedSessionBlank,
   dshEmbeddedTargetMessage,
   setDshEmbeddedChatTitle,
   setDshEmbeddedTarget,
@@ -69,6 +70,16 @@ describe('embedded chat target', () => {
       workspace: { sessionId: 'session-a', root: '/workspace/user-a', chatPath: '/' },
     }), parent, origin)
     expect(target?.blank).toBe(true)
+  })
+
+  it('reads the initial host draft state from the injected workspace', () => {
+    const host = globalThis as typeof globalThis & Record<string, unknown>
+    host.__WANGH_WORKSPACE__ = { chatPath: '/' }
+    expect(dshInjectedSessionBlank()).toBe(true)
+    host.__WANGH_WORKSPACE__ = { chatPath: '/c/chat-a' }
+    expect(dshInjectedSessionBlank()).toBe(false)
+    delete host.__WANGH_WORKSPACE__
+    expect(dshInjectedSessionBlank()).toBeUndefined()
   })
 
   it('carries the OpenWebUI title across a resident chat rebind', () => {

@@ -206,6 +206,18 @@ export function dshInjectedWorkspaceRoot(): string | undefined {
 }
 
 /**
+ * Whether the host route is still an unmaterialized conversation draft.
+ * @returns the host-owned blank state, or `undefined` without a binding.
+ */
+export function dshInjectedSessionBlank(): boolean | undefined {
+  const workspace = globals().__WANGH_WORKSPACE__
+  if (typeof workspace !== 'object' || workspace === null) return undefined
+  const chatPath = (workspace as { chatPath?: unknown }).chatPath
+  if (typeof chatPath !== 'string' || chatPath.trim() === '') return undefined
+  return chatPath === '/'
+}
+
+/**
  * Whether the shell is running as a WangH-embedded DSH surface.
  * @returns `true` only when the embedding host explicitly enables the mode.
  */

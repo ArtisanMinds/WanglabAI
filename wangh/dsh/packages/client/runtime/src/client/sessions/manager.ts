@@ -73,6 +73,7 @@ type SessionListMutation =
   | { kind: 'remove'; sessionId: SessionId }
   | { kind: 'status'; sessionId: SessionId; running: boolean }
   | { kind: 'activity'; sessionId: SessionId; updatedAt: number }
+  | { kind: 'blank'; sessionId: SessionId; blank: boolean }
   /** Local first-send flip: the sender clears blank without waiting for a host frame. */
   | { kind: 'engaged'; sessionId: SessionId }
 
@@ -106,6 +107,8 @@ function questionInteractionStatus(
 export class SessionManager {
   private readonly sessions = new Map<SessionId, Session>()
   private readonly locallyCreatedBlank = new Set<SessionId>()
+  /** OpenWebUI draft routes remain blank until their first accepted prompt. */
+  private readonly embeddedBlank = new Set<SessionId>()
   /** Pre-instantiation buffer for answerable requests and the queued-turn snapshot, which history
    *  cannot reconstruct on open. Live requests remain until resolution; queue and replay duplicates
    *  compact by identity. Instantiation replays and clears it, while removal drops it. */
@@ -264,11 +267,20 @@ export class SessionManager {
   drop(sessionId: SessionId): void {
     this.sessions.delete(sessionId)
     this.locallyCreatedBlank.delete(sessionId)
+    this.embeddedBlank.delete(sessionId)
   }
 
   /** Whether this client created the session and therefore knows its history is empty. */
   canSkipInitialHistory(sessionId: SessionId): boolean {
-    return this.locallyCreatedBlank.has(sessionId)
+    return this.locallyCreatedBlank.has(sessionId) || this.embeddedBlank.has(sessionId)
+  }
+
+  /** Apply the embedding host's authoritative draft/materialized state. */
+  setEmbeddedBlank(sessionId: SessionId, blank: boolean): void {
+    if (blank) this.embeddedBlank.add(sessionId)
+    else this.embeddedBlank.delete(sessionId)
+    this.recordMutation({ kind: 'blank', sessionId, blank })
+    this.sessions.get(sessionId)?.handleBlank(blank)
   }
 
   /**
@@ -324,6 +336,7 @@ export class SessionManager {
       // session surfaces (lists filter on blank) before any host frame lands.
       onEngaged: (engaged) => {
         this.locallyCreatedBlank.delete(engaged.sessionId)
+        this.embeddedBlank.delete(engaged.sessionId)
         this.recordMutation({ kind: 'engaged', sessionId: engaged.sessionId })
       },
       projections: this.projectionStore(sessionId),
@@ -457,9 +470,12 @@ export class SessionManager {
       try {
         const { result } = await this.api.sessions.list({})
         if (result.ok) {
+          const incoming = result.value.items.map(summary => this.embeddedBlank.has(summary.sessionId)
+            ? { ...summary, blank: true }
+            : summary)
           const baseline = this.listPhase === 'pending'
-            ? result.value.items
-            : mergeOrderedBaseline(established, result.value.items, summary => summary.sessionId)
+            ? incoming
+            : mergeOrderedBaseline(established, incoming, summary => summary.sessionId)
           // Seed first observations from the pull-time baseline BEFORE replaying
           // in-flight mutations, then reconcile the reminders after EVERY
           // replayed mutation: an edge that happens entirely between mutations
@@ -838,6 +854,7 @@ export class SessionManager {
       }
       case 'host/session-removed': {
         this.locallyCreatedBlank.delete(frame.sessionId)
+        this.embeddedBlank.delete(frame.sessionId)
         const summary = this.summaries.find(candidate => candidate.sessionId === frame.sessionId)
         const durableSubagent = summary?.origin === 'subagent' || this.addresses.has(frame.sessionId)
         this.recordMutation(durableSubagent
@@ -885,7 +902,10 @@ export class SessionManager {
         return
       }
       case 'host/session-status': {
-        if (frame.running) this.locallyCreatedBlank.delete(frame.sessionId)
+        if (frame.running) {
+          this.locallyCreatedBlank.delete(frame.sessionId)
+          this.embeddedBlank.delete(frame.sessionId)
+        }
         this.recordMutation({ kind: 'status', sessionId: frame.sessionId, running: frame.running })
         this.sessions.get(frame.sessionId)?.handleRunning(frame.running)
         this.updateCatalogActivity(frame.sessionId, frame.running)
@@ -1141,6 +1161,11 @@ function applyMutation(summaries: readonly SessionSummary[], mutation: SessionLi
       return summaries.map(summary => summary.sessionId === mutation.sessionId
         && mutation.updatedAt > summary.updatedAt
         ? { ...summary, updatedAt: mutation.updatedAt }
+        : summary)
+    case 'blank':
+      return summaries.map(summary => summary.sessionId === mutation.sessionId
+        && summary.blank !== mutation.blank
+        ? { ...summary, blank: mutation.blank }
         : summary)
     case 'engaged':
       return summaries.map(summary => summary.sessionId === mutation.sessionId && summary.blank
