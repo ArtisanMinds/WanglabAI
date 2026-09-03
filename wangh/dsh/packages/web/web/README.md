@@ -28,7 +28,7 @@ Providers register **capabilities**, not tools. `dsh-tool-web` is the only owner
 
 ## Selection
 
-Selection never depends on registration, config, or HMR order. Search requests may carry the immutable provider/model/protocol route that produced the tool call. A route-aware provider that claims that exact route runs first; if none claims it, or it reports `WEB_SEARCH_ROUTE_UNSUPPORTED`, `searchProvider` is the neutral fallback. Fetch and unrouted search retain the explicit-id/single-usable-provider rules below.
+Selection never depends on registration, config, or HMR order. Search requests may carry the immutable provider/model/protocol route that produced the tool call. A route-aware provider that claims that exact route runs first; if none claims it, declines it, or returns a provider/format failure, `searchProvider` is the neutral fallback. Fetch and unrouted search retain the explicit-id/single-usable-provider rules below.
 
 | Situation | Execution |
 |---|---|

@@ -185,6 +185,19 @@ describe('durable step context', () => {
     expect(event.surfaceOp).toBe('append')
   })
 
+  it('does not duplicate a snapshot when two composed listeners prepare one step', async () => {
+    const ctx = new Context()
+    await ctx.plugin(AgentRegistry)
+    timeContext.apply(ctx, { refreshIntervalMs: 86_400_000 })
+    timeContext.apply(ctx, { refreshIntervalMs: 86_400_000 })
+    const session = Session.create(SessionId('duplicate-listeners'))
+    openMessageTurn(session, 1)
+
+    await fire(ctx, sessionAgent(session), 1, 1)
+
+    expect(contextTexts(session)).toHaveLength(1)
+  })
+
   it('reports an unavailable first-step baseline when no model-visible message precedes it', async () => {
     const { ctx } = await mount()
     const session = Session.create(SessionId('unavailable'))

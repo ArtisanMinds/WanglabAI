@@ -1,5 +1,26 @@
 # 更新日志
 
+## [0.6.0-rc.25] - 2026.09.04
+
+RC.25 收敛两条会让对话中断的原生链路。`time-context` 在多个 preset/listener
+同时准备同一 DSH step 时共享注入门控，并兼容短名与完整包名；同一 turn/step 只会
+进入一次时间快照，旧日志中的时间节点也不再渲染成可见的 Runtime environment 行。
+时间信息仍保留在 DSH 会话中供模型使用。
+
+搜索路由在模型专属 provider 无法声明路由、不可用或返回 provider/格式错误时，改用
+已配置的中立 provider；取消和明确的协议冲突仍原样返回。这样 DeepSeek、GPT、Claude、
+Gemini 与 Grok 使用各自原生请求格式时，不会因某个专属搜索适配器的空响应让整轮对话
+变成空白，也不会改写 New API 的响应、usage、价格或模型身份。
+
+### Verification
+
+- OpenWebUI focused tests `8 files / 42 tests` 通过，生产前端构建通过。
+- DSH 定向回归 `7 files / 250 tests`、time-context `20/20`、Web 路由 `24/24` 通过。
+- DSH host/client/web 构建、Cordis catalog/tool catalog 一致性、Python `compileall` 与
+  `git diff --check` 通过。
+- 只更新 RC13 开发栈的 WebUI、四个 DSH Worker 和惰性 Executor；复用现有数据库、
+  Redis、Workspace 与状态卷，不接触生产容器、生产数据或 New API 管理面。
+
 ## [0.6.0-rc.24] - 2026.09.04
 
 RC.24 修复一次会直接阻断 Workspace、Files 与 Terminal 的前端字段错配：Host

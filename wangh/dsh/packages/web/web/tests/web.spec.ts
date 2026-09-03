@@ -203,6 +203,22 @@ describe('WebRuntime execution resolution', () => {
     })).resolves.toMatchObject({ content: 'exa:news' })
   })
 
+  it('uses the neutral fallback when a routed provider returns a malformed response', async () => {
+    const { web } = await mountWeb({ searchProvider: 'exa' })
+    web.registerSearchProvider({
+      id: 'hosted',
+      available: () => true,
+      supportsRoute: route => route.provider.startsWith('wanglab-run-'),
+      search: () => Promise.reject(new WebError('hosted response has no sources', 'WEB_PROVIDER_ERROR')),
+    })
+    web.registerSearchProvider(makeSearchProvider('exa', available, request => Promise.resolve(searchResult(`exa:${request.query}`))))
+
+    await expect(web.search({
+      query: 'news',
+      route: { provider: 'wanglab-run-1', model: 'chat-model', protocol: 'openai-completions' },
+    })).resolves.toMatchObject({ content: 'exa:news' })
+  })
+
   it('does not send a non-DeepSeek route to a DeepSeek-only provider', async () => {
     const { web } = await mountWeb({ searchProvider: 'exa' })
     const deepseekSearch = vi.fn(() => Promise.resolve(searchResult('deepseek')))

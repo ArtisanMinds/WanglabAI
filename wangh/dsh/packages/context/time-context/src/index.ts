@@ -37,6 +37,17 @@ export const Config: z<Config> = z.object({
   refreshIntervalMs: z.number(),
 })
 
+interface InjectionState {
+  readonly turn: number
+  readonly step: number
+  readonly time: number
+}
+
+// A preset can be reached through more than one composed listener while a
+// request is still being assembled. Keep the gate shared across instances;
+// session events are appended only after the waterfall returns.
+const recentInjections = new WeakMap<Agent, InjectionState>()
+
 /** Format a non-negative elapsed millisecond count as compact whole-second units. */
 function formatDuration(elapsedMs: number): string {
   let seconds = Math.floor(Math.max(0, elapsedMs) / 1000)
@@ -76,7 +87,8 @@ function precedingStepContextTime(agent: Agent, turn: number): number | undefine
     if (event.type === 'turn/start' && event.data.turn === turn) return undefined
     if (event.type === 'user/message'
       && event.data.source.kind === 'plugin'
-      && event.data.source.plugin === name) {
+      && (event.data.source.plugin === name
+        || event.data.source.plugin === '@deepseek-ai/dsh-time-context')) {
       return event.time
     }
   }
@@ -88,11 +100,18 @@ function latestInjectionTime(agent: Agent): number | undefined {
   for (const event of [...agent.session.events].reverse()) {
     if (event.type === 'user/message'
       && event.data.source.kind === 'plugin'
-      && event.data.source.plugin === name) {
+      && (event.data.source.plugin === name
+        || event.data.source.plugin === '@deepseek-ai/dsh-time-context')) {
       return event.time
     }
   }
   return undefined
+}
+
+function hasPendingInjection(messages: readonly UserMessage[]): boolean {
+  return messages.some(message => message.source.kind === 'plugin'
+    && (message.source.plugin === name
+      || message.source.plugin === '@deepseek-ai/dsh-time-context'))
 }
 
 /** Collect already-entered and proposed user messages belonging to one open turn. */
@@ -174,11 +193,15 @@ export function apply(ctx: Context, config: Config): void {
     const decision = await next()
     if (decision.kind === 'reject' || signal.aborted) return decision
     const now = Date.now()
+    const recent = recentInjections.get(agent)
+    if (hasPendingInjection(decision.messages)
+      || (recent?.turn === turn && recent.step === step)) return decision
     if (refreshIntervalMs !== undefined && refreshIntervalMs > 0) {
       const lastInjection = latestInjectionTime(agent)
-      if (lastInjection !== undefined
-        && now >= lastInjection
-        && now - lastInjection < refreshIntervalMs) return decision
+      const previous = recent === undefined || lastInjection === undefined
+        ? recent?.time ?? lastInjection
+        : Math.max(recent.time, lastInjection)
+      if (previous !== undefined && now >= previous && now - previous < refreshIntervalMs) return decision
     }
     const previous = step === 1
       ? precedingMessageTime(agent)
@@ -195,6 +218,7 @@ export function apply(ctx: Context, config: Config): void {
       selectedTimeZone,
       browser,
     )
+    recentInjections.set(agent, { turn, step, time: now })
     return {
       kind: 'enter',
       messages: [

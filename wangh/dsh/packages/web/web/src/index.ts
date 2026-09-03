@@ -65,9 +65,9 @@ export interface WebRuntimeConfig {
  * The web access service. Registered as `ctx.web` (one instance per context).
  *
  * Search first resolves a route-aware provider against the immutable route on
- * the request. If none claims it, or the claimant explicitly reports
- * `WEB_SEARCH_ROUTE_UNSUPPORTED`, the ordinary configured provider is the
- * neutral fallback. Selection is never registration-order-dependent.
+ * the request. If none claims it, or the claimant cannot produce a usable
+ * native result, the ordinary configured provider is the neutral fallback.
+ * Selection is never registration-order-dependent.
  *
  * Ordinary selection semantics:
  * - A configured id that is registered and `available()` → that provider.
@@ -145,19 +145,26 @@ export class WebRuntime extends Service {
    * @returns the provider's results, capped to `request.maxResults`.
    */
   async search(request: WebSearchRequest, signal?: AbortSignal): Promise<WebSearchResult> {
-    const routed = request.route === undefined
-      ? undefined
-      : resolveRoutedProvider(request.route, this.searchProviders)
     let result: WebSearchResult
-    if (routed !== undefined) {
-      try {
-        result = await routed.search(request, signal)
-      } catch (error: unknown) {
-        if (!(error instanceof WebError) || error.code !== 'WEB_SEARCH_ROUTE_UNSUPPORTED') throw error
-        result = await this.searchFallback(request, signal, routed.id)
-      }
-    } else {
+    if (request.route === undefined) {
       result = await this.searchFallback(request, signal)
+    } else {
+      let routed: WebSearchProvider | undefined
+      try {
+        routed = resolveRoutedProvider(request.route, this.searchProviders)
+      } catch (error: unknown) {
+        if (!canFallbackRoutedSearch(error)) throw error
+      }
+      if (routed === undefined) {
+        result = await this.searchFallback(request, signal)
+      } else {
+        try {
+          result = await routed.search(request, signal)
+        } catch (error: unknown) {
+          if (!canFallbackRoutedSearch(error)) throw error
+          result = await this.searchFallback(request, signal, routed.id)
+        }
+      }
     }
     return capSources(result, request.maxResults)
   }
@@ -199,6 +206,15 @@ export class WebRuntime extends Service {
     })
     return provider.fetch(request, signal)
   }
+}
+
+/** Route-specific providers may decline or fail while a neutral provider remains usable. */
+function canFallbackRoutedSearch(error: unknown): boolean {
+  return error instanceof WebError
+    && (error.code === 'WEB_SEARCH_ROUTE_UNSUPPORTED'
+      || error.code === 'WEB_ROUTED_PROVIDER_UNAVAILABLE'
+      || error.code === 'WEB_PROVIDER_ERROR'
+      || error.code === 'WEB_PROVIDER_CREDENTIAL_MISSING')
 }
 
 interface ResolvableProvider {

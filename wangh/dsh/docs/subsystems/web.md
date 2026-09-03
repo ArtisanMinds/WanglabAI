@@ -152,7 +152,7 @@ Generated from source by `scripts/gen-cordis-catalog.ts` (verified fresh by `pnp
 
 The web access service. Registered as `ctx.web` (one instance per context).
 
-Search first resolves a route-aware provider against the immutable route on the request. If none claims it, or the claimant explicitly reports `WEB_SEARCH_ROUTE_UNSUPPORTED`, the ordinary configured provider is the neutral fallback. Selection is never registration-order-dependent.
+Search first resolves a route-aware provider against the immutable route on the request. If none claims it, or the claimant cannot produce a usable native result, the ordinary configured provider is the neutral fallback. Selection is never registration-order-dependent.
 
 Ordinary selection semantics:
 

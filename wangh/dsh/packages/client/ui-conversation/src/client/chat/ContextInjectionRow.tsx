@@ -18,6 +18,13 @@ export interface ContextInjectionRowProps {
   t: ChatViewSlotProps['t']
 }
 
+function isTimeContext(source: unknown): boolean {
+  if (typeof source !== 'object' || source === null) return false
+  const value = source as { readonly kind?: unknown; readonly plugin?: unknown }
+  return value.kind === 'plugin'
+    && (value.plugin === 'time-context' || value.plugin === '@deepseek-ai/dsh-time-context')
+}
+
 /** Hide package coordinates for WangH-owned runtime context while preserving foreign producers. */
 function sourceLabel(label: string | null, t: ChatViewSlotProps['t']): string | null {
   if (label === '@wanglab-ai/wangh-system-prompt' || label === '@deepseek-ai/dsh-system-prompt') {
@@ -38,6 +45,7 @@ function sourceLabel(label: string | null, t: ChatViewSlotProps['t']): string | 
  * @returns A collapsed context row with a bounded, form-specific body.
  */
 export function ContextInjectionRow({ content, source, provenance, form, t }: ContextInjectionRowProps) {
+  if (isTimeContext(source)) return null
   const [open, setOpen] = useState(false)
   const label = sourceLabel(provenance.label, t)
   // Resolved rather than declared: a form whose fields are unreadable renders
