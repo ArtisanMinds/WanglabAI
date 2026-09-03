@@ -34,7 +34,8 @@ type MessageNode = UserMessageNode | SteeringMessageNode | ContextMessageNode
 function isTimeContextSource(value: unknown): boolean {
   if (typeof value !== 'object' || value === null) return false
   const source = value as { readonly kind?: unknown; readonly plugin?: unknown }
-  return source.kind === 'plugin' && source.plugin === 'time-context'
+  return source.kind === 'plugin'
+    && (source.plugin === 'time-context' || source.plugin === '@deepseek-ai/dsh-time-context')
 }
 
 function applySplice(

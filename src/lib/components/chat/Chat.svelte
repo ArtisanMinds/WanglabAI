@@ -406,10 +406,6 @@
 	const bindFolderToDshWorkspace = async (folder: any = $selectedFolder) => {
 		const projectId = wanghProjectIdFromFolder(folder);
 		let targetChatId = residentDshChatId || $chatId || dshDraftId;
-		if (!targetChatId && !chatDestroyed) {
-			await initNewChat();
-			targetChatId = residentDshChatId || $chatId || dshDraftId;
-		}
 		if (!targetChatId) return;
 		const folderId = wanghFolderIdFromFolder(folder);
 		const key = `${targetChatId}:${projectId ?? ''}:${folderId ?? ''}`;
@@ -419,8 +415,10 @@
 		const controller = new AbortController();
 		workspaceBindController = controller;
 		try {
+			const query = new URLSearchParams();
+			if (selectedModels[0]) query.set('model', selectedModels[0]);
 			const response = await fetch(
-				`${WEBUI_API_BASE_URL}/wanglab/dsh/chats/${encodeURIComponent(targetChatId)}/_wangh/workspace`,
+				`${WEBUI_API_BASE_URL}/wanglab/dsh/chats/${encodeURIComponent(targetChatId)}/_wangh/workspace${query.size ? `?${query}` : ''}`,
 				{
 					method: 'PUT',
 					credentials: 'same-origin',
@@ -470,8 +468,11 @@
 			resolveBlankChatSurface(selectedModels, $models) === 'dsh';
 		if (dshSurface) {
 			folderLanding = false;
+			const previousDraftId = dshDraftId;
 			await initNewChat();
-			await bindFolderToDshWorkspace(folder);
+			// A newly allocated draft carries the selected folder in the first
+			// workspace request. An existing blank draft needs an explicit rebind.
+			if (previousDraftId === dshDraftId) await bindFolderToDshWorkspace(folder);
 			return;
 		}
 		resetForFolderLanding();
@@ -1513,7 +1514,6 @@
 		!loading &&
 		!$chatId &&
 		!folderLanding &&
-		!$selectedFolder &&
 		resolveBlankChatSurface(selectedModels, $models) === 'dsh' &&
 		!dshDraftId
 	) {

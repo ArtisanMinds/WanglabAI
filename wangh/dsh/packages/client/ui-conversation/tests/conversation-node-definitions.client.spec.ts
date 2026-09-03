@@ -550,6 +550,22 @@ describe('built-in conversation node Definitions', () => {
     expect(current.order).toEqual([])
   })
 
+  it('hides the package-qualified time context source', () => {
+    const value = assembler([
+      at(1, 'user/message', {
+        ...textMessage('qualified-time-context', 'Time sampled while preparing turn 1, step 1'),
+        source: {
+          kind: 'plugin',
+          plugin: '@deepseek-ai/dsh-time-context',
+          form: 'snapshot',
+          sections: [{ name: 'time-context', text: 'Time sampled while preparing turn 1, step 1' }],
+        },
+      }, { surfaceOp: 'append' }),
+    ])
+
+    expect(snapshot(value).order).toEqual([])
+  })
+
   it('associates each direct message with its immediately following session recall', () => {
     const value = assembler([
       at(1, 'user/message', textMessage('citing-research', '@Research notes what changed?'), { surfaceOp: 'append' }),

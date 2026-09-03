@@ -79,10 +79,10 @@
 		if (!folder) return;
 
 		selectedFolder.set(folder);
-		if ($page.url.pathname !== '/') await goto('/');
 		window.dispatchEvent(
 			new CustomEvent('wangh:folder-selected', { detail: { folderId: folder.id, folder } })
 		);
+		if ($page.url.pathname !== '/') await goto('/');
 
 		if ($mobile) showSidebar.set(!$showSidebar);
 	};

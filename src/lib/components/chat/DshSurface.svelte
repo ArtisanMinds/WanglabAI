@@ -264,22 +264,32 @@
 	const handleHostWorkspaceBound = (event: Event) => {
 		const binding = parseDshWorkspaceBinding((event as CustomEvent<unknown>).detail);
 		if (binding === null || binding.chatId !== chatId) return;
-		if (
-			binding.projectId !== (projectId ?? null) ||
-			(binding.folderId ?? null) !== (folderId ?? null)
-		)
-			return;
-		if (rebindTargetKey !== '') {
+		const sameFrameBinding =
+			binding.sessionId === frameSessionId &&
+			binding.root === frameWorkspaceRoot &&
+			(binding.folderId ?? null) === frameFolderId;
+		if (sameFrameBinding) return;
+		// A host binding can arrive while the resident document is still loading
+		// or while an older rebind is waiting for its ACK. Keep the newest binding
+		// and apply it after the current lifecycle point instead of losing it.
+		if (phase !== 'ready' || rebindTargetKey !== '') {
 			pendingWorkspaceBinding = binding;
 			return;
 		}
+		void rebind(binding);
+	};
+
+	const applyPendingWorkspaceBinding = () => {
+		const pending = pendingWorkspaceBinding;
+		pendingWorkspaceBinding = null;
+		if (pending === null || pending.chatId !== chatId) return;
 		if (
-			binding.sessionId === frameSessionId &&
-			binding.root === frameWorkspaceRoot &&
-			(binding.folderId ?? null) === frameFolderId
+			pending.sessionId === frameSessionId &&
+			pending.root === frameWorkspaceRoot &&
+			(pending.folderId ?? null) === frameFolderId
 		)
 			return;
-		void rebind(binding);
+		void rebind(pending);
 	};
 
 	const handlePptxPreviewRequest = async (event: MessageEvent): Promise<boolean> => {
@@ -506,6 +516,7 @@
 		boundChatId = frameLocation?.chatId ?? chatId;
 		boundTargetKey = frameStartTargetKey || targetKey;
 		markReady();
+		applyPendingWorkspaceBinding();
 		if (boundTargetKey !== targetKey) void rebind();
 	};
 
