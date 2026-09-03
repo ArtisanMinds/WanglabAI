@@ -10,6 +10,15 @@ type UnknownError = {
 	message?: string;
 };
 
+const MODEL_CATALOG_CACHE_TTL_MS = 2000;
+const modelCatalogRequests = new Map<string, Promise<any[]>>();
+const modelCatalogCache = new Map<string, { expiresAt: number; data: any[] }>();
+
+/** Clear the short-lived browser model snapshot after an administrator update. */
+export const invalidateModelsCache = () => {
+	modelCatalogCache.clear();
+};
+
 const requireChatTaskPathId = (id: string) => {
 	const pathId = String(id ?? '');
 	if (!pathId) {
@@ -32,18 +41,27 @@ export const handleError = (e: UnknownError | string) => {
 	throw e;
 };
 
-export const getModels = async (
+export const getModels = (
 	token: string = '',
 	base: boolean = false,
 	refresh: boolean = false
-) => {
+): Promise<any[]> => {
+	const cacheKey = `${base ? 'base' : 'models'}\u0000${token}`;
+	if (!refresh) {
+		const cached = modelCatalogCache.get(cacheKey);
+		if (cached && cached.expiresAt > Date.now()) return Promise.resolve(cached.data);
+		const pending = modelCatalogRequests.get(cacheKey);
+		if (pending) return pending;
+	} else {
+		modelCatalogCache.delete(cacheKey);
+	}
+
 	const searchParams = new URLSearchParams();
 	if (refresh) {
 		searchParams.append('refresh', 'true');
 	}
 
-	let error = null;
-	const res = await fetch(
+	const request = fetch(
 		`${WEBUI_BASE_URL}/api/models${base ? '/base' : ''}?${searchParams.toString()}`,
 		{
 			method: 'GET',
@@ -54,21 +72,26 @@ export const getModels = async (
 			}
 		}
 	)
-		.then(async (res) => {
-			if (!res.ok) throw await res.json();
-			return res.json();
+		.then(async (response) => {
+			if (!response.ok) throw await response.json();
+			const payload = await response.json();
+			const data = payload?.data ?? [];
+			modelCatalogCache.set(cacheKey, {
+				expiresAt: Date.now() + MODEL_CATALOG_CACHE_TTL_MS,
+				data
+			});
+			return data;
 		})
-		.catch((err) => {
-			error = err;
-			console.error(err);
-			return null;
+		.catch((error) => {
+			console.error(error);
+			throw error;
+		})
+		.finally(() => {
+			if (modelCatalogRequests.get(cacheKey) === request) modelCatalogRequests.delete(cacheKey);
 		});
 
-	if (error) {
-		throw error;
-	}
-
-	return res?.data ?? [];
+	modelCatalogRequests.set(cacheKey, request);
+	return request;
 };
 
 export const stopTask = async (token: string, id: string) => {

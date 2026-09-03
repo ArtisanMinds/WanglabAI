@@ -17,7 +17,7 @@
 
 	import type { Writable } from 'svelte/store';
 	import type { i18n as i18nType } from 'i18next';
-	import { WEBUI_BASE_URL } from '$lib/constants';
+	import { WEBUI_API_BASE_URL, WEBUI_BASE_URL } from '$lib/constants';
 
 	import {
 		chatId,
@@ -67,6 +67,7 @@
 	import Navbar from '$lib/components/chat/Navbar.svelte';
 	import DshSurface from './DshSurface.svelte';
 	import { parseDshWorkspaceBinding } from '$lib/utils/dshSurface';
+	import { readChatErrorMessage } from '$lib/utils/chatError';
 	import EventConfirmDialog from '../common/ConfirmDialog.svelte';
 	import Spinner from '../common/Spinner.svelte';
 	import { getBanners } from '$lib/apis/configs';
@@ -1982,25 +1983,7 @@
 			if (error?.name === 'AbortError') {
 				return null;
 			}
-
-			let errorMessage = error;
-			if (error?.error?.message) {
-				errorMessage = error.error.message;
-			} else if (error?.message) {
-				errorMessage = error.message;
-			}
-
-			if (typeof errorMessage === 'object') {
-				errorMessage = $i18n.t(`Uh-oh! There was an issue with the response.`);
-			}
-
-			toast.error(`${errorMessage}`);
-			responseMessage.error = {
-				content: error
-			};
-
-			responseMessage.done = true;
-
+			await handleOpenAIError(error, responseMessage);
 			history.messages[responseMessageId] = responseMessage;
 			history.currentId = responseMessageId;
 
@@ -2034,36 +2017,13 @@
 		return Boolean(res && !res.error && res.task_id);
 	};
 
-	const handleOpenAIError = async (error, responseMessage) => {
-		let errorMessage = '';
-		let innerError;
-
-		if (error) {
-			innerError = error;
-		}
-
-		console.error(innerError);
-		if ('detail' in innerError) {
-			// FastAPI error
-			toast.error(innerError.detail);
-			errorMessage = innerError.detail;
-		} else if ('error' in innerError) {
-			// OpenAI error
-			if ('message' in innerError.error) {
-				toast.error(innerError.error.message);
-				errorMessage = innerError.error.message;
-			} else {
-				toast.error(innerError.error);
-				errorMessage = innerError.error;
-			}
-		} else if ('message' in innerError) {
-			// OpenAI error
-			toast.error(innerError.message);
-			errorMessage = innerError.message;
-		}
-
+	const handleOpenAIError = async (error: unknown, responseMessage) => {
+		const summary = $i18n.t(`Uh-oh! There was an issue with the response.`);
+		const errorMessage = readChatErrorMessage(error, summary);
+		console.error(error);
+		toast.error(errorMessage);
 		responseMessage.error = {
-			content: $i18n.t(`Uh-oh! There was an issue with the response.`) + '\n' + errorMessage
+			content: `${summary}\n${errorMessage}`
 		};
 		responseMessage.done = true;
 

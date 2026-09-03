@@ -1,5 +1,20 @@
 # 更新日志
 
+## [0.6.0-rc.24] - 2026.09.04
+
+RC.24 修复一次会直接阻断 Workspace、Files 与 Terminal 的前端字段错配：Host
+返回的 `workspaceRoot` 现在由 DSH surface 正确写入 resident 会话，文件夹切换后不再
+丢失 cwd 或进入无响应状态。OpenWebUI 请求错误统一归一化为可渲染字符串，Provider 返回
+字符串、Error、FastAPI/OpenAI 错误 envelope 时都不会再触发二次异常或整页空白；模型目录
+请求增加短 TTL single-flight，快速打开新对话时合并重复请求。
+
+### Verification
+
+- Frontend focused tests `34/34` 通过。
+- `npm run build` 通过；Python `compileall` 与 `git diff --check` 通过。
+- 只更新 RC13 开发栈的 WebUI、四个 DSH Worker 和惰性 Executor；复用原有数据库、
+  Redis、Workspace 与状态卷，未触碰生产容器、生产数据或 New API 管理面。
+
 ## [0.6.0-rc.23] - 2026.09.04
 
 RC.23 修复两个会直接阻断对话的生命周期与展示问题。正常 DSH 轮次结束后保留 1 秒

@@ -450,7 +450,7 @@
 			);
 			if (binding !== null) {
 				frameSessionId = binding.sessionId;
-				frameWorkspaceRoot = binding.root;
+				frameWorkspaceRoot = binding.workspaceRoot;
 				frameFolderId = binding.folderId ?? null;
 				onWorkspaceBound(binding);
 			}
