@@ -83,6 +83,10 @@ _SUBAGENT_LIST_TIMEOUT_SECONDS = 1.0
 _SUBAGENT_HISTORY_TIMEOUT_SECONDS = 1.0
 _SUBAGENT_ENRICHMENT_BUDGET_SECONDS = 1.25
 _SUBAGENT_HISTORY_CONCURRENCY = 4
+# DSH accepts a follow-up immediately after a normal turn closes. Keep the
+# run-scoped provider alive briefly so the next prompt can stay on that native
+# session instead of racing credential cleanup.
+_LATE_PROMPT_GRACE_SECONDS = 1.0
 _DSH_COMPACTION_THRESHOLD_RATIO = 0.8
 try:
     _HARNESS_EPOCH_CACHE_TTL_SECONDS = max(
@@ -1957,6 +1961,7 @@ class HarnessRunExecutor:
         self.queue_items: list[dict] = []
         self._queued_prompt_rpc_ids: set[str] = set()
         self._followup_turn_pending = False
+        self._late_prompt_grace_deadline: Optional[float] = None
         self.dsh_jobs: dict[str, dict] = {}
         self.dsh_job_ids: dict[str, str] = {}
         self._jobs_snapshot_seen = False
@@ -3188,7 +3193,10 @@ class HarnessRunExecutor:
         if event_type == "turn/start":
             self.latest_turn = _positive_int(data.get("turn"))
             if (
-                self._followup_turn_pending
+                (
+                    self._followup_turn_pending
+                    or getattr(self, "_late_prompt_grace_deadline", None) is not None
+                )
                 and not self._replaying_history
                 and self.target_turn is not None
                 and self.latest_turn > self.target_turn
@@ -3198,7 +3206,12 @@ class HarnessRunExecutor:
                 self.turn_reason = {}
                 self.turn_finished = False
                 self._followup_turn_pending = False
+                self._late_prompt_grace_deadline = None
         elif owned_prompt:
+            if getattr(self, "_late_prompt_grace_deadline", None) is not None:
+                self._followup_turn_pending = True
+                self.turn_finished = False
+                self._late_prompt_grace_deadline = None
             self.target_turn = self.latest_turn
             self.prompt_admitted = True
             if event_rpc_id:
@@ -3492,11 +3505,19 @@ class HarnessRunExecutor:
             )
         elif event_type == "turn/end":
             self.turn_reason = _as_dict(data.get("reason"))
+            normal_end = self.turn_reason.get("kind") in {"completed", "max-tokens"}
             self._followup_turn_pending = (
-                self.turn_reason.get("kind") in {"completed", "max-tokens"}
+                normal_end
                 and any(item.get("placement") == "queued" for item in self.queue_items)
             )
             self.turn_finished = not self._followup_turn_pending
+            self._late_prompt_grace_deadline = (
+                time.monotonic() + _LATE_PROMPT_GRACE_SECONDS
+                if normal_end
+                and not self._followup_turn_pending
+                and not self._replaying_history
+                else None
+            )
             self.target_turn_end_seq = seq
             await self._append_event(
                 "turn.completed",
@@ -3784,6 +3805,13 @@ class HarnessRunExecutor:
                     for rpc_id in [_source_rpc_id(item.get("message"))]
                     if rpc_id
                 )
+                if (
+                    getattr(self, "_late_prompt_grace_deadline", None) is not None
+                    and any(item.get("placement") == "queued" for item in self.queue_items)
+                ):
+                    self._followup_turn_pending = True
+                    self.turn_finished = False
+                    self._late_prompt_grace_deadline = None
             elif frame_type == "session/jobs":
                 await self._sync_jobs(
                     [
@@ -3933,8 +3961,24 @@ class HarnessRunExecutor:
 
     async def _consume(self) -> None:
         reconnect_attempt = 0
-        while not self.turn_finished:
-            stream, frame, error = await self._stream_queue.get()
+        while True:
+            if self.turn_finished:
+                deadline = getattr(self, "_late_prompt_grace_deadline", None)
+                if deadline is None:
+                    return
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    self._late_prompt_grace_deadline = None
+                    return
+                try:
+                    stream, frame, error = await asyncio.wait_for(
+                        self._stream_queue.get(), timeout=remaining
+                    )
+                except asyncio.TimeoutError:
+                    self._late_prompt_grace_deadline = None
+                    return
+            else:
+                stream, frame, error = await self._stream_queue.get()
             if error is None:
                 reconnect_attempt = 0
                 await self._frame(stream, frame)
@@ -3942,7 +3986,10 @@ class HarnessRunExecutor:
 
             await self._stop_streams()
             await self._repair_history()
-            if self.turn_finished:
+            if (
+                self.turn_finished
+                and getattr(self, "_late_prompt_grace_deadline", None) is None
+            ):
                 return
             reconnect_attempt += 1
             await asyncio.sleep(min(5.0, 0.25 * 2 ** min(reconnect_attempt, 4)))

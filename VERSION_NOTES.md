@@ -1,5 +1,21 @@
 # 更新日志
 
+## [0.6.0-rc.23] - 2026.09.04
+
+RC.23 修复两个会直接阻断对话的生命周期与展示问题。正常 DSH 轮次结束后保留 1 秒
+原生队列窗口，迟到的下一轮 prompt 继续使用同一 Provider，避免 cleanup 竞态造成
+`NO_ADAPTER` 和页面空白；错误与取消仍立即收敛。轨迹布局在最终折叠层过滤内部
+`time-context` 快照，时间信息继续保留在 DSH 日志和模型上下文中，但不再重复显示为
+“Runtime environment”步骤。
+
+### Verification
+
+- WangH harness focused tests `30/30` 通过。
+- DSH Trajectory/UI focused tests `29/29` 通过。
+- Python 编译与 `git diff --check` 通过。
+- 只更新 RC13 开发栈的 WebUI、四个 DSH Worker 和惰性 Executor；复用原有数据库、
+  Redis、Workspace 与状态卷，未访问生产容器、生产数据或 New API 管理面。
+
 ## [0.6.0-rc.22] - 2026.09.04
 
 RC.22 修复常驻 DSH 会话快速提交下一轮消息时的 Provider 生命周期错误。当前轮仍在

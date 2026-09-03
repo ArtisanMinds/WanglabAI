@@ -655,6 +655,93 @@ async def test_queued_native_turn_keeps_provider_live_until_queue_drains():
 
 
 @pytest.mark.asyncio
+async def test_completed_native_turn_accepts_a_late_followup_before_cleanup(monkeypatch):
+    appended = []
+    executor = object.__new__(harness_runtime.HarnessRunExecutor)
+    executor.run = SimpleNamespace(harness_session_id="dsh-a")
+    executor.prompt = SimpleNamespace(files=())
+    executor.prompt_rpc_id = "prompt-a"
+    executor.prompt_admitted = True
+    executor.target_turn = 1
+    executor.target_turn_end_seq = None
+    executor.latest_turn = 1
+    executor.turn_finished = False
+    executor.turn_reason = {}
+    executor.queue_items = []
+    executor._queued_prompt_rpc_ids = {"prompt-b"}
+    executor._followup_turn_pending = False
+    executor._late_prompt_grace_deadline = None
+    executor._replaying_history = False
+    executor.seen_dsh_seqs = set()
+    executor.last_dsh_seq = -1
+    executor.dsh_event_provenance = {}
+    executor._stream_queue = asyncio.Queue()
+
+    async def append_event(event_type, data, **kwargs):
+        appended.append((event_type, data, kwargs))
+
+    async def frame(_stream, value):
+        await executor._session_event(value["event"])
+
+    executor._append_event = append_event
+    executor._frame = frame
+    monkeypatch.setattr(harness_runtime, "_LATE_PROMPT_GRACE_SECONDS", 0.2)
+
+    await executor._session_event(
+        {
+            "seq": 1,
+            "type": "turn/end",
+            "data": {"turn": 1, "reason": {"kind": "completed"}},
+        }
+    )
+    assert executor.turn_finished is True
+    assert executor._late_prompt_grace_deadline is not None
+
+    consumer = asyncio.create_task(executor._consume())
+    await executor._stream_queue.put(
+        (
+            "mux",
+            {"event": {"seq": 2, "type": "turn/start", "data": {"turn": 2}}},
+            None,
+        )
+    )
+    await executor._stream_queue.put(
+        (
+            "mux",
+            {
+                "event": {
+                    "seq": 3,
+                    "type": "user/message",
+                    "data": {"turn": 2, "source": {"kind": "user", "rpcId": "prompt-b"}},
+                }
+            },
+            None,
+        )
+    )
+    await executor._stream_queue.put(
+        (
+            "mux",
+            {
+                "event": {
+                    "seq": 4,
+                    "type": "turn/end",
+                    "data": {"turn": 2, "reason": {"kind": "completed"}},
+                }
+            },
+            None,
+        )
+    )
+    await asyncio.wait_for(consumer, timeout=1)
+
+    assert executor.target_turn == 2
+    assert executor.turn_finished is True
+    assert any(
+        event_type == "prompt.accepted" and data["rpc_id"] == "prompt-b"
+        for event_type, data, _kwargs in appended
+    )
+
+
+@pytest.mark.asyncio
 async def test_failed_native_turn_does_not_wait_on_its_queue():
     executor = object.__new__(harness_runtime.HarnessRunExecutor)
     executor.prompt_rpc_id = "prompt-a"

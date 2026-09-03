@@ -76,6 +76,15 @@ type InputNode = Extract<
   { kind: 'user' | 'steering' | 'context' }
 >
 
+function isTimeContextNode(node: ConversationSnapshot['nodes'][number]): boolean {
+  if (node.kind !== 'context' || typeof node.source !== 'object' || node.source === null) {
+    return false
+  }
+  const source = node.source as { readonly plugin?: unknown }
+  return source.plugin === 'time-context'
+    || source.plugin === '@deepseek-ai/dsh-time-context'
+}
+
 type OrderedLayoutEntry =
   | {
     kind: 'node'
@@ -139,11 +148,15 @@ export function deriveTrajectoryLayout(input: TrajectoryLayoutInput): readonly T
   const {
     nodes, eventLocations, partial, runningCalls, requests = [], callSchemas,
   } = input
-  const resultByCall = indexResults(nodes)
+  // Runtime clock snapshots remain durable model context, but are not work
+  // steps. Filter at the layout boundary as well as at node registration so
+  // replayed snapshots cannot reappear in the visible ledger.
+  const visibleNodes = nodes.filter(node => !isTimeContextNode(node))
+  const resultByCall = indexResults(visibleNodes)
   const callById = new Map<string, ToolCallBlock>(resultByCall)
   for (const call of runningCalls) callById.set(call.callId, call)
-  const emittedCallIds = indexAssistantCallIds(nodes)
-  const followingAssistants = indexFollowingAssistants(nodes)
+  const emittedCallIds = indexAssistantCallIds(visibleNodes)
+  const followingAssistants = indexFollowingAssistants(visibleNodes)
   const callStartById = new Map<string, number>()
   for (const result of resultByCall.values()) {
     const startedAt = finiteTime(result.callTime)
@@ -203,7 +216,7 @@ export function deriveTrajectoryLayout(input: TrajectoryLayoutInput): readonly T
   }
 
   const representedRequests = new Set<string>()
-  for (const node of nodes) {
+  for (const node of visibleNodes) {
     if (node.kind === 'assistant' && node.step > 0) {
       representedRequests.add(`${node.turn}\u0000${node.step}`)
     }
@@ -216,7 +229,7 @@ export function deriveTrajectoryLayout(input: TrajectoryLayoutInput): readonly T
   }
 
   const entries: OrderedLayoutEntry[] = [
-    ...nodes.map((node, nodeIndex) => ({
+    ...visibleNodes.map((node, nodeIndex) => ({
       kind: 'node' as const,
       seq: node.seq,
       node,
@@ -279,8 +292,8 @@ export function deriveTrajectoryLayout(input: TrajectoryLayoutInput): readonly T
     if (entry.kind === 'system') {
       const { change, request } = entry
       const turn = change.kind === 'initial'
-        ? firstVisibleTurn(nodes, partial)
-        : enclosingPromptTurn(nodes, change.seq, partial)
+        ? firstVisibleTurn(visibleNodes, partial)
+        : enclosingPromptTurn(visibleNodes, change.seq, partial)
       pushMessage(turn, {
         absTime: finiteTime(change.time),
         cell: {

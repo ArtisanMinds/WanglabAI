@@ -457,6 +457,27 @@ describe('deriveTrajectoryLayout', () => {
     expect(cells.map(cell => cell.kind)).toEqual(['user', 'message', 'tool', 'context', 'message'])
   })
 
+  it('does not turn runtime time snapshots into visible trajectory rows', () => {
+    const nodes = [
+      { kind: 'user', seq: 1, time: 1_000, content: [{ type: 'text', text: 'read' }], source: null },
+      {
+        kind: 'context', seq: 2, time: 2_000,
+        content: [{ type: 'text', text: 'Time sampled while preparing turn 1, step 1' }],
+        source: { kind: 'plugin', plugin: 'time-context', form: 'snapshot' },
+      },
+      {
+        kind: 'assistant', seq: 3, time: 3_000, turn: 1, step: 1,
+        blocks: [{ kind: 'text', text: 'done' }],
+      },
+    ] as unknown as ConversationSnapshot['nodes']
+
+    const turns = deriveTrajectoryLayout({ nodes, partial: null, runningCalls: [] })
+    const cells = turns[0]?.groups.flatMap(group => group.cells) ?? []
+
+    expect(cells.map(cell => cell.kind)).toEqual(['user', 'message'])
+    expect(cells.some(cell => cell.previewMarkdown?.includes('Time sampled'))).toBe(false)
+  })
+
   it('uses the recorded step start for assistant duration when timing exists', () => {
     const nodes = [
       { kind: 'user', seq: 1, time: 1_000, content: [{ type: 'text', text: 'hi' }], source: null },
