@@ -1,9 +1,9 @@
 # WanglabAI
 
-WanglabAI `0.6.0-rc.25` 是一个以 OpenWebUI 为控制面、DSH 为原生 Agent
+WanglabAI `0.6.0-rc.26` 是一个以 OpenWebUI 为控制面、DSH 为原生 Agent
 界面与会话运行时、Terminals/OpenTerminal 为隔离执行边界的多租户 Harness。
 
-当前 RC.25 预览发布在 [http://127.0.0.1:9900](http://127.0.0.1:9900)，原地复用
+当前 RC.26 预览发布在 [http://127.0.0.1:9900](http://127.0.0.1:9900)，原地复用
 `wanglabai-rc13` 测试栈已恢复的数据库、Redis、工作区和状态卷。`0.5.10` 的生产镜像
 与数据保持独立，预览发布不挂接生产数据卷；旧 RC 预览不再保留。
 

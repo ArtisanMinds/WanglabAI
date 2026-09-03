@@ -255,7 +255,6 @@ async def resolve_executor_route(
         user_id=run.user_id,
         context_id=context_id,
         policy_id=policy_id,
-        force_refresh=True,
     )
     if direct_route is None:
         raise HTTPException(

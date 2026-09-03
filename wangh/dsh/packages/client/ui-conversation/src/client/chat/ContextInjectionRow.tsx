@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import type { ContextMessageNode } from '@deepseek-ai/dsh-client-runtime/client'
+import { isTimeContextSource } from '@deepseek-ai/dsh-client-runtime/client'
 import type { ChatViewSlotProps } from '../contract/slots.ts'
 import { DisclosureRow, IconBrowseOutline16 } from '@deepseek-ai/dsh-client-ui-primitives'
 import { ReferenceIcon } from '../reference/ReferenceIcon.tsx'
@@ -16,13 +17,6 @@ export interface ContextInjectionRowProps {
   form: ContextMessageNode['form']
   /** The owning view's locale seat, passed down as a plain prop. */
   t: ChatViewSlotProps['t']
-}
-
-function isTimeContext(source: unknown): boolean {
-  if (typeof source !== 'object' || source === null) return false
-  const value = source as { readonly kind?: unknown; readonly plugin?: unknown }
-  return value.kind === 'plugin'
-    && (value.plugin === 'time-context' || value.plugin === '@deepseek-ai/dsh-time-context')
 }
 
 /** Hide package coordinates for WangH-owned runtime context while preserving foreign producers. */
@@ -45,7 +39,7 @@ function sourceLabel(label: string | null, t: ChatViewSlotProps['t']): string | 
  * @returns A collapsed context row with a bounded, form-specific body.
  */
 export function ContextInjectionRow({ content, source, provenance, form, t }: ContextInjectionRowProps) {
-  if (isTimeContext(source)) return null
+  if (isTimeContextSource(source)) return null
   const [open, setOpen] = useState(false)
   const label = sourceLabel(provenance.label, t)
   // Resolved rather than declared: a form whose fields are unreadable renders

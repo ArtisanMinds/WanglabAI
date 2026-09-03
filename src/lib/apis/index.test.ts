@@ -27,4 +27,16 @@ describe('getModels', () => {
 		expect(await first).toEqual([{ id: 'model-a' }]);
 		expect(await second).toEqual([{ id: 'model-a' }]);
 	});
+
+	it('reuses a warm catalog snapshot between picker transitions', async () => {
+		const fetchMock = vi.fn().mockResolvedValue({
+			ok: true,
+			json: async () => ({ data: [{ id: 'model-a' }] })
+		} as Response);
+		vi.stubGlobal('fetch', fetchMock);
+
+		expect(await getModels('token')).toEqual([{ id: 'model-a' }]);
+		expect(await getModels('token')).toEqual([{ id: 'model-a' }]);
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+	});
 });

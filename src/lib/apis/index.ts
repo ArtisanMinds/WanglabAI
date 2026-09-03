@@ -10,7 +10,10 @@ type UnknownError = {
 	message?: string;
 };
 
-const MODEL_CATALOG_CACHE_TTL_MS = 2000;
+// Model availability changes only when an administrator refreshes the catalog.
+// Keep the resident snapshot warm across new-chat/model-picker transitions;
+// callers that know a catalog write happened still use refresh=true.
+const MODEL_CATALOG_CACHE_TTL_MS = 30_000;
 const modelCatalogRequests = new Map<string, Promise<any[]>>();
 const modelCatalogCache = new Map<string, { expiresAt: number; data: any[] }>();
 

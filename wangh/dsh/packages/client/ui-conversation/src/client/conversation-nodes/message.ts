@@ -3,7 +3,7 @@ import type {
   ContextMessageNode, ConversationNodeDefinition, SteeringMessageNode, UserMessageNode,
 } from '@deepseek-ai/dsh-client-runtime/client'
 import {
-  contextForm, contextProvenance, isAppendSurfaceEvent, isReplacementSurfaceEvent,
+  contextForm, contextProvenance, isAppendSurfaceEvent, isReplacementSurfaceEvent, isTimeContextSource,
 } from '@deepseek-ai/dsh-client-runtime/client'
 import type { InboxState } from './inbox.ts'
 import { chatNode } from './common.ts'
@@ -35,13 +35,6 @@ function isCompactionCheckpoint(event: Parameters<ConversationNodeDefinition['ma
   if (event.type !== 'user/message' || !isReplacementSurfaceEvent(event)) return false
   const source = event.data.source
   return source.kind === 'plugin' && source.plugin === 'compact'
-}
-
-function isTimeContextSource(value: unknown): boolean {
-  if (typeof value !== 'object' || value === null) return false
-  const source = value as { readonly kind?: unknown; readonly plugin?: unknown }
-  return source.kind === 'plugin'
-    && (source.plugin === 'time-context' || source.plugin === '@deepseek-ai/dsh-time-context')
 }
 
 /** User, steering, and injected-context message classification Definition. */

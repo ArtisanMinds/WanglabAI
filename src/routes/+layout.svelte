@@ -414,10 +414,17 @@
 
 					if (sessionUser) {
 						await user.set(sessionUser);
-						try {
-							await config.set(await getBackendConfig());
-						} catch (error) {
-							console.error('Error refreshing backend config:', error);
+						// `/api/config` already returns the authenticated fields when the
+						// session cookie was sent on the first request. Only make the
+						// second request for deployments where the first response was
+						// necessarily public.
+						const features = backendConfig.features;
+						if (!features || !('enable_folders' in features)) {
+							try {
+								await config.set(await getBackendConfig());
+							} catch (error) {
+								console.error('Error refreshing backend config:', error);
+							}
 						}
 					} else {
 						// Redirect Invalid Session User to /auth Page

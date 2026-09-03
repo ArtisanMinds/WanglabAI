@@ -4,7 +4,7 @@ import type {
   SteeringMessageNode, UserMessageNode,
 } from '@deepseek-ai/dsh-client-runtime/client'
 import {
-  contextForm, contextProvenance,
+  contextForm, contextProvenance, isTimeContextSource,
 } from '@deepseek-ai/dsh-client-runtime/client'
 import type {} from '@deepseek-ai/dsh-agent/types'
 import { trajectoryNode } from './trajectory-definition-common.ts'
@@ -29,14 +29,6 @@ interface InboxState {
 }
 
 type MessageNode = UserMessageNode | SteeringMessageNode | ContextMessageNode
-
-/** Time readings guide the model but are not user-facing conversation rows. */
-function isTimeContextSource(value: unknown): boolean {
-  if (typeof value !== 'object' || value === null) return false
-  const source = value as { readonly kind?: unknown; readonly plugin?: unknown }
-  return source.kind === 'plugin'
-    && (source.plugin === 'time-context' || source.plugin === '@deepseek-ai/dsh-time-context')
-}
 
 function applySplice(
   previous: ConversationPreviousContext<InboxState> | undefined,

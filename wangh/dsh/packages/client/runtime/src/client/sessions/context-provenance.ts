@@ -40,6 +40,14 @@ function readString(record: Record<string, unknown>, key: string): string | null
   return typeof value === 'string' && value.length > 0 ? value : null
 }
 
+/** Runtime clock snapshots are model context, not transcript content. */
+export function isTimeContextSource(value: unknown): boolean {
+  const record = asRecord(value)
+  if (record === null || readString(record, 'kind') !== 'plugin') return false
+  const plugin = readString(record, 'plugin')
+  return plugin === 'time-context' || plugin?.endsWith('/dsh-time-context') === true
+}
+
 /** Distinct non-empty `field` values of an array-valued source member, in first-seen order. */
 function collect(source: Record<string, unknown>, member: string, field: string): string[] {
   const list = source[member]

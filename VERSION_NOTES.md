@@ -1,5 +1,21 @@
 # 更新日志
 
+## [0.6.0-rc.26] - 2026.09.04
+
+RC.26 将 `time-context` 的 UI 过滤收敛到 DSH runtime 的单一判定，兼容短名与命名空间
+插件 id，避免同一轮对话重复显示 Runtime environment；时间快照仍保留在 DSH 模型上下文。
+模型目录快照在新对话和模型切换之间保持 30 秒，并继续支持管理员显式刷新。认证首屏仅在
+首次配置响应未包含用户字段时再次读取配置；执行器首次路由解析复用既有 Terminal route，
+只有失效重试才刷新，减少重复发现和切换延迟。
+
+### Verification
+
+- DSH runtime context `12/12`、对话 UI `75/75`、轨迹 UI `30/30`、OpenWebUI API `2/2` 通过。
+- DSH client build、OpenWebUI production build、后端聚焦测试 `25/25`、Python `compileall`
+  与 `git diff --check` 通过。
+- 仅更新现有 `wanglabai-rc13` 开发栈；继续复用原 PostgreSQL、Redis、Workspace 和状态卷，
+  不接触生产容器、生产数据或 New API 管理面。
+
 ## [0.6.0-rc.25] - 2026.09.04
 
 RC.25 收敛两条会让对话中断的原生链路。`time-context` 在多个 preset/listener

@@ -13,6 +13,7 @@ import type {
   ToolCallBlock,
   ToolResultNode,
 } from '@deepseek-ai/dsh-client-runtime/client'
+import { isTimeContextSource } from '@deepseek-ai/dsh-client-runtime/client'
 import type {
   TrajectoryCellProps,
   TrajectorySourceBlock,
@@ -77,12 +78,7 @@ type InputNode = Extract<
 >
 
 function isTimeContextNode(node: ConversationSnapshot['nodes'][number]): boolean {
-  if (node.kind !== 'context' || typeof node.source !== 'object' || node.source === null) {
-    return false
-  }
-  const source = node.source as { readonly plugin?: unknown }
-  return source.plugin === 'time-context'
-    || source.plugin === '@deepseek-ai/dsh-time-context'
+  return node.kind === 'context' && isTimeContextSource(node.source)
 }
 
 type OrderedLayoutEntry =
