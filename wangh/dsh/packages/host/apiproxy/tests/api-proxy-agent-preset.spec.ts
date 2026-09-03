@@ -653,7 +653,7 @@ describe('Chat and Work Skill defaults', () => {
 })
 
 describe('Chat and Work native-tool defaults', () => {
-  it('keeps the complete native catalog enabled for Work sessions', async () => {
+  it('starts Work with core tools and optional extensions disabled', async () => {
     const { api, ctx } = await harness(['standard', 'minimal'])
     await installTools(ctx)
     ctx.tools.register(nativeTool('exit_plan_mode'))
@@ -666,11 +666,12 @@ describe('Chat and Work native-tool defaults', () => {
     const agent = ctx.agents.get(sessionId)
     if (agent === undefined) throw new Error('missing tools-work-defaults agent')
     expect(agent.session.events.filter(event => event.type === 'tool/selection').at(-1))
-      .toMatchObject({ data: { tools: ['bash', 'read', 'exit_plan_mode', 'web_search'] } })
+      .toMatchObject({ data: { tools: ['bash', 'read'] } })
     const listed = await api.tools.list(request({ sessionId }))
     expect(listed.result.ok).toBe(true)
     if (!listed.result.ok) throw new Error('unreachable')
-    expect(listed.result.value.tools.every(tool => tool.enabled)).toBe(true)
+    expect(Object.fromEntries(listed.result.value.tools.map(tool => [tool.name, tool.enabled])))
+      .toEqual({ bash: true, read: true, exit_plan_mode: false, web_search: false })
   })
 
   it('restores the target preset tool catalog when a blank session changes mode', async () => {

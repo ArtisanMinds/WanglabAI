@@ -1734,9 +1734,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
       const presetTools = agentCtx.get('tools')
       if (presetTools !== undefined) {
         const available = presetTools.selectableSchemas(agent).map(tool => tool.name)
-        selected = agentPreset === 'minimal'
-          ? available.filter(name => CORE_NATIVE_TOOL_NAMES.has(name))
-          : available
+        selected = available.filter(name => CORE_NATIVE_TOOL_NAMES.has(name))
         record = true
       }
     }
@@ -1755,13 +1753,11 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
   }
 
   /** Reset a blank session to the native tools supplied by its Chat/Work preset. */
-  function selectPresetTools(agent: Agent, agentPreset: string): void {
+  function selectPresetTools(agent: Agent): void {
     const tools = agent.ctx.get('tools')
     if (tools === undefined) return
     const available = tools.selectableSchemas(agent).map(tool => tool.name)
-    const selected = agentPreset === 'minimal'
-      ? available.filter(name => CORE_NATIVE_TOOL_NAMES.has(name))
-      : available
+    const selected = available.filter(name => CORE_NATIVE_TOOL_NAMES.has(name))
     replaceToolSelection(agent, tools, selected, true)
   }
 
@@ -4302,7 +4298,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
           try {
             const preset = await presets.recompose(agent.ctx, agentPreset)
             await selectPresetSkills(agent, preset.id)
-            selectPresetTools(agent, preset.id)
+            selectPresetTools(agent)
             // Recorded only after the swap committed: the log states what the
             // agent runs, and a rejected mount leaves the previous composition.
             agent.session.append('agent-preset/selected', { agentPreset: preset.id })
