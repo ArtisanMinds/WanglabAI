@@ -211,9 +211,6 @@ export class WanglabMcpSearchProvider {
 				throw searchFailure(error, d.signal, this.options.timeoutMs, 'response');
 			}
 			const sources = parseMcpSearchSources(mcpSearchText(body));
-			if (sources.length === 0) {
-				throw new WebError('MCP search returned no citeable sources', 'WEB_PROVIDER_ERROR');
-			}
 			return { sources, truncated: false };
 		} finally {
 			d[Symbol.dispose]();

@@ -392,7 +392,12 @@ export class SessionRuntime implements ISessions {
     this.manager.select(id)
   }
 
-  /** Retarget a resident WangH embed before its scoped transport reconnects. */
+  /**
+   * Retarget a resident WangH embed before its scoped transport reconnects.
+   * @param sessionId - host-selected DSH session.
+   * @param workspaceRoot - filesystem root bound to the session.
+   * @param blank - whether the host still owns an unmaterialized draft.
+   */
   rebindEmbeddedTarget(
     sessionId: SessionId,
     workspaceRoot: string,
@@ -514,7 +519,10 @@ export class SessionRuntime implements ISessions {
     this.manager.handleHostEnvelope(envelope)
   }
 
-  /** Rebuild wire-derived state after a real transport connection. */
+  /**
+   * Rebuild wire-derived state after a real transport connection.
+   * @param retarget - preserve the existing manager generation during an embedded retarget.
+   */
   handleConnected(retarget = false): Promise<void> {
     if (!retarget) this.manager.handleConnected()
     return this.activateEmbeddedTarget(true)

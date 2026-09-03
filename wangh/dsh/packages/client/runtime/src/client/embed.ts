@@ -64,7 +64,13 @@ function normalizeEmbeddedChatTitle(value: unknown): string | undefined {
   return title
 }
 
-/** Validate one same-origin host request to retarget the resident DSH runtime. */
+/**
+ * Validate one same-origin host request to retarget the resident DSH runtime.
+ * @param event - candidate host message.
+ * @param parent - expected embedding window.
+ * @param origin - expected embedding origin.
+ * @returns the validated target, or `null` for an unrelated or invalid message.
+ */
 export function dshEmbeddedTargetMessage(
   event: Pick<MessageEvent, 'origin' | 'source' | 'data'>,
   parent: MessageEventSource,
@@ -127,7 +133,13 @@ export function setDshEmbeddedTarget(target: DshEmbeddedTarget): boolean {
   return transportChanged
 }
 
-/** Validate one same-origin host title projection for the current session. */
+/**
+ * Validate one same-origin host title projection for the current session.
+ * @param event - candidate host message.
+ * @param parent - expected embedding window.
+ * @param origin - expected embedding origin.
+ * @returns the validated title update, or `null` for an unrelated or invalid message.
+ */
 export function dshEmbeddedChatTitleMessage(
   event: Pick<MessageEvent, 'origin' | 'source' | 'data'>,
   parent: MessageEventSource,
@@ -143,7 +155,10 @@ export function dshEmbeddedChatTitleMessage(
   return title === undefined ? {} : { title }
 }
 
-/** Publish the embedding host's current title to embedded UI surfaces. */
+/**
+ * Publish the embedding host's current title to embedded UI surfaces.
+ * @param title - current host-owned title, or `undefined` to clear it.
+ */
 export function setDshEmbeddedChatTitle(title: string | undefined): void {
   const host = globals()
   const normalized = normalizeEmbeddedChatTitle(title)
@@ -152,7 +167,10 @@ export function setDshEmbeddedChatTitle(title: string | undefined): void {
   if (typeof window !== 'undefined') window.dispatchEvent(new Event(DSH_EMBEDDED_CHAT_TITLE_EVENT))
 }
 
-/** Current OpenWebUI-owned title for an embedded WangH chat. */
+/**
+ * Read the current OpenWebUI-owned title for an embedded WangH chat.
+ * @returns the normalized title when the host supplied one.
+ */
 export function dshEmbeddedChatTitle(): string | undefined {
   return normalizeEmbeddedChatTitle(globals().__WANGH_CHAT_TITLE__)
 }

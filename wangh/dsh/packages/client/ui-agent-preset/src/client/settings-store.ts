@@ -109,18 +109,28 @@ function rosterCacheEntry(api: Pick<IApiClient, 'agentPresets'>): RosterCacheEnt
   return created
 }
 
-/** Drop a roster after a host-side directory or settings change. */
+/**
+ * Drop a roster after a host-side directory or settings change.
+ * @param api - client whose cached roster is invalidated.
+ */
 export function invalidateRoster(api: Pick<IApiClient, 'agentPresets'>): void {
   rosterCache.delete(api.agentPresets)
 }
 
-/** Drop a settled roster while preserving a read another surface already started. */
+/**
+ * Drop a settled roster while preserving a read another surface already started.
+ * @param api - client whose settled roster is refreshed.
+ */
 export function refreshRoster(api: Pick<IApiClient, 'agentPresets'>): void {
   const entry = rosterCache.get(api.agentPresets)
   if (entry?.pending === undefined) rosterCache.delete(api.agentPresets)
 }
 
-/** Return the settled roster without starting a wire read. */
+/**
+ * Return the settled roster without starting a wire read.
+ * @param api - client whose cached roster is inspected.
+ * @returns the settled roster when one is cached.
+ */
 export function cachedRoster(api: Pick<IApiClient, 'agentPresets'>): RosterValue | undefined {
   return rosterCache.get(api.agentPresets as object)?.value
 }

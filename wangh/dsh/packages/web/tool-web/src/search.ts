@@ -219,9 +219,9 @@ export function presentSearchResult(args: WebSearchArgs, result: ToolResult): We
 /**
  * Run one or more searches through the web seam. A single query keeps the
  * provider's exact result; multiple queries run concurrently and are merged
- * into one normalized result capped at `maxResults`. A failed search aborts
- * its siblings, and this function waits for every search to settle before
- * rethrowing the first failure.
+ * into one normalized result capped at `maxResults`. A partial provider
+ * failure does not discard successful queries; the call fails only when every
+ * query fails.
  *
  * @param ctx - context whose `web` service performs the searches.
  * @param queries - validated non-empty queries.
@@ -244,22 +244,22 @@ async function runSearchQueries(
   if (queries.length === 1) {
     return ctx.web.search(requestFor(queries[0] as string), signal)
   }
-  const controller = new AbortController()
-  const batchSignal = AbortSignal.any([signal, controller.signal])
-  let firstFailure: { error: unknown } | undefined
+  const settled = await Promise.allSettled(
+    queries.map(query => ctx.web.search(requestFor(query), signal)),
+  )
+  if (signal.aborted) throw signal.reason
+  const successfulQueries: string[] = []
   const results: WebSearchResult[] = []
-  const searches = queries.map(async (query, index) => {
-    try {
-      results[index] = await ctx.web.search(requestFor(query), batchSignal)
-    } catch (error) {
-      if (firstFailure === undefined) firstFailure = { error }
-      controller.abort(error)
-      throw error
-    }
-  })
-  await Promise.allSettled(searches)
-  if (firstFailure !== undefined) throw firstFailure.error
-  return mergeSearchResults(queries, results, maxResults)
+  for (let index = 0; index < settled.length; index++) {
+    const outcome = settled[index]
+    if (outcome?.status !== 'fulfilled') continue
+    successfulQueries.push(queries[index] as string)
+    results.push(outcome.value)
+  }
+  if (results.length === 0) {
+    throw (settled[0] as PromiseRejectedResult).reason
+  }
+  return mergeSearchResults(successfulQueries, results, maxResults)
 }
 
 /** Merge per-query results into one deduplicated, round-robin, capped result. */

@@ -49,6 +49,15 @@ function searchResponse(): Response {
   })
 }
 
+function emptySearchResponse(): Response {
+  return new Response(`event: message\ndata: ${JSON.stringify({
+    result: { content: [{ type: 'text', text: 'No results found.' }] },
+  })}\n\n`, {
+    status: 200,
+    headers: { 'content-type': 'text/event-stream' },
+  })
+}
+
 function abortingFetch(): typeof fetch {
   return vi.fn((_url: string | URL | Request, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
     const signal = init?.signal
@@ -127,6 +136,15 @@ describe('Wanglab MCP search deadline', () => {
       .resolves.toMatchObject({
         sources: [{ url: 'https://example.com/news', title: 'Example result' }],
       })
+    expect(fetcher).toHaveBeenCalledTimes(1)
+  })
+
+  it('treats a valid empty MCP result as an empty search result', async () => {
+    const fetcher = vi.fn().mockResolvedValue(emptySearchResponse())
+    vi.stubGlobal('fetch', fetcher)
+
+    await expect(new searchModule.WanglabMcpSearchProvider(options(25_000)).search({ query: 'news' }))
+      .resolves.toEqual({ sources: [], truncated: false })
     expect(fetcher).toHaveBeenCalledTimes(1)
   })
 

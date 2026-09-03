@@ -1,5 +1,31 @@
 # 更新日志
 
+## [0.6.0-rc.20] - 2026.09.03
+
+RC.20 修复 RC19 候选中联网搜索与拓展多选的阻断问题，并把已完成的对话、Workspace、
+上传和运行时节点修复打入同一个不可变候选镜像。发布继续复用 `wanglabai-rc13:9900`
+的唯一开发数据库、Redis、Workspace 与 Worker 状态卷。
+
+### Changed
+
+- `web_search` 的多查询并发按查询隔离失败：部分 provider 查询失败时保留并合并成功
+  结果，只有全部查询失败才返回首个错误；调用方取消仍立即取消整个批次。
+- Wanglab MCP 搜索把协议有效但没有来源的响应作为空结果处理，不再伪造
+  `WEB_PROVIDER_ERROR`，也不因单个空查询丢弃同批的有效来源。
+- Extensions 单项开关提交后保持菜单打开并就地刷新选中状态，避免用户每选择一项都
+  重开目录；Chat 与 Work 仍只显示 DSH 原生目录中实际安装且允许选择的能力。
+- `time-context` 继续供模型获得当前时间，但内部 Runtime environment 节点不再重复显示；
+  对话完成、Workspace 快速重绑定与通用文件上传沿用 RC19 已修复的 resident 链路。
+- Workspace 候选验收同时覆盖已有 Workspace 列表和合法空状态，不再把没有用户项目的
+  新账号误报为页面失败。
+
+### Verification
+
+- DSH 搜索与 Wanglab provider 聚焦回归 `85/85`，Extensions 聚焦回归 `16/16`；
+  真实 Web composition 搜索回放 `6/6`，覆盖一条失败查询与一条成功查询的同批执行。
+- DSH production build 与 `git diff --check` 通过。
+- 候选镜像、RC13 健康状态与浏览器验收记录在本次部署完成后更新。
+
 ## [0.6.0-rc.19] - 2026.09.03
 
 RC.19 收口嵌入式 WangH 的新对话、Workspace、能力目录和标题所有权。选择 Workspace

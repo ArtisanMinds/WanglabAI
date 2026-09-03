@@ -131,7 +131,11 @@ function initiatingWanglabRunId(ctx: Context): string | undefined {
   return runId.length > 0 ? runId : undefined
 }
 
-/** Credential reference minted by the Wanglab control plane for one run. */
+/**
+ * Derive the credential reference minted by the Wanglab control plane for one run.
+ * @param runId - opaque Wanglab run id.
+ * @returns the run-scoped credential reference.
+ */
 export function wanglabSearchCredentialRef(runId: string): string {
   const digest = createHash('sha256').update(runId, 'utf8').digest('hex')
   return `${WANGLAB_SEARCH_CREDENTIAL_PREFIX}${digest.slice(0, 24).toUpperCase()}`

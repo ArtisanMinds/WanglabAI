@@ -270,12 +270,20 @@ export class SessionManager {
     this.embeddedBlank.delete(sessionId)
   }
 
-  /** Whether this client created the session and therefore knows its history is empty. */
+  /**
+   * Check whether this client knows a session's initial history is empty.
+   * @param sessionId - session to inspect.
+   * @returns whether the first history request can be skipped.
+   */
   canSkipInitialHistory(sessionId: SessionId): boolean {
     return this.locallyCreatedBlank.has(sessionId) || this.embeddedBlank.has(sessionId)
   }
 
-  /** Apply the embedding host's authoritative draft/materialized state. */
+  /**
+   * Apply the embedding host's authoritative draft/materialized state.
+   * @param sessionId - embedded session to update.
+   * @param blank - whether the host still owns it as an unmaterialized draft.
+   */
   setEmbeddedBlank(sessionId: SessionId, blank: boolean): void {
     if (blank) this.embeddedBlank.add(sessionId)
     else this.embeddedBlank.delete(sessionId)

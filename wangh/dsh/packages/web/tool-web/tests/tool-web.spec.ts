@@ -629,36 +629,40 @@ describe('tool-web execution through the real registry', () => {
     await fiber.dispose()
   })
 
-  it('aborts sibling searches and waits for them to settle before reporting a batch failure', async () => {
-    let siblingAborted = false
-    let releaseSibling: (() => void) | undefined
+  it('keeps successful query results when another query fails', async () => {
     const provider: WebSearchProvider = {
       id: 'stub-search',
       available: () => available,
-      search: (request, signal) => {
+      search: (request) => {
         if (request.query === 'one') return Promise.reject(new Error('first search failed'))
-        return new Promise((_resolve, reject) => {
-          releaseSibling = () => { reject(new Error('sibling search stopped')) }
-          signal?.addEventListener('abort', () => {
-            siblingAborted = true
-          }, { once: true })
+        return Promise.resolve({
+          content: 'answer two',
+          sources: [{ url: 'https://two.test', title: 'Two' }],
+          truncated: false,
         })
       },
     }
     const { fiber, call } = await mountTools({ webConfig: { searchProvider: 'stub-search' }, search: provider })
-    const pending = call('web_search', { queries: ['one', 'two'] })
-    let callSettled = false
-    void pending.then(() => { callSettled = true })
-    try {
-      await vi.waitFor(() => { expect(siblingAborted).toBe(true) })
-      await Promise.resolve()
-      expect(callSettled).toBe(false)
-    } finally {
-      releaseSibling?.()
+    const out = await call('web_search', { queries: ['one', 'two'] })
+    expect(out.isError).toBe(false)
+    expect(out.value).toEqual({
+      content: '### two\n\nanswer two',
+      sources: [{ url: 'https://two.test', title: 'Two' }],
+      truncated: false,
+    })
+    await fiber.dispose()
+  })
+
+  it('reports the first failure when every query fails', async () => {
+    const provider: WebSearchProvider = {
+      id: 'stub-search',
+      available: () => available,
+      search: request => Promise.reject(new Error(`${request.query} failed`)),
     }
-    const out = await pending
+    const { fiber, call } = await mountTools({ webConfig: { searchProvider: 'stub-search' }, search: provider })
+    const out = await call('web_search', { queries: ['one', 'two'] })
     expect(out.isError).toBe(true)
-    expect(out.content).toEqual([{ type: 'text', text: 'Error: first search failed' }])
+    expect(out.content).toEqual([{ type: 'text', text: 'Error: one failed' }])
     await fiber.dispose()
   })
 
@@ -830,10 +834,12 @@ describe('tool-web execution through the real registry', () => {
     const pending = ctx.tools.execute({ callId: CallId('search-multi-1'), name: 'web_search', arguments: { queries: ['one', 'two'] }, signal: controller.signal })
     await vi.waitFor(() => { expect(signals).toHaveLength(2) })
     expect(signals[0]).toBe(signals[1])
-    expect(signals[0]).not.toBe(controller.signal)
+    expect(signals[0]).toBe(controller.signal)
     controller.abort(new Error('caller cancelled'))
-    await pending
+    const out = await pending
     expect(signals.every(signal => signal?.aborted === true)).toBe(true)
+    expect(out.isError).toBe(true)
+    expect(out.content).toEqual([{ type: 'text', text: 'Error: caller cancelled' }])
     await fiber.dispose()
   })
 })

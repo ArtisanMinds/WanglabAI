@@ -69,7 +69,7 @@ function signInThroughBrowser() {
 			cy.intercept('GET', '**/api/config').as('candidateAuthConfig');
 			cy.visit('/auth', {
 				onBeforeLoad(win) {
-					win.localStorage.setItem('version', '0.6.0-rc.19');
+					win.localStorage.setItem('version', '0.6.0-rc.20');
 				}
 			});
 			cy.wait('@candidateAuthConfig', { timeout: 30000 });
@@ -391,7 +391,21 @@ describe('WangH candidate product surface', () => {
 		cy.viewport(1280, 800);
 		visitAuthenticated('/workspace', String(email));
 		cy.contains('h1', /^(Workspace|工作区)$/i, { timeout: 30000 }).should('be.visible');
-		cy.get('input[placeholder*="workspace" i], input[placeholder*="工作区" i]').should('exist');
+		cy.get('[data-project-navigator]').should('be.visible').then(($workspace) => {
+			const search = $workspace.find(
+				'input[placeholder*="workspace" i], input[placeholder*="工作区" i]'
+			);
+			if (search.length > 0) {
+				cy.wrap(search).should('be.visible');
+				return;
+			}
+			cy.wrap($workspace)
+				.contains(/^(No workspaces yet|尚无工作区)$/i)
+				.should('be.visible');
+			cy.wrap($workspace)
+				.contains('button', /^(Create workspace|创建工作区)$/i)
+				.should('be.visible');
+		});
 		cy.window().then((appWindow) => {
 			cy.get('#sidebar:visible').then(($sidebar) => {
 				cy.get('[data-project-navigator]').should(($workspace) => {

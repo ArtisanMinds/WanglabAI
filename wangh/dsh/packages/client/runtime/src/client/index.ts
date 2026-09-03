@@ -188,6 +188,7 @@ declare module '@deepseek-ai/cordis' {
      * @mode emit
      * @param sessionId - DSH session created for the selected workspace.
      * @param workspaceRoot - filesystem root bound to that session.
+     * @param blank - whether the host still owns an unmaterialized draft.
      */
     'runtime/rebind-embedded-target'(sessionId: SessionId, workspaceRoot: string, blank?: boolean): void
   }

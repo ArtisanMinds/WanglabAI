@@ -28,12 +28,13 @@ const SEARCH_CREDENTIAL_REF = credentialRef('DSH_WEB_SEARCH_E2E_KEY')
 const SEARCH_CREDENTIAL = 'snapshot-search-key'
 
 /**
- * Provider results the double returns per query. The combined result exceeds
- * the shipped `searchMaxResults`, so the tool's round-robin cap and the card's
- * scroll container are both exercised. Each row carries a title, a snippet,
- * and a date, so 8 kept rows exceed the `.sources` 320px max-height.
+ * Results returned for the successful query. The other query fails before it
+ * yields sources; this list still exceeds `searchMaxResults`, so the combined
+ * cap and the card's scroll container are both exercised.
  */
-const PROVIDER_RESULT_COUNT = 6
+const PROVIDER_RESULT_COUNT = 10
+const FAILED_QUERY_INDEX = 0
+const SUCCESSFUL_QUERY_INDEX = 1
 
 /** One provider result's URL, by 1-based provider order. */
 function resultUrl(queryIndex: number, ordinal: number): string {
@@ -59,17 +60,20 @@ function resultPageAge(ordinal: number): string {
 const RESULT_ORDINALS = Array.from({ length: PROVIDER_RESULT_COUNT }, (_value, index) => index + 1)
 
 /** Sources kept after round-robin merging reaches the shipped combined cap. */
-const KEPT_SOURCES = RESULT_ORDINALS.flatMap(ordinal => QUERIES.map((_query, queryIndex) => ({
-  url: resultUrl(queryIndex, ordinal),
-  title: resultTitle(queryIndex, ordinal),
-  snippet: resultSnippet(queryIndex, ordinal),
+const KEPT_SOURCES = RESULT_ORDINALS.map(ordinal => ({
+  url: resultUrl(SUCCESSFUL_QUERY_INDEX, ordinal),
+  title: resultTitle(SUCCESSFUL_QUERY_INDEX, ordinal),
+  snippet: resultSnippet(SUCCESSFUL_QUERY_INDEX, ordinal),
   publishedAt: resultPageAge(ordinal),
-}))).slice(0, WEB_SEARCH_MAX_RESULTS)
+})).slice(0, WEB_SEARCH_MAX_RESULTS)
 
 /** URLs omitted after the combined source cap is reached. */
-const DROPPED_SOURCE_URLS = RESULT_ORDINALS.flatMap(ordinal => QUERIES.map(
-  (_query, queryIndex) => resultUrl(queryIndex, ordinal),
-)).slice(WEB_SEARCH_MAX_RESULTS)
+const DROPPED_SOURCE_URLS = [
+  ...RESULT_ORDINALS.map(ordinal => resultUrl(FAILED_QUERY_INDEX, ordinal)),
+  ...RESULT_ORDINALS.slice(WEB_SEARCH_MAX_RESULTS).map(
+    ordinal => resultUrl(SUCCESSFUL_QUERY_INDEX, ordinal),
+  ),
+]
 
 interface CapturedSearchRequest {
   path: string
@@ -98,6 +102,10 @@ async function startSearchServer(captured: CapturedSearchRequest[]): Promise<{ s
         return
       }
       response.writeHead(200, { 'content-type': 'application/json' })
+      if (queryIndex === FAILED_QUERY_INDEX) {
+        response.end(JSON.stringify({ content: [{ type: 'text', text: 'No native search result.' }] }))
+        return
+      }
       response.end(JSON.stringify({
         content: [
           {
@@ -242,8 +250,7 @@ describe('web e2e: shipped default web search', () => {
     const content = searchResult.data.message.content[0]
     expect(content.isError).toBe(false)
     const rendered = content.content.filter(block => block.type === 'text').map(block => block.text).join('')
-    // The tool interleaves sources from both seam results before applying the
-    // combined cap, so each query remains represented in model-visible output.
+    // The failed query does not discard the successful provider result.
     for (const source of KEPT_SOURCES) {
       expect(rendered).toContain(`[${source.title}](${source.url})`)
     }

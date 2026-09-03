@@ -256,6 +256,37 @@ export const CLIENT_SLOT_API: readonly ClientSlotEntry[] = [
     source: 'packages/client/ui-conversation/src/client/contract/slots.ts:114',
   },
   {
+    key: 'conversation.chat.turnCost',
+    kind: 'single',
+    scope: 'session',
+    summary: 'Authoritative New API charge rendered in one completed turn\'s metric row.',
+    doc: 'Authoritative New API charge rendered in one completed turn\'s metric row.',
+    registerOptions: [],
+    ownerProps: [
+      '/** Identity of the completed turn whose authoritative charge is requested. */\nexport interface TurnCostOwnerProps {\n  turn: number\n}',
+    ],
+    ownerPropsReferences: [],
+    standardProps: [
+      'useSessions: SnapshotSelectorHook<SessionListState>',
+      'useWorkspaces: SnapshotSelectorHook<import(\'./workspaces/service.ts\').WorkspaceListState>',
+      'useSession: SnapshotSelectorHook<ConversationSnapshot>',
+      'sessionId: SessionId',
+      'useProjection: UseProjection',
+      'useInput: SnapshotSelectorHook<InputState>',
+      'inputActions: InputActions',
+    ],
+    keyDomain: '',
+    hookContext: '',
+    slotInject: '',
+    declaredBy: 'an entry in \'conversation.chat.node\' (client-ui-conversation), so it exists while that entry is mounted',
+    occupants: [
+      'client-ui-conversation TurnCostMetric',
+    ],
+    replaceRisk: 'shadows-shipped-ui',
+    example: 'return {\n  inject: [\'slots\'],\n  apply(ctx) {\n    ctx.slots.inject(\'conversation.chat.turnCost\', () => ctx.slots.register(\n      { name: \'conversation.chat.turnCost\' },\n      () => React.createElement(\'div\', null, \'hello\'),\n    ))\n  },\n}',
+    source: 'packages/client/ui-conversation/src/client/contract/slots.ts:153',
+  },
+  {
     key: 'conversation.chat.turnTail',
     kind: 'chain',
     scope: 'session',
@@ -336,7 +367,7 @@ export const CLIENT_SLOT_API: readonly ClientSlotEntry[] = [
     ],
     replaceRisk: 'none',
     example: 'return {\n  inject: [\'slots\'],\n  apply(ctx) {\n    ctx.slots.inject(\'conversation.composer\', () => ctx.slots.register(\n      { name: \'conversation.composer\', select: owner => null },\n      () => React.createElement(\'div\', null, \'hello\'),\n    ))\n  },\n}',
-    source: 'packages/client/ui-conversation/src/client/contract/slots.ts:170',
+    source: 'packages/client/ui-conversation/src/client/contract/slots.ts:176',
   },
   {
     key: 'conversation.composer.bar',
@@ -369,7 +400,7 @@ export const CLIENT_SLOT_API: readonly ClientSlotEntry[] = [
     ],
     replaceRisk: 'shadows-shipped-ui',
     example: 'return {\n  inject: [\'slots\'],\n  apply(ctx) {\n    ctx.slots.inject(\'conversation.composer.bar\', () => ctx.slots.register(\n      { name: \'conversation.composer.bar\' },\n      () => React.createElement(\'div\', null, \'hello\'),\n    ))\n  },\n}',
-    source: 'packages/client/ui-conversation/src/client/contract/slots.ts:244',
+    source: 'packages/client/ui-conversation/src/client/contract/slots.ts:259',
   },
   {
     key: 'conversation.composer.dock',
@@ -422,7 +453,7 @@ export const CLIENT_SLOT_API: readonly ClientSlotEntry[] = [
     ],
     replaceRisk: 'none',
     example: 'return {\n  inject: [\'slots\'],\n  apply(ctx) {\n    ctx.slots.inject(\'conversation.composer.dock\', () => ctx.slots.register(\n      { name: \'conversation.composer.dock\', id: \'my-entry\', order: 100, label: \'My entry\' },\n      () => React.createElement(\'div\', null, \'hello\'),\n    ))\n  },\n}',
-    source: 'packages/client/ui-conversation/src/client/contract/slots.ts:213',
+    source: 'packages/client/ui-conversation/src/client/contract/slots.ts:219',
   },
   {
     key: 'conversation.details.tool',
@@ -453,7 +484,7 @@ export const CLIENT_SLOT_API: readonly ClientSlotEntry[] = [
     ],
     replaceRisk: 'shadows-shipped-ui',
     example: 'return {\n  inject: [\'slots\'],\n  apply(ctx) {\n    ctx.slots.inject(\'conversation.details.tool\', () => ctx.slots.register(\n      { name: \'conversation.details.tool\' },\n      () => React.createElement(\'div\', null, \'hello\'),\n    ))\n  },\n}',
-    source: 'packages/client/ui-conversation/src/client/contract/slots.ts:162',
+    source: 'packages/client/ui-conversation/src/client/contract/slots.ts:168',
   },
   {
     key: 'conversation.hero.agentPreset',
@@ -479,7 +510,7 @@ export const CLIENT_SLOT_API: readonly ClientSlotEntry[] = [
     ],
     replaceRisk: 'shadows-shipped-ui',
     example: 'return {\n  inject: [\'slots\'],\n  apply(ctx) {\n    ctx.slots.inject(\'conversation.hero.agentPreset\', () => ctx.slots.register(\n      { name: \'conversation.hero.agentPreset\' },\n      () => React.createElement(\'div\', null, \'hello\'),\n    ))\n  },\n}',
-    source: 'packages/client/ui-conversation/src/client/contract/slots.ts:188',
+    source: 'packages/client/ui-conversation/src/client/contract/slots.ts:194',
   },
   {
     key: 'conversation.hero.brand.mark',
@@ -505,7 +536,7 @@ export const CLIENT_SLOT_API: readonly ClientSlotEntry[] = [
     ],
     replaceRisk: 'shadows-shipped-ui',
     example: 'return {\n  inject: [\'slots\'],\n  apply(ctx) {\n    ctx.slots.inject(\'conversation.hero.brand.mark\', () => ctx.slots.register(\n      { name: \'conversation.hero.brand.mark\' },\n      () => React.createElement(\'div\', null, \'hello\'),\n    ))\n  },\n}',
-    source: 'packages/client/ui-conversation/src/client/contract/slots.ts:182',
+    source: 'packages/client/ui-conversation/src/client/contract/slots.ts:188',
   },
   {
     key: 'conversation.hero.workspace',
@@ -529,11 +560,12 @@ export const CLIENT_SLOT_API: readonly ClientSlotEntry[] = [
     slotInject: '',
     declaredBy: 'an entry in \'conversation\' (client-ui-conversation), so it exists while that entry is mounted',
     occupants: [
+      'client-ui-conversation ProjectWorkspacePicker',
       'client-ui-workspace WorkspacePicker',
     ],
     replaceRisk: 'shadows-shipped-ui',
     example: 'return {\n  inject: [\'slots\'],\n  apply(ctx) {\n    ctx.slots.inject(\'conversation.hero.workspace\', () => ctx.slots.register(\n      { name: \'conversation.hero.workspace\' },\n      () => React.createElement(\'div\', null, \'hello\'),\n    ))\n  },\n}',
-    source: 'packages/client/ui-conversation/src/client/contract/slots.ts:177',
+    source: 'packages/client/ui-conversation/src/client/contract/slots.ts:183',
   },
   {
     key: 'conversation.hero.workspace.directoryFlow',
@@ -570,7 +602,7 @@ export const CLIENT_SLOT_API: readonly ClientSlotEntry[] = [
     doc: 'Optional draft-image rail, drop target, and preview surface inside the composer.',
     registerOptions: [],
     ownerProps: [
-      '/** Input state handed to the optional attachment presentation plugin. */\nexport interface ComposerAttachmentsOwnerProps {\n  /** Browser-owned draft images in input order. */\n  attachments: readonly ComposerAttachment[]\n  /** Whether a document-level file drop may add images now. */\n  canAcceptDrop: boolean\n  /** Add one dropped batch through the composer\'s validation path. */\n  onAddImages: (files: readonly File[]) => void\n  /** Remove one draft image through the conversation service. */\n  onRemoveImage: (id: DraftAttachmentId) => void\n  /** Display-ready limits for the drop invitation. */\n  dropLimits?: { readonly count: number; readonly size: string } | undefined\n}',
+      '/** Input state handed to the optional attachment presentation plugin. */\nexport interface ComposerAttachmentsOwnerProps {\n  /** Browser-owned draft images in input order. */\n  attachments: readonly ComposerAttachment[]\n  /** Whether a document-level file drop may add files now. */\n  canAcceptDrop: boolean\n  /** Add one selected, pasted, or dropped batch through the composer intake path. */\n  onAddFiles: (files: readonly File[]) => void\n  /** Remove one draft image through the conversation service. */\n  onRemoveImage: (id: DraftAttachmentId) => void\n  /** Display-ready limits for the drop invitation. */\n  dropLimits?: { readonly count: number; readonly size: string } | undefined\n}',
     ],
     ownerPropsReferences: [
       'ComposerAttachment',
@@ -594,7 +626,7 @@ export const CLIENT_SLOT_API: readonly ClientSlotEntry[] = [
     ],
     replaceRisk: 'shadows-shipped-ui',
     example: 'return {\n  inject: [\'slots\'],\n  apply(ctx) {\n    ctx.slots.inject(\'conversation.input.attachments\', () => ctx.slots.register(\n      { name: \'conversation.input.attachments\' },\n      () => React.createElement(\'div\', null, \'hello\'),\n    ))\n  },\n}',
-    source: 'packages/client/ui-conversation/src/client/contract/slots.ts:246',
+    source: 'packages/client/ui-conversation/src/client/contract/slots.ts:261',
   },
   {
     key: 'conversation.input.dock',
@@ -649,14 +681,14 @@ export const CLIENT_SLOT_API: readonly ClientSlotEntry[] = [
     ],
     replaceRisk: 'none',
     example: 'return {\n  inject: [\'slots\'],\n  apply(ctx) {\n    ctx.slots.inject(\'conversation.input.dock\', () => ctx.slots.register(\n      { name: \'conversation.input.dock\', id: \'my-entry\', order: 100, label: \'My entry\' },\n      () => React.createElement(\'div\', null, \'hello\'),\n    ))\n  },\n}',
-    source: 'packages/client/ui-conversation/src/client/contract/slots.ts:204',
+    source: 'packages/client/ui-conversation/src/client/contract/slots.ts:210',
   },
   {
     key: 'conversation.input.left',
     kind: 'list',
-    scope: 'session',
+    scope: 'session-maybe',
     summary: 'The left end of the tool row INSIDE the composer card, after the resident chrome (access mode, plan, attach) — the seat for a small always-visible control.',
-    doc: 'The left end of the tool row INSIDE the composer card, after the\nresident chrome (access mode, plan, attach) — the seat for a small\nalways-visible control. Entries sit beside that chrome, never replace\nit. Same InputZone owner share; use `.right` for a control that\nbelongs next to the send button, and the docks for anything taller than\none row.',
+    doc: 'The left end of the tool row INSIDE the composer card, after the\nresident chrome (access mode, plan, attach) — the seat for a small\nalways-visible control. Entries sit beside that chrome, never replace\nit. Same InputZone owner share; use `.right` for a control that\nbelongs next to the send button, and the docks for anything taller than\none row.\n/\n/**\nLeft-side extension control.  This seat remains mounted on the blank\nHero as a session-maybe surface: the embedded host already supplies an\nephemeral DSH target before an OpenWebUI chat row exists, so hiding the\ncontrol until a durable session is selected makes the first-message\ncapability picker disappear.  Its owner is optional in that phase;\nextension entries must use their injected target rather than assuming\na conversation snapshot is present.',
     registerOptions: [
       {
         name: 'id',
@@ -678,7 +710,7 @@ export const CLIENT_SLOT_API: readonly ClientSlotEntry[] = [
       },
     ],
     ownerProps: [
-      '/**\n * The input-region slot currency: dock/left/right entries read\n * the conversation snapshot and the live input state as owner props (both\n * are point-in-time snapshots — the dispatching skeleton re-renders on\n * either store\'s change, so entries stay current without subscribing).\n */\nexport interface InputZone {\n  readonly session: ConversationSnapshot\n  readonly input: InputState\n}',
+      '/** Owner share for an input-left entry that also renders on the blank Hero. */\nexport interface InputMaybeZone {\n  readonly session?: ConversationSnapshot\n  readonly input?: InputState\n}',
     ],
     ownerPropsReferences: [
       'ConversationSnapshot',
@@ -687,23 +719,22 @@ export const CLIENT_SLOT_API: readonly ClientSlotEntry[] = [
     standardProps: [
       'useSessions: SnapshotSelectorHook<SessionListState>',
       'useWorkspaces: SnapshotSelectorHook<import(\'./workspaces/service.ts\').WorkspaceListState>',
-      'useSession: SnapshotSelectorHook<ConversationSnapshot>',
-      'sessionId: SessionId',
+      'useSession: MaybeSnapshotSelectorHook<ConversationSnapshot>',
+      'sessionId: SessionId | undefined',
       'useProjection: UseProjection',
-      'useInput: SnapshotSelectorHook<InputState>',
-      'inputActions: InputActions',
+      'useInput: MaybeSnapshotSelectorHook<InputState>',
+      'inputActions: InputActions | undefined',
     ],
     keyDomain: '',
     hookContext: '',
     slotInject: '',
     declaredBy: 'an entry in \'conversation\' (client-ui-conversation), so it exists while that entry is mounted',
     occupants: [
-      'client-ui-conversation WorkspaceScopeControl id \'workspace-scope\'',
       'client-ui-conversation SkillControl id \'skills\'',
     ],
     replaceRisk: 'none',
     example: 'return {\n  inject: [\'slots\'],\n  apply(ctx) {\n    ctx.slots.inject(\'conversation.input.left\', () => ctx.slots.register(\n      { name: \'conversation.input.left\', id: \'my-entry\', order: 100, label: \'My entry\' },\n      () => React.createElement(\'div\', null, \'hello\'),\n    ))\n  },\n}',
-    source: 'packages/client/ui-conversation/src/client/contract/slots.ts:222',
+    source: 'packages/client/ui-conversation/src/client/contract/slots.ts:237',
   },
   {
     key: 'conversation.input.model',
@@ -734,7 +765,7 @@ export const CLIENT_SLOT_API: readonly ClientSlotEntry[] = [
     ],
     replaceRisk: 'shadows-shipped-ui',
     example: 'return {\n  inject: [\'slots\'],\n  apply(ctx) {\n    ctx.slots.inject(\'conversation.input.model\', () => ctx.slots.register(\n      { name: \'conversation.input.model\' },\n      () => React.createElement(\'div\', null, \'hello\'),\n    ))\n  },\n}',
-    source: 'packages/client/ui-conversation/src/client/contract/slots.ts:270',
+    source: 'packages/client/ui-conversation/src/client/contract/slots.ts:285',
   },
   {
     key: 'conversation.input.overlay',
@@ -814,7 +845,7 @@ export const CLIENT_SLOT_API: readonly ClientSlotEntry[] = [
     ],
     replaceRisk: 'shadows-shipped-ui',
     example: 'return {\n  inject: [\'slots\'],\n  apply(ctx) {\n    ctx.slots.inject(\'conversation.input.plan\', () => ctx.slots.register(\n      { name: \'conversation.input.plan\' },\n      () => React.createElement(\'div\', null, \'hello\'),\n    ))\n  },\n}',
-    source: 'packages/client/ui-conversation/src/client/contract/slots.ts:260',
+    source: 'packages/client/ui-conversation/src/client/contract/slots.ts:275',
   },
   {
     key: 'conversation.input.right',
@@ -865,7 +896,7 @@ export const CLIENT_SLOT_API: readonly ClientSlotEntry[] = [
     occupants: [],
     replaceRisk: 'none',
     example: 'return {\n  inject: [\'slots\'],\n  apply(ctx) {\n    ctx.slots.inject(\'conversation.input.right\', () => ctx.slots.register(\n      { name: \'conversation.input.right\', id: \'my-entry\', order: 100, label: \'My entry\' },\n      () => React.createElement(\'div\', null, \'hello\'),\n    ))\n  },\n}',
-    source: 'packages/client/ui-conversation/src/client/contract/slots.ts:230',
+    source: 'packages/client/ui-conversation/src/client/contract/slots.ts:245',
   },
   {
     key: 'conversation.message.images',
@@ -909,7 +940,7 @@ export const CLIENT_SLOT_API: readonly ClientSlotEntry[] = [
     doc: 'The entire body of one session: taking this seat means rendering that\nsession\'s conversation yourself. The occupant also owns the per-session\ndraft mirror and the active view ring, so a replacement inherits both\nduties and an empty one leaves a blank session pane — nothing here\ndegrades gracefully. To ADD rather than replace, take a seat inside the\nflow instead: `conversation.view` for a whole tab, the input regions for\ncomposer chrome.',
     registerOptions: [],
     ownerProps: [
-      '/** Owner share of the strict session content seat. */\nexport interface ConversationSessionOwnerProps {\n  /** Presentation-only first view for a newly materialized session scope. */\n  initialView?: string\n  /** Report the resolved view so the resident root can choose hero/active layout. */\n  onViewChange?: (view: string) => void\n  /**\n   * Wrap the view ring in the transcript scrollport that also hosts the\n   * sticky composer seat (whole `\'conversation.composer\'` chain output).\n   * Supplied for every real session (hero/settling/active) so the composer\n   * keeps one tree seat across the blank → active flip; the header stays\n   * outside that wrapper as ordinary column chrome (`flex: none`), while\n   * active CSS sticks the seat to the bottom of the same scrollport so wheel\n   * over the footer scrolls the flow.\n   * @param view - the session view-ring content (null while blank chrome is hidden).\n   * @returns the scrollport containing `view` and the sticky composer seat.\n   */\n  wrapActiveBody?: (view: ReactNode) => ReactNode\n}',
+      '/** Owner share of the strict session content seat. */\nexport interface ConversationSessionOwnerProps {\n  /** The embedding host still owns an unmaterialized `/` draft. */\n  hostDraft?: boolean\n  /** Presentation-only first view for a newly materialized session scope. */\n  initialView?: string\n  /** Report the resolved view so the resident root can choose hero/active layout. */\n  onViewChange?: (view: string) => void\n  /**\n   * Wrap the view ring in the transcript scrollport that also hosts the\n   * sticky composer seat (whole `\'conversation.composer\'` chain output).\n   * Supplied for every real session (hero/settling/active) so the composer\n   * keeps one tree seat across the blank → active flip; the header stays\n   * outside that wrapper as ordinary column chrome (`flex: none`), while\n   * active CSS sticks the seat to the bottom of the same scrollport so wheel\n   * over the footer scrolls the flow.\n   * @param view - the session view-ring content (null while blank chrome is hidden).\n   * @returns the scrollport containing `view` and the sticky composer seat.\n   */\n  wrapActiveBody?: (view: ReactNode) => ReactNode\n}',
     ],
     ownerPropsReferences: [],
     standardProps: [
@@ -940,7 +971,7 @@ export const CLIENT_SLOT_API: readonly ClientSlotEntry[] = [
     doc: 'The strip above the session\'s scrollport: title, view tabs, and the\naction row. Taking this seat means rendering all three yourself, and it\nalso collapses `conversation.session.header.actions` — that additive\nseat is declared by whoever occupies this one, so replacing the header\ntakes every action entry down with it.',
     registerOptions: [],
     ownerProps: [
-      '/** Owner share of the strict session content seat. */\nexport interface ConversationSessionOwnerProps {\n  /** Presentation-only first view for a newly materialized session scope. */\n  initialView?: string\n  /** Report the resolved view so the resident root can choose hero/active layout. */\n  onViewChange?: (view: string) => void\n  /**\n   * Wrap the view ring in the transcript scrollport that also hosts the\n   * sticky composer seat (whole `\'conversation.composer\'` chain output).\n   * Supplied for every real session (hero/settling/active) so the composer\n   * keeps one tree seat across the blank → active flip; the header stays\n   * outside that wrapper as ordinary column chrome (`flex: none`), while\n   * active CSS sticks the seat to the bottom of the same scrollport so wheel\n   * over the footer scrolls the flow.\n   * @param view - the session view-ring content (null while blank chrome is hidden).\n   * @returns the scrollport containing `view` and the sticky composer seat.\n   */\n  wrapActiveBody?: (view: ReactNode) => ReactNode\n}',
+      '/** Owner share of the strict session content seat. */\nexport interface ConversationSessionOwnerProps {\n  /** The embedding host still owns an unmaterialized `/` draft. */\n  hostDraft?: boolean\n  /** Presentation-only first view for a newly materialized session scope. */\n  initialView?: string\n  /** Report the resolved view so the resident root can choose hero/active layout. */\n  onViewChange?: (view: string) => void\n  /**\n   * Wrap the view ring in the transcript scrollport that also hosts the\n   * sticky composer seat (whole `\'conversation.composer\'` chain output).\n   * Supplied for every real session (hero/settling/active) so the composer\n   * keeps one tree seat across the blank → active flip; the header stays\n   * outside that wrapper as ordinary column chrome (`flex: none`), while\n   * active CSS sticks the seat to the bottom of the same scrollport so wheel\n   * over the footer scrolls the flow.\n   * @param view - the session view-ring content (null while blank chrome is hidden).\n   * @returns the scrollport containing `view` and the sticky composer seat.\n   */\n  wrapActiveBody?: (view: ReactNode) => ReactNode\n}',
     ],
     ownerPropsReferences: [],
     standardProps: [
@@ -1524,22 +1555,22 @@ export const CLIENT_SLOT_API: readonly ClientSlotEntry[] = [
   {
     key: 'shell.bottom',
     kind: 'single',
-    scope: 'session',
+    scope: 'session-maybe',
     summary: 'The frame\'s bottom row.',
-    doc: 'The frame\'s bottom row. OCCUPIED by ui-conversation\'s interactive\nterminal dock. The frame renders this strict Session seat only while\nctx.layout has the row open, so closing it unmounts the occupant and\nreleases its PTY and WebSocket resources.',
+    doc: 'The frame\'s bottom row. OCCUPIED by ui-conversation\'s interactive\nterminal dock. It stays mounted while collapsed and across Session\nchanges so workspace-scoped PTYs retain their scrollback.',
     registerOptions: [],
     ownerProps: [
-      '/** Bottom-row owner share: geometry and lifecycle belong to the frame. */\nexport interface BottomOwnerProps {}',
+      '/** Bottom-row owner share: geometry and lifecycle belong to the frame. */\nexport interface BottomOwnerProps {\n  /** Whether the row is currently visible. */\n  open: boolean\n}',
     ],
     ownerPropsReferences: [],
     standardProps: [
       'useSessions: SnapshotSelectorHook<SessionListState>',
       'useWorkspaces: SnapshotSelectorHook<import(\'./workspaces/service.ts\').WorkspaceListState>',
-      'useSession: SnapshotSelectorHook<ConversationSnapshot>',
-      'sessionId: SessionId',
+      'useSession: MaybeSnapshotSelectorHook<ConversationSnapshot>',
+      'sessionId: SessionId | undefined',
       'useProjection: UseProjection',
-      'useInput: SnapshotSelectorHook<InputState>',
-      'inputActions: InputActions',
+      'useInput: MaybeSnapshotSelectorHook<InputState>',
+      'inputActions: InputActions | undefined',
     ],
     keyDomain: '',
     hookContext: '',
@@ -1550,7 +1581,7 @@ export const CLIENT_SLOT_API: readonly ClientSlotEntry[] = [
     ],
     replaceRisk: 'shadows-shipped-ui',
     example: 'return {\n  inject: [\'slots\'],\n  apply(ctx) {\n    ctx.slots.inject(\'shell.bottom\', () => ctx.slots.register(\n      { name: \'shell.bottom\' },\n      () => React.createElement(\'div\', null, \'hello\'),\n    ))\n  },\n}',
-    source: 'packages/client/ui-layout/src/client/index.ts:79',
+    source: 'packages/client/ui-layout/src/client/index.ts:78',
   },
   {
     key: 'shell.overlay',
@@ -1591,7 +1622,7 @@ export const CLIENT_SLOT_API: readonly ClientSlotEntry[] = [
     occupants: [],
     replaceRisk: 'none',
     example: 'return {\n  inject: [\'slots\'],\n  apply(ctx) {\n    ctx.slots.inject(\'shell.overlay\', () => ctx.slots.register(\n      { name: \'shell.overlay\', id: \'my-entry\', order: 100, label: \'My entry\' },\n      () => React.createElement(\'div\', null, \'hello\'),\n    ))\n  },\n}',
-    source: 'packages/client/ui-layout/src/client/index.ts:90',
+    source: 'packages/client/ui-layout/src/client/index.ts:89',
   },
   {
     key: 'sidebar',
