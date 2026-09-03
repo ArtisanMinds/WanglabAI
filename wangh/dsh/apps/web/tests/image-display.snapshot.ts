@@ -134,19 +134,20 @@ it('accepts pasted images into the composer rail in order and removes them', asy
     expect(document.querySelector('[role="group"][aria-label="Pending images"]')).toBeNull()
   })
 
-  // An unsupported file announces a transient toast (the inline strip is
-  // gone) and the banner dismisses itself after its hold-and-fade lifetime.
+  // This assembled fixture has no Workspace file uploader. A non-image file
+  // therefore announces the unavailable upload path without affecting the
+  // native image rail, and the toast dismisses after its hold-and-fade lifetime.
   fireEvent.paste(textarea, {
     clipboardData: {
       items: [{ kind: 'file', type: 'text/plain', getAsFile: () => new File(['x'], 'notes.txt', { type: 'text/plain' }) }],
       getData: () => '',
     },
   })
-  const unsupportedMessage = 'Only PNG, JPG, WebP, and GIF images are supported'
-  const toast = await screen.findByText(unsupportedMessage)
+  const unavailableMessage = 'File upload is unavailable for this conversation'
+  const toast = await screen.findByText(unavailableMessage)
   expect(toast.closest('[role="alert"]')).not.toBeNull()
   await waitFor(() => {
-    expect(screen.queryByText(unsupportedMessage)).toBeNull()
+    expect(screen.queryByText(unavailableMessage)).toBeNull()
   }, { timeout: 6_000 })
 })
 
@@ -166,9 +167,9 @@ it('accepts a whole-page drop under the limits-labeled overlay and refuses an ov
   const dataTransfer = { types: ['Files'], files: [image], dropEffect: 'none' }
   fireEvent.dragEnter(document.body, { dataTransfer })
   const overlay = await screen.findByRole('status')
-  expect(overlay.textContent).toContain('Drag images here to add them')
+  expect(overlay.textContent).toContain('Drop files here to upload')
   await waitFor(() => {
-    expect(overlay.textContent).toContain('Up to 20 images, 5MB each')
+    expect(overlay.textContent).toContain('Up to 20 images at 5MB each; other files upload to this workspace')
   })
 
   // Dropping on the transcript area (not the composer card) lands in the rail.

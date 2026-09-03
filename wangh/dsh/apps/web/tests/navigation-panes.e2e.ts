@@ -294,7 +294,7 @@ describe('web e2e: navigation & panes over a rich seeded session', () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-navigation-export'))
     await ensureSeedOpen(page)
     const exportButton = page.getByRole('button', { name: 'Session log' })
-    const filesButton = page.getByRole('button', { name: 'Files' })
+    const filesButton = page.getByRole('button', { name: 'Files', exact: true })
     const terminalButton = page.getByRole('button', { name: 'Open terminal' })
     expect(await exportButton.isDisabled()).toBe(false)
     const header = exportButton.locator('xpath=ancestor::header[1]')

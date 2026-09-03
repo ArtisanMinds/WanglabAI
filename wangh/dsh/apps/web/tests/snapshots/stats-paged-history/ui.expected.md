@@ -238,6 +238,8 @@
 - button "Back to bottom":
   - img
 - textbox "Message the agent"
+- button "Upload files":
+  - img
 - button "Commands":
   - img
 - 'button "Access mode, current: Workspace Write"': Workspace Write

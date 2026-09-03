@@ -30,6 +30,8 @@
   - text: Work
   - img
 - textbox "Describe what you want to build"
+- button "Upload files":
+  - img
 - button "Commands":
   - img
 - 'button "Access mode, current: Workspace Write"': Workspace Write

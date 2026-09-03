@@ -16,6 +16,8 @@ import {
   IconFolderClose16,
   IconFolderOpenOutline16,
   IconFullscreenOutline16,
+  IconImageOutline16,
+  IconListPenOutline16,
   IconPaperclipOutline16,
   IconPlusOutline16,
   MarkdownText,
@@ -271,6 +273,11 @@ function formatBytes(size: number): string {
 }
 
 function fileIcon(path: string) {
+  const suffix = extension(path)
+  if (IMAGE_EXTENSIONS.has(suffix)) return IconImageOutline16
+  if (suffix === 'pdf' || suffix === 'docx' || suffix === 'pptx' || MARKDOWN_EXTENSIONS.has(suffix)) {
+    return IconListPenOutline16
+  }
   return languageFor(path) === undefined ? IconDataOutline16 : IconCodeOutline16
 }
 

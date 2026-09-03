@@ -2,5 +2,5 @@
 # side as of the last confirmed-consistent state. Both languages carry equal authority;
 # after editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write .agents/notes/implemented/architecture/2026-09-01-wangh-workspace-projection-and-lazy-capabilities.md
-2026-09-01-wangh-workspace-projection-and-lazy-capabilities.md: 6c71e7bda3aba12e03187f2e77bc34a5db0ed5be
-2026-09-01-wangh-workspace-projection-and-lazy-capabilities.zh.md: e7d8d3fe3c4dc1b61740cc42daf33a5d64268209
+2026-09-01-wangh-workspace-projection-and-lazy-capabilities.md: 506b9eb1d56e519b0a9b46668e826b3e5fcf13f2
+2026-09-01-wangh-workspace-projection-and-lazy-capabilities.zh.md: d8da8453d8c5b848c264d8bf1403dd252f49aef8

@@ -476,6 +476,22 @@ export function apply(ctx: Context): void {
   // The per-session input machine registry (SessionInputResolver face; published as
   // ctx.conversation.input by the service below sharing this one instance).
   const inputHub = new InputHub(ctx, t)
+  const uploadReferencedFile = async (
+    sessionId: SessionId,
+    directory: string,
+    file: File,
+  ): Promise<string> => {
+    if (uploadWorkspaceFile === undefined) throw new Error(t('file.uploadUnavailable'))
+    const path = await uploadWorkspaceFile(directory, file)
+    const shell = inputHub.shell(sessionId)
+    const input = shell.snapshot
+    shell.insertReference(fileReference(path), {
+      start: input.draft.length,
+      end: input.draft.length,
+      draftRev: input.draftRev,
+    })
+    return path
+  }
 
   // The composer-block registry: a plugin that knows a session cannot send —
   // ui-model-selection, when no adapter serves the session's route — raises a block
@@ -687,6 +703,7 @@ export function apply(ctx: Context): void {
         return {
           keyboard: undefined,
           addImages: undefined,
+          uploadFiles: undefined,
           removeImage: undefined,
           draftImages: undefined,
           resolveSubmitMode: (running, gesture, steeringAvailable) =>
@@ -718,6 +735,11 @@ export function apply(ctx: Context): void {
             return error instanceof Error ? error.message : String(error)
           }
         },
+        uploadFiles: uploadWorkspaceFile === undefined
+          ? undefined
+          : async (files) => {
+            for (const file of files) await uploadReferencedFile(sessionId, '', file)
+          },
         removeImage: (id) => {
           conversation.releaseDraftImage(id)
           shell.removeImage(id)
@@ -879,17 +901,8 @@ export function apply(ctx: Context): void {
       closeDetails: () => { layout.closeDetails() },
       workspaces,
       ...(uploadWorkspaceFile === undefined ? {} : {
-        uploadFile: async (directory: string, file: File) => {
-          const path = await uploadWorkspaceFile(directory, file)
-          const shell = inputHub.shell(sessionId)
-          const input = shell.snapshot
-          shell.insertReference(fileReference(path), {
-            start: input.draft.length,
-            end: input.draft.length,
-            draftRev: input.draftRev,
-          })
-          return path
-        },
+        uploadFile: (directory: string, file: File) =>
+          uploadReferencedFile(sessionId, directory, file),
       }),
       hooks: { workspaceBinding: workspaceBindingStore },
     }),

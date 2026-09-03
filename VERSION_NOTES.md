@@ -35,6 +35,11 @@ Worker；Files 与 Terminal 继续使用同一服务端派生 cwd。
   claims，GPT、Claude、Gemini、Grok 与 DeepSeek 不再先进入错误的模型专属搜索链路。
 - 文件面板、拖拽上传、目录浏览和 Terminal 保持在同一 Workspace cwd；同一 cwd 的 PTY
   跨 Agent Run 复用，Workspace 根目录改变才建立新的 DSH Session，仍复用热 Worker。
+- Composer 的回形针、粘贴与整页拖放现在共用一条文件入口。PNG/JPEG/WebP/GIF 保留为
+  DSH 原生图片附件，PDF、DOCX、PPTX、Markdown、代码及其他文件上传到当前会话目录并
+  插入文件引用；上传完成前禁止发送，右侧 Files 与 Composer 使用同一 Workspace 路径。
+- `time-context` 快照在 Agent step 间复用五分钟，仍向模型提供当前日期和时区，但其内部
+  Runtime environment 节点不再作为普通对话步骤重复展示。
 - Workspace 和模式切换沿用同一个浏览器文档与缓存目录；连续切换取消过期 rebind 请求，
   不触发全局连接重建或重复目录加载。
 - 异步拓展目录加载完成后由 `ResizeObserver` 重新定位菜单，选项增加时仍完整向上展开；
@@ -49,6 +54,9 @@ Worker；Files 与 Terminal 继续使用同一服务端派生 cwd。
   OpenWebUI 前端回归 `6 files / 38 tests`，Python 模块编译通过。
 - DSH Session/runtime、Extensions、菜单、Web tool 与 preset 聚焦回归
   `7 files / 255 tests`；DSH 类型检查和完整 production build 通过。
+- DSH GUI 完整回归 `289 files / 4087 tests`，Web 浏览器 replay 完整回归
+  `79 files / 262 tests`；问答、Plan、Goal 和 Subagent 场景显式开启各自可选拓展，避免
+  测试夹具将默认关闭误判为运行卡死。
 - OpenWebUI production build、三套上游 overlay 指纹检查、Agent Note 格式与分类检查、
   本次修改的两组翻译配对及 `git diff --check` 通过。
 - 复用现有 wanglabai-rc13 Compose 项目、数据库、Redis、Workspace 和四个 Worker 状态

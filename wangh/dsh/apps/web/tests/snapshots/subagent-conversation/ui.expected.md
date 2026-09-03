@@ -47,6 +47,8 @@
 - button "Branch into a new conversation":
   - img
 - textbox "Message the agent"
+- button "Upload files":
+  - img
 - button "Commands":
   - img
 - 'button "Access mode, current: Custom"': Custom

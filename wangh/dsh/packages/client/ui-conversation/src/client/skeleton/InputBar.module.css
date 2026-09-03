@@ -101,6 +101,10 @@
   background: var(--dsw-alias-state-business-primary);
 }
 
+.fileInput {
+  display: none;
+}
+
 .accessory {
   display: flex;
   align-items: center;

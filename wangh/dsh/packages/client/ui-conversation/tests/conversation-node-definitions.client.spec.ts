@@ -532,6 +532,24 @@ describe('built-in conversation node Definitions', () => {
     })
   })
 
+  it('keeps time context available to replay without rendering it in Chat', () => {
+    const value = assembler([
+      at(1, 'user/message', {
+        ...textMessage('time-context', 'Time sampled while preparing turn 1, step 1'),
+        source: {
+          kind: 'plugin',
+          plugin: 'time-context',
+          form: 'snapshot',
+          sections: [{ name: 'time-context', text: 'Time sampled while preparing turn 1, step 1' }],
+        },
+      }, { surfaceOp: 'append' }),
+    ])
+
+    const current = snapshot(value)
+    expect(node(current, 'context')).toBeUndefined()
+    expect(current.order).toEqual([])
+  })
+
   it('associates each direct message with its immediately following session recall', () => {
     const value = assembler([
       at(1, 'user/message', textMessage('citing-research', '@Research notes what changed?'), { surfaceOp: 'append' }),

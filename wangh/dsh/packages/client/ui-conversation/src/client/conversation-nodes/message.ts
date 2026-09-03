@@ -37,6 +37,12 @@ function isCompactionCheckpoint(event: Parameters<ConversationNodeDefinition['ma
   return source.kind === 'plugin' && source.plugin === 'compact'
 }
 
+function isTimeContextSource(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null) return false
+  const source = value as { readonly kind?: unknown; readonly plugin?: unknown }
+  return source.kind === 'plugin' && source.plugin === 'time-context'
+}
+
 /** User, steering, and injected-context message classification Definition. */
 export const messageDefinition: ConversationNodeDefinition<MessageNode> = {
   kind: 'input-message',
@@ -81,6 +87,7 @@ export const messageDefinition: ConversationNodeDefinition<MessageNode> = {
   update: context => context.state,
   buildViewNode: (context) => {
     if (context.state === undefined) return null
+    if (context.state.kind === 'context' && isTimeContextSource(context.state.source)) return null
     return chatNode(context, context.state.kind, context.state.seq, context.state)
   },
 }

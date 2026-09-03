@@ -15,6 +15,8 @@
 
 - id: time-context
   name: '@deepseek-ai/dsh-time-context'
+  config:
+    refreshIntervalMs: 300000
 
 - id: persistent-shell
   name: cordis:group

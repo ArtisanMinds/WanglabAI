@@ -5,7 +5,7 @@
 // decoration backdrop, error banners, status strips, and the focus-keeping mousedown.
 
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import { act, cleanup, fireEvent, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { bindSnapshotSelector } from '@deepseek-ai/dsh-client-test-runtime'
 import {
   createSnapshotStore, EMPTY_CHAT_SNAPSHOT, EMPTY_CONVERSATION_VIEWS,
@@ -90,6 +90,7 @@ interface BenchOptions {
   rightItems?: React.ReactNode
   attachments?: readonly ComposerAttachment[]
   addImages?: (files: readonly File[]) => string | null
+  uploadFiles?: (files: readonly File[]) => Promise<void>
   commandMenuOpen?: boolean
   busyEnter?: 'queue' | 'steer'
   toggleCommandMenu?: (selection: { start: number; end: number }) => void
@@ -171,6 +172,7 @@ function bench(over?: BenchOptions) {
     inputActions: shell.actions,
     keyboard: shell,
     addImages: over?.addImages ?? (() => null),
+    uploadFiles: over?.uploadFiles,
     removeImage,
     draftImages: ids => ids.flatMap((id) => {
       const attachment = over?.attachments?.find(candidate => candidate.id === id)
@@ -222,21 +224,25 @@ function attachmentOwner(slotCalls: readonly { key: string; owner: unknown }[]):
   throw new Error('attachment slot was not rendered')
 }
 
-describe('image draft rail', () => {
-  it('collects clipboard files while preserving text from a mixed paste', () => {
+describe('composer file intake', () => {
+  it('partitions pasted images and workspace files while preserving text', () => {
     const addImages = vi.fn(() => null)
-    const { textarea, shell } = bench({ addImages })
+    const uploadFiles = vi.fn(() => Promise.resolve())
+    const { textarea, shell } = bench({ addImages, uploadFiles })
     const image = new File([Uint8Array.of(1, 2, 3)], 'pixel.png', { type: 'image/png' })
+    const document = new File(['report'], 'report.pdf', { type: 'application/pdf' })
     fireEvent.paste(textarea, {
       clipboardData: {
         items: [
           { kind: 'string', type: 'text/plain', getAsFile: () => null },
           { kind: 'file', type: 'image/png', getAsFile: () => image },
+          { kind: 'file', type: 'application/pdf', getAsFile: () => document },
         ],
         getData: () => '同时粘贴的文字',
       },
     })
     expect(addImages).toHaveBeenCalledWith([image])
+    expect(uploadFiles).toHaveBeenCalledWith([document])
     expect(shell.snapshot.draft).toBe('同时粘贴的文字')
   })
 
@@ -251,7 +257,7 @@ describe('image draft rail', () => {
     }
     const png = (bytes: number, name: string) => new File([new ArrayBuffer(bytes)], name, { type: 'image/png' })
     const intake = (result: ReturnType<typeof bench>, files: File[]) => {
-      act(() => { attachmentOwner(result.slotCalls).onAddImages(files) })
+      act(() => { attachmentOwner(result.slotCalls).onAddFiles(files) })
     }
     // Count: three at once over a two-image limit → the whole batch refused.
     const overCount = bench({ addImages: vi.fn(() => null), imageLimits: limits })
@@ -281,10 +287,12 @@ describe('image draft rail', () => {
     expect(within.view.queryByRole('alert')).toBeNull()
   })
 
-  it('announces the format problem before any limit when the batch holds a non-image', () => {
-    const addImages = vi.fn(() => '仅支持 PNG、JPG、WebP、GIF 格式的图片')
+  it('routes ordinary files to the workspace uploader without applying image limits', () => {
+    const addImages = vi.fn(() => null)
+    const uploadFiles = vi.fn(() => Promise.resolve())
     const result = bench({
       addImages,
+      uploadFiles,
       imageLimits: {
         maxImageBytes: 8,
         maxImagesPerMessage: 1,
@@ -294,14 +302,38 @@ describe('image draft rail', () => {
         mediaTypes: ['image/png'] as const,
       },
     })
-    // Oversized AND over-count AND wrong type: the format rejection wins.
     const files = [
       new File([new ArrayBuffer(64)], 'a.pdf', { type: 'application/pdf' }),
       new File([new ArrayBuffer(64)], 'b.pdf', { type: 'application/pdf' }),
     ]
-    act(() => { attachmentOwner(result.slotCalls).onAddImages(files) })
-    expect(addImages).toHaveBeenCalledWith(files)
-    expect(result.view.getByRole('alert').textContent).toContain('仅支持 PNG、JPG、WebP、GIF 格式的图片')
+    act(() => { attachmentOwner(result.slotCalls).onAddFiles(files) })
+    expect(uploadFiles).toHaveBeenCalledWith(files)
+    expect(addImages).not.toHaveBeenCalled()
+    expect(result.view.queryByRole('alert')).toBeNull()
+  })
+
+  it('uploads ordinary files selected from the composer paperclip', () => {
+    const uploadFiles = vi.fn(() => Promise.resolve())
+    const result = bench({ uploadFiles })
+    const input = result.view.container.querySelector<HTMLInputElement>('input[type="file"]')!
+    const document = new File(['notes'], 'notes.md', { type: 'text/markdown' })
+    fireEvent.change(input, { target: { files: [document] } })
+    expect(uploadFiles).toHaveBeenCalledWith([document])
+    expect(input.value).toBe('')
+  })
+
+  it('keeps submission disabled until a workspace upload settles', async () => {
+    const pending = Promise.withResolvers<void>()
+    const result = bench({ draft: 'Use the report', uploadFiles: () => pending.promise })
+    const input = result.view.container.querySelector<HTMLInputElement>('input[type="file"]')!
+    fireEvent.change(input, {
+      target: { files: [new File(['report'], 'report.pdf', { type: 'application/pdf' })] },
+    })
+
+    expect(result.button.disabled).toBe(true)
+    expect(result.view.getByRole('button', { name: '正在上传文件…' }).getAttribute('aria-busy')).toBe('true')
+    pending.resolve()
+    await waitFor(() => { expect(result.button.disabled).toBe(false) })
   })
 
   it('projects display-ready limits into the attachment slot', () => {
@@ -373,7 +405,7 @@ describe('image draft rail', () => {
       const paste = () => {
         fireEvent.paste(textarea, {
           clipboardData: {
-            items: [{ kind: 'file', type: 'text/plain', getAsFile: () => new File(['x'], 'note.txt', { type: 'text/plain' }) }],
+            items: [{ kind: 'file', type: 'image/png', getAsFile: () => new File(['x'], 'note.png', { type: 'image/png' }) }],
             getData: () => '',
           },
         })
@@ -394,7 +426,7 @@ describe('image draft rail', () => {
     const addImages = vi.fn(() => '图片读取服务不可用')
     const result = bench({ addImages })
     act(() => {
-      attachmentOwner(result.slotCalls).onAddImages([
+      attachmentOwner(result.slotCalls).onAddFiles([
         new File([Uint8Array.of(1)], 'x.png', { type: 'image/png' }),
       ])
     })
