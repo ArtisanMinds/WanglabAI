@@ -52,6 +52,7 @@ const WORK_TOOLS: readonly ToolEntry[] = [
   { name: 'write', description: 'Write a file', enabled: true },
   { name: 'job_list', description: 'List jobs', enabled: true },
   { name: 'subagent', description: 'Delegate work', enabled: true },
+  { name: 'ask_user_question', description: 'Ask the user', enabled: false },
   { name: 'mcp__research__sources', description: 'Collect research sources', enabled: false },
 ]
 
@@ -304,6 +305,7 @@ describe('SkillControl', () => {
     expect(screen.getByRole('menuitem', { name: /fetch/i })).toBeTruthy()
     expect(screen.queryByRole('menuitem', { name: /pdf/i })).toBeNull()
     expect(screen.queryByRole('menuitem', { name: /presentations/i })).toBeNull()
+    expect(screen.queryByRole('menuitem', { name: 'ask_user_question' })).toBeNull()
 
     view.rerender(<SkillControl {...props({
       listSkills,
@@ -320,6 +322,7 @@ describe('SkillControl', () => {
     expect(screen.getByRole('menuitem', { name: /code/i })).toBeTruthy()
     expect(screen.getByRole('menuitem', { name: /background jobs/i })).toBeTruthy()
     expect(screen.getByRole('menuitem', { name: /subagents/i })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: 'ask_user_question' }).getAttribute('aria-pressed')).toBe('false')
     expect(screen.queryByRole('menuitem', { name: /workflows/i })).toBeNull()
     expect(screen.getByRole('menuitem', { name: 'mcp · research · sources' })).toBeTruthy()
     expect(listSkills).toHaveBeenCalledTimes(2)

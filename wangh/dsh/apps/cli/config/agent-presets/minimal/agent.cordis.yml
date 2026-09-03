@@ -13,6 +13,9 @@
   config:
     maxBytes: 65536
 
+- id: time-context
+  name: '@deepseek-ai/dsh-time-context'
+
 - id: persistent-shell
   name: cordis:group
   group: true
@@ -125,4 +128,4 @@
     fetch: true
     fetchTimeoutMs: 60000
     searchMaxQueries: 4
-    searchTimeoutMs: 60000
+    searchTimeoutMs: 30000

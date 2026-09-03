@@ -293,7 +293,7 @@ describe('embedded WangH bootstrap', () => {
     await retarget
     await Promise.resolve()
 
-    expect(b.api.callsOf('session.list')).toHaveLength(listCalls)
+    expect(b.api.callsOf('session.list')).toHaveLength(listCalls + 1)
     expect(b.api.callsOf('session.create')).toEqual([{
       cwd: '/workspace/b',
       sessionId: 'session-b',
@@ -333,7 +333,7 @@ describe('embedded WangH bootstrap', () => {
     expect(historySessions.filter(id => id === 'session-a')).toHaveLength(initialHistoryCount)
   })
 
-  it('hot-retargets an empty draft without list, history, or subagent RPCs', async () => {
+  it('hot-retargets an empty draft without history or subagent RPCs', async () => {
     const b = bench()
     await feedList(b, [{ id: 'session-a', cwd: '/workspace/a' }])
     b.svc.open(sid('session-a'))
@@ -352,7 +352,7 @@ describe('embedded WangH bootstrap', () => {
       sessionId: 'draft-b',
     }])
     expect(b.svc.list.getSnapshot().current).toBe('draft-b')
-    expect(b.api.callsOf('session.list')).toHaveLength(lists)
+    expect(b.api.callsOf('session.list')).toHaveLength(lists + 1)
     expect(b.api.callsOf('session.history')).toHaveLength(histories)
     expect(b.api.callsOf('subagent.list')).toHaveLength(catalogs)
   })
@@ -382,7 +382,7 @@ describe('embedded WangH bootstrap', () => {
     expect(b.api.callsOf('session.history')).toHaveLength(1)
   })
 
-  it('selects a mirrored target without list or create RPCs', async () => {
+  it('selects a mirrored target after one authoritative list without creating it', async () => {
     const b = bench()
     await feedList(b, [
       { id: 'session-a', cwd: '/workspace/a' },
@@ -397,7 +397,7 @@ describe('embedded WangH bootstrap', () => {
     await Promise.resolve()
 
     expect(b.svc.list.getSnapshot().current).toBe('session-b')
-    expect(b.api.callsOf('session.list')).toHaveLength(lists)
+    expect(b.api.callsOf('session.list')).toHaveLength(lists + 1)
     expect(b.api.callsOf('session.create')).toHaveLength(0)
   })
 

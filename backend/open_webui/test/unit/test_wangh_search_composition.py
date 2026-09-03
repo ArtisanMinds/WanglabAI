@@ -33,10 +33,7 @@ def test_wangh_search_uses_one_neutral_provider_without_hosted_llm_routing():
 
     assert rows["web"]["config"]["searchProvider"] == "wanglab-mcp"
     assert rows["web"]["config"]["fetchProvider"] == "http"
-    # The hosted provider is available for native Claude/Responses/Gemini
-    # routes; unsupported DeepSeek Chat Completions still decline and use this
-    # configured neutral MCP provider.
-    assert rows["web-search-deepseek"]["config"]["apiKeyEnv"] == "DEEPSEEK_API_KEY"
+    assert rows["web-search-deepseek"]["disabled"] is True
     assert rows["wanglab-web-search-mcp"]["name"] == (
         "/opt/wangh/wanglab-search-provider.mjs"
     )

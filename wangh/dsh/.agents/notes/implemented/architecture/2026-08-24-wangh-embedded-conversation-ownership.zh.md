@@ -18,7 +18,7 @@ WangH 使用共享热 DSH worker 池。Agent 会话继续按租户隔离，并�
 
 在第一条提示词之前，编辑器显示 Workspace 选择。未选择的 draft 使用其私有对话目录；选择共享 Workspace 根目录后，采用一个不可变 cwd 为该根目录的空白 DSH Session。OpenWebUI 原生子文件夹可作为子空间选择：同一 Workspace 根目录内只改变侧栏位置，不改变 cwd，也不创建新的 DSH Session。切换根目录会把常驻浏览器文档重定向到同一热 Worker 上的新 Session。第一条提示词会锁定该绑定。文件 RPC、模型可见的文件系统与 Shell 工具、Skills 和底部 Terminal 都解析到同一 cwd。共享 Workspace 按用户和根目录复用一个 PTY；私有 Workspace 按用户和对话使用一个 PTY。存活 PTY 会被复用，显式关闭会释放它，Workspace 变更绝不会复用另一 cwd 的 PTY。
 
-公开模式目录只包含 Chat 和 Work。两者都把 Shell、文件读取与检索、Skill loader、用户询问和上下文压缩作为不重复显示的核心能力。原生“拓展”菜单读取每个 Session 的实际 `tool.list` 与 `skill.list` 目录：Chat 展示已安装的联网与代码组，Work 还展示后台任务、子代理、工作流和已安装文档 Skill。内置模式的已安装 Skill 初始均为关闭。选择通过 `tool.select` 或 `skill.select` 记录，并由能力所属 registry 强制执行；未安装能力不会以合成选项出现。完整 Skill 正文只在被选择并调用时进入模型上下文。
+公开模式目录只包含 Chat 和 Work。两者都把 Shell、文件发现与读取、图片读取、Skill loader 和上下文压缩作为不重复显示的核心能力。原生“拓展”菜单读取每个 Session 的实际 `tool.list` 与 `skill.list` 目录：Chat 展示 Search、Fetch 与代码组，Work 还展示后台任务、子代理、工作流、用户询问和已安装文档 Skill。所有可见拓展初始均为关闭。选择通过 `tool.select` 或 `skill.select` 记录，并由能力所属 registry 强制执行；未安装能力不会以合成选项出现。完整 Skill 正文只在被选择并调用时进入模型上下文。
 
 OpenWebUI 的管理员管理模型目录是投影到嵌入客户端的唯一模型名单。管理员标签定义可见分组，模型元数据提供显示名、简介、模态和图标。每个精确的用户与模型组合会恢复用户上次接受的推理档位；如果没有，则使用 DSH 适配器拥有的 `defaultEffort`。初始嵌入身份和带修订号的浏览器缓存，会在权威 RPC 刷新时继续显示当前模型和上次成功的目录。
 

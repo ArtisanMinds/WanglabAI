@@ -16,7 +16,7 @@ Status: implemented
 
 Host 派生的 workspace 绑定是唯一 cwd 权威。浏览器上传、拖拽、目录创建、导航、预览、模型可见的文件与 Shell 工具，以及底部 Terminal 都解析该绑定。终端凭据仅为交互式 PTY 路径携带 `persistent_terminal`；当用户、DSH 会话和 cwd 均未改变时，它可以跨越新的 Agent Run。普通进程仍绑定单个 Run，会话或 cwd 变化时不能复用该 PTY 凭据。
 
-原生“拓展”菜单从 `tool.list` 与 `skill.list` 获取清单。Shell、文件读取与检索、Skill loader 和用户询问是隐藏核心能力；Chat 展示已安装的联网与代码组，Work 还展示已安装的后台任务、子代理、工作流和文档条目。内置模式的已安装 Skill 初始均为关闭，选择通过 `tool.select` 或 `skill.select` 记录并强制执行。常驻模型上下文只包含已启用且模型可调用的 Skill 名称与简介；完整说明仅在模型调用 `skill(name)` 或用户显式调用对应斜杠入口时读取。WangH 不挂载或强制提供全局 `time-context`；`clientTimeZone` 仍是持久用户消息元数据，只有有意注册 DSH 原生能力的组合才会把时间指引交给模型。
+原生“拓展”菜单从 `tool.list` 与 `skill.list` 获取清单。Shell、文件发现与读取、图片读取和 Skill loader 是隐藏核心能力。Chat 展示 Search、Fetch 与代码组；Work 还展示已安装的后台任务、子代理、工作流、用户询问和文档条目。所有可见 Tool 与 Skill 初始均为关闭，选择通过 `tool.select` 或 `skill.select` 记录并强制执行。常驻模型上下文只包含已启用且模型可调用的 Skill 名称与简介；完整说明仅在模型调用 `skill(name)` 或用户显式调用对应斜杠入口时读取。Search 使用模型中立的 `wanglab-mcp` provider，Fetch 使用 DSH 的 HTTP provider；所选模型通过自己的协议 adapter 接收这两个函数工具。Chat 与 Work 在各自 preset 组合内注册原生 `time-context`，让每一步在模型请求前记录浏览器时区时间，而不额外暴露拓展开关。
 
 助手消息仅在悬浮或键盘聚焦时，在时间、耗时、TTFT 和吞吐指标旁显示当前轮次的权威 `Cost`。对话的权威累计金额与底部的轮次、步骤、LLM/工具耗时、缓存和 token 信息共用一行。两个值都来自 New API/DSH 计费回执；浏览器既不估算价格，也不改写模型身份或用量。
 
@@ -36,7 +36,7 @@ Host 派生的 workspace 绑定是唯一 cwd 权威。浏览器上传、拖拽�
 
 在第一条提示词前选择 Workspace，会在不离开 Hero、也不创建对话记录的情况下同时确定执行根目录和 OpenWebUI 原生文件夹。子空间只改变其 Workspace 根目录内的侧栏位置。右侧 Files 面板、模型工具和底部 Terminal 观察同一根目录，未选择 Workspace 的对话保留隔离的私有目录。
 
-持久 PTY 在常规 Run 轮换间保持热状态，而不会扩大进程凭据。Skill 路由对模型保持可见，但说明正文和可选时间上下文只在调用时进入历史，从而提高提示词稳定性和缓存复用。
+持久 PTY 在常规 Run 轮换间保持热状态，而不会扩大进程凭据。Skill 路由对模型保持可见，但说明正文只在调用时进入历史。时间保持为紧凑的逐步运行时读数，而不是由用户管理的拓展。
 
 文件夹创建与首条提示词实体化增加一个 Host 拥有的同步步骤。计费可能在生成后结算，因此界面保留上次确认的回执，并在更新的权威值到达时刷新现有指标界面。
 

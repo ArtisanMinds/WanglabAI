@@ -143,6 +143,51 @@ describe('Menu', () => {
     expect(screen.queryByRole('tooltip')).toBeNull()
   })
 
+  it('repositions a portaled menu when its asynchronous content changes size', () => {
+    let reposition: ResizeObserverCallback | undefined
+    const observe = vi.fn()
+    const disconnect = vi.fn()
+    class ResizeObserverStub {
+      constructor(callback: ResizeObserverCallback) { reposition = callback }
+      observe = observe
+      disconnect = disconnect
+      unobserve = vi.fn()
+    }
+    vi.stubGlobal('ResizeObserver', ResizeObserverStub)
+    try {
+      const getAnchorRect = vi.fn(() => ({
+        bottom: 80,
+        height: 20,
+        left: 24,
+        right: 124,
+        top: 60,
+        width: 100,
+        x: 24,
+        y: 60,
+        toJSON: () => ({}),
+      } as DOMRect))
+      const view = render(
+        <Menu
+          open
+          portal
+          side="top"
+          anchor={<span>trigger</span>}
+          items={[{ id: 'loading', label: 'Loading' }]}
+          getAnchorRect={getAnchorRect}
+          onSelect={() => {}}
+          onClose={() => {}}
+        />)
+      expect(observe).toHaveBeenCalledWith(screen.getByRole('menu'))
+      const calls = getAnchorRect.mock.calls.length
+      act(() => { reposition?.([], {} as ResizeObserver) })
+      expect(getAnchorRect.mock.calls.length).toBe(calls + 1)
+      view.unmount()
+      expect(disconnect).toHaveBeenCalledOnce()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('renders a leading icon and a separator between groups', () => {
     render(
       <Menu

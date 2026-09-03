@@ -163,7 +163,14 @@ export function Menu({ open, anchor, items, selectedId, selectedIds, onSelect, o
     place()
     window.addEventListener('scroll', place, true)
     window.addEventListener('resize', place)
+    const list = listRef.current
+    let observer: ResizeObserver | null = null
+    if (typeof ResizeObserver !== 'undefined' && list !== null) {
+      observer = new ResizeObserver(place)
+      observer.observe(list)
+    }
     return () => {
+      observer?.disconnect()
       window.removeEventListener('scroll', place, true)
       window.removeEventListener('resize', place)
     }

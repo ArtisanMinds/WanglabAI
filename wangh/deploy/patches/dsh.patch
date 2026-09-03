@@ -851,7 +851,7 @@ index 0000000000..c6b530a9b2
 +后端测试固定连接重排时的指纹稳定性、秘密排除及每个回放相关输入变化时的身份变化。`llm-pi-ai` 测试固定第 2 版兼容、第 3 版写入和提供方重绑定、不可变 profile 快照，以及身份、API、模型和相同提供方不匹配时的签名删除。
 diff --git a/.agents/notes/implemented/architecture/2026-08-24-wangh-embedded-conversation-ownership.i18n.yaml b/.agents/notes/implemented/architecture/2026-08-24-wangh-embedded-conversation-ownership.i18n.yaml
 new file mode 100644
-index 0000000000..33d0b5918f
+index 0000000000..6e60f9f4e8
 --- /dev/null
 +++ b/.agents/notes/implemented/architecture/2026-08-24-wangh-embedded-conversation-ownership.i18n.yaml
 @@ -0,0 +1,6 @@
@@ -859,11 +859,11 @@ index 0000000000..33d0b5918f
 +# side as of the last confirmed-consistent state. Both languages carry equal authority;
 +# after editing either side, bring the other along and re-record with:
 +#   pnpm run verify-translation-pairing --write .agents/notes/implemented/architecture/2026-08-24-wangh-embedded-conversation-ownership.md
-+2026-08-24-wangh-embedded-conversation-ownership.md: 6604d1d58113668d0f5ae2dde366ab0fa5531569
-+2026-08-24-wangh-embedded-conversation-ownership.zh.md: f799bec72a596b8b496cfd45d2786e1d07b8322c
++2026-08-24-wangh-embedded-conversation-ownership.md: e9ff73f84dc4c9032baa2ab96691bdbe3a0da1ce
++2026-08-24-wangh-embedded-conversation-ownership.zh.md: 1705acbd9c8ef70c92f5156b019eb8f0d32b036f
 diff --git a/.agents/notes/implemented/architecture/2026-08-24-wangh-embedded-conversation-ownership.md b/.agents/notes/implemented/architecture/2026-08-24-wangh-embedded-conversation-ownership.md
 new file mode 100644
-index 0000000000..68b411cec8
+index 0000000000..e9ff73f84d
 --- /dev/null
 +++ b/.agents/notes/implemented/architecture/2026-08-24-wangh-embedded-conversation-ownership.md
 @@ -0,0 +1,47 @@
@@ -887,7 +887,7 @@ index 0000000000..68b411cec8
 +
 +Before the first prompt, the composer exposes the Workspace choice. An unselected draft uses its private conversation directory; selecting a shared Workspace root adopts a blank DSH Session whose immutable cwd is that root. Native OpenWebUI child folders are selectable subspaces: they change sidebar placement inside the same root without changing cwd or creating another DSH Session. Changing roots retargets the resident browser document to a new Session on the same hot Worker. The first prompt locks the binding. File RPCs, model-facing filesystem and Shell tools, Skills, and the bottom Terminal all resolve the same cwd. Shared Workspaces reuse one PTY per user and root; private Workspaces use one PTY per user and conversation. A live PTY is reused, explicit close releases it, and a Workspace change never reuses a PTY from another cwd.
 +
-+The public mode roster contains Chat and Work. Both keep Shell, file reading and search, the Skill loader, user questions, and context compaction as hidden core capabilities. The native Extensions menu reads each Session's actual `tool.list` and `skill.list` catalogs: Chat exposes installed Web and code groups, while Work additionally exposes background jobs, subagents, workflows, and installed document Skills. Built-in modes start with installed Skills disabled. A selection is logged through `tool.select` or `skill.select` and enforced by the owning registry; an unavailable capability never appears as a synthetic option. A complete Skill body enters model context only when selected and invoked.
++The public mode roster contains Chat and Work. Both keep Shell, file discovery and reading, image reading, the Skill loader, and context compaction as hidden core capabilities. The native Extensions menu reads each Session's actual `tool.list` and `skill.list` catalogs: Chat exposes Search, Fetch, and code groups, while Work additionally exposes background jobs, subagents, workflows, user questions, and installed document Skills. Every visible extension starts disabled. A selection is logged through `tool.select` or `skill.select` and enforced by the owning registry; an unavailable capability never appears as a synthetic option. A complete Skill body enters model context only when selected and invoked.
 +
 +OpenWebUI's administrator-managed model catalog is the only model roster projected into the embedded client. Administrator tags define visible groups, and model metadata supplies the display name, description, modalities, and icon. Each exact user-model pair restores the user's last accepted reasoning effort; without one, DSH's adapter-owned `defaultEffort` applies. The initial embedded identity and a revisioned browser cache keep the current model and last good directory visible while the authoritative RPC refreshes.
 +
@@ -916,7 +916,7 @@ index 0000000000..68b411cec8
 +The shared worker is an availability and capacity dependency, so deployment health checks and worker affinity must remain operational. Authoritative title and billing results may settle after the assistant response; the UI keeps the last confirmed value and refreshes asynchronously instead of inventing one.
 diff --git a/.agents/notes/implemented/architecture/2026-08-24-wangh-embedded-conversation-ownership.zh.md b/.agents/notes/implemented/architecture/2026-08-24-wangh-embedded-conversation-ownership.zh.md
 new file mode 100644
-index 0000000000..ee80a813f7
+index 0000000000..1705acbd9c
 --- /dev/null
 +++ b/.agents/notes/implemented/architecture/2026-08-24-wangh-embedded-conversation-ownership.zh.md
 @@ -0,0 +1,47 @@
@@ -940,7 +940,7 @@ index 0000000000..ee80a813f7
 +
 +在第一条提示词之前，编辑器显示 Workspace 选择。未选择的 draft 使用其私有对话目录；选择共享 Workspace 根目录后，采用一个不可变 cwd 为该根目录的空白 DSH Session。OpenWebUI 原生子文件夹可作为子空间选择：同一 Workspace 根目录内只改变侧栏位置，不改变 cwd，也不创建新的 DSH Session。切换根目录会把常驻浏览器文档重定向到同一热 Worker 上的新 Session。第一条提示词会锁定该绑定。文件 RPC、模型可见的文件系统与 Shell 工具、Skills 和底部 Terminal 都解析到同一 cwd。共享 Workspace 按用户和根目录复用一个 PTY；私有 Workspace 按用户和对话使用一个 PTY。存活 PTY 会被复用，显式关闭会释放它，Workspace 变更绝不会复用另一 cwd 的 PTY。
 +
-+公开模式目录只包含 Chat 和 Work。两者都把 Shell、文件读取与检索、Skill loader、用户询问和上下文压缩作为不重复显示的核心能力。原生“拓展”菜单读取每个 Session 的实际 `tool.list` 与 `skill.list` 目录：Chat 展示已安装的联网与代码组，Work 还展示后台任务、子代理、工作流和已安装文档 Skill。内置模式的已安装 Skill 初始均为关闭。选择通过 `tool.select` 或 `skill.select` 记录，并由能力所属 registry 强制执行；未安装能力不会以合成选项出现。完整 Skill 正文只在被选择并调用时进入模型上下文。
++公开模式目录只包含 Chat 和 Work。两者都把 Shell、文件发现与读取、图片读取、Skill loader 和上下文压缩作为不重复显示的核心能力。原生“拓展”菜单读取每个 Session 的实际 `tool.list` 与 `skill.list` 目录：Chat 展示 Search、Fetch 与代码组，Work 还展示后台任务、子代理、工作流、用户询问和已安装文档 Skill。所有可见拓展初始均为关闭。选择通过 `tool.select` 或 `skill.select` 记录，并由能力所属 registry 强制执行；未安装能力不会以合成选项出现。完整 Skill 正文只在被选择并调用时进入模型上下文。
 +
 +OpenWebUI 的管理员管理模型目录是投影到嵌入客户端的唯一模型名单。管理员标签定义可见分组，模型元数据提供显示名、简介、模态和图标。每个精确的用户与模型组合会恢复用户上次接受的推理档位；如果没有，则使用 DSH 适配器拥有的 `defaultEffort`。初始嵌入身份和带修订号的浏览器缓存，会在权威 RPC 刷新时继续显示当前模型和上次成功的目录。
 +
@@ -969,7 +969,7 @@ index 0000000000..ee80a813f7
 +共享 worker 是可用性和容量依赖，因此部署健康检查和 worker 亲和性必须持续有效。权威标题和计费结果可能在助手回复后结算；界面保留上次确认值并异步刷新，而不是臆造值。
 diff --git a/.agents/notes/implemented/architecture/2026-09-01-wangh-workspace-projection-and-lazy-capabilities.i18n.yaml b/.agents/notes/implemented/architecture/2026-09-01-wangh-workspace-projection-and-lazy-capabilities.i18n.yaml
 new file mode 100644
-index 0000000000..2bc96bd21d
+index 0000000000..f22eacf52f
 --- /dev/null
 +++ b/.agents/notes/implemented/architecture/2026-09-01-wangh-workspace-projection-and-lazy-capabilities.i18n.yaml
 @@ -0,0 +1,6 @@
@@ -977,11 +977,11 @@ index 0000000000..2bc96bd21d
 +# side as of the last confirmed-consistent state. Both languages carry equal authority;
 +# after editing either side, bring the other along and re-record with:
 +#   pnpm run verify-translation-pairing --write .agents/notes/implemented/architecture/2026-09-01-wangh-workspace-projection-and-lazy-capabilities.md
-+2026-09-01-wangh-workspace-projection-and-lazy-capabilities.md: c1f3ac435fc2c72c136fc02041a3c3a68d24ffd9
-+2026-09-01-wangh-workspace-projection-and-lazy-capabilities.zh.md: 3e1e6168f8cceaa54a81aa5f47dd11591be50ff8
++2026-09-01-wangh-workspace-projection-and-lazy-capabilities.md: 6c71e7bda3aba12e03187f2e77bc34a5db0ed5be
++2026-09-01-wangh-workspace-projection-and-lazy-capabilities.zh.md: e7d8d3fe3c4dc1b61740cc42daf33a5d64268209
 diff --git a/.agents/notes/implemented/architecture/2026-09-01-wangh-workspace-projection-and-lazy-capabilities.md b/.agents/notes/implemented/architecture/2026-09-01-wangh-workspace-projection-and-lazy-capabilities.md
 new file mode 100644
-index 0000000000..3a420864cd
+index 0000000000..6c71e7bda3
 --- /dev/null
 +++ b/.agents/notes/implemented/architecture/2026-09-01-wangh-workspace-projection-and-lazy-capabilities.md
 @@ -0,0 +1,45 @@
@@ -1003,7 +1003,7 @@ index 0000000000..3a420864cd
 +
 +The Host-derived workspace binding is the only cwd authority. Browser upload, drag-and-drop, directory creation, navigation, preview, model-facing file and Shell tools, and the bottom Terminal all resolve that binding. A terminal credential carries `persistent_terminal` only for the interactive PTY path; it can survive a new Agent Run when user, DSH session, and cwd are unchanged. Ordinary processes remain bound to one Run, and a session or cwd change cannot reuse the PTY credential.
 +
-+The native Extensions menu obtains its inventory from `tool.list` and `skill.list`. Shell, file reading and search, the Skill loader, and user questions remain hidden core capabilities; Chat exposes installed Web and code groups, while Work adds installed jobs, subagent, workflow, and document entries. Built-in modes start with installed Skills disabled, and selection is logged and enforced through `tool.select` or `skill.select`. The standing model context contains only enabled, model-invocable Skill catalog names and descriptions; complete instructions are read only when the model calls `skill(name)` or a user explicitly invokes the corresponding slash entry. WangH does not mount or force a global `time-context`; `clientTimeZone` remains durable user-message metadata, and time guidance reaches the model only through a composition that deliberately registers the native DSH capability.
++The native Extensions menu obtains its inventory from `tool.list` and `skill.list`. Shell, file discovery and reading, image reading, and the Skill loader remain hidden core capabilities. Chat exposes Search, Fetch, and code groups; Work adds installed jobs, subagent, workflow, user-question, and document entries. Every visible tool and Skill starts disabled, and selection is logged and enforced through `tool.select` or `skill.select`. The standing model context contains only enabled, model-invocable Skill catalog names and descriptions; complete instructions are read only when the model calls `skill(name)` or a user explicitly invokes the corresponding slash entry. Search executes through the model-neutral `wanglab-mcp` provider, while Fetch uses DSH's HTTP provider; the selected model receives both function tools through its own protocol adapter. Chat and Work register native `time-context` inside their preset composition so each step records the browser-zone timestamp before its model request without exposing another extension toggle.
 +
 +The assistant message reveals the current turn's authoritative `Cost` beside its time, duration, TTFT, and throughput metrics only on hover or keyboard focus. The conversation's authoritative cumulative amount shares the bottom turns, steps, LLM/tool duration, cache, and token line. Both values come from New API/DSH billing receipts; the browser neither estimates price nor rewrites model identity or usage.
 +
@@ -1023,7 +1023,7 @@ index 0000000000..3a420864cd
 +
 +Selecting a Workspace before the first prompt determines both the execution root and the conversation's native OpenWebUI folder without leaving the Hero or creating a chat row. A child subspace changes only sidebar placement inside its Workspace root. The right Files panel, model tools, and bottom Terminal observe the same root, while a no-Workspace conversation retains an isolated private directory.
 +
-+Persistent PTYs remain warm across ordinary Run turnover without widening process credentials. Skill routing remains visible to the model, but instruction bodies and optional time context enter history only when invoked, improving prompt stability and cache reuse.
++Persistent PTYs remain warm across ordinary Run turnover without widening process credentials. Skill routing remains visible to the model, but instruction bodies enter history only when invoked. Time remains a compact per-step runtime reading rather than a user-managed extension.
 +
 +Folder creation and first-prompt materialization add one Host-owned synchronization step. Billing can settle after generation, so the UI retains the last confirmed receipt and updates the existing metric surfaces when a newer authoritative value arrives.
 +
@@ -1032,7 +1032,7 @@ index 0000000000..3a420864cd
 +Workspace-folder tests pin marker-based root reuse, nested subspace selection, Hero residency, first-prompt assignment, and `selectedFolder` synchronization. Workspace and Terminal tests pin upload and preview against the bound root, persistent PTY reuse across Agent Runs, and rejection across Session or cwd changes. Capability tests pin native catalog filtering and selection, summary-only Skill context, invocation-time body loading, and absence of forced time context; conversation UI tests pin hover-only turn `Cost` and cumulative cost in the shared footer line.
 diff --git a/.agents/notes/implemented/architecture/2026-09-01-wangh-workspace-projection-and-lazy-capabilities.zh.md b/.agents/notes/implemented/architecture/2026-09-01-wangh-workspace-projection-and-lazy-capabilities.zh.md
 new file mode 100644
-index 0000000000..cf2999c1c5
+index 0000000000..e7d8d3fe3c
 --- /dev/null
 +++ b/.agents/notes/implemented/architecture/2026-09-01-wangh-workspace-projection-and-lazy-capabilities.zh.md
 @@ -0,0 +1,45 @@
@@ -1054,7 +1054,7 @@ index 0000000000..cf2999c1c5
 +
 +Host 派生的 workspace 绑定是唯一 cwd 权威。浏览器上传、拖拽、目录创建、导航、预览、模型可见的文件与 Shell 工具，以及底部 Terminal 都解析该绑定。终端凭据仅为交互式 PTY 路径携带 `persistent_terminal`；当用户、DSH 会话和 cwd 均未改变时，它可以跨越新的 Agent Run。普通进程仍绑定单个 Run，会话或 cwd 变化时不能复用该 PTY 凭据。
 +
-+原生“拓展”菜单从 `tool.list` 与 `skill.list` 获取清单。Shell、文件读取与检索、Skill loader 和用户询问是隐藏核心能力；Chat 展示已安装的联网与代码组，Work 还展示已安装的后台任务、子代理、工作流和文档条目。内置模式的已安装 Skill 初始均为关闭，选择通过 `tool.select` 或 `skill.select` 记录并强制执行。常驻模型上下文只包含已启用且模型可调用的 Skill 名称与简介；完整说明仅在模型调用 `skill(name)` 或用户显式调用对应斜杠入口时读取。WangH 不挂载或强制提供全局 `time-context`；`clientTimeZone` 仍是持久用户消息元数据，只有有意注册 DSH 原生能力的组合才会把时间指引交给模型。
++原生“拓展”菜单从 `tool.list` 与 `skill.list` 获取清单。Shell、文件发现与读取、图片读取和 Skill loader 是隐藏核心能力。Chat 展示 Search、Fetch 与代码组；Work 还展示已安装的后台任务、子代理、工作流、用户询问和文档条目。所有可见 Tool 与 Skill 初始均为关闭，选择通过 `tool.select` 或 `skill.select` 记录并强制执行。常驻模型上下文只包含已启用且模型可调用的 Skill 名称与简介；完整说明仅在模型调用 `skill(name)` 或用户显式调用对应斜杠入口时读取。Search 使用模型中立的 `wanglab-mcp` provider，Fetch 使用 DSH 的 HTTP provider；所选模型通过自己的协议 adapter 接收这两个函数工具。Chat 与 Work 在各自 preset 组合内注册原生 `time-context`，让每一步在模型请求前记录浏览器时区时间，而不额外暴露拓展开关。
 +
 +助手消息仅在悬浮或键盘聚焦时，在时间、耗时、TTFT 和吞吐指标旁显示当前轮次的权威 `Cost`。对话的权威累计金额与底部的轮次、步骤、LLM/工具耗时、缓存和 token 信息共用一行。两个值都来自 New API/DSH 计费回执；浏览器既不估算价格，也不改写模型身份或用量。
 +
@@ -1074,7 +1074,7 @@ index 0000000000..cf2999c1c5
 +
 +在第一条提示词前选择 Workspace，会在不离开 Hero、也不创建对话记录的情况下同时确定执行根目录和 OpenWebUI 原生文件夹。子空间只改变其 Workspace 根目录内的侧栏位置。右侧 Files 面板、模型工具和底部 Terminal 观察同一根目录，未选择 Workspace 的对话保留隔离的私有目录。
 +
-+持久 PTY 在常规 Run 轮换间保持热状态，而不会扩大进程凭据。Skill 路由对模型保持可见，但说明正文和可选时间上下文只在调用时进入历史，从而提高提示词稳定性和缓存复用。
++持久 PTY 在常规 Run 轮换间保持热状态，而不会扩大进程凭据。Skill 路由对模型保持可见，但说明正文只在调用时进入历史。时间保持为紧凑的逐步运行时读数，而不是由用户管理的拓展。
 +
 +文件夹创建与首条提示词实体化增加一个 Host 拥有的同步步骤。计费可能在生成后结算，因此界面保留上次确认的回执，并在更新的权威值到达时刷新现有指标界面。
 +
@@ -1525,7 +1525,7 @@ index 4ed2f61879..0000000000
 -一个专门的 Web E2E 针对已发布 bundle 覆盖评分、备注、重载恢复与撤回。它必须在重载后先 hover 未评分的控件，再断言恢复后的状态，因为正是那次延迟的 list 读取让 sidecar 的值出现——该测试记录了这一顺序，而不是绕开它。把 controller 的 list 恢复逻辑破坏掉会让该规格失败，因此这条持久性断言是有效的。
 diff --git a/.agents/notes/implemented/feature/2026-08-21-wangh-embedded-conversation-controls.i18n.yaml b/.agents/notes/implemented/feature/2026-08-21-wangh-embedded-conversation-controls.i18n.yaml
 new file mode 100644
-index 0000000000..590ced981b
+index 0000000000..8e34ce93ec
 --- /dev/null
 +++ b/.agents/notes/implemented/feature/2026-08-21-wangh-embedded-conversation-controls.i18n.yaml
 @@ -0,0 +1,6 @@
@@ -1533,11 +1533,11 @@ index 0000000000..590ced981b
 +# side as of the last confirmed-consistent state. Both languages carry equal authority;
 +# after editing either side, bring the other along and re-record with:
 +#   pnpm run verify-translation-pairing --write .agents/notes/implemented/feature/2026-08-21-wangh-embedded-conversation-controls.md
-+2026-08-21-wangh-embedded-conversation-controls.md: 4317cc3d41d45c9d8d1266d4cf385ef0cc1707fb
-+2026-08-21-wangh-embedded-conversation-controls.zh.md: 44ebc063943b8aab1582ec39ab6ca9a27ae4cf74
++2026-08-21-wangh-embedded-conversation-controls.md: 441426dd8533fd4000d7a78d9a779789200c6e91
++2026-08-21-wangh-embedded-conversation-controls.zh.md: 8e7a583e2cb37fdcabb8f56aeab375ca6b111fc3
 diff --git a/.agents/notes/implemented/feature/2026-08-21-wangh-embedded-conversation-controls.md b/.agents/notes/implemented/feature/2026-08-21-wangh-embedded-conversation-controls.md
 new file mode 100644
-index 0000000000..4317cc3d41
+index 0000000000..441426dd85
 --- /dev/null
 +++ b/.agents/notes/implemented/feature/2026-08-21-wangh-embedded-conversation-controls.md
 @@ -0,0 +1,101 @@
@@ -1569,9 +1569,9 @@ index 0000000000..4317cc3d41
 +
 +### Conversation modes and Skill
 +
-+The embedded product projects DSH's native `minimal` and `standard` compositions as Chat and Work. Chat keeps conversation, Web search and fetch, files, persistent Shell for code and commands, and compaction; installed Skills start disabled, and planning, goals, background jobs, delegation, and workflows are absent. Work carries the complete WangH Agent composition and starts with every installed Skill enabled. Selecting another model changes only the session's model route and reasoning choice; it does not rebuild either composition.
++The embedded product projects DSH's native `minimal` and `standard` compositions as Chat and Work. Chat offers a compact catalog for conversation, Web search and fetch, files, persistent Shell for code and commands, and compaction. Work offers the complete WangH Agent catalog, including planning, goals, background jobs, delegation, document work, and workflows. Both modes start with installed Skills and optional extensions disabled; native Shell, file reading, image reading, file search, Skill loading, and user interaction remain enabled without appearing as extension switches. Selecting another model changes only the session's model route and reasoning choice; it does not rebuild either composition.
 +
-+The conversation capability control is named Skill and uses DSH's native Skill icon. It reads the native Skill and tool catalogs once when opened: installed Skills remain individual entries, while selectable Web, code, jobs, subagent, and workflow tools appear as grouped controls. Persistent Shell and the preset's base filesystem remain native capabilities rather than pretend Skills. Built-in Chat and Work selection lets DSH apply its preset defaults once; WangH does not repeat `tool.list` and `tool.select` after the preset switch. Custom modes alone overlay their saved Skill and tool choices.
++The conversation capability control is named Skill and uses DSH's native Skill icon. It reads the native Skill and tool catalogs once when opened: installed Skills remain individual entries, while selectable Web, code, jobs, subagent, document, and workflow tools appear as grouped controls. Persistent Shell and the preset's base filesystem remain native capabilities rather than pretend Skills. Built-in Chat and Work selection lets DSH apply the closed extension defaults once; WangH does not repeat `tool.list` and `tool.select` after the preset switch. Custom modes alone overlay their saved Skill and tool choices.
 +
 +A custom mode is a user-owned, user-named configuration based on Chat or Work, not a third shipped composition and not the Skill control. WangH stores each user's mode names, default, base, and selected Skill and tool ids in that user's settings. The mode roster projects only the current user's entries. Selecting one mounts its native base and reapplies its saved choices, while later successful choices update that mode. No custom-mode directory, per-mode process, or shared preset mutation is created.
 +
@@ -1631,7 +1631,7 @@ index 0000000000..4317cc3d41
 +
 +Backend tests pin administrator-only model projection, structured and legacy connection model resolution, first-tag metadata, exact effort preservation and per-user memory, deterministic workspace and terminal ids, prompt-only draft materialization, draft-safe utility access, atomic empty-chat binding, conversation-rooted multipart upload, first-run locking, terminal cwd-before-create ordering, cleanup after invalid creation responses, time-context composition, and provider-neutral search registration. Native relay tests pin Chat Completions, Responses, Anthropic Messages, and Gemini payload identity, including adapter-owned cache, reasoning, metadata, tool, and replay fields. Provider tests pin bounded MCP search and HTTP fetch results. Client tests pin parsed directory reuse, stale-effort replacement, merged model groups, hover descriptions, image capability marks, Workspace and Terminal access without a materialization event, workspace binding, picker and drag-and-drop upload, inserted file references, bottom-dock terminal connection, per-turn Cost placement, conversation-total placement, collapse persistence, and explicit tab release. Type checking, GUI tests, built Web replay, the OpenWebUI Svelte check, production builds, and an isolated candidate browser run cover the assembled surface.
 +
-+Mode tests pin per-user roster and default isolation, Chat/Work base mapping, named custom-mode creation and removal, custom Skill and tool selection persistence and replay, Chat starting without installed Skills, Work starting with all installed Skills, and built-in mode switches clearing prior custom restrictions while retaining native Shell, file editing, Web search, and Web fetch.
++Mode tests pin per-user roster and default isolation, Chat/Work base mapping, named custom-mode creation and removal, custom Skill and tool selection persistence and replay, both built-in modes starting without installed Skills or optional extensions, their different available catalogs, and mode switches clearing prior custom restrictions while retaining the hidden native core tools.
 +
 +Billing tests pin first-turn zero display, confirmed values during settlement, multi-run and cross-session chat accumulation, metadata exclusion from the current turn, event-coalesced batch reconciliation, usage-driven client refresh, and bounded polling.
 +
@@ -1639,12 +1639,12 @@ index 0000000000..4317cc3d41
 +
 +The selected model identity is stable from the first embedded paint through replies, and the selector reflects the same model roster administrators manage elsewhere in OpenWebUI. Reasoning behavior follows exact DSH capabilities while retaining each user's last valid choice. An abandoned blank page leaves no sidebar chat row even when its Workspace or Terminal was opened, and its short-lived DSH session is reaped after the configured TTL. Every materialized conversation has a clear filesystem root, project selection is explicit and immutable once execution begins, and files plus Terminal live beside Chat and Trajectory. The shared runtime keeps one user context while four bounded, leased PTY slots prevent an unbounded terminal population. Web search and fetch produce DSH-native tool results without an auxiliary model turn. Short catalog caches may delay a just-saved administrator change for at most their configured few seconds; a normal reopen or forced retry then observes it.
 +
-+Chat remains useful for ordinary work without carrying Work's orchestration schemas, and Custom reuses those two mounted compositions instead of multiplying DSH processes. A custom mode's saved Skill and tool ids can become invalid when an administrator removes a capability; DSH then rejects the selection explicitly rather than silently substituting another capability.
++Chat remains useful for ordinary work without carrying Work's orchestration schemas, and Custom reuses those two mounted compositions instead of multiplying DSH processes. Optional schemas consume no model context until the user enables them; Work differs from Chat by offering the broader catalog, not by injecting it by default. A custom mode's saved Skill and tool ids can become invalid when an administrator removes a capability; DSH then rejects the selection explicitly rather than silently substituting another capability.
 +
 +Users see each turn's confirmed amount beside that reply's runtime metrics and one cumulative amount below the composer, without converting provider telemetry into a bill. A newly completed provider response can remain marked as updating until New API publishes its consume record; the confirmed amount remains visible during that interval.
 diff --git a/.agents/notes/implemented/feature/2026-08-21-wangh-embedded-conversation-controls.zh.md b/.agents/notes/implemented/feature/2026-08-21-wangh-embedded-conversation-controls.zh.md
 new file mode 100644
-index 0000000000..44ebc06394
+index 0000000000..8e7a583e2c
 --- /dev/null
 +++ b/.agents/notes/implemented/feature/2026-08-21-wangh-embedded-conversation-controls.zh.md
 @@ -0,0 +1,101 @@
@@ -1676,9 +1676,9 @@ index 0000000000..44ebc06394
 +
 +### 对话模式与 Skill
 +
-+嵌入式产品把 DSH 原生的 `minimal` 和 `standard` 组装投影为 Chat 与 Work。Chat 保留对话、Web 搜索与抓取、文件、用于运行代码和命令的持久 Shell 和上下文压缩；已安装 Skill 默认关闭，且不包含计划、目标、后台任务、委派和工作流。Work 携带完整的 WangH Agent 组装，并默认启用全部已安装 Skill。选择其他模型只改变会话的模型路由和推理选择，不会重建任一组装。
++嵌入式产品把 DSH 原生的 `minimal` 和 `standard` 组装投影为 Chat 与 Work。Chat 提供精简的能力目录，包括对话、Web 搜索与抓取、文件、用于运行代码和命令的持久 Shell 以及上下文压缩。Work 提供完整的 WangH Agent 能力目录，包括计划、目标、后台任务、委派、文档工作和工作流。两种模式都默认关闭已安装 Skill 和可选扩展；原生 Shell、文件读取、图片读取、文件搜索、Skill 加载与用户交互能力保持启用，但不显示为扩展开关。选择其他模型只改变会话的模型路由和推理选择，不会重建任一组装。
 +
-+对话能力控件名为 Skill，并使用 DSH 原生 Skill 图标。它在打开时读取一次原生 Skill 与工具目录：已安装 Skill 仍逐项显示，可选的联网、代码、后台任务、子代理和工作流工具则按组显示。持久 Shell 与 preset 的基础文件系统仍是原生能力，不伪装成 Skill。选择内置 Chat 或 Work 时只由 DSH 应用一次 preset 默认值；WangH 不会在切换后重复调用 `tool.list` 与 `tool.select`。只有 Custom 模式会覆盖其保存的 Skill 与工具选择。
++对话能力控件名为 Skill，并使用 DSH 原生 Skill 图标。它在打开时读取一次原生 Skill 与工具目录：已安装 Skill 仍逐项显示，可选的联网、代码、后台任务、子代理、文档和工作流工具则按组显示。持久 Shell 与 preset 的基础文件系统仍是原生能力，不伪装成 Skill。选择内置 Chat 或 Work 时只由 DSH 应用一次关闭扩展的默认值；WangH 不会在切换后重复调用 `tool.list` 与 `tool.select`。只有 Custom 模式会覆盖其保存的 Skill 与工具选择。
 +
 +自定义模式是用户所有、用户命名并基于 Chat 或 Work 的配置，不是第三种随附组装，也不是 Skill 控件。WangH 在每位用户自己的设置中保存模式名称、默认模式、基础模式以及已选 Skill 和工具 id。模式名册只投影当前用户的条目。选择自定义模式时会挂载其原生基础模式并重新应用已保存的选择，之后成功的选择会更新该模式。该机制不会创建自定义模式目录、每模式进程，也不会修改共享 preset。
 +
@@ -1738,7 +1738,7 @@ index 0000000000..44ebc06394
 +
 +后端测试固定管理员专属模型投影、结构化与旧式连接模型解析、首标签元数据、精确等级保留与按用户记忆、确定性 workspace 和 Terminal id、仅由 prompt 触发的草稿物化、草稿状态下的工具访问、空 chat 原子绑定、对话根目录 multipart 上传、首个 run 后锁定、Terminal 先设置 cwd 再创建的顺序、无效创建响应后的清理、时间上下文组装，以及提供方中立搜索注册。原生中继测试固定 Chat Completions、Responses、Anthropic Messages 与 Gemini 的载荷恒等性，包括适配器拥有的缓存、推理、metadata、工具和 replay 字段。提供方测试固定有界 MCP 搜索和 HTTP 抓取结果。客户端测试固定解析后目录复用、过期 effort 替换、合并模型分组、悬浮简介、图片能力标识、不发送物化事件的 Workspace 与 Terminal 访问、workspace 绑定、文件选择与拖拽上传、插入文件引用、底部 Dock Terminal 连接、本轮 Cost 与对话累计的展示位置、折叠后保活和显式标签释放。类型检查、GUI 测试、构建后 Web 回放、OpenWebUI Svelte 检查、生产构建和独立候选浏览器运行覆盖组合后的界面。
 +
-+模式测试固定每用户名册与默认值隔离、Chat/Work 基础模式映射、命名自定义模式的创建与删除、自定义 Skill 和工具选择的保存与重放、Chat 默认关闭已安装 Skill、Work 默认启用全部已安装 Skill，以及切换内置模式时清除旧自定义限制，同时保留原生 Shell、文件编辑、Web 搜索与抓取。
++模式测试固定每用户名册与默认值隔离、Chat/Work 基础模式映射、命名自定义模式的创建与删除、自定义 Skill 和工具选择的保存与重放、两种内置模式默认关闭已安装 Skill 和可选扩展、二者不同的可用目录，以及切换模式时清除旧自定义限制并保留隐藏的原生核心工具。
 +
 +计费测试固定首轮零金额展示、结算期间保留已确认值、跨多个 run 和 session 的 chat 累计、本轮排除元数据费用、按事件合并唤醒批量对账、用量驱动的客户端刷新以及有界轮询。
 +
@@ -1746,7 +1746,7 @@ index 0000000000..44ebc06394
 +
 +从首次嵌入绘制到模型回复，选定模型身份保持稳定；选择器反映管理员在 OpenWebUI 其他位置管理的同一模型名册。推理行为遵循精确 DSH 能力，同时保留每个用户最后一次有效选择。即使打开过 Workspace 或 Terminal，放弃的空白页面也不会留下侧栏 chat 记录，其短期 DSH session 会在配置的 TTL 后被清理。每个已物化对话都有清晰的文件系统根目录，项目选择是显式的，并在执行开始后不可变；文件和 Terminal 与 Chat、Trajectory 并列存在。共享运行时维持一个用户 context，而四个有界租约 PTY 槽位防止 Terminal 数量无限增长。Web 搜索与抓取无需辅助模型轮次即可生成 DSH 原生工具结果。短时目录缓存可能让刚保存的管理员变更最多延迟配置的数秒；正常重新打开或强制重试随后会读取变更。
 +
-+Chat 在不携带 Work 编排 schema 的情况下仍可完成普通工作，Custom 则复用这两种已挂载组装，不会增加 DSH 进程。管理员移除某项能力后，自定义模式中保存的 Skill 或工具 id 可能失效；DSH 会明确拒绝该选择，而不会静默替换为另一项能力。
++Chat 在不携带 Work 编排 schema 的情况下仍可完成普通工作，Custom 则复用这两种已挂载组装，不会增加 DSH 进程。用户启用可选能力前，其 schema 不占用模型上下文；Work 与 Chat 的区别是提供更宽的目录，而不是默认注入全部能力。管理员移除某项能力后，自定义模式中保存的 Skill 或工具 id 可能失效；DSH 会明确拒绝该选择，而不会静默替换为另一项能力。
 +
 +用户会在每条回复的运行指标旁看到该轮已确认金额，并在输入区下方看到一项对话累计金额，同时提供方 telemetry 不会被转换为账单。提供方响应刚结束时，在 New API 发布消费记录前仍可能标记为正在更新；这段时间会继续显示已确认金额。
 diff --git a/THIRD_PARTY_NOTICES.md b/THIRD_PARTY_NOTICES.md
@@ -2681,10 +2681,10 @@ index c9adee9961..0000000000
 -
 -`agent-loop` registers the one agent factory and throws on a second. The registries own the per-session layering and cannot themselves be per-session. Session persistence must stay host-side or the session list fragments. The sandbox, approval, and permission rows are a deliberate boundary: a preset is exactly as privileged as the plugins it names, so letting one relax its own confinement would defeat the confinement.
 diff --git a/apps/cli/config/agent-presets/minimal/agent.cordis.yml b/apps/cli/config/agent-presets/minimal/agent.cordis.yml
-index 0e1f2b0f5d..b2b81e9120 100644
+index 0e1f2b0f5d..cda21bdc47 100644
 --- a/apps/cli/config/agent-presets/minimal/agent.cordis.yml
 +++ b/apps/cli/config/agent-presets/minimal/agent.cordis.yml
-@@ -1,23 +1,18 @@
+@@ -1,23 +1,21 @@
 -# The `minimal` agent preset: a fixed-prompt, two-tool coding-agent composition.
 -#
 -# The persona is the complete system prompt, so global identity, Web orientation,
@@ -2716,10 +2716,13 @@ index 0e1f2b0f5d..b2b81e9120 100644
 +  config:
 +    maxBytes: 65536
 +
++- id: time-context
++  name: '@deepseek-ai/dsh-time-context'
++
  - id: persistent-shell
    name: cordis:group
    group: true
-@@ -69,8 +64,6 @@
+@@ -69,8 +67,6 @@
            * Please avoid commands that may produce a very large amount of output.
            * Please run long lived commands in the background, e.g. 'Start-Job' or start a server with Start-Process.
  
@@ -2728,7 +2731,7 @@ index 0e1f2b0f5d..b2b81e9120 100644
  - id: filesystem
    name: cordis:group
    group: true
-@@ -79,10 +72,57 @@
+@@ -79,10 +75,57 @@
    config:
      - id: fs-local
        name: '@deepseek-ai/dsh-fs-local'
@@ -2785,7 +2788,7 @@ index 0e1f2b0f5d..b2b81e9120 100644
 +    fetch: true
 +    fetchTimeoutMs: 60000
 +    searchMaxQueries: 4
-+    searchTimeoutMs: 60000
++    searchTimeoutMs: 30000
 diff --git a/apps/cli/config/agent-presets/minimal/preset.yml b/apps/cli/config/agent-presets/minimal/preset.yml
 index 97c714b72a..4043c3d50e 100644
 --- a/apps/cli/config/agent-presets/minimal/preset.yml
@@ -2797,10 +2800,20 @@ index 97c714b72a..4043c3d50e 100644
 +description: 面向直接任务，内置搜索、网页抓取、文件、代码运行与 Shell，可按需启用 Skill；不加载计划、委派和工作流。
  order: 3
 diff --git a/apps/cli/config/agent-presets/standard/agent.cordis.yml b/apps/cli/config/agent-presets/standard/agent.cordis.yml
-index 3bccbc7365..e100e8866f 100644
+index 3bccbc7365..fa56bb8436 100644
 --- a/apps/cli/config/agent-presets/standard/agent.cordis.yml
 +++ b/apps/cli/config/agent-presets/standard/agent.cordis.yml
-@@ -72,17 +72,14 @@
+@@ -32,6 +32,9 @@
+   config:
+     maxBytes: 65536
+ 
++- id: time-context
++  name: '@deepseek-ai/dsh-time-context'
++
+ # ── shell ───────────────────────────────────────────────────────────────────
+ 
+ # `shell-env` stays in the HOST composition: `apps/cli/src/web.ts` injects it to
+@@ -72,17 +75,14 @@
  # chooses is whether its agent can collect and stop background work at all.
  - id: tool-jobs
    name: '@deepseek-ai/dsh-tool-jobs'
@@ -2823,15 +2836,16 @@ index 3bccbc7365..e100e8866f 100644
  - id: tool-skill
    name: '@deepseek-ai/dsh-tool-skill'
  
-@@ -248,5 +245,7 @@
+@@ -248,5 +248,7 @@
  - id: tool-web
    name: '@deepseek-ai/dsh-tool-web'
    config:
 -    fetch: false
+-    searchTimeoutMs: 60000
 +    fetch: true
 +    fetchTimeoutMs: 60000
 +    searchMaxQueries: 4
-     searchTimeoutMs: 60000
++    searchTimeoutMs: 30000
 diff --git a/apps/cli/config/agent-presets/standard/preset.yml b/apps/cli/config/agent-presets/standard/preset.yml
 index caeacd1c1e..43325105af 100644
 --- a/apps/cli/config/agent-presets/standard/preset.yml
@@ -14821,10 +14835,10 @@ index 4012086c3d..323658aed0 100644
     * @param path - absolute or host-resolvable path.
 diff --git a/packages/client/runtime/src/client/embed.ts b/packages/client/runtime/src/client/embed.ts
 new file mode 100644
-index 0000000000..de2103c959
+index 0000000000..3abf9f2311
 --- /dev/null
 +++ b/packages/client/runtime/src/client/embed.ts
-@@ -0,0 +1,226 @@
+@@ -0,0 +1,227 @@
 +/**
 + * Browser-owned embedding facts shared by the runtime and the shell.
 + *
@@ -14926,11 +14940,12 @@ index 0000000000..de2103c959
 +/**
 + * Commit a validated target before hot-retargeting the resident runtime.
 + * @param target - host-selected chat, session, workspace, and model.
-+ * @returns whether the chat-scoped transport base changed.
++ * @returns whether the chat-scoped event stream target changed.
 + */
 +export function setDshEmbeddedTarget(target: DshEmbeddedTarget): boolean {
 +  const host = globals()
 +  const transportChanged = host.__DSH_BASE_PATH__ !== target.basePath
++    || host.__DSH_SESSION_ID__ !== target.sessionId
 +  host.__DSH_BASE_PATH__ = target.basePath
 +  host.__DSH_SESSION_ID__ = target.sessionId
 +  host.__DSH_WORKSPACE_ROOT__ = target.workspaceRoot
@@ -15479,7 +15494,7 @@ index 13aa20d1c8..7712ec8fea 100644
        return summaries.map(summary => summary.sessionId === mutation.sessionId && summary.blank
          ? { ...summary, blank: false }
 diff --git a/packages/client/runtime/src/client/sessions/service.ts b/packages/client/runtime/src/client/sessions/service.ts
-index c66da4e0d3..a87e1e7ab6 100644
+index c66da4e0d3..4a87373c78 100644
 --- a/packages/client/runtime/src/client/sessions/service.ts
 +++ b/packages/client/runtime/src/client/sessions/service.ts
 @@ -27,6 +27,9 @@ import type {
@@ -15597,7 +15612,7 @@ index c66da4e0d3..a87e1e7ab6 100644
 +  /** Rebuild wire-derived state after a real transport connection. */
 +  handleConnected(retarget = false): Promise<void> {
 +    if (!retarget) this.manager.handleConnected()
-+    return this.activateEmbeddedTarget(!retarget)
++    return this.activateEmbeddedTarget(true)
 +  }
 +
 +  /**
@@ -15852,7 +15867,7 @@ index c23e3b3a6c..cedf721611 100644
     * Open a filesystem path with the Host operating system's default application.
     * @param path - absolute or host-resolvable path.
 diff --git a/packages/client/runtime/tests/client-apply.client.spec.ts b/packages/client/runtime/tests/client-apply.client.spec.ts
-index 199181fe2e..d09fcc8b9e 100644
+index 199181fe2e..ad8501491f 100644
 --- a/packages/client/runtime/tests/client-apply.client.spec.ts
 +++ b/packages/client/runtime/tests/client-apply.client.spec.ts
 @@ -11,23 +11,28 @@ import { SESSION_SEARCH_RESULT_LIMIT } from '@deepseek-ai/dsh-host-apiproxy/api'
@@ -15915,7 +15930,7 @@ index 199181fe2e..d09fcc8b9e 100644
  describe('runtime client apply', () => {
    it('mounts slots, Sessions, and Workspaces and fans host frames into both managers', async () => {
      const bench = await mount()
-@@ -145,6 +163,216 @@ describe('runtime client apply', () => {
+@@ -145,6 +163,218 @@ describe('runtime client apply', () => {
      rebuild.mockRestore()
    })
  
@@ -15948,7 +15963,7 @@ index 199181fe2e..d09fcc8b9e 100644
 +    expect(bench.api.callsOf('subagent.list')).toHaveLength(0)
 +  })
 +
-+  it('reconnects a changed chat stream and acknowledges only after history is ready', async () => {
++  it('reconnects a changed session on the same chat path and acknowledges after state is ready', async () => {
 +    const origin = 'https://wangh.test'
 +    const postMessage = vi.fn()
 +    const parent = { postMessage } as unknown as Window
@@ -16000,7 +16015,7 @@ index 199181fe2e..d09fcc8b9e 100644
 +      embeddedWindow.dispatchEvent(embeddedMessage(origin, parent, {
 +        type: DSH_EMBEDDED_REBIND_MESSAGE,
 +        requestId: 'request-b',
-+        basePath: '/api/v1/wanglab/dsh/chats/chat-b',
++        basePath: '/api/v1/wanglab/dsh/chats/chat-a',
 +        sessionId: 'session-b',
 +        workspaceRoot: '/workspace/b',
 +        modelId: 'deepseek-v4-flash',
@@ -16008,9 +16023,9 @@ index 199181fe2e..d09fcc8b9e 100644
 +          projectId: null,
 +          root: '/workspace/b',
 +          locked: true,
-+          chatId: 'chat-b',
++          chatId: 'chat-a',
 +          sessionId: 'session-b',
-+          chatPath: '/c/chat-b',
++          chatPath: '/c/chat-a',
 +          folders: [],
 +        },
 +      }))
@@ -16031,8 +16046,10 @@ index 199181fe2e..d09fcc8b9e 100644
 +        sessionId: 'session-b',
 +        maxMessages: 50,
 +      })
-+      expect(bench.api.callsOf('session.list')).toHaveLength(initialSessionLists)
++      expect(bench.api.callsOf('session.list')).toHaveLength(initialSessionLists + 1)
 +      expect(bench.api.callsOf('workspace.list')).toHaveLength(initialWorkspaceLists)
++      expect((bench.ctx.get('sessions') as SessionRuntime).list.getSnapshot())
++        .toMatchObject({ current: 'session-b', byId: { 'session-b': { running: false } } })
 +      expect(postMessage).not.toHaveBeenCalled()
 +
 +      history.resolve(ok({ events: [], hasMore: false }))
@@ -16145,10 +16162,10 @@ TcmbQNwNhh)BhzMW<`;qh9w-D{
 
 diff --git a/packages/client/runtime/tests/embed.client.spec.ts b/packages/client/runtime/tests/embed.client.spec.ts
 new file mode 100644
-index 0000000000..53fbc705a0
+index 0000000000..d9e563daf4
 --- /dev/null
 +++ b/packages/client/runtime/tests/embed.client.spec.ts
-@@ -0,0 +1,140 @@
+@@ -0,0 +1,146 @@
 +import { afterEach, describe, expect, it, vi } from 'vitest'
 +import {
 +  DSH_EMBEDDED_REBIND_MESSAGE,
@@ -16207,11 +16224,17 @@ index 0000000000..53fbc705a0
 +    })
 +    expect(setDshEmbeddedTarget(target!)).toBe(true)
 +    expect(setDshEmbeddedTarget(target!)).toBe(false)
++    const nextSession = dshEmbeddedTargetMessage(message({
++      sessionId: 'session-b',
++      workspaceRoot: '/workspace/b',
++      workspace: { sessionId: 'session-b', root: '/workspace/b', chatPath: '/c/chat-a' },
++    }), parent, origin)
++    expect(setDshEmbeddedTarget(nextSession!)).toBe(true)
 +    expect(globalThis).toMatchObject({
-+      __DSH_BASE_PATH__: target?.basePath,
-+      __DSH_SESSION_ID__: target?.sessionId,
-+      __DSH_WORKSPACE_ROOT__: target?.workspaceRoot,
-+      __WANGH_WORKSPACE__: target?.workspace,
++      __DSH_BASE_PATH__: nextSession?.basePath,
++      __DSH_SESSION_ID__: nextSession?.sessionId,
++      __DSH_WORKSPACE_ROOT__: nextSession?.workspaceRoot,
++      __WANGH_WORKSPACE__: nextSession?.workspace,
 +      __DSH_MODEL_IDENTITY__: { provider: 'wangh', model: 'model-a', name: 'model-a' },
 +    })
 +  })
@@ -16459,7 +16482,7 @@ index 19e80dfd5b..02db2f1f22 100644
      const { api, session } = makeSession()
      api.onHistory = () => Promise.resolve(err({ code: 'session-not-found', message: 'gone', details: { sessionId: SID } }))
 diff --git a/packages/client/runtime/tests/sessions-service.client.spec.ts b/packages/client/runtime/tests/sessions-service.client.spec.ts
-index b135b56ebe..b7138ba86e 100644
+index b135b56ebe..89864846d5 100644
 --- a/packages/client/runtime/tests/sessions-service.client.spec.ts
 +++ b/packages/client/runtime/tests/sessions-service.client.spec.ts
 @@ -233,6 +233,230 @@ describe('current selection (migrated from ui-layout, arbitrated into the list s
@@ -16526,7 +16549,7 @@ index b135b56ebe..b7138ba86e 100644
 +    await retarget
 +    await Promise.resolve()
 +
-+    expect(b.api.callsOf('session.list')).toHaveLength(listCalls)
++    expect(b.api.callsOf('session.list')).toHaveLength(listCalls + 1)
 +    expect(b.api.callsOf('session.create')).toEqual([{
 +      cwd: '/workspace/b',
 +      sessionId: 'session-b',
@@ -16566,7 +16589,7 @@ index b135b56ebe..b7138ba86e 100644
 +    expect(historySessions.filter(id => id === 'session-a')).toHaveLength(initialHistoryCount)
 +  })
 +
-+  it('hot-retargets an empty draft without list, history, or subagent RPCs', async () => {
++  it('hot-retargets an empty draft without history or subagent RPCs', async () => {
 +    const b = bench()
 +    await feedList(b, [{ id: 'session-a', cwd: '/workspace/a' }])
 +    b.svc.open(sid('session-a'))
@@ -16585,7 +16608,7 @@ index b135b56ebe..b7138ba86e 100644
 +      sessionId: 'draft-b',
 +    }])
 +    expect(b.svc.list.getSnapshot().current).toBe('draft-b')
-+    expect(b.api.callsOf('session.list')).toHaveLength(lists)
++    expect(b.api.callsOf('session.list')).toHaveLength(lists + 1)
 +    expect(b.api.callsOf('session.history')).toHaveLength(histories)
 +    expect(b.api.callsOf('subagent.list')).toHaveLength(catalogs)
 +  })
@@ -16615,7 +16638,7 @@ index b135b56ebe..b7138ba86e 100644
 +    expect(b.api.callsOf('session.history')).toHaveLength(1)
 +  })
 +
-+  it('selects a mirrored target without list or create RPCs', async () => {
++  it('selects a mirrored target after one authoritative list without creating it', async () => {
 +    const b = bench()
 +    await feedList(b, [
 +      { id: 'session-a', cwd: '/workspace/a' },
@@ -16630,7 +16653,7 @@ index b135b56ebe..b7138ba86e 100644
 +    await Promise.resolve()
 +
 +    expect(b.svc.list.getSnapshot().current).toBe('session-b')
-+    expect(b.api.callsOf('session.list')).toHaveLength(lists)
++    expect(b.api.callsOf('session.list')).toHaveLength(lists + 1)
 +    expect(b.api.callsOf('session.create')).toHaveLength(0)
 +  })
 +
@@ -23470,7 +23493,7 @@ index 0000000000..341641d68f
 +}
 diff --git a/packages/client/ui-conversation/src/client/skeleton/SkillControl.tsx b/packages/client/ui-conversation/src/client/skeleton/SkillControl.tsx
 new file mode 100644
-index 0000000000..aab5da10ca
+index 0000000000..a248624a1d
 --- /dev/null
 +++ b/packages/client/ui-conversation/src/client/skeleton/SkillControl.tsx
 @@ -0,0 +1,443 @@
@@ -23524,7 +23547,7 @@ index 0000000000..aab5da10ca
 +// Shell and file reading are implicit in every WangH session. Optional
 +// capabilities stay visible in the native Extensions menu.
 +const CORE_TOOL_NAMES = new Set([
-+  'bash', 'read', 'read_image', 'glob', 'grep', 'skill', 'ask_user_question',
++  'bash', 'read', 'read_image', 'glob', 'grep', 'skill',
 +])
 +
 +interface ToolGroup {
@@ -23795,7 +23818,7 @@ index 0000000000..aab5da10ca
 +  ]
 +  const selectableCount = groups.length + skills.length
 +  const selectedCount = selectedIds.length
-+  const entries: MenuEntry[] = state.status === 'loading' || (open && !sessionAvailable)
++  const entries: MenuEntry[] = state.status === 'loading' || (open && state.status === 'idle')
 +    ? [{ id: '__loading__', label: t('capabilities.loading'), disabled: true }]
 +    : [
 +      ...(state.error === null
@@ -28780,10 +28803,10 @@ index c88ffd6b5b..070c82e987 100644
      // The agent-preset chip sits in the same row, for the same reason: both
 diff --git a/packages/client/ui-conversation/tests/skill-control.client.spec.tsx b/packages/client/ui-conversation/tests/skill-control.client.spec.tsx
 new file mode 100644
-index 0000000000..cd40bffb46
+index 0000000000..0daf2d2876
 --- /dev/null
 +++ b/packages/client/ui-conversation/tests/skill-control.client.spec.tsx
-@@ -0,0 +1,404 @@
+@@ -0,0 +1,448 @@
 +// @vitest-environment jsdom
 +import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 +import type { ComponentProps } from 'react'
@@ -28838,6 +28861,7 @@ index 0000000000..cd40bffb46
 +  { name: 'write', description: 'Write a file', enabled: true },
 +  { name: 'job_list', description: 'List jobs', enabled: true },
 +  { name: 'subagent', description: 'Delegate work', enabled: true },
++  { name: 'ask_user_question', description: 'Ask the user', enabled: false },
 +  { name: 'mcp__research__sources', description: 'Collect research sources', enabled: false },
 +]
 +
@@ -29090,6 +29114,7 @@ index 0000000000..cd40bffb46
 +    expect(screen.getByRole('menuitem', { name: /fetch/i })).toBeTruthy()
 +    expect(screen.queryByRole('menuitem', { name: /pdf/i })).toBeNull()
 +    expect(screen.queryByRole('menuitem', { name: /presentations/i })).toBeNull()
++    expect(screen.queryByRole('menuitem', { name: 'ask_user_question' })).toBeNull()
 +
 +    view.rerender(<SkillControl {...props({
 +      listSkills,
@@ -29106,8 +29131,50 @@ index 0000000000..cd40bffb46
 +    expect(screen.getByRole('menuitem', { name: /code/i })).toBeTruthy()
 +    expect(screen.getByRole('menuitem', { name: /background jobs/i })).toBeTruthy()
 +    expect(screen.getByRole('menuitem', { name: /subagents/i })).toBeTruthy()
++    expect(screen.getByRole('menuitem', { name: 'ask_user_question' }).getAttribute('aria-pressed')).toBe('false')
 +    expect(screen.queryByRole('menuitem', { name: /workflows/i })).toBeNull()
 +    expect(screen.getByRole('menuitem', { name: 'mcp · research · sources' })).toBeTruthy()
++    expect(listSkills).toHaveBeenCalledTimes(2)
++    expect(listTools).toHaveBeenCalledTimes(2)
++  })
++
++  it('shows loading instead of an empty catalog when Work opens immediately after switching', async () => {
++    const workSkills = Promise.withResolvers<readonly SkillEntry[]>()
++    const workTools = Promise.withResolvers<readonly ToolEntry[]>()
++    const listSkills = vi.fn()
++      .mockResolvedValueOnce(CATALOG.map(skill => ({ ...skill, enabled: false })))
++      .mockReturnValueOnce(workSkills.promise)
++    const listTools = vi.fn()
++      .mockResolvedValueOnce(TOOLS.map(tool => ({ ...tool, enabled: false })))
++      .mockReturnValueOnce(workTools.promise)
++    const view = render(<SkillControl {...props({
++      listSkills,
++      listTools,
++      useSessions: sessions('minimal'),
++    })} />)
++
++    fireEvent.click(screen.getByRole('button', { name: /(?:Extensions|拓展)/ }))
++    await screen.findByRole('menuitem', { name: /^Search$/i })
++
++    view.rerender(<SkillControl {...props({
++      listSkills,
++      listTools,
++      useSessions: sessions('standard'),
++    })} />)
++    fireEvent.click(screen.getByRole('button', { name: /(?:Extensions|拓展)/ }))
++
++    expect(screen.getByRole('menuitem', { name: 'Loading capabilities…' })).toBeTruthy()
++    expect(screen.queryByRole('menuitem', { name: 'No optional capabilities in this mode' })).toBeNull()
++
++    await act(async () => {
++      workSkills.resolve(CATALOG.map(skill => ({ ...skill, enabled: false })))
++      workTools.resolve(WORK_TOOLS.map(tool => ({ ...tool, enabled: false })))
++    })
++
++    expect(await screen.findByRole('menuitem', { name: /presentations/i })).toBeTruthy()
++    expect(screen.getByRole('menuitem', { name: /^Search$/i }).getAttribute('aria-pressed')).toBe('false')
++    expect(screen.getByRole('menuitem', { name: /background jobs/i }).getAttribute('aria-pressed')).toBe('false')
++    expect(screen.getByRole('menuitem', { name: /pdf/i }).getAttribute('aria-pressed')).toBe('false')
 +    expect(listSkills).toHaveBeenCalledTimes(2)
 +    expect(listTools).toHaveBeenCalledTimes(2)
 +  })
@@ -38056,7 +38123,7 @@ index 7bc0c5aced..ce047b2ae1 100644
   * class remains as a hook for owner-side emphasis. */
  .selected {
 diff --git a/packages/client/ui-primitives/src/Menu.tsx b/packages/client/ui-primitives/src/Menu.tsx
-index 46c30b8afb..f9253b1c29 100644
+index 46c30b8afb..a3a69337ef 100644
 --- a/packages/client/ui-primitives/src/Menu.tsx
 +++ b/packages/client/ui-primitives/src/Menu.tsx
 @@ -13,6 +13,7 @@ import type { CSSProperties, ReactNode } from 'react'
@@ -38078,7 +38145,22 @@ index 46c30b8afb..f9253b1c29 100644
    /** Destructive row: error-colored text/icon and danger hover fill. */
    danger?: boolean
    /** Nested card opened to the right on hover/focus. */
-@@ -209,6 +214,31 @@ export function Menu({ open, anchor, items, selectedId, selectedIds, onSelect, o
+@@ -158,7 +163,14 @@ export function Menu({ open, anchor, items, selectedId, selectedIds, onSelect, o
+     place()
+     window.addEventListener('scroll', place, true)
+     window.addEventListener('resize', place)
++    const list = listRef.current
++    let observer: ResizeObserver | null = null
++    if (typeof ResizeObserver !== 'undefined' && list !== null) {
++      observer = new ResizeObserver(place)
++      observer.observe(list)
++    }
+     return () => {
++      observer?.disconnect()
+       window.removeEventListener('scroll', place, true)
+       window.removeEventListener('resize', place)
+     }
+@@ -209,6 +221,31 @@ export function Menu({ open, anchor, items, selectedId, selectedIds, onSelect, o
      const hasSub = entry.submenu !== undefined && entry.submenu.length > 0
      const subOpen = hasSub && openSubmenuId === entry.id
      const selected = entry.id === selectedId || selectedIds?.includes(entry.id) === true
@@ -38110,7 +38192,7 @@ index 46c30b8afb..f9253b1c29 100644
      return (
        <div
          key={entry.id}
-@@ -216,27 +246,9 @@ export function Menu({ open, anchor, items, selectedId, selectedIds, onSelect, o
+@@ -216,27 +253,9 @@ export function Menu({ open, anchor, items, selectedId, selectedIds, onSelect, o
          onMouseEnter={() => { setOpenSubmenuId(hasSub ? entry.id : null) }}
          onMouseLeave={() => { setOpenSubmenuId(null) }}
        >
@@ -38449,10 +38531,10 @@ index 4dff78d784..d78b2d8774 100644
 +    : <div className={css.markdown}>{children}</div>
  })
 diff --git a/packages/client/ui-primitives/tests/atoms.client.spec.tsx b/packages/client/ui-primitives/tests/atoms.client.spec.tsx
-index 568853d0cb..125f6ad11c 100644
+index 568853d0cb..3fd5bfe493 100644
 --- a/packages/client/ui-primitives/tests/atoms.client.spec.tsx
 +++ b/packages/client/ui-primitives/tests/atoms.client.spec.tsx
-@@ -120,6 +120,29 @@ describe('Menu', () => {
+@@ -120,6 +120,74 @@ describe('Menu', () => {
      fireEvent.keyDown(document, { key: 'a' })
    })
  
@@ -38477,6 +38559,51 @@ index 568853d0cb..125f6ad11c 100644
 +    expect(screen.getByRole('tooltip').textContent).toBe('Search current information')
 +    fireEvent.blur(web)
 +    expect(screen.queryByRole('tooltip')).toBeNull()
++  })
++
++  it('repositions a portaled menu when its asynchronous content changes size', () => {
++    let reposition: ResizeObserverCallback | undefined
++    const observe = vi.fn()
++    const disconnect = vi.fn()
++    class ResizeObserverStub {
++      constructor(callback: ResizeObserverCallback) { reposition = callback }
++      observe = observe
++      disconnect = disconnect
++      unobserve = vi.fn()
++    }
++    vi.stubGlobal('ResizeObserver', ResizeObserverStub)
++    try {
++      const getAnchorRect = vi.fn(() => ({
++        bottom: 80,
++        height: 20,
++        left: 24,
++        right: 124,
++        top: 60,
++        width: 100,
++        x: 24,
++        y: 60,
++        toJSON: () => ({}),
++      } as DOMRect))
++      const view = render(
++        <Menu
++          open
++          portal
++          side="top"
++          anchor={<span>trigger</span>}
++          items={[{ id: 'loading', label: 'Loading' }]}
++          getAnchorRect={getAnchorRect}
++          onSelect={() => {}}
++          onClose={() => {}}
++        />)
++      expect(observe).toHaveBeenCalledWith(screen.getByRole('menu'))
++      const calls = getAnchorRect.mock.calls.length
++      act(() => { reposition?.([], {} as ResizeObserver) })
++      expect(getAnchorRect.mock.calls.length).toBe(calls + 1)
++      view.unmount()
++      expect(disconnect).toHaveBeenCalledOnce()
++    } finally {
++      vi.unstubAllGlobals()
++    }
 +  })
 +
    it('renders a leading icon and a separator between groups', () => {
@@ -44954,7 +45081,7 @@ index 1e4a701512..ddf4c91009 100644
      "access": "public"
    },
 diff --git a/packages/host/apiproxy/README.i18n.yaml b/packages/host/apiproxy/README.i18n.yaml
-index b658b72b5b..2a86aadf31 100644
+index b658b72b5b..78dad04319 100644
 --- a/packages/host/apiproxy/README.i18n.yaml
 +++ b/packages/host/apiproxy/README.i18n.yaml
 @@ -2,5 +2,5 @@
@@ -44963,10 +45090,10 @@ index b658b72b5b..2a86aadf31 100644
  #   pnpm run verify-translation-pairing --write packages/host/apiproxy/README.md
 -README.md: 27efe5a75eb6947d71f95c0a60e590c15a35887c
 -README.zh.md: 71f4e63a013170c6822a5c8dae28bc5f899b271a
-+README.md: e299565a9994e5844fc055f86906e1b2ef77cb30
-+README.zh.md: 52dd4e4fba4b3ca9ec79c219452614da6bd3e8e6
++README.md: fa1e12bd5f19fdb20fbaccefcb588dc4b4fe5eaa
++README.zh.md: 117dfc8cc590c5fc9237725f29bdd1bbd2bf9295
 diff --git a/packages/host/apiproxy/README.md b/packages/host/apiproxy/README.md
-index 27efe5a75e..e299565a99 100644
+index 27efe5a75e..fa1e12bd5f 100644
 --- a/packages/host/apiproxy/README.md
 +++ b/packages/host/apiproxy/README.md
 @@ -2,7 +2,7 @@
@@ -45001,7 +45128,7 @@ index 27efe5a75e..e299565a99 100644
  `host.openPath` opens a filesystem path with the operating system's default application (`open` on macOS, `Invoke-Item` on Windows, and `xdg-open` on desktop Linux). For `.html`, `.htm`, `.xhtml`, and `.svg`, macOS and desktop Linux prefer a named default browser and fall back to that application handoff when none can be named. WSL translates every Linux path through `wslpath -w` and hands the resulting Windows/UNC path to Windows `Invoke-Item`, including browser-renderable documents, instead of assuming a Linux desktop association. `host.describe.home` is the host account home directory. The Web client uses it to display POSIX home-rooted paths as `~`; Windows values are still reported and are not abbreviated. `host.describe.canOpenPath` advertises whether that handoff can reach a user-visible desktop: explicit gateway `nativeOpen` wins, an injected opener is usable by definition, and platform detection otherwise accepts macOS, Windows, WSL, or Linux with a display while rejecting headless/container Linux. The browser carrier applies the same loopback, same-origin restriction as `host.pickDirectory`; clients combine both facts before presenting a native action.
  
 -The `agentPreset.list` domain exposes the deployment's preset roster so a browser can offer a choice when starting a session; each row carries its `trust` (a `user` preset is exactly as privileged as the plugins it names), whether it is the current default, and — when the preset cannot compose a session — a `broken` reason, because a damaged directory still occupies its id and a surface must be able to show and delete it rather than offer it and fail the session start. A deployment composing no presets answers with an empty roster rather than an error, because sharing the host composition is a valid deployment. `agentPreset.select` recomposes one session's agent from a different preset, and is allowed only while the session is blank: once a turn has run, that history was produced under the preset's tools and swapping them would strand logged tool calls, so the attempt answers `agent-preset-locked`. The agent and the session survive — only the composition is swapped, and a failed swap restores the previous one.
-+The `agentPreset.list` domain exposes the deployment's preset roster so a browser can offer a choice when starting a session; each row carries its `trust` (a `user` preset is exactly as privileged as the plugins it names), whether it is the current default, and — when the preset cannot compose a session — a `broken` reason, because a damaged directory still occupies its id and a surface must be able to show and delete it rather than offer it and fail the session start. A deployment composing no presets answers with an empty roster rather than an error, because sharing the host composition is a valid deployment. `agentPreset.select` recomposes one session's agent from a different preset, and is allowed only while the session is blank: once a turn has run, that history was produced under the preset's tools and swapping them would strand logged tool calls, so the attempt answers `agent-preset-locked`. The agent and the session survive — only the composition is swapped, and a failed swap restores the previous one. A blank `minimal` session records an empty Skill selection, while `standard` starts with every installed model- or user-invocable Skill enabled; switching between those presets applies the same defaults to the newly composed registry.
++The `agentPreset.list` domain exposes the deployment's preset roster so a browser can offer a choice when starting a session; each row carries its `trust` (a `user` preset is exactly as privileged as the plugins it names), whether it is the current default, and — when the preset cannot compose a session — a `broken` reason, because a damaged directory still occupies its id and a surface must be able to show and delete it rather than offer it and fail the session start. A deployment composing no presets answers with an empty roster rather than an error, because sharing the host composition is a valid deployment. `agentPreset.select` recomposes one session's agent from a different preset, and is allowed only while the session is blank: once a turn has run, that history was produced under the preset's tools and swapping them would strand logged tool calls, so the attempt answers `agent-preset-locked`. The agent and the session survive — only the composition is swapped, and a failed swap restores the previous one. Blank `minimal` and `standard` sessions record an empty Skill selection and enable only the native Shell, file-reading, file-search, Skill-loader, and user-interaction tools; switching between those presets applies the same closed optional-capability defaults to the newly composed registry.
  
  `agentPreset.read`, `copy`, `openDocument`, and `remove` manage the compositions themselves. `read` reports the text with its `trust`, for the read-only viewer. Authoring is copy-only: `copy` takes `{ from, agentPreset, name? }` — two ids the Host resolves against its own roots plus an optional display name — and copies the source's whole directory, so no composition text crosses the wire and a copy is exactly as loadable as its source; an uncontainable or already-taken id answers `agent-preset-invalid`, and `remove` refuses a shipped preset as `agent-preset-read-only`. `openDocument` hands one locally authored preset's DIRECTORY to the platform opener — the request carries an id, never a path, so no browser payload can select an arbitrary filesystem target; where the deployment has no native opener the reply is `{ opened: false, path }` for the surface to show as text, a shipped preset is refused like `remove`, and the gateway's `nativeOpen` config pins the capability where platform detection (`canOpenNativePath`) would mislead. These four are loopback-pinned in [`dsh-client-connection`](../../client/connection/README.md): a composition names the plugins a session runs, so reading one is reconnaissance, and copy/remove/openDocument manage the roster and drive the host desktop. `list` and `select` stay ordinary — the roster carries ids and trust and every preset picker needs it, and choosing a preset grants nothing `session.create`'s own `agentPreset` did not, over a default that already carries bash. `list` reports two path-free capability flags: `authorable`, whether the deployment configures a root a new preset could be copied to, and `hasDocument`, whether `openDocument` would open natively rather than answer a path.
  
@@ -45014,7 +45141,7 @@ index 27efe5a75e..e299565a99 100644
  ## Carrier layer (`/client` + root)
  
 diff --git a/packages/host/apiproxy/README.zh.md b/packages/host/apiproxy/README.zh.md
-index 71f4e63a01..52dd4e4fba 100644
+index 71f4e63a01..117dfc8cc5 100644
 --- a/packages/host/apiproxy/README.zh.md
 +++ b/packages/host/apiproxy/README.zh.md
 @@ -2,7 +2,7 @@
@@ -45049,7 +45176,7 @@ index 71f4e63a01..52dd4e4fba 100644
  `host.openPath` 会用操作系统的默认应用打开一个文件系统路径（macOS 为 `open`，Windows 为 `Invoke-Item`，桌面 Linux 为 `xdg-open`）。对于 `.html`、`.htm`、`.xhtml` 与 `.svg`，macOS 和桌面 Linux 会优先使用能够确定的默认浏览器；无法确定时回退到上述应用交接。WSL 会通过 `wslpath -w` 转换每个 Linux 路径，并将所得 Windows/UNC 路径交给 Windows `Invoke-Item`，浏览器可渲染的文档也不例外，而非假定存在 Linux 桌面文件关联。`host.describe.home` 是宿主账户的家目录。Web 客户端用它把 POSIX 家目录路径显示为 `~`；Windows 值仍会上报，但不会缩写。`host.describe.canOpenPath` 会宣告这次交接能否抵达用户可见的桌面：网关显式配置的 `nativeOpen` 优先，注入的 opener 按定义可用，否则平台检测接受 macOS、Windows、WSL 或带 display 的 Linux，并拒绝 headless／容器 Linux。浏览器载体对其施加与 `host.pickDirectory` 相同的回环、同源限制；客户端会组合这两个事实后再呈现原生操作。
  
 -`agentPreset.list` 领域向浏览器暴露部署的 preset 名单，使其在开启会话时能够提供选择；每一行携带它的 `trust`（`user` preset 的权限恰好等于它所引用的插件）、它是否为当前默认值，以及——当该 preset 无法组装会话时——一条 `broken` 原因：损坏的目录仍占着它的 id，界面必须能展示并删除它，而不是把它端出来然后在会话启动时失败。未组装任何 preset 的部署返回空名单而非错误，因为共用宿主组装本身就是一种有效部署。`agentPreset.select` 用另一个 preset 重组某个会话的 agent，且仅在会话空白时允许：一旦跑过任何轮次，那段历史就是在该 preset 的工具下产生的，替换会留下无法执行的已记录的工具调用，此时返回 `agent-preset-locked`。agent 与会话都不销毁——只替换组装，且替换失败会恢复原来的组装。
-+`agentPreset.list` 领域向浏览器暴露部署的 preset 名单，使其在开启会话时能够提供选择；每一行携带它的 `trust`（`user` preset 的权限恰好等于它所引用的插件）、它是否为当前默认值，以及——当该 preset 无法组装会话时——一条 `broken` 原因：损坏的目录仍占着它的 id，界面必须能展示并删除它，而不是把它端出来然后在会话启动时失败。未组装任何 preset 的部署返回空名单而非错误，因为共用宿主组装本身就是一种有效部署。`agentPreset.select` 用另一个 preset 重组某个会话的 agent，且仅在会话空白时允许：一旦跑过任何轮次，那段历史就是在该 preset 的工具下产生的，替换会留下无法执行的已记录的工具调用，此时返回 `agent-preset-locked`。agent 与会话都不销毁——只替换组装，且替换失败会恢复原来的组装。空白的 `minimal` 会话记录空 Skill 选择，`standard` 则默认启用全部已安装且可由模型或用户调用的 Skill；在这两个 preset 之间切换时，会对新组装的注册表应用同样的默认值。
++`agentPreset.list` 领域向浏览器暴露部署的 preset 名单，使其在开启会话时能够提供选择；每一行携带它的 `trust`（`user` preset 的权限恰好等于它所引用的插件）、它是否为当前默认值，以及——当该 preset 无法组装会话时——一条 `broken` 原因：损坏的目录仍占着它的 id，界面必须能展示并删除它，而不是把它端出来然后在会话启动时失败。未组装任何 preset 的部署返回空名单而非错误，因为共用宿主组装本身就是一种有效部署。`agentPreset.select` 用另一个 preset 重组某个会话的 agent，且仅在会话空白时允许：一旦跑过任何轮次，那段历史就是在该 preset 的工具下产生的，替换会留下无法执行的已记录的工具调用，此时返回 `agent-preset-locked`。agent 与会话都不销毁——只替换组装，且替换失败会恢复原来的组装。空白的 `minimal` 和 `standard` 会话都记录空 Skill 选择，并且只启用原生 Shell、文件读取、文件搜索、Skill 加载与用户交互工具；在这两个 preset 之间切换时，会对新组装的注册表应用同样的关闭可选能力默认值。
  
  `agentPreset.read`、`copy`、`openDocument` 与 `remove` 负责管理组装本身。`read` 返回文本连同它的 `trust`，供只读查看器使用。创作只有复制一种写入：`copy` 接收 `{ from, agentPreset, name? }`——两个由 Host 对照自身根目录解析的 id 加一个可选显示名——并整目录复制来源，因此组装文本不经过传输层，副本与其来源同等可加载；不可约束或已被占用的 id 回答 `agent-preset-invalid`，`remove` 对随附 preset 回答 `agent-preset-read-only`。`openDocument` 把一个本地创作 preset 的**目录**交给平台打开器——请求只携带 id、绝不携带路径，因此没有任何浏览器载荷能选中任意文件系统目标；部署没有原生打开器时回答 `{ opened: false, path }` 供界面以文本展示，随附 preset 与 `remove` 一样被拒绝，而网关的 `nativeOpen` 配置可在平台探测（`canOpenNativePath`）失真处钉死该能力。这四个方法在 [`dsh-client-connection`](../../client/connection/README.md) 中被固定在环回地址：组装指明了一个会话所运行的插件，因此读取它是侦察，而 copy/remove/openDocument 管理名单并驱动宿主桌面。`list` 与 `select` 保持为普通方法——名单只携带 id 与信任级别，每个 preset 选择器都需要它；而选择一个 preset 并不比 `session.create` 自带的 `agentPreset` 多给任何能力，何况默认 preset 本就带着 bash。`list` 报告两个不含路径的能力标志：`authorable`，即部署是否配置了可供复制新 preset 的根目录；`hasDocument`，即 `openDocument` 会原生打开、还是回答一个路径。
  
@@ -45091,7 +45218,7 @@ index fba04c4759..323c1d0d55 100644
    }
  }
 diff --git a/packages/host/apiproxy/src/api-proxy.ts b/packages/host/apiproxy/src/api-proxy.ts
-index ccb2d6d20c..e6e89911c9 100644
+index ccb2d6d20c..7930189094 100644
 --- a/packages/host/apiproxy/src/api-proxy.ts
 +++ b/packages/host/apiproxy/src/api-proxy.ts
 @@ -6,23 +6,25 @@
@@ -45320,7 +45447,7 @@ index ccb2d6d20c..e6e89911c9 100644
 +
 +/** Native capabilities available without an Extensions selection. */
 +const CORE_NATIVE_TOOL_NAMES = new Set([
-+  'bash', 'read', 'read_image', 'glob', 'grep', 'skill', 'ask_user_question',
++  'bash', 'read', 'read_image', 'glob', 'grep', 'skill',
 +])
 +
  /** Advance the Session-list hint projection by one committed event. */
@@ -45728,7 +45855,7 @@ index ccb2d6d20c..e6e89911c9 100644
  
    /** Serialize image admission with model selection for one agent. */
    function serializeImageAdmission<T>(agent: Agent, operation: () => Promise<T>): Promise<T> {
-@@ -1132,6 +1641,130 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
+@@ -1132,6 +1641,126 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
      selectionFor(agent)
    }
  
@@ -45825,9 +45952,7 @@ index ccb2d6d20c..e6e89911c9 100644
 +      const presetTools = agentCtx.get('tools')
 +      if (presetTools !== undefined) {
 +        const available = presetTools.selectableSchemas(agent).map(tool => tool.name)
-+        selected = agentPreset === 'minimal'
-+          ? available.filter(name => CORE_NATIVE_TOOL_NAMES.has(name))
-+          : available
++        selected = available.filter(name => CORE_NATIVE_TOOL_NAMES.has(name))
 +        record = true
 +      }
 +    }
@@ -45846,20 +45971,18 @@ index ccb2d6d20c..e6e89911c9 100644
 +  }
 +
 +  /** Reset a blank session to the native tools supplied by its Chat/Work preset. */
-+  function selectPresetTools(agent: Agent, agentPreset: string): void {
++  function selectPresetTools(agent: Agent): void {
 +    const tools = agent.ctx.get('tools')
 +    if (tools === undefined) return
 +    const available = tools.selectableSchemas(agent).map(tool => tool.name)
-+    const selected = agentPreset === 'minimal'
-+      ? available.filter(name => CORE_NATIVE_TOOL_NAMES.has(name))
-+      : available
++    const selected = available.filter(name => CORE_NATIVE_TOOL_NAMES.has(name))
 +    replaceToolSelection(agent, tools, selected, true)
 +  }
 +
    /**
     * Reject an attempt to run an existing session under a different preset.
     *
-@@ -1178,6 +1811,8 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
+@@ -1178,6 +1807,8 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
        return {
          setup: (agentCtx: Context) => {
            installSelection(agentCtx)
@@ -45868,7 +45991,7 @@ index ccb2d6d20c..e6e89911c9 100644
            return Promise.resolve()
          },
        }
-@@ -1188,6 +1823,8 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
+@@ -1188,6 +1819,8 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
        setup: async (agentCtx: Context) => {
          installSelection(agentCtx)
          await presets.mount(agentCtx, resolvedId)
@@ -45877,7 +46000,7 @@ index ccb2d6d20c..e6e89911c9 100644
        },
      }
    }
-@@ -1213,6 +1850,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
+@@ -1213,6 +1846,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
      agentOptions,
      setup: async ({ meta, events }) =>
        (await composeAgent(resolveSessionPreset({ header: meta, events }))).setup,
@@ -45885,7 +46008,7 @@ index ccb2d6d20c..e6e89911c9 100644
    })
  
    /** Send one transient frame to every connected mux consumer. */
-@@ -1299,6 +1937,10 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
+@@ -1299,6 +1933,10 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
      broadcast({ type: 'session/queue', sessionId: session.id, items: queueItems(agent, event.data) })
    })
  
@@ -45896,7 +46019,7 @@ index ccb2d6d20c..e6e89911c9 100644
    /** Remove a wait before settling it: synchronous deletion makes the first claimant win. */
    function claimQuestion(pending: PendingQuestion, outcome: 'answered' | 'cancelled'): void {
      pendingQuestions.delete(pending.rpcId)
-@@ -1566,6 +2208,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
+@@ -1566,6 +2204,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
      checkPersistedIdentity: boolean,
      presetId?: string,
    ): Promise<Agent> {
@@ -45904,7 +46027,7 @@ index ccb2d6d20c..e6e89911c9 100644
      let creation = sessionCreations.get(sessionId)
      if (creation === undefined) {
        creation = (async () => {
-@@ -1574,7 +2217,10 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
+@@ -1574,7 +2213,10 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
          if (attached !== undefined && hasSubagentOwner(attached, live)) {
            throw new SubagentSessionOwnership(sessionId)
          }
@@ -45916,7 +46039,7 @@ index ccb2d6d20c..e6e89911c9 100644
  
          const persistence = checkPersistedIdentity ? ctx.get('sessionPersistence') : undefined
          const stored = persistence === undefined
-@@ -1599,11 +2245,13 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
+@@ -1599,11 +2241,13 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
            // session's history was produced under that composition, and
            // rebuilding it differently would replay tool calls the model can no
            // longer make.
@@ -45932,7 +46055,7 @@ index ccb2d6d20c..e6e89911c9 100644
          }
  
          try {
-@@ -1612,7 +2260,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
+@@ -1612,7 +2256,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
            throw new Error(`failed to ensure project directory "${cwd}": ${String(error)}`, { cause: error })
          }
          const composition = await composeAgent(presetId)
@@ -45941,7 +46064,7 @@ index ccb2d6d20c..e6e89911c9 100644
            sessionId,
            agentOptions: agentOptions(),
            meta: {
-@@ -1620,13 +2268,16 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
+@@ -1620,13 +2264,16 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
              ...composition.agentPreset === undefined ? {} : { agentPreset: composition.agentPreset },
            },
            setup: composition.setup,
@@ -45959,7 +46082,7 @@ index ccb2d6d20c..e6e89911c9 100644
            return live
          }
          const attached = ctx.sessions.get(sessionId)
-@@ -1640,6 +2291,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
+@@ -1640,6 +2287,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
        sessionCreations.set(sessionId, creation)
      }
      const agent = await creation
@@ -45967,7 +46090,7 @@ index ccb2d6d20c..e6e89911c9 100644
      if (hasSubagentOwner(agent.session, agent)) throw new SubagentSessionOwnership(sessionId)
      // Beside the cwd check for the same reason, and after the await so it
      // covers every path that yields a live agent — freshly created, adopted
-@@ -2152,7 +2804,12 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
+@@ -2152,7 +2800,12 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
          // allowed and the row `session.list` serves for the same session.
          const created = ctx.agents.get(sessionId)
          const createdPreset = created === undefined ? undefined : resolveSessionPreset(created.session)
@@ -45981,7 +46104,7 @@ index ccb2d6d20c..e6e89911c9 100644
        },
  
        async history(request) {
-@@ -2190,7 +2847,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
+@@ -2190,7 +2843,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
          const found = await agentFor(sessionId)
          if ('error' in found) return err(request, found.error)
          const current = selectionFor(found.agent).current
@@ -45990,7 +46113,7 @@ index ccb2d6d20c..e6e89911c9 100644
          const routable = routeServed(current.provider)
          return ok(request, { current: { ...current }, routable, groups, failures })
        },
-@@ -2246,6 +2903,74 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
+@@ -2246,6 +2899,74 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
          })
        },
  
@@ -46065,7 +46188,7 @@ index ccb2d6d20c..e6e89911c9 100644
        async rename(request) {
          const { sessionId, title } = request.payload
          const found = await agentFor(sessionId)
-@@ -2276,6 +3001,109 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
+@@ -2276,6 +2997,109 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
          }
        },
  
@@ -46175,7 +46298,7 @@ index ccb2d6d20c..e6e89911c9 100644
        async fork(request) {
          const { sessionId, atSeq } = request.payload
          let source: SessionReadState
-@@ -2336,7 +3164,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
+@@ -2336,7 +3160,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
          // plane, composing nothing would leave the child with no tools at all.
          const forkComposition = await composeAgent(resolveSessionPreset(source))
          try {
@@ -46184,7 +46307,7 @@ index ccb2d6d20c..e6e89911c9 100644
              sessionId: childId,
              seed: events.slice(0, cut),
              meta: {
-@@ -2350,6 +3178,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
+@@ -2350,6 +3174,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
              agentOptions: agentOptions(),
              setup: forkComposition.setup,
            })
@@ -46192,7 +46315,7 @@ index ccb2d6d20c..e6e89911c9 100644
          } catch (error: unknown) {
            return err(request, {
              code: 'internal',
-@@ -2884,29 +3713,246 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
+@@ -2884,29 +3709,246 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
        },
  
        async listDirectory(request, signal) {
@@ -46456,7 +46579,7 @@ index ccb2d6d20c..e6e89911c9 100644
          const capability = ctx.directoryPicker.capability()
          if (capability.kind !== 'browse') {
            return err(request, {
-@@ -2916,12 +3962,242 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
+@@ -2916,12 +3958,242 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
            })
          }
          try {
@@ -46700,16 +46823,16 @@ index ccb2d6d20c..e6e89911c9 100644
        async openPath(request, signal) {
          return openPath(request, request.payload.path, signal)
        },
-@@ -3025,6 +4301,8 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
+@@ -3025,6 +4297,8 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
            }
            try {
              const preset = await presets.recompose(agent.ctx, agentPreset)
 +            await selectPresetSkills(agent, preset.id)
-+            selectPresetTools(agent, preset.id)
++            selectPresetTools(agent)
              // Recorded only after the swap committed: the log states what the
              // agent runs, and a rejected mount leaves the previous composition.
              agent.session.append('agent-preset/selected', { agentPreset: preset.id })
-@@ -3125,13 +4403,14 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
+@@ -3125,13 +4399,14 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
        // the view scope is the live agent or the preset's standing key.
        async list(request) {
          const { sessionId } = request.payload
@@ -46731,7 +46854,7 @@ index ccb2d6d20c..e6e89911c9 100644
          }
          if (session.header.cwd === undefined) {
            // Every served session records its project at create time; a
-@@ -3144,8 +4423,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
+@@ -3144,8 +4419,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
          // instance is invisible to host contexts, so address it through the
          // live agent (`agents.get` keeps the no-side-effect stance above).
          const live = ctx.agents.get(sessionId)
@@ -46741,7 +46864,7 @@ index ccb2d6d20c..e6e89911c9 100644
          // Same stance as the commands domain: a missing service means no
          // composition mounts dsh-skill, not an empty catalog. `ctx.get` also
          // keeps this handler independent of the gateway plugin's inject list
-@@ -3155,23 +4433,202 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
+@@ -3155,23 +4429,202 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
            return err(request, { code: 'internal', message: 'skill registry is absent: neither this session\'s agent preset nor the host composition mounts @deepseek-ai/dsh-skill', details: {} })
          }
          // The scope presenters resolve in — the live agent, else the recorded
@@ -46947,7 +47070,7 @@ index ccb2d6d20c..e6e89911c9 100644
      },
  
      settings: {
-@@ -3312,7 +4769,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
+@@ -3312,7 +4765,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
        },
  
        async models(request) {
@@ -46956,7 +47079,7 @@ index ccb2d6d20c..e6e89911c9 100644
        },
  
        async discoverModels(request, signal) {
-@@ -3370,15 +4827,13 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
+@@ -3370,15 +4823,13 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
          }
          // Background-task baseline. `ctx.agents.get` is the non-resuming read:
          // a session with no live Agent owns no tasks, so it correctly sees only
@@ -46975,7 +47098,7 @@ index ccb2d6d20c..e6e89911c9 100644
            }
          }
          // Per-session open-call table for result-view pairing. Bounded by the
-@@ -3413,7 +4868,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
+@@ -3413,7 +4864,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
              // Unowned tasks are visible to it from birth, so without this it
              // would show none until the next registry change.
              const views = jobs === undefined ? [] : jobViews(jobs.list(ctx.agents.get(session.id)))
@@ -46984,7 +47107,7 @@ index ccb2d6d20c..e6e89911c9 100644
                queue.push(frame({ type: 'session/jobs', sessionId: session.id, jobs: views }))
              }
            }),
-@@ -3469,7 +4924,9 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
+@@ -3469,7 +4920,9 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
              }))
            }),
            ctx.on('session/disposed', (session: Session) => {
@@ -47880,7 +48003,7 @@ index ac6c770801..f3a95d265f 100644
      this.settings = api.settings
      this.credentials = api.credentials
 diff --git a/packages/host/apiproxy/tests/api-proxy-agent-preset.spec.ts b/packages/host/apiproxy/tests/api-proxy-agent-preset.spec.ts
-index 072fd2ab2e..bcbaca27d9 100644
+index 072fd2ab2e..cec3268583 100644
 --- a/packages/host/apiproxy/tests/api-proxy-agent-preset.spec.ts
 +++ b/packages/host/apiproxy/tests/api-proxy-agent-preset.spec.ts
 @@ -9,10 +9,13 @@ import { mkdtempSync, realpathSync } from 'node:fs'
@@ -48070,7 +48193,7 @@ index 072fd2ab2e..bcbaca27d9 100644
  }
  
  describe('session.create with an agent preset', () => {
-@@ -467,6 +575,150 @@ describe('agentPreset.select', () => {
+@@ -467,6 +575,151 @@ describe('agentPreset.select', () => {
    })
  })
  
@@ -48152,7 +48275,7 @@ index 072fd2ab2e..bcbaca27d9 100644
 +})
 +
 +describe('Chat and Work native-tool defaults', () => {
-+  it('keeps the complete native catalog enabled for Work sessions', async () => {
++  it('starts Work with core tools and optional extensions disabled', async () => {
 +    const { api, ctx } = await harness(['standard', 'minimal'])
 +    await installTools(ctx)
 +    ctx.tools.register(nativeTool('exit_plan_mode'))
@@ -48165,11 +48288,12 @@ index 072fd2ab2e..bcbaca27d9 100644
 +    const agent = ctx.agents.get(sessionId)
 +    if (agent === undefined) throw new Error('missing tools-work-defaults agent')
 +    expect(agent.session.events.filter(event => event.type === 'tool/selection').at(-1))
-+      .toMatchObject({ data: { tools: ['bash', 'read', 'exit_plan_mode', 'web_search'] } })
++      .toMatchObject({ data: { tools: ['bash', 'read'] } })
 +    const listed = await api.tools.list(request({ sessionId }))
 +    expect(listed.result.ok).toBe(true)
 +    if (!listed.result.ok) throw new Error('unreachable')
-+    expect(listed.result.value.tools.every(tool => tool.enabled)).toBe(true)
++    expect(Object.fromEntries(listed.result.value.tools.map(tool => [tool.name, tool.enabled])))
++      .toEqual({ bash: true, read: true, exit_plan_mode: false, web_search: false })
 +  })
 +
 +  it('restores the target preset tool catalog when a blank session changes mode', async () => {
@@ -48195,7 +48319,7 @@ index 072fd2ab2e..bcbaca27d9 100644
 +      .toMatchObject({
 +        data: {
 +          tools: [
-+            'bash', 'read', 'read_image', 'glob', 'grep', 'skill', 'ask_user_question',
++            'bash', 'read', 'read_image', 'glob', 'grep', 'skill',
 +          ],
 +        },
 +      })
@@ -48210,7 +48334,7 @@ index 072fd2ab2e..bcbaca27d9 100644
 +        glob: true,
 +        grep: true,
 +        skill: true,
-+        ask_user_question: true,
++        ask_user_question: false,
 +        web_search: false,
 +        write: false,
 +      })
@@ -48221,7 +48345,7 @@ index 072fd2ab2e..bcbaca27d9 100644
  describe('authoring over the wire', () => {
    it('reads a composition with its trust', async () => {
      const { api } = await harness(['standard'])
-@@ -628,8 +880,10 @@ describe('skills over the layered host registry', () => {
+@@ -628,8 +881,10 @@ describe('skills over the layered host registry', () => {
          seen.push(options.scope)
          return Promise.resolve([])
        },
@@ -48233,7 +48357,7 @@ index 072fd2ab2e..bcbaca27d9 100644
  
      const response = await api.skills.list(request({ sessionId: SessionId('h1') }))
  
-@@ -670,6 +924,200 @@ describe('skills over the layered host registry', () => {
+@@ -670,6 +925,200 @@ describe('skills over the layered host registry', () => {
      expect(response.result).toMatchObject({ ok: true, value: { skills: [] } })
      expect(seen).toEqual([undefined])
    })

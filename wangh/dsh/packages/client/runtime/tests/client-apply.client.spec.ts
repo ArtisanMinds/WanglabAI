@@ -192,7 +192,7 @@ describe('runtime client apply', () => {
     expect(bench.api.callsOf('subagent.list')).toHaveLength(0)
   })
 
-  it('reconnects a changed chat stream and acknowledges only after history is ready', async () => {
+  it('reconnects a changed session on the same chat path and acknowledges after state is ready', async () => {
     const origin = 'https://wangh.test'
     const postMessage = vi.fn()
     const parent = { postMessage } as unknown as Window
@@ -244,7 +244,7 @@ describe('runtime client apply', () => {
       embeddedWindow.dispatchEvent(embeddedMessage(origin, parent, {
         type: DSH_EMBEDDED_REBIND_MESSAGE,
         requestId: 'request-b',
-        basePath: '/api/v1/wanglab/dsh/chats/chat-b',
+        basePath: '/api/v1/wanglab/dsh/chats/chat-a',
         sessionId: 'session-b',
         workspaceRoot: '/workspace/b',
         modelId: 'deepseek-v4-flash',
@@ -252,9 +252,9 @@ describe('runtime client apply', () => {
           projectId: null,
           root: '/workspace/b',
           locked: true,
-          chatId: 'chat-b',
+          chatId: 'chat-a',
           sessionId: 'session-b',
-          chatPath: '/c/chat-b',
+          chatPath: '/c/chat-a',
           folders: [],
         },
       }))
@@ -275,8 +275,10 @@ describe('runtime client apply', () => {
         sessionId: 'session-b',
         maxMessages: 50,
       })
-      expect(bench.api.callsOf('session.list')).toHaveLength(initialSessionLists)
+      expect(bench.api.callsOf('session.list')).toHaveLength(initialSessionLists + 1)
       expect(bench.api.callsOf('workspace.list')).toHaveLength(initialWorkspaceLists)
+      expect((bench.ctx.get('sessions') as SessionRuntime).list.getSnapshot())
+        .toMatchObject({ current: 'session-b', byId: { 'session-b': { running: false } } })
       expect(postMessage).not.toHaveBeenCalled()
 
       history.resolve(ok({ events: [], hasMore: false }))

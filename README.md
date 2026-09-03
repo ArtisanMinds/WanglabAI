@@ -43,10 +43,10 @@ Interpreter、浏览器直连 Terminal/Tool Server 管理入口已经移除或�
 
 WangH 公开 `Chat` 与 `Work` 两个内置模式；它们继续沿用 DSH 兼容 id `minimal` 与
 `standard`，但界面不暴露这些内部名称、Cordis composition 或旧 Creator 术语。
-`Chat` 是原 Minimal 的基础能力组合，内置直接对话、搜索、网页抓取、文件与代码操作、
-持久 Shell、按需 Skill 和上下文压缩，不启用计划、目标、后台任务、委派或工作流。
-`Work` 面向更通用的复杂工作，提供编码、文件、Shell、检索与 Skill，并加入完整的
-计划、目标、任务、委派与工作流技能包。
+两个模式都只默认启用 Shell、文件发现/读取、图片读取、Skill loader、时间上下文与
+压缩等基础运行能力，这些能力不占用拓展菜单。`Chat` 提供默认关闭的 Search、Fetch
+和 Code 拓展；`Work` 在此基础上再提供默认关闭的文档 Skill、后台任务、子代理、
+工作流和用户询问。用户明确打开后 Agent 才能看到并调用对应 Tool 或 Skill。
 `Custom` 不是 Skill，而是用户以 Chat 或 Work 为基础命名并保存的个人模式；它持久化
 该用户选择的 Skill 与 Tool 组合。输入区拓展菜单直接读取当前 DSH Session 的原生
 Tool 与 Skill 目录，菜单不生成未安装能力。管理员管理的模型是用户模型目录的唯一来源，模型

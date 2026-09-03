@@ -99,11 +99,12 @@ export function dshEmbeddedTargetMessage(
 /**
  * Commit a validated target before hot-retargeting the resident runtime.
  * @param target - host-selected chat, session, workspace, and model.
- * @returns whether the chat-scoped transport base changed.
+ * @returns whether the chat-scoped event stream target changed.
  */
 export function setDshEmbeddedTarget(target: DshEmbeddedTarget): boolean {
   const host = globals()
   const transportChanged = host.__DSH_BASE_PATH__ !== target.basePath
+    || host.__DSH_SESSION_ID__ !== target.sessionId
   host.__DSH_BASE_PATH__ = target.basePath
   host.__DSH_SESSION_ID__ = target.sessionId
   host.__DSH_WORKSPACE_ROOT__ = target.workspaceRoot

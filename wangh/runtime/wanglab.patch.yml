@@ -68,8 +68,7 @@
     searchTimeoutMs: 30000
 
 - id: web-search-deepseek
-  config:
-    apiKeyEnv: DEEPSEEK_API_KEY
+  disabled: true
 
 - insert:
     - id: web-fetch-http

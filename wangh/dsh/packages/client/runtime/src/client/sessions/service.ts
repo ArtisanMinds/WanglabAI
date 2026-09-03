@@ -517,7 +517,7 @@ export class SessionRuntime implements ISessions {
   /** Rebuild wire-derived state after a real transport connection. */
   handleConnected(retarget = false): Promise<void> {
     if (!retarget) this.manager.handleConnected()
-    return this.activateEmbeddedTarget(!retarget)
+    return this.activateEmbeddedTarget(true)
   }
 
   /**

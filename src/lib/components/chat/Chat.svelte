@@ -673,7 +673,7 @@
 		const data = event?.data?.data ?? null;
 		if (type === 'chat:title') {
 			chatTitle.set(data);
-			void refreshChatListForGeneration(event.chat_id, chatLoadGeneration);
+			refreshDshSidebar(event.chat_id);
 			return;
 		}
 		if (type === 'chat:tags') {

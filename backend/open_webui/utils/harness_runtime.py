@@ -828,14 +828,7 @@ async def _run_openwebui_title_task(
         title = await asyncio.to_thread(Chats.get_chat_title_by_id, chat_id)
         if title not in PLACEHOLDER_CHAT_TITLES:
             return
-        messages = await asyncio.to_thread(Chats.get_messages_map_by_chat_id, chat_id)
-        if isinstance(messages, dict) and messages:
-            source_messages = [
-                value for value in messages.values() if isinstance(value, dict)
-            ]
-        else:
-            source_messages = fallback_messages
-        if not source_messages:
+        if not fallback_messages:
             return
         from open_webui.routers.tasks import generate_and_persist_title
 
@@ -844,7 +837,7 @@ async def _run_openwebui_title_task(
             user,
             chat_id=chat_id,
             model_id=model_id,
-            messages=source_messages,
+            messages=fallback_messages,
             event_emitter=event_emitter,
         )
     except asyncio.CancelledError:

@@ -697,7 +697,7 @@ describe('Chat and Work native-tool defaults', () => {
       .toMatchObject({
         data: {
           tools: [
-            'bash', 'read', 'read_image', 'glob', 'grep', 'skill', 'ask_user_question',
+            'bash', 'read', 'read_image', 'glob', 'grep', 'skill',
           ],
         },
       })
@@ -712,7 +712,7 @@ describe('Chat and Work native-tool defaults', () => {
         glob: true,
         grep: true,
         skill: true,
-        ask_user_question: true,
+        ask_user_question: false,
         web_search: false,
         write: false,
       })

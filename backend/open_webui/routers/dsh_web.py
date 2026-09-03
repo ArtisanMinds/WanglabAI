@@ -6763,7 +6763,7 @@ async def _proxy_websocket(
         await upstream.close()
         try:
             await websocket.close()
-        except RuntimeError:
+        except (AttributeError, RuntimeError):
             pass
 
 

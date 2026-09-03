@@ -636,6 +636,40 @@ async def test_openwebui_title_task_deduplicates_only_while_active(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_openwebui_title_task_uses_the_admitted_dsh_prompt(monkeypatch):
+    from open_webui.routers import tasks
+
+    generated = []
+    prompt = [{"role": "user", "content": "summarize the runtime"}]
+    monkeypatch.setattr(
+        harness_runtime.Chats,
+        "get_chat_title_by_id",
+        lambda _chat_id: "New Chat",
+    )
+    monkeypatch.setattr(
+        harness_runtime.Chats,
+        "get_messages_map_by_chat_id",
+        lambda _chat_id: pytest.fail("DSH titles must not query an empty legacy transcript"),
+    )
+
+    async def generate(*args, **kwargs):
+        generated.append((args, kwargs))
+
+    monkeypatch.setattr(tasks, "generate_and_persist_title", generate)
+
+    await harness_runtime._run_openwebui_title_task(
+        SimpleNamespace(),
+        SimpleNamespace(id="user-title"),
+        chat_id="draft-" + "b" * 32,
+        model_id="grok",
+        fallback_messages=prompt,
+    )
+
+    assert len(generated) == 1
+    assert generated[0][1]["messages"] is prompt
+
+
+@pytest.mark.asyncio
 async def test_successful_native_turn_does_not_schedule_openwebui_title(monkeypatch):
     executor_options = []
 

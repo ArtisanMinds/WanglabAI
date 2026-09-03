@@ -56,11 +56,17 @@ describe('embedded chat target', () => {
     })
     expect(setDshEmbeddedTarget(target!)).toBe(true)
     expect(setDshEmbeddedTarget(target!)).toBe(false)
+    const nextSession = dshEmbeddedTargetMessage(message({
+      sessionId: 'session-b',
+      workspaceRoot: '/workspace/b',
+      workspace: { sessionId: 'session-b', root: '/workspace/b', chatPath: '/c/chat-a' },
+    }), parent, origin)
+    expect(setDshEmbeddedTarget(nextSession!)).toBe(true)
     expect(globalThis).toMatchObject({
-      __DSH_BASE_PATH__: target?.basePath,
-      __DSH_SESSION_ID__: target?.sessionId,
-      __DSH_WORKSPACE_ROOT__: target?.workspaceRoot,
-      __WANGH_WORKSPACE__: target?.workspace,
+      __DSH_BASE_PATH__: nextSession?.basePath,
+      __DSH_SESSION_ID__: nextSession?.sessionId,
+      __DSH_WORKSPACE_ROOT__: nextSession?.workspaceRoot,
+      __WANGH_WORKSPACE__: nextSession?.workspace,
       __DSH_MODEL_IDENTITY__: { provider: 'wangh', model: 'model-a', name: 'model-a' },
     })
   })

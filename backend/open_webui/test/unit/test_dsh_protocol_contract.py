@@ -5,7 +5,6 @@ only supplies the authenticated relay and provider billing boundary.
 """
 
 import os
-from types import SimpleNamespace
 
 import pytest
 
@@ -13,9 +12,7 @@ os.environ.setdefault("ENABLE_DB_MIGRATIONS", "False")
 
 from open_webui.utils.agent_runtime import (
     UnsupportedModelProtocol,
-    dsh_search_route_claims,
     normalize_dsh_protocol,
-    provider_family_for_model,
     protocol_for_model,
 )
 from open_webui.utils.harness_runtime import _harness_protocol
@@ -136,67 +133,3 @@ def test_unknown_explicit_protocol_never_falls_back_to_openai(protocol):
 
     with pytest.raises(UnsupportedModelProtocol, match="not supported"):
         normalize_dsh_protocol(protocol)
-
-
-@pytest.mark.parametrize(
-    (
-        "run_protocol",
-        "model",
-        "expected_protocol",
-        "expected_family",
-        "expected_hosted",
-    ),
-    (
-        (
-            "anthropic-messages",
-            {"provider_family": "claude"},
-            "anthropic-messages",
-            "anthropic",
-            True,
-        ),
-        (
-            "openai-responses",
-            {"catalogProvider": "xai"},
-            "openai-responses",
-            "xai",
-            True,
-        ),
-        (
-            "google-generative-ai",
-            {"api_type": "gemini"},
-            "google-generative-ai",
-            "google",
-            True,
-        ),
-        (
-            "openai-completions",
-            {"provider_family": "deepseek"},
-            "openai-completions",
-            "deepseek",
-            False,
-        ),
-    ),
-)
-def test_dsh_search_route_claims_preserve_run_model_and_hosted_support(
-    run_protocol, model, expected_protocol, expected_family, expected_hosted
-):
-    run = SimpleNamespace(protocol=run_protocol, model_id="managed-model")
-
-    claims = dsh_search_route_claims(run, model)
-
-    assert claims == {
-        "search_protocol": expected_protocol,
-        "search_model_id": "managed-model",
-        "search_family": expected_family,
-        "search_uses_run_model": expected_hosted,
-    }
-
-
-def test_provider_family_uses_protocol_only_when_catalog_family_is_absent():
-    assert provider_family_for_model({"api_type": "anthropic"}) == "anthropic"
-    assert provider_family_for_model({"api_type": "responses"}) == "openai"
-    # Presentation labels do not become provider identity.
-    assert (
-        provider_family_for_model({"name": "China OpenAI", "api_type": "openai"})
-        == "openai"
-    )

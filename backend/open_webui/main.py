@@ -251,7 +251,6 @@ from open_webui.utils.agent_runtime import (
     UnsupportedModelProtocol,
     attach_run_metadata,
     cancel_agent_run,
-    dsh_search_route_claims,
     enqueue_agent_run,
     finish_agent_run,
     load_agent_run_payload,
@@ -940,7 +939,6 @@ async def _execute_agent_run(request: Request, run):
         "id": user.id,
         "harness_relay": True,
         "agent_run_id": run.id,
-        **dsh_search_route_claims(run, model),
     }
     request.state.token = HTTPAuthorizationCredentials(
         scheme="Bearer",

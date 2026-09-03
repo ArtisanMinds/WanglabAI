@@ -591,7 +591,7 @@ function sessionToolSelection(session: Pick<Session, 'events'>): readonly string
 
 /** Native capabilities available without an Extensions selection. */
 const CORE_NATIVE_TOOL_NAMES = new Set([
-  'bash', 'read', 'read_image', 'glob', 'grep', 'skill', 'ask_user_question',
+  'bash', 'read', 'read_image', 'glob', 'grep', 'skill',
 ])
 
 /** Advance the Session-list hint projection by one committed event. */

@@ -1,6 +1,6 @@
 # 更新日志
 
-## [0.6.0-rc.19] - 2026.09.02
+## [0.6.0-rc.19] - 2026.09.03
 
 RC.19 收口嵌入式 WangH 的新对话、Workspace、能力目录和标题所有权。选择 Workspace
 或子空间时仍停留在 / 的 New Chat Hero；首条 Prompt 被 Host 接受后才创建一条
@@ -12,6 +12,9 @@ Worker；Files 与 Terminal 继续使用同一服务端派生 cwd。
 - resident DSH 重绑定在 workspace 请求完成前以目标 key 保持 pending 状态；异步
   `wangh:workspace-bound` 不再重复发起同一 rebind。Session 的 A -> B -> A 快速切换只提交
   最终 A，不创建过期 B、不为 B 请求历史，也不重复加载 A 的历史窗口。
+- 同一路径内 Workspace/Folder 切换产生新的 DSH Session id 时，现在会重连会话事件流，
+  并在连接完成后执行一次 `session.list` 同步权威运行态。旧 Session 不再吞掉新 Session
+  的 `running:false`，避免回复已完成但界面永久停留在 Deep diving 或整页空白。
 - 草稿 Hero 在 Chat 尚未物化时使用 Host 注入的临时 Session 显示 Extensions；RPC 在调用时
   解析当前目标，Workspace 或模型切换无需重新挂载 conversation surface。
 - OpenWebUI 标题任务可读取 Chat Completions 与 Responses API 的结构化内容；裸文本和纯数字
@@ -23,27 +26,31 @@ Worker；Files 与 Terminal 继续使用同一服务端派生 cwd。
 - 嵌入式 DSH Worker 禁用首轮 LLM 标题插件，避免暂时显示数字或重复请求；OpenWebUI 原生
   title task 是唯一标题来源，只有有效 provider 输出才替换 New Chat，并投影回 resident
   DSH 文档。
-- 拓展菜单改为按需读取当前 Session 的原生 tool.list 与 skill.list。Shell、文件读取
-  与检索、Skill loader、用户询问保持隐藏核心能力；Chat 展示实际联网和代码组，Work 增加
-  后台任务、子代理、工作流和已安装文档 Skill。选择通过原生 tool.select/skill.select
-  记录与执行，不再显示合成能力。
+- 拓展菜单改为按需读取当前 Session 的原生 `tool.list` 与 `skill.list`。Shell、文件
+  发现/读取、图片读取与 Skill loader 是隐藏基础能力；Chat 只展示默认关闭的 Search、
+  Fetch 和 Code，Work 再展示默认关闭的文档 Skill、后台任务、子代理、工作流与用户
+  询问。选择通过原生 `tool.select`/`skill.select` 记录与执行，不再显示合成能力。
+- Chat 与 Work 使用 DSH 原生 time-context 接收浏览器时区；联网搜索只走模型中立的
+  `wanglab-mcp`，网页抓取独立走 DSH HTTP provider。已删除 hosted 二次模型搜索的路由
+  claims，GPT、Claude、Gemini、Grok 与 DeepSeek 不再先进入错误的模型专属搜索链路。
 - 文件面板、拖拽上传、目录浏览和 Terminal 保持在同一 Workspace cwd；同一 cwd 的 PTY
   跨 Agent Run 复用，Workspace 根目录改变才建立新的 DSH Session，仍复用热 Worker。
 - Workspace 和模式切换沿用同一个浏览器文档与缓存目录；连续切换取消过期 rebind 请求，
   不触发全局连接重建或重复目录加载。
+- 异步拓展目录加载完成后由 `ResizeObserver` 重新定位菜单，选项增加时仍完整向上展开；
+  Chat 不再弹出 Ask question。侧栏删除了两个重复且不属于用户主路径的 Models 入口，
+  管理员模型配置与聊天模型选择器保持不变。
 - 中英文产品文案统一使用 Workspace、Chat、Work、Extensions 和完整的
   Quick Development/Enterprise Suite 描述；模型输入模态文案提供双语值。
 
 ### Verification
 
-- 最新 P0 定向回归：宿主 DSH surface `15/15`；DSH Session、Extensions 与模式文案
-  `70/70`；OpenWebUI 标题生成 `9/9`；Python 模块编译通过。
-- 上游同步器测试 `4/4`；OpenTerminal `check` 与锁定 overlay 离线重放通过；
-  `git diff --check` 通过。
-- DSH Conversation/runtime 定向回归：36 files / 569 tests；最新 Workspace picker 聚焦
-  回归包含根目录与嵌套子空间的互斥选中状态。
-- OpenWebUI 前端工具测试：27 passed；后端聚焦测试：133 passed；DSH 类型检查通过；
-  git diff --check 通过。
+- P0 后端聚焦回归 `44/44`，覆盖标题输入、reasoning 清理、搜索组合和协议契约；
+  OpenWebUI 前端回归 `6 files / 38 tests`，Python 模块编译通过。
+- DSH Session/runtime、Extensions、菜单、Web tool 与 preset 聚焦回归
+  `7 files / 255 tests`；DSH 类型检查和完整 production build 通过。
+- OpenWebUI production build、三套上游 overlay 指纹检查、Agent Note 格式与分类检查、
+  本次修改的两组翻译配对及 `git diff --check` 通过。
 - 复用现有 wanglabai-rc13 Compose 项目、数据库、Redis、Workspace 和四个 Worker 状态
   卷；本 RC 不创建或重置数据库，不接触生产 3001 或 New API 存储。
 
