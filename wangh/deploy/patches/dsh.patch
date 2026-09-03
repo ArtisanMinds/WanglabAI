@@ -15052,7 +15052,7 @@ index 0000000000..de2103c959
 +  return globals().__DSH_EMBEDDED__ === true
 +}
 diff --git a/packages/client/runtime/src/client/index.ts b/packages/client/runtime/src/client/index.ts
-index 90a2b2f5f3..f1754a6e8b 100644
+index 90a2b2f5f3..9068669963 100644
 --- a/packages/client/runtime/src/client/index.ts
 +++ b/packages/client/runtime/src/client/index.ts
 @@ -15,6 +15,14 @@ import type { ConversationSnapshot } from './sessions/conversation.ts'
@@ -15136,7 +15136,7 @@ index 90a2b2f5f3..f1754a6e8b 100644
  /** Mounts the browser runtime services and connection stream.
   * @param ctx - Client Cordis context.
   */
-@@ -201,6 +240,29 @@ export function apply(ctx: Context): void {
+@@ -201,6 +240,31 @@ export function apply(ctx: Context): void {
      () => workspaces.startInitialSelection(),
      'runtime: initial Workspace selection',
    )
@@ -15145,12 +15145,14 @@ index 90a2b2f5f3..f1754a6e8b 100644
 +  let streamEpoch = 0
 +  let streamReadiness = createStreamReadiness()
 +  let streamReadinessPending = true
++  let embeddedRetargetPending = false
 +  const replaceStreamTarget = (): void => {
 +    if (streamReadinessPending) streamReadiness.settle({ kind: 'superseded' })
 +    streamTargetGeneration += 1
 +    streamEpoch += 1
 +    streamReadiness = createStreamReadiness()
 +    streamReadinessPending = true
++    embeddedRetargetPending = true
 +  }
 +  const settleStream = (
 +    targetGeneration: number,
@@ -15166,23 +15168,29 @@ index 90a2b2f5f3..f1754a6e8b 100644
    const loop = connection.start({
      onMuxEnvelope: (envelope) => {
        sessions.handleMuxEnvelope(envelope)
-@@ -216,18 +278,95 @@ export function apply(ctx: Context): void {
+@@ -216,18 +280,99 @@ export function apply(ctx: Context): void {
        if (frame.type === 'host/remote-event') ctx.remote.$dispatch(frame.event, frame.args)
      },
      onConnected: () => {
 -      sessions.handleConnected()
+-      workspaces.handleConnected()
+-      ctx.emit('connection/reset')
 +      const targetGeneration = streamTargetGeneration
 +      const epoch = streamEpoch
 +      const readiness = streamReadiness
++      const retarget = embeddedRetargetPending
++      embeddedRetargetPending = false
 +      let activation: Promise<void>
 +      try {
-+        activation = sessions.handleConnected()
++        activation = sessions.handleConnected(retarget)
 +      } catch (error) {
 +        settleStream(targetGeneration, epoch, readiness, { kind: 'failed', error })
 +        return
 +      }
-       workspaces.handleConnected()
-       ctx.emit('connection/reset')
++      if (!retarget) {
++        workspaces.handleConnected()
++        ctx.emit('connection/reset')
++      }
 +      void activation.then(
 +        () => { settleStream(targetGeneration, epoch, readiness, { kind: 'ready' }) },
 +        (error: unknown) => {
@@ -15844,7 +15852,7 @@ index c23e3b3a6c..cedf721611 100644
     * Open a filesystem path with the Host operating system's default application.
     * @param path - absolute or host-resolvable path.
 diff --git a/packages/client/runtime/tests/client-apply.client.spec.ts b/packages/client/runtime/tests/client-apply.client.spec.ts
-index 199181fe2e..0aaff43eb5 100644
+index 199181fe2e..d09fcc8b9e 100644
 --- a/packages/client/runtime/tests/client-apply.client.spec.ts
 +++ b/packages/client/runtime/tests/client-apply.client.spec.ts
 @@ -11,23 +11,28 @@ import { SESSION_SEARCH_RESULT_LIMIT } from '@deepseek-ai/dsh-host-apiproxy/api'
@@ -15907,7 +15915,7 @@ index 199181fe2e..0aaff43eb5 100644
  describe('runtime client apply', () => {
    it('mounts slots, Sessions, and Workspaces and fans host frames into both managers', async () => {
      const bench = await mount()
-@@ -145,6 +163,202 @@ describe('runtime client apply', () => {
+@@ -145,6 +163,216 @@ describe('runtime client apply', () => {
      rebuild.mockRestore()
    })
  
@@ -15963,6 +15971,9 @@ index 199181fe2e..0aaff43eb5 100644
 +      __DSH_WORKSPACE_ROOT__: string
 +    }
 +    const history = deferred<ReturnType<typeof ok<{ events: never[]; hasMore: boolean }>>>()
++    bench.api.onCreate = payload => Promise.resolve(ok({
++      sessionId: (payload as { sessionId: string }).sessionId as never,
++    }))
 +    bench.api.onList = () => Promise.resolve(ok({
 +      items: [{
 +        sessionId: globals.__DSH_SESSION_ID__,
@@ -15981,6 +15992,10 @@ index 199181fe2e..0aaff43eb5 100644
 +        version: '0', cwd: '/workspace/a', attachedSessions: 1, home: '/workspace', canOpenPath: true,
 +      })
 +      await flushMicrotasks()
++      const initialHistory = bench.api.callsOf('session.history').map(call =>
++        (call as { sessionId: string }).sessionId)
++      const initialSessionLists = bench.api.callsOf('session.list').length
++      const initialWorkspaceLists = bench.api.callsOf('workspace.list').length
 +
 +      embeddedWindow.dispatchEvent(embeddedMessage(origin, parent, {
 +        type: DSH_EMBEDDED_REBIND_MESSAGE,
@@ -16007,10 +16022,17 @@ index 199181fe2e..0aaff43eb5 100644
 +        version: '0', cwd: '/workspace/b', attachedSessions: 1, home: '/workspace', canOpenPath: true,
 +      })
 +      await flushMicrotasks()
-+      expect(bench.api.callsOf('session.history')).toContainEqual({
++      expect(bench.api.callsOf('session.history').map(call =>
++        (call as { sessionId: string }).sessionId)).toEqual([
++        ...initialHistory,
++        'session-b',
++      ])
++      expect(bench.api.callsOf('session.history').at(-1)).toEqual({
 +        sessionId: 'session-b',
 +        maxMessages: 50,
 +      })
++      expect(bench.api.callsOf('session.list')).toHaveLength(initialSessionLists)
++      expect(bench.api.callsOf('workspace.list')).toHaveLength(initialWorkspaceLists)
 +      expect(postMessage).not.toHaveBeenCalled()
 +
 +      history.resolve(ok({ events: [], hasMore: false }))

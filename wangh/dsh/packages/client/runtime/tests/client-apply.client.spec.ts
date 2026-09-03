@@ -215,6 +215,9 @@ describe('runtime client apply', () => {
       __DSH_WORKSPACE_ROOT__: string
     }
     const history = deferred<ReturnType<typeof ok<{ events: never[]; hasMore: boolean }>>>()
+    bench.api.onCreate = payload => Promise.resolve(ok({
+      sessionId: (payload as { sessionId: string }).sessionId as never,
+    }))
     bench.api.onList = () => Promise.resolve(ok({
       items: [{
         sessionId: globals.__DSH_SESSION_ID__,
@@ -233,6 +236,10 @@ describe('runtime client apply', () => {
         version: '0', cwd: '/workspace/a', attachedSessions: 1, home: '/workspace', canOpenPath: true,
       })
       await flushMicrotasks()
+      const initialHistory = bench.api.callsOf('session.history').map(call =>
+        (call as { sessionId: string }).sessionId)
+      const initialSessionLists = bench.api.callsOf('session.list').length
+      const initialWorkspaceLists = bench.api.callsOf('workspace.list').length
 
       embeddedWindow.dispatchEvent(embeddedMessage(origin, parent, {
         type: DSH_EMBEDDED_REBIND_MESSAGE,
@@ -259,10 +266,17 @@ describe('runtime client apply', () => {
         version: '0', cwd: '/workspace/b', attachedSessions: 1, home: '/workspace', canOpenPath: true,
       })
       await flushMicrotasks()
-      expect(bench.api.callsOf('session.history')).toContainEqual({
+      expect(bench.api.callsOf('session.history').map(call =>
+        (call as { sessionId: string }).sessionId)).toEqual([
+        ...initialHistory,
+        'session-b',
+      ])
+      expect(bench.api.callsOf('session.history').at(-1)).toEqual({
         sessionId: 'session-b',
         maxMessages: 50,
       })
+      expect(bench.api.callsOf('session.list')).toHaveLength(initialSessionLists)
+      expect(bench.api.callsOf('workspace.list')).toHaveLength(initialWorkspaceLists)
       expect(postMessage).not.toHaveBeenCalled()
 
       history.resolve(ok({ events: [], hasMore: false }))

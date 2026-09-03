@@ -5,8 +5,8 @@
   "upstream_commit": "141eb6fef83422698aef7a981029e843e8161534",
   "version": "0.1.0-rc.10",
   "patch_level": "wanglab-1",
-  "patch_sha256": "f6fc08777ad50fd7ab1a283f9651b316ab09d7a0c9dae1cb4a5401c6420158e4",
-  "source_fingerprint": "dc5d59434d98b4baf3dc0f67436ea713ab7a427ad38bffc2e643a2efb085d371",
+  "patch_sha256": "56e429dc0d85207ae688871be4cbbdbeeb6de44a18521f4113422f92ce4d7666",
+  "source_fingerprint": "f38bb417ae13a9d6cd70ddbb21df2a63ed4a8f42b1271a571e6aeeb40c31de17",
   "files": [
     ".agents/notes/implemented/architecture/2026-06-17-filesystem-capability-seam.i18n.yaml",
     ".agents/notes/implemented/architecture/2026-06-17-filesystem-capability-seam.md",

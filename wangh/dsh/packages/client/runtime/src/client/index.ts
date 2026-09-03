@@ -245,12 +245,14 @@ export function apply(ctx: Context): void {
   let streamEpoch = 0
   let streamReadiness = createStreamReadiness()
   let streamReadinessPending = true
+  let embeddedRetargetPending = false
   const replaceStreamTarget = (): void => {
     if (streamReadinessPending) streamReadiness.settle({ kind: 'superseded' })
     streamTargetGeneration += 1
     streamEpoch += 1
     streamReadiness = createStreamReadiness()
     streamReadinessPending = true
+    embeddedRetargetPending = true
   }
   const settleStream = (
     targetGeneration: number,
@@ -281,15 +283,19 @@ export function apply(ctx: Context): void {
       const targetGeneration = streamTargetGeneration
       const epoch = streamEpoch
       const readiness = streamReadiness
+      const retarget = embeddedRetargetPending
+      embeddedRetargetPending = false
       let activation: Promise<void>
       try {
-        activation = sessions.handleConnected()
+        activation = sessions.handleConnected(retarget)
       } catch (error) {
         settleStream(targetGeneration, epoch, readiness, { kind: 'failed', error })
         return
       }
-      workspaces.handleConnected()
-      ctx.emit('connection/reset')
+      if (!retarget) {
+        workspaces.handleConnected()
+        ctx.emit('connection/reset')
+      }
       void activation.then(
         () => { settleStream(targetGeneration, epoch, readiness, { kind: 'ready' }) },
         (error: unknown) => {
