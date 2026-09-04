@@ -1,12 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   DSH_EMBEDDED_REBIND_MESSAGE,
+  DSH_EMBEDDED_PROMPT_ACCEPTED_MESSAGE,
   dshEmbeddedChatTitle,
   dshEmbeddedChatTitleMessage,
   dshInjectedSessionBlank,
   dshEmbeddedTargetMessage,
   setDshEmbeddedChatTitle,
   setDshEmbeddedTarget,
+  publishDshEmbeddedDraftAccepted,
 } from '../src/client/embed.ts'
 
 const parent = {} as Window
@@ -41,6 +43,7 @@ describe('embedded chat target', () => {
     delete host.__DSH_MODEL_ICON_URL__
     delete host.__DSH_MODEL_ICON_BY_ID__
     delete host.__WANGH_CHAT_TITLE__
+    delete host.__DSH_EMBED_HOST__
   })
 
   it('validates and commits a same-origin parent target', () => {
@@ -86,6 +89,37 @@ describe('embedded chat target', () => {
     expect(dshInjectedSessionBlank()).toBe(false)
     delete host.__WANGH_WORKSPACE__
     expect(dshInjectedSessionBlank()).toBeUndefined()
+  })
+
+  it('publishes one host materialization when an embedded draft prompt is accepted', () => {
+    const postMessage = vi.fn()
+    const dispatchEvent = vi.fn()
+    const parentWindow = { postMessage }
+    const frameWindow = {
+      parent: parentWindow,
+      location: { origin },
+      dispatchEvent,
+    }
+    vi.stubGlobal('window', frameWindow)
+    const host = globalThis as typeof globalThis & Record<string, unknown>
+    host.__DSH_EMBEDDED__ = true
+    host.__DSH_EMBED_HOST__ = parentWindow
+    host.__WANGH_WORKSPACE__ = {
+      chatId: 'draft-a',
+      sessionId: 'session-a',
+      chatPath: '/',
+    }
+    frameWindow.parent = frameWindow as never
+    publishDshEmbeddedDraftAccepted('session-a' as never)
+    publishDshEmbeddedDraftAccepted('session-a' as never)
+
+    expect(host.__WANGH_WORKSPACE__).toMatchObject({ chatPath: '/c/draft-a' })
+    expect(dispatchEvent).toHaveBeenCalledOnce()
+    expect(postMessage).toHaveBeenCalledOnce()
+    expect(postMessage).toHaveBeenCalledWith({
+      type: DSH_EMBEDDED_PROMPT_ACCEPTED_MESSAGE,
+      sessionId: 'session-a',
+    }, origin)
   })
 
   it('carries the OpenWebUI title across a resident chat rebind', () => {

@@ -3,7 +3,7 @@
  * dependencies activate and exposes the mount operation used by the web boot
  * kernel after the complete client roster settles.
  */
-import { createElement, useLayoutEffect, useState, type ReactNode } from 'react'
+import { createElement, useEffect, useLayoutEffect, useState, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot, hydrateRoot, type Root } from 'react-dom/client'
 import type { Context } from '@deepseek-ai/cordis'
@@ -27,7 +27,7 @@ export interface UiRendererService {
    * @param container - Application mount point.
    * @returns Disposer that unmounts the React root.
    */
-  mount: (container: HTMLElement) => () => void
+  mount: (container: HTMLElement, onReady: () => void) => () => void
 }
 
 declare module '@deepseek-ai/cordis' {
@@ -45,11 +45,16 @@ interface BootSnapshot {
   html: string
 }
 
+function MountedApp(props: { app: () => ReactNode; onReady: () => void }): ReactNode {
+  useEffect(props.onReady, [props.onReady])
+  return props.app()
+}
+
 /** Hydrate the kernel-owned loading DOM before replacing it with the application. */
-function BootHandoff(props: { app: () => ReactNode; boot: BootSnapshot }): ReactNode {
+function BootHandoff(props: { app: () => ReactNode; boot: BootSnapshot; onReady: () => void }): ReactNode {
   const [ready, setReady] = useState(false)
   useLayoutEffect(() => { setReady(true) }, [])
-  if (ready) return props.app()
+  if (ready) return createElement(MountedApp, { app: props.app, onReady: props.onReady })
   return createElement('div', {
     className: props.boot.className,
     'data-dsh-boot': '',
@@ -58,16 +63,17 @@ function BootHandoff(props: { app: () => ReactNode; boot: BootSnapshot }): React
 }
 
 /** Mount React while preserving the framework-free boot DOM through hydration. */
-function mountApp(container: HTMLElement, app: () => ReactNode): Root {
+function mountApp(container: HTMLElement, app: () => ReactNode, onReady: () => void): Root {
   const boot = container.querySelector<HTMLElement>(':scope > [data-dsh-boot]')
   if (boot !== null) {
     return hydrateRoot(container, createElement(BootHandoff, {
       app,
       boot: { className: boot.className, html: boot.innerHTML },
+      onReady,
     }))
   }
   const root = createRoot(container)
-  flushSync(() => { root.render(app()) })
+  flushSync(() => { root.render(createElement(MountedApp, { app, onReady })) })
   return root
 }
 
@@ -78,8 +84,8 @@ function mountApp(container: HTMLElement, app: () => ReactNode): Root {
 export function apply(ctx: Context): void {
   ctx.slots.install(createSlotRenderer())
   ctx.reflect.provide('uiRenderer', {
-    mount: (container: HTMLElement): (() => void) => {
-      const root = mountApp(container, buildRenderApp({ ctx }))
+    mount: (container: HTMLElement, onReady: () => void): (() => void) => {
+      const root = mountApp(container, buildRenderApp({ ctx }), onReady)
       return () => { root.unmount() }
     },
   })

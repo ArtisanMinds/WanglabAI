@@ -75,17 +75,6 @@ interface ImageUrlEntry {
   readonly pending: Promise<string>
 }
 
-/** Notify the embedding WangH shell after a native prompt is admitted. */
-function notifyEmbeddedPromptAccepted(sessionId: SessionId, text: string): void {
-  if (typeof window === 'undefined' || window.parent === window) return
-  const origin = window.location.origin
-  window.parent.postMessage({
-    type: 'wangh:dsh:prompt-accepted',
-    sessionId,
-    text,
-  }, origin === 'null' ? '*' : origin)
-}
-
 /** Unsupported browser-declared image type, localized by the UI boundary. */
 export class UnsupportedImageMediaTypeError extends Error {
   /** Browser-declared MIME value, possibly empty. */
@@ -142,7 +131,6 @@ export class ConversationController extends Service implements IConversation {
     const session = this.scopedSession('send')
     const result = await session.prompt([{ type: 'text', text }], 'queue')
     if (!result.ok) throw new Error(`conversation.send failed: ${result.error.code}: ${result.error.message}`)
-    notifyEmbeddedPromptAccepted(session.sessionId, text)
   }
 
   /**
@@ -151,7 +139,7 @@ export class ConversationController extends Service implements IConversation {
    * @param text - serialized prompt text.
    * @param imageIds - ordered draft-local attachment ids.
    * @param mode - queue or steer delivery selected by composer policy.
-   * @param signal - optional cancellation for the complete Host admission.
+   * @param signal - optional cancellation before the Host admission begins.
    * @returns the Host admission outcome; local attachment preparation failures reject.
    */
   async sendSession(
@@ -167,9 +155,12 @@ export class ConversationController extends Service implements IConversation {
     }
     const uploaded = await this.serializeImages(attachments.map(attachment => attachment.file))
     const content = [...uploaded, ...(text === '' ? [] : [{ type: 'text' as const, text }])]
-    const result = await session.prompt(content, mode, signal)
+    signal?.throwIfAborted()
+    // Admission cannot be undone after the Host receives it. Keeping the
+    // composer-scoped signal on this fetch can discard an accepted response
+    // when the draft scope is released by the first streamed turn.
+    const result = await session.prompt(content, mode)
     if (!result.ok) return { kind: 'error' }
-    notifyEmbeddedPromptAccepted(session.sessionId, text)
     this.releaseDraftImages(attachments)
     return { kind: 'success' }
   }

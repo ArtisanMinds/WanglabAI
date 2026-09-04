@@ -516,13 +516,9 @@
 				DSH_PROMPT_ACCEPTED_MESSAGE
 			)
 		) {
-			const materialized = onPromptAccepted(
-				typeof event.data.text === 'string' ? event.data.text : ''
-			);
-			// The draft keeps the same id, so the normal chat-id reactive rebind does
-			// not fire after OpenWebUI creates its sidebar row. Reuse this document
-			// and pull the now-materialized server binding once.
-			if (materialized === true) void rebind();
+			onPromptAccepted(typeof event.data.text === 'string' ? event.data.text : '');
+			// The accepted prompt already promotes this resident native session.
+			// OpenWebUI materializes the same draft id, so no transport rebind is needed.
 			return;
 		}
 		if (!isDshReadyMessage(event, window.origin, frame?.contentWindow ?? null)) return;

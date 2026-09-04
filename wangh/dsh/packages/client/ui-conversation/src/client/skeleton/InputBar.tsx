@@ -208,21 +208,23 @@ export function InputBar({
     revealCaret(caret ?? el.value.length)
   }
 
-  // Unlock (mount / session switch) returns focus to the box, and owns the
-  // reveal that comes with it. `preventScroll` because this focus is ours, not
-  // a gesture: the textarea is as tall as the draft, so the browser's reveal
-  // would walk up to the conversation scrollport and move the transcript under
-  // a user who only switched session. That leaves the caret to us — the DOM is
-  // reused across sessions, so switching to a longer draft keeps the previous
-  // offset while the value swap puts the caret at the new draft's end, which is
-  // off screen (measured on all three engines: offset 0 with the caret 940px
-  // down). Suppress the walk, then reveal in our own box.
+  // Unlock (mount / session switch) returns focus to the box after the
+  // Workspace picker closes. While that picker is open its text fields own
+  // focus; an asynchronous first-session activation must not redirect the
+  // remaining keystrokes into the composer. `preventScroll` because this
+  // focus is ours, not a gesture: the textarea is as tall as the draft, so the
+  // browser's reveal would walk up to the conversation scrollport and move the
+  // transcript under a user who only switched session. That leaves the caret
+  // to us — the DOM is reused across sessions, so switching to a longer draft
+  // keeps the previous offset while the value swap puts the caret at the new
+  // draft's end, which is off screen (measured on all three engines: offset 0
+  // with the caret 940px down). Suppress the walk, then reveal in our own box.
   useEffect(() => {
     const el = inputRef.current
-    if (locked || el === null) return
+    if (locked || workspacePickerOpen || el === null) return
     el.focus({ preventScroll: true })
     revealSelectionFocus(el)
-  }, [locked, sessionId])
+  }, [locked, sessionId, workspacePickerOpen])
 
   // A persisted draft arrives AFTER the unlock effect: ConversationSession
   // adopts it in its own mount effect, and a parent's mount effect runs after

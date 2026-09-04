@@ -39,19 +39,6 @@ export function WorkspaceUtility({ openWorkspace, openTerminal, t }: WorkspaceUt
       openWorkspace()
     }
   }, [embedded, openWorkspace])
-  useEffect(() => {
-    if (!embedded || window.parent === window) return
-    const parent = window.parent
-    const handleMessage = (event: MessageEvent): void => {
-      const panel = embeddedUtilityPanel(event, parent, window.location.origin)
-      if (panel === 'workspace') openWorkspace()
-      else if (panel === 'terminal') openTerminal()
-    }
-    window.addEventListener('message', handleMessage)
-    return () => {
-      window.removeEventListener('message', handleMessage)
-    }
-  }, [embedded, openTerminal, openWorkspace])
   if (embedded) return null
   return (
     <div className={css.actions}>

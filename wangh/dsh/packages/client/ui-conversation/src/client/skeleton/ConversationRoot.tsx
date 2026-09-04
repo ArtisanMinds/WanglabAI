@@ -166,7 +166,6 @@ export function ConversationRoot({
         buttonRef={pickerAnchor}
         label={chipTitle}
         menuOpen={pickerOpen}
-        disabled={hostSessionSettling}
         onClick={() => { setPickerOpen(open => !open) }}
         t={t}
       />
@@ -202,13 +201,13 @@ export function ConversationRoot({
   const blocked = !inert && composerBlock !== undefined
   const inputBar = renderSlot('conversation.composer.bar', {
     variant: hero ? 'hero' : 'composer',
+    workspacePickerOpen: pickerOpen,
     ...(hostSessionSettling
       ? { disabled: true, placeholder: t('placeholder.workspace') }
       : inert
       ? {
         disabled: true,
         placeholder: t('placeholder.workspace'),
-        workspacePickerOpen: pickerOpen,
         onRequestWorkspace: () => { setPickerOpen(true) },
       }
       : blocked

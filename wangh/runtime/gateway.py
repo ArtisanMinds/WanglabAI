@@ -151,7 +151,7 @@ def _response_headers(response: httpx.Response) -> dict[str, str]:
 async def _harness_ready(client: httpx.AsyncClient) -> bool:
     try:
         response = await client.post(
-            f"{HARNESS_ORIGIN}/api/session.list",
+            f"{HARNESS_ORIGIN}/api/host.describe",
             headers={
                 "host": "127.0.0.1:8765",
                 "origin": HARNESS_ORIGIN,
@@ -159,7 +159,7 @@ async def _harness_ready(client: httpx.AsyncClient) -> bool:
             json={
                 "type": "client-request",
                 "rpcId": "wangh-health",
-                "method": "session.list",
+                "method": "host.describe",
                 "payload": {},
             },
             timeout=2,

@@ -317,7 +317,7 @@ export function apply(ctx: Context): void {
         sessions.handleDisconnected()
       }
     },
-  })
+  }, dshEmbedded() ? { streamOpenTimeoutMs: 250 } : undefined)
   ctx.on('runtime/rebind-embedded-target', (sessionId, workspaceRoot, blank) => {
     sessions.rebindEmbeddedTarget(sessionId, workspaceRoot, blank)
     void sessions.activateEmbeddedTarget().catch(() => undefined)

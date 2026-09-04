@@ -189,7 +189,7 @@ describe('conversation slot inject API', () => {
     await vi.waitFor(() => {
       expect(state.getSnapshot().draft).toBe('')
     })
-    expect(b.sessionFake.prompt).toHaveBeenCalledWith([{ type: 'text', text: 'hello' }], 'queue', expect.any(AbortSignal))
+    expect(b.sessionFake.prompt).toHaveBeenCalledWith([{ type: 'text', text: 'hello' }], 'queue')
     // Failure: the draft is retained through the round-trip.
     b.sessionFake.prompt.mockResolvedValueOnce({ ok: false, error: { code: 'agent-busy', message: 'b', details: { reason: 'b' } } })
     actions.setDraft('retry me')
@@ -459,8 +459,17 @@ describe('details inject API', () => {
       b = await bench()
       const rebound = vi.fn()
       b.runtime.ctx.on('runtime/rebind-embedded-target', rebound)
-      b.workspaceUtilityApi(ROOT).openWorkspace()
-      expect(b.layoutFake.openDetails).toHaveBeenCalledTimes(1)
+      window.dispatchEvent(new MessageEvent('message', {
+        data: { type: 'wangh:dsh:open-panel', panel: 'workspace' },
+        origin: window.location.origin,
+        source: parent as unknown as Window,
+      }))
+      expect(b.layoutFake.openDetails).not.toHaveBeenCalled()
+      const utility = b.workspaceUtilityApi(ROOT)
+      const { openDetails } = b.layoutFake
+      await vi.waitFor(() => {
+        expect(openDetails).toHaveBeenCalledTimes(1)
+      })
       expect(fetchMock).not.toHaveBeenCalled()
       await expect(b.workspacePickerApi().bindWorkspace({
         projectId: 2,
@@ -522,7 +531,7 @@ describe('details inject API', () => {
         }],
       })
 
-      b.workspaceUtilityApi(ROOT).openTerminal()
+      utility.openTerminal()
       expect(b.layoutFake.openTerminal).toHaveBeenCalledTimes(1)
       const terminal = (b.entryOf('shell.bottom').inject as unknown as () => TerminalDockInjected)()
       expect(terminal.hooks.workspaceBinding.getSnapshot()).toMatchObject({

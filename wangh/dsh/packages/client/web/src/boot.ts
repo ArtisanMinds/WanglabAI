@@ -20,6 +20,7 @@ interface EmbeddedGlobals {
   __DSH_PARENT_ORIGIN__?: unknown
   __DSH_SESSION_ID__?: unknown
   __DSH_WORKSPACE_ROOT__?: unknown
+  __DSH_EMBED_HOST__?: Window
 }
 
 /** Tell the same-origin WangH frame that the dynamic renderer is mounted. */
@@ -27,6 +28,7 @@ function notifyEmbeddedReady(): void {
   if (typeof window === 'undefined') return
   const globals = globalThis as typeof globalThis & EmbeddedGlobals
   if (globals.__DSH_EMBEDDED__ !== true) return
+  globals.__DSH_EMBED_HOST__ = window.parent
   const configured = globals.__DSH_PARENT_ORIGIN__
   let parentOrigin = typeof configured === 'string' && configured !== ''
     ? configured
@@ -111,10 +113,16 @@ export class AppWebEntry {
 
   /** Mount through a dependency fiber so replacing uiRenderer remounts the application. */
   private async mountApp(ctx: Context): Promise<void> {
+    let resolveReady!: () => void
+    const ready = new Promise<void>((resolve) => { resolveReady = resolve })
     const mounted = ctx.inject(['uiRenderer'], (scope) => {
-      scope.effect(() => scope.uiRenderer.mount(this.container), 'web boot: application mount')
+      scope.effect(
+        () => scope.uiRenderer.mount(this.container, resolveReady),
+        'web boot: application mount',
+      )
     })
     await mounted
+    await ready
   }
 
   /** Prefetch stage-one bundles; their import path owns any eventual failure. */

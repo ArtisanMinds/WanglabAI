@@ -172,6 +172,7 @@
 
 	let navbarElement;
 	let dshSurfaceElement: { openPanel: (panel: 'workspace' | 'terminal') => void } | null = null;
+	let pendingDshPanel: 'workspace' | 'terminal' | null = null;
 
 	let showEventConfirmation = false;
 	let eventConfirmationTitle = '';
@@ -488,6 +489,21 @@
 		selectedModels = [modelId];
 		if (preparedDshDraft?.modelId !== modelId) preparedDshDraft = null;
 		void prepareNextDshDraft(modelId);
+	};
+	const openDshPanel = (panel: 'workspace' | 'terminal') => {
+		if (dshSurfaceElement === null) {
+			pendingDshPanel = panel;
+			return;
+		}
+		dshSurfaceElement.openPanel(panel);
+	};
+	const handleDshReady = () => {
+		if (pendingDshPanel !== null) {
+			const panel = pendingDshPanel;
+			pendingDshPanel = null;
+			dshSurfaceElement?.openPanel(panel);
+		}
+		void prepareNextDshDraft();
 	};
 	const bindFolderToDshWorkspace = async (folder: any = $selectedFolder) => {
 		const projectId = wanghProjectIdFromFolder(folder);
@@ -2491,7 +2507,7 @@
 						bind:selectedModels
 						showModelSelector={!dshActive && conversationSurface === 'drawing'}
 						showDshUtilities={dshActive && centralConversation}
-						onOpenDshPanel={(panel) => dshSurfaceElement?.openPanel(panel)}
+						onOpenDshPanel={openDshPanel}
 						shareEnabled={!dshActive && conversationSurface === 'drawing' && !!history.currentId}
 						{initNewChat}
 						{archiveChatHandler}
@@ -2516,7 +2532,7 @@
 										preparedWorkspace={suppliedDshWorkspace}
 										onPromptAccepted={handleDshPromptAccepted}
 										onModelSelected={handleDshModelSelected}
-										onReady={() => void prepareNextDshDraft()}
+										onReady={handleDshReady}
 										onWorkspaceBound={handleDshWorkspaceBound}
 									/>
 								{:else}

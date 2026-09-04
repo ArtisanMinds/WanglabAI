@@ -276,6 +276,28 @@ describe('embedded WangH bootstrap', () => {
     expect(b.svc.list.getSnapshot().current).toBe('wangh-session')
   })
 
+  it('activates the injected session without waiting for the initial list', async () => {
+    vi.stubGlobal('__DSH_SESSION_ID__', 'wangh-session')
+    vi.stubGlobal('__DSH_WORKSPACE_ROOT__', '/home/user/workspace')
+    vi.stubGlobal('__WANGH_WORKSPACE__', { chatPath: '/' })
+    const b = bench()
+    const listing = deferred<ReturnType<typeof ok<{ items: never[] }>>>()
+    b.api.onList = () => listing.promise
+    b.api.onCreate = () => Promise.resolve(ok({ sessionId: sid('wangh-session') }))
+
+    await b.svc.handleConnected()
+
+    expect(b.api.callsOf('session.list')).toHaveLength(1)
+    expect(b.api.callsOf('session.create')).toEqual([{
+      cwd: '/home/user/workspace',
+      sessionId: 'wangh-session',
+    }])
+    expect(b.svc.list.getSnapshot().current).toBe('wangh-session')
+
+    listing.resolve(ok({ items: [] }))
+    await b.svc.refresh()
+  })
+
   it('keeps the old stage visible until a hot-retargeted session is injected', async () => {
     vi.stubGlobal('__DSH_SESSION_ID__', 'session-a')
     vi.stubGlobal('__DSH_WORKSPACE_ROOT__', '/workspace/a')

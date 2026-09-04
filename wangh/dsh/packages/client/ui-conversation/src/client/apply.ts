@@ -41,7 +41,7 @@ import { ConversationRoot } from './skeleton/ConversationRoot.tsx'
 import { ConversationSession, ConversationSessionHeader } from './skeleton/ConversationSession.tsx'
 import { DetailsPanel } from './skeleton/DetailsPanel.tsx'
 import { TerminalDock } from './skeleton/TerminalDock.tsx'
-import { WorkspaceUtility } from './skeleton/WorkspaceUtility.tsx'
+import { embeddedUtilityPanel, WorkspaceUtility } from './skeleton/WorkspaceUtility.tsx'
 import { ProjectWorkspacePicker } from './skeleton/ProjectWorkspacePicker.tsx'
 import { SkillControl } from './skeleton/SkillControl.tsx'
 import { en, NS, zh, type ConversationKey } from './locales.ts'
@@ -124,6 +124,7 @@ interface WanghHostWindow extends Window {
   __DSH_SESSION_ID__?: unknown
   __DSH_WORKSPACE_ROOT__?: unknown
   __WANGH_WORKSPACE__?: unknown
+  __DSH_EMBED_HOST__?: Window
 }
 
 function hostWindow(): WanghHostWindow | null {
@@ -438,6 +439,33 @@ export function apply(ctx: Context): void {
 
   // Apply-time construction keeps store identity bound to this fiber.
   const chatStore = createChatStore()
+  let pendingUtilityPanel: 'workspace' | 'terminal' | null = null
+  let activeUtility: {
+    sessionId: SessionId
+    openWorkspace: () => void
+    openTerminal: () => void
+  } | null = null
+  const openUtilityPanel = (panel: 'workspace' | 'terminal'): void => {
+    const utility = activeUtility
+    if (utility === null || sessions.list.getSnapshot().current !== utility.sessionId) {
+      pendingUtilityPanel = panel
+      return
+    }
+    pendingUtilityPanel = null
+    if (panel === 'workspace') utility.openWorkspace()
+    else utility.openTerminal()
+  }
+  if (host !== null && dshEmbedded()) {
+    ctx.effect(() => {
+      const receiveUtilityPanel = (event: MessageEvent): void => {
+        const parent = host.__DSH_EMBED_HOST__ ?? host.parent
+        const panel = embeddedUtilityPanel(event, parent, host.location.origin)
+        if (panel !== null) openUtilityPanel(panel)
+      }
+      host.addEventListener('message', receiveUtilityPanel)
+      return () => { host.removeEventListener('message', receiveUtilityPanel) }
+    }, 'ui-conversation: embedded utility bridge')
+  }
   const submissionPolicy = new ComposerSubmissionPolicy(
     ctx.settingsScope.bind<ConversationSettings>({ namespace: CONVERSATION_SETTINGS_NAMESPACE }),
   )
@@ -606,17 +634,27 @@ export function apply(ctx: Context): void {
     order: 0,
     locale: NS,
     store: chatStore,
-    inject: (_sessionId: SessionId, actions: BoundActions<typeof chatStore>) => ({
-      openWorkspace: () => {
-        actions.setDetailsMode('workspace')
-        actions.setFile(null)
-        actions.select(null)
-        layout.openDetails()
-      },
-      openTerminal: () => {
-        layout.openTerminal()
-      },
-    }),
+    inject: (sessionId: SessionId, actions: BoundActions<typeof chatStore>) => {
+      const utility = {
+        openWorkspace: () => {
+          actions.setDetailsMode('workspace')
+          actions.setFile(null)
+          actions.select(null)
+          layout.openDetails()
+        },
+        openTerminal: () => { layout.openTerminal() },
+      }
+      if (dshEmbedded()) {
+        activeUtility = { sessionId, ...utility }
+        if (pendingUtilityPanel !== null && sessions.list.getSnapshot().current === sessionId) {
+          const pending = pendingUtilityPanel
+          queueMicrotask(() => {
+            if (pendingUtilityPanel === pending) openUtilityPanel(pending)
+          })
+        }
+      }
+      return utility
+    },
   }, WorkspaceUtility)
 
   // The host writes __DSH_EMBEDDED__ in the bootstrap script before the

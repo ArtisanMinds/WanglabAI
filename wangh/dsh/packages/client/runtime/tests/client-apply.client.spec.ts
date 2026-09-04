@@ -5,8 +5,7 @@
  */
 import { Context } from '@deepseek-ai/cordis'
 import { describe, expect, it, vi } from 'vitest'
-import type { ConnectionHandle } from '@deepseek-ai/dsh-api-remotes/client'
-import type { ConnectionSinks } from '@deepseek-ai/dsh-api-remotes/client'
+import type { ConnectionHandle, ConnectionSinks } from '@deepseek-ai/dsh-api-remotes/client'
 import { SESSION_SEARCH_RESULT_LIMIT } from '@deepseek-ai/dsh-host-apiproxy/api'
 import TypertRegistry from '@deepseek-ai/dsh-typert-registry'
 import * as RuntimeClient from '../src/client/index.ts'
@@ -24,6 +23,7 @@ interface Bench {
   ctx: Context
   api: FakeApiClient
   sinks: ConnectionSinks | undefined
+  connectionConfig: Parameters<ConnectionHandle['start']>[1]
   stopped: number
   reconnected: number
 }
@@ -32,7 +32,14 @@ async function mount(): Promise<Bench> {
   const ctx = new Context()
   await ctx.plugin(TypertRegistry)
   const api = new FakeApiClient()
-  const bench: Bench = { ctx, api, sinks: undefined, stopped: 0, reconnected: 0 }
+  const bench: Bench = {
+    ctx,
+    api,
+    sinks: undefined,
+    connectionConfig: undefined,
+    stopped: 0,
+    reconnected: 0,
+  }
   const handle: ConnectionHandle = {
     api,
     isLoopback: true,
@@ -43,8 +50,9 @@ async function mount(): Promise<Bench> {
     rpc: {
       call: () => Promise.reject(new Error('unexpected generic RPC call')),
     },
-    start: (sinks) => {
+    start: (sinks, config) => {
       bench.sinks = sinks
+      bench.connectionConfig = config
       return {
         stop: () => { bench.stopped += 1 },
         reconnect: () => { bench.reconnected += 1 },
@@ -87,6 +95,7 @@ describe('runtime client apply', () => {
     expect((sessions as SessionRuntime).searchResultLimit).toBe(SESSION_SEARCH_RESULT_LIMIT)
     if (workspaces === undefined) throw new Error('WorkspaceRuntime missing after runtime apply')
     expect(bench.sinks).toBeDefined()
+    expect(bench.connectionConfig).toBeUndefined()
 
     // Frame sinks reach the object layer: a host session-added lands in the list store.
     bench.sinks?.onHostEnvelope?.({
@@ -210,6 +219,7 @@ describe('runtime client apply', () => {
     vi.stubGlobal('__DSH_SESSION_ID__', 'session-a')
     vi.stubGlobal('__DSH_WORKSPACE_ROOT__', '/workspace/a')
     const bench = await mount()
+    expect(bench.connectionConfig).toEqual({ streamOpenTimeoutMs: 250 })
     const globals = globalThis as typeof globalThis & {
       __DSH_SESSION_ID__: string
       __DSH_WORKSPACE_ROOT__: string

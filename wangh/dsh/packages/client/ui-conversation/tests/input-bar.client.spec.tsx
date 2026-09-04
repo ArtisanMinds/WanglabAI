@@ -766,6 +766,22 @@ describe('running and lock semantics', () => {
     expect(document.activeElement).toBe(textarea)
   })
 
+  it('does not steal folder-name focus when the runtime unlocks behind the Workspace picker', () => {
+    const first = bench({ disabled: true, workspacePickerOpen: true })
+    const folderName = document.createElement('input')
+    document.body.appendChild(folderName)
+    folderName.focus()
+
+    act(() => { first.session.set(snapshotOf({ removed: false })) })
+
+    expect(document.activeElement).toBe(folderName)
+    act(() => {
+      first.view.rerender(<InputBar {...first.props} workspacePickerOpen={false} />)
+    })
+    expect(document.activeElement).toBe(first.textarea)
+    folderName.remove()
+  })
+
   it('typing forwards through the machine (draft state echoes back)', () => {
     const { textarea, wiring } = bench()
     fireEvent.change(textarea, { target: { value: 'typed' } })

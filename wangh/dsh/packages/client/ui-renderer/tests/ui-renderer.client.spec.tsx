@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup } from '@testing-library/react'
+import { useEffect } from 'react'
 import { Context } from '@deepseek-ai/cordis'
 import { SlotRegistry } from '@deepseek-ai/dsh-client-runtime/client'
 import { TestSessions, TestWorkspaces } from '@deepseek-ai/dsh-client-test-runtime'
@@ -36,6 +37,11 @@ function container(): HTMLElement {
   return el
 }
 
+function PassiveProbe(props: { mounted: () => void }) {
+  useEffect(props.mounted, [props.mounted])
+  return <div data-testid="passive-probe" />
+}
+
 describe('UI renderer plugin', () => {
   it('provides no host-side behavior', () => {
     expect(() => { nodeApply() }).not.toThrow()
@@ -47,8 +53,23 @@ describe('UI renderer plugin', () => {
     const renderer = ctx.get('uiRenderer')
     expect(renderer).toBeDefined()
     const el = container()
-    act(() => { mounted.push(renderer!.mount(el)) })
+    const ready = vi.fn()
+    act(() => { mounted.push(renderer!.mount(el, ready)) })
     expect(el.querySelector('[data-testid="root-probe"]')).toBeTruthy()
+    expect(ready).toHaveBeenCalledOnce()
+  })
+
+  it('publishes readiness after descendant passive listeners are installed', async () => {
+    const { ctx, slots } = await bench()
+    const order: string[] = []
+    slots.register({ name: 'root' }, () => (
+      <PassiveProbe mounted={() => { order.push('listener') }} />
+    ))
+    const el = container()
+    act(() => {
+      mounted.push(ctx.get('uiRenderer')!.mount(el, () => { order.push('ready') }))
+    })
+    expect(order).toEqual(['listener', 'ready'])
   })
 
   it('hydrates the boot page before switching to the assembled application', async () => {
@@ -61,13 +82,15 @@ describe('UI renderer plugin', () => {
     observer.observe(el, { childList: true, subtree: true })
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
 
-    act(() => { mounted.push(ctx.get('uiRenderer')!.mount(el)) })
+    const ready = vi.fn()
+    act(() => { mounted.push(ctx.get('uiRenderer')!.mount(el, ready)) })
 
     const records = observer.takeRecords()
     observer.disconnect()
     expect(error).not.toHaveBeenCalled()
     error.mockRestore()
     expect(el.querySelector('[data-testid="root-probe"]')).toBeTruthy()
+    expect(ready).toHaveBeenCalledOnce()
     expect(records.some(record => record.target === boot)).toBe(false)
   })
 
@@ -76,7 +99,7 @@ describe('UI renderer plugin', () => {
     slots.register({ name: 'root' }, () => <div data-testid="root-probe" />)
     const el = container()
     let unmount: () => void = () => {}
-    act(() => { unmount = ctx.get('uiRenderer')!.mount(el) })
+    act(() => { unmount = ctx.get('uiRenderer')!.mount(el, () => {}) })
     act(() => { unmount() })
     expect(el.querySelector('[data-testid="root-probe"]')).toBeNull()
   })

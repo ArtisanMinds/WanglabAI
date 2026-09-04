@@ -475,7 +475,7 @@ describe('ConversationRoot resident composer', () => {
     expect(b.view.container.querySelector('header')?.getAttribute('aria-hidden')).toBeNull()
   })
 
-  it('embedded rebind keeps the hero visible but inert until the DSH session matches', () => {
+  it('embedded rebind keeps workspace selection live while prompt admission settles', () => {
     Object.defineProperty(window, '__DSH_EMBEDDED__', { configurable: true, value: true })
     Object.defineProperty(window, '__DSH_SESSION_ID__', {
       configurable: true,
@@ -485,7 +485,7 @@ describe('ConversationRoot resident composer', () => {
 
     expect(b.view.container.querySelector('[data-phase]')?.getAttribute('data-phase')).toBe('hero')
     expect(b.view.getByText('在这里创造未来')).toBeTruthy()
-    expect((b.view.getByRole('button', { name: '切换工作区' }) as HTMLButtonElement).disabled).toBe(true)
+    expect((b.view.getByRole('button', { name: '切换工作区' }) as HTMLButtonElement).disabled).toBe(false)
     expect((b.view.getByRole('textbox') as HTMLTextAreaElement).disabled).toBe(true)
 
     act(() => {
@@ -499,6 +499,28 @@ describe('ConversationRoot resident composer', () => {
     expect(b.view.getByText('Conversation files')).toBeTruthy()
     expect((b.view.getByRole('button', { name: '切换工作区' }) as HTMLButtonElement).disabled).toBe(false)
     expect((b.view.getByRole('textbox') as HTMLTextAreaElement).disabled).toBe(false)
+  })
+
+  it('keeps folder-name focus while an embedded session finishes settling', () => {
+    Object.defineProperty(window, '__DSH_EMBEDDED__', { configurable: true, value: true })
+    Object.defineProperty(window, '__DSH_SESSION_ID__', {
+      configurable: true,
+      value: 'stale-session',
+    })
+    const b = mount(conversationSnapshot({ composerPhase: 'blank', blank: true }))
+    fireEvent.click(b.view.getByRole('button', { name: '切换工作区' }))
+    const folderName = document.createElement('input')
+    document.body.appendChild(folderName)
+    folderName.focus()
+
+    act(() => {
+      window.dispatchEvent(new CustomEvent('wangh:workspace-bound', {
+        detail: { sessionId: SID, label: 'Conversation files' },
+      }))
+    })
+
+    expect(document.activeElement).toBe(folderName)
+    folderName.remove()
   })
 
   it('embedded hosts without a session identity retain the ordinary conversation state', () => {

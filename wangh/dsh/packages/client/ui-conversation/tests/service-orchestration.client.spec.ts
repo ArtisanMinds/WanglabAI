@@ -51,6 +51,24 @@ describe('ConversationController', () => {
     await b.runtime.dispose()
   })
 
+  it('settles an accepted admission after its composer scope is aborted', async () => {
+    const admitted = Promise.withResolvers<{ ok: true; value: { accepted: true } }>()
+    const b = await bench()
+    const session = b.runtime.sessions.binding('s1')!.session
+    b.prompt.mockReturnValueOnce(admitted.promise)
+    try {
+      const controller = new AbortController()
+      const sending = b.root.sendSession(session, 'hello', [], 'queue', controller.signal)
+      await vi.waitFor(() => { expect(b.prompt).toHaveBeenCalledOnce() })
+      controller.abort()
+      admitted.resolve({ ok: true, value: { accepted: true } })
+      await expect(sending).resolves.toEqual({ kind: 'success' })
+      expect(b.prompt).toHaveBeenCalledWith([{ type: 'text', text: 'hello' }], 'queue')
+    } finally {
+      await b.runtime.dispose()
+    }
+  })
+
   it('folds Session business failures into callback rejections', async () => {
     const b = await bench()
     b.prompt.mockResolvedValueOnce({ ok: false, error: { code: 'agent-busy', message: 'busy', details: {} } } as never)

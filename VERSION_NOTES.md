@@ -1,5 +1,28 @@
 # 更新日志
 
+## [0.6.0-rc.28] - 2026.09.04
+
+RC.28 收口 resident DSH 首屏与草稿会话的关键路径。嵌入页优先激活 Host 已注入的
+Session 与 cwd，完整 `session.list` 改为后台校准；Workspace、模型或历史会话热重绑定时
+仍执行 authoritative 列表刷新。新对话不再因已有会话规模等待数秒，也不创建额外 Harness、
+OpenWebUI 记录或用户 executor。
+
+首条 Prompt 的草稿落库通知移入 DSH 原生接受边界，删除 HTML 注入的 `fetch` 包装；接受后
+沿用同一个 Session 和草稿 id，不再触发多余 rebind。React 应用只在子组件监听器完成挂载后
+报告 ready，Host 在此之前发出的 Files/Terminal 打开意图会排队一次。Workspace picker 打开
+期间 composer 不再抢走新文件夹名称的焦点，关闭后恢复正常输入焦点。Worker 健康检查改用
+常量开销的 `host.describe`，不再扫描全部会话。
+
+### Verification
+
+- 受影响 DSH client tests `10 files / 234 tests`、Workspace/InputBar focused tests
+  `3 files / 112 tests` 通过，DSH client TypeScript build 与 `git diff --check` 通过。
+- 临时 worker 候选已在唯一 `wanglabai-rc13` 开发栈完成完整 Cypress：`13/13` 通过，覆盖
+  首轮发送与 OpenWebUI 标题、Workspace/Terminal、上传与 PTY 释放、Search、多协议模型、
+  resident New Chat、历史重绑定、原地模型切换和 reasoning 默认值。
+- 发布继续复用原 PostgreSQL、Redis、Workspace 与四个 worker 状态卷；不接触生产容器、
+  生产数据或 New API 管理面。
+
 ## [0.6.0-rc.27] - 2026.09.04
 
 RC.27 将 LiveAgent 的共享前台运行时准备方式与 OpenCode 的有界预取方式收敛到现有

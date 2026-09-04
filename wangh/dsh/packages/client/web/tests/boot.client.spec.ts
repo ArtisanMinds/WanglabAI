@@ -15,6 +15,7 @@ const embedded = globalThis as typeof globalThis & {
   __DSH_EMBEDDED__?: unknown
   __DSH_SESSION_ID__?: unknown
   __DSH_WORKSPACE_ROOT__?: unknown
+  __DSH_EMBED_HOST__?: Window
 }
 
 afterEach(() => {
@@ -24,6 +25,7 @@ afterEach(() => {
   delete embedded.__DSH_EMBEDDED__
   delete embedded.__DSH_SESSION_ID__
   delete embedded.__DSH_WORKSPACE_ROOT__
+  delete embedded.__DSH_EMBED_HOST__
   document.body.innerHTML = ''
 })
 
@@ -119,9 +121,10 @@ describe('plugin activation', () => {
         factory: () => ({
           apply: (ctx: Context) => {
             ctx.reflect.provide('uiRenderer', {
-              mount: (element: HTMLElement) => {
+              mount: (element: HTMLElement, onReady: () => void) => {
                 events.push('mount')
                 element.textContent = 'mounted'
+                onReady()
                 return () => {}
               },
             })
@@ -147,6 +150,7 @@ describe('plugin activation', () => {
       sessionId: 'session-a',
       workspaceRoot: '/workspace/project-a',
     }, window.location.origin)
+    expect(embedded.__DSH_EMBED_HOST__).toBe(window.parent)
     await entry.dispose()
   })
 })

@@ -525,7 +525,7 @@ export class SessionRuntime implements ISessions {
    */
   handleConnected(retarget = false): Promise<void> {
     if (!retarget) this.manager.handleConnected()
-    return this.activateEmbeddedTarget(true)
+    return this.activateEmbeddedTarget(retarget)
   }
 
   /**

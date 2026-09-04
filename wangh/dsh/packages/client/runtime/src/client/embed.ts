@@ -19,6 +19,7 @@ interface DshEmbedGlobals {
   __DSH_MODEL_ICON_URL__?: unknown
   __DSH_MODEL_ICON_BY_ID__?: unknown
   __WANGH_CHAT_TITLE__?: unknown
+  __DSH_EMBED_HOST__?: Window
 }
 
 /** Host-to-frame resident runtime retarget message. */
@@ -29,6 +30,8 @@ export const DSH_EMBEDDED_REBOUND_MESSAGE = 'wangh:dsh:chat-rebound'
 export const DSH_EMBEDDED_CHAT_TITLE_MESSAGE = 'wangh:dsh:chat-title'
 /** Browser event emitted after the host title projection changes. */
 export const DSH_EMBEDDED_CHAT_TITLE_EVENT = 'wangh:chat-title'
+/** Frame-to-host notification emitted once when a browser draft is admitted. */
+export const DSH_EMBEDDED_PROMPT_ACCEPTED_MESSAGE = 'wangh:dsh:prompt-accepted'
 
 /** Validated WangH chat target applied to the resident runtime. */
 export interface DshEmbeddedTarget {
@@ -234,6 +237,29 @@ export function dshInjectedSessionBlank(): boolean | undefined {
   const chatPath = (workspace as { chatPath?: unknown }).chatPath
   if (typeof chatPath !== 'string' || chatPath.trim() === '') return undefined
   return chatPath === '/'
+}
+
+/** Materialize the current embedded draft at the native prompt acceptance boundary. */
+export function publishDshEmbeddedDraftAccepted(sessionId: SessionId): void {
+  const host = globals()
+  const parent = host.__DSH_EMBED_HOST__
+  if (typeof window === 'undefined' || parent === undefined) return
+  if (host.__DSH_EMBEDDED__ !== true) return
+  const workspace = host.__WANGH_WORKSPACE__
+  if (typeof workspace !== 'object' || workspace === null) return
+  const current = workspace as Record<string, unknown>
+  if (current.chatPath !== '/'
+    || current.sessionId !== sessionId
+    || typeof current.chatId !== 'string'
+    || current.chatId === '') return
+  const next = { ...current, chatPath: `/c/${encodeURIComponent(current.chatId)}` }
+  host.__WANGH_WORKSPACE__ = next
+  window.dispatchEvent(new CustomEvent('wangh:workspace-bound', { detail: next }))
+  const origin = window.location.origin
+  parent.postMessage({
+    type: DSH_EMBEDDED_PROMPT_ACCEPTED_MESSAGE,
+    sessionId,
+  }, origin === 'null' ? '*' : origin)
 }
 
 /**
