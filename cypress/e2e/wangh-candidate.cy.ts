@@ -633,6 +633,10 @@ describe('WangH candidate product surface', () => {
 			cy.intercept('POST', '**/_wangh/terminal').as('dshTerminalCreate');
 			cy.intercept('DELETE', '**/_wangh/terminal?slot=*&lease=*').as('dshTerminalClose');
 			visitAuthenticated('/', String(email));
+			cy.get('body').then(($body) => {
+				const dismiss = $body.find('button[aria-label="Dismiss notification"]');
+				if (dismiss.length > 0) cy.wrap(dismiss).click({ force: true, multiple: true });
+			});
 			cy.get('button[aria-label]:visible')
 				.filter((_, element) => /^(Files|文件)$/i.test(element.getAttribute('aria-label') ?? ''))
 				.should('be.visible')
@@ -651,7 +655,7 @@ describe('WangH candidate product surface', () => {
 				.should('be.visible')
 				.and('have.attr', 'data-layout', 'workspace');
 			dshBody()
-				.find('[data-details-overlay]')
+				.find('[data-embedded="true"]')
 				.should(($frame) => {
 					const frameRect = $frame[0]!.getBoundingClientRect();
 					const panel = $frame.find('[data-mode="workspace"]')[0];
