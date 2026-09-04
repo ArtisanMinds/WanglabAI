@@ -82,6 +82,7 @@ function inside(root: string | undefined, path: string): boolean {
 export function DetailsPanel({
   useSession, useSessions, sessionId, useStore, actions, renderSlot, closeDetails, workspaces,
   uploadFile,
+  saveFile,
   useWorkspaceBinding = unavailableWorkspaceBinding,
   t,
 }: DetailsPanelProps) {
@@ -116,6 +117,7 @@ export function DetailsPanel({
           {...(initialDirectory === null ? {} : { initialDirectory })}
           workspaces={workspaces}
           {...(uploadFile === undefined ? {} : { uploadFile })}
+          {...(saveFile === undefined ? {} : { saveFile })}
           onOpenFile={(path) => { actions.setFile({ path }) }}
           onDirectoryChange={(path) => { actions.setWorkspaceDirectory(path) }}
           layout="workspace"
@@ -130,6 +132,7 @@ export function DetailsPanel({
           cwd={sessionCwd}
           path={file.path}
           workspaces={workspaces}
+          {...(saveFile === undefined ? {} : { saveFile })}
           onOpenFile={(path) => { actions.setFile({ path }) }}
           t={t}
         />

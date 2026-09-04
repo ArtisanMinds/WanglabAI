@@ -1,12 +1,8 @@
 /**
- * ui-model-selection browser half on a real cordis Context with fake command/slots/
- * connection faces and real session scopes: the plugin mounts ModelDirectoryResolver
- * as `models`, the /model contribution and the conversation.input.model
- * seat both register, and BOTH entries resolve the SAME per-session
- * directory through the service — a selection submitted through the seat's
- * inject face is the current the popup's next options pass marks active
- * (and the reverse), the one-shared-state contract of the dual entry.
- * Scope disposal drops the directory (HMR safety).
+ * ui-model-selection browser half on a real cordis Context with fake slot and
+ * connection faces plus real session scopes. The plugin mounts
+ * ModelDirectoryResolver and registers the composer model seat. Scope disposal
+ * drops the directory (HMR safety).
  */
 import { Context } from '@deepseek-ai/cordis'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -15,7 +11,6 @@ import type { SessionId } from '@deepseek-ai/dsh-client-runtime/client'
 import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import { TestRemote } from '@deepseek-ai/dsh-client-test-runtime'
 import type { ModelSelection } from '@deepseek-ai/dsh-api-remotes/client'
-import type { CommandContribution, SelectOption } from '@deepseek-ai/dsh-client-ui-commands/client'
 import type { ModelSelectInjected } from '../src/client/slots.ts'
 import { apply, inject } from '../src/client/index.ts'
 import { zh } from '../src/client/locales.ts'
@@ -89,13 +84,6 @@ async function bench(embedded = false) {
       set: (id: SessionId, block: { reason: string } | undefined) => { blocks.set(id, block) },
     },
   })
-  let contribution: CommandContribution | undefined
-  ctx.provide('commandUi', {
-    register(c: CommandContribution) {
-      contribution = c
-      return () => { contribution = undefined }
-    },
-  })
   const seats = new Map<string, {
     inject: ((sessionId: SessionId) => ModelSelectInjected) | undefined
     locale: string | undefined
@@ -132,7 +120,6 @@ async function bench(embedded = false) {
   }
   return {
     ctx, fiber, mint, calls,
-    contribution: () => contribution!,
     seat: () => seats.get('conversation.input.model')!,
     hostCurrent: () => current,
     setHostCurrent: (selection: ModelSelection) => { current = selection },
@@ -142,35 +129,20 @@ async function bench(embedded = false) {
   }
 }
 
-const projection = (id: string) => ({ sessionId: sid(id) })
-
-describe('ui-model-selection dual entry', () => {
+describe('ui-model-selection composer entry', () => {
   afterEach(() => { vi.unstubAllGlobals() })
 
-  it('registers the /model contribution and the composer model seat', async () => {
+  it('registers the composer model seat', async () => {
     const b = await bench()
-    expect(b.contribution().name).toBe('model')
-    expect(b.contribution().ui.kind).toBe('popupSelect')
     expect(b.seat().inject).toBeTypeOf('function')
     // Copy rides the standard locale seat.
     expect(b.seat().locale).toBe('model')
   })
 
-  it('popup options mark the host current active with the provider group in the detail', async () => {
-    const b = await bench()
-    b.mint('s1')
-    const options = await b.contribution().ui.options(projection('s1'), new AbortController().signal)
-    expect(options.map((o: SelectOption) => o.label)).toEqual(['DeepSeek-V4-Flash', 'DeepSeek-V4-Pro'])
-    expect(options[0]).toMatchObject({ active: true, detail: 'DeepSeek' })
-    expect(options[1]?.active).toBeUndefined()
-    expect(b.calls).toEqual({ sessionModels: 1, select: 0 })
-  })
-
-  it('a seat selection is the current the popup marks active next — one shared state', async () => {
+  it('keeps a composer selection in the session directory', async () => {
     const b = await bench()
     b.mint('s1')
     const seatFace = b.seat().inject!(sid('s1'))
-    // Switch through the SEAT entry.
     expect(await seatFace.select({
       provider: 'deepseek-official',
       model: 'deepseek-v4-pro',
@@ -186,26 +158,9 @@ describe('ui-model-selection dual entry', () => {
       model: 'deepseek-v4-pro',
       reasoningEffort: 'max',
     })
-    // The POPUP's next options pass reflects it without a seat-side reload.
-    const options = await b.contribution().ui.options(projection('s1'), new AbortController().signal)
-    expect(options.find((o: SelectOption) => o.label === 'DeepSeek-V4-Pro')).toMatchObject({ active: true })
   })
 
-  it('a popup selection lands on the seat store — the reverse direction of the same state', async () => {
-    const b = await bench()
-    b.mint('s1')
-    const seatFace = b.seat().inject!(sid('s1'))
-    const options = await b.contribution().ui.options(projection('s1'), new AbortController().signal)
-    const pro = options.find((o: SelectOption) => o.label === 'DeepSeek-V4-Pro')!
-    await b.contribution().ui.onSelect(pro, projection('s1'))
-    expect(seatFace.directory.getSnapshot().current).toEqual({
-      provider: 'deepseek-official',
-      model: 'deepseek-v4-pro',
-      reasoningEffort: 'high',
-    })
-  })
-
-  it('both entries share one directory instance per session, isolated across sessions', async () => {
+  it('shares one directory instance per session and isolates different sessions', async () => {
     const b = await bench()
     b.mint('a')
     b.mint('b')
@@ -318,16 +273,10 @@ describe('ui-model-selection dual entry', () => {
     expect(() => b.seat().inject!(sid('ghost'))).toThrow(/resolved no scope/)
   })
 
-  it('withholds both model entries from addressed subagent sessions without Agent-bound RPCs', async () => {
+  it('withholds model selection from addressed subagent sessions without Agent-bound RPCs', async () => {
     const b = await bench()
     b.mint('child')
     b.address(sid('child'))
-
-    expect(b.contribution().available(projection('child'))).toBe(false)
-    await expect(b.contribution().ui.options(
-      projection('child'),
-      new AbortController().signal,
-    )).rejects.toThrow(/unavailable for addressed subagent/)
 
     const face = b.seat().inject!(sid('child'))
     expect(face.available).toBe(false)

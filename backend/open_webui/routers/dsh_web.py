@@ -44,6 +44,7 @@ from open_webui.models.chats import ChatForm, Chats
 from open_webui.models.folders import FolderForm, Folders
 from open_webui.models.models import Models
 from open_webui.models.projects import ProjectForm, ProjectsTable
+from open_webui.models.storage import StorageLedger
 from open_webui.models.users import Users
 from open_webui.routers.agent_files import WorkspaceScope, upload_to_workspace
 from open_webui.socket.main import get_event_emitter
@@ -6117,6 +6118,59 @@ async def upload_dsh_chat_workspace_file(
         scope,
         session_id=context.harness_session_id,
     )
+
+
+@router.post("/chats/{chat_id}/_wangh/workspace/write")
+async def write_dsh_chat_workspace_file(
+    request: Request,
+    chat_id: str,
+    user=Depends(get_verified_user),
+) -> dict[str, object]:
+    """Write one UTF-8 file through the chat's existing Terminal executor."""
+
+    context = await _resolve_scoped_surface_context(request, user, chat_id)
+    try:
+        body = await request.json()
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="Workspace file content is required")
+    if not isinstance(body, dict) or not isinstance(body.get("content"), str):
+        raise HTTPException(status_code=400, detail="Workspace file content is required")
+    path = _workspace_rpc_path(context, body.get("path"))
+    if path is None:
+        raise HTTPException(status_code=400, detail="Invalid workspace file path")
+
+    target = await _resolve_terminal_target(
+        request, user, context_id=context.terminal_context_id
+    )
+    terminal_id = _terminal_session_id(
+        str(user.id), context.chat_id, context.workspace_root
+    )
+    content = body["content"]
+    status_code, response_body = await _terminal_http(
+        target,
+        "POST",
+        "files/write",
+        terminal_id,
+        payload={"path": path, "content": content},
+    )
+    if status_code >= 400:
+        raise HTTPException(
+            status_code=502,
+            detail=_terminal_failure(response_body, "Workspace file could not be saved"),
+        )
+    size = len(content.encode("utf-8"))
+    project_id = _session_value(context.session, "project_id")
+    if project_id is not None:
+        StorageLedger.observe_file(
+            user_id=str(user.id),
+            workspace_id=f"{workspace_key(str(user.id))}:project:{int(project_id)}",
+            path=os.path.relpath(path, context.workspace_root),
+            size_bytes=size,
+            content_type=_workspace_media_type(path),
+            session_id=context.harness_session_id,
+            metadata={"source": "dsh.workspace.write"},
+        )
+    return {"path": path, "size": size}
 
 
 @router.put("/chats/{chat_id}/_wangh/workspace")

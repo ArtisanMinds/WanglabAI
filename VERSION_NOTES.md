@@ -1,5 +1,30 @@
 # 更新日志
 
+## [0.6.0-rc.29] - 2026.09.04
+
+RC.29 收敛 DSH 嵌入界面的重复控制面。Command 菜单不再列出已经由 WanglabAI
+composer 外置管理的 Feedback、Model 与 Permission；模型只保留输入区的原生选择器，
+当前会话权限只保留输入区控件，Settings 中的权限行仍仅设置未来会话默认值。Extensions
+隐藏内部 `exit_plan_mode`，批量启用或关闭拓展时也不会改动该内部工具。
+
+Files 工具区改为可响应宽度的文件树与 viewer/editor：宽屏左右分栏，窄屏自动堆叠，
+右侧 Details 拖动边界保持可见。PDF、PPTX、DOCX、图片、HTML、Markdown、代码与文本
+沿用同一文件选择状态；UTF-8 文本支持编辑、保存、取消、未保存和错误状态、`Ctrl/Cmd+S`
+及 Tab 缩进。保存调用新增的 chat-scoped Workspace 写入 RPC，经现有 OpenTerminal executor
+和确定性 Terminal id 写入服务端派生 cwd；路径继续受 Workspace 根目录限制，Project 文件
+写入后更新既有存储台账。本次没有新增文件后端、容器、数据库、Volume 或重型编辑器依赖。
+
+### Verification
+
+- DSH typecheck、完整 GUI 测试 `289 files / 4100 passed / 1 skipped`、client package gate、
+  相关 README 与翻译配对门禁通过；DSH 与 OpenWebUI production build 均成功。
+- Workspace RPC 后端测试 `21/21` 通过，相关前端聚焦测试 `123/123` 通过，
+  `git diff --check` 通过。
+- DSH Web E2E 构建成功，但本机缺少 Playwright Chromium，浏览器套件未完成；旧 CLI
+  快照另有默认 Web 工具目录差异，本次未通过改写快照隐藏该差异。
+- 发布只更新唯一 `wanglabai-rc13` 开发栈的应用镜像并继续复用既有 PostgreSQL、Redis、
+  Workspace 与状态卷；不访问生产数据或 New API 管理面。
+
 ## [0.6.0-rc.28] - 2026.09.04
 
 RC.28 收口 resident DSH 首屏与草稿会话的关键路径。嵌入页优先激活 Host 已注入的

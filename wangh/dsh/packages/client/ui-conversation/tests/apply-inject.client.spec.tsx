@@ -531,6 +531,22 @@ describe('details inject API', () => {
         }],
       })
 
+      await expect(details.saveFile?.('/workspace/project-2/reports/notes.txt', 'updated'))
+        .resolves.toBeUndefined()
+      const saveCall = fetchMock.mock.calls.find(([input]) =>
+        requestUrl(input).endsWith('/_wangh/workspace/write'))
+      expect(saveCall).toEqual([
+        '/api/v1/wanglab/dsh/chats/draft-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/_wangh/workspace/write',
+        expect.objectContaining({
+          method: 'POST',
+          credentials: 'same-origin',
+          body: JSON.stringify({
+            path: '/workspace/project-2/reports/notes.txt',
+            content: 'updated',
+          }),
+        }),
+      ])
+
       utility.openTerminal()
       expect(b.layoutFake.openTerminal).toHaveBeenCalledTimes(1)
       const terminal = (b.entryOf('shell.bottom').inject as unknown as () => TerminalDockInjected)()

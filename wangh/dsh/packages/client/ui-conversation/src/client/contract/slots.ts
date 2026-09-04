@@ -872,6 +872,8 @@ export interface DetailsInjected {
     & Partial<Pick<IWorkspaces, 'createDirectory'>>
   /** Upload one browser file and return its workspace-relative model reference path. */
   uploadFile?: (directory: string, file: File) => Promise<string>
+  /** Save UTF-8 text through the current chat workspace executor. */
+  saveFile?: (path: string, content: string) => Promise<void>
   /** Framework-bound Host workspace state used only to resolve the fenced file root. */
   hooks: { workspaceBinding: ObservableSnapshot<WorkspaceBindingState | null> }
 }

@@ -477,7 +477,7 @@ describe('WorkspaceFilePanel', () => {
     expect(document.querySelector('[data-read-surface="editor"]')?.textContent).toContain('Workspace report')
   })
 
-  it('places the viewer before the file tree in the full Workspace surface', async () => {
+  it('places the file tree before the viewer in the full Workspace surface', async () => {
     const fs = workspaces(new Error('readFile must not be called'))
     render(
       <WorkspaceFilePanel
@@ -492,9 +492,9 @@ describe('WorkspaceFilePanel', () => {
 
     await screen.findByText('打开文件')
     const layout = document.querySelector('[data-workspace-file-panel]')?.lastElementChild
-    expect(layout?.firstElementChild?.tagName).toBe('SECTION')
-    expect(layout?.lastElementChild?.tagName).toBe('ASIDE')
-    expect(screen.getByText('从右侧工作区文件树中选择一个文件')).toBeTruthy()
+    expect(layout?.firstElementChild?.tagName).toBe('ASIDE')
+    expect(layout?.lastElementChild?.tagName).toBe('SECTION')
+    expect(screen.getByText('从工作区文件树中选择一个文件')).toBeTruthy()
   })
 
   it('uses the full-height DSH editor presentation in the Workspace layout', async () => {
@@ -1166,5 +1166,49 @@ describe('WorkspaceFilePanel', () => {
     fireEvent.change(screen.getByPlaceholderText('文件夹名称'), { target: { value: 'reports' } })
     fireEvent.click(screen.getByRole('button', { name: '创建文件夹' }))
     expect(await screen.findByText('folder already exists')).toBeTruthy()
+  })
+
+  it('edits and saves UTF-8 workspace files through the injected executor path', async () => {
+    const directories = listing('/workspace')
+    directories.entries = [
+      { name: 'readme.md', path: '/workspace/readme.md', hidden: false, kind: 'file', size: 9 },
+    ]
+    const fs = workspaces(
+      {
+        path: '/workspace/readme.md',
+        mediaType: 'text/markdown',
+        encoding: 'utf8',
+        content: '# Before\n',
+        size: 9,
+      },
+      directories,
+    )
+    const saveFile = vi.fn(async () => undefined)
+    render(
+      <WorkspaceFilePanel
+        sessionId={SESSION}
+        cwd="/workspace"
+        path="/workspace/readme.md"
+        workspaces={fs}
+        saveFile={saveFile}
+        onOpenFile={noopOpenFile}
+        layout="workspace"
+        t={t}
+      />,
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: '编辑文件' }))
+    const editor = screen.getByRole('textbox', { name: '编辑文件' })
+    fireEvent.change(editor, { target: { value: '# After\n' } })
+    expect(screen.getByText('未保存的修改')).toBeTruthy()
+    fireEvent.keyDown(editor, { key: 's', ctrlKey: true })
+
+    await vi.waitFor(() => {
+      expect(saveFile).toHaveBeenCalledWith('/workspace/readme.md', '# After\n')
+    })
+    await vi.waitFor(() => {
+      expect(screen.queryByRole('textbox', { name: '编辑文件' })).toBeNull()
+    })
+    expect(await screen.findByText('After')).toBeTruthy()
   })
 })

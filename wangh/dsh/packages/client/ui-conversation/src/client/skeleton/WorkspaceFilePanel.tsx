@@ -8,6 +8,7 @@ import {
   IconDownloadOutline16,
   IconCodeOutline16,
   IconDataOutline16,
+  IconEditOutline16,
   IconFolderClose16,
   IconFolderOpenOutline16,
   IconFullscreenOutline16,
@@ -39,6 +40,8 @@ interface WorkspaceFilePanelProps {
   workspaces: Pick<IWorkspaces, 'readFile' | 'listDirectory'> & Partial<Pick<IWorkspaces, 'createDirectory'>>
   /** Upload one browser file into the active directory. */
   uploadFile?: (directory: string, file: File) => Promise<string>
+  /** Save UTF-8 text through the active chat executor. */
+  saveFile?: (path: string, content: string) => Promise<void>
   onOpenFile: (path: string) => void
   /** Persist folder navigation in the owning DSH session store. */
   onDirectoryChange?: (path: string) => void
@@ -679,6 +682,7 @@ export function WorkspaceFilePanel({
   rootLabel,
   workspaces,
   uploadFile,
+  saveFile,
   onOpenFile,
   onDirectoryChange,
   layout = 'details',
@@ -699,6 +703,10 @@ export function WorkspaceFilePanel({
   const [uploadError, setUploadError] = useState<string | null>(null)
   const [dropActive, setDropActive] = useState(false)
   const [directoryRevision, setDirectoryRevision] = useState(0)
+  const [editing, setEditing] = useState(false)
+  const [draft, setDraft] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState<string | null>(null)
   const folderInputRef = useRef<HTMLInputElement>(null)
   const uploadInputRef = useRef<HTMLInputElement>(null)
   const entriesRef = useRef<HTMLUListElement>(null)
@@ -772,6 +780,13 @@ export function WorkspaceFilePanel({
       controller.abort()
     }
   }, [path, sessionId, t, workspaces, workspaceRoot])
+
+  useEffect(() => {
+    setEditing(false)
+    setDraft(view?.encoding === 'utf8' ? view.content : '')
+    setSaving(false)
+    setSaveError(null)
+  }, [view?.path, view?.content, view?.encoding])
 
   useEffect(() => {
     // An omitted path asks the Host for this session's fenced root. The Host
@@ -895,6 +910,56 @@ export function WorkspaceFilePanel({
     void uploadFiles(Array.from(event.dataTransfer.files))
   }
 
+  const startEditing = () => {
+    if (!editable || view?.encoding !== 'utf8') return
+    setDraft(view.content)
+    setSaveError(null)
+    setEditing(true)
+  }
+
+  const cancelEditing = () => {
+    if (saving) return
+    setDraft(view?.encoding === 'utf8' ? view.content : '')
+    setSaveError(null)
+    setEditing(false)
+  }
+
+  const saveEditing = async () => {
+    if (saveFile === undefined || view?.encoding !== 'utf8' || saving) return
+    setSaving(true)
+    setSaveError(null)
+    try {
+      await saveFile(view.path, draft)
+      const size = new TextEncoder().encode(draft).byteLength
+      setView({ ...view, content: draft, size })
+      setEditing(false)
+      setDirectoryRevision((value) => value + 1)
+    } catch (reason: unknown) {
+      setSaveError(reason instanceof Error ? reason.message : String(reason))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const editKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
+      event.preventDefault()
+      void saveEditing()
+      return
+    }
+    if (event.key !== 'Tab') return
+    event.preventDefault()
+    const textarea = event.currentTarget
+    const start = textarea.selectionStart
+    const end = textarea.selectionEnd
+    const next = `${draft.slice(0, start)}  ${draft.slice(end)}`
+    setDraft(next)
+    requestAnimationFrame(() => {
+      textarea.selectionStart = start + 2
+      textarea.selectionEnd = start + 2
+    })
+  }
+
   const lang = useMemo(() => (path === undefined ? undefined : languageFor(path)), [path])
   const mediaType = view === null ? '' : normalizedMediaType(view)
   const isPdf =
@@ -909,6 +974,7 @@ export function WorkspaceFilePanel({
     path !== undefined && view?.encoding === 'base64' && (mediaType === DOCX_MEDIA_TYPE || extension(path) === 'docx')
   const isMarkdown = path !== undefined && view?.encoding === 'utf8' && MARKDOWN_EXTENSIONS.has(extension(path))
   const isHtml = path !== undefined && view?.encoding === 'utf8' && ['html', 'htm'].includes(extension(path))
+  const editable = saveFile !== undefined && view?.encoding === 'utf8'
   const textWindow = useMemo(
     () =>
       view?.encoding === 'utf8'
@@ -1183,9 +1249,58 @@ export function WorkspaceFilePanel({
           <span className={css.meta} data-file-media-type={mediaType}>
             {view === null ? '' : formatBytes(view.size)}
           </span>
+          {editable && !editing && (
+            <Tooltip label={t('file.edit')} side="bottom" delayMs={400}>
+              <button
+                type="button"
+                className={css.iconButton}
+                aria-label={t('file.edit')}
+                onClick={startEditing}
+              >
+                <IconEditOutline16 />
+              </button>
+            </Tooltip>
+          )}
+          {editing && (
+            <div className={css.editActions}>
+              <Tooltip label={saving ? t('file.saving') : t('file.save')} side="bottom" delayMs={400}>
+                <button
+                  type="button"
+                  className={css.iconButton}
+                  aria-label={saving ? t('file.saving') : t('file.save')}
+                  disabled={saving || draft === view?.content}
+                  onClick={() => { void saveEditing() }}
+                >
+                  <IconCheckOutline16 />
+                </button>
+              </Tooltip>
+              <Tooltip label={t('file.cancelEdit')} side="bottom" delayMs={400}>
+                <button
+                  type="button"
+                  className={css.iconButton}
+                  aria-label={t('file.cancelEdit')}
+                  disabled={saving}
+                  onClick={cancelEditing}
+                >
+                  <IconCloseOutline16 />
+                </button>
+              </Tooltip>
+            </div>
+          )}
         </div>
       )}
-      <div className={css.preview} data-workspace-root={rootMode || undefined} data-preview-kind={previewKind}>
+      <div
+        className={css.preview}
+        data-workspace-root={rootMode || undefined}
+        data-preview-kind={previewKind}
+        data-editing={editing || undefined}
+      >
+        {editing && draft !== view?.content && (
+          <div className={css.unsaved} role="status">{t('file.unsaved')}</div>
+        )}
+        {saveError !== null && (
+          <div className={css.saveError} role="alert">{t('file.saveError', { message: saveError })}</div>
+        )}
         {loading && <div className={css.status}>{t('file.loading')}</div>}
         {!loading && error !== null && <div className={css.error}>{error}</div>}
         {!loading && error === null && rootMode && (
@@ -1195,12 +1310,23 @@ export function WorkspaceFilePanel({
             <span>{t('file.openHint')}</span>
           </div>
         )}
-        {!loading && error === null && view !== null && view.encoding === 'utf8' && isMarkdown && (
+        {!loading && error === null && editing && view?.encoding === 'utf8' && (
+          <textarea
+            className={css.editor}
+            aria-label={t('file.edit')}
+            value={draft}
+            onChange={(event) => { setDraft(event.target.value) }}
+            onKeyDown={editKeyDown}
+            spellCheck={false}
+            autoFocus
+          />
+        )}
+        {!loading && error === null && !editing && view !== null && view.encoding === 'utf8' && isMarkdown && (
           <div className={css.markdownPreview} data-markdown-preview="">
             <MarkdownText text={markdownText} codeLabels={markdownCodeLabels} />
           </div>
         )}
-        {!loading && error === null && view !== null && view.encoding === 'utf8' && !isMarkdown && !isHtml && (
+        {!loading && error === null && !editing && view !== null && view.encoding === 'utf8' && !isMarkdown && !isHtml && (
           <ReadBlock
             label={displayTitle}
             lines={textWindow.lines}
@@ -1212,26 +1338,27 @@ export function WorkspaceFilePanel({
             className={css.codePreview}
           />
         )}
-        {!loading && error === null && view?.encoding === 'utf8' && textWindow.truncated && (
+        {!loading && error === null && !editing && view?.encoding === 'utf8' && textWindow.truncated && (
           <div className={css.truncated} role="status">
             {t('file.previewTruncated')}
           </div>
         )}
-        {!loading && error === null && view !== null && isPdf && <PdfPreview view={view} title={displayTitle} t={t} />}
-        {!loading && error === null && view !== null && isImage && (
+        {!loading && error === null && !editing && view !== null && isPdf && <PdfPreview view={view} title={displayTitle} t={t} />}
+        {!loading && error === null && !editing && view !== null && isImage && (
           <img className={css.image} src={dataUrl(view)} alt={displayTitle} />
         )}
-        {!loading && error === null && view !== null && isPptx && (
+        {!loading && error === null && !editing && view !== null && isPptx && (
           <PptxPreview sessionId={sessionId} workspaceRoot={workspaceRoot} view={view} title={displayTitle} t={t} />
         )}
-        {!loading && error === null && view !== null && isDocx && (
+        {!loading && error === null && !editing && view !== null && isDocx && (
           <DocxPreview sessionId={sessionId} workspaceRoot={workspaceRoot} view={view} title={displayTitle} t={t} />
         )}
-        {!loading && error === null && view !== null && isHtml && (
+        {!loading && error === null && !editing && view !== null && isHtml && (
           <HtmlPreview key={view.path} view={view} title={displayTitle} textWindow={textWindow} t={t} />
         )}
         {!loading &&
           error === null &&
+          !editing &&
           view !== null &&
           view.encoding === 'base64' &&
           !isPdf &&
@@ -1279,8 +1406,8 @@ export function WorkspaceFilePanel({
       <div className={css.layout}>
         {layout === 'workspace' ? (
           <>
-            {preview}
             {browser}
+            {preview}
           </>
         ) : (
           <>

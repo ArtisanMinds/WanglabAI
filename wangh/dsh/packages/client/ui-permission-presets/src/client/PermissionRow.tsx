@@ -1,7 +1,6 @@
 /**
  * Permission preference row: the default preset for subsequently created
- * sessions. Current-session switches remain on the composer `/permission`
- * control.
+ * sessions. Current-session switches remain on the external composer control.
  */
 
 import { useEffect, useState } from 'react'

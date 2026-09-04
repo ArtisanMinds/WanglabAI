@@ -69,6 +69,32 @@ def _upload_request(directory: str, body: bytes) -> Request:
     )
 
 
+def _json_request(payload: dict) -> Request:
+    body = json.dumps(payload).encode()
+    sent = False
+
+    async def receive():
+        nonlocal sent
+        if sent:
+            return {"type": "http.request", "body": b"", "more_body": False}
+        sent = True
+        return {"type": "http.request", "body": body, "more_body": False}
+
+    return Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": "/api/v1/wanglab/dsh/chats/chat-a/_wangh/workspace/write",
+            "query_string": b"",
+            "headers": [
+                (b"content-type", b"application/json"),
+                (b"content-length", str(len(body)).encode()),
+            ],
+        },
+        receive=receive,
+    )
+
+
 def _result(response):
     return json.loads(response.body)["result"]
 
@@ -596,6 +622,82 @@ def test_read_file_returns_the_dsh_file_view_from_executor(monkeypatch):
         {"path": path},
         dsh_web._WORKSPACE_FILE_MAX_BYTES,
     )
+
+
+def test_chat_workspace_write_uses_the_existing_executor(monkeypatch):
+    context = _context()
+    target = _executor_target()
+    calls = []
+
+    async def resolve_context(_request, _user, chat_id):
+        assert chat_id == context.chat_id
+        return context
+
+    async def resolve_terminal(*_args, **_kwargs):
+        return target
+
+    async def terminal_http(
+        _target,
+        method,
+        path,
+        terminal_id,
+        *,
+        payload=None,
+        query=None,
+        max_response_bytes=None,
+    ):
+        calls.append((method, path, terminal_id, payload, query, max_response_bytes))
+        return 200, json.dumps({"path": payload["path"], "size": 11}).encode()
+
+    observed = []
+    monkeypatch.setattr(dsh_web, "_resolve_scoped_surface_context", resolve_context)
+    monkeypatch.setattr(dsh_web, "_resolve_terminal_target", resolve_terminal)
+    monkeypatch.setattr(dsh_web, "_terminal_http", terminal_http)
+    monkeypatch.setattr(dsh_web.StorageLedger, "observe_file", lambda **kwargs: observed.append(kwargs))
+
+    result = asyncio.run(
+        dsh_web.write_dsh_chat_workspace_file(
+            _json_request({"path": "notes/readme.md", "content": "hello world"}),
+            context.chat_id,
+            _user(),
+        )
+    )
+
+    path = f"{context.workspace_root}/notes/readme.md"
+    assert result == {"path": path, "size": 11}
+    assert calls == [
+        (
+            "POST",
+            "files/write",
+            dsh_web._terminal_session_id("user-a", context.chat_id, context.workspace_root),
+            {"path": path, "content": "hello world"},
+            None,
+            None,
+        )
+    ]
+    assert observed == []
+
+
+def test_chat_workspace_write_rejects_a_path_outside_the_binding(monkeypatch):
+    context = _context()
+    monkeypatch.setattr(
+        dsh_web, "_resolve_scoped_surface_context",
+        lambda *_args: asyncio.sleep(0, result=context),
+    )
+    monkeypatch.setattr(
+        dsh_web, "_resolve_terminal_target",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("must not resolve executor")),
+    )
+
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(
+            dsh_web.write_dsh_chat_workspace_file(
+                _json_request({"path": "/etc/passwd", "content": "no"}),
+                context.chat_id,
+                _user(),
+            )
+        )
+    assert error.value.status_code == 400
 
 
 @pytest.mark.parametrize(

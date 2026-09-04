@@ -2,5 +2,5 @@
 # side as of the last confirmed-consistent state. Both languages carry equal authority;
 # after editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write .agents/notes/implemented/architecture/2026-08-22-session-workspace-terminal-surfaces.md
-2026-08-22-session-workspace-terminal-surfaces.md: d250b497da8c882a71d7c13d3ac8b42af9045d3d
-2026-08-22-session-workspace-terminal-surfaces.zh.md: 302f3642b93416d73df9f4e4c6ef426327dd3bf7
+2026-08-22-session-workspace-terminal-surfaces.md: 525d2553e26c81a9de3598dda49857da972782b1
+2026-08-22-session-workspace-terminal-surfaces.zh.md: e869998795bc64b79183a25770f2d92f183396f1

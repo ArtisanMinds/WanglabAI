@@ -31,6 +31,9 @@
 - id: session-log-download
   disabled: true
 
+- id: command-feedback
+  disabled: true
+
 # OpenWebUI owns sidebar title generation and starts it after the first prompt
 # is durably admitted. DSH title generation would duplicate that request.
 - id: session-title-llm

@@ -62,6 +62,8 @@ interface RankedCandidate {
   readonly score: number
 }
 
+const EXTERNAL_COMMANDS = new Set(['feedback', 'model', 'permission'])
+
 /** Extra weight for command-name starts and separator boundaries. */
 function boundaryBonus(name: string, index: number): number {
   return index === 0 || name.charAt(index - 1) === '-' || name.charAt(index - 1) === '_' ? 8 : 0
@@ -251,10 +253,12 @@ export class CommandUiRuntime extends Service implements CommandUiContract {
     const rows: InputTriggerCandidate[] = []
     const seen = new Set<string>()
     for (const c of list) {
+      if (EXTERNAL_COMMANDS.has(c.name)) continue
       seen.add(c.name)
       rows.push({ name: c.name, description: c.description, ...(c.input !== undefined ? { hint: c.input.hint } : {}) })
     }
     for (const contribution of this.live.contributions.values()) {
+      if (EXTERNAL_COMMANDS.has(contribution.name)) continue
       if (!contribution.available(session)) continue
       if (seen.has(contribution.name)) {
         throw new Error(`ui-commands: contribution /${contribution.name} collides with a host command`)

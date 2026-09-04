@@ -12,7 +12,7 @@ runtime and authenticated gateway, and the executor image contains OpenTerminal
 plus the filesystem/process gateway:
 
 ```bash
-BUILD_TAG="0.6.0-rc.28-$(date +%Y%m%d-%H%M%S)"
+BUILD_TAG="0.6.0-rc.29-$(date +%Y%m%d-%H%M%S)"
 docker build --progress=plain -f Dockerfile --target wanglab \
   -t "wanglabai:${BUILD_TAG}" \
   --build-arg BUILD_HASH="$(git rev-parse HEAD)" \
@@ -116,7 +116,7 @@ to that namespace.
 ### Release preview
 
 [`compose.rc13.yaml`](compose.rc13.yaml) is the long-lived release-preview identity
-layer. RC.28 updates only its WebUI, four DSH workers, and lazy executor image;
+layer. RC.29 updates only its WebUI, four DSH workers, and lazy executor image;
 the restored PostgreSQL database, Redis data, workspace root, and state volumes
 remain attached to `wanglabai-rc13` on port `9900`:
 
@@ -125,9 +125,9 @@ RC13_DATA_DIR=/home/SATA/WanglabAI/wanglab-harness-rc13
 RC13_XFS_QUOTA_DEVICE="$(findmnt -n -o SOURCE "$RC13_DATA_DIR")"
 test -b "$RC13_XFS_QUOTA_DEVICE"
 export RC13_XFS_QUOTA_DEVICE
-RC13_WEBUI_IMAGE=wanglabai:0.6.0-rc.28-<build-timestamp> \
-RC13_DSH_IMAGE=wanglabai-dsh-worker:0.6.0-rc.28-<build-timestamp> \
-RC13_EXECUTOR_IMAGE=wanglabai-executor:0.6.0-rc.28-<build-timestamp> \
+RC13_WEBUI_IMAGE=wanglabai:0.6.0-rc.29-<build-timestamp> \
+RC13_DSH_IMAGE=wanglabai-dsh-worker:0.6.0-rc.29-<build-timestamp> \
+RC13_EXECUTOR_IMAGE=wanglabai-executor:0.6.0-rc.29-<build-timestamp> \
 RC13_HOST_PORT=9900 \
 RC13_AGENT_DATA_DIR="$RC13_DATA_DIR" \
 docker compose --project-name wanglabai-rc13 \
@@ -144,7 +144,7 @@ The preview uses one explicit immutable image per runtime role and may share
 the host New API endpoint, but it does not
 share mutable candidate state. The override is not accepted by the
 `9876` rollout, restore, or browser helpers; those scripts intentionally remain
-bound to `wanglabai-candidate`. RC.28 is the only retained release preview and
+bound to `wanglabai-candidate`. RC.29 is the only retained release preview and
 replaces the image in the `9900` stack without creating another database or
 release-preview namespace.
 
@@ -164,7 +164,7 @@ Supply `WANGH_E2E_PASSWORD` only when a stable candidate test password is
 required; otherwise the helper generates one for that run. Cypress videos
 remain under its normal local output directory.
 
-RC.28 browser acceptance targets `http://127.0.0.1:9900` and verifies the
+RC.29 browser acceptance targets `http://127.0.0.1:9900` and verifies the
 `wanglabai-rc13/webui` Compose labels before using the dedicated test account:
 
 ```bash

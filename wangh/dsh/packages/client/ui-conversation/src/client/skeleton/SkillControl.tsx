@@ -47,7 +47,9 @@ type ToolGroupId = 'search' | 'fetch' | 'code' | 'jobs' | 'agents' | 'workflow'
 
 // Shell and file reading are implicit in every WangH session. Optional
 // capabilities stay visible in the native Extensions menu.
-const CORE_TOOL_NAMES = new Set(['bash', 'read', 'read_image', 'glob', 'grep', 'skill', 'ask_user_question'])
+const CORE_TOOL_NAMES = new Set([
+  'bash', 'read', 'read_image', 'glob', 'grep', 'skill', 'ask_user_question', 'exit_plan_mode',
+])
 
 interface ToolGroup {
   id: string

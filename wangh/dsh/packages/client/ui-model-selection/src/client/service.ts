@@ -1,8 +1,7 @@
 /**
  * ModelDirectoryResolver (`ctx.modelDirectories`): the root owner of per-session
- * {@link ModelDirectory} instances. Both selection entries (the /model popup
- * and the composer model seat) resolve their session's directory through
- * this service, which is what makes the dual entry one shared state.
+ * {@link ModelDirectory} instances. The composer model seat resolves its
+ * session directory through this service.
  *
  * Per-session storage follows the client service pattern (InputTriggerService /
  * CommandUiRuntime): a lazy service-internal map whose entry is deleted by the
@@ -68,7 +67,7 @@ export class ModelDirectoryResolver extends Service {
    * Resolve the per-session shared directory (lazy; the scope disposer
    * removes and disposes it). Unknown sessions fail loud.
    * @param sessionId - the owning session.
-   * @returns the resident directory both entries share.
+   * @returns the resident directory for the session.
    */
   directoryFor(sessionId: SessionId): ModelDirectory {
     const { live } = this

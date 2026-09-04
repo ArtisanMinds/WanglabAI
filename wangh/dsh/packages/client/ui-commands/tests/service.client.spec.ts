@@ -250,6 +250,20 @@ describe('candidates', () => {
     expect(names).toEqual(['plan', 'goal', 'attach'])
   })
 
+  it('omits commands owned by external composer controls', async () => {
+    const commands = [
+      ...S1_CMDS,
+      { name: 'feedback', description: 'external feedback control' },
+      { name: 'model', description: 'external model control' },
+      { name: 'permission', description: 'external permission control' },
+    ]
+    const { command, source } = await bench({ commands: () => Promise.resolve({ commands }) })
+    command.register(themeContribution({ name: 'model' }))
+
+    const names = (await source.candidates(proj('s1'), req(''))).map(candidate => candidate.name)
+    expect(names).toEqual(['plan', 'goal'])
+  })
+
   it('hides leadingInput commands at inline position', async () => {
     const { source } = await bench()
     const names = (await source.candidates(proj('s1'), req('', 'inline'))).map(c => c.name)

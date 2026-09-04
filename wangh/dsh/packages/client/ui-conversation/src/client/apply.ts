@@ -411,6 +411,17 @@ export function apply(ctx: Context): void {
       return result.path
     }
     : undefined
+  const saveWorkspaceFile = host?.__DSH_EMBEDDED__ === true
+    ? async (path: string, content: string): Promise<void> => {
+      const response = await fetch(`${hostBasePath(host)}/_wangh/workspace/write`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path, content }),
+      })
+      if (!response.ok) throw await responseError(response, 'Workspace save failed')
+    }
+    : undefined
   const loadBilling = async (signal: AbortSignal): Promise<BillingSummary> => {
     const response = await fetch(`${hostBasePath(host)}/_wangh/billing`, {
       credentials: 'same-origin',
@@ -941,6 +952,9 @@ export function apply(ctx: Context): void {
       ...(uploadWorkspaceFile === undefined ? {} : {
         uploadFile: (directory: string, file: File) =>
           uploadReferencedFile(sessionId, directory, file),
+      }),
+      ...(saveWorkspaceFile === undefined ? {} : {
+        saveFile: (path: string, content: string) => saveWorkspaceFile(path, content),
       }),
       hooks: { workspaceBinding: workspaceBindingStore },
     }),

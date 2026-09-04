@@ -21,25 +21,16 @@
       "path": "../runtime"
     },
     {
-      "path": "../ui-commands"
-    },
-    {
       "path": "../ui-conversation"
     },
     {
       "path": "../ui-primitives"
     },
     {
-      "path": "../ui-input-trigger"
-    },
-    {
       "path": "../ui-slots"
     },
     {
       "path": "../../runtime-diagnostics/invariants"
-    },
-    {
-      "path": "../../api/remotes/tsconfig.client.json"
     }
   ]
 }

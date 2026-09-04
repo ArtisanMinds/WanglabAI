@@ -1,8 +1,6 @@
 /**
- * Per-session model directory: the ONE state both selection entries share.
- * The /model popup and the composer-seat selector load through the same
- * controller and submit through the same selectModel call, so the host stays
- * the single fact source and the store is one shared echo.
+ * Per-session model directory used by the composer selector. The host remains
+ * the single selection source and the store is its session-scoped echo.
  */
 import type {
   IApiClient, ModelCatalogFailure, ModelProviderGroup, ModelSelection, SessionId, SessionModels,
@@ -360,7 +358,7 @@ function publishEmbeddedModelDirectory(
   }))
 }
 
-/** Directory snapshot both entries render from. */
+/** Directory snapshot rendered by the composer selector. */
 export interface ModelDirectoryState {
   /** Model selection the host reports for the next assembled step; null before the first load. */
   current: ModelSelection | null
@@ -386,7 +384,7 @@ export interface ModelDirectoryState {
 export class ModelDirectory {
   private static readonly FRESH_MS = 60_000
 
-  /** The shared snapshot both entries render from (uSES-safe store). */
+  /** The selector snapshot (uSES-safe store). */
   readonly store: SnapshotStore<ModelDirectoryState>
 
   /** Latest operation wins; an older response never overwrites a newer one. */
@@ -412,7 +410,7 @@ export class ModelDirectory {
   }
 
   /**
-   * Refresh the advisory directory (both entries call this on open).
+   * Refresh the advisory directory when the selector opens.
    * Failure preserves the last good groups and current selection.
    * @param force - bypass the short directory freshness window.
    * @returns the fresh directory value.
@@ -466,9 +464,8 @@ export class ModelDirectory {
   }
 
   /**
-   * Select the complete provider/model/reasoning selection (both entries submit through here). Success
-   * updates the shared current; failure surfaces on the store and throws so
-   * each entry's own retry surface engages.
+   * Select the complete provider/model/reasoning selection. Success updates
+   * current; failure surfaces on the store and throws for the selector.
    * @param selection - provider, provider-owned model id, and optional adapter-owned effort.
  */
   async select(selection: ModelSelection): Promise<void> {

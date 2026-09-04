@@ -40,6 +40,7 @@ const TOOLS: readonly ToolEntry[] = [
   { name: 'bash', description: 'Persistent terminal', enabled: true },
   { name: 'read', description: 'Read files', enabled: true },
   { name: 'skill', description: 'Load selected Skills', enabled: true },
+  { name: 'exit_plan_mode', description: 'Exit plan mode', enabled: true },
   { name: 'web_search', description: 'Search the Web', enabled: true },
   { name: 'web_fetch', description: 'Fetch a Web page', enabled: true },
   { name: 'write', description: 'Write a file', enabled: true },
@@ -287,10 +288,11 @@ describe('SkillControl', () => {
     expect(screen.queryByRole('menuitem', { name: 'bash' })).toBeNull()
     expect(screen.queryByRole('menuitem', { name: 'read' })).toBeNull()
     expect(screen.queryByRole('menuitem', { name: 'skill' })).toBeNull()
+    expect(screen.queryByRole('menuitem', { name: /plan mode/i })).toBeNull()
     fireEvent.click(screen.getByRole('menuitem', { name: 'Disable all' }))
 
     await waitFor(() => {
-      expect(selectTools).toHaveBeenLastCalledWith(['bash', 'read', 'skill'])
+      expect(selectTools).toHaveBeenLastCalledWith(['bash', 'read', 'skill', 'exit_plan_mode'])
     })
   })
 
