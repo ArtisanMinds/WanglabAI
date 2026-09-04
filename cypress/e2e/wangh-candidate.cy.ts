@@ -69,7 +69,7 @@ function signInThroughBrowser() {
 			cy.intercept('GET', '**/api/config').as('candidateAuthConfig');
 			cy.visit('/auth', {
 				onBeforeLoad(win) {
-					win.localStorage.setItem('version', '0.6.0-rc.20');
+					win.localStorage.setItem('version', '0.6.0-rc.21');
 				}
 			});
 			cy.wait('@candidateAuthConfig', { timeout: 30000 });
@@ -391,21 +391,25 @@ describe('WangH candidate product surface', () => {
 		cy.viewport(1280, 800);
 		visitAuthenticated('/workspace', String(email));
 		cy.contains('h1', /^(Workspace|工作区)$/i, { timeout: 30000 }).should('be.visible');
-		cy.get('[data-project-navigator]').should('be.visible').then(($workspace) => {
-			const search = $workspace.find(
-				'input[placeholder*="workspace" i], input[placeholder*="工作区" i]'
-			);
-			if (search.length > 0) {
-				cy.wrap(search).should('be.visible');
-				return;
-			}
-			cy.wrap($workspace)
-				.contains(/^(No workspaces yet|尚无工作区)$/i)
-				.should('be.visible');
-			cy.wrap($workspace)
-				.contains('button', /^(Create workspace|创建工作区)$/i)
-				.should('be.visible');
-		});
+		cy.get('[data-project-navigator]')
+			.should('be.visible')
+			.then(($workspace) => {
+				const search = $workspace
+					.find('input[placeholder]')
+					.filter((_, element) =>
+						/(workspace|工作区)/i.test(element.getAttribute('placeholder') ?? '')
+					);
+				if (search.length > 0) {
+					cy.wrap(search).should('be.visible');
+					return;
+				}
+				cy.wrap($workspace)
+					.contains(/^(No workspaces yet|尚无工作区)$/i)
+					.should('be.visible');
+				cy.wrap($workspace)
+					.contains('button', /^(Create workspace|创建工作区)$/i)
+					.should('be.visible');
+			});
 		cy.window().then((appWindow) => {
 			cy.get('#sidebar:visible').then(($sidebar) => {
 				cy.get('[data-project-navigator]').should(($workspace) => {
@@ -851,6 +855,12 @@ describe('WangH candidate product surface', () => {
 			expect(response?.statusCode).to.equal(200);
 			expect(response?.body?.result?.ok).to.equal(true);
 		});
+		dshBody()
+			.find('button[aria-label]')
+			.filter((_, element) => /^(Extensions|拓展)$/i.test(element.getAttribute('aria-label') ?? ''))
+			.should('have.attr', 'aria-expanded', 'true')
+			.click()
+			.should('have.attr', 'aria-expanded', 'false');
 		dshBody()
 			.find('textarea[data-phase]')
 			.should('be.visible')

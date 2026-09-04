@@ -2471,6 +2471,73 @@ def test_model_directory_falls_back_to_durable_rows_before_provider_discovery(
     assert authorized["Claude sonnet 4.6"]["catalogModelId"] == "claude-sonnet-4-6"
 
 
+def test_model_directory_merges_configured_admin_row_missing_from_warm_state(
+    monkeypatch,
+):
+    class PersistedRow:
+        id = "Deepseek v4 flash"
+        name = "Deepseek v4 flash"
+        base_model_id = None
+        is_active = True
+
+        def model_dump(self):
+            return {
+                "id": self.id,
+                "user_id": "catalog-owner",
+                "base_model_id": None,
+                "name": self.name,
+                "meta": {"tags": [{"name": "DeepSeek"}]},
+                "params": {},
+                "price": None,
+                "is_active": True,
+                "updated_at": 1,
+                "created_at": 1,
+            }
+
+    request = _request(
+        {
+            "visible": {
+                "id": "visible",
+                "name": "Visible",
+                "urlIdx": 1,
+                "api_type": "responses",
+            }
+        },
+        connections={
+            1: {
+                "enable": True,
+                "api_type": "responses",
+                "models": {"visible": {"name": "Visible"}},
+            },
+            2: {
+                "enable": True,
+                "api_type": "openai",
+                "models": {
+                    "deepseek-v4-flash": {
+                        "name": "Deepseek v4 flash",
+                        "catalogProvider": "deepseek",
+                    }
+                },
+            },
+        },
+    )
+    calls = []
+
+    def load_rows(ids):
+        calls.append(ids)
+        return [PersistedRow()]
+
+    monkeypatch.setattr(dsh_web.Models, "get_models_by_ids", load_rows)
+
+    authorized = dsh_web._authorized_model_catalog(request, _user())
+
+    assert calls == [["Deepseek v4 flash", "deepseek-v4-flash"]]
+    assert list(authorized) == ["visible", "Deepseek v4 flash"]
+    assert authorized["Deepseek v4 flash"]["catalogModelId"] == "deepseek-v4-flash"
+    assert authorized["Deepseek v4 flash"]["api_type"] == "openai"
+    assert "protocol" not in authorized["Deepseek v4 flash"]
+
+
 def test_model_directory_parses_each_connection_once(monkeypatch):
     models = {
         model_id: {
@@ -2735,7 +2802,6 @@ def test_model_directory_rebinds_stale_index_after_protocol_split(monkeypatch):
                         "name": "Deepseek v4 flash",
                         "provider_family": "deepseek",
                         "catalogProvider": "deepseek",
-                        "protocol": "openai-completions",
                     }
                 ],
             },
@@ -2748,7 +2814,7 @@ def test_model_directory_rebinds_stale_index_after_protocol_split(monkeypatch):
     assert authorized[model["id"]]["urlIdx"] == 4
     assert authorized[model["id"]]["api_type"] == "openai"
     assert authorized[model["id"]]["catalogModelId"] == "deepseek-v4-flash"
-    assert authorized[model["id"]]["protocol"] == "openai-completions"
+    assert dsh_web.protocol_for_model(authorized[model["id"]]) == "openai-completions"
 
 
 def test_selection_maps_model_page_alias_and_leaves_effort_opaque(monkeypatch):
@@ -2879,7 +2945,7 @@ def test_managed_profile_uses_connection_wire_and_never_declares_reasoning():
         },
     )
 
-    assert profile["api"] == "openai-completions"
+    assert profile["api"] == "anthropic-messages"
     assert profile["catalogProvider"] == "deepseek"
     assert profile["models"] == [
         {
@@ -2891,6 +2957,20 @@ def test_managed_profile_uses_connection_wire_and_never_declares_reasoning():
     assert "reasoning" not in profile
     assert "reasoningEfforts" not in profile
     assert "reasoningEfforts" not in profile["models"][0]
+
+
+def test_managed_profile_keeps_explicit_context_window_exact():
+    profile = dsh_web._managed_catalog_profile(
+        "deepseek-v4-flash",
+        {
+            "id": "deepseek-v4-flash",
+            "api_type": "openai",
+            "catalogProvider": "deepseek",
+            "contextWindow": 1_000_000,
+        },
+    )
+
+    assert profile["models"][0]["contextWindow"] == 1_000_000
 
 
 def test_shared_catalog_sync_never_unsets_a_model_hidden_from_one_user(monkeypatch):
@@ -3136,7 +3216,7 @@ def test_selection_persists_only_the_model_route(monkeypatch):
         "session_id": "agent-session-a",
         "user_id": "user-a",
         "model_id": "flash-alias",
-        "protocol": "openai-completions",
+        "protocol": "openai-responses",
     }
     assert json.loads(body)["result"]["value"]["selected"]["model"] == "flash-alias"
     assert remembered == [("flash-alias", "adapter-owned-v9")]

@@ -22,7 +22,7 @@
 		name: string;
 		family?: string;
 		catalogProvider?: string;
-		protocol?: string;
+		contextWindow?: number;
 	};
 
 	export let onSubmit: (connection: unknown) => Promise<void> | void = () => {};
@@ -42,7 +42,7 @@
 	let connectionType = 'external';
 
 	let enable = true;
-	let apiType = ''; // '' = chat completions (default), 'responses' = Responses API
+	let apiType = 'openai';
 
 	let headers = '';
 
@@ -51,6 +51,7 @@
 	let modelId = '';
 	let modelName = '';
 	let catalogProvider = '';
+	let modelContextWindow = '';
 	let modelIds: ConnectionModel[] = [];
 
 	let loading = false;
@@ -73,8 +74,6 @@
 		);
 	};
 
-	// Keep OpenWebUI's short selector values at the UI boundary. Persist the
-	// exact protocol identifiers consumed by DSH's llm-pi-ai catalog.
 	const normalizedProtocol = (value: unknown) => {
 		const protocol = String(value ?? '')
 			.trim()
@@ -95,9 +94,21 @@
 				gemini: 'google-generative-ai',
 				google: 'google-generative-ai',
 				'gemini-content': 'google-generative-ai'
-			}[protocol] ??
-			(protocol || undefined)
+			}[protocol] ?? protocol
 		);
+	};
+
+	const normalizedApiType = (value: unknown) => {
+		switch (normalizedProtocol(value)) {
+			case 'openai-responses':
+				return 'responses';
+			case 'anthropic-messages':
+				return 'anthropic';
+			case 'google-generative-ai':
+				return 'gemini';
+			default:
+				return 'openai';
+		}
 	};
 
 	const normalizedModel = (
@@ -105,7 +116,7 @@
 		nameValue?: unknown,
 		familyValue?: unknown,
 		catalogProviderValue?: unknown,
-		protocolValue?: unknown
+		contextWindowValue?: unknown
 	) => {
 		const id = String(idValue ?? '')
 			.split(',', 1)[0]
@@ -114,13 +125,13 @@
 		const name = String(nameValue ?? '').trim() || id;
 		const family = String(familyValue ?? '').trim();
 		const provider = normalizedCatalogProvider(catalogProviderValue);
-		const protocol = normalizedProtocol(protocolValue);
+		const contextWindow = Number(contextWindowValue);
 		return {
 			id,
 			name,
 			...(family ? { family } : {}),
 			...(provider ? { catalogProvider: provider } : {}),
-			...(protocol ? { protocol } : {})
+			...(Number.isSafeInteger(contextWindow) && contextWindow > 0 ? { contextWindow } : {})
 		} satisfies ConnectionModel;
 	};
 
@@ -132,7 +143,7 @@
 				entry.name ?? entry.display_name,
 				entry.family ?? entry.provider_family,
 				entry.catalogProvider ?? entry.catalog_provider,
-				entry.protocol ?? entry.api ?? legacyApiType
+				entry.contextWindow ?? entry.context_window ?? entry.context_length
 			);
 		}
 		const parts = String(value ?? '')
@@ -146,7 +157,7 @@
 			parts.length > 1 ? parts[0] : parts[upstreamIndex],
 			undefined,
 			undefined,
-			legacyApiType
+			undefined
 		);
 	};
 
@@ -162,12 +173,16 @@
 						entry.name,
 						entry.family ?? entry.provider_family,
 						entry.catalogProvider ?? entry.catalog_provider,
-						entry.protocol ?? entry.api ?? config?.api_type
+						entry.contextWindow ?? entry.context_window ?? entry.context_length
 					);
 				})
 				.filter((entry): entry is ConnectionModel => entry !== null);
 		}
-		const legacy = Array.isArray(config?.model_ids) ? config.model_ids : [];
+		const legacy = Array.isArray(config?.models)
+			? config.models
+			: Array.isArray(config?.model_ids)
+				? config.model_ids
+				: [];
 		const legacyApiType = String(config?.api_type ?? '');
 		return legacy
 			.map((value) => legacyModel(value, legacyApiType))
@@ -180,22 +195,41 @@
 	];
 
 	const getNormalizedModels = () => {
-		const draft = normalizedModel(modelId, modelName, undefined, catalogProvider, apiType);
+		const draft = normalizedModel(
+			modelId,
+			modelName,
+			undefined,
+			catalogProvider,
+			modelContextWindow
+		);
 		return draft ? upsertModel(modelIds, draft) : [...modelIds];
 	};
 
 	const serializeModels = (models: ConnectionModel[]) =>
 		Object.fromEntries(
-			models.map(({ id, name, family, catalogProvider, protocol }) => [
+			models.map(({ id, name, family, catalogProvider, contextWindow }) => [
 				id,
 				{
 					name,
 					...(family ? { family } : {}),
 					...(catalogProvider ? { catalogProvider } : {}),
-					...(normalizedProtocol(protocol) ? { protocol: normalizedProtocol(protocol) } : {})
+					...(contextWindow ? { contextWindow } : {})
 				}
 			])
 		);
+
+	const interfaceLabel = (connectionApiType: string) => {
+		switch (normalizedProtocol(connectionApiType)) {
+			case 'openai-responses':
+				return $i18n.t('Responses API');
+			case 'anthropic-messages':
+				return $i18n.t('Claude Message');
+			case 'google-generative-ai':
+				return $i18n.t('Google Gemini');
+			default:
+				return $i18n.t('Chat Completions');
+		}
+	};
 
 	const verifyOpenAIHandler = async () => {
 		url = normalizeConnectionUrl(url);
@@ -238,12 +272,19 @@
 	};
 
 	const addModelHandler = () => {
-		const model = normalizedModel(modelId, modelName, undefined, catalogProvider, apiType);
+		const model = normalizedModel(
+			modelId,
+			modelName,
+			undefined,
+			catalogProvider,
+			modelContextWindow
+		);
 		if (model) {
 			modelIds = upsertModel(modelIds, model);
 			modelId = '';
 			modelName = '';
 			catalogProvider = '';
+			modelContextWindow = '';
 		}
 	};
 
@@ -296,7 +337,7 @@
 				connection_type: connectionType,
 				auth_type,
 				headers: headers ? JSON.parse(headers) : undefined,
-				...(apiType ? { api_type: apiType } : {})
+				api_type: apiType
 			}
 		};
 
@@ -309,12 +350,13 @@
 			auth_type = 'bearer';
 			connectionType = 'external';
 			enable = true;
-			apiType = '';
+			apiType = 'openai';
 			headers = '';
 			tags = [];
 			modelId = '';
 			modelName = '';
 			catalogProvider = '';
+			modelContextWindow = '';
 			modelIds = [];
 		} finally {
 			loading = false;
@@ -334,10 +376,10 @@
 			enable = connection.config?.enable ?? true;
 			tags = connection.config?.tags ?? [];
 			connectionType = connection.config?.connection_type ?? 'external';
-			apiType =
-				connection.config?.api_type === 'mix_think' ? '' : (connection.config?.api_type ?? '');
+			apiType = normalizedApiType(connection.config?.api_type);
 			modelIds = readModels(connection.config);
 			catalogProvider = '';
+			modelContextWindow = '';
 		}
 	};
 
@@ -403,6 +445,7 @@
 									/>
 
 									<datalist id="suggestions">
+										<option value="http://host.docker.internal:4433/v1"></option>
 										<option value="https://api.openai.com"></option>
 										<option value="https://api.anthropic.com"></option>
 										<option value="https://generativelanguage.googleapis.com"></option>
@@ -540,31 +583,19 @@
 									for="api-type-toggle"
 									class={`mb-0.5 text-xs text-gray-500
 							${($settings?.highContrastMode ?? false) ? 'text-gray-800 dark:text-gray-100' : ''}`}
-									>{$i18n.t('API Type')}</label
+									>{$i18n.t('Connection API format')}</label
 								>
 
-								<div>
-									<button
-										on:click={() => {
-											const types = ['', 'responses', 'anthropic', 'gemini'];
-											const idx = types.indexOf(apiType);
-											apiType = types[(idx + 1) % types.length];
-										}}
-										type="button"
-										id="api-type-toggle"
-										class=" text-xs text-gray-700 dark:text-gray-300"
-									>
-										{#if apiType === 'responses'}
-											{$i18n.t('Responses API')}
-										{:else if apiType === 'anthropic'}
-											{$i18n.t('Claude Message')}
-										{:else if apiType === 'gemini'}
-											{$i18n.t('Google Gemini')}
-										{:else}
-											{$i18n.t('Chat Completions')}
-										{/if}
-									</button>
-								</div>
+								<select
+									bind:value={apiType}
+									id="api-type-toggle"
+									class="bg-transparent pr-5 text-xs text-gray-700 outline-hidden dark:bg-gray-900 dark:text-gray-300"
+								>
+									<option value="openai">{$i18n.t('Chat Completions')}</option>
+									<option value="responses">{$i18n.t('Responses API')}</option>
+									<option value="anthropic">{$i18n.t('Claude Message')}</option>
+									<option value="gemini">{$i18n.t('Google Gemini')} v1beta</option>
+								</select>
 							</div>
 						{/if}
 
@@ -587,11 +618,11 @@
 												<div class="truncate text-[11px] text-gray-500 dark:text-gray-400">
 													{model.id}
 												</div>
-												{#if model.catalogProvider}
-													<div class="truncate text-[10px] text-gray-400 dark:text-gray-500">
-														DSH: {model.catalogProvider}
-													</div>
-												{/if}
+												<div class="truncate text-[10px] text-gray-400 dark:text-gray-500">
+													{interfaceLabel(apiType)}{model.contextWindow
+														? ` · ${model.contextWindow.toLocaleString()} tokens`
+														: ''}{model.catalogProvider ? ` · DSH ${model.catalogProvider}` : ''}
+												</div>
 											</div>
 											<div class="shrink-0">
 												<button
@@ -621,32 +652,60 @@
 						{/if}
 
 						<div class="flex gap-2 w-full justify-between items-center">
-							<div class="grid min-w-0 flex-1 grid-cols-1 sm:grid-cols-3 gap-2 py-1">
-								<label class="sr-only" for="add-model-id-input"
-									>{$i18n.t('Provider model ID')}</label
+							<div class="grid min-w-0 flex-1 grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-2 py-1">
+								<label
+									class="flex min-w-0 flex-col gap-0.5 text-[11px] text-gray-500"
+									for="add-model-id-input"
 								>
-								<input
-									class="w-full min-w-0 bg-transparent text-sm outline-hidden placeholder:text-gray-300 dark:placeholder:text-gray-700"
-									bind:value={modelId}
-									id="add-model-id-input"
-									list={apiType === 'responses' ? 'responses-model-ids' : undefined}
-									placeholder={modelIdPlaceholder}
-								/>
-								<label class="sr-only" for="add-model-name-input">{$i18n.t('Display name')}</label>
-								<input
-									class="w-full min-w-0 bg-transparent text-sm outline-hidden placeholder:text-gray-300 dark:placeholder:text-gray-700"
-									bind:value={modelName}
-									id="add-model-name-input"
-									placeholder={$i18n.t('Display name')}
-								/>
-								<label class="sr-only" for="add-model-provider-input">DSH catalog provider</label>
-								<input
-									class="w-full min-w-0 bg-transparent text-sm outline-hidden placeholder:text-gray-300 dark:placeholder:text-gray-700"
-									bind:value={catalogProvider}
-									id="add-model-provider-input"
-									list="dsh-provider-ids"
-									placeholder="DSH provider (optional)"
-								/>
+									{$i18n.t('Upstream model ID')}
+									<input
+										class="w-full min-w-0 bg-transparent text-sm text-gray-900 outline-hidden placeholder:text-gray-300 dark:text-gray-100 dark:placeholder:text-gray-700"
+										bind:value={modelId}
+										id="add-model-id-input"
+										list={apiType === 'responses' ? 'responses-model-ids' : undefined}
+										placeholder={modelIdPlaceholder}
+									/>
+								</label>
+								<label
+									class="flex min-w-0 flex-col gap-0.5 text-[11px] text-gray-500"
+									for="add-model-name-input"
+								>
+									{$i18n.t('Mapped display name')}
+									<input
+										class="w-full min-w-0 bg-transparent text-sm text-gray-900 outline-hidden placeholder:text-gray-300 dark:text-gray-100 dark:placeholder:text-gray-700"
+										bind:value={modelName}
+										id="add-model-name-input"
+										placeholder={$i18n.t('Same as upstream ID')}
+									/>
+								</label>
+								<label
+									class="flex min-w-0 flex-col gap-0.5 text-[11px] text-gray-500"
+									for="add-model-context-input"
+								>
+									{$i18n.t('Context window')}
+									<input
+										class="w-full min-w-0 bg-transparent text-sm text-gray-900 outline-hidden placeholder:text-gray-300 dark:text-gray-100 dark:placeholder:text-gray-700"
+										bind:value={modelContextWindow}
+										id="add-model-context-input"
+										type="number"
+										min="1"
+										step="1"
+										placeholder={$i18n.t('Use DSH catalog default')}
+									/>
+								</label>
+								<label
+									class="flex min-w-0 flex-col gap-0.5 text-[11px] text-gray-500"
+									for="add-model-provider-input"
+								>
+									{$i18n.t('DSH catalog provider')}
+									<input
+										class="w-full min-w-0 bg-transparent text-sm text-gray-900 outline-hidden placeholder:text-gray-300 dark:text-gray-100 dark:placeholder:text-gray-700"
+										bind:value={catalogProvider}
+										id="add-model-provider-input"
+										list="dsh-provider-ids"
+										placeholder={$i18n.t('Optional')}
+									/>
+								</label>
 								<datalist id="dsh-provider-ids">
 									<option value="anthropic"></option>
 									<option value="deepseek"></option>

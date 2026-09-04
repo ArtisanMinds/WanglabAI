@@ -10,11 +10,14 @@ export const DSH_CHAT_REBIND_MESSAGE = 'wangh:dsh:chat-rebind';
 export const DSH_CHAT_REBOUND_MESSAGE = 'wangh:dsh:chat-rebound';
 export const DSH_CHAT_TITLE_MESSAGE = 'wangh:dsh:chat-title';
 export const DSH_MODEL_SELECTED_MESSAGE = 'wangh:dsh:model-selected';
+export const DSH_OPEN_PANEL_MESSAGE = 'wangh:dsh:open-panel';
 export const DSH_PPTX_PREVIEW_REQUEST_MESSAGE = 'wangh:dsh:pptx-preview-request';
 export const DSH_PPTX_PREVIEW_RESULT_MESSAGE = 'wangh:dsh:pptx-preview-result';
 export const DSH_DOCX_PREVIEW_REQUEST_MESSAGE = 'wangh:dsh:docx-preview-request';
 export const DSH_DOCX_PREVIEW_RESULT_MESSAGE = 'wangh:dsh:docx-preview-result';
 export const DSH_WORKSPACE_BOUND_MESSAGE = 'wangh:dsh:workspace-bound';
+
+export type DshPanel = 'workspace' | 'terminal';
 
 const DSH_PPTX_MAX_BYTES = 16 * 1024 * 1024;
 const DSH_PPTX_MAX_SLIDES = 500;

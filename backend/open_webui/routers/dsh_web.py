@@ -82,7 +82,11 @@ from open_webui.utils.harness_pool import (
     harness_worker_headers,
     select_harness_worker,
 )
-from open_webui.utils.harness_runtime import _schedule_openwebui_title_task
+from open_webui.utils.harness_runtime import (
+    _has_explicit_context_window,
+    _model_context_window,
+    _schedule_openwebui_title_task,
+)
 from open_webui.utils.local_agent_dispatch import enqueue_local_agent_run
 from open_webui.utils.models import (
     check_model_access,
@@ -1680,7 +1684,10 @@ def _enabled_model_connection(
     return None
 
 
-def _managed_model_state_candidates(request: Request) -> list[tuple[str, dict]]:
+def _managed_model_state_candidates(
+    request: Request,
+    directory: tuple[object, dict, dict[str, tuple[list[dict], bool]]],
+) -> list[tuple[str, dict]]:
     """Read the in-memory model state, with a durable DB fallback.
 
     ``get_all_models`` normally combines provider discovery with OpenWebUI's
@@ -1698,19 +1705,49 @@ def _managed_model_state_candidates(request: Request) -> list[tuple[str, dict]]:
         # A transient Redis failure must not hide durable local model rows.
         log.debug("Could not read OpenWebUI model cache", exc_info=True)
         items = []
-    if items:
-        return [
-            (str(model_id), model)
-            for model_id, model in items
-            if isinstance(model, dict)
-        ]
-
-    fallback: list[tuple[str, dict]] = []
+    candidates = [
+        (str(model_id), model)
+        for model_id, model in items
+        if isinstance(model, dict)
+    ]
+    persisted = []
     try:
-        persisted = Models.get_all_models()
+        if candidates:
+            known = {
+                str(value or "").strip().casefold()
+                for model_id, model in candidates
+                for value in (model_id, model.get("id"), model.get("name"))
+                if str(value or "").strip()
+            }
+            base_urls, api_configs, prepared = directory
+            missing: list[str] = []
+            for index, (entries, _) in prepared.items():
+                try:
+                    connection_index = int(index)
+                except ValueError:
+                    continue
+                connection = api_configs.get(index, api_configs.get(connection_index, {}))
+                if (
+                    connection_index < 0
+                    or connection_index >= len(base_urls)
+                    or not str(base_urls[connection_index] or "").strip()
+                    or not isinstance(connection, dict)
+                    or connection.get("enable", True) is False
+                ):
+                    continue
+                for entry in entries:
+                    for value in (entry.get("display_name"), entry.get("id")):
+                        model_id = str(value or "").strip()
+                        if model_id and model_id.casefold() not in known and model_id not in missing:
+                            missing.append(model_id)
+            if missing:
+                persisted = Models.get_models_by_ids(missing)
+        else:
+            persisted = Models.get_all_models()
     except Exception:
         log.debug("Could not read durable OpenWebUI model rows", exc_info=True)
-        return fallback
+        return candidates
+    known_ids = {model_id for model_id, _ in candidates}
     for row in persisted:
         if getattr(row, "is_active", True) is False:
             continue
@@ -1721,7 +1758,7 @@ def _managed_model_state_candidates(request: Request) -> list[tuple[str, dict]]:
         if not isinstance(info, dict):
             continue
         model_id = str(info.get("id") or "").strip()
-        if not model_id:
+        if not model_id or model_id in known_ids:
             continue
         candidate = {
             "id": model_id,
@@ -1733,8 +1770,9 @@ def _managed_model_state_candidates(request: Request) -> list[tuple[str, dict]]:
         }
         if info.get("base_model_id") not in (None, ""):
             candidate["base_model_id"] = info["base_model_id"]
-        fallback.append((model_id, candidate))
-    return fallback
+        candidates.append((model_id, candidate))
+        known_ids.add(model_id)
+    return candidates
 
 
 def _managed_model_catalog(request: Request) -> dict[str, dict]:
@@ -1762,8 +1800,8 @@ def _managed_model_catalog(request: Request) -> dict[str, dict]:
                 setattr(request_state, "_wangh_managed_model_catalog", cached_catalog)
             return cached_catalog
 
-    items = _managed_model_state_candidates(request)
     connection_directory = _model_connection_directory(request)
+    items = _managed_model_state_candidates(request, connection_directory)
     managed: dict[str, dict] = {}
     for configured_id, candidate in items:
         if not isinstance(candidate, dict):
@@ -1800,7 +1838,7 @@ def _managed_model_catalog(request: Request) -> dict[str, dict]:
                     "catalogModelId",
                     "provider_family",
                     "catalogProvider",
-                    "protocol",
+                    "contextWindow",
                 ):
                     if model.get(key) not in (None, ""):
                         continue
@@ -1809,7 +1847,6 @@ def _managed_model_catalog(request: Request) -> dict[str, dict]:
                     if (
                         key != "catalogModelId"
                         and not configured_entry.get(key)
-                        and not (key == "protocol" and configured_entry.get("api"))
                     ):
                         continue
                     if key == "catalogModelId":
@@ -1819,9 +1856,7 @@ def _managed_model_catalog(request: Request) -> dict[str, dict]:
                     elif key == "catalogProvider":
                         model[key] = configured_entry.get("catalogProvider")
                     else:
-                        model[key] = configured_entry.get(
-                            "protocol"
-                        ) or configured_entry.get("api")
+                        model[key] = configured_entry.get(key)
             # The DSH directory is not a projection of every legacy provider
             # row.  A model with an explicit protocol that WangH cannot
             # relay must stay out of the conversational picker until an
@@ -2945,6 +2980,8 @@ def _managed_catalog_profile(model_id: str, model: dict) -> dict:
     catalog_model_id = _dsh_catalog_model_id(model_id, model)
     if catalog_provider is not None:
         model_profile["catalogModelId"] = catalog_model_id
+    if _has_explicit_context_window(model):
+        model_profile["contextWindow"] = _model_context_window(model_id, model)
 
     profile = {
         "displayName": str(model.get("name") or model_id).strip() or model_id,
@@ -6024,6 +6061,41 @@ async def dsh_chat_workspace(
     # Reading the drawer is not a conversation turn.  A browser draft keeps
     # its nullable-chat AgentSession and becomes a sidebar row only when the
     # first prompt is admitted.
+    return _workspace_binding_payload(user, context)
+
+
+@router.post("/chats/{chat_id}/_wangh/prepare")
+async def prepare_dsh_chat(
+    request: Request,
+    chat_id: str,
+    user=Depends(get_verified_user),
+) -> dict[str, object]:
+    """Prepare one browser draft in the resident DSH worker."""
+
+    context = await _resolve_scoped_surface_context(request, user, chat_id)
+    if not _is_dsh_draft_id(context.chat_id):
+        raise HTTPException(
+            status_code=400, detail="Only a browser draft can be prepared"
+        )
+
+    target = await _ensure_model_catalog(request, user, context)
+    mode_id = _session_agent_mode(context)
+    if not mode_id:
+        mode_id, _ = _default_agent_mode(user)
+    created = await _target_rpc(
+        target,
+        "session.create",
+        {
+            "sessionId": context.harness_session_id,
+            "cwd": context.workspace_root,
+            "agentPreset": _wire_dsh_agent_preset(mode_id, user),
+        },
+        rpc_id=f"wangh-draft-prepare:{chat_id}:{uuid.uuid4().hex}",
+    )
+    if str(created.get("sessionId") or "") != context.harness_session_id:
+        raise HTTPException(status_code=502, detail="DSH prepared a different session")
+    await _select_initial_context_model(target, request, user, context)
+    await _apply_agent_mode_capabilities(target, user, context, mode_id)
     return _workspace_binding_payload(user, context)
 
 

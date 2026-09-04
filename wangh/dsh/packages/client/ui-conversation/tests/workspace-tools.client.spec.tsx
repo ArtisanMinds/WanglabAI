@@ -8,7 +8,7 @@ import { en as commonEn } from '@deepseek-ai/dsh-client-locale/src/locales/en.ts
 import type { WorkspaceBindingState } from '../src/client/contract/slots.ts'
 import { en } from '../src/client/locales.ts'
 import { ProjectWorkspacePicker } from '../src/client/skeleton/ProjectWorkspacePicker.tsx'
-import { WorkspaceUtility } from '../src/client/skeleton/WorkspaceUtility.tsx'
+import { embeddedUtilityPanel, WorkspaceUtility } from '../src/client/skeleton/WorkspaceUtility.tsx'
 
 const t = makeTranslate(en, commonEn)
 
@@ -19,10 +19,7 @@ afterEach(() => {
   window.history.replaceState({}, '', '/')
 })
 
-function pickerProps(
-  binding: WorkspaceBindingState,
-  bindWorkspace = vi.fn(async () => binding),
-) {
+function pickerProps(binding: WorkspaceBindingState, bindWorkspace = vi.fn(async () => binding)) {
   ;(globalThis as { __DSH_EMBEDDED__?: unknown }).__DSH_EMBEDDED__ = true
   const source = createSnapshotStore<WorkspaceBindingState | null>(binding)
   const anchor = document.createElement('button')
@@ -62,9 +59,7 @@ describe('conversation folder picker', () => {
     render(<ProjectWorkspacePicker {...setup.props} />)
 
     expect(await screen.findByRole('dialog', { name: 'Choose folder' })).toBeTruthy()
-    expect(
-      screen.getByText("Use this conversation's private directory without filing it in a folder"),
-    ).toBeTruthy()
+    expect(screen.getByText("Use this conversation's private directory without filing it in a folder")).toBeTruthy()
     expect(screen.getByText('Folders')).toBeTruthy()
     expect(screen.getByRole('button', { name: /No folder/ }).querySelector('svg')).toBeTruthy()
     expect(screen.getByRole('button', { name: /Delivery/ }).querySelector('svg')).toBeTruthy()
@@ -106,11 +101,9 @@ describe('conversation folder picker', () => {
     })
     render(<ProjectWorkspacePicker {...setup.props} />)
 
-    expect((await screen.findByRole('button', { name: /^Delivery/ })).getAttribute('aria-pressed'))
-      .toBe('false')
+    expect((await screen.findByRole('button', { name: /^Delivery/ })).getAttribute('aria-pressed')).toBe('false')
     expect(screen.getByRole('button', { name: 'API' }).getAttribute('aria-pressed')).toBe('true')
-    expect(screen.getByRole('button', { name: 'Release' }).getAttribute('aria-pressed'))
-      .toBe('false')
+    expect(screen.getByRole('button', { name: 'Release' }).getAttribute('aria-pressed')).toBe('false')
     setup.anchor.remove()
   })
 
@@ -150,8 +143,9 @@ describe('conversation folder picker', () => {
     render(<ProjectWorkspacePicker {...setup.props} />)
 
     fireEvent.click(await screen.findByRole('button', { name: 'New folder' }))
-    expect((await screen.findByRole<HTMLInputElement>('textbox', { name: 'Folder name' })).value)
-      .toBe('Candidate folder 1787699999')
+    expect((await screen.findByRole<HTMLInputElement>('textbox', { name: 'Folder name' })).value).toBe(
+      'Candidate folder 1787699999',
+    )
     fireEvent.click(screen.getByRole('button', { name: 'Create' }))
     await waitFor(() => {
       expect(setup.bindWorkspace).toHaveBeenCalledWith({
@@ -270,6 +264,44 @@ describe('conversation folder picker', () => {
 })
 
 describe('workspace utility', () => {
+  const parent = {} as MessageEventSource
+
+  it('accepts only same-origin panel requests from the embedding parent', () => {
+    expect(
+      embeddedUtilityPanel(
+        {
+          origin: 'https://wangh.test',
+          source: parent,
+          data: { type: 'wangh:dsh:open-panel', panel: 'workspace' },
+        },
+        parent,
+        'https://wangh.test',
+      ),
+    ).toBe('workspace')
+    expect(
+      embeddedUtilityPanel(
+        {
+          origin: 'https://other.test',
+          source: parent,
+          data: { type: 'wangh:dsh:open-panel', panel: 'terminal' },
+        },
+        parent,
+        'https://wangh.test',
+      ),
+    ).toBeNull()
+    expect(
+      embeddedUtilityPanel(
+        {
+          origin: 'https://wangh.test',
+          source: {} as MessageEventSource,
+          data: { type: 'wangh:dsh:open-panel', panel: 'terminal' },
+        },
+        parent,
+        'https://wangh.test',
+      ),
+    ).toBeNull()
+  })
+
   it('opens Files at right and Terminal below through direct actions', () => {
     const openWorkspace = vi.fn()
     const openTerminal = vi.fn()

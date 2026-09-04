@@ -1178,6 +1178,11 @@ def _model_upstream_route_identity(
 
 
 def _model_context_window(model_id: str, model: dict) -> int:
+    for source in _dsh_profile_sources(model):
+        explicit = _positive_int(source.get("contextWindow"))
+        if explicit:
+            return explicit
+
     info = _as_dict(model.get("info"))
     meta = _as_dict(info.get("meta"))
     context_meta: dict[str, int] = {}

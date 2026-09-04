@@ -101,6 +101,7 @@ async def get_all_models(request, refresh: bool = False, user: UserModel = None)
                     "api_type": api_type,
                     "catalogModelId": entry.get("model"),
                     "provider_family": entry.get("provider_family"),
+                    "contextWindow": entry.get("contextWindow"),
                     "openai": {"id": entry.get("id")},
                 },
             )
@@ -154,6 +155,7 @@ async def get_all_models(request, refresh: bool = False, user: UserModel = None)
                         "api_type",
                         "provider_family",
                         "catalogModelId",
+                        "contextWindow",
                         "openai",
                     ):
                         if provider_model.get(key) is not None:
@@ -203,6 +205,7 @@ async def get_all_models(request, refresh: bool = False, user: UserModel = None)
                         "api_type",
                         "provider_family",
                         "catalogModelId",
+                        "contextWindow",
                         "openai",
                     ):
                         if provider_model.get(key) is not None:

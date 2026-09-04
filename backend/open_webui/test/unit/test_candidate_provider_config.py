@@ -57,7 +57,6 @@ def test_split_deepseek_uses_existing_chat_connection_idempotently(
             "name": "Deepseek v4 flash",
             "provider_family": "deepseek",
             "catalogProvider": "deepseek",
-            "protocol": "openai-completions",
         },
     ]
     snapshot = copy.deepcopy(configs)
@@ -82,7 +81,6 @@ def test_structured_deepseek_preserves_alias_and_native_id(provider_config_modul
         "name": "DeepSeek V4 Pro",
         "provider_family": "deepseek",
         "catalogProvider": "deepseek",
-        "protocol": "openai-completions",
     }
 
 
@@ -127,11 +125,84 @@ def test_legacy_rows_get_catalog_identity_from_native_id_only(provider_config_mo
         "name": "China OpenAI",
         "provider_family": "openai",
         "catalogProvider": "openai",
-        "protocol": "openai-responses",
     }
     assert configs["1"]["model_ids"][1]["catalogProvider"] == "xai"
     assert configs["1"]["model_ids"][2] == "Unclassified;vendor-latest"
     assert configs["2"]["models"][0]["catalogProvider"] == "google"
+
+
+def test_split_deepseek_supports_model_maps_and_blank_chat_protocol(
+    provider_config_module,
+):
+    configs = {
+        "1": {
+            "api_type": "anthropic",
+            "models": {
+                "deepseek-v4-flash": {"name": "DeepSeek V4 Flash"},
+                "claude-sonnet-4-6": {"name": "Claude Sonnet 4.6"},
+            },
+        },
+        "2": {
+            "enable": True,
+            "models": {"existing-chat": {"name": "Existing Chat"}},
+        },
+    }
+    keys = ["key"] * 3
+    urls = ["https://new-api.test/v1"] * 3
+
+    assert provider_config_module._split_deepseek_connection(configs, keys, urls)
+    assert configs["1"]["models"] == {
+        "claude-sonnet-4-6": {"name": "Claude Sonnet 4.6"}
+    }
+    assert configs["2"]["api_type"] == "openai"
+    assert configs["2"]["models"] == {
+        "existing-chat": {"name": "Existing Chat"},
+        "deepseek-v4-flash": {
+            "name": "DeepSeek V4 Flash",
+            "provider_family": "deepseek",
+            "catalogProvider": "deepseek",
+        },
+    }
+
+
+def test_blank_chat_protocol_gets_deepseek_catalog_identity(provider_config_module):
+    configs = {
+        "0": {"models": ["DeepSeek V4 Flash;deepseek-v4-flash"]},
+    }
+
+    assert provider_config_module._annotate_legacy_connection_models(configs)
+    assert configs["0"]["models"] == [
+        {
+            "id": "deepseek-v4-flash",
+            "name": "DeepSeek V4 Flash",
+            "provider_family": "deepseek",
+            "catalogProvider": "deepseek",
+        }
+    ]
+
+
+def test_missing_deepseek_adds_canonical_v4_flash_to_chat_connection(
+    provider_config_module,
+):
+    configs = {
+        "0": {
+            "enable": True,
+            "api_type": "openai",
+            "models": {"existing-chat": {"name": "Existing Chat"}},
+        }
+    }
+    keys = ["key"]
+    urls = ["https://new-api.test/v1"]
+
+    assert provider_config_module._split_deepseek_connection(configs, keys, urls)
+    assert configs["0"]["models"]["deepseek-v4-flash"] == {
+        "name": "DeepSeek V4 Flash",
+        "provider_family": "deepseek",
+        "catalogProvider": "deepseek",
+    }
+    snapshot = copy.deepcopy(configs)
+    assert not provider_config_module._split_deepseek_connection(configs, keys, urls)
+    assert configs == snapshot
 
 
 def test_legacy_migration_never_uses_display_name_or_tags(provider_config_module):
@@ -203,7 +274,6 @@ def test_redis_mirror_is_replaced_with_migrated_openai_config(
                         {
                             "id": "deepseek-v4-flash",
                             "catalogProvider": "deepseek",
-                            "protocol": "openai-completions",
                         }
                     ],
                 }
@@ -217,8 +287,5 @@ def test_redis_mirror_is_replaced_with_migrated_openai_config(
         "candidate:config:OPENAI_API_KEYS",
         "candidate:config:OPENAI_API_CONFIGS",
     }
-    assert (
-        '"protocol":"openai-completions"'
-        in payloads["candidate:config:OPENAI_API_CONFIGS"]
-    )
+    assert '"protocol"' not in payloads["candidate:config:OPENAI_API_CONFIGS"]
     assert writes[-2:] == [("execute", None), ("close", None)]

@@ -105,10 +105,10 @@ def _entry_with_metadata(value: Any) -> Any:
             entry["name"] = display_name
         entry["provider_family"] = "deepseek"
         entry["catalogProvider"] = "deepseek"
-        entry["protocol"] = "openai-completions"
         entry.pop("model", None)
         entry.pop("model_id", None)
         entry.pop("upstream_id", None)
+        entry.pop("protocol", None)
         entry.pop("api", None)
         return entry
     parts = [part.strip() for part in str(value or "").split(";") if part.strip()]
@@ -119,7 +119,6 @@ def _entry_with_metadata(value: Any) -> Any:
         "name": parts[0],
         "provider_family": "deepseek",
         "catalogProvider": "deepseek",
-        "protocol": "openai-completions",
     }
 
 
@@ -136,8 +135,8 @@ def _entry_native_id(value: Any) -> str:
     return (parts[1] if len(parts) > 1 else parts[0]).split(",", 1)[0].strip()
 
 
-def _legacy_catalog_metadata(value: Any, api_type: str) -> tuple[str, str] | None:
-    """Resolve a legacy row from its native id and wire protocol only.
+def _legacy_catalog_provider(value: Any, api_type: str) -> str | None:
+    """Resolve a legacy row's DSH catalog from its native id and connection.
 
     Display names and administrator tags are presentation data.  They are
     deliberately excluded here.  The prefixes below are the stable model-id
@@ -150,61 +149,61 @@ def _legacy_catalog_metadata(value: Any, api_type: str) -> tuple[str, str] | Non
         return None
     protocol = api_type.casefold().replace("_", "-")
     rules = {
-        "anthropic": (("claude-", "anthropic", "anthropic-messages"),),
-        "anthropic-messages": (("claude-", "anthropic", "anthropic-messages"),),
+        "anthropic": (("claude-", "anthropic"),),
+        "anthropic-messages": (("claude-", "anthropic"),),
         "responses": (
-            ("gpt-", "openai", "openai-responses"),
-            ("grok-", "xai", "openai-responses"),
+            ("gpt-", "openai"),
+            ("grok-", "xai"),
         ),
-        "gemini": (("gemini-", "google", "google-generative-ai"),),
-        "google-generative-ai": (("gemini-", "google", "google-generative-ai"),),
-        # Chat Completions is retained for DeepSeek's official adapter.  GPT
-        # and Grok rows on this protocol remain hand-declared because their
-        # catalog entries speak Responses, not Chat Completions.
-        "openai": (("deepseek-", "deepseek", "openai-completions"),),
-        "chat": (("deepseek-", "deepseek", "openai-completions"),),
-        "completions": (("deepseek-", "deepseek", "openai-completions"),),
+        "gemini": (("gemini-", "google"),),
+        "google-generative-ai": (("gemini-", "google"),),
+        "openai": (("deepseek-", "deepseek"),),
+        "chat": (("deepseek-", "deepseek"),),
+        "completions": (("deepseek-", "deepseek"),),
     }
-    for prefix, catalog_provider, native_protocol in rules.get(protocol, ()):
+    for prefix, catalog_provider in rules.get(protocol, ()):
         if native_id.startswith(prefix):
-            return catalog_provider, native_protocol
+            return catalog_provider
     return None
 
 
 def _annotate_legacy_row(value: Any, api_type: str) -> Any:
     """Attach official DSH identity to one verifiable legacy row."""
 
-    if isinstance(value, dict) and any(
-        str(value.get(key) or "").strip()
-        for key in ("catalogProvider", "catalog_provider", "family", "provider_family")
-    ):
-        return value
-    metadata = _legacy_catalog_metadata(value, api_type)
-    if metadata is None:
-        return value
-    catalog_provider, protocol = metadata
     if isinstance(value, dict):
         entry = copy.deepcopy(value)
+        entry.pop("protocol", None)
+        entry.pop("api", None)
+        if any(
+            str(entry.get(key) or "").strip()
+            for key in ("catalogProvider", "catalog_provider", "family", "provider_family")
+        ):
+            return entry
+    else:
+        entry = {}
+    catalog_provider = _legacy_catalog_provider(value, api_type)
+    if catalog_provider is None:
+        return entry if isinstance(value, dict) else value
+    if isinstance(value, dict):
         native_id = _entry_native_id(entry)
         display_name = _model_display(entry) or native_id
     else:
         parts = [part.strip() for part in str(value or "").split(";") if part.strip()]
         native_id = _entry_native_id(value)
         display_name = parts[0] if len(parts) > 1 else native_id
-        entry = {}
     if not native_id:
         return value
     entry["id"] = native_id
     entry["name"] = display_name
     entry["provider_family"] = catalog_provider
     entry["catalogProvider"] = catalog_provider
-    entry["protocol"] = protocol
     for key in (
         "model",
         "model_id",
         "upstream_id",
         "catalog_provider",
         "family",
+        "protocol",
         "api",
     ):
         entry.pop(key, None)
@@ -218,9 +217,7 @@ def _annotate_legacy_connection_models(api_configs: dict[str, Any]) -> bool:
     for raw in api_configs.values():
         if not isinstance(raw, dict):
             continue
-        api_type = str(raw.get("api_type") or "")
-        if not api_type:
-            continue
+        api_type = str(raw.get("api_type") or "openai")
         key = "models" if "models" in raw else "model_ids"
         rows = raw.get(key)
         if isinstance(rows, list):
@@ -252,55 +249,96 @@ def _annotate_legacy_connection_models(api_configs: dict[str, Any]) -> bool:
 def _split_deepseek_connection(
     api_configs: dict[str, Any], api_keys: list[Any], base_urls: list[Any]
 ) -> bool:
-    """Split DeepSeek rows out of a legacy Anthropic connection.
+    """Keep DeepSeek on one Chat Completions connection and ensure V4 Flash.
 
-    Older candidate databases put DeepSeek and Claude behind one
-    ``api_type=anthropic`` row. DSH cannot infer a wire adapter from that
-    presentation label. Keep Claude in place and append one explicit OpenAI
-    Chat Completions row for DeepSeek, preserving the URL/key index arrays.
+    Older candidate databases put DeepSeek behind several incompatible wire
+    formats. Move those rows to Chat Completions, or add the canonical V4 Flash
+    row when the administrator directory does not contain DeepSeek at all.
     """
 
     changed = False
     deepseek_rows: list[Any] = []
+    chat_types = {"", "openai", "chat", "completions", "openai-completions"}
     for index, raw in list(api_configs.items()):
-        if (
-            not isinstance(raw, dict)
-            or str(raw.get("api_type") or "").casefold() != "anthropic"
-        ):
+        if not isinstance(raw, dict):
             continue
-        rows = raw.get("models") if "models" in raw else raw.get("model_ids", [])
-        if not isinstance(rows, (list, tuple)):
+        if str(raw.get("api_type") or "").casefold() in chat_types:
             continue
-        keep: list[Any] = []
         found: list[Any] = []
-        for row in rows:
-            if _deepseek_entry(row):
-                found.append(_entry_with_metadata(row))
-            else:
-                keep.append(row)
+        rows = raw.get("models") if "models" in raw else raw.get("model_ids", [])
+        if isinstance(rows, dict):
+            keep: dict[str, Any] = {}
+            for model_id, config in rows.items():
+                row = {**config, "id": model_id} if isinstance(config, dict) else {"id": model_id}
+                if _deepseek_entry(row):
+                    found.append(_entry_with_metadata(row))
+                else:
+                    keep[model_id] = config
+        elif isinstance(rows, (list, tuple)):
+            keep = []
+            for row in rows:
+                if _deepseek_entry(row):
+                    found.append(_entry_with_metadata(row))
+                else:
+                    keep.append(row)
+        else:
+            continue
         if not found:
             continue
         deepseek_rows.extend(found)
         target_key = "models" if "models" in raw else "model_ids"
-        if keep:
-            raw[target_key] = keep
-        else:
-            raw["model_ids"] = []
-            raw.pop("models", None)
+        raw[target_key] = keep
         changed = True
 
+    flash_present = any(
+        _entry_native_id(row).casefold() == "deepseek-v4-flash"
+        for row in deepseek_rows
+    )
+    for raw in api_configs.values():
+        if not isinstance(raw, dict) or str(
+            raw.get("api_type") or ""
+        ).casefold() not in chat_types:
+            continue
+        rows = raw.get("models") if "models" in raw else raw.get("model_ids", [])
+        if isinstance(rows, dict):
+            entries = [
+                {**config, "id": model_id}
+                if isinstance(config, dict)
+                else {"id": model_id}
+                for model_id, config in rows.items()
+            ]
+        elif isinstance(rows, (list, tuple)):
+            entries = rows
+        else:
+            continue
+        if any(
+            _entry_native_id(row).casefold() == "deepseek-v4-flash"
+            for row in entries
+        ):
+            flash_present = True
+            break
+    if not flash_present:
+        deepseek_rows = [
+            *deepseek_rows,
+            {
+                "id": "deepseek-v4-flash",
+                "name": "DeepSeek V4 Flash",
+                "provider_family": "deepseek",
+                "catalogProvider": "deepseek",
+            }
+        ]
     if not deepseek_rows:
         return changed
 
-    # All candidate slots are normalized to one New API endpoint and key, so
-    # an existing Chat Completions connection is the exact route to extend.
+    # All candidate slots use one New API endpoint and key, so an existing
+    # Chat Completions connection is the exact route to extend.
     # Reusing it keeps restored urlIdx references stable and avoids growing a
     # new connection on every repair.
     target_index: int | None = None
     for index, raw in api_configs.items():
         if not isinstance(raw, dict) or str(
             raw.get("api_type") or ""
-        ).casefold() not in {"openai", "chat", "completions"}:
+        ).casefold() not in chat_types:
             continue
         target_index = int(index)
         if raw.get("enable", True) is not False:
@@ -320,12 +358,32 @@ def _split_deepseek_connection(
             "auth_type": target.get("auth_type", "bearer"),
         }
     )
-    existing_rows = (
-        target.get("models") if "models" in target else target.get("model_ids", [])
-    )
-    existing_rows = (
-        list(existing_rows) if isinstance(existing_rows, (list, tuple)) else []
-    )
+    source_key = "models" if "models" in target else "model_ids"
+    existing_rows = target.get(source_key, [])
+    if not existing_rows:
+        row = deepseek_rows[0]
+        target["models"] = {
+            _entry_native_id(row): {
+                key: value for key, value in row.items() if key != "id"
+            }
+        }
+        target.pop("model_ids", None)
+        return True
+    if isinstance(existing_rows, dict):
+        configured = copy.deepcopy(existing_rows)
+        existing_ids = {str(model_id).casefold() for model_id in configured}
+        for row in deepseek_rows:
+            native_id = _entry_native_id(row)
+            if native_id and native_id.casefold() not in existing_ids:
+                configured[native_id] = {
+                    key: value for key, value in row.items() if key != "id"
+                }
+                existing_ids.add(native_id.casefold())
+        target["models"] = configured
+        target.pop("model_ids", None)
+        return True
+
+    existing_rows = list(existing_rows) if isinstance(existing_rows, (list, tuple)) else []
     existing_ids = {
         _entry_native_id(row).casefold()
         for row in existing_rows

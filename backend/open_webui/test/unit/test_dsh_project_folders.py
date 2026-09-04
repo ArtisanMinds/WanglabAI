@@ -195,6 +195,68 @@ def test_workspace_payload_uses_root_for_unmaterialized_draft(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_browser_draft_prepare_warms_native_session_without_creating_chat(monkeypatch):
+    draft_id = f"draft-{'a' * 32}"
+    context = dsh_web.DshChatContext(
+        chat_id=draft_id,
+        chat={"id": draft_id, "user_id": "user-a", "chat": {}},
+        session={
+            "id": None,
+            "user_id": "user-a",
+            "chat_id": None,
+            "harness_session_id": draft_id,
+            "model_id": "model-a",
+            "project_id": None,
+            "context_state": {"agent_mode": "minimal", "agent_preset": "minimal"},
+        },
+    )
+    target = SimpleNamespace()
+    calls = []
+
+    async def resolve_context(_request, _user, chat_id):
+        assert chat_id == draft_id
+        return context
+
+    async def ensure_catalog(_request, _user, resolved):
+        assert resolved is context
+        return target
+
+    async def rpc(_target, method, payload, *, rpc_id):
+        calls.append((method, payload, rpc_id))
+        return {"sessionId": draft_id}
+
+    async def select_model(_target, _request, _user, resolved):
+        assert resolved is context
+
+    async def apply_capabilities(_target, _user, resolved, mode_id):
+        assert resolved is context
+        assert mode_id == "minimal"
+
+    monkeypatch.setattr(dsh_web, "_resolve_scoped_surface_context", resolve_context)
+    monkeypatch.setattr(dsh_web, "_ensure_model_catalog", ensure_catalog)
+    monkeypatch.setattr(dsh_web, "_target_rpc", rpc)
+    monkeypatch.setattr(dsh_web, "_select_initial_context_model", select_model)
+    monkeypatch.setattr(dsh_web, "_apply_agent_mode_capabilities", apply_capabilities)
+    monkeypatch.setattr(
+        dsh_web,
+        "_workspace_binding_payload",
+        lambda _user, _context: {"chatId": draft_id, "sessionId": draft_id},
+    )
+
+    result = await dsh_web.prepare_dsh_chat(
+        SimpleNamespace(), draft_id, SimpleNamespace(id="user-a")
+    )
+
+    assert result == {"chatId": draft_id, "sessionId": draft_id}
+    assert calls[0][0] == "session.create"
+    assert calls[0][1] == {
+        "sessionId": draft_id,
+        "cwd": context.workspace_root,
+        "agentPreset": "minimal",
+    }
+
+
+@pytest.mark.asyncio
 async def test_draft_materialization_assigns_the_project_folder(monkeypatch):
     draft_id = "draft-" + "a" * 32
     context = dsh_web.DshChatContext(
@@ -248,7 +310,11 @@ async def test_draft_materialization_assigns_the_project_folder(monkeypatch):
 def test_ephemeral_draft_starts_in_the_selected_project(monkeypatch):
     draft_id = "draft-" + "b" * 32
     request = SimpleNamespace(
-        query_params={"model": "model-a", "projectId": "7"},
+        query_params={
+            "model": "model-a",
+            "projectId": "7",
+            "folderId": "folder-child",
+        },
     )
     user = SimpleNamespace(id="user-a")
     dsh_web._draft_contexts.clear()
@@ -268,6 +334,11 @@ def test_ephemeral_draft_starts_in_the_selected_project(monkeypatch):
         lambda project_id, user_id: (
             SimpleNamespace(id=project_id, user_id=user_id, name="Research")
         ),
+    )
+    monkeypatch.setattr(
+        dsh_web,
+        "_select_workspace_folder",
+        lambda *_args: ("folder-child", [], 7),
     )
 
     context = dsh_web._ephemeral_draft_context(user, draft_id, request)
@@ -289,9 +360,11 @@ def test_ephemeral_draft_starts_in_the_selected_project(monkeypatch):
 
     assert context is not None
     assert context.session["project_id"] == 7
+    assert context.session["context_state"]["workspace_folder_id"] == "folder-child"
     assert context.workspace_root == "/home/user/workspace/.projects/7"
     assert recovered is not None
     assert recovered.session["project_id"] == 7
+    assert recovered.session["context_state"]["workspace_folder_id"] == "folder-child"
     dsh_web._draft_contexts.clear()
 
 

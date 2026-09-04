@@ -271,10 +271,10 @@
    (figma Input_Bottom chrome). */
 .row {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px;
   /* 2px moved from the bottom pad to the top: the whole control row sits 2px
      lower in the card (it read too high against the textarea) while the card
      height and the controls' own centering stay untouched. */
@@ -299,11 +299,12 @@
    Read-only; the chip gap widened to 12 so the pill chips read as separate
    controls. */
 .tools {
-  gap: 16px;
+  flex: 1 1 auto;
+  gap: 8px;
 }
 
 .modes {
-  gap: 12px;
+  gap: 6px;
 }
 
 .trailing {
@@ -314,7 +315,16 @@
      model trigger (external:107). The auto margin re-anchors it right on the
      wrapped line; on a single line space-between already pins it right. */
   margin-left: auto;
-  gap: 12px;
+  gap: 8px;
+}
+
+@container (max-width: 520px) {
+  .row,
+  .tools,
+  .modes,
+  .trailing {
+    gap: 4px;
+  }
 }
 
 /* Attach circle (figma + control): 28px, selector fill, primary glyph. */

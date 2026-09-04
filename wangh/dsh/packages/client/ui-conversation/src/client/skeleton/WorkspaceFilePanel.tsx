@@ -1,10 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
-import type {
-  ChangeEvent,
-  DragEvent as ReactDragEvent,
-  FormEvent,
-  KeyboardEvent as ReactKeyboardEvent,
-} from 'react'
+import type { ChangeEvent, DragEvent as ReactDragEvent, FormEvent, KeyboardEvent as ReactKeyboardEvent } from 'react'
 import {
   IconChevronLeftOutline14,
   IconChevronRightOutline14,
@@ -20,15 +15,12 @@ import {
   IconListPenOutline16,
   IconPaperclipOutline16,
   IconPlusOutline16,
+  IconRefreshOutline16,
   MarkdownText,
   ReadBlock,
   Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
-import type {
-  DirectoryListing,
-  IWorkspaces,
-  WorkspaceFileView,
-} from '@deepseek-ai/dsh-client-runtime/client'
+import type { DirectoryListing, IWorkspaces, WorkspaceFileView } from '@deepseek-ai/dsh-client-runtime/client'
 import type { ReadBlockLabels } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import { docxPreviewResult, requestDocxPreview } from './docx-preview-bridge.ts'
@@ -44,8 +36,7 @@ interface WorkspaceFilePanelProps {
   initialDirectory?: string
   /** Semantic label for the fenced root (never expose its internal path). */
   rootLabel?: string
-  workspaces: Pick<IWorkspaces, 'readFile' | 'listDirectory'> &
-    Partial<Pick<IWorkspaces, 'createDirectory'>>
+  workspaces: Pick<IWorkspaces, 'readFile' | 'listDirectory'> & Partial<Pick<IWorkspaces, 'createDirectory'>>
   /** Upload one browser file into the active directory. */
   uploadFile?: (directory: string, file: File) => Promise<string>
   onOpenFile: (path: string) => void
@@ -149,11 +140,7 @@ function normalizedMediaType(view: WorkspaceFileView): string {
     primaryValue !== '' && primaryValue !== 'application/octet-stream' && primaryValue !== 'binary/octet-stream'
       ? primaryValue
       : legacyValueNormalized || primaryValue
-  if (
-    value !== '' &&
-    value !== 'application/octet-stream' &&
-    value !== 'binary/octet-stream'
-  ) return value
+  if (value !== '' && value !== 'application/octet-stream' && value !== 'binary/octet-stream') return value
   return MEDIA_TYPE_BY_EXTENSION[extension(view.path)] ?? (value || 'application/octet-stream')
 }
 
@@ -201,7 +188,11 @@ function initialBrowserDirectory(
 const TEXT_PREVIEW_MAX_LINES = 2_000
 const TEXT_PREVIEW_MAX_CHARS = 512_000
 
-function linesOf(content: string, lineLimit: number, characterLimit: number): {
+function linesOf(
+  content: string,
+  lineLimit: number,
+  characterLimit: number,
+): {
   lines: { number: number; text: string }[]
   total: number
   truncated: boolean
@@ -286,8 +277,7 @@ function fileKindLabel(path: string, mediaType: string, t: TranslateNS<'conversa
   if (mediaType === PPTX_MEDIA_TYPE || extension(path) === 'pptx') return t('file.presentation')
   if (mediaType === DOCX_MEDIA_TYPE || extension(path) === 'docx') return t('file.word')
   if (extension(path) === 'html' || extension(path) === 'htm') return t('file.html')
-  if (mediaType.startsWith('image/') || IMAGE_EXTENSIONS.has(extension(path)))
-    return t('file.image')
+  if (mediaType.startsWith('image/') || IMAGE_EXTENSIONS.has(extension(path))) return t('file.image')
   if (MARKDOWN_EXTENSIONS.has(extension(path))) return t('file.markdown')
   if (languageFor(path) !== undefined || mediaType.startsWith('text/')) return t('file.code')
   return t('file.binary')
@@ -300,20 +290,12 @@ function readBlockLabels(t: TranslateNS<'conversation'>): ReadBlockLabels {
     copied: t('copied'),
     collapseAria: t('read.collapseAria'),
     collapse: t('read.collapse'),
-    expandAria: hidden => t('read.expandAria', { n: hidden }),
-    expand: hidden => t('read.expandRest', { n: hidden }),
+    expandAria: (hidden) => t('read.expandAria', { n: hidden }),
+    expand: (hidden) => t('read.expandRest', { n: hidden }),
   }
 }
 
-function PdfPreview({
-  view,
-  title,
-  t,
-}: {
-  view: WorkspaceFileView
-  title: string
-  t: TranslateNS<'conversation'>
-}) {
+function PdfPreview({ view, title, t }: { view: WorkspaceFileView; title: string; t: TranslateNS<'conversation'> }) {
   const root = useRef<HTMLDivElement>(null)
   const url = useBinaryUrl(view)
   const source = `${url}#toolbar=1&navpanes=0&view=FitH`
@@ -398,18 +380,15 @@ function PptxPreview({
         content: view.content,
       })
       const onMessage = (event: MessageEvent) => {
-        const result = pptxPreviewResult(
-          event,
-          request.address,
-          request.parent,
-          request.origin,
-        )
+        const result = pptxPreviewResult(event, request.address, request.parent, request.origin)
         if (result === null || disposed) return
         if (timeout !== undefined) clearTimeout(timeout)
         window.removeEventListener('message', onMessage)
-        setState(result.ok
-          ? { phase: 'ready', slides: result.slides, width: result.width, height: result.height }
-          : { phase: 'error' })
+        setState(
+          result.ok
+            ? { phase: 'ready', slides: result.slides, width: result.width, height: result.height }
+            : { phase: 'error' },
+        )
       }
       window.addEventListener('message', onMessage)
       timeout = setTimeout(() => {
@@ -463,14 +442,13 @@ function PptxPreview({
       </div>
       {state.phase === 'loading' && <div className={css.status}>{t('file.presentationLoading')}</div>}
       {state.phase === 'error' && (
-        <div className={css.presentationError} role="alert">{t('file.presentationError')}</div>
+        <div className={css.presentationError} role="alert">
+          {t('file.presentationError')}
+        </div>
       )}
       {state.phase === 'ready' && (
         <div className={css.presentationBody}>
-          <div
-            className={css.slideStage}
-            style={{ aspectRatio: `${String(state.width)} / ${String(state.height)}` }}
-          >
+          <div className={css.slideStage} style={{ aspectRatio: `${String(state.width)} / ${String(state.height)}` }}>
             <img
               className={css.slide}
               src={state.slides[slide]}
@@ -484,7 +462,9 @@ function PptxPreview({
               className={css.iconButton}
               aria-label={t('file.previousSlide')}
               disabled={slide === 0}
-              onClick={() => { setSlide(current => Math.max(0, current - 1)) }}
+              onClick={() => {
+                setSlide((current) => Math.max(0, current - 1))
+              }}
             >
               <IconChevronLeftOutline14 />
             </button>
@@ -494,7 +474,9 @@ function PptxPreview({
               className={css.iconButton}
               aria-label={t('file.nextSlide')}
               disabled={slide === state.slides.length - 1}
-              onClick={() => { setSlide(current => Math.min(state.slides.length - 1, current + 1)) }}
+              onClick={() => {
+                setSlide((current) => Math.min(state.slides.length - 1, current + 1))
+              }}
             >
               <IconChevronRightOutline14 />
             </button>
@@ -505,10 +487,7 @@ function PptxPreview({
   )
 }
 
-type DocxPreviewState =
-  | { phase: 'loading' }
-  | { phase: 'error' }
-  | { phase: 'ready'; html: string }
+type DocxPreviewState = { phase: 'loading' } | { phase: 'error' } | { phase: 'ready'; html: string }
 
 function DocxPreview({
   sessionId,
@@ -577,7 +556,9 @@ function DocxPreview({
               type="button"
               className={css.iconButton}
               aria-label={t('file.fullscreen')}
-              onClick={() => { void root.current?.requestFullscreen() }}
+              onClick={() => {
+                void root.current?.requestFullscreen()
+              }}
             >
               <IconFullscreenOutline16 />
             </button>
@@ -624,7 +605,9 @@ function HtmlPreview({
           aria-selected={!source}
           className={css.htmlTab}
           data-active={!source || undefined}
-          onClick={() => { setSource(false) }}
+          onClick={() => {
+            setSource(false)
+          }}
         >
           {t('file.preview')}
         </button>
@@ -634,7 +617,9 @@ function HtmlPreview({
           aria-selected={source}
           className={css.htmlTab}
           data-active={source || undefined}
-          onClick={() => { setSource(true) }}
+          onClick={() => {
+            setSource(true)
+          }}
         >
           {t('file.source')}
         </button>
@@ -655,7 +640,7 @@ function HtmlPreview({
         <iframe
           className={css.htmlFrame}
           title={title}
-          sandbox=""
+          sandbox="allow-scripts"
           referrerPolicy="no-referrer"
           srcDoc={view.content}
         />
@@ -676,13 +661,7 @@ function handleEntryKeyDown(
   index: number,
   list: HTMLUListElement | null,
 ): void {
-  if (
-    event.key !== 'ArrowDown' &&
-    event.key !== 'ArrowUp' &&
-    event.key !== 'Home' &&
-    event.key !== 'End'
-  )
-    return
+  if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End') return
   const buttons = list?.querySelectorAll<HTMLButtonElement>('button[data-workspace-entry]')
   if (buttons === undefined || buttons.length === 0) return
   event.preventDefault()
@@ -706,8 +685,7 @@ export function WorkspaceFilePanel({
   t,
 }: WorkspaceFilePanelProps) {
   const [view, setView] = useState<WorkspaceFileView | null>(null)
-  const [directory, setDirectory] = useState(() =>
-    initialBrowserDirectory(cwd, path, initialDirectory))
+  const [directory, setDirectory] = useState(() => initialBrowserDirectory(cwd, path, initialDirectory))
   const [listing, setListing] = useState<DirectoryListing | null>(null)
   const [loading, setLoading] = useState(true)
   const [directoryLoading, setDirectoryLoading] = useState(false)
@@ -730,22 +708,15 @@ export function WorkspaceFilePanel({
   const browserKeyRef = useRef(browserKey)
   const browserChanged = browserKeyRef.current !== browserKey
   if (browserChanged) browserKeyRef.current = browserKey
-  const browserDirectory = browserChanged
-    ? initialBrowserDirectory(cwd, path, initialDirectory)
-    : directory
-  const activeListing = listing !== null && (browserDirectory === '' || listing.path === browserDirectory)
-    ? listing
-    : null
+  const browserDirectory = browserChanged ? initialBrowserDirectory(cwd, path, initialDirectory) : directory
+  const activeListing =
+    listing !== null && (browserDirectory === '' || listing.path === browserDirectory) ? listing : null
   const activeDirectory = activeListing?.path ?? browserDirectory
-  const workspaceRoot = browserChanged ? cwd : activeListing?.home ?? listing?.home ?? cwd
+  const workspaceRoot = browserChanged ? cwd : (activeListing?.home ?? listing?.home ?? cwd)
   let requestedDirectory = browserDirectory
   if (browserDirectory !== '' && cwd !== undefined && !inside(cwd, browserDirectory)) {
     requestedDirectory = ''
-  } else if (
-    browserDirectory !== '' &&
-    listing !== null &&
-    !inside(listing.home, browserDirectory)
-  ) {
+  } else if (browserDirectory !== '' && listing !== null && !inside(listing.home, browserDirectory)) {
     requestedDirectory = listing.home
   }
 
@@ -840,19 +811,10 @@ export function WorkspaceFilePanel({
     if (folderEditorOpen) folderInputRef.current?.focus()
   }, [folderEditorOpen])
 
-  const directoryIsActive =
-    activeListing !== null && inside(activeListing.home, activeDirectory)
+  const directoryIsActive = activeListing !== null && inside(activeListing.home, activeDirectory)
   const canCreateFolder =
-    typeof workspaces.createDirectory === 'function' &&
-    directoryIsActive &&
-    !directoryLoading &&
-    !uploading
-  const canUpload =
-    uploadFile !== undefined &&
-    directoryIsActive &&
-    !directoryLoading &&
-    !folderCreating &&
-    !uploading
+    typeof workspaces.createDirectory === 'function' && directoryIsActive && !directoryLoading && !uploading
+  const canUpload = uploadFile !== undefined && directoryIsActive && !directoryLoading && !folderCreating && !uploading
 
   const cancelFolder = () => {
     if (folderCreating) return
@@ -875,7 +837,7 @@ export function WorkspaceFilePanel({
       await workspaces.createDirectory(activeDirectory, name, sessionId)
       setFolderEditorOpen(false)
       setFolderName('')
-      setDirectoryRevision(value => value + 1)
+      setDirectoryRevision((value) => value + 1)
     } catch (reason: unknown) {
       setFolderError(reason instanceof Error ? reason.message : String(reason))
     } finally {
@@ -897,7 +859,7 @@ export function WorkspaceFilePanel({
       setUploadError(reason instanceof Error ? reason.message : String(reason))
     } finally {
       setUploading(false)
-      if (uploaded) setDirectoryRevision(value => value + 1)
+      if (uploaded) setDirectoryRevision((value) => value + 1)
     }
   }
 
@@ -933,39 +895,32 @@ export function WorkspaceFilePanel({
     void uploadFiles(Array.from(event.dataTransfer.files))
   }
 
-  const lang = useMemo(() => path === undefined ? undefined : languageFor(path), [path])
+  const lang = useMemo(() => (path === undefined ? undefined : languageFor(path)), [path])
   const mediaType = view === null ? '' : normalizedMediaType(view)
   const isPdf =
     path !== undefined && view?.encoding === 'base64' && (mediaType === 'application/pdf' || extension(path) === 'pdf')
   const isImage =
-    path !== undefined && view?.encoding === 'base64' &&
+    path !== undefined &&
+    view?.encoding === 'base64' &&
     (mediaType.startsWith('image/') || IMAGE_EXTENSIONS.has(extension(path)))
   const isPptx =
-    path !== undefined && view?.encoding === 'base64' &&
-    (mediaType === PPTX_MEDIA_TYPE || extension(path) === 'pptx')
+    path !== undefined && view?.encoding === 'base64' && (mediaType === PPTX_MEDIA_TYPE || extension(path) === 'pptx')
   const isDocx =
-    path !== undefined && view?.encoding === 'base64' &&
-    (mediaType === DOCX_MEDIA_TYPE || extension(path) === 'docx')
-  const isMarkdown =
-    path !== undefined && view?.encoding === 'utf8' && MARKDOWN_EXTENSIONS.has(extension(path))
-  const isHtml =
-    path !== undefined && view?.encoding === 'utf8' && ['html', 'htm'].includes(extension(path))
+    path !== undefined && view?.encoding === 'base64' && (mediaType === DOCX_MEDIA_TYPE || extension(path) === 'docx')
+  const isMarkdown = path !== undefined && view?.encoding === 'utf8' && MARKDOWN_EXTENSIONS.has(extension(path))
+  const isHtml = path !== undefined && view?.encoding === 'utf8' && ['html', 'htm'].includes(extension(path))
   const textWindow = useMemo(
-    () => view?.encoding === 'utf8'
-      ? linesOf(view.content, TEXT_PREVIEW_MAX_LINES, TEXT_PREVIEW_MAX_CHARS)
-      : { lines: [], total: 0, truncated: false },
+    () =>
+      view?.encoding === 'utf8'
+        ? linesOf(view.content, TEXT_PREVIEW_MAX_LINES, TEXT_PREVIEW_MAX_CHARS)
+        : { lines: [], total: 0, truncated: false },
     [view],
   )
   const markdownText = useMemo(() => {
     if (view?.encoding !== 'utf8') return ''
-    return textWindow.truncated
-      ? textWindow.lines.map(line => line.text).join('\n')
-      : view.content
+    return textWindow.truncated ? textWindow.lines.map((line) => line.text).join('\n') : view.content
   }, [textWindow, view])
-  const markdownCodeLabels = useMemo(
-    () => ({ copyLabel: t('copy'), copiedLabel: t('copied') }),
-    [t],
-  )
+  const markdownCodeLabels = useMemo(() => ({ copyLabel: t('copy'), copiedLabel: t('copied') }), [t])
   const title = view === null ? (path === undefined ? activeDirectory : path) : view.path
   const displayTitle = relativePath(workspaceRoot, title)
   const rootMode = path === undefined
@@ -978,10 +933,7 @@ export function WorkspaceFilePanel({
   if (isPdf) previewKind = 'pdf'
 
   const browser = (
-    <aside
-      className={css.browser}
-      aria-label={t('file.explorer')}
-    >
+    <aside className={css.browser} aria-label={t('file.explorer')}>
       {uploadFile !== undefined && (
         <input
           id={uploadInputId}
@@ -1000,13 +952,28 @@ export function WorkspaceFilePanel({
           className={css.back}
           aria-label={t('file.parent')}
           disabled={workspaceRoot === undefined || !directoryIsActive || activeDirectory === workspaceRoot}
-          onClick={() => { openDirectory(parentPath(activeDirectory)) }}
+          onClick={() => {
+            openDirectory(parentPath(activeDirectory))
+          }}
         >
           <IconChevronLeftOutline14 />
         </button>
         <div className={css.path} title={relativePath(workspaceRoot, activeDirectory)}>
           {relativePath(workspaceRoot, activeDirectory)}
         </div>
+        <Tooltip label={t('file.refresh')} side="bottom" delayMs={400}>
+          <button
+            type="button"
+            className={css.iconButton}
+            aria-label={t('file.refresh')}
+            disabled={directoryLoading}
+            onClick={() => {
+              setDirectoryRevision((value) => value + 1)
+            }}
+          >
+            <IconRefreshOutline16 />
+          </button>
+        </Tooltip>
         {uploadFile !== undefined && (
           <Tooltip
             label={uploading ? t('file.uploading') : t('file.upload')}
@@ -1053,7 +1020,12 @@ export function WorkspaceFilePanel({
       </div>
 
       {folderEditorOpen && (
-        <form className={css.newFolder} onSubmit={(event) => { void createFolder(event) }}>
+        <form
+          className={css.newFolder}
+          onSubmit={(event) => {
+            void createFolder(event)
+          }}
+        >
           <label className={css.newFolderLabel} htmlFor="dsh-new-folder">
             {t('file.newFolder')}
           </label>
@@ -1062,7 +1034,9 @@ export function WorkspaceFilePanel({
             id="dsh-new-folder"
             className={css.newFolderInput}
             value={folderName}
-            onChange={(event) => { setFolderName(event.target.value) }}
+            onChange={(event) => {
+              setFolderName(event.target.value)
+            }}
             placeholder={t('file.newFolderName')}
             autoComplete="off"
             disabled={folderCreating}
@@ -1084,19 +1058,25 @@ export function WorkspaceFilePanel({
           >
             <IconCloseOutline16 />
           </button>
-          {folderError !== null && <div className={css.newFolderError} role="alert">{folderError}</div>}
+          {folderError !== null && (
+            <div className={css.newFolderError} role="alert">
+              {folderError}
+            </div>
+          )}
         </form>
       )}
 
       {uploadError !== null && (
-        <div className={css.uploadError} role="alert">{uploadError}</div>
+        <div className={css.uploadError} role="alert">
+          {uploadError}
+        </div>
       )}
 
       {listing !== null && listing.crumbs.length > 0 && (
         <nav className={css.crumbs} aria-label={t('file.breadcrumbs')}>
           {listing.crumbs
-            .filter(crumb => inside(workspaceRoot, crumb.path))
-            .map(crumb => (
+            .filter((crumb) => inside(workspaceRoot, crumb.path))
+            .map((crumb) => (
               <button
                 type="button"
                 className={css.crumb}
@@ -1174,7 +1154,12 @@ export function WorkspaceFilePanel({
         {directoryError !== null && !directoryLoading && (
           <div className={css.directoryError} role="alert">
             <span>{directoryError}</span>
-            <button type="button" onClick={() => { setDirectoryRevision(value => value + 1) }}>
+            <button
+              type="button"
+              onClick={() => {
+                setDirectoryRevision((value) => value + 1)
+              }}
+            >
               {t('file.retryFolder')}
             </button>
           </div>
@@ -1200,11 +1185,7 @@ export function WorkspaceFilePanel({
           </span>
         </div>
       )}
-      <div
-        className={css.preview}
-        data-workspace-root={rootMode || undefined}
-        data-preview-kind={previewKind}
-      >
+      <div className={css.preview} data-workspace-root={rootMode || undefined} data-preview-kind={previewKind}>
         {loading && <div className={css.status}>{t('file.loading')}</div>}
         {!loading && error !== null && <div className={css.error}>{error}</div>}
         {!loading && error === null && rootMode && (
@@ -1232,40 +1213,22 @@ export function WorkspaceFilePanel({
           />
         )}
         {!loading && error === null && view?.encoding === 'utf8' && textWindow.truncated && (
-          <div className={css.truncated} role="status">{t('file.previewTruncated')}</div>
+          <div className={css.truncated} role="status">
+            {t('file.previewTruncated')}
+          </div>
         )}
-        {!loading && error === null && view !== null && isPdf && (
-          <PdfPreview view={view} title={displayTitle} t={t} />
-        )}
+        {!loading && error === null && view !== null && isPdf && <PdfPreview view={view} title={displayTitle} t={t} />}
         {!loading && error === null && view !== null && isImage && (
           <img className={css.image} src={dataUrl(view)} alt={displayTitle} />
         )}
         {!loading && error === null && view !== null && isPptx && (
-          <PptxPreview
-            sessionId={sessionId}
-            workspaceRoot={workspaceRoot}
-            view={view}
-            title={displayTitle}
-            t={t}
-          />
+          <PptxPreview sessionId={sessionId} workspaceRoot={workspaceRoot} view={view} title={displayTitle} t={t} />
         )}
         {!loading && error === null && view !== null && isDocx && (
-          <DocxPreview
-            sessionId={sessionId}
-            workspaceRoot={workspaceRoot}
-            view={view}
-            title={displayTitle}
-            t={t}
-          />
+          <DocxPreview sessionId={sessionId} workspaceRoot={workspaceRoot} view={view} title={displayTitle} t={t} />
         )}
         {!loading && error === null && view !== null && isHtml && (
-          <HtmlPreview
-            key={view.path}
-            view={view}
-            title={displayTitle}
-            textWindow={textWindow}
-            t={t}
-          />
+          <HtmlPreview key={view.path} view={view} title={displayTitle} textWindow={textWindow} t={t} />
         )}
         {!loading &&
           error === null &&
@@ -1275,19 +1238,19 @@ export function WorkspaceFilePanel({
           !isImage &&
           !isPptx &&
           !isDocx && (
-          <div className={css.binary}>
-            <div className={css.binaryTitle}>{fileKindLabel(displayTitle, mediaType, t)}</div>
-            <div className={css.binaryMime}>{mediaType}</div>
-            <div className={css.binaryMeta}>{formatBytes(view.size)}</div>
-            <a
-              className={css.download}
-              href={dataUrl(view)}
-              download={displayTitle.split(/[\\/]/).at(-1) ?? 'download'}
-            >
-              {t('file.download')}
-            </a>
-          </div>
-        )}
+            <div className={css.binary}>
+              <div className={css.binaryTitle}>{fileKindLabel(displayTitle, mediaType, t)}</div>
+              <div className={css.binaryMime}>{mediaType}</div>
+              <div className={css.binaryMeta}>{formatBytes(view.size)}</div>
+              <a
+                className={css.download}
+                href={dataUrl(view)}
+                download={displayTitle.split(/[\\/]/).at(-1) ?? 'download'}
+              >
+                {t('file.download')}
+              </a>
+            </div>
+          )}
       </div>
     </section>
   )
@@ -1314,7 +1277,17 @@ export function WorkspaceFilePanel({
         </div>
       )}
       <div className={css.layout}>
-        {layout === 'workspace' ? <>{preview}{browser}</> : <>{browser}{preview}</>}
+        {layout === 'workspace' ? (
+          <>
+            {preview}
+            {browser}
+          </>
+        ) : (
+          <>
+            {browser}
+            {preview}
+          </>
+        )}
       </div>
     </div>
   )

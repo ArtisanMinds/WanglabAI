@@ -66,7 +66,7 @@
 	import { stopTask, stopTasksByChatId, getTaskIdsByChatId, handleError } from '$lib/apis';
 	import Navbar from '$lib/components/chat/Navbar.svelte';
 	import DshSurface from './DshSurface.svelte';
-	import { parseDshWorkspaceBinding } from '$lib/utils/dshSurface';
+	import { parseDshWorkspaceBinding, type DshWorkspaceBinding } from '$lib/utils/dshSurface';
 	import { readChatErrorMessage } from '$lib/utils/chatError';
 	import EventConfirmDialog from '../common/ConfirmDialog.svelte';
 	import Spinner from '../common/Spinner.svelte';
@@ -171,6 +171,7 @@
 	let visibleMessages: { id: string; [key: string]: any }[] = [];
 
 	let navbarElement;
+	let dshSurfaceElement: { openPanel: (panel: 'workspace' | 'terminal') => void } | null = null;
 
 	let showEventConfirmation = false;
 	let eventConfirmationTitle = '';
@@ -208,6 +209,20 @@
 	// A browser-only DSH draft keeps the native surface usable without creating
 	// an OpenWebUI chat row until the first prompt is accepted.
 	let dshDraftId = '';
+	type DshDraftTarget = {
+		modelId: string;
+		projectId: number | null;
+		folderId: string | null;
+	};
+	type PreparedDshDraft = DshDraftTarget & { binding: DshWorkspaceBinding };
+	let preparedDshDraft: PreparedDshDraft | null = null;
+	let dshDraftPreparation:
+		| (DshDraftTarget & {
+				controller: AbortController;
+				promise: Promise<void>;
+		  })
+		| null = null;
+	let suppliedDshWorkspace: DshWorkspaceBinding | null = null;
 	let residentDshChatId = '';
 	let workspaceBindController: AbortController | null = null;
 	let workspaceBindKey = '';
@@ -399,9 +414,80 @@
 		refreshDshSidebar($chatId || undefined, binding.folderId ?? null);
 	};
 
+	const createDshDraftId = () => `draft-${crypto.randomUUID().replaceAll('-', '')}`;
+
+	const prepareNextDshDraft = (requestedModelId = selectedModels[0] ?? '') => {
+		const modelId = requestedModelId.trim();
+		const projectId = wanghProjectIdFromFolder($selectedFolder);
+		const folderId = wanghFolderIdFromFolder($selectedFolder);
+		const matchesTarget = (target: DshDraftTarget | null) =>
+			target?.modelId === modelId && target.projectId === projectId && target.folderId === folderId;
+		if (!dshActive || !modelId || chatDestroyed || matchesTarget(preparedDshDraft)) {
+			return Promise.resolve();
+		}
+		if (matchesTarget(dshDraftPreparation)) return dshDraftPreparation!.promise;
+
+		dshDraftPreparation?.controller.abort();
+		const controller = new AbortController();
+		const draftId = createDshDraftId();
+		const query = new URLSearchParams({ model: modelId });
+		if (projectId !== null) query.set('projectId', String(projectId));
+		if (folderId !== null) query.set('folderId', folderId);
+		const promise = fetch(
+			`${WEBUI_API_BASE_URL}/wanglab/dsh/chats/${encodeURIComponent(draftId)}/_wangh/prepare?${query}`,
+			{
+				method: 'POST',
+				credentials: 'same-origin',
+				headers: { Accept: 'application/json' },
+				signal: controller.signal
+			}
+		)
+			.then(async (response) => {
+				if (!response.ok) throw new Error(`HTTP ${response.status}`);
+				const binding = parseDshWorkspaceBinding(await response.json());
+				if (
+					binding === null ||
+					binding.chatId !== draftId ||
+					binding.projectId !== projectId ||
+					(binding.folderId ?? null) !== folderId
+				) {
+					throw new Error('Invalid prepared DSH workspace');
+				}
+				if (!controller.signal.aborted) {
+					preparedDshDraft = { modelId, projectId, folderId, binding };
+				}
+			})
+			.catch((error) => {
+				if (!controller.signal.aborted) console.error('Failed to prepare next DSH draft:', error);
+			})
+			.finally(() => {
+				if (dshDraftPreparation?.controller === controller) dshDraftPreparation = null;
+			});
+		dshDraftPreparation = { modelId, projectId, folderId, controller, promise };
+		return promise;
+	};
+
+	const takePreparedDshDraft = (modelId: string) => {
+		dshDraftPreparation?.controller.abort();
+		dshDraftPreparation = null;
+		const projectId = wanghProjectIdFromFolder($selectedFolder);
+		const folderId = wanghFolderIdFromFolder($selectedFolder);
+		const prepared =
+			preparedDshDraft?.modelId === modelId &&
+			preparedDshDraft.binding.projectId === projectId &&
+			(preparedDshDraft.binding.folderId ?? null) === folderId
+				? preparedDshDraft
+				: null;
+		preparedDshDraft = null;
+		suppliedDshWorkspace = prepared?.binding ?? null;
+		return prepared?.binding.chatId ?? createDshDraftId();
+	};
+
 	const handleDshModelSelected = (modelId: string) => {
 		if (selectedModels.length === 1 && selectedModels[0] === modelId) return;
 		selectedModels = [modelId];
+		if (preparedDshDraft?.modelId !== modelId) preparedDshDraft = null;
+		void prepareNextDshDraft(modelId);
 	};
 	const bindFolderToDshWorkspace = async (folder: any = $selectedFolder) => {
 		const projectId = wanghProjectIdFromFolder(folder);
@@ -1061,14 +1147,11 @@
 
 		const initialSurface = resolveBlankChatSurface(selectedModels, $models);
 		if (initialSurface === 'dsh') {
-			const random =
-				typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-					? crypto.randomUUID().replaceAll('-', '')
-					: `${Date.now()}${Math.random().toString(16).slice(2)}`;
-			dshDraftId = `draft-${random.slice(0, 32)}`;
+			dshDraftId = takePreparedDshDraft(selectedModels[0] ?? '');
 			dshBound = false;
 		} else {
 			dshDraftId = '';
+			suppliedDshWorkspace = null;
 			dshBound = false;
 		}
 		if (!isCurrentChatOperation(operationGeneration)) return;
@@ -1228,6 +1311,8 @@
 
 	onDestroy(() => {
 		chatDestroyed = true;
+		dshDraftPreparation?.controller.abort();
+		dshDraftPreparation = null;
 		workspaceBindController?.abort();
 		workspaceBindController = null;
 		chatLoadGeneration += 1;
@@ -1517,11 +1602,8 @@
 		resolveBlankChatSurface(selectedModels, $models) === 'dsh' &&
 		!dshDraftId
 	) {
-		const random =
-			typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-				? crypto.randomUUID().replaceAll('-', '')
-				: `${Date.now()}${Math.random().toString(16).slice(2)}`;
-		dshDraftId = `draft-${random.slice(0, 32)}`;
+		dshDraftId = createDshDraftId();
+		suppliedDshWorkspace = null;
 	}
 
 	const validatePromptSubmission = (userPrompt: string, submittedFiles: any[]) => {
@@ -2408,6 +2490,8 @@
 						{history}
 						bind:selectedModels
 						showModelSelector={!dshActive && conversationSurface === 'drawing'}
+						showDshUtilities={dshActive && centralConversation}
+						onOpenDshPanel={(panel) => dshSurfaceElement?.openPanel(panel)}
 						shareEnabled={!dshActive && conversationSurface === 'drawing' && !!history.currentId}
 						{initNewChat}
 						{archiveChatHandler}
@@ -2419,17 +2503,20 @@
 						class="flex flex-col flex-auto z-10 w-full @container overflow-hidden"
 					>
 						{#if dshActive && !folderLanding}
-							<div class="relative flex min-h-0 w-full flex-auto flex-col" class:pt-12={dshActive}>
+							<div class="relative flex min-h-0 w-full flex-auto flex-col">
 								{#if centralConversation}
 									<DshSurface
+										bind:this={dshSurfaceElement}
 										chatId={residentDshChatId}
 										modelId={selectedModels[0] ?? ''}
 										chatTitle={$chatTitle}
 										projectId={wanghProjectIdFromFolder($selectedFolder)}
 										folderId={wanghFolderIdFromFolder($selectedFolder)}
 										locale={$i18n.language}
+										preparedWorkspace={suppliedDshWorkspace}
 										onPromptAccepted={handleDshPromptAccepted}
 										onModelSelected={handleDshModelSelected}
+										onReady={() => void prepareNextDshDraft()}
 										onWorkspaceBound={handleDshWorkspaceBound}
 									/>
 								{:else}

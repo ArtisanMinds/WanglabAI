@@ -256,57 +256,13 @@ def normalize_dsh_protocol(protocol: object) -> str:
 
 
 def protocol_for_model(model: Optional[dict]) -> str:
-    """Resolve the DSH wire protocol advertised by a model row.
-
-    Model rows have historically used OpenWebUI's short ``api_type`` names,
-    while DSH settings use the exact pi-ai protocol identifiers.  Keep that
-    compatibility at the catalog boundary only.  Once a run is created its
-    protocol is one of the native DSH names and the relay can forward the
-    adapter-produced request without rebuilding provider messages, tools,
-    cache controls, or reasoning fields.
-    """
+    """Resolve DSH's wire protocol from the owning connection's API type."""
 
     model = model if isinstance(model, dict) else {}
     info = model.get("info") if isinstance(model.get("info"), dict) else {}
     meta = info.get("meta") if isinstance(info.get("meta"), dict) else {}
     openai = model.get("openai") if isinstance(model.get("openai"), dict) else {}
 
-    explicit_protocol = (
-        model.get("protocol")
-        or model.get("api")
-        or openai.get("protocol")
-        or openai.get("api")
-        or meta.get("protocol")
-        or meta.get("api")
-    )
-    if explicit_protocol:
-        return normalize_dsh_protocol(explicit_protocol)
-
-    # DSH's installed DeepSeek catalog adapter speaks OpenAI-compatible Chat
-    # Completions. A legacy OpenWebUI connection may group DeepSeek and Claude
-    # behind one New API URL and therefore carry ``api_type=anthropic`` at the
-    # connection level. The explicit model family still selects the model
-    # adapter; it must not turn a DeepSeek conversation into Claude Messages.
-    provider_values = (
-        model.get("catalogProvider"),
-        model.get("catalog_provider"),
-        model.get("provider_family"),
-        openai.get("catalogProvider"),
-        openai.get("provider_family"),
-        meta.get("catalogProvider"),
-        meta.get("provider_family"),
-    )
-    normalized_providers = {
-        str(value or "").strip().lower().replace("_", "-")
-        for value in provider_values
-        if str(value or "").strip()
-    }
-    if normalized_providers.intersection({"deepseek", "deepseek-official"}):
-        return "openai-completions"
-
-    # ``api_type`` is copied from the exact enabled OpenWebUI connection at the
-    # catalog boundary. Model/provider names are presentation and catalog
-    # identity only; they must never silently change the configured wire.
     raw = model.get("api_type") or openai.get("api_type") or meta.get("api_type") or ""
     return normalize_dsh_protocol(raw)
 

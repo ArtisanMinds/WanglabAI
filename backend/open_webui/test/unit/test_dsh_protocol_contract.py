@@ -53,16 +53,16 @@ def test_protocol_selection_reads_nested_model_metadata():
     )
 
 
-def test_deepseek_catalog_identity_uses_official_chat_completions_adapter():
+def test_catalog_identity_never_overrides_the_connection_protocol():
     assert (
         protocol_for_model({"provider_family": "deepseek", "api_type": "anthropic"})
-        == "openai-completions"
+        == "anthropic-messages"
     )
     assert (
         protocol_for_model(
             {"catalogProvider": "deepseek-official", "api_type": "responses"}
         )
-        == "openai-completions"
+        == "openai-responses"
     )
 
 
@@ -89,16 +89,16 @@ def test_protocol_selection_keeps_dsh_native_names_and_common_aliases():
     assert protocol_for_model({"api_type": "gemini-content"}) == "google-generative-ai"
 
 
-def test_explicit_dsh_protocol_takes_precedence_over_legacy_api_type():
+def test_model_protocol_metadata_never_overrides_connection_api_type():
     assert (
         protocol_for_model({"protocol": "google-generative-ai", "api_type": "openai"})
-        == "google-generative-ai"
+        == "openai-completions"
     )
     assert (
         protocol_for_model(
             {"api_type": "openai", "info": {"meta": {"protocol": "anthropic-messages"}}}
         )
-        == "anthropic-messages"
+        == "openai-completions"
     )
     assert (
         protocol_for_model(
@@ -108,7 +108,7 @@ def test_explicit_dsh_protocol_takes_precedence_over_legacy_api_type():
                 "api_type": "responses",
             }
         )
-        == "openai-completions"
+        == "openai-responses"
     )
 
 

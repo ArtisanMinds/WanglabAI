@@ -7,11 +7,15 @@ import { zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/zh.ts
 import type {
   ConversationSnapshot,
   DirectoryListing,
-  SessionId, SessionListState, WorkspaceListState,
+  SessionId,
+  SessionListState,
+  WorkspaceListState,
   WorkspaceFileView,
 } from '@deepseek-ai/dsh-client-runtime/client'
 import {
-  createSnapshotStore, EMPTY_CHAT_SNAPSHOT, EMPTY_CONVERSATION_VIEWS,
+  createSnapshotStore,
+  EMPTY_CHAT_SNAPSHOT,
+  EMPTY_CONVERSATION_VIEWS,
 } from '@deepseek-ai/dsh-client-runtime/client'
 import type { SessionProviderComponent } from '@deepseek-ai/dsh-client-ui-slots'
 import { createChatStore } from '../src/client/stores.ts'
@@ -31,17 +35,26 @@ afterEach(() => {
 const t = makeTranslate(zh, commonZh)
 const SESSION = 'preview-session' as SessionId
 const SessionProviderStub: SessionProviderComponent = ({ children }) => children(SESSION)
-const useSessions = bindSnapshotSelector(createSnapshotStore<SessionListState>({
-  ids: [SESSION],
-  byId: {
-    [SESSION]: { id: SESSION, displayTitle: 'Preview', cwd: '/workspace', running: false, blank: false, updatedAt: 1 },
-  },
-  current: SESSION,
-  phase: 'ready',
-  subagentsByParent: {},
-  jobsBySession: {},
-  currentAddress: undefined,
-}))
+const useSessions = bindSnapshotSelector(
+  createSnapshotStore<SessionListState>({
+    ids: [SESSION],
+    byId: {
+      [SESSION]: {
+        id: SESSION,
+        displayTitle: 'Preview',
+        cwd: '/workspace',
+        running: false,
+        blank: false,
+        updatedAt: 1,
+      },
+    },
+    current: SESSION,
+    phase: 'ready',
+    subagentsByParent: {},
+    jobsBySession: {},
+    currentAddress: undefined,
+  }),
+)
 
 function listing(path: string): DirectoryListing {
   return {
@@ -125,7 +138,9 @@ describe('WorkspaceFilePanel', () => {
       />,
     )
 
-    await vi.waitFor(() => { expect(postMessage).toHaveBeenCalledOnce() })
+    await vi.waitFor(() => {
+      expect(postMessage).toHaveBeenCalledOnce()
+    })
     const message = postMessage.mock.calls[0]?.[0] as {
       requestId: string
       sessionId: string
@@ -136,18 +151,20 @@ describe('WorkspaceFilePanel', () => {
       sessionId: String(SESSION),
       path: '/workspace/docs/brief.docx',
     })
-    window.dispatchEvent(new MessageEvent('message', {
-      origin: window.location.origin,
-      source: parent,
-      data: {
-        type: 'wangh:dsh:docx-preview-result',
-        requestId: message.requestId,
-        sessionId: message.sessionId,
-        path: message.path,
-        ok: true,
-        html: '<h1>Quarterly brief</h1><p>Ready</p>',
-      },
-    }))
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        origin: window.location.origin,
+        source: parent,
+        data: {
+          type: 'wangh:dsh:docx-preview-result',
+          requestId: message.requestId,
+          sessionId: message.sessionId,
+          path: message.path,
+          ok: true,
+          html: '<h1>Quarterly brief</h1><p>Ready</p>',
+        },
+      }),
+    )
 
     expect(await screen.findByRole('heading', { name: 'Quarterly brief' })).toBeTruthy()
     expect(document.querySelector('[data-docx-preview]')).not.toBeNull()
@@ -170,18 +187,22 @@ describe('WorkspaceFilePanel', () => {
       ok: true,
       html: '<p>Ready</p>',
     }
-    expect(docxPreviewResult(
-      { origin: request.origin, source: parent, data: response },
-      request.address,
-      parent,
-      request.origin,
-    )).toEqual({ ...request.address, ok: true, html: '<p>Ready</p>' })
-    expect(docxPreviewResult(
-      { origin: request.origin, source: parent, data: { ...response, path: '/workspace/docs/other.docx' } },
-      request.address,
-      parent,
-      request.origin,
-    )).toBeNull()
+    expect(
+      docxPreviewResult(
+        { origin: request.origin, source: parent, data: response },
+        request.address,
+        parent,
+        request.origin,
+      ),
+    ).toEqual({ ...request.address, ok: true, html: '<p>Ready</p>' })
+    expect(
+      docxPreviewResult(
+        { origin: request.origin, source: parent, data: { ...response, path: '/workspace/docs/other.docx' } },
+        request.address,
+        parent,
+        request.origin,
+      ),
+    ).toBeNull()
   })
 
   it('renders correlated PPTX slides returned by the same-origin Host bridge', async () => {
@@ -206,7 +227,9 @@ describe('WorkspaceFilePanel', () => {
       />,
     )
 
-    await vi.waitFor(() => { expect(postMessage).toHaveBeenCalledOnce() })
+    await vi.waitFor(() => {
+      expect(postMessage).toHaveBeenCalledOnce()
+    })
     const message = postMessage.mock.calls[0]?.[0] as {
       requestId: string
       sessionId: string
@@ -220,29 +243,27 @@ describe('WorkspaceFilePanel', () => {
       workspaceRoot: '/workspace',
     })
     expect(message.buffer.byteLength).toBe(3)
-    window.dispatchEvent(new MessageEvent('message', {
-      origin: window.location.origin,
-      source: parent,
-      data: {
-        type: 'wangh:dsh:pptx-preview-result',
-        requestId: message.requestId,
-        sessionId: message.sessionId,
-        path: message.path,
-        ok: true,
-        slides: [
-          'data:image/png;base64,c2xpZGUtMQ==',
-          'data:image/png;base64,c2xpZGUtMg==',
-        ],
-        width: 960,
-        height: 540,
-      },
-    }))
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        origin: window.location.origin,
+        source: parent,
+        data: {
+          type: 'wangh:dsh:pptx-preview-result',
+          requestId: message.requestId,
+          sessionId: message.sessionId,
+          path: message.path,
+          ok: true,
+          slides: ['data:image/png;base64,c2xpZGUtMQ==', 'data:image/png;base64,c2xpZGUtMg=='],
+          width: 960,
+          height: 540,
+        },
+      }),
+    )
 
     const first = await screen.findByAltText('第 1 页')
     expect(first.getAttribute('src')).toBe('data:image/png;base64,c2xpZGUtMQ==')
     fireEvent.click(screen.getByRole('button', { name: '下一页' }))
-    expect((await screen.findByAltText('第 2 页')).getAttribute('src'))
-      .toBe('data:image/png;base64,c2xpZGUtMg==')
+    expect((await screen.findByAltText('第 2 页')).getAttribute('src')).toBe('data:image/png;base64,c2xpZGUtMg==')
     expect(document.querySelector('[data-pptx-preview]')).not.toBeNull()
   })
 
@@ -283,16 +304,17 @@ describe('WorkspaceFilePanel', () => {
 
   it('opens files inside the resident Workspace drawer', async () => {
     const directories = listing('/workspace')
-    directories.entries = [
-      { name: 'main.ts', path: '/workspace/main.ts', hidden: false, kind: 'file', size: 9 },
-    ]
-    const fs = workspaces({
-      path: '/workspace/main.ts',
-      mediaType: 'text/typescript',
-      encoding: 'utf8',
-      content: 'export {}',
-      size: 9,
-    }, directories)
+    directories.entries = [{ name: 'main.ts', path: '/workspace/main.ts', hidden: false, kind: 'file', size: 9 }]
+    const fs = workspaces(
+      {
+        path: '/workspace/main.ts',
+        mediaType: 'text/typescript',
+        encoding: 'utf8',
+        content: 'export {}',
+        size: 9,
+      },
+      directories,
+    )
     const chat = createChatStore().create()
     chat.actions.setDetailsMode('workspace')
     const workspaceList = createSnapshotStore<WorkspaceListState>({
@@ -316,8 +338,10 @@ describe('WorkspaceFilePanel', () => {
         })}
         useSessions={useSessions}
         useWorkspaces={bindSnapshotSelector(workspaceList)}
-        useProjection={(() => undefined)}
-        useInput={(() => { throw new Error('unused') })}
+        useProjection={() => undefined}
+        useInput={() => {
+          throw new Error('unused')
+        }}
         inputActions={{
           setDraft: () => {},
           addImages: () => true,
@@ -329,12 +353,14 @@ describe('WorkspaceFilePanel', () => {
         actions={chat.actions}
         closeDetails={vi.fn()}
         workspaces={fs}
-        useWorkspaceBinding={bindSnapshotSelector(createSnapshotStore({
-          projectId: null,
-          root: '/workspace',
-          locked: false,
-          folders: [],
-        }))}
+        useWorkspaceBinding={bindSnapshotSelector(
+          createSnapshotStore({
+            projectId: null,
+            root: '/workspace',
+            locked: false,
+            folders: [],
+          }),
+        )}
         t={t}
       />,
     )
@@ -343,11 +369,7 @@ describe('WorkspaceFilePanel', () => {
     fireEvent.click(await screen.findByRole('button', { name: /main\.ts/ }))
     await vi.waitFor(() => {
       expect(fs.listDirectory).toHaveBeenCalledWith('/workspace', expect.any(AbortSignal), SESSION)
-      expect(fs.readFile).toHaveBeenCalledWith(
-        SESSION,
-        '/workspace/main.ts',
-        expect.any(AbortSignal),
-      )
+      expect(fs.readFile).toHaveBeenCalledWith(SESSION, '/workspace/main.ts', expect.any(AbortSignal))
       expect(document.querySelector('[data-read]')?.textContent).toContain('export {}')
     })
   })
@@ -360,15 +382,7 @@ describe('WorkspaceFilePanel', () => {
     ]
     const fs = workspaces(new Error('readFile must not be called'), directories)
     const openFile = vi.fn()
-    render(
-      <WorkspaceFilePanel
-        sessionId={SESSION}
-        cwd="/workspace"
-        workspaces={fs}
-        onOpenFile={openFile}
-        t={t}
-      />,
-    )
+    render(<WorkspaceFilePanel sessionId={SESSION} cwd="/workspace" workspaces={fs} onOpenFile={openFile} t={t} />)
 
     const file = await screen.findByRole('button', { name: /readme\.md/ })
     expect(screen.getByRole('list', { name: '工作区文件和文件夹' })).toBeTruthy()
@@ -400,7 +414,7 @@ describe('WorkspaceFilePanel', () => {
 
     await vi.waitFor(() => {
       const content = document.querySelectorAll('[class*="_content_"]')
-      expect([...content].some(node => node.textContent?.includes('const answer = 42'))).toBe(true)
+      expect([...content].some((node) => node.textContent?.includes('const answer = 42'))).toBe(true)
     })
     expect(screen.getByText('/src/main.ts')).toBeTruthy()
     expect(screen.getByText('main.ts')).toBeTruthy()
@@ -457,7 +471,7 @@ describe('WorkspaceFilePanel', () => {
 
     await screen.findByRole('tab', { name: '预览' })
     const frame = document.querySelector<HTMLIFrameElement>('[data-html-preview] iframe')!
-    expect(frame.getAttribute('sandbox')).toBe('')
+    expect(frame.getAttribute('sandbox')).toBe('allow-scripts')
     expect(frame.srcdoc).toBe(source)
     fireEvent.click(screen.getByRole('tab', { name: '源代码' }))
     expect(document.querySelector('[data-read-surface="editor"]')?.textContent).toContain('Workspace report')
@@ -550,10 +564,14 @@ describe('WorkspaceFilePanel', () => {
       />,
     )
 
-    await vi.waitFor(() => { expect(document.querySelector('iframe')).not.toBeNull() })
+    await vi.waitFor(() => {
+      expect(document.querySelector('iframe')).not.toBeNull()
+    })
     const frame = document.querySelector('iframe')!
     expect(frame.title).toBe('/docs/report.pdf')
-    expect(frame.getAttribute('src')).toMatch(/(?:data:application\/pdf;base64,JVBERi0xLjc=|blob:[^#]+)#toolbar=1&navpanes=0&view=FitH/)
+    expect(frame.getAttribute('src')).toMatch(
+      /(?:data:application\/pdf;base64,JVBERi0xLjc=|blob:[^#]+)#toolbar=1&navpanes=0&view=FitH/,
+    )
     expect(document.querySelector('[data-pdf-preview]')).not.toBeNull()
     expect(screen.getByLabelText('下载文件').getAttribute('download')).toBe('report.pdf')
   })
@@ -580,9 +598,13 @@ describe('WorkspaceFilePanel', () => {
       />,
     )
 
-    await vi.waitFor(() => { expect(document.querySelector('iframe')).not.toBeNull() })
+    await vi.waitFor(() => {
+      expect(document.querySelector('iframe')).not.toBeNull()
+    })
     expect(document.querySelector('[data-pdf-preview]')).not.toBeNull()
-    expect(document.querySelector('[data-file-media-type]')?.getAttribute('data-file-media-type')).toBe('application/pdf')
+    expect(document.querySelector('[data-file-media-type]')?.getAttribute('data-file-media-type')).toBe(
+      'application/pdf',
+    )
   })
 
   it('uses a data URL image preview and retains the native file title', async () => {
@@ -679,13 +701,16 @@ describe('WorkspaceFilePanel', () => {
       { name: 'components', path: '/workspace/src/components', hidden: false, kind: 'directory' },
       { name: 'main.ts', path: '/workspace/src/main.ts', hidden: false, kind: 'file', size: 31 },
     ]
-    const fs = workspaces({
-      path: '/workspace/src/readme.md',
-      mediaType: 'text/markdown',
-      encoding: 'utf8',
-      content: '# Read me',
-      size: 9,
-    }, directories)
+    const fs = workspaces(
+      {
+        path: '/workspace/src/readme.md',
+        mediaType: 'text/markdown',
+        encoding: 'utf8',
+        content: '# Read me',
+        size: 9,
+      },
+      directories,
+    )
     const openFile = vi.fn()
     render(
       <WorkspaceFilePanel
@@ -710,13 +735,16 @@ describe('WorkspaceFilePanel', () => {
       { name: 'components', path: '/workspace/src/components', hidden: false, kind: 'directory' },
       { name: 'readme.md', path: '/workspace/src/readme.md', hidden: false, kind: 'file', size: 9 },
     ]
-    const fs = workspaces({
-      path: '/workspace/src/readme.md',
-      mediaType: 'text/markdown',
-      encoding: 'utf8',
-      content: '# Read me',
-      size: 9,
-    }, directories)
+    const fs = workspaces(
+      {
+        path: '/workspace/src/readme.md',
+        mediaType: 'text/markdown',
+        encoding: 'utf8',
+        content: '# Read me',
+        size: 9,
+      },
+      directories,
+    )
     render(
       <WorkspaceFilePanel
         sessionId={SESSION}
@@ -738,9 +766,16 @@ describe('WorkspaceFilePanel', () => {
     cleanup()
     const empty = listing('/workspace/empty')
     empty.entries = []
-    const emptyFs = workspaces({
-      path: '/workspace/empty/empty.txt', mediaType: 'text/plain', encoding: 'utf8', content: '', size: 0,
-    }, empty)
+    const emptyFs = workspaces(
+      {
+        path: '/workspace/empty/empty.txt',
+        mediaType: 'text/plain',
+        encoding: 'utf8',
+        content: '',
+        size: 0,
+      },
+      empty,
+    )
     render(
       <WorkspaceFilePanel
         sessionId={SESSION}
@@ -756,9 +791,16 @@ describe('WorkspaceFilePanel', () => {
     cleanup()
     const bounded = listing('/workspace/large')
     bounded.truncated = true
-    const boundedFs = workspaces({
-      path: '/workspace/large/file.txt', mediaType: 'text/plain', encoding: 'utf8', content: 'x', size: 1,
-    }, bounded)
+    const boundedFs = workspaces(
+      {
+        path: '/workspace/large/file.txt',
+        mediaType: 'text/plain',
+        encoding: 'utf8',
+        content: 'x',
+        size: 1,
+      },
+      bounded,
+    )
     render(
       <WorkspaceFilePanel
         sessionId={SESSION}
@@ -778,9 +820,16 @@ describe('WorkspaceFilePanel', () => {
       { name: 'a.txt', path: '/workspace/a.txt', hidden: false, kind: 'file', size: 1 },
       { name: 'b.txt', path: '/workspace/b.txt', hidden: false, kind: 'file', size: 1 },
     ]
-    const fs = workspaces({
-      path: '/workspace/a.txt', mediaType: 'text/plain', encoding: 'utf8', content: 'a', size: 1,
-    }, directories)
+    const fs = workspaces(
+      {
+        path: '/workspace/a.txt',
+        mediaType: 'text/plain',
+        encoding: 'utf8',
+        content: 'a',
+        size: 1,
+      },
+      directories,
+    )
     render(
       <WorkspaceFilePanel
         sessionId={SESSION}
@@ -808,9 +857,17 @@ describe('WorkspaceFilePanel', () => {
       expect(sessionId).toBe(SESSION)
       return `${path}/${name}`
     })
-    const fs = workspaces({
-      path: '/workspace/readme.md', mediaType: 'text/plain', encoding: 'utf8', content: 'read me', size: 7,
-    }, directories, createDirectory)
+    const fs = workspaces(
+      {
+        path: '/workspace/readme.md',
+        mediaType: 'text/plain',
+        encoding: 'utf8',
+        content: 'read me',
+        size: 7,
+      },
+      directories,
+      createDirectory,
+    )
     render(
       <WorkspaceFilePanel
         sessionId={SESSION}
@@ -834,18 +891,39 @@ describe('WorkspaceFilePanel', () => {
     expect(screen.queryByPlaceholderText('文件夹名称')).toBeNull()
   })
 
+  it('refreshes the active folder without changing the Workspace selection', async () => {
+    const root = listing('/workspace')
+    const fs = workspaces(
+      {
+        path: '/workspace/readme.md',
+        mediaType: 'text/plain',
+        encoding: 'utf8',
+        content: 'read me',
+        size: 7,
+      },
+      root,
+    )
+    render(<WorkspaceFilePanel sessionId={SESSION} cwd="/workspace" workspaces={fs} onOpenFile={noopOpenFile} t={t} />)
+
+    const refresh = await screen.findByRole('button', { name: '刷新文件夹' })
+    fireEvent.click(refresh)
+
+    await vi.waitFor(() => {
+      expect(fs.listDirectory).toHaveBeenCalledTimes(2)
+    })
+    expect(fs.listDirectory).toHaveBeenLastCalledWith(undefined, expect.any(AbortSignal), SESSION)
+  })
+
   it('uploads browser files into the selected folder and refreshes that folder', async () => {
     const root = listing('/workspace')
-    root.entries = [
-      { name: 'reports', path: '/workspace/reports', hidden: false, kind: 'directory' },
-    ]
+    root.entries = [{ name: 'reports', path: '/workspace/reports', hidden: false, kind: 'directory' }]
     const reports = listing('/workspace/reports')
     reports.entries = []
     const fs = {
       readFile: vi.fn(async () => {
         throw new Error('readFile must not be called')
       }),
-      listDirectory: vi.fn(async (path?: string) => path === '/workspace/reports' ? reports : root),
+      listDirectory: vi.fn(async (path?: string) => (path === '/workspace/reports' ? reports : root)),
     }
     const uploadFile = vi.fn(async () => 'reports/report.txt')
     render(
@@ -861,11 +939,7 @@ describe('WorkspaceFilePanel', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: /reports/ }))
     await vi.waitFor(() => {
-      expect(fs.listDirectory).toHaveBeenCalledWith(
-        '/workspace/reports',
-        expect.any(AbortSignal),
-        SESSION,
-      )
+      expect(fs.listDirectory).toHaveBeenCalledWith('/workspace/reports', expect.any(AbortSignal), SESSION)
     })
 
     const file = new File(['quarterly'], 'report.txt', { type: 'text/plain' })
@@ -880,9 +954,7 @@ describe('WorkspaceFilePanel', () => {
 
     await vi.waitFor(() => {
       expect(uploadFile).toHaveBeenCalledWith('/workspace/reports', file)
-      expect(
-        fs.listDirectory.mock.calls.filter(([path]) => path === '/workspace/reports'),
-      ).toHaveLength(2)
+      expect(fs.listDirectory.mock.calls.filter(([path]) => path === '/workspace/reports')).toHaveLength(2)
     })
   })
 
@@ -978,7 +1050,9 @@ describe('WorkspaceFilePanel', () => {
       return result
     })
     const fs = {
-      readFile: vi.fn(async () => { throw new Error('readFile must not be called') }),
+      readFile: vi.fn(async () => {
+        throw new Error('readFile must not be called')
+      }),
       listDirectory,
     }
     const view = render(
@@ -993,9 +1067,7 @@ describe('WorkspaceFilePanel', () => {
     )
 
     await vi.waitFor(() => {
-      expect(listDirectory).toHaveBeenCalledWith(
-        '/workspace-a/docs', expect.any(AbortSignal), SESSION,
-      )
+      expect(listDirectory).toHaveBeenCalledWith('/workspace-a/docs', expect.any(AbortSignal), SESSION)
     })
     listDirectory.mockClear()
     root = '/workspace-b'
@@ -1013,8 +1085,9 @@ describe('WorkspaceFilePanel', () => {
     await vi.waitFor(() => {
       expect(listDirectory).toHaveBeenCalledWith(undefined, expect.any(AbortSignal), SESSION)
     })
-    expect(listDirectory.mock.calls.some(([path]) =>
-      typeof path === 'string' && path.startsWith('/workspace-a'))).toBe(false)
+    expect(listDirectory.mock.calls.some(([path]) => typeof path === 'string' && path.startsWith('/workspace-a'))).toBe(
+      false,
+    )
   })
 
   it('asks the Host for the root when a retained panel moves to another session', async () => {
@@ -1026,7 +1099,9 @@ describe('WorkspaceFilePanel', () => {
       return result
     })
     const fs = {
-      readFile: vi.fn(async () => { throw new Error('readFile must not be called') }),
+      readFile: vi.fn(async () => {
+        throw new Error('readFile must not be called')
+      }),
       listDirectory,
     }
     const view = render(
@@ -1040,26 +1115,16 @@ describe('WorkspaceFilePanel', () => {
       />,
     )
     await vi.waitFor(() => {
-      expect(listDirectory).toHaveBeenCalledWith(
-        '/workspace/docs', expect.any(AbortSignal), SESSION,
-      )
+      expect(listDirectory).toHaveBeenCalledWith('/workspace/docs', expect.any(AbortSignal), SESSION)
     })
     listDirectory.mockClear()
 
     view.rerender(
-      <WorkspaceFilePanel
-        sessionId={nextSession}
-        cwd="/workspace"
-        workspaces={fs}
-        onOpenFile={noopOpenFile}
-        t={t}
-      />,
+      <WorkspaceFilePanel sessionId={nextSession} cwd="/workspace" workspaces={fs} onOpenFile={noopOpenFile} t={t} />,
     )
 
     await vi.waitFor(() => {
-      expect(listDirectory).toHaveBeenCalledWith(
-        undefined, expect.any(AbortSignal), nextSession,
-      )
+      expect(listDirectory).toHaveBeenCalledWith(undefined, expect.any(AbortSignal), nextSession)
     })
     expect(listDirectory.mock.calls.some(([path]) => path === '/workspace/docs')).toBe(false)
   })
@@ -1070,9 +1135,17 @@ describe('WorkspaceFilePanel', () => {
     const createDirectory = vi.fn(async () => {
       throw new Error('folder already exists')
     })
-    const fs = workspaces({
-      path: '/workspace/readme.md', mediaType: 'text/plain', encoding: 'utf8', content: 'read me', size: 7,
-    }, directories, createDirectory)
+    const fs = workspaces(
+      {
+        path: '/workspace/readme.md',
+        mediaType: 'text/plain',
+        encoding: 'utf8',
+        content: 'read me',
+        size: 7,
+      },
+      directories,
+      createDirectory,
+    )
     render(
       <WorkspaceFilePanel
         sessionId={SESSION}

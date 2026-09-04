@@ -41,7 +41,7 @@ def test_structured_models_use_stable_provider_ids_and_display_names():
         {
             "provider": "responses",
             "display_name": "ChatGPT 5.6",
-            "id": "ChatGPT 5.6",
+            "id": "gpt-5.6",
             "name": "ChatGPT 5.6",
             "provider_family": "openai",
             "model": "gpt-5.6",
@@ -49,7 +49,7 @@ def test_structured_models_use_stable_provider_ids_and_display_names():
         {
             "provider": "responses",
             "display_name": "Grok 4.6",
-            "id": "Grok 4.6",
+            "id": "grok-4.6",
             "name": "Grok 4.6",
             "provider_family": "xai",
             "model": "grok-4.6",
@@ -99,6 +99,35 @@ def test_structured_catalog_provider_is_canonical_and_not_derived_from_label():
     assert entry["provider_family"] == "deepseek"
     assert entry["catalogProvider"] == "deepseek"
     assert "catalog_provider" not in entry
+
+
+def test_structured_model_keeps_explicit_context_window():
+    entry = parse_connection_model_entry(
+        "openai",
+        {
+            "id": "deepseek-v4-flash",
+            "name": "DeepSeek-V4-Flash",
+            "catalogProvider": "deepseek",
+            "contextWindow": 1_000_000,
+        },
+    )
+
+    assert entry["model"] == "deepseek-v4-flash"
+    assert entry["contextWindow"] == 1_000_000
+
+
+def test_structured_model_uses_its_connection_protocol():
+    entry = parse_connection_model_entry(
+        "responses",
+        {
+            "id": "gpt-5.6",
+            "name": "GPT 5.6",
+            "protocol": "anthropic-messages",
+        },
+    )
+
+    assert entry["provider"] == "responses"
+    assert "protocol" not in entry
 
 
 def test_unknown_family_label_is_not_treated_as_provider_identity():

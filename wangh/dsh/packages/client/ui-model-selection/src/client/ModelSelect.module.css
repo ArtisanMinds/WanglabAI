@@ -102,6 +102,13 @@
   transform: rotate(180deg);
 }
 
+@container (max-width: 440px) {
+  .triggerLabel,
+  .triggerEffort {
+    display: none;
+  }
+}
+
 .menu {
   position: absolute;
   right: 0;

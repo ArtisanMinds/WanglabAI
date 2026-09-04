@@ -12,6 +12,7 @@
 		DSH_DOCX_PREVIEW_REQUEST_MESSAGE,
 		DSH_DOCX_PREVIEW_RESULT_MESSAGE,
 		DSH_MODEL_SELECTED_MESSAGE,
+		DSH_OPEN_PANEL_MESSAGE,
 		DSH_PROMPT_ACCEPTED_MESSAGE,
 		DSH_PPTX_PREVIEW_REQUEST_MESSAGE,
 		DSH_PPTX_PREVIEW_RESULT_MESSAGE,
@@ -29,6 +30,7 @@
 		type DshChatRebindRequest,
 		type DshDocxPreviewResult,
 		type DshPptxPreviewResult,
+		type DshPanel,
 		type DshSurfaceLocation,
 		type DshWorkspaceBinding
 	} from '$lib/utils/dshSurface';
@@ -39,9 +41,11 @@
 	export let projectId: number | null = null;
 	export let folderId: string | null = null;
 	export let locale = '';
+	export let preparedWorkspace: DshWorkspaceBinding | null = null;
 	/** Returns true when the host materialized a browser draft into a chat row. */
 	export let onPromptAccepted: (text: string) => boolean | void = () => {};
 	export let onModelSelected: (modelId: string) => void = () => {};
+	export let onReady: () => void = () => {};
 	export let onWorkspaceBound: (binding: {
 		sessionId: string;
 		workspaceRoot: string;
@@ -74,11 +78,14 @@
 	let pendingWorkspaceBinding: DshWorkspaceBinding | null = null;
 	let rebindController: AbortController | null = null;
 	let frameStartTargetKey = '';
+	let targetWorkspace: DshWorkspaceBinding | undefined;
+	let pendingPanel: DshPanel | null = null;
 	const activePreviewRequests = new Set<string>();
 
 	$: surfaceLabel = $i18n.t('Conversation');
 	$: normalizedLocale = locale.toLowerCase().startsWith('zh') ? 'zh' : 'en';
 	$: targetKey = chatId;
+	$: targetWorkspace = preparedWorkspace?.chatId === chatId ? preparedWorkspace : undefined;
 	// The document is keyed by locale only. A chat or workspace change is a
 	// session retarget and must use the resident runtime below instead of
 	// rebuilding the iframe and its plugin graph.
@@ -89,7 +96,7 @@
 		targetKey !== boundTargetKey &&
 		targetKey !== rebindTargetKey
 	)
-		void rebind();
+		void rebind(targetWorkspace);
 
 	const clearStartupTimers = () => {
 		if (startupTimer !== null) clearTimeout(startupTimer);
@@ -116,6 +123,21 @@
 		phase = 'ready';
 		showStartupHint = false;
 		clearStartupTimers();
+		if (pendingPanel !== null) {
+			const panel = pendingPanel;
+			pendingPanel = null;
+			openPanel(panel);
+		}
+		onReady();
+	};
+
+	export const openPanel = (panel: DshPanel) => {
+		const target = frame?.contentWindow;
+		if (phase !== 'ready' || target === null || target === undefined) {
+			pendingPanel = panel;
+			return;
+		}
+		target.postMessage({ type: DSH_OPEN_PANEL_MESSAGE, panel }, window.origin);
 	};
 
 	const publishChatTitle = (title: string) => {
@@ -162,6 +184,7 @@
 		rebindWorkspaceRoot = '';
 		rebindFolderId = null;
 		pendingWorkspaceBinding = null;
+		pendingPanel = null;
 		frameStartTargetKey = targetKey;
 		frameLocation = location;
 		phase = 'starting';

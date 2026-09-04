@@ -61,9 +61,10 @@ afterEach(() => {
   delete (window as Window & { __DSH_SESSION_ID__?: unknown }).__DSH_SESSION_ID__
 })
 
-const sessions = (preset: string) => (selector: (state: unknown) => unknown) => selector({
-  byId: { 'skill-session': { agentPreset: preset } },
-})
+const sessions = (preset: string) => (selector: (state: unknown) => unknown) =>
+  selector({
+    byId: { 'skill-session': { agentPreset: preset } },
+  })
 
 function props(overrides: Record<string, unknown> = {}): ComponentProps<typeof SkillControl> {
   return {
@@ -89,12 +90,16 @@ describe('SkillControl', () => {
     })
     const listTools = vi.fn(() => Promise.resolve(TOOLS))
     const listSkills = vi.fn(() => Promise.resolve(CATALOG))
-    const view = render(<SkillControl {...props({
-      sessionId: undefined,
-      useSessions: (selector: (state: unknown) => unknown) => selector({ byId: {} }),
-      listSkills,
-      listTools,
-    })} />)
+    const view = render(
+      <SkillControl
+        {...props({
+          sessionId: undefined,
+          useSessions: (selector: (state: unknown) => unknown) => selector({ byId: {} }),
+          listSkills,
+          listTools,
+        })}
+      />,
+    )
 
     const trigger = screen.getByRole('button', { name: /(?:Extensions|拓展)/ })
     expect(trigger).toBeTruthy()
@@ -103,14 +108,19 @@ describe('SkillControl', () => {
     expect(listSkills).not.toHaveBeenCalled()
     expect(listTools).not.toHaveBeenCalled()
 
-    view.rerender(<SkillControl {...props({
-      sessionId: undefined,
-      useSessions: (selector: (state: unknown) => unknown) => selector({
-        byId: { 'hero-session': { agentPreset: 'minimal' } },
-      }),
-      listSkills,
-      listTools,
-    })} />)
+    view.rerender(
+      <SkillControl
+        {...props({
+          sessionId: undefined,
+          useSessions: (selector: (state: unknown) => unknown) =>
+            selector({
+              byId: { 'hero-session': { agentPreset: 'minimal' } },
+            }),
+          listSkills,
+          listTools,
+        })}
+      />,
+    )
     await screen.findByRole('menuitem', { name: /^Search$/i })
     expect(listSkills).toHaveBeenCalledOnce()
     expect(listTools).toHaveBeenCalledOnce()
@@ -121,15 +131,20 @@ describe('SkillControl', () => {
       configurable: true,
       value: 'hero-chat-session',
     })
-    const disabledTools = TOOLS.map(tool => ({ ...tool, enabled: false }))
-    render(<SkillControl {...props({
-      sessionId: undefined,
-      useSessions: (selector: (state: unknown) => unknown) => selector({
-        byId: { 'hero-chat-session': { agentPreset: 'minimal' } },
-      }),
-      listSkills: () => Promise.resolve(CATALOG.map(skill => ({ ...skill, enabled: false }))),
-      listTools: () => Promise.resolve(disabledTools),
-    })} />)
+    const disabledTools = TOOLS.map((tool) => ({ ...tool, enabled: false }))
+    render(
+      <SkillControl
+        {...props({
+          sessionId: undefined,
+          useSessions: (selector: (state: unknown) => unknown) =>
+            selector({
+              byId: { 'hero-chat-session': { agentPreset: 'minimal' } },
+            }),
+          listSkills: () => Promise.resolve(CATALOG.map((skill) => ({ ...skill, enabled: false }))),
+          listTools: () => Promise.resolve(disabledTools),
+        })}
+      />,
+    )
 
     fireEvent.click(screen.getByRole('button', { name: /(?:Extensions|拓展)/ }))
     const search = await screen.findByRole('menuitem', { name: /^Search$/i })
@@ -144,22 +159,27 @@ describe('SkillControl', () => {
     const tools = Promise.withResolvers<readonly ToolEntry[]>()
     const listSkills = vi.fn(() => skills.promise)
     const listTools = vi.fn(() => tools.promise)
-    const unresolved = (selector: (state: unknown) => unknown) => selector({
-      byId: { 'skill-session': { agentPreset: undefined } },
-    })
+    const unresolved = (selector: (state: unknown) => unknown) =>
+      selector({
+        byId: { 'skill-session': { agentPreset: undefined } },
+      })
     const view = render(<SkillControl {...props({ listSkills, listTools, useSessions: unresolved })} />)
 
     fireEvent.click(screen.getByRole('button', { name: /(?:Extensions|拓展)/ }))
     expect(await screen.findByRole('menuitem', { name: 'Loading capabilities…' })).toBeTruthy()
 
-    view.rerender(<SkillControl {...props({
-      listSkills,
-      listTools,
-      useSessions: sessions('minimal'),
-    })} />)
+    view.rerender(
+      <SkillControl
+        {...props({
+          listSkills,
+          listTools,
+          useSessions: sessions('minimal'),
+        })}
+      />,
+    )
     await act(async () => {
-      skills.resolve(CATALOG.map(skill => ({ ...skill, enabled: false })))
-      tools.resolve(TOOLS.map(tool => ({ ...tool, enabled: false })))
+      skills.resolve(CATALOG.map((skill) => ({ ...skill, enabled: false })))
+      tools.resolve(TOOLS.map((tool) => ({ ...tool, enabled: false })))
     })
 
     expect(await screen.findByRole('menuitem', { name: /^Search$/i })).toBeTruthy()
@@ -171,11 +191,15 @@ describe('SkillControl', () => {
   it('loads only on open and persists an installed Skill toggle', async () => {
     const listSkills = vi.fn(() => Promise.resolve(CATALOG))
     const selectSkills = vi.fn((names: readonly string[]) => Promise.resolve(names))
-    render(<SkillControl {...props({
-      listSkills,
-      selectSkills,
-      useSessions: sessions('standard'),
-    })} />)
+    render(
+      <SkillControl
+        {...props({
+          listSkills,
+          selectSkills,
+          useSessions: sessions('standard'),
+        })}
+      />,
+    )
 
     expect(listSkills).not.toHaveBeenCalled()
     expect(screen.getByRole('button', { name: /(?:Extensions|拓展)/ }).textContent).toContain('Work')
@@ -239,10 +263,14 @@ describe('SkillControl', () => {
   })
 
   it('keeps installed Skills available when the native Tool catalog fails', async () => {
-    render(<SkillControl {...props({
-      listTools: () => Promise.reject(new Error('tool catalog unavailable')),
-      useSessions: sessions('standard'),
-    })} />)
+    render(
+      <SkillControl
+        {...props({
+          listTools: () => Promise.reject(new Error('tool catalog unavailable')),
+          useSessions: sessions('standard'),
+        })}
+      />,
+    )
     fireEvent.click(screen.getByRole('button', { name: /(?:Extensions|拓展)/ }))
 
     expect(await screen.findByText('tool catalog unavailable')).toBeTruthy()
@@ -269,26 +297,36 @@ describe('SkillControl', () => {
   it('discards a catalog result from the previous session', async () => {
     const previous = Promise.withResolvers<readonly SkillEntry[]>()
     let previousSignal: AbortSignal | undefined
-    const view = render(<SkillControl {...props({
-      sessionId: 'previous-session',
-      useSessions: sessions('standard'),
-      listSkills: (signal: AbortSignal) => {
-        previousSignal = signal
-        return previous.promise
-      },
-    })} />)
+    const view = render(
+      <SkillControl
+        {...props({
+          sessionId: 'previous-session',
+          useSessions: sessions('standard'),
+          listSkills: (signal: AbortSignal) => {
+            previousSignal = signal
+            return previous.promise
+          },
+        })}
+      />,
+    )
     fireEvent.click(screen.getByRole('button', { name: /(?:Extensions|拓展)/ }))
 
-    view.rerender(<SkillControl {...props({
-      sessionId: 'next-session',
-      useSessions: sessions('standard'),
-      listSkills: () => Promise.resolve(NEXT_CATALOG),
-    })} />)
+    view.rerender(
+      <SkillControl
+        {...props({
+          sessionId: 'next-session',
+          useSessions: sessions('standard'),
+          listSkills: () => Promise.resolve(NEXT_CATALOG),
+        })}
+      />,
+    )
     expect(previousSignal?.aborted).toBe(true)
     fireEvent.click(screen.getByRole('button', { name: /(?:Extensions|拓展)/ }))
     expect(await screen.findByRole('menuitem', { name: /presentations/i })).toBeTruthy()
 
-    await act(async () => { previous.resolve(CATALOG) })
+    await act(async () => {
+      previous.resolve(CATALOG)
+    })
     expect(screen.getByRole('button', { name: /(?:Extensions|拓展)/ })).toBeTruthy()
     expect(screen.queryByRole('menuitem', { name: /pdf/i })).toBeNull()
   })
@@ -296,11 +334,15 @@ describe('SkillControl', () => {
   it('keeps Chat focused and exposes installed Skills only in Work', async () => {
     const listSkills = vi.fn(() => Promise.resolve(CATALOG))
     const listTools = vi.fn(() => Promise.resolve(WORK_TOOLS))
-    const view = render(<SkillControl {...props({
-      listSkills,
-      listTools,
-      useSessions: sessions('minimal'),
-    })} />)
+    const view = render(
+      <SkillControl
+        {...props({
+          listSkills,
+          listTools,
+          useSessions: sessions('minimal'),
+        })}
+      />,
+    )
 
     fireEvent.click(screen.getByRole('button', { name: /(?:Extensions|拓展)/ }))
     expect(await screen.findByRole('menuitem', { name: /^Search$/i })).toBeTruthy()
@@ -309,11 +351,15 @@ describe('SkillControl', () => {
     expect(screen.queryByRole('menuitem', { name: /presentations/i })).toBeNull()
     expect(screen.queryByRole('menuitem', { name: 'ask_user_question' })).toBeNull()
 
-    view.rerender(<SkillControl {...props({
-      listSkills,
-      listTools,
-      useSessions: sessions('standard'),
-    })} />)
+    view.rerender(
+      <SkillControl
+        {...props({
+          listSkills,
+          listTools,
+          useSessions: sessions('standard'),
+        })}
+      />,
+    )
     expect(screen.getByRole('button', { name: /(?:Extensions|拓展)/ }).textContent).toContain('Work')
     fireEvent.click(screen.getByRole('button', { name: /(?:Extensions|拓展)/ }))
     expect(await screen.findByRole('menuitem', { name: /presentations/i })).toBeTruthy()
@@ -324,7 +370,7 @@ describe('SkillControl', () => {
     expect(screen.getByRole('menuitem', { name: /code/i })).toBeTruthy()
     expect(screen.getByRole('menuitem', { name: /background jobs/i })).toBeTruthy()
     expect(screen.getByRole('menuitem', { name: /subagents/i })).toBeTruthy()
-    expect(screen.getByRole('menuitem', { name: 'ask_user_question' }).getAttribute('aria-pressed')).toBe('false')
+    expect(screen.queryByRole('menuitem', { name: 'ask_user_question' })).toBeNull()
     expect(screen.queryByRole('menuitem', { name: /workflows/i })).toBeNull()
     expect(screen.getByRole('menuitem', { name: 'mcp · research · sources' })).toBeTruthy()
     expect(listSkills).toHaveBeenCalledTimes(2)
@@ -334,34 +380,44 @@ describe('SkillControl', () => {
   it('shows loading instead of an empty catalog when Work opens immediately after switching', async () => {
     const workSkills = Promise.withResolvers<readonly SkillEntry[]>()
     const workTools = Promise.withResolvers<readonly ToolEntry[]>()
-    const listSkills = vi.fn()
-      .mockResolvedValueOnce(CATALOG.map(skill => ({ ...skill, enabled: false })))
+    const listSkills = vi
+      .fn()
+      .mockResolvedValueOnce(CATALOG.map((skill) => ({ ...skill, enabled: false })))
       .mockReturnValueOnce(workSkills.promise)
-    const listTools = vi.fn()
-      .mockResolvedValueOnce(TOOLS.map(tool => ({ ...tool, enabled: false })))
+    const listTools = vi
+      .fn()
+      .mockResolvedValueOnce(TOOLS.map((tool) => ({ ...tool, enabled: false })))
       .mockReturnValueOnce(workTools.promise)
-    const view = render(<SkillControl {...props({
-      listSkills,
-      listTools,
-      useSessions: sessions('minimal'),
-    })} />)
+    const view = render(
+      <SkillControl
+        {...props({
+          listSkills,
+          listTools,
+          useSessions: sessions('minimal'),
+        })}
+      />,
+    )
 
     fireEvent.click(screen.getByRole('button', { name: /(?:Extensions|拓展)/ }))
     await screen.findByRole('menuitem', { name: /^Search$/i })
 
-    view.rerender(<SkillControl {...props({
-      listSkills,
-      listTools,
-      useSessions: sessions('standard'),
-    })} />)
+    view.rerender(
+      <SkillControl
+        {...props({
+          listSkills,
+          listTools,
+          useSessions: sessions('standard'),
+        })}
+      />,
+    )
     fireEvent.click(screen.getByRole('button', { name: /(?:Extensions|拓展)/ }))
 
     expect(screen.getByRole('menuitem', { name: 'Loading capabilities…' })).toBeTruthy()
     expect(screen.queryByRole('menuitem', { name: 'No optional capabilities in this mode' })).toBeNull()
 
     await act(async () => {
-      workSkills.resolve(CATALOG.map(skill => ({ ...skill, enabled: false })))
-      workTools.resolve(WORK_TOOLS.map(tool => ({ ...tool, enabled: false })))
+      workSkills.resolve(CATALOG.map((skill) => ({ ...skill, enabled: false })))
+      workTools.resolve(WORK_TOOLS.map((tool) => ({ ...tool, enabled: false })))
     })
 
     expect(await screen.findByRole('menuitem', { name: /presentations/i })).toBeTruthy()
@@ -373,29 +429,35 @@ describe('SkillControl', () => {
   })
 
   it('shows only catalog capabilities and localizes known Skills through i18n', async () => {
-    render(<SkillControl {...props({
-      t: tZh,
-      useSessions: sessions('standard'),
-      listSkills: () => Promise.resolve([CATALOG[0]!]),
-      listTools: () => Promise.resolve(TOOLS),
-    })} />)
+    render(
+      <SkillControl
+        {...props({
+          t: tZh,
+          useSessions: sessions('standard'),
+          listSkills: () => Promise.resolve([CATALOG[0]!]),
+          listTools: () => Promise.resolve(TOOLS),
+        })}
+      />,
+    )
 
     fireEvent.click(screen.getByRole('button', { name: /(?:Extensions|拓展)/ }))
     const pdf = await screen.findByRole('menuitem', { name: 'PDF 文档' })
     expect(screen.queryByRole('menuitem', { name: /演示文稿|slides/i })).toBeNull()
     expect(screen.queryByRole('menuitem', { name: 'mcp · research · sources' })).toBeNull()
     fireEvent.focus(pdf)
-    expect(screen.getByRole('tooltip').textContent).toBe(
-      '按需读取、提取、OCR 或生成当前工作区中的 PDF',
-    )
+    expect(screen.getByRole('tooltip').textContent).toBe('按需读取、提取、OCR 或生成当前工作区中的 PDF')
   })
 
   it('identifies a user-defined mode without exposing its implementation id', async () => {
     const listTools = vi.fn(() => Promise.resolve(WORK_TOOLS))
-    render(<SkillControl {...props({
-      useSessions: sessions('research-private'),
-      listTools,
-    })} />)
+    render(
+      <SkillControl
+        {...props({
+          useSessions: sessions('research-private'),
+          listTools,
+        })}
+      />,
+    )
 
     const trigger = screen.getByRole('button', { name: /(?:Extensions|拓展)/ })
     expect(trigger.textContent).toContain('Custom')
@@ -411,37 +473,51 @@ describe('SkillControl', () => {
 
   it('discards a selection result from the previous session', async () => {
     const previous = Promise.withResolvers<readonly string[]>()
-    const view = render(<SkillControl {...props({
-      sessionId: 'previous-session',
-      useSessions: sessions('standard'),
-      selectSkills: () => previous.promise,
-    })} />)
+    const view = render(
+      <SkillControl
+        {...props({
+          sessionId: 'previous-session',
+          useSessions: sessions('standard'),
+          selectSkills: () => previous.promise,
+        })}
+      />,
+    )
     fireEvent.click(screen.getByRole('button', { name: /(?:Extensions|拓展)/ }))
     fireEvent.click(await screen.findByRole('menuitem', { name: /presentations/i }))
 
-    view.rerender(<SkillControl {...props({
-      sessionId: 'next-session',
-      useSessions: sessions('standard'),
-      listSkills: () => Promise.resolve(NEXT_CATALOG),
-    })} />)
+    view.rerender(
+      <SkillControl
+        {...props({
+          sessionId: 'next-session',
+          useSessions: sessions('standard'),
+          listSkills: () => Promise.resolve(NEXT_CATALOG),
+        })}
+      />,
+    )
     fireEvent.click(screen.getByRole('button', { name: /(?:Extensions|拓展)/ }))
     await screen.findByRole('menuitem', { name: /presentations/i })
     expect(screen.getByRole('button', { name: /(?:Extensions|拓展)/ })).toBeTruthy()
 
-    await act(async () => { previous.resolve(['slides']) })
+    await act(async () => {
+      previous.resolve(['slides'])
+    })
     expect(screen.getByRole('button', { name: /(?:Extensions|拓展)/ })).toBeTruthy()
   })
 
   it('aborts a pending catalog request on unmount', () => {
     const pending = Promise.withResolvers<readonly SkillEntry[]>()
     let signal: AbortSignal | undefined
-    const view = render(<SkillControl {...props({
-      useSessions: sessions('standard'),
-      listSkills: (nextSignal: AbortSignal) => {
-        signal = nextSignal
-        return pending.promise
-      },
-    })} />)
+    const view = render(
+      <SkillControl
+        {...props({
+          useSessions: sessions('standard'),
+          listSkills: (nextSignal: AbortSignal) => {
+            signal = nextSignal
+            return pending.promise
+          },
+        })}
+      />,
+    )
     fireEvent.click(screen.getByRole('button', { name: /(?:Extensions|拓展)/ }))
 
     view.unmount()

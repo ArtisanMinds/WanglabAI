@@ -40,3 +40,15 @@
 .chevron {
   flex: none;
 }
+
+@container (max-width: 560px) {
+  .modeLabel {
+    display: none;
+  }
+}
+
+@container (max-width: 440px) {
+  .triggerLabel {
+    display: none;
+  }
+}

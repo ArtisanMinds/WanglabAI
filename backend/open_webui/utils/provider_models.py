@@ -57,6 +57,19 @@ def _catalog_provider(value: Any) -> str:
     return _CATALOG_PROVIDER_ALIASES.get(text, text)
 
 
+def _positive_int(*values: Any) -> Optional[int]:
+    for value in values:
+        if isinstance(value, bool):
+            continue
+        try:
+            number = int(value)
+        except (TypeError, ValueError):
+            continue
+        if number > 0 and str(value).strip() in {str(number), f"{number}.0"}:
+            return number
+    return None
+
+
 def _legacy_provider_family(provider: str) -> str:
     """Return only the family proven by a legacy connection protocol."""
 
@@ -74,9 +87,9 @@ def _build_structured_entry(
     """Normalize one OpenCode-style model entry.
 
     A connection owns the provider and wire API. The ``models`` record key is
-    the exact upstream model id, while the normalized ``id`` and ``name`` are
-    presentation aliases for existing OpenWebUI consumers. DSH owns reasoning
-    variants, so this configuration never maps an effort to another model id.
+    the exact upstream model id and ``name`` is its optional presentation
+    label. DSH owns reasoning variants, so this configuration never maps an
+    effort to another model id.
     """
 
     model_name = _split_model_name(_clean_part(raw.get("id") or raw.get("model")))
@@ -92,22 +105,20 @@ def _build_structured_entry(
         family = catalog_provider
     if not model_name or not display_name:
         return None
+    context_window = _positive_int(
+        raw.get("contextWindow"),
+        raw.get("context_window"),
+        raw.get("context_length"),
+    )
     return {
         "provider": provider,
         "display_name": display_name,
-        # Existing OpenWebUI consumers address configured display aliases by
-        # ``id``. Keep that normalized view while ``model`` remains the exact
-        # provider identity used on the wire.
-        "id": display_name,
+        "id": model_name,
         "name": display_name,
         "provider_family": family,
         "model": model_name,
-        **{
-            key: raw[key]
-            for key in ("protocol", "api")
-            if raw.get(key) not in (None, "")
-        },
         **({"catalogProvider": catalog_provider} if catalog_provider else {}),
+        **({"contextWindow": context_window} if context_window else {}),
     }
 
 

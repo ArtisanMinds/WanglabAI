@@ -389,6 +389,11 @@ async def get_all_models_responses(request: Request, user: UserModel) -> list:
                         else {}
                     ),
                     **(
+                        {"contextWindow": model_info["contextWindow"]}
+                        if model_info.get("contextWindow")
+                        else {}
+                    ),
+                    **(
                         {
                             (
                                 "prompt_cache_retention"
@@ -544,6 +549,11 @@ async def get_models(
                     **(
                         {"provider_family": model_info["provider_family"]}
                         if model_info.get("provider_family")
+                        else {}
+                    ),
+                    **(
+                        {"contextWindow": model_info["contextWindow"]}
+                        if model_info.get("contextWindow")
                         else {}
                     ),
                 }

@@ -1,5 +1,30 @@
 # 更新日志
 
+## [0.6.0-rc.27] - 2026.09.04
+
+RC.27 将 LiveAgent 的共享前台运行时准备方式与 OpenCode 的有界预取方式收敛到现有
+resident DSH surface：当前对话就绪后仅准备一个浏览器草稿，New Chat 直接消费已经完成的
+Workspace 与原生 Session 绑定，不再在点击路径等待模型目录同步、`session.create` 和初始
+模型选择。预热不创建 OpenWebUI 对话行，首条 Prompt 仍是侧栏记录的唯一创建点。
+
+预热草稿只在模型、Workspace 和 Folder 完全一致时消费；从 Folder 入口创建对话不会误用
+无 Workspace 的绑定。iframe、DSH Worker、插件图和用户 executor 均不因 New Chat 重建。
+Chat 固定提供 Shell 与文件基础能力，Search、Fetch、Code 可选且默认关闭；Work 在相同核心
+能力上默认启用 Search、Fetch、Code。两种模式的安装型 Skill 均默认关闭，选择状态继续由
+DSH 原生 Session 持有，不增加 WangH 侧的重复目录或选择 RPC。
+
+Connection 现在统一拥有请求协议，管理员模型只配置原始模型 ID、显示名、上下文长度与 DSH
+catalog provider；模型切换不再重写接口格式。文件面板、Terminal 和 Workspace 操作仍指向
+同一个服务端派生 cwd，Files/Terminal 入口保持在外层导航栏并驱动 resident DSH 面板。
+
+### Verification
+
+- OpenWebUI 草稿/重绑定测试 `17/17`、后端模型/协议/Workspace 测试 `115/115`、DSH
+  能力与文件面板聚焦测试 `109/109` 通过。
+- DSH GUI 完整测试 `289 files / 4096 passed / 1 skipped`，DSH typecheck 与 production build、
+  OpenWebUI production build 及 `git diff --check` 通过。
+- 根目录 `svelte-check` 仍有与本次修改无关的既有诊断；本次修改文件未增加诊断。
+
 ## [0.6.0-rc.26] - 2026.09.04
 
 RC.26 将 `time-context` 的 UI 过滤收敛到 DSH runtime 的单一判定，兼容短名与命名空间

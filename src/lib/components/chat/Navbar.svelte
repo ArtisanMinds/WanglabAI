@@ -18,6 +18,8 @@
 	import UserMenu from '$lib/components/layout/Sidebar/UserMenu.svelte';
 	import Banner from '../common/Banner.svelte';
 	import Sidebar from '../icons/Sidebar.svelte';
+	import FolderOpen from '../icons/FolderOpen.svelte';
+	import Terminal from '../icons/Terminal.svelte';
 
 	import ChatPlus from '../icons/ChatPlus.svelte';
 	import EllipsisHorizontal from '../icons/EllipsisHorizontal.svelte';
@@ -35,6 +37,8 @@
 	export let history;
 	export let selectedModels;
 	export let showModelSelector = true;
+	export let showDshUtilities = false;
+	export let onOpenDshPanel: (panel: 'workspace' | 'terminal') => void = () => {};
 	export let archiveChatHandler: (id: string) => void;
 	export let moveChatHandler: (id: string, folderId: string) => void;
 
@@ -60,7 +64,7 @@
 		? 'pt-0.5 pb-1'
 		: 'pt-1 pb-1'} -mb-12 flex flex-col items-center drag-region"
 >
-	<div class="flex items-center w-full pl-1.5 pr-1">
+	<div class="flex w-full items-center pl-1.5 pr-1">
 		<div
 			id="navbar-bg-gradient-to-b"
 			class="{chat?.id
@@ -68,8 +72,8 @@
 				: 'invisible'} bg-linear-to-b via-40% to-97% from-white/90 via-white/50 to-transparent dark:from-gray-900/90 dark:via-gray-900/50 dark:to-transparent pointer-events-none absolute inset-0 -bottom-10 z-[-1]"
 		></div>
 
-		<div class=" flex max-w-full w-full mx-auto px-1.5 md:px-2 pt-0.5 bg-transparent">
-			<div class="flex items-center w-full max-w-full">
+		<div class="mx-auto flex w-full max-w-full bg-transparent px-1.5 pt-0.5 md:px-2">
+			<div class="flex w-full max-w-full min-w-0 flex-nowrap items-center">
 				{#if $mobile && !$showSidebar}
 					<div
 						class="-translate-x-0.5 mr-1 mt-1 self-start flex flex-none items-center text-gray-600 dark:text-gray-400"
@@ -90,7 +94,7 @@
 				{/if}
 
 				<div
-					class="flex-1 overflow-hidden max-w-full mt-0.5 py-0.5
+					class="mt-0.5 min-w-0 max-w-full flex-1 overflow-hidden py-0.5
 			{$showSidebar ? 'ml-1' : ''}
 			"
 				>
@@ -99,7 +103,9 @@
 					{/if}
 				</div>
 
-				<div class="self-start flex flex-none items-center gap-1 text-gray-600 dark:text-gray-400">
+				<div
+					class="flex flex-none flex-nowrap items-center gap-0.5 self-start text-gray-600 dark:text-gray-400"
+				>
 					<!-- <div class="md:hidden flex self-center w-[1px] h-5 mx-2 bg-gray-300 dark:bg-stone-700" /> -->
 
 					{#if $mobile && chat && chat.id}
@@ -141,6 +147,29 @@
 								</div>
 							</button>
 						</Menu>
+					{/if}
+
+					{#if showDshUtilities}
+						<Tooltip content={$i18n.t('Files')}>
+							<button
+								type="button"
+								class="flex size-9 shrink-0 items-center justify-center rounded-lg transition hover:bg-gray-50 dark:hover:bg-gray-850"
+								on:click={() => onOpenDshPanel('workspace')}
+								aria-label={$i18n.t('Files')}
+							>
+								<FolderOpen className="size-[18px]" />
+							</button>
+						</Tooltip>
+						<Tooltip content={$i18n.t('Open terminal')}>
+							<button
+								type="button"
+								class="flex size-9 shrink-0 items-center justify-center rounded-lg transition hover:bg-gray-50 dark:hover:bg-gray-850"
+								on:click={() => onOpenDshPanel('terminal')}
+								aria-label={$i18n.t('Open terminal')}
+							>
+								<Terminal className="size-[18px]" />
+							</button>
+						</Tooltip>
 					{/if}
 
 					{#if $user !== undefined && $user !== null}
