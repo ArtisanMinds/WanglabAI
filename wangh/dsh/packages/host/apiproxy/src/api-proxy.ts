@@ -4,7 +4,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { mkdir, stat } from 'node:fs/promises'
+import { mkdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, extname, join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
@@ -40,7 +40,6 @@ import type {
   SessionId,
   UserMessage,
 } from '@deepseek-ai/dsh-session'
-import type { SessionPersistence } from '@deepseek-ai/dsh-session-persistence'
 import { SessionQueryError, type SessionSearchCursor } from '@deepseek-ai/dsh-session-query'
 import { SubagentError } from '@deepseek-ai/dsh-subagent'
 import type { SubagentListEntry as CatalogSubagentListEntry } from '@deepseek-ai/dsh-subagent'
@@ -207,11 +206,6 @@ declare module '@deepseek-ai/dsh-session/types' {
 
 /** Provider work budget: at most 100 calls and 2,000 inspected hits. */
 const SESSION_SEARCH_PROVIDER_CALL_LIMIT = 100
-
-/** Bound cold-log stat fan-out and settle each started batch before cancellation returns. */
-const COLD_SUMMARY_BATCH_SIZE = 16
-/** Default maximum artifact size eligible for one cold blankness read. */
-export const DEFAULT_COLD_BLANK_PROBE_MAX_BYTES = 1024
 
 /** Conversation message event types (the pagination counting unit). */
 const MESSAGE_TYPES = new Set(['user/message', 'assistant/message'])
@@ -722,65 +716,16 @@ function summarize(session: Session, running: boolean): SessionSummary {
   }
 }
 
-/**
- * Verify a possibly blank cold Session only when its physical artifact passes
- * the configured per-Session size check. A stale `blank: true`, an
- * absent cache row, a large or location-less artifact, and read failures all
- * resolve to visible (`false`); listing must never hide a conversation on a
- * cache hint or an unavailable optimization.
- */
-async function probeColdSessionMetadata(
-  ctx: Context,
-  persistence: SessionPersistence,
-  meta: SessionHeader,
-  maxBytes: number,
-  signal?: AbortSignal,
-): Promise<SessionListMetadata | undefined> {
-  if (maxBytes === 0) return undefined
-  signal?.throwIfAborted()
-  const location = persistence.locate(meta)
-  if (location === undefined) return undefined
-  signal?.throwIfAborted()
-  let size: number
-  try {
-    size = (await stat(location.path)).size
-  } catch {
-    signal?.throwIfAborted()
-    return undefined
-  }
-  if (size > maxBytes) return undefined
-  try {
-    const { events } = await persistence.readFrom(meta.id, 0, signal)
-    signal?.throwIfAborted()
-    return sessionListMetadata(events)
-  } catch (error) {
-    signal?.throwIfAborted()
-    ctx.logger.warn(`session.list: blank probe for "${meta.id}" failed (serving it as visible): ${String(error)}`)
-    return undefined
-  }
-}
-
 /** SessionSummary projection for a cold persisted Session. */
-async function summarizeCold(
-  ctx: Context,
-  persistence: SessionPersistence,
+function summarizeCold(
   meta: SessionHeader,
   metadata: SessionListMetadata | undefined,
-  blankProbeMaxBytes: number,
-  signal?: AbortSignal,
-): Promise<SessionSummary> {
-  const probed =
-    metadata?.blank === false
-      ? undefined
-      : await probeColdSessionMetadata(ctx, persistence, meta, blankProbeMaxBytes, signal)
+): SessionSummary {
   return {
     sessionId: meta.id,
-    updatedAt: sessionListUpdatedAt(meta, probed ?? metadata),
+    updatedAt: sessionListUpdatedAt(meta, metadata),
     running: false,
-    blank: metadata?.blank === false ? false : (probed?.blank ?? false),
-    // Header-only: reading the log for a blank-window preset switch would
-    // defeat the same index read, and attaching the session replaces this row
-    // with `summarize()`, which resolves the switch from the events.
+    blank: metadata?.blank ?? false,
     ...sessionListFields(meta),
   }
 }
@@ -911,8 +856,6 @@ export interface ApiProxyDefaults {
   openTextFile?: (path: string, signal: AbortSignal) => Promise<void>
   /** Validated DEFLATE level for session-log ZIP entries; defaults to 6. */
   sessionExportCompressionLevel?: SessionLogCompressionLevel
-  /** Maximum artifact size eligible for one cold blankness read. */
-  coldBlankProbeMaxBytes?: number
   /** Idle lifetime for Host-owned live Agents in milliseconds; zero or absent disables retirement. */
   liveAgentIdleTimeoutMs?: number
   /** Interval for scanning Host-owned live Agents in milliseconds. */
@@ -1523,7 +1466,6 @@ function validateSessionToolWireDefinition(tool: SessionToolDefinition): void {
  */
 export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiProxy {
   const sessionExportCompressionLevel = defaults.sessionExportCompressionLevel ?? DEFAULT_SESSION_LOG_COMPRESSION_LEVEL
-  const coldBlankProbeMaxBytes = defaults.coldBlankProbeMaxBytes ?? DEFAULT_COLD_BLANK_PROBE_MAX_BYTES
   /** The seed model each create/resume declares; re-read so it never goes stale. */
   const agentOptions = (): AgentOptions => {
     const { provider, model } = defaults.defaultModelSelection()
@@ -2523,44 +2465,15 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
     if (persistence !== undefined) {
       const cold = (await persistence.list(signal)).filter((meta) => !attached.has(meta.id) && meta.cwd !== undefined)
       signal?.throwIfAborted()
-      for (let offset = 0; offset < cold.length; offset += COLD_SUMMARY_BATCH_SIZE) {
-        signal?.throwIfAborted()
-        const batch = cold.slice(offset, offset + COLD_SUMMARY_BATCH_SIZE)
-        const settled = await Promise.allSettled(
-          batch.map(async (meta) => {
-            // Projection hints remain optional. Blank verification may read
-            // this Session's artifact only when it passes the configured size check.
-            const projections = listProjectionsFor(ctx, meta, undefined)
-            const summary = await summarizeCold(
-              ctx,
-              persistence,
-              meta,
-              projections?.values.sessionListMetadata,
-              coldBlankProbeMaxBytes,
-              signal,
-            )
-            const attachedSession = ctx.sessions.get(meta.id)
-            if (attachedSession !== undefined) return summarizeAttached(attachedSession)
-            return {
-              ...summary,
+      for (const meta of cold) {
+        const projections = listProjectionsFor(ctx, meta, undefined)
+        const attachedSession = ctx.sessions.get(meta.id)
+        items.push(attachedSession === undefined
+          ? {
+              ...summarizeCold(meta, projections?.values.sessionListMetadata),
               ...(projections === undefined ? {} : { projections }),
             }
-          }),
-        )
-        const summaries: SessionSummary[] = []
-        let rejected = false
-        let failure: unknown
-        for (const result of settled) {
-          if (result.status === 'fulfilled') {
-            summaries.push(result.value)
-          } else if (!rejected) {
-            rejected = true
-            failure = result.reason
-          }
-        }
-        if (rejected) throw failure
-        signal?.throwIfAborted()
-        items.push(...summaries)
+          : summarizeAttached(attachedSession))
       }
     }
     items.sort((a, b) => b.updatedAt - a.updatedAt)

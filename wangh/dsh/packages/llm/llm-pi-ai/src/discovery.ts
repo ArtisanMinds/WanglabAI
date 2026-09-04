@@ -13,11 +13,11 @@
  * metadata the surface offers for adoption. `settings.yaml` remains the only
  * thing that decides what a route serves.
  *
- * Only OpenAI-compatible protocols are interrogated. Their listing is the one
- * shape a gateway, a self-hosted server, and the official endpoints all agree
- * on, which is the case this action exists for; every other protocol reports
- * that it cannot be interrogated so the surface falls back to hand-entry
- * rather than guessing a response shape.
+ * OpenAI-compatible and Anthropic Messages protocols are interrogated through
+ * their native model-listing endpoints. The parser accepts the standard
+ * `data` array and the enriched `models` map some compatible gateways expose.
+ * Every other protocol reports that it cannot be interrogated so the surface
+ * falls back to hand-entry rather than guessing its response fields.
  *
  * @module dsh-llm-pi-ai/discovery
  */
@@ -28,17 +28,19 @@ import { attributionHeaders } from '@deepseek-ai/dsh-llm'
 import { catalogModels } from './catalog.ts'
 
 /**
- * Protocols whose model listing this module can read: the two that speak
- * OpenAI's `GET /models` shape with bearer auth. Azure is absent despite its
- * OpenAI lineage — it authenticates with an `api-key` header and requires an
- * `api-version` query — and Codex authenticates through OAuth; guessing at
- * either would report an authentication failure as a provider with no models.
- * pi-ai's remaining protocols are absent for the same reason.
+ * Protocols whose model listing this module can read. OpenAI protocols use
+ * bearer auth; Anthropic Messages uses its native key and version headers.
+ * Azure and Codex remain excluded because their authentication and listing
+ * protocols differ from these routes.
  */
 const LISTABLE_PROTOCOLS: ReadonlySet<string> = new Set([
+  'anthropic-messages',
   'openai-completions',
   'openai-responses',
 ])
+
+const ANTHROPIC_VERSION = '2023-06-01'
+const ANTHROPIC_MODEL_LIMIT = 1000
 
 /**
  * Endpoint replies larger than this are refused. The endpoint is whatever URL
@@ -49,16 +51,32 @@ const LISTABLE_PROTOCOLS: ReadonlySet<string> = new Set([
  */
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 
-/** One entry of an OpenAI-compatible `GET /models` reply. */
+interface ListingLimit {
+  context?: unknown
+  output?: unknown
+}
+
+interface ListingTopProvider {
+  max_completion_tokens?: unknown
+}
+
+/** One entry of a supported model-listing reply. */
 interface ListingEntry {
   id?: unknown
   /** Common gateway extensions; absent from the official listings. */
   name?: unknown
   display_name?: unknown
+  displayName?: unknown
+  contextWindow?: unknown
   context_window?: unknown
   context_length?: unknown
+  max_input_tokens?: unknown
+  maxOutputTokens?: unknown
   max_tokens?: unknown
   max_output_tokens?: unknown
+  maxTokens?: unknown
+  limit?: ListingLimit | null
+  top_provider?: ListingTopProvider | null
 }
 
 /** A positive integer field of a listing entry, or `undefined` when absent or unusable. */
@@ -78,13 +96,16 @@ function label(...candidates: readonly unknown[]): string | undefined {
 }
 
 /**
- * Join the endpoint base with the listing path. The base is treated as a
+ * Join the endpoint base with the protocol's listing path. The base is treated as a
  * prefix rather than a URL to resolve against, so a deployment path such as
  * `https://gateway.example/openai/v1` keeps its segments instead of losing
  * them to `URL` resolution.
  */
-function listingUrl(baseURL: string): string {
-  return `${baseURL.replace(/\/+$/, '')}/models`
+function listingUrl(baseURL: string, api: string): string {
+  const base = baseURL.replace(/\/+$/, '')
+  if (api !== 'anthropic-messages') return `${base}/models`
+  const root = base.endsWith('/v1') ? base.slice(0, -3) : base
+  return `${root}/v1/models?limit=${String(ANTHROPIC_MODEL_LIMIT)}`
 }
 
 /**
@@ -131,34 +152,63 @@ async function readBounded(response: Response, url: string): Promise<string> {
 }
 
 /**
- * Read one OpenAI-compatible listing reply. Entries without a usable id are
- * skipped rather than failing the whole interrogation: a single malformed row
- * should not deny the user the rest of a working endpoint's catalog.
+ * Read a standard `data` array or an enriched `models` map. Map keys remain the
+ * endpoint-facing ids; malformed rows are skipped without hiding valid ones.
  */
 function readListing(body: unknown): LlmDiscoveredModel[] {
-  const data = (body as { data?: unknown } | null)?.data
-  if (!Array.isArray(data)) {
-    throw new LlmError(
-      'the endpoint\'s model listing has no "data" array; enter this provider\'s models by hand',
-      'DISCOVERY_FAILED',
-    )
+  const listing = body as { data?: unknown; models?: unknown } | null
+  const data = listing?.data
+  let listed: { readonly key?: string; readonly raw: unknown }[]
+  if (Array.isArray(data)) {
+    listed = data.map(raw => ({ raw }))
+  } else {
+    const models = listing?.models
+    if (models === null || typeof models !== 'object' || Array.isArray(models)) {
+      throw new LlmError(
+        'the endpoint\'s model listing has neither a "data" array nor a "models" object; '
+        + 'enter this provider\'s models by hand',
+        'DISCOVERY_FAILED',
+      )
+    }
+    listed = Object.entries(models as Record<string, unknown>)
+      .filter(([, raw]) => raw !== null && typeof raw === 'object' && !Array.isArray(raw))
+      .map(([key, raw]) => ({ key, raw }))
   }
   const models: LlmDiscoveredModel[] = []
-  for (const raw of data) {
+  for (const { key, raw } of listed) {
     const entry = raw as ListingEntry | null
-    const id = label(entry?.id)
+    const id = label(key, entry?.id)
     if (id === undefined) continue
-    const name = label(entry?.name, entry?.display_name)
-    const contextWindow = capacity(entry?.context_window, entry?.context_length)
-    const maxTokens = capacity(entry?.max_output_tokens, entry?.max_tokens)
+    const name = label(entry?.name, entry?.display_name, entry?.displayName) ?? id
+    const contextWindow = capacity(
+      entry?.contextWindow,
+      entry?.context_window,
+      entry?.context_length,
+      entry?.max_input_tokens,
+      entry?.limit?.context,
+    )
+    const maxTokens = capacity(
+      entry?.maxOutputTokens,
+      entry?.max_output_tokens,
+      entry?.maxTokens,
+      entry?.max_tokens,
+      entry?.limit?.output,
+      entry?.top_provider?.max_completion_tokens,
+    )
     models.push({
       id,
-      ...name === undefined ? {} : { name },
+      name,
       ...contextWindow === undefined ? {} : { contextWindow },
       ...maxTokens === undefined ? {} : { maxTokens },
     })
   }
   return models
+}
+
+/** Host-owned profile inputs that a configuration draft omits. */
+export interface StoredModelDiscoveryProfile {
+  readonly headers: Readonly<Record<string, string>> | undefined
+  readonly resolveApiKey: () => Promise<string | undefined>
 }
 
 /**
@@ -183,18 +233,15 @@ function usableProbeKey(raw: string): string {
 /**
  * Interrogate one draft provider endpoint for the models it advertises.
  * @param request - the endpoint, protocol, and one-shot credential to use.
- * @param storedApiKey - the credential the named route already stored, asked
- *   for only when the draft carries none and only on the path that reaches the
- *   network. A configuration surface never holds a stored secret — it edits a
- *   redacted descriptor — so without this an already-configured route would be
- *   interrogated unauthenticated and answer 401.
+ * @param storedProfile - deployment headers and lazy credential resolution for
+ *   the named route, read only when discovery reaches the network.
  * @returns the advertised models in endpoint order.
  * @throws LlmError when the protocol has no readable listing, the endpoint
  *   refuses or fails the request, or the reply is not a model listing.
  */
 export async function discoverModels(
   request: LlmModelDiscoveryRequest,
-  storedApiKey?: () => Promise<string | undefined>,
+  storedProfile?: () => StoredModelDiscoveryProfile | undefined,
 ): Promise<readonly LlmDiscoveredModel[]> {
   // A catalog route already has its answer, and a better one: the installed
   // entries carry context windows and output caps no listing endpoint reports.
@@ -229,7 +276,7 @@ export async function discoverModels(
       'DISCOVERY_UNSUPPORTED',
     )
   }
-  const url = listingUrl(request.baseURL)
+  const url = listingUrl(request.baseURL, api)
   // A key typed into the form wins: it is the one the user is testing, and it
   // may be the replacement for exactly the stored key that is failing. The
   // stored one is only asked for here, past the catalog short-circuit and the
@@ -237,17 +284,23 @@ export async function discoverModels(
   // lookup — and no diagnostic about a credential it never needed.
   // A probe carrying no key stays unauthenticated, which is how a route that
   // relies on the provider's own ambient discovery is meant to be asked.
-  const supplied = request.apiKey ?? await storedApiKey?.()
+  const stored = storedProfile?.()
+  const supplied = request.apiKey ?? await stored?.resolveApiKey()
   const apiKey = supplied === undefined ? undefined : usableProbeKey(supplied)
   let response: Response
   try {
+    const headers = new Headers(stored?.headers === undefined ? undefined : Object.entries(stored.headers))
+    headers.set('accept', 'application/json')
+    if (api === 'anthropic-messages') {
+      headers.set('anthropic-version', ANTHROPIC_VERSION)
+      if (apiKey !== undefined) headers.set('x-api-key', apiKey)
+    } else if (apiKey !== undefined) {
+      headers.set('authorization', `Bearer ${apiKey}`)
+    }
+    for (const [name, value] of Object.entries(attributionHeaders())) headers.set(name, value)
     response = await fetch(url, {
       method: 'GET',
-      headers: {
-        accept: 'application/json',
-        ...apiKey === undefined ? {} : { authorization: `Bearer ${apiKey}` },
-        ...attributionHeaders(),
-      },
+      headers,
       ...request.signal === undefined ? {} : { signal: request.signal },
     })
   } catch (error: unknown) {

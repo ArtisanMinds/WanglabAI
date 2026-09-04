@@ -152,7 +152,7 @@ describe('SkillControl', () => {
     const fetch = screen.getByRole('menuitem', { name: /fetch/i })
     expect(search.getAttribute('aria-pressed')).toBe('false')
     expect(fetch.getAttribute('aria-pressed')).toBe('false')
-    expect(screen.getByRole('menuitem', { name: /pdf/i }).getAttribute('aria-pressed')).toBe('false')
+    expect(screen.queryByRole('menuitem', { name: /pdf/i })).toBeNull()
   })
 
   it('keeps an opened catalog alive while the initial Chat preset resolves', async () => {
@@ -189,7 +189,7 @@ describe('SkillControl', () => {
     expect(listTools).toHaveBeenCalledOnce()
   })
 
-  it('prefetches before first open and persists an installed Skill toggle', async () => {
+  it('loads on first open and persists an installed Skill toggle', async () => {
     const listSkills = vi.fn(() => Promise.resolve(CATALOG))
     const selectSkills = vi.fn((names: readonly string[]) => Promise.resolve(names))
     render(
@@ -202,7 +202,7 @@ describe('SkillControl', () => {
       />,
     )
 
-    await waitFor(() => { expect(listSkills).toHaveBeenCalledOnce() })
+    expect(listSkills).not.toHaveBeenCalled()
     expect(screen.getByRole('button', { name: /(?:Extensions|拓展)/ }).textContent).toBe('Extensions')
     fireEvent.click(screen.getByRole('button', { name: /(?:Extensions|拓展)/ }))
     await screen.findByRole('menuitem', { name: /presentations/i })
@@ -333,7 +333,7 @@ describe('SkillControl', () => {
     expect(screen.queryByRole('menuitem', { name: /pdf/i })).toBeNull()
   })
 
-  it('keeps Chat tools focused while exposing installed Skills in both modes', async () => {
+  it('keeps Chat focused and exposes the full catalog in Work', async () => {
     const listSkills = vi.fn(() => Promise.resolve(CATALOG))
     const listTools = vi.fn(() => Promise.resolve(WORK_TOOLS))
     const view = render(
@@ -349,8 +349,8 @@ describe('SkillControl', () => {
     fireEvent.click(screen.getByRole('button', { name: /(?:Extensions|拓展)/ }))
     expect(await screen.findByRole('menuitem', { name: /^Search$/i })).toBeTruthy()
     expect(screen.getByRole('menuitem', { name: /fetch/i })).toBeTruthy()
-    expect(screen.getByRole('menuitem', { name: /pdf/i })).toBeTruthy()
-    expect(screen.getByRole('menuitem', { name: /presentations/i })).toBeTruthy()
+    expect(screen.queryByRole('menuitem', { name: /pdf/i })).toBeNull()
+    expect(screen.queryByRole('menuitem', { name: /presentations/i })).toBeNull()
     expect(screen.queryByRole('menuitem', { name: 'ask_user_question' })).toBeNull()
 
     view.rerender(
@@ -372,9 +372,15 @@ describe('SkillControl', () => {
     expect(screen.getByRole('menuitem', { name: /code/i })).toBeTruthy()
     expect(screen.getByRole('menuitem', { name: /background jobs/i })).toBeTruthy()
     expect(screen.getByRole('menuitem', { name: /subagents/i })).toBeTruthy()
-    expect(screen.getByRole('menuitem', { name: 'ask_user_question' })).toBeTruthy()
+    const askUser = screen.getByRole('menuitem', { name: 'Ask user' })
+    expect(askUser.querySelector('svg')).toBeTruthy()
+    fireEvent.focus(askUser)
+    expect(screen.getByRole('tooltip').textContent).toBe(
+      'Ask the user for missing information or a decision when needed',
+    )
+    fireEvent.blur(askUser)
     expect(screen.queryByRole('menuitem', { name: /workflows/i })).toBeNull()
-    expect(screen.getByRole('menuitem', { name: 'mcp · research · sources' })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: /MCP · research · sources/i })).toBeTruthy()
     expect(listSkills).toHaveBeenCalledTimes(2)
     expect(listTools).toHaveBeenCalledTimes(2)
   })
@@ -469,8 +475,27 @@ describe('SkillControl', () => {
     expect(await screen.findByRole('menuitem', { name: /^Search$/i })).toBeTruthy()
     expect(screen.getByRole('menuitem', { name: /code/i })).toBeTruthy()
     expect(screen.getByRole('menuitem', { name: /background jobs/i })).toBeTruthy()
-    expect(screen.getByRole('menuitem', { name: 'mcp · research · sources' })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: /MCP · research · sources/i })).toBeTruthy()
     expect(listTools).toHaveBeenCalledOnce()
+  })
+
+  it('localizes Ask user without exposing its protocol name', async () => {
+    render(
+      <SkillControl
+        {...props({
+          t: tZh,
+          useSessions: sessions('standard'),
+          listSkills: () => Promise.resolve([]),
+          listTools: () => Promise.resolve(WORK_TOOLS),
+        })}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: '拓展' }))
+    const askUser = await screen.findByRole('menuitem', { name: '询问用户' })
+    expect(askUser.textContent).not.toContain('ask_user_question')
+    fireEvent.focus(askUser)
+    expect(screen.getByRole('tooltip').textContent).toBe('需要补充信息或确认选项时向用户提问')
   })
 
   it('discards a selection result from the previous session', async () => {

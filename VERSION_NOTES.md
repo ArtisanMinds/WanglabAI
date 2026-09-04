@@ -1,5 +1,35 @@
 # 更新日志
 
+## [0.6.0-rc.31] - 2026.09.05
+
+RC.31 聚焦模型配置、Files 预览、拓展目录和历史会话加载。模型运行依赖
+`@earendil-works/pi-ai` 从 `0.82.1` 升级到 `0.84.2`，并以官方 DSH
+`dsh-v0.1.3-alpha.1`（`d347e703908d0406b7a7ef80e3a0e594d86b2215`）作为本轮选择性迁移
+基线。管理员 Connection 以原始模型 ID 为路由身份，独立保存显示名、上下文窗口、最大输出
+token、DSH catalog provider 与连接级协议；OpenAI Chat Completions、Responses 和 Anthropic
+Messages 使用各自模型列表协议，兼容网关的增强 `models` map 也可直接导入。Gemini 继续使用
+独立 `google-generative-ai` 格式，不经 OpenAI 形状猜测或二次转换。
+
+Files 仍是 DSH 原生可拖动 Details 列，新增从文件预览返回目录的明确入口，并为 PDF、PPTX、
+DOCX 全屏预览提供可见的退出动作。Workspace 目录响应继续由服务端派生并限制在当前会话 cwd，
+同时返回预览所需的实际内容类型。对话费用的“实时更新”仅在当前会话仍生成时出现；生成结束
+后后台结算轮询不再把已经完成的回复显示为进行中。
+
+历史会话列表删除逐条 `locate`、文件 `stat` 与冷日志读取，直接消费持久层 header 和
+`sessionListMetadata` 投影，缺少投影的会话保持可见，因此会话数量增长不再线性增加首页磁盘
+访问。Extensions 的 Tool/Skill 目录只在首次展开时并发读取；Chat 隐藏安装型 Skill，Work
+保留完整目录，Ask user 使用双语名称、说明和问号图标，MCP Tool 使用结构化名称。Command
+移除外置的 Model、Permission、Feedback，常用命令补齐中英文说明，并与 Skill 共用名称排序
+实现，减少重复代码。
+
+### Verification
+
+- DSH GUI 完整测试 `290 files / 4105 passed / 1 skipped`，模型、Files、Extensions、费用、
+  Command、历史列表和 OpenWebUI 后端聚焦测试均通过。
+- DSH production build、OpenWebUI production build、三类候选镜像及 `9900` 浏览器验收通过。
+- 发布仅更新现有 `wanglabai-rc13` 开发栈并继续复用原 PostgreSQL、Redis、Workspace 和
+  状态卷；不访问生产数据，不修改 New API 管理面。
+
 ## [0.6.0-rc.30] - 2026.09.05
 
 RC.30 聚焦 Files、Extensions、附件上传反馈和历史会话初始化四条高频交互链路。

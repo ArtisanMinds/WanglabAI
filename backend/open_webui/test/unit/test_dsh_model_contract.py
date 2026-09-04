@@ -3071,6 +3071,20 @@ def test_managed_profile_keeps_explicit_context_window_exact():
     assert profile["models"][0]["contextWindow"] == 1_000_000
 
 
+def test_managed_profile_keeps_explicit_output_limit():
+    profile = dsh_web._managed_catalog_profile(
+        "gpt-5.6",
+        {
+            "id": "gpt-5.6",
+            "api_type": "responses",
+            "catalogProvider": "openai",
+            "maxTokens": 128_000,
+        },
+    )
+
+    assert profile["models"][0]["maxTokens"] == 128_000
+
+
 def test_shared_catalog_sync_never_unsets_a_model_hidden_from_one_user(monkeypatch):
     models = {
         "alpha": {"id": "alpha", "name": "Alpha", "api_type": "responses"},

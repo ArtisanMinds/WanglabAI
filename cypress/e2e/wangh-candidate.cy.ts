@@ -641,14 +641,31 @@ describe('WangH candidate product surface', () => {
 				.filter((_, element) => /^(Files|文件)$/i.test(element.getAttribute('aria-label') ?? ''))
 				.should('be.visible')
 				.click();
-			cy.wait('@dshDirectory', { timeout: 60000 }).then(({ response }) => {
-				expect(response?.statusCode).to.equal(200);
-				const root = response?.body?.result?.value?.path;
-				if (typeof root !== 'string' || root === '') {
-					throw new Error('Conversation workspace root is unavailable');
-				}
-				cy.wrap(root, { log: false }).as('conversationWorkspaceRoot');
-			});
+				cy.wait('@dshDirectory', { timeout: 60000 }).then(({ response }) => {
+					expect(response?.statusCode).to.equal(200);
+					const value = response?.body?.result?.value;
+					const root = value?.path;
+					if (typeof root !== 'string' || root === '') {
+						throw new Error('Conversation workspace root is unavailable');
+					}
+					expect(value?.home, 'directory fence root').to.equal(root);
+					const exposed = Array.isArray(value?.entries)
+						? value.entries.map((entry: { name?: unknown }) => entry.name)
+						: [];
+					expect(exposed, 'repository directories are fenced').not.to.include.members([
+						'backend',
+						'src',
+						'subproject',
+						'.git'
+					]);
+					dshDocument().then((document) => {
+						const expected = (document.defaultView as Window & {
+							__DSH_WORKSPACE_ROOT__?: unknown;
+						} | null)?.__DSH_WORKSPACE_ROOT__;
+						expect(expected, 'injected conversation workspace root').to.equal(root);
+						cy.wrap(root, { log: false }).as('conversationWorkspaceRoot');
+					});
+				});
 			cy.location('pathname').should('eq', '/');
 			dshBody()
 				.find('[data-mode="workspace"] [data-workspace-file-panel]')

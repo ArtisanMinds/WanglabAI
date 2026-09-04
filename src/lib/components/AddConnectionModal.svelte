@@ -23,6 +23,7 @@
 		family?: string;
 		catalogProvider?: string;
 		contextWindow?: number;
+		maxTokens?: number;
 	};
 
 	export let onSubmit: (connection: unknown) => Promise<void> | void = () => {};
@@ -52,6 +53,7 @@
 	let modelName = '';
 	let catalogProvider = '';
 	let modelContextWindow = '';
+	let modelMaxTokens = '';
 	let modelIds: ConnectionModel[] = [];
 
 	let loading = false;
@@ -116,7 +118,8 @@
 		nameValue?: unknown,
 		familyValue?: unknown,
 		catalogProviderValue?: unknown,
-		contextWindowValue?: unknown
+		contextWindowValue?: unknown,
+		maxTokensValue?: unknown
 	) => {
 		const id = String(idValue ?? '')
 			.split(',', 1)[0]
@@ -126,12 +129,14 @@
 		const family = String(familyValue ?? '').trim();
 		const provider = normalizedCatalogProvider(catalogProviderValue);
 		const contextWindow = Number(contextWindowValue);
+		const maxTokens = Number(maxTokensValue);
 		return {
 			id,
 			name,
 			...(family ? { family } : {}),
 			...(provider ? { catalogProvider: provider } : {}),
-			...(Number.isSafeInteger(contextWindow) && contextWindow > 0 ? { contextWindow } : {})
+			...(Number.isSafeInteger(contextWindow) && contextWindow > 0 ? { contextWindow } : {}),
+			...(Number.isSafeInteger(maxTokens) && maxTokens > 0 ? { maxTokens } : {})
 		} satisfies ConnectionModel;
 	};
 
@@ -143,7 +148,8 @@
 				entry.name ?? entry.display_name,
 				entry.family ?? entry.provider_family,
 				entry.catalogProvider ?? entry.catalog_provider,
-				entry.contextWindow ?? entry.context_window ?? entry.context_length
+				entry.contextWindow ?? entry.context_window ?? entry.context_length,
+				entry.maxTokens ?? entry.max_tokens ?? entry.max_output_tokens
 			);
 		}
 		const parts = String(value ?? '')
@@ -173,7 +179,8 @@
 						entry.name,
 						entry.family ?? entry.provider_family,
 						entry.catalogProvider ?? entry.catalog_provider,
-						entry.contextWindow ?? entry.context_window ?? entry.context_length
+						entry.contextWindow ?? entry.context_window ?? entry.context_length,
+						entry.maxTokens ?? entry.max_tokens ?? entry.max_output_tokens
 					);
 				})
 				.filter((entry): entry is ConnectionModel => entry !== null);
@@ -200,20 +207,22 @@
 			modelName,
 			undefined,
 			catalogProvider,
-			modelContextWindow
+			modelContextWindow,
+			modelMaxTokens
 		);
 		return draft ? upsertModel(modelIds, draft) : [...modelIds];
 	};
 
 	const serializeModels = (models: ConnectionModel[]) =>
 		Object.fromEntries(
-			models.map(({ id, name, family, catalogProvider, contextWindow }) => [
+			models.map(({ id, name, family, catalogProvider, contextWindow, maxTokens }) => [
 				id,
 				{
 					name,
 					...(family ? { family } : {}),
 					...(catalogProvider ? { catalogProvider } : {}),
-					...(contextWindow ? { contextWindow } : {})
+					...(contextWindow ? { contextWindow } : {}),
+					...(maxTokens ? { maxTokens } : {})
 				}
 			])
 		);
@@ -277,7 +286,8 @@
 			modelName,
 			undefined,
 			catalogProvider,
-			modelContextWindow
+			modelContextWindow,
+			modelMaxTokens
 		);
 		if (model) {
 			modelIds = upsertModel(modelIds, model);
@@ -285,6 +295,7 @@
 			modelName = '';
 			catalogProvider = '';
 			modelContextWindow = '';
+			modelMaxTokens = '';
 		}
 	};
 
@@ -357,6 +368,7 @@
 			modelName = '';
 			catalogProvider = '';
 			modelContextWindow = '';
+			modelMaxTokens = '';
 			modelIds = [];
 		} finally {
 			loading = false;
@@ -380,6 +392,7 @@
 			modelIds = readModels(connection.config);
 			catalogProvider = '';
 			modelContextWindow = '';
+			modelMaxTokens = '';
 		}
 	};
 
@@ -620,7 +633,9 @@
 												</div>
 												<div class="truncate text-[10px] text-gray-400 dark:text-gray-500">
 													{interfaceLabel(apiType)}{model.contextWindow
-														? ` · ${model.contextWindow.toLocaleString()} tokens`
+														? ` · ${$i18n.t('Context window')} ${model.contextWindow.toLocaleString()}`
+														: ''}{model.maxTokens
+														? ` · ${$i18n.t('Maximum output tokens')} ${model.maxTokens.toLocaleString()}`
 														: ''}{model.catalogProvider ? ` · DSH ${model.catalogProvider}` : ''}
 												</div>
 											</div>
@@ -676,6 +691,21 @@
 										bind:value={modelName}
 										id="add-model-name-input"
 										placeholder={$i18n.t('Same as upstream ID')}
+									/>
+								</label>
+								<label
+									class="flex min-w-0 flex-col gap-0.5 text-[11px] text-gray-500"
+									for="add-model-output-input"
+								>
+									{$i18n.t('Maximum output tokens')}
+									<input
+										class="w-full min-w-0 bg-transparent text-sm text-gray-900 outline-hidden placeholder:text-gray-300 dark:text-gray-100 dark:placeholder:text-gray-700"
+										bind:value={modelMaxTokens}
+										id="add-model-output-input"
+										type="number"
+										min="1"
+										step="1"
+										placeholder={$i18n.t('Use DSH catalog default')}
 									/>
 								</label>
 								<label

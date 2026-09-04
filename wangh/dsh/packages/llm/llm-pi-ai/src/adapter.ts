@@ -359,7 +359,7 @@ export class PiAiAdapter extends LlmAdapter {
         // Harness-owned and therefore win collisions.
         headers: requestHeaders(profile.headers, options.purpose),
       })
-      const iterator = toStreamChunks(events, model.contextWindow, profile.replayIdentity)[Symbol.asyncIterator]()
+      const iterator = toStreamChunks(events, model.contextWindow, profile.replayIdentity, options.signal)[Symbol.asyncIterator]()
       let exhausted = false
       try {
         while (true) {

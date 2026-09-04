@@ -394,6 +394,11 @@ async def get_all_models_responses(request: Request, user: UserModel) -> list:
                         else {}
                     ),
                     **(
+                        {"maxTokens": model_info["maxTokens"]}
+                        if model_info.get("maxTokens")
+                        else {}
+                    ),
+                    **(
                         {
                             (
                                 "prompt_cache_retention"
@@ -554,6 +559,11 @@ async def get_models(
                     **(
                         {"contextWindow": model_info["contextWindow"]}
                         if model_info.get("contextWindow")
+                        else {}
+                    ),
+                    **(
+                        {"maxTokens": model_info["maxTokens"]}
+                        if model_info.get("maxTokens")
                         else {}
                     ),
                 }

@@ -133,9 +133,9 @@ pi-ai 依据提供方 id 与 baseURL 决定每个请求的形状：系统提示�
 
 草稿携带的是用户当下键入的凭据（如果有）；已经存好凭据的路由，在配置界面上只呈现一个脱敏描述符，因此询问会解析该路由的 `apiKeyEnv`，而不是不带认证发出去、再把端点的 401 报成密钥不对。键入的密钥优先，因为那正是被测试的那一把。解析只发生在真正要联网的路径上，因此 catalog 路由作答时完全不会触碰凭据。用户提供或已存储的探测密钥也会经过同样的去除空白与格式校验：HTTP 标头无法承载的值会被立即以 `LlmError('INVALID_CREDENTIAL')` 拒绝，而不会传到 `fetch`——否则会呈现为一个和端点不可达难以区分的、语义不明的 `ByteString` 失败。
 
-询问只读 `openai-completions` 与 `openai-responses`，它们「`GET /models` + bearer 认证」的形状是网关、自建服务与官方端点三方一致认可的那一种。Azure 尽管出身 OpenAI 也被排除——它用 `api-key` 标头认证并要求 `api-version` 查询参数——Codex 则走 OAuth；其余协议一律以 `DISCOVERY_UNSUPPORTED` 回答，让界面回退到手工填写，而不是把认证失败报成一个没有模型的提供方。`baseURL` 按前缀而非待解析 URL 处理，因此 `https://gateway.example/openai/v1` 这类部署路径会保留其路径段。
+询问通过 bearer 认证的 `GET /models` 读取 `openai-completions` 与 `openai-responses`，并通过原生 `x-api-key`、`anthropic-version` 标头和 `GET /v1/models?limit=1000` 读取 `anthropic-messages`。Azure 尽管出身 OpenAI 也被排除——它用 `api-key` 标头认证并要求 `api-version` 查询参数——Codex 则走 OAuth；Gemini 保持独立的 `google-generative-ai` 协议并由管理员手工填写，绝不猜测为 OpenAI 形状。其余协议一律以 `DISCOVERY_UNSUPPORTED` 回答。`baseURL` 按前缀而非待解析 URL 处理，因此 `https://gateway.example/openai/v1` 这类部署路径会保留其路径段。
 
-多数列表只公布 id；`context_window`/`context_length` 与 `max_output_tokens`/`max_tokens` 在网关提供时会被读取，没有可用 id 的条目会被跳过而不是让整份列表失败，其余仍由采纳方补齐。回复在四兆字节上限下读取，且上限落在实际收到的字节上——端点是用户自己填的 URL，因此会先看声明长度，但绝不把它当作边界。端点不可达、凭据被拒、响应非 JSON、以及响应没有 `data` 数组，都会以 `DISCOVERY_FAILED` 失败，消息点名端点；仅当 401 或 403 时才点名凭据。读取响应体期间被取消会呈现为 `ABORTED`，与请求发出之前被取消一致。
+OpenAI 风格的 `data` 数组与兼容网关使用的增强 `models` 对象都可读取。常见的 snake-case、camel-case、嵌套 `limit` 和 `top_provider` 容量字段会被规范成同一种模型条目；缺少名称时使用原始路由 id。没有可用 id 的条目会被跳过而不是让整份列表失败。探测会携带已存路由标头，原生认证标头则覆盖其中冲突项。回复在四兆字节上限下按实际接收字节读取。端点不可达、凭据被拒、响应非 JSON、以及响应不含任一受支持列表结构，都会以 `DISCOVERY_FAILED` 失败；取消则呈现为 `ABORTED`。
 
 ## 提供方／模型路由与回放
 

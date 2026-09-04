@@ -84,6 +84,7 @@ from open_webui.utils.harness_pool import (
     select_harness_worker,
 )
 from open_webui.utils.harness_runtime import (
+    _dsh_profile_overrides,
     _has_explicit_context_window,
     _model_context_window,
     _schedule_openwebui_title_task,
@@ -1848,6 +1849,7 @@ def _managed_model_catalog(request: Request) -> dict[str, dict]:
                     "provider_family",
                     "catalogProvider",
                     "contextWindow",
+                    "maxTokens",
                 ):
                     if model.get(key) not in (None, ""):
                         continue
@@ -2991,6 +2993,7 @@ def _managed_catalog_profile(model_id: str, model: dict) -> dict:
         model_profile["catalogModelId"] = catalog_model_id
     if _has_explicit_context_window(model):
         model_profile["contextWindow"] = _model_context_window(model_id, model)
+    model_profile.update(_dsh_profile_overrides(model)[1])
 
     profile = {
         "displayName": str(model.get("name") or model_id).strip() or model_id,

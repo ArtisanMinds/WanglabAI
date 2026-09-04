@@ -247,7 +247,7 @@ export const StatsLine = memo(function StatsLine({
     ? null
     : formatCost(billing.conversationCost)
   if (conversationCost !== null) groups.push(t('stats.billing', { conversation: conversationCost }))
-  if (billing?.state === 'pending') {
+  if (billing?.state === 'pending' && billing.active) {
     groups.push(t('stats.billingPending'))
   }
   if (stats.steps > 0) {

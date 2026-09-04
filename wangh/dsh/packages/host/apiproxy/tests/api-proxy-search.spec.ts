@@ -6,7 +6,6 @@
 
 import { describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import { stat } from 'node:fs/promises'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import SessionStore from '@deepseek-ai/dsh-session'
@@ -20,11 +19,6 @@ import {
 import type { RpcRequest } from '@deepseek-ai/dsh-host-apiproxy/api'
 import { RpcId } from '@deepseek-ai/dsh-host-apiproxy/api'
 import { createApiProxy } from '@deepseek-ai/dsh-host-apiproxy'
-
-vi.mock('node:fs/promises', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('node:fs/promises')>()
-  return { ...actual, stat: vi.fn(actual.stat) }
-})
 
 const sid = (value: string): SessionId => value as SessionId
 const defaults = { defaultModelSelection: () => ({ provider: 'p', model: 'm' }), cwd: '/tmp' }
@@ -750,22 +744,21 @@ describe('session.search', () => {
     expect(searchSessions.mock.calls[0]?.[0]).not.toHaveProperty('sessionFilters')
   })
 
-  it('propagates cancellation through visible-session collection and stops cold-summary work', async () => {
+  it('propagates cancellation after persistent session listing', async () => {
     const ctx = await baseContext()
     const controller = new AbortController()
     const cold = Array.from({ length: 32 }, (_, index) => header(`cold-${index}`, `/cold-${index}`))
     const list = vi.fn((signal?: AbortSignal) => {
       expect(signal).toBe(controller.signal)
+      controller.abort()
       return Promise.resolve(cold)
     })
-    let locateCalls = 0
+    const locate = vi.fn()
+    const readFrom = vi.fn()
     ctx.provide('sessionPersistence', {
       list,
-      locate: () => {
-        locateCalls++
-        controller.abort()
-        return undefined
-      },
+      locate,
+      readFrom,
     } as never)
     const searchSessions = vi.fn()
     ctx.provide('sessionQuery', { searchSessions } as never)
@@ -780,50 +773,41 @@ describe('session.search', () => {
       error: { code: 'cancelled' },
     })
     expect(list).toHaveBeenCalledOnce()
-    expect(locateCalls).toBe(1)
+    expect(locate).not.toHaveBeenCalled()
+    expect(readFrom).not.toHaveBeenCalled()
     expect(searchSessions).not.toHaveBeenCalled()
   })
 
-  it('awaits every started cold-summary stat before returning cancellation', async () => {
+  it('keeps cold session visibility metadata-only', async () => {
     const ctx = await baseContext()
-    const controller = new AbortController()
     const cold = Array.from({ length: 16 }, (_, index) => header(`cold-${index}`, `/cold-${index}`))
-    const statGates = cold.map(() => Promise.withResolvers<{ mtimeMs: number }>())
-    const statMock = vi.mocked(stat)
-    statMock.mockClear()
-    for (const gate of statGates) {
-      statMock.mockImplementationOnce((() => gate.promise) as never)
-    }
+    const locate = vi.fn()
+    const readFrom = vi.fn()
     ctx.provide('sessionPersistence', {
       list: () => Promise.resolve(cold),
-      locate: (meta: SessionHeader) => ({ kind: 'jsonl', path: `/logs/${meta.id}.jsonl` }),
+      locate,
+      readFrom,
     } as never)
-    const searchSessions = vi.fn()
+    const searchSessions = vi.fn(() => Promise.resolve({
+      items: [hit('cold-15')],
+    }))
     ctx.provide('sessionQuery', { searchSessions } as never)
 
-    let settled = false
-    const responsePromise = createApiProxy(ctx, defaults).sessions.search(
-      request('cancel-during-cold-stats'),
-      controller.signal,
-    ).finally(() => {
-      settled = true
-    })
-    await vi.waitFor(() => {
-      expect(statMock).toHaveBeenCalledTimes(16)
-    })
+    const response = await createApiProxy(ctx, defaults).sessions.search(
+      request('metadata-only-cold-list'),
+      new AbortController().signal,
+    )
 
-    controller.abort()
-    statGates[0]!.resolve({ mtimeMs: 101 })
-    await new Promise<void>(resolve => setImmediate(resolve))
-    expect(settled).toBe(false)
-
-    for (const gate of statGates.slice(1)) gate.resolve({ mtimeMs: 102 })
-    const response = await responsePromise
-    expect(response.result).toMatchObject({
-      ok: false,
-      error: { code: 'cancelled' },
+    expect(response.result).toEqual({
+      ok: true,
+      value: {
+        items: [{ sessionId: 'cold-15', snippet: 'match 0' }],
+        hasMore: false,
+      },
     })
-    expect(searchSessions).not.toHaveBeenCalled()
+    expect(searchSessions).toHaveBeenCalledOnce()
+    expect(locate).not.toHaveBeenCalled()
+    expect(readFrom).not.toHaveBeenCalled()
   })
 
   it('maps missing composition, query cancellation, and provider failure', async () => {

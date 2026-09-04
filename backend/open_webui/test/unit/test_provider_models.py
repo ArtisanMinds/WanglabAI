@@ -116,6 +116,19 @@ def test_structured_model_keeps_explicit_context_window():
     assert entry["contextWindow"] == 1_000_000
 
 
+def test_structured_model_keeps_explicit_output_limit():
+    entry = parse_connection_model_entry(
+        "responses",
+        {
+            "id": "gpt-5.6",
+            "name": "GPT 5.6",
+            "maxTokens": 128_000,
+        },
+    )
+
+    assert entry["maxTokens"] == 128_000
+
+
 def test_structured_model_uses_its_connection_protocol():
     entry = parse_connection_model_entry(
         "responses",

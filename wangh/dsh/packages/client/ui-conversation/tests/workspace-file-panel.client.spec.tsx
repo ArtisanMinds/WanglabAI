@@ -26,10 +26,13 @@ import { pptxPreviewResult, requestPptxPreview } from '../src/client/skeleton/pp
 import { zh } from '../src/client/locales.ts'
 
 const originalParent = Object.getOwnPropertyDescriptor(window, 'parent')
+const originalExitFullscreen = Object.getOwnPropertyDescriptor(document, 'exitFullscreen')
 afterEach(() => {
   cleanup()
   if (originalParent === undefined) delete (window as unknown as { parent?: Window }).parent
   else Object.defineProperty(window, 'parent', originalParent)
+  if (originalExitFullscreen === undefined) delete (document as Document & { exitFullscreen?: () => Promise<void> }).exitFullscreen
+  else Object.defineProperty(document, 'exitFullscreen', originalExitFullscreen)
 })
 
 const t = makeTranslate(zh, commonZh)
@@ -574,6 +577,46 @@ describe('WorkspaceFilePanel', () => {
     )
     expect(document.querySelector('[data-pdf-preview]')).not.toBeNull()
     expect(screen.getByLabelText('下载文件').getAttribute('download')).toBe('report.pdf')
+  })
+
+  it('enters and exits document fullscreen and returns to the workspace explorer', async () => {
+    const fs = workspaces({
+      path: '/workspace/docs/report.pdf',
+      mediaType: 'application/pdf',
+      encoding: 'base64',
+      content: 'JVBERi0xLjc=',
+      size: 8,
+    })
+    const onCloseFile = vi.fn()
+    render(
+      <WorkspaceFilePanel
+        sessionId={SESSION}
+        cwd="/workspace"
+        path="/workspace/docs/report.pdf"
+        workspaces={fs}
+        onOpenFile={noopOpenFile}
+        onCloseFile={onCloseFile}
+        layout="workspace"
+        t={t}
+      />,
+    )
+
+    const preview = await vi.waitFor(() => {
+      const element = document.querySelector<HTMLDivElement>('[data-pdf-preview]')
+      expect(element).not.toBeNull()
+      return element!
+    })
+    const requestFullscreen = vi.fn(async () => undefined)
+    const exitFullscreen = vi.fn(async () => undefined)
+    Object.defineProperty(preview, 'requestFullscreen', { configurable: true, value: requestFullscreen })
+    Object.defineProperty(document, 'exitFullscreen', { configurable: true, value: exitFullscreen })
+
+    fireEvent.click(screen.getByLabelText('全屏预览'))
+    expect(requestFullscreen).toHaveBeenCalledOnce()
+    fireEvent.click(screen.getByLabelText('退出全屏'))
+    expect(exitFullscreen).toHaveBeenCalledOnce()
+    fireEvent.click(screen.getByLabelText('返回文件列表'))
+    expect(onCloseFile).toHaveBeenCalledOnce()
   })
 
   it('accepts legacy media_type payloads and MIME parameters for PDF routing', async () => {

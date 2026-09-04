@@ -43,6 +43,8 @@ interface WorkspaceFilePanelProps {
   /** Save UTF-8 text through the active chat executor. */
   saveFile?: (path: string, content: string) => Promise<void>
   onOpenFile: (path: string) => void
+  /** Return the full workspace surface from a file preview to its explorer. */
+  onCloseFile?: () => void
   /** Persist folder navigation in the owning DSH session store. */
   onDirectoryChange?: (path: string) => void
   /** Full workspace uses the resident explorer/viewer split; details stays compact. */
@@ -298,6 +300,39 @@ function readBlockLabels(t: TranslateNS<'conversation'>): ReadBlockLabels {
   }
 }
 
+function FullscreenActions({
+  target,
+  t,
+}: {
+  target: { readonly current: HTMLDivElement | null }
+  t: TranslateNS<'conversation'>
+}) {
+  return (
+    <>
+      <Tooltip label={t('file.fullscreen')} side="bottom" delayMs={400}>
+        <button
+          type="button"
+          className={`${css.iconButton} ${css.enterFullscreen}`}
+          aria-label={t('file.fullscreen')}
+          onClick={() => { void target.current?.requestFullscreen() }}
+        >
+          <IconFullscreenOutline16 />
+        </button>
+      </Tooltip>
+      <Tooltip label={t('file.exitFullscreen')} side="bottom" delayMs={400}>
+        <button
+          type="button"
+          className={`${css.iconButton} ${css.exitFullscreen}`}
+          aria-label={t('file.exitFullscreen')}
+          onClick={() => { void document.exitFullscreen() }}
+        >
+          <IconCloseOutline16 />
+        </button>
+      </Tooltip>
+    </>
+  )
+}
+
 function PdfPreview({ view, title, t }: { view: WorkspaceFileView; title: string; t: TranslateNS<'conversation'> }) {
   const root = useRef<HTMLDivElement>(null)
   const url = useBinaryUrl(view)
@@ -311,21 +346,7 @@ function PdfPreview({ view, title, t }: { view: WorkspaceFileView; title: string
           {title.split(/[\\/]/).at(-1) ?? title}
         </span>
         <div className={css.pdfActions}>
-          <Tooltip label={t('file.fullscreen')} side="bottom" delayMs={400}>
-            <button
-              type="button"
-              className={css.iconButton}
-              aria-label={t('file.fullscreen')}
-              onClick={() => {
-                const element = root.current
-                if (element !== null && typeof element.requestFullscreen === 'function') {
-                  void element.requestFullscreen()
-                }
-              }}
-            >
-              <IconFullscreenOutline16 />
-            </button>
-          </Tooltip>
+          <FullscreenActions target={root} t={t} />
           <Tooltip label={t('file.download')} side="bottom" delayMs={400}>
             <a
               className={css.iconButton}
@@ -416,21 +437,7 @@ function PptxPreview({
           {title.split(/[\\/]/).at(-1) ?? title}
         </span>
         <div className={css.pdfActions}>
-          <Tooltip label={t('file.fullscreen')} side="bottom" delayMs={400}>
-            <button
-              type="button"
-              className={css.iconButton}
-              aria-label={t('file.fullscreen')}
-              onClick={() => {
-                const element = root.current
-                if (element !== null && typeof element.requestFullscreen === 'function') {
-                  void element.requestFullscreen()
-                }
-              }}
-            >
-              <IconFullscreenOutline16 />
-            </button>
-          </Tooltip>
+          <FullscreenActions target={root} t={t} />
           <Tooltip label={t('file.download')} side="bottom" delayMs={400}>
             <a
               className={css.iconButton}
@@ -554,18 +561,7 @@ function DocxPreview({
           {title.split(/[\\/]/).at(-1) ?? title}
         </span>
         <div className={css.pdfActions}>
-          <Tooltip label={t('file.fullscreen')} side="bottom" delayMs={400}>
-            <button
-              type="button"
-              className={css.iconButton}
-              aria-label={t('file.fullscreen')}
-              onClick={() => {
-                void root.current?.requestFullscreen()
-              }}
-            >
-              <IconFullscreenOutline16 />
-            </button>
-          </Tooltip>
+          <FullscreenActions target={root} t={t} />
           <Tooltip label={t('file.download')} side="bottom" delayMs={400}>
             <a
               className={css.iconButton}
@@ -684,6 +680,7 @@ export function WorkspaceFilePanel({
   uploadFile,
   saveFile,
   onOpenFile,
+  onCloseFile,
   onDirectoryChange,
   layout = 'details',
   t,
@@ -1239,6 +1236,19 @@ export function WorkspaceFilePanel({
     <section className={css.viewer} aria-label={t('file.viewer')}>
       {path !== undefined && (
         <div className={css.viewerToolbar}>
+          {layout === 'workspace' && onCloseFile !== undefined && (
+            <Tooltip label={t('file.backToExplorer')} side="bottom" delayMs={400}>
+              <button
+                type="button"
+                className={css.iconButton}
+                aria-label={t('file.backToExplorer')}
+                disabled={saving}
+                onClick={onCloseFile}
+              >
+                <IconChevronLeftOutline14 />
+              </button>
+            </Tooltip>
+          )}
           {(() => {
             const FileIcon = fileIcon(title)
             return <FileIcon className={css.viewerIcon} />

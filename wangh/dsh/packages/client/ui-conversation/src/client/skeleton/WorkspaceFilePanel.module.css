@@ -694,6 +694,22 @@
   cursor: default;
 }
 
+.exitFullscreen {
+  display: none;
+}
+
+.pdf:fullscreen .enterFullscreen,
+.presentation:fullscreen .enterFullscreen,
+.word:fullscreen .enterFullscreen {
+  display: none;
+}
+
+.pdf:fullscreen .exitFullscreen,
+.presentation:fullscreen .exitFullscreen,
+.word:fullscreen .exitFullscreen {
+  display: grid;
+}
+
 .hiddenInput {
   position: absolute;
   width: 1px;

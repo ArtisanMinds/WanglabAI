@@ -110,6 +110,11 @@ def _build_structured_entry(
         raw.get("context_window"),
         raw.get("context_length"),
     )
+    max_tokens = _positive_int(
+        raw.get("maxTokens"),
+        raw.get("max_tokens"),
+        raw.get("max_output_tokens"),
+    )
     return {
         "provider": provider,
         "display_name": display_name,
@@ -119,6 +124,7 @@ def _build_structured_entry(
         "model": model_name,
         **({"catalogProvider": catalog_provider} if catalog_provider else {}),
         **({"contextWindow": context_window} if context_window else {}),
+        **({"maxTokens": max_tokens} if max_tokens else {}),
     }
 
 

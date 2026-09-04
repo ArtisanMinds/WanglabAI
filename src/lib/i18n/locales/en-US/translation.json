@@ -338,6 +338,7 @@
 	"Content lengths (character counts only)": "",
 	"Context Length": "",
 	"Context window": "Context window",
+	"Maximum output tokens": "Maximum output tokens",
 	"Continue with Email": "",
 	"Continue with {{provider}}": "",
 	"Continued from chat": "",

@@ -339,6 +339,7 @@
 	"Content lengths (character counts only)": "内容长度（仅统计字符）",
 	"Context Length": "上下文长度",
 	"Context window": "上下文窗口",
+	"Maximum output tokens": "最大输出 token 数",
 	"Continue with Email": "使用邮箱登录",
 	"Continue with {{provider}}": "使用 {{provider}} 继续",
 	"Continued from chat": "续接自对话",

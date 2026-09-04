@@ -220,7 +220,7 @@ describe('candidates', () => {
     const { source, listCalls } = await bench()
     const list = await source.candidates(proj('s1'), req('g'))
     expect(listCalls).toEqual([{ sessionId: sid('s1') }])
-    expect(list).toEqual([{ name: 'goal', description: 'leadingInput kind', hint: 'goal text' }])
+    expect(list).toEqual([{ name: 'goal', description: 'command:catalog.goal', hint: 'goal text' }])
   })
 
   it('matches case-insensitive subsequences and ranks prefixes, boundaries, adjacency, gaps, then source order', async () => {
@@ -262,6 +262,19 @@ describe('candidates', () => {
 
     const names = (await source.candidates(proj('s1'), req(''))).map(candidate => candidate.name)
     expect(names).toEqual(['plan', 'goal'])
+  })
+
+  it('localizes known descriptions and preserves unknown host descriptions', async () => {
+    const commands = [
+      { name: 'compact', description: 'host compact copy' },
+      { name: 'custom', description: 'deployment command' },
+    ]
+    const { source } = await bench({ commands: () => Promise.resolve({ commands }) })
+
+    await expect(source.candidates(proj('s1'), req(''))).resolves.toEqual([
+      { name: 'compact', description: 'command:catalog.compact' },
+      { name: 'custom', description: 'deployment command' },
+    ])
   })
 
   it('hides leadingInput commands at inline position', async () => {

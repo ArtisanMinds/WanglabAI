@@ -10,6 +10,10 @@ export const zh = {
   'overlay.aria': '/{command} 选项',
   'listbox.aria': '/{command} 匹配项',
   'notice.imagesUnsupported': '/{command} 不接受图片附件，请先移除图片',
+  'catalog.compact': '压缩较早的对话上下文',
+  'catalog.export': '将当前对话日志下载为 ZIP 文件',
+  'catalog.goal': '设置或查看长期任务目标',
+  'catalog.plan': '进入或退出计划模式',
 } satisfies Record<string, string>
 
 /** The command namespace key union. */
@@ -25,4 +29,8 @@ export const en = {
   'overlay.aria': '/{command} options',
   'listbox.aria': '/{command} matches',
   'notice.imagesUnsupported': '/{command} does not accept image attachments; remove them first',
+  'catalog.compact': 'Compact older conversation history',
+  'catalog.export': 'Download this conversation log as a ZIP archive',
+  'catalog.goal': 'Set or view a long-running task goal',
+  'catalog.plan': 'Enter or leave plan mode',
 } satisfies Record<CommandKey, string>

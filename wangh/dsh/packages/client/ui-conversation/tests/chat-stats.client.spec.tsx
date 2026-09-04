@@ -398,6 +398,7 @@ describe('StatsLine', () => {
 
     await act(async () => { await Promise.resolve() })
     await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+    expect(view.container.textContent).not.toContain('Updating cost')
     await act(async () => { await vi.advanceTimersByTimeAsync(2_000) })
     expect(loadBilling).toHaveBeenCalledTimes(3)
     expect(view.container.textContent).toContain('Conversation ¥0.45')

@@ -12,6 +12,7 @@ import {
   IconIntegrationsOutline16,
   IconLinkOutline14,
   IconListPenOutline16,
+  IconQuestionOutline14,
   IconSearchOutline16,
   IconSkillOutline16,
   IconTerminalOutline16,
@@ -129,13 +130,14 @@ function toolGroups(
   const otherTools = tools.filter((tool) => !knownToolNames.has(tool.name) && !CORE_TOOL_NAMES.has(tool.name))
   if (mode !== 'chat')
     groups.push(
-      ...otherTools.map((tool) => ({
-        id: `tool:${tool.name}`,
-        label: tool.name.startsWith('mcp__') ? tool.name.split('__').filter(Boolean).join(' · ') : tool.name,
-        description: tool.description,
-        icon: <IconCordisPluginOutline14 size={14} />,
-        tools: [tool],
-      })),
+      ...otherTools.map((tool) => {
+        const presentation = toolPresentation(tool, t)
+        return {
+          id: `tool:${tool.name}`,
+          ...presentation,
+          tools: [tool],
+        }
+      }),
     )
   return [...groups]
 }
@@ -174,6 +176,33 @@ function skillPresentation(
     label: skill.name,
     description: skill.whenToUse ?? skill.description,
     icon: <IconSkillOutline16 size={14} />,
+  }
+}
+
+function toolPresentation(
+  tool: ToolEntry,
+  t: SkillControlProps['t'],
+): { label: string; description: string; icon: ReactNode } {
+  if (tool.name === 'ask_user_question') {
+    return {
+      label: t('capabilities.tool.askUser'),
+      description: t('capabilities.tool.askUser.hint'),
+      icon: <IconQuestionOutline14 size={14} />,
+    }
+  }
+  if (tool.name.startsWith('mcp__')) {
+    const [, server = 'MCP', ...parts] = tool.name.split('__')
+    const action = parts.join(' ').replaceAll('_', ' ')
+    return {
+      label: action === '' ? `MCP · ${server}` : `MCP · ${server} · ${action}`,
+      description: tool.description,
+      icon: <IconCordisPluginOutline14 size={14} />,
+    }
+  }
+  return {
+    label: tool.name.replaceAll('_', ' '),
+    description: tool.description,
+    icon: <IconCordisPluginOutline14 size={14} />,
   }
 }
 
@@ -245,7 +274,7 @@ export function SkillControl({
   }, [agentPreset])
 
   useEffect(() => {
-    if (!sessionAvailable || state.status !== 'idle') return
+    if (!open || !sessionAvailable || state.status !== 'idle') return
     const abort = new AbortController()
     const generation = lifecycle.current.generation
     lifecycle.current.abort = abort
@@ -263,7 +292,7 @@ export function SkillControl({
         error: errors.length === 0 ? null : errors.join(' · '),
       })
     })
-  }, [listSkills, listTools, sessionAvailable, state.status])
+  }, [listSkills, listTools, open, sessionAvailable, state.status])
 
   const applySelection = async (
     nextTools: readonly string[] | undefined,
@@ -303,7 +332,7 @@ export function SkillControl({
   }
 
   const groups = toolGroups(mode, state.tools, t)
-  const skills = state.skills
+  const skills = mode === 'chat' ? [] : state.skills
   const enabledTools = new Set(state.tools.filter((item) => item.enabled).map((item) => item.name))
   const enabledSkills = new Set(state.skills.filter((item) => item.enabled).map((item) => item.name))
   const visibleToolNames = new Set(groups.flatMap((group) => group.tools.map((tool) => tool.name)))
