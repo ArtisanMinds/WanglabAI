@@ -18,7 +18,7 @@ export interface Columns { sidebar: number; center: number; details: number }
 
 // Contract-frozen geometry: the three-column concession chain's fixed points.
 /** Center column floor; only the final fallback may go below it. */
-export const CENTER_MIN = 640
+export const CENTER_MIN = 420
 /** Sidebar drag clamp floor. */
 export const SIDEBAR_MIN = 264
 /** Sidebar drag clamp ceiling. */
@@ -32,11 +32,11 @@ export const SIDEBAR_COLLAPSED = 56
  * (stores.ts narrowExpanded). */
 export const SIDEBAR_AUTO_COLLAPSE = 1024
 /** Details drag clamp floor. */
-export const DETAILS_MIN = 300
+export const DETAILS_MIN = 320
 /** Details drag clamp ceiling. */
-export const DETAILS_MAX = 840
+export const DETAILS_MAX = 1280
 /** Details width before any user drag. */
-export const DETAILS_DEFAULT = 640
+export const DETAILS_DEFAULT = 420
 
 /**
  * Clamp a panel width into its contract range.

@@ -1,9 +1,8 @@
 /**
  * Command-directory cache keyed by session: one entry per served catalog —
  * every session is agent-backed, so `command.list({sessionId})` is the only
- * request fields. Each entry keeps the single-flight / soft-hard invalidation
- * / epoch-guard behavior of the original global cache; the session-key axis
- * is the only extra dimension.
+ * request field. Each entry keeps one fetch in flight and folds any number of
+ * invalidations during that fetch into one trailing refresh.
  */
 import type { CommandDescriptor } from '@deepseek-ai/dsh-commands/types'
 import type { SessionId } from '@deepseek-ai/dsh-client-runtime/client'
@@ -24,8 +23,8 @@ export type FetchCommands = (sessionId: SessionId) => Promise<readonly CommandDe
 class Entry {
   state: DirectoryStatus = 'cold'
   commands: readonly CommandDescriptor[] = []
-  /** Bumped at each pull start; only the latest pull may publish its outcome. */
-  epoch = 0
+  refreshing: Promise<void> | null = null
+  dirty = false
   lastError: unknown
   waiters: Array<() => void> = []
 }
@@ -85,30 +84,29 @@ export class CommandDirectory {
   }
 
   /**
-   * Start one pull for one session. Publishes ready/failed only while it is
-   * still the key's latest pull (epoch guard); a ready snapshot is not
-   * demoted while the pull flies.
+   * Refresh one session with one in-flight request. Repeated invalidations
+   * share that request and cause at most one trailing pull after it settles;
+   * a ready snapshot is not demoted while either pull is active.
    * @param sessionId - session key.
    * @returns settled when this pull's outcome is published or discarded.
    */
-  async refresh(sessionId: SessionId): Promise<void> {
+  refresh(sessionId: SessionId): Promise<void> {
     const entry = this.entry(sessionId)
-    const epoch = ++entry.epoch
-    if (entry.state !== 'ready') entry.state = 'pending'
-    try {
-      const commands = await this.fetchCommands(sessionId)
-      if (epoch !== entry.epoch) return
-      entry.commands = commands
-      entry.state = 'ready'
-      entry.lastError = undefined
-    } catch (error) {
-      if (epoch !== entry.epoch) return
-      entry.commands = []
-      entry.state = 'failed'
-      entry.lastError = error
-    } finally {
-      if (epoch === entry.epoch) notifyWaiters(entry)
+    if (entry.refreshing !== null) {
+      entry.dirty = true
+      if (entry.state !== 'ready') entry.state = 'pending'
+      return entry.refreshing
     }
+    if (entry.state !== 'ready') entry.state = 'pending'
+    let complete!: () => void
+    const refreshing = new Promise<void>((resolve) => { complete = resolve })
+    entry.refreshing = refreshing
+    void this.pullUntilClean(sessionId, entry).then(() => {
+      entry.refreshing = null
+      complete()
+      notifyWaiters(entry)
+    })
+    return refreshing
   }
 
   /**
@@ -140,6 +138,24 @@ export class CommandDirectory {
       this.entries.set(sessionId, entry)
     }
     return entry
+  }
+
+  private async pullUntilClean(sessionId: SessionId, entry: Entry): Promise<void> {
+    do {
+      entry.dirty = false
+      try {
+        const commands = await this.fetchCommands(sessionId)
+        if (entry.dirty) continue
+        entry.commands = commands
+        entry.state = 'ready'
+        entry.lastError = undefined
+      } catch (error) {
+        if (entry.dirty) continue
+        entry.commands = []
+        entry.state = 'failed'
+        entry.lastError = error
+      }
+    } while (entry.dirty)
   }
 }
 

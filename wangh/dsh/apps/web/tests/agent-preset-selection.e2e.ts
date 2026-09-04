@@ -254,10 +254,10 @@ describe('web e2e: agent-preset selection', () => {
     const onMinimal = await menuOptions(page)
     expect(onMinimal.some(option => option.startsWith('compact'))).toBe(true)
     expect(onMinimal.some(option => option.startsWith('plan'))).toBe(false)
-    // The host-plane commands and the client's own contribution are the
-    // floor: they belong to no preset and never move.
+    // Goal remains a host command; model selection belongs to its dedicated
+    // composer control and must not return to the slash catalog.
     expect(onMinimal.some(option => option.startsWith('goal'))).toBe(true)
-    expect(onMinimal.some(option => option.startsWith('model'))).toBe(true)
+    expect(onMinimal.some(option => option.startsWith('model'))).toBe(false)
     await composer.fill('')
 
     // Switching back up reaches the host at all — the chip compares the pick

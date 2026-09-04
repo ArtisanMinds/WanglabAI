@@ -90,7 +90,7 @@ interface BenchOptions {
   rightItems?: React.ReactNode
   attachments?: readonly ComposerAttachment[]
   addImages?: (files: readonly File[]) => string | null
-  uploadFiles?: (files: readonly File[]) => Promise<void>
+  uploadFiles?: (files: readonly File[]) => Promise<readonly string[]>
   commandMenuOpen?: boolean
   busyEnter?: 'queue' | 'steer'
   toggleCommandMenu?: (selection: { start: number; end: number }) => void
@@ -227,7 +227,7 @@ function attachmentOwner(slotCalls: readonly { key: string; owner: unknown }[]):
 describe('composer file intake', () => {
   it('partitions pasted images and workspace files while preserving text', () => {
     const addImages = vi.fn(() => null)
-    const uploadFiles = vi.fn(() => Promise.resolve())
+    const uploadFiles = vi.fn(() => Promise.resolve(['/workspace/report.pdf']))
     const { textarea, shell } = bench({ addImages, uploadFiles })
     const image = new File([Uint8Array.of(1, 2, 3)], 'pixel.png', { type: 'image/png' })
     const document = new File(['report'], 'report.pdf', { type: 'application/pdf' })
@@ -289,7 +289,7 @@ describe('composer file intake', () => {
 
   it('routes ordinary files to the workspace uploader without applying image limits', () => {
     const addImages = vi.fn(() => null)
-    const uploadFiles = vi.fn(() => Promise.resolve())
+    const uploadFiles = vi.fn(() => Promise.resolve(['/workspace/a.pdf', '/workspace/b.pdf']))
     const result = bench({
       addImages,
       uploadFiles,
@@ -313,7 +313,7 @@ describe('composer file intake', () => {
   })
 
   it('uploads ordinary files selected from the composer paperclip', () => {
-    const uploadFiles = vi.fn(() => Promise.resolve())
+    const uploadFiles = vi.fn(() => Promise.resolve(['/workspace/notes.md']))
     const result = bench({ uploadFiles })
     const input = result.view.container.querySelector<HTMLInputElement>('input[type="file"]')!
     const document = new File(['notes'], 'notes.md', { type: 'text/markdown' })
@@ -323,7 +323,7 @@ describe('composer file intake', () => {
   })
 
   it('keeps submission disabled until a workspace upload settles', async () => {
-    const pending = Promise.withResolvers<void>()
+    const pending = Promise.withResolvers<readonly string[]>()
     const result = bench({ draft: 'Use the report', uploadFiles: () => pending.promise })
     const input = result.view.container.querySelector<HTMLInputElement>('input[type="file"]')!
     fireEvent.change(input, {
@@ -332,8 +332,9 @@ describe('composer file intake', () => {
 
     expect(result.button.disabled).toBe(true)
     expect(result.view.getByRole('button', { name: '正在上传文件…' }).getAttribute('aria-busy')).toBe('true')
-    pending.resolve()
+    pending.resolve(['/workspace/report.pdf'])
     await waitFor(() => { expect(result.button.disabled).toBe(false) })
+    expect(result.view.getByText('已上传 1 个文件到 /workspace/report.pdf')).toBeTruthy()
   })
 
   it('projects display-ready limits into the attachment slot', () => {

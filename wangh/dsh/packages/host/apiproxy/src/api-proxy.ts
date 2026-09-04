@@ -663,13 +663,10 @@ function sessionToolSelection(session: Pick<Session, 'events'>): readonly string
 }
 
 /** Native capabilities available without an Extensions selection. */
-const CORE_NATIVE_TOOL_NAMES = new Set(['bash', 'read', 'read_image', 'glob', 'grep', 'skill', 'ask_user_question'])
+const CORE_NATIVE_TOOL_NAMES = new Set(['bash', 'read', 'read_image', 'glob', 'grep', 'skill', 'exit_plan_mode'])
 
 /** Optional native tools exposed by the lightweight Chat composition. */
 const CHAT_OPTIONAL_TOOL_NAMES = new Set(['web_search', 'web_fetch', 'write', 'edit', 'str_replace_editor', 'lsp'])
-
-/** Product defaults added by Work while remaining user-switchable. */
-const WORK_DEFAULT_TOOL_NAMES = CHAT_OPTIONAL_TOOL_NAMES
 
 /** Advance the Session-list hint projection by one committed event. */
 function applySessionListMetadata(state: SessionListMetadata, event: SessionEvent): SessionListMetadata {
@@ -1894,10 +1891,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
       const presetTools = agentCtx.get('tools')
       if (presetTools !== undefined) {
         const available = presetTools.selectableSchemas(agent).map((tool) => tool.name)
-        selected = available.filter(
-          (name) =>
-            CORE_NATIVE_TOOL_NAMES.has(name) || (agentPreset === 'standard' && WORK_DEFAULT_TOOL_NAMES.has(name)),
-        )
+        selected = available.filter((name) => CORE_NATIVE_TOOL_NAMES.has(name))
         record = true
       }
     }
@@ -1925,13 +1919,11 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
   }
 
   /** Reset a blank session to the native tools supplied by its Chat/Work preset. */
-  function selectPresetTools(agent: Agent, agentPreset: string): void {
+  function selectPresetTools(agent: Agent): void {
     const tools = agent.ctx.get('tools')
     if (tools === undefined) return
     const available = tools.selectableSchemas(agent).map((tool) => tool.name)
-    const selected = available.filter(
-      (name) => CORE_NATIVE_TOOL_NAMES.has(name) || (agentPreset === 'standard' && WORK_DEFAULT_TOOL_NAMES.has(name)),
-    )
+    const selected = available.filter((name) => CORE_NATIVE_TOOL_NAMES.has(name))
     replaceToolSelection(agent, tools, selected, true)
   }
 
@@ -4638,7 +4630,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
           try {
             const preset = await presets.recompose(agent.ctx, agentPreset)
             await selectPresetSkills(agent, preset.id)
-            selectPresetTools(agent, preset.id)
+            selectPresetTools(agent)
             // Recorded only after the swap committed: the log states what the
             // agent runs, and a rejected mount leaves the previous composition.
             agent.session.append('agent-preset/selected', { agentPreset: preset.id })

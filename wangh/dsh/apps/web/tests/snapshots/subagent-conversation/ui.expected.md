@@ -54,7 +54,7 @@
 - 'button "Access mode, current: Custom"': Custom
 - button "Extensions":
   - img
-  - text: Extensions · Work
+  - text: Extensions
   - img
 - button "6% of context used"
 - button "Send message" [disabled]

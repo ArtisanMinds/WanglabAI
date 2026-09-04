@@ -1,5 +1,35 @@
 # 更新日志
 
+## [0.6.0-rc.30] - 2026.09.05
+
+RC.30 聚焦 Files、Extensions、附件上传反馈和历史会话初始化四条高频交互链路。
+Files 继续使用 DSH 原生 Details 列，不增加悬浮层或第二套 Workspace：默认宽度收窄到
+`420px`，用户可通过现有全高分隔条在 `320–1280px` 间连续拖动，列宽直接参与主网格计算并
+压缩、重排对话内容；对话列保留 `420px` 下限，使文件预览可以获得更多实际工作宽度。
+Session Header 的 Files 与 Terminal 操作组恢复到距右侧 `28px`，不再保留无对应控件的
+`60px` 空白。
+
+Extensions 入口只显示一个“拓展 / Extensions”名称，不再重复 Chat、Work 或 Custom 模式。
+真实 DSH Session 可用后即并行预取原生 `tool.list` 与 `skill.list`，首次打开只展示驻留目录，
+不再临时触发两次网络等待。Chat 与 Work 都能选择实际安装的文档 Skill；Work 继续额外提供
+用户询问、后台任务、子代理、工作流及其他真实 Tool。菜单不生成仓库中没有安装的能力，
+所有可见拓展初始关闭，内部 `exit_plan_mode` 则保持可用且不暴露为用户拓展开关。
+
+桌面文件继续通过浏览器 multipart 二进制上传到服务端派生的当前工作区，而不是把桌面路径
+交给 Agent。上传 RPC 现在返回每个文件的实际工作区路径；草稿插入结构化文件引用后，界面
+同步提示复制数量和目标目录。历史会话的 Command 目录改为每 Session 单飞，请求期间发生的
+任意次数失效只合并为一次尾随刷新，消除同一会话初始化时约七个并发 `commands/list` 请求。
+
+### Verification
+
+- 相关布局、Extensions、上传和 Command 目录测试 `155/155` 通过；完整 DSH GUI 测试
+  `289 files / 4101 passed / 1 skipped`，DSH typecheck 与 `git diff --check` 通过。
+- DSH Web production build 成功；五个关键浏览器文件 `22/22` 通过。完整 Web 回归中
+  `78` 个文件通过、`1` 个跳过；唯一旧断言改为显式选择 `web_fetch` 与 `web_search` 后，
+  真实 CLI 文件复测 `4` 个通过、`8` 个按环境跳过。
+- 发布仅替换唯一 `wanglabai-rc13` 开发栈在 `9900` 使用的三类候选镜像，继续复用既有
+  PostgreSQL、Redis、Workspace 与 DSH 状态卷；不操作生产环境或 New API 管理面。
+
 ## [0.6.0-rc.29] - 2026.09.04
 
 RC.29 收敛 DSH 嵌入界面的重复控制面。Command 菜单不再列出已经由 WanglabAI

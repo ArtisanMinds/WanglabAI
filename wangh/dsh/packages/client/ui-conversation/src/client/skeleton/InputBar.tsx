@@ -10,7 +10,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { ChangeEvent, KeyboardEvent, MouseEvent, ReactNode } from 'react'
 import clsx from 'clsx'
 import {
-  IconPaperclipOutline16, IconPlusOutline16, IconWarningOutline16, Toast, Tooltip,
+  IconCheckOutline16, IconPaperclipOutline16, IconPlusOutline16, IconWarningOutline16, Toast, Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 // Type-only: the `plan` projection key merge (the TodoDock posture — the
 // composer reads a host-computed value; the domain owns the key).
@@ -70,12 +70,12 @@ export function InputBar({
   // Transient error banner (machine notices, image-intake rejections, and
   // prompt failures): the seq keys the Toast so an identical repeated message
   // restarts the hold-then-fade cycle instead of reusing the faded one.
-  const [toast, setToast] = useState<{ seq: number; text: string } | null>(null)
+  const [toast, setToast] = useState<{ seq: number; text: string; kind: 'error' | 'success' } | null>(null)
   const [uploadingFiles, setUploadingFiles] = useState(false)
   const toastSeq = useRef(0)
-  const showToast = useCallback((text: string) => {
+  const showToast = useCallback((text: string, kind: 'error' | 'success' = 'error') => {
     toastSeq.current += 1
-    setToast({ seq: toastSeq.current, text })
+    setToast({ seq: toastSeq.current, text, kind })
   }, [])
   const dismissToast = useCallback(() => { setToast(null) }, [])
   // The deployment's image-intake limits (absent while no attachment service
@@ -481,6 +481,12 @@ export function InputBar({
     }
     setUploadingFiles(true)
     void uploadFiles(workspaceFiles)
+      .then((paths) => {
+        const first = paths[0]!
+        const slash = first.lastIndexOf('/')
+        const destination = paths.length === 1 || slash < 1 ? first : first.slice(0, slash)
+        showToast(t('file.uploaded', { count: paths.length, path: destination }), 'success')
+      })
       .catch((reason: unknown) => {
         showToast(reason instanceof Error ? reason.message : String(reason))
       })
@@ -639,7 +645,7 @@ export function InputBar({
         <Toast
           key={toast.seq}
           text={toast.text}
-          icon={<IconWarningOutline16 />}
+          icon={toast.kind === 'success' ? <IconCheckOutline16 /> : <IconWarningOutline16 />}
           anchor={cardRef.current}
           onDone={dismissToast}
         />

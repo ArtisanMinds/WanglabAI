@@ -690,7 +690,7 @@ describe('Chat and Work Skill defaults', () => {
 })
 
 describe('Chat and Work native-tool defaults', () => {
-  it('starts Work with core tools plus its lightweight default extensions', async () => {
+  it('starts Work with core tools and optional extensions disabled', async () => {
     const { api, ctx } = await harness(['standard', 'minimal'])
     await installTools(ctx)
     ctx.tools.register(nativeTool('exit_plan_mode'))
@@ -703,7 +703,7 @@ describe('Chat and Work native-tool defaults', () => {
     const agent = ctx.agents.get(sessionId)
     if (agent === undefined) throw new Error('missing tools-work-defaults agent')
     expect(agent.session.events.filter((event) => event.type === 'tool/selection').at(-1)).toMatchObject({
-      data: { tools: ['bash', 'read', 'web_search'] },
+      data: { tools: ['bash', 'read', 'exit_plan_mode'] },
     })
     const listed = await api.tools.list(request({ sessionId }))
     expect(listed.result.ok).toBe(true)
@@ -711,15 +711,24 @@ describe('Chat and Work native-tool defaults', () => {
     expect(Object.fromEntries(listed.result.value.tools.map((tool) => [tool.name, tool.enabled]))).toEqual({
       bash: true,
       read: true,
-      exit_plan_mode: false,
-      web_search: true,
+      exit_plan_mode: true,
+      web_search: false,
     })
   })
 
   it('restores the target preset tool catalog when a blank session changes mode', async () => {
     const { api, ctx } = await harness(['standard', 'minimal'])
     await installTools(ctx)
-    for (const name of ['read_image', 'glob', 'grep', 'skill', 'ask_user_question', 'web_search', 'write']) {
+    for (const name of [
+      'read_image',
+      'glob',
+      'grep',
+      'skill',
+      'exit_plan_mode',
+      'ask_user_question',
+      'web_search',
+      'write',
+    ]) {
       ctx.tools.register(nativeTool(name))
     }
     const sessionId = SessionId('tools-switch-defaults')
@@ -735,7 +744,7 @@ describe('Chat and Work native-tool defaults', () => {
     expect(switched.result.ok).toBe(true)
     expect(agent.session.events.filter((event) => event.type === 'tool/selection').at(-1)).toMatchObject({
       data: {
-        tools: ['bash', 'read', 'read_image', 'glob', 'grep', 'skill', 'ask_user_question'],
+        tools: ['bash', 'read', 'read_image', 'glob', 'grep', 'skill', 'exit_plan_mode'],
       },
     })
     const listed = await api.tools.list(request({ sessionId }))
@@ -748,7 +757,8 @@ describe('Chat and Work native-tool defaults', () => {
       glob: true,
       grep: true,
       skill: true,
-      ask_user_question: true,
+      exit_plan_mode: true,
+      ask_user_question: false,
       web_search: false,
       write: false,
     })
@@ -770,7 +780,7 @@ describe('Chat and Work native-tool defaults', () => {
     const selected = await api.tools.select(request({ sessionId, tools: ['web_search'] }))
     expect(selected.result).toEqual({
       ok: true,
-      value: { tools: ['bash', 'read', 'ask_user_question', 'web_search'] },
+      value: { tools: ['bash', 'read', 'web_search'] },
     })
     const rejected = await api.tools.select(request({ sessionId, tools: ['job_list'] }))
     expect(rejected.result).toMatchObject({

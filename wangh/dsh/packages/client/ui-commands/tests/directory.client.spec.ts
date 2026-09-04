@@ -1,6 +1,6 @@
 /**
  * CommandDirectory unit tests over the session-key axis: per-key status
- * transitions and epoch guard, key isolation across sessions, soft
+ * transitions and single-flight refresh, key isolation across sessions, soft
  * invalidation (invalidateAll), the reconnect hard reset (resetConnected:
  * every entry drops its snapshot and prewarms), the warm hook's cold/failed
  * gate, and the per-key ensureReady strong-wait policy.
@@ -94,37 +94,47 @@ describe('status and resolve (per key)', () => {
   })
 })
 
-describe('epoch guard (per key)', () => {
-  it('a superseded pull cannot overwrite the newer one (old resolves after new)', async () => {
-    const { dir, pull } = bench()
+describe('single-flight refresh (per key)', () => {
+  it('coalesces concurrent refreshes into one request and one trailing pull', async () => {
+    const { dir, pull, countOf } = bench()
     const first = dir.refresh(S1)
     const second = dir.refresh(S1)
-    pull(S1, 1).resolve(CMDS)
-    await second
-    expect(dir.resolve(S1, 'plan')).toBeDefined()
+    const third = dir.refresh(S1)
+    expect(second).toBe(first)
+    expect(third).toBe(first)
+    expect(countOf(S1)).toBe(1)
+
     pull(S1, 0).resolve([{ name: 'stale', description: 'old world' }])
+    await Promise.resolve()
+    expect(countOf(S1)).toBe(2)
+    expect(dir.status(S1)).toBe('pending')
+    pull(S1, 1).resolve(CMDS)
     await first
-    expect(dir.resolve(S1, 'stale')).toBeUndefined()
     expect(dir.resolve(S1, 'plan')).toBeDefined()
+    expect(dir.resolve(S1, 'stale')).toBeUndefined()
   })
 
-  it('a superseded failure cannot demote the newer success', async () => {
-    const { dir, pull } = bench()
+  it('retries after an invalidated failing pull without publishing the stale failure', async () => {
+    const { dir, pull, countOf } = bench()
     const first = dir.refresh(S1)
-    const second = dir.refresh(S1)
+    void dir.refresh(S1)
+    pull(S1, 0).reject(new Error('stale failure'))
+    await Promise.resolve()
+    expect(countOf(S1)).toBe(2)
+    expect(dir.status(S1)).toBe('pending')
     pull(S1, 1).resolve(CMDS)
-    await second
-    pull(S1, 0).reject(new Error('late failure'))
     await first
     expect(dir.status(S1)).toBe('ready')
     expect(dir.resolve(S1, 'plan')).toBeDefined()
   })
 
-  it('epochs are per key: one session supersede leaves another session epoch alone', async () => {
-    const { dir, pull } = bench()
+  it('serializes each session independently', async () => {
+    const { dir, pull, countOf } = bench()
     const one = dir.refresh(S1)
     void dir.refresh(S2)
-    void dir.refresh(S2) // supersedes the s2 pull only
+    void dir.refresh(S2)
+    expect(countOf(S1)).toBe(1)
+    expect(countOf(S2)).toBe(1)
     pull(S1, 0).resolve(CMDS)
     await one
     expect(dir.status(S1)).toBe('ready')
@@ -157,6 +167,22 @@ describe('invalidateAll (commands-changed soft)', () => {
     const { dir, calls } = bench()
     dir.invalidateAll()
     expect(calls).toEqual([])
+  })
+
+  it('folds repeated invalidations during warmup into one trailing pull', async () => {
+    const { dir, pull, countOf } = bench()
+    const warm = dir.refresh(S1)
+    dir.invalidateAll()
+    dir.invalidateAll()
+    dir.invalidateAll()
+    expect(countOf(S1)).toBe(1)
+
+    pull(S1, 0).resolve(CMDS)
+    await Promise.resolve()
+    expect(countOf(S1)).toBe(2)
+    pull(S1, 1).resolve(CMDS)
+    await warm
+    expect(countOf(S1)).toBe(2)
   })
 })
 
@@ -282,11 +308,12 @@ describe('ensureReady (per key)', () => {
     await expect(dir.ensureReady(S1, ac.signal)).rejects.toThrow(/aborted/)
   })
 
-  it('keeps waiting across a superseded pull and settles on the winner', async () => {
+  it('keeps waiting across a coalesced trailing pull and settles on its result', async () => {
     const { dir, pull } = bench()
     const wait = dir.ensureReady(S1, signal())
-    void dir.refresh(S1) // supersedes pull #0 with pull #1
+    void dir.refresh(S1)
     pull(S1, 0).resolve([{ name: 'stale', description: 'loser' }])
+    await Promise.resolve()
     pull(S1, 1).resolve(CMDS)
     await expect(wait).resolves.toEqual(CMDS)
   })

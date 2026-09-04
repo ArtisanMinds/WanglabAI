@@ -787,7 +787,9 @@ export function apply(ctx: Context): void {
         uploadFiles: uploadWorkspaceFile === undefined
           ? undefined
           : async (files) => {
-            for (const file of files) await uploadReferencedFile(sessionId, '', file)
+            const paths: string[] = []
+            for (const file of files) paths.push(await uploadReferencedFile(sessionId, '', file))
+            return paths
           },
         removeImage: (id) => {
           conversation.releaseDraftImage(id)

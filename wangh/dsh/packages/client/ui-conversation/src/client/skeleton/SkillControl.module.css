@@ -1,7 +1,7 @@
 .trigger {
   display: flex;
   min-width: 0;
-  max-width: 168px;
+  max-width: 120px;
   height: 28px;
   align-items: center;
   gap: 4px;
@@ -29,22 +29,8 @@
   white-space: nowrap;
 }
 
-.modeLabel {
-  overflow: hidden;
-  min-width: 0;
-  color: var(--dsw-alias-label-tertiary);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .chevron {
   flex: none;
-}
-
-@container (max-width: 560px) {
-  .modeLabel {
-    display: none;
-  }
 }
 
 @container (max-width: 440px) {

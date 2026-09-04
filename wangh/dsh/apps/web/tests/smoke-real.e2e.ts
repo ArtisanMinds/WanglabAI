@@ -243,6 +243,10 @@ describe('dsh web keyless CLI smoke', () => {
     try {
       const baseUrl = await waitForReadyLine(child)
       const created = await rpc<{ sessionId: string }>(baseUrl, 'session.create', {})
+      await rpc<{ tools: readonly string[] }>(baseUrl, 'tool.select', {
+        sessionId: created.sessionId,
+        tools: ['web_fetch', 'web_search'],
+      })
       await rpc<{ accepted: true }>(baseUrl, 'session.prompt', {
         sessionId: created.sessionId,
         mode: 'queue',
@@ -280,7 +284,10 @@ describe('dsh web keyless CLI smoke', () => {
       expect(captured.tools?.map(tool => tool.function?.name)
         .filter(name => name === 'web_search' || name === 'web_fetch'))
         .toMatchInlineSnapshot(`
-          []
+          [
+            "web_fetch",
+            "web_search",
+          ]
         `)
     } finally {
       const closed = child.exitCode === null

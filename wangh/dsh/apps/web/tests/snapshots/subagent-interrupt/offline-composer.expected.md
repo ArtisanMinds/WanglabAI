@@ -32,7 +32,7 @@
 - 'button "Access mode, current: Custom" [disabled]': Custom
 - button "Extensions":
   - img
-  - text: Extensions · Work
+  - text: Extensions
   - img
 - button "Stop generating"
 - button "Send message" [disabled]

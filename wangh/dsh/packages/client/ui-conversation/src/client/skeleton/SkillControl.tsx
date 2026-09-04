@@ -48,7 +48,7 @@ type ToolGroupId = 'search' | 'fetch' | 'code' | 'jobs' | 'agents' | 'workflow'
 // Shell and file reading are implicit in every WangH session. Optional
 // capabilities stay visible in the native Extensions menu.
 const CORE_TOOL_NAMES = new Set([
-  'bash', 'read', 'read_image', 'glob', 'grep', 'skill', 'ask_user_question', 'exit_plan_mode',
+  'bash', 'read', 'read_image', 'glob', 'grep', 'skill', 'exit_plan_mode',
 ])
 
 interface ToolGroup {
@@ -204,8 +204,6 @@ export function SkillControl({
   const lifecycle = useRef({ generation: 0, abort: null as AbortController | null })
   const previousPreset = useRef(agentPreset)
   const mode = skillMode(agentPreset)
-  const modeLabel = mode === undefined ? undefined : t(`capabilities.mode.${mode}`)
-  const modeHint = mode === undefined ? t('capabilities.hint') : t(`capabilities.mode.${mode}.hint`)
 
   useEffect(() => {
     const updateHostSession = (): void => {
@@ -247,7 +245,7 @@ export function SkillControl({
   }, [agentPreset])
 
   useEffect(() => {
-    if (!open || !sessionAvailable || state.status !== 'idle') return
+    if (!sessionAvailable || state.status !== 'idle') return
     const abort = new AbortController()
     const generation = lifecycle.current.generation
     lifecycle.current.abort = abort
@@ -265,7 +263,7 @@ export function SkillControl({
         error: errors.length === 0 ? null : errors.join(' · '),
       })
     })
-  }, [listSkills, listTools, open, sessionAvailable, state.status])
+  }, [listSkills, listTools, sessionAvailable, state.status])
 
   const applySelection = async (
     nextTools: readonly string[] | undefined,
@@ -305,7 +303,7 @@ export function SkillControl({
   }
 
   const groups = toolGroups(mode, state.tools, t)
-  const skills = mode === 'chat' ? [] : state.skills
+  const skills = state.skills
   const enabledTools = new Set(state.tools.filter((item) => item.enabled).map((item) => item.name))
   const enabledSkills = new Set(state.skills.filter((item) => item.enabled).map((item) => item.name))
   const visibleToolNames = new Set(groups.flatMap((group) => group.tools.map((tool) => tool.name)))
@@ -331,9 +329,6 @@ export function SkillControl({
               ? [{ id: '__empty__', label: t('capabilities.empty'), disabled: true } satisfies MenuEntry]
               : []
             : [
-                ...(mode === undefined
-                  ? []
-                  : [{ type: 'label' as const, id: '__mode__', text: t(`capabilities.mode.${mode}.summary`) }]),
                 ...groups.map(
                   (group): MenuEntry => ({
                     id: group.id,
@@ -440,14 +435,13 @@ export function SkillControl({
           aria-haspopup="menu"
           aria-expanded={open}
           aria-busy={busy || state.status === 'loading' || (open && !sessionAvailable)}
-          title={state.error ?? modeHint}
+          title={state.error ?? t('capabilities.hint')}
           onClick={() => {
             setOpen((value) => !value)
           }}
         >
           <IconIntegrationsOutline16 />
           <span className={css.triggerLabel}>{t('capabilities.open')}</span>
-          {modeLabel !== undefined && <span className={css.modeLabel}>· {modeLabel}</span>}
           <IconChevronDownOutline14 className={css.chevron} />
         </button>
       }

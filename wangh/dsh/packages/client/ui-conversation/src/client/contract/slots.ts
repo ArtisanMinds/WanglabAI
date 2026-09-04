@@ -578,8 +578,8 @@ export interface ComposerBarInjected {
   keyboard: ComposerKeyboard | undefined
   /** Create previews and append image ids to the session input. */
   addImages: ((files: readonly File[]) => string | null) | undefined
-  /** Upload ordinary files to this session's workspace and insert their references. */
-  uploadFiles: ((files: readonly File[]) => Promise<void>) | undefined
+  /** Upload ordinary files, insert their references, and return their workspace paths. */
+  uploadFiles: ((files: readonly File[]) => Promise<readonly string[]>) | undefined
   /** Release one preview and remove its id from session input. */
   removeImage: ((id: DraftAttachmentId) => void) | undefined
   /** Resolve ordered input ids to browser-owned draft images. */

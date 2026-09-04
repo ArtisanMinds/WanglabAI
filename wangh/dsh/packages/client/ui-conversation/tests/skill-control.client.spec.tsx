@@ -152,7 +152,7 @@ describe('SkillControl', () => {
     const fetch = screen.getByRole('menuitem', { name: /fetch/i })
     expect(search.getAttribute('aria-pressed')).toBe('false')
     expect(fetch.getAttribute('aria-pressed')).toBe('false')
-    expect(screen.queryByRole('menuitem', { name: /pdf/i })).toBeNull()
+    expect(screen.getByRole('menuitem', { name: /pdf/i }).getAttribute('aria-pressed')).toBe('false')
   })
 
   it('keeps an opened catalog alive while the initial Chat preset resolves', async () => {
@@ -189,7 +189,7 @@ describe('SkillControl', () => {
     expect(listTools).toHaveBeenCalledOnce()
   })
 
-  it('loads only on open and persists an installed Skill toggle', async () => {
+  it('prefetches before first open and persists an installed Skill toggle', async () => {
     const listSkills = vi.fn(() => Promise.resolve(CATALOG))
     const selectSkills = vi.fn((names: readonly string[]) => Promise.resolve(names))
     render(
@@ -202,11 +202,11 @@ describe('SkillControl', () => {
       />,
     )
 
-    expect(listSkills).not.toHaveBeenCalled()
-    expect(screen.getByRole('button', { name: /(?:Extensions|拓展)/ }).textContent).toContain('Work')
+    await waitFor(() => { expect(listSkills).toHaveBeenCalledOnce() })
+    expect(screen.getByRole('button', { name: /(?:Extensions|拓展)/ }).textContent).toBe('Extensions')
     fireEvent.click(screen.getByRole('button', { name: /(?:Extensions|拓展)/ }))
     await screen.findByRole('menuitem', { name: /presentations/i })
-    expect(screen.getByText('Work · Complete work environment')).toBeTruthy()
+    expect(screen.queryByText('Work · Complete work environment')).toBeNull()
     expect(listSkills).toHaveBeenCalledOnce()
 
     const pdf = screen.getByRole('menuitem', { name: /pdf/i })
@@ -333,7 +333,7 @@ describe('SkillControl', () => {
     expect(screen.queryByRole('menuitem', { name: /pdf/i })).toBeNull()
   })
 
-  it('keeps Chat focused and exposes installed Skills only in Work', async () => {
+  it('keeps Chat tools focused while exposing installed Skills in both modes', async () => {
     const listSkills = vi.fn(() => Promise.resolve(CATALOG))
     const listTools = vi.fn(() => Promise.resolve(WORK_TOOLS))
     const view = render(
@@ -349,8 +349,8 @@ describe('SkillControl', () => {
     fireEvent.click(screen.getByRole('button', { name: /(?:Extensions|拓展)/ }))
     expect(await screen.findByRole('menuitem', { name: /^Search$/i })).toBeTruthy()
     expect(screen.getByRole('menuitem', { name: /fetch/i })).toBeTruthy()
-    expect(screen.queryByRole('menuitem', { name: /pdf/i })).toBeNull()
-    expect(screen.queryByRole('menuitem', { name: /presentations/i })).toBeNull()
+    expect(screen.getByRole('menuitem', { name: /pdf/i })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: /presentations/i })).toBeTruthy()
     expect(screen.queryByRole('menuitem', { name: 'ask_user_question' })).toBeNull()
 
     view.rerender(
@@ -362,17 +362,17 @@ describe('SkillControl', () => {
         })}
       />,
     )
-    expect(screen.getByRole('button', { name: /(?:Extensions|拓展)/ }).textContent).toContain('Work')
+    expect(screen.getByRole('button', { name: /(?:Extensions|拓展)/ }).textContent).toBe('Extensions')
     fireEvent.click(screen.getByRole('button', { name: /(?:Extensions|拓展)/ }))
     expect(await screen.findByRole('menuitem', { name: /presentations/i })).toBeTruthy()
-    expect(screen.getByText('Work · Complete work environment')).toBeTruthy()
+    expect(screen.queryByText('Work · Complete work environment')).toBeNull()
     expect(screen.getByRole('menuitem', { name: /pdf/i })).toBeTruthy()
-    expect(screen.getByRole('menuitem', { name: /^Search$/i })).toBeTruthy()
+    expect(await screen.findByRole('menuitem', { name: /^Search$/i })).toBeTruthy()
     expect(screen.getByRole('menuitem', { name: /fetch/i })).toBeTruthy()
     expect(screen.getByRole('menuitem', { name: /code/i })).toBeTruthy()
     expect(screen.getByRole('menuitem', { name: /background jobs/i })).toBeTruthy()
     expect(screen.getByRole('menuitem', { name: /subagents/i })).toBeTruthy()
-    expect(screen.queryByRole('menuitem', { name: 'ask_user_question' })).toBeNull()
+    expect(screen.getByRole('menuitem', { name: 'ask_user_question' })).toBeTruthy()
     expect(screen.queryByRole('menuitem', { name: /workflows/i })).toBeNull()
     expect(screen.getByRole('menuitem', { name: 'mcp · research · sources' })).toBeTruthy()
     expect(listSkills).toHaveBeenCalledTimes(2)
@@ -450,7 +450,7 @@ describe('SkillControl', () => {
     expect(screen.getByRole('tooltip').textContent).toBe('按需读取、提取、OCR 或生成当前工作区中的 PDF')
   })
 
-  it('identifies a user-defined mode without exposing its implementation id', async () => {
+  it('uses a single Extensions label for user-defined modes', async () => {
     const listTools = vi.fn(() => Promise.resolve(WORK_TOOLS))
     render(
       <SkillControl
@@ -462,11 +462,11 @@ describe('SkillControl', () => {
     )
 
     const trigger = screen.getByRole('button', { name: /(?:Extensions|拓展)/ })
-    expect(trigger.textContent).toContain('Custom')
+    expect(trigger.textContent).toBe('Extensions')
     expect(trigger.textContent).not.toContain('research-private')
     fireEvent.click(trigger)
-    expect(await screen.findByText('Custom · Custom capability set')).toBeTruthy()
-    expect(screen.getByRole('menuitem', { name: /^Search$/i })).toBeTruthy()
+    expect(screen.queryByText('Custom · Custom capability set')).toBeNull()
+    expect(await screen.findByRole('menuitem', { name: /^Search$/i })).toBeTruthy()
     expect(screen.getByRole('menuitem', { name: /code/i })).toBeTruthy()
     expect(screen.getByRole('menuitem', { name: /background jobs/i })).toBeTruthy()
     expect(screen.getByRole('menuitem', { name: 'mcp · research · sources' })).toBeTruthy()

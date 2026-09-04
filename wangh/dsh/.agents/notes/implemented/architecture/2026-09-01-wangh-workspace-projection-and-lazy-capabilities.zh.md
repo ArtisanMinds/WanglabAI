@@ -14,9 +14,9 @@ Status: implemented
 
 未选择 Workspace 的 draft 获得私有 `.wangh/chats/<user-chat-hash>` 执行根目录，并保持在 Workspace 文件夹之外。选定 Workspace 根目录解析到 `.projects/<projectId>`，并拥有一个使用该 id 标记的 OpenWebUI 根文件夹。该根目录下的原生子文件夹可作为子空间选择：cwd 保持根目录不变，选中的子文件夹成为未来对话的 `folder_id`。选择后仍停留在 `/` 的 New Chat Hero，只有第一条被接受的提示词才创建 OpenWebUI 对话并将其分配到选中目录。匹配使用私有项目 id 标记，而不是可变名称；实体化后 Host 返回权威文件夹 id，使 OpenWebUI 刷新并展开对应侧栏文件夹。
 
-Host 派生的 workspace 绑定是唯一 cwd 权威。浏览器上传、拖拽、目录创建、导航、预览、模型可见的文件与 Shell 工具，以及底部 Terminal 都解析该绑定。Composer 将 PNG、JPEG、WebP 与 GIF 保留为原生多模态附件；其他文件均上传到绑定根目录，并在草稿中插入结构化文件引用。Composer 与 Files 面板共用同一个上传操作，操作完成前不可发送。终端凭据仅为交互式 PTY 路径携带 `persistent_terminal`；当用户、DSH 会话和 cwd 均未改变时，它可以跨越新的 Agent Run。普通进程仍绑定单个 Run，会话或 cwd 变化时不能复用该 PTY 凭据。
+Host 派生的 workspace 绑定是唯一 cwd 权威。浏览器上传、拖拽、目录创建、导航、预览、模型可见的文件与 Shell 工具，以及底部 Terminal 都解析该绑定。Composer 将 PNG、JPEG、WebP 与 GIF 保留为原生多模态附件；其他文件均上传到绑定根目录，并在草稿中插入结构化文件引用。Composer 与 Files 面板共用同一个上传操作，操作完成前不可发送；操作完成后 Composer 会提示复制后的工作区路径，绝不会把桌面源路径交给 Agent。终端凭据仅为交互式 PTY 路径携带 `persistent_terminal`；当用户、DSH 会话和 cwd 均未改变时，它可以跨越新的 Agent Run。普通进程仍绑定单个 Run，会话或 cwd 变化时不能复用该 PTY 凭据。
 
-原生“拓展”菜单从 `tool.list` 与 `skill.list` 获取清单。Shell、文件发现与读取、图片读取和 Skill loader 是隐藏核心能力。Chat 展示 Search、Fetch 与代码组；Work 还展示已安装的后台任务、子代理、工作流、用户询问和文档条目。所有可见 Tool 与 Skill 初始均为关闭，选择通过 `tool.select` 或 `skill.select` 记录并强制执行；单项提交后菜单保持打开，用户可以一次修改多项能力。常驻模型上下文只包含已启用且模型可调用的 Skill 名称与简介；完整说明仅在模型调用 `skill(name)` 或用户显式调用对应斜杠入口时读取。Search 使用模型中立的 `wanglab-mcp` provider，Fetch 使用 DSH 的 HTTP provider；所选模型通过自己的协议 adapter 接收这两个函数工具。Chat 与 Work 在各自 preset 组合内注册原生 `time-context`，但不额外暴露拓展开关。其浏览器时区时间快照可跨 Agent step 复用五分钟，内部上下文节点会被消费，但不会渲染到对话中。
+原生“拓展”菜单会在 Session 可用时预取 `tool.list` 与 `skill.list` 清单。首次打开直接读取驻留目录；相邻模式控件已经标识 Chat、Work 或自定义模式，因此菜单入口只显示“拓展”。Shell、文件发现与读取、图片读取和 Skill loader 是隐藏核心能力。Chat 展示 Search、Fetch、代码组和已安装文档 Skill；Work 还展示已安装的后台任务、子代理、工作流、用户询问和其他 Tool 条目。所有可见 Tool 与 Skill 初始均为关闭，选择通过 `tool.select` 或 `skill.select` 记录并强制执行；单项提交后菜单保持打开，用户可以一次修改多项能力。常驻模型上下文只包含已启用且模型可调用的 Skill 名称与简介；完整说明仅在模型调用 `skill(name)` 或用户显式调用对应斜杠入口时读取。Search 使用模型中立的 `wanglab-mcp` provider，Fetch 使用 DSH 的 HTTP provider；所选模型通过自己的协议 adapter 接收这两个函数工具。Chat 与 Work 在各自 preset 组合内注册原生 `time-context`，但不额外暴露拓展开关。其浏览器时区时间快照可跨 Agent step 复用五分钟，内部上下文节点会被消费，但不会渲染到对话中。
 
 助手消息仅在悬浮或键盘聚焦时，在时间、耗时、TTFT 和吞吐指标旁显示当前轮次的权威 `Cost`。对话的权威累计金额与底部的轮次、步骤、LLM/工具耗时、缓存和 token 信息共用一行。两个值都来自 New API/DSH 计费回执；浏览器既不估算价格，也不改写模型身份或用量。
 
@@ -42,4 +42,4 @@ Host 派生的 workspace 绑定是唯一 cwd 权威。浏览器上传、拖拽�
 
 ## Testing
 
-Workspace 文件夹测试固定基于标记的根目录复用、嵌套子空间选择、Hero 常驻、首条提示词分配和 `selectedFolder` 同步。Workspace 与 Terminal 测试固定 Composer 与 Files 面板针对绑定根目录的上传、多模态图片与普通文件分流、结构化引用、预览、持久 PTY 跨 Agent Run 复用，以及跨 Session 或 cwd 变化时的拒绝。能力测试固定原生目录过滤与选择、仅摘要 Skill 上下文、调用时正文加载和五分钟时间快照复用；对话 UI 测试固定不显示 `time-context` 节点、仅悬浮显示的轮次 `Cost`，以及共享页脚行中的累计费用。
+Workspace 文件夹测试固定基于标记的根目录复用、嵌套子空间选择、Hero 常驻、首条提示词分配和 `selectedFolder` 同步。Workspace 与 Terminal 测试固定 Composer 与 Files 面板针对绑定根目录的上传、返回目标位置的反馈、多模态图片与普通文件分流、结构化引用、预览、持久 PTY 跨 Agent Run 复用，以及跨 Session 或 cwd 变化时的拒绝。能力测试固定原生目录预取、过滤与选择、单一“拓展”入口、仅摘要 Skill 上下文、调用时正文加载和五分钟时间快照复用；对话 UI 测试固定不显示 `time-context` 节点、仅悬浮显示的轮次 `Cost`，以及共享页脚行中的累计费用。
