@@ -31,7 +31,7 @@ afterEach(() => {
   cleanup()
   if (originalParent === undefined) delete (window as unknown as { parent?: Window }).parent
   else Object.defineProperty(window, 'parent', originalParent)
-  if (originalExitFullscreen === undefined) delete (document as Document & { exitFullscreen?: () => Promise<void> }).exitFullscreen
+  if (originalExitFullscreen === undefined) Reflect.deleteProperty(document, 'exitFullscreen')
   else Object.defineProperty(document, 'exitFullscreen', originalExitFullscreen)
 })
 
