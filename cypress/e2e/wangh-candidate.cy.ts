@@ -633,8 +633,7 @@ describe('WangH candidate product surface', () => {
 			cy.intercept('POST', '**/_wangh/terminal').as('dshTerminalCreate');
 			cy.intercept('DELETE', '**/_wangh/terminal?slot=*&lease=*').as('dshTerminalClose');
 			visitAuthenticated('/', String(email));
-			dshBody()
-				.find('button[aria-label]')
+			cy.get('button[aria-label]:visible')
 				.filter((_, element) => /^(Files|文件)$/i.test(element.getAttribute('aria-label') ?? ''))
 				.should('be.visible')
 				.click();
@@ -715,8 +714,7 @@ describe('WangH candidate product surface', () => {
 				.should('be.visible');
 			waitForNewChats(beforeIds, 0);
 
-			dshBody()
-				.find('button[aria-label]')
+			cy.get('button[aria-label]:visible')
 				.filter((_, element) =>
 					/^(Open terminal|打开终端)$/i.test(element.getAttribute('aria-label') ?? '')
 				)

@@ -142,7 +142,7 @@ def test_shared_dsh_resolution_never_falls_back_to_a_user_executor(monkeypatch):
     assert raised.value.detail == "WanglabAI shared DSH pool is not configured"
 
 
-def test_initial_model_prefers_explicit_then_admin_default():
+def test_initial_model_prefers_explicit_and_rejects_unknown_explicit_model():
     authorized = {"catalog-first": {}, "admin-default": {}, "requested": {}}
     request = SimpleNamespace(
         app=SimpleNamespace(
@@ -156,10 +156,20 @@ def test_initial_model_prefers_explicit_then_admin_default():
         dsh_web._initial_authorized_model_id(request, authorized, "requested")
         == "requested"
     )
-    assert (
-        dsh_web._initial_authorized_model_id(request, authorized, "missing")
-        == "admin-default"
+    assert dsh_web._initial_authorized_model_id(request, authorized, "missing") == ""
+
+
+def test_initial_model_uses_admin_default_without_an_explicit_model():
+    authorized = {"catalog-first": {}, "admin-default": {}}
+    request = SimpleNamespace(
+        app=SimpleNamespace(
+            state=SimpleNamespace(
+                config=SimpleNamespace(DEFAULT_MODELS="missing, admin-default")
+            )
+        )
     )
+
+    assert dsh_web._initial_authorized_model_id(request, authorized) == "admin-default"
 
 
 def test_initial_model_falls_back_to_catalog_order_without_admin_default():
@@ -227,6 +237,26 @@ def test_opening_draft_keeps_agent_tables_untouched(monkeypatch):
     assert recovered.session["model_id"] == "flash-alias"
 
 
+def test_opening_draft_rejects_an_unknown_explicit_model(monkeypatch):
+    draft_id = "draft-" + "2" * 32
+    request = _request({"available": {"id": "available", "api_type": "responses"}})
+    request.query_params = {"model": "missing"}
+    dsh_web._draft_contexts.clear()
+    monkeypatch.setattr(dsh_web.Chats, "get_chat_by_id", lambda _chat_id: None)
+    monkeypatch.setattr(
+        dsh_web.Agents, "get_draft_session_by_route_id", lambda *_args: None
+    )
+    monkeypatch.setattr(
+        dsh_web, "_authorized_model_catalog", lambda *_args: request.app.state.MODELS
+    )
+
+    with pytest.raises(HTTPException) as error:
+        dsh_web._resolve_chat_context(_user(), draft_id, request)
+
+    assert error.value.status_code == 404
+    assert error.value.detail == "WanglabAI chat model not found"
+
+
 def test_chat_context_uses_one_terminal_and_an_opaque_chat_workspace():
     context = _model_context()
     context.session.context_state = {
@@ -268,6 +298,74 @@ def test_chat_context_rejects_unmarked_openwebui_chat(monkeypatch):
         dsh_web._resolve_chat_context(_user(), "chat-a", SimpleNamespace())
 
     assert error.value.status_code == 409
+
+
+def test_marked_historical_chat_initializes_its_missing_session(monkeypatch):
+    chat = SimpleNamespace(
+        id="chat-a",
+        user_id="user-a",
+        project_id=None,
+        chat={
+            "models": ["Deepseek v4 flash"],
+            "agentPreset": "minimal",
+            "wangh_surface": "dsh",
+            "history": {
+                "messages": {"m": {"role": "user", "content": "keep"}},
+                "currentId": "m",
+            },
+        },
+    )
+    model = {
+        "id": "Deepseek v4 flash",
+        "urlIdx": 7,
+        "api_type": "openai",
+        "catalogModelId": "deepseek-v4-flash",
+    }
+    session = SimpleNamespace(
+        id="session-a",
+        user_id="user-a",
+        chat_id="chat-a",
+        harness_session_id="chat-a",
+        project_id=None,
+    )
+    created = []
+    monkeypatch.setattr(dsh_web.Chats, "get_chat_by_id", lambda _chat_id: chat)
+    monkeypatch.setattr(dsh_web.Agents, "get_session_by_chat", lambda *_args: None)
+    monkeypatch.setattr(
+        dsh_web, "_authorized_model_catalog", lambda *_args: {model["id"]: model}
+    )
+    monkeypatch.setattr(
+        dsh_web, "_agent_mode", lambda *_args: ("minimal", {"base": "minimal"})
+    )
+    monkeypatch.setattr(
+        dsh_web.Agents,
+        "get_or_create_workspace",
+        lambda **_kwargs: SimpleNamespace(id="workspace-a"),
+    )
+
+    def create_session(**values):
+        created.append(values)
+        return session
+
+    monkeypatch.setattr(dsh_web.Agents, "get_or_create_session", create_session)
+
+    context = dsh_web._resolve_chat_context(_user(), "chat-a", SimpleNamespace())
+
+    assert context.session is session
+    assert created == [
+        {
+            "user_id": "user-a",
+            "chat_id": "chat-a",
+            "harness_session_id": "chat-a",
+            "model_id": "Deepseek v4 flash",
+            "protocol": "openai-completions",
+            "workspace_id": "workspace-a",
+            "project_id": None,
+            "harness_worker_url": None,
+            "agent_preset": "minimal",
+            "agent_mode": "minimal",
+        }
+    ]
 
 
 def test_project_context_reuses_terminal_and_shares_project_workspace():
@@ -2614,6 +2712,7 @@ def test_duplicate_generic_deepseek_alias_is_removed(monkeypatch):
         "api_type": "anthropic",
         "catalogModelId": "deepseek-v4-flash",
         "provider_family": "deepseek",
+        "preset": True,
         "info": {"meta": {"tags": [{"name": "China"}]}},
     }
     generic = {

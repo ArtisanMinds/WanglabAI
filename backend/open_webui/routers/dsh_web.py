@@ -1008,8 +1008,16 @@ def _ephemeral_draft_context(
         model_id = _initial_authorized_model_id(request, authorized, requested_model)
         if not model_id:
             raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="WanglabAI has no available chat model",
+                status_code=(
+                    status.HTTP_404_NOT_FOUND
+                    if requested_model
+                    else status.HTTP_409_CONFLICT
+                ),
+                detail=(
+                    "WanglabAI chat model not found"
+                    if requested_model
+                    else "WanglabAI has no available chat model"
+                ),
             )
         model = authorized[model_id]
         if state is None:
@@ -1916,8 +1924,8 @@ def _initial_authorized_model_id(
     """Resolve a new draft model before detached model discovery completes."""
 
     requested_model = str(requested_model or "").strip()
-    if requested_model in authorized:
-        return requested_model
+    if requested_model:
+        return requested_model if requested_model in authorized else ""
 
     configured = getattr(
         getattr(getattr(request, "app", None), "state", None), "config", None
@@ -1955,7 +1963,7 @@ def _generic_model_alias(model_id: str, model: dict) -> bool:
     generic = {value for value in (provider, provider.replace(" ", "")) if value}
     # DeepSeek is the historical spelling used by the stale preset row.
     generic.update({"deepseek", "deep seek"})
-    return name in generic or bool(model.get("preset") is True)
+    return name in generic
 
 
 def _dedupe_model_aliases(models: dict[str, dict]) -> dict[str, dict]:
