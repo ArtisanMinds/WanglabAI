@@ -633,12 +633,22 @@ async def _fetch_payload(
             ssl=AIOHTTP_CLIENT_SESSION_SSL,
         ) as response:
             if response.status >= 400:
+                log.warning(
+                    "New API receipt lookup returned HTTP %s (Retry-After: %s)",
+                    response.status,
+                    response.headers.get("Retry-After", "unspecified"),
+                )
                 return None
             try:
-                return await response.json(content_type=None)
+                payload = await response.json(content_type=None)
             except (TypeError, ValueError, json.JSONDecodeError):
+                log.warning("New API receipt lookup returned invalid JSON")
                 return None
-    except (aiohttp.ClientError, asyncio.TimeoutError):
+            if isinstance(payload, dict) and payload.get("success") is False:
+                log.warning("New API receipt lookup returned success=false")
+            return payload
+    except (aiohttp.ClientError, asyncio.TimeoutError) as error:
+        log.warning("New API receipt lookup failed (%s)", type(error).__name__)
         return None
     finally:
         if owns_session and session is not None:

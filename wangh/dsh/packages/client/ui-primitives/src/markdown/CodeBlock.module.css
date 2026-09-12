@@ -3,7 +3,7 @@
 
 .block {
   --dsl-code-block-banner-background-color: var(--dsw-alias-markdown-code-block-banner);
-  --dsl-code-block-border-radius: 12px;
+  --dsl-code-block-border-radius: 8px;
   --dsl-code-block-banner-font: var(--dsw-font-xs-13);
   --dsl-code-block-content-font: var(--dsw-font-markdown-code-block);
 
@@ -29,7 +29,7 @@
 
 .banner {
   background: var(--dsl-code-block-banner-background-color);
-  padding: 9px 14px;
+  padding: 6px 10px;
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -40,6 +40,13 @@
 }
 
 .infostring {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border: 0;
+  background: none;
+  padding: 4px;
+  cursor: pointer;
   color: var(--dsw-alias-label-primary);
   font-family: var(--ds-font-family-code);
   font-size: 12px;
@@ -54,9 +61,16 @@
   display: flex;
   align-items: center;
   flex-shrink: 0;
+  gap: 2px;
 }
 
-.copyButton {
+.iconButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 6px;
   background-color: rgb(255 255 255 / 0);
   border: none;
   padding: 0;
@@ -66,19 +80,26 @@
   font: inherit;
 }
 
+.iconButton:hover,
+.infostring:hover { background: var(--dsw-alias-interactive-bg-hover); }
+.iconButton:focus-visible,
+.infostring:focus-visible { outline: 2px solid var(--dsw-alias-label-primary); outline-offset: 2px; }
+
 .block :where(pre) {
   font: var(--dsl-code-block-content-font);
   padding: 16px;
   margin: 0 !important;
   overflow-x: auto;
-  white-space: pre-wrap;
-  word-break: break-all;
+  white-space: pre;
+  word-break: normal;
   background: var(--dsw-alias-markdown-code-block);
   /* Bottom radii live on <pre>: overflow:hidden on .block would kill the
      sticky banner, and this opaque fill otherwise squares off the wrapper. */
   border-bottom-left-radius: var(--dsl-code-block-border-radius);
   border-bottom-right-radius: var(--dsl-code-block-border-radius);
 }
+
+.block[data-wrapped='true'] :where(pre) { white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* Shiki inlines its theme background var; route it to the repo token. */
 .block :where(pre.shiki) {

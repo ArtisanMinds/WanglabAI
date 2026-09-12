@@ -19,9 +19,11 @@
 		mobile,
 		socket,
 		chatId,
+		chatTitle,
+		chatTitleUpdates,
 		chats,
+		pinnedChats,
 		tags,
-		currentChatPage,
 		isLastActiveTab,
 		isApp,
 		appInfo,
@@ -40,10 +42,10 @@
 
 	import { getBackendConfig, getVersion } from '$lib/apis';
 	import { getSessionUser, userSignOut } from '$lib/apis/auths';
-	import { getAllTags, getChatList } from '$lib/apis/chats';
+	import { getAllTags } from '$lib/apis/chats';
 
 	import { WEBUI_BASE_URL, WEBUI_BUILD_HASH } from '$lib/constants';
-	import { bestMatchingLanguage } from '$lib/utils';
+	import { bestMatchingLanguage, removeDetails } from '$lib/utils';
 	import { setTextScale } from '$lib/utils/text-scale';
 
 	import NotificationToast from '$lib/components/NotificationToast.svelte';
@@ -100,6 +102,7 @@
 
 		_socket.on('connect_error', (err) => {
 			console.log('connect_error', err);
+			window.dispatchEvent(new Event('wangh:connection-error'));
 		});
 
 		_socket.on('connect', async () => {
@@ -170,65 +173,72 @@
 		});
 	};
 
+	const notifiedMessages = new Set();
+	let titleOwnerId;
+	$: if (titleOwnerId !== $user?.id) {
+		titleOwnerId = $user?.id;
+		chatTitleUpdates.set({});
+	}
 	const chatEventHandler = async (event) => {
-		let isFocused = document.visibilityState !== 'visible';
-		if (window.electronAPI) {
-			const res = await window.electronAPI.send({
-				type: 'window:isFocused'
-			});
-			if (res) {
-				isFocused = res.isFocused;
-			}
-		}
-
-		await tick();
 		const type = event?.data?.type ?? null;
 		const data = event?.data?.data ?? null;
-
-		if (event.chat_id !== $chatId || isFocused) {
-			if (type === 'chat:completion') {
-				const { done, content, title } = data;
-				const displayTitle = title || $i18n.t('New Chat');
-
-				if (done) {
-					if ($settings?.notificationSoundAlways ?? false) {
-						playingNotificationSound.set(true);
-
-						const audio = new Audio(`/audio/notification.mp3`);
-						audio.play().finally(() => {
-							// Ensure the global state is reset after the sound finishes
-							playingNotificationSound.set(false);
-						});
-					}
-
-					if ($isLastActiveTab) {
-						if ($settings?.notificationEnabled ?? false) {
-							new Notification(`${displayTitle} • Open WebUI`, {
-								body: content,
-								icon: `${WEBUI_BASE_URL}/static/favicon.png`
-							});
-						}
-					}
-
-					toast.custom(NotificationToast, {
-						componentProps: {
-							onClick: () => {
-								goto(`/c/${event.chat_id}`);
-							},
-							content: content,
-							title: displayTitle
-						},
-						duration: 15000,
-						unstyled: true
-					});
-				}
-			} else if (type === 'chat:title') {
-				currentChatPage.set(1);
-				await chats.set(await getChatList(localStorage.token, $currentChatPage));
-			} else if (type === 'chat:tags') {
-				tags.set(await getAllTags(localStorage.token));
-			}
+		if (type === 'chat:title') {
+			if (typeof event.chat_id !== 'string' || typeof data !== 'string' || !data.trim()) return;
+			const id = event.chat_id;
+			chatTitleUpdates.update((titles) => ({ ...titles, [id]: data }));
+			chats.update((list) => list?.map((chat) => chat.id === id ? { ...chat, title: data } : chat));
+			pinnedChats.update((list) => list.map((chat) => chat.id === id ? { ...chat, title: data } : chat));
+			if (id === $chatId) chatTitle.set(data);
+			return;
 		}
+		if (type === 'chat:tags') {
+			if (event.chat_id !== $chatId) tags.set(await getAllTags(localStorage.token));
+			return;
+		}
+		if (type !== 'chat:completion' || data?.done !== true || !$isLastActiveTab) return;
+		const reason = data.finish_reason ?? data.choices?.[0]?.finish_reason;
+		if (reason === 'aborted' || reason === 'cancelled') return;
+		const failed = Boolean(data.error) || reason === 'error' || reason === 'blocked';
+		const conversationNotifications = $settings.chatNotifications ?? true;
+		if (!conversationNotifications) return;
+		const messageId = event.message_id || data.id;
+		const notificationId = `${event.chat_id}:${messageId}`;
+		if (messageId) {
+			if (notifiedMessages.has(notificationId)) return;
+			notifiedMessages.add(notificationId);
+			if (notifiedMessages.size > 512) notifiedMessages.delete(notifiedMessages.values().next().value);
+		}
+
+		const windowInactive = document.visibilityState !== 'visible';
+		const notify = event.chat_id !== $chatId || windowInactive;
+		if (!notify) return;
+		if (
+			!$playingNotificationSound &&
+			navigator.userActivation?.hasBeenActive !== false
+		) {
+			playingNotificationSound.set(true);
+			const audio = new Audio('/audio/notification.mp3');
+			const finished = () => playingNotificationSound.set(false);
+			audio.onended = finished;
+			audio.onerror = finished;
+			void audio.play().catch(finished);
+		}
+		const displayTitle =
+			data.title || $chats.find((chat) => chat.id === event.chat_id)?.title || $i18n.t('New Chat');
+		const displayContent = removeDetails(data.content ?? '', [
+			'reasoning',
+			'code_interpreter',
+			'tool_calls'
+		]).trim().slice(0, 280) || $i18n.t(failed ? 'Response failed' : 'Response complete');
+		toast.custom(NotificationToast, {
+			componentProps: {
+				onClick: () => goto(`/c/${event.chat_id}`),
+				content: displayContent,
+				title: displayTitle
+			},
+			duration: 15000,
+			unstyled: true
+		});
 	};
 	const TOKEN_EXPIRY_BUFFER = 60; // seconds
 	const checkTokenExpiry = async () => {
@@ -535,5 +545,6 @@
 			: 'light'}
 	richColors
 	position="top-right"
+	style="top: calc(env(safe-area-inset-top, 0px) + 4rem)"
 	closeButton
 />

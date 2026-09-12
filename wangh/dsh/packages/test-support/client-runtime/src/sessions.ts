@@ -412,8 +412,9 @@ export class TestSessions implements ISessions {
   }
 
   /** Refresh is a no-op for fixtures; production pulls the host catalog. */
-  async refresh(): Promise<void> {
+  refresh(): Promise<void> {
     this.calls.push({ method: 'refresh', args: [] })
+    return Promise.resolve()
   }
 
   /**

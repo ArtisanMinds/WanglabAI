@@ -35,6 +35,39 @@
   flex: none;
 }
 
+.directoryHeader {
+  display: flex;
+  min-height: 32px;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+}
+
+.directoryLabel {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.backButton {
+  display: grid;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  place-items: center;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  cursor: pointer;
+}
+
+.backButton:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
 .options {
   display: flex;
   min-height: 0;

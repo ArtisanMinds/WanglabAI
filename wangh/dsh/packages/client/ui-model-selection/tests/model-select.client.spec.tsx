@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ModelSelection } from '@deepseek-ai/dsh-api-remotes/client'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-runtime/client'
@@ -49,7 +49,7 @@ function state(overrides: Partial<ModelDirectoryState> = {}): ModelDirectoryStat
 afterEach(cleanup)
 
 describe('ModelSelect reasoning effort', () => {
-  it('defers a warm directory refresh until the model menu opens', () => {
+  it('refreshes a warm directory on mount to restore this conversation model preferences', () => {
     const load = vi.fn()
     render(<ModelSelect
       locked={false}
@@ -60,9 +60,26 @@ describe('ModelSelect reasoning effort', () => {
       t={t}
     />)
 
-    expect(load).not.toHaveBeenCalled()
+    expect(load).toHaveBeenCalledExactlyOnceWith(true)
     fireEvent.click(screen.getByRole('button', { name: /选择模型|当前/ }))
-    expect(load).toHaveBeenCalledTimes(1)
+    expect(load).toHaveBeenCalledTimes(2)
+    expect(load).toHaveBeenLastCalledWith(true)
+  })
+
+  it('loads the default model again after the resident directory is reset for a new chat', () => {
+    const load = vi.fn()
+    const directory = createSnapshotStore(state())
+    render(<ModelSelect
+      locked={false}
+      available
+      directory={directory}
+      load={load}
+      select={vi.fn().mockResolvedValue(true)}
+      t={t}
+    />)
+    act(() => { directory.set(state({ current: null, groups: [], status: 'idle' })) })
+    expect(load).toHaveBeenCalledTimes(2)
+    expect(load).toHaveBeenLastCalledWith(true)
   })
 
   it('loads a cold directory once on mount', () => {
@@ -289,7 +306,7 @@ describe('ModelSelect reasoning effort', () => {
     expect(screen.queryByRole('button', { name: '重试' })).toBeNull()
   })
 
-  it('marks only models with an explicit image input modality', () => {
+  it('uses the shared painting mark only for explicitly configured image-output models', () => {
     const directory = createSnapshotStore<ModelDirectoryState>(state({
       groups: [{
         id: 'deepseek-official',
@@ -298,6 +315,7 @@ describe('ModelSelect reasoning effort', () => {
           { id: 'vision', name: 'Vision', inputModalities: ['text', 'image'] },
           { id: 'text', name: 'Text', inputModalities: ['text'] },
           { id: 'unknown', name: 'Unknown' },
+          { id: 'paint', name: 'Painter', isImageModel: true, iconUrl: '/private-thumbnail.png' },
         ],
       }],
     }))
@@ -312,10 +330,11 @@ describe('ModelSelect reasoning effort', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /选择模型|当前/ }))
     fireEvent.click(screen.getByRole('menuitem', { name: /模型/ }))
-    expect(within(screen.getByRole('menuitemradio', { name: /Vision/ }))
-      .getByLabelText('支持图像输入')).toBeTruthy()
-    expect(screen.getByRole('menuitemradio', { name: /Vision/ })
-      .querySelector('[data-model-capability="image-input"] svg')).toBeTruthy()
+    const visionRow = screen.getByRole('menuitemradio', { name: /Vision/ })
+    expect(visionRow.querySelector('img')).toBeNull()
+    expect(within(visionRow).getByLabelText('支持图像输入')).toBeTruthy()
+    expect(within(screen.getByRole('menuitemradio', { name: /Painter/ }))
+      .getByAltText('图片生成模型').getAttribute('src')).toBe('/static/model-painting.svg')
     expect(within(screen.getByRole('menuitemradio', { name: 'Text' }))
       .queryByLabelText('支持图像输入')).toBeNull()
     expect(within(screen.getByRole('menuitemradio', { name: 'Unknown' }))
@@ -378,7 +397,7 @@ describe('ModelSelect reasoning effort', () => {
     expect(screen.getByText(/刷新模型列表/)).toBeTruthy()
   })
 
-  it('uses group and model icons in the model menu without a trigger avatar', () => {
+  it('loads one group icon and keeps text model rows and trigger free of avatars', () => {
     const groupIcon = 'data:image/png;base64,Z3JvdXA='
     const modelIcon = 'data:image/png;base64,bW9kZWw='
     const directory = createSnapshotStore<ModelDirectoryState>(state({
@@ -408,8 +427,7 @@ describe('ModelSelect reasoning effort', () => {
     const row = screen.getByRole('menuitemradio', { name: 'Grok 4.2' })
     expect(heading?.querySelector('img')?.getAttribute('src')).toBe(groupIcon)
     expect(heading?.querySelector('img')?.getAttribute('loading')).toBe('lazy')
-    expect(row.querySelector('img')?.getAttribute('src')).toBe(modelIcon)
-    expect(row.querySelector('img')?.getAttribute('loading')).toBe('lazy')
+    expect(row.querySelector('img')).toBeNull()
   })
 
   it('does not render a fallback letter behind a transparent catalog icon', () => {
@@ -435,7 +453,7 @@ describe('ModelSelect reasoning effort', () => {
     expect(screen.getByRole('button', { name: '选择模型，当前 Grok 4.2' }).querySelector('img')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: '选择模型，当前 Grok 4.2' }))
     fireEvent.click(screen.getByRole('menuitem', { name: /模型/ }))
-    const modelIcon = screen.getByRole('menuitemradio', { name: 'Grok 4.2' })
+    const modelIcon = screen.getByRole('group', { name: 'Grok' })
       .querySelector('img')?.parentElement
     expect(modelIcon?.textContent).toBe('')
   })

@@ -128,11 +128,13 @@ export function resolveTargetPolicy(
  * Scale one routed policy into concrete token budgets for its model capacity.
  * @param policy - merged policy for the exact routed target.
  * @param contextWindow - positive adapter-owned capacity for that target.
+ * @param configuredThreshold - absolute threshold selected for this model; ratio retention scales with its pressure budget.
  * @returns detached immutable pressure and retention budgets.
  */
 export function resolveCompactSpec(
   policy: ResolvedTargetPolicy,
   contextWindow: number,
+  configuredThreshold?: number,
 ): ResolvedCompactSpec {
   const targetKey = `${policy.target.provider}/${policy.target.model}`
   if (!Number.isInteger(contextWindow) || contextWindow <= 0) {
@@ -141,9 +143,15 @@ export function resolveCompactSpec(
       `BasicCompactionConfig: contextWindow (${contextWindow}) must be a positive integer`,
     )
   }
-  const thresholdTokens = Math.floor(contextWindow * policy.thresholdRatio)
+  const thresholdTokens = configuredThreshold ?? Math.floor(contextWindow * policy.thresholdRatio)
+  if (!Number.isInteger(thresholdTokens) || thresholdTokens <= 0 || thresholdTokens >= contextWindow) {
+    throw new TargetPressureConfigError(targetKey, 'BasicCompactionConfig: threshold tokens must be positive and below contextWindow')
+  }
+  const retentionWindow = configuredThreshold === undefined
+    ? contextWindow
+    : Math.min(contextWindow, thresholdTokens / policy.thresholdRatio)
   const retainTokens = policy.retainTokens === undefined
-    ? Math.floor(contextWindow * policy.retainRatio)
+    ? Math.floor(retentionWindow * policy.retainRatio)
     : policy.retainTokens
   if (retainTokens >= thresholdTokens) {
     throw new TargetPressureConfigError(
@@ -155,7 +163,7 @@ export function resolveCompactSpec(
   return deepFreeze({
     target: { ...policy.target },
     contextWindow,
-    thresholdRatio: policy.thresholdRatio,
+    thresholdRatio: configuredThreshold === undefined ? policy.thresholdRatio : thresholdTokens / contextWindow,
     thresholdTokens,
     retainTokens,
     summarizationProvider: policy.summarizationProvider,

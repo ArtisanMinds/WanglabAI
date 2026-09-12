@@ -635,13 +635,14 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
     offset: number,
     persistenceBinding: PersistenceBinding,
   ): SearchRow[] {
-    const selected = selectedDocumentsSql()
-    const sessionWhere = buildSessionWhere(request.sessionFilters)
+    const scopeWhere = buildSessionWhere(request.sessionFilters.filter(filter => filter.kind === 'id'))
+    const sessionWhere = buildSessionWhere(request.sessionFilters.filter(filter => filter.kind !== 'id'))
     const eventWhere = buildEventWhere(request.eventFilters)
-    assertFts5OuterPredicateCount(sessionWhere.predicateCount + eventWhere.predicateCount)
+    assertFts5OuterPredicateCount(scopeWhere.predicateCount + sessionWhere.predicateCount + eventWhere.predicateCount)
+    const selected = selectedDocuments(request.query, persistenceBinding.service !== undefined, scopeWhere)
     const where = [sessionWhere.sql, eventWhere.sql].filter(Boolean).join(' AND ')
     const bindings = [
-      ...selectedDocumentsParams(request.query, persistenceBinding.service !== undefined),
+      ...selected.params,
       ...sessionWhere.params,
       ...eventWhere.params,
       request.limit + 1,
@@ -674,13 +675,13 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
     offset: number,
     persistenceBinding: PersistenceBinding,
   ): SearchRow[] {
-    const selected = selectedDocumentsSql()
+    const selected = selectedDocuments(request.query, persistenceBinding.service !== undefined, {
+      sql: 'session_id = ?', params: [request.sessionId],
+    })
     const eventWhere = buildEventWhere(request.filters)
     assertFts5OuterPredicateCount(1 + eventWhere.predicateCount)
-    const where = ['session_id = ?', eventWhere.sql].filter(Boolean).join(' AND ')
     const bindings = [
-      ...selectedDocumentsParams(request.query, persistenceBinding.service !== undefined),
-      request.sessionId,
+      ...selected.params,
       ...eventWhere.params,
       request.limit + 1,
       offset,
@@ -689,7 +690,7 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
     return this._requireDb().prepare(`
       ${selected.sql}
       SELECT * FROM matched
-      WHERE ${where}
+      ${eventWhere.sql.length === 0 ? '' : `WHERE ${eventWhere.sql}`}
       ORDER BY match_count DESC, document_length ASC, time DESC, seq DESC
       LIMIT ? OFFSET ?
     `).all(...bindings) as unknown as SearchRow[]
@@ -779,7 +780,19 @@ function headerBindings(header: SessionHeader): (string | number | null)[] {
   ]
 }
 
-function selectedDocumentsSql(): { sql: string } {
+function selectedDocuments(
+  query: string,
+  persistenceVisible: boolean,
+  scope: { sql: string; params: Array<string | number> },
+): { sql: string; params: Array<string | number> } {
+  // unicode61 keeps uninterrupted Chinese in one token; search its literal text.
+  const substring = /\p{Script=Han}/u.test(query)
+  const highlightParams = substring
+    ? [query, `${FTS_HIGHLIGHT_START}${query}${FTS_HIGHLIGHT_END}`]
+    : [FTS_HIGHLIGHT_START, FTS_HIGHLIGHT_END]
+  const expression = substring ? query : quoteFtsData(query)
+  const visible = persistenceVisible ? 1 : 0
+  const scopeSql = scope.sql.length === 0 ? '' : `${scope.sql} AND `
   return {
     sql: `WITH candidates AS (
       SELECT
@@ -797,11 +810,11 @@ function selectedDocumentsSql(): { sql: string } {
         pd.type AS type,
         CAST(pd.time AS INTEGER) AS time,
         pd.surface AS surface,
-        highlight(persisted_docs, 0, ?, ?) AS marked_text,
+        ${substring ? 'replace(pd.text, ?, ?)' : 'highlight(persisted_docs, 0, ?, ?)'} AS marked_text,
         CAST(pd.codepoint_length AS INTEGER) AS document_length
       FROM persisted_docs AS pd
       JOIN persisted_sessions AS ps ON ps.id = pd.session_id
-      WHERE persisted_docs MATCH ?
+      WHERE ${scopeSql}${substring ? 'instr(pd.text, ?) > 0' : 'persisted_docs MATCH ?'}
         AND ? = 1
         AND NOT EXISTS (SELECT 1 FROM temp.live_sessions AS ls WHERE ls.id = pd.session_id)
       UNION ALL
@@ -820,11 +833,11 @@ function selectedDocumentsSql(): { sql: string } {
         ld.type AS type,
         CAST(ld.time AS INTEGER) AS time,
         ld.surface AS surface,
-        highlight(live_docs, 0, ?, ?) AS marked_text,
+        ${substring ? 'replace(ld.text, ?, ?)' : 'highlight(live_docs, 0, ?, ?)'} AS marked_text,
         CAST(ld.codepoint_length AS INTEGER) AS document_length
       FROM temp.live_docs AS ld
       JOIN temp.live_sessions AS ls ON ls.id = ld.session_id
-      WHERE live_docs MATCH ?
+      WHERE ${scopeSql}${substring ? 'instr(ld.text, ?) > 0' : 'live_docs MATCH ?'}
     ), matched AS (
       SELECT *,
         (
@@ -833,24 +846,19 @@ function selectedDocumentsSql(): { sql: string } {
         ) / ? AS match_count
       FROM candidates
     )`,
+    params: [
+      ...highlightParams,
+      ...scope.params,
+      expression,
+      visible,
+      visible,
+      ...highlightParams,
+      ...scope.params,
+      expression,
+      FTS_HIGHLIGHT_START,
+      Buffer.byteLength(FTS_HIGHLIGHT_START, 'utf8'),
+    ],
   }
-}
-
-function selectedDocumentsParams(query: string, persistenceVisible: boolean): Array<string | number> {
-  const expression = quoteFtsData(query)
-  const visible = persistenceVisible ? 1 : 0
-  return [
-    FTS_HIGHLIGHT_START,
-    FTS_HIGHLIGHT_END,
-    expression,
-    visible,
-    visible,
-    FTS_HIGHLIGHT_START,
-    FTS_HIGHLIGHT_END,
-    expression,
-    FTS_HIGHLIGHT_START,
-    Buffer.byteLength(FTS_HIGHLIGHT_START, 'utf8'),
-  ]
 }
 
 function observeLive(session: Session): ObservedSession {

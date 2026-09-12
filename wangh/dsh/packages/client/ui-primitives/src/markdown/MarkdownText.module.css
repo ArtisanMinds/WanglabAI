@@ -19,17 +19,17 @@
 
 .markdown h1 {
   font: var(--dsw-font-markdown-h1);
-  margin: 32px 0 16px;
+  margin: var(--dsw-markdown-heading-margin, 32px 0 16px);
 }
 
 .markdown h2 {
   font: var(--dsw-font-markdown-h2);
-  margin: 32px 0 16px;
+  margin: var(--dsw-markdown-heading-margin, 32px 0 16px);
 }
 
 .markdown h3 {
   font: var(--dsw-font-markdown-h3);
-  margin: 32px 0 16px;
+  margin: var(--dsw-markdown-heading-margin, 32px 0 16px);
 }
 
 .markdown h4 {
@@ -47,7 +47,7 @@
 }
 
 .markdown p {
-  margin: 16px 0;
+  margin: var(--dsw-markdown-paragraph-margin, 16px 0);
 }
 
 /* Tighten h4–h6 against a following list (design: 8px gap). */
@@ -87,7 +87,7 @@
 }
 
 .markdown :where(ul, ol) {
-  margin: 16px 0;
+  margin: var(--dsw-markdown-list-margin, 16px 0);
   padding-left: 18px;
 }
 
@@ -131,7 +131,7 @@
   display: block;
   border: none;
   height: 1px;
-  margin: 32px 0;
+  margin: var(--dsw-markdown-rule-margin, 32px 0);
   background: var(--dsw-alias-border-l2);
 }
 
@@ -246,6 +246,27 @@
   object-fit: contain;
 }
 
+.imageButton {
+  display: block;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  cursor: zoom-in;
+}
+
+.imageButton:focus-visible {
+  outline: 2px solid var(--dsw-alias-state-business-primary);
+  outline-offset: 3px;
+}
+
+.download {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
 /* Inline file mention: the same link language this sheet gives anchors (and
    thereby URL-promoted inline code) — link-blue at rest, underline only on
    hover/focus. An underline at rest reads badly inside the code chip, where
@@ -266,4 +287,10 @@
   outline: none;
   text-decoration: underline var(--dsw-alias-state-business-primary);
   text-underline-offset: 3px;
+}
+
+.fileMention svg {
+  display: inline-block;
+  margin-inline-end: 4px;
+  vertical-align: -2px;
 }

@@ -8,7 +8,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { UseProjection } from '@deepseek-ai/dsh-client-runtime/client'
 // Type-only: the `contextPressure` / `contextBreakdown` projection key merges.
 import type {} from '@deepseek-ai/dsh-token-meter/client'
-import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconCompactOutline16, IconLoadingOutline16, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ComposerBarProps } from '../contract/slots.ts'
 import { contextOccupancy, formatTokens } from '../chat/StatsLine.tsx'
 import css from './ContextMeter.module.css'
@@ -35,12 +35,17 @@ export interface ContextMeterProps {
   useProjection: UseProjection
   /** The owning bar's locale seat, passed down as a plain prop. */
   t: ComposerBarProps['t']
+  command?: ComposerBarProps['command']
+  disabled?: boolean
 }
 
-export function ContextMeter({ useProjection, t }: ContextMeterProps) {
+export function ContextMeter({ useProjection, t, command, disabled = false }: ContextMeterProps) {
   const pressure = useProjection('contextPressure')
   const breakdown = useProjection('contextBreakdown')
   const [open, setOpen] = useState(false)
+  const [confirming, setConfirming] = useState(false)
+  const [compacting, setCompacting] = useState(false)
+  const [error, setError] = useState(false)
   const rootRef = useRef<HTMLSpanElement | null>(null)
   const context = contextOccupancy(pressure)
   const available = context !== null
@@ -50,6 +55,10 @@ export function ContextMeter({ useProjection, t }: ContextMeterProps) {
   useEffect(() => {
     if (!available && open) setOpen(false)
   }, [available, open])
+
+  useEffect(() => {
+    if (!open) { setConfirming(false); setError(false) }
+  }, [open])
 
   // Outside click / Escape close, one document listener while open (Menu's pattern).
   useEffect(() => {
@@ -71,6 +80,9 @@ export function ContextMeter({ useProjection, t }: ContextMeterProps) {
 
   if (context === null) return null
   const percent = context.percent
+  const tone = context.usedTokens >= Math.min(220_000, context.contextWindow * 220 / 256)
+    ? 'critical'
+    : context.usedTokens >= Math.min(200_000, context.contextWindow * 200 / 256) ? 'warning' : 'normal'
   const reading = `${percent}%`
   const [headBefore = '', headAfter = ''] = t('context.aria', { percent: READING_SLOT })
     .split(READING_SLOT)
@@ -88,8 +100,23 @@ export function ContextMeter({ useProjection, t }: ContextMeterProps) {
     : ROWS.map(row => ({ key: row.key, color: row.color, width: percent * breakdown[row.key] / breakdownTotal }))
   const segments = parts.filter(part => part.width > 0)
 
+  const compact = async (): Promise<void> => {
+    if (command === undefined || compacting || disabled) return
+    setCompacting(true)
+    setError(false)
+    try {
+      const accepted = await command('/compact')
+      if (accepted) setOpen(false)
+      else setError(true)
+    } catch {
+      setError(true)
+    } finally {
+      setCompacting(false)
+    }
+  }
+
   return (
-    <span ref={rootRef} className={css.root}>
+    <span ref={rootRef} className={css.root} data-tone={tone}>
       <Tooltip label={t('context.aria', { percent: reading })} side="top" delayMs={200} disabled={open}>
         <button
           type="button"
@@ -115,14 +142,28 @@ export function ContextMeter({ useProjection, t }: ContextMeterProps) {
       {open && (
         <div className={css.panel} role="dialog" aria-label={t('context.used')}>
           <div className={css.header}>
-            {/* Empty sides collapse through `.headline:empty` so the locale that
-                needs no leading (or trailing) text spends no header gap. */}
-            <span className={css.headline}>{headBefore}</span>
-            <span className={css.percent}>{reading}</span>
-            <span className={css.headline}>{headAfter}</span>
-            <span className={css.figures}>
-              {`~${formatTokens(context.usedTokens)} / ${formatTokens(context.contextWindow)}`}
+            <span className={css.heading}>
+              <span className={css.headline}>{headBefore}</span>
+              <span className={css.percent}>{reading}</span>
+              <span className={css.headline}>{headAfter}</span>
             </span>
+            {command !== undefined && (
+              <Tooltip label={t('context.compact')} side="top">
+                <button
+                  type="button"
+                  className={css.compact}
+                  aria-label={t('context.compact')}
+                  aria-expanded={confirming}
+                  disabled={disabled || compacting}
+                  onClick={() => { setConfirming(true) }}
+                >
+                  {compacting ? <IconLoadingOutline16 size={16} /> : <IconCompactOutline16 size={16} />}
+                </button>
+              </Tooltip>
+            )}
+          </div>
+          <div className={css.figures}>
+            {`~${formatTokens(context.usedTokens)} / ${formatTokens(context.contextWindow)}`}
           </div>
           <div className={css.bar}>
             {segments.map(segment => (
@@ -145,6 +186,26 @@ export function ContextMeter({ useProjection, t }: ContextMeterProps) {
                 </div>
               ))}
             </dl>
+          )}
+          {pressure?.lastCompaction !== undefined && (
+            <div className={css.lastCompaction}>
+              <span>{t('context.lastCompaction')}</span>
+              <span>{`~${formatTokens(pressure.lastCompaction.beforeTokens)} \u2192 ~${formatTokens(pressure.lastCompaction.afterTokens)}`}</span>
+            </div>
+          )}
+          {confirming && command !== undefined && (
+            <div className={css.actions}>
+              <p className={css.confirmation}>{t('context.confirm')}</p>
+              {error && <p className={css.error} role="alert">{t('context.failed')}</p>}
+              <div className={css.buttons}>
+                <button type="button" disabled={compacting} onClick={() => { setConfirming(false); setError(false) }}>{t('context.cancel')}</button>
+                <button type="button" disabled={disabled || compacting} className={css.confirmButton}
+                  onClick={() => { void compact() }}>
+                  {compacting && <IconLoadingOutline16 size={16} />}
+                  {t(compacting ? 'context.compacting' : 'context.confirmAction')}
+                </button>
+              </div>
+            </div>
           )}
         </div>
       )}

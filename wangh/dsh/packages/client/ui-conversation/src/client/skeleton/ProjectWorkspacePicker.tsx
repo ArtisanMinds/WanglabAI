@@ -1,26 +1,27 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { dshEmbedded } from '@deepseek-ai/dsh-client-runtime/client'
-import type { SnapshotStore } from '@deepseek-ai/dsh-client-runtime/client'
+import type { DirectoryListing, SnapshotStore } from '@deepseek-ai/dsh-client-runtime/client'
 import {
   IconCheckOutline16, IconChevronDownOutline14, IconFolderClose16,
   IconFolderOpenOutline16,
+  IconChevronLeftOutline14, IconChevronRightOutline14, Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale, PropsRuntime, InjectFace } from '@deepseek-ai/dsh-client-ui-slots'
 import type {
-  WorkspaceBindingState, WorkspaceFolder, WorkspaceSelection,
+  WorkspaceBindingState, WorkspaceSelection,
 } from '../contract/slots.ts'
 import css from './ProjectWorkspacePicker.module.css'
 
 interface ProjectWorkspaceInjected {
   hooks: { workspaceBinding: SnapshotStore<WorkspaceBindingState | null> }
   bindWorkspace: (selection: WorkspaceSelection) => Promise<WorkspaceBindingState>
+  listDirectory: (path: string, signal: AbortSignal) => Promise<DirectoryListing>
   draft: ProjectWorkspacePickerDraft
 }
 
 export interface ProjectWorkspacePickerDraft {
   query: string
   name: string
-  parentId: string | null
 }
 
 type ProjectWorkspacePickerProps = PropsRuntime<'conversation.hero.workspace'>
@@ -45,6 +46,7 @@ export function ProjectWorkspacePicker({
   onClose,
   useWorkspaceBinding,
   bindWorkspace,
+  listDirectory,
   draft,
   t,
 }: ProjectWorkspacePickerProps) {
@@ -54,38 +56,34 @@ export function ProjectWorkspacePicker({
   const [position, setPosition] = useState<AnchorPosition | null>(null)
   const [query, setQuery] = useState(draft.query)
   const [name, setName] = useState(draft.name)
-  const [parentId, setParentId] = useState(draft.parentId)
+  const [browsePath, setBrowsePath] = useState<string | null>(null)
+  const [listing, setListing] = useState<DirectoryListing | null>(null)
+  const [loadingDirectory, setLoadingDirectory] = useState(false)
   const [createOpen, setCreateOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   const folders = useMemo(() => {
     const source = binding?.folders ?? []
-    const ids = new Set(source.map(folder => folder.id))
-    const children = new Map<string | null, WorkspaceFolder[]>()
-    for (const folder of source) {
-      const parentId = folder.parentId !== null && ids.has(folder.parentId)
-        ? folder.parentId
-        : null
-      const group = children.get(parentId) ?? []
-      group.push(folder)
-      children.set(parentId, group)
-    }
-    const ordered: Array<{ folder: WorkspaceFolder; depth: number }> = []
-    const visited = new Set<string>()
-    const append = (folder: WorkspaceFolder, depth: number): void => {
-      if (visited.has(folder.id)) return
-      visited.add(folder.id)
-      ordered.push({ folder, depth })
-      for (const child of children.get(folder.id) ?? []) append(child, depth + 1)
-    }
-    for (const folder of children.get(null) ?? []) append(folder, 0)
-    for (const folder of source) append(folder, 0)
     const needle = query.trim().toLocaleLowerCase()
-    return needle === ''
-      ? ordered
-      : ordered.filter(({ folder }) => folder.name.toLocaleLowerCase().includes(needle))
+    return source.filter(folder => (folder.label ?? folder.name).toLocaleLowerCase().includes(needle))
   }, [binding?.folders, query])
+
+  useEffect(() => {
+    if (!open || browsePath === null) return
+    const controller = new AbortController()
+    setLoadingDirectory(true)
+    setListing(null)
+    setError(null)
+    void listDirectory(browsePath, controller.signal).then((value) => {
+      if (!controller.signal.aborted) setListing(value)
+    }).catch((reason: unknown) => {
+      if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : String(reason))
+    }).finally(() => {
+      if (!controller.signal.aborted) setLoadingDirectory(false)
+    })
+    return () => { controller.abort() }
+  }, [open, browsePath, binding?.root, listDirectory])
 
   useLayoutEffect(() => {
     if (!open) return
@@ -125,7 +123,7 @@ export function ProjectWorkspacePicker({
       window.removeEventListener('resize', update)
       window.removeEventListener('scroll', update, true)
     }
-  }, [anchorRef, binding?.locked, createOpen, error, folders.length, open])
+  }, [anchorRef, binding?.locked, browsePath, createOpen, error, folders.length, listing, open])
 
   useEffect(() => {
     if (!open) return
@@ -151,6 +149,8 @@ export function ProjectWorkspacePicker({
     draft.query = ''
     setQuery('')
     setCreateOpen(false)
+    setBrowsePath(null)
+    setListing(null)
     setPosition(null)
     setError(null)
   }, [draft, open])
@@ -181,9 +181,7 @@ export function ProjectWorkspacePicker({
       await bindWorkspace(selection)
       if ('createFolder' in selection) {
         draft.name = ''
-        draft.parentId = null
         setName('')
-        setParentId(null)
       }
       onClose()
     } catch (reason) {
@@ -204,7 +202,7 @@ export function ProjectWorkspacePicker({
         : { top: position.top, left: position.left, maxHeight: position.maxHeight }}
       onMouseDown={(event) => { event.stopPropagation() }}
     >
-      <input
+      {browsePath === null ? <input
         className={css.input}
         value={query}
         placeholder={t('workspace.search')}
@@ -214,51 +212,107 @@ export function ProjectWorkspacePicker({
           setQuery(draft.query)
         }}
         autoFocus
-      />
+      /> : (
+        <div className={css.directoryHeader}>
+          <Tooltip label={t('workspace.back')}>
+            <button
+              type="button"
+              className={css.backButton}
+              aria-label={t('workspace.back')}
+              disabled={busy}
+              onClick={() => {
+                setError(null)
+                setBrowsePath(browsePath === binding.root ? null : browsePath.slice(0, browsePath.lastIndexOf('/')))
+              }}
+            ><IconChevronLeftOutline14 /></button>
+          </Tooltip>
+          <span className={css.directoryLabel} title={browsePath}>
+            {binding.label ?? t('workspace.conversation')}{browsePath.slice(binding.root.length)}
+          </span>
+        </div>
+      )}
       <div className={css.options}>
-        <div className={css.section}>
-          <button
-            type="button"
-            className={`${css.option} ${binding.folderId == null ? css.selected : ''}`}
-            disabled={busy || binding.locked}
-            aria-pressed={binding.folderId == null}
-            onClick={() => { void select({ projectId: null, folderId: null }) }}
-          >
-            <IconFolderClose16 className={css.optionIcon} />
-            <span className={css.optionCopy}>
-              <strong>{t('workspace.conversationScope')}</strong>
-              <small>{t('workspace.generalDescription')}</small>
-            </span>
-            {binding.folderId == null && <IconCheckOutline16 className={css.check} />}
-          </button>
-        </div>
-        <div className={css.section}>
-          <div className={css.sectionLabel}>{t('workspace.foldersGroup')}</div>
-          {folders.map(({ folder, depth }) => {
-            const selected = binding.folderId === folder.id
-            return (
+        {browsePath !== null ? (
+          <div className={css.section}>
+            {loadingDirectory && <div className={css.notice} role="status">{t('workspace.loading')}</div>}
+            {listing !== null && !listing.entries.some(entry => entry.kind === 'directory')
+              && <div className={css.notice}>{t('workspace.noSubdirectories')}</div>}
+            {listing?.entries.filter(entry => entry.kind === 'directory').map(entry => (
               <button
-                key={folder.id}
+                key={entry.path}
                 type="button"
-                className={`${css.option} ${selected ? css.selected : ''}`}
-                style={{ paddingLeft: 7 + depth * 18 }}
-                disabled={busy || binding.locked}
-                aria-pressed={selected}
-                onClick={() => {
-                  void select({ projectId: folder.projectId, folderId: folder.id })
-                }}
+                className={css.option}
+                disabled={busy}
+                onClick={() => { setBrowsePath(entry.path) }}
               >
-                {selected
-                  ? <IconFolderOpenOutline16 className={css.optionIcon} />
-                  : <IconFolderClose16 className={css.optionIcon} />}
-                <span className={css.optionCopy}><strong>{folder.name}</strong></span>
-                {selected && <IconCheckOutline16 className={css.check} />}
+                <IconFolderClose16 className={css.optionIcon} />
+                <span className={css.optionCopy}><strong>{entry.name}</strong></span>
+                <IconChevronRightOutline14 />
               </button>
-            )
-          })}
-        </div>
+            ))}
+          </div>
+        ) : <>
+          <div className={css.section}>
+            <button
+              type="button"
+              className={`${css.option} ${binding.folderId == null ? css.selected : ''}`}
+              disabled={busy || binding.locked}
+              aria-pressed={binding.folderId == null}
+              onClick={() => { void select({ projectId: null, folderId: null }) }}
+            >
+              <IconFolderClose16 className={css.optionIcon} />
+              <span className={css.optionCopy}>
+                <strong>{t('workspace.conversationScope')}</strong>
+                <small>{t('workspace.generalDescription')}</small>
+              </span>
+              {binding.folderId == null && <IconCheckOutline16 className={css.check} />}
+            </button>
+          </div>
+          <div className={css.section}>
+            <div className={css.sectionLabel}>{t('workspace.foldersGroup')}</div>
+            {folders.map((folder) => {
+              const selected = binding.folderId === folder.id
+              return (
+                <button
+                  key={folder.id}
+                  type="button"
+                  className={`${css.option} ${selected ? css.selected : ''}`}
+                  title={folder.root}
+                  disabled={busy || binding.locked}
+                  aria-pressed={selected}
+                  onClick={() => {
+                    void select({ projectId: folder.projectId, folderId: folder.id })
+                  }}
+                >
+                  {selected
+                    ? <IconFolderOpenOutline16 className={css.optionIcon} />
+                    : <IconFolderClose16 className={css.optionIcon} />}
+                  <span className={css.optionCopy}><strong>{folder.label ?? folder.name}</strong></span>
+                  {selected && <IconCheckOutline16 className={css.check} />}
+                </button>
+              )
+            })}
+          </div>
+        </>}
       </div>
-      <div className={css.createSection}>
+      {browsePath !== null ? (
+        <button
+          type="button"
+          className={css.createButton}
+          disabled={busy || loadingDirectory || listing === null || binding.locked}
+          onClick={() => { if (listing !== null) void select({ directory: listing.path }) }}
+        >{t('workspace.useDirectory')}</button>
+      ) : <div className={css.createSection}>
+        {binding.folderId != null && <button
+          type="button"
+          className={css.createToggle}
+          disabled={busy || binding.locked}
+          onClick={() => { setBrowsePath(binding.root); setCreateOpen(false) }}
+        >
+          <IconFolderOpenOutline16 className={css.optionIcon} />
+          <span>{t('workspace.browse')}</span>
+          <IconChevronRightOutline14 className={css.createChevron} />
+        </button>}
         <button
           type="button"
           className={css.createToggle}
@@ -283,33 +337,19 @@ export function ProjectWorkspacePicker({
               }}
               autoFocus
             />
-            <select
-              className={css.input}
-              value={parentId ?? ''}
-              aria-label={t('workspace.parentFolder')}
-              onChange={(event) => {
-                draft.parentId = event.currentTarget.value || null
-                setParentId(draft.parentId)
-              }}
-            >
-              <option value="">{t('workspace.topLevel')}</option>
-              {(binding.folders ?? []).map(folder => (
-                <option key={folder.id} value={folder.id}>{folder.name}</option>
-              ))}
-            </select>
             <button
               type="button"
               className={css.createButton}
               disabled={busy || binding.locked || name.trim() === ''}
               onClick={() => {
-                void select({ createFolder: { name: name.trim(), parentId } })
+                void select({ createFolder: { name: name.trim() } })
               }}
             >
               {busy ? t('workspace.creating') : t('workspace.create')}
             </button>
           </div>
         )}
-      </div>
+      </div>}
       {binding.locked && <div className={css.notice}>{t('workspace.fixedAfterStart')}</div>}
       {error && <div className={css.error} role="alert">{error}</div>}
     </div>

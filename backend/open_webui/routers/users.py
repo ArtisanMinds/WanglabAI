@@ -1,4 +1,5 @@
 import logging
+import asyncio
 import time
 from decimal import Decimal
 from typing import Optional, List
@@ -55,7 +56,6 @@ from open_webui.utils.auth import (
     validate_password,
 )
 from open_webui.utils.access_control import get_permissions
-from open_webui.utils.agent_terminal import purge_agent_terminal_user
 
 log = logging.getLogger(__name__)
 
@@ -76,6 +76,25 @@ def apply_forced_ui_settings(user_settings: Optional[dict]) -> dict:
     ui_settings.update(FORCED_TRUE_UI_SETTINGS)
     normalized_settings["ui"] = ui_settings
     return normalized_settings
+
+
+def _initialize_model_preferences(request: Request, user, db: Session):
+    if (dict(user.settings or {}).get("ui") or {}).get("modelPreferencesVersion") == "0.6.2":
+        return user
+    from open_webui.routers.dsh_web import _authorized_model_catalog, _dsh_catalog_model_id
+
+    catalog = _authorized_model_catalog(request, user, include_images=False)
+    defaults = []
+    for aliases in (
+        {"deepseek-flash"},
+        {"gpt-6-astra"},
+        {"gpt-5.6-sol", "5.6-sol", "ChatGPT 5.6 sol"},
+    ):
+        match = next((model_id for model_id, model in catalog.items()
+                      if model_id in aliases or _dsh_catalog_model_id(model_id, model) in aliases), None)
+        if match:
+            defaults.append(match)
+    return Users.initialize_model_preferences_by_id(user.id, defaults, db=db)
 
 
 ############################
@@ -351,10 +370,11 @@ async def update_default_user_permissions(
 
 @router.get("/user/settings", response_model=Optional[UserSettings])
 async def get_user_settings_by_session_user(
-    user=Depends(get_verified_user), db: Session = Depends(get_session)
+    request: Request, user=Depends(get_verified_user), db: Session = Depends(get_session)
 ):
     user = Users.get_user_by_id(user.id, db=db)
     if user:
+        user = _initialize_model_preferences(request, user, db)
         return apply_forced_ui_settings(user.settings)
     else:
         raise HTTPException(
@@ -375,7 +395,17 @@ async def update_user_settings_by_session_user(
     user=Depends(get_verified_user),
     db: Session = Depends(get_session),
 ):
-    updated_user_settings = apply_forced_ui_settings(form_data.model_dump())
+    current = _initialize_model_preferences(request, Users.get_user_by_id(user.id, db=db), db)
+    incoming = form_data.model_dump(exclude_unset=True)
+    if "ui" in incoming:
+        ui = dict(incoming.get("ui") or {})
+        # An old open tab cannot overwrite the release reset with stale pins.
+        if ui.get("modelPreferencesVersion") != "0.6.2":
+            for key in ("models", "pinnedModels", "modelOrder"):
+                ui.pop(key, None)
+        ui["modelPreferencesVersion"] = "0.6.2"
+        incoming["ui"] = {**(dict(current.settings or {}).get("ui") or {}), **ui}
+    updated_user_settings = apply_forced_ui_settings({**dict(current.settings or {}), **incoming})
 
     user = Users.update_user_settings_by_id(user.id, updated_user_settings, db=db)
     if user:
@@ -617,6 +647,8 @@ async def update_user_by_id(
                         detail=ERROR_MESSAGES.ACTION_PROHIBITED,
                     )
 
+    except HTTPException:
+        raise
     except Exception as e:
         log.error(f"Error checking primary admin status: {e}")
         raise HTTPException(
@@ -758,17 +790,11 @@ async def delete_user_by_id(
         )
 
     if user.id != user_id:
-        result = Auths.delete_auth_by_id(user_id, db=db)
+        # Each thread owns its database session. Large deletes must not block
+        # the event loop serving WebSockets and the rest of the application.
+        result = await asyncio.to_thread(Auths.delete_auth_by_id, user_id)
 
         if result:
-            try:
-                await purge_agent_terminal_user(request, user_id)
-            except Exception as error:
-                log.warning(
-                    "User %s was deleted but Harness workspace purge failed: %s",
-                    user_id,
-                    error,
-                )
             return True
 
         raise HTTPException(

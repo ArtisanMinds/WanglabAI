@@ -4,6 +4,14 @@ English | [中文](README.zh.md)
 
 The JSONL durable session-persistence backend — a concrete `SessionPersistence` (the `dsh-session-persistence` seam). Each session has one append-only logical JSONL log, stored as `.jsonl.zstd` by default or raw `.jsonl` when compression is disabled.
 
+Unindexed discovery enumerates real directory entries before probing a matching session artifact. `list(signal?, sessionIds?)` reads headers only for selected identities; an empty selection returns no entries. Unrelated project/session combinations create no negative path cache. Full discovery detects external additions and duplicate identities.
+
+Directory enumeration and startup encoding checks read at most sixteen entries concurrently. Each batch settles before advancing or reporting an error; result order and duplicate detection remain deterministic.
+
+`listByParent(parentSessionIds, signal?)` uses an in-memory parent index. Its first read shares one complete metadata scan; successful materialization then adds children incrementally. Queries read only the requested children and validate their current headers, removing absent artifacts. Indexed child locations also serve cold inspection and revision checks without walking every project. Returned headers cannot mutate the index. A cancelled initial reader waits for the shared scan to settle before rejecting; other readers remain independent, and a failed scan is retried.
+
+The index belongs to one backend instance and does not change the durable log format. A full unfiltered `list()` refresh or a backend remount discovers files added or moved out of band, including restored backups. No filesystem watcher or periodic full scan runs. The [parent-index decision](../../../.agents/notes/implemented/bug-fix/2026-09-11-parent-indexed-subagent-listing.md) records the managed-worker ownership and refresh tradeoff.
+
 ## On-disk layout
 
 ```

@@ -141,6 +141,7 @@ from open_webui.config import (
     DEFAULT_MODELS,
     DEFAULT_PINNED_MODELS,
     MODEL_ORDER_LIST,
+    MODEL_GROUPS,
     DEFAULT_MODEL_METADATA,
     DEFAULT_MODEL_PARAMS,
     # WebUI (OAuth)
@@ -159,6 +160,9 @@ from open_webui.config import (
     FRONTEND_BUILD_DIR,
     CORS_ALLOW_ORIGIN,
     DEFAULT_LOCALE,
+    TASK_MODEL,
+    ENABLE_TITLE_GENERATION,
+    TITLE_GENERATION_PROMPT_TEMPLATE,
     OAUTH_PROVIDERS,
     WEBUI_URL,
     # Admin
@@ -169,6 +173,13 @@ from open_webui.config import (
     AppConfig,
     reset_config,
     CREDIT_DEFAULT_CREDIT,
+)
+from open_webui.utils.model_presentation import (
+    model_is_hidden,
+    model_display_tags,
+    model_group_icon_url,
+    model_group_name,
+    sort_model_directory,
 )
 from open_webui.env import (
     ENABLE_CUSTOM_MODEL_FALLBACK,
@@ -261,6 +272,7 @@ from open_webui.utils.agent_runtime import (
 from open_webui.utils.harness_runtime import (
     close_harness_http_sessions,
     execute_harness_run,
+    harness_search_route_claims,
 )
 from open_webui.utils.agent_terminal import close_agent_terminal_http_sessions
 from open_webui.routers.terminals import close_terminal_proxy_sessions
@@ -412,9 +424,16 @@ async def lifespan(app: FastAPI):
     app.state.pending_relay_billing_reconcile = asyncio.create_task(
         agents.periodic_pending_relay_billing_reconcile(app)
     )
+    from open_webui.utils.file_cleanup import periodic_file_cleanup
+    app.state.file_cleanup_worker = asyncio.create_task(periodic_file_cleanup(app))
 
     yield
 
+    app.state.file_cleanup_worker.cancel()
+    try:
+        await app.state.file_cleanup_worker
+    except asyncio.CancelledError:
+        pass
     if hasattr(app.state, "redis_task_command_listener"):
         app.state.redis_task_command_listener.cancel()
     if hasattr(app.state, "redis_task_heartbeat"):
@@ -532,8 +551,12 @@ app.state.config.ADMIN_EMAIL = ADMIN_EMAIL
 app.state.config.DEFAULT_MODELS = DEFAULT_MODELS
 app.state.config.DEFAULT_PINNED_MODELS = DEFAULT_PINNED_MODELS
 app.state.config.MODEL_ORDER_LIST = MODEL_ORDER_LIST
+app.state.config.MODEL_GROUPS = MODEL_GROUPS
 app.state.config.DEFAULT_MODEL_METADATA = DEFAULT_MODEL_METADATA
 app.state.config.DEFAULT_MODEL_PARAMS = DEFAULT_MODEL_PARAMS
+app.state.config.TASK_MODEL = TASK_MODEL
+app.state.config.ENABLE_TITLE_GENERATION = ENABLE_TITLE_GENERATION
+app.state.config.TITLE_GENERATION_PROMPT_TEMPLATE = TITLE_GENERATION_PROMPT_TEMPLATE
 
 
 app.state.config.DEFAULT_USER_ROLE = DEFAULT_USER_ROLE
@@ -790,42 +813,32 @@ if audit_level != AuditLevel.NONE:
 async def get_models(
     request: Request, refresh: bool = False, user=Depends(get_verified_user)
 ):
-    all_models = await get_all_models(request, refresh=refresh, user=user)
+    if refresh:
+        dsh_web.invalidate_managed_model_catalog_cache()
+    all_models = list(dsh_web._authorized_model_catalog(request, user).values())
 
     models = []
     for model in all_models:
+        info = model.get("info") or {}
+        if info.get("id") != model.get("id") or model_is_hidden(model):
+            continue
+        model = copy.deepcopy(model)
+        group_name = model_group_name(model)
+        model["groupLabel"] = group_name
+        model["groupIconUrl"] = model_group_icon_url(group_name)
         # Remove profile image URL to reduce payload size
         if model.get("info", {}).get("meta", {}).get("profile_image_url"):
             model["info"]["meta"].pop("profile_image_url", None)
 
-        try:
-            model_tags = [
-                tag.get("name")
-                for tag in model.get("info", {}).get("meta", {}).get("tags", [])
-            ]
-            tags = [tag.get("name") for tag in model.get("tags", [])]
-
-            tags = list(set(model_tags + tags))
-            model["tags"] = [{"name": tag} for tag in tags]
-        except Exception as e:
-            log.debug(f"Error processing model tags: {e}")
-            model["tags"] = []
-            pass
+        model["tags"] = [{"name": tag} for tag in model_display_tags(model)]
 
         models.append(model)
 
-    model_order_list = request.app.state.config.MODEL_ORDER_LIST
-    if model_order_list:
-        model_order_dict = {model_id: i for i, model_id in enumerate(model_order_list)}
-        # Sort models by order list priority, with fallback for those not in the list
-        models.sort(
-            key=lambda model: (
-                model_order_dict.get(model.get("id", ""), float("inf")),
-                (model.get("name", "") or ""),
-            )
-        )
-
-    models = get_filtered_models(models, user)
+    models = sort_model_directory(
+        models,
+        request.app.state.config.MODEL_GROUPS or [],
+        request.app.state.config.MODEL_ORDER_LIST or [],
+    )
 
     log.debug(
         f"/api/models returned filtered models accessible to the user: {json.dumps([model.get('id') for model in models])}"
@@ -939,6 +952,7 @@ async def _execute_agent_run(request: Request, run):
         "id": user.id,
         "harness_relay": True,
         "agent_run_id": run.id,
+        **harness_search_route_claims(run, model),
     }
     request.state.token = HTTPAuthorizationCredentials(
         scheme="Bearer",

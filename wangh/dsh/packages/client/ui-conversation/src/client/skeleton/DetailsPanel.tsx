@@ -6,8 +6,8 @@
 // share the store seat exists for) and derives the call material from the
 // session snapshot — no data of its own.
 
-import { Fragment } from 'react'
-import { CodeBlock, IconCloseOutline16 } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Fragment, useCallback, useMemo } from 'react'
+import { CodeBlock, IconCloseOutline16, IconPanelLeftOutline16 } from '@deepseek-ai/dsh-client-ui-primitives'
 import { shallowEqual } from '@deepseek-ai/dsh-client-runtime/client'
 import type { ConversationSnapshot, RunningToolCall, ToolCallBlock, ToolResultNode } from '@deepseek-ai/dsh-client-runtime/client'
 import type { DetailsSlotProps, WorkspaceBindingState } from '../contract/slots.ts'
@@ -82,13 +82,22 @@ function inside(root: string | undefined, path: string): boolean {
 export function DetailsPanel({
   useSession, useSessions, sessionId, useStore, actions, renderSlot, closeDetails, workspaces,
   uploadFile,
+  readAttachment,
+  downloadAttachmentUrl,
   saveFile,
+  downloadUrl,
+  changeEntry,
+  listFileChanges,
+  quoteFile,
+  conversationHidden,
+  toggleConversation,
   useWorkspaceBinding = unavailableWorkspaceBinding,
   t,
 }: DetailsPanelProps) {
   const selection = useStore(s => s.selection)
   const file = useStore(s => s.file ?? null)
   const workspaceDirectory = useStore(s => s.workspaceDirectory ?? null)
+  const treeWidth = useStore(s => s.workspaceTreeWidth ?? 34)
   const detailsMode = useStore(s => s.detailsMode ?? 'details')
   const liveWorkspaceBinding = useWorkspaceBinding(state => state)
   // Session workspace root: an omitted or relative terminal cwd resolves
@@ -100,6 +109,23 @@ export function DetailsPanel({
   const material = useSession(
     s => (callId === undefined ? null : materialFor(s, callId)),
     (a, b) => shallowEqual(a, b))
+  const attachmentId = file?.attachmentId
+  const quoteSelection = useCallback((path: string, text: string): boolean => {
+    if (quoteFile === undefined) return false
+    const accepted = quoteFile(path, text)
+    if (accepted && conversationHidden) toggleConversation?.()
+    return accepted
+  }, [quoteFile, conversationHidden, toggleConversation])
+  const previewWorkspaces = useMemo(() => {
+    if (attachmentId === undefined) return workspaces
+    return {
+      readFile: (_sessionId: typeof sessionId, _path: string, signal?: AbortSignal) => {
+        if (readAttachment === undefined) return Promise.reject(new Error(t('file.loadFailed')))
+        return readAttachment(attachmentId, signal)
+      },
+      listDirectory: workspaces.listDirectory.bind(workspaces),
+    }
+  }, [attachmentId, readAttachment, workspaces, t])
 
   const detailsBody = (() => {
     if (detailsMode === 'workspace') {
@@ -118,22 +144,40 @@ export function DetailsPanel({
           workspaces={workspaces}
           {...(uploadFile === undefined ? {} : { uploadFile })}
           {...(saveFile === undefined ? {} : { saveFile })}
+          {...(downloadUrl === undefined ? {} : { downloadUrl })}
+          {...(changeEntry === undefined ? {} : { changeEntry })}
+          {...(listFileChanges === undefined ? {} : { listChanges: listFileChanges })}
+          onOpenChange={(change) => {
+            actions.setFile(null)
+            actions.select(change.target)
+            actions.setDetailsMode('details')
+          }}
+          {...(quoteFile === undefined ? {} : { onReference: quoteSelection })}
           onOpenFile={(path) => { actions.setFile({ path }) }}
           onCloseFile={() => { actions.setFile(null) }}
           onDirectoryChange={(path) => { actions.setWorkspaceDirectory(path) }}
+          treeWidth={treeWidth}
+          onTreeWidthChange={(width) => { actions.setWorkspaceTreeWidth(width) }}
           layout="workspace"
           t={t}
         />
       )
     }
     if (file !== null) {
+      const staged = attachmentId !== undefined
       return (
         <WorkspaceFilePanel
           sessionId={sessionId}
-          cwd={sessionCwd}
+          cwd={staged ? liveWorkspaceBinding?.root ?? sessionCwd : sessionCwd}
           path={file.path}
-          workspaces={workspaces}
-          {...(saveFile === undefined ? {} : { saveFile })}
+          workspaces={previewWorkspaces}
+          previewOnly={staged}
+          {...(staged || quoteFile === undefined ? {} : { onReference: quoteSelection })}
+          {...(attachmentId === undefined ? {} : { attachmentId })}
+          {...(staged || saveFile === undefined ? {} : { saveFile })}
+          {...(staged && downloadAttachmentUrl !== undefined
+            ? { downloadUrl: () => downloadAttachmentUrl(attachmentId) }
+            : downloadUrl === undefined ? {} : { downloadUrl })}
           onOpenFile={(path) => { actions.setFile({ path }) }}
           t={t}
         />
@@ -150,7 +194,9 @@ export function DetailsPanel({
         {material.argsRaw !== null && (
           <section className={css.section}>
             <div className={css.sectionLabel}>{t('details.input')}</div>
-            <CodeBlock code={pretty(material.argsRaw)} lang="json" copyLabel={t('copy')} copiedLabel={t('copied')} />
+            <CodeBlock code={pretty(material.argsRaw)} lang="json" copyLabel={t('copy')} copiedLabel={t('copied')}
+              wrapLabel={t('code.wrap')} unwrapLabel={t('code.unwrap')}
+              expandLabel={t('code.expand')} collapseLabel={t('code.collapse')} />
           </section>
         )}
         <section className={css.section}>
@@ -185,14 +231,18 @@ export function DetailsPanel({
               ? material?.name ?? selection?.toolName ?? t('details.title')
               : file.path}
         </div>
+        {toggleConversation !== undefined && <button
+          type="button" className={css.close}
+          aria-label={t(conversationHidden ? 'details.showConversation' : 'details.expand')}
+          title={t(conversationHidden ? 'details.showConversation' : 'details.expand')}
+          aria-pressed={conversationHidden}
+          onClick={toggleConversation}
+        >
+          <IconPanelLeftOutline16 size={16} />
+        </button>}
         <button
           type="button" className={css.close} aria-label={t('details.close')}
-          onClick={() => {
-            actions.setDetailsMode('details')
-            actions.setFile(null)
-            actions.select(null)
-            closeDetails()
-          }}
+          onClick={closeDetails}
         >
           <IconCloseOutline16 size={14} />
         </button>

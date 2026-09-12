@@ -7,7 +7,6 @@ import copy
 import hashlib
 import json
 import logging
-import math
 import os
 import re
 import time
@@ -43,6 +42,7 @@ from open_webui.utils.agent_runtime import (
     managed_dsh_provider_name,
     normalize_dsh_protocol,
     protocol_for_model,
+    is_image_model,
 )
 from open_webui.utils.agent_terminal import (
     ensure_agent_terminal_policy,
@@ -68,6 +68,7 @@ from open_webui.utils.provider_models import (
     connection_model_source,
     resolve_connection_model,
 )
+from open_webui.utils.model_reasoning import model_reasoning_efforts
 
 log = logging.getLogger(__name__)
 
@@ -87,7 +88,6 @@ _SUBAGENT_HISTORY_CONCURRENCY = 4
 # run-scoped provider alive briefly so the next prompt can stay on that native
 # session instead of racing credential cleanup.
 _LATE_PROMPT_GRACE_SECONDS = 1.0
-_DSH_COMPACTION_THRESHOLD_RATIO = 0.8
 try:
     _HARNESS_EPOCH_CACHE_TTL_SECONDS = max(
         0.25,
@@ -118,7 +118,9 @@ _DSH_ROUTE_PROFILE_FIELDS = {
     "retryPolicy",
 }
 _DSH_CONNECTION_ROUTE_PROFILE_FIELDS = {"compat"}
-_DSH_MODEL_PROFILE_FIELDS = {"maxTokens", "compat"}
+_DSH_MODEL_PROFILE_FIELDS = {
+    "maxTokens", "defaultMaxTokens", "compactionThresholdTokens", "compat"
+}
 _DSH_PROFILE_FIELD_ALIASES = {
     "timeout_ms": "timeoutMs",
     "websocket_connect_timeout_ms": "websocketConnectTimeoutMs",
@@ -126,6 +128,8 @@ _DSH_PROFILE_FIELD_ALIASES = {
     "max_request_image_bytes": "maxRequestImageBytes",
     "retry_policy": "retryPolicy",
     "max_tokens": "maxTokens",
+    "max_output_tokens": "maxTokens",
+    "compaction_threshold_tokens": "compactionThresholdTokens",
 }
 # DSH/pi-ai owns the actual provider catalog.  These aliases only identify a
 # catalog route from an explicit model/connection family; they are not a model
@@ -147,10 +151,17 @@ _DSH_CATALOG_PROVIDER_ALIASES = {
     "grok": "xai",
     "mistral": "mistral",
     "qwen": "qwen-token-plan",
+    "kimi": "moonshotai",
+    "moonshot": "moonshotai",
+    "moonshotai": "moonshotai",
+    "glm": "zai",
+    "z-ai": "zai",
+    "zai": "zai",
 }
 _HARNESS_HTTP_MAX_CONNECTIONS = 128
 _HARNESS_HTTP_MAX_KEEPALIVE = 64
-_HARNESS_HTTP_KEEPALIVE_SECONDS = 30.0
+# Expire idle connections before Node's five-second keep-alive timeout.
+_HARNESS_HTTP_KEEPALIVE_SECONDS = 4.0
 _IMAGE_MEDIA_TYPES = {
     "image/gif",
     "image/jpeg",
@@ -891,6 +902,8 @@ def _catalog_provider_for_model(model: dict) -> Optional[str]:
     from a model name here; unknown or custom gateways remain hand-declared.
     """
 
+    if is_image_model(model):
+        return None
     for source in _dsh_profile_sources(model):
         for key in ("catalogProvider", "catalog_provider"):
             value = source.get(key)
@@ -928,8 +941,36 @@ def _catalog_model_id(model: dict, model_id: str) -> str:
     return model_id
 
 
+def harness_search_route_claims(run: AgentRunModel, model: dict) -> dict:
+    """Bind search to the run model and its provider's native search interface."""
+    family = _catalog_provider_for_model(model)
+    if family == "openai-codex":
+        family = "openai"
+    protocol = _harness_protocol(run.protocol)
+    if family == "deepseek" and protocol == "openai-completions":
+        protocol = "anthropic-messages"
+    return {
+        "search_protocol": protocol,
+        "search_model_id": run.model_id,
+        "search_family": family or "unknown",
+        "search_uses_run_model": True,
+    }
+
+
 def _declared_input_modalities(model: dict) -> Optional[list[str]]:
     """Read an explicit DSH input declaration without widening capabilities."""
+
+    meta = _as_dict(_as_dict(model.get("info")).get("meta")) or _as_dict(model.get("meta"))
+    capabilities = _as_dict(meta.get("capabilities"))
+    if any(isinstance(capabilities.get(key), bool) for key in ("text", "vision")):
+        return [
+            modality
+            for modality, enabled in (
+                ("text", capabilities.get("text", True)),
+                ("image", capabilities.get("vision", False)),
+            )
+            if enabled is True
+        ]
 
     for source in _dsh_profile_sources(model):
         for key in ("inputModalities", "input_modalities", "input"):
@@ -974,7 +1015,6 @@ def _has_explicit_context_window(model: dict) -> bool:
             _positive_int(source.get(key))
             for key in (
                 "max_context_tokens",
-                "recommended_context_tokens",
                 "contextWindow",
             )
         ):
@@ -1178,35 +1218,24 @@ def _model_upstream_route_identity(
 
 
 def _model_context_window(model_id: str, model: dict) -> int:
+    info = _as_dict(model.get("info"))
+    for source in (_as_dict(info.get("meta")), _as_dict(model.get("meta")), info, model):
+        explicit = _positive_int(source.get("max_context_tokens"))
+        if explicit:
+            return explicit
     for source in _dsh_profile_sources(model):
         explicit = _positive_int(source.get("contextWindow"))
         if explicit:
             return explicit
-
-    info = _as_dict(model.get("info"))
-    meta = _as_dict(info.get("meta"))
-    context_meta: dict[str, int] = {}
-    for key in ("max_context_tokens", "recommended_context_tokens"):
-        for source in (meta, info, model):
-            parsed = _positive_int(source.get(key))
-            if parsed:
-                context_meta[key] = parsed
-                break
-
-    max_window, recommended = get_context_limits(
-        model_id,
-        model_meta=context_meta or None,
-    )
-
-    # DSH compaction-basic triggers at 80% of the adapter context window.
-    # Scale the advertised window so the configured recommendation remains
-    # the compaction trigger while DSH continues to own compaction itself.
-    effective_window = math.ceil(recommended / _DSH_COMPACTION_THRESHOLD_RATIO)
-    return min(max_window, effective_window)
+    return get_context_limits(model_id)[0]
 
 
 def _model_accepts_images(model: dict) -> bool:
     """Project explicit image-input metadata without looking at the prompt."""
+
+    declared = _declared_input_modalities(model)
+    if declared is not None:
+        return "image" in declared
 
     for source in _dsh_profile_sources(model):
         for key in ("inputModalities", "input_modalities", "input"):
@@ -1341,7 +1370,9 @@ def _dsh_profile_overrides(
     def apply(source: dict, *, model_level: bool) -> None:
         for raw_key, raw_value in source.items():
             key = _DSH_PROFILE_FIELD_ALIASES.get(raw_key, raw_key)
-            if model_level and key in _DSH_MODEL_PROFILE_FIELDS:
+            if model_level and key in _DSH_MODEL_PROFILE_FIELDS and (
+                raw_value is not None or raw_key == "defaultMaxTokens"
+            ):
                 model_fields[key] = copy.deepcopy(raw_value)
             elif key in _DSH_ROUTE_PROFILE_FIELDS or (
                 not model_level and key in _DSH_CONNECTION_ROUTE_PROFILE_FIELDS
@@ -1354,6 +1385,34 @@ def _dsh_profile_overrides(
         apply(source, model_level=False)
     for source in _dsh_profile_sources(model):
         apply(source, model_level=True)
+
+    declared_input = _declared_input_modalities(model)
+    if declared_input is not None:
+        model_fields["input"] = declared_input
+
+    # The administrator's Models page owns these overrides even when the
+    # provider's discovery record also carries a native catalog capacity.
+    meta = _as_dict(_as_dict(model.get("info")).get("meta")) or _as_dict(model.get("meta"))
+    for key in ("max_output_tokens", "compaction_threshold_tokens"):
+        if meta.get(key) is not None:
+            model_fields[_DSH_PROFILE_FIELD_ALIASES[key]] = meta[key]
+    if meta.get("max_output_tokens") is not None:
+        model_fields.setdefault("defaultMaxTokens", None)
+    if "compactionThresholdTokens" not in model_fields:
+        legacy = _positive_int(meta.get("recommended_context_tokens"))
+        maximum = _model_context_window(str(model.get("id") or ""), model)
+        if legacy and legacy < maximum:
+            model_fields["compactionThresholdTokens"] = legacy
+        else:
+            model_fields["compactionThresholdTokens"] = get_context_limits(
+                str(model.get("id") or ""), {"max_context_tokens": maximum}
+            )[1]
+    efforts = model_reasoning_efforts(
+        _catalog_provider_for_model(model),
+        _catalog_model_id(model, str(model.get("id") or "")),
+    )
+    if efforts is not None:
+        model_fields["reasoningEfforts"] = efforts
     return route, model_fields
 
 
@@ -1946,8 +2005,24 @@ class HarnessRunExecutor:
         self._session_ready_epoch = ""
         self._session_ready_preset = ""
         self._refresh_provider_identity()
-        self.prompt_rpc_id = _harness_prompt_rpc_id(run.id, form_data, metadata)
-        self.prompt = extract_harness_prompt(form_data, metadata)
+        self.command = (
+            form_data.get("dsh_command")
+            if metadata.get("dsh_native") is True
+            else None
+        )
+        if self.command is not None:
+            if (
+                not isinstance(self.command, dict)
+                or self.command.get("line") != "/compact"
+                or not isinstance(self.command.get("rpcId"), str)
+                or not self.command["rpcId"]
+            ):
+                raise HarnessRuntimeError("Invalid native compaction command")
+            self.prompt_rpc_id = self.command["rpcId"]
+            self.prompt = HarnessPrompt(text="", files=())
+        else:
+            self.prompt_rpc_id = _harness_prompt_rpc_id(run.id, form_data, metadata)
+            self.prompt = extract_harness_prompt(form_data, metadata)
         self.event_emitter = get_event_emitter(metadata, update_db=False)
 
         self.target_turn: Optional[int] = None
@@ -2433,7 +2508,9 @@ class HarnessRunExecutor:
             catalog_model_id,
         )
         declared_input = _declared_input_modalities(self.model)
-        model_profile: dict[str, Any] = {"id": model_id, "name": model_name}
+        model_profile: dict[str, Any] = {
+            "id": model_id, "name": model_name, "requestModelId": catalog_model_id,
+        }
         # A catalog-backed alias keeps the upstream model's exact input,
         # context, compatibility and reasoning declaration.  Only explicit
         # WangH model-page metadata overrides those facts; hand-declared routes
@@ -2455,6 +2532,9 @@ class HarnessRunExecutor:
         # only to this run's selected model.  Route-level controls are merged
         # below after WangH adds its authenticated relay facts.
         model_profile.update(dsh_model_overrides)
+        if is_image_model(self.model):
+            effort = None
+            model_profile["reasoningEfforts"] = False
         cache_retention = _cache_retention_setting(
             self.model, getattr(self, "connection", None)
         )
@@ -2471,6 +2551,7 @@ class HarnessRunExecutor:
             relay_base_url = f"{relay_base_url}/v1beta"
         profile = {
             "displayName": f"Wanglab Gateway: {model_name}",
+            **({"imageGeneration": True} if is_image_model(self.model) else {}),
             "baseURL": relay_base_url,
             "apiKeyEnv": self.credential_ref,
             "replayIdentity": harness_replay_identity(
@@ -2542,16 +2623,23 @@ class HarnessRunExecutor:
         await write_model_settings()
 
         selected: dict[str, Any] = {
-            "sessionId": self.run.harness_session_id,
             "provider": self.provider,
             "model": model_id,
         }
         if effort:
             selected["reasoningEffort"] = effort
+        binding = {
+            "sessionId": self.run.harness_session_id,
+            "owner": self.run.id,
+            "selection": selected,
+        }
+        if is_image_model(self.model):
+            binding["tools"] = []
+            binding["includeRuntimeContext"] = False
         try:
             await self.client.rpc(
-                "session.selectModel",
-                selected,
+                "session.bindModel",
+                binding,
                 rpc_id=f"agent-run:{self.run.id}:select-model",
             )
         except HarnessRpcError as error:
@@ -2567,8 +2655,8 @@ class HarnessRunExecutor:
             _clear_user_reasoning_effort(self.user, model_id)
             selected.pop("reasoningEffort", None)
             await self.client.rpc(
-                "session.selectModel",
-                selected,
+                "session.bindModel",
+                binding,
                 rpc_id=f"agent-run:{self.run.id}:select-model-default",
             )
 
@@ -3049,6 +3137,7 @@ class HarnessRunExecutor:
             "output": output,
             "usage": usage,
             "done": done,
+            **({"finish_reason": finish_reason or self.turn_reason.get("kind", "completed")} if done else {}),
             **(
                 {"tool_calls": self._response_tool_calls()}
                 if self._response_tool_calls()
@@ -3113,6 +3202,8 @@ class HarnessRunExecutor:
             await self._checkpoint_context()
 
     async def _checkpoint_context(self) -> None:
+        if "dsh_edit_before_seq" in self.metadata and not self.prompt_admitted:
+            return
         for _ in range(5):
             session = await asyncio.to_thread(Agents.get_session, self.run.session_id)
             if session is None:
@@ -4011,6 +4102,7 @@ class HarnessRunExecutor:
             Agents.bind_harness_session,
             self.run.id,
             session_id,
+            publish_session="dsh_edit_before_seq" not in self.metadata,
             **self.lease_kwargs,
         )
         self.client.headers["X-Session-Id"] = self.run.harness_session_id
@@ -4080,20 +4172,24 @@ class HarnessRunExecutor:
         mode = str(plan.get("mode") or "new")
         if mode == "fork":
             source_session_id = plan.get("source_session_id")
-            at_seq = plan.get("at_seq")
+            checkpoint_key = "before_seq" if "before_seq" in plan else "at_seq"
+            checkpoint = plan.get(checkpoint_key)
             if not isinstance(source_session_id, str) or not source_session_id:
                 raise HarnessRuntimeError("Harness fork source is unavailable")
             try:
-                at_seq = int(at_seq)
+                checkpoint = int(checkpoint)
             except (TypeError, ValueError) as error:
                 raise HarnessRuntimeError(
                     "Harness fork checkpoint is invalid"
                 ) from error
-            if at_seq < 0:
+            if checkpoint < 0:
                 raise HarnessRuntimeError("Harness fork checkpoint is invalid")
             forked = await self.client.rpc(
                 "session.fork",
-                {"sessionId": source_session_id, "atSeq": at_seq},
+                {
+                    "sessionId": source_session_id,
+                    "beforeSeq" if checkpoint_key == "before_seq" else "atSeq": checkpoint,
+                },
                 rpc_id=f"agent-run:{self.run.id}:session-fork",
             )
             child_session_id = forked.get("sessionId")
@@ -4109,14 +4205,102 @@ class HarnessRunExecutor:
 
         await self._create_or_select_harness_session()
 
+    async def _execute_compaction(self, relay_token: str) -> dict:
+        """Execute an idle command with this run's fresh, authorized model route."""
+        await self._configure_provider(relay_token)
+        events = await self._history()
+        await self._initialize_projection_baseline(events)
+        dispatch = await asyncio.to_thread(
+            Agents.get_event_by_dedupe_key,
+            self.run.id,
+            "command:dispatch",
+            user_id=self.user.id,
+        )
+        if dispatch is None:
+            after_seq = max((int(event["seq"]) for event in events), default=-1)
+            # A durable dispatch marker prevents a recovered worker from issuing
+            # a second summary when the first RPC's outcome is uncertain.
+            await self._append_event(
+                "command.dispatched",
+                {"after_seq": after_seq, "rpc_id": self.prompt_rpc_id},
+                dedupe_key="command:dispatch",
+            )
+            execution = await self.client.rpc(
+                "commands/execute",
+                {
+                    "args": {
+                        "agentId": self.run.harness_session_id,
+                        "line": "/compact",
+                        "images": [],
+                    }
+                },
+                rpc_id=self.prompt_rpc_id,
+                attempts=1,
+            )
+            events = await self._history()
+        else:
+            after_seq = int(dispatch.data["after_seq"])
+            started = next(
+                (
+                    event
+                    for event in events
+                    if int(event["seq"]) > after_seq
+                    and event.get("type") == "command/run"
+                    and event["data"].get("name") == "compact"
+                ),
+                None,
+            )
+            done = next(
+                (
+                    event["data"]
+                    for event in events
+                    if started is not None
+                    and event.get("type") == "command/done"
+                    and event["data"].get("commandId")
+                    == started["data"]["commandId"]
+                ),
+                None,
+            )
+            if done is None:
+                raise HarnessRuntimeError(
+                    "Compaction was interrupted; inspect the conversation before retrying"
+                )
+            execution = {
+                "commandId": done["commandId"],
+                "result": {
+                    key: done[key]
+                    for key in ("kind", "text", "sourceEventSeq")
+                    if key in done
+                },
+            }
+        if not execution or "commandId" not in execution:
+            raise HarnessRuntimeError("The Harness compaction command is unavailable")
+        for event in events:
+            if int(event["seq"]) > after_seq:
+                await self._session_event(event)
+        await self._checkpoint_context()
+        await self._append_event(
+            "command.result", execution, dedupe_key="command:result", ignorable=True
+        )
+        if execution["result"]["kind"] == "error":
+            raise HarnessRuntimeError(execution["result"]["text"])
+        return {
+            "status": True,
+            "agent_run_id": self.run.id,
+            "session_id": self.run.harness_session_id,
+            "usage": await self._usage_totals(),
+        }
+
     async def execute(self, relay_token: str) -> dict:
         await self._synchronize_harness_epoch()
         await self._prepare_harness_session()
         self._refresh_provider_identity()
         try:
+            if self.command is not None:
+                return await self._execute_compaction(relay_token)
             # The provider profile and the event subscriptions are independent
             # setup paths. Starting both together removes one full gateway RTT
-            # from the first-token path while selectModel still remains the
+            # from the first-token path while bindModel still remains the
             # final operation inside _configure_provider.
             await asyncio.gather(
                 self._configure_provider(relay_token),
@@ -4128,21 +4312,18 @@ class HarnessRunExecutor:
             # Register request-scoped function tools in DSH before admitting
             # the prompt.  The registration is idempotent per retry and keeps
             # all tool calls/results inside DSH's own agent loop.
-            # A fully constructed executor always has a HarnessClient.  Keep
-            # this guard for lightweight recovery adapters that only implement
-            # the stream methods; they must remain able to finish an already
-            # accepted prompt without re-registering tools.
-            client = getattr(self, "client", None)
-            if client is not None and callable(getattr(client, "rpc", None)):
-                await client.rpc(
-                    "session.setTools",
-                    {
-                        "sessionId": self.run.harness_session_id,
-                        "tools": await self._session_tool_definitions(),
-                    },
-                    rpc_id=f"agent-run:{self.run.id}:session-tools",
-                    attempts=3,
-                )
+            await self.client.rpc(
+                "session.setTools",
+                {
+                    "sessionId": self.run.harness_session_id,
+                    "tools": (
+                        [] if is_image_model(self.model)
+                        else await self._session_tool_definitions()
+                    ),
+                },
+                rpc_id=f"agent-run:{self.run.id}:session-tools",
+                attempts=3,
+            )
 
             if not self.turn_finished:
                 already_accepted = (
@@ -4150,24 +4331,40 @@ class HarnessRunExecutor:
                 )
                 self.prompt_admitted = already_accepted
                 if not already_accepted:
-                    result = await self.client.rpc(
+                    await self.client.rpc(
                         "session.prompt",
                         self.prompt.rpc_payload(self.run.harness_session_id),
                         rpc_id=self.prompt_rpc_id,
                         attempts=3,
                     )
                     self.prompt_admitted = True
-                    command = _as_dict(result.get("command"))
-                    if command:
-                        text = command.get("text")
-                        if isinstance(text, str) and text:
-                            self.committed_output.append(
-                                self._message_item(0, 0, text, complete=True)
-                            )
-                        self.turn_finished = True
-                        self.turn_reason = {"kind": "completed"}
-                if not self.turn_finished:
-                    await self._consume()
+            if "dsh_edit_before_seq" in self.metadata:
+                # Publish an edited history only after its replacement prompt is admitted.
+                self.prompt_admitted = True
+                self.run = await asyncio.to_thread(
+                    Agents.bind_harness_session,
+                    self.run.id,
+                    self.run.harness_session_id,
+                    **self.lease_kwargs,
+                )
+                await self._checkpoint_context()
+            await self._append_event(
+                "prompt.admission",
+                {"ok": True},
+                dedupe_key="prompt:admission",
+                ignorable=True,
+            )
+            if self.metadata.get("dsh_native") is True:
+                _schedule_openwebui_title_task(
+                    self.request,
+                    self.user,
+                    run=self.run,
+                    model_id=self.run.model_id,
+                    messages=[{"role": "user", "content": self.prompt.text}],
+                    event_emitter=get_event_emitter(self.metadata, update_db=False),
+                )
+            if not self.turn_finished:
+                await self._consume()
 
             await self._checkpoint_context()
             reason = str(self.turn_reason.get("kind") or "completed")
@@ -4185,20 +4382,30 @@ class HarnessRunExecutor:
                     self._response_finish_reason() if reason == "completed" else reason
                 ),
             )
-            try:
-                await self._refresh_subagent_catalog()
-                await self._checkpoint_context()
-            except Exception as error:
-                log.warning(
-                    "Wanglab Harness optional subagent catalog refresh failed: %s",
-                    error,
-                )
+            if not is_image_model(self.model):
+                try:
+                    await self._refresh_subagent_catalog()
+                    await self._checkpoint_context()
+                except Exception as error:
+                    log.warning(
+                        "Wanglab Harness optional subagent catalog refresh failed: %s",
+                        error,
+                    )
             return {
                 "status": True,
                 "agent_run_id": self.run.id,
                 "session_id": self.run.harness_session_id,
                 "usage": await self._usage_totals(),
             }
+        except HarnessRpcError as error:
+            if not self.prompt_admitted:
+                await self._append_event(
+                    "prompt.admission",
+                    {"ok": False, "error": error.error},
+                    dedupe_key="prompt:admission",
+                    ignorable=True,
+                )
+            raise
         except asyncio.CancelledError:
             with suppress(Exception):
                 await self.client.rpc(
@@ -4209,6 +4416,23 @@ class HarnessRunExecutor:
                 )
             raise
         finally:
+            try:
+                await self.client.rpc(
+                    "session.bindModel",
+                    {
+                        "sessionId": self.run.harness_session_id,
+                        "owner": self.run.id,
+                        "selection": None,
+                    },
+                    rpc_id=f"agent-run:{self.run.id}:release-model",
+                    attempts=1,
+                )
+            except Exception:
+                log.warning(
+                    "Could not release Harness model binding for run %s",
+                    self.run.id,
+                    exc_info=True,
+                )
             await self._stop_streams()
             if not self.defer_relay_cleanup:
                 with suppress(Exception):

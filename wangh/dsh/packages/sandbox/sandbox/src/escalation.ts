@@ -1,7 +1,7 @@
 /**
  * The escalation vocabulary and choreography shared by every sandbox-enforcing
  * tool family (`@deepseek-ai/dsh-tool-bash`, `@deepseek-ai/dsh-tool-fs`): the
- * strictly-wider ladder, the argument-pairing validation, the model-facing
+ * strictly-wider ladder, normal-call argument resolution, the model-facing
  * denial/hint markers, and {@link approveEscalation} — the ordered fail-closed
  * sequence that resolves a `sandbox_permissions` request through a
  * user-approval channel BEFORE anything executes. One home keeps the two
@@ -22,7 +22,7 @@ import type { SandboxMode } from './index.ts'
 /**
  * The strictly-wider table: what a call whose effective mode is the key may
  * escalate TO. Checked at EXECUTION, never baked into a tool schema — the
- * schema's enum is {@link ESCALATION_TARGETS}, because schemas are
+ * schema's escalation targets are {@link ESCALATION_TARGETS}, because schemas are
  * registry-global while the effective mode is per-call truth.
  */
 export const WIDER_MODES: Record<string, readonly SandboxMode[]> = {
@@ -41,23 +41,30 @@ export const WIDER_MODES: Record<string, readonly SandboxMode[]> = {
 export const ESCALATION_TARGETS: readonly SandboxMode[] = ['workspace-write', 'danger-full-access']
 
 /**
- * Validate the escalation argument pairing a tool schema cannot express:
- * `sandbox_permissions` and `justification` travel together — an approval
- * prompt without a reason, or a reason driving nothing, is a malformed ask —
- * and the justification must be a non-empty sentence.
+ * Resolve a tool's optional permission fields against this call's policy.
+ * Omission, `use_default`, or the current mode keeps the standing policy;
+ * justification is unused on that path. A request for another mode requires
+ * a non-empty reason and must pass {@link approveEscalation} before execution.
  * @param sandboxPermissions - the raw `sandbox_permissions` argument, if given.
  * @param justification - the raw `justification` argument, if given.
+ * @param effectiveMode - the call's resolved standing mode, absent without confinement.
+ * @returns the request to approve, or undefined when the standing policy applies.
  */
-export function validateEscalationArgs(sandboxPermissions: string | undefined, justification: string | undefined): void {
-  if (sandboxPermissions !== undefined && justification === undefined) {
+export function resolveEscalationArgs(
+  sandboxPermissions: string | undefined,
+  justification: string | undefined,
+  effectiveMode: SandboxMode | undefined,
+): Pick<EscalationRequest, 'requestedMode' | 'justification'> | undefined {
+  if (sandboxPermissions === undefined || sandboxPermissions === 'use_default' || sandboxPermissions === effectiveMode) {
+    return undefined
+  }
+  if (justification === undefined) {
     throw new Error('invalid escalation: sandbox_permissions requires a justification')
   }
-  if (justification !== undefined && sandboxPermissions === undefined) {
-    throw new Error('invalid escalation: justification is only valid together with sandbox_permissions')
-  }
-  if (justification !== undefined && justification.trim().length === 0) {
+  if (justification.trim().length === 0) {
     throw new Error('invalid justification: expected a non-empty sentence')
   }
+  return { requestedMode: sandboxPermissions, justification }
 }
 
 /**

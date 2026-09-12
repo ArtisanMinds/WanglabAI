@@ -11,6 +11,11 @@
   config:
     default: standard
 
+- id: session-query-sqlite
+  config:
+    path: !!js process.env.DSH_HOME + '/session-search.sqlite'
+    openAt: first-search
+
 # The production candidate serves immutable DSH assets. HMR is only useful
 # for a local source watcher and otherwise polls a route that the authenticated
 # WangH surface deliberately does not expose.
@@ -54,13 +59,34 @@
     - id: wanglab-executor-subprocess
       name: '/opt/wangh/wanglab-executor-subprocess.mjs'
 
+    - id: wanglab-executor-spill
+      name: '/opt/wangh/wanglab-executor-spill.mjs'
+
+    - id: wanglab-attachments
+      name: '/opt/wangh/wanglab-attachments.mjs'
+
 - id: subprocess
   name: '@deepseek-ai/dsh-subprocess-local'
   disabled: true
 
+# The runner executes in the user's executor. Its mount namespace also
+# confines truncate operations on the candidate host's older Landlock ABI.
+- id: sandbox
+  config:
+    runnerCommand: ['/usr/bin/bwrap']
+    runnerFailureSignatures: ['bwrap:']
+    # This /tmp belongs to one user's Executor, and survives subsequent commands.
+    temporaryDirectory: /tmp
+
+- id: spill-local
+  disabled: true
+
+- id: attachment-local
+  disabled: true
+
 - id: web
   config:
-    searchProvider: wanglab-mcp
+    searchProvider: model-hosted
     fetchProvider: http
 
 - id: tool-web
@@ -68,19 +94,14 @@
     fetch: true
     fetchTimeoutMs: 60000
     searchMaxQueries: 4
-    searchTimeoutMs: 30000
+    searchTimeoutMs: 180000
 
 - id: web-search-deepseek
-  disabled: true
+  disabled: false
 
 - insert:
     - id: web-fetch-http
       name: '@deepseek-ai/dsh-web-fetch-http'
-
-    - id: wanglab-web-search-mcp
-      name: '/opt/wangh/wanglab-search-provider.mjs'
-      config:
-        timeoutMs: 25000
 
 - id: web-runtime
   config:

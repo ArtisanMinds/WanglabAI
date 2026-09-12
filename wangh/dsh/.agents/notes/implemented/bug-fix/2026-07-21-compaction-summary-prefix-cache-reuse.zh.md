@@ -4,6 +4,8 @@ Status: implemented
 
 [English](2026-07-21-compaction-summary-prefix-cache-reuse.md) | 中文
 
+适用范围：[WanglabAI 的独立摘要决策](../architecture/2026-09-05-workspace-files-and-capability-defaults.md) 取代下文的默认请求策略。本记录保留缓存取舍的依据，以及仍使用的结构化提供方输入和本地流回放标记；当前默认行为以[包 README](../../../../packages/compaction/compaction-basic/README.md) 为准。
+
 ## 问题
 
 自动压缩（compaction）在对话中途触发，恰好在循环用最后一个已路由请求（`system` + `tools` + 派生历史）预热了提供方的 KV Cache 之后。随后默认摘要器发出一个*独立的*辅助请求，其前缀与那个已预热请求没有任何共享部分：一个专门的摘要器 `system` 提示词，后接被拍平成单个渲染后 transcript（文本记录）字符串的较早历史。提供方基于请求起始的 token 序列做缓存，因此第一个 token 只要不同（即一个不同的系统提示词），整个已缓存前缀就会失效。于是每次压缩都要为整段回放的历史付出两次完整的提示词处理成本：一次用于触发压力的对话请求，另一次用于摘要调用，恰好在对话最大时让缓存失去作用。

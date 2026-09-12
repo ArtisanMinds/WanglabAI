@@ -88,7 +88,7 @@ Everything that goes beyond "call the model, run the tools, repeat" belongs to p
 
 #### What the model sees
 
-For each step, the loop sends the rendered per-agent system prompt, visible tool schemas, and the session's derived messages. It supplies `provider`, `model`, and `cwd` variable values but no additional fixed prose.
+For each step, the loop sends the rendered per-agent system prompt, visible tool schemas, and the session's derived messages. It supplies `provider`, `model`, and `cwd` variable values but no additional fixed prose. Initial reasoning effort comes from explicit `AgentOptions.reasoningEffort`, then a matching persisted request whose effort was not adapter-defaulted. Per-step scoped selection and adapter validation remain authoritative.
 
 #### Token effect
 

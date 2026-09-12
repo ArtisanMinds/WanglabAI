@@ -2,18 +2,21 @@
  * Per-session chat store shared by conversation and details registrations.
  * The plugin creates its handle at apply time so identity follows the fiber.
  */
-import { defineStore, type EngineStoreHandle } from '@deepseek-ai/dsh-client-runtime/client'
+import { defineStore, dshEmbedded, type EngineStoreHandle } from '@deepseek-ai/dsh-client-runtime/client'
 import type { BillingSummary } from './contract/billing.ts'
+import type { DraftFileAttachment } from './contract/attachments.ts'
 import type { CallId, ChatStoreState, DetailsMode, OpenFileTarget, SelectionTarget } from './contract/views.ts'
 
 /** Declared action shape used to give the exported factory a stable return type. */
 type ChatActions = {
   select: (draft: ChatStoreState, target: SelectionTarget | null) => void
   setDraft: (draft: ChatStoreState, text: string) => void
+  setDraftFiles: (draft: ChatStoreState, files: readonly DraftFileAttachment[]) => void
   setView: (draft: ChatStoreState, view: string) => void
   setInspect: (draft: ChatStoreState, target: { callId: CallId } | null) => void
   setFile: (draft: ChatStoreState, target: OpenFileTarget | null) => void
   setWorkspaceDirectory: (draft: ChatStoreState, path: string | null) => void
+  setWorkspaceTreeWidth: (draft: ChatStoreState, percent: number) => void
   setDetailsMode: (draft: ChatStoreState, mode: DetailsMode) => void
 }
 
@@ -29,20 +32,23 @@ export function createChatStore(): EngineStoreHandle<ChatStoreState, ChatActions
     init: (): ChatStoreState => ({
       selection: null,
       draft: '',
+      draftFiles: [],
       view: null,
       inspect: null,
       file: null,
       workspaceDirectory: null,
-      detailsMode: 'details',
+      detailsMode: dshEmbedded() ? 'workspace' : 'details',
     }),
     persist: 'dsh.conversation.chat',
     actions: {
       select: (d, target: SelectionTarget | null) => { d.selection = target },
       setDraft: (d, text: string) => { d.draft = text },
+      setDraftFiles: (d, files: readonly DraftFileAttachment[]) => { d.draftFiles = files },
       setView: (d, view: string) => { d.view = view },
       setInspect: (d, target: { callId: CallId } | null) => { d.inspect = target },
       setFile: (d, target: OpenFileTarget | null) => { d.file = target },
       setWorkspaceDirectory: (d, path: string | null) => { d.workspaceDirectory = path },
+      setWorkspaceTreeWidth: (d, percent: number) => { d.workspaceTreeWidth = percent },
       setDetailsMode: (d, mode: DetailsMode) => { d.detailsMode = mode },
     },
   })
@@ -72,7 +78,7 @@ export function createBillingStore(): EngineStoreHandle<BillingStoreState, Billi
     actions: {
       apply: (draft, summary: BillingSummary) => {
         draft.summary = summary
-        if (summary.state !== 'empty') draft.turnCosts[String(summary.turn)] = summary.turnCost
+        draft.turnCosts = summary.state === 'empty' ? {} : { ...summary.turnCosts }
       },
       reset: (draft) => {
         draft.summary = undefined

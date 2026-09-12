@@ -136,7 +136,7 @@ export async function listChildren(
   parentSessionId: SessionId,
   signal?: AbortSignal,
 ): Promise<SubagentListEntry[]> {
-  const listing = await prepareListing(ctx, signal)
+  const listing = await prepareListing(ctx, parentSessionId, signal, false)
   const candidates = [...listing.corpus.values()]
     .filter(record => record.header.parentSession === parentSessionId
       && record.header.origin === 'subagent')
@@ -163,7 +163,7 @@ export async function listDescendants(
   rootSessionId: SessionId,
   signal?: AbortSignal,
 ): Promise<SubagentDescendantListEntry[]> {
-  const listing = await prepareListing(ctx, signal)
+  const listing = await prepareListing(ctx, rootSessionId, signal, true)
   const positioned = descendantCandidates(listing.corpus, rootSessionId)
   const rows = await resolveCandidateRows(
     positioned.map(candidate => candidate.record),
@@ -183,7 +183,9 @@ export async function listDescendants(
 /** Resolve listing services once and build one live-preferred session corpus. */
 async function prepareListing(
   ctx: Context,
+  rootSessionId: SessionId,
   signal: AbortSignal | undefined,
+  descendants: boolean,
 ): Promise<ListingRuntime> {
   const projections = ctx.get('sessionProjections')
   // Checked before any read, even with zero candidates: mode/label are the
@@ -211,24 +213,50 @@ async function prepareListing(
   // cold candidate takes the authoritative preparation rung, so it carries
   // no error code and no configuration check.
   const cache = ctx.get('sessionProjectionCache')
-  let persistedHeaders: readonly SessionHeader[] = []
-  if (persistence !== undefined) {
+  const readChildren = async (parents: readonly SessionId[]): Promise<readonly SessionHeader[]> => {
     try {
-      persistedHeaders = await persistence.list(signal)
+      const headers = persistence === undefined ? [] : await persistence.listByParent(parents, signal)
+      assertListingNotCancelled(signal)
+      return headers
     } catch (error: unknown) {
-      // The backend may reject with its own abort failure after observing the
-      // forwarded signal; cancellation stays a stable subagent failure.
       assertListingNotCancelled(signal)
       throw error
     }
-    assertListingNotCancelled(signal)
   }
+  let headers = await readChildren([rootSessionId])
   // Live-preferred merge without header reconciliation: a live record wins
   // its id wholesale, exactly as a live-preferred corpus would serve it.
   const corpus = new Map<SessionId, CorpusRecord>()
-  for (const header of persistedHeaders) corpus.set(header.id, { header, live: undefined })
+  const liveChildren = new Map<SessionId, Session[]>()
   for (const session of sessions.list()) {
     corpus.set(session.header.id, { header: session.header, live: session })
+    const parentId = session.header.parentSession
+    if (parentId === undefined) continue
+    const siblings = liveChildren.get(parentId)
+    if (siblings === undefined) liveChildren.set(parentId, [session])
+    else siblings.push(session)
+  }
+
+  let parents = [rootSessionId]
+  const visited = new Set(parents)
+  // Direct listings read two levels for hasChildren; descendant listings walk only their tree.
+  for (let depth = 0; parents.length > 0 && (descendants || depth < 2); depth += 1) {
+    if (depth > 0) headers = await readChildren(parents)
+    const children = new Map<SessionId, SessionHeader>()
+    for (const header of headers) {
+      if (corpus.get(header.id)?.live !== undefined) continue
+      corpus.set(header.id, { header, live: undefined })
+      children.set(header.id, header)
+    }
+    for (const parentId of parents) {
+      for (const session of liveChildren.get(parentId) ?? []) children.set(session.id, session.header)
+    }
+    parents = []
+    for (const header of children.values()) {
+      if (visited.has(header.id) || (!descendants && header.origin !== 'subagent')) continue
+      visited.add(header.id)
+      parents.push(header.id)
+    }
   }
   const subagentParents = new Set<SessionId>()
   for (const record of corpus.values()) {
@@ -371,7 +399,7 @@ async function resolveColdIdentity(
     // must not outrank the re-fold. Everything else also falls through to
     // preparation: an absent key (a cut before any descriptor) and the
     // `null` sentinel, whose verdict belongs to the authoritative re-fold,
-    // not to a derived row.
+  // not to a derived row.
     if (cached !== undefined && cached !== null && cached.seq >= (header.seedLength ?? 0)) {
       return childRow(childId, cached, 'inactive', hasChildren)
     }

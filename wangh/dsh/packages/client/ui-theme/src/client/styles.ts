@@ -1,9 +1,11 @@
 import type { Context } from '@deepseek-ai/cordis'
+import { dshEmbedded } from '@deepseek-ai/dsh-client-runtime/client'
 import base from '../styles/base.css?inline'
 import designPlatform from '../styles/design-platform.css?inline'
 import scrollbar from '../styles/scrollbar.css?inline'
 import gradientShadowText from '../styles/gradient-shadow-text.css?inline'
 import shiki from '../styles/shiki.css?inline'
+import embedded from '../styles/embedded.css?inline'
 
 const PLUGIN_ID = '@deepseek-ai/dsh-client-ui-theme'
 
@@ -21,7 +23,8 @@ const STYLES = [
  */
 export function installThemeStyles(ctx: Context): void {
   if (typeof document === 'undefined') return
-  for (const [name, css] of STYLES) {
+  const styles = dshEmbedded() ? [...STYLES, ['embedded.css', embedded] as const] : STYLES
+  for (const [name, css] of styles) {
     ctx.effect(() => {
       const tag = document.createElement('style')
       tag.dataset.plugin = PLUGIN_ID

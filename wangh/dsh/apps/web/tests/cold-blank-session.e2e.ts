@@ -1,4 +1,4 @@
-/** Cold Session list visibility through the shipped compressed JSONL backend. */
+/** Legacy Sessions without a metadata projection remain listed without reading their logs. */
 
 import { mkdir, stat } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
@@ -48,11 +48,12 @@ describe('web e2e: cold blank Session visibility', () => {
     await scaffold?.close()
   })
 
-  it('keeps the verified cold blank Session out of the sidebar', async () => {
+  it('keeps a legacy Session without summary metadata in the ungrouped section', async () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-cold-blank-session'))
     const tree = page.getByRole('tree', { name: 'Sessions' })
     await tree.waitFor({ timeout: 30_000 })
     expect(await tree.getByText(WORKSPACE_NAME, { exact: true }).count()).toBe(0)
+    await tree.getByRole('treeitem', { name: 'Ungrouped', exact: true }).waitFor()
     const sidebar = await captureStableAria(page, '[role="tree"][aria-label="Sessions"]', scaffold.workspaceCwd)
     await compareOrRefreshGolden(SIDEBAR_EXPECTED, sidebar, MODE)
     expect(tripwire.pageErrors).toEqual([])

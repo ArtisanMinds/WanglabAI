@@ -32,6 +32,12 @@ Follow-up authority comes from the exact live direct parent recorded in the chil
 
 Same-process requests, descriptors, results, and event payloads are trusted typed values borrowed as immutable. The service does not clone or freeze them; serialization and hostile-input validation belong at actual process, worker, persistence, and model boundaries.
 
+Child discovery queries persistence by parent with `listByParent()`. Direct listings read the requested parent and one extra level for `hasChildren`; descendant listings traverse only the reachable tree, including ordinary forks. Live headers retain precedence and child ordering remains deterministic. The JSONL backend owns the shared parent index and its cold file locations.
+
+## Model inheritance
+
+Local children inherit provider, model, and reasoning effort from the parent's latest request header; before its first request they use creation options. Explicit child options win. A different child route clears inherited effort unless explicitly supplied, so each adapter validates its own supported levels. Continuable creation captures these values before asynchronous preparation and records `agentReasoningEffort` beside `agentProvider` and `agentModel` in its descriptor; cold resume uses that recorded selection. The configured parent output cap remains inherited.
+
 ## Capabilities
 
 Start-time features are advertised in `provider.capabilities` because the service must reject an unsupported one-shot request before child creation:

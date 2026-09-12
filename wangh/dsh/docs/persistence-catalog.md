@@ -296,7 +296,7 @@ Source: [`packages/interaction/commands/src/types.ts:96`](../packages/interactio
 'compaction/end': { compactionId: CompactionId; sourceCommandId?: CommandId; turn: number | null; error?: string }
 ```
 
-Source: [`packages/compaction/compaction/src/types.ts:71`](../packages/compaction/compaction/src/types.ts)
+Source: [`packages/compaction/compaction/src/types.ts:73`](../packages/compaction/compaction/src/types.ts)
 
 <a id="compactionprune--log-only"></a>
 
@@ -322,7 +322,7 @@ Source: [`packages/compaction/compaction/src/types.ts:71`](../packages/compactio
 }
 ```
 
-Source: [`packages/compaction/compaction/src/types.ts:81`](../packages/compaction/compaction/src/types.ts)
+Source: [`packages/compaction/compaction/src/types.ts:83`](../packages/compaction/compaction/src/types.ts)
 
 <a id="compactionstart--log-only"></a>
 
@@ -371,6 +371,8 @@ Source: [`packages/compaction/compaction/src/types.ts:23`](../packages/compactio
   model: string
   /** The generation cap the summarize call sent, when one applied. */
   maxTokens?: number
+  /** Supported reasoning effort requested for this summary, when selected. */
+  reasoningEffort?: ReasoningEffortId
   /** Provider-reported token usage for the summarization request, when emitted. */
   usage?: TokenUsage
 } & (
@@ -615,7 +617,7 @@ Source: [`packages/schedule/schedule/src/types.ts:219`](../packages/schedule/sch
 'session/chat-tags-llm-request': SessionChatTagsLlmRequestEventData
 ```
 
-Source: [`packages/host/apiproxy/src/api-proxy.ts:155`](../packages/host/apiproxy/src/api-proxy.ts)
+Source: [`packages/host/apiproxy/src/api-proxy.ts:208`](../packages/host/apiproxy/src/api-proxy.ts)
 
 <a id="sessionend-seed--log-only"></a>
 
@@ -689,7 +691,7 @@ Source: [`packages/session/session-title-llm/src/index.ts:43`](../packages/sessi
 'skill/selection': SessionSkillSelectionEventData
 ```
 
-Source: [`packages/host/apiproxy/src/api-proxy.ts:151`](../packages/host/apiproxy/src/api-proxy.ts)
+Source: [`packages/host/apiproxy/src/api-proxy.ts:204`](../packages/host/apiproxy/src/api-proxy.ts)
 
 ### `step/*`
 
@@ -911,7 +913,7 @@ Source: [`packages/core/session/src/types.ts:295`](../packages/core/session/src/
 'tool/selection': SessionToolSelectionEventData
 ```
 
-Source: [`packages/host/apiproxy/src/api-proxy.ts:153`](../packages/host/apiproxy/src/api-proxy.ts)
+Source: [`packages/host/apiproxy/src/api-proxy.ts:206`](../packages/host/apiproxy/src/api-proxy.ts)
 
 ### `tool-workflow/*`
 

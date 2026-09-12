@@ -9,6 +9,7 @@ export const DSH_PROMPT_ACCEPTED_MESSAGE = 'wangh:dsh:prompt-accepted';
 export const DSH_CHAT_REBIND_MESSAGE = 'wangh:dsh:chat-rebind';
 export const DSH_CHAT_REBOUND_MESSAGE = 'wangh:dsh:chat-rebound';
 export const DSH_CHAT_TITLE_MESSAGE = 'wangh:dsh:chat-title';
+export const DSH_CHAT_FORKED_MESSAGE = 'wangh:dsh:chat-forked';
 export const DSH_MODEL_SELECTED_MESSAGE = 'wangh:dsh:model-selected';
 export const DSH_OPEN_PANEL_MESSAGE = 'wangh:dsh:open-panel';
 export const DSH_PPTX_PREVIEW_REQUEST_MESSAGE = 'wangh:dsh:pptx-preview-request';
@@ -25,11 +26,26 @@ const DSH_DOCX_MAX_BYTES = 16 * 1024 * 1024;
 const DSH_DOCX_MAX_HTML = 8 * 1024 * 1024;
 const DSH_BRIDGE_ID = /^[A-Za-z0-9._:-]{1,128}$/;
 
+/** Accept a persisted branch navigation only from the current conversation frame. */
+export function dshChatForkedMessage(
+	event: Pick<MessageEvent, 'origin' | 'source' | 'data'>,
+	origin: string,
+	frame: Window | null,
+	sessionId: string | null
+): string | null {
+	if (!isDshFrameMessage(event, origin, frame, DSH_CHAT_FORKED_MESSAGE)) return null;
+	const data = event.data;
+	return sessionId !== null && data.sessionId === sessionId &&
+		typeof data.chatId === 'string' && DSH_BRIDGE_ID.test(data.chatId) &&
+		data.chatId !== sessionId ? data.chatId : null;
+}
+
 export interface DshPptxPreviewRequest {
 	type: typeof DSH_PPTX_PREVIEW_REQUEST_MESSAGE;
 	requestId: string;
 	sessionId: string;
 	workspaceRoot: string;
+	attachmentId?: string;
 	path: string;
 	buffer: ArrayBuffer;
 }
@@ -39,6 +55,7 @@ export interface DshDocxPreviewRequest {
 	requestId: string;
 	sessionId: string;
 	workspaceRoot: string;
+	attachmentId?: string;
 	path: string;
 	buffer: ArrayBuffer;
 }
@@ -52,7 +69,14 @@ export interface DshWorkspaceBinding {
 	chatId: string;
 	sessionId: string;
 	chatPath: string;
-	folders: Array<{ id: string; name: string; parentId: string | null; projectId: number | null }>;
+	folders: Array<{
+		id: string;
+		name: string;
+		parentId: string | null;
+		projectId: number | null;
+		root?: string;
+		label?: string;
+	}>;
 	label?: string;
 }
 
@@ -63,6 +87,7 @@ export interface DshChatRebindRequest {
 	sessionId: string;
 	workspaceRoot: string;
 	modelId: string;
+	isImageModel: boolean;
 	chatTitle: string | null;
 	workspace: DshWorkspaceBinding;
 }
@@ -216,16 +241,24 @@ export function dshWorkspaceBindingMessage(
 export function dshModelSelectedMessage(
 	event: Pick<MessageEvent, 'origin' | 'source' | 'data'>,
 	expectedOrigin: string,
-	frameWindow: MessageEventSource | null
+	frameWindow: MessageEventSource | null,
+	expectedSessionId: string | null
 ): string | null {
 	if (!isDshFrameMessage(event, expectedOrigin, frameWindow, DSH_MODEL_SELECTED_MESSAGE)) {
 		return null;
 	}
+	if (expectedSessionId === null || event.data.sessionId !== expectedSessionId) return null;
 	const modelId = (event.data as { modelId?: unknown }).modelId;
 	return typeof modelId === 'string' && modelId.trim() !== '' ? modelId : null;
 }
 
-/** Parse one bounded PPTX request from the currently mounted same-origin DSH frame. */
+function validPreviewFile(root: unknown, path: string, attachmentId: unknown): boolean {
+	if (attachmentId === undefined) return bridgePathInside(root, path);
+	return typeof attachmentId === 'string' && DSH_BRIDGE_ID.test(attachmentId) &&
+		canonicalBridgePath(root) !== null && path.length > 0 && !/[\\/\u0000]/.test(path);
+}
+
+/** Parse one bounded Workspace or cached PPTX from the active same-origin DSH frame. */
 export function dshPptxPreviewRequest(
 	event: Pick<MessageEvent, 'origin' | 'source' | 'data'>,
 	expectedOrigin: string,
@@ -244,7 +277,7 @@ export function dshPptxPreviewRequest(
 		(expected?.sessionId !== undefined && data.sessionId !== expected.sessionId) ||
 		typeof data.path !== 'string' ||
 		!data.path.toLowerCase().endsWith('.pptx') ||
-		!bridgePathInside(data.workspaceRoot, data.path) ||
+		!validPreviewFile(data.workspaceRoot, data.path, data.attachmentId) ||
 		(expected?.workspaceRoot !== undefined && data.workspaceRoot !== expected.workspaceRoot) ||
 		!(data.buffer instanceof ArrayBuffer) ||
 		data.buffer.byteLength === 0 ||
@@ -257,6 +290,7 @@ export function dshPptxPreviewRequest(
 		requestId: data.requestId,
 		sessionId: data.sessionId,
 		workspaceRoot: data.workspaceRoot as string,
+		...(data.attachmentId === undefined ? {} : { attachmentId: data.attachmentId }),
 		path: data.path,
 		buffer: data.buffer
 	};
@@ -300,7 +334,7 @@ export async function renderDshPptxPreview(
 	}
 }
 
-/** Parse one bounded DOCX request from the currently mounted same-origin DSH frame. */
+/** Parse one bounded Workspace or cached DOCX from the active same-origin DSH frame. */
 export function dshDocxPreviewRequest(
 	event: Pick<MessageEvent, 'origin' | 'source' | 'data'>,
 	expectedOrigin: string,
@@ -319,7 +353,7 @@ export function dshDocxPreviewRequest(
 		(expected?.sessionId !== undefined && data.sessionId !== expected.sessionId) ||
 		typeof data.path !== 'string' ||
 		!data.path.toLowerCase().endsWith('.docx') ||
-		!bridgePathInside(data.workspaceRoot, data.path) ||
+		!validPreviewFile(data.workspaceRoot, data.path, data.attachmentId) ||
 		(expected?.workspaceRoot !== undefined && data.workspaceRoot !== expected.workspaceRoot) ||
 		!(data.buffer instanceof ArrayBuffer) ||
 		data.buffer.byteLength === 0 ||
@@ -332,6 +366,7 @@ export function dshDocxPreviewRequest(
 		requestId: data.requestId,
 		sessionId: data.sessionId,
 		workspaceRoot: data.workspaceRoot as string,
+		...(data.attachmentId === undefined ? {} : { attachmentId: data.attachmentId }),
 		path: data.path,
 		buffer: data.buffer
 	};

@@ -20,13 +20,14 @@ import time
 import uuid
 import weakref
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import AsyncIterator, Optional
 from urllib.parse import quote, urlencode, urlsplit
 
 import aiohttp
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, status
 from fastapi.responses import Response, StreamingResponse
+from pydantic import BaseModel, Field
 from open_webui.env import (
     AGENT_DEFAULT_TERMINAL_ID,
     AGENT_HARNESS_PUBLIC_GATEWAY_URL,
@@ -39,17 +40,31 @@ from open_webui.env import (
     ENABLE_AGENT_RUNTIME,
     REDIS_KEY_PREFIX,
 )
-from open_webui.models.agents import ACTIVE_RUN_STATUSES, AgentRunConflict, Agents
+from open_webui.models.agents import (
+    ACTIVE_RUN_STATUSES,
+    TERMINAL_RUN_STATUSES,
+    AgentRunConflict,
+    Agents,
+)
 from open_webui.models.chats import ChatForm, Chats
-from open_webui.models.folders import FolderForm, Folders
+from open_webui.models.folders import (
+    FolderForm,
+    FolderWorkspace,
+    Folders,
+    folder_workspace_bindings,
+)
 from open_webui.models.models import Models
 from open_webui.models.projects import ProjectForm, ProjectsTable
 from open_webui.models.storage import StorageLedger
 from open_webui.models.users import Users
 from open_webui.routers.agent_files import WorkspaceScope, upload_to_workspace
+from open_webui.routers.dsh_attachments import router as attachment_router
+from open_webui.routers.dsh_history import router as history_router
 from open_webui.socket.main import get_event_emitter
+from open_webui.utils.agent_events import wait_for_agent_event
 from open_webui.utils.agent_runtime import (
     UnsupportedModelProtocol,
+    cancel_agent_run,
     enqueue_agent_run,
     finish_agent_run,
     is_image_model,
@@ -60,12 +75,14 @@ from open_webui.utils.agent_runtime import (
 from open_webui.utils.agent_terminal import (
     ensure_agent_terminal_policy,
     get_agent_terminal_connection,
+    mint_executor_route_token,
     invalidate_agent_runtime_route,
     resolve_agent_runtime_route,
 )
 from open_webui.utils.agent_workspace import (
     agent_terminal_base_url,
     conversation_workspace_path,
+    project_workspace_path,
     workspace_headers,
     workspace_key,
 )
@@ -84,15 +101,21 @@ from open_webui.utils.harness_pool import (
     select_harness_worker,
 )
 from open_webui.utils.harness_runtime import (
+    _declared_input_modalities,
     _dsh_profile_overrides,
     _has_explicit_context_window,
     _model_context_window,
-    _schedule_openwebui_title_task,
 )
 from open_webui.utils.local_agent_dispatch import enqueue_local_agent_run
 from open_webui.utils.models import (
     check_model_access,
     get_filtered_models,
+)
+from open_webui.utils.model_presentation import (
+    model_display_tags,
+    model_group_icon_url,
+    model_group_name,
+    sort_model_directory,
 )
 from open_webui.utils.provider_models import (
     build_connection_model_entries,
@@ -108,6 +131,8 @@ BYPASS_ADMIN_ACCESS_CONTROL = (
 )
 
 router = APIRouter()
+router.include_router(attachment_router)
+router.include_router(history_router)
 
 DSH_WEB_BASE_PATH = "/api/v1/wanglab/dsh"
 # Static DSH files are immutable build output.  Keep them below the same
@@ -257,7 +282,7 @@ _catalog_sync_completed: dict[tuple[int, str, str, str], tuple[str, float]] = {}
 # the normalized administrator directory and fall back to the durable Model
 # rows below.  The cache is explicitly invalidated by model/config writes and
 # the TTL bounds staleness when another worker changes the catalog.
-_managed_model_catalog_cache: tuple[object, float, dict[str, dict]] | None = None
+_managed_model_catalog_cache: tuple[object, str, float, dict[str, dict]] | None = None
 _MANAGED_MODEL_CATALOG_CACHE_SECONDS = 1.0
 _terminal_locks: weakref.WeakValueDictionary[tuple[int, str, str], asyncio.Lock] = (
     weakref.WeakValueDictionary()
@@ -397,10 +422,12 @@ class DshChatContext:
     @property
     def workspace_root(self) -> str:
         project_id = _session_value(self.session, "project_id")
+        state = _session_value(self.session, "context_state", {}) or {}
         return conversation_workspace_path(
             project_id,
             str(_session_value(self.session, "user_id") or ""),
             self.chat_id,
+            workspace_root=state.get("workspace_root"),
         )
 
 
@@ -409,13 +436,17 @@ def _workspace_binding_payload(user, context: DshChatContext) -> dict[str, objec
     current_id = _session_value(context.session, "project_id")
     folders = Folders.get_folders_by_user_id(str(user.id)) or []
     by_id = {str(_chat_value(folder, "id")): folder for folder in folders}
+    directories = folder_workspace_bindings(folders)
     chat_folder_id = _workspace_folder_id(context, folders)
     if chat_folder_id not in by_id:
         chat_folder_id = None
-    lineage = _folder_lineage(chat_folder_id, by_id)
-    label = " / ".join(
-        str(_chat_value(folder, "name") or "") for folder in lineage
-    )
+    root = context.workspace_root
+    selected = directories.get(chat_folder_id)
+    if selected is None or selected.root != root:
+        selected = next(
+            (item for item in directories.values() if item.root == root), None
+        )
+    label = selected.label if selected is not None else ""
     locked = bool(Agents.list_runs(str(user.id), chat_id=context.chat_id, limit=1))
     chat_id = str(context.chat_id)
     # A DSH session can be persisted before its first prompt without creating
@@ -442,10 +473,10 @@ def _workspace_binding_payload(user, context: DshChatContext) -> dict[str, objec
             {
                 "id": str(_chat_value(folder, "id")),
                 "name": str(_chat_value(folder, "name") or ""),
-                "parentId": _chat_value(folder, "parent_id"),
-                "projectId": _legacy_project_id_for_folder(
-                    str(_chat_value(folder, "id")), by_id
-                ),
+                "parentId": None,
+                "projectId": directories[folder.id].project_id,
+                "root": directories[folder.id].root,
+                "label": directories[folder.id].label,
             }
             for folder in folders
         ],
@@ -457,14 +488,16 @@ def _workspace_harness_session_id(
     chat_id: str,
     project_id: int | None,
     previous_session_id: str = "",
+    workspace_root: str = "",
 ) -> str:
     """Derive a retry-stable identity that never reuses an archived binding."""
 
     scope = str(project_id) if project_id is not None else "conversation"
+    root = workspace_root or conversation_workspace_path(project_id, user_id, chat_id)
     return str(
         uuid.uuid5(
             uuid.NAMESPACE_URL,
-            f"wangh:workspace:{user_id}:{chat_id}:{scope}:{previous_session_id}",
+            f"wangh:workspace:{user_id}:{chat_id}:{scope}:{previous_session_id}:{root}",
         )
     )
 
@@ -532,7 +565,8 @@ def _new_proxy_session() -> aiohttp.ClientSession:
             limit=128,
             limit_per_host=64,
             ttl_dns_cache=300,
-            keepalive_timeout=30,
+            # Expire idle connections before Node's five-second keep-alive timeout.
+            keepalive_timeout=4,
             enable_cleanup_closed=True,
         ),
         timeout=aiohttp.ClientTimeout(
@@ -572,8 +606,7 @@ async def close_dsh_web_proxy_sessions() -> None:
     _proxy_session_locks.clear()
     _catalog_sync_locks.clear()
     _catalog_sync_completed.clear()
-    for task in _terminal_expiry_tasks.values():
-        task.cancel()
+    tasks = [*_terminal_expiry_tasks.values(), *_workspace_archive_tasks]
     _terminal_expiry_tasks.clear()
     _terminal_locks.clear()
     _terminal_leases.clear()
@@ -581,10 +614,12 @@ async def close_dsh_web_proxy_sessions() -> None:
     _draft_materialization_locks.clear()
     _draft_contexts.clear()
     _workspace_rebind_locks.clear()
-    for task in _workspace_archive_tasks:
-        task.cancel()
     _workspace_archive_tasks.clear()
     _draft_cleanup_at = 0.0
+    for task in tasks:
+        task.cancel()
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
     for session in sessions:
         if not session.closed:
             await session.close()
@@ -609,19 +644,12 @@ def _scoped_base_path(chat_id: str) -> str:
     return f"{DSH_WEB_BASE_PATH}/chats/{quote(str(chat_id), safe='')}"
 
 
-def _model_icon_url(model_id: str) -> str | None:
-    """Return the same-origin profile-image route for an authorized model.
+def _model_icon_url(model: dict) -> str:
+    """Use one authenticated mark per display group and one image-output mark."""
 
-    The image endpoint performs its own authenticated lookup.  Keeping only
-    the opaque model id in the bootstrap avoids copying provider metadata or
-    credentials into the DSH document while letting the native Hero render
-    WangH's configured model avatar.
-    """
-
-    value = str(model_id or "").strip()
-    if not value:
-        return None
-    return f"/api/v1/models/model/profile/image?id={quote(value, safe='')}"
+    if is_image_model(model):
+        return "/static/model-painting.svg"
+    return model_group_icon_url(model_group_name(model))
 
 
 def _embedded_model_metadata(
@@ -631,7 +659,7 @@ def _embedded_model_metadata(
 ) -> dict[str, object]:
     """Build the permission-filtered model snapshot needed before DSH boots."""
 
-    authorized = _authorized_model_catalog(request, user)
+    authorized = _authorized_model_catalog(request, user, include_images=True)
     cache_rows = []
     for model_id, model in sorted(authorized.items()):
         configured = (
@@ -643,6 +671,8 @@ def _embedded_model_metadata(
                 "id": model_id,
                 "name": str(model.get("name") or ""),
                 "tags": _model_tags(model),
+                "isImageModel": is_image_model(model),
+                "inputModalities": _declared_input_modalities(model),
                 "description": str(_model_value(model, "description") or ""),
                 "apiType": str(_model_value(model, "api_type") or ""),
                 "catalogProvider": str(
@@ -664,17 +694,23 @@ def _embedded_model_metadata(
     cache_key = hashlib.sha256(
         f"wangh-model-directory:{user_id}".encode("utf-8")
     ).hexdigest()[:24]
+    app_config = request.app.state.config
     cache_revision = hashlib.sha256(
         json.dumps(
-            cache_rows, ensure_ascii=True, sort_keys=True, separators=(",", ":")
+            {
+                "models": cache_rows,
+                "groups": getattr(app_config, "MODEL_GROUPS", None) or [],
+                "order": getattr(app_config, "MODEL_ORDER_LIST", None) or [],
+            },
+            ensure_ascii=True,
+            sort_keys=True,
+            separators=(",", ":"),
         ).encode("utf-8")
     ).hexdigest()[:24]
     icon_urls: dict[str, str] = {}
     icon_by_id: dict[str, str] = {}
     for model_id, model in authorized.items():
-        icon_url = _model_icon_url(model_id)
-        if icon_url is None:
-            continue
+        icon_url = _model_icon_url(model)
         # DSH provenance may carry the managed route, the native catalog
         # provider, or the opaque catalog model id depending on whether the
         # response came from a fresh turn or a resumed/replayed turn. Keep one
@@ -742,24 +778,19 @@ def _embedded_model_metadata(
         }
 
     name = str(current.get("name") or current_id).strip() or current_id
-    tags = _model_tags(current)
-    group_label = (
-        tags[0]
-        if tags
-        else str(_model_value(current, "provider_family") or "Models").strip()
-        or "Models"
-    )
+    group_label = model_group_name(current)
     return {
         "identity": {
             "provider": managed_dsh_provider_name(current_id),
             "model": current_id,
             "name": name,
             "groupLabel": group_label,
+            "isImageModel": is_image_model(current),
         },
         "description": _display_model_description(
             name, _model_value(current, "description")
         ),
-        "icon_url": _model_icon_url(current_id),
+        "icon_url": _model_icon_url(current),
         "icon_urls": icon_urls,
         "icon_by_id": icon_by_id,
         "cache_key": cache_key,
@@ -815,7 +846,11 @@ def _find_project_folder(
 ) -> object | None:
     if project_id in (None, ""):
         return None
-    folders = folders if folders is not None else Folders.get_folders_by_user_id(str(user_id)) or []
+    folders = (
+        folders
+        if folders is not None
+        else Folders.get_folders_by_user_id(str(user_id)) or []
+    )
     expected = str(project_id)
     return next(
         (folder for folder in folders if _project_folder_marker(folder) == expected),
@@ -839,7 +874,11 @@ def _ensure_project_folder(
     name = str(project_name or "").strip()
     if not name or project_id in (None, ""):
         return None
-    folders = folders if folders is not None else Folders.get_folders_by_user_id(str(user_id)) or []
+    folders = (
+        folders
+        if folders is not None
+        else Folders.get_folders_by_user_id(str(user_id)) or []
+    )
     expected = str(project_id)
     existing = next(
         (folder for folder in folders if _project_folder_marker(folder) == expected),
@@ -869,66 +908,6 @@ def _ensure_project_folder(
             f"Could not create the conversation folder for project {project_id}"
         )
     return created
-
-
-def _project_folder_tree(
-    folders: list[object], project_id: object
-) -> list[object]:
-    """Return one Workspace root and its native OpenWebUI Folder descendants."""
-
-    root = _find_project_folder("", project_id, folders)
-    if root is None:
-        return []
-    expected = str(project_id)
-    children: dict[str, list[object]] = {}
-    for folder in folders:
-        parent_id = _chat_value(folder, "parent_id")
-        if parent_id is not None:
-            children.setdefault(str(parent_id), []).append(folder)
-    result: list[object] = []
-    seen: set[str] = set()
-    pending = [root]
-    while pending:
-        folder = pending.pop()
-        folder_id = str(_chat_value(folder, "id") or "")
-        if not folder_id or folder_id in seen:
-            continue
-        marker = _project_folder_marker(folder)
-        if marker not in (None, expected):
-            continue
-        seen.add(folder_id)
-        result.append(folder)
-        pending.extend(reversed(children.get(folder_id, [])))
-    return result
-
-
-def _folder_lineage(folder_id: str | None, by_id: dict[str, object]) -> list[object]:
-    lineage: list[object] = []
-    seen: set[str] = set()
-    cursor_id = folder_id
-    while cursor_id is not None and cursor_id in by_id and cursor_id not in seen:
-        seen.add(cursor_id)
-        folder = by_id[cursor_id]
-        lineage.append(folder)
-        parent_id = _chat_value(folder, "parent_id")
-        cursor_id = str(parent_id) if parent_id not in (None, "") else None
-    lineage.reverse()
-    return lineage
-
-
-def _legacy_project_id_for_folder(
-    folder_id: str | None, by_id: dict[str, object]
-) -> int | None:
-    for folder in reversed(_folder_lineage(folder_id, by_id)):
-        marker = _project_folder_marker(folder)
-        if marker is None:
-            continue
-        try:
-            project_id = int(marker)
-        except ValueError:
-            return None
-        return project_id if project_id > 0 else None
-    return None
 
 
 def _stored_workspace_folder_id(context: DshChatContext) -> str | None:
@@ -976,7 +955,11 @@ def _select_workspace_folder(
         selected = str(requested_folder_id)
         if selected not in by_id:
             raise ValueError("Folder is not owned by this user")
-        return selected, folders, _legacy_project_id_for_folder(selected, by_id)
+        return (
+            selected,
+            folders,
+            folder_workspace_bindings(folders)[selected].project_id,
+        )
     root = _ensure_project_folder(
         str(user_id), project_id, project_name, folders=folders
     )
@@ -986,10 +969,8 @@ def _select_workspace_folder(
         folders.append(root)
         by_id[str(_chat_value(root, "id"))] = root
     selected = str(requested_folder_id or _chat_value(root, "id"))
-    if selected not in {
-        str(_chat_value(folder, "id"))
-        for folder in _project_folder_tree(folders, project_id)
-    }:
+    directory = folder_workspace_bindings(folders).get(selected)
+    if directory is None or directory.project_id != project_id:
         raise ValueError("Workspace folder does not belong to this workspace")
     return selected, folders, project_id
 
@@ -1003,7 +984,7 @@ def _ephemeral_draft_context(
     state = _draft_contexts.get(key)
     query = getattr(request, "query_params", {}) if request is not None else {}
     requested_model = str(query.get("model") or query.get("modelId") or "").strip()
-    if state is None or requested_model:
+    if state is None:
         if request is None:
             return None
         authorized = _authorized_model_catalog(request, user)
@@ -1022,61 +1003,60 @@ def _ephemeral_draft_context(
                 ),
             )
         model = authorized[model_id]
-        if state is None:
-            raw_project_id = str(query.get("projectId") or "").strip()
-            requested_folder_id = str(query.get("folderId") or "").strip() or None
-            project_id = None
-            project = None
-            if raw_project_id:
-                try:
-                    project_id = int(raw_project_id)
-                except ValueError as error:
-                    raise HTTPException(
-                        status_code=status.HTTP_400_BAD_REQUEST,
-                        detail="WanglabAI workspace is invalid",
-                    ) from error
-                project = Projects.get_project_by_id(project_id, str(user.id))
-                if project_id <= 0 or project is None:
+        raw_project_id = str(query.get("projectId") or "").strip()
+        requested_folder_id = str(query.get("folderId") or "").strip() or None
+        project_id = None
+        project = None
+        if raw_project_id:
+            try:
+                project_id = int(raw_project_id)
+            except ValueError as error:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="WanglabAI workspace is invalid",
+                ) from error
+            project = Projects.get_project_by_id(project_id, str(user.id))
+            if project_id <= 0 or project is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="WanglabAI project not found",
+                )
+        workspace_folder_id = None
+        workspace_root = None
+        if requested_folder_id is not None:
+            try:
+                workspace_folder_id, folders, inferred_project_id = _select_workspace_folder(
+                    str(user.id), project_id, _chat_value(project, "name"), requested_folder_id
+                )
+                workspace_root = folder_workspace_bindings(folders)[workspace_folder_id].root
+            except ValueError as error:
+                raise HTTPException(status_code=400, detail=str(error)) from error
+            if project_id is None and inferred_project_id is not None:
+                project_id = inferred_project_id
+                if Projects.get_project_by_id(project_id, str(user.id)) is None:
                     raise HTTPException(
                         status_code=status.HTTP_404_NOT_FOUND,
                         detail="WanglabAI project not found",
                     )
-            workspace_folder_id = None
-            if requested_folder_id is not None:
-                try:
-                    workspace_folder_id, _, inferred_project_id = (
-                        _select_workspace_folder(
-                            str(user.id),
-                            project_id,
-                            _chat_value(project, "name"),
-                            requested_folder_id,
-                        )
-                    )
-                except ValueError as error:
-                    raise HTTPException(status_code=400, detail=str(error)) from error
-                if project_id is None and inferred_project_id is not None:
-                    project_id = inferred_project_id
-                    if Projects.get_project_by_id(project_id, str(user.id)) is None:
-                        raise HTTPException(
-                            status_code=status.HTTP_404_NOT_FOUND,
-                            detail="WanglabAI project not found",
-                        )
-            agent_mode, mode = _default_agent_mode(user)
-            state = {
-                "model_id": model_id,
-                "protocol": protocol_for_model(model),
-                "project_id": project_id,
-                "workspace_folder_id": workspace_folder_id,
-                "harness_session_id": chat_id,
-                "agent_mode": agent_mode,
-                "agent_preset": mode["base"],
-            }
-            _draft_contexts[key] = state
-        else:
-            state["model_id"] = model_id
-            state["protocol"] = protocol_for_model(model)
-    if state is None:
-        return None
+        agent_mode, mode = _default_agent_mode(user)
+        workspace_root = conversation_workspace_path(
+            project_id, str(user.id), chat_id, workspace_root=workspace_root
+        )
+        state = {
+            "model_id": model_id,
+            "protocol": protocol_for_model(model),
+            "project_id": project_id,
+            "workspace_folder_id": workspace_folder_id,
+            "workspace_root": workspace_root,
+            # Browser route ids are untrusted; shared workers require a
+            # native identity derived from the authenticated owner.
+            "harness_session_id": _workspace_harness_session_id(
+                str(user.id), chat_id, project_id, workspace_root=workspace_root
+            ),
+            "agent_mode": agent_mode,
+            "agent_preset": mode["base"],
+        }
+        _draft_contexts[key] = state
     state["updated_at"] = time.time()
     model_id = str(state["model_id"])
     session = {
@@ -1088,6 +1068,7 @@ def _ephemeral_draft_context(
         "protocol": str(state["protocol"]),
         "project_id": state["project_id"],
         "context_state": {
+            "workspace_root": state["workspace_root"],
             "agent_mode": state["agent_mode"],
             "agent_preset": state["agent_preset"],
             **(
@@ -1141,34 +1122,11 @@ def _json_script_value(value: object) -> str:
 
 def _load_authorized_model(request: Request, user, model_id: str) -> dict:
     """Load one model from WangH's configured catalog and enforce access."""
-
-    models = getattr(request.app.state, "MODELS", {}) or {}
-    getter = getattr(models, "get", None)
-    model = getter(model_id) if callable(getter) else None
-    model_info = None
-    if model is None and model_id:
-        model_info = Models.get_model_by_id(model_id)
-        if model_info is not None:
-            model = (
-                model_info.model_dump()
-                if hasattr(model_info, "model_dump")
-                else dict(model_info)
-            )
-    if not model_id or not isinstance(model, dict):
+    if not model_id or model_id not in _managed_model_catalog(request):
         raise ValueError("WanglabAI chat model is unavailable")
-    if not model.get("id"):
-        model = {**model, "id": model_id}
-    if not BYPASS_MODEL_ACCESS_CONTROL and (
-        getattr(user, "role", "user") != "admin" or not BYPASS_ADMIN_ACCESS_CONTROL
-    ):
-        if model_info is None:
-            model_info = Models.get_model_by_id(model_id)
-        try:
-            check_model_access(user, model, model_info=model_info)
-        except Exception as error:
-            raise PermissionError(
-                "WanglabAI model is not available to this user"
-            ) from error
+    model = _authorized_model_catalog(request, user).get(model_id)
+    if model is None:
+        raise PermissionError("WanglabAI model is not available to this user")
     return model
 
 
@@ -1184,9 +1142,12 @@ def _resolve_chat_context(
         ephemeral = _ephemeral_draft_context(user, chat_id, request)
         if ephemeral is not None:
             return ephemeral
-    chat = Chats.get_chat_by_id(chat_id)
+    chat = Chats.get_chat_metadata_by_id_and_user_id(chat_id, str(user.id))
     draft = False
     if chat is None and _is_dsh_draft_id(chat_id):
+        owner_id = Chats.get_chat_owner_id(chat_id)
+        if owner_id is not None and str(owner_id) != str(user.id):
+            raise HTTPException(status_code=404, detail="WanglabAI chat not found")
         draft = True
         session = Agents.get_draft_session_by_route_id(chat_id, str(user.id))
         if session is None:
@@ -1194,7 +1155,9 @@ def _resolve_chat_context(
             if ephemeral is not None:
                 return ephemeral
         if session is not None and _session_value(session, "chat_id") is not None:
-            chat = Chats.get_chat_by_id(str(_session_value(session, "chat_id")))
+            chat = Chats.get_chat_metadata_by_id_and_user_id(
+                str(_session_value(session, "chat_id")), str(user.id)
+            )
             draft = chat is None
         if chat is None and session is not None:
             model_id = str(_session_value(session, "model_id") or "").strip()
@@ -1522,18 +1485,7 @@ def _remember_reasoning_effort(user, model_id: str, effort: object) -> dict[str,
 def _model_tags(model: dict) -> list[str]:
     """Normalize OpenWebUI administrator tags for DSH grouping labels."""
 
-    raw = _model_value(model, "tags")
-    values = raw if isinstance(raw, list) else [raw]
-    tags: list[str] = []
-    for value in values:
-        if isinstance(value, dict):
-            value = value.get("name")
-        if not isinstance(value, str):
-            continue
-        label = value.strip()
-        if label and label not in tags:
-            tags.append(label)
-    return tags
+    return model_display_tags(model)
 
 
 def _display_model_description(model_name: str, value: object) -> str | None:
@@ -1607,7 +1559,10 @@ def _enabled_model_connection(
     requested = {
         model_key(model.get("id")),
         model_key(model.get("name")),
-        model_key(_model_value(model, "catalogModelId")),
+        model_key(_model_value(model, "base_model_id")),
+        # Runtime annotations can come from an obsolete discovery alias.
+        # Only a persisted administrator mapping may add another identity.
+        model_key(_model_value({"info": model.get("info")}, "catalogModelId")),
     }
     requested.discard("")
 
@@ -1698,69 +1653,15 @@ def _managed_model_state_candidates(
     request: Request,
     directory: tuple[object, dict, dict[str, tuple[list[dict], bool]]],
 ) -> list[tuple[str, dict]]:
-    """Read the in-memory model state, with a durable DB fallback.
+    """Use persisted administrator rows, never stale provider/Redis metadata.
 
-    ``get_all_models`` normally combines provider discovery with OpenWebUI's
-    Model rows.  Calling it while booting a blank DSH iframe makes model
-    availability depend on a live provider request, which is both slow and
-    unnecessary: administrator model rows already contain the presentation
-    metadata and the connection directory supplies the wire mapping.  Use the
-    warm state when present; otherwise project the durable rows directly.
+    The enclosing short-lived cache bounds database reads across requests.
+    Every process rereads the same rows after expiry, including deletions and
+    permission changes, without depending on provider discovery.
     """
 
-    state = getattr(getattr(request.app, "state", None), "MODELS", {}) or {}
-    try:
-        items = list(state.items()) if hasattr(state, "items") else []
-    except Exception:
-        # A transient Redis failure must not hide durable local model rows.
-        log.debug("Could not read OpenWebUI model cache", exc_info=True)
-        items = []
-    candidates = [
-        (str(model_id), model)
-        for model_id, model in items
-        if isinstance(model, dict)
-    ]
-    persisted = []
-    try:
-        if candidates:
-            known = {
-                str(value or "").strip().casefold()
-                for model_id, model in candidates
-                for value in (model_id, model.get("id"), model.get("name"))
-                if str(value or "").strip()
-            }
-            base_urls, api_configs, prepared = directory
-            missing: list[str] = []
-            for index, (entries, _) in prepared.items():
-                try:
-                    connection_index = int(index)
-                except ValueError:
-                    continue
-                connection = api_configs.get(index, api_configs.get(connection_index, {}))
-                if (
-                    connection_index < 0
-                    or connection_index >= len(base_urls)
-                    or not str(base_urls[connection_index] or "").strip()
-                    or not isinstance(connection, dict)
-                    or connection.get("enable", True) is False
-                ):
-                    continue
-                for entry in entries:
-                    for value in (entry.get("display_name"), entry.get("id")):
-                        model_id = str(value or "").strip()
-                        if model_id and model_id.casefold() not in known and model_id not in missing:
-                            missing.append(model_id)
-            if missing:
-                persisted = Models.get_models_by_ids(missing)
-        else:
-            persisted = Models.get_all_models()
-    except Exception:
-        log.debug("Could not read durable OpenWebUI model rows", exc_info=True)
-        return candidates
-    known_ids = {model_id for model_id, _ in candidates}
-    for row in persisted:
-        if getattr(row, "is_active", True) is False:
-            continue
+    candidates = []
+    for row in Models.get_all_models():
         try:
             info = row.model_dump()
         except AttributeError:
@@ -1768,7 +1669,7 @@ def _managed_model_state_candidates(
         if not isinstance(info, dict):
             continue
         model_id = str(info.get("id") or "").strip()
-        if not model_id or model_id in known_ids:
+        if not model_id:
             continue
         candidate = {
             "id": model_id,
@@ -1781,12 +1682,11 @@ def _managed_model_state_candidates(
         if info.get("base_model_id") not in (None, ""):
             candidate["base_model_id"] = info["base_model_id"]
         candidates.append((model_id, candidate))
-        known_ids.add(model_id)
     return candidates
 
 
 def _managed_model_catalog(request: Request) -> dict[str, dict]:
-    """Return active administrator-managed models supported by DSH."""
+    """Return active administrator-managed chat and drawing models."""
 
     global _managed_model_catalog_cache
     request_state = getattr(request, "state", None)
@@ -1799,11 +1699,15 @@ def _managed_model_catalog(request: Request) -> dict[str, dict]:
         return cached
 
     state_token = getattr(request.app, "state", None)
+    from open_webui.utils.model_cache import model_connection_cache_key
+
+    connection_key = model_connection_cache_key(request)
     now = time.monotonic()
     if _managed_model_catalog_cache is not None:
-        cached_state, cached_at, cached_catalog = _managed_model_catalog_cache
+        cached_state, cached_connections, cached_at, cached_catalog = _managed_model_catalog_cache
         if (
             cached_state is state_token
+            and cached_connections == connection_key
             and now - cached_at < _MANAGED_MODEL_CATALOG_CACHE_SECONDS
         ):
             if request_state is not None:
@@ -1822,8 +1726,6 @@ def _managed_model_catalog(request: Request) -> dict[str, dict]:
             not model_id
             or not isinstance(info, dict)
             or str(info.get("id") or "").strip() != model_id
-            or candidate.get("is_active") is False
-            or _model_value(candidate, "hidden") is True
         ):
             continue
         try:
@@ -1842,8 +1744,10 @@ def _managed_model_catalog(request: Request) -> dict[str, dict]:
             }
             configured_entry = connection.get("_configured_model_entry")
             if isinstance(configured_entry, dict):
-                # Preserve explicit administrator metadata, filling only the
-                # provider identity fields that older rows did not persist.
+                if info.get("base_model_id") is None:
+                    model["name"] = configured_entry["name"]
+                # The configured connection owns native model identity and
+                # limits, including after a model mapping has been edited.
                 for key in (
                     "catalogModelId",
                     "provider_family",
@@ -1851,14 +1755,9 @@ def _managed_model_catalog(request: Request) -> dict[str, dict]:
                     "contextWindow",
                     "maxTokens",
                 ):
-                    if model.get(key) not in (None, ""):
-                        continue
                     if key == "catalogModelId" and not configured_entry.get("model"):
                         continue
-                    if (
-                        key != "catalogModelId"
-                        and not configured_entry.get(key)
-                    ):
+                    if key != "catalogModelId" and not configured_entry.get(key):
                         continue
                     if key == "catalogModelId":
                         model[key] = configured_entry["model"]
@@ -1872,37 +1771,46 @@ def _managed_model_catalog(request: Request) -> dict[str, dict]:
             # row.  A model with an explicit protocol that WangH cannot
             # relay must stay out of the conversational picker until an
             # administrator configures a supported DSH adapter.
-            protocol_for_model(model)
+            if not is_image_model(model):
+                protocol_for_model(model)
         except (PermissionError, ValueError):
             continue
-        if (
-            not isinstance(model, dict)
-            or _model_value(model, "hidden") is True
-            or is_image_model(model)
-        ):
-            continue
         managed[model_id] = model
-    _managed_model_catalog_cache = (state_token, now, managed)
+    # Select the row edited by the Models page before applying visibility.
+    # Otherwise hiding a native row exposes an older, public alias of it.
+    managed = {
+        model_id: model
+        for model_id, model in _dedupe_model_aliases(managed).items()
+        if _model_value(model, "is_active") is not False
+        and _model_value(model, "hidden") is not True
+    }
+    _managed_model_catalog_cache = (state_token, connection_key, now, managed)
     if request_state is not None:
         setattr(request_state, "_wangh_managed_model_catalog", managed)
     return managed
 
 
-def _authorized_model_catalog(request: Request, user) -> dict[str, dict]:
-    """Return administrator-managed models visible to one user."""
+def _authorized_model_catalog(
+    request: Request, user, *, include_images: bool = True
+) -> dict[str, dict]:
+    """Return the user's visible, authorized model routes."""
 
     request_state = getattr(request, "state", None)
     user_id = str(getattr(user, "id", ""))
+    cache_key = (user_id, include_images)
     cache = (
         getattr(request_state, "_wangh_authorized_model_catalogs", None)
         if request_state is not None
         else None
     )
-    if isinstance(cache, dict) and user_id in cache:
-        return cache[user_id]
+    if isinstance(cache, dict) and cache_key in cache:
+        return cache[cache_key]
 
     managed = _managed_model_catalog(request)
-    filtered = get_filtered_models(list(managed.values()), user)
+    filtered = get_filtered_models(
+        [model for model in managed.values() if include_images or not is_image_model(model)],
+        user,
+    )
     authorized = _dedupe_model_aliases(
         {
             model_id: managed[model_id]
@@ -1915,7 +1823,7 @@ def _authorized_model_catalog(request: Request, user) -> dict[str, dict]:
         if not isinstance(cache, dict):
             cache = {}
             setattr(request_state, "_wangh_authorized_model_catalogs", cache)
-        cache[user_id] = authorized
+        cache[cache_key] = authorized
     return authorized
 
 
@@ -1926,9 +1834,19 @@ def _initial_authorized_model_id(
 ) -> str:
     """Resolve a new draft model before detached model discovery completes."""
 
+    def resolve(model_id: str) -> str:
+        if model_id in authorized:
+            return model_id
+        matches = [
+            configured_id
+            for configured_id, model in authorized.items()
+            if _dsh_catalog_model_id(configured_id, model) == model_id
+        ]
+        return matches[0] if len(matches) == 1 else ""
+
     requested_model = str(requested_model or "").strip()
     if requested_model:
-        return requested_model if requested_model in authorized else ""
+        return resolve(requested_model)
 
     configured = getattr(
         getattr(getattr(request, "app", None), "state", None), "config", None
@@ -1942,16 +1860,23 @@ def _initial_authorized_model_id(
         candidates = ()
     for candidate in candidates:
         model_id = str(candidate or "").strip()
-        if model_id in authorized:
-            return model_id
+        resolved = resolve(model_id)
+        if resolved:
+            return resolved
     return next(iter(authorized), "")
 
 
 def _model_catalog_identity(model_id: str, model: dict) -> tuple[str, str] | None:
     """Return the provider/native id used to detect duplicate admin aliases."""
 
-    native_id = str(_model_value(model, "catalogModelId") or "").strip().casefold()
-    provider = str(_dsh_catalog_provider(model) or "").strip().casefold()
+    native_id = str(
+        _model_value(model, "catalogModelId")
+        or _model_value(model, "base_model_id")
+        or model_id
+    ).strip().casefold()
+    provider = str(
+        _dsh_catalog_provider(model) or f"connection:{model.get('urlIdx', '')}"
+    ).strip().casefold()
     if not native_id or not provider:
         return None
     return provider, native_id
@@ -1978,7 +1903,7 @@ def _dedupe_model_aliases(models: dict[str, dict]) -> dict[str, dict]:
     non-preset administrator row while retaining distinct native ids.
     """
 
-    selected: dict[tuple[str, str], tuple[tuple[int, int, str], str, dict]] = {}
+    selected: dict[tuple[str, str], tuple[tuple, str, dict]] = {}
     passthrough: dict[str, dict] = {}
     for model_id, model in models.items():
         identity = _model_catalog_identity(model_id, model)
@@ -1986,6 +1911,8 @@ def _dedupe_model_aliases(models: dict[str, dict]) -> dict[str, dict]:
             passthrough[model_id] = model
             continue
         rank = (
+            0 if str(model_id).casefold() == identity[1] else 1,
+            0 if not _model_value(model, "base_model_id") else 1,
             1 if _generic_model_alias(model_id, model) else 0,
             1 if not _model_tags(model) else 0,
             str(model_id).casefold(),
@@ -2048,12 +1975,20 @@ def _dsh_catalog_provider(model: dict) -> Optional[str]:
         "xai": "xai",
         "mistral": "mistral",
         "qwen": "qwen-token-plan",
+        "kimi": "moonshotai",
+        "moonshot": "moonshotai",
+        "moonshotai": "moonshotai",
+        "glm": "zai",
+        "z-ai": "zai",
+        "zai": "zai",
     }.get(normalized)
 
 
 def _pi_ai_catalog_provider(model: dict) -> Optional[str]:
     """Return the installed pi-ai catalog route used for capability lookup."""
 
+    if is_image_model(model):
+        return None
     provider = _dsh_catalog_provider(model)
     return "deepseek" if provider == "deepseek-official" else provider
 
@@ -2072,16 +2007,16 @@ async def _resolve_scoped_surface_context(
 ) -> DshChatContext:
     """Resolve a surface once; only a new draft consumes request model data."""
 
-    return _resolve_chat_context(user, chat_id, request)
+    if (str(user.id), chat_id) in _draft_contexts:
+        return _resolve_chat_context(user, chat_id, request)
+    return await asyncio.to_thread(_resolve_chat_context, user, chat_id, request)
 
 
 def _public_dsh_group_name(model_id: str, model: dict) -> str:
     """Return the stable selector group derived from the admin model tag."""
 
-    tags = _model_tags(model)
-    label = tags[0] if tags else str(_model_value(model, "provider_family") or "Models")
-    slug = re.sub(r"[^a-z0-9]+", "-", label.casefold()).strip("-") or "models"
-    return f"wanglab-group-{slug}"
+    label = model_group_name(model)
+    return f"wanglab-group-{quote(label.casefold(), safe='')}"
 
 
 def _dsh_model_matches(
@@ -2147,19 +2082,14 @@ def _project_model_page_display(model_id: str, model: dict, source: dict) -> dic
     tags = _model_tags(model)
     if tags:
         projected["tags"] = tags
-        # The first administrator tag is the compact group label. Keep the
-        # provider route id untouched so selection/routing remains exact.
-        projected["groupLabel"] = tags[0]
     else:
         projected.pop("tags", None)
-        projected.pop("groupLabel", None)
-    icon_url = _model_icon_url(model_id)
-    if icon_url:
-        projected["iconUrl"] = icon_url
-    else:
-        projected.pop("iconUrl", None)
-    # Deliberately do not add reasoning/input metadata here. Those fields are
-    # copied only when DSH returned them for this exact provider/model.
+    projected["groupLabel"] = model_group_name(model)
+    projected["isImageModel"] = is_image_model(model)
+    projected.pop("iconUrl", None)
+    declared_input = _declared_input_modalities(model)
+    if declared_input is not None:
+        projected["inputModalities"] = declared_input
     return projected
 
 
@@ -2167,6 +2097,8 @@ def _project_model_groups(
     groups: object,
     authorized: dict[str, dict],
     preferences: dict[str, str] | None = None,
+    model_groups: list[dict] | None = None,
+    model_order: list[str] | None = None,
 ) -> list[dict]:
     """Apply admin visibility and regroup models by their administrator tag.
 
@@ -2231,6 +2163,17 @@ def _project_model_groups(
             if previous is None or candidate[:3] < previous[:3]:
                 candidates[model_id] = candidate
 
+    group_labels = {
+        group["name"].casefold(): group["name"] for group in model_groups or []
+    }
+    presentation_order = {
+        model["id"]: index
+        for index, model in enumerate(
+            sort_model_directory(
+                list(authorized.values()), model_groups or [], model_order or []
+            )
+        )
+    }
     grouped: dict[str, dict] = {}
     for (
         _priority,
@@ -2239,11 +2182,16 @@ def _project_model_groups(
         raw_group,
         raw_model,
         model,
-    ) in sorted(candidates.values(), key=lambda item: (item[1], item[2])):
+    ) in sorted(
+        candidates.values(), key=lambda item: presentation_order[item[5]["id"]]
+    ):
         model_id = str(model.get("id") or "").strip()
         if not model_id:
             continue
         projected = _project_model_page_display(model_id, model, raw_model)
+        projected["groupLabel"] = group_labels.get(
+            projected["groupLabel"].casefold(), projected["groupLabel"]
+        )
         preferred = (preferences or {}).get(model_id)
         raw_reasoning = raw_model.get("reasoning")
         raw_efforts = (
@@ -2265,16 +2213,12 @@ def _project_model_groups(
         group_id = _public_dsh_group_name(model_id, model)
         group = grouped.get(group_id)
         if group is None:
-            label = str(
-                projected.get("groupLabel")
-                or raw_group.get("label")
-                or raw_group.get("name")
-                or "Models"
-            ).strip()
+            label = projected["groupLabel"]
             group = {
                 "id": group_id,
                 "name": label,
                 "label": label,
+                "iconUrl": model_group_icon_url(label),
                 "models": [],
             }
             grouped[group_id] = group
@@ -2305,10 +2249,12 @@ def _project_llm_models_response(
         or not isinstance(value, dict)
     ):
         return body
-    authorized = _authorized_model_catalog(request, user)
+    authorized = _authorized_model_catalog(request, user, include_images=True)
 
     value["groups"] = _project_model_groups(
-        value.get("groups"), authorized, _reasoning_effort_preferences(user)
+        value.get("groups"), authorized, _reasoning_effort_preferences(user),
+        getattr(request.app.state.config, "MODEL_GROUPS", None),
+        getattr(request.app.state.config, "MODEL_ORDER_LIST", None),
     )
     visible_providers = {
         value
@@ -2355,9 +2301,11 @@ def _project_session_model_state_response(
     if not isinstance(value, dict) or result.get("ok") is not True:
         return body
 
-    authorized = _authorized_model_catalog(request, user)
+    authorized = _authorized_model_catalog(request, user, include_images=True)
     value["groups"] = _project_model_groups(
-        value.get("groups"), authorized, _reasoning_effort_preferences(user)
+        value.get("groups"), authorized, _reasoning_effort_preferences(user),
+        getattr(request.app.state.config, "MODEL_GROUPS", None),
+        getattr(request.app.state.config, "MODEL_ORDER_LIST", None),
     )
     visible_providers = {
         provider
@@ -2402,7 +2350,11 @@ def _project_session_model_state_response(
                 ),
                 None,
             )
-            effort = current.get("reasoningEffort")
+            effort = (
+                projected_model.get("preferredReasoningEffort")
+                if isinstance(projected_model, dict)
+                else None
+            ) or current.get("reasoningEffort")
             reasoning = (
                 projected_model.get("reasoning")
                 if isinstance(projected_model, dict)
@@ -2420,6 +2372,8 @@ def _project_session_model_state_response(
             )
             if not isinstance(effort, str) or effort not in supported:
                 current.pop("reasoningEffort", None)
+            else:
+                current["reasoningEffort"] = effort
             value["current"] = current
             # The managed route was synchronized before this RPC. A removed
             # run-scoped route may be the durable native selection, but its
@@ -2519,7 +2473,8 @@ def _persist_dsh_selection_response(
             )
     else:
         persisted = _update_ephemeral_draft(
-            str(user.id), context.chat_id, model_id=model_id, protocol=protocol
+            str(user.id), context.chat_id, model_id=model_id, protocol=protocol,
+            initialized_model_id=model_id,
         )
     if not persisted:
         return body, _rpc_error(
@@ -2974,7 +2929,7 @@ def _rewrite_public_agent_preset_fields(
 
 
 def _managed_catalog_profile(model_id: str, model: dict) -> dict:
-    """Build a selectable DSH route without declaring reasoning capability."""
+    """Build a selectable DSH route with the same native overrides as dispatch."""
 
     protocol = protocol_for_model(model)
     relay_base_url = (
@@ -2987,16 +2942,25 @@ def _managed_catalog_profile(model_id: str, model: dict) -> dict:
         "id": model_id,
         "name": str(model.get("name") or model_id).strip() or model_id,
     }
+    declared_input = _declared_input_modalities(model)
+    if declared_input is not None:
+        model_profile["input"] = declared_input
     catalog_provider = _pi_ai_catalog_provider(model)
     catalog_model_id = _dsh_catalog_model_id(model_id, model)
+    model_profile["requestModelId"] = catalog_model_id
     if catalog_provider is not None:
         model_profile["catalogModelId"] = catalog_model_id
     if _has_explicit_context_window(model):
         model_profile["contextWindow"] = _model_context_window(model_id, model)
     model_profile.update(_dsh_profile_overrides(model)[1])
+    if declared_input is not None:
+        model_profile["input"] = declared_input
+    if is_image_model(model):
+        model_profile["reasoningEfforts"] = False
 
     profile = {
         "displayName": str(model.get("name") or model_id).strip() or model_id,
+        **({"imageGeneration": True} if is_image_model(model) else {}),
         "api": protocol,
         "baseURL": relay_base_url,
         # This route exists for catalog/selection only. Native prompts enter
@@ -3266,7 +3230,10 @@ async def _select_initial_context_model(
     if not isinstance(selected, dict):
         raise RuntimeError("DSH session.selectModel returned no selected model")
     if not _session_value(context.session, "id"):
-        _update_ephemeral_draft(str(user.id), context.chat_id, model_id=model_id)
+        _update_ephemeral_draft(
+            str(user.id), context.chat_id, model_id=model_id,
+            initialized_model_id=model_id,
+        )
     resolved_effort = str(selected.get("reasoningEffort") or "").strip()
     if resolved_effort:
         _remember_reasoning_effort(user, model_id, resolved_effort)
@@ -3278,35 +3245,6 @@ def _stable_prompt_ids(user_id: str, chat_id: str, rpc_id: str) -> tuple[str, st
     assistant_id = str(uuid.uuid5(uuid.NAMESPACE_URL, seed))
     user_message_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{seed}:user"))
     return user_message_id, assistant_id
-
-
-def _persist_dsh_placeholders(
-    context: DshChatContext,
-    *,
-    user_message_id: str,
-    assistant_message_id: str,
-    text: str,
-    parent_message_id: Optional[str],
-    model_id: str,
-) -> None:
-    """Compatibility hook retained for callers that monkeypatch the old hook.
-
-    DSH-native conversations do not create OpenWebUI user/assistant placeholder
-    messages anymore.  The DSH session/event store is the only transcript; the
-    WangH chat row is limited to title/project/sidebar metadata.  Keeping this
-    no-op symbol avoids breaking third-party integrations that imported the
-    private helper while making the legacy write impossible by construction.
-    """
-
-    del (
-        context,
-        user_message_id,
-        assistant_message_id,
-        text,
-        parent_message_id,
-        model_id,
-    )
-    return
 
 
 _DSH_IMAGE_MEDIA_TYPES = frozenset(
@@ -3346,26 +3284,26 @@ def _prompt_content(content: object) -> tuple[str, list[dict], Optional[str]]:
             if media_type == "image/jpg":
                 media_type = "image/jpeg"
             if media_type not in _DSH_IMAGE_MEDIA_TYPES:
-                return "", [], "IMAGE_MEDIA_TYPE_UNSUPPORTED"
+                return "", [], "UNSUPPORTED_IMAGE_TYPE"
             data = part.get("data")
             if not isinstance(data, str) or not data.strip():
-                return "", [], "IMAGE_DATA_INVALID"
+                return "", [], "INVALID_IMAGE"
             compact = "".join(data.split())
             compact += "=" * (-len(compact) % 4)
             try:
                 decoded = base64.b64decode(compact, validate=True)
             except (binascii.Error, ValueError):
-                return "", [], "IMAGE_DATA_INVALID"
+                return "", [], "INVALID_IMAGE"
             if not decoded:
-                return "", [], "IMAGE_DATA_INVALID"
+                return "", [], "INVALID_IMAGE"
             image_count += 1
             image_bytes += len(decoded)
             if image_count > _DSH_MAX_IMAGES_PER_PROMPT:
-                return "", [], "IMAGE_TOO_MANY"
+                return "", [], "TOO_MANY_IMAGES"
             if len(decoded) > _DSH_MAX_IMAGE_BYTES:
                 return "", [], "IMAGE_TOO_LARGE"
             if image_bytes > _DSH_MAX_PROMPT_IMAGE_BYTES:
-                return "", [], "IMAGE_TOTAL_TOO_LARGE"
+                return "", [], "IMAGES_TOO_LARGE"
             image = {
                 "type": "image",
                 "mediaType": media_type,
@@ -3507,6 +3445,29 @@ def _validate_scoped_rpc_envelope(
             details={"issues": []},
         )
     method = envelope.get("method")
+    if method in {"commands/list", "commands/execute"}:
+        payload = envelope.get("payload")
+        args = payload.get("args") if isinstance(payload, dict) else None
+        if (
+            envelope.get("type") != "client-request"
+            or not isinstance(envelope.get("rpcId"), str)
+            or not envelope["rpcId"]
+            or not isinstance(args, dict)
+        ):
+            return _scope_rpc_error(
+                envelope,
+                code="bad-request",
+                message="DSH command request is invalid",
+                details={"issues": []},
+            )
+        if not _scoped_session_allowed(context, args.get("agentId")):
+            return _scope_rpc_error(
+                envelope,
+                code="session-not-found",
+                message="the requested DSH session is not bound to this chat",
+                details={"sessionId": str(args.get("agentId") or "")},
+            )
+        return None
     if method == "session.refreshTitle":
         return _rpc_error(
             envelope.get("rpcId"),
@@ -3671,14 +3632,7 @@ def _normalize_scoped_rpc_envelope(
     envelope: object,
     user,
 ) -> object:
-    """Pin ``session.create`` to the chat's id and project workspace.
-
-    The native DSH workspace bootstrap can issue a create before it has
-    observed the session list.  A browser-supplied workspace id must never be
-    allowed to escape the WangH project boundary, so the scoped proxy sends a
-    canonical payload upstream even when the client omitted or guessed fields.
-    Other RPCs retain their exact wire envelope.
-    """
+    """Scope session discovery, creation and filesystem paths to the owned chat."""
 
     if not isinstance(envelope, dict):
         return envelope
@@ -3686,6 +3640,11 @@ def _normalize_scoped_rpc_envelope(
     if not isinstance(payload, dict):
         return envelope
     method = envelope.get("method")
+    if method == "session.list":
+        return {
+            **envelope,
+            "payload": {**payload, "sessionIds": sorted(_dsh_allowed_session_ids(context))},
+        }
     if method not in {
         "session.create",
         "agentPreset.select",
@@ -3837,6 +3796,40 @@ def _remember_scoped_rpc_response(
                     _remember_dsh_session(context, entry.get("id"))
 
 
+def _persist_forked_chat(
+    body: bytes,
+    context: DshChatContext,
+    user,
+    target: DshProxyTarget,
+) -> Optional[Response]:
+    """Publish a successful native fork before allowing the browser to navigate."""
+
+    envelope = json.loads(body)
+    result = envelope.get("result", {})
+    if result.get("ok") is not True:
+        return None
+    child_id = result.get("value", {}).get("sessionId")
+    if not isinstance(child_id, str) or not child_id or child_id == context.harness_session_id:
+        raise ValueError("DSH returned an invalid fork session")
+    try:
+        Chats.insert_dsh_fork(
+            user_id=str(user.id),
+            source_chat_id=context.chat_id,
+            harness_session_id=child_id,
+            harness_worker_url=target.base_url.removesuffix("/agent"),
+            workspace_root=context.workspace_root,
+        )
+    except Exception:
+        log.exception("Could not publish DSH fork %s for chat %s", child_id, context.chat_id)
+        return _rpc_error(
+            envelope.get("rpcId"),
+            code="internal",
+            message="WanglabAI could not save the conversation branch",
+            details={},
+        )
+    return None
+
+
 def _active_dsh_run_for_context(context: DshChatContext, user, session_id: str):
     """Resolve the active WangH run that owns a DSH session, if any.
 
@@ -3889,6 +3882,13 @@ async def _forward_active_dsh_prompt(
     New API/usage finalizer and never bypasses WangH tenant checks.
     """
 
+    if (_session_value(run, "config", {}) or {}).get("dsh_command"):
+        return _rpc_error(
+            envelope.get("rpcId"),
+            code="agent-busy",
+            message="Compaction must finish before another prompt can start",
+            details={"reason": "compaction"},
+        )
     target = await _resolve_target(
         request,
         user,
@@ -3940,6 +3940,8 @@ async def _handoff_scoped_prompt(
     user,
     context: DshChatContext,
     envelope: object,
+    *,
+    edit_before_seq: Optional[int] = None,
 ) -> Response:
     """Admit one native DSH prompt through WangH's durable AgentRun path."""
 
@@ -4004,9 +4006,9 @@ async def _handoff_scoped_prompt(
     text, prompt_content, attachment_reason = _prompt_content(payload.get("content"))
     if attachment_reason:
         code = (
-            "attachment-error"
-            if attachment_reason.startswith("IMAGE")
-            else "bad-request"
+            "bad-request"
+            if attachment_reason.startswith("PROMPT_")
+            else "attachment-error"
         )
         details = (
             {"reason": attachment_reason}
@@ -4036,6 +4038,26 @@ async def _handoff_scoped_prompt(
     # be rejected as a WangH conflict or fork a transcript outside DSH's own
     # queue semantics and cache/usage accounting.
     active_run = _active_dsh_run_for_context(context, user, requested_session)
+    if edit_before_seq is not None and active_run is not None:
+        return _rpc_error(
+            rpc_id,
+            code="agent-busy",
+            message="Wait for this response to finish before editing",
+            details={},
+        )
+    if active_run is not None and active_run.model_id != _session_value(
+        context.session, "model_id"
+    ):
+        # The current run's signed credential authorizes one model. A prompt
+        # for a newly selected model enters its own run after that owner exits.
+        while active_run is not None and active_run.status in ACTIVE_RUN_STATUSES:
+            if await request.is_disconnected():
+                return Response(status_code=499)
+            await wait_for_agent_event(active_run.id, timeout=1.0)
+            active_run = await asyncio.to_thread(
+                Agents.get_run, active_run.id, user_id=user.id
+            )
+        active_run = None
     if active_run is not None:
         return await _forward_active_dsh_prompt(
             request, user, context, envelope, active_run
@@ -4049,6 +4071,18 @@ async def _handoff_scoped_prompt(
     )
     try:
         model_id, model = _model_for_chat(request, user, context)
+        input_modalities = _declared_input_modalities(model)
+        if (
+            input_modalities is not None
+            and "image" not in input_modalities
+            and any(part["type"] == "image" for part in prompt_content)
+        ):
+            return _rpc_error(
+                rpc_id,
+                code="attachment-error",
+                message=f'Model "{model_id}" does not support image input.',
+                details={"reason": "MODEL_DOES_NOT_SUPPORT_IMAGES"},
+            )
         # Native DSH prompts bypass the legacy OpenWebUI credit dependency.
         # Reject an already-negative wallet before materializing the chat or
         # enqueueing a worker job; no provider call is allowed past this gate.
@@ -4102,6 +4136,7 @@ async def _handoff_scoped_prompt(
             "agent_mode": mode_id,
             "dsh_native": True,
             "dsh_unmaterialized_draft": was_draft,
+            **({"dsh_edit_before_seq": edit_before_seq} if edit_before_seq is not None else {}),
             "api_request": False,
         }
         form_data = {
@@ -4136,6 +4171,7 @@ async def _handoff_scoped_prompt(
             form_data=form_data,
             metadata=metadata,
             api_request=False,
+            workspace_root=context.workspace_root,
         )
         try:
             # The durable Run is the rollback boundary. Only after it is
@@ -4143,17 +4179,6 @@ async def _handoff_scoped_prompt(
             # the worker claims the separate per-user execution slot later.
             context = await _materialize_dsh_draft(context, user, model_id)
             if created:
-                # Compatibility hook only: the implementation is intentionally
-                # a no-op for DSH-native sessions, so no legacy transcript is
-                # materialized in the WangH chat JSON.
-                _persist_dsh_placeholders(
-                    context,
-                    user_message_id=user_message_id,
-                    assistant_message_id=assistant_message_id,
-                    text=text,
-                    parent_message_id=None,
-                    model_id=model_id,
-                )
                 if (
                     getattr(request.app.state, "local_agent_dispatcher", None)
                     is not None
@@ -4162,15 +4187,6 @@ async def _handoff_scoped_prompt(
                 else:
                     await enqueue_agent_run(
                         getattr(request.app.state, "redis", None), run.id
-                    )
-                if was_draft:
-                    _schedule_openwebui_title_task(
-                        request,
-                        user,
-                        run=run,
-                        model_id=model_id,
-                        messages=[current_message],
-                        event_emitter=get_event_emitter(metadata, update_db=False),
                     )
         except Exception as error:
             if run is not None and created:
@@ -4204,7 +4220,7 @@ async def _handoff_scoped_prompt(
                 run = None
                 created = False
             raise
-        return _rpc_ok(rpc_id, {"accepted": True})
+        return await _wait_for_prompt_admission(request, user, run, rpc_id)
     except AgentRunConflict as error:
         return _rpc_error(
             rpc_id,
@@ -4261,6 +4277,175 @@ async def _handoff_scoped_prompt(
             message="WanglabAI could not queue this prompt",
             details={},
         )
+
+
+async def _wait_for_prompt_admission(request: Request, user, run, rpc_id: str) -> Response:
+    """Acknowledge the native inbox receipt, or return the worker's rejection."""
+    while True:
+        receipt = await asyncio.to_thread(
+            Agents.get_event_by_dedupe_key,
+            run.id,
+            "prompt:admission",
+            user_id=user.id,
+        )
+        if receipt is not None:
+            if receipt.data["ok"]:
+                return _rpc_ok(rpc_id, {"accepted": True})
+            error = receipt.data["error"]
+            return _rpc_error(
+                rpc_id,
+                code=error["code"],
+                message=error["message"],
+                details=error.get("details", {}),
+            )
+        current = await asyncio.to_thread(Agents.get_run, run.id, user_id=user.id)
+        if current is None or current.status in TERMINAL_RUN_STATUSES:
+            return _rpc_error(
+                rpc_id,
+                code="internal",
+                message=(
+                    (current.error or {}).get("message") if current is not None else None
+                ) or "The conversation stopped before accepting this message",
+            )
+        if await request.is_disconnected():
+            # Navigation does not cancel an already durable user request.
+            return Response(status_code=499)
+        await wait_for_agent_event(run.id, timeout=1.0)
+
+
+async def _handoff_scoped_compaction(
+    request: Request,
+    user,
+    context: DshChatContext,
+    envelope: dict,
+) -> Response:
+    """Run an authenticated idle compaction through the existing durable queue."""
+    rpc_id = envelope["rpcId"]
+    if not ENABLE_AGENT_RUNTIME:
+        return _rpc_error(
+            rpc_id, code="internal", message="WanglabAI Agent runtime is unavailable"
+        )
+    run = None
+    created = False
+    try:
+        previous = await asyncio.to_thread(
+            _active_dsh_run_for_context,
+            context,
+            user,
+            envelope["payload"]["args"]["agentId"],
+        )
+        # Native idle precedes AgentRun settlement during the late-prompt window.
+        # Await that owner before admitting maintenance with a fresh model route.
+        while previous is not None and previous.status in ACTIVE_RUN_STATUSES:
+            if await request.is_disconnected():
+                return Response(status_code=499)
+            await wait_for_agent_event(previous.id, timeout=1.0)
+            previous = await asyncio.to_thread(
+                Agents.get_run, previous.id, user_id=user.id
+            )
+        model_id, model = _model_for_chat(request, user, context)
+        ensure_nonnegative_credit(
+            str(user.id), request=request, metadata={"chat_id": context.chat_id}
+        )
+        mode_id = _session_agent_mode(context)
+        mode_id, mode_config = (
+            _agent_mode(user, mode_id) if mode_id else _default_agent_mode(user)
+        )
+        _, message_id = _stable_prompt_ids(str(user.id), context.chat_id, rpc_id)
+        metadata = {
+            "user_id": user.id,
+            "chat_id": context.chat_id,
+            "message_id": message_id,
+            "session_id": _session_value(context.session, "id"),
+            "harness_session_id": envelope["payload"]["args"]["agentId"],
+            "harness_affinity_key": context.harness_session_id,
+            "harness_worker_url": assigned_harness_worker(
+                _session_value(context.session, "context_state", {})
+            ),
+            "project_id": _session_value(context.session, "project_id"),
+            "agentPreset": mode_config["base"],
+            "agent_mode": mode_id,
+            "dsh_native": True,
+            "api_request": False,
+        }
+        run, created = prepare_agent_run(
+            user_id=user.id,
+            chat_id=context.chat_id,
+            message_id=message_id,
+            model_id=model_id,
+            model=model,
+            form_data={
+                "model": model_id,
+                "dsh_command": {"rpcId": rpc_id, "line": "/compact"},
+            },
+            metadata=metadata,
+            api_request=False,
+            workspace_root=context.workspace_root,
+        )
+        if created:
+            if getattr(request.app.state, "local_agent_dispatcher", None) is not None:
+                await enqueue_local_agent_run(request.app, run.id)
+            else:
+                await enqueue_agent_run(
+                    getattr(request.app.state, "redis", None), run.id
+                )
+    except AgentRunConflict as error:
+        return _rpc_error(
+            rpc_id,
+            code="agent-busy",
+            message=str(error),
+            details={"reason": error.code},
+        )
+    except (PermissionError, UnsupportedModelProtocol) as error:
+        return _rpc_error(rpc_id, code="model-unavailable", message=str(error))
+    except Exception as error:
+        if created:
+            finish_agent_run(
+                {"agent_run_id": run.id, "agent_turn": run.current_turn},
+                "failed",
+                error={"message": str(error)},
+            )
+        return _rpc_error(
+            rpc_id,
+            code="internal",
+            message=(
+                str(error.detail) if isinstance(error, HTTPException) else str(error)
+            ),
+        )
+
+    while True:
+        current = await asyncio.to_thread(Agents.get_run, run.id, user_id=user.id)
+        if current is None:
+            return _rpc_error(
+                rpc_id,
+                code="session-not-found",
+                message="Compaction run is unavailable",
+            )
+        if current.status in TERMINAL_RUN_STATUSES:
+            result = await asyncio.to_thread(
+                Agents.get_event_by_dedupe_key,
+                run.id,
+                "command:result",
+                user_id=user.id,
+            )
+            if result is not None:
+                return _rpc_ok(rpc_id, result.data)
+            return _rpc_error(
+                rpc_id,
+                code="internal",
+                message=(current.error or {}).get("message")
+                or "Compaction did not complete",
+            )
+        if await request.is_disconnected():
+            cancelled = await asyncio.to_thread(
+                Agents.request_cancel, run_id=run.id, user_id=user.id
+            )
+            if cancelled is not None:
+                await cancel_agent_run(
+                    getattr(request.app.state, "redis", None), cancelled
+                )
+            return Response(status_code=499)
+        await wait_for_agent_event(run.id, timeout=1.0)
 
 
 async def _resolve_terminal_target(
@@ -4659,9 +4844,12 @@ async def _terminal_http(
     payload: dict | None = None,
     query: dict[str, str] | None = None,
     max_response_bytes: int | None = None,
+    sandbox_mode: str | None = None,
 ) -> tuple[int, bytes]:
     root = _terminal_target(target)
     headers = {**root.headers, "X-Session-Id": terminal_id}
+    if sandbox_mode is not None:
+        headers["X-Wangh-Sandbox-Mode"] = sandbox_mode
     data = None
     if payload is not None:
         headers["Content-Type"] = "application/json"
@@ -4710,6 +4898,7 @@ async def _terminal_is_reusable(
     target: DshProxyTarget,
     terminal_id: str,
     workspace_root: str,
+    sandbox_mode: str = "workspace-write",
 ) -> bool:
     """Return whether an existing PTY is alive and rooted at ``workspace_root``.
 
@@ -4720,11 +4909,17 @@ async def _terminal_is_reusable(
     """
 
     try:
-        status_code, _ = await _terminal_http(
+        status_code, body = await _terminal_http(
             target, "GET", f"api/terminals/{terminal_id}", terminal_id
         )
         if status_code != 200:
             return False
+        metadata = _terminal_json_object(body)
+        if metadata is not None and metadata.get("sandbox_mode", "workspace-write") != sandbox_mode:
+            raise HTTPException(
+                status_code=409,
+                detail="Close the existing terminal before opening it with different permissions",
+            )
         cwd_status, cwd_body = await _terminal_http(
             target, "GET", "files/cwd", terminal_id
         )
@@ -4734,6 +4929,103 @@ async def _terminal_is_reusable(
         return payload is not None and payload.get("cwd") == workspace_root
     except (aiohttp.ClientError, asyncio.TimeoutError, RuntimeError, ValueError):
         return False
+
+
+@asynccontextmanager
+async def _terminal_permission_lock(request, user, context: DshChatContext):
+    terminal_id = "permissions:" + _terminal_session_id(
+        str(user.id), context.chat_id, context.workspace_root
+    )
+    key = (id(asyncio.get_running_loop()), str(user.id), terminal_id)
+    lock = _terminal_locks.setdefault(key, asyncio.Lock())
+    async with lock, _terminal_distributed_lock(
+        _terminal_coordination_redis(request), terminal_id
+    ):
+        yield
+
+
+async def _terminal_sandbox_mode(request, user, context: DshChatContext) -> str:
+    """Read the DSH permission projection without starting an agent turn."""
+    native_draft_id = _draft_contexts.get((str(user.id), context.chat_id), {}).get(
+        "native_harness_session_id"
+    )
+    if (
+        not _session_value(context.session, "id")
+        and native_draft_id != context.harness_session_id
+    ):
+        return "workspace-write"
+    target = await _resolve_target(
+        request,
+        user,
+        context_id=context.terminal_context_id,
+        affinity_key=context.harness_session_id,
+        agent_session=context.session,
+    )
+    try:
+        history = await _target_rpc(
+            target,
+            "session.history",
+            {"sessionId": context.harness_session_id, "maxMessages": 1},
+            rpc_id=f"terminal-policy-{uuid.uuid4().hex}",
+        )
+    except (aiohttp.ClientError, asyncio.TimeoutError, RuntimeError) as error:
+        raise HTTPException(status_code=503, detail="Conversation permissions are unavailable") from error
+    projections = history.get("projections")
+    values = projections.get("values") if isinstance(projections, dict) else None
+    permissions = values.get("permissions") if isinstance(values, dict) else None
+    mode = permissions.get("currentValue") if isinstance(permissions, dict) else None
+    if not isinstance(mode, str) or mode not in {
+        "read-only", "workspace-write", "danger-full-access"
+    }:
+        raise HTTPException(status_code=409, detail="Conversation permissions are unavailable")
+    return mode
+
+
+async def _apply_terminal_permission_command(
+    request: Request, user, context: DshChatContext, envelope: dict
+) -> Response:
+    """Keep open browser PTYs at their original mode until the user closes them."""
+    args = envelope["payload"]["args"]
+    requested = args["line"].strip().split()[1]
+    async with _terminal_permission_lock(request, user, context):
+        redis = _terminal_coordination_redis(request)
+        if redis is None:
+            active = any(
+                _terminal_key(str(user.id), context.chat_id, context.workspace_root, slot)
+                in _terminal_leases
+                for slot in range(_TERMINAL_TAB_LIMIT)
+            )
+        else:
+            terminal_ids = [
+                _terminal_session_id(str(user.id), context.chat_id, context.workspace_root, slot)
+                for slot in range(_TERMINAL_TAB_LIMIT)
+            ]
+            leases = await asyncio.gather(*(
+                redis.get(_terminal_redis_key(terminal_id))
+                for terminal_id in terminal_ids
+            ))
+            active = any(lease is not None for lease in leases)
+        if active and requested != await _terminal_sandbox_mode(request, user, context):
+            return _rpc_error(
+                envelope.get("rpcId"),
+                code="terminal-permission-active",
+                message="Close the workspace terminals before changing permissions",
+            )
+        target = await _resolve_target(
+            request, user, context_id=context.terminal_context_id,
+            affinity_key=context.harness_session_id, agent_session=context.session,
+        )
+        try:
+            value = await _target_rpc(
+                target, "commands/execute", envelope["payload"], rpc_id=envelope["rpcId"]
+            )
+        except (aiohttp.ClientError, asyncio.TimeoutError, RuntimeError) as error:
+            log.info("Permission command unavailable for chat %s: %s", context.chat_id, error)
+            return _rpc_error(
+                envelope.get("rpcId"), code="permission-unavailable",
+                message="Conversation permissions are unavailable",
+            )
+        return _rpc_ok(envelope.get("rpcId"), value)
 
 
 def _workspace_rpc_path(context: DshChatContext, value: object) -> str | None:
@@ -4799,6 +5091,8 @@ def _workspace_directory_entries(
         name = item.get("name")
         kind = item.get("type")
         if not _workspace_name_is_safe(name) or kind not in {"directory", "file"}:
+            continue
+        if name == ".wangh-runtime":
             continue
         child = os.path.normpath(os.path.join(parent, name))
         if not _workspace_path_is_scoped(context, child):
@@ -5192,13 +5486,13 @@ async def _delete_terminal(
     target: DshProxyTarget,
     terminal_id: str,
 ) -> None:
-    try:
-        await _terminal_http(
-            target, "DELETE", f"api/terminals/{terminal_id}", terminal_id
-        )
-    except Exception:
-        log.debug(
-            "Could not delete scoped WangH terminal %s", terminal_id, exc_info=True
+    status_code, body = await _terminal_http(
+        target, "DELETE", f"api/terminals/{terminal_id}", terminal_id
+    )
+    if status_code not in {200, 204, 404}:
+        raise HTTPException(
+            status_code=502,
+            detail=_terminal_failure(body, "Could not close terminal"),
         )
 
 
@@ -5214,11 +5508,9 @@ async def _expire_unattached_terminal(
         lock = _terminal_locks.setdefault(key, asyncio.Lock())
         async with lock:
             async with _terminal_distributed_lock(redis, terminal_id):
-                released = await _release_terminal_lease(
-                    redis, key, terminal_id, lease, "created"
-                )
-                if released:
+                if await _terminal_lease_matches(redis, key, terminal_id, lease, "created"):
                     await _delete_terminal(target, terminal_id)
+                    await _release_terminal_lease(redis, key, terminal_id, lease, "created")
     except asyncio.CancelledError:
         return
     except Exception:
@@ -5295,7 +5587,7 @@ def rewrite_dsh_html(
     embedded: bool = False,
     workspace_root: Optional[str] = None,
     model_icon_url: Optional[str] = None,
-    model_identity: Optional[dict[str, str]] = None,
+    model_identity: Optional[dict[str, object]] = None,
     model_description: Optional[str] = None,
     model_icon_urls: Optional[dict[str, str]] = None,
     model_icon_by_id: Optional[dict[str, str]] = None,
@@ -5475,11 +5767,19 @@ async def _proxy_http(
     *,
     context: Optional[DshChatContext] = None,
 ) -> Response:
+    if path.strip("/") in {"api/session.bindModel", "api/session.importHistory"}:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This operation is restricted to the runtime service",
+        )
     request_body = None
     normalized_envelope = None
     requested_agent_mode: str | None = None
     target: DshProxyTarget | None = None
-    if context is None and path.strip("/") == "api/session.prompt":
+    if context is None and path.strip("/") in {
+        "api/session.prompt",
+        "api/commands/execute",
+    }:
         # A bare DSH surface must never become an alternate execution path:
         # only a chat-scoped request can create an AgentRun and enter WangH's
         # model/credit/relay boundary.
@@ -5538,6 +5838,44 @@ async def _proxy_http(
             if rejected is not None:
                 return rejected
             normalized_path = path.strip("/")
+            if normalized_path == "api/session.cancel" and envelope.get("method") == "session.cancel":
+                active_run = _active_dsh_run_for_context(
+                    context, user, envelope["payload"]["sessionId"]
+                )
+                if active_run is not None:
+                    cancelled = await asyncio.to_thread(
+                        Agents.request_cancel, run_id=active_run.id, user_id=user.id
+                    )
+                    if cancelled is not None:
+                        await cancel_agent_run(getattr(request.app.state, "redis", None), cancelled)
+            if normalized_path == "api/commands/execute":
+                if envelope.get("method") != "commands/execute":
+                    return _rpc_error(
+                        envelope.get("rpcId"),
+                        code="bad-request",
+                        message="DSH command method does not match its path",
+                    )
+                args = envelope["payload"]["args"]
+                if (
+                    isinstance(args.get("line"), str)
+                    and args["line"].strip().split() in (
+                        ["/permission", "read-only"],
+                        ["/permission", "workspace-write"],
+                        ["/permission", "danger-full-access"],
+                    )
+                ):
+                    return await _apply_terminal_permission_command(
+                        request, user, context, envelope
+                    )
+                if (
+                    isinstance(args.get("line"), str)
+                    and args["line"].strip() == "/compact"
+                    and args.get("images") == []
+                    and _session_value(context.session, "chat_id") is not None
+                ):
+                    return await _handoff_scoped_compaction(
+                        request, user, context, envelope
+                    )
             if normalized_path in {
                 "api/llm.models",
                 "api/session.create",
@@ -5547,6 +5885,13 @@ async def _proxy_http(
                 # WangH only applies model-page visibility/display policy and
                 # translates the public alias at this wire edge.
                 target = await _ensure_model_catalog(request, user, context)
+                draft = _draft_contexts.get((str(user.id), context.chat_id))
+                if (
+                    normalized_path == "api/session.models"
+                    and draft is not None
+                    and draft.get("initialized_model_id") != draft.get("model_id")
+                ):
+                    await _select_initial_context_model(target, request, user, context)
             if normalized_path == "api/session.selectModel":
                 envelope, selection = _normalize_session_model_selection(
                     envelope, request, user, context
@@ -5660,6 +6005,11 @@ async def _proxy_http(
                 decoded = None
             result = decoded.get("result") if isinstance(decoded, dict) else None
             if isinstance(result, dict) and result.get("ok") is True:
+                _update_ephemeral_draft(
+                    str(user.id),
+                    context.chat_id,
+                    native_harness_session_id=context.harness_session_id,
+                )
                 try:
                     await _select_initial_context_model(
                         target,
@@ -5915,6 +6265,10 @@ async def _proxy_http(
     ):
         body = await upstream.read()
         upstream.release()
+        if path.strip("/") == "api/session.fork":
+            persistence_error = _persist_forked_chat(body, context, user, target)
+            if persistence_error is not None:
+                return persistence_error
         _remember_scoped_rpc_response(path, body, context)
         rewritten = _rewrite_public_agent_preset_fields(body, context)
         headers["Cache-Control"] = "private, no-store"
@@ -6042,45 +6396,83 @@ async def dsh_chat_workspace(
     user=Depends(get_verified_user),
 ) -> dict[str, object]:
     context = await _resolve_scoped_surface_context(request, user, chat_id)
-    # Reading the drawer is not a conversation turn.  A browser draft keeps
-    # its nullable-chat AgentSession and becomes a sidebar row only when the
-    # first prompt is admitted.
+    # A browser draft has no persisted chat or native session until admission.
     return _workspace_binding_payload(user, context)
 
 
-@router.post("/chats/{chat_id}/_wangh/prepare")
-async def prepare_dsh_chat(
+class DshMessageEdit(BaseModel):
+    session_id: str = Field(alias="sessionId", min_length=1)
+    before_seq: int = Field(alias="beforeSeq", ge=0, strict=True)
+    request_id: str = Field(alias="requestId", min_length=1, max_length=128)
+    content: list[dict]
+    client_time_zone: Optional[str] = Field(default=None, alias="clientTimeZone")
+
+
+@router.post("/chats/{chat_id}/_wangh/edit", response_model=None)
+async def edit_dsh_chat_message(
     request: Request,
     chat_id: str,
+    form: DshMessageEdit,
     user=Depends(get_verified_user),
-) -> dict[str, object]:
-    """Prepare one browser draft in the resident DSH worker."""
-
+) -> Response | dict:
+    """Replace a turn through the native fork path while retaining its chat binding."""
     context = await _resolve_scoped_surface_context(request, user, chat_id)
-    if not _is_dsh_draft_id(context.chat_id):
-        raise HTTPException(
-            status_code=400, detail="Only a browser draft can be prepared"
+    if form.session_id != context.harness_session_id:
+        return _rpc_error(
+            form.request_id,
+            code="session-not-found",
+            message="The conversation has changed; reopen the message",
+            details={"sessionId": form.session_id},
         )
-
-    target = await _ensure_model_catalog(request, user, context)
-    mode_id = _session_agent_mode(context)
-    if not mode_id:
-        mode_id, _ = _default_agent_mode(user)
-    created = await _target_rpc(
-        target,
-        "session.create",
-        {
-            "sessionId": context.harness_session_id,
-            "cwd": context.workspace_root,
-            "agentPreset": _wire_dsh_agent_preset(mode_id, user),
-        },
-        rpc_id=f"wangh-draft-prepare:{chat_id}:{uuid.uuid4().hex}",
+    session = await asyncio.to_thread(
+        Agents.get_session_by_harness_id, form.session_id, str(user.id)
     )
-    if str(created.get("sessionId") or "") != context.harness_session_id:
-        raise HTTPException(status_code=502, detail="DSH prepared a different session")
-    await _select_initial_context_model(target, request, user, context)
-    await _apply_agent_mode_capabilities(target, user, context, mode_id)
-    return _workspace_binding_payload(user, context)
+    run = (
+        await asyncio.to_thread(Agents.get_run, session.current_run_id, user_id=user.id)
+        if session is not None and session.current_run_id
+        else None
+    )
+    # Native turn/end can arrive before the dispatcher finishes cancellation cleanup.
+    stop_deadline = asyncio.get_running_loop().time() + 5.0
+    while run is not None and run.status in ACTIVE_RUN_STATUSES and run.cancel_requested:
+        if await request.is_disconnected():
+            return Response(status_code=499)
+        if asyncio.get_running_loop().time() >= stop_deadline:
+            break
+        await wait_for_agent_event(run.id, timeout=0.25)
+        run = await asyncio.to_thread(Agents.get_run, run.id, user_id=user.id)
+    if run is not None and run.status in ACTIVE_RUN_STATUSES:
+        return _rpc_error(
+            form.request_id,
+            code="agent-busy",
+            message="Wait for this response to finish before editing",
+            details={},
+        )
+    response = await _handoff_scoped_prompt(
+        request,
+        user,
+        context,
+        {
+            "type": "client-request",
+            "rpcId": form.request_id,
+            "method": "session.prompt",
+            "payload": {
+                "sessionId": form.session_id,
+                "content": form.content,
+                "mode": "queue",
+                **({"clientTimeZone": form.client_time_zone} if form.client_time_zone else {}),
+            },
+        },
+        edit_before_seq=form.before_seq,
+    )
+    if response.status_code != 200:
+        return response
+    envelope = json.loads(response.body)
+    if envelope["result"]["ok"] is not True:
+        return response
+    updated = _resolve_chat_context(user, chat_id)
+    _remember_dsh_session(context, updated.harness_session_id)
+    return {**envelope, "workspace": _workspace_binding_payload(user, updated)}
 
 
 @router.post("/chats/{chat_id}/_wangh/workspace/upload")
@@ -6092,6 +6484,13 @@ async def upload_dsh_chat_workspace_file(
     """Stream one browser file into the selected conversation directory."""
 
     context = await _resolve_scoped_surface_context(request, user, chat_id)
+    return await _upload_dsh_workspace_file(request, user, context)
+
+
+async def _upload_dsh_workspace_file(
+    request: Request, user, context: DshChatContext
+) -> dict:
+    """Upload into an authorized, captured chat directory."""
     directory = _workspace_rpc_path(
         context,
         request.query_params.get("directory") or context.workspace_root,
@@ -6112,15 +6511,23 @@ async def upload_dsh_chat_workspace_file(
         user_id=str(user.id),
         project_id=project_id,
         project=project,
-        root=context.workspace_root,
+        root=(
+            project_workspace_path(project_id)
+            if project_id is not None
+            else context.workspace_root
+        ),
     )
-    return await upload_to_workspace(
+    uploaded = await upload_to_workspace(
         request,
         user,
-        os.path.relpath(directory, context.workspace_root),
+        os.path.relpath(directory, scope.root),
         scope,
         session_id=context.harness_session_id,
     )
+    uploaded["path"] = os.path.relpath(
+        scope.terminal_path(uploaded["path"]), context.workspace_root
+    )
+    return uploaded
 
 
 @router.post("/chats/{chat_id}/_wangh/workspace/write")
@@ -6135,9 +6542,13 @@ async def write_dsh_chat_workspace_file(
     try:
         body = await request.json()
     except (TypeError, ValueError):
-        raise HTTPException(status_code=400, detail="Workspace file content is required")
+        raise HTTPException(
+            status_code=400, detail="Workspace file content is required"
+        )
     if not isinstance(body, dict) or not isinstance(body.get("content"), str):
-        raise HTTPException(status_code=400, detail="Workspace file content is required")
+        raise HTTPException(
+            status_code=400, detail="Workspace file content is required"
+        )
     path = _workspace_rpc_path(context, body.get("path"))
     if path is None:
         raise HTTPException(status_code=400, detail="Invalid workspace file path")
@@ -6159,7 +6570,9 @@ async def write_dsh_chat_workspace_file(
     if status_code >= 400:
         raise HTTPException(
             status_code=502,
-            detail=_terminal_failure(response_body, "Workspace file could not be saved"),
+            detail=_terminal_failure(
+                response_body, "Workspace file could not be saved"
+            ),
         )
     size = len(content.encode("utf-8"))
     project_id = _session_value(context.session, "project_id")
@@ -6167,13 +6580,231 @@ async def write_dsh_chat_workspace_file(
         StorageLedger.observe_file(
             user_id=str(user.id),
             workspace_id=f"{workspace_key(str(user.id))}:project:{int(project_id)}",
-            path=os.path.relpath(path, context.workspace_root),
+            path=os.path.relpath(path, project_workspace_path(int(project_id))),
             size_bytes=size,
             content_type=_workspace_media_type(path),
             session_id=context.harness_session_id,
             metadata={"source": "dsh.workspace.write"},
         )
     return {"path": path, "size": size}
+
+
+class _WorkspaceDownloadResponse(StreamingResponse):
+    def __init__(self, upstream: aiohttp.ClientResponse, filename: str):
+        self.upstream = upstream
+        super().__init__(
+            upstream.content.iter_chunked(64 * 1024),
+            media_type="application/octet-stream",
+            headers={
+                "Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename, safe='')}",
+                "Cache-Control": "private, no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self.upstream.release()
+
+
+@router.get("/chats/{chat_id}/_wangh/workspace/download")
+async def download_dsh_chat_workspace_file(
+    request: Request,
+    chat_id: str,
+    user=Depends(get_verified_user),
+) -> Response:
+    """Download original bytes from the owned conversation's executor."""
+    context = await _resolve_scoped_surface_context(request, user, chat_id)
+    raw_path = request.query_params.get("path")
+    if not raw_path or "\x00" in raw_path:
+        raise HTTPException(status_code=400, detail="Invalid workspace file path")
+    root = os.path.normpath(context.workspace_root)
+    path = os.path.normpath(
+        raw_path if os.path.isabs(raw_path) else os.path.join(root, raw_path)
+    )
+    if os.path.commonpath((root, path)) != root:
+        raise HTTPException(status_code=400, detail="Invalid workspace file path")
+    target = _terminal_target(
+        await _resolve_terminal_target(
+            request, user, context_id=context.terminal_context_id
+        )
+    )
+    terminal_id = _terminal_session_id(
+        str(user.id), context.chat_id, context.workspace_root
+    )
+    session = await _get_proxy_session()
+    upstream = await session.get(
+        _upstream_url(
+            target, "files/download", urlencode({"path": path, "root": root})
+        ),
+        headers={**target.headers, "X-Session-Id": terminal_id},
+        timeout=aiohttp.ClientTimeout(total=None, connect=15, sock_read=60),
+    )
+    if upstream.status != 200:
+        upstream.release()
+        raise HTTPException(
+            status_code=upstream.status if upstream.status in {403, 404} else 502,
+            detail="Workspace file could not be downloaded",
+        )
+    return _WorkspaceDownloadResponse(upstream, os.path.basename(path))
+
+
+@router.post("/chats/{chat_id}/_wangh/workspace/entry")
+async def change_dsh_chat_workspace_entry(
+    request: Request,
+    chat_id: str,
+    user=Depends(get_verified_user),
+) -> dict[str, object]:
+    """Rename or recycle one entry in the current conversation directory."""
+
+    context = await _resolve_scoped_surface_context(request, user, chat_id)
+    try:
+        body = await request.json()
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="Workspace entry is required")
+    if not isinstance(body, dict) or body.get("action") not in ("rename", "trash"):
+        raise HTTPException(status_code=400, detail="Invalid workspace entry action")
+    path = _workspace_rpc_path(context, body.get("path"))
+    if path is None or path == os.path.normpath(context.workspace_root):
+        raise HTTPException(status_code=400, detail="Invalid workspace entry path")
+    action = body["action"]
+    destination = None
+    if action == "rename":
+        name = body.get("name")
+        if not _workspace_name_is_safe(name):
+            raise HTTPException(status_code=400, detail="Invalid workspace entry name")
+        destination = os.path.join(os.path.dirname(path), name)
+
+    target = await _resolve_terminal_target(
+        request, user, context_id=context.terminal_context_id
+    )
+    terminal_id = _terminal_session_id(
+        str(user.id), context.chat_id, context.workspace_root
+    )
+    trash_id = uuid.uuid4().hex if action == "trash" else None
+    payload = (
+        {"path": path, "trash_id": trash_id}
+        if action == "trash"
+        else {"source": path, "destination": destination}
+    )
+    payload["workspace_root"] = context.workspace_root
+    status_code, response_body = await _terminal_http(
+        target,
+        "POST",
+        "files/trash" if action == "trash" else "files/move",
+        terminal_id,
+        payload=payload,
+    )
+    if status_code >= 400:
+        raise HTTPException(
+            status_code=status_code,
+            detail=_terminal_failure(
+                response_body, "Workspace entry could not be changed"
+            ),
+        )
+    result = _terminal_json_object(response_body)
+    if result is None:
+        raise HTTPException(status_code=502, detail="Invalid workspace entry response")
+    project_id = _session_value(context.session, "project_id")
+    if project_id is not None:
+        workspace_id = f"{workspace_key(str(user.id))}:project:{int(project_id)}"
+        storage_root = project_workspace_path(int(project_id))
+        relative = os.path.relpath(path, storage_root)
+        try:
+            if action == "rename":
+                StorageLedger.move_prefix(
+                    user_id=str(user.id),
+                    workspace_id=workspace_id,
+                    source=relative,
+                    destination=os.path.relpath(destination, storage_root),
+                )
+            else:
+                StorageLedger.mark_deleted_prefix(
+                    user_id=str(user.id),
+                    workspace_id=workspace_id,
+                    path=relative,
+                    metadata={"trash_id": trash_id, "trash_root_path": relative},
+                )
+        except Exception:
+            await _terminal_http(
+                target,
+                "POST",
+                "files/trash/restore" if action == "trash" else "files/move",
+                terminal_id,
+                payload=(
+                    {"trash_id": trash_id, "workspace_root": context.workspace_root}
+                    if action == "trash"
+                    else {
+                        "source": destination,
+                        "destination": path,
+                        "workspace_root": context.workspace_root,
+                    }
+                ),
+            )
+            raise
+    return {"path": destination or path, "action": action}
+
+
+async def _resolve_workspace_directory(
+    request: Request, user, context: DshChatContext, path: str
+) -> str:
+    """Resolve and inspect a selected directory inside the user's executor."""
+    target = await _resolve_terminal_target(
+        request, user, context_id=context.terminal_context_id
+    )
+    if not target.direct:
+        raise HTTPException(
+            status_code=503, detail="A direct workspace route is required"
+        )
+    capability = mint_executor_route_token(
+        _terminal_auth_token(target),
+        run_id=f"workspace:{context.chat_id}",
+        session_id=context.harness_session_id,
+        cwd=context.workspace_root,
+        expires_at=int(time.time()) + 60,
+    )
+    scoped_target = replace(target, headers={"Authorization": f"Bearer {capability}"})
+    terminal_id = _terminal_session_id(
+        str(user.id), context.chat_id, context.workspace_root
+    )
+    code, body = await _terminal_http(
+        scoped_target,
+        "POST",
+        "executor/v1/fs",
+        terminal_id,
+        payload={"action": "resolve", "path": path},
+    )
+    if code >= 400:
+        raise HTTPException(
+            status_code=code, detail=_terminal_failure(body, "Directory is unavailable")
+        )
+    resolved = _terminal_json_object(body)
+    root = _workspace_rpc_path(context, resolved.get("targetKey") if resolved else None)
+    if root is None:
+        raise HTTPException(
+            status_code=502, detail="Invalid workspace directory response"
+        )
+    code, body = await _terminal_http(
+        scoped_target,
+        "POST",
+        "executor/v1/fs",
+        terminal_id,
+        payload={"action": "stat", "target": root},
+    )
+    if code >= 400:
+        raise HTTPException(
+            status_code=code, detail=_terminal_failure(body, "Directory is unavailable")
+        )
+    result = _terminal_json_object(body)
+    if (
+        not result
+        or not isinstance(result.get("info"), dict)
+        or result["info"].get("type") != "directory"
+    ):
+        raise HTTPException(status_code=404, detail="Directory not found")
+    return root
 
 
 @router.put("/chats/{chat_id}/_wangh/workspace")
@@ -6194,12 +6825,26 @@ async def bind_dsh_chat_workspace(
     create_folder_name: str | None = None
     create_folder_parent_id: str | None = None
     requested_folder_id: str | None = None
-    if "createFolder" in body:
+    requested_directory: str | None = None
+    if "directory" in body:
+        if not isinstance(body["directory"], str):
+            raise HTTPException(status_code=400, detail="Directory is invalid")
+        requested_directory = _workspace_rpc_path(context, body["directory"])
+        if requested_directory is None:
+            raise HTTPException(
+                status_code=400, detail="Directory is outside this workspace"
+            )
+        raw_project_id = _session_value(context.session, "project_id")
+    elif "createFolder" in body:
         raw_create_folder = body.get("createFolder")
         if not isinstance(raw_create_folder, dict):
             raise HTTPException(status_code=400, detail="createFolder is invalid")
         create_folder_name = str(raw_create_folder.get("name") or "").strip()
-        if not create_folder_name or "/" in create_folder_name or "\\" in create_folder_name:
+        if (
+            not create_folder_name
+            or "/" in create_folder_name
+            or "\\" in create_folder_name
+        ):
             raise HTTPException(status_code=400, detail="Folder name is invalid")
         raw_parent_id = raw_create_folder.get("parentId")
         create_folder_parent_id = (
@@ -6246,6 +6891,64 @@ async def bind_dsh_chat_workspace(
         # A second tab may have completed the same request while this one was
         # waiting. Re-resolve under the lock before allocating another session.
         context = _resolve_chat_context(user, chat_id)
+        if requested_directory is not None:
+            if Agents.list_runs(str(user.id), chat_id=context.chat_id, limit=1):
+                raise HTTPException(
+                    status_code=409,
+                    detail="Workspace is locked after the first message",
+                )
+            if _workspace_rpc_path(context, requested_directory) is None:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Workspace changed in another browser session",
+                )
+            requested_directory = await _resolve_workspace_directory(
+                request, user, context, requested_directory
+            )
+            owned = Folders.get_folders_by_user_id(str(user.id)) or []
+            directories = folder_workspace_bindings(owned)
+            existing = next(
+                (
+                    item
+                    for item in owned
+                    if directories[item.id].root == requested_directory
+                ),
+                None,
+            )
+            if existing is None:
+                current = next(
+                    (
+                        item
+                        for item in directories.values()
+                        if item.root == context.workspace_root
+                    ),
+                    None,
+                )
+                relative = os.path.relpath(requested_directory, context.workspace_root)
+                label = (
+                    current.label
+                    if current
+                    else os.path.basename(context.workspace_root)
+                )
+                if relative != ".":
+                    label = f"{label}/{relative}"
+                directory = FolderWorkspace(
+                    root=requested_directory,
+                    label=label,
+                    project_id=_session_value(context.session, "project_id"),
+                )
+                existing = Folders.insert_new_folder(
+                    str(user.id),
+                    FolderForm(
+                        name=os.path.basename(requested_directory),
+                        meta=directory.metadata(),
+                    ),
+                )
+                if existing is None:
+                    raise HTTPException(
+                        status_code=409, detail="Directory could not be added"
+                    )
+            requested_folder_id = existing.id
         project = None
         created_project_id: int | None = None
         if create_form is not None:
@@ -6257,9 +6960,13 @@ async def bind_dsh_chat_workspace(
             created_project_id = project.id
 
         if create_folder_name is not None:
-            if create_folder_parent_id is not None and Folders.get_folder_by_id_and_user_id(
-                create_folder_parent_id, str(user.id)
-            ) is None:
+            if (
+                create_folder_parent_id is not None
+                and Folders.get_folder_by_id_and_user_id(
+                    create_folder_parent_id, str(user.id)
+                )
+                is None
+            ):
                 raise HTTPException(status_code=404, detail="Parent folder not found")
             created_folder = Folders.insert_new_folder(
                 str(user.id),
@@ -6267,7 +6974,9 @@ async def bind_dsh_chat_workspace(
                 parent_id=create_folder_parent_id,
             )
             if created_folder is None:
-                raise HTTPException(status_code=409, detail="Folder could not be created")
+                raise HTTPException(
+                    status_code=409, detail="Folder could not be created"
+                )
             requested_folder_id = str(created_folder.id)
 
         def discard_created_project() -> None:
@@ -6300,7 +7009,10 @@ async def bind_dsh_chat_workspace(
             raise HTTPException(status_code=404, detail="WanglabAI project not found")
         try:
             folder_id, folders, inferred_project_id = _select_workspace_folder(
-                str(user.id), project_id, _chat_value(project, "name"), requested_folder_id
+                str(user.id),
+                project_id,
+                _chat_value(project, "name"),
+                requested_folder_id,
             )
         except ValueError as error:
             discard_created_project()
@@ -6310,10 +7022,18 @@ async def bind_dsh_chat_workspace(
             project = Projects.get_project_by_id(project_id, str(user.id))
             if project is None:
                 discard_created_project()
-                raise HTTPException(status_code=404, detail="WanglabAI project not found")
+                raise HTTPException(
+                    status_code=404, detail="WanglabAI project not found"
+                )
         current_folder_id = _workspace_folder_id(context, folders)
+        directory = folder_workspace_bindings(folders).get(folder_id)
+        next_root = (
+            directory.root
+            if directory
+            else conversation_workspace_path(project_id, str(user.id), context.chat_id)
+        )
 
-        if current_id == project_id:
+        if current_id == project_id and context.workspace_root == next_root:
             if current_folder_id == folder_id:
                 rebound = _resolve_chat_context(user, chat_id, request)
                 return {**_workspace_binding_payload(user, rebound), "reload": False}
@@ -6324,6 +7044,7 @@ async def bind_dsh_chat_workspace(
                         context.chat_id,
                         project_id=project_id,
                         workspace_folder_id=folder_id,
+                        workspace_root=next_root,
                     ):
                         raise ValueError("WanglabAI draft session not found")
                 elif browser_draft:
@@ -6334,6 +7055,7 @@ async def bind_dsh_chat_workspace(
                         folder_id=folder_id,
                         draft_route_id=context.chat_id,
                         next_harness_session_id=context.harness_session_id,
+                        workspace_root=next_root,
                     )
                     if rebound_session is None:
                         raise ValueError("WanglabAI draft session not found")
@@ -6345,6 +7067,7 @@ async def bind_dsh_chat_workspace(
                         folder_id=folder_id,
                         harness_session_id=context.harness_session_id,
                         expected_harness_session_id=context.harness_session_id,
+                        workspace_root=next_root,
                     )
             except AgentRunConflict as error:
                 raise HTTPException(status_code=409, detail=str(error)) from error
@@ -6354,19 +7077,24 @@ async def bind_dsh_chat_workspace(
             return {**_workspace_binding_payload(user, rebound), "reload": False}
 
         previous_session_id = context.harness_session_id
+        previous_native_created = (
+            not ephemeral
+            or _draft_contexts.get((str(user.id), context.chat_id), {}).get(
+                "native_harness_session_id"
+            )
+            == previous_session_id
+        )
         next_session_id = _workspace_harness_session_id(
             str(user.id),
             context.chat_id,
             project_id,
             previous_session_id,
+            next_root,
         )
         defer_native_create = ephemeral or browser_draft
         target: DshProxyTarget | None = None
         archive = None
         if not defer_native_create:
-            next_root = conversation_workspace_path(
-                project_id, str(user.id), context.chat_id
-            )
             try:
                 target = await _resolve_target(
                     request,
@@ -6417,6 +7145,7 @@ async def bind_dsh_chat_workspace(
                     context.chat_id,
                     project_id=project_id,
                     workspace_folder_id=folder_id,
+                    workspace_root=next_root,
                     harness_session_id=next_session_id,
                 )
                 if not rebound_session:
@@ -6429,6 +7158,7 @@ async def bind_dsh_chat_workspace(
                     folder_id=folder_id,
                     draft_route_id=context.chat_id,
                     next_harness_session_id=next_session_id,
+                    workspace_root=next_root,
                 )
                 if rebound_session is None:
                     raise ValueError("WanglabAI draft session not found")
@@ -6440,6 +7170,7 @@ async def bind_dsh_chat_workspace(
                     folder_id=folder_id,
                     harness_session_id=next_session_id,
                     expected_harness_session_id=previous_session_id,
+                    workspace_root=next_root,
                 )
         except Exception as error:
             if archive is not None:
@@ -6468,6 +7199,9 @@ async def bind_dsh_chat_workspace(
                 detail="WanglabAI could not save the selected workspace",
             ) from error
 
+        if not previous_native_created:
+            rebound = _resolve_chat_context(user, chat_id, request)
+            return {**_workspace_binding_payload(user, rebound), "reload": False}
         if defer_native_create:
             # The resident embedded runtime creates the new native session
             # after it receives this committed binding. Keep old-session
@@ -6485,6 +7219,7 @@ async def bind_dsh_chat_workspace(
                 )
             )
         else:
+
             async def archive_previous() -> None:
                 try:
                     await archive(previous_session_id)
@@ -6538,14 +7273,15 @@ async def create_dsh_chat_terminal(
     )
     redis = _terminal_coordination_redis(request)
     lock = _terminal_locks.setdefault(key, asyncio.Lock())
-    async with lock:
+    async with _terminal_permission_lock(request, user, context), lock:
+        sandbox_mode = await _terminal_sandbox_mode(request, user, context)
         async with _terminal_distributed_lock(redis, terminal_id):
             _cancel_terminal_expiry(key)
             # Opening the same workspace again is a reconnect, not a new shell.
             # Recreating an already-live PTY loses scrollback and leaks the old
             # process when the deterministic X-Session-Id is reused.
             reusable = await _terminal_is_reusable(
-                target, terminal_id, context.workspace_root
+                target, terminal_id, context.workspace_root, sandbox_mode
             )
             if not reusable:
                 # The id is deterministic, so a dead/stale session cannot leave
@@ -6580,7 +7316,8 @@ async def create_dsh_chat_terminal(
                         ),
                     )
                 create_status, create_body = await _terminal_http(
-                    target, "POST", "api/terminals", terminal_id
+                    target, "POST", "api/terminals", terminal_id,
+                    sandbox_mode=sandbox_mode,
                 )
                 if create_status >= 400:
                     raise HTTPException(
@@ -6645,14 +7382,16 @@ async def close_dsh_chat_terminal(
         request, user, context_id=context.terminal_context_id
     )
     lock = _terminal_locks.setdefault(key, asyncio.Lock())
-    async with lock:
+    async with _terminal_permission_lock(request, user, context), lock:
         async with _terminal_distributed_lock(redis, terminal_id):
-            released = await _release_terminal_lease(
+            if await _terminal_lease_matches(
                 redis, key, terminal_id, lease, "created", "attached"
-            )
-            if released:
+            ):
                 _cancel_terminal_expiry(key)
                 await _delete_terminal(target, terminal_id)
+                await _release_terminal_lease(
+                    redis, key, terminal_id, lease, "created", "attached"
+                )
     return Response(status_code=204)
 
 
@@ -6669,7 +7408,7 @@ async def dsh_web_chat_root(
     chat_id: str,
     user=Depends(get_verified_user),
 ) -> Response:
-    context = _resolve_chat_context(user, chat_id, request)
+    context = await _resolve_scoped_surface_context(request, user, chat_id)
     return await _proxy_http(request, "", user, context=context)
 
 
@@ -6683,7 +7422,21 @@ async def dsh_web_chat_proxy(
     path: str,
     user=Depends(get_verified_user),
 ) -> Response:
-    context = _resolve_chat_context(user, chat_id, request)
+    context = await _resolve_scoped_surface_context(request, user, chat_id)
+    if (
+        (str(user.id), chat_id) in _draft_contexts
+        and path.strip("/") in {
+            "api/session.create", "api/session.models", "api/session.selectModel"
+        }
+    ):
+        # Creation publishes the native session before its initial model is selected.
+        # Directory reads must wait for that selection to finish.
+        lock = _draft_materialization_locks.setdefault(
+            (str(user.id), chat_id), asyncio.Lock()
+        )
+        async with lock:
+            context = _ephemeral_draft_context(user, chat_id, None) or context
+            return await _proxy_http(request, path, user, context=context)
     return await _proxy_http(request, path, user, context=context)
 
 
@@ -6742,6 +7495,8 @@ def _scoped_websocket_text_allowed(
     except (TypeError, json.JSONDecodeError):
         return False
     if not isinstance(envelope, dict):
+        return False
+    if envelope.get("method") in {"session.bindModel", "session.importHistory"}:
         return False
     for key in ("payload", "params"):
         payload = envelope.get(key)
@@ -6965,19 +7720,21 @@ async def dsh_chat_terminal_websocket(
             await upstream.close()
         lock = _terminal_locks.setdefault(key, asyncio.Lock())
         try:
-            async with lock:
+            async with _terminal_permission_lock(websocket, user, context), lock:
                 async with _terminal_distributed_lock(redis, terminal_id):
-                    released = await _release_terminal_lease(
+                    if await _terminal_lease_matches(
                         redis,
                         key,
                         terminal_id,
                         lease,
                         "created",
                         "attached",
-                    )
-                    if released:
+                    ):
                         _cancel_terminal_expiry(key)
                         await _delete_terminal(target, terminal_id)
+                        await _release_terminal_lease(
+                            redis, key, terminal_id, lease, "created", "attached"
+                        )
         except Exception:
             # A stale or uncoordinated socket must not delete a possibly newer PTY.
             log.warning("Could not release WangH terminal socket", exc_info=True)
@@ -6998,7 +7755,7 @@ async def dsh_websocket_chat_proxy(
         await websocket.close(code=4401, reason="Not authenticated")
         return
     try:
-        context = _resolve_chat_context(user, chat_id)
+        context = await asyncio.to_thread(_resolve_chat_context, user, chat_id)
     except HTTPException as error:
         await websocket.close(
             code=4404 if error.status_code == 404 else 4409,

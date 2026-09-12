@@ -14,11 +14,14 @@
 // lifecycle updates replace only their own row without remounting it.
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { ConversationTimelineSnapshot } from '@deepseek-ai/dsh-client-runtime/client'
+import type { ConversationSnapshot, ConversationTimelineSnapshot } from '@deepseek-ai/dsh-client-runtime/client'
+import { shallowEqual } from '@deepseek-ai/dsh-client-runtime/client'
 import { IconChevronDownOutline14 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ChatViewSlotProps, RenderMessageImages } from '../contract/slots.ts'
+import type { AssistantChatData } from '../contract/chat-nodes.ts'
 import { PendingSteeringBubble } from './MessageItem.tsx'
 import { ChatNodeSeat } from './ChatNodeSeat.tsx'
+import { MessageRail } from './MessageRail.tsx'
 import { formatRunDuration } from './message-chrome.ts'
 import css from './ChatView.module.css'
 
@@ -105,7 +108,8 @@ function runningTurnStartTime(timeline: ConversationTimelineSnapshot): number | 
 }
 
 /** Turn-level model activity label retained across first-token, tool, and streaming phases. */
-function TurnStatus({ startTime, t }: {
+function TurnStatus({ startTime, activity, t }: {
+  activity: NonNullable<AssistantChatData['activity']>
   /** The running turn's logged `turn/start` time; null falls back to mount
    *  time when that boundary is outside the window. */
   startTime: number | null
@@ -130,7 +134,7 @@ function TurnStatus({ startTime, t }: {
   const showClock = elapsedMs >= 15_000
   return (
     <div className={css.turnStatus} role="status" aria-live="polite">
-      Deep diving...
+      {t(`chat.activity.${activity}`)}
       {showClock && (
         <span className={css.turnStatusClock} aria-hidden>
           {formatRunDuration(elapsedMs, t)}
@@ -146,15 +150,30 @@ function TurnStatus({ startTime, t }: {
  */
 export function ChatView({
   useSession, useSessions, useStore, renderSlot, sessionId, openFile, loadOlder, loadImage, inspectCall, chatScroll, forkAt,
-  fileMentions, t,
+  fileMentions, previewImage, editMessage, t,
 }: ChatViewSlotProps) {
   const order = useSession(s => s.chat.order)
   const nodeStore = useSession(s => s.chat.nodes)
+  const messageKeys = useSession(useMemo(() => {
+    let previousOrder: readonly string[] | undefined
+    let keys: readonly string[] = []
+    return ({ chat }: ConversationSnapshot) => {
+      if (previousOrder === chat.order) return keys
+      previousOrder = chat.order
+      const next = chat.order.filter(key => {
+        const kind = chat.nodes.get(key)?.kind
+        return kind === 'user' || kind === 'steering'
+      })
+      if (!shallowEqual(keys, next)) keys = next
+      return keys
+    }
+  }, []))
   const timeline = useSession(s => s.chat.timeline)
   const inbox = useSession(s => s.queue)
   // Workspace root off the session list row: path summaries display relative to it.
   const cwd = useSessions(s => s.byId[sessionId]?.cwd)
   const running = useSession(s => s.running)
+  const hasRunningTools = useSession(s => s.chat.legacy.runningCalls.length > 0)
   const openState = useSession(s => s.openState)
   const openError = useSession(s => s.openError)
   const hasMore = useSession(s => s.hasMore)
@@ -176,6 +195,20 @@ export function ChatView({
     [loadImage, renderSlot],
   )
   const runningTurnStart = useMemo(() => runningTurnStartTime(timeline), [timeline])
+  const activity = useMemo(() => {
+    if (hasRunningTools) return 'tools'
+    for (const turnId of timeline.turnOrder.toReversed()) {
+      const turn = timeline.turns.get(turnId)
+      if (turn?.status !== 'open') continue
+      const step = turn.steps.at(-1)
+      const assistant = step?.data.get('assistant-step')
+      if (assistant?.status === 'running') return assistant.activity ?? 'waiting'
+      if (assistant?.blocks.some(block => block.kind === 'tool-call')) return 'tools'
+      if (assistant !== undefined) return pendingSteering.length > 0 ? 'waiting' : null
+    }
+    const latest = timeline.turns.get(timeline.turnOrder.at(-1)!)
+    return latest?.end !== undefined && pendingSteering.length === 0 ? null : 'waiting'
+  }, [timeline, hasRunningTools, pendingSteering])
 
   const listRef = useRef<HTMLDivElement | null>(null)
   const columnRef = useRef<HTMLDivElement | null>(null)
@@ -357,7 +390,7 @@ export function ChatView({
     if (!loadingOlder) anchorRef.current = null
   }, [loadingOlder])
 
-  const loadOlderAnchored = (): void => {
+  const loadOlderAnchored = useCallback((): void => {
     const local = listRef.current
     /* v8 ignore next -- ref-null guard: the paging button renders inside the list tree. */
     if (local !== null) {
@@ -371,7 +404,30 @@ export function ChatView({
       }
     }
     loadOlder()
-  }
+  }, [loadOlder])
+
+  const jumpToMessage = useCallback((key: string) => {
+    const local = listRef.current
+    if (local === null) return
+    const row = anchorElement(local, key)
+    if (row === null) return
+    const scrollport = scrollerOf(local)
+    const viewport = scrollport.getBoundingClientRect()
+    const target = row.getBoundingClientRect()
+    const composer = scrollport.querySelector<HTMLElement>('[data-composer-seat]')
+    const visibleBottom = Math.min(viewport.bottom, composer?.getBoundingClientRect().top ?? viewport.bottom)
+    const height = visibleBottom - viewport.top
+    anchorRef.current = null
+    atBottomRef.current = false
+    setAtBottom(false)
+    if (target.top < viewport.top || target.bottom > visibleBottom) {
+      const inset = Math.max(20, (height - target.height) / 2)
+      scrollport.scrollTop += target.top - viewport.top - inset
+    }
+    observedTopRef.current = scrollport.scrollTop
+    const position = scrollPosition(local, scrollport)
+    if (position !== null) chatScroll.save(position)
+  }, [chatScroll])
 
   return (
     <div className={css.root}>
@@ -400,7 +456,9 @@ export function ChatView({
               openFile={requestOpenFile}
               inspectCall={inspectCall}
               forkAt={forkAt}
+              editMessage={editMessage}
               renderMessageImages={renderMessageImages}
+              previewImage={previewImage}
               fileMentions={fileMentions}
               renderSlot={renderSlot}
               t={t}
@@ -411,7 +469,8 @@ export function ChatView({
               double-render the same wait. */}
           {/* Turn-level loading signal: rides the whole running turn (first-token
               wait, tool execution, streaming) so it never flickers per step. */}
-          {running && <TurnStatus startTime={runningTurnStart} t={t} />}
+          {running && activity !== null &&
+            <TurnStatus startTime={runningTurnStart} activity={activity} t={t} />}
           {pendingSteering.map(item => (
             <PendingSteeringBubble
               key={item.id}
@@ -438,6 +497,11 @@ export function ChatView({
           </div>
         )}
       </div>
+      {messageKeys.length > 0 && <MessageRail
+        nodeKeys={messageKeys} listRef={listRef} columnRef={columnRef} useSession={useSession}
+        hasMore={hasMore} loadingOlder={loadingOlder} loadOlder={loadOlderAnchored}
+        jumpTo={jumpToMessage} t={t}
+      />}
     </div>
   )
 }

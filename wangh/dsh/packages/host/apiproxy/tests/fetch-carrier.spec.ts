@@ -17,6 +17,12 @@ function fakeApi(overrides: Partial<{ muxFrames: MuxFrame[]; hostFrames: HostFra
   }
   return {
     sessions: {
+      async importHistory(request) {
+        return { rpcId: request.rpcId, result: { ok: true, value: { sessionId: request.payload.sessionId } } }
+      },
+      async bindModel(request) {
+        return { rpcId: request.rpcId, result: { ok: true, value: { applied: true } } }
+      },
       async list(request) {
         if (overrides.crashOn === 'session.list') throw new Error('impl crashed')
         return { rpcId: request.rpcId, result: { ok: true, value: { items: [] } } }

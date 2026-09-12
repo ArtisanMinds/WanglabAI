@@ -1,28 +1,24 @@
 <script lang="ts">
 	import { toast } from 'svelte-sonner';
-	import { onMount, getContext } from 'svelte';
+	import { createEventDispatcher, onMount, getContext } from 'svelte';
 
 	import { user, config, settings } from '$lib/stores';
 	import { updateUserProfile, createAPIKey, getAPIKey, getSessionUser } from '$lib/apis/auths';
-	import { WEBUI_BASE_URL } from '$lib/constants';
 
 	import UpdatePassword from './Account/UpdatePassword.svelte';
-	import { getGravatarUrl } from '$lib/apis/utils';
-	import { generateInitialsImage, canvasPixelTest } from '$lib/utils';
+	import { generateInitialsImage } from '$lib/utils';
 	import { copyToClipboard } from '$lib/utils';
 	import Plus from '$lib/components/icons/Plus.svelte';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import SensitiveInput from '$lib/components/common/SensitiveInput.svelte';
 	import Textarea from '$lib/components/common/Textarea.svelte';
-	import User from '$lib/components/icons/User.svelte';
 	import UserProfileImage from './Account/UserProfileImage.svelte';
 
 	const i18n = getContext('i18n');
+	const dispatch = createEventDispatcher();
+	let saving = false;
 
-	export let saveHandler: Function;
 	export let saveSettings: Function;
-
-	let loaded = false;
 
 	let profileImageUrl = '';
 	let name = '';
@@ -39,9 +35,7 @@
 
 	let APIKey = '';
 	let APIKeyCopied = false;
-	let profileImageInputElement: HTMLInputElement;
-
-	const submitHandler = async () => {
+	async function saveProfile(): Promise<boolean> {
 		if (name !== $user?.name) {
 			if (profileImageUrl === generateInitialsImage($user?.name) || profileImageUrl === '') {
 				profileImageUrl = generateInitialsImage(name);
@@ -49,7 +43,7 @@
 		}
 
 		if (webhookUrl !== $settings?.notifications?.webhook_url) {
-			saveSettings({
+			await saveSettings({
 				notifications: {
 					...$settings.notifications,
 					webhook_url: webhookUrl
@@ -68,7 +62,6 @@
 		});
 
 		if (updatedUser) {
-			// Get Session User Info
 			const sessionUser = await getSessionUser(localStorage.token).catch((error) => {
 				toast.error(`${error}`);
 				return null;
@@ -78,7 +71,16 @@
 			return true;
 		}
 		return false;
-	};
+	}
+
+	async function save() {
+		saving = true;
+		try {
+			if (await saveProfile()) dispatch('save');
+		} finally {
+			saving = false;
+		}
+	}
 
 	const createAPIKeyHandler = async () => {
 		APIKey = await createAPIKey(localStorage.token);
@@ -86,6 +88,16 @@
 			toast.success($i18n.t('API Key created.'));
 		} else {
 			toast.error($i18n.t('Failed to create API Key.'));
+		}
+	};
+
+	const toggleAPIKeys = async () => {
+		showAPIKeys = !showAPIKeys;
+		if (showAPIKeys && !APIKey) {
+			APIKey = await getAPIKey(localStorage.token).catch((error) => {
+				toast.error(`${error}`);
+				return '';
+			});
 		}
 	};
 
@@ -108,34 +120,15 @@
 
 		webhookUrl = $settings?.notifications?.webhook_url ?? '';
 
-		// Only fetch API key if the feature is enabled and user has permission
-		if (
-			user &&
-			($config?.features?.enable_api_keys ?? true) &&
-			(user?.role === 'admin' || (user?.permissions?.features?.api_keys ?? false))
-		) {
-			APIKey = await getAPIKey(localStorage.token).catch((error) => {
-				console.log(error);
-				return '';
-			});
-		}
-
-		loaded = true;
 	});
 </script>
 
-<div id="tab-account" class="flex flex-col h-full justify-between text-sm">
-	<div class=" overflow-y-scroll max-h-[28rem] md:max-h-full">
+<div id="tab-account" class="flex h-full min-h-0 flex-col text-sm">
+	<div class="min-h-0 flex-1 overflow-y-auto overscroll-contain pr-1">
 		<div class="space-y-1">
 			<div>
-				<div class="text-base font-medium">{$i18n.t('Your Account')}</div>
-
-				<div class="text-xs text-gray-500 mt-0.5">
-					{$i18n.t('Manage your account information.')}
-				</div>
+				<div class="text-sm font-medium">{$i18n.t('Your Account')}</div>
 			</div>
-
-			<!-- <div class=" text-sm font-medium">{$i18n.t('Account')}</div> -->
 
 			<div class="flex space-x-5 my-4">
 				<UserProfileImage bind:profileImageUrl user={$user} />
@@ -180,10 +173,7 @@
 									bind:value={_gender}
 									aria-label={$i18n.t('Gender')}
 									on:change={(e) => {
-										console.log(_gender);
-
 										if (_gender === 'custom') {
-											// Handle custom gender input
 											gender = '';
 										} else {
 											gender = _gender;
@@ -260,9 +250,7 @@
 				<button
 					class=" text-xs font-medium text-gray-500"
 					type="button"
-					on:click={() => {
-						showAPIKeys = !showAPIKeys;
-					}}>{showAPIKeys ? $i18n.t('Hide') : $i18n.t('Show')}</button
+					on:click={toggleAPIKeys}>{showAPIKeys ? $i18n.t('Hide') : $i18n.t('Show')}</button
 				>
 			</div>
 
@@ -424,19 +412,7 @@
 			{/if}
 		{/if}
 	</div>
-
-	<div class="flex justify-end pt-3 text-sm font-medium">
-		<button
-			class="px-3.5 py-1.5 text-sm font-medium bg-black hover:bg-gray-900 text-white dark:bg-white dark:text-black dark:hover:bg-gray-100 transition rounded-full"
-			on:click={async () => {
-				const res = await submitHandler();
-
-				if (res) {
-					saveHandler();
-				}
-			}}
-		>
-			{$i18n.t('Save')}
-		</button>
+	<div class="flex justify-end pt-4">
+		<button type="button" disabled={saving} on:click={save} class="rounded-full bg-black px-4 py-1.5 font-medium text-white hover:bg-gray-800 disabled:opacity-50 dark:bg-white dark:text-black dark:hover:bg-gray-200">{$i18n.t('Save')}</button>
 	</div>
 </div>

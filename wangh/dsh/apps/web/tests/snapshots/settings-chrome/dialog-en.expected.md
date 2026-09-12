@@ -17,7 +17,7 @@
   - button "Close":
     - img
     - text: Close
-  - text: Default mode Chat provides fast development tools. Work provides the complete workflow and all capabilities.
+  - text: Default mode Chat handles direct tasks. Work adds task tracking, goals, and background jobs.
   - button "Work":
     - text: Work
     - img

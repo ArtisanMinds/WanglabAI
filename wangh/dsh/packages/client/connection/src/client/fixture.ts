@@ -2290,6 +2290,11 @@ function createFixtureWorld(options: FixtureOptions): FixtureWorld {
 
   const api: ApiProxy = {
     sessions: {
+      importHistory: request => err(request, {
+        code: 'internal',
+        message: 'History import is unavailable in the browser fixture.',
+        details: {},
+      }),
       list: request => ok(request, { items: [...sessions].sort((a, b) => b.updatedAt - a.updatedAt) }),
       search: (request, signal) => {
         if (signal.aborted) {
@@ -2536,6 +2541,11 @@ function createFixtureWorld(options: FixtureOptions): FixtureWorld {
         modelSelections.set(request.payload.sessionId, selected)
         return ok(request, { selected })
       },
+      bindModel: request => err(request, {
+        code: 'internal',
+        message: 'Execution model bindings are unavailable in the browser fixture.',
+        details: {},
+      }),
       setTools: (request) => {
         const missing = requireSession(request)
         if (missing !== undefined) return missing
@@ -3304,9 +3314,11 @@ export class FixtureApiClient extends AbstractApiClient {
       case 'session.list': return this.api.sessions.list(request)
       case 'session.search': return this.api.sessions.search(request, signal)
       case 'session.create': return this.api.sessions.create(request)
+      case 'session.importHistory': return this.api.sessions.importHistory(request)
       case 'session.history': return this.api.sessions.history(request)
       case 'session.models': return this.api.sessions.models(request)
       case 'session.selectModel': return this.api.sessions.selectModel(request)
+      case 'session.bindModel': return this.api.sessions.bindModel(request)
       case 'session.setTools': return this.api.sessions.setTools(request)
       case 'session.rename': return this.api.sessions.rename(request)
       case 'session.refreshTitle': return this.api.sessions.refreshTitle(request, signal)

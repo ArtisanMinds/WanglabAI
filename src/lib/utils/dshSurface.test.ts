@@ -7,6 +7,8 @@ import {
 	DSH_PPTX_PREVIEW_RESULT_MESSAGE,
 	DSH_READY_MESSAGE,
 	DSH_MODEL_SELECTED_MESSAGE,
+	DSH_CHAT_FORKED_MESSAGE,
+	dshChatForkedMessage,
 	dshDocxPreviewRequest,
 	dshModelSelectedMessage,
 	dshPptxPreviewRequest,
@@ -17,6 +19,19 @@ import {
 	renderDshPptxPreview,
 	resolveDshSurfaceLocation
 } from './dshSurface';
+
+it('accepts branch navigation only from the active same-origin conversation', () => {
+	const frame = {} as Window;
+	const event = {
+		origin: 'http://candidate.test', source: frame,
+		data: { type: DSH_CHAT_FORKED_MESSAGE, sessionId: 'source', chatId: 'session-child' }
+	};
+	expect(dshChatForkedMessage(event, event.origin, frame, 'source')).toBe('session-child');
+	expect(dshChatForkedMessage(event, event.origin, frame, 'other')).toBeNull();
+	expect(dshChatForkedMessage({ ...event, source: {} as Window }, event.origin, frame, 'source')).toBeNull();
+	expect(dshChatForkedMessage({ ...event, origin: 'http://other.test' }, event.origin, frame, 'source')).toBeNull();
+	expect(dshChatForkedMessage({ ...event, data: { ...event.data, chatId: '../outside' } }, event.origin, frame, 'source')).toBeNull();
+});
 
 describe('resolveDshSurfaceLocation', () => {
 	it('seeds the first chat document with the host model and locale', () => {
@@ -157,10 +172,12 @@ describe('embedded chat metadata', () => {
 		const event = {
 			origin: 'http://candidate.test',
 			source: frame,
-			data: { type: DSH_MODEL_SELECTED_MESSAGE, modelId: 'claude-sonnet-4' }
+			data: { type: DSH_MODEL_SELECTED_MESSAGE, sessionId: 'current', modelId: 'claude-sonnet-4' }
 		};
-		expect(dshModelSelectedMessage(event, event.origin, frame)).toBe('claude-sonnet-4');
-		expect(dshModelSelectedMessage(event, event.origin, {} as Window)).toBeNull();
+		expect(dshModelSelectedMessage(event, event.origin, frame, 'current')).toBe('claude-sonnet-4');
+		expect(dshModelSelectedMessage(event, event.origin, {} as Window, 'current')).toBeNull();
+		expect(dshModelSelectedMessage(event, event.origin, frame, 'previous')).toBeNull();
+		expect(dshModelSelectedMessage(event, event.origin, frame, null)).toBeNull();
 	});
 
 	it('validates the workspace binding used for a hot chat rebind', () => {
@@ -367,6 +384,31 @@ describe('PPTX preview bridge', () => {
 			ok: false,
 			code: 'render-failed'
 		});
+	});
+});
+
+describe('cached Office preview bridge', () => {
+	it.each([
+		{ extension: 'pptx', type: DSH_PPTX_PREVIEW_REQUEST_MESSAGE, parse: dshPptxPreviewRequest },
+		{ extension: 'docx', type: DSH_DOCX_PREVIEW_REQUEST_MESSAGE, parse: dshDocxPreviewRequest }
+	])('previews cached $extension bytes while retaining session and filename checks', ({ extension, type, parse }) => {
+		const origin = 'http://wanglab.test';
+		const frame = {} as Window;
+		const expected = { sessionId: 'session-a', workspaceRoot: '/workspace/project-a' };
+		const data = {
+			type, requestId: 'preview-1', ...expected,
+			attachmentId: 'attachment-1', path: `draft.${extension}`,
+			buffer: new Uint8Array([1, 2, 3]).buffer
+		};
+		expect(parse({ origin, source: frame, data }, origin, frame, expected))
+			.toMatchObject({ attachmentId: 'attachment-1', path: `draft.${extension}` });
+		for (const change of [
+			{ sessionId: 'session-b' }, { workspaceRoot: '/workspace/project-b' },
+			{ path: `../draft.${extension}` }, { attachmentId: undefined }
+		]) {
+			expect(parse({ origin, source: frame, data: { ...data, ...change } }, origin, frame, expected))
+				.toBeNull();
+		}
 	});
 });
 

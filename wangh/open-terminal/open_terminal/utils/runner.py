@@ -1,11 +1,46 @@
 import asyncio
 import json
 import os
+import re
 import shlex
 import signal
 import subprocess
 import time
 from abc import ABC, abstractmethod
+
+
+def subprocess_environment() -> dict[str, str]:
+    """Exclude ambient service credentials from commands and interactive shells."""
+    return {
+        key: value
+        for key, value in os.environ.items()
+        if not re.search(r"KEY|PASSWORD|SECRET|TOKEN", key, re.IGNORECASE)
+    }
+
+
+def workspace_terminal_command(
+    argv: list[str], cwd: str, root: str, mode: str = "workspace-write"
+) -> list[str]:
+    """Apply the session's DSH file permission to the user's interactive shell."""
+    workspace = os.path.realpath(root)
+    directory = os.path.realpath(cwd)
+    if directory == workspace or os.path.commonpath([workspace, directory]) != workspace:
+        raise PermissionError("Terminal must start inside its selected workspace")
+    if mode == "danger-full-access":
+        return argv
+    if mode not in {"read-only", "workspace-write"}:
+        raise ValueError("Invalid terminal sandbox mode")
+    command = [
+        "/usr/bin/bwrap",
+        "--ro-bind", "/", "/",
+        "--dev", "/dev",
+        "--proc", "/proc",
+        "--die-with-parent",
+    ]
+    if mode == "workspace-write":
+        command.extend(["--bind", "/tmp", "/tmp", "--bind", directory, directory])
+    return [*command, "--", *argv]
+
 
 try:
     import fcntl

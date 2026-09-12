@@ -499,11 +499,54 @@ index d9e3f37..0000000
 -## License
 -
 -MIT — see [LICENSE](LICENSE) for details.
+diff --git a/open_terminal/env.py b/open_terminal/env.py
+index b7bd1d1..cf42eae 100644
+--- a/open_terminal/env.py
++++ b/open_terminal/env.py
+@@ -76,6 +76,10 @@ TERMINAL_TERM = os.environ.get(
+     config.get("term", "xterm-256color"),
+ )
+ 
++WORKSPACE_TERMINAL = os.environ.get(
++    "OPEN_TERMINAL_WORKSPACE_TERMINAL", "false"
++).lower() in ("true", "1", "yes")
++
+ EXECUTE_TIMEOUT: float | None = None
+ _execute_timeout = os.environ.get(
+     "OPEN_TERMINAL_EXECUTE_TIMEOUT",
 diff --git a/open_terminal/main.py b/open_terminal/main.py
-index 7daa2dc..c993ccc 100644
+index 7daa2dc..9863ae9 100644
 --- a/open_terminal/main.py
 +++ b/open_terminal/main.py
-@@ -59,6 +59,23 @@ except ImportError:
+@@ -1,4 +1,5 @@
+ import asyncio
++import errno
+ import hmac
+ from importlib.metadata import version as _pkg_version
+ import fnmatch
+@@ -19,16 +20,19 @@ import sys
+ import time
+ import uuid
+ from dataclasses import dataclass, field
+-from typing import Optional
++from typing import BinaryIO, Optional
+ 
+ from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
+ from fastapi.middleware.cors import CORSMiddleware
+-from fastapi.responses import JSONResponse, Response
++from fastapi.responses import JSONResponse, Response, StreamingResponse
+ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+ from pydantic import BaseModel, Field
++from starlette.concurrency import run_in_threadpool
+ 
+ from open_terminal.env import API_KEY, BINARY_FILE_MIME_PREFIXES, CORS_ALLOWED_ORIGINS, ENABLE_NOTEBOOKS, ENABLE_SYSTEM_PROMPT, ENABLE_TERMINAL, EXECUTE_DESCRIPTION, EXECUTE_TIMEOUT, FILE_BROWSER_ROOT, LOG_DIR, MAX_TERMINAL_SESSIONS, MULTI_USER, OPEN_TERMINAL_INFO, PROCESS_LOG_RETENTION, SESSION_CWD_TTL, SYSTEM_PROMPT, TERMINAL_TERM
+ from open_terminal.utils.runner import PipeRunner, ProcessRunner, create_runner
++from open_terminal.utils.runner import subprocess_environment, workspace_terminal_command
++from open_terminal.env import WORKSPACE_TERMINAL
+ from open_terminal.utils.fs import UserFS
+ 
+ MATCH_PAGE_SIZE = 100
+@@ -59,6 +63,23 @@ except ImportError:
      _PTY_AVAILABLE = False  # Windows
  
  
@@ -527,7 +570,95 @@ index 7daa2dc..c993ccc 100644
  def get_system_info() -> str:
      """Gather runtime system metadata for the OpenAPI description."""
      shell = os.environ.get("SHELL", "/bin/sh")
-@@ -1896,8 +1913,9 @@ if ENABLE_TERMINAL:
+@@ -654,6 +675,61 @@ async def display_file(
+     return {"path": target, "exists": exists}
+ 
+ 
++class _WorkspaceDownloadResponse(StreamingResponse):
++    def __init__(self, stream: BinaryIO):
++        self.stream = stream
++
++        async def chunks():
++            while chunk := await run_in_threadpool(stream.read, 64 * 1024):
++                yield chunk
++
++        super().__init__(
++            chunks(),
++            media_type="application/octet-stream",
++            headers={
++                "Cache-Control": "private, no-store",
++                "X-Content-Type-Options": "nosniff",
++            },
++        )
++
++    async def __call__(self, scope, receive, send):
++        try:
++            await super().__call__(scope, receive, send)
++        finally:
++            # Background tasks alone do not run after ASGI send/read failures.
++            self.stream.close()
++
++
++@app.get(
++    "/files/download",
++    include_in_schema=False,
++    dependencies=[Depends(verify_api_key)],
++)
++async def download_file(
++    path: str = Query(..., description="Path to the file to download."),
++    root: str = Query(
++        ..., description="Executor-resolved workspace root supplied by the host."
++    ),
++    fs: UserFS = Depends(get_filesystem),
++):
++    """Stream original bytes, confined to the host's bound workspace."""
++    try:
++        stream = await run_in_threadpool(fs.open_workspace_download, path, root)
++    except (FileNotFoundError, NotADirectoryError):
++        raise HTTPException(status_code=404, detail="File not found")
++    except ValueError:
++        raise HTTPException(status_code=400, detail="Invalid workspace file path")
++    except NotImplementedError as error:
++        raise HTTPException(status_code=501, detail=str(error))
++    except OSError as error:
++        if error.errno == errno.ELOOP:
++            raise HTTPException(
++                status_code=403, detail="File path contains a symbolic link"
++            )
++        raise
++    return _WorkspaceDownloadResponse(stream)
++
++
+ @app.get(
+     "/files/view",
+     include_in_schema=False,
+@@ -1586,7 +1662,7 @@ async def execute(
+     session_cwd = _get_session_cwd(session_id, fs) if session_id else None
+     cwd = fs.resolve_path(request.cwd, cwd=session_cwd) if request.cwd else (session_cwd or fs.home)
+ 
+-    subprocess_env = {**os.environ, **request.env} if request.env else None
++    subprocess_env = {**subprocess_environment(), **(request.env or {})}
+     runner = await create_runner(
+         request.command, cwd, subprocess_env, run_as_user=fs.username
+     )
+@@ -1730,13 +1806,10 @@ async def kill_process(
+     force: bool = Query(False, description="Send SIGKILL instead of SIGTERM."),
+ ):
+     background_process = _get_process(process_id)
+-    if background_process.status == "running":
+-        background_process.runner.kill(force=force)
+-        exit_code = await background_process.runner.wait()
+-        background_process.runner.close()
++    if not background_process.log_task.done():
+         background_process.status = "killed"
+-        background_process.exit_code = exit_code
+-    del _processes[process_id]
++        background_process.runner.kill(force=force)
++        await asyncio.shield(background_process.log_task)
+     return {"status": "killed"}
+ 
+ 
+@@ -1896,8 +1969,9 @@ if ENABLE_TERMINAL:
      def _cleanup_session(session_id: str):
          """Clean up a terminal session's resources.
  
@@ -539,7 +670,30 @@ index 7daa2dc..c993ccc 100644
          that background jobs started inside the terminal (e.g. ``sleep 999 &``)
          are also reaped, and always call ``process.wait()`` to avoid zombies.
          """
-@@ -1999,7 +2017,7 @@ if ENABLE_TERMINAL:
+@@ -1939,6 +2013,9 @@ if ENABLE_TERMINAL:
+     @app.post("/api/terminals", dependencies=[Depends(verify_api_key)], include_in_schema=False)
+     async def create_terminal(request: Request):
+         """Create a new terminal session and return its ID."""
++        sandbox_mode = request.headers.get("x-wangh-sandbox-mode", "workspace-write")
++        if sandbox_mode not in {"read-only", "workspace-write", "danger-full-access"}:
++            raise HTTPException(status_code=400, detail="Invalid terminal sandbox mode")
+         if _TERMINAL_BACKEND is None:
+             return JSONResponse(
+                 {"error": "PTY not available on this platform (install pywinpty on Windows)"},
+@@ -1990,7 +2067,11 @@ if ENABLE_TERMINAL:
+                     shell_cmd = [os.environ.get("SHELL", "/bin/sh")]
+                     cwd = session_cwd or os.getcwd()
+ 
+-                spawn_env = os.environ.copy()
++                if WORKSPACE_TERMINAL:
++                    shell_cmd = workspace_terminal_command(
++                        shell_cmd, cwd, FILE_BROWSER_ROOT, sandbox_mode
++                    )
++                spawn_env = subprocess_environment()
+                 spawn_env.setdefault("TERM", TERMINAL_TERM)
+                 process = subprocess.Popen(
+                     shell_cmd,
+@@ -1999,7 +2080,7 @@ if ENABLE_TERMINAL:
                      stderr=slave_fd,
                      cwd=cwd,
                      env=spawn_env,
@@ -548,11 +702,397 @@ index 7daa2dc..c993ccc 100644
                  )
              except Exception:
                  os.close(slave_fd)
+@@ -2021,7 +2102,7 @@ if ENABLE_TERMINAL:
+ 
+         else:  # winpty
+             shell = os.environ.get("COMSPEC", "cmd.exe")
+-            spawn_env = os.environ.copy()
++            spawn_env = subprocess_environment()
+             spawn_env.setdefault("TERM", TERMINAL_TERM)
+             pty_proc = _WinPtyProcess.spawn(
+                 [shell],
+@@ -2037,10 +2118,16 @@ if ENABLE_TERMINAL:
+             }
+ 
+         session = _terminal_sessions[session_id]
++        session.update(
++            sandbox_mode=sandbox_mode,
++            connected=False,
++            input_lock=asyncio.Lock(),
++        )
+         return {
+             "id": session_id,
+             "created_at": session["created_at"],
+             "pid": session["pid"],
++            "sandbox_mode": sandbox_mode,
+         }
+ 
+ 
+@@ -2052,6 +2139,22 @@ if ENABLE_TERMINAL:
+             return session["pty_process"].isalive()
+ 
+ 
++    async def _write_terminal(session: dict, data: bytes):
++        async with session["input_lock"]:
++            if session["backend"] == "pty":
++                remaining = memoryview(data)
++                while remaining:
++                    try:
++                        written = os.write(session["master_fd"], remaining)
++                        remaining = remaining[written:]
++                    except BlockingIOError:
++                        await asyncio.sleep(0.01)
++            else:
++                await asyncio.to_thread(
++                    session["pty_process"].write, data.decode(errors="replace")
++                )
++
++
+     @app.get("/api/terminals", dependencies=[Depends(verify_api_key)], include_in_schema=False)
+     async def list_terminals(request: Request):
+         """List active terminal sessions."""
+@@ -2084,6 +2187,7 @@ if ENABLE_TERMINAL:
+             "id": session_id,
+             "created_at": session["created_at"],
+             "pid": session["pid"],
++            "sandbox_mode": session.get("sandbox_mode", "workspace-write"),
+         }
+ 
+ 
+@@ -2138,6 +2242,10 @@ if ENABLE_TERMINAL:
+                 return
+ 
+         backend = session["backend"]
++        if session["connected"]:
++            await ws.close(code=4009, reason="Session already connected")
++            return
++        session["connected"] = True
+         loop = asyncio.get_event_loop()
+         stop_event = asyncio.Event()
+ 
+@@ -2161,9 +2269,6 @@ if ENABLE_TERMINAL:
+             def _check_alive():
+                 return process.poll() is None
+ 
+-            def _write_data(data: bytes):
+-                os.write(master_fd, data)
+-
+             def _do_resize(rows: int, cols: int):
+                 fcntl.ioctl(
+                     master_fd,
+@@ -2187,9 +2292,6 @@ if ENABLE_TERMINAL:
+             def _check_alive():
+                 return pty_proc.isalive()
+ 
+-            def _write_data(data: bytes):
+-                pty_proc.write(data.decode(errors="replace"))
+-
+             def _do_resize(rows: int, cols: int):
+                 pty_proc.setwinsize(rows, cols)
+ 
+@@ -2221,7 +2323,7 @@ if ENABLE_TERMINAL:
+                 if msg["type"] == "websocket.disconnect":
+                     break
+                 elif "bytes" in msg and msg["bytes"]:
+-                    await loop.run_in_executor(None, _write_data, msg["bytes"])
++                    await _write_terminal(session, msg["bytes"])
+                 elif "text" in msg and msg["text"]:
+                     try:
+                         payload = json.loads(msg["text"])
+diff --git a/open_terminal/utils/documents.py b/open_terminal/utils/documents.py
+index 6629bc1..06a4b4b 100644
+--- a/open_terminal/utils/documents.py
++++ b/open_terminal/utils/documents.py
+@@ -19,16 +19,39 @@ def extract_pdf(file_path: str) -> str:
+ 
+ 
+ def extract_docx(file_path: str) -> str:
+-    """Extract text from a Word (.docx) file."""
++    """Extract current paragraph/table text, including tracked insertions, without saving."""
+     from docx import Document as DocxDocument
++    from docx.oxml.ns import qn
++    from docx.table import Table
++    from docx.text.paragraph import Paragraph
++    from lxml import etree
+ 
+     doc = DocxDocument(file_path)
++    body = doc.element.body
++    # Ignore historical properties before finding revisions in the current text.
++    for node in list(body.iter()):
++        if isinstance(node.tag, str) and node.tag.startswith(qn("w:")) and node.tag.endswith("Change"):
++            node.getparent().remove(node)
++    for node in body.xpath(".//w:tr[w:trPr/w:del] | .//w:tc[w:tcPr/w:cellDel]"):
++        node.getparent().remove(node)
++    joined_paragraphs = body.xpath(".//w:p[w:pPr/w:rPr/w:del]")
++    etree.strip_elements(body, qn("w:del"), qn("w:moveFrom"), with_tail=False)
++    etree.strip_tags(body, qn("w:ins"), qn("w:moveTo"))
++    # A deleted paragraph mark joins its text to the following paragraph.
++    for paragraph in reversed(joined_paragraphs):
++        following = paragraph.getnext()
++        if following is not None and following.tag == qn("w:p"):
++            for child in list(following):
++                if child.tag != qn("w:pPr"):
++                    paragraph.append(child)
++            following.getparent().remove(following)
+     parts = []
+-    for para in doc.paragraphs:
+-        parts.append(para.text)
+-    for table in doc.tables:
+-        for row in table.rows:
+-            parts.append("\t".join(cell.text for cell in row.cells))
++    for child in doc.element.body:
++        if child.tag.endswith("}p"):
++            parts.append(Paragraph(child, doc).text)
++        elif child.tag.endswith("}tbl"):
++            for row in Table(child, doc).rows:
++                parts.append("\t".join(cell.text for cell in row.cells))
+     return "\n".join(parts)
+ 
+ 
+diff --git a/open_terminal/utils/fs.py b/open_terminal/utils/fs.py
+index acb79da..62a17fd 100644
+--- a/open_terminal/utils/fs.py
++++ b/open_terminal/utils/fs.py
+@@ -14,7 +14,9 @@ so that files belong to the provisioned user, not the server process.
+ import asyncio
+ import os
+ import shutil
++import stat
+ import subprocess
++from typing import BinaryIO
+ 
+ import aiofiles
+ import aiofiles.os
+@@ -144,6 +146,58 @@ class UserFS:
+     # Read operations
+     # ------------------------------------------------------------------
+ 
++    def open_workspace_download(self, path: str, root: str) -> BinaryIO:
++        """Open a regular file inside an executor-resolved workspace root."""
++        if not path or not os.path.isabs(root) or "\x00" in path or "\x00" in root:
++            raise ValueError("Invalid workspace file path")
++        if os.open not in os.supports_dir_fd or not hasattr(os, "O_NOFOLLOW"):
++            raise NotImplementedError(
++                "Workspace downloads require directory descriptors"
++            )
++
++        root = self.resolve_path(root)
++        target = self.resolve_path(path, cwd=root)
++        self._check_path(root)
++        self._check_path(target)
++        if os.path.commonpath((root, target)) != root:
++            raise PermissionError("File is outside the selected workspace")
++
++        # The bound root is already resolved by the executor. A replacement
++        # symlink must not redirect the whole workspace after it was selected.
++        if os.path.realpath(root, strict=True) != root:
++            raise PermissionError("Workspace directory contains a symbolic link")
++        target = os.path.realpath(target, strict=True)
++        self._check_path(target)
++        if os.path.commonpath((root, target)) != root:
++            raise PermissionError("File is outside the selected workspace")
++        if target == root:
++            raise FileNotFoundError("Path is not a regular file")
++
++        # Walk the resolved path using directory descriptors so a symlink
++        # swapped in after realpath cannot redirect a subsequent open.
++        directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
++        directory_fd = os.open(os.path.sep, directory_flags)
++        try:
++            parts = target.lstrip(os.path.sep).split(os.path.sep)
++            for part in parts[:-1]:
++                child_fd = os.open(part, directory_flags, dir_fd=directory_fd)
++                os.close(directory_fd)
++                directory_fd = child_fd
++            file_fd = os.open(
++                parts[-1],
++                os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC,
++                dir_fd=directory_fd,
++            )
++            try:
++                if not stat.S_ISREG(os.fstat(file_fd).st_mode):
++                    raise FileNotFoundError("Path is not a regular file")
++                return os.fdopen(file_fd, "rb")
++            except BaseException:
++                os.close(file_fd)
++                raise
++        finally:
++            os.close(directory_fd)
++
+     async def read(self, path: str) -> bytes:
+         """Read raw bytes from *path*."""
+         self._check_path(path)
+diff --git a/open_terminal/utils/log.py b/open_terminal/utils/log.py
+index c7e02aa..166cee5 100644
+--- a/open_terminal/utils/log.py
++++ b/open_terminal/utils/log.py
+@@ -4,6 +4,7 @@ Handles writing, reading, and capping JSONL log files for background
+ processes.  Extracted from ``main.py`` to keep the route module focused.
+ """
+ 
++import asyncio
+ import json
+ import os
+ import time
+@@ -34,6 +35,7 @@ class BoundedLogWriter:
+     __slots__ = (
+         "_file", "_log_path", "_bytes_written", "rotated",
+         "_flush_interval", "_flush_buffer", "_unflushed", "_last_flush",
++        "_lock",
+     )
+ 
+     def __init__(self, file, log_path: str, *, flush_interval: float = 0, flush_buffer: int = 0):
+@@ -45,29 +47,30 @@ class BoundedLogWriter:
+         self._flush_buffer = flush_buffer
+         self._unflushed = 0
+         self._last_flush = time.monotonic()
++        self._lock = asyncio.Lock()
+ 
+     async def write(self, data: str) -> None:
+-        encoded_len = len(data.encode("utf-8", errors="replace"))
+-        if self._bytes_written + encoded_len > MAX_PROCESS_LOG_SIZE:
+-            await self._rotate()
+-        await self._file.write(data)
+-        self._bytes_written += encoded_len
+-        self._unflushed += encoded_len
+-
+-        if self._flush_interval <= 0:
+-            # Legacy behaviour: flush on every write.
+-            await self._file.flush()
+-            self._unflushed = 0
+-            return
+-
+-        now = time.monotonic()
+-        should_flush = (now - self._last_flush) >= self._flush_interval
+-        if not should_flush and self._flush_buffer > 0:
+-            should_flush = self._unflushed >= self._flush_buffer
+-        if should_flush:
+-            await self._file.flush()
+-            self._unflushed = 0
+-            self._last_flush = now
++        async with self._lock:
++            encoded_len = len(data.encode("utf-8", errors="replace"))
++            if self._bytes_written + encoded_len > MAX_PROCESS_LOG_SIZE:
++                await self._rotate()
++            await self._file.write(data)
++            self._bytes_written += encoded_len
++            self._unflushed += encoded_len
++
++            if self._flush_interval <= 0:
++                await self._file.flush()
++                self._unflushed = 0
++                return
++
++            now = time.monotonic()
++            should_flush = (now - self._last_flush) >= self._flush_interval
++            if not should_flush and self._flush_buffer > 0:
++                should_flush = self._unflushed >= self._flush_buffer
++            if should_flush:
++                await self._file.flush()
++                self._unflushed = 0
++                self._last_flush = now
+ 
+     async def flush(self) -> None:
+         await self._file.flush()
+@@ -87,12 +90,15 @@ class BoundedLogWriter:
+         # Keep the newest half of output lines.
+         keep = lines[len(lines) // 2 :]
+ 
+-        async with aiofiles.open(self._log_path, "w", encoding="utf-8") as f:
++        # Replace atomically so readers never observe a partially rewritten log.
++        temporary_path = self._log_path + ".rotating"
++        async with aiofiles.open(temporary_path, "w", encoding="utf-8") as f:
+             await f.write(
+                 json.dumps({"type": "log_rotated", "ts": time.time()}) + "\n"
+             )
+             for line in keep:
+                 await f.write(line)
++        await aiofiles.os.replace(temporary_path, self._log_path)
+ 
+         # Reopen in append mode and reset byte counter.
+         self._file = await aiofiles.open(self._log_path, "a", encoding="utf-8")
+@@ -195,14 +201,9 @@ async def log_process(background_process) -> None:
+         log_rotated = writer.rotated if writer else False
+         exit_code = await background_process.runner.wait()
+         background_process.exit_code = exit_code
+-        background_process.status = "done"
+-        background_process.finished_at = time.time()
+         background_process.runner.close()
+         if writer:
+-            # Flush any buffered output before writing the end marker.
+-            await writer.flush()
+-        if log_file:
+-            await log_file.write(
++            await writer.write(
+                 json.dumps(
+                     {
+                         "type": "end",
+@@ -213,7 +214,11 @@ async def log_process(background_process) -> None:
+                 )
+                 + "\n"
+             )
+-            await log_file.close()
++            await writer.flush()
++            await writer._file.close()
++        if background_process.status != "killed":
++            background_process.status = "done"
++        background_process.finished_at = time.time()
+ 
+ 
+ async def read_log(
 diff --git a/open_terminal/utils/runner.py b/open_terminal/utils/runner.py
-index 2e63868..a4a4510 100644
+index 2e63868..1a6c252 100644
 --- a/open_terminal/utils/runner.py
 +++ b/open_terminal/utils/runner.py
-@@ -25,6 +25,16 @@ except ImportError:
+@@ -1,12 +1,47 @@
+ import asyncio
+ import json
+ import os
++import re
+ import shlex
+ import signal
+ import subprocess
+ import time
+ from abc import ABC, abstractmethod
+ 
++
++def subprocess_environment() -> dict[str, str]:
++    """Exclude ambient service credentials from commands and interactive shells."""
++    return {
++        key: value
++        for key, value in os.environ.items()
++        if not re.search(r"KEY|PASSWORD|SECRET|TOKEN", key, re.IGNORECASE)
++    }
++
++
++def workspace_terminal_command(
++    argv: list[str], cwd: str, root: str, mode: str = "workspace-write"
++) -> list[str]:
++    """Apply the session's DSH file permission to the user's interactive shell."""
++    workspace = os.path.realpath(root)
++    directory = os.path.realpath(cwd)
++    if directory == workspace or os.path.commonpath([workspace, directory]) != workspace:
++        raise PermissionError("Terminal must start inside its selected workspace")
++    if mode == "danger-full-access":
++        return argv
++    if mode not in {"read-only", "workspace-write"}:
++        raise ValueError("Invalid terminal sandbox mode")
++    command = [
++        "/usr/bin/bwrap",
++        "--ro-bind", "/", "/",
++        "--dev", "/dev",
++        "--proc", "/proc",
++        "--die-with-parent",
++    ]
++    if mode == "workspace-write":
++        command.extend(["--bind", "/tmp", "/tmp", "--bind", directory, directory])
++    return [*command, "--", *argv]
++
++
+ try:
+     import fcntl
+     import pty
+@@ -25,6 +60,16 @@ except ImportError:
      _WINPTY_AVAILABLE = False
  
  
@@ -569,7 +1109,7 @@ index 2e63868..a4a4510 100644
  class ProcessRunner(ABC):
      """Unified interface for running a subprocess via PTY or pipes."""
  
-@@ -75,7 +85,7 @@ class PtyRunner(ProcessRunner):
+@@ -75,7 +120,7 @@ class PtyRunner(ProcessRunner):
                  stderr=slave_fd,
                  cwd=cwd,
                  env=env,
@@ -578,3 +1118,529 @@ index 2e63868..a4a4510 100644
              )
          except Exception:
              os.close(slave_fd)
+diff --git a/tests/test_document_revisions.py b/tests/test_document_revisions.py
+new file mode 100644
+index 0000000..f4c0d18
+--- /dev/null
++++ b/tests/test_document_revisions.py
+@@ -0,0 +1,75 @@
++from pathlib import Path
++
++from docx import Document
++from docx.oxml import parse_xml
++from docx.oxml.ns import nsdecls
++import pytest
++
++
++@pytest.fixture
++def extract_docx(monkeypatch):
++    monkeypatch.syspath_prepend(str(Path(__file__).parents[1]))
++    from open_terminal.utils.documents import extract_docx
++
++    return extract_docx
++
++
++def test_word_paragraphs_and_tables_keep_document_order(extract_docx, tmp_path):
++    document = Document()
++    document.add_paragraph("Before table")
++    table = document.add_table(rows=1, cols=2)
++    table.cell(0, 0).text = "Item"
++    table.cell(0, 1).text = "Value"
++    document.add_paragraph("After table")
++    path = tmp_path / "ordered.docx"
++    document.save(path)
++    original = path.read_bytes()
++
++    assert extract_docx(str(path)) == "Before table\nItem\tValue\nAfter table"
++    assert path.read_bytes() == original
++
++
++def test_word_reads_current_revisions_without_changing_file(extract_docx, tmp_path):
++    document = Document()
++    body = document.element.body
++    body.insert(0, parse_xml(f"""
++        <w:p {nsdecls('w')}>
++            <w:pPr><w:pPrChange><w:pPr><w:rPr><w:del/></w:rPr></w:pPr></w:pPrChange></w:pPr>
++            <w:r><w:t>Current:</w:t></w:r>
++            <w:del><w:r><w:delText>old</w:delText></w:r></w:del>
++            <w:ins><w:r><w:t>new</w:t></w:r></w:ins>
++            <w:moveFrom><w:r><w:t>previous-location</w:t></w:r></w:moveFrom>
++            <w:moveTo><w:r><w:t>-moved</w:t></w:r></w:moveTo>
++        </w:p>
++    """))
++    body.insert(1, parse_xml(f"""
++        <w:p {nsdecls('w')}>
++            <w:pPr><w:rPr><w:del/></w:rPr></w:pPr>
++            <w:r><w:t>Joined</w:t></w:r>
++        </w:p>
++    """))
++    document.add_paragraph("-paragraph")
++    path = tmp_path / "revisions.docx"
++    document.save(path)
++    original = path.read_bytes()
++
++    assert extract_docx(str(path)) == "Current:new-moved\nJoined-paragraph"
++    assert path.read_bytes() == original
++
++
++def test_word_excludes_deleted_rows_and_cells(extract_docx, tmp_path):
++    document = Document()
++    table = document.add_table(rows=3, cols=1)
++    table.cell(0, 0).text = "Current row"
++    table.cell(1, 0).text = "Deleted row"
++    table.cell(2, 0).text = "Deleted cell"
++    table.rows[1]._tr.get_or_add_trPr().append(
++        parse_xml(f'<w:del {nsdecls("w")}/>')
++    )
++    table.cell(2, 0)._tc.get_or_add_tcPr().append(
++        parse_xml(f'<w:cellDel {nsdecls("w")}/>')
++    )
++    path = tmp_path / "table-revisions.docx"
++    document.save(path)
++
++    assert extract_docx(str(path)).strip() == "Current row"
+diff --git a/tests/test_terminal_lifecycle.py b/tests/test_terminal_lifecycle.py
+new file mode 100644
+index 0000000..688812e
+--- /dev/null
++++ b/tests/test_terminal_lifecycle.py
+@@ -0,0 +1,191 @@
++import asyncio
++import importlib
++import importlib.metadata
++import json
++from pathlib import Path
++from types import SimpleNamespace
++from unittest.mock import AsyncMock, Mock
++
++import pytest
++
++
++@pytest.fixture
++def terminal(monkeypatch, tmp_path):
++    monkeypatch.syspath_prepend(str(Path(__file__).parents[1]))
++    monkeypatch.delenv("OPEN_TERMINAL_API_KEY_FILE", raising=False)
++    monkeypatch.setenv("OPEN_TERMINAL_API_KEY", "terminal-test-key")
++    monkeypatch.setenv("OPEN_TERMINAL_MULTI_USER", "false")
++    monkeypatch.setenv("OPEN_TERMINAL_ENABLE_NOTEBOOKS", "false")
++    monkeypatch.setenv("OPEN_TERMINAL_LOG_DIR", str(tmp_path / "logs"))
++    version = importlib.metadata.version
++    monkeypatch.setattr(
++        importlib.metadata,
++        "version",
++        lambda name: "0.12.3" if name == "open-terminal" else version(name),
++    )
++    module = importlib.import_module("open_terminal.main")
++    monkeypatch.setattr(module, "API_KEY", "terminal-test-key")
++    monkeypatch.setattr(module, "_processes", {})
++    monkeypatch.setattr(module, "_terminal_sessions", {})
++    return module
++
++
++@pytest.mark.asyncio
++async def test_terminal_writes_all_bytes_in_request_order(terminal, monkeypatch):
++    accepted = bytearray()
++    calls = 0
++
++    def write(descriptor, data):
++        nonlocal calls
++        assert descriptor == 123
++        calls += 1
++        if calls == 2:
++            raise BlockingIOError()
++        chunk = data[:4096]
++        accepted.extend(chunk)
++        return len(chunk)
++
++    monkeypatch.setattr(terminal, "os", SimpleNamespace(write=write))
++    session = {
++        "backend": "pty",
++        "master_fd": 123,
++        "input_lock": asyncio.Lock(),
++    }
++    first = b"first request\n" * 10000
++    second = b"second request\n" * 1000
++    await asyncio.gather(
++        terminal._write_terminal(session, first),
++        terminal._write_terminal(session, second),
++    )
++
++    assert accepted == first + second
++
++
++@pytest.mark.asyncio
++async def test_second_terminal_connection_keeps_first_shell(terminal, monkeypatch):
++    session = {
++        "backend": "pty",
++        "process": SimpleNamespace(poll=lambda: None),
++        "connected": True,
++    }
++    terminal._terminal_sessions["fixed-terminal-id"] = session
++    cleanup = Mock()
++    monkeypatch.setattr(terminal, "_cleanup_session", cleanup)
++    websocket = SimpleNamespace(
++        accept=AsyncMock(),
++        receive_text=AsyncMock(return_value=json.dumps({
++            "type": "auth", "token": "terminal-test-key",
++        })),
++        close=AsyncMock(),
++    )
++
++    await terminal.ws_terminal(websocket, "fixed-terminal-id")
++
++    websocket.close.assert_awaited_once_with(
++        code=4009, reason="Session already connected"
++    )
++    cleanup.assert_not_called()
++    assert terminal._terminal_sessions["fixed-terminal-id"] is session
++
++
++@pytest.mark.asyncio
++async def test_rotated_final_output_is_saved_before_done(terminal, monkeypatch, tmp_path):
++    from open_terminal.utils import log
++
++    monkeypatch.setattr(log, "MAX_PROCESS_LOG_SIZE", 512)
++    monkeypatch.setattr(log, "LOG_FLUSH_INTERVAL", 60)
++    monkeypatch.setattr(log, "LOG_FLUSH_BUFFER", 0)
++    path = tmp_path / "process.jsonl"
++
++    class Writer(log.BoundedLogWriter):
++        async def write(self, data):
++            if json.loads(data)["type"] == "end":
++                assert process.status == "running"
++                assert process.finished_at is None
++            await super().write(data)
++
++    monkeypatch.setattr(log, "BoundedLogWriter", Writer)
++
++    async def read_output(writer):
++        for index in range(8):
++            await writer.write(json.dumps({
++                "type": "output", "data": f"chunk-{index}:" + "x" * 100,
++            }) + "\n")
++
++    runner = SimpleNamespace(
++        pid=321,
++        read_output=read_output,
++        wait=AsyncMock(return_value=0),
++        close=Mock(),
++    )
++    process = terminal.BackgroundProcess(
++        id="rotated-process", command="test", runner=runner, log_path=str(path)
++    )
++
++    await log.log_process(process)
++
++    records = [json.loads(line) for line in path.read_text().splitlines()]
++    assert records[0]["type"] == "log_rotated"
++    assert records[-1]["type"] == "end"
++    assert records[-1]["exit_code"] == 0
++    assert records[-1]["log_rotated"] is True
++    assert any(record.get("data", "").startswith("chunk-7:") for record in records)
++    assert process.status == "done"
++    assert process.finished_at is not None
++    runner.close.assert_called_once()
++
++
++@pytest.mark.asyncio
++async def test_killed_process_retains_its_final_output(terminal, tmp_path):
++    from open_terminal.utils import log
++
++    started = asyncio.Event()
++    stop_requested = asyncio.Event()
++    killed = asyncio.Event()
++    path = tmp_path / "killed.jsonl"
++
++    async def read_output(writer):
++        started.set()
++        await killed.wait()
++        await asyncio.sleep(0)
++        runner.close.assert_not_called()
++        await writer.write(json.dumps({
++            "type": "output", "data": "last output before exit\n",
++        }) + "\n")
++
++    def kill(*, force):
++        stop_requested.set()
++        if force:
++            killed.set()
++
++    runner = SimpleNamespace(
++        pid=321,
++        read_output=read_output,
++        kill=Mock(side_effect=kill),
++        wait=AsyncMock(return_value=-15),
++        close=Mock(),
++    )
++    process = terminal.BackgroundProcess(
++        id="killed-process", command="test", runner=runner, log_path=str(path)
++    )
++    terminal._processes[process.id] = process
++    process.log_task = asyncio.create_task(log.log_process(process))
++    await started.wait()
++
++    stopping = asyncio.create_task(terminal.kill_process(process.id, force=False))
++    try:
++        await stop_requested.wait()
++        assert await terminal.kill_process(process.id, force=True) == {"status": "killed"}
++        assert await asyncio.wait_for(stopping, 1) == {"status": "killed"}
++    finally:
++        killed.set()
++        await process.log_task
++
++    assert process.log_task.done()
++    assert terminal._get_process(process.id) is process
++    assert process.status == "killed"
++    assert process.exit_code == -15
++    assert process.finished_at is not None
++    output, _, _ = await log.read_log(str(path))
++    assert output == [{"type": "output", "data": "last output before exit\n"}]
++    runner.close.assert_called_once()
+diff --git a/tests/test_workspace_download.py b/tests/test_workspace_download.py
+new file mode 100644
+index 0000000..954d0ff
+--- /dev/null
++++ b/tests/test_workspace_download.py
+@@ -0,0 +1,242 @@
++import asyncio
++import importlib
++import importlib.metadata
++import os
++from pathlib import Path
++from unittest.mock import MagicMock
++
++import httpx
++import pytest
++from starlette.requests import ClientDisconnect
++
++
++@pytest.fixture
++def filesystem(monkeypatch, tmp_path):
++    monkeypatch.syspath_prepend(str(Path(__file__).parents[1]))
++    from open_terminal.utils.fs import UserFS
++
++    return UserFS(home=str(tmp_path))
++
++
++@pytest.fixture
++def workspace(tmp_path):
++    root = tmp_path / "app" / "src"
++    root.mkdir(parents=True)
++    (root / "nested").mkdir()
++    (root / "nested" / "report.bin").write_bytes(b"original\x00\xff\xfe")
++    (root.parent / "private.bin").write_bytes(b"outside-private-content")
++    return root
++
++
++@pytest.fixture
++def terminal(filesystem, monkeypatch, tmp_path):
++    monkeypatch.delenv("OPEN_TERMINAL_API_KEY_FILE", raising=False)
++    monkeypatch.setenv("OPEN_TERMINAL_API_KEY", "download-test-key")
++    monkeypatch.setenv("OPEN_TERMINAL_MULTI_USER", "false")
++    monkeypatch.setenv("OPEN_TERMINAL_ENABLE_NOTEBOOKS", "false")
++    monkeypatch.setenv("OPEN_TERMINAL_LOG_DIR", str(tmp_path / "logs"))
++    version = importlib.metadata.version
++    monkeypatch.setattr(
++        importlib.metadata,
++        "version",
++        lambda name: "0.12.3" if name == "open-terminal" else version(name),
++    )
++    module = importlib.import_module("open_terminal.main")
++    monkeypatch.setattr(module, "API_KEY", "download-test-key")
++    return module
++
++
++@pytest.mark.parametrize("alias_kind", ["file", "directory"])
++def test_download_allows_links_that_resolve_inside_selected_directory(
++    filesystem, workspace, alias_kind
++):
++    if alias_kind == "file":
++        alias = workspace / "alias.bin"
++        alias.symlink_to("nested/report.bin")
++    else:
++        (workspace / "alias").symlink_to("nested", target_is_directory=True)
++        alias = workspace / "alias" / "report.bin"
++    with filesystem.open_workspace_download(str(alias), str(workspace)) as stream:
++        assert stream.read() == b"original\x00\xff\xfe"
++        descriptor = stream.fileno()
++    with pytest.raises(OSError):
++        os.fstat(descriptor)
++
++
++@pytest.mark.parametrize(
++    "path_kind", ["relative", "absolute", "file_link", "directory_link"]
++)
++def test_download_rejects_escape_from_selected_subdirectory(
++    filesystem, workspace, path_kind
++):
++    outside = workspace.parent / "private.bin"
++    if path_kind == "relative":
++        path = "../private.bin"
++    elif path_kind == "absolute":
++        path = str(outside)
++    elif path_kind == "file_link":
++        (workspace / "link.bin").symlink_to(outside)
++        path = "link.bin"
++    else:
++        (workspace / "link").symlink_to(workspace.parent, target_is_directory=True)
++        path = "link/private.bin"
++    with pytest.raises(PermissionError, match="outside the selected workspace"):
++        filesystem.open_workspace_download(path, str(workspace))
++
++
++def test_download_rejects_workspace_root_replaced_with_a_link(filesystem, workspace):
++    workspace.rename(workspace.parent / "original-src")
++    workspace.symlink_to(workspace.parent, target_is_directory=True)
++    with pytest.raises(PermissionError, match="Workspace directory"):
++        filesystem.open_workspace_download("private.bin", str(workspace))
++
++
++@pytest.mark.parametrize("swapped_part", ["file", "directory", "workspace", "ancestor"])
++def test_download_cannot_follow_a_link_swapped_in_after_validation(
++    filesystem, workspace, monkeypatch, swapped_part
++):
++    path = workspace / "nested" / "report.bin"
++    realpath = os.path.realpath
++    original_workspace = str(workspace)
++    target = str(path)
++
++    def resolve(value, *, strict=False):
++        result = realpath(value, strict=strict)
++        if value == target:
++            if swapped_part == "file":
++                path.rename(path.with_name("original.bin"))
++                path.symlink_to(workspace.parent / "private.bin")
++            else:
++                replaced = {
++                    "directory": workspace / "nested",
++                    "workspace": workspace,
++                    "ancestor": workspace.parent,
++                }[swapped_part]
++                original = replaced.with_name(replaced.name + "-original")
++                replaced.rename(original)
++                replaced.symlink_to(original, target_is_directory=True)
++        return result
++
++    descriptors_before = len(os.listdir("/proc/self/fd"))
++    monkeypatch.setattr(os.path, "realpath", resolve)
++    with pytest.raises(OSError):
++        filesystem.open_workspace_download(target, original_workspace)
++    assert len(os.listdir("/proc/self/fd")) == descriptors_before
++
++
++@pytest.mark.parametrize("path_kind", ["missing", "directory", "fifo"])
++def test_download_rejects_missing_and_nonregular_files_without_leaking_descriptors(
++    filesystem, workspace, path_kind
++):
++    path = workspace / path_kind
++    if path_kind == "directory":
++        path.mkdir()
++    elif path_kind == "fifo":
++        os.mkfifo(path)
++    descriptors_before = len(os.listdir("/proc/self/fd"))
++    with pytest.raises(FileNotFoundError):
++        filesystem.open_workspace_download(str(path), str(workspace))
++    assert len(os.listdir("/proc/self/fd")) == descriptors_before
++
++
++@pytest.mark.asyncio
++async def test_download_route_requires_credentials_and_an_explicit_root(
++    terminal, workspace
++):
++    async with httpx.AsyncClient(
++        transport=httpx.ASGITransport(app=terminal.app), base_url="http://executor.test"
++    ) as client:
++        query = {
++            "path": str(workspace / "nested" / "report.bin"),
++            "root": str(workspace),
++        }
++        assert (await client.get("/files/download", params=query)).status_code == 401
++        headers = {"Authorization": "Bearer download-test-key"}
++        assert (
++            await client.get(
++                "/files/download", params={"path": query["path"]}, headers=headers
++            )
++        ).status_code == 422
++        response = await client.get("/files/download", params=query, headers=headers)
++        assert response.status_code == 200
++        assert response.content == b"original\x00\xff\xfe"
++        assert response.headers["content-type"] == "application/octet-stream"
++        (workspace / "link.bin").symlink_to(workspace.parent / "private.bin")
++        response = await client.get(
++            "/files/download",
++            params={"path": str(workspace / "link.bin"), "root": str(workspace)},
++            headers=headers,
++        )
++        assert response.status_code == 403
++        assert b"outside-private-content" not in response.content
++
++
++async def _receive():
++    await asyncio.Event().wait()
++
++
++@pytest.mark.asyncio
++async def test_download_streams_bounded_original_bytes_from_the_opened_file(
++    terminal, filesystem, workspace
++):
++    original = b"\x00\xff" * (100 * 1024)
++    path = workspace / "\u53d1\u7968.pdf"
++    path.write_bytes(original)
++    response = await terminal.download_file(
++        path=str(path), root=str(workspace), fs=filesystem
++    )
++    path.rename(path.with_name("previous.pdf"))
++    path.write_bytes(b"replacement")
++    chunks = []
++
++    async def send(message):
++        if message["type"] == "http.response.body":
++            chunks.append(message["body"])
++
++    await response({"type": "http", "asgi": {"spec_version": "2.4"}}, _receive, send)
++    assert b"".join(chunks) == original
++    assert all(len(chunk) <= 64 * 1024 for chunk in chunks)
++    assert response.stream.closed
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize("failure", ["start", "send", "read", "cancel"])
++async def test_download_closes_file_when_streaming_is_interrupted(
++    terminal, filesystem, workspace, failure
++):
++    stream = filesystem.open_workspace_download("nested/report.bin", str(workspace))
++    if failure == "read":
++        source = MagicMock(wraps=stream)
++        source.read.side_effect = OSError("read failed")
++    else:
++        source = stream
++    response = terminal._WorkspaceDownloadResponse(source)
++
++    async def send(message):
++        if failure == "start" or message["type"] == "http.response.body":
++            if failure == "cancel":
++                raise asyncio.CancelledError()
++            raise BrokenPipeError("client disconnected")
++
++    expected = asyncio.CancelledError if failure == "cancel" else ClientDisconnect
++    with pytest.raises(expected):
++        await response(
++            {"type": "http", "asgi": {"spec_version": "2.4"}}, _receive, send
++        )
++    assert stream.closed
++
++
++@pytest.mark.asyncio
++async def test_download_closes_file_on_asgi_disconnect(terminal, filesystem, workspace):
++    response = await terminal.download_file(
++        path="nested/report.bin", root=str(workspace), fs=filesystem
++    )
++
++    async def disconnect():
++        return {"type": "http.disconnect"}
++
++    async def send(_message):
++        await asyncio.Event().wait()
++
++    await response({"type": "http", "asgi": {"spec_version": "2.3"}}, disconnect, send)
++    assert response.stream.closed

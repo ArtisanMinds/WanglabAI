@@ -44,6 +44,10 @@ afterEach(() => {
 // so one harness's selection cannot rehydrate into the next.
 beforeEach(() => {
   localStorage.clear()
+  vi.stubGlobal('ResizeObserver', class {
+    observe() {}
+    disconnect() {}
+  })
 })
 
 const SID = 's1' as SessionId
@@ -87,12 +91,13 @@ function makeSource(init?: Partial<ConversationSnapshot>) {
   }
 }
 
-const user = (seq: number, text: string): UserMessageNode => ({
+const user = (seq: number, text: string, turn?: number): UserMessageNode & { turn?: number } => ({
   kind: 'user',
   seq,
   time: seq * 1000,
   content: [{ type: 'text', text }] as never,
   source: null,
+  ...(turn === undefined ? {} : { turn }),
 })
 const assistant = (seq: number, text: string, turn = 1): AssistantMessageNode => ({
   kind: 'assistant', seq, time: seq * 1_000, turn, step: 1, blocks: [{ kind: 'text', text }],
@@ -217,7 +222,10 @@ function makeHarness(init?: Partial<ConversationSnapshot>) {
         : undefined
     })
     const nodeProps = <Kind extends ChatNode['kind']>(): ChatNodeViewProps<Kind> => (
-      { ...props, ...nodeOwner, useTurnData } as unknown as ChatNodeViewProps<Kind>
+      { ...props, ...nodeOwner, useTurnData,
+        useDisplayPreferences: (selector: (value: { wrapCodeBlocks: boolean; collapseCodeBlocks: boolean; expandDetails: boolean }) => unknown) =>
+          selector({ wrapCodeBlocks: false, collapseCodeBlocks: false, expandDetails: false }),
+      } as unknown as ChatNodeViewProps<Kind>
     )
     switch (nodeOwner.node.kind) {
       case 'user':
@@ -349,6 +357,122 @@ function installScrollMetrics(element: HTMLElement, initialHeight: number, clien
 }
 
 describe('Chat node rendering', () => {
+
+  it('uses the sent-file row for imported named attachments and preserves its preview target', () => {
+    const path = '/api/v1/files/retained-file/content/Research%20note%20%2B%20data.pdf'
+    const h = makeHarness({ nodes: [user(1, `@"${path}"\nSummarize it`, 1)] })
+    const view = render(<h.ChatView {...h.props} />)
+    const file = view.getByRole('button', { name: '预览 Research note + data.pdf' })
+    expect(view.getByText('Summarize it')).toBeTruthy()
+    expect(view.queryByText(path)).toBeNull()
+    fireEvent.click(file)
+    expect(h.openFile).toHaveBeenCalledWith(path)
+  })
+
+  it('shows imported document context as localized file contents without a package label', () => {
+    const context = {
+      kind: 'context', seq: 2, time: 2_000,
+      content: [{ type: 'text', text: 'Measurements from the original document.' }],
+      source: { kind: 'plugin', plugin: 'openwebui-files', form: 'notice', summary: 'Research note.pdf' },
+      provenance: { role: 'inject', label: 'openwebui-files' },
+      form: 'notice',
+    } as const satisfies ConversationNode
+    const h = makeHarness({ nodes: [user(1, 'Summarize it', 1), context] })
+    const view = render(<h.ChatView {...h.props} />)
+    expect(view.getByText('Research note.pdf')).toBeTruthy()
+    expect(view.queryByText('openwebui-files')).toBeNull()
+    expect(view.queryByText('Measurements from the original document.')).toBeNull()
+    fireEvent.click(view.getByText('文件内容'))
+    expect(view.getByText('Measurements from the original document.')).toBeTruthy()
+  })
+
+  it('edits a sent message inline, preserving file previews and cancelling without sending', async () => {
+    const h = makeHarness({ nodes: [user(1, '@"/proj/report 1.pdf"\nOriginal task', 1)] })
+    const editMessage = vi.fn<NonNullable<ChatViewSlotProps['editMessage']>>().mockResolvedValue(undefined)
+    h.props.editMessage = editMessage
+    const view = render(<h.ChatView {...h.props} />)
+    fireEvent.click(view.getByRole('button', { name: '编辑消息' }))
+    const editor = view.getByRole('textbox', { name: '编辑消息' })
+    expect((editor as HTMLTextAreaElement).value).toBe('Original task')
+    fireEvent.click(view.getByRole('button', { name: /report 1.pdf/ }))
+    expect(h.openFile).toHaveBeenCalledWith('/proj/report 1.pdf')
+    fireEvent.change(editor, { target: { value: 'Changed task' } })
+    fireEvent.click(view.getByRole('button', { name: '取消' }))
+    expect(editMessage).not.toHaveBeenCalled()
+    expect(view.getByText('Original task')).toBeTruthy()
+
+    fireEvent.click(view.getByRole('button', { name: '编辑消息' }))
+    fireEvent.change(view.getByRole('textbox', { name: '编辑消息' }), { target: { value: 'Changed\nsecond line' } })
+    fireEvent.keyDown(view.getByRole('textbox'), { key: 'Enter', shiftKey: true })
+    expect(editMessage).not.toHaveBeenCalled()
+    await act(async () => { fireEvent.click(view.getByRole('button', { name: '发送' })) })
+    expect(editMessage).toHaveBeenCalledOnce()
+    expect(editMessage.mock.calls[0]?.[0]).toMatchObject({
+      seq: 1, content: [{ type: 'text', text: '@"/proj/report 1.pdf"\nChanged\nsecond line' }],
+    })
+    expect(h.forkAt).not.toHaveBeenCalled()
+  })
+
+  it('retains a rejected inline edit for retry and blocks editing while a turn runs', async () => {
+    const h = makeHarness({ nodes: [user(1, 'Original task', 1)] })
+    const editMessage = vi.fn<NonNullable<ChatViewSlotProps['editMessage']>>()
+      .mockRejectedValueOnce(new Error('Request rejected'))
+      .mockResolvedValueOnce(undefined)
+    h.props.editMessage = editMessage
+    const view = render(<h.ChatView {...h.props} />)
+    act(() => { h.set({ running: true }) })
+    expect((view.getByRole('button', { name: '编辑消息' }) as HTMLButtonElement).disabled).toBe(true)
+    act(() => { h.set({ running: false }) })
+    fireEvent.click(view.getByRole('button', { name: '编辑消息' }))
+    fireEvent.change(view.getByRole('textbox'), { target: { value: 'Retry this task' } })
+    await act(async () => { fireEvent.click(view.getByRole('button', { name: '发送' })) })
+    expect(view.getByRole('alert').textContent).toBe('Request rejected')
+    expect((view.getByRole('textbox') as HTMLTextAreaElement).value).toBe('Retry this task')
+    await act(async () => { fireEvent.click(view.getByRole('button', { name: '发送' })) })
+    expect(editMessage).toHaveBeenCalledTimes(2)
+    expect(view.queryByRole('textbox')).toBeNull()
+  })
+
+  it('immediately shows the submitted edit while admission is pending and restores it on failure', async () => {
+    const h = makeHarness({ nodes: [user(1, 'Original task', 1)] })
+    let reject!: (error: Error) => void
+    h.props.editMessage = vi.fn(() => new Promise<void>((_resolve, rejectRequest) => { reject = rejectRequest }))
+    const view = render(<h.ChatView {...h.props} />)
+    fireEvent.click(view.getByRole('button', { name: '编辑消息' }))
+    fireEvent.change(view.getByRole('textbox'), { target: { value: 'Updated task' } })
+    fireEvent.click(view.getByRole('button', { name: '发送' }))
+    expect(view.queryByRole('textbox', { name: '编辑消息' })).toBeNull()
+    expect(view.getByText('Updated task')).toBeTruthy()
+    expect(view.getByText('正在发送…')).toBeTruthy()
+    expect(view.queryByRole('button', { name: '发送' })).toBeNull()
+    await act(async () => { reject(new Error('Request rejected')) })
+    expect((view.getByRole('textbox') as HTMLTextAreaElement).value).toBe('Updated task')
+    expect(view.getByRole('alert').textContent).toBe('Request rejected')
+  })
+
+  it('offers editing only on the latest user turn and retires a stale inline editor', () => {
+    const first = user(1, 'First task', 1)
+    const latest = user(4, 'Latest task', 2)
+    const h = makeHarness({
+      nodes: [first, assistant(2, 'First reply'), latest, assistant(5, 'Latest reply', 2)],
+      turnEnds: new Map([[1, 3], [2, 6]]),
+    })
+    const editMessage = vi.fn<NonNullable<ChatViewSlotProps['editMessage']>>()
+    h.props.editMessage = editMessage
+    const view = render(<h.ChatView {...h.props} />)
+    expect(view.getAllByRole('button', { name: '编辑消息' })).toHaveLength(1)
+    fireEvent.click(view.getByRole('button', { name: '编辑消息' }))
+    expect((view.getByRole('textbox') as HTMLTextAreaElement).value).toBe('Latest task')
+    act(() => { h.set({
+      nodes: [first, assistant(2, 'First reply'), latest, assistant(5, 'Latest reply', 2), user(7, 'Next task', 3)],
+      turnTimings: new Map([[3, { startTime: 7_000 }]]),
+      running: true,
+    }) })
+    expect(view.queryByRole('textbox')).toBeNull()
+    expect(view.getAllByRole('button', { name: '编辑消息' })).toHaveLength(1)
+    expect((view.getByRole('button', { name: '编辑消息' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(editMessage).not.toHaveBeenCalled()
+  })
 
   it('threads the injected file-mention vocabulary into the closing prose only', () => {
     const wrote = (seq: number, callId: string, path: string): ToolResultNode => ({
@@ -678,7 +802,7 @@ describe('ChatView', () => {
     expect(branchButtons.map(button => button.getAttribute('aria-disabled'))).toEqual([null, null])
   })
 
-  it('keeps each authoritative turn cost on its matching completed reply', () => {
+  it('restores every completed reply cost from one billing response', () => {
     const h = makeHarness({
       nodes: [
         user(1, 'first'),
@@ -693,15 +817,9 @@ describe('ChatView', () => {
     act(() => {
       h.billing.actions.apply({
         state: 'settled',
-        turn: 1,
-        turnCost: '0.010596',
-        conversationCost: '0.010596',
-        currency: 'CNY',
-      })
-      h.billing.actions.apply({
-        state: 'settled',
         turn: 2,
         turnCost: '0.06601',
+        turnCosts: { '1': '0.010596', '2': '0.06601' },
         conversationCost: '0.076606',
         currency: 'CNY',
       })
@@ -772,7 +890,7 @@ describe('ChatView', () => {
     const view = render(<h.ChatView {...h.props} />)
     // First-step ttft (1.2s) plus 100 tokens over 5s of decode.
     expect(view.getAllByText(/用时 19秒/)).toHaveLength(1)
-    expect(view.getAllByText(/首 token 1\.2秒/)).toHaveLength(1)
+    expect(view.getAllByText(/首字 1\.2秒/)).toHaveLength(1)
     expect(view.getAllByText(/20 tok\/s/)).toHaveLength(1)
   })
 
@@ -947,6 +1065,23 @@ describe('ChatView', () => {
     expect(rowRenders).toBe(afterMount)
   })
 
+  it('keeps the message rail index when only assistant and tool rows change', () => {
+    const query = vi.spyOn(Element.prototype, 'querySelectorAll')
+    const h = makeHarness({ nodes: [user(1, 'q'), assistant(2, 'old')] })
+    render(<h.ChatView {...h.props} />)
+    const scans = () => query.mock.calls.filter(([selector]) => selector ===
+      '[data-chat-anchor-key]').length
+    const initial = scans()
+    expect(initial).toBeGreaterThan(0)
+    act(() => { h.set({ partial: { turn: 2, step: 1, blocks: [{ kind: 'text', text: 'chunk1' }] } }) })
+    act(() => { h.set({ partial: { turn: 2, step: 1, blocks: [{ kind: 'text', text: 'chunk1 chunk2' }] } }) })
+    act(() => { h.set({ nodes: [user(1, 'q'), assistant(2, 'old'), toolResult(3, 'tool')] }) })
+    expect(scans()).toBe(initial)
+    act(() => { h.set({ nodes: [user(1, 'q'), assistant(2, 'old'), user(4, 'next')] }) })
+    expect(scans()).toBe(initial + 1)
+    query.mockRestore()
+  })
+
   it('updates the selected call id handed to the Tool seat', () => {
     const h = makeHarness({ nodes: [toolResult(3, 'a')] })
     render(<h.ChatView {...h.props} />)
@@ -960,7 +1095,7 @@ describe('ChatView', () => {
     const view = render(<h.ChatView {...h.props} />)
     expect(view.getByTestId('tool-seat-r1')).toBeTruthy()
     expect(h.toolOwners[0]?.block).toMatchObject({ callId: 'r1', argsRaw: '{"command":"cmd-r1"}' })
-    expect(view.getByRole('status').textContent).toBe('Deep diving...')
+    expect(view.getByRole('status').textContent).toBe('正在执行工具…')
   })
 
   it('keeps the Tool renderer mounted when a running call settles into log order', () => {
@@ -1020,7 +1155,7 @@ describe('ChatView', () => {
     const view = render(<h.ChatView {...h.props} />)
     // Freshly mounted (as after a reload) yet already past the 15s gate.
     const status = view.getByRole('status')
-    expect(status.textContent).toMatch(/^Deep diving\.\.\.2分0\d秒$/)
+    expect(status.textContent).toMatch(/^等待回复…2分0\d秒$/)
     expect(status.querySelector('[aria-hidden="true"]')).not.toBeNull()
     act(() => {
       h.set({ queue: [{
@@ -1032,7 +1167,19 @@ describe('ChatView', () => {
         text: 'also',
       }] })
     })
-    expect(status.textContent).toMatch(/^Deep diving\.\.\.2分0\d秒$/)
+    expect(status.textContent).toMatch(/^等待回复…2分0\d秒$/)
+  })
+
+  it('does not return to waiting after the answer has settled while the host status catches up', () => {
+    const startTime = Date.now() - 1000
+    const h = makeHarness({
+      nodes: [user(1, 'hello'), assistant(2, 'finished')],
+      turnTimings: new Map([[1, { startTime, endTime: Date.now() }]]),
+      turnEnds: new Map([[1, 3]]), running: true,
+    })
+    const view = render(<h.ChatView {...h.props} />)
+    expect(view.queryByRole('status')).toBeNull()
+    expect(view.getByText('finished')).toBeTruthy()
   })
 
   it('hands each ordered root call to the keyed business-node slot', () => {
@@ -1164,7 +1311,7 @@ describe('ChatView', () => {
     expect(view.getByLabelText('回到底部')).toBeTruthy()
   })
 
-  it('one ResizeObserver owns pinned dynamic-height follow and ignores growth while away', () => {
+  it('follows dynamic height while pinned and ignores growth while away', () => {
     let notify: (() => void) | undefined
     const observe = vi.fn()
     class ResizeObserverStub {
@@ -1190,7 +1337,6 @@ describe('ChatView', () => {
     Object.defineProperty(scroller, 'scrollHeight', { value: 1_400, writable: true })
     act(() => { notify?.() })
     expect(scroller.scrollTop).toBe(200)
-    expect(observe).toHaveBeenCalledTimes(1)
   })
 
   it('entering the at-bottom threshold does not snap the remaining scroll distance', () => {
@@ -1438,7 +1584,7 @@ describe('ChatView', () => {
       })],
     })
     const noHistoryView = render(<noHistory.ChatView {...noHistory.props} />)
-    expect(noHistoryView.getByText('No compactable history yet.')).toBeTruthy()
+    expect(noHistoryView.getByText('暂无可压缩的历史记录。')).toBeTruthy()
     expect(noHistoryView.queryByRole('button')).toBeNull()
 
     const failed = makeHarness({
@@ -1449,7 +1595,7 @@ describe('ChatView', () => {
       })],
     })
     const failedView = render(<failed.ChatView {...failed.props} />)
-    expect(failedView.getByText('Compaction cancelled.')).toBeTruthy()
+    expect(failedView.getByText('已取消压缩。')).toBeTruthy()
     expect(failedView.container.querySelector('[data-state="error"]')).not.toBeNull()
   })
 })

@@ -159,11 +159,14 @@ export class FakeApiClient implements IApiClient {
       return this.record('session.search', payload, this.onSearch(payload))
     },
     create: (payload: unknown) => this.record('session.create', payload, this.onCreate(payload)),
+    importHistory: () => Promise.reject(new Error('History import is not stubbed')),
     history: (payload: { sessionId: SessionId; beforeSeq?: number; maxMessages?: number }) =>
       this.record('session.history', payload, this.onHistory(payload)),
     models: (payload: unknown) => this.record('session.models', payload, this.onModels(payload)),
     selectModel: (payload: { provider: string; model: string }) =>
       this.record('session.selectModel', payload, this.onSelectModel(payload)),
+    bindModel: (payload: unknown) =>
+      this.record('session.bindModel', payload, Promise.resolve(ok({ applied: false }))),
     setTools: (payload: unknown) => this.record('session.setTools', payload, this.onSetTools(payload)),
     rename: (payload: unknown) => this.record('session.rename', payload, this.onRename(payload)),
     refreshTitle: (payload: unknown) =>

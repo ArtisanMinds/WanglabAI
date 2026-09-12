@@ -46,16 +46,16 @@ validate_agent_quota_mount() {
     local data_root="${TERMINALS_AGENT_DATA_DIR:-${TERMINALS_DOCKER_DATA_DIR:-/app/data/agent-data}}"
     local workspace_dir="${TERMINALS_AGENT_WORKSPACE_DIR:-$data_root/workspaces}"
     local home_dir="$data_root/homes"
-    local quota_scope="${TERMINALS_AGENT_QUOTA_SCOPE:-user-persistent}"
+    local quota_scope="${TERMINALS_AGENT_QUOTA_SCOPE:-projects}"
     local require_sata="${TERMINALS_AGENT_REQUIRE_SATA:-false}"
     local fs_type options quota_root mount_target expected_mount=""
     local -a quota_roots=("$workspace_dir")
 
     case "$quota_scope" in
-        workspace) ;;
+        projects|workspace) ;;
         user-persistent) quota_roots=("$home_dir" "$workspace_dir") ;;
         *)
-            echo "TERMINALS_AGENT_QUOTA_SCOPE must be workspace or user-persistent" >&2
+            echo "TERMINALS_AGENT_QUOTA_SCOPE must be projects, workspace or user-persistent" >&2
             exit 78
             ;;
     esac

@@ -2,12 +2,12 @@
 	import type { WorkBook } from 'xlsx';
 	import DOMPurify from 'dompurify';
 
-	import { getContext, onMount, tick } from 'svelte';
+	import { getContext, onDestroy, tick } from 'svelte';
 
 	import { formatFileSize, getLineCount } from '$lib/utils';
 	import { WEBUI_API_BASE_URL } from '$lib/constants';
 	import { settings } from '$lib/stores';
-	import { getFileById, getFileContentById } from '$lib/apis/files';
+	import { getFileById } from '$lib/apis/files';
 
 	import CodeBlock from '$lib/components/chat/Messages/CodeBlock.svelte';
 	import Markdown from '$lib/components/chat/Messages/Markdown.svelte';
@@ -34,6 +34,21 @@
 	$: void edit;
 
 	let loading = false;
+	let contentError = '';
+	let originalMissing = false;
+	let previewRequest: AbortController | null = null;
+	$: contentUrl =
+		item?.type === 'workspace_file' ? item.url : `${WEBUI_API_BASE_URL}/files/${item?.id}/content`;
+	$: isHTML = /\.html?$/i.test(item?.name ?? '');
+
+	const readContent = async (url: string, signal: AbortSignal) => {
+		const response = await fetch(url, {
+			signal,
+			headers: { Authorization: `Bearer ${localStorage.token}` }
+		});
+		if (!response.ok) throw new Error($i18n.t('Failed to load file'));
+		return response.arrayBuffer();
+	};
 
 	let isPDF = false;
 	let isAudio = false;
@@ -50,11 +65,9 @@
 	let excelError = '';
 	let rowCount = 0;
 
-	// DOCX state
 	let docxHtml = '';
 	let docxError = '';
 
-	// PPTX state
 	let pptxSlides: string[] = [];
 	let pptxCurrentSlide = 0;
 	let pptxError = '';
@@ -62,11 +75,18 @@
 	let pzInstance: PanZoom | null = null;
 
 	const initImagePanzoom = (node: HTMLElement) => {
-		pzInstance = panzoom(node, {
+		const instance = panzoom(node, {
 			bounds: true,
 			boundsPadding: 0.1,
 			zoomSpeed: 0.065
 		});
+		pzInstance = instance;
+		return {
+			destroy() {
+				instance.dispose();
+				if (pzInstance === instance) pzInstance = null;
+			}
+		};
 	};
 
 	const resetImageView = () => {
@@ -148,126 +168,175 @@
 			'application/vnd.openxmlformats-officedocument.presentationml.presentation' ||
 		(item?.name && item.name.toLowerCase().endsWith('.pptx'));
 
-	const loadExcelContent = async () => {
+	const loadExcelContent = async (url: string, signal: AbortSignal) => {
 		try {
-			excelError = '';
-			const [arrayBuffer, { read }] = await Promise.all([
-				getFileContentById(item.id),
-				import('xlsx')
-			]);
+			const [arrayBuffer, { read }] = await Promise.all([readContent(url, signal), import('xlsx')]);
+			signal.throwIfAborted();
 			excelWorkbook = read(arrayBuffer, { type: 'array' });
 			excelSheetNames = excelWorkbook.SheetNames;
 
 			if (excelSheetNames.length > 0) {
 				selectedSheet = excelSheetNames[0];
-				await renderExcelSheet();
+				await renderExcelSheet(excelWorkbook, selectedSheet, signal);
 			}
 		} catch (error) {
+			if (signal.aborted) return;
 			console.error('Error loading Excel/CSV file:', error);
 			excelError = $i18n.t('Failed to load Excel/CSV file. Please try downloading it instead.');
 		}
 	};
 
-	const renderExcelSheet = async () => {
-		if (!excelWorkbook || !selectedSheet) return;
-		const { excelToTable } = await import('$lib/utils/excelToTable');
-		const worksheet = excelWorkbook.Sheets[selectedSheet];
-		const result = await excelToTable(worksheet);
-		excelHtml = result.html;
-		rowCount = result.rowCount;
+	const renderExcelSheet = async (workbook: WorkBook, sheet: string, signal: AbortSignal) => {
+		try {
+			const { excelToTable } = await import('$lib/utils/excelToTable');
+			signal.throwIfAborted();
+			const result = await excelToTable(workbook.Sheets[sheet]);
+			if (signal.aborted || selectedSheet !== sheet) return;
+			excelHtml = result.html;
+			rowCount = result.rowCount;
+			excelError = '';
+		} catch (error) {
+			if (signal.aborted || selectedSheet !== sheet) return;
+			console.error('Error rendering Excel/CSV sheet:', error);
+			excelError = $i18n.t('Failed to load Excel/CSV file. Please try downloading it instead.');
+		}
 	};
 
-	$: if (selectedSheet && excelWorkbook) {
-		renderExcelSheet();
-	}
-
-	const loadDocxContent = async () => {
+	const loadDocxContent = async (url: string, signal: AbortSignal) => {
 		try {
-			docxError = '';
 			const [arrayBuffer, mammoth] = await Promise.all([
-				getFileContentById(item.id),
+				readContent(url, signal),
 				import('mammoth')
 			]);
+			signal.throwIfAborted();
 			const result = await mammoth.convertToHtml({ arrayBuffer });
+			signal.throwIfAborted();
 			docxHtml = DOMPurify.sanitize(result.value);
 		} catch (error) {
+			if (signal.aborted) return;
 			console.error('Error loading DOCX file:', error);
 			docxError = $i18n.t('Failed to load DOCX file. Please try downloading it instead.');
 		}
 	};
 
-	const loadPptxContent = async () => {
+	const loadPptxContent = async (url: string, signal: AbortSignal) => {
 		try {
-			pptxError = '';
 			const [arrayBuffer, { pptxToImages }] = await Promise.all([
-				getFileContentById(item.id),
+				readContent(url, signal),
 				import('$lib/utils/pptxToHtml')
 			]);
+			signal.throwIfAborted();
 			const result = await pptxToImages(arrayBuffer);
+			signal.throwIfAborted();
 			pptxSlides = result.images;
 			pptxCurrentSlide = 0;
 		} catch (error) {
+			if (signal.aborted) return;
 			console.error('Error loading PPTX file:', error);
 			pptxError = $i18n.t('Failed to load PPTX file. Please try downloading it instead.');
 		}
 	};
 
-	const loadContent = async () => {
-		selectedTab = '';
-		expandedContent = false;
-		if (item?.type === 'file') {
+	const loadContent = async (source, url: string, signal: AbortSignal) => {
+		if (source.type === 'file' || source.type === 'workspace_file') {
 			loading = true;
-
-			const file = await getFileById(localStorage.token, item.id).catch((e) => {
-				console.error('Error fetching file:', e);
-				return null;
-			});
-
-			if (file) {
-				item.file = file || {};
+			try {
+				const file =
+					source.type === 'file'
+						? await getFileById(localStorage.token, source.id, signal)
+						: { data: {} };
+				signal.throwIfAborted();
+				let previewItem =
+					source.type === 'file'
+						? { ...source, file, name: file.filename, meta: file.meta, size: file.meta?.size }
+						: { ...source, file };
+				item = previewItem;
+				await tick();
+				signal.throwIfAborted();
+				selectedTab =
+					isPDF || isAudio || isImage || isExcel || isCode || isMarkdown || isDocx || isPptx
+						? 'preview'
+						: '';
+				originalMissing = file.meta?.content_available === false;
+				if (originalMissing) {
+					selectedTab = '';
+					return;
+				}
+				if (
+					!isPDF &&
+					!isImage &&
+					!isAudio &&
+					!isExcel &&
+					!isDocx &&
+					!isPptx &&
+					!file.data?.content
+				) {
+					const bytes = await readContent(url, signal);
+					signal.throwIfAborted();
+					const content = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+					previewItem = { ...previewItem, file: { ...file, data: { ...file.data, content } } };
+					item = previewItem;
+				}
+				if (isExcel) await loadExcelContent(url, signal);
+				else if (isDocx) await loadDocxContent(url, signal);
+				else if (isPptx) await loadPptxContent(url, signal);
+			} catch (reason) {
+				if (signal.aborted) return;
+				contentError = reason instanceof Error ? reason.message : String(reason);
+			} finally {
+				if (!signal.aborted) loading = false;
 			}
-
-			// Load Excel content if it's an Excel file
-			if (isExcel) {
-				await loadExcelContent();
-			}
-			if (isDocx) {
-				await loadDocxContent();
-			}
-			if (isPptx) {
-				await loadPptxContent();
-			}
-
-			loading = false;
 		}
-
-		await tick();
 	};
 
-	$: if (show) {
-		loadContent();
-	}
+	const openPreview = (key: string | null) => {
+		previewRequest?.abort();
+		previewRequest = null;
+		loading = false;
+		selectedTab = '';
+		expandedContent = false;
+		contentError = '';
+		originalMissing = false;
+		excelWorkbook = null;
+		excelSheetNames = [];
+		selectedSheet = '';
+		excelHtml = '';
+		excelError = '';
+		rowCount = 0;
+		docxHtml = '';
+		docxError = '';
+		pptxSlides = [];
+		pptxCurrentSlide = 0;
+		pptxError = '';
+		if (key === null) return;
+		previewRequest = new AbortController();
+		void loadContent({ ...item }, contentUrl, previewRequest.signal);
+	};
 
-	onMount(() => {
-		console.log(item);
+	$: previewKey =
+		show && item
+			? item.type === 'workspace_file'
+				? `workspace:${item.url}`
+				: `${item.type}:${item.id}`
+			: null;
+	$: openPreview(previewKey);
 
-		return () => {
-			pzInstance?.dispose();
-		};
-	});
+	onDestroy(() => previewRequest?.abort());
 </script>
 
 <Modal bind:show size="lg">
-	<div class="font-primary px-4.5 py-3.5 w-full flex flex-col justify-center dark:text-gray-400">
+	<div
+		class="font-primary px-4.5 py-3.5 w-full min-w-0 flex flex-col justify-center dark:text-gray-400"
+	>
 		<div class=" pb-2">
 			<div class="flex items-start justify-between">
-				<div>
+				<div class="min-w-0 flex-1">
 					<div class=" font-medium text-lg dark:text-gray-100">
 						<button
 							type="button"
 							class="hover:underline line-clamp-1 text-left"
 							on:click={() => {
-								if (!isPDF && item.url) {
+								if (!originalMissing && !isPDF && item.url) {
 									window.open(
 										item.type === 'file'
 											? item?.url?.startsWith('http')
@@ -287,7 +356,7 @@
 				<div>
 					<button
 						type="button"
-						aria-label="Close file preview"
+						aria-label={$i18n.t('Close file preview')}
 						on:click={() => {
 							show = false;
 						}}
@@ -340,14 +409,23 @@
 								• {$i18n.t('Formatting may be inconsistent from source.')}
 							</div>
 						{/if}
-
 					</div>
 				</div>
 			</div>
 		</div>
 
 		<div class="max-h-[75vh] overflow-auto">
-			{#if !loading}
+			{#if originalMissing}
+				<p class="mb-3 text-sm text-gray-500 dark:text-gray-400" role="status">
+					{$i18n.t(
+						item?.file?.data?.content
+							? 'Original file is unavailable. Showing extracted text.'
+							: 'Original file is unavailable.'
+					)}
+				</p>
+			{/if}
+			{#if contentError}<p class="py-4 text-sm text-red-500" role="alert">{contentError}</p>
+			{:else if !loading}
 				{#if item?.type === 'collection'}
 					<div>
 						{#each item?.files as file}
@@ -360,7 +438,7 @@
 					</div>
 				{/if}
 
-				{#if isAudio || isPDF || isExcel || isCode || isMarkdown || isDocx || isPptx}
+				{#if !originalMissing && (isAudio || isPDF || isExcel || isCode || isMarkdown || isDocx || isPptx)}
 					<div
 						class="flex mb-2.5 scrollbar-none overflow-x-auto w-full border-b border-gray-50 dark:border-gray-850/30 text-center text-sm font-medium bg-transparent dark:text-gray-200"
 					>
@@ -386,7 +464,7 @@
 					</div>
 				{/if}
 
-				{#if isImage}
+				{#if isImage && !originalMissing}
 					<div class="relative w-full max-h-[70vh] overflow-hidden">
 						<div class="absolute top-2 right-2 z-10">
 							<Tooltip content={$i18n.t('Reset view')}>
@@ -400,7 +478,7 @@
 						</div>
 						<div use:initImagePanzoom>
 							<img
-								src={`${WEBUI_API_BASE_URL}/files/${item.id}/content`}
+								src={contentUrl}
 								alt={item?.name ?? 'Image'}
 								class="w-full object-contain rounded-lg"
 								loading="lazy"
@@ -410,7 +488,7 @@
 					</div>
 				{:else if selectedTab === ''}
 					{#if item?.file?.data}
-						{@const rawContent = (item?.file?.data?.content ?? '').trim() || 'No content'}
+						{@const rawContent = (item?.file?.data?.content ?? '').trim() || $i18n.t('No content')}
 						{@const isTruncated =
 							($settings?.renderMarkdownInPreviews ?? true) &&
 							rawContent.length > CONTENT_PREVIEW_LIMIT &&
@@ -475,18 +553,11 @@
 						{/if}
 					{/if}
 				{:else if selectedTab === 'preview'}
-						{#if isAudio}
-							<audio
-								src={`${WEBUI_API_BASE_URL}/files/${item.id}/content`}
-								class="w-full border-0 rounded-lg mb-2"
-								controls
-								playsinline
-							></audio>
+					{#if isAudio}
+						<audio src={contentUrl} class="w-full border-0 rounded-lg mb-2" controls playsinline
+						></audio>
 					{:else if isPDF}
-						<PDFViewer
-							url={`${WEBUI_API_BASE_URL}/files/${item.id}/content`}
-							className="w-full h-[70vh] border-0 rounded-lg"
-						/>
+						<PDFViewer url={contentUrl} className="w-full h-[70vh] border-0 rounded-lg" />
 					{:else if isExcel}
 						{#if excelError}
 							<div class="text-red-500 text-sm p-4">
@@ -505,6 +576,7 @@
 											type="button"
 											on:click={() => {
 												selectedSheet = sheetName;
+												void renderExcelSheet(excelWorkbook, sheetName, previewRequest.signal);
 											}}>{sheetName}</button
 										>
 									{/each}
@@ -519,6 +591,13 @@
 								<div class="text-gray-500 text-sm p-4">No content available</div>
 							{/if}
 						{/if}
+					{:else if isHTML}
+						<iframe
+							title={item.name}
+							class="h-[65vh] w-full border-0 bg-white"
+							sandbox=""
+							srcdoc={item.file?.data?.content ?? ''}
+						></iframe>
 					{:else if isCode}
 						<div class="max-h-[60vh] overflow-scroll scrollbar-hidden text-sm relative">
 							<CodeBlock

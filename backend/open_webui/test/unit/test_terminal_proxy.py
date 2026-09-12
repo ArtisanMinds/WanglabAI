@@ -115,6 +115,7 @@ def test_removed_capability_paths_are_tombstoned_before_spa_fallback():
 def test_internal_gateway_has_an_explicit_workspace_path_allowlist():
     assert terminals._normalize_workspace_path("//files//list") == "files/list"
     assert terminals._normalize_workspace_path("workspace/status") == "workspace/status"
+    assert terminals._normalize_workspace_path("workspace/storage/batch") == "workspace/storage/batch"
 
     for path in (
         "api/terminals",

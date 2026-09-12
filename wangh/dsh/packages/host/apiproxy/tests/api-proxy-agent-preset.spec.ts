@@ -16,6 +16,7 @@ import UserQuestionService from '@deepseek-ai/dsh-user-questions'
 import SystemPrompt from '@wanglab-ai/wangh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
+import { CallId } from '@deepseek-ai/dsh-llm'
 import { RpcId, type RpcRequest } from '../src/api/rpc.ts'
 import type { HostFrame } from '../src/api/events.ts'
 import {
@@ -133,7 +134,7 @@ async function harness(
   ctx.provide(
     'sessionPersistence',
     (persistence ?? {
-      list: () => Promise.resolve([...coldSessions.values()].map((snapshot) => snapshot.meta)),
+      list: () => Promise.resolve([...coldSessions.values()].map(snapshot => snapshot.meta)),
       inspect: (id: SessionId) => {
         const snapshot = coldSessions.get(id)
         return snapshot === undefined ? Promise.reject(new Error(`session ${id} not found`)) : Promise.resolve(snapshot)
@@ -228,7 +229,7 @@ function nativeTool(name: string): ToolDefinition {
 
 /** Preset-owned Skill registry double with stable installed rows. */
 function skillService(...names: string[]) {
-  const rows = names.map((name) => ({
+  const rows = names.map(name => ({
     name,
     description: `${name} skill`,
     invocation: { modelInvocable: true, userInvocable: true },
@@ -493,7 +494,7 @@ describe('agentPreset.select', () => {
     expect(resolveSessionPreset(session)).toBe('minimal')
     const listed = await api.sessions.list(request({}))
     if (!listed.result.ok) throw new Error('unreachable')
-    expect(listed.result.value.items.find((item) => item.sessionId === 'sel-log')?.agentPreset).toBe('minimal')
+    expect(listed.result.value.items.find(item => item.sessionId === 'sel-log')?.agentPreset).toBe('minimal')
   })
 
   it("forwards the owner event so clients can drop that session's catalogs", async () => {
@@ -518,7 +519,7 @@ describe('agentPreset.select', () => {
     ctx.emit('agent-preset/selected', SessionId('sel-frame'), 'minimal')
     // The queue push is synchronous; one turn lets the async iterator consume
     // it before the stream closes.
-    await new Promise((resolve) => setTimeout(resolve, 0))
+    await new Promise(resolve => setTimeout(resolve, 0))
     abort.abort()
     await consume
 
@@ -587,7 +588,39 @@ describe('agentPreset.select', () => {
 })
 
 describe('Chat and Work Skill defaults', () => {
-  it('starts a Chat session with installed Skills disabled', async () => {
+  it.each(['automatic', 'explicit', 'legacy-choice'] as const)('restores %s capability selections across a cold resume', async (selection) => {
+    const sessionId = SessionId(`legacy-capabilities-${selection}`)
+    const registry = skillService('pdf', 'word')
+    services.set(sessionId, { skills: registry })
+    const { api, ctx, handles } = await harness(['standard', 'minimal'])
+    await installTools(ctx)
+    ctx.tools.register(nativeTool('subagent'))
+    await api.sessions.create(request({ sessionId, agentPreset: 'standard' }))
+    const original = ctx.agents.get(sessionId)
+    if (original === undefined) throw new Error('missing legacy session')
+    original.session.append('skill/selection', { skills: [] })
+    original.session.append('tool/selection', { tools: ['bash', 'read'] })
+    if (selection !== 'automatic') {
+      original.session.append('skill/selection', { skills: [], ...(selection === 'explicit' ? { source: 'user' as const } : {}) })
+      original.session.append('tool/selection', { tools: ['bash', 'read'], ...(selection === 'explicit' ? { source: 'user' as const } : {}) })
+    }
+    await handles.get(sessionId)?.dispose()
+    const resumed = await api.tools.select(request({ sessionId, tools: ['missing-tool'] }))
+    expect(resumed.result).toMatchObject({ ok: false, error: { code: 'tool-not-found' } })
+    const current = ctx.agents.get(sessionId)
+    if (current === undefined) throw new Error('legacy session did not resume')
+    const enabled = selection === 'automatic'
+    expect((await api.skills.list(request({ sessionId }))).result).toMatchObject({
+      ok: true, value: { skills: [{ name: 'pdf', enabled }, { name: 'word', enabled }] },
+    })
+    expect(ctx.tools.get('subagent', current)).toBeDefined()
+    if (enabled) expect(registry.restrict).not.toHaveBeenCalled()
+    else expect(registry.restrict).toHaveBeenCalledWith({ allow: [] })
+    services.delete(sessionId)
+    await ctx.fiber.dispose()
+  })
+
+  it('keeps Skills unavailable in Chat even when the shared host has a catalog', async () => {
     const sessionId = SessionId('skills-chat-default')
     const registry = skillService('pdf-reader', 'slides')
     services.set(sessionId, { skills: registry })
@@ -595,31 +628,24 @@ describe('Chat and Work Skill defaults', () => {
 
     await api.sessions.create(request({ sessionId, agentPreset: 'minimal' }))
 
-    expect(ctx.sessions.get(sessionId)?.events.find((event) => event.type === 'skill/selection')).toMatchObject({
-      data: { skills: [] },
-    })
+    expect(ctx.sessions.get(sessionId)?.events.find(event => event.type === 'skill/selection')).toBeUndefined()
     expect((await api.skills.list(request({ sessionId }))).result).toMatchObject({
       ok: true,
-      value: {
-        skills: [
-          { name: 'pdf-reader', enabled: false },
-          { name: 'slides', enabled: false },
-        ],
-      },
+      value: { skills: [] },
     })
-    expect(registry.restrict).toHaveBeenCalledWith({ allow: [] })
+    expect(registry.restrict).not.toHaveBeenCalled()
     const selected = await api.skills.select(
       request({
         sessionId,
         skills: ['pdf-reader'],
       }),
     )
-    expect(selected.result).toMatchObject({ ok: false, error: { code: 'skill-not-found' } })
+    expect(selected.result).toMatchObject({ ok: false, error: { code: 'internal' } })
     services.delete(sessionId)
     await ctx.fiber.dispose()
   })
 
-  it('starts a Work session with installed Skills disabled', async () => {
+  it('starts a Work session with installed Skills available for on-demand loading', async () => {
     const sessionId = SessionId('skills-work-default')
     const registry = skillService('pdf', 'word', 'slides')
     services.set(sessionId, { skills: registry })
@@ -627,25 +653,23 @@ describe('Chat and Work Skill defaults', () => {
 
     await api.sessions.create(request({ sessionId, agentPreset: 'standard' }))
 
-    expect(ctx.sessions.get(sessionId)?.events.find((event) => event.type === 'skill/selection')).toMatchObject({
-      data: { skills: [] },
-    })
+    expect(ctx.sessions.get(sessionId)?.events.find(event => event.type === 'skill/selection')).toBeUndefined()
     expect((await api.skills.list(request({ sessionId }))).result).toMatchObject({
       ok: true,
       value: {
         skills: [
-          { name: 'pdf', enabled: false },
-          { name: 'word', enabled: false },
-          { name: 'slides', enabled: false },
+          { name: 'pdf', enabled: true },
+          { name: 'word', enabled: true },
+          { name: 'slides', enabled: true },
         ],
       },
     })
-    expect(registry.restrict).toHaveBeenCalledWith({ allow: [] })
+    expect(registry.restrict).not.toHaveBeenCalled()
     services.delete(sessionId)
     await ctx.fiber.dispose()
   })
 
-  it('updates the Skill selection when a blank session switches modes', async () => {
+  it('preserves the Skill selection when a blank session switches modes', async () => {
     const chatId = SessionId('skills-switch-chat')
     const workId = SessionId('skills-switch-work')
     const chatRegistry = skillService('pdf-reader', 'slides')
@@ -655,31 +679,32 @@ describe('Chat and Work Skill defaults', () => {
     const { api, ctx } = await harness(['standard', 'minimal'])
     await api.sessions.create(request({ sessionId: chatId, agentPreset: 'standard' }))
     await api.sessions.create(request({ sessionId: workId, agentPreset: 'minimal' }))
+    await api.skills.select(request({ sessionId: chatId, skills: ['pdf-reader'] }))
 
     await api.agentPresets.select(request({ sessionId: chatId, agentPreset: 'minimal' }))
     await api.agentPresets.select(request({ sessionId: workId, agentPreset: 'standard' }))
 
     const chatSelection = ctx.sessions
       .get(chatId)
-      ?.events.filter((event) => event.type === 'skill/selection')
+      ?.events.filter(event => event.type === 'skill/selection')
       .at(-1)
     const workSelection = ctx.sessions
       .get(workId)
-      ?.events.filter((event) => event.type === 'skill/selection')
+      ?.events.filter(event => event.type === 'skill/selection')
       .at(-1)
-    expect(chatSelection).toMatchObject({ data: { skills: [] } })
-    expect(workSelection).toMatchObject({ data: { skills: [] } })
+    expect(chatSelection).toMatchObject({ data: { skills: ['pdf-reader'] } })
+    expect(workSelection).toBeUndefined()
     expect((await api.skills.list(request({ sessionId: chatId }))).result).toMatchObject({
       ok: true,
-      value: { skills: [{ enabled: false }, { enabled: false }] },
+      value: { skills: [] },
     })
     expect((await api.skills.list(request({ sessionId: workId }))).result).toMatchObject({
       ok: true,
       value: {
         skills: [
-          { name: 'pdf', enabled: false },
-          { name: 'word', enabled: false },
-          { name: 'slides', enabled: false },
+          { name: 'pdf', enabled: true },
+          { name: 'word', enabled: true },
+          { name: 'slides', enabled: true },
         ],
       },
     })
@@ -690,30 +715,137 @@ describe('Chat and Work Skill defaults', () => {
 })
 
 describe('Chat and Work native-tool defaults', () => {
-  it('starts Work with core tools and optional extensions disabled', async () => {
+  it('keeps Work native tools available despite an old empty selection', async () => {
     const { api, ctx } = await harness(['standard', 'minimal'])
     await installTools(ctx)
-    ctx.tools.register(nativeTool('exit_plan_mode'))
+    for (const name of ['todo_write', 'job_list', 'get_goal', 'web_search', 'subagent', 'ask_user_question']) {
+      ctx.tools.register(nativeTool(name))
+    }
+    const sessionId = SessionId('work-task-controls')
+    await api.sessions.create(request({ sessionId, agentPreset: 'standard' }))
+    const selected = await api.tools.select(request({ sessionId, tools: [] }))
+    expect(selected.result).toMatchObject({
+      ok: true, value: { tools: ['bash', 'read', 'todo_write', 'job_list', 'get_goal', 'web_search', 'subagent', 'ask_user_question'] },
+    })
+    const listed = await api.tools.list(request({ sessionId }))
+    if (!listed.result.ok) throw new Error('tool listing failed')
+    expect(listed.result.value.tools.find(tool => tool.name === 'todo_write'))
+      .toMatchObject({ enabled: true, required: true })
+    expect(listed.result.value.tools.find(tool => tool.name === 'web_search'))
+      .toMatchObject({ enabled: true, required: true })
+    expect(listed.result.value.tools.find(tool => tool.name === 'subagent')).toMatchObject({ enabled: true, required: true })
+    expect(listed.result.value.tools.find(tool => tool.name === 'ask_user_question')).toMatchObject({ enabled: true, required: true })
+
+    await api.agentPresets.select(request({ sessionId, agentPreset: 'minimal' }))
+    const chat = await api.tools.list(request({ sessionId }))
+    if (!chat.result.ok) throw new Error('tool listing failed')
+    expect(chat.result.value.tools.find(tool => tool.name === 'todo_write')).toBeUndefined()
+    expect(chat.result.value.tools.find(tool => tool.name === 'web_search'))
+      .toMatchObject({ enabled: false, required: false })
+    await ctx.fiber.dispose()
+  })
+
+  it('keeps Work orchestration available through selection and resume', async () => {
+    const agentPreset = 'standard'
+    const { api, ctx, handles } = await harness(['standard', 'minimal'])
+    await installTools(ctx)
+    const execute = vi.fn(() => Promise.resolve('subagent'))
+    ctx.tools.register({ ...nativeTool('subagent'), execute })
+    ctx.tools.register(nativeTool('workflow'))
     ctx.tools.register(nativeTool('web_search'))
 
-    const sessionId = SessionId('tools-work-defaults')
-    const created = await api.sessions.create(request({ sessionId, agentPreset: 'standard' }))
+    const sessionId = SessionId(`tools-${agentPreset}-defaults`)
+    const created = await api.sessions.create(request({ sessionId, agentPreset }))
 
     expect(created.result.ok).toBe(true)
     const agent = ctx.agents.get(sessionId)
     if (agent === undefined) throw new Error('missing tools-work-defaults agent')
-    expect(agent.session.events.filter((event) => event.type === 'tool/selection').at(-1)).toMatchObject({
-      data: { tools: ['bash', 'read', 'exit_plan_mode'] },
-    })
+    expect(agent.session.events.filter(event => event.type === 'tool/selection')).toEqual([])
     const listed = await api.tools.list(request({ sessionId }))
     expect(listed.result.ok).toBe(true)
     if (!listed.result.ok) throw new Error('unreachable')
-    expect(Object.fromEntries(listed.result.value.tools.map((tool) => [tool.name, tool.enabled]))).toEqual({
+    expect(Object.fromEntries(listed.result.value.tools.map(tool => [tool.name, tool.enabled]))).toEqual({
       bash: true,
       read: true,
-      exit_plan_mode: true,
-      web_search: false,
+      subagent: true,
+      workflow: true,
+      web_search: true,
     })
+    for (const name of ['subagent', 'workflow']) {
+      const result = await ctx.tools.execute({
+        name, arguments: {}, agent, callId: CallId(`disabled-${name}`), signal: new AbortController().signal,
+      })
+      expect(result.isError).toBe(false)
+    }
+    expect(execute).toHaveBeenCalledOnce()
+    expect((await api.tools.select(request({ sessionId, tools: ['subagent'] }))).result.ok).toBe(true)
+    expect(await ctx.tools.execute({
+      name: 'subagent', arguments: {}, agent, callId: CallId('enabled-subagent'), signal: new AbortController().signal,
+    })).toMatchObject({ isError: false, value: 'subagent' })
+    expect(execute).toHaveBeenCalledTimes(2)
+
+    await handles.get(sessionId)?.dispose()
+    expect((await api.tools.select(request({ sessionId, tools: ['missing-tool'] }))).result.ok).toBe(false)
+    const restored = ctx.agents.get(sessionId)
+    expect(restored).toBeDefined()
+    expect(ctx.tools.get('subagent', restored)).toBeDefined()
+    expect(ctx.tools.get('workflow', restored)).toBeDefined()
+    expect((await api.tools.list(request({ sessionId }))).result).toMatchObject({
+      ok: true,
+      value: { tools: [
+        { name: 'bash', enabled: true },
+        { name: 'read', enabled: true },
+        { name: 'subagent', enabled: true },
+        { name: 'web_search', enabled: true },
+        { name: 'workflow', enabled: true },
+      ] },
+    })
+    await ctx.fiber.dispose()
+  })
+
+  it('requires Chat search selection, preserves it on resume, and refuses specialized tools', async () => {
+    const { api, ctx, handles } = await harness(['standard', 'minimal'])
+    await installTools(ctx)
+    ctx.tools.register(nativeTool('web_fetch'))
+    ctx.tools.register(nativeTool('web_search'))
+    ctx.tools.register(nativeTool('subagent'))
+    const sessionId = SessionId('chat-search-selection')
+    await api.sessions.create(request({ sessionId, agentPreset: 'minimal' }))
+    const agent = ctx.agents.get(sessionId)!
+    expect((await api.tools.list(request({ sessionId }))).result).toMatchObject({
+      ok: true, value: { tools: [
+        { name: 'bash', enabled: true, required: true },
+        { name: 'read', enabled: true, required: true },
+        { name: 'web_fetch', enabled: true, required: true },
+        { name: 'web_search', enabled: false, required: false },
+      ] },
+    })
+    expect(ctx.tools.get('web_search', agent)).toBeUndefined()
+    expect((await api.tools.select(request({ sessionId, tools: ['subagent'] }))).result)
+      .toMatchObject({ ok: false, error: { code: 'tool-not-found' } })
+    expect((await api.tools.select(request({ sessionId, tools: ['web_search'] }))).result.ok).toBe(true)
+    expect(ctx.tools.get('web_search', agent)).toBeDefined()
+    await handles.get(sessionId)?.dispose()
+    await api.tools.select(request({ sessionId, tools: ['missing-tool'] }))
+    expect(ctx.tools.get('web_search', ctx.agents.get(sessionId))).toBeDefined()
+    await api.tools.select(request({ sessionId, tools: [] }))
+    expect(ctx.tools.get('web_search', ctx.agents.get(sessionId))).toBeUndefined()
+    expect(ctx.tools.get('web_fetch', ctx.agents.get(sessionId))).toBeDefined()
+    await ctx.fiber.dispose()
+  })
+
+  it('leaves a custom preset catalog unrestricted without an explicit selection', async () => {
+    const { api, ctx } = await harness(['research'])
+    await installTools(ctx)
+    ctx.tools.register(nativeTool('subagent'))
+    const sessionId = SessionId('custom-tools-default')
+    expect((await api.sessions.create(request({ sessionId, agentPreset: 'research' }))).result.ok).toBe(true)
+    expect((await api.tools.list(request({ sessionId }))).result).toMatchObject({
+      ok: true,
+      value: { tools: [{ enabled: true }, { enabled: true }, { name: 'subagent', enabled: true }] },
+    })
+    expect(ctx.tools.get('subagent', ctx.agents.get(sessionId))).toBeDefined()
+    await ctx.fiber.dispose()
   })
 
   it('restores the target preset tool catalog when a blank session changes mode', async () => {
@@ -728,6 +860,8 @@ describe('Chat and Work native-tool defaults', () => {
       'ask_user_question',
       'web_search',
       'write',
+      'subagent',
+      'workflow',
     ]) {
       ctx.tools.register(nativeTool(name))
     }
@@ -742,30 +876,27 @@ describe('Chat and Work native-tool defaults', () => {
     const switched = await api.agentPresets.select(request({ sessionId, agentPreset: 'minimal' }))
 
     expect(switched.result.ok).toBe(true)
-    expect(agent.session.events.filter((event) => event.type === 'tool/selection').at(-1)).toMatchObject({
+    expect(agent.session.events.filter(event => event.type === 'tool/selection').at(-1)).toMatchObject({
       data: {
-        tools: ['bash', 'read', 'read_image', 'glob', 'grep', 'skill', 'exit_plan_mode'],
+        tools: ['bash', 'read', 'read_image', 'glob', 'grep', 'write'],
       },
     })
     const listed = await api.tools.list(request({ sessionId }))
     expect(listed.result.ok).toBe(true)
     if (!listed.result.ok) throw new Error('unreachable')
-    expect(Object.fromEntries(listed.result.value.tools.map((tool) => [tool.name, tool.enabled]))).toEqual({
+    expect(Object.fromEntries(listed.result.value.tools.map(tool => [tool.name, tool.enabled]))).toEqual({
       bash: true,
       read: true,
       read_image: true,
       glob: true,
       grep: true,
-      skill: true,
-      exit_plan_mode: true,
-      ask_user_question: false,
       web_search: false,
-      write: false,
+      write: true,
     })
     await scope.dispose()
   })
 
-  it('keeps core tools enabled and rejects Work-only tools in Chat', async () => {
+  it('keeps core tools enabled and accepts only tools registered in the active composition', async () => {
     const { api, ctx } = await harness(['standard', 'minimal'])
     await installTools(ctx)
     ctx.tools.register(nativeTool('ask_user_question'))
@@ -782,10 +913,15 @@ describe('Chat and Work native-tool defaults', () => {
       ok: true,
       value: { tools: ['bash', 'read', 'web_search'] },
     })
-    const rejected = await api.tools.select(request({ sessionId, tools: ['job_list'] }))
+    const questions = await api.tools.select(request({ sessionId, tools: ['ask_user_question'] }))
+    expect(questions.result).toMatchObject({
+      ok: false,
+      error: { code: 'tool-not-found', details: { tool: 'ask_user_question' } },
+    })
+    const rejected = await api.tools.select(request({ sessionId, tools: ['missing_tool'] }))
     expect(rejected.result).toMatchObject({
       ok: false,
-      error: { code: 'tool-not-found', details: { tool: 'job_list' } },
+      error: { code: 'tool-not-found', details: { tool: 'missing_tool' } },
     })
     await scope.dispose()
   })
@@ -988,13 +1124,13 @@ describe('skills over the layered host registry', () => {
       },
     } as never)
     ctx.sessions.create(SessionId('h2'), {
-      meta: { cwd: '/workspace/cold', agentPreset: 'minimal' },
+      meta: { cwd: '/workspace/cold', agentPreset: 'standard' },
     })
 
     const response = await api.skills.list(request({ sessionId: SessionId('h2') }))
 
     expect(response.result).toMatchObject({ ok: true, value: { skills: [] } })
-    expect(seen).toEqual([standingKeys.get('minimal')])
+    expect(seen).toEqual([standingKeys.get('standard')])
   })
 
   it('serves the global view when the roster no longer supplies the recorded preset', async () => {
@@ -1113,8 +1249,8 @@ describe('native tools over the scoped registry', () => {
       ok: true,
       value: {
         tools: [
-          { name: 'bash', description: 'bash tool', enabled: false },
-          { name: 'read', description: 'read tool', enabled: false },
+          { name: 'bash', description: 'bash tool', enabled: false, required: false },
+          { name: 'read', description: 'read tool', enabled: false, required: false },
         ],
       },
     })
@@ -1146,7 +1282,7 @@ describe('native tools over the scoped registry', () => {
       error: { code: 'agent-busy', details: { reason: 'agent-busy' } },
     })
     ;(agent as { status: string }).status = 'idle'
-    expect(agent.session.events.some((event) => event.type === 'tool/selection')).toBe(false)
+    expect(agent.session.events.some(event => event.type === 'tool/selection')).toBe(false)
     await scope.dispose()
   })
 
@@ -1176,7 +1312,7 @@ describe('native tools over the scoped registry', () => {
     })
     expect(ctx.tools.get('read', first)).toBeUndefined()
     expect(ctx.tools.get('bash', first)).toBeDefined()
-    expect(first.session.events.filter((event) => event.type === 'tool/selection')).toHaveLength(2)
+    expect(first.session.events.filter(event => event.type === 'tool/selection')).toHaveLength(2)
     await firstScope.dispose()
     await secondScope.dispose()
   })
@@ -1198,7 +1334,7 @@ describe('native tools over the scoped registry', () => {
     expect(failed.result).toMatchObject({ ok: false, error: { code: 'internal' } })
     expect(ctx.tools.get('read', agent)).toBeDefined()
     expect(ctx.tools.get('bash', agent)).toBeUndefined()
-    expect(agent.session.events.filter((event) => event.type === 'tool/selection')).toHaveLength(1)
+    expect(agent.session.events.filter(event => event.type === 'tool/selection')).toHaveLength(1)
     await scope.dispose()
   })
 

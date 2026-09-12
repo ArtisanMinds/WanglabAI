@@ -18,6 +18,8 @@ import { describe, expect, it, vi } from 'vitest'
 import { SlotTestRuntime, usePinnedBrowserLanguages, stubSettingsScope } from '@deepseek-ai/dsh-client-test-runtime'
 import type { SessionBehaviorOverrides } from '@deepseek-ai/dsh-client-test-runtime'
 import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
+import { AttachmentId } from '@deepseek-ai/dsh-attachment'
+import { dshInjectedSessionId } from '@deepseek-ai/dsh-client-runtime/client'
 import type { ISession, SessionId } from '@deepseek-ai/dsh-client-runtime/client'
 import { apply, inject } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {
@@ -25,6 +27,8 @@ import type {
   ConversationSessionInjected, DetailsInjected,
 } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { createChatStore } from '../src/client/stores.ts'
+import type { DraftFileAttachment } from '../src/client/contract/attachments.ts'
+import type { InputState } from '../src/client/input/contract.ts'
 import type {
   TerminalDockInjected, WorkspaceBindingState, WorkspaceSelection,
 } from '../src/client/contract/slots.ts'
@@ -45,10 +49,21 @@ function sessionFakeFor() {
     loadOlder: vi.fn<ISession['loadOlder']>(() => Promise.resolve()),
     prompt: vi.fn<ISession['prompt']>(() => Promise.resolve({ ok: true, value: { accepted: true } })),
     cancel: vi.fn<ISession['cancel']>(() => Promise.resolve({ ok: true, value: { accepted: true } })),
+    command: vi.fn<ISession['command']>(() => Promise.resolve({ ok: true, value: { matched: true } })),
   } satisfies SessionBehaviorOverrides
 }
 
-async function bench() {
+async function bench(embedded = false) {
+  if (embedded) {
+    vi.stubGlobal('__DSH_EMBEDDED__', true)
+    vi.stubGlobal('__DSH_BASE_PATH__', '/candidate/chats/source')
+    vi.stubGlobal('__DSH_SESSION_ID__', ROOT)
+    vi.stubGlobal('__DSH_WORKSPACE_ROOT__', '/proj')
+    vi.stubGlobal('__WANGH_WORKSPACE__', {
+      projectId: null, root: '/proj', locked: true, chatId: 'source', chatPath: '/c/source',
+      sessionId: ROOT, folders: [],
+    })
+  }
   const runtime = await SlotTestRuntime.create()
   runtime.provide('connection', { api: { settings: {} }, isLoopback: false })
   // The plugin injects both; these specs exercise no settings path.
@@ -135,7 +150,7 @@ async function bench() {
   const inputApi = (id: SessionId) => {
     const info = runtime.sessions.provideInfo(id)!
     const state = info.hooks['input'] as {
-      getSnapshot: () => { draft: string }
+      getSnapshot: () => InputState
       subscribe: (fn: () => void) => () => void
     }
     const actions = info.props['inputActions'] as {
@@ -153,6 +168,139 @@ async function bench() {
 }
 
 describe('conversation slot inject API', () => {
+  it('shows a rejected permission command in the composer notice', async () => {
+    const b = await bench()
+    try {
+      b.sessionFake.command.mockResolvedValueOnce({
+        ok: false,
+        error: {
+          code: 'terminal-permission-active',
+          message: 'Close the workspace terminals before changing permissions',
+          details: {},
+        },
+      })
+      const composer = b.composerApi(ROOT)
+      expect(composer.command).toBeDefined()
+      expect(await composer.command!('/permission read-only')).toBe(false)
+      expect(composer.hooks.notices.getSnapshot()).toMatchObject({
+        level: 'error', text: 'Close the workspace terminals before changing permissions',
+      })
+    } finally {
+      await b.runtime.dispose()
+    }
+  })
+
+  it('opens Files after the new utility mounts before workspace activation settles', async () => {
+    const postMessage = vi.fn()
+    const parent = { postMessage } as unknown as Window
+    const initial = {
+      projectId: null, root: '/proj', locked: false, chatPath: '/',
+      sessionId: ROOT, folders: [],
+    }
+    const nextId = 'next-workspace-session' as SessionId
+    vi.stubGlobal('parent', parent)
+    vi.stubGlobal('__DSH_EMBEDDED__', true)
+    vi.stubGlobal('__DSH_BASE_PATH__', '/candidate/draft')
+    vi.stubGlobal('__DSH_SESSION_ID__', ROOT)
+    vi.stubGlobal('__DSH_WORKSPACE_ROOT__', initial.root)
+    vi.stubGlobal('__WANGH_WORKSPACE__', initial)
+    const fetchMock = vi.fn(async () => Response.json({ ...initial, sessionId: nextId, root: '/proj/src' }))
+    vi.stubGlobal('fetch', fetchMock)
+    const b = await bench()
+    const mounted = Promise.withResolvers<undefined>()
+    const activation = Promise.withResolvers<undefined>()
+    const returnActivation = Promise.withResolvers<undefined>()
+    try {
+      b.workspaceUtilityApi(ROOT)
+      const rootView = b.conversationApi(ROOT)
+      b.runtime.ctx.on('runtime/rebind-embedded-target', async (sessionId) => {
+        if (sessionId === ROOT) {
+          await returnActivation.promise
+          await b.runtime.sessions.setCurrent(ROOT)
+          return
+        }
+        await b.runtime.sessions.add({ id: nextId })
+        b.workspaceUtilityApi(nextId)
+        b.conversationApi(nextId)
+        mounted.resolve(undefined)
+        await activation.promise
+      })
+      const binding = b.workspacePickerApi().bindWorkspace({ directory: '/proj/src' })
+      await mounted.promise
+      expect(postMessage).not.toHaveBeenCalled()
+      activation.resolve(undefined)
+      await binding
+      window.dispatchEvent(new MessageEvent('message', {
+        data: { type: 'wangh:dsh:open-panel', panel: 'workspace' },
+        origin: window.location.origin,
+        source: parent,
+      }))
+      expect(b.layoutFake.openDetails).toHaveBeenCalledWith(true)
+      expect(b.conversationApi(nextId).instance.store.getSnapshot().detailsMode).toBe('workspace')
+      fetchMock.mockResolvedValueOnce(Response.json(initial))
+      const returning = b.workspacePickerApi().bindWorkspace({ directory: '/proj' })
+      await vi.waitFor(() => { expect(dshInjectedSessionId()).toBe(ROOT) })
+      window.dispatchEvent(new MessageEvent('message', {
+        data: { type: 'wangh:dsh:open-panel', panel: 'workspace' },
+        origin: window.location.origin,
+        source: parent,
+      }))
+      expect(b.layoutFake.openDetails).toHaveBeenCalledTimes(1)
+      returnActivation.resolve(undefined)
+      await returning
+      expect(b.layoutFake.openDetails).toHaveBeenCalledTimes(2)
+      b.composerApi(ROOT).openFile?.('/proj/retained.txt')
+      expect(rootView.instance.store.getSnapshot().file?.path).toBe('/proj/retained.txt')
+    } finally {
+      activation.resolve(undefined)
+      returnActivation.resolve(undefined)
+      await b.runtime.dispose()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('stages composer files, previews their cache entry, and removes only that entry', async () => {
+    vi.stubGlobal('__DSH_EMBEDDED__', true)
+    vi.stubGlobal('__DSH_BASE_PATH__', '/candidate/draft')
+    const fetchMock = vi.fn<typeof fetch>(() => Promise.resolve(Response.json({ id: 'upload-a', name: 'report.pdf' })))
+    vi.stubGlobal('fetch', fetchMock)
+    const b = await bench()
+    try {
+      const { instance } = b.conversationApi(ROOT)
+      const composer = b.composerApi(ROOT)
+      const upload = new File(['original file bytes'], 'report.pdf', { type: 'application/pdf' })
+      const controller = new AbortController()
+      const path = 'attachment:upload-a/report.pdf'
+      await expect(composer.uploadFiles?.([upload], controller.signal)).resolves.toEqual([path])
+      expect(fetchMock).toHaveBeenCalledWith('/api/v1/wanglab/dsh/attachments', expect.objectContaining({
+        method: 'POST', credentials: 'same-origin', signal: controller.signal,
+      }))
+      expect((fetchMock.mock.calls[0]?.[1]?.body as FormData).get('file')).toBe(upload)
+      expect(b.inputApi(ROOT).state.getSnapshot()).toMatchObject({
+        draft: '', occurrences: [], files: [{ path, attachmentId: 'upload-a', reference: { ref: '@report.pdf' } }],
+      })
+      composer.openFile?.(path)
+      expect(instance.store.getSnapshot()).toMatchObject({ file: { path: 'report.pdf', attachmentId: 'upload-a' }, detailsMode: 'details' })
+      expect(b.layoutFake.openDetails).toHaveBeenCalledWith()
+      composer.removeFile?.(path)
+      expect(b.inputApi(ROOT).state.getSnapshot()).toMatchObject({ files: [] })
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      expect(fetchMock).toHaveBeenLastCalledWith('/api/v1/wanglab/dsh/attachments/upload-a', expect.objectContaining({ method: 'DELETE' }))
+
+      const pending = Promise.withResolvers<Response>()
+      fetchMock.mockImplementationOnce(() => pending.promise)
+      const oldSessionUpload = composer.uploadFiles!([upload, upload], controller.signal)
+      controller.abort()
+      pending.resolve(Response.json({ id: 'stale', name: 'stale.pdf' }))
+      await expect(oldSessionUpload).rejects.toMatchObject({ name: 'AbortError' })
+      expect(fetchMock).toHaveBeenCalledTimes(3)
+      expect(b.inputApi(ROOT).state.getSnapshot()).toMatchObject({ files: [] })
+    } finally {
+      await b.runtime.dispose()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('assembles the thin API side-effect-free', async () => {
     const b = await bench()
     const { injected } = b.conversationApi(ROOT)
@@ -162,6 +310,7 @@ describe('conversation slot inject API', () => {
     expect(injected.views.list().map(v => v.id)).toEqual(['chat'])
 
     const chatView = b.chatViewApi(ROOT)
+    expect(chatView.injected.editMessage).toBeUndefined()
     chatView.injected.loadOlder()
     expect(b.sessionFake.loadOlder).toHaveBeenCalledTimes(1)
     chatView.injected.forkAt(17)
@@ -172,6 +321,115 @@ describe('conversation slot inject API', () => {
       method: 'fork', args: [{ sessionId: ROOT, atSeq: 17, increaseTitle: true }],
     })
     await b.runtime.dispose()
+  })
+
+  it('resends edited text and images in the same chat while carrying the unsent draft', async () => {
+    const b = await bench(true)
+    const created = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:edit-image')
+    const revoked = vi.spyOn(URL, 'revokeObjectURL').mockReturnValue(undefined)
+    const childId = 'session-edit-child' as SessionId
+    await b.runtime.sessions.add({ id: childId, session: sessionFakeFor() })
+    const fetchMock = vi.fn(async () => Response.json({
+      result: { ok: true, value: { accepted: true } },
+      workspace: {
+        projectId: null, root: '/proj', locked: true, chatId: 'source', chatPath: '/c/source',
+        sessionId: childId, folders: [],
+      },
+    }))
+    vi.stubGlobal('fetch', fetchMock)
+    const rebound = vi.fn()
+    b.runtime.ctx.on('runtime/rebind-embedded-target', rebound)
+    const attachment = {
+      attachmentId: AttachmentId('image-edit'), mediaType: 'image/png', name: 'invoice.png',
+      bytes: 1, width: 1, height: 1,
+    } as const
+    vi.spyOn(b.runtime.sessions.binding(ROOT)!.session as ISession, 'readAttachment')
+      .mockResolvedValue({ ok: true, value: { attachment, data: Uint8Array.of(1) } })
+    b.inputApi(ROOT).actions.setDraft('unsent source draft')
+    const draftFile: DraftFileAttachment = {
+      path: '/proj/draft.pdf',
+      reference: { source: 'reference', ref: '@/proj/draft.pdf', label: 'draft.pdf', clipboardText: '@/proj/draft.pdf' },
+    }
+    b.conversationApi(ROOT).injected.restoreFiles([draftFile])
+    try {
+      await b.chatViewApi(ROOT).injected.editMessage!({
+        kind: 'user', seq: 4, time: 1, source: { kind: 'user' },
+        content: [
+          { type: 'text', text: '@"/proj/invoice 1.pdf"\nRead again' },
+          { type: 'image', attachment },
+        ],
+      })
+      expect(fetchMock).toHaveBeenCalledOnce()
+      const [path, options] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
+      expect(path).toBe('/candidate/chats/source/_wangh/edit')
+      expect(JSON.parse(options.body as string)).toMatchObject({
+        sessionId: ROOT, beforeSeq: 4,
+        content: [
+          { type: 'image', mediaType: 'image/png', data: 'AQ==' },
+          { type: 'text', text: '@"/proj/invoice 1.pdf"\nRead again' },
+        ],
+      })
+      expect(rebound).toHaveBeenCalledWith(childId, '/proj', false)
+      expect(dshInjectedSessionId()).toBe(childId)
+      expect(b.inputApi(childId).state.getSnapshot()).toMatchObject({ draft: 'unsent source draft', files: [draftFile] })
+      expect(b.inputApi(ROOT).state.getSnapshot().draft).toBe('unsent source draft')
+      expect(b.runtime.sessions.calls.some(call => call.method === 'fork')).toBe(false)
+      expect(b.sessionFake.prompt).not.toHaveBeenCalled()
+    } finally {
+      await b.runtime.dispose()
+      created.mockRestore()
+      revoked.mockRestore()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('keeps the original session and draft when an edit is rejected', async () => {
+    const b = await bench(true)
+    b.inputApi(ROOT).actions.setDraft('unsent')
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+      result: { ok: false, error: { code: 'agent-busy', message: 'Busy' } },
+    })))
+    const rebound = vi.fn()
+    b.runtime.ctx.on('runtime/rebind-embedded-target', rebound)
+    try {
+      await expect(b.chatViewApi(ROOT).injected.editMessage!({
+        kind: 'user', seq: 1, time: 1, source: { kind: 'user' },
+        content: [{ type: 'text', text: 'edited message' }],
+      })).rejects.toThrow('请等待本次回复结束后再编辑')
+      expect(rebound).not.toHaveBeenCalled()
+      expect(dshInjectedSessionId()).toBe(ROOT)
+      expect(b.inputApi(ROOT).state.getSnapshot().draft).toBe('unsent')
+    } finally {
+      await b.runtime.dispose()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('does not reopen an edited chat after the user navigates away', async () => {
+    const b = await bench(true)
+    const pending = Promise.withResolvers<Response>()
+    const fetchMock = vi.fn(() => pending.promise)
+    vi.stubGlobal('fetch', fetchMock)
+    const rebound = vi.fn()
+    b.runtime.ctx.on('runtime/rebind-embedded-target', rebound)
+    try {
+      const request = b.chatViewApi(ROOT).injected.editMessage!({
+        kind: 'user', seq: 4, time: 1, source: { kind: 'user' },
+        content: [{ type: 'text', text: 'edited message' }],
+      })
+      await vi.waitFor(() => { expect(fetchMock).toHaveBeenCalledOnce() })
+      vi.stubGlobal('__DSH_SESSION_ID__', 'other-chat')
+      pending.resolve(Response.json({ result: { ok: true }, workspace: {
+        projectId: null, root: '/proj', locked: true, chatId: 'source', chatPath: '/c/source',
+        sessionId: 'edited-session', folders: [],
+      } }))
+      await request
+      expect(dshInjectedSessionId()).toBe('other-chat')
+      expect(rebound).not.toHaveBeenCalled()
+    } finally {
+      await b.runtime.dispose()
+      vi.unstubAllGlobals()
+    }
   })
 
   it('the provide-channel input face submits through the machine sink: trim, transactional clear, failure retains the draft', async () => {
@@ -209,7 +467,7 @@ describe('conversation slot inject API', () => {
     expect(b.inputApi(ROOT).state).toBe(state)
     // The draft mirror rides the conversation inject face.
     const mirrored: string[] = []
-    const unbind = injected.bindDraftMirror(text => mirrored.push(text))
+    const unbind = injected.bindDraftMirror(text => mirrored.push(text), () => {})
     actions.setDraft('mirrored text')
     expect(mirrored).toEqual(['mirrored text'])
     unbind()
@@ -455,9 +713,11 @@ describe('details inject API', () => {
     globalThis.fetch = fetchMock
 
     let b: Awaited<ReturnType<typeof bench>> | undefined
+    let finishRebind!: () => void
+    const activation = new Promise<void>((resolve) => { finishRebind = resolve })
     try {
       b = await bench()
-      const rebound = vi.fn()
+      const rebound = vi.fn(() => activation)
       b.runtime.ctx.on('runtime/rebind-embedded-target', rebound)
       window.dispatchEvent(new MessageEvent('message', {
         data: { type: 'wangh:dsh:open-panel', panel: 'workspace' },
@@ -471,10 +731,19 @@ describe('details inject API', () => {
         expect(openDetails).toHaveBeenCalledTimes(1)
       })
       expect(fetchMock).not.toHaveBeenCalled()
-      await expect(b.workspacePickerApi().bindWorkspace({
+      const bound = vi.fn()
+      const binding = b.workspacePickerApi().bindWorkspace({
         projectId: 2,
         folderId: 'folder-2',
-      })).resolves.toMatchObject({
+      }).then((value) => {
+        bound(value)
+        return value
+      })
+      await vi.waitFor(() => { expect(rebound).toHaveBeenCalledOnce() })
+      expect(bound).not.toHaveBeenCalled()
+      expect(parent.postMessage).not.toHaveBeenCalled()
+      finishRebind()
+      await expect(binding).resolves.toMatchObject({
         projectId: 2,
         root: '/workspace/project-2',
         chatId: 'draft-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
@@ -498,9 +767,7 @@ describe('details inject API', () => {
         folderId: 'folder-2',
       }, window.location.origin)
 
-      // A child-folder selection keeps the same native session and cwd.  The
-      // host binding changes, but activating the resident DSH target again
-      // would add an avoidable round trip and flicker the Hero.
+      // Selecting the same directory preserves the native Session and cwd.
       const rebindCount = rebound.mock.calls.length
       await expect(b.workspacePickerApi().bindWorkspace({
         projectId: 2,
@@ -522,13 +789,14 @@ describe('details inject API', () => {
       expect(uploadCall?.[1]).toMatchObject({ method: 'POST', credentials: 'same-origin' })
       expect((uploadCall?.[1]?.body as FormData).get('file')).toBe(upload)
       expect(b.inputApi(ROOT).state.getSnapshot()).toMatchObject({
-        draft: '@notes.txt ',
-        occurrences: [{
+        draft: '',
+        occurrences: [],
+        files: [{ path: 'reports/notes.txt', reference: {
           source: 'reference',
           ref: '@reports/notes.txt',
           label: 'notes.txt',
           appearance: 'file',
-        }],
+        } }],
       })
 
       await expect(details.saveFile?.('/workspace/project-2/reports/notes.txt', 'updated'))
@@ -581,7 +849,32 @@ describe('details inject API', () => {
       expect(b.layoutFake.closeTerminal).toHaveBeenCalledTimes(1)
       // Re-selecting the same workspace is a no-op for the resident frame.
       expect(parent.postMessage).toHaveBeenCalledTimes(1)
+
+      window.dispatchEvent(new MessageEvent('message', {
+        data: { type: 'wangh:dsh:open-panel', panel: 'workspace' },
+        origin: window.location.origin,
+        source: parent as unknown as Window,
+      }))
+      expect(openDetails).toHaveBeenCalledTimes(1)
+      const nextSession = 'session-2' as SessionId
+      await b.runtime.sessions.add({ id: nextSession })
+      const nextState = b.conversationApi(nextSession).instance
+      nextState.actions.setDetailsMode('details')
+      b.workspaceUtilityApi(nextSession)
+      await vi.waitFor(() => { expect(openDetails).toHaveBeenCalledTimes(2) })
+      expect(nextState.store.getSnapshot().detailsMode).toBe('workspace')
+
+      const child = 'session-2-child' as SessionId
+      await b.runtime.sessions.add({ id: child })
+      b.workspaceUtilityApi(child)
+      window.dispatchEvent(new MessageEvent('message', {
+        data: { type: 'wangh:dsh:open-panel', panel: 'workspace' },
+        origin: window.location.origin,
+        source: parent as unknown as Window,
+      }))
+      expect(openDetails).toHaveBeenCalledTimes(3)
     } finally {
+      finishRebind()
       await b?.runtime.dispose()
       globalThis.fetch = originalFetch
       if (originalParent === undefined) delete (window as unknown as { parent?: Window }).parent

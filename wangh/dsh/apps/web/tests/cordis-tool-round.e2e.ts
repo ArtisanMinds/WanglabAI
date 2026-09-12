@@ -82,7 +82,7 @@ describe('web e2e: Cordis tools use their owned cards', () => {
     await page.goto(scaffold.baseUrl, { waitUntil: 'load' })
     await page.waitForSelector('[class*="frame"]', { timeout: 30_000 })
     await connectFreshWorkspace(page, scaffold.workspaceCwd)
-    await enableExtensions(page, CORDIS_TOOLS)
+    await enableExtensions(page, CORDIS_TOOLS.map(name => name.replaceAll('_', ' ')))
   }, 120_000)
 
   afterAll(async () => {

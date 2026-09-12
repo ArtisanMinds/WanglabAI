@@ -181,26 +181,16 @@ def test_blank_chat_protocol_gets_deepseek_catalog_identity(provider_config_modu
     ]
 
 
-def test_missing_deepseek_adds_canonical_v4_flash_to_chat_connection(
-    provider_config_module,
-):
-    configs = {
-        "0": {
-            "enable": True,
-            "api_type": "openai",
-            "models": {"existing-chat": {"name": "Existing Chat"}},
-        }
-    }
+@pytest.mark.parametrize("models", [
+    {"existing-chat": {"name": "Existing Chat"}},
+    {"deepseek-flash": {"name": "Deepseek flash"}},
+])
+def test_startup_preserves_administrator_catalog(provider_config_module, models):
+    configs = {"0": {"enable": True, "api_type": "openai", "models": models}}
+    snapshot = copy.deepcopy(configs)
     keys = ["key"]
     urls = ["https://new-api.test/v1"]
 
-    assert provider_config_module._split_deepseek_connection(configs, keys, urls)
-    assert configs["0"]["models"]["deepseek-v4-flash"] == {
-        "name": "DeepSeek V4 Flash",
-        "provider_family": "deepseek",
-        "catalogProvider": "deepseek",
-    }
-    snapshot = copy.deepcopy(configs)
     assert not provider_config_module._split_deepseek_connection(configs, keys, urls)
     assert configs == snapshot
 

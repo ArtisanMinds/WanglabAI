@@ -62,6 +62,27 @@ async function baseContext(): Promise<Context> {
 }
 
 describe('session.search', () => {
+  it('intersects an embedding host session selection with the visible sessions', async () => {
+    const ctx = await baseContext()
+    ctx.sessions.create(sid('owned'), { meta: header('owned') })
+    ctx.sessions.create(sid('other-user'), { meta: header('other-user') })
+    const list = vi.fn(() => Promise.resolve([]))
+    ctx.provide('sessionPersistence', { list } as never)
+    const searchSessions = vi.fn(() => Promise.resolve({ items: [hit('other-user'), hit('owned'), hit('unknown')] }))
+    ctx.provide('sessionQuery', { searchSessions } as never)
+    const api = createApiProxy(ctx, defaults)
+    const response = await api.sessions.search({
+      rpcId: RpcId('owned-search'), payload: { query: 'match', sessionIds: [sid('owned'), sid('unknown')] },
+    }, new AbortController().signal)
+    expect(response.result).toEqual({
+      ok: true, value: { items: [{ sessionId: 'owned', snippet: 'match 0' }], hasMore: false },
+    })
+    expect(searchSessions).toHaveBeenCalledWith(expect.objectContaining({
+      sessionFilters: [{ kind: 'id', values: [sid('owned')] }],
+    }), expect.anything())
+    expect(list).toHaveBeenCalledExactlyOnceWith(expect.any(AbortSignal), [sid('owned'), sid('unknown')])
+  })
+
   it('searches only list-visible ids and current conversation-message events', async () => {
     const ctx = await baseContext()
     const live = ctx.sessions.create(sid('live'), { meta: header('live', '/live') })
@@ -129,6 +150,7 @@ describe('session.search', () => {
     ]
     expect(query).toEqual({
       query: 'matching answer',
+      sessionFilters: [{ kind: 'id', values: expect.arrayContaining([sid('live'), sid('cold')]) }],
       eventFilters: [
         {
           kind: 'type',
@@ -138,6 +160,7 @@ describe('session.search', () => {
       ],
       limit: 20,
     })
+    expect(query.sessionFilters?.[0]).toHaveProperty('values', expect.not.arrayContaining([sid('legacy')]))
     expect(exec.signal).toBe(signal)
   })
 
@@ -195,7 +218,7 @@ describe('session.search', () => {
     })
   })
 
-  it('pages the globally ranked stream until the 20-item Host boundary is known', async () => {
+  it('pages the scoped ranked stream until the 20-item Host boundary is known', async () => {
     const ctx = await baseContext()
     const items = Array.from({ length: 21 }, (_, index) => hit(`visible-${index}`, index))
     for (const item of items) {
@@ -713,7 +736,7 @@ describe('session.search', () => {
     }
   })
 
-  it('keeps visibility sets above SQLite variable limits out of provider bindings', async () => {
+  it('passes large visibility sets to the provider as a session selection', async () => {
     const ctx = await baseContext()
     const cold = Array.from(
       { length: 32_751 },
@@ -741,7 +764,9 @@ describe('session.search', () => {
       },
     })
     expect(searchSessions).toHaveBeenCalledOnce()
-    expect(searchSessions.mock.calls[0]?.[0]).not.toHaveProperty('sessionFilters')
+    expect(searchSessions.mock.calls[0]?.[0].sessionFilters).toEqual([
+      { kind: 'id', values: cold.map(item => item.id) },
+    ])
   })
 
   it('propagates cancellation after persistent session listing', async () => {

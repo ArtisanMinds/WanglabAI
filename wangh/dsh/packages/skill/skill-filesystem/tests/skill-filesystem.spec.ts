@@ -815,7 +815,7 @@ describe('FileSystemSkillProvider', () => {
     await expect(ctx.plugin(SkillFileSystem, { watchStabilityThresholdMs: 0 })).rejects.toThrow('watchStabilityThresholdMs')
   })
 
-  it('uses default home root resolution without exposing builtin skills', async () => {
+  it('resolves home roots from the environment and leaves bundled roots to their explicit provider', async () => {
     const previousDshHome = process.env.DSH_HOME
     const previousAgentsHome = process.env.DSH_AGENTS_HOME
     const previousBundledSkillDir = process.env.DSH_BUNDLED_SKILL_DIR
@@ -830,11 +830,9 @@ describe('FileSystemSkillProvider', () => {
       const ctx = new Context()
       await ctx.plugin(SkillRegistry)
       await ctx.plugin(SkillFileSystem, { watch: false })
-      expect((await ctx.skills.list()).map(skill => skill.name)).toEqual(['env-bundled-skill', 'env-skill'])
+      expect((await ctx.skills.list()).map(skill => skill.name)).toEqual(['env-skill'])
 
-      // Isolated providers see only their explicit roots: the environment
-      // bundled root is a default root, so includeDefaultRoots: false must
-      // drop it — isolated providers never re-claim the app's builtins.
+      // An isolated custom provider does not claim the app's bundled skills.
       const isolated = new Context()
       await isolated.plugin(SkillRegistry)
       const customOnly = join(envHome, 'custom-only')

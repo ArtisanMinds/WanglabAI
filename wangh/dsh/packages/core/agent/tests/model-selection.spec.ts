@@ -3,6 +3,7 @@ import { Context } from '@deepseek-ai/cordis'
 import SystemPrompt from '@wanglab-ai/wangh-system-prompt'
 import {
   agentEvents,
+  currentModelSelection,
   installModelSelection,
   type Agent,
   type ModelSelectionRef,
@@ -19,6 +20,7 @@ describe('installModelSelection()', () => {
     const seed: LlmCallConfig = { provider: 'seed', model: 'seed', temperature: 0.2 }
     const signal = new AbortController().signal
 
+    expect(currentModelSelection(ctx)).toBeUndefined()
     expect((await ctx.systemPrompt.assemble()).variables).toEqual({})
     await expect(agentEvents(ctx, agent).waterfall(
       'agent/request', { turn: 1, step: 0, signal }, () => Promise.resolve(seed),
@@ -31,6 +33,7 @@ describe('installModelSelection()', () => {
     }
     expect((await ctx.systemPrompt.assemble()).variables).toMatchObject({ provider: 'alpha', model: 'a1' })
     selection.current = { provider: 'beta', model: 'b1' }
+    expect(currentModelSelection(ctx)).toEqual({ provider: 'beta', model: 'b1' })
     await expect(agentEvents(ctx, agent).waterfall(
       'agent/request', { turn: 1, step: 0, signal }, () => Promise.resolve(seed),
     )).resolves.toEqual({
@@ -52,10 +55,24 @@ describe('installModelSelection()', () => {
     )).resolves.toEqual({ provider: 'beta', model: 'b1', temperature: 0.2 })
 
     dispose()
+    expect(currentModelSelection(ctx)).toBeUndefined()
     expect((await ctx.systemPrompt.assemble()).variables).toEqual({})
     await expect(agentEvents(ctx, agent).waterfall(
       'agent/request', { turn: 2, step: 0, signal }, () => Promise.resolve(seed),
     )).resolves.toBe(seed)
     await ctx.fiber.dispose()
+  })
+
+  it('keeps selections isolated and withdraws them when the owning context is disposed', async () => {
+    const ctx = new Context()
+    const other = new Context()
+    installModelSelection(ctx, { current: { provider: 'fresh', model: 'm' }, assembled: undefined })
+    expect(currentModelSelection(other)).toBeUndefined()
+    const selection = currentModelSelection(ctx)!
+    selection.provider = 'changed outside the owner'
+    expect(currentModelSelection(ctx)?.provider).toBe('fresh')
+    await ctx.fiber.dispose()
+    expect(currentModelSelection(ctx)).toBeUndefined()
+    await other.fiber.dispose()
   })
 })

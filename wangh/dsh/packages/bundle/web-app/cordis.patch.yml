@@ -274,10 +274,6 @@
     - id: ui-settings-plugins
       name: '@deepseek-ai/dsh-client-ui-settings-plugins'
 
-    # Plan control: the composer plan seat over the plan projection + /plan channel.
-    - id: ui-plan
-      name: '@deepseek-ai/dsh-client-ui-plan'
-
     - id: ui-user-questions
       name: '@deepseek-ai/dsh-client-ui-user-questions'
 
@@ -329,11 +325,9 @@
 - id: tool-str-replace-editor
   disabled: true
 
-# The skill registry remains host-owned and has one filesystem provider for the
-# process. Presets select the model-facing `tool-skill` row, but must not create
-# a watcher or an isolated filesystem view per standing composition. Keeping
-# this base row enabled also makes the browser RPC and cold transcript reader
-# resolve the same catalog without crossing package-local scope identities.
+# The host skill registry keeps workspace and bundled providers independent so
+# cold browser RPCs can read installed skills before an Executor route exists.
+# Presets select `tool-skill`; they do not mount providers or watchers per session.
 
 - id: skill-filesystem
   config:

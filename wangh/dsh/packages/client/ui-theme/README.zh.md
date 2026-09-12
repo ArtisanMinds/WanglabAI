@@ -12,6 +12,8 @@
 
 两条路径在构造上互斥。`scrollbar-width`／`scrollbar-color` 写在 `@supports not selector(::-webkit-scrollbar)` 之内，因为这两个属性中的任一个只要取非 `auto` 值，Chromium 与 Safari 就会丢弃该元素上的全部 `::-webkit-scrollbar*` 规则，`::-webkit-scrollbar-thumb:hover` 也在其中——若无条件地同时声明，`--dsh-scrollbar-thumb-hover` 在任何引擎上都不会被渲染。因此 Firefox 走标准属性，WebKit 系引擎走伪元素，hover token 只经由伪元素这条路径渲染。相关原理与实测计算值见[滚动条 Agent Note](../../../.agents/notes/implemented/bug-fix/2026-07-28-themed-scrollbars-and-reserved-gutter.md)。
 
+嵌入 WanglabAI 的对话额外加载 `embedded.css`，使用 OpenWebUI 本地的 Inter/Vazirmatn 字体资源、字体栈、标题尺寸和段落间距。同源父窗口通过常驻消息桥提供浅色、深色、OLED 深色或跟随系统的外观，以及 100–150% 的字号。主题运行时解析该偏好但不写入 DSH 设置，稍后返回的 DSH 设置也不会覆盖它。字体 token 使用根字号相对单位，调整字号无需重建 iframe。样式表和消息监听器跟随插件生命周期；独立 DSH 在默认根字号下保留原有排版。
+
 ## 模型体验
 
 无。主题服务管理浏览器偏好；这里没有任何内容进入模型请求。

@@ -1,6 +1,5 @@
 - listbox "Trigger suggestions":
   - text: Commands
   - option "compact Compact older conversation history" [selected]
-  - option "export Download this Session log as a ZIP archive"
-  - option "goal set or view the goal for a long-running task"
-  - option "plan Enter or leave plan mode"
+  - option "export Download this conversation log as a ZIP archive"
+  - option "goal Set or view a long-running task goal"

@@ -15,7 +15,7 @@ export {
   approveEscalation,
   escalationHintMarker,
   sandboxDenialMarker,
-  validateEscalationArgs,
+  resolveEscalationArgs,
 } from './escalation.ts'
 export type { EscalationApproval, EscalationApprover, EscalationOutcome, EscalationRequest } from './escalation.ts'
 export { canonicalPath, writableRoots } from './roots.ts'

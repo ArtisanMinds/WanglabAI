@@ -20,5 +20,9 @@
 
 .option[data-mode='standard'],
 .mark[data-mode='standard'] {
-  --preset-mode-color: var(--dsw-alias-label-primary);
+  --preset-mode-color: var(--dsw-alias-state-warn-primary);
+}
+
+.option[data-mode] {
+  color: var(--preset-mode-color);
 }

@@ -10,11 +10,13 @@ import shutil
 import signal
 import stat as stat_module
 import subprocess
+import threading
 import time
 import uuid
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager, contextmanager, suppress
 from pathlib import Path
-from typing import AsyncIterator, NoReturn
+from typing import AsyncIterator, Iterator, NoReturn
+from urllib.parse import quote
 
 if os.name == "posix":
     import fcntl
@@ -64,7 +66,7 @@ HOP_HEADERS = {
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.client = httpx.AsyncClient(
         timeout=httpx.Timeout(connect=10, read=None, write=None, pool=10),
-        limits=httpx.Limits(max_connections=128, max_keepalive_connections=32),
+        limits=httpx.Limits(max_connections=128, max_keepalive_connections=32, keepalive_expiry=4),
     )
     try:
         yield
@@ -80,6 +82,7 @@ UPLOAD_CHUNK_BYTES = 1024 * 1024
 PROMPT_RECEIPT_LIMIT = 4096
 PROMPT_HISTORY_PAGE_SIZE = 200
 PROMPT_HISTORY_MAX_PAGES = 50
+BUNDLED_SKILLS_ROOT = Path("/opt/wangh/bundled-skills")
 MUTATION_RECOVERY_GRACE_SECONDS = 2.0
 MUTATION_RECOVERY_POLL_SECONDS = 0.2
 _prompt_receipt_lock = asyncio.Lock()
@@ -88,6 +91,8 @@ _prompt_receipt_rpc_locks: dict[str, tuple[asyncio.Lock, int]] = {}
 _fork_receipt_lock = asyncio.Lock()
 _workspace_upload_lock = asyncio.Lock()
 _workspace_trash_lock = asyncio.Lock()
+_executor_file_lock_guard = threading.Lock()
+_executor_file_locks: dict[Path, tuple[threading.Lock, int]] = {}
 _prompt_receipts: dict[str, dict[str, object]] | None = None
 _RECEIPT_METHODS = {"session.prompt", "session.fork"}
 
@@ -220,7 +225,7 @@ def _trash_root() -> Path:
     return _workspace_root() / TRASH_DIRECTORY_NAME
 
 
-def _workspace_entry(value: str) -> tuple[Path, str]:
+def _workspace_entry(value: str, workspace_root: str | None = None) -> tuple[Path, str]:
     root = _workspace_root()
     candidate = Path(value)
     if not candidate.is_absolute():
@@ -238,7 +243,13 @@ def _workspace_entry(value: str) -> tuple[Path, str]:
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Reserved WangH workspace path",
         )
-    return resolved, relative.as_posix()
+    if workspace_root is not None:
+        scope, _ = _workspace_entry(workspace_root)
+        if resolved == scope or not resolved.is_relative_to(scope):
+            raise HTTPException(status_code=403, detail="Path escapes the conversation workspace")
+    # Validate the target, but recycle or rename the link itself.
+    entry = candidate.parent.resolve(strict=False) / candidate.name
+    return entry, entry.relative_to(root).as_posix()
 
 
 def _trash_bucket(trash_id: str) -> Path:
@@ -260,8 +271,8 @@ def _write_trash_metadata(bucket: Path, metadata: dict[str, object]) -> None:
     os.replace(temporary, target)
 
 
-def _trash_workspace_entry(path: str, trash_id: str) -> dict[str, object]:
-    source, relative = _workspace_entry(path)
+def _trash_workspace_entry(path: str, trash_id: str, workspace_root: str | None = None) -> dict[str, object]:
+    source, relative = _workspace_entry(path, workspace_root)
     if not source.exists() and not source.is_symlink():
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -301,7 +312,7 @@ def _trash_workspace_entry(path: str, trash_id: str) -> dict[str, object]:
     }
 
 
-def _restore_workspace_entry(trash_id: str) -> dict[str, object]:
+def _restore_workspace_entry(trash_id: str, workspace_root: str | None = None) -> dict[str, object]:
     bucket = _trash_bucket(trash_id)
     try:
         metadata = json.loads((bucket / "metadata.json").read_text(encoding="utf-8"))
@@ -316,7 +327,7 @@ def _restore_workspace_entry(trash_id: str) -> dict[str, object]:
             status_code=status.HTTP_409_CONFLICT,
             detail="WangH trash metadata is invalid",
         )
-    destination, relative = _workspace_entry(original)
+    destination, relative = _workspace_entry(original, workspace_root)
     payload = bucket / "payload"
     if not payload.exists() and not payload.is_symlink():
         raise HTTPException(
@@ -334,8 +345,42 @@ def _restore_workspace_entry(trash_id: str) -> dict[str, object]:
     return {"path": str(destination), "workspace_path": relative, "trash_id": trash_id}
 
 
-def _purge_trash_entries(trash_ids: list[str] | None) -> dict[str, int]:
+def _workspace_trash(workspace_root: str) -> list[dict[str, object]]:
+    scope = _workspace_root() if workspace_root == str(_workspace_root()) else _workspace_entry(workspace_root)[0]
     root = _trash_root()
+    entries = []
+    for bucket in root.iterdir() if root.exists() else []:
+        if not bucket.is_dir() or bucket.is_symlink():
+            continue
+        try:
+            metadata = json.loads((bucket / "metadata.json").read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            continue  # A trash operation has not committed its metadata yet.
+        original = (_workspace_root() / metadata["original_path"]).resolve(strict=False)
+        if not original.is_relative_to(scope) or original == scope:
+            continue
+        payload = bucket / "payload"
+        try:
+            size, count = _directory_usage(payload) if payload.is_dir() and not payload.is_symlink() else (
+                (payload.stat().st_size, 1) if payload.is_file() and not payload.is_symlink() else (0, 0)
+            )
+        except FileNotFoundError:
+            continue
+        entries.append({
+            "trash_id": bucket.name, "path": original.relative_to(scope).as_posix(),
+            "name": original.name, "type": metadata["type"], "size": size,
+            "file_count": count, "deleted_at": metadata["deleted_at"],
+        })
+    return sorted(entries, key=lambda item: item["deleted_at"], reverse=True)
+
+
+def _purge_trash_entries(trash_ids: list[str] | None, workspace_root: str | None = None) -> dict[str, int]:
+    root = _trash_root()
+    if workspace_root is not None:
+        eligible = {entry["trash_id"] for entry in _workspace_trash(workspace_root)}
+        if trash_ids is not None and any(trash_id not in eligible for trash_id in trash_ids):
+            raise HTTPException(status_code=403, detail="Trash entry is outside the workspace")
+        trash_ids = sorted(eligible) if trash_ids is None else trash_ids
     if trash_ids is None:
         candidates = list(root.iterdir()) if root.exists() else []
     else:
@@ -352,8 +397,9 @@ def _purge_trash_entries(trash_ids: list[str] | None) -> dict[str, int]:
     return {"purged": purged}
 
 
-def _workspace_used_bytes(root: Path) -> int:
+def _directory_usage(root: Path) -> tuple[int, int]:
     total = 0
+    count = 0
     pending = [root]
     while pending:
         current = pending.pop()
@@ -365,11 +411,111 @@ def _workspace_used_bytes(root: Path) -> int:
                             pending.append(Path(entry.path))
                         elif entry.is_file(follow_symlinks=False):
                             total += entry.stat(follow_symlinks=False).st_size
+                            count += 1
                     except (FileNotFoundError, PermissionError):
                         continue
         except (FileNotFoundError, PermissionError):
             continue
-    return total
+    return total, count
+
+
+def _workspace_used_bytes(root: Path) -> int:
+    return _directory_usage(root)[0]
+
+
+def _directory_sizes(roots: list[Path]) -> dict[Path, tuple[int, int]]:
+    """Measure overlapping roots once and roll file sizes up to each directory."""
+    unique_roots = set(roots)
+    scan_roots = [root for root in unique_roots if not any(parent in unique_roots for parent in root.parents)]
+    sizes: dict[Path, tuple[int, int]] = {}
+    pending = list(scan_roots)
+    while pending:
+        directory = pending.pop()
+        total = count = 0
+        try:
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            pending.append(Path(entry.path))
+                        elif entry.is_file(follow_symlinks=False):
+                            total += entry.stat(follow_symlinks=False).st_size
+                            count += 1
+                    except FileNotFoundError:
+                        continue
+        except FileNotFoundError:
+            continue
+        sizes[directory] = (total, count)
+    for directory in sorted(sizes, key=lambda path: len(path.parts), reverse=True):
+        if directory.parent in sizes:
+            parent_bytes, parent_count = sizes[directory.parent]
+            size, count = sizes[directory]
+            sizes[directory.parent] = (parent_bytes + size, parent_count + count)
+    return sizes
+
+
+@app.post("/workspace/storage/batch")
+async def workspace_storage_batch(request: Request) -> dict[str, object]:
+    _verify_terminal_key(request)
+    body = await request.json()
+    roots = body.get("roots") if isinstance(body, dict) else None
+    if not isinstance(roots, list) or any(not isinstance(root, str) for root in roots):
+        raise HTTPException(status_code=400, detail="Workspace roots are required")
+    directories = [_workspace_entry(root)[0] for root in dict.fromkeys(roots)]
+    quota_roots = _quota_accounting_roots()
+    async with _workspace_trash_lock:
+        sizes, trash = await asyncio.gather(
+            asyncio.to_thread(_directory_sizes, [*directories, *quota_roots]),
+            asyncio.to_thread(_workspace_trash, str(_workspace_root())),
+        )
+    deleted = [(Path(_workspace_root() / entry["path"]), entry) for entry in trash]
+    quota_used = sum(sizes.get(root, (0, 0))[0] for root in quota_roots)
+    if _workspace_quota_scope() == "projects":
+        quota_used += sum(entry["size"] for path, entry in deleted if any(path.is_relative_to(root) for root in quota_roots))
+    scopes = {}
+    for directory in directories:
+        active_bytes, count = sizes.get(directory, (0, 0))
+        deleted_bytes = sum(entry["size"] for path, entry in deleted if path.is_relative_to(directory))
+        scopes[str(directory)] = {
+            "used_bytes": active_bytes + deleted_bytes,
+            "active_bytes": active_bytes,
+            "deleted_bytes": deleted_bytes,
+            "object_count": count,
+            "directories": {path.name: size for path, (size, _) in sizes.items() if path.parent == directory},
+        }
+    quota = _workspace_quota_bytes()
+    return {
+        "quota_bytes": quota, "quota_used_bytes": quota_used,
+        "available_bytes": max(0, quota - quota_used), "scopes": scopes,
+    }
+
+
+@app.get("/workspace/storage")
+async def workspace_storage(request: Request, root: str = Query(...), directory: str | None = None) -> dict[str, object]:
+    _verify_terminal_key(request)
+    scope, _ = _workspace_entry(root)
+    listed = scope if directory in (None, root) else _workspace_entry(directory, root)[0]
+    async with _workspace_trash_lock:
+        sizes, trash = await asyncio.gather(
+            asyncio.to_thread(_directory_sizes, [scope]),
+            asyncio.to_thread(_workspace_trash, str(scope)),
+        )
+    active_bytes, file_count = sizes.get(scope, (0, 0))
+    deleted_bytes = sum(entry["size"] for entry in trash)
+    metered = any(scope.is_relative_to(root) for root in _quota_accounting_roots())
+    quota_used = await asyncio.to_thread(_quota_used_bytes) if metered else 0
+    return {
+        "used_bytes": active_bytes + deleted_bytes,
+        "active_bytes": active_bytes,
+        "deleted_bytes": deleted_bytes,
+        "object_count": file_count,
+        "trash": trash,
+        "directories": {path.name: size for path, (size, _) in sizes.items() if path.parent == listed},
+        "hard_limit": metered and _workspace_has_hard_quota(),
+        "quota_scope": _workspace_quota_scope() if metered else "general",
+        "quota_used_bytes": quota_used,
+        "quota_bytes": _workspace_quota_bytes() if metered else 0,
+    }
 
 
 def _workspace_pool(root: Path) -> dict[str, int] | None:
@@ -396,15 +542,27 @@ def _workspace_quota_bytes() -> int:
 
 def _workspace_quota_scope() -> str:
     scope = os.environ.get("AGENT_WORKSPACE_QUOTA_SCOPE", "workspace").strip().lower()
-    return "user-persistent" if scope == "user-persistent" else "workspace"
+    if scope not in {"projects", "user-persistent", "workspace"}:
+        raise RuntimeError("Invalid workspace quota scope")
+    return scope
 
 
-def _quota_accounting_root() -> Path:
+def _quota_accounting_roots() -> tuple[Path, ...]:
+    if _workspace_quota_scope() == "projects":
+        return (_workspace_root() / ".projects", _workspace_root() / ".folders")
     if _workspace_quota_scope() != "user-persistent":
-        return _workspace_root()
-    return Path(
+        return (_workspace_root(),)
+    return (Path(
         os.environ.get("AGENT_PERSISTENT_DATA_ROOT", "/home/user")
-    ).resolve()
+    ).resolve(),)
+
+
+def _quota_used_bytes() -> int:
+    roots = _quota_accounting_roots()
+    used = sum(_workspace_used_bytes(root) for root in roots)
+    if _workspace_quota_scope() == "projects":
+        used += sum(entry["size"] for root in roots for entry in _workspace_trash(str(root)))
+    return used
 
 
 def _workspace_project_id() -> int | None:
@@ -425,13 +583,12 @@ def _workspace_has_hard_quota() -> bool:
 async def workspace_status(request: Request) -> dict[str, object]:
     _verify_terminal_key(request)
     root = _workspace_root()
-    accounting_root = _quota_accounting_root()
-    if accounting_root == root:
+    if _quota_accounting_roots() == (root,):
         used_bytes = await asyncio.to_thread(_workspace_used_bytes, root)
         workspace_used_bytes = used_bytes
     else:
         used_bytes, workspace_used_bytes = await asyncio.gather(
-            asyncio.to_thread(_workspace_used_bytes, accounting_root),
+            asyncio.to_thread(_quota_used_bytes),
             asyncio.to_thread(_workspace_used_bytes, root),
         )
     quota_bytes = _workspace_quota_bytes()
@@ -555,6 +712,10 @@ def _executor_claims(headers) -> dict[str, object]:
         or not isinstance(claims.get("cwd"), str)
         or not isinstance(claims.get("exp"), int)
         or not isinstance(claims.get("persistent_terminal", False), bool)
+        or not isinstance(claims.get("sandbox_mode", "workspace-write"), str)
+        or claims.get("sandbox_mode", "workspace-write") not in {
+            "read-only", "workspace-write", "danger-full-access"
+        }
         or claims["exp"] < now
         or claims["exp"] > now + 300
     ):
@@ -574,6 +735,7 @@ def _executor_claims(headers) -> dict[str, object]:
     cwd.mkdir(mode=0o700, parents=True, exist_ok=True)
     claims["cwd"] = str(cwd)
     claims["persistent_terminal"] = claims.get("persistent_terminal", False)
+    claims["sandbox_mode"] = claims.get("sandbox_mode", "workspace-write")
     return claims
 
 
@@ -590,8 +752,12 @@ def _executor_path(
     *,
     cwd: object | None = None,
     follow_final: bool = True,
+    read_bundled_skills: bool = False,
 ) -> Path:
     root = Path(str(claims["cwd"])).resolve(strict=True)
+    allowed_roots = [root]
+    if claims.get("sandbox_mode") == "danger-full-access":
+        allowed_roots = [_workspace_root().parent, Path("/tmp")]
     base = root
     if cwd is not None and cwd != "":
         if not isinstance(cwd, (str, os.PathLike)):
@@ -602,9 +768,9 @@ def _executor_path(
             if requested_cwd.is_absolute()
             else root / requested_cwd
         ).resolve(strict=False)
-        try:
-            base.relative_to(root)
-        except ValueError:
+        if not any(base.is_relative_to(allowed) for allowed in allowed_roots) and not (
+            read_bundled_skills and base.is_relative_to(BUNDLED_SKILLS_ROOT)
+        ):
             _executor_fs_error("FS_SANDBOX_DENIED", "cwd escapes the executor workspace", 403)
     if not isinstance(value, (str, os.PathLike)):
         _executor_fs_error("FS_NOT_FOUND", "file path must be text")
@@ -616,9 +782,9 @@ def _executor_path(
         resolved = candidate.resolve(strict=False)
     else:
         resolved = candidate.parent.resolve(strict=False) / candidate.name
-    try:
-        resolved.relative_to(root)
-    except ValueError:
+    if not any(resolved.is_relative_to(allowed) for allowed in allowed_roots) and not (
+        read_bundled_skills and resolved.is_relative_to(BUNDLED_SKILLS_ROOT)
+    ):
         _executor_fs_error("FS_SANDBOX_DENIED", "path escapes the executor workspace", 403)
     return resolved
 
@@ -704,20 +870,54 @@ def _executor_atomic_write(path: Path, content: str, *, create_only: bool) -> No
         temporary.unlink(missing_ok=True)
 
 
+@contextmanager
+def _executor_file_mutation_lock(path: Path) -> Iterator[None]:
+    # All worker threads share the canonical target's check/read/write section.
+    with _executor_file_lock_guard:
+        lock, users = _executor_file_locks.get(path, (threading.Lock(), 0))
+        _executor_file_locks[path] = (lock, users + 1)
+    try:
+        with lock:
+            yield
+    finally:
+        with _executor_file_lock_guard:
+            remaining = _executor_file_locks[path][1] - 1
+            if remaining:
+                _executor_file_locks[path] = (lock, remaining)
+            else:
+                del _executor_file_locks[path]
+
+
 def _executor_fs_operation(
     claims: dict[str, object], body: dict[str, object]
 ) -> dict[str, object]:
     action = body.get("action")
+    if action == "spillText":
+        content = body.get("content")
+        owner = body.get("ownerSessionId")
+        suggested = body.get("suggestedName")
+        if not isinstance(content, str) or not isinstance(owner, str) or not owner:
+            _executor_fs_error("FS_IO_ERROR", "Invalid spill content or session")
+        name = Path(str(suggested or "output.txt")).name
+        if not name or name in {".", ".."} or "\x00" in name:
+            _executor_fs_error("FS_IO_ERROR", "Invalid spill filename")
+        # Session IDs are opaque strings, including named child sessions.
+        directory = f"session-{quote(owner, safe='')}"
+        path = _executor_path(claims, f".wangh-runtime/spill/{directory}/{uuid.uuid4().hex}-{name}")
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as output:
+            output.write(content)
+        return {"path": str(path), "bytes": len(content.encode("utf-8"))}
     if action == "resolve":
-        path = _executor_path(claims, body.get("path"), cwd=body.get("cwd"))
+        path = _executor_path(claims, body.get("path"), cwd=body.get("cwd"), read_bundled_skills=True)
         return {"targetKey": str(path), "displayPath": str(path)}
     if action == "lstat":
         path = _executor_path(
-            claims, body.get("path"), cwd=body.get("cwd"), follow_final=False
+            claims, body.get("path"), cwd=body.get("cwd"), follow_final=False, read_bundled_skills=True
         )
         return {"info": _executor_info(path, follow=False)}
 
-    path = _executor_path(claims, body.get("target"))
+    path = _executor_path(claims, body.get("target"), read_bundled_skills=action in {"stat", "readText", "readBytes", "listDir"})
     if action == "stat":
         return {"info": _executor_info(path)}
     if action == "readText":
@@ -745,7 +945,7 @@ def _executor_fs_operation(
         entries: list[dict[str, object]] = []
         for child in sorted(path.iterdir(), key=lambda item: item.name):
             try:
-                resolved = _executor_path(claims, child)
+                resolved = _executor_path(claims, child, read_bundled_skills=True)
             except HTTPException:
                 continue
             info = _executor_info(resolved)
@@ -764,6 +964,22 @@ def _executor_fs_operation(
                 }
             )
         return {"entries": entries}
+    if action in ("writeText", "editText"):
+        if claims.get("sandbox_mode") == "read-only":
+            _executor_fs_error(
+                "FS_SANDBOX_DENIED", "file access denied under read-only mode", 403
+            )
+        if path.is_relative_to(BUNDLED_SKILLS_ROOT):
+            _executor_fs_error(
+                "FS_SANDBOX_DENIED", "bundled skill resources are read-only", 403
+            )
+        with _executor_file_mutation_lock(path):
+            return _executor_text_mutation(path, body)
+    _executor_fs_error("FS_IO_ERROR", "Unknown executor filesystem action")
+
+
+def _executor_text_mutation(path: Path, body: dict[str, object]) -> dict[str, object]:
+    action = body.get("action")
     if action == "writeText":
         content = body.get("content")
         if not isinstance(content, str):
@@ -2361,9 +2577,13 @@ async def _store_upload(
     handle = None
     written = 0
     quota_bytes = _workspace_quota_bytes()
-    soft_quota = quota_bytes > 0 and not _workspace_has_hard_quota()
+    soft_quota = (
+        quota_bytes > 0
+        and not _workspace_has_hard_quota()
+        and any(destination_directory.resolve().is_relative_to(root) for root in _quota_accounting_roots())
+    )
     used_bytes = (
-        await asyncio.to_thread(_workspace_used_bytes, _quota_accounting_root())
+        await asyncio.to_thread(_quota_used_bytes)
         if soft_quota
         else 0
     )
@@ -2451,7 +2671,39 @@ async def trash_workspace_entry(request: Request) -> dict[str, object]:
     if not isinstance(trash_id, str):
         raise HTTPException(status_code=400, detail="Invalid WangH trash id")
     async with _workspace_trash_lock:
-        return await asyncio.to_thread(_trash_workspace_entry, body["path"], trash_id)
+        return await asyncio.to_thread(_trash_workspace_entry, body["path"], trash_id, body.get("workspace_root"))
+
+
+@app.post("/files/move")
+async def move_workspace_entry(request: Request) -> dict[str, str]:
+    """Move an entry with the same conflict semantics as OpenTerminal."""
+    _verify_terminal_key(request)
+    body = await request.json()
+    if not isinstance(body, dict) or not all(isinstance(body.get(key), str) for key in ("source", "destination")):
+        raise HTTPException(status_code=400, detail="Source and destination are required")
+
+    def move() -> dict[str, str]:
+        source, _ = _workspace_entry(body["source"], body.get("workspace_root"))
+        destination, _ = _workspace_entry(body["destination"], body.get("workspace_root"))
+        if not source.exists() and not source.is_symlink():
+            raise HTTPException(status_code=404, detail="Source path not found")
+        if destination.exists() or destination.is_symlink():
+            raise HTTPException(status_code=409, detail="Destination already exists")
+        if not destination.parent.is_dir():
+            raise HTTPException(status_code=400, detail="Destination parent directory not found")
+        roots = _quota_accounting_roots()
+        source_metered = any(source.resolve().is_relative_to(root) for root in roots)
+        destination_metered = any(destination.parent.resolve().is_relative_to(root) for root in roots)
+        quota = _workspace_quota_bytes()
+        if quota > 0 and destination_metered and not source_metered:
+            size = _directory_sizes([source])[source][0] if source.is_dir() else source.stat().st_size
+            if _quota_used_bytes() + size > quota:
+                raise HTTPException(status_code=413, detail="Harness workspace quota exceeded")
+        source.rename(destination)
+        return {"source": str(source), "destination": str(destination)}
+
+    async with _workspace_upload_lock, _workspace_trash_lock:
+        return await asyncio.to_thread(move)
 
 
 @app.post("/files/trash/restore")
@@ -2462,7 +2714,7 @@ async def restore_workspace_entry(request: Request) -> dict[str, object]:
     if not isinstance(trash_id, str):
         raise HTTPException(status_code=400, detail="WangH trash id is required")
     async with _workspace_trash_lock:
-        return await asyncio.to_thread(_restore_workspace_entry, trash_id)
+        return await asyncio.to_thread(_restore_workspace_entry, trash_id, body.get("workspace_root"))
 
 
 @app.post("/files/trash/purge")
@@ -2476,7 +2728,7 @@ async def purge_workspace_trash(request: Request) -> dict[str, int]:
     ):
         raise HTTPException(status_code=400, detail="Invalid WangH trash ids")
     async with _workspace_trash_lock:
-        return await asyncio.to_thread(_purge_trash_entries, trash_ids)
+        return await asyncio.to_thread(_purge_trash_entries, trash_ids, body.get("workspace_root"))
 
 
 @app.api_route(
@@ -2503,7 +2755,17 @@ async def proxy_http(request: Request, path: str) -> StreamingResponse:
         headers=_request_headers(request, harness),
         content=request.stream(),
     )
-    response = await request.app.state.client.send(upstream_request, stream=True)
+    try:
+        response = await request.app.state.client.send(upstream_request, stream=True)
+    except (httpx.ReadError, httpx.RemoteProtocolError) as error:
+        if request.method not in {"GET", "HEAD"}:
+            raise HTTPException(status_code=502, detail="Execution service connection interrupted") from error
+        # OpenTerminal can close an idle pooled connection before response headers.
+        retry = request.app.state.client.build_request(request.method, url, headers=_request_headers(request, harness))
+        try:
+            response = await request.app.state.client.send(retry, stream=True)
+        except httpx.TransportError as retry_error:
+            raise HTTPException(status_code=502, detail="Execution service connection interrupted") from retry_error
     return StreamingResponse(
         response.aiter_raw(),
         status_code=response.status_code,

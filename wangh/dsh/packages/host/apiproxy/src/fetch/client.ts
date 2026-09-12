@@ -22,6 +22,7 @@ import {
   sessionCancelValueSchema,
   sessionAttachmentValueSchema,
   sessionCreateValueSchema,
+  sessionImportHistoryValueSchema,
   sessionForkValueSchema,
   sessionHistoryValueSchema,
   sessionListValueSchema,
@@ -32,6 +33,7 @@ import {
   sessionRenameValueSchema,
   sessionSearchValueSchema,
   sessionSelectModelValueSchema,
+  sessionBindModelValueSchema,
   sessionSetToolsValueSchema,
   sessionUpdateQueueValueSchema,
 } from '../api/sessions.schema.ts'
@@ -94,9 +96,11 @@ export interface IApiClient {
     list(payload: RequestPayload<'session.list'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'session.list'>>>
     search(payload: RequestPayload<'session.search'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'session.search'>>>
     create(payload: RequestPayload<'session.create'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'session.create'>>>
+    importHistory(payload: RequestPayload<'session.importHistory'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'session.importHistory'>>>
     history(payload: RequestPayload<'session.history'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'session.history'>>>
     models(payload: RequestPayload<'session.models'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'session.models'>>>
     selectModel(payload: RequestPayload<'session.selectModel'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'session.selectModel'>>>
+    bindModel(payload: RequestPayload<'session.bindModel'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'session.bindModel'>>>
     setTools(payload: RequestPayload<'session.setTools'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'session.setTools'>>>
     rename(payload: RequestPayload<'session.rename'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'session.rename'>>>
     refreshTitle(payload: RequestPayload<'session.refreshTitle'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'session.refreshTitle'>>>
@@ -187,9 +191,11 @@ const UNARY_VALUE_SCHEMAS: { [K in keyof RpcMethodMap]: z.ZodType<Wire<ResponseV
   'session.list': sessionListValueSchema,
   'session.search': sessionSearchValueSchema,
   'session.create': sessionCreateValueSchema,
+  'session.importHistory': sessionImportHistoryValueSchema,
   'session.history': sessionHistoryValueSchema,
   'session.models': sessionModelsValueSchema,
   'session.selectModel': sessionSelectModelValueSchema,
+  'session.bindModel': sessionBindModelValueSchema,
   'session.setTools': sessionSetToolsValueSchema,
   'session.rename': sessionRenameValueSchema,
   'session.refreshTitle': sessionRefreshTitleValueSchema,
@@ -434,9 +440,11 @@ export abstract class AbstractApiClient implements IApiClient {
     list: (payload, signal) => this.callUnary('session.list', payload, signal),
     search: (payload, signal) => this.callUnary('session.search', payload, signal),
     create: (payload, signal) => this.callUnary('session.create', payload, signal),
+    importHistory: (payload, signal) => this.callUnary('session.importHistory', payload, signal),
     history: (payload, signal) => this.callUnary('session.history', payload, signal),
     models: (payload, signal) => this.callUnary('session.models', payload, signal),
     selectModel: (payload, signal) => this.callUnary('session.selectModel', payload, signal),
+    bindModel: (payload, signal) => this.callUnary('session.bindModel', payload, signal),
     setTools: (payload, signal) => this.callUnary('session.setTools', payload, signal),
     rename: (payload, signal) => this.callUnary('session.rename', payload, signal),
     refreshTitle: (payload, signal) => this.callUnary('session.refreshTitle', payload, signal),

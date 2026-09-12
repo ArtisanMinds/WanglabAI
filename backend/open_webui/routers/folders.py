@@ -9,6 +9,7 @@ from open_webui.models.folders import (
     FolderModel,
     FolderNameIdResponse,
     Folders,
+    folder_workspace_bindings,
 )
 from open_webui.models.chats import Chats
 from open_webui.constants import ERROR_MESSAGES
@@ -47,7 +48,7 @@ def _strip_legacy_files(form_data: FolderForm | FolderUpdateForm):
 
 
 @router.get("/", response_model=list[FolderNameIdResponse])
-async def get_folders(
+def get_folders(
     request: Request,
     user=Depends(get_verified_user),
     db: Session = Depends(get_session),
@@ -71,19 +72,17 @@ async def get_folders(
 
     folders = Folders.get_folders_by_user_id(user.id, db=db)
 
-    # Verify folder data integrity
-    folder_list = []
-    for folder in folders:
-        if folder.parent_id and not Folders.get_folder_by_id_and_user_id(
-            folder.parent_id, user.id, db=db
-        ):
-            folder = Folders.update_folder_parent_id_by_id_and_user_id(
-                folder.id, user.id, None, db=db
-            )
-
-        folder_list.append(FolderNameIdResponse(**folder.model_dump()))
-
-    return folder_list
+    bindings = folder_workspace_bindings(folders)
+    return [
+        FolderNameIdResponse(
+            **{
+                **folder.model_dump(),
+                "parent_id": None,
+                "meta": {**(folder.meta or {}), **bindings[folder.id].metadata()},
+            }
+        )
+        for folder in folders
+    ]
 
 
 ############################
@@ -280,57 +279,32 @@ async def update_folder_is_expanded_by_id(
 async def delete_folder_by_id(
     request: Request,
     id: str,
-    delete_contents: Optional[bool] = True,
+    delete_contents: Optional[bool] = False,
     user=Depends(get_verified_user),
     db: Session = Depends(get_session),
 ):
-    if Chats.count_chats_by_folder_id_and_user_id(id, user.id, db=db):
-        chat_delete_permission = has_permission(
+    folder = Folders.get_folder_by_id_and_user_id(id, user.id, db=db)
+    if folder is None:
+        raise HTTPException(status_code=404, detail=ERROR_MESSAGES.NOT_FOUND)
+    if (
+        delete_contents
+        and user.role != "admin"
+        and not has_permission(
             user.id, "chat.delete", request.app.state.config.USER_PERMISSIONS, db=db
         )
-        if user.role != "admin" and not chat_delete_permission:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=ERROR_MESSAGES.ACCESS_PROHIBITED,
-            )
-
-    folders = []
-    folders.append(Folders.get_folder_by_id_and_user_id(id, user.id, db=db))
-    while folders:
-        folder = folders.pop()
-        if folder:
-            try:
-                folder_ids = Folders.delete_folder_by_id_and_user_id(
-                    folder.id, user.id, db=db
-                )
-
-                for folder_id in folder_ids:
-                    if delete_contents:
-                        Chats.delete_chats_by_user_id_and_folder_id(
-                            user.id, folder_id, db=db
-                        )
-                    else:
-                        Chats.move_chats_by_user_id_and_folder_id(
-                            user.id, folder_id, None, db=db
-                        )
-
-                return True
-            except Exception as e:
-                log.exception(e)
-                log.error(f"Error deleting folder: {id}")
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=ERROR_MESSAGES.DEFAULT("Error deleting folder"),
-                )
-            finally:
-                # Get all subfolders
-                subfolders = Folders.get_folders_by_parent_id_and_user_id(
-                    folder.id, user.id, db=db
-                )
-                folders.extend(subfolders)
-
-    else:
+        and Chats.count_chats_by_folder_id_and_user_id(id, user.id, db=db)
+    ):
         raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=ERROR_MESSAGES.NOT_FOUND,
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=ERROR_MESSAGES.ACCESS_PROHIBITED,
         )
+    removed = Folders.delete_folder_by_id_and_user_id(id, user.id, db=db)
+    if id not in removed:
+        raise HTTPException(
+            status_code=400, detail=ERROR_MESSAGES.DEFAULT("Error deleting folder")
+        )
+    if delete_contents:
+        Chats.delete_chats_by_user_id_and_folder_id(user.id, id, db=db)
+    else:
+        Chats.move_chats_by_user_id_and_folder_id(user.id, id, None, db=db)
+    return True

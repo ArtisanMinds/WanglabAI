@@ -111,6 +111,8 @@
     "@deepseek-ai/dsh-settings": "workspace:^"
   },
   "files": [
+    "LICENSE.message-rail",
+    "SIDEBAR_LICENSE.md",
     "lib/index.js",
     "lib/invariant.js",
     "lib/client.js",

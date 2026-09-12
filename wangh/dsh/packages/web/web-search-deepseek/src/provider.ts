@@ -82,7 +82,7 @@ export interface DeepSeekAnthropicSearchLlmRequest {
       }]
     }]
     readonly tools: readonly [{
-      readonly type: 'web_search_20260209'
+      readonly type: 'web_search_20250305'
       readonly name: 'web_search'
       readonly max_uses: number
     }]
@@ -482,7 +482,7 @@ export class DeepSeekSearchProvider implements WebSearchProvider {
           role: 'user' as const,
           content: [{ type: 'text' as const, text: `Perform a web search for the query: ${request.query}` }],
         }],
-        tools: [{ type: 'web_search_20260209' as const, name: 'web_search' as const, max_uses: options.maxUses }],
+        tools: [{ type: 'web_search_20250305' as const, name: 'web_search' as const, max_uses: options.maxUses }],
       } satisfies DeepSeekAnthropicSearchLlmRequest['body']
       body = anthropicBody
       options.recordRequest?.({ endpoint, apiVersion: options.apiVersion, body: anthropicBody })

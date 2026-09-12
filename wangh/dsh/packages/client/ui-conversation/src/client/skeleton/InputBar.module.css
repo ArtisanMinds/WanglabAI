@@ -12,6 +12,7 @@
   display: flex;
   flex-direction: column;
   align-items: center;
+  min-width: 0;
   /* Side pads ride the shared clearance (figma Input_Bottom drew L32/R32/B8;
      the sides narrow with the shared width axis); the bottom gradient mask
      is owned by the chat scroller. No top pad: the composer stack's gap owns
@@ -39,6 +40,7 @@
 }
 
 .card {
+  --dsh-composer-text-max-height: 144px;
   box-sizing: border-box;
   position: relative; /* overlay anchor positioning context */
   display: flex;
@@ -47,6 +49,7 @@
      top pad on the card before .InputText. */
   gap: 12px;
   width: 100%;
+  min-width: 0;
   max-width: var(--dsh-composer-card-max-width);
   padding-top: 10px;
   /* Input stroke: black/0.10 light, white/0.06 dark (figma darkmode note says
@@ -65,6 +68,84 @@
      (see ui-theme styles/scrollbar.css for the rebinding contract). */
   --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
   --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
+}
+
+.expanded {
+  --dsh-composer-text-max-height: min(50dvh, 400px);
+}
+
+.expanded .scroll {
+  min-height: var(--dsh-composer-text-max-height);
+}
+
+.expandToolbar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  height: 0;
+  min-height: 0;
+  margin-bottom: -12px;
+  padding-inline: 16px 36px;
+  transition: height 300ms ease-in-out, margin-bottom 300ms ease-in-out;
+}
+
+.expanded .expandToolbar {
+  height: 18px;
+  margin-bottom: -6px;
+}
+
+.newlineHint {
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11px;
+  line-height: 16px;
+  opacity: 0;
+  visibility: hidden;
+  user-select: none;
+  transition: opacity 200ms ease-in-out, visibility 200ms;
+}
+
+.expanded .newlineHint {
+  opacity: 1;
+  visibility: visible;
+}
+
+.expandButton {
+  position: absolute;
+  top: 4px;
+  inset-inline-end: 10px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--dsw-alias-label-caption);
+  cursor: pointer;
+  transition: color 200ms ease-in-out;
+}
+
+.expandButton:hover {
+  color: var(--dsw-alias-label-primary);
+}
+
+.expandButton svg {
+  position: absolute;
+}
+
+.expandActionIcon {
+  opacity: 0;
+}
+
+.expanded .expandActionIcon,
+.expandButton:is(:hover, :focus-visible) .expandActionIcon {
+  opacity: 1;
+}
+
+.expandButton:is(:hover, :focus-visible) .expandRestIcon {
+  opacity: 0;
 }
 
 /* No-workspace trigger state: dashed l4 stroke marks the card as a pick-a-
@@ -128,8 +209,15 @@
    frames late and the words visibly trail the caret. The 14-line cap lives here
    because this is the box the cap describes. */
 .scroll {
+  min-height: 0;
   max-height: var(--dsh-composer-text-max-height);
   overflow-y: auto;
+}
+
+.scroll,
+.grow,
+.nativeSizing .input {
+  transition: min-height 300ms ease-in-out, max-height 300ms ease-in-out;
 }
 
 /* Mirror-div auto-grow stack: the hidden mirror is in normal flow and sets the FULL draft
@@ -138,6 +226,7 @@
    MUST share font, line-height, padding and wrapping rules or heights diverge. */
 .grow {
   position: relative;
+  min-height: 0;
 }
 
 /* Decoration backdrop: same metrics as the transparent-text textarea. It owns
@@ -214,7 +303,7 @@
   box-sizing: border-box;
   /* figma .InputText 34:10434: pl 16 / pr 12 / pt 4. Backdrop MUST share these
      metrics or the highlight ranges drift off the glyphs. */
-  padding: 4px 12px 0 16px;
+  padding: 4px 40px 0 16px;
   font-family: var(--dsw-font-family);
   font-size: inherit;
   /* Three consumers, not two: the mirror sizes the stack, the layers must break
@@ -250,6 +339,59 @@
   color: transparent;
   -webkit-text-fill-color: transparent;
   cursor: not-allowed;
+}
+
+/* Plain drafts need one text layout. The native editor owns its capped
+   height and scroll; decorated drafts retain the synchronized layers. */
+.nativeSizing {
+  overflow: hidden;
+}
+
+.nativeSizing .input {
+  position: relative;
+  display: block;
+  height: auto;
+  min-height: calc(1lh + 4px);
+  max-height: var(--dsh-composer-text-max-height);
+  field-sizing: content;
+  overflow-y: auto;
+  color: var(--dsw-alias-label-primary);
+  -webkit-text-fill-color: currentColor;
+}
+
+.hero .nativeSizing .input {
+  min-height: calc(2lh + 4px);
+}
+
+.expanded .nativeSizing .input,
+.expanded .grow {
+  min-height: var(--dsh-composer-text-max-height);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .scroll,
+  .grow,
+  .nativeSizing .input,
+  .expandToolbar,
+  .newlineHint {
+    transition: none;
+  }
+}
+
+.nativeSizing .input:disabled {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.nativeSizing .backdrop,
+.nativeSizing .mirror {
+  display: none;
+}
+
+.nativeSizing .mirror[data-measuring] {
+  display: block;
+  position: absolute;
+  inset: 0 auto auto 0;
+  min-height: 0;
 }
 
 .input[aria-haspopup='menu'] {

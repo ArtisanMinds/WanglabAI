@@ -3,6 +3,7 @@ import shutil
 import json
 import logging
 import re
+import stat
 from abc import ABC, abstractmethod
 from typing import BinaryIO, Tuple, Dict
 
@@ -59,6 +60,20 @@ class StorageProvider(ABC):
 
 class LocalStorageProvider(StorageProvider):
     @staticmethod
+    def get_file_size(file_path: str | None) -> int | None:
+        if not file_path:
+            return None
+        path = os.path.abspath(file_path)
+        upload_root = os.path.abspath(UPLOAD_DIR)
+        if os.path.commonpath((path, upload_root)) != upload_root:
+            return None
+        try:
+            entry = os.stat(path, follow_symlinks=False)
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        return entry.st_size if stat.S_ISREG(entry.st_mode) else None
+
+    @staticmethod
     def upload_file(
         file: BinaryIO, filename: str, tags: Dict[str, str]
     ) -> Tuple[bytes, str]:
@@ -78,8 +93,10 @@ class LocalStorageProvider(StorageProvider):
     @staticmethod
     def delete_file(file_path: str) -> None:
         """Handles deletion of the file from local storage."""
-        filename = file_path.split("/")[-1]
-        file_path = f"{UPLOAD_DIR}/{filename}"
+        file_path = os.path.abspath(file_path)
+        root = os.path.realpath(UPLOAD_DIR)
+        if os.path.commonpath((os.path.realpath(file_path), root)) != root:
+            raise ValueError("File is outside the upload directory")
         if os.path.isfile(file_path):
             os.remove(file_path)
         else:

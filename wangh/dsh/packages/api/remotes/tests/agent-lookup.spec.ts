@@ -88,7 +88,7 @@ describe('API Remote Agent resolver races', () => {
     const session = ctx.sessions.create(sessionId, { meta: { cwd: '/proj' } })
     const live = stubAgent(ctx, session)
     ctx.agents.register(live)
-    const gate = Promise.withResolvers<void>()
+    const gate = Promise.withResolvers<undefined>()
     const beforeResolve = vi.fn(() => gate.promise)
     const touch = vi.fn()
     const resolver = createApiRemoteAgentResolver(ctx, {
@@ -98,7 +98,7 @@ describe('API Remote Agent resolver races', () => {
     const resolving = resolver(sessionId)
     await vi.waitFor(() => { expect(beforeResolve).toHaveBeenCalledWith(sessionId) })
     expect(touch).not.toHaveBeenCalled()
-    gate.resolve()
+    gate.resolve(undefined)
 
     await expect(resolving).resolves.toEqual({ agent: live })
     expect(touch).toHaveBeenCalledWith(live)

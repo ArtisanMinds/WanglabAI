@@ -88,7 +88,7 @@ interface Config {
 
 #### 模型看到的内容
 
-每个步骤中，循环会发送针对该 agent 呈现的系统提示词、可见工具 schema 和会话派生消息。它提供 `provider`、`model` 与 `cwd` 变量值，但不添加固定文案。
+每个步骤中，循环会发送针对该 agent 呈现的系统提示词、可见工具 schema 和会话派生消息。它提供 `provider`、`model` 与 `cwd` 变量值，但不添加固定文案。初始推理强度优先采用显式 `AgentOptions.reasoningEffort`，其次采用匹配的持久化请求中并非适配器默认值的强度。每步带作用域的选择和适配器校验仍为权威来源。
 
 #### Token 影响
 

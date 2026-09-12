@@ -2,7 +2,7 @@
 
 [English](README.md) | 中文
 
-面向未来会话的浏览器权限设置。「通用」设置行读取显式暴露的 `permission` Settings 描述符，从 host 的动态 `defaultPreset` enum 中推导选项，并携带描述符的 revision 写入一条 `settings.mutate` 路径操作。它的 observable 经 slot 系统的 `hooks` 格传递，因此 React 钩子由渲染器绑定；推送的失效通知会重新获取描述符。这个值仅在后续会话创建时生效；改变它不会切换当前会话。选择 Full access 时必须先显式确认风险，该行随后才会写入。
+面向未来会话的浏览器权限设置。「通用」设置行读取显式暴露的 `permission` Settings 描述符，从 host 的动态 `defaultPreset` enum 中推导选项，并携带描述符的 revision 写入一条 `settings.mutate` 路径操作。它的 observable 经 slot 系统的 `hooks` 格传递，因此 React 钩子由渲染器绑定；推送的失效通知会重新获取描述符。这个值仅在后续会话创建时生效；改变它不会切换当前会话。选择「完全访问」时必须先显式确认风险，该行随后才会写入。 内建名称在渲染时翻译，切换语言会更新已加载选项，不改变保存的预设 ID；自定义名称由服务端提供。
 
 当前会话权限控件已经外置到 composer。本包不会向 Command 菜单添加 `/permission`，也不会装饰 host 命令。
 

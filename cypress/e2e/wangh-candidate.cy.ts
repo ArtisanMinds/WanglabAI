@@ -223,8 +223,9 @@ function waitForDirectoryPath(suffix: string, attempts = 4): Cypress.Chainable<s
 describe('WangH candidate product surface', () => {
 	before(() => assertCandidateUrl());
 
-	it('authenticates with constrained access and disabled Chat extensions', () => {
+	it('authenticates with basic Chat tools enabled and Search disabled', () => {
 		signInThroughBrowser();
+		cy.intercept('POST', '**/api/tool.list').as('defaultTools');
 		// A successful sign-in now lands directly on the native DSH surface.
 		// `Projects` remains a dedicated management route and is covered below;
 		// it is intentionally not a persistent label in the DSH conversation
@@ -245,11 +246,26 @@ describe('WangH candidate product surface', () => {
 			.filter((_, element) => /^(Extensions|拓展)$/i.test(element.getAttribute('aria-label') ?? ''))
 			.should('be.visible')
 			.click();
-		for (const label of [/^(Search|搜索)$/i, /^(Fetch|网页抓取)$/i, /^(Code|代码)$/i]) {
+		cy.wait('@defaultTools', { timeout: 60000 }).then(({ response }) => {
+			expect(response?.statusCode).to.equal(200);
+			const tools: { name: string; enabled: boolean }[] =
+				response?.body?.result?.value?.tools ?? [];
+			expect(tools.find((tool) => tool.name === 'web_search')).to.include({ enabled: false });
+			for (const name of ['web_fetch', 'ask_user_question']) {
+				expect(
+					tools.find((tool) => tool.name === name),
+					`${name} default`
+				).to.include({ enabled: true });
+			}
+		});
+		dshBody().find('[role="menuitem"]').filter((_, element) =>
+			/^(Search|搜索)$/i.test(element.textContent?.trim() ?? '')
+		).should('have.attr', 'aria-pressed', 'false');
+		for (const label of [/^(Skills|技能)$/i, /^(Fetch|网页抓取)$/i, /^(Ask user|询问用户)$/i]) {
 			dshBody()
 				.find('[role="menuitem"]')
 				.filter((_, element) => label.test(element.textContent?.trim() ?? ''))
-				.should('have.attr', 'aria-pressed', 'false');
+				.should('not.exist');
 		}
 		dshBody()
 			.find('[role="menuitem"]')
@@ -317,8 +333,94 @@ describe('WangH candidate product surface', () => {
 		});
 	});
 
+	it('leaves a failed historical conversation through New Chat without reloading the frame', () => {
+		signInThroughBrowser();
+		createCandidateDshChat(`Navigation ready ${Date.now()}`).then((first) => {
+			createCandidateDshChat(`Navigation failure ${Date.now()}`).then((second) => {
+				cy.window().then((win) => win.localStorage.setItem('sidebar', 'true'));
+				visitAuthenticated(`/c/${first.id}`, String(email));
+				dshBody().find('textarea[data-phase]').should('not.be.disabled');
+				candidateChats().then((before) => {
+					const beforeIds = new Set(before.map((chat) => chat.id));
+					cy.intercept(
+						{ method: 'GET', url: `**/chats/${second.id}/_wangh/workspace*`, times: 1 },
+						{ statusCode: 503, body: { detail: 'Candidate navigation failure fixture' } }
+					).as('failedHistoricalWorkspace');
+					cy.get('iframe[data-dsh-conversation]').then(($frame) => {
+						const original = $frame[0] as HTMLIFrameElement;
+						const originalWindow = original.contentWindow;
+						const originalSource = original.src;
+						cy.get(`a[href="/c/${second.id}"]`).filter(':visible').first().click();
+						cy.wait('@failedHistoricalWorkspace');
+						cy.get('[data-dsh-surface] [role="alert"]').should('be.visible');
+						cy.intercept('GET', '**/_wangh/workspace*').as('recoveredDraftWorkspace');
+						cy.intercept('POST', '**/api/session.create').as('recoveredDraftNativeCreate');
+						cy.intercept('POST', '**/_wangh/prepare*').as('recoveredDraftPrepare');
+						cy.get('button[aria-label="New Chat"]:visible').first().click();
+						cy.location('pathname').should('eq', '/');
+						cy.wait('@recoveredDraftWorkspace', { timeout: 60000 })
+							.its('response.statusCode')
+							.should('eq', 200);
+						cy.get('[data-dsh-surface] [role="alert"]').should('not.exist');
+						dshBody().find('textarea[data-phase]').should('be.visible').and('not.be.disabled');
+						cy.get('@recoveredDraftNativeCreate.all').should('have.length', 0);
+						cy.get('@recoveredDraftPrepare.all').should('have.length', 0);
+						cy.get('iframe[data-dsh-conversation]').should(($current) => {
+							const current = $current[0] as HTMLIFrameElement;
+							expect(current.contentWindow).to.equal(originalWindow);
+							expect(current.src).to.equal(originalSource);
+						});
+					});
+					waitForNewChats(beforeIds, 0);
+				});
+			});
+		});
+	});
+
+	it('replaces an unavailable empty draft when New Chat is clicked again', () => {
+		signInThroughBrowser();
+		createCandidateDshChat(`Draft recovery ${Date.now()}`).then((chat) => {
+			visitAuthenticated(`/c/${chat.id}`, String(email));
+			dshBody().find('textarea[data-phase]').should('not.be.disabled');
+			candidateChats().then((before) => {
+				const beforeIds = new Set(before.map((item) => item.id));
+				cy.intercept(
+					{ method: 'GET', url: '**/chats/draft-*/_wangh/workspace*', times: 1 },
+					{ statusCode: 503, body: { detail: 'Candidate draft failure fixture' } }
+				).as('failedEmptyDraftWorkspace');
+				cy.get('iframe[data-dsh-conversation]').then(($frame) => {
+					const originalWindow = ($frame[0] as HTMLIFrameElement).contentWindow;
+					cy.get('button[aria-label="New Chat"]:visible').first().click();
+					cy.wait('@failedEmptyDraftWorkspace').then(({ request }) => {
+						const failedDraftPath = new URL(request.url).pathname;
+						cy.location('pathname').should('eq', '/');
+						cy.get('[data-dsh-surface] [role="alert"]').should('be.visible');
+						cy.intercept('GET', '**/chats/draft-*/_wangh/workspace*').as(
+							'replacementDraftWorkspace'
+						);
+						cy.get('button[aria-label="New Chat"]:visible').first().click();
+						cy.wait('@replacementDraftWorkspace', { timeout: 60000 }).then(
+							({ request, response }) => {
+								expect(response?.statusCode).to.equal(200);
+								expect(new URL(request.url).pathname).not.to.equal(failedDraftPath);
+							}
+						);
+						cy.get('[data-dsh-surface] [role="alert"]').should('not.exist');
+						dshBody().find('textarea[data-phase]').should('be.visible').and('not.be.disabled');
+						cy.get('iframe[data-dsh-conversation]').should(($current) => {
+							expect(($current[0] as HTMLIFrameElement).contentWindow).to.equal(originalWindow);
+						});
+					});
+				});
+				waitForNewChats(beforeIds, 0);
+			});
+		});
+	});
+
 	it('selects and creates a folder before the first prompt without creating a chat', () => {
 		signInThroughBrowser();
+		cy.viewport(1280, 800);
+		cy.window().then((win) => win.localStorage.setItem('sidebar', 'true'));
 		candidateChats().then((before) => {
 			const beforeIds = new Set(before.map((chat) => chat.id));
 			const folderName = `Candidate folder ${Date.now()}`;
@@ -351,16 +453,36 @@ describe('WangH candidate product surface', () => {
 				.click();
 			cy.wait('@bindWorkspace', { timeout: 60000 }).then(({ request, response }) => {
 				expect(request.body).to.deep.equal({
-					createFolder: { name: folderName, parentId: null }
+					createFolder: { name: folderName }
 				});
 				expect(response?.statusCode).to.equal(200);
-				expect(response?.body?.folderId).to.be.a('string').and.not.be.empty;
+				expect(response?.body?.folderId).to.be.a('string');
+				expect(response?.body?.folderId).not.to.equal('');
 				expect(response?.body?.chatPath).to.equal('/');
+				const binding = response!.body;
+				cy.wrap(binding, { log: false }).as('parentDirectory');
+				cy.window().then((win) => {
+					cy.request({
+						method: 'POST',
+						url: `/api/v1/wanglab/dsh/chats/${binding.chatId}/api/host.createDirectory`,
+						headers: { Authorization: `Bearer ${win.localStorage.getItem('token')}` },
+						body: {
+							type: 'client-request',
+							rpcId: `candidate-directory-${Date.now()}`,
+							method: 'host.createDirectory',
+							payload: { sessionId: binding.sessionId, path: binding.root, name: 'src' }
+						},
+						log: false
+					})
+						.its('body.result.ok')
+						.should('eq', true);
+				});
 			});
 			cy.get('iframe[data-dsh-conversation]').then(($frame) => {
 				const original = $frame[0] as HTMLIFrameElement;
 				const originalWindow = original.contentWindow;
 				const originalSource = original.src;
+				cy.wrap(originalWindow, { log: false }).as('directoryFrameWindow');
 				dshBody()
 					.contains('button[aria-label]', folderName, { timeout: 60000 })
 					.should(($button) => {
@@ -374,8 +496,87 @@ describe('WangH candidate product surface', () => {
 				});
 			});
 			dshBody()
-				.find('button')
-				.filter((_, element) => /^(No folder|无文件夹)/i.test(element.textContent?.trim() ?? ''))
+				.contains('button', /^(Browse subdirectories|浏览子目录)$/)
+				.click();
+			dshBody().contains('button', /^src$/).click();
+			dshBody()
+				.contains('button', /^(Use this directory|选择此目录)$/)
+				.click();
+			cy.wait('@bindWorkspace', { timeout: 60000 }).then(({ request, response }) => {
+				expect(response?.statusCode).to.equal(200);
+				expect(response?.body?.chatPath).to.equal('/');
+				cy.get<{ root: string; folderId: string }>('@parentDirectory').then((parent) => {
+					expect(request.body).to.deep.equal({ directory: `${parent.root}/src` });
+					expect(response?.body?.root).to.equal(`${parent.root}/src`);
+					expect(response?.body?.folderId).not.to.equal(parent.folderId);
+					expect(response?.body?.label).to.equal(`${folderName}/src`);
+					const childId = response!.body.folderId;
+					cy.get(`[data-sidebar-directory="${parent.folderId}"]`).should(($parent) => {
+						expect(
+							$parent.find('[data-sidebar-directory]'),
+							'no nested conversation groups'
+						).to.have.length(0);
+					});
+					cy.get(`[data-sidebar-directory="${childId}"]`).should('exist');
+					cy.get(`#folder-${childId}-button`).should('have.class', 'selected');
+					for (let toggle = 0; toggle < 2; toggle += 1) {
+						cy.contains('#sidebar-folder-button', /^\s*(Chats|对话)\s*$/)
+							.find('button')
+							.first()
+							.click();
+						cy.get(`#folder-${childId}-button`).should('have.class', 'selected');
+					}
+					cy.window().then((win) => {
+						win.addEventListener('wangh:folder-selected', cy.stub().as('folderSelectionFromMenu'));
+					});
+					cy.get(`[data-sidebar-directory="${parent.folderId}"]`)
+						.find('button[aria-label="Folder Menu"], button[aria-label="文件夹菜单"]')
+						.click();
+					cy.contains('[role="menuitem"]', /Delete folder|删除文件夹/).click();
+					cy.contains('button', /Cancel|取消/).click();
+					cy.get('@folderSelectionFromMenu').should('not.have.been.called');
+					dshDocument().should((document) => {
+						expect(
+							(document.defaultView as Window & { __DSH_WORKSPACE_ROOT__?: string })
+								.__DSH_WORKSPACE_ROOT__
+						).to.equal(`${parent.root}/src`);
+					});
+				});
+			});
+			cy.location('pathname').should('eq', '/');
+			cy.get('button[aria-label="Files"], button[aria-label="文件"]').click();
+			dshBody().find('[data-workspace-file-panel]', { timeout: 60000 }).should('be.visible');
+			dshBody().find('button[aria-label="Close details"], button[aria-label="关闭详情"]').click();
+			dshBody().find('[data-workspace-file-panel]').should('not.exist');
+			dshDocument().then((document) => {
+				cy.get<Window>('@directoryFrameWindow').then((originalWindow) => {
+					expect(document.defaultView, 'directory selection retains the iframe').to.equal(
+						originalWindow
+					);
+				});
+			});
+			dshBody()
+				.find('button[aria-label="Switch workspace"], button[aria-label="切换工作区"]')
+				.click();
+			dshBody()
+				.find('[role="dialog"]:visible')
+				.contains('button', new RegExp(`^${folderName}$`))
+				.click();
+			cy.wait('@bindWorkspace', { timeout: 60000 }).then(({ response }) => {
+				cy.get<{ root: string; folderId: string }>('@parentDirectory').then((parent) => {
+					expect(response?.body?.root).to.equal(parent.root);
+					expect(response?.body?.folderId).to.equal(parent.folderId);
+				});
+			});
+			dshBody()
+				.find('button[aria-label="Switch workspace"], button[aria-label="切换工作区"]')
+				.should('have.attr', 'aria-expanded', 'false')
+				.and('contain.text', folderName)
+				.click();
+			dshBody()
+				.find('[role="dialog"]:visible')
+				.contains('button', /^(No folder|无文件夹)/i)
+				.should('not.be.disabled')
 				.click();
 			cy.wait('@bindWorkspace', { timeout: 60000 }).then(({ request, response }) => {
 				expect(request.body).to.deep.equal({ projectId: null, folderId: null });
@@ -516,7 +717,7 @@ describe('WangH candidate product surface', () => {
 				expect(response?.body?.result?.value?.selected?.reasoningEffort).to.equal('high');
 			});
 
-			visitAuthenticated('/?model=Claude%20haiku%204.5', String(email));
+			visitAuthenticated('/?model=ChatGPT%204o%20mini', String(email));
 			dshBody()
 				.find('button[aria-haspopup="menu"][aria-label]', { timeout: 60000 })
 				.filter((_, element) =>
@@ -524,9 +725,8 @@ describe('WangH candidate product surface', () => {
 				)
 				.should(($trigger) => {
 					const label = $trigger.attr('aria-label') ?? '';
-					expect(label).to.match(/Claude haiku 4\.5/i);
-					expect(label).to.match(/reasoning effort minimal|推理等级 minimal/i);
-					expect(label).not.to.match(/high|default/i);
+					expect(label).to.match(/ChatGPT 4o mini/i);
+					expect(label).not.to.match(/reasoning effort|推理等级|default/i);
 				});
 
 			visitAuthenticated('/?model=ChatGPT%205.5', String(email));
@@ -609,27 +809,55 @@ describe('WangH candidate product surface', () => {
 					expect(titled.title).not.to.equal(sourcePrompt);
 				});
 			});
-			const billing =
-				/(?:This turn ¥|本轮 ¥)[0-9.,eE+-]+ · (?:Conversation ¥|对话累计 ¥)[0-9.,eE+-]+/;
+			dshBody().find('[data-turn-tail]', { timeout: 180000 }).should('exist');
+			const billing = /(?:Conversation ¥|对话累计 ¥)[0-9.,eE+-]+/;
 			dshBody()
 				.contains(billing, { timeout: 180000 })
 				.should(($cost) => {
 					const line = $cost.parent().text();
 					expect(line).not.to.match(/Updating cost|正在更新费用/i);
 				});
+			dshBody().find('[data-turn-tail]').last().find('button').first().focus();
+			dshBody()
+				.find('[data-turn-tail]')
+				.last()
+				.contains('span', /(?:Cost|费用) ¥[0-9.,eE+-]+/, { timeout: 60000 })
+				.should('be.visible');
 			dshBody().find('[data-conversation-scroll]').should('exist');
 		});
 	});
 
 	it('opens Workspace and Terminal without persisting an empty chat, then releases the PTY', () => {
+		const workspacePanel = () =>
+			cy
+				.get('iframe[data-dsh-conversation]', { timeout: 60000 })
+				.its('0.contentDocument.body')
+				.find('[data-mode="workspace"] [data-workspace-file-panel]:visible', { timeout: 60000 });
 		cy.viewport(900, 760);
 		signInThroughBrowser();
 		candidateChats().then((before) => {
 			const beforeIds = new Set(before.map((chat) => chat.id));
 			const uploadFolder = `upload-${Date.now()}`;
-			cy.intercept('POST', '**/api/host.listDirectory').as('dshDirectory');
+			const directoryReads: unknown[] = [];
+			cy.on('fail', (error) => {
+				error.message += `\nWorkspace directory responses: ${JSON.stringify(directoryReads)}`;
+				throw error;
+			});
+			cy.intercept('POST', '**/api/host.listDirectory', (request) => {
+				request.on('response', (response) => {
+					const value = response.body?.result?.value;
+					directoryReads.push({
+						requested: request.body?.params?.path,
+						status: response.statusCode,
+						path: value?.path,
+						home: value?.home,
+						entries: value?.entries?.map((entry: { name: string }) => entry.name)
+					});
+				});
+			}).as('dshDirectory');
 			cy.intercept('POST', '**/api/host.createDirectory').as('dshCreateDirectory');
 			cy.intercept('POST', '**/_wangh/workspace/upload?*').as('dshWorkspaceUpload');
+			cy.intercept('POST', '**/_wangh/workspace/entry').as('dshWorkspaceEntry');
 			cy.intercept('POST', '**/_wangh/terminal').as('dshTerminalCreate');
 			cy.intercept('DELETE', '**/_wangh/terminal?slot=*&lease=*').as('dshTerminalClose');
 			visitAuthenticated('/', String(email));
@@ -641,36 +869,37 @@ describe('WangH candidate product surface', () => {
 				.filter((_, element) => /^(Files|文件)$/i.test(element.getAttribute('aria-label') ?? ''))
 				.should('be.visible')
 				.click();
-				cy.wait('@dshDirectory', { timeout: 60000 }).then(({ response }) => {
-					expect(response?.statusCode).to.equal(200);
-					const value = response?.body?.result?.value;
-					const root = value?.path;
-					if (typeof root !== 'string' || root === '') {
-						throw new Error('Conversation workspace root is unavailable');
-					}
-					expect(value?.home, 'directory fence root').to.equal(root);
-					const exposed = Array.isArray(value?.entries)
-						? value.entries.map((entry: { name?: unknown }) => entry.name)
-						: [];
-					expect(exposed, 'repository directories are fenced').not.to.include.members([
-						'backend',
-						'src',
-						'subproject',
-						'.git'
-					]);
-					dshDocument().then((document) => {
-						const expected = (document.defaultView as Window & {
-							__DSH_WORKSPACE_ROOT__?: unknown;
-						} | null)?.__DSH_WORKSPACE_ROOT__;
-						expect(expected, 'injected conversation workspace root').to.equal(root);
-						cy.wrap(root, { log: false }).as('conversationWorkspaceRoot');
-					});
+			cy.wait('@dshDirectory', { timeout: 60000 }).then(({ response }) => {
+				expect(response?.statusCode).to.equal(200);
+				const value = response?.body?.result?.value;
+				const root = value?.path;
+				if (typeof root !== 'string' || root === '') {
+					throw new Error('Conversation workspace root is unavailable');
+				}
+				expect(value?.home, 'directory fence root').to.equal(root);
+				const exposed = Array.isArray(value?.entries)
+					? value.entries.map((entry: { name?: unknown }) => entry.name)
+					: [];
+				expect(exposed, 'repository directories are fenced').not.to.include.members([
+					'backend',
+					'src',
+					'subproject',
+					'.git'
+				]);
+				dshDocument().then((document) => {
+					const expected = (
+						document.defaultView as
+							| (Window & {
+									__DSH_WORKSPACE_ROOT__?: unknown;
+							  })
+							| null
+					)?.__DSH_WORKSPACE_ROOT__;
+					expect(expected, 'injected conversation workspace root').to.equal(root);
+					cy.wrap(root, { log: false }).as('conversationWorkspaceRoot');
 				});
+			});
 			cy.location('pathname').should('eq', '/');
-			dshBody()
-				.find('[data-mode="workspace"] [data-workspace-file-panel]')
-				.should('be.visible')
-				.and('have.attr', 'data-layout', 'workspace');
+			workspacePanel().should('be.visible').and('have.attr', 'data-layout', 'workspace');
 			dshBody()
 				.find('[data-embedded="true"]')
 				.should(($frame) => {
@@ -683,20 +912,20 @@ describe('WangH candidate product surface', () => {
 					expect(panelRect.left, 'workspace panel left edge').to.be.at.least(frameRect.left);
 					expect(panelRect.right, 'workspace panel right edge').to.be.at.most(frameRect.right + 1);
 				});
-			dshBody()
+			workspacePanel()
 				.find('button[aria-label]')
 				.filter((_, element) =>
 					/^(New folder|新建文件夹)$/i.test(element.getAttribute('aria-label') ?? '')
 				)
 				.should('be.visible')
 				.click();
-			dshBody()
+			workspacePanel()
 				.find('input[placeholder]')
 				.filter((_, element) =>
 					/^(Folder name|文件夹名称)$/i.test(element.getAttribute('placeholder') ?? '')
 				)
 				.type(uploadFolder);
-			dshBody()
+			workspacePanel()
 				.find('button[aria-label]')
 				.filter((_, element) =>
 					/^(Create folder|创建文件夹)$/i.test(element.getAttribute('aria-label') ?? '')
@@ -706,13 +935,12 @@ describe('WangH candidate product surface', () => {
 				expect(response?.statusCode).to.equal(200);
 				expect(response?.body?.result?.ok).to.equal(true);
 			});
-			dshBody()
-				.find('button[data-workspace-entry]')
-				.filter((_, element) => element.textContent?.includes(uploadFolder) === true)
+			workspacePanel()
+				.contains('button[data-workspace-entry]:visible', uploadFolder, { timeout: 60000 })
 				.should('be.visible')
 				.click();
 			waitForDirectoryPath(`/${uploadFolder}`);
-			dshBody()
+			workspacePanel()
 				.find('input[type="file"][data-workspace-upload]')
 				.should('not.be.disabled')
 				.selectFile(
@@ -729,10 +957,75 @@ describe('WangH candidate product surface', () => {
 					new RegExp(`/${uploadFolder}$`)
 				);
 			});
-			dshBody()
-				.find('button[data-workspace-entry]')
-				.filter((_, element) => element.textContent?.includes('notes.txt') === true)
+			workspacePanel()
+				.contains('button[data-workspace-entry]:visible', 'notes.txt', { timeout: 60000 })
+				.should('be.visible')
+				.click();
+			workspacePanel().contains('workspace upload', { timeout: 60000 }).should('be.visible');
+			cy.viewport(1200, 720);
+			cy.get('body').then(($body) => {
+				const dismiss = $body.find('button[aria-label="Dismiss notification"]');
+				if (dismiss.length > 0) cy.wrap(dismiss).click({ force: true, multiple: true });
+			});
+			workspacePanel()
+				.find(
+					'[role="separator"][aria-label="Resize file tree"], [role="separator"][aria-label="调整文件树宽度"]'
+				)
+				.then(($splitter) => {
+					const before = Number($splitter.attr('aria-valuenow'));
+					cy.wrap($splitter).trigger('keydown', { key: 'ArrowLeft' });
+					cy.wrap($splitter).should('have.attr', 'aria-valuenow', String(before - 2));
+				});
+			cy.screenshot('rc32-workspace-files-desktop', { capture: 'viewport' });
+			cy.viewport(390, 844);
+			workspacePanel().should('be.visible');
+			cy.get('nav')
+				.first()
+				.then(($nav) => {
+					const navBottom = $nav[0]!.getBoundingClientRect().bottom;
+					cy.get('iframe[data-dsh-conversation]').should(($frame) => {
+						expect(
+							$frame[0]!.getBoundingClientRect().top,
+							'Files clears the outer navigation'
+						).to.be.at.least(navBottom);
+					});
+				});
+			cy.screenshot('rc32-workspace-files-mobile', { capture: 'viewport' });
+			cy.viewport(900, 760);
+			workspacePanel()
+				.find('button[aria-label="Close file preview"], button[aria-label="关闭文件预览"]')
+				.click();
+			workspacePanel().find('[data-workspace-root="true"]').should('be.visible');
+			cy.get('button[aria-label="Files"], button[aria-label="文件"]').should('be.visible').click();
+			dshBody().find('[data-mode="workspace"] [data-workspace-file-panel]').should('not.exist');
+			cy.get('button[aria-label="Files"], button[aria-label="文件"]').should('be.visible').click();
+			workspacePanel()
+				.contains('button[data-workspace-entry]:visible', 'notes.txt', { timeout: 60000 })
 				.should('be.visible');
+			workspacePanel()
+				.find('button[aria-label="Rename notes.txt"], button[aria-label="重命名 notes.txt"]')
+				.click({ force: true });
+			workspacePanel()
+				.find('input[aria-label="Rename"], input[aria-label="重命名"]')
+				.clear()
+				.type('renamed.txt');
+			workspacePanel().find('button[aria-label="Confirm"], button[aria-label="确认"]').click();
+			cy.wait('@dshWorkspaceEntry', { timeout: 60000 }).then(({ response }) => {
+				expect(response?.statusCode).to.equal(200);
+				expect(response?.body?.path).to.match(/\/renamed\.txt$/);
+			});
+			workspacePanel()
+				.find('button[aria-label="Delete renamed.txt"], button[aria-label="删除 renamed.txt"]')
+				.click({ force: true });
+			workspacePanel().find('button[aria-label="Confirm"], button[aria-label="确认"]').click();
+			cy.wait('@dshWorkspaceEntry', { timeout: 60000 }).then(({ request, response }) => {
+				expect(request.body.action).to.equal('trash');
+				expect(response?.statusCode).to.equal(200);
+			});
+			workspacePanel()
+				.find('button[data-workspace-entry]')
+				.filter((_, element) => element.textContent?.includes('renamed.txt') === true)
+				.should('not.exist');
 			waitForNewChats(beforeIds, 0);
 
 			cy.get('button[aria-label]:visible')
@@ -776,6 +1069,23 @@ describe('WangH candidate product surface', () => {
 			// independent bottom row; opening either surface must not replace the other.
 			dshBody().find('[data-mode="workspace"] [data-workspace-file-panel]').should('be.visible');
 			dshBody().find('[data-shell-bottom] [data-terminal-dock]').should('be.visible');
+			cy.get('@dshTerminalClose.all').should('have.length', 0);
+			dshBody().find('button[aria-label="Close terminal"], button[aria-label="关闭终端"]').click();
+			dshBody().find('[data-terminal-dock]').should('not.be.visible');
+			cy.get('button[aria-label="Open terminal"], button[aria-label="打开终端"]')
+				.should('be.visible')
+				.click();
+			dshBody()
+				.find('[data-interactive-terminal][data-terminal-slot="0"][data-phase="ready"]')
+				.should('be.visible');
+			cy.get<string>('@conversationWorkspaceRoot').then((workspaceRoot) => {
+				dshBody()
+					.find('[data-interactive-terminal] .xterm-rows')
+					.should(($rows) => {
+						expect($rows.text(), 'retained PTY output').to.contain(`__WANGH_PTY__${workspaceRoot}`);
+					});
+			});
+			cy.get('@dshTerminalCreate.all').should('have.length', 1);
 			cy.get('@dshTerminalClose.all').should('have.length', 0);
 
 			// A second tab is a second PTY in the same executor, addressed only by
@@ -854,32 +1164,18 @@ describe('WangH candidate product surface', () => {
 		});
 	});
 
-	it('keeps native web_search available for current-news requests', () => {
+	it('uses Responses native web_search for current-news requests', () => {
 		signInThroughBrowser();
 		cy.intercept('POST', '**/api/session.prompt').as('searchPrompt');
 		cy.intercept('POST', '**/api/tool.select').as('enableSearch');
-		visitAuthenticated('/?model=Deepseek%20v4%20flash', String(email));
-		dshBody()
-			.find('button[aria-label]')
-			.filter((_, element) => /^(Extensions|拓展)$/i.test(element.getAttribute('aria-label') ?? ''))
-			.click();
-		dshBody()
-			.find('[role="menuitem"]')
-			.filter((_, element) => /^(Search|搜索)$/i.test(element.textContent?.trim() ?? ''))
-			.should('have.attr', 'aria-pressed', 'false')
-			.click();
-		cy.wait('@enableSearch', { timeout: 60000 }).then(({ request, response }) => {
-			expect(request.body?.payload?.tools).to.include('web_search');
-			expect(request.body?.payload?.tools).not.to.include('web_fetch');
-			expect(response?.statusCode).to.equal(200);
-			expect(response?.body?.result?.ok).to.equal(true);
-		});
-		dshBody()
-			.find('button[aria-label]')
-			.filter((_, element) => /^(Extensions|拓展)$/i.test(element.getAttribute('aria-label') ?? ''))
-			.should('have.attr', 'aria-expanded', 'true')
-			.click()
-			.should('have.attr', 'aria-expanded', 'false');
+		visitAuthenticated('/?model=ChatGPT%205.5', String(email));
+		dshBody().find('button[aria-label]').filter((_, element) =>
+			/^(Extensions|拓展)$/i.test(element.getAttribute('aria-label') ?? '')
+		).click();
+		dshBody().find('[role="menuitem"]').filter((_, element) =>
+			/^(Search|搜索)$/i.test(element.textContent?.trim() ?? '')
+		).should('have.attr', 'aria-pressed', 'false').click();
+		cy.wait('@enableSearch').its('response.body.result.ok').should('eq', true);
 		dshBody()
 			.find('textarea[data-phase]')
 			.should('be.visible')
@@ -903,15 +1199,25 @@ describe('WangH candidate product surface', () => {
 			.and(($messages) => {
 				expect($messages.last().text().trim().length).to.be.greaterThan(20);
 			});
+		dshBody()
+			.find('button[aria-label^="Stop"], button[aria-label^="停止"]', { timeout: 180000 })
+			.should('not.exist');
+		dshBody().find('[data-chat-flow-kind="turn-error"]:visible').should('not.exist');
 	});
 
-	it('keeps web_search selectable across native provider protocols', () => {
+	it('keeps native search and fetch enabled across provider protocols', () => {
 		signInThroughBrowser();
-		const models = ['ChatGPT 5.5', 'Claude sonnet 5', 'Gemini 3.5 flash', 'Grok 4.5'];
+		const models = [
+			'ChatGPT 5.5',
+			'Claude sonnet 5',
+			'Gemini 3.1 pro',
+			'Grok 4.5',
+			'Deepseek v4 flash'
+		];
 
 		models.forEach((model, index) => {
-			const selectionAlias = `providerSearchSelection${index}`;
-			cy.intercept('POST', '**/api/tool.select').as(selectionAlias);
+			const catalogAlias = `providerToolCatalog${index}`;
+			cy.intercept('POST', '**/api/tool.list').as(catalogAlias);
 			visitAuthenticated(`/?model=${encodeURIComponent(model)}`, String(email));
 			dshBody()
 				.find('button[aria-label]')
@@ -923,12 +1229,18 @@ describe('WangH candidate product surface', () => {
 			dshBody()
 				.find('[role="menuitem"]')
 				.filter((_, element) => /^(Search|搜索)$/i.test(element.textContent?.trim() ?? ''))
-				.should('have.attr', 'aria-pressed', 'false')
-				.click();
-			cy.wait(`@${selectionAlias}`, { timeout: 60000 }).then(({ request, response }) => {
-				expect(request.body?.payload?.tools, `${model} Search selection`).to.include('web_search');
-				expect(response?.statusCode, `${model} Search selection status`).to.equal(200);
-				expect(response?.body?.result?.ok, `${model} Search selection result`).to.equal(true);
+				.should('have.attr', 'aria-pressed', 'false');
+			cy.wait(`@${catalogAlias}`, { timeout: 60000 }).then(({ response }) => {
+				expect(response?.statusCode, `${model} Tool catalog status`).to.equal(200);
+				expect(response?.body?.result?.ok, `${model} Tool catalog result`).to.equal(true);
+				const tools: { name: string; enabled: boolean }[] =
+					response?.body?.result?.value?.tools ?? [];
+				for (const name of ['web_search', 'web_fetch']) {
+					expect(
+						tools.find((tool) => tool.name === name),
+						`${model} ${name}`
+					).to.include({ enabled: name !== 'web_search' });
+				}
 			});
 			dshBody().find('textarea[data-phase]').should('be.visible').and('not.be.disabled');
 		});

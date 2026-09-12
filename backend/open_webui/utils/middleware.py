@@ -32,6 +32,7 @@ from open_webui.socket.main import (
 
 from open_webui.utils.webhook import post_webhook
 from open_webui.utils.files import (
+    MARKDOWN_IMAGE_URL_PATTERN,
     convert_markdown_base64_images,
     convert_markdown_external_images_to_local,
     convert_markdown_generated_images_to_local,
@@ -40,6 +41,8 @@ from open_webui.utils.files import (
     get_file_url_from_base64,
     get_image_base64_from_url,
     get_image_url_from_base64,
+    get_conversation_workspace_target,
+    save_generated_images_to_workspace,
     upload_image,
 )
 
@@ -1130,46 +1133,113 @@ def apply_params_to_form_data(form_data, model):
     return form_data
 
 
-async def convert_url_images_to_base64(form_data):
+async def convert_url_images_to_base64(form_data, user=None):
     messages = form_data.get("messages", [])
-
-    for message in messages:
-        content = message.get("content")
-        if not isinstance(content, list):
-            continue
-
-        new_content = []
-
-        for item in content:
-            if not isinstance(item, dict) or item.get("type") != "image_url":
-                new_content.append(item)
-                continue
-
-            image_url = item.get("image_url", {}).get("url", "")
-            if image_url.startswith("data:image/"):
-                new_content.append(item)
-                continue
-
-            try:
-                base64_data = await asyncio.to_thread(
-                    get_image_base64_from_url, image_url
-                )
-                if base64_data:
-                    new_content.append(
-                        {
-                            "type": "image_url",
-                            "image_url": {"url": base64_data},
-                        }
-                    )
-                else:
-                    new_content.append(item)
-            except Exception as e:
-                log.debug(f"Error converting image URL to base64: {e}")
-                new_content.append(item)
-
-        message["content"] = new_content
-
+    image_parts = [
+        part
+        for message in messages
+        if isinstance(message.get("content"), list)
+        for part in message["content"]
+        if isinstance(part, dict) and part.get("type") == "image_url"
+    ]
+    urls = list(
+        dict.fromkeys(
+            part["image_url"]["url"]
+            for part in image_parts
+            if not part["image_url"]["url"].startswith("data:image/")
+        )
+    )
+    encoded = await asyncio.gather(
+        *(asyncio.to_thread(get_image_base64_from_url, url, user) for url in urls)
+    )
+    replacements = dict(zip(urls, encoded))
+    for part in image_parts:
+        data = replacements.get(part["image_url"]["url"])
+        if data:
+            part["image_url"] = {**part["image_url"], "url": data}
     return form_data
+
+
+def trim_image_model_messages(messages: list[dict]) -> list[dict]:
+    """Keep the previous turn's text and last image, plus the current input."""
+    system = get_system_message(messages)
+    result = [system] if system else []
+    current_index = next(
+        (
+            index
+            for index in range(len(messages) - 1, -1, -1)
+            if messages[index].get("role") == "user"
+        ),
+        None,
+    )
+    if current_index is None:
+        return result
+
+    previous_index = next(
+        (index for index in range(current_index - 1, -1, -1)
+         if messages[index].get("role") == "user"),
+        0,
+    )
+    previous_turn = [
+        message for message in messages[previous_index:current_index]
+        if message.get("role") in {"user", "assistant"}
+    ]
+    previous_image = None
+    for message in reversed(previous_turn):
+        content = message.get("content", "")
+        parts = (
+            [{"type": "text", "text": content}] if isinstance(content, str) else content
+        )
+        for part in reversed(parts or []):
+            if not isinstance(part, dict):
+                continue
+            if part.get("type") == "image_url":
+                previous_image = part
+            elif part.get("type") in {"text", "output_text"}:
+                matches = list(
+                    MARKDOWN_IMAGE_URL_PATTERN.finditer(part.get("text", ""))
+                )
+                if matches:
+                    previous_image = {
+                        "type": "image_url",
+                        "image_url": {"url": matches[-1].group(2)},
+                    }
+            if previous_image:
+                break
+        if previous_image:
+            break
+
+    for message in previous_turn:
+        content = message.get("content", "")
+        parts = [{"type": "text", "text": content}] if isinstance(content, str) else content
+        text = "\n".join(
+            MARKDOWN_IMAGE_URL_PATTERN.sub("", part.get("text", "")).strip()
+            for part in (parts or [])
+            if isinstance(part, dict) and part.get("type") in {"text", "output_text"}
+        ).strip()
+        if text:
+            result.append({"role": message["role"], "content": text})
+
+    content = messages[current_index].get("content", "")
+    current_parts = (
+        [{"type": "text", "text": content}]
+        if isinstance(content, str)
+        else [
+            part
+            for part in (content or [])
+            if isinstance(part, dict) and part.get("type") in {"text", "image_url"}
+        ]
+    )
+    result.append(
+        {
+            "role": "user",
+            "content": [
+                *([dict(previous_image)] if previous_image else []),
+                *[dict(part) for part in current_parts],
+            ],
+        }
+    )
+    return result
 
 
 def load_messages_from_db(chat_id: str, message_id: str) -> Optional[list[dict]]:
@@ -1282,8 +1352,8 @@ async def process_chat_payload(request, form_data, user, metadata, model):
                     ]
                 message.pop("files", None)
 
-    form_data["messages"] = process_messages_with_output(
-        form_data.get("messages", [])
+    form_data["messages"] = trim_image_model_messages(
+        process_messages_with_output(form_data.get("messages", []))
     )
 
     system_message = get_system_message(form_data["messages"])
@@ -1299,7 +1369,11 @@ async def process_chat_payload(request, form_data, user, metadata, model):
         except Exception:
             pass
 
-    form_data = await convert_url_images_to_base64(form_data)
+    form_data = await convert_url_images_to_base64(form_data, user)
+    request.state.image_workspace_target = await asyncio.to_thread(
+        get_conversation_workspace_target, metadata, user
+    )
+    request.state.generated_image_files = []
 
     files = form_data.pop("files", None)
     if files:
@@ -1326,69 +1400,6 @@ async def process_chat_payload(request, form_data, user, metadata, model):
     )
     metadata["user_prompt"] = get_last_user_message(form_data["messages"])
     metadata["sources"] = []
-
-    messages = form_data["messages"]
-    new_messages = []
-
-    for message in messages:
-        if message.get("role") == "system":
-            new_messages.append(message)
-            break
-
-    assistant_images = []
-    for message in reversed(messages):
-        if message.get("role") != "assistant":
-            continue
-        assistant_content = message.get("content", "")
-        if isinstance(assistant_content, str):
-            for image_match in re.finditer(
-                r"!\[.*?\]\(/api/v1/files/([^/]+)/content\)",
-                assistant_content,
-            ):
-                base64_data = get_image_base64_from_url(image_match.group(1))
-                if base64_data:
-                    assistant_images.append(
-                        {"type": "image_url", "image_url": {"url": base64_data}}
-                    )
-        break
-
-    user_text = ""
-    user_images = []
-    for message in reversed(messages):
-        if message.get("role") != "user":
-            continue
-        content = message.get("content", "")
-        if isinstance(content, str):
-            user_text = content
-        elif isinstance(content, list):
-            for part in content:
-                if not isinstance(part, dict):
-                    continue
-                if part.get("type") == "text":
-                    user_text = part.get("text", "")
-                elif part.get("type") == "image_url":
-                    user_images.append(part)
-        break
-
-    new_messages.append(
-        {
-            "role": "user",
-            "content": [
-                *assistant_images,
-                {"type": "text", "text": user_text},
-                *user_images,
-            ],
-        }
-    )
-    form_data["messages"] = new_messages
-
-    log.info(
-        "Image model: trimmed %d -> %d messages, %d previous images, %d user images",
-        len(messages),
-        len(new_messages),
-        len(assistant_images),
-        len(user_images),
-    )
 
     budget_result = verify_and_trim_messages(
         form_data.get("model", ""),
@@ -2262,7 +2273,8 @@ async def non_streaming_chat_response_handler(response, ctx):
                         if replay_item is not None:
                             response_output.append(replay_item)
 
-                    response_output_changed = process_assistant_output_images(
+                    response_output_changed = await asyncio.to_thread(
+                        process_assistant_output_images,
                         request,
                         response_output,
                         metadata,
@@ -2273,6 +2285,7 @@ async def non_streaming_chat_response_handler(response, ctx):
                         ),
                         add_download_links=True,
                     )
+                    await save_generated_images_to_workspace(request, user)
                     if response_output_changed or not content:
                         content = serialize_output(response_output)
 
@@ -3053,9 +3066,15 @@ async def streaming_chat_response_handler(response, ctx):
                                                 }
                                             )
 
-                                    image_urls = get_image_urls(
-                                        delta.get("images", []), request, metadata, user
-                                    )
+                                    image_urls = []
+                                    if delta.get("images"):
+                                        image_urls = await asyncio.to_thread(
+                                            get_image_urls,
+                                            delta["images"],
+                                            request,
+                                            metadata,
+                                            user,
+                                        )
                                     if image_urls:
                                         image_file_list = [
                                             {"type": "image", "url": url}
@@ -3092,6 +3111,9 @@ async def streaming_chat_response_handler(response, ctx):
                                                     },
                                                 }
                                             )
+                                        await save_generated_images_to_workspace(
+                                            request, user
+                                        )
 
                                     value = delta.get("content")
 
@@ -3170,19 +3192,25 @@ async def streaming_chat_response_handler(response, ctx):
                                                 }
                                             )
 
-                                        value = convert_markdown_base64_images(
-                                            request,
-                                            value,
-                                            {
-                                                "chat_id": metadata.get(
-                                                    "chat_id", None
-                                                ),
-                                                "message_id": metadata.get(
-                                                    "message_id", None
-                                                ),
-                                            },
-                                            user,
-                                        )
+                                        if (
+                                            isinstance(value, str)
+                                            and "data:image/" in value
+                                        ):
+                                            value = await asyncio.to_thread(
+                                                convert_markdown_base64_images,
+                                                request,
+                                                value,
+                                                {
+                                                    "chat_id": metadata.get("chat_id"),
+                                                    "message_id": metadata.get(
+                                                        "message_id"
+                                                    ),
+                                                },
+                                                user,
+                                            )
+                                            await save_generated_images_to_workspace(
+                                                request, user
+                                            )
 
                                         content_parts.append(
                                             value
@@ -3943,13 +3971,13 @@ async def streaming_chat_response_handler(response, ctx):
                             raise
                         break
 
-
                 # Mark all in-progress items as completed
                 for item in output:
                     if item.get("status") == "in_progress":
                         item["status"] = "completed"
 
-                output_changed = process_assistant_output_images(
+                output_changed = await asyncio.to_thread(
+                    process_assistant_output_images,
                     request,
                     output,
                     metadata,
@@ -3960,6 +3988,7 @@ async def streaming_chat_response_handler(response, ctx):
                     ),
                     add_download_links=True,
                 )
+                await save_generated_images_to_workspace(request, user)
 
                 # When realtime save is on, DB may already contain raw/base64 URLs
                 # from streaming chunks. Re-save the normalized final content.

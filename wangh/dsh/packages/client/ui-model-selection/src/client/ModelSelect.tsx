@@ -21,7 +21,7 @@ import type {
 } from '@deepseek-ai/dsh-api-remotes/client'
 import {
   IconCheckOutline16, IconChevronDownOutline14, IconChevronRightOutline14,
-  HoverCard, IconImageOutline16, IconWarningOutline16, Toast,
+  HoverCard, IconAgentPresetOutline16, IconImageOutline16, IconSettingsOutline16, IconWarningOutline16, Toast, Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ModelSelectInjected } from './slots.ts'
@@ -86,7 +86,7 @@ function CatalogIcon({ src, className }: {
   useEffect(() => { setFailed(false) }, [src])
   return (
     <span className={className} aria-hidden="true">
-      {(src === undefined || failed) && <IconImageOutline16 size={14} />}
+      {(src === undefined || failed) && <IconAgentPresetOutline16 size={14} />}
       {src !== undefined && !failed && (
         <img
           src={src}
@@ -166,8 +166,16 @@ export function ModelSelect(
         })
       }
     }
-    return [...byLabel.values()]
-  }, [state.groups])
+    const order = new Map((state.modelOrder ?? []).map((id, index) => [id, index]))
+    for (const group of byLabel.values()) {
+      group.choices.sort((a, b) => (order.get(a.model.id) ?? order.size) - (order.get(b.model.id) ?? order.size))
+    }
+    const pinned = (state.pinnedModels ?? []).flatMap(id => [...byLabel.values()].flatMap(group => group.choices.filter(choice => choice.model.id === id)))
+    return [
+      ...(pinned.length ? [{ key: 'personal:pinned', label: t('menu.pinned'), choices: pinned }] : []),
+      ...byLabel.values(),
+    ]
+  }, [state.groups, state.modelOrder, state.pinnedModels, t])
   const choices = useMemo(
     () => displayGroups.flatMap(group => group.choices),
     [displayGroups],
@@ -202,23 +210,14 @@ export function ModelSelect(
     load(force)
   }
 
-  // Cold directories and warm projections without native capability metadata
-  // need one background refresh. A complete warm directory renders without an
-  // RPC, while a first-time model still receives its adapter-owned effort.
+  // Render the warm directory immediately, then read the user's latest
+  // per-model effort when opening another conversation.
   useEffect(() => {
-    if (!available || mountedDirectoryRef.current === directory) return
+    if (!available || (mountedDirectoryRef.current === directory && state.status !== 'idle')) return
     mountedDirectoryRef.current = directory
-    const snapshot = directory.getSnapshot()
-    const current = snapshot.current
-    const currentModel = current === null
-      ? undefined
-      : snapshot.groups
-        .find(group => group.id === current.provider)
-        ?.models.find(model => model.id === current.model)
-    if (currentModel?.reasoning !== undefined) return
     lastActionRef.current = 'load'
-    load()
-  }, [available, directory, load])
+    load(true)
+  }, [available, directory, load, state.status])
 
   useEffect(() => {
     if (!open) return
@@ -234,7 +233,7 @@ export function ModelSelect(
   const show = (): void => {
     setPane('root')
     setOpen(true)
-    reload()
+    reload(true)
   }
 
   const close = (restoreFocus = false): void => {
@@ -325,6 +324,7 @@ export function ModelSelect(
     <div ref={rootRef} className={css.root} onKeyDown={onRootKeyDown} onBlur={onBlur}>
       <button
         ref={triggerRef}
+        data-model-selector=""
         type="button"
         className={css.trigger}
         aria-label={triggerAria}
@@ -373,6 +373,19 @@ export function ModelSelect(
 
           {pane === 'model' && (
             <>
+              <div className={css.menuHeader}>
+                <span>{t('menu.model')}</span>
+                <Tooltip label={t('menu.preferences')} side="top">
+                  <button ref={itemRef()} type="button" role="menuitem" className={css.manage}
+                    aria-label={t('menu.preferences')}
+                    onClick={() => {
+                      window.parent.postMessage({ type: 'wangh:dsh:model-preferences' }, window.location.origin)
+                      close()
+                    }}>
+                    <IconSettingsOutline16 />
+                  </button>
+                </Tooltip>
+              </div>
               {state.status === 'loading' && choices.length === 0 && (
                 <div className={css.status}>{t('status.loading')}</div>
               )}
@@ -395,10 +408,10 @@ export function ModelSelect(
                   return (
                     <section role="group" aria-labelledby={headingId} className={css.group} key={displayGroup.key}>
                       <div className={css.groupTitle} id={headingId}>
-                        <CatalogIcon
+                        {displayGroup.key !== 'personal:pinned' && <CatalogIcon
                           src={groupIcon}
                           className={css.providerIcon}
-                        />
+                        />}
                         <span>{displayGroup.label}</span>
                       </div>
                       {displayGroup.choices.map(({ group, model }) => {
@@ -428,21 +441,17 @@ export function ModelSelect(
                                   })
                                 }}
                               >
-                                <CatalogIcon
-                                  src={model.iconUrl ?? group.iconUrl}
-                                  className={css.modelIcon}
-                                />
+                                {model.isImageModel === true && (
+                                  <span className={css.imageModelIcon} title={t('modality.imageOutput')}>
+                                    <img src="/static/model-painting.svg" alt={t('modality.imageOutput')} />
+                                  </span>
+                                )}
                                 <span className={css.optionCopy}>
                                   <span className={css.modelName}>{model.name}</span>
                                 </span>
                                 {imageInput && (
-                                  <span
-                                    className={css.imageModality}
-                                    aria-label={t('modality.image')}
-                                    title={t('modality.image')}
-                                    data-model-capability="image-input"
-                                  >
-                                    <IconImageOutline16 size={14} />
+                                  <span className={css.modalityIcon} aria-label={t('modality.image')} title={t('modality.image')}>
+                                    <IconImageOutline16 size={16} />
                                   </span>
                                 )}
                                 <span className={css.check}>

@@ -1,208 +1,107 @@
 <script lang="ts">
-	import { onMount, tick, getContext } from 'svelte';
+	import { getContext, onDestroy } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/stores';
-
-	import dayjs from 'dayjs';
-
-	import { settings, chatId, WEBUI_NAME, models } from '$lib/stores';
-	import { convertMessagesToHistory, createMessagesList } from '$lib/utils';
-
-	import { getChatByShareId, cloneSharedChatById } from '$lib/apis/chats';
-
-	import Messages from '$lib/components/chat/Messages.svelte';
-
-	import { getUserInfoById, getUserSettings } from '$lib/apis/users';
-	import { getModels } from '$lib/apis';
-	import { toast } from 'svelte-sonner';
+	import dayjs from '$lib/dayjs';
 	import localizedFormat from 'dayjs/plugin/localizedFormat';
+	import { toast } from 'svelte-sonner';
+	import { WEBUI_NAME } from '$lib/stores';
+	import { convertMessagesToHistory, createMessagesList } from '$lib/utils';
+	import { getChatByShareId, cloneSharedChatById } from '$lib/apis/chats';
+	import ConversationSnapshot from '$lib/components/chat/ConversationSnapshot.svelte';
+	import Spinner from '$lib/components/common/Spinner.svelte';
 
 	const i18n = getContext('i18n');
 	dayjs.extend(localizedFormat);
 
-	let loaded = false;
-
-	let autoScroll = true;
-	let processing = '';
-	let messagesContainerElement: HTMLDivElement;
-
-	// let chatId = $page.params.id;
-	let showModelSelector = false;
-	let selectedModels = [''];
-
 	let chat = null;
-	let user = null;
-
 	let title = '';
-	let files = [];
-
 	let messages = [];
-	let history = {
-		messages: {},
-		currentId: null
-	};
+	let loaded = false;
+	let cloning = false;
+	let loadGeneration = 0;
 
-	$: messages = createMessagesList(history, history.currentId);
-
-	$: if ($page.params.id) {
-		(async () => {
-			if (await loadSharedChat()) {
-				await tick();
-				loaded = true;
-			} else {
-				await goto('/');
-			}
-		})();
-	}
-
-	//////////////////////////
-	// Web functions
-	//////////////////////////
-
-	const loadSharedChat = async () => {
-		const userSettings = await getUserSettings(localStorage.token).catch((error) => {
-			console.error(error);
-			return null;
-		});
-
-		if (userSettings) {
-			settings.set(userSettings.ui);
-		} else {
-			let localStorageSettings = {} as Parameters<(typeof settings)['set']>[0];
-
-			try {
-				localStorageSettings = JSON.parse(localStorage.getItem('settings') ?? '{}');
-			} catch (e: unknown) {
-				console.error('Failed to parse settings from localStorage', e);
-			}
-
-			settings.set(localStorageSettings);
-		}
-
-		await models.set(await getModels(localStorage.token));
-		await chatId.set($page.params.id);
-		chat = await getChatByShareId(localStorage.token, $chatId).catch(async (error) => {
+	const loadSharedChat = async (id: string) => {
+		const generation = ++loadGeneration;
+		loaded = false;
+		try {
+			const result = await getChatByShareId(localStorage.token, id);
+			if (generation !== loadGeneration) return;
+			chat = result;
+			title = result.title;
+			const history = result.chat.history ?? convertMessagesToHistory(result.chat.messages ?? []);
+			messages = createMessagesList(history, history.currentId);
+			loaded = true;
+		} catch (error) {
+			if (generation !== loadGeneration) return;
+			toast.error(String(error));
 			await goto('/');
-			return null;
-		});
-
-		if (chat) {
-			user = await getUserInfoById(localStorage.token, chat.user_id).catch((error) => {
-				console.error(error);
-				return null;
-			});
-
-			const chatContent = chat.chat;
-
-			if (chatContent) {
-				console.log(chatContent);
-
-				selectedModels =
-					(chatContent?.models ?? undefined) !== undefined
-						? chatContent.models
-						: [chatContent.models ?? ''];
-				history =
-					(chatContent?.history ?? undefined) !== undefined
-						? chatContent.history
-						: convertMessagesToHistory(chatContent.messages);
-				title = chatContent.title;
-
-				autoScroll = true;
-				await tick();
-
-				if (messages.length > 0 && messages.at(-1)?.id && messages.at(-1)?.id in history.messages) {
-					history.messages[messages.at(-1)?.id].done = true;
-				}
-				await tick();
-
-				return true;
-			} else {
-				return null;
-			}
 		}
 	};
 
 	const cloneSharedChat = async () => {
-		if (!chat) return;
-
-		const res = await cloneSharedChatById(localStorage.token, chat.id).catch((error) => {
-			toast.error(`${error}`);
-			return null;
-		});
-
-		if (res) {
-			goto(`/c/${res.id}`);
+		if (!chat || cloning) return;
+		cloning = true;
+		try {
+			const result = await cloneSharedChatById(localStorage.token, chat.id);
+			await goto(`/c/${result.id}`);
+		} catch (error) {
+			toast.error(String(error));
+		} finally {
+			cloning = false;
 		}
 	};
+
+	$: if ($page.params.id) void loadSharedChat($page.params.id);
+
+	onDestroy(() => {
+		loadGeneration += 1;
+	});
 </script>
 
 <svelte:head>
-	<title>
-		{title
-			? `${title.length > 30 ? `${title.slice(0, 30)}...` : title} • ${$WEBUI_NAME}`
-			: `${$WEBUI_NAME}`}
-	</title>
+	<title
+		>{title
+			? `${title.slice(0, 30)}${title.length > 30 ? '...' : ''} • ${$WEBUI_NAME}`
+			: $WEBUI_NAME}</title
+	>
 </svelte:head>
 
-{#if loaded}
-	<div
-		class="h-screen max-h-[100dvh] w-full flex flex-col text-gray-700 dark:text-gray-100 bg-white dark:bg-gray-900"
-	>
-		<div class="flex flex-col flex-auto justify-center relative">
-			<div class=" flex flex-col w-full flex-auto overflow-auto h-0" id="messages-container">
-				<div
-					class="pt-5 px-2 w-full {($settings?.widescreenMode ?? null)
-						? 'max-w-full'
-						: 'max-w-5xl'} mx-auto"
+<div
+	class="flex h-screen max-h-[100dvh] w-full flex-col bg-white text-gray-700 dark:bg-gray-900 dark:text-gray-100"
+>
+	{#if loaded}
+		<main class="min-h-0 flex-1 overflow-y-auto pb-8">
+			<header class="mx-auto w-full max-w-5xl px-5 pt-6">
+				<h1 class="m-0 break-words text-2xl font-medium">{title}</h1>
+				<time
+					class="mt-1 block text-sm text-gray-400"
+					datetime={new Date(chat.created_at * 1000).toISOString()}
 				>
-					<div class="px-3">
-						<h1 class=" text-2xl font-medium line-clamp-1 m-0">
-							{title}
-						</h1>
-
-						<div class="flex text-sm justify-between items-center mt-1">
-							<time
-								class="text-gray-400"
-								datetime={new Date(chat?.chat?.timestamp || Date.now()).toISOString()}
-							>
-								{dayjs(chat.chat.timestamp).format('LLL')}
-							</time>
-						</div>
-					</div>
-				</div>
-
-				<div class=" h-full w-full flex flex-col py-2" role="main">
-					<div class="w-full">
-						<Messages
-							className="h-full flex pt-4 pb-8 "
-							{user}
-							chatId={$chatId}
-							readOnly={true}
-							{selectedModels}
-							{processing}
-							bind:history
-							bind:messages
-							bind:autoScroll
-							bottomPadding={files.length > 0}
-							sendMessage={() => {}}
-							regenerateResponse={() => {}}
-						/>
-					</div>
-				</div>
-			</div>
-
-			<div
-				class="absolute bottom-0 right-0 left-0 flex justify-center w-full bg-linear-to-b from-transparent to-white dark:to-gray-900"
+					{dayjs(chat.created_at * 1000).format('LLL')}
+				</time>
+			</header>
+			<ConversationSnapshot snapshotId={chat.id} {messages} />
+		</main>
+		<footer
+			class="flex shrink-0 justify-center border-t border-gray-100 px-4 py-3 dark:border-gray-800"
+		>
+			<button
+				type="button"
+				class="rounded-lg bg-black px-3.5 py-2 text-sm font-medium text-white transition hover:bg-gray-800 disabled:opacity-50 dark:bg-white dark:text-black dark:hover:bg-gray-200"
+				disabled={cloning}
+				on:click={cloneSharedChat}
 			>
-				<div class="pb-5">
-					<button
-						class="px-3.5 py-1.5 text-sm font-medium bg-black hover:bg-gray-900 text-white dark:bg-white dark:text-black dark:hover:bg-gray-100 transition rounded-full"
-						on:click={cloneSharedChat}
-					>
-						{$i18n.t('Clone Chat')}
-					</button>
-				</div>
-			</div>
+				{$i18n.t('Clone Chat')}
+			</button>
+		</footer>
+	{:else}
+		<div
+			class="flex flex-1 items-center justify-center"
+			role="status"
+			aria-label={$i18n.t('Loading conversation')}
+		>
+			<Spinner className="size-5" />
 		</div>
-	</div>
-{/if}
+	{/if}
+</div>

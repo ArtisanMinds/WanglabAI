@@ -72,6 +72,7 @@ PUBLIC_API_COMPAT_PATHS = frozenset(
 )
 _MANAGED_DSH_PROVIDER_PREFIX = "wanglab-model-"
 
+
 def is_public_api_compat_path(path: Any) -> bool:
     """Return whether *path* uses the legacy public API compatibility shim.
 
@@ -173,7 +174,7 @@ def is_image_model(model: Optional[dict]) -> bool:
     expose (for example, a model that can answer text and create an image in
     the same session).  It must not opt that model out of the DSH conversation
     runtime.  Only the explicit model-type marker or the canonical
-    ``is_image_model`` flag selects the legacy image endpoint.
+    ``is_image_model`` flag selects image generation through the configured provider.
     """
     model = model or {}
     meta = (model.get("info") or {}).get("meta") or {}
@@ -256,9 +257,13 @@ def normalize_dsh_protocol(protocol: object) -> str:
 
 
 def protocol_for_model(model: Optional[dict]) -> str:
-    """Resolve DSH's wire protocol from the owning connection's API type."""
+    """Resolve the DSH relay protocol; image providers use its completion adapter."""
 
     model = model if isinstance(model, dict) else {}
+    if is_image_model(model):
+        # The image relay translates the result for DSH. OpenWebUI still owns
+        # the upstream connection's native image protocol.
+        return "openai-completions"
     info = model.get("info") if isinstance(model.get("info"), dict) else {}
     meta = info.get("meta") if isinstance(info.get("meta"), dict) else {}
     openai = model.get("openai") if isinstance(model.get("openai"), dict) else {}
@@ -640,7 +645,13 @@ def _minimal_agent_payload(
             minimal_form["metadata"] = _json_value(provider_metadata)
     else:
         native_prompt = form_data.get("dsh_prompt")
-        if metadata.get("dsh_native") is True and isinstance(native_prompt, dict):
+        native_command = form_data.get("dsh_command")
+        if metadata.get("dsh_native") is True and isinstance(native_command, dict):
+            minimal_form = {
+                "model": model_id,
+                "dsh_command": _json_value(native_command),
+            }
+        elif metadata.get("dsh_native") is True and isinstance(native_prompt, dict):
             # Browser conversations already speak DSH's session.prompt wire
             # contract. Keep that payload intact across the encrypted queue so
             # the worker never has to rebuild it from an OpenWebUI message.
@@ -702,6 +713,8 @@ def _minimal_agent_payload(
             "terminal_id",
             "agent_preset",
             "dsh_native",
+            "dsh_unmaterialized_draft",
+            "dsh_edit_before_seq",
             "direct",
             "provider_metadata",
         )
@@ -729,6 +742,7 @@ def prepare_agent_run(
     form_data: dict,
     metadata: dict,
     api_request: bool = False,
+    workspace_root: Optional[str] = None,
 ) -> tuple[AgentRunModel, bool]:
     requested_agent_preset = requested_dsh_agent_preset(form_data, metadata)
     # Fail before allocating a workspace/session.  An explicit unsupported
@@ -830,6 +844,7 @@ def prepare_agent_run(
         # native roster/session.create chooses its own default.
         agent_preset=requested_agent_preset,
         agent_mode=(str(metadata.get("agent_mode") or "").strip() or None),
+        workspace_root=workspace_root,
     )
     persisted_agent_preset = str(
         (agent_session.context_state or {}).get("agent_preset") or ""
@@ -854,7 +869,16 @@ def prepare_agent_run(
             if force_continue
             else _parent_response(resolved_chat_id, metadata)
         )
-        if requested_harness_session_id:
+        if force_continue and "dsh_edit_before_seq" in metadata:
+            before_seq = metadata["dsh_edit_before_seq"]
+            if type(before_seq) is not int or before_seq < 0 or not requested_harness_session_id:
+                raise ValueError("The edited message checkpoint is invalid")
+            harness_session = {
+                "mode": "fork",
+                "source_session_id": harness_session_id,
+                "before_seq": before_seq,
+            }
+        elif requested_harness_session_id:
             harness_session = {
                 "mode": "continue",
                 "session_id": harness_session_id,
@@ -893,14 +917,23 @@ def prepare_agent_run(
             # between ordinary chats and shared projects is a cwd concern.
             "terminal_context_id": "default",
             "cwd": conversation_workspace_path(
-                metadata.get("project_id"),
+                agent_session.project_id,
                 user_id,
                 resolved_chat_id,
+                workspace_root=(agent_session.context_state or {}).get(
+                    "workspace_root"
+                ),
             ),
             "limits": workspace_limits(),
             "agent_preset": agent_preset,
             "harness_worker_url": harness_worker_url,
             "harness_session": harness_session,
+            **(
+                {"dsh_command": "compact"}
+                if metadata.get("dsh_native") is True
+                and isinstance(form_data.get("dsh_command"), dict)
+                else {}
+            ),
         },
     )
     if created:

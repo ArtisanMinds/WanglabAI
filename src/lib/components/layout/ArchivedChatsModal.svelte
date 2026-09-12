@@ -164,9 +164,7 @@
 	{chatList}
 	{allChatsLoaded}
 	{chatListLoading}
-	onUpdate={() => {
-		init();
-	}}
+	onUpdate={init}
 	loadHandler={loadMoreChats}
 	{unarchiveHandler}
 >

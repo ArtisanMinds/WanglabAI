@@ -95,7 +95,7 @@ describe('web e2e: lifecycle & chrome (workspace flow / reload / dark mode)', ()
     await expect.poll(() => menu.count()).toBe(0)
   })
 
-  it.skipIf(MODE === 'record')('shows active Plan as the warn-state status action', async () => {
+  it.skipIf(MODE === 'record')('keeps Plan Mode out of the shipped composer and command catalog', async () => {
     const activeScaffold = await launchWebScaffold()
     const activePage = await newEnglishPage(browser)
     const activeTripwire = watchConsole(activePage)
@@ -103,45 +103,14 @@ describe('web e2e: lifecycle & chrome (workspace flow / reload / dark mode)', ()
       await activePage.goto(activeScaffold.baseUrl, { waitUntil: 'load' })
       await activePage.waitForSelector('[class*="frame"]', { timeout: 30_000 })
       await connectFreshWorkspace(activePage, activeScaffold.workspaceCwd)
-      const input = activePage.locator('textarea').first()
       await activePage.getByRole('button', { name: 'Commands' }).click()
       const menu = activePage.getByRole('listbox', { name: 'Trigger suggestions' })
       await menu.waitFor({ timeout: 10_000 })
-      await menu.getByRole('option', { name: 'plan Enter or leave plan mode' }).click()
-      await expect.poll(() => input.inputValue()).toBe('/plan ')
-      await input.press('Enter')
-      const planButton = activePage.getByRole('button', { name: 'Plan mode on, press to turn off' })
-      await planButton.waitFor({ timeout: 10_000 })
-      // The golden encodes an empty composer, and the button arriving does not
-      // mean the submitted text is gone yet: under load the capture can catch
-      // a textbox still holding `/plan`.
-      await expect.poll(() => input.inputValue(), { timeout: 10_000 }).toBe('')
+      expect(await menu.getByRole('option', { name: /^plan / }).count()).toBe(0)
+      expect(await activePage.getByRole('button', { name: /Plan mode/ }).count()).toBe(0)
+      await activePage.keyboard.press('Escape')
       const planSnapshot = await captureStableAria(activePage, '[class*="frame"]', activeScaffold.workspaceCwd)
       await compareOrRefreshGolden(PLAN_ACTIVE_EXPECTED, planSnapshot, MODE)
-      const planStyle = await planButton.evaluate((element) => {
-        const probe = document.createElement('span')
-        probe.style.color = 'var(--dsw-alias-state-warn-label)'
-        probe.style.backgroundColor = 'var(--dsw-alias-state-warn-tertiary)'
-        document.body.append(probe)
-        const actual = getComputedStyle(element)
-        const reference = getComputedStyle(probe)
-        const result = {
-          color: actual.color,
-          backgroundColor: actual.backgroundColor,
-          borderRadius: actual.borderRadius,
-          fontSize: actual.fontSize,
-          referenceColor: reference.color,
-          referenceBackgroundColor: reference.backgroundColor,
-        }
-        probe.remove()
-        return result
-      })
-      expect(planStyle.color).toBe(planStyle.referenceColor)
-      expect(planStyle.backgroundColor).toBe(planStyle.referenceBackgroundColor)
-      expect(planStyle.borderRadius).toBe('999px')
-      expect(planStyle.fontSize).toBe('13px')
-      await planButton.click()
-      await expect.poll(() => planButton.count()).toBe(0)
       expect(activeTripwire.pageErrors).toEqual([])
       expect(activeTripwire.warnings).toEqual([])
     } catch (error) {

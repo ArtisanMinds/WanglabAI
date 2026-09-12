@@ -33,7 +33,7 @@ import type { ViewTab } from '../src/client/contract/views.ts'
 /** Machine-backed wiring over a sink spy. */
 function fakeWiring() {
   const sink = vi.fn(() => Promise.resolve({ kind: 'success' as const }))
-  const shell = new SessionInputShell({ actx: {} as ClientContext, defaultSink: sink, commandImages: { serialize: () => Promise.resolve([]), release: () => {}, unsupportedNotice: (token: string) => `${token.trim()} images-unsupported` } })
+  const shell = new SessionInputShell({ actx: {} as ClientContext, defaultSink: sink, commandImages: { serialize: () => Promise.resolve([]), release: () => {}, unsupportedNotice: (token: string) => `${token.trim()} images-unsupported` }, filesUnsupportedNotice: token => `${token.trim()} files-unsupported` })
   return { wiring: shell, sink, shell }
 }
 
@@ -204,7 +204,8 @@ function mount(
           renderSlot={renderSlot as never}
           views={views}
           releaseSessionImages={vi.fn()}
-          bindDraftMirror={write => wiring.bindMirror(write)}
+          bindDraftMirror={(write, writeFiles) => wiring.bindMirror(write, writeFiles)}
+          restoreFiles={(files) => { wiring.addFiles(files) }}
           {...sessionOwner}
         />
       )
@@ -226,6 +227,8 @@ function mount(
           keyboard={wiring}
           addImages={() => null}
           uploadFiles={undefined}
+          openFile={undefined}
+          removeFile={undefined}
           removeImage={() => {}}
           draftImages={() => []}
           resolveSubmitMode={() => 'queue'}
@@ -233,6 +236,7 @@ function mount(
           useNotices={bindSnapshotSelector(wiring.notices)}
           useLexicon={bindSnapshotSelector(wiring.lexicon)}
           useMenuLauncher={bindSnapshotSelector(createSnapshotStore<string | null>(null))}
+          useCtrlEnterToSend={bindSnapshotSelector(createSnapshotStore(false))}
           stop={stop}
           command={() => Promise.resolve(true)}
           t={t}

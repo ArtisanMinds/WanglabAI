@@ -3,7 +3,7 @@
 
 	import { getBackendConfig, getWebhookUrl, updateWebhookUrl } from '$lib/apis';
 	import { getAdminConfig, updateAdminConfig } from '$lib/apis/auths';
-	import { getBanners, setBanners } from '$lib/apis/configs';
+	import { getBanners, setBanners, getUsageConfig, setUsageConfig } from '$lib/apis/configs';
 	import { getGroups } from '$lib/apis/groups';
 	import Switch from '$lib/components/common/Switch.svelte';
 	import { WEBUI_BUILD_HASH, WEBUI_VERSION } from '$lib/constants';
@@ -19,6 +19,7 @@
 	export let saveHandler: Function;
 
 	let adminConfig = null;
+	let usageConfig = null;
 	let webhookUrl = '';
 	let groups = [];
 
@@ -31,6 +32,7 @@
 	const updateHandler = async () => {
 		webhookUrl = await updateWebhookUrl(localStorage.token, webhookUrl);
 		const res = await updateAdminConfig(localStorage.token, adminConfig);
+		if (usageConfig) await setUsageConfig(localStorage.token, usageConfig);
 
 		await updateBanners();
 
@@ -47,6 +49,9 @@
 		await Promise.all([
 			(async () => {
 				adminConfig = await getAdminConfig(localStorage.token);
+			})(),
+			(async () => {
+				usageConfig = await getUsageConfig(localStorage.token);
 			})(),
 
 			(async () => {
@@ -117,6 +122,20 @@
 
 						<Switch bind:state={adminConfig.ENABLE_SIGNUP} />
 					</div>
+
+					{#if usageConfig}
+						<label class="mb-3 block text-xs font-medium">
+							{$i18n.t('Default Credit for User')}
+							<input
+								class="mt-2 w-full rounded-lg py-2 px-4 text-sm bg-gray-50 dark:text-gray-300 dark:bg-gray-850 outline-hidden"
+								bind:value={usageConfig.CREDIT_DEFAULT_CREDIT}
+								type="number"
+								min="0"
+								step="0.0001"
+								required
+							/>
+						</label>
+					{/if}
 
 					<div class="mb-2.5 flex w-full items-center justify-between pr-2">
 						<div class=" self-center text-xs font-medium">

@@ -7,6 +7,8 @@ from fastapi import HTTPException
 
 from open_webui.routers import dsh_web
 
+_persisted_catalog_rows = []
+
 
 @pytest.fixture(autouse=True)
 def _allow_test_catalog_models(monkeypatch):
@@ -15,6 +17,16 @@ def _allow_test_catalog_models(monkeypatch):
     monkeypatch.setattr(
         dsh_web, "get_filtered_models", lambda models, _user: list(models)
     )
+    _persisted_catalog_rows.clear()
+    monkeypatch.setattr(dsh_web.Models, "get_all_models", lambda: list(_persisted_catalog_rows))
+
+
+@pytest.fixture(autouse=True)
+def _terminal_policy(monkeypatch):
+    async def sandbox_mode(*_args):
+        return "workspace-write"
+
+    monkeypatch.setattr(dsh_web, "_terminal_sandbox_mode", sandbox_mode)
 
 
 @pytest.fixture
@@ -86,6 +98,7 @@ class _TerminalLeaseRedis:
 
 
 def _request(models, *, connections=None):
+    _persisted_catalog_rows.clear()
     for model_id, model in models.items():
         if not isinstance(model, dict):
             continue
@@ -94,6 +107,11 @@ def _request(models, *, connections=None):
             info.setdefault("id", model_id)
         elif "info" not in model:
             model["info"] = {"id": model_id}
+        info = model.get("info")
+        if isinstance(info, dict) and info.get("id") == model_id:
+            row = {**model, **info}
+            row.pop("info", None)
+            _persisted_catalog_rows.append(row)
     connections = connections or {
         1: {"enable": True, "api_type": "responses"},
     }
@@ -201,7 +219,8 @@ def test_opening_draft_keeps_agent_tables_untouched(monkeypatch):
     )
     request.query_params = {"model": "flash-alias"}
     dsh_web._draft_contexts.clear()
-    monkeypatch.setattr(dsh_web.Chats, "get_chat_by_id", lambda _chat_id: None)
+    monkeypatch.setattr(dsh_web.Chats, "get_chat_metadata_by_id_and_user_id", lambda _chat_id, _user_id: None)
+    monkeypatch.setattr(dsh_web.Chats, "get_chat_owner_id", lambda _chat_id: None)
     monkeypatch.setattr(
         dsh_web.Agents,
         "get_draft_session_by_route_id",
@@ -231,10 +250,34 @@ def test_opening_draft_keeps_agent_tables_untouched(monkeypatch):
     context = dsh_web._resolve_chat_context(_user(), draft_id, request)
     recovered = dsh_web._resolve_chat_context(_user(), draft_id)
 
-    assert context.harness_session_id == draft_id
+    assert context.harness_session_id != draft_id
     assert context.session["id"] is None
-    assert recovered.harness_session_id == draft_id
+    assert recovered.harness_session_id == context.harness_session_id
     assert recovered.session["model_id"] == "flash-alias"
+
+    other_user = SimpleNamespace(**{**vars(_user()), "id": "other-owner"})
+    other = dsh_web._resolve_chat_context(other_user, draft_id, request)
+    assert other.harness_session_id != context.harness_session_id
+    rejected = dsh_web._validate_scoped_rpc_envelope(other, {
+        "type": "client-request", "rpcId": "foreign-draft",
+        "method": "session.history",
+        "payload": {"sessionId": context.harness_session_id},
+    }, other_user)
+    assert json.loads(rejected.body)["result"]["error"]["code"] == "session-not-found"
+    dsh_web._draft_contexts.clear()
+
+
+def test_saved_draft_route_rejects_another_owner_before_creating_a_draft(monkeypatch):
+    draft_id = "draft-" + "a" * 32
+    monkeypatch.setattr(dsh_web, "_draft_contexts", {})
+    monkeypatch.setattr(dsh_web.Chats, "get_chat_metadata_by_id_and_user_id", lambda *_args: None)
+    monkeypatch.setattr(dsh_web.Chats, "get_chat_owner_id", lambda _chat_id: "other-owner")
+    monkeypatch.setattr(dsh_web, "_ephemeral_draft_context", lambda *_args: pytest.fail("a foreign saved route must not become a draft"))
+
+    with pytest.raises(HTTPException) as error:
+        dsh_web._resolve_chat_context(_user(), draft_id, _request({}))
+
+    assert error.value.status_code == 404
 
 
 def test_opening_draft_rejects_an_unknown_explicit_model(monkeypatch):
@@ -242,7 +285,8 @@ def test_opening_draft_rejects_an_unknown_explicit_model(monkeypatch):
     request = _request({"available": {"id": "available", "api_type": "responses"}})
     request.query_params = {"model": "missing"}
     dsh_web._draft_contexts.clear()
-    monkeypatch.setattr(dsh_web.Chats, "get_chat_by_id", lambda _chat_id: None)
+    monkeypatch.setattr(dsh_web.Chats, "get_chat_metadata_by_id_and_user_id", lambda _chat_id, _user_id: None)
+    monkeypatch.setattr(dsh_web.Chats, "get_chat_owner_id", lambda _chat_id: None)
     monkeypatch.setattr(
         dsh_web.Agents, "get_draft_session_by_route_id", lambda *_args: None
     )
@@ -282,7 +326,7 @@ def test_chat_context_rejects_unmarked_openwebui_chat(monkeypatch):
             },
         },
     )
-    monkeypatch.setattr(dsh_web.Chats, "get_chat_by_id", lambda _chat_id: chat)
+    monkeypatch.setattr(dsh_web.Chats, "get_chat_metadata_by_id_and_user_id", lambda _chat_id, _user_id: chat)
     monkeypatch.setattr(
         dsh_web.Agents,
         "get_session_by_chat",
@@ -329,7 +373,7 @@ def test_marked_historical_chat_initializes_its_missing_session(monkeypatch):
         project_id=None,
     )
     created = []
-    monkeypatch.setattr(dsh_web.Chats, "get_chat_by_id", lambda _chat_id: chat)
+    monkeypatch.setattr(dsh_web.Chats, "get_chat_metadata_by_id_and_user_id", lambda _chat_id, _user_id: chat)
     monkeypatch.setattr(dsh_web.Agents, "get_session_by_chat", lambda *_args: None)
     monkeypatch.setattr(
         dsh_web, "_authorized_model_catalog", lambda *_args: {model["id"]: model}
@@ -441,6 +485,7 @@ def test_workspace_bind_uses_owned_project_and_deterministic_session(
                 "folder_id": "folder-project",
                 "harness_session_id": next_id,
                 "expected_harness_session_id": "dsh-a",
+                "workspace_root": "/home/user/workspace/.projects/42",
             },
         )
     ]
@@ -527,6 +572,7 @@ def test_draft_workspace_bind_defers_native_session_creation(
                 "folder_id": "folder-project",
                 "draft_route_id": draft_id,
                 "next_harness_session_id": next_id,
+                "workspace_root": "/home/user/workspace/.projects/42",
             },
         )
     ]
@@ -550,6 +596,9 @@ def test_ephemeral_draft_workspace_bind_stays_on_hero(monkeypatch, _workspace_pr
                 "protocol": "responses",
                 "project_id": None,
                 "workspace_folder_id": None,
+                "workspace_root": dsh_web.conversation_workspace_path(
+                    None, "user-a", draft_id
+                ),
                 "harness_session_id": draft_id,
                 "agent_mode": "minimal",
                 "agent_preset": "minimal",
@@ -791,6 +840,7 @@ def test_workspace_old_archive_failure_does_not_delay_committed_switch(
                 "folder_id": "folder-project",
                 "harness_session_id": next_id,
                 "expected_harness_session_id": "dsh-a",
+                "workspace_root": "/home/user/workspace/.projects/42",
             },
         )
     ]
@@ -806,9 +856,7 @@ def test_workspace_old_archive_failure_does_not_delay_committed_switch(
     ]
 
 
-def test_same_workspace_subspace_switch_skips_all_dsh_rpc(
-    monkeypatch, _workspace_project
-):
+def test_same_directory_group_change_skips_all_dsh_rpc(monkeypatch, _workspace_project):
     context = _model_context()
     context.session.project_id = 42
     context.session.chat_id = "chat-a"
@@ -817,7 +865,10 @@ def test_same_workspace_subspace_switch_skips_all_dsh_rpc(
         id="folder-child",
         name="API",
         parent_id="folder-project",
-        meta={},
+        meta={
+            "workspace_root": "/home/user/workspace/.projects/42",
+            "workspace_project_id": 42,
+        },
     )
     root = SimpleNamespace(
         id="folder-project",
@@ -884,16 +935,19 @@ def test_same_workspace_subspace_switch_skips_all_dsh_rpc(
 
     assert result["sessionId"] == "dsh-a"
     assert result["folderId"] == "folder-child"
-    assert binds == [(
-        "chat-a",
-        {
-            "user_id": "user-a",
-            "project_id": 42,
-            "folder_id": "folder-child",
-            "harness_session_id": "dsh-a",
-            "expected_harness_session_id": "dsh-a",
-        },
-    )]
+    assert binds == [
+        (
+            "chat-a",
+            {
+                "user_id": "user-a",
+                "project_id": 42,
+                "folder_id": "folder-child",
+                "harness_session_id": "dsh-a",
+                "expected_harness_session_id": "dsh-a",
+                "workspace_root": "/home/user/workspace/.projects/42",
+            },
+        )
+    ]
 
 
 def test_create_native_child_folder_passes_parent_to_folder_table(monkeypatch):
@@ -905,15 +959,14 @@ def test_create_native_child_folder_passes_parent_to_folder_table(monkeypatch):
     child = SimpleNamespace(
         id="folder-child", name="Child", parent_id=parent.id, meta={}
     )
+    next_root = "/home/user/workspace/.folders/folder-parent/Child"
     folders = [parent]
     inserted = []
     bound = []
     request = SimpleNamespace(
         json=lambda: asyncio.sleep(
             0,
-            result={
-                "createFolder": {"name": "Child", "parentId": parent.id}
-            },
+            result={"createFolder": {"name": "Child", "parentId": parent.id}},
         )
     )
     rebound = dsh_web.DshChatContext(
@@ -930,9 +983,9 @@ def test_create_native_child_folder_passes_parent_to_folder_table(monkeypatch):
     monkeypatch.setattr(
         dsh_web.Folders,
         "get_folder_by_id_and_user_id",
-        lambda folder_id, user_id: parent
-        if (folder_id, user_id) == (parent.id, "user-a")
-        else None,
+        lambda folder_id, user_id: (
+            parent if (folder_id, user_id) == (parent.id, "user-a") else None
+        ),
     )
     monkeypatch.setattr(
         dsh_web.Folders, "get_folders_by_user_id", lambda _user_id: folders
@@ -944,18 +997,24 @@ def test_create_native_child_folder_passes_parent_to_folder_table(monkeypatch):
         return child
 
     monkeypatch.setattr(dsh_web.Folders, "insert_new_folder", insert)
-    monkeypatch.setattr(
-        dsh_web.Agents,
-        "bind_empty_chat_workspace",
-        lambda chat_id, **values: bound.append((chat_id, values)),
-    )
-    monkeypatch.setattr(
-        dsh_web,
-        "_resolve_target",
-        lambda *_args, **_kwargs: pytest.fail(
-            "native Folder selection must not rotate the DSH session"
-        ),
-    )
+
+    def bind(chat_id, **values):
+        bound.append((chat_id, values))
+        context.session.context_state = {"workspace_root": values["workspace_root"]}
+        context.session.harness_session_id = values["harness_session_id"]
+
+    monkeypatch.setattr(dsh_web.Agents, "bind_empty_chat_workspace", bind)
+    rpc_calls = []
+
+    async def resolve(*_args, **_kwargs):
+        return SimpleNamespace()
+
+    async def rpc(_target, method, payload, **_kwargs):
+        rpc_calls.append((method, payload))
+        return {"sessionId": payload["sessionId"]} if method == "session.create" else {}
+
+    monkeypatch.setattr(dsh_web, "_resolve_target", resolve)
+    monkeypatch.setattr(dsh_web, "_target_rpc", rpc)
     monkeypatch.setattr(dsh_web, "_workspace_rebind_locks", {})
     monkeypatch.setattr(
         dsh_web,
@@ -976,7 +1035,12 @@ def test_create_native_child_folder_passes_parent_to_folder_table(monkeypatch):
 
     assert inserted == [("user-a", "Child", "folder-parent")]
     assert result["folderId"] == "folder-child"
-    assert bound[0][1]["harness_session_id"] == "dsh-a"
+    assert result["root"] == next_root
+    assert bound[0][1]["workspace_root"] == next_root
+    assert rpc_calls[0] == (
+        "session.create",
+        {"sessionId": result["sessionId"], "cwd": next_root},
+    )
 
 
 def test_prompt_admission_conflict_happens_before_draft_materialization(monkeypatch):
@@ -1085,9 +1149,6 @@ def test_prompt_enqueue_failure_invokes_exact_draft_rollback(monkeypatch):
         "_materialize_dsh_draft",
         lambda *_args: asyncio.sleep(0, result=context),
     )
-    monkeypatch.setattr(
-        dsh_web, "_persist_dsh_placeholders", lambda *_args, **_kwargs: None
-    )
     monkeypatch.setattr(dsh_web, "enqueue_local_agent_run", enqueue)
     monkeypatch.setattr(
         dsh_web.Agents,
@@ -1122,7 +1183,7 @@ def test_prompt_enqueue_failure_invokes_exact_draft_rollback(monkeypatch):
     ]
 
 
-def test_first_prompt_schedules_one_openwebui_title_after_enqueue(monkeypatch):
+def test_first_prompt_waits_for_native_admission_after_one_enqueue(monkeypatch):
     context = _model_context()
     context = dsh_web.DshChatContext(
         chat_id="draft-" + "8" * 32,
@@ -1145,7 +1206,7 @@ def test_first_prompt_schedules_one_openwebui_title_after_enqueue(monkeypatch):
     }
     created = iter((True, False))
     enqueued = []
-    scheduled = []
+    receipts = []
 
     monkeypatch.setattr(dsh_web, "ENABLE_AGENT_RUNTIME", True)
     monkeypatch.setattr(dsh_web, "_active_dsh_run_for_context", lambda *_args: None)
@@ -1170,22 +1231,17 @@ def test_first_prompt_schedules_one_openwebui_title_after_enqueue(monkeypatch):
         lambda *_args: asyncio.sleep(0, result=context),
     )
     monkeypatch.setattr(
-        dsh_web, "_persist_dsh_placeholders", lambda *_args, **_kwargs: None
-    )
-    monkeypatch.setattr(
         dsh_web,
         "enqueue_local_agent_run",
         lambda _app, run_id: asyncio.sleep(0, result=enqueued.append(run_id)),
     )
+    async def native_admission(_request, user, admitted_run, rpc_id):
+        assert enqueued == ["run-title"]
+        receipts.append((user.id, admitted_run.id, rpc_id))
+        return dsh_web._rpc_ok(rpc_id, {"accepted": True})
+
     monkeypatch.setattr(
-        dsh_web,
-        "get_event_emitter",
-        lambda metadata, **_kwargs: ("emitter", metadata["chat_id"]),
-    )
-    monkeypatch.setattr(
-        dsh_web,
-        "_schedule_openwebui_title_task",
-        lambda *_args, **kwargs: scheduled.append(kwargs),
+        dsh_web, "_wait_for_prompt_admission", native_admission
     )
 
     first = asyncio.run(
@@ -1198,12 +1254,10 @@ def test_first_prompt_schedules_one_openwebui_title_after_enqueue(monkeypatch):
     assert json.loads(first.body)["result"]["value"] == {"accepted": True}
     assert json.loads(second.body)["result"]["value"] == {"accepted": True}
     assert enqueued == ["run-title"]
-    assert len(scheduled) == 1
-    assert scheduled[0]["model_id"] == "flash-alias"
-    assert scheduled[0]["messages"] == [
-        {"id": "user-message", "role": "user", "content": "summarize the runtime"}
+    assert receipts == [
+        ("user-a", "run-title", "prompt-title"),
+        ("user-a", "run-title", "prompt-title"),
     ]
-    assert scheduled[0]["event_emitter"] == ("emitter", context.chat_id)
 
 
 def test_workspace_open_keeps_a_browser_draft_ephemeral(monkeypatch):
@@ -1256,7 +1310,9 @@ def test_workspace_binding_keeps_persisted_blank_draft_on_new_chat(monkeypatch):
             }
         ),
     )
-    monkeypatch.setattr(dsh_web.Projects, "get_projects_by_user_id", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(
+        dsh_web.Projects, "get_projects_by_user_id", lambda *_args, **_kwargs: []
+    )
     monkeypatch.setattr(dsh_web.Folders, "get_folders_by_user_id", lambda *_args: [])
     monkeypatch.setattr(dsh_web.Agents, "list_runs", lambda *_args, **_kwargs: [])
 
@@ -1279,7 +1335,9 @@ def test_workspace_binding_opens_history_after_draft_materializes(monkeypatch):
             }
         ),
     )
-    monkeypatch.setattr(dsh_web.Projects, "get_projects_by_user_id", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(
+        dsh_web.Projects, "get_projects_by_user_id", lambda *_args, **_kwargs: []
+    )
     monkeypatch.setattr(dsh_web.Folders, "get_folders_by_user_id", lambda *_args: [])
     monkeypatch.setattr(dsh_web.Agents, "list_runs", lambda *_args, **_kwargs: [])
 
@@ -1309,7 +1367,7 @@ def test_terminal_lease_sets_scoped_cwd_and_deletes_on_close(monkeypatch):
     async def delete_terminal(given_target, terminal_id):
         calls.append(("delete", given_target, terminal_id, None))
 
-    async def terminal_http(given_target, method, path, terminal_id, *, payload=None):
+    async def terminal_http(given_target, method, path, terminal_id, *, payload=None, sandbox_mode=None):
         calls.append((method, given_target, terminal_id, (path, payload)))
         if path == "api/terminals":
             return 200, json.dumps({"id": terminal_id}).encode()
@@ -1372,7 +1430,7 @@ def test_terminal_invalid_create_response_deletes_the_new_pty(monkeypatch):
     async def delete_terminal(_target, terminal_id):
         deleted.append(terminal_id)
 
-    async def terminal_http(_target, _method, path, _terminal_id, *, payload=None):
+    async def terminal_http(_target, _method, path, _terminal_id, *, payload=None, sandbox_mode=None):
         return (200, b"not-json") if path == "api/terminals" else (200, b"{}")
 
     monkeypatch.setattr(
@@ -1401,7 +1459,7 @@ def test_terminal_open_reuses_live_terminal_for_same_workspace(monkeypatch):
     async def resolve_target(*_args, **_kwargs):
         return target
 
-    async def terminal_http(_target, method, path, terminal_id, *, payload=None):
+    async def terminal_http(_target, method, path, terminal_id, *, payload=None, sandbox_mode=None):
         calls.append((method, path, payload))
         if method == "GET" and path.startswith("api/terminals/"):
             return 200, json.dumps({"id": terminal_id}).encode()
@@ -1446,7 +1504,7 @@ def test_terminal_tabs_use_independent_bounded_leases(monkeypatch):
     async def resolve_target(*_args, **_kwargs):
         return target
 
-    async def terminal_http(_target, method, path, terminal_id, *, payload=None):
+    async def terminal_http(_target, method, path, terminal_id, *, payload=None, sandbox_mode=None):
         observed_ids.append(terminal_id)
         if method == "GET" and path.startswith("api/terminals/"):
             return 200, json.dumps({"id": terminal_id}).encode()
@@ -1503,7 +1561,7 @@ def test_terminal_redis_lease_crosses_post_websocket_and_delete_workers(monkeypa
     async def resolve_target(*_args, **_kwargs):
         return target
 
-    async def terminal_http(_target, method, path, terminal_id, *, payload=None):
+    async def terminal_http(_target, method, path, terminal_id, *, payload=None, sandbox_mode=None):
         if method == "GET" and path.startswith("api/terminals/"):
             return 200, json.dumps({"id": terminal_id}).encode()
         if method == "GET" and path == "files/cwd":
@@ -1610,13 +1668,14 @@ def test_embedded_model_metadata_is_ready_before_directory_rpc(monkeypatch):
     cache_revision = metadata.pop("cache_revision")
 
     provider = dsh_web.managed_dsh_provider_name("flash-alias")
-    icon_url = "/api/v1/models/model/profile/image?id=flash-alias"
+    icon_url = "/api/v1/models/group/profile/image?name=Default"
     assert metadata == {
         "identity": {
             "provider": provider,
             "model": "flash-alias",
             "name": "Claude Sonnet",
-            "groupLabel": "Models",
+            "groupLabel": "Default",
+            "isImageModel": False,
         },
         "description": "Fast coding model",
         "icon_url": icon_url,
@@ -2265,7 +2324,8 @@ def test_llm_models_preserves_dsh_reasoning_modalities_and_order(monkeypatch):
     assert displayed["id"] == "flash-alias"
     assert displayed["name"] == "我的 DeepSeek Flash"
     assert displayed["description"] == "模型页描述"
-    assert displayed["iconUrl"].endswith("id=flash-alias")
+    assert "iconUrl" not in displayed
+    assert value["groups"][0]["iconUrl"].endswith("name=Default")
     assert displayed["inputModalities"] == ["text"]
     assert [item["id"] for item in displayed["reasoning"]["efforts"]] == [
         "off",
@@ -2302,6 +2362,42 @@ def test_llm_models_does_not_invent_reasoning_from_model_page_fields(monkeypatch
     assert "thinking_modes" not in displayed
     assert "thinking_default" not in displayed
     assert "reasoningEfforts" not in displayed
+
+
+def test_drawing_model_is_projected_without_a_dsh_adapter():
+    model = {
+        "id": "drawing",
+        "name": "Image creator",
+        "info": {"meta": {"capabilities": {"is_image_model": True, "vision": True}}},
+    }
+
+    groups = dsh_web._project_model_groups([], {"drawing": model})
+
+    assert len(groups) == 1
+    assert groups[0]["name"] == "Image"
+    assert groups[0]["models"] == [{
+        "id": "drawing",
+        "name": "Image creator",
+        "groupLabel": "Image",
+        "isImageModel": True,
+        "inputModalities": ["text", "image"],
+    }]
+
+
+@pytest.mark.parametrize("vision,expected", [(True, ["text", "image"]), (False, ["text"])])
+def test_directory_and_runtime_catalog_use_the_same_declared_input_modalities(vision, expected):
+    model = {
+        "id": "vision-alias",
+        "api_type": "responses",
+        "info": {"meta": {"capabilities": {"vision": vision}}},
+    }
+    displayed = dsh_web._project_model_page_display(
+        "vision-alias", model, {"inputModalities": ["text", "image"]}
+    )
+    profile = dsh_web._managed_catalog_profile("vision-alias", model)
+
+    assert displayed["inputModalities"] == expected
+    assert profile["models"][0]["input"] == expected
 
 
 def test_llm_models_prefers_managed_route_capabilities_over_native_alias(
@@ -2620,15 +2716,15 @@ def test_model_directory_merges_configured_admin_row_missing_from_warm_state(
     )
     calls = []
 
-    def load_rows(ids):
-        calls.append(ids)
-        return [PersistedRow()]
+    def load_rows():
+        calls.append("get_all_models")
+        return [*_persisted_catalog_rows, PersistedRow()]
 
-    monkeypatch.setattr(dsh_web.Models, "get_models_by_ids", load_rows)
+    monkeypatch.setattr(dsh_web.Models, "get_all_models", load_rows)
 
     authorized = dsh_web._authorized_model_catalog(request, _user())
 
-    assert calls == [["Deepseek v4 flash", "deepseek-v4-flash"]]
+    assert calls == ["get_all_models"]
     assert list(authorized) == ["visible", "Deepseek v4 flash"]
     assert authorized["Deepseek v4 flash"]["catalogModelId"] == "deepseek-v4-flash"
     assert authorized["Deepseek v4 flash"]["api_type"] == "openai"
@@ -2802,6 +2898,39 @@ def test_model_directory_groups_models_by_admin_tag(monkeypatch):
         "claude-a",
         "claude-b",
     ]
+
+
+def test_model_directory_applies_group_order_and_keeps_unicode_groups_distinct():
+    models = {
+        model_id: {
+            "id": model_id,
+            "name": model_id,
+            "info": {"meta": {"tags": [{"name": group}]}},
+        }
+        for model_id, group in (
+            ("text-a", "中文"),
+            ("text-b", "中文"),
+            ("other", "研究"),
+        )
+    }
+    raw = [
+        {
+            "id": dsh_web.managed_dsh_provider_name(model_id),
+            "models": [{"id": model_id, "name": model_id}],
+        }
+        for model_id in models
+    ]
+    groups = dsh_web._project_model_groups(
+        raw,
+        models,
+        model_groups=[{"name": "研究"}, {"name": "中文"}],
+        model_order=["text-b", "text-a", "other"],
+    )
+    assert [group["label"] for group in groups] == ["研究", "中文"]
+    assert groups[0]["id"] != groups[1]["id"]
+    assert [model["id"] for model in groups[1]["models"]] == ["text-b", "text-a"]
+    assert groups[1]["iconUrl"].startswith("/api/v1/models/group/profile/image?")
+    assert all("iconUrl" not in model for model in groups[1]["models"])
 
 
 def test_model_directory_requires_an_enabled_connection(monkeypatch):
@@ -3050,11 +3179,23 @@ def test_managed_profile_uses_connection_wire_and_never_declares_reasoning():
             "id": "flash-alias",
             "name": "Flash",
             "catalogModelId": "deepseek-v4-flash",
+            "compactionThresholdTokens": 220_000,
         }
     ]
     assert "reasoning" not in profile
     assert "reasoningEfforts" not in profile
     assert "reasoningEfforts" not in profile["models"][0]
+
+
+@pytest.mark.parametrize("family,provider", [("kimi", "moonshotai"), ("glm", "zai")])
+def test_managed_completions_profile_uses_the_declared_family_catalog(family, provider):
+    profile = dsh_web._managed_catalog_profile(
+        "managed-alias",
+        {"api_type": "openai", "provider_family": family, "catalogModelId": "upstream-id"},
+    )
+    assert profile["api"] == "openai-completions"
+    assert profile["catalogProvider"] == provider
+    assert profile["models"][0]["catalogModelId"] == "upstream-id"
 
 
 def test_managed_profile_keeps_explicit_context_window_exact():
@@ -3089,6 +3230,7 @@ def test_shared_catalog_sync_never_unsets_a_model_hidden_from_one_user(monkeypat
     models = {
         "alpha": {"id": "alpha", "name": "Alpha", "api_type": "responses"},
         "beta": {"id": "beta", "name": "Beta", "api_type": "responses"},
+        "drawing": {"id": "drawing", "info": {"meta": {"capabilities": {"is_image_model": True}}}},
     }
     target = dsh_web.DshProxyTarget(
         base_url="http://dsh-worker-1:8000/agent",
@@ -3149,6 +3291,18 @@ def test_shared_catalog_sync_never_unsets_a_model_hidden_from_one_user(monkeypat
     }
     assert unset_providers == {stale_provider}
     assert beta_provider not in unset_providers
+    drawing_profile = next(
+        operation["value"]
+        for operation in mutate["ops"]
+        if operation["op"] == "set"
+        and operation["path"] == [
+            "providers", dsh_web.managed_dsh_provider_name("drawing")
+        ]
+    )
+    assert drawing_profile["imageGeneration"] is True
+    assert drawing_profile["apiKeyEnv"] == "WANGLAB_DSH_CATALOG_ONLY"
+    assert drawing_profile["models"][0]["id"] == "drawing"
+    assert drawing_profile["models"][0]["reasoningEfforts"] is False
 
 
 def test_shared_catalog_sync_drops_duplicate_generic_model_alias(monkeypatch):

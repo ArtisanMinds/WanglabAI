@@ -3,7 +3,7 @@
 
 	import { onDestroy, onMount, tick } from 'svelte';
 
-	import { chatId, config, mobile, models, settings, showSidebar } from '$lib/stores';
+	import { config, mobile, models, settings, showSidebar } from '$lib/stores';
 	import { WEBUI_BASE_URL } from '$lib/constants';
 	import { updateUserSettings } from '$lib/apis/users';
 	import PinnedModelItem from './PinnedModelItem.svelte';
@@ -54,7 +54,7 @@
 	onMount(async () => {
 		pinnedModels = $settings?.pinnedModels ?? [];
 
-		if (pinnedModels.length === 0 && $config?.default_pinned_models) {
+		if (pinnedModels.length === 0 && !$settings?.modelPreferencesVersion && $config?.default_pinned_models) {
 			const defaultPinnedModels = ($config?.default_pinned_models).split(',').filter((id) => id);
 			pinnedModels = defaultPinnedModels.filter((id) => $models.find((model) => model.id === id));
 
@@ -91,7 +91,6 @@
 				{shiftKey}
 				onClick={() => {
 					selectedChatId = null;
-					chatId.set('');
 					if ($mobile) {
 						showSidebar.set(false);
 					}

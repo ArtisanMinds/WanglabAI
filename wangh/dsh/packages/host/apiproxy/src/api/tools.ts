@@ -8,6 +8,8 @@ export interface ToolEntry {
   readonly name: string
   readonly description: string
   readonly enabled: boolean
+  /** Built into the selected mode; cannot be disabled through Extensions. */
+  readonly required?: boolean
 }
 
 /** RPC surface for listing and replacing a session's native-tool selection. */

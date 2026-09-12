@@ -40,7 +40,8 @@ function safeProfileIconUrl(value: unknown): string | undefined {
   try {
     const url = new URL(value, window.location.href)
     return url.origin === window.location.origin
-      && url.pathname === '/api/v1/models/model/profile/image'
+      && ['/api/v1/models/model/profile/image', '/api/v1/models/group/profile/image', '/static/model-painting.svg']
+        .includes(url.pathname)
       ? url.href
       : undefined
   } catch {

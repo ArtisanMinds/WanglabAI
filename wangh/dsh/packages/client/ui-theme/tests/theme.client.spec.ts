@@ -239,6 +239,17 @@ describe('ThemeRuntime', () => {
       expect(theme.getTheme().active.id).toBe('light')
     })
 
+    it('resolves the embedding host system preference even when the durable DSH preference is dark', () => {
+      const media = stubMedia(false)
+      const { theme, host } = make()
+      host.publish({ value: { preference: 'dark' }, revision: 1 })
+      theme.setEmbeddedPreference('system')
+      expect(theme.getTheme().active.id).toBe('light')
+      media.flip()
+      expect(theme.getTheme().active.id).toBe('dark')
+      expect(host.set).not.toHaveBeenCalled()
+    })
+
     it('context dispose releases the media listener', async () => {
       const media = stubMedia(false)
       const { ctx } = make()

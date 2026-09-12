@@ -1,4 +1,5 @@
 import asyncio
+import copy
 from types import SimpleNamespace
 
 import pytest
@@ -6,7 +7,13 @@ import pytest
 from open_webui.utils import agent_runtime, harness_runtime
 
 
-def test_native_unmaterialized_draft_uses_the_existing_harness_session(monkeypatch):
+@pytest.mark.parametrize(
+    "workspace_root", [None, "/home/user/workspace/.projects/7/src"]
+)
+@pytest.mark.parametrize("edit_before_seq", [None, 0, 9])
+def test_native_draft_and_edit_preserve_the_existing_session_owner(
+    monkeypatch, workspace_root, edit_before_seq
+):
     calls = []
     run_calls = []
     workspace = SimpleNamespace(
@@ -16,7 +23,8 @@ def test_native_unmaterialized_draft_uses_the_existing_harness_session(monkeypat
     )
     session = SimpleNamespace(
         id="session-a",
-        context_state={},
+        project_id=7 if workspace_root else None,
+        context_state={"workspace_root": workspace_root} if workspace_root else {},
     )
     run = SimpleNamespace(id="run-a")
 
@@ -45,7 +53,13 @@ def test_native_unmaterialized_draft_uses_the_existing_harness_session(monkeypat
         return run, False
 
     monkeypatch.setattr(agent_runtime.Agents, "create_run", create_run)
-    monkeypatch.setattr(agent_runtime, "encrypt_json", lambda _payload: "encrypted")
+    payloads = []
+
+    def encrypt(payload):
+        payloads.append(payload)
+        return "encrypted"
+
+    monkeypatch.setattr(agent_runtime, "encrypt_json", encrypt)
 
     result, created = agent_runtime.prepare_agent_run(
         user_id="user-a",
@@ -56,19 +70,31 @@ def test_native_unmaterialized_draft_uses_the_existing_harness_session(monkeypat
         form_data={"model": "model-a", "messages": []},
         metadata={
             "dsh_native": True,
-            "dsh_unmaterialized_draft": True,
+            "dsh_unmaterialized_draft": edit_before_seq is None,
             "harness_session_id": "draft-" + "a" * 32,
+            **({"dsh_edit_before_seq": edit_before_seq} if edit_before_seq is not None else {}),
         },
+        workspace_root=workspace_root,
     )
 
     assert result is run
     assert created is False
-    assert calls[0]["chat_id"] is None
+    assert calls[0]["chat_id"] == (None if edit_before_seq is None else "draft-" + "a" * 32)
     assert calls[0]["harness_session_id"] == "draft-" + "a" * 32
+    assert calls[0]["workspace_root"] == workspace_root
     assert run_calls[0]["config"]["cwd"] == (
-        "/home/user/workspace/.wangh/chats/"
-        f"{agent_runtime.workspace_key('user-a:draft-' + 'a' * 32)}"
+        workspace_root
+        or (
+            "/home/user/workspace/.wangh/chats/"
+            f"{agent_runtime.workspace_key('user-a:draft-' + 'a' * 32)}"
+        )
     )
+    if edit_before_seq is not None:
+        assert run_calls[0]["config"]["harness_session"] == {
+            "mode": "fork", "source_session_id": "draft-" + "a" * 32,
+            "before_seq": edit_before_seq,
+        }
+        assert payloads[0]["metadata"]["dsh_edit_before_seq"] == edit_before_seq
 
 
 def test_native_agent_payload_does_not_carry_a_wangh_effort():
@@ -111,7 +137,7 @@ def test_model_page_reasoning_fields_are_not_written_to_dsh_profile():
     )
 
     assert route == {}
-    assert model == {}
+    assert model == {"compactionThresholdTokens": 220_000}
 
 
 def test_deepseek_catalog_route_is_explicit_and_not_name_inferred():
@@ -131,6 +157,36 @@ def test_deepseek_catalog_route_is_explicit_and_not_name_inferred():
         )
         is None
     )
+
+
+@pytest.mark.parametrize(
+    "family,provider", [("kimi", "moonshotai"), ("moonshotai", "moonshotai"), ("glm", "zai"), ("zai", "zai")]
+)
+def test_completions_families_select_their_own_reasoning_catalog(family, provider):
+    assert harness_runtime._catalog_provider_for_model(
+        {"provider_family": family, "owned_by": "openai"}
+    ) == provider
+
+
+@pytest.mark.parametrize(
+    "protocol,family,expected_family,search_protocol",
+    [
+        ("responses", "openai-codex", "openai", "openai-responses"),
+        ("anthropic", "anthropic", "anthropic", "anthropic-messages"),
+        ("gemini", "google", "google", "google-generative-ai"),
+        ("chat", "deepseek", "deepseek", "anthropic-messages"),
+        ("chat", "moonshotai", "moonshotai", "openai-completions"),
+    ],
+)
+def test_native_search_uses_the_run_model_and_provider_search_protocol(protocol, family, expected_family, search_protocol):
+    run = SimpleNamespace(model_id="Managed Alias", protocol=protocol)
+    claims = harness_runtime.harness_search_route_claims(run, {"catalogProvider": family})
+    assert claims == {
+        "search_protocol": search_protocol,
+        "search_model_id": "Managed Alias",
+        "search_family": expected_family,
+        "search_uses_run_model": True,
+    }
 
 
 def test_search_credential_ref_is_stable_and_distinct_from_model_ref():
@@ -417,16 +473,50 @@ async def test_native_provider_setup_uses_exact_user_effort_without_catalog_rpc(
         harness_runtime._upstream_connection_identity("https://new-api.example", {}),
     )
     selections = [
-        payload for method, payload, _kwargs in calls if method == "session.selectModel"
+        payload for method, payload, _kwargs in calls if method == "session.bindModel"
     ]
     assert selections == [
         {
             "sessionId": "session-a",
-            "provider": "wanglab-run-test",
-            "model": "managed-gpt",
-            "reasoningEffort": "high",
+            "owner": "run-a",
+            "selection": {
+                "provider": "wanglab-run-test",
+                "model": "managed-gpt",
+                "reasoningEffort": "high",
+            },
         }
     ]
+
+
+@pytest.mark.asyncio
+async def test_image_provider_binding_suppresses_tools_and_runtime_context(monkeypatch):
+    calls = []
+
+    class Client:
+        async def rpc(self, method, payload, **kwargs):
+            calls.append((method, payload))
+            return {}
+
+    executor = _provider_setup_executor(Client())
+    executor.model["is_image_model"] = True
+    executor.run.protocol = "openai-completions"
+    monkeypatch.setattr(
+        harness_runtime.Users, "get_user_by_id", lambda _user_id: executor.user
+    )
+
+    await executor._configure_provider("relay-token")
+
+    binding = next(payload for method, payload in calls if method == "session.bindModel")
+    assert binding == {
+        "sessionId": "session-a",
+        "owner": "run-a",
+        "selection": {"provider": "wanglab-run-test", "model": "managed-gpt"},
+        "tools": [],
+        "includeRuntimeContext": False,
+    }
+    profile = next(payload for method, payload in calls if method == "settings.mutate")["ops"][0]["value"]
+    assert profile["imageGeneration"] is True
+    assert profile["models"][0]["reasoningEfforts"] is False
 
 
 @pytest.mark.asyncio
@@ -435,8 +525,8 @@ async def test_native_provider_setup_drops_a_stale_exact_model_effort(monkeypatc
 
     class Client:
         async def rpc(self, method, payload, **kwargs):
-            calls.append((method, dict(payload), kwargs))
-            if method == "session.selectModel" and "reasoningEffort" in payload:
+            calls.append((method, copy.deepcopy(payload), kwargs))
+            if method == "session.bindModel" and "reasoningEffort" in payload["selection"]:
                 raise harness_runtime.HarnessRpcError(
                     method,
                     {
@@ -462,19 +552,22 @@ async def test_native_provider_setup_drops_a_stale_exact_model_effort(monkeypatc
     await executor._configure_provider("relay-token")
 
     selections = [
-        payload for method, payload, _kwargs in calls if method == "session.selectModel"
+        payload for method, payload, _kwargs in calls if method == "session.bindModel"
     ]
     assert selections == [
         {
             "sessionId": "session-a",
-            "provider": "wanglab-run-test",
-            "model": "managed-gpt",
-            "reasoningEffort": "high",
+            "owner": "run-a",
+            "selection": {
+                "provider": "wanglab-run-test",
+                "model": "managed-gpt",
+                "reasoningEffort": "high",
+            },
         },
         {
             "sessionId": "session-a",
-            "provider": "wanglab-run-test",
-            "model": "managed-gpt",
+            "owner": "run-a",
+            "selection": {"provider": "wanglab-run-test", "model": "managed-gpt"},
         },
     ]
     assert cleared == [("user-a", "managed-gpt")]
@@ -627,9 +720,7 @@ async def test_queued_native_turn_keeps_provider_live_until_queue_drains():
     assert executor.turn_finished is False
     assert executor._followup_turn_pending is True
 
-    await executor._session_event(
-        {"seq": 2, "type": "turn/start", "data": {"turn": 2}}
-    )
+    await executor._session_event({"seq": 2, "type": "turn/start", "data": {"turn": 2}})
     await executor._session_event(
         {
             "seq": 3,
@@ -655,7 +746,9 @@ async def test_queued_native_turn_keeps_provider_live_until_queue_drains():
 
 
 @pytest.mark.asyncio
-async def test_completed_native_turn_accepts_a_late_followup_before_cleanup(monkeypatch):
+async def test_completed_native_turn_accepts_a_late_followup_before_cleanup(
+    monkeypatch,
+):
     appended = []
     executor = object.__new__(harness_runtime.HarnessRunExecutor)
     executor.run = SimpleNamespace(harness_session_id="dsh-a")
@@ -712,7 +805,10 @@ async def test_completed_native_turn_accepts_a_late_followup_before_cleanup(monk
                 "event": {
                     "seq": 3,
                     "type": "user/message",
-                    "data": {"turn": 2, "source": {"kind": "user", "rpcId": "prompt-b"}},
+                    "data": {
+                        "turn": 2,
+                        "source": {"kind": "user", "rpcId": "prompt-b"},
+                    },
                 }
             },
             None,
@@ -844,7 +940,9 @@ async def test_openwebui_title_task_uses_the_admitted_dsh_prompt(monkeypatch):
     monkeypatch.setattr(
         harness_runtime.Chats,
         "get_messages_map_by_chat_id",
-        lambda _chat_id: pytest.fail("DSH titles must not query an empty legacy transcript"),
+        lambda _chat_id: pytest.fail(
+            "DSH titles must not query an empty legacy transcript"
+        ),
     )
 
     async def generate(*args, **kwargs):

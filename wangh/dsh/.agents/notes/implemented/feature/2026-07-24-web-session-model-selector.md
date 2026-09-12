@@ -36,6 +36,8 @@ The production browser roster is assembled from `apps/cli/config/base.cordis.yml
 
 ## Consequences
 
+The WangH embedding projects administrator groups independently from the DSH provider registry. Untagged models belong to `Default`; the administrator owns one icon and one position per group, plus model order within it. Text-model rows contain no per-model avatar request. Image-output classification comes from the explicit model capability and uses one shared painting icon, which avoids guessing from names or downloading individual artwork. The selected provider/model/effort remains the routing authority. Component checks cover group-only icons and distinguish image input from image output; host checks cover administrator grouping and sorting without replacing model records.
+
 Any Host-backed Web conversation, including a blank session, can switch among dynamically discovered provider groups and adapter-owned reasoning levels without displaying duplicated `provider/model` labels. The consumed selection survives resume and reconnect; catalog names remain presentation-only, while selection and persistence use provider/model/effort ids. A provider catalog or exact-metadata outage degrades only that group. Provider/model changes can reduce provider-side cache reuse, but the selector adds no prompt content and does not disturb the in-flight step. A model without reasoning metadata has no Effort row.
 
 ## Testing

@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 import re
@@ -10,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from open_webui.socket.main import get_event_emitter
 from open_webui.models.chats import (
+    Chat,
     ChatForm,
     ChatImportForm,
     ChatUsageStatsListResponse,
@@ -33,6 +35,8 @@ from pydantic import BaseModel
 from open_webui.utils.auth import get_admin_user, get_verified_user
 from open_webui.utils.access_control import has_permission
 from open_webui.utils.chat_ownership import has_explicit_dsh_binding
+from open_webui.utils.chat_titles import next_branch_title
+from open_webui.utils.harness_pool import assigned_harness_worker, select_harness_worker, harness_worker_headers
 
 log = logging.getLogger(__name__)
 Projects = ProjectsTable()
@@ -66,12 +70,6 @@ async def _sync_chat_project_session(
             "Could not sync WanglabAI chat project to runtime session",
             exc_info=True,
         )
-
-
-
-BRANCH_NUMBER_SUFFIX = re.compile(r"\s+-\s+\((\d+)\)$")
-LEGACY_BRANCH_SUFFIX = re.compile(r"\s+-\s+(?:branch|分支)$", re.IGNORECASE)
-
 
 def _is_harness_attachment(value: object) -> bool:
     if not isinstance(value, dict):
@@ -227,38 +225,13 @@ def _chat_response_payload(
     payload = model.get("chat")
     if not _is_dsh_native_chat(chat, user_id=user_id, db=db) or not isinstance(payload, dict):
         return model
-    projected = deepcopy(payload)
+    projected = {key: value for key, value in payload.items() if key not in _LEGACY_PROJECTION_KEYS}
     projected["wangh_surface"] = "dsh"
     projected["history"] = {"messages": {}, "currentId": None}
     projected["messages"] = []
     projected["params"] = {}
-    projected.pop("taskIds", None)
-    projected.pop("task_ids", None)
-    projected.pop("selectionThreads", None)
-    projected.pop("files", None)
     model["chat"] = projected
     return model
-
-
-def _next_branch_title(
-    source_title: str, existing_titles: list[str], source_is_branch: bool = False
-) -> str:
-    base_title = source_title.strip() or "New Chat"
-    if source_is_branch:
-        while True:
-            normalized = BRANCH_NUMBER_SUFFIX.sub("", base_title).strip()
-            normalized = LEGACY_BRANCH_SUFFIX.sub("", normalized).strip()
-            if normalized == base_title or not normalized:
-                break
-            base_title = normalized
-
-    title_pattern = re.compile(rf"^{re.escape(base_title)} - \((\d+)\)$")
-    branch_numbers = [
-        int(match.group(1))
-        for title in existing_titles
-        if (match := title_pattern.fullmatch(title)) is not None
-    ]
-    return f"{base_title} - ({max(branch_numbers, default=0) + 1})"
 
 
 def _build_branch_chain(
@@ -579,7 +552,7 @@ def get_session_user_chat_usage_stats(
 
 
 @router.delete("/", response_model=bool)
-async def delete_all_user_chats(
+def delete_all_user_chats(
     request: Request,
     user=Depends(get_verified_user),
     db: Session = Depends(get_session),
@@ -711,8 +684,54 @@ async def import_chats(
 ############################
 
 
-@router.get("/search", response_model=list[ChatTitleIdResponse])
-def search_user_chats(
+async def _search_harness_chats(
+    user_id: str, query: str, *, archived: bool | None = False,
+    workspace_path: str | None = None,
+) -> dict[str, str]:
+    from open_webui.routers.dsh_web import DshProxyTarget, _target_rpc
+    from pathlib import PurePosixPath
+
+    sessions = await asyncio.to_thread(Chats.get_harness_search_sessions, user_id, archived=archived)
+    groups: dict[tuple[str, str], dict[str, str]] = {}
+    for session in sessions:
+        session_query = query
+        if workspace_path is not None:
+            root = (session["context_state"] or {}).get("workspace_root")
+            if not root or not PurePosixPath(workspace_path).is_relative_to(root):
+                continue
+            session_query = str(PurePosixPath(workspace_path).relative_to(root))
+        worker = select_harness_worker(
+            session["session_id"],
+            assigned_worker=assigned_harness_worker(session["context_state"]),
+        )
+        if worker:
+            groups.setdefault((worker, session_query), {})[session["session_id"]] = session["chat_id"]
+
+    async def search_worker(worker: str, search: str, owned: dict[str, str]) -> dict[str, str]:
+        result = await _target_rpc(
+            DshProxyTarget(
+                base_url=f"{worker}/agent", headers=harness_worker_headers(),
+                connection={}, policy_id="shared-dsh", context_id="search", direct=False,
+            ),
+            "session.search", {"query": search, "sessionIds": list(owned)},
+            rpc_id=f"wangh-search:{uuid.uuid4().hex}",
+        )
+        return {
+            owned[item["sessionId"]]: item["snippet"]
+            for item in result.get("items", [])
+            if item.get("sessionId") in owned and isinstance(item.get("snippet"), str)
+        }
+
+    matches = await asyncio.gather(*(search_worker(worker, search, owned) for (worker, search), owned in groups.items()))
+    return {chat_id: snippet for result in matches for chat_id, snippet in result.items()}
+
+
+class ChatSearchResponse(ChatTitleIdResponse):
+    snippet: Optional[str] = None
+
+
+@router.get("/search", response_model=list[ChatSearchResponse])
+async def search_user_chats(
     text: str,
     page: Optional[int] = None,
     user=Depends(get_verified_user),
@@ -724,11 +743,20 @@ def search_user_chats(
     limit = 60
     skip = (page - 1) * limit
 
+    query = " ".join(word for word in text.strip().split() if not word.startswith(
+        ("tag:", "folder:", "pinned:", "archived:", "shared:")
+    ))
+    snippets = await _search_harness_chats(
+        str(user.id), query, archived="archived:true" in text.split(),
+    ) if query else {}
+
+    matching_chats = await asyncio.to_thread(
+        Chats.get_chats_by_user_id_and_search_text,
+        user.id, text, skip=skip, limit=limit, db=db, matched_chat_ids=list(snippets),
+    )
     chat_list = [
-        ChatTitleIdResponse(**chat.model_dump())
-        for chat in Chats.get_chats_by_user_id_and_search_text(
-            user.id, text, skip=skip, limit=limit, db=db
-        )
+        ChatSearchResponse(**chat.model_dump(), snippet=snippets.get(chat.id))
+        for chat in matching_chats
     ]
 
     # Delete tag if no chat is found
@@ -752,17 +780,10 @@ def search_user_chats(
 async def get_chats_by_folder_id(
     folder_id: str, user=Depends(get_verified_user), db: Session = Depends(get_session)
 ):
-    folder_ids = [folder_id]
-    children_folders = Folders.get_children_folders_by_id_and_user_id(
-        folder_id, user.id, db=db
-    )
-    if children_folders:
-        folder_ids.extend([folder.id for folder in children_folders])
-
     return [
         ChatResponse(**chat.model_dump())
         for chat in Chats.get_chats_by_folder_ids_and_user_id(
-            folder_ids, user.id, db=db
+            [folder_id], user.id, db=db
         )
     ]
 
@@ -1321,21 +1342,21 @@ async def send_chat_message_event_by_id(
 
 
 @router.delete("/{id}", response_model=bool)
-async def delete_chat_by_id(
+def delete_chat_by_id(
     request: Request,
     id: str,
     user=Depends(get_verified_user),
     db: Session = Depends(get_session),
 ):
     if user.role == "admin":
-        chat = Chats.get_chat_by_id(id, db=db)
+        chat = db.query(Chat.id, Chat.user_id, Chat.meta).filter_by(id=id).first()
         if not chat:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=ERROR_MESSAGES.NOT_FOUND,
             )
         Chats.delete_orphan_tags_for_user(
-            chat.meta.get("tags", []), user.id, threshold=1, db=db
+            (chat.meta or {}).get("tags", []), chat.user_id, threshold=1, db=db
         )
 
         result = Chats.delete_chat_by_id(id, db=db)
@@ -1350,14 +1371,14 @@ async def delete_chat_by_id(
                 detail=ERROR_MESSAGES.ACCESS_PROHIBITED,
             )
 
-        chat = Chats.get_chat_by_id_and_user_id(id, user.id, db=db)
+        chat = db.query(Chat.id, Chat.user_id, Chat.meta).filter_by(id=id, user_id=user.id).first()
         if not chat:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=ERROR_MESSAGES.NOT_FOUND,
             )
         Chats.delete_orphan_tags_for_user(
-            chat.meta.get("tags", []), user.id, threshold=1, db=db
+            (chat.meta or {}).get("tags", []), chat.user_id, threshold=1, db=db
         )
 
         result = Chats.delete_chat_by_id_and_user_id(id, user.id, db=db)
@@ -1441,7 +1462,7 @@ async def branch_chat_by_id(
             detail="Branch point message is required",
         )
 
-    title = _next_branch_title(
+    title = next_branch_title(
         chat.title,
         Chats.get_chat_titles_by_user_id(user.id, db=db),
         source_is_branch=isinstance(chat.chat, dict)

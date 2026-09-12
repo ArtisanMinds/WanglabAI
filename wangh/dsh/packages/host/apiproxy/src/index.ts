@@ -109,7 +109,7 @@ export class ApiProxyService extends Service implements ApiProxy {
       defaultModelSelection: () => ctx.agentDefaultModel.currentSelection(),
       ...(config.persistSelectedModelAsDefault === false
         ? {}
-        : { saveDefaultModelSelection: (selection) => ctx.agentDefaultModel.saveSelection(selection) }),
+        : { saveDefaultModelSelection: selection => ctx.agentDefaultModel.saveSelection(selection) }),
       cwd: process.cwd(),
       ...config.nativeOpen === undefined ? {} : { canOpenPath: () => config.nativeOpen as boolean },
       ...(config.sessionExportCompressionLevel === undefined

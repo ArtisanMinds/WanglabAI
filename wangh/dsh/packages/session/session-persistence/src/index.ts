@@ -223,9 +223,28 @@ export abstract class SessionPersistence extends Service {
   /**
    * Lightweight listing from metadata, without a full-log parse.
    * @param signal - optional cancellation for backend listing work.
+   * @param sessionIds - optional identities to select before reading stored headers.
    * @returns one header per materialized session.
    */
-  abstract list(signal?: AbortSignal): Promise<SessionHeader[]>
+  abstract list(signal?: AbortSignal, sessionIds?: readonly SessionId[]): Promise<SessionHeader[]>
+
+  /**
+   * List materialized direct children of the requested parents, regardless of origin.
+   * Backends can override the metadata-list fallback with a parent index.
+   * @param parentSessionIds - parent identities to select; an empty selection performs no I/O.
+   * @param signal - optional cancellation for backend listing work.
+   * @returns one detached header per matching materialized session.
+   */
+  async listByParent(parentSessionIds: readonly SessionId[], signal?: AbortSignal): Promise<SessionHeader[]> {
+    signal?.throwIfAborted()
+    if (parentSessionIds.length === 0) return []
+    const parents = new Set(parentSessionIds)
+    const headers = await this.list(signal)
+    signal?.throwIfAborted()
+    return headers
+      .filter(header => header.parentSession !== undefined && parents.has(header.parentSession))
+      .map(header => ({ ...header }))
+  }
 
   /**
    * List materialized sessions with cheap per-log change tokens.

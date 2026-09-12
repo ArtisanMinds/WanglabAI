@@ -32,6 +32,6 @@ describe('client HMR endpoint', () => {
     apply(ctx as never)
 
     expect(EventSourceStub.urls).toEqual(['/api/v1/wanglab/dsh/plugins/events'])
-    disposers.forEach(dispose => { dispose() })
+    disposers.forEach((dispose) => { dispose() })
   })
 })

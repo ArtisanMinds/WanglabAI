@@ -12,6 +12,7 @@ import {
 } from '@deepseek-ai/dsh-client-runtime/client'
 import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import { zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/zh.ts'
+import { en as commonEn } from '@deepseek-ai/dsh-client-locale/src/locales/en.ts'
 import type { ClientContext, ConversationSnapshot, SessionId } from '@deepseek-ai/dsh-client-runtime/client'
 import type { SubmitOutcome } from '@deepseek-ai/dsh-client-ui-input-trigger/client'
 import { SessionInputShell } from '../src/client/input/facade.ts'
@@ -21,7 +22,7 @@ import type {
 import type { DraftAttachmentId } from '../src/client/input/contract.ts'
 import { InputBar } from '../src/client/skeleton/InputBar.tsx'
 import type { InputBarProps } from '../src/client/skeleton/InputBar.tsx'
-import { zh } from '../src/client/locales.ts'
+import { en, zh } from '../src/client/locales.ts'
 
 afterEach(cleanup)
 
@@ -90,9 +91,10 @@ interface BenchOptions {
   rightItems?: React.ReactNode
   attachments?: readonly ComposerAttachment[]
   addImages?: (files: readonly File[]) => string | null
-  uploadFiles?: (files: readonly File[]) => Promise<readonly string[]>
+  uploadFiles?: (files: readonly File[], signal: AbortSignal) => Promise<readonly string[]>
   commandMenuOpen?: boolean
   busyEnter?: 'queue' | 'steer'
+  ctrlEnterToSend?: boolean
   toggleCommandMenu?: (selection: { start: number; end: number }) => void
 }
 
@@ -125,6 +127,7 @@ function bench(over?: BenchOptions) {
     actx: SCTX,
     defaultSink: sink,
     commandImages: { serialize: () => Promise.resolve([]), release: () => {}, unsupportedNotice: (token: string) => `${token.trim()} images-unsupported` },
+    filesUnsupportedNotice: token => `${token.trim()} files-unsupported`,
     queue: {
       getSnapshot: () => session.getSnapshot().queue,
       subscribe: fn => session.subscribe(fn),
@@ -173,6 +176,8 @@ function bench(over?: BenchOptions) {
     keyboard: shell,
     addImages: over?.addImages ?? (() => null),
     uploadFiles: over?.uploadFiles,
+    openFile: vi.fn(),
+    removeFile: (path) => { shell.removeFile(path) },
     removeImage,
     draftImages: ids => ids.flatMap((id) => {
       const attachment = over?.attachments?.find(candidate => candidate.id === id)
@@ -187,6 +192,7 @@ function bench(over?: BenchOptions) {
     useNotices: bindSnapshotSelector(shell.notices),
     useLexicon: bindSnapshotSelector(shell.lexicon),
     useMenuLauncher: bindSnapshotSelector(menuLauncher),
+    useCtrlEnterToSend: bindSnapshotSelector(createSnapshotStore(over?.ctrlEnterToSend ?? false)),
     stop,
     command: over?.command ?? (() => Promise.resolve(true)),
     // Mirrors the real lookup chain (conversation namespace, then common).
@@ -242,7 +248,7 @@ describe('composer file intake', () => {
       },
     })
     expect(addImages).toHaveBeenCalledWith([image])
-    expect(uploadFiles).toHaveBeenCalledWith([document])
+    expect(uploadFiles).toHaveBeenCalledWith([document], expect.any(AbortSignal))
     expect(shell.snapshot.draft).toBe('同时粘贴的文字')
   })
 
@@ -307,7 +313,7 @@ describe('composer file intake', () => {
       new File([new ArrayBuffer(64)], 'b.pdf', { type: 'application/pdf' }),
     ]
     act(() => { attachmentOwner(result.slotCalls).onAddFiles(files) })
-    expect(uploadFiles).toHaveBeenCalledWith(files)
+    expect(uploadFiles).toHaveBeenCalledWith(files, expect.any(AbortSignal))
     expect(addImages).not.toHaveBeenCalled()
     expect(result.view.queryByRole('alert')).toBeNull()
   })
@@ -318,7 +324,7 @@ describe('composer file intake', () => {
     const input = result.view.container.querySelector<HTMLInputElement>('input[type="file"]')!
     const document = new File(['notes'], 'notes.md', { type: 'text/markdown' })
     fireEvent.change(input, { target: { files: [document] } })
-    expect(uploadFiles).toHaveBeenCalledWith([document])
+    expect(uploadFiles).toHaveBeenCalledWith([document], expect.any(AbortSignal))
     expect(input.value).toBe('')
   })
 
@@ -331,10 +337,65 @@ describe('composer file intake', () => {
     })
 
     expect(result.button.disabled).toBe(true)
+    fireEvent.keyDown(result.textarea, { key: 'Enter' })
+    expect(result.sink).not.toHaveBeenCalled()
     expect(result.view.getByRole('button', { name: '正在上传文件…' }).getAttribute('aria-busy')).toBe('true')
     pending.resolve(['/workspace/report.pdf'])
     await waitFor(() => { expect(result.button.disabled).toBe(false) })
-    expect(result.view.getByText('已上传 1 个文件到 /workspace/report.pdf')).toBeTruthy()
+    expect(result.view.getByText('已上传 1 个文件')).toBeTruthy()
+  })
+
+  it('keeps uploaded references out of the textarea and forwards preview and detach actions', () => {
+    const result = bench({ draft: 'Summarize this document' })
+    const path = '/workspace/a very long document name.pdf'
+    act(() => {
+      result.shell.addFiles([{
+        path,
+        reference: { source: 'reference', ref: `@"${path}"`, label: 'a very long document name.pdf', clipboardText: `@"${path}"` },
+      }])
+    })
+    const owner = attachmentOwner(result.slotCalls)
+    expect(result.textarea.value).toBe('Summarize this document')
+    expect(owner.files.map(file => file.path)).toEqual([path])
+    act(() => { owner.onOpenFile(path) })
+    expect(result.props.openFile).toHaveBeenCalledWith(path)
+    act(() => { owner.onRemoveFile(path) })
+    expect(result.shell.snapshot.files).toEqual([])
+    expect(result.textarea.value).toBe('Summarize this document')
+  })
+
+  it('cancels the previous session upload and ignores its late success notification', async () => {
+    const pending = Promise.withResolvers<readonly string[]>()
+    let signal: AbortSignal | undefined
+    const result = bench({
+      draft: 'Keep this text',
+      uploadFiles: (_files, received) => {
+        signal = received
+        return pending.promise
+      },
+    })
+    const input = result.view.container.querySelector<HTMLInputElement>('input[type="file"]')!
+    fireEvent.change(input, { target: { files: [new File(['a'], 'a.pdf')] } })
+    expect(signal?.aborted).toBe(false)
+    result.view.rerender(<InputBar {...result.props} sessionId={'second' as SessionId} />)
+    expect(signal?.aborted).toBe(true)
+    expect(result.button.disabled).toBe(false)
+    await act(async () => { pending.resolve(['/workspace/late.pdf']); await pending.promise })
+    expect(result.view.queryByText(/已上传/)).toBeNull()
+    expect(result.textarea.value).toBe('Keep this text')
+  })
+
+  it('releases the upload state without a toast when no files were retained', async () => {
+    const pending = Promise.withResolvers<readonly string[]>()
+    const result = bench({ draft: 'Use the report', uploadFiles: () => pending.promise })
+    act(() => {
+      attachmentOwner(result.slotCalls).onAddFiles([new File(['report'], 'report.pdf', { type: 'application/pdf' })])
+    })
+    expect(result.button.disabled).toBe(true)
+    pending.resolve([])
+    await waitFor(() => { expect(result.button.disabled).toBe(false) })
+    expect(result.view.queryByRole('alert')).toBeNull()
+    expect(result.view.queryByText(/已上传/)).toBeNull()
   })
 
   it('projects display-ready limits into the attachment slot', () => {
@@ -436,6 +497,27 @@ describe('composer file intake', () => {
 })
 
 describe('Enter semantics', () => {
+  it('uses the configured Ctrl+Enter send shortcut and keeps Enter for new lines', () => {
+    const { textarea, sink, view } = bench({ draft: '继续这项工作', ctrlEnterToSend: true, running: true })
+    fireEvent.click(view.getByRole('button', { name: '展开输入框' }))
+    expect(view.getByText('Enter 换行')).toBeTruthy()
+    expect(fireEvent.keyDown(textarea, { key: 'Enter' })).toBe(true)
+    expect(sink).not.toHaveBeenCalled()
+    fireEvent.keyDown(textarea, { key: 'Enter', ctrlKey: true })
+    expect(sink).toHaveBeenCalledWith('继续这项工作', [], 'queue', expect.any(AbortSignal))
+  })
+
+  it('keeps mobile Enter as a newline and sends through the primary button', () => {
+    onTestFinished(() => { vi.unstubAllGlobals() })
+    vi.stubGlobal('navigator', { userAgent: navigator.userAgent, vendor: navigator.vendor, maxTouchPoints: 1 })
+    vi.stubGlobal('innerWidth', 390)
+    const { textarea, sink, view } = bench({ draft: '手机输入' })
+    expect(fireEvent.keyDown(textarea, { key: 'Enter' })).toBe(true)
+    expect(sink).not.toHaveBeenCalled()
+    fireEvent.click(view.getByRole('button', { name: '发送消息' }))
+    expect(sink).toHaveBeenCalledWith('手机输入', [], 'queue', expect.any(AbortSignal))
+  })
+
   it('advertises the empty-draft whole-queue steering gesture when it is available', () => {
     const { textarea } = bench({ running: true, queue: [row('q-1')], steerQueue: vi.fn() })
     expect(textarea.placeholder).toBe('Cmd/Ctrl+Enter 插话发送全部排队消息')
@@ -698,7 +780,7 @@ describe('running and lock semantics', () => {
     })
     expect(textarea.disabled).toBe(true)
     expect(textarea.placeholder).toBe('父会话已离线，无法继续发送；仍可停止当前运行')
-    expect((view.getByLabelText('命令') as HTMLButtonElement).disabled).toBe(true)
+    expect(view.queryByLabelText('命令')).toBeNull()
     expect(button.getAttribute('aria-label')).toBe('发送消息')
     expect(button.disabled).toBe(true)
     expect(interruptButton?.disabled).toBe(false)
@@ -746,7 +828,7 @@ describe('running and lock semantics', () => {
     const { textarea, view } = bench({ disabled: true })
     expect(textarea.disabled).toBe(true)
     expect(textarea.placeholder).toBe('会话不可用')
-    expect((view.getByLabelText('命令') as HTMLButtonElement).disabled).toBe(true)
+    expect(view.queryByLabelText('命令')).toBeNull()
   })
 
   it('idle primary sends and disables on empty draft', () => {
@@ -1119,7 +1201,7 @@ describe('running and lock semantics', () => {
     expect(textarea.readOnly).toBe(true)
     expect(textarea.getAttribute('aria-haspopup')).toBe('menu')
     expect(textarea.getAttribute('aria-expanded')).toBe('false')
-    expect((view.getByLabelText('命令') as HTMLButtonElement).disabled).toBe(true)
+    expect(view.queryByLabelText('命令')).toBeNull()
 
     fireEvent.click(textarea)
     fireEvent.keyDown(textarea, { key: 'Enter' })
@@ -1369,6 +1451,19 @@ describe('strips and variants', () => {
     act(() => { shell.notify('info', '命令完成了') })
     expect(view.getByRole('status').textContent).toBe('命令完成了')
     expect(view.queryByRole('alert')).toBeNull()
+    act(() => { shell.notify('info', 'Compacted 16 history items (~11309 tokens).') })
+    expect(view.getByRole('status').textContent).toBe('已压缩 16 条历史记录（约 11309 tokens）')
+    expect(shell.notices.getSnapshot()?.text).toBe('Compacted 16 history items (~11309 tokens).')
+  })
+
+  it.each(['zh', 'en'] as const)('localizes a compaction failure in %s without changing its stored notice', (language) => {
+    const text = 'Compaction could not produce a useful summary. The conversation is unchanged; the attempt is recorded in the session log.'
+    const { view, shell } = bench({ t: language === 'en' ? makeTranslate(en, commonEn) : makeTranslate(zh, commonZh) })
+    act(() => { shell.notify('error', text) })
+    expect(view.getByRole('alert').textContent).toContain(language === 'en'
+      ? text
+      : '未能生成有效摘要，原始上下文已保留。本次尝试已记录。')
+    expect(shell.notices.getSnapshot()?.text).toBe(text)
   })
 
   it('hero variant adds the hero class and accessory row renders', () => {
@@ -1389,10 +1484,10 @@ describe('strips and variants', () => {
   })
 })
 
-describe('command launcher chrome and control seats', () => {
-  it('renders the command launcher; the Access chip is absent without the permissions projection; the control seats render EMPTY without entries', () => {
+describe('composer control seats', () => {
+  it('omits the retired command launcher and unavailable controls', () => {
     const { view, slotCalls } = bench()
-    expect(view.getByLabelText('命令')).toBeTruthy()
+    expect(view.queryByLabelText('命令')).toBeNull()
     // Capability absent (no projection value): the chip renders nothing.
     expect(view.queryByLabelText(/^访问模式/)).toBeNull()
     // Every seat dispatched, nothing rendered.
@@ -1401,18 +1496,6 @@ describe('command launcher chrome and control seats', () => {
     ])
     expect(view.queryByLabelText('Plan mode')).toBeNull()
     expect(view.queryByLabelText('Model')).toBeNull()
-  })
-
-  it('passes the textarea selection to the command menu launcher and reflects its expanded state', () => {
-    const toggleCommandMenu = vi.fn()
-    const { view, textarea, menuLauncher } = bench({ draft: 'draft text', toggleCommandMenu })
-    textarea.setSelectionRange(2, 7)
-    const launcher = view.getByLabelText('命令')
-    expect(launcher.getAttribute('aria-expanded')).toBe('false')
-    fireEvent.click(launcher)
-    expect(toggleCommandMenu).toHaveBeenCalledExactlyOnceWith({ start: 2, end: 7 })
-    act(() => { menuLauncher.set('command') })
-    expect(launcher.getAttribute('aria-expanded')).toBe('true')
   })
 
   it('the Access chip renders the projection value and submits a non-Full-access pick directly', async () => {
@@ -1427,17 +1510,17 @@ describe('command launcher chrome and control seats', () => {
     }
     const { view } = bench({ permissions, command })
     const trigger = view.getByLabelText(/^访问模式/) as HTMLButtonElement
-    // Title-case display is presentation only; the menu ids stay machine names.
-    expect(trigger.textContent).toBe('Read Only')
+    // Localized labels do not change the machine values sent to the host.
+    expect(trigger.textContent).toBe('只读')
     expect([...trigger.querySelectorAll('svg')]
       .every(icon => icon.closest('[aria-hidden="true"]') !== null)).toBe(true)
     fireEvent.click(trigger)
     const items = view.getAllByRole('menuitem')
-    expect(items.map(o => o.textContent)).toEqual(['Read Only', 'Workspace Write', 'Full access'])
+    expect(items.map(o => o.textContent)).toEqual(['只读', '工作区写入', '完全访问'])
     fireEvent.click(items[1]!)
     // Optimistic pick + disable until admission resolves (command stub resolves true).
     const busy = view.getByLabelText(/^访问模式/) as HTMLButtonElement
-    expect(busy.textContent).toBe('Workspace Write')
+    expect(busy.textContent).toBe('工作区写入')
     expect(busy.disabled).toBe(true)
     expect(command).toHaveBeenCalledWith('/permission workspace-write')
     await act(async () => {})
@@ -1455,11 +1538,11 @@ describe('command launcher chrome and control seats', () => {
     }
     const { view } = bench({ permissions, command })
     fireEvent.click(view.getByLabelText(/^访问模式/))
-    fireEvent.click(view.getByRole('menuitem', { name: 'Full access' }))
+    fireEvent.click(view.getByRole('menuitem', { name: '完全访问' }))
 
     expect(command).not.toHaveBeenCalled()
-    expect(view.getByRole('dialog', { name: '确认启用 Full access？' })).toBeTruthy()
-    const enable = view.getByRole('button', { name: '启用 Full access' }) as HTMLButtonElement
+    expect(view.getByRole('dialog', { name: '确认启用完全访问？' })).toBeTruthy()
+    const enable = view.getByRole('button', { name: '启用完全访问' }) as HTMLButtonElement
     expect(enable.disabled).toBe(true)
 
     fireEvent.click(view.getByRole('checkbox', { name: '我已了解风险，并愿意继续' }))
@@ -1469,7 +1552,7 @@ describe('command launcher chrome and control seats', () => {
     expect(command).toHaveBeenCalledOnce()
     expect(command).toHaveBeenCalledWith('/permission danger-full-access')
     expect(view.queryByRole('dialog')).toBeNull()
-    expect((view.getByLabelText(/^访问模式/) as HTMLButtonElement).textContent).toBe('Full access')
+    expect((view.getByLabelText(/^访问模式/) as HTMLButtonElement).textContent).toBe('完全访问')
     await act(async () => {})
   })
 
@@ -1485,18 +1568,18 @@ describe('command launcher chrome and control seats', () => {
     const { view } = bench({ permissions, command })
     const openConfirmation = () => {
       fireEvent.click(view.getByLabelText(/^访问模式/))
-      fireEvent.click(view.getByRole('menuitem', { name: 'Full access' }))
+      fireEvent.click(view.getByRole('menuitem', { name: '完全访问' }))
     }
 
     openConfirmation()
     fireEvent.click(view.getByRole('checkbox'))
     fireEvent.click(view.getByRole('button', { name: '取消' }))
     expect(command).not.toHaveBeenCalled()
-    expect((view.getByLabelText(/^访问模式/) as HTMLButtonElement).textContent).toBe('Workspace Write')
+    expect((view.getByLabelText(/^访问模式/) as HTMLButtonElement).textContent).toBe('工作区写入')
 
     openConfirmation()
     expect((view.getByRole('checkbox') as HTMLInputElement).checked).toBe(false)
-    expect((view.getByRole('button', { name: '启用 Full access' }) as HTMLButtonElement).disabled).toBe(true)
+    expect((view.getByRole('button', { name: '启用完全访问' }) as HTMLButtonElement).disabled).toBe(true)
   })
 
   it('revokes an open Full access confirmation when the task locks', () => {
@@ -1510,7 +1593,7 @@ describe('command launcher chrome and control seats', () => {
     }
     const { view, session } = bench({ permissions, command })
     fireEvent.click(view.getByLabelText(/^访问模式/))
-    fireEvent.click(view.getByRole('menuitem', { name: 'Full access' }))
+    fireEvent.click(view.getByRole('menuitem', { name: '完全访问' }))
     fireEvent.click(view.getByRole('checkbox'))
     act(() => { session.set(snapshotOf({ removed: true })) })
     expect(view.queryByRole('dialog')).toBeNull()
@@ -1528,7 +1611,7 @@ describe('command launcher chrome and control seats', () => {
     }
     const { view, props } = bench({ permissions, command })
     fireEvent.click(view.getByLabelText(/^访问模式/))
-    fireEvent.click(view.getByRole('menuitem', { name: 'Full access' }))
+    fireEvent.click(view.getByRole('menuitem', { name: '完全访问' }))
     fireEvent.click(view.getByRole('checkbox'))
     view.rerender(<InputBar {...props} sessionId={'s2' as SessionId} />)
     expect(view.queryByRole('dialog')).toBeNull()
@@ -1554,10 +1637,34 @@ describe('command launcher chrome and control seats', () => {
     expect(attachmentOwner(live.slotCalls).canAcceptDrop).toBe(true)
   })
 
-  it('disabled locks the Access chip and command launcher (running does not)', () => {
+  it('changes permission labels and an open confirmation with the locale without submitting a command', () => {
+    const command = vi.fn(() => Promise.resolve(true))
+    const { view, props } = bench({
+      command,
+      permissions: {
+        currentValue: 'workspace-write',
+        options: [
+          { value: 'workspace-write', name: 'workspace-write' },
+          { value: 'danger-full-access', name: 'danger-full-access' },
+          { value: 'team-policy', name: 'Research policy' },
+        ],
+      },
+    })
+    fireEvent.click(view.getByRole('button', { name: '访问模式，当前：工作区写入' }))
+    expect(view.getByRole('menuitem', { name: 'Research policy' })).toBeTruthy()
+    fireEvent.click(view.getByRole('menuitem', { name: '完全访问' }))
+    expect(view.getByRole('button', { name: '关闭' })).toBeTruthy()
+    view.rerender(<InputBar {...props} t={makeTranslate(en, commonEn)} />)
+    expect(view.getByRole('dialog', { name: 'Enable Full access?' })).toBeTruthy()
+    expect(view.getByRole('button', { name: 'Enable Full access' }).hasAttribute('disabled')).toBe(true)
+    fireEvent.click(view.getByRole('button', { name: 'Close' }))
+    expect(view.getByRole('button', { name: 'Access mode, current: Workspace Write' })).toBeTruthy()
+    expect(command).not.toHaveBeenCalled()
+  })
+
+  it('disabled locks the Access chip (running does not)', () => {
     const permissions = { options: [{ value: 'workspace-write', name: 'workspace-write' }], currentValue: 'workspace-write' }
     const { view } = bench({ disabled: true, permissions })
-    expect((view.getByLabelText('命令') as HTMLButtonElement).disabled).toBe(true)
     expect((view.getByLabelText(/^访问模式/) as HTMLButtonElement).disabled).toBe(true)
     cleanup()
     const live = bench({ running: true, permissions })

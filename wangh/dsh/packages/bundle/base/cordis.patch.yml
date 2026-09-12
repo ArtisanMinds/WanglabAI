@@ -242,6 +242,15 @@
     - id: skill-filesystem
       name: '@deepseek-ai/dsh-skill-filesystem'
 
+    - id: skill-bundled-filesystem
+      name: '@deepseek-ai/dsh-skill-filesystem'
+      disabled: !!js '!process.env.DSH_BUNDLED_SKILL_DIR'
+      config:
+        providerName: bundled
+        includeDefaultRoots: false
+        bundledSkillDir: !!js process.env.DSH_BUNDLED_SKILL_DIR
+        watch: false
+
     - id: skill-badge
       name: '@deepseek-ai/dsh-skill-badge'
       disabled: true

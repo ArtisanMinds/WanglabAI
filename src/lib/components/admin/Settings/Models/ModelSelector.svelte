@@ -39,9 +39,10 @@
 			</div>
 		</div>
 
-		<div class="flex items-center -mr-1">
+		<div class="flex min-w-0 items-center">
 			<select
-				class="w-full py-1 text-sm rounded-lg bg-transparent {selectedModelId
+				aria-label={title}
+				class="w-full min-w-0 py-1 pe-8 text-sm rounded-lg bg-transparent {selectedModelId
 					? ''
 					: 'text-gray-500'} placeholder:text-gray-300 dark:placeholder:text-gray-700 outline-hidden"
 				bind:value={selectedModelId}
@@ -67,8 +68,8 @@
 			<div class="flex flex-col">
 				{#each modelIds as modelId, modelIdx}
 					<div class=" flex gap-2 w-full justify-between items-center">
-						<div class=" text-sm flex-1 py-1 rounded-lg">
-							{models.find((model) => model.id === modelId)?.name}
+						<div class="min-w-0 break-words text-sm flex-1 py-1 rounded-lg">
+							{models.find((model) => model.id === modelId)?.name ?? modelId}
 						</div>
 						<div class="shrink-0">
 							<button

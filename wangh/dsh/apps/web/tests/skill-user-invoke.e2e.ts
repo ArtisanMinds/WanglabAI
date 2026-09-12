@@ -21,7 +21,7 @@ import {
   webSnapshotMode,
   type WebScaffold,
 } from './scaffold.ts'
-import { connectFreshWorkspace, enableExtensions, newEnglishPage, saveFailureShot } from './support.ts'
+import { connectFreshWorkspace, newEnglishPage, saveFailureShot } from './support.ts'
 
 const SNAPSHOT_DIR = fileURLToPath(new URL('./snapshots/skill-user-invoke', import.meta.url))
 const UI_EXPECTED = join(SNAPSHOT_DIR, 'ui.expected.md')
@@ -82,7 +82,6 @@ describe.skipIf(MODE === 'record')('web e2e: user-explicit skill invocation thro
     await page.goto(scaffold.baseUrl, { waitUntil: 'load' })
     await page.waitForSelector('[class*="frame"]', { timeout: 30_000 })
     await connectFreshWorkspace(page, scaffold.workspaceCwd)
-    await enableExtensions(page, [SKILL_NAME])
   }, 120_000)
 
   afterAll(async () => {
@@ -97,7 +96,7 @@ describe.skipIf(MODE === 'record')('web e2e: user-explicit skill invocation thro
     if (failures.length > 1) throw new AggregateError(failures, 'skill-user-invoke e2e cleanup failed')
   })
 
-  it('claims /name args into a gesture bubble, an injection row, and a replayed answer', async () => {
+  it('inserts a chosen Skill without sending, then loads its instructions with the submitted prompt', async () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-skill-user-invoke'))
     const composer = page.locator('textarea:enabled').last()
     await composer.waitFor({ timeout: 15_000 })
@@ -110,8 +109,16 @@ describe.skipIf(MODE === 'record')('web e2e: user-explicit skill invocation thro
       { timeout: 10_000 },
     ).toBe(1)
 
+    await composer.fill(ARGS_TEXT)
+    await page.getByRole('button', { name: 'Extensions' }).click()
+    await page.getByRole('menuitem', { name: 'Skills', exact: true }).click()
+    const skill = page.getByRole('menuitem', { name: SKILL_NAME, exact: true })
+    expect(await skill.getAttribute('aria-pressed')).toBeNull()
+    await skill.click()
+    await expect.poll(() => composer.inputValue()).toBe(`/${SKILL_NAME} ${ARGS_TEXT}`)
+    expect(await page.getByText('USER_INVOKE_REPLY', { exact: false }).count()).toBe(0)
+
     const settled = scaffold.whenTurnSettled()
-    await composer.fill(`/${SKILL_NAME} ${ARGS_TEXT}`)
     await composer.press('Enter')
 
     // The gesture stays an ordinary user bubble (decorated /name token plus
@@ -123,7 +130,7 @@ describe.skipIf(MODE === 'record')('web e2e: user-explicit skill invocation thro
     // The rendered body arrives as a context-injection row named after the
     // skill; expanding it reveals the canonical <skill_content> block, and
     // the user's text is NOT folded into it.
-    const injectionRow = page.getByRole('button', { name: `Runtime environment ${SKILL_NAME}` })
+    const injectionRow = page.getByRole('button', { name: `Skill loaded ${SKILL_NAME}` })
     await injectionRow.waitFor({ timeout: 15_000 })
     await injectionRow.click()
     const injectionBody = page

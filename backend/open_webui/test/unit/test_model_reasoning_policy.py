@@ -1,0 +1,71 @@
+import asyncio
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from fastapi import HTTPException
+
+from open_webui.routers import agents, dsh_web, gemini
+from open_webui.utils import harness_runtime, model_reasoning
+
+
+def test_production_channel_efforts_are_shared_by_directory_and_dispatch(monkeypatch):
+    compose = json.loads((Path(__file__).resolve().parents[4] / "wangh/deploy/production/compose.json").read_text())
+    configured = json.loads(compose["services"]["webui"]["environment"]["WANGLAB_MODEL_REASONING_OVERRIDES"])
+    monkeypatch.setattr(model_reasoning, "MODEL_REASONING_OVERRIDES", configured)
+    model = {"id": "Gemini Flash", "catalogProvider": "google", "catalogModelId": "gemini-3.8-flash", "api_type": "gemini"}
+    directory = dsh_web._managed_catalog_profile(model["id"], model)["models"][0]
+    dispatched = harness_runtime._dsh_profile_overrides(model)[1]
+    assert directory["requestModelId"] == "gemini-3.8-flash"
+    assert directory["reasoningEfforts"] == dispatched["reasoningEfforts"] == {
+        "low": "LOW", "medium": "MEDIUM", "high": "HIGH",
+    }
+    assert gemini._gemini_thinking_config("gemini-3.8-flash", "instant") == {"thinkingLevel": "LOW"}
+    with pytest.raises(HTTPException) as error:
+        gemini._gemini_thinking_config("gemini-3.8-flash", "minimal")
+    assert error.value.status_code == 400
+    assert "reasoningEfforts" not in harness_runtime._dsh_profile_overrides({
+        "id": "gpt-6-astra", "catalogProvider": "openai",
+    })[1]
+
+
+@pytest.mark.parametrize("model,effort,field,value", [
+    ("gemini-3.1-pro-preview", "minimal", "thinkingLevel", "LOW"),
+    ("gemini-3.1-pro-preview", "medium", "thinkingLevel", "HIGH"),
+    ("gemini-3-flash-preview", "minimal", "thinkingLevel", "MINIMAL"),
+    ("gemini-2.5-pro", "high", "thinkingBudget", 32768),
+    ("gemini-2.5-flash-lite", "minimal", "thinkingBudget", 512),
+])
+def test_google_compatibility_mapping_matches_pi_model_families(model, effort, field, value):
+    assert gemini._gemini_thinking_config(model, effort) == {"includeThoughts": True, field: value}
+
+
+@pytest.mark.parametrize("requested,allowed", [("Managed Gemini", True), ("gemini-3.1-pro-preview", True), ("other-model", False), ({}, False)])
+def test_relay_accepts_only_the_bound_model_and_its_authorized_native_id(monkeypatch, requested, allowed):
+    run = SimpleNamespace(id="run", model_id="Managed Gemini", protocol="google-generative-ai", status="running")
+    model = {"id": run.model_id, "catalogModelId": "gemini-3.1-pro-preview"}
+    monkeypatch.setattr(agents, "_relay_claims", lambda _: {"agent_run_id": run.id})
+    monkeypatch.setattr(agents.Agents, "get_run", lambda *_args, **_kwargs: run)
+    monkeypatch.setattr(agents, "relay_run_eligible", lambda _: True)
+    monkeypatch.setattr(agents, "ensure_nonnegative_credit", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(agents, "_normalize_relay_run_protocol", lambda actual: actual)
+    monkeypatch.setattr(agents, "load_agent_run_payload", lambda _: {"metadata": {}})
+    monkeypatch.setattr(agents, "_resolve_authorized_relay_model", AsyncMock(return_value=(run.model_id, model)))
+    monkeypatch.setattr(agents.Models, "get_model_by_id", lambda _: model)
+    access = []
+    monkeypatch.setattr(agents, "check_model_access", lambda *_args, **_kwargs: access.append(True))
+    monkeypatch.setattr(agents, "_relay_metadata", lambda *_args: {})
+    monkeypatch.setattr(agents, "BYPASS_MODEL_ACCESS_CONTROL", False)
+    operation = agents._relay_run_and_model(
+        SimpleNamespace(state=SimpleNamespace()), SimpleNamespace(id="member", role="user"),
+        requested_model=requested, run_header=run.id,
+    )
+    if allowed:
+        assert asyncio.run(operation) == (run, model, False)
+        assert access == [True]
+    else:
+        with pytest.raises(HTTPException) as error:
+            asyncio.run(operation)
+        assert error.value.status_code == 400

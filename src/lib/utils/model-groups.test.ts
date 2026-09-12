@@ -1,0 +1,38 @@
+import { describe, expect, it } from 'vitest';
+import { collectModelGroups, groupModelDirectory, modelGroupIconUrl, modelGroupName } from './model-groups';
+
+describe('administrator model groups', () => {
+	it('uses the Wanglab AI icon until the administrator selects a group image', () => {
+		for (const name of ['OpenAI', 'Anthropic', 'Moonshot AI', 'Image', 'Default']) {
+			expect(modelGroupIconUrl({ name })).toBe('/static/favicon.png');
+			expect(modelGroupIconUrl({ name, icon_url: null })).toBe('/static/favicon.png');
+		}
+		expect(modelGroupIconUrl({ name: 'Research & Methods', icon_url: 'data:image/png;base64,AA==' }))
+			.toBe('/api/v1/models/group/profile/image?name=Research%20%26%20Methods');
+	});
+
+	it('creates no company groups without configured groups or models', () => {
+		expect(collectModelGroups([], [])).toEqual([{ name: 'Default' }]);
+	});
+
+	it('keeps an explicit unassigned model in Default instead of its connection group', () => {
+		expect(
+			modelGroupName({ id: 'gpt-6', tags: [{ name: 'Connection' }], meta: { tags: [] } })
+		).toBe('Default');
+	});
+
+	it('applies group order before model order without changing model records', () => {
+		const models = [
+			{ id: 'gpt-6', tags: [{ name: 'GPT' }] },
+			{ id: 'sonnet', tags: [{ name: 'Claude' }] },
+			{ id: 'opus', tags: [{ name: ' claude ' }] },
+			{ id: 'other' }
+		];
+		const groups = collectModelGroups(models, [{ name: 'Claude', icon_url: '/claude.png' }]);
+		const result = groupModelDirectory(models, groups, ['opus', 'gpt-6', 'sonnet']);
+		expect(result.map((group) => group.name)).toEqual(['Claude', 'Default', 'GPT']);
+		expect(result[0].models.map((model) => model.id)).toEqual(['opus', 'sonnet']);
+		expect(result[0].icon_url).toBe('/claude.png');
+		expect(result[0].models[0]).toBe(models[2]);
+	});
+});

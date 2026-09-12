@@ -8,7 +8,7 @@
 
 `CommandDirectory`（`src/client/directory.ts`）是唯一的 wire 派生缓存，以会话为 key。普通会话通过 `command.list({sessionId})` 拉取，source 的 scope 出生 `warm` 钩子会预热该会话的缓存项。由目录寻址的可继续子代理会在客户端解析为空命令目录：`command.list` 绑定 Agent，若预热它，就会仅因查看持久化历史而激活子代理。缓存项由转发的 owner 事件 `commands/change` 软失效（重拉在途期间旧快照继续服务），也由转发的 `agent-preset/selected` 对该会话单独软失效（重组 agent 不产生任何注册，注册表级信号不会为它触发），并由 `connection/reset` 硬失效。每个 key 同时只允许一个请求；该请求期间的重复失效会合并为一次尾随拉取，因此启动期的注册事件不会发出并行目录请求，也不会发布不完整的中间目录。`matchSpace` 只凭该缓存同步应答；`matchEnter` 在 SubmitAttempt 信号上强等缓存，预热失败即拒绝——`/` 开头的一行绝不会被静默降级为普通提示词。
 
-WangH Command 启动器会从 Host 条目与浏览器贡献中同时省略 `feedback`、`model` 和 `permission`。这些操作由各自的嵌入宿主或输入栏控件负责，因此不会在菜单中重复出现。归属 Host 的操作仍供这些控件调用；此过滤只改变命令发现，不改变权限执行或模型路由。
+WangH 嵌入界面不展示 Commands 建议分组，也不预热其目录。准确输入的命令仍经 `matchSpace` 和 `matchEnter` 按需解析，Goal 和 Compact 从各自控件调用同一服务。独立命令发现省略 `feedback`、`model` 和 `permission`，这些操作由嵌入宿主和输入栏控件负责。
 
 `matchEnter` 还强制执行提交信封：composer 携带图片附件提交时，只有声明了 `input.images` 的宿主命令继续（其 claim 携带 `images: true`，其 submit 把序列化载荷转交 `command.execute`）；其余每条命令路径——contribution 弹窗、decoration 弹窗、未声明的 claim、bare 分离执行——都会抛出本地化的 `notice.imagesUnsupported` 拒绝，输入状态机发布一条错误通知，composer 以瞬态 Toast 横幅呈现它，草稿与图片原样保留。带图提交若宿主处理器返回错误结果，则映射为错误 outcome，composer 保留图片；不带图的提交维持原有的一律成功映射，因为结果呈现由持久化 flow 节点负责。
 

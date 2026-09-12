@@ -33,7 +33,7 @@ export interface GenericToolCardProps extends ToolCallOwnerProps {
   t: ToolTreeProps['t']
 }
 
-export function GenericToolCard({ toolName, block, cwd, home, openFile, inspect, t }: GenericToolCardProps) {
+export function GenericToolCard({ toolName, block, cwd, home, openFile, inspect, t, expandedByDefault }: GenericToolCardProps) {
   const model = toolRowModel(toolName, block, cwd, home)
   const terminal = terminalCardModel(block, cwd)
   const read = readCardModel(block, cwd, home)
@@ -49,6 +49,7 @@ export function GenericToolCard({ toolName, block, cwd, home, openFile, inspect,
   const singleFile = filePath !== undefined
   return (
     <ToolRow
+      expandedByDefault={expandedByDefault}
       t={t}
       variant={model.variant}
       toolName={toolName}

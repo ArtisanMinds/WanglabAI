@@ -40,6 +40,19 @@ const t = makeTranslate(zh, commonZh)
 const renderMessageImages: AssistantMarkdownProps['renderMessageImages'] = () => null
 
 describe('ReasoningRow', () => {
+  it('uses the host display preference while preserving a local collapse through text updates', () => {
+    const options: AssistantMarkdownProps = {
+      t, blocks: [{ kind: 'reasoning', text: 'Inspect the session\nCheck persistence' }],
+      streaming: false, renderMessageImages,
+      displayPreferences: { expandDetails: true, wrapCodeBlocks: false, collapseCodeBlocks: false },
+    }
+    const view = render(<AssistantMarkdown {...options} />)
+    expect(view.getByRole('button').getAttribute('aria-expanded')).toBe('true')
+    fireEvent.click(view.getByRole('button'))
+    view.rerender(<AssistantMarkdown {...options} blocks={[{ kind: 'reasoning', text: 'Inspect the session\nReady' }]} />)
+    expect(view.getByRole('button').getAttribute('aria-expanded')).toBe('false')
+  })
+
   it('does not render a Think row before the first reasoning delta', () => {
     const view = render(
       <AssistantMarkdown
@@ -115,7 +128,7 @@ describe('ReasoningRow', () => {
     expect(row.getAttribute('aria-expanded')).toBe('true')
     expect(view.getByText(/Check persistence/)).toBeTruthy()
 
-    fireEvent.click(view.getByText('Think'))
+    fireEvent.click(view.getByText('思考'))
     expect(row.getAttribute('aria-expanded')).toBe('false')
   })
 
@@ -128,7 +141,7 @@ describe('ReasoningRow', () => {
         renderMessageImages={renderMessageImages}
       />,
     )
-    fireEvent.click(view.getByText('Think'))
+    fireEvent.click(view.getByText('思考'))
     expect(view.getAllByText(/Inspect the session/)).toHaveLength(1)
     expect(view.queryByText('IN')).toBeNull()
     expect(view.container.querySelector('[class*="ioCard"]')).toBeNull()
@@ -149,7 +162,7 @@ describe('ReasoningRow', () => {
     expect(collapsedStrong?.textContent).toBe('Planning AI news searches')
     expect(view.queryByText('**Planning AI news searches**')).toBeNull()
 
-    fireEvent.click(view.getByText('Think'))
+    fireEvent.click(view.getByText('思考'))
     const strong = view.container.querySelector('[data-reasoning-markdown] strong')
     expect(strong?.textContent).toBe('Planning AI news searches')
   })

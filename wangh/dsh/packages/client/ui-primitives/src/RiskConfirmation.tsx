@@ -14,6 +14,7 @@ export interface RiskConfirmationProps {
   acknowledgeLabel: string
   cancelLabel: string
   confirmLabel: string
+  closeLabel: string
   acknowledged: boolean
   disabled?: boolean
   onAcknowledgedChange: (acknowledged: boolean) => void
@@ -32,6 +33,7 @@ export function RiskConfirmation({
   acknowledgeLabel,
   cancelLabel,
   confirmLabel,
+  closeLabel,
   acknowledged,
   disabled = false,
   onAcknowledgedChange,
@@ -43,6 +45,7 @@ export function RiskConfirmation({
       open={open}
       onClose={onCancel}
       title={title}
+      closeLabel={closeLabel}
       className={css.confirmation ?? ''}
       contentClassName={css.confirmationContent ?? ''}
       footer={(

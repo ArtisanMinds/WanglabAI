@@ -28,6 +28,7 @@ from sqlalchemy.orm import Session
 from open_webui.env import AGENT_MAX_CONCURRENT_RUNS_PER_USER
 from open_webui.internal.db import Base, get_db_context
 from open_webui.models.projects import Project
+from open_webui.utils.agent_workspace import conversation_workspace_path
 from open_webui.utils.new_api_billing import (
     new_api_quota_cost,
 )
@@ -687,6 +688,7 @@ class AgentsTable:
         harness_worker_url: Optional[str] = None,
         agent_preset: Optional[str] = None,
         agent_mode: Optional[str] = None,
+        workspace_root: Optional[str] = None,
         db: Optional[Session] = None,
     ) -> AgentSessionModel:
         with _db_context(db) as session:
@@ -698,6 +700,16 @@ class AgentsTable:
             )
 
             def apply_session_values(item: AgentSession, now: int) -> None:
+                state = copy.deepcopy(item.context_state or {})
+                changed = False
+                if "workspace_root" not in state:
+                    state["workspace_root"] = conversation_workspace_path(
+                        item.project_id,
+                        user_id,
+                        item.chat_id or chat_id,
+                        workspace_root=workspace_root,
+                    )
+                    changed = True
                 item.workspace_id = workspace_id or item.workspace_id
                 item.project_id = (
                     project_id if project_id is not None else item.project_id
@@ -705,8 +717,6 @@ class AgentsTable:
                 item.model_id = model_id
                 item.protocol = protocol
                 item.updated_at = now
-                state = copy.deepcopy(item.context_state or {})
-                changed = False
                 if harness_worker_url:
                     harness = copy.deepcopy(state.get("harness") or {})
                     if not harness.get("worker_url"):
@@ -734,6 +744,9 @@ class AgentsTable:
             now = _now_ms()
             if item is None:
                 context_state = {"agent_preset": agent_preset} if agent_preset else {}
+                context_state["workspace_root"] = conversation_workspace_path(
+                    project_id, user_id, chat_id, workspace_root=workspace_root
+                )
                 if agent_mode and agent_mode != agent_preset:
                     context_state["agent_mode"] = agent_mode
                 if harness_worker_url:
@@ -813,8 +826,16 @@ class AgentsTable:
             project = self._assert_project_access(
                 session, user_id=user_id, project_id=project_id
             )
-            item.project_id = project_id
             state = copy.deepcopy(item.context_state or {})
+            state.setdefault(
+                "workspace_root",
+                conversation_workspace_path(
+                    item.project_id,
+                    user_id,
+                    item.chat_id or state.get("draft_route_id"),
+                ),
+            )
+            item.project_id = project_id
             if project is None:
                 state.pop("project", None)
             else:
@@ -836,6 +857,7 @@ class AgentsTable:
         folder_id: Optional[str] = None,
         harness_session_id: str,
         expected_harness_session_id: Optional[str] = None,
+        workspace_root: Optional[str] = None,
         db: Optional[Session] = None,
     ) -> AgentSessionModel:
         """Atomically rebind an empty chat and rotate its native DSH identity.
@@ -877,6 +899,11 @@ class AgentsTable:
                     current_harness_session_id == harness_session_id
                     and item.project_id == project_id
                     and chat.folder_id == folder_id
+                    and (
+                        workspace_root is None
+                        or (item.context_state or {}).get("workspace_root")
+                        == workspace_root
+                    )
                 ):
                     return AgentSessionModel.model_validate(item)
                 raise AgentRunConflict(
@@ -907,6 +934,9 @@ class AgentsTable:
             item.harness_session_id = harness_session_id
             item.current_run_id = None
             state = copy.deepcopy(item.context_state or {})
+            state["workspace_root"] = conversation_workspace_path(
+                project_id, user_id, chat_id, workspace_root=workspace_root
+            )
             if project is None:
                 state.pop("project", None)
             else:
@@ -1162,6 +1192,7 @@ class AgentsTable:
         folder_id: Optional[str] = None,
         draft_route_id: str,
         next_harness_session_id: str,
+        workspace_root: Optional[str] = None,
         db: Optional[Session] = None,
     ) -> Optional[AgentSessionModel]:
         """Bind an unmaterialized browser draft to an owned project.
@@ -1212,6 +1243,10 @@ class AgentsTable:
                             else None
                         )
                         == folder_id
+                        and (
+                            workspace_root is None
+                            or state.get("workspace_root") == workspace_root
+                        )
                     ):
                         return AgentSessionModel.model_validate(item)
                     raise AgentRunConflict(
@@ -1228,6 +1263,9 @@ class AgentsTable:
             item.project_id = project_id
             state = copy.deepcopy(item.context_state or {})
             state["draft_route_id"] = draft_route_id
+            state["workspace_root"] = conversation_workspace_path(
+                project_id, user_id, draft_route_id, workspace_root=workspace_root
+            )
             if project is None:
                 state.pop("project", None)
             else:
@@ -1605,6 +1643,7 @@ class AgentsTable:
         run_id: str,
         harness_session_id: str,
         *,
+        publish_session: bool = True,
         lease_owner: Optional[str] = None,
         lease_generation: Optional[int] = None,
         db: Optional[Session] = None,
@@ -1644,8 +1683,9 @@ class AgentsTable:
                 }
                 run.config = config
             run.updated_at = now
-            agent_session.harness_session_id = harness_session_id
-            agent_session.updated_at = now
+            if publish_session:
+                agent_session.harness_session_id = harness_session_id
+                agent_session.updated_at = now
             session.commit()
             session.refresh(run)
             return AgentRunModel.model_validate(run)
@@ -3328,7 +3368,7 @@ class AgentsTable:
         user_id: str,
         db: Optional[Session] = None,
     ) -> dict:
-        """Return confirmed latest-turn and whole-conversation charges.
+        """Return confirmed visible-turn and whole-conversation charges.
 
         Monetary aliases in a receipt describe the same charge, so each row
         contributes at most one value. Confirmed charges remain visible while
@@ -3373,6 +3413,7 @@ class AgentsTable:
                     "turn": int(latest.current_turn),
                     "active": True,
                     "turnCost": "0",
+                    "turnCosts": {},
                     "conversationCost": "0",
                     "currency": "CNY",
                 }
@@ -3410,19 +3451,33 @@ class AgentsTable:
                     settled = True
                 return (total if settled else None), pending
 
-            latest_rows = [item for item in rows if item.run_id == latest.id]
-            metadata_rows = [
-                item
-                for item in latest_rows
-                if isinstance(item.provider_usage, dict)
-                and item.provider_usage.get("wanglab_request_purpose")
-                in _METADATA_REQUEST_PURPOSES
-            ]
-            metadata_row_ids = {item.id for item in metadata_rows}
-            turn_rows = [
-                item for item in latest_rows if item.id not in metadata_row_ids
-            ]
-            turn_cost, turn_pending = total_for(turn_rows)
+            rows_by_run: dict[str, list[AgentUsage]] = {}
+            for item in rows:
+                if (
+                    isinstance(item.provider_usage, dict)
+                    and item.provider_usage.get("wanglab_request_purpose")
+                    in _METADATA_REQUEST_PURPOSES
+                ):
+                    continue
+                rows_by_run.setdefault(item.run_id, []).append(item)
+            visible_runs: dict[int, AgentRun] = {}
+            for run in runs:
+                turn = int(run.current_turn)
+                if turn <= 0 or (
+                    run.status in ACTIVE_RUN_STATUSES and not rows_by_run.get(run.id)
+                ):
+                    continue
+                # Editing an earlier turn replaces that suffix, while every
+                # receipt still contributes to the whole conversation bill.
+                while visible_runs and next(reversed(visible_runs)) >= turn:
+                    visible_runs.popitem()
+                visible_runs[turn] = run
+            turn_costs = {}
+            turn_cost, turn_pending = total_for(rows_by_run.get(latest.id, []))
+            for turn, run in visible_runs.items():
+                cost, _ = total_for(rows_by_run.get(run.id, []))
+                if cost is not None:
+                    turn_costs[str(turn)] = _decimal_text(cost)
             conversation_cost, conversation_pending = total_for(rows)
             pending = (
                 active
@@ -3436,6 +3491,7 @@ class AgentsTable:
                 "turn": int(latest.current_turn),
                 **({"active": active} if pending else {}),
                 "turnCost": _decimal_text(turn_cost or Decimal(0)),
+                "turnCosts": turn_costs,
                 "conversationCost": _decimal_text(conversation_cost or Decimal(0)),
                 "currency": "CNY",
             }

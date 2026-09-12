@@ -59,26 +59,27 @@ export class WanglabExecutorFileSystem extends FileSystem {
 		return this.defaultMode;
 	}
 
-	async route(runId, refresh = false) {
-		const current = this.routes.get(runId);
+	async route(runId, mode, refresh = false) {
+		const key = `${runId}:${mode}`;
+		const current = this.routes.get(key);
 		const now = Math.floor(Date.now() / 1000);
 		if (!refresh && current?.value && current.value.expires_at > now + ROUTE_REFRESH_SKEW_SECONDS) {
 			return current.value;
 		}
 		if (!refresh && current?.pending) return current.pending;
-		const pending = this.fetchRoute(runId);
-		this.routes.set(runId, { pending });
+		const pending = this.fetchRoute(runId, mode);
+		this.routes.set(key, { pending });
 		try {
 			const value = await pending;
-			this.routes.set(runId, { value });
+			this.routes.set(key, { value });
 			return value;
 		} catch (error) {
-			if (this.routes.get(runId)?.pending === pending) this.routes.delete(runId);
+			if (this.routes.get(key)?.pending === pending) this.routes.delete(key);
 			throw error;
 		}
 	}
 
-	async fetchRoute(runId) {
+	async fetchRoute(runId, mode) {
 		const endpoint = new URL('/internal/v1/executor/route', this.config.gatewayURL);
 		const response = await fetch(endpoint, {
 			method: 'POST',
@@ -86,7 +87,7 @@ export class WanglabExecutorFileSystem extends FileSystem {
 			authorization: `Bearer ${runtimeToken()}`,
 				'content-type': 'application/json'
 			},
-			body: JSON.stringify({ run_id: runId })
+			body: JSON.stringify({ run_id: runId, sandbox_mode: mode })
 		});
 		const payload = await response.json().catch(() => undefined);
 		if (!response.ok || typeof payload?.url !== 'string' || typeof payload?.token !== 'string') {
@@ -96,10 +97,12 @@ export class WanglabExecutorFileSystem extends FileSystem {
 		return payload;
 	}
 
-	async request(action, payload, signal) {
+	async request(action, payload, signal, sandboxPolicy) {
 		const runId = currentRunId(this.ctx);
+		const session = this.ctx.get('agents')?.currentInitiator()?.session;
+		const policy = sandboxPolicy ?? this.ctx.sandboxPolicy.resolve({ session });
 		for (let attempt = 0; attempt < 2; attempt++) {
-			const route = await this.route(runId, attempt > 0);
+			const route = await this.route(runId, policy.mode, attempt > 0);
 			const endpoint = new URL('/executor/v1/fs', route.url);
 			const response = await fetch(endpoint, {
 				method: 'POST',
@@ -195,21 +198,25 @@ export class WanglabExecutorFileSystem extends FileSystem {
 	}
 
 	async writeText(target, content, expected, signal, sandboxPolicy) {
-		const writable = await this.writableTarget(target, sandboxPolicy);
+		const session = this.ctx.get('agents')?.currentInitiator()?.session;
+		const policy = sandboxPolicy ?? this.ctx.sandboxPolicy.resolve({ session });
+		const writable = await this.writableTarget(target, policy);
 		return this.request('writeText', {
 			target: this.processPath(writable),
 			content,
 			...(expected ? { expected } : {})
-		}, signal);
+		}, signal, policy);
 	}
 
 	async editText(target, edit, expected, signal, sandboxPolicy) {
-		const writable = await this.writableTarget(target, sandboxPolicy);
+		const session = this.ctx.get('agents')?.currentInitiator()?.session;
+		const policy = sandboxPolicy ?? this.ctx.sandboxPolicy.resolve({ session });
+		const writable = await this.writableTarget(target, policy);
 		return this.request('editText', {
 			target: this.processPath(writable),
 			edit,
 			...(expected ? { expected } : {})
-		}, signal);
+		}, signal, policy);
 	}
 }
 

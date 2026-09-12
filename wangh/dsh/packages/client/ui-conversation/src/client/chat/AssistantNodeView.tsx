@@ -5,9 +5,10 @@ import css from './AssistantNodeView.module.css'
 
 /** Streaming, settled, and interrupted Assistant states share one keyed renderer instance. */
 export const AssistantNodeView = memo(function AssistantNodeView({
-  node, useTurnData, openFile, renderMessageImages, fileMentions, t,
+  node, useTurnData, useDisplayPreferences, openFile, renderMessageImages, previewImage, fileMentions, t,
 }: ChatNodeViewProps<'assistant-step'>) {
   const data = node.data
+  const displayPreferences = useDisplayPreferences(value => value)
   const turn = node.location.kind === 'turn' || node.location.kind === 'step'
     ? node.location.turn
     : undefined
@@ -32,7 +33,10 @@ export const AssistantNodeView = memo(function AssistantNodeView({
         streaming={data.status === 'running'}
         interrupted={data.status === 'interrupted'}
         renderMessageImages={renderMessageImages}
+        previewImage={previewImage}
+        openFile={openFile}
         mentions={mentions}
+        displayPreferences={displayPreferences}
         t={t}
       />
     </div>

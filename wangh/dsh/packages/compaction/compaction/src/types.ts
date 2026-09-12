@@ -7,7 +7,7 @@
  * @module @deepseek-ai/dsh-compaction/types
  */
 
-import type { ContentBlock, TokenUsage } from '@deepseek-ai/dsh-llm'
+import type { ContentBlock, ReasoningEffortId, TokenUsage } from '@deepseek-ai/dsh-llm'
 import type { CommandId } from '@deepseek-ai/dsh-commands/brand'
 import type { CompactionId } from './brand.ts'
 
@@ -48,6 +48,8 @@ declare module '@deepseek-ai/dsh-session/types' {
       model: string
       /** The generation cap the summarize call sent, when one applied. */
       maxTokens?: number
+      /** Supported reasoning effort requested for this summary, when selected. */
+      reasoningEffort?: ReasoningEffortId
       /** Provider-reported token usage for the summarization request, when emitted. */
       usage?: TokenUsage
     } & (

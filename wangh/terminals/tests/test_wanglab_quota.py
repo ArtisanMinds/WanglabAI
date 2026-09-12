@@ -1,6 +1,7 @@
 """Focused tests for the Wanglab XFS workspace-quota adapter."""
 
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
@@ -96,13 +97,23 @@ def test_agent_home_and_workspace_are_separate_sata_paths(monkeypatch, tmp_path)
 
 def test_persistent_quota_scope_covers_home_and_workspace(monkeypatch, tmp_path):
     monkeypatch.setenv("TERMINALS_AGENT_DATA_DIR", str(tmp_path))
-    monkeypatch.delenv("TERMINALS_AGENT_QUOTA_SCOPE", raising=False)
+    monkeypatch.setenv("TERMINALS_AGENT_QUOTA_SCOPE", "user-persistent")
 
     home = backend._agent_home_path("user-a")
     workspace = backend._agent_workspace_path("user-a")
 
     assert backend._agent_quota_scope() == "user-persistent"
     assert backend._agent_quota_paths("user-a") == (home, workspace)
+
+
+def test_default_quota_excludes_home_and_default_chats(monkeypatch, tmp_path):
+    monkeypatch.setenv("TERMINALS_AGENT_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("TERMINALS_AGENT_QUOTA_SCOPE", raising=False)
+    assert backend._agent_quota_scope() == "projects"
+    assert backend._agent_quota_paths("user-a") == (
+        backend._agent_workspace_path("user-a") / ".projects",
+        backend._agent_workspace_path("user-a") / ".folders",
+    )
 
 
 def test_workspace_quota_scope_remains_an_explicit_legacy_option(monkeypatch, tmp_path):
@@ -122,7 +133,8 @@ def test_quota_scope_rejects_unknown_values(monkeypatch):
 
 def test_agent_quota_entrypoint_cannot_drop_home_or_workspace(monkeypatch, tmp_path):
     monkeypatch.setenv("TERMINALS_AGENT_DATA_DIR", str(tmp_path))
-    monkeypatch.delenv("TERMINALS_AGENT_QUOTA_SCOPE", raising=False)
+    monkeypatch.setenv("TERMINALS_AGENT_QUOTA_SCOPE", "user-persistent")
+    monkeypatch.setattr(backend, "_prepare_agent_directory", lambda *_: None)
     calls = []
     expected = backend._WorkspaceQuotaState(
         project_id=456,
@@ -174,7 +186,7 @@ def test_apply_quota_assigns_one_project_to_every_persistent_root(
     for path in paths:
         path.mkdir(parents=True)
 
-    monkeypatch.delenv("TERMINALS_AGENT_QUOTA_SCOPE", raising=False)
+    monkeypatch.setenv("TERMINALS_AGENT_QUOTA_SCOPE", "user-persistent")
     monkeypatch.setattr(
         backend, "_mount_info", lambda _path: (mount, "xfs", {"prjquota"})
     )
@@ -224,3 +236,39 @@ def test_apply_quota_assigns_one_project_to_every_persistent_root(
     assert result.project_id == 456
     assert result.hard_quota is True
     assert result.scope == "user-persistent"
+
+
+def test_projects_quota_reassigns_legacy_defaults_and_retains_recycled_files(monkeypatch, tmp_path):
+    monkeypatch.setenv("TERMINALS_AGENT_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("TERMINALS_AGENT_QUOTA_SCOPE", "projects")
+    home = backend._agent_home_path("user-a")
+    workspace = backend._agent_workspace_path("user-a")
+    projects = workspace / ".projects"
+    folders = workspace / ".folders"
+    home.mkdir(parents=True)
+    projects.mkdir(parents=True)
+    folders.mkdir()
+    (home / "notes.txt").write_text("keep home")
+    trash = workspace / ".wangh-trash" / ("a" * 32)
+    trash.mkdir(parents=True)
+    (trash / "payload").write_text("keep recycled")
+    (trash / "metadata.json").write_text(json.dumps({"original_path": ".folders/notes/report.txt"}))
+    commands = []
+    monkeypatch.setattr(backend, "_mount_info", lambda _: (tmp_path, "xfs", {"prjquota"}))
+    monkeypatch.setattr(backend, "_find_xfs_tool", lambda name: name)
+    monkeypatch.setattr(backend, "_has_effective_capability", lambda _: True)
+    monkeypatch.setattr(backend, "_agent_project_id", lambda _: 456)
+    monkeypatch.setattr(backend, "_read_project_id", lambda *_: 456)
+    monkeypatch.setattr(backend, "_verify_project_id", lambda *_: None)
+    monkeypatch.setattr(backend, "_verify_project_limit", lambda *_: None)
+    monkeypatch.setattr(backend, "_run_xfs_command", lambda tool, command, mount: commands.append(command) or "")
+
+    state = backend._apply_workspace_quota((projects, folders), "user-a", 1024)
+
+    assert commands[:2] == [f"project -C -p {path} 456" for path in (home, workspace)]
+    assert f"project -s -p {projects} 456" in commands
+    assert f"project -s -p {folders} 456" in commands
+    assert f"project -s -p {trash} 456" in commands
+    assert (home / "notes.txt").read_text() == "keep home"
+    assert (trash / "payload").read_text() == "keep recycled"
+    assert state.scope == "projects"

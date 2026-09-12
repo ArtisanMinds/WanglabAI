@@ -1,0 +1,191 @@
+import asyncio
+import importlib
+import importlib.metadata
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+
+
+@pytest.fixture
+def terminal(monkeypatch, tmp_path):
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1]))
+    monkeypatch.delenv("OPEN_TERMINAL_API_KEY_FILE", raising=False)
+    monkeypatch.setenv("OPEN_TERMINAL_API_KEY", "terminal-test-key")
+    monkeypatch.setenv("OPEN_TERMINAL_MULTI_USER", "false")
+    monkeypatch.setenv("OPEN_TERMINAL_ENABLE_NOTEBOOKS", "false")
+    monkeypatch.setenv("OPEN_TERMINAL_LOG_DIR", str(tmp_path / "logs"))
+    version = importlib.metadata.version
+    monkeypatch.setattr(
+        importlib.metadata,
+        "version",
+        lambda name: "0.12.3" if name == "open-terminal" else version(name),
+    )
+    module = importlib.import_module("open_terminal.main")
+    monkeypatch.setattr(module, "API_KEY", "terminal-test-key")
+    monkeypatch.setattr(module, "_processes", {})
+    monkeypatch.setattr(module, "_terminal_sessions", {})
+    return module
+
+
+@pytest.mark.asyncio
+async def test_terminal_writes_all_bytes_in_request_order(terminal, monkeypatch):
+    accepted = bytearray()
+    calls = 0
+
+    def write(descriptor, data):
+        nonlocal calls
+        assert descriptor == 123
+        calls += 1
+        if calls == 2:
+            raise BlockingIOError()
+        chunk = data[:4096]
+        accepted.extend(chunk)
+        return len(chunk)
+
+    monkeypatch.setattr(terminal, "os", SimpleNamespace(write=write))
+    session = {
+        "backend": "pty",
+        "master_fd": 123,
+        "input_lock": asyncio.Lock(),
+    }
+    first = b"first request\n" * 10000
+    second = b"second request\n" * 1000
+    await asyncio.gather(
+        terminal._write_terminal(session, first),
+        terminal._write_terminal(session, second),
+    )
+
+    assert accepted == first + second
+
+
+@pytest.mark.asyncio
+async def test_second_terminal_connection_keeps_first_shell(terminal, monkeypatch):
+    session = {
+        "backend": "pty",
+        "process": SimpleNamespace(poll=lambda: None),
+        "connected": True,
+    }
+    terminal._terminal_sessions["fixed-terminal-id"] = session
+    cleanup = Mock()
+    monkeypatch.setattr(terminal, "_cleanup_session", cleanup)
+    websocket = SimpleNamespace(
+        accept=AsyncMock(),
+        receive_text=AsyncMock(return_value=json.dumps({
+            "type": "auth", "token": "terminal-test-key",
+        })),
+        close=AsyncMock(),
+    )
+
+    await terminal.ws_terminal(websocket, "fixed-terminal-id")
+
+    websocket.close.assert_awaited_once_with(
+        code=4009, reason="Session already connected"
+    )
+    cleanup.assert_not_called()
+    assert terminal._terminal_sessions["fixed-terminal-id"] is session
+
+
+@pytest.mark.asyncio
+async def test_rotated_final_output_is_saved_before_done(terminal, monkeypatch, tmp_path):
+    from open_terminal.utils import log
+
+    monkeypatch.setattr(log, "MAX_PROCESS_LOG_SIZE", 512)
+    monkeypatch.setattr(log, "LOG_FLUSH_INTERVAL", 60)
+    monkeypatch.setattr(log, "LOG_FLUSH_BUFFER", 0)
+    path = tmp_path / "process.jsonl"
+
+    class Writer(log.BoundedLogWriter):
+        async def write(self, data):
+            if json.loads(data)["type"] == "end":
+                assert process.status == "running"
+                assert process.finished_at is None
+            await super().write(data)
+
+    monkeypatch.setattr(log, "BoundedLogWriter", Writer)
+
+    async def read_output(writer):
+        for index in range(8):
+            await writer.write(json.dumps({
+                "type": "output", "data": f"chunk-{index}:" + "x" * 100,
+            }) + "\n")
+
+    runner = SimpleNamespace(
+        pid=321,
+        read_output=read_output,
+        wait=AsyncMock(return_value=0),
+        close=Mock(),
+    )
+    process = terminal.BackgroundProcess(
+        id="rotated-process", command="test", runner=runner, log_path=str(path)
+    )
+
+    await log.log_process(process)
+
+    records = [json.loads(line) for line in path.read_text().splitlines()]
+    assert records[0]["type"] == "log_rotated"
+    assert records[-1]["type"] == "end"
+    assert records[-1]["exit_code"] == 0
+    assert records[-1]["log_rotated"] is True
+    assert any(record.get("data", "").startswith("chunk-7:") for record in records)
+    assert process.status == "done"
+    assert process.finished_at is not None
+    runner.close.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_killed_process_retains_its_final_output(terminal, tmp_path):
+    from open_terminal.utils import log
+
+    started = asyncio.Event()
+    stop_requested = asyncio.Event()
+    killed = asyncio.Event()
+    path = tmp_path / "killed.jsonl"
+
+    async def read_output(writer):
+        started.set()
+        await killed.wait()
+        await asyncio.sleep(0)
+        runner.close.assert_not_called()
+        await writer.write(json.dumps({
+            "type": "output", "data": "last output before exit\n",
+        }) + "\n")
+
+    def kill(*, force):
+        stop_requested.set()
+        if force:
+            killed.set()
+
+    runner = SimpleNamespace(
+        pid=321,
+        read_output=read_output,
+        kill=Mock(side_effect=kill),
+        wait=AsyncMock(return_value=-15),
+        close=Mock(),
+    )
+    process = terminal.BackgroundProcess(
+        id="killed-process", command="test", runner=runner, log_path=str(path)
+    )
+    terminal._processes[process.id] = process
+    process.log_task = asyncio.create_task(log.log_process(process))
+    await started.wait()
+
+    stopping = asyncio.create_task(terminal.kill_process(process.id, force=False))
+    try:
+        await stop_requested.wait()
+        assert await terminal.kill_process(process.id, force=True) == {"status": "killed"}
+        assert await asyncio.wait_for(stopping, 1) == {"status": "killed"}
+    finally:
+        killed.set()
+        await process.log_task
+
+    assert process.log_task.done()
+    assert terminal._get_process(process.id) is process
+    assert process.status == "killed"
+    assert process.exit_code == -15
+    assert process.finished_at is not None
+    output, _, _ = await log.read_log(str(path))
+    assert output == [{"type": "output", "data": "last output before exit\n"}]
+    runner.close.assert_called_once()

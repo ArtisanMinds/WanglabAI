@@ -5,17 +5,13 @@
 
 	import Modal from '$lib/components/common/Modal.svelte';
 	import SearchInput from './Sidebar/SearchInput.svelte';
-	import { getChatById, getChatList, getChatListBySearchText } from '$lib/apis/chats';
+	import { getChatList, getChatListBySearchText } from '$lib/apis/chats';
 	import Spinner from '../common/Spinner.svelte';
 
 	import dayjs from '$lib/dayjs';
 	import localizedFormat from 'dayjs/plugin/localizedFormat';
 	import calendar from 'dayjs/plugin/calendar';
 	import Loader from '../common/Loader.svelte';
-	import { createMessagesList } from '$lib/utils';
-	import { user } from '$lib/stores';
-	import Messages from '../chat/Messages.svelte';
-	import { goto } from '$app/navigation';
 	dayjs.extend(calendar);
 	dayjs.extend(localizedFormat);
 
@@ -30,136 +26,66 @@
 	let chatListLoading = false;
 	let allChatsLoaded = false;
 
-	let searchDebounceTimeout;
+	let searchDebounceTimeout: ReturnType<typeof setTimeout>;
+	let searchGeneration = 0;
 
 	let selectedIdx = null;
-	let selectedChat = null;
+	$: selectedChat = selectedIdx === null ? null : chatList?.[selectedIdx];
 
-	let selectedModels = [''];
-	let history = null;
-	let messages = null;
+	const cancelSearch = () => {
+		searchGeneration += 1;
+		clearTimeout(searchDebounceTimeout);
+	};
 
-	$: if (!chatListLoading && chatList) {
-		loadChatPreview(selectedIdx);
-	}
-
-	const loadChatPreview = async (selectedIdx) => {
-		if (!chatList || chatList.length === 0 || selectedIdx === null) {
-			selectedChat = null;
-			messages = null;
-			history = null;
-			selectedModels = [''];
-			return;
-		}
-
-		const selectedChatIdx = selectedIdx;
-		if (selectedChatIdx < 0 || selectedChatIdx >= chatList.length) {
-			selectedChat = null;
-			messages = null;
-			history = null;
-			selectedModels = [''];
-			return;
-		}
-
-		const chatId = chatList[selectedChatIdx].id;
-
-		const chat = await getChatById(localStorage.token, chatId).catch(async (error) => {
-			return null;
-		});
-
-		if (chat) {
-			if (chat?.chat?.history) {
-				selectedModels =
-					(chat?.chat?.models ?? undefined) !== undefined
-						? chat?.chat?.models
-						: [chat?.chat?.models ?? ''];
-
-				history = chat?.chat?.history;
-				messages = createMessagesList(chat?.chat?.history, chat?.chat?.history?.currentId);
-
-				// scroll to the bottom of the messages container
-				await tick();
-				const messagesContainerElement = document.getElementById('chat-preview');
-				if (messagesContainerElement) {
-					messagesContainerElement.scrollTop = messagesContainerElement.scrollHeight;
-				}
-			} else {
-				messages = [];
-			}
-		} else {
-			toast.error($i18n.t('Failed to load chat preview'));
-			selectedChat = null;
-			messages = null;
-			history = null;
-			selectedModels = [''];
-			return;
+	const loadChats = async (searchText: string, nextPage: number, generation: number) => {
+		try {
+			const result = searchText
+				? await getChatListBySearchText(localStorage.token, searchText, nextPage)
+				: await getChatList(localStorage.token, nextPage);
+			if (generation !== searchGeneration || !show) return;
+			chatList = nextPage === 1 ? result : [...chatList, ...result];
+			page = nextPage;
+			allChatsLoaded = result.length === 0;
+		} catch {
+			if (generation !== searchGeneration || !show) return;
+			if (nextPage === 1) chatList = [];
+			allChatsLoaded = true;
+			toast.error($i18n.t('Failed to search conversations'));
+		} finally {
+			if (generation === searchGeneration) chatListLoading = false;
 		}
 	};
 
-	const searchHandler = async () => {
-		if (!show) {
-			return;
-		}
-
-		if (searchDebounceTimeout) {
-			clearTimeout(searchDebounceTimeout);
-		}
-
+	const searchHandler = () => {
+		if (!show) return;
+		cancelSearch();
+		const generation = searchGeneration;
 		page = 1;
+		selectedIdx = null;
 		chatList = null;
-		if (query === '') {
-			chatList = await getChatList(localStorage.token, page);
+		chatListLoading = true;
+		allChatsLoaded = false;
+		if (query) {
+			const searchText = query;
+			searchDebounceTimeout = setTimeout(() => loadChats(searchText, 1, generation), 250);
 		} else {
-			searchDebounceTimeout = setTimeout(async () => {
-				chatList = await getChatListBySearchText(localStorage.token, query, page);
-
-				if ((chatList ?? []).length === 0) {
-					allChatsLoaded = true;
-				} else {
-					allChatsLoaded = false;
-				}
-			}, 500);
-		}
-
-		selectedChat = null;
-		messages = null;
-		history = null;
-		selectedModels = [''];
-
-		if ((chatList ?? []).length === 0) {
-			allChatsLoaded = true;
-		} else {
-			allChatsLoaded = false;
+			void loadChats('', 1, generation);
 		}
 	};
 
 	const loadMoreChats = async () => {
+		if (chatListLoading || allChatsLoaded) return;
 		chatListLoading = true;
-		page += 1;
-
-		let newChatList = [];
-
-		if (query) {
-			newChatList = await getChatListBySearchText(localStorage.token, query, page);
-		} else {
-			newChatList = await getChatList(localStorage.token, page);
-		}
-
-		// once the bottom of the list has been reached (no results) there is no need to continue querying
-		allChatsLoaded = newChatList.length === 0;
-
-		if (newChatList.length > 0) {
-			chatList = [...chatList, ...newChatList];
-		}
-
-		chatListLoading = false;
+		await loadChats(query, page + 1, searchGeneration);
 	};
 
 	$: if (show) {
 		searchHandler();
+	} else {
+		cancelSearch();
 	}
 
-	const onKeyDown = (e) => {
+	const onKeyDown = async (e: KeyboardEvent) => {
 		// Ignore keydown fired while confirming an IME composition (e.g. Japanese/Chinese/Korean)
 		// so confirming the composition with Enter doesn't trigger search actions (#26172).
 		if (e.isComposing || e.keyCode === 229) {
@@ -175,14 +101,15 @@
 			show = false;
 			onClose();
 		} else if (e.code === 'Enter') {
-			const item = document.querySelector(`[data-arrow-selected="true"]`);
+			const item = document.querySelector<HTMLAnchorElement>(`[data-arrow-selected="true"]`);
 			if (item) {
-				item?.click();
-				show = false;
+				e.preventDefault();
+				item.click();
 			}
 
 			return;
 		} else if (e.code === 'ArrowDown') {
+			e.preventDefault();
 			const searchInput = document.getElementById('search-input');
 
 			if (searchInput) {
@@ -194,8 +121,9 @@
 				}
 			}
 
-			selectedIdx = Math.min(selectedIdx + 1, (chatList ?? []).length - 1);
+			selectedIdx = Math.min((selectedIdx ?? -1) + 1, (chatList ?? []).length - 1);
 		} else if (e.code === 'ArrowUp') {
+			e.preventDefault();
 			if (selectedIdx === 0) {
 				const searchInput = document.getElementById('search-input');
 
@@ -210,8 +138,11 @@
 			}
 
 			selectedIdx = Math.max(selectedIdx - 1, 0);
+		} else {
+			return;
 		}
 
+		await tick();
 		const item = document.querySelector(`[data-arrow-selected="true"]`);
 		item?.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
 	};
@@ -221,9 +152,7 @@
 	});
 
 	onDestroy(() => {
-		if (searchDebounceTimeout) {
-			clearTimeout(searchDebounceTimeout);
-		}
+		cancelSearch();
 		document.removeEventListener('keydown', onKeyDown);
 	});
 </script>
@@ -238,41 +167,15 @@
 				showClearButton={true}
 				onFocus={() => {
 					selectedIdx = null;
-					messages = null;
-				}}
-				onKeydown={(e) => {
-					console.log('e', e);
-
-					if (e.code === 'Enter' && (chatList ?? []).length > 0) {
-						const item = document.querySelector(`[data-arrow-selected="true"]`);
-						if (item) {
-							item?.click();
-						}
-
-						show = false;
-						return;
-					} else if (e.code === 'ArrowDown') {
-						selectedIdx = Math.min(selectedIdx + 1, (chatList ?? []).length - 1);
-					} else if (e.code === 'ArrowUp') {
-						selectedIdx = Math.max(selectedIdx - 1, 0);
-					} else {
-						selectedIdx = 0;
-					}
-
-					const item = document.querySelector(`[data-arrow-selected="true"]`);
-					item?.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
 				}}
 			/>
 		</div>
-
-		<!-- <hr class="border-gray-50 dark:border-gray-850/30 my-1" /> -->
 
 		<div class="flex px-4 pb-1">
 			<div
 				class="flex flex-col overflow-y-auto h-96 md:h-[40rem] max-h-full scrollbar-hidden w-full flex-1 pr-2"
 			>
 				{#if chatList}
-
 					{#if chatList.length === 0}
 						<div class="text-xs text-gray-500 dark:text-gray-400 text-center px-5 py-4">
 							{$i18n.t('No results found')}
@@ -319,16 +222,22 @@
 							on:mouseenter={() => {
 								selectedIdx = idx;
 							}}
-							on:click={async () => {
-								await goto(`/c/${chat.id}`);
+							on:click={() => {
 								show = false;
 								onClose();
 							}}
 						>
-							<div class=" flex-1">
+							<div class="min-w-0 flex-1">
 								<div class="text-ellipsis line-clamp-1 w-full">
 									{chat?.title}
 								</div>
+								{#if chat?.snippet}
+									<div
+										class="mt-1 line-clamp-2 text-xs font-normal text-gray-500 dark:text-gray-400"
+									>
+										{chat.snippet}
+									</div>
+								{/if}
 							</div>
 
 							<div class=" pl-3 shrink-0 text-gray-500 dark:text-gray-400 text-xs">
@@ -370,26 +279,29 @@
 				id="chat-preview"
 				class="hidden md:flex md:flex-1 w-full overflow-y-auto h-96 md:h-[40rem] scrollbar-hidden"
 			>
-				{#if messages === null}
+				{#if selectedChat}
+					<div class="w-full px-6 py-5">
+						<a
+							class="font-medium hover:underline"
+							href={`/c/${selectedChat.id}`}
+							on:click={() => {
+								show = false;
+								onClose();
+							}}
+						>
+							{selectedChat.title}
+						</a>
+						<p
+							class="mt-4 whitespace-pre-wrap break-words text-sm leading-6 text-gray-600 dark:text-gray-300"
+						>
+							{selectedChat.snippet ?? ''}
+						</p>
+					</div>
+				{:else}
 					<div
 						class="w-full h-full flex justify-center items-center text-gray-500 dark:text-gray-400 text-sm"
 					>
 						{$i18n.t('Select a conversation to preview')}
-					</div>
-				{:else}
-					<div class="w-full h-full flex flex-col">
-						<Messages
-							className="h-full flex pt-4 pb-8 w-full"
-							chatId={`chat-preview-${selectedChat?.id ?? ''}`}
-							user={$user}
-							readOnly={true}
-							{selectedModels}
-							bind:history
-							bind:messages
-							autoScroll={true}
-							sendMessage={() => {}}
-							regenerateResponse={() => {}}
-						/>
 					</div>
 				{/if}
 			</div>

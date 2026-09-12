@@ -76,6 +76,10 @@ TERMINAL_TERM = os.environ.get(
     config.get("term", "xterm-256color"),
 )
 
+WORKSPACE_TERMINAL = os.environ.get(
+    "OPEN_TERMINAL_WORKSPACE_TERMINAL", "false"
+).lower() in ("true", "1", "yes")
+
 EXECUTE_TIMEOUT: float | None = None
 _execute_timeout = os.environ.get(
     "OPEN_TERMINAL_EXECUTE_TIMEOUT",

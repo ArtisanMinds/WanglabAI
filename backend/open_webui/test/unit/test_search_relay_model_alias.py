@@ -1,5 +1,6 @@
 import json
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi import HTTPException
@@ -67,8 +68,51 @@ def test_search_relay_routes_are_registered_for_dsh_hosted_requests():
     paths = {route.path for route in agents_router.router.routes}
 
     assert "/relay/runs/{run_id}/messages" in paths
+    assert "/relay/runs/{run_id}/chat/completions" in paths
     assert "/relay/runs/{run_id}/responses" in paths
     assert "/relay/runs/{run_id}/v1beta/models/{model_path:path}" in paths
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["native", "other-family", "other-model", "other-protocol", "no-search-tool"])
+async def test_deepseek_completions_search_requires_its_signed_native_messages_route(monkeypatch, case):
+    run = SimpleNamespace(id="deepseek-run", model_id="Managed DeepSeek", protocol="openai-completions")
+    model = {"id": run.model_id, "catalogProvider": "deepseek" if case != "other-family" else "openai"}
+    request = SimpleNamespace(headers={}, state=SimpleNamespace(metadata={}))
+    claims = {
+        "search_protocol": "anthropic-messages" if case != "other-protocol" else "openai-responses",
+        "search_family": "deepseek",
+        "search_model_id": run.model_id if case != "other-model" else "different-model",
+        "search_uses_run_model": True,
+    }
+    monkeypatch.setattr(agents_router, "_relay_run_and_model", AsyncMock(return_value=(run, model, False)))
+    monkeypatch.setattr(agents_router, "_relay_claims", lambda _request: claims)
+    connection = AsyncMock(return_value=("https://provider.test/v1", "fixture-key", {}, "deepseek-v4-flash"))
+    monkeypatch.setattr(agents_router, "_resolve_native_relay_connection", connection)
+    monkeypatch.setattr(agents_router, "_get_relay_http_session", AsyncMock(return_value=object()))
+    monkeypatch.setattr(agents_router, "_build_anthropic_headers", lambda *_args, **_kwargs: {})
+    raw = b'{"id":"native-search","content":[{"type":"web_search_tool_result","content":[]}],"usage":{"input_tokens":2,"output_tokens":1}}'
+    upstream = SimpleNamespace(status=200, headers={"Content-Type": "application/json"}, read=AsyncMock(return_value=raw), close=MagicMock())
+    post = AsyncMock(return_value=upstream)
+    monkeypatch.setattr(agents_router, "_post_with_redirect", post)
+    record = AsyncMock()
+    monkeypatch.setattr(agents_router, "_record_relay_usage", record)
+    payload = {"model": run.model_id, "tools": [] if case == "no-search-tool" else [{"type": "web_search_20250305", "name": "web_search"}]}
+    if case != "native":
+        with pytest.raises(HTTPException) as error:
+            await agents_router.harness_anthropic_messages_relay(request, payload, run.id, _user())
+        assert error.value.status_code == 400
+        connection.assert_not_awaited()
+        post.assert_not_awaited()
+        return
+    response = await agents_router.harness_anthropic_messages_relay(request, payload, run.id, _user())
+    assert response.body == raw
+    assert connection.call_args.kwargs["expected_protocol"] == "openai-completions"
+    assert post.call_args.args[1] == "https://provider.test/v1/messages"
+    assert post.call_args.kwargs["json_data"]["model"] == "deepseek-v4-flash"
+    assert post.call_args.kwargs["json_data"]["tools"] == payload["tools"]
+    assert record.call_args.kwargs["raw_usage"] == {"input_tokens": 2, "output_tokens": 1}
+    upstream.close.assert_called_once()
 
 
 def test_relay_run_identity_rejects_path_header_mismatch():
@@ -76,6 +120,26 @@ def test_relay_run_identity_rejects_path_header_mismatch():
         agents_router._relay_run_identity("path-run", "header-run")
 
     assert raised.value.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_completions_search_route_uses_the_signed_run_path(monkeypatch):
+    run = SimpleNamespace(id="kimi-run", model_id="Kimi alias", protocol="openai-completions")
+    request = SimpleNamespace(headers={})
+    resolve_run = AsyncMock(return_value=(run, {"id": run.model_id}, False))
+    relay = AsyncMock(return_value="native response")
+    monkeypatch.setattr(agents_router, "_relay_run_and_model", resolve_run)
+    monkeypatch.setattr(agents_router, "_dsh_native_openai_relay_enabled", lambda _model: True)
+    monkeypatch.setattr(agents_router, "_native_openai_completions_relay", relay)
+    payload = {"model": run.model_id, "tools": [{"type": "builtin_function", "function": {"name": "$web_search"}}]}
+
+    result = await agents_router.harness_chat_completion_relay(
+        request, payload, None, _user(), run_id=run.id
+    )
+
+    assert result == "native response"
+    assert resolve_run.call_args.kwargs["run_header"] == run.id
+    assert relay.call_args.args[1] == payload
 
 
 @pytest.mark.asyncio
@@ -296,7 +360,8 @@ async def test_native_relay_rejects_disabled_connection_before_provider_call(
 
 
 @pytest.mark.asyncio
-async def test_responses_relay_forwards_conversation_search_tool_unchanged(monkeypatch):
+@pytest.mark.parametrize("terminal", [None, "response.completed", "response.incomplete", "response.failed", "error"])
+async def test_responses_relay_forwards_conversation_search_tool_unchanged(monkeypatch, terminal):
     run = SimpleNamespace(
         id="run-responses",
         model_id="conversation-model",
@@ -324,7 +389,24 @@ async def test_responses_relay_forwards_conversation_search_tool_unchanged(monke
 
     class FakeResponse:
         status = 200
-        headers = {"Content-Type": "application/json"}
+        headers = {"Content-Type": "text/event-stream" if terminal else "application/json"}
+
+        @property
+        def content(self):
+            return self
+
+        async def iter_any(self):
+            event = json.dumps({
+                "type": terminal,
+                "response": {"id": "response-conversation", "usage": {"input_tokens": 1, "output_tokens": 1}},
+            }).encode()
+            # A split final event must close the relay without requesting
+            # another upstream chunk or waiting for the HTTP connection.
+            yield b'data: {"type":"response.output_text.done","text":"answer"}\n\n'
+            observed["body_forwarded"] = True
+            yield b"data: " + event[:15]
+            yield event[15:] + b"\n\n"
+            raise AssertionError("relay waited past the terminal Responses event")
 
         async def read(self):
             return json.dumps(
@@ -377,6 +459,12 @@ async def test_responses_relay_forwards_conversation_search_tool_unchanged(monke
     )
 
     assert response.status_code == 200
+    if terminal:
+        body = b"".join([chunk async for chunk in response.body_iterator])
+        assert observed["body_forwarded"] is True
+        assert terminal.encode() in body
+        assert b'"text":"answer"' in body
+        assert observed["billing"]["raw_usage"] == {"input_tokens": 1, "output_tokens": 1}
     assert observed["resolve"] == {
         "requested_model": "conversation-model",
         "run_header": "run-responses",
@@ -389,6 +477,101 @@ async def test_responses_relay_forwards_conversation_search_tool_unchanged(monke
     assert post_kwargs["json"]["max_tool_calls"] == 5
     assert observed["billing"]["credit_model_id"] == "conversation-model"
     assert observed["closed"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("protocol", ["openai-completions", "anthropic-messages", "google-generative-ai"])
+async def test_native_streams_retain_tail_usage_and_use_their_own_completion_marker(monkeypatch, protocol):
+    run = SimpleNamespace(id="stream-run", model_id="managed-model", protocol=protocol)
+    model = {"id": "managed-model"}
+    request = SimpleNamespace(headers={}, state=SimpleNamespace(metadata={}))
+    usage = {"input_tokens": 7, "output_tokens": 3}
+    observed = {}
+
+    def event(value):
+        return b"data: " + json.dumps(value).encode() + b"\n\n"
+
+    if protocol == "openai-completions":
+        chunks = [
+            event({"choices": [{"delta": {"content": "answer"}, "finish_reason": "stop"}]}),
+            event({"choices": [], "usage": usage}),
+            b"data: [DO", b"NE]\n\n",
+        ]
+    elif protocol == "anthropic-messages":
+        chunks = [
+            event({"type": "content_block_stop", "index": 0}),
+            event({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": usage}),
+            b'data: {"type":"message_', b'stop"}\n\n',
+        ]
+    else:
+        # Gemini has no stream-wide [DONE] marker. Candidate completion can
+        # precede a separate usage chunk, so preserve the stream through EOF.
+        chunks = [
+            event({"candidates": [{"index": 0, "finishReason": "STOP", "content": {"parts": [{"text": "answer"}]}}]}),
+            event({"usageMetadata": {"promptTokenCount": 7, "candidatesTokenCount": 3}}),
+            event({"usage": usage}),
+        ]
+
+    class FakeResponse:
+        status = 200
+        headers = {"Content-Type": "text/event-stream"}
+
+        @property
+        def content(self):
+            return self
+
+        async def iter_any(self):
+            for chunk in chunks:
+                yield chunk
+            if protocol != "google-generative-ai":
+                pytest.fail("read requested after the protocol's terminal event")
+            observed["eof"] = True
+
+        def close(self):
+            observed["closed"] = True
+
+    class FakeSession:
+        async def post(self, *_args, **_kwargs):
+            return FakeResponse()
+
+    async def resolve_run(*_args, **_kwargs):
+        return run, model, False
+
+    async def resolve_connection(*_args, **_kwargs):
+        return "https://provider.test/v1", "fixture-key", {}, "raw-model"
+
+    async def get_session():
+        return FakeSession()
+
+    async def headers(*_args, **_kwargs):
+        return {}, {}
+
+    async def record_usage(**kwargs):
+        observed["usage"] = kwargs["raw_usage"]
+
+    async def post_redirect(*_args, **_kwargs):
+        return FakeResponse()
+
+    monkeypatch.setattr(agents_router, "_relay_run_and_model", resolve_run)
+    monkeypatch.setattr(agents_router, "_resolve_native_relay_connection", resolve_connection)
+    monkeypatch.setattr(agents_router, "_get_relay_http_session", get_session)
+    monkeypatch.setattr(agents_router, "get_headers_and_cookies", headers)
+    monkeypatch.setattr(agents_router, "_build_anthropic_headers", lambda *_args, **_kwargs: {})
+    monkeypatch.setattr(agents_router, "_build_gemini_headers", lambda *_args, **_kwargs: {})
+    monkeypatch.setattr(agents_router, "_post_with_redirect", post_redirect)
+    monkeypatch.setattr(agents_router, "_record_relay_usage", record_usage)
+    payload = {"model": "managed-model", "stream": True}
+    if protocol == "openai-completions":
+        response = await agents_router._native_openai_completions_relay(request, payload, run, model, _user(), request_purpose=None)
+    elif protocol == "anthropic-messages":
+        response = await agents_router.harness_anthropic_messages_relay(request, payload, run.id, _user())
+    else:
+        response = await agents_router.harness_gemini_native_relay("managed-model:streamGenerateContent", request, payload, run.id, _user())
+    assert b"".join([chunk async for chunk in response.body_iterator]) == b"".join(chunks)
+    assert observed["closed"] is True
+    for key, value in usage.items():
+        assert observed["usage"][key] == value
+    assert observed.get("eof", False) == (protocol == "google-generative-ai")
 
 
 @pytest.mark.asyncio

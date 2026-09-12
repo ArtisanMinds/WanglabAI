@@ -104,7 +104,7 @@ describe('render branch tails', () => {
         actions={billing.actions}
       />,
     )
-    expect(view.container.textContent).toBe('2 轮 · 3 步')
+    expect(view.container.textContent).toBe('2轮-3步')
   })
 
   it('AssistantMarkdown reasoning as the streaming tail renders the running ring', () => {

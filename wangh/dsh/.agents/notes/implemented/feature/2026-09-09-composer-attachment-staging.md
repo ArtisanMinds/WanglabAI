@@ -1,0 +1,29 @@
+# Agent Note: Composer attachments are staged until Send
+
+Status: implemented
+
+English | [中文](2026-09-09-composer-attachment-staging.zh.md)
+
+## Problem
+
+Adding an attachment is a draft edit, not a request to change the selected project. Immediate Workspace uploads leave unwanted files behind when a user removes an attachment or abandons a prompt. Draft recovery still needs durable bytes, preview, and canonical file references after submission.
+
+## Decision
+
+WangH stores composer uploads in a user-owned cache through its existing file table. Upload and preview need no chat, native Session, or Executor. Draft metadata retains an opaque attachment identifier and filename. The homepage keeps its draft identifier per user and browser tab until admission, so reload restores the same draft. The existing file viewer reads an authenticated cache preview without directory navigation or editing; the original-byte download uses the same exact-owner authorization, including for administrators. Office rendering transfers cached bytes with their attachment identity and filename while retaining frame, session, workspace, and size validation.
+
+The input admission transaction prepares attachments when the user sends. Preparation captures the current chat binding, copies each cached file through the existing Workspace upload and quota operation, and records its destination per chat and working directory. A retry reuses that destination. The native reference serializer receives the resulting Workspace path; failed preparation or prompt admission preserves the draft. Successful admission consumes only the attachments captured for that send.
+
+Removing a staged card deletes only that user's marked cache entry. An already-open download finishes from its file descriptor; later preview or download requests receive Not Found. Workspace references and copies already produced by Send remain untouched. No automatic cache sweep, conversation cleanup, or migration is introduced. Direct Files-panel uploads retain their explicit Workspace behavior. This supersedes the immediate-upload and detach-retention portion of the [file-card decision](2026-09-08-composer-file-cards.md); its compact presentation, canonical reference, and input ownership rationale remain active.
+
+## Alternatives considered
+
+**Keep every composer upload in the project.** This conflates preparing a message with changing project files and makes removing an unsent attachment misleading.
+
+**Keep bytes only in browser memory.** This loses an uploaded draft on reload and duplicates format preview handling. The existing file store and viewer provide durable staging with the same user identity.
+
+**Create a separate attachment database or preview stack.** Neither is needed: file metadata can distinguish staging, and the existing Workspace viewer accepts the authenticated preview result.
+
+## Consequences
+
+Drafts can survive reload without polluting a Workspace. Send adds one copy operation before model admission; large batches therefore take time before the request starts. Cache retention consumes storage until explicit removal; automatic expiry requires a separate user-data retention decision. Cache access, removal, send retries, and failure retention are covered by focused route and input tests; the assembled viewer scenario covers preview and reload with cached bytes outside its workspace.

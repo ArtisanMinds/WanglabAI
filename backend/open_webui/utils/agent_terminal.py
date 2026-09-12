@@ -35,7 +35,8 @@ _policy_locks: dict[tuple[str, str], asyncio.Lock] = {}
 # tests (and multi-process reloads) may create more than one loop in a process.
 _TERMINAL_HTTP_MAX_CONNECTIONS = 64
 _TERMINAL_HTTP_MAX_KEEPALIVE = 32
-_TERMINAL_HTTP_KEEPALIVE_SECONDS = 30.0
+# Expire idle connections before Uvicorn's five-second keep-alive timeout.
+_TERMINAL_HTTP_KEEPALIVE_SECONDS = 4.0
 _terminal_http_sessions: dict[int, aiohttp.ClientSession] = {}
 _terminal_http_session_locks: dict[int, asyncio.Lock] = {}
 # A route credential is scoped to one user/policy/context and is invalidated
@@ -146,6 +147,7 @@ def mint_executor_route_token(
     cwd: str,
     expires_at: int,
     persistent_terminal: bool = False,
+    sandbox_mode: str = "workspace-write",
 ) -> str:
     """Mint a short-lived executor capability signed by its private route key."""
 
@@ -159,6 +161,7 @@ def mint_executor_route_token(
             "cwd": str(cwd),
             "exp": int(expires_at),
             "persistent_terminal": bool(persistent_terminal),
+            "sandbox_mode": sandbox_mode,
         },
         ensure_ascii=True,
         sort_keys=True,
@@ -425,8 +428,8 @@ async def ensure_agent_terminal_policy(connection: dict) -> None:
         _policy_cache[cache_key] = time.monotonic() + _POLICY_CACHE_TTL
 
 
-async def purge_agent_terminal_user(request, user_id: str) -> bool:
-    """Purge one deleted user's private Harness data from configured Terminals."""
+async def purge_agent_terminal_user(request, user_id: str, *, workspace_root: str | None = None) -> bool:
+    """Purge a deleted account or one private conversation directory."""
     from open_webui.utils.agent_workspace import workspace_key
 
     connections = request.app.state.config.TERMINAL_SERVER_CONNECTIONS or []
@@ -459,13 +462,14 @@ async def purge_agent_terminal_user(request, user_id: str) -> bool:
 
     timeout = aiohttp.ClientTimeout(total=30, connect=5)
     session = await _get_terminal_http_session()
-    for base_url, key, policy_id in candidates:
+    async def purge(base_url, key, policy_id):
         async with session.post(
             f"{base_url}/api/v1/agent-workspaces/purge",
             headers={"Authorization": f"Bearer {key}"},
             json={
                 "user_id": workspace_key(user_id),
                 "policy_id": policy_id,
+                **({"workspace_root": workspace_root} if workspace_root else {}),
             },
             timeout=timeout,
         ) as response:
@@ -474,4 +478,5 @@ async def purge_agent_terminal_user(request, user_id: str) -> bool:
                 raise AgentTerminalPolicyError(
                     f"Unable to purge Agent workspace ({response.status}): {detail}"
                 )
+    await asyncio.gather(*(purge(*candidate) for candidate in candidates))
     return True

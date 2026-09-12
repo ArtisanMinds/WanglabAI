@@ -14,6 +14,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-api-remotes/client'
 import type { CommandResult } from '@deepseek-ai/dsh-commands/types'
 import type { ClientContext, ISessions, SessionId } from '@deepseek-ai/dsh-client-runtime/client'
+import { dshEmbedded } from '@deepseek-ai/dsh-client-runtime/client'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-locale/client'
 import { rankByName } from '@deepseek-ai/dsh-client-ui-primitives'
 import type {
@@ -57,12 +58,12 @@ interface LiveState {
 
 const EXTERNAL_COMMANDS = new Set(['feedback', 'model', 'permission'])
 
-const COMMAND_DESCRIPTIONS = {
-  compact: 'catalog.compact',
-  export: 'catalog.export',
-  goal: 'catalog.goal',
-  plan: 'catalog.plan',
-} as const
+const COMMAND_DESCRIPTIONS = new Map<string, Parameters<TranslateNS<'command'>>[0]>([
+  ['compact', 'catalog.compact'],
+  ['export', 'catalog.export'],
+  ['goal', 'catalog.goal'],
+  ['plan', 'catalog.plan'],
+])
 
 /** Command surface: session-keyed directory + '/' source + contribution registry + per-session popups. */
 export class CommandUiRuntime extends Service implements CommandUiContract {
@@ -97,7 +98,7 @@ export class CommandUiRuntime extends Service implements CommandUiContract {
       onPick: pick => this.dispatch(pick),
       matchSpace: (session, token) => this.matchSpace(session, token),
       matchEnter: (session, line, signal, envelope) => this.matchEnter(session, line, signal, envelope),
-      warm: (session) => { this.directory.warm(session.sessionId) },
+      warm: (session) => { if (!dshEmbedded()) this.directory.warm(session.sessionId) },
     }), 'command: slash source')
     ctx.remote.$on('commands/change', () => { this.directory.invalidateAll() })
     // A preset switch changes which commands one session's agent resolves and
@@ -194,13 +195,14 @@ export class CommandUiRuntime extends Service implements CommandUiContract {
 
   /** Menu candidates: host catalog + contribution availability, then position filtering and fuzzy name ranking. */
   private async candidates(session: ClientSessionContext, req: CandidateRequest): Promise<readonly InputTriggerCandidate[]> {
+    if (dshEmbedded()) return []
     const list = await this.directory.ensureReady(session.sessionId, req.signal)
     const rows: InputTriggerCandidate[] = []
     const seen = new Set<string>()
     for (const c of list) {
       if (EXTERNAL_COMMANDS.has(c.name)) continue
       seen.add(c.name)
-      const key = COMMAND_DESCRIPTIONS[c.name as keyof typeof COMMAND_DESCRIPTIONS]
+      const key = COMMAND_DESCRIPTIONS.get(c.name)
       rows.push({
         name: c.name,
         description: key === undefined ? c.description : this.t(key),

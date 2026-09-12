@@ -84,7 +84,7 @@ function bufferedRequestKey(envelope: RpcRequest<MuxFrame>): string | undefined 
     case 'approval/requested': return `a:${frame.approvalId}`
     case 'question/requested': return `q:${envelope.rpcId}`
     case 'session/queue': return 'queue'
-    /* v8 ignore next -- pendingBuffers contains only the three frame types above. */
+    /* v8 ignore next -- pendingBuffers contains only the supported replay frame types above. */
     default: return undefined
   }
 }
@@ -110,8 +110,8 @@ export class SessionManager {
   /** OpenWebUI draft routes remain blank until their first accepted prompt. */
   private readonly embeddedBlank = new Set<SessionId>()
   /** Pre-instantiation buffer for answerable requests and the queued-turn snapshot, which history
-   *  cannot reconstruct on open. Live requests remain until resolution; queue and replay duplicates
-   *  compact by identity. Instantiation replays and clears it, while removal drops it. */
+   * cannot reconstruct on open. Stable request identities compact replay duplicates; instantiation
+   * replays and clears it, while removal drops it. Session instances own live-event buffering. */
   private readonly pendingBuffers = new Map<SessionId, RpcRequest<MuxFrame>[]>()
   /** Outstanding answerable interactions per session, keyed by their stable request identity.
    *  Manager-owned rather than read off Session instances because the sidebar must light up for
@@ -624,13 +624,14 @@ export class SessionManager {
    * @returns the fork result (the child session id).
    */
   async fork(
-    opts: { sessionId: SessionId; atSeq?: number },
+    opts: { sessionId: SessionId; atSeq?: number; beforeSeq?: number },
   ): Promise<RpcResult<{ sessionId: SessionId }>> {
     try {
       const source = this.summaries.find(s => s.sessionId === opts.sessionId)
       const { result } = await this.api.sessions.fork({
         sessionId: opts.sessionId,
         ...opts.atSeq === undefined ? {} : { atSeq: opts.atSeq },
+        ...opts.beforeSeq === undefined ? {} : { beforeSeq: opts.beforeSeq },
       })
       const childId = result.ok
         ? result.value.sessionId
@@ -794,13 +795,17 @@ export class SessionManager {
     } else if (frame.type === 'question/resolved') {
       this.resolvePending(frame.sessionId, `q:${frame.questionRpcId}`)
     }
-    const session = this.sessions.get(frame.sessionId)
+    // Mux can beat the independent Host stream and the selected UI scope.
+    // The existing Session owns buffering until its first history/blank open.
+    const session = frame.sessionId === this.selected
+      ? this.get(frame.sessionId)
+      : this.sessions.get(frame.sessionId)
     if (session === undefined) {
       // Answerable requests never hit history: retain each live identity until
       // instantiation, compacting replay duplicates and resolutions so list
       // status cannot outlive the PendingWait the user would need to answer.
-      // Queue is a latest-value snapshot; everything else drops because open
-      // backfills it from history.
+      // Queue is a latest-value snapshot; ordinary events are backfilled by
+      // the history open (the selected Session itself buffers its cold stream).
       switch (frame.type) {
         case 'approval/requested':
         case 'question/requested':

@@ -131,24 +131,25 @@ describe('WangH terminal panel', () => {
   })
 
   it('keeps PTYs across Session changes and caches them per workspace', async () => {
-    const sockets: WebSocket[] = []
+    const socketCloses: ReturnType<typeof vi.fn>[] = []
     const createTerminal = vi.fn((slot: number) => Promise.resolve({
       lease: `lease-${String(createTerminal.mock.calls.length)}`,
       wsPath: `/terminal/ws?slot=${String(slot)}`,
       closePath: `/terminal?slot=${String(slot)}&generation=${String(createTerminal.mock.calls.length)}`,
     }))
     const connectTerminal = vi.fn(() => {
+      const close = vi.fn()
       const socket = {
         readyState: WebSocket.CONNECTING,
         binaryType: 'blob',
         send: vi.fn(),
-        close: vi.fn(),
+        close,
         onopen: null,
         onmessage: null,
         onerror: null,
         onclose: null,
       } as unknown as WebSocket
-      sockets.push(socket)
+      socketCloses.push(close)
       return socket
     })
     const closeTerminal = vi.fn()
@@ -176,7 +177,7 @@ describe('WangH terminal panel', () => {
 
     expect(createTerminal.mock.calls.map(([slot]) => slot)).toEqual([0, 1])
     expect(closeTerminal).not.toHaveBeenCalled()
-    expect(sockets.every(socket => vi.mocked(socket.close).mock.calls.length === 0)).toBe(true)
+    expect(socketCloses.every(close => close.mock.calls.length === 0)).toBe(true)
 
     workspace.root = '/workspace/project-b'
     workspace.sessionId = 'project-b-session' as SessionId
@@ -194,7 +195,7 @@ describe('WangH terminal panel', () => {
     view.rerender(renderDock(false))
     await act(async () => { await Promise.resolve() })
     expect(closeTerminal).not.toHaveBeenCalled()
-    expect(sockets.every(socket => vi.mocked(socket.close).mock.calls.length === 0)).toBe(true)
+    expect(socketCloses.every(close => close.mock.calls.length === 0)).toBe(true)
   })
 
   it('evicts the least recently used workspace when four PTYs are active', async () => {

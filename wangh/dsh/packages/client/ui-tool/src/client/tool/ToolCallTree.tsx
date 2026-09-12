@@ -12,7 +12,7 @@ function callName(node: ToolCallBlock): string {
 
 /** One atomic call dispatched through the Tool-owned keyed slot. */
 const ToolCall = memo(function ToolCall({
-  renderSlot, callId, toolName, block, openFile, selected, cwd, home, inspectCall, t, children,
+  renderSlot, callId, toolName, block, openFile, selected, cwd, home, inspectCall, t, children, expandedByDefault,
 }: Pick<ToolTreeProps, 'renderSlot' | 'openFile' | 'cwd' | 'inspectCall' | 't'> & {
   callId: string
   toolName: string
@@ -20,6 +20,7 @@ const ToolCall = memo(function ToolCall({
   selected: boolean
   home?: string | undefined
   children?: ReactNode
+  expandedByDefault?: boolean | undefined
 }) {
   const owner: ToolCallOwnerProps = useMemo(() => ({
     callId,
@@ -28,8 +29,9 @@ const ToolCall = memo(function ToolCall({
     openFile,
     cwd,
     home,
+    expandedByDefault,
     inspect: () => { inspectCall(callId) },
-  }), [callId, toolName, block, openFile, cwd, home, inspectCall])
+  }), [callId, toolName, block, openFile, cwd, home, inspectCall, expandedByDefault])
   return (
     <div
       className={css.callRow}
@@ -47,10 +49,11 @@ const ToolCall = memo(function ToolCall({
 })
 
 const ToolCallBranch = memo(function ToolCallBranch({
-  renderSlot, block, selectedCallId, cwd, home, openFile, inspectCall, t,
+  renderSlot, block, selectedCallId, cwd, home, openFile, inspectCall, t, expandedByDefault,
 }: Pick<ToolTreeProps, 'renderSlot' | 'selectedCallId' | 'cwd' | 'openFile' | 'inspectCall' | 't'> & {
   block: ToolCallBlock
   home?: string | undefined
+  expandedByDefault?: boolean | undefined
 }) {
   return (
     <ToolCall
@@ -64,6 +67,7 @@ const ToolCallBranch = memo(function ToolCallBranch({
       home={home}
       inspectCall={inspectCall}
       t={t}
+      expandedByDefault={expandedByDefault}
     >
       {block.subCalls.length > 0 ? (
         <div className={css.subCalls} data-subcalls>
@@ -78,6 +82,7 @@ const ToolCallBranch = memo(function ToolCallBranch({
               openFile={openFile}
               inspectCall={inspectCall}
               t={t}
+              expandedByDefault={expandedByDefault}
             />
           ))}
         </div>
@@ -93,9 +98,10 @@ const ToolCallBranch = memo(function ToolCallBranch({
  * @returns the Tool call tree.
  */
 export function ToolCallTree({
-  renderSlot, node, selectedCallId, cwd, openFile, inspectCall, useHostDescription, t,
+  renderSlot, node, selectedCallId, cwd, openFile, inspectCall, useHostDescription, useDisplayPreferences, t,
 }: ToolTreeProps) {
   const home = useHostDescription(description => description?.home)
+  const expandedByDefault = useDisplayPreferences(preferences => preferences.expandDetails)
   const block = node.data.root
   return (
     <ToolCallBranch
@@ -107,6 +113,7 @@ export function ToolCallTree({
       openFile={openFile}
       inspectCall={inspectCall}
       t={t}
+      expandedByDefault={expandedByDefault}
     />
   )
 }

@@ -35,7 +35,6 @@
 - button "Commands":
   - img
 - 'button "Access mode, current: Workspace Write"': Workspace Write
-- button "Plan mode on, press to turn off": Plan
 - button "Extensions":
   - img
   - text: Extensions

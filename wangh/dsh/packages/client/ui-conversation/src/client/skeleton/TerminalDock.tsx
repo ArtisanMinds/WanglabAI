@@ -35,15 +35,15 @@ export function TerminalDock({
 
   useEffect(() => {
     if (!open || workspaceKey === null) return
-    setWorkspaces(previous => {
+    setWorkspaces((previous) => {
       const index = previous.findIndex(workspace => workspace.key === workspaceKey)
       const existing = index < 0 ? undefined : previous[index]
       const next: WorkspaceTerminals = existing === undefined
         ? { key: workspaceKey, tabs: [0], active: 0 }
         : {
-            ...existing,
-            ...(existing.tabs.length === 0 ? { tabs: [0], active: 0 } : {}),
-          }
+          ...existing,
+          ...(existing.tabs.length === 0 ? { tabs: [0], active: 0 } : {}),
+        }
       if (index >= 0) {
         return [...previous.slice(0, index), ...previous.slice(index + 1), next]
       }
@@ -59,10 +59,10 @@ export function TerminalDock({
 
   const addTab = (): void => {
     if (workspaceKey === null) return
-    setWorkspaces(previous => {
+    setWorkspaces((previous) => {
       if (previous.reduce((count, workspace) => count + workspace.tabs.length, 0)
         >= TERMINAL_SLOTS.length) return previous
-      return previous.map(workspace => {
+      return previous.map((workspace) => {
         if (workspace.key !== workspaceKey) return workspace
         const slot = TERMINAL_SLOTS.find(candidate => !workspace.tabs.includes(candidate))
         return slot === undefined
@@ -75,7 +75,7 @@ export function TerminalDock({
   const closeTab = (slot: TerminalSlot): void => {
     if (workspaceKey === null || current === undefined) return
     const closingLast = current.tabs.length === 1
-    setWorkspaces(previous => previous.flatMap(workspace => {
+    setWorkspaces(previous => previous.flatMap((workspace) => {
       if (workspace.key !== workspaceKey) return [workspace]
       const index = workspace.tabs.indexOf(slot)
       const tabs = workspace.tabs.filter(candidate => candidate !== slot)
@@ -151,6 +151,7 @@ export function TerminalDock({
           </button>
         </Tooltip>
         <span className={css.spacer} />
+        <span className={css.cwd} title={binding?.root ?? cwd}>{binding?.label ?? cwd}</span>
         <Tooltip label={t('terminal.close')} side="top" delayMs={400}>
           <button
             type="button"
@@ -164,7 +165,7 @@ export function TerminalDock({
       </header>
       <div className={css.body}>
         <Suspense fallback={<div className={css.loading}>{t('terminal.connecting')}</div>}>
-          {workspaces.flatMap(workspace => workspace.tabs.map(slot => {
+          {workspaces.flatMap(workspace => workspace.tabs.map((slot) => {
             const panelId = `terminal-panel-${encodeURIComponent(workspace.key)}-${String(slot)}`
             return (
               <TerminalPanel

@@ -329,6 +329,12 @@ export const sanitizeUserSettings = <T>(settings: T): T => {
 
 	const sanitized: Record<string, unknown> = { ...settings };
 	const ui = { ...settings.ui };
+	if (ui.chatNotifications === undefined && typeof ui.notificationSound === 'boolean') {
+		ui.chatNotifications = ui.notificationSound;
+	}
+	delete ui.notificationSound;
+	delete ui.notificationSoundAlways;
+	delete ui.notificationEnabled;
 	delete ui.toolServers;
 	delete ui.params;
 	delete ui.system;
@@ -347,7 +353,7 @@ export const sanitizeUserSettings = <T>(settings: T): T => {
 	return sanitized as T;
 };
 
-export const getUserSettings = async (token: string) => {
+const fetchUserSettings = async (token: string) => {
 	let error = null;
 	const res = await fetch(`${WEBUI_API_BASE_URL}/users/user/settings`, {
 		method: 'GET',
@@ -373,7 +379,22 @@ export const getUserSettings = async (token: string) => {
 	return sanitizeUserSettings(res);
 };
 
+const pendingUserSettings = new Map<string, ReturnType<typeof fetchUserSettings>>();
+
+export const getUserSettings = (token: string) => {
+	const pending = pendingUserSettings.get(token);
+	if (pending) return pending;
+	const request = fetchUserSettings(token);
+	pendingUserSettings.set(token, request);
+	const clear = () => {
+		if (pendingUserSettings.get(token) === request) pendingUserSettings.delete(token);
+	};
+	void request.then(clear, clear);
+	return request;
+};
+
 export const updateUserSettings = async (token: string, settings: object) => {
+	pendingUserSettings.delete(token);
 	let error = null;
 
 	const res = await fetch(`${WEBUI_API_BASE_URL}/users/user/settings/update`, {

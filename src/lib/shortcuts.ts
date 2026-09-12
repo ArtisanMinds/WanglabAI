@@ -28,16 +28,10 @@ export enum Shortcut {
 
 	//Input
 	FOCUS_INPUT = 'focusInput',
-	PREVENT_FILE_CREATION = 'preventFileCreation',
-	NAVIGATE_PROMPT_HISTORY_UP = 'navigatePromptHistoryUp',
-	TALK_TO_MODEL = 'talkToModel',
 
 	//Message
-	GENERATE_MESSAGE_PAIR = 'generateMessagePair',
-	REGENERATE_RESPONSE = 'regenerateResponse',
 	COPY_LAST_CODE_BLOCK = 'copyLastCodeBlock',
-	COPY_LAST_RESPONSE = 'copyLastResponse',
-	STOP_GENERATING = 'stopGenerating'
+	COPY_LAST_RESPONSE = 'copyLastResponse'
 }
 
 export const shortcuts: ShortcutRegistry = {
@@ -90,42 +84,6 @@ export const shortcuts: ShortcutRegistry = {
 		keys: ['shift', 'Escape'],
 		category: 'Input'
 	},
-	[Shortcut.PREVENT_FILE_CREATION]: {
-		name: 'Prevent File Creation',
-		keys: ['mod', 'shift', 'V'],
-		category: 'Input',
-		tooltip: 'Only active when "Paste Large Text as File" setting is toggled on.'
-	},
-	[Shortcut.TALK_TO_MODEL]: {
-		name: 'Talk to Model',
-		keys: ['@'],
-		category: 'Input'
-	},
-
-	//Message
-	[Shortcut.GENERATE_MESSAGE_PAIR]: {
-		name: 'Generate Message Pair',
-		keys: ['mod', 'shift', 'Enter'],
-		category: 'Message',
-		tooltip: 'Only active when the chat input is in focus.'
-	},
-	[Shortcut.REGENERATE_RESPONSE]: {
-		name: 'Regenerate Response',
-		keys: ['mod', 'R'],
-		category: 'Message'
-	},
-	[Shortcut.STOP_GENERATING]: {
-		name: 'Stop Generating',
-		keys: ['Escape'],
-		category: 'Message',
-		tooltip: 'Only active when the chat input is in focus and an LLM is generating a response.'
-	},
-	[Shortcut.NAVIGATE_PROMPT_HISTORY_UP]: {
-		name: 'Edit Last Message',
-		keys: ['ArrowUp'],
-		category: 'Message',
-		tooltip: 'Only can be triggered when the chat input is in focus.'
-	},
 	[Shortcut.COPY_LAST_RESPONSE]: {
 		name: 'Copy Last Response',
 		keys: ['mod', 'shift', 'C'],
@@ -137,3 +95,15 @@ export const shortcuts: ShortcutRegistry = {
 		category: 'Message'
 	}
 };
+
+export function matchShortcut(event: KeyboardEvent): Shortcut | undefined {
+	if (event.isComposing || event.repeat || event.defaultPrevented) return;
+	return (Object.entries(shortcuts) as [Shortcut, ShortcutDefinition][]).find(([, shortcut]) => {
+		const keys = shortcut.keys.map(key => key.toLowerCase());
+		if (keys.includes('mod') !== (event.ctrlKey || event.metaKey)
+			|| keys.includes('shift') !== event.shiftKey
+			|| keys.includes('alt') !== event.altKey) return false;
+		const key = event.code === 'Semicolon' ? ';' : event.key.toLowerCase();
+		return keys.includes(key);
+	})?.[0];
+}

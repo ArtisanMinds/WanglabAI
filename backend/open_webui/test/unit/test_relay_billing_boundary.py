@@ -95,6 +95,15 @@ def test_relay_credit_requires_joined_new_api_receipt(monkeypatch):
     assert calls[0].detail.usage["price_source"] == "new_api"
 
 
+def test_image_reconciliation_uses_the_native_adapter_settlement_key():
+    assert agents_router._relay_credit_key(
+        "run-a", "receipt-a", "/api/v1/agents/relay/images"
+    ) == "provider:receipt-a"
+    assert agents_router._relay_credit_key(
+        "run-a", "receipt-a", "/api/v1/agents/relay/chat/completions"
+    ) == "agent-relay:run-a:receipt-a"
+
+
 def test_native_openai_relay_resolves_managed_alias_route():
     model = {
         "id": "Deepseek",

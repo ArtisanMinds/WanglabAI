@@ -1,0 +1,22 @@
+- complementary "Workspace explorer":
+  - button "Upload files"
+  - button "Parent folder" [disabled]:
+    - img
+  - text: /
+  - button "Refresh folder":
+    - img
+  - button "Upload files":
+    - img
+  - button "New folder":
+    - img
+  - textbox "Filter files"
+  - navigation "Workspace path":
+    - button "app/src"
+  - list "Workspace files and folders":
+    - listitem:
+      - button "source-only.txt, 24 B": source-only.txt 24 B
+- separator "Resize file tree"
+- region "File preview":
+  - img
+  - strong: Open file
+  - text: Select a file from the workspace tree

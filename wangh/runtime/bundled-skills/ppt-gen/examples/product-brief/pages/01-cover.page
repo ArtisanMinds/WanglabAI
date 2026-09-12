@@ -1,0 +1,52 @@
+pageType: cover
+background:
+  type: image
+  src: media/yu7-exterior.jpg
+  fit: {mode: cover}
+notes: "Introduce the product before discussing the three selected specifications. Photography comes from the upstream Xiaomi YU7 example and is credited to Xiaomi EV."
+elements:
+  - elementId: heading-background
+    elementType: shape
+    shapeName: rect
+    bounds: [0, 0, 960, 225]
+    fill:
+      type: gradient
+      gradientType: linear
+      angle: 90
+      stops:
+        - {position: 0, color: "#101214BB"}
+        - {position: 1, color: "#10121400"}
+  - elementId: title
+    elementType: text
+    bounds: [52, 38, 820, 64]
+    content:
+      style: "$title"
+      color: "#FFFFFF"
+      fontSize: 54
+      text: Xiaomi YU7
+  - elementId: subtitle
+    elementType: text
+    bounds: [56, 116, 700, 34]
+    content:
+      style: "$body"
+      color: "#FFFFFF"
+      text: An electric SUV for everyday journeys
+  - elementId: source
+    elementType: text
+    bounds: [56, 500, 760, 22]
+    content:
+      fontFamily: DejaVu Sans
+      fontSize: 11
+      color: "#FFFFFF"
+      text: "Photography: Xiaomi EV"
+animations:
+  - elementId: title
+    effect: fade-in
+    trigger: afterPrevious
+    durationMs: 500
+  - elementId: subtitle
+    effect: fly-in
+    direction: up
+    trigger: afterPrevious
+    durationMs: 500
+    easing: ease-out

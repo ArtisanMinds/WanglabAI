@@ -1,3 +1,4 @@
+import asyncio
 import os
 import inspect
 import json
@@ -7,7 +8,7 @@ from fastapi import HTTPException
 import pytest
 from starlette.requests import Request
 from starlette.background import BackgroundTask
-from starlette.responses import StreamingResponse
+from starlette.responses import Response, StreamingResponse
 
 os.environ.setdefault("ENABLE_DB_MIGRATIONS", "False")
 
@@ -15,7 +16,9 @@ from open_webui.routers import agent_files
 from open_webui.utils import agent_workspace, harness_runtime
 
 
-def _request(method="DELETE"):
+def _request(method="DELETE", body=None):
+    async def receive():
+        return {"type": "http.request", "body": json.dumps(body).encode() if body is not None else b"", "more_body": False}
     return Request(
         {
             "type": "http",
@@ -23,7 +26,7 @@ def _request(method="DELETE"):
             "path": "/api/v1/wanglab/agents/workspace/delete",
             "query_string": b"",
             "headers": [],
-        }
+        }, receive=receive,
     )
 
 
@@ -46,15 +49,163 @@ async def test_consuming_proxied_json_runs_upstream_cleanup():
 
 
 @pytest.mark.asyncio
-async def test_general_workspace_has_no_project_quota():
+async def test_general_workspace_reports_actual_usage_without_project_quota(monkeypatch):
     request = _request("GET")
     user = type("User", (), {"id": "user-1"})()
+
+    async def proxy_json(proxied, owner, path):
+        assert path == "workspace/storage"
+        assert proxied.query_params["root"] == agent_workspace.general_workspace_path(user.id)
+        return {"used_bytes": 42, "quota_bytes": 0, "quota_used_bytes": 0, "quota_scope": "general"}, 200
+
+    monkeypatch.setattr(agent_files, "_proxy_json", proxy_json)
     result = await agent_files.get_workspace_quota(request, project_id=None, user=user)
 
-    assert result["used_bytes"] == 0
+    assert result["used_bytes"] == 42
     assert result["quota_bytes"] == 0
     assert result["metered"] is False
     assert result["quota_scope"] == "general"
+
+
+@pytest.mark.asyncio
+async def test_directory_and_quota_share_one_authorized_scope_and_load_concurrently(monkeypatch):
+    user = SimpleNamespace(id="user-a")
+    scope = agent_files.WorkspaceScope("user-a", None, None, "/home/user/workspace/.folders/owned")
+    authorized = []
+    listing_started = asyncio.Event()
+    storage_started = asyncio.Event()
+
+    def authorize(owner, project_id, *, chat_id, folder_id):
+        authorized.append((owner.id, project_id, chat_id, folder_id))
+        return scope
+
+    async def proxy_json(request, owner, path):
+        assert owner is user
+        if path == "files/list":
+            assert request.query_params["directory"] == f"{scope.root}/reports"
+            listing_started.set()
+            await asyncio.wait_for(storage_started.wait(), 1)
+            return {"entries": [{"name": "report.pdf", "type": "file", "size": 42}]}, 200
+        assert path == "workspace/storage"
+        assert request.query_params["root"] == scope.root
+        storage_started.set()
+        await asyncio.wait_for(listing_started.wait(), 1)
+        return {"quota_bytes": 1000, "quota_used_bytes": 42, "trash": []}, 200
+
+    monkeypatch.setattr(agent_files, "_workspace_scope", authorize)
+    monkeypatch.setattr(agent_files, "_proxy_json", proxy_json)
+    result = await agent_files.list_workspace_files(
+        _request("GET"), path="reports", project_id=None, folder_id="owned", user=user,
+        include_storage=True,
+    )
+    assert authorized == [("user-a", None, None, "owned")]
+    assert result["entries"][0]["path"] == "reports/report.pdf"
+    assert result["storage"]["available_bytes"] == 958
+
+
+@pytest.mark.asyncio
+async def test_download_only_reads_the_authorized_file(monkeypatch):
+    user = SimpleNamespace(id="user-a")
+    scope = agent_files._workspace_scope(user, None)
+
+    async def proxy(request, owner, path):
+        assert owner is user
+        assert request.method == "GET"
+        assert path == "files/view"
+        assert request.query_params["path"] == f"{scope.root}/report.pdf"
+        return Response(b"original-file")
+
+    async def unexpected_write(*args, **kwargs):
+        pytest.fail("Downloading a file must not create directories")
+
+    monkeypatch.setattr(agent_files, "_proxy", proxy)
+    monkeypatch.setattr(agent_files, "_ensure_workspace_root", unexpected_write)
+    response = await agent_files.download_workspace_file(
+        _request("GET"), path="report.pdf", project_id=None, user=user,
+    )
+    assert response.body == b"original-file"
+
+
+@pytest.mark.asyncio
+async def test_file_library_lists_files_without_creating_chat_directories(monkeypatch):
+    user = SimpleNamespace(id="user-a")
+    general = agent_workspace.general_workspace_path(user.id)
+    chats_root = f"{agent_workspace.AGENT_WORKSPACE_ROOT}/{agent_workspace.AGENT_CONVERSATION_WORKSPACE_DIRECTORY}"
+    root = f"{chats_root}/owned"
+    calls = []
+
+    def sources(user_id):
+        assert user_id == user.id
+        return [{"file_id": "upload-a", "name": "image.png"}], {
+            general: None, root: "chat-a", f"{chats_root}/absent": "chat-without-files",
+        }
+
+    async def proxy_json(request, owner, terminal_path):
+        assert owner is user and request.method == "GET" and terminal_path == "files/list"
+        directory = request.query_params["directory"]
+        calls.append(directory)
+        listings = {
+            chats_root: [{"name": "owned", "type": "directory"}, {"name": "unrelated", "type": "directory"}],
+            general: [{"name": "notes.txt", "type": "file", "size": 10}],
+            root: [{"name": ".wangh", "type": "directory"}, {"name": ".wangh-runtime", "type": "directory"}, {"name": "report.pdf", "type": "file", "size": 20}],
+        }
+        return {"entries": listings[directory]}, 200
+
+    monkeypatch.setattr(agent_files, "_personal_file_sources", sources)
+    monkeypatch.setattr(agent_files, "_proxy_json", proxy_json)
+    result = await agent_files.list_personal_files(_request("GET"), user=user)
+    assert {entry["name"] for entry in result["entries"]} == {"image.png", "notes.txt", "report.pdf"}
+    assert next(entry for entry in result["entries"] if entry["name"] == "report.pdf")["chat_id"] == "chat-a"
+    assert set(calls) == {general, root, chats_root}
+
+
+@pytest.mark.asyncio
+async def test_overview_skips_absent_history_and_counts_nested_roots_once(monkeypatch):
+    user = SimpleNamespace(id="owner")
+    general = agent_workspace.general_workspace_path(user.id)
+    chat = agent_workspace.conversation_workspace_path(None, user.id, "present")
+    absent = agent_workspace.conversation_workspace_path(None, user.id, "absent")
+    folder = f"{agent_workspace.AGENT_WORKSPACE_ROOT}/.folders/work"
+    monkeypatch.setattr(agent_files, "_overview_sources", lambda _: (
+        [{"key": "folder:work", "root": folder}], [general, chat, absent], {"stored_bytes": 17},
+    ))
+
+    async def present(*_args):
+        return {chat}
+
+    async def proxy(request, _user, path):
+        assert path == "workspace/storage/batch"
+        assert (await request.json())["roots"] == [general, chat, folder]
+        return {"scopes": {
+            general: {"used_bytes": 10, "deleted_bytes": 0},
+            chat: {"used_bytes": 20, "deleted_bytes": 5},
+            folder: {"used_bytes": 30, "deleted_bytes": 0},
+        }, "quota_used_bytes": 30, "quota_bytes": 100, "available_bytes": 70}, 200
+
+    monkeypatch.setattr(agent_files, "_existing_chat_roots", present)
+    monkeypatch.setattr(agent_files, "_proxy_json", proxy)
+    result = await agent_files.workspace_overview(_request("GET"), user)
+    assert result["personal_bytes"] == 47
+    assert result["personal_deleted_bytes"] == 5
+    assert result["workspaces"] == [{"key": "folder:work", "used_bytes": 30, "deleted_bytes": 0}]
+    assert result["available_bytes"] == 70
+
+
+@pytest.mark.asyncio
+async def test_absent_library_directory_is_empty_but_access_errors_surface(monkeypatch):
+    user = SimpleNamespace(id="user-a")
+    scope = agent_files._workspace_scope(user, None)
+    status = 404
+
+    async def proxy_json(*args):
+        raise HTTPException(status_code=status, detail="Unavailable")
+
+    monkeypatch.setattr(agent_files, "_proxy_json", proxy_json)
+    assert (await agent_files._list(_request("GET"), user, ".", scope))["entries"] == []
+    status = 403
+    with pytest.raises(HTTPException) as error:
+        await agent_files._list(_request("GET"), user, ".", scope)
+    assert error.value.status_code == 403
 
 
 def test_file_only_message_becomes_harness_workspace_input():
@@ -212,6 +363,31 @@ def test_general_terminal_paths_are_user_isolated():
         second.relative_path(f"{second.root}/reports/result.txt")
         == "reports/result.txt"
     )
+
+
+def test_storage_resolves_owned_sidebar_directories_and_project_subfolders(monkeypatch):
+    user = SimpleNamespace(id="user-a")
+    folders = [
+        SimpleNamespace(id="folder-a", name="Notes", parent_id=None, meta={}),
+        SimpleNamespace(id="folder-b", name="Source", parent_id=None, meta={
+            "workspace_project_id": 7,
+            "workspace_root": "/home/user/workspace/.projects/7/src",
+        }),
+    ]
+    monkeypatch.setattr(agent_files.Folders, "get_folders_by_user_id", lambda owner: folders if owner == user.id else [])
+    monkeypatch.setattr(agent_files.Projects, "get_project_by_id", lambda project_id, owner: SimpleNamespace(id=project_id))
+    scope = agent_files._workspace_scope(user, None, folder_id="folder-a")
+    assert scope.root == "/home/user/workspace/.folders/folder-a"
+    assert scope.metered is True
+    nested = agent_files._workspace_scope(user, None, folder_id="folder-b")
+    assert nested.terminal_path("main.py") == "/home/user/workspace/.projects/7/src/main.py"
+    assert nested.ledger_path("main.py") == "src/main.py"
+    with pytest.raises(HTTPException) as denied:
+        agent_files._workspace_scope(SimpleNamespace(id="user-b"), None, folder_id="folder-a")
+    assert denied.value.status_code == 404
+    with pytest.raises(HTTPException) as ambiguous:
+        agent_files._workspace_scope(user, 7, folder_id="folder-a")
+    assert ambiguous.value.status_code == 400
 
 
 @pytest.mark.asyncio
@@ -388,57 +564,36 @@ async def test_project_upload_defaults_to_private_attachments_directory(monkeypa
         f"{agent_files.workspace_key('user-a')}:project:7"
     )
     assert ledger_record["path"] == ".attachments/report.pdf"
-    assert ledger_record["quota_bytes"] == 512
+    assert "quota_bytes" not in ledger_record
 
 
 @pytest.mark.asyncio
-async def test_project_quota_uses_project_value_but_respects_global_cap(monkeypatch):
-    global_limit = 1024
+async def test_project_storage_uses_the_executors_shared_quota_and_actual_bytes(monkeypatch):
     project = SimpleNamespace(quota_bytes=256)
     user = SimpleNamespace(id="user-a")
     observed = []
 
-    monkeypatch.setattr(agent_files, "AGENT_WORKSPACE_QUOTA_BYTES", global_limit)
     monkeypatch.setattr(
         agent_files.Projects, "get_project_by_id", lambda *_args: project
     )
 
-    async def list_workspace(*_args):
-        return {"path": ".", "entries": []}
+    async def proxy_json(request, owner, path):
+        observed.append((owner.id, path, request.query_params["root"]))
+        return {"used_bytes": 128, "quota_bytes": 1024, "quota_used_bytes": 800,
+                "quota_scope": "projects", "hard_limit": True}, 200
 
-    class Ledger:
-        @staticmethod
-        def quota_status(**kwargs):
-            observed.append(kwargs)
-            quota = kwargs["quota_bytes"]
-            return SimpleNamespace(
-                model_dump=lambda: {
-                    "user_id": kwargs["user_id"],
-                    "workspace_id": kwargs["workspace_id"],
-                    "quota_bytes": quota,
-                    "used_bytes": 0,
-                    "available_bytes": quota,
-                }
-            )
-
-    monkeypatch.setattr(agent_files, "_list", list_workspace)
-    monkeypatch.setattr(agent_files, "StorageLedger", Ledger)
+    monkeypatch.setattr(agent_files, "_proxy_json", proxy_json)
 
     result = await agent_files.get_workspace_quota(
         _request("GET"), project_id=7, user=user
     )
-    assert result["quota_bytes"] == 256
-    assert observed[-1]["workspace_id"] == (
+    assert result["quota_bytes"] == 1024
+    assert result["used_bytes"] == 128
+    assert result["available_bytes"] == 224
+    assert result["workspace_id"] == (
         f"{agent_files.workspace_key('user-a')}:project:7"
     )
-    assert observed[-1]["quota_bytes"] == 256
-
-    project.quota_bytes = global_limit * 4
-    capped = await agent_files.get_workspace_quota(
-        _request("GET"), project_id=7, user=user
-    )
-    assert capped["quota_bytes"] == global_limit
-    assert observed[-1]["quota_bytes"] == global_limit
+    assert observed == [(user.id, "workspace/storage", "/home/user/workspace/.projects/7")]
 
 
 @pytest.mark.asyncio
@@ -520,7 +675,32 @@ async def test_empty_trash_purges_physical_bytes_before_ledger(monkeypatch):
     )
 
     assert order == [
-        ("physical", "files/trash/purge", {}),
+        ("physical", "files/trash/purge", {"workspace_root": "/home/user/workspace/.projects/7"}),
         ("ledger",),
     ]
     assert result == {"status": True, "purged": 3, "physical_entries": 2}
+
+
+@pytest.mark.asyncio
+async def test_selected_trash_deletion_keeps_ids_and_owner_scope(monkeypatch):
+    user = SimpleNamespace(id="owner")
+    calls = []
+
+    async def proxy(request, owner, path):
+        assert owner is user
+        calls.append((path, await request.json()))
+        return {"purged": 1}, 200
+
+    monkeypatch.setattr(agent_files, "_proxy_json", proxy)
+    result = await agent_files.purge_deleted_workspace_entries(
+        _request("POST", {"trash_ids": ["a" * 32]}), project_id=None, user=user,
+    )
+    assert result["physical_entries"] == 1
+    assert calls == [("files/trash/purge", {
+        "workspace_root": agent_workspace.general_workspace_path("owner"), "trash_ids": ["a" * 32],
+    })]
+    with pytest.raises(HTTPException) as error:
+        await agent_files.purge_deleted_workspace_entries(
+            _request("POST", {"trash_ids": []}), project_id=None, user=user,
+        )
+    assert error.value.status_code == 400

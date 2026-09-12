@@ -45,20 +45,15 @@ function permissionGlyph(value: string): ReactNode | undefined {
   return permissionGlyphs[value]
 }
 
-/**
- * Display transform: kebab-case machine names render as title-case labels
- * (`workspace-write` → `Workspace Write`); non-kebab host-configured names
- * pass through. Full access intentionally overrides the machine-name
- * transform so both permission surfaces use the product label `Full access`;
- * the warning body remains locale-aware.
- */
-function displayName(name: string): string {
-  if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(name)) return name
-  return name.split('-').map(word => word.charAt(0).toUpperCase() + word.slice(1)).join(' ')
-}
-
-function optionLabel(option: PermissionSelectValue['options'][number]): string {
-  return option.value === FULL_ACCESS ? 'Full access' : displayName(option.name)
+/** Localize built-in presets while preserving deployment-supplied custom names. */
+function optionLabel(value: string, name: string, t: ComposerBarProps['t']): string {
+  switch (value) {
+    case 'read-only': return t('access.readOnly')
+    case 'workspace-write': return t('access.workspaceWrite')
+    case FULL_ACCESS: return t('access.fullAccess')
+    case 'custom': return t('access.custom')
+    default: return name
+  }
 }
 
 export interface PermissionSelectProps {
@@ -86,13 +81,18 @@ export function PermissionSelect({ value, locked, command, t }: PermissionSelect
 
   const currentValue = pick ?? value.currentValue
   const current = value.options.find(option => option.value === currentValue)
+  const currentLabel = optionLabel(currentValue, current?.name ?? currentValue, t)
   const busy = pick !== null || confirmation !== null
 
   const items: MenuEntry[] = value.options
     .filter(o => o.value !== 'custom')
     .map((option) => {
       const icon = permissionGlyph(option.value)
-      return { id: option.value, label: optionLabel(option), ...icon === undefined ? {} : { icon } }
+      return {
+        id: option.value,
+        label: <span className={option.value === FULL_ACCESS ? css.fullAccess : undefined}>{optionLabel(option.value, option.name, t)}</span>,
+        ...icon === undefined ? {} : { icon: <span className={option.value === FULL_ACCESS ? css.fullAccess : undefined}>{icon}</span> },
+      }
     })
 
   const submit = (id: string): void => {
@@ -128,6 +128,7 @@ export function PermissionSelect({ value, locked, command, t }: PermissionSelect
   return (
     <>
       <Menu
+        className={clsx(css.permissionMenu)}
         open={open}
         items={items}
         selectedId={currentValue}
@@ -137,16 +138,16 @@ export function PermissionSelect({ value, locked, command, t }: PermissionSelect
         anchor={
           <button
             type="button"
-            className={css.trigger}
-            aria-label={t('input.accessMode', { name: current === undefined ? displayName(currentValue) : optionLabel(current) })}
-            title={current?.description}
+            className={clsx(css.trigger, currentValue === FULL_ACCESS && css.fullAccess)}
+            aria-label={t('input.accessMode', { name: currentLabel })}
+            title={currentLabel}
             disabled={locked || busy}
             onClick={() => { setOpen(!open) }}
           >
             {permissionGlyph(currentValue) !== undefined && (
               <span className={css.triggerIcon} aria-hidden>{permissionGlyph(currentValue)}</span>
             )}
-            <span className={css.triggerLabel}>{current === undefined ? displayName(currentValue) : optionLabel(current)}</span>
+            <span className={css.triggerLabel}>{currentLabel}</span>
             {/* Same glyph + open rotation as the sibling ModelSelect trigger. */}
             <span className={clsx(css.chevron, open && css.chevronOpen)} aria-hidden>
               <IconChevronDownOutline14 />
@@ -161,6 +162,7 @@ export function PermissionSelect({ value, locked, command, t }: PermissionSelect
         acknowledgeLabel={t('access.confirm.acknowledge')}
         cancelLabel={t('access.confirm.cancel')}
         confirmLabel={t('access.confirm.enable')}
+        closeLabel={t('close')}
         acknowledged={acknowledged}
         disabled={locked}
         onAcknowledgedChange={setAcknowledged}

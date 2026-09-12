@@ -13,7 +13,8 @@ export const inject = ['systemPrompt']
 
 /** Stable final-response guidance owned by the matching renderer. */
 const FILE_REFERENCE_PROMPT = 'When you successfully create or modify files, mention the primary outputs in your final response. '
-  + 'To make those and any other changed-file references clickable in Web, format them as Markdown inline code using the exact file-tool path, or a basename when unique among the files changed in that turn.'
+  + 'Link primary outputs with Markdown links using their exact absolute file-tool paths, including HTML pages. '
+  + 'Changed-file references can also use Markdown inline code with the exact file-tool path, or a basename when unique among the files changed in that turn.'
 
 /**
  * Register model guidance for the file-reference renderer shipped by this package.

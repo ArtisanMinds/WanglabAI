@@ -17,13 +17,13 @@
   - button "关闭":
     - img
     - text: 关闭
-  - text: 默认模式 Chat 用于快速开发；Work 提供完整工作流和全部能力。
+  - text: 默认模式 Chat 处理直接任务；Work 增加任务跟踪、目标和后台作业。
   - button "Work":
     - text: Work
     - img
   - text: 权限 选择新会话的默认权限模式
-  - button "Workspace Write":
-    - text: Workspace Write
+  - button "工作区写入":
+    - text: 工作区写入
     - img
   - text: 语言
   - button "中文":

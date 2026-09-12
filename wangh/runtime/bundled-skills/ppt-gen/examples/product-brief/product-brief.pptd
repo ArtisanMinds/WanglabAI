@@ -1,0 +1,34 @@
+version: v2
+title: Xiaomi YU7
+size: [960, 540]
+theme:
+  colors:
+    text: "#151719"
+    accent: "#167A62"
+    muted: "#5E6267"
+  textStyles:
+    title:
+      fontFamily: DejaVu Sans
+      fontSize: 40
+      bold: true
+      color: "$text"
+    body:
+      fontFamily: DejaVu Sans
+      fontSize: 18
+      color: "$text"
+  tableStyles:
+    specifications:
+      cellStyle:
+        fontFamily: DejaVu Sans
+        fontSize: 20
+        color: "$text"
+        align: [left, middle]
+        border: [null, null, {color: "#DADDE0", width: 1}, null]
+      firstRowStyle:
+        color: "$muted"
+        fontSize: 14
+      lastColumnStyle:
+        align: [right, middle]
+pages:
+  - pages/01-cover.page
+  - pages/02-specifications.page

@@ -21,7 +21,7 @@
   - img
   - text: Runtime environment WangH
 - paragraph: partial
-- status: Deep diving...
+- status: Waiting for response…
 - textbox "Message the agent"
 - button "Upload files":
   - img

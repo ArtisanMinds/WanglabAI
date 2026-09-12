@@ -4,7 +4,7 @@ import type { ConnectionHandle } from '@deepseek-ai/dsh-api-remotes/client'
 import { resolveSlotLabel, type BoundActions } from '@deepseek-ai/dsh-client-ui-slots'
 import {
   createSnapshotStore, DSH_EMBEDDED_CHAT_TITLE_EVENT, dshEmbedded, dshEmbeddedChatTitle,
-  dshInjectedSessionId, resolveWorkspacePath, type ISessions, type SessionId,
+  dshInjectedSessionId, resolveWorkspacePath, type ISessions, type SessionId, type WorkspaceFileView,
 } from '@deepseek-ai/dsh-client-runtime/client'
 // Type-only: the ctx.settingsScope Context merge. Cross-plugin collaboration
 // goes through the service, never a value import (client bundle purity gate).
@@ -13,6 +13,8 @@ import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 // Type-only: pulls the locale plugin's Context merge (ctx.locale).
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type { ViewTab } from './contract/views.ts'
+import type { DraftFileAttachment } from './contract/attachments.ts'
+import type { ChatNode } from './contract/chat-nodes.ts'
 import type {
   ApprovalWait, ChatNodeTurnDataInjected, ChatScrollPosition, ChatViewInjected, ComposerBarInjected,
   ComposerChainProps, ConversationInjected, ConversationSessionHeaderInjected, ConversationSessionInjected,
@@ -40,10 +42,11 @@ import { queueDockEntry } from './queue/QueueDock.tsx'
 import { ConversationRoot } from './skeleton/ConversationRoot.tsx'
 import { ConversationSession, ConversationSessionHeader } from './skeleton/ConversationSession.tsx'
 import { DetailsPanel } from './skeleton/DetailsPanel.tsx'
+import { collectFileChanges } from './skeleton/file-changes.ts'
 import { TerminalDock } from './skeleton/TerminalDock.tsx'
 import { embeddedUtilityPanel, WorkspaceUtility } from './skeleton/WorkspaceUtility.tsx'
 import { ProjectWorkspacePicker } from './skeleton/ProjectWorkspacePicker.tsx'
-import { SkillControl } from './skeleton/SkillControl.tsx'
+import { ExtensionControl } from './skeleton/ExtensionControl.tsx'
 import { en, NS, zh, type ConversationKey } from './locales.ts'
 import { registerConversationNodes } from './conversation-nodes/register.ts'
 import { registerChatNodeRenderers } from './chat/register-node-renderers.ts'
@@ -82,19 +85,6 @@ const ABSENT_LEXICON = {
 const ABSENT_MENU_LAUNCHER = {
   getSnapshot: (): string | null => null,
   subscribe: () => () => {},
-}
-
-const CHAT_NODE_INJECT: ChatNodeTurnDataInjected = {
-  hooks: {
-    turnData: ({ useSession }, nodeKey) => function useTurnData(key) {
-      return useSession((snapshot) => {
-        const location = snapshot.chat.nodes.get(nodeKey)?.location
-        return location?.kind === 'turn' || location?.kind === 'step'
-          ? location.turn.data.get(key)
-          : undefined
-      })
-    },
-  },
 }
 
 /** Resolve the session-scoped conversation face (scope-addressed send/cancel), failing loud. */
@@ -235,6 +225,12 @@ function billingSummary(value: unknown): BillingSummary {
   if (typeof value !== 'object' || value === null) throw new Error('Invalid billing response')
   const candidate = value as Record<string, unknown>
   if (candidate.state === 'empty') return { state: 'empty' }
+  if (typeof candidate.turnCosts !== 'object' || candidate.turnCosts === null
+    || Array.isArray(candidate.turnCosts)
+    || !Object.entries(candidate.turnCosts).every(([turn, cost]) => (
+      /^(0|[1-9]\d*)$/u.test(turn) && typeof cost === 'string'
+    ))) throw new Error('Invalid billing response')
+  const turnCosts = candidate.turnCosts as Record<string, string>
   if (candidate.state === 'pending') {
     if (!Number.isSafeInteger(candidate.turn) || Number(candidate.turn) < 0
       || typeof candidate.active !== 'boolean'
@@ -248,6 +244,7 @@ function billingSummary(value: unknown): BillingSummary {
       turn: Number(candidate.turn),
       active: candidate.active,
       turnCost: candidate.turnCost,
+      turnCosts,
       conversationCost: candidate.conversationCost,
       currency: 'CNY',
     }
@@ -263,6 +260,7 @@ function billingSummary(value: unknown): BillingSummary {
     state: 'settled',
     turn: Number(candidate.turn),
     turnCost: candidate.turnCost,
+    turnCosts,
     conversationCost: candidate.conversationCost,
     currency: 'CNY',
   }
@@ -289,6 +287,23 @@ export function apply(ctx: Context): void {
   const slots = ctx.slots
   const api = (ctx.get('connection') as ConnectionHandle).api
   const host = hostWindow()
+  const ctrlEnterToSend = createSnapshotStore(false)
+  const displayPreferences = createSnapshotStore({
+    wrapCodeBlocks: false, collapseCodeBlocks: false, expandDetails: false,
+  })
+  const chatNodeInject: ChatNodeTurnDataInjected = {
+    hooks: {
+      displayPreferences,
+      turnData: ({ useSession }, nodeKey) => function useTurnData(key) {
+        return useSession((snapshot) => {
+          const location = snapshot.chat.nodes.get(nodeKey)?.location
+          return location?.kind === 'turn' || location?.kind === 'step'
+            ? location.turn.data.get(key)
+            : undefined
+        })
+      },
+    },
+  }
   const workspaceBinding = workspaceBindingFromHost(host)
   const workspaceBindingStore = createSnapshotStore<WorkspaceBindingState | null>(workspaceBinding)
   const embeddedChatTitleStore = createSnapshotStore<string | undefined>(
@@ -317,7 +332,7 @@ export function apply(ctx: Context): void {
       }
     }, 'ui-conversation: embedded chat title')
   }
-  const workspacePickerDraft = { query: '', name: '', parentId: null as string | null }
+  const workspacePickerDraft = { query: '', name: '' }
   const activeTerminalClosePaths = new Set<string>()
   const requestTerminalClose = (path: string): void => {
     void fetch(path, { method: 'DELETE', credentials: 'same-origin', keepalive: true })
@@ -355,19 +370,8 @@ export function apply(ctx: Context): void {
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
     return new WebSocket(url.href)
   }
-  const bindWorkspace = async (
-    selection: WorkspaceSelection,
-  ): Promise<WorkspaceBindingState> => {
+  const applyWorkspaceBinding = async (next: WorkspaceBindingState): Promise<WorkspaceBindingState> => {
     const previous = workspaceBindingStore.getSnapshot()
-    const response = await fetch(`${hostBasePath(host)}/_wangh/workspace`, {
-      method: 'PUT',
-      credentials: 'same-origin',
-      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-      body: JSON.stringify(selection),
-    })
-    if (!response.ok) throw await responseError(response, 'Workspace request failed')
-    const next = workspaceBindingFromValue(await response.json() as unknown)
-    if (next === null) throw new Error('Invalid workspace response')
     const nextSessionId = next.sessionId as SessionId | undefined
     if (host !== null) {
       host.__WANGH_WORKSPACE__ = next
@@ -378,7 +382,7 @@ export function apply(ctx: Context): void {
     const targetChanged = previous?.sessionId !== nextSessionId || previous?.root !== next.root
     const draftStateChanged = previous?.chatPath !== next.chatPath
     if ((targetChanged || draftStateChanged) && nextSessionId !== undefined) {
-      ctx.emit(
+      await ctx.serial(
         'runtime/rebind-embedded-target',
         nextSessionId,
         next.root,
@@ -392,8 +396,22 @@ export function apply(ctx: Context): void {
     if (bindingChanged) publishWorkspaceBinding(host, next)
     return next
   }
+  const bindWorkspace = async (
+    selection: WorkspaceSelection,
+  ): Promise<WorkspaceBindingState> => {
+    const response = await fetch(`${hostBasePath(host)}/_wangh/workspace`, {
+      method: 'PUT',
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify(selection),
+    })
+    if (!response.ok) throw await responseError(response, 'Workspace request failed')
+    const next = workspaceBindingFromValue(await response.json() as unknown)
+    if (next === null) throw new Error('Invalid workspace response')
+    return applyWorkspaceBinding(next)
+  }
   const uploadWorkspaceFile = host?.__DSH_EMBEDDED__ === true
-    ? async (directory: string, file: File): Promise<string> => {
+    ? async (directory: string, file: File, signal?: AbortSignal): Promise<string> => {
       const body = new FormData()
       body.append('file', file)
       const query = new URLSearchParams({ directory })
@@ -402,6 +420,7 @@ export function apply(ctx: Context): void {
         credentials: 'same-origin',
         headers: { Accept: 'application/json' },
         body,
+        ...(signal === undefined ? {} : { signal }),
       })
       if (!response.ok) throw await responseError(response, 'Workspace upload failed')
       const result = await response.json() as { path?: unknown }
@@ -450,15 +469,20 @@ export function apply(ctx: Context): void {
 
   // Apply-time construction keeps store identity bound to this fiber.
   const chatStore = createChatStore()
+  const composerFilePreviews = new Map<SessionId, (path: string) => void>()
   let pendingUtilityPanel: 'workspace' | 'terminal' | null = null
-  let activeUtility: {
-    sessionId: SessionId
+  const sessionUtilities = new Map<SessionId, {
+    // Child views share the host binding; retargeting the host replaces it.
+    bindingSessionId: string | undefined
     openWorkspace: () => void
     openTerminal: () => void
-  } | null = null
+  }>()
   const openUtilityPanel = (panel: 'workspace' | 'terminal'): void => {
-    const utility = activeUtility
-    if (utility === null || sessions.list.getSnapshot().current !== utility.sessionId) {
+    const current = sessions.list.getSnapshot().current
+    const utility = current === undefined ? undefined : sessionUtilities.get(current)
+    const targetSession = dshInjectedSessionId()
+    if (utility === undefined
+      || (targetSession !== undefined && targetSession !== utility.bindingSessionId)) {
       pendingUtilityPanel = panel
       return
     }
@@ -467,6 +491,32 @@ export function apply(ctx: Context): void {
     else utility.openTerminal()
   }
   if (host !== null && dshEmbedded()) {
+    ctx.effect(() => {
+      const parent = host.__DSH_EMBED_HOST__ ?? host.parent
+      const receivePreferences = (event: MessageEvent): void => {
+        if (event.origin !== host.location.origin || event.source !== parent
+          || typeof event.data !== 'object' || event.data === null) return
+        const data = event.data as Record<string, unknown>
+        if (data.type !== 'wangh:dsh:preferences') return
+        if (typeof data.ctrlEnterToSend === 'boolean') ctrlEnterToSend.set(data.ctrlEnterToSend)
+        if (typeof data.wrapCodeBlocks !== 'boolean' || typeof data.collapseCodeBlocks !== 'boolean'
+          || typeof data.expandDetails !== 'boolean') return
+        const next = {
+          wrapCodeBlocks: data.wrapCodeBlocks,
+          collapseCodeBlocks: data.collapseCodeBlocks,
+          expandDetails: data.expandDetails,
+        }
+        const current = displayPreferences.getSnapshot()
+        if (current.wrapCodeBlocks !== next.wrapCodeBlocks || current.collapseCodeBlocks !== next.collapseCodeBlocks
+          || current.expandDetails !== next.expandDetails) displayPreferences.set(next)
+      }
+      host.addEventListener('message', receivePreferences)
+      parent.postMessage({ type: 'wangh:dsh:preferences-request' }, host.location.origin)
+      return () => { host.removeEventListener('message', receivePreferences) }
+    }, 'ui-conversation: embedded display and send preferences')
+    ctx.effect(() => sessions.list.subscribe(() => {
+      if (pendingUtilityPanel !== null) openUtilityPanel(pendingUtilityPanel)
+    }), 'ui-conversation: pending utility follows session selection')
     ctx.effect(() => {
       const receiveUtilityPanel = (event: MessageEvent): void => {
         const parent = host.__DSH_EMBED_HOST__ ?? host.parent
@@ -514,21 +564,123 @@ export function apply(ctx: Context): void {
 
   // The per-session input machine registry (SessionInputResolver face; published as
   // ctx.conversation.input by the service below sharing this one instance).
-  const inputHub = new InputHub(ctx, t)
+  const attachmentBasePath = '/api/v1/wanglab/dsh/attachments'
+  const inputHub = new InputHub(ctx, t, host?.__DSH_EMBEDDED__ === true
+    ? async (sessionId, files, signal) => {
+      if (!files.some(file => file.attachmentId !== undefined)) return files
+      const basePath = hostBasePath(host)
+      if (dshInjectedSessionId() !== sessionId) throw new Error(t('file.uploadUnavailable'))
+      const prepared: DraftFileAttachment[] = []
+      for (const file of files) {
+        signal.throwIfAborted()
+        if (file.attachmentId === undefined) {
+          prepared.push(file)
+          continue
+        }
+        const response = await fetch(`${basePath}/_wangh/attachments/${encodeURIComponent(file.attachmentId)}/commit`, {
+          method: 'POST', credentials: 'same-origin', headers: { Accept: 'application/json' }, signal,
+        })
+        if (!response.ok) throw await responseError(response, t('file.uploadFailed'))
+        const result = await response.json() as { path: string }
+        prepared.push({ path: result.path, reference: fileReference(result.path) })
+      }
+      return prepared
+    }
+    : undefined)
+  const insertCommand = (sessionId: SessionId, name: string, prompt = ''): boolean => {
+    const input = inputHub.shell(sessionId)
+    const { phase, draftRev } = input.snapshot
+    if (phase === 'adjudicating' || phase === 'submitting') return false
+    const text = prompt === '' ? `/${name} ` : `/${name} ${prompt}\n\n`
+    return input.insertText(text, { start: 0, end: 0, draftRev })
+  }
+  if (host !== null && dshEmbedded()) {
+    ctx.effect(() => {
+      const controller = new AbortController()
+      const parent = host.__DSH_EMBED_HOST__ ?? host.parent
+      const currentTarget = (): SessionId | undefined => dshInjectedSessionId() ?? sessions.list.getSnapshot().current
+      const receiveMarket = (event: MessageEvent): void => {
+        if (event.source !== parent || event.origin !== host.location.origin) return
+        const target = currentTarget()
+        const data = event.data as {
+          type?: string
+          sessionId?: string
+          skillId?: string
+          requestId?: string
+          prompt?: unknown
+          newWorkDraft?: boolean
+        } | null
+        if (target === undefined || data?.sessionId !== target) return
+        const reply = (type: string, value: Record<string, unknown>): void => {
+          if (controller.signal.aborted || currentTarget() !== target) return
+          parent.postMessage({ type, sessionId: target, ...value }, host.location.origin)
+        }
+        if (data.type !== 'wangh:dsh:market-use' || typeof data.skillId !== 'string' || typeof data.requestId !== 'string'
+          || (data.prompt !== undefined && typeof data.prompt !== 'string')) return
+        const name = data.skillId
+        const requestId = data.requestId
+        void (async () => {
+          if (data.newWorkDraft === true) {
+            const selection = await api.agentPresets.select({ sessionId: target, agentPreset: 'standard' }, controller.signal)
+            if (!selection.result.ok) throw new Error(selection.result.error.message)
+            if (currentTarget() !== target) return
+            sessions.noteAgentPreset(target, selection.result.value.agentPreset)
+          }
+          const { result } = await api.skills.list({ sessionId: target }, controller.signal)
+          if (!result.ok) throw new Error(result.error.message)
+          const skill = result.value.skills.find(item => item.name === name && item.userInvocable)
+          if (skill === undefined) throw new Error(t('capabilities.empty'))
+          if (currentTarget() !== target) return
+          if (!skill.enabled) {
+            const selection = await api.skills.select({
+              sessionId: target,
+              skills: result.value.skills.filter(item => item.enabled || item.name === name).map(item => item.name),
+            }, controller.signal)
+            if (!selection.result.ok) throw new Error(selection.result.error.message)
+          }
+          if (currentTarget() !== target) return
+          if (!insertCommand(target, name, data.prompt as string | undefined)) throw new Error(t('capabilities.skill.notReady'))
+          reply('wangh:dsh:market-use-result', { requestId, ok: true })
+        })().catch((error: unknown) => {
+          reply('wangh:dsh:market-use-result', {
+            requestId,
+            ok: false,
+            error: error instanceof Error ? error.message : String(error),
+          })
+        })
+      }
+      host.addEventListener('message', receiveMarket)
+      return () => {
+        controller.abort()
+        host.removeEventListener('message', receiveMarket)
+      }
+    }, 'ui-conversation: Skill Market bridge')
+  }
   const uploadReferencedFile = async (
     sessionId: SessionId,
     directory: string,
     file: File,
+    signal?: AbortSignal,
   ): Promise<string> => {
     if (uploadWorkspaceFile === undefined) throw new Error(t('file.uploadUnavailable'))
-    const path = await uploadWorkspaceFile(directory, file)
     const shell = inputHub.shell(sessionId)
-    const input = shell.snapshot
-    shell.insertReference(fileReference(path), {
-      start: input.draft.length,
-      end: input.draft.length,
-      draftRev: input.draftRev,
+    const path = await uploadWorkspaceFile(directory, file, signal)
+    signal?.throwIfAborted()
+    shell.addFiles([{ path, reference: fileReference(path) }])
+    return path
+  }
+  const stageReferencedFile = async (sessionId: SessionId, file: File, signal: AbortSignal): Promise<string> => {
+    const shell = inputHub.shell(sessionId)
+    const body = new FormData()
+    body.append('file', file)
+    const response = await fetch(attachmentBasePath, {
+      method: 'POST', credentials: 'same-origin', headers: { Accept: 'application/json' }, body, signal,
     })
+    if (!response.ok) throw await responseError(response, t('file.uploadFailed'))
+    const result = await response.json() as { id: string; name: string }
+    signal.throwIfAborted()
+    const path = `attachment:${result.id}/${result.name}`
+    shell.addFiles([{ path, attachmentId: result.id, reference: fileReference(result.name) }])
     return path
   }
 
@@ -581,8 +733,9 @@ export function apply(ctx: Context): void {
           const from = inputHub.shell(sessionId)
           const draft = from.snapshot.draft
           const imageIds = from.snapshot.imageIds
+          const files = from.snapshot.files
           const next = inputHub.shell(nextId)
-          if (imageIds.length === 0 || next.addImages(imageIds)) {
+          if ((imageIds.length === 0 || next.addImages(imageIds)) && next.addFiles(files)) {
             if (draft !== '') {
               next.setDraft(draft)
               from.setDraft('')
@@ -590,6 +743,7 @@ export function apply(ctx: Context): void {
             if (imageIds.length > 0) {
               for (const id of imageIds) from.removeImage(id)
             }
+            for (const file of files) from.removeFile(file.path)
           }
         }
         // The embedded host already rebinds the active DSH target. Opening the
@@ -610,12 +764,28 @@ export function apply(ctx: Context): void {
       'conversation.view': { kind: 'list', scope: 'session' },
     },
     store: chatStore,
-    inject: (sessionId: SessionId, _actions: BoundActions<typeof chatStore>): ConversationSessionInjected => {
+    inject: (sessionId: SessionId, actions: BoundActions<typeof chatStore>): ConversationSessionInjected => {
       const conversation = concreteConversation(ctx)
+      composerFilePreviews.set(sessionId, (path) => {
+        const attachment = inputHub.shell(sessionId).snapshot.files.find(file => file.path === path)
+        if (attachment?.attachmentId !== undefined) {
+          actions.setFile({ path: attachment.reference.label, attachmentId: attachment.attachmentId })
+          actions.select(null)
+          actions.setDetailsMode('details')
+          layout.openDetails()
+          return
+        }
+        const cwd = sessions.list.getSnapshot().byId[sessionId]?.cwd
+        actions.setFile({ path: resolveWorkspacePath(cwd, path) })
+        actions.select(null)
+        actions.setDetailsMode('workspace')
+        layout.openDetails()
+      })
       return {
         views,
         releaseSessionImages: (id) => { conversation.releaseSessionImages(id) },
-        bindDraftMirror: write => inputHub.shell(sessionId).bindMirror(write),
+        bindDraftMirror: (write, writeFiles) => inputHub.shell(sessionId).bindMirror(write, writeFiles),
+        restoreFiles: (files) => { inputHub.shell(sessionId).addFiles(files) },
       }
     },
   }, ConversationSession)
@@ -649,14 +819,16 @@ export function apply(ctx: Context): void {
       const utility = {
         openWorkspace: () => {
           actions.setDetailsMode('workspace')
-          actions.setFile(null)
           actions.select(null)
-          layout.openDetails()
+          layout.openDetails(true)
         },
-        openTerminal: () => { layout.openTerminal() },
+        openTerminal: () => { layout.openTerminal(true) },
       }
       if (dshEmbedded()) {
-        activeUtility = { sessionId, ...utility }
+        sessionUtilities.set(sessionId, {
+          bindingSessionId: dshInjectedSessionId(),
+          ...utility,
+        })
         if (pendingUtilityPanel !== null && sessions.list.getSnapshot().current === sessionId) {
           const pending = pendingUtilityPanel
           queueMicrotask(() => {
@@ -681,17 +853,18 @@ export function apply(ctx: Context): void {
       inject: () => ({
         hooks: { workspaceBinding: workspaceBindingStore },
         bindWorkspace,
+        listDirectory: (path: string, signal: AbortSignal) => workspaces.listDirectory(
+          path, signal, workspaceBindingStore.getSnapshot()?.sessionId as SessionId | undefined,
+        ),
         draft: workspacePickerDraft,
       }),
     }, ProjectWorkspacePicker)
   }
 
-  // Installed Skills are the user-selectable layer above Chat/Work's native
-  // tools. The Host applies each mode's defaults and owns validation,
-  // durability, and execution enforcement.
+  // The Host owns mode defaults; Extensions contains explicit user actions.
   slots.register({
     name: 'conversation.input.left',
-    id: 'skills',
+    id: 'extensions',
     order: -10,
     locale: NS,
     inject: (sessionId: SessionId | undefined) => {
@@ -705,16 +878,13 @@ export function apply(ctx: Context): void {
         return target
       }
       return {
-        listSkills: async (signal: AbortSignal) => {
-          const { result } = await api.skills.list({ sessionId: targetSessionId() }, signal)
-          if (!result.ok) throw new Error(`skill.list failed: ${result.error.code}: ${result.error.message}`)
-          return result.value.skills
-        },
-        selectSkills: async (selected: readonly string[]) => {
-          const { result } = await api.skills.select({ sessionId: targetSessionId(), skills: selected })
-          if (!result.ok) throw new Error(`skill.select failed: ${result.error.code}: ${result.error.message}`)
-          return result.value.skills
-        },
+        ...(host !== null && dshEmbedded() ? {
+          openMarket: () => {
+            const parent = host.__DSH_EMBED_HOST__ ?? host.parent
+            parent.postMessage({ type: 'wangh:dsh:market-open', sessionId: targetSessionId() }, host.location.origin)
+          },
+        } : {}),
+        insertGoal: () => insertCommand(targetSessionId(), 'goal'),
         listTools: async (signal: AbortSignal) => {
           const { result } = await api.tools.list({ sessionId: targetSessionId() }, signal)
           if (!result.ok) throw new Error(`tool.list failed: ${result.error.code}: ${result.error.message}`)
@@ -727,7 +897,7 @@ export function apply(ctx: Context): void {
         },
       }
     },
-  }, SkillControl)
+  }, ExtensionControl)
 
   // The default composer body: its own single slot inside the composer
   // chain's fallback. Public machine surface arrives via the
@@ -753,6 +923,8 @@ export function apply(ctx: Context): void {
           keyboard: undefined,
           addImages: undefined,
           uploadFiles: undefined,
+          openFile: undefined,
+          removeFile: undefined,
           removeImage: undefined,
           draftImages: undefined,
           resolveSubmitMode: (running, gesture, steeringAvailable) =>
@@ -760,7 +932,7 @@ export function apply(ctx: Context): void {
           toggleCommandMenu: undefined,
           stop: undefined,
           command: undefined,
-          hooks: { notices: ABSENT_NOTICES, lexicon: ABSENT_LEXICON, menuLauncher: ABSENT_MENU_LAUNCHER },
+          hooks: { notices: ABSENT_NOTICES, lexicon: ABSENT_LEXICON, menuLauncher: ABSENT_MENU_LAUNCHER, ctrlEnterToSend },
         }
       }
       const conversation = concreteConversation(ctx)
@@ -786,11 +958,31 @@ export function apply(ctx: Context): void {
         },
         uploadFiles: uploadWorkspaceFile === undefined
           ? undefined
-          : async (files) => {
+          : async (files, signal) => {
             const paths: string[] = []
-            for (const file of files) paths.push(await uploadReferencedFile(sessionId, '', file))
+            for (const file of files) {
+              signal.throwIfAborted()
+              paths.push(await stageReferencedFile(sessionId, file, signal))
+            }
             return paths
           },
+        openFile: (path) => {
+          const preview = composerFilePreviews.get(sessionId)
+          if (preview === undefined) throw new Error('Composer file preview has no matching session')
+          preview(path)
+        },
+        removeFile: (path) => {
+          const before = shell.snapshot
+          if (before.phase === 'adjudicating' || before.phase === 'submitting') return
+          const file = before.files.find(candidate => candidate.path === path)
+          shell.removeFile(path)
+          if (file?.attachmentId === undefined) return
+          void fetch(`${attachmentBasePath}/${encodeURIComponent(file.attachmentId)}`, {
+            method: 'DELETE', credentials: 'same-origin', headers: { Accept: 'application/json' },
+          }).then(async (response) => {
+            if (!response.ok && response.status !== 404) throw await responseError(response, t('file.removeAttachmentFailed'))
+          }).catch((error: unknown) => { shell.notify('error', error instanceof Error ? error.message : String(error)) })
+        },
         removeImage: (id) => {
           conversation.releaseDraftImage(id)
           shell.removeImage(id)
@@ -820,12 +1012,17 @@ export function apply(ctx: Context): void {
           const session = sessions.binding(sessionId)?.session
           if (session === undefined) return false
           const result = await session.command(line)
-          return result.ok && result.value.matched
+          if (!result.ok) {
+            shell.notify('error', result.error.message)
+            return false
+          }
+          return result.value.matched
         },
         hooks: {
           notices: shell.notices,
           lexicon: shell.lexicon,
           menuLauncher: inputTriggers?.launcher ?? ABSENT_MENU_LAUNCHER,
+          ctrlEnterToSend,
         },
       }
     },
@@ -851,13 +1048,91 @@ export function apply(ctx: Context): void {
     label: () => t('view.chat'),
     locale: NS,
     children: {
-      'conversation.chat.node': { kind: 'keyed', scope: 'session', inject: CHAT_NODE_INJECT },
+      'conversation.chat.node': { kind: 'keyed', scope: 'session', inject: chatNodeInject },
       'conversation.message.images': { kind: 'single', scope: 'session' },
     },
     store: chatStore,
     inject: (sessionId: SessionId, actions: BoundActions<typeof chatStore>): ChatViewInjected => {
       const conversation = concreteConversation(ctx)
       const scoped = scopedConversation(sessions, sessionId)
+      const sourceInput = inputHub.shell(sessionId)
+      let forkPending = false
+      const forkConversation = async (seq: number): Promise<void> => {
+        if (forkPending) return
+        forkPending = true
+        const embeddedSessionId = dshInjectedSessionId()
+        try {
+          const source = sessions.binding(sessionId)?.session
+          if (source === undefined) throw new Error('Conversation source is unavailable')
+          const childId = await sessions.fork({
+            sessionId,
+            atSeq: seq,
+            increaseTitle: !dshEmbedded(),
+          })
+          if (host?.__DSH_EMBEDDED__ === true) {
+            const parent = host.__DSH_EMBED_HOST__ ?? host.parent
+            parent.postMessage({
+              type: 'wangh:dsh:chat-forked',
+              sessionId: embeddedSessionId,
+              chatId: childId,
+            }, host.location.origin)
+          } else {
+            sessions.open(childId)
+          }
+        } catch (error: unknown) {
+          sourceInput.notify('error', `${t('message.branchFailed')}: ${error instanceof Error ? error.message : String(error)}`)
+        } finally {
+          forkPending = false
+        }
+      }
+      const editMessage = async (message: ChatNode<'user'>['data']): Promise<void> => {
+        const source = sessions.binding(sessionId)?.session
+        if (source === undefined) throw new Error(t('message.editFailed'))
+        const basePath = hostBasePath(host)
+        const files = await Promise.all(message.content.filter(block => block.type === 'image').map(async (block) => {
+          const result = await source.readAttachment(block.attachment.attachmentId)
+          if (!result.ok) throw new Error(result.error.message)
+          return new File([Uint8Array.from(result.value.data)], result.value.attachment.name ?? 'image', {
+            type: result.value.attachment.mediaType,
+          })
+        }))
+        const images = conversation.createDraftImages(files)
+        try {
+          const serialized = await conversation.serializeDraftImages(images.map(image => image.id))
+          const response = await fetch(`${basePath}/_wangh/edit`, {
+            method: 'POST', credentials: 'same-origin',
+            headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              sessionId, beforeSeq: message.seq, requestId: crypto.randomUUID(),
+              clientTimeZone: new Intl.DateTimeFormat().resolvedOptions().timeZone,
+              content: [...serialized.map(image => ({ type: 'image', ...image })), ...message.content.filter(block => block.type === 'text')],
+            }),
+          })
+          if (!response.ok) throw await responseError(response, t('message.editFailed'))
+          const envelope = await response.json() as {
+            result: { ok: boolean; error?: { code: string; message: string } }
+            workspace?: unknown
+          }
+          if (!envelope.result.ok) {
+            const error = envelope.result.error
+            throw new Error(error?.code === 'agent-busy' ? t('message.editBusy')
+              : error?.code === 'session-not-found' ? t('message.editStale')
+                : error?.message ?? t('message.editFailed'))
+          }
+          const next = workspaceBindingFromValue(envelope.workspace)
+          if (next === null || next.sessionId === undefined) throw new Error('Invalid workspace response')
+          if (dshInjectedSessionId() !== sessionId) return
+          const draft = sourceInput.snapshot
+          const draftFiles = conversation.draftImages(draft.imageIds).map(image => image.file)
+          await applyWorkspaceBinding(next)
+          const nextInput = inputHub.shell(next.sessionId as SessionId)
+          nextInput.setDraft(draft.draft)
+          nextInput.addFiles(draft.files)
+          nextInput.addImages(conversation.createDraftImages(draftFiles).map(image => image.id))
+        } finally {
+          conversation.releaseDraftImages(images)
+        }
+      }
       return {
         openDetails: (target) => {
           actions.setDetailsMode('details')
@@ -865,7 +1140,16 @@ export function apply(ctx: Context): void {
           layout.openDetails()
         },
         fileMentions: owner => ctx.get('chatFileMentions')?.forClosing(owner),
+        previewImage: host?.__DSH_EMBEDDED__ === true ? (src, alt) => {
+          const parent = host.__DSH_EMBED_HOST__ ?? host.parent
+          parent.postMessage({ type: 'wangh:dsh:image-preview', src, alt }, host.location.origin)
+        } : undefined,
         openFile: (path) => {
+          if (host?.__DSH_EMBEDDED__ === true && /^\/api\/v1\/files\/[a-zA-Z0-9_-]+\/content(?:\/[^/]*)?$/.test(path)) {
+            const parent = host.__DSH_EMBED_HOST__ ?? host.parent
+            parent.postMessage({ type: 'wangh:dsh:file-preview', src: path.replace(/(\/content)\/.*$/, '$1') }, host.location.origin)
+            return Promise.resolve()
+          }
           const cwd = sessions.list.getSnapshot().byId[sessionId]?.cwd
           const workspaceRootAlias = path === '.' || path === './' || path === '.\\'
           const resolved = workspaceRootAlias && cwd !== undefined
@@ -907,13 +1191,8 @@ export function apply(ctx: Context): void {
           },
           read: () => chatScrollPositions.get(sessionId) ?? null,
         },
-        forkAt: (seq) => {
-          sessions.fork({ sessionId, atSeq: seq, increaseTitle: true })
-            .then((childId) => { sessions.open(childId) })
-            .catch(() => {
-              // Fork or child-rename failure keeps the source view untouched.
-            })
-        },
+        forkAt: (seq) => { void forkConversation(seq) },
+        editMessage: host?.__DSH_EMBEDDED__ === true ? editMessage : undefined,
       }
     },
   }, ChatView)
@@ -951,12 +1230,43 @@ export function apply(ctx: Context): void {
     inject: (sessionId: SessionId): DetailsInjected => ({
       closeDetails: () => { layout.closeDetails() },
       workspaces,
+      listFileChanges: () => {
+        const session = sessions.binding(sessionId)?.session
+        return session === undefined ? [] : collectFileChanges(session.getSnapshot().chat)
+      },
+      quoteFile: (path, text) => {
+        const input = inputHub.shell(sessionId)
+        const { draft, draftRev } = input.snapshot
+        const quote = `${draft === '' ? '' : '\n\n'}${fileReference(path).ref}\n${text.split('\n').map(line => `> ${line}`).join('\n')}\n\n`
+        return input.insertText(quote, { start: draft.length, end: draft.length, draftRev })
+      },
+      ...(host?.__DSH_EMBEDDED__ === true ? {
+        readAttachment: async (attachmentId: string, signal?: AbortSignal) => {
+          const response = await fetch(`${attachmentBasePath}/${encodeURIComponent(attachmentId)}/preview`, {
+            credentials: 'same-origin', headers: { Accept: 'application/json' },
+            ...(signal === undefined ? {} : { signal }),
+          })
+          if (!response.ok) throw await responseError(response, t('file.loadFailed'))
+          return await response.json() as WorkspaceFileView
+        },
+        downloadAttachmentUrl: (attachmentId: string) => `${attachmentBasePath}/${encodeURIComponent(attachmentId)}/content`,
+      } : {}),
       ...(uploadWorkspaceFile === undefined ? {} : {
         uploadFile: (directory: string, file: File) =>
           uploadReferencedFile(sessionId, directory, file),
       }),
       ...(saveWorkspaceFile === undefined ? {} : {
         saveFile: (path: string, content: string) => saveWorkspaceFile(path, content),
+        downloadUrl: (path: string) => `${hostBasePath(host)}/_wangh/workspace/download?${new URLSearchParams({ path })}`,
+        changeEntry: async (path: string, action: 'rename' | 'trash', name?: string) => {
+          const response = await fetch(`${hostBasePath(host)}/_wangh/workspace/entry`, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+            body: JSON.stringify({ path, action, name }),
+          })
+          if (!response.ok) throw await responseError(response, 'Workspace entry change failed')
+        },
       }),
       hooks: { workspaceBinding: workspaceBindingStore },
     }),

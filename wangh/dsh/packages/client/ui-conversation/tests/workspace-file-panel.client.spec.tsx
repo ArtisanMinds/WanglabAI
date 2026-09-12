@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /** Native DSH workspace preview acceptance: text, PDF, image, folders, and errors. */
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { bindSnapshotSelector, makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import { zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/zh.ts'
 import type {
@@ -85,7 +85,7 @@ function workspaces(
       if (view instanceof Error) throw view
       return view
     }),
-    listDirectory: vi.fn(async () => directories),
+    listDirectory: vi.fn(async (path?: string) => path === undefined || path === directories.path ? directories : listing(path)),
     ...(createDirectory === undefined ? {} : { createDirectory }),
   }
 }
@@ -119,6 +119,100 @@ function conversationSnapshot(): ConversationSnapshot {
 }
 
 describe('WorkspaceFilePanel', () => {
+  it('keeps original-file downloads available when previewing fails', async () => {
+    const fs = workspaces(new Error('Preview size limit'), {
+      ...listing('/workspace'),
+      entries: [{ name: 'large.zip', path: '/workspace/large.zip', kind: 'file', hidden: false, size: 30_000_000 }],
+    })
+    const downloadUrl = (path: string) => `/owned-chat/download?${new URLSearchParams({ path })}`
+    render(<WorkspaceFilePanel
+      sessionId={SESSION}
+      cwd="/workspace"
+      path="/workspace/large.zip"
+      layout="workspace"
+      workspaces={fs}
+      downloadUrl={downloadUrl}
+      onOpenFile={noopOpenFile}
+      t={t}
+    />)
+    expect(await screen.findByText('Preview size limit')).toBeTruthy()
+    const downloads = screen.getAllByRole('link', { name: '下载 large.zip' })
+    expect(downloads).toHaveLength(2)
+    for (const link of downloads) {
+      expect(link.getAttribute('href')).toBe(downloadUrl('/workspace/large.zip'))
+      expect(link.getAttribute('download')).toBe('large.zip')
+    }
+  })
+
+  it('offers a current-folder delete action that uses recoverable trash and returns to the parent', async () => {
+    const fs = workspaces({ path: '/workspace/src/a.txt', mediaType: 'text/plain', encoding: 'utf8', content: 'a', size: 1 })
+    const changeEntry = vi.fn(async () => undefined)
+    render(<WorkspaceFilePanel
+      sessionId={SESSION} cwd="/workspace" workspaces={fs} changeEntry={changeEntry}
+      onOpenFile={noopOpenFile} layout="workspace" t={t}
+    />)
+    await screen.findByRole('button', { name: 'src, 文件夹' })
+    expect(screen.queryByRole('button', { name: '删除当前文件夹' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'src, 文件夹' }))
+    fireEvent.click(await screen.findByRole('button', { name: '删除当前文件夹' }))
+    expect(screen.getByText('将 src 移到回收区？')).toBeTruthy()
+    fireEvent.submit(screen.getByText('将 src 移到回收区？').closest('form')!)
+    await act(async () => undefined)
+    expect(changeEntry).toHaveBeenCalledWith('/workspace/src', 'trash', 'src')
+    expect(screen.queryByRole('button', { name: '删除当前文件夹' })).toBeNull()
+  })
+
+  it('does not open a renamed entry after the owning session changes', async () => {
+    const pending = Promise.withResolvers<undefined>()
+    const changeEntry = vi.fn(() => pending.promise)
+    const onOpenFile = vi.fn()
+    const fs = workspaces({ path: '/workspace/src/a.txt', mediaType: 'text/plain', encoding: 'utf8', content: 'a', size: 1 })
+    const props = { sessionId: SESSION, cwd: '/workspace', path: '/workspace/src/a.txt', workspaces: fs, onOpenFile, changeEntry, layout: 'workspace' as const, t }
+    const panel = render(<WorkspaceFilePanel {...props} />)
+    fireEvent.click((await screen.findAllByRole('button', { name: '重命名 src' }))[0]!)
+    fireEvent.change(screen.getByRole('textbox', { name: '重命名' }), { target: { value: 'source' } })
+    fireEvent.click(screen.getByRole('button', { name: '确认' }))
+    expect(changeEntry).toHaveBeenCalledWith('/workspace/src', 'rename', 'source')
+
+    panel.rerender(<WorkspaceFilePanel {...props} sessionId={'next-session' as SessionId} />)
+    await act(async () => { pending.resolve(undefined) })
+    expect(onOpenFile).not.toHaveBeenCalled()
+    expect(screen.queryByRole('textbox', { name: '重命名' })).toBeNull()
+  })
+
+  it('recycles the selected file only after confirmation and closes its preview', async () => {
+    const entries = listing('/workspace')
+    entries.entries = [{ name: 'a.txt', path: '/workspace/a.txt', hidden: false, kind: 'file' }]
+    const fs = workspaces({ path: '/workspace/a.txt', mediaType: 'text/plain', encoding: 'utf8', content: 'a', size: 1 }, entries)
+    const changeEntry = vi.fn(async () => { entries.entries = [] })
+    const onCloseFile = vi.fn()
+    render(<WorkspaceFilePanel sessionId={SESSION} cwd="/workspace" path="/workspace/a.txt" workspaces={fs} onOpenFile={noopOpenFile} onCloseFile={onCloseFile} changeEntry={changeEntry} layout="workspace" t={t} />)
+    fireEvent.click(await screen.findByRole('button', { name: '删除 a.txt' }))
+    expect(changeEntry).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: '确认' }))
+    await vi.waitFor(() => { expect(onCloseFile).toHaveBeenCalledOnce() })
+    expect(changeEntry).toHaveBeenCalledWith('/workspace/a.txt', 'trash', 'a.txt')
+  })
+
+  it('keeps the current preview when an earlier file save completes', async () => {
+    const pending = Promise.withResolvers<undefined>()
+    const fs = workspaces({ path: '/workspace/a.md', mediaType: 'text/markdown', encoding: 'utf8', content: '# Before', size: 8 })
+    const saveFile = vi.fn(() => pending.promise)
+    const props = { sessionId: SESSION, cwd: '/workspace', workspaces: fs, saveFile, onOpenFile: noopOpenFile, t }
+    const panel = render(<WorkspaceFilePanel {...props} path="/workspace/a.md" />)
+    fireEvent.click(await screen.findByRole('button', { name: '编辑文件' }))
+    const editor = screen.getByRole('textbox', { name: '编辑文件' })
+    fireEvent.change(editor, { target: { value: '# Saved A' } })
+    fireEvent.keyDown(editor, { key: 's', ctrlKey: true })
+
+    fs.readFile.mockResolvedValue({ path: '/workspace/b.md', mediaType: 'text/markdown', encoding: 'utf8', content: '# Current B', size: 11 })
+    panel.rerender(<WorkspaceFilePanel {...props} path="/workspace/b.md" />)
+    await screen.findByRole('heading', { name: 'Current B' })
+    await act(async () => { pending.resolve(undefined) })
+    expect(screen.getByRole('heading', { name: 'Current B' })).toBeTruthy()
+    expect(screen.queryByRole('heading', { name: 'Saved A' })).toBeNull()
+  })
+
   it('renders a correlated DOCX document returned by the WangH preview host', async () => {
     const postMessage = vi.fn()
     const parent = { postMessage } as unknown as Window
@@ -371,7 +465,7 @@ describe('WorkspaceFilePanel', () => {
     expect(screen.queryByRole('combobox', { name: '选择工作区' })).toBeNull()
     fireEvent.click(await screen.findByRole('button', { name: /main\.ts/ }))
     await vi.waitFor(() => {
-      expect(fs.listDirectory).toHaveBeenCalledWith('/workspace', expect.any(AbortSignal), SESSION)
+      expect(fs.listDirectory).toHaveBeenCalledWith(undefined, expect.any(AbortSignal), SESSION)
       expect(fs.readFile).toHaveBeenCalledWith(SESSION, '/workspace/main.ts', expect.any(AbortSignal))
       expect(document.querySelector('[data-read]')?.textContent).toContain('export {}')
     })
@@ -417,16 +511,16 @@ describe('WorkspaceFilePanel', () => {
 
     await vi.waitFor(() => {
       const content = document.querySelectorAll('[class*="_content_"]')
-      expect([...content].some((node) => node.textContent?.includes('const answer = 42'))).toBe(true)
+      expect([...content].some(node => node.textContent?.includes('const answer = 42'))).toBe(true)
     })
     expect(screen.getByText('/src/main.ts')).toBeTruthy()
     expect(screen.getByText('main.ts')).toBeTruthy()
-    expect(screen.getByText('src')).toBeTruthy()
+    expect(screen.getAllByText('src').length).toBeGreaterThan(0)
     expect(fs.readFile).toHaveBeenCalledWith(SESSION, '/workspace/src/main.ts', expect.any(AbortSignal))
     expect(fs.listDirectory).toHaveBeenCalledWith('/workspace/src', expect.any(AbortSignal), SESSION)
   })
 
-  it('renders Markdown files as documents in the right-side viewer', async () => {
+  it('opens a Markdown outline and quotes selected text into the current draft', async () => {
     const fs = workspaces({
       path: '/workspace/README.md',
       mediaType: 'text/markdown',
@@ -434,21 +528,65 @@ describe('WorkspaceFilePanel', () => {
       content: '# Release notes\n\n**Ready**',
       size: 27,
     })
+    const onReference = vi.fn(() => true)
     render(
       <WorkspaceFilePanel
         sessionId={SESSION}
         cwd="/workspace"
         path="/workspace/README.md"
         workspaces={fs}
+        onReference={onReference}
         onOpenFile={noopOpenFile}
         t={t}
       />,
     )
 
-    expect(await screen.findByRole('heading', { name: 'Release notes' })).toBeTruthy()
+    const heading = await screen.findByRole('heading', { name: 'Release notes' })
+    heading.scrollIntoView = vi.fn()
     expect(screen.getByText('Ready').tagName).toBe('STRONG')
     expect(document.querySelector('[data-preview-kind="markdown"]')).not.toBeNull()
     expect(document.querySelector('[data-markdown-preview]')).not.toBeNull()
+    expect(screen.queryByRole('menu')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '文档大纲' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Release notes' }))
+    expect(heading.scrollIntoView).toHaveBeenCalledWith({ block: 'start', behavior: 'auto' })
+    expect(screen.queryByRole('menu')).toBeNull()
+
+    const quote = screen.getByRole('button', { name: '引用选中文字' }) as HTMLButtonElement
+    expect(quote.disabled).toBe(true)
+    const text = screen.getByText('Ready')
+    const selectText = () => {
+      const range = document.createRange()
+      range.selectNodeContents(text)
+      window.getSelection()!.removeAllRanges()
+      window.getSelection()!.addRange(range)
+      fireEvent.pointerUp(text)
+    }
+    selectText()
+    expect(quote.disabled).toBe(false)
+    fireEvent.pointerDown(document.body)
+    expect(quote.disabled).toBe(true)
+    selectText()
+    fireEvent.click(quote)
+    expect(onReference).toHaveBeenCalledExactlyOnceWith('/workspace/README.md', 'Ready')
+    expect(quote.disabled).toBe(true)
+  })
+
+  it('loads file changes only when opened and uses the existing details target', async () => {
+    const change = { path: '/workspace/src/main.ts', time: 1, target: { turnSeq: 1, callId: 'write' } }
+    const listChanges = vi.fn(() => [change])
+    const onOpenChange = vi.fn()
+    render(<WorkspaceFilePanel
+      sessionId={SESSION} cwd="/workspace" layout="workspace"
+      workspaces={workspaces({ path: '/workspace/src/main.ts', mediaType: 'text/plain', encoding: 'utf8', content: 'content', size: 7 })}
+      listChanges={listChanges} onOpenChange={onOpenChange} onOpenFile={noopOpenFile} t={t}
+    />)
+    await screen.findByRole('button', { name: 'src, 文件夹' })
+    expect(listChanges).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: '文件改动' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'main.ts' }))
+    expect(listChanges).toHaveBeenCalledOnce()
+    expect(onOpenChange).toHaveBeenCalledExactlyOnceWith(change)
   })
 
   it('previews HTML in a sandbox and keeps source inspection available', async () => {
@@ -480,7 +618,7 @@ describe('WorkspaceFilePanel', () => {
     expect(document.querySelector('[data-read-surface="editor"]')?.textContent).toContain('Workspace report')
   })
 
-  it('places the file tree before the viewer in the full Workspace surface', async () => {
+  it('places the file tree before the viewer with one internal divider', async () => {
     const fs = workspaces(new Error('readFile must not be called'))
     render(
       <WorkspaceFilePanel
@@ -497,6 +635,7 @@ describe('WorkspaceFilePanel', () => {
     const layout = document.querySelector('[data-workspace-file-panel]')?.lastElementChild
     expect(layout?.firstElementChild?.tagName).toBe('ASIDE')
     expect(layout?.lastElementChild?.tagName).toBe('SECTION')
+    expect(screen.getAllByRole('separator')).toHaveLength(1)
     expect(screen.getByText('从工作区文件树中选择一个文件')).toBeTruthy()
   })
 
@@ -615,7 +754,7 @@ describe('WorkspaceFilePanel', () => {
     expect(requestFullscreen).toHaveBeenCalledOnce()
     fireEvent.click(screen.getByLabelText('退出全屏'))
     expect(exitFullscreen).toHaveBeenCalledOnce()
-    fireEvent.click(screen.getByLabelText('返回文件列表'))
+    fireEvent.click(screen.getByLabelText('关闭文件预览'))
     expect(onCloseFile).toHaveBeenCalledOnce()
   })
 
@@ -957,7 +1096,7 @@ describe('WorkspaceFilePanel', () => {
     expect(fs.listDirectory).toHaveBeenLastCalledWith(undefined, expect.any(AbortSignal), SESSION)
   })
 
-  it('uploads browser files into the selected folder and refreshes that folder', async () => {
+  it.each(['details', 'workspace'] as const)('uploads browser files and displays them in the selected %s folder', async (layout) => {
     const root = listing('/workspace')
     root.entries = [{ name: 'reports', path: '/workspace/reports', hidden: false, kind: 'directory' }]
     const reports = listing('/workspace/reports')
@@ -968,14 +1107,19 @@ describe('WorkspaceFilePanel', () => {
       }),
       listDirectory: vi.fn(async (path?: string) => (path === '/workspace/reports' ? reports : root)),
     }
-    const uploadFile = vi.fn(async () => 'reports/report.txt')
+    const uploadFile = vi.fn(async () => {
+      reports.entries = [{ name: 'report.txt', path: '/workspace/reports/report.txt', hidden: false, kind: 'file' }]
+      return 'reports/report.txt'
+    })
+    const onOpenFile = vi.fn()
     render(
       <WorkspaceFilePanel
         sessionId={SESSION}
         cwd="/workspace"
         workspaces={fs}
         uploadFile={uploadFile}
-        onOpenFile={noopOpenFile}
+        onOpenFile={onOpenFile}
+        layout={layout}
         t={t}
       />,
     )
@@ -988,7 +1132,7 @@ describe('WorkspaceFilePanel', () => {
     const file = new File(['quarterly'], 'report.txt', { type: 'text/plain' })
     const uploadButton = screen.getByRole('button', { name: '上传文件' })
     await vi.waitFor(() => {
-      expect(uploadButton.hasAttribute('disabled')).toBe(false)
+      expect(uploadButton.getAttribute('aria-disabled')).toBe('false')
     })
     fireEvent.click(uploadButton)
     const input = document.querySelector<HTMLInputElement>('input[type="file"]')
@@ -999,6 +1143,109 @@ describe('WorkspaceFilePanel', () => {
       expect(uploadFile).toHaveBeenCalledWith('/workspace/reports', file)
       expect(fs.listDirectory.mock.calls.filter(([path]) => path === '/workspace/reports')).toHaveLength(2)
     })
+    fireEvent.click(await screen.findByRole('button', { name: 'report.txt' }))
+    expect(onOpenFile).toHaveBeenCalledWith('/workspace/reports/report.txt')
+  })
+
+  it.each(['root', 'selected'] as const)('keeps tree rows and focus while upload refreshes settle %s first', async (first) => {
+    const root = listing('/workspace')
+    root.entries = [{ name: 'reports', path: '/workspace/reports', hidden: false, kind: 'directory' }]
+    const reports = listing('/workspace/reports')
+    reports.entries = [{ name: 'existing.txt', path: '/workspace/reports/existing.txt', hidden: false, kind: 'file' }]
+    const refreshedReports: DirectoryListing = {
+      ...reports,
+      entries: [...reports.entries, { name: 'notes.txt', path: '/workspace/reports/notes.txt', hidden: false, kind: 'file' }],
+    }
+    const rootRefresh = Promise.withResolvers<DirectoryListing>()
+    const selectedRefresh = Promise.withResolvers<DirectoryListing>()
+    let uploaded = false
+    const fs = {
+      readFile: vi.fn(async () => { throw new Error('No preview was requested') }),
+      listDirectory: vi.fn((path?: string) => {
+        if (uploaded) return path === reports.path ? selectedRefresh.promise : rootRefresh.promise
+        return Promise.resolve(path === reports.path ? reports : root)
+      }),
+    }
+    const uploadFile = vi.fn(async () => {
+      uploaded = true
+      return 'reports/notes.txt'
+    })
+    const onOpenFile = vi.fn()
+    render(<WorkspaceFilePanel
+      sessionId={SESSION} cwd="/workspace" initialDirectory={reports.path} layout="workspace"
+      workspaces={fs} uploadFile={uploadFile} onOpenFile={onOpenFile} t={t}
+    />)
+
+    const existing = await screen.findByRole('button', { name: 'existing.txt' })
+    existing.focus()
+    const file = new File(['workspace upload'], 'notes.txt', { type: 'text/plain' })
+    fireEvent.drop(screen.getByLabelText('文件预览'), { dataTransfer: { types: ['Files'], files: [file] } })
+
+    await screen.findByText(t('file.loadingFolder'))
+    expect(uploadFile).toHaveBeenCalledWith(reports.path, file)
+    expect(screen.getByRole('button', { name: 'reports, 文件夹' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'existing.txt' })).toBe(existing)
+    expect(document.activeElement).toBe(existing)
+
+    await act(async () => {
+      if (first === 'root') rootRefresh.resolve(root)
+      else selectedRefresh.resolve(refreshedReports)
+    })
+    expect(screen.getByText(t('file.loadingFolder'))).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'notes.txt' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'existing.txt' })).toBe(existing)
+    expect(document.activeElement).toBe(existing)
+
+    await act(async () => {
+      if (first === 'root') selectedRefresh.resolve(refreshedReports)
+      else rootRefresh.resolve(root)
+    })
+    expect(screen.queryByText(t('file.loadingFolder'))).toBeNull()
+    expect(screen.getByRole('button', { name: 'existing.txt' })).toBe(existing)
+    expect(document.activeElement).toBe(existing)
+    fireEvent.click(screen.getByRole('button', { name: 'notes.txt' }))
+    expect(onOpenFile).toHaveBeenCalledWith('/workspace/reports/notes.txt')
+  })
+
+  it.each(['session', 'workspace'] as const)('clears retained rows when the %s changes during a refresh', async (change) => {
+    const original = listing('/workspace')
+    original.entries = [{ name: 'original.txt', path: '/workspace/original.txt', hidden: false, kind: 'file' }]
+    const nextRoot = change === 'workspace' ? '/next-workspace' : '/workspace'
+    const next: DirectoryListing = {
+      ...listing(nextRoot),
+      home: nextRoot,
+      crumbs: [{ name: 'next', path: nextRoot, hidden: false }],
+      entries: [{ name: 'current.txt', path: `${nextRoot}/current.txt`, hidden: false, kind: 'file' }],
+    }
+    const oldRefresh = Promise.withResolvers<DirectoryListing>()
+    const nextListing = Promise.withResolvers<DirectoryListing>()
+    const fs = {
+      readFile: vi.fn(async () => { throw new Error('No preview was requested') }),
+      listDirectory: vi.fn<(
+        path?: string, signal?: AbortSignal, sessionId?: SessionId,
+      ) => Promise<DirectoryListing>>()
+        .mockResolvedValueOnce(original)
+        .mockReturnValueOnce(oldRefresh.promise)
+        .mockReturnValue(nextListing.promise),
+    }
+    const props = { sessionId: SESSION, cwd: '/workspace', workspaces: fs, onOpenFile: noopOpenFile, layout: 'workspace' as const, t }
+    const view = render(<WorkspaceFilePanel {...props} />)
+    await screen.findByRole('button', { name: 'original.txt' })
+    fireEvent.click(screen.getByRole('button', { name: '刷新文件夹' }))
+    await screen.findByText(t('file.loadingFolder'))
+    expect(screen.getByRole('button', { name: 'original.txt' })).toBeTruthy()
+    const previousSignal = fs.listDirectory.mock.calls[1]?.[1]
+
+    view.rerender(<WorkspaceFilePanel
+      {...props} cwd={nextRoot} sessionId={change === 'session' ? 'next-preview-session' as SessionId : SESSION}
+    />)
+    expect(screen.queryByRole('button', { name: 'original.txt' })).toBeNull()
+    expect(previousSignal?.aborted).toBe(true)
+    await act(async () => { oldRefresh.resolve(original) })
+    expect(screen.queryByRole('button', { name: 'original.txt' })).toBeNull()
+    await act(async () => { nextListing.resolve(next) })
+    expect(screen.getByRole('button', { name: 'current.txt' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'original.txt' })).toBeNull()
   })
 
   it('uploads files dropped anywhere in the active Workspace drawer', async () => {

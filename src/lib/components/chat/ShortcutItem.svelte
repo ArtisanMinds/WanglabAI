@@ -47,6 +47,8 @@
 				return 'Esc';
 			case 'enter':
 				return isMac ? '↩' : 'Enter';
+			case 'click':
+				return $i18n.t('Click');
 			case 'tab':
 				return isMac ? '⇥' : 'Tab';
 			case 'arrowup':

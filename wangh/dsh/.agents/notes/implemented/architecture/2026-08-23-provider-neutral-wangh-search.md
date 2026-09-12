@@ -10,6 +10,8 @@ WangH runs unrelated users and conversation models on shared hot DSH workers. Is
 
 ## Decision
 
+The search-provider decision is superseded by [Run Model Admission and Native Search](2026-09-07-run-model-admission-and-native-search.md). This note retains the rationale for adjacent Anthropic user-role normalization and embedded catalog invalidation.
+
 WangH exposes DSH's ordinary `web_search` function tool to every supported conversation adapter. Each adapter serializes that function schema through its native Chat Completions, Responses, Anthropic Messages, or Gemini request format. Tool execution always selects one explicitly configured provider-neutral MCP retrieval plugin. No conversation protocol starts an auxiliary model turn, and DeepSeek Chat Completions never borrows the Claude Messages parser.
 
 Before Anthropic Messages serialization, the adapter materializes adjacent human-role messages as one protocol turn. DSH keeps the human prompt and request-time runtime context as separate durable messages, but the Messages protocol defines consecutive messages with the same role as one turn. Explicit normalization preserves both inputs on compatible gateways that otherwise retain only the final message; it does not rewrite another protocol's history.

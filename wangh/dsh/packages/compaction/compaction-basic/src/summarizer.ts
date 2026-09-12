@@ -7,9 +7,11 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { contentHasImage, createUserMessage, BlockAssembler, LlmError } from '@deepseek-ai/dsh-llm'
 import type {
-  ContentBlock, FinishReason, GenerateOptions, Message, TokenUsage, ToolSchema,
+  ContentBlock, FinishReason, GenerateOptions, Message, ReasoningEffortId, TokenUsage, ToolSchema,
 } from '@deepseek-ai/dsh-llm'
-import type { Agent } from '@deepseek-ai/dsh-agent'
+import { currentModelSelection, type Agent } from '@deepseek-ai/dsh-agent'
+import type { ToolResultPruner } from '@deepseek-ai/dsh-compaction-tool-result-pruner'
+import { fromMarkdown } from 'mdast-util-from-markdown'
 
 interface SummaryConfig {
   readonly summarizationProvider: string
@@ -21,13 +23,10 @@ interface SummaryConfig {
 const SUMMARY_OPEN_TAG = '<compacted-summary>'
 const SUMMARY_CLOSE_TAG = '</compacted-summary>'
 
-/**
- * The summarization directive, delivered as the FINAL user message after the
- * replayed conversation rather than as a distinct summarizer system prompt.
- * Keeping the conversation's own system prompt, tools, and message prefix in
- * front of it makes the auxiliary call a genuine prefix of the last routed
- * request, so the provider's KV cache is reused instead of invalidated.
- */
+/** Standalone summarization role, following Pi's compaction prompt. */
+const SUMMARIZATION_SYSTEM_PROMPT = 'You are a context summarization assistant. Your task is to read a conversation between a user and an AI assistant, then produce a structured summary following the exact format specified.\n\nDo NOT continue the conversation. Do NOT respond to any questions in the conversation. ONLY output the structured summary.'
+
+/** The requested checkpoint structure, following the quoted conversation. */
 const COMPACTION_INSTRUCTION = [
   'You are now acting as a compaction engine for this AI coding assistant. Condense the conversation ABOVE into a structured checkpoint that lets another model resume the work with no loss of essential context.',
   '',
@@ -65,20 +64,17 @@ const COMPACTION_INSTRUCTION = [
   `- If the conversation already contains a ${SUMMARY_OPEN_TAG} block, it is a PRIOR checkpoint. Do not copy it forward verbatim: preserve still-true facts, drop stale ones, and merge newer information into a single consolidated summary under the same structure.`,
 ].join('\n')
 
+const CHECKPOINT_HEADINGS = checkpointHeadings(COMPACTION_INSTRUCTION)
+
 /** Framing that makes the replacement user message established context. */
 const CHECKPOINT_PREAMBLE =
   'This is an automatically generated checkpoint condensing an earlier span of the conversation to free up context. Treat the captured context as established background and build on it without restating it. Continue the task directly from the messages that follow, without acknowledging this checkpoint.'
 
-/**
- * The replayed conversation surface the summarizer condenses. Reproducing the
- * last routed request's system prompt, tools, and leading messages verbatim
- * lets the auxiliary call reuse the provider's warm prefix cache; the trailing
- * compaction instruction is then the only novel input.
- */
+/** The logged conversation surface supplied to the summary provider. */
 export interface SummarizationInput {
-  /** The conversation's own system prompt, reused for prefix-cache alignment; absent for a system-less request. */
+  /** Conversation instructions, quoted as historical context by the default summarizer. */
   readonly system?: string
-  /** The conversation's tool schemas, reused for prefix-cache alignment; absent when the request carried none. */
+  /** Original tool schemas available to custom summarizers; the default does not expose tools. */
   readonly tools?: readonly ToolSchema[]
   /** The shadowed region, in surface order, that precedes the compaction instruction. */
   readonly messages: readonly Message[]
@@ -90,6 +86,8 @@ export type SummaryResult = {
   provider: string
   model: string
   maxTokens?: number
+  /** Supported effort selected for the summary model. */
+  reasoningEffort?: ReasoningEffortId
   /** Provider-reported usage for this summarization request. */
   usage?: TokenUsage
 } & (
@@ -108,12 +106,10 @@ export type SummaryResult = {
 )
 
 /**
- * Run the default cache-reusing `ctx.llm.stream()` summarization call: replay
- * the conversation prefix, then append the compaction instruction as the final
- * user message so the provider's warm prefix cache is reused.
+ * Run one standalone summary call with quoted history and no callable tools.
  * @param ctx - context providing the LLM service.
  * @param config - resolved backend configuration.
- * @param input - replayed conversation prefix (system, tools, and leading messages) to condense.
+ * @param input - logged conversation instructions and messages to condense.
  * @param agent - supplies routed-model history, fallback model, and session id.
  * @param signal - optional cancellation forwarded to the adapter.
  * @returns safe text-only summary blocks and the exact call envelope and output.
@@ -125,6 +121,7 @@ export async function summarizeWithLlm(
   agent: Agent,
   signal?: AbortSignal,
 ): Promise<SummaryResult> {
+  const selected = currentModelSelection(agent.ctx)
   const latest = agent.session.requestHeader()?.config
   const configured = config.summarizationProvider.length === 0
     ? undefined
@@ -135,18 +132,33 @@ export async function summarizeWithLlm(
     && agent.options.model.length > 0
     ? { provider: agent.options.provider, model: agent.options.model }
     : undefined
-  const target = configured ?? latest ?? agentTarget
+  const target = configured ?? selected ?? latest ?? agentTarget
   if (target === undefined) {
     throw new Error(
       'no provider/model available for summarization: set both BasicCompactionConfig summarization fields, route one request, or set both AgentOptions fields',
     )
   }
 
+  const info = await ctx.llm.resolveModelInfo(target.provider, target.model, signal)
+  const conversation = selected ?? latest ?? agent.options
+  const inheritedEffort = conversation.provider === target.provider && conversation.model === target.model
+    ? conversation.reasoningEffort
+    : undefined
+  const reasoningEffort = info.reasoning?.efforts.some(effort => effort.id === inheritedEffort)
+    ? inheritedEffort
+    : info.reasoning?.defaultEffort
+  const maxTokens = info.defaultMaxTokens === undefined
+    ? config.maxTokens
+    : Math.min(config.maxTokens, info.defaultMaxTokens)
+  const pruner = ctx.get('toolResultPruner')
+  const transcript = [
+    ...input.system === undefined ? [] : [`[System]: ${input.system}`],
+    ...input.messages.map(message => `[${message.role}]:\n${summaryBlocksText(message.content, pruner)}`),
+  ].join('\n\n')
   const assembler = new BlockAssembler()
   const messages: Message[] = [
-    ...input.messages,
     createUserMessage({
-      content: [{ type: 'text', text: COMPACTION_INSTRUCTION }],
+      content: [{ type: 'text', text: `<conversation>\n${transcript}\n</conversation>\n\n${COMPACTION_INSTRUCTION}` }],
       source: { kind: 'plugin', plugin: 'dsh-compaction-basic' },
     }),
   ]
@@ -154,9 +166,9 @@ export async function summarizeWithLlm(
     provider: target.provider,
     model: target.model,
     messages,
-    ...input.system === undefined ? {} : { system: input.system },
-    ...input.tools === undefined ? {} : { tools: [...input.tools] },
-    maxTokens: config.maxTokens,
+    system: SUMMARIZATION_SYSTEM_PROMPT,
+    maxTokens,
+    ...reasoningEffort === undefined ? {} : { reasoningEffort },
     sessionId: agent.session.id,
     purpose: 'compaction',
     ...signal === undefined ? {} : { signal },
@@ -170,15 +182,49 @@ export async function summarizeWithLlm(
   if (!summary.some(block => block.text.trim().length > 0)) {
     throw new Error('summarization produced no text summary content')
   }
+  const headings = checkpointHeadings(summary.map(block => block.text).join('\n'))
+  if (headings.length !== CHECKPOINT_HEADINGS.length
+    || headings.some((heading, index) => heading !== CHECKPOINT_HEADINGS[index])) {
+    throw new LlmError('compaction summary does not match the requested section format', 'UNSUPPORTED_CONTENT')
+  }
   return {
     summary,
     rawOutput,
     llmStreamCall: true,
     provider: options.provider,
     model: options.model,
-    maxTokens: config.maxTokens,
+    ...options.maxTokens === undefined ? {} : { maxTokens: options.maxTokens },
+    ...options.reasoningEffort === undefined ? {} : { reasoningEffort: options.reasoningEffort },
     ...(assembler.usage === undefined ? {} : { usage: assembler.usage }),
   }
+}
+
+/** Read actual section headings, excluding quoted or fenced copies of the template. */
+function checkpointHeadings(text: string): Array<string | undefined> {
+  return fromMarkdown(text).children.flatMap((node) => {
+    if (node.type !== 'heading' || node.depth !== 2) return []
+    const content = node.children[0]
+    return [node.children.length === 1 && content?.type === 'text' ? content.value : undefined]
+  })
+}
+
+/** Quote provider-neutral history as data, using the existing tool-output bound. */
+function summaryBlocksText(blocks: readonly ContentBlock[], pruner: ToolResultPruner | undefined): string {
+  return blocks.map((block): string => {
+    switch (block.type) {
+      case 'text': return block.text
+      case 'reasoning': return `[Assistant thinking]: ${block.text}`
+      case 'image': return `[Attached image: ${block.attachment.mediaType}, ${block.attachment.attachmentId}; image contents are not included]`
+      case 'tool-call': return `[Assistant tool call ${block.id}]: ${block.name}(${block.arguments})`
+      case 'tool-result': {
+        const content = pruner?.pruneContent(block.content) ?? block.content
+        return `[Tool ${block.isError === true ? 'error' : 'result'} ${block.toolCallId}]:\n${summaryBlocksText(content, pruner)}`
+      }
+      default:
+        // ContentBlockMap is extensible; a summary provider must understand new blocks.
+        throw new LlmError('compaction cannot serialize this content type', 'UNSUPPORTED_CONTENT')
+    }
+  }).join('\n')
 }
 
 /**
@@ -208,17 +254,22 @@ function finishError(finish: FinishReason): Error | undefined {
       error.code = 'MAX_TOKENS'
       return error
     }
+    case 'tool-calls':
+      return new LlmError('compaction summary attempted to call a tool', 'UNSUPPORTED_CONTENT')
     default:
       return undefined
   }
 }
 
-/** Reject visual output and keep only text before synthesizing a user message. */
+/** Reject incomplete action/visual output and keep only the completed summary text. */
 function summaryText(
   blocks: readonly ContentBlock[],
 ): Array<Extract<ContentBlock, { type: 'text' }>> {
   if (contentHasImage(blocks)) {
     throw new LlmError('compaction summary cannot contain image output', 'UNSUPPORTED_CONTENT')
+  }
+  if (blocks.some(block => block.type === 'tool-call' || block.type === 'tool-result')) {
+    throw new LlmError('compaction summary cannot contain tool output', 'UNSUPPORTED_CONTENT')
   }
   return blocks.filter((block): block is Extract<ContentBlock, { type: 'text' }> => block.type === 'text')
 }

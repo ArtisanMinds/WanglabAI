@@ -105,7 +105,7 @@ const trajectoryMessageDefinition: ConversationNodeDefinition<MessageNode> = {
       }
   },
   update: context => context.state,
-  buildViewNode: context => {
+  buildViewNode: (context) => {
     if (context.state === undefined) return null
     if (context.state.kind === 'context' && isTimeContextSource(context.state.source)) return null
     return trajectoryNode(context, context.state.seq, { kind: 'node', node: context.state })

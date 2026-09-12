@@ -1149,6 +1149,12 @@ MODEL_ORDER_LIST = PersistentConfig(
     model_order_list,
 )
 
+MODEL_GROUPS = PersistentConfig(
+    "MODEL_GROUPS",
+    "ui.model_groups",
+    [],
+)
+
 DEFAULT_MODEL_METADATA = PersistentConfig(
     "DEFAULT_MODEL_METADATA",
     "models.default_metadata",
@@ -1159,6 +1165,22 @@ DEFAULT_MODEL_PARAMS = PersistentConfig(
     "DEFAULT_MODEL_PARAMS",
     "models.default_params",
     {},
+)
+
+TASK_MODEL = PersistentConfig(
+    "TASK_MODEL", "task.model.default", os.environ.get("TASK_MODEL", "")
+)
+
+ENABLE_TITLE_GENERATION = PersistentConfig(
+    "ENABLE_TITLE_GENERATION",
+    "task.title.enable",
+    os.environ.get("ENABLE_TITLE_GENERATION", "True").lower() == "true",
+)
+
+TITLE_GENERATION_PROMPT_TEMPLATE = PersistentConfig(
+    "TITLE_GENERATION_PROMPT_TEMPLATE",
+    "task.title.prompt_template",
+    os.environ.get("TITLE_GENERATION_PROMPT_TEMPLATE", ""),
 )
 
 DEFAULT_USER_ROLE = PersistentConfig(

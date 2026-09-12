@@ -12,7 +12,7 @@ import {
   resolveTargetPolicy,
 } from '@deepseek-ai/dsh-compaction-basic/src/config.ts'
 import type { CompactionResult } from '@deepseek-ai/dsh-compaction'
-import LlmRuntime, { createUserMessage, CallId, CONTEXT_WINDOW_EXCEEDED_CODE, createToolResultMessage, LlmAdapter , createMessage } from '@deepseek-ai/dsh-llm'
+import LlmRuntime, { createUserMessage, CallId, CONTEXT_WINDOW_EXCEEDED_CODE, createToolResultMessage, LlmAdapter, createMessage, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type {
   ContentBlock,
   GenerateOptions,
@@ -24,8 +24,9 @@ import type {
 } from '@deepseek-ai/dsh-llm'
 import SessionStore, { Session, SessionId } from '@deepseek-ai/dsh-session'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
-import { agentEvents, type Agent, type RequestErrorAction } from '@deepseek-ai/dsh-agent'
+import { agentEvents, installModelSelection, type Agent, type RequestErrorAction } from '@deepseek-ai/dsh-agent'
 import ToolResultPruner from '@deepseek-ai/dsh-compaction-tool-result-pruner'
+import { checkpoint } from './summary-fixture.ts'
 
 const SIGNAL = new AbortController().signal
 const MODEL = 'test-model'
@@ -375,6 +376,16 @@ describe('compact configuration and defaults', () => {
     })
   })
 
+  it('uses an explicit pressure threshold without reducing the reported context capacity', () => {
+    const policy = resolveTargetPolicy(resolveConfig({}), { provider: 'deepseek', model: MODEL })
+    expect(resolveCompactSpec(policy, 1_000_000, 128_000)).toMatchObject({
+      contextWindow: 1_000_000,
+      thresholdTokens: 128_000,
+      retainTokens: 25_600,
+    })
+    expect(() => resolveCompactSpec(policy, 1000, 1000)).toThrow(/below contextWindow/)
+  })
+
   it('inherits, clears, and replaces the summarization target as a pair', () => {
     const config = resolveConfig({
       summarizationProvider: 'default-provider',
@@ -501,6 +512,27 @@ describe('pressure measurement and retention', () => {
     })
     await expect(compactIfNeeded(compact, session))
       .resolves.not.toBeNull()
+  })
+
+  it('uses the live model capacity when the previous turn route is no longer registered', async () => {
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime)
+    void new TokenMeter(ctx)
+    ctx.llm.registerAdapter([MODEL], new ContextAdapter(1_000))
+    const compact = service(compactConfig, ctx)
+    const session = conversation()
+    session.append('request/header', {
+      header: { config: { provider: 'retired-route', model: MODEL } },
+      reason: 'resume',
+    })
+    installModelSelection(ctx, {
+      current: { provider: MODEL, model: MODEL },
+      assembled: undefined,
+    })
+    await expect(compact.compactIfNeeded({ ...agent(session), ctx }, 'pressure', SIGNAL))
+      .resolves.not.toBeNull()
+    expect(compact.calls).toHaveLength(1)
+    await ctx.fiber.dispose()
   })
 
   it('forwards turn cancellation to proactive model metadata resolution', async () => {
@@ -879,7 +911,7 @@ describe('compaction region transaction', () => {
     expect(replay.deriveMessages()).toEqual(session.deriveMessages())
   })
 
-  it('replays the latest routed header so the summarizer reuses the cache', async () => {
+  it('supplies the logged instructions and tool schemas to the summary provider', async () => {
     const compact = service()
     const session = conversation(3)
     const tools = [{ name: 'do_thing', description: 'd', parameters: { type: 'object' } }]
@@ -1112,12 +1144,17 @@ describe('compaction region transaction', () => {
 class ScriptedAdapter extends LlmAdapter {
   lastOptions: GenerateOptions | undefined
   usage: TokenUsage | undefined
+  modelInfo: Partial<LlmResolvedModelInfo> = {}
 
   constructor(
     private readonly blocks: readonly ContentBlock[],
     private readonly finish: (StreamChunk & { type: 'finish' })['reason'] = { kind: 'stop' },
   ) {
     super()
+  }
+
+  override resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
+    return Promise.resolve({ provider, id: model, name: model, ...this.modelInfo })
   }
 
   override async * stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
@@ -1182,8 +1219,7 @@ describe('default one-shot summarizer', () => {
   it('uses configured model/default cap, forwards cancellation, and keeps only safe text', async () => {
     const { adapter, compact } = await summarizerHarness([
       { type: 'reasoning', text: 'private' },
-      { type: 'text', text: 'public summary' },
-      { type: 'tool-call', id: CallId('unexpected'), name: 'x', arguments: '{}' },
+      { type: 'text', text: checkpoint('public summary') },
     ], undefined, MODEL, {
       auto: false,
       summarizationProvider: MODEL,
@@ -1195,11 +1231,10 @@ describe('default one-shot summarizer', () => {
     const output = await compact.runSummarize(promptInput('transcript'), agent(session, 'fallback'), SIGNAL)
 
     expect(output).toEqual({
-      summary: [{ type: 'text', text: 'public summary' }],
+      summary: [{ type: 'text', text: checkpoint('public summary') }],
       rawOutput: [
         { type: 'reasoning', text: 'private' },
-        { type: 'text', text: 'public summary' },
-        { type: 'tool-call', id: CallId('unexpected'), name: 'x', arguments: '{}' },
+        { type: 'text', text: checkpoint('public summary') },
       ],
       llmStreamCall: true,
       provider: MODEL,
@@ -1219,8 +1254,8 @@ describe('default one-shot summarizer', () => {
     expect(instruction?.type === 'text' ? instruction.text : '').toContain('## Primary Request and Intent')
   })
 
-  it('replays the conversation prefix and appends the instruction as the final message', async () => {
-    const { adapter, compact } = await summarizerHarness([{ type: 'text', text: 'summary' }])
+  it('quotes the conversation with independent summary instructions and attachment references', async () => {
+    const { adapter, compact } = await summarizerHarness([{ type: 'text', text: checkpoint('summary') }])
     const tools = [{ name: 'do_thing', description: 'd', parameters: { type: 'object' } }]
     const prefix: Message = createUserMessage({
       content: [
@@ -1244,18 +1279,26 @@ describe('default one-shot summarizer', () => {
       messages: [prefix],
     }, agent(conversation(1), MODEL))
 
-    expect(adapter.lastOptions?.system).toBe('REPLAYED SYSTEM')
-    expect(adapter.lastOptions?.tools).toEqual(tools)
+    expect(adapter.lastOptions?.system).toContain('Do NOT continue the conversation.')
+    expect(adapter.lastOptions?.system).not.toContain('REPLAYED SYSTEM')
+    expect(adapter.lastOptions?.tools).toBeUndefined()
     const messages = adapter.lastOptions?.messages ?? []
-    expect(messages[0]).toEqual(prefix)
+    expect(messages).toHaveLength(1)
+    expect(messages[0]?.role).toBe('user')
+    expect(messages[0]?.content).toHaveLength(1)
     const last = messages.at(-1)?.content[0]
     const lastText = last?.type === 'text' ? last.text : ''
+    expect(lastText).toContain('<conversation>\n[System]: REPLAYED SYSTEM')
+    expect(lastText).toContain('earlier turn')
+    expect(lastText).toContain(`Attached image: image/png, sha256:${'a'.repeat(64)}`)
+    expect(lastText).toContain('image contents are not included')
+    expect(prefix.content[1]?.type).toBe('image')
     expect(lastText).toContain('Write concise English engineering prose.')
     expect(lastText).toContain('numeric values, function signatures, and syntax fragments.')
     expect(lastText).toContain('## Primary Request and Intent')
   })
 
-  it('applies the routed model policy without changing the replayed prefix', async () => {
+  it('applies the routed model policy to a standalone summary request', async () => {
     const { ctx, compact } = await summarizerHarness(
       [{ type: 'text', text: 'unused default summary' }],
       undefined,
@@ -1272,7 +1315,7 @@ describe('default one-shot summarizer', () => {
         }],
       },
     )
-    const policyAdapter = new ScriptedAdapter([{ type: 'text', text: 'policy summary' }])
+    const policyAdapter = new ScriptedAdapter([{ type: 'text', text: checkpoint('policy summary') }])
     ctx.llm.registerAdapter(['policy-summary'], policyAdapter)
     const prefix: Message = createUserMessage({
       content: [{ type: 'text', text: 'warm prefix' }],
@@ -1293,13 +1336,104 @@ describe('default one-shot summarizer', () => {
       provider: 'policy-summary',
       model: 'policy-summary',
       maxTokens: 222,
-      system: 'WARM SYSTEM',
     })
-    expect(policyAdapter.lastOptions?.messages[0]).toEqual(prefix)
+    expect(policyAdapter.lastOptions?.system).toContain('Do NOT continue the conversation.')
+    const content = policyAdapter.lastOptions?.messages[0]?.content
+    expect(content).toHaveLength(1)
+    const block = content?.[0]
+    expect(block?.type).toBe('text')
+    expect(block?.type === 'text' ? block.text : '').toContain('[System]: WARM SYSTEM')
+  })
+
+  it('inherits and records a supported current-model effort and respects its configured output cap', async () => {
+    const { adapter, compact } = await summarizerHarness([{ type: 'text', text: checkpoint('short checkpoint') }])
+    adapter.modelInfo = {
+      defaultMaxTokens: 1024,
+      reasoning: {
+        efforts: [{ id: ReasoningEffortId('medium'), name: 'Medium' }, { id: ReasoningEffortId('high'), name: 'High' }],
+        defaultEffort: ReasoningEffortId('medium'),
+      },
+    }
+    const session = conversation(3, 'history '.repeat(800))
+    session.append('request/header', {
+      header: { config: { provider: MODEL, model: MODEL, reasoningEffort: ReasoningEffortId('high') } },
+      reason: 'initial',
+    })
+    const nodes = [...session.surface.nodes]
+    await compact.compactRegion(nodes[0]!, nodes[3]!, agent(session, MODEL), SIGNAL)
+    expect(adapter.lastOptions).toMatchObject({ reasoningEffort: 'high', maxTokens: 1024, purpose: 'compaction' })
+    expect(session.events.findLast(event => event.type === 'compaction/summary')?.data)
+      .toMatchObject({ provider: MODEL, model: MODEL, reasoningEffort: 'high', maxTokens: 1024 })
+    expect(session.surface.nodes).toContain(nodes.at(-1))
+  })
+
+  it.each([
+    { efforts: ['medium', 'high'], defaultEffort: 'medium' },
+    { efforts: [], defaultEffort: undefined },
+  ])('uses the independent summary model capabilities instead of inheriting low: $efforts', async ({ efforts, defaultEffort }) => {
+    const { ctx, compact } = await summarizerHarness([{ type: 'text', text: 'unused' }], undefined, MODEL, {
+      auto: false, summarizationProvider: 'summary', summarizationModel: 'summary',
+    })
+    const summaryAdapter = new ScriptedAdapter([{ type: 'text', text: checkpoint('summary') }])
+    if (defaultEffort !== undefined) {
+      summaryAdapter.modelInfo = {
+        reasoning: {
+          efforts: efforts.map(id => ({ id: ReasoningEffortId(id), name: id })),
+          defaultEffort: ReasoningEffortId(defaultEffort),
+        },
+      }
+    }
+    ctx.llm.registerAdapter(['summary'], summaryAdapter)
+    const session = conversation(1)
+    session.append('request/header', {
+      header: { config: { provider: MODEL, model: MODEL, reasoningEffort: ReasoningEffortId('low') } },
+      reason: 'initial',
+    })
+    await compact.runSummarize(promptInput('history'), agent(session, MODEL))
+    expect(summaryAdapter.lastOptions?.reasoningEffort).toBe(defaultEffort)
+  })
+
+  it('quotes tool calls and bounds their results without changing durable history', async () => {
+    const { ctx, adapter, compact } = await summarizerHarness([{ type: 'text', text: checkpoint('summary') }])
+    void new ToolResultPruner(ctx, { thresholdChars: 200, headChars: 60, tailChars: 40 })
+    const callId = CallId('read-file')
+    const output = `file.ts\n${'middle content '.repeat(200)}\nTESTS PASSED`
+    const messages = [
+      createMessage({ role: 'assistant', source: { kind: 'model', provider: MODEL, model: MODEL }, content: [
+        { type: 'reasoning', text: 'Need to inspect file.ts' },
+        { type: 'tool-call', id: callId, name: 'read', arguments: '{"path":"file.ts"}' },
+      ] }),
+      createToolResultMessage({ callId, isError: true, content: [{ type: 'text', text: output }] }),
+    ]
+    await compact.runSummarize({ messages }, agent(conversation(1), MODEL))
+    const body = adapter.lastOptions?.messages[0]?.content[0]
+    expect(body?.type).toBe('text')
+    const text = body?.type === 'text' ? body.text : ''
+    expect(text).toContain('[Assistant tool call read-file]: read({"path":"file.ts"})')
+    expect(text).toContain('[Tool error read-file]')
+    expect(text).toContain('[... tool result middle pruned ...]')
+    expect(text).toContain('TESTS PASSED')
+    expect(text).not.toContain('middle content '.repeat(100))
+    expect(messages[1]?.content[0]).toMatchObject({ content: [{ type: 'text', text: output }] })
+    expect(adapter.lastOptions?.tools).toBeUndefined()
+  })
+
+  it.each([
+    [{ type: 'tool-call', id: CallId('unexpected'), name: 'bash', arguments: '{}' }],
+    [{ type: 'tool-result', toolCallId: CallId('unexpected'), content: [{ type: 'text', text: 'tool output' }] }],
+  ] as ContentBlock[][])('rejects tool-bearing summaries before replacing history: %#', async (block) => {
+    const { compact } = await summarizerHarness([{ type: 'text', text: 'partial summary' }, block])
+    const session = conversation(3, 'history '.repeat(800))
+    const before = [...session.surface.nodes]
+    await expect(compact.compactRegion(before[0]!, before[3]!, agent(session, MODEL), SIGNAL))
+      .rejects.toMatchObject({ code: 'UNSUPPORTED_CONTENT' })
+    expect(session.surface.nodes).toEqual(before)
+    expect(session.events.some(event => event.type === 'compaction/summary')).toBe(false)
+    expect(session.events.findLast(event => event.type === 'compaction/end')?.data.error).toContain('tool output')
   })
 
   it('resolves the latest routed provider/model before the AgentOptions pair', async () => {
-    const { adapter, compact } = await summarizerHarness([{ type: 'text', text: 'summary' }], undefined, 'routed')
+    const { adapter, compact } = await summarizerHarness([{ type: 'text', text: checkpoint('summary') }], undefined, 'routed')
     const session = conversation(1)
     session.append('request/header', {
       header: { config: { provider: 'routed', model: 'routed' } },
@@ -1312,9 +1446,28 @@ describe('default one-shot summarizer', () => {
     expect(adapter.lastOptions?.model).toBe('routed')
   })
 
+  it('uses the live selection and its policy after the historical route has been retired', async () => {
+    const { ctx, adapter, compact } = await summarizerHarness(
+      [{ type: 'text', text: checkpoint('selected model summary') }], undefined, 'fresh-route',
+      { auto: false, modelPolicies: [{ provider: 'fresh-route', model: 'selected-model', maxTokens: 222 }] },
+    )
+    adapter.modelInfo = {
+      reasoning: { efforts: [{ id: ReasoningEffortId('high'), name: 'High' }], defaultEffort: ReasoningEffortId('high') },
+    }
+    const owner = { ...agent(conversation(1), 'retired-route'), ctx }
+    installModelSelection(ctx, {
+      current: { provider: 'fresh-route', model: 'selected-model', reasoningEffort: ReasoningEffortId('high') },
+      assembled: { provider: 'retired-route', model: MODEL },
+    })
+    const output = await compact.runSummarize(promptInput('history'), owner)
+    expect(output).toMatchObject({ provider: 'fresh-route', model: 'selected-model', reasoningEffort: 'high', maxTokens: 222 })
+    expect(adapter.lastOptions).toMatchObject({ provider: 'fresh-route', model: 'selected-model', reasoningEffort: 'high' })
+    await ctx.fiber.dispose()
+  })
+
   it('records the model actually dispatched after one-shot stream routing', async () => {
     const { ctx, compact } = await summarizerHarness([{ type: 'text', text: 'unused' }])
-    const routedAdapter = new ScriptedAdapter([{ type: 'text', text: 'routed summary' }])
+    const routedAdapter = new ScriptedAdapter([{ type: 'text', text: checkpoint('routed summary') }])
     ctx.llm.registerAdapter(['routed-summary-provider'], routedAdapter)
     ctx.on('llm/stream', (options, next) => {
       options.provider = 'routed-summary-provider'
@@ -1326,7 +1479,7 @@ describe('default one-shot summarizer', () => {
     const nodes = session.surface.nodes
     await compact.compactRegion(nodes[0]!, nodes[3]!, agent(session, MODEL), SIGNAL)
     expect(session.events.findLast(event => event.type === 'compaction/summary')?.data).toMatchObject({
-      summary: [{ type: 'text', text: 'routed summary' }],
+      summary: [{ type: 'text', text: checkpoint('routed summary') }],
       llmStreamCall: true,
       provider: 'routed-summary-provider',
       model: 'routed-summary-model',
@@ -1345,7 +1498,7 @@ describe('default one-shot summarizer', () => {
   })
 
   it('uses a complete AgentOptions target when no durable route exists', async () => {
-    const { adapter, compact } = await summarizerHarness([{ type: 'text', text: 'summary' }])
+    const { adapter, compact } = await summarizerHarness([{ type: 'text', text: checkpoint('summary') }])
     const session = Session.create(SessionId('headerless-summary'))
 
     await expect(compact.runSummarize(promptInput('history'), agent(session, MODEL))).resolves.toMatchObject({
@@ -1374,6 +1527,7 @@ describe('default one-shot summarizer', () => {
     [{ kind: 'error', failure: { message: 'opaque', code: 'UNKNOWN' } }, 'UNKNOWN', /opaque/],
     [{ kind: 'aborted', failure: { message: 'summarization aborted', code: 'ABORTED' } }, 'ABORTED', /aborted/],
     [{ kind: 'max-tokens' }, 'MAX_TOKENS', /token cap/],
+    [{ kind: 'tool-calls' }, 'UNSUPPORTED_CONTENT', /call a tool/],
   ] as Array<[(StreamChunk & { type: 'finish' })['reason'], string | undefined, RegExp]>) (
     'rejects terminal finish %#',
     async (finish, code, pattern) => {
@@ -1394,6 +1548,22 @@ describe('default one-shot summarizer', () => {
     const { compact } = await summarizerHarness([{ type: 'reasoning', text: 'private' }])
     await expect(compact.runSummarize(promptInput('history'), agent(conversation(1), MODEL)))
       .rejects.toThrow(/no text summary content/)
+  })
+
+  it.each([
+    'I cannot summarize this conversation. Ask me a different question.',
+    '## Primary Request and Intent\n- A partial summary without the remaining sections.',
+    `\`\`\`markdown\n${checkpoint('quoted template')}\n\`\`\``,
+    checkpoint('duplicated section').replace('## Pending Jobs', '## Current Work'),
+  ])('rejects malformed checkpoints without replacing the conversation: %#', async (text) => {
+    const { compact } = await summarizerHarness([{ type: 'text', text }])
+    const session = conversation(3, 'history '.repeat(800))
+    const before = [...session.surface.nodes]
+    await expect(compact.compactRegion(before[0]!, before[3]!, agent(session, MODEL), SIGNAL))
+      .rejects.toMatchObject({ code: 'UNSUPPORTED_CONTENT', message: 'compaction summary does not match the requested section format' })
+    expect(session.surface.nodes).toEqual(before)
+    expect(session.events.some(event => event.type === 'compaction/summary')).toBe(false)
+    expect(session.events.findLast(event => event.type === 'compaction/end')?.data.error).toContain('section format')
   })
 
   it('rejects image summary output instead of silently dropping it', async () => {

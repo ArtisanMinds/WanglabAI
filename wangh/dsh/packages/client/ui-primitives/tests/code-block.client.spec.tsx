@@ -23,8 +23,8 @@ describe('highlightToHtml', () => {
     expect(html).toContain('var(--shiki-')
   })
 
-  it.each([['ts'], ['js'], ['bash'], ['sh'], ['jsonc']])('resolves the %s alias', (alias) => {
-    expect(highlightToHtml('x', alias)).toContain('shiki')
+  it.each([['ts'], ['js'], ['bash'], ['sh'], ['jsonc']])('resolves the %s alias', async (alias) => {
+    await vi.waitFor(() => { expect(highlightToHtml('x', alias)).toContain('shiki') })
   })
 
   it('returns undefined for unknown or absent languages', () => {
@@ -38,7 +38,8 @@ describe('highlightToHtml', () => {
   const LAZY_ALIASES = [
     'py', 'rb', 'go', 'rs', 'java', 'c', 'cpp', 'cs', 'kotlin', 'swift', 'php',
     'yaml', 'toml', 'ini', 'md', 'mdx', 'html', 'css', 'scss', 'less', 'sql',
-    'xml', 'lua',
+    'xml', 'lua', 'tsx', 'jsx', 'vue', 'svelte', 'powershell', 'dockerfile',
+    'hcl', 'csv', 'r', 'diff',
   ]
 
   it('lazily loads every read-card grammar: plain first, highlighted after load', async () => {
@@ -52,6 +53,22 @@ describe('highlightToHtml', () => {
 })
 
 describe('CodeBlock', () => {
+  it('applies display defaults and keeps each block independently adjustable', () => {
+    const view = render(<CodeBlock code="first line\nsecond line" lang="text" wrap={false} collapsed />)
+    const block = view.container.querySelector('.md-code-block')!
+    expect(block.getAttribute('data-collapsed')).toBe('true')
+    fireEvent.click(view.getByRole('button', { name: '展开代码' }))
+    fireEvent.click(view.getByRole('button', { name: '启用自动换行' }))
+    expect(block.getAttribute('data-collapsed')).toBe('false')
+    expect(block.getAttribute('data-wrapped')).toBe('true')
+    view.rerender(<CodeBlock code="first line\nsecond line\nthird line" lang="text" wrap={false} collapsed />)
+    expect(block.getAttribute('data-collapsed')).toBe('false')
+    expect(block.getAttribute('data-wrapped')).toBe('true')
+    view.rerender(<CodeBlock code="first line\nsecond line" lang="text" wrap collapsed={false} />)
+    expect(block.getAttribute('data-collapsed')).toBe('false')
+    expect(block.getAttribute('data-wrapped')).toBe('true')
+  })
+
   it('renders the highlighted tree for TypeScript', () => {
     const view = render(<CodeBlock code={'const a = 1\n'} lang="ts" />)
     const pre = view.container.querySelector('pre.shiki')

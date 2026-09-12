@@ -633,7 +633,7 @@ describe('SubagentRuntime.listChildren', () => {
   it('fails the whole enumeration when the persisted listing itself fails', async () => {
     const { ctx, parent } = await setup([textResponse('done')])
     await startChild(ctx, parent, 'never listed')
-    ctx.sessionPersistence.list = () => Promise.reject(new Error('backend listing failed'))
+    ctx.sessionPersistence.listByParent = () => Promise.reject(new Error('backend listing failed'))
     // Without any abort in flight, the original backend failure propagates
     // as the operation failure — no cancellation mapping, no diagnostic rows.
     await expect(ctx.subagents.listChildren(parent.id)).rejects.toThrow('backend listing failed')
@@ -716,6 +716,9 @@ describe('SubagentRuntime.listChildren', () => {
       parentSession: childId,
       origin: 'subagent',
     }, childEvents(descriptorPayload('grandchild')))
+    await ctx.sessionPersistence.list()
+    const fullList = vi.spyOn(ctx.sessionPersistence, 'list')
+    const byParent = vi.spyOn(ctx.sessionPersistence, 'listByParent')
     const inspected: SessionId[] = []
     const original = ctx.sessionPersistence.inspect.bind(ctx.sessionPersistence)
     ctx.sessionPersistence.inspect = (sessionId, signal) => {
@@ -732,6 +735,8 @@ describe('SubagentRuntime.listChildren', () => {
     // The grandchild contributes only its header to the hasChildren hint.
     expect(inspected).toContain(childId)
     expect(inspected).not.toContain(grandchildId)
+    expect(fullList).not.toHaveBeenCalled()
+    expect(byParent.mock.calls.map(([parents]) => parents)).toEqual([[parent.id], [childId]])
   })
 
   it('inspects each cold child exactly once and a live child never', async () => {
@@ -872,7 +877,7 @@ describe('SubagentRuntime.listChildren', () => {
     const { ctx, parent } = await setup([])
     const controller = new AbortController()
     controller.abort()
-    ctx.sessionPersistence.list = () => Promise.reject(new Error('must not be called'))
+    ctx.sessionPersistence.listByParent = () => Promise.reject(new Error('must not be called'))
     await expect(ctx.subagents.listChildren(parent.id, controller.signal)).rejects.toThrow(
       expect.objectContaining({ code: 'CANCELLED' }) as Error,
     )
@@ -882,7 +887,7 @@ describe('SubagentRuntime.listChildren', () => {
     const { ctx, parent } = await setup([])
     const controller = new AbortController()
     const entered = Promise.withResolvers<undefined>()
-    ctx.sessionPersistence.list = (signal) => {
+    ctx.sessionPersistence.listByParent = (_parentIds, signal) => {
       entered.resolve(undefined)
       return new Promise((_resolve, reject) => {
         signal?.addEventListener('abort', () => {

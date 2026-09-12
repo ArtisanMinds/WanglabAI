@@ -132,7 +132,7 @@ export function refreshRoster(api: Pick<IApiClient, 'agentPresets'>): void {
  * @returns the settled roster when one is cached.
  */
 export function cachedRoster(api: Pick<IApiClient, 'agentPresets'>): RosterValue | undefined {
-  return rosterCache.get(api.agentPresets as object)?.value
+  return rosterCache.get(api.agentPresets)?.value
 }
 
 /**

@@ -1,0 +1,53 @@
+pageType: content
+background: {type: solid, color: "#FFFFFF"}
+notes: "These figures describe the YU7 Max as recorded in the upstream example, not all YU7 configurations. Verify current official specifications before external publication."
+elements:
+  - elementId: section-label
+    elementType: text
+    bounds: [56, 40, 760, 28]
+    content:
+      fontFamily: DejaVu Sans
+      fontSize: 13
+      bold: true
+      color: "$accent"
+      text: YU7 MAX
+  - elementId: title
+    elementType: text
+    bounds: [56, 88, 840, 72]
+    content:
+      style: "$title"
+      text: Performance at a glance
+  - elementId: specifications
+    elementType: table
+    bounds: [56, 204, 848, 244]
+    style: "$specifications"
+    columnWidths: [0.65, 0.35]
+    rowHeights: [0.16, 0.28, 0.28, 0.28]
+    rows:
+      - - text: SPECIFICATION
+        - text: YU7 MAX
+      - - text: 0-100 km/h
+        - text: "3.23 s"
+          bold: true
+      - - text: Maximum power
+        - text: "508 kW"
+          bold: true
+      - - text: Maximum speed
+        - text: "253 km/h"
+          bold: true
+  - elementId: source
+    elementType: text
+    bounds: [56, 496, 848, 24]
+    content:
+      fontFamily: DejaVu Sans
+      fontSize: 10
+      color: "$muted"
+      text: 'Source: <a href="https://www.mi.com/global/discover/article?id=4925">Xiaomi Global - YU7 launch</a>'
+animations:
+  - elementId: title
+    effect: zoom-in
+    trigger: onClick
+    durationMs: 400
+  - elementId: specifications
+    effect: appear
+    trigger: afterPrevious

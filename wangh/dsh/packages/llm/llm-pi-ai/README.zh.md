@@ -78,7 +78,9 @@
 
 ## Catalog 解析
 
-profile 的 `models` 列表是*替换*该路由已安装 catalog，而不是扩充它；省略它（或留空）则原样服务该 catalog。每个条目都会从同 `id` 的已安装模型继承自身未设置的字段，因此把 catalog 路由收窄到两个模型、更正某个容量，或加入一个比已安装 catalog 更新的模型，都是一行编辑——但一旦声明了 `models` 列表，该路由要继续服务的每个模型就都必须出现在其中，条目哪怕只写一个 `id` 也足够。可配置的条目字段是 `id`、`name`、`contextWindow`、`maxTokens`、`reasoningEfforts` 与 `compat`。定价与输入模态没有 harness 消费方，因此沿用已安装条目或直接缺席。
+profile 的 `models` 列表替换已安装目录；省略或留空则原样服务该目录。条目从确切的目录模型继承未设置的字段。显式列表必须包含路由所服务的每个模型，只包含 `id` 的条目也足够。条目可配置身份（`id`、`name`、`catalogModelId`、`requestModelId`）、容量与默认值（`contextWindow`、`compactionThresholdTokens`、`maxTokens`、`defaultMaxTokens`）、接受的模态（`input`）、`reasoningEfforts` 和 `compat`。定价仍从已安装条目继承，不是可配置的 profile 字段。
+
+`catalogModelId` 选择用于继承能力的原生目录条目；`requestModelId` 选择传给提供方序列化器的 ID，默认使用 `id`。选择器、权限校验和持久回放保留配置中的 `id`，因此原生序列化能够识别管理员别名背后的模型系列。只有已经获准在同一路由及同一可选模型中使用的历史，才会在提供方回放时改用原生 ID。
 
 `modelOverrides` 无需这份代价就能就地重塑单个已安装 catalog 模型：每个键是一个 catalog 模型 id，每个值可写 `models` 条目接受的同一批字段，只是 id 落在键上，而 catalog 的其余部分原样继续服务——「改一个模型、其余三十七个原样保留」只是一次三行编辑。一条覆盖会成为该 catalog 条目的配置，因此容量、档位与 compat 沿与 `models` 条目相同的路径解析，携带相同的诊断与相同的请求默认值语义。覆盖只在正服务自身 catalog 的 catalog 路由上才有意义：与 `models` 列表并存的一份（该列表本就替换了 catalog）、落在手工声明路由上的一份（其模型已在 `models` 中完整写出），或点名了 catalog 未描述模型的一份，都会被拒绝而非跳过，因为一个静默保持原样的模型，就是一个否则要有人费力追查的笔误。
 
@@ -86,7 +88,9 @@ profile 的 `models` 列表是*替换*该路由已安装 catalog，而不是扩�
 
 `reasoningEfforts` 声明模型可选的思考级别：每个键是选择器提供的一个档位，其值是分派在协议中发送的拼写，因此 `high: high` 原样透传规范名称，而 `max: ultra` 则为使用自有词汇的网关改名。键取自 pi-ai 的档位集合（`off`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`）；未声明的档位不会被提供。省略该字段会保留已安装 catalog 条目的能力（手工声明的模型没有这份能力，也不推理）；`false` 声明一个不具备推理能力的模型，profile 正是以此从其网关无法服务的 catalog 模型上剥除推理；空声明会被拒绝，而不是在这两种含义之间去猜。
 
-该声明会转换为 pi-ai 的 `Model.reasoning` + `thinkingLevelMap`，其中每个档位都被显式决定——未声明的档位一律固定为不支持，而不是留给 pi-ai 自己的默认规则：那套规则并不对称（键缺席对五个基础档位意味着「支持」，对 `xhigh`/`max` 却意味着「不支持」），也本不该要求 profile 作者了解。`off` 是唯一的三态键：不写它，选择器不提供 Off，显式请求 Off 会被拒绝——不点名任何档位的请求仍会在不带该参数的情况下发出，提供方随后做什么是它自己的默认行为；声明而不给值（`off:`），则会提供 Off，选中它时什么也不发送——对 `deepseek` 方言则是一个显式的 `thinking: {type: "disabled"}`——这同时覆盖完全不点名任何档位的请求；声明并给值（`off: none`），该值就会作为档位参数在协议中发送。没有任何写法能把 catalog 映射中的键恢复为「未设置」：这份声明就是对外提供的全部，因此把你要保留的 catalog 档位重述出来。
+该声明会转换为 pi-ai 的 `Model.reasoning` + `thinkingLevelMap`，其中每个档位均显式确定；未声明的档位不受支持。省略 `off` 会隐藏 Off，并拒绝显式 Off 请求。声明而不给值（`off:`）会提供 Off，选中后省略档位参数；`deepseek` 方言会发送 `thinking: {type: "disabled"}`。若声明 `off: none`，则发送该拼写。声明会替换完整的支持集合，因此必须包含部署要保留的全部目录档位。
+
+未指定档位的请求使用 profile 配置的 `reasoning`；没有配置默认值时，使用受支持的最低非 Off 档位，选择器报告相同的默认值。Google 的标题和标签请求也使用最低非 Off 档位，因为某些模型无法关闭思考。显式指定不受支持的档位会在分派前被拒绝。通道限制通过与选择器共享的逐模型声明配置；见[原生思考策略记录](../../../.agents/notes/implemented/bug-fix/2026-09-12-native-model-reasoning-policy.md)。
 
 ### 协议兼容开关
 
@@ -115,7 +119,9 @@ pi-ai 依据提供方 id 与 baseURL 决定每个请求的形状：系统提示�
 
 凭据在每次流调用时通过 `apiKeyEnv` 与可选的 `ctx.credentials` seam 解析；未挂载该 seam 时，适配器只读取该引用指向的环境变量。只有完全没有点名任何凭据的 profile——仅限这一种情况——才交给 pi-ai 的环境发现。每个解析出的密钥都会在使用前去除首尾空白并校验格式，因此 HTTP 标头无法承载的值会被拒绝，而不是以语义不明的 `fetch` `TypeError` 形式浮现；这种拒绝会抛出 `LlmError('INVALID_CREDENTIAL')`，点名失败的路由与凭据引用，但绝不透露密钥的任何部分。路由集合与每条路由捕获的重试策略是注册级事实：两者任一变化时，插件都会原子地替换自己的注册（同一适配器实例，候选集合先经校验），因此某条路由若已被另一适配器占有，先前的路由会继续服务，而改回可用配置时注册会重新生效。提供方键的顺序绝不算作变化。本适配器无法服务的分节会在写入处被拒——注册的 `validate` 会解析整份 profile 集合，因此 `ctx.settings.mutate` 以 resolver 自身的错误拒绝（该协议将其报为 `settings-rejected`），什么都不会存储。已存储分节若因其他途径变得不可服务——比如外部编辑了 `settings.yaml`——则由 settings seam 保留该 namespace 最后可用的值并告警。entry 配置本身仍会使插件加载失败；而 llm 注册表拒绝的路由（已被另一适配器族占有的那种）会被记录下来，先前注册的路由继续服务。
 
-适配器通过 `ctx.llm.listModels(provider)` 公开每条已配置路由的模型。这是从请求路径所用的同一个 pi-ai `Models` 集合读取的提供方无关 selector 元数据，因此发现不会创建第二个模型注册表。`ctx.llm.resolveModelInfo(provider, model)` 会执行一次精确 descriptor 查找，并返回其身份、上下文窗口、已配置输出上限和可选思考级别，让权威元数据保留在拥有路由的适配器上，而非消费方。模型**已配置**的 `maxTokens` 会成为 seam 的 `defaultMaxTokens`，因此未点名输出上限的请求会携带部署选定的那一个；而从已安装 catalog 继承来的值是模型的输出**能力**，绝不会自行变成请求默认值。
+适配器通过 `ctx.llm.listModels(provider)` 公开每条已配置路由的模型，使用与请求分发相同的 pi-ai 集合。`ctx.llm.resolveModelInfo(provider, model)` 返回确切身份、完整上下文容量、输出默认值和可选思考级别。模型显式配置的 `maxTokens` 同时提供输出容量和请求默认值；模型的 `defaultMaxTokens` 只覆盖请求默认值，设为 `null` 则交给提供方决定该默认值。目录容量本身不设置请求默认值。显式请求预算受输出容量限制，较小的任务预算保持不变。
+
+模型的 `compactionThresholdTokens` 将自动压缩阈值设在完整的 `contextWindow` 以下。两者均为正整数，阈值必须严格小于容量。解析后的上下文保留这两个值，使选择器和溢出诊断报告实际容量。建议输出量不得超过输出容量；无效组合在配置阶段即被拒绝，不进入请求分发。
 
 携带推理元数据的模型——来自已安装 catalog，或来自其条目的 `reasoningEfforts`——会公开 pi-ai 有序的 `getSupportedThinkingLevels(model)` 结果，不经筛选或规范化，其中包括 `off`，以及模型对 `xhigh` 或 `max` 的特定支持。Harness 将每个规范 pi-ai 级别公开为不透明 ID；提供方／模型在协议格式中的表示仍保留在 pi-ai 的 `thinkingLevelMap` 中。
 
@@ -125,7 +131,11 @@ pi-ai 依据提供方 id 与 baseURL 决定每个请求的形状：系统提示�
 
 适配器强制 pi-ai SDK `maxRetries` 为零，因此一次 `stream()` 调用只会发起一次提供方请求。已移除 profile 字段 `maxRetries` 和 `maxRetryDelayMs` 会使加载失败，而不是静默倍增或隐藏单独组合的 agent（智能体）级重试预算。空闲超时会 abort SDK 的稳定请求信号，并以 `TIMEOUT` 呈现；较早的调用方 abort 仍为 `ABORTED`。
 
+`purpose: compaction` 请求将 pi-ai 的 `cacheRetention` 设为 `none`，覆盖路由的普通缓存设置。独立摘要不复用会话请求前缀，因此 Anthropic 压缩不发送提示词缓存写入标记。其他请求保留配置的缓存策略。模型、协议、受支持的推理强度和输出上限仍通过所选路由解析；此适配器尚未实现 OpenAI `/responses/compact` 的不透明返回窗口。
+
 ## 端点询问
+
+绘图路由设置 `imageGeneration: true`：读取附件前只保留前一轮真实用户对话和当前输入。排除系统提示、注入上下文、推理、工具内容、重放元数据和工具定义；通过 `source.kind: user` 识别真实用户消息，不仅判断 role。完整持久化对话仍用于显示；WangH 绘图 relay 保留前一轮文字和最后一张图片。`deepseek-flash` 复用已安装 Flash 能力定义，实际请求使用 `deepseek-flash`；上游 catalog 提供同名定义后优先使用该定义。
 
 插件提供 `ctx.llm.registerModelDiscovery('llm-pi-ai', …)`，用来回答「这个提供方能服务哪些模型？」——针对配置界面正在编辑或起草的路由。它刻意**不是** catalog 刷新：什么都不存储，回复是界面供用户采纳的候选。`settings.yaml` 始终是唯一决定路由服务什么的东西。
 

@@ -4,6 +4,7 @@ set -Eeuo pipefail
 export HOME="${HOME:-/home/user}"
 export AGENT_WORKSPACE="${AGENT_WORKSPACE:-$HOME/workspace}"
 export OPEN_TERMINAL_FILE_BROWSER_ROOT="${OPEN_TERMINAL_FILE_BROWSER_ROOT:-$AGENT_WORKSPACE}"
+export OPEN_TERMINAL_WORKSPACE_TERMINAL=true
 
 mkdir -p "$AGENT_WORKSPACE"
 pids=()

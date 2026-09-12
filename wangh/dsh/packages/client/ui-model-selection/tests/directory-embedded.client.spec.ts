@@ -72,10 +72,12 @@ describe('embedded model directory bootstrap', () => {
       name: 'GPT-5',
       groupLabel: 'Openai',
       reasoningEffort: 'high',
+      isImageModel: false,
     })
     expect(target.__DSH_MODEL_ICON_URL__).toContain('id=gpt-5')
     expect(postMessage).toHaveBeenCalledWith({
       type: 'wangh:dsh:model-selected',
+      sessionId: 'session-a',
       modelId: 'gpt-5',
     }, window.location.origin)
   })
@@ -110,7 +112,7 @@ describe('embedded model directory bootstrap', () => {
       },
     })
     const directory = new ModelDirectory(
-      { models, selectModel: vi.fn() } as never,
+      { models, selectModel: vi.fn() },
       'session-a' as SessionId,
       () => true,
     )
@@ -122,8 +124,43 @@ describe('embedded model directory bootstrap', () => {
       model: 'retired',
       name: 'GPT Retired',
       groupLabel: 'OpenAI',
+      isImageModel: false,
     })
     expect(target.__DSH_MODEL_ICON_URL__).toContain('id=retired')
     expect(target.__DSH_MODEL_DESCRIPTION__).toBe('Retired but still routable')
+  })
+
+  it('selects drawing through the same harness session and publishes its image identity', async () => {
+    const target = window as EmbeddedWindow
+    target.__DSH_EMBEDDED__ = true
+    target.__DSH_SESSION_ID__ = 'session-a'
+    const postMessage = vi.fn()
+    Object.defineProperty(window, 'parent', { configurable: true, value: { postMessage } })
+    const current = { provider: 'openai', model: 'gpt-5' }
+    const selected = { provider: 'image', model: 'drawing' }
+    const selectModel = vi.fn().mockResolvedValue({ result: { ok: true, value: { selected } } })
+    const directory = new ModelDirectory({
+      models: vi.fn().mockResolvedValue({ result: { ok: true, value: {
+        current,
+        routable: true,
+        groups: [
+          { id: 'openai', name: 'OpenAI', models: [{ id: 'gpt-5', name: 'GPT-5' }] },
+          { id: 'image', name: 'Image', models: [{ id: 'drawing', name: 'Drawing', isImageModel: true }] },
+        ],
+        failures: [],
+      } } }),
+      selectModel,
+    }, 'session-a' as SessionId, () => true)
+    await directory.load()
+    postMessage.mockClear()
+
+    await directory.select({ provider: 'image', model: 'drawing' })
+
+    expect(selectModel).toHaveBeenCalledWith({ sessionId: 'session-a', ...selected })
+    expect(directory.store.getSnapshot().current).toEqual(selected)
+    expect(target.__DSH_MODEL_IDENTITY__).toMatchObject({ ...selected, isImageModel: true })
+    expect(postMessage).toHaveBeenCalledWith({
+      type: 'wangh:dsh:model-selected', sessionId: 'session-a', modelId: 'drawing',
+    }, window.location.origin)
   })
 })

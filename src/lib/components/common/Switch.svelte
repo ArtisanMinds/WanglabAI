@@ -9,6 +9,7 @@
 	export let id = '';
 	export let ariaLabelledbyId = '';
 	export let tooltip = false;
+	export let disabled = false;
 
 	const i18n = getContext('i18n');
 	const dispatch = createEventDispatcher();
@@ -27,6 +28,7 @@
 	<Switch.Root
 		bind:checked={state}
 		{id}
+		{disabled}
 		aria-labelledby={ariaLabelledbyId}
 		class="flex h-[1.125rem] min-h-[1.125rem] w-8 shrink-0 cursor-pointer items-center rounded-full px-1 mx-[1px] transition  {($settings?.highContrastMode ??
 		false)

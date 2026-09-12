@@ -148,7 +148,11 @@ export function buildSessionWhere(filters: readonly SessionResultFilter[]): SqlW
   for (const filter of filters) {
     switch (filter.kind) {
       case 'id':
-        addList(clauses, params, 'session_id', filter.values)
+        if (filter.values.length === 0) clauses.push('0')
+        else {
+          clauses.push('session_id IN (SELECT value FROM json_each(?))')
+          params.push(JSON.stringify(filter.values))
+        }
         break
       case 'cwd':
         addNullableList(clauses, params, 'cwd', filter.values)

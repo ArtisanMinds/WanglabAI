@@ -400,6 +400,53 @@ describe('headless stream-json snapshots', () => {
     expect(normalized).toBe(await readFile(compactionStreamExpected, 'utf8'))
   }, LOADER_SMOKE_TEST_TIMEOUT_MS)
 
+  it('preserves the original context when assembled compaction returns refusal prose', async () => {
+    const prompt = await scenarioPrompt(compactionScenarioDir, 'compaction-recovery')
+    const streamExpected = join(compactionScenarioDir, 'refusal-stream-json.expected.jsonl')
+    const env: NodeJS.ProcessEnv = { DSH_SNAPSHOT: 'replay' }
+    let runCwd = ''
+    const result = await runLoaderSmoke({
+      label: 'compaction refusal headless stream-json snapshot',
+      tempDirPrefix: 'headless-snapshot-compaction-refusal-',
+      binScript,
+      libBinScript: binScript,
+      configPath: compactionConfigPath,
+      binArgs: [compactionConfigPath, prompt],
+      tsconfigPath,
+      env,
+      prepare: async (cwd) => {
+        runCwd = cwd
+        const records = parseJsonl(await readFile(compactionSessionFixture, 'utf8'))
+        for (const record of records) {
+          if (record.type !== 'compaction/summary') continue
+          const data = record.data as JsonObject
+          data.rawOutput = [{ type: 'text', text: 'I cannot summarize this conversation. Ask me a different question.' }]
+        }
+        env.DSH_SNAPSHOT_FILE = join(cwd, 'refusal.jsonl')
+        await writeFile(env.DSH_SNAPSHOT_FILE, records.map(record => JSON.stringify(record)).join('\n') + '\n')
+      },
+      inspect: async (cwd) => {
+        const logs = await persistedLogs(cwd)
+        expect(logs).toHaveLength(1)
+        const records = parseJsonl(logs[0]!.content)
+        expect(records.filter(record => record.type === 'compaction/start')).toHaveLength(1)
+        expect(records.filter(record => record.type === 'compaction/summary')).toHaveLength(0)
+        const end = records.find(record => record.type === 'compaction/end')
+        expect(end?.data).toMatchObject({ error: 'compaction summary does not match the requested section format' })
+        const turnEnd = records.find(record => record.type === 'turn/end')
+        expect(turnEnd?.data).toMatchObject({
+          reason: { kind: 'error', error: { code: 'CONTEXT_WINDOW_EXCEEDED' } },
+        })
+        expect(records.filter(record => record.type === 'user/message' && (record.surfaceOp as JsonObject)?.op === 'replace'))
+          .toHaveLength(0)
+        expect(records.some(record => record.type === 'user/message' && JSON.stringify(record.data).includes(prompt))).toBe(true)
+      },
+    })
+    const normalized = normalizeHeadlessStream(result.stdout, runCwd)
+    if (refreshing) await writeFile(streamExpected, normalized)
+    expect(normalized).toBe(await readFile(streamExpected, 'utf8'))
+  }, LOADER_SMOKE_TEST_TIMEOUT_MS)
+
   it('logs actionable missing-credential guidance through the one-shot app', async () => {
     const streamExpected = join(credentialsScenarioDir, 'stream-json.expected.jsonl')
     let runCwd = ''

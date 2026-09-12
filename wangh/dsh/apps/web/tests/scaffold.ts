@@ -251,7 +251,7 @@ export interface LaunchOptions {
   /** Leave the current welcome notice pending; ordinary scenarios pre-acknowledge it before browser boot. */
   welcomeNoticePending?: boolean
   /**
-   * Patch the shipped DeepSeek search row to a deterministic endpoint and
+   * Select the DeepSeek search provider with a deterministic endpoint and
    * credential reference. Browser search scenarios keep the real provider and
    * credentials seam while avoiding external search traffic and ambient keys.
    */
@@ -337,16 +337,9 @@ export async function launchWebScaffold(options: LaunchOptions = {}): Promise<We
   // paths at load, and an in-process boot must NEVER touch the developer's
   // real ~/.dsh document or credential file.
   const harnessHome = options.harnessHome ?? join(workspaceCwd, '.dsh-home')
-  // Skill discovery is model-visible input, and its roots now resolve inside a
-  // PRESET — a subtree this lane's include patches cannot reach, because the
-  // roster mounts it directly per session rather than as a row of the booted
-  // tree. The row's documented fallback is the environment, so pin that: the
-  // whole scaffold lifetime, not just the boot, since presets mount when a
-  // session is created. Without this a developer's real ~/.dsh/skills silently
-  // enters replay requests and goldens while CI sees none. `DSH_HOME` follows
-  // the resolved harness home so a scaffold sharing another's home — the
-  // cross-port persistence scenario — pins the same roots the settings and
-  // credentials rows were configured with.
+  // The shipped skill providers resolve environment roots at composition time.
+  // Keep them inside this scaffold for its full lifetime, including later loads.
+  // Shared harness homes must match the settings and credentials roots.
   const skillRootEnvironment = {
     DSH_HOME: harnessHome,
     DSH_AGENTS_HOME: join(workspaceCwd, '.agents-home'),
@@ -431,7 +424,6 @@ export async function launchWebScaffold(options: LaunchOptions = {}): Promise<We
         projectRootMode: 'cwd',
         dshHome: join(workspaceCwd, '.dsh-home'),
         agentsHome: join(workspaceCwd, '.agents-home'),
-        bundledSkillDir: join(workspaceCwd, '.bundled-skills'),
         watch: false,
       },
     },
@@ -495,7 +487,7 @@ export async function launchWebScaffold(options: LaunchOptions = {}): Promise<We
       : [],
     ...options.deepSeekSearch === undefined
       ? []
-      : [{
+      : [{ id: 'web', config: { searchProvider: 'deepseek-official' } }, {
         id: 'web-search-deepseek',
         config: {
           apiKeyEnv: options.deepSeekSearch.apiKeyEnv,

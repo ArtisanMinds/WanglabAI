@@ -513,6 +513,42 @@ describe('SQLite session search', () => {
     await persistence.dispose()
   })
 
+  it('matches Chinese substrings in live and persisted conversation bodies within the selected sessions', async () => {
+    const persisted = header('chinese-persisted')
+    TestPersistence.reset([{ meta: persisted, events: messageEvents('统计发票总额并整理清单', 10) }])
+    const ctx = await liveContext({ path: ':memory:', snippetChars: 12 })
+    const persistence = await ctx.plugin(TestPersistence)
+    const live = ctx.sessions.create(SessionId('chinese-live'), {
+      seed: messageEvents('这段背景说明与主题无关。接下来统计发票总额，请整理发票总额。', 20),
+    })
+    ctx.sessions.create(SessionId('chinese-excluded'), { seed: messageEvents('发票总额发票总额发票总额') })
+
+    const result = await ctx.sessionQuery.searchSessions({
+      query: '发票总额',
+      sessionFilters: [{ kind: 'id', values: [live.id, persisted.id] }],
+      eventFilters: [{ kind: 'surface', values: ['current'] }],
+      limit: 1,
+    })
+    expect(result.items).toHaveLength(1)
+    expect(result.items[0]).toMatchObject({
+      header: { id: live.id }, bestMatch: { snippet: expect.stringContaining('发票总额') },
+    })
+    expect(Array.from(result.items[0]!.bestMatch.snippet).length).toBeLessThanOrEqual(12)
+    if (result.nextCursor === undefined) throw new Error('expected Chinese search continuation')
+    const next = await ctx.sessionQuery.searchSessions({
+      query: '发票总额',
+      sessionFilters: [{ kind: 'id', values: [live.id, persisted.id] }],
+      eventFilters: [{ kind: 'surface', values: ['current'] }],
+      limit: 1,
+      cursor: result.nextCursor,
+    })
+    expect(next.items.map(item => item.header.id)).toEqual([persisted.id])
+    await expect(ctx.sessionQuery.searchEvents({ sessionId: persisted.id, query: '发票总额' }))
+      .resolves.toMatchObject({ items: [{ sessionId: persisted.id, seq: 0 }] })
+    await expect(ctx.sessionQuery.searchSessions({ query: '发票 OR 总额' })).resolves.toEqual({ items: [] })
+    await persistence.dispose()
+  })
+
   it('positions snippets from FTS5 matches across diacritics and punctuation', async () => {
     const ctx = await liveContext({ path: ':memory:', snippetChars: 14 })
     const session = ctx.sessions.create(SessionId('snippet'), {
@@ -689,16 +725,16 @@ describe('SQLite session search', () => {
     // Each clause is below the ceiling; combined with its sibling and fixed
     // query bindings, the complete statement is not portable.
     const halfPortableLimit = 16_383
-    const ids = Array.from(
+    const directories = Array.from(
       { length: halfPortableLimit },
-      (_, index) => SessionId(`binding-${index}`),
+      (_, index) => `/binding-${index}`,
     )
     const types = Array.from({ length: halfPortableLimit }, () => 'user/message' as const)
     const surfaces = Array.from({ length: halfPortableLimit }, () => 'current' as const)
 
     await expect(ctx.sessionQuery.searchSessions({
       query: 'needle',
-      sessionFilters: [{ kind: 'id', values: ids }],
+      sessionFilters: [{ kind: 'cwd', values: directories }],
       eventFilters: [{ kind: 'type', values: types }],
     })).rejects.toThrow(expectCode('SESSION_QUERY_INVALID_FILTER'))
     await expect(ctx.sessionQuery.searchEvents({
@@ -711,17 +747,20 @@ describe('SQLite session search', () => {
     })).rejects.toThrow(expectCode('SESSION_QUERY_INVALID_FILTER'))
   })
 
-  it('rejects one 125,000-value filter list with a typed error', async () => {
+  it('accepts large session selections without expanding SQLite binding counts', async () => {
     const ctx = await liveContext()
+    const allowed = ctx.sessions.create(SessionId('allowed'), { seed: messageEvents('needle') })
+    ctx.sessions.create(SessionId('excluded'), { seed: messageEvents('needle needle') })
     const ids = Array.from(
       { length: 125_000 },
       (_, index) => SessionId(`oversized-binding-${index}`),
     )
+    ids.push(allowed.id)
 
     await expect(ctx.sessionQuery.searchSessions({
       query: 'needle',
       sessionFilters: [{ kind: 'id', values: ids }],
-    })).rejects.toThrow(expectCode('SESSION_QUERY_INVALID_FILTER'))
+    })).resolves.toMatchObject({ items: [{ header: { id: allowed.id } }] })
   })
 })
 

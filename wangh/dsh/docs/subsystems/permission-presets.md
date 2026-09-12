@@ -117,8 +117,9 @@ resolve(name: string): PresetSpec
 optionOf(name: string): PresetOption
 
 /**
- * Record a changed preset, then update each changed knob through its own
- * setter. Selecting the effective preset again appends nothing.
+ * Update changed knobs through their setters before recording the preset.
+ * A rejected sandbox transition leaves the selected preset unchanged.
+ * Selecting the effective preset again appends nothing.
  * @param session - the session the switch belongs to.
  * @param name - the preset to switch to; unknown names throw.
  */

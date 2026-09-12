@@ -1,12 +1,15 @@
 import logging
 import copy
 from fastapi import APIRouter, Depends, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
 from typing import Optional
 
 from open_webui.utils.auth import get_admin_user, get_verified_user
 from open_webui.config import get_config, save_config
 from open_webui.config import BannerModel
+from open_webui.utils.model_cache import invalidate_model_directory
+from open_webui.utils.model_presentation import normalize_model_group
+from open_webui.models.models import Models
 
 router = APIRouter()
 
@@ -103,12 +106,57 @@ async def set_connections_config(
 ############################
 # SetDefaultModels
 ############################
+class ModelGroupConfig(BaseModel):
+    name: str = Field(min_length=1, max_length=128)
+    icon_url: Optional[str] = Field(default=None, max_length=2_000_000)
+
+    @field_validator("name")
+    @classmethod
+    def normalize_name(cls, value: str) -> str:
+        return normalize_model_group(value)
+
+
 class ModelsConfigForm(BaseModel):
     DEFAULT_MODELS: Optional[str]
     DEFAULT_PINNED_MODELS: Optional[str]
     MODEL_ORDER_LIST: Optional[list[str]]
+    MODEL_GROUPS: Optional[list[ModelGroupConfig]] = None
     DEFAULT_MODEL_METADATA: Optional[dict] = None
     DEFAULT_MODEL_PARAMS: Optional[dict] = None
+
+    @field_validator("DEFAULT_MODEL_METADATA")
+    @classmethod
+    def remove_retired_output_setting(cls, value):
+        if value is not None:
+            return {
+                key: item for key, item in value.items()
+                if key != "recommended_output_tokens"
+            }
+        return value
+
+    @field_validator("MODEL_GROUPS")
+    @classmethod
+    def unique_groups(cls, value):
+        if value is not None:
+            names = [group.name.casefold() for group in value]
+            if len(names) != len(set(names)):
+                raise ValueError("Model group names must be unique")
+        return value
+
+
+class ModelsConfigUpdate(ModelsConfigForm):
+    MODEL_GROUP_RENAMES: dict[str, str] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def validate_renames(self):
+        groups = {group.name for group in self.MODEL_GROUPS or []}
+        self.MODEL_GROUP_RENAMES = {
+            normalize_model_group(source): normalize_model_group(target)
+            for source, target in self.MODEL_GROUP_RENAMES.items()
+        }
+        if any(target not in groups for target in self.MODEL_GROUP_RENAMES.values()):
+            raise ValueError("Renamed model groups must appear in MODEL_GROUPS")
+        return self
 
 
 @router.get("/models", response_model=ModelsConfigForm)
@@ -117,6 +165,7 @@ async def get_models_config(request: Request, user=Depends(get_admin_user)):
         "DEFAULT_MODELS": request.app.state.config.DEFAULT_MODELS,
         "DEFAULT_PINNED_MODELS": request.app.state.config.DEFAULT_PINNED_MODELS,
         "MODEL_ORDER_LIST": request.app.state.config.MODEL_ORDER_LIST,
+        "MODEL_GROUPS": request.app.state.config.MODEL_GROUPS,
         "DEFAULT_MODEL_METADATA": request.app.state.config.DEFAULT_MODEL_METADATA,
         "DEFAULT_MODEL_PARAMS": request.app.state.config.DEFAULT_MODEL_PARAMS,
     }
@@ -124,17 +173,25 @@ async def get_models_config(request: Request, user=Depends(get_admin_user)):
 
 @router.post("/models", response_model=ModelsConfigForm)
 async def set_models_config(
-    request: Request, form_data: ModelsConfigForm, user=Depends(get_admin_user)
+    request: Request, form_data: ModelsConfigUpdate, user=Depends(get_admin_user)
 ):
+    if form_data.MODEL_GROUP_RENAMES:
+        Models.rename_model_groups(form_data.MODEL_GROUP_RENAMES)
     request.app.state.config.DEFAULT_MODELS = form_data.DEFAULT_MODELS
     request.app.state.config.DEFAULT_PINNED_MODELS = form_data.DEFAULT_PINNED_MODELS
     request.app.state.config.MODEL_ORDER_LIST = form_data.MODEL_ORDER_LIST
+    if form_data.MODEL_GROUPS is not None:
+        request.app.state.config.MODEL_GROUPS = [
+            group.model_dump() for group in form_data.MODEL_GROUPS
+        ]
     request.app.state.config.DEFAULT_MODEL_METADATA = form_data.DEFAULT_MODEL_METADATA
     request.app.state.config.DEFAULT_MODEL_PARAMS = form_data.DEFAULT_MODEL_PARAMS
+    await invalidate_model_directory(request)
     return {
         "DEFAULT_MODELS": request.app.state.config.DEFAULT_MODELS,
         "DEFAULT_PINNED_MODELS": request.app.state.config.DEFAULT_PINNED_MODELS,
         "MODEL_ORDER_LIST": request.app.state.config.MODEL_ORDER_LIST,
+        "MODEL_GROUPS": request.app.state.config.MODEL_GROUPS,
         "DEFAULT_MODEL_METADATA": request.app.state.config.DEFAULT_MODEL_METADATA,
         "DEFAULT_MODEL_PARAMS": request.app.state.config.DEFAULT_MODEL_PARAMS,
     }

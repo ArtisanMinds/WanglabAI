@@ -13,7 +13,9 @@ from open_webui.storage.provider import Storage
 from open_webui.models.chats import Chats
 from open_webui.models.files import Files
 from open_webui.routers.files import upload_file_handler
+from open_webui.utils.access_control.files import has_access_to_file
 from open_webui.utils.chat_id import is_saved_chat_id
+import asyncio
 import logging
 import mimetypes
 import base64
@@ -109,6 +111,7 @@ def upload_image(request, image_data, content_type, metadata, user, db=None):
         metadata=metadata,
         process=False,
         user=user,
+        db=db,
     )
 
     if file_item and file_item.id:
@@ -124,11 +127,109 @@ def upload_image(request, image_data, content_type, metadata, user, db=None):
                 db=db,
             )
 
+    if getattr(request.state, "image_workspace_target", None) is not None:
+        request.state.generated_image_files.append(
+            (file_item, image_data, content_type)
+        )
+
     url = request.app.url_path_for("get_file_content_by_id", id=file_item.id)
     return file_item, url
 
 
-def get_image_base64_from_url(url: str) -> Optional[str]:
+def get_conversation_workspace_target(metadata, user):
+    from open_webui.models.folders import Folders, folder_workspace_bindings
+    from open_webui.routers.agent_files import WorkspaceScope, _workspace_scope
+    from open_webui.utils.agent_workspace import conversation_workspace_path
+
+    chat_id = metadata.get("chat_id")
+    if not chat_id or str(chat_id).startswith("channel:"):
+        return None
+
+    user_id = str(user.id)
+    project_id = metadata.get("project_id")
+    folder_id = (
+        Chats.get_chat_folder_id(chat_id, user_id)
+        if is_saved_chat_id(chat_id)
+        else None
+    )
+    if folder_id:
+        folders = Folders.get_folders_by_user_id(user_id)
+        binding = folder_workspace_bindings(folders)[folder_id]
+        root = binding.root
+        project_id = binding.project_id
+    else:
+        root = conversation_workspace_path(project_id, user_id, chat_id)
+
+    scope = (
+        _workspace_scope(user, project_id)
+        if project_id is not None
+        else WorkspaceScope(user_id, None, None, root)
+    )
+    return scope, scope.relative_path(root)
+
+
+async def save_generated_images_to_workspace(request, user):
+    from open_webui.routers.agent_files import upload_to_workspace
+
+    pending = getattr(request.state, "generated_image_files", [])
+    if not pending:
+        return
+    request.state.generated_image_files = []
+    workspace, directory = request.state.image_workspace_target
+    for file_item, image_data, content_type in pending:
+        try:
+            multipart = requests.Request(
+                "POST",
+                str(request.url),
+                files={
+                    "file": (
+                        f"{file_item.id}_{file_item.filename}",
+                        image_data,
+                        content_type,
+                    )
+                },
+            ).prepare()
+            scope = dict(request.scope)
+            scope["method"] = "POST"
+            scope["headers"] = [
+                (key, value)
+                for key, value in scope.get("headers", [])
+                if key.lower() not in {b"content-type", b"content-length"}
+            ] + [
+                (name.lower().encode("ascii"), multipart.headers[name].encode("ascii"))
+                for name in ("Content-Type", "Content-Length")
+            ]
+            body = multipart.body
+
+            async def receive():
+                nonlocal body
+                chunk, body = body, b""
+                return {"type": "http.request", "body": chunk, "more_body": False}
+
+            uploaded = await upload_to_workspace(
+                Request(scope, receive=receive), user, directory, workspace
+            )
+            await asyncio.to_thread(
+                Files.update_file_metadata_by_id,
+                file_item.id,
+                {
+                    "workspace": {
+                        "root": workspace.root,
+                        "path": uploaded["path"],
+                        "project_id": workspace.project_id,
+                    }
+                },
+            )
+        except Exception:
+            # The native file remains downloadable if the workspace is unavailable.
+            log.warning(
+                "Could not copy generated image %s to workspace",
+                file_item.id,
+                exc_info=True,
+            )
+
+
+def get_image_base64_from_url(url: str, user=None) -> Optional[str]:
     try:
         if url.startswith("http"):
             validate_external_image_url(url)
@@ -136,12 +237,23 @@ def get_image_base64_from_url(url: str) -> Optional[str]:
             response.raise_for_status()
             image_data = response.content
             encoded_string = base64.b64encode(image_data).decode("utf-8")
-            content_type = response.headers.get("Content-Type", "image/png")
+            content_type = response.headers.get("Content-Type", "image/png").split(
+                ";", 1
+            )[0]
             return f"data:{content_type};base64,{encoded_string}"
         else:
-            file = Files.get_file_by_id(url)
+            path = urllib.parse.urlsplit(url).path
+            local_url = re.fullmatch(r"/api/v1/files/([^/]+)/content/?", path)
+            file_id = urllib.parse.unquote(local_url.group(1)) if local_url else url
+            file = Files.get_file_by_id(file_id)
 
             if not file:
+                return None
+            if user is not None and not (
+                file.user_id == user.id
+                or user.role == "admin"
+                or has_access_to_file(file_id, "read", user)
+            ):
                 return None
 
             file_path = Storage.get_file(file.path)
@@ -150,7 +262,9 @@ def get_image_base64_from_url(url: str) -> Optional[str]:
             if file_path.is_file():
                 with open(file_path, "rb") as image_file:
                     encoded_string = base64.b64encode(image_file.read()).decode("utf-8")
-                    content_type, _ = mimetypes.guess_type(file_path.name)
+                    content_type = (file.meta or {}).get(
+                        "content_type"
+                    ) or mimetypes.guess_type(file_path.name)[0]
                     return f"data:{content_type};base64,{encoded_string}"
             else:
                 return None
@@ -179,11 +293,9 @@ def get_image_url_from_base64(request, base64_image_string, metadata, user):
 def convert_markdown_base64_images(request, content: str, metadata, user):
     def replace(match):
         base64_string = match.group(2)
-        MIN_REPLACEMENT_URL_LENGTH = 1024
-        if len(base64_string) > MIN_REPLACEMENT_URL_LENGTH:
-            url = get_image_url_from_base64(request, base64_string, metadata, user)
-            if url:
-                return f"![{match.group(1)}]({url})"
+        url = get_image_url_from_base64(request, base64_string, metadata, user)
+        if url:
+            return f"![{match.group(1)}]({url})"
         return match.group(0)
 
     return MARKDOWN_IMAGE_URL_PATTERN.sub(replace, content)
@@ -198,6 +310,31 @@ def _guess_image_content_type(url: str) -> Optional[str]:
     if ext in IMAGE_EXTENSIONS:
         return mimetypes.types_map.get(ext, "image/png")
     return None
+
+
+def _image_download_url(url: str) -> str:
+    parts = urllib.parse.urlsplit(url)
+    query = [
+        (key, value)
+        for key, value in urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
+        if key != "attachment"
+    ]
+    query.append(("attachment", "true"))
+    return urllib.parse.urlunsplit(parts._replace(query=urllib.parse.urlencode(query)))
+
+
+def _rewrite_localized_image_downloads(content: str, urls: dict) -> str:
+    """Keep provider download links on the same durable file as their image."""
+    def replace(match):
+        url = match.group(2)
+        parts = urllib.parse.urlsplit(url)
+        normalized = urllib.parse.urlunsplit(
+            parts._replace(path=parts.path.replace("/cdn/download/", "/cdn/"))
+        )
+        local_url = urls.get(url) or urls.get(normalized)
+        return f"[{match.group(1)}]({_image_download_url(local_url)})" if local_url else match.group(0)
+
+    return re.sub(r"(?<!!)\[([^\]\n]*)\]\(([^)\s]+)\)", replace, content)
 
 
 def convert_markdown_external_images_to_local(
@@ -266,7 +403,8 @@ def convert_markdown_external_images_to_local(
             url_cache[url] = None
             return match.group(0)
 
-    return MARKDOWN_IMAGE_URL_PATTERN.sub(replace, content)
+    content = MARKDOWN_IMAGE_URL_PATTERN.sub(replace, content)
+    return _rewrite_localized_image_downloads(content, url_cache)
 
 
 def looks_like_generated_image_markdown(content: str) -> bool:
@@ -323,22 +461,25 @@ def convert_markdown_generated_images_to_local(
             url_cache[url] = None
             return match.group(0)
 
-    return MARKDOWN_IMAGE_URL_PATTERN.sub(replace, content)
+    content = MARKDOWN_IMAGE_URL_PATTERN.sub(replace, content)
+    return _rewrite_localized_image_downloads(content, url_cache)
 
 
 _LOCAL_IMAGE_RE = re.compile(
-    r"(!\[.*?\]\((/api/v1/files/[^)]+)\))"
-    r"(?!\s*\n\s*\[.+?\]\(.+?\))",
+    r"(!\[.*?\]\((/api/v1/files/[^)]+)\))",
     re.MULTILINE,
 )
 
 
 def ensure_image_download_links(content: str) -> str:
-    """Append a [点击下载] link after each local image that lacks one."""
+    """Append a native download target; the conversation localizes its label."""
     def _add_link(match):
         full = match.group(1)
         url = match.group(2)
-        return f"{full}\n\n[点击下载]({url})"
+        download_url = _image_download_url(url)
+        if f"]({download_url})" in content:
+            return full
+        return f"{full}\n\n[Download]({download_url})"
     return _LOCAL_IMAGE_RE.sub(_add_link, content)
 
 

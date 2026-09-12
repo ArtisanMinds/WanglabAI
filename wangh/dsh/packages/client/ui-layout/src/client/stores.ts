@@ -28,6 +28,7 @@ export const TERMINAL_MIN_HEIGHT = 160
 type LayoutState = {
   sidebar: number
   details: number
+  detailsWidth: number
   terminalOpen: boolean
   terminalHeight: number
   narrow: boolean
@@ -40,20 +41,19 @@ type LayoutState = {
  */
 type LayoutActions = {
   setSidebar: (draft: LayoutState, px: number) => void
-  setDetails: (draft: LayoutState, px: number) => void
+  setDetails: (draft: LayoutState, px: number, ceiling?: number) => void
   toggleSidebar: (draft: LayoutState) => void
   setNarrow: (draft: LayoutState, narrow: boolean) => void
-  openDetails: (draft: LayoutState) => void
+  openDetails: (draft: LayoutState, toggle?: boolean) => void
   closeDetails: (draft: LayoutState) => void
-  openTerminal: (draft: LayoutState) => void
+  openTerminal: (draft: LayoutState, toggle?: boolean) => void
   closeTerminal: (draft: LayoutState) => void
   setTerminalHeight: (draft: LayoutState, px: number) => void
 }
 
 /**
- * Create the layout panel store handle. Column preferences are their widths,
- * so closing a column forgets its drag width and reopening restores its
- * default. Terminal visibility is independent from its retained drag height.
+ * Create the layout panel store handle. Details width and terminal height
+ * survive closing their panels.
  * Actions are the complete write set and keep drag writes inside their lower
  * bounds; AppFrame applies the viewport-relative terminal ceiling. Below the
  * auto-collapse breakpoint (AppFrame feeds setNarrow) the sidebar toggle
@@ -65,6 +65,7 @@ export function createLayoutStore(): EngineStoreHandle<LayoutState, LayoutAction
     init: (): LayoutState => ({
       sidebar: SIDEBAR_DEFAULT,
       details: 0,
+      detailsWidth: DETAILS_DEFAULT,
       terminalOpen: false,
       terminalHeight: TERMINAL_DEFAULT_HEIGHT,
       narrow: false,
@@ -72,7 +73,10 @@ export function createLayoutStore(): EngineStoreHandle<LayoutState, LayoutAction
     }),
     actions: {
       setSidebar: (d, px: number) => { d.sidebar = clampWidth(px, SIDEBAR_MIN, SIDEBAR_MAX) },
-      setDetails: (d, px: number) => { d.details = clampWidth(px, DETAILS_MIN, DETAILS_MAX) },
+      setDetails: (d, px: number, ceiling: number = DETAILS_MAX) => {
+        d.details = clampWidth(px, DETAILS_MIN, ceiling)
+        if (d.details > 0) d.detailsWidth = d.details
+      },
       // Narrow toggles flip only the override: the width preference survives
       // untouched, so re-widening restores the pre-squeeze layout.
       toggleSidebar: (d) => {
@@ -86,9 +90,12 @@ export function createLayoutStore(): EngineStoreHandle<LayoutState, LayoutAction
         d.narrow = narrow
         d.narrowExpanded = false
       },
-      openDetails: (d) => { if (d.details === 0) d.details = DETAILS_DEFAULT },
+      openDetails: (d, toggle = false) => {
+        if (toggle && d.details !== 0) d.details = 0
+        else if (d.details === 0) d.details = d.detailsWidth
+      },
       closeDetails: (d) => { d.details = 0 },
-      openTerminal: (d) => { d.terminalOpen = true },
+      openTerminal: (d, toggle = false) => { d.terminalOpen = toggle ? !d.terminalOpen : true },
       closeTerminal: (d) => { d.terminalOpen = false },
       setTerminalHeight: (d, px: number) => {
         d.terminalHeight = Math.max(TERMINAL_MIN_HEIGHT, Math.round(px))

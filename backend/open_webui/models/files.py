@@ -1,5 +1,6 @@
 import logging
 import time
+import uuid
 from typing import Optional
 
 from sqlalchemy.orm import Session
@@ -18,11 +19,11 @@ log = logging.getLogger(__name__)
 class File(Base):
     __tablename__ = "file"
     id = Column(String, primary_key=True, unique=True)
-    user_id = Column(String)
+    user_id = Column(String, index=True)
     hash = Column(Text, nullable=True)
 
     filename = Column(Text)
-    path = Column(Text, nullable=True)
+    path = Column(Text, nullable=True, index=True)
 
     data = Column(JSON, nullable=True)
     meta = Column(JSON, nullable=True)
@@ -147,6 +148,18 @@ class FilesTable:
             try:
                 result = File(**file.model_dump())
                 db.add(result)
+                data = (result.meta or {}).get("data") or {}
+                chat_id = data.get("chat_id")
+                if isinstance(chat_id, str) and chat_id:
+                    from open_webui.models.chats import Chat, ChatFile
+                    chat = db.query(Chat.id).filter_by(id=chat_id, user_id=user_id).with_for_update().first()
+                    if chat is not None:
+                        db.flush()
+                        db.add(ChatFile(
+                            id=str(uuid.uuid4()), user_id=user_id, chat_id=chat_id,
+                            file_id=result.id, message_id=data.get("message_id"),
+                            created_at=result.created_at, updated_at=result.updated_at,
+                        ))
                 db.commit()
                 db.refresh(result)
                 if result:

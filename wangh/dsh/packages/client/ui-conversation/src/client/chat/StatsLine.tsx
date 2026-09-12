@@ -12,7 +12,6 @@ import type { ContextPressureProjection, TokenUsageProjection } from '@deepseek-
 import type { ComposerBarProps } from '../contract/slots.ts'
 import type { BillingSummary } from '../contract/billing.ts'
 import type { createBillingStore } from '../stores.ts'
-import { formatTokensPerSecond } from './message-chrome.ts'
 import { assistantStepReading } from './turn-metrics.ts'
 import css from './StatsLine.module.css'
 
@@ -192,7 +191,16 @@ export const StatsLine = memo(function StatsLine({
   useSession, useProjection, useStore, actions, loadBilling, t,
 }: StatsLineProps) {
   const settledNodes = useSession(s => s.chat.legacy.nodes)
+  const turnTimings = useSession(s => s.chat.legacy.turnTimings)
   const running = useSession(s => s.running)
+  const latestTurn = useMemo(() => {
+    let latest = -1
+    let timing: { readonly startTime: number; readonly endTime?: number } | undefined
+    for (const [turn, value] of turnTimings) {
+      if (turn > latest) { latest = turn; timing = value }
+    }
+    return timing
+  }, [turnTimings])
   const usage = useProjection('tokenUsage')
   // Every figure rides the durable sessionStats projection, so paging and
   // compaction cannot change any of them; an assembly without the unit falls
@@ -247,24 +255,14 @@ export const StatsLine = memo(function StatsLine({
     ? null
     : formatCost(billing.conversationCost)
   if (conversationCost !== null) groups.push(t('stats.billing', { conversation: conversationCost }))
-  if (billing?.state === 'pending' && billing.active) {
-    groups.push(t('stats.billingPending'))
-  }
   if (stats.steps > 0) {
-    const durations: string[] = []
-    if (stats.llmMs > 0) durations.push(t('stats.llm', { duration: formatDuration(stats.llmMs) }))
-    if (stats.toolMs > 0) durations.push(t('stats.toolCall', { duration: formatDuration(stats.toolMs) }))
-    if (durations.length > 0) groups.push(durations.join(' · '))
-    const speeds: string[] = []
     if (stats.ttftSteps > 0) {
-      speeds.push(t('stats.ttftAverage', { duration: formatDuration(stats.ttftMs / stats.ttftSteps) }))
+      groups.push(t('stats.ttftAverage', { duration: formatDuration(stats.ttftMs / stats.ttftSteps) }))
     }
-    if (stats.decodeMs > 0) {
-      speeds.push(t('stats.tokensPerSecond', {
-        throughput: formatTokensPerSecond(stats.decodeTokens / (stats.decodeMs / 1_000)),
-      }))
+    if (latestTurn?.endTime !== undefined) {
+      groups.push(t('stats.elapsed', { duration: formatDuration(Math.max(0, latestTurn.endTime - latestTurn.startTime)) }))
     }
-    if (speeds.length > 0) groups.push(speeds.join(' · '))
+    if (stats.toolMs > 0) groups.push(t('stats.toolCall', { duration: formatDuration(stats.toolMs) }))
   }
   // Context occupancy deliberately lives on the composer's ContextMeter ring,
   // not here — one home per fact.

@@ -11,6 +11,7 @@
 		folders as _folders,
 		showSidebar,
 		showSearch,
+		showSkillMarket,
 		mobile,
 		showArchivedChats,
 		pinnedChats,
@@ -38,11 +39,13 @@
 		updateChatFolderIdById,
 		importChats
 	} from '$lib/apis/chats';
-	import { createNewFolder, getFolders, updateFolderParentIdById } from '$lib/apis/folders';
+	import { createNewFolder, getFolders } from '$lib/apis/folders';
 	import { checkActiveChats } from '$lib/apis/tasks';
 	import { WEBUI_API_BASE_URL, WEBUI_BASE_URL } from '$lib/constants';
 
 	import ArchivedChatsModal from './ArchivedChatsModal.svelte';
+	import Grid from '$lib/components/icons/Grid.svelte';
+	import FolderOpen from '$lib/components/icons/FolderOpen.svelte';
 	import UserMenu from './Sidebar/UserMenu.svelte';
 	import ChatItem from './Sidebar/ChatItem.svelte';
 	import Spinner from '../common/Spinner.svelte';
@@ -105,26 +108,6 @@
 			if (newFolderId && folder.id === newFolderId) {
 				folders[folder.id].new = true;
 				newFolderId = null;
-			}
-		}
-
-		// Second pass: Tie child folders to their parents
-		for (const folder of folderList) {
-			if (folder.parent_id) {
-				// Ensure the parent folder is initialized if it doesn't exist
-				if (!folders[folder.parent_id]) {
-					folders[folder.parent_id] = {}; // Create a placeholder if not already present
-				}
-
-				// Initialize childrenIds array if it doesn't exist and add the current folder id
-				folders[folder.parent_id].childrenIds = folders[folder.parent_id].childrenIds
-					? [...folders[folder.parent_id].childrenIds, folder.id]
-					: [folder.id];
-
-				// Sort the children by updated_at field
-				folders[folder.parent_id].childrenIds.sort((a, b) => {
-					return folders[b].updated_at - folders[a].updated_at;
-				});
 			}
 		}
 	};
@@ -337,6 +320,7 @@
 	};
 
 	const onKeyDown = (e) => {
+		if (e.key === 'Escape') resizeEndHandler();
 		if (e.key === 'Shift') {
 			shiftKey = true;
 		}
@@ -349,52 +333,73 @@
 	};
 
 	const onBlur = () => {
+		resizeEndHandler();
 		shiftKey = false;
 		selectedChatId = null;
 	};
 
 	const MIN_WIDTH = 220;
-	const MAX_WIDTH = 480;
-
-	let isResizing = false;
-
+	let resizePointerId: number | null = null;
+	let resizeHandle: HTMLButtonElement | null = null;
+	let resizeFrame = 0;
 	let startWidth = 0;
 	let startClientX = 0;
+	let latestClientX = 0;
+	let resizedWidth = 0;
+	let maxSidebarWidth = 0;
 
-	const resizeStartHandler = (e: MouseEvent) => {
-		if ($mobile) return;
-		isResizing = true;
-
+	const resizeStartHandler = (e: PointerEvent) => {
+		if ($mobile || e.button !== 0 || !e.isPrimary || resizePointerId !== null) return;
+		e.preventDefault();
+		resizeHandle = e.currentTarget as HTMLButtonElement;
+		resizePointerId = e.pointerId;
+		resizeHandle.setPointerCapture(e.pointerId);
 		startClientX = e.clientX;
-		startWidth = $sidebarWidth ?? 260;
+		latestClientX = e.clientX;
+		startWidth = navElement.getBoundingClientRect().width;
+		resizedWidth = startWidth;
+		maxSidebarWidth = Math.max(MIN_WIDTH, document.documentElement.clientWidth / 2);
+		document.documentElement.setAttribute('data-sidebar-resizing', '');
+	};
 
-		document.body.style.userSelect = 'none';
+	const applySidebarResize = () => {
+		resizeFrame = 0;
+		const width = Math.round(Math.min(maxSidebarWidth, Math.max(MIN_WIDTH, startWidth + latestClientX - startClientX)));
+		if (width === resizedWidth) return;
+		resizedWidth = width;
+		document.documentElement.style.setProperty('--sidebar-width', `${width}px`);
 	};
 
 	const resizeEndHandler = () => {
-		if (!isResizing) return;
-		isResizing = false;
-
-		document.body.style.userSelect = '';
-		localStorage.setItem('sidebarWidth', String($sidebarWidth));
+		if (resizePointerId === null) return;
+		cancelAnimationFrame(resizeFrame);
+		applySidebarResize();
+		const pointerId = resizePointerId;
+		resizePointerId = null;
+		if (resizeHandle?.hasPointerCapture(pointerId)) resizeHandle.releasePointerCapture(pointerId);
+		resizeHandle = null;
+		document.documentElement.removeAttribute('data-sidebar-resizing');
+		sidebarWidth.set(resizedWidth);
+		localStorage.setItem('sidebarWidth', String(resizedWidth));
 	};
 
-	const resizeSidebarHandler = (endClientX) => {
-		const dx = endClientX - startClientX;
-		const newSidebarWidth = Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, startWidth + dx));
-
-		sidebarWidth.set(newSidebarWidth);
-		document.documentElement.style.setProperty('--sidebar-width', `${newSidebarWidth}px`);
+	const resizeMoveHandler = (e: PointerEvent) => {
+		if (resizePointerId !== e.pointerId) return;
+		if ((e.buttons & 1) === 0) {
+			resizeEndHandler();
+			return;
+		}
+		latestClientX = e.clientX;
+		if (resizeFrame === 0) resizeFrame = requestAnimationFrame(applySidebarResize);
 	};
 
 	onMount(() => {
 		const width = Number(localStorage.getItem('sidebarWidth'));
-		if (!Number.isNaN(width) && width >= MIN_WIDTH && width <= MAX_WIDTH) {
-			sidebarWidth.set(width);
+		if (Number.isFinite(width) && width >= MIN_WIDTH) {
+			sidebarWidth.set(Math.min(width, Math.max(MIN_WIDTH, document.documentElement.clientWidth / 2)));
 		}
 
-		document.documentElement.style.setProperty('--sidebar-width', `${$sidebarWidth}px`);
-		sidebarWidth.subscribe((w) => {
+		const unsubscribeWidth = sidebarWidth.subscribe((w) => {
 			document.documentElement.style.setProperty('--sidebar-width', `${w}px`);
 		});
 
@@ -478,6 +483,8 @@
 		});
 
 		return () => {
+			resizeEndHandler();
+			unsubscribeWidth();
 			unsubscribers.forEach((unsubscriber) => unsubscriber());
 
 			window.removeEventListener('keydown', onKeyDown);
@@ -537,18 +544,6 @@
 		}, 0);
 	};
 
-	const itemClickHandler = async () => {
-		selectedChatId = null;
-		chatId.set('');
-
-		if ($mobile) {
-			showSidebar.set(false);
-		}
-
-		await tick();
-	};
-
-	const isWindows = /Windows/i.test(navigator.userAgent);
 </script>
 
 <ArchivedChatsModal
@@ -598,12 +593,8 @@
 ></button>
 
 <svelte:window
-	on:mousemove={(e) => {
-		if (!isResizing) return;
-		resizeSidebarHandler(e.clientX);
-	}}
-	on:mouseup={() => {
-		resizeEndHandler();
+	on:pointermove={(e) => {
+		shiftKey = e.shiftKey;
 	}}
 />
 
@@ -613,7 +604,7 @@
 		id="sidebar"
 	>
 		<button
-			class="flex flex-col flex-1 {isWindows ? 'cursor-pointer' : 'cursor-[e-resize]'}"
+			class="flex flex-col flex-1 cursor-pointer"
 			on:click={async () => {
 				showSidebar.set(!$showSidebar);
 			}}
@@ -624,9 +615,7 @@
 					placement="right"
 				>
 					<button
-						class="flex rounded-xl hover:bg-gray-100 dark:hover:bg-gray-850 transition group {isWindows
-							? 'cursor-pointer'
-							: 'cursor-[e-resize]'}"
+						class="flex rounded-xl hover:bg-gray-100 dark:hover:bg-gray-850 transition group cursor-pointer"
 						aria-label={$showSidebar ? $i18n.t('Close Sidebar') : $i18n.t('Open Sidebar')}
 					>
 						<div class=" self-center flex items-center justify-center size-9">
@@ -678,7 +667,16 @@
 						</button>
 					</Tooltip>
 				</div>
-
+				<div>
+					<Tooltip content={$i18n.t('Skill Market')} placement="right">
+						<button type="button" class="flex rounded-lg hover:bg-gray-100 dark:hover:bg-gray-850" aria-label={$i18n.t('Skill Market')} on:click|stopPropagation={() => showSkillMarket.set(true)}>
+							<span class="flex size-9 items-center justify-center"><Grid className="size-4.5" /></span>
+						</button>
+					</Tooltip>
+					<Tooltip content={$i18n.t('Workspace')} placement="right">
+						<a href="/workspace" class="flex rounded-lg hover:bg-gray-100 dark:hover:bg-gray-850" aria-label={$i18n.t('Workspace')}><span class="flex size-9 items-center justify-center"><FolderOpen className="size-4.5" /></span></a>
+					</Tooltip>
+				</div>
 			</div>
 		</button>
 
@@ -738,7 +736,7 @@
 				: 'invisible'}"
 		>
 			<div
-				class="sidebar px-[0.5625rem] pt-2 pb-1.5 flex justify-between space-x-1 text-gray-600 dark:text-gray-400 sticky top-0 z-10 -mb-3"
+				class="sidebar shrink-0 px-[0.5625rem] pt-2 pb-1.5 flex justify-between space-x-1 text-gray-600 dark:text-gray-400 sticky top-0 z-10 -mb-3"
 			>
 				<a
 					class="flex items-center rounded-xl size-8.5 h-full justify-center hover:bg-gray-100/50 dark:hover:bg-gray-850/50 transition no-drag-region"
@@ -773,9 +771,7 @@
 					placement="bottom"
 				>
 					<button
-						class="flex rounded-xl size-8.5 justify-center items-center hover:bg-gray-100/50 dark:hover:bg-gray-850/50 transition {isWindows
-							? 'cursor-pointer'
-							: 'cursor-[w-resize]'}"
+						class="flex rounded-xl size-8.5 justify-center items-center hover:bg-gray-100/50 dark:hover:bg-gray-850/50 transition cursor-pointer"
 						on:click={() => {
 							showSidebar.set(!$showSidebar);
 						}}
@@ -794,59 +790,130 @@
 				></div>
 			</div>
 
+			<div class="shrink-0 pt-3 pb-1.5">
+				<div class="px-[0.4375rem] flex justify-center text-gray-800 dark:text-gray-200">
+					<button
+						type="button"
+						class="group grow flex items-center space-x-3 rounded-2xl px-2.5 py-2 hover:bg-gray-100 dark:hover:bg-gray-900 transition outline-none"
+						draggable="false"
+						on:click={newChatHandler}
+						aria-label={$i18n.t('New Chat')}
+					>
+						<div class="self-center">
+							<PencilSquare className=" size-4.5" strokeWidth="2" />
+						</div>
+
+						<div class="flex flex-1 self-center translate-y-[0.5px]">
+							<div class=" self-center text-sm font-primary">{$i18n.t('New Chat')}</div>
+						</div>
+
+						<HotkeyHint name="newChat" className=" group-hover:visible invisible" />
+					</button>
+				</div>
+
+				<div class="px-[0.4375rem] flex justify-center text-gray-800 dark:text-gray-200">
+					<button
+						id="sidebar-search-button"
+						class="group grow flex items-center space-x-3 rounded-2xl px-2.5 py-2 hover:bg-gray-100 dark:hover:bg-gray-900 transition outline-none"
+						on:click={() => {
+							showSearch.set(true);
+						}}
+						draggable="false"
+						aria-label={$i18n.t('Search')}
+					>
+						<div class="self-center">
+							<Search strokeWidth="2" className="size-4.5" />
+						</div>
+
+						<div class="flex flex-1 self-center translate-y-[0.5px]">
+							<div class=" self-center text-sm font-primary">{$i18n.t('Search')}</div>
+						</div>
+						<HotkeyHint name="search" className=" group-hover:visible invisible" />
+					</button>
+				</div>
+				<div class="px-[0.4375rem] flex justify-center text-gray-800 dark:text-gray-200">
+					<button type="button" class="group grow flex items-center gap-3 rounded-2xl px-2.5 py-2 hover:bg-gray-100 dark:hover:bg-gray-900" aria-label={$i18n.t('Skill Market')} on:click={() => showSkillMarket.set(true)}>
+						<Grid className="size-4.5 shrink-0" />
+						<span class="text-sm font-primary">{$i18n.t('Skill Market')}</span>
+					</button>
+				</div>
+				<div class="px-[0.4375rem] flex justify-center text-gray-800 dark:text-gray-200">
+					<a href="/workspace" class="grow flex items-center gap-3 rounded-2xl px-2.5 py-2 hover:bg-gray-100 dark:hover:bg-gray-900" aria-label={$i18n.t('Workspace')}><FolderOpen className="size-4.5 shrink-0" /><span class="text-sm font-primary">{$i18n.t('Workspace')}</span></a>
+				</div>
+			</div>
+
 			<div
-				class="relative flex flex-col flex-1 overflow-y-auto scrollbar-hidden pt-3 pb-3"
+				data-sidebar-history
+				class="relative min-h-0 flex-1 overflow-y-auto scrollbar-hidden pb-3"
 				on:scroll={(e) => {
-					if (e.target.scrollTop === 0) {
-						scrollTop = 0;
-					} else {
-						scrollTop = e.target.scrollTop;
-					}
+					scrollTop = e.target.scrollTop;
 				}}
 			>
-				<div class="pb-1.5">
-					<div class="px-[0.4375rem] flex justify-center text-gray-800 dark:text-gray-200">
-						<button
-							type="button"
-							class="group grow flex items-center space-x-3 rounded-2xl px-2.5 py-2 hover:bg-gray-100 dark:hover:bg-gray-900 transition outline-none"
-							draggable="false"
-							on:click={newChatHandler}
-							aria-label={$i18n.t('New Chat')}
-						>
-							<div class="self-center">
-								<PencilSquare className=" size-4.5" strokeWidth="2" />
-							</div>
+				{#if $pinnedChats.length > 0}
+					<Folder
+						id="sidebar-pinned-chats"
+						className="px-2 mt-2"
+						chevron={true}
+						on:import={(e) => {
+							importChatHandler(e.detail, true);
+						}}
+						on:drop={async (e) => {
+							const { type, id, item } = e.detail;
 
-							<div class="flex flex-1 self-center translate-y-[0.5px]">
-								<div class=" self-center text-sm font-primary">{$i18n.t('New Chat')}</div>
-							</div>
+							if (type === 'chat') {
+								let chat = await getChatById(localStorage.token, id).catch(() => null);
+								if (!chat && item) {
+									chat = await importChats(localStorage.token, [
+										{
+											chat: item.chat,
+											meta: item?.meta ?? {},
+											pinned: false,
+											folder_id: null,
+											created_at: item?.created_at ?? null,
+											updated_at: item?.updated_at ?? null
+										}
+									]);
+								}
 
-							<HotkeyHint name="newChat" className=" group-hover:visible invisible" />
-						</button>
-					</div>
+								if (chat) {
+									if (!chat.pinned) {
+										await toggleChatPinnedStatusById(localStorage.token, chat.id);
+									}
 
-					<div class="px-[0.4375rem] flex justify-center text-gray-800 dark:text-gray-200">
-						<button
-							id="sidebar-search-button"
-							class="group grow flex items-center space-x-3 rounded-2xl px-2.5 py-2 hover:bg-gray-100 dark:hover:bg-gray-900 transition outline-none"
-							on:click={() => {
-								showSearch.set(true);
-							}}
-							draggable="false"
-							aria-label={$i18n.t('Search')}
-						>
-							<div class="self-center">
-								<Search strokeWidth="2" className="size-4.5" />
-							</div>
-
-							<div class="flex flex-1 self-center translate-y-[0.5px]">
-								<div class=" self-center text-sm font-primary">{$i18n.t('Search')}</div>
-							</div>
-							<HotkeyHint name="search" className=" group-hover:visible invisible" />
-						</button>
-					</div>
-
-				</div>
+									initChatList();
+								}
+							}
+						}}
+						name={$i18n.t('Pinned')}
+					>
+						<div class="flex flex-col text-gray-900 dark:text-gray-200">
+							{#each $pinnedChats as chat, idx (`pinned-chat-${chat?.id ?? idx}`)}
+								<ChatItem
+									className=""
+									id={chat.id}
+									title={chat.title}
+									createdAt={chat.created_at}
+									updatedAt={chat.updated_at}
+									{shiftKey}
+									selected={selectedChatId === chat.id}
+									on:select={() => {
+										selectedChatId = chat.id;
+									}}
+									on:unselect={() => {
+										selectedChatId = null;
+									}}
+									on:change={async () => {
+										initChatList();
+									}}
+									on:tag={(e) => {
+										const { type, name } = e.detail;
+										tagEventHandler(type, name, chat.id);
+									}}
+								/>
+							{/each}
+						</div>
+					</Folder>
+				{/if}
 
 				{#if $config?.features?.enable_folders && ($user?.role === 'admin' || ($user?.permissions?.features?.folders ?? true))}
 					<Folder
@@ -854,38 +921,17 @@
 						bind:open={showFolders}
 						className="px-2 mt-0.5"
 						name={$i18n.t('Folders')}
-						chevron={false}
+						chevron={true}
 						onAdd={() => {
 							showCreateFolderModal = true;
 						}}
 						onAddLabel={$i18n.t('New Folder')}
-						on:drop={async (e) => {
-							const { type, id } = e.detail;
-
-							if (type === 'folder') {
-								if (folders[id].parent_id === null) {
-									return;
-								}
-
-								const res = await updateFolderParentIdById(localStorage.token, id, null).catch(
-									(error) => {
-										toast.error(`${error}`);
-										return null;
-									}
-								);
-
-								if (res) {
-									await initFolders();
-								}
-							}
-						}}
 					>
 						<Folders
 							bind:folderRegistry
 							{folders}
 							{shiftKey}
 							onDelete={() => {
-								selectedFolder.set(null);
 								initChatList();
 							}}
 							on:update={() => {
@@ -906,10 +952,7 @@
 					id="sidebar-chats"
 					className="px-2 mt-0.5"
 					name={$i18n.t('Chats')}
-					chevron={false}
-					on:change={() => {
-						selectedFolder.set(null);
-					}}
+					chevron={true}
 					on:import={(e) => {
 						importChatHandler(e.detail);
 					}}
@@ -932,7 +975,6 @@
 							}
 
 							if (chat) {
-								console.log(chat);
 								if (chat.folder_id) {
 									const res = await updateChatFolderIdById(localStorage.token, chat.id, null).catch(
 										(error) => {
@@ -952,111 +994,10 @@
 
 								initChatList();
 							}
-						} else if (type === 'folder') {
-							if (folders[id].parent_id === null) {
-								return;
-							}
-
-							const res = await updateFolderParentIdById(localStorage.token, id, null).catch(
-								(error) => {
-									toast.error(`${error}`);
-									return null;
-								}
-							);
-
-							if (res) {
-								await initFolders();
-							}
 						}
 					}}
 				>
-					{#if $pinnedChats.length > 0}
-						<div class="mb-1">
-							<div class="flex flex-col space-y-1 rounded-xl">
-								<Folder
-									id="sidebar-pinned-chats"
-									buttonClassName=" text-gray-500"
-									on:import={(e) => {
-										importChatHandler(e.detail, true);
-									}}
-									on:drop={async (e) => {
-										const { type, id, item } = e.detail;
-
-										if (type === 'chat') {
-											let chat = await getChatById(localStorage.token, id).catch(() => null);
-											if (!chat && item) {
-												chat = await importChats(localStorage.token, [
-													{
-														chat: item.chat,
-														meta: item?.meta ?? {},
-														pinned: false,
-														folder_id: null,
-														created_at: item?.created_at ?? null,
-														updated_at: item?.updated_at ?? null
-													}
-												]);
-											}
-
-											if (chat) {
-												console.log(chat);
-												if (chat.folder_id) {
-													const res = await updateChatFolderIdById(
-														localStorage.token,
-														chat.id,
-														null
-													).catch((error) => {
-														toast.error(`${error}`);
-														return null;
-													});
-													if (res) {
-														folderRegistry[chat.folder_id]?.setFolderItems();
-													}
-												}
-
-												if (!chat.pinned) {
-													await toggleChatPinnedStatusById(localStorage.token, chat.id);
-												}
-
-												initChatList();
-											}
-										}
-									}}
-									name={$i18n.t('Pinned')}
-								>
-									<div
-										class="ml-3 pl-1 mt-[1px] flex flex-col overflow-y-auto scrollbar-hidden border-s border-gray-100 dark:border-gray-900 text-gray-900 dark:text-gray-200"
-									>
-										{#each $pinnedChats as chat, idx (`pinned-chat-${chat?.id ?? idx}`)}
-											<ChatItem
-												className=""
-												id={chat.id}
-												title={chat.title}
-												createdAt={chat.created_at}
-												updatedAt={chat.updated_at}
-												{shiftKey}
-												selected={selectedChatId === chat.id}
-												on:select={() => {
-													selectedChatId = chat.id;
-												}}
-												on:unselect={() => {
-													selectedChatId = null;
-												}}
-												on:change={async () => {
-													initChatList();
-												}}
-												on:tag={(e) => {
-													const { type, name } = e.detail;
-													tagEventHandler(type, name, chat.id);
-												}}
-											/>
-										{/each}
-									</div>
-								</Folder>
-							</div>
-						</div>
-					{/if}
-
-					<div class=" flex-1 flex flex-col overflow-y-auto scrollbar-hidden">
+					<div class="flex flex-col">
 						<div class="pt-1.5">
 							{#if $chats}
 								{#each $chats as chat, idx (`chat-${chat?.id ?? idx}`)}
@@ -1142,7 +1083,7 @@
 				</Folder>
 			</div>
 
-			<div class="px-1.5 pt-1.5 pb-2 sticky bottom-0 z-10 -mt-3 sidebar">
+			<div class="shrink-0 px-1.5 pt-1.5 pb-2 sticky bottom-0 z-10 -mt-3 sidebar">
 				<div
 					class=" sidebar-bg-gradient-to-t bg-linear-to-t from-gray-50 dark:from-gray-950 to-transparent from-50% pointer-events-none absolute inset-0 -z-10 -mt-6"
 				></div>
@@ -1181,15 +1122,55 @@
 
 	{#if !$mobile}
 		<button
-			class="relative flex items-center justify-center group border-l border-gray-50 dark:border-gray-850/30 hover:border-gray-200 dark:hover:border-gray-800 transition z-20"
+			class="sidebar-resizer"
 			id="sidebar-resizer"
-			on:mousedown={resizeStartHandler}
+			on:pointerdown={resizeStartHandler}
+			on:pointermove={resizeMoveHandler}
+			on:pointerup={resizeEndHandler}
+			on:pointercancel={resizeEndHandler}
+			on:lostpointercapture={resizeEndHandler}
 			type="button"
-			aria-label="Resize sidebar"
-		>
-			<div
-				class=" absolute -left-1.5 -right-1.5 -top-0 -bottom-0 z-20 cursor-col-resize bg-transparent"
-			></div>
-		</button>
+			aria-label={$i18n.t('Resize sidebar')}
+		></button>
 	{/if}
 {/if}
+
+<style>
+	.sidebar-resizer {
+		position: fixed;
+		inset-block: 0;
+		left: calc(var(--sidebar-width) - 8px);
+		z-index: 40;
+		width: 16px;
+		padding: 0;
+		border: 0;
+		outline: none;
+		background: transparent;
+		cursor: col-resize;
+		touch-action: none;
+		-webkit-app-region: no-drag;
+	}
+	.sidebar-resizer::after {
+		content: '';
+		position: absolute;
+		inset-block: 0;
+		left: 8px;
+		width: 1px;
+		background: transparent;
+	}
+	.sidebar-resizer:hover::after,
+	.sidebar-resizer:focus-visible::after {
+		background: #9ca3af;
+	}
+	:global(html[data-sidebar-resizing] body) {
+		user-select: none;
+		cursor: col-resize;
+	}
+	:global(html[data-sidebar-resizing] iframe) {
+		pointer-events: none;
+	}
+	:global(html[data-sidebar-resizing] #sidebar),
+	:global(html[data-sidebar-resizing] #chat-container) {
+		transition: none;
+	}
+</style>

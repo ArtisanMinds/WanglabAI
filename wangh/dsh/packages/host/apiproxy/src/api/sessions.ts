@@ -128,6 +128,8 @@ export interface ModelCatalogModel {
   iconUrl?: string
   /** Adapter-declared request modalities; absence means the capability is unknown. */
   inputModalities?: readonly ModelModality[]
+  /** Explicit host-configured image-output model; never inferred from its name. */
+  isImageModel?: boolean
   /** Exact-route reasoning metadata when the adapter exposes it. */
   reasoning?: ModelReasoning
   /** Optional administrator tag used as the model's visible grouping label. */
@@ -257,16 +259,17 @@ export interface SessionSearchItem {
 
 /** Session-domain unary methods (the map keys session.* of RpcMethodMap). */
 export interface SessionsApi {
-  /** Lists persisted sessions (updatedAt descending). v1 returns everything; cursor is a reserved seat, unimplemented. */
-  list(request: RpcRequest<{ cursor?: string }>): Promise<RpcResponse<{ items: SessionSummary[] }>>
+  /** Lists persisted sessions newest first, optionally limited to selected identities. Cursor is reserved. */
+  list(request: RpcRequest<{ cursor?: string; sessionIds?: SessionId[] }>): Promise<RpcResponse<{ items: SessionSummary[] }>>
 
   /**
    * Searches the current user/assistant/steering message surface across
    * sessions visible to `list`. Results contain at most 20 sessions and carry
    * no continuation cursor; `hasMore` asks the client to refine the query.
+   * An optional sessionIds selection narrows the list-visible set before matching.
    */
   search(
-    request: RpcRequest<{ query: string }>,
+    request: RpcRequest<{ query: string; sessionIds?: SessionId[] }>,
     signal: AbortSignal,
   ): Promise<RpcResponse<{ items: SessionSearchItem[]; hasMore: boolean }>>
 
@@ -287,6 +290,20 @@ export interface SessionsApi {
    */
   create(request: RpcRequest<{ workspaceId?: WorkspaceId; cwd?: string; sessionId?: SessionId; agentPreset?: string }>):
   Promise<RpcResponse<{ sessionId: SessionId; agentPreset?: string; projections?: SessionProjectionsBlock }>>
+
+  /**
+   * Import trusted historical events into a new session and flush persistence before acknowledgement.
+   * Retries require the stored prefix to equal the imported events. Embedding gateways restrict
+   * this method to their service; browsers never supply event logs.
+   * @param request - service-owned session identity, working directory, and historical events.
+   * @returns the imported session identity after persistence completes.
+   */
+  importHistory(request: RpcRequest<{
+    sessionId: SessionId
+    cwd: string
+    agentPreset?: string
+    events: SessionEvent[]
+  }>): Promise<RpcResponse<{ sessionId: SessionId }>>
 
   /**
    * Reads a window of history events; page boundaries align to append-origin message
@@ -328,6 +345,21 @@ export interface SessionsApi {
   }>):
   Promise<RpcResponse<{ selected: ModelSelection }>>
 
+  /**
+   * Bind an execution owner's authorized route without changing the user's model choice.
+   * A null selection releases only that owner's binding; a later owner's binding survives.
+   * Optional tools restrict both exposure and execution for the binding's lifetime.
+   * includeRuntimeContext=false suppresses dynamic environment messages until release.
+   * Embedding gateways restrict this operation to their execution service.
+   */
+  bindModel(request: RpcRequest<{
+    sessionId: SessionId
+    owner: string
+    selection: ModelSelection | null
+    tools?: string[]
+    includeRuntimeContext?: boolean
+  }>): Promise<RpcResponse<{ applied: boolean }>>
+
   /** Replace the session-scoped function tool set used by DSH for the next turn. */
   setTools(request: RpcRequest<{
     sessionId: SessionId
@@ -363,14 +395,6 @@ export interface SessionsApi {
   ): Promise<RpcResponse<{ tags: string[] }>>
 
   /**
-   * Sends a message. content is core's ContentBlock[] verbatim; mode maps 1:1 — queue→send, steer→steer.
-   * A prompt whose content is exactly one text block starting with '/' is a slash command: the host
-   * executes it through the command registry (mode-agnostic) and it is never sent to the model. A
-   * successful command returns ok with the command slot (its success text, when the command produced
-   * one — carried for future rendering; the state change is the feedback). A usage/state error is an
-   * RPC error with code command-error; an unrecognized name is an RPC error with code unknown-command.
-   */
-  /**
    * Forks a new session from a completed-turn prefix of the source. `atSeq`
    * anchors the cut: the boundary is the first `turn/end` at or after it
    * (a message's fork button passes the message seq, so the fork includes
@@ -383,8 +407,11 @@ export interface SessionsApi {
    * without acquiring an Agent. Workspace attachment follows the source
    * directly, or the nearest workspace-owning ancestor when the source is a
    * subagent.
+   * `beforeSeq` selects the opening user message of the latest turn and excludes
+   * that whole turn, including when it is the first. Earlier user messages and
+   * injected context are refused; `beforeSeq` is mutually exclusive with `atSeq`.
    */
-  fork(request: RpcRequest<{ sessionId: SessionId; atSeq?: number }>):
+  fork(request: RpcRequest<{ sessionId: SessionId; atSeq?: number; beforeSeq?: number }>):
   Promise<RpcResponse<{ sessionId: SessionId }>>
 
   /**
@@ -400,7 +427,7 @@ export interface SessionsApi {
     content: PromptContentPart[]
     clientTimeZone?: string
   }>):
-  Promise<RpcResponse<{ accepted: true; command?: { kind: 'success'; text?: string } }>>
+  Promise<RpcResponse<{ accepted: true }>>
 
   /** Reads one durable image after proving that this session's log references its id. */
   attachment(request: RpcRequest<{ sessionId: SessionId; attachmentId: AttachmentIdType }>):

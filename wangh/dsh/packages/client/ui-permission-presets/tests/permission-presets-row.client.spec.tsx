@@ -3,10 +3,12 @@ import { Context } from '@deepseek-ai/cordis'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { bindSnapshotSelector } from '@deepseek-ai/dsh-client-test-runtime'
+import { en as commonEn } from '@deepseek-ai/dsh-client-locale/src/locales/en.ts'
+import { zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/zh.ts'
 import type { SettingsNamespaceView } from '@deepseek-ai/dsh-api-remotes/client'
 import { SettingsSchemaService } from '@deepseek-ai/dsh-client-ui-settings/src/client/schema.ts'
 import { PermissionRow, type PermissionRowProps } from '../src/client/PermissionRow.tsx'
-import { en } from '../src/client/locales.ts'
+import { en, zh } from '../src/client/locales.ts'
 import { SettingsDescribeMirror } from '@deepseek-ai/dsh-client-ui-settings/src/client/settings-mirror.ts'
 import { PermissionPresetSettingsController } from '../src/client/settings-store.ts'
 
@@ -47,8 +49,10 @@ function ok<T>(value: T) {
   return { rpcId: 'test', result: { ok: true as const, value } }
 }
 
-const dictionary: Record<string, string> = en
+const dictionary: Record<string, string> = { ...commonEn, ...en }
 const t: PermissionRowProps['t'] = key => dictionary[key] ?? key
+const chineseDictionary: Record<string, string> = { ...commonZh, ...zh }
+const tZh: PermissionRowProps['t'] = key => chineseDictionary[key] ?? key
 const runtime = {
   useSessions: (() => { throw new Error('unused') }) as never,
   useWorkspaces: (() => { throw new Error('unused') }) as never,
@@ -67,6 +71,34 @@ function mount(controller: PermissionPresetSettingsController) {
 }
 
 describe('PermissionRow', () => {
+  it('localizes loaded options and the confirmation without changing the saved preset', async () => {
+    const mutate = vi.fn()
+    const controller = derivedController({
+      settings: {
+        describe: () => Promise.resolve(ok({ writable: true, hasDocument: false, namespaces: [view('workspace-write')] })),
+        mutate,
+      },
+    })
+    const props = {
+      ...runtime,
+      load: () => controller.load(),
+      select: (preset: string) => controller.select(preset),
+      usePermission: bindSnapshotSelector(controller.store),
+      t,
+    }
+    const rendered = render(<PermissionRow {...props} />)
+    await screen.findByRole('button', { name: 'Workspace Write' })
+    rendered.rerender(<PermissionRow {...props} t={tZh} />)
+    fireEvent.click(screen.getByRole('button', { name: '工作区写入' }))
+    expect(screen.getByRole('menuitem', { name: '只读' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('menuitem', { name: '完全访问' }))
+    expect(screen.getByRole('dialog', { name: '确认启用完全访问？' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '启用完全访问' }).hasAttribute('disabled')).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
+    expect(controller.store.getSnapshot().currentValue).toBe('workspace-write')
+    expect(mutate).not.toHaveBeenCalled()
+  })
+
   it('loads the descriptor, opens the menu, and selects a new default', async () => {
     const mutate = vi.fn(() => Promise.resolve(ok(view('workspace-write', 1))))
     const controller = derivedController({

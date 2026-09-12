@@ -176,8 +176,8 @@ export async function scanRoot(root: PresetRoot): Promise<AgentPreset[]> {
  */
 export async function discoverPresets(roots: readonly PresetRoot[]): Promise<AgentPreset[]> {
   const byId = new Map<string, AgentPreset>()
-  for (const root of roots) {
-    for (const preset of await scanRoot(root)) {
+  for (const presets of await Promise.all(roots.map(scanRoot))) {
+    for (const preset of presets) {
       if (byId.has(preset.id)) continue
       byId.set(preset.id, preset)
     }

@@ -36,11 +36,12 @@ const SEARCH_TITLES: Record<string, string> = {
  * settled call with no search card surfaces its model-facing text through
  * ToolRow's Output section, since the keyed SearchRow owns this render slot.
  */
-export function SearchRow({ toolName, block, inspect, t }: SearchRowProps) {
+export function SearchRow({ toolName, block, inspect, t, expandedByDefault }: SearchRowProps) {
   const model = toolRowModel(toolName, block)
   const search = searchCardModel(block)
   return (
     <ToolRow
+      expandedByDefault={expandedByDefault}
       t={t}
       variant={model.variant}
       toolName={toolName}

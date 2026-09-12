@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /** Chat-store actions, scoped persistence, and instance isolation. */
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createChatStore } from '../src/client/stores.ts'
 
 const KEY = 'dsh.conversation.chat'
@@ -15,6 +15,7 @@ describe('createChatStore', () => {
     expect(store.store.getSnapshot()).toEqual({
       selection: null,
       draft: '',
+      draftFiles: [],
       view: null,
       inspect: null,
       file: null,
@@ -50,6 +51,10 @@ describe('createChatStore', () => {
     const handle = createChatStore()
     const s1 = handle.create('sess-1')
     s1.actions.setDraft('draft for one')
+    const file = { path: '/workspace/report.pdf', reference: {
+      source: 'reference', ref: '@/workspace/report.pdf', label: 'report.pdf', clipboardText: '@/workspace/report.pdf',
+    } }
+    s1.actions.setDraftFiles([file])
     s1.actions.select({ turnSeq: 1 })
 
     // Scope-suffixed key: each session persists separately.
@@ -59,11 +64,26 @@ describe('createChatStore', () => {
     // A rebuilt instance under the same scope key rehydrates the state.
     const again = createChatStore().create('sess-1')
     expect(again.store.getSnapshot().draft).toBe('draft for one')
+    expect(again.store.getSnapshot().draftFiles).toEqual([file])
     expect(again.store.getSnapshot().selection).toEqual({ turnSeq: 1 })
 
     // A sibling scope starts clean.
     const other = createChatStore().create('sess-2')
     expect(other.store.getSnapshot().draft).toBe('')
+    expect(other.store.getSnapshot().draftFiles).toEqual([])
+  })
+
+  it('starts a fresh embedded Session on Files while preserving an existing details selection', () => {
+    vi.stubGlobal('__DSH_EMBEDDED__', true)
+    try {
+      const first = createChatStore().create('embedded-first')
+      expect(first.store.getSnapshot().detailsMode).toBe('workspace')
+      first.actions.setDetailsMode('details')
+      expect(createChatStore().create('embedded-first').store.getSnapshot().detailsMode).toBe('details')
+      expect(createChatStore().create('embedded-rebound').store.getSnapshot().detailsMode).toBe('workspace')
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('clearPersisted removes the scope entry (session-death cleanup hook)', () => {

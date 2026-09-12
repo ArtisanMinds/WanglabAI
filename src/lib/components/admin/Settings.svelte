@@ -10,7 +10,6 @@
 	import General from './Settings/General.svelte';
 	import Models from './Settings/Models.svelte';
 	import Connections from './Settings/Connections.svelte';
-	import Credit from './Settings/Credit.svelte';
 
 	import Search from '../icons/Search.svelte';
 
@@ -23,9 +22,7 @@
 	$: if (!contentOnly) {
 		const pathParts = $page.url.pathname.split('/');
 		const tabFromPath = pathParts[pathParts.length - 1];
-		selectedTab = ['general', 'credit', 'connections', 'models', 'db'].includes(
-			tabFromPath
-		)
+		selectedTab = ['general', 'connections', 'models', 'db'].includes(tabFromPath)
 			? tabFromPath
 			: 'general';
 	}
@@ -65,14 +62,10 @@
 				'authentication',
 				'reverse proxy',
 				'webhook',
-				'community'
+				'community',
+				'credit',
+				'initial balance'
 			]
-		},
-		{
-			id: 'credit',
-			title: 'Credit',
-			route: '/admin/settings/credit',
-			keywords: ['credit']
 		},
 		{
 			id: 'connections',
@@ -134,7 +127,7 @@
 	});
 </script>
 
-<div class="flex flex-col lg:flex-row w-full h-full pb-2 lg:space-x-4">
+<div class="flex min-w-0 min-h-0 flex-col lg:flex-row w-full h-full pb-2 lg:space-x-4">
 	{#if !contentOnly}
 		<div
 			id="admin-settings-tabs-container"
@@ -183,19 +176,6 @@
 								<path
 									fill-rule="evenodd"
 									d="M6.955 1.45A.5.5 0 0 1 7.452 1h1.096a.5.5 0 0 1 .497.45l.17 1.699c.484.12.94.312 1.356.562l1.321-1.081a.5.5 0 0 1 .67.033l.774.775a.5.5 0 0 1 .034.67l-1.08 1.32c.25.417.44.873.561 1.357l1.699.17a.5.5 0 0 1 .45.497v1.096a.5.5 0 0 1-.45.497l-1.699.17c-.12.484-.312.94-.562 1.356l1.082 1.322a.5.5 0 0 1-.034.67l-.774.774a.5.5 0 0 1-.67.033l-1.322-1.08c-.416.25-.872.44-1.356.561l-.17 1.699a.5.5 0 0 1-.497.45H7.452a.5.5 0 0 1-.497-.45l-.17-1.699a4.973 4.973 0 0 1-1.356-.562L4.108 13.37a.5.5 0 0 1-.67-.033l-.774-.775a.5.5 0 0 1-.034-.67l1.08-1.32a4.971 4.971 0 0 1-.561-1.357l-1.699-.17A.5.5 0 0 1 1 8.548V7.452a.5.5 0 0 1 .45-.497l1.699-.17c.12-.484.312-.94.562-1.356L2.629 4.107a.5.5 0 0 1 .034-.67l.774-.774a.5.5 0 0 1 .67-.033L5.43 3.71a4.97 4.97 0 0 1 1.356-.561l.17-1.699ZM6 8c0 .538.212 1.026.558 1.385l.057.057a2 2 0 0 0 2.828-2.828l-.058-.056A2 2 0 0 0 6 8Z"
-									clip-rule="evenodd"
-								/>
-							</svg>
-						{:else if tab.id === 'credit'}
-							<svg
-								xmlns="http://www.w3.org/2000/svg"
-								viewBox="0 0 16 16"
-								fill="currentColor"
-								class="w-4 h-4"
-							>
-								<path
-									fill-rule="evenodd"
-									d="M2 4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v1h1a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-1v1a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V4zm10 0H4v8h8V4zm2 2h-1v4h1V6zm-3 2a1 1 0 1 1-2 0 1 1 0 0 1 2 0z"
 									clip-rule="evenodd"
 								/>
 							</svg>
@@ -249,7 +229,7 @@
 	<div
 		class="flex-1 min-w-0 {contentOnly
 			? ''
-			: 'mt-3 lg:mt-1 px-[16px] lg:pr-[16px] lg:pl-0'} overflow-y-scroll scrollbar-hidden"
+			: 'mt-3 lg:mt-1 px-[16px] lg:pr-[16px] lg:pl-0'} overflow-y-auto overflow-x-hidden scrollbar-hidden"
 	>
 		{#if selectedTab === 'general'}
 			<General
@@ -268,15 +248,6 @@
 			/>
 		{:else if selectedTab === 'models'}
 			<Models />
-		{:else if selectedTab === 'credit'}
-			<Credit
-				saveHandler={async () => {
-					toast.success($i18n.t('Settings saved successfully!'));
-
-					await tick();
-					await config.set(await getBackendConfig());
-				}}
-			/>
 		{:else if selectedTab === 'db'}
 			<Database
 				saveHandler={() => {

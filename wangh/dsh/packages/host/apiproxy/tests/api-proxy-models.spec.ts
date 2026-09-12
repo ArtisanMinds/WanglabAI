@@ -130,6 +130,139 @@ function registerTextOnly(ctx: Context): void {
 }
 
 describe('Web session model selection', () => {
+  it('reads a cold session model without acquiring an Agent or installing its tools', async () => {
+    const { ctx } = await harness()
+    const sessionId = 'cold-model-directory' as SessionId
+    const logged = { provider: 'deepseek-official', model: 'deepseek-reasoner', reasoningEffort: 'max' }
+    const meta = { version: 0, id: sessionId, createdAt: 1, cwd: '/project' }
+    ctx.provide('sessionPersistence', {
+      list: async () => [meta],
+      inspect: async () => ({ meta, events: [
+        { type: 'request/header', seq: 0, time: 1, data: { header: { config: logged }, reason: 'initial' } },
+      ] }),
+    } as never)
+    const resume = vi.spyOn(ctx.agents, 'resume')
+    const api = createApiProxy(ctx, {
+      defaultModelSelection: () => ({ provider: 'deepseek-official', model: 'deepseek-chat' }),
+      cwd: '/tmp',
+    })
+    try {
+      const catalog = expectValue(await api.sessions.models(request({ sessionId })))
+      expect(catalog.current).toEqual(logged)
+      expect(catalog.routable).toBe(true)
+      expect(catalog.groups[0]?.models.length).toBe(2)
+      expect(resume).not.toHaveBeenCalled()
+      expect(ctx.agents.get(sessionId)).toBeUndefined()
+      expect(ctx.sessions.get(sessionId)).toBeUndefined()
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it.each(['release', 'replace'] as const)('suppresses image runtime context until binding %s', async (end) => {
+    const { ctx, sessionId } = await harness()
+    const runtimeContext = vi.fn(() => 'Workspace: /project')
+    ctx.systemPrompt.context({ name: 'workspace', order: 0, text: runtimeContext })
+    const api = createApiProxy(ctx, {
+      defaultModelSelection: () => ({ provider: 'deepseek-official', model: 'deepseek-chat' }),
+      cwd: '/tmp',
+    })
+    try {
+      for (const owner of ['run-a', 'run-b']) {
+        expectValue(await api.sessions.bindModel(request({
+          sessionId, owner, selection: { provider: 'deepseek-official', model: owner },
+          includeRuntimeContext: false,
+        })))
+      }
+      expect((await ctx.systemPrompt.assemble()).contexts).toEqual([])
+      expect(runtimeContext).not.toHaveBeenCalled()
+      expect(expectValue(await api.sessions.bindModel(request({ sessionId, owner: 'run-a', selection: null }))))
+        .toEqual({ applied: false })
+      expect((await ctx.systemPrompt.assemble()).contexts).toEqual([])
+      expectValue(await api.sessions.bindModel(request({
+        sessionId,
+        owner: end === 'release' ? 'run-b' : 'run-c',
+        selection: end === 'release' ? null : { provider: 'deepseek-official', model: 'deepseek-chat' },
+      })))
+      expect((await ctx.systemPrompt.assemble()).contexts).toEqual([{ name: 'workspace', text: 'Workspace: /project' }])
+      expect(runtimeContext).toHaveBeenCalledTimes(1)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('applies the current model reasoning choice without replacing its execution credential route', async () => {
+    const { ctx, agent, sessionId } = await harness()
+    ctx.llm.registerAdapter(['run-route'], new CatalogAdapter('Authorized Run', [], REASONING))
+    const api = createApiProxy(ctx, {
+      defaultModelSelection: () => ({ provider: 'deepseek-official', model: 'deepseek-chat' }),
+      cwd: '/tmp',
+    })
+    expectValue(await api.sessions.bindModel(request({
+      sessionId, owner: 'run-a',
+      selection: { provider: 'run-route', model: 'deepseek-chat', reasoningEffort: 'high' },
+    })))
+    expectValue(await api.sessions.selectModel(request({
+      sessionId, provider: 'deepseek-official', model: 'deepseek-chat', reasoningEffort: 'max',
+    })))
+    expect((await ctx.systemPrompt.assemble()).variables)
+      .toMatchObject({ provider: 'run-route', model: 'deepseek-chat' })
+    await expect(agentEvents(ctx, agent).waterfall(
+      'agent/request', { turn: 1, step: 0, signal: new AbortController().signal },
+      () => Promise.resolve({ provider: 'seed', model: 'seed' }),
+    )).resolves.toMatchObject({ provider: 'run-route', model: 'deepseek-chat', reasoningEffort: 'max' })
+    await ctx.fiber.dispose()
+  })
+
+  it('keeps the authorized execution route while the user selects a different model', async () => {
+    const { ctx, sessionId } = await harness()
+    ctx.llm.registerAdapter(['run-route'], new CatalogAdapter('Authorized Run', []))
+    const saveDefault = vi.fn()
+    const api = createApiProxy(ctx, {
+      defaultModelSelection: () => ({ provider: 'deepseek-official', model: 'deepseek-chat' }),
+      saveDefaultModelSelection: saveDefault,
+      cwd: '/tmp',
+    })
+    expectValue(await api.sessions.bindModel(request({
+      sessionId, owner: 'run-a', selection: { provider: 'run-route', model: 'authorized-model' },
+    })))
+    saveDefault.mockClear()
+    expectValue(await api.sessions.selectModel(request({
+      sessionId, provider: 'deepseek-official', model: 'deepseek-reasoner', reasoningEffort: 'max',
+    })))
+    expect(expectValue(await api.sessions.models(request({ sessionId }))).current)
+      .toMatchObject({ provider: 'deepseek-official', model: 'deepseek-reasoner' })
+    expect((await ctx.systemPrompt.assemble()).variables)
+      .toMatchObject({ provider: 'run-route', model: 'authorized-model' })
+    expectValue(await api.sessions.bindModel(request({ sessionId, owner: 'run-a', selection: null })))
+    expect((await ctx.systemPrompt.assemble()).variables)
+      .toMatchObject({ provider: 'deepseek-official', model: 'deepseek-reasoner' })
+    expect(saveDefault).toHaveBeenCalledTimes(1)
+    await ctx.fiber.dispose()
+  })
+
+  it('does not let stale execution cleanup release a later model binding', async () => {
+    const { ctx, sessionId } = await harness()
+    const api = createApiProxy(ctx, {
+      defaultModelSelection: () => ({ provider: 'deepseek-official', model: 'deepseek-chat' }),
+      cwd: '/tmp',
+    })
+    for (const owner of ['run-a', 'run-b']) {
+      expectValue(await api.sessions.bindModel(request({
+        sessionId, owner, selection: { provider: 'deepseek-official', model: owner },
+      })))
+    }
+    expect(expectValue(await api.sessions.bindModel(request({ sessionId, owner: 'run-a', selection: null }))))
+      .toEqual({ applied: false })
+    expect((await ctx.systemPrompt.assemble()).variables).toMatchObject({ model: 'run-b' })
+    const refused = await api.sessions.bindModel(request({
+      sessionId, owner: 'run-c', selection: { provider: 'deepseek-official', model: 'run-c', reasoningEffort: 'medium' },
+    }))
+    expect(refused.result).toMatchObject({ ok: false, error: { code: 'model-unavailable' } })
+    expect((await ctx.systemPrompt.assemble()).variables).toMatchObject({ model: 'run-b' })
+    await ctx.fiber.dispose()
+  })
+
   it('validates an ordered image batch before persisting any member', async () => {
     const { ctx, agent, sessionId } = await harness()
     const validateImage = vi.fn((_input: { data: Uint8Array }) => Promise.resolve())
@@ -317,6 +450,7 @@ describe('Web session model selection', () => {
 
   it('shares one model catalog across host and session reads until its owner changes', async () => {
     const { ctx, sessionId } = await harness()
+    vi.spyOn(ctx.llm, 'listProviders').mockReturnValue([{ id: 'deepseek-official', name: 'DeepSeek' }])
     ctx.llm.registerConfigurableProviders([{
       provider: 'deepseek-official',
       displayName: 'DeepSeek',
@@ -347,6 +481,29 @@ describe('Web session model selection', () => {
     ctx.emit('settings/updated', 'llm-deepseek' as never, {}, {}, 'update')
     await api.sessions.models(request({ sessionId }))
     expect(listModels).toHaveBeenCalledTimes(providerCount * 3)
+    await ctx.fiber.dispose()
+  })
+
+  it('retries a failed provider catalog on the next read and retains the recovered result', async () => {
+    const { ctx, sessionId } = await harness()
+    vi.spyOn(ctx.llm, 'listProviders').mockReturnValue([{ id: 'deepseek-official', name: 'DeepSeek' }])
+    const listModels = vi.spyOn(ctx.llm, 'listModels').mockRejectedValueOnce(new Error('temporarily offline'))
+    const api = createApiProxy(ctx, {
+      defaultModelSelection: () => ({ provider: 'deepseek-official', model: 'deepseek-chat' }),
+      cwd: '/tmp',
+    })
+
+    const unavailable = expectValue(await api.llm.models(request({})))
+    expect(unavailable.groups).toEqual([])
+    expect(unavailable.failures).toEqual([
+      { id: 'deepseek-official', name: 'DeepSeek', message: 'temporarily offline' },
+    ])
+
+    const recovered = expectValue(await api.sessions.models(request({ sessionId })))
+    expect(recovered.failures).toEqual([])
+    expect(recovered.groups[0]?.models.map(model => model.id)).toEqual(['deepseek-chat', 'deepseek-reasoner'])
+    await api.llm.models(request({}))
+    expect(listModels).toHaveBeenCalledTimes(2)
     await ctx.fiber.dispose()
   })
 
@@ -414,14 +571,14 @@ describe('Web session model selection', () => {
 
     expect(expectValue(await api.sessions.models(request({ sessionId }))).groups
       .find(group => group.id === 'visuals')).toEqual({
-        id: 'visuals',
-        name: 'Visual Models',
-        iconUrl: '/icons/provider.svg',
-        models: [
-          { id: 'exact', name: 'Exact', iconUrl: '/icons/resolved-exact.svg' },
-          { id: 'listed', name: 'Listed', iconUrl: '/icons/listed.svg' },
-        ],
-      })
+      id: 'visuals',
+      name: 'Visual Models',
+      iconUrl: '/icons/provider.svg',
+      models: [
+        { id: 'exact', name: 'Exact', iconUrl: '/icons/resolved-exact.svg' },
+        { id: 'listed', name: 'Listed', iconUrl: '/icons/listed.svg' },
+      ],
+    })
     await ctx.fiber.dispose()
   })
 

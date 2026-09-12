@@ -17,6 +17,7 @@ import type {
   PasteComponent, QueuedMessage, SessionInput, SubmitAttempt,
 } from './contract.ts'
 import type { InputSubmitMode } from '../contract/composer-submission.ts'
+import type { DraftFileAttachment } from '../contract/attachments.ts'
 import { InputMachine, projectClipboard } from './machine.ts'
 
 /** Popup face the shell needs (dismissal only; typed structurally to avoid a value import). */
@@ -60,6 +61,10 @@ export interface SessionInputDeps {
     /** Localized composer notice for a claimed command that does not accept images. */
     unsupportedNotice(token: string): string
   }
+  /** Localized refusal when a command cannot consume uploaded file references. */
+  filesUnsupportedNotice(token: string): string
+  /** Resolve staged uploads to workspace references at the user's send gesture. */
+  prepareFiles?: (files: readonly DraftFileAttachment[], signal: AbortSignal) => Promise<readonly DraftFileAttachment[]>
 }
 
 /** Guard tier from the machine phase. */
@@ -100,11 +105,14 @@ export class SessionInputShell implements SessionInput {
   private noticeSeq = 0
   private lastMirroredDraft = ''
   private imageIds: readonly DraftAttachmentId[] = []
+  private files: readonly DraftFileAttachment[] = []
   /** One image-only send at a time: Enter during the Host round-trip is a no-op. */
   private imageSendInFlight = false
   private disposed = false
   /** Draft persistence mirror (chat store write; receives the clipboard projection, never display-only ranges). */
   private mirrorFn: ((text: string) => void) | undefined
+  private mirrorFilesFn: ((files: readonly DraftFileAttachment[]) => void) | undefined
+  private lastMirroredFiles: readonly DraftFileAttachment[] = this.files
 
   constructor(private readonly deps: SessionInputDeps) {
     this.state = createSnapshotStore<InputState>(this.compose())
@@ -154,6 +162,31 @@ export class SessionInputShell implements SessionInput {
     const next = this.imageIds.filter(id => keep.has(id))
     if (next.length === this.imageIds.length) return
     this.imageIds = next
+    this.publish()
+  }
+
+  /** Add uploaded paths once per draft; references never alter the user's text. */
+  addFiles(files: readonly DraftFileAttachment[]): boolean {
+    if (this.disposed || this.snapshot.phase === 'adjudicating' || this.snapshot.phase === 'submitting') return false
+    const paths = new Set(this.files.map(file => file.path))
+    const additions = files.filter((file) => {
+      if (paths.has(file.path)) return false
+      paths.add(file.path)
+      return true
+    })
+    if (additions.length > 0) {
+      this.files = [...this.files, ...additions]
+      this.publish()
+    }
+    return true
+  }
+
+  /** Remove only the pending reference; the Host retains the uploaded file. */
+  removeFile(path: string): void {
+    if (this.snapshot.phase === 'adjudicating' || this.snapshot.phase === 'submitting') return
+    const next = this.files.filter(file => file.path !== path)
+    if (next.length === this.files.length) return
+    this.files = next
     this.publish()
   }
 
@@ -207,7 +240,7 @@ export class SessionInputShell implements SessionInput {
    * dismisses and the menu tracks frozen.
    */
   submit(mode: InputSubmitMode = 'queue'): void {
-    if (this.snapshot.draft.trim() === '' && this.imageIds.length > 0) {
+    if (this.snapshot.draft.trim() === '' && this.imageIds.length > 0 && this.files.length === 0) {
       if (this.snapshot.phase === 'plain' && !this.imageSendInFlight) {
         const imageIds = [...this.imageIds]
         this.imageSendInFlight = true
@@ -228,11 +261,15 @@ export class SessionInputShell implements SessionInput {
     // Enter-time adjudication applies the same policy for unclaimed lines
     // inside the command source itself.
     const before = this.snapshot
+    if (before.phase === 'claimed' && this.files.length > 0) {
+      this.notify('error', this.deps.filesUnsupportedNotice(before.claim?.token ?? before.draft))
+      return
+    }
     if (before.phase === 'claimed' && this.imageIds.length > 0 && before.claim?.images !== true) {
       this.notify('error', this.deps.commandImages.unsupportedNotice(before.claim?.token ?? before.draft))
       return
     }
-    this.run(this.core.dispatch({ type: 'enter', mode }))
+    this.run(this.core.dispatch({ type: 'enter', mode, hasFiles: this.files.length > 0 }))
     const phase = this.snapshot.phase
     if (phase === 'adjudicating' || phase === 'submitting') {
       this.deps.popup?.()?.dismiss()
@@ -406,12 +443,17 @@ export class SessionInputShell implements SessionInput {
    * seeds it via setDraft BEFORE binding, and afterwards every machine-adopted
    * draft mirrors out.
    * @param write - store draft write.
+   * @param writeFiles - optional store write for uploaded workspace references.
    * @returns the unbind disposer.
    */
-  bindMirror(write: (text: string) => void): () => void {
+  bindMirror(write: (text: string) => void, writeFiles?: (files: readonly DraftFileAttachment[]) => void): () => void {
     this.mirrorFn = write
+    this.mirrorFilesFn = writeFiles
     return () => {
-      if (this.mirrorFn === write) this.mirrorFn = undefined
+      if (this.mirrorFn === write) {
+        this.mirrorFn = undefined
+        this.mirrorFilesFn = undefined
+      }
     }
   }
 
@@ -455,33 +497,41 @@ export class SessionInputShell implements SessionInput {
    */
   private sinkSerialized(attempt: SubmitAttempt, draft: string, mode: InputSubmitMode): void {
     const imageIds = [...this.imageIds]
+    const files = this.files
     const occurrences = this.core.state.occurrences
-    if (occurrences.length === 0) {
+    if (occurrences.length === 0 && files.length === 0) {
       this.settleSubmit(attempt, this.deps.defaultSink(draft.trim(), imageIds, mode, attempt.signal), imageIds)
       return
     }
     const inputTriggers = this.deps.inputTriggers?.()
     const controller = new AbortController()
-    void Promise.all(occurrences.map(async (o) => {
-      if (inputTriggers === undefined) throw new Error(`no serializer for reference source "${o.source}"`)
-      return {
-        offset: o.offset,
-        length: o.length,
-        text: await inputTriggers.serializeReference(o.source, o.ref, controller.signal),
-      }
-    })).then(
+    const signal = AbortSignal.any([attempt.signal, controller.signal])
+    const serialize = (preparedFiles: readonly DraftFileAttachment[]) => Promise.all([
+      ...preparedFiles.map(file => ({ kind: 'file' as const, reference: file.reference })),
+      ...occurrences.map(reference => ({ kind: 'inline' as const, reference })),
+    ].map(async (item) => {
+      const { reference } = item
+      if (inputTriggers === undefined) throw new Error(`no serializer for reference source "${reference.source}"`)
+      const text = await inputTriggers.serializeReference(reference.source, reference.ref, signal)
+      return { ...item, text }
+    }))
+    const prepared = this.deps.prepareFiles?.(files, signal)
+    const pending = prepared === undefined ? serialize(files) : prepared.then(serialize)
+    void pending.then(
       (parts) => {
-        if (this.disposed) return
-        // Splice model forms over their display ranges (offsets are draft-time;
-        // parts arrive offset-sorted since the table is).
+        if (this.dead(attempt)) return
+        // Each inline result retains its draft-time range beside the model text.
         let out = ''
         let cursor = 0
         for (const part of parts) {
-          out += draft.slice(cursor, part.offset) + part.text
-          cursor = part.offset + part.length
+          if (part.kind === 'file') out += `${part.text}\n`
+          else {
+            out += draft.slice(cursor, part.reference.offset) + part.text
+            cursor = part.reference.offset + part.reference.length
+          }
         }
         out += draft.slice(cursor)
-        this.settleSubmit(attempt, this.deps.defaultSink(out.trim(), imageIds, mode, attempt.signal), imageIds)
+        this.settleSubmit(attempt, this.deps.defaultSink(out.trim(), imageIds, mode, attempt.signal), imageIds, files)
       },
       (error: unknown) => {
         controller.abort()
@@ -492,11 +542,12 @@ export class SessionInputShell implements SessionInput {
     )
   }
 
-  /** Settle one admission attempt; successful sends consume only their captured images. */
+  /** Settle one admission attempt; success consumes its captured images and files. */
   private settleSubmit(
     attempt: SubmitAttempt,
     pending: Promise<SubmitOutcome>,
     imageIds: readonly DraftAttachmentId[] = [],
+    files: readonly DraftFileAttachment[] = [],
   ): void {
     pending.then(
       (outcome) => {
@@ -504,6 +555,10 @@ export class SessionInputShell implements SessionInput {
         if (outcome.kind === 'success' && imageIds.length > 0) {
           const submitted = new Set(imageIds)
           this.imageIds = this.imageIds.filter(id => !submitted.has(id))
+        }
+        if (outcome.kind === 'success' && files.length > 0) {
+          const submitted = new Set(files.map(file => file.path))
+          this.files = this.files.filter(file => !submitted.has(file.path))
         }
         this.run(this.core.dispatch({
           type: 'submit-settled',
@@ -553,6 +608,13 @@ export class SessionInputShell implements SessionInput {
    * for correction.
    */
   private beginSubmit(attempt: SubmitAttempt, claim: CommandClaim, args: string): void {
+    if (this.files.length > 0) {
+      this.run(this.core.dispatch({
+        type: 'submit-settled', attempt, ok: false,
+        message: this.deps.filesUnsupportedNotice(claim.token),
+      }))
+      return
+    }
     const imageIds = claim.images === true ? [...this.imageIds] : []
     Promise.resolve()
       .then(async () => {
@@ -590,7 +652,7 @@ export class SessionInputShell implements SessionInput {
 
   private compose(): InputState {
     const core = this.core.state
-    return { ...core, imageIds: this.imageIds, queue: this.deps.queue?.getSnapshot() ?? EMPTY_QUEUE }
+    return { ...core, imageIds: this.imageIds, files: this.files, queue: this.deps.queue?.getSnapshot() ?? EMPTY_QUEUE }
   }
 
   private publish(): void {
@@ -600,6 +662,10 @@ export class SessionInputShell implements SessionInput {
     if (mirroredDraft !== this.lastMirroredDraft) {
       this.lastMirroredDraft = mirroredDraft
       this.mirrorFn?.(mirroredDraft)
+    }
+    if (next.files !== this.lastMirroredFiles) {
+      this.lastMirroredFiles = next.files
+      this.mirrorFilesFn?.(next.files)
     }
   }
 }

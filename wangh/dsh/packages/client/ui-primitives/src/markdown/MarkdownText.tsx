@@ -19,7 +19,7 @@ import {
   collectReferenceTargets, createReferenceTargets, renderBlocks, renderFootnoteSection,
   wrapBlockChildren,
 } from './render.tsx'
-import type { MarkdownCodeLabels, MarkdownFileMentions, MarkdownRenderContext, ReferenceTargets } from './render.tsx'
+import type { MarkdownCodeLabels, MarkdownCodePreferences, MarkdownFileMentions, MarkdownMediaActions, MarkdownRenderContext, ReferenceTargets } from './render.tsx'
 import 'katex/dist/katex.min.css'
 import css from './MarkdownText.module.css'
 
@@ -30,6 +30,8 @@ function renderSettled(
   text: string,
   codeLabels: MarkdownCodeLabels | undefined,
   fileMentions: MarkdownFileMentions | undefined,
+  codePreferences: MarkdownCodePreferences | undefined,
+  mediaActions: MarkdownMediaActions | undefined,
 ): ReactNode[] {
   const root = parseGfmWithMath(text)
   const targets = createReferenceTargets()
@@ -37,13 +39,15 @@ function renderSettled(
   const context: MarkdownRenderContext = {
     streaming: false,
     codeLabels,
+    codePreferences,
+    mediaActions,
     fileMentions,
     targets,
     footnoteOrder: [],
     footnoteCounts: new Map(),
   }
   const blocks = wrapBlockChildren(
-    renderBlocks(root.children.map((node, index) => ({ node, key: index })), context),
+    renderBlocks(root.children.map((node, index) => ({ node, key: node.position?.start.offset ?? -(index + 1) })), context),
     false,
   )
   const section = renderFootnoteSection(context)
@@ -88,7 +92,11 @@ class StreamingRenderer {
   private lastRendered: ReactNode[] = []
 
   /** @param codeLabels - Fence copy labels baked into cached elements; the owner replaces the renderer when they change. */
-  constructor(private readonly codeLabels: MarkdownCodeLabels | undefined) {}
+  constructor(
+    private readonly codeLabels: MarkdownCodeLabels | undefined,
+    private readonly codePreferences: MarkdownCodePreferences | undefined,
+    private readonly mediaActions: MarkdownMediaActions | undefined,
+  ) {}
 
   /**
    * Render the current accumulated text. Idempotent per text value, so React
@@ -121,6 +129,8 @@ class StreamingRenderer {
       const frozenContext: MarkdownRenderContext = {
         streaming: true,
         codeLabels: this.codeLabels,
+        codePreferences: this.codePreferences,
+        mediaActions: this.mediaActions,
         fileMentions: undefined,
         targets: frameTargets,
         footnoteOrder: this.frozenFootnoteOrder,
@@ -139,6 +149,8 @@ class StreamingRenderer {
     const tailContext: MarkdownRenderContext = {
       streaming: true,
       codeLabels: this.codeLabels,
+      codePreferences: this.codePreferences,
+      mediaActions: this.mediaActions,
       fileMentions: undefined,
       targets: frameTargets,
       footnoteOrder: [...this.frozenFootnoteOrder],
@@ -160,8 +172,8 @@ class StreamingRenderer {
 /**
  * Render untrusted assistant-authored Markdown as semantic React elements.
  * @param props - Markdown source text preserved by the session projection;
- * `streaming` renders fences and TeX plain (highlighting and KaTeX land on
- * the finalize swap) and parses incrementally across chunks; `codeLabels`
+ * `streaming` parses and highlights fences incrementally while TeX stays plain
+ * until finalization; `codeLabels`
  * forwards localized copy-button labels to fence CodeBlocks — pass a
  * reference-stable object (memoized per locale revision), because a new
  * identity discards the streaming render cache mid-message. `fileMentions`
@@ -170,21 +182,25 @@ class StreamingRenderer {
  * streaming message's vocabulary is not final and frozen cached elements
  * must not bake in handlers that could go stale.
  * @returns A GFM document with TeX math rendered through KaTeX; raw HTML,
- * relative links, and unsafe protocols are disabled, while absolute HTTP(S)
- * images render directly.
+ * arbitrary relative links, and unsafe protocols are disabled. HTTP(S) and
+ * host file-content images render directly; media actions open host previews.
  */
 export const MarkdownText = memo(function MarkdownText({
-  text, streaming = false, inline = false, codeLabels, fileMentions,
+  text, streaming = false, inline = false, codeLabels, codePreferences, fileMentions, mediaActions,
 }: {
   text: string
   streaming?: boolean
   /** Render one compact line without block wrappers, for disclosure summaries. */
   inline?: boolean
   codeLabels?: MarkdownCodeLabels | undefined
+  codePreferences?: MarkdownCodePreferences | undefined
   fileMentions?: MarkdownFileMentions | undefined
+  mediaActions?: MarkdownMediaActions | undefined
 }) {
   const streamRef = useRef<StreamingRenderer | null>(null)
   const streamLabelsRef = useRef<MarkdownCodeLabels | undefined>(codeLabels)
+  const streamPreferencesRef = useRef<MarkdownCodePreferences | undefined>(codePreferences)
+  const streamMediaRef = useRef(mediaActions)
   const children = useMemo(() => {
     if (inline) {
       streamRef.current = null
@@ -192,14 +208,16 @@ export const MarkdownText = memo(function MarkdownText({
     }
     if (!streaming) {
       streamRef.current = null
-      return renderSettled(text, codeLabels, fileMentions)
+      return renderSettled(text, codeLabels, fileMentions, codePreferences, mediaActions)
     }
-    if (streamRef.current === null || streamLabelsRef.current !== codeLabels) {
-      streamRef.current = new StreamingRenderer(codeLabels)
+    if (streamRef.current === null || streamLabelsRef.current !== codeLabels || streamPreferencesRef.current !== codePreferences || streamMediaRef.current !== mediaActions) {
+      streamRef.current = new StreamingRenderer(codeLabels, codePreferences, mediaActions)
       streamLabelsRef.current = codeLabels
+      streamPreferencesRef.current = codePreferences
+      streamMediaRef.current = mediaActions
     }
     return streamRef.current.render(text)
-  }, [text, streaming, inline, codeLabels, fileMentions])
+  }, [text, streaming, inline, codeLabels, codePreferences, fileMentions, mediaActions])
   return inline
     ? <span className={css.markdownInline}>{children}</span>
     : <div className={css.markdown}>{children}</div>

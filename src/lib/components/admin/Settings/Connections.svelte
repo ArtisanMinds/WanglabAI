@@ -17,6 +17,8 @@
 
 	import APIConnection from './Connections/APIConnection.svelte';
 	import AddConnectionModal from '$lib/components/AddConnectionModal.svelte';
+	import type { ModelConnection, ModelConnectionConfig } from '$lib/utils/model-connections';
+	import { connectionApiType, connectionApiLabel, groupModelConnections, splitModelConnectionGroup } from '$lib/utils/model-connections';
 
 	const i18n = getContext('i18n');
 
@@ -27,48 +29,53 @@
 
 	let OPENAI_API_KEYS = [''];
 	let OPENAI_API_BASE_URLS = [''];
-	let OPENAI_API_CONFIGS = {};
+	let OPENAI_API_CONFIGS: Record<string, ModelConnectionConfig> = {};
+	$: groupedConnections = groupModelConnections(OPENAI_API_BASE_URLS.map((url, index) => ({
+		url, key: OPENAI_API_KEYS[index] ?? '', config: OPENAI_API_CONFIGS[index] ?? {}
+	})));
+	$: connectionGroups = [
+		...new Set(
+			groupedConnections.map(({ connection }) => connectionApiType(connection.config.api_type))
+		)
+	].map((api) => ({
+		api,
+		connections: groupedConnections.filter(({ connection }) => connectionApiType(connection.config.api_type) === api)
+	}));
 
 	let ENABLE_OPENAI_API: null | boolean = null;
 
 	let connectionsConfig = null;
 
 	let showAddAPIConnectionModal = false;
+	let saving = false;
 
-	const updateOpenAIHandler = async () => {
-		if (ENABLE_OPENAI_API !== null) {
-			// Remove trailing slashes
-			OPENAI_API_BASE_URLS = OPENAI_API_BASE_URLS.map((url) => url.replace(/\/$/, ''));
-
-			// Check if API KEYS length is same than API URLS length
-			if (OPENAI_API_KEYS.length !== OPENAI_API_BASE_URLS.length) {
-				// if there are more keys than urls, remove the extra keys
-				if (OPENAI_API_KEYS.length > OPENAI_API_BASE_URLS.length) {
-					OPENAI_API_KEYS = OPENAI_API_KEYS.slice(0, OPENAI_API_BASE_URLS.length);
-				}
-
-				// if there are more urls than keys, add empty keys
-				if (OPENAI_API_KEYS.length < OPENAI_API_BASE_URLS.length) {
-					const diff = OPENAI_API_BASE_URLS.length - OPENAI_API_KEYS.length;
-					for (let i = 0; i < diff; i++) {
-						OPENAI_API_KEYS.push('');
-					}
-				}
-			}
-
-			const res = await updateOpenAIConfig(localStorage.token, {
-				ENABLE_OPENAI_API: ENABLE_OPENAI_API,
-				OPENAI_API_BASE_URLS: OPENAI_API_BASE_URLS,
-				OPENAI_API_KEYS: OPENAI_API_KEYS,
-				OPENAI_API_CONFIGS: OPENAI_API_CONFIGS
-			}).catch((error) => {
-				toast.error(`${error}`);
+	const updateOpenAIHandler = async (
+		next = {
+			urls: OPENAI_API_BASE_URLS,
+			keys: OPENAI_API_KEYS,
+			configs: OPENAI_API_CONFIGS
+		}
+	) => {
+		if (ENABLE_OPENAI_API === null) return;
+		saving = true;
+		try {
+			const urls = next.urls.map((url) => url.trim().replace(/\/+$/, ''));
+			const keys = urls.map((_, index) => next.keys[index] ?? '');
+			await updateOpenAIConfig(localStorage.token, {
+				ENABLE_OPENAI_API,
+				OPENAI_API_BASE_URLS: urls,
+				OPENAI_API_KEYS: keys,
+				OPENAI_API_CONFIGS: next.configs
 			});
-
-			if (res) {
-				toast.success($i18n.t('Connections settings updated'));
-				await models.set(await getModels());
-			}
+			OPENAI_API_BASE_URLS = urls;
+			OPENAI_API_KEYS = keys;
+			OPENAI_API_CONFIGS = next.configs;
+			toast.success($i18n.t('Connections settings updated'));
+			void getModels()
+				.then((nextModels) => models.set(nextModels))
+				.catch((error) => toast.error(String(error)));
+		} finally {
+			saving = false;
 		}
 	};
 
@@ -84,26 +91,40 @@
 		}
 	};
 
-	const addAPIConnectionHandler = async (connection) => {
-		OPENAI_API_BASE_URLS = [...OPENAI_API_BASE_URLS, connection.url];
-		OPENAI_API_KEYS = [...OPENAI_API_KEYS, connection.key];
-		OPENAI_API_CONFIGS[OPENAI_API_BASE_URLS.length - 1] = connection.config;
+	const addAPIConnectionHandler = (connection: ModelConnection) =>
+		updateOpenAIHandler({
+			urls: [...OPENAI_API_BASE_URLS, connection.url],
+			keys: [...OPENAI_API_KEYS, connection.key],
+			configs: { ...OPENAI_API_CONFIGS, [OPENAI_API_BASE_URLS.length]: connection.config }
+		});
 
-		await updateOpenAIHandler();
+	const editAPIConnectionHandler = (indices: number[], connection: ModelConnection) => {
+		const updates = splitModelConnectionGroup(indices, connection);
+		return updateOpenAIHandler({
+			urls: OPENAI_API_BASE_URLS.map((url, at) => updates.get(at)?.url ?? url),
+			keys: OPENAI_API_KEYS.map((key, at) => updates.get(at)?.key ?? key),
+			configs: { ...OPENAI_API_CONFIGS, ...Object.fromEntries([...updates].map(([index, value]) => [index, value.config])) }
+		});
 	};
+
+	const deleteAPIConnectionHandler = (indices: number[]) =>
+		updateOpenAIHandler({
+			urls: OPENAI_API_BASE_URLS.filter((_, at) => !indices.includes(at)),
+			keys: OPENAI_API_KEYS.filter((_, at) => !indices.includes(at)),
+			configs: Object.fromEntries(
+				OPENAI_API_BASE_URLS.map((_, at) => OPENAI_API_CONFIGS[at])
+					.filter((_, at) => !indices.includes(at))
+					.map((config, at) => [at, config])
+			)
+		});
 
 	onMount(async () => {
 		if ($user?.role === 'admin') {
-			let openaiConfig = {};
-
-			await Promise.all([
-				(async () => {
-					openaiConfig = await getOpenAIConfig(localStorage.token);
-				})(),
-				(async () => {
-					connectionsConfig = await getConnectionsConfig(localStorage.token);
-				})()
+			const [openaiConfig, connectionSettings] = await Promise.all([
+				getOpenAIConfig(localStorage.token),
+				getConnectionsConfig(localStorage.token)
 			]);
+			connectionsConfig = connectionSettings;
 
 			ENABLE_OPENAI_API = openaiConfig.ENABLE_OPENAI_API;
 
@@ -119,30 +140,28 @@
 						OPENAI_API_CONFIGS[idx] = OPENAI_API_CONFIGS[url] || {};
 					}
 				}
-
-					OPENAI_API_BASE_URLS.forEach((url, idx) => {
-						OPENAI_API_CONFIGS[idx] = OPENAI_API_CONFIGS[idx] || {};
-					});
 			}
 		}
 	});
 
 	const submitHandler = async () => {
-		updateOpenAIHandler();
-
-		dispatch('save');
-
-		await config.set(await getBackendConfig());
+		try {
+			await updateOpenAIHandler();
+			dispatch('save');
+			await config.set(await getBackendConfig());
+		} catch (error) {
+			toast.error(String(error));
+		}
 	};
 </script>
 
-<AddConnectionModal
-	bind:show={showAddAPIConnectionModal}
-	onSubmit={addAPIConnectionHandler}
-/>
+<AddConnectionModal bind:show={showAddAPIConnectionModal} onSubmit={addAPIConnectionHandler} />
 
-<form class="flex flex-col h-full justify-between text-sm" on:submit|preventDefault={submitHandler}>
-	<div class=" overflow-y-scroll scrollbar-hidden h-full">
+<div class="flex min-w-0 min-h-0 flex-col h-full justify-between text-sm">
+	<fieldset
+		disabled={saving}
+		class="min-w-0 min-h-0 flex-1 overflow-y-auto overflow-x-hidden scrollbar-hidden p-0"
+	>
 		{#if ENABLE_OPENAI_API !== null && connectionsConfig !== null}
 			<div class="mb-3.5">
 				<div class=" mt-0.5 mb-2.5 text-base font-medium">{$i18n.t('General')}</div>
@@ -152,14 +171,14 @@
 				<div class="my-2">
 					<div class="mt-2 space-y-2">
 						<div class="settings-hover-row flex justify-between items-center text-sm">
-							<div class="  font-medium">{$i18n.t('OpenAI API')}</div>
+							<div class="font-medium">{$i18n.t('Model Connections')}</div>
 
 							<div class="flex items-center">
 								<div class="">
 									<Switch
 										bind:state={ENABLE_OPENAI_API}
 										on:change={async () => {
-											updateOpenAIHandler();
+											void submitHandler();
 										}}
 									/>
 								</div>
@@ -169,7 +188,7 @@
 						{#if ENABLE_OPENAI_API}
 							<div class="">
 								<div class="flex justify-between items-center">
-									<div class="font-medium text-xs">{$i18n.t('Manage OpenAI API Connections')}</div>
+									<div class="font-medium text-xs">{$i18n.t('Connections')}</div>
 
 									<Tooltip content={$i18n.t(`Add Connection`)}>
 										<button
@@ -184,34 +203,25 @@
 									</Tooltip>
 								</div>
 
-								<div class="flex flex-col gap-1.5 mt-1.5">
-									{#each OPENAI_API_BASE_URLS as url, idx}
-										<APIConnection
-											bind:url={OPENAI_API_BASE_URLS[idx]}
-											bind:key={OPENAI_API_KEYS[idx]}
-											bind:config={OPENAI_API_CONFIGS[idx]}
-											onSubmit={() => {
-												updateOpenAIHandler();
-											}}
-											onDelete={() => {
-												OPENAI_API_BASE_URLS = [
-													...OPENAI_API_BASE_URLS.slice(0, idx),
-													...OPENAI_API_BASE_URLS.slice(idx + 1)
-												];
-												OPENAI_API_KEYS = [
-													...OPENAI_API_KEYS.slice(0, idx),
-													...OPENAI_API_KEYS.slice(idx + 1)
-												];
-
-												let newConfig = {};
-												OPENAI_API_BASE_URLS.forEach((_, newIdx) => {
-													newConfig[newIdx] =
-														OPENAI_API_CONFIGS[newIdx < idx ? newIdx : newIdx + 1];
-												});
-												OPENAI_API_CONFIGS = newConfig;
-												updateOpenAIHandler();
-											}}
-										/>
+								<div class="flex min-w-0 flex-col gap-4 mt-2">
+									{#each connectionGroups as group (group.api)}
+										<section class="min-w-0" aria-label={$i18n.t(connectionApiLabel(group.api))}>
+											<h3 class="mb-1.5 text-xs font-medium text-gray-500">
+												{$i18n.t(connectionApiLabel(group.api))}
+											</h3>
+											<div class="min-w-0 space-y-1.5">
+												{#each group.connections as { indices, connection } (indices[0])}
+													<APIConnection
+														index={indices[0]}
+														url={connection.url}
+														key={connection.key}
+														config={connection.config}
+														onSubmit={(value) => editAPIConnectionHandler(indices, value)}
+														onDelete={() => deleteAPIConnectionHandler(indices)}
+													/>
+												{/each}
+											</div>
+										</section>
 									{/each}
 								</div>
 							</div>
@@ -249,14 +259,16 @@
 				</div>
 			</div>
 		{/if}
-	</div>
+	</fieldset>
 
 	<div class="flex justify-end pt-3 text-sm font-medium">
 		<button
 			class="px-3.5 py-1.5 text-sm font-medium bg-black hover:bg-gray-900 text-white dark:bg-white dark:text-black dark:hover:bg-gray-100 transition rounded-full"
-			type="submit"
+			type="button"
+			disabled={saving}
+			on:click={submitHandler}
 		>
 			{$i18n.t('Save')}
 		</button>
 	</div>
-</form>
+</div>

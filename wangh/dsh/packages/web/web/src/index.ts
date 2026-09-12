@@ -64,10 +64,9 @@ export interface WebRuntimeConfig {
 /**
  * The web access service. Registered as `ctx.web` (one instance per context).
  *
- * Search first resolves a route-aware provider against the immutable route on
- * the request. If none claims it, or the claimant cannot produce a usable
- * native result, the ordinary configured provider is the neutral fallback.
- * Selection is never registration-order-dependent.
+ * An explicitly configured search provider owns the request. Without one,
+ * search resolves the immutable model route, then the sole neutral provider
+ * if no provider claims that route. Provider failures are returned unchanged.
  *
  * Ordinary selection semantics:
  * - A configured id that is registered and `available()` → that provider.
@@ -145,50 +144,16 @@ export class WebRuntime extends Service {
    * @returns the provider's results, capped to `request.maxResults`.
    */
   async search(request: WebSearchRequest, signal?: AbortSignal): Promise<WebSearchResult> {
-    let result: WebSearchResult
-    if (request.route === undefined) {
-      result = await this.searchFallback(request, signal)
-    } else {
-      let routed: WebSearchProvider | undefined
-      try {
-        routed = resolveRoutedProvider(request.route, this.searchProviders)
-      } catch (error: unknown) {
-        if (!canFallbackRoutedSearch(error)) throw error
-      }
-      if (routed === undefined) {
-        result = await this.searchFallback(request, signal)
-      } else {
-        try {
-          result = await routed.search(request, signal)
-        } catch (error: unknown) {
-          if (!canFallbackRoutedSearch(error)) throw error
-          result = await this.searchFallback(request, signal, routed.id)
-        }
-      }
-    }
-    return capSources(result, request.maxResults)
-  }
-
-  /** Execute the configured or single neutral provider for a routed miss. */
-  private async searchFallback(
-    request: WebSearchRequest,
-    signal?: AbortSignal,
-    excludedId?: string,
-  ): Promise<WebSearchResult> {
-    const providers = this.searchProviderId === undefined
-      ? new Map([...this.searchProviders].filter(([, provider]) => provider.supportsRoute === undefined))
-      : this.searchProviders
-    const provider = resolveProvider({
-      providers,
-      ...this.searchProviderId !== undefined ? { configuredId: this.searchProviderId } : {},
+    const routed = this.searchProviderId === undefined && request.route !== undefined
+      ? resolveRoutedProvider(request.route, this.searchProviders)
+      : undefined
+    const provider = routed ?? resolveProvider({
+      providers: this.searchProviderId === undefined
+        ? new Map([...this.searchProviders].filter(([, candidate]) => candidate.supportsRoute === undefined))
+        : this.searchProviders,
+      ...(this.searchProviderId === undefined ? {} : { configuredId: this.searchProviderId }),
     })
-    if (provider.id === excludedId) {
-      throw new WebError(
-        `routed search provider "${provider.id}" declined the protocol and no distinct neutral fallback is configured`,
-        'WEB_PROVIDER_UNAVAILABLE',
-      )
-    }
-    return provider.search(request, signal)
+    return capSources(await provider.search(request, signal), request.maxResults)
   }
 
   /**
@@ -206,15 +171,6 @@ export class WebRuntime extends Service {
     })
     return provider.fetch(request, signal)
   }
-}
-
-/** Route-specific providers may decline or fail while a neutral provider remains usable. */
-function canFallbackRoutedSearch(error: unknown): boolean {
-  return error instanceof WebError
-    && (error.code === 'WEB_SEARCH_ROUTE_UNSUPPORTED'
-      || error.code === 'WEB_ROUTED_PROVIDER_UNAVAILABLE'
-      || error.code === 'WEB_PROVIDER_ERROR'
-      || error.code === 'WEB_PROVIDER_CREDENTIAL_MISSING')
 }
 
 interface ResolvableProvider {

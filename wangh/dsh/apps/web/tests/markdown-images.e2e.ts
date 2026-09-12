@@ -127,10 +127,8 @@ function markdownImageFixture(remoteUrl: string): string {
   }
   return [
     JSON.stringify(header),
-    // Spaced event times, exactly as the sibling markdown fixtures pin them:
-    // the stats line renders its LLM segment only while the step's measured
-    // milliseconds exceed zero, so a fixture that leaves the times unset lets
-    // the replay's own speed decide whether the golden matches.
+    // Spaced event times keep duration readings independent of replay speed,
+    // matching the sibling markdown fixtures.
     ...session.events.map(event => JSON.stringify({
       ...event,
       time: eventTimeOrigin + event.seq * 1_000,

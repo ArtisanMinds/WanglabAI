@@ -43,16 +43,16 @@
 }
 
 .modeStandard {
-  color: var(--dsw-alias-label-primary);
+  color: var(--dsw-alias-state-warn-primary);
 }
 
 .modeStandard:not(:disabled):hover,
 .modeStandard[aria-expanded='true'] {
-  background: var(--dsw-alias-interactive-bg-hover);
+  background: var(--dsw-alias-state-warn-tertiary);
 }
 
 .modeStandard .seatIcon {
-  color: var(--dsw-alias-label-primary);
+  color: var(--dsw-alias-state-warn-primary);
 }
 
 .seat:disabled {
@@ -104,7 +104,15 @@
 }
 
 .item[data-mode='standard'] {
-  --preset-mode-color: var(--dsw-alias-label-primary);
+  --preset-mode-color: var(--dsw-alias-state-warn-primary);
+}
+
+.item[data-mode='standard'] .itemName {
+  color: var(--dsw-alias-state-warn-primary);
+}
+
+.item[data-mode='minimal'] .itemName {
+  color: var(--dsw-alias-state-business-primary);
 }
 
 .itemDesc {

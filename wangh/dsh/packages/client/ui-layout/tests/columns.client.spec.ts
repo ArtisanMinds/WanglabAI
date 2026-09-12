@@ -43,6 +43,15 @@ describe('computeColumns', () => {
     expect(computeColumns(1920, open(1), open(DETAILS_DEFAULT)).sidebar).toBe(SIDEBAR_MIN)
   })
 
+  it('keeps the embedded conversation usable beside a wide file panel', () => {
+    expect(computeColumns(1080, 0, 960, { sidebarHidden: true }))
+      .toEqual({ sidebar: 0, center: CENTER_MIN, details: 1080 - CENTER_MIN })
+    expect(computeColumns(1080, 0, 1280, { sidebarHidden: true }))
+      .toEqual({ sidebar: 0, center: CENTER_MIN, details: 1080 - CENTER_MIN })
+    expect(computeColumns(900, 0, DETAILS_DEFAULT, { sidebarHidden: true }))
+      .toEqual({ sidebar: 0, center: CENTER_MIN, details: 900 - CENTER_MIN })
+  })
+
   it('step 2: details shrinks first, center pinned at min', () => {
     // The preferred details width cannot fit, so it concedes to 1030-280-420 = 330.
     const cols = computeColumns(1030, open(SIDEBAR_DEFAULT), open(DETAILS_DEFAULT))

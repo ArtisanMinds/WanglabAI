@@ -7,22 +7,22 @@ const translate = (bundle: typeof en) => (key: keyof typeof en): string => bundl
 
 describe('preset display copy', () => {
   it('keeps the published Chat tagline exact in both locales', () => {
-		expect(en.presetMinimalTagline).toBe('Quick Development')
-		expect(zh.presetMinimalTagline).toBe('快速开发 · Quick Development')
+    expect(en.presetMinimalTagline).toBe('Quick Development')
+    expect(zh.presetMinimalTagline).toBe('快速开发')
   })
 
-  it('keeps the complete bilingual Chat and Work product copy', () => {
+  it('uses one language per locale and describes the actual built-in tools', () => {
     expect(en.presetMinimalDescription)
-      .toBe('Instant execution — Shell, files, code, web search')
-    expect(en.presetStandardTagline).toBe('Enterprise Suite')
+      .toBe('Shell, files, and code')
+    expect(en.presetStandardTagline).toBe('Multi-step work')
     expect(en.presetStandardDescription)
-      .toBe('Complete workflow — Planning, tasks, background jobs, team collaboration, and all capabilities')
+      .toBe('Tasks, goals, and background jobs')
     expect(zh.presetMinimalDescription).toBe(
-      '即时执行 - Shell、文件、代码、网络搜索\nInstant execution — Shell, files, code, web search',
+      '终端、文件和代码',
     )
-    expect(zh.presetStandardTagline).toBe('企业协作 · Enterprise Suite')
+    expect(zh.presetStandardTagline).toBe('多步任务')
     expect(zh.presetStandardDescription).toBe(
-      '完整工作流 - 规划、任务、后台作业、团队协作及全部技能\nComplete workflow — Planning, tasks, background jobs, team collaboration, and all capabilities',
+      '任务跟踪、目标和后台作业',
     )
   })
 

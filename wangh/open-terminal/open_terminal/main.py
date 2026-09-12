@@ -1,4 +1,5 @@
 import asyncio
+import errno
 import hmac
 from importlib.metadata import version as _pkg_version
 import fnmatch
@@ -19,16 +20,19 @@ import sys
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import BinaryIO, Optional
 
 from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 
 from open_terminal.env import API_KEY, BINARY_FILE_MIME_PREFIXES, CORS_ALLOWED_ORIGINS, ENABLE_NOTEBOOKS, ENABLE_SYSTEM_PROMPT, ENABLE_TERMINAL, EXECUTE_DESCRIPTION, EXECUTE_TIMEOUT, FILE_BROWSER_ROOT, LOG_DIR, MAX_TERMINAL_SESSIONS, MULTI_USER, OPEN_TERMINAL_INFO, PROCESS_LOG_RETENTION, SESSION_CWD_TTL, SYSTEM_PROMPT, TERMINAL_TERM
 from open_terminal.utils.runner import PipeRunner, ProcessRunner, create_runner
+from open_terminal.utils.runner import subprocess_environment, workspace_terminal_command
+from open_terminal.env import WORKSPACE_TERMINAL
 from open_terminal.utils.fs import UserFS
 
 MATCH_PAGE_SIZE = 100
@@ -669,6 +673,61 @@ async def display_file(
     target = fs.resolve_path(path, cwd=session_cwd)
     exists = await fs.isfile(target)
     return {"path": target, "exists": exists}
+
+
+class _WorkspaceDownloadResponse(StreamingResponse):
+    def __init__(self, stream: BinaryIO):
+        self.stream = stream
+
+        async def chunks():
+            while chunk := await run_in_threadpool(stream.read, 64 * 1024):
+                yield chunk
+
+        super().__init__(
+            chunks(),
+            media_type="application/octet-stream",
+            headers={
+                "Cache-Control": "private, no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            # Background tasks alone do not run after ASGI send/read failures.
+            self.stream.close()
+
+
+@app.get(
+    "/files/download",
+    include_in_schema=False,
+    dependencies=[Depends(verify_api_key)],
+)
+async def download_file(
+    path: str = Query(..., description="Path to the file to download."),
+    root: str = Query(
+        ..., description="Executor-resolved workspace root supplied by the host."
+    ),
+    fs: UserFS = Depends(get_filesystem),
+):
+    """Stream original bytes, confined to the host's bound workspace."""
+    try:
+        stream = await run_in_threadpool(fs.open_workspace_download, path, root)
+    except (FileNotFoundError, NotADirectoryError):
+        raise HTTPException(status_code=404, detail="File not found")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid workspace file path")
+    except NotImplementedError as error:
+        raise HTTPException(status_code=501, detail=str(error))
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            raise HTTPException(
+                status_code=403, detail="File path contains a symbolic link"
+            )
+        raise
+    return _WorkspaceDownloadResponse(stream)
 
 
 @app.get(
@@ -1603,7 +1662,7 @@ async def execute(
     session_cwd = _get_session_cwd(session_id, fs) if session_id else None
     cwd = fs.resolve_path(request.cwd, cwd=session_cwd) if request.cwd else (session_cwd or fs.home)
 
-    subprocess_env = {**os.environ, **request.env} if request.env else None
+    subprocess_env = {**subprocess_environment(), **(request.env or {})}
     runner = await create_runner(
         request.command, cwd, subprocess_env, run_as_user=fs.username
     )
@@ -1747,13 +1806,10 @@ async def kill_process(
     force: bool = Query(False, description="Send SIGKILL instead of SIGTERM."),
 ):
     background_process = _get_process(process_id)
-    if background_process.status == "running":
-        background_process.runner.kill(force=force)
-        exit_code = await background_process.runner.wait()
-        background_process.runner.close()
+    if not background_process.log_task.done():
         background_process.status = "killed"
-        background_process.exit_code = exit_code
-    del _processes[process_id]
+        background_process.runner.kill(force=force)
+        await asyncio.shield(background_process.log_task)
     return {"status": "killed"}
 
 
@@ -1957,6 +2013,9 @@ if ENABLE_TERMINAL:
     @app.post("/api/terminals", dependencies=[Depends(verify_api_key)], include_in_schema=False)
     async def create_terminal(request: Request):
         """Create a new terminal session and return its ID."""
+        sandbox_mode = request.headers.get("x-wangh-sandbox-mode", "workspace-write")
+        if sandbox_mode not in {"read-only", "workspace-write", "danger-full-access"}:
+            raise HTTPException(status_code=400, detail="Invalid terminal sandbox mode")
         if _TERMINAL_BACKEND is None:
             return JSONResponse(
                 {"error": "PTY not available on this platform (install pywinpty on Windows)"},
@@ -2008,7 +2067,11 @@ if ENABLE_TERMINAL:
                     shell_cmd = [os.environ.get("SHELL", "/bin/sh")]
                     cwd = session_cwd or os.getcwd()
 
-                spawn_env = os.environ.copy()
+                if WORKSPACE_TERMINAL:
+                    shell_cmd = workspace_terminal_command(
+                        shell_cmd, cwd, FILE_BROWSER_ROOT, sandbox_mode
+                    )
+                spawn_env = subprocess_environment()
                 spawn_env.setdefault("TERM", TERMINAL_TERM)
                 process = subprocess.Popen(
                     shell_cmd,
@@ -2039,7 +2102,7 @@ if ENABLE_TERMINAL:
 
         else:  # winpty
             shell = os.environ.get("COMSPEC", "cmd.exe")
-            spawn_env = os.environ.copy()
+            spawn_env = subprocess_environment()
             spawn_env.setdefault("TERM", TERMINAL_TERM)
             pty_proc = _WinPtyProcess.spawn(
                 [shell],
@@ -2055,10 +2118,16 @@ if ENABLE_TERMINAL:
             }
 
         session = _terminal_sessions[session_id]
+        session.update(
+            sandbox_mode=sandbox_mode,
+            connected=False,
+            input_lock=asyncio.Lock(),
+        )
         return {
             "id": session_id,
             "created_at": session["created_at"],
             "pid": session["pid"],
+            "sandbox_mode": sandbox_mode,
         }
 
 
@@ -2068,6 +2137,22 @@ if ENABLE_TERMINAL:
             return session["process"].poll() is None
         else:
             return session["pty_process"].isalive()
+
+
+    async def _write_terminal(session: dict, data: bytes):
+        async with session["input_lock"]:
+            if session["backend"] == "pty":
+                remaining = memoryview(data)
+                while remaining:
+                    try:
+                        written = os.write(session["master_fd"], remaining)
+                        remaining = remaining[written:]
+                    except BlockingIOError:
+                        await asyncio.sleep(0.01)
+            else:
+                await asyncio.to_thread(
+                    session["pty_process"].write, data.decode(errors="replace")
+                )
 
 
     @app.get("/api/terminals", dependencies=[Depends(verify_api_key)], include_in_schema=False)
@@ -2102,6 +2187,7 @@ if ENABLE_TERMINAL:
             "id": session_id,
             "created_at": session["created_at"],
             "pid": session["pid"],
+            "sandbox_mode": session.get("sandbox_mode", "workspace-write"),
         }
 
 
@@ -2156,6 +2242,10 @@ if ENABLE_TERMINAL:
                 return
 
         backend = session["backend"]
+        if session["connected"]:
+            await ws.close(code=4009, reason="Session already connected")
+            return
+        session["connected"] = True
         loop = asyncio.get_event_loop()
         stop_event = asyncio.Event()
 
@@ -2179,9 +2269,6 @@ if ENABLE_TERMINAL:
             def _check_alive():
                 return process.poll() is None
 
-            def _write_data(data: bytes):
-                os.write(master_fd, data)
-
             def _do_resize(rows: int, cols: int):
                 fcntl.ioctl(
                     master_fd,
@@ -2204,9 +2291,6 @@ if ENABLE_TERMINAL:
 
             def _check_alive():
                 return pty_proc.isalive()
-
-            def _write_data(data: bytes):
-                pty_proc.write(data.decode(errors="replace"))
 
             def _do_resize(rows: int, cols: int):
                 pty_proc.setwinsize(rows, cols)
@@ -2239,7 +2323,7 @@ if ENABLE_TERMINAL:
                 if msg["type"] == "websocket.disconnect":
                     break
                 elif "bytes" in msg and msg["bytes"]:
-                    await loop.run_in_executor(None, _write_data, msg["bytes"])
+                    await _write_terminal(session, msg["bytes"])
                 elif "text" in msg and msg["text"]:
                     try:
                         payload = json.loads(msg["text"])

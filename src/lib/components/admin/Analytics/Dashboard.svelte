@@ -14,10 +14,8 @@
 	import ChevronDown from '$lib/components/icons/ChevronDown.svelte';
 	import ChartLine from './ChartLine.svelte';
 	import AnalyticsModelModal from './AnalyticsModelModal.svelte';
-	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import { WEBUI_API_BASE_URL } from '$lib/constants';
 	import { formatNumber } from '$lib/utils';
-	import { goto } from '$app/navigation';
 
 	const i18n = getContext('i18n');
 
@@ -56,7 +54,13 @@
 	// Data
 	let summary = { total_messages: 0, total_chats: 0, total_models: 0, total_users: 0 };
 	let modelStats: Array<{ model_id: string; count: number; name?: string }> = [];
-	let userStats: Array<{ user_id: string; name?: string; email?: string; count: number }> = [];
+	let userStats: Array<{
+		user_id: string;
+		name?: string;
+		email?: string;
+		count: number;
+		total_tokens?: number;
+	}> = [];
 	let dailyStats: Array<{ date: string; models: Record<string, number> }> = [];
 	let tokenStats: Record<
 		string,
@@ -65,6 +69,9 @@
 	let totalTokens = { input: 0, output: 0, total: 0 };
 
 	let loading = true;
+	let loadError = false;
+	let mounted = false;
+	let loadGeneration = 0;
 
 	// Selected model for drill-down
 	let selectedModel: { id: string; name: string } | null = null;
@@ -95,7 +102,9 @@
 	};
 
 	const loadDashboard = async () => {
+		const generation = ++loadGeneration;
 		loading = true;
+		loadError = false;
 		try {
 			const { start, end } = getDateRange(selectedPeriod);
 			const granularity = selectedPeriod === '24h' ? 'hourly' : 'daily';
@@ -106,6 +115,10 @@
 				getDailyStats(localStorage.token, start, end, granularity, selectedGroupId),
 				getTokenUsage(localStorage.token, start, end, selectedGroupId)
 			]);
+			if (!mounted || generation !== loadGeneration) return;
+			if (!summaryRes || !modelsRes || !usersRes || !dailyRes || !tokensRes) {
+				throw new Error('Analytics data is unavailable');
+			}
 
 			summary = summaryRes ?? summary;
 
@@ -135,23 +148,29 @@
 				};
 			}
 		} catch (err) {
+			if (!mounted || generation !== loadGeneration) return;
+			loadError = true;
 			console.error('Dashboard load failed:', err);
+		} finally {
+			if (mounted && generation === loadGeneration) loading = false;
 		}
-		loading = false;
 	};
 
-	$: if (selectedPeriod || selectedGroupId !== undefined) {
+	$: if (mounted && (selectedPeriod || selectedGroupId !== undefined)) {
 		loadDashboard();
 	}
 
-	onMount(async () => {
-		// Load groups for filter
-		try {
-			const res = await getGroups(localStorage.token);
-			groups = res ?? [];
-		} catch (e) {
-			console.error('Failed to load groups:', e);
-		}
+	onMount(() => {
+		mounted = true;
+		void getGroups(localStorage.token)
+			.then((res) => {
+				if (mounted) groups = res ?? [];
+			})
+			.catch((error) => console.error('Failed to load groups:', error));
+		return () => {
+			mounted = false;
+			loadGeneration += 1;
+		};
 	});
 
 	$: sortedModels = [...modelStats].sort((a, b) => {
@@ -181,6 +200,32 @@
 	});
 
 	$: totalModelMessages = modelStats.reduce((sum, m) => sum + m.count, 0);
+	$: metricCards = [
+		{
+			label: $i18n.t('Users with activity'),
+			value: summary.total_users.toLocaleString($i18n.language),
+			detail: $i18n.t('{{value}} responses per user', {
+				value: (summary.total_users ? summary.total_messages / summary.total_users : 0).toFixed(1)
+			})
+		},
+		{
+			label: $i18n.t('Chats'),
+			value: summary.total_chats.toLocaleString($i18n.language),
+			detail: $i18n.t('{{value}} responses per chat', {
+				value: (summary.total_chats ? summary.total_messages / summary.total_chats : 0).toFixed(1)
+			})
+		},
+		{
+			label: $i18n.t('Assistant responses'),
+			value: summary.total_messages.toLocaleString($i18n.language),
+			detail: $i18n.t('{{value}} models used', { value: summary.total_models })
+		},
+		{
+			label: $i18n.t('Token Usage'),
+			value: formatNumber(totalTokens.total),
+			detail: `${$i18n.t('Input')} ${formatNumber(totalTokens.input)} · ${$i18n.t('Output')} ${formatNumber(totalTokens.output)}`
+		}
+	];
 
 	// Persist period selection
 	$: if (typeof localStorage !== 'undefined' && selectedPeriod) {
@@ -190,16 +235,17 @@
 
 <!-- Header with title and period selector -->
 <div
-	class="pt-0.5 pb-1 gap-1 flex flex-row justify-between items-center sticky top-0 z-10 bg-white dark:bg-gray-900"
+	class="pt-0.5 pb-2 gap-2 flex flex-wrap justify-between items-center sticky top-0 z-10 bg-white dark:bg-gray-900"
 >
 	<div class="text-lg font-medium px-0.5">
 		{$i18n.t('Analytics')}
 	</div>
-	<div class="flex items-center gap-2">
+	<div class="flex min-w-0 flex-wrap items-center gap-2">
 		{#if groups.length > 0}
 			<select
 				bind:value={selectedGroupId}
-				class="w-fit pr-8 rounded-sm px-2 text-xs bg-transparent outline-none text-right"
+				aria-label={$i18n.t('Groups')}
+				class="max-w-full w-fit pr-8 rounded-sm px-2 text-xs bg-transparent outline-none text-right"
 			>
 				<option value={null}>{$i18n.t('All Users')}</option>
 				{#each groups as group}
@@ -209,7 +255,8 @@
 		{/if}
 		<select
 			bind:value={selectedPeriod}
-			class="w-fit pr-8 rounded-sm px-2 text-xs bg-transparent outline-none text-right"
+			aria-label={$i18n.t('Time range')}
+			class="max-w-full w-fit pr-8 rounded-sm px-2 text-xs bg-transparent outline-none text-right"
 		>
 			{#each periods as period}
 				<option value={period.value}>{period.label}</option>
@@ -227,38 +274,27 @@
 />
 
 <!-- Summary stats -->
-{#if !loading}
-	<div class="flex gap-3 text-xs text-gray-500 dark:text-gray-400 px-0.5 pb-2">
-		<span
-			><span class="font-medium text-gray-900 dark:text-gray-300"
-				>{summary.total_messages.toLocaleString()}</span
-			>
-			{$i18n.t('messages')}</span
-		>
-		<Tooltip content={$i18n.t('Token counts are estimates and may not reflect actual API usage')}>
-			<span class="cursor-help"
-				><span class="font-medium text-gray-900 dark:text-gray-300"
-					>{formatNumber(totalTokens.total)}</span
-				>
-				{$i18n.t('tokens')}</span
-			>
-		</Tooltip>
-		<span
-			><span class="font-medium text-gray-900 dark:text-gray-300"
-				>{summary.total_chats.toLocaleString()}</span
-			>
-			{$i18n.t('chats')}</span
-		>
-		<span
-			><span class="font-medium text-gray-900 dark:text-gray-300">{summary.total_users}</span>
-			{$i18n.t('users')}</span
-		>
-	</div>
+{#if !loading && !loadError}
+	<dl class="grid grid-cols-2 xl:grid-cols-4 gap-3 my-3">
+		{#each metricCards as metric (metric.label)}
+			<div class="min-w-0 rounded-md border border-gray-200 dark:border-gray-800 p-3">
+				<dt class="text-xs text-gray-500 dark:text-gray-400 break-words">{metric.label}</dt>
+				<dd class="my-1 text-xl font-medium tabular-nums break-words">{metric.value}</dd>
+				<dd class="text-xs leading-5 text-gray-500 dark:text-gray-400 break-words">
+					{metric.detail}
+				</dd>
+			</div>
+		{/each}
+	</dl>
 
 	<!-- Daily usage chart -->
 	{#if dailyStats.length > 1}
 		{@const allModels = [...new Set(dailyStats.flatMap((d) => Object.keys(d.models || {})))]}
-		{@const topModels = allModels.slice(0, 8)}
+		{@const topModels = [...allModels]
+			.sort((a, b) =>
+				dailyStats.reduce((total, row) => total + (row.models[b] ?? 0) - (row.models[a] ?? 0), 0)
+			)
+			.slice(0, 8)}
 		{@const chartColors = [
 			'#3b82f6',
 			'#10b981',
@@ -272,7 +308,7 @@
 		{@const periodMap = { '24h': 'hour', '7d': 'week', '30d': 'month', '90d': 'year', all: 'all' }}
 		<div class="mb-4">
 			<div class="text-xs font-medium text-gray-600 dark:text-gray-400 mb-2 px-0.5">
-				{selectedPeriod === '24h' ? $i18n.t('Hourly Messages') : $i18n.t('Daily Messages')}
+				{selectedPeriod === '24h' ? $i18n.t('Hourly responses') : $i18n.t('Daily responses')}
 			</div>
 			<ChartLine
 				data={dailyStats}
@@ -289,6 +325,10 @@
 	<div class="my-10 flex justify-center">
 		<Spinner className="size-5" />
 	</div>
+{:else if loadError}
+	<p role="alert" class="py-6 text-sm text-red-600 dark:text-red-400">
+		{$i18n.t('Failed to load analytics')}
+	</p>
 {:else}
 	<div class="grid md:grid-cols-2 gap-4">
 		<!-- Model Usage Table -->
@@ -325,7 +365,7 @@
 								on:click={() => toggleModelSort('count')}
 							>
 								<div class="flex gap-1.5 items-center justify-end">
-									{$i18n.t('Messages')}
+									{$i18n.t('Assistant responses')}
 									{#if modelOrderBy === 'count'}
 										<span class="font-normal">
 											{#if modelDirection === 'asc'}<ChevronUp
@@ -455,7 +495,7 @@
 								on:click={() => toggleUserSort('count')}
 							>
 								<div class="flex gap-1.5 items-center justify-end">
-									{$i18n.t('Messages')}
+									{$i18n.t('Assistant responses')}
 									{#if userOrderBy === 'count'}
 										<span class="font-normal">
 											{#if userDirection === 'asc'}<ChevronUp
@@ -521,9 +561,5 @@
 				</table>
 			</div>
 		</div>
-	</div>
-
-	<div class="text-gray-500 text-xs mt-1.5 text-right">
-		ⓘ {$i18n.t('Message counts are based on assistant responses.')}
 	</div>
 {/if}

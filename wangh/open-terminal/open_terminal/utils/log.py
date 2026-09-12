@@ -4,6 +4,7 @@ Handles writing, reading, and capping JSONL log files for background
 processes.  Extracted from ``main.py`` to keep the route module focused.
 """
 
+import asyncio
 import json
 import os
 import time
@@ -34,6 +35,7 @@ class BoundedLogWriter:
     __slots__ = (
         "_file", "_log_path", "_bytes_written", "rotated",
         "_flush_interval", "_flush_buffer", "_unflushed", "_last_flush",
+        "_lock",
     )
 
     def __init__(self, file, log_path: str, *, flush_interval: float = 0, flush_buffer: int = 0):
@@ -45,29 +47,30 @@ class BoundedLogWriter:
         self._flush_buffer = flush_buffer
         self._unflushed = 0
         self._last_flush = time.monotonic()
+        self._lock = asyncio.Lock()
 
     async def write(self, data: str) -> None:
-        encoded_len = len(data.encode("utf-8", errors="replace"))
-        if self._bytes_written + encoded_len > MAX_PROCESS_LOG_SIZE:
-            await self._rotate()
-        await self._file.write(data)
-        self._bytes_written += encoded_len
-        self._unflushed += encoded_len
+        async with self._lock:
+            encoded_len = len(data.encode("utf-8", errors="replace"))
+            if self._bytes_written + encoded_len > MAX_PROCESS_LOG_SIZE:
+                await self._rotate()
+            await self._file.write(data)
+            self._bytes_written += encoded_len
+            self._unflushed += encoded_len
 
-        if self._flush_interval <= 0:
-            # Legacy behaviour: flush on every write.
-            await self._file.flush()
-            self._unflushed = 0
-            return
+            if self._flush_interval <= 0:
+                await self._file.flush()
+                self._unflushed = 0
+                return
 
-        now = time.monotonic()
-        should_flush = (now - self._last_flush) >= self._flush_interval
-        if not should_flush and self._flush_buffer > 0:
-            should_flush = self._unflushed >= self._flush_buffer
-        if should_flush:
-            await self._file.flush()
-            self._unflushed = 0
-            self._last_flush = now
+            now = time.monotonic()
+            should_flush = (now - self._last_flush) >= self._flush_interval
+            if not should_flush and self._flush_buffer > 0:
+                should_flush = self._unflushed >= self._flush_buffer
+            if should_flush:
+                await self._file.flush()
+                self._unflushed = 0
+                self._last_flush = now
 
     async def flush(self) -> None:
         await self._file.flush()
@@ -87,12 +90,15 @@ class BoundedLogWriter:
         # Keep the newest half of output lines.
         keep = lines[len(lines) // 2 :]
 
-        async with aiofiles.open(self._log_path, "w", encoding="utf-8") as f:
+        # Replace atomically so readers never observe a partially rewritten log.
+        temporary_path = self._log_path + ".rotating"
+        async with aiofiles.open(temporary_path, "w", encoding="utf-8") as f:
             await f.write(
                 json.dumps({"type": "log_rotated", "ts": time.time()}) + "\n"
             )
             for line in keep:
                 await f.write(line)
+        await aiofiles.os.replace(temporary_path, self._log_path)
 
         # Reopen in append mode and reset byte counter.
         self._file = await aiofiles.open(self._log_path, "a", encoding="utf-8")
@@ -195,14 +201,9 @@ async def log_process(background_process) -> None:
         log_rotated = writer.rotated if writer else False
         exit_code = await background_process.runner.wait()
         background_process.exit_code = exit_code
-        background_process.status = "done"
-        background_process.finished_at = time.time()
         background_process.runner.close()
         if writer:
-            # Flush any buffered output before writing the end marker.
-            await writer.flush()
-        if log_file:
-            await log_file.write(
+            await writer.write(
                 json.dumps(
                     {
                         "type": "end",
@@ -213,7 +214,11 @@ async def log_process(background_process) -> None:
                 )
                 + "\n"
             )
-            await log_file.close()
+            await writer.flush()
+            await writer._file.close()
+        if background_process.status != "killed":
+            background_process.status = "done"
+        background_process.finished_at = time.time()
 
 
 async def read_log(

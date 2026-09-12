@@ -804,6 +804,14 @@ async function conversationTurns(page: Page): Promise<number> {
   return stableCount(page.locator('[data-chat-flow-key^="9:turn-tail"]'), count => count > 0)
 }
 
+async function trajectoryRowCounts(page: Page): Promise<{ logical: number; mounted: number }> {
+  return {
+    logical: Number(await page.locator('[data-trajectory-scroll] table').getAttribute('aria-rowcount'))
+      - await page.locator('[data-trajectory-scroll] tr[data-history-load]').count(),
+    mounted: await page.locator('[data-trajectory-scroll] tr[data-trajectory-row-key]').count(),
+  }
+}
+
 function retainedDelta(
   before: RetainedBrowserState,
   after: RetainedBrowserState,
@@ -907,16 +915,24 @@ async function openPerformancePage(
   world: PerformanceWorld,
   expectedSessions: number,
 ): Promise<Locator> {
+  const baselineResponse = world.page.waitForResponse(response =>
+    new URL(response.url()).pathname === '/api/session.list',
+  )
   await world.page.goto(world.scaffold.baseUrl, { waitUntil: 'load' })
   await world.page.waitForSelector('[class*="frame"]', { timeout: 30_000 })
-  const group = world.page.getByRole('treeitem').first()
-  await expect.poll(() => group.textContent(), { timeout: 30_000 })
-    .toContain(`${String(expectedSessions)} ${expectedSessions === 1 ? 'session' : 'sessions'}`)
+  const baseline = await (await baselineResponse).json() as {
+    result: { ok: boolean; value?: { items: unknown[] } }
+  }
+  expect(baseline.result.ok).toBe(true)
+  expect(baseline.result.value?.items).toHaveLength(expectedSessions)
+  const group = world.page.getByRole('treeitem', { name: 'Ungrouped', exact: true })
+  await group.waitFor({ timeout: 30_000 })
   return group
 }
 
 async function openLongHistory(page: Page): Promise<number> {
-  await page.getByRole('textbox', { name: 'Search name, keywords...', exact: true })
+  await page.getByRole('button', { name: 'Search sessions', exact: true }).click()
+  await page.getByRole('textbox', { name: 'Search sessions...', exact: true })
     .fill('LONG_PERF_SENTINEL')
   const results = page.getByRole('tree', { name: 'Search results' }).getByRole('treeitem')
   await expect.poll(() => results.count(), { timeout: 60_000 }).toBe(1)
@@ -1202,6 +1218,7 @@ describe('manual web performance: complex workspace and history', () => {
 
       const sidebar = await measure(cdp, async () => {
         await group.click()
+        await page.getByRole('button', { name: /^Show \d+ more sessions$/ }).click()
         return stableCount(
           page.getByRole('treeitem'),
           count => count === SIDEBAR_SESSION_COUNT + 2,
@@ -1212,7 +1229,8 @@ describe('manual web performance: complex workspace and history', () => {
       await expect.poll(() => page.getByRole('treeitem').count()).toBe(1)
 
       const contentSearch = await measure(cdp, async () => {
-        await page.getByRole('textbox', { name: 'Search name, keywords...', exact: true })
+        await page.getByRole('button', { name: 'Search sessions', exact: true }).click()
+        await page.getByRole('textbox', { name: 'Search sessions...', exact: true })
           .fill('LONG_PERF_SENTINEL')
         const results = page.getByRole('tree', { name: 'Search results' }).getByRole('treeitem')
         await expect.poll(() => results.count(), { timeout: 60_000 }).toBe(1)
@@ -1226,23 +1244,28 @@ describe('manual web performance: complex workspace and history', () => {
       })
       expect(opened.value).toBe(DEFAULT_HISTORY_TURNS)
 
-      const trajectoryRows = page.getByRole('row')
       const coldTrajectory = await measure(cdp, async () => {
         await page.getByRole('tab', { name: 'Trajectory', exact: true }).click()
-        return stableCount(trajectoryRows, count => count === EXPECTED_TRAJECTORY_ROWS)
+        await page.locator('[data-trajectory-scroll] table[data-scroll-ready="true"]').waitFor()
+        return trajectoryRowCounts(page)
       })
-      expect(coldTrajectory.value).toBe(EXPECTED_TRAJECTORY_ROWS)
+      expect(coldTrajectory.value.logical).toBeGreaterThan(0)
+      expect(coldTrajectory.value.logical).toBeLessThan(EXPECTED_TRAJECTORY_ROWS)
+      expect(coldTrajectory.value.mounted).toBeLessThanOrEqual(coldTrajectory.value.logical)
 
       const collapseTurns = await measure(cdp, async () => {
         await page.getByRole('button', { name: 'Collapse turns', exact: true }).click()
-        return stableCount(trajectoryRows, count => count > 0 && count < EXPECTED_TRAJECTORY_ROWS)
+        await expect.poll(async () => (await trajectoryRowCounts(page)).logical)
+          .toBeLessThan(coldTrajectory.value.logical)
+        return trajectoryRowCounts(page)
       })
-      expect(collapseTurns.value).toBeLessThan(EXPECTED_TRAJECTORY_ROWS)
+      expect(collapseTurns.value.logical).toBeGreaterThan(0)
       const trajectorySearch = await measure(cdp, async () => {
         await page.getByRole('searchbox', { name: 'Search trajectory', exact: true }).fill('turn 499')
-        return stableCount(trajectoryRows, count => count > 0 && count < 20)
+        await expect.poll(async () => (await trajectoryRowCounts(page)).logical).toBeLessThan(20)
+        return trajectoryRowCounts(page)
       })
-      expect(trajectorySearch.value).toBeLessThan(20)
+      expect(trajectorySearch.value.logical).toBeGreaterThan(0)
 
       await page.getByRole('tab', { name: 'Chat', exact: true }).click()
       const historyPages: { turns: number; measurement: Measurement }[] = []
@@ -1261,9 +1284,14 @@ describe('manual web performance: complex workspace and history', () => {
 
       const warmTrajectory = await measure(cdp, async () => {
         await page.getByRole('tab', { name: 'Trajectory', exact: true }).click()
-        return stableCount(trajectoryRows, count => count === EXPECTED_TRAJECTORY_ROWS)
+        await page.getByRole('searchbox', { name: 'Search trajectory', exact: true }).fill('')
+        const expand = page.getByRole('button', { name: 'Expand turns', exact: true })
+        if (await expand.count() > 0) await expand.click()
+        await expect.poll(async () => (await trajectoryRowCounts(page)).logical)
+          .toBe(EXPECTED_TRAJECTORY_ROWS)
+        return trajectoryRowCounts(page)
       })
-      expect(warmTrajectory.value).toBe(EXPECTED_TRAJECTORY_ROWS)
+      expect(warmTrajectory.value.mounted).toBeLessThan(EXPECTED_TRAJECTORY_ROWS)
       const warmConversation = await measure(cdp, async () => {
         await page.getByRole('tab', { name: 'Chat', exact: true }).click()
         return conversationTurns(page)

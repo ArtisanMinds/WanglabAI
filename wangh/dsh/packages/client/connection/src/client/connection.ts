@@ -14,6 +14,8 @@ export interface ConnectionConfig {
    *  fires onOpen (misbehaving proxy) must not wedge the connection forever — on timeout the
    *  generation proceeds as connected and the live-gap repair path covers stragglers. */
   streamOpenTimeoutMs?: number
+  /** Deadline for the entire readiness handshake, including host.describe. */
+  handshakeTimeoutMs?: number
 }
 
 const CONNECTION_DEFAULTS: Required<ConnectionConfig> = {
@@ -21,9 +23,11 @@ const CONNECTION_DEFAULTS: Required<ConnectionConfig> = {
   backoffFactor: 2,
   backoffMaxMs: 10_000,
   streamOpenTimeoutMs: 3_000,
+  handshakeTimeoutMs: 10_000,
 }
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.resolve()
   return new Promise((resolve) => {
     const t = setTimeout(done, ms)
     signal.addEventListener('abort', done, { once: true })
@@ -142,18 +146,27 @@ export class ConnectionController {
         void this.pumpStream(this.api.events.host({}, ac.signal, hostOpened), this.sinks.onHostEnvelope, settle)
       })
 
+      const timeout = new AbortController()
+      const deadline = setTimeout(() => { ac.abort(new Error('connection handshake timed out')) }, this.config.handshakeTimeoutMs)
+      let rejectAborted = (): void => {}
+      const aborted = new Promise<never>((_resolve, reject) => {
+        rejectAborted = () => { reject(ac.signal.reason as Error) }
+        ac.signal.addEventListener('abort', rejectAborted, { once: true })
+        if (ac.signal.aborted) rejectAborted()
+      })
       try {
         // Strict readiness handshake: describe proves unary reachability, onOpen
         // proves each physical stream is established before any frame —
         // only then may onConnected fire, so the resync it triggers cannot outrun the
         // subscribed baseline. The timeout guards against a carrier that never fires onOpen
         // (see ConnectionConfig.streamOpenTimeoutMs).
-        const timeout = new AbortController()
-        const [description] = await Promise.all([
-          this.api.host.describe({}),
-          Promise.race([streamsOpen, sleep(this.config.streamOpenTimeoutMs, timeout.signal)]),
+        const [description] = await Promise.race([
+          Promise.all([
+            this.api.host.describe({}, ac.signal),
+            Promise.race([streamsOpen, sleep(this.config.streamOpenTimeoutMs, timeout.signal)]),
+          ]),
+          aborted,
         ])
-        timeout.abort()
         const descriptionResult = description.result
         if (!descriptionResult.ok) {
           throw new Error(`host.describe failed: ${descriptionResult.error.code}: ${descriptionResult.error.message}`)
@@ -169,10 +182,14 @@ export class ConnectionController {
       } catch {
         // Transport failure: treat as generation failure, fall through to the shared backoff.
         if (!ac.signal.aborted) ac.abort()
+      } finally {
+        clearTimeout(deadline)
+        timeout.abort()
+        ac.signal.removeEventListener('abort', rejectAborted)
       }
 
       await failed
-      if (!this.isRunning()) return
+      if (!this.isRunning() || gen !== this.generation) return
       this.emitState('reconnecting')
       if (this.reconnectRequested) {
         this.reconnectRequested = false

@@ -20,10 +20,10 @@
   - img
   - img
   - text: Runtime environment WangH
-- button "Runtime environment user-invoke-demo":
+- button "Skill loaded user-invoke-demo":
   - img
   - img
-  - text: Runtime environment user-invoke-demo
+  - text: Skill loaded user-invoke-demo
 - paragraph: USER_INVOKE_REPLY acknowledged; following the injected skill.
 - button "Copy":
   - img
@@ -44,4 +44,4 @@
   - img
 - button "0% of context used"
 - button "Send message" [disabled]
-- text: 1 turns · 1 steps LLM {{duration}} TTFT avg {{duration}} · {{throughput}} tok/s Cache hit 0% Input 256 tok · Output 16 tok
+- text: 1 turns - 1 steps First token {{duration}} Elapsed {{duration}} Cache hit 0% Input 256 Output 16

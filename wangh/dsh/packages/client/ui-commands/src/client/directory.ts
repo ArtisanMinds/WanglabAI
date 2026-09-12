@@ -145,16 +145,19 @@ export class CommandDirectory {
       entry.dirty = false
       try {
         const commands = await this.fetchCommands(sessionId)
+        // oxlint-disable-next-line typescript/no-unnecessary-condition -- refresh() can invalidate the entry during the await.
         if (entry.dirty) continue
         entry.commands = commands
         entry.state = 'ready'
         entry.lastError = undefined
       } catch (error) {
+        // oxlint-disable-next-line typescript/no-unnecessary-condition -- refresh() can invalidate the entry before rejection.
         if (entry.dirty) continue
         entry.commands = []
         entry.state = 'failed'
         entry.lastError = error
       }
+    // oxlint-disable-next-line typescript/no-unnecessary-condition -- continue retries the invalidated asynchronous pull.
     } while (entry.dirty)
   }
 }

@@ -35,17 +35,40 @@ describe('instances', () => {
     expect(session.getSnapshot().running).toBe(true) // list preceded instantiation
   })
 
-  it('replays buffered approval frames on instantiation and drops ordinary frames for uninstantiated sessions', () => {
+  it('replays buffered approval and cold live events when the selected session opens', async () => {
     const api = new FakeApiClient()
-    const manager = new SessionManager(api, fakeRemote())
-    // Uninstantiated: approval buffers, plain session/event drops.
+    const manager = new SessionManager(api, fakeRemote(), S1)
+    // The selected session is instantiated immediately; its cold window
+    // buffers the event until history/open completes.
     manager.handleMuxEnvelope({ rpcId: 'ra' as never, payload: { type: 'approval/requested', sessionId: S1, approvalId: 'ap1' as never, toolName: 'rm' } })
     manager.handleMuxEnvelope({ rpcId: 'ra' as never, payload: { type: 'approval/requested', sessionId: S1, approvalId: 'ap1' as never, toolName: 'rm' } })
     manager.handleMuxEnvelope({ rpcId: 're' as never, payload: { type: 'session/event', sessionId: S1, event: plainTurn(0, 0, 'x', 'y')[0] as never } })
     const session = manager.get(S1)
     expect(session.getSnapshot().pending).toMatchObject([{ kind: 'approval', payload: { approvalId: 'ap1' } }])
+    await session.open()
+    expect((session as unknown as { events: readonly unknown[] }).events).toHaveLength(1)
     // Buffer cleared: a second instantiation of another id gets nothing.
     expect(manager.get(S2).getSnapshot().pending).toEqual([])
+  })
+
+  it('keeps a selected session event that crosses the host-added race', async () => {
+    const api = new FakeApiClient()
+    const manager = new SessionManager(api, fakeRemote(), S1)
+    manager.handleMuxEnvelope({
+      rpcId: 'event-before-instance' as never,
+      payload: { type: 'session/event', sessionId: S1, event: ev.turnStart(1, 1) },
+    })
+    manager.handleMuxEnvelope({
+      rpcId: 'message-before-instance' as never,
+      payload: { type: 'session/event', sessionId: S1, event: ev.user(2, '跨流事件') },
+    })
+    manager.handleHostEnvelope({
+      rpcId: 'h1' as never,
+      payload: { type: 'host/session-added', sessionId: S1, blank: false },
+    })
+    const session = manager.get(S1)
+    await session.open()
+    expect((session as unknown as { events: readonly unknown[] }).events).toHaveLength(2)
   })
 
   it('retains every live answerable request and compacts resolutions before instantiation', () => {

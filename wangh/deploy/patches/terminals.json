@@ -5,8 +5,8 @@
   "upstream_commit": "f4105f845e98cc29c56dc46a789ca4c6082eea9f",
   "version": "0.2.1",
   "patch_level": "wanglab-1",
-  "patch_sha256": "767e69d3c6dd642f0d98561a39f045f56495f0b8274d1ecc0b8ebaa1586e3a54",
-  "source_fingerprint": "31f9c82c84c18becdfcb30b7c69d31a9b809640b0fa426a18c5397e55540be1c",
+  "patch_sha256": "73bdd1b660070231b0367bae1bc31d194c45c5ed58aed8f0b509a95bb660bcbe",
+  "source_fingerprint": "2cd8550ad0bf2a2709cad1db662ea5c71f196d0b16ebe87a29c885a3b708e3c4",
   "files": [
     ".github/pull_request_template.md",
     ".github/workflows/docker-build.yml",
@@ -15,9 +15,11 @@
     "terminals/backends/base.py",
     "terminals/config.py",
     "terminals/routers/auth.py",
+    "terminals/routers/lifecycle.py",
     "terminals/routers/proxy.py",
     "tests/test_auth.py",
     "tests/test_idle_reaper.py",
+    "tests/test_lifecycle_status.py",
     "tests/test_wanglab_quota.py",
     "uv.lock"
   ]

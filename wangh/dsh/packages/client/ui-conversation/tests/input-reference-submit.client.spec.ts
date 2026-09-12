@@ -8,6 +8,7 @@ import type { ClientContext } from '@deepseek-ai/dsh-client-runtime/client'
 import type { InputTriggerController, SubmitOutcome } from '@deepseek-ai/dsh-client-ui-input-trigger/client'
 import { SessionInputShell } from '../src/client/input/facade.ts'
 import type { DraftAttachmentId } from '../src/client/input/contract.ts'
+import type { DraftFileAttachment } from '../src/client/contract/attachments.ts'
 
 const mention = '@[Research](dsh-session:InNvdXJjZSI)'
 const spacedMention = '@[Research notes](dsh-session:InNvdXJjZSI)'
@@ -15,6 +16,10 @@ const commandImages = {
   serialize: () => Promise.resolve([]),
   release: () => {},
   unsupportedNotice: (token: string) => `${token.trim()} images-unsupported`,
+}
+const attachmentDeps = {
+  commandImages,
+  filesUnsupportedNotice: (token: string) => `${token.trim()} files-unsupported`,
 }
 
 function chip(shell: SessionInputShell): void {
@@ -33,12 +38,166 @@ function chip(shell: SessionInputShell): void {
 }
 
 describe('reference submission', () => {
+  it('promotes staged attachments only on submit and keeps the draft on promotion failure', async () => {
+    const staged: DraftFileAttachment = {
+      path: 'attachment:upload-a/report.pdf', attachmentId: 'upload-a',
+      reference: { source: 'reference', ref: '@report.pdf', label: 'report.pdf', clipboardText: '@report.pdf' },
+    }
+    const committed = { path: '/workspace/report (1).pdf', reference: {
+      ...staged.reference, ref: '@"/workspace/report (1).pdf"',
+    } }
+    const prepareFiles = vi.fn().mockRejectedValueOnce(new Error('Workspace unavailable')).mockResolvedValueOnce([committed])
+    const sink = vi.fn(() => Promise.resolve<SubmitOutcome>({ kind: 'success' }))
+    const shell = new SessionInputShell({
+      actx: {} as ClientContext, defaultSink: sink, prepareFiles,
+      inputTriggers: () => ({ serializeReference: (_source: string, ref: string) => Promise.resolve(ref), track: vi.fn() }) as unknown as InputTriggerController,
+      ...attachmentDeps,
+    })
+    shell.setDraft('Read this file')
+    shell.addFiles([staged])
+    expect(prepareFiles).not.toHaveBeenCalled()
+    shell.submit()
+    await vi.waitFor(() => { expect(shell.snapshot.phase).toBe('plain') })
+    expect(sink).not.toHaveBeenCalled()
+    expect(shell.snapshot.files).toEqual([staged])
+    expect(shell.snapshot.draft).toBe('Read this file')
+    shell.submit()
+    await vi.waitFor(() => { expect(shell.snapshot.files).toEqual([]) })
+    expect(sink).toHaveBeenCalledWith('@"/workspace/report (1).pdf"\nRead this file', [], 'queue', expect.any(AbortSignal))
+  })
+
+  it('serializes uploaded files with the reference owner while keeping editable text and persistence separate', async () => {
+    const path = '/workspace/research notes.pdf'
+    const file: DraftFileAttachment = { path, reference: {
+      source: 'reference', ref: `@"${path}"`, label: 'research notes.pdf', appearance: 'file', clipboardText: `@"${path}"`,
+    } }
+    const serializeReference = vi.fn((_source: string, ref: string) => Promise.resolve(ref))
+    const sink = vi.fn<() => Promise<SubmitOutcome>>()
+      .mockResolvedValueOnce({ kind: 'error', text: 'Host rejected this prompt' })
+      .mockResolvedValueOnce({ kind: 'success' })
+    const shell = new SessionInputShell({
+      actx: {} as ClientContext,
+      inputTriggers: () => ({ serializeReference, track: vi.fn() }) as unknown as InputTriggerController,
+      defaultSink: sink,
+      ...attachmentDeps,
+    })
+    const mirrorText = vi.fn()
+    const mirrorFiles = vi.fn()
+    shell.bindMirror(mirrorText, mirrorFiles)
+    shell.setDraft('Summarize this paper')
+    shell.addFiles([file, file])
+    expect(shell.snapshot.draft).toBe('Summarize this paper')
+    expect(shell.snapshot.files).toEqual([file])
+    expect(mirrorText).toHaveBeenLastCalledWith('Summarize this paper')
+    expect(mirrorFiles).toHaveBeenLastCalledWith([file])
+    shell.submit('steer')
+    expect(shell.addFiles([{ ...file, path: '/workspace/late.pdf' }])).toBe(false)
+    shell.removeFile(path)
+    expect(shell.snapshot.files).toEqual([file])
+    await vi.waitFor(() => { expect(shell.snapshot.phase).toBe('plain') })
+    expect(sink).toHaveBeenLastCalledWith(`${file.reference.ref}\nSummarize this paper`, [], 'steer', expect.any(AbortSignal))
+    expect(serializeReference).toHaveBeenLastCalledWith('reference', file.reference.ref, expect.any(AbortSignal))
+    expect(shell.snapshot.files).toEqual([file])
+    expect(shell.snapshot.draft).toBe('Summarize this paper')
+    shell.submit()
+    await vi.waitFor(() => { expect(shell.snapshot.files).toEqual([]) })
+    expect(mirrorFiles).toHaveBeenLastCalledWith([])
+    expect(shell.snapshot.draft).toBe('')
+  })
+
+  it('admits a file-only draft once and lets detached files remain outside the prompt', async () => {
+    const files: DraftFileAttachment[] = ['keep.txt', 'remove.txt'].map(name => ({
+      path: `/workspace/${name}`,
+      reference: { source: 'reference', ref: `@/workspace/${name}`, label: name, clipboardText: `@/workspace/${name}` },
+    }))
+    const pending = Promise.withResolvers<SubmitOutcome>()
+    const sink = vi.fn(() => pending.promise)
+    const shell = new SessionInputShell({
+      actx: {} as ClientContext,
+      defaultSink: sink,
+      inputTriggers: () => ({
+        serializeReference: (_source: string, ref: string) => Promise.resolve(ref), track: vi.fn(),
+      }) as unknown as InputTriggerController,
+      ...attachmentDeps,
+    })
+    shell.addFiles(files)
+    shell.removeFile('/workspace/remove.txt')
+    shell.removeFile('/workspace/already-removed.txt')
+    shell.submit()
+    shell.submit()
+    await vi.waitFor(() => { expect(sink).toHaveBeenCalledTimes(1) })
+    expect(sink).toHaveBeenCalledWith('@/workspace/keep.txt', [], 'queue', expect.any(AbortSignal))
+    pending.resolve({ kind: 'success' })
+    await vi.waitFor(() => { expect(shell.snapshot.files).toEqual([]) })
+    expect(shell.snapshot.draft).toBe('')
+  })
+
+  it('retains uploaded references when serialization fails and never submits after disposal', async () => {
+    const file: DraftFileAttachment = {
+      path: '/workspace/report.pdf',
+      reference: { source: 'reference', ref: '@/workspace/report.pdf', label: 'report.pdf', clipboardText: '@/workspace/report.pdf' },
+    }
+    const pending = Promise.withResolvers<string>()
+    let signal: AbortSignal | undefined
+    const serializeReference = vi.fn((_source: string, _ref: string, received: AbortSignal) => {
+      signal = received
+      return pending.promise
+    })
+    const sink = vi.fn()
+    const shell = new SessionInputShell({
+      actx: {} as ClientContext, defaultSink: sink,
+      inputTriggers: () => ({ serializeReference, track: vi.fn() }) as unknown as InputTriggerController,
+      ...attachmentDeps,
+    })
+    shell.addFiles([file])
+    shell.submit()
+    shell.dispose()
+    expect(signal?.aborted).toBe(true)
+    pending.resolve(file.reference.ref)
+    await pending.promise
+    await Promise.resolve()
+    expect(sink).not.toHaveBeenCalled()
+    expect(shell.snapshot.files).toEqual([file])
+    expect(shell.addFiles([file])).toBe(false)
+
+    const unavailable = new SessionInputShell({ actx: {} as ClientContext, defaultSink: sink, ...attachmentDeps })
+    unavailable.addFiles([file])
+    unavailable.submit()
+    await vi.waitFor(() => { expect(unavailable.snapshot.phase).toBe('plain') })
+    expect(unavailable.snapshot.files).toEqual([file])
+    expect(unavailable.notices.getSnapshot()?.text).toContain('no serializer for reference source "reference"')
+    expect(sink).not.toHaveBeenCalled()
+  })
+
+  it('refuses commands that cannot consume file attachments without losing either input', async () => {
+    const command = vi.fn(() => Promise.resolve<SubmitOutcome>({ kind: 'success' }))
+    const claim = { token: '/compact ', submit: command }
+    const shell = new SessionInputShell({
+      actx: {} as ClientContext, defaultSink: vi.fn(),
+      inputTriggers: () => ({ adjudicate: () => Promise.resolve({ claim }), track: vi.fn() }) as unknown as InputTriggerController,
+      ...attachmentDeps,
+    })
+    shell.addFiles([{
+      path: '/workspace/report.pdf',
+      reference: { source: 'reference', ref: '@/workspace/report.pdf', label: 'report.pdf', clipboardText: '@/workspace/report.pdf' },
+    }])
+    shell.setDraft('/compact ')
+    shell.submit()
+    await vi.waitFor(() => { expect(shell.snapshot.phase).toBe('claimed') })
+    expect(command).not.toHaveBeenCalled()
+    expect(shell.snapshot.files).toHaveLength(1)
+    expect(shell.notices.getSnapshot()?.text).toBe('/compact files-unsupported')
+    shell.submit()
+    expect(command).not.toHaveBeenCalled()
+    expect(shell.snapshot.files).toHaveLength(1)
+  })
+
   it('mirrors canonical reference text so a persisted draft remains resolvable after remount', async () => {
     const mirror = vi.fn()
     const first = new SessionInputShell({
       actx: {} as ClientContext,
       defaultSink: vi.fn(),
-      commandImages,
+      ...attachmentDeps,
     })
     first.bindMirror(mirror)
     first.setDraft('@res')
@@ -60,7 +219,7 @@ describe('reference submission', () => {
     const restored = new SessionInputShell({
       actx: {} as ClientContext,
       defaultSink: sink,
-      commandImages,
+      ...attachmentDeps,
     })
     restored.setDraft(mirror.mock.calls.at(-1)?.[0] as string)
     restored.submit()
@@ -87,7 +246,7 @@ describe('reference submission', () => {
       actx: {} as ClientContext,
       inputTriggers: () => inputTriggers,
       defaultSink: sink,
-      commandImages,
+      ...attachmentDeps,
     })
     chip(shell)
     expect(shell.snapshot).toMatchObject({
@@ -129,7 +288,7 @@ describe('reference submission', () => {
       actx: {} as ClientContext,
       inputTriggers: () => inputTriggers,
       defaultSink: sink,
-      commandImages,
+      ...attachmentDeps,
     })
     chip(shell)
     shell.submit()
@@ -153,7 +312,7 @@ describe('reference submission', () => {
         signal = received
         return new Promise<SubmitOutcome>(() => {})
       },
-      commandImages,
+      ...attachmentDeps,
     })
     shell.setDraft('send this')
     shell.submit()
@@ -168,7 +327,7 @@ describe('reference submission', () => {
     const shell = new SessionInputShell({
       actx: {} as ClientContext,
       defaultSink: () => Promise.resolve({ kind: 'error' }),
-      commandImages,
+      ...attachmentDeps,
     })
     shell.setDraft('retry this')
     shell.submit()
@@ -187,7 +346,7 @@ describe('submit transaction hardening', () => {
     const shell = new SessionInputShell({
       actx: {} as ClientContext,
       defaultSink: sink,
-      commandImages,
+      ...attachmentDeps,
     })
     expect(shell.addImages(['img-1' as DraftAttachmentId])).toBe(true)
     shell.submit('queue')
@@ -208,7 +367,7 @@ describe('submit transaction hardening', () => {
     const shell = new SessionInputShell({
       actx: {} as ClientContext,
       defaultSink: sink,
-      commandImages,
+      ...attachmentDeps,
     })
     const imageId = 'img-1' as DraftAttachmentId
     shell.addImages([imageId])
@@ -225,7 +384,7 @@ describe('submit transaction hardening', () => {
       actx: {} as ClientContext,
       inputTriggers: () => ({ track } as unknown as InputTriggerController),
       defaultSink: vi.fn(),
-      commandImages,
+      ...attachmentDeps,
     })
     shell.setDraft('@sr')
     const applied = shell.insertText('@src/', { start: 0, end: 3, draftRev: shell.snapshot.draftRev }, true)

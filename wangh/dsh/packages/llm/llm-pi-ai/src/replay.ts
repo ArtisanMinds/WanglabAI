@@ -23,9 +23,13 @@ interface PiAiReplayResponseBase {
   kind: 'pi-ai'
   api: Api
   provider: string
+  /** Requested model identity, matching the durable assistant source. */
   model: string
+  /** Model reported in the provider response. */
   responseModel?: string
   responseId?: string
+  /** Provider-native effort preserved for historical replay. */
+  providerThinkingLevel?: string
   stopReason: AssistantMessage['stopReason']
 }
 
@@ -80,9 +84,12 @@ function emptyPiUsage(): PiUsage {
  * removes one.
  * @param message - completed native pi-ai assistant response.
  * @param replayIdentity - stable route-private identity; when present the projection uses v3.
+ * @param requestedModel - model identity recorded in the assistant source.
  * @returns the versioned lossless-JSON replay projection.
  */
-export function toPiReplayState(message: AssistantMessage, replayIdentity?: string): ReplayEnvelope {
+export function toPiReplayState(message: AssistantMessage, replayIdentity?: string, requestedModel = message.model): ReplayEnvelope {
+  const responseModel = message.api === 'anthropic-messages' && message.model !== requestedModel
+    ? message.model : message.responseModel
   const response: PiAiReplayResponse = {
     kind: 'pi-ai',
     ...replayIdentity === undefined
@@ -90,9 +97,10 @@ export function toPiReplayState(message: AssistantMessage, replayIdentity?: stri
       : { version: 3 as const, replayIdentity },
     api: message.api,
     provider: message.provider,
-    model: message.model,
-    ...message.responseModel === undefined ? {} : { responseModel: message.responseModel },
+    model: requestedModel,
+    ...responseModel === undefined ? {} : { responseModel },
     ...message.responseId === undefined ? {} : { responseId: message.responseId },
+    ...message.providerThinkingLevel === undefined ? {} : { providerThinkingLevel: message.providerThinkingLevel },
     stopReason: message.stopReason,
   }
   return {
@@ -144,6 +152,7 @@ function readReplayState(value: unknown): PiAiReplayState {
   }
   if (response['responseModel'] !== undefined && typeof response['responseModel'] !== 'string') return invalidReplay('responseModel must be a string')
   if (response['responseId'] !== undefined && typeof response['responseId'] !== 'string') return invalidReplay('responseId must be a string')
+  if (response['providerThinkingLevel'] !== undefined && typeof response['providerThinkingLevel'] !== 'string') return invalidReplay('providerThinkingLevel must be a string')
   const blocks = envelope['blocks']
   if (!Array.isArray(blocks)) return invalidReplay('blocks must be an array')
   for (const [index, value] of blocks.entries()) {
@@ -245,9 +254,11 @@ function replayedAssistant(
     content,
     api: state.response.api,
     provider,
-    model: state.response.model,
+    model: state.response.api === 'anthropic-messages'
+      ? state.response.responseModel ?? state.response.model : state.response.model,
     ...state.response.responseModel === undefined ? {} : { responseModel: state.response.responseModel },
     ...state.response.responseId === undefined ? {} : { responseId: state.response.responseId },
+    ...state.response.providerThinkingLevel === undefined ? {} : { providerThinkingLevel: state.response.providerThinkingLevel },
     usage: emptyPiUsage(),
     stopReason: state.response.stopReason,
     timestamp: 0,

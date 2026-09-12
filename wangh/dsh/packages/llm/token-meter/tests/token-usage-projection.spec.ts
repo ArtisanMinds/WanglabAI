@@ -457,7 +457,7 @@ describe('contextPressure session projection', () => {
     const checkpoint = JSON.parse(JSON.stringify(
       ctx.sessionProjections.checkpoint(session),
     )) as ReturnType<typeof ctx.sessionProjections.checkpoint>
-    expect(checkpoint.contextPressure?.ver).toBe(4)
+    expect(checkpoint.contextPressure?.ver).toBe(5)
 
     await meterFiber.dispose()
     expect(ctx.sessionProjections.snapshot(session).values).not.toHaveProperty('contextPressure')
@@ -488,6 +488,8 @@ describe('contextPressure session projection', () => {
     const grown = appendUser(session, 'a follow-up question that grows the surface further')
     const beforeCompaction = pressure(ctx, session).projectedTokens
     expect(beforeCompaction).toBeGreaterThan(afterTurn.projectedTokens!)
+    const compactionId = CompactionId('token-usage-summary')
+    session.append('compaction/start', { compactionId, turn: null })
 
     // Compaction reports no usage of its own, so `pressureTokens` cannot move;
     // the projected figure must shrink anyway — the defect this field fixes.
@@ -499,9 +501,17 @@ describe('contextPressure session projection', () => {
       surfaceOp: { op: 'replace', start: question, end: grown },
       sourceEventSeqs: [question, answer, grown],
     })
+    session.append('compaction/end', { compactionId, turn: null })
     const compacted = pressure(ctx, session)
     expect(compacted.pressureTokens).toBe(900)
     expect(compacted.projectedTokens).toBeLessThan(beforeCompaction!)
+    expect(compacted.lastCompaction).toEqual({ beforeTokens: beforeCompaction, afterTokens: compacted.projectedTokens })
+    const checkpoint = ctx.sessionProjections.checkpoint(session)
+    expect(ctx.sessionProjections.viewCheckpoint(checkpoint).contextPressure?.lastCompaction).toEqual(compacted.lastCompaction)
+
+    session.append('compaction/start', { compactionId: CompactionId('failed'), turn: null })
+    session.append('compaction/end', { compactionId: CompactionId('failed'), turn: null, error: 'cancelled' })
+    expect(pressure(ctx, session).lastCompaction).toEqual(compacted.lastCompaction)
   })
 
   it('folds a replacement without a claim at zero', async () => {

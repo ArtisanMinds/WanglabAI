@@ -840,7 +840,7 @@ describe('sandbox escalation API (write/edit)', () => {
     const { ctx } = await setupConfining()
     for (const name of ['write', 'edit'] as const) {
       const props = fsSchema(ctx, name).parameters.properties
-      expect(props['sandbox_permissions']?.enum).toEqual(['workspace-write', 'danger-full-access'])
+      expect(props['sandbox_permissions']?.enum).toEqual(['use_default', 'workspace-write', 'danger-full-access'])
       expect(props['justification']).toBeDefined()
     }
   })
@@ -849,6 +849,26 @@ describe('sandbox escalation API (write/edit)', () => {
     const { ctx, fs } = await setupConfining()
     await call(ctx, 'write', { file_path: 'a.txt', content: 'x' }, escalationAgent())
     expect(fs.stamped).toEqual([{ mode: 'workspace-write', workspaceRoot: resolve('/session-project') }])
+  })
+
+  it.each([undefined, 'use_default', 'workspace-write'])('write and edit with %s keep the current policy without prompting', async (permissions) => {
+    const { ctx, fs } = await setupConfining({ approval: true })
+    const prompted = vi.fn()
+    ctx.on('approval/request', () => { prompted(); return Promise.resolve('rejected' as const) })
+    const args = {
+      file_path: 'a.txt',
+      ...permissions !== undefined ? { sandbox_permissions: permissions } : {},
+      justification: '',
+    }
+    const agent = escalationAgent()
+    expect((await call(ctx, 'write', { ...args, content: 'x' }, agent)).isError).toBe(false)
+    expect((await call(ctx, 'edit', { ...args, old_string: 'x', new_string: 'y' }, agent)).isError).toBe(false)
+    expect(fs.stamped).toEqual([
+      { mode: 'workspace-write', workspaceRoot: resolve('/session-project') },
+      { mode: 'workspace-write', workspaceRoot: resolve('/session-project') },
+    ])
+    expect(fs.files.get('key:a.txt')).toBe('y')
+    expect(prompted).not.toHaveBeenCalled()
   })
 
   it('a standing session override folds onto the stamp', async () => {
@@ -913,9 +933,9 @@ describe('sandbox escalation API (write/edit)', () => {
     expect(text(result)).toContain('no agent to route it through')
   })
 
-  it('rejects the escalation argument pairing (one field without the other)', async () => {
+  it('rejects a wider mode without a justification', async () => {
     const { ctx } = await setupConfining()
-    const missing = await call(ctx, 'write', { file_path: 'a.txt', content: 'x', sandbox_permissions: 'workspace-write' }, escalationAgent())
+    const missing = await call(ctx, 'write', { file_path: 'a.txt', content: 'x', sandbox_permissions: 'danger-full-access' }, escalationAgent())
     expect(missing.isError).toBe(true)
     expect(text(missing)).toContain('sandbox_permissions requires a justification')
   })

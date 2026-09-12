@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, extname, join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import type { Context } from '@deepseek-ai/cordis'
 import { installModelSelection } from '@deepseek-ai/dsh-agent'
 import type {
@@ -30,7 +31,7 @@ import {
 } from '@deepseek-ai/dsh-llm'
 import { errorChain } from '@deepseek-ai/dsh-llm'
 import type { ContentBlock, FinishReason, Message, MessageSource } from '@deepseek-ai/dsh-llm'
-import { isAppendSurfaceEvent, isJsonValue } from '@deepseek-ai/dsh-session'
+import { foldRequestHeader, isAppendSurfaceEvent, isJsonValue } from '@deepseek-ai/dsh-session'
 import type {
   JsonValue,
   Session,
@@ -143,6 +144,7 @@ import type { ApprovalOutcome, ApprovalRequestId } from '@deepseek-ai/dsh-user-a
 import type {} from '@deepseek-ai/dsh-user-approval'
 import { approvalResponsePayloadSchema } from './api/approvals.schema.ts'
 import { imageLimitsProjectionSchema, sessionListMetadataProjectionSchema } from './api/sessions.schema.ts'
+import type { ModelSelection as WireModelSelection } from './api/sessions.ts'
 import { questionResponsePayloadSchema } from './api/questions.schema.ts'
 import type { ClientResponse, RpcError, RpcReceipt, RpcRequest, RpcResponse } from './api/rpc.ts'
 import { RpcId } from './api/rpc.ts'
@@ -171,12 +173,16 @@ const DEFAULT_MAX_MESSAGES = 50
 export interface SessionSkillSelectionEventData {
   /** Complete enabled-name set; an empty array disables every Skill. */
   readonly skills: string[]
+  /** Explicit user choice, absent on legacy automatically disabled defaults. */
+  readonly source?: 'user'
 }
 
 /** Durable per-session selection of installed native tools. */
 export interface SessionToolSelectionEventData {
   /** Complete enabled-name set; an empty array disables every configurable tool. */
   readonly tools: string[]
+  /** Explicit selection, absent on legacy automatically disabled defaults. */
+  readonly source?: 'user'
 }
 
 /** Exact auxiliary model request used to derive chat tags. */
@@ -229,7 +235,7 @@ function chatTagSources(session: Session): Array<{ seq: number; text: string }> 
     const text = Array.from(
       event.data.content
         .filter((block): block is Extract<ContentBlock, { type: 'text' }> => block.type === 'text')
-        .map((block) => block.text)
+        .map(block => block.text)
         .join('\n')
         .trim(),
     )
@@ -291,19 +297,19 @@ function parseChatTags(text: string): string[] {
 
 /** Validate one prompt as a batch before publishing any durable image object. */
 async function durablePromptContent(ctx: Context, content: readonly PromptContentPart[]): Promise<ContentBlock[]> {
-  if (content.every((part) => part.type === 'text')) {
-    return content.map((part) => ({ type: 'text', text: part.text }))
+  if (content.every(part => part.type === 'text')) {
+    return content.map(part => ({ type: 'text', text: part.text }))
   }
   const refs = await admitEncodedImages(
     ctx.attachments,
-    content.filter((part) => part.type === 'image'),
+    content.filter(part => part.type === 'image'),
   )
   let next = 0
-  return content.map((part) =>
+  return content.map(part =>
     part.type === 'text'
       ? { type: 'text', text: part.text }
       : // admitEncodedImages returns one reference per image part in order.
-        { type: 'image', attachment: refs[next++] as ImageAttachmentRef },
+      { type: 'image', attachment: refs[next++] as ImageAttachmentRef },
   )
 }
 
@@ -356,13 +362,13 @@ function imageInEvent(
 
 /** True when the current model-visible surface contains an image. */
 function messagesHaveImage(messages: readonly { content: readonly ContentBlock[] }[]): boolean {
-  return messages.some((message) => contentHasImage(message.content))
+  return messages.some(message => contentHasImage(message.content))
 }
 
 /** Resolve the first reference matching one opaque id. */
 function referencedImage(events: readonly SessionEvent[], attachmentId: string): ImageAttachmentRef | undefined {
   for (const event of events) {
-    const found = imageInEvent(event, (ref) => String(ref.attachmentId) === attachmentId)
+    const found = imageInEvent(event, ref => String(ref.attachmentId) === attachmentId)
     if (found !== undefined) return found
   }
   return undefined
@@ -405,7 +411,7 @@ function paginate(
   beforeSeq: number | undefined,
   maxMessages: number,
 ): { events: SessionEvent[]; hasMore: boolean } {
-  const window = beforeSeq === undefined ? [...events] : events.filter((event) => event.seq < beforeSeq)
+  const window = beforeSeq === undefined ? [...events] : events.filter(event => event.seq < beforeSeq)
   let count = 0
   let cut = 0
   for (let i = window.length - 1; i >= 0; i--) {
@@ -424,7 +430,7 @@ function paginate(
       break
     }
   }
-  const page = window.filter((event) => event.seq >= cut)
+  const page = window.filter(event => event.seq >= cut)
   return { events: page, hasMore: cut > 0 }
 }
 
@@ -458,15 +464,15 @@ async function buildModelCatalog(ctx: Context): Promise<{
               resolved.reasoning === undefined
                 ? undefined
                 : {
-                    efforts: resolved.reasoning.efforts.map((effort) => ({
-                      id: effort.id,
-                      name: effort.name,
-                      ...(effort.description === undefined ? {} : { description: effort.description }),
-                    })),
-                    ...(resolved.reasoning.defaultEffort === undefined
-                      ? {}
-                      : { defaultEffort: resolved.reasoning.defaultEffort }),
-                  }
+                  efforts: resolved.reasoning.efforts.map(effort => ({
+                    id: effort.id,
+                    name: effort.name,
+                    ...(effort.description === undefined ? {} : { description: effort.description }),
+                  })),
+                  ...(resolved.reasoning.defaultEffort === undefined
+                    ? {}
+                    : { defaultEffort: resolved.reasoning.defaultEffort }),
+                }
             return {
               id: model.id,
               name: model.name,
@@ -496,9 +502,9 @@ async function buildModelCatalog(ctx: Context): Promise<{
   )
   return {
     groups: catalog
-      .flatMap((item) => (item.kind === 'group' ? [item.group] : []))
-      .filter((group) => group.models.length > 0),
-    failures: catalog.flatMap((item) => (item.kind === 'failure' ? [item.failure] : [])),
+      .flatMap(item => (item.kind === 'group' ? [item.group] : []))
+      .filter(group => group.models.length > 0),
+    failures: catalog.flatMap(item => (item.kind === 'failure' ? [item.failure] : [])),
   }
 }
 
@@ -616,7 +622,7 @@ function subscribeSession(queue: FrameQueue<RpcRequest<MuxFrame>>, session: Sess
  * fields {@link JobView} documents as absent.
  */
 function jobViews(snapshots: readonly JobSnapshot[]): JobView[] {
-  return snapshots.map((job) => ({
+  return snapshots.map(job => ({
     id: job.id,
     kind: job.kind,
     label: job.label,
@@ -634,33 +640,67 @@ function jobViews(snapshots: readonly JobSnapshot[]): JobView[] {
  * running `/plan` or `/goal` on a fresh session keeps it blank
  * (list-hidden, reusable).
  */
-function sessionBlank(session: Session): boolean {
-  return !session.events.some((event) => event.type === 'turn/start')
+function sessionBlank(session: Pick<Session, 'events'>): boolean {
+  return !session.events.some(event => event.type === 'turn/start')
 }
 
 /** Latest explicit Skill selection, or undefined while every installed Skill is enabled. */
 function sessionSkillSelection(session: Pick<Session, 'events'>): readonly string[] | undefined {
   for (let index = session.events.length - 1; index >= 0; index -= 1) {
     const event = session.events[index]
-    if (event?.type === 'skill/selection') return event.data.skills
+    if (event?.type !== 'skill/selection') continue
+    // RC32/33 initialized every session with an empty Skill selection immediately
+    // followed by a tool selection. Subsequent user choices remain authoritative.
+    const initialDefault = event.data.source === undefined
+      && event.data.skills.length === 0
+      && session.events[index + 1]?.type === 'tool/selection'
+      && !session.events.slice(0, index).some(item => item.type === 'skill/selection' || item.type === 'turn/start')
+    return initialDefault ? undefined : event.data.skills
   }
   return undefined
 }
 
-/** Latest explicit native-tool selection, or undefined while every tool is enabled. */
+/** Latest explicit native-tool selection, or undefined for the preset defaults. */
 function sessionToolSelection(session: Pick<Session, 'events'>): readonly string[] | undefined {
   for (let index = session.events.length - 1; index >= 0; index -= 1) {
     const event = session.events[index]
-    if (event?.type === 'tool/selection') return event.data.tools
+    if (event?.type !== 'tool/selection') continue
+    const previous = session.events[index - 1]
+    const initialDefault = event.data.source === undefined
+      && previous?.type === 'skill/selection'
+      && previous.data.source === undefined
+      && previous.data.skills.length === 0
+      && !session.events.slice(0, index - 1).some(item => item.type === 'tool/selection' || item.type === 'turn/start')
+    return initialDefault ? undefined : event.data.tools
   }
   return undefined
 }
 
 /** Native capabilities available without an Extensions selection. */
-const CORE_NATIVE_TOOL_NAMES = new Set(['bash', 'read', 'read_image', 'glob', 'grep', 'skill', 'exit_plan_mode'])
+const CORE_NATIVE_TOOL_NAMES = new Set([
+  'bash', 'pwsh', 'read', 'read_image', 'write', 'edit', 'str_replace_editor', 'glob', 'grep', 'web_fetch',
+])
+const WORK_NATIVE_TOOL_NAMES = new Set([
+  'skill', 'web_search', 'lsp', 'todo_write', 'get_goal', 'create_goal', 'update_goal', 'job_output', 'job_list', 'job_kill',
+  'subagent', 'subagent_fork', 'send_message', 'interrupt_agent', 'list_agents', 'workflow', 'ralph',
+  'ask_user_question',
+])
 
-/** Optional native tools exposed by the lightweight Chat composition. */
-const CHAT_OPTIONAL_TOOL_NAMES = new Set(['web_search', 'web_fetch', 'write', 'edit', 'str_replace_editor', 'lsp'])
+/** Chat exposes only ordinary tools and its optional search capability. */
+function selectablePresetTool(name: string, preset: string | undefined): boolean {
+  return preset !== 'minimal' || CORE_NATIVE_TOOL_NAMES.has(name) || name === 'web_search'
+}
+
+/** Work's task and job controls accompany its native background execution. */
+function requiredPresetTool(name: string, preset: string | undefined): boolean {
+  return (preset === 'minimal' || preset === 'standard')
+    && (CORE_NATIVE_TOOL_NAMES.has(name) || (preset === 'standard' && WORK_NATIVE_TOOL_NAMES.has(name)))
+}
+
+/** Work provides its native tools; Chat search remains opt-in. */
+function defaultPresetTool(name: string, preset: string | undefined): boolean {
+  return (preset !== 'minimal' && preset !== 'standard') || requiredPresetTool(name, preset)
+}
 
 /** Advance the Session-list hint projection by one committed event. */
 function applySessionListMetadata(state: SessionListMetadata, event: SessionEvent): SessionListMetadata {
@@ -932,8 +972,8 @@ function matchesQuestions(payload: QuestionResponsePayload, pending: PendingQues
       if (custom !== undefined && answer.selected.length > 0) return false
       if (answer.selected.length > 1) return false
     }
-    const labels = new Set(question.options?.map((option) => option.label) ?? [])
-    return answer.selected.every((label) => labels.has(label))
+    const labels = new Set(question.options?.map(option => option.label) ?? [])
+    return answer.selected.every(label => labels.has(label))
   })
 }
 
@@ -1017,7 +1057,7 @@ function historyPage(
   const page = paginate(events, beforeSeq, maxMessages ?? DEFAULT_MAX_MESSAGES)
   return {
     events: page.events.map((event) => {
-      const view = viewFor(ctx, event, (callId) => backscanArgs(page.events, callId), scope)
+      const view = viewFor(ctx, event, callId => backscanArgs(page.events, callId), scope)
       return { event, ...(view === undefined ? {} : { view }) }
     }),
     hasMore: page.hasMore,
@@ -1175,7 +1215,7 @@ async function catalogChild(
   const { parentSessionId, childSessionId, mode } = address
   try {
     const entries = await ctx.subagents.listChildren(parentSessionId, signal)
-    const entry = entries.find((candidate) => candidate.id === childSessionId)
+    const entry = entries.find(candidate => candidate.id === childSessionId)
     if (entry === undefined || (entry.kind === 'child' && entry.mode !== mode)) {
       return {
         error: {
@@ -1471,7 +1511,11 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
     const { provider, model } = defaults.defaultModelSelection()
     return { provider, model }
   }
-  type WebModelSelectionRef = ModelSelectionRef & { current: ModelSelection }
+  type WebModelSelectionRef = ModelSelectionRef & {
+    current: ModelSelection
+    readonly selected: ModelSelection
+    binding?: { owner: string; selection: ModelSelection; release?: (() => void) | undefined }
+  }
   const selections = new WeakMap<Agent, WebModelSelectionRef>()
   /**
    * Serializes `agentPreset.select` per session. Two concurrent selects both
@@ -1483,6 +1527,9 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
   const presetSwitches = new Map<SessionId, Promise<unknown>>()
   /** Client-chosen identity creation/resume, deduplicated across concurrent retries. */
   const sessionCreations = new Map<SessionId, Promise<Agent>>()
+  type HistoryImport = { tail: Promise<unknown>; pending: Session | undefined }
+  const historyImports = new Map<SessionId, HistoryImport>()
+  let importHeaders: Promise<Map<SessionId, SessionHeader>> | undefined
   /** Active WangH function-tool disposers for each live session scope. */
   const sessionToolDisposers = new Map<SessionId, Map<string, () => void>>()
   /** Serialize tool replacement with a prompt/session resume for one session. */
@@ -1510,15 +1557,19 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
     if (modelCatalogRequest !== undefined) return modelCatalogRequest
     const request = buildModelCatalog(ctx)
     modelCatalogRequest = request
-    void request.catch(() => {
+    const clearRequest = (): void => {
       if (modelCatalogRequest === request) modelCatalogRequest = undefined
-    })
+    }
+    void request.then(catalog => {
+      // Provider failures are successful RPC results, but must remain retryable.
+      if (catalog.failures.length > 0) clearRequest()
+    }, clearRequest)
     return request
   }
 
   ctx.on('llm/adapters-updated', invalidateModelCatalog)
   ctx.on('settings/updated', (ns) => {
-    if (ctx.llm.listConfigurableProviders().some((provider) => provider.settingsNs === String(ns))) {
+    if (ctx.llm.listConfigurableProviders().some(provider => provider.settingsNs === String(ns))) {
       invalidateModelCatalog()
     }
   })
@@ -1568,8 +1619,8 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
   }
 
   const hasPendingInteraction = (sessionId: SessionId): boolean =>
-    [...pendingQuestions.values()].some((pending) => pending.sessionId === sessionId) ||
-    [...pendingApprovals.values()].some((pending) => pending.sessionId === sessionId)
+    [...pendingQuestions.values()].some(pending => pending.sessionId === sessionId) ||
+    [...pendingApprovals.values()].some(pending => pending.sessionId === sessionId)
 
   const retireAgent = (record: OwnedAgentRecord): Promise<void> => {
     const { agent } = record.handle
@@ -1602,7 +1653,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
       if (agentEvictions.has(agent.id) || ctx.agents.get(agent.id) !== agent) continue
       if (agent.status !== 'idle' || agent.inbox.hasPending) continue
       if (now - record.lastUsedAt < idleTimeoutMs || hasPendingInteraction(agent.id)) continue
-      if (jobs?.list(agent).some((job) => job.status === 'running' || job.status === 'stopping')) continue
+      if (jobs?.list(agent).some(job => job.status === 'running' || job.status === 'stopping')) continue
       retirements.push(retireAgent(record))
     }
     await Promise.all(retirements)
@@ -1687,6 +1738,31 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
     return result
   }
 
+  /** Resolve a user or execution selection against the same model and image policy. */
+  async function resolveModelSelection(agent: Agent, requested: WireModelSelection): Promise<ModelSelection> {
+    const resolved = await ctx.llm.resolveCallConfig({
+      provider: requested.provider,
+      model: requested.model,
+      ...(requested.reasoningEffort === undefined
+        ? {}
+        : { reasoningEffort: ReasoningEffortId(requested.reasoningEffort) }),
+    })
+    const pendingImage = [...agent.inbox.nextTurn, ...agent.inbox.nextStep].some(message =>
+      contentHasImage(message.content),
+    )
+    if (pendingImage || messagesHaveImage(agent.session.deriveMessages())) {
+      const info = await ctx.llm.resolveModelInfo(resolved.provider, resolved.model)
+      if (info.inputModalities !== undefined && !info.inputModalities.includes('image')) {
+        throw new Error(`Model "${resolved.model}" does not accept image input, but this session already contains images; select an image-capable model.`)
+      }
+    }
+    return {
+      provider: resolved.provider,
+      model: resolved.model,
+      ...(resolved.reasoningEffort === undefined ? {} : { reasoningEffort: resolved.reasoningEffort }),
+    }
+  }
+
   /**
    * Install or return the session-local model selection that prompt assembly snapshots.
    *
@@ -1705,6 +1781,16 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
     let picked: ModelSelection | undefined
     const selection: WebModelSelectionRef = {
       get current(): ModelSelection {
+        const bound = selection.binding?.selection
+        if (bound === undefined) return selection.selected
+        if (picked === undefined || picked.model !== bound.model) return bound
+        return {
+          provider: bound.provider,
+          model: bound.model,
+          ...(picked.reasoningEffort === undefined ? {} : { reasoningEffort: picked.reasoningEffort }),
+        }
+      },
+      get selected(): ModelSelection {
         if (picked !== undefined) return picked
         // Incrementally folded by the session, so a per-step read costs
         // O(new events) rather than a rescan.
@@ -1747,7 +1833,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
   ): () => void {
     const dispose = skills.restrict({ allow: selected })
     try {
-      if (record) agent.session.append('skill/selection', { skills: [...selected] })
+      if (record) agent.session.append('skill/selection', { skills: [...selected], source: 'user' })
     } catch (error: unknown) {
       dispose()
       throw error
@@ -1757,27 +1843,17 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
     return dispose
   }
 
-  /** Restore a logged selection; Chat and Work start with optional Skills disabled. */
-  function installSkillSelection(agentCtx: Context, agentPreset?: string): void {
+  /** Restore an explicit selection; otherwise the installed Skill catalog is available. */
+  function installSkillSelection(agentCtx: Context): void {
     const agent = agentCtx.agent
     if (agent === undefined) throw new Error('api-proxy: Skill setup has no scoped agent')
-    let selected = sessionSkillSelection(agent.session)
-    let record = false
-    if (
-      selected === undefined &&
-      (agentPreset === 'minimal' || agentPreset === 'standard') &&
-      sessionBlank(agent.session)
-    ) {
-      selected = []
-      record = true
-    }
+    const selected = sessionSkillSelection(agent.session)
     if (selected === undefined) return
     const skills = skillRegistryFor(agent, agentCtx)
     if (skills === undefined) {
-      if (record) return
       throw new Error('api-proxy: the session records a Skill selection but its composition has no Skill registry')
     }
-    const dispose = replaceSkillSelection(agent, skills, selected, record)
+    const dispose = replaceSkillSelection(agent, skills, selected, false)
     agentCtx.effect(
       () => () => {
         if (sessionSkillRestrictionDisposers.get(agent.id) === dispose) {
@@ -1788,14 +1864,10 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
     )
   }
 
-  /** Apply the product defaults when a blank session changes Chat/Work mode. */
-  async function selectPresetSkills(agent: Agent, agentPreset: string): Promise<void> {
+  /** Preserve an explicit Skill selection when the preset changes. */
+  function selectPresetSkills(agent: Agent): void {
     const skills = skillRegistryFor(agent)
     if (skills === undefined) return
-    if (agentPreset === 'minimal' || agentPreset === 'standard') {
-      replaceSkillSelection(agent, skills, [], true)
-      return
-    }
     const selected = sessionSkillSelection(agent.session)
     if (selected !== undefined) replaceSkillSelection(agent, skills, selected, false)
   }
@@ -1806,10 +1878,11 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
     tools: Context['tools'],
     selected: readonly string[],
     record: boolean,
+    source?: 'user',
   ): () => void {
     const dispose = tools.select(selected)
     try {
-      if (record) agent.session.append('tool/selection', { tools: [...selected] })
+      if (record) agent.session.append('tool/selection', { tools: [...selected], ...(source === undefined ? {} : { source }) })
     } catch (error: unknown) {
       dispose()
       throw error
@@ -1823,32 +1896,24 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
   function installToolSelection(agentCtx: Context, agentPreset?: string): void {
     const agent = agentCtx.agent
     if (agent === undefined) throw new Error('api-proxy: tool setup has no scoped agent')
-    let selected = sessionToolSelection(agent.session)
-    let record = false
-    if (
-      selected === undefined &&
-      (agentPreset === 'minimal' || agentPreset === 'standard') &&
-      sessionBlank(agent.session)
-    ) {
-      const presetTools = agentCtx.get('tools')
-      if (presetTools !== undefined) {
-        const available = presetTools.selectableSchemas(agent).map((tool) => tool.name)
-        selected = available.filter((name) => CORE_NATIVE_TOOL_NAMES.has(name))
-        record = true
-      }
-    }
-    if (selected === undefined) return
+    const recorded = sessionToolSelection(agent.session)
+    if (recorded === undefined && agentPreset !== 'minimal' && agentPreset !== 'standard') return
     const tools = agentCtx.get('tools')
     if (tools === undefined) {
+      if (recorded === undefined) return
       throw new Error('api-proxy: the session records a tool selection but its composition has no tool registry')
     }
-    const available = new Set(tools.selectableSchemas(agent).map((tool) => tool.name))
-    const selectedNames = selected.filter((name) => available.has(name))
+    const available = new Set(tools.selectableSchemas(agent)
+      .filter(tool => selectablePresetTool(tool.name, agentPreset))
+      .map(tool => tool.name))
+    const selected = recorded ?? [...available].filter(name => defaultPresetTool(name, agentPreset))
+    const selectedNames = selected.filter(name => available.has(name))
     if (agentPreset === 'minimal' || agentPreset === 'standard') {
       for (const name of available) {
-        if (CORE_NATIVE_TOOL_NAMES.has(name) && !selectedNames.includes(name)) selectedNames.push(name)
+        if (requiredPresetTool(name, agentPreset) && !selectedNames.includes(name)) selectedNames.push(name)
       }
     }
+    const record = recorded !== undefined && selectedNames.length !== recorded.length
     const dispose = replaceToolSelection(agent, tools, selectedNames, record)
     agentCtx.effect(
       () => () => {
@@ -1860,13 +1925,14 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
     )
   }
 
-  /** Reset a blank session to the native tools supplied by its Chat/Work preset. */
-  function selectPresetTools(agent: Agent): void {
+  /** Restore native defaults when the user switches Chat or Work. */
+  function selectPresetTools(agent: Agent, preset: string): void {
     const tools = agent.ctx.get('tools')
     if (tools === undefined) return
-    const available = tools.selectableSchemas(agent).map((tool) => tool.name)
-    const selected = available.filter((name) => CORE_NATIVE_TOOL_NAMES.has(name))
-    replaceToolSelection(agent, tools, selected, true)
+    const available = tools.selectableSchemas(agent)
+      .filter(tool => defaultPresetTool(tool.name, preset))
+      .map(tool => tool.name)
+    replaceToolSelection(agent, tools, available, true)
   }
 
   /**
@@ -1927,7 +1993,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
       setup: async (agentCtx: Context) => {
         installSelection(agentCtx)
         await presets.mount(agentCtx, resolvedId)
-        installSkillSelection(agentCtx, resolvedId)
+        installSkillSelection(agentCtx)
         installToolSelection(agentCtx, resolvedId)
       },
     }
@@ -1940,7 +2006,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
     inspectApiRemoteSession(ctx, sessionId)
   // Cold resume composes the preset the session recorded, for the same reason
   // `session.create` does: its history was produced under that composition.
-  // Every generic entry point — prompt, models, commands — arrives here, so
+  // Every execution entry point — prompt, commands — arrives here, so
   // leaving it out meant a session opened after a restart ran on host tools
   // and the deployment persona. Resolved from the LOG, not the header: a
   // session that switched while blank ran its turns under the newer
@@ -1977,7 +2043,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
       schema: sessionListMetadataProjectionSchema,
       init: () => ({ blank: true, lastPromptAt: null }),
       apply: applySessionListMetadata,
-      view: (state) => state,
+      view: state => state,
       stateVersion: 1,
     })
   })
@@ -2000,7 +2066,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
       key: 'imageLimits',
       schema: imageLimitsProjectionSchema,
       init: () => null,
-      apply: (state) => state,
+      apply: state => state,
       view: () => projectionCtx.attachments.imageLimits,
       stateVersion: 1,
     })
@@ -2015,12 +2081,12 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
         : messages
     }
     return [
-      ...project('next-turn').map((message) => ({
+      ...project('next-turn').map(message => ({
         id: message.id,
         placement: 'queued' as const,
         message,
       })),
-      ...project('next-step').map((message) => ({
+      ...project('next-step').map(message => ({
         id: message.id,
         // Only user-origin messages are steering; injected context (approval
         // notices, task completion, attached snapshots) is not a user action
@@ -2221,12 +2287,12 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
   /** Resolve the Workspace inherited by a fork without making ordinary loose lineage grouped. */
   async function forkWorkspace(source: Pick<Session, 'id' | 'header'>): Promise<Workspace | undefined> {
     const workspaces = ctx.workspaceRegistry.list()
-    const direct = workspaces.find((workspace) => workspace.sessionIds.includes(source.id))
+    const direct = workspaces.find(workspace => workspace.sessionIds.includes(source.id))
     if (direct !== undefined || source.header.origin !== 'subagent') return direct
 
     const lineage = await ctx.sessionQuery.traceSession(source.id)
     for (const ancestor of lineage.ancestors) {
-      const workspace = workspaces.find((candidate) => candidate.sessionIds.includes(ancestor.header.id))
+      const workspace = workspaces.find(candidate => candidate.sessionIds.includes(ancestor.header.id))
       if (workspace !== undefined) return workspace
     }
     return undefined
@@ -2344,7 +2410,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
 
         const persistence = checkPersistedIdentity ? ctx.get('sessionPersistence') : undefined
         const stored =
-          persistence === undefined ? undefined : (await persistence.list()).find((header) => header.id === sessionId)
+          persistence === undefined ? undefined : (await persistence.list(undefined, [sessionId])).find(header => header.id === sessionId)
         if (persistence !== undefined && stored !== undefined) {
           const inspected = await persistence.inspect(sessionId)
           // Ownership first: explicit-id adoption of a session-backed
@@ -2448,8 +2514,9 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
    * Attached sessions come from memory; servable cold sessions merge from
    * persistence, and the final order is newest-first.
    */
-  async function listVisibleSessionSummaries(signal?: AbortSignal): Promise<SessionSummary[]> {
+  async function listVisibleSessionSummaries(signal?: AbortSignal, sessionIds?: readonly SessionId[]): Promise<SessionSummary[]> {
     signal?.throwIfAborted()
+    const selected = sessionIds === undefined ? undefined : new Set(sessionIds)
     const summarizeAttached = (session: Session): SessionSummary => {
       const agent = ctx.agents.get(session.id)
       const projections = listProjectionsFor(ctx, session.header, session)
@@ -2458,21 +2525,24 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
         ...(projections === undefined ? {} : { projections }),
       }
     }
-    const items = ctx.sessions.list().map(summarizeAttached)
+    const items = ctx.sessions.list()
+      .filter(session => selected === undefined || selected.has(session.id))
+      .map(summarizeAttached)
     signal?.throwIfAborted()
-    const attached = new Set(items.map((item) => item.sessionId))
+    const attached = new Set(items.map(item => item.sessionId))
     const persistence = ctx.get('sessionPersistence')
     if (persistence !== undefined) {
-      const cold = (await persistence.list(signal)).filter((meta) => !attached.has(meta.id) && meta.cwd !== undefined)
+      const cold = (await persistence.list(signal, sessionIds)).filter(meta =>
+        !attached.has(meta.id) && meta.cwd !== undefined && (selected === undefined || selected.has(meta.id)))
       signal?.throwIfAborted()
       for (const meta of cold) {
         const projections = listProjectionsFor(ctx, meta, undefined)
         const attachedSession = ctx.sessions.get(meta.id)
         items.push(attachedSession === undefined
           ? {
-              ...summarizeCold(meta, projections?.values.sessionListMetadata),
-              ...(projections === undefined ? {} : { projections }),
-            }
+            ...summarizeCold(meta, projections?.values.sessionListMetadata),
+            ...(projections === undefined ? {} : { projections }),
+          }
           : summarizeAttached(attachedSession))
       }
     }
@@ -2538,7 +2608,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
    */
   function routeServed(provider: string): boolean {
     const llm = ctx.get('llm')
-    return llm === undefined || llm.listProviders().some((entry) => entry.id === provider)
+    return llm === undefined || llm.listProviders().some(entry => entry.id === provider)
   }
 
   /**
@@ -2653,7 +2723,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
       ...(descriptor.base === undefined ? {} : { base: descriptor.base }),
       ...(descriptor.user === undefined ? {} : { user: descriptor.user }),
       applies: descriptor.applies,
-      secrets: (descriptor.secrets ?? []).map((secret) => ({
+      secrets: (descriptor.secrets ?? []).map(secret => ({
         path: [...secret.path],
         set: secret.set,
       })),
@@ -2707,7 +2777,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
     } catch (error: unknown) {
       return rejected(error)
     }
-    const descriptor = settings.describe({ redactSecrets: true }).find((candidate) => candidate.ns === branded)
+    const descriptor = settings.describe({ redactSecrets: true }).find(candidate => candidate.ns === branded)
     if (descriptor === undefined) {
       // The write committed but the namespace vanished before this read: only
       // a concurrent registrant disposal can produce it.
@@ -2727,7 +2797,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
       // Logs without a cwd are not served; every session records its project
       // at create time.
       async list(request) {
-        return ok(request, { items: await listVisibleSessionSummaries() })
+        return ok(request, { items: await listVisibleSessionSummaries(undefined, request.payload.sessionIds) })
       },
 
       async search(request, signal) {
@@ -2747,10 +2817,16 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
           })
         }
         try {
-          const visible = await listVisibleSessionSummaries(signal)
+          const visible = await listVisibleSessionSummaries(signal, request.payload.sessionIds)
           if (isAborted(signal)) return cancelled()
           if (visible.length === 0) return ok(request, { items: [], hasMore: false })
-          const visibleIds = new Set(visible.map((item) => item.sessionId))
+          const requestedIds = request.payload.sessionIds === undefined
+            ? undefined
+            : new Set(request.payload.sessionIds)
+          const visibleIds = new Set(visible.map(item => item.sessionId)
+            .filter(id => requestedIds === undefined || requestedIds.has(id)))
+          if (visibleIds.size === 0) return ok(request, { items: [], hasMore: false })
+          const searchSessionIds = [...visibleIds]
           const authorized: SessionSearchItem[] = []
           const acceptedIds = new Set<SessionId>()
           const seenCursors = new Set<SessionSearchCursor>()
@@ -2772,6 +2848,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
               page = await sessionQuery.searchSessions(
                 {
                   query: request.payload.query,
+                  sessionFilters: [{ kind: 'id', values: searchSessionIds }],
                   eventFilters: [
                     { kind: 'type', values: ['user/message', 'assistant/message'] },
                     { kind: 'surface', values: ['current'] },
@@ -2812,11 +2889,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
                 `session search provider returned ${providerItemCount} items; maximum is ${requestedPageLimit}`,
               )
             }
-            // Host visibility is the authorization boundary. Consume the
-            // provider's globally ranked results rather than binding every
-            // visible id into one SQLite statement, then require each hit to
-            // name a visible session and a current message from that same
-            // session before emitting its snippet.
+            // Revalidate provider hits against the Host authorization boundary.
             for (const hit of page.items) {
               if (authorized.length > SESSION_SEARCH_RESULT_LIMIT) continue
               if (
@@ -2941,6 +3014,65 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
         })
       },
 
+      async importHistory(request) {
+        const { sessionId, cwd, agentPreset, events } = request.payload
+        const persistence = ctx.get('sessionPersistence')
+        if (persistence === undefined) {
+          return err(request, { code: 'internal', message: 'History import requires session persistence', details: {} })
+        }
+        const state: HistoryImport = historyImports.get(sessionId) ?? { tail: Promise.resolve(), pending: undefined }
+        historyImports.set(sessionId, state)
+        const run = async (): Promise<RpcResponse<{ sessionId: SessionId }>> => {
+          importHeaders ??= persistence.list().then(headers => new Map(headers.map(header => [header.id, header])))
+          const headers = await importHeaders
+          const pending = state.pending
+          const live = ctx.sessions.get(sessionId)
+          const stored = pending === undefined && live === undefined && headers.has(sessionId)
+            ? await persistence.inspect(sessionId)
+            : undefined
+          const header = pending?.header ?? live?.header ?? stored?.meta
+          const existing = pending?.events ?? live?.events ?? stored?.events
+          if (header !== undefined && existing !== undefined) {
+            if (header.cwd !== cwd || header.agentPreset !== agentPreset
+              || (pending !== undefined && pending.firstLiveSeq !== events.length)
+              || !isDeepStrictEqual(existing.slice(0, events.length), events)) {
+              return err(request, {
+                code: 'session-conflict',
+                message: 'The session already has different history or creation settings',
+                details: { sessionId, requestedCwd: cwd, ...(header.cwd === undefined ? {} : { existingCwd: header.cwd }) },
+              })
+            }
+            if (pending === undefined) {
+              if (live !== undefined) await ctx.sessions.flush(live)
+              return ok(request, { sessionId })
+            }
+          }
+          const session = pending ?? ctx.sessions.prepare(sessionId, {
+            seed: events,
+            meta: { cwd, ...(agentPreset === undefined ? {} : { agentPreset }), createdAt: events[0]?.time ?? Date.now() },
+          })
+          if (pending === undefined) {
+            await persistence.create(session.header)
+            // A failed append retains the exact validated batch and its lazy registration for retry.
+            state.pending = session
+          }
+          await persistence.append(sessionId, session.events)
+          state.pending = undefined
+          headers.set(sessionId, session.header)
+          return ok(request, { sessionId })
+        }
+        const operation = state.tail.then(run, run)
+        state.tail = operation
+        try {
+          return await operation
+        } catch (error) {
+          importHeaders = undefined
+          throw error
+        } finally {
+          if (state.tail === operation && state.pending === undefined) historyImports.delete(sessionId)
+        }
+      },
+
       async history(request) {
         const { sessionId, beforeSeq, maxMessages } = request.payload
         try {
@@ -2977,12 +3109,32 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
 
       async models(request) {
         const { sessionId } = request.payload
-        const found = await agentFor(sessionId)
-        if ('error' in found) return err(request, found.error)
-        const current = selectionFor(found.agent).current
-        const { groups, failures } = await modelCatalog()
-        const routable = routeServed(current.provider)
-        return ok(request, { current: { ...current }, routable, groups, failures })
+        try {
+          const source = await historySourceFor(sessionId)
+          const live = ctx.agents.get(sessionId)
+          if (hasSubagentOwner(sourceSession(source), live)) {
+            return err(request, subagentOwnershipError(sessionId))
+          }
+          // A directory read must not acquire an Agent or remount its tools.
+          const logged = source.kind === 'attached'
+            ? source.session.requestHeader()?.config
+            : foldRequestHeader(source.events)?.config
+          const current = live !== undefined
+            ? selectionFor(live).selected
+            : logged === undefined
+              ? defaults.defaultModelSelection()
+              : {
+                  provider: logged.provider,
+                  model: logged.model,
+                  ...(logged.reasoningEffort === undefined ? {} : { reasoningEffort: logged.reasoningEffort }),
+                }
+          const { groups, failures } = await modelCatalog()
+          return ok(request, { current: { ...current }, routable: routeServed(current.provider), groups, failures })
+        } catch (error: unknown) {
+          return err(request, error instanceof SessionNotFound
+            ? { code: 'session-not-found', message: error.message, details: { sessionId } }
+            : { code: 'internal', message: `models unavailable for session "${sessionId}": ${String(error)}`, details: {} })
+        }
       },
 
       async selectModel(request) {
@@ -2991,29 +3143,11 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
         if ('error' in found) return err(request, found.error)
         return serializeImageAdmission(found.agent, async () => {
           try {
-            const resolved = await ctx.llm.resolveCallConfig({
+            const selected = await resolveModelSelection(found.agent, {
               provider,
               model,
-              ...(reasoningEffort === undefined ? {} : { reasoningEffort: ReasoningEffortId(reasoningEffort) }),
+              ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
             })
-            const pendingImage = [...found.agent.inbox.nextTurn, ...found.agent.inbox.nextStep].some((message) =>
-              contentHasImage(message.content),
-            )
-            if (pendingImage || messagesHaveImage(found.agent.session.deriveMessages())) {
-              const info = await ctx.llm.resolveModelInfo(resolved.provider, resolved.model)
-              if (info.inputModalities !== undefined && !info.inputModalities.includes('image')) {
-                return err(request, {
-                  code: 'model-unavailable',
-                  message: `Model "${resolved.model}" does not accept image input, but this session already contains images; select an image-capable model.`,
-                  details: { provider, model },
-                })
-              }
-            }
-            const selected: ModelSelection = {
-              provider: resolved.provider,
-              model: resolved.model,
-              ...(resolved.reasoningEffort === undefined ? {} : { reasoningEffort: resolved.reasoningEffort }),
-            }
             selectionFor(found.agent).current = selected
             try {
               await defaults.saveDefaultModelSelection?.(selected)
@@ -3028,6 +3162,44 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
               code: 'model-unavailable',
               message: error instanceof Error ? error.message : String(error),
               details: { provider, model },
+            })
+          }
+        })
+      },
+
+      async bindModel(request) {
+        const { sessionId, owner, selection: requested } = request.payload
+        if (requested === null) {
+          const agent = ctx.agents.get(sessionId)
+          const selection = agent === undefined ? undefined : selections.get(agent)
+          if (selection?.binding?.owner !== owner) return ok(request, { applied: false })
+          selection.binding.release?.()
+          delete selection.binding
+          return ok(request, { applied: true })
+        }
+        const found = await agentFor(sessionId)
+        if ('error' in found) return err(request, found.error)
+        return serializeImageAdmission(found.agent, async () => {
+          try {
+            const selected = await resolveModelSelection(found.agent, requested)
+            const releaseTools = request.payload.tools === undefined
+              ? undefined
+              : found.agent.ctx.tools.select(request.payload.tools)
+            const releaseContext = request.payload.includeRuntimeContext === false
+              ? found.agent.ctx.systemPrompt.suppressRuntimeContext()
+              : undefined
+            const selection = selectionFor(found.agent)
+            selection.binding?.release?.()
+            selection.binding = { owner, selection: selected, release: () => {
+              releaseTools?.()
+              releaseContext?.()
+            } }
+            return ok(request, { applied: true })
+          } catch (error: unknown) {
+            return err(request, {
+              code: 'model-unavailable',
+              message: error instanceof Error ? error.message : String(error),
+              details: { provider: requested.provider, model: requested.model },
             })
           }
         })
@@ -3197,7 +3369,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
           }),
         ]
         found.agent.session.append('session/chat-tags-llm-request', {
-          messageSeqs: sources.map((source) => source.seq),
+          messageSeqs: sources.map(source => source.seq),
           route: { provider: route.provider, model: route.model },
           system: CHAT_TAGS_SYSTEM,
           messages,
@@ -3226,12 +3398,12 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
           const finishError = chatTagsFinishError(assembler.finish)
           if (finishError !== undefined) throw finishError
           const blocks = assembler.blocks()
-          if (blocks.some((block) => block.type === 'tool-call')) {
+          if (blocks.some(block => block.type === 'tool-call')) {
             throw new Error('chat tags output must contain text only')
           }
           const text = blocks
             .filter((block): block is Extract<(typeof blocks)[number], { type: 'text' }> => block.type === 'text')
-            .map((block) => block.text)
+            .map(block => block.text)
             .join('')
           return ok(request, { tags: parseChatTags(text) })
         } catch (error: unknown) {
@@ -3251,7 +3423,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
       },
 
       async fork(request) {
-        const { sessionId, atSeq } = request.payload
+        const { sessionId, atSeq, beforeSeq } = request.payload
         let source: SessionReadState
         try {
           source = await readSessionState(sessionId)
@@ -3270,31 +3442,39 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
           })
         }
         const events = source.events
-        // An in-log anchor belongs to the turn containing it and must never
-        // clip backward to an earlier completed turn. Omitted and past-end
-        // anchors retain the last-completed-turn shortcut.
         const lastSeq = events.at(-1)?.seq ?? -1
-        const anchoredBoundary =
-          atSeq === undefined ? undefined : events.find((e) => e.type === 'turn/end' && e.seq >= atSeq)
-        const boundary =
-          anchoredBoundary ??
-          (atSeq === undefined || atSeq > lastSeq ? events.findLast((e) => e.type === 'turn/end') : undefined)
-        if (boundary === undefined) {
+        const beforeTurn = beforeSeq === undefined ? undefined : events.findLast(e => e.type === 'turn/start')
+        const editedMessage = beforeTurn === undefined ? undefined
+          : events.find(e => e.seq > beforeTurn.seq && e.type === 'user/message' && e.data.source.kind === 'user')
+        if (beforeSeq !== undefined && (atSeq !== undefined || editedMessage?.seq !== beforeSeq)) {
           return err(request, {
             code: 'fork-unavailable',
-            message:
-              atSeq !== undefined && atSeq <= lastSeq
-                ? `session "${sessionId}" has not completed the turn containing event ${String(atSeq)}`
-                : `session "${sessionId}" has no completed turn to fork from`,
+            message: 'Only the latest user message can be edited',
             details: { sessionId },
           })
         }
-        // Extend the cut through trailing out-of-band appends (session/title,
-        // injections) up to the next turn/start: they are standalone events, so
-        // the seed stays balanced, and the child inherits a title generated
-        // right after the boundary turn.
-        let cut = boundary.seq + 1
-        while (cut < events.length && events[cut]?.type !== 'turn/start') cut++
+        // Through-turn anchors never clip backwards from an unfinished turn.
+        const anchoredBoundary =
+          atSeq === undefined ? undefined : events.find(e => e.type === 'turn/end' && e.seq >= atSeq)
+        const boundary =
+          anchoredBoundary ??
+          (atSeq === undefined || atSeq > lastSeq ? events.findLast(e => e.type === 'turn/end') : undefined)
+        let cut = beforeTurn?.seq
+        if (cut === undefined) {
+          if (boundary === undefined) {
+            return err(request, {
+              code: 'fork-unavailable',
+              message:
+                atSeq !== undefined && atSeq <= lastSeq
+                  ? `session "${sessionId}" has not completed the turn containing event ${String(atSeq)}`
+                  : `session "${sessionId}" has no completed turn to fork from`,
+              details: { sessionId },
+            })
+          }
+          cut = boundary.seq + 1
+          // Include standalone appends after a completed turn, such as its title.
+          while (cut < events.length && events[cut]?.type !== 'turn/start') cut++
+        }
         let workspace: Workspace | undefined
         try {
           workspace = await forkWorkspace(source)
@@ -3369,7 +3549,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
           rpcId: request.rpcId,
           ...(canonicalTimeZone === undefined ? {} : { clientTimeZone: canonicalTimeZone }),
         }
-        const hasImage = content.some((part) => part.type === 'image')
+        const hasImage = content.some(part => part.type === 'image')
         const admit = async (): Promise<RpcResponse<{ accepted: true }>> => {
           try {
             if (hasImage) {
@@ -3457,7 +3637,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
 
       updateQueue(request) {
         const { sessionId, itemId, action } = request.payload
-        if (action.kind === 'edit' && action.content.some((block) => block.type !== 'text')) {
+        if (action.kind === 'edit' && action.content.some(block => block.type !== 'text')) {
           return Promise.resolve(
             err(request, {
               code: 'attachment-error',
@@ -3479,17 +3659,17 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
             }),
           )
         }
-        const target = agent.inbox.nextTurn.some((message) => message.id === itemId)
+        const target = agent.inbox.nextTurn.some(message => message.id === itemId)
           ? 'next-turn'
-          : agent.inbox.nextStep.some((message) => message.id === itemId)
+          : agent.inbox.nextStep.some(message => message.id === itemId)
             ? 'next-step'
             : undefined
         const message =
           target === undefined
             ? undefined
             : (target === 'next-turn' ? agent.inbox.nextTurn : agent.inbox.nextStep).find(
-                (candidate) => candidate.id === itemId,
-              )
+              candidate => candidate.id === itemId,
+            )
         if (target === undefined || message === undefined) {
           return Promise.resolve(
             err(request, {
@@ -3542,12 +3722,12 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
         try {
           const entries = await ctx.subagents.listChildren(request.payload.parentSessionId, signal)
           return ok(request, {
-            entries: entries.map((entry) =>
+            entries: entries.map(entry =>
               entry.kind === 'child'
                 ? {
-                    ...entry,
-                    activity: ctx.agents.get(entry.id)?.status === 'running' ? 'running' : 'inactive',
-                  }
+                  ...entry,
+                  activity: ctx.agents.get(entry.id)?.status === 'running' ? 'running' : 'inactive',
+                }
                 : entry,
             ),
             parentAvailable: ctx.agents.get(request.payload.parentSessionId) !== undefined,
@@ -3757,7 +3937,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
         // still lands afterwards.
         const operation = workspaceCreationChain.then(async () => {
           if (title === workspace.title) return
-          if (ctx.workspaceRegistry.list().some((other) => other.id !== workspace.id && other.title === title)) {
+          if (ctx.workspaceRegistry.list().some(other => other.id !== workspace.id && other.title === title)) {
             throw new WorkspaceNameConflictError(title)
           }
           await workspace.setTitle(title)
@@ -4501,7 +4681,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
         if (presets === undefined) return ok(request, { presets: [], authorable: false, hasDocument: false })
         const defaultId = presets.defaultId
         return ok(request, {
-          presets: (await presets.list()).map((preset) => ({
+          presets: (await presets.list()).map(preset => ({
             id: preset.id,
             trust: preset.trust,
             isDefault: preset.id === defaultId,
@@ -4542,8 +4722,8 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
           }
           try {
             const preset = await presets.recompose(agent.ctx, agentPreset)
-            await selectPresetSkills(agent, preset.id)
-            selectPresetTools(agent)
+            selectPresetSkills(agent)
+            selectPresetTools(agent, preset.id)
             // Recorded only after the swap committed: the log states what the
             // agent runs, and a rejected mount leaves the previous composition.
             agent.session.append('agent-preset/selected', { agentPreset: preset.id })
@@ -4673,6 +4853,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
             details: {},
           })
         }
+        if (resolveSessionPreset(session) === 'minimal') return ok(request, { skills: [] })
         const cwd = session.header.cwd
         // The host registry is layered per scope and serves every session. A
         // composition may still realm-mount its own registry instead; that
@@ -4701,18 +4882,15 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
           const selected = sessionSkillSelection(session)
           const enabled = selected === undefined ? undefined : new Set(selected)
           const skills = (await skillRegistry.list({ cwd, scope, includeRestricted: true })).filter(
-            (skill) => isModelInvocable(skill) || isUserInvocable(skill),
+            skill => isModelInvocable(skill) || isUserInvocable(skill),
           )
           return ok(request, {
-            skills: skills.map((skill) => ({
+            skills: skills.map(skill => ({
               name: skill.name,
               description: skill.description,
               ...(skill.whenToUse === undefined ? {} : { whenToUse: skill.whenToUse }),
               modelInvocable: skill.invocation.modelInvocable,
               userInvocable: skill.invocation.userInvocable,
-              // An absent selection is the native registry state: every
-              // installed Skill is available.  Chat records `[]` explicitly,
-              // so its optional Skills still render disabled.
               enabled: enabled?.has(skill.name) ?? true,
             })),
           })
@@ -4732,15 +4910,6 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
           const found = await agentFor(sessionId)
           if ('error' in found) return err(request, found.error)
           const { agent } = found
-          const agentPreset = resolveSessionPreset(agent.session)
-          const [requestedSkill] = request.payload.skills
-          if (agentPreset === 'minimal' && requestedSkill !== undefined) {
-            return err(request, {
-              code: 'skill-not-found',
-              message: 'Chat mode does not expose installed Skills',
-              details: { sessionId, skill: requestedSkill },
-            })
-          }
           // Skills are session capabilities, not a one-shot composer mode.
           // They may be changed whenever the agent is idle; changing them
           // during a run would mutate the tool registry under an active loop.
@@ -4752,7 +4921,8 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
             })
           }
           const skillRegistry = skillRegistryFor(agent)
-          if (skillRegistry === undefined || agent.session.header.cwd === undefined) {
+          if (resolveSessionPreset(agent.session) === 'minimal'
+            || skillRegistry === undefined || agent.session.header.cwd === undefined) {
             return err(request, {
               code: 'internal',
               message: 'this session composition has no configurable Skill catalog',
@@ -4760,7 +4930,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
             })
           }
           const requested = new Set(request.payload.skills)
-          const invalid = request.payload.skills.find((name) => !isSkillName(name))
+          const invalid = request.payload.skills.find(name => !isSkillName(name))
           if (invalid !== undefined) {
             return err(request, {
               code: 'skill-not-found',
@@ -4775,9 +4945,9 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
                 scope: agent,
                 includeRestricted: true,
               })
-            ).filter((skill) => isModelInvocable(skill) || isUserInvocable(skill))
-            const known = new Set(catalog.map((skill) => skill.name))
-            const unknown = request.payload.skills.find((name) => !known.has(name))
+            ).filter(skill => isModelInvocable(skill) || isUserInvocable(skill))
+            const known = new Set(catalog.map(skill => skill.name))
+            const unknown = request.payload.skills.find(name => !known.has(name))
             if (unknown !== undefined) {
               return err(request, {
                 code: 'skill-not-found',
@@ -4785,16 +4955,8 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
                 details: { sessionId, skill: unknown },
               })
             }
-            const selected = catalog.filter((skill) => requested.has(skill.name)).map((skill) => skill.name)
-            const dispose = skillRegistry.restrict({ allow: selected })
-            try {
-              agent.session.append('skill/selection', { skills: selected })
-            } catch (error: unknown) {
-              dispose()
-              throw error
-            }
-            sessionSkillRestrictionDisposers.get(sessionId)?.()
-            sessionSkillRestrictionDisposers.set(sessionId, dispose)
+            const selected = catalog.filter(skill => requested.has(skill.name)).map(skill => skill.name)
+            replaceSkillSelection(agent, skillRegistry, selected, true)
             return ok(request, { skills: selected })
           } catch (error: unknown) {
             return err(request, {
@@ -4842,12 +5004,16 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
           const catalog = scope === undefined ? ctx.tools.schemas() : ctx.tools.selectableSchemas(scope)
           const selected = sessionToolSelection(session)
           const enabled = selected === undefined ? undefined : new Set(selected)
+          const preset = resolveSessionPreset(session)
           return ok(request, {
             tools: catalog
-              .map((tool) => ({
+              .filter(tool => selectablePresetTool(tool.name, preset))
+              .map(tool => ({
                 name: tool.name,
                 description: tool.description,
-                enabled: enabled?.has(tool.name) ?? true,
+                enabled: requiredPresetTool(tool.name, preset)
+                  || (enabled?.has(tool.name) ?? defaultPresetTool(tool.name, preset)),
+                required: requiredPresetTool(tool.name, preset),
               }))
               .sort((left, right) => left.name.localeCompare(right.name)),
           })
@@ -4883,14 +5049,10 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
             })
           }
           try {
-            const catalog = tools.selectableSchemas(agent)
-            const known = new Set(catalog.map((tool) => tool.name))
             const agentPreset = resolveSessionPreset(agent.session)
-            const unknown = request.payload.tools.find(
-              (name) =>
-                !known.has(name) ||
-                (agentPreset === 'minimal' && !CORE_NATIVE_TOOL_NAMES.has(name) && !CHAT_OPTIONAL_TOOL_NAMES.has(name)),
-            )
+            const catalog = tools.selectableSchemas(agent).filter(tool => selectablePresetTool(tool.name, agentPreset))
+            const known = new Set(catalog.map(tool => tool.name))
+            const unknown = request.payload.tools.find(name => !known.has(name))
             if (unknown !== undefined) {
               return err(request, {
                 code: 'tool-not-found',
@@ -4901,12 +5063,12 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
             const requested = new Set(request.payload.tools)
             const selected = catalog
               .filter(
-                (tool) =>
+                tool =>
                   requested.has(tool.name) ||
-                  ((agentPreset === 'minimal' || agentPreset === 'standard') && CORE_NATIVE_TOOL_NAMES.has(tool.name)),
+                  requiredPresetTool(tool.name, agentPreset),
               )
-              .map((tool) => tool.name)
-            replaceToolSelection(agent, tools, selected, true)
+              .map(tool => tool.name)
+            replaceToolSelection(agent, tools, selected, true, 'user')
             return ok(request, { tools: selected })
           } catch (error: unknown) {
             return err(request, {
@@ -4986,9 +5148,9 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
         }
         return openTextFile(request, path, signal)
       },
-      update: (request) =>
+      update: request =>
         settingsWrite(request, request.payload.ns, 'update', request.payload.patch, request.payload.expectedRevision),
-      replace: (request) =>
+      replace: request =>
         settingsWrite(
           request,
           request.payload.ns,
@@ -4996,7 +5158,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
           request.payload.section,
           request.payload.expectedRevision,
         ),
-      mutate: (request) =>
+      mutate: request =>
         settingsWrite(request, request.payload.ns, 'mutate', request.payload.ops, request.payload.expectedRevision),
     },
 
@@ -5054,10 +5216,10 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
     llm: {
       providers(request) {
         const registered = ctx.llm.listProviders()
-        const active = new Set(registered.map((provider) => provider.id))
+        const active = new Set(registered.map(provider => provider.id))
         const directory = ctx.llm.listConfigurableProviders()
-        const declared = new Set(directory.map((entry) => entry.provider))
-        const views: ConfigurableProviderView[] = directory.map((entry) => ({
+        const declared = new Set(directory.map(entry => entry.provider))
+        const views: ConfigurableProviderView[] = directory.map(entry => ({
           provider: entry.provider,
           displayName: entry.displayName,
           settingsNs: entry.settingsNs,
@@ -5172,7 +5334,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
             const view = viewFor(
               ctx,
               event,
-              (callId) => openCalls.get(session.id)?.get(callId) ?? backscanArgs(session.events, callId),
+              callId => openCalls.get(session.id)?.get(callId) ?? backscanArgs(session.events, callId),
               ctx.agents.get(session.id),
             )
             queue.push(
@@ -5201,33 +5363,33 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
           ...(jobs === undefined
             ? []
             : [
-                jobs.onJobsChanged((owner) => {
-                  if (owner !== undefined) {
-                    // The exact owner instance the fence compares against, so the
-                    // push stays correct even while that Agent's scope is tearing
-                    // down and a lookup by id would already miss.
-                    queue.push(
-                      frame({
-                        type: 'session/jobs',
-                        sessionId: owner.id,
-                        jobs: jobViews(jobs.list(owner)),
-                      }),
-                    )
-                    return
-                  }
-                  // An unowned task is visible to every caller, so every subscribed
-                  // session's set changed with it.
-                  for (const session of ctx.sessions.list()) {
-                    queue.push(
-                      frame({
-                        type: 'session/jobs',
-                        sessionId: session.id,
-                        jobs: jobViews(jobs.list(ctx.agents.get(session.id))),
-                      }),
-                    )
-                  }
-                }),
-              ]),
+              jobs.onJobsChanged((owner) => {
+                if (owner !== undefined) {
+                  // The exact owner instance the fence compares against, so the
+                  // push stays correct even while that Agent's scope is tearing
+                  // down and a lookup by id would already miss.
+                  queue.push(
+                    frame({
+                      type: 'session/jobs',
+                      sessionId: owner.id,
+                      jobs: jobViews(jobs.list(owner)),
+                    }),
+                  )
+                  return
+                }
+                // An unowned task is visible to every caller, so every subscribed
+                // session's set changed with it.
+                for (const session of ctx.sessions.list()) {
+                  queue.push(
+                    frame({
+                      type: 'session/jobs',
+                      sessionId: session.id,
+                      jobs: jobViews(jobs.list(ctx.agents.get(session.id))),
+                    }),
+                  )
+                }
+              }),
+            ]),
         ]
         return queue.iterate(signal, () => {
           muxQueues.delete(queue)
@@ -5238,8 +5400,8 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
       host(_request, signal) {
         const queue = new FrameQueue<RpcRequest<HostFrame>>()
         const committedWorkspaces = ctx.workspaceRegistry.list()
-        const committedWorkspaceIds = new Set(committedWorkspaces.map((workspace) => String(workspace.id)))
-        let committedWorkspaceOrder = committedWorkspaces.map((workspace) => workspace.id)
+        const committedWorkspaceIds = new Set(committedWorkspaces.map(workspace => String(workspace.id)))
+        let committedWorkspaceOrder = committedWorkspaces.map(workspace => workspace.id)
         // Frame-dedup baseline, same posture as committedWorkspaceIds: the
         // stream opens against the current set; workspace.list re-baselines
         // reconnecting clients, so only later changes need frames.
@@ -5282,7 +5444,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
               const state = workspaceDomainState.parse(change.value)
               const orderChanged =
                 state.workspaceIds.length === committedWorkspaceOrder.length &&
-                state.workspaceIds.every((workspaceId) => committedWorkspaceIds.has(String(workspaceId))) &&
+                state.workspaceIds.every(workspaceId => committedWorkspaceIds.has(String(workspaceId))) &&
                 state.workspaceIds.some((workspaceId, index) => workspaceId !== committedWorkspaceOrder[index])
               for (const workspaceId of state.workspaceIds) {
                 if (committedWorkspaceIds.has(workspaceId)) continue
@@ -5340,7 +5502,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
           // Allowlisted host events ride one verbatim wrapper frame each. The
           // allowlist is api-remotes', and `ctx.remote.$on` is the consumer
           // face; nothing here projects, redacts, or renames.
-          ...API_REMOTE_FORWARDED_EVENTS.map((name) =>
+          ...API_REMOTE_FORWARDED_EVENTS.map(name =>
             ctx.on(
               name,
               // The allowlist's shape assertion proves each name is a real,
@@ -5464,7 +5626,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
       const payload: QuestionResponsePayload = {
         sessionId: parsed.data.sessionId,
         answer: {
-          answers: parsed.data.answer.answers.map((answer) => ({
+          answers: parsed.data.answer.answers.map(answer => ({
             id: answer.id,
             selected: answer.selected,
             ...(answer.custom === undefined ? {} : { custom: answer.custom }),

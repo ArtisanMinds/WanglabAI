@@ -34,7 +34,8 @@ function pickerProps(binding: WorkspaceBindingState, bindWorkspace = vi.fn(async
       selectedId: undefined,
       useWorkspaceBinding: bindSnapshotSelector(source),
       bindWorkspace,
-      draft: { query: '', name: '', parentId: null },
+      draft: { query: '', name: '' },
+      listDirectory: vi.fn(),
       t,
     } as unknown as Parameters<typeof ProjectWorkspacePicker>[0],
   }
@@ -107,7 +108,7 @@ describe('conversation folder picker', () => {
     setup.anchor.remove()
   })
 
-  it('creates and selects a native child folder from the same picker', async () => {
+  it('creates an independent folder without a parent-group control', async () => {
     const setup = pickerProps(binding())
     render(<ProjectWorkspacePicker {...setup.props} />)
 
@@ -117,14 +118,12 @@ describe('conversation folder picker', () => {
     fireEvent.change(screen.getByRole('textbox', { name: 'Folder name' }), {
       target: { value: 'Launch' },
     })
-    fireEvent.change(screen.getByRole('combobox', { name: 'Parent folder' }), {
-      target: { value: 'folder-delivery' },
-    })
+    expect(screen.queryByRole('combobox', { name: 'Parent folder' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Create' }))
 
     await waitFor(() => {
       expect(setup.bindWorkspace).toHaveBeenCalledWith({
-        createFolder: { name: 'Launch', parentId: 'folder-delivery' },
+        createFolder: { name: 'Launch' },
       })
     })
     setup.anchor.remove()
@@ -149,9 +148,36 @@ describe('conversation folder picker', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Create' }))
     await waitFor(() => {
       expect(setup.bindWorkspace).toHaveBeenCalledWith({
-        createFolder: { name: 'Candidate folder 1787699999', parentId: null },
+        createFolder: { name: 'Candidate folder 1787699999' },
       })
     })
+    setup.anchor.remove()
+  })
+
+  it('browses app/src and selects its exact path without creating a conversation', async () => {
+    const root = '/home/user/workspace/.projects/2'
+    const setup = pickerProps({ ...binding(), root, label: 'app', projectId: 2, folderId: 'folder-delivery' })
+    const listDirectory = vi.fn(async (path: string) => ({
+      path, home: root, crumbs: [], truncated: false,
+      entries: path === root ? [
+        { name: 'src', path: `${root}/src`, kind: 'directory' as const, hidden: false },
+        { name: 'package.json', path: `${root}/package.json`, kind: 'file' as const, hidden: false },
+      ] : [],
+    }))
+    render(<ProjectWorkspacePicker {...setup.props} listDirectory={listDirectory} />)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Browse subdirectories' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'src' }))
+    await screen.findByText('app/src')
+    await screen.findByText('No subdirectories')
+    fireEvent.click(screen.getByRole('button', { name: 'Use this directory' }))
+
+    await waitFor(() => {
+      expect(setup.bindWorkspace).toHaveBeenCalledWith({ directory: `${root}/src` })
+    })
+    expect(listDirectory.mock.calls.map(call => call[0])).toEqual([root, `${root}/src`])
+    expect(window.location.pathname).toBe('/')
+    expect(setup.props.onClose).toHaveBeenCalledOnce()
     setup.anchor.remove()
   })
 

@@ -233,6 +233,7 @@ describe('web e2e: agent-preset selection', () => {
     // The chip stages; the blank session the workspace connect produced is
     // what the stage lands on. The host's own answer is what comes back.
     await expect.poll(() => livePreset(scaffold.baseUrl), { timeout: 15_000 }).toBe('minimal')
+    expect(await liveTools(scaffold.baseUrl)).not.toContain('todo_write')
   })
 
   it('re-reads the slash catalog through the composition the switch installed', async () => {
@@ -244,9 +245,10 @@ describe('web e2e: agent-preset selection', () => {
     await expect.poll(() => liveTools(scaffold.baseUrl), { timeout: 15_000 }).toEqual(
       expect.arrayContaining(['bash', 'read', 'read_image', 'glob', 'grep', 'skill']),
     )
-    expect(await liveTools(scaffold.baseUrl)).not.toEqual(
+    expect(await liveTools(scaffold.baseUrl)).toEqual(
       expect.arrayContaining(['ask_user_question', 'edit', 'write', 'web_search', 'web_fetch']),
     )
+    expect(await liveTools(scaffold.baseUrl)).not.toEqual(expect.arrayContaining(['subagent', 'workflow']))
 
     // `minimal` keeps context compaction but omits planning and orchestration,
     // so the catalog must be rebuilt instead of retaining Work-only commands.
@@ -267,10 +269,18 @@ describe('web e2e: agent-preset selection', () => {
     await page.getByRole('button', { name: 'Chat' }).click()
     await page.getByRole('menuitem', { name: /^Work/ }).first().click()
     await expect.poll(() => livePreset(scaffold.baseUrl), { timeout: 15_000 }).toBe('standard')
+    expect(await liveTools(scaffold.baseUrl)).toEqual(expect.arrayContaining(['todo_write', 'get_goal', 'job_list']))
+    expect(await liveTools(scaffold.baseUrl)).not.toContain('subagent')
+    expect(await liveTools(scaffold.baseUrl)).not.toContain('workflow')
+    await page.getByRole('button', { name: 'Extensions' }).click()
+    const extensions = page.getByRole('menu')
+    expect(await extensions.getByRole('menuitem', { name: 'Subagents' }).getAttribute('aria-pressed')).toBe('false')
+    expect(await extensions.getByRole('menuitem', { name: 'Workflows' }).getAttribute('aria-pressed')).toBe('false')
+    await page.keyboard.press('Escape')
     await expect.poll(() => liveTools(scaffold.baseUrl), { timeout: 15_000 }).toEqual(
       expect.arrayContaining(['bash', 'read', 'read_image', 'glob', 'grep', 'skill']),
     )
-    expect(await liveTools(scaffold.baseUrl)).not.toEqual(
+    expect(await liveTools(scaffold.baseUrl)).toEqual(
       expect.arrayContaining(['ask_user_question', 'edit', 'write', 'web_search', 'web_fetch']),
     )
 
@@ -280,7 +290,7 @@ describe('web e2e: agent-preset selection', () => {
     }).toBe(true)
     const onStandard = await menuOptions(page)
     expect(onStandard.some(option => option.startsWith('compact'))).toBe(true)
-    expect(onStandard.some(option => option.startsWith('plan'))).toBe(true)
+    expect(onStandard.some(option => option.startsWith('plan'))).toBe(false)
     await composer.fill('')
   }, 90_000)
 

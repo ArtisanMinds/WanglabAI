@@ -46,6 +46,7 @@ from open_webui.utils.misc import (
     stream_wrapper,
 )
 from open_webui.utils.provider_models import (
+    connection_api_type,
     build_connection_model_entries,
     connection_model_source,
     resolve_connection_model,
@@ -60,7 +61,9 @@ from open_webui.utils.new_api_billing import (
 from open_webui.utils.headers import include_user_info_headers
 from open_webui.utils.anthropic import is_anthropic_url, get_anthropic_models
 from open_webui.utils.anthropic_replay import strip_anthropic_private_fields
-from open_webui.utils.model_cache import invalidate_model_caches
+from open_webui.utils.model_cache import invalidate_model_caches, model_connection_cache_key
+from open_webui.utils.model_connection_sync import sync_connection_model_names
+from open_webui.utils.context_limits import apply_output_limits
 
 log = logging.getLogger(__name__)
 
@@ -143,7 +146,8 @@ async def get_models_request(
     api_type: str = "",
     api_config: Optional[dict] = None,
 ):
-    if is_anthropic_url(url) or api_type == "anthropic":
+    api_type = connection_api_type(api_type)
+    if api_type == "anthropic" or (not api_type and is_anthropic_url(url)):
         return await get_anthropic_models(
             _normalize_anthropic_api_base_url(url), key, user=user
         )
@@ -280,6 +284,7 @@ class OpenAIConfigForm(BaseModel):
 async def update_config(
     request: Request, form_data: OpenAIConfigForm, user=Depends(get_admin_user)
 ):
+    previous_configs = request.app.state.config.OPENAI_API_CONFIGS
     request.app.state.config.ENABLE_OPENAI_API = form_data.ENABLE_OPENAI_API
     request.app.state.config.OPENAI_API_BASE_URLS = form_data.OPENAI_API_BASE_URLS
     request.app.state.config.OPENAI_API_KEYS = form_data.OPENAI_API_KEYS
@@ -310,6 +315,7 @@ async def update_config(
         if key in keys
     }
 
+    sync_connection_model_names(previous_configs, request.app.state.config.OPENAI_API_CONFIGS)
     await invalidate_model_caches(request)
 
     return {
@@ -350,7 +356,7 @@ async def get_all_models_responses(request: Request, user: UserModel) -> list:
             responses.append(None)
             continue
 
-        api_type = api_config.get("api_type", "")
+        api_type = connection_api_type(api_config.get("api_type"))
         configured_cache_key, configured_cache_retention = next(
             (
                 (key, api_config.get(key))
@@ -463,7 +469,7 @@ async def get_filtered_models(models, user, db=None):
 @cached(
     ttl=MODELS_CACHE_TTL,
     key_builder=lambda _func, request, user=None: (
-        f"openai_all_models_{user.id}" if user else "openai_all_models"
+        f"openai_all_models_{user.id if user else ''}_{model_connection_cache_key(request)}"
     ),
 )
 async def get_all_models(request: Request, user: UserModel) -> dict[str, list]:
@@ -534,7 +540,7 @@ async def get_models(
             str(url_idx),
             request.app.state.config.OPENAI_API_CONFIGS.get(url, {}),
         )
-        api_type = api_config.get("api_type", "")
+        api_type = connection_api_type(api_config.get("api_type"))
         configured_models = build_connection_model_entries(api_config)
         models = {
             "object": "list",
@@ -603,9 +609,9 @@ async def verify_connection(
             headers, cookies = await get_headers_and_cookies(
                 request, url, key, api_config, user=user
             )
-            api_type = api_config.get("api_type", "")
+            api_type = connection_api_type(api_config.get("api_type"))
 
-            if is_anthropic_url(url) or api_type == "anthropic":
+            if api_type == "anthropic" or (not api_type and is_anthropic_url(url)):
                 result = await get_anthropic_models(
                     _normalize_anthropic_api_base_url(url), key
                 )
@@ -745,6 +751,9 @@ async def _generate_grok_imagine_image(
             cookies=cookies,
             ssl=AIOHTTP_CLIENT_SESSION_SSL,
         )
+        provider_request_id = extract_new_api_request_id(response.headers)
+        if provider_request_id:
+            request.state.new_api_request_id = provider_request_id
         try:
             response_data = await response.json()
         except Exception:
@@ -780,10 +789,10 @@ async def _generate_grok_imagine_image(
         usage = response_data.get("usage")
         usage = dict(usage) if isinstance(usage, dict) else {}
         chat_response = {
-            "id": f"image-{int(time.time())}",
+            "id": response_data.get("id") or provider_request_id or f"image-{int(time.time())}",
             "object": "chat.completion",
             "created": int(time.time()),
-            "model": model_id,
+            "model": response_data.get("model") or upstream_model,
             "choices": [
                 {
                     "index": 0,
@@ -816,6 +825,7 @@ async def _generate_grok_imagine_image(
             model_id=model_id,
             body=form_data,
             is_stream=False,
+            idempotency_key=_credit_idempotency_key(request, provider_request_id, response_data.get("id")),
         ) as credit_deduct:
             credit_deduct.run(response=chat_response)
             return credit_deduct.add_usage_to_resp(chat_response)
@@ -845,6 +855,8 @@ async def generate_chat_completion(
     model_info = Models.get_model_by_id(model_id)
 
     if model_info:
+        if not model_info.is_active:
+            raise HTTPException(status_code=404, detail="Model not found")
         if model_info.base_model_id:
             base_model_id = (
                 request.base_model_id
@@ -863,6 +875,8 @@ async def generate_chat_completion(
                 payload = apply_model_params_to_body_openai(params, payload)
                 if not bypass_system_prompt:
                     payload = apply_system_prompt_to_body(system, payload, metadata, user)
+
+        apply_output_limits(payload, model_info.meta.model_dump())
 
         if not bypass_filter and user.role == "user":
             user_group_ids = {
@@ -890,12 +904,17 @@ async def generate_chat_completion(
             )
 
     models = request.app.state.OPENAI_MODELS
-    if not models or model_id not in models:
+    model = models.get(model_id) if models else None
+    if model is None and model_info:
+        # The managed directory resolves display aliases to their configured
+        # connection even when the provider directory contains only native IDs.
+        managed_models = getattr(request.app.state, "MODELS", {}) or {}
+        model = managed_models.get(model_id)
+    if model is None:
         await get_all_models(request, user=user)
-        models = request.app.state.OPENAI_MODELS
-    model = models.get(model_id)
+        model = request.app.state.OPENAI_MODELS.get(model_id)
 
-    if model:
+    if model and "urlIdx" in model:
         idx = model["urlIdx"]
     else:
         raise HTTPException(
@@ -909,18 +928,25 @@ async def generate_chat_completion(
             request.app.state.config.OPENAI_API_BASE_URLS[idx], {}
         ),  # Legacy support
     )
+    if not api_config.get("enable", True):
+        raise HTTPException(status_code=404, detail="Model not found")
 
     url = request.app.state.config.OPENAI_API_BASE_URLS[idx]
     key = request.app.state.config.OPENAI_API_KEYS[idx]
+    request.state.provider_base_url = url
 
+    connection_model_id = str(
+        model.get("catalogModelId") or payload.get("model") or ""
+    )
     configured_mapping = resolve_connection_model(
         api_config.get("api_type", ""),
         connection_model_source(api_config),
-        payload.get("model", ""),
+        connection_model_id,
     )
     upstream_model = str(
-        (configured_mapping or {}).get("model") or payload.get("model", "")
+        (configured_mapping or {}).get("model") or connection_model_id
     )
+    payload["model"] = upstream_model
     if _is_grok_image_model(upstream_model, model, model_info):
         return await _generate_grok_imagine_image(
             request,
@@ -934,7 +960,8 @@ async def generate_chat_completion(
             metadata=metadata,
         )
 
-    if is_anthropic_url(url) or api_config.get("api_type") == "anthropic":
+    api_type = connection_api_type(api_config.get("api_type"))
+    if api_type == "anthropic" or (not api_type and is_anthropic_url(url)):
         from open_webui.routers.anthropic import (
             generate_chat_completion as anthropic_chat_completion,
         )
@@ -949,11 +976,14 @@ async def generate_chat_completion(
             model_id=model_id,
         )
 
-    if api_config.get("api_type") == "gemini":
+    if api_type == "gemini":
+        from open_webui.utils.agent_runtime import is_image_model
         from open_webui.routers.gemini import (
             generate_chat_completion as gemini_chat_completion,
         )
 
+        if is_image_model(model) or (model_info and is_image_model({"info": model_info.model_dump()})):
+            payload["modalities"] = ["text", "image"]
         return await gemini_chat_completion(
             request,
             payload,
@@ -964,7 +994,7 @@ async def generate_chat_completion(
             model_id=model_id,
         )
 
-    if api_config.get("api_type") == "responses":
+    if api_type == "responses":
         from open_webui.routers.response import (
             generate_chat_completion as responses_chat_completion,
         )
@@ -979,7 +1009,7 @@ async def generate_chat_completion(
             model_id=model_id,
         )
 
-    if api_config.get("api_type") == "mix_think":
+    if api_type == "mix_think":
         from open_webui.routers.mix_think import (
             generate_chat_completion as mix_think_chat_completion,
         )

@@ -145,6 +145,11 @@ export class AgentPresetSeatController {
    */
   async apply(): Promise<void> {
     if (this.applying !== undefined) return this.applying
+    if (this.staged === undefined) {
+      const current = this.currentSession()?.agentPreset ?? this.fallback
+      if (current !== '' && current !== this.store.getSnapshot().current) this.set({ current, error: null })
+      return
+    }
     const applying = this.drain()
     this.applying = applying
     try {

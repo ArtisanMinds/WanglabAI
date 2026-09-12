@@ -1,0 +1,48 @@
+# syntax=docker/dockerfile:1
+
+ARG WORKER_RUNTIME_IMAGE=wanglabai-dsh-worker:0.6.2-20260912-release
+ARG EXECUTOR_RUNTIME_IMAGE=wanglabai-executor:0.6.2-20260912-release
+
+FROM ${WORKER_RUNTIME_IMAGE} AS dsh-worker
+USER root
+RUN rm -r /opt/dsh-runtime
+COPY --chown=user:user --from=dsh-artifacts / /opt/dsh-runtime/
+RUN ln -sf /opt/dsh-runtime/lib/bin.js /usr/local/bin/dsh \
+    && chmod 0755 /opt/dsh-runtime/lib/bin.js \
+    && for package_scope in deepseek-ai vscode wanglab-ai; do \
+         mkdir -p "/opt/dsh-runtime/node_modules/@$package_scope"; \
+         for package_dir in /opt/dsh-runtime/node_modules/.pnpm/@${package_scope}+*/node_modules/@${package_scope}/*; do \
+           if [ -f "$package_dir/package.json" ]; then \
+             package_name="${package_dir##*/}"; \
+             link="/opt/dsh-runtime/node_modules/@$package_scope/$package_name"; \
+             if [ ! -e "$link" ] && [ ! -L "$link" ]; then \
+               ln -s "$package_dir" "$link"; \
+             fi; \
+           fi; \
+         done; \
+       done
+COPY --chown=user:user --chmod=0644 wangh/runtime/gateway.py wangh/runtime/wanglab-executor-fs.mjs wangh/runtime/wanglab-executor-subprocess.mjs wangh/runtime/wanglab-executor-spill.mjs wangh/runtime/wanglab-attachments.mjs wangh/runtime/wanglab.patch.yml /opt/wangh/
+COPY --chown=user:user wangh/runtime/bundled-skills /opt/wangh/bundled-skills
+COPY --chmod=0755 wangh/runtime/dsh-worker-entrypoint.sh /app/dsh-worker-entrypoint.sh
+USER user
+RUN dsh --version
+ARG BUILD_HASH=0.6.2-20260912-release
+ARG BUILD_VERSION=0.6.2
+LABEL org.opencontainers.image.version=${BUILD_VERSION} \
+      org.opencontainers.image.revision=${BUILD_HASH}
+
+FROM ${EXECUTOR_RUNTIME_IMAGE} AS executor
+USER root
+RUN rm -r /usr/local/lib/python3.12/site-packages/open_terminal
+COPY --chown=root:root --chmod=0755 wangh/open-terminal/open_terminal /usr/local/lib/python3.12/site-packages/open_terminal
+COPY --chmod=0755 wangh/open-terminal/entrypoint.sh /app/open-terminal-entrypoint.sh
+COPY --chmod=0755 wangh/runtime/executor-entrypoint.sh /app/executor-entrypoint.sh
+COPY --chown=user:user --chmod=0644 wangh/runtime/gateway.py /opt/wangh/gateway.py
+COPY --chown=user:user wangh/runtime/bundled-skills /opt/wangh/bundled-skills
+USER user
+ARG BUILD_HASH=0.6.2-20260912-release
+ARG BUILD_VERSION=0.6.2
+LABEL org.opencontainers.image.source="https://github.com/ArtisanMinds/WanglabAI" \
+      org.opencontainers.image.url="https://github.com/ArtisanMinds/WanglabAI" \
+      org.opencontainers.image.version=${BUILD_VERSION} \
+      org.opencontainers.image.revision=${BUILD_HASH}

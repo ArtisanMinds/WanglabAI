@@ -26,6 +26,7 @@
 	import ArchivedChatsModal from '$lib/components/layout/ArchivedChatsModal.svelte';
 	import SharedChatsModal from '$lib/components/layout/SharedChatsModal.svelte';
 	import ConfirmDialog from '$lib/components/common/ConfirmDialog.svelte';
+	import { showChatActionToast } from '$lib/utils/chatActions';
 
 	const i18n = getContext('i18n');
 
@@ -110,8 +111,13 @@
 
 	const archiveAllChatsHandler = async () => {
 		await goto('/');
-		await archiveAllChats(localStorage.token).catch((error) => {
+		const archived = await archiveAllChats(localStorage.token).catch((error) => {
 			toast.error(`${error}`);
+		});
+		if (!archived) return;
+		showChatActionToast('archive', $i18n.t.bind($i18n), {
+			all: true,
+			onView: () => { showArchivedChatsModal = true; }
 		});
 
 		currentChatPage.set(1);
@@ -122,9 +128,11 @@
 
 	const deleteAllChatsHandler = async () => {
 		await goto('/');
-		await deleteAllChats(localStorage.token).catch((error) => {
+		const deleted = await deleteAllChats(localStorage.token).catch((error) => {
 			toast.error(`${error}`);
 		});
+		if (!deleted) return;
+		showChatActionToast('delete', $i18n.t.bind($i18n), { all: true });
 
 		currentChatPage.set(1);
 		await chats.set(await getChatList(localStorage.token, $currentChatPage));

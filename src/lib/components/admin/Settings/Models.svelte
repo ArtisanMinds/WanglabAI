@@ -3,13 +3,12 @@
 	import fileSaver from 'file-saver';
 	const { saveAs } = fileSaver;
 
-	import { onMount, getContext, tick } from 'svelte';
+	import { onMount, getContext } from 'svelte';
 	const i18n = getContext('i18n');
 
-	import { WEBUI_NAME, mobile, models as _models, settings, user } from '$lib/stores';
+	import { models as _models, settings, user } from '$lib/stores';
 	import {
 		createNewModel,
-		deleteAllModels,
 		getBaseModels,
 		toggleModelById,
 		updateModelById,
@@ -20,6 +19,14 @@
 	import { updateUserSettings } from '$lib/apis/users';
 
 	import { getModels } from '$lib/apis';
+	import { getModelsConfig } from '$lib/apis/configs';
+	import {
+		collectModelGroups,
+		groupModelDirectory,
+		modelGroupIconUrl,
+		type ModelGroupConfig
+	} from '$lib/utils/model-groups';
+	import { mergeManagedConnectionModels } from '$lib/utils/model-connections';
 	import { getGroups } from '$lib/apis/groups';
 	import Search from '$lib/components/icons/Search.svelte';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
@@ -30,18 +37,13 @@
 	import ModelEditor from '$lib/components/workspace/Models/ModelEditor.svelte';
 	import { toast } from 'svelte-sonner';
 	import Badge from '$lib/components/common/Badge.svelte';
-	import ConfirmDialog from '$lib/components/common/ConfirmDialog.svelte';
-	import Cog6 from '$lib/components/icons/Cog6.svelte';
 	import ModelSettingsModal from './Models/ModelSettingsModal.svelte';
-	import Wrench from '$lib/components/icons/Wrench.svelte';
-	import Download from '$lib/components/icons/Download.svelte';
 	import ModelMenu from '$lib/components/admin/Settings/Models/ModelMenu.svelte';
 	import EllipsisHorizontal from '$lib/components/icons/EllipsisHorizontal.svelte';
 	import EyeSlash from '$lib/components/icons/EyeSlash.svelte';
 	import Eye from '$lib/components/icons/Eye.svelte';
 	import CheckCircle from '$lib/components/icons/CheckCircle.svelte';
 	import Minus from '$lib/components/icons/Minus.svelte';
-	import { WEBUI_API_BASE_URL, WEBUI_BASE_URL } from '$lib/constants';
 	import { goto } from '$app/navigation';
 	import { DropdownMenu } from 'bits-ui';
 	import { flyAndScale } from '$lib/utils/transitions';
@@ -71,6 +73,8 @@
 	let currentPage = 1;
 
 	let groupNameById: Record<string, string> = {};
+	let modelGroups: ModelGroupConfig[] = [];
+	let modelOrderList: string[] = [];
 
 	const isPublicModel = (model) => {
 		return (model?.access_grants ?? []).some(
@@ -125,6 +129,11 @@
 	}
 
 	let searchValue = '';
+	$: orderedModels = groupModelDirectory(filteredModels, modelGroups, modelOrderList).flatMap((group) => {
+		const groupIconUrl = modelGroupIconUrl(group);
+		return group.models.map((model) => ({ model, groupName: group.name, groupIconUrl }));
+	});
+	$: pagedModels = orderedModels.slice((currentPage - 1) * perPage, currentPage * perPage);
 
 	$: if (searchValue || viewOption !== undefined) {
 		currentPage = 1;
@@ -184,27 +193,15 @@
 	const init = async () => {
 		models = null;
 
-		workspaceModels = await getBaseModels(localStorage.token);
-		baseModels = await getModels(localStorage.token, true);
-
-		models = baseModels.map((m) => {
-			const workspaceModel = workspaceModels.find((wm) => wm.id === m.id);
-
-			if (workspaceModel) {
-				return {
-					...m,
-					...workspaceModel
-				};
-			} else {
-				return {
-					...m,
-					id: m.id,
-					name: m.name,
-
-					is_active: true
-				};
-			}
-		});
+		let displayConfig;
+		[workspaceModels, baseModels, displayConfig] = await Promise.all([
+			getBaseModels(localStorage.token),
+			getModels(localStorage.token, true),
+			getModelsConfig(localStorage.token)
+		]);
+		models = mergeManagedConnectionModels(baseModels, workspaceModels);
+		modelGroups = collectModelGroups(models, displayConfig.MODEL_GROUPS ?? []);
+		modelOrderList = displayConfig.MODEL_ORDER_LIST ?? [];
 	};
 
 	const upsertModelHandler = async (model, showToast = true) => {
@@ -212,6 +209,7 @@
 
 		if (workspaceModels.find((m) => m.id === model.id)) {
 			const res = await updateModelById(localStorage.token, model.id, model).catch((error) => {
+				toast.error(error);
 				return null;
 			});
 
@@ -228,6 +226,7 @@
 				access_grants: [],
 				...model
 			}).catch((error) => {
+				toast.error(error);
 				return null;
 			});
 
@@ -251,13 +250,13 @@
 				access_grants: [],
 				is_active: model.is_active
 			}).catch((error) => {
+				toast.error(error);
 				return null;
 			});
 		} else {
 			await toggleModelById(localStorage.token, model.id);
 		}
 
-		// await init();
 		_models.set(await getModels(localStorage.token));
 	};
 
@@ -359,7 +358,7 @@
 	});
 </script>
 
-<ModelSettingsModal bind:show={showConfigModal} initHandler={init} />
+<ModelSettingsModal bind:show={showConfigModal} initHandler={init} catalog={models ?? []} />
 
 {#if models !== null}
 	{#if selectedModelId === null}
@@ -557,7 +556,13 @@
 
 			<div class="px-3 my-2" id="model-list">
 				{#if filteredModels.length > 0}
-					{#each filteredModels.slice((currentPage - 1) * perPage, currentPage * perPage) as model, modelIdx (`${model.id}-${modelIdx}`)}
+					{#each pagedModels as { model, groupName, groupIconUrl }, modelIdx (model.id)}
+						{#if modelIdx === 0 || pagedModels[modelIdx - 1].groupName !== groupName}
+							<div class="flex min-w-0 items-center gap-2 px-3 pt-4 pb-1.5 text-sm font-medium text-gray-900 dark:text-gray-100" data-model-group={groupName}>
+								<img class="size-5 shrink-0 rounded-sm object-contain" src={groupIconUrl} alt="" loading="lazy" />
+								<span class="truncate">{groupName}</span>
+							</div>
+						{/if}
 						<div
 							class=" flex space-x-4 cursor-pointer w-full px-3 py-2 dark:hover:bg-white/5 hover:bg-black/5 rounded-xl transition {model
 								?.meta?.hidden
@@ -566,32 +571,22 @@
 							id="model-item-{model.id}"
 						>
 							<button
-								class=" flex flex-1 text-left space-x-3.5 cursor-pointer w-full"
+								class=" flex min-w-0 flex-1 text-left gap-2 cursor-pointer w-full"
 								type="button"
 								on:click={() => {
 									selectedModelId = model.id;
 								}}
 							>
-								<div class=" self-center w-9">
-									<div
-										class=" rounded-full object-cover {(model?.is_active ?? true)
-											? ''
-											: 'opacity-50 dark:opacity-50'} "
-									>
-										<img
-											src={`${WEBUI_API_BASE_URL}/models/model/profile/image?id=${model.id}`}
-											alt="model profile"
-											class=" rounded-full w-full h-auto object-cover"
-										/>
-									</div>
-								</div>
+								{#if (model?.meta ?? model?.info?.meta)?.capabilities?.is_image_model === true}
+									<img class="size-5 shrink-0 self-center" src="/static/model-painting.svg" alt={$i18n.t('Image generation model')} />
+								{/if}
 
 								<div
-									class=" flex-1 self-center {(model?.is_active ?? true) ? '' : 'text-gray-500'}"
+									class=" min-w-0 flex-1 self-center {(model?.is_active ?? true) ? '' : 'text-gray-500'}"
 								>
 									<Tooltip
 									content={marked.parse(
-										!!model?.meta?.description
+										model?.meta?.description
 											? model?.meta?.description
 											: model.id
 										)}
@@ -624,7 +619,7 @@
 										class=" text-xs overflow-hidden text-ellipsis line-clamp-1 flex items-center gap-1 text-gray-500"
 									>
 										<span class=" line-clamp-1">
-										{!!model?.meta?.description
+										{model?.meta?.description
 											? model?.meta?.description
 											: model.id}
 										</span>
@@ -741,8 +736,8 @@
 			edit
 			model={models.find((m) => m.id === selectedModelId)}
 			preset={false}
+			{modelGroups}
 			onSubmit={async (model) => {
-				console.log(model);
 				await upsertModelHandler(model);
 				selectedModelId = null;
 			}}

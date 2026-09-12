@@ -9,7 +9,7 @@
 	dayjs.extend(localizedFormat);
 	dayjs.extend(calendar);
 
-	import { deleteChatById } from '$lib/apis/chats';
+	import { pendingChatActions, queueChatAction } from '$lib/utils/chatActions';
 	import { WEBUI_API_BASE_URL } from '$lib/constants';
 
 	import Modal from '$lib/components/common/Modal.svelte';
@@ -45,6 +45,7 @@
 	export let direction = 'desc'; // 'asc' or 'desc'
 
 	export let chatList = null;
+	$: visibleChats = chatList?.filter((chat) => !$pendingChatActions.has(chat.id));
 	export let allChatsLoaded = false;
 	export let chatListLoading = false;
 
@@ -52,7 +53,7 @@
 	let selectedIdx = 0;
 	let showDeleteConfirmDialog = false;
 
-	export let onUpdate = () => {};
+	export let onUpdate: () => void | Promise<void> = () => {};
 
 	export let loadHandler: null | Function = null;
 	export let unarchiveHandler: null | Function = null;
@@ -67,12 +68,11 @@
 		}
 	};
 
-	const deleteHandler = async (chatId) => {
-		const res = await deleteChatById(localStorage.token, chatId).catch((error) => {
-			toast.error(`${error}`);
+	const deleteHandler = (chatId: string) => {
+		queueChatAction(chatId, 'delete', $i18n.t.bind($i18n), {
+			title: chatList?.find((chat) => chat.id === chatId)?.title,
+			onCommitted: onUpdate
 		});
-
-		onUpdate();
 	};
 </script>
 
@@ -163,7 +163,7 @@
 			<div class=" flex flex-col w-full sm:flex-row sm:justify-center sm:space-x-6">
 				{#if chatList}
 					<div class="w-full">
-						{#if chatList.length > 0}
+						{#if visibleChats.length > 0}
 							<div class="flex text-xs font-medium mb-1.5">
 								{#if showUserInfo}
 									<div class="px-1.5 py-1 w-32">
@@ -221,7 +221,7 @@
 							</div>
 						{/if}
 						<div class="text-left text-sm w-full mb-3 max-h-[22rem] overflow-y-scroll">
-							{#if chatList.length === 0}
+							{#if visibleChats.length === 0}
 								<div
 									class="text-xs text-gray-500 dark:text-gray-400 text-center px-5 min-h-20 w-full h-full flex justify-center items-center"
 								>
@@ -229,8 +229,8 @@
 								</div>
 							{/if}
 
-							{#each chatList as chat, idx (chat.id)}
-								{#if (idx === 0 || (idx > 0 && chat.time_range !== chatList[idx - 1].time_range)) && chat?.time_range}
+							{#each visibleChats as chat, idx (chat.id)}
+								{#if (idx === 0 || (idx > 0 && chat.time_range !== visibleChats[idx - 1].time_range)) && chat?.time_range}
 									<div
 										class="w-full text-xs text-gray-500 dark:text-gray-500 font-medium {idx === 0
 											? ''

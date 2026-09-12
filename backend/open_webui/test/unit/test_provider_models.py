@@ -1,3 +1,5 @@
+import pytest
+
 from open_webui.utils.provider_models import (
     build_connection_model_entries,
     connection_model_source,
@@ -5,6 +7,21 @@ from open_webui.utils.provider_models import (
     parse_connection_model_entry,
     resolve_connection_model,
 )
+
+
+def test_exact_id_wins_over_an_earlier_display_alias():
+    models = {"model-a": {"name": "model-b"}, "model-b": {"name": "Model B"}}
+    assert resolve_connection_model("responses", models, "model-b")["model"] == "model-b"
+
+
+def test_connection_protocol_alias_keeps_the_original_model_and_limits():
+    entry = parse_connection_model_entry("anthropic-messages", {
+        "id": "vendor-sonnet", "name": "Internal", "contextWindow": 200000, "maxTokens": 64000
+    })
+    assert entry["provider"] == "anthropic"
+    assert entry["id"] == entry["model"] == "vendor-sonnet"
+    assert entry["contextWindow"] == 200000
+    assert entry["maxTokens"] == 64000
 
 
 def test_legacy_alias_does_not_infer_provider_from_display_name():
@@ -99,6 +116,16 @@ def test_structured_catalog_provider_is_canonical_and_not_derived_from_label():
     assert entry["provider_family"] == "deepseek"
     assert entry["catalogProvider"] == "deepseek"
     assert "catalog_provider" not in entry
+
+
+@pytest.mark.parametrize("family,provider", [("kimi", "moonshotai"), ("glm", "zai")])
+def test_completions_family_is_independent_of_connection_protocol(family, provider):
+    entry = parse_connection_model_entry(
+        "openai", {"id": "exact-upstream-id", "family": family, "owned_by": "openai"}
+    )
+    assert entry["provider"] == "openai"
+    assert entry["provider_family"] == provider
+    assert entry["model"] == "exact-upstream-id"
 
 
 def test_structured_model_keeps_explicit_context_window():

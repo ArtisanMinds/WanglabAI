@@ -40,6 +40,7 @@ export interface DshEmbeddedTarget {
   sessionId: SessionId
   workspaceRoot: string
   modelId: string
+  isImageModel?: boolean
   chatTitle?: string
   /** The host route represents an unmaterialized, empty conversation. */
   blank: boolean
@@ -99,6 +100,7 @@ export function dshEmbeddedTargetMessage(
     sessionId: data.sessionId as SessionId,
     workspaceRoot: data.workspaceRoot,
     modelId: data.modelId,
+    ...(typeof data.isImageModel === 'boolean' ? { isImageModel: data.isImageModel } : {}),
     ...(chatTitle === undefined ? {} : { chatTitle }),
     blank: (workspace as Record<string, unknown>).chatPath === '/',
     workspace: workspace as Record<string, unknown>,
@@ -124,9 +126,9 @@ export function setDshEmbeddedTarget(target: DshEmbeddedTarget): boolean {
     ? host.__DSH_MODEL_IDENTITY__ as Record<string, unknown>
     : {}
   host.__DSH_MODEL_IDENTITY__ = {
-    provider: typeof previous.provider === 'string' ? previous.provider : 'wangh',
+    ...(previous.model === target.modelId ? previous : { provider: 'wangh', name: target.modelId }),
     model: target.modelId,
-    name: target.modelId,
+    isImageModel: target.isImageModel ?? (previous.model === target.modelId && previous.isImageModel === true),
   }
   const icons = host.__DSH_MODEL_ICON_BY_ID__
   host.__DSH_MODEL_ICON_URL__ = typeof icons === 'object' && icons !== null
@@ -239,7 +241,10 @@ export function dshInjectedSessionBlank(): boolean | undefined {
   return chatPath === '/'
 }
 
-/** Materialize the current embedded draft at the native prompt acceptance boundary. */
+/**
+ * Materialize the current embedded draft after native prompt acceptance.
+ * @param sessionId - the accepted session; another active draft is left unchanged.
+ */
 export function publishDshEmbeddedDraftAccepted(sessionId: SessionId): void {
   const host = globals()
   const parent = host.__DSH_EMBED_HOST__

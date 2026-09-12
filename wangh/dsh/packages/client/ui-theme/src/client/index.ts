@@ -19,6 +19,7 @@ import type { AppearanceRowInjected } from './AppearanceRow.tsx'
 import { AppearanceRow } from './AppearanceRow.tsx'
 import { createAppearanceRowStore } from './settings-store.ts'
 import { installThemeStyles } from './styles.ts'
+import { installEmbeddedAppearance } from './embedded-appearance.ts'
 import { en, zh, type ThemeKey } from './locales.ts'
 import {
   DEFAULT_PREFERENCE, isThemePreference, THEME_PREFERENCE_FIELD, THEME_SETTINGS_NAMESPACE,
@@ -73,7 +74,7 @@ export interface ThemeDefinition {
 
 /** Immutable theme state published on every change. */
 export interface ThemeSnapshot {
-  /** The persisted preference (may be `system`). */
+  /** Effective preference: embedding application when present, otherwise DSH settings. */
   preference: ThemePreference
   /**
    * The resolved active theme (`system` resolved via prefers-color-scheme)
@@ -153,6 +154,7 @@ export class ThemeRuntime {
   private readonly host: SettingsScope<ThemeSettings>
   private themes: ThemeDefinition[] = [...BUILTIN_THEMES]
   private preference: ThemePreference
+  private embeddedPreference: ThemePreference | undefined
   private revision = 0
   private snapshot: ThemeSnapshot
   private readonly media: MediaQueryList | undefined
@@ -175,7 +177,7 @@ export class ThemeRuntime {
     if (this.media !== undefined) {
       const media = this.media
       const onChange = (): void => {
-        if (this.preference !== 'system') return
+        if ((this.embeddedPreference ?? this.preference) !== 'system') return
         this.publish()
       }
       ctx.effect(() => {
@@ -227,6 +229,16 @@ export class ThemeRuntime {
     if (this.preference === id) return
     this.preference = id as ThemePreference
     if (isThemePreference(id)) void this.host.set(THEME_PREFERENCE_FIELD, id)
+    this.publish()
+  }
+
+  /**
+   * Follow the embedding application's preference without a Host settings write.
+   * @param preference - validated host preference, resolved by this runtime.
+   */
+  setEmbeddedPreference(preference: ThemePreference): void {
+    if (this.embeddedPreference === preference) return
+    this.embeddedPreference = preference
     this.publish()
   }
 
@@ -291,16 +303,17 @@ export class ThemeRuntime {
   }
 
   private buildSnapshot(): ThemeSnapshot {
-    const resolvedId = this.preference === 'system'
+    const preference = this.embeddedPreference ?? this.preference
+    const resolvedId = preference === 'system'
       ? (this.media?.matches === true ? 'dark' : 'light')
-      : this.preference
+      : preference
     // Both built-ins always exist; a registered preference id resolves or has
     // been reset by its disposer, so the lookup cannot miss.
     const active = this.themes.find(t => t.id === resolvedId)
     /* v8 ignore next 2 -- needs a registry without light/dark, which register()/dispose() cannot produce */
     if (active === undefined) throw new Error(`theme registry lost "${resolvedId}"`)
     return Object.freeze({
-      preference: this.preference,
+      preference,
       active: this.composeActive(active),
       themes: Object.freeze([...this.themes]),
       revision: this.revision,
@@ -387,6 +400,7 @@ export function apply(ctx: ClientContext): void {
   const host = ctx.settingsScope.bind<ThemeSettings>({ namespace: THEME_SETTINGS_NAMESPACE })
   const theme = new ThemeRuntime(ctx, host)
   ctx.provide('theme', theme)
+  installEmbeddedAppearance(ctx, theme)
 
   ctx.effect(() => ctx.locale.register(SETTINGS_NS, { zh, en }), 'ui-theme: settings row dictionaries')
 

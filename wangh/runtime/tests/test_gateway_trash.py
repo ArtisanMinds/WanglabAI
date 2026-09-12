@@ -1,8 +1,12 @@
 import os
+import asyncio
+import json
+from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, UploadFile
 
 from wangh.runtime import gateway
 
@@ -42,6 +46,140 @@ def test_restore_reverses_a_soft_delete(workspace: Path):
     assert not (workspace / ".wangh-trash" / ("b" * 32)).exists()
 
 
+def test_storage_counts_named_workspaces_and_their_trash_but_excludes_default(workspace, monkeypatch):
+    monkeypatch.setenv("AGENT_WORKSPACE_QUOTA_SCOPE", "projects")
+    monkeypatch.setenv("AGENT_WORKSPACE_QUOTA_BYTES", "1024")
+    monkeypatch.delenv("OPEN_TERMINAL_API_KEY", raising=False)
+    first = workspace / ".projects/1"
+    second = workspace / ".folders/notes"
+    default = workspace / ".wangh/chats/default"
+    for directory in (first, second, default):
+        directory.mkdir(parents=True)
+    (first / "file.txt").write_bytes(b"a" * 20)
+    (first / "nested").mkdir()
+    (first / "nested/old.txt").write_bytes(b"b" * 30)
+    (second / "file.txt").write_bytes(b"c" * 50)
+    (default / "file.txt").write_bytes(b"d" * 2000)
+    gateway._trash_workspace_entry(str(first / "nested"), "1" * 32, str(first))
+    gateway._trash_workspace_entry(str(default / "file.txt"), "2" * 32, str(default))
+
+    result = asyncio.run(gateway.workspace_storage(SimpleNamespace(headers={}), str(first)))
+    assert (result["active_bytes"], result["deleted_bytes"], result["object_count"]) == (20, 30, 1)
+    assert result["used_bytes"] == 50
+    assert result["quota_used_bytes"] == 100
+    assert result["quota_bytes"] == 1024
+    assert [entry["trash_id"] for entry in result["trash"]] == ["1" * 32]
+    folder = asyncio.run(gateway.workspace_storage(SimpleNamespace(headers={}), str(second)))
+    assert folder["quota_used_bytes"] == 100
+    assert folder["quota_bytes"] == 1024
+    unmetered = asyncio.run(gateway.workspace_storage(SimpleNamespace(headers={}), str(default)))
+    assert unmetered["used_bytes"] == 2000
+    assert unmetered["quota_bytes"] == 0
+    assert unmetered["hard_limit"] is False
+
+
+def test_soft_upload_quota_includes_folders_and_excludes_default(workspace, monkeypatch):
+    monkeypatch.setenv("AGENT_WORKSPACE_QUOTA_SCOPE", "projects")
+    monkeypatch.setenv("AGENT_WORKSPACE_QUOTA_BYTES", "3")
+    monkeypatch.delenv("AGENT_WORKSPACE_HARD_QUOTA", raising=False)
+    folder = workspace / ".folders/notes"
+    folder.mkdir(parents=True)
+    (folder / "existing.txt").write_bytes(b"abc")
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(gateway._store_upload(str(folder), UploadFile(filename="new.txt", file=BytesIO(b"d"))))
+    assert error.value.status_code == 413
+    assert not (folder / "new.txt").exists()
+    default = workspace / ".wangh/chats/default"
+    stored = asyncio.run(gateway._store_upload(str(default), UploadFile(filename="new.txt", file=BytesIO(b"unmetered"))))
+    assert Path(stored["path"]).read_bytes() == b"unmetered"
+
+
+@pytest.mark.parametrize("directory", [False, True])
+def test_moving_into_a_metered_folder_checks_quota_before_moving(workspace, monkeypatch, directory):
+    monkeypatch.setenv("AGENT_WORKSPACE_QUOTA_SCOPE", "projects")
+    monkeypatch.setenv("AGENT_WORKSPACE_QUOTA_BYTES", "3")
+    monkeypatch.delenv("OPEN_TERMINAL_API_KEY", raising=False)
+    folder = workspace / ".folders/notes"
+    folder.mkdir(parents=True)
+    (folder / "existing.txt").write_bytes(b"abc")
+    source = workspace / ".wangh/chats/default/source"
+    source.parent.mkdir(parents=True)
+    if directory:
+        source.mkdir()
+        (source / "file.txt").write_bytes(b"new")
+    else:
+        source.write_bytes(b"new")
+    destination = folder / "moved"
+
+    async def body():
+        return {"source": str(source), "destination": str(destination)}
+
+    request = SimpleNamespace(headers={}, json=body)
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(gateway.move_workspace_entry(request))
+    assert error.value.status_code == 413
+    assert source.exists() and not destination.exists()
+    monkeypatch.setenv("AGENT_WORKSPACE_QUOTA_BYTES", "6")
+    asyncio.run(gateway.move_workspace_entry(request))
+    assert not source.exists() and destination.exists()
+
+
+def test_scoped_trash_purge_preserves_other_workspaces(workspace):
+    for name, trash_id in (("one", "3" * 32), ("two", "4" * 32)):
+        directory = workspace / name
+        directory.mkdir()
+        (directory / "file.txt").write_text(name)
+        gateway._trash_workspace_entry(str(directory / "file.txt"), trash_id)
+    with pytest.raises(HTTPException) as error:
+        gateway._purge_trash_entries(["4" * 32], str(workspace / "one"))
+    assert error.value.status_code == 403
+    assert gateway._purge_trash_entries(None, str(workspace / "one")) == {"purged": 1}
+    assert (workspace / ".wangh-trash" / ("4" * 32) / "payload").read_text() == "two"
+
+
+def test_storage_batch_measures_nested_roots_once_and_counts_trash(workspace, monkeypatch):
+    monkeypatch.setenv("AGENT_WORKSPACE_QUOTA_SCOPE", "projects")
+    monkeypatch.setenv("AGENT_WORKSPACE_QUOTA_BYTES", "1024")
+    monkeypatch.delenv("OPEN_TERMINAL_API_KEY", raising=False)
+    root = workspace / ".folders/project"
+    child = root / "src"
+    child.mkdir(parents=True)
+    (root / "notes.txt").write_bytes(b"a" * 10)
+    (child / "main.py").write_bytes(b"b" * 20)
+    (root / "old.txt").write_bytes(b"c" * 30)
+    gateway._trash_workspace_entry(str(root / "old.txt"), "6" * 32, str(root))
+    seen = []
+    scandir = os.scandir
+
+    def tracked(path):
+        seen.append(str(path))
+        return scandir(path)
+
+    async def body():
+        return {"roots": [str(root), str(child)]}
+
+    monkeypatch.setattr(os, "scandir", tracked)
+    result = asyncio.run(gateway.workspace_storage_batch(SimpleNamespace(headers={}, json=body)))
+    assert seen.count(str(child)) == 1
+    assert result["quota_used_bytes"] == 60
+    assert result["available_bytes"] == 964
+    assert result["scopes"][str(root)]["used_bytes"] == 60
+    assert result["scopes"][str(root)]["directories"] == {"src": 20}
+    assert result["scopes"][str(child)]["used_bytes"] == 20
+
+
+def test_trash_scope_normalizes_original_paths(workspace):
+    (workspace / "one").mkdir()
+    (workspace / "two").mkdir()
+    (workspace / "two/file.txt").write_text("two")
+    gateway._trash_workspace_entry(str(workspace / "two/file.txt"), "5" * 32)
+    metadata_path = workspace / ".wangh-trash" / ("5" * 32) / "metadata.json"
+    metadata = json.loads(metadata_path.read_text())
+    metadata["original_path"] = "one/../two/file.txt"
+    metadata_path.write_text(json.dumps(metadata))
+    assert gateway._workspace_trash(str(workspace / "one")) == []
+
+
 def test_purge_is_the_only_operation_that_removes_trashed_bytes(workspace: Path):
     for trash_id, name in (("c" * 32, "one.bin"), ("d" * 32, "two.bin")):
         source = workspace / name
@@ -72,3 +210,30 @@ def test_upload_cannot_claim_the_reserved_trash_path(workspace: Path):
     with pytest.raises(HTTPException) as caught:
         gateway._upload_destination(".", ".wangh-trash")
     assert caught.value.status_code == 400
+
+
+def test_scoped_trash_rejects_another_chat_and_symlink_target(workspace: Path):
+    first = workspace / "first"
+    second = workspace / "second"
+    first.mkdir()
+    second.mkdir()
+    source = second / "report.txt"
+    source.write_text("keep")
+    (first / "link").symlink_to(source)
+    for candidate in (source, first / "link", first):
+        with pytest.raises(HTTPException) as error:
+            gateway._trash_workspace_entry(str(candidate), "f" * 32, str(first))
+        assert error.value.status_code == 403
+    assert source.read_text() == "keep"
+
+
+def test_recycling_an_internal_symlink_preserves_its_target(workspace: Path):
+    source = workspace / "report.txt"
+    source.write_text("keep")
+    link = workspace / "link.txt"
+    link.symlink_to(source)
+    gateway._trash_workspace_entry(str(link), "f" * 32)
+    assert source.read_text() == "keep"
+    assert not link.is_symlink()
+    gateway._restore_workspace_entry("f" * 32)
+    assert link.is_symlink()

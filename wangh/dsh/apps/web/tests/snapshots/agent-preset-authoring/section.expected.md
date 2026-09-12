@@ -23,7 +23,7 @@
   - list:
     - listitem:
       - 'button "当前使用: Work" [disabled] [pressed]':
-        - text: Work 内置 当前使用 完整工作流 - 规划、任务、后台作业、团队协作及全部技能 Complete workflow — Planning, tasks, background jobs, team collaboration, and all capabilities
+        - text: Work 内置 当前使用 任务跟踪、目标和后台作业
         - code: standard
       - 'button "查看: Work"':
         - img
@@ -33,7 +33,7 @@
         - text: 复制
     - listitem:
       - 'button "设为默认: Chat"':
-        - text: Chat 内置 即时执行 - Shell、文件、代码、网络搜索 Instant execution — Shell, files, code, web search
+        - text: Chat 内置 终端、文件和代码
         - code: minimal
       - 'button "查看: Chat"':
         - img

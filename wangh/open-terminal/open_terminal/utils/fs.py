@@ -14,7 +14,9 @@ so that files belong to the provisioned user, not the server process.
 import asyncio
 import os
 import shutil
+import stat
 import subprocess
+from typing import BinaryIO
 
 import aiofiles
 import aiofiles.os
@@ -143,6 +145,58 @@ class UserFS:
     # ------------------------------------------------------------------
     # Read operations
     # ------------------------------------------------------------------
+
+    def open_workspace_download(self, path: str, root: str) -> BinaryIO:
+        """Open a regular file inside an executor-resolved workspace root."""
+        if not path or not os.path.isabs(root) or "\x00" in path or "\x00" in root:
+            raise ValueError("Invalid workspace file path")
+        if os.open not in os.supports_dir_fd or not hasattr(os, "O_NOFOLLOW"):
+            raise NotImplementedError(
+                "Workspace downloads require directory descriptors"
+            )
+
+        root = self.resolve_path(root)
+        target = self.resolve_path(path, cwd=root)
+        self._check_path(root)
+        self._check_path(target)
+        if os.path.commonpath((root, target)) != root:
+            raise PermissionError("File is outside the selected workspace")
+
+        # The bound root is already resolved by the executor. A replacement
+        # symlink must not redirect the whole workspace after it was selected.
+        if os.path.realpath(root, strict=True) != root:
+            raise PermissionError("Workspace directory contains a symbolic link")
+        target = os.path.realpath(target, strict=True)
+        self._check_path(target)
+        if os.path.commonpath((root, target)) != root:
+            raise PermissionError("File is outside the selected workspace")
+        if target == root:
+            raise FileNotFoundError("Path is not a regular file")
+
+        # Walk the resolved path using directory descriptors so a symlink
+        # swapped in after realpath cannot redirect a subsequent open.
+        directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+        directory_fd = os.open(os.path.sep, directory_flags)
+        try:
+            parts = target.lstrip(os.path.sep).split(os.path.sep)
+            for part in parts[:-1]:
+                child_fd = os.open(part, directory_flags, dir_fd=directory_fd)
+                os.close(directory_fd)
+                directory_fd = child_fd
+            file_fd = os.open(
+                parts[-1],
+                os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC,
+                dir_fd=directory_fd,
+            )
+            try:
+                if not stat.S_ISREG(os.fstat(file_fd).st_mode):
+                    raise FileNotFoundError("Path is not a regular file")
+                return os.fdopen(file_fd, "rb")
+            except BaseException:
+                os.close(file_fd)
+                raise
+        finally:
+            os.close(directory_fd)
 
     async def read(self, path: str) -> bytes:
         """Read raw bytes from *path*."""

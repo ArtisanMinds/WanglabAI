@@ -1,0 +1,235 @@
+from contextlib import nullcontext
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
+from fastapi import HTTPException
+
+from open_webui.models import folders as folder_models
+from open_webui.routers import folders as folder_routes
+
+
+def folder(folder_id, parent_id=None):
+    return folder_models.FolderModel(
+        id=folder_id,
+        user_id="owner",
+        name=folder_id,
+        parent_id=parent_id,
+        created_at=1,
+        updated_at=1,
+    )
+
+
+@pytest.fixture
+def database(monkeypatch):
+    database = MagicMock()
+    query = database.query.return_value
+    for method in ("filter_by", "order_by", "with_for_update"):
+        getattr(query, method).return_value = query
+    monkeypatch.setattr(
+        folder_models, "get_db_context", lambda _db: nullcontext(database)
+    )
+    return database
+
+
+def test_create_uses_authenticated_owner_and_server_identity(database):
+    form = folder_models.FolderForm(
+        name="Research",
+        user_id="another-user",
+        id="another-folder",
+        created_at=999,
+        is_expanded=True,
+    )
+    result = folder_models.Folders.insert_new_folder("owner", form, db=database)
+    assert result.user_id == "owner"
+    assert result.id != "another-folder"
+    assert result.created_at != 999
+    assert result.is_expanded is False
+    database.add.assert_called_once()
+
+
+def test_create_rejects_an_unowned_parent_before_insert(database):
+    database.query.return_value.first.return_value = None
+    with pytest.raises(ValueError, match="Parent folder not found"):
+        folder_models.Folders.insert_new_folder(
+            "owner", folder_models.FolderForm(name="Research"), "unowned", db=database
+        )
+    database.add.assert_not_called()
+    database.commit.assert_not_called()
+
+
+@pytest.mark.parametrize("parent_id", ["root", "child", "unowned"])
+def test_reparent_refuses_cycles_and_unowned_parents(database, parent_id):
+    root = folder("root")
+    database.query.return_value.all.return_value = [root, folder("child", "root")]
+    with pytest.raises(ValueError):
+        folder_models.Folders.update_folder_parent_id_by_id_and_user_id(
+            "root", "owner", parent_id, db=database
+        )
+    assert root.parent_id is None
+    database.commit.assert_not_called()
+
+
+def test_reparent_accepts_owned_parent_under_the_tree_lock(database):
+    root = folder("root")
+    database.query.return_value.all.return_value = [root, folder("destination")]
+    result = folder_models.Folders.update_folder_parent_id_by_id_and_user_id(
+        "root", "owner", "destination", db=database
+    )
+    assert result.parent_id == "destination"
+    database.query.return_value.with_for_update.assert_called_once()
+    database.commit.assert_called_once()
+
+
+def test_folder_list_is_flat_and_keeps_directory_paths_without_writes(monkeypatch):
+    load = MagicMock(
+        return_value=[
+            folder("root"),
+            folder("child", "root"),
+            folder("orphan", "unowned"),
+        ]
+    )
+    forbidden = MagicMock(
+        side_effect=AssertionError("Listing must not query or rewrite each parent")
+    )
+    monkeypatch.setattr(folder_routes.Folders, "get_folders_by_user_id", load)
+    monkeypatch.setattr(
+        folder_routes.Folders, "get_folder_by_id_and_user_id", forbidden
+    )
+    monkeypatch.setattr(
+        folder_routes.Folders, "update_folder_parent_id_by_id_and_user_id", forbidden
+    )
+    request = SimpleNamespace(
+        app=SimpleNamespace(
+            state=SimpleNamespace(config=SimpleNamespace(ENABLE_FOLDERS=True))
+        )
+    )
+    result = folder_routes.get_folders(
+        request, SimpleNamespace(id="owner", role="admin"), db=None
+    )
+    assert [(item.id, item.parent_id) for item in result] == [
+        ("root", None),
+        ("child", None),
+        ("orphan", None),
+    ]
+    assert result[1].meta.workspace_root == result[0].meta.workspace_root + "/child"
+    assert result[1].meta.workspace_label == "root/child"
+    load.assert_called_once_with("owner", db=None)
+
+
+@pytest.mark.asyncio
+async def test_delete_checks_own_chat_permission_before_mutation(monkeypatch):
+    monkeypatch.setattr(
+        folder_routes, "has_permission", lambda *_args, **_kwargs: False
+    )
+    monkeypatch.setattr(
+        folder_routes.Folders,
+        "get_folder_by_id_and_user_id",
+        lambda *_args, **_kwargs: folder("root"),
+    )
+    monkeypatch.setattr(
+        folder_routes.Chats,
+        "count_chats_by_folder_id_and_user_id",
+        lambda folder_id, *_args, **_kwargs: int(folder_id == "root"),
+    )
+    remove = MagicMock(
+        side_effect=AssertionError("Permission denial must precede deletion")
+    )
+    monkeypatch.setattr(
+        folder_routes.Folders, "delete_folder_by_id_and_user_id", remove
+    )
+    request = SimpleNamespace(
+        app=SimpleNamespace(
+            state=SimpleNamespace(config=SimpleNamespace(USER_PERMISSIONS={}))
+        )
+    )
+    with pytest.raises(HTTPException) as error:
+        await folder_routes.delete_folder_by_id(
+            request, "root", True, SimpleNamespace(id="owner", role="user"), db=None
+        )
+    assert error.value.status_code == 403
+    remove.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_delete_grouping_keeps_chats_without_requiring_chat_delete(monkeypatch):
+    monkeypatch.setattr(
+        folder_routes.Folders,
+        "get_folder_by_id_and_user_id",
+        lambda *_args, **_kwargs: folder("root"),
+    )
+    monkeypatch.setattr(
+        folder_routes.Folders,
+        "delete_folder_by_id_and_user_id",
+        lambda *_args, **_kwargs: ["root"],
+    )
+    monkeypatch.setattr(
+        folder_routes.Folders,
+        "get_folders_by_parent_id_and_user_id",
+        lambda *_args, **_kwargs: [],
+    )
+    move = MagicMock()
+    remove = MagicMock(
+        side_effect=AssertionError("Deleting a grouping must preserve chats")
+    )
+    monkeypatch.setattr(
+        folder_routes.Chats, "move_chats_by_user_id_and_folder_id", move
+    )
+    monkeypatch.setattr(
+        folder_routes.Chats, "delete_chats_by_user_id_and_folder_id", remove
+    )
+    assert await folder_routes.delete_folder_by_id(
+        SimpleNamespace(),
+        "root",
+        False,
+        SimpleNamespace(id="owner", role="user"),
+        db=None,
+    )
+    assert [call.args for call in move.call_args_list] == [
+        ("owner", "root", None),
+    ]
+    remove.assert_not_called()
+
+
+def test_delete_parent_preserves_child_directory_and_group(database):
+    parent = folder("app")
+    parent.meta = {"wanglab_project_id": 7}
+    child = folder("src", "app")
+    nested = folder("lib", "src")
+    database.query.return_value.all.return_value = [parent, child, nested]
+    before = folder_models.folder_workspace_bindings([parent, child, nested])
+
+    assert folder_models.Folders.delete_folder_by_id_and_user_id(
+        "app", "owner", db=database
+    ) == ["app"]
+
+    database.delete.assert_called_once_with(parent)
+    assert child.parent_id is None
+    assert nested.parent_id == "src"
+    after = folder_models.folder_workspace_bindings([child, nested])
+    assert after["src"] == before["src"]
+    assert after["lib"] == before["lib"]
+    assert after["src"].root == "/home/user/workspace/.projects/7/src"
+    assert after["src"].project_id == 7
+    database.commit.assert_called_once()
+
+
+def test_folder_search_does_not_include_descendant_groups(database):
+    database.query.return_value.all.return_value = [folder("app"), folder("src", "app")]
+    assert [
+        item.id
+        for item in folder_models.Folders.search_folders_by_names(
+            "owner", ["app"], db=database
+        )
+    ] == ["app"]
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["/etc", "/home/user/workspace/../../other", "/home/user/workspace-other/app"],
+)
+def test_directory_metadata_rejects_paths_outside_private_workspace(path):
+    item = folder("app")
+    item.meta = {"workspace_root": path}
+    with pytest.raises(ValueError, match="outside"):
+        folder_models.folder_workspace_bindings([item])

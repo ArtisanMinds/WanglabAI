@@ -34,6 +34,7 @@ interface AssistantState {
   readonly hidden: boolean
   readonly final: ConversationMatch | undefined
   readonly usage: unknown
+  readonly activity: NonNullable<AssistantChatData['activity']>
 }
 
 function initialState(turn: number, step: number): AssistantState {
@@ -47,6 +48,7 @@ function initialState(turn: number, step: number): AssistantState {
     hidden: false,
     final: undefined,
     usage: undefined,
+    activity: 'waiting',
   }
 }
 
@@ -81,21 +83,27 @@ function updateChunk(state: AssistantState, match: ConversationMatch): Assistant
   if (match.event.type !== 'assistant/chunk') return state
   const chunk = match.event.data.chunk
   const blocks = [...state.blocks]
+  let activity = state.activity
   switch (chunk.type) {
     case 'block-start':
       blocks[chunk.index] = emptyAssistantBlock(chunk.blockType)
+      activity = chunk.blockType === 'reasoning' ? 'thinking'
+        : chunk.blockType === 'tool-call' ? 'tools' : 'waiting'
       break
     case 'text-delta': {
       const previous = blocks[chunk.index]
       blocks[chunk.index] = { kind: 'text', text: (previous?.kind === 'text' ? previous.text : '') + chunk.text }
+      if (chunk.text.trim() !== '') activity = 'responding'
       break
     }
     case 'reasoning-delta': {
       const previous = blocks[chunk.index]
       blocks[chunk.index] = { kind: 'reasoning', text: (previous?.kind === 'reasoning' ? previous.text : '') + chunk.text }
+      activity = 'thinking'
       break
     }
     case 'tool-call-delta': {
+      activity = 'tools'
       const previous = blocks[chunk.index]
       const base = previous?.kind === 'tool-call'
         ? previous
@@ -110,6 +118,7 @@ function updateChunk(state: AssistantState, match: ConversationMatch): Assistant
     }
     case 'block-end':
       blocks[chunk.index] = toAssistantBlock(chunk.block)
+      activity = 'finishing'
       break
     case 'usage':
       return { ...state, usage: chunk.usage }
@@ -121,6 +130,7 @@ function updateChunk(state: AssistantState, match: ConversationMatch): Assistant
   return {
     ...state,
     blocks,
+    activity,
     hidden: visible ? false : state.hidden,
     ...visible && state.firstVisibleSeq === undefined
       ? { firstVisibleSeq: match.event.seq, firstVisibleTime: match.event.time }
@@ -235,6 +245,7 @@ function projectAssistant(context: ConversationNodeContext<AssistantState>): Ass
     settled,
     data: {
       status,
+      ...status === 'running' ? { activity: state.activity } : {},
       turn: state.turn,
       step: state.step,
       blocks,

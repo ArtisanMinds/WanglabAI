@@ -27,6 +27,7 @@ interface EmbeddedModelIdentity {
   name?: string
   groupLabel?: string
   reasoningEffort?: string
+  isImageModel?: boolean
 }
 
 interface CachedModelDirectory {
@@ -71,6 +72,7 @@ function validCachedGroups(value: unknown): value is ModelProviderGroup[] {
         || !validOptionalString(model.description) || !validOptionalString(model.iconUrl)
         || !validOptionalString(model.groupLabel)
         || !validOptionalString(model.preferredReasoningEffort)) return false
+      if (model.isImageModel !== undefined && typeof model.isImageModel !== 'boolean') return false
       if (model.inputModalities !== undefined
         && (!Array.isArray(model.inputModalities)
           || !model.inputModalities.every(modality => typeof modality === 'string'))) return false
@@ -172,7 +174,8 @@ function safeEmbeddedModelIcon(raw: unknown): string | undefined {
   try {
     const url = new URL(raw, window.location.href)
     if (url.origin === window.location.origin
-      && url.pathname === '/api/v1/models/model/profile/image') {
+      && ['/api/v1/models/model/profile/image', '/api/v1/models/group/profile/image', '/static/model-painting.svg']
+        .includes(url.pathname)) {
       return url.href
     }
   } catch {
@@ -193,6 +196,7 @@ function embeddedModelIdentity(): EmbeddedModelIdentity | undefined {
   return {
     provider: candidate.provider,
     model: candidate.model,
+    isImageModel: candidate.isImageModel === true,
     ...(typeof candidate.name === 'string' && candidate.name.trim() !== '' ? { name: candidate.name } : {}),
     ...(typeof candidate.groupLabel === 'string' && candidate.groupLabel.trim() !== ''
       ? { groupLabel: candidate.groupLabel }
@@ -238,6 +242,7 @@ function initialDirectoryState(cachedGroups: ModelProviderGroup[] | undefined): 
     ...(iconUrl === undefined ? {} : { iconUrl }),
     models: [{
       id: identity.model,
+      isImageModel: identity.isImageModel === true,
       name: identity.name ?? identity.model,
       groupLabel,
       ...(iconUrl === undefined ? {} : { iconUrl }),
@@ -274,7 +279,7 @@ function catalogSelection(
   // only strip an effort when the catalog positively identifies the model as
   // non-reasoning.
   if (model === undefined) return selection
-  const reasoning = model?.reasoning
+  const reasoning = model.reasoning
   if (reasoning === undefined) return selection
   if (selection.reasoningEffort === undefined) return selection
   if (reasoning.efforts.some(effort => effort.id === selection.reasoningEffort)) return selection
@@ -290,18 +295,21 @@ function catalogSelection(
 
 /** Project the Host-owned model directory into embedded input/output marks. */
 function publishEmbeddedModelDirectory(
+  sessionId: SessionId,
   groups: readonly ModelProviderGroup[],
   current: ModelSelection | null,
 ): void {
   if (typeof window === 'undefined') return
   const target = window as WangHModelIconWindow
-  if (target.__DSH_EMBEDDED__ !== true || typeof target.__DSH_SESSION_ID__ !== 'string') return
+  if (target.__DSH_EMBEDDED__ !== true || target.__DSH_SESSION_ID__ !== sessionId) return
   const iconUrls: Record<string, string> = {}
   const iconById = new Map<string, string>()
   const duplicateIds = new Set<string>()
   for (const group of groups) {
     for (const model of group.models) {
-      const iconUrl = safeEmbeddedModelIcon(model.iconUrl ?? group.iconUrl)
+      const iconUrl = safeEmbeddedModelIcon(model.isImageModel === true
+        ? '/static/model-painting.svg'
+        : group.iconUrl ?? model.iconUrl)
       if (iconUrl !== undefined) {
         iconUrls[modelIdentityKey(group.id, model.id)] = iconUrl
         const previousIconUrl = iconById.get(model.id)
@@ -324,7 +332,9 @@ function publishEmbeddedModelDirectory(
     .find(group => group.id === current?.provider)
     ?.models.find(entry => entry.id === current?.model)
   const currentGroup = groups.find(group => group.id === current?.provider)
-  const currentIcon = safeEmbeddedModelIcon(currentModel?.iconUrl ?? currentGroup?.iconUrl)
+  const currentIcon = safeEmbeddedModelIcon(currentModel?.isImageModel === true
+    ? '/static/model-painting.svg'
+    : currentGroup?.iconUrl ?? currentModel?.iconUrl)
   const iconUrl = currentIcon ?? (currentModel === undefined
     ? safeEmbeddedModelIcon(target.__DSH_MODEL_ICON_URL__)
     : undefined)
@@ -339,11 +349,13 @@ function publishEmbeddedModelDirectory(
       name: currentModel?.name ?? nonEmptyString(previous?.name) ?? current.model,
       groupLabel: currentModel?.groupLabel ?? currentGroup?.label ?? currentGroup?.name
         ?? nonEmptyString(previous?.groupLabel) ?? current.provider,
+      isImageModel: currentModel?.isImageModel === true,
       ...(current.reasoningEffort === undefined ? {} : { reasoningEffort: current.reasoningEffort }),
     }
   if (current !== null && target.parent !== target) {
     target.parent.postMessage({
       type: 'wangh:dsh:model-selected',
+      sessionId,
       modelId: current.model,
     }, target.location.origin)
   }
@@ -360,6 +372,9 @@ function publishEmbeddedModelDirectory(
 
 /** Directory snapshot rendered by the composer selector. */
 export interface ModelDirectoryState {
+	/** Personal presentation settings; provider selection is unaffected. */
+	pinnedModels?: readonly string[]
+	modelOrder?: readonly string[]
   /** Model selection the host reports for the next assembled step; null before the first load. */
   current: ModelSelection | null
   /**
@@ -409,6 +424,14 @@ export class ModelDirectory {
     this.store = createSnapshotStore<ModelDirectoryState>(initial)
   }
 
+  /** Apply the current user's presentation preferences without a catalog request. */
+  setPresentation(pinnedModels: readonly string[], modelOrder: readonly string[]): void {
+    this.store.update(s => {
+      s.pinnedModels = [...pinnedModels]
+      s.modelOrder = [...modelOrder]
+    })
+  }
+
   /**
    * Refresh the advisory directory when the selector opens.
    * Failure preserves the last good groups and current selection.
@@ -434,7 +457,15 @@ export class ModelDirectory {
   private async fetchDirectory(): Promise<SessionModels> {
     const generation = ++this.generation
     this.store.update((s) => { s.status = 'loading'; s.error = null })
-    const { result } = await this.sessions.models({ sessionId: this.sessionId })
+    const { result } = await this.sessions.models({ sessionId: this.sessionId }).catch((error: unknown) => {
+      if (!this.disposed && generation === this.generation) {
+        this.store.update((s) => {
+          s.status = 'error'
+          s.error = error instanceof Error ? error.message : String(error)
+        })
+      }
+      throw error
+    })
     if (this.disposed || generation !== this.generation) {
       if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`)
       return result.value
@@ -459,7 +490,7 @@ export class ModelDirectory {
       s.error = null
     })
     persistModelGroups(groups)
-    publishEmbeddedModelDirectory(groups, current)
+    publishEmbeddedModelDirectory(this.sessionId, groups, current)
     return directory
   }
 
@@ -470,7 +501,8 @@ export class ModelDirectory {
  */
   async select(selection: ModelSelection): Promise<void> {
     this.assertAvailable()
-    const normalized = catalogSelection(selection, this.store.getSnapshot().groups)
+    const groups = this.store.getSnapshot().groups
+    const normalized = catalogSelection(selection, groups)
     const generation = ++this.generation
     this.store.update((s) => { s.status = 'selecting'; s.error = null })
     const { result } = await this.sessions.selectModel({
@@ -524,7 +556,7 @@ export class ModelDirectory {
       }
     }
     persistModelGroups(updatedGroups)
-    publishEmbeddedModelDirectory(updatedGroups, result.value.selected)
+    publishEmbeddedModelDirectory(this.sessionId, updatedGroups, result.value.selected)
   }
 
   /**
@@ -551,6 +583,8 @@ export class ModelDirectory {
       s.error = null
     })
     if (!this.available()) return
+    const host = typeof window === 'undefined' ? undefined : window as WangHModelIconWindow
+    if (host?.__DSH_EMBEDDED__ === true && host.__DSH_SESSION_ID__ !== this.sessionId) return
     void this.load(true).catch(() => { /* the next menu open remains the explicit retry surface */ })
   }
 

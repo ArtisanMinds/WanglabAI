@@ -49,7 +49,13 @@ def _begin_sqlite_write(session: Session) -> None:
 class UserSettings(BaseModel):
     ui: Optional[dict] = {}
     model_config = ConfigDict(extra="allow")
-    pass
+
+    @field_validator("ui", mode="before")
+    @classmethod
+    def remove_retired_notification_setting(cls, value):
+        if isinstance(value, dict):
+            return {key: item for key, item in value.items() if key != "notificationEnabled"}
+        return value
 
 
 class User(Base):
@@ -875,6 +881,7 @@ class UsersTable:
                     user_settings = {}
 
                 user_settings.update(updated)
+                user_settings = UserSettings.model_validate(user_settings).model_dump(exclude_unset=True)
 
                 db.query(User).filter_by(id=id).update({"settings": user_settings})
                 db.commit()
@@ -883,6 +890,31 @@ class UsersTable:
                 return UserModel.model_validate(user)
         except Exception:
             return None
+
+    def initialize_model_preferences_by_id(
+        self, id: str, model_ids: list[str], db: Optional[Session] = None
+    ) -> Optional[UserModel]:
+        """Apply the 0.6.2 model defaults once, preserving later user choices."""
+        with get_db_context(db) as db:
+            _begin_sqlite_write(db)
+            user = db.query(User).filter_by(id=id).with_for_update().first()
+            if user is None:
+                return None
+            settings = dict(user.settings or {})
+            ui = dict(settings.get("ui") or {})
+            if ui.get("modelPreferencesVersion") != "0.6.2":
+                ui.update({
+                    "models": model_ids[:1], "pinnedModels": model_ids,
+                    "modelOrder": [], "modelPreferencesVersion": "0.6.2",
+                })
+                settings["ui"] = ui
+                wangh = dict(settings.get("wangh") or {})
+                wangh.pop("reasoning_efforts", None)
+                settings["wangh"] = wangh
+                user.settings = settings
+                db.commit()
+                db.refresh(user)
+            return UserModel.model_validate(user)
 
     def update_wangh_reasoning_effort_by_id(
         self,
@@ -981,8 +1013,11 @@ class UsersTable:
                 Agents.delete_user_data(id, db=db)
                 StorageLedger.delete_user_data(id, db=db)
                 with get_db_context(db) as db:
+                    from open_webui.models.cleanup import enqueue_cleanup, remove_unreferenced_files
+                    remove_unreferenced_files(db, user_id=id)
                     # Delete User
                     db.query(User).filter_by(id=id).delete()
+                    enqueue_cleanup(db, "user", {"user_id": id})
                     db.commit()
 
                 return True

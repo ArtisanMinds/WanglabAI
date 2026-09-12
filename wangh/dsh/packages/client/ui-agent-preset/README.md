@@ -2,19 +2,21 @@
 
 English | [中文](README.zh.md)
 
+Built-in Chat labels and menu choices use blue; Work uses orange. Known system labels render with these colors while the roster loads, and user-authored presets retain neutral styling.
+
 The agent-preset surfaces: a General-settings row choosing which [preset](../../preset/agent-presets/README.md) new sessions are composed from, a chip on the new-session screen choosing the next session's, a read-only label in the session header, and a settings section that manages the roster — copy, delete, default, and the way into a preset's own files.
 
 ## Why it is a new-session preference
 
-A session's preset is fixed when the session is created — the host refuses to adopt an existing session under a different one, because that session's history was produced under the first preset's tools. So this row cannot be a live switch, and it says so: changing it applies to sessions started afterwards while running sessions keep the composition they began with.
+A session's preset is fixed after its first turn starts, preserving the tool composition that produced its history. The General row sets the default for later sessions; it does not switch an existing session. A blank session can change its preset through the new-session chip.
 
 ## The new-session chip
 
 A second surface, beside the workspace picker on the new-session screen. It sits there rather than in the composer because that is where the choice is still open: a control that spends most of its life disabled belongs on the screen where it still works.
 
-The chip opens on the deployment default and its pick is *staged* — the screen precedes the session it would apply to. The stage reaches a session when one becomes current and is still blank, which covers both the session the workspace connect created and the blank one it reused; riding along on `sessions.create` would miss the second. It is spent on first use, so the next new session opens on the default again, exactly like the workspace picker beside it.
+The chip stages a local choice until a blank session is current, whether workspace selection creates that session or reuses it. The choice is consumed after application. With no pending local choice, the chip follows the current session's committed preset, including a Work selection made by the embedding's Market flow; with no current session it uses the deployment default. This synchronization changes the displayed choice without issuing another preset mutation. A late roster response preserves the staged or committed selection instead of replacing it with the default.
 
-A session that has started is refused rather than queued: the host answers `agent-preset-locked`, and the stage is dropped instead of waiting for a session that will never accept it.
+A session that has started keeps its committed preset. The chip clears any staged replacement and restores that preset; the host independently rejects a direct switch with `agent-preset-locked`.
 
 ## The session-header label
 

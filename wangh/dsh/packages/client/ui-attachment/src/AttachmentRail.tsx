@@ -1,24 +1,30 @@
-/** Draft-attachment thumbnail rail: scrollbar-less horizontal overflow paged
- * by edge arrows, hover-revealed per-item remove, single-click open. */
+/** Draft attachment rail with image thumbnails, compact file cards, and edge paging. */
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import clsx from 'clsx'
 import {
   IconChevronLeftOutline14, IconChevronRightOutline14, IconCloseFill14,
+  LinkIcon, classifyLinkPath,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import css from './AttachmentRail.module.css'
 
-/** One rail thumbnail; strings arrive resolved (zero-cordis atom). */
-export interface AttachmentRailItem {
+/** Shared attachment labels; strings arrive resolved by the owner. */
+interface AttachmentRailItemLabels {
   /** Stable identity for the React key. */
   id: string
-  /** Object or data URL rendered as the thumbnail. */
-  previewUrl: string
-  /** Image alt text (display name with the owner's fallback applied). */
+  /** Display name, also used as image alt text. */
   alt: string
   /** Accessible label of the item's remove control. */
   removeLabel: string
+  /** Per-file preview label; images use the rail's original-image label. */
+  openLabel?: string
 }
+
+/** One browser-owned image or uploaded workspace file in the draft rail. */
+export type AttachmentRailItem = AttachmentRailItemLabels & (
+  | { kind: 'image'; previewUrl: string }
+  | { kind: 'file'; path: string; fileType: string }
+)
 
 /** Rail-level strings the owner resolves from its own locale namespace. */
 export interface AttachmentRailLabels {
@@ -45,7 +51,7 @@ function pageBehavior(): ScrollBehavior {
 }
 
 /**
- * Horizontal thumbnail rail over the caller's draft attachments.
+ * Horizontal rail over the caller's draft images and uploaded files.
  *
  * The rail scrolls with its scrollbar hidden; overflow is announced by edge
  * arrows recomputed from scroll geometry on scroll, item-count changes, and
@@ -54,21 +60,23 @@ function pageBehavior(): ScrollBehavior {
  * rail horizontally and is consumed exclusively (non-passive listener), a
  * newly added item is revealed at the rail's end while a rail that mounts
  * over an existing draft keeps its start position, and each thumbnail opens
- * on a single click while its remove control sits inside the card and
- * reveals on hover or focus. The owner decides mounting; it renders the rail
- * only while items exist.
+ * on a single click. Image remove controls reveal on hover or focus; file
+ * remove controls stay visible. Admission can lock removal while previews
+ * remain usable. The owner renders the rail only while items exist.
  *
- * @param props.items - resolved thumbnails in draft order.
+ * @param props.items - resolved image thumbnails and file cards.
  * @param props.labels - rail-level strings (group name, open tooltip, arrows).
- * @param props.onOpen - single-click open of one item's original image.
+ * @param props.onOpen - single-click preview of one attachment.
  * @param props.onRemove - remove one item from the draft.
+ * @param props.locked - whether draft removal is unavailable during admission.
  * @returns the rail group with its paging arrows.
  */
-export function AttachmentRail<T extends AttachmentRailItem>({ items, labels, onOpen, onRemove }: {
+export function AttachmentRail<T extends AttachmentRailItem>({ items, labels, onOpen, onRemove, locked = false }: {
   items: readonly T[]
   labels: AttachmentRailLabels
   onOpen: (item: T) => void
   onRemove: (item: T) => void
+  locked?: boolean
 }) {
   const railRef = useRef<HTMLDivElement | null>(null)
   // null marks the first layout pass: a rail that MOUNTS over an existing
@@ -165,19 +173,33 @@ export function AttachmentRail<T extends AttachmentRailItem>({ items, labels, on
         onScroll={updateEdges}
       >
         {items.map(item => (
-          <div key={item.id} className={css.item}>
+          <div key={item.id} className={clsx(css.item, item.kind === 'file' && css.fileItem)}>
             <button
               type="button"
-              className={css.thumbnail}
-              title={labels.open}
+              className={item.kind === 'image' ? css.thumbnail : css.fileCard}
+              title={item.kind === 'file' ? item.alt : labels.open}
+              aria-label={item.openLabel}
+              data-attachment-kind={item.kind}
+              data-file-type={item.kind === 'file' ? item.fileType : undefined}
               onClick={() => { onOpen(item) }}
             >
-              <img src={item.previewUrl} alt={item.alt} />
+              {item.kind === 'image'
+                ? <img src={item.previewUrl} alt={item.alt} />
+                : <>
+                  <span className={css.fileIcon}>
+                    <LinkIcon kind={classifyLinkPath(item.path)} size={26} />
+                  </span>
+                  <span className={css.fileText}>
+                    <span className={css.fileName}>{item.alt}</span>
+                    <span className={css.fileType}>{item.fileType}</span>
+                  </span>
+                </>}
             </button>
             <button
               type="button"
               className={css.remove}
               aria-label={item.removeLabel}
+              disabled={locked}
               onClick={() => { onRemove(item) }}
             >
               <IconCloseFill14 size={12} />

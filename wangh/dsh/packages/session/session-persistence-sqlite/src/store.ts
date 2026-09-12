@@ -238,9 +238,12 @@ export class SqliteStore implements PersistenceBackend<number> {
     }
   }
 
-  async list(signal?: AbortSignal): Promise<SessionHeader[]> {
+  async list(signal?: AbortSignal, sessionIds?: readonly SessionId[]): Promise<SessionHeader[]> {
     await this.observe(signal)
-    const rows = this.sessionRows()
+    const rows = sessionIds === undefined ? this.sessionRows() : [...new Set(sessionIds)].flatMap(id => {
+      const row = this.rowFor(id)
+      return row === undefined ? [] : [row]
+    })
     signal?.throwIfAborted()
     return rows.map(rowToMeta)
   }

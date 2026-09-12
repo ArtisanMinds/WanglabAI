@@ -19,7 +19,7 @@ export type AgentPresetSettingsKey =
 /** English copy. */
 export const en: Record<AgentPresetSettingsKey, string> = {
   title: 'Default mode',
-  description: 'Chat provides fast development tools. Work provides the complete workflow and all capabilities.',
+  description: 'Chat handles direct tasks. Work adds task tracking, goals, and background jobs.',
   loading: 'Loading modes…',
   error: 'Could not load modes.',
   userTrust: 'Custom',
@@ -35,10 +35,10 @@ export const en: Record<AgentPresetSettingsKey, string> = {
   view: 'View',
   presetStandardName: 'Work',
   presetStandardDescription:
-    'Complete workflow — Planning, tasks, background jobs, team collaboration, and all capabilities',
-  presetStandardTagline: 'Enterprise Suite',
+    'Tasks, goals, and background jobs',
+  presetStandardTagline: 'Multi-step work',
   presetMinimalName: 'Chat',
-  presetMinimalDescription: 'Instant execution — Shell, files, code, web search',
+  presetMinimalDescription: 'Shell, files, and code',
   presetMinimalTagline: 'Quick Development',
   duplicate: 'Duplicate',
   duplicateUnavailable: 'Custom mode storage is unavailable',
@@ -74,7 +74,7 @@ export const en: Record<AgentPresetSettingsKey, string> = {
 /** Simplified Chinese copy. */
 export const zh: Record<AgentPresetSettingsKey, string> = {
   title: '默认模式',
-  description: 'Chat 用于快速开发；Work 提供完整工作流和全部能力。',
+  description: 'Chat 处理直接任务；Work 增加任务跟踪、目标和后台作业。',
   loading: '正在加载模式…',
   error: '无法加载模式。',
   userTrust: '自定义',
@@ -88,12 +88,12 @@ export const zh: Record<AgentPresetSettingsKey, string> = {
   view: '查看',
   presetStandardName: 'Work',
   presetStandardDescription:
-    '完整工作流 - 规划、任务、后台作业、团队协作及全部技能\nComplete workflow — Planning, tasks, background jobs, team collaboration, and all capabilities',
-  presetStandardTagline: '企业协作 · Enterprise Suite',
+    '任务跟踪、目标和后台作业',
+  presetStandardTagline: '多步任务',
   presetMinimalName: 'Chat',
   presetMinimalDescription:
-    '即时执行 - Shell、文件、代码、网络搜索\nInstant execution — Shell, files, code, web search',
-  presetMinimalTagline: '快速开发 · Quick Development',
+    '终端、文件和代码',
+  presetMinimalTagline: '快速开发',
   duplicate: '复制',
   duplicateUnavailable: '自定义模式存储当前不可用',
   delete: '删除',

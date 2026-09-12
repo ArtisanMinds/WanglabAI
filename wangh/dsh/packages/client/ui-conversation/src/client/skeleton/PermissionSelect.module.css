@@ -22,6 +22,12 @@
   background: var(--dsw-alias-interactive-bg-hover);
 }
 
+.fullAccess,
+.fullAccess .chevron,
+.permissionMenu [role^='menuitem']:has(.fullAccess) > svg {
+  color: var(--dsw-alias-state-warn-primary);
+}
+
 .trigger:focus-visible {
   box-shadow: 0 0 0 2px var(--dsw-alias-border-l3);
 }

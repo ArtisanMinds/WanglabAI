@@ -24,6 +24,7 @@ describe('createLayoutStore', () => {
     expect(store.getSnapshot()).toEqual({
       sidebar: SIDEBAR_DEFAULT,
       details: 0,
+      detailsWidth: DETAILS_DEFAULT,
       terminalOpen: false,
       terminalHeight: TERMINAL_DEFAULT_HEIGHT,
       narrow: false,
@@ -67,6 +68,7 @@ describe('createLayoutStore', () => {
     expect(store.getSnapshot()).toEqual({
       sidebar: 400,
       details: 0,
+      detailsWidth: DETAILS_DEFAULT,
       terminalOpen: false,
       terminalHeight: TERMINAL_DEFAULT_HEIGHT,
       narrow: true,
@@ -132,6 +134,7 @@ describe('createLayoutStore', () => {
     expect(second.store.getSnapshot()).toEqual({
       sidebar: SIDEBAR_DEFAULT,
       details: 0,
+      detailsWidth: DETAILS_DEFAULT,
       terminalOpen: false,
       terminalHeight: TERMINAL_DEFAULT_HEIGHT,
       narrow: false,

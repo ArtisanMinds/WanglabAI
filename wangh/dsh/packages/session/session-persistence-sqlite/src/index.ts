@@ -122,8 +122,8 @@ export class SqliteSessionPersistence extends SessionPersistence {
     return this.coordinator.readFrom(id, fromSeq, signal)
   }
 
-  list(signal?: AbortSignal): Promise<SessionHeader[]> {
-    return this.store.list(signal)
+  list(signal?: AbortSignal, sessionIds?: readonly SessionId[]): Promise<SessionHeader[]> {
+    return this.store.list(signal, sessionIds)
   }
 
   listSnapshots(signal?: AbortSignal): Promise<SessionPersistenceSnapshot[]> {

@@ -17,7 +17,7 @@
 // independent); an error row's collapsed summary is the failure's first line in
 // the error color.
 
-import { useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
+import { useEffect, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 import clsx from 'clsx'
 import {
   CodeBlock, DiffBlock, DisclosureRow, IconInspectOutline12, ReadBlock, SearchBlock, StateDot, TerminalBlock, WebBlock,
@@ -29,9 +29,27 @@ import { CHAT_READ_MAX_LINES, readBlockLabels, type ReadCardModel } from '../mod
 import { CHAT_SEARCH_MAX_LINES, type SearchCardModel } from '../models/search-card-model.ts'
 import { terminalBlockLabels, type TerminalCardModel } from '../models/terminal-card-model.ts'
 import type { ToolRowState, ToolRowVariant } from '../models/tool-call-model.ts'
+import { webBlockLabels } from '../models/web-card-model.ts'
 import css from './ToolRow.module.css'
 
+const TOOL_LABELS: Partial<Record<string, Parameters<TranslateNS<'conversation'>>[0]>> = {
+  web_search: 'tool.search',
+  web_fetch: 'tool.fetch',
+  read: 'tool.read',
+  write: 'tool.write',
+  edit: 'tool.edit',
+  grep: 'tool.grep',
+  glob: 'tool.glob',
+  run_code: 'tool.code',
+  cordis_package_inspect: 'tool.inspect',
+  cordis_runtime_inspect: 'tool.inspect',
+  cordis_run: 'tool.plugin.run',
+  cordis_stop: 'tool.plugin.stop',
+  cordis_undefine: 'tool.plugin.remove',
+}
+
 export interface ToolRowProps {
+  expandedByDefault?: boolean | undefined
   /** The render site's conversation locale seat (terminal/code body copy). */
   t: TranslateNS<'conversation'>
   variant: ToolRowVariant
@@ -145,8 +163,10 @@ export function ToolRow({
   filePath,
   onOpenFile,
   inspect,
+  expandedByDefault = false,
 }: ToolRowProps) {
-  const [expanded, setExpanded] = useState(false)
+  const [expanded, setExpanded] = useState(expandedByDefault)
+  useEffect(() => { setExpanded(expandedByDefault) }, [expandedByDefault])
   const terminalBody = terminal ?? null
   const diffBody = diff ?? null
   const readBody = read ?? null
@@ -200,7 +220,7 @@ export function ToolRow({
         titleClassName={css.title}
         chevronClassName={css.chevron}
         icon={leadingFor(state, icon)}
-        title={title}
+        title={toolName !== undefined && TOOL_LABELS[toolName] !== undefined ? t(TOOL_LABELS[toolName]) : title}
         open={open}
         expandable={expandable}
         expandOnRowClick
@@ -259,19 +279,21 @@ export function ToolRow({
                     </>
                   )
                   : webBody !== null
-                    ? <WebBlock {...webBody} className={css.webBody} />
+                    ? <WebBlock {...webBody} labels={webBlockLabels(t)} className={css.webBody} />
                     : (
                       <>
                         {variant === 'code' && body !== null && (
                           <div className={css.bodyScroll}>
-                            <CodeBlock code={body} lang="typescript" copyLabel={t('copy')} copiedLabel={t('copied')} className={css.codeBody} />
+                            <CodeBlock code={body} lang="typescript" copyLabel={t('copy')} copiedLabel={t('copied')}
+                              wrapLabel={t('code.wrap')} unwrapLabel={t('code.unwrap')}
+                              expandLabel={t('code.expand')} collapseLabel={t('code.collapse')} className={css.codeBody} />
                           </div>
                         )}
                         {(cardBody !== null || outputText !== null) && (
                           <div className={css.ioCard}>
                             {cardBody !== null && (
                               <div className={css.ioSection}>
-                                <span className={css.ioLabel}>IN</span>
+                                <span className={css.ioLabel}>{t('tool.input')}</span>
                                 <span className={css.ioText}>{cardBody}</span>
                               </div>
                             )}
@@ -280,7 +302,7 @@ export function ToolRow({
                             )}
                             {outputText !== null && (
                               <div className={css.ioSection}>
-                                <span className={css.ioLabel}>OUT</span>
+                                <span className={css.ioLabel}>{t('tool.output')}</span>
                                 <span className={css.ioText} data-error={state === 'error' || undefined}>
                                   {outputText}
                                 </span>
@@ -297,7 +319,7 @@ export function ToolRow({
               onClick={inspect}
             >
               <IconInspectOutline12 />
-              Inspect
+              {t('tool.inspect')}
             </button>
           )}
         </div>

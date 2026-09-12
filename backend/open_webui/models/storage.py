@@ -538,6 +538,25 @@ class StorageLedgerTable:
             session.commit()
             return changed
 
+    def restore_trash(
+        self, *, user_id: str, workspace_id: str, trash_id: str, db: Optional[Session] = None
+    ) -> None:
+        """Restore tracked rows without changing their retained quota bytes."""
+        with _db_context(db) as session:
+            _lock_quota_scope(session, user_id, workspace_id)
+            items = session.query(StorageObject).filter(
+                StorageObject.user_id == user_id,
+                StorageObject.workspace_id == workspace_id,
+                StorageObject.status == STORAGE_DELETED,
+            ).all()
+            for item in items:
+                if (item.metadata_json or {}).get("trash_id") == trash_id:
+                    item.status = STORAGE_READY
+                    item.deleted_at = None
+                    item.updated_at = _now_ms()
+                    item.metadata_json = {key: value for key, value in (item.metadata_json or {}).items() if not key.startswith("trash_")}
+            session.commit()
+
     def deleted_trash_ids(
         self,
         *,
@@ -592,22 +611,25 @@ class StorageLedgerTable:
         workspace_id: str,
         source: str,
         destination: str,
+        destination_workspace_id: Optional[str] = None,
         db: Optional[Session] = None,
     ) -> Optional[StorageObjectModel]:
         """Move one object or a directory subtree in the ledger."""
         old_path = _safe_path(source)
         new_path = _safe_path(destination)
+        target_workspace = destination_workspace_id or workspace_id
         if not old_path or not new_path:
             raise ValueError("workspace source and destination are required")
         with _db_context(db) as session:
             _begin_sqlite_write(session)
-            _lock_quota_scope(session, user_id, workspace_id)
+            for key in sorted({workspace_id, target_workspace}):
+                _lock_quota_scope(session, user_id, key)
             items = (
                 session.query(StorageObject)
                 .filter(
                     StorageObject.user_id == user_id,
                     StorageObject.workspace_id == workspace_id,
-                    StorageObject.status != STORAGE_PURGED,
+                    StorageObject.status == STORAGE_READY,
                 )
                 .with_for_update()
                 .all()
@@ -628,23 +650,33 @@ class StorageLedgerTable:
                 for item in selected
             }
             destination_paths = set(destinations.values())
-            conflict = (
+            conflicts = (
                 session.query(StorageObject)
                 .filter(
                     StorageObject.user_id == user_id,
-                    StorageObject.workspace_id == workspace_id,
+                    StorageObject.workspace_id == target_workspace,
                     StorageObject.path.in_(destination_paths),
-                    ~StorageObject.path.in_(set(destinations.keys())),
+                    ~StorageObject.id.in_([item.id for item in selected]),
                 )
                 .with_for_update()
-                .first()
+                .all()
             )
-            if conflict is not None:
+            if any(item.status != STORAGE_PURGED for item in conflicts):
                 raise ValueError("workspace destination is already tracked")
+            for item in conflicts:
+                session.delete(item)
             # Change ids in two phases so a rename such as a -> a/b cannot
             # transiently collide with another selected row.
             now = _now_ms()
+            operation = uuid.uuid4().hex
             for item in selected:
+                if target_workspace != workspace_id:
+                    self._append_delta(
+                        session, item=item,
+                        delta=-item.counted_size_bytes if item.is_counted else 0,
+                        reason="workspace.move_out", operation_key=f"move:{operation}:{item.id}:out",
+                        metadata={"destination_workspace_id": target_workspace}, now=now,
+                    )
                 item.id = f"{item.id}-move-{uuid.uuid4().hex}"
             session.flush()
             first = next(
@@ -652,9 +684,17 @@ class StorageLedgerTable:
             )
             for item in selected:
                 item.path = destinations[item.path]
-                item.id = storage_object_id(user_id, workspace_id, item.path)
+                item.workspace_id = target_workspace
+                item.id = storage_object_id(user_id, target_workspace, item.path)
                 item.revision = _safe_size(item.revision) + 1
                 item.updated_at = now
+                if target_workspace != workspace_id:
+                    self._append_delta(
+                        session, item=item,
+                        delta=item.counted_size_bytes if item.is_counted else 0,
+                        reason="workspace.move_in", operation_key=f"move:{operation}:{item.id}:in",
+                        metadata={"source_workspace_id": workspace_id}, now=now,
+                    )
             session.commit()
             session.refresh(first)
             return StorageObjectModel.model_validate(first)
@@ -708,6 +748,8 @@ class StorageLedgerTable:
         *,
         user_id: str,
         workspace_id: str,
+        path: str | None = None,
+        trash_ids: list[str] | None = None,
         db: Optional[Session] = None,
     ) -> int:
         with _db_context(db) as session:
@@ -726,6 +768,10 @@ class StorageLedgerTable:
             count = 0
             now = _now_ms()
             for item in items:
+                if path not in (None, ".") and item.path != path and not item.path.startswith(path + "/"):
+                    continue
+                if trash_ids is not None and (item.metadata_json or {}).get("trash_id") not in trash_ids:
+                    continue
                 old_counted = (
                     _safe_size(item.counted_size_bytes) if item.is_counted else 0
                 )
@@ -754,6 +800,7 @@ class StorageLedgerTable:
         user_id: str,
         workspace_id: str,
         path: str,
+        ready_only: bool = False,
         db: Optional[Session] = None,
     ) -> int:
         """Purge a path and all descendants, releasing their quota deltas."""
@@ -776,6 +823,8 @@ class StorageLedgerTable:
             now = _now_ms()
             count = 0
             for item in items:
+                if ready_only and item.status != STORAGE_READY:
+                    continue
                 if item.path != prefix and not item.path.startswith(prefix + "/"):
                     continue
                 old_counted = (

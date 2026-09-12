@@ -5,8 +5,8 @@
  * byte-for-byte by `tests/fixtures/markdown-dom` and must not drift.
  *
  * Untrusted-output policy (unchanged from the replaced pipeline): link and
- * image destinations pass a protocol allowlist, images additionally require
- * absolute HTTP(S), raw HTML renders as literal text (no HTML enters the
+ * image destinations pass a protocol allowlist or the host's authenticated
+ * file-content route. Raw HTML renders as literal text (no HTML enters the
  * DOM), and KaTeX runs without trusted commands. Fragment-anchor URLs fail
  * the allowlist, so footnote references and back-references render as plain
  * text rather than in-page links.
@@ -21,20 +21,34 @@ import type { Key, ReactNode } from 'react'
 import type * as Md from 'mdast'
 import type {} from 'mdast-util-math'
 import { normalizeUri } from 'micromark-util-sanitize-uri'
-import { CodeBlock } from './CodeBlock.tsx'
+import { CodeBlock, type CodeBlockProps } from './CodeBlock.tsx'
+import { LinkIcon, classifyLinkPath } from '../LinkIcon.tsx'
+import { IconDownloadOutline16 } from '../icons/index.tsx'
 import { renderTexToReact } from './katex.tsx'
 import type { PositionedBlock } from './incremental.ts'
 import css from './MarkdownText.module.css'
 
 /** Copy-button labels forwarded to fence CodeBlocks (this package is cordis-free, so copy arrives via props). */
-export interface MarkdownCodeLabels {
-  /** Copy-button idle label. */
-  copyLabel?: string | undefined
-  /** Copy-button label during the post-copy confirmation window. */
-  copiedLabel?: string | undefined
+export type MarkdownCodeLabels = Pick<CodeBlockProps,
+  'copyLabel' | 'copiedLabel' | 'wrapLabel' | 'unwrapLabel' | 'expandLabel' | 'collapseLabel'>
+
+/** Initial fence display state; each block retains its local controls. */
+export type MarkdownCodePreferences = Pick<CodeBlockProps, 'wrap' | 'collapsed'>
+
+/** Localized actions for images stored by the embedding application. */
+export interface MarkdownMediaActions {
+  downloadLabel: string
+  previewLabel: string
+  openImage?: ((src: string, alt: string) => void) | undefined
+  openFile?: ((src: string) => void) | undefined
+}
+
+function nativeFileUrl(url: string): boolean {
+  return /^\/api\/v1\/files\/[a-zA-Z0-9_-]+\/content(?:\?attachment=true)?$/.test(url)
 }
 
 function sanitizeUrl(url: string): string {
+  if (nativeFileUrl(url)) return url
   try {
     switch (new URL(url).protocol) {
       case 'http:':
@@ -52,6 +66,7 @@ function sanitizeUrl(url: string): string {
 }
 
 function remoteImageUrl(url: string): string | undefined {
+  if (nativeFileUrl(url)) return url
   try {
     const protocol = new URL(url).protocol
     return protocol === 'http:' || protocol === 'https:' ? url : undefined
@@ -100,13 +115,13 @@ export function collectReferenceTargets(
 }
 
 /**
- * File-mention affordance for inline code: the owner resolves an authored
+ * File-mention affordance for inline code and links: the owner resolves an authored
  * token to the file it names, using its own vocabulary of real files — the
  * renderer never guesses at what looks like a path.
  */
 export interface MarkdownFileMentions {
   /**
-   * Resolve one inline-code token.
+   * Resolve one inline-code token or Markdown link destination.
    * @param value - The authored token, exactly as written.
    * @returns The opener with its accessible label and full-path title, or
    * undefined when the token names no known file — it then stays inert code.
@@ -119,10 +134,12 @@ export interface MarkdownFileMentions {
  * numbering accumulated in document order while references render.
  */
 export interface MarkdownRenderContext {
-  /** Streaming arm: fences render plain and TeX stays literal. */
+  /** Streaming arm: fences highlight incrementally and TeX stays literal. */
   readonly streaming: boolean
   /** Localized fence copy-button labels. */
   readonly codeLabels: MarkdownCodeLabels | undefined
+  readonly codePreferences?: MarkdownCodePreferences | undefined
+  readonly mediaActions?: MarkdownMediaActions | undefined
   /** Inline-code file mentions; absent wherever no opener vocabulary exists. */
   readonly fileMentions: MarkdownFileMentions | undefined
   /** Inside an anchor's children: interactive mentions must not nest there. */
@@ -251,6 +268,7 @@ function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderConte
               aria-label={mention.label}
               onClick={mention.open}
             >
+              <LinkIcon kind={classifyLinkPath(mention.title)} />
               {value}
             </button>
           </code>
@@ -274,12 +292,23 @@ function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderConte
       return renderListItem(node, listItemLoose(node), key, context)
     case 'table':
       return renderTable(node, key, context)
-    case 'link':
-      return renderAnchor(node.url, renderChildren(node.children, { ...context, inLink: true }), key)
+    case 'link': {
+      const children = renderChildren(node.children, { ...context, inLink: true })
+      const mention = context.fileMentions?.resolve(node.url)
+      if (mention !== undefined) {
+        return (
+          <button key={key} type="button" className={css.fileMention} title={mention.title} aria-label={mention.label} onClick={mention.open}>
+            <LinkIcon kind={classifyLinkPath(node.url)} />
+            {children}
+          </button>
+        )
+      }
+      return renderAnchor(node.url, children, key, context.mediaActions)
+    }
     case 'linkReference':
       return renderLinkReference(node, key, context)
     case 'image':
-      return renderImage(node.url, node.alt ?? '', key)
+      return renderImage(node.url, node.alt ?? '', key, context)
     case 'imageReference':
       return renderImageReference(node, key, context)
     case 'footnoteReference':
@@ -322,9 +351,10 @@ function renderCode(node: Md.Code, key: Key, context: MarkdownRenderContext): Re
       // CodeBlock's display trim removes; feeding the bare value would make
       // that trim eat a REAL trailing blank line inside the fence instead.
       code={`${node.value}\n`}
-      lang={context.streaming ? undefined : lang}
-      copyLabel={context.codeLabels?.copyLabel}
-      copiedLabel={context.codeLabels?.copiedLabel}
+      lang={lang}
+      streaming={context.streaming}
+      {...context.codeLabels}
+      {...context.codePreferences}
     />
   )
 }
@@ -433,24 +463,33 @@ function renderTableRow(
 }
 
 /** Anchor over an already-authored href: allowlisted or unwrapped, external links get the safe attributes. */
-function renderSafeLink(href: string, children: ReactNode[], key: Key): ReactNode {
+function renderSafeLink(href: string, children: ReactNode[], key: Key, media?: MarkdownMediaActions): ReactNode {
   const safeHref = sanitizeUrl(href)
   if (safeHref === '') return <Fragment key={key}>{children}</Fragment>
-  const external = ['http:', 'https:'].includes(new URL(safeHref).protocol)
+  const native = nativeFileUrl(safeHref)
+  const download = native && safeHref.endsWith('?attachment=true')
+  const external = !native && ['http:', 'https:'].includes(new URL(safeHref).protocol)
   return (
     <a
       key={key}
       href={safeHref}
+      className={download ? css.download : undefined}
+      download={download || undefined}
+      onClick={native && !download && media?.openFile ? event => {
+        if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
+        event.preventDefault()
+        media.openFile?.(safeHref)
+      } : undefined}
       {...(external ? { target: '_blank', rel: 'noopener noreferrer' } : {})}
     >
-      {children}
+      {download && media ? <><IconDownloadOutline16 />{media.downloadLabel}</> : children}
     </a>
   )
 }
 
 /** Anchor over a parsed markdown destination, which hast normalized before the allowlist saw it. */
-function renderAnchor(url: string, children: ReactNode[], key: Key): ReactNode {
-  return renderSafeLink(normalizeUri(url), children, key)
+function renderAnchor(url: string, children: ReactNode[], key: Key, media?: MarkdownMediaActions): ReactNode {
+  return renderSafeLink(normalizeUri(url), children, key, media)
 }
 
 /**
@@ -468,12 +507,12 @@ function inlineCodeHttpUrl(value: string): string | undefined {
   }
 }
 
-function renderImage(url: string, alt: string, key: Key): ReactNode {
+function renderImage(url: string, alt: string, key: Key, context: MarkdownRenderContext): ReactNode {
   const imageSrc = remoteImageUrl(sanitizeUrl(normalizeUri(url)))
   if (imageSrc === undefined) {
     return <span key={key} className={css.imageAlt}>{alt}</span>
   }
-  return (
+  const image = (
     <img
       key={key}
       className={css.image}
@@ -483,6 +522,16 @@ function renderImage(url: string, alt: string, key: Key): ReactNode {
       decoding="async"
       referrerPolicy="no-referrer"
     />
+  )
+  if (!nativeFileUrl(imageSrc) || context.inLink) return image
+  const open = context.mediaActions?.openImage
+  return open === undefined ? (
+    <a key={key} href={imageSrc} target="_blank" rel="noopener noreferrer">{image}</a>
+  ) : (
+    <button key={key} type="button" className={css.imageButton}
+      aria-label={context.mediaActions?.previewLabel} onClick={() => open(imageSrc, alt)}>
+      {image}
+    </button>
   )
 }
 
@@ -506,7 +555,7 @@ function renderLinkReference(
     // not an anchor, so mentions inside it stay live.
     return <Fragment key={key}>{'['}{renderChildren(node.children, context)}{referenceSuffix(node)}</Fragment>
   }
-  return renderAnchor(definition.url, renderChildren(node.children, { ...context, inLink: true }), key)
+  return renderAnchor(definition.url, renderChildren(node.children, { ...context, inLink: true }), key, context.mediaActions)
 }
 
 function renderImageReference(
@@ -516,7 +565,7 @@ function renderImageReference(
 ): ReactNode {
   const definition = context.targets.definitions.get(node.identifier.toUpperCase())
   if (definition === undefined) return `![${node.alt ?? ''}${referenceSuffix(node)}`
-  return renderImage(definition.url, node.alt ?? '', key)
+  return renderImage(definition.url, node.alt ?? '', key, context)
 }
 
 function renderFootnoteReference(

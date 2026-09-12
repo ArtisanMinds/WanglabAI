@@ -12,9 +12,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
+import { installModelSelection } from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
-import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { createUserMessage, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import SandboxPolicyService, { effectiveSandboxMode, setSandboxMode } from '@deepseek-ai/dsh-sandbox-policy'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
@@ -48,9 +49,10 @@ async function setup(script: Script) {
   await ctx.plugin(SubagentRuntime)
   await ctx.plugin(SubagentSpawn, { providerName: 'spawn' })
   await ctx.plugin(SubagentFork, { providerName: 'fork' })
-  ctx.llm.registerAdapter(['mock'], new MockAdapter(script))
+  const adapter = new MockAdapter(script, { efforts: [{ id: ReasoningEffortId('high'), name: 'High' }] })
+  ctx.llm.registerAdapter(['mock', 'routed'], adapter)
   const parent = ctx.agentLoop.create(SessionId('parent'), { provider: 'mock', model: 'mock' })
-  return { ctx, parent }
+  return { ctx, parent, adapter }
 }
 
 function startSpec(parent: Agent, provider = 'spawn') {
@@ -74,6 +76,34 @@ function policyEvents(events: readonly SessionEvent[]) {
 }
 
 describe('continuable policy inheritance', () => {
+  it.each(['spawn', 'fork'])('retains the routed model and reasoning through %s creation and cold resume', { timeout: 20_000 }, async (provider) => {
+    const { ctx, parent, adapter } = await setup([
+      textResponse('parent request'), textResponse('child first'), textResponse('parent acknowledges first'),
+      textResponse('child resumed'), textResponse('parent acknowledges resumed'),
+    ])
+    installModelSelection(parent.ctx, {
+      current: { provider: 'routed', model: 'current-model', reasoningEffort: ReasoningEffortId('high') },
+      assembled: undefined,
+    })
+    parent.followup(createUserMessage({ content: [{ type: 'text', text: 'parent work' }], source: { kind: 'user' } }))
+    await parent.whenIdle()
+    const started = await ctx.subagents.startContinuable(startSpec(parent, provider))
+    await waitNoActivation(ctx, started.childId)
+    await parent.whenIdle()
+    await ctx.subagents.followup(parent, started.childId, [{ type: 'text', text: 'continue' }], {
+      source: { kind: 'user' }, signal: new AbortController().signal,
+    })
+    await waitNoActivation(ctx, started.childId)
+    await parent.whenIdle()
+    expect(adapter.requests).toHaveLength(5)
+    for (const request of adapter.requests.slice(1)) {
+      expect(request).toMatchObject({ provider: 'routed', model: 'current-model', reasoningEffort: 'high' })
+    }
+    const loaded = await ctx.sessionPersistence.load(started.childId)
+    const descriptor = loaded.events.find(event => event.type === 'subagent/descriptor')
+    expect(descriptor?.data).toMatchObject({ agentProvider: 'routed', agentModel: 'current-model', agentReasoningEffort: 'high' })
+  })
+
   it('seeds the parent sandbox override and pins approval to never', { timeout: 20_000 }, async () => {
     const { ctx, parent } = await setup([textResponse('child done')])
     setSandboxMode(parent.session, 'danger-full-access')

@@ -2,8 +2,8 @@
 // ContextMeter (composer trailing control): occupancy ring gating, the
 // click-open breakdown panel, and its close gestures.
 
-import { afterEach, describe, expect, it } from 'vitest'
-import { cleanup, fireEvent, render } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import { en as commonEn, zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/index.ts'
 import { ContextMeter, type ContextMeterProps } from '../src/client/skeleton/ContextMeter.tsx'
@@ -31,6 +31,25 @@ function meter(values: Record<string, unknown>, translate: ContextMeterProps['t'
 }
 
 describe('ContextMeter', () => {
+  it('requires confirmation before compacting and closes after acceptance', async () => {
+    const command = vi.fn(async () => true)
+    const view = render(<ContextMeter useProjection={projections({ contextPressure: { pressureTokens: 200_000, contextWindow: 256_000 } })} t={tEn} command={command} />)
+    fireEvent.click(view.getByRole('button', { name: '78% of context used' }))
+    fireEvent.click(view.getByRole('button', { name: tEn('context.compact') }))
+    expect(command).not.toHaveBeenCalled()
+    expect(view.getByText(tEn('context.confirm'))).toBeTruthy()
+    fireEvent.click(view.getByRole('button', { name: tEn('context.confirmAction') }))
+    await waitFor(() => { expect(view.queryByRole('dialog')).toBeNull() })
+    expect(command).toHaveBeenCalledExactlyOnceWith('/compact')
+  })
+
+  it.each([[199_999, 'normal'], [200_000, 'warning'], [220_000, 'critical']] as const)(
+    'applies the context warning at %i tokens', (pressureTokens, tone) => {
+      const view = meter({ contextPressure: { pressureTokens, contextWindow: 256_000 } })
+      expect(view.container.querySelector('[data-tone]')?.getAttribute('data-tone')).toBe(tone)
+    },
+  )
+
   it('renders nothing until both pressure and capacity are known', () => {
     expect(meter({}).container.textContent).toBe('')
     expect(meter({ contextPressure: { pressureTokens: 32_000 } }).container.textContent).toBe('')
@@ -93,12 +112,16 @@ describe('ContextMeter', () => {
     // Same provider sample, a surface a compaction just shrank: the ring must
     // follow the projection rather than the sample it is anchored to.
     const view = meter({
-      contextPressure: { pressureTokens: 32_000, projectedTokens: 3_000, contextWindow: 128_000 },
+      contextPressure: {
+        pressureTokens: 32_000, projectedTokens: 3_000, contextWindow: 128_000,
+        lastCompaction: { beforeTokens: 32_000, afterTokens: 3_000 },
+      },
       contextBreakdown: BREAKDOWN,
     })
     const trigger = view.getByRole('button', { name: '上下文已用 2%' })
     fireEvent.click(trigger)
     expect(view.container.querySelector('[role="dialog"]')!.textContent).toContain('~3K / 128K')
+    expect(view.getByText('~32K \u2192 ~3K')).toBeTruthy()
   })
 
   it('omits the composition rows while the contextBreakdown projection is absent', () => {

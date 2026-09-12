@@ -1,5 +1,5 @@
 - menu:
-  - menuitem "Work Enterprise Suite Complete workflow — Planning, tasks, background jobs, team collaboration, and all capabilities":
-    - text: Work Enterprise Suite Complete workflow — Planning, tasks, background jobs, team collaboration, and all capabilities
+  - menuitem "Work Multi-step work Tasks, goals, and background jobs":
+    - text: Work Multi-step work Tasks, goals, and background jobs
     - img
-  - menuitem "Chat Quick Development Instant execution — Shell, files, code, web search"
+  - menuitem "Chat Quick Development Shell, files, and code"

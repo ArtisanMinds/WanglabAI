@@ -1,7 +1,6 @@
 <script lang="ts">
 	import { getContext } from 'svelte';
 
-	import { WEBUI_API_BASE_URL } from '$lib/constants';
 	import { fetchContextLimits, getContextLimits } from '$lib/stores/contextLimits';
 
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
@@ -79,6 +78,8 @@
 
 	const getModelModalities = (model: any): string[] => {
 		const rawModalities =
+			model?.inputModalities ?? model?.input_modalities ?? model?.input ??
+			model?.info?.meta?.inputModalities ?? model?.info?.meta?.capabilities?.inputModalities ??
 			model?.info?.meta?.modalities ?? model?.info?.modalities ?? model?.modalities;
 
 		if (Array.isArray(rawModalities)) {
@@ -103,8 +104,10 @@
 			return capabilities.text;
 		}
 
-		if (capability === 'vision' && typeof capabilities?.vision === 'boolean') {
-			return capabilities.vision;
+		if (capability === 'vision' && modalities.length === 0) {
+			if (typeof capabilities?.vision === 'boolean' || typeof capabilities?.image_input === 'boolean') {
+				return capabilities.vision === true || capabilities.image_input === true;
+			}
 		}
 
 		if (capability === 'file') {
@@ -178,7 +181,7 @@
 		onClick();
 	}}
 >
-	<div class="flex flex-col flex-1 gap-1.5">
+	<div class="flex min-w-0 flex-col flex-1 gap-1.5">
 		<!-- {#if (item?.model?.tags ?? []).length > 0}
 			<div
 				class="flex gap-0.5 self-center items-start h-full w-full translate-y-[0.5px] overflow-x-auto scrollbar-none"
@@ -198,18 +201,19 @@
 		<div class="flex items-center gap-2">
 			<div class="flex items-center min-w-fit">
 				<Tooltip content={contextTooltip} placement="top-start">
-					<img
-						src={`${WEBUI_API_BASE_URL}/models/model/profile/image?id=${item.model.id}&lang=${$i18n.language}`}
-						alt={$i18n.t('{{modelName}} profile image', { modelName: item.label })}
-						class="rounded-full size-5 flex items-center"
-						loading={index < 8 ? 'eager' : 'lazy'}
-						on:mouseenter={loadContextLimit}
-					/>
+					{#if supportsImageGen}
+						<img
+							src="/static/model-painting.svg"
+							alt={$i18n.t('Image generation model')}
+							class="size-5 shrink-0"
+							on:mouseenter={loadContextLimit}
+						/>
+					{/if}
 				</Tooltip>
 			</div>
 
-			<div class="flex items-center">
-				<div class="line-clamp-1">
+			<div class="flex min-w-0 items-center">
+				<div class="truncate">
 					{item.label}
 				</div>
 			</div>
@@ -225,7 +229,7 @@
 					</Tooltip>
 
 					<Tooltip content={visionCapabilityTooltip}>
-						<div class={`translate-y-[1px] ${getCapabilityClass(supportsVision)}`}>
+						<div aria-label={visionCapabilityTooltip} class={`translate-y-[1px] ${getCapabilityClass(supportsVision)}`}>
 							<Photo className="size-3.5" strokeWidth={supportsVision ? '1.75' : '1.5'} />
 						</div>
 					</Tooltip>

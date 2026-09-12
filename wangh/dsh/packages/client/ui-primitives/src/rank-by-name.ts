@@ -39,7 +39,12 @@ function alignmentScore(name: string, query: string): number | undefined {
   return best === noMatch ? undefined : best
 }
 
-/** Rank named menu entries by case-insensitive ordered-subsequence matching. */
+/**
+ * Rank named menu entries by case-insensitive ordered-subsequence matching.
+ * @param items - menu entries in their original tie-breaking order.
+ * @param rawQuery - query to match against each name.
+ * @returns matching entries by prefix and score, or the original entries for an empty query.
+ */
 export function rankByName<T extends { readonly name: string }>(items: readonly T[], rawQuery: string): readonly T[] {
   const query = rawQuery.toLowerCase()
   if (query === '') return items

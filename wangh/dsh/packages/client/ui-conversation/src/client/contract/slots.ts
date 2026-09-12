@@ -1,7 +1,8 @@
 /** Conversation slot declarations and their composed component props. */
 import type { ReactNode, RefObject } from 'react'
+import type { ModelProviderGroup, ModelSelection } from '@deepseek-ai/dsh-api-remotes/client'
 import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
-import type { IWorkspaces } from '@deepseek-ai/dsh-client-runtime/client'
+import type { IWorkspaces, WorkspaceFileView } from '@deepseek-ai/dsh-client-runtime/client'
 import type {
   InjectFace, MaybeSnapshotSelectorHook, PropsLocale, PropsRenderSlots, PropsRuntime, PropsStore,
   SlotHookFactory, SnapshotSelectorHook,
@@ -18,6 +19,7 @@ import type { ComposerBlock } from '../input/blocks.ts'
 import type {
   ComposerKeyboard, DraftAttachmentId, EditSelection, InputActions, InputNotice, InputState,
 } from '../input/contract.ts'
+import type { DraftFileAttachment } from './attachments.ts'
 import type { createChatStore } from '../stores.ts'
 import type { ComposerSubmitGesture, InputSubmitMode } from './composer-submission.ts'
 import type { ChatNode, ChatNodeKind } from './chat-nodes.ts'
@@ -35,12 +37,20 @@ export interface ComposerAttachment {
 export interface ComposerAttachmentsOwnerProps {
   /** Browser-owned draft images in input order. */
   attachments: readonly ComposerAttachment[]
+  /** Uploaded workspace files retained independently of the editable draft. */
+  files: readonly DraftFileAttachment[]
   /** Whether a document-level file drop may add files now. */
   canAcceptDrop: boolean
   /** Add one selected, pasted, or dropped batch through the composer intake path. */
   onAddFiles: (files: readonly File[]) => void
   /** Remove one draft image through the conversation service. */
   onRemoveImage: (id: DraftAttachmentId) => void
+  /** Detach one pending file reference without deleting its uploaded bytes. */
+  onRemoveFile: (path: string) => void
+  /** Open an uploaded file in the existing session-authorized Workspace preview. */
+  onOpenFile: (path: string) => void
+  /** Prevent removals while the Host is admitting the captured attachments. */
+  locked: boolean
   /** Display-ready limits for the drop invitation. */
   dropLimits?: { readonly count: number; readonly size: string } | undefined
 }
@@ -291,6 +301,8 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
    * receives the input machine's state hook and the two public actions.
    */
   interface SessionStandardProps {
+    /** Optional model-selection plugin's authoritative directory. */
+    useModelDirectory?: SnapshotSelectorHook<{ current: ModelSelection | null; groups: readonly ModelProviderGroup[] }>
     /** Selector hook over the session's live input machine state. */
     useInput: SnapshotSelectorHook<InputState>
     /** The public input action face (stable identity per session). */
@@ -299,6 +311,7 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
 
   /** Input members for the resident composer while current session is optional. */
   interface SessionMaybeStandardProps {
+    useModelDirectory?: MaybeSnapshotSelectorHook<{ current: ModelSelection | null; groups: readonly ModelProviderGroup[] }>
     useInput: MaybeSnapshotSelectorHook<InputState>
     inputActions: InputActions | undefined
   }
@@ -430,7 +443,15 @@ export type UseChatNodeTurnData = <Key extends Extract<keyof ConversationTurnDat
 export interface ChatNodeTurnDataInjected {
   hooks: {
     turnData: SlotHookFactory<'conversation.chat.node', UseChatNodeTurnData>
+    displayPreferences: ObservableSnapshot<ConversationDisplayPreferences>
   }
+}
+
+/** Host-owned viewing defaults, independent from recorded conversation data. */
+export interface ConversationDisplayPreferences {
+  wrapCodeBlocks: boolean
+  collapseCodeBlocks: boolean
+  expandDetails: boolean
 }
 
 /** Stable owner currency delivered to one keyed Chat business renderer. */
@@ -442,8 +463,12 @@ export interface ChatNodeOwnerProps {
   openFile: (path: string) => void
   inspectCall: (callId: CallId) => void
   forkAt: (seq: number) => void
+  /** Replace the latest user turn in the current chat. */
+  editMessage?: ((message: ChatNode<'user'>['data']) => Promise<void>) | undefined
   /** Render a historical image group through the attachment slot. */
   renderMessageImages: RenderMessageImages
+  /** Preview a host-owned image without navigating away from the conversation. */
+  previewImage?: ((src: string, alt: string) => void) | undefined
   fileMentions: (owner: TurnTailOwnerProps) => MarkdownFileMentions | undefined
 }
 
@@ -516,7 +541,9 @@ export interface ConversationSessionInjected {
   /** Release historical image URLs when this rendered session scope unmounts. */
   releaseSessionImages: (sessionId: SessionId) => void
   /** Bind the input machine's draft persistence mirror to the session store. */
-  bindDraftMirror: (write: (text: string) => void) => () => void
+  bindDraftMirror: (write: (text: string) => void, writeFiles: (files: readonly DraftFileAttachment[]) => void) => () => void
+  /** Adopt saved upload references when this session first mounts. */
+  restoreFiles: (files: readonly DraftFileAttachment[]) => void
 }
 
 /** Business callbacks injected into the strict session header seat. */
@@ -579,7 +606,11 @@ export interface ComposerBarInjected {
   /** Create previews and append image ids to the session input. */
   addImages: ((files: readonly File[]) => string | null) | undefined
   /** Upload ordinary files, insert their references, and return their workspace paths. */
-  uploadFiles: ((files: readonly File[]) => Promise<readonly string[]>) | undefined
+  uploadFiles: ((files: readonly File[], signal: AbortSignal) => Promise<readonly string[]>) | undefined
+  /** Open an uploaded file through this session's shared Workspace viewer. */
+  openFile: ((path: string) => void) | undefined
+  /** Detach one uploaded reference without removing the Host file. */
+  removeFile: ((path: string) => void) | undefined
   /** Release one preview and remove its id from session input. */
   removeImage: ((id: DraftAttachmentId) => void) | undefined
   /** Resolve ordered input ids to browser-owned draft images. */
@@ -614,6 +645,8 @@ export interface ComposerBarInjected {
     lexicon: ObservableSnapshot<ReadonlyMap<'/' | '@', readonly string[]>>
     /** Source name opened by the programmatic menu launcher, or null. */
     menuLauncher: ObservableSnapshot<string | null>
+    /** OpenWebUI's primary send shortcut, shared across resident sessions. */
+    ctrlEnterToSend: ObservableSnapshot<boolean>
   }
 }
 
@@ -781,6 +814,8 @@ export interface ChatViewInjected {
   loadOlder: () => void
   /** Resolve a session-authorized historical image for inline display. */
   loadImage: (attachment: ImageAttachmentRef) => Promise<string>
+  /** Open the embedding application's original-image viewer. */
+  previewImage?: ((src: string, alt: string) => void) | undefined
   /** Hand a call off to the trajectory view: write the one-shot inspect target and switch tabs. */
   inspectCall: (callId: CallId) => void
   /**
@@ -796,6 +831,8 @@ export interface ChatViewInjected {
   }
   /** Fork through the completed turn ending at the eligible message `seq`, then open the child. */
   forkAt: (seq: number) => void
+  /** Replace the latest user turn in the current chat. */
+  editMessage?: ((message: ChatNode<'user'>['data']) => Promise<void>) | undefined
   /**
    * Prose file-mention vocabulary for one closing message, from the optional
    * {@link ChatFileMentions} service (resolved lazily per call, so composing
@@ -823,6 +860,9 @@ export interface WorkspaceFolder {
   id: string
   name: string
   parentId: string | null
+  /** Exact executor directory and its user-facing path label. */
+  root?: string
+  label?: string
   /** Legacy Project ownership retained only to resolve its existing execution directory. */
   projectId: number | null
 }
@@ -845,10 +885,11 @@ export interface WorkspaceBindingState {
   chatPath?: string
 }
 
-/** Workspace or nested subspace selection accepted by the WangH host. */
+/** An independent directory bookmark or an existing child directory. */
 export type WorkspaceSelection =
   | { projectId: number | null; folderId: string | null }
   | { createFolder: { name: string; parentId?: string | null } }
+  | { directory: string }
 
 /** Short-lived authorization returned before an interactive terminal connects. */
 export interface TerminalLease {
@@ -860,6 +901,13 @@ export interface TerminalLease {
 /** One of the four bounded interactive PTY slots owned by a conversation. */
 export type TerminalSlot = 0 | 1 | 2 | 3
 
+/** A successful file edit and its existing tool-details target. */
+export interface WorkspaceFileChange {
+  path: string
+  time: number
+  target: SelectionTarget
+}
+
 /**
  * Injected share of the details slot: the panel reads the shared chat store,
  * resolves the Host-owned file root, and delegates layout closure.
@@ -870,10 +918,22 @@ export interface DetailsInjected {
   /** Host-backed workspace file operations used by the native explorer. */
   workspaces: Pick<IWorkspaces, 'readFile' | 'listDirectory'>
     & Partial<Pick<IWorkspaces, 'createDirectory'>>
+  /** Read an owned unsent attachment without provisioning an Executor. */
+  readAttachment?: (attachmentId: string, signal?: AbortSignal) => Promise<WorkspaceFileView>
+  /** Download original bytes from the composer cache. */
+  downloadAttachmentUrl?: (attachmentId: string) => string
   /** Upload one browser file and return its workspace-relative model reference path. */
   uploadFile?: (directory: string, file: File) => Promise<string>
   /** Save UTF-8 text through the current chat workspace executor. */
   saveFile?: (path: string, content: string) => Promise<void>
+  /** Authenticated download URL for a file's original bytes, independent of preview limits. */
+  downloadUrl?: (path: string) => string
+  /** Rename or move a file or folder to the executor's recycle bin. */
+  changeEntry?: (path: string, action: 'rename' | 'trash', name?: string) => Promise<void>
+  /** Successful file edits in the loaded event window; read only when requested. */
+  listFileChanges?: () => WorkspaceFileChange[]
+  /** Append selected file text to the current draft without sending it. */
+  quoteFile?: (path: string, text: string) => boolean
   /** Framework-bound Host workspace state used only to resolve the fenced file root. */
   hooks: { workspaceBinding: ObservableSnapshot<WorkspaceBindingState | null> }
 }

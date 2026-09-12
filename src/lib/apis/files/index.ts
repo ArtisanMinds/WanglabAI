@@ -1,12 +1,65 @@
 import { WEBUI_API_BASE_URL } from '$lib/constants';
 
+export type UploadProgress = { loaded: number; total: number; percent: number };
+export type UploadOptions = {
+	onUploadProgress?: (progress: UploadProgress) => void;
+	signal?: AbortSignal;
+};
+
+export const uploadFormData = <T>(
+	url: string,
+	token: string,
+	data: FormData,
+	options: UploadOptions = {}
+): Promise<T> =>
+	new Promise((resolve, reject) => {
+		if (options.signal?.aborted) {
+			reject(new DOMException('Upload cancelled', 'AbortError'));
+			return;
+		}
+		const xhr = new XMLHttpRequest();
+		const abort = () => xhr.abort();
+		xhr.open('POST', url);
+		xhr.setRequestHeader('Accept', 'application/json');
+		xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+		xhr.upload.onprogress = (event) => {
+			if (event.lengthComputable)
+				options.onUploadProgress?.({
+					loaded: event.loaded,
+					total: event.total,
+					percent: (event.loaded / event.total) * 100
+				});
+		};
+		xhr.onload = () => {
+			let body;
+			try {
+				body = xhr.responseText ? JSON.parse(xhr.responseText) : null;
+			} catch {
+				reject(new Error(xhr.statusText || 'Invalid upload response'));
+				return;
+			}
+			if (xhr.status < 200 || xhr.status >= 300) {
+				reject(new Error(body?.detail || body?.message || xhr.statusText || 'Upload failed'));
+				return;
+			}
+			const file = data.get('file');
+			const size = file instanceof Blob ? file.size : 0;
+			options.onUploadProgress?.({ loaded: size, total: size, percent: 100 });
+			resolve(body);
+		};
+		xhr.onerror = () => reject(new Error(xhr.statusText || 'Upload failed'));
+		xhr.onabort = () => reject(new DOMException('Upload cancelled', 'AbortError'));
+		xhr.onloadend = () => options.signal?.removeEventListener('abort', abort);
+		options.signal?.addEventListener('abort', abort, { once: true });
+		xhr.send(data);
+	});
+
 export const uploadFile = async (
 	token: string,
 	file: File,
 	metadata?: object | null,
 	process?: boolean | null,
-	callbacks?: {
-		onUploadProgress?: (progress: { loaded: number; total: number; percent: number }) => void;
+	callbacks?: UploadOptions & {
 		onProcessProgress?: (progress: Record<string, unknown>) => void;
 	}
 ) => {
@@ -21,79 +74,20 @@ export const uploadFile = async (
 		searchParams.append('process', String(process));
 	}
 
-	let error = null;
-
-	const res: any = await new Promise<any>((resolve) => {
-		const xhr = new XMLHttpRequest();
-		xhr.open('POST', `${WEBUI_API_BASE_URL}/files/?${searchParams.toString()}`);
-		xhr.setRequestHeader('Accept', 'application/json');
-		xhr.setRequestHeader('authorization', `Bearer ${token}`);
-
-		xhr.upload.onprogress = (event) => {
-			if (!event.lengthComputable) {
-				return;
-			}
-
-			callbacks?.onUploadProgress?.({
-				loaded: event.loaded,
-				total: event.total,
-				percent: Math.min(100, Math.max(0, (event.loaded / event.total) * 100))
-			});
-		};
-
-		xhr.onload = () => {
-			let json = null;
-			try {
-				json = xhr.responseText ? JSON.parse(xhr.responseText) : null;
-			} catch (err) {
-				error = err instanceof Error ? err.message : `${err}`;
-				resolve(null);
-				return;
-			}
-
-			if (xhr.status < 200 || xhr.status >= 300) {
-				error = json?.detail || json?.message || xhr.statusText;
-				console.error(json);
-				resolve(null);
-				return;
-			}
-
-			callbacks?.onUploadProgress?.({
-				loaded: file.size,
-				total: file.size,
-				percent: 100
-			});
-			resolve(json);
-		};
-
-		xhr.onerror = () => {
-			error = xhr.statusText || 'Upload failed';
-			resolve(null);
-		};
-
-		xhr.send(data);
-	}).catch((err) => {
-		error = err?.detail || err?.message || `${err}`;
-		console.error(err);
-		return null;
-	});
-
-	if (error) {
-		throw error;
-	}
-
-	if (error) {
-		throw error;
-	}
-
-	return res;
+	return uploadFormData<any>(
+		`${WEBUI_API_BASE_URL}/files/?${searchParams.toString()}`,
+		token,
+		data,
+		callbacks
+	);
 };
 
-export const getFileById = async (token: string, id: string) => {
+export const getFileById = async (token: string, id: string, signal?: AbortSignal) => {
 	let error = null;
 
 	const res = await fetch(`${WEBUI_API_BASE_URL}/files/${id}`, {
 		method: 'GET',
+		signal,
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
@@ -108,6 +102,7 @@ export const getFileById = async (token: string, id: string) => {
 			return json;
 		})
 		.catch((err) => {
+			if (signal?.aborted) throw err;
 			error = err.detail;
 			console.error(err);
 			return null;
@@ -149,32 +144,16 @@ export const getFileContentById = async (id: string) => {
 };
 
 export const deleteFileById = async (token: string, id: string) => {
-	let error = null;
-
-	const res = await fetch(`${WEBUI_API_BASE_URL}/files/${id}`, {
+	const response = await fetch(`${WEBUI_API_BASE_URL}/files/${id}`, {
 		method: 'DELETE',
 		headers: {
 			Accept: 'application/json',
-			'Content-Type': 'application/json',
 			authorization: `Bearer ${token}`
 		}
-	})
-		.then(async (res) => {
-			if (!res.ok) throw await res.json();
-			return res.json();
-		})
-		.then((json) => {
-			return json;
-		})
-		.catch((err) => {
-			error = err.detail;
-			console.error(err);
-			return null;
-		});
-
-	if (error) {
-		throw error;
+	});
+	const body = await response.json();
+	if (!response.ok) {
+		throw new Error(body.detail || response.statusText);
 	}
-
-	return res;
+	return body;
 };

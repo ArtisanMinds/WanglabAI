@@ -7,8 +7,8 @@ from pydantic import BaseModel
 
 from terminals.config import settings
 from terminals.db.session import async_session
+from terminals.routers import proxy
 from terminals.routers.auth import verify_admin_api_key
-from terminals.routers.proxy import active_ws_connections
 from terminals.utils.context import DEFAULT_CONTEXT_ID
 
 router = APIRouter(prefix="/api/v1", tags=["terminals"])
@@ -55,7 +55,7 @@ async def admin_status(request: Request):
         "allowed_images": settings.allowed_images,
         "active_terminals": len(terminals),
         "policy_count": await _policy_count(),
-        "active_websocket_connections": active_ws_connections,
+        "active_websocket_connections": proxy.active_ws_connections,
     }
 
 

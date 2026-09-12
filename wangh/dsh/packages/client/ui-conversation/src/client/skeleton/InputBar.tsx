@@ -10,7 +10,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { ChangeEvent, KeyboardEvent, MouseEvent, ReactNode } from 'react'
 import clsx from 'clsx'
 import {
-  IconCheckOutline16, IconPaperclipOutline16, IconPlusOutline16, IconWarningOutline16, Toast, Tooltip,
+  IconCheckOutline16,
+  IconPaperclipOutline16, IconWarningOutline16, Toast, Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 // Type-only: the `plan` projection key merge (the TodoDock posture — the
 // composer reads a host-computed value; the domain owns the key).
@@ -22,9 +23,11 @@ import type {} from '@deepseek-ai/dsh-goal/client'
 // api-remotes import already places it in every client program.
 import type { Translate } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ComposerBarProps } from '../contract/slots.ts'
+import type { DraftFileAttachment } from '../contract/attachments.ts'
 import { deriveDecorations } from '../input/decorations.ts'
 import type { DraftDecorations } from '../input/decorations.ts'
 import { attachmentErrorText, imageSizeText } from '../image-labels.ts'
+import { localizeCompactOutcome } from '../locales.ts'
 import { ReferenceIcon } from '../reference/ReferenceIcon.tsx'
 import { ContextMeter } from './ContextMeter.tsx'
 import { PermissionSelect } from './PermissionSelect.tsx'
@@ -34,13 +37,14 @@ import css from './InputBar.module.css'
 /** Decoration product of the no-session state (no machine, empty draft). */
 const INERT_DECORATIONS: DraftDecorations = { token: null, chips: [], textRefs: [], hint: null }
 const NATIVE_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
+const NO_FILES: readonly DraftFileAttachment[] = []
 
 export type InputBarProps = ComposerBarProps
 
 export function InputBar({
-  useSession, useInput, inputActions, keyboard, addImages, uploadFiles, removeImage, draftImages,
-  resolveSubmitMode, toggleCommandMenu, stop, command, t,
-  renderSlot, useNotices, useLexicon, useMenuLauncher,
+  useSession, useInput, inputActions, keyboard, addImages, uploadFiles, removeImage, draftImages, openFile, removeFile,
+  resolveSubmitMode, stop, command, t,
+  renderSlot, useNotices, useLexicon, useMenuLauncher, useCtrlEnterToSend,
   useProjection, sessionId, variant, disabled: inert = false, blocked,
   workspacePickerOpen = false, onRequestWorkspace,
   placeholder, accessory, overlay, leftItems, rightItems, footer,
@@ -49,6 +53,8 @@ export function InputBar({
   const notice = useNotices(s => s)
   const lexicon = useLexicon(s => s)
   const commandMenuOpen = useMenuLauncher(source => source === 'command')
+  const ctrlEnterToSend = useCtrlEnterToSend(value => value)
+  const touchInput = navigator.maxTouchPoints > 0 && window.innerWidth < 768
   const promptError = useSession(s => s.promptError) ?? null
   const running = useSession(s => s.running) ?? false
   const subagent = useSession(s => s.subagent) ?? null
@@ -62,22 +68,39 @@ export function InputBar({
   // current; the bar renders the same DOM inert instead of a parallel tree.
   const live = input !== undefined && keyboard !== undefined && inputActions !== undefined
   const draft = input?.draft ?? ''
+  const deco = useMemo(
+    () => input === undefined ? INERT_DECORATIONS : deriveDecorations(input, lexicon),
+    [input, lexicon],
+  )
+  const contentSizing = useMemo(() => typeof CSS !== 'undefined' && CSS.supports('field-sizing', 'content'), [])
+  const nativeSizing = contentSizing && deco.token === null && deco.chips.length === 0
+    && deco.textRefs.length === 0 && deco.hint === null
   const attachments = useMemo(
     () => input === undefined || draftImages === undefined ? [] : draftImages(input.imageIds),
     [draftImages, input?.imageIds],
   )
-  const empty = draft.trim() === '' && attachments.length === 0
+  const files = input?.files ?? NO_FILES
+  const empty = draft.trim() === '' && attachments.length === 0 && files.length === 0
   // Transient error banner (machine notices, image-intake rejections, and
   // prompt failures): the seq keys the Toast so an identical repeated message
   // restarts the hold-then-fade cycle instead of reusing the faded one.
   const [toast, setToast] = useState<{ seq: number; text: string; kind: 'error' | 'success' } | null>(null)
   const [uploadingFiles, setUploadingFiles] = useState(false)
+  const [expanded, setExpanded] = useState(false)
+  const uploadRef = useRef<AbortController | null>(null)
   const toastSeq = useRef(0)
   const showToast = useCallback((text: string, kind: 'error' | 'success' = 'error') => {
     toastSeq.current += 1
     setToast({ seq: toastSeq.current, text, kind })
   }, [])
   const dismissToast = useCallback(() => { setToast(null) }, [])
+  useEffect(() => {
+    setUploadingFiles(false)
+    return () => {
+      uploadRef.current?.abort()
+      uploadRef.current = null
+    }
+  }, [sessionId])
   // The deployment's image-intake limits (absent while no attachment service
   // is composed — the pre-check below then defers entirely to the host).
   const imageLimits = useProjection('imageLimits')
@@ -95,8 +118,8 @@ export function InputBar({
       : `${promptError.error.message} (${promptError.error.code})`)
   }, [promptError, showToast, t, imageLimits])
   useEffect(() => {
-    if (notice?.level === 'error') showToast(notice.text)
-  }, [notice, showToast])
+    if (notice?.level === 'error') showToast(localizeCompactOutcome(notice.text, t))
+  }, [notice, showToast, t])
   const inputRef = useRef<HTMLTextAreaElement | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const cardRef = useRef<HTMLDivElement | null>(null)
@@ -161,7 +184,7 @@ export function InputBar({
   useLayoutEffect(() => {
     const nativeShrink = safariNativeShrinkRef.current
     safariNativeShrinkRef.current = false
-    if (safari && nativeShrink) repairSafariTextareaLayout(inputRef.current)
+    if (safari && nativeShrink && !nativeSizing) repairSafariTextareaLayout(inputRef.current)
   }, [draft, safari])
   // Scroll the draft scrollport the minimum that brings `caret` into view — the
   // browser's own behavior for typing, performed for the paths where it does
@@ -176,6 +199,28 @@ export function InputBar({
     const mirrorEl = mirrorRef.current
     const text = mirrorEl?.firstChild
     if (scrollEl === null || mirrorEl === null || !(text instanceof Text)) return
+    const native = inputRef.current
+    if (native?.dataset.nativeSizing === 'true') {
+      if (caret === native.value.length) { native.scrollTop = native.scrollHeight; return }
+      if (caret === 0) { native.scrollTop = 0; return }
+      // Measure only programmatic caret moves. Ordinary typing lays out the
+      // native textarea alone; the reference mirror stays display:none.
+      mirrorEl.style.width = `${native.clientWidth}px`
+      mirrorEl.dataset.measuring = 'true'
+      const range = document.createRange()
+      const at = Math.min(caret, text.data.length)
+      const afterNewline = at > 0 && text.data[at - 1] === '\n'
+      range.setStart(text, afterNewline ? at - 1 : at)
+      if (afterNewline) range.setEnd(text, at)
+      else range.collapse(true)
+      const line = Number.parseFloat(getComputedStyle(mirrorEl).lineHeight)
+      const top = range.getBoundingClientRect().top - mirrorEl.getBoundingClientRect().top + (afterNewline ? line : 0)
+      if (top < native.scrollTop) native.scrollTop = top
+      else if (top + line > native.scrollTop + native.clientHeight) native.scrollTop = top + line - native.clientHeight
+      delete mirrorEl.dataset.measuring
+      mirrorEl.style.removeProperty('width')
+      return
+    }
     // A box that cannot scroll has nothing to reveal: the draft fits, so every
     // caret is already in view and the assignment below would clamp to itself.
     if (scrollEl.scrollHeight <= scrollEl.clientHeight) return
@@ -236,7 +281,7 @@ export function InputBar({
     const el = inputRef.current
     if (locked || draft === '' || el === null) return
     revealSelectionFocus(el)
-  }, [draft !== ''])
+  }, [draft !== '', nativeSizing])
 
   // Caret restore after an edit the composer performs itself. The machine owns
   // the draft and the undo log, so paste and cut suppress the native edit and
@@ -264,8 +309,9 @@ export function InputBar({
     const onWheel = (e: WheelEvent): void => {
       const host = el.closest('[data-conversation-scroll]')
       if (!(host instanceof HTMLElement) || e.deltaY === 0) return
-      const atTop = el.scrollTop <= 0
-      const atEnd = el.scrollTop + el.clientHeight >= el.scrollHeight - 1
+      const scrollport = inputRef.current?.dataset.nativeSizing === 'true' ? inputRef.current : el
+      const atTop = scrollport.scrollTop <= 0
+      const atEnd = scrollport.scrollTop + scrollport.clientHeight >= scrollport.scrollHeight - 1
       if ((e.deltaY < 0 && !atTop) || (e.deltaY > 0 && !atEnd)) return
       e.preventDefault()
       host.scrollTop += e.deltaY
@@ -345,6 +391,10 @@ export function InputBar({
     }
     if (e.key !== 'Enter') return
     if (composing) return
+    if (uploadRef.current !== null) {
+      e.preventDefault()
+      return
+    }
     // Menu-open Enter picks the highlight through arbitration; a no-highlight
     // menu passes down to the machine's own adjudication.
     const arbitrated = keyboard.arbitrate('enter', composing)
@@ -352,22 +402,23 @@ export function InputBar({
       e.preventDefault()
       return
     }
+    const accelerated = e.ctrlKey || e.metaKey
+    if (!accelerated && (ctrlEnterToSend || touchInput)) return
     e.preventDefault()
     if (e.repeat) return // held-down Enter must not machine-gun sends
     if (locked || machineBusy) return
-    const accelerated = e.ctrlKey || e.metaKey
     // Empty-draft accelerated Enter acts on the queue instead of the (empty)
     // draft: the machine rejects empty drafts, so the gesture steers every
     // still-pending queued message into the running turn (the dock's per-row
     // steer button applied to the whole queue). Steering needs the same
     // window as the per-row button: a running ordinary session.
-    if (accelerated && canSteerQueue) {
+    if (accelerated && !ctrlEnterToSend && canSteerQueue) {
       keyboard.steerQueue()
       return
     }
     keyboard.submit(resolveSubmitMode(
       running,
-      accelerated ? 'accelerated' : 'enter',
+      accelerated && !ctrlEnterToSend ? 'accelerated' : 'enter',
       subagent === null,
     ))
   }
@@ -470,7 +521,7 @@ export function InputBar({
   }, [addImages, attachments, imageLimits, showToast, t])
 
   const intakeFiles = useCallback((files: readonly File[]): void => {
-    if (files.length === 0 || uploadingFiles) return
+    if (files.length === 0 || uploadRef.current !== null) return
     const images = files.filter(file => NATIVE_IMAGE_TYPES.has(file.type))
     const workspaceFiles = files.filter(file => !NATIVE_IMAGE_TYPES.has(file.type))
     if (images.length > 0) intakeImages(images)
@@ -479,19 +530,25 @@ export function InputBar({
       showToast(t('file.uploadUnavailable'))
       return
     }
+    const controller = new AbortController()
+    uploadRef.current = controller
     setUploadingFiles(true)
-    void uploadFiles(workspaceFiles)
+    void uploadFiles(workspaceFiles, controller.signal)
       .then((paths) => {
-        const first = paths[0]!
-        const slash = first.lastIndexOf('/')
-        const destination = paths.length === 1 || slash < 1 ? first : first.slice(0, slash)
-        showToast(t('file.uploaded', { count: paths.length, path: destination }), 'success')
+        if (controller.signal.aborted) return
+        if (paths.length === 0) return
+        showToast(t('file.uploaded', { count: paths.length }), 'success')
       })
       .catch((reason: unknown) => {
+        if (controller.signal.aborted) return
         showToast(reason instanceof Error ? reason.message : String(reason))
       })
-      .finally(() => { setUploadingFiles(false) })
-  }, [intakeImages, showToast, t, uploadFiles, uploadingFiles])
+      .finally(() => {
+        if (controller.signal.aborted) return
+        uploadRef.current = null
+        setUploadingFiles(false)
+      })
+  }, [intakeImages, showToast, t, uploadFiles])
 
   const canAcceptDrop = !locked && !machineBusy && !uploadingFiles
     && (addImages !== undefined || uploadFiles !== undefined)
@@ -517,11 +574,6 @@ export function InputBar({
   const keepFocus = (e: MouseEvent<HTMLButtonElement>): void => {
     e.preventDefault()
     inputRef.current?.focus({ preventScroll: true })
-  }
-
-  const onToggleCommandMenu = (): void => {
-    const el = inputRef.current
-    if (el !== null) toggleCommandMenu?.(selectionOf(el))
   }
 
   // Ordinary sessions retain their primary Send/Stop toggle. A continuable
@@ -550,7 +602,6 @@ export function InputBar({
   // Mirror-layer decorations: a visible backdrop with transparent textarea
   // text. Claim tokens and references retain the draft's own glyph metrics,
   // so their decoration cannot drift from wrapping, selection, or the caret.
-  const deco = input === undefined ? INERT_DECORATIONS : deriveDecorations(input, lexicon)
   const backdrop: ReactNode[] = []
   {
     // Segment boundaries: the token range end, every structured-reference
@@ -652,7 +703,7 @@ export function InputBar({
       )}
       {notice?.level === 'info' && (
         <div className={css.notice} role="status">
-          {notice.text}
+          {localizeCompactOutcome(notice.text, t)}
         </div>
       )}
       {/* Trigger clicks land on the card, not the textarea: the toolbar row's
@@ -662,31 +713,47 @@ export function InputBar({
           click's reopen (close-then-open flickers the chip's open echo). */}
       <div
         ref={cardRef}
-        className={clsx(css.card, workspaceTrigger && css.cardWorkspaceTrigger)}
+        className={clsx(css.card, workspaceTrigger && css.cardWorkspaceTrigger, expanded && css.expanded)}
         data-composer-card
+        data-expanded={expanded}
         onClick={workspaceTrigger ? onRequestWorkspace : undefined}
         onPointerDown={workspaceTrigger ? (e) => { e.stopPropagation() } : undefined}
       >
+        {!workspaceTrigger && <div className={css.expandToolbar}>
+          <span className={css.newlineHint} aria-hidden={!expanded}>
+            {t('input.newlineHint', { key: ctrlEnterToSend || touchInput ? 'Enter' : 'Shift+Enter' })}
+          </span>
+          <Tooltip label={t(expanded ? 'input.collapse' : 'input.expand')} side="top">
+            <button type="button" className={css.expandButton}
+              aria-label={t(expanded ? 'input.collapse' : 'input.expand')} aria-expanded={expanded}
+              onMouseDown={keepFocus} onClick={() => { setExpanded(value => !value) }}>
+              {!expanded && <svg className={css.expandRestIcon} viewBox="0 0 24 24" width="9" height="9" fill="none" stroke="currentColor" strokeWidth="4" strokeLinecap="round" aria-hidden>
+                <path d="M 2 2 A 20 20 0 0 1 22 22" />
+              </svg>}
+              <svg className={css.expandActionIcon} viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                <path d={expanded ? 'M 21 10 H 14 V 3 M 3 14 H 10 V 21' : 'M 13 3 H 21 V 11 M 11 21 H 3 V 13'} />
+              </svg>
+            </button>
+          </Tooltip>
+        </div>}
         {overlay !== undefined && <div className={css.overlayAnchor}>{overlay}</div>}
         {accessory !== undefined && <div className={css.accessory}>{accessory}</div>}
         {renderSlot('conversation.input.attachments', {
           attachments,
+          files,
           canAcceptDrop,
           onAddFiles: intakeFiles,
           onRemoveImage: (id) => { removeImage?.(id) },
+          onRemoveFile: (path) => { removeFile?.(path) },
+          onOpenFile: (path) => { openFile?.(path) },
+          locked: locked || machineBusy,
           dropLimits: imageLimits === undefined ? undefined : {
             count: imageLimits.maxImagesPerMessage,
             size: imageSizeText(imageLimits.maxImageBytes),
           },
         })}
-        {/* One scrollport, two text layers. The hidden mirror renders draft+'\n' and stretches the
-            stack to the draft's FULL height (counting rows by '\n' cannot see soft wraps); the
-            absolutely-positioned backdrop and textarea ride that height, and .scroll — capped at 14
-            lines in CSS — is the only thing that scrolls. The caret belongs to the textarea and the
-            glyphs to the backdrop, so they can only stay together by moving together: one scroll
-            offset the browser applies to both layers at once, never a JS mirror between two boxes,
-            which a compositor-driven gesture outruns and leaves the words trailing the caret. */}
-        <div ref={scrollRef} className={css.scroll} data-input-scroll>
+        {/* Decorated drafts share one scrollport for text, highlights, and caret. */}
+        <div ref={scrollRef} className={clsx(css.scroll, nativeSizing && css.nativeSizing)} data-input-scroll>
           <div className={css.grow}>
             <div
               aria-hidden
@@ -706,6 +773,7 @@ export function InputBar({
               aria-haspopup={workspaceTrigger ? 'menu' : undefined}
               aria-expanded={workspaceTrigger ? workspacePickerOpen : undefined}
               data-phase={input?.phase ?? 'inert'}
+              data-native-sizing={nativeSizing || undefined}
               placeholder={placeholder ?? (parentOffline
                 ? t('placeholder.parentOffline')
                 : disabled
@@ -752,20 +820,6 @@ export function InputBar({
                 <IconPaperclipOutline16 size={14} />
               </button>
             </Tooltip>
-            <Tooltip label={t('input.commands')} side="top" delayMs={500}>
-              <button
-                type="button"
-                className={css.add}
-                aria-label={t('input.commands')}
-                aria-haspopup="listbox"
-                aria-expanded={commandMenuOpen}
-                disabled={locked || toggleCommandMenu === undefined}
-                onMouseDown={keepFocus}
-                onClick={onToggleCommandMenu}
-              >
-                <IconPlusOutline16 size={14} />
-              </button>
-            </Tooltip>
             <div className={css.modes}>
               {accessSelect}
               {renderSlot('conversation.input.plan', { locked })}
@@ -775,7 +829,7 @@ export function InputBar({
           <div className={css.trailing}>
             {rightItems}
             {renderSlot('conversation.input.model', { locked: modelSeatLocked })}
-            <ContextMeter useProjection={useProjection} t={t} />
+            <ContextMeter key={sessionId} useProjection={useProjection} t={t} command={command} disabled={locked || running} />
             {interruptible && (
               <Tooltip label={t('input.stop')} side="top" delayMs={500}>
                 <button

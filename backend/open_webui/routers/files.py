@@ -2,8 +2,10 @@ import logging
 import os
 import uuid
 import json
+import io
+from functools import lru_cache
 from pathlib import Path
-from typing import Optional
+from typing import Annotated, Optional
 from urllib.parse import quote
 
 from fastapi import (
@@ -18,7 +20,8 @@ from fastapi import (
     Query,
 )
 
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
+from PIL import Image, ImageOps, UnidentifiedImageError
 from sqlalchemy.orm import Session
 from open_webui.internal.db import get_session
 
@@ -33,7 +36,7 @@ from open_webui.models.files import (
 )
 
 
-from open_webui.storage.provider import Storage
+from open_webui.storage.provider import LocalStorageProvider, Storage
 
 
 from open_webui.utils.auth import get_verified_user
@@ -183,6 +186,11 @@ async def get_file_by_id(
         or user.role == "admin"
         or has_access_to_file(id, "read", user, db=db)
     ):
+        if isinstance(Storage, LocalStorageProvider):
+            file = file.model_copy(update={"meta": {
+                **(file.meta or {}),
+                "content_available": Storage.get_file_size(file.path) is not None,
+            }})
         return file
     else:
         raise HTTPException(
@@ -194,6 +202,41 @@ async def get_file_by_id(
 ############################
 # Get File Content By Id
 ############################
+
+
+@lru_cache(maxsize=256)
+def _thumbnail_bytes(path: str, modified_ns: int, size: int, edge: int = 64) -> bytes:
+    """Cache small previews by the original file's physical revision."""
+    with Image.open(path, formats=["JPEG", "PNG", "WEBP", "GIF"]) as original:
+        original.thumbnail((edge, edge))
+        image = ImageOps.exif_transpose(original).convert("RGBA")
+        output = io.BytesIO()
+        image.save(output, format="WEBP", quality=75)
+        return output.getvalue()
+
+
+@router.get("/{id}/thumbnail")
+def get_file_thumbnail_by_id(
+    id: str,
+    user=Depends(get_verified_user),
+    db: Session = Depends(get_session),
+    size: Annotated[int, Query(ge=64, le=320)] = 64,
+):
+    file = Files.get_file_by_id(id, db=db)
+    if not file or not file.path or not (
+        file.user_id == user.id or user.role == "admin"
+        or has_access_to_file(id, "read", user, db=db)
+    ):
+        raise HTTPException(status_code=404, detail=ERROR_MESSAGES.NOT_FOUND)
+    try:
+        path = Path(Storage.get_file(file.path))
+        stat = path.stat()
+        content = _thumbnail_bytes(str(path), stat.st_mtime_ns, stat.st_size, size)
+    except (FileNotFoundError, IsADirectoryError):
+        raise HTTPException(status_code=404, detail=ERROR_MESSAGES.NOT_FOUND)
+    except (OSError, UnidentifiedImageError, Image.DecompressionBombError):
+        raise HTTPException(status_code=415, detail="Image preview is unavailable")
+    return Response(content, media_type="image/webp", headers={"Cache-Control": "private, max-age=3600"})
 
 
 @router.get("/{id}/content")

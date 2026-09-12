@@ -362,9 +362,10 @@ abstract readFrom(id: SessionId, fromSeq: number, signal?: AbortSignal): Promise
 /**
  * Lightweight listing from metadata, without a full-log parse.
  * @param signal - optional cancellation for backend listing work.
+ * @param sessionIds - optional identities to select before reading stored headers.
  * @returns one header per materialized session.
  */
-abstract list(signal?: AbortSignal): Promise<SessionHeader[]>
+abstract list(signal?: AbortSignal, sessionIds?: readonly SessionId[]): Promise<SessionHeader[]>
 
 /**
  * List materialized sessions with cheap per-log change tokens.

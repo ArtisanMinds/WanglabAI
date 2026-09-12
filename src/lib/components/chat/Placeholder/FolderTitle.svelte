@@ -28,7 +28,7 @@
 
 	let showFolderModal = false;
 	let showDeleteConfirm = false;
-	let deleteFolderContents = true;
+	let deleteFolderContents = false;
 
 	const updateHandler = async ({ name, meta, data }) => {
 		if (name === '') {
@@ -151,13 +151,13 @@
 			<input type="checkbox" bind:checked={deleteFolderContents} />
 
 			<div class="text-xs text-gray-500">
-				{$i18n.t('Delete all contents inside this folder')}
+				{$i18n.t('Delete conversations in this group')}
 			</div>
 		</div>
 	</DeleteConfirmDialog>
 
 	<div class="mb-3 px-6 @md:max-w-3xl justify-between w-full flex relative group items-center">
-		<div class="text-center flex gap-3.5 items-center">
+		<div class="min-w-0 text-center flex gap-3.5 items-center">
 			<EmojiPicker
 				onClose={() => {}}
 				onSubmit={(name) => {
@@ -177,14 +177,19 @@
 				</button>
 			</EmojiPicker>
 
-			<div class="text-3xl line-clamp-1">
-				{folder.name}
+			<div class="min-w-0 text-3xl truncate" title={folder.meta?.workspace_label ?? folder.name}>
+				{folder.meta?.workspace_label ?? folder.name}
 			</div>
 		</div>
 
 		<div class="flex items-center translate-x-2.5">
 			<FolderMenu
 				align="end"
+				onNewChat={() => {
+					window.dispatchEvent(
+						new CustomEvent('wangh:folder-selected', { detail: { folderId: folder.id, folder } })
+					);
+				}}
 				onEdit={() => {
 					showFolderModal = true;
 				}}

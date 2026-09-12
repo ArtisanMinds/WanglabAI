@@ -1,0 +1,329 @@
+import base64
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+from fastapi import HTTPException
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.routing import Route
+
+from open_webui.models.folders import Folders
+from open_webui.routers import agent_files
+from open_webui.utils import files, middleware
+from open_webui.utils.agent_workspace import (
+    conversation_workspace_path,
+    project_workspace_path,
+)
+
+
+def _user():
+    return SimpleNamespace(id="user-a", role="user")
+
+
+def _request():
+    app = Starlette(
+        routes=[
+            Route(
+                "/api/v1/files/{id}/content",
+                lambda request: None,
+                name="get_file_content_by_id",
+            )
+        ]
+    )
+    return Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "scheme": "http",
+            "server": ("testserver", 80),
+            "path": "/api/chat/completions",
+            "query_string": b"",
+            "headers": [(b"content-type", b"application/json")],
+            "app": app,
+        }
+    )
+
+
+@pytest.mark.asyncio
+async def test_payload_trims_history_before_loading_images(monkeypatch):
+    loaded = []
+
+    def load_image(url, user):
+        loaded.append(url)
+        assert user.id == "user-a"
+        return f"data:image/png;base64,{url}"
+
+    monkeypatch.setattr(middleware, "is_agent_image_model", lambda model: True)
+    monkeypatch.setattr(
+        middleware, "apply_params_to_form_data", lambda data, model: data
+    )
+    monkeypatch.setattr(
+        middleware,
+        "apply_system_prompt_to_body",
+        lambda system, data, *args, **kwargs: data,
+    )
+    monkeypatch.setattr(middleware, "get_conversation_workspace_target", lambda *args: None)
+    monkeypatch.setattr(middleware, "get_image_base64_from_url", load_image)
+    monkeypatch.setattr(
+        middleware,
+        "verify_and_trim_messages",
+        lambda *args, **kwargs: {
+            "truncated": False,
+            "max_context": 256000,
+            "recommended_context": 220000,
+            "estimated_tokens": 100,
+        },
+    )
+    previous = "/api/v1/files/previous/content"
+    form_data = {
+        "model": "image-model",
+        "messages": [
+            {"role": "system", "content": "Draw clearly."},
+            {
+                "role": "user",
+                "content": [
+                    {"type": "image_url", "image_url": {"url": "discarded-user-image"}},
+                ],
+            },
+            {
+                "role": "assistant",
+                "content": f"![first](/api/v1/files/discarded/content)\n![last]({previous})",
+            },
+            {"role": "assistant", "content": "Use the previous result."},
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "Change the background."},
+                    {"type": "text", "text": "Keep the lettering."},
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": "reference", "detail": "high"},
+                    },
+                    {"type": "image_url", "image_url": {"url": "reference"}},
+                ],
+            },
+        ],
+    }
+
+    payload, _, _ = await middleware.process_chat_payload(
+        _request(), form_data, _user(), {}, {}
+    )
+
+    assert sorted(loaded) == sorted([previous, "reference"])
+    assert [message["role"] for message in payload["messages"]] == ["system", "assistant", "user"]
+    assert payload["messages"][1]["content"] == "Use the previous result."
+    content = payload["messages"][-1]["content"]
+    assert content[0]["image_url"]["url"].endswith(previous)
+    assert [part["text"] for part in content if part["type"] == "text"] == [
+        "Change the background.",
+        "Keep the lettering.",
+    ]
+    assert content[3]["image_url"]["detail"] == "high"
+
+
+def test_structured_previous_images_keep_only_the_latest():
+    previous = {"type": "image_url", "image_url": {"url": "latest", "detail": "low"}}
+    messages = [
+        {
+            "role": "assistant",
+            "content": [
+                {"type": "image_url", "image_url": {"url": "older"}},
+                previous,
+            ],
+        },
+        {"role": "user", "content": "Make it brighter."},
+    ]
+    result = middleware.trim_image_model_messages(messages)
+    assert result == [
+        {
+            "role": "user",
+            "content": [
+                previous,
+                {"type": "text", "text": "Make it brighter."},
+            ],
+        }
+    ]
+
+
+def test_image_context_keeps_only_the_previous_turn_and_is_idempotent():
+    messages = [
+        {"role": "user", "content": "Discard this old request."},
+        {"role": "assistant", "content": "![Old](expired-image)"},
+        {"role": "user", "content": "Draw a red house."},
+        {"role": "assistant", "content": "A house at sunset. ![Image](recent-image)"},
+        {"role": "user", "content": "Make it blue."},
+    ]
+    result = middleware.trim_image_model_messages(messages)
+    assert result == [
+        {"role": "user", "content": "Draw a red house."},
+        {"role": "assistant", "content": "A house at sunset."},
+        {"role": "user", "content": [
+            {"type": "image_url", "image_url": {"url": "recent-image"}},
+            {"type": "text", "text": "Make it blue."},
+        ]},
+    ]
+    assert middleware.trim_image_model_messages(result) == result
+
+
+def test_native_image_url_uses_file_identity_and_owner(monkeypatch, tmp_path):
+    image = tmp_path / "image.png"
+    image.write_bytes(b"image-data")
+    record = SimpleNamespace(
+        user_id="user-a", path=str(image), meta={"content_type": "image/png"}
+    )
+    lookup = Mock(return_value=record)
+    read = Mock(return_value=str(image))
+    monkeypatch.setattr(files.Files, "get_file_by_id", lookup)
+    monkeypatch.setattr(files.Storage, "get_file", read)
+    monkeypatch.setattr(files, "has_access_to_file", lambda *args: False)
+
+    result = files.get_image_base64_from_url(
+        "/api/v1/files/image-id/content?attachment=true", _user()
+    )
+    assert result == "data:image/png;base64," + base64.b64encode(b"image-data").decode()
+    lookup.assert_called_once_with("image-id")
+
+    record.user_id = "user-b"
+    read.reset_mock()
+    assert (
+        files.get_image_base64_from_url("/api/v1/files/image-id/content", _user())
+        is None
+    )
+    read.assert_not_called()
+
+
+def test_image_download_target_preserves_native_file_url_and_existing_query():
+    content = "![Image](/api/v1/files/image-a/content?version=2&attachment=false)"
+    result = files.ensure_image_download_links(content)
+    assert result.startswith(content)
+    assert "[Download](/api/v1/files/image-a/content?version=2&attachment=true)" in result
+    assert files.ensure_image_download_links(result) == result
+
+
+@pytest.mark.parametrize("download_path", ["/cdn/image.png", "/cdn/download/image.png"])
+def test_generated_image_and_provider_download_share_the_saved_file(monkeypatch, download_path):
+    monkeypatch.setattr(files, "get_image_data", Mock(return_value=(b"image", "image/png")))
+    upload = Mock(return_value=(SimpleNamespace(id="image-a"), "/api/v1/files/image-a/content"))
+    monkeypatch.setattr(files, "upload_image", upload)
+    content = (
+        "Generated image\n\n![Image](https://provider.test/cdn/image.png)\n\n"
+        f"[Download](https://provider.test{download_path})"
+    )
+
+    result = files.convert_markdown_generated_images_to_local(_request(), content, {}, _user())
+    result = files.ensure_image_download_links(result)
+
+    assert "https://provider.test" not in result
+    assert result.count("[Download](/api/v1/files/image-a/content?attachment=true)") == 1
+    upload.assert_called_once()
+
+
+def test_unrelated_link_does_not_hide_the_image_download():
+    content = "![Image](/api/v1/files/image-a/content)\n\n[Source](https://reference.test)"
+    result = files.ensure_image_download_links(content)
+    assert "[Download](/api/v1/files/image-a/content?attachment=true)" in result
+    assert "[Source](https://reference.test)" in result
+    assert files.ensure_image_download_links(result) == result
+
+
+def test_selected_subdirectory_is_preserved_for_generated_images(monkeypatch):
+    root = project_workspace_path(7)
+    folder = SimpleNamespace(
+        id="src",
+        name="src",
+        parent_id=None,
+        meta={
+            "workspace_project_id": 7,
+            "workspace_root": f"{root}/src",
+        },
+    )
+    folder_lookup = Mock(return_value="src")
+    monkeypatch.setattr(files.Chats, "get_chat_folder_id", folder_lookup)
+    monkeypatch.setattr(Folders, "get_folders_by_user_id", lambda user_id: [folder])
+    scope = agent_files.WorkspaceScope("user-a", 7, None, root)
+    project_lookup = Mock(return_value=scope)
+    monkeypatch.setattr(agent_files, "_workspace_scope", project_lookup)
+    user = _user()
+
+    assert files.get_conversation_workspace_target({"chat_id": "chat-a"}, user) == (
+        scope,
+        "src",
+    )
+    folder_lookup.assert_called_once_with("chat-a", "user-a")
+    project_lookup.assert_called_once_with(user, 7)
+
+
+def test_unselected_workspace_uses_a_private_conversation_directory(monkeypatch):
+    monkeypatch.setattr(files.Chats, "get_chat_folder_id", lambda *args: None)
+    first, directory = files.get_conversation_workspace_target({"chat_id": "chat-a"}, _user())
+    second, _ = files.get_conversation_workspace_target({"chat_id": "chat-b"}, _user())
+    assert first.root == conversation_workspace_path(None, "user-a", "chat-a")
+    assert first.root != second.root
+    assert directory == "."
+    assert first.metered is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("unavailable", [False, True])
+async def test_generated_image_keeps_native_identity_and_copies_original_bytes(
+    monkeypatch, unavailable
+):
+    request = _request()
+    workspace = agent_files.WorkspaceScope("user-a", 7, None, project_workspace_path(7))
+    request.state.image_workspace_target = (workspace, "src")
+    request.state.generated_image_files = []
+    image = SimpleNamespace(id="generated-id", filename="generated-image.png")
+    native_upload = Mock(return_value=image)
+    association = Mock()
+    update = Mock()
+    uploads = []
+    monkeypatch.setattr(files, "upload_file_handler", native_upload)
+    monkeypatch.setattr(files.Chats, "insert_chat_files", association)
+    monkeypatch.setattr(files.Files, "update_file_metadata_by_id", update)
+
+    async def upload(request, user, directory, scope):
+        assert user.id == "user-a"
+        assert scope is workspace
+        assert directory == "src"
+        async with request.form() as form:
+            file = form["file"]
+            uploads.append((file.filename, await file.read(), file.content_type))
+        if unavailable:
+            raise HTTPException(status_code=503, detail="Workspace unavailable")
+        return {"path": "src/generated-id_generated-image.png"}
+
+    monkeypatch.setattr(agent_files, "upload_to_workspace", upload)
+    metadata = {"chat_id": "chat-a", "message_id": "message-a"}
+    record, url = files.upload_image(
+        request, b"original-image", "image/png", metadata, _user()
+    )
+    assert record is image
+    assert url == "/api/v1/files/generated-id/content"
+    association.assert_called_once_with(
+        chat_id="chat-a",
+        message_id="message-a",
+        file_ids=["generated-id"],
+        user_id="user-a",
+        db=None,
+    )
+
+    await files.save_generated_images_to_workspace(request, _user())
+    await files.save_generated_images_to_workspace(request, _user())
+    assert uploads == [
+        ("generated-id_generated-image.png", b"original-image", "image/png")
+    ]
+    assert request.state.generated_image_files == []
+    if unavailable:
+        update.assert_not_called()
+    else:
+        update.assert_called_once_with(
+            "generated-id",
+            {
+                "workspace": {
+                    "root": workspace.root,
+                    "path": "src/generated-id_generated-image.png",
+                    "project_id": 7,
+                }
+            },
+        )

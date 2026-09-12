@@ -15,7 +15,7 @@ import type { ReactNode } from 'react'
 import type { PropsRenderSlots, PropsRuntime, PropsStore } from '@deepseek-ai/dsh-client-ui-slots'
 import { dshEmbedded } from '@deepseek-ai/dsh-client-runtime/client'
 import {
-  clampWidth, computeColumns, DETAILS_MAX, DETAILS_MIN,
+  clampWidth, computeColumns, CENTER_MIN, DETAILS_DEFAULT, DETAILS_MAX, DETAILS_MIN,
   SIDEBAR_AUTO_COLLAPSE, SIDEBAR_DEFAULT,
 } from './columns.ts'
 import {
@@ -32,8 +32,8 @@ export type AppFrameProps =
   & PropsStore<ReturnType<typeof createLayoutStore>>
 
 /** Center column grid item (session-body building block). */
-function CenterColumn(props: { children?: ReactNode }) {
-  return <div className={css.centerCol}>{props.children}</div>
+function CenterColumn(props: { children?: ReactNode; hidden: boolean }) {
+  return <div className={css.centerCol} hidden={props.hidden}>{props.children}</div>
 }
 
 /** Details column grid item. */
@@ -127,11 +127,11 @@ export function AppFrame({
   const lastSession = useRef(detailsSession)
   useLayoutEffect(() => {
     if (detailsSession === undefined) return
-    if (lastSession.current !== undefined && lastSession.current !== detailsSession) {
+    if (!embedded && lastSession.current !== undefined && lastSession.current !== detailsSession) {
       actions.closeDetails()
     }
     lastSession.current = detailsSession
-  }, [actions, detailsSession])
+  }, [actions, detailsSession, embedded])
 
   // Track the frame's own box (not the window): rAF-throttled ResizeObserver.
   useEffect(() => {
@@ -173,8 +173,9 @@ export function AppFrame({
     viewport.width,
     sidebarPreference,
     detailsSession === undefined ? 0 : panels.details,
-    { sidebarHidden: embedded },
+    { sidebarHidden: embedded, preferDetails: embedded },
   )
+  const conversationHidden = embedded && cols.details > 0 && cols.center === 0
   const colsRef = useRef(cols)
   colsRef.current = cols
   // A narrow shell can leave less than CENTER_MIN + DETAILS_MIN. Keep the
@@ -212,8 +213,17 @@ export function AppFrame({
     actions.setSidebar(sidebarBase.current + dx)
   }, [actions])
   const onDetailsDrag = useCallback((dx: number) => {
-    actions.setDetails(detailsBase.current - dx)
-  }, [actions])
+    actions.setDetails(detailsBase.current - dx, embedded ? viewport.width : DETAILS_MAX)
+  }, [actions, embedded, viewport.width])
+  const toggleConversation = (): void => {
+    if (!conversationHidden) {
+      actions.setDetails(viewport.width, viewport.width)
+    } else if (viewport.width < CENTER_MIN + DETAILS_MIN) {
+      actions.closeDetails()
+    } else {
+      actions.setDetails(Math.min(DETAILS_DEFAULT, Math.floor(viewport.width / 2), viewport.width - CENTER_MIN), viewport.width)
+    }
+  }
   const onTerminalDrag = useCallback((dy: number) => {
     actions.setTerminalHeight(Math.min(terminalMaxHeight, terminalBase.current - dy))
   }, [actions, terminalMaxHeight])
@@ -234,6 +244,7 @@ export function AppFrame({
       data-sidebar-collapsed={sidebarCollapsed || undefined}
       data-details-collapsed={displayedDetails === 0 || undefined}
       data-details-overlay={detailsOverlay || undefined}
+      data-conversation-hidden={conversationHidden || undefined}
       data-terminal-open={terminalOpen || undefined}
       data-dragging={dragging || undefined}
     >
@@ -254,10 +265,10 @@ export function AppFrame({
             the shell's own pending rendering. The conversation
             is session-maybe; the strict details entry naturally renders
             empty while no session is current. */}
-        <CenterColumn>{renderSlot('conversation', {})}</CenterColumn>
+        <CenterColumn hidden={conversationHidden}>{renderSlot('conversation', {})}</CenterColumn>
         {displayedDetails > 0 && (
           <DetailsColumn {...(detailsOverlay ? { overlayWidth: displayedDetails } : {})}>
-            {renderSlot('details', {})}
+            {renderSlot('details', embedded ? { conversationHidden, toggleConversation } : {})}
           </DetailsColumn>
         )}
       </>

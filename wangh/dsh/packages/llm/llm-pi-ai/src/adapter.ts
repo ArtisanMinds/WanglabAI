@@ -286,12 +286,16 @@ export class PiAiAdapter extends LlmAdapter {
       // Only a cap the deployment configured is a request default; the
       // catalog's `maxTokens` sizes the model and stops there.
       const configuredMaxTokens = profile.configuredMaxTokens.get(model)
+      const compactionThresholdTokens = profile.compactionThresholdTokens.get(model)
       return {
         provider,
         id: model,
         name: resolvedModel.name,
         inputModalities: [...resolvedModel.input],
-        context: { contextWindow: resolvedModel.contextWindow },
+        context: {
+          contextWindow: resolvedModel.contextWindow,
+          ...compactionThresholdTokens === undefined ? {} : { compactionThresholdTokens },
+        },
         ...configuredMaxTokens === undefined ? {} : { defaultMaxTokens: configuredMaxTokens },
         ...reasoningInfo(resolvedModel, defaultLevel),
       }
@@ -310,12 +314,37 @@ export class PiAiAdapter extends LlmAdapter {
     const snapshot = this.current()
     const profile = this.profileOf(snapshot, options.provider)
     const model = this.modelOf(snapshot, options.provider, options.model)
-    // Metadata calls have tiny visible-output budgets and no use for hidden
-    // reasoning. Omitting the option also avoids invalid Anthropic requests
-    // whose thinking budget cannot fit inside the output cap.
-    const reasoning = options.purpose === 'session-title' || options.purpose === 'chat-tags'
+    if (profile.imageGeneration) {
+      const messages = options.messages.filter(message =>
+        message.role === 'assistant' || (message.role === 'user' && message.source.kind === 'user'))
+      let users = 0
+      let start = messages.length
+      for (let index = messages.length - 1; index >= 0; index -= 1) {
+        if (messages[index]?.role !== 'user') continue
+        start = index
+        if (++users === 2) break
+      }
+      const { system: _system, ...request } = options
+      options = {
+        ...request,
+        messages: messages.slice(start).flatMap(message => {
+          const content = message.content.filter(block => block.type === 'text' || block.type === 'image')
+          if (content.length === 0) return []
+          if (message.source.kind !== 'model') return [{ ...message, content }]
+          const { replayState: _replayState, ...source } = message.source
+          return [{ ...message, content, source }]
+        }),
+        tools: [],
+      }
+    }
+    // Gemini models that cannot disable thinking still require their lowest
+    // supported level for metadata calls. Other APIs keep the small title budget.
+    const metadataCall = options.purpose === 'session-title' || options.purpose === 'chat-tags'
+    const reasoning = metadataCall && model.api !== 'google-generative-ai'
       ? undefined
-      : resolveReasoningLevel(model, options.reasoningEffort ?? profile.reasoning)
+      : resolveReasoningLevel(model, metadataCall
+          ? defaultReasoningLevel(model, undefined)
+          : options.reasoningEffort ?? profile.reasoning ?? defaultReasoningLevel(model, undefined))
     const apiKey = await this.config.resolveApiKey(options.provider, profile)
 
     const consumer = new AbortController()
@@ -349,17 +378,27 @@ export class PiAiAdapter extends LlmAdapter {
         ? toPiContext(options, undefined, onReplayDegrade, undefined, replayTarget)
         : await toPiContext(options, attachments, onReplayDegrade, profile.maxRequestImageBytes, replayTarget)
       const context = normalizePiContext(convertedContext, model.api)
-      const events = snapshot.models.streamSimple(model, context, {
+      const nativeId = profile.requestModelIds.get(model.id)
+      const requestModel = nativeId === undefined ? model : { ...model, id: nativeId }
+      // Rebind only history already admitted for this exact route and model.
+      // Native serializers compare these ids before retaining thought signatures.
+      if (requestModel.id !== model.id) {
+        context.messages = context.messages.map(message => message.role === 'assistant'
+          && message.provider === model.provider && message.model === model.id
+          ? { ...message, model: requestModel.id } : message)
+      }
+      const events = snapshot.models.streamSimple(requestModel, context, {
         ...profileOptions(profile, reasoning, apiKey),
+        ...options.purpose === 'compaction' ? { cacheRetention: 'none' as const } : {},
         ...options.temperature === undefined ? {} : { temperature: options.temperature },
-        ...options.maxTokens === undefined ? {} : { maxTokens: options.maxTokens },
+        ...options.maxTokens === undefined ? {} : { maxTokens: Math.min(options.maxTokens, model.maxTokens) },
         ...options.sessionId === undefined ? {} : { sessionId: String(options.sessionId) },
         signal: watchdog.signal,
         // Profile headers are deployment-owned; attribution names are
         // Harness-owned and therefore win collisions.
         headers: requestHeaders(profile.headers, options.purpose),
       })
-      const iterator = toStreamChunks(events, model.contextWindow, profile.replayIdentity, options.signal)[Symbol.asyncIterator]()
+      const iterator = toStreamChunks(events, model.contextWindow, profile.replayIdentity, options.signal, model.id)[Symbol.asyncIterator]()
       let exhausted = false
       try {
         while (true) {

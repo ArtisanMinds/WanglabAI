@@ -3,22 +3,21 @@
 
 	import { onMount, getContext, tick } from 'svelte';
 	import { models, user } from '$lib/stores';
-	import {
-		WEBUI_BASE_URL,
-		DEFAULT_CAPABILITIES,
-		LEGACY_REASONING_FIELDS
-	} from '$lib/constants';
+	import { DEFAULT_CAPABILITIES, LEGACY_REASONING_FIELDS } from '$lib/constants';
 
 	import AdvancedParams from '$lib/components/chat/Settings/Advanced/AdvancedParams.svelte';
 	import Tags from '$lib/components/common/Tags.svelte';
 	import Capabilities from '$lib/components/workspace/Models/Capabilities.svelte';
 	import LongTextEditor from '$lib/components/common/LongTextEditor.svelte';
-	import AccessControl from '../common/AccessControl.svelte';
 	import Spinner from '$lib/components/common/Spinner.svelte';
-	import XMark from '$lib/components/icons/XMark.svelte';
 	import AccessControlModal from '../common/AccessControlModal.svelte';
 	import LockClosed from '$lib/components/icons/LockClosed.svelte';
 	import { updateModelAccessGrants } from '$lib/apis/models';
+	import {
+		modelGroupName,
+		normalizeModelGroup,
+		type ModelGroupConfig
+	} from '$lib/utils/model-groups';
 
 	const i18n = getContext('i18n');
 
@@ -29,27 +28,23 @@
 	export let edit = false;
 
 	export let preset = true;
+	export let modelGroups: ModelGroupConfig[] = [];
+	let groupName = 'Default';
+	let limits: {
+		max_context_tokens?: number;
+		compaction_threshold_tokens?: number;
+		max_output_tokens?: number;
+	} = {};
 
 	let loading = false;
-	let success = false;
-
-	let filesInputElement;
-	let inputFiles;
 
 	let showAdvanced = false;
-	let showPreview = false;
 	let showAccessControlModal = false;
 
 	let loaded = false;
 
-	// ///////////
-	// model
-	// ///////////
-
 	let id = '';
 	let name = '';
-
-	let enableDescription = true;
 
 	$: if (!edit) {
 		if (name) {
@@ -65,7 +60,6 @@
 		base_model_id: null,
 		name: '',
 		meta: {
-			profile_image_url: `${WEBUI_BASE_URL}/static/favicon.png`,
 			description: '',
 			tags: []
 		},
@@ -74,10 +68,31 @@
 
 	let params: any = {};
 
-	let capabilities = { ...DEFAULT_CAPABILITIES };
+	let capabilities: typeof DEFAULT_CAPABILITIES & { output_text?: boolean } = { ...DEFAULT_CAPABILITIES };
 	let accessGrants = [];
 	const submitHandler = async () => {
 		loading = true;
+		if (!capabilities.text && !capabilities.vision) {
+			toast.error($i18n.t('Select at least one input modality'));
+			loading = false;
+			return;
+		}
+		if (capabilities.output_text === false && !capabilities.is_image_model) {
+			toast.error($i18n.t('Select at least one output modality'));
+			loading = false;
+			return;
+		}
+		if (!preset) {
+			if (
+				limits.compaction_threshold_tokens &&
+				limits.max_context_tokens &&
+				limits.compaction_threshold_tokens >= limits.max_context_tokens
+			) {
+				toast.error($i18n.t('Compaction threshold must be smaller than context length'));
+				loading = false;
+				return;
+			}
+		}
 
 		info.id = id;
 		info.name = name;
@@ -96,26 +111,36 @@
 			return;
 		}
 
-			info.params = { ...info.params, ...params };
-			delete info.params.function_calling;
-			for (const key of LEGACY_REASONING_FIELDS) {
-				delete info[key];
-				delete info.meta[key];
-				delete info.params[key];
-			}
+		info.params = { ...info.params, ...params };
+		delete info.params.function_calling;
+		for (const key of LEGACY_REASONING_FIELDS) {
+			delete info[key];
+			delete info.meta[key];
+			delete info.params[key];
+		}
 
-		// In edit mode, access grants are saved immediately via AccessControlModal
-		// onChange handler. Including them here would race with that save and
-		// trigger a unique-constraint violation in the access_grant table,
-		// causing the entire update to appear to fail (null response).
+		// AccessControlModal persists grants immediately when editing.
 		info.access_grants = edit ? null : accessGrants;
 		info.meta.capabilities = capabilities;
-
-		if (enableDescription) {
-			info.meta.description = info.meta.description.trim() === '' ? null : info.meta.description;
-		} else {
-			info.meta.description = null;
+		if (!preset) {
+			info.meta.tags = [
+				{ name: normalizeModelGroup(groupName) },
+				...(info.meta.tags ?? []).slice(1)
+			];
+			for (const key of [
+				'max_context_tokens',
+				'compaction_threshold_tokens',
+				'max_output_tokens'
+			] as const) {
+				if (limits[key]) info.meta[key] = limits[key];
+				else delete info.meta[key];
+			}
+			delete info.meta.recommended_context_tokens;
+			delete info.meta.recommended_output_tokens;
+			delete info.params.max_tokens;
 		}
+
+		info.meta.description = info.meta.description?.trim() || null;
 
 		for (const key of [
 			'suggestion_prompts',
@@ -144,30 +169,34 @@
 		await onSubmit(info);
 
 		loading = false;
-		success = false;
 	};
 
 	onMount(async () => {
-		// Scroll to top 'workspace-container' element
 		const workspaceContainer = document.getElementById('workspace-container');
 		if (workspaceContainer) {
 			workspaceContainer.scrollTop = 0;
 		}
 
 		if (model) {
+			groupName = modelGroupName(model);
+			const contextLimit = model.meta?.max_context_tokens ?? model.contextWindow ?? 256_000;
+			const compactLimit = model.meta?.compaction_threshold_tokens ?? model.meta?.recommended_context_tokens;
+			limits = {
+				max_context_tokens: contextLimit,
+				compaction_threshold_tokens:
+					compactLimit > 0 && compactLimit < contextLimit
+						? compactLimit : Math.min(220_000, Math.floor(contextLimit * 220 / 256)),
+				max_output_tokens: model.meta?.max_output_tokens ?? model.maxTokens
+			};
 			name = model.name;
 			await tick();
 
 			id = model.id;
 
-			enableDescription = model?.meta?.description !== null;
-
 			if (model.base_model_id) {
 				const base_model = $models
 					.filter((m) => !m?.preset || (edit && m.id === model.base_model_id))
 					.find((m) => [model.base_model_id, `${model.base_model_id}:latest`].includes(m.id));
-
-				console.log('base_model', base_model);
 
 				if (base_model) {
 					model.base_model_id = base_model.id;
@@ -176,10 +205,10 @@
 				}
 			}
 
-				params = { ...params, ...model?.params };
-				delete params.system;
-				delete params.function_calling;
-				for (const key of LEGACY_REASONING_FIELDS) delete params[key];
+			params = { ...params, ...model?.params };
+			delete params.system;
+			delete params.function_calling;
+			for (const key of LEGACY_REASONING_FIELDS) delete params[key];
 			params.stop = params?.stop
 				? (typeof params.stop === 'string' ? params.stop.split(',') : (params?.stop ?? [])).join(
 						','
@@ -203,7 +232,6 @@
 					)
 				)
 			};
-			console.log(model);
 		}
 
 		loaded = true;
@@ -261,83 +289,6 @@
 	{/if}
 
 	<div class="w-full max-h-full flex justify-center">
-		<input
-			bind:this={filesInputElement}
-			bind:files={inputFiles}
-			type="file"
-			hidden
-			accept="image/*"
-			on:change={() => {
-				let reader = new FileReader();
-				reader.onload = (event) => {
-					let originalImageUrl = `${event.target?.result}`;
-
-					// For animated formats (gif, webp), skip resizing to preserve animation
-					const fileType = (inputFiles[0] as any)?.['type'];
-					if (fileType === 'image/gif' || fileType === 'image/webp') {
-						info.meta.profile_image_url = originalImageUrl;
-						inputFiles = null;
-						filesInputElement.value = '';
-						return;
-					}
-
-					const img = new Image();
-					img.src = originalImageUrl;
-
-					img.onload = function () {
-						const canvas = document.createElement('canvas');
-						const ctx = canvas.getContext('2d');
-
-						// Calculate the aspect ratio of the image
-						const aspectRatio = img.width / img.height;
-
-						// Calculate the new width and height to fit within 100x100
-						let newWidth, newHeight;
-						if (aspectRatio > 1) {
-							newWidth = 250 * aspectRatio;
-							newHeight = 250;
-						} else {
-							newWidth = 250;
-							newHeight = 250 / aspectRatio;
-						}
-
-						// Set the canvas size
-						canvas.width = 250;
-						canvas.height = 250;
-
-						// Calculate the position to center the image
-						const offsetX = (250 - newWidth) / 2;
-						const offsetY = (250 - newHeight) / 2;
-
-						// Draw the image on the canvas
-						ctx.drawImage(img, offsetX, offsetY, newWidth, newHeight);
-
-						// Get the base64 representation of the compressed image
-						const compressedSrc = canvas.toDataURL('image/webp', 0.8);
-
-						// Display the compressed image
-						info.meta.profile_image_url = compressedSrc;
-
-						inputFiles = null;
-						filesInputElement.value = '';
-					};
-				};
-
-				if (
-					inputFiles &&
-					inputFiles.length > 0 &&
-					['image/gif', 'image/webp', 'image/jpeg', 'image/png', 'image/svg+xml'].includes(
-						(inputFiles[0] as any)?.['type']
-					)
-				) {
-					reader.readAsDataURL(inputFiles[0]);
-				} else {
-					console.log(`Unsupported File Type '${(inputFiles[0] as any)?.['type']}'.`);
-					inputFiles = null;
-				}
-			}}
-		/>
-
 		{#if !edit || (edit && model)}
 			<form
 				class="flex flex-col md:flex-row w-full gap-3 md:gap-6"
@@ -347,79 +298,12 @@
 			>
 				<div class="w-full px-1">
 					<div class="flex flex-row gap-4 md:gap-6 w-full">
-						<div class="self-start flex justify-center my-2 shrink-0">
-							<div class="self-center">
-								<button
-									class="rounded-2xl flex shrink-0 items-center {info.meta.profile_image_url !==
-									`${WEBUI_BASE_URL}/static/favicon.png`
-										? 'bg-transparent'
-										: 'bg-white'} shadow-xl group relative"
-									type="button"
-									aria-label={$i18n.t('Upload profile image')}
-									on:click={() => {
-										filesInputElement.click();
-									}}
-								>
-									{#if info.meta.profile_image_url}
-										<img
-											src={info.meta.profile_image_url}
-											alt="model profile"
-											class="rounded-xl size-20 md:size-48 object-cover shrink-0"
-										/>
-									{:else}
-										<img
-											src="{WEBUI_BASE_URL}/static/favicon.png"
-											alt="model profile"
-											class=" rounded-xl size-20 md:size-48 object-cover shrink-0"
-										/>
-									{/if}
-
-									<div class="absolute bottom-0 right-0 z-10">
-										<div class="m-1.5">
-											<div
-												class="shadow-xl p-1 rounded-full border-2 border-white bg-gray-800 text-white group-hover:bg-gray-600 transition dark:border-black dark:bg-white dark:group-hover:bg-gray-200 dark:text-black"
-											>
-												<svg
-													xmlns="http://www.w3.org/2000/svg"
-													viewBox="0 0 16 16"
-													fill="currentColor"
-													class="size-5"
-												>
-													<path
-														fill-rule="evenodd"
-														d="M2 4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V4Zm10.5 5.707a.5.5 0 0 0-.146-.353l-1-1a.5.5 0 0 0-.708 0L9.354 9.646a.5.5 0 0 1-.708 0L6.354 7.354a.5.5 0 0 0-.708 0l-2 2a.5.5 0 0 0-.146.353V12a.5.5 0 0 0 .5.5h8a.5.5 0 0 0 .5-.5V9.707ZM12 5a1 1 0 1 1-2 0 1 1 0 0 1 2 0Z"
-														clip-rule="evenodd"
-													/>
-												</svg>
-											</div>
-										</div>
-									</div>
-
-									<div
-										class="absolute top-0 bottom-0 left-0 right-0 bg-white dark:bg-black rounded-lg opacity-0 group-hover:opacity-20 transition"
-									></div>
-								</button>
-
-								<div class="flex w-full mt-1 justify-end">
-									<button
-										class="px-2 py-1 text-gray-500 rounded-lg text-xs"
-										on:click={() => {
-											info.meta.profile_image_url = `${WEBUI_BASE_URL}/static/favicon.png`;
-										}}
-										type="button"
-									>
-										{$i18n.t('Reset Image')}</button
-									>
-								</div>
-							</div>
-						</div>
-
 						<div class="flex flex-col w-full flex-1">
 							<div class="flex justify-between items-start my-2">
 								<div class=" flex flex-col w-full">
 									<div class="flex-1 w-full">
 										<input
-											class="text-3xl w-full bg-transparent outline-hidden"
+											class="text-xl w-full bg-transparent outline-hidden"
 											placeholder={$i18n.t('Model Name')}
 											bind:value={name}
 											required
@@ -434,16 +318,6 @@
 												bind:value={id}
 												disabled={edit}
 												required
-											/>
-										</div>
-									</div>
-
-									<div class="flex-1">
-										<div>
-											<input
-												class="text-xs w-full bg-transparent text-gray-500 outline-hidden"
-												placeholder={$i18n.t('Model Logo URL')}
-												bind:value={info.meta.profile_image_url}
 											/>
 										</div>
 									</div>
@@ -491,96 +365,80 @@
 							{/if}
 
 							{#if !preset}
-								<div class="my-2">
-									<div class="text-xs font-bold">
-										{$i18n.t('Context Length')}
-									</div>
-									<div class="mt-1 flex justify-between text-xs">
-										<span class="min-w-36">
-											{$i18n.t('Max Context Tokens')}
-										</span>
-										<input
-											class="w-full flex flex-1 text-xs bg-gray-50 dark:text-gray-300 dark:bg-gray-850 outline-hidden"
-											type="number"
-											step="1000"
-											min="0"
-											bind:value={info.meta.max_context_tokens}
-											placeholder="128000"
-											autocomplete="off"
-										/>
-									</div>
-									<div class="mt-1 flex justify-between text-xs">
-										<span class="min-w-36">
-											{$i18n.t('Recommended Context Tokens')}
-										</span>
-										<input
-											class="w-full flex flex-1 text-xs bg-gray-50 dark:text-gray-300 dark:bg-gray-850 outline-hidden"
-											type="number"
-											step="1000"
-											min="0"
-											bind:value={info.meta.recommended_context_tokens}
-											placeholder="64000"
-											autocomplete="off"
-										/>
-									</div>
+								<div class="my-4 space-y-4">
+									{#each [['max_context_tokens', 'Maximum context length'], ['compaction_threshold_tokens', 'Auto-compaction threshold'], ['max_output_tokens', 'Maximum output length']] as [key, label]}
+										<label class="flex min-w-0 flex-col gap-1 text-sm">
+											<span class="text-xs font-medium text-gray-500">{$i18n.t(label)}</span>
+											<input
+												class="w-full min-w-0 bg-transparent py-1 text-sm text-gray-900 outline-hidden tabular-nums dark:text-gray-100"
+												type="number"
+												min="1"
+												step="1"
+												bind:value={limits[key]}
+												placeholder={$i18n.t('Automatic')}
+											/>
+										</label>
+									{/each}
 								</div>
 							{/if}
 
-							<div class="mb-1">
-								<div class="mb-1 flex w-full justify-between items-center">
-									<div class=" self-center text-xs font-medium text-gray-500">
-										{$i18n.t('Description')}
+							<div class="w-full mb-3 max-w-full">
+								{#if !preset}
+									<label class="flex min-w-0 flex-col gap-1">
+										<span class="text-xs font-medium text-gray-500">{$i18n.t('Model group')}</span>
+										<input
+											class="w-full min-w-0 bg-transparent py-1 text-sm outline-hidden"
+											list="model-display-groups"
+											maxlength="128"
+											value={groupName}
+											on:input={(event) => {
+												groupName = event.currentTarget.value;
+											}}
+											placeholder={$i18n.t('Default')}
+										/>
+									</label>
+									<datalist id="model-display-groups">
+										{#each modelGroups as group (group.name)}
+											<option value={group.name}></option>
+										{/each}
+									</datalist>
+								{:else}
+									<div class="">
+										<Tags
+											tags={info?.meta?.tags ?? []}
+											on:delete={(e) => {
+												const tagName = e.detail;
+												info.meta.tags = info.meta.tags.filter((tag) => tag.name !== tagName);
+											}}
+											on:add={(e) => {
+												const tagName = e.detail;
+												if (!(info?.meta?.tags ?? null)) {
+													info.meta.tags = [{ name: tagName }];
+												} else {
+													info.meta.tags = [...info.meta.tags, { name: tagName }];
+												}
+											}}
+										/>
 									</div>
-
-									<button
-										class="p-1 text-xs flex rounded-sm transition"
-										type="button"
-										aria-pressed={enableDescription ? 'true' : 'false'}
-										aria-label={enableDescription
-											? $i18n.t('Custom description enabled')
-											: $i18n.t('Default description enabled')}
-										on:click={() => {
-											enableDescription = !enableDescription;
-										}}
-									>
-										{#if !enableDescription}
-											<span class="ml-2 self-center">{$i18n.t('Default')}</span>
-										{:else}
-											<span class="ml-2 self-center">{$i18n.t('Custom')}</span>
-										{/if}
-									</button>
-								</div>
-
-								{#if enableDescription}
-									<LongTextEditor
-										className=" text-sm w-full bg-transparent outline-hidden resize-none overflow-y-hidden "
-										placeholder={$i18n.t('Add a short description about what this model does')}
-										showHistoryControls={false}
-										bind:value={info.meta.description}
-									/>
 								{/if}
 							</div>
 
-							<div class="w-full mb-1 max-w-full">
-								<div class="">
-									<Tags
-										tags={info?.meta?.tags ?? []}
-										on:delete={(e) => {
-											const tagName = e.detail;
-											info.meta.tags = info.meta.tags.filter((tag) => tag.name !== tagName);
-										}}
-										on:add={(e) => {
-											const tagName = e.detail;
-											if (!(info?.meta?.tags ?? null)) {
-												info.meta.tags = [{ name: tagName }];
-											} else {
-												info.meta.tags = [...info.meta.tags, { name: tagName }];
-											}
-										}}
-									/>
+							<div class="mb-3">
+								<div class="mb-1 text-xs font-medium text-gray-500">
+									{$i18n.t('Description')}
 								</div>
+								<LongTextEditor
+									className="text-sm w-full bg-transparent py-1 outline-hidden resize-none overflow-y-hidden"
+									placeholder={$i18n.t('Add a short description about what this model does')}
+									showHistoryControls={false}
+									bind:value={info.meta.description}
+								/>
 							</div>
 						</div>
+					</div>
+
+					<div class="my-4">
+						<Capabilities bind:capabilities />
 					</div>
 
 					<div class="my-2">
@@ -613,16 +471,10 @@
 
 							{#if showAdvanced}
 								<div class="my-2">
-									<AdvancedParams admin={true} custom={true} bind:params />
+									<AdvancedParams admin={true} custom={true} showMaxTokens={preset} bind:params />
 								</div>
 							{/if}
 						</div>
-					</div>
-
-					<hr class=" border-gray-100/30 dark:border-gray-850/30 my-2" />
-
-					<div class="my-4">
-						<Capabilities bind:capabilities />
 					</div>
 
 					<hr class=" border-gray-100/30 dark:border-gray-850/30 my-4" />
@@ -649,38 +501,6 @@
 								</div>
 							{/if}
 						</button>
-					</div>
-
-					<div class="my-2 text-gray-300 dark:text-gray-700 pb-20">
-						<div class="flex w-full justify-between mb-2">
-							<div class=" self-center text-sm font-medium">{$i18n.t('JSON Preview')}</div>
-
-							<button
-								class="p-1 px-3 text-xs flex rounded-sm transition"
-								type="button"
-								on:click={() => {
-									showPreview = !showPreview;
-								}}
-							>
-								{#if showPreview}
-									<span class="ml-2 self-center">{$i18n.t('Hide')}</span>
-								{:else}
-									<span class="ml-2 self-center">{$i18n.t('Show')}</span>
-								{/if}
-							</button>
-						</div>
-
-						{#if showPreview}
-							<div>
-								<textarea
-									class="text-sm w-full bg-transparent outline-hidden resize-none"
-									rows="10"
-									value={JSON.stringify(info, null, 2)}
-									disabled
-									readonly
-								></textarea>
-							</div>
-						{/if}
 					</div>
 				</div>
 			</form>

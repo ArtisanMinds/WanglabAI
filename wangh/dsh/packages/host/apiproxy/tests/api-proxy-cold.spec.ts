@@ -36,6 +36,25 @@ function header(id: string, createdAt: number, extra: Partial<SessionHeader> = {
 }
 
 describe('sessions.list cold merge', () => {
+  it('selects attached and cold identities before fetching persisted headers', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(UserQuestionService)
+    await ctx.plugin(AgentRegistry)
+    ctx.sessions.create(sid('live'), { meta: { cwd: '/live' } })
+    ctx.sessions.create(sid('other-live'), { meta: { cwd: '/other' } })
+    const list = vi.fn(() => Promise.resolve([header('cold', 1), header('other-cold', 2)]))
+    ctx.provide('sessionPersistence', { list } as never)
+    const api = createApiProxy(ctx, { defaultModelSelection: () => ({ provider: 'p', model: 'm' }), cwd: '/tmp' })
+    const sessionIds = [sid('live'), sid('cold')]
+    const response = await api.sessions.list(request({ sessionIds }))
+    expect(response.result.ok).toBe(true)
+    if (!response.result.ok) throw new Error('listing failed')
+    expect(response.result.value.items.map(item => item.sessionId).sort()).toEqual(['cold', 'live'])
+    expect(list).toHaveBeenCalledWith(undefined, sessionIds)
+    await ctx.fiber.dispose()
+  })
+
   it('lists cold sessions from headers and projection cache without reading log bodies', async () => {
     const ctx = new Context()
     await ctx.plugin(SessionStore)

@@ -34,12 +34,13 @@ function decodeBase64(content: string): ArrayBuffer {
 
 /**
  * Transfer one DOCX to the same-origin parent without loading Mammoth in DSH.
- * @param input - session, workspace, file path, and base64 DOCX content.
+ * @param input - session, workspace, file path or cache filename, optional cache id, and base64 DOCX content.
  * @returns correlation and same-origin parent data used to validate the result.
  */
 export function requestDocxPreview(input: {
   sessionId: string
   workspaceRoot: string
+  attachmentId?: string
   path: string
   content: string
 }): { address: DocxPreviewAddress; parent: Window; origin: string } {
@@ -56,6 +57,7 @@ export function requestDocxPreview(input: {
     type: DOCX_PREVIEW_REQUEST,
     ...address,
     workspaceRoot: input.workspaceRoot,
+    ...(input.attachmentId === undefined ? {} : { attachmentId: input.attachmentId }),
     buffer,
   }, window.location.origin, [buffer])
   return { address, parent: window.parent, origin: window.location.origin }

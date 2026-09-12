@@ -1,6 +1,7 @@
 from typing import Optional
 import io
 import base64
+import binascii
 import json
 import logging
 
@@ -36,7 +37,9 @@ from open_webui.utils.access_control import has_permission, filter_allowed_acces
 from open_webui.config import BYPASS_ADMIN_ACCESS_CONTROL, STATIC_DIR
 from open_webui.internal.db import get_session
 from open_webui.utils.validate import PROFILE_IMAGE_ALLOWED_MIME_TYPES
-from open_webui.utils.model_cache import invalidate_model_directory
+from open_webui.utils.model_cache import invalidate_model_caches, invalidate_model_directory
+from open_webui.utils.model_connection_sync import prepare_model_connection_name
+from open_webui.utils.model_presentation import DEFAULT_MODEL_GROUP_ICON, normalize_model_group
 from sqlalchemy.orm import Session
 
 log = logging.getLogger(__name__)
@@ -44,6 +47,29 @@ log = logging.getLogger(__name__)
 router = APIRouter()
 
 _PROFILE_IMAGE_CACHE_CONTROL = "private, max-age=300"
+
+
+@router.get("/prices")
+async def get_model_prices(request: Request, user=Depends(get_verified_user)):
+    from open_webui.routers.dsh_web import _authorized_model_catalog, _dsh_catalog_model_id
+    from open_webui.utils.model_prices import published_price
+    from open_webui.utils.model_presentation import model_group_icon_url, model_group_name, sort_model_directory
+
+    catalog = _authorized_model_catalog(request, user)
+    models = sort_model_directory(
+        list(catalog.values()), request.app.state.config.MODEL_GROUPS or [],
+        request.app.state.config.MODEL_ORDER_LIST or [],
+    )
+    items = []
+    for model in models:
+        native_id = _dsh_catalog_model_id(model["id"], model)
+        group = model_group_name(model)
+        items.append({
+            "id": model["id"], "name": model.get("name") or model["id"],
+            "groupLabel": group, "groupIconUrl": model_group_icon_url(group),
+            "price": published_price(native_id),
+        })
+    return {"items": items, "currency": "USD"}
 
 
 def is_valid_model_id(model_id: str) -> bool:
@@ -200,9 +226,16 @@ async def create_new_model(
         )
 
     else:
+        connection_update = prepare_model_connection_name(
+            getattr(request.app.state.config, "OPENAI_API_CONFIGS", {}) or {}, form_data
+        ) if user.role == "admin" else None
         model = Models.insert_new_model(form_data, user.id, db=db)
         if model:
-            await invalidate_model_directory(request)
+            if connection_update is not None:
+                request.app.state.config.OPENAI_API_CONFIGS = connection_update
+                await invalidate_model_caches(request)
+            else:
+                await invalidate_model_directory(request)
             return model
         else:
             raise HTTPException(
@@ -395,57 +428,68 @@ async def get_model_by_id(
 @router.get("/model/profile/image")
 def get_model_profile_image(id: str, user=Depends(get_verified_user)):
     model = Models.get_model_by_id(id)
-
-    if model:
-        etag = f'"{model.updated_at}"' if model.updated_at else None
-
-        if model.meta.profile_image_url:
-            if model.meta.profile_image_url.startswith("http"):
-                return Response(
-                    status_code=status.HTTP_302_FOUND,
-                    headers={
-                        "Location": model.meta.profile_image_url,
-                        "Cache-Control": _PROFILE_IMAGE_CACHE_CONTROL,
-                    },
-                )
-            elif model.meta.profile_image_url.startswith("data:image"):
-                try:
-                    header, base64_data = model.meta.profile_image_url.split(",", 1)
-                    image_data = base64.b64decode(base64_data)
-                    image_buffer = io.BytesIO(image_data)
-                    media_type = header.split(";")[0].lstrip("data:").lower()
-
-                    if media_type not in PROFILE_IMAGE_ALLOWED_MIME_TYPES:
-                        return FileResponse(
-                            f"{STATIC_DIR}/favicon.png",
-                            headers={"Cache-Control": _PROFILE_IMAGE_CACHE_CONTROL},
-                        )
-
-                    headers = {
-                        "Cache-Control": _PROFILE_IMAGE_CACHE_CONTROL,
-                        "Content-Disposition": "inline",
-                        "X-Content-Type-Options": "nosniff",
-                    }
-                    if etag:
-                        headers["ETag"] = etag
-
-                    return StreamingResponse(
-                        image_buffer,
-                        media_type=media_type,
-                        headers=headers,
-                    )
-                except Exception:
-                    pass
-
-        return FileResponse(
-            f"{STATIC_DIR}/favicon.png",
-            headers={"Cache-Control": _PROFILE_IMAGE_CACHE_CONTROL},
-        )
-    else:
+    if model is None:
         return FileResponse(
             f"{STATIC_DIR}/favicon.png",
             headers={"Cache-Control": "no-store"},
         )
+    if (model.meta.model_dump().get("capabilities") or {}).get("is_image_model") is True:
+        return FileResponse(
+            f"{STATIC_DIR}/model-painting.svg",
+            headers={"Cache-Control": _PROFILE_IMAGE_CACHE_CONTROL},
+        )
+    return _profile_image_response(
+        model.meta.profile_image_url,
+        etag=f'"{model.updated_at}"' if model.updated_at else None,
+    )
+
+
+def _profile_image_response(image_url: Optional[str], etag: Optional[str] = None):
+    headers = {"Cache-Control": _PROFILE_IMAGE_CACHE_CONTROL}
+    if etag:
+        headers["ETag"] = etag
+    if image_url and (
+        image_url.startswith(("http://", "https://"))
+        or image_url.startswith("/static/")
+    ):
+        return Response(
+            status_code=status.HTTP_302_FOUND,
+            headers={**headers, "Location": image_url},
+        )
+    if image_url and image_url.startswith("data:image"):
+        try:
+            header, base64_data = image_url.split(",", 1)
+            image_data = base64.b64decode(base64_data, validate=True)
+            media_type = header.split(";")[0].removeprefix("data:").lower()
+        except (ValueError, binascii.Error):
+            image_data, media_type = b"", ""
+        if media_type in PROFILE_IMAGE_ALLOWED_MIME_TYPES:
+            return StreamingResponse(
+                io.BytesIO(image_data),
+                media_type=media_type,
+                headers={
+                    **headers,
+                    "Content-Disposition": "inline",
+                    "X-Content-Type-Options": "nosniff",
+                },
+            )
+    return FileResponse(f"{STATIC_DIR}/favicon.png", headers=headers)
+
+
+@router.get("/group/profile/image")
+def get_model_group_profile_image(
+    name: str, request: Request, user=Depends(get_verified_user)
+):
+    group_key = normalize_model_group(name).casefold()
+    groups = request.app.state.config.MODEL_GROUPS or []
+    configured = next(
+        (group for group in groups if normalize_model_group(group["name"]).casefold() == group_key),
+        None,
+    )
+    image_url = (configured or {}).get("icon_url") or DEFAULT_MODEL_GROUP_ICON
+    response = _profile_image_response(image_url)
+    response.headers["Cache-Control"] = "private, no-cache"
+    return response
 
 
 ############################
@@ -533,11 +577,19 @@ async def update_model_by_id(
             detail=ERROR_MESSAGES.ACCESS_PROHIBITED,
         )
 
+    connection_update = prepare_model_connection_name(
+        getattr(request.app.state.config, "OPENAI_API_CONFIGS", {}) or {},
+        form_data, previous=model,
+    )
     model = Models.update_model_by_id(
         form_data.id, ModelForm(**form_data.model_dump()), db=db
     )
     if model:
-        await invalidate_model_directory(request)
+        if connection_update is not None:
+            request.app.state.config.OPENAI_API_CONFIGS = connection_update
+            await invalidate_model_caches(request)
+        else:
+            await invalidate_model_directory(request)
     return model
 
 

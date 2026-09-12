@@ -4,21 +4,6 @@ from datetime import datetime
 from typing import Any, Optional
 
 
-def get_task_model_id(
-    model_id: str,
-    task_model: str | None,
-    task_model_external: str | None,
-    models: dict,
-) -> str:
-    """Use the task model configured for the chat model's connection type."""
-    selected = (
-        task_model
-        if (models.get(model_id) or {}).get("connection_type") == "local"
-        else task_model_external
-    )
-    return selected if selected and selected in models else model_id
-
-
 DEFAULT_TITLE_GENERATION_PROMPT_TEMPLATE = """Generate a concise 3-5 word title for this conversation.
 Reply with one JSON object only: {\"title\": \"...\"}
 Conversation:

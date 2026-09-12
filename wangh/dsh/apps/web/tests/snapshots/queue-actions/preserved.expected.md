@@ -59,4 +59,4 @@
   - text: DeepSeek-V4-Flash
   - img
 - button "Send message" [disabled]
-- text: 1 turns · 1 steps LLM {{duration}} TTFT avg {{duration}}
+- text: 1 turns - 1 steps First token {{duration}} Elapsed {{duration}}

@@ -7,6 +7,26 @@ def _clean_part(value: Any) -> str:
     return str(value or "").strip()
 
 
+def connection_api_type(value: Any) -> str:
+    """Resolve protocol aliases to the provider router's connection identifier."""
+    api = _clean_part(value).lower().replace("_", "-")
+    return {
+        "chat": "openai",
+        "chat-completions": "openai",
+        "openai-completions": "openai",
+        "response": "responses",
+        "openai-response": "responses",
+        "openai-responses": "responses",
+        "messages": "anthropic",
+        "anthropic-message": "anthropic",
+        "anthropic-messages": "anthropic",
+        "google": "gemini",
+        "gemini-content": "gemini",
+        "google-generative-ai": "gemini",
+        "mix-think": "mix_think",
+    }.get(api, api)
+
+
 def _split_mapping_entry(raw: Any) -> list[str]:
     text = _clean_part(raw)
     if not text:
@@ -40,6 +60,12 @@ _CATALOG_PROVIDER_ALIASES = {
     "openai": "openai",
     "grok": "xai",
     "xai": "xai",
+    "kimi": "moonshotai",
+    "moonshot": "moonshotai",
+    "moonshotai": "moonshotai",
+    "glm": "zai",
+    "z-ai": "zai",
+    "zai": "zai",
 }
 
 _KNOWN_PROVIDER_FAMILIES = frozenset(_CATALOG_PROVIDER_ALIASES.values()) | {
@@ -213,7 +239,7 @@ def _build_mix_think_entry(parts: list[str]) -> Optional[dict[str, Any]]:
 def parse_connection_model_entry(
     api_type: Optional[str], raw: Any
 ) -> Optional[dict[str, Any]]:
-    provider = _clean_part(api_type).lower()
+    provider = connection_api_type(api_type)
     if isinstance(raw, dict):
         return _build_structured_entry(provider, raw)
 
@@ -309,8 +335,14 @@ def resolve_connection_model(
     if not target:
         return None
 
+    entries = build_configured_model_entries(api_type, models)
+    # Exact route identities win over display aliases, irrespective of order.
+    for field in ("id", "model", "instant_model", "think_model"):
+        for entry in entries:
+            if target == entry.get(field):
+                return entry
     folded_target = target.casefold()
-    for entry in build_configured_model_entries(api_type, models):
+    for entry in entries:
         candidates = {
             _clean_part(entry.get("id")),
             _clean_part(entry.get("display_name")),

@@ -6,7 +6,7 @@ import { readBlockLabels, readCardModel } from './models/read-card-model.ts'
 import { searchCardModel } from './models/search-card-model.ts'
 import { terminalBlockLabels, terminalCardModel } from './models/terminal-card-model.ts'
 import { resultText } from './models/tool-call-model.ts'
-import { webCardModel } from './models/web-card-model.ts'
+import { webBlockLabels, webCardModel } from './models/web-card-model.ts'
 import css from './ToolDetails.module.css'
 
 /**
@@ -48,7 +48,7 @@ export function ToolDetails({
     const body = 'kind' in block ? resultText(block) : ''
     return (
       <>
-        <WebBlock {...web} className={css.web} />
+        <WebBlock {...web} labels={webBlockLabels(t)} className={css.web} />
         {body !== '' ? <pre className={css.code}>{body}</pre> : null}
       </>
     )

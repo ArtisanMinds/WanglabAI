@@ -10,7 +10,7 @@ import uuid
 from typing import Any, AsyncIterator, Optional
 
 import aiohttp
-from fastapi import Request
+from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 
 from open_webui.env import (
@@ -32,25 +32,19 @@ from open_webui.utils.provider_models import (
     connection_model_source,
     resolve_connection_model,
 )
+from open_webui.utils.model_reasoning import REASONING_LEVELS, model_reasoning_efforts
 
 log = logging.getLogger(__name__)
 
 DATA_URL_RE = re.compile(r"^data:(?P<mime>[^;]+);base64,(?P<data>.+)$", re.DOTALL)
 
-THINKING_LEVEL_MAP = {
-    "low": "low",
-    "medium": "medium",
-    "high": "high",
-}
-
-
 def _normalize_effort(value: Optional[str]) -> str:
     effort = str(value or "").strip().lower()
-    if not effort or effort in ("none", "instant", "chat", "flash"):
+    if not effort or effort in ("off", "none", "instant", "chat", "flash"):
         return "instant"
-    if effort in ("low", "medium", "high"):
+    if effort in ("minimal", "low", "medium", "high"):
         return effort
-    return "instant"
+    raise HTTPException(status_code=400, detail=f"Unsupported Gemini reasoning effort: {effort}")
 
 
 def _resolve_gemini_target_model(
@@ -81,7 +75,9 @@ def _gemini_model_name(value: Any) -> str:
 
 def _uses_thinking_level(model: Any) -> bool:
     name = _gemini_model_name(model)
-    return "gemini-3" in name
+    return bool(re.search(r"gemini-3(?:\.\d+)?-", name) or re.search(r"gemma-?4", name)) or name in {
+        "gemini-flash-latest", "gemini-flash-lite-latest",
+    }
 
 
 def _is_gemini_3_7_flash(model: Any) -> bool:
@@ -90,21 +86,40 @@ def _is_gemini_3_7_flash(model: Any) -> bool:
 
 def _supports_minimal_thinking_level(model: Any) -> bool:
     name = _gemini_model_name(model)
-    if "gemini-3.1-pro" in name:
-        return False
-    return any(
-        marker in name
-        for marker in (
-            "gemini-3.6",
-            "gemini-3.5",
-        )
-    )
+    return _uses_thinking_level(model) and not re.search(r"gemini-3(?:\.\d+)?-pro", name)
 
 
 def _gemini_thinking_level(model: Any, effort: str) -> Optional[str]:
+    configured = model_reasoning_efforts("google", str(model))
+    if configured is False:
+        return None
+    if isinstance(configured, dict):
+        selected = next((level for level in REASONING_LEVELS if level != "off" and level in configured), None) if effort == "instant" else effort
+        if selected not in configured:
+            raise HTTPException(status_code=400, detail=f"Model {model} does not support reasoning effort {effort}")
+        return configured[selected].upper() if configured[selected] is not None else None
+    name = _gemini_model_name(model)
+    selected = "minimal" if effort == "instant" else effort
+    # Match pi-ai's Google model families after resolving the native model id.
+    if re.search(r"gemini-3(?:\.\d+)?-pro", name):
+        return "LOW" if selected in {"minimal", "low"} else "HIGH"
+    if re.search(r"gemma-?4", name):
+        return "MINIMAL" if selected in {"minimal", "low"} else "HIGH"
+    return selected.upper()
+
+
+def _gemini_thinking_config(model: str, effort: str) -> dict:
+    if _uses_thinking_level(model):
+        level = _gemini_thinking_level(model, effort)
+        return {"thinkingLevel": level, **({"includeThoughts": True} if effort != "instant" else {})} if level else {}
+    if "gemini-2.5-" not in _gemini_model_name(model):
+        return {}
     if effort == "instant":
-        return "minimal" if _supports_minimal_thinking_level(model) else "low"
-    return THINKING_LEVEL_MAP.get(effort, effort)
+        return {"thinkingBudget": 0}
+    low_budget = 512 if "flash-lite" in model else 128
+    high_budget = 32768 if "2.5-pro" in model else 24576
+    budget = {"minimal": low_budget, "low": 2048, "medium": 8192, "high": high_budget}[effort]
+    return {"includeThoughts": True, "thinkingBudget": budget}
 
 
 def _omits_sampling_params(model: Any) -> bool:
@@ -527,6 +542,8 @@ async def _gemini_stream_to_openai(
             if not isinstance(event, dict):
                 continue
 
+            stream_id = event.get("responseId") or stream_id
+            model = event.get("modelVersion") or model
             if event.get("error"):
                 yield _openai_error_chunk(stream_id, model, event.get("error")).encode()
                 return
@@ -552,6 +569,9 @@ async def _gemini_stream_to_openai(
                         yield _openai_chunk(
                             stream_id, model, content=str(part["text"])
                         ).encode()
+                    image_markdown = _gemini_image_markdown(part)
+                    if image_markdown:
+                        yield _openai_chunk(stream_id, model, content=image_markdown).encode()
 
                     if "functionCall" in part:
                         function_call = part["functionCall"]
@@ -577,7 +597,7 @@ async def _gemini_stream_to_openai(
                             ],
                         ).encode()
 
-            usage_metadata = event.get("usageMetadata") or {}
+            usage_metadata = event.get("usageMetadata")
             if isinstance(usage_metadata, dict):
                 prompt_tokens = int(usage_metadata.get("promptTokenCount") or 0)
                 completion_tokens = int(usage_metadata.get("candidatesTokenCount") or 0)
@@ -619,12 +639,24 @@ async def _gemini_stream_to_openai(
     yield b"data: [DONE]\n\n"
 
 
+def _gemini_image_markdown(part: dict) -> str:
+    image = part.get("inlineData") or part.get("inline_data") or {}
+    mime = image.get("mimeType") or image.get("mime_type") or ""
+    if mime.startswith("image/") and image.get("data"):
+        return f"\n\n![Generated Image](data:{mime};base64,{image['data']})\n\n"
+    return ""
+
+
 def _gemini_response_to_openai(response_data: dict, model: str) -> dict:
+    if response_data.get("error"):
+        return {"error": response_data["error"]}
     content_text = ""
     tool_calls: list[dict] = []
     tool_call_index = 0
+    finish_reason = "STOP"
 
     for candidate in response_data.get("candidates", []) or []:
+        finish_reason = candidate.get("finishReason") or finish_reason
         content = candidate.get("content") or {}
         for part in content.get("parts", []) or []:
             if not isinstance(part, dict):
@@ -633,6 +665,7 @@ def _gemini_response_to_openai(response_data: dict, model: str) -> dict:
                 continue
             if part.get("text"):
                 content_text += str(part["text"])
+            content_text += _gemini_image_markdown(part)
             if "functionCall" in part:
                 function_call = part["functionCall"]
                 tool_calls.append(
@@ -660,15 +693,17 @@ def _gemini_response_to_openai(response_data: dict, model: str) -> dict:
         message["tool_calls"] = tool_calls
 
     return {
-        "id": f"chatcmpl-{uuid.uuid4().hex[:12]}",
+        "id": response_data.get("responseId") or f"chatcmpl-{uuid.uuid4().hex[:12]}",
         "object": "chat.completion",
         "created": int(time.time()),
-        "model": model,
+        "model": response_data.get("modelVersion") or model,
         "choices": [
             {
                 "index": 0,
                 "message": message,
-                "finish_reason": "tool_calls" if tool_calls else "stop",
+                "finish_reason": _gemini_finish_reason_to_openai(
+                    finish_reason, has_tool_calls=bool(tool_calls)
+                ),
             }
         ],
         "usage": {
@@ -718,21 +753,18 @@ async def generate_chat_completion(
     upstream_model, resolved_effort = _resolve_gemini_target_model(
         cfg, requested_model, effort
     )
-    if requested_effort is None and _is_gemini_3_7_flash(upstream_model):
-        resolved_effort = "medium"
     _, native_base, _ = _resolve_gemini_bases(url)
 
     system_instruction, contents = _openai_messages_to_gemini(
         payload.get("messages", []), upstream_model
     )
     generation_config: dict[str, Any] = {}
-    if _uses_thinking_level(upstream_model):
-        thinking_level = _gemini_thinking_level(upstream_model, resolved_effort)
-        if thinking_level:
-            thinking_config = {
-                "includeThoughts": True,
-                "thinkingLevel": thinking_level,
-            }
+    image_output = "image" in (payload.get("modalities") or [])
+    if image_output:
+        generation_config["responseModalities"] = ["TEXT", "IMAGE"]
+    if not image_output:
+        thinking_config = _gemini_thinking_config(upstream_model, resolved_effort)
+        if thinking_config:
             generation_config["thinkingConfig"] = thinking_config
 
     if payload.get("max_tokens") is not None:
@@ -806,6 +838,8 @@ async def generate_chat_completion(
             return PlainTextResponse(
                 status_code=response.status, content=str(error_body)
             )
+
+        request.state.new_api_request_id = extract_new_api_request_id(response.headers)
 
         if stream and "text/event-stream" in response.headers.get("Content-Type", ""):
             streaming = True

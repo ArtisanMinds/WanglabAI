@@ -6,20 +6,15 @@
 
 <script lang="ts">
 	import { toast } from 'svelte-sonner';
-	import { goto, invalidate, invalidateAll } from '$app/navigation';
+	import { goto } from '$app/navigation';
 	import { onMount, getContext, createEventDispatcher, tick } from 'svelte';
 	const i18n = getContext('i18n');
 
 	const dispatch = createEventDispatcher();
 
 	import {
-		archiveChatById,
 		cloneChatById,
-		deleteChatById,
-		getAllTags,
-		getChatById,
 		getChatList,
-		getChatListByTagName,
 		getPinnedChatList,
 		updateChatById,
 		updateChatFolderIdById
@@ -27,12 +22,12 @@
 	import {
 		chatId,
 		chatTitle as _chatTitle,
+		chatTitleUpdates,
 		chats,
 		mobile,
 		pinnedChats,
 		showSidebar,
 		currentChatPage,
-		tags,
 		selectedFolder,
 		activeChatIds,
 		settings
@@ -49,6 +44,7 @@
 	import XMark from '$lib/components/icons/XMark.svelte';
 	import Document from '$lib/components/icons/Document.svelte';
 	import Spinner from '$lib/components/common/Spinner.svelte';
+	import { pendingChatActions, queueChatAction } from '$lib/utils/chatActions';
 
 	export let className = '';
 
@@ -56,6 +52,7 @@
 	export let title;
 	export let createdAt: number | null = null;
 	export let updatedAt: number | null = null;
+	$: displayTitle = $chatTitleUpdates[id] ?? title;
 
 	export let selected = false;
 	export let shiftKey = false;
@@ -81,17 +78,7 @@
 		return $i18n.t('1m', { context: 'time_ago' });
 	}
 
-	let chat = null;
-
 	let mouseOver = false;
-
-	const loadChat = async () => {
-		if (!chat) {
-			draggable = false;
-			chat = await getChatById(localStorage.token, id);
-			draggable = true;
-		}
-	};
 
 	let showShareChatModal = false;
 	let confirmEdit = false;
@@ -106,6 +93,7 @@
 				title: title
 			});
 			const savedTitle = updatedChat?.title ?? title;
+			chatTitleUpdates.update((titles) => ({ ...titles, [id]: savedTitle }));
 
 			if (id === $chatId) {
 				_chatTitle.set(savedTitle);
@@ -139,54 +127,12 @@
 		}
 	};
 
-	let deleting = false;
-
-	const deleteChatHandler = async (id) => {
-		if (deleting) return;
-		deleting = true;
-
-		const res = await deleteChatById(localStorage.token, id).catch((error) => {
-			toast.error(`${error}`);
-			return null;
-		});
-
-		if (res) {
-			tags.set(await getAllTags(localStorage.token));
-			if ($chatId === id) {
-				await goto('/');
-
-				await chatId.set('');
-				await tick();
-			}
-
-			dispatch('change', { action: 'delete', chatId: id });
-		}
-
-		deleting = false;
+	const deleteChatHandler = (id: string) => {
+		queueChatAction(id, 'delete', $i18n.t.bind($i18n), { title });
 	};
 
-	let archiving = false;
-
-	const archiveChatHandler = async (id) => {
-		if (archiving) return;
-		archiving = true;
-
-		try {
-			await archiveChatById(localStorage.token, id);
-
-			if ($chatId === id) {
-				await goto('/');
-				chatId.set('');
-			}
-
-			dispatch('change', { action: 'archive', chatId: id });
-			toast.success($i18n.t('Chat archived.'));
-		} catch (error) {
-			console.error('Error archiving chat:', error);
-			toast.error($i18n.t('Failed to archive chat.'));
-		} finally {
-			archiving = false;
-		}
+	const archiveChatHandler = (id: string) => {
+		queueChatAction(id, 'archive', $i18n.t.bind($i18n), { title });
 	};
 
 	const moveChatHandler = async (chatId, folderId) => {
@@ -219,7 +165,6 @@
 
 	let itemElement;
 
-	let ignoreBlur = false;
 	let doubleClicked = false;
 
 	let dragged = false;
@@ -308,7 +253,7 @@
 	};
 
 	const renameHandler = async () => {
-		chatTitle = title;
+		chatTitle = displayTitle;
 		confirmEdit = true;
 
 		await tick();
@@ -333,7 +278,7 @@
 	}}
 >
 	<div class=" text-sm text-gray-500 flex-1 line-clamp-3">
-		{$i18n.t('This will delete')} <span class="  font-semibold">{title}</span>.
+		{$i18n.t('This will delete')} <span class="  font-semibold">{displayTitle}</span>.
 	</div>
 </DeleteConfirmDialog>
 
@@ -343,7 +288,7 @@
 			<div class="flex items-center gap-1">
 				<Document className=" size-[18px]" strokeWidth="2" />
 				<div class=" text-xs text-white line-clamp-1">
-					{title}
+					{displayTitle}
 				</div>
 			</div>
 		</div>
@@ -354,7 +299,14 @@
 	id="sidebar-chat-group"
 	bind:this={itemElement}
 	class=" w-full {className} relative group"
+	class:hidden={$pendingChatActions.has(id)}
 	draggable={!confirmEdit}
+	on:pointermove={() => {
+		mouseOver = true;
+	}}
+	on:pointerleave={() => {
+		mouseOver = false;
+	}}
 >
 	{#if confirmEdit}
 		<div
@@ -425,13 +377,6 @@
 				doubleClicked = true;
 				renameHandler();
 			}}
-			on:mouseenter={(e) => {
-				mouseOver = true;
-			}}
-			on:mouseleave={(e) => {
-				mouseOver = false;
-			}}
-			on:focus={(e) => {}}
 			draggable="false"
 		>
 			<!-- Loading spinner for active chat (left side) -->
@@ -443,7 +388,7 @@
 
 			<div class="flex self-center flex-1 w-full min-w-0">
 				<div dir="auto" class="text-left self-center overflow-hidden w-full h-[20px] truncate">
-					{title}
+					{displayTitle}
 				</div>
 			</div>
 
@@ -512,7 +457,8 @@
 				<Tooltip content={$i18n.t('Archive')} className="flex items-center">
 					<button
 						class=" self-center dark:hover:text-white transition disabled:cursor-not-allowed"
-						disabled={archiving}
+						aria-label={$i18n.t('Archive')}
+						disabled={$pendingChatActions.has(id)}
 						on:click={() => {
 							archiveChatHandler(id);
 						}}
@@ -525,7 +471,8 @@
 				<Tooltip content={$i18n.t('Delete')}>
 					<button
 						class=" self-center dark:hover:text-white transition disabled:cursor-not-allowed"
-						disabled={deleting}
+						aria-label={$i18n.t('Delete')}
+						disabled={$pendingChatActions.has(id)}
 						on:click={() => {
 							deleteChatHandler(id);
 						}}
@@ -582,31 +529,19 @@
 						</svg>
 					</button>
 				</ChatMenu>
-
-				{#if id === $chatId}
-					<!-- Shortcut support using "delete-chat-button" id -->
-					<button
-						id="delete-chat-button"
-						class="hidden"
-						type="button"
-						aria-label={$i18n.t('Delete Chat')}
-						on:click={() => {
-							showDeleteConfirm = true;
-						}}
-					>
-						<svg
-							xmlns="http://www.w3.org/2000/svg"
-							viewBox="0 0 16 16"
-							fill="currentColor"
-							class="w-4 h-4"
-						>
-							<path
-								d="M2 8a1.5 1.5 0 1 1 3 0 1.5 1.5 0 0 1-3 0ZM6.5 8a1.5 1.5 0 1 1 3 0 1.5 1.5 0 0 1-3 0ZM12.5 6.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3Z"
-							/>
-						</svg>
-					</button>
-				{/if}
 			</div>
 		{/if}
 	</div>
+
+	{#if id === $chatId}
+		<button
+			id="delete-chat-button"
+			class="hidden"
+			type="button"
+			aria-label={$i18n.t('Delete Chat')}
+			on:click={() => {
+				showDeleteConfirm = true;
+			}}
+		></button>
+	{/if}
 </div>

@@ -4,7 +4,7 @@ English | [中文](README.zh.md)
 
 Local filesystem provider for the `ctx.skills` registry.
 
-This package implements one skill source. It scans local project, custom, and user skill roots, parses `SKILL.md` or flat Markdown skill files, and registers the provider on `ctx.skills`. The registry remains in `@deepseek-ai/dsh-skill`; the durable session catalogs and model-facing loader tool remain in `@deepseek-ai/dsh-tool-skill`.
+This package implements a filesystem skill provider. It scans project, custom, user, or explicitly configured bundled roots, parses `SKILL.md` or flat Markdown skill files, and registers the provider on `ctx.skills`. The registry remains in `@deepseek-ai/dsh-skill`; the durable session catalogs and model-facing loader tool remain in `@deepseek-ai/dsh-tool-skill`.
 
 ## Plugin
 
@@ -15,11 +15,12 @@ Requires `ctx.skills` (`inject: ['skills']`).
 | Field | Default | Meaning |
 |---|---|---|
 | `providerName` | `filesystem` | Unique name used to register this provider on `ctx.skills`. |
-| `includeDefaultRoots` | `true` | Include project and user roots around `customSkillDirs`; set false for an isolated custom-root provider. |
+| `includeDefaultRoots` | `true` | Include project and user roots around `customSkillDirs`; set false to scan only explicitly configured custom and bundled roots. |
 | `projectRootMode` | `git` | Use the nearest `.git` ancestor (`git`) or keep discovery inside the supplied workspace cwd (`cwd`). Web deployments use `cwd` as the workspace trust boundary. |
 | `dshHome` | `$DSH_HOME` or `~/.dsh` | DeepSeek Harness config root resolved by [`@deepseek-ai/dsh-home-paths`](../../util/home-paths/README.md); scans `skills` under this directory. |
 | `agentsHome` | `$DSH_AGENTS_HOME` or `~/.agents` | Shared agent config root scanned for compatible skills. |
 | `customSkillDirs` | `[]` | Additional local skill roots scanned after project roots and before user roots. |
+| `bundledSkillDir` | unset | Explicit host-owned bundled root, read through Node filesystem I/O independently of `ctx.fs`. |
 | `watch` | `true` | Watch host-local roots and invalidate the local provider when catalog membership or frontmatter may have changed. |
 | `watchUsePolling` | `false` | Use Chokidar polling instead of native events for existing skill roots. |
 | `watchStabilityThresholdMs` | `200` | Stable-write window for Chokidar `add` and `change` events. |
@@ -29,7 +30,7 @@ Requires `ctx.skills` (`inject: ['skills']`).
 
 ## Discovery
 
-Default roots are resolved in this provider's rank order:
+Skill roots are resolved in this provider's rank order:
 
 | Rank | Source | Path |
 |---|---|---|
@@ -38,8 +39,11 @@ Default roots are resolved in this provider's rank order:
 | 300 | `custom` | `Config.customSkillDirs` |
 | 400 | `user-dsh` | `<dshHome>/skills` |
 | 500 | `user-agents` | `<agentsHome>/skills` |
+| 600 | `bundled` | `Config.bundledSkillDir` |
 
-The project root is the nearest ancestor containing `.git` by default; without one, the current cwd is used. `projectRootMode: cwd` disables ancestor walking and treats the supplied workspace directory as the complete project boundary. The user DSH root skips its `.system` child so system-owned directories are not treated as normal user skills. `includeDefaultRoots: false` omits the project and user rows and the `$DSH_BUNDLED_SKILL_DIR` environment default while retaining explicitly configured custom and bundled roots, allowing several uniquely named isolated providers to see only their own roots. This provider supplies project and user skills; another provider may supply built-in system skills.
+The project root is the nearest ancestor containing `.git` by default; without one, the current cwd is used. `projectRootMode: cwd` disables ancestor walking and treats the supplied workspace directory as the complete project boundary. The user DSH root skips its `.system` child so system-owned directories are not treated as normal user skills. `includeDefaultRoots: false` omits project and user roots while retaining explicit custom and bundled roots. Each provider needs a unique name.
+
+The [base bundle](../../bundle/base/README.md) passes `$DSH_BUNDLED_SKILL_DIR` to a separate `bundled` provider with default roots and watchers disabled. The plugin does not inherit this environment variable itself. Registry provider isolation lets cold sessions list and load installed skills while their workspace Executor is unavailable. Once workspace discovery succeeds, project and user skills retain priority over same-named bundled skills. Bundled roots are trusted deployment inputs and always use host-local Node reads.
 
 When `ctx.fs` is available, discovery lists roots through `ctx.fs.listDir`, reads skill files through `ctx.fs.readText`, and probes `.git` through the filesystem service. Full skill loads forward the lookup abort signal to filesystem metadata and content reads. Without a filesystem service, the provider falls back to abortable Node filesystem I/O so minimal local contexts can still load skills. Confirmed missing paths are valid empty state, malformed or non-text entries warn and skip, and unexpected discovery/read failures make the registry snapshot incomplete rather than replacing a last-good model catalog with a misleading deletion.
 

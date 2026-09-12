@@ -1,4 +1,5 @@
 /** Shared conversation view, selection, and store-state contracts. */
+import type { DraftFileAttachment } from './attachments.ts'
 
 /** Tool call identity as carried on the wire (branded upstream in connection). */
 export type CallId = string
@@ -13,7 +14,7 @@ export interface SelectionTarget { turnSeq: number; stepSeq?: number; callId?: C
 export interface ViewTab { id: string; label: string }
 
 /** One file target opened in the native DSH details surface. */
-export interface OpenFileTarget { path: string }
+export interface OpenFileTarget { path: string; attachmentId?: string }
 
 /** Resident right-panel surfaces owned by the conversation session. */
 export type DetailsMode = 'workspace' | 'details'
@@ -27,6 +28,8 @@ export interface ChatStoreState {
   selection: SelectionTarget | null
   /** Composer draft (persisted; survives session switches and reloads). */
   draft: string
+  /** Uploaded draft references; older persisted stores omit this field. */
+  draftFiles?: readonly DraftFileAttachment[]
   /** Active conversation view id ('conversation.view' entry id); null falls back to Chat. */
   view: string | null
   /**
@@ -39,6 +42,8 @@ export interface ChatStoreState {
   file: OpenFileTarget | null
   /** Last directory opened in the native Workspace view. Missing on older persisted snapshots. */
   workspaceDirectory?: string | null
+  /** Explorer column width as a percentage of the Files panel. */
+  workspaceTreeWidth?: number
   /** Active resident right-panel surface. Missing snapshots default to workspace. */
   detailsMode?: DetailsMode
 }

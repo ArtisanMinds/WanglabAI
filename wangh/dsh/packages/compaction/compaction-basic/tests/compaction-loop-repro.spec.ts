@@ -16,6 +16,7 @@ import { BasicCompactionEngine } from '@deepseek-ai/dsh-compaction-basic'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import * as LlmRetry from '@deepseek-ai/dsh-llm-retry'
 import { Session, SessionId, type SessionEvent, type SurfaceEvent } from '@deepseek-ai/dsh-session'
+import { checkpoint } from './summary-fixture.ts'
 
 /**
  * CBR-001 regression through the real loop. A replacement checkpoint has a high
@@ -91,7 +92,7 @@ class OverflowRecoveryAdapter extends LlmAdapter {
       provider,
       id: model,
       name: model,
-      context: { contextWindow: 128 },
+      context: { contextWindow: 512 },
     })
   }
 
@@ -100,15 +101,10 @@ class OverflowRecoveryAdapter extends LlmAdapter {
   }
 
   override async * stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
-    // The cache-reusing summarizer replays the conversation prefix and marks
-    // its call only by the compaction instruction in the trailing user message.
-    const trailing = options.messages.at(-1)?.content
-      .map(block => (block.type === 'text' ? block.text : ''))
-      .join('') ?? ''
-    if (trailing.includes('acting as a compaction engine')) {
+    if (options.purpose === 'compaction') {
       this.summaryRequests.push(options)
       yield { type: 'block-start', index: 0, blockType: 'text' }
-      yield { type: 'block-end', index: 0, block: { type: 'text', text: 'RECOVERY CHECKPOINT' } }
+      yield { type: 'block-end', index: 0, block: { type: 'text', text: checkpoint('RECOVERY CHECKPOINT') } }
       yield { type: 'finish', reason: { kind: 'stop' } }
       return
     }

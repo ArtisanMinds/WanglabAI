@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { JsonBlock, MarkdownText, MessageText } from '@deepseek-ai/dsh-client-ui-primitives'
 import { cjkFriendlyStrong } from '../src/markdown/cjkFriendlyStrong.ts'
 import { mathCompatibility } from '../src/markdown/mathCompatibility.ts'
@@ -16,6 +16,34 @@ describe('MessageText', () => {
 })
 
 describe('MarkdownText', () => {
+  it.each([false, true])('previews and downloads authenticated host images, streaming=%s', (streaming) => {
+    const src = '/api/v1/files/7b7d77a6-3300-4a52-9f6c-5ba6151270a1/content'
+    const openImage = vi.fn()
+    const text = `![Generated image](${src})\n\n[Download](${src}?attachment=true)`
+    const { rerender } = render(<MarkdownText text={text} streaming={streaming}
+      mediaActions={{ downloadLabel: '下载', previewLabel: '预览原图', openImage }} />)
+    expect(screen.getByRole('img').getAttribute('src')).toBe(src)
+    fireEvent.click(screen.getByRole('button', { name: '预览原图' }))
+    expect(openImage).toHaveBeenCalledWith(src, 'Generated image')
+    const download = screen.getByRole('link', { name: '下载' })
+    expect(download.getAttribute('href')).toBe(`${src}?attachment=true`)
+    expect(download.hasAttribute('download')).toBe(true)
+    rerender(<MarkdownText text={text} streaming={streaming}
+      mediaActions={{ downloadLabel: 'Download', previewLabel: 'Preview image', openImage }} />)
+    expect(screen.getByRole('link', { name: 'Download' })).toBeTruthy()
+  })
+
+  it('keeps unrelated relative destinations and traversal outside the host file route', () => {
+    const { container } = render(<MarkdownText text={[
+      '![local](/etc/passwd)',
+      '![escape](/api/v1/files/../admin/content)',
+      '[relative](/admin)',
+      '[token](/api/v1/files/example/content?token=secret)',
+    ].join('\n\n')} />)
+    expect(container.querySelector('img, a')).toBeNull()
+    expect(container.textContent).toContain('local')
+  })
+
   it('renders CommonMark and GFM elements as semantic DOM', () => {
     const markdown = [
       '# Heading',
@@ -191,6 +219,20 @@ describe('MarkdownText', () => {
     expect(streamed.container.querySelector('button')).toBeNull()
   })
 
+  it('opens a produced HTML file from a Markdown link through the registered file opener', () => {
+    const open = vi.fn()
+    const fileMentions = {
+      resolve: (path: string) => path === '/workspace/index.html'
+        ? { open, title: path, label: 'Open index.html' }
+        : undefined,
+    }
+    const { container } = render(<MarkdownText text="[View page](/workspace/index.html) [Missing](/workspace/missing.html)" fileMentions={fileMentions} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Open index.html' }))
+    expect(open).toHaveBeenCalledOnce()
+    expect(container.querySelectorAll('button')).toHaveLength(1)
+    expect(screen.getByText('Missing').closest('button')).toBeNull()
+  })
+
   it('exposes the CJK strong syntax as a micromark extension needing CommonMark attention markers', () => {
     const extension = cjkFriendlyStrong()
     expect(cjkFriendlyStrong()).toBe(extension)
@@ -223,10 +265,10 @@ describe('MarkdownText', () => {
     expect(plain.container.querySelector('pre code')?.textContent).toContain('no language here')
   })
 
-  it('streaming renders fences plain; the finalize swap highlights them', () => {
+  it('highlights streaming fences and preserves their text after finalization', () => {
     const fence = '```ts\nconst answer = 42\n```'
     const live = render(<MarkdownText text={fence} streaming />)
-    expect(live.container.querySelector('pre.shiki')).toBeNull()
+    expect(live.container.querySelector('pre.shiki')).not.toBeNull()
     expect(live.container.querySelector('pre code')?.textContent).toContain('const answer = 42')
     live.unmount()
     const done = render(<MarkdownText text={fence} />)

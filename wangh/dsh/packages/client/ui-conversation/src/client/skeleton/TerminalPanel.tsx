@@ -5,6 +5,7 @@ import { WebLinksAddon } from '@xterm/addon-web-links'
 import '@xterm/xterm/css/xterm.css'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { TerminalDockInjected, TerminalSlot } from '../contract/slots.ts'
+import { localizeCompactOutcome } from '../locales.ts'
 import css from './TerminalPanel.module.css'
 
 type TerminalPanelProps = Pick<
@@ -128,7 +129,7 @@ export function TerminalPanel({
     }).catch((reason: unknown) => {
       if (disposed) return
       setPhase('error')
-      setError(reason instanceof Error ? reason.message : String(reason))
+      setError(localizeCompactOutcome(reason instanceof Error ? reason.message : String(reason), t))
     })
 
     return () => {

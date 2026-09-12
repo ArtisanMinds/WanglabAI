@@ -14,7 +14,7 @@ import type { ReactNode } from 'react'
 import type { AssistantBlock } from '@deepseek-ai/dsh-client-runtime/client'
 import { JsonBlock, MarkdownText } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { MarkdownFileMentions } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { ChatNodeOwnerProps, ChatViewSlotProps } from '../contract/slots.ts'
+import type { ChatNodeOwnerProps, ChatViewSlotProps, ConversationDisplayPreferences } from '../contract/slots.ts'
 import { ReasoningRow } from './ReasoningRow.tsx'
 import css from './AssistantMarkdown.module.css'
 
@@ -25,19 +25,33 @@ export interface AssistantMarkdownProps {
   interrupted?: boolean | undefined
   /** Render consecutive image blocks through the attachment slot. */
   renderMessageImages: ChatNodeOwnerProps['renderMessageImages']
+  previewImage?: ChatNodeOwnerProps['previewImage']
+  openFile?: ChatNodeOwnerProps['openFile']
   /** Resolved prose file mentions for this Assistant's closing turn. */
   mentions?: MarkdownFileMentions | undefined
+  displayPreferences?: ConversationDisplayPreferences | undefined
   /** The owning view's locale seat, passed down as a plain prop. */
   t: ChatViewSlotProps['t']
 }
 
 /** Reasoning block as the Think variant summary row (figma 39:28304). */
 export const AssistantMarkdown = memo(function AssistantMarkdown({
-  blocks, streaming, interrupted, renderMessageImages, mentions, t,
+  blocks, streaming, interrupted, renderMessageImages, previewImage, openFile, mentions, displayPreferences, t,
 }: AssistantMarkdownProps) {
   // Stable per locale revision (t identity changes on switch): a fresh object
   // per render would rebuild MarkdownText's component table every chunk.
-  const codeLabels = useMemo(() => ({ copyLabel: t('copy'), copiedLabel: t('copied') }), [t])
+  const codeLabels = useMemo(() => ({
+    copyLabel: t('copy'), copiedLabel: t('copied'),
+    wrapLabel: t('code.wrap'), unwrapLabel: t('code.unwrap'),
+    expandLabel: t('code.expand'), collapseLabel: t('code.collapse'),
+  }), [t])
+  const mediaActions = useMemo(() => ({
+    downloadLabel: t('file.download'), previewLabel: t('image.preview'), openImage: previewImage, openFile,
+  }), [t, previewImage, openFile])
+  const codePreferences = useMemo(() => ({
+    wrap: displayPreferences?.wrapCodeBlocks,
+    collapsed: displayPreferences?.collapseCodeBlocks,
+  }), [displayPreferences?.wrapCodeBlocks, displayPreferences?.collapseCodeBlocks])
   const last = blocks.length - 1
   // Tool-call heads render as tool rows in the chat view's grouping pass, so
   // a node that is only those heads (or empty) would paint an empty root
@@ -58,13 +72,17 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
             text={block.text}
             streaming={streaming}
             codeLabels={codeLabels}
+            codePreferences={codePreferences}
             fileMentions={mentions}
+            mediaActions={mediaActions}
           />,
         )
         break
       case 'reasoning':
         if (block.text.trim() === '') break
-        rendered.push(<ReasoningRow key={i} text={block.text} running={streaming && i === last} t={t} />)
+        rendered.push(<ReasoningRow key={i} text={block.text} running={streaming && i === last}
+          expandedByDefault={displayPreferences?.expandDetails} codeLabels={codeLabels}
+          codePreferences={codePreferences} t={t} />)
         break
       case 'image': {
         // Consecutive image blocks share one gallery so several images tile

@@ -27,13 +27,15 @@ declare module '@deepseek-ai/cordis' {
 interface LiveState {
   /** Per-session directories; entries are deleted by their scope disposer. */
   readonly directories: Map<SessionId, ModelDirectory>
+  pinnedModels: string[]
+  modelOrder: string[]
 }
 
 /** The `ctx.modelDirectories` session model-selection service. */
 export class ModelDirectoryResolver extends Service {
   static inject = ['connection', 'sessions', 'remote']
 
-  private readonly live: LiveState = { directories: new Map() }
+  private readonly live: LiveState = { directories: new Map(), pinnedModels: [], modelOrder: [] }
 
   /** Localized composer-block copy; this plugin owns the string it raises. */
   private readonly blockReason: () => string
@@ -45,6 +47,24 @@ export class ModelDirectoryResolver extends Service {
   constructor(ctx: Context, config: { blockReason: () => string }) {
     super(ctx, 'modelDirectories')
     this.blockReason = config.blockReason
+    if (dshEmbedded() && typeof window !== 'undefined') {
+      ctx.effect(() => {
+        const onPreferences = (event: MessageEvent): void => {
+          if (event.origin !== window.location.origin || event.source !== window.parent
+            || event.data?.type !== 'wangh:dsh:preferences') return
+          const { pinnedModels, modelOrder } = event.data as Record<string, unknown>
+          if (!Array.isArray(pinnedModels) || !pinnedModels.every(id => typeof id === 'string')
+            || !Array.isArray(modelOrder) || !modelOrder.every(id => typeof id === 'string')) return
+          if (JSON.stringify([pinnedModels, modelOrder]) === JSON.stringify([this.live.pinnedModels, this.live.modelOrder])) return
+          this.live.pinnedModels = pinnedModels
+          this.live.modelOrder = modelOrder
+          for (const directory of this.live.directories.values()) directory.setPresentation(pinnedModels, modelOrder)
+        }
+        window.addEventListener('message', onPreferences)
+        window.parent.postMessage({ type: 'wangh:dsh:preferences-request' }, window.location.origin)
+        return () => { window.removeEventListener('message', onPreferences) }
+      }, 'ui-model-selection: personal preferences')
+    }
     ctx.on('connection/reset', () => {
       for (const directory of this.live.directories.values()) directory.resetConnected()
     })
@@ -67,14 +87,14 @@ export class ModelDirectoryResolver extends Service {
    * Resolve the per-session shared directory (lazy; the scope disposer
    * removes and disposes it). Unknown sessions fail loud.
    * @param sessionId - the owning session.
+   * @param actx - the existing session context, including during binding construction.
    * @returns the resident directory for the session.
    */
-  directoryFor(sessionId: SessionId): ModelDirectory {
+  directoryFor(sessionId: SessionId, actx: Context | undefined): ModelDirectory {
     const { live } = this
     const existing = live.directories.get(sessionId)
     if (existing !== undefined) return existing
     const sessions = this.ctx.get('sessions') as SessionRuntime
-    const actx = sessions.scope(sessionId)
     if (actx === undefined) throw new Error(`ui-model-selection: session "${String(sessionId)}" resolved no scope`)
     const connection = this.ctx.get('connection') as ConnectionHandle
     const directory = new ModelDirectory(
@@ -82,6 +102,7 @@ export class ModelDirectoryResolver extends Service {
       sessionId,
       () => sessions.subagentAddress(sessionId) === undefined,
     )
+    directory.setPresentation(live.pinnedModels, live.modelOrder)
     live.directories.set(sessionId, directory)
     // The composer cannot read this plugin (the dependency runs one way), so
     // the block is pushed: the Host says whether an adapter serves the

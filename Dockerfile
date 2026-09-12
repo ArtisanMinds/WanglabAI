@@ -70,8 +70,6 @@ RUN rg="$(find /opt/dsh-runtime/node_modules/.pnpm \
 
 FROM python:3.12-slim-bookworm AS dsh-worker
 
-ARG BUILD_HASH=dev-build
-ARG BUILD_VERSION=0.6.0-rc.31
 USER root
 WORKDIR /opt/wangh
 COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
@@ -115,7 +113,8 @@ RUN ln -s /opt/dsh-runtime/lib/bin.js /usr/local/bin/dsh \
 COPY --chown=user:user --chmod=0644 wangh/runtime/gateway.py ./gateway.py
 COPY --chown=user:user --chmod=0644 wangh/runtime/wanglab-executor-fs.mjs ./wanglab-executor-fs.mjs
 COPY --chown=user:user --chmod=0644 wangh/runtime/wanglab-executor-subprocess.mjs ./wanglab-executor-subprocess.mjs
-COPY --chown=user:user --chmod=0644 wangh/runtime/wanglab-search-provider.mjs ./wanglab-search-provider.mjs
+COPY --chown=user:user --chmod=0644 wangh/runtime/wanglab-executor-spill.mjs ./wanglab-executor-spill.mjs
+COPY --chown=user:user --chmod=0644 wangh/runtime/wanglab-attachments.mjs ./wanglab-attachments.mjs
 COPY --chown=user:user --chmod=0644 wangh/runtime/wanglab.patch.yml ./wanglab.patch.yml
 COPY --chown=user:user wangh/runtime/bundled-skills ./bundled-skills
 COPY --chmod=0755 wangh/runtime/dsh-worker-entrypoint.sh /app/dsh-worker-entrypoint.sh
@@ -135,42 +134,68 @@ RUN dsh --version
 EXPOSE 8000
 HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=5 \
     CMD curl --silent --fail http://127.0.0.1:8000/health >/dev/null
+ARG BUILD_HASH=dev-build
+ARG BUILD_VERSION=0.6.2
 LABEL org.opencontainers.image.title="WanglabAI DSH Worker" \
       org.opencontainers.image.description="Shared native DSH worker and WangH gateway" \
       org.opencontainers.image.version=${BUILD_VERSION} \
       org.opencontainers.image.revision=${BUILD_HASH}
 ENTRYPOINT ["/usr/bin/tini", "--", "/app/dsh-worker-entrypoint.sh"]
 
+FROM node:24-bookworm-slim AS executor-browser
+
+RUN npm install --global --ignore-scripts --no-audit --no-fund agent-browser@0.33.2 \
+    && install -m 0755 "/usr/local/lib/node_modules/agent-browser/bin/agent-browser-linux-$(node -p 'process.arch')" /opt/agent-browser \
+    && /opt/agent-browser --version
+
 FROM open-terminal-source AS executor
 
-ARG BUILD_HASH=dev-build
-ARG BUILD_VERSION=0.6.0-rc.31
 USER root
 WORKDIR /opt/wangh
+COPY --from=executor-browser /opt/agent-browser /usr/local/bin/agent-browser
+COPY --from=executor-browser /usr/local/lib/node_modules/agent-browser/LICENSE /usr/local/share/licenses/agent-browser/LICENSE
+COPY --from=executor-browser /usr/local/lib/node_modules/agent-browser/cli/src/native/a11y/LICENSE-* /usr/local/share/licenses/agent-browser/
 RUN cp /app/entrypoint.sh /app/open-terminal-entrypoint.sh \
     && apt-get update \
     && apt-get install -y --no-install-recommends \
+        bubblewrap \
+        chromium \
+        fonts-noto-cjk \
+        libreoffice-impress \
         poppler-utils \
         tesseract-ocr \
         tesseract-ocr-chi-sim \
         tesseract-ocr-chi-tra \
         tini \
-    && python3 -m pip install --no-cache-dir python-docx==1.2.0 \
+    && python3 -m pip install --no-cache-dir \
+        drawio2pptx==0.0.7 \
+        python-docx==1.2.0 \
+        python-pptx==1.0.2 \
+        PyYAML==6.0.3 \
+        Pillow==11.3.0 \
+    && agent-browser --version \
     && find /var/lib/apt/lists -mindepth 1 -delete
 COPY --from=dsh-build /opt/landlock-run /usr/local/bin/landlock-run
 COPY --from=dsh-build /opt/rg /usr/local/bin/rg
 COPY --chown=user:user --chmod=0644 wangh/runtime/gateway.py ./gateway.py
 COPY --chmod=0755 wangh/runtime/executor-entrypoint.sh /app/executor-entrypoint.sh
-RUN chmod 0755 /app/open-terminal-entrypoint.sh
+COPY wangh/runtime/bundled-skills ./bundled-skills
+RUN npm ci --prefix /opt/wangh/bundled-skills/wechat-article-writer \
+        --omit=dev --ignore-scripts --no-audit --no-fund \
+    && chmod 0755 /app/open-terminal-entrypoint.sh \
+    && chmod -R a+rX /opt/wangh/bundled-skills
 
 USER user
 ENV HOME=/home/user \
     AGENT_WORKSPACE=/home/user/workspace \
+    AGENT_BROWSER_EXECUTABLE_PATH=/usr/bin/chromium \
     OPEN_TERMINAL_FILE_BROWSER_ROOT=/home/user/workspace
 WORKDIR /home/user/workspace
 EXPOSE 8000
 HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=5 \
     CMD curl --silent --fail http://127.0.0.1:8000/health >/dev/null
+ARG BUILD_HASH=dev-build
+ARG BUILD_VERSION=0.6.2
 LABEL org.opencontainers.image.title="WanglabAI Executor" \
       org.opencontainers.image.description="Per-user OpenTerminal and WangH execution gateway" \
       org.opencontainers.image.version=${BUILD_VERSION} \
@@ -179,12 +204,15 @@ ENTRYPOINT ["/usr/bin/tini", "--", "/app/executor-entrypoint.sh"]
 
 FROM node:22-alpine3.20 AS web-build
 
-ARG BUILD_HASH=dev-build
 WORKDIR /src
 RUN apk add --no-cache git
 COPY package.json package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm CYPRESS_INSTALL_BINARY=0 npm ci --legacy-peer-deps
-COPY . .
+COPY src ./src
+COPY static ./static
+COPY svelte.config.js vite.config.ts tsconfig.json tailwind.config.js postcss.config.js VERSION_NOTES.md ./
+COPY wangh/dsh/packages/client/ui-primitives/src/file-icons.ts ./wangh/dsh/packages/client/ui-primitives/src/file-icons.ts
+ARG BUILD_HASH=dev-build
 ENV APP_BUILD_HASH=${BUILD_HASH}
 RUN npm run build
 
@@ -197,8 +225,6 @@ COPY agent-runtime/src ./src
 
 FROM python:3.12-slim-bookworm AS wanglab
 
-ARG BUILD_HASH=dev-build
-ARG BUILD_VERSION=0.6.0-rc.31
 USER root
 WORKDIR /app/backend
 COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
@@ -250,6 +276,8 @@ RUN chmod 0755 /app/unified-entrypoint.sh /app/ensure-provider-config.py /app/he
     && chmod -R a+rX /app/backend /app/build /app/agent-runtime \
     && chown -R user:user /app/backend /app/build /app/agent-runtime /app/VERSION_NOTES.md /app/package.json
 
+ARG BUILD_HASH=dev-build
+ARG BUILD_VERSION=0.6.2
 ENV PYTHONPATH=/app/backend \
     HOME=/home/user \
     PORT=8080 \

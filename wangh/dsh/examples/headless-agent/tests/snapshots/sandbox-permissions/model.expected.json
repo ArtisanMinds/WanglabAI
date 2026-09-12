@@ -1,0 +1,129 @@
+{
+  "tools": [
+    {
+      "name": "edit",
+      "description": "Edit an existing UTF-8 text file by replacing literal text.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "file_path": {
+            "type": "string",
+            "description": "Path to edit, resolved by the filesystem backend."
+          },
+          "old_string": {
+            "type": "string",
+            "description": "Literal text to replace. Must match exactly."
+          },
+          "new_string": {
+            "type": "string",
+            "description": "Literal replacement text. Use an empty string to delete the match."
+          },
+          "replace_all": {
+            "type": "boolean",
+            "description": "Replace all matches. Defaults to false; when false, old_string must appear exactly once."
+          },
+          "sandbox_permissions": {
+            "type": "string",
+            "description": "Omit or use \"use_default\" to keep the current sandbox policy. Request a wider mode only to retry a file operation the sandbox just denied; requires justification and user approval.",
+            "default": "use_default",
+            "enum": [
+              "use_default",
+              "workspace-write",
+              "danger-full-access"
+            ]
+          },
+          "justification": {
+            "type": "string",
+            "description": "Required only for a wider sandbox mode: one sentence for the user explaining why this exact file operation needs the wider access. Omit or leave empty for use_default."
+          }
+        },
+        "required": [
+          "file_path",
+          "old_string",
+          "new_string"
+        ]
+      }
+    },
+    {
+      "name": "write",
+      "description": "Create or fully replace a UTF-8 text file.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "file_path": {
+            "type": "string",
+            "description": "Path to write, resolved by the filesystem backend."
+          },
+          "content": {
+            "type": "string",
+            "description": "Full UTF-8 text content to write."
+          },
+          "sandbox_permissions": {
+            "type": "string",
+            "description": "Omit or use \"use_default\" to keep the current sandbox policy. Request a wider mode only to retry a file operation the sandbox just denied; requires justification and user approval.",
+            "default": "use_default",
+            "enum": [
+              "use_default",
+              "workspace-write",
+              "danger-full-access"
+            ]
+          },
+          "justification": {
+            "type": "string",
+            "description": "Required only for a wider sandbox mode: one sentence for the user explaining why this exact file operation needs the wider access. Omit or leave empty for use_default."
+          }
+        },
+        "required": [
+          "file_path",
+          "content"
+        ]
+      }
+    }
+  ],
+  "results": [
+    {
+      "type": "tool-result",
+      "toolCallId": "call-0",
+      "content": [
+        {
+          "type": "text",
+          "text": "<path>{{cwd}}/sample.txt</path>\n<type>file</type>\n<content>\nCreated file\n</content>"
+        }
+      ],
+      "isError": false
+    },
+    {
+      "type": "tool-result",
+      "toolCallId": "call-1",
+      "content": [
+        {
+          "type": "text",
+          "text": "The file {{cwd}}/sample.txt has been updated successfully."
+        }
+      ],
+      "isError": false
+    },
+    {
+      "type": "tool-result",
+      "toolCallId": "call-2",
+      "content": [
+        {
+          "type": "text",
+          "text": "Error: invalid justification: expected a non-empty sentence"
+        }
+      ],
+      "isError": true
+    },
+    {
+      "type": "tool-result",
+      "toolCallId": "call-3",
+      "content": [
+        {
+          "type": "text",
+          "text": "Error: sandbox escalation to \"danger-full-access\" requires approval, but no approval service is composed"
+        }
+      ],
+      "isError": true
+    }
+  ]
+}

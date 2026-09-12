@@ -20,6 +20,8 @@ export type ChatNode<Kind extends ChatNodeKind = ChatNodeKind> = {
 /** Final Assistant row payload shared by streaming and settled states. */
 export interface AssistantChatData {
   readonly status: 'running' | 'settled' | 'interrupted'
+  /** Current provider-stream phase, independent of the whole agent lifecycle. */
+  readonly activity?: 'waiting' | 'thinking' | 'responding' | 'tools' | 'finishing'
   readonly turn: number
   readonly step: number
   readonly blocks: readonly AssistantBlock[]

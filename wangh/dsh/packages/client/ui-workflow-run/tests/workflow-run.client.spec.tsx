@@ -289,6 +289,7 @@ function panelProps(data: WorkflowRunChatData, sessions = listState(), openSessi
     inputActions: { setDraft: () => {}, submit: () => {} } as unknown as WorkflowRunPanelProps['inputActions'],
     useWorkspaces: (() => undefined) as WorkflowRunPanelProps['useWorkspaces'],
     useTurnData: () => undefined,
+    useDisplayPreferences: selector => selector({ wrapCodeBlocks: false, collapseCodeBlocks: false, expandDetails: false }),
     selectedCallId: undefined,
     cwd: undefined,
     openFile: () => {},

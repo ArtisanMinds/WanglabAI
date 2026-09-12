@@ -15,7 +15,6 @@ import {
 import type {
   SchemaNode, SettingsDescribeFace, SettingsSchemaService,
 } from '@deepseek-ai/dsh-client-ui-settings/client'
-import { displayPermissionPreset } from './presentation.ts'
 
 /** Permission's settings namespace on the host wire. */
 export const PERMISSION_SETTINGS_NS = 'permission'
@@ -24,7 +23,7 @@ export const PERMISSION_SETTINGS_NS = 'permission'
 export interface PermissionDefaultOption {
   /** Preset key written to Settings. */
   id: string
-  /** Host-supplied label or a title-cased preset key. */
+  /** Host-supplied label or raw preset key; localization belongs to the row. */
   label: string
 }
 
@@ -68,8 +67,8 @@ export function permissionDefaultOf(view: SettingsNamespaceView, schema: Setting
     return [{
       id: choice.value,
       label: typeof described === 'string' && described.length > 0
-        ? displayPermissionPreset(choice.value, described)
-        : displayPermissionPreset(choice.value, choice.value),
+        ? described
+        : choice.value,
     }]
   })
   if (options.length === 0 || !options.some(option => option.id === value)) {

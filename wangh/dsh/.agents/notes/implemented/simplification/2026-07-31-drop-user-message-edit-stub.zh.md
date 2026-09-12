@@ -10,11 +10,11 @@ user 气泡的 IconActions 行在复制和分支旁边还有一个编辑按钮�
 
 ## 决策
 
-`MessageIconActions` 只渲染时钟／复制／分支，其 `edit` prop 随按钮一并删除；`MessageItem` 不再传入该 prop。现在 user 气泡与 assistant chrome 只在时钟位置上不同。包 README 在 Known Limitations 中记录这项缺失的能力，web 的 message-actions 预期输出固定了不含该控件的动作行。
+未实现的编辑 prop 与按钮一起移除。编辑控件必须有针对已定稿消息的实际操作，不能只有 prop 或视觉入口。[持久化分支决策](../feature/2026-09-09-persistent-chat-branches.md)提供该操作并取代编辑缺失状态；本记录保留拒绝无效控件和复用队列编辑器的理由。
 
 公共 locale 保留通用的 `edit` 词条：它是共享词汇，而非本组件的文案。
 
-重新引入该控件时要与能力一起落地：既需要编辑已定稿 user 消息的 client 变更，也需要 host 侧决定这条编辑后的消息对已经消费过它的轮次意味着什么。
+所需能力包括已定稿 user 消息的 client 动作，以及 host 侧对该动作如何影响已消费此消息的轮次的定义。
 
 ## 曾考虑的替代方案
 
@@ -24,4 +24,4 @@ user 气泡的 IconActions 行在复制和分支旁边还有一个编辑按钮�
 
 ## 后果
 
-Web 没有任何途径修正已发送的消息；从该消息分支是最接近的现有手势。由于动作行的内容完全由 props 组合而来，client 变更就绪后重新引入只是一次纯 UI 改动。
+动作行只呈现能够执行的操作。基于 prop 的组合允许在 client 和 host 操作存在后提供编辑；链接的分支决策负责其持久化语义。

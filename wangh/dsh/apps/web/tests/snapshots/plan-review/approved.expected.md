@@ -17,10 +17,6 @@
 - text: "plan Plan mode on. Use /plan off to leave. Plan a small change: add a --greeting flag to a CLI. Do not read or write any files. Call exit_plan_mode with a short plan of at most five bullet points. Once the plan is approved, reply with the single word DONE and stop."
 - button "Copy":
   - img
-- button "Runtime environment WangH":
-  - img
-  - img
-  - text: Runtime environment WangH
 - button "Think The user wants me to plan a small change to add a --greeting flag to a CLI. They explicitly told me not to read or write any files, and to call exit_plan_mode with a short plan. Let me do that directly.":
   - img
   - img
@@ -57,6 +53,5 @@
 - button "Select model, current DeepSeek-V4-Flash":
   - text: DeepSeek-V4-Flash
   - img
-- button "4% of context used"
 - button "Send message" [disabled]
-- text: 1 turns · 2 steps LLM {{duration}} · Tool call {{duration}} TTFT avg {{duration}} · {{throughput}} tok/s Cache hit 51% Input 10.2K tok · Output 346 tok
+- text: 1 turns - 2 steps First token {{duration}} Elapsed {{duration}} Tool call {{duration}} Cache hit 51% Input 10.2K Output 346

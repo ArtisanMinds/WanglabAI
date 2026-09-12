@@ -1,22 +1,34 @@
+import asyncio
 import json
 import logging
 import mimetypes
 import uuid
+import time
+import httpx
 from dataclasses import dataclass
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import Response
-from open_webui.env import AGENT_WORKSPACE_QUOTA_BYTES
+from sqlalchemy import and_, cast, func, String, or_
+from open_webui.internal.db import get_db
+from open_webui.models.agents import AgentSession
+from open_webui.models.chats import Chat, ChatFile
+from open_webui.models.files import File as FileRecord, FileMeta
+from open_webui.models.folders import Folders, folder_workspace_bindings
 from open_webui.models.projects import ProjectModel, ProjectsTable
-from open_webui.models.storage import StorageLedger, StorageQuotaExceeded
+from open_webui.models.storage import StorageLedger
+from open_webui.storage.provider import Storage, LocalStorageProvider
 from open_webui.routers.terminals import proxy_terminal
 from open_webui.utils.auth import get_verified_user
 from open_webui.utils.agent_terminal import get_agent_terminal_connection
 from open_webui.utils.agent_workspace import (
     AGENT_WORKSPACE_ATTACHMENTS_DIRECTORY,
+    AGENT_WORKSPACE_ROOT,
+    AGENT_CONVERSATION_WORKSPACE_DIRECTORY,
     general_workspace_path,
+    conversation_workspace_path,
     project_workspace_path,
     workspace_key,
 )
@@ -68,7 +80,8 @@ class WorkspaceScope:
 
     @property
     def metered(self) -> bool:
-        return self.project_id is not None
+        return any(PurePosixPath(self.root).is_relative_to(f"{AGENT_WORKSPACE_ROOT}/{name}")
+                   for name in (".projects", ".folders"))
 
     @property
     def storage_id(self) -> str:
@@ -77,6 +90,14 @@ class WorkspaceScope:
 
     def terminal_path(self, path: str) -> str:
         return self.root if path == "." else f"{self.root}/{path}"
+
+    def ledger_path(self, path: str) -> str:
+        """Keep project audit paths relative to the project, including subfolders."""
+        if self.project_id is None:
+            return path
+        return PurePosixPath(self.terminal_path(path)).relative_to(
+            project_workspace_path(self.project_id)
+        ).as_posix()
 
     def relative_path(self, value: object) -> str:
         path = str(value or "")
@@ -90,9 +111,38 @@ class WorkspaceScope:
         )
 
 
-def _workspace_scope(user, project_id: object, project=None) -> WorkspaceScope:
+def _workspace_scope(
+    user, project_id: object, project=None, *,
+    chat_id: str | None = None, folder_id: str | None = None,
+) -> WorkspaceScope:
     project_id = _normalize_project_id(project_id)
     user_id = str(user.id)
+    if sum(value is not None for value in (project_id, chat_id, folder_id)) > 1:
+        raise HTTPException(status_code=400, detail="Choose one workspace or conversation")
+    if folder_id is not None:
+        folders = Folders.get_folders_by_user_id(user_id) or []
+        binding = folder_workspace_bindings(folders).get(folder_id)
+        if binding is None:
+            raise HTTPException(status_code=404, detail="Workspace folder not found")
+        if binding.project_id is not None:
+            project = Projects.get_project_by_id(binding.project_id, user_id)
+            if project is None:
+                raise HTTPException(status_code=404, detail="WanglabAI project not found")
+        return WorkspaceScope(user_id, binding.project_id, project, binding.root)
+    if chat_id is not None:
+        with get_db() as db:
+            row = (
+                db.query(Chat.id, AgentSession.context_state)
+                .outerjoin(AgentSession, and_(AgentSession.chat_id == Chat.id, AgentSession.user_id == user_id))
+                .filter(Chat.id == chat_id, Chat.user_id == user_id, Chat.project_id.is_(None))
+                .first()
+            )
+        if row is None:
+            raise HTTPException(status_code=404, detail="Conversation not found")
+        root = conversation_workspace_path(
+            None, user_id, chat_id, workspace_root=(row.context_state or {}).get("workspace_root")
+        )
+        return WorkspaceScope(user_id, None, None, root)
     if project_id is not None and project is None:
         project = Projects.get_project_by_id(project_id, user_id)
         if project is None:
@@ -242,31 +292,6 @@ def _entry(directory: str, item: dict) -> dict:
     }
 
 
-def _quota_bytes(project: ProjectModel | None) -> int:
-    configured = (
-        int(project.quota_bytes)
-        if project is not None
-        else int(AGENT_WORKSPACE_QUOTA_BYTES)
-    )
-    return max(1, min(configured, int(AGENT_WORKSPACE_QUOTA_BYTES)))
-
-
-def _observe_entries(scope: WorkspaceScope, entries: list[dict]) -> None:
-    if not scope.metered:
-        return
-    for item in entries:
-        if item.get("type") == "workspace_file":
-            StorageLedger.observe_file(
-                user_id=scope.user_id,
-                workspace_id=scope.storage_id,
-                path=str(item.get("path") or ""),
-                size_bytes=int(item.get("size") or 0),
-                content_type=item.get("content_type"),
-                metadata={"source": "terminal.listing"},
-                quota_bytes=_quota_bytes(scope.project),
-            )
-
-
 async def _ensure_workspace_root(
     request: Request,
     user,
@@ -288,12 +313,16 @@ async def _ensure_workspace_root(
 
 
 async def _list(request: Request, user, directory: str, scope: WorkspaceScope) -> dict:
-    await _ensure_workspace_root(request, user, scope)
     proxied = _request_with(
         request,
         query={"directory": scope.terminal_path(directory)},
     )
-    payload, _ = await _proxy_json(proxied, user, "files/list")
+    try:
+        payload, _ = await _proxy_json(proxied, user, "files/list")
+    except HTTPException as error:
+        if error.status_code == 404 and directory == ".":
+            return {"path": directory, "entries": []}
+        raise
     entries = payload.get("entries")
     if not isinstance(entries, list):
         raise HTTPException(
@@ -302,10 +331,266 @@ async def _list(request: Request, user, directory: str, scope: WorkspaceScope) -
     projected = [
         _entry(directory, item)
         for item in entries
-        if isinstance(item, dict) and item.get("name") != ".wangh-trash"
+        if isinstance(item, dict) and item.get("name") not in {".wangh", ".wangh-runtime", ".wangh-trash", ".dsh"}
     ]
-    _observe_entries(scope, projected)
     return {"path": directory, "entries": projected}
+
+
+def _stored_file_sources(user_id: str, root: str) -> dict[str, str]:
+    with get_db() as db:
+        rows = db.query(FileRecord.id, FileRecord.meta).filter(
+            FileRecord.user_id == user_id,
+            or_(FileRecord.meta["library"]["root"].as_string() == root,
+                FileRecord.meta["workspace"]["root"].as_string() == root),
+        ).all()
+    return {
+        location["path"]: row.id for row in rows
+        for key in ("workspace", "library")
+        if (location := (row.meta or {}).get(key)) and location.get("root") == root and location.get("path")
+    }
+
+
+def _personal_file_sources(user_id: str, *, include_cache: bool = False) -> tuple[list[dict], dict[str, str | None]]:
+    roots = {general_workspace_path(user_id): None}
+    with get_db() as db:
+        files = db.query(
+            FileRecord.id, FileRecord.filename, FileRecord.meta,
+            FileRecord.created_at, FileRecord.updated_at, FileRecord.path,
+            (func.length(FileRecord.data["content"].as_string()) > 0).label("text_available"),
+        ).filter(FileRecord.user_id == user_id).all()
+        sessions = (
+            db.query(Chat.id, AgentSession.context_state)
+            .outerjoin(AgentSession, and_(AgentSession.chat_id == Chat.id, AgentSession.user_id == user_id))
+            .filter(Chat.user_id == user_id, Chat.project_id.is_(None), Chat.folder_id.is_(None))
+            .all()
+        )
+    entries = []
+    for file in files:
+        cached = bool(((file.meta or {}).get("data") or {}).get("wangh_draft_attachment"))
+        if cached and not include_cache:
+            continue
+        metadata = FileMeta.model_validate(file.meta or {})
+        local = isinstance(Storage, LocalStorageProvider)
+        local_size = Storage.get_file_size(file.path) if local else None
+        entries.append({
+            "file_id": file.id, "path": file.id, "name": file.filename,
+            "type": "file", "size": local_size if local_size is not None else metadata.size or 0,
+            "content_type": metadata.content_type,
+            "created": file.created_at,
+            "modified": file.updated_at,
+            "stored_size": (local_size or 0) if local else metadata.size or 0,
+            "content_available": local_size is not None if local else None,
+            "text_available": bool(file.text_available),
+            "cached": cached,
+            "organized": bool((file.meta or {}).get("library")),
+            "_library_location": (file.meta or {}).get("library"),
+            "_workspace_paths": [
+                str(PurePosixPath(item["root"], item["path"]))
+                for item in [(file.meta or {}).get("workspace") or {}]
+                if item.get("root") and item.get("path")
+            ],
+        })
+    for session in sessions:
+        root = conversation_workspace_path(
+            None, user_id, session.id,
+            workspace_root=(session.context_state or {}).get("workspace_root"),
+        )
+        if PurePosixPath(root).is_relative_to(f"{AGENT_WORKSPACE_ROOT}/{AGENT_CONVERSATION_WORKSPACE_DIRECTORY}"):
+            roots[root] = session.id
+    return entries, roots
+
+
+def _file_availability(entries: list[dict]) -> dict:
+    saved = [entry for entry in entries if not entry.get("cached")]
+    cached = [entry for entry in entries if entry.get("cached")]
+    missing = [entry for entry in saved if entry.get("content_available") is False]
+    return {
+        "record_count": len(saved),
+        "available_count": sum(entry.get("content_available") is True for entry in saved),
+        "cached_count": len(cached),
+        "cached_bytes": sum(entry.get("stored_size") or 0 for entry in cached),
+        "text_only_count": sum(bool(entry.get("text_available")) for entry in missing),
+        "missing_count": len(missing),
+        "missing_bytes": sum(entry.get("size") or 0 for entry in missing),
+        "stored_bytes": sum(entry.get("stored_size") or 0 for entry in entries),
+    }
+
+
+def _overview_sources(user_id: str) -> tuple[list[dict], list[str], dict]:
+    files, personal = _personal_file_sources(user_id, include_cache=True)
+    folders = Folders.get_folders_by_user_id(user_id) or []
+    bindings = folder_workspace_bindings(folders)
+    workspaces = [
+        {"key": f"folder:{folder.id}", "name": folder.name, "root": bindings[folder.id].root}
+        for folder in folders if folder.id in bindings
+    ]
+    roots = {item["root"] for item in workspaces}
+    for project in Projects.get_projects_by_user_id(user_id, include_archived=False):
+        root = project_workspace_path(project.id)
+        if root not in roots:
+            workspaces.append({"key": f"project:{project.id}", "name": project.name, "root": root})
+    return workspaces, list(personal), _file_availability(files)
+
+
+@router.get("/overview")
+async def workspace_overview(request: Request, user=Depends(get_verified_user)):
+    workspaces, personal, native = await asyncio.to_thread(_overview_sources, str(user.id))
+    present = await _existing_chat_roots(request, user)
+    general = general_workspace_path(str(user.id))
+    personal = [root for root in personal if root == general or root in present]
+    proxied = _request_with(request, method="POST", body=json.dumps({
+        "roots": list(dict.fromkeys([*personal, *(item["root"] for item in workspaces)])),
+    }).encode("utf-8"))
+    physical, _ = await _proxy_json(proxied, user, "workspace/storage/batch")
+    scopes = physical.pop("scopes")
+    root_set = set(personal)
+    personal_roots = [root for root in personal if not any(str(parent) in root_set for parent in PurePosixPath(root).parents)]
+    return {
+        **physical,
+        "personal_bytes": native["stored_bytes"] + sum(scopes[root]["used_bytes"] for root in personal_roots),
+        "personal_deleted_bytes": sum(scopes[root]["deleted_bytes"] for root in personal_roots),
+        "personal_files": native,
+        "workspaces": [{"key": item["key"], **scopes[item["root"]]} for item in workspaces],
+    }
+
+
+def _source_chats(user, scope: WorkspaceScope, path: str, file_id: str | None, matched_ids: set[str]) -> list[dict]:
+    user_id = str(user.id)
+    target = PurePosixPath(scope.terminal_path(path))
+    with get_db() as db:
+        if file_id:
+            if not db.query(FileRecord.id).filter(FileRecord.id == file_id, FileRecord.user_id == user_id).first():
+                raise HTTPException(status_code=404, detail="File not found")
+            linked = db.query(ChatFile.chat_id).filter(ChatFile.file_id == file_id)
+            rows = db.query(Chat.id, Chat.title, Chat.created_at, Chat.updated_at).filter(
+                Chat.user_id == user_id,
+                Chat.id.in_(linked),
+            ).order_by(Chat.updated_at.desc()).all()
+            return [dict(row._mapping) for row in rows]
+        sessions = db.query(Chat.id, Chat.title, Chat.created_at, Chat.updated_at, AgentSession.context_state).join(
+            AgentSession, and_(AgentSession.chat_id == Chat.id, AgentSession.user_id == user_id)
+        ).filter(Chat.user_id == user_id).order_by(Chat.updated_at.desc()).all()
+        related = {}
+        for row in sessions:
+            root = (row.context_state or {}).get("workspace_root")
+            if not root or not target.is_relative_to(root):
+                continue
+            if PurePosixPath(root).is_relative_to(f"{AGENT_WORKSPACE_ROOT}/{AGENT_CONVERSATION_WORKSPACE_DIRECTORY}"):
+                related[row.id] = {key: getattr(row, key) for key in ("id", "title", "created_at", "updated_at")}
+            elif row.id in matched_ids:
+                related[row.id] = {key: getattr(row, key) for key in ("id", "title", "created_at", "updated_at")}
+        files = db.query(FileRecord.id, FileRecord.meta).filter(
+            FileRecord.user_id == user_id,
+            cast(FileRecord.meta, String).contains(target.name, autoescape=True),
+        ).all()
+        linked_files = set()
+        linked_chats = set()
+        for file in files:
+            for key in ("workspace", "library"):
+                workspace = (file.meta or {}).get(key) or {}
+                if workspace.get("root") and workspace.get("path") and PurePosixPath(workspace["root"], workspace["path"]) == target:
+                    linked_files.add(file.id)
+            for destination, entry in ((file.meta or {}).get("data") or {}).get("destinations", {}).items():
+                chat_id, _, root = destination.partition(":")
+                if root and entry.get("path") and PurePosixPath(root, entry["path"]) == target:
+                    linked_chats.add(chat_id)
+        if linked_files or linked_chats:
+            file_chats = db.query(ChatFile.chat_id).filter(ChatFile.file_id.in_(linked_files))
+            rows = db.query(Chat.id, Chat.title, Chat.created_at, Chat.updated_at).filter(
+                Chat.user_id == user_id,
+                or_(Chat.id.in_(linked_chats), Chat.id.in_(file_chats)),
+            ).order_by(Chat.updated_at.desc()).all()
+            related.update((row.id, dict(row._mapping)) for row in rows)
+        return sorted(related.values(), key=lambda row: row["updated_at"], reverse=True)
+
+
+@router.get("/source-chats")
+async def workspace_source_chats(
+    request: Request, path: str = Query(..., min_length=1, max_length=4096),
+    file_id: str | None = None, project_id: int | None = None,
+    folder_id: str | None = None, chat_id: str | None = None,
+    user=Depends(get_verified_user),
+):
+    scope = await asyncio.to_thread(_workspace_scope, user, project_id, folder_id=folder_id, chat_id=chat_id)
+    path = _relative_path(path)
+    related = await asyncio.to_thread(_source_chats, user, scope, path, file_id, set())
+    if not related and not file_id and scope.metered:
+        from open_webui.routers.chats import _search_harness_chats
+        matched = set(await _search_harness_chats(
+            str(user.id), path, archived=None, workspace_path=scope.terminal_path(path)
+        ))
+        related = await asyncio.to_thread(_source_chats, user, scope, path, None, matched)
+    return related
+
+
+@router.get("/files")
+async def list_personal_files(
+    request: Request, trash: bool = False, user=Depends(get_verified_user),
+):
+    entries, roots = await asyncio.to_thread(_personal_file_sources, str(user.id))
+    library_sources = {}
+    for entry in entries:
+        location = entry.pop("_library_location", None)
+        if location and location.get("root") and location.get("path"):
+            library_sources[str(PurePosixPath(location["root"], location["path"]))] = entry["file_id"]
+    stored_paths = {path for entry in entries for path in entry.pop("_workspace_paths", [])}
+    entries = [entry for entry in entries if not entry.pop("organized", False)]
+    present = await _existing_chat_roots(request, user)
+    roots = {root: chat_id for root, chat_id in roots.items() if chat_id is None or root in present}
+    if trash:
+        entries = []
+    limit = asyncio.Semaphore(8)
+
+    async def list_root(root: str, chat_id: str | None) -> list[dict]:
+        async with limit:
+            scope = WorkspaceScope(str(user.id), None, None, root)
+            if trash:
+                proxied = _request_with(request, method="GET", query={"root": root})
+                result, _ = await _proxy_json(proxied, user, "workspace/storage")
+                return [{**item, "chat_id": chat_id} for item in result["trash"]]
+            result = await _list(request, user, ".", scope)
+            found = []
+            for item in result["entries"]:
+                if item["name"] == ".attachments" and item["type"] == "directory":
+                    attachments = await _list(request, user, ".attachments", scope)
+                    found.extend(attachments["entries"])
+                else:
+                    found.append(item)
+            if any(item["type"] == "directory" for item in found):
+                usage = await _storage(request, user, scope)
+                for item in found:
+                    if item["type"] == "directory":
+                        item["size"] = usage["directories"].get(item["name"])
+            return [{**item, "chat_id": chat_id,
+                     **({"source_file_id": library_sources[scope.terminal_path(item["path"])]}
+                        if scope.terminal_path(item["path"]) in library_sources else {})} for item in found
+                    if scope.terminal_path(item["path"]) not in stored_paths]
+
+    results = await asyncio.gather(*(list_root(root, chat_id) for root, chat_id in roots.items()), return_exceptions=True)
+    failed = 0
+    for result in results:
+        if isinstance(result, HTTPException):
+            if result.status_code < 500:
+                raise result
+            failed += 1
+            log.warning("Workspace directory listing failed: %s", result.detail)
+            continue
+        if isinstance(result, BaseException):
+            raise result
+        entries.extend(result)
+    return {"entries": entries, "unavailable_directories": failed}
+
+
+async def _existing_chat_roots(request: Request, user) -> set[str]:
+    chat_root = WorkspaceScope(
+        str(user.id), None, None,
+        f"{AGENT_WORKSPACE_ROOT}/{AGENT_CONVERSATION_WORKSPACE_DIRECTORY}",
+    )
+    directories = await _list(request, user, ".", chat_root)
+    return {
+        chat_root.terminal_path(item["path"])
+        for item in directories["entries"] if item["type"] == "directory"
+    }
 
 
 @router.post("/upload")
@@ -316,8 +601,10 @@ async def upload_workspace_file(
     ),
     project_id: int | None = Query(default=None, ge=1),
     user=Depends(get_verified_user),
+    folder_id: str | None = None,
+    chat_id: str | None = None,
 ):
-    scope = _workspace_scope(user, project_id)
+    scope = _workspace_scope(user, project_id, folder_id=folder_id, chat_id=chat_id)
     return await upload_to_workspace(request, user, directory, scope)
 
 
@@ -352,39 +639,16 @@ async def upload_to_workspace(
         "status": "ready",
         "metered": scope.metered,
     }
-    if not scope.metered:
+    if scope.project_id is None:
         return entry
-    try:
-        StorageLedger.record_file(
-            user_id=scope.user_id,
-            workspace_id=scope.storage_id,
-            path=path,
-            size_bytes=size,
-            content_type=mimetypes.guess_type(path)[0],
-            metadata={"source": "web.upload"},
-            quota_bytes=_quota_bytes(scope.project),
-        )
-    except StorageQuotaExceeded as error:
-        try:
-            cleanup_request = _request_with(
-                request,
-                query={"path": scope.terminal_path(path)},
-            )
-            await _proxy_json(cleanup_request, user, "files/delete")
-        except HTTPException:
-            log.error(
-                "Failed to remove over-quota upload %s after ledger rejection",
-                path,
-                exc_info=True,
-            )
-        raise HTTPException(
-            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-            detail={
-                "message": "Wanglab workspace quota exceeded",
-                "used_bytes": error.used_bytes,
-                "quota_bytes": error.quota_bytes,
-            },
-        ) from error
+    StorageLedger.record_file(
+        user_id=scope.user_id,
+        workspace_id=scope.storage_id,
+        path=scope.ledger_path(path),
+        size_bytes=size,
+        content_type=mimetypes.guess_type(path)[0],
+        metadata={"source": "web.upload"},
+    )
     return entry
 
 
@@ -394,9 +658,28 @@ async def list_workspace_files(
     path: str = Query(default=".", min_length=1, max_length=4096),
     project_id: int | None = Query(default=None, ge=1),
     user=Depends(get_verified_user),
+    chat_id: str | None = None,
+    folder_id: str | None = None,
+    include_storage: bool = False,
 ):
-    scope = _workspace_scope(user, project_id)
-    return await _list(request, user, _relative_path(path, allow_root=True), scope)
+    path = _relative_path(path, allow_root=True)
+    scope = await asyncio.to_thread(
+        _workspace_scope, user, project_id, chat_id=chat_id, folder_id=folder_id
+    )
+    requests = [_list(request, user, path, scope), asyncio.to_thread(_stored_file_sources, scope.user_id, scope.root)]
+    if include_storage:
+        requests.append(_storage(request, user, scope, directory=path))
+    listing, sources, *storage_results = await asyncio.gather(*requests)
+    for item in listing["entries"]:
+        if item["path"] in sources:
+            item["source_file_id"] = sources[item["path"]]
+    if not include_storage:
+        return listing
+    storage = storage_results[0]
+    for entry in listing["entries"]:
+        if entry["type"] == "directory":
+            entry["size"] = storage.get("directories", {}).get(entry["name"])
+    return {**listing, "storage": storage}
 
 
 @router.get("/stat")
@@ -405,8 +688,9 @@ async def stat_workspace_file(
     path: str = Query(..., min_length=1, max_length=4096),
     project_id: int | None = Query(default=None, ge=1),
     user=Depends(get_verified_user),
+    folder_id: str | None = None,
 ):
-    scope = _workspace_scope(user, project_id)
+    scope = _workspace_scope(user, project_id, folder_id=folder_id)
     path = _relative_path(path)
     parsed = PurePosixPath(path)
     listing = await _list(request, user, str(parsed.parent), scope)
@@ -426,8 +710,10 @@ async def read_workspace_file(
     end_line: int | None = Query(default=None, ge=1),
     project_id: int | None = Query(default=None, ge=1),
     user=Depends(get_verified_user),
+    folder_id: str | None = None,
+    chat_id: str | None = None,
 ):
-    scope = _workspace_scope(user, project_id)
+    scope = _workspace_scope(user, project_id, folder_id=folder_id, chat_id=chat_id)
     path = _relative_path(path)
     proxied = _request_with(
         request,
@@ -448,10 +734,11 @@ async def download_workspace_file(
     path: str = Query(..., min_length=1, max_length=4096),
     project_id: int | None = Query(default=None, ge=1),
     user=Depends(get_verified_user),
+    chat_id: str | None = None,
+    folder_id: str | None = None,
 ):
-    scope = _workspace_scope(user, project_id)
+    scope = _workspace_scope(user, project_id, chat_id=chat_id, folder_id=folder_id)
     path = _relative_path(path)
-    await _ensure_workspace_root(request, user, scope)
     proxied = _request_with(
         request,
         query={"path": scope.terminal_path(path)},
@@ -465,7 +752,7 @@ async def create_workspace_directory(
     user=Depends(get_verified_user),
 ):
     payload = await _json_body(request)
-    scope = _workspace_scope(user, payload.get("project_id"))
+    scope = _workspace_scope(user, payload.get("project_id"), folder_id=payload.get("folder_id"), chat_id=payload.get("chat_id"))
     path = _relative_path(str(payload.get("path") or ""))
     await _ensure_workspace_root(request, user, scope)
     proxied = _request_with(
@@ -474,15 +761,14 @@ async def create_workspace_directory(
     )
     result, _ = await _proxy_json(proxied, user, "files/mkdir")
     normalized_result_path = scope.relative_path(result.get("path"))
-    if scope.metered:
+    if scope.project_id is not None:
         StorageLedger.record_file(
             user_id=scope.user_id,
             workspace_id=scope.storage_id,
-            path=normalized_result_path,
+            path=scope.ledger_path(normalized_result_path),
             size_bytes=0,
             object_type="directory",
             metadata={"source": "web.mkdir"},
-            quota_bytes=_quota_bytes(scope.project),
         )
     return {
         "type": "directory",
@@ -501,34 +787,127 @@ async def move_workspace_entry(
     user=Depends(get_verified_user),
 ):
     payload = await _json_body(request)
-    scope = _workspace_scope(user, payload.get("project_id"))
+    scope = _workspace_scope(user, payload.get("project_id"), folder_id=payload.get("folder_id"), chat_id=payload.get("chat_id"))
+    destination_scope = payload.get("destination_scope")
+    if destination_scope is not None and not isinstance(destination_scope, dict):
+        raise HTTPException(status_code=400, detail="Invalid destination workspace")
+    target = scope if destination_scope is None else _workspace_scope(
+        user, destination_scope.get("project_id"), folder_id=destination_scope.get("folder_id"),
+        chat_id=destination_scope.get("chat_id"),
+    )
     source = _relative_path(str(payload.get("source") or ""))
     destination = _relative_path(str(payload.get("destination") or ""))
-    await _ensure_workspace_root(request, user, scope)
+    if payload.get("file_id"):
+        return await _move_stored_file(request, user, target, str(payload["file_id"]), destination)
+    await _ensure_workspace_root(request, user, target)
     proxied = _request_with(
         request,
         body=json.dumps(
             {
                 "source": scope.terminal_path(source),
-                "destination": scope.terminal_path(destination),
+                "destination": target.terminal_path(destination),
             }
         ).encode("utf-8"),
     )
     result, _ = await _proxy_json(proxied, user, "files/move")
     normalized_source = scope.relative_path(result.get("source"))
-    normalized_destination = scope.relative_path(result.get("destination"))
-    if scope.metered:
-        StorageLedger.move_prefix(
-            user_id=scope.user_id,
-            workspace_id=scope.storage_id,
-            source=normalized_source,
-            destination=normalized_destination,
-        )
+    normalized_destination = target.relative_path(result.get("destination"))
+    await asyncio.to_thread(_move_file_locations, scope.user_id, scope.root, normalized_source, target.root, normalized_destination)
+    if scope.project_id is not None:
+        if target.project_id is not None:
+            await asyncio.to_thread(
+                StorageLedger.move_prefix,
+                user_id=scope.user_id,
+                workspace_id=scope.storage_id,
+                source=scope.ledger_path(normalized_source),
+                destination=target.ledger_path(normalized_destination),
+                destination_workspace_id=target.storage_id,
+            )
+        else:
+            await asyncio.to_thread(
+                StorageLedger.purge_prefix,
+                user_id=scope.user_id, workspace_id=scope.storage_id,
+                path=scope.ledger_path(normalized_source), ready_only=True,
+            )
     return {
         "source": normalized_source,
         "destination": normalized_destination,
-        "metered": scope.metered,
+        "metered": target.metered,
     }
+
+
+def _move_file_locations(user_id: str, source_root: str, source: str, target_root: str, destination: str) -> None:
+    old_path = PurePosixPath(source_root, source)
+    new_path = PurePosixPath(target_root, destination)
+
+    def relocated(root, path):
+        if not root or not path:
+            return None
+        current = PurePosixPath(root, path)
+        if not current.is_relative_to(old_path):
+            return None
+        return str((new_path / current.relative_to(old_path)).relative_to(target_root))
+
+    with get_db() as db:
+        rows = db.query(FileRecord).filter(
+            FileRecord.user_id == user_id,
+        ).with_for_update().all()
+        for row in rows:
+            metadata = dict(row.meta or {})
+            changed = False
+            for key in ("library", "workspace"):
+                location = metadata.get(key) or {}
+                path = relocated(location.get("root"), location.get("path"))
+                if path is not None:
+                    metadata[key] = {**location, "root": target_root, "path": path}
+                    changed = True
+            data = metadata.get("data") or {}
+            destinations = dict(data.get("destinations") or {})
+            for key, location in list(destinations.items()):
+                chat_id, _, root = key.partition(":")
+                path = relocated(root, location.get("path"))
+                if path is not None:
+                    del destinations[key]
+                    destinations[f"{chat_id}:{target_root}"] = {**location, "path": path}
+                    changed = True
+            if changed:
+                if destinations:
+                    metadata["data"] = {**data, "destinations": destinations}
+                row.meta = metadata
+                row.updated_at = int(time.time())
+        db.commit()
+
+
+async def _move_stored_file(request: Request, user, target: WorkspaceScope, file_id: str, destination: str) -> dict:
+    """Organize an attachment without changing the original URL used by chats."""
+    with get_db() as db:
+        file = db.query(FileRecord).filter_by(id=file_id, user_id=str(user.id)).with_for_update().first()
+        if file is None or not file.path:
+            raise HTTPException(status_code=404, detail="File not found")
+        if (file.meta or {}).get("library"):
+            raise HTTPException(status_code=409, detail="The file has already moved; refresh the folder")
+        local = Path(Storage.get_file(file.path))
+        if not local.is_file():
+            raise HTTPException(status_code=404, detail="Original file is unavailable")
+        parent = str(PurePosixPath(destination).parent)
+        listing = await _list(request, user, parent, target)
+        if any(item["path"] == destination for item in listing["entries"]):
+            raise HTTPException(status_code=409, detail="Destination already exists")
+        with local.open("rb") as original:
+            multipart = httpx.Request("POST", "http://workspace/upload", files={
+                "file": (PurePosixPath(destination).name, original, (file.meta or {}).get("content_type") or "application/octet-stream"),
+            })
+            chunks = iter(multipart.stream)
+            async def receive():
+                chunk = await asyncio.to_thread(next, chunks, None)
+                return {"type": "http.request", "body": chunk or b"", "more_body": chunk is not None}
+            upload = _request_with(request, headers=dict(multipart.headers))
+            upload = Request(upload.scope, receive=receive)
+            result = await upload_to_workspace(upload, user, parent, target)
+        file.meta = {**(file.meta or {}), "library": {"root": target.root, "path": result["path"]}}
+        file.updated_at = int(time.time())
+        db.commit()
+    return {"source": file_id, "destination": result["path"], "metered": target.metered}
 
 
 @router.delete("/delete")
@@ -538,8 +917,10 @@ async def delete_workspace_entry(
     purge: bool = Query(default=False),
     project_id: int | None = Query(default=None, ge=1),
     user=Depends(get_verified_user),
+    chat_id: str | None = None,
+    folder_id: str | None = None,
 ):
-    scope = _workspace_scope(user, project_id)
+    scope = _workspace_scope(user, project_id, chat_id=chat_id, folder_id=folder_id)
     path = _relative_path(path)
     await _ensure_workspace_root(request, user, scope)
     trash_id = uuid.uuid4().hex
@@ -548,22 +929,22 @@ async def delete_workspace_entry(
             StorageLedger.deleted_trash_ids(
                 user_id=scope.user_id,
                 workspace_id=scope.storage_id,
-                path=path,
+                path=scope.ledger_path(path),
             )
-            if scope.metered
+            if scope.project_id is not None
             else []
         )
         if trash_ids:
             proxied = _request_with(
                 request,
                 method="POST",
-                body=json.dumps({"trash_ids": trash_ids}).encode("utf-8"),
+                body=json.dumps({"trash_ids": trash_ids, "workspace_root": scope.root}).encode("utf-8"),
             )
             await _proxy_json(proxied, user, "files/trash/purge")
             count = StorageLedger.purge_prefix(
                 user_id=scope.user_id,
                 workspace_id=scope.storage_id,
-                path=path,
+                path=scope.ledger_path(path),
             )
             return {
                 "status": True,
@@ -578,18 +959,18 @@ async def delete_workspace_entry(
         payload, _ = await _proxy_json(proxied, user, "files/delete")
         normalized_path = scope.relative_path(payload.get("path"))
         is_directory = payload.get("type") in {"directory", "folder"}
-        if scope.metered:
+        if scope.project_id is not None:
             if is_directory:
                 StorageLedger.purge_prefix(
                     user_id=scope.user_id,
                     workspace_id=scope.storage_id,
-                    path=normalized_path,
+                    path=scope.ledger_path(normalized_path),
                 )
             else:
                 StorageLedger.purge_path(
                     user_id=scope.user_id,
                     workspace_id=scope.storage_id,
-                    path=normalized_path,
+                    path=scope.ledger_path(normalized_path),
                 )
         return {
             "status": True,
@@ -606,35 +987,36 @@ async def delete_workspace_entry(
             {
                 "path": scope.terminal_path(path),
                 "trash_id": trash_id,
+                "workspace_root": scope.root,
             }
         ).encode("utf-8"),
     )
     payload, _ = await _proxy_json(proxied, user, "files/trash")
     normalized_path = scope.relative_path(payload.get("path"))
-    if not scope.metered:
+    if scope.project_id is None:
         return {
             "status": True,
             "path": normalized_path,
             "type": payload.get("type"),
             "storage_status": "deleted",
             "trash_id": trash_id,
-            "metered": False,
+            "metered": scope.metered,
         }
     try:
         is_directory = payload.get("type") in {"directory", "folder"}
-        trash_metadata = {"trash_id": trash_id, "trash_root_path": normalized_path}
+        trash_metadata = {"trash_id": trash_id, "trash_root_path": scope.ledger_path(normalized_path)}
         if is_directory:
             StorageLedger.mark_deleted_prefix(
                 user_id=scope.user_id,
                 workspace_id=scope.storage_id,
-                path=normalized_path,
+                path=scope.ledger_path(normalized_path),
                 metadata=trash_metadata,
             )
         else:
             StorageLedger.mark_deleted(
                 user_id=scope.user_id,
                 workspace_id=scope.storage_id,
-                path=normalized_path,
+                path=scope.ledger_path(normalized_path),
                 metadata=trash_metadata,
             )
     except Exception as error:
@@ -644,7 +1026,7 @@ async def delete_workspace_entry(
             restore = _request_with(
                 request,
                 method="POST",
-                body=json.dumps({"trash_id": trash_id}).encode("utf-8"),
+                body=json.dumps({"trash_id": trash_id, "workspace_root": scope.root}).encode("utf-8"),
             )
             await _proxy_json(restore, user, "files/trash/restore")
         except Exception:
@@ -667,33 +1049,56 @@ async def delete_workspace_entry(
     }
 
 
+@router.get("/storage")
 @router.get("/quota")
 async def get_workspace_quota(
     request: Request,
     project_id: int | None = Query(default=None, ge=1),
     user=Depends(get_verified_user),
+    chat_id: str | None = None,
+    folder_id: str | None = None,
 ):
-    scope = _workspace_scope(user, project_id)
-    if not scope.metered:
-        return {
-            "user_id": scope.user_id,
-            "workspace_id": scope.storage_id,
-            "quota_bytes": 0,
-            "used_bytes": 0,
-            "available_bytes": 0,
-            "deleted_bytes": 0,
-            "object_count": 0,
-            "hard_limit": False,
-            "metered": False,
-            "quota_scope": "general",
-        }
-    await _list(request, user, ".", scope)
-    quota = StorageLedger.quota_status(
-        user_id=scope.user_id,
-        workspace_id=scope.storage_id,
-        quota_bytes=_quota_bytes(scope.project),
+    scope = await asyncio.to_thread(
+        _workspace_scope, user, project_id, chat_id=chat_id, folder_id=folder_id
     )
-    return quota.model_dump() | {"metered": True, "quota_scope": "project"}
+    return await _storage(request, user, scope)
+
+
+async def _storage(request: Request, user, scope: WorkspaceScope, *, directory: str = ".") -> dict:
+    proxied = _request_with(request, method="GET", query={"root": scope.root, "directory": scope.terminal_path(directory)})
+    physical, _ = await _proxy_json(proxied, user, "workspace/storage")
+    quota = physical["quota_bytes"]
+    return {
+        **physical,
+        "user_id": scope.user_id,
+        "workspace_id": scope.storage_id,
+        "quota_bytes": quota,
+        "available_bytes": max(0, quota - physical["quota_used_bytes"]) if quota else 0,
+        "metered": quota > 0,
+    }
+
+
+@router.post("/restore")
+async def restore_workspace_entry(
+    request: Request,
+    project_id: int | None = Query(default=None, ge=1),
+    chat_id: str | None = None,
+    user=Depends(get_verified_user),
+    folder_id: str | None = None,
+):
+    scope = _workspace_scope(user, project_id, chat_id=chat_id, folder_id=folder_id)
+    body = await _json_body(request)
+    trash_id = body.get("trash_id")
+    if not isinstance(trash_id, str):
+        raise HTTPException(status_code=400, detail="Trash entry is required")
+    proxied = _request_with(
+        request, method="POST",
+        body=json.dumps({"trash_id": trash_id, "workspace_root": scope.root}).encode("utf-8"),
+    )
+    restored, _ = await _proxy_json(proxied, user, "files/trash/restore")
+    if scope.project_id is not None:
+        StorageLedger.restore_trash(user_id=scope.user_id, workspace_id=scope.storage_id, trash_id=trash_id)
+    return {"status": True, "path": scope.relative_path(restored["path"])}
 
 
 @router.post("/purge-deleted")
@@ -701,17 +1106,31 @@ async def purge_deleted_workspace_entries(
     request: Request,
     project_id: int | None = Query(default=None, ge=1),
     user=Depends(get_verified_user),
+    chat_id: str | None = None,
+    folder_id: str | None = None,
 ):
-    scope = _workspace_scope(user, project_id)
-    await _ensure_workspace_root(request, user, scope)
-    proxied = _request_with(request, method="POST", body=b"{}")
+    scope = _workspace_scope(user, project_id, chat_id=chat_id, folder_id=folder_id)
+    raw = await request.body()
+    body = await _json_body(request) if raw else {}
+    trash_ids = body.get("trash_ids")
+    if trash_ids is not None and (
+        not isinstance(trash_ids, list) or not trash_ids
+        or any(not isinstance(item, str) or not item for item in trash_ids)
+    ):
+        raise HTTPException(status_code=400, detail="Select files to delete permanently")
+    purge = {"workspace_root": scope.root}
+    if trash_ids is not None:
+        purge["trash_ids"] = trash_ids
+    proxied = _request_with(request, method="POST", body=json.dumps(purge).encode("utf-8"))
     physical, _ = await _proxy_json(proxied, user, "files/trash/purge")
     count = (
         StorageLedger.purge_deleted(
             user_id=scope.user_id,
             workspace_id=scope.storage_id,
+            path=scope.ledger_path(".") if folder_id is not None else None,
+            trash_ids=trash_ids,
         )
-        if scope.metered
+        if scope.project_id is not None
         else 0
     )
     return {

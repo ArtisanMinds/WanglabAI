@@ -2,22 +2,25 @@
 // a built write turn (zero model calls) whose closing message names the written
 // file three ways: by unique basename (links), ambiguously (stays inert), and
 // as a file the turn never touched (stays inert). Package tests cover the
-// resolver in isolation; only the assembled application shows a real write's
-// locations reaching the prose as an opener. The click itself is not driven
-// here: it hands the path to the Host's opener, which would launch a real
-// application on the machine running the suite (the produced-files restraint).
+// resolver in isolation; the assembled application carries mutation locations
+// into inline-code mentions and a Markdown link that opens the HTML preview.
 import type { Browser, Page } from 'playwright'
+import { fileURLToPath } from 'node:url'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { chromium } from 'playwright'
 import { afterAll, beforeAll, describe, expect, it, onTestFailed } from 'vitest'
 import { CallId, createAssistantMessage, createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { SESSION_FORMAT_VERSION, Session, SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-title'
 import {
-  launchWebScaffold, seedSession, watchConsole, webSnapshotMode, type WebScaffold,
+  captureStableAria, compareOrRefreshGolden, launchWebScaffold, seedSession, watchConsole,
+  webSnapshotMode, type WebScaffold,
 } from './scaffold.ts'
 import { newEnglishPage, saveFailureShot } from './support.ts'
 
 const MODE = webSnapshotMode()
+const UI_EXPECTED = fileURLToPath(new URL('./snapshots/produced-file-mentions/ui.expected.md', import.meta.url))
 const SEED_ID = 'produced-file-mentions-web-e2e'
 const DONE = 'FILE_MENTION_DONE'
 
@@ -90,6 +93,8 @@ function mentionFixture(): string {
         text: [
           'Wrote `report.html` plus two `style.css` copies; `notes.md` untouched.',
           '',
+          '[Open report](site/report.html)',
+          '',
           DONE,
         ].join('\n'),
       }],
@@ -123,6 +128,8 @@ describe('web e2e: inline-code mentions of produced files', () => {
 
   beforeAll(async () => {
     scaffold = await launchWebScaffold({})
+    await mkdir(join(scaffold.workspaceCwd, 'site'), { recursive: true })
+    await writeFile(join(scaffold.workspaceCwd, 'site/report.html'), '<!doctype html><h1>HTML file preview</h1>')
     await seedSession(scaffold, mentionFixture(), SEED_ID)
     browser = await chromium.launch()
     page = await newEnglishPage(browser)
@@ -153,8 +160,29 @@ describe('web e2e: inline-code mentions of produced files', () => {
     expect(await mentions.first().innerText()).toBe('report.html')
     expect(await mentions.first().getAttribute('aria-label')).toBe('Open site/report.html')
     expect(await mentions.first().getAttribute('title')).toBe('site/report.html')
+    expect(await mentions.first().locator('svg').count()).toBe(1)
     // The turn still ends with its produced-files row (all three writes).
     expect(await page.getByText('Produced', { exact: true }).count()).toBe(1)
+
+    const reportLink = page.locator('[class*="markdown"] button').filter({ hasText: /^Open report$/ })
+    expect(await reportLink.count()).toBe(1)
+    await reportLink.click()
+    const preview = page.frameLocator('[data-workspace-file-panel] iframe')
+    await preview.getByRole('heading', { name: 'HTML file preview' }).waitFor()
+    const panel = page.locator('[data-workspace-file-panel]')
+    expect(await panel.locator('iframe').getAttribute('sandbox')).toBe('allow-scripts')
+    await panel.getByRole('tab', { name: 'Source', exact: true }).click()
+    await expect.poll(() => panel.locator('[class*="htmlSource"] span[style*="color"]').count()).toBeGreaterThan(0)
+    await panel.getByRole('tab', { name: 'Preview', exact: true }).click()
+    await panel.getByRole('button', { name: 'Full screen', exact: true }).click()
+    await expect.poll(() => page.evaluate(() => document.fullscreenElement?.hasAttribute('data-html-preview'))).toBe(true)
+    await panel.getByRole('button', { name: 'Exit full screen', exact: true }).click()
+    await expect.poll(() => page.evaluate(() => document.fullscreenElement === null)).toBe(true)
+    await compareOrRefreshGolden(
+      UI_EXPECTED,
+      await captureStableAria(page, '[data-workspace-file-panel]', scaffold.workspaceCwd),
+      MODE,
+    )
 
     expect(tripwire.pageErrors).toEqual([])
     expect(tripwire.warnings).toEqual([])

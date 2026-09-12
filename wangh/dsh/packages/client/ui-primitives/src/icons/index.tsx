@@ -7,6 +7,14 @@ import type { IconProps } from './props.ts'
 
 export type { IconProps } from './props.ts'
 
+/** OpenCode collapse glyph, MIT; see FILE_ICONS_LICENSE.md. */
+export const IconCompactOutline16 = ({ size = 16, className }: IconProps) => (
+  <svg width={size} height={size} className={className} viewBox="0 0 20 20" fill="none" aria-hidden>
+    <path d="M16.666 8.33398H11.666V3.33398" stroke="currentColor" strokeLinecap="square" />
+    <path d="M8.33398 16.666V11.666H3.33398" stroke="currentColor" strokeLinecap="square" />
+  </svg>
+)
+
 /** ic_ds_new_chat_outline_16 */
 export const IconNewChatOutline16 = ({ size = 16, className }: IconProps) => (
   <svg width={size} height={size} className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
@@ -232,6 +240,13 @@ export const IconCloseFill14 = ({ size = 14, className }: IconProps) => (
 )
 
 /** ic_ds_copy_outline_16 */
+/** Word-wrap glyph from Lucide's wrap-text icon, ISC license. */
+export const IconWrapOutline16 = ({ size = 16, className }: IconProps) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+    <path d="M3 6h18M3 12h15a3 3 0 0 1 0 6h-4m2-2-2 2 2 2M3 18h7" />
+  </svg>
+)
+
 export const IconCopyOutline16 = ({ size = 16, className }: IconProps) => (
   <svg width={size} height={size} className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
     <path
@@ -392,7 +407,7 @@ export const IconAgentPresetOutline16 = ({ size = 16, className }: IconProps) =>
 
 /** ic_ds_browse_outline_16 */
 export const IconBrowseOutline16 = ({ size = 16, className }: IconProps) => (
-  <svg width={size} height={size} className={className} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <svg width={size} height={size} className={className} viewBox="0 0 16 16" fill="none" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
     <path d="M11.2426 4.80473V6.10551H4.75819V4.80473H11.2426Z" fill="currentColor" />
     <path d="M9.40858 7.84478V9.14557H4.75819V7.84478H9.40858Z" fill="currentColor" />
     <path
@@ -608,6 +623,16 @@ export const IconCodeOutline16 = ({ size = 16, className }: IconProps) => (
       d="M12.3368 1.53569L11.931 4.43172H14.8086V5.79673H11.7404L11.1962 9.67859H14.2839V11.0436H11.0056L10.4994 14.6529L9.14873 14.4643L9.62731 11.0436H5.75876L5.25252 14.6529L3.90186 14.4643L4.38043 11.0436H1.69141V9.67859H4.57104L5.11417 5.79673H2.21609V4.43172H5.30581L5.73724 1.34713L7.08995 1.53569L6.68414 4.43172H10.5527L10.9841 1.34713L12.3368 1.53569ZM5.94937 9.67859H9.81791L10.361 5.79673H6.49353L5.94937 9.67859Z"
       fill="currentColor"
     />
+  </svg>
+)
+
+/** The four-square market glyph shared with the embedding application's navigation. */
+export const IconMarketOutline16 = ({ size = 16, className }: IconProps) => (
+  <svg width={size} height={size} className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+    <rect x="3" y="3" width="7" height="7" rx="0.6" />
+    <rect x="14" y="3" width="7" height="7" rx="0.6" />
+    <rect x="3" y="14" width="7" height="7" rx="0.6" />
+    <rect x="14" y="14" width="7" height="7" rx="0.6" />
   </svg>
 )
 

@@ -11,8 +11,9 @@ import { bindSnapshotSelector } from '@deepseek-ai/dsh-client-test-runtime'
 import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import { zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/zh.ts'
 import type {
-  ChatConversationViewNode, ConversationNode,
+  ChatConversationViewNode, ConversationNode, ConversationSnapshot,
 } from '@deepseek-ai/dsh-client-runtime/client'
+import { createSnapshotStore } from '@deepseek-ai/dsh-client-runtime/client'
 import type { ChatNodeViewProps } from '../src/client/contract/slots.ts'
 import {
   formatMessageClock, msUntilNextLocalMidnight, startOfLocalDay,
@@ -50,10 +51,11 @@ interface MessageItemProps {
   readonly node: ConversationNode
   readonly t: ChatNodeViewProps['t']
   readonly referenceLabels?: readonly string[]
+  readonly openFile?: (path: string) => void
 }
 
 /** Legacy-node fixture adapter for the independently registered renderers. */
-function MessageItem({ node, t: translate, referenceLabels }: MessageItemProps) {
+function MessageItem({ node, t: translate, referenceLabels, openFile }: MessageItemProps) {
   const kind = node.kind === 'assistant' ? 'assistant-step' : node.kind
   const viewNode: ChatConversationViewNode = {
     key: `fixture:${node.kind}:${node.seq}`,
@@ -69,7 +71,10 @@ function MessageItem({ node, t: translate, referenceLabels }: MessageItemProps) 
         ? { ...node, referenceLabels }
         : node,
   }
-  const props = { node: viewNode, t: translate, renderMessageImages } as ChatNodeViewProps
+  const useSession = bindSnapshotSelector(createSnapshotStore({
+    running: false, chat: chatSnapshotFixture({ nodes: [node] }),
+  } as ConversationSnapshot))
+  const props = { node: viewNode, t: translate, renderMessageImages, openFile, useSession } as ChatNodeViewProps
   switch (node.kind) {
     case 'user':
     case 'steering':
@@ -88,6 +93,31 @@ function MessageItem({ node, t: translate, referenceLabels }: MessageItemProps) 
 }
 
 describe('MessageItem arms', () => {
+  it('lists sent attachments above the message, previews complete paths, and preserves canonical copy text', () => {
+    const name = 'Phase-Aware_Switching_Control_for_Magnetically_Actuated_Microrobots_in_Narrow_Vessels.pdf'
+    const path = `/workspace/research papers/${name}`
+    const text = `@"${path}"\n@/workspace/notes.docx\nSummarize this paper.`
+    const openFile = vi.fn()
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    const view = render(<MessageItem t={t} openFile={openFile} node={{
+      kind: 'user', seq: 1, time: 1_000,
+      content: [{ type: 'text', text }] as never, source: null,
+    }} />)
+    const preview = view.getByRole('button', { name: `预览 ${name}` })
+    expect(preview.title).toBe(path)
+    expect(preview.textContent).toBe(name)
+    expect(preview.querySelector('svg')).not.toBeNull()
+    const files = view.getByRole('list')
+    expect(files.querySelectorAll('li')).toHaveLength(2)
+    expect(files.contains(preview)).toBe(true)
+    expect(files.contains(view.getByText('Summarize this paper.'))).toBe(false)
+    fireEvent.click(preview)
+    expect(openFile).toHaveBeenCalledWith(path)
+    fireEvent.click(view.getByRole('button', { name: '复制' }))
+    expect(writeText).toHaveBeenCalledWith(text)
+  })
+
   it('renders an adjacent session mention as a chip even without trailing whitespace', () => {
     const view = render(
       <MessageItem
@@ -1053,6 +1083,6 @@ describe('small branch tails', () => {
         actions={billing.actions}
       />,
     )
-    expect(view.container.textContent).toBe('1 轮 · 1 步| 输入 0 tok · 输出 10 tok')
+    expect(view.container.textContent).toBe('1轮-1步| 输入 0 输出 10')
   })
 })

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import sys
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -163,3 +164,60 @@ async def test_heartbeat_cancels_execution_after_lease_loss(monkeypatch):
         execution.cancel()
         with pytest.raises(asyncio.CancelledError):
             await execution
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stopping,cancel_requested,lookup_failed", [
+    (False, False, False),
+    (False, False, True),
+    (True, False, False),
+    (True, True, False),
+])
+async def test_native_stop_finishes_owned_run_but_shutdown_expires_lease(
+    monkeypatch, stopping, cancel_requested, lookup_failed,
+):
+    async def execute(_request, _run):
+        raise asyncio.CancelledError()
+
+    dispatcher = dispatch_module.LocalAgentDispatcher(
+        SimpleNamespace(state=SimpleNamespace(agent_execute_run=execute))
+    )
+    dispatcher.stopping = stopping
+    owner = f"{dispatcher.worker_id}:run-stop"
+    run = SimpleNamespace(
+        id="run-stop", session_id="session-stop", task_id="task-stop",
+        current_turn=2, current_step=1, lease_owner=owner, lease_generation=3,
+        status="running", cancel_requested=cancel_requested,
+    )
+    monkeypatch.setattr(dispatch_module.Agents, "claim_run", Mock(return_value=run))
+    monkeypatch.setattr(dispatch_module.Agents, "mark_run_running", Mock(return_value=run))
+    monkeypatch.setattr(dispatch_module.Agents, "get_run", Mock(
+        return_value=run,
+        side_effect=RuntimeError("temporary database outage") if lookup_failed else None,
+    ))
+    finish = Mock()
+    expire = Mock()
+    cleanup = AsyncMock()
+    monkeypatch.setattr(dispatch_module, "finish_agent_run", finish)
+    monkeypatch.setattr(dispatch_module.Agents, "expire_run_lease", expire)
+    monkeypatch.setattr(dispatch_module, "publish_agent_event", AsyncMock())
+    monkeypatch.setitem(sys.modules, "open_webui.utils.harness_runtime", SimpleNamespace(
+        cleanup_harness_run_relay_resources=cleanup,
+    ))
+
+    with pytest.raises(asyncio.CancelledError):
+        await dispatcher._execute(run.id)
+
+    if stopping and not cancel_requested:
+        finish.assert_not_called()
+        expire.assert_called_once_with(run.id, owner, 3)
+    else:
+        expire.assert_not_called()
+        assert finish.call_count == 1
+        metadata, status = finish.call_args.args
+        assert status == "cancelled"
+        assert metadata["agent_lease_owner"] == owner
+        assert metadata["agent_lease_generation"] == 3
+    assert not dispatcher.heartbeat_tasks
+    assert not dispatcher.cancel_watch_tasks
+    cleanup.assert_awaited_once()

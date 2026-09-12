@@ -1,12 +1,19 @@
-# Chat is the original minimal workspace: direct conversation, Web search and
-# fetch, files, a persistent Shell, user-selected Skills, and compaction. Work
-# adds planning, goals, background jobs, delegation, and workflows.
+# Chat provides files, document processing, a persistent Shell, Web fetch,
+# and compaction. Search requires explicit selection; Skills and specialized
+# tools belong to Work.
 
 - id: persona
   name: '@deepseek-ai/dsh-persona'
   config:
     text: >-
       You are a concise working agent powered by the {{model}} model. Your working directory is {{cwd}}.
+      Handle direct questions, document reading, and focused changes with only the steps the request needs.
+      When essential information is missing, ask one concise question in your reply.
+      Use the registered write and edit tools for file changes; apply_patch is not a shell command in this environment.
+      File tools resolve relative paths from this working directory. Bash has its own persistent shell state; use pwd when checking a changed directory.
+      Document processing is built in: use pdftotext -layout or pypdf for PDF text, pdftoppm and Tesseract for scanned pages,
+      python-docx for DOCX, python-pptx for PPTX, and openpyxl for XLSX. Read the needed pages or sections, cite filenames and pages,
+      and verify generated files before linking their workspace paths.
 
 - id: agent-instructions
   name: '@deepseek-ai/dsh-agent-instructions'
@@ -43,8 +50,7 @@
         description: |-
           Run commands in a bash shell
           * When invoking this tool, the contents of the "command" parameter does NOT need to be XML-escaped.
-          * You don't have access to the internet via this tool.
-          * You do have access to a mirror of common linux and python packages via apt and pip.
+          * Network access follows the execution environment. Prefer web_search and web_fetch for web research.
           * State is persistent across command calls and discussions with the user.
           * To inspect a particular line range of a file, e.g. lines 10-25, try 'sed -n 10,25p /path/to/the/file'.
           * Please avoid commands that may produce a very large amount of output.
@@ -65,7 +71,7 @@
         description: |-
           Run commands in a PowerShell shell
           * When invoking this tool, the contents of the "command" parameter does NOT need to be XML-escaped.
-          * You don't have access to the internet via this tool.
+          * Network access follows the execution environment. Prefer web_search and web_fetch for web research.
           * State is persistent across command calls and discussions with the user.
           * Use native Windows paths (C:\...) and $env:NAME variables; this is PowerShell, not bash.
           * Please avoid commands that may produce a very large amount of output.
@@ -100,12 +106,6 @@
       config:
         sampleOverCapGlobResults: false
 
-- id: tool-skill
-  name: '@deepseek-ai/dsh-tool-skill'
-
-- id: tool-ask-user
-  name: '@deepseek-ai/dsh-tool-ask-user'
-
 - id: compaction
   name: cordis:group
   group: true
@@ -132,4 +132,4 @@
     fetch: true
     fetchTimeoutMs: 60000
     searchMaxQueries: 4
-    searchTimeoutMs: 30000
+    searchTimeoutMs: 180000

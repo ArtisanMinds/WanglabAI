@@ -22,8 +22,8 @@ function mount(props: {
   disabled?: boolean
   copyText?: string
   copyLabel?: string
-    copiedLabel?: string
-    side?: 'left' | 'right'
+  copiedLabel?: string
+  side?: 'left' | 'right'
 } = {}) {
   const view = render(
     <HoverCard anchor={<span>row</span>} content={<div>card body</div>} {...props} />,

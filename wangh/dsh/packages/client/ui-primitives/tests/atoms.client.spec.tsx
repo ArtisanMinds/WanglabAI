@@ -165,7 +165,7 @@ describe('Menu', () => {
         x: 24,
         y: 60,
         toJSON: () => ({}),
-      } as DOMRect))
+      }))
       const view = render(
         <Menu
           open

@@ -20,6 +20,10 @@ User changes update the live service synchronously and queue a `settings.mutate`
 
 Remote browsers cannot call the loopback-only configuration API, so their preferences remain process-local. Dynamic third-party theme ids remain in-process extensions outside the built-in Host schema; removing one resets the live registry without replacing the last durable built-in preference.
 
+Embedded WanglabAI delegates appearance and keyboard preferences to OpenWebUI. Its same-origin parent publishes theme, one of three text scales, Enter submission mode, code wrapping, code folding, and expanded details over the resident iframe bridge. `ThemeRuntime` gives the host appearance precedence without creating a second durable settings store. The conversation plugin exposes the display defaults through its existing slot hook injection; Assistant fences, reasoning rows, and Tool results consume ordinary props. A default change updates mounted content, while subsequent stream chunks preserve each reader's local disclosure and wrapping choice. Plugins request current preferences after installing their listeners, including after HMR, and changes do not replace the Session. DSH retains its queue/steer semantics for busy submissions.
+
+Embedded model pins and order also belong to the OpenWebUI user record. The parent publishes them through the same preferences message; model directories update presentation without refetching catalogs or changing provider selections. A personal background follows the host theme, while transcript and composer surfaces retain their readable background. These values have no second DSH persistence path.
+
 ## Alternatives considered
 
 **Keep `localStorage` and copy values between ports.** One origin cannot enumerate another origin's storage, and a Host relay would recreate the settings service around a browser-specific format.

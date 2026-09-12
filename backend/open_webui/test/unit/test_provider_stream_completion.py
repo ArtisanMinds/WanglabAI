@@ -50,6 +50,27 @@ def _payloads(chunks: list[bytes]) -> tuple[list[dict], bool]:
     return payloads, done
 
 
+def test_responses_stream_preserves_returned_model_instead_of_requested_alias():
+    from open_webui.utils.openai_responses import responses_events_to_chat_completions_sse
+
+    async def collect():
+        async def events():
+            yield {"type": "response.created", "response": {"id": "resp-image", "model": "actual-provider-model"}}
+            yield {"type": "response.output_text.delta", "delta": "image ready"}
+            yield {"type": "response.completed", "response": {
+                "id": "resp-image", "model": "final-provider-model", "output": [],
+                "usage": {"input_tokens": 2, "output_tokens": 3},
+            }}
+
+        return [chunk async for chunk in responses_events_to_chat_completions_sse(events(), model_id="configured-alias")]
+
+    payloads, done = _payloads(asyncio.run(collect()))
+    assert done
+    assert payloads[0]["model"] == "actual-provider-model"
+    assert payloads[-1]["model"] == "final-provider-model"
+    assert all(item["model"] != "configured-alias" for item in payloads)
+
+
 def test_anthropic_requires_message_stop_before_done():
     chunks = _collect(
         _anthropic_stream_to_openai,
@@ -207,6 +228,37 @@ def test_gemini_upstream_error_does_not_emit_done():
         "message": "try later",
         "type": "UNAVAILABLE",
     }
+
+
+def test_gemini_image_keeps_inline_bytes_returned_identity_and_finish_reason():
+    event = {
+        "responseId": "image-receipt", "modelVersion": "gemini-image-actual",
+        "candidates": [{
+            "content": {"parts": [{"inlineData": {"mimeType": "image/png", "data": "aW1hZ2U="}}]},
+            "finishReason": "MAX_TOKENS",
+        }],
+        "usageMetadata": {"promptTokenCount": 3, "candidatesTokenCount": 7},
+    }
+    response = _gemini_response_to_openai(event, "display-alias")
+    assert response["id"] == "image-receipt"
+    assert response["model"] == "gemini-image-actual"
+    assert response["choices"][0]["finish_reason"] == "length"
+    assert "data:image/png;base64,aW1hZ2U=" in response["choices"][0]["message"]["content"]
+    payloads, done = _payloads(_collect(_gemini_stream_to_openai, [event]))
+    assert done
+    assert all(payload["model"] == "gemini-image-actual" for payload in payloads)
+    assert all(payload["id"] == "image-receipt" for payload in payloads)
+    assert payloads[-1]["choices"][0]["finish_reason"] == "length"
+    assert len([payload for payload in payloads if payload.get("usage")]) == 1
+
+
+def test_gemini_empty_event_does_not_fabricate_zero_usage():
+    payloads, done = _payloads(_collect(_gemini_stream_to_openai, [
+        {"candidates": [{"content": {"parts": [{"text": "answer"}]}}]},
+        {"candidates": [{"finishReason": "STOP"}]},
+    ]))
+    assert done
+    assert not any(payload.get("usage") for payload in payloads)
 
 
 def test_gemini_explicit_finish_reason_emits_done_and_preserves_semantics():

@@ -1,9 +1,9 @@
 // Shared IconActions chrome for user and assistant messages: copy
 // live, optional branch wiring, and an optional date-aware clock.
 
-import { Fragment, useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import {
-  IconBranchOutline16, IconCheckOutline16, IconCopyOutline16, Tooltip, writeClipboard,
+  IconBranchOutline16, IconCheckOutline16, IconCopyOutline16, IconEditOutline16, Tooltip, writeClipboard,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ChatViewSlotProps } from '../contract/slots.ts'
 import { formatLatencySeconds, formatMessageClock, formatRunDuration, formatTokensPerSecond } from './message-chrome.ts'
@@ -27,6 +27,9 @@ export interface MessageIconActionsProps {
   clock: 'start' | 'end'
   /** Fork the session at this message; omission hides the branch action. */
   onBranch?: (() => void) | undefined
+  /** Open the sent message editor. */
+  onEdit?: (() => void) | undefined
+  editPending?: boolean | undefined
   /** The message is not a completed transcript tail, so branch stays visible but unavailable. */
   branchUnavailable?: boolean | undefined
   /** Parent layout class composed onto the actions row. */
@@ -47,7 +50,7 @@ export interface MessageIconActionsProps {
  */
 export function MessageIconActions({
   text, time, runMs, ttftMs, tokensPerSecond, extraMetrics, clock, onBranch,
-  branchUnavailable = false, className, extraActions, t,
+  branchUnavailable = false, onEdit, editPending = false, className, extraActions, t,
 }: MessageIconActionsProps) {
   const day = useCalendarDay()
   const reasonId = useId()
@@ -104,11 +107,8 @@ export function MessageIconActions({
   ))
   const metricsEl = metrics.length === 0 ? null : (
     <span className={css.metrics}>
-      {metrics.map((metric, index) => (
-        <Fragment key={metric.key}>
-          {index > 0 && <><span className={css.metricDot} aria-hidden>·</span>{' '}</>}
-          <span>{metric.value}</span>
-        </Fragment>
+      {metrics.map(metric => (
+        <span key={metric.key} className={css.metric}>{metric.value}</span>
       ))}
     </span>
   )
@@ -116,11 +116,23 @@ export function MessageIconActions({
     <div className={className === undefined ? css.actions : `${css.actions} ${className}`}>
       {clock === 'start' ? timeEl : null}
       <Tooltip label={copied ? t('copied') : t('copy')} side="bottom">
-        <button type="button" className={css.action} aria-label={copied ? t('copied') : t('copy')} onClick={onCopy}>
+        <button type="button" data-copy-message="" className={css.action} aria-label={copied ? t('copied') : t('copy')} onClick={onCopy}>
           {copied ? <IconCheckOutline16 /> : <IconCopyOutline16 />}
         </button>
       </Tooltip>
       {extraActions}
+      {onEdit !== undefined && (
+        <Tooltip label={t('message.edit')} side="bottom">
+          <button
+            type="button"
+            className={css.action}
+            aria-label={t('message.edit')}
+            aria-busy={editPending || undefined}
+            disabled={editPending}
+            onClick={onEdit}
+          ><IconEditOutline16 /></button>
+        </Tooltip>
+      )}
       {onBranch !== undefined && (
         <Tooltip label={branchUnavailable ? t('message.branchUnavailable') : t('message.branch')} side="bottom">
           {/* Native disabled buttons do not deliver the hover/focus events Tooltip needs. */}

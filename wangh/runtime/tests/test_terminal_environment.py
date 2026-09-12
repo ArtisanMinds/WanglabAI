@@ -1,0 +1,93 @@
+import importlib.util
+import os
+import shlex
+import shutil
+import subprocess
+from tempfile import TemporaryDirectory
+from pathlib import Path
+
+import pytest
+
+
+@pytest.fixture
+def runner():
+    path = Path(__file__).parents[2] / "open-terminal/open_terminal/utils/runner.py"
+    spec = importlib.util.spec_from_file_location("terminal_runner", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_terminal_child_does_not_inherit_service_credentials(runner, monkeypatch):
+    for key in (
+        "OPEN_TERMINAL_API_KEY",
+        "AGENT_RUNTIME_SECRET",
+        "TEST_TOKEN",
+        "test_password",
+    ):
+        monkeypatch.setenv(key, "private-service-value")
+    monkeypatch.setenv("TERM", "xterm-256color")
+    environment = runner.subprocess_environment()
+    assert "private-service-value" not in environment.values()
+    assert environment["TERM"] == "xterm-256color"
+    assert environment["PATH"] == os.environ["PATH"]
+
+
+def test_terminal_uses_dsh_workspace_write_mounts(runner, tmp_path):
+    root = tmp_path / "workspaces"
+    project = root / "project"
+    project.mkdir(parents=True)
+    argv = runner.workspace_terminal_command(["/bin/bash"], str(project), str(root))
+    assert argv[0] == "/usr/bin/bwrap"
+    assert argv[-2:] == ["--", "/bin/bash"]
+    assert argv[1:-2] == [
+        "--ro-bind",
+        "/",
+        "/",
+        "--dev",
+        "/dev",
+        "--proc",
+        "/proc",
+        "--die-with-parent",
+        "--bind",
+        "/tmp",
+        "/tmp",
+        "--bind",
+        str(project),
+        str(project),
+    ]
+
+
+def test_terminal_rejects_shared_root_and_symlink_escape(runner, tmp_path):
+    root = tmp_path / "workspaces"
+    outside = tmp_path / "outside"
+    root.mkdir()
+    outside.mkdir()
+    alias = root / "link"
+    alias.symlink_to(outside, target_is_directory=True)
+    for cwd in (root, outside, alias):
+        with pytest.raises(PermissionError, match="selected workspace"):
+            runner.workspace_terminal_command(["/bin/bash"], str(cwd), str(root))
+
+
+@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap is not installed")
+@pytest.mark.parametrize("mode", ["read-only", "workspace-write", "danger-full-access"])
+def test_terminal_modes_enforce_real_file_effects(runner, mode: str):
+    # A home-based fixture keeps the outside path outside the writable /tmp mount.
+    with TemporaryDirectory(prefix="wanglab-permission-", dir=Path.home()) as directory:
+        root = Path(directory)
+        project = root / "project"
+        project.mkdir()
+        inside = project / "inside.txt"
+        outside = root / "outside.txt"
+        for target, allowed in (
+            (inside, mode != "read-only"),
+            (outside, mode == "danger-full-access"),
+        ):
+            argv = runner.workspace_terminal_command(
+                ["/bin/sh", "-c", f"printf written > {shlex.quote(str(target))}"],
+                str(project), str(root), mode,
+            )
+            result = subprocess.run(argv, cwd=project, capture_output=True, timeout=5)
+            assert (result.returncode == 0) is allowed, result.stderr.decode()
+            assert target.exists() is allowed

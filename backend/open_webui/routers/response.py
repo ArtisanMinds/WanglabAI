@@ -260,9 +260,10 @@ async def generate_chat_completion(
                     return JSONResponse(status_code=response.status, content=response_data)
                 return PlainTextResponse(status_code=response.status, content=response_data)
 
+        request_id = extract_new_api_request_id(response.headers)
+        request.state.new_api_request_id = request_id
         if "text/event-stream" in response.headers.get("Content-Type", ""):
             streaming = True
-            request_id = extract_new_api_request_id(response.headers)
 
             async def _stream_gen():
                 try:
@@ -311,10 +312,9 @@ async def generate_chat_completion(
             return PlainTextResponse(status_code=502, content=str(response_data))
 
         openai_response = convert_responses_to_chat_completions(
-            response_data, model_id=model_id
+            response_data, model_id=response_data.get("model") or model_id
         )
 
-        request_id = extract_new_api_request_id(response.headers)
         if request_id:
             enriched, _record = await resolve_new_api_usage(
                 openai_response.get("usage"),

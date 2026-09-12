@@ -10,13 +10,13 @@ import { attachmentRailLabels, dropOverlayLabels, lightboxLabels } from './label
 import css from './ComposerAttachments.module.css'
 
 /** Rail item retaining its browser-owned attachment for callbacks. */
-interface ComposerRailItem extends AttachmentRailItem {
-  attachment: ComposerAttachment
-}
+type ComposerRailItem =
+  | (Extract<AttachmentRailItem, { kind: 'image' }> & { attachment: ComposerAttachment })
+  | Extract<AttachmentRailItem, { kind: 'file' }>
 
-/** Draft-image rail, document drop target, and original-image preview slot entry. */
+/** Image thumbnails and uploaded file cards share the existing document drop and preview entry. */
 export function ComposerAttachments({
-  attachments, canAcceptDrop, onAddFiles, onRemoveImage, dropLimits, t,
+  attachments, files, canAcceptDrop, onAddFiles, onRemoveImage, onRemoveFile, onOpenFile, locked, dropLimits, t,
 }: ComposerAttachmentsProps) {
   const [preview, setPreview] = useState<ComposerAttachment | null>(null)
   const [dragActive, setDragActive] = useState(false)
@@ -78,13 +78,26 @@ export function ComposerAttachments({
     }
   }, [canAcceptDrop, onAddFiles])
 
-  const railItems = useMemo<ComposerRailItem[]>(() => attachments.map(attachment => ({
+  const railItems = useMemo<ComposerRailItem[]>(() => [...attachments.map(attachment => ({
+    kind: 'image' as const,
     id: attachment.id,
     previewUrl: attachment.previewUrl,
     alt: attachment.file.name || t('image.pending'),
     removeLabel: t('image.remove', { name: attachment.file.name }),
     attachment,
-  })), [attachments, t])
+  })), ...files.map((file) => {
+    const name = file.reference.label
+    const dot = name.lastIndexOf('.')
+    return {
+      kind: 'file' as const,
+      id: `file:${file.path}`,
+      path: file.path,
+      fileType: dot > 0 && dot < name.length - 1 ? name.slice(dot + 1).toUpperCase() : t('file.unknownType'),
+      alt: name,
+      openLabel: t('file.openNamed', { name }),
+      removeLabel: t('file.removeAttachment', { name }),
+    }
+  })], [attachments, files, t])
 
   return (
     <>
@@ -98,9 +111,16 @@ export function ComposerAttachments({
         <div className={css.rail}>
           <AttachmentRail
             items={railItems}
-            labels={attachmentRailLabels(t)}
-            onOpen={(item) => { setPreview(item.attachment) }}
-            onRemove={(item) => { onRemoveImage(item.attachment.id) }}
+            labels={attachmentRailLabels(t, files.length > 0)}
+            locked={locked}
+            onOpen={(item) => {
+              if (item.kind === 'image') setPreview(item.attachment)
+              else onOpenFile(item.path)
+            }}
+            onRemove={(item) => {
+              if (item.kind === 'image') onRemoveImage(item.attachment.id)
+              else onRemoveFile(item.path)
+            }}
           />
         </div>
       )}

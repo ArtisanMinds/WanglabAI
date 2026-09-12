@@ -16,6 +16,7 @@ import { toolDefinition } from '../src/client/conversation-nodes/tool.ts'
 import { turnErrorDefinition } from '../src/client/conversation-nodes/turn-error.ts'
 import { turnMaxTokensDefinition } from '../src/client/conversation-nodes/turn-max-tokens.ts'
 import { turnTailDefinition } from '../src/client/conversation-nodes/turn-tail.ts'
+import { collectFileChanges } from '../src/client/skeleton/file-changes.ts'
 import type {
   AssistantChatData, ManualCompactionChatData, RetryChatData, ToolChatData, TurnTailChatData,
 } from '../src/client/contract/chat-nodes.ts'
@@ -118,6 +119,48 @@ function toolResult(callId: string, text: string) {
 }
 
 describe('built-in conversation node Definitions', () => {
+  it('collects native file diffs from settled calls and preserves their details targets', () => {
+    const value = assembler([
+      at(1, 'turn/start', { turn: 1 }),
+      at(2, 'step/start', { turn: 1, step: 1 }),
+      at(3, 'tool/call', { turn: 1, step: 1, callId: 'edit', name: 'edit', arguments: '{}' }),
+    ])
+    expect(collectFileChanges(snapshot(value))).toEqual([])
+    value.append({
+      ...at(4, 'tool/result', { turn: 1, step: 1, message: toolResult('edit', 'done') }, { surfaceOp: 'append' }),
+      view: { for: 'result', view: { card: 'diff', diffs: [
+        { path: '/workspace/a.ts', oldText: 'old', newText: 'new' },
+        { path: '/workspace/a.ts', oldText: 'new', newText: 'updated' },
+      ] } },
+    })
+    value.flush()
+    expect(collectFileChanges(snapshot(value))).toEqual([
+      { path: '/workspace/a.ts', time: 1_700_000_000_004, target: { turnSeq: 1, callId: 'edit' } },
+    ])
+  })
+
+  it('keeps a completed text block running until the provider finalizes the message', () => {
+    const value = assembler([
+      at(1, 'turn/start', { turn: 1 }),
+      at(2, 'step/start', { turn: 1, step: 1 }),
+      at(3, 'assistant/chunk', { turn: 1, step: 1, chunk: { type: 'text-delta', index: 0, text: 'answer' } }),
+    ])
+    expect(node(snapshot(value), 'assistant-step')?.data).toMatchObject({ activity: 'responding' })
+    value.append(at(4, 'assistant/chunk', {
+      turn: 1, step: 1, chunk: { type: 'block-end', index: 0, block: { type: 'text', text: 'answer' } },
+    }))
+    value.flush()
+    const waiting = snapshot(value)
+    expect(node(waiting, 'assistant-step')?.data).toMatchObject({ status: 'running', activity: 'finishing' })
+    expect(waiting.timeline.turns.get(1)?.steps.at(-1)?.data.get('assistant-step'))
+      .toMatchObject({ activity: 'finishing' })
+    value.append(at(5, 'assistant/message', {
+      turn: 1, step: 1, message: assistantMessage('final', 'answer'),
+    }, { surfaceOp: 'append' }))
+    value.flush()
+    expect(node(snapshot(value), 'assistant-step')?.data).toMatchObject({ status: 'settled' })
+  })
+
   it('keeps one keyed Assistant node while streaming settles and materializes interruption from Location', () => {
     const value = assembler([
       at(1, 'turn/start', { turn: 1 }),

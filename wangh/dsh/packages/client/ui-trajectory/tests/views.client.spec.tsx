@@ -225,7 +225,7 @@ function mount(slots: SlotRegistry, nodes: ConversationSnapshot['nodes'] = NODES
     version: () => slots.getVersion('conversation.view'),
   }
   const useInput = bindSnapshotSelector(createSnapshotStore({
-    draft: '', imageIds: [], draftRev: 0, phase: 'plain', occurrences: [], queue: [],
+    draft: '', imageIds: [], files: [], draftRev: 0, phase: 'plain', occurrences: [], queue: [],
   })) as never
   const useEmbeddedChatTitle = bindSnapshotSelector(
     createSnapshotStore<string | undefined>(undefined),
@@ -297,6 +297,7 @@ function mount(slots: SlotRegistry, nodes: ConversationSnapshot['nodes'] = NODES
         useInput={useInput}
         inputActions={inputActions}
         bindDraftMirror={() => () => {}}
+        restoreFiles={vi.fn()}
       />
     </>,
   )

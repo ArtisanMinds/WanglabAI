@@ -152,7 +152,7 @@ Generated from source by `scripts/gen-cordis-catalog.ts` (verified fresh by `pnp
 
 The web access service. Registered as `ctx.web` (one instance per context).
 
-Search first resolves a route-aware provider against the immutable route on the request. If none claims it, or the claimant cannot produce a usable native result, the ordinary configured provider is the neutral fallback. Selection is never registration-order-dependent.
+An explicitly configured search provider owns the request. Without one, search resolves the immutable model route, then the sole neutral provider if no provider claims that route. Provider failures are returned unchanged.
 
 Ordinary selection semantics:
 
@@ -204,5 +204,5 @@ async search(request: WebSearchRequest, signal?: AbortSignal): Promise<WebSearch
 async fetch(request: WebFetchRequest, signal?: AbortSignal): Promise<WebFetchResult>
 ```
 
-Source: [`packages/web/web/src/index.ts:81`](../../packages/web/web/src/index.ts)
+Source: [`packages/web/web/src/index.ts:80`](../../packages/web/web/src/index.ts)
 <!-- END GENERATED cordis-surface -->

@@ -65,6 +65,7 @@ export const sessionSummarySchema = z.object({
 /** session.list request payload (cursor is a reserved seat, unimplemented in v1). */
 export const sessionListRequestSchema = z.object({
   cursor: z.string().optional(),
+  sessionIds: z.array(sessionIdSchema).optional(),
 }) satisfies z.ZodType<Wire<RequestPayload<'session.list'>>>
 
 /** session.list response value. */
@@ -79,6 +80,7 @@ const SESSION_SEARCH_QUERY_MAX_CHARS = 500
 export const sessionSearchRequestSchema = z.object({
   query: z.string().trim().min(1).max(SESSION_SEARCH_QUERY_MAX_CHARS)
     .refine(query => !query.includes('\0'), { message: 'search query must not contain NUL' }),
+  sessionIds: z.array(sessionIdSchema).optional(),
 }) satisfies z.ZodType<Wire<RequestPayload<'session.search'>>>
 
 /** One session.search result. */
@@ -117,6 +119,19 @@ export const sessionCreateValueSchema = z.object({
   projections: z.lazy(() => sessionProjectionsBlockSchema).optional(),
 }) as unknown as z.ZodType<Wire<ResponseValue<'session.create'>>>
 
+/** Service-only session history import; the session store validates event transitions. */
+export const sessionImportHistoryRequestSchema = z.object({
+  sessionId: sessionIdSchema,
+  cwd: z.string().min(1),
+  agentPreset: z.string().optional(),
+  events: z.array(sessionEventSchema),
+}) as unknown as z.ZodType<Wire<RequestPayload<'session.importHistory'>>>
+
+/** Imported session identity after its persistence barrier completes. */
+export const sessionImportHistoryValueSchema = z.object({
+  sessionId: sessionIdSchema,
+}) satisfies z.ZodType<Wire<ResponseValue<'session.importHistory'>>>
+
 /** session.rename request payload (raw title; host-side normalization decides acceptance). */
 export const sessionRenameRequestSchema = z.object({
   sessionId: sessionIdSchema,
@@ -150,10 +165,13 @@ export const sessionGenerateTagsValueSchema = z.object({
   tags: z.array(z.string().min(1)).min(1).max(3),
 }) satisfies z.ZodType<Wire<ResponseValue<'session.generateTags'>>>
 
-/** session.fork request payload (atSeq anchors the completed-turn cut). */
+/** session.fork request: through a completed turn, or before the latest user turn. */
 export const sessionForkRequestSchema = z.object({
   sessionId: sessionIdSchema,
   atSeq: z.number().int().nonnegative().optional(),
+  beforeSeq: z.number().int().nonnegative().optional(),
+}).refine(value => value.atSeq === undefined || value.beforeSeq === undefined, {
+  message: 'atSeq and beforeSeq are mutually exclusive',
 }) satisfies z.ZodType<Wire<RequestPayload<'session.fork'>>>
 
 /** session.fork response value (the child session id). */
@@ -196,6 +214,7 @@ export const modelCatalogModelSchema = z.object({
   // Deployments may use a same-origin relative path (the WangH proxy does).
   iconUrl: z.string().min(1).optional(),
   inputModalities: z.array(z.union([z.literal('text'), z.literal('image')])).min(1).optional(),
+  isImageModel: z.boolean().optional(),
   reasoning: modelReasoningSchema.optional(),
   groupLabel: z.string().min(1).optional(),
   preferredReasoningEffort: z.string().min(1).optional(),
@@ -298,6 +317,20 @@ export const sessionSelectModelValueSchema = z.object({
   selected: modelSelectionSchema,
 }) satisfies z.ZodType<Wire<ResponseValue<'session.selectModel'>>>
 
+/** session.bindModel request payload, restricted by embedding gateways. */
+export const sessionBindModelRequestSchema = z.object({
+  sessionId: sessionIdSchema,
+  owner: z.string().min(1).max(200),
+  selection: modelSelectionSchema.nullable(),
+  tools: z.array(z.string().min(1)).optional(),
+  includeRuntimeContext: z.boolean().optional(),
+}) satisfies z.ZodType<Wire<RequestPayload<'session.bindModel'>>>
+
+/** session.bindModel response value. */
+export const sessionBindModelValueSchema = z.object({
+  applied: z.boolean(),
+}) satisfies z.ZodType<Wire<ResponseValue<'session.bindModel'>>>
+
 /** One server-only executor capability attached to a session tool. */
 const sessionToolExecutorSchema = z.object({
   token: z.string().min(1).max(4096),
@@ -353,13 +386,9 @@ export const sessionPromptRequestSchema = z.object({
   clientTimeZone: z.string().optional(),
 }) as unknown as z.ZodType<RequestPayload<'session.prompt'>>
 
-/** session.prompt response value (the command slot appears only when the prompt dispatched a slash command). */
+/** session.prompt acknowledges durable message admission; commands use the command service. */
 export const sessionPromptValueSchema = z.object({
   accepted: z.literal(true),
-  command: z.object({
-    kind: z.literal('success'),
-    text: z.string().optional(),
-  }).optional(),
 }) satisfies z.ZodType<Wire<ResponseValue<'session.prompt'>>>
 
 /** Opaque attachment id after string-shape validation. */

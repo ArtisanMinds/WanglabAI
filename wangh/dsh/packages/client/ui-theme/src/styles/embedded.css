@@ -1,0 +1,59 @@
+/* The embedded conversation shares OpenWebUI's local fonts and prose scale. */
+@font-face {
+  font-family: Inter;
+  src: url('/assets/fonts/Inter-Variable.ttf');
+  font-display: swap;
+}
+
+@font-face {
+  font-family: Vazirmatn;
+  src: url('/assets/fonts/Vazirmatn-Variable.ttf');
+  font-display: swap;
+}
+
+:root {
+  font-size: calc(16px * var(--app-text-scale, 1));
+  --dsw-font-family: -apple-system, BlinkMacSystemFont, Inter, Vazirmatn,
+    ui-sans-serif, system-ui, 'Segoe UI', Roboto, Ubuntu, Cantarell, 'Noto Sans',
+    sans-serif, 'Helvetica Neue', Arial, 'Apple Color Emoji', 'Segoe UI Emoji',
+    'Segoe UI Symbol', 'Noto Color Emoji';
+}
+
+body {
+  --dsw-alias-state-warn-primary: #e65c00;
+  --dsw-alias-state-warn-tertiary: rgba(230, 92, 0, 0.08);
+  --dsw-specific-message-rail-tick: rgba(166, 166, 172, 0.82);
+  --dsw-specific-message-rail-active: rgba(10, 10, 12, 0.96);
+  --dsw-specific-message-rail-tick-shadow: 0 0.5px 1.5px rgba(0, 0, 0, 0.16);
+  --dsw-specific-message-rail-border: rgba(210, 210, 215, 0.72);
+  --dsw-specific-message-rail-background: rgba(255, 255, 255, 0.82);
+  --dsw-specific-message-rail-preview-shadow: 0 18px 40px rgba(0, 0, 0, 0.12), 0 2px 8px rgba(0, 0, 0, 0.06);
+  --dsw-specific-message-rail-title: rgba(28, 28, 30, 0.96);
+  --dsw-specific-message-rail-body: rgba(99, 99, 102, 0.88);
+  --dsw-font-markdown-h1: 600 1.5rem/2rem var(--dsw-font-family);
+  --dsw-font-markdown-h2: 600 1.25rem/1.75rem var(--dsw-font-family);
+  --dsw-font-markdown-h3: 600 1.125rem/1.75rem var(--dsw-font-family);
+  --dsw-markdown-heading-margin: 8px 0;
+  --dsw-markdown-paragraph-margin: 4px 0;
+  --dsw-markdown-list-margin: 4px 0;
+  --dsw-markdown-rule-margin: 16px 0;
+}
+
+body[data-ds-dark-theme] {
+  --dsw-alias-state-warn-primary: #ff8a3d;
+  --dsw-alias-state-warn-tertiary: rgba(255, 138, 61, 0.12);
+  --dsw-specific-message-rail-tick: rgba(142, 142, 147, 0.74);
+  --dsw-specific-message-rail-active: rgba(245, 245, 247, 0.95);
+  --dsw-specific-message-rail-border: rgba(88, 88, 92, 0.7);
+  --dsw-specific-message-rail-background: rgba(28, 28, 30, 0.78);
+  --dsw-specific-message-rail-preview-shadow: 0 18px 40px rgba(0, 0, 0, 0.35), 0 2px 8px rgba(0, 0, 0, 0.2);
+  --dsw-specific-message-rail-title: rgba(245, 245, 247, 0.96);
+  --dsw-specific-message-rail-body: rgba(209, 209, 214, 0.82);
+}
+
+:root[data-wangh-oled] body {
+  --dsw-alias-bg-base: #000;
+  --dsw-alias-bg-layer-1: #050505;
+  --dsw-alias-bg-layer-2: #101010;
+  --dsw-specific-sidebar-fill: #000;
+}

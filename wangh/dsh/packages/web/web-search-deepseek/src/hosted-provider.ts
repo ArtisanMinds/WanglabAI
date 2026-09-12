@@ -1,4 +1,4 @@
-/** Route-bound hosted search for OpenAI Responses, Anthropic Messages, and Gemini. */
+/** Route-bound hosted search using each provider's native search protocol. */
 
 import { WebError } from '@deepseek-ai/dsh-web'
 import type {
@@ -14,9 +14,9 @@ import type {} from '@deepseek-ai/dsh-session'
 /** Provider id used by route-aware WangH hosted search. */
 export const HOSTED_SEARCH_PROVIDER_ID = 'model-hosted'
 /** Native API protocols whose hosted-search documents this provider maps. */
-export type HostedSearchProtocol = 'anthropic-messages' | 'openai-responses' | 'google-generative-ai'
+export type HostedSearchProtocol = 'anthropic-messages' | 'openai-responses' | 'openai-completions' | 'google-generative-ai'
 /** Model families with a supported native hosted-search tool. */
-export type HostedSearchFamily = 'anthropic' | 'deepseek' | 'google' | 'openai' | 'xai'
+export type HostedSearchFamily = 'anthropic' | 'deepseek' | 'google' | 'openai' | 'xai' | 'moonshotai' | 'zai'
 
 /** Signed search identity resolved from one WangH run credential. */
 export interface HostedSearchRoute {
@@ -81,65 +81,112 @@ export class HostedSearchProvider implements WebSearchProvider {
     }
     const credential = await resolveCredential(options, signal)
     const route = options.resolveRoute(credential)
-    const mismatchedRunModel = route.usesRunModel
-      && request.route !== undefined
+    const mismatchedRunModel = request.route !== undefined
       && route.model !== request.route.model
-    const mismatchedRunProtocol = route.usesRunModel
-      && request.route?.protocol !== undefined
+    const mismatchedRunProtocol = request.route?.protocol !== undefined
       && route.protocol !== request.route.protocol
-    if (!isHostedRoute(route) || mismatchedRunModel || mismatchedRunProtocol) {
+      && !(route.family === 'deepseek'
+        && route.protocol === 'anthropic-messages'
+        && request.route.protocol === 'openai-completions')
+    if (!route.usesRunModel || !isHostedRoute(route) || mismatchedRunModel || mismatchedRunProtocol) {
       throw new WebError(
         `Hosted search cannot use ${route.family}/${route.protocol} for the exact ${request.route?.provider ?? 'conversation'}/${request.route?.model ?? route.model} route`,
         'WEB_SEARCH_ROUTE_UNSUPPORTED',
       )
     }
-    throwIfAborted(signal)
-
-    const prepared = prepareHostedRequest(route.protocol, route.family, route.model, request, options)
-    options.recordRequest?.(prepared)
-    let response: Response
-    try {
-      response = await fetch(prepared.endpoint, {
-        method: 'POST',
-        redirect: 'error',
-        headers: hostedHeaders(credential, route.protocol, options.apiVersion),
-        body: JSON.stringify(prepared.body),
-        ...signal === undefined ? {} : { signal },
-      })
-    } catch (error: unknown) {
-      if (signal?.aborted === true || isAbortError(error)) throw aborted(signal, error)
-      throw new WebError(
-        `Hosted search (${route.protocol}, model ${route.model}) request failed: ${String(error)}`,
-        'WEB_PROVIDER_ERROR',
-        { cause: error },
-      )
-    }
-    if (!response.ok) {
-      let message = `Hosted search (${route.protocol}, model ${route.model}) API error (HTTP ${response.status})`
+    let prepared = prepareHostedRequest(route.protocol, route.family, route.model, request, options)
+    const responseContent: unknown[] = []
+    let kimiSearchUses = 0
+    for (;;) {
+      throwIfAborted(signal)
+      options.recordRequest?.(prepared)
+      let response: Response
       try {
-        const payload = await response.json() as unknown
-        const detail = providerError(payload)
-        if (detail !== undefined) message = detail
+        response = await fetch(prepared.endpoint, {
+          method: 'POST',
+          redirect: 'error',
+          headers: hostedHeaders(credential, route.protocol, options.apiVersion),
+          body: JSON.stringify(prepared.body),
+          ...signal === undefined ? {} : { signal },
+        })
       } catch (error: unknown) {
         if (signal?.aborted === true || isAbortError(error)) throw aborted(signal, error)
+        throw new WebError(
+          `Hosted search (${route.protocol}, model ${route.model}) request failed: ${String(error)}`,
+          'WEB_PROVIDER_ERROR',
+          { cause: error },
+        )
       }
-      throw new WebError(message, 'WEB_PROVIDER_ERROR')
-    }
-    try {
-      const payload = await response.json() as unknown
-      switch (route.protocol) {
-        case 'anthropic-messages': return mapHostedAnthropicResponse(payload)
-        case 'openai-responses': return mapHostedResponsesResponse(payload)
-        case 'google-generative-ai': return mapHostedGeminiResponse(payload)
+      if (!response.ok) {
+        let message = `Hosted search (${route.protocol}, model ${route.model}) API error (HTTP ${response.status})`
+        try {
+          const payload = await response.json() as unknown
+          const detail = providerError(payload)
+          if (detail !== undefined) message = detail
+        } catch (error: unknown) {
+          if (signal?.aborted === true || isAbortError(error)) throw aborted(signal, error)
+        }
+        throw new WebError(message, 'WEB_PROVIDER_ERROR')
       }
-    } catch (error: unknown) {
-      if (signal?.aborted === true || isAbortError(error)) throw aborted(signal, error)
-      if (error instanceof WebError) throw error
-      throw new WebError(
-        `Hosted search (${route.protocol}, model ${route.model}) returned an unprocessable response: ${String(error)}`,
-        'WEB_PROVIDER_ERROR',
-        { cause: error },
-      )
+      try {
+        const payload = await response.json() as unknown
+        switch (route.protocol) {
+          case 'anthropic-messages': {
+            const content = readHostedAnthropicContent(payload)
+            responseContent.push(...content)
+            if (isRecord(payload) && payload.stop_reason === 'pause_turn') {
+              if (content.length === 0) {
+                throw new WebError('Hosted Anthropic Messages paused without resumable content', 'WEB_PROVIDER_ERROR')
+              }
+              const messages = (prepared.body as { readonly messages: readonly unknown[] }).messages
+              prepared = {
+                ...prepared,
+                body: { ...prepared.body, messages: [...messages, { role: 'assistant', content }] },
+              }
+              continue
+            }
+            return mapHostedAnthropicResponse({ content: responseContent })
+          }
+          case 'openai-responses': return mapHostedResponsesResponse(payload)
+          case 'google-generative-ai': return mapHostedGeminiResponse(payload)
+          case 'openai-completions': {
+            const choice = readHostedChatChoice(payload)
+            const message = choice.message
+            if (route.family === 'moonshotai' && choice.finish_reason === 'tool_calls') {
+              const calls = message.tool_calls
+              if (!Array.isArray(calls) || calls.length === 0) {
+                throw new WebError('Kimi native search returned no tool calls', 'WEB_PROVIDER_ERROR')
+              }
+              kimiSearchUses += calls.length
+              if (kimiSearchUses > options.maxUses) {
+                throw new WebError('Kimi native search exceeded the configured search limit', 'WEB_PROVIDER_ERROR')
+              }
+              const toolResults = calls.map((call: unknown) => {
+                if (!isRecord(call) || typeof call.id !== 'string' || !isRecord(call.function)
+                  || call.function.name !== '$web_search' || typeof call.function.arguments !== 'string') {
+                  throw new WebError('Kimi native search returned an unexpected tool call', 'WEB_PROVIDER_ERROR')
+                }
+                JSON.parse(call.function.arguments)
+                return {
+                  role: 'tool', tool_call_id: call.id, name: '$web_search', content: call.function.arguments,
+                }
+              })
+              const messages = (prepared.body as { readonly messages: readonly unknown[] }).messages
+              prepared = { ...prepared, body: { ...prepared.body, messages: [...messages, message, ...toolResults] } }
+              continue
+            }
+            return mapHostedChatResponse(payload, choice, route.family, kimiSearchUses > 0)
+          }
+        }
+      } catch (error: unknown) {
+        if (signal?.aborted === true || isAbortError(error)) throw aborted(signal, error)
+        if (error instanceof WebError) throw error
+        throw new WebError(
+          `Hosted search (${route.protocol}, model ${route.model}) returned an unprocessable response: ${String(error)}`,
+          'WEB_PROVIDER_ERROR',
+          { cause: error },
+        )
+      }
     }
   }
 }
@@ -147,6 +194,7 @@ export class HostedSearchProvider implements WebSearchProvider {
 function isHostedProtocol(protocol: string): protocol is HostedSearchProtocol {
   return protocol === 'anthropic-messages'
     || protocol === 'openai-responses'
+    || protocol === 'openai-completions'
     || protocol === 'google-generative-ai'
 }
 
@@ -156,14 +204,19 @@ function isHostedFamily(family: string): family is HostedSearchFamily {
     || family === 'google'
     || family === 'openai'
     || family === 'xai'
+    || family === 'moonshotai'
+    || family === 'zai'
 }
 
 function isHostedRoute(
   route: HostedSearchRoute,
 ): route is HostedSearchRoute & { protocol: HostedSearchProtocol; family: HostedSearchFamily } {
   if (!isHostedProtocol(route.protocol) || !isHostedFamily(route.family)) return false
-  if (route.protocol === 'anthropic-messages') return route.family === 'anthropic'
-  if (route.protocol === 'openai-responses') return route.family === 'openai' || route.family === 'xai'
+  if (route.protocol === 'anthropic-messages') return route.family === 'anthropic' || route.family === 'deepseek'
+  if (route.protocol === 'openai-responses') {
+    return route.family === 'openai' || route.family === 'xai' || route.family === 'deepseek'
+  }
+  if (route.protocol === 'openai-completions') return route.family === 'moonshotai' || route.family === 'zai'
   return route.family === 'google'
 }
 
@@ -187,7 +240,7 @@ function prepareHostedRequest(
         max_tokens: options.maxTokens,
         messages: [{ role: 'user', content: [{ type: 'text', text: `Search the web for: ${request.query}` }] }],
         tools: [{
-          type: 'web_search_20260318',
+          type: 'web_search_20250305',
           name: 'web_search',
           max_uses: options.maxUses,
         }],
@@ -195,6 +248,7 @@ function prepareHostedRequest(
     }
   }
   if (protocol === 'openai-responses') {
+    const instructions = `Use web search and return a concise answer with up to ${limit} citeable sources.`
     return {
       protocol,
       family,
@@ -202,11 +256,31 @@ function prepareHostedRequest(
       endpoint: `${baseURL}/responses`,
       body: {
         model,
-        instructions: `Use web search and return a concise answer with up to ${limit} citeable sources.`,
-        input: request.query,
+        ...family === 'xai'
+          ? { input: [{ role: 'system', content: instructions }, { role: 'user', content: request.query }] }
+          : { instructions, input: request.query },
         tools: [{ type: 'web_search' }],
+        tool_choice: 'required',
+        include: ['web_search_call.action.sources'],
         max_output_tokens: options.maxTokens,
         store: false,
+      },
+    }
+  }
+  if (protocol === 'openai-completions') {
+    return {
+      protocol, family, model,
+      endpoint: `${baseURL}/chat/completions`,
+      body: {
+        model,
+        stream: false,
+        max_tokens: options.maxTokens,
+        messages: [{ role: 'user', content: `Search the web for: ${request.query}` }],
+        tools: family === 'moonshotai'
+          ? [{ type: 'builtin_function', function: { name: '$web_search' } }]
+          : [{ type: 'web_search', web_search: {
+            enable: true, search_engine: 'search_std', search_query: request.query, search_result: true, count: limit,
+          } }],
       },
     }
   }
@@ -234,13 +308,72 @@ function hostedHeaders(credential: string, protocol: HostedSearchProtocol, apiVe
   }
 }
 
+function readHostedChatChoice(payload: unknown): Record<string, unknown> & { message: Record<string, unknown> } {
+  if (isRecord(payload) && payload.error != null) {
+    throw new WebError(providerError(payload) ?? 'Native Chat Completions search failed', 'WEB_PROVIDER_ERROR')
+  }
+  const choice: unknown = isRecord(payload) && Array.isArray(payload.choices) ? payload.choices[0] : undefined
+  if (!isRecord(choice) || !isRecord(choice.message)) {
+    throw new WebError('Native Chat Completions search returned no assistant message', 'WEB_PROVIDER_ERROR')
+  }
+  if (choice.finish_reason === 'content_filter') {
+    throw new WebError('Native Chat Completions search was blocked by the provider', 'WEB_PROVIDER_ERROR')
+  }
+  return { ...choice, message: choice.message }
+}
+
+function mapHostedChatResponse(
+  payload: unknown,
+  choice: Record<string, unknown> & { message: Record<string, unknown> },
+  family: HostedSearchFamily,
+  kimiSearched: boolean,
+): WebSearchResult {
+  const webSearch = isRecord(payload) && Array.isArray(payload.web_search) ? payload.web_search : undefined
+  if (family === 'moonshotai' ? !kimiSearched : webSearch === undefined) {
+    if (choice.finish_reason === 'length') {
+      throw new WebError('Native Chat Completions search did not finish within the output limit', 'WEB_PROVIDER_ERROR')
+    }
+    throw new WebError('Chat Completions route did not execute native web search', 'WEB_SEARCH_ROUTE_UNSUPPORTED')
+  }
+  const sources: WebSearchSource[] = []
+  const seen = new Set<string>()
+  for (const source of webSearch ?? []) {
+    if (!isRecord(source)) continue
+    addSource(sources, seen, {
+      url: source.link,
+      title: stringValue(source.title),
+      snippet: stringValue(source.content),
+      publishedAt: stringValue(source.publish_date),
+    })
+  }
+  if (Array.isArray(choice.message.annotations)) {
+    for (const annotation of choice.message.annotations) {
+      if (isRecord(annotation) && annotation.type === 'url_citation') addUnknownSource(sources, seen, annotation.url_citation)
+    }
+  }
+  const content = stringValue(choice.message.content)
+  return { ...result(content === undefined ? [] : [content], sources), truncated: choice.finish_reason === 'length' }
+}
+
+/** Preserve native blocks and surface server-tool failures before resuming Messages. */
+function readHostedAnthropicContent(payload: unknown): readonly unknown[] {
+  const content = isRecord(payload) && Array.isArray(payload.content) ? payload.content : []
+  for (const block of content) {
+    if (!isRecord(block) || block.type !== 'web_search_tool_result') continue
+    if (isRecord(block.content) && block.content.type === 'web_search_tool_result_error') {
+      throw new WebError(`Native web search failed: ${String(block.content.error_code)}`, 'WEB_PROVIDER_ERROR')
+    }
+  }
+  return content
+}
+
 /**
  * Parse Anthropic native search results and citation text without provider-specific assumptions.
  * @param payload - decoded Anthropic Messages response.
  * @returns normalized search content and sources.
  */
 export function mapHostedAnthropicResponse(payload: unknown): WebSearchResult {
-  const content = isRecord(payload) && Array.isArray(payload.content) ? payload.content : []
+  const content = readHostedAnthropicContent(payload)
   const snippets = new Map<string, string>()
   const answer: string[] = []
   for (const block of content) {
@@ -285,9 +418,19 @@ export function mapHostedAnthropicResponse(payload: unknown): WebSearchResult {
  */
 export function mapHostedResponsesResponse(payload: unknown): WebSearchResult {
   if (!isRecord(payload)) throw new WebError('Hosted Responses search returned no response object', 'WEB_PROVIDER_ERROR')
+  if (payload.status === 'failed' || payload.status === 'cancelled' || payload.error != null) {
+    throw new WebError(providerError(payload) ?? `Hosted Responses search ${String(payload.status)}`, 'WEB_PROVIDER_ERROR')
+  }
   const output = Array.isArray(payload.output) ? payload.output : []
   const searched = output.some(item => isRecord(item) && item.type === 'web_search_call' && item.status === 'completed')
   if (!searched) {
+    if (payload.status === 'incomplete') {
+      const details = isRecord(payload.incomplete_details) ? payload.incomplete_details : undefined
+      throw new WebError(
+        `Hosted Responses search did not finish: ${stringValue(details?.reason) ?? 'incomplete response'}`,
+        'WEB_PROVIDER_ERROR',
+      )
+    }
     throw new WebError(
       'Hosted Responses route did not execute native web search',
       'WEB_SEARCH_ROUTE_UNSUPPORTED',
@@ -295,7 +438,7 @@ export function mapHostedResponsesResponse(payload: unknown): WebSearchResult {
   }
   const sources: WebSearchSource[] = []
   const seen = new Set<string>()
-  const answer: string[] = typeof payload.output_text === 'string' ? [payload.output_text] : []
+  const answer: string[] = []
   for (const item of output) {
     if (!isRecord(item)) continue
     for (const candidate of [item.sources, isRecord(item.action) ? item.action.sources : undefined]) {
@@ -314,7 +457,8 @@ export function mapHostedResponsesResponse(payload: unknown): WebSearchResult {
       }
     }
   }
-  return result(answer, sources)
+  if (answer.length === 0 && typeof payload.output_text === 'string') answer.push(payload.output_text)
+  return { ...result(answer, sources), truncated: payload.status === 'incomplete' }
 }
 
 /**
@@ -329,16 +473,17 @@ export function mapHostedGeminiResponse(payload: unknown): WebSearchResult {
   const sources: WebSearchSource[] = []
   const seen = new Set<string>()
   const answer: string[] = []
-  let groundingSeen = false
+  let searchQuerySeen = false
   for (const candidate of payload.candidates) {
     if (!isRecord(candidate)) continue
     const content = isRecord(candidate.content) ? candidate.content : undefined
     for (const part of content !== undefined && Array.isArray(content.parts) ? content.parts : []) {
-      if (isRecord(part) && typeof part.text === 'string' && part.text.trim().length > 0) answer.push(part.text)
+      if (isRecord(part) && part.thought !== true && typeof part.text === 'string' && part.text.trim().length > 0) answer.push(part.text)
     }
     const grounding = isRecord(candidate.groundingMetadata) ? candidate.groundingMetadata : undefined
     if (grounding === undefined) continue
-    groundingSeen = true
+    searchQuerySeen ||= Array.isArray(grounding.webSearchQueries)
+      && grounding.webSearchQueries.some(query => typeof query === 'string' && query.trim().length > 0)
     const chunks = Array.isArray(grounding.groundingChunks) ? grounding.groundingChunks : []
     const snippets = geminiSnippets(grounding)
     chunks.forEach((chunk, index) => {
@@ -350,7 +495,7 @@ export function mapHostedGeminiResponse(payload: unknown): WebSearchResult {
       })
     })
   }
-  if (!groundingSeen) {
+  if (!searchQuerySeen && sources.length === 0) {
     throw new WebError(
       'Hosted Gemini route did not execute native web search',
       'WEB_SEARCH_ROUTE_UNSUPPORTED',

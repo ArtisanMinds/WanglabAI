@@ -4,6 +4,8 @@ English | [中文](README.zh.md)
 
 Replay-aware token measurement through the singleton `ctx.tokenMeter` service. It advances one isolated fold per session from the durable log, so compaction and other pressure-sensitive plugins can share accounting without depending on `CompactionEngine`.
 
+`contextPressure.lastCompaction` carries the approximate occupancy before and after the last successful, correlated compaction. It uses the existing running surface total with constant work per event and survives projection checkpoints. Failed compaction preserves the previous result. These values describe context occupancy, never billing.
+
 ## Configuration
 
 The estimator has no settings. It intentionally uses one fixed heuristic: four characters per token plus structural overhead for roles, blocks, and request-envelope fields. Any key is rejected; model capacity belongs to the adapter that owns an exact provider/model route and is available through `ctx.llm.resolveModelInfo().context`.

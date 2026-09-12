@@ -24,6 +24,18 @@ export interface ModelSelectionRef {
   assembled: ModelSelection | undefined
 }
 
+const selections = new WeakMap<Context, ModelSelectionRef>()
+
+/**
+ * Read the live selection owned by the Agent's entry point, including unsent changes.
+ * @param agentCtx - The selected Agent's scoped context.
+ * @returns a detached selection, or undefined when no entry point selected a model.
+ */
+export function currentModelSelection(agentCtx: Context): ModelSelection | undefined {
+  const selected = selections.get(agentCtx)?.current
+  return selected === undefined ? undefined : { ...selected }
+}
+
 /**
  * Couple one mutable selection to Agent-scoped prompt assembly and request routing.
  * Prompt assembly snapshots the selected model before delegating, then applies
@@ -34,9 +46,13 @@ export interface ModelSelectionRef {
  *
  * @param agentCtx - The selected Agent's scoped context.
  * @param selection - Mutable selection owned by the calling entry point.
- * @returns Disposer for both scoped waterfall listeners.
+ * @returns Disposer for the live selection and both scoped waterfall listeners.
  */
 export function installModelSelection(agentCtx: Context, selection: ModelSelectionRef): () => void {
+  const disposeSelection = agentCtx.effect(() => {
+    selections.set(agentCtx, selection)
+    return () => { selections.delete(agentCtx) }
+  }, 'agent model selection')
   const disposeAssembly = agentCtx.on('system-prompt/assemble', async (_assembly, _context, next) => {
     const selected = selection.current
     const assembled = await next()
@@ -71,5 +87,6 @@ export function installModelSelection(agentCtx: Context, selection: ModelSelecti
   return () => {
     disposeAssembly()
     disposeRequest()
+    void disposeSelection()
   }
 }

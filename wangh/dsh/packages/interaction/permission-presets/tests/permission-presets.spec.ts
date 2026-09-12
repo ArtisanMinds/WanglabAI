@@ -131,9 +131,9 @@ describe('PermissionPresetService', () => {
     const session = freshSession('sess-set')
     ctx.permissionPresets.set(session, 'danger-full-access')
     expect(session.events.map(e => [e.type, e.data])).toEqual([
-      ['permission/preset', { preset: 'danger-full-access' }],
       ['sandbox/mode', { mode: 'danger-full-access' }],
       ['approval/policy', { policy: 'never' }],
+      ['permission/preset', { preset: 'danger-full-access' }],
     ])
   })
 
@@ -142,6 +142,21 @@ describe('PermissionPresetService', () => {
     const session = freshSession('sess-noop')
     ctx.permissionPresets.set(session, 'workspace-write')
     expect(session.events).toHaveLength(0)
+  })
+
+  it('retains the recorded selection when an open terminal rejects the mode change', async () => {
+    const ctx = await mounted()
+    const session = ctx.sessions.create(SessionId('sess-open-terminal'))
+    const before = session.events
+    ctx.on('internal/dispatch', (_mode, eventName, args) => {
+      if (eventName !== 'session/event') return
+      const [owner, event] = args as [Session, { type: string }]
+      if (owner === session && event.type === 'sandbox/mode') throw new Error('terminal is open')
+    }, { global: true })
+    expect(() => ctx.permissionPresets.set(session, 'danger-full-access')).toThrow('terminal is open')
+    expect(session.events).toEqual(before)
+    expect(ctx.permissionPresets.current(session.events)).toBe('workspace-write')
+    await ctx.fiber.dispose()
   })
 
   it('re-asserting a preset from a drifted (custom) state re-records the choice and repairs the knob', async () => {
@@ -154,8 +169,8 @@ describe('PermissionPresetService', () => {
     ctx.permissionPresets.set(session, 'danger-full-access')
     const tail = session.events.slice(4)
     expect(tail.map(e => [e.type, e.data])).toEqual([
-      ['permission/preset', { preset: 'danger-full-access' }],
       ['sandbox/mode', { mode: 'danger-full-access' }],
+      ['permission/preset', { preset: 'danger-full-access' }],
     ])
   })
 

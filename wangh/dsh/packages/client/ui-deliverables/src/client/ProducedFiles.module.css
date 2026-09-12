@@ -33,6 +33,9 @@
 /* One produced file. A link by behavior (it opens the file), a chip by shape:
    full paths are long, while the measured lane stays on one row. */
 .file {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   flex: 0 0 auto;
   max-width: 320px;
   overflow: hidden;
@@ -46,6 +49,15 @@
   color: var(--dsw-alias-label-secondary);
   font: inherit;
   cursor: pointer;
+}
+
+.file svg {
+  flex: none;
+}
+
+.file span {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .file:hover {

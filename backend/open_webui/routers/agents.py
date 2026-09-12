@@ -3,13 +3,16 @@ import hashlib
 import json
 import logging
 import os
+import re
 import time
+from contextlib import aclosing
 from decimal import Decimal
 from numbers import Number
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import aiohttp
+import anyio
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
@@ -79,6 +82,7 @@ from open_webui.routers.gemini import (
 from open_webui.routers.openai import (
     get_headers_and_cookies,
     _normalize_openai_api_base_url,
+    generate_chat_completion as generate_image_completion,
 )
 from open_webui.routers.response import (
     _normalize_responses_base_url,
@@ -265,6 +269,7 @@ class _AnthropicUsageCapture:
         self.data_lines: list[str] = []
         self.usage: dict[str, Any] = {}
         self.response_id: str | None = None
+        self.terminal = False
 
     def _merge_usage(self, usage: Any) -> None:
         if not isinstance(usage, dict):
@@ -276,6 +281,8 @@ class _AnthropicUsageCapture:
     def capture_payload(self, payload: Any) -> None:
         if not isinstance(payload, dict):
             return
+        if payload.get("type") in {"message_stop", "error"}:
+            self.terminal = True
         message = payload.get("message")
         if isinstance(message, dict):
             response_id = message.get("id")
@@ -324,6 +331,10 @@ class _ResponsesUsageCapture(_AnthropicUsageCapture):
     def capture_payload(self, payload: Any) -> None:
         if not isinstance(payload, dict):
             return
+        if payload.get("type") in {
+            "response.completed", "response.incomplete", "response.failed", "error"
+        }:
+            self.terminal = True
         response = payload.get("response")
         if not isinstance(response, dict):
             response = payload
@@ -807,29 +818,10 @@ async def _resolve_authorized_relay_model(
             detail="Harness model catalog is unavailable",
         ) from error
 
-    for attempt in range(2):
-        if not getattr(request.app.state, "MODELS", None):
-            await get_all_models(request, user=user)
-        catalog = _authorized_model_catalog(request, user)
-        exact = catalog.get(model_id) if isinstance(catalog, dict) else None
-        if isinstance(exact, dict):
-            return model_id, exact
-        matches: list[tuple[tuple[int, int], str, dict]] = []
-        if isinstance(catalog, dict):
-            for candidate_id, candidate in catalog.items():
-                if not isinstance(candidate, dict):
-                    continue
-                match = _relay_model_matches_search_id(
-                    model_id, candidate_id, candidate
-                )
-                if match is not None:
-                    matches.append((match, str(candidate_id), candidate))
-        if matches:
-            matches.sort(key=lambda item: (item[0], item[1].casefold()))
-            _, resolved_id, resolved_model = matches[0]
-            return resolved_id, resolved_model
-        if attempt == 0:
-            await get_all_models(request, refresh=True, user=user)
+    catalog = _authorized_model_catalog(request, user)
+    exact = catalog.get(model_id)
+    if isinstance(exact, dict):
+        return model_id, exact
 
     raise HTTPException(
         status_code=status.HTTP_404_NOT_FOUND,
@@ -870,12 +862,6 @@ async def _relay_run_and_model(
     )
     run = _normalize_relay_run_protocol(run)
     relay_model_id = run.model_id
-    if requested_model != relay_model_id:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Harness relay model does not match the Agent run",
-        )
-
     payload = load_agent_run_payload(run.id)
     run_metadata = payload.get("metadata") or {}
     if run_metadata.get("direct"):
@@ -886,6 +872,13 @@ async def _relay_run_and_model(
     relay_model_id, model = await _resolve_authorized_relay_model(
         request, user, str(relay_model_id)
     )
+    if not isinstance(requested_model, str) or requested_model not in {
+        run.model_id, _relay_catalog_model_id(model, relay_model_id)
+    }:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Harness relay model does not match the Agent run",
+        )
     if not BYPASS_MODEL_ACCESS_CONTROL and (
         user.role != "admin" or not BYPASS_ADMIN_ACCESS_CONTROL
     ):
@@ -901,11 +894,6 @@ async def _relay_run_and_model(
                 detail="Harness relay model was not found",
             ) from error
     request.state.metadata = _relay_metadata(run, run_metadata, user.id)
-    if is_image_model(model):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Image generation models do not use Harness relay",
-        )
     return run, model, False
 
 
@@ -1277,7 +1265,11 @@ async def reconcile_pending_relay_billing_once(
                         model_id=credit_model_id,
                         usage=normalized,
                         cost=cost,
-                        settlement_key=f"agent-relay:{run.id}:{settlement_id}",
+                        settlement_key=_relay_credit_key(
+                            run.id,
+                            settlement_id,
+                            provider_usage.get("wanglab_credit_api_path"),
+                        ),
                         api_path=str(
                             provider_usage.get("wanglab_credit_api_path")
                             or "/api/v1/wanglab/agents/relay"
@@ -1428,13 +1420,23 @@ async def _record_relay_usage(
             model_id=credit_model_id,
             usage=normalized,
             cost=cost,
-            settlement_key=f"agent-relay:{run.id}:{settlement_id}",
+            settlement_key=_relay_credit_key(run.id, settlement_id, credit_api_path),
             api_path=credit_api_path,
             request_purpose=request_purpose,
         )
     # Pending receipts are intentionally left for the durable reconciler.  A
     # process restart therefore cannot lose a charge, and no per-receipt
     # detached lookup can overload New API.
+
+
+def _relay_credit_key(run_id: str, receipt_id: str, api_path: str | None) -> str:
+    """Image adapters and their durable receipt settle the same provider charge."""
+    prefix = (
+        "provider"
+        if api_path == "/api/v1/agents/relay/images"
+        else f"agent-relay:{run_id}"
+    )
+    return f"{prefix}:{receipt_id}"
 
 
 def _capture_json_response(response: Any) -> tuple[dict, str | None]:
@@ -1623,6 +1625,7 @@ async def _native_openai_completions_relay(
             headers=headers,
             cookies=cookies,
             ssl=AIOHTTP_CLIENT_SESSION_SSL,
+            allow_redirects=False,
         )
         response_headers = _relay_headers(upstream.headers)
         provider_request_id = _header_value(upstream.headers, NEW_API_REQUEST_ID_HEADER)
@@ -1639,6 +1642,8 @@ async def _native_openai_completions_relay(
                     async for chunk in upstream.content.iter_any():
                         capture.feed(chunk)
                         yield chunk
+                        if capture.done:
+                            break
                 finally:
                     capture.finish()
                     try:
@@ -1694,6 +1699,217 @@ async def _native_openai_completions_relay(
             upstream.close()
 
 
+async def _collect_image_completion(response, result: dict) -> dict:
+    """Collect the configured image adapter's JSON or Chat Completions stream."""
+    from open_webui.utils.anthropic import _complete_sse_frames
+    from open_webui.utils.middleware import get_response_data
+    from open_webui.utils.responses_api import _parse_sse_frame
+
+    if not isinstance(response, StreamingResponse):
+        _, data = get_response_data(response)
+        if getattr(response, "status_code", 200) >= 400:
+            raise HTTPException(
+                response.status_code, detail=data or "Image provider failed"
+            )
+        if not isinstance(data, dict):
+            raise HTTPException(502, detail="Image provider returned an invalid response")
+        result.update(data)
+        return result
+
+    result["choices"] = [{"message": {"role": "assistant", "content": []}}]
+    message = result["choices"][0]["message"]
+    text_parts = []
+    finished = False
+    async with aclosing(_complete_sse_frames(response.body_iterator)) as frames:
+        async for frame in frames:
+            if frame.strip() == "data: [DONE]":
+                finished = True
+                # Native adapters append their final usage after the provider marker.
+                continue
+            event = _parse_sse_frame(frame)
+            if not event:
+                continue
+            choices = event.get("choices") or []
+            for key in ("id", "model", "created", "provider_response_id"):
+                if key in event and (choices or not result.get(key)):
+                    result[key] = event[key]
+            if isinstance(event.get("usage"), dict):
+                result["usage"] = {**result.get("usage", {}), **event["usage"]}
+            if isinstance(event.get("output"), list):
+                result["output"] = event["output"]
+            if event.get("error"):
+                raise HTTPException(502, detail=event["error"])
+            if not choices:
+                continue
+            choice = choices[0]
+            delta = choice.get("delta") or choice.get("message") or {}
+            content = delta.get("content")
+            if isinstance(content, str):
+                text_parts.append(content)
+            elif isinstance(content, list):
+                message["content"].extend(content)
+            message["content"].extend(delta.get("images") or [])
+            if choice.get("finish_reason"):
+                result["choices"][0]["finish_reason"] = choice["finish_reason"]
+                finished = True
+    if not finished:
+        raise HTTPException(502, detail="Image provider stream ended before completion")
+    message["content"].insert(0, {"type": "text", "text": "".join(text_parts)})
+    return result
+
+
+def _image_completion_content(request, data: dict, metadata: dict, user) -> str:
+    from open_webui.utils.files import MARKDOWN_IMAGE_URL_PATTERN
+    from open_webui.utils.middleware import (
+        process_assistant_output_images,
+        serialize_output,
+    )
+
+    output = list(data.get("output") or [])
+    choices = data.get("choices") or []
+    message = choices[0].get("message", {}) if choices else {}
+    content = message.get("content") or []
+    parts = (
+        [{"type": "output_text", "text": content}]
+        if isinstance(content, str)
+        else [
+            {**part, "type": "output_text"}
+            if part.get("type") == "text"
+            else dict(part)
+            for part in content
+            if isinstance(part, dict)
+        ]
+    )
+    parts.extend(message.get("images") or [])
+    if parts and not output:
+        output.append({"type": "message", "role": "assistant", "content": parts})
+    output.extend(data.get("data") or [])
+    process_assistant_output_images(
+        request, output, metadata, user, localize_external=True, add_download_links=True
+    )
+    content = serialize_output(output).strip()
+    for match in MARKDOWN_IMAGE_URL_PATTERN.finditer(content):
+        image_url = urlsplit(match.group(2))
+        if image_url.scheme or image_url.netloc or not re.fullmatch(
+            r"/api/v1/files/[^/]+/content/?", image_url.path
+        ):
+            raise HTTPException(502, detail="Generated image could not be saved to the server. Please try again.")
+    return content
+
+
+def _image_chat_completion_relay(request, form_data: dict, run, user):
+    """Run native image generation inside DSH's cancellable message stream."""
+    from open_webui.utils.files import (
+        get_conversation_workspace_target,
+        save_generated_images_to_workspace,
+    )
+    from open_webui.utils.middleware import (
+        convert_url_images_to_base64,
+        trim_image_model_messages,
+    )
+
+    async def stream():
+        data = {}
+        try:
+            metadata = request.state.metadata
+            payload = {
+                "model": run.model_id,
+                "stream": False,
+                "metadata": metadata,
+                "messages": trim_image_model_messages(
+                    [
+                        message
+                        for message in form_data.get("messages", [])
+                        if message.get("role") in {"user", "assistant"}
+                    ]
+                ),
+            }
+            payload = await convert_url_images_to_base64(payload, user)
+            request.state.image_workspace_target = await asyncio.to_thread(
+                get_conversation_workspace_target, metadata, user
+            )
+            request.state.generated_image_files = []
+            request.state.credit_idempotency_prefix = "provider"
+            try:
+                response = await generate_image_completion(request, payload, user)
+                await _collect_image_completion(response, data)
+                if data.get("error"):
+                    raise HTTPException(502, detail=data["error"])
+            finally:
+                raw_usage, response_id = _capture_json_response(data)
+                request_id = getattr(
+                    request.state, "new_api_request_id", None
+                ) or raw_usage.get("new_api_request_id")
+                # Persist an issued request even when the browser stops generation.
+                # Native image adapters and reconciliation share the provider key.
+                with anyio.CancelScope(shield=True):
+                    await _record_relay_usage(
+                        run=run,
+                        user_id=user.id,
+                        raw_usage=raw_usage,
+                        provider_response_id=response_id,
+                        provider_request_id=request_id,
+                        request_hash=run.id,
+                        billing_base_url=getattr(request.state, "provider_base_url", ""),
+                        credit_user=user,
+                        credit_model_id=run.model_id,
+                        credit_api_path="/api/v1/agents/relay/images",
+                    )
+            content = await asyncio.to_thread(
+                _image_completion_content, request, data, metadata, user
+            )
+            if not content:
+                raise HTTPException(502, detail="Image provider returned no content")
+            await save_generated_images_to_workspace(request, user)
+            result = {
+                **{
+                    key: data[key]
+                    for key in ("id", "model", "created", "provider_response_id")
+                    if key in data
+                },
+                "object": "chat.completion.chunk",
+                "choices": [
+                    {
+                        "index": 0,
+                        "delta": {"role": "assistant", "content": content},
+                        "finish_reason": None,
+                    }
+                ],
+            }
+            yield f"data: {json.dumps(result, ensure_ascii=False)}\n\n"
+            choices = data.get("choices") or [{}]
+            result["choices"] = [
+                {
+                    "index": 0,
+                    "delta": {},
+                    "finish_reason": choices[0].get("finish_reason") or "stop",
+                }
+            ]
+            if isinstance(data.get("usage"), dict):
+                result["usage"] = data["usage"]
+            yield f"data: {json.dumps(result, ensure_ascii=False)}\n\ndata: [DONE]\n\n"
+        except HTTPException as error:
+            detail = error.detail
+            message = (
+                detail
+                if isinstance(detail, str)
+                else json.dumps(detail, ensure_ascii=False)
+            )
+            event = {"error": {"message": message, "code": error.status_code}}
+            yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+        except Exception:
+            log.exception("Harness image generation failed for run %s", run.id)
+            yield 'data: {"error":{"message":"Image generation failed","code":502}}\n\n'
+
+    return StreamingResponse(
+        stream(),
+        media_type="text/event-stream",
+        headers={"X-Accel-Buffering": "no", "Cache-Control": "no-cache"},
+    )
+
+
+@router.post("/relay/runs/{run_id}/v1/chat/completions", include_in_schema=False)
+@router.post("/relay/runs/{run_id}/chat/completions", include_in_schema=False)
 @router.post("/relay/v1/chat/completions", include_in_schema=False)
 @router.post("/relay/chat/completions", include_in_schema=False)
 async def harness_chat_completion_relay(
@@ -1701,14 +1917,18 @@ async def harness_chat_completion_relay(
     form_data: dict,
     x_wanglab_agent_run_id: str | None = Header(default=None),
     user=Depends(get_verified_user),
+    *,
+    run_id: str | None = None,
 ):
     request_purpose = _relay_request_purpose(request)
     run, model, _direct = await _relay_run_and_model(
         request,
         user,
         requested_model=form_data.get("model"),
-        run_header=x_wanglab_agent_run_id,
+        run_header=_relay_run_identity(run_id, x_wanglab_agent_run_id),
     )
+    if is_image_model(model):
+        return _image_chat_completion_relay(request, form_data, run, user)
     # DSH's OpenAI-compatible adapter owns the canonical request shape. There
     # is intentionally no WangH/OpenWebUI payload-rewrite fallback here: a
     # model that is not explicitly represented by this native protocol must be
@@ -1981,7 +2201,24 @@ async def harness_anthropic_messages_relay(
         requested_model=requested_model,
         run_header=_relay_run_identity(run_id, x_wanglab_agent_run_id),
     )
-    if _relay_protocol(run) != "anthropic-messages":
+    protocol = _relay_protocol(run)
+    deepseek_search = False
+    if protocol == "openai-completions" and _is_deepseek_catalog_model(model):
+        claims = _relay_claims(request)
+        deepseek_search = (
+            claims.get("search_protocol") == "anthropic-messages"
+            and claims.get("search_family") == "deepseek"
+            and claims.get("search_model_id") == run.model_id
+            and claims.get("search_uses_run_model") is True
+            and isinstance(form_data.get("tools"), list)
+            and any(
+                isinstance(tool, dict)
+                and tool.get("type") == "web_search_20250305"
+                and tool.get("name") == "web_search"
+                for tool in form_data["tools"]
+            )
+        )
+    if protocol != "anthropic-messages" and not deepseek_search:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Harness relay protocol does not match Anthropic Messages",
@@ -1993,9 +2230,18 @@ async def harness_anthropic_messages_relay(
         )
 
     relay_model_id = str(model.get("id") or requested_model)
-    url, key, api_config, upstream_model = await _anthropic_upstream(
-        request, relay_model_id, model=model
-    )
+    if deepseek_search:
+        url, key, api_config, upstream_model = await _resolve_native_relay_connection(
+            request,
+            relay_model_id,
+            model=model,
+            expected_protocol="openai-completions",
+            label="DeepSeek native search",
+        )
+    else:
+        url, key, api_config, upstream_model = await _anthropic_upstream(
+            request, relay_model_id, model=model
+        )
     payload = _anthropic_relay_payload(form_data, upstream_model)
     # Hash the exact provider payload, including the mapped model.  This is
     # only an idempotency fallback; New API request ids remain authoritative
@@ -2049,22 +2295,26 @@ async def harness_anthropic_messages_relay(
                     async for chunk in upstream.content.iter_any():
                         capture.feed(chunk)
                         yield chunk
-                    capture.finish()
-                    await _record_relay_usage(
-                        run=run,
-                        user_id=user.id,
-                        raw_usage=capture.usage,
-                        provider_response_id=capture.response_id,
-                        request_hash=request_hash,
-                        provider_request_id=provider_request_id,
-                        billing_base_url=url,
-                        credit_user=user,
-                        credit_model_id=relay_model_id,
-                        credit_api_path="/api/v1/agents/relay/messages",
-                        request_purpose=request_purpose,
-                    )
+                        if capture.terminal:
+                            break
                 finally:
-                    upstream.close()
+                    capture.finish()
+                    try:
+                        await _record_relay_usage(
+                            run=run,
+                            user_id=user.id,
+                            raw_usage=capture.usage,
+                            provider_response_id=capture.response_id,
+                            request_hash=request_hash,
+                            provider_request_id=provider_request_id,
+                            billing_base_url=url,
+                            credit_user=user,
+                            credit_model_id=relay_model_id,
+                            credit_api_path="/api/v1/agents/relay/messages",
+                            request_purpose=request_purpose,
+                        )
+                    finally:
+                        upstream.close()
 
             return StreamingResponse(
                 stream(),
@@ -2234,22 +2484,29 @@ async def _harness_openai_responses_relay(
                     async for chunk in upstream.content.iter_any():
                         capture.feed(chunk)
                         yield chunk
-                    capture.finish()
-                    await _record_relay_usage(
-                        run=run,
-                        user_id=user.id,
-                        raw_usage=capture.usage,
-                        provider_response_id=capture.response_id,
-                        request_hash=request_hash,
-                        provider_request_id=provider_request_id,
-                        billing_base_url=url,
-                        credit_user=user,
-                        credit_model_id=relay_model_id,
-                        credit_api_path="/api/v1/agents/relay/responses",
-                        request_purpose=request_purpose,
-                    )
+                        # Responses carries usage in its terminal event. A
+                        # gateway may keep HTTP open afterward; EOF is not
+                        # another model-completion condition.
+                        if capture.terminal:
+                            break
                 finally:
-                    upstream.close()
+                    capture.finish()
+                    try:
+                        await _record_relay_usage(
+                            run=run,
+                            user_id=user.id,
+                            raw_usage=capture.usage,
+                            provider_response_id=capture.response_id,
+                            request_hash=request_hash,
+                            provider_request_id=provider_request_id,
+                            billing_base_url=url,
+                            credit_user=user,
+                            credit_model_id=relay_model_id,
+                            credit_api_path="/api/v1/agents/relay/responses",
+                            request_purpose=request_purpose,
+                        )
+                    finally:
+                        upstream.close()
 
             return StreamingResponse(
                 stream(),

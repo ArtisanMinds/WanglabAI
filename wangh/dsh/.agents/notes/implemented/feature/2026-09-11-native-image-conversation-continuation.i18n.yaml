@@ -1,0 +1,6 @@
+# Bilingual-pair consistency record (docs/i18n/README.md): the git blob hash of each
+# side as of the last confirmed-consistent state. Both languages carry equal authority;
+# after editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write .agents/notes/implemented/feature/2026-09-11-native-image-conversation-continuation.md
+2026-09-11-native-image-conversation-continuation.md: 25f074188a9755a78cb048fa7329b7f745a82b64
+2026-09-11-native-image-conversation-continuation.zh.md: b2aeb85eb5a60e855d1abb36290fc23703b16383

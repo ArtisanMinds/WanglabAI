@@ -939,7 +939,10 @@ async def _anthropic_stream_to_openai(
                 continue
 
             if event_type == "message_start":
-                usage = event.get("message", {}).get("usage") or {}
+                message = event.get("message", {})
+                stream_id = message.get("id") or stream_id
+                model = message.get("model") or model
+                usage = message.get("usage") or {}
                 if isinstance(usage, dict) and usage.get("input_tokens") is not None:
                     provider_usage.update(usage)
                     prompt_tokens = int(usage.get("input_tokens") or 0)
@@ -1356,7 +1359,7 @@ def _anthropic_response_to_openai(response_data: dict, model: str) -> dict:
         "id": response_data.get("id", f"chatcmpl-{uuid.uuid4().hex[:12]}"),
         "object": "chat.completion",
         "created": int(time.time()),
-        "model": model,
+        "model": response_data.get("model") or model,
         "choices": [
             {
                 "index": 0,
@@ -1507,9 +1510,10 @@ async def generate_chat_completion(
                 status_code=response.status, content=str(error_body)
             )
 
+        request_id = extract_new_api_request_id(response.headers)
+        request.state.new_api_request_id = request_id
         if stream and "text/event-stream" in response.headers.get("Content-Type", ""):
             streaming = True
-            request_id = extract_new_api_request_id(response.headers)
 
             async def _stream_generator():
                 try:
@@ -1552,7 +1556,6 @@ async def generate_chat_completion(
         response_data = await response.json()
         openai_response = _anthropic_response_to_openai(response_data, frontend_model)
 
-        request_id = extract_new_api_request_id(response.headers)
         if request_id:
             enriched, _record = await resolve_new_api_usage(
                 openai_response.get("usage"),

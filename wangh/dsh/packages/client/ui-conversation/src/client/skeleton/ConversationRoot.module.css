@@ -33,6 +33,19 @@
   border-bottom: 1px solid transparent;
 }
 
+:global(:root[data-wangh-background]) .root {
+  background-image: linear-gradient(
+    color-mix(in srgb, var(--dsw-alias-bg-base) 65%, transparent),
+    color-mix(in srgb, var(--dsw-alias-bg-base) 65%, transparent)
+  ), var(--wangh-background-image);
+  background-size: cover;
+  background-position: center;
+}
+
+:global(:root[data-wangh-background]) .root :global([data-chat-flow]) {
+  background: var(--dsw-alias-bg-base);
+}
+
 .header::after {
   content: '';
   position: absolute;

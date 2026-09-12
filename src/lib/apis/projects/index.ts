@@ -1,4 +1,5 @@
 import { WEBUI_API_BASE_URL } from '$lib/constants';
+import { uploadFormData, type UploadOptions } from '$lib/apis/files';
 
 export type WanglabProject = {
 	id: number;
@@ -52,13 +53,20 @@ const readError = async (response: Response): Promise<string> => {
 	return body;
 };
 
-const request = async <T>(token: string, path = '', options: RequestInit = {}): Promise<T> => {
-	const response = await fetch(`${PROJECTS_API}${path}`, {
+const request = async <T>(
+	token: string,
+	path = '',
+	options: RequestInit = {},
+	base = PROJECTS_API
+): Promise<T> => {
+	const response = await fetch(`${base}${path}`, {
 		...options,
 		headers: {
 			Accept: 'application/json',
 			Authorization: `Bearer ${token}`,
-			...(options.body === undefined ? {} : { 'Content-Type': 'application/json' }),
+			...(options.body === undefined || options.body instanceof FormData
+				? {}
+				: { 'Content-Type': 'application/json' }),
 			...(options.headers ?? {})
 		}
 	});
@@ -114,3 +122,174 @@ export const updateWanglabProject = async (
 
 export const deleteWanglabProject = async (token: string, id: number, signal?: AbortSignal) =>
 	request<boolean>(token, `/${encodeURIComponent(id)}`, { method: 'DELETE', signal });
+
+export type WorkspaceScope = {
+	projectId: number | null;
+	chatId?: string | null;
+	folderId?: string | null;
+};
+export type WorkspaceFile = {
+	path: string;
+	name: string;
+	type: string;
+	size: number | null;
+	modified?: number | string;
+	created?: number | string;
+	content_available?: boolean | null;
+	text_available?: boolean;
+	stored_size?: number;
+	content_type?: string;
+	file_id?: string;
+	source_file_id?: string;
+	chat_id?: string | null;
+};
+export type WorkspaceTrashEntry = WorkspaceFile & { trash_id: string; deleted_at: number };
+export type WorkspaceStorage = {
+	used_bytes: number;
+	active_bytes: number;
+	deleted_bytes: number;
+	quota_bytes: number;
+	quota_used_bytes: number;
+	object_count: number;
+	metered: boolean;
+	trash: WorkspaceTrashEntry[];
+};
+export type WorkspaceOverview = {
+	quota_bytes: number;
+	quota_used_bytes: number;
+	available_bytes: number;
+	personal_bytes: number;
+	personal_deleted_bytes: number;
+	personal_files: {
+		record_count: number;
+		available_count: number;
+		cached_count: number;
+		cached_bytes: number;
+		text_only_count: number;
+		missing_count: number;
+		missing_bytes: number;
+		stored_bytes: number;
+	};
+	workspaces: { key: string; used_bytes: number; deleted_bytes: number; object_count: number }[];
+};
+
+const WORKSPACE_API = `${WEBUI_API_BASE_URL}/wanglab/agents/workspace`;
+const workspacePath = (action: string, scope: WorkspaceScope, path?: string) => {
+	const query = new URLSearchParams();
+	if (scope.projectId !== null) query.set('project_id', String(scope.projectId));
+	if (scope.chatId) query.set('chat_id', scope.chatId);
+	if (scope.folderId) query.set('folder_id', scope.folderId);
+	if (path !== undefined) query.set('path', path);
+	return `/${action}?${query}`;
+};
+
+export const getWorkspaceFiles = (
+	token: string,
+	scope: WorkspaceScope,
+	path: string,
+	signal?: AbortSignal,
+	includeStorage = false
+) =>
+	request<{ entries: WorkspaceFile[]; storage?: WorkspaceStorage }>(
+		token,
+		`${workspacePath('list', scope, path)}&include_storage=${includeStorage}`,
+		{ signal },
+		WORKSPACE_API
+	);
+
+export const getWorkspaceStorage = (token: string, scope: WorkspaceScope, signal?: AbortSignal) =>
+	request<WorkspaceStorage>(token, workspacePath('storage', scope), { signal }, WORKSPACE_API);
+
+export const getPersonalFiles = (token: string, trash = false, signal?: AbortSignal) =>
+	request<{ entries: WorkspaceFile[]; unavailable_directories?: number }>(
+		token,
+		`/files?trash=${trash}`,
+		{ signal },
+		WORKSPACE_API
+	);
+
+export const getWorkspaceOverview = (token: string, signal?: AbortSignal) =>
+	request<WorkspaceOverview>(token, '/overview', { signal }, WORKSPACE_API);
+
+export type WorkspaceSourceChat = { id: string; title: string; created_at: number; updated_at: number };
+
+export const getWorkspaceSourceChats = (
+	token: string,
+	scope: WorkspaceScope,
+	path: string,
+	fileId?: string,
+	signal?: AbortSignal
+) =>
+	request<WorkspaceSourceChat[]>(
+		token,
+		`${workspacePath('source-chats', scope, path)}${fileId ? `&file_id=${encodeURIComponent(fileId)}` : ''}`,
+		{ signal },
+		WORKSPACE_API
+	);
+
+export const workspaceDownloadUrl = (scope: WorkspaceScope, path: string) =>
+	`${WORKSPACE_API}${workspacePath('download', scope, path)}`;
+
+export const recycleWorkspaceEntry = (token: string, scope: WorkspaceScope, path: string) =>
+	request(token, workspacePath('delete', scope, path), { method: 'DELETE' }, WORKSPACE_API);
+
+export const restoreWorkspaceEntry = (token: string, scope: WorkspaceScope, trashId: string) =>
+	request(
+		token,
+		workspacePath('restore', scope),
+		{ method: 'POST', body: JSON.stringify({ trash_id: trashId }) },
+		WORKSPACE_API
+	);
+
+export const emptyWorkspaceTrash = (token: string, scope: WorkspaceScope, trashIds?: string[]) =>
+	request(
+		token,
+		workspacePath('purge-deleted', scope),
+		{
+			method: 'POST',
+			body: trashIds ? JSON.stringify({ trash_ids: trashIds }) : undefined
+		},
+		WORKSPACE_API
+	);
+
+const scopeBody = (scope: WorkspaceScope) => ({
+	project_id: scope.projectId,
+	folder_id: scope.folderId,
+	chat_id: scope.chatId
+});
+
+export const createWorkspaceDirectory = (token: string, scope: WorkspaceScope, path: string) =>
+	request(
+		token,
+		'/mkdir',
+		{ method: 'POST', body: JSON.stringify({ ...scopeBody(scope), path }) },
+		WORKSPACE_API
+	);
+
+export const renameWorkspaceEntry = (
+	token: string,
+	scope: WorkspaceScope,
+	source: string,
+	destination: string,
+	destinationScope: WorkspaceScope = scope,
+	fileId?: string
+) =>
+	request(
+		token,
+		'/move',
+		{ method: 'POST', body: JSON.stringify({ ...scopeBody(scope), source, destination, destination_scope: scopeBody(destinationScope), file_id: fileId }) },
+		WORKSPACE_API
+	);
+
+export const uploadWorkspaceFile = (
+	token: string,
+	scope: WorkspaceScope,
+	directory: string,
+	file: File,
+	options?: UploadOptions
+) => {
+	const data = new FormData();
+	data.append('file', file);
+	const path = workspacePath('upload', scope) + `&directory=${encodeURIComponent(directory)}`;
+	return uploadFormData<WorkspaceFile>(`${WORKSPACE_API}${path}`, token, data, options);
+};

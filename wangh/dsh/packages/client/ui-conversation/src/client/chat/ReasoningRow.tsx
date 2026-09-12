@@ -1,5 +1,5 @@
 /** Assistant reasoning disclosure, independent of Tool-call presentation. */
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ComponentProps } from 'react'
 import { DisclosureRow, IconThinkOutline14, MarkdownText } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ChatViewSlotProps } from '../contract/slots.ts'
 import { useThrottledVisualUpdate } from './use-throttled-visual-update.ts'
@@ -24,8 +24,13 @@ function latestLine(text: string): string {
  * @param props.t - conversation locale seat for the running status.
  * @returns the reasoning disclosure.
  */
-export function ReasoningRow({ text, running, t }: { text: string; running: boolean; t: ChatViewSlotProps['t'] }) {
-  const [expanded, setExpanded] = useState(false)
+export function ReasoningRow({ text, running, t, expandedByDefault = false, codeLabels, codePreferences }: {
+  text: string; running: boolean; t: ChatViewSlotProps['t']; expandedByDefault?: boolean | undefined
+  codeLabels?: ComponentProps<typeof MarkdownText>['codeLabels']
+  codePreferences?: ComponentProps<typeof MarkdownText>['codePreferences']
+}) {
+  const [expanded, setExpanded] = useState(expandedByDefault)
+  useEffect(() => { setExpanded(expandedByDefault) }, [expandedByDefault])
   const summaryRef = useRef<HTMLSpanElement>(null)
   const summary = running ? latestLine(text) : firstLine(text)
   const scheduleSummaryScroll = useThrottledVisualUpdate(() => {
@@ -46,7 +51,7 @@ export function ReasoningRow({ text, running, t }: { text: string; running: bool
         titleClassName={css.title}
         chevronClassName={css.chevron}
         icon={<IconThinkOutline14 size={14} />}
-        title="Think"
+        title={t('row.think')}
         open={expanded}
         expandable
         expandOnRowClick
@@ -66,7 +71,7 @@ export function ReasoningRow({ text, running, t }: { text: string; running: bool
         )}
       >
         <div className={css.thinkBody} data-reasoning-markdown="">
-          <MarkdownText text={text} streaming={running} />
+          <MarkdownText text={text} streaming={running} codeLabels={codeLabels} codePreferences={codePreferences} />
         </div>
       </DisclosureRow>
     </div>

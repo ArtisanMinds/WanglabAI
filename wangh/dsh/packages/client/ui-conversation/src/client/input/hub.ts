@@ -14,6 +14,7 @@ import type { TranslateNS } from '@deepseek-ai/dsh-client-locale/client'
 import { queueReadFaceOf } from '../queue/store.ts'
 import type { ComposerKeyboard, DraftAttachmentId, SessionInputResolver, SessionInput } from './contract.ts'
 import type { InputSubmitMode } from '../contract/composer-submission.ts'
+import type { DraftFileAttachment } from '../contract/attachments.ts'
 import type { PopupDismissFace } from './facade.ts'
 import { SessionInputShell } from './facade.ts'
 
@@ -46,6 +47,7 @@ export class InputHub implements SessionInputResolver {
   constructor(
     private readonly rootCtx: ClientContext,
     private readonly t: TranslateNS<'conversation'>,
+    private readonly prepareFiles?: (sessionId: SessionId, files: readonly DraftFileAttachment[], signal: AbortSignal) => Promise<readonly DraftFileAttachment[]>,
   ) {}
 
   /**
@@ -93,6 +95,12 @@ export class InputHub implements SessionInputResolver {
           command: token.trim().replace(/^\//u, ''),
         }),
       },
+      filesUnsupportedNotice: token => this.t('command.filesUnsupported', {
+        command: token.trim().replace(/^\//u, ''),
+      }),
+      ...(this.prepareFiles === undefined ? {} : {
+        prepareFiles: (files: readonly DraftFileAttachment[], signal: AbortSignal) => this.prepareFiles!(id, files, signal),
+      }),
     })
     this.shells.set(id, shell)
     // The one teardown axis: listeners, shell, and map entries all ride the

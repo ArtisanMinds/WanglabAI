@@ -110,6 +110,48 @@ describe('connection lifecycle', () => {
     }
   })
 
+  it.each(['deadline', 'reconnect'] as const)('recovers from a hanging describe after %s and ignores its late response', async (recovery) => {
+    const api = new FakeApiClient()
+    const stale = deferred<Awaited<ReturnType<FakeApiClient['onDescribe']>>>()
+    let calls = 0
+    api.onDescribe = () => ++calls === 1
+      ? stale.promise
+      : Promise.resolve(ok({ version: 'new', cwd: '/new', attachedSessions: 0, home: '/h', canOpenPath: true }))
+    const connected: string[] = []
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const controller = new ConnectionController(api, {
+      onConnected: (value) => { connected.push(value.cwd) },
+    }, { ...FAST, handshakeTimeoutMs: recovery === 'deadline' ? 30 : 10_000 })
+    controller.start()
+    try {
+      await vi.waitFor(() => { expect(calls).toBeGreaterThanOrEqual(1) })
+      if (recovery === 'reconnect') controller.reconnect()
+      await vi.waitFor(() => { expect(connected).toEqual(['/new']) })
+      stale.resolve(ok({ version: 'old', cwd: '/old', attachedSessions: 0, home: '/h', canOpenPath: true }))
+      await Promise.resolve()
+      expect(connected).toEqual(['/new'])
+      expect(api.openMuxCount).toBe(1)
+    } finally {
+      controller.stop()
+      warn.mockRestore()
+    }
+  })
+
+  it('stops while describe is hanging without publishing a late connection', async () => {
+    const api = new FakeApiClient()
+    const pending = deferred<Awaited<ReturnType<FakeApiClient['onDescribe']>>>()
+    api.onDescribe = () => pending.promise
+    const connected = vi.fn()
+    const controller = new ConnectionController(api, { onConnected: connected }, FAST)
+    controller.start()
+    await vi.waitFor(() => { expect(api.openMuxCount).toBe(1) })
+    controller.stop()
+    await vi.waitFor(() => { expect(api.openMuxCount).toBe(0) })
+    pending.resolve(ok({ version: 'old', cwd: '/old', attachedSessions: 0, home: '/h', canOpenPath: true }))
+    await Promise.resolve()
+    expect(connected).not.toHaveBeenCalled()
+  })
+
   it('treats a host.describe business error as generation failure', async () => {
     const api = new FakeApiClient()
     let describeCalls = 0

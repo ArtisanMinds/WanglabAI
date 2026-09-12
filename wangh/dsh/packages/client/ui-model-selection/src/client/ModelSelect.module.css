@@ -49,41 +49,27 @@
   white-space: nowrap;
 }
 
-.providerIcon,
-.modelIcon {
+.providerIcon {
   position: relative;
   display: inline-grid;
   place-items: center;
   flex: 0 0 auto;
   overflow: hidden;
-  border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: 5px;
-  background: var(--dsw-alias-bg-base);
-  color: var(--dsw-alias-label-secondary);
-  font-size: 9px;
+  color: var(--dsw-alias-label-primary);
   font-weight: 600;
   line-height: 1;
-}
-
-.modelIcon {
-  width: 18px;
-  height: 18px;
-}
-
-.providerIcon {
   width: 16px;
   height: 16px;
   border-radius: 4px;
   font-size: 8px;
 }
 
-.providerIcon img,
-.modelIcon img {
+.providerIcon img {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
 }
 
 /* Effort value beside the model name (mock's 'High': same 13/20/500, caption tone). */
@@ -110,13 +96,14 @@
 }
 
 .menu {
+  box-sizing: border-box;
   position: absolute;
   right: 0;
   bottom: calc(100% + 8px);
   z-index: 20;
   display: flex;
   flex-direction: column;
-  width: min(340px, calc(100vw - 32px));
+  width: min(340px, calc(100cqw - 48px), calc(100vw - 96px));
   max-height: min(360px, calc(100vh - 96px));
   overflow: hidden;
   padding: 4px;
@@ -259,16 +246,23 @@
   white-space: nowrap;
 }
 
-.imageModality {
+.imageModelIcon {
   display: inline-grid;
   place-items: center;
+  flex: 0 0 20px;
+  width: 20px;
+  height: 20px;
+}
+
+.imageModelIcon img {
+  width: 100%;
+  height: 100%;
+}
+
+.modalityIcon {
+  display: inline-flex;
   flex: 0 0 16px;
-  width: 16px;
-  height: 16px;
-  border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: 4px;
-  background: var(--dsw-alias-bg-base);
-  color: var(--dsw-alias-label-tertiary);
+  color: var(--dsw-alias-label-secondary);
 }
 
 .preview {
@@ -354,4 +348,33 @@
 .cellChevron {
   flex: 0 0 auto;
   color: var(--dsw-alias-label-tertiary);
+}
+.menuHeader {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 32px;
+  padding: 0 4px 4px 8px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+}
+
+.manage {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+}
+
+.manage:hover,
+.manage:focus-visible {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
 }

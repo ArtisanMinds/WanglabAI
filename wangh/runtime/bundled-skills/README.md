@@ -1,0 +1,98 @@
+# Bundled Runtime Skills
+
+These six Skills reuse upstream workflows and their reference resources.
+Users choose a task example in market to open a Work draft in the current folder.
+Sending its command loads the workflow. Each entry sets
+`disable-model-invocation: true` and `user-invocable: true`; ordinary document
+tools do not depend on loading one of these workflows.
+
+## Sources
+
+| Skill | Local upstream repository | Source commit | Imported directory |
+| --- | --- | --- | --- |
+| `paper-write` | `subproject/skill/best-skills` | `88a38bb6443ae29d0b2c6849c80b4d78fbb9b21a` | `skills/paper-write` |
+| `patent-write` | `subproject/skill/best-skills` | `88a38bb6443ae29d0b2c6849c80b4d78fbb9b21a` | `skills/patent-write` |
+| `wechat-article-writer` | `subproject/skill/best-skills` | `88a38bb6443ae29d0b2c6849c80b4d78fbb9b21a` | `skills/wechat-article-writer` |
+| `md-report-summary` | `subproject/skill/best-skills` | `88a38bb6443ae29d0b2c6849c80b4d78fbb9b21a` | `skills/md-report-summary` |
+| `gongwen-skill` | `subproject/gongwen-skill` | `1e27b7738477fdc91959cba1fd91a46754930b72` | Official rules, style references, document models, and Word rendering |
+| `ppt-gen` design references | `subproject/skill/open-ppt-skill` | `066cbc33a5b2fd702e3948837e4ad18e66076ec2` | `skills/open-kimi-ppt/reference` |
+| `ppt-gen` local conversion helpers | `subproject/skill/best-skills` | `88a38bb6443ae29d0b2c6849c80b4d78fbb9b21a` | `skills/pptgen-drawio` |
+
+Each imported directory contains its repository's original `LICENSE`.
+PPT_Gen also retains `LICENSE.best-skills` for the reused conversion helpers.
+The presentation workflow is named `PPT_Gen`, displayed as `PPT Generator` in
+English and `PPT 生成` in Chinese; its command is `/ppt-gen`.
+
+## Runtime Adaptations
+
+- Resources resolve under `/opt/wangh/bundled-skills/<name>`. Scripts keep the
+  current session workspace as the working directory and write deliverables
+  there. They do not write into the shared resource directory.
+- The six entry points require explicit user invocation and specify replies in
+  the user's language. The former local `pdf` and `word` wrapper Skills were
+  removed; basic PDF and Word operations use the installed document tools.
+- Paper writing reads the references relevant to the current task, preserves
+  research evidence, verifies citations, and follows the requested output format.
+- Reports reuse the upstream APB, 3P, update, retrospective, and introduction
+  templates. External search supplies background, not private accomplishments.
+- Official documents reuse gongwen-skill's type-specific rules and local Word
+  formatter. Drafting uses the current model; its standalone plugin settings,
+  LLM discovery, updater, and global data cleanup are not included.
+- PPT_Gen reuses the upstream composition, typography, theme, and slide-category
+  references. Local PPTD and Draw.io conversion produce editable PowerPoint.
+  Existing PPTX templates can also be revised directly with `python-pptx`.
+- Conversion, CJK wrapping repair, speaker notes, fade transitions, and rendering
+  use image-provided dependencies. Tasks do not install packages. Render jobs use
+  independent LibreOffice profiles so concurrent jobs do not share a UI process.
+- Preview images require a new output directory. Existing projects, PPTX outputs,
+  and review evidence are preserved; replacing a generated PPTX requires the
+  explicit `--overwrite` option.
+- Generated presentations and projects use workspace preview and download links.
+  No standalone editor server or presentation-service credentials are required.
+- WeChat instructions use absolute script paths and workspace-relative output.
+  The Draw.io helper resolves `images/` from that workspace. Its optional
+  standalone `drawio` executable is not installed by this image.
+- WeChat npm dependencies are resolved by the included lockfile at image build
+  time. Draft upload requires an explicit request and the current user's
+  credentials. The script uploads a cover and creates a draft; it does not
+  automatically replace local article-image links or publish the draft.
+- The WeChat placeholder file is named `wechat.env.example` so the build's
+  exclusion of real `.env` files does not omit it. Unsupported author and
+  automatic-publishing environment examples were removed.
+
+## Image Dependencies
+
+The Executor keeps the OpenTerminal base image's Node 22 runtime. A separate
+Node 24 build stage installs `agent-browser@0.33.2`, whose npm package declares
+Node 24+, and extracts its native Linux executable for the target architecture.
+Only that executable and its licenses are copied into the Executor. The native
+binary does not need Node.js or a task-time npm install.
+
+The Executor installs Chromium, LibreOffice Impress, Noto CJK fonts,
+`drawio2pptx==0.0.7`, `python-pptx==1.0.2`, `PyYAML==6.0.3`,
+`Pillow==11.3.0`, and `python-docx==1.2.0`. Chromium is selected through
+`AGENT_BROWSER_EXECUTABLE_PATH=/usr/bin/chromium`. Existing PDF/OCR and
+OpenTerminal document utilities remain available.
+
+The WeChat lockfile currently resolves `axios@1.20.0`, `dotenv@16.6.1`,
+`form-data@4.0.6`, and `markdown-it@14.3.1`.
+
+## Local Presentation Scope
+
+PPT_Gen delivers an editable PPTD project and a PowerPoint file. Its local
+converter supports editable text, shapes, tables, images, gradients, notes,
+links, and element entrance animations. A project archive includes referenced
+pages and media. The existing Draw.io conversion path remains available.
+The actual PPTX is rendered through LibreOffice and Poppler for inspection;
+obtaining new media may require network access, but generation does not.
+
+The bundle does not provide lossless PPTD round-tripping or an embedded graphical
+editor. Unsupported PPTD features fail explicitly; raster charts remain raster
+images. See [the local exporter scope](ppt-gen/reference/local-export.md)
+and [the runnable product example](ppt-gen/examples/product-brief/README.md).
+The guide requires checking rendered slides and preserving editable sources.
+
+The local functional fixture checks multiple slides, editable bilingual text,
+speaker notes, wrapping, transitions, and preservation of existing output.
+LibreOffice rendering does not establish identical playback in every version
+of PowerPoint, WPS, or Keynote.

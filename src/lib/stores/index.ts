@@ -45,6 +45,8 @@ export const shortCodesToEmojis = writable(
 
 export const chatId = writable('');
 export const chatTitle = writable('');
+// Confirmed live titles remain current while older list requests finish.
+export const chatTitleUpdates = writable<Record<string, string>>({});
 
 export const chats = writable(null);
 export const pinnedChats = writable([]);
@@ -73,6 +75,7 @@ export const refreshFolderChatLists = async (
 };
 
 export const models: Writable<Model[]> = writable([]);
+export const modelCatalogStatus = writable<'loading' | 'ready' | 'error' | 'unauthorized'>('loading');
 
 export const banners: Writable<Banner[]> = writable([]);
 
@@ -87,6 +90,8 @@ export type SettingsModalRequest = {
 
 export const showSidebar = writable(false);
 export const showSearch = writable(false);
+export const showSkillMarket = writable(false);
+export const pendingSkillDraft = writable<import('$lib/utils/skill-market').SkillDraftRequest | null>(null);
 export const showSettings: Writable<boolean | string | SettingsModalRequest> = writable(false);
 export const showShortcuts = writable(false);
 export const showArchivedChats = writable(false);
@@ -124,14 +129,15 @@ export interface OpenAIModel extends BaseModel {
 
 type Settings = {
 	pinnedModels?: string[];
+	modelOrder?: string[];
 	enableMessageQueue?: boolean;
 	detectArtifacts?: boolean;
 	showUpdateToast?: boolean;
 	showChangelog?: boolean;
 	collapseCodeBlocks?: boolean;
+	wrapCodeBlocks?: boolean;
 	expandDetails?: boolean;
-	notificationSound?: boolean;
-	notificationSoundAlways?: boolean;
+	chatNotifications?: boolean;
 	stylizedPdfExport?: boolean;
 	notifications?: any;
 	imageCompression?: boolean;
@@ -145,7 +151,7 @@ type Settings = {
 	params?: any;
 	userLocation?: any;
 	splitLargeChunks?(body: any, splitLargeChunks: any): unknown;
-	backgroundImageUrl?: null;
+	backgroundImageUrl?: string | null;
 	landingPageMode?: string;
 	iframeSandboxAllowForms?: boolean;
 	iframeSandboxAllowSameOrigin?: boolean;
@@ -154,7 +160,6 @@ type Settings = {
 	copyFormatted?: boolean;
 	models?: string[];
 	showUsername?: boolean;
-	notificationEnabled?: boolean;
 	highContrastMode?: boolean;
 	title?: TitleSettings;
 	showChatTitleInTab?: boolean;

@@ -1,6 +1,6 @@
 /**
  * Pure concession-chain column solver for the three-column AppFrame.
- * Chain order is fixed by contract: keep center >= CENTER_MIN by shrinking
+ * Standalone chain order keeps center >= CENTER_MIN by shrinking
  * details, then auto-closing it (derived zero width — preferred width
  * preferences are never rewritten, so widening the window restores them).
  * The sidebar never concedes: its rendered width is always the drag
@@ -10,14 +10,15 @@
  * SIDEBAR_COLLAPSED control rail while closed details resolve to zero width.
  * The SIDEBAR_AUTO_COLLAPSE breakpoint is consumed by AppFrame, which decides
  * the effective sidebar preference before solving; the solver itself stays
- * breakpoint-free.
+ * breakpoint-free. Embedded preferDetails hides the center when it would
+ * become narrower than CENTER_MIN, allowing Details to fill the frame.
  */
 
-/** Resolved widths for one frame; center may drop below CENTER_MIN only at the final fallback. */
+/** Resolved widths; embedded Details can reduce the center to zero. */
 export interface Columns { sidebar: number; center: number; details: number }
 
 // Contract-frozen geometry: the three-column concession chain's fixed points.
-/** Center column floor; only the final fallback may go below it. */
+/** Center floor before standalone fallback or embedded conversation hiding. */
 export const CENTER_MIN = 420
 /** Sidebar drag clamp floor. */
 export const SIDEBAR_MIN = 264
@@ -36,7 +37,7 @@ export const DETAILS_MIN = 320
 /** Details drag clamp ceiling. */
 export const DETAILS_MAX = 1280
 /** Details width before any user drag. */
-export const DETAILS_DEFAULT = 420
+export const DETAILS_DEFAULT = 720
 
 /**
  * Clamp a panel width into its contract range.
@@ -64,7 +65,7 @@ export function computeColumns(
   viewport: number,
   sidebar: number,
   details: number,
-  options: { sidebarHidden?: boolean } = {},
+  options: { sidebarHidden?: boolean; preferDetails?: boolean } = {},
 ): Columns {
   // The sidebar is fixed at its preference (or the rail) — it never concedes.
   // Embedded DSH is hosted inside WangH's navigation shell, so the native
@@ -72,6 +73,14 @@ export function computeColumns(
   const s = options.sidebarHidden
     ? 0
     : sidebar === 0 ? SIDEBAR_COLLAPSED : clampWidth(sidebar, SIDEBAR_MIN, SIDEBAR_MAX)
+  if (options.preferDetails && details > 0) {
+    const available = Math.max(0, viewport - s)
+    const preferred = Math.min(available, Math.max(DETAILS_MIN, Math.round(details)))
+    const center = available - preferred
+    return center < CENTER_MIN
+      ? { sidebar: s, center: 0, details: available }
+      : { sidebar: s, center, details: preferred }
+  }
   const d0 = details === 0 ? 0 : clampWidth(details, DETAILS_MIN, DETAILS_MAX)
 
   // Step 1: everything fits at preferred widths.

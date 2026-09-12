@@ -27,7 +27,7 @@
   - img
   - text: Runtime environment WangH
 - paragraph: partial
-- status: Deep diving...
+- status: Waiting for response…
 - region "To-dos":
   - button "To-dos 1 completed · 1 in progress"
 - img

@@ -1,21 +1,18 @@
 from typing import Optional
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from collections import defaultdict
-import logging
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
 
 from open_webui.models.chat_messages import ChatMessages, ChatMessageModel
-from open_webui.models.chats import Chats
-from open_webui.models.groups import Groups
-from open_webui.models.users import Users
-from open_webui.models.feedbacks import Feedbacks
+from open_webui.models.chats import Chat
+from open_webui.models.users import User
+from open_webui.models.feedbacks import Feedback
 from open_webui.utils.auth import get_admin_user
 from open_webui.internal.db import get_session
+from open_webui.utils.conversation_analytics import conversation_records, grouped_usage
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
-
-log = logging.getLogger(__name__)
-
 
 router = APIRouter()
 
@@ -54,7 +51,7 @@ class UserAnalyticsResponse(BaseModel):
 
 
 @router.get("/models", response_model=ModelAnalyticsResponse)
-async def get_model_analytics(
+def get_model_analytics(
     start_date: Optional[int] = Query(None, description="Start timestamp (epoch)"),
     end_date: Optional[int] = Query(None, description="End timestamp (epoch)"),
     group_id: Optional[str] = Query(None, description="Filter by user group ID"),
@@ -62,18 +59,23 @@ async def get_model_analytics(
     db: Session = Depends(get_session),
 ):
     """Get message counts per model."""
-    counts = ChatMessages.get_message_count_by_model(
-        start_date=start_date, end_date=end_date, group_id=group_id, db=db
+    records = conversation_records(
+        start_date=start_date, end_date=end_date, group_id=group_id
+    )
+    counts = db.execute(
+        select(records.c.model_id, func.count().label("count"))
+        .group_by(records.c.model_id)
+        .order_by(func.count().desc(), records.c.model_id)
     )
     models = [
-        ModelAnalyticsEntry(model_id=model_id, count=count)
-        for model_id, count in sorted(counts.items(), key=lambda x: -x[1])
+        ModelAnalyticsEntry(model_id=row.model_id, count=row.count)
+        for row in counts
     ]
     return ModelAnalyticsResponse(models=models)
 
 
 @router.get("/users", response_model=UserAnalyticsResponse)
-async def get_user_analytics(
+def get_user_analytics(
     start_date: Optional[int] = Query(None, description="Start timestamp (epoch)"),
     end_date: Optional[int] = Query(None, description="End timestamp (epoch)"),
     group_id: Optional[str] = Query(None, description="Filter by user group ID"),
@@ -82,32 +84,28 @@ async def get_user_analytics(
     db: Session = Depends(get_session),
 ):
     """Get message counts and token usage per user with user info."""
-    counts = ChatMessages.get_message_count_by_user(
-        start_date=start_date, end_date=end_date, group_id=group_id, db=db
+    records = conversation_records(
+        start_date=start_date, end_date=end_date, group_id=group_id
     )
-    token_usage = ChatMessages.get_token_usage_by_user(
-        start_date=start_date, end_date=end_date, group_id=group_id, db=db
+    totals = grouped_usage(records, records.c.user_id).subquery()
+    rows = db.execute(
+        select(totals, User.name, User.email)
+        .select_from(totals)
+        .outerjoin(User, User.id == totals.c.user_id)
+        .order_by(totals.c.message_count.desc(), totals.c.user_id)
+        .limit(limit)
     )
-
-    # Get user info for top users
-    top_user_ids = [
-        uid for uid, _ in sorted(counts.items(), key=lambda x: -x[1])[:limit]
-    ]
-    user_info = {u.id: u for u in Users.get_users_by_user_ids(top_user_ids, db=db)}
-
     users = []
-    for user_id in top_user_ids:
-        u = user_info.get(user_id)
-        tokens = token_usage.get(user_id, {})
+    for row in rows:
         users.append(
             UserAnalyticsEntry(
-                user_id=user_id,
-                name=u.name if u else None,
-                email=u.email if u else None,
-                count=counts[user_id],
-                input_tokens=tokens.get("input_tokens", 0),
-                output_tokens=tokens.get("output_tokens", 0),
-                total_tokens=tokens.get("total_tokens", 0),
+                user_id=row.user_id,
+                name=row.name,
+                email=row.email,
+                count=row.message_count,
+                input_tokens=row.input_tokens,
+                output_tokens=row.output_tokens,
+                total_tokens=row.total_tokens,
             )
         )
 
@@ -115,7 +113,7 @@ async def get_user_analytics(
 
 
 @router.get("/messages", response_model=list[ChatMessageModel])
-async def get_messages(
+def get_messages(
     model_id: Optional[str] = Query(None, description="Filter by model ID"),
     user_id: Optional[str] = Query(None, description="Filter by user ID"),
     chat_id: Optional[str] = Query(None, description="Filter by chat ID"),
@@ -155,7 +153,7 @@ class SummaryResponse(BaseModel):
 
 
 @router.get("/summary", response_model=SummaryResponse)
-async def get_summary(
+def get_summary(
     start_date: Optional[int] = Query(None, description="Start timestamp (epoch)"),
     end_date: Optional[int] = Query(None, description="End timestamp (epoch)"),
     group_id: Optional[str] = Query(None, description="Filter by user group ID"),
@@ -163,22 +161,18 @@ async def get_summary(
     db: Session = Depends(get_session),
 ):
     """Get summary statistics for the dashboard."""
-    model_counts = ChatMessages.get_message_count_by_model(
-        start_date=start_date, end_date=end_date, group_id=group_id, db=db
+    records = conversation_records(
+        start_date=start_date, end_date=end_date, group_id=group_id
     )
-    user_counts = ChatMessages.get_message_count_by_user(
-        start_date=start_date, end_date=end_date, group_id=group_id, db=db
-    )
-    chat_counts = ChatMessages.get_message_count_by_chat(
-        start_date=start_date, end_date=end_date, group_id=group_id, db=db
-    )
-
-    return SummaryResponse(
-        total_messages=sum(model_counts.values()),
-        total_chats=len(chat_counts),
-        total_models=len(model_counts),
-        total_users=len(user_counts),
-    )
+    totals = db.execute(
+        select(
+            func.count().label("total_messages"),
+            func.count(func.distinct(records.c.chat_id)).label("total_chats"),
+            func.count(func.distinct(records.c.model_id)).label("total_models"),
+            func.count(func.distinct(records.c.user_id)).label("total_users"),
+        ).select_from(records)
+    ).one()
+    return SummaryResponse(**totals._mapping)
 
 
 class DailyStatsEntry(BaseModel):
@@ -191,7 +185,7 @@ class DailyStatsResponse(BaseModel):
 
 
 @router.get("/daily", response_model=DailyStatsResponse)
-async def get_daily_stats(
+def get_daily_stats(
     start_date: Optional[int] = Query(None, description="Start timestamp (epoch)"),
     end_date: Optional[int] = Query(None, description="End timestamp (epoch)"),
     group_id: Optional[str] = Query(None, description="Filter by user group ID"),
@@ -200,14 +194,24 @@ async def get_daily_stats(
     db: Session = Depends(get_session),
 ):
     """Get message counts grouped by model for time-series chart."""
-    if granularity == "hourly":
-        counts = ChatMessages.get_hourly_message_counts_by_model(
-            start_date=start_date, end_date=end_date, db=db
-        )
-    else:
-        counts = ChatMessages.get_daily_message_counts_by_model(
-            start_date=start_date, end_date=end_date, group_id=group_id, db=db
-        )
+    records = conversation_records(
+        start_date=start_date, end_date=end_date, group_id=group_id
+    )
+    period = 3600 if granularity == "hourly" else 86400
+    date_format = "%Y-%m-%d %H:00" if granularity == "hourly" else "%Y-%m-%d"
+    bucket = (records.c.created_at // period) * period
+    rows = db.execute(
+        select(bucket.label("timestamp"), records.c.model_id, func.count().label("count"))
+        .group_by(bucket, records.c.model_id)
+    )
+    counts: dict[str, dict[str, int]] = {}
+    for row in rows:
+        date = datetime.fromtimestamp(row.timestamp, UTC).strftime(date_format)
+        counts.setdefault(date, {})[row.model_id] = row.count
+    if start_date is not None and end_date is not None:
+        for timestamp in range(start_date // period * period, end_date + 1, period):
+            date = datetime.fromtimestamp(timestamp, UTC).strftime(date_format)
+            counts.setdefault(date, {})
     return DailyStatsResponse(
         data=[
             DailyStatsEntry(date=date, models=models)
@@ -232,7 +236,7 @@ class TokenUsageResponse(BaseModel):
 
 
 @router.get("/tokens", response_model=TokenUsageResponse)
-async def get_token_usage(
+def get_token_usage(
     start_date: Optional[int] = Query(None),
     end_date: Optional[int] = Query(None),
     group_id: Optional[str] = Query(None, description="Filter by user group ID"),
@@ -240,14 +244,15 @@ async def get_token_usage(
     db: Session = Depends(get_session),
 ):
     """Get token usage aggregated by model."""
-    usage = ChatMessages.get_token_usage_by_model(
-        start_date=start_date, end_date=end_date, group_id=group_id, db=db
+    records = conversation_records(
+        start_date=start_date, end_date=end_date, group_id=group_id
     )
-
+    usage = db.execute(grouped_usage(records, records.c.model_id))
     models = [
-        TokenUsageEntry(model_id=model_id, **data)
-        for model_id, data in sorted(usage.items(), key=lambda x: -x[1]["total_tokens"])
+        TokenUsageEntry(**row._mapping)
+        for row in usage
     ]
+    models.sort(key=lambda entry: (-entry.total_tokens, entry.model_id))
 
     total_input = sum(m.input_tokens for m in models)
     total_output = sum(m.output_tokens for m in models)
@@ -256,7 +261,7 @@ async def get_token_usage(
         models=models,
         total_input_tokens=total_input,
         total_output_tokens=total_output,
-        total_tokens=total_input + total_output,
+        total_tokens=sum(model.total_tokens for model in models),
     )
 
 
@@ -279,7 +284,7 @@ class ModelChatsResponse(BaseModel):
 
 
 @router.get("/models/{model_id:path}/chats", response_model=ModelChatsResponse)
-async def get_model_chats(
+def get_model_chats(
     model_id: str,
     start_date: Optional[int] = Query(None),
     end_date: Optional[int] = Query(None),
@@ -290,60 +295,33 @@ async def get_model_chats(
 ):
     """Get chats that used a specific model, with preview and feedback info."""
 
-    # Get chat IDs that used this model
-    chat_ids = ChatMessages.get_chat_ids_by_model_id(
-        model_id=model_id,
-        start_date=start_date,
-        end_date=end_date,
-        skip=skip,
-        limit=limit,
-        db=db,
+    records = conversation_records(start_date=start_date, end_date=end_date)
+    activity = (
+        select(records.c.chat_id, func.max(records.c.created_at).label("updated_at"))
+        .where(records.c.model_id == model_id)
+        .group_by(records.c.chat_id)
+        .subquery()
     )
-
-    if not chat_ids:
-        return ModelChatsResponse(chats=[], total=0)
-
-    # Get chat details from messages only
-    chats_data = []
-    for chat_id in chat_ids:
-        messages = ChatMessages.get_messages_by_chat_id(chat_id, db=db)
-        if not messages:
-            continue
-
-        # Get user_id from first user message
-        first_user_msg = next((m for m in messages if m.role == "user"), None)
-        user_id = first_user_msg.user_id if first_user_msg else None
-
-        # Extract first message content as preview
-        first_message = None
-        if first_user_msg and first_user_msg.content:
-            content = first_user_msg.content
-            if isinstance(content, str):
-                first_message = content[:200]
-            elif isinstance(content, list):
-                text_parts = [b.get("text", "") for b in content if isinstance(b, dict)]
-                first_message = " ".join(text_parts)[:200]
-
-        # Get user info
-        user_name = None
-        if user_id:
-            user_info = Users.get_user_by_id(user_id, db=db)
-            user_name = user_info.name if user_info else None
-
-        # Timestamps from messages
-        updated_at = max(m.created_at for m in messages) if messages else 0
-
-        chats_data.append(
-            ModelChatEntry(
-                chat_id=chat_id,
-                user_id=user_id,
-                user_name=user_name,
-                first_message=first_message,
-                updated_at=updated_at,
-            )
+    query = (
+        select(
+            Chat.id.label("chat_id"),
+            Chat.user_id,
+            User.name.label("user_name"),
+            Chat.title.label("first_message"),
+            activity.c.updated_at,
         )
-
-    return ModelChatsResponse(chats=chats_data, total=len(chats_data))
+        .select_from(Chat)
+        .join(activity, activity.c.chat_id == Chat.id)
+        .outerjoin(User, User.id == Chat.user_id)
+    )
+    total = db.scalar(select(func.count()).select_from(query.subquery()))
+    rows = db.execute(
+        query.order_by(activity.c.updated_at.desc(), Chat.id).offset(skip).limit(limit)
+    )
+    return ModelChatsResponse(
+        chats=[ModelChatEntry(**row._mapping) for row in rows],
+        total=total,
+    )
 
 
 ####################
@@ -368,7 +346,7 @@ class ModelOverviewResponse(BaseModel):
 
 
 @router.get("/models/{model_id:path}/overview", response_model=ModelOverviewResponse)
-async def get_model_overview(
+def get_model_overview(
     model_id: str,
     days: int = Query(30, description="Number of days of history (0 for all)"),
     user=Depends(get_admin_user),
@@ -376,15 +354,8 @@ async def get_model_overview(
 ):
     """Get model overview with feedback history and chat tags."""
 
-    # Get chat IDs that used this model
-    chat_ids = ChatMessages.get_chat_ids_by_model_id(
-        model_id=model_id,
-        start_date=None,
-        end_date=None,
-        skip=0,
-        limit=10000,  # Get all chats
-        db=db,
-    )
+    records = conversation_records()
+    chat_ids = select(records.c.chat_id).where(records.c.model_id == model_id).distinct()
 
     # Get feedback history per day
     history_counts: dict[str, dict] = defaultdict(lambda: {"won": 0, "lost": 0})
@@ -395,22 +366,22 @@ async def get_model_overview(
     if days > 0:
         start_dt = now - timedelta(days=days)
 
-    for chat_id in chat_ids:
-        feedbacks = Feedbacks.get_feedbacks_by_chat_id(chat_id, db=db)
-        for fb in feedbacks:
-            if fb.data and "rating" in fb.data:
-                rating = fb.data["rating"]
-                fb_date = datetime.fromtimestamp(fb.created_at)
-
-                # Filter by date range
-                if start_dt and fb_date < start_dt:
-                    continue
-
-                date_str = fb_date.strftime("%Y-%m-%d")
-                if rating == 1:
-                    history_counts[date_str]["won"] += 1
-                elif rating == -1:
-                    history_counts[date_str]["lost"] += 1
+    feedback_query = select(Feedback.created_at, Feedback.data).where(
+        Feedback.meta["chat_id"].as_string().in_(chat_ids),
+        or_(
+            Feedback.data["model_id"].as_string() == model_id,
+            Feedback.data["model_id"].as_string().is_(None),
+        ),
+    )
+    if start_dt:
+        feedback_query = feedback_query.where(Feedback.created_at >= start_dt.timestamp())
+    for created_at, data in db.execute(feedback_query):
+        rating = (data or {}).get("rating")
+        date_str = datetime.fromtimestamp(created_at).strftime("%Y-%m-%d")
+        if rating == 1:
+            history_counts[date_str]["won"] += 1
+        elif rating == -1:
+            history_counts[date_str]["lost"] += 1
 
     # Fill in missing days
     history = []
@@ -439,10 +410,9 @@ async def get_model_overview(
 
     # Get chat tags
     tag_counts: dict[str, int] = defaultdict(int)
-    for chat_id in chat_ids:
-        chat = Chats.get_chat_by_id(chat_id, db=db)
-        if chat and chat.meta:
-            for tag in chat.meta.get("tags", []):
+    for metadata in db.scalars(select(Chat.meta).where(Chat.id.in_(chat_ids))):
+        for tag in (metadata or {}).get("tags", []):
+            if isinstance(tag, str):
                 tag_counts[tag] += 1
 
     # Sort by count and take top 10

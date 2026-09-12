@@ -12,7 +12,11 @@ from open_webui.internal.db import Base, JSONField, get_db, get_db_context
 from open_webui.models.tags import TagModel, Tag, Tags
 from open_webui.models.folders import Folders
 from open_webui.models.chat_messages import ChatMessage, ChatMessages
+from open_webui.models.files import File as FileRecord
+from open_webui.models.agents import AgentSession
 from open_webui.utils.misc import sanitize_data_for_db, sanitize_text_for_db
+from open_webui.utils.chat_ownership import has_explicit_dsh_binding
+from open_webui.utils.chat_titles import next_branch_title
 
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import (
@@ -26,7 +30,7 @@ from sqlalchemy import (
     Index,
     UniqueConstraint,
 )
-from sqlalchemy import or_, func, select, and_, text
+from sqlalchemy import or_, func, select, and_, case, text
 from sqlalchemy.sql import exists
 from sqlalchemy.sql.expression import bindparam
 
@@ -37,6 +41,36 @@ from sqlalchemy.sql.expression import bindparam
 log = logging.getLogger(__name__)
 
 PLACEHOLDER_CHAT_TITLES = frozenset({"", "New Chat", "New Conversation", "新对话"})
+
+
+def _retain_composer_images(db: Session, chat: "Chat") -> None:
+    """Keep accessible attachments linked in the transaction saving their chat."""
+    from open_webui.utils.chat_file_references import chat_file_references
+
+    references = chat_file_references(chat.chat)
+    if not references:
+        return
+    db.flush()
+    linked = {row.file_id for row in db.query(ChatFile.file_id).filter_by(chat_id=chat.id)}
+    shared = select(ChatFile.file_id).join(Chat, Chat.id == ChatFile.chat_id).where(Chat.share_id.isnot(None))
+    for file in db.query(FileRecord).filter(
+        FileRecord.id.in_(references),
+        or_(FileRecord.user_id == chat.user_id, FileRecord.id.in_(shared)),
+    ).order_by(FileRecord.id).with_for_update():
+        if file.id not in linked:
+            now = int(time.time())
+            db.add(ChatFile(
+                id=str(uuid.uuid4()), user_id=chat.user_id, chat_id=chat.id,
+                message_id=references[file.id], file_id=file.id, created_at=now, updated_at=now,
+            ))
+        metadata = dict(file.meta or {})
+        data = dict(metadata.get("data") or {})
+        if file.user_id != chat.user_id or not data.pop("wangh_draft_attachment", False):
+            continue
+        data["chat_id"] = chat.id
+        metadata["data"] = data
+        file.meta = metadata
+        file.updated_at = int(time.time())
 
 
 def _begin_sqlite_write(session: Session) -> None:
@@ -118,6 +152,7 @@ class ChatFile(Base):
 
     __table_args__ = (
         UniqueConstraint("chat_id", "file_id", name="uq_chat_file_chat_file"),
+        Index("ix_chat_file_file_id", "file_id"),
     )
 
 
@@ -342,6 +377,7 @@ class ChatTable:
 
             chat_item = Chat(**chat.model_dump())
             db.add(chat_item)
+            _retain_composer_images(db, chat_item)
             db.commit()
             db.refresh(chat_item)
 
@@ -363,6 +399,120 @@ class ChatTable:
                 )
 
             return ChatModel.model_validate(chat_item) if chat_item else None
+
+    def insert_dsh_fork(
+        self,
+        *,
+        user_id: str,
+        source_chat_id: str,
+        harness_session_id: str,
+        harness_worker_url: str,
+        workspace_root: str,
+        db: Optional[Session] = None,
+    ) -> ChatModel:
+        """Atomically publish an owned DSH fork and its independent chat binding."""
+
+        with (nullcontext(db) if db is not None else get_db()) as session:
+            if session.get_bind().dialect.name == "postgresql":
+                session.execute(select(func.pg_advisory_xact_lock(
+                    func.hashtext(f"chat-branch-title:{user_id}")
+                )))
+            else:
+                _begin_sqlite_write(session)
+            source = session.query(Chat).filter_by(
+                id=source_chat_id, user_id=user_id
+            ).with_for_update().first()
+            parent = session.query(AgentSession).filter_by(
+                chat_id=source_chat_id, user_id=user_id
+            ).first()
+            if source is None or parent is None:
+                raise ValueError("WanglabAI fork source is unavailable")
+            existing = session.get(Chat, harness_session_id)
+            if existing is not None:
+                bound = session.query(AgentSession).filter_by(
+                    user_id=user_id,
+                    chat_id=harness_session_id,
+                    harness_session_id=harness_session_id,
+                ).first()
+                if (
+                    existing.user_id != user_id
+                    or bound is None
+                    or (existing.meta or {}).get("fork_source_chat_id") != source_chat_id
+                ):
+                    raise ValueError("WanglabAI fork chat is already bound")
+                return ChatModel.model_validate(existing)
+            title = next_branch_title(
+                source.title,
+                (row.title for row in session.query(Chat.title).filter_by(user_id=user_id)),
+                source_is_branch=bool((source.meta or {}).get("fork_source_chat_id")),
+            )
+            state = {
+                key: deepcopy(value)
+                for key, value in (parent.context_state or {}).items()
+                if key in {"workspace_root", "workspace_folder_id", "project", "agent_preset", "agent_mode"}
+            }
+            state["harness"] = {"worker_url": harness_worker_url}
+            state["workspace_root"] = workspace_root
+            state["fork_source_chat_id"] = source_chat_id
+            payload = {
+                "title": title,
+                "models": [parent.model_id],
+                "params": deepcopy((source.chat or {}).get("params", {})),
+                "agentPreset": state.get("agent_mode") or state.get("agent_preset"),
+                "wangh_surface": "dsh",
+                "history": {"messages": {}, "currentId": None},
+                "messages": [],
+                "tags": [],
+                "timestamp": int(time.time() * 1000),
+            }
+            now = int(time.time())
+            child = Chat(
+                id=harness_session_id,
+                user_id=user_id,
+                title=title,
+                chat=payload,
+                folder_id=source.folder_id,
+                project_id=source.project_id,
+                created_at=now,
+                updated_at=now,
+                meta={"fork_source_chat_id": source_chat_id},
+            )
+            session.add(child)
+            session.flush()
+            _retain_composer_images(session, source)
+            session.flush()
+            source_links = {
+                link.file_id: link.message_id
+                for link in session.query(ChatFile).filter_by(chat_id=source_chat_id)
+            }
+            # Imported/generated files can predate the normalized chat links.
+            for file in session.query(FileRecord).filter(
+                FileRecord.user_id == user_id,
+                FileRecord.meta["data"]["chat_id"].as_string() == source_chat_id,
+            ).order_by(FileRecord.id).with_for_update():
+                source_links.setdefault(file.id, ((file.meta or {}).get("data") or {}).get("message_id"))
+            for file_id, message_id in source_links.items():
+                session.add(ChatFile(
+                    id=str(uuid.uuid4()), user_id=user_id, chat_id=child.id,
+                    message_id=message_id, file_id=file_id,
+                    created_at=now, updated_at=now,
+                ))
+            session.add(AgentSession(
+                id=str(uuid.uuid4()),
+                user_id=user_id,
+                chat_id=harness_session_id,
+                harness_session_id=harness_session_id,
+                workspace_id=parent.workspace_id,
+                project_id=parent.project_id,
+                model_id=parent.model_id,
+                protocol=parent.protocol,
+                context_state=state,
+                created_at=now * 1000,
+                updated_at=now * 1000,
+            ))
+            session.commit()
+            session.refresh(child)
+            return ChatModel.model_validate(child)
 
     def _chat_import_form_to_chat_model(
         self, user_id: str, form_data: ChatImportForm
@@ -451,6 +601,7 @@ class ChatTable:
 
                 chat_item.updated_at = int(time.time())
 
+                _retain_composer_images(db, chat_item)
                 db.commit()
                 db.refresh(chat_item)
 
@@ -788,6 +939,9 @@ class ChatTable:
                     .filter_by(user_id=f"shared-{chat_id}")
                     .scalar_subquery()
                 )
+                db.query(ChatFile).filter(
+                    ChatFile.chat_id.in_(shared_chat_id_subquery)
+                ).delete(synchronize_session=False)
                 db.query(ChatMessage).filter(
                     ChatMessage.chat_id.in_(shared_chat_id_subquery)
                 ).delete(synchronize_session=False)
@@ -1204,6 +1358,78 @@ class ChatTable:
         except Exception:
             return None
 
+    def get_chat_owner_id(
+        self, id: str, db: Optional[Session] = None
+    ) -> Optional[str]:
+        """Read a route's owner without loading its conversation contents."""
+        with get_db_context(db) as db:
+            return db.query(Chat.user_id).filter(Chat.id == id).scalar()
+
+    def get_chat_metadata_by_id_and_user_id(
+        self, id: str, user_id: str, db: Optional[Session] = None
+    ) -> Optional[ChatModel]:
+        """Read owned chat metadata without loading or modifying its transcript."""
+        payload_fields = (
+            "title",
+            "models",
+            "model",
+            "model_id",
+            "agentPreset",
+            "params",
+            "wangh_surface",
+            "wanghSurface",
+            "harness_session_id",
+            "dsh_session_id",
+        )
+        statement = (
+            select(
+                Chat.id,
+                Chat.user_id,
+                Chat.title,
+                Chat.created_at,
+                Chat.updated_at,
+                Chat.share_id,
+                Chat.archived,
+                Chat.pinned,
+                Chat.meta,
+                Chat.folder_id,
+                Chat.project_id,
+                AgentSession.harness_session_id.label("native_session_id"),
+                AgentSession.model_id.label("native_model_id"),
+                AgentSession.context_state.label("native_context"),
+                *(case(
+                    (AgentSession.harness_session_id.is_(None), Chat.chat[key]),
+                ).label(f"payload_{key}") for key in payload_fields),
+            )
+            .select_from(Chat)
+            .outerjoin(AgentSession, and_(
+                AgentSession.chat_id == Chat.id, AgentSession.user_id == Chat.user_id,
+            ))
+            .where(Chat.id == id, Chat.user_id == user_id)
+            .execution_options(autoflush=False)
+        )
+        with get_db_context(db) as db:
+            row = db.execute(statement).mappings().one_or_none()
+            if row is None:
+                return None
+            metadata = dict(row)
+            payload = {key: metadata.pop(f"payload_{key}") for key in payload_fields}
+            session_id = metadata.pop("native_session_id")
+            model_id = metadata.pop("native_model_id")
+            context = metadata.pop("native_context") or {}
+            if session_id:
+                payload = {
+                    "title": metadata["title"],
+                    "models": [model_id] if model_id else [],
+                    "wangh_surface": "dsh",
+                    "harness_session_id": session_id,
+                    "agentPreset": context.get("agent_preset"),
+                }
+            metadata["chat"] = {
+                key: value for key, value in payload.items() if value is not None
+            }
+            return ChatModel.model_validate(metadata)
+
     def is_chat_owner(
         self, id: str, user_id: str, db: Optional[Session] = None
     ) -> bool:
@@ -1329,6 +1555,22 @@ class ChatTable:
             )
             return [ChatModel.model_validate(chat) for chat in all_chats]
 
+    def get_harness_search_sessions(self, user_id: str, *, archived: bool | None = False) -> list[dict]:
+        with get_db() as db:
+            rows = db.query(
+                Chat.id, Chat.chat, AgentSession.harness_session_id, AgentSession.context_state
+            ).join(AgentSession, and_(
+                AgentSession.chat_id == Chat.id, AgentSession.user_id == Chat.user_id
+            )).filter(Chat.user_id == user_id)
+            if archived is not None:
+                rows = rows.filter(Chat.archived == archived)
+            rows = rows.all()
+            return [
+                {"chat_id": chat_id, "session_id": session_id, "context_state": state}
+                for chat_id, payload, session_id, state in rows
+                if has_explicit_dsh_binding(payload)
+            ]
+
     def get_chats_by_user_id_and_search_text(
         self,
         user_id: str,
@@ -1337,10 +1579,9 @@ class ChatTable:
         skip: int = 0,
         limit: int = 60,
         db: Optional[Session] = None,
+        matched_chat_ids: Optional[list[str]] = None,
     ) -> list[ChatModel]:
-        """
-        Filters chats based on a search query using Python, allowing pagination using skip and limit.
-        """
+        """Search native messages and externally matched Harness sessions."""
         search_text = sanitize_text_for_db(search_text).lower().strip()
 
         if not search_text:
@@ -1432,11 +1673,21 @@ class ChatTable:
                     "    FROM json_each(Chat.chat, '$.messages') AS message "
                     "    WHERE LOWER(message.value->>'content') LIKE '%' || :content_key || '%'"
                     ")"
+                    " OR EXISTS ("
+                    "    SELECT 1 FROM json_each(Chat.chat, '$.history.messages') AS message "
+                    "    WHERE LOWER(message.value->>'content') LIKE '%' || :content_key || '%'"
+                    ")"
+                    " OR EXISTS ("
+                    "    SELECT 1 FROM chat_message AS message "
+                    "    WHERE message.chat_id = Chat.id AND message.user_id = Chat.user_id "
+                    "    AND LOWER(json_extract(message.content, '$')) LIKE '%' || :content_key || '%'"
+                    ")"
                 )
                 sqlite_content_clause = text(sqlite_content_sql)
                 query = query.filter(
                     or_(
-                        Chat.title.ilike(bindparam("title_key")), sqlite_content_clause
+                        Chat.title.ilike(bindparam("title_key")), sqlite_content_clause,
+                        Chat.id.in_(matched_chat_ids or []),
                     ).params(title_key=f"%{search_text}%", content_key=search_text)
                 )
 
@@ -1503,6 +1754,7 @@ class ChatTable:
                     or_(
                         Chat.title.ilike(bindparam("title_key")),
                         postgres_content_clause,
+                        Chat.id.in_(matched_chat_ids or []),
                     )
                 ).params(title_key=f"%{search_text}%", content_key=search_text.lower())
 
@@ -1765,12 +2017,10 @@ class ChatTable:
     def delete_chat_by_id(self, id: str, db: Optional[Session] = None) -> bool:
         try:
             with get_db_context(db) as db:
-                db.query(ChatMessage).filter_by(chat_id=id).delete()
-                db.query(Chat).filter_by(id=id).delete()
-                db.commit()
-
-                return True and self.delete_shared_chat_by_chat_id(id, db=db)
+                self._delete_chat_rows(db, [id])
+                return True
         except Exception:
+            log.exception("Could not delete chat %s", id)
             return False
 
     def delete_chat_by_id_and_user_id(
@@ -1778,13 +2028,34 @@ class ChatTable:
     ) -> bool:
         try:
             with get_db_context(db) as db:
-                db.query(ChatMessage).filter_by(chat_id=id).delete()
-                db.query(Chat).filter_by(id=id, user_id=user_id).delete()
-                db.commit()
-
-                return True and self.delete_shared_chat_by_chat_id(id, db=db)
+                if not db.query(Chat.id).filter_by(id=id, user_id=user_id).first():
+                    return False
+                self._delete_chat_rows(db, [id])
+                return True
         except Exception:
+            log.exception("Could not delete chat %s", id)
             return False
+
+    def _delete_chat_rows(self, db: Session, chat_ids: list[str]) -> None:
+        from open_webui.models.cleanup import enqueue_conversation_workspaces, remove_unreferenced_files
+
+        if not chat_ids:
+            return
+        rows = db.query(
+            Chat.id, Chat.user_id, Chat.project_id, AgentSession.context_state,
+        ).outerjoin(AgentSession, AgentSession.chat_id == Chat.id).filter(
+            or_(Chat.id.in_(chat_ids), Chat.user_id.in_([f"shared-{id}" for id in chat_ids]))
+        ).order_by(Chat.id).with_for_update(of=Chat).all()
+        enqueue_conversation_workspaces(db, rows)
+        ids = list({row.id for row in rows})
+        file_ids = [row.file_id for row in db.query(ChatFile.file_id).filter(ChatFile.chat_id.in_(ids)).distinct()]
+        for offset in range(0, len(ids), 500):
+            batch = ids[offset:offset + 500]
+            db.query(ChatFile).filter(ChatFile.chat_id.in_(batch)).delete(synchronize_session=False)
+            db.query(ChatMessage).filter(ChatMessage.chat_id.in_(batch)).delete(synchronize_session=False)
+            db.query(Chat).filter(Chat.id.in_(batch)).delete(synchronize_session=False)
+        remove_unreferenced_files(db, file_ids=file_ids, chat_ids=ids)
+        db.commit()
 
     def delete_expired_empty_draft_chats(
         self,
@@ -1849,19 +2120,11 @@ class ChatTable:
     ) -> bool:
         try:
             with get_db_context(db) as db:
-                self.delete_shared_chats_by_user_id(user_id, db=db)
-
-                chat_id_subquery = (
-                    db.query(Chat.id).filter_by(user_id=user_id).subquery()
-                )
-                db.query(ChatMessage).filter(
-                    ChatMessage.chat_id.in_(chat_id_subquery)
-                ).delete(synchronize_session=False)
-                db.query(Chat).filter_by(user_id=user_id).delete()
-                db.commit()
-
+                ids = [row.id for row in db.query(Chat.id).filter_by(user_id=user_id)]
+                self._delete_chat_rows(db, ids)
                 return True
         except Exception:
+            log.exception("Could not delete chats for user %s", user_id)
             return False
 
     def delete_chats_by_user_id_and_folder_id(
@@ -1869,19 +2132,11 @@ class ChatTable:
     ) -> bool:
         try:
             with get_db_context(db) as db:
-                chat_id_subquery = (
-                    db.query(Chat.id)
-                    .filter_by(user_id=user_id, folder_id=folder_id)
-                    .subquery()
-                )
-                db.query(ChatMessage).filter(
-                    ChatMessage.chat_id.in_(chat_id_subquery)
-                ).delete(synchronize_session=False)
-                db.query(Chat).filter_by(user_id=user_id, folder_id=folder_id).delete()
-                db.commit()
-
+                ids = [row.id for row in db.query(Chat.id).filter_by(user_id=user_id, folder_id=folder_id)]
+                self._delete_chat_rows(db, ids)
                 return True
         except Exception:
+            log.exception("Could not delete chats for folder %s", folder_id)
             return False
 
     def move_chats_by_user_id_and_folder_id(
@@ -1907,7 +2162,7 @@ class ChatTable:
     ) -> bool:
         try:
             with get_db_context(db) as db:
-                chats_by_user = db.query(Chat).filter_by(user_id=user_id).all()
+                chats_by_user = db.query(Chat.id).filter_by(user_id=user_id).all()
                 shared_chat_ids = [f"shared-{chat.id}" for chat in chats_by_user]
 
                 # Use subquery to delete chat_messages for shared chats
@@ -1916,6 +2171,9 @@ class ChatTable:
                     .filter(Chat.user_id.in_(shared_chat_ids))
                     .subquery()
                 )
+                db.query(ChatFile).filter(
+                    ChatFile.chat_id.in_(shared_id_subq)
+                ).delete(synchronize_session=False)
                 db.query(ChatMessage).filter(
                     ChatMessage.chat_id.in_(shared_id_subq)
                 ).delete(synchronize_session=False)
@@ -1937,27 +2195,18 @@ class ChatTable:
         if not file_ids:
             return None
 
-        chat_message_file_ids = [
-            item.id
-            for item in self.get_chat_files_by_chat_id_and_message_id(
-                chat_id, message_id, db=db
-            )
-        ]
-        # Remove duplicates and existing file_ids
-        file_ids = list(
-            set(
-                [
-                    file_id
-                    for file_id in file_ids
-                    if file_id and file_id not in chat_message_file_ids
-                ]
-            )
-        )
-        if not file_ids:
-            return None
-
         try:
             with get_db_context(db) as db:
+                existing = {
+                    row.file_id
+                    for row in db.query(ChatFile.file_id).filter_by(chat_id=chat_id)
+                }
+                file_ids = [
+                    file_id for file_id in dict.fromkeys(file_ids)
+                    if file_id and file_id not in existing
+                ]
+                if not file_ids:
+                    return []
                 now = int(time.time())
 
                 chat_files = [

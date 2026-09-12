@@ -39,6 +39,92 @@ async def _poll_terminal(terminal_id: str, *, attempts: int = 80):
     return output.decode("utf-8", errors="replace"), outcome
 
 
+async def _run_executor_process(argv, cwd: Path, *, env=None):
+    created = await gateway.executor_spawn_process(
+        JsonRequest(
+            {
+                "argv": argv,
+                "cwd": str(cwd),
+                "env": env,
+                "graceMs": 1000,
+                "stdio": {
+                    "stdin": "ignore",
+                    "stdout": {"maxBytes": 65536},
+                    "stderr": {"maxBytes": 65536},
+                },
+            }
+        )
+    )
+    process_id = str(created["id"])
+    managed = gateway._executor_processes[process_id]
+    try:
+        await asyncio.wait_for(asyncio.shield(managed.done), timeout=5)
+        result = await gateway.executor_poll_process(
+            JsonRequest({"stdoutOffset": 0, "stderrOffset": 0, "waitMs": 0}),
+            process_id,
+        )
+        assert result["outcome"] == {"exit_code": 0, "signal": None}
+        assert base64.b64decode(result["stderr"]["data"]) == b""
+        return base64.b64decode(result["stdout"]["data"]).decode("utf-8")
+    finally:
+        await managed.terminate()
+        gateway._executor_processes.pop(process_id, None)
+
+
+@pytest.mark.asyncio
+async def test_executor_preserves_temporary_files_across_tool_processes(
+    tmp_path: Path, monkeypatch
+):
+    workspace = tmp_path / "workspace"
+    temporary = workspace / ".wangh-runtime" / "tmp"
+    temporary.mkdir(parents=True)
+    claims = {"run": "run-a", "session": "session-a", "cwd": str(workspace)}
+    monkeypatch.setattr(gateway, "_executor_claims", lambda _headers: claims)
+    environment = {"TMPDIR": str(temporary)}
+    await _run_executor_process(
+        ["/bin/sh", "-c", "printf 'invoice subtotal: 125.00' > \"$TMPDIR/invoice.txt\""],
+        workspace,
+        env=environment,
+    )
+    claims["run"] = "run-b"
+    text = await _run_executor_process(
+        ["/bin/sh", "-c", "cat \"$TMPDIR/invoice.txt\""],
+        workspace,
+        env=environment,
+    )
+    assert text == "invoice subtotal: 125.00"
+    assert gateway._executor_fs_operation(
+        claims,
+        {"action": "readText", "target": str(temporary / "invoice.txt")},
+    )["content"] == text
+
+
+@pytest.mark.asyncio
+async def test_executor_spill_is_readable_by_a_later_tool_process(
+    tmp_path: Path, monkeypatch
+):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    claims = {"run": "run-a", "session": "parent-session", "cwd": str(workspace)}
+    monkeypatch.setattr(gateway, "_executor_claims", lambda _headers: claims)
+    content = "invoice subtotal: 125.00\n" * 600
+    saved = gateway._executor_fs_operation(
+        claims,
+        {
+            "action": "spillText",
+            "ownerSessionId": "parent-session/child:extract-pdf",
+            "suggestedName": "read-output.txt",
+            "content": content,
+        },
+    )
+    assert await _run_executor_process(
+        ["/bin/cat", saved["path"]], workspace
+    ) == content
+    assert gateway._executor_fs_operation(
+        claims, {"action": "readText", "target": saved["path"]}
+    )["content"] == content
+
+
 @pytest.mark.asyncio
 async def test_executor_terminal_runs_in_claimed_cwd(tmp_path: Path, monkeypatch):
     workspace = tmp_path / "workspace"

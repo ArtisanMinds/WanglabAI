@@ -60,6 +60,8 @@ TERMINAL_IDENTITY_HEADERS = frozenset(
 ALLOWED_WORKSPACE_PATHS = frozenset(
     {
         "workspace/status",
+        "workspace/storage",
+        "workspace/storage/batch",
         "files/delete",
         "files/list",
         "files/mkdir",
@@ -83,7 +85,7 @@ def _new_terminal_http_session() -> aiohttp.ClientSession:
             limit=100,
             limit_per_host=32,
             ttl_dns_cache=300,
-            keepalive_timeout=30,
+            keepalive_timeout=4,
             enable_cleanup_closed=True,
         ),
         timeout=aiohttp.ClientTimeout(

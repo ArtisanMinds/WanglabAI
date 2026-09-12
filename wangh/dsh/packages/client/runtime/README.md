@@ -40,11 +40,17 @@ SlotRegistry gives the renderer separate bare observables for `useSessions` and 
 
 `Session.composerPhase` treats any visible non-command Chat Node as conversation content, so a client plugin can project durable human input without opening a turn while a window containing only generic command rows retains the Host blank posture. List hiding and blank-session reuse still follow the Host blank bit. A history window that lacks the plugin-owned input Node returns to that blank posture until an older page restores it.
 
+In WangH, the caller awaits `runtime/rebind-embedded-target` through `ctx.serial` until `SessionRuntime.activateEmbeddedTarget()` adopts the Host-selected Session and working directory. The scoped transport remains connected. Activation failures reject the caller, so workspace selection can report the failure and stay open; successful selection finishes after the Session change that remounts its conversation surface.
+
+An existing embedded session refreshes the Host summary during activation, including its running state. A blank draft skips that read. This lets an admitted replacement prompt display its current activity even when the original start event preceded the browser's subscription.
+
 ## Pending queue projection
 
 `ConversationSnapshot.queue` is the Host's authoritative transient snapshot of `agent.inbox.nextTurn`; pending next-step steering stays outside this projection. Each row carries its `MessageId`, complete editable text when every content block is text, and a flattened preview. The Host derives whole `session/queue` snapshots from durable `agent/inbox/spliced` mutations and sends a baseline on reconnect; the message-local `agent/inbox/inserted`, `claimed`, and `discarded` notifications are not used to reconstruct this projection. `Session.updateQueue()` sends edit/remove operations through Host-side `Inbox.splice()` without optimistic client mutation, so the next Host snapshot is the sole visible commit and a claim race can surface `queue-item-not-found`.
 
 ## Conversation assembly
+
+Blank-session promotion backfills history while the existing event window continues rendering live chunks. Only one history request runs at a time; a failed backfill preserves the visible window and permits a later retry. Installing history retains live events newer than its last sequence, and cold or loading sessions buffer incoming events until their window opens.
 
 Each `Session` gives its contiguous event window to a `ConversationNodeAssembler`. Plugins register business Definitions that map one event to a stable `{kind, id}`, create State at the unique start event, fold correlated updates, and build final nodes for registered view targets. The assembler owns the Context index, read-only predecessor lookup, and a reference-stable Turn/Step Location index. A live append evaluates each Definition once and updates only the matched Context; loading an older page preserves existing Context and node identities, matches only the newly prepended events, and replays Contexts whose predecessor or Location facts changed. Full replacement is reserved for open, resync, and gap repair.
 
@@ -73,6 +79,8 @@ The Host-owned LLM retry invariant validates provider-routed `llm/retry` and `ll
 A `turn/end` whose reason is `max-tokens` projects one `turn-max-tokens` node at the turn position: a warning-styled localized notice that the reply stopped at the per-request output cap, with the truncated output kept in the flow and guidance that sending "continue" resumes in a new turn. The notice carries no token counts because the event reports none. The same Definition rebuilds it on window rebuild and history replay, so the reason survives refresh and restore.
 
 ## Session forking
+
+`beforeSeq` is an alternative to `atSeq`: it names the opening user message of the latest turn, whose whole turn is excluded, including when it is the first. Earlier user messages and injected context are refused. The two options cannot be combined. The child remains independently addressable, so a UI can restore that message as a draft before opening it.
 
 `ISessions.fork({sessionId, atSeq?, increaseTitle?})` resolves only after the child summary is locally addressable, carrying source lineage and cwd with `blank: false`; callers choose whether to open it. With `increaseTitle: true`, the client renames the child from the source session's persisted title: a trailing `(N)` or `（N）` is incremented without changing bracket style, while any other title gets ` (1)` appended; the rename is skipped when the source has no persisted title, and a rename failure rejects the promise but leaves the created child in place. This option is not sent in the Host fork request. A `workspace-attach-failed` response still identifies a child already published by the Host, so `SessionManager` reconciles that partial success before `SessionForkError` reaches the caller instead of making a retry create a duplicate child.
 

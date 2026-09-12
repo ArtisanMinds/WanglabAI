@@ -249,12 +249,7 @@ def _annotate_legacy_connection_models(api_configs: dict[str, Any]) -> bool:
 def _split_deepseek_connection(
     api_configs: dict[str, Any], api_keys: list[Any], base_urls: list[Any]
 ) -> bool:
-    """Keep DeepSeek on one Chat Completions connection and ensure V4 Flash.
-
-    Older candidate databases put DeepSeek behind several incompatible wire
-    formats. Move those rows to Chat Completions, or add the canonical V4 Flash
-    row when the administrator directory does not contain DeepSeek at all.
-    """
+    """Move configured DeepSeek models to a Chat Completions connection."""
 
     changed = False
     deepseek_rows: list[Any] = []
@@ -290,43 +285,6 @@ def _split_deepseek_connection(
         raw[target_key] = keep
         changed = True
 
-    flash_present = any(
-        _entry_native_id(row).casefold() == "deepseek-v4-flash"
-        for row in deepseek_rows
-    )
-    for raw in api_configs.values():
-        if not isinstance(raw, dict) or str(
-            raw.get("api_type") or ""
-        ).casefold() not in chat_types:
-            continue
-        rows = raw.get("models") if "models" in raw else raw.get("model_ids", [])
-        if isinstance(rows, dict):
-            entries = [
-                {**config, "id": model_id}
-                if isinstance(config, dict)
-                else {"id": model_id}
-                for model_id, config in rows.items()
-            ]
-        elif isinstance(rows, (list, tuple)):
-            entries = rows
-        else:
-            continue
-        if any(
-            _entry_native_id(row).casefold() == "deepseek-v4-flash"
-            for row in entries
-        ):
-            flash_present = True
-            break
-    if not flash_present:
-        deepseek_rows = [
-            *deepseek_rows,
-            {
-                "id": "deepseek-v4-flash",
-                "name": "DeepSeek V4 Flash",
-                "provider_family": "deepseek",
-                "catalogProvider": "deepseek",
-            }
-        ]
     if not deepseek_rows:
         return changed
 
@@ -360,15 +318,6 @@ def _split_deepseek_connection(
     )
     source_key = "models" if "models" in target else "model_ids"
     existing_rows = target.get(source_key, [])
-    if not existing_rows:
-        row = deepseek_rows[0]
-        target["models"] = {
-            _entry_native_id(row): {
-                key: value for key, value in row.items() if key != "id"
-            }
-        }
-        target.pop("model_ids", None)
-        return True
     if isinstance(existing_rows, dict):
         configured = copy.deepcopy(existing_rows)
         existing_ids = {str(model_id).casefold() for model_id in configured}

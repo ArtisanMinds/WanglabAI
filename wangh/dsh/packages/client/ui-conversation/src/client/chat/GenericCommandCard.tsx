@@ -7,6 +7,7 @@
 import { useState, type ReactNode } from 'react'
 import type { ChatViewSlotProps, CommandRowOwnerProps } from '../contract/slots.ts'
 import { DisclosureRow, IconApiOutline14, StateDot } from '@deepseek-ai/dsh-client-ui-primitives'
+import { localizeCompactOutcome } from '../locales.ts'
 import a11yCss from './accessibility.module.css'
 import css from './GenericCommandCard.module.css'
 
@@ -31,7 +32,7 @@ export interface GenericCommandCardProps extends CommandRowOwnerProps {
 
 export function GenericCommandCard({ node, t, runningSummary }: GenericCommandCardProps) {
   const [expanded, setExpanded] = useState(false)
-  const text = node.outcome?.text
+  const text = node.outcome?.text === undefined ? undefined : localizeCompactOutcome(node.outcome.text, t)
   const summary = node.outcome === null
     ? runningSummary ?? t('command.running')
     : text ?? (node.outcome.kind === 'error' ? t('command.failed') : t('command.done'))

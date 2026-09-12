@@ -11,6 +11,7 @@ export const toolEntrySchema = z.object({
   name: z.string().min(1),
   description: z.string(),
   enabled: z.boolean(),
+  required: z.boolean().optional(),
 }) satisfies z.ZodType<Wire<ToolEntry>>
 
 /** Request schema for reading a session's tool catalog. */

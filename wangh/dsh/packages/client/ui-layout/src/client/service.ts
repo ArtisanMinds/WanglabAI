@@ -24,11 +24,11 @@ export interface ILayout {
   /** Toggle the sidebar panel (closed ⟷ contract default width). */
   toggleSidebar(): void
   /** Open the details panel (no-op when already open). */
-  openDetails(): void
+  openDetails(toggle?: boolean): void
   /** Close the details panel. */
   closeDetails(): void
   /** Open the bottom interactive terminal row. */
-  openTerminal(): void
+  openTerminal(toggle?: boolean): void
   /** Close the bottom terminal row. */
   closeTerminal(): void
 }
@@ -54,8 +54,8 @@ export class LayoutController implements ILayout {
   }
 
   /** Open the details panel (no-op when already open). */
-  openDetails(): void {
-    this.#require().openDetails()
+  openDetails(toggle = false): void {
+    this.#require().openDetails(toggle)
   }
 
   /** Close the details panel. */
@@ -64,8 +64,8 @@ export class LayoutController implements ILayout {
   }
 
   /** Open the bottom interactive terminal row. */
-  openTerminal(): void {
-    this.#require().openTerminal()
+  openTerminal(toggle = false): void {
+    this.#require().openTerminal(toggle)
   }
 
   /** Close the bottom terminal row. */

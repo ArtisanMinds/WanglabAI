@@ -438,6 +438,7 @@ function commitCompactionBody(
     provider,
     model,
     maxTokens,
+    reasoningEffort,
     usage,
     checkpointMessage,
   } = summarized
@@ -457,6 +458,7 @@ function commitCompactionBody(
     provider,
     model,
     ...maxTokens === undefined ? {} : { maxTokens },
+    ...reasoningEffort === undefined ? {} : { reasoningEffort },
     ...usage === undefined ? {} : { usage },
   })
   session.append('user/message', checkpointMessage, {
@@ -486,14 +488,12 @@ function completeCompaction(
 }
 
 /**
- * Reconstruct the last routed request's cacheable prefix for the shadowed
- * region: its system prompt and tool schemas, then the region's own derived
- * messages in surface order. The summarizer appends only the compaction
- * instruction after this, so the call is a genuine prefix of the conversation
- * and reuses the provider's KV cache.
+ * Reconstruct logged instructions, schemas and the selected region's messages.
+ * The default summarizer quotes this history in a standalone request; custom
+ * summarizers can consume the original structured inputs.
  * @param session - session supplying the request header and per-node projection.
  * @param shadowedSeqs - the surface-node seqs, in order, being compacted.
- * @returns the replayed conversation prefix to condense.
+ * @returns the replayed conversation input to condense.
  */
 function buildSummarizationInput(
   session: Session,

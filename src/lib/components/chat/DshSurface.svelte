@@ -1,14 +1,20 @@
 <script lang="ts">
 	import { getContext, onDestroy, onMount } from 'svelte';
+	import { matchShortcut } from '$lib/shortcuts';
 	import type { i18n as I18n } from 'i18next';
 	import type { Writable } from 'svelte/store';
 
-	import { WEBUI_API_BASE_URL } from '$lib/constants';
+	import { WEBUI_API_BASE_URL, WEBUI_BASE_URL, WEBUI_BUILD_HASH } from '$lib/constants';
+	import { settings, theme, showSkillMarket, showSettings } from '$lib/stores';
+	import { toast } from 'svelte-sonner';
 	import Spinner from '$lib/components/common/Spinner.svelte';
+	import type { SkillDraftRequest } from '$lib/utils/skill-market';
+	import { normalizeTextScale } from '$lib/utils/text-scale';
 	import {
 		DSH_CHAT_REBIND_MESSAGE,
 		DSH_CHAT_REBOUND_MESSAGE,
 		DSH_CHAT_TITLE_MESSAGE,
+		DSH_CHAT_FORKED_MESSAGE,
 		DSH_DOCX_PREVIEW_REQUEST_MESSAGE,
 		DSH_DOCX_PREVIEW_RESULT_MESSAGE,
 		DSH_MODEL_SELECTED_MESSAGE,
@@ -18,6 +24,7 @@
 		DSH_PPTX_PREVIEW_RESULT_MESSAGE,
 		DSH_WORKSPACE_BOUND_MESSAGE,
 		dshDocxPreviewRequest,
+		dshChatForkedMessage,
 		dshPptxPreviewRequest,
 		dshModelSelectedMessage,
 		dshWorkspaceBindingMessage,
@@ -36,16 +43,20 @@
 	} from '$lib/utils/dshSurface';
 
 	export let chatId: string;
+	export let navigationPending = false;
 	export let modelId = '';
+	export let isImageModel = false;
+	export let workspaceBinding: DshWorkspaceBinding | null = null;
 	export let chatTitle = '';
 	export let projectId: number | null = null;
 	export let folderId: string | null = null;
 	export let locale = '';
-	export let preparedWorkspace: DshWorkspaceBinding | null = null;
+	export let backgroundImageUrl = '';
 	/** Returns true when the host materialized a browser draft into a chat row. */
 	export let onPromptAccepted: (text: string) => boolean | void = () => {};
 	export let onModelSelected: (modelId: string) => void = () => {};
 	export let onReady: () => void = () => {};
+	export let onChatForked: (chatId: string) => void = () => {};
 	export let onWorkspaceBound: (binding: {
 		sessionId: string;
 		workspaceRoot: string;
@@ -58,10 +69,11 @@
 	let frameSource = '';
 	let phase: Phase = 'starting';
 	let error = '';
+	let errorAction: 'retry' | 'refresh' | 'signin' = 'retry';
 	let generation = 0;
+	let runtimeCheckGeneration: number | null = null;
 	let startupTimer: ReturnType<typeof setTimeout> | null = null;
 	let startupHintTimer: ReturnType<typeof setTimeout> | null = null;
-	let showStartupHint = false;
 	let frame: HTMLIFrameElement | null = null;
 	let frameLocation: DshSurfaceLocation | null = null;
 	let frameSessionId: string | null = null;
@@ -78,25 +90,50 @@
 	let pendingWorkspaceBinding: DshWorkspaceBinding | null = null;
 	let rebindController: AbortController | null = null;
 	let frameStartTargetKey = '';
-	let targetWorkspace: DshWorkspaceBinding | undefined;
 	let pendingPanel: DshPanel | null = null;
+	let pendingSkillUse: (SkillDraftRequest & { chatId: string }) | null = null;
 	const activePreviewRequests = new Set<string>();
+	let ImagePreview: typeof import('$lib/components/common/ImagePreview.svelte').default;
+	let previewImageSource = '';
+	let previewImageAlt = '';
+	let showImagePreview = false;
+	let FileItemModal: typeof import('$lib/components/common/FileItemModal.svelte').default;
+	let previewFileItem: { id: string; type: string; name: string } | null = null;
+	let showFilePreview = false;
+
+	const previewFile = async (id: string) => {
+		try {
+			FileItemModal ??= (await import('$lib/components/common/FileItemModal.svelte')).default;
+			previewFileItem = { id, type: 'file', name: $i18n.t('File') };
+			showFilePreview = true;
+		} catch {
+			toast.error($i18n.t('Failed to load file'));
+		}
+	};
+
+	const previewImage = async (src: string, alt: string) => {
+		previewImageSource = src;
+		previewImageAlt = alt;
+		ImagePreview ??= (await import('$lib/components/common/ImagePreview.svelte')).default;
+		showImagePreview = true;
+	};
 
 	$: surfaceLabel = $i18n.t('Conversation');
 	$: normalizedLocale = locale.toLowerCase().startsWith('zh') ? 'zh' : 'en';
 	$: targetKey = chatId;
-	$: targetWorkspace = preparedWorkspace?.chatId === chatId ? preparedWorkspace : undefined;
+	$: transitioning = navigationPending || phase === 'starting' || phase === 'loading' || (phase === 'ready' && boundChatId !== chatId);
 	// The document is keyed by locale only. A chat or workspace change is a
 	// session retarget and must use the resident runtime below instead of
 	// rebuilding the iframe and its plugin graph.
 	$: if (frameSource && frameLocation?.locale !== normalizedLocale) start();
 	$: if (
 		frameSource &&
-		(phase === 'ready' || rebindTargetKey !== '') &&
-		targetKey !== boundTargetKey &&
-		targetKey !== rebindTargetKey
-	)
-		void rebind(targetWorkspace);
+		(phase === 'ready' || phase === 'error' || rebindTargetKey !== '') &&
+		targetKey !== (rebindTargetKey || boundTargetKey || frameStartTargetKey)
+	) {
+		if (frameSessionId !== null) void rebind();
+		else if (phase === 'error') start(true);
+	}
 
 	const clearStartupTimers = () => {
 		if (startupTimer !== null) clearTimeout(startupTimer);
@@ -104,25 +141,67 @@
 		startupTimer = null;
 		startupHintTimer = null;
 	};
+	const hasFatalError = () => phase === 'error' && errorAction !== 'retry';
+	const failSurface = (message: string, action: typeof errorAction = 'retry') => {
+		if (action === 'retry' && hasFatalError()) return;
+		error = message;
+		errorAction = action;
+		phase = 'error';
+		rebindTarget = '';
+		clearStartupTimers();
+	};
+
+	const checkRuntime = async (request: number) => {
+		if (runtimeCheckGeneration === request) return;
+		runtimeCheckGeneration = request;
+		try {
+			const [authResult, versionResult] = await Promise.allSettled([
+				fetch(`${WEBUI_API_BASE_URL}/auths/`, {
+					credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.timeout(5000),
+					headers: { Authorization: `Bearer ${localStorage.token}` }
+				}),
+				fetch(`${WEBUI_BASE_URL}/api/version`, { cache: 'no-store', signal: AbortSignal.timeout(5000) })
+			]);
+			if (request !== generation) return;
+			const auth = authResult.status === 'fulfilled' ? authResult.value : null;
+			const version = versionResult.status === 'fulfilled' ? versionResult.value : null;
+			if (auth?.status === 401 || auth?.status === 403) {
+				failSurface($i18n.t('Your session has expired. Sign in again.'), 'signin');
+				return;
+			}
+			if (!auth?.ok || !version?.ok) {
+				failSurface($i18n.t('Conversation runtime is unavailable'));
+				return;
+			}
+			const release = await version.json();
+			if (request === generation && release.build_hash && release.build_hash !== WEBUI_BUILD_HASH) {
+				failSurface($i18n.t('The service has been updated. Refresh this page.'), 'refresh');
+			}
+		} catch {
+			if (request === generation) failSurface($i18n.t('Conversation runtime is unavailable'));
+		} finally {
+			if (runtimeCheckGeneration === request) runtimeCheckGeneration = null;
+		}
+	};
 
 	const armStartupTimers = (request: number) => {
 		clearStartupTimers();
-		showStartupHint = false;
 		startupHintTimer = setTimeout(() => {
-			if (request === generation && phase === 'loading') showStartupHint = true;
+			if (request === generation && phase === 'loading') {
+				void checkRuntime(request);
+			}
 		}, 700);
 		startupTimer = setTimeout(() => {
 			if (request !== generation || phase !== 'loading') return;
-			error = $i18n.t('Conversation runtime is unavailable');
-			phase = 'error';
-			rebindTarget = '';
+			failSurface($i18n.t('Conversation runtime is unavailable'));
 		}, 30_000);
 	};
 
 	const markReady = () => {
+		if (hasFatalError()) return;
 		phase = 'ready';
-		showStartupHint = false;
 		clearStartupTimers();
+		flushSkillUse();
 		if (pendingPanel !== null) {
 			const panel = pendingPanel;
 			pendingPanel = null;
@@ -130,6 +209,31 @@
 		}
 		onReady();
 	};
+
+	export const hasError = () => phase === 'error';
+
+	const flushSkillUse = () => {
+		if (!pendingSkillUse || phase !== 'ready' || !frame?.contentWindow ||
+			boundChatId !== pendingSkillUse.chatId || chatId !== pendingSkillUse.chatId) return;
+		const { skillId, prompt, requestId } = pendingSkillUse;
+		pendingSkillUse = null;
+		frame.contentWindow.postMessage({
+			type: 'wangh:dsh:market-use', sessionId: frameSessionId,
+			skillId, prompt, requestId, newWorkDraft: true
+		}, window.origin);
+	};
+
+	export const useSkillInDraft = (request: SkillDraftRequest & { chatId: string }) => {
+		pendingSkillUse = request;
+		flushSkillUse();
+	};
+	$: if (phase === 'error' && pendingSkillUse) {
+		const { requestId } = pendingSkillUse;
+		pendingSkillUse = null;
+		window.dispatchEvent(new CustomEvent('wangh:skill-market-use-result', {
+			detail: { requestId, ok: false, error }
+		}));
+	}
 
 	export const openPanel = (panel: DshPanel) => {
 		const target = frame?.contentWindow;
@@ -154,7 +258,25 @@
 		);
 	};
 
+	const publishPreferences = (selectedTheme: string, preferences: typeof $settings, background: string) => {
+		frame?.contentWindow?.postMessage(
+			{
+				type: 'wangh:dsh:preferences', theme: selectedTheme,
+				textScale: normalizeTextScale(preferences?.textScale),
+				ctrlEnterToSend: preferences?.ctrlEnterToSend ?? false,
+				wrapCodeBlocks: preferences?.wrapCodeBlocks ?? false,
+				collapseCodeBlocks: preferences?.collapseCodeBlocks ?? false,
+				expandDetails: preferences?.expandDetails ?? false,
+				pinnedModels: preferences?.pinnedModels ?? [],
+				modelOrder: preferences?.modelOrder ?? [],
+				backgroundImageUrl: background
+			},
+			window.origin
+		);
+	};
+
 	$: if (phase === 'ready' && frameSessionId !== null) publishChatTitle(chatTitle);
+	$: if (phase === 'ready') publishPreferences($theme, $settings, backgroundImageUrl);
 
 	const start = (force = false) => {
 		const location = resolveDshSurfaceLocation(force ? null : frameLocation, {
@@ -188,11 +310,11 @@
 		frameStartTargetKey = targetKey;
 		frameLocation = location;
 		phase = 'starting';
+		errorAction = 'retry';
 		frameSessionId = null;
 		frameWorkspaceRoot = null;
 		frameFolderId = null;
 		error = '';
-		showStartupHint = false;
 		if (force && frame !== null && frameSource === surfaceUrl) {
 			frame.src = surfaceUrl;
 		} else {
@@ -223,6 +345,7 @@
 		activePreviewRequests.clear();
 		phase = 'loading';
 		error = '';
+		errorAction = 'retry';
 		armStartupTimers(request);
 		const basePath = `${WEBUI_API_BASE_URL}/wanglab/dsh/chats/${encodeURIComponent(targetChatId)}`;
 		const query = new URLSearchParams();
@@ -231,20 +354,25 @@
 		if (targetFolderId) query.set('folderId', targetFolderId);
 		const workspaceUrl = `${basePath}/_wangh/workspace${query.size > 0 ? `?${query}` : ''}`;
 		try {
-			let workspace = providedWorkspace;
+			let workspace = providedWorkspace ?? (workspaceBinding?.chatId === targetChatId ? workspaceBinding : undefined);
 			if (workspace === undefined) {
 				const response = await fetch(workspaceUrl, {
 					credentials: 'same-origin',
 					headers: { Accept: 'application/json' },
 					signal: controller.signal
 				});
+				if (request !== generation) return;
+				if (response.status === 401 || response.status === 403) {
+					failSurface($i18n.t('Your session has expired. Sign in again.'), 'signin');
+					return;
+				}
 				if (!response.ok) throw new Error(`HTTP ${response.status}`);
 				workspace = parseDshWorkspaceBinding(await response.json()) ?? undefined;
 			}
 			if (workspace === undefined || workspace.chatId !== targetChatId) {
 				throw new Error('Invalid workspace binding');
 			}
-			if (request !== generation || frame?.contentWindow !== target) return;
+			if (request !== generation || frame?.contentWindow !== target || hasFatalError()) return;
 			const requestId = crypto.randomUUID();
 			rebindRequestId = requestId;
 			rebindSessionId = workspace.sessionId;
@@ -257,31 +385,34 @@
 				sessionId: workspace.sessionId,
 				workspaceRoot: workspace.root,
 				modelId: targetModelId,
+				isImageModel,
 				chatTitle: chatTitle.trim() || null,
 				workspace
 			};
 			target.postMessage(message, window.origin);
 		} catch {
 			if (request !== generation) return;
-			rebindTarget = '';
-			rebindTargetKey = '';
-			error = $i18n.t('Conversation runtime is unavailable');
-			phase = 'error';
-			clearStartupTimers();
+			// Retain the failed target so a new navigation can leave it without retrying it.
+			failSurface($i18n.t('Conversation runtime is unavailable'));
 		} finally {
 			if (rebindController === controller) rebindController = null;
 		}
 	};
 
 	const retry = () => {
-		if (frameSource && frameSessionId !== null && boundTargetKey !== targetKey) void rebind();
+		if (errorAction === 'refresh') { window.location.reload(); return; }
+		if (errorAction === 'signin') {
+			localStorage.removeItem('token');
+			window.location.assign('/auth');
+			return;
+		}
+		if (frameSource && frameSessionId !== null) void rebind();
 		else start(true);
 	};
 
 	const handleFrameError = () => {
 		if (phase !== 'loading' && phase !== 'starting') return;
-		error = $i18n.t('Conversation runtime is unavailable');
-		phase = 'error';
+		failSurface($i18n.t('Conversation runtime is unavailable'));
 	};
 
 	const handleHostWorkspaceBound = (event: Event) => {
@@ -404,8 +535,56 @@
 	};
 
 	const handleMessage = (event: MessageEvent) => {
+		if (event.origin === window.origin && event.source === frame?.contentWindow && event.data?.type === 'wangh:dsh:file-preview') {
+			const match = typeof event.data.src === 'string' ? /^\/api\/v1\/files\/([a-zA-Z0-9_-]+)\/content$/.exec(event.data.src) : null;
+			if (match) void previewFile(match[1]);
+			return;
+		}
+		if (event.origin === window.origin && event.source === frame?.contentWindow && event.data?.type === 'wangh:dsh:image-preview') {
+			const { src, alt } = event.data;
+			if (typeof src === 'string' && /^\/api\/v1\/files\/[a-zA-Z0-9_-]+\/content$/.test(src)) {
+				void previewImage(src, typeof alt === 'string' ? alt : '');
+			}
+			return;
+		}
+		if (event.origin === window.origin && event.source === frame?.contentWindow && event.data?.type === 'wangh:dsh:model-preferences') {
+			showSettings.set({ tab: 'models' });
+			return;
+		}
+		if (
+			event.origin === window.origin && event.source === frame?.contentWindow &&
+			event.data?.type === 'wangh:dsh:preferences-request'
+		) {
+			publishPreferences($theme, $settings, backgroundImageUrl);
+			return;
+		}
+		if (event.data?.type === DSH_CHAT_FORKED_MESSAGE) {
+			const childId = dshChatForkedMessage(event, window.origin, frame?.contentWindow ?? null, frameSessionId);
+			if (childId !== null) onChatForked(childId);
+			return;
+		}
+		if (
+			event.origin === window.origin &&
+			event.source === frame?.contentWindow &&
+			event.data?.sessionId === frameSessionId
+		) {
+			if (event.data.type === 'wangh:dsh:market-open') {
+				showSkillMarket.set(true);
+				return;
+			}
+			if (event.data.type === 'wangh:dsh:market-use-result') {
+				window.dispatchEvent(
+					new CustomEvent('wangh:skill-market-use-result', { detail: event.data })
+				);
+				return;
+			}
+		}
 		if (event.data?.type === DSH_MODEL_SELECTED_MESSAGE) {
-			const selected = dshModelSelectedMessage(event, window.origin, frame?.contentWindow ?? null);
+			if (navigationPending || (rebindTargetKey && rebindTargetKey !== chatId)) return;
+			const selected = dshModelSelectedMessage(
+				event, window.origin, frame?.contentWindow ?? null,
+				rebindSessionId && rebindTargetKey ? rebindSessionId : frameSessionId
+			);
 			if (selected !== null) onModelSelected(selected);
 			return;
 		}
@@ -425,7 +604,6 @@
 			};
 			if (data.requestId === rebindRequestId && typeof data.error === 'string') {
 				rebindTarget = '';
-				rebindTargetKey = '';
 				rebindRequestId = '';
 				rebindFolderId = null;
 				pendingWorkspaceBinding = null;
@@ -540,17 +718,40 @@
 	};
 
 	const handleOnline = () => {
-		if (phase === 'error') retry();
+		if (phase === 'error' && errorAction === 'retry') retry();
+	};
+	const handleConnectionError = () => { void checkRuntime(generation); };
+
+	let shortcutDocument: Document | null = null;
+	const forwardShortcut = (event: KeyboardEvent) => {
+		if (!matchShortcut(event)) return;
+		const forwarded = new KeyboardEvent('keydown', {
+			key: event.key, code: event.code, ctrlKey: event.ctrlKey, metaKey: event.metaKey,
+			shiftKey: event.shiftKey, altKey: event.altKey, cancelable: true
+		});
+		if (!document.dispatchEvent(forwarded)) event.preventDefault();
+	};
+	const forwardFramePointer = () => window.dispatchEvent(new Event('wangh:embedded-pointerdown'));
+	const bindFrameShortcuts = () => {
+		shortcutDocument?.removeEventListener('keydown', forwardShortcut);
+		shortcutDocument?.removeEventListener('pointerdown', forwardFramePointer, true);
+		shortcutDocument = frame?.contentDocument ?? null;
+		shortcutDocument?.addEventListener('keydown', forwardShortcut);
+		shortcutDocument?.addEventListener('pointerdown', forwardFramePointer, true);
 	};
 
 	onMount(() => {
 		window.addEventListener('online', handleOnline);
 		window.addEventListener('message', handleMessage);
 		window.addEventListener('wangh:workspace-bound', handleHostWorkspaceBound);
+		window.addEventListener('wangh:connection-error', handleConnectionError);
 		void start();
 	});
 
 	onDestroy(() => {
+		window.removeEventListener('wangh:connection-error', handleConnectionError);
+		shortcutDocument?.removeEventListener('keydown', forwardShortcut);
+		shortcutDocument?.removeEventListener('pointerdown', forwardFramePointer, true);
 		generation += 1;
 		rebindController?.abort();
 		rebindController = null;
@@ -566,21 +767,32 @@
 	});
 </script>
 
-<section class="dsh-surface" aria-label={surfaceLabel} data-dsh-surface="conversation">
+{#if ImagePreview && showImagePreview}
+	<svelte:component this={ImagePreview} bind:show={showImagePreview} src={previewImageSource} alt={previewImageAlt} />
+{/if}
+
+{#if FileItemModal && previewFileItem && showFilePreview}
+	<svelte:component this={FileItemModal} bind:show={showFilePreview} item={previewFileItem} />
+{/if}
+
+<section class="dsh-surface" aria-label={surfaceLabel} aria-busy={transitioning} data-dsh-surface="conversation">
 	<div class="dsh-frame-seat">
 		{#if frameSource}
 			<iframe
 				src={frameSource}
 				title={surfaceLabel}
 				data-dsh-conversation
+				class:invisible={transitioning}
+				inert={transitioning}
 				bind:this={frame}
 				allow="clipboard-read; clipboard-write"
 				referrerpolicy="same-origin"
 				on:error={handleFrameError}
+				on:load={bindFrameShortcuts}
 			></iframe>
 		{/if}
 
-		{#if (phase === 'starting' || phase === 'loading') && showStartupHint}
+		{#if transitioning}
 			<div class="surface-state surface-progress" role="status">
 				<Spinner className="size-5" />
 				<span>{$i18n.t('Loading conversation')}</span>
@@ -588,7 +800,7 @@
 		{:else if phase === 'error'}
 			<div class="surface-state surface-error" role="alert">
 				<p>{error}</p>
-				<button type="button" on:click={retry}>{$i18n.t('Retry')}</button>
+				<button type="button" on:click={retry}>{$i18n.t(errorAction === 'refresh' ? 'Refresh' : errorAction === 'signin' ? 'Sign in' : 'Retry')}</button>
 			</div>
 		{/if}
 	</div>
@@ -637,13 +849,6 @@
 	}
 
 	.surface-progress {
-		inset: 0.75rem 0.75rem auto auto;
-		padding: 0.4rem 0.65rem;
-		border: 1px solid var(--dsh-shell-border);
-		border-radius: 0.5rem;
-		background: color-mix(in srgb, var(--dsh-shell-bg) 90%, transparent);
-		box-shadow: var(--dsw-shadow-lv2, 0 6px 18px rgb(15 17 21 / 0.08));
-		justify-content: flex-start;
 		pointer-events: none;
 	}
 

@@ -470,6 +470,8 @@ Correctness-sensitive metadata is resolved separately from the advisory catalog 
 interface LlmModelContext {
   /** Maximum combined request and response context in tokens. */
   contextWindow: number
+  /** Administrator-selected automatic-compaction threshold, below the full context capacity. */
+  compactionThresholdTokens?: number
 }
 ```
 

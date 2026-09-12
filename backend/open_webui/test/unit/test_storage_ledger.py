@@ -23,6 +23,36 @@ def _database():
     return engine
 
 
+def test_cross_workspace_move_transfers_usage_and_leaves_recycled_files_in_place():
+    engine = _database()
+    with Session(engine) as session:
+        for space, path, size in (("source", "src/live.txt", 10), ("source", "src/deleted.txt", 7), ("target", "moved/live.txt", 4)):
+            StorageLedger.record_file(user_id="owner", workspace_id=space, path=path, size_bytes=size, db=session)
+        StorageLedger.mark_deleted(user_id="owner", workspace_id="source", path="src/deleted.txt", db=session)
+        StorageLedger.purge_path(user_id="owner", workspace_id="target", path="moved/live.txt", db=session)
+        moved = StorageLedger.move_prefix(user_id="owner", workspace_id="source", source="src", destination="moved", destination_workspace_id="target", db=session)
+        assert moved.path == "moved/live.txt" and moved.workspace_id == "target"
+        assert StorageLedger.quota_status(user_id="owner", workspace_id="source", db=session).used_bytes == 7
+        assert StorageLedger.quota_status(user_id="owner", workspace_id="target", db=session).used_bytes == 10
+        assert session.query(StorageObject).filter_by(workspace_id="source", path="src/deleted.txt").one().status == STORAGE_DELETED
+        assert StorageLedger.purge_prefix(user_id="owner", workspace_id="source", path="src", ready_only=True, db=session) == 0
+        assert StorageLedger.purge_prefix(user_id="owner", workspace_id="target", path="moved", ready_only=True, db=session) == 1
+        assert StorageLedger.quota_status(user_id="owner", workspace_id="target", db=session).used_bytes == 0
+    engine.dispose()
+
+
+def test_emptying_subfolder_trash_preserves_sibling_and_live_files():
+    engine = _database()
+    with Session(engine) as session:
+        for path in ("src/deleted.txt", "src/live.txt", "src-other/deleted.txt"):
+            StorageLedger.record_file(user_id="user-a", workspace_id="project-a", path=path, size_bytes=10, db=session)
+            if path.endswith("deleted.txt"):
+                StorageLedger.mark_deleted(user_id="user-a", workspace_id="project-a", path=path, db=session)
+        assert StorageLedger.purge_deleted(user_id="user-a", workspace_id="project-a", path="src", db=session) == 1
+        objects = {item.path: item.status for item in session.query(StorageObject).all()}
+        assert objects == {"src/deleted.txt": STORAGE_PURGED, "src/live.txt": "ready", "src-other/deleted.txt": STORAGE_DELETED}
+
+
 def test_upload_delete_and_purge_have_durable_quota_semantics():
     engine = _database()
     with Session(engine) as session:

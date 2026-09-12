@@ -1,4 +1,7 @@
+import asyncio
 from types import SimpleNamespace
+import time
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -52,19 +55,21 @@ def test_project_folder_reuses_only_its_marked_folder(monkeypatch):
     assert calls == []
 
 
-def test_project_folder_tree_uses_native_parent_ids_and_stops_at_other_workspace():
+def test_directory_paths_follow_legacy_ancestry_and_keep_project_ownership():
     root = _folder("root", "Research", 7)
     child = _folder("child", "API", parent_id="root")
     nested = _folder("nested", "Release", parent_id="child")
     foreign_root = _folder("foreign", "Other", 8, parent_id="root")
     foreign_child = _folder("foreign-child", "Private", parent_id="foreign")
 
-    assert [
-        folder.id
-        for folder in dsh_web._project_folder_tree(
-            [root, child, nested, foreign_root, foreign_child], 7
-        )
-    ] == ["root", "child", "nested"]
+    paths = dsh_web.folder_workspace_bindings(
+        [root, child, nested, foreign_root, foreign_child]
+    )
+    assert paths["root"].root == "/home/user/workspace/.projects/7"
+    assert paths["child"].root == paths["root"].root + "/API"
+    assert paths["nested"].root == paths["child"].root + "/Release"
+    assert paths["foreign"].root == "/home/user/workspace/.projects/8"
+    assert paths["foreign-child"].project_id == 8
 
 
 def test_workspace_folder_selection_accepts_only_owned_descendants(monkeypatch):
@@ -129,12 +134,262 @@ def test_workspace_payload_lists_native_folders_and_legacy_ownership(monkeypatch
     payload = dsh_web._workspace_binding_payload(SimpleNamespace(id="user-a"), context)
 
     assert payload["folderId"] == child.id
-    assert payload["label"] == "Research / API"
+    # The old session retains its actual project root even when filed in API.
+    assert payload["label"] == "Research"
     assert "projects" not in payload
     assert payload["folders"] == [
-        {"id": root.id, "name": "Research", "parentId": None, "projectId": 7},
-        {"id": child.id, "name": "API", "parentId": root.id, "projectId": 7},
+        {
+            "id": root.id,
+            "name": "Research",
+            "parentId": None,
+            "projectId": 7,
+            "root": "/home/user/workspace/.projects/7",
+            "label": "Research",
+        },
+        {
+            "id": child.id,
+            "name": "API",
+            "parentId": None,
+            "projectId": 7,
+            "root": "/home/user/workspace/.projects/7/API",
+            "label": "Research/API",
+        },
     ]
+
+
+def test_persisted_subdirectory_controls_file_terminal_and_native_session_roots():
+    root = "/home/user/workspace/.projects/7/src"
+    context = dsh_web.DshChatContext(
+        chat_id="chat-src",
+        chat={},
+        session={
+            "user_id": "user-a",
+            "project_id": 7,
+            "harness_session_id": "dsh-src",
+            "context_state": {"workspace_root": root},
+        },
+    )
+    assert context.workspace_root == root
+    assert dsh_web._workspace_rpc_path(context, "index.ts") == root + "/index.ts"
+    assert dsh_web._workspace_rpc_path(context, "../package.json") is None
+    assert dsh_web._terminal_session_id(
+        "user-a", "chat-src", root
+    ) != dsh_web._terminal_session_id(
+        "user-a", "chat-app", "/home/user/workspace/.projects/7"
+    )
+    assert dsh_web._terminal_session_id(
+        "user-a", "chat-src", root
+    ) != dsh_web._terminal_session_id("user-b", "chat-src", root)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "native_state", ["unprepared", "stale", "prepared", "archive-error"]
+)
+async def test_selecting_existing_subdirectory_adds_one_independent_group_and_stays_on_hero(
+    monkeypatch,
+    native_state,
+    caplog,
+):
+    draft_id = "draft-" + "9" * 32
+    root = "/home/user/workspace/.projects/7"
+    user = SimpleNamespace(id="user-a", role="user")
+    folders = [_folder("app", "app", 7)]
+    monkeypatch.setattr(
+        dsh_web,
+        "_draft_contexts",
+        {
+            (user.id, draft_id): {
+                "model_id": "model-a",
+                "protocol": "responses",
+                "project_id": 7,
+                "workspace_folder_id": "app",
+                "workspace_root": root,
+                "harness_session_id": draft_id,
+                "agent_mode": "minimal",
+                "agent_preset": "minimal",
+                "updated_at": time.time(),
+            }
+        },
+    )
+    monkeypatch.setattr(dsh_web, "_workspace_archive_tasks", set())
+    monkeypatch.setattr(
+        dsh_web.Folders, "get_folders_by_user_id", lambda _user_id: folders
+    )
+    monkeypatch.setattr(
+        dsh_web.Projects,
+        "get_project_by_id",
+        lambda project_id, user_id: (
+            SimpleNamespace(id=7, name="app")
+            if (project_id, user_id) == (7, "user-a")
+            else None
+        ),
+    )
+    monkeypatch.setattr(dsh_web.Agents, "list_runs", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(dsh_web.Chats, "get_chat_by_id", lambda _chat_id: None)
+    forbidden = MagicMock(
+        side_effect=AssertionError(
+            "Directory selection must not create a chat or contact DSH"
+        )
+    )
+    monkeypatch.setattr(dsh_web.Chats, "insert_new_chat", forbidden)
+    archive_started = asyncio.Event()
+    release_archive = asyncio.Event()
+
+    async def archive(_target, method, payload, *, rpc_id):
+        assert method == "workspace.archiveSession"
+        assert payload == {"sessionId": draft_id}
+        archive_started.set()
+        await release_archive.wait()
+        if native_state == "archive-error":
+            raise RuntimeError("archive unavailable")
+        return {}
+
+    native_created = native_state in {"prepared", "archive-error"}
+    if native_state != "unprepared":
+        dsh_web._draft_contexts[(user.id, draft_id)]["native_harness_session_id"] = (
+            draft_id if native_created else "superseded-native-id"
+        )
+    target = SimpleNamespace()
+    resolve_target = AsyncMock(return_value=target)
+    target_rpc = AsyncMock(side_effect=archive)
+    monkeypatch.setattr(dsh_web, "_resolve_target", resolve_target)
+    monkeypatch.setattr(dsh_web, "_target_rpc", target_rpc)
+    resolver = AsyncMock(return_value=root + "/src")
+    monkeypatch.setattr(dsh_web, "_resolve_workspace_directory", resolver)
+    inserted = []
+
+    def insert(user_id, form):
+        assert user_id == "user-a"
+        item = _folder("src", form.name)
+        item.meta = form.meta
+        inserted.append(item)
+        folders.append(item)
+        return item
+
+    monkeypatch.setattr(dsh_web.Folders, "insert_new_folder", insert)
+    request = SimpleNamespace(
+        query_params={}, json=AsyncMock(return_value={"directory": root + "/src"})
+    )
+    result = await dsh_web.bind_dsh_chat_workspace(request, draft_id, user)
+    repeated = await dsh_web.bind_dsh_chat_workspace(request, draft_id, user)
+
+    assert result["root"] == root + "/src"
+    assert result["label"] == "app/src"
+    assert result["chatPath"] == "/"
+    assert result["folderId"] == "src"
+    assert repeated["sessionId"] == result["sessionId"]
+    assert all(item["parentId"] is None for item in result["folders"])
+    assert len(inserted) == 1
+    assert inserted[0].parent_id is None
+    assert inserted[0].meta["workspace_root"] == root + "/src"
+    assert inserted[0].meta["workspace_project_id"] == 7
+    forbidden.assert_not_called()
+    assert resolver.await_count == 2
+    if native_created:
+        tasks = tuple(dsh_web._workspace_archive_tasks)
+        assert len(tasks) == 1
+        await asyncio.wait_for(archive_started.wait(), timeout=1)
+        assert not tasks[0].done()
+        release_archive.set()
+        await asyncio.wait_for(asyncio.gather(*tasks), timeout=1)
+        target_rpc.assert_awaited_once()
+        resolve_target.assert_awaited_once()
+        assert ("archive unavailable" in caplog.text) == (
+            native_state == "archive-error"
+        )
+    else:
+        resolve_target.assert_not_called()
+        target_rpc.assert_not_called()
+    assert not dsh_web._workspace_archive_tasks
+
+
+@pytest.mark.asyncio
+async def test_proxy_shutdown_waits_for_workspace_and_terminal_tasks_before_closing_transport(
+    monkeypatch,
+):
+    settled = []
+    started = [asyncio.Event(), asyncio.Event()]
+
+    async def background(index):
+        started[index].set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await asyncio.sleep(0)
+            settled.append(index)
+
+    tasks = [asyncio.create_task(background(index)) for index in range(2)]
+    await asyncio.wait_for(
+        asyncio.gather(*(event.wait() for event in started)), timeout=1
+    )
+    monkeypatch.setattr(dsh_web, "_workspace_archive_tasks", {tasks[0]})
+    monkeypatch.setattr(
+        dsh_web, "_terminal_expiry_tasks", {(1, "user-a", "terminal"): tasks[1]}
+    )
+    for name in (
+        "_proxy_session_locks",
+        "_catalog_sync_locks",
+        "_catalog_sync_completed",
+        "_terminal_locks",
+        "_terminal_leases",
+        "_draft_materialization_locks",
+        "_draft_contexts",
+        "_workspace_rebind_locks",
+    ):
+        monkeypatch.setattr(dsh_web, name, {})
+    monkeypatch.setattr(dsh_web, "_terminal_attached", set())
+
+    async def close():
+        assert sorted(settled) == [0, 1]
+        assert all(task.done() for task in tasks)
+
+    transport = SimpleNamespace(closed=False, close=AsyncMock(side_effect=close))
+    monkeypatch.setattr(dsh_web, "_proxy_sessions", {1: transport})
+    await asyncio.wait_for(dsh_web.close_dsh_web_proxy_sessions(), timeout=1)
+    transport.close.assert_awaited_once()
+    assert all(task.cancelled() for task in tasks)
+    assert not dsh_web._workspace_archive_tasks
+    assert not dsh_web._terminal_expiry_tasks
+
+
+@pytest.mark.asyncio
+async def test_directory_registration_rejects_an_active_conversation_before_filesystem_or_folder_writes(
+    monkeypatch,
+):
+    context = dsh_web.DshChatContext(
+        chat_id="chat-a",
+        chat={},
+        session={
+            "id": "session-a",
+            "user_id": "user-a",
+            "project_id": 7,
+            "harness_session_id": "dsh-a",
+        },
+    )
+    monkeypatch.setattr(
+        dsh_web, "_resolve_scoped_surface_context", AsyncMock(return_value=context)
+    )
+    monkeypatch.setattr(dsh_web, "_resolve_chat_context", lambda *_args: context)
+    monkeypatch.setattr(
+        dsh_web.Agents, "list_runs", lambda *_args, **_kwargs: [object()]
+    )
+    resolver = AsyncMock(
+        side_effect=AssertionError("Locked chats must not inspect another directory")
+    )
+    monkeypatch.setattr(dsh_web, "_resolve_workspace_directory", resolver)
+    with pytest.raises(dsh_web.HTTPException) as error:
+        await dsh_web.bind_dsh_chat_workspace(
+            SimpleNamespace(
+                json=AsyncMock(
+                    return_value={"directory": context.workspace_root + "/src"}
+                )
+            ),
+            context.chat_id,
+            SimpleNamespace(id="user-a"),
+        )
+    assert error.value.status_code == 409
+    resolver.assert_not_called()
 
 
 def test_workspace_payload_distinguishes_materialized_draft_route(monkeypatch):
@@ -154,9 +409,7 @@ def test_workspace_payload_distinguishes_materialized_draft_route(monkeypatch):
     monkeypatch.setattr(
         dsh_web.Projects, "get_projects_by_user_id", lambda *_args, **_kwargs: []
     )
-    monkeypatch.setattr(
-        dsh_web.Folders, "get_folders_by_user_id", lambda _user_id: []
-    )
+    monkeypatch.setattr(dsh_web.Folders, "get_folders_by_user_id", lambda _user_id: [])
     monkeypatch.setattr(dsh_web.Agents, "list_runs", lambda *_args, **_kwargs: [])
     monkeypatch.setattr(
         dsh_web.Chats,
@@ -184,9 +437,7 @@ def test_workspace_payload_uses_root_for_unmaterialized_draft(monkeypatch):
     monkeypatch.setattr(
         dsh_web.Projects, "get_projects_by_user_id", lambda *_args, **_kwargs: []
     )
-    monkeypatch.setattr(
-        dsh_web.Folders, "get_folders_by_user_id", lambda _user_id: []
-    )
+    monkeypatch.setattr(dsh_web.Folders, "get_folders_by_user_id", lambda _user_id: [])
     monkeypatch.setattr(dsh_web.Agents, "list_runs", lambda *_args, **_kwargs: [])
 
     payload = dsh_web._workspace_binding_payload(SimpleNamespace(id="user-a"), context)
@@ -195,65 +446,56 @@ def test_workspace_payload_uses_root_for_unmaterialized_draft(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_browser_draft_prepare_warms_native_session_without_creating_chat(monkeypatch):
+async def test_browser_draft_workspace_read_creates_no_chat_or_native_session(
+    monkeypatch,
+):
     draft_id = f"draft-{'a' * 32}"
-    context = dsh_web.DshChatContext(
-        chat_id=draft_id,
-        chat={"id": draft_id, "user_id": "user-a", "chat": {}},
-        session={
-            "id": None,
-            "user_id": "user-a",
-            "chat_id": None,
-            "harness_session_id": draft_id,
-            "model_id": "model-a",
-            "project_id": None,
-            "context_state": {"agent_mode": "minimal", "agent_preset": "minimal"},
-        },
+    request = SimpleNamespace(query_params={"model": "model-a"})
+    user = SimpleNamespace(id="user-a")
+    monkeypatch.setattr(dsh_web, "_draft_contexts", {})
+    monkeypatch.setattr(dsh_web.Chats, "get_chat_by_id", lambda *_args: None)
+    monkeypatch.setattr(dsh_web.Chats, "get_chat_metadata_by_id_and_user_id", lambda *_args: None)
+    monkeypatch.setattr(
+        dsh_web.Agents, "get_draft_session_by_route_id", lambda *_args: None
     )
-    target = SimpleNamespace()
-    calls = []
-
-    async def resolve_context(_request, _user, chat_id):
-        assert chat_id == draft_id
-        return context
-
-    async def ensure_catalog(_request, _user, resolved):
-        assert resolved is context
-        return target
-
-    async def rpc(_target, method, payload, *, rpc_id):
-        calls.append((method, payload, rpc_id))
-        return {"sessionId": draft_id}
-
-    async def select_model(_target, _request, _user, resolved):
-        assert resolved is context
-
-    async def apply_capabilities(_target, _user, resolved, mode_id):
-        assert resolved is context
-        assert mode_id == "minimal"
-
-    monkeypatch.setattr(dsh_web, "_resolve_scoped_surface_context", resolve_context)
-    monkeypatch.setattr(dsh_web, "_ensure_model_catalog", ensure_catalog)
-    monkeypatch.setattr(dsh_web, "_target_rpc", rpc)
-    monkeypatch.setattr(dsh_web, "_select_initial_context_model", select_model)
-    monkeypatch.setattr(dsh_web, "_apply_agent_mode_capabilities", apply_capabilities)
+    monkeypatch.setattr(dsh_web.Agents, "list_runs", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(dsh_web.Folders, "get_folders_by_user_id", lambda *_args: [])
     monkeypatch.setattr(
         dsh_web,
-        "_workspace_binding_payload",
-        lambda _user, _context: {"chatId": draft_id, "sessionId": draft_id},
+        "_authorized_model_catalog",
+        lambda *_args: {"model-a": {"id": "model-a", "api_type": "responses"}},
     )
-
-    result = await dsh_web.prepare_dsh_chat(
-        SimpleNamespace(), draft_id, SimpleNamespace(id="user-a")
+    monkeypatch.setattr(
+        dsh_web,
+        "_default_agent_mode",
+        lambda _user: ("standard", {"base": "standard"}),
     )
+    native_request = AsyncMock(
+        side_effect=AssertionError("A draft read must not create a native session")
+    )
+    chat_write = MagicMock(
+        side_effect=AssertionError("A draft read must not persist a chat")
+    )
+    session_write = MagicMock(
+        side_effect=AssertionError("A draft read must not persist an AgentSession")
+    )
+    monkeypatch.setattr(dsh_web, "_target_rpc", native_request)
+    monkeypatch.setattr(dsh_web.Chats, "insert_new_chat", chat_write)
+    monkeypatch.setattr(dsh_web.Agents, "get_or_create_session", session_write)
 
-    assert result == {"chatId": draft_id, "sessionId": draft_id}
-    assert calls[0][0] == "session.create"
-    assert calls[0][1] == {
-        "sessionId": draft_id,
-        "cwd": context.workspace_root,
-        "agentPreset": "minimal",
-    }
+    first = await dsh_web.dsh_chat_workspace(request, draft_id, user)
+    reopened = await dsh_web.dsh_chat_workspace(request, draft_id, user)
+
+    assert reopened == first
+    assert first["chatId"] == draft_id
+    assert first["chatPath"] == "/"
+    assert first["folderId"] is None
+    assert (
+        "native_harness_session_id" not in dsh_web._draft_contexts[(user.id, draft_id)]
+    )
+    native_request.assert_not_called()
+    chat_write.assert_not_called()
+    session_write.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -336,15 +578,18 @@ def test_ephemeral_draft_starts_in_the_selected_project(monkeypatch):
         ),
     )
     monkeypatch.setattr(
-        dsh_web,
-        "_select_workspace_folder",
-        lambda *_args: ("folder-child", [], 7),
+        dsh_web.Folders,
+        "get_folders_by_user_id",
+        lambda _user_id: [
+            _folder("folder-root", "Research", 7),
+            _folder("folder-child", "src", parent_id="folder-root"),
+        ],
     )
 
     context = dsh_web._ephemeral_draft_context(user, draft_id, request)
     monkeypatch.setattr(
         dsh_web.Chats,
-        "get_chat_by_id",
+        "get_chat_metadata_by_id_and_user_id",
         lambda *_args: (_ for _ in ()).throw(
             AssertionError("an active in-memory draft must not query chats")
         ),
@@ -361,7 +606,7 @@ def test_ephemeral_draft_starts_in_the_selected_project(monkeypatch):
     assert context is not None
     assert context.session["project_id"] == 7
     assert context.session["context_state"]["workspace_folder_id"] == "folder-child"
-    assert context.workspace_root == "/home/user/workspace/.projects/7"
+    assert context.workspace_root == "/home/user/workspace/.projects/7/src"
     assert recovered is not None
     assert recovered.session["project_id"] == 7
     assert recovered.session["context_state"]["workspace_folder_id"] == "folder-child"
@@ -370,12 +615,16 @@ def test_ephemeral_draft_starts_in_the_selected_project(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_scoped_surface_resolves_once_with_the_request(monkeypatch):
+    import threading
+
     request = SimpleNamespace(query_params={"model": "model-a"})
     user = SimpleNamespace(id="user-a")
     context = SimpleNamespace(chat_id="chat-a")
     calls = []
+    event_loop_thread = threading.get_ident()
 
     def resolve(given_user, chat_id, given_request):
+        assert threading.get_ident() != event_loop_thread
         calls.append((given_user, chat_id, given_request))
         return context
 
@@ -386,3 +635,35 @@ async def test_scoped_surface_resolves_once_with_the_request(monkeypatch):
         is context
     )
     assert calls == [(user, "chat-a", request)]
+
+
+@pytest.mark.asyncio
+async def test_draft_model_reads_wait_for_initial_selection(monkeypatch):
+    import asyncio
+
+    user = SimpleNamespace(id="draft-owner")
+    context = SimpleNamespace(chat_id="draft-initialization")
+    monkeypatch.setattr(dsh_web, "_draft_contexts", {(user.id, context.chat_id): {}})
+    monkeypatch.setattr(dsh_web, "_draft_materialization_locks", {})
+    monkeypatch.setattr(dsh_web, "_resolve_scoped_surface_context", AsyncMock(return_value=context))
+    monkeypatch.setattr(dsh_web, "_ephemeral_draft_context", lambda *args: context)
+    creating = asyncio.Event()
+    selected = asyncio.Event()
+    paths = []
+
+    async def proxy(request, path, user, **kwargs):
+        paths.append(path)
+        if path == "api/session.create":
+            creating.set()
+            await selected.wait()
+        return path
+
+    monkeypatch.setattr(dsh_web, "_proxy_http", proxy)
+    create = asyncio.create_task(dsh_web.dsh_web_chat_proxy(None, context.chat_id, "api/session.create", user))
+    await creating.wait()
+    models = asyncio.create_task(dsh_web.dsh_web_chat_proxy(None, context.chat_id, "api/session.models", user))
+    await asyncio.sleep(0)
+    assert paths == ["api/session.create"]
+    selected.set()
+    await asyncio.gather(create, models)
+    assert paths == ["api/session.create", "api/session.models"]

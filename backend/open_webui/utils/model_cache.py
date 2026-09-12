@@ -1,10 +1,22 @@
 import logging
+import hashlib
+import json
 
 from fastapi import Request
 
 from open_webui.socket.utils import RedisDict
 
 log = logging.getLogger(__name__)
+
+
+def model_connection_cache_key(request: Request) -> str:
+    config = getattr(request.app.state, "config", None)
+    values = [
+        getattr(config, "ENABLE_OPENAI_API", True),
+        getattr(config, "OPENAI_API_BASE_URLS", []),
+        getattr(config, "OPENAI_API_CONFIGS", {}),
+    ]
+    return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
 
 
 async def invalidate_model_directory(request: Request):

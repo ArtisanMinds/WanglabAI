@@ -18,9 +18,7 @@
 		deleteFolderById,
 		updateFolderIsExpandedById,
 		updateFolderById,
-		updateFolderParentIdById,
-		getFolderById,
-		createNewFolder
+		getFolderById
 	} from '$lib/apis/folders';
 	import {
 		getChatById,
@@ -33,9 +31,9 @@
 	import ChevronDown from '../../icons/ChevronDown.svelte';
 	import ChevronRight from '../../icons/ChevronRight.svelte';
 	import Collapsible from '../../common/Collapsible.svelte';
-	import DragGhost from '$lib/components/common/DragGhost.svelte';
 
 	import FolderOpen from '$lib/components/icons/FolderOpen.svelte';
+	import Folder from '$lib/components/icons/Folder.svelte';
 	import EllipsisHorizontal from '$lib/components/icons/EllipsisHorizontal.svelte';
 
 	import ChatItem from './ChatItem.svelte';
@@ -54,9 +52,7 @@
 
 	export let className = '';
 
-	export let deleteFolderContents = true;
-
-	export let parentDragged = false;
+	export let deleteFolderContents = false;
 
 	export let onDelete = (e) => {};
 	export let onItemMove = (e) => {};
@@ -66,11 +62,7 @@
 	let showFolderModal = false;
 	let edit = false;
 
-	let showCreateSubFolderModal = false;
-	let createSubFolderParentId = null;
-
 	let draggedOver = false;
-	let dragged = false;
 
 	let name = '';
 
@@ -118,18 +110,12 @@
 	const onDragOver = (e) => {
 		e.preventDefault();
 		e.stopPropagation();
-		if (dragged || parentDragged) {
-			return;
-		}
 		draggedOver = true;
 	};
 
 	const onDrop = async (e) => {
 		e.preventDefault();
 		e.stopPropagation();
-		if (dragged || parentDragged) {
-			return;
-		}
 
 		if (folderElement.contains(e.target)) {
 			console.log('Dropped on the Button');
@@ -175,23 +161,7 @@
 
 							const { type, id, item } = data;
 
-							if (type === 'folder') {
-								open = true;
-								if (id === folderId) {
-									return;
-								}
-								// Move the folder
-								const res = await updateFolderParentIdById(localStorage.token, id, folderId).catch(
-									(error) => {
-										toast.error(`${error}`);
-										return null;
-									}
-								);
-
-								if (res) {
-									dispatch('update');
-								}
-							} else if (type === 'chat') {
+							if (type === 'chat') {
 								open = true;
 
 								let chat = await getChatById(localStorage.token, id).catch((error) => {
@@ -249,49 +219,7 @@
 
 	const onDragLeave = (e) => {
 		e.preventDefault();
-		if (dragged || parentDragged) {
-			return;
-		}
-
 		draggedOver = false;
-	};
-
-	const dragImage = new Image();
-	dragImage.src =
-		'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
-
-	let x;
-	let y;
-
-	const onDragStart = (event) => {
-		event.stopPropagation();
-		event.dataTransfer.setDragImage(dragImage, 0, 0);
-
-		// Set the data to be transferred
-		event.dataTransfer.setData(
-			'text/plain',
-			JSON.stringify({
-				type: 'folder',
-				id: folderId
-			})
-		);
-
-		dragged = true;
-		folderElement.style.opacity = '0.5'; // Optional: Visual cue to show it's being dragged
-	};
-
-	const onDrag = (event) => {
-		event.stopPropagation();
-
-		x = event.clientX;
-		y = event.clientY;
-	};
-
-	const onDragEnd = (event) => {
-		event.stopPropagation();
-
-		folderElement.style.opacity = '1'; // Reset visual cue after drag
-		dragged = false;
 	};
 
 	onMount(async () => {
@@ -320,13 +248,6 @@
 			folderElement.addEventListener('dragover', onDragOver);
 			folderElement.addEventListener('drop', onDrop);
 			folderElement.addEventListener('dragleave', onDragLeave);
-
-			// Event listener for when dragging starts
-			folderElement.addEventListener('dragstart', onDragStart);
-			// Event listener for when dragging occurs (optional)
-			folderElement.addEventListener('drag', onDrag);
-			// Event listener for when dragging ends
-			folderElement.addEventListener('dragend', onDragEnd);
 		}
 
 		if (folders[folderId]?.new) {
@@ -337,15 +258,12 @@
 	});
 
 	onDestroy(() => {
+		clearTimeout(isExpandedUpdateTimeout);
 		delete folderRegistry[folderId];
 		if (folderElement) {
 			folderElement.removeEventListener('dragover', onDragOver);
 			folderElement.removeEventListener('drop', onDrop);
 			folderElement.removeEventListener('dragleave', onDragLeave);
-
-			folderElement.removeEventListener('dragstart', onDragStart);
-			folderElement.removeEventListener('drag', onDrag);
-			folderElement.removeEventListener('dragend', onDragEnd);
 		}
 	});
 
@@ -361,6 +279,7 @@
 
 		if (res) {
 			toast.success($i18n.t('Folder deleted successfully'));
+			if ($selectedFolder?.id === folderId) selectedFolder.set(null);
 			onDelete(folderId);
 		}
 	};
@@ -492,12 +411,6 @@
 		void setFolderItems();
 	}
 
-	$: if (!open && chats !== null) {
-		chats = null;
-		chatsPage = 1;
-		hasMoreChats = false;
-	}
-
 	const renameHandler = async () => {
 		console.log('Edit');
 		await tick();
@@ -529,30 +442,6 @@
 
 		saveAs(blob, `folder-${folders[folderId].name}-export-${Date.now()}.json`);
 	};
-
-	const createSubFolderHandler = async ({ name, meta, data, parent_id }) => {
-		if (name === '') {
-			toast.error($i18n.t('Folder name cannot be empty.'));
-			return;
-		}
-
-		name = name.trim();
-
-		const res = await createNewFolder(localStorage.token, {
-			name,
-			data,
-			meta,
-			parent_id
-		}).catch((error) => {
-			toast.error(`${error}`);
-			return null;
-		});
-
-		if (res) {
-			toast.success($i18n.t('Folder created successfully'));
-			dispatch('update');
-		}
-	};
 </script>
 
 <DeleteConfirmDialog
@@ -576,33 +465,14 @@
 		<input type="checkbox" bind:checked={deleteFolderContents} />
 
 		<div class="text-xs text-gray-500">
-			{$i18n.t('Delete all contents inside this folder')}
+			{$i18n.t('Delete conversations in this group')}
 		</div>
 	</div>
 </DeleteConfirmDialog>
 
 <FolderModal bind:show={showFolderModal} edit={true} {folderId} onSubmit={updateHandler} />
 
-<FolderModal
-	bind:show={showCreateSubFolderModal}
-	parentId={createSubFolderParentId}
-	onSubmit={createSubFolderHandler}
-/>
-
-{#if dragged && x && y}
-	<DragGhost {x} {y}>
-		<div class=" bg-black/80 backdrop-blur-2xl px-2 py-1 rounded-lg w-fit max-w-40">
-			<div class="flex items-center gap-1">
-				<FolderOpen className="size-3.5" strokeWidth="2" />
-				<div class=" text-xs text-white line-clamp-1">
-					{folders[folderId].name}
-				</div>
-			</div>
-		</div>
-	</DragGhost>
-{/if}
-
-<div bind:this={folderElement} class="relative {className}" draggable="true">
+<div bind:this={folderElement} class="relative {className}" data-sidebar-directory={folderId}>
 	{#if draggedOver}
 		<div
 			class="absolute top-0 left-0 w-full h-full rounded-xs bg-gray-100/50 dark:bg-gray-700/20 bg-opacity-50 dark:bg-opacity-10 z-50 pointer-events-none touch-none"
@@ -636,6 +506,7 @@
 					await selectFolder();
 				}}
 				on:keydown={async (e) => {
+					if (e.target !== e.currentTarget) return;
 					if (e.key === 'Enter' || e.key === ' ') {
 						e.preventDefault();
 						await selectFolder();
@@ -646,7 +517,10 @@
 				}}
 			>
 				<button
-					class="text-gray-500 dark:text-gray-500 transition-all p-1 hover:bg-gray-200 dark:hover:bg-gray-850 rounded-lg"
+					type="button"
+					class="shrink-0 text-gray-500 p-1 hover:bg-gray-200 dark:hover:bg-gray-850 rounded-lg"
+					aria-label={`${$i18n.t(open ? 'Collapse' : 'Expand')}: ${folders[folderId].name}`}
+					aria-expanded={open}
 					on:click={(e) => {
 						e.stopPropagation();
 						e.stopImmediatePropagation();
@@ -654,30 +528,27 @@
 						isExpandedUpdateDebounceHandler();
 					}}
 				>
-					{#if folders[folderId]?.meta?.icon}
-						<div class="flex group-hover:hidden transition-all">
-							<Emoji className="size-3.5" shortCode={folders[folderId].meta.icon} />
-						</div>
-
-						<div class="hidden group-hover:flex transition-all p-[1px]">
-							{#if open}
-								<ChevronDown className=" size-3" strokeWidth="2.5" />
-							{:else}
-								<ChevronRight className=" size-3" strokeWidth="2.5" />
-							{/if}
-						</div>
+					{#if open}
+						<ChevronDown className="size-3" strokeWidth="2" />
 					{:else}
-						<div class="p-[1px]">
-							{#if open}
-								<ChevronDown className=" size-3" strokeWidth="2.5" />
-							{:else}
-								<ChevronRight className=" size-3" strokeWidth="2.5" />
-							{/if}
-						</div>
+						<ChevronRight className="size-3" strokeWidth="2" />
 					{/if}
 				</button>
 
-				<div class="translate-y-[0.5px] flex-1 justify-start text-start line-clamp-1">
+				<span class="shrink-0 text-gray-600 dark:text-gray-400" data-sidebar-folder-icon>
+					{#if folders[folderId]?.meta?.icon}
+						<Emoji className="size-4" shortCode={folders[folderId].meta.icon} />
+					{:else if open}
+						<FolderOpen className="size-4" />
+					{:else}
+						<Folder className="size-4" />
+					{/if}
+				</span>
+
+				<div
+					class="min-w-0 flex-1 text-start truncate"
+					title={folders[folderId].meta?.workspace_label ?? folders[folderId].name}
+				>
 					{#if edit}
 						<input
 							id="folder-{folderId}-input"
@@ -705,13 +576,11 @@
 							class="w-full h-full bg-transparent outline-hidden"
 						/>
 					{:else}
-						{folders[folderId].name}
+						{folders[folderId].meta?.workspace_label ?? folders[folderId].name}
 					{/if}
 				</div>
 
-				<button
-					class="absolute z-10 right-2 invisible group-hover:visible self-center flex items-center dark:text-gray-300"
-				>
+				<div class="shrink-0 self-center flex items-center text-gray-500 dark:text-gray-400">
 					<FolderMenu
 						onEdit={() => {
 							showFolderModal = true;
@@ -722,56 +591,21 @@
 						onExport={() => {
 							exportHandler();
 						}}
-						onCreateSub={() => {
-							createSubFolderParentId = folderId;
-							showCreateSubFolderModal = true;
-						}}
+						onNewChat={selectFolder}
 					>
-						<div class="p-1 dark:hover:bg-gray-850 rounded-lg touch-auto">
+						<div class="p-1 hover:bg-gray-200 dark:hover:bg-gray-850 rounded-lg touch-auto">
 							<EllipsisHorizontal className="size-4" strokeWidth="2.5" />
 						</div>
 					</FolderMenu>
-				</button>
+				</div>
 			</div>
 		</div>
 
 		<div slot="content" class="w-full">
-			{#if (folders[folderId]?.childrenIds ?? []).length > 0 || (chats ?? []).length > 0 || hasMoreChats}
+			{#if (chats ?? []).length > 0 || hasMoreChats}
 				<div
-					class="ml-3 pl-1 mt-[1px] flex flex-col overflow-y-auto scrollbar-hidden border-s border-gray-100 dark:border-gray-900"
+					class="ml-6 pl-1 mt-[1px] min-w-0 flex flex-col border-s border-gray-200 dark:border-gray-850"
 				>
-					{#if folders[folderId]?.childrenIds}
-						{@const children = folders[folderId]?.childrenIds
-							.map((id) => folders[id])
-							.sort((a, b) =>
-								a.name.localeCompare(b.name, undefined, {
-									numeric: true,
-									sensitivity: 'base'
-								})
-							)}
-
-						{#each children as childFolder (`${folderId}-${childFolder.id}`)}
-							<svelte:self
-								bind:folderRegistry
-								{folders}
-								folderId={childFolder.id}
-								{shiftKey}
-								parentDragged={dragged}
-								{onItemMove}
-								{onDelete}
-								on:import={(e) => {
-									dispatch('import', e.detail);
-								}}
-								on:update={(e) => {
-									dispatch('update', e.detail);
-								}}
-								on:change={(e) => {
-									dispatch('change', e.detail);
-								}}
-							/>
-						{/each}
-					{/if}
-
 					{#each chats ?? [] as chat (chat.id)}
 						<ChatItem
 							id={chat.id}

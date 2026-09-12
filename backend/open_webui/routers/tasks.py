@@ -8,12 +8,12 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from open_webui.config import ENABLE_ADMIN_CHAT_ACCESS, get_config_value
+from open_webui.config import ENABLE_ADMIN_CHAT_ACCESS
 from open_webui.constants import ERROR_MESSAGES
 from open_webui.internal.db import get_session
 from open_webui.models.agents import Agents
 from open_webui.models.chats import Chats, PLACEHOLDER_CHAT_TITLES
-from open_webui.utils.auth import get_verified_user
+from open_webui.utils.auth import get_admin_user, get_verified_user
 from open_webui.utils.new_api_billing import (
     NEW_API_BILLING_PENDING,
     authoritative_new_api_cost,
@@ -21,7 +21,6 @@ from open_webui.utils.new_api_billing import (
 from open_webui.utils.response import USAGE_COST_KEYS, normalize_usage
 from open_webui.utils.task import (
     DEFAULT_TITLE_GENERATION_PROMPT_TEMPLATE,
-    get_task_model_id,
     parse_generated_title,
     title_generation_template,
 )
@@ -72,21 +71,31 @@ def _models_for_request(request: Request) -> dict[str, dict]:
     return merged
 
 
-def _task_config(path: str, default: Any) -> Any:
-    value = get_config_value(path)
-    return default if value is None else value
+class TaskConfigForm(BaseModel):
+    TASK_MODEL: str
+    ENABLE_TITLE_GENERATION: bool
+    TITLE_GENERATION_PROMPT_TEMPLATE: str
 
 
-@router.get("/config")
+@router.get("/config", response_model=TaskConfigForm)
 async def get_task_config(request: Request, user=Depends(get_verified_user)):
+    config = request.app.state.config
     return {
-        "TASK_MODEL": _task_config("task.model.default", ""),
-        "TASK_MODEL_EXTERNAL": _task_config("task.model.external", ""),
-        "ENABLE_TITLE_GENERATION": _task_config("task.title.enable", True),
-        "TITLE_GENERATION_PROMPT_TEMPLATE": _task_config(
-            "task.title.prompt_template", ""
-        ),
+        "TASK_MODEL": config.TASK_MODEL,
+        "ENABLE_TITLE_GENERATION": config.ENABLE_TITLE_GENERATION,
+        "TITLE_GENERATION_PROMPT_TEMPLATE": config.TITLE_GENERATION_PROMPT_TEMPLATE,
     }
+
+
+@router.post("/config/update", response_model=TaskConfigForm)
+async def update_task_config(
+    request: Request,
+    form_data: TaskConfigForm,
+    user=Depends(get_admin_user),
+):
+    for key, value in form_data.model_dump().items():
+        setattr(request.app.state.config, key, value)
+    return await get_task_config(request, user)
 
 
 def _response_data(response: Any) -> dict | None:
@@ -229,7 +238,8 @@ async def generate_title(
     user=Depends(get_verified_user),
 ):
     """Generate a title through the selected OpenWebUI provider adapter."""
-    if not _task_config("task.title.enable", True):
+    config = request.app.state.config
+    if not config.ENABLE_TITLE_GENERATION:
         return JSONResponse(
             status_code=status.HTTP_200_OK,
             content={"detail": "Title generation is disabled"},
@@ -237,26 +247,41 @@ async def generate_title(
 
     models = _models_for_request(request)
     model_id = str(form_data.get("model") or "").strip()
+    configured_model = config.TASK_MODEL
+    if model_id and (model_id not in models or (configured_model and configured_model not in models)):
+        from open_webui.utils.models import get_all_models
+
+        await get_all_models(request, user=user)
+        models = _models_for_request(request)
     if not model_id or model_id not in models:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=ERROR_MESSAGES.MODEL_NOT_FOUND(),
         )
 
-    task_model_id = get_task_model_id(
-        model_id,
-        _task_config("task.model.default", ""),
-        _task_config("task.model.external", ""),
-        models,
+    task_model_id = configured_model or model_id
+    from open_webui.utils.agent_runtime import is_image_model
+
+    if configured_model and configured_model not in models:
+        raise HTTPException(status_code=503, detail="The configured title model is unavailable")
+    if is_image_model(models[task_model_id]):
+        raise HTTPException(status_code=400, detail="Choose a text model for title generation")
+    template = (
+        config.TITLE_GENERATION_PROMPT_TEMPLATE or DEFAULT_TITLE_GENERATION_PROMPT_TEMPLATE
     )
-    template = _task_config("task.title.prompt_template", "")
-    template = template or DEFAULT_TITLE_GENERATION_PROMPT_TEMPLATE
     content = title_generation_template(template, form_data.get("messages"), user)
     model = models[task_model_id]
     max_tokens = ((model.get("info") or {}).get("params") or {}).get("max_tokens", 1000)
     payload = {
         "model": task_model_id,
-        "messages": [{"role": "user", "content": content}],
+        "messages": [
+            {
+                "role": "system",
+                "content": "Generate a conversation title, never answer or carry out the conversation. "
+                'Return only a JSON object with one string field: "title".',
+            },
+            {"role": "user", "content": content},
+        ],
         "stream": False,
         # OpenWebUI's provider adapters consume ``max_tokens``.  The generic
         # OpenAI adapter translates it for reasoning models; Anthropic,
@@ -271,7 +296,9 @@ async def generate_title(
 
     from open_webui.routers.openai import generate_chat_completion
 
-    response = await generate_chat_completion(request, payload, user)
+    # The title task runs beside the chat request and owns its provider state.
+    title_request = Request({**request.scope, "state": {}})
+    response = await generate_chat_completion(title_request, payload, user, bypass_system_prompt=True)
     chat_id = str(form_data.get("chat_id") or "").strip()
     if chat_id:
         await _record_title_billing(
@@ -293,17 +320,25 @@ async def generate_and_persist_title(
     event_emitter=None,
 ) -> str | None:
     """Run one native OpenWebUI title task and persist only valid model output."""
-    try:
-        response = await generate_title(
-            request,
-            {"model": model_id, "messages": messages, "chat_id": chat_id},
-            user,
-        )
-        title = _title_from_response(response)
-    except Exception as error:
-        log.info("OpenWebUI title generation failed for chat %s: %s", chat_id, error)
-        return None
-    if not title:
+    title = None
+    for attempt in range(2):
+        try:
+            response = await asyncio.wait_for(
+                generate_title(
+                    request,
+                    {"model": model_id, "messages": messages, "chat_id": chat_id},
+                    user,
+                ),
+                timeout=60,
+            )
+            title = _title_from_response(response)
+        except Exception as error:
+            log.warning("OpenWebUI title generation failed for chat %s: %s", chat_id, error)
+            return None
+        if title:
+            break
+        log.warning("Title model returned no valid title for chat %s (attempt %s)", chat_id, attempt + 1)
+    if title is None:
         return None
     updated = await asyncio.to_thread(
         Chats.update_chat_title_if_current_in,

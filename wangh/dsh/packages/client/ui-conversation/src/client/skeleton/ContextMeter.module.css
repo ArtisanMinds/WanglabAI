@@ -1,10 +1,11 @@
-/* Context-occupancy ring beside the send button plus its click-open breakdown
-   panel (menu surface: r12, inverted hairline, shadow-lv3). */
-
 .root {
   position: relative;
   display: inline-flex;
+  --meter-pressure: var(--dsw-alias-label-tertiary);
 }
+
+.root[data-tone='warning'] { --meter-pressure: var(--dsw-alias-state-warn-primary); }
+.root[data-tone='critical'] { --meter-pressure: var(--dsw-alias-state-error-primary); }
 
 /* Same 28px circular hit target family as the composer's attach button. */
 .trigger {
@@ -32,7 +33,7 @@
 
 .fill {
   fill: none;
-  stroke: var(--dsw-alias-label-tertiary);
+  stroke: var(--meter-pressure);
   stroke-width: 2;
   stroke-linecap: round;
 }
@@ -43,7 +44,7 @@
   right: 0;
   z-index: 100;
   box-sizing: border-box;
-  width: 264px;
+  width: min(320px, calc(100vw - 32px));
   padding: 12px;
   border: 1px solid var(--dsw-alias-border-inverted);
   border-radius: 12px;
@@ -58,11 +59,19 @@
 .header {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 6px;
 }
 
+.heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
 .figures {
-  margin-left: auto;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
   color: var(--dsw-alias-label-primary);
@@ -70,7 +79,7 @@
 
 .percent {
   font-weight: 500;
-  color: var(--dsw-alias-label-primary);
+  color: var(--meter-pressure);
 }
 
 .headline {
@@ -116,8 +125,7 @@
 }
 
 .colorTools {
-  /* The design platform ships no purple static token; violet-400 literal. */
-  --meter-tint: rgb(167, 139, 250);
+  --meter-tint: var(--dsw-alias-state-success-secondary);
 }
 
 .colorMessages {
@@ -144,4 +152,56 @@
   margin: 0;
   font-variant-numeric: tabular-nums;
   color: var(--dsw-alias-label-primary);
+}
+
+.actions { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--dsw-alias-border-l2); }
+.lastCompaction {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 10px;
+  color: var(--dsw-alias-label-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+.confirmation, .error { margin: 0 0 10px; }
+.error { color: var(--dsw-alias-state-error-primary); }
+.buttons { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.buttons button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 32px; padding: 6px 10px; border: none; border-radius: 6px; background: transparent; color: var(--dsw-alias-label-secondary); cursor: pointer; font: inherit; }
+.buttons button:hover { background: var(--dsw-alias-interactive-bg-hover); }
+.buttons button:disabled { opacity: 0.5; cursor: default; }
+.buttons .confirmButton {
+  background: var(--dsw-alias-label-primary);
+  color: var(--dsw-specific-menu);
+  font-weight: 500;
+}
+.buttons .confirmButton:hover { background: var(--dsw-alias-label-secondary); }
+
+.compact {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+  transition: background-color 140ms, color 140ms;
+}
+
+.compact:hover,
+.compact:focus-visible {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.compact:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .compact { transition: none; }
 }

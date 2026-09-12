@@ -389,28 +389,38 @@ export class Session implements SessionFace {
     this.openError = null
     this.hasMore = false
     this.conversation.replaceWindow([], false)
+    // A prompt can be accepted on the host before the blank session's scope
+    // reaches this client.  The mux event is retained by acceptLiveEvent while
+    // cold; stitch it into the newly opened blank window immediately so the
+    // first token is visible without a history round-trip or navigation.
+    const buffered = this.liveBuffer
+    this.liveBuffer = []
+    for (const item of buffered) this.appendLive(item.event, item.view)
     this.notifier.markDirty()
   }
 
-  /** Promote a blank draft to a materialized session and backfill its history once. */
+  /** Promote a blank draft and backfill history without interrupting its live window. */
   async promoteMaterialized(): Promise<void> {
     this.blankBit = false
-    if (this.historySkippedForBlank && this.openState === 'open') {
-      this.openGeneration++
-      this.openPromise = null
-      this.openState = 'cold'
-      this.openError = null
-      this.events = []
-      this.views = []
-      this.baseSeq = 0
-      this.hasMore = false
-      this.liveBuffer = []
-      this.subscribedLastSeq = null
-      this.conversation.replaceWindow([], false)
-    }
-    this.historySkippedForBlank = false
     this.notifier.markDirty()
-    await this.open()
+    if (!this.historySkippedForBlank || this.openState !== 'open') {
+      await this.open()
+      return
+    }
+    if (this.openPromise !== null) return this.openPromise
+    const generation = this.openGeneration
+    const promise = this.history({ maxMessages: PAGE_MESSAGES }).then(({ result }) => {
+      if (generation !== this.openGeneration || this.openState !== 'open') return
+      if (!result.ok) return
+      this.installWindow(result.value.events, result.value.hasMore, result.value.projections)
+      this.historySkippedForBlank = false
+    }).catch((error: unknown) => {
+      console.error('[web-runtime] materialized history failed:', error)
+    }).finally(() => {
+      if (this.openPromise === promise) this.openPromise = null
+    })
+    this.openPromise = promise
+    await promise
   }
 
   /** Page up: pull one earlier page with the window's first seq as beforeSeq and prepend. */
@@ -692,6 +702,15 @@ export class Session implements SessionFace {
    *  baseline cannot overwrite a newer push frame); the window events themselves are
    *  never folded — the host is the only computation site. */
   private installWindow(entries: HistoryEntry[], hasMore: boolean, projections?: ProjectionsBaseline): void {
+    // A history snapshot may predate chunks already rendered while the request
+    // was in flight. Preserve that live tail before replacing the window.
+    const historyTail = entries.at(-1)?.event.seq ?? -1
+    const newer = this.events.flatMap((event, index) => {
+      if (event.seq <= historyTail) return []
+      const view = this.views[index]
+      return [{ event, ...(view === undefined ? {} : { view }) }]
+    })
+    entries = [...entries, ...newer]
     this.events = entries.map(e => e.event)
     this.views = entries.map(e => e.view)
     this.baseSeq = this.events[0]?.seq ?? 0
@@ -723,11 +742,11 @@ export class Session implements SessionFace {
    *  raw range, which lets Conversation Definitions correlate every recorded event between its
    *  ends and lets a compaction checkpoint resolve its cited summary event. */
   private acceptLiveEvent(event: SessionEvent, view?: ToolEventView): void {
-    if (this.openState === 'loading' || this.stitching) {
+    if (this.openState === 'cold' || this.openState === 'loading' || this.stitching) {
       this.liveBuffer.push({ event, view })
       return
     }
-    if (this.openState !== 'open') return // cold/error: no window upkeep (history fully backfills on open)
+    if (this.openState !== 'open') return // Failed opens backfill from history on retry.
     const tailSeq = this.windowTailSeq()
     if (tailSeq !== null && event.seq > tailSeq + 1) {
       this.liveBuffer.push({ event, view })

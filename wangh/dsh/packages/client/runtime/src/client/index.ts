@@ -183,14 +183,14 @@ declare module '@deepseek-ai/cordis' {
     'connection/reset'(): void
     /**
      * Retarget the resident WangH embed after its empty conversation changes
-     * workspace. The runtime owns the stream generation, so feature plugins
-     * request the reconnect instead of starting a second connection owner.
-     * @mode emit
-     * @param sessionId - DSH session created for the selected workspace.
+     * workspace. Await completion before publishing the new binding or
+     * closing its picker; the existing scoped transport stays connected.
+     * @mode serial
+     * @param sessionId - Host-selected DSH session for the workspace.
      * @param workspaceRoot - filesystem root bound to that session.
      * @param blank - whether the host still owns an unmaterialized draft.
      */
-    'runtime/rebind-embedded-target'(sessionId: SessionId, workspaceRoot: string, blank?: boolean): void
+    'runtime/rebind-embedded-target'(sessionId: SessionId, workspaceRoot: string, blank?: boolean): Promise<void> | void
   }
   interface Context {
     slots: import('./slots.ts').SlotRegistry
@@ -318,9 +318,9 @@ export function apply(ctx: Context): void {
       }
     },
   }, dshEmbedded() ? { streamOpenTimeoutMs: 250 } : undefined)
-  ctx.on('runtime/rebind-embedded-target', (sessionId, workspaceRoot, blank) => {
+  ctx.on('runtime/rebind-embedded-target', async (sessionId, workspaceRoot, blank) => {
     sessions.rebindEmbeddedTarget(sessionId, workspaceRoot, blank)
-    void sessions.activateEmbeddedTarget().catch(() => undefined)
+    await sessions.activateEmbeddedTarget(blank !== true)
   })
   if (typeof window !== 'undefined' && dshEmbedded() && window.parent !== window) {
     const rebind = (event: MessageEvent): void => {
@@ -347,7 +347,7 @@ export function apply(ctx: Context): void {
           if (outcome.kind === 'failed') throw outcome.error
           return outcome.kind === 'ready'
         })
-        : sessions.activateEmbeddedTarget().then(() => true)
+        : sessions.activateEmbeddedTarget(!target.blank).then(() => true)
       ).then((ready) => {
         if (!ready || requestGeneration !== embeddedRebindGeneration
           || targetGeneration !== streamTargetGeneration) return

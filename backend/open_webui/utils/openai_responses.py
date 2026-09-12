@@ -855,6 +855,9 @@ async def responses_events_to_chat_completions_sse(
 
     async for event in events:
         event_type = event.get("type", "")
+        response = event.get("response")
+        if isinstance(response, dict) and response.get("model"):
+            model_id = response["model"]
 
         if event.get("error") or event_type in {"response.failed", "response.incomplete"}:
             if not done_sent:

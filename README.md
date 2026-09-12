@@ -1,11 +1,10 @@
 # WanglabAI
 
-WanglabAI `0.6.0-rc.31` 是一个以 OpenWebUI 为控制面、DSH 为原生 Agent
+WanglabAI `0.6.2` 是一个以 OpenWebUI 为控制面、DSH 为原生 Agent
 界面与会话运行时、Terminals/OpenTerminal 为隔离执行边界的多租户 Harness。
 
-当前 RC.31 预览发布在 [http://127.0.0.1:9900](http://127.0.0.1:9900)，原地复用
-`wanglabai-rc13` 测试栈已恢复的数据库、Redis、工作区和状态卷。`0.5.10` 的生产镜像
-与数据保持独立，预览发布不挂接生产数据卷；旧 RC 预览不再保留。
+正式服务在 [https://seuai.chat](https://seuai.chat)，宿主端口为 `3001`。
+数据库、Redis、上传文件、会话历史和工作区保存在 SATA，部署名称统一使用 `wanglabai`。
 
 ## 产品主路径
 
@@ -31,8 +30,8 @@ Terminal 操作才会创建，同一活跃用户的多个对话复用该 executo
 - 500–1,000 个注册账号只增加数据库记录；20+ 常驻用户不会线性增加 DSH 进程。
 
 扩容依据是活跃 Run、DSH event-loop 延迟、provider 延迟、executor 冷启动率与宿主
-资源，而不是注册用户数。完整资源所有权、请求流程、路径与扩容约束见
-[WANGH_NEXT_DEVELOPMENT_REPORT.md](WANGH_NEXT_DEVELOPMENT_REPORT.md)。
+资源，而不是注册用户数。部署资源与持久卷见
+[生产配置](wangh/deploy/production/compose.json)。
 
 ## 已移除的旧能力
 
@@ -43,13 +42,9 @@ Interpreter、浏览器直连 Terminal/Tool Server 管理入口已经移除或�
 
 WangH 公开 `Chat` 与 `Work` 两个内置模式；它们继续沿用 DSH 兼容 id `minimal` 与
 `standard`，但界面不暴露这些内部名称、Cordis composition 或旧 Creator 术语。
-两个模式都只默认启用 Shell、文件发现/读取、图片读取、Skill loader、时间上下文与
-压缩等基础运行能力，这些能力不占用拓展菜单。`Chat` 提供默认关闭的 Search、Fetch
-和 Code 拓展；`Work` 在此基础上再提供默认关闭的文档 Skill、后台任务、子代理、
-工作流和用户询问。用户明确打开后 Agent 才能看到并调用对应 Tool 或 Skill。
-`Custom` 不是 Skill，而是用户以 Chat 或 Work 为基础命名并保存的个人模式；它持久化
-该用户选择的 Skill 与 Tool 组合。输入区拓展菜单直接读取当前 DSH Session 的原生
-Tool 与 Skill 目录，菜单不生成未安装能力。管理员管理的模型是用户模型目录的唯一来源，模型
+基础文件处理、文档工具、终端和网页读取自动开启。`Chat` 的网页搜索由用户切换，
+`Work` 自动开启搜索、规划、后台作业、子代理和交互询问。市场展示各模式的实际能力；
+输入区拓展菜单提供搜索、目标和市场入口。管理员管理的模型是用户模型目录的唯一来源，模型
 协议、头像、标签和访问权限不由 DSH 数据库自行扩充。
 
 模式只在对话开始前决定 Harness 能力组合；切换模型只更新该会话的模型路由与
@@ -68,16 +63,14 @@ reasoning、缓存或 usage 字段。
 搜索调用 `wanglab-mcp` 中立检索 provider，抓取调用 DSH HTTP provider，不再发起
 第二个模型请求，也不把 GPT、Claude、Gemini 或 Grok 的工具调用转成 DeepSeek 搜索。
 
-## 候选开发
+## 正式部署
 
 ```bash
-npm install
-npm run build
-PYTHONPATH=backend .venv/bin/pytest -q backend/open_webui/test/unit
+docker compose --env-file wangh/deploy/production/.env -f wangh/deploy/production/compose.json up -d
 ```
 
-候选镜像、XFS project quota、滚动发布和浏览器验收步骤见
-[wangh/deploy/candidate/README.md](wangh/deploy/candidate/README.md)。上游 DSH、
+正式版本 0.6.2 使用 3001 端口，对外地址为 https://seuai.chat。
+部署与数据位置见 [wangh/deploy/production/README.md](wangh/deploy/production/README.md)。上游 DSH、
 Terminals 与 OpenTerminal 必须通过 `wangh/deploy/sync-wangh-upstreams.py` 的锁定
 版本和 overlay 流程更新，不能直接覆盖子目录。
 

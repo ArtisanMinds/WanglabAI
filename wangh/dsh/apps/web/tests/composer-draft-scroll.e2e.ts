@@ -255,6 +255,12 @@ describe('web e2e: composer draft scrolling', () => {
     scaffold = await launchWebScaffold({})
     browser = await chromium.launch()
     page = await newEnglishPage(browser)
+    await page.addInitScript(() => {
+      const supports = CSS.supports.bind(CSS)
+      CSS.supports = ((property: string, value?: string) => property === 'field-sizing'
+        ? false
+        : value === undefined ? supports(property) : supports(property, value))
+    })
     tripwire = watchConsole(page)
     await page.goto(scaffold.baseUrl, { waitUntil: 'load' })
     await page.waitForSelector('[class*="frame"]', { timeout: 30_000 })
@@ -463,6 +469,44 @@ describe('web e2e: composer draft scrolling', () => {
     await compareOrRefreshGolden(GEOMETRY_EXPECTED, renderGeometry(top, bottom, trailingNewline, pasted), MODE)
     expect(tripwire.pageErrors).toEqual([])
   }, 60_000)
+
+  it('uses native plain-text scrolling and preserves paste, undo, and decorated transitions', async () => {
+    const nativePage = await newEnglishPage(browser)
+    try {
+      await nativePage.goto(scaffold.baseUrl)
+      const input = nativePage.locator('textarea:enabled').first()
+      await input.waitFor()
+      await input.fill(DRAFT_TRAILING_NEWLINE)
+      expect(await input.getAttribute('data-native-sizing')).toBe('true')
+      expect(await input.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true)
+      expect(await input.evaluate(el => el.closest<HTMLElement>('[data-input-scroll]')?.scrollTop)).toBe(0)
+      await input.press('Control+Home')
+      await expect.poll(() => input.evaluate(el => el.scrollTop < Number.parseFloat(getComputedStyle(el).lineHeight))).toBe(true)
+      await input.press('Control+End')
+      await expect.poll(() => input.evaluate(el =>
+        el.scrollHeight - el.clientHeight - el.scrollTop < Number.parseFloat(getComputedStyle(el).lineHeight),
+      )).toBe(true)
+      await input.evaluate((el, text) => {
+        const data = new DataTransfer()
+        data.setData('text/plain', text)
+        el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }))
+      }, DRAFT)
+      await expect.poll(() => input.inputValue()).toBe(DRAFT_TRAILING_NEWLINE + DRAFT)
+      await expect.poll(() => input.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(1)
+      await input.press('Control+z')
+      await expect.poll(() => input.inputValue()).toBe(DRAFT_TRAILING_NEWLINE)
+      await input.fill('@src/')
+      await expect.poll(() => input.getAttribute('data-native-sizing')).toBeNull()
+      await input.fill(DRAFT)
+      await expect.poll(() => input.getAttribute('data-native-sizing')).toBe('true')
+      await expect.poll(() => input.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(1)
+      await nativePage.setViewportSize({ width: 390, height: 844 })
+      expect(await input.evaluate(el => el.getBoundingClientRect().right <= innerWidth)).toBe(true)
+      expect(await input.evaluate(el => getComputedStyle(el).color)).not.toBe('rgba(0, 0, 0, 0)')
+    } finally {
+      await nativePage.close()
+    }
+  })
 
   it('commits exactly the fixtures it reads', async () => {
     // Zero model calls, so the scenario records no session fixture: the geometry

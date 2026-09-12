@@ -23,7 +23,7 @@
   - img
   - text: Runtime environment WangH
 - paragraph: partial
-- status: Deep diving...
+- status: Responding…
 - textbox "Parent session offline; sending is unavailable but you can still stop the run" [disabled]
 - button "Upload files" [disabled]:
   - img

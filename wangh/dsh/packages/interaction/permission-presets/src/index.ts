@@ -367,8 +367,9 @@ export class PermissionPresetService extends Service {
   }
 
   /**
-   * Record a changed preset, then update each changed knob through its own
-   * setter. Selecting the effective preset again appends nothing.
+   * Update changed knobs through their setters before recording the preset.
+   * A rejected sandbox transition leaves the selected preset unchanged.
+   * Selecting the effective preset again appends nothing.
    * @param session - the session the switch belongs to.
    * @param name - the preset to switch to; unknown names throw.
    */
@@ -379,9 +380,7 @@ export class PermissionPresetService extends Service {
   /** Apply one preset with the caller-selected live or initialization policy writer. */
   private apply(session: Session, name: string, setApproval: (policy: ApprovalPolicy) => void): void {
     const spec = this.resolve(name)
-    if (this.current(session.events) !== name) {
-      session.append('permission/preset', { preset: name })
-    }
+    const changed = this.current(session.events) !== name
     const events = session.events
     if (spec.sandbox !== (effectiveSandboxMode(events) ?? this.ctx.shell.sandboxMode)) {
       setSandboxMode(session, spec.sandbox)
@@ -389,6 +388,7 @@ export class PermissionPresetService extends Service {
     if (spec.approval !== (effectiveApprovalPolicy(events) ?? this.ctx.approval.config.policy ?? 'ask')) {
       setApproval(spec.approval)
     }
+    if (changed) session.append('permission/preset', { preset: name })
   }
 
   /**

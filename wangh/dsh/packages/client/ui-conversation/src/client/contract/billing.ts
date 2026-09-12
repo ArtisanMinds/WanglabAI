@@ -6,6 +6,7 @@ export type BillingSummary =
     readonly turn: number
     readonly active: boolean
     readonly turnCost: string
+    readonly turnCosts: Readonly<Record<string, string>>
     readonly conversationCost: string
     readonly currency: 'CNY'
   }
@@ -13,6 +14,7 @@ export type BillingSummary =
     readonly state: 'settled'
     readonly turn: number
     readonly turnCost: string
+    readonly turnCosts: Readonly<Record<string, string>>
     readonly conversationCost: string
     readonly currency: 'CNY'
   }

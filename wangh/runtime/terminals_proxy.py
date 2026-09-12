@@ -654,6 +654,11 @@ async def purge_agent_workspace(request: Request, body: dict):
     policy_id = str(body.get("policy_id") or "default").strip()
     if not user_id or not policy_id:
         raise HTTPException(status_code=400, detail="user_id and policy_id are required")
+    if "workspace_root" in body:
+        root = body["workspace_root"]
+        if not isinstance(root, str) or not re.fullmatch(r"/home/user/workspace/\.wangh/chats/[0-9a-f]{64}", root):
+            raise HTTPException(status_code=400, detail="Only private conversation directories may be purged")
+        return await request.app.state.backend.purge_agent_conversation(user_id, root)
     purge = getattr(request.app.state.backend, "purge_agent_workspace", None)
     if purge is None:
         raise HTTPException(

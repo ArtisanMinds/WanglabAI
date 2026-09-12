@@ -2,7 +2,7 @@ import { useState } from 'react'
 import type { ContextMessageNode } from '@deepseek-ai/dsh-client-runtime/client'
 import { isTimeContextSource } from '@deepseek-ai/dsh-client-runtime/client'
 import type { ChatViewSlotProps } from '../contract/slots.ts'
-import { DisclosureRow, IconBrowseOutline16 } from '@deepseek-ai/dsh-client-ui-primitives'
+import { classifyLinkPath, DisclosureRow, IconBrowseOutline16, IconSkillOutline16, LinkIcon } from '@deepseek-ai/dsh-client-ui-primitives'
 import { ReferenceIcon } from '../reference/ReferenceIcon.tsx'
 import { contextBody } from './ContextBody.tsx'
 import css from './ContextInjectionRow.module.css'
@@ -39,9 +39,13 @@ function sourceLabel(label: string | null, t: ChatViewSlotProps['t']): string | 
  * @returns A collapsed context row with a bounded, form-specific body.
  */
 export function ContextInjectionRow({ content, source, provenance, form, t }: ContextInjectionRowProps) {
-  if (isTimeContextSource(source)) return null
   const [open, setOpen] = useState(false)
-  const label = sourceLabel(provenance.label, t)
+  if (isTimeContextSource(source)) return null
+  const skill = typeof source === 'object' && source !== null
+    && 'kind' in source && source.kind === 'skill-invocation'
+  const file = typeof source === 'object' && source !== null
+    && 'kind' in source && source.kind === 'plugin' && 'plugin' in source && source.plugin === 'openwebui-files'
+  const label = file ? null : sourceLabel(provenance.label, t)
   // Resolved rather than declared: a form whose fields are unreadable renders
   // the opaque body, and the marker must say what the row actually shows.
   const { rendered, summary, body } = contextBody(form, { content, source, t })
@@ -49,18 +53,20 @@ export function ContextInjectionRow({ content, source, provenance, form, t }: Co
   return (
     <DisclosureRow
       className={css.root}
-      icon={provenance.role === 'recall'
+      icon={file ? <LinkIcon kind={classifyLinkPath(summary ?? '')} size={14} /> : provenance.role === 'recall'
         ? <span data-context-recall-icon><ReferenceIcon kind="session" /></span>
-        : <IconBrowseOutline16 size={14} />}
+        : skill ? <IconSkillOutline16 size={14} /> : <IconBrowseOutline16 size={14} />}
       chevronClassName={css.chevron}
-      title={t(provenance.role === 'recall' ? 'message.contextRecall' : 'message.contextInjection')}
-      collapsedContent={label === null ? undefined : (
+      title={t(file ? 'message.fileContext' : skill ? 'message.skillLoaded' : provenance.role === 'recall' ? 'message.contextRecall' : 'message.contextInjection')}
+      collapsedContent={label === null && summary === null ? undefined : (
         /* ToolRow's separator shape: an aria-hidden dot, so the accessible name
            stays the two readable parts and the two disclosure rows expose one
            name shape. A source that names no producer drops the dot with it. */
         <>
-          <span className={css.sep} aria-hidden />
-          <span className={css.source} data-context-source>{label}</span>
+          {label !== null && <>
+            <span className={css.sep} aria-hidden />
+            <span className={css.source} data-context-source>{label}</span>
+          </>}
           {summary !== null && (
             <>
               <span className={css.sep} aria-hidden />

@@ -40,7 +40,11 @@ function readString(record: Record<string, unknown>, key: string): string | null
   return typeof value === 'string' && value.length > 0 ? value : null
 }
 
-/** Runtime clock snapshots are model context, not transcript content. */
+/**
+ * Identify runtime clock context excluded from the visible transcript.
+ * @param value - durable message provenance to inspect.
+ * @returns whether the time-context plugin produced this message.
+ */
 export function isTimeContextSource(value: unknown): boolean {
   const record = asRecord(value)
   if (record === null || readString(record, 'kind') !== 'plugin') return false

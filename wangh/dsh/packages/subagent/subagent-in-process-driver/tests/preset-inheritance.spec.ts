@@ -14,6 +14,8 @@ import { Context } from '@deepseek-ai/cordis'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
 import Include from '@deepseek-ai/cordis-plugin-include'
 import type { Agent } from '@deepseek-ai/dsh-agent'
+import { installModelSelection } from '@deepseek-ai/dsh-agent'
+import { createUserMessage, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
 import AgentPresets from '@deepseek-ai/dsh-agent-presets'
@@ -41,8 +43,10 @@ async function setupPresetHost(): Promise<{ ctx: Context; adapter: MockAdapter; 
   await mountAgentLoopTestDependencies(ctx)
   await ctx.plugin(AgentLoop, { agents: [] })
   await ctx.plugin(AgentPresets, { default: 'coding', roots: ROOTS, includeUserRoot: false })
-  const adapter = new MockAdapter([textResponse('parent idle'), textResponse('child done')])
-  ctx.llm.registerAdapter(['mock'], adapter)
+  const adapter = new MockAdapter([textResponse('parent idle'), textResponse('child done')], {
+    efforts: ['low', 'high'].map(id => ({ id: ReasoningEffortId(id), name: id })),
+  })
+  ctx.llm.registerAdapter(['mock', 'routed', 'other'], adapter)
   const handle = await ctx.agents.create({
     sessionId: SessionId('parent'),
     agentOptions: { provider: 'mock', model: 'mock' },
@@ -67,6 +71,33 @@ function spawnRequest(parent: Agent) {
 }
 
 describe('a child agent composed in-process', () => {
+  it.each([
+    [undefined, 'routed', 'current-model', 'high'],
+    [{ model: 'other-model' }, 'routed', 'other-model', undefined],
+    [{ provider: 'other', model: 'other-model', reasoningEffort: ReasoningEffortId('low') }, 'other', 'other-model', 'low'],
+  ] as const)('inherits the routed model and clears route-owned effort when overridden: %j', async (requested, provider, model, effort) => {
+    const { parent, adapter } = await setupPresetHost()
+    installModelSelection(parent.ctx, {
+      current: { provider: 'routed', model: 'current-model', reasoningEffort: ReasoningEffortId('high') },
+      assembled: undefined,
+    })
+    parent.followup(createUserMessage({ content: [{ type: 'text', text: 'parent request' }], source: { kind: 'user' } }))
+    await parent.whenIdle()
+    expect(parent.options).toMatchObject({ provider: 'mock', model: 'mock' })
+    const run = await startInProcessRun({
+      ...spawnRequest(parent),
+      ...requested === undefined ? {} : { agentOptions: requested },
+    }, {})
+    try {
+      expect((await run.result).stopReason).toBe('completed')
+      const request = adapter.requests.at(-1)
+      expect(request).toMatchObject({ provider, model })
+      expect(request?.reasoningEffort).toBe(effort)
+    } finally {
+      await run.dispose()
+    }
+  })
+
   it('reaches the model with its parent\'s preset tools', async () => {
     const { ctx, adapter, parent } = await setupPresetHost()
 

@@ -1,33 +1,64 @@
 import asyncio
+import importlib
+import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
-from open_webui.routers import tasks
-from open_webui.utils.task import get_task_model_id, parse_generated_title
+import pytest
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.testclient import TestClient
+
+from open_webui.models.models import ModelModel
+from open_webui.routers import openai, tasks
+from open_webui.utils.task import parse_generated_title
 
 
 def _request(models):
-    state = SimpleNamespace(MODELS=models, OPENAI_MODELS=dict(models))
-    return SimpleNamespace(app=SimpleNamespace(state=state), state=SimpleNamespace())
+    state = SimpleNamespace(
+        MODELS=models,
+        OPENAI_MODELS=dict(models),
+        config=SimpleNamespace(
+            TASK_MODEL="",
+            ENABLE_TITLE_GENERATION=True,
+            TITLE_GENERATION_PROMPT_TEMPLATE="",
+        ),
+    )
+    return Request({"type": "http", "app": SimpleNamespace(state=state), "headers": []})
 
 
-def test_task_config_reads_persisted_paths():
+def test_task_config_reads_application_configuration():
+    request = _request({})
     values = {
-        "task.model.default": "local-title",
-        "task.model.external": "external-title",
-        "task.title.enable": False,
-        "task.title.prompt_template": "Title: {{MESSAGES}}",
-    }
-
-    with patch.object(tasks, "get_config_value", side_effect=values.get):
-        config = asyncio.run(tasks.get_task_config(SimpleNamespace()))
-
-    assert config == {
-        "TASK_MODEL": "local-title",
-        "TASK_MODEL_EXTERNAL": "external-title",
+        "TASK_MODEL": "title-model",
         "ENABLE_TITLE_GENERATION": False,
         "TITLE_GENERATION_PROMPT_TEMPLATE": "Title: {{MESSAGES}}",
     }
+    request.app.state.config = SimpleNamespace(**values)
+
+    assert asyncio.run(tasks.get_task_config(request)) == values
+
+
+def test_task_config_update_is_admin_only_and_uses_persistent_application_settings():
+    app = FastAPI()
+    app.include_router(tasks.router)
+    app.state.config = _request({}).app.state.config
+    app.dependency_overrides[tasks.get_verified_user] = lambda: SimpleNamespace(role="user")
+    form = {
+        "TASK_MODEL": "gpt-title",
+        "ENABLE_TITLE_GENERATION": False,
+        "TITLE_GENERATION_PROMPT_TEMPLATE": "Title: {{MESSAGES}}",
+    }
+    with TestClient(app) as client:
+        response = client.post("/config/update", json=form)
+        assert response.status_code == 401
+        assert app.state.config.TASK_MODEL == ""
+
+        app.dependency_overrides[tasks.get_admin_user] = lambda: SimpleNamespace(role="admin")
+        response = client.post("/config/update", json=form)
+
+    assert response.status_code == 200
+    assert response.json() == form
+    assert app.state.config.TASK_MODEL == "gpt-title"
 
 
 def test_generated_title_extracts_openwebui_json_without_prompt_fallback():
@@ -96,6 +127,28 @@ def test_numeric_generated_title_is_not_persisted_or_emitted():
     emit.assert_not_awaited()
 
 
+def test_invalid_title_retries_once_and_only_persists_the_structured_result():
+    generate = AsyncMock(side_effect=[
+        {"choices": [{"message": {"content": "An unstructured reply"}}]},
+        {"choices": [{"message": {"content": '{"title":"Image editing"}'}}]},
+    ])
+    update = MagicMock(return_value=SimpleNamespace(title="Image editing"))
+    emit = AsyncMock()
+    with (
+        patch.object(tasks, "generate_title", generate),
+        patch.object(tasks.Chats, "update_chat_title_if_current_in", update),
+    ):
+        title = asyncio.run(tasks.generate_and_persist_title(
+            _request({}), SimpleNamespace(id="owner"), chat_id="chat-title",
+            model_id="image", messages=[{"role": "user", "content": "Edit this image"}],
+            event_emitter=emit,
+        ))
+    assert title == "Image editing"
+    assert generate.await_count == 2
+    update.assert_called_once_with("chat-title", "Image editing", tasks.PLACEHOLDER_CHAT_TITLES)
+    emit.assert_awaited_once_with({"type": "chat:title", "data": "Image editing"})
+
+
 def test_external_title_uses_external_task_model_and_max_tokens():
     models = {
         "chat-model": {"id": "chat-model", "owned_by": "openai"},
@@ -105,16 +158,12 @@ def test_external_title_uses_external_task_model_and_max_tokens():
             "info": {"params": {"max_tokens": 77}},
         },
     }
-    values = {
-        "task.title.enable": True,
-        "task.model.default": "local-title",
-        "task.model.external": "title-model",
-        "task.title.prompt_template": "{{MESSAGES}}",
-    }
+    request = _request(models)
+    request.app.state.config.TASK_MODEL = "title-model"
+    request.app.state.config.TITLE_GENERATION_PROMPT_TEMPLATE = "{{MESSAGES}}"
     completion = AsyncMock(return_value={"choices": []})
 
     with (
-        patch.object(tasks, "get_config_value", side_effect=values.get),
         patch(
             "open_webui.routers.openai.generate_chat_completion",
             completion,
@@ -122,7 +171,7 @@ def test_external_title_uses_external_task_model_and_max_tokens():
     ):
         asyncio.run(
             tasks.generate_title(
-                _request(models),
+                request,
                 {"model": "chat-model", "messages": []},
                 SimpleNamespace(email="user@example.com"),
             )
@@ -134,26 +183,23 @@ def test_external_title_uses_external_task_model_and_max_tokens():
     assert "max_completion_tokens" not in payload
 
 
-def test_ollama_title_uses_max_tokens_without_cross_connection_fallback():
+@pytest.mark.parametrize("connection_type", ["local", "external"])
+def test_title_model_is_shared_across_connection_types(connection_type):
     models = {
-        "ollama-model": {
-            "id": "ollama-model",
-            "owned_by": "ollama",
-            "connection_type": "local",
+        "chat-model": {
+            "id": "chat-model",
+            "owned_by": "openai",
+            "connection_type": connection_type,
             "info": {"params": {"max_tokens": 64}},
         },
-        "external-title": {"id": "external-title", "owned_by": "openai"},
+        "title-model": {"id": "title-model", "owned_by": "openai"},
     }
-    values = {
-        "task.title.enable": True,
-        "task.model.default": "",
-        "task.model.external": "external-title",
-        "task.title.prompt_template": "{{MESSAGES}}",
-    }
+    request = _request(models)
+    request.app.state.config.TASK_MODEL = "title-model"
+    request.app.state.config.TITLE_GENERATION_PROMPT_TEMPLATE = "{{MESSAGES}}"
     completion = AsyncMock(return_value={"choices": []})
 
     with (
-        patch.object(tasks, "get_config_value", side_effect=values.get),
         patch(
             "open_webui.routers.openai.generate_chat_completion",
             completion,
@@ -161,20 +207,226 @@ def test_ollama_title_uses_max_tokens_without_cross_connection_fallback():
     ):
         asyncio.run(
             tasks.generate_title(
-                _request(models),
-                {"model": "ollama-model", "messages": []},
+                request,
+                {"model": "chat-model", "messages": []},
                 SimpleNamespace(email="user@example.com"),
             )
         )
 
     payload = completion.await_args.args[1]
-    assert payload["model"] == "ollama-model"
-    assert payload["max_tokens"] == 64
+    assert payload["model"] == "title-model"
+    assert payload["max_tokens"] == 1000
     assert "max_completion_tokens" not in payload
-    assert (
-        get_task_model_id("ollama-model", "", "external-title", models)
-        == "ollama-model"
+
+
+def _managed_title_provider(
+    monkeypatch,
+    *,
+    api_type="openai",
+    managed_id="ChatGPT 4o mini",
+    native_id="gpt-4o-mini",
+):
+    user = SimpleNamespace(id="title-user", role="user")
+    model = ModelModel(
+        id=managed_id,
+        name=managed_id,
+        user_id=user.id,
+        base_model_id=None,
+        params={},
+        meta={},
+        is_active=True,
+        created_at=1,
+        updated_at=1,
     )
+    request = _request({
+        "chat-model": {"id": "chat-model", "owned_by": "openai"},
+        managed_id: {
+            "id": managed_id,
+            "owned_by": "openai",
+            "urlIdx": 0,
+            "catalogModelId": native_id,
+            "info": model.model_dump(),
+        },
+    })
+    request.app.state.OPENAI_MODELS = {
+        native_id: {"id": native_id, "urlIdx": 0}
+    }
+    request.app.state.config = SimpleNamespace(
+        **vars(request.app.state.config),
+        OPENAI_API_BASE_URLS=["https://provider.test/v1"],
+        OPENAI_API_KEYS=["test-key"],
+        OPENAI_API_CONFIGS={
+            "0": {
+                "enable": True,
+                "api_type": api_type,
+                "models": {native_id: {"name": managed_id}},
+            }
+        },
+    )
+    request.app.state.config.TASK_MODEL = managed_id
+    monkeypatch.setattr(openai, "BYPASS_MODEL_ACCESS_CONTROL", False)
+    monkeypatch.setattr(openai, "check_credit_by_user_id", lambda **_kwargs: None)
+    monkeypatch.setattr(openai.Models, "get_model_by_id", lambda _id: model)
+    monkeypatch.setattr(openai.Groups, "get_groups_by_member_id", lambda _id: [])
+    monkeypatch.setattr(openai.AccessGrants, "has_access", lambda **_kwargs: False)
+    monkeypatch.setattr(openai, "get_all_models", AsyncMock())
+    return request, user, model
+
+
+@pytest.mark.parametrize("provider_name", ["ChatGPT 4o mini", "Upstream title model"])
+@pytest.mark.parametrize("hidden", [False, True])
+def test_native_title_resolves_managed_alias_and_persists_provider_output(
+    monkeypatch, provider_name, hidden
+):
+    request, user, model = _managed_title_provider(monkeypatch)
+    model.meta.hidden = hidden
+    request.app.state.MODELS[model.id]["info"]["meta"]["hidden"] = hidden
+    request.app.state.config.OPENAI_API_CONFIGS["0"]["models"]["gpt-4o-mini"][
+        "name"
+    ] = provider_name
+    provider_response = {
+        "model": "gpt-4o-mini",
+        "choices": [{"message": {"content": '{"title":"Invoice totals"}'}}],
+    }
+    response = SimpleNamespace(
+        status=200,
+        headers={"Content-Type": "application/json"},
+        json=AsyncMock(return_value=provider_response),
+    )
+    send = AsyncMock(return_value=response)
+    monkeypatch.setattr(
+        openai.aiohttp, "ClientSession", lambda **_kwargs: SimpleNamespace(request=send)
+    )
+    monkeypatch.setattr(openai, "get_headers_and_cookies", AsyncMock(return_value=({}, None)))
+    monkeypatch.setattr(openai, "cleanup_response", AsyncMock())
+    credit = MagicMock()
+    credit.return_value.__enter__.return_value.add_usage_to_resp.side_effect = (
+        lambda response: response
+    )
+    monkeypatch.setattr(openai, "CreditDeduct", credit)
+    persist = MagicMock(return_value=object())
+    monkeypatch.setattr(tasks.Chats, "update_chat_title_if_current_in", persist)
+    emit = AsyncMock()
+
+    title = asyncio.run(
+        tasks.generate_and_persist_title(
+            request,
+            user,
+            chat_id="title-chat",
+            model_id="chat-model",
+            messages=[{"role": "user", "content": "Please total these invoices."}],
+            event_emitter=emit,
+        )
+    )
+
+    assert title == "Invoice totals"
+    title_payload = json.loads(send.await_args.kwargs["data"])
+    assert title_payload["messages"][0]["role"] == "system"
+    assert "never answer or carry out" in title_payload["messages"][0]["content"]
+    assert send.await_args.kwargs["url"] == "https://provider.test/v1/chat/completions"
+    assert json.loads(send.await_args.kwargs["data"])["model"] == "gpt-4o-mini"
+    assert credit.call_args.kwargs["model_id"] == model.id
+    assert provider_response["model"] == "gpt-4o-mini"
+    assert persist.call_args.args[:2] == ("title-chat", "Invoice totals")
+    emit.assert_awaited_once_with({"type": "chat:title", "data": "Invoice totals"})
+    openai.get_all_models.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "api_type,router_name,managed_id,native_id",
+    [
+        ("openai-responses", "response", "ChatGPT 5.5", "gpt-5.5"),
+        ("anthropic-messages", "anthropic", "Claude sonnet 5", "claude-sonnet-5"),
+        ("google-generative-ai", "gemini", "Gemini 3.1 pro", "gemini-3.1-pro-preview"),
+    ],
+)
+def test_native_title_alias_uses_its_configured_interface(
+    monkeypatch, api_type, router_name, managed_id, native_id
+):
+    request, user, _model = _managed_title_provider(
+        monkeypatch, api_type=api_type, managed_id=managed_id, native_id=native_id
+    )
+    provider = importlib.import_module(f"open_webui.routers.{router_name}")
+    completion = AsyncMock(return_value={"choices": []})
+    monkeypatch.setattr(provider, "generate_chat_completion", completion)
+
+    asyncio.run(tasks.generate_title(request, {"model": "chat-model"}, user))
+
+    assert completion.await_args.args[1]["model"] == native_id
+    assert completion.await_args.kwargs["model_id"] == managed_id
+    assert completion.await_args.kwargs["api_config"]["api_type"] == api_type
+    openai.get_all_models.assert_not_awaited()
+
+
+def test_native_title_alias_keeps_model_access_checks(monkeypatch):
+    request, user, model = _managed_title_provider(monkeypatch)
+    model.user_id = "another-user"
+
+    with pytest.raises(HTTPException) as raised:
+        asyncio.run(tasks.generate_title(request, {"model": "chat-model"}, user))
+
+    assert raised.value.status_code == 403
+    openai.get_all_models.assert_not_awaited()
+
+
+def test_native_title_rejects_a_disabled_cached_connection(monkeypatch):
+    request, user, _model = _managed_title_provider(monkeypatch)
+    request.app.state.config.OPENAI_API_CONFIGS["0"]["enable"] = False
+
+    with pytest.raises(HTTPException) as raised:
+        asyncio.run(tasks.generate_title(request, {"model": "chat-model"}, user))
+
+    assert raised.value.status_code == 404
+    openai.get_all_models.assert_not_awaited()
+
+
+def test_native_title_rejects_an_inactive_cached_model(monkeypatch):
+    request, user, model = _managed_title_provider(monkeypatch)
+    model.is_active = False
+
+    with pytest.raises(HTTPException) as raised:
+        asyncio.run(tasks.generate_title(request, {"model": "chat-model"}, user))
+
+    assert raised.value.status_code == 404
+    openai.get_all_models.assert_not_awaited()
+
+
+def test_native_title_loads_the_directory_before_the_first_model_request(monkeypatch):
+    request = _request({})
+    user = SimpleNamespace(id="title-user", role="user")
+
+    async def load_models(request, *, user):
+        request.app.state.MODELS = {
+            "chat-model": {"id": "chat-model", "owned_by": "openai"}
+        }
+
+    load = AsyncMock(side_effect=load_models)
+    monkeypatch.setattr("open_webui.utils.models.get_all_models", load)
+    completion = AsyncMock(return_value={"choices": []})
+    monkeypatch.setattr(openai, "generate_chat_completion", completion)
+
+    asyncio.run(tasks.generate_title(request, {"model": "chat-model"}, user))
+
+    load.assert_awaited_once_with(request, user=user)
+    assert completion.await_args.args[1]["model"] == "chat-model"
+
+
+def test_title_provider_state_is_separate_from_the_active_chat(monkeypatch):
+    request = _request({"chat-model": {"id": "chat-model", "owned_by": "openai"}})
+    request.state.metadata = {"agent_run_id": "active-run"}
+    request.state.new_api_request_id = "chat-receipt"
+
+    async def complete(title_request, *_args, **_kwargs):
+        assert title_request.app is request.app
+        assert not hasattr(title_request.state, "metadata")
+        title_request.state.new_api_request_id = "title-receipt"
+        return {"choices": [{"message": {"content": '{"title":"Image editing"}'}}]}
+
+    monkeypatch.setattr(openai, "generate_chat_completion", complete)
+    result = asyncio.run(tasks.generate_title(request, {"model": "chat-model"}, SimpleNamespace(id="user-a")))
+    assert tasks._title_from_response(result) == "Image editing"
+    assert request.state.metadata == {"agent_run_id": "active-run"}
+    assert request.state.new_api_request_id == "chat-receipt"
 
 
 def test_title_billing_records_only_settled_new_api_quota():

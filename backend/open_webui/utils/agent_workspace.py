@@ -1,4 +1,5 @@
 import hashlib
+import posixpath
 from urllib.parse import quote
 
 from open_webui.env import (
@@ -12,12 +13,22 @@ from open_webui.env import (
 )
 
 # One private executor filesystem is shared by a user's conversations. These
-# paths are server-owned: browsers select a project, never an arbitrary cwd.
+# Paths are resolved inside the authenticated user's private executor.
 AGENT_WORKSPACE_ROOT = "/home/user/workspace"
 AGENT_WORKSPACE_ATTACHMENTS_DIRECTORY = ".attachments"
 AGENT_WORKSPACE_PROJECTS_DIRECTORY = ".projects"
 AGENT_GENERAL_WORKSPACE_DIRECTORY = ".wangh/general"
 AGENT_CONVERSATION_WORKSPACE_DIRECTORY = ".wangh/chats"
+
+
+def normalize_workspace_root(path: str) -> str:
+    """Validate a persisted executor path without consulting the WebUI host FS."""
+    if not isinstance(path, str) or "\x00" in path or "\\" in path:
+        raise ValueError("Invalid workspace directory")
+    root = posixpath.normpath(path)
+    if not root.startswith(f"{AGENT_WORKSPACE_ROOT}/"):
+        raise ValueError("Workspace directory is outside the private workspace")
+    return root
 
 
 def workspace_key(user_id: str) -> str:
@@ -42,8 +53,12 @@ def conversation_workspace_path(
     project_id: int | None,
     user_id: str,
     chat_id: str | None = None,
+    *,
+    workspace_root: str | None = None,
 ) -> str:
-    """Return the Terminal cwd for a project or one unbound conversation."""
+    """Return the persisted directory, or the existing unbound/project root."""
+    if workspace_root is not None:
+        return normalize_workspace_root(workspace_root)
     if project_id is not None:
         return project_workspace_path(project_id)
     if chat_id is not None:

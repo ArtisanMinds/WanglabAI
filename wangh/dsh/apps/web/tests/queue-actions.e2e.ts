@@ -118,7 +118,7 @@ describe('web e2e: queue row actions', () => {
         page.locator('[data-composer-card]').boundingBox(),
       ])
       if (queueBox === null || composerBox === null) return Number.POSITIVE_INFINITY
-      const dockInset = await page.locator('[data-composer-card]').evaluate((element) =>
+      const dockInset = await page.locator('[data-composer-card]').evaluate(element =>
         Number.parseFloat(getComputedStyle(element).getPropertyValue('--dsh-composer-dock-inset')),
       )
       const leftInset = queueBox.x - composerBox.x

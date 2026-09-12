@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /** ToolCallTree-owned root/subcall markers and selection projection. */
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, render } from '@testing-library/react'
+import { cleanup, fireEvent, render } from '@testing-library/react'
 import type { HostDescription } from '@deepseek-ai/dsh-client-connection/client'
 import type { ConversationSnapshot, ToolResultNode } from '@deepseek-ai/dsh-client-runtime/client'
 import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
@@ -47,11 +47,24 @@ function props(
     forkAt: vi.fn(),
     fileMentions: vi.fn(),
     useHostDescription: (selector => selector(description)) as ToolTreeProps['useHostDescription'],
+    useDisplayPreferences: (selector => selector({ wrapCodeBlocks: false, collapseCodeBlocks: false, expandDetails: false })) as ToolTreeProps['useDisplayPreferences'],
     t,
   } as unknown as ToolTreeProps
 }
 
 describe('ToolCallTree', () => {
+  it('applies the host detail preference and retains a local collapse during result updates', () => {
+    const block = root('code1', { name: 'run_code', argsRaw: '{"code":"return 1"}' })
+    const setup = props(block)
+    setup.useDisplayPreferences = selector => selector({ wrapCodeBlocks: false, collapseCodeBlocks: false, expandDetails: true })
+    const view = render(<ToolCallTree {...setup} />)
+    const disclosure = view.container.querySelector('[data-disclosure-row]')!
+    expect(disclosure.getAttribute('aria-expanded')).toBe('true')
+    fireEvent.click(disclosure)
+    view.rerender(<ToolCallTree {...setup} node={{ ...setup.node, data: { root: { ...block } } }} />)
+    expect(disclosure.getAttribute('aria-expanded')).toBe('false')
+  })
+
   it('owns the root marker, generic fallback, and selected state for a window-truncated call', () => {
     const block = root('w1', null)
     const view = render(<ToolCallTree {...props(block, 'w1')} />)

@@ -3,7 +3,6 @@
 // and file-reference guidance plus its retry, sandbox, and approval defaults.
 // No browser and no model call — these are composition facts, and the browser
 // scenarios in this lane cover the surface itself.
-import { readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { afterEach, expect, it } from 'vitest'
@@ -19,7 +18,7 @@ import type {} from '@deepseek-ai/dsh-permission-presets'
 import type {} from '@deepseek-ai/dsh-agent-presets'
 import type {} from '@deepseek-ai/dsh-commands'
 import type {} from '@wanglab-ai/wangh-system-prompt'
-import { launchWebScaffold, type WebScaffold } from './scaffold.ts'
+import { compareOrRefreshGolden, launchWebScaffold, webSnapshotMode, type WebScaffold } from './scaffold.ts'
 
 const FILE_REFERENCE_PROMPT = fileURLToPath(new URL(
   './snapshots/web-runtime-context/file-reference-prompt.expected.md', import.meta.url,
@@ -37,7 +36,6 @@ const EXPECTED_TOOLS = [
   'bash',
   'create_goal',
   'edit',
-  'exit_plan_mode',
   'get_goal',
   'interrupt_agent',
   'job_kill',
@@ -152,7 +150,8 @@ it('assembles the shipped Web catalog, file-reference guidance, retry policy, an
     expect(names.filter(name => RIPGREP_TOOLS.includes(name))).toEqual(RIPGREP_TOOLS)
     const fileReferenceSection = (await ctx.systemPrompt.assemble({ scope: handle.agent })).sections
       .find(section => section.name === 'ui:deliverable-file-references')
-    expect(fileReferenceSection?.text).toBe(readFileSync(FILE_REFERENCE_PROMPT, 'utf8').trimEnd())
+    expect(fileReferenceSection).toBeDefined()
+    await compareOrRefreshGolden(FILE_REFERENCE_PROMPT, fileReferenceSection!.text, webSnapshotMode())
   } finally {
     await handle.dispose()
   }

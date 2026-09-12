@@ -59,10 +59,11 @@ export function AgentPresetLabel({
   // its internal/PTC name in the session header when an old session replays.
   if (option === undefined && preset === 'code') return null
   const text = option === undefined ? undefined : presetDisplayText(option, t)
+  const mode = option?.trust !== 'user' ? wanghPresetMode(preset) : undefined
   const label = option?.trust === 'user'
     ? `${text?.name ?? preset} · ${t('userTrust')}`
-    : text?.name ?? preset
-  const mode = option?.trust === 'system' ? wanghPresetMode(option.id) : undefined
+    : text?.name ?? (mode === 'minimal' ? t('presetMinimalName')
+      : mode === 'standard' ? t('presetStandardName') : preset)
   const modeClass = mode === 'minimal'
     ? css.modeMinimal
     : mode === 'standard'

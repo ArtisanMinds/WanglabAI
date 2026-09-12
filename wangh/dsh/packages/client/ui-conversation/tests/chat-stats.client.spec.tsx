@@ -74,7 +74,7 @@ function makeSource(init?: Partial<ConversationSnapshot>) {
       const merged = { ...snap, ...next }
       snap = {
         ...merged,
-        chat: next.chat ?? (next.nodes === undefined ? snap.chat : chatSnapshotFixture({
+        chat: next.chat ?? (next.nodes === undefined && next.turnTimings === undefined ? snap.chat : chatSnapshotFixture({
           nodes: merged.nodes,
           partial: merged.partial,
           runningCalls: merged.runningCalls,
@@ -236,7 +236,7 @@ describe('StatsLine', () => {
     const view = render(<StatsLine {...props(source)} />)
     // No timing on the fixture: the duration group drops out whole. Tokens come
     // from the projection, so paging the window cannot change them.
-    expect(view.container.textContent).toBe('1 turns · 1 steps| Cache hit 90%| Input 100 tok · Output 5 tok')
+    expect(view.container.textContent).toBe('1 turns - 1 steps| Cache hit 90%| Input 100 Output 5')
     const empty = makeSource()
     const emptyView = render(<StatsLine {...props(empty.source, {
       tokenUsage: { uncachedInputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 },
@@ -249,13 +249,13 @@ describe('StatsLine', () => {
     const { source } = makeSource({ nodes: [assistant(1, 1)] })
     const view = render(<StatsLine {...props(source, { tokenUsage: FULL_USAGE })} />)
     expect(view.container.textContent)
-      .toBe('1 turns · 1 steps| Cache hit 88%| Input 102 tok · Output 5 tok')
+      .toBe('1 turns - 1 steps| Cache hit 88%| Input 102 Output 5')
 
     view.rerender(<StatsLine {...props(source, {
       tokenUsage: { ...FULL_USAGE, reasoningTokens: 0 },
     })} />)
     expect(view.container.textContent)
-      .toBe('1 turns · 1 steps| Cache hit 88%| Input 102 tok · Output 5 tok')
+      .toBe('1 turns - 1 steps| Cache hit 88%| Input 102 Output 5')
   })
 
   it('keeps provider cost out of the DSH conversation stats row', () => {
@@ -278,6 +278,7 @@ describe('StatsLine', () => {
       state: 'settled',
       turn: 1,
       turnCost: '0.0002',
+      turnCosts: { '1': '0.0002' },
       conversationCost: '1.25',
       currency: 'CNY',
     })
@@ -286,7 +287,7 @@ describe('StatsLine', () => {
       expect(view.container.textContent).toContain('Conversation ¥1.25')
     })
     expect(view.container.textContent).toBe(
-      '1 turns · 1 steps| Conversation ¥1.25| Cache hit 90%| Input 100 tok · Output 5 tok',
+      '1 turns - 1 steps| Conversation ¥1.25| Cache hit 90%| Input 100 Output 5',
     )
     expect(view.container.textContent).not.toContain('This turn')
     expect(view.container.textContent.indexOf('Conversation')).toBeLessThan(
@@ -296,55 +297,71 @@ describe('StatsLine', () => {
   })
 
   it('keeps settled multi-turn totals visible while the current run continues', async () => {
-    const { source } = makeSource({ nodes: [assistant(1, 1)] })
+    const { source } = makeSource({ nodes: [assistant(1, 1)], running: true })
     const loadBilling = vi.fn().mockResolvedValue({
       state: 'pending',
       turn: 1,
       active: true,
       turnCost: '0.04373',
+      turnCosts: { '1': '0.04373' },
       conversationCost: '0.043818',
       currency: 'CNY',
     })
     const view = render(<StatsLine {...props(source)} loadBilling={loadBilling} />)
     await waitFor(() => {
       expect(view.container.textContent)
-        .toContain('Conversation ¥0.043818| Updating cost')
+        .toContain('Conversation ¥0.043818')
     })
+    expect(view.container.textContent).not.toContain('Updating cost')
   })
 
   it('shows the previous conversation total before the new turn has a receipt', async () => {
-    const { source } = makeSource({ nodes: [assistant(1, 1)] })
+    const { source } = makeSource({ nodes: [assistant(1, 1)], running: true })
     const loadBilling = vi.fn().mockResolvedValue({
       state: 'pending',
       turn: 1,
       active: true,
       turnCost: '0',
+      turnCosts: {},
       conversationCost: '0.55',
       currency: 'CNY',
     })
     const view = render(<StatsLine {...props(source)} loadBilling={loadBilling} />)
     await waitFor(() => {
       expect(view.container.textContent)
-        .toContain('Conversation ¥0.55| Updating cost')
+        .toContain('Conversation ¥0.55')
     })
+  })
+
+  it('hides the live-cost label after the run ends while billing still reports active', async () => {
+    const { source } = makeSource({ nodes: [assistant(1, 1)], running: false })
+    const loadBilling = vi.fn().mockResolvedValue({
+      state: 'pending', turn: 1, active: true, turnCost: '0.1', conversationCost: '0.1', currency: 'CNY',
+      turnCosts: { '1': '0.1' },
+    })
+    const view = render(<StatsLine {...props(source)} loadBilling={loadBilling} />)
+    await waitFor(() => { expect(view.container.textContent).toContain('Conversation ¥0.10') })
+    expect(view.container.textContent).not.toContain('Updating cost')
   })
 
   it('loads billing during the first active turn before a step closes', async () => {
     const { source } = makeSource({ running: true })
     const loadBilling = vi.fn().mockResolvedValue({
       state: 'pending', turn: 1, active: true, turnCost: '0', conversationCost: '0', currency: 'CNY',
+      turnCosts: {},
     })
     const view = render(<StatsLine {...props(source)} loadBilling={loadBilling} />)
 
     await waitFor(() => { expect(loadBilling).toHaveBeenCalledTimes(1) })
     expect(view.container.textContent)
-      .toContain('Conversation ¥0.00| Updating cost')
+      .toContain('Conversation ¥0.00')
   })
 
   it('refreshes billing when a new turn starts before its first step closes', async () => {
     const { source, set } = makeSource({ nodes: [assistant(1, 1)] })
     const loadBilling = vi.fn().mockResolvedValue({
       state: 'settled', turn: 1, turnCost: '0.25', conversationCost: '0.55', currency: 'CNY',
+      turnCosts: { '1': '0.25' },
     })
     const view = render(<StatsLine {...props(source, {
       tokenUsage: USAGE,
@@ -362,9 +379,11 @@ describe('StatsLine', () => {
     const loadBilling = vi.fn()
       .mockResolvedValueOnce({
         state: 'pending', turn: 1, active: true, turnCost: '0.20', conversationCost: '0.55', currency: 'CNY',
+        turnCosts: { '1': '0.20' },
       })
       .mockResolvedValue({
         state: 'pending', turn: 1, active: true, turnCost: '0.30', conversationCost: '0.85', currency: 'CNY',
+        turnCosts: { '1': '0.30' },
       })
     const view = render(<StatsLine {...props(source, { tokenUsage: USAGE })} loadBilling={loadBilling} />)
     await waitFor(() => {
@@ -387,12 +406,15 @@ describe('StatsLine', () => {
     const loadBilling = vi.fn()
       .mockResolvedValueOnce({
         state: 'pending', turn: 1, active: true, turnCost: '0', conversationCost: '0', currency: 'CNY',
+        turnCosts: {},
       })
       .mockResolvedValueOnce({
         state: 'pending', turn: 1, active: false, turnCost: '0', conversationCost: '0', currency: 'CNY',
+        turnCosts: {},
       })
       .mockResolvedValue({
         state: 'settled', turn: 1, turnCost: '0.15', conversationCost: '0.45', currency: 'CNY',
+        turnCosts: { '1': '0.15' },
       })
     const view = render(<StatsLine {...props(source)} loadBilling={loadBilling} />)
 
@@ -413,32 +435,33 @@ describe('StatsLine', () => {
     vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(400)
     const { source } = makeSource({ nodes: [assistant(1, 1)] })
     const view = render(<StatsLine {...props(source)} />)
-    const diagnostics = view.getByText('1 turns · 1 steps').parentElement!
+    const diagnostics = view.getByText('1 turns - 1 steps').parentElement!
     fireEvent.mouseEnter(diagnostics)
     act(() => { vi.advanceTimersByTime(499) })
     expect(view.container.querySelector('[role="tooltip"]')).toBeNull()
     act(() => { vi.advanceTimersByTime(1) })
     expect(view.container.querySelector('[role="tooltip"]')?.textContent)
-      .toBe('1 turns · 1 steps | Cache hit 90% | Input 100 tok · Output 5 tok')
+      .toBe('1 turns - 1 steps | Cache hit 90% | Input 100 Output 5')
   })
 
   it('suppresses the tooltip while the row fits without truncation', () => {
     vi.useFakeTimers()
     const { source } = makeSource({ nodes: [assistant(1, 1)] })
     const view = render(<StatsLine {...props(source)} />)
-    fireEvent.mouseEnter(view.getByText('1 turns · 1 steps').parentElement!)
+    fireEvent.mouseEnter(view.getByText('1 turns - 1 steps').parentElement!)
     act(() => { vi.advanceTimersByTime(500) })
     expect(view.container.querySelector('[role="tooltip"]')).toBeNull()
   })
 
-  it('renders window latency and throughput beside the wall-time group', () => {
+  it('places first-token latency before the complete turn duration', () => {
     const timed: AssistantMessageNode = {
       ...assistant(1, 1, { outputTokens: 60 }),
       timing: { stepStartTime: 1_000, firstTokenTime: 1_800, completedTime: 4_800 },
     }
-    const { source } = makeSource({ nodes: [timed] })
+    const { source } = makeSource({ nodes: [timed], turnTimings: new Map([[1, { startTime: 500, endTime: 5_500 }]]) })
     const view = render(<StatsLine {...props(source)} />)
-    expect(view.container.textContent).toContain('LLM 3.8s| TTFT avg 0.8s · 20 tok/s')
+    expect(view.container.textContent).toContain('First token 0.8s| Elapsed 5s')
+    expect(view.container.textContent).not.toContain('LLM')
   })
 
   it('takes every stats label from the active locale', () => {
@@ -446,10 +469,10 @@ describe('StatsLine', () => {
       ...assistant(1, 1, { outputTokens: 60 }),
       timing: { stepStartTime: 1_000, firstTokenTime: 1_800, completedTime: 4_800 },
     }
-    const { source } = makeSource({ nodes: [timed] })
+    const { source } = makeSource({ nodes: [timed], turnTimings: new Map([[1, { startTime: 500, endTime: 5_500 }]]) })
     const view = render(<StatsLine {...props(source)} t={t} />)
     expect(view.container.textContent)
-      .toBe('1 轮 · 1 步| LLM 3.8s| 首 token 平均 0.8s · 20 tok/s| 缓存命中 90%| 输入 100 tok · 输出 5 tok')
+      .toBe('1轮-1步| 首字 0.8s| 用时 5s| 缓存命中 90%| 输入 100 输出 5')
   })
 
   it('renders without ResizeObserver support', () => {
@@ -466,7 +489,7 @@ describe('StatsLine', () => {
     })} />)
     // Context occupancy lives on the composer's ContextMeter ring, not here.
     expect(view.container.textContent)
-      .toBe('Cache hit 90%| Input 100 tok · Output 5 tok')
+      .toBe('Cache hit 90%| Input 100 Output 5')
   })
 
   it('computes context occupancy only when both a numerator and capacity are known', () => {
@@ -490,7 +513,7 @@ describe('StatsLine', () => {
   it('drops every token group when no projection is composed', () => {
     const { source } = makeSource({ nodes: [assistant(1, 1)] })
     const view = render(<StatsLine {...props(source, {})} />)
-    expect(view.container.textContent).toBe('1 turns · 1 steps')
+    expect(view.container.textContent).toBe('1 turns - 1 steps')
   })
 
   it('renders whole-session counts from the sessionStats projection over the paged window', () => {
@@ -502,7 +525,7 @@ describe('StatsLine', () => {
       sessionStats: sessionStats({ turns: 10, steps: 89 }),
     })} />)
     expect(view.container.textContent)
-      .toBe('10 turns · 89 steps| Cache hit 90%| Input 100 tok · Output 5 tok')
+      .toBe('10 turns - 89 steps| Cache hit 90%| Input 100 Output 5')
   })
 
   it('treats a defined zero-count projection as empty, not as fallback', () => {
@@ -524,7 +547,7 @@ describe('StatsLine', () => {
       tokenUsage: { uncachedInputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 },
       sessionStats: sessionStats({ turns: 1, steps: 1 }),
     })} />)
-    expect(view.container.textContent).toBe('1 turns · 1 steps')
+    expect(view.container.textContent).toBe('1 turns - 1 steps')
   })
 
   it('keeps the counts group over an empty visible window when the projection carries totals', () => {
@@ -536,14 +559,17 @@ describe('StatsLine', () => {
       sessionStats: sessionStats({ turns: 7, steps: 44 }),
     })} />)
     expect(view.container.textContent)
-      .toBe('7 turns · 44 steps| Cache hit 90%| Input 100 tok · Output 5 tok')
+      .toBe('7 turns - 44 steps| Cache hit 90%| Input 100 Output 5')
   })
 
-  it('renders whole-log wall times and speeds from the projection, not the loaded window', () => {
-    // The 加载更早 hazard beyond counts: LLM/tool durations and the TTFT and
-    // throughput figures must not grow per loaded page either. An untimed
-    // 1-node window renders the projection's whole-log figures verbatim.
-    const { source } = makeSource({ nodes: [assistant(1, 1)] })
+  it('keeps cumulative counts while timing only the latest turn, including tools and waits', () => {
+    const { source } = makeSource({
+      nodes: [assistant(1, 1)],
+      turnTimings: new Map([
+        [200, { startTime: 500_000, endTime: 515_000 }],
+        [1, { startTime: 1_000, endTime: 100_000 }],
+      ]),
+    })
     const view = render(<StatsLine {...props(source, {
       tokenUsage: USAGE,
       sessionStats: sessionStats({
@@ -552,8 +578,22 @@ describe('StatsLine', () => {
       }),
     })} />)
     expect(view.container.textContent).toBe(
-      '200 turns · 200 steps| LLM 1m40s · Tool call 1m2s| TTFT avg 0.8s · 20 tok/s| Cache hit 90%| Input 100 tok · Output 5 tok',
+      '200 turns - 200 steps| First token 0.8s| Elapsed 15s| Tool call 1m2s| Cache hit 90%| Input 100 Output 5',
     )
+  })
+
+  it('does not show the previous turn duration while the current turn remains open', () => {
+    const { source, set } = makeSource({
+      nodes: [assistant(1, 1)], running: true,
+      turnTimings: new Map([
+        [1, { startTime: 1_000, endTime: 5_000 }],
+        [2, { startTime: 10_000 }],
+      ]),
+    })
+    const view = render(<StatsLine {...props(source)} />)
+    expect(view.container.textContent).not.toContain('Elapsed')
+    act(() => { set({ running: false, turnTimings: new Map([[2, { startTime: 10_000, endTime: 18_000 }]]) }) })
+    expect(view.container.textContent).toContain('Elapsed 8s')
   })
 
   it('omits cache hit when nothing was billed on the input side', () => {
@@ -561,7 +601,7 @@ describe('StatsLine', () => {
     const view = render(<StatsLine {...props(source, {
       tokenUsage: { uncachedInputTokens: 0, outputTokens: 7, cacheReadTokens: 0, cacheWriteTokens: 0 },
     })} />)
-    expect(view.container.textContent).toBe('1 turns · 1 steps| Input 0 tok · Output 7 tok')
+    expect(view.container.textContent).toBe('1 turns - 1 steps| Input 0 Output 7')
   })
 
   it('includes cache writes in billed input and the cache-hit denominator', () => {
@@ -575,7 +615,7 @@ describe('StatsLine', () => {
       },
     })} />)
     expect(view.container.textContent)
-      .toBe('1 turns · 1 steps| Cache hit 45%| Input 200 tok · Output 7 tok')
+      .toBe('1 turns - 1 steps| Cache hit 45%| Input 200 Output 7')
   })
 
   it('renders ZERO times during streaming chunk frames (RFC hard acceptance)', () => {

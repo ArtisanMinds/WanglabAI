@@ -37,6 +37,7 @@
 	export let triggerClassName = 'text-lg';
 
 	export let pinModelHandler: (modelId: string) => void = () => {};
+	export let onSelect: (modelId: string) => void = () => {};
 
 	let show = false;
 	let tags: string[] = [];
@@ -91,8 +92,10 @@
 			(tag) => String(tag.name).toLowerCase() === selectedTag.toLowerCase()
 		);
 
+	$: personalRanks = new Map([...new Set([...($settings.pinnedModels ?? []), ...($settings.modelOrder ?? [])])].map((id, index) => [id, index]));
+	$: orderedItems = [...visibleItems].sort((a, b) => (personalRanks.get(a.value) ?? personalRanks.size) - (personalRanks.get(b.value) ?? personalRanks.size));
 	$: filteredItems = (
-		searchValue ? fuse.search(searchValue).map(({ item }) => item) : visibleItems
+		searchValue ? fuse.search(searchValue).map(({ item }) => item) : orderedItems
 	).filter(matchesTag);
 	$: virtualItems = filteredItems.map((item, index) => ({ item, index }));
 
@@ -222,6 +225,7 @@
 							if (e.code === 'Enter' && filteredItems.length > 0) {
 								value = filteredItems[selectedModelIdx].value;
 								show = false;
+								onSelect(value);
 								return; // dont need to scroll on selection
 							} else if (e.code === 'ArrowDown') {
 								e.stopPropagation();
@@ -340,6 +344,7 @@
 										selectedModelIdx = row.index;
 
 										show = false;
+										onSelect(value);
 									}}
 								/>
 							{/key}

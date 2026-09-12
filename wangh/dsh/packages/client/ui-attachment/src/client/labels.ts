@@ -49,13 +49,14 @@ export function dropOverlayLabels(
 }
 
 /**
- * Resolve draft-image rail strings from the conversation namespace.
+ * Resolve attachment rail strings from the conversation namespace.
  * @param t - conversation namespace translator.
+ * @param includesFiles - whether the rail contains uploaded workspace files.
  * @returns translated attachment-rail labels.
  */
-export function attachmentRailLabels(t: TranslateNS<'conversation'>): AttachmentRailLabels {
+export function attachmentRailLabels(t: TranslateNS<'conversation'>, includesFiles = false): AttachmentRailLabels {
   return {
-    group: t('image.pending'),
+    group: t(includesFiles ? 'file.pendingAttachments' : 'image.pending'),
     open: t('image.openOriginal'),
     scrollLeft: t('image.scrollLeft'),
     scrollRight: t('image.scrollRight'),

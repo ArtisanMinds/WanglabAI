@@ -47,18 +47,13 @@
   - img
 - button "Branch into a new conversation":
   - img
+- button "Expand composer"
 - textbox "Message the agent"
 - button "Upload files":
   - img
-- button "Commands":
-  - img
 - 'button "Access mode, current: Workspace Write"': Workspace Write
-- button "Extensions":
-  - img
-  - text: Extensions
-  - img
 - button "Select model, current DeepSeek-V4-Flash":
   - text: DeepSeek-V4-Flash
   - img
 - button "Send message" [disabled]
-- text: 2 turns · 3 steps LLM {{duration}} · Tool call {{duration}} TTFT avg {{duration}} · {{throughput}} tok/s Cache hit 98% Input 7.8K tok · Output 103 tok
+- text: 2 turns - 3 steps First token {{duration}} Elapsed {{duration}} Tool call {{duration}} Cache hit 98% Input 7.8K Output 103

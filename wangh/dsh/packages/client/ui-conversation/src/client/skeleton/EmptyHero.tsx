@@ -146,8 +146,8 @@ export function HeroShell({ t, renderSlot, children }: HeroShellProps) {
             {dshEmbedded()
               ? <WangHMark size={34} className={css.heroMark} alt={t('hero.modelIconAlt')} />
               : renderSlot('conversation.hero.brand.mark', { size: 34, className: css.heroMark }, {
-                  fallback: <WangHMark size={34} className={css.heroMark} alt={t('hero.modelIconAlt')} />,
-                })}
+                fallback: <WangHMark size={34} className={css.heroMark} alt={t('hero.modelIconAlt')} />,
+              })}
           </span>
           <span className={css.headlineText}>{t('hero.headline')}</span>
         </div>

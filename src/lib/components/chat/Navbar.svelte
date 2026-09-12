@@ -1,20 +1,10 @@
 <script lang="ts">
 	import { getContext } from 'svelte';
+	import { page } from '$app/stores';
 
-	import {
-		banners,
-		chatId,
-		config,
-		mobile,
-		showArchivedChats,
-		showSidebar,
-		user
-	} from '$lib/stores';
+	import { banners, config, mobile, showArchivedChats, showSidebar, user } from '$lib/stores';
 
-	import ShareChatModal from '../chat/ShareChatModal.svelte';
-	import ModelSelector from '../chat/ModelSelector.svelte';
 	import Tooltip from '../common/Tooltip.svelte';
-	import Menu from '$lib/components/layout/Navbar/Menu.svelte';
 	import UserMenu from '$lib/components/layout/Sidebar/UserMenu.svelte';
 	import Banner from '../common/Banner.svelte';
 	import Sidebar from '../icons/Sidebar.svelte';
@@ -22,32 +12,18 @@
 	import Terminal from '../icons/Terminal.svelte';
 
 	import ChatPlus from '../icons/ChatPlus.svelte';
-	import EllipsisHorizontal from '../icons/EllipsisHorizontal.svelte';
 	import { WEBUI_API_BASE_URL } from '$lib/constants';
 
 	const i18n = getContext('i18n');
 
 	export let initNewChat: Function;
-	export let shareEnabled: boolean = false;
-	export let scrollTop = 0;
-
-	$: void scrollTop;
-
 	export let chat;
-	export let history;
-	export let selectedModels;
-	export let showModelSelector = true;
 	export let showDshUtilities = false;
+	export let overlay = true;
 	export let onOpenDshPanel: (panel: 'workspace' | 'terminal') => void = () => {};
-	export let archiveChatHandler: (id: string) => void;
-	export let moveChatHandler: (id: string, folderId: string) => void;
 
 	let closedBannerIds = [];
-
-	let showShareChatModal = false;
 </script>
-
-<ShareChatModal bind:show={showShareChatModal} chatId={$chatId} />
 
 <button
 	id="new-chat-button"
@@ -56,13 +32,14 @@
 	on:click={() => {
 		initNewChat();
 	}}
-	aria-label="New Chat"
+	aria-label={$i18n.t('New Chat')}
 ></button>
 
 <nav
-	class="sticky top-0 z-30 w-full {chat?.id
-		? 'pt-0.5 pb-1'
-		: 'pt-1 pb-1'} -mb-12 flex flex-col items-center drag-region"
+	class="sticky top-0 z-30 w-full {chat?.id ? 'pt-0.5 pb-1' : 'pt-1 pb-1'} {overlay &&
+	!showDshUtilities
+		? '-mb-12'
+		: 'shrink-0'} flex flex-col items-center drag-region"
 >
 	<div class="flex w-full items-center pl-1.5 pr-1">
 		<div
@@ -81,6 +58,7 @@
 						<Tooltip content={$showSidebar ? $i18n.t('Close Sidebar') : $i18n.t('Open Sidebar')}>
 							<button
 								class=" cursor-pointer flex rounded-lg hover:bg-gray-100 dark:hover:bg-gray-850 transition"
+								aria-label={$i18n.t('Open Sidebar')}
 								on:click={() => {
 									showSidebar.set(!$showSidebar);
 								}}
@@ -93,21 +71,11 @@
 					</div>
 				{/if}
 
-				<div
-					class="mt-0.5 min-w-0 max-w-full flex-1 overflow-hidden py-0.5
-			{$showSidebar ? 'ml-1' : ''}
-			"
-				>
-					{#if showModelSelector}
-						<ModelSelector bind:selectedModels showSetDefault={!shareEnabled} />
-					{/if}
-				</div>
+				<div class="min-w-0 flex-1"></div>
 
 				<div
 					class="flex flex-none flex-nowrap items-center gap-0.5 self-start text-gray-600 dark:text-gray-400"
 				>
-					<!-- <div class="md:hidden flex self-center w-[1px] h-5 mx-2 bg-gray-300 dark:bg-stone-700" /> -->
-
 					{#if $mobile && chat && chat.id}
 						<Tooltip content={$i18n.t('New Chat')}>
 							<button
@@ -117,36 +85,13 @@
 								on:click={() => {
 									initNewChat();
 								}}
-								aria-label="New Chat"
+								aria-label={$i18n.t('New Chat')}
 							>
 								<div class=" m-auto self-center">
 									<ChatPlus className=" size-4.5" strokeWidth="1.5" />
 								</div>
 							</button>
 						</Tooltip>
-					{/if}
-
-					{#if shareEnabled && chat && chat.id}
-						<Menu
-							{chat}
-							{shareEnabled}
-							shareHandler={() => {
-								showShareChatModal = !showShareChatModal;
-							}}
-							archiveChatHandler={() => {
-								archiveChatHandler(chat.id);
-							}}
-							{moveChatHandler}
-						>
-							<button
-								class="flex cursor-pointer px-2 py-2 rounded-xl hover:bg-gray-50 dark:hover:bg-gray-850 transition"
-								id="chat-context-menu-button"
-							>
-								<div class=" m-auto self-center">
-									<EllipsisHorizontal className=" size-5" strokeWidth="1.5" />
-								</div>
-							</button>
-						</Menu>
 					{/if}
 
 					{#if showDshUtilities}
@@ -204,7 +149,7 @@
 	</div>
 
 	<div class="absolute top-[100%] left-0 right-0 h-fit">
-		{#if !history.currentId && !$chatId && ($banners.length > 0 || ($config?.license_metadata?.type ?? null) === 'trial' || (($config?.license_metadata?.seats ?? null) !== null && ($config?.user_count ?? 0) > $config?.license_metadata?.seats))}
+		{#if $page.url.pathname === '/' && ($banners.length > 0 || ($config?.license_metadata?.type ?? null) === 'trial' || (($config?.license_metadata?.seats ?? null) !== null && ($config?.user_count ?? 0) > $config?.license_metadata?.seats))}
 			<div class=" w-full z-30">
 				<div class=" flex flex-col gap-1 w-full">
 					{#if ($config?.license_metadata?.type ?? null) === 'trial'}

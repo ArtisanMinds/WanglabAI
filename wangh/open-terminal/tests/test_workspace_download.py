@@ -1,0 +1,242 @@
+import asyncio
+import importlib
+import importlib.metadata
+import os
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import httpx
+import pytest
+from starlette.requests import ClientDisconnect
+
+
+@pytest.fixture
+def filesystem(monkeypatch, tmp_path):
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1]))
+    from open_terminal.utils.fs import UserFS
+
+    return UserFS(home=str(tmp_path))
+
+
+@pytest.fixture
+def workspace(tmp_path):
+    root = tmp_path / "app" / "src"
+    root.mkdir(parents=True)
+    (root / "nested").mkdir()
+    (root / "nested" / "report.bin").write_bytes(b"original\x00\xff\xfe")
+    (root.parent / "private.bin").write_bytes(b"outside-private-content")
+    return root
+
+
+@pytest.fixture
+def terminal(filesystem, monkeypatch, tmp_path):
+    monkeypatch.delenv("OPEN_TERMINAL_API_KEY_FILE", raising=False)
+    monkeypatch.setenv("OPEN_TERMINAL_API_KEY", "download-test-key")
+    monkeypatch.setenv("OPEN_TERMINAL_MULTI_USER", "false")
+    monkeypatch.setenv("OPEN_TERMINAL_ENABLE_NOTEBOOKS", "false")
+    monkeypatch.setenv("OPEN_TERMINAL_LOG_DIR", str(tmp_path / "logs"))
+    version = importlib.metadata.version
+    monkeypatch.setattr(
+        importlib.metadata,
+        "version",
+        lambda name: "0.12.3" if name == "open-terminal" else version(name),
+    )
+    module = importlib.import_module("open_terminal.main")
+    monkeypatch.setattr(module, "API_KEY", "download-test-key")
+    return module
+
+
+@pytest.mark.parametrize("alias_kind", ["file", "directory"])
+def test_download_allows_links_that_resolve_inside_selected_directory(
+    filesystem, workspace, alias_kind
+):
+    if alias_kind == "file":
+        alias = workspace / "alias.bin"
+        alias.symlink_to("nested/report.bin")
+    else:
+        (workspace / "alias").symlink_to("nested", target_is_directory=True)
+        alias = workspace / "alias" / "report.bin"
+    with filesystem.open_workspace_download(str(alias), str(workspace)) as stream:
+        assert stream.read() == b"original\x00\xff\xfe"
+        descriptor = stream.fileno()
+    with pytest.raises(OSError):
+        os.fstat(descriptor)
+
+
+@pytest.mark.parametrize(
+    "path_kind", ["relative", "absolute", "file_link", "directory_link"]
+)
+def test_download_rejects_escape_from_selected_subdirectory(
+    filesystem, workspace, path_kind
+):
+    outside = workspace.parent / "private.bin"
+    if path_kind == "relative":
+        path = "../private.bin"
+    elif path_kind == "absolute":
+        path = str(outside)
+    elif path_kind == "file_link":
+        (workspace / "link.bin").symlink_to(outside)
+        path = "link.bin"
+    else:
+        (workspace / "link").symlink_to(workspace.parent, target_is_directory=True)
+        path = "link/private.bin"
+    with pytest.raises(PermissionError, match="outside the selected workspace"):
+        filesystem.open_workspace_download(path, str(workspace))
+
+
+def test_download_rejects_workspace_root_replaced_with_a_link(filesystem, workspace):
+    workspace.rename(workspace.parent / "original-src")
+    workspace.symlink_to(workspace.parent, target_is_directory=True)
+    with pytest.raises(PermissionError, match="Workspace directory"):
+        filesystem.open_workspace_download("private.bin", str(workspace))
+
+
+@pytest.mark.parametrize("swapped_part", ["file", "directory", "workspace", "ancestor"])
+def test_download_cannot_follow_a_link_swapped_in_after_validation(
+    filesystem, workspace, monkeypatch, swapped_part
+):
+    path = workspace / "nested" / "report.bin"
+    realpath = os.path.realpath
+    original_workspace = str(workspace)
+    target = str(path)
+
+    def resolve(value, *, strict=False):
+        result = realpath(value, strict=strict)
+        if value == target:
+            if swapped_part == "file":
+                path.rename(path.with_name("original.bin"))
+                path.symlink_to(workspace.parent / "private.bin")
+            else:
+                replaced = {
+                    "directory": workspace / "nested",
+                    "workspace": workspace,
+                    "ancestor": workspace.parent,
+                }[swapped_part]
+                original = replaced.with_name(replaced.name + "-original")
+                replaced.rename(original)
+                replaced.symlink_to(original, target_is_directory=True)
+        return result
+
+    descriptors_before = len(os.listdir("/proc/self/fd"))
+    monkeypatch.setattr(os.path, "realpath", resolve)
+    with pytest.raises(OSError):
+        filesystem.open_workspace_download(target, original_workspace)
+    assert len(os.listdir("/proc/self/fd")) == descriptors_before
+
+
+@pytest.mark.parametrize("path_kind", ["missing", "directory", "fifo"])
+def test_download_rejects_missing_and_nonregular_files_without_leaking_descriptors(
+    filesystem, workspace, path_kind
+):
+    path = workspace / path_kind
+    if path_kind == "directory":
+        path.mkdir()
+    elif path_kind == "fifo":
+        os.mkfifo(path)
+    descriptors_before = len(os.listdir("/proc/self/fd"))
+    with pytest.raises(FileNotFoundError):
+        filesystem.open_workspace_download(str(path), str(workspace))
+    assert len(os.listdir("/proc/self/fd")) == descriptors_before
+
+
+@pytest.mark.asyncio
+async def test_download_route_requires_credentials_and_an_explicit_root(
+    terminal, workspace
+):
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=terminal.app), base_url="http://executor.test"
+    ) as client:
+        query = {
+            "path": str(workspace / "nested" / "report.bin"),
+            "root": str(workspace),
+        }
+        assert (await client.get("/files/download", params=query)).status_code == 401
+        headers = {"Authorization": "Bearer download-test-key"}
+        assert (
+            await client.get(
+                "/files/download", params={"path": query["path"]}, headers=headers
+            )
+        ).status_code == 422
+        response = await client.get("/files/download", params=query, headers=headers)
+        assert response.status_code == 200
+        assert response.content == b"original\x00\xff\xfe"
+        assert response.headers["content-type"] == "application/octet-stream"
+        (workspace / "link.bin").symlink_to(workspace.parent / "private.bin")
+        response = await client.get(
+            "/files/download",
+            params={"path": str(workspace / "link.bin"), "root": str(workspace)},
+            headers=headers,
+        )
+        assert response.status_code == 403
+        assert b"outside-private-content" not in response.content
+
+
+async def _receive():
+    await asyncio.Event().wait()
+
+
+@pytest.mark.asyncio
+async def test_download_streams_bounded_original_bytes_from_the_opened_file(
+    terminal, filesystem, workspace
+):
+    original = b"\x00\xff" * (100 * 1024)
+    path = workspace / "\u53d1\u7968.pdf"
+    path.write_bytes(original)
+    response = await terminal.download_file(
+        path=str(path), root=str(workspace), fs=filesystem
+    )
+    path.rename(path.with_name("previous.pdf"))
+    path.write_bytes(b"replacement")
+    chunks = []
+
+    async def send(message):
+        if message["type"] == "http.response.body":
+            chunks.append(message["body"])
+
+    await response({"type": "http", "asgi": {"spec_version": "2.4"}}, _receive, send)
+    assert b"".join(chunks) == original
+    assert all(len(chunk) <= 64 * 1024 for chunk in chunks)
+    assert response.stream.closed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["start", "send", "read", "cancel"])
+async def test_download_closes_file_when_streaming_is_interrupted(
+    terminal, filesystem, workspace, failure
+):
+    stream = filesystem.open_workspace_download("nested/report.bin", str(workspace))
+    if failure == "read":
+        source = MagicMock(wraps=stream)
+        source.read.side_effect = OSError("read failed")
+    else:
+        source = stream
+    response = terminal._WorkspaceDownloadResponse(source)
+
+    async def send(message):
+        if failure == "start" or message["type"] == "http.response.body":
+            if failure == "cancel":
+                raise asyncio.CancelledError()
+            raise BrokenPipeError("client disconnected")
+
+    expected = asyncio.CancelledError if failure == "cancel" else ClientDisconnect
+    with pytest.raises(expected):
+        await response(
+            {"type": "http", "asgi": {"spec_version": "2.4"}}, _receive, send
+        )
+    assert stream.closed
+
+
+@pytest.mark.asyncio
+async def test_download_closes_file_on_asgi_disconnect(terminal, filesystem, workspace):
+    response = await terminal.download_file(
+        path="nested/report.bin", root=str(workspace), fs=filesystem
+    )
+
+    async def disconnect():
+        return {"type": "http.disconnect"}
+
+    async def send(_message):
+        await asyncio.Event().wait()
+
+    await response({"type": "http", "asgi": {"spec_version": "2.3"}}, disconnect, send)
+    assert response.stream.closed

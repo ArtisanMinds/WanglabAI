@@ -12,6 +12,10 @@ Business UI packages register only their wire Tool names and atomic views. They 
 
 Each root and child wrapper preserves the `data-chat-anchor-key="call:<id>"` and `data-chat-call-id` DOM contract used for paging and selection.
 
+The injected conversation display preference supplies `expandedByDefault` to each atomic view. Built-in rows apply changes to this default while preserving local disclosure choices across result updates.
+
+Known tool titles, Input/Output, Inspect, and web-result notices follow the conversation locale. Switching language retains the expanded row and its provider-authored result; presentation never rewrites the tool name, arguments, or recorded response.
+
 The package also fills `conversation.details.tool` with `ToolDetails`. The row and details renderers share the same pure card models for `terminal`, `read`, `diff`, `search`, and `web` render intents. Unknown intent tags and malformed wire card data fall back to flattened Tool result text.
 
 Generic rows classify known Tool names into search, read, shell, write, edit, code, or generic variants. Running, successful, failed, and interrupted lifecycle states come only from the frozen call/result slice. File paths resolve against the session `cwd` only when the user invokes the Host open-file callback; presentation code does not read Session services.

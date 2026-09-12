@@ -110,12 +110,20 @@ export async function connectFreshWorkspaceZh(page: Page, root: string, name = '
     .waitFor({ timeout: 15_000 })
 }
 
-/** Enable named optional capabilities through the user-facing Extensions menu. */
-export async function enableExtensions(page: Page, names: readonly string[]): Promise<void> {
+/**
+ * Enable named optional capabilities through the user-facing Extensions menu.
+ * @param page - the English browser page under test.
+ * @param names - visible entry labels in the selected section.
+ * @param section - capability section; agent and workflow entries are visible directly.
+ */
+export async function enableExtensions(
+  page: Page, names: readonly string[], section: 'Extensions' | 'MCP' = 'Extensions',
+): Promise<void> {
   const trigger = page.getByRole('button', { name: 'Extensions' })
   await trigger.click()
   const menu = page.getByRole('menu')
   await menu.waitFor({ timeout: 10_000 })
+  if (section !== 'Extensions') await menu.getByRole('menuitem', { name: section, exact: true }).click()
   for (const name of names) {
     const entry = menu.getByRole('menuitem', { name, exact: true })
     await entry.waitFor({ timeout: 10_000 })

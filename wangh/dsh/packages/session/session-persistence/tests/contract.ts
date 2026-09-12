@@ -83,6 +83,32 @@ export function appendLog(session: Session, events: readonly SessionEvent[]): vo
  */
 export function runPersistenceContract(name: string, make: () => Promise<ContractBackend>): void {
   describe(`SessionPersistence contract: ${name}`, () => {
+    it('selects materialized direct children by parent without including unrelated or unflushed sessions', async () => {
+      const { persistence, dispose } = await make()
+      try {
+        const parent = SessionId('parent-filter')
+        const headers: SessionHeader[] = [
+          { ...meta('child-a'), parentSession: parent, origin: 'subagent' },
+          { ...meta('ordinary-fork'), parentSession: parent },
+          { ...meta('grandchild'), parentSession: SessionId('child-a'), origin: 'subagent' },
+          meta('unrelated'),
+        ]
+        for (const header of headers) {
+          await persistence.create(header)
+          await persistence.append(header.id, oneTurnLog())
+        }
+        await persistence.create({ ...meta('unflushed-child'), parentSession: parent })
+        const children = await persistence.listByParent([parent, parent, SessionId('missing-parent')])
+        expect(children.map(header => header.id).sort()).toEqual(['child-a', 'ordinary-fork'])
+        expect(await persistence.listByParent([])).toEqual([])
+        const controller = new AbortController()
+        controller.abort(new Error('cancel parent listing'))
+        await expect(persistence.listByParent([parent], controller.signal)).rejects.toThrow('cancel parent listing')
+      } finally {
+        await dispose()
+      }
+    })
+
     it('round-trips a session: create + append → load returns identical meta and byte-identical events', async () => {
       const { persistence, dispose } = await make()
       try {

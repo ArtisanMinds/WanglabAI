@@ -10,6 +10,8 @@ WangH 会在共享的持续热加载 DSH worker 上运行互不相关的用户�
 
 ## Decision
 
+搜索提供方决策由[运行模型接纳与原生搜索](2026-09-07-run-model-admission-and-native-search.md)取代。本笔记保留 Anthropic 相邻用户角色规范化和嵌入式目录失效的决策依据。
+
 WangH 向每种受支持的会话适配器公开 DSH 的普通 `web_search` 函数工具。每个适配器分别通过原生 Chat Completions、Responses、Anthropic Messages 或 Gemini 请求格式序列化函数 schema。工具执行始终选择一个明确配置的协议无关 MCP 检索插件。任何会话协议都不会再启动辅助模型轮次，DeepSeek Chat Completions 也不会借用 Claude Messages 解析器。
 
 在 Anthropic Messages 序列化之前，适配器会将相邻的人类角色消息具体化为一个协议轮次。DSH 会将人类提示与请求时运行上下文保持为两条独立持久消息，但 Messages 协议将相同角色的连续消息定义为一个轮次。显式规范化可在否则只保留最后一条消息的兼容网关上保留两份输入，且不会重写其他协议的历史。

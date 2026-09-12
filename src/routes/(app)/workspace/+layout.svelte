@@ -29,7 +29,7 @@
 
 {#if loaded}
 	<div
-		class="relative flex h-screen max-h-[100dvh] min-w-0 flex-1 flex-col transition-width duration-200 ease-in-out {$showSidebar
+		class="relative flex h-screen max-h-[100dvh] min-w-0 flex-1 flex-col {$showSidebar
 			? 'md:max-w-[calc(100%-var(--sidebar-width))]'
 			: ''} max-w-full"
 	>
@@ -81,7 +81,9 @@
 		{/if}
 
 		<div
-			class="min-h-0 min-w-0 flex-1 max-h-full overflow-y-auto pb-1 px-3 md:px-[18px]"
+			class="min-h-0 min-w-0 flex-1 max-h-full {modelsManager
+				? 'overflow-y-auto pb-1 px-3 md:px-[18px]'
+				: 'overflow-hidden'}"
 			id="workspace-container"
 		>
 			<slot />

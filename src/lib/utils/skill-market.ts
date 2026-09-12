@@ -1,0 +1,206 @@
+/** Public tasks and editable examples for the bundled Work Skills. */
+export const MARKET_SKILLS = [
+	{
+		id: 'ppt-gen',
+		name: 'PPT Generator',
+		icon: 'slides',
+		description: 'Turn research, ideas, and reference material into an editable presentation.',
+		input: 'Topic, audience, slide count, visual style, and source material.',
+		output: 'Editable PPTD project, PowerPoint, speaker notes, and slide previews.',
+		examples: [
+			{
+				title: 'Research update',
+				prompt: 'Create an 8-slide research update from the attached paper for a 10-minute lab meeting. Use a clean white layout, explain the method with a diagram, and retain the original results and sources. Include speaker notes, an editable project, and a PowerPoint file.'
+			},
+			{
+				title: 'Product presentation',
+				prompt: 'Create an 8-slide introduction to the Xiaomi YU7. Find product images and verified specifications online. Use full-slide photographs, concise titles, and a restrained product-launch style. Include image sources, the editable project, and PowerPoint.'
+			},
+			{
+				title: 'Adapt a template',
+				prompt: 'Use the attached PowerPoint template to present this project proposal in 12 slides. Preserve its fonts, colors, and master layouts. Organize the content into problem, solution, evidence, and next steps, and save a new editable PowerPoint.'
+			},
+			{
+				title: 'Thesis defense',
+				prompt: 'Build a 15-slide thesis defense from these chapters for a 15-minute talk. Focus on the research question, methods, evidence, and limitations. Redraw the method as editable shapes and include a speaking outline and PowerPoint.'
+			},
+			{
+				title: 'Live presentation',
+				prompt: 'Turn these notes into a 6-slide live demonstration. Use a dark background, large readable text, and one key point per slide. Add click-triggered fade-in and fly-in animations to the main elements. Include speaker notes and generate the editable PPTD project and PowerPoint locally.'
+			}
+		]
+	},
+	{
+		id: 'paper-write',
+		name: 'Paper writing',
+		icon: 'paper',
+		description: 'Build a clear argument, develop chapters, and refine academic writing with traceable sources.',
+		input: 'Research question, outline, draft, data, and reference papers.',
+		output: 'Revised writing, verified references, and focused revision notes.',
+		examples: [
+			{
+				title: 'Outline review',
+				prompt: 'Review this thesis outline. Check whether the research question, methods, evidence, and conclusions connect logically. Identify missing or repeated sections, then propose a revised outline suited to the discipline.'
+			},
+			{
+				title: 'Methods and experiments',
+				prompt: 'Use the reference paper to organize my experimental chapter. Work from my methods, datasets, and results; explain the setup, comparisons, and limitations. Keep every reported value and mark any missing evidence.'
+			},
+			{
+				title: 'Literature review',
+				prompt: 'Write a literature review from these papers for my research question. Compare their theoretical perspectives, methods, and findings, identify the research gap, and retain a traceable citation for each substantive claim.'
+			},
+			{
+				title: 'Introduction and abstract',
+				prompt: 'Draft an introduction and a 300-word abstract using my outline, completed chapters, and references. State the research question, method, findings, and contribution without adding unreported results.'
+			},
+			{
+				title: 'Academic revision',
+				prompt: 'Revise this chapter for clarity and a natural academic voice. Remove repetitive transitions and vague claims while preserving the argument, terminology, citations, and data. Return the revised text and the main changes.'
+			},
+			{
+				title: 'References and BibTeX',
+				prompt: 'Find representative papers on RLHF and verify their titles, authors, dates, and links. Briefly compare their contributions, then provide BibTeX entries. Mark any bibliographic field you cannot verify.'
+			},
+			{
+				title: 'Extract presentation material',
+				prompt: 'Extract the research question, contributions, method, key figures, results, and limitations from this paper. Include page or figure references and organize the material into an outline for a thesis defense.'
+			}
+		]
+	},
+	{
+		id: 'patent-write',
+		name: 'Patent writing',
+		icon: 'patent',
+		description: 'Develop a technical solution into precise claims, a complete specification, and consistent drawings.',
+		input: 'Technical disclosure, distinguishing features, drawings, and reference patents.',
+		output: 'Claims, abstract, specification, editable drawings, and review notes.',
+		examples: [
+			{
+				title: 'Complete patent draft',
+				prompt: 'Write a complete invention patent draft from this technical disclosure, including title, abstract, background, invention summary, claims, drawing descriptions, and detailed embodiments. Keep terminology and reference numbers consistent and mark missing technical information.'
+			},
+			{
+				title: 'Refine the title',
+				prompt: 'Refine this patent title around the actual technical solution. Remove overly broad language and provide three precise alternatives with the scope each emphasizes.'
+			},
+			{
+				title: 'Abstract and background',
+				prompt: 'Write the abstract and background for this technical solution. Clearly connect the existing technical problem to the proposed approach, using only supported facts and identified references.'
+			},
+			{
+				title: 'Technical solution and effects',
+				prompt: 'Draft the invention summary from this disclosure. Connect each technical feature to the problem it addresses and explain its supported beneficial effects without inventing test results.'
+			},
+			{
+				title: 'Independent and dependent claims',
+				prompt: 'Draft one independent claim and a coherent set of dependent claims for this solution. Identify the essential features, check the dependency chain, and verify support in the description.'
+			},
+			{
+				title: 'Patent drawings',
+				prompt: 'Create black-and-white patent drawings for this system with Chinese labels. Use consistent reference numbers, provide an editable Draw.io source, and write the corresponding drawing descriptions.'
+			},
+			{
+				title: 'Detailed embodiments',
+				prompt: 'Expand the detailed embodiments using this solution and its drawings. Explain the components, steps, relationships, and alternatives in an implementable sequence, matching every reference number.'
+			},
+			{
+				title: 'Consistency review',
+				prompt: 'Review this complete patent draft for inconsistent terminology, unsupported claims, numbering errors, and contradictions between the description and drawings. Provide a correction list with locations and proposed revisions.'
+			},
+			{
+				title: 'Reference patent analysis',
+				prompt: 'Analyze how this reference patent organizes its claims, technical explanation, and embodiments. Apply that structure to my own technical solution while preserving its distinct features.'
+			}
+		]
+	},
+	{
+		id: 'wechat-article-writer',
+		name: 'WeChat articles',
+		icon: 'article',
+		description: 'Shape a technical topic into a readable article with a distinct voice and coordinated visuals.',
+		input: 'Topic, readers, reference material, and examples of the desired voice.',
+		output: 'Article, title options, cover and illustration sources, and formatted HTML.',
+		examples: [
+			{
+				title: 'Technical article',
+				prompt: 'Write a WeChat article explaining how Cursor Skills fit into everyday development. Use verified sources, a concrete workflow, and clear limitations. Include three title options, a cover concept, illustrations, and a local HTML layout.'
+			},
+			{
+				title: 'Article cover',
+				prompt: 'Design a coordinated cover for this article with a 1283 by 383 combined layout for the large and small WeChat covers. Use the article title, a restrained visual style, and readable Chinese text. Include editable source files and preview images.'
+			},
+			{
+				title: 'Explanatory illustrations',
+				prompt: 'Create a comparison diagram for Prompt, Rules, and Skills, plus a four-step setup illustration for this article. Keep the colors, typography, and terminology consistent and deliver editable diagram sources and images.'
+			},
+			{
+				title: 'Writing style',
+				prompt: 'Analyze the structure, sentence rhythm, tone, and examples in these articles. Extract a reusable style guide, then use it to revise my draft while preserving the facts and original viewpoint.'
+			}
+		]
+	},
+	{
+		id: 'gongwen-skill',
+		name: 'Official documents',
+		icon: 'official',
+		description: 'Draft notices, requests, minutes, and speeches with clear facts and consistent official formatting.',
+		input: 'Document type, audience, source material, key facts, and an optional house template.',
+		output: 'Editable Word document, source draft, and a focused revision record.',
+		examples: [
+			{
+				title: 'Meeting notice',
+				prompt: 'Draft a notice for our laboratory safety meeting from the attached arrangements. State the purpose, time, location, participants, required material, and contact. Use our unit template if provided, mark missing facts for completion, and deliver an editable Word document.'
+			},
+			{
+				title: 'Request for approval',
+				prompt: 'Use these equipment specifications and quotations to draft a purchase request for the department. Explain the need, options, budget, funding source, and decision requested. Preserve every supplied amount and citation, identify missing approvals, and deliver Word and the source draft.'
+			},
+			{
+				title: 'Meeting minutes',
+				prompt: 'Turn this meeting transcript into formal minutes. Separate discussion from confirmed decisions, group items by topic, and list responsible people and deadlines only where recorded. Preserve disagreements and unresolved items. Deliver editable Word and a concise action table.'
+			},
+			{
+				title: 'Revise an official draft',
+				prompt: 'Review this official document for unclear requests, inconsistent terminology, repeated statements, and unsupported facts. Preserve the original Word template and data. Save a new revised document with a clear change record and list the facts that still need confirmation.'
+			},
+			{
+				title: 'Opening speech',
+				prompt: 'Write a five-minute opening speech for our research collaboration workshop using the attached agenda and project notes. Address the participants, explain the shared goals and concrete next steps, and retain verified names and figures. Use a formal but natural voice and deliver editable Word.'
+			}
+		]
+	},
+	{
+		id: 'md-report-summary',
+		name: 'Reports and summaries',
+		icon: 'report',
+		description: 'Turn notes and drafts into a focused report with clear outcomes, next steps, and open issues.',
+		input: 'Notes or draft, reporting period, audience, and supporting material.',
+		output: 'A complete Markdown report with preserved data, tables, and source links.',
+		examples: [
+			{
+				title: 'Weekly report',
+				prompt: 'Prepare this week\'s report from these work notes. Organize it by project with accomplishments, next steps, and blockers. Preserve the data, tables, and images, and use web search only where external context is needed.'
+			},
+			{
+				title: 'Quarterly update',
+				prompt: 'Turn these Q1 materials into a report for the team lead. Lead with the main outcomes, compare targets with actual results, and list ongoing work, risks, owners, and next milestones. Deliver Markdown.'
+			},
+			{
+				title: 'Project retrospective',
+				prompt: 'Write a retrospective from these project records. Compare the original goals with the results, identify what worked and what caused delays, and turn the lessons into specific actions with owners and dates. Keep unsupported causes marked as open questions.'
+			},
+			{
+				title: 'Project introduction',
+				prompt: 'Prepare a concise introduction to this project for a potential collaborator. Explain the problem, intended users, current capabilities, evidence, and collaboration opportunities. Use the supplied material and deliver a polished Markdown document.'
+			}
+		]
+	}
+] as const;
+
+export type SkillDraftRequest = {
+	skillId: string;
+	prompt: string;
+	requestId: string;
+	folder: { id: string; [key: string]: unknown } | null;
+};

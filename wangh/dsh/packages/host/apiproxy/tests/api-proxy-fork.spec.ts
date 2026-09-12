@@ -87,6 +87,38 @@ const api = (ctx: Context) => createApiProxy(ctx, {
 })
 
 describe('sessions.fork', () => {
+  it('forks before the first user turn without retaining the edited message', async () => {
+    const ctx = await composed()
+    const source = liveAgent(ctx, 'session-edit-first', 1)
+    const original = [...source.events]
+    const response = await api(ctx).sessions.fork(request({ sessionId: source.id, beforeSeq: 1 }))
+    expect(response.result.ok).toBe(true)
+    if (!response.result.ok) return
+    const child = ctx.sessions.get(response.result.value.sessionId)
+    expect(child?.events.some(event => event.type === 'turn/start' || event.type === 'user/message')).toBe(false)
+    expect(child?.header.parentSession).toBe(source.id)
+    expect(child?.header.cwd).toBe('/proj')
+    expect(source.events).toEqual(original)
+    await ctx.fiber.dispose()
+  })
+
+  it('forks before the latest user turn and rejects older, ambiguous, or missing edit anchors', async () => {
+    const ctx = await composed()
+    const source = liveAgent(ctx, 'session-edit-later', 2)
+    const proxy = api(ctx)
+    const response = await proxy.sessions.fork(request({ sessionId: source.id, beforeSeq: 4 }))
+    expect(response.result.ok).toBe(true)
+    if (!response.result.ok) return
+    expect(ctx.sessions.get(response.result.value.sessionId)?.events.map(event => event.type)).toEqual([
+      'turn/start', 'user/message', 'turn/end', 'session/end-seed',
+    ])
+    for (const anchor of [{ beforeSeq: 1 }, { beforeSeq: 4, atSeq: 1 }, { beforeSeq: 2 }, { beforeSeq: 999 }]) {
+      expect((await proxy.sessions.fork(request({ sessionId: source.id, ...anchor }))).result)
+        .toMatchObject({ ok: false, error: { code: 'fork-unavailable' } })
+    }
+    await ctx.fiber.dispose()
+  })
+
   it('cuts at the anchored completed turn and records lineage and cwd', async () => {
     const ctx = await composed()
     const source = liveAgent(ctx, 'session-source', 2)

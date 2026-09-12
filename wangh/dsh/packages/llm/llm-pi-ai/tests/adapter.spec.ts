@@ -7,7 +7,7 @@ import type {
   SaveImageAttachment,
   StoredImageAttachment,
 } from '@deepseek-ai/dsh-attachment'
-import LlmRuntime, { createUserMessage, CONTEXT_WINDOW_EXCEEDED_CODE, LlmError, ReasoningEffortId, userAgent } from '@deepseek-ai/dsh-llm'
+import LlmRuntime, { createUserMessage, createMessage, CONTEXT_WINDOW_EXCEEDED_CODE, LlmError, ReasoningEffortId, userAgent } from '@deepseek-ai/dsh-llm'
 import * as LlmPiAi from '@deepseek-ai/dsh-llm-pi-ai'
 import { PiAiAdapter } from '@deepseek-ai/dsh-llm-pi-ai'
 import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
@@ -57,6 +57,61 @@ beforeEach(() => {
 })
 
 describe('PiAiAdapter provider routing', () => {
+  it('uses the first image prompt without system instructions or injected runtime context', async () => {
+    const server = await mockServer([{ events: textEvents }])
+    const ctx = await harness(server.url, { imageGeneration: true })
+    try {
+      const result = await assemble(ctx, {
+        model: 'deepseek-v4-flash',
+        system: 'You are a coding agent. Inspect the workspace.',
+        messages: [
+          createUserMessage({ content: [{ type: 'text', text: 'Draw a watercolor landscape.' }], source: { kind: 'user' } }),
+          createUserMessage({
+            content: [{ type: 'text', text: 'Runtime environment: workspace /project' }, { type: 'image', attachment: IMAGE_REF }],
+            source: { kind: 'plugin', plugin: '@wanglab-ai/wangh-system-prompt' },
+          }),
+        ],
+        tools: [{ name: 'bash', description: 'Shell', parameters: { type: 'object', properties: {} } }],
+      })
+      expect(result.finish.kind).toBe('stop')
+      expect(server.requests[0]).toMatchObject({ messages: [
+        { role: 'user', content: 'Draw a watercolor landscape.' },
+      ] })
+      expect(server.requests[0]).not.toHaveProperty('tools')
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('image generation trims old attachments before reading them and sends no tools', async () => {
+    const server = await mockServer([{ events: textEvents }])
+    const ctx = await harness(server.url, { imageGeneration: true })
+    try {
+      const result = await assemble(ctx, {
+        model: 'deepseek-v4-flash',
+        system: 'You are a coding agent.',
+        messages: [
+          createUserMessage({ content: [{ type: 'image', attachment: IMAGE_REF }], source: { kind: 'user' } }),
+          createUserMessage({ content: [{ type: 'text', text: 'Draw a red house.' }], source: { kind: 'user' } }),
+          createUserMessage({ content: [{ type: 'text', text: 'Runtime environment: previous step' }], source: { kind: 'plugin', plugin: '@wanglab-ai/wangh-system-prompt' } }),
+          createMessage({ role: 'assistant', content: [{ type: 'reasoning', text: 'Internal planning' }, { type: 'text', text: 'At sunset. ![Image](recent-image)' }], source: { kind: 'model', provider: 'deepseek', model: 'deepseek-v4-flash' } }),
+          createUserMessage({ content: [{ type: 'text', text: 'Make it blue.' }], source: { kind: 'user' } }),
+          createUserMessage({ content: [{ type: 'text', text: 'Runtime environment: current step' }], source: { kind: 'plugin', plugin: '@wanglab-ai/wangh-system-prompt' } }),
+        ],
+        tools: [{ name: 'bash', description: 'Shell', parameters: { type: 'object', properties: {} } }],
+      })
+      expect(result.finish.kind).toBe('stop')
+      expect(server.requests[0]).toMatchObject({ messages: [
+        { role: 'user', content: 'Draw a red house.' },
+        { role: 'assistant', content: 'At sunset. ![Image](recent-image)' },
+        { role: 'user', content: 'Make it blue.' },
+      ] })
+      expect(server.requests[0]).not.toHaveProperty('tools')
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
   it('resolves a catalog model dynamically and uses a private endpoint', async () => {
     const server = await mockServer([{ events: textEvents }])
     const ctx = await harness(server.url)
@@ -142,7 +197,7 @@ describe('PiAiAdapter provider routing', () => {
       purpose: 'session-title',
       reasoningEffort: ReasoningEffortId('high'),
     })
-    expect(server.paths).toEqual(['/v1/messages'])
+    expect(server.paths).toEqual(['/v1/messages?beta=true'])
     expect(server.requests[0]).toMatchObject({ max_tokens: 64 })
     expect(server.requests[0]).toMatchObject({ thinking: { type: 'disabled' } })
     expect(server.requests[0]).not.toHaveProperty('output_config')
@@ -173,6 +228,30 @@ describe('PiAiAdapter provider routing', () => {
       thinking: { type: 'enabled' },
       reasoning_effort: 'max',
     })
+  })
+
+  it.each([undefined, 'compaction'] as const)('uses Anthropic cache controls for purpose %s', async (purpose) => {
+    const server = await mockServer([{ events: textEvents }])
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmPiAi, {
+      providers: {
+        summary: {
+          apiKeyEnv: 'PI_TEST_KEY', api: 'anthropic-messages', baseURL: server.url,
+          cacheRetention: 'long',
+          models: [{ id: 'claude-test', contextWindow: 200_000, maxTokens: 8192 }],
+        },
+      },
+    })
+    await assemble(ctx, {
+      provider: 'summary', model: 'claude-test', system: 'Preserve the task and file references.',
+      messages: [createUserMessage({ content: [{ type: 'text', text: 'A project checkpoint.' }], source: { kind: 'plugin', plugin: 'test' } })],
+      ...(purpose === undefined ? {} : { purpose }),
+    })
+    const body = JSON.stringify(server.requests[0])
+    if (purpose === 'compaction') expect(body).not.toContain('cache_control')
+    else expect(body).toContain('cache_control')
+    await ctx.fiber.dispose()
   })
 
   it('uses a dynamic request effort and reports unsupported efforts before network I/O', async () => {

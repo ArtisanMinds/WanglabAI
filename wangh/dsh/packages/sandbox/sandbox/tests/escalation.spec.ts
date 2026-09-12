@@ -1,6 +1,6 @@
 /**
  * Tests for the shared escalation vocabulary and choreography: the strictly-
- * wider ladder, the argument-pairing validation, the model-facing markers, and
+ * wider ladder, normal-call argument resolution, the model-facing markers, and
  * {@link approveEscalation}'s ordered fail-closed sequence. Both enforcing tool
  * families (`dsh-tool-bash`, `dsh-tool-fs`) delegate here, so the ordering and
  * verbatim texts are pinned once, next to the vocabulary that owns them.
@@ -13,7 +13,7 @@ import {
   approveEscalation,
   escalationHintMarker,
   sandboxDenialMarker,
-  validateEscalationArgs,
+  resolveEscalationArgs,
 } from '@deepseek-ai/dsh-sandbox'
 import type { EscalationApprover, EscalationOutcome } from '@deepseek-ai/dsh-sandbox'
 
@@ -29,16 +29,31 @@ describe('the strictly-wider ladder', () => {
   })
 })
 
-describe('validateEscalationArgs', () => {
-  it('accepts neither field, or both with a non-empty justification', () => {
-    expect(() => { validateEscalationArgs(undefined, undefined) }).not.toThrow()
-    expect(() => { validateEscalationArgs('workspace-write', 'because the workspace needs it') }).not.toThrow()
+describe('resolveEscalationArgs', () => {
+  it.each(['read-only', 'workspace-write', 'danger-full-access'] as const)('keeps the current %s policy without requiring a reason', (mode) => {
+    for (const permission of [undefined, 'use_default', mode]) {
+      for (const reason of [undefined, '', '   ', 'ordinary call']) {
+        expect(resolveEscalationArgs(permission, reason, mode)).toBeUndefined()
+      }
+    }
   })
 
-  it('rejects one field without the other, and a blank justification', () => {
-    expect(() => { validateEscalationArgs('workspace-write', undefined) }).toThrow(/requires a justification/)
-    expect(() => { validateEscalationArgs(undefined, 'orphan reason') }).toThrow(/only valid together with sandbox_permissions/)
-    expect(() => { validateEscalationArgs('workspace-write', '   ') }).toThrow(/non-empty sentence/)
+  it('accepts default permissions without a confining backend', () => {
+    expect(resolveEscalationArgs(undefined, undefined, undefined)).toBeUndefined()
+    expect(resolveEscalationArgs('use_default', '', undefined)).toBeUndefined()
+  })
+
+  it('preserves an explicit request for approval instead of granting it', () => {
+    expect(resolveEscalationArgs('workspace-write', 'because the workspace needs it', 'read-only')).toEqual({
+      requestedMode: 'workspace-write',
+      justification: 'because the workspace needs it',
+    })
+  })
+
+  it('rejects a missing or blank reason when the requested mode changes', () => {
+    expect(() => { resolveEscalationArgs('workspace-write', undefined, 'read-only') }).toThrow(/requires a justification/)
+    expect(() => { resolveEscalationArgs('workspace-write', '   ', 'read-only') }).toThrow(/non-empty sentence/)
+    expect(() => { resolveEscalationArgs('danger-full-access', '', 'workspace-write') }).toThrow(/non-empty sentence/)
   })
 })
 

@@ -299,9 +299,12 @@ class LocalAgentDispatcher:
                 current = None
                 with suppress(Exception):
                     current = await asyncio.to_thread(Agents.get_run, running.id)
-                if current is not None and (
-                    current.cancel_requested
-                    or current.status in {"cancelling", "cancelled"}
+                if not self.stopping or (
+                    current is not None
+                    and (
+                        current.cancel_requested
+                        or current.status in {"cancelling", "cancelled"}
+                    )
                 ):
                     with suppress(Exception):
                         await asyncio.to_thread(

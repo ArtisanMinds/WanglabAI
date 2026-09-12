@@ -182,7 +182,7 @@ export function apply(ctx: ClientContext): void {
   // A preset decides which skill providers an agent reads, so a switched
   // session's cached catalog belongs to the composition it no longer runs.
   ctx.remote.$on('agent-preset/selected', invalidate)
-  ctx.remote.$on('skills/selected', sessionId => invalidate(sessionId as SessionId))
+  ctx.remote.$on('skills/selected', (sessionId) => { invalidate(sessionId) })
   ctx.on('connection/reset', clearAll)
   ctx.effect(() => {
     const unregister = inputTriggers.registerSource(source)

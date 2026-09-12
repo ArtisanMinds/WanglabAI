@@ -18,10 +18,23 @@ const statRace = vi.hoisted(() => ({
   reads: 0,
 }))
 
+const fileProbes = vi.hoisted(() => ({
+  paths: undefined as string[] | undefined,
+  directories: undefined as string[] | undefined,
+}))
+
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>()
   return {
     ...actual,
+    readdir: ((...args: Parameters<typeof actual.readdir>) => {
+      fileProbes.directories?.push(String(args[0]))
+      return actual.readdir(...args)
+    }) as typeof actual.readdir,
+    open: (async (...args: Parameters<typeof actual.open>) => {
+      fileProbes.paths?.push(String(args[0]))
+      return actual.open(...args)
+    }) as typeof actual.open,
     stat: (async (...args: Parameters<typeof actual.stat>) => {
       const identity = await actual.stat(...args)
       if (String(args[0]) !== statRace.path || !('mtimeNs' in identity)) return identity
@@ -84,6 +97,8 @@ function rawLogPath(root: string, cwd: string | undefined, id: SessionId): strin
 }
 
 afterEach(async () => {
+  fileProbes.paths = undefined
+  fileProbes.directories = undefined
   statRace.path = undefined
   statRace.reads = 0
   vi.restoreAllMocks()
@@ -1203,6 +1218,124 @@ describe('JsonlSessionPersistence: edge cases', () => {
 
     const ids = (await ctx.sessionPersistence.list()).map(x => x.id).sort()
     expect(ids).toEqual(['p1', 'p2', 'p3'])
+  })
+
+  it('looks up only existing session directories and discovers a later external log', async () => {
+    const first = meta('existing', '/first')
+    await ctx.sessionPersistence.create(first)
+    await ctx.sessionPersistence.append(first.id, oneTurnLog())
+    await mkdir(projectDir(root, '/unrelated'), { recursive: true })
+    const incoming = meta('incoming', '/later')
+    fileProbes.paths = []
+    const persistence = ctx.sessionPersistence as JsonlSessionPersistence
+    expect(await persistence.readStoredRevision(incoming.id)).toBeUndefined()
+    expect(fileProbes.paths).toEqual([])
+
+    const path = rawLogPath(root, incoming.cwd, incoming.id)
+    await mkdir(dirname(path), { recursive: true })
+    await writeFile(path, JSON.stringify(toHeaderLine(incoming)) + '\n')
+    expect((await persistence.load(incoming.id)).meta.id).toBe(incoming.id)
+    expect(fileProbes.paths.every(path => path.startsWith(sessionDir(root, incoming.cwd, incoming.id))))
+      .toBe(true)
+  })
+
+  it('lists selected identities without opening unrelated stored headers', async () => {
+    for (const id of ['selected', 'unrelated']) {
+      await ctx.sessionPersistence.create(meta(id, `/${id}`))
+      await ctx.sessionPersistence.append(SessionId(id), oneTurnLog())
+    }
+    fileProbes.paths = []
+    const headers = await ctx.sessionPersistence.list(undefined, [SessionId('selected'), SessionId('absent')])
+    expect(headers.map(header => header.id)).toEqual(['selected'])
+    expect(fileProbes.paths.every(path => path.startsWith(sessionDir(root, '/selected', SessionId('selected')))))
+      .toBe(true)
+    fileProbes.paths = []
+    expect(await ctx.sessionPersistence.list(undefined, [])).toEqual([])
+    expect(fileProbes.paths).toEqual([])
+  })
+
+  it('shares a parent index and reads only matching children without walking project directories', async () => {
+    const parent = SessionId('indexed-parent')
+    const child = { ...meta('indexed-child', '/child'), parentSession: parent, origin: 'subagent' as const }
+    for (const header of [child, ...Array.from({ length: 12 }, (_, i) => meta(`history-${i}`, `/history-${i}`))]) {
+      await ctx.sessionPersistence.create(header)
+      await ctx.sessionPersistence.append(header.id, oneTurnLog())
+    }
+    const list = vi.spyOn(ctx.sessionPersistence, 'list')
+    const [first, second] = await Promise.all([
+      ctx.sessionPersistence.listByParent([parent]),
+      ctx.sessionPersistence.listByParent([parent]),
+    ])
+    expect(first.map(header => header.id)).toEqual([child.id])
+    expect(second).toEqual(first)
+    expect(list).toHaveBeenCalledOnce()
+    for (const header of first) mutableHeader(header).parentSession = SessionId('caller-mutation')
+
+    fileProbes.paths = []
+    fileProbes.directories = []
+    expect((await ctx.sessionPersistence.listByParent([parent, parent])).map(header => header.id)).toEqual([child.id])
+    expect((await ctx.sessionPersistence.inspect(child.id)).meta.parentSession).toBe(parent)
+    expect(await ctx.sessionPersistence.listByParent([SessionId('no-children')])).toEqual([])
+    expect(fileProbes.directories).toEqual([])
+    expect(fileProbes.paths.every(path => path.startsWith(sessionDir(root, child.cwd, child.id)))).toBe(true)
+    expect(list).toHaveBeenCalledOnce()
+  })
+
+  it('updates the parent index only after materialization and removes deleted children', async () => {
+    const parent = SessionId('incremental-parent')
+    expect(await ctx.sessionPersistence.listByParent([parent])).toEqual([])
+    const child = { ...meta('incremental-child', '/new-project'), parentSession: parent }
+    await ctx.sessionPersistence.create(child)
+    expect(await ctx.sessionPersistence.listByParent([parent])).toEqual([])
+    await ctx.sessionPersistence.append(child.id, oneTurnLog())
+    fileProbes.directories = []
+    expect((await ctx.sessionPersistence.listByParent([parent])).map(header => header.id)).toEqual([child.id])
+    await rm(rawLogPath(root, child.cwd, child.id))
+    expect(await ctx.sessionPersistence.listByParent([parent])).toEqual([])
+    expect(fileProbes.directories).toEqual([])
+  })
+
+  it('rebuilds the parent index on a full listing and after a backend remount', async () => {
+    const parent = SessionId('restored-parent')
+    expect(await ctx.sessionPersistence.listByParent([parent])).toEqual([])
+    const incoming = { ...meta('restored-child', '/restored'), parentSession: parent }
+    const path = rawLogPath(root, incoming.cwd, incoming.id)
+    await mkdir(dirname(path), { recursive: true })
+    await writeFile(path, JSON.stringify(toHeaderLine(incoming)) + '\n' + eventLines(oneTurnLog(), false))
+    await ctx.sessionPersistence.list()
+    expect((await ctx.sessionPersistence.listByParent([parent])).map(header => header.id)).toEqual([incoming.id])
+
+    const reopened = new Context()
+    await reopened.plugin(SessionStore)
+    await reopened.plugin(JsonlSessionPersistence, { root, compression: 'none' })
+    try {
+      expect((await reopened.sessionPersistence.listByParent([parent])).map(header => header.id)).toEqual([incoming.id])
+    } finally {
+      await reopened.fiber.dispose()
+    }
+  })
+
+  it('retries a failed parent-index build and isolates caller cancellation during a shared scan', async () => {
+    const parent = SessionId('retry-parent')
+    const original = ctx.sessionPersistence.list.bind(ctx.sessionPersistence)
+    const list = vi.spyOn(ctx.sessionPersistence, 'list').mockRejectedValueOnce(new Error('storage offline'))
+    await expect(ctx.sessionPersistence.listByParent([parent])).rejects.toThrow('storage offline')
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    list.mockImplementationOnce(async (...args) => {
+      entered.resolve()
+      await release.promise
+      return original(...args)
+    })
+    const controller = new AbortController()
+    const cancelled = ctx.sessionPersistence.listByParent([parent], controller.signal)
+    const surviving = ctx.sessionPersistence.listByParent([parent])
+    await entered.promise
+    controller.abort(new Error('caller cancelled'))
+    release.resolve()
+    await expect(cancelled).rejects.toThrow('caller cancelled')
+    await expect(surviving).resolves.toEqual([])
+    expect(list).toHaveBeenCalledTimes(2)
   })
 
   it('groups sessions whose cwd paths normalize to the same project directory', async () => {

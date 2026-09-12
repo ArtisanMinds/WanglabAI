@@ -8,9 +8,10 @@ from open_webui.internal.db import Base, JSONField, get_db, get_db_context
 from open_webui.models.groups import Groups
 from open_webui.models.users import User, UserModel, Users, UserResponse
 from open_webui.models.access_grants import AccessGrantModel, AccessGrants
+from open_webui.utils.model_presentation import model_group_name, normalize_model_group
 
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, PositiveInt, model_validator
 
 from sqlalchemy import String, cast, or_, and_, func
 from sqlalchemy.dialects import postgresql, sqlite
@@ -42,10 +43,21 @@ class ModelMeta(BaseModel):
     """
 
     capabilities: Optional[dict] = None
+    max_context_tokens: Optional[PositiveInt] = None
+    compaction_threshold_tokens: Optional[PositiveInt] = None
+    max_output_tokens: Optional[PositiveInt] = None
 
     model_config = ConfigDict(extra="allow")
 
-    pass
+    @model_validator(mode="before")
+    @classmethod
+    def remove_retired_output_setting(cls, value):
+        if isinstance(value, dict) and "recommended_output_tokens" in value:
+            value = {
+                key: item for key, item in value.items()
+                if key != "recommended_output_tokens"
+            }
+        return value
 
 
 class Model(Base):
@@ -138,6 +150,22 @@ class ModelForm(BaseModel):
     params: ModelParams
     access_grants: Optional[list[dict]] = None
     is_active: bool = True
+
+    @model_validator(mode="after")
+    def validate_capacity_limits(self):
+        meta = self.meta
+        capabilities = meta.capabilities or {}
+        if capabilities.get("text") is False and capabilities.get("vision") is False:
+            raise ValueError("Select at least one input modality")
+        if capabilities.get("output_text") is False and capabilities.get("is_image_model") is not True:
+            raise ValueError("Select at least one output modality")
+        if (
+            meta.compaction_threshold_tokens is not None
+            and meta.max_context_tokens is not None
+            and meta.compaction_threshold_tokens >= meta.max_context_tokens
+        ):
+            raise ValueError("Compaction threshold must be smaller than context length")
+        return self
 
 
 class ModelsTable:
@@ -443,6 +471,18 @@ class ModelsTable:
         except Exception as e:
             log.exception(f"Failed to update the model by id {id}: {e}")
             return None
+
+    def rename_model_groups(self, renames: dict[str, str], db: Optional[Session] = None) -> None:
+        """Rename display groups in one transaction without changing routing or grants."""
+        names = {normalize_model_group(source).casefold(): target for source, target in renames.items()}
+        with get_db_context(db) as db:
+            for model in db.query(Model).all():
+                meta = model.meta or {}
+                target = names.get(model_group_name({"meta": meta}).casefold())
+                if target is not None:
+                    model.meta = {**meta, "tags": [{"name": target}, *(meta.get("tags") or [])[1:]]}
+                    model.updated_at = int(time.time())
+            db.commit()
 
     def delete_model_by_id(self, id: str, db: Optional[Session] = None) -> bool:
         try:

@@ -27,6 +27,8 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
 
 /** Standard owner currency supplied to every atomic Tool view. */
 export interface ToolCallOwnerProps {
+  /** Host default; the reader can still close an individual Tool result. */
+  expandedByDefault?: boolean | undefined
   /** Tool call identity, stable across running and settled forms. */
   callId: string
   /** Wire Tool name and keyed dispatch value. */

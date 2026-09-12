@@ -180,13 +180,12 @@ describe('runtime client apply', () => {
     bench.ctx.on('connection/reset', resets)
 
     bench.api.onCreate = () => Promise.resolve(ok({ sessionId: 'workspace-session' as never }))
-    bench.ctx.emit(
+    await bench.ctx.serial(
       'runtime/rebind-embedded-target',
       'workspace-session' as never,
       '/workspace/project',
       true,
     )
-    await flushMicrotasks()
 
     expect(rebind).toHaveBeenCalledWith('workspace-session', '/workspace/project', true)
     expect(bench.reconnected).toBe(0)
@@ -199,6 +198,51 @@ describe('runtime client apply', () => {
     }])
     expect(bench.api.callsOf('session.history')).toHaveLength(0)
     expect(bench.api.callsOf('subagent.list')).toHaveLength(0)
+  })
+
+  it('waits for the selected workspace session before completing an embedded rebind', async () => {
+    const bench = await mount()
+    const sessions = bench.ctx.get('sessions') as SessionRuntime
+    const created = deferred<Awaited<ReturnType<FakeApiClient['onCreate']>>>()
+    bench.api.onCreate = () => created.promise
+    const settled = vi.fn()
+    const activation = bench.ctx.serial(
+      'runtime/rebind-embedded-target',
+      'workspace-session' as never,
+      '/workspace/project',
+      true,
+    ).then(settled)
+
+    try {
+      await flushMicrotasks()
+      expect(bench.api.callsOf('session.create')).toEqual([{
+        sessionId: 'workspace-session',
+        cwd: '/workspace/project',
+      }])
+      expect(settled).not.toHaveBeenCalled()
+      expect(sessions.list.getSnapshot().current).toBeUndefined()
+    } finally {
+      created.resolve(ok({ sessionId: 'workspace-session' as never }))
+      await activation
+    }
+
+    expect(settled).toHaveBeenCalledOnce()
+    expect(sessions.list.getSnapshot().current).toBe('workspace-session')
+    expect(bench.reconnected).toBe(0)
+  })
+
+  it('returns embedded workspace activation failures to the selection caller', async () => {
+    const bench = await mount()
+    const failure = new Error('workspace session unavailable')
+    bench.api.onCreate = () => Promise.reject(failure)
+
+    await expect(bench.ctx.serial(
+      'runtime/rebind-embedded-target',
+      'workspace-session' as never,
+      '/workspace/project',
+      true,
+    )).rejects.toThrow('workspace session unavailable')
+    expect(bench.reconnected).toBe(0)
   })
 
   it('reconnects a changed session on the same chat path and acknowledges after state is ready', async () => {

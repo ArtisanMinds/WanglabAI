@@ -39,6 +39,7 @@ function scriptedApi(overrides: {
       list: r => ok(r, { items: [] }),
       search: r => ok(r, { items: [], hasMore: false }),
       create: r => ok(r, { sessionId: sid('s-new') }),
+      importHistory: r => err(r),
       history: r => ok(r, {
         events: [],
         hasMore: false,
@@ -54,6 +55,7 @@ function scriptedApi(overrides: {
         selected: { provider: r.payload.provider, model: r.payload.model },
       }),
       setTools: r => ok(r, { count: r.payload.tools.length }),
+      bindModel: r => ok(r, { applied: true }),
       rename: r => ok(r, { title: 'renamed', seq: 0 }),
       refreshTitle: r => ok(r, { title: 'refreshed', seq: 1 }),
       generateTags: r => ok(r, { tags: ['tag'] }),

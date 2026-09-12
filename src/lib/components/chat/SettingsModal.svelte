@@ -1,18 +1,17 @@
 <script lang="ts">
-	import { getContext, onMount, tick } from 'svelte';
+	import { getContext } from 'svelte';
 	import { toast } from 'svelte-sonner';
-	import { config, models, settings, user } from '$lib/stores';
+	import { settings } from '$lib/stores';
 	import type { SettingsModalRequest } from '$lib/stores';
 	import { updateUserSettings } from '$lib/apis/users';
-	import { getModels as _getModels } from '$lib/apis';
 
 	import Modal from '../common/Modal.svelte';
-	import AdminSettings from '../admin/Settings.svelte';
-	import Account from './Settings/Account.svelte';
 	import About from './Settings/About.svelte';
 	import Credit from './Settings/Credit.svelte';
 	import General from './Settings/General.svelte';
-	import Interface from './Settings/Interface.svelte';
+	import Account from './Settings/Account.svelte';
+	import PersonalModels from './Settings/PersonalModels.svelte';
+	import Cube from '../icons/Cube.svelte';
 	import DataControls from './Settings/DataControls.svelte';
 	import Search from '../icons/Search.svelte';
 	import XMark from '../icons/XMark.svelte';
@@ -20,8 +19,6 @@
 	import SettingsAlt from '../icons/SettingsAlt.svelte';
 	import UserCircle from '../icons/UserCircle.svelte';
 	import InfoCircle from '../icons/InfoCircle.svelte';
-	import AppNotification from '../icons/AppNotification.svelte';
-	import UserBadgeCheck from '../icons/UserBadgeCheck.svelte';
 
 	const i18n = getContext('i18n');
 
@@ -55,12 +52,6 @@
 		selectedTab = 'general';
 	}
 
-	$: if (modalShow) {
-		addScrollListener();
-	} else {
-		removeScrollListener();
-	}
-
 	interface SettingsTab {
 		id: string;
 		title: string;
@@ -68,397 +59,76 @@
 	}
 
 	const allSettings: SettingsTab[] = [
-		{
-			id: 'general',
-			title: 'General',
-			keywords: [
-				'general',
-				'languages',
-				'notifications',
-				'theme',
-				'webuisettings',
-				'webui settings'
-			]
-		},
-		{
-			id: 'interface',
-			title: 'Interface',
-			keywords: [
-				'allow user location',
-				'allowuserlocation',
-				'always collapse codeblocks',
-				'always collapse code blocks',
-				'always expand details',
-				'always play notification sound',
-				'alwayscollapsecodeblocks',
-				'alwaysexpanddetails',
-				'alwaysplaynotificationsound',
-				'android',
-				'auto chat tags',
-				'auto copy response to clipboard',
-				'auto title',
-				'autochattags',
-				'autocopyresponsetoclipboard',
-				'autotitle',
-				'beta',
-				'chat background image',
-				'chat bubble ui',
-				'chat direction',
-				'chat ui',
-				'chatbackgroundimage',
-				'chatbubbleui',
-				'chatdirection',
-				'chatui',
-				'copy formatted text',
-				'copyformattedtext',
-				'default model',
-				'defaultmodel',
-				'design',
-				'detect artifacts automatically',
-				'detectartifactsautomatically',
-				'display emoji in call',
-				'display username',
-				'displayemojiincall',
-				'displayusername',
-				'enter key behavior',
-				'enterkeybehavior',
-				'expand mode',
-				'expandmode',
-				'file',
-				'fullscreen',
-				'fullwidthmode',
-				'full width mode',
-				'haptic feedback',
-				'hapticfeedback',
-				'high contrast mode',
-				'highcontrastmode',
-				'iframe sandbox allow forms',
-				'iframe sandbox allow same origin',
-				'iframesandboxallowforms',
-				'iframesandboxallowsameorigin',
-				'imagecompression',
-				'image compression',
-				'imagemaxcompressionsize',
-				'image max compression size',
-				'interface customization',
-				'interface options',
-				'interfacecustomization',
-				'interfaceoptions',
-				'landing page mode',
-				'landingpagemode',
-				'layout',
-				'left to right',
-				'left-to-right',
-				'lefttoright',
-				'ltr',
-				'paste large text as file',
-				'pastelargetextasfile',
-				'reset background',
-				'resetbackground',
-				'response auto copy',
-				'responseautocopy',
-				'rich text input for chat',
-				'richtextinputforchat',
-				'right to left',
-				'right-to-left',
-				'righttoleft',
-				'rtl',
-				'scroll behavior',
-				'scroll on branch change',
-				'scrollbehavior',
-				'scrollonbranchchange',
-				'select model',
-				'selectmodel',
-				'settings',
-				'show username',
-				'showusername',
-				'stream large chunks',
-				'streamlargechunks',
-				'stylized pdf export',
-				'stylizedpdfexport',
-				'title autogeneration',
-				'titleautogeneration',
-				'toast notifications for new updates',
-				'toastnotificationsfornewupdates',
-				'upload background',
-				'uploadbackground',
-				'user interface',
-				'user location access',
-				'userinterface',
-				'userlocationaccess',
-				'vibration',
-				'widescreen mode',
-				'widescreenmode',
-				'whatsnew',
-				'whats new'
-			]
-		},
-		{
-			id: 'data_controls',
-			title: 'Data Controls',
-			keywords: [
-				'archive all chats',
-				'archive chats',
-				'archiveallchats',
-				'archivechats',
-				'archived chats',
-				'archivedchats',
-				'chat activity',
-				'chat history',
-				'chat settings',
-				'chatactivity',
-				'chathistory',
-				'chatsettings',
-				'conversation activity',
-				'conversation history',
-				'conversationactivity',
-				'conversationhistory',
-				'conversations',
-				'convos',
-				'delete all chats',
-				'delete chats',
-				'deleteallchats',
-				'deletechats',
-				'export chats',
-				'exportchats',
-				'import chats',
-				'importchats',
-				'message activity',
-				'message archive',
-				'message history',
-				'messagearchive',
-				'messagehistory'
-			]
-		},
-		{
-			id: 'account',
-			title: 'Account',
-			keywords: [
-				'account preferences',
-				'account settings',
-				'accountpreferences',
-				'accountsettings',
-				'api keys',
-				'apikeys',
-				'change password',
-				'changepassword',
-				'jwt token',
-				'jwttoken',
-				'login',
-				'new password',
-				'newpassword',
-				'notification webhook url',
-				'notificationwebhookurl',
-				'personal settings',
-				'personalsettings',
-				'privacy settings',
-				'privacysettings',
-				'profileavatar',
-				'profile avatar',
-				'profile details',
-				'profile image',
-				'profile picture',
-				'profiledetails',
-				'profileimage',
-				'profilepicture',
-				'security settings',
-				'securitysettings',
-				'update account',
-				'update password',
-				'updateaccount',
-				'updatepassword',
-				'user account',
-				'user data',
-				'user preferences',
-				'user profile',
-				'useraccount',
-				'userdata',
-				'username',
-				'userpreferences',
-				'userprofile',
-				'webhook url',
-				'webhookurl'
-			]
-		},
-		{
-			id: 'credit',
-			title: 'Subscription',
-			keywords: ['credit', 'subscription']
-		},
-		{
-			id: 'about',
-			title: 'About',
-			keywords: [
-				'about app',
-				'about me',
-				'about open webui',
-				'about page',
-				'about us',
-				'aboutapp',
-				'aboutme',
-				'aboutopenwebui',
-				'aboutpage',
-				'aboutus',
-				'check for updates',
-				'checkforupdates',
-				'contact',
-				'copyright',
-				'details',
-				'discord',
-				'documentation',
-				'github',
-				'help',
-				'information',
-				'license',
-				'redistributions',
-				'release',
-				'see whats new',
-				'seewhatsnew',
-				'settings',
-				'software info',
-				'softwareinfo',
-				'support',
-				'terms and conditions',
-				'terms of use',
-				'termsandconditions',
-				'termsofuse',
-				'timothy jae ryang baek',
-				'timothy j baek',
-				'timothyjaeryangbaek',
-				'timothyjbaek',
-				'twitter',
-				'update info',
-				'updateinfo',
-				'version info',
-				'versioninfo'
-			]
-		}
+		{ id: 'general', title: 'General', keywords: ['Theme', 'Language', 'Notifications', 'UI Scale', 'Send message', 'Chat Background Image', 'High Contrast Mode', 'Message display', 'Code wrapping', 'Code blocks', 'Tool details'] },
+		{ id: 'models', title: 'Models', keywords: ['Default model', 'Pinned', 'Model order'] },
+		{ id: 'account', title: 'Account', keywords: ['Your Account', 'Name', 'Bio', 'API keys', 'Change Password'] },
+		{ id: 'data_controls', title: 'Data Controls', keywords: ['Archived Chats', 'Export Chats', 'Import Chats', 'Delete All Chats'] },
+		{ id: 'credit', title: 'Subscription', keywords: ['Credit', 'Subscription'] },
+		{ id: 'about', title: 'About', keywords: ['Version', 'Documentation', 'License'] }
 	];
+	const tabIcons = { general: SettingsAlt, models: Cube, account: UserCircle, data_controls: DatabaseSettings, credit: UserCircle, about: InfoCircle };
 
-	const adminSettings: SettingsTab[] = [
-		{
-			id: 'admin:general',
-			title: 'General',
-			keywords: ['general', 'admin', 'settings', 'version', 'update', 'community']
-		},
-		{
-			id: 'admin:credit',
-			title: 'Credit',
-			keywords: ['credit']
-		},
-		{
-			id: 'admin:connections',
-			title: 'Connections',
-			keywords: ['connections', 'openai', 'api', 'base url', 'proxy']
-		},
-		{
-			id: 'admin:models',
-			title: 'Models',
-			keywords: ['models', 'delete', 'create', 'edit', 'import', 'export']
-		},
-		{
-			id: 'admin:db',
-			title: 'Database',
-			keywords: ['database', 'export', 'import', 'backup', 'chats', 'users']
-		}
-	];
-
-	let availableSettings = [];
-	let filteredSettings = [];
+	let availableSettings: SettingsTab[] = [];
+	let filteredSettings: string[] = [];
 
 	let search = '';
-	let searchDebounceTimeout;
 
-	const getAvailableSettings = () => {
-		const personalSettings = allSettings.filter((tab) => {
-			if (tab.id === 'interface') {
-				return $user?.role === 'admin' || ($user?.permissions?.settings?.interface ?? true);
-			}
-
-			return true;
-		});
-
-		return $user?.role === 'admin' ? [...personalSettings, ...adminSettings] : personalSettings;
-	};
-
-	const setFilteredSettings = () => {
+	$: availableSettings = allSettings;
+	$: {
+		const query = search.trim().toLocaleLowerCase();
 		filteredSettings = availableSettings
-			.filter((tab) => {
-				return (
-					search === '' ||
-					tab.title.toLowerCase().includes(search.toLowerCase().trim()) ||
-					tab.keywords.some((keyword) => keyword.includes(search.toLowerCase().trim()))
-				);
-			})
+			.filter((tab) =>
+				[tab.title, ...tab.keywords].some(
+					(label) =>
+						label.toLocaleLowerCase().includes(query) ||
+						$i18n.t(label).toLocaleLowerCase().includes(query)
+				)
+			)
 			.map((tab) => tab.id);
-
-		if ($user?.role !== 'admin' && selectedTab.startsWith('admin:')) {
+	}
+	$: {
+		if (!availableSettings.some((tab) => tab.id === selectedTab)) {
 			selectedTab = 'general';
 		} else if (filteredSettings.length > 0 && !filteredSettings.includes(selectedTab)) {
 			selectedTab = filteredSettings[0];
 		}
-	};
+	}
 
-	const searchDebounceHandler = () => {
-		if (searchDebounceTimeout) {
-			clearTimeout(searchDebounceTimeout);
-		}
-
-		searchDebounceTimeout = setTimeout(() => {
-			setFilteredSettings();
-		}, 100);
-	};
-
-	const saveSettings = async (updated) => {
-		console.log(updated);
-		await settings.set({ ...$settings, ...updated });
-		await models.set(await getModels());
-		await updateUserSettings(localStorage.token, { ui: $settings });
-	};
-
-	const getModels = async () => {
-		return await _getModels(localStorage.token);
+	let settingsSave = Promise.resolve(true);
+	let pendingSettingsSaves = 0;
+	let savedSettings = $settings;
+	const saveSettings = (updated: Record<string, unknown> = {}) => {
+		if (pendingSettingsSaves === 0) savedSettings = $settings;
+		pendingSettingsSaves += 1;
+		const ui = { ...$settings, ...updated };
+		const token = localStorage.token;
+		settings.set(ui);
+		settingsSave = settingsSave.then(async () => {
+			try {
+				const result = await updateUserSettings(token, { ui });
+				if (!result) throw new Error('Settings update failed');
+				savedSettings = ui;
+				return true;
+			} catch {
+				if ($settings === ui) settings.set(savedSettings);
+				toast.error($i18n.t('Failed to update settings'));
+				return false;
+			} finally {
+				pendingSettingsSaves -= 1;
+			}
+		});
+		return settingsSave;
 	};
 
 	let selectedTab = 'general';
 
-	// Function to handle sideways scrolling
-	const scrollHandler = (event) => {
-		const settingsTabsContainer = document.getElementById('settings-tabs-container');
-		if (
-			settingsTabsContainer &&
-			settingsTabsContainer.scrollWidth > settingsTabsContainer.clientWidth
-		) {
+	const scrollHandler = (event: WheelEvent) => {
+		const container = event.currentTarget as HTMLElement;
+		if (!event.ctrlKey && container.scrollWidth > container.clientWidth) {
 			event.preventDefault();
-			settingsTabsContainer.scrollLeft += event.deltaY;
+			container.scrollLeft += event.deltaY;
 		}
 	};
-
-	const addScrollListener = async () => {
-		await tick();
-		const settingsTabsContainer = document.getElementById('settings-tabs-container');
-		if (settingsTabsContainer) {
-			settingsTabsContainer.addEventListener('wheel', scrollHandler);
-		}
-	};
-
-	const removeScrollListener = async () => {
-		await tick();
-		const settingsTabsContainer = document.getElementById('settings-tabs-container');
-		if (settingsTabsContainer) {
-			settingsTabsContainer.removeEventListener('wheel', scrollHandler);
-		}
-	};
-
-	onMount(() => {
-		availableSettings = getAvailableSettings();
-		setFilteredSettings();
-
-		config.subscribe(() => {
-			availableSettings = getAvailableSettings();
-			setFilteredSettings();
-		});
-	});
 </script>
 
 <Modal size="2xl" bind:show={modalShow}>
@@ -480,6 +150,7 @@
 			<div
 				role="tablist"
 				id="settings-tabs-container"
+				on:wheel|nonpassive={scrollHandler}
 				class="tabs flex flex-row overflow-x-auto gap-2.5 mx-3 md:pr-4 md:gap-1 md:flex-col flex-1 md:flex-none md:w-50 md:min-h-[42rem] md:max-h-[42rem] md:overflow-x-hidden md:overflow-y-auto dark:text-gray-200 text-sm text-left mb-1 md:mb-0 -translate-y-1"
 			>
 				<div
@@ -498,220 +169,35 @@
 								${($settings?.highContrastMode ?? false) ? 'placeholder-gray-800' : ''}`}
 						bind:value={search}
 						id="search-input-settings-modal"
-						on:input={searchDebounceHandler}
 						placeholder={$i18n.t('Search')}
 					/>
 				</div>
-				{#if filteredSettings.length > 0}
-					{#each filteredSettings as tabId, index (tabId)}
-						{#if tabId === 'general'}
-							<button
-								role="tab"
-								aria-controls="tab-general"
-								aria-selected={selectedTab === 'general'}
-								class={`px-0.5 md:px-2.5 py-1 min-w-fit rounded-xl flex-1 md:flex-none flex text-left transition
-								${
-									selectedTab === 'general'
-										? ($settings?.highContrastMode ?? false)
-											? 'dark:bg-gray-800 bg-gray-200'
-											: ''
-										: ($settings?.highContrastMode ?? false)
-											? 'hover:bg-gray-200 dark:hover:bg-gray-800'
-											: 'text-gray-300 dark:text-gray-600 hover:text-gray-700 dark:hover:text-white'
-								}`}
-								on:click={() => {
-									selectedTab = 'general';
-								}}
-							>
-								<div class=" self-center mr-2">
-									<SettingsAlt strokeWidth="2" />
-								</div>
-								<div class=" self-center">{$i18n.t('General')}</div>
-							</button>
-						{:else if tabId === 'interface'}
-							<button
-								role="tab"
-								aria-controls="tab-interface"
-								aria-selected={selectedTab === 'interface'}
-								class={`px-0.5 md:px-2.5 py-1 min-w-fit rounded-xl flex-1 md:flex-none flex text-left transition
-								${
-									selectedTab === 'interface'
-										? ($settings?.highContrastMode ?? false)
-											? 'dark:bg-gray-800 bg-gray-200'
-											: ''
-										: ($settings?.highContrastMode ?? false)
-											? 'hover:bg-gray-200 dark:hover:bg-gray-800'
-											: 'text-gray-300 dark:text-gray-600 hover:text-gray-700 dark:hover:text-white'
-								}`}
-								on:click={() => {
-									selectedTab = 'interface';
-								}}
-							>
-								<div class=" self-center mr-2">
-									<AppNotification strokeWidth="2" />
-								</div>
-								<div class=" self-center">{$i18n.t('Interface')}</div>
-							</button>
-						{:else if tabId === 'data_controls'}
-							<button
-								role="tab"
-								aria-controls="tab-data-controls"
-								aria-selected={selectedTab === 'data_controls'}
-								class={`px-0.5 md:px-2.5 py-1 min-w-fit rounded-xl flex-1 md:flex-none flex text-left transition
-								${
-									selectedTab === 'data_controls'
-										? ($settings?.highContrastMode ?? false)
-											? 'dark:bg-gray-800 bg-gray-200'
-											: ''
-										: ($settings?.highContrastMode ?? false)
-											? 'hover:bg-gray-200 dark:hover:bg-gray-800'
-											: 'text-gray-300 dark:text-gray-600 hover:text-gray-700 dark:hover:text-white'
-								}`}
-								on:click={() => {
-									selectedTab = 'data_controls';
-								}}
-							>
-								<div class=" self-center mr-2">
-									<DatabaseSettings strokeWidth="2" />
-								</div>
-								<div class=" self-center">{$i18n.t('Data Controls')}</div>
-							</button>
-						{:else if tabId === 'account'}
-							<button
-								role="tab"
-								aria-controls="tab-account"
-								aria-selected={selectedTab === 'account'}
-								class={`px-0.5 md:px-2.5 py-1 min-w-fit rounded-xl flex-1 md:flex-none flex text-left transition
-								${
-									selectedTab === 'account'
-										? ($settings?.highContrastMode ?? false)
-											? 'dark:bg-gray-800 bg-gray-200'
-											: ''
-										: ($settings?.highContrastMode ?? false)
-											? 'hover:bg-gray-200 dark:hover:bg-gray-800'
-											: 'text-gray-300 dark:text-gray-600 hover:text-gray-700 dark:hover:text-white'
-								}`}
-								on:click={() => {
-									selectedTab = 'account';
-								}}
-							>
-								<div class=" self-center mr-2">
-									<UserCircle strokeWidth="2" />
-								</div>
-								<div class=" self-center">{$i18n.t('Account')}</div>
-							</button>
-						{:else if tabId === 'credit'}
-							<button
-								role="tab"
-								aria-controls="tab-credit"
-								aria-selected={selectedTab === 'credit'}
-								class={`px-0.5 md:px-2.5 py-1 min-w-fit rounded-xl flex-1 md:flex-none flex text-left transition
-								${
-									selectedTab === 'credit'
-										? ($settings?.highContrastMode ?? false)
-											? 'dark:bg-gray-800 bg-gray-200'
-											: ''
-										: ($settings?.highContrastMode ?? false)
-											? 'hover:bg-gray-200 dark:hover:bg-gray-800'
-											: 'text-gray-300 dark:text-gray-600 hover:text-gray-700 dark:hover:text-white'
-								}`}
-								on:click={() => {
-									selectedTab = 'credit';
-								}}
-							>
-								<div class=" self-center mr-2">
-									<svg
-										xmlns="http://www.w3.org/2000/svg"
-										viewBox="0 0 16 16"
-										fill="currentColor"
-										class="w-4 h-4"
-									>
-										<path
-											fill-rule="evenodd"
-											d="M2 4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v1h1a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-1v1a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V4zm10 0H4v8h8V4zm2 2h-1v4h1V6zm-3 2a1 1 0 1 1-2 0 1 1 0 0 1 2 0z"
-											clip-rule="evenodd"
-										/>
-									</svg>
-								</div>
-								<div class=" self-center">{$i18n.t('Subscription')}</div>
-							</button>
-						{:else if tabId === 'about'}
-							<button
-								role="tab"
-								aria-controls="tab-about"
-								aria-selected={selectedTab === 'about'}
-								class={`px-0.5 md:px-2.5 py-1 min-w-fit rounded-xl flex-1 md:flex-none flex text-left transition
-								${
-									selectedTab === 'about'
-										? ($settings?.highContrastMode ?? false)
-											? 'dark:bg-gray-800 bg-gray-200'
-											: ''
-										: ($settings?.highContrastMode ?? false)
-											? 'hover:bg-gray-200 dark:hover:bg-gray-800'
-											: 'text-gray-300 dark:text-gray-600 hover:text-gray-700 dark:hover:text-white'
-								}`}
-								on:click={() => {
-									selectedTab = 'about';
-								}}
-							>
-								<div class=" self-center mr-2">
-									<InfoCircle strokeWidth="2" />
-								</div>
-								<div class=" self-center">{$i18n.t('About')}</div>
-							</button>
-						{:else if tabId.startsWith('admin:')}
-							{@const adminTab = adminSettings.find((tab) => tab.id === tabId)}
-							{#if adminTab}
-								{#if index === 0 || !filteredSettings[index - 1].startsWith('admin:')}
-									<div
-										class="hidden md:block mt-2 mb-1 px-2 pt-2 border-t border-gray-100 dark:border-gray-800 text-[10px] font-medium text-gray-400 dark:text-gray-500"
-									>
-										{$i18n.t('Admin Settings')}
-									</div>
-								{/if}
-								<button
-									role="tab"
-									aria-controls={`tab-${tabId.replace(':', '-')}`}
-									aria-selected={selectedTab === tabId}
-									class={`px-0.5 md:px-2.5 py-1 min-w-fit rounded-xl flex-1 md:flex-none flex text-left transition
-									${
-										selectedTab === tabId
-											? ($settings?.highContrastMode ?? false)
-												? 'dark:bg-gray-800 bg-gray-200'
-												: ''
-											: ($settings?.highContrastMode ?? false)
-												? 'hover:bg-gray-200 dark:hover:bg-gray-800'
-												: 'text-gray-300 dark:text-gray-600 hover:text-gray-700 dark:hover:text-white'
-									}`}
-									on:click={() => {
-										selectedTab = tabId;
-									}}
-								>
-									<div class="self-center mr-2">
-										<UserBadgeCheck strokeWidth="2" />
-									</div>
-									<div class="self-center">{$i18n.t(adminTab.title)}</div>
-								</button>
-							{/if}
-						{/if}
-					{/each}
+				{#each filteredSettings as tabId (tabId)}
+					{@const tab = allSettings.find((item) => item.id === tabId)}
+					<button type="button" role="tab" aria-controls={`tab-${tabId}`} aria-selected={selectedTab === tabId}
+						class="flex min-w-fit items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors {selectedTab === tabId ? 'bg-gray-100 text-gray-900 dark:bg-gray-800 dark:text-white' : 'text-gray-600 hover:bg-gray-50 dark:text-gray-300 dark:hover:bg-gray-850'}"
+						on:click={() => (selectedTab = tabId)}>
+						<svelte:component this={tabIcons[tabId]} className="size-4 shrink-0" />
+						<span>{$i18n.t(tab.title)}</span>
+					</button>
 				{:else}
-					<div class="text-center text-gray-500 mt-4">
-						{$i18n.t('No results found')}
-					</div>
-				{/if}
+					<div class="w-full px-2 py-2 text-sm text-gray-500">{$i18n.t('No results found')}</div>
+				{/each}
 			</div>
 			<div
 				class="flex-1 min-w-0 px-3.5 md:pl-0 md:pr-4.5 md:min-h-[42rem] max-h-[42rem] overflow-hidden"
 			>
-				{#if selectedTab === 'general'}
+				{#if selectedTab === 'models'}
+					<PersonalModels {saveSettings} />
+				{:else if selectedTab === 'general'}
 					<General
+						{saveSettings}
 						on:save={() => {
 							toast.success($i18n.t('Settings saved successfully!'));
 						}}
 					/>
-				{:else if selectedTab === 'interface'}
-					<Interface
+				{:else if selectedTab === 'account'}
+					<Account
 						{saveSettings}
 						on:save={() => {
 							toast.success($i18n.t('Settings saved successfully!'));
@@ -719,19 +205,10 @@
 					/>
 				{:else if selectedTab === 'data_controls'}
 					<DataControls {saveSettings} />
-				{:else if selectedTab === 'account'}
-					<Account
-						{saveSettings}
-						saveHandler={() => {
-							toast.success($i18n.t('Settings saved successfully!'));
-						}}
-					/>
 				{:else if selectedTab === 'credit'}
 					<Credit />
 				{:else if selectedTab === 'about'}
 					<About />
-				{:else if selectedTab.startsWith('admin:') && $user?.role === 'admin'}
-					<AdminSettings selectedTab={selectedTab.replace('admin:', '')} contentOnly={true} />
 				{/if}
 			</div>
 		</div>

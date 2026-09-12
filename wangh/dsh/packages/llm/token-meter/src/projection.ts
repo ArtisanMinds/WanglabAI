@@ -57,6 +57,8 @@ export interface ContextPressureProjection {
   projectedTokens?: number
   /** Newest recorded route capacity; absent when no adapter advertised one. */
   contextWindow?: number
+  /** Approximate occupancy around the last successful compaction, absent before provider usage. */
+  lastCompaction?: { beforeTokens: number; afterTokens: number }
 }
 
 /**

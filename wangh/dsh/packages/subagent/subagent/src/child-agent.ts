@@ -57,9 +57,9 @@ export function resolveChildDepth(parent: Agent, maxDepth: number | undefined): 
 }
 
 /**
- * Resolve the child's `AgentOptions`: the parent's provider/model/maxTokens
- * route unless the request overrides it, stamped with the child's own
- * delegation depth.
+ * Resolve child options from the parent's latest routed request, or creation
+ * options before its first request. A different child route clears inherited
+ * reasoning effort unless the request explicitly supplies one.
  * @param parent - the delegating parent whose route the child inherits.
  * @param requested - per-child overrides, if any.
  * @param childDepth - the resolved delegation depth to stamp.
@@ -70,16 +70,24 @@ export function resolveChildAgentOptions(
   requested: AgentOptions | undefined,
   childDepth: number,
 ): AgentOptions {
-  const parentProvider = parent.options.provider
-  const parentModel = parent.options.model
+  const requestConfig = parent.session.requestHeader()?.config
+  const parentProvider = requestConfig?.provider ?? parent.options.provider
+  const parentModel = requestConfig?.model ?? parent.options.model
+  const parentReasoningEffort = requestConfig === undefined
+    ? parent.options.reasoningEffort
+    : requestConfig.reasoningEffort
   const parentMaxTokens = parent.options.maxTokens
-  return {
+  const resolved: AgentOptions = {
     ...parentProvider !== undefined ? { provider: parentProvider } : {},
     ...parentModel !== undefined ? { model: parentModel } : {},
+    ...parentReasoningEffort !== undefined ? { reasoningEffort: parentReasoningEffort } : {},
     ...parentMaxTokens !== undefined ? { maxTokens: parentMaxTokens } : {},
     ...requested,
     subagentDepth: childDepth,
   }
+  const routeChanged = resolved.provider !== parentProvider || resolved.model !== parentModel
+  if (routeChanged && requested?.reasoningEffort === undefined) delete resolved.reasoningEffort
+  return resolved
 }
 
 /**

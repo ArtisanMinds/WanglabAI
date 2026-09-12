@@ -1,40 +1,41 @@
 <script lang="ts">
-	import { onMount, tick, getContext } from 'svelte';
+	import { onMount, getContext } from 'svelte';
 	import { openDB, deleteDB } from 'idb';
 	import fileSaver from 'file-saver';
 	const { saveAs } = fileSaver;
 
 	import { goto } from '$app/navigation';
 	import { page } from '$app/stores';
-	import { fade } from 'svelte/transition';
+	import { toast } from 'svelte-sonner';
 
-import { getModels } from '$lib/apis';
-import { getBanners } from '$lib/apis/configs';
-import { getUserSettings, sanitizeUserSettings } from '$lib/apis/users';
-	import { WEBUI_API_BASE_URL } from '$lib/constants';
+	import { getModels } from '$lib/apis';
+	import { getBanners } from '$lib/apis/configs';
+	import { getUserSettings, sanitizeUserSettings } from '$lib/apis/users';
 
 	import {
 		config,
+		chatId,
 		user,
-	settings,
-	models,
-	banners,
-	showSettings,
+		settings,
+		models,
+		modelCatalogStatus,
+		banners,
+		showSettings,
 		showShortcuts,
 		showChangelog,
 		showSearch,
+		showSkillMarket,
 		showSidebar,
 		showControls,
 		mobile
 	} from '$lib/stores';
 
 	import Sidebar from '$lib/components/layout/Sidebar.svelte';
-	import SettingsModal from '$lib/components/chat/SettingsModal.svelte';
-	import ChangelogModal from '$lib/components/ChangelogModal.svelte';
 	import AccountPending from '$lib/components/layout/Overlay/AccountPending.svelte';
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import Chat from '$lib/components/chat/Chat.svelte';
-	import { Shortcut, shortcuts } from '$lib/shortcuts';
+	import { Shortcut, matchShortcut } from '$lib/shortcuts';
+	import { queueChatAction } from '$lib/utils/chatActions';
 
 	const i18n = getContext('i18n');
 
@@ -42,6 +43,23 @@ import { getUserSettings, sanitizeUserSettings } from '$lib/apis/users';
 	let handledSettingsUrl = '';
 	let DB = null;
 	let localDBChats = [];
+	let loadingOverlays = 0;
+
+	async function loadOverlay<T>(load: () => Promise<T>, close: () => void): Promise<T | null> {
+		loadingOverlays += 1;
+		try {
+			return await load();
+		} catch (error) {
+			console.error('Failed to load overlay:', error);
+			close();
+			toast.error($i18n.t('Failed to load page'), {
+				action: { label: $i18n.t('Refresh'), onClick: () => location.reload() }
+			});
+			return null;
+		} finally {
+			loadingOverlays -= 1;
+		}
+	}
 
 	const clearChatInputStorage = () => {
 		const chatInputKeys = Object.keys(localStorage).filter((key) => key.startsWith('chat-input'));
@@ -65,6 +83,7 @@ import { getUserSettings, sanitizeUserSettings } from '$lib/apis/users';
 			localDBChats = chats.map((item, idx) => chats[chats.length - 1 - idx]);
 
 			if (localDBChats.length === 0) {
+				DB.close();
 				await deleteDB('Chats');
 			}
 		} catch (error) {
@@ -72,7 +91,7 @@ import { getUserSettings, sanitizeUserSettings } from '$lib/apis/users';
 		}
 	};
 
-	const setUserSettings = async (cb?: () => Promise<void>) => {
+	const setUserSettings = async () => {
 		let userSettings = await getUserSettings(localStorage.token).catch((error) => {
 			console.error(error);
 			return null;
@@ -91,14 +110,17 @@ import { getUserSettings, sanitizeUserSettings } from '$lib/apis/users';
 		if (userSettings?.ui) {
 			settings.set(userSettings.ui);
 		}
-
-		if (cb) {
-			await cb();
-		}
 	};
 
 	const setModels = async () => {
-		models.set(await getModels(localStorage.token));
+		modelCatalogStatus.set('loading');
+		try {
+			models.set(await getModels(localStorage.token));
+			modelCatalogStatus.set('ready');
+		} catch (error) {
+			modelCatalogStatus.set([401, 403].includes(error?.status) ? 'unauthorized' : 'error');
+			throw error;
+		}
 	};
 
 	const setBanners = async () => {
@@ -119,25 +141,27 @@ import { getUserSettings, sanitizeUserSettings } from '$lib/apis/users';
 		}
 		handledSettingsUrl = urlKey;
 
-		showSettings.set(
-			requestedSettings.startsWith('admin:') && $user?.role !== 'admin'
-				? 'general'
-				: requestedSettings
-		);
-
 		const params = new URLSearchParams($page.url.searchParams);
 		params.delete('settings');
 		const query = params.toString();
-		await goto(`${$page.url.pathname}${query ? `?${query}` : ''}${$page.url.hash}`, {
+		let path = $page.url.pathname;
+		if (requestedSettings.startsWith('admin:') && $user?.role === 'admin') {
+			const tab = requestedSettings.slice('admin:'.length);
+			path = `/admin/settings/${['general', 'credit', 'connections', 'models', 'db'].includes(tab) ? tab : 'general'}`;
+			showSettings.set(false);
+		} else {
+			showSettings.set(requestedSettings.startsWith('admin:') ? 'general' : requestedSettings);
+		}
+		await goto(`${path}${query ? `?${query}` : ''}${$page.url.hash}`, {
 			replaceState: true,
 			noScroll: true,
 			keepFocus: true
 		});
 	};
 
-	onMount(async () => {
+	onMount(() => {
 		if ($user === undefined || $user === null) {
-			await goto('/auth');
+			void goto('/auth');
 			return;
 		}
 		if (!['user', 'admin'].includes($user?.role)) {
@@ -145,120 +169,72 @@ import { getUserSettings, sanitizeUserSettings } from '$lib/apis/users';
 		}
 
 		clearChatInputStorage();
-		await Promise.all([
-			checkLocalDBChats(),
-			setBanners().catch((e) => console.error('Failed to load banners:', e)),
-			setUserSettings().catch((e) => console.error('Failed to load user settings:', e))
-		]);
-
-		// Provider discovery can be slow or unreachable. Load it after settings are
-		// available, but do not hold the whole application shell open for it.
-		setModels().catch((e) => console.error('Failed to load models:', e));
-
-		// Helper function to check if the pressed keys match the shortcut definition
-		const isShortcutMatch = (event: KeyboardEvent, shortcut): boolean => {
-			const keys = shortcut?.keys || [];
-
-			const normalized = keys.map((k) => k.toLowerCase());
-			const needCtrl = normalized.includes('ctrl') || normalized.includes('mod');
-			const needShift = normalized.includes('shift');
-			const needAlt = normalized.includes('alt');
-
-			const mainKeys = normalized.filter((k) => !['ctrl', 'shift', 'alt', 'mod'].includes(k));
-
-			// Get the main key pressed
-			const keyPressed = event.key.toLowerCase();
-
-			// Check modifiers
-			if (needShift && !event.shiftKey) return false;
-
-			if (needCtrl && !(event.ctrlKey || event.metaKey)) return false;
-			if (!needCtrl && (event.ctrlKey || event.metaKey)) return false;
-			if (needAlt && !event.altKey) return false;
-			if (!needAlt && event.altKey) return false;
-
-			if (mainKeys.length && !mainKeys.includes(keyPressed)) return false;
-
-			return true;
-		};
-
-		const setupKeyboardShortcuts = () => {
-			document.addEventListener('keydown', async (event) => {
-				if (isShortcutMatch(event, shortcuts[Shortcut.SEARCH])) {
-					console.log('Shortcut triggered: SEARCH');
-					event.preventDefault();
-					showSearch.set(!$showSearch);
-				} else if (isShortcutMatch(event, shortcuts[Shortcut.NEW_CHAT])) {
-					console.log('Shortcut triggered: NEW_CHAT');
-					event.preventDefault();
-					document.getElementById('sidebar-new-chat-button')?.click();
-				} else if (isShortcutMatch(event, shortcuts[Shortcut.FOCUS_INPUT])) {
-					console.log('Shortcut triggered: FOCUS_INPUT');
-					event.preventDefault();
-					document.getElementById('chat-input')?.focus();
-				} else if (isShortcutMatch(event, shortcuts[Shortcut.COPY_LAST_CODE_BLOCK])) {
-					console.log('Shortcut triggered: COPY_LAST_CODE_BLOCK');
-					event.preventDefault();
-					[...document.getElementsByClassName('copy-code-button')]?.at(-1)?.click();
-				} else if (isShortcutMatch(event, shortcuts[Shortcut.COPY_LAST_RESPONSE])) {
-					console.log('Shortcut triggered: COPY_LAST_RESPONSE');
-					event.preventDefault();
-					[...document.getElementsByClassName('copy-response-button')]?.at(-1)?.click();
-				} else if (isShortcutMatch(event, shortcuts[Shortcut.TOGGLE_SIDEBAR])) {
-					console.log('Shortcut triggered: TOGGLE_SIDEBAR');
-					event.preventDefault();
-					showSidebar.set(!$showSidebar);
-				} else if (isShortcutMatch(event, shortcuts[Shortcut.DELETE_CHAT])) {
-					console.log('Shortcut triggered: DELETE_CHAT');
-					event.preventDefault();
-					document.getElementById('delete-chat-button')?.click();
-				} else if (isShortcutMatch(event, shortcuts[Shortcut.OPEN_SETTINGS])) {
-					console.log('Shortcut triggered: OPEN_SETTINGS');
-					event.preventDefault();
-					showSettings.set(!$showSettings);
-				} else if (isShortcutMatch(event, shortcuts[Shortcut.SHOW_SHORTCUTS])) {
-					console.log('Shortcut triggered: SHOW_SHORTCUTS');
-					event.preventDefault();
-					showShortcuts.set(!$showShortcuts);
-				} else if (isShortcutMatch(event, shortcuts[Shortcut.CLOSE_MODAL])) {
-					console.log('Shortcut triggered: CLOSE_MODAL');
-					event.preventDefault();
-					showSettings.set(false);
-					showShortcuts.set(false);
-				} else if (isShortcutMatch(event, shortcuts[Shortcut.OPEN_MODEL_SELECTOR])) {
-					console.log('Shortcut triggered: OPEN_MODEL_SELECTOR');
-					event.preventDefault();
-					document.getElementById('model-selector-0-button')?.click();
-				} else if (isShortcutMatch(event, shortcuts[Shortcut.GENERATE_MESSAGE_PAIR])) {
-					console.log('Shortcut triggered: GENERATE_MESSAGE_PAIR');
-					event.preventDefault();
-					document.getElementById('generate-message-pair-button')?.click();
-				} else if (
-					isShortcutMatch(event, shortcuts[Shortcut.REGENERATE_RESPONSE]) &&
-					document.activeElement?.id === 'chat-input'
-				) {
-					console.log('Shortcut triggered: REGENERATE_RESPONSE');
-					event.preventDefault();
-					[...document.getElementsByClassName('regenerate-response-button')]?.at(-1)?.click();
-				}
-			});
-		};
-		setupKeyboardShortcuts();
-
-		if ($settings?.version !== $config.version) {
-			showChangelog.set(true);
-		}
+		void checkLocalDBChats();
+		void setBanners().catch((e) => console.error('Failed to load banners:', e));
+		void setModels().catch((e) => console.error('Failed to load models:', e));
 
 		// Persist showControls: track open/close state separately from saved size
 		// chatControlsSize always retains the last width for openPane()
-		await showControls.set(!$mobile ? localStorage.showControls === 'true' : false);
-		showControls.subscribe((value) => {
+		showControls.set(!$mobile ? localStorage.showControls === 'true' : false);
+		const unsubscribeControls = showControls.subscribe((value) => {
 			localStorage.showControls = value ? 'true' : 'false';
 		});
 
-		await tick();
+		let disposed = false;
+		void setUserSettings()
+			.catch((e) => console.error('Failed to load user settings:', e))
+			.then(() => {
+				if (disposed) return;
+				if ($settings?.version !== $config.version) showChangelog.set(true);
+				loaded = true;
+			});
+		return () => {
+			disposed = true;
+			unsubscribeControls();
+			DB?.close();
+		};
+	});
 
-		loaded = true;
+	onMount(() => {
+		const keydown = (event: KeyboardEvent) => {
+			const shortcut = matchShortcut(event);
+			if (!shortcut) return;
+			const frame = document.querySelector<HTMLIFrameElement>('iframe[data-dsh-conversation]');
+			const conversation = frame?.contentDocument;
+			switch (shortcut) {
+				case Shortcut.NEW_CHAT:
+					window.dispatchEvent(new CustomEvent('wangh:new-chat', { cancelable: true }));
+					break;
+				case Shortcut.DELETE_CHAT:
+					if ($chatId) queueChatAction($chatId, 'delete', $i18n.t.bind($i18n));
+					break;
+				case Shortcut.SEARCH: showSearch.set(!$showSearch); break;
+				case Shortcut.OPEN_SETTINGS: showSettings.set(!$showSettings); break;
+				case Shortcut.SHOW_SHORTCUTS: showShortcuts.set(!$showShortcuts); break;
+				case Shortcut.TOGGLE_SIDEBAR: showSidebar.set(!$showSidebar); break;
+				case Shortcut.CLOSE_MODAL:
+					if (!$showSettings && !$showShortcuts && !$showSearch) return;
+					showSettings.set(false);
+					showShortcuts.set(false);
+					showSearch.set(false);
+					break;
+				case Shortcut.FOCUS_INPUT:
+					conversation?.querySelector<HTMLTextAreaElement>('[data-composer-card] textarea:not(:disabled)')?.focus();
+					break;
+				case Shortcut.OPEN_MODEL_SELECTOR:
+					conversation?.querySelector<HTMLButtonElement>('[data-model-selector]')?.click();
+					break;
+				case Shortcut.COPY_LAST_RESPONSE:
+					Array.from(conversation?.querySelectorAll<HTMLButtonElement>('[data-turn-tail] [data-copy-message]') ?? []).at(-1)?.click();
+					break;
+				case Shortcut.COPY_LAST_CODE_BLOCK:
+					Array.from(conversation?.querySelectorAll<HTMLButtonElement>('[data-copy-code]') ?? []).at(-1)?.click();
+					break;
+			}
+			event.preventDefault();
+		};
+		document.addEventListener('keydown', keydown);
+		return () => document.removeEventListener('keydown', keydown);
 	});
 
 	$: if (loaded && $page.url) {
@@ -268,8 +244,31 @@ import { getUserSettings, sanitizeUserSettings } from '$lib/apis/users';
 	$: chatRoute = $page.url.pathname === '/' || /^\/c\/[^/]+$/.test($page.url.pathname);
 </script>
 
-<SettingsModal bind:show={$showSettings} />
-<ChangelogModal bind:show={$showChangelog} />
+{#if $showSettings}
+	{#await loadOverlay(() => import('$lib/components/chat/SettingsModal.svelte'), () => showSettings.set(false)) then module}
+		{#if module}<svelte:component this={module.default} bind:show={$showSettings} />{/if}
+	{/await}
+{/if}
+{#if $showShortcuts}
+	{#await loadOverlay(() => import('$lib/components/chat/ShortcutsModal.svelte'), () => showShortcuts.set(false)) then module}
+		{#if module}<svelte:component this={module.default} bind:show={$showShortcuts} />{/if}
+	{/await}
+{/if}
+{#if $showChangelog}
+	{#await loadOverlay(() => import('$lib/components/ChangelogModal.svelte'), () => showChangelog.set(false)) then module}
+		{#if module}<svelte:component this={module.default} bind:show={$showChangelog} />{/if}
+	{/await}
+{/if}
+{#if $showSkillMarket}
+	{#await loadOverlay(() => import('$lib/components/skills/SkillMarket.svelte'), () => showSkillMarket.set(false)) then module}
+		{#if module}<svelte:component this={module.default} bind:show={$showSkillMarket} />{/if}
+	{/await}
+{/if}
+{#if loadingOverlays > 0 && ($showSettings || $showShortcuts || $showChangelog || $showSkillMarket)}
+	<div class="fixed inset-0 z-50 flex items-center justify-center bg-black/20" role="status" aria-label={$i18n.t('Loading...')}>
+		<Spinner className="size-5" />
+	</div>
+{/if}
 
 {#if $user}
 	<div class="app relative">
@@ -313,6 +312,7 @@ import { getUserSettings, sanitizeUserSettings } from '$lib/apis/users';
 
 												const tx = DB.transaction('chats', 'readwrite');
 												await Promise.all([tx.store.clear(), tx.done]);
+												DB.close();
 												await deleteDB('Chats');
 
 												localDBChats = [];

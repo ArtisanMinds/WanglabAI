@@ -242,6 +242,49 @@ describe('open', () => {
     expect(api.callsOf('session.history')).toHaveLength(1)
   })
 
+  it('keeps rendering live events while materialized history is delayed', async () => {
+    const { api, session } = makeSession()
+    const history = deferred<Awaited<ReturnType<typeof histResponse>>>()
+    api.onHistory = () => history.promise
+    const events = plainTurn(10, 1, 'question', 'answer')
+    session.openBlank()
+    for (const event of events.slice(0, 3)) {
+      session.handleMuxEnvelope('live' as never, { type: 'session/event', sessionId: SID, event })
+    }
+    const before = chatSeqs(session.getSnapshot())
+    const promoting = session.promoteMaterialized()
+    const duplicate = session.promoteMaterialized()
+    expect(session.getSnapshot().openState).toBe('open')
+    expect(chatSeqs(session.getSnapshot())).toEqual(before)
+
+    for (const event of events.slice(3)) {
+      session.handleMuxEnvelope('live' as never, { type: 'session/event', sessionId: SID, event })
+    }
+    expect(session.getSnapshot().nodes.map(node => node.kind)).toEqual(['user', 'assistant'])
+    history.resolve(await histResponse(events.slice(0, 3)))
+    await Promise.all([promoting, duplicate])
+
+    expect(chatSeqs(session.getSnapshot())).toEqual(events.map(event => event.seq))
+    expect(api.callsOf('session.history')).toHaveLength(1)
+  })
+
+  it('keeps the live window after a failed materialization backfill and can retry', async () => {
+    const { api, session } = makeSession()
+    const events = plainTurn(1, 1, 'question', 'answer')
+    session.openBlank()
+    for (const event of events) session.handleMuxEnvelope('live' as never, { type: 'session/event', sessionId: SID, event })
+    api.onHistory = () => Promise.resolve(err({ code: 'internal', message: 'temporary', details: {} }))
+    await session.promoteMaterialized()
+    expect(session.getSnapshot().openState).toBe('open')
+    expect(chatSeqs(session.getSnapshot())).toEqual(events.map(event => event.seq))
+
+    api.onHistory = () => histResponse(events)
+    await session.promoteMaterialized()
+    await session.promoteMaterialized()
+    expect(api.callsOf('session.history')).toHaveLength(2)
+    expect(chatSeqs(session.getSnapshot())).toEqual(events.map(event => event.seq))
+  })
+
   it('lands an error result in openState=error with the RpcError kept', async () => {
     const { api, session } = makeSession()
     api.onHistory = () => Promise.resolve(err({ code: 'session-not-found', message: 'gone', details: { sessionId: SID } }))
@@ -797,14 +840,19 @@ describe('remaining branches', () => {
     expect(session.getSnapshot().removed).toBe(true)
   })
 
-  it('drops live events while cold/error (no window upkeep)', async () => {
+  it('buffers live events while cold and still drops them after an open error', async () => {
     const { api, session } = makeSession()
     session.handleMuxEnvelope('r' as never, { type: 'session/event', sessionId: SID, event: ev.user(0, '冷态帧') })
     expect(session.getSnapshot().nodes).toEqual([])
-    api.onHistory = () => Promise.resolve(err({ code: 'internal', message: 'x', details: {} }))
+    api.onHistory = () => histResponse([])
     await session.open()
-    session.handleMuxEnvelope('r' as never, { type: 'session/event', sessionId: SID, event: ev.user(0, '错态帧') })
-    expect(session.getSnapshot().nodes).toEqual([])
+    expect(session.getSnapshot().nodes.map(node => node.kind)).toEqual(['user'])
+
+    const errored = makeSession()
+    errored.api.onHistory = () => Promise.resolve(err({ code: 'internal', message: 'x', details: {} }))
+    await errored.session.open()
+    errored.session.handleMuxEnvelope('r' as never, { type: 'session/event', sessionId: SID, event: ev.user(0, '错态帧') })
+    expect(errored.session.getSnapshot().nodes).toEqual([])
   })
 
   it('repairGap failure logs and clears stitching; concurrent gaps coalesce into one repair', async () => {

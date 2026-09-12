@@ -21,7 +21,7 @@
   - img
   - text: Runtime environment WangH
 - paragraph: partial
-- status: Deep diving...
+- status: Waiting for response…
 - button "2 queued messages" [disabled] [expanded]
 - list:
   - listitem:

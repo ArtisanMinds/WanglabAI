@@ -35,6 +35,8 @@ wangh/dsh/.pnpm-store
 /wanglab-harness-candidate*
 .env
 .env.*
+**/.env
+**/.env.*
 vite.config.js.timestamp-*
 vite.config.ts.timestamp-*
 __pycache__

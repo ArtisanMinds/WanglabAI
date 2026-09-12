@@ -10,7 +10,9 @@ Produced-files and clickable-reference feature owner. The Node half registers fi
 
 The closing prose carries the same vocabulary. This plugin provides the `chatFileMentions` service the chat view consults per closing message: `producedFileMentions` resolves an inline-code token by exact path, or by being exactly the basename of exactly one produced path — a basename two paths share stays inert rather than guessing, so a mention link can never open the wrong file or 404. A resolved mention keeps its code chip and takes the markdown sheet's link language — link-blue at rest, underlined on hover, exactly like URL-promoted inline code — with the full path as its `title`; mentions never render inside anchors or streaming text. Decision record: the [inline file mentions Agent Note](../../../.agents/notes/implemented/feature/2026-08-07-web-inline-file-mentions.md).
 
-The Node half registers the static `ui:deliverable-file-references` system-prompt section. It asks the model to mention the primary files it successfully created or modified and to write those and any other changed-file references as Markdown inline code, using the exact file-tool path or a basename only when unique within the Turn. The guidance makes the renderer's accepted syntax explicit; it does not govern unrelated path discussions or widen the renderer's successful-mutation vocabulary.
+The Node half registers the static `ui:deliverable-file-references` system-prompt section. It asks the model to link successfully created or modified primary outputs with Markdown links using exact absolute file-tool paths, including HTML pages. Other changed-file references may use exact-path or unique-basename inline code. Both forms use the same successful-mutation vocabulary and file opener.
+
+Produced-file chips and their width-measurement probes include the shared `LinkIcon` category glyph. File names ellipsize within the measured lane, and the same path keeps the same glyph in closing prose and Workspace Files.
 
 ## Model Experience
 
@@ -18,7 +20,7 @@ The Node half registers the static `ui:deliverable-file-references` system-promp
 
 #### What the model sees
 
-One fixed paragraph instructs the model to name primary files from successful creation or modification calls in its final response and to format those and any other changed-file references as exact-path or unique-basename Markdown inline code, such as `out/report.html`.
+One fixed paragraph instructs the model to name primary files from successful creation or modification calls in its final response and link their exact absolute file-tool paths, for example `[report.html](/workspace/report.html)`. Inline-code references remain supported for exact paths and unique basenames.
 
 #### Token effect
 

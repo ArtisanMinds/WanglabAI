@@ -8,7 +8,7 @@ import time
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from types import SimpleNamespace
-from typing import Any, AsyncIterator, Optional
+from typing import Any, AsyncIterator, Literal, Optional
 
 from fastapi import APIRouter, Header, HTTPException, Query, Request, status
 from fastapi.encoders import jsonable_encoder
@@ -86,6 +86,7 @@ class ExecutorRouteForm(BaseModel):
 
     run_id: StrictStr = Field(min_length=1, max_length=200)
     persistent_terminal: bool = False
+    sandbox_mode: Literal["read-only", "workspace-write", "danger-full-access"] = "workspace-write"
 
 
 def _executor_cwd(run) -> str:
@@ -273,6 +274,7 @@ async def resolve_executor_route(
             cwd=cwd,
             expires_at=expires_at,
             persistent_terminal=form_data.persistent_terminal,
+            sandbox_mode=form_data.sandbox_mode,
         ),
         "cwd": cwd,
         "session_id": run.harness_session_id,

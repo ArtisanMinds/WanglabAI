@@ -29,8 +29,14 @@
 }
 
 /* Separator between persistent turn metrics. */
-.metricDot {
+.metric:not(:empty) ~ .metric:not(:empty)::before {
+  content: '\00b7';
   margin: 0 10px;
+}
+
+.metric:empty,
+.metrics:not(:has(> .metric:not(:empty))) {
+  display: none;
 }
 
 .metrics {

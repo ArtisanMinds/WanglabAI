@@ -28,6 +28,6 @@
 }
 
 .modeStandard {
-  color: var(--dsw-alias-label-primary);
-  background: var(--dsw-alias-fill-tsp-secondary);
+  color: var(--dsw-alias-state-warn-primary);
+  background: var(--dsw-alias-state-warn-tertiary);
 }

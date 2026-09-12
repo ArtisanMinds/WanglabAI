@@ -80,7 +80,7 @@ export function ConversationRoot({
 
   useEffect(() => {
     const update = (event: Event): void => {
-      const binding = (event as CustomEvent).detail
+      const binding = (event as CustomEvent<unknown>).detail
       setHostWorkspace(hostWorkspaceLabel(binding))
       setHostDraft(hostWorkspaceIsDraft(binding))
       setHostSession(hostSessionId(
@@ -205,17 +205,17 @@ export function ConversationRoot({
     ...(hostSessionSettling
       ? { disabled: true, placeholder: t('placeholder.workspace') }
       : inert
-      ? {
-        disabled: true,
-        placeholder: t('placeholder.workspace'),
-        onRequestWorkspace: () => { setPickerOpen(true) },
-      }
-      : blocked
+        ? {
+          disabled: true,
+          placeholder: t('placeholder.workspace'),
+          onRequestWorkspace: () => { setPickerOpen(true) },
+        }
+        : blocked
         // `blocked`, not `disabled`: the bar refuses input either way, but a
         // block keeps the model seat live because choosing a model is how the
         // user clears it.
-        ? { blocked: composerBlock, placeholder: composerBlock.reason }
-        : hero ? { placeholder: t('placeholder.hero') } : {}),
+          ? { blocked: composerBlock, placeholder: composerBlock.reason }
+          : hero ? { placeholder: t('placeholder.hero') } : {}),
     overlay: renderSlot('conversation.input.overlay', {}),
     // The Extensions control is a session-maybe seat.  Keep it mounted on the
     // blank Hero so an embedded draft can configure Chat/Work capabilities

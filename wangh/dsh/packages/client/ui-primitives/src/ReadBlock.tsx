@@ -9,7 +9,7 @@
 // two cards collapse a long body at the same place. Colors resolve through
 // --shiki-*/--dsw-* tokens.
 
-import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
+import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import clsx from 'clsx'
 import { writeClipboard } from './clipboard.ts'
 import {
@@ -19,6 +19,7 @@ import {
   type HighlightSpan,
 } from './markdown/highlight.ts'
 import css from './ReadBlock.module.css'
+import { useViewportHighlighting } from './markdown/useViewportHighlighting.ts'
 
 /**
  * Content lines shown before the height cap collapses the middle. Matches
@@ -102,6 +103,8 @@ export function ReadBlock({
   labels = DEFAULT_READ_BLOCK_LABELS,
   className,
 }: ReadBlockProps) {
+  const rootRef = useRef<HTMLDivElement>(null)
+  const highlighting = useViewportHighlighting(rootRef, lang)
   // The raw text the copy control writes and the highlighter tokenizes: the
   // window's lines joined by newlines, without the file numbers or any chrome.
   // Highlighting the whole window in one call (not line by line) keeps grammar
@@ -114,7 +117,10 @@ export function ReadBlock({
   // Per-line highlighted runs aligned 1:1 with `lines`; undefined for an
   // unknown/absent (or not-yet-loaded) language, when every line renders as
   // bare text.
-  const highlighted = useMemo(() => highlightLines(raw, lang), [raw, lang, loaded])
+  const highlighted = useMemo(
+    () => highlighting ? highlightLines(raw, lang) : undefined,
+    [highlighting, raw, lang, loaded],
+  )
   const [expanded, setExpanded] = useState(false)
   const [copied, setCopied] = useState(false)
 
@@ -160,7 +166,7 @@ export function ReadBlock({
     [line, highlighted?.[index]])
 
   return (
-    <div className={clsx(css.block, className)} data-read="" data-read-surface={surface}>
+    <div ref={rootRef} className={clsx(css.block, className)} data-read="" data-read-surface={surface}>
       <div className={css.banner}>
         <div className={css.label}>{label ?? ''}</div>
         <div className={css.action}>

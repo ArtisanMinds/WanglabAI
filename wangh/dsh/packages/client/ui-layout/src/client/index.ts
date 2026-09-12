@@ -107,8 +107,13 @@ export interface SidebarOwnerProps {
 /** Conversation owner share: business state and actions belong to the registrant. */
 export interface ConvOwnerProps {}
 
-/** Details owner share: empty — sessionId arrives as a framework-standard prop. */
-export interface DetailsOwnerProps {}
+/** Details owner share; embedded frames expose a conversation visibility control. */
+export interface DetailsOwnerProps {
+  /** Whether the expanded panel currently hides the conversation. */
+  conversationHidden?: boolean
+  /** Expand this panel or restore the conversation without changing its session. */
+  toggleConversation?: () => void
+}
 
 /** Bottom-row owner share: geometry and lifecycle belong to the frame. */
 export interface BottomOwnerProps {

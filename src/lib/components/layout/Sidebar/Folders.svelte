@@ -12,15 +12,17 @@
 	export let onDelete = (folderId) => {};
 
 	let folderList = [];
-	// Get the list of folders that have no parent, sorted by name alphabetically
-	$: folderList = Object.keys(folders)
-		.filter((key) => folders[key].parent_id === null)
-		.sort((a, b) =>
-			folders[a].name.localeCompare(folders[b].name, undefined, {
+	// Directory bookmarks own independent conversation groups.
+	$: folderList = Object.keys(folders).sort((a, b) =>
+		(folders[a].meta?.workspace_label ?? folders[a].name).localeCompare(
+			folders[b].meta?.workspace_label ?? folders[b].name,
+			undefined,
+			{
 				numeric: true,
 				sensitivity: 'base'
-			})
-		);
+			}
+		)
+	);
 
 	const onItemMove = (e) => {
 		if (e.originFolderId) {

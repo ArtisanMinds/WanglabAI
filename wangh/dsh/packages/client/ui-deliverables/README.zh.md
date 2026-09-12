@@ -10,7 +10,9 @@
 
 收尾正文承载同一份词表。本插件提供供 chat 视图按收尾消息查询的 `chatFileMentions` 服务：`producedFileMentions` 按精确路径解析行内代码 token，或当 token 恰好等于某条产出路径的 basename，且这样的路径仅有一条时解析——两条路径共享同一 basename 时，文本保持不可点击而不作猜测，因此提及链接永远不会打开错误的文件，也不会导致 404。解析成功的提及保留代码标签，并采用 Markdown 样式表的链接样式：静止时为链接蓝色，悬停时显示下划线，与 URL 提升的行内代码完全一致——完整路径作为其 `title`；提及绝不会渲染在链接内部或流式文本中。决策记录：[行内文件提及 Agent Note](../../../.agents/notes/implemented/feature/2026-08-07-web-inline-file-mentions.md)。
 
-Node 侧注册静态系统提示词段落 `ui:deliverable-file-references`。它要求模型点名成功创建或修改的主要文件，并将这些文件以及正文中提到的其他本轮变更文件写成 Markdown 行内代码：使用文件工具采用的精确路径，或仅在 basename 能唯一指代本轮文件时使用 basename。该提示词只向模型说明渲染器接受的语法；它不约束无关的路径讨论，也不会扩大渲染器的成功修改词表。
+Node 侧注册静态系统提示词段落 `ui:deliverable-file-references`。它要求模型为成功创建或修改的主要产出提供 Markdown 链接，使用文件工具的精确绝对路径，包括 HTML 页面。其他本轮变更文件可以使用精确路径或唯一 basename 的行内代码引用。两种形式使用相同的成功修改词表与文件打开器。
+
+产出文件标签及其宽度测量项都包含共享的 `LinkIcon` 类别图标。文件名在测量后的单行空间内省略显示，同一路径在收尾正文与 Workspace Files 中保持相同图标。
 
 ## 模型体验
 
@@ -18,7 +20,7 @@ Node 侧注册静态系统提示词段落 `ui:deliverable-file-references`。它
 
 #### 模型看到的内容
 
-一段固定提示词要求模型在最终回复中点名成功创建或修改的主要文件，并将这些文件以及正文中提到的其他本轮变更文件写成采用精确路径或唯一 basename 的 Markdown 行内代码，例如 `out/report.html`。
+一段固定提示词要求模型在最终回复中点名成功创建或修改的主要文件，并为其精确绝对文件工具路径提供链接，例如 `[report.html](/workspace/report.html)`。行内代码引用仍支持精确路径和唯一 basename。
 
 #### Token 影响
 

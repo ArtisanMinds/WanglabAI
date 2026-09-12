@@ -156,7 +156,7 @@ describe('WebRuntime execution resolution', () => {
   })
 
   it('keeps simultaneous exact routes isolated and independent of registration order', async () => {
-    const { web } = await mountWeb({ searchProvider: 'exa' })
+    const { web } = await mountWeb()
     const calls: string[] = []
     const routed = (id: string, protocol: string): WebSearchProvider => ({
       id,
@@ -188,36 +188,42 @@ describe('WebRuntime execution resolution', () => {
     ]))
   })
 
-  it('uses the configured neutral fallback when a routed provider declines the protocol', async () => {
+  it('lets an explicit provider own the request even when another provider claims its route', async () => {
     const { web } = await mountWeb({ searchProvider: 'exa' })
+    const hostedSearch = vi.fn(() => Promise.reject(new WebError('chat has no hosted search', 'WEB_SEARCH_ROUTE_UNSUPPORTED')))
     web.registerSearchProvider({
       id: 'hosted',
       available: () => true,
       supportsRoute: route => route.provider.startsWith('wanglab-run-'),
-      search: () => Promise.reject(new WebError('chat has no hosted search', 'WEB_SEARCH_ROUTE_UNSUPPORTED')),
+      search: hostedSearch,
     })
     web.registerSearchProvider(makeSearchProvider('exa', available, request => Promise.resolve(searchResult(`exa:${request.query}`))))
     await expect(web.search({
       query: 'news',
       route: { provider: 'wanglab-run-1', model: 'chat-model', protocol: 'openai-completions' },
     })).resolves.toMatchObject({ content: 'exa:news' })
+    expect(hostedSearch).not.toHaveBeenCalled()
   })
 
-  it('uses the neutral fallback when a routed provider returns a malformed response', async () => {
-    const { web } = await mountWeb({ searchProvider: 'exa' })
-    web.registerSearchProvider({
-      id: 'hosted',
-      available: () => true,
-      supportsRoute: route => route.provider.startsWith('wanglab-run-'),
-      search: () => Promise.reject(new WebError('hosted response has no sources', 'WEB_PROVIDER_ERROR')),
+  it.each(['WEB_SEARCH_ROUTE_UNSUPPORTED', 'WEB_PROVIDER_ERROR'] as const)(
+    'returns %s from the selected native provider without substituting a search service', async (code) => {
+      const { web } = await mountWeb({ searchProvider: 'hosted' })
+      const failure = new WebError('native search failed', code)
+      web.registerSearchProvider({
+        id: 'hosted',
+        available: () => true,
+        supportsRoute: route => route.provider.startsWith('wanglab-run-'),
+        search: () => Promise.reject(failure),
+      })
+      const neutralSearch = vi.fn(() => Promise.resolve(searchResult('exa')))
+      web.registerSearchProvider(makeSearchProvider('exa', available, neutralSearch))
+
+      await expect(web.search({
+        query: 'news',
+        route: { provider: 'wanglab-run-1', model: 'chat-model', protocol: 'openai-completions' },
+      })).rejects.toBe(failure)
+      expect(neutralSearch).not.toHaveBeenCalled()
     })
-    web.registerSearchProvider(makeSearchProvider('exa', available, request => Promise.resolve(searchResult(`exa:${request.query}`))))
-
-    await expect(web.search({
-      query: 'news',
-      route: { provider: 'wanglab-run-1', model: 'chat-model', protocol: 'openai-completions' },
-    })).resolves.toMatchObject({ content: 'exa:news' })
-  })
 
   it('does not send a non-DeepSeek route to a DeepSeek-only provider', async () => {
     const { web } = await mountWeb({ searchProvider: 'exa' })

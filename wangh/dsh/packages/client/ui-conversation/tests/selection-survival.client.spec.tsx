@@ -107,6 +107,7 @@ describe('selection survives on the store seat', () => {
     expect(reborn.store.getSnapshot()).toEqual({
       selection: null,
       draft: '',
+      draftFiles: [],
       view: null,
       inspect: null,
       file: null,

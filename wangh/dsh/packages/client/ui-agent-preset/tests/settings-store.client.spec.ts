@@ -439,6 +439,19 @@ describe('the new-session chip controller', () => {
     expect(writes).toEqual([{ ns: 'select', patch: 'minimal' }])
   })
 
+  it('reflects an externally selected Work preset without another mutation', async () => {
+    const writes: Recorded[] = []
+    const current = { id: 'market-draft', blank: true, agentPreset: 'minimal' }
+    const controller = chip(ROSTER, current, { writes })
+    await controller.load()
+    current.agentPreset = 'standard'
+
+    await controller.apply()
+
+    expect(controller.store.getSnapshot().current).toBe('standard')
+    expect(writes).toEqual([])
+  })
+
   it('drops the stage against a session that already started', async () => {
     const writes: Recorded[] = []
     const controller = chip(ROSTER, { id: 's1', blank: false, agentPreset: 'standard' }, { writes })

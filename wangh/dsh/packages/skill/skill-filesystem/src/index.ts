@@ -71,7 +71,7 @@ export interface Config {
   watchMaxProjects?: number
   /** Whether watched symbolic links follow their target files. */
   watchFollowSymlinks?: boolean
-  /** Bundled skill root; defaults to `$DSH_BUNDLED_SKILL_DIR` when default roots are included, otherwise mounts none. */
+  /** Explicit host-owned bundled skill root; omitted when this provider owns only workspace roots. */
   bundledSkillDir?: string
 }
 
@@ -170,12 +170,7 @@ export class FileSystemSkillProvider implements SkillProvider {
     this.customSkillDirs = (config.customSkillDirs ?? []).map(root => resolve(root))
     this.watchManager = new SkillWatchManager(ctx, control.invalidate, resolveWatchConfig(config))
     control.signal.addEventListener('abort', () => { void this.dispose() }, { once: true })
-    // The environment bundled root is a default root: an isolated provider
-    // must see only its explicit roots, or every such provider would
-    // re-discover the app's bundled skills under its own provider name.
-    const bundledSkillDir = config.bundledSkillDir
-      ?? (this.includeDefaultRoots ? process.env.DSH_BUNDLED_SKILL_DIR : undefined)
-    this.bundledSkillDir = bundledSkillDir === undefined ? undefined : resolve(bundledSkillDir)
+    this.bundledSkillDir = config.bundledSkillDir === undefined ? undefined : resolve(config.bundledSkillDir)
   }
 
   /**

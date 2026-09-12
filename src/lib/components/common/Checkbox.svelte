@@ -5,6 +5,7 @@
 	export let state = 'unchecked';
 	export let indeterminate = false;
 	export let disabled = false;
+	export let ariaLabel: string | undefined = undefined;
 
 	export let disabledClassName = 'opacity-50 cursor-not-allowed';
 
@@ -14,6 +15,9 @@
 </script>
 
 <button
+	role="checkbox"
+	aria-label={ariaLabel}
+	aria-checked={_state === 'checked' ? true : indeterminate ? 'mixed' : false}
 	class=" outline -outline-offset-1 outline-[1.5px] outline-gray-200 dark:outline-gray-600 {state !==
 	'unchecked'
 		? 'bg-black outline-black '

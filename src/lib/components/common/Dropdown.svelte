@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { DropdownMenu } from 'bits-ui';
-	import { createEventDispatcher, getContext } from 'svelte';
+	import { createEventDispatcher, getContext, onMount } from 'svelte';
 
 	const i18n = getContext('i18n');
 
@@ -12,6 +12,13 @@
 	export let closeOnOutsideClick = true;
 
 	const dispatch = createEventDispatcher();
+	onMount(() => {
+		const close = () => {
+			if (show && closeOnOutsideClick) show = false;
+		};
+		window.addEventListener('wangh:embedded-pointerdown', close);
+		return () => window.removeEventListener('wangh:embedded-pointerdown', close);
+	});
 </script>
 
 <DropdownMenu.Root

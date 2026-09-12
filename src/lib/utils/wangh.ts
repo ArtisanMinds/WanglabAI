@@ -4,12 +4,13 @@ export type DshAgentPreset = (typeof DSH_AGENT_PRESETS)[number];
 /** Native sidebar metadata key for folders projected from WangH projects. */
 export const WANGH_PROJECT_FOLDER_KEY = 'wanglab_project_id';
 
-/** Resolve a WangH project folder without adopting ordinary user folders. */
+/** Resolve the storage project of a directory bookmark or legacy project folder. */
 export const wanghProjectIdFromFolder = (folder: unknown): number | null => {
 	if (!folder || typeof folder !== 'object' || Array.isArray(folder)) return null;
 	const meta = (folder as { meta?: unknown }).meta;
 	if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return null;
-	const value = (meta as Record<string, unknown>)[WANGH_PROJECT_FOLDER_KEY];
+	const metadata = meta as Record<string, unknown>;
+	const value = metadata.workspace_project_id ?? metadata[WANGH_PROJECT_FOLDER_KEY];
 	if (value === null || value === undefined || typeof value === 'boolean') return null;
 	const projectId = Number(value);
 	return Number.isSafeInteger(projectId) && projectId > 0 ? projectId : null;
@@ -26,6 +27,9 @@ type ChatModelChoice = {
 	id?: unknown;
 	info?: unknown;
 	type?: unknown;
+	is_active?: unknown;
+	urlIdx?: unknown;
+	catalogModelId?: unknown;
 };
 
 /** Validate one canonical public mode. Invalid data is a protocol error. */
@@ -104,39 +108,6 @@ const modelIds = (value: unknown): string[] => {
 	return [...new Set(value.map((id) => String(id ?? '').trim()).filter(Boolean))];
 };
 
-const isDrawingModelChoice = (model: ChatModelChoice): boolean => {
-	const info = model?.info as
-		| { meta?: { capabilities?: { is_image_model?: unknown } } }
-		| null
-		| undefined;
-	return Boolean(
-		info?.meta?.capabilities?.is_image_model === true ||
-			['image', 'image_generation'].includes(String(model?.type ?? ''))
-	);
-};
-
-/**
- * Resolve a blank conversation without waiting for the full administrator
- * model directory. Drawing is the exceptional compatibility surface and must
- * be positively identified by a complete catalog match; every pending or
- * ordinary conversational selection can boot the native DSH iframe at once.
- */
-export const resolveBlankChatSurface = (
-	selected: unknown,
-	availableModels: ChatModelChoice[]
-): 'dsh' | 'drawing' => {
-	const requestedIds = modelIds(selected);
-	if (requestedIds.length === 0) return 'dsh';
-
-	const byId = new Map(
-		availableModels.map((model) => [String(model?.id ?? '').trim(), model] as const)
-	);
-	const resolved = requestedIds.map((id) => byId.get(id)).filter(Boolean) as ChatModelChoice[];
-	return resolved.length === requestedIds.length && resolved.every(isDrawingModelChoice)
-		? 'drawing'
-		: 'dsh';
-};
-
 /**
  * Resolve a blank chat's model without discarding its preference while the
  * asynchronously loaded model catalog is still empty.
@@ -148,28 +119,45 @@ export const resolveNewChatModelSelection = (
 ): string[] => {
 	const preferredIds = modelIds(preferred);
 	const defaultIds = modelIds(defaults);
-	const availableIds = availableModels
-		.filter((model) => {
-			const info = model?.info as { meta?: { hidden?: boolean } } | null | undefined;
-			return !(info?.meta?.hidden ?? false);
-		})
-		.map((model) => String(model?.id ?? '').trim())
-		.filter(Boolean);
 
-	// Model discovery is detached from the application shell. Keeping these
-	// ids lets Chat.svelte resolve the intended DSH/drawing surface as soon as
-	// the catalog arrives instead of replacing the preference with an empty id.
-	if (availableIds.length === 0) {
+	// Preserve the selected id while model discovery completes.
+	if (availableModels.length === 0) {
 		const pending = preferredIds.length > 0 ? preferredIds : defaultIds;
 		return pending.length > 0 ? pending : [''];
 	}
 
+	const managedModels = availableModels.filter((model) => {
+		const id = String(model?.id ?? '').trim();
+		const info = model?.info as
+			| { id?: unknown; is_active?: unknown; meta?: { hidden?: boolean } }
+			| null
+			| undefined;
+		return (
+			id !== '' &&
+			info?.id === id &&
+			model.is_active !== false &&
+			info.is_active !== false &&
+			!info.meta?.hidden &&
+			typeof model.urlIdx === 'number' &&
+			Number.isInteger(model.urlIdx) &&
+			model.urlIdx >= 0
+		);
+	});
+	const availableIds = managedModels.map((model) => String(model.id).trim());
 	const available = new Set(availableIds);
-	const resolvedPreferred = preferredIds.filter((id) => available.has(id));
+	const resolveIds = (ids: string[]): string[] =>
+		modelIds(
+			ids.map((id) => {
+				if (available.has(id)) return id;
+				const matches = managedModels.filter((model) => model.catalogModelId === id);
+				return matches.length === 1 ? matches[0].id : '';
+			})
+		);
+	const resolvedPreferred = resolveIds(preferredIds);
 	if (resolvedPreferred.length > 0) return resolvedPreferred;
 
-	const resolvedDefaults = defaultIds.filter((id) => available.has(id));
+	const resolvedDefaults = resolveIds(defaultIds);
 	if (resolvedDefaults.length > 0) return resolvedDefaults;
 
-	return [availableIds[0]];
+	return [availableIds[0] ?? ''];
 };

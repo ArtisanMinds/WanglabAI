@@ -1,21 +1,20 @@
-// Keyless browser regression for the details column's default visibility and Session ownership.
-// The shipped composition starts closed after selection and reload, retains an explicitly opened width through
-// unselected states, and closes it only when a different Session takes ownership.
-import { readFile } from 'node:fs/promises'
+// Keyless regression for standalone Details and embedded Files across Session changes.
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 import type { Browser, Page } from 'playwright'
 import { chromium } from 'playwright'
 import { afterAll, beforeAll, describe, expect, it, onTestFailed } from 'vitest'
 import {
-  acknowledgeReloadConnectionLoss, assertFixtureInventory, compareOrRefreshGolden,
-  fixtureUserPrompts, launchWebScaffold, seedSession, watchConsole, webSnapshotMode,
+  acknowledgeReloadConnectionLoss, assertFixtureInventory, captureStableAria, compareOrRefreshGolden,
+  fixtureUserPrompts, launchWebScaffold, seedBlankSession, seedSession, watchConsole, webSnapshotMode,
   type WebScaffold,
 } from './scaffold.ts'
 import { connectFreshWorkspace, newEnglishPage, saveFailureShot } from './support.ts'
 
 const SNAPSHOT_DIR = fileURLToPath(new URL('./snapshots/details-session-lifecycle', import.meta.url))
 const HANDLES_EXPECTED = join(SNAPSHOT_DIR, 'handles.expected.md')
+const EMBEDDED_FILES_EXPECTED = join(SNAPSHOT_DIR, 'embedded-files.expected.md')
 const FIXTURE = fileURLToPath(new URL('./snapshots/lifecycle-chrome/session.jsonl', import.meta.url))
 const SEED_FIXTURE = fileURLToPath(new URL('./snapshots/seeded-history/seed.jsonl', import.meta.url))
 const PROMPT = 'Reply with the single word LIGHTHOUSE and stop.'
@@ -147,6 +146,88 @@ describe.skipIf(MODE === 'record')('web e2e: details panel follows the current S
     await expect.poll(() => detailsTrack(page), { timeout: 5_000 }).toBe(0)
     expect(tripwire.pageErrors).toEqual([])
     expect(tripwire.warnings).toEqual([])
-    await assertFixtureInventory(SNAPSHOT_DIR, ['handles.expected.md'])
+    await assertFixtureInventory(SNAPSHOT_DIR, ['handles.expected.md', 'embedded-files.expected.md'])
   }, 90_000)
+})
+
+describe.skipIf(MODE === 'record')('web e2e: embedded Files follow the selected directory', () => {
+  let scaffold: WebScaffold
+  let browser: Browser
+
+  beforeAll(async () => {
+    scaffold = await launchWebScaffold()
+    browser = await chromium.launch()
+  }, 120_000)
+
+  afterAll(async () => {
+    await browser?.close()
+    await scaffold?.close()
+  })
+
+  it('keeps Files open on the actual child directory when an embedded draft is rebound', async () => {
+    const root = join(scaffold.workspaceCwd, 'app')
+    const childRoot = join(root, 'src')
+    await mkdir(childRoot, { recursive: true })
+    await writeFile(join(root, 'parent-only.txt'), 'Parent directory marker\n')
+    await writeFile(join(childRoot, 'source-only.txt'), 'Source directory marker\n')
+    const rootSession = 'embedded-directory-parent'
+    const childSession = 'embedded-directory-child'
+    await seedBlankSession(scaffold, rootSession, root)
+    await seedBlankSession(scaffold, childSession, childRoot)
+    const folders = [
+      { id: 'app', name: 'app', label: 'app', root, parentId: null, projectId: null },
+      { id: 'src', name: 'src', label: 'app/src', root: childRoot, parentId: null, projectId: null },
+    ]
+    const binding = {
+      projectId: null, root, label: 'app', locked: false, chatPath: '/',
+      folderId: 'app', sessionId: rootSession, folders,
+    }
+    const embeddedPage = await newEnglishPage(browser)
+    const embeddedConsole = watchConsole(embeddedPage)
+    onTestFailed(() => saveFailureShot(embeddedPage, 'web-e2e-embedded-directory-files'))
+    await embeddedPage.addInitScript((workspace) => {
+      Object.assign(window, {
+        __DSH_EMBEDDED__: true,
+        __DSH_BASE_PATH__: '/',
+        __DSH_SESSION_ID__: workspace.sessionId,
+        __DSH_WORKSPACE_ROOT__: workspace.root,
+        __WANGH_WORKSPACE__: workspace,
+      })
+    }, binding)
+    await embeddedPage.route('**/_wangh/workspace', async (route) => {
+      const selection = route.request().postDataJSON() as { projectId: null; folderId: string }
+      expect(selection.projectId).toBeNull()
+      expect(['app', 'src']).toContain(selection.folderId)
+      await route.fulfill({ json: selection.folderId === 'app' ? binding : {
+        ...binding, root: childRoot, label: 'app/src', folderId: 'src', sessionId: childSession,
+      } })
+    })
+    await embeddedPage.goto(scaffold.baseUrl, { waitUntil: 'load' })
+    await embeddedPage.locator('[data-composer-card]').waitFor({ timeout: 30_000 })
+    await embeddedPage.evaluate(() => {
+      window.postMessage({ type: 'wangh:dsh:open-panel', panel: 'workspace' }, location.origin)
+    })
+    const files = embeddedPage.locator('[data-workspace-file-panel]')
+    await files.locator('button[data-workspace-entry]').filter({ hasText: 'parent-only.txt' }).waitFor()
+    await embeddedPage.getByRole('button', { name: 'Switch workspace', exact: true }).click()
+    await embeddedPage.getByRole('dialog').getByRole('button', { name: 'app/src', exact: true }).click()
+    await files.locator('button[data-workspace-entry]').filter({ hasText: 'source-only.txt' }).waitFor()
+    expect(await files.locator('button[data-workspace-entry]').filter({ hasText: 'parent-only.txt' }).count()).toBe(0)
+    expect(await embeddedPage.getByText('Create Future Here', { exact: true }).isVisible()).toBe(true)
+    await compareOrRefreshGolden(EMBEDDED_FILES_EXPECTED,
+      await captureStableAria(embeddedPage, '[data-workspace-file-panel]', scaffold.workspaceCwd), MODE)
+    await embeddedPage.getByRole('button', { name: 'Close details', exact: true }).click()
+    await files.waitFor({ state: 'detached' })
+    await embeddedPage.getByRole('button', { name: 'Switch workspace', exact: true }).click()
+    await embeddedPage.getByRole('dialog').getByRole('button', { name: 'app', exact: true }).click()
+    await embeddedPage.getByRole('dialog').waitFor({ state: 'detached' })
+    await embeddedPage.evaluate(() => {
+      window.postMessage({ type: 'wangh:dsh:open-panel', panel: 'workspace' }, location.origin)
+    })
+    await files.locator('button[data-workspace-entry]').filter({ hasText: 'parent-only.txt' }).waitFor()
+    expect(await files.locator('button[data-workspace-entry]').filter({ hasText: 'source-only.txt' }).count()).toBe(0)
+    await embeddedPage.getByRole('button', { name: 'Close details', exact: true }).click()
+    await files.waitFor({ state: 'detached' })
+    expect(embeddedConsole.pageErrors).toEqual([])
+  })
 })

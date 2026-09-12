@@ -120,10 +120,10 @@ export async function pptxToImages(
 			continue;
 		}
 
-		const shapes = [
-			...Array.from(spTree.getElementsByTagName('p:sp')),
-			...Array.from(spTree.getElementsByTagName('p:pic'))
-		];
+		// DrawingML document order is the slide's back-to-front paint order.
+		const shapes = Array.from(spTree.getElementsByTagName('*')).filter(
+			(shape) => shape.namespaceURI === spTree.namespaceURI && ['sp', 'pic'].includes(shape.localName)
+		);
 
 		for (const shape of shapes) {
 			const xfrm =
@@ -166,6 +166,7 @@ export async function pptxToImages(
 			if (!txBody) continue;
 
 			ctx.save();
+			ctx.beginPath();
 			ctx.rect(x, y, w, h);
 			ctx.clip();
 

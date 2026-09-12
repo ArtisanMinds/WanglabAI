@@ -160,7 +160,7 @@ function readListing(body: unknown): LlmDiscoveredModel[] {
   const data = listing?.data
   let listed: { readonly key?: string; readonly raw: unknown }[]
   if (Array.isArray(data)) {
-    listed = data.map(raw => ({ raw }))
+    listed = data.map((raw: unknown) => ({ raw }))
   } else {
     const models = listing?.models
     if (models === null || typeof models !== 'object' || Array.isArray(models)) {

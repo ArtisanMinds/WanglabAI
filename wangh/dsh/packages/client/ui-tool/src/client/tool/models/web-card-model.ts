@@ -13,7 +13,21 @@
  * @module
  */
 import type { WebBlockProps } from '@deepseek-ai/dsh-client-ui-primitives'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ToolCallBlock } from './tool-call-model.ts'
+
+/**
+ * Localize the web result card without rewriting its recorded content.
+ * @param t - conversation locale translator.
+ * @returns labels for the search and fetch result cards.
+ */
+export function webBlockLabels(t: TranslateNS<'conversation'>): NonNullable<WebBlockProps['labels']> {
+  return {
+    empty: t('tool.web.empty'),
+    sourcesTruncated: t('tool.web.sourcesTruncated'),
+    contentTruncated: t('tool.web.contentTruncated'),
+  }
+}
 
 /**
  * Derive the web-card props for a tool call, or null when this call is not a

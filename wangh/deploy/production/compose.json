@@ -1,0 +1,462 @@
+{
+  "name": "wanglabai",
+  "networks": {
+    "wanglabai": {
+      "name": "wanglabai",
+      "driver": "bridge",
+      "ipam": {}
+    }
+  },
+  "services": {
+    "dsh-worker-1": {
+      "cpus": 4,
+      "command": null,
+      "container_name": "wanglabai-dsh-worker-1",
+      "entrypoint": null,
+      "environment": {
+        "AGENT_HARNESS_DSH_KEY": "${WANGLAB_AGENT_HARNESS_DSH_KEY:?required in production .env}",
+        "AGENT_HARNESS_GATEWAY_URL": "http://webui:8080",
+        "AGENT_MAX_CONCURRENT_JOBS_PER_USER": "4",
+        "AGENT_RUNTIME_SECRET": "${WANGLAB_AGENT_RUNTIME_SECRET:?required in production .env}",
+        "DSH_TELEMETRY_DISABLED": "1",
+        "NODE_OPTIONS": "--max-old-space-size=4096",
+        "WANGLAB_DSH_AGENT_IDLE_TIMEOUT_MINUTES": "10",
+        "WANGLAB_DSH_AGENT_REAP_INTERVAL_SECONDS": "30"
+      },
+      "expose": [
+        "8000"
+      ],
+      "image": "wanglabai-dsh-worker:0.6.2-20260912-release",
+      "mem_limit": "8589934592",
+      "memswap_limit": "8589934592",
+      "networks": {
+        "wanglabai": null
+      },
+      "restart": "unless-stopped",
+      "security_opt": [
+        "seccomp=unconfined"
+      ],
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "wanglabai-dsh-worker-1-state",
+          "target": "/home/user/.wangh",
+          "volume": {}
+        }
+      ]
+    },
+    "dsh-worker-2": {
+      "cpus": 4,
+      "command": null,
+      "container_name": "wanglabai-dsh-worker-2",
+      "entrypoint": null,
+      "environment": {
+        "AGENT_HARNESS_DSH_KEY": "${WANGLAB_AGENT_HARNESS_DSH_KEY:?required in production .env}",
+        "AGENT_HARNESS_GATEWAY_URL": "http://webui:8080",
+        "AGENT_MAX_CONCURRENT_JOBS_PER_USER": "4",
+        "AGENT_RUNTIME_SECRET": "${WANGLAB_AGENT_RUNTIME_SECRET:?required in production .env}",
+        "DSH_TELEMETRY_DISABLED": "1",
+        "NODE_OPTIONS": "--max-old-space-size=4096",
+        "WANGLAB_DSH_AGENT_IDLE_TIMEOUT_MINUTES": "10",
+        "WANGLAB_DSH_AGENT_REAP_INTERVAL_SECONDS": "30"
+      },
+      "expose": [
+        "8000"
+      ],
+      "image": "wanglabai-dsh-worker:0.6.2-20260912-release",
+      "mem_limit": "8589934592",
+      "memswap_limit": "8589934592",
+      "networks": {
+        "wanglabai": null
+      },
+      "restart": "unless-stopped",
+      "security_opt": [
+        "seccomp=unconfined"
+      ],
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "wanglabai-dsh-worker-2-state",
+          "target": "/home/user/.wangh",
+          "volume": {}
+        }
+      ]
+    },
+    "dsh-worker-3": {
+      "cpus": 4,
+      "command": null,
+      "container_name": "wanglabai-dsh-worker-3",
+      "entrypoint": null,
+      "environment": {
+        "AGENT_HARNESS_DSH_KEY": "${WANGLAB_AGENT_HARNESS_DSH_KEY:?required in production .env}",
+        "AGENT_HARNESS_GATEWAY_URL": "http://webui:8080",
+        "AGENT_MAX_CONCURRENT_JOBS_PER_USER": "4",
+        "AGENT_RUNTIME_SECRET": "${WANGLAB_AGENT_RUNTIME_SECRET:?required in production .env}",
+        "DSH_TELEMETRY_DISABLED": "1",
+        "NODE_OPTIONS": "--max-old-space-size=4096",
+        "WANGLAB_DSH_AGENT_IDLE_TIMEOUT_MINUTES": "10",
+        "WANGLAB_DSH_AGENT_REAP_INTERVAL_SECONDS": "30"
+      },
+      "expose": [
+        "8000"
+      ],
+      "image": "wanglabai-dsh-worker:0.6.2-20260912-release",
+      "mem_limit": "8589934592",
+      "memswap_limit": "8589934592",
+      "networks": {
+        "wanglabai": null
+      },
+      "restart": "unless-stopped",
+      "security_opt": [
+        "seccomp=unconfined"
+      ],
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "wanglabai-dsh-worker-3-state",
+          "target": "/home/user/.wangh",
+          "volume": {}
+        }
+      ]
+    },
+    "dsh-worker-4": {
+      "cpus": 4,
+      "command": null,
+      "container_name": "wanglabai-dsh-worker-4",
+      "entrypoint": null,
+      "environment": {
+        "AGENT_HARNESS_DSH_KEY": "${WANGLAB_AGENT_HARNESS_DSH_KEY:?required in production .env}",
+        "AGENT_HARNESS_GATEWAY_URL": "http://webui:8080",
+        "AGENT_MAX_CONCURRENT_JOBS_PER_USER": "4",
+        "AGENT_RUNTIME_SECRET": "${WANGLAB_AGENT_RUNTIME_SECRET:?required in production .env}",
+        "DSH_TELEMETRY_DISABLED": "1",
+        "NODE_OPTIONS": "--max-old-space-size=4096",
+        "WANGLAB_DSH_AGENT_IDLE_TIMEOUT_MINUTES": "10",
+        "WANGLAB_DSH_AGENT_REAP_INTERVAL_SECONDS": "30"
+      },
+      "expose": [
+        "8000"
+      ],
+      "image": "wanglabai-dsh-worker:0.6.2-20260912-release",
+      "mem_limit": "8589934592",
+      "memswap_limit": "8589934592",
+      "networks": {
+        "wanglabai": null
+      },
+      "restart": "unless-stopped",
+      "security_opt": [
+        "seccomp=unconfined"
+      ],
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "wanglabai-dsh-worker-4-state",
+          "target": "/home/user/.wangh",
+          "volume": {}
+        }
+      ]
+    },
+    "postgres": {
+      "command": null,
+      "container_name": "wanglabai-postgres",
+      "entrypoint": null,
+      "environment": {
+        "POSTGRES_DB": "wanglabai",
+        "POSTGRES_PASSWORD": "${WANGLAB_POSTGRES_PASSWORD:?required in production .env}",
+        "POSTGRES_USER": "wanglabai"
+      },
+      "healthcheck": {
+        "test": [
+          "CMD-SHELL",
+          "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""
+        ],
+        "timeout": "5s",
+        "interval": "5s",
+        "retries": 30
+      },
+      "image": "postgres:17",
+      "networks": {
+        "wanglabai": null
+      },
+      "restart": "unless-stopped",
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "wanglabai-postgres",
+          "target": "/var/lib/postgresql/data",
+          "volume": {}
+        }
+      ]
+    },
+    "redis": {
+      "command": [
+        "redis-server",
+        "--appendonly",
+        "yes",
+        "--save",
+        "60",
+        "1"
+      ],
+      "container_name": "wanglabai-redis",
+      "entrypoint": null,
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "redis-cli",
+          "ping"
+        ],
+        "timeout": "3s",
+        "interval": "5s",
+        "retries": 30
+      },
+      "image": "redis:7-alpine",
+      "networks": {
+        "wanglabai": null
+      },
+      "restart": "unless-stopped",
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "wanglabai-redis",
+          "target": "/data",
+          "volume": {}
+        }
+      ]
+    },
+    "webui": {
+      "cap_add": [
+        "SYS_ADMIN"
+      ],
+      "command": null,
+      "container_name": "wanglabai-webui",
+      "depends_on": {
+        "dsh-worker-1": {
+          "condition": "service_healthy",
+          "required": true
+        },
+        "dsh-worker-2": {
+          "condition": "service_healthy",
+          "required": true
+        },
+        "dsh-worker-3": {
+          "condition": "service_healthy",
+          "required": true
+        },
+        "dsh-worker-4": {
+          "condition": "service_healthy",
+          "required": true
+        },
+        "postgres": {
+          "condition": "service_healthy",
+          "required": true
+        },
+        "redis": {
+          "condition": "service_healthy",
+          "required": true
+        }
+      },
+      "devices": [
+        {
+          "source": "/dev/loop3",
+          "target": "/dev/loop3",
+          "permissions": "rwm"
+        },
+        {
+          "source": "/dev/loop-control",
+          "target": "/dev/loop-control",
+          "permissions": "rwm"
+        }
+      ],
+      "entrypoint": null,
+      "environment": {
+        "AGENT_DEFAULT_TERMINAL_ID": "wanglabai-terminal",
+        "AGENT_HARNESS_DSH_KEY": "${WANGLAB_AGENT_HARNESS_DSH_KEY:?required in production .env}",
+        "AGENT_HARNESS_DSH_URLS": "http://dsh-worker-1:8000,http://dsh-worker-2:8000,http://dsh-worker-3:8000,http://dsh-worker-4:8000",
+        "AGENT_HARNESS_GATEWAY_URL": "http://webui:8080",
+        "AGENT_HARNESS_PUBLIC_GATEWAY_URL": "http://webui:8080",
+        "AGENT_MAX_CONCURRENT_JOBS_PER_USER": "4",
+        "AGENT_MAX_CONCURRENT_RUNS_PER_USER": "4",
+        "AGENT_QUEUE_PREFIX": "wanglabai:agent-runtime",
+        "AGENT_REDIS_URL": "redis://redis:6379/0",
+        "AGENT_RUNTIME_INTERNAL_URL": "http://127.0.0.1:8080/internal/v1",
+        "AGENT_RUNTIME_LOCAL_CONCURRENCY": "64",
+        "AGENT_RUNTIME_LOCAL_DISPATCH": "true",
+        "AGENT_RUNTIME_SECRET": "${WANGLAB_AGENT_RUNTIME_SECRET:?required in production .env}",
+        "AGENT_RUNTIME_WORKER": "false",
+        "AGENT_SHARED_CPU_CORES": "16",
+        "AGENT_SHARED_MEMORY_BYTES": "68719476736",
+        "AGENT_TERMINAL_IMAGE": "wanglabai-executor:0.6.2-20260912-release",
+        "AGENT_TERMINAL_POLICY_AUTOCONFIGURE": "true",
+        "AGENT_TERMINAL_POLICY_ID": "wanglabai",
+        "AGENT_USER_CPU_CORES": "4",
+        "AGENT_USER_MEMORY_BYTES": "8589934592",
+        "AGENT_WORKSPACE_HARD_QUOTA": "1",
+        "AGENT_WORKSPACE_QUOTA_BYTES": "2147483648",
+        "CORS_ALLOW_ORIGIN": "https://seuai.chat;http://127.0.0.1:3001;http://localhost:3001",
+        "WEBUI_URL": "https://seuai.chat",
+        "DATABASE_URL": "${WANGLAB_DATABASE_URL:?required in production .env}",
+        "ENABLE_AGENT_RUNTIME": "true",
+        "ENABLE_OPENAI_API": "true",
+        "ENABLE_PERSISTENT_CONFIG": "true",
+        "ENABLE_SIGNUP": "false",
+        "OPENAI_API_BASE_URL": "http://host.docker.internal:4433/v1",
+        "OPENAI_API_KEY": "${WANGLAB_OPENAI_API_KEY:?required in production .env}",
+        "PORT": "8080",
+        "REDIS_KEY_PREFIX": "wanglabai",
+        "REDIS_URL": "redis://redis:6379/0",
+        "TERMINALS_AGENT_CGROUP_PARENT": "/wanglabai-harness",
+        "TERMINALS_AGENT_CONTAINER_GID": "1000",
+        "TERMINALS_AGENT_CONTAINER_UID": "1000",
+        "TERMINALS_AGENT_DATA_DIR": "/home/SATA/WanglabAI/wanglab-harness",
+        "TERMINALS_AGENT_QUOTA_SCOPE": "projects",
+        "TERMINALS_AGENT_REQUIRE_SATA": "true",
+        "TERMINALS_AGENT_WORKSPACE_DIR": "/home/SATA/WanglabAI/wanglab-harness/workspaces",
+        "TERMINALS_AGENT_WORKSPACE_QUOTA_MODE": "required",
+        "TERMINALS_API_KEY": "${WANGLAB_TERMINALS_API_KEY:?required in production .env}",
+        "TERMINALS_BACKEND": "docker",
+        "TERMINALS_DATABASE_URL": "sqlite+aiosqlite:////app/data/terminals.db",
+        "TERMINALS_DOCKER_DATA_DIR": "/home/SATA/WanglabAI/wanglab-harness",
+        "TERMINALS_DOCKER_HOST": "127.0.0.1",
+        "TERMINALS_DOCKER_NETWORK": "wanglabai",
+        "TERMINALS_ENABLE_UI": "false",
+        "TERMINALS_HOST": "127.0.0.1",
+        "TERMINALS_IDLE_TIMEOUT_MINUTES": "30",
+        "TERMINALS_IMAGE": "wanglabai-executor:0.6.2-20260912-release",
+        "TERMINALS_INSTANCE_NAMESPACE": "wanglabai",
+        "TERMINALS_MAX_CPU": "4",
+        "TERMINALS_MAX_MEMORY": "8G",
+        "TERMINALS_MAX_STORAGE": "2G",
+        "TERMINALS_OPEN_WEBUI_URL": "http://127.0.0.1:8080",
+        "TERMINALS_PORT": "3000",
+        "TERMINAL_SERVER_CONNECTIONS": "${WANGLAB_TERMINAL_SERVER_CONNECTIONS:?required in production .env}",
+        "UVICORN_WORKERS": "1",
+        "WANGLAB_ENFORCE_NEW_API_CONFIG": "true",
+        "WANGLAB_MODEL_REASONING_OVERRIDES": "{\"google/gemini-3.8-flash\":{\"low\":\"LOW\",\"medium\":\"MEDIUM\",\"high\":\"HIGH\"}}",
+        "WANGLAB_ROLE": "control-plane",
+        "WEBSOCKET_REDIS_URL": "redis://redis:6379/0",
+        "WEBUI_SECRET_KEY": "${WANGLAB_WEBUI_SECRET_KEY:?required in production .env}"
+      },
+      "extra_hosts": [
+        "host.docker.internal=host-gateway"
+      ],
+      "image": "wanglabai:0.6.2-20260912-release",
+      "networks": {
+        "wanglabai": null
+      },
+      "ports": [
+        {
+          "target": 8080,
+          "published": "3001",
+          "protocol": "tcp",
+          "mode": "ingress"
+        }
+      ],
+      "restart": "unless-stopped",
+      "user": "0:0",
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "wanglabai-webui-data",
+          "target": "/app/backend/data",
+          "volume": {}
+        },
+        {
+          "type": "bind",
+          "source": "/var/run/docker.sock",
+          "target": "/var/run/docker.sock",
+          "bind": {
+            "create_host_path": true
+          }
+        },
+        {
+          "type": "volume",
+          "source": "wanglabai-terminals",
+          "target": "/app/data",
+          "volume": {}
+        },
+        {
+          "type": "bind",
+          "source": "/home/SATA/WanglabAI/wanglab-harness",
+          "target": "/home/SATA/WanglabAI/wanglab-harness",
+          "bind": {
+            "create_host_path": true
+          }
+        }
+      ]
+    }
+  },
+  "volumes": {
+    "wanglabai-dsh-worker-1-state": {
+      "name": "wanglabai-dsh-worker-1-state",
+      "driver": "local",
+      "driver_opts": {
+        "type": "none",
+        "o": "bind",
+        "device": "/home/SATA/WanglabAI/production/dsh-worker-1-state"
+      }
+    },
+    "wanglabai-dsh-worker-2-state": {
+      "name": "wanglabai-dsh-worker-2-state",
+      "driver": "local",
+      "driver_opts": {
+        "type": "none",
+        "o": "bind",
+        "device": "/home/SATA/WanglabAI/production/dsh-worker-2-state"
+      }
+    },
+    "wanglabai-dsh-worker-3-state": {
+      "name": "wanglabai-dsh-worker-3-state",
+      "driver": "local",
+      "driver_opts": {
+        "type": "none",
+        "o": "bind",
+        "device": "/home/SATA/WanglabAI/production/dsh-worker-3-state"
+      }
+    },
+    "wanglabai-dsh-worker-4-state": {
+      "name": "wanglabai-dsh-worker-4-state",
+      "driver": "local",
+      "driver_opts": {
+        "type": "none",
+        "o": "bind",
+        "device": "/home/SATA/WanglabAI/production/dsh-worker-4-state"
+      }
+    },
+    "wanglabai-postgres": {
+      "name": "wanglabai-postgres",
+      "driver": "local",
+      "driver_opts": {
+        "type": "none",
+        "o": "bind",
+        "device": "/home/SATA/WanglabAI/production/postgres"
+      }
+    },
+    "wanglabai-redis": {
+      "name": "wanglabai-redis",
+      "driver": "local",
+      "driver_opts": {
+        "type": "none",
+        "o": "bind",
+        "device": "/home/SATA/WanglabAI/production/redis"
+      }
+    },
+    "wanglabai-terminals": {
+      "name": "wanglabai-terminals",
+      "driver": "local",
+      "driver_opts": {
+        "type": "none",
+        "o": "bind",
+        "device": "/home/SATA/WanglabAI/production/terminals"
+      }
+    },
+    "wanglabai-webui-data": {
+      "name": "wanglabai-webui-data",
+      "driver": "local",
+      "driver_opts": {
+        "type": "none",
+        "o": "bind",
+        "device": "/home/SATA/WanglabAI/production/webui-data"
+      }
+    }
+  }
+}

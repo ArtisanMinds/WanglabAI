@@ -1,0 +1,228 @@
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+from sqlalchemy import create_engine, event
+from sqlalchemy.orm import Session
+
+from open_webui.models.agents import AgentSession
+from open_webui.models.chats import Chat, ChatFile, Chats
+from open_webui.models.files import File
+from open_webui.routers import dsh_web
+
+
+@pytest.fixture
+def database():
+    engine = create_engine("sqlite://")
+    Chat.__table__.create(engine)
+    File.__table__.create(engine)
+    ChatFile.__table__.create(engine)
+    AgentSession.__table__.create(engine)
+    with Session(engine) as session:
+        session.add(Chat(
+            id="source", user_id="owner", title="Invoice total",
+            chat={"wangh_surface": "dsh", "params": {"temperature": 0.3}},
+            folder_id="invoices", project_id=7,
+            created_at=1, updated_at=1,
+        ))
+        session.add(AgentSession(
+            id="parent", user_id="owner", chat_id="source",
+            harness_session_id="session-parent", model_id="model-alias",
+            protocol="openai-responses", project_id=7,
+            status="running", current_run_id="old-run",
+            context_state={
+                "workspace_root": "/workspace/invoices",
+                "agent_preset": "standard", "workspace_folder_id": "invoices",
+                "harness": {"worker_url": "http://worker-a", "run_token": "not-inherited"},
+            },
+            created_at=1, updated_at=1,
+        ))
+        session.commit()
+        yield session
+    engine.dispose()
+
+
+def fork(database, **overrides):
+    return Chats.insert_dsh_fork(**{
+        "user_id": "owner", "source_chat_id": "source",
+        "harness_session_id": "session-child", "harness_worker_url": "http://worker-a",
+        "workspace_root": "/workspace/invoices", "db": database,
+        **overrides,
+    })
+
+
+def test_fork_persists_independent_chat_with_source_workspace_and_worker(database):
+    result = fork(database)
+    child = database.query(AgentSession).filter_by(chat_id=result.id).one()
+    assert result.id == "session-child"
+    assert result.title == result.chat["title"] == "Invoice total - (1)"
+    assert result.folder_id == "invoices"
+    assert result.meta == {"fork_source_chat_id": "source"}
+    assert result.chat["history"] == {"messages": {}, "currentId": None}
+    assert child.harness_session_id == result.id
+    assert child.model_id == "model-alias"
+    assert child.protocol == "openai-responses"
+    assert child.context_state["workspace_root"] == "/workspace/invoices"
+    assert child.context_state["harness"] == {"worker_url": "http://worker-a"}
+    assert child.current_run_id is None
+    assert child.status == "idle"
+    assert database.get(AgentSession, "parent").current_run_id == "old-run"
+    assert fork(database).id == result.id
+    assert database.query(Chat).count() == 2
+
+
+def test_branch_titles_increment_across_repeated_and_nested_forks(database):
+    first = fork(database)
+    second = fork(database, harness_session_id="session-second")
+    nested = fork(database, source_chat_id=first.id, harness_session_id="session-nested")
+    assert [first.title, second.title, nested.title] == [
+        "Invoice total - (1)", "Invoice total - (2)", "Invoice total - (3)",
+    ]
+    assert fork(database).title == first.title
+
+
+def test_fork_rejects_other_user_without_publishing_a_chat(database):
+    with pytest.raises(ValueError, match="source is unavailable"):
+        fork(database, user_id="other")
+    assert database.get(Chat, "session-child") is None
+
+
+def test_fork_chat_and_session_commit_together(database):
+    def refuse_child(_mapper, _connection, item):
+        if item.chat_id == "session-child":
+            raise RuntimeError("binding failed")
+
+    event.listen(AgentSession, "before_insert", refuse_child)
+    try:
+        with pytest.raises(RuntimeError, match="binding failed"):
+            fork(database)
+    finally:
+        event.remove(AgentSession, "before_insert", refuse_child)
+        database.rollback()
+    assert database.get(Chat, "session-child") is None
+    assert database.query(AgentSession).count() == 1
+
+
+def test_proxy_surfaces_branch_persistence_failure(monkeypatch):
+    save = Mock(side_effect=RuntimeError("database unavailable"))
+    monkeypatch.setattr(Chats, "insert_dsh_fork", save)
+    context = dsh_web.DshChatContext(
+        chat_id="source", chat={},
+        session={"harness_session_id": "parent", "user_id": "owner", "context_state": {"workspace_root": "/home/user/workspace/invoices"}},
+    )
+    target = dsh_web.DshProxyTarget("http://worker-a/agent", {}, {}, "shared-dsh", "default", False)
+    response = dsh_web._persist_forked_chat(
+        json.dumps({"rpcId": "fork-1", "result": {"ok": True, "value": {"sessionId": "child"}}}).encode(),
+        context, SimpleNamespace(id="owner"), target,
+    )
+    assert response is not None
+    assert json.loads(response.body)["result"]["ok"] is False
+    assert save.call_args.kwargs["harness_worker_url"] == "http://worker-a"
+
+
+@pytest.fixture
+def edit_route(monkeypatch):
+    context = dsh_web.DshChatContext(
+        chat_id="source", chat={},
+        session={"user_id": "owner", "harness_session_id": "parent"},
+    )
+    monkeypatch.setattr(dsh_web, "_resolve_scoped_surface_context", AsyncMock(return_value=context))
+    monkeypatch.setattr(dsh_web.Agents, "get_session_by_harness_id", Mock(
+        return_value=SimpleNamespace(current_run_id="run-a"),
+    ))
+    active = Mock(return_value=None)
+    monkeypatch.setattr(dsh_web.Agents, "get_run", active)
+    handoff = AsyncMock(return_value=dsh_web._rpc_ok("edit-request", {"accepted": True}))
+    monkeypatch.setattr(dsh_web, "_handoff_scoped_prompt", handoff)
+    return context, active, handoff
+
+
+@pytest.mark.asyncio
+async def test_edit_returns_the_same_chat_with_its_admitted_native_history(edit_route, monkeypatch):
+    context, _active, handoff = edit_route
+    updated = dsh_web.DshChatContext(
+        chat_id="source", chat={}, session={"user_id": "owner", "harness_session_id": "edited"},
+    )
+    monkeypatch.setattr(dsh_web, "_resolve_chat_context", Mock(return_value=updated))
+    monkeypatch.setattr(dsh_web, "_workspace_binding_payload", lambda user, value: {
+        "chatId": value.chat_id, "sessionId": value.harness_session_id,
+    })
+    remember = Mock()
+    monkeypatch.setattr(dsh_web, "_remember_dsh_session", remember)
+    form = dsh_web.DshMessageEdit(
+        sessionId="parent", beforeSeq=3, requestId="edit-request",
+        content=[{"type": "text", "text": "Edited"}], clientTimeZone="Asia/Shanghai",
+    )
+    result = await dsh_web.edit_dsh_chat_message(SimpleNamespace(), "source", form, SimpleNamespace(id="owner"))
+    assert result["workspace"] == {"chatId": "source", "sessionId": "edited"}
+    assert handoff.call_args.kwargs == {"edit_before_seq": 3}
+    assert handoff.call_args.args[3]["payload"]["clientTimeZone"] == "Asia/Shanghai"
+    remember.assert_called_once_with(context, "edited")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stale", [False, True])
+async def test_edit_refuses_running_or_stale_messages_before_handoff(edit_route, stale):
+    _context, active, handoff = edit_route
+    active.return_value = SimpleNamespace(status="running", cancel_requested=False)
+    form = dsh_web.DshMessageEdit(
+        sessionId="old" if stale else "parent", beforeSeq=0,
+        requestId="edit-request", content=[{"type": "text", "text": "Edited"}],
+    )
+    result = await dsh_web.edit_dsh_chat_message(SimpleNamespace(), "source", form, SimpleNamespace(id="owner"))
+    assert json.loads(result.body)["result"]["error"]["code"] == ("session-not-found" if stale else "agent-busy")
+    handoff.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_edit_keeps_the_current_binding_when_admission_fails(edit_route, monkeypatch):
+    _context, _active, handoff = edit_route
+    handoff.return_value = dsh_web._rpc_error("edit-request", code="internal", message="Worker unavailable", details={})
+    refresh = Mock()
+    monkeypatch.setattr(dsh_web, "_resolve_chat_context", refresh)
+    form = dsh_web.DshMessageEdit(
+        sessionId="parent", beforeSeq=0, requestId="edit-request", content=[{"type": "text", "text": "Edited"}],
+    )
+    result = await dsh_web.edit_dsh_chat_message(SimpleNamespace(), "source", form, SimpleNamespace(id="owner"))
+    assert result is handoff.return_value
+    refresh.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_edit_waits_for_stop_cleanup_then_resends_in_the_same_chat(edit_route, monkeypatch):
+    context, active, handoff = edit_route
+    active.side_effect = [
+        SimpleNamespace(id="run-a", status="cancelling", cancel_requested=True),
+        SimpleNamespace(id="run-a", status="cancelled", cancel_requested=True),
+    ]
+    wait = AsyncMock()
+    monkeypatch.setattr(dsh_web, "wait_for_agent_event", wait)
+    monkeypatch.setattr(dsh_web, "_resolve_chat_context", Mock(return_value=context))
+    monkeypatch.setattr(dsh_web, "_workspace_binding_payload", Mock(return_value={"chatId": "source"}))
+    monkeypatch.setattr(dsh_web, "_remember_dsh_session", Mock())
+    form = dsh_web.DshMessageEdit(
+        sessionId="parent", beforeSeq=3, requestId="edit-request",
+        content=[{"type": "text", "text": "Edited after stop"}],
+    )
+    request = SimpleNamespace(is_disconnected=AsyncMock(return_value=False))
+    result = await dsh_web.edit_dsh_chat_message(request, "source", form, SimpleNamespace(id="owner"))
+    assert result["workspace"]["chatId"] == "source"
+    wait.assert_awaited_once_with("run-a", timeout=0.25)
+    handoff.assert_awaited_once()
+    assert handoff.call_args.kwargs == {"edit_before_seq": 3}
+    assert active.call_args.kwargs == {"user_id": "owner"}
+
+
+@pytest.mark.asyncio
+async def test_disconnected_edit_does_not_resend_during_stop_cleanup(edit_route):
+    _context, active, handoff = edit_route
+    active.return_value = SimpleNamespace(id="run-a", status="cancelling", cancel_requested=True)
+    form = dsh_web.DshMessageEdit(
+        sessionId="parent", beforeSeq=3, requestId="edit-request",
+        content=[{"type": "text", "text": "Edited after stop"}],
+    )
+    request = SimpleNamespace(is_disconnected=AsyncMock(return_value=True))
+    result = await dsh_web.edit_dsh_chat_message(request, "source", form, SimpleNamespace(id="owner"))
+    assert result.status_code == 499
+    handoff.assert_not_awaited()

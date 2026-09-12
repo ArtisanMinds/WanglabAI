@@ -103,7 +103,12 @@ async function bench(embedded = false) {
   ctx.provide('locale', localeRuntime)
   const scopes = new Map<SessionId, Context>()
   const addressed = new Set<SessionId>()
+  let resolveDirectory: ((binding: { sessionId: SessionId; ctx: Context }) => unknown) | undefined
   ctx.provide('sessions', {
+    provide(descriptor: { resolve: (binding: { sessionId: SessionId; ctx: Context }) => unknown }) {
+      resolveDirectory = descriptor.resolve
+      return () => { resolveDirectory = undefined }
+    },
     scope: (id: SessionId) => scopes.get(id),
     subagentAddress: (id: SessionId) => addressed.has(id)
       ? { parentSessionId: sid('parent'), childSessionId: id, mode: 'continuable' as const }
@@ -115,6 +120,9 @@ async function bench(embedded = false) {
   await ctx.plugin(function probe() {}).await()
   const mint = (key: string) => {
     const handle = createScope(ctx, sid(key))
+    // SessionRuntime resolves contributed data before publishing the new scope.
+    if (resolveDirectory === undefined) throw new Error('Model directory provider was not registered')
+    resolveDirectory({ sessionId: sid(key), ctx: handle.ctx })
     scopes.set(sid(key), handle.ctx)
     return handle
   }
@@ -170,7 +178,7 @@ describe('ui-model-selection composer entry', () => {
     expect(faceA.directory).toBe(faceA2.directory)
     expect(faceA.directory).not.toBe(faceB.directory)
     // The service face resolves the same instance the seat inject handed out.
-    expect(b.ctx.modelDirectories.directoryFor(sid('a')).store).toBe(faceA.directory)
+    expect(b.ctx.modelDirectories.directoryFor(sid('a'), b.ctx.sessions.scope(sid('a'))).store).toBe(faceA.directory)
   })
 
   it('keeps a warm selection visible and restores the Host target after reconnect', async () => {
@@ -227,7 +235,8 @@ describe('ui-model-selection composer entry', () => {
     const b = await bench(true)
     b.mint('s1')
     const face = b.seat().inject!(sid('s1'))
-    await face.load()
+    face.load()
+    await expect.poll(() => face.directory.getSnapshot().status).toBe('ready')
     expect(b.calls.sessionModels).toBe(1)
 
     b.ctx.remote.$dispatch('settings/document-updated', ['llm-pi-ai', 2])
@@ -282,9 +291,9 @@ describe('ui-model-selection composer entry', () => {
     expect(face.available).toBe(false)
     face.load()
     await expect(face.select({ provider: 'deepseek', model: 'deepseek-v4-pro' })).resolves.toBe(false)
-    await expect(b.ctx.modelDirectories.directoryFor(sid('child')).load())
+    await expect(b.ctx.modelDirectories.directoryFor(sid('child'), b.ctx.sessions.scope(sid('child'))).load())
       .rejects.toThrow(/unavailable for addressed subagent/)
-    await expect(b.ctx.modelDirectories.directoryFor(sid('child')).select({
+    await expect(b.ctx.modelDirectories.directoryFor(sid('child'), b.ctx.sessions.scope(sid('child'))).select({
       provider: 'deepseek',
       model: 'deepseek-v4-pro',
     })).rejects.toThrow(/unavailable for addressed subagent/)

@@ -124,6 +124,18 @@ const MAX_TOKENS_FIELD_GATE: Record<PiAiMaxTokensField, true> = {
 /** The output-cap field spellings a profile may name. */
 export const MAX_TOKENS_FIELDS = Object.keys(MAX_TOKENS_FIELD_GATE) as readonly PiAiMaxTokensField[]
 
+/** The reasoning-budget field spellings pi-ai accepts. */
+export type PiAiThinkingTokenBudgetField = NonNullable<OpenAICompletionsCompat['thinkingTokenBudgetField']>
+
+const THINKING_TOKEN_BUDGET_FIELD_GATE: Record<PiAiThinkingTokenBudgetField, true> = {
+  thinking_token_budget: true,
+  thinking_budget: true,
+  thinking_budget_tokens: true,
+}
+
+/** The reasoning-budget field spellings a profile may name. */
+export const THINKING_TOKEN_BUDGET_FIELDS = Object.keys(THINKING_TOKEN_BUDGET_FIELD_GATE) as readonly PiAiThinkingTokenBudgetField[]
+
 /** The prompt-cache marker conventions pi-ai accepts. */
 export type PiAiCacheControlFormat = NonNullable<OpenAICompletionsCompat['cacheControlFormat']>
 
@@ -142,6 +154,7 @@ export type PiAiChatTemplateVar = Extract<ChatTemplateKwargValue, { $var: string
 const CHAT_TEMPLATE_VAR_GATE: Record<PiAiChatTemplateVar, true> = {
   'thinking.enabled': true,
   'thinking.effort': true,
+  'thinking.budget': true,
 }
 
 /** The request-state placeholders a profile may name. */
@@ -205,7 +218,12 @@ export function catalogProviderTakesApiKey(provider: string): boolean {
 export function catalogModels(provider: string): Map<string, Model<Api>> {
   if (!catalogProviders().has(provider)) return new Map()
   const models = getBuiltinModels(provider as BuiltinProvider) as Model<Api>[]
-  return new Map(models.map(model => [model.id, model]))
+  const catalog = new Map(models.map(model => [model.id, model]))
+  const flash = provider === 'deepseek' ? catalog.get('deepseek-v4-flash') : undefined
+  if (flash !== undefined && !catalog.has('deepseek-flash')) {
+    catalog.set('deepseek-flash', { ...flash, id: 'deepseek-flash', name: 'Deepseek flash' })
+  }
+  return catalog
 }
 
 /**
@@ -248,6 +266,8 @@ const COMPLETIONS_COMPAT_GATE = {
   chatTemplateKwargs: 'offer',
   chatTemplateArgs: 'offer',
   supportsThinkingTokenBudget: 'offer',
+  thinkingTokenBudgetField: 'offer',
+  vllmPriority: 'offer',
   supportsStrictMode: 'offer',
   cacheControlFormat: 'offer',
   supportsLongCacheRetention: 'offer',
@@ -263,6 +283,7 @@ const COMPLETIONS_COMPAT_GATE = {
 /** Disposition of every `OpenAIResponsesCompat` field; a drift gate like the one above. */
 const RESPONSES_COMPAT_GATE = {
   supportsDeveloperRole: 'offer',
+  supportsMaxOutputTokens: 'offer',
   supportsStrictMode: 'offer',
   supportsLongCacheRetention: 'offer',
   sessionAffinityFormat: 'withhold',
@@ -283,6 +304,8 @@ const ANTHROPIC_COMPAT_GATE = {
   supportsStrictTools: 'offer',
   sendSessionAffinityHeaders: 'withhold',
   supportsToolReferences: 'withhold',
+  supportsMidConvoEffort: 'withhold',
+  allowedFallbackModels: 'withhold',
 } as const satisfies Record<keyof AnthropicMessagesCompat, CompatDisposition>
 
 /** Disposition of every `BedrockCompat` field; a drift gate like the one above. */
@@ -393,8 +416,14 @@ export interface PiAiCompatProfile {
   chatTemplateKwargs?: NonNullable<OpenAICompletionsCompat['chatTemplateKwargs']>
   /** Arguments sent as `chat_template_args` under the `baseten` thinking format; `openai-completions`. */
   chatTemplateArgs?: NonNullable<OpenAICompletionsCompat['chatTemplateArgs']>
-  /** Whether the endpoint accepts `thinking_token_budget`; `openai-completions`. */
+  /** Alias for `thinkingTokenBudgetField: "thinking_token_budget"`; an explicit field wins. */
   supportsThinkingTokenBudget?: boolean
+  /** Request field carrying the reasoning budget; `openai-completions`. */
+  thinkingTokenBudgetField?: PiAiThinkingTokenBudgetField
+  /** vLLM scheduler priority; omitted unless configured. */
+  vllmPriority?: number
+  /** Whether `openai-responses` accepts `max_output_tokens`. */
+  supportsMaxOutputTokens?: boolean
   /**
    * Whether the endpoint accepts `strict` in tool definitions;
    * `openai-completions`, the three Responses protocols, `bedrock-converse-stream`.
@@ -563,26 +592,31 @@ function assertOfferedCompatFields(
 
 /** One configured model entry: an id plus the catalog fields it overrides. */
 export interface PiAiModelProfile {
-  /** Model id sent to the provider and accepted by {@link GenerateOptions.model}. */
+  /** Model id accepted by {@link GenerateOptions.model}. */
   id: string
   /** Display name for selectors; defaults to the catalog name, then the id. */
   name?: string
   /**
    * Exact model id in the selected installed catalog whose capabilities should
-   * be inherited. This is useful for an isolated route that exposes a WangH
-   * alias (the wire id remains {@link id}) while still using pi-ai's upstream
-   * protocol, context, modality, and reasoning declaration.
+   * be inherited. A selectable alias keeps pi-ai's upstream protocol, context,
+   * modality, and reasoning declaration. The serializer uses requestModelId
+   * when configured, otherwise id.
    */
   catalogModelId?: string
+  /** Native model id used by the provider serializer; omission sends {@link id}. */
+  requestModelId?: string
   /** Maximum combined request and response context in tokens. */
   contextWindow?: number
+  /** Absolute automatic-compaction threshold, strictly below the context capacity. */
+  compactionThresholdTokens?: number
   /**
-   * Maximum output tokens. Configuring one also makes it this model's
-   * per-request default; a value inherited from the installed catalog, or the
-   * route's fallback, is the model's capability and never becomes a request
-   * default on its own.
+   * Maximum output tokens. It also supplies the request default unless
+   * defaultMaxTokens is set explicitly. A catalog or route fallback supplies
+   * capacity only.
    */
   maxTokens?: number
+  /** Request default independent of the output capability; null leaves the provider default in force. */
+  defaultMaxTokens?: number | null
   /**
    * Request modalities this model accepts. Absent — or empty, which describes
    * a model that accepts nothing and so states no answer either — keeps the
@@ -802,6 +836,8 @@ function resolveModelCompat(
 export interface RouteCatalog {
   /** The materialized models in configuration order. */
   models: readonly Model<Api>[]
+  /** Native request ids keyed by the route's selectable model ids. */
+  requestModelIds: ReadonlyMap<string, string>
   /**
    * Per-request output caps this profile explicitly configured, by model id.
    *
@@ -813,6 +849,8 @@ export interface RouteCatalog {
    * picked, so only an explicit configuration lands here.
    */
   configuredMaxTokens: ReadonlyMap<string, number>
+  /** Explicit automatic-compaction thresholds, by exact model id. */
+  compactionThresholdTokens: ReadonlyMap<string, number>
 }
 
 /**
@@ -874,11 +912,17 @@ export function resolveRouteModels(request: RouteCatalogRequest): RouteCatalog {
     assertOfferedCompatFields(provider, `model "${entry.id}"`, entry.compat)
   }
   const seen = new Set<string>()
+  const requestModelIds = new Map<string, string>()
   const configuredMaxTokens = new Map<string, number>()
+  const compactionThresholdTokens = new Map<string, number>()
   const models = entries.map((entry) => {
     if (entry.id.length === 0) invalid(provider, 'has a model with an empty id')
     if (seen.has(entry.id)) invalid(provider, `lists model "${entry.id}" more than once`)
     seen.add(entry.id)
+    if (entry.requestModelId !== undefined) {
+      if (entry.requestModelId.trim().length === 0) invalid(provider, `model "${entry.id}" has an empty requestModelId`)
+      requestModelIds.set(entry.id, entry.requestModelId)
+    }
     const catalogModelId = entry.catalogModelId ?? entry.id
     const base = defaults.get(catalogModelId)
     const api = request.api ?? base?.api ?? routeApi
@@ -904,7 +948,20 @@ export function resolveRouteModels(request: RouteCatalogRequest): RouteCatalog {
     }
     // Only a value the profile named is a deployment choice; the catalog's is
     // the model's capability and stays out of request defaults.
-    if (entry.maxTokens !== undefined) configuredMaxTokens.set(entry.id, entry.maxTokens)
+    const requestMaxTokens = entry.defaultMaxTokens === undefined ? entry.maxTokens : entry.defaultMaxTokens
+    if (requestMaxTokens != null) {
+      if (!Number.isInteger(requestMaxTokens) || requestMaxTokens <= 0 || requestMaxTokens > maxTokens) {
+        invalid(provider, `model "${entry.id}" defaultMaxTokens must be a positive integer no greater than maxTokens`)
+      }
+      configuredMaxTokens.set(entry.id, requestMaxTokens)
+    }
+    const threshold = entry.compactionThresholdTokens
+    if (threshold !== undefined) {
+      if (!Number.isInteger(threshold) || threshold <= 0 || threshold >= contextWindow) {
+        invalid(provider, `model "${entry.id}" compactionThresholdTokens must be a positive integer below contextWindow`)
+      }
+      compactionThresholdTokens.set(entry.id, threshold)
+    }
     return {
       // The installed entry lays the floor, and the fields below override it.
       // Enumerating instead would silently drop every `Model` field this
@@ -935,5 +992,5 @@ export function resolveRouteModels(request: RouteCatalogRequest): RouteCatalog {
     invalid(provider, `sets compat "${field}", but no model on the route speaks a protocol that takes it;`
       + ` it exists on ${takers.join(', ')}`)
   }
-  return { models, configuredMaxTokens }
+  return { models, requestModelIds, configuredMaxTokens, compactionThresholdTokens }
 }

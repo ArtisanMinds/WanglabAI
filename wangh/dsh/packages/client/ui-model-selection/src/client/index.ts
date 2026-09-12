@@ -55,11 +55,16 @@ export function apply(ctx: ClientContext): void {
   ctx.inject(['slots', 'modelDirectories'], (scope: ClientContext) => {
     const models = scope.modelDirectories
     const sessions = scope.sessions
+    scope.effect(() => sessions.provide({
+      hooks: ['modelDirectory'],
+      props: [],
+      resolve: binding => ({ hooks: { modelDirectory: models.directoryFor(binding.sessionId, binding.ctx).store }, props: {} }),
+    }), 'ui-model-selection: session directory')
     scope.slots.inject('conversation.input.model', () => scope.slots.register({
       name: 'conversation.input.model',
       locale: NS,
       inject: (sessionId): ModelSelectInjected => {
-        const directory = models.directoryFor(sessionId)
+        const directory = models.directoryFor(sessionId, sessions.scope(sessionId))
         const available = sessions.subagentAddress(sessionId) === undefined
         return {
           available,

@@ -1,6 +1,8 @@
 import logging
 import time
 import uuid
+import posixpath
+from dataclasses import dataclass
 from typing import Optional
 import re
 
@@ -10,6 +12,11 @@ from sqlalchemy import BigInteger, Column, Text, JSON, Boolean, func
 from sqlalchemy.orm import Session
 
 from open_webui.internal.db import Base, JSONField, get_db, get_db_context
+from open_webui.utils.agent_workspace import (
+    AGENT_WORKSPACE_ROOT,
+    normalize_workspace_root,
+    project_workspace_path,
+)
 
 log = logging.getLogger(__name__)
 
@@ -50,6 +57,9 @@ class FolderModel(BaseModel):
 
 class FolderMetadataResponse(BaseModel):
     icon: Optional[str] = None
+    workspace_root: Optional[str] = None
+    workspace_label: Optional[str] = None
+    workspace_project_id: Optional[int] = None
 
 
 class FolderNameIdResponse(BaseModel):
@@ -82,6 +92,75 @@ class FolderUpdateForm(BaseModel):
     model_config = ConfigDict(extra="allow")
 
 
+@dataclass(frozen=True)
+class FolderWorkspace:
+    root: str
+    label: str
+    project_id: Optional[int] = None
+
+    def metadata(self) -> dict:
+        return {
+            "workspace_root": self.root,
+            "workspace_label": self.label,
+            "workspace_project_id": self.project_id,
+        }
+
+
+def folder_workspace_bindings(folders: list[FolderModel]) -> dict[str, FolderWorkspace]:
+    """Resolve directory bookmarks once, retaining legacy directory ancestry.
+
+    Folder ancestry is only an input for unstamped legacy paths. Conversations
+    and directory bookmarks are displayed and operated on independently.
+    """
+    by_id = {folder.id: folder for folder in folders}
+    bindings: dict[str, FolderWorkspace] = {}
+    visiting: set[str] = set()
+
+    def resolve(folder: FolderModel) -> FolderWorkspace:
+        if folder.id in bindings:
+            return bindings[folder.id]
+        if folder.id in visiting:
+            raise ValueError("Folder cannot contain itself")
+        visiting.add(folder.id)
+        meta = folder.meta or {}
+        project_id = meta.get("workspace_project_id", meta.get("wanglab_project_id"))
+        project_id = int(project_id) if project_id is not None else None
+        if project_id is not None and project_id <= 0:
+            raise ValueError("Invalid workspace project")
+        root = meta.get("workspace_root")
+        label = meta.get("workspace_label") or folder.name
+        if root is not None:
+            root = normalize_workspace_root(root)
+        elif project_id is not None:
+            root = project_workspace_path(project_id)
+        elif folder.parent_id in by_id:
+            parent = resolve(by_id[folder.parent_id])
+            # Virtual Folder names were not restricted to filesystem names.
+            # Such groups retain an independent directory keyed by their id.
+            name = folder.name
+            if name not in {"", ".", ".."} and not any(c in name for c in "/\\\x00"):
+                root = posixpath.join(parent.root, name)
+                project_id = parent.project_id
+            else:
+                root = f"{AGENT_WORKSPACE_ROOT}/.folders/{folder.id}"
+            label = f"{parent.label}/{folder.name}"
+        else:
+            root = f"{AGENT_WORKSPACE_ROOT}/.folders/{folder.id}"
+        root = normalize_workspace_root(root)
+        if project_id is not None:
+            project_root = project_workspace_path(project_id)
+            if root != project_root and not root.startswith(f"{project_root}/"):
+                raise ValueError("Workspace directory does not belong to this project")
+        binding = FolderWorkspace(root=root, label=label, project_id=project_id)
+        bindings[folder.id] = binding
+        visiting.remove(folder.id)
+        return binding
+
+    for folder in folders:
+        resolve(folder)
+    return bindings
+
+
 class FolderTable:
     def insert_new_folder(
         self,
@@ -91,17 +170,27 @@ class FolderTable:
         db: Optional[Session] = None,
     ) -> Optional[FolderModel]:
         with get_db_context(db) as db:
+            if (
+                parent_id is not None
+                and not db.query(Folder.id)
+                .filter_by(id=parent_id, user_id=user_id)
+                .first()
+            ):
+                raise ValueError("Parent folder not found")
             id = str(uuid.uuid4())
             folder = FolderModel(
-                **{
-                    "id": id,
-                    "user_id": user_id,
-                    **(form_data.model_dump(exclude_unset=True) or {}),
-                    "parent_id": parent_id,
-                    "created_at": int(time.time()),
-                    "updated_at": int(time.time()),
-                }
+                id=id,
+                user_id=user_id,
+                name=form_data.name,
+                data=form_data.data,
+                meta=form_data.meta,
+                parent_id=parent_id,
+                created_at=int(time.time()),
+                updated_at=int(time.time()),
             )
+            owned = self.get_folders_by_user_id(user_id, db=db) if parent_id else []
+            binding = folder_workspace_bindings([*owned, folder])[id]
+            folder.meta = {**(folder.meta or {}), **binding.metadata()}
             try:
                 result = Folder(**folder.model_dump())
                 db.add(result)
@@ -202,22 +291,47 @@ class FolderTable:
         self,
         id: str,
         user_id: str,
-        parent_id: str,
+        parent_id: Optional[str],
         db: Optional[Session] = None,
     ) -> Optional[FolderModel]:
         try:
             with get_db_context(db) as db:
-                folder = db.query(Folder).filter_by(id=id, user_id=user_id).first()
+                # Serialize reparenting within one owner's tree so concurrent
+                # moves cannot create a cycle between two folders.
+                folders = {
+                    item.id: item
+                    for item in db.query(Folder)
+                    .filter_by(user_id=user_id)
+                    .order_by(Folder.id)
+                    .with_for_update()
+                    .all()
+                }
+                folder = folders.get(id)
 
                 if not folder:
                     return None
 
+                ancestor_id = parent_id
+                visited = {id}
+                while ancestor_id is not None:
+                    if ancestor_id in visited:
+                        raise ValueError("Folder cannot contain itself")
+                    ancestor = folders.get(ancestor_id)
+                    if ancestor is None:
+                        raise ValueError("Parent folder not found")
+                    visited.add(ancestor_id)
+                    ancestor_id = ancestor.parent_id
+
+                binding = folder_workspace_bindings(list(folders.values()))[id]
+                folder.meta = {**(folder.meta or {}), **binding.metadata()}
                 folder.parent_id = parent_id
                 folder.updated_at = int(time.time())
 
                 db.commit()
 
                 return FolderModel.model_validate(folder)
+        except ValueError:
+            raise
         except Exception as e:
             log.error(f"update_folder: {e}")
             return
@@ -251,6 +365,18 @@ class FolderTable:
                 if existing_folder and existing_folder.id != id:
                     return None
 
+                if "name" in form_data and not (folder.meta or {}).get(
+                    "workspace_root"
+                ):
+                    binding = folder_workspace_bindings(
+                        self.get_folders_by_user_id(user_id, db=db)
+                    )[id]
+                    folder.meta = {**(folder.meta or {}), **binding.metadata()}
+                if "name" in form_data:
+                    folder.meta = {
+                        **(folder.meta or {}),
+                        "workspace_label": form_data["name"],
+                    }
                 folder.name = form_data.get("name", folder.name)
                 if "data" in form_data:
                     folder.data = {
@@ -296,32 +422,28 @@ class FolderTable:
         self, id: str, user_id: str, db: Optional[Session] = None
     ) -> list[str]:
         try:
-            folder_ids = []
             with get_db_context(db) as db:
-                folder = db.query(Folder).filter_by(id=id, user_id=user_id).first()
+                owned = (
+                    db.query(Folder)
+                    .filter_by(user_id=user_id)
+                    .order_by(Folder.id)
+                    .with_for_update()
+                    .all()
+                )
+                folder = next((item for item in owned if item.id == id), None)
                 if not folder:
-                    return folder_ids
-
-                folder_ids.append(folder.id)
-
-                # Delete all children folders
-                def delete_children(folder):
-                    folder_children = self.get_folders_by_parent_id_and_user_id(
-                        folder.id, user_id, db=db
-                    )
-                    for folder_child in folder_children:
-
-                        delete_children(folder_child)
-                        folder_ids.append(folder_child.id)
-
-                        folder = db.query(Folder).filter_by(id=folder_child.id).first()
-                        db.delete(folder)
-                        db.commit()
-
-                delete_children(folder)
+                    return []
+                bindings = folder_workspace_bindings(owned)
+                for child in owned:
+                    if child.parent_id == id:
+                        child.meta = {
+                            **(child.meta or {}),
+                            **bindings[child.id].metadata(),
+                        }
+                        child.parent_id = None
                 db.delete(folder)
                 db.commit()
-                return folder_ids
+                return [id]
         except Exception as e:
             log.error(f"delete_folder: {e}")
             return []
@@ -347,13 +469,6 @@ class FolderTable:
             for folder in folders:
                 if self.normalize_folder_name(folder.name) in normalized_queries:
                     results[folder.id] = FolderModel.model_validate(folder)
-
-                    # get children folders
-                    children = self.get_children_folders_by_id_and_user_id(
-                        folder.id, user_id, db=db
-                    )
-                    for child in children:
-                        results[child.id] = child
 
         # Return the results as a list
         if not results:

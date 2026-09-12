@@ -68,6 +68,8 @@ export const getModels = (
 		`${WEBUI_BASE_URL}/api/models${base ? '/base' : ''}?${searchParams.toString()}`,
 		{
 			method: 'GET',
+			cache: 'no-store',
+			signal: AbortSignal.timeout(15_000),
 			headers: {
 				Accept: 'application/json',
 				'Content-Type': 'application/json',
@@ -76,7 +78,7 @@ export const getModels = (
 		}
 	)
 		.then(async (response) => {
-			if (!response.ok) throw await response.json();
+			if (!response.ok) throw { ...(await response.json()), status: response.status };
 			const payload = await response.json();
 			const data = payload?.data ?? [];
 			modelCatalogCache.set(cacheKey, {
@@ -280,6 +282,8 @@ export const getVersion = async (token: string) => {
 
 	const res = await fetch(`${WEBUI_BASE_URL}/api/version`, {
 		method: 'GET',
+		cache: 'no-store',
+		signal: AbortSignal.timeout(5000),
 		headers: {
 			'Content-Type': 'application/json',
 			Authorization: `Bearer ${token}`

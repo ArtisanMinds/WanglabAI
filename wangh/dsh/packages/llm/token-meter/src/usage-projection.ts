@@ -86,6 +86,10 @@ const pressureSchema = z.object({
   pressureTokens: z.number().int().nonnegative().optional(),
   projectedTokens: z.number().int().nonnegative().optional(),
   contextWindow: z.number().int().positive().optional(),
+  lastCompaction: z.object({
+    beforeTokens: z.number().int().nonnegative(),
+    afterTokens: z.number().int().nonnegative(),
+  }).strict().optional(),
 }).strict() as unknown as z.ZodType<ContextPressureProjection>
 
 /** Prompt-side pressure of one request: input plus cache traffic, no output. */
@@ -113,6 +117,13 @@ interface ContextPressureState {
   sampledSurfaceTokens?: number
   /** Shadow price armed by the immediately preceding metering event. */
   claim?: ShadowPriceClaim
+  compaction?: { id: SessionEvent<'compaction/start'>['data']['compactionId']; beforeTokens: number }
+  lastCompaction?: { beforeTokens: number; afterTokens: number }
+}
+
+function projectedPressure(state: ContextPressureState): number | undefined {
+  if (state.pressureTokens === undefined || state.sampledSurfaceTokens === undefined) return undefined
+  return Math.max(0, state.pressureTokens + state.surfaceTokens - state.sampledSurfaceTokens)
 }
 
 /**
@@ -225,18 +236,33 @@ ProjectionDefinition<'contextPressure', ContextPressureState> = {
     if (fold.deltaTokens !== 0) {
       next = { ...next, surfaceTokens: next.surfaceTokens + fold.deltaTokens }
     }
+    if (event.type === 'compaction/start') {
+      const beforeTokens = projectedPressure(next)
+      if (beforeTokens !== undefined) {
+        next = { ...next, compaction: { id: event.data.compactionId, beforeTokens } }
+      }
+    } else if (event.type === 'compaction/end' && next.compaction?.id === event.data.compactionId) {
+      const { compaction, ...settled } = next
+      const afterTokens = projectedPressure(next)
+      next = event.data.error === undefined && afterTokens !== undefined
+        ? { ...settled, lastCompaction: { beforeTokens: compaction.beforeTokens, afterTokens } }
+        : settled
+    }
     // A defined fold.claim is always freshly built, so presence decides claim
     // bookkeeping: no claim before or after this event leaves `next` as is.
     if (state.claim === undefined && fold.claim === undefined) return next
     const { claim: _expired, ...withoutClaim } = next
     return fold.claim === undefined ? withoutClaim : { ...withoutClaim, claim: fold.claim }
   },
-  view: ({ contextWindow, pressureTokens, surfaceTokens, sampledSurfaceTokens }) => ({
-    ...contextWindow === undefined ? {} : { contextWindow },
-    ...pressureTokens === undefined ? {} : { pressureTokens },
-    ...pressureTokens === undefined || sampledSurfaceTokens === undefined
-      ? {}
-      : { projectedTokens: Math.max(0, pressureTokens + surfaceTokens - sampledSurfaceTokens) },
-  }),
-  stateVersion: 4,
+  view: (state) => {
+    const { contextWindow, pressureTokens, lastCompaction } = state
+    const projectedTokens = projectedPressure(state)
+    return {
+      ...contextWindow === undefined ? {} : { contextWindow },
+      ...pressureTokens === undefined ? {} : { pressureTokens },
+      ...projectedTokens === undefined ? {} : { projectedTokens },
+      ...lastCompaction === undefined ? {} : { lastCompaction },
+    }
+  },
+  stateVersion: 5,
 }

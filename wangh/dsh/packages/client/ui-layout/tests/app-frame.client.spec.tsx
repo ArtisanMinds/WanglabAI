@@ -363,27 +363,59 @@ describe('AppFrame', () => {
     expect(frame.querySelectorAll('[class*="handle"]')).toHaveLength(1)
   })
 
-  it('embedded mode overlays details without shrinking the center when too narrow', () => {
+  it('keeps an explicitly opened embedded file panel through a draft directory rebind', () => {
+    vi.stubGlobal('__DSH_EMBEDDED__', true)
+    selectedSessionBlank.current = true
+    const { frame, instance, rerenderFrame, getByTestId } = mountFrame()
+    act(() => { instance.actions.openDetails() })
+
+    selectedSession.current = 's-subdirectory' as SessionId
+    rerenderFrame()
+
+    expect(getByTestId('details-content')).toBeTruthy()
+    expect(frame.style.gridTemplateColumns).toBe(`minmax(0, 1fr) ${String(DETAILS_DEFAULT)}px`)
+    act(() => { instance.actions.closeDetails() })
+    expect(() => getByTestId('details-content')).toThrow()
+  })
+
+  it('embedded details fill a narrow frame while retaining the hidden conversation', () => {
     vi.stubGlobal('__DSH_EMBEDDED__', true)
     frameWidth = 700
     const { frame, instance, getByTestId } = mountFrame()
     act(() => { instance.actions.openDetails() })
-    expect(frame.style.gridTemplateColumns).toBe('minmax(0, 1fr) 0px')
-    expect(frame.dataset.detailsOverlay).toBe('true')
+    expect(frame.style.gridTemplateColumns).toBe('minmax(0, 1fr) 700px')
+    expect(frame.dataset.conversationHidden).toBe('true')
     expect(frame.hasAttribute('data-details-collapsed')).toBe(false)
-    expect(getByTestId('details-content').parentElement?.style.width)
-      .toBe(`${String(DETAILS_DEFAULT)}px`)
-    expect(frame.querySelector('[class*="centerCol"]')).toBeTruthy()
+    expect(getByTestId('details-content')).toBeTruthy()
+    expect(getByTestId('center-content').parentElement?.hidden).toBe(true)
     expect(frame.querySelectorAll('[class*="handle"]')).toHaveLength(1)
   })
 
-  it('embedded details overlay stays inside a viewport narrower than its preferred width', () => {
+  it('embedded details stay inside a viewport narrower than their minimum width', () => {
     vi.stubGlobal('__DSH_EMBEDDED__', true)
     frameWidth = 240
     const { frame, instance, getByTestId } = mountFrame()
     act(() => { instance.actions.openDetails() })
-    expect(frame.dataset.detailsOverlay).toBe('true')
-    expect(getByTestId('details-content').parentElement?.style.width).toBe('240px')
+    expect(frame.dataset.conversationHidden).toBe('true')
+    expect(frame.style.gridTemplateColumns).toBe('minmax(0, 1fr) 240px')
+    expect(getByTestId('details-content')).toBeTruthy()
+  })
+
+  it.each([780, 1440])('restores the same conversation after an embedded panel expands at %i px', (width) => {
+    vi.stubGlobal('__DSH_EMBEDDED__', true)
+    frameWidth = width
+    const { frame, instance, getByTestId, slotCalls } = mountFrame()
+    const conversation = getByTestId('center-content')
+    act(() => { instance.actions.openDetails() })
+    const handle = frame.querySelector('[data-side="details"]')!
+    drag(handle, 720, 200)
+    expect(frame.dataset.conversationHidden).toBe('true')
+    expect(frame.style.gridTemplateColumns).toBe(`minmax(0, 1fr) ${width}px`)
+    const controls = slotCalls.filter(call => call.key === 'details').at(-1)!.props as { toggleConversation: () => void }
+    act(() => { controls.toggleConversation() })
+    expect(frame.dataset.conversationHidden).toBeUndefined()
+    expect(getByTestId('center-content')).toBe(conversation)
+    expect(conversation.parentElement?.hidden).toBe(false)
   })
 })
 

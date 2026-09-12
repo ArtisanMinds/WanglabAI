@@ -121,7 +121,6 @@ describe('web e2e: message IconActions and clocks on settled history', () => {
     await branchButtons.first().focus()
     await expect.poll(() => page.getByRole('tooltip').textContent(), { timeout: 5_000 })
       .toBe('Available only on the last message of a completed turn')
-    await expect.poll(() => page.getByRole('button', { name: 'Edit' }).count(), { timeout: 5_000 }).toBe(0)
   }, 60_000)
 
   it.skipIf(MODE === 'record')('matches the conversation aria golden with IconActions and clocks', async () => {
@@ -189,6 +188,18 @@ describe('web e2e: message IconActions and clocks on settled history', () => {
       scaffold.workspaceCwd,
     )
     await compareOrRefreshGolden(FORK_EXPECTED, tree, MODE)
+  })
+
+  it.skipIf(MODE === 'record')('keeps same-chat editing scoped to the embedded WangH host', async () => {
+    onTestFailed(() => saveFailureShot(page, 'web-e2e-message-edit'))
+    const sources = scaffold.ctx.agents.list()
+    const count = sources.length
+    const sourceMessages = sources.map(agent => [agent.id, agent.session.events.length] as const)
+    await expect.poll(() => page.getByRole('button', { name: 'Edit message', exact: true }).count()).toBe(0)
+    expect(scaffold.ctx.agents.list().length).toBe(count)
+    for (const [id, length] of sourceMessages) {
+      expect(scaffold.ctx.agents.get(id)?.session.events).toHaveLength(length)
+    }
   })
 
   it.skipIf(MODE === 'record')('issued zero model calls and kept a closed inventory', async () => {

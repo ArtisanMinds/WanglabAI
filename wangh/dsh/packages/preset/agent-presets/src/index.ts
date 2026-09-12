@@ -75,9 +75,8 @@ declare module '@deepseek-ai/cordis' {
 /**
  * Registry over the deployment's agent presets.
  *
- * Discovery is unmemoized: `list()` and `resolve()` re-read the roots on every
- * call so a preset authored while the process runs is visible immediately,
- * and a preset deleted underneath a picker disappears from the next read.
+ * Concurrent discovery shares one scan. Completed scans are not retained, so
+ * authored or removed presets appear on the next read without a restart.
  */
 export class AgentPresets extends Service {
   static inject = ['loader']
@@ -103,6 +102,7 @@ export class AgentPresets extends Service {
    * locally authored directory that claimed its name.
    */
   private readonly resolvedRoots: readonly PresetRoot[]
+  private discovery: Promise<AgentPreset[]> | undefined
 
   /**
    * The user layer over `config.default`, present only while a settings
@@ -197,7 +197,12 @@ export class AgentPresets extends Service {
    * @returns the presets, first-root-wins per id.
    */
   async list(): Promise<AgentPreset[]> {
-    return await discoverPresets(this.resolvedRoots)
+    const pending = this.discovery ??= discoverPresets(this.resolvedRoots)
+    try {
+      return (await pending).map(preset => ({ ...preset }))
+    } finally {
+      if (this.discovery === pending) this.discovery = undefined
+    }
   }
 
   /**

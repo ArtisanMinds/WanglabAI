@@ -71,6 +71,17 @@ afterEach(() => {
 })
 
 describe('embedded model-directory warm cache', () => {
+  it('shows a transport failure and permits a retry instead of remaining in loading', async () => {
+    const api = sessions()
+    const models = vi.spyOn(api, 'models').mockRejectedValueOnce(new Error('Unauthorized'))
+    const directory = new ModelDirectory(api, 'session-a' as SessionId, () => true)
+    await expect(directory.load()).rejects.toThrow('Unauthorized')
+    expect(directory.store.getSnapshot()).toMatchObject({ status: 'error', error: 'Unauthorized' })
+    await directory.load()
+    expect(directory.store.getSnapshot().status).toBe('ready')
+    expect(models).toHaveBeenCalledTimes(2)
+  })
+
   it('does not expose an unverified bootstrap effort when no DSH catalog is cached', () => {
     installEmbedIdentity('low')
 

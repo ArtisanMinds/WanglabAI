@@ -10,11 +10,11 @@ The user bubble's IconActions row carried an edit button beside copy and branch.
 
 ## Decision
 
-`MessageIconActions` renders clock / copy / branch only, and its `edit` prop is gone with the button; `MessageItem` no longer passes it. The user bubble and the assistant chrome now differ only by clock side. The package README records the missing capability under Known Limitations, and the web message-actions golden pins the row without the control.
+The unimplemented edit prop and button are removed together. An edit control requires an actual operation on a settled message, not just a prop or visual affordance. The [persistent branch decision](../feature/2026-09-09-persistent-chat-branches.md) supplies that operation and supersedes the absence of editing; this note retains the rejection of nonfunctional controls and queue-editor reuse.
 
 The common locale keeps its generic `edit` term, which is shared vocabulary rather than this component's copy.
 
-Reintroduce the control together with the capability: a client mutation that edits a settled user message and the host behavior that decides what the edited message does to the turn that already consumed it.
+The required capability includes a client action for the settled user message and host behavior defining its effect on the turn that already consumed it.
 
 ## Alternatives considered
 
@@ -24,4 +24,4 @@ Reintroduce the control together with the capability: a client mutation that edi
 
 ## Consequences
 
-Web offers no way to correct a sent message; branching from the message is the nearest available gesture. Reintroduction is a UI-only change once the mutation exists, since the row composes its actions from props.
+The action row advertises only operations it can execute. Its prop-based composition permits editing when the client and host operation exists; the linked branch decision owns its durable semantics.

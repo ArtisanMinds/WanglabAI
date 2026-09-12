@@ -654,7 +654,14 @@ export class LlmRuntime extends Service {
       )
     }
     const context = resolved.context
-    if (context !== undefined && (!Number.isInteger(context.contextWindow) || context.contextWindow <= 0)) {
+    if (context !== undefined && (
+      !Number.isInteger(context.contextWindow) || context.contextWindow <= 0
+      || (context.compactionThresholdTokens !== undefined && (
+        !Number.isInteger(context.compactionThresholdTokens)
+        || context.compactionThresholdTokens <= 0
+        || context.compactionThresholdTokens >= context.contextWindow
+      ))
+    )) {
       throw new LlmError(
         `adapter returned invalid context metadata for provider "${provider}" model "${model}"`,
         'INVALID_MODEL_CONTEXT',
@@ -678,7 +685,7 @@ export class LlmRuntime extends Service {
       ...resolved.description === undefined ? {} : { description: resolved.description },
       ...resolved.iconUrl === undefined ? {} : { iconUrl: resolved.iconUrl },
       ...inputModalities === undefined ? {} : { inputModalities },
-      ...context === undefined ? {} : { context: { contextWindow: context.contextWindow } },
+      ...context === undefined ? {} : { context: { ...context } },
       ...defaultMaxTokens === undefined ? {} : { defaultMaxTokens },
     }
     const reasoning = resolved.reasoning

@@ -9,6 +9,14 @@ const requireChatPathId = (id: string) => {
 	return encodeURIComponent(pathId);
 };
 
+export const openNativeChat = async (token: string, id: string, signal: AbortSignal) => {
+	const response = await fetch(`${WEBUI_API_BASE_URL}/wanglab/dsh/chats/${requireChatPathId(id)}/_wangh/import-history`, {
+		method: 'POST', headers: { Authorization: `Bearer ${token}` }, signal
+	});
+	if (!response.ok) throw await response.json();
+	return response.json();
+};
+
 export const createNewChat = async (
 	token: string,
 	chat: object,
@@ -685,37 +693,19 @@ export const getChatListByTagName = async (token: string = '', tagName: string) 
 	}));
 };
 
-export const getChatById = async (token: string, id: string) => {
+export const getChatById = async (token: string, id: string, signal?: AbortSignal) => {
 	const pathId = requireChatPathId(id);
-	let error = null;
-
 	const res = await fetch(`${WEBUI_API_BASE_URL}/chats/${pathId}`, {
 		method: 'GET',
+		signal,
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
 			...(token && { authorization: `Bearer ${token}` })
 		}
-	})
-		.then(async (res) => {
-			if (!res.ok) throw await res.json();
-			return res.json();
-		})
-		.then((json) => {
-			return json;
-		})
-		.catch((err) => {
-			error = err.detail;
-
-			console.error(err);
-			return null;
-		});
-
-	if (error) {
-		throw error;
-	}
-
-	return res;
+	});
+	if (!res.ok) throw await res.json();
+	return res.json();
 };
 
 export const getChatByShareId = async (token: string, share_id: string) => {

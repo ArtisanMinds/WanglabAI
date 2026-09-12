@@ -24,6 +24,7 @@ from open_webui.models.agents import (
 )
 from open_webui.models.chats import Chat
 from open_webui.models.chats import Chats
+from open_webui.models.chats import ChatFile
 from open_webui.models.chat_messages import ChatMessage
 from open_webui.models.tags import Tag
 from open_webui.models.users import User, Users
@@ -77,6 +78,25 @@ def _chat(chat_id: str, user_id: str) -> Chat:
     )
 
 
+def test_chat_deletion_removes_only_owned_file_links(monkeypatch):
+    monkeypatch.setattr("open_webui.internal.db.DATABASE_ENABLE_SESSION_SHARING", True)
+    engine = _database()
+    ChatFile.__table__.create(engine)
+    ChatMessage.__table__.create(engine)
+    with Session(engine) as session:
+        session.add_all([_chat("delete-chat", "owner"), _chat("keep-chat", "owner")])
+        session.add_all([
+            ChatFile(id="link-delete", user_id="owner", chat_id="delete-chat", file_id="shared-file", created_at=1, updated_at=1),
+            ChatFile(id="link-keep", user_id="owner", chat_id="keep-chat", file_id="shared-file", created_at=1, updated_at=1),
+        ])
+        session.commit()
+        assert not Chats.delete_chat_by_id_and_user_id("delete-chat", "other", db=session)
+        assert session.query(ChatFile).count() == 2
+        assert Chats.delete_chat_by_id_and_user_id("delete-chat", "owner", db=session)
+        assert [row.id for row in session.query(ChatFile)] == ["link-keep"]
+        assert session.get(Chat, "keep-chat") is not None
+
+
 def _run(session: Session, *, user_id: str, chat_id: str, message_id: str):
     workspace = Agents.get_or_create_workspace(
         workspace_id=f"workspace-{user_id}",
@@ -108,6 +128,73 @@ def _run(session: Session, *, user_id: str, chat_id: str, message_id: str):
     )
     assert created
     return run
+
+
+def test_selected_directory_survives_draft_materialization_and_model_updates():
+    engine = _database()
+    root = "/home/user/workspace/app/src"
+    with Session(engine, expire_on_commit=False) as session:
+        session.add(_chat("chat-src", "user-a"))
+        session.commit()
+        draft = Agents.get_or_create_session(
+            user_id="user-a",
+            chat_id=None,
+            harness_session_id="draft-src",
+            model_id="model-a",
+            protocol="openai-responses",
+            workspace_id=None,
+            workspace_root=root,
+            db=session,
+        )
+        bound = Agents.bind_draft_session_to_chat(
+            "draft-src",
+            chat_id="chat-src",
+            user_id="user-a",
+            project_id=None,
+            db=session,
+        )
+        assert bound.id == draft.id
+        assert bound.context_state["workspace_root"] == root
+        updated = Agents.get_or_create_session(
+            user_id="user-a",
+            chat_id="chat-src",
+            model_id="model-b",
+            protocol="anthropic-messages",
+            workspace_id=None,
+            workspace_root="/home/user/workspace/app",
+            db=session,
+        )
+        assert updated.id == draft.id
+        assert updated.context_state["workspace_root"] == root
+        assert updated.harness_session_id == "draft-src"
+        assert updated.model_id == "model-b"
+
+
+def test_workspace_rebinding_checks_owner_before_changing_selected_directory():
+    engine = _database()
+    with Session(engine, expire_on_commit=False) as session:
+        session.add(_chat("chat-src", "user-a"))
+        session.commit()
+        item = Agents.get_or_create_session(
+            user_id="user-a",
+            chat_id="chat-src",
+            model_id="model-a",
+            protocol="openai-responses",
+            workspace_id=None,
+            workspace_root="/home/user/workspace/app/src",
+            db=session,
+        )
+        with pytest.raises(ValueError, match="not found"):
+            Agents.bind_empty_chat_workspace(
+                "chat-src",
+                user_id="user-b",
+                project_id=None,
+                harness_session_id="unowned",
+                workspace_root="/home/user/workspace/other",
+                db=session,
+            )
+        current = Agents.get_session(item.id, user_id="user-a", db=session)
+        assert current.context_state["workspace_root"] == "/home/user/workspace/app/src"
 
 
 def test_claims_enforce_per_user_limit_and_keep_users_independent():
@@ -894,10 +981,14 @@ def test_automatic_tags_write_once_without_overwriting_user_tags(monkeypatch):
         }
 
 
-def test_binding_forked_harness_session_makes_worker_retry_continue():
+@pytest.mark.parametrize("publish_session", [False, True])
+def test_binding_forked_harness_session_makes_worker_retry_continue(publish_session):
     engine = _database()
     with Session(engine, expire_on_commit=False) as session:
         session.add(_chat("chat-a", "user-a"))
+        session.commit()
+        original = _run(session, user_id="user-a", chat_id="chat-a", message_id="original")
+        session.get(AgentRun, original.id).status = "completed"
         session.commit()
         run = _run(session, user_id="user-a", chat_id="chat-a", message_id="msg-a")
         stored = session.get(AgentRun, run.id)
@@ -913,6 +1004,7 @@ def test_binding_forked_harness_session_makes_worker_retry_continue():
         rebound = Agents.bind_harness_session(
             run.id,
             "dsh-child",
+            publish_session=publish_session,
             db=session,
         )
 
@@ -922,7 +1014,13 @@ def test_binding_forked_harness_session_makes_worker_retry_continue():
             "session_id": "dsh-child",
         }
         agent_session = session.get(AgentSession, run.session_id)
+        assert agent_session.harness_session_id == ("dsh-child" if publish_session else original.harness_session_id)
+        Agents.bind_harness_session(run.id, "dsh-child", db=session)
         assert agent_session.harness_session_id == "dsh-child"
+        assert agent_session.chat_id == "chat-a"
+        assert session.query(Chat).count() == 1
+        assert session.get(Chat, "chat-a").title == "chat-a"
+        assert session.get(AgentRun, original.id).harness_session_id == original.harness_session_id
 
 
 def test_dsh_agent_preset_is_a_durable_session_projection():
@@ -1294,6 +1392,7 @@ def test_billing_summary_uses_one_settled_price_alias_per_receipt():
             "turn": second.current_turn,
             "active": True,
             "turnCost": "0.3",
+            "turnCosts": {"1": "0.3"},
             "conversationCost": "0.55",
             "currency": "CNY",
         }
@@ -1303,6 +1402,7 @@ def test_billing_summary_uses_one_settled_price_alias_per_receipt():
             "state": "settled",
             "turn": second.current_turn,
             "turnCost": "0.3",
+            "turnCosts": {"1": "0.3"},
             "conversationCost": "0.55",
             "currency": "CNY",
         }
@@ -1337,6 +1437,7 @@ def test_billing_summary_never_turns_a_pending_receipt_into_zero():
             "turn": run.current_turn,
             "active": False,
             "turnCost": "0",
+            "turnCosts": {},
             "conversationCost": "0",
             "currency": "CNY",
         }
@@ -1359,6 +1460,7 @@ def test_billing_summary_exposes_zero_cost_while_first_turn_is_active():
             "turn": run.current_turn,
             "active": True,
             "turnCost": "0",
+            "turnCosts": {},
             "conversationCost": "0",
             "currency": "CNY",
         }
@@ -1410,6 +1512,7 @@ def test_billing_summary_keeps_previous_turn_total_before_next_receipt():
             "turn": second.current_turn,
             "active": True,
             "turnCost": "0",
+            "turnCosts": {"1": "0.55"},
             "conversationCost": "0.55",
             "currency": "CNY",
         }
@@ -1480,6 +1583,7 @@ def test_billing_summary_includes_same_chat_runs_from_other_dsh_sessions():
             "state": "settled",
             "turn": fork.current_turn,
             "turnCost": "0.2",
+            "turnCosts": {"1": "0.2"},
             "conversationCost": "0.3",
             "currency": "CNY",
         }
@@ -1555,6 +1659,7 @@ def test_billing_summary_ignores_dsh_token_mirrors_without_hiding_new_api_cost()
             "state": "settled",
             "turn": run.current_turn,
             "turnCost": "0.04373",
+            "turnCosts": {"1": "0.04373"},
             "conversationCost": "0.043818",
             "currency": "CNY",
         }
@@ -1589,6 +1694,7 @@ def test_billing_summary_keeps_identified_receipt_without_price_pending():
             "turn": run.current_turn,
             "active": False,
             "turnCost": "0",
+            "turnCosts": {},
             "conversationCost": "0",
             "currency": "CNY",
         }
@@ -1623,9 +1729,38 @@ def test_billing_summary_keeps_token_mirror_without_receipt_pending():
             "turn": run.current_turn,
             "active": False,
             "turnCost": "0",
+            "turnCosts": {},
             "conversationCost": "0",
             "currency": "CNY",
         }
+
+
+def test_billing_summary_restores_turns_and_replaces_an_edited_suffix():
+    engine = _database()
+    with Session(engine, expire_on_commit=False) as session:
+        session.add(_chat("chat-a", "user-a"))
+        session.commit()
+        for index, (turn, price) in enumerate(((1, 0.1), (2, 0.2), (3, 0.3), (2, 0.4)), 1):
+            run = _run(session, user_id="user-a", chat_id="chat-a", message_id=f"message-{index}")
+            row = session.get(AgentRun, run.id)
+            row.created_at = index
+            row.current_turn = turn
+            session.commit()
+            Agents.record_usage(
+                run_id=run.id, user_id="user-a", provider="relay",
+                step_key=f"relay:{index}", idempotency_key=f"receipt:{index}",
+                usage={},
+                provider_usage={"new_api_request_id": f"request-{index}", "new_api_billing_source": "new_api"},
+                cost={"total_price": price, "new_api_quota": int(price * 500_000)}, db=session,
+            )
+            Agents.finish_run(run.id, "completed", db=session)
+            if index == 3:
+                summary = Agents.billing_summary(run.session_id, "user-a", db=session)
+                assert summary["turnCosts"] == {"1": "0.1", "2": "0.2", "3": "0.3"}
+        summary = Agents.billing_summary(run.session_id, "user-a", db=session)
+        assert summary["turnCosts"] == {"1": "0.1", "2": "0.4"}
+        assert summary["conversationCost"] == "1"
+        assert Agents.billing_summary(run.session_id, "user-b", db=session) == {"state": "empty"}
 
 
 def test_sqlite_concurrent_event_sequences_are_atomic(tmp_path):

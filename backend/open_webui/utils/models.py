@@ -12,7 +12,7 @@ from open_webui.models.models import Models
 from open_webui.models.access_grants import AccessGrants
 from open_webui.models.groups import Groups
 
-from open_webui.utils.model_cache import invalidate_model_caches
+from open_webui.utils.model_cache import invalidate_model_caches, model_connection_cache_key
 
 from open_webui.config import (
     BYPASS_ADMIN_ACCESS_CONTROL,
@@ -43,6 +43,8 @@ async def get_all_base_models(
 
 
 async def get_all_models(request, refresh: bool = False, user: UserModel = None):
+    connection_key = model_connection_cache_key(request)
+    refresh = refresh or getattr(request.app.state, "MODEL_CONNECTION_CACHE_KEY", None) != connection_key
     if (
         request.app.state.MODELS
         and request.app.state.BASE_MODELS
@@ -52,6 +54,7 @@ async def get_all_models(request, refresh: bool = False, user: UserModel = None)
     else:
         base_models = await get_all_base_models(request, user=user, refresh=refresh)
         request.app.state.BASE_MODELS = base_models
+        request.app.state.MODEL_CONNECTION_CACHE_KEY = connection_key
 
     # deep copy the base models to avoid modifying the original list
     models = [model.copy() for model in base_models]
@@ -73,9 +76,11 @@ async def get_all_models(request, refresh: bool = False, user: UserModel = None)
         for value in (
             base_model.get("id"),
             base_model.get("name"),
-            (base_model.get("openai") or {}).get("id")
-            if isinstance(base_model.get("openai"), dict)
-            else None,
+            (
+                (base_model.get("openai") or {}).get("id")
+                if isinstance(base_model.get("openai"), dict)
+                else None
+            ),
         ):
             key = model_key(value)
             if key:
@@ -90,35 +95,39 @@ async def get_all_models(request, refresh: bool = False, user: UserModel = None)
             continue
         api_type = api_config.get("api_type", "")
         for entry in build_connection_model_entries(api_config):
-            provider_aliases.setdefault(
-                model_key(entry.get("id")),
-                {
-                    "id": entry.get("id"),
-                    "name": entry.get("name") or entry.get("id"),
-                    "owned_by": "openai",
-                    "connection_type": api_config.get("connection_type", "external"),
-                    "urlIdx": index,
-                    "api_type": api_type,
-                    "catalogModelId": entry.get("model"),
-                    "provider_family": entry.get("provider_family"),
-                    "contextWindow": entry.get("contextWindow"),
-                    "openai": {"id": entry.get("id")},
-                },
-            )
+            provider_model = {
+                "id": entry.get("id"),
+                "name": entry.get("name") or entry.get("id"),
+                "owned_by": "openai",
+                "connection_type": api_config.get("connection_type", "external"),
+                "urlIdx": index,
+                "api_type": api_type,
+                "catalogModelId": entry.get("model"),
+                "catalogProvider": entry.get("catalogProvider"),
+                "provider_family": entry.get("provider_family"),
+                "contextWindow": entry.get("contextWindow"),
+                "maxTokens": entry.get("maxTokens"),
+                "openai": {"id": entry.get("id")},
+            }
+            for value in (
+                entry.get("id"),
+                entry.get("display_name"),
+                entry.get("model"),
+            ):
+                key = model_key(value)
+                if key:
+                    provider_aliases[key] = provider_model
 
     def provider_for_custom(custom_model):
-        for value in (custom_model.id, custom_model.name):
+        for value in (
+            custom_model.base_model_id,
+            custom_model.meta.model_dump().get("catalogModelId"),
+            custom_model.id,
+            custom_model.name,
+        ):
             candidate = provider_aliases.get(model_key(value))
             if candidate:
                 return candidate
-        # A custom row may use a punctuation/case variant of the configured
-        # alias.  Keep this one deterministic lookup rather than inventing a
-        # provider or a reasoning policy.
-        key = model_key(custom_model.id)
-        if key:
-            for alias, candidate in provider_aliases.items():
-                if alias == key or alias.startswith(key) or key.startswith(alias):
-                    return candidate
         return None
 
     existing_ids = {m["id"] for m in models}
@@ -155,7 +164,9 @@ async def get_all_models(request, refresh: bool = False, user: UserModel = None)
                         "api_type",
                         "provider_family",
                         "catalogModelId",
+                        "catalogProvider",
                         "contextWindow",
+                        "maxTokens",
                         "openai",
                     ):
                         if provider_model.get(key) is not None:
@@ -165,7 +176,7 @@ async def get_all_models(request, refresh: bool = False, user: UserModel = None)
                 existing_ids.add(custom_model.id)
 
             model["id"] = custom_model.id
-            model["name"] = custom_model.name
+            model["name"] = provider_model["name"] if provider_model else custom_model.name
             model["info"] = custom_model.model_dump()
 
             if "params" in model["info"]:
@@ -186,6 +197,11 @@ async def get_all_models(request, refresh: bool = False, user: UserModel = None)
                 for key in (
                     "api_type",
                     "provider_family",
+                    "urlIdx",
+                    "catalogModelId",
+                    "catalogProvider",
+                    "contextWindow",
+                    "maxTokens",
                     "cache_retention",
                     "prompt_cache_retention",
                     "openai",
@@ -205,7 +221,9 @@ async def get_all_models(request, refresh: bool = False, user: UserModel = None)
                         "api_type",
                         "provider_family",
                         "catalogModelId",
+                        "catalogProvider",
                         "contextWindow",
+                        "maxTokens",
                         "openai",
                     ):
                         if provider_model.get(key) is not None:

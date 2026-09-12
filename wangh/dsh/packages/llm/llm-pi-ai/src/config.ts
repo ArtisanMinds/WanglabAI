@@ -29,6 +29,7 @@ import {
   resolveRouteModels,
   SUPPORTED_THINKING_FORMATS,
   THINKING_LEVELS,
+  THINKING_TOKEN_BUDGET_FIELDS,
 } from './catalog.ts'
 import type {
   PiAiCompatProfile,
@@ -86,6 +87,8 @@ export interface PiAiProviderProfile {
   apiKeyEnv?: string
   /** Adapter-private stable identity for replaying native metadata across ephemeral route ids. */
   replayIdentity?: string
+  /** Image generation reads only the previous turn and current input before resolving attachments. */
+  imageGeneration?: boolean
   /** Name shown by configuration surfaces; defaults to the route key. */
   displayName?: string
   /** Installed pi-ai provider whose exact model declarations back this route. */
@@ -199,6 +202,10 @@ export interface ResolvedPiAiProviderProfile
    * own, so a catalog capability must not appear here.
    */
   configuredMaxTokens: ReadonlyMap<string, number>
+  /** Native request ids keyed by the route's selectable model ids. */
+  requestModelIds: ReadonlyMap<string, string>
+  /** Explicit automatic-compaction thresholds, by exact model id. */
+  compactionThresholdTokens: ReadonlyMap<string, number>
 }
 
 /** Plugin configuration: the provider routes this instance owns. */
@@ -248,6 +255,9 @@ const compatProfile: z<PiAiCompatProfile> = z.object({
   chatTemplateKwargs: z.dict(chatTemplateKwarg),
   chatTemplateArgs: z.dict(chatTemplateKwarg),
   supportsThinkingTokenBudget: z.boolean(),
+  thinkingTokenBudgetField: z.union(THINKING_TOKEN_BUDGET_FIELDS),
+  vllmPriority: z.number().step(1),
+  supportsMaxOutputTokens: z.boolean(),
   supportsStrictMode: z.boolean(),
   cacheControlFormat: z.union(CACHE_CONTROL_FORMATS),
   supportsLongCacheRetention: z.boolean(),
@@ -278,8 +288,11 @@ const reasoningEfforts = z.dict(
 const modelFields = {
   name: z.string(),
   catalogModelId: z.string(),
+  requestModelId: z.string(),
   contextWindow: z.number().step(1).min(1),
+  compactionThresholdTokens: z.number().step(1).min(1),
   maxTokens: z.number().step(1).min(1),
+  defaultMaxTokens: z.union([z.number().step(1).min(1), z.const(null)]),
   // No explicit default, unlike the route's `defaultInput`: schemastery
   // materializes `[]` for an absent array, and resolution reads that as "no
   // answer here" so the catalog entry below still applies.
@@ -302,6 +315,7 @@ const modelOverride: z<PiAiModelOverride> = z.object(modelFields)
 const profile = z.object({
   apiKeyEnv: z.string().role('credential-ref'),
   replayIdentity: z.string(),
+  imageGeneration: z.boolean(),
   displayName: z.string(),
   catalogProvider: z.string(),
   api: z.union(supportedProtocols()),
@@ -440,6 +454,8 @@ export function resolveProfiles(
       ...rest.headers === undefined ? {} : { headers: { ...rest.headers } },
       ...rest.thinkingBudgets === undefined ? {} : { thinkingBudgets: { ...rest.thinkingBudgets } },
       configuredMaxTokens: catalog.configuredMaxTokens,
+      requestModelIds: catalog.requestModelIds,
+      compactionThresholdTokens: catalog.compactionThresholdTokens,
       piProvider: buildProvider({
         provider,
         displayName,

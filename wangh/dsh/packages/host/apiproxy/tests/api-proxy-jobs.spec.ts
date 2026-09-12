@@ -107,18 +107,17 @@ describe('session/jobs subscription baseline', () => {
     const abort = new AbortController()
     const stream = api(ctx).events.mux({ rpcId: RpcId('t-tasks-late-session'), payload: {} }, abort.signal)
     const frames: MuxFrame[] = []
-    let lateSession!: Session
+    const lateSessionId = SessionId('late-jobs-session')
     const drained = (async () => {
       for await (const envelope of stream) {
         frames.push(envelope.payload)
         if (
-          lateSession !== undefined
-          && envelope.payload.type === 'session/jobs'
-          && envelope.payload.sessionId === lateSession.id
+          envelope.payload.type === 'session/jobs'
+          && envelope.payload.sessionId === lateSessionId
         ) abort.abort()
       }
     })()
-    lateSession = ctx.sessions.create()
+    const lateSession = ctx.sessions.create(lateSessionId)
     await drained
 
     const lateFrames = frames.filter(

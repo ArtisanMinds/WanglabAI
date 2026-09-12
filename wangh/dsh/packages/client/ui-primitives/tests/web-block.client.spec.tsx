@@ -22,6 +22,16 @@ function sources(count: number): WebSourceView[] {
 }
 
 describe('WebBlock search card', () => {
+  it('uses the supplied language for search and fetch notices', () => {
+    const labels = { empty: 'No results found', sourcesTruncated: 'Source list truncated', contentTruncated: 'Content truncated' }
+    const view = render(<WebBlock kind="search" sources={[]} truncated labels={labels} />)
+    expect(view.getByText('No results found')).toBeTruthy()
+    expect(view.getByText('Source list truncated')).toBeTruthy()
+    expect(view.queryByText('未找到结果')).toBeNull()
+    view.rerender(<WebBlock kind="fetch" url="https://example.com" statusCode={200} truncated labels={labels} />)
+    expect(view.getByText('Content truncated')).toBeTruthy()
+  })
+
   it('renders the answer above the citation list', () => {
     const view = render(<WebBlock kind="search" answer="**Answer** text" sources={sources(2)} truncated={false} />)
     expect(view.getByText('Answer')).toBeTruthy()

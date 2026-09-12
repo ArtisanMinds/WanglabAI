@@ -31,10 +31,15 @@ const t = ((key: string, params?: Readonly<Record<string, unknown>>): string => 
     'image.scrollRight': '向右滚动图片',
     'file.dropBlocked': '当前无法上传文件',
     'file.dropTitle': '拖动文件到此处上传',
+    'file.pendingAttachments': '待发送附件',
+    'file.unknownType': '文件',
   }
   if (key === 'image.remove') {
     const name = params?.name
     return `移除图片 ${typeof name === 'string' ? name : ''}`
+  }
+  if (key === 'file.openNamed' || key === 'file.removeAttachment') {
+    return `${key === 'file.openNamed' ? '预览' : '移除'} ${String(params?.name)}`
   }
   if (key === 'file.dropDesc') {
     const count = params?.count
@@ -56,15 +61,60 @@ function attachment(id: string, name = `${id}.png`): ComposerAttachment {
 function props(overrides: Partial<ComposerAttachmentsOwnerProps> = {}): ComposerAttachmentsProps {
   return {
     attachments: [],
+    files: [],
     canAcceptDrop: true,
     onAddFiles: () => {},
     onRemoveImage: () => {},
+    onOpenFile: () => {},
+    onRemoveFile: () => {},
+    locked: false,
     t,
     ...overrides,
   } as unknown as ComposerAttachmentsProps
 }
 
 describe('ComposerAttachments', () => {
+  it('presents file names and types with independent preview and detach controls alongside images', () => {
+    const name = 'Phase-Aware_Switching_Control_for_Magnetically_Actuated_Microrobots_in_Narrow_Vessels.pdf'
+    const file = {
+      path: `/workspace/${name}`,
+      reference: { source: 'reference', ref: `@/workspace/${name}`, label: name, clipboardText: `@/workspace/${name}` },
+    }
+    const onOpenFile = vi.fn()
+    const onRemoveFile = vi.fn()
+    const image = attachment('picture')
+    const initial = props({ attachments: [image], files: [file], onOpenFile, onRemoveFile })
+    const view = render(<ComposerAttachments {...initial} />)
+    expect(view.getByRole('group', { name: '待发送附件' })).toBeTruthy()
+    const preview = view.getByRole('button', { name: `预览 ${name}` })
+    expect(preview.title).toBe(file.path)
+    expect(preview.textContent).toBe(`${name}PDF`)
+    expect(preview.querySelector('svg')).not.toBeNull()
+    expect(view.getByAltText('picture.png')).toBeTruthy()
+    fireEvent.click(preview)
+    expect(onOpenFile).toHaveBeenCalledWith(file.path)
+    expect(view.queryByRole('dialog')).toBeNull()
+    fireEvent.click(view.getByRole('button', { name: `移除 ${name}` }))
+    expect(onRemoveFile).toHaveBeenCalledWith(file.path)
+    expect(onOpenFile).toHaveBeenCalledTimes(1)
+
+    view.rerender(<ComposerAttachments {...initial} locked />)
+    fireEvent.click(view.getByRole('button', { name: `移除 ${name}` }))
+    expect(onRemoveFile).toHaveBeenCalledTimes(1)
+    fireEvent.click(view.getByRole('button', { name: `预览 ${name}` }))
+    expect(onOpenFile).toHaveBeenCalledTimes(2)
+  })
+
+  it('labels extensionless files without inventing a format', () => {
+    const view = render(<ComposerAttachments {...props({
+      files: [{
+        path: '/workspace/VERSION',
+        reference: { source: 'reference', ref: '@/workspace/VERSION', label: 'VERSION', clipboardText: '@/workspace/VERSION' },
+      }],
+    })} />)
+    expect(view.getByRole('button', { name: '预览 VERSION' }).textContent).toBe('VERSION文件')
+  })
+
   it('accepts file drops anywhere on the document and keeps non-file drags native', () => {
     const onAddFiles = vi.fn()
     const view = render(<ComposerAttachments {...props({

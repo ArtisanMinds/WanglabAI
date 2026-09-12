@@ -10,7 +10,7 @@ import { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { readdirSync } from 'node:fs'
 import { open, mkdir, readFile, readdir, realpath, link, rm, stat, truncate } from 'node:fs/promises'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { scheduler } from 'node:timers/promises'
 import { randomBytes } from 'node:crypto'
@@ -42,6 +42,19 @@ const DEFAULT_COMPRESSION: JsonlCompression = 'zstd'
  * remains an indivisible synchronous decode.
  */
 const ZSTD_DECODE_YIELD_INTERVAL_MS = 500
+
+/** Bound filesystem work across independent projects and session artifacts. */
+async function mapFiles<T, R>(items: readonly T[], read: (item: T) => Promise<R>): Promise<R[]> {
+  const results: R[] = []
+  for (let offset = 0; offset < items.length; offset += 16) {
+    const batch = await Promise.allSettled(items.slice(offset, offset + 16).map(read))
+    for (const result of batch) {
+      if (result.status === 'rejected') throw result.reason
+      results.push(result.value)
+    }
+  }
+  return results
+}
 
 /** Assert that the independently decodable first frame contains only the header record. */
 function assertZstdHeaderFrame(plaintext: Buffer): void {
@@ -144,6 +157,10 @@ export class JsonlSessionPersistence extends SessionPersistence implements Persi
   private compression: JsonlCompression
   private coordinator: PersistenceCoordinator<JsonlTornMarker>
   private rootEncodingCheck: Promise<void> | undefined
+  private parentIndex: Map<SessionId, Map<SessionId, SessionHeader>> | undefined
+  private parentLocations = new Map<SessionId, SessionHeader>()
+  private parentIndexRead: Promise<void> | undefined
+  private materializationRevision = 0
 
   constructor(ctx: Context, public config: Config) {
     super(ctx)
@@ -217,7 +234,7 @@ export class JsonlSessionPersistence extends SessionPersistence implements Persi
 
   /**
    * Read one log's stat-derived revision without loading its event bytes.
-   * Resolving an id with unknown cwd still scans the project directories.
+   * Indexed children reuse their location; unknown ids scan the project directories.
    */
   async readStoredRevision(id: SessionId, signal?: AbortSignal): Promise<PersistenceRevision | undefined> {
     signal?.throwIfAborted()
@@ -425,6 +442,8 @@ export class JsonlSessionPersistence extends SessionPersistence implements Persi
       await this.appendLines(meta, events)
     } else {
       await this.materialize(meta, events)
+      this.materializationRevision += 1
+      if (this.parentIndex !== undefined) this.indexParent(this.parentIndex, meta)
     }
   }
 
@@ -444,8 +463,78 @@ export class JsonlSessionPersistence extends SessionPersistence implements Persi
   }
 
   /** List valid unique stored sessions' metadata (header line only — no full-log parse). */
-  async list(signal?: AbortSignal): Promise<SessionHeader[]> {
-    return (await this.listArtifacts(signal)).map(artifact => artifact.header)
+  async list(signal?: AbortSignal, sessionIds?: readonly SessionId[]): Promise<SessionHeader[]> {
+    const revision = this.materializationRevision
+    const headers = (await this.listArtifacts(signal, sessionIds)).map(artifact => artifact.header)
+    if (sessionIds === undefined && revision === this.materializationRevision) {
+      const index = new Map<SessionId, Map<SessionId, SessionHeader>>()
+      this.parentLocations.clear()
+      for (const header of headers) this.indexParent(index, header)
+      this.parentIndex = index
+    }
+    return headers
+  }
+
+  /** Read only indexed children; a full listing or remount discovers out-of-band additions. */
+  override async listByParent(parentSessionIds: readonly SessionId[], signal?: AbortSignal): Promise<SessionHeader[]> {
+    signal?.throwIfAborted()
+    if (parentSessionIds.length === 0) return []
+    const index = await this.ensureParentIndex()
+    signal?.throwIfAborted()
+    const parents = new Set(parentSessionIds)
+    const selected = new Map<SessionId, SessionHeader>()
+    for (const parentId of parents) {
+      for (const [id, header] of index.get(parentId) ?? []) selected.set(id, header)
+    }
+    const headers = await mapFiles([...selected.values()], async (header) => {
+      const dir = sessionDir(this.root, header.cwd, header.id)
+      const artifact = await this.readArtifact(dir, signal)
+      if (artifact === undefined) {
+        this.unindexParent(index, header)
+        return undefined
+      }
+      if (artifact.header.parentSession !== header.parentSession) {
+        this.unindexParent(index, header)
+        this.indexParent(index, artifact.header)
+      }
+      return artifact.header.parentSession !== undefined && parents.has(artifact.header.parentSession)
+        ? { ...artifact.header } : undefined
+    })
+    signal?.throwIfAborted()
+    return headers.filter((header): header is SessionHeader => header !== undefined)
+  }
+
+  private indexParent(index: Map<SessionId, Map<SessionId, SessionHeader>>, header: SessionHeader): void {
+    if (header.parentSession === undefined) return
+    let children = index.get(header.parentSession)
+    if (children === undefined) {
+      children = new Map()
+      index.set(header.parentSession, children)
+    }
+    children.set(header.id, { ...header })
+    this.parentLocations.set(header.id, { ...header })
+  }
+
+  private unindexParent(index: Map<SessionId, Map<SessionId, SessionHeader>>, header: SessionHeader): void {
+    if (header.parentSession !== undefined) {
+      const children = index.get(header.parentSession)
+      children?.delete(header.id)
+      if (children?.size === 0) index.delete(header.parentSession)
+    }
+    this.parentLocations.delete(header.id)
+  }
+
+  private async ensureParentIndex(): Promise<Map<SessionId, Map<SessionId, SessionHeader>>> {
+    while (this.parentIndex === undefined) {
+      // Share the initial scan; cancellation of one reader cannot cancel another's index.
+      const pending = this.parentIndexRead ??= this.list().then(() => {})
+      try {
+        await pending
+      } finally {
+        if (this.parentIndexRead === pending) this.parentIndexRead = undefined
+      }
+    }
+    return this.parentIndex
   }
 
   /** List metadata plus a stat-derived identity for each append-only log. */
@@ -469,43 +558,56 @@ export class JsonlSessionPersistence extends SessionPersistence implements Persi
     return snapshots
   }
 
-  private async listArtifacts(signal?: AbortSignal): Promise<Array<{ header: SessionHeader; path: string }>> {
+  private async listArtifacts(
+    signal?: AbortSignal,
+    sessionIds?: readonly SessionId[],
+  ): Promise<Array<{ header: SessionHeader; path: string }>> {
     signal?.throwIfAborted()
+    if (sessionIds?.length === 0) return []
+    const selected = sessionIds === undefined ? undefined : new Set(sessionIds.map(encodeSegment))
     await this.ensureRootEncoding()
     signal?.throwIfAborted()
     const artifacts: Array<{ header: SessionHeader; path: string }> = []
     const ids = new Set<SessionId>()
-    for (const project of await this.listProjectDirs(signal)) {
-      signal?.throwIfAborted()
-      for (const dir of await this.listSessionDirs(project, signal)) {
-        signal?.throwIfAborted()
-        const opposite = join(dir, `session${logSuffix(this.oppositeCompression())}`)
-        const oppositeExists = await this.exists(opposite)
-        signal?.throwIfAborted()
-        if (oppositeExists) throw this.encodingMismatch(opposite)
-        const path = join(dir, `session${logSuffix(this.compression)}`)
-        const pathExists = await this.exists(path)
-        signal?.throwIfAborted()
-        if (!pathExists) continue
-        // Read only headers so listing scales with session count, not log size.
-        const first = this.compression === 'zstd'
-          ? await this.readFirstZstdLine(path, signal)
-          : await this.readFirstLine(path, signal)
-        signal?.throwIfAborted()
-        if (first === undefined) continue // empty/half-written file
-        const meta = parseHeaderMeta(first)
-        if (meta === undefined) continue // not a session header
-        await this.assertStoredIdentity(path, meta, undefined, signal)
-        signal?.throwIfAborted()
-        if (ids.has(meta.id)) {
-          throw new Error(`duplicate JSONL session id "${meta.id}" appears in multiple project directories`)
-        }
-        ids.add(meta.id)
-        artifacts.push({ header: meta, path })
+    const projects = await this.listProjectDirs(signal)
+    const directories = (await mapFiles(projects, project => this.listSessionDirs(project, signal)))
+      .flat().filter(dir => selected === undefined || selected.has(basename(dir)))
+    const found = await mapFiles(directories, dir => this.readArtifact(dir, signal))
+    for (const artifact of found) {
+      if (artifact === undefined) continue
+      if (ids.has(artifact.header.id)) {
+        throw new Error(`duplicate JSONL session id "${artifact.header.id}" appears in multiple project directories`)
       }
+      ids.add(artifact.header.id)
+      artifacts.push(artifact)
     }
     signal?.throwIfAborted()
     return artifacts
+  }
+
+  private async readArtifact(
+    dir: string,
+    signal?: AbortSignal,
+  ): Promise<{ header: SessionHeader; path: string } | undefined> {
+    signal?.throwIfAborted()
+    const opposite = join(dir, `session${logSuffix(this.oppositeCompression())}`)
+    const oppositeExists = await this.exists(opposite)
+    signal?.throwIfAborted()
+    if (oppositeExists) throw this.encodingMismatch(opposite)
+    const path = join(dir, `session${logSuffix(this.compression)}`)
+    const pathExists = await this.exists(path)
+    signal?.throwIfAborted()
+    if (!pathExists) return undefined
+    const first = this.compression === 'zstd'
+      ? await this.readFirstZstdLine(path, signal)
+      : await this.readFirstLine(path, signal)
+    signal?.throwIfAborted()
+    if (first === undefined) return undefined
+    const meta = parseHeaderMeta(first)
+    if (meta === undefined) return undefined
+    await this.assertStoredIdentity(path, meta, undefined, signal)
+    signal?.throwIfAborted()
+    return { header: meta, path }
   }
 
   // --- materialization / append / repair (file mechanics) ---
@@ -770,14 +872,30 @@ export class JsonlSessionPersistence extends SessionPersistence implements Persi
     }
   }
 
-  /** Find the unique physical log for an id across every project directory. */
+  /** Use indexed child locations; otherwise discover a unique log across projects. */
   private async findLog(id: SessionId, signal?: AbortSignal): Promise<string | undefined> {
-    const matches: string[] = []
-    for (const project of await this.listProjectDirs(signal)) {
+    const indexed = this.parentLocations.get(id)
+    if (indexed !== undefined) {
       signal?.throwIfAborted()
-      await this.rejectLegacyFlatArtifact(project, id, signal)
+      await this.rejectOppositeArtifact(indexed.cwd, id)
+      const path = logPath(this.root, indexed.cwd, id, this.compression)
+      const exists = await this.exists(path)
       signal?.throwIfAborted()
-      const dir = join(project, encodeSegment(id))
+      if (exists) return path
+      this.parentLocations.delete(id)
+    }
+    const encoded = encodeSegment(id)
+    const projects = await this.listProjectDirs(signal)
+    const found = await mapFiles(projects, async (project) => {
+      signal?.throwIfAborted()
+      const entries = await readdir(project, { withFileTypes: true })
+      signal?.throwIfAborted()
+      const legacy = entries.find(entry =>
+        entry.name === `${encoded}.jsonl` || entry.name === `${encoded}.jsonl.zstd`)
+      if (legacy !== undefined) throw this.legacyLayout(join(project, legacy.name))
+      // Probe only existing entries; a miss in every project retains O(projects × ids) negative dentries.
+      if (!entries.some(entry => entry.name === encoded)) return undefined
+      const dir = join(project, encoded)
       const path = join(dir, `session${logSuffix(this.compression)}`)
       const opposite = join(dir, `session${logSuffix(this.oppositeCompression())}`)
       const oppositeExists = await this.exists(opposite)
@@ -785,8 +903,9 @@ export class JsonlSessionPersistence extends SessionPersistence implements Persi
       if (oppositeExists) throw this.encodingMismatch(opposite)
       const pathExists = await this.exists(path)
       signal?.throwIfAborted()
-      if (pathExists) matches.push(path)
-    }
+      return pathExists ? path : undefined
+    })
+    const matches = found.filter((path): path is string => path !== undefined)
     if (matches.length > 1) {
       throw new Error(`duplicate JSONL session id "${id}" appears in multiple project directories`)
     }
@@ -879,27 +998,12 @@ export class JsonlSessionPersistence extends SessionPersistence implements Persi
   }
 
   private async checkRootEncoding(): Promise<void> {
-    for (const project of await this.listProjectDirs()) {
-      for (const dir of await this.listSessionDirs(project)) {
-        const incompatible = join(dir, `session${logSuffix(this.oppositeCompression())}`)
-        if (await this.exists(incompatible)) throw this.encodingMismatch(incompatible)
-      }
-    }
-  }
-
-  private async rejectLegacyFlatArtifact(
-    project: string,
-    id: SessionId,
-    signal?: AbortSignal,
-  ): Promise<void> {
-    signal?.throwIfAborted()
-    const encoded = encodeSegment(id)
-    for (const compression of ['zstd', 'none'] as const) {
-      const path = join(project, encoded + logSuffix(compression))
-      const artifactExists = await this.exists(path)
-      signal?.throwIfAborted()
-      if (artifactExists) throw this.legacyLayout(path)
-    }
+    const projects = await this.listProjectDirs()
+    const directories = (await mapFiles(projects, project => this.listSessionDirs(project))).flat()
+    await mapFiles(directories, async (dir) => {
+      const incompatible = join(dir, `session${logSuffix(this.oppositeCompression())}`)
+      if (await this.exists(incompatible)) throw this.encodingMismatch(incompatible)
+    })
   }
 
   private async rejectOppositeArtifact(cwd: string | undefined, id: SessionId): Promise<void> {

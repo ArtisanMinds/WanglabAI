@@ -1,0 +1,44 @@
+- complementary "Workspace explorer":
+  - button "Parent folder":
+    - img
+  - text: /site
+  - button "Refresh folder":
+    - img
+  - button "New folder":
+    - img
+  - textbox "Filter files"
+  - navigation "Workspace path":
+    - button "Conversation files"
+    - button "site"
+  - list "Workspace files and folders":
+    - listitem:
+      - button ".dsh-home, Folders":
+        - img
+        - img
+        - text: .dsh-home
+    - listitem:
+      - button ".dsh-storages, Folders":
+        - img
+        - img
+        - text: .dsh-storages
+    - listitem:
+      - button "site, Folders" [expanded]:
+        - img
+        - img
+        - text: site
+    - listitem:
+      - button "report.html, 41 B": report.html 41 B
+- separator "Resize file tree"
+- region "File preview":
+  - button "Close file preview":
+    - img
+  - text: report.html 41 B
+  - link "Download report.html":
+    - /url: data:text/html;charset=utf-8,%3C!doctype%20html%3E%3Ch1%3EHTML%20file%20preview%3C%2Fh1%3E
+    - img
+  - tablist "HTML":
+    - tab "Preview" [selected]
+    - tab "Source"
+  - button "Full screen":
+    - img
+  - iframe

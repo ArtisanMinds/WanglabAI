@@ -28,21 +28,18 @@ def _runtime_rows():
     ]
 
 
-def test_wangh_search_uses_one_neutral_provider_without_hosted_llm_routing():
+def test_wangh_search_uses_the_current_models_native_provider():
     rows = {row.get("id"): row for row in _runtime_rows()}
 
-    assert rows["web"]["config"]["searchProvider"] == "wanglab-mcp"
+    assert rows["web"]["config"]["searchProvider"] == "model-hosted"
     assert rows["web"]["config"]["fetchProvider"] == "http"
-    assert rows["web-search-deepseek"]["disabled"] is True
-    assert rows["wanglab-web-search-mcp"]["name"] == (
-        "/opt/wangh/wanglab-search-provider.mjs"
-    )
-    assert rows["wanglab-web-search-mcp"]["config"]["timeoutMs"] == 25_000
+    assert rows["web-search-deepseek"]["disabled"] is False
+    assert "wanglab-web-search-mcp" not in rows
     assert rows["tool-web"]["config"] == {
         "fetch": True,
         "fetchTimeoutMs": 60_000,
         "searchMaxQueries": 4,
-        "searchTimeoutMs": 30_000,
+        "searchTimeoutMs": 180_000,
     }
 
 

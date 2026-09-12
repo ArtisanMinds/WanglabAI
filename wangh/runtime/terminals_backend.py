@@ -44,9 +44,11 @@ _QUIET_LOG_LEVELS = {"WARNING", "ERROR", "CRITICAL"}
 _AGENT_STORAGE_MODE = "workspace"
 _AGENT_QUOTA_SCOPE_WORKSPACE = "workspace"
 _AGENT_QUOTA_SCOPE_PERSISTENT = "user-persistent"
+_AGENT_QUOTA_SCOPE_PROJECTS = "projects"
 _AGENT_QUOTA_SCOPES = {
     _AGENT_QUOTA_SCOPE_WORKSPACE,
     _AGENT_QUOTA_SCOPE_PERSISTENT,
+    _AGENT_QUOTA_SCOPE_PROJECTS,
 }
 _DEFAULT_AGENT_CGROUP_PARENT = "/wanglabai-harness"
 _CAP_SYS_ADMIN = 21
@@ -177,25 +179,21 @@ def _agent_home_path(user_id: str) -> Path:
 
 
 def _agent_quota_scope() -> str:
-    """Return the durable-data quota scope used by Agent containers.
-
-    ``user-persistent`` is the candidate default: HOME and the workspace share
-    one XFS project id and therefore one hard 2 GiB limit.
-    Deployments that intentionally expose only workspace files can opt into
-    the narrower legacy scope explicitly.
-    """
+    """Named workspaces share a quota; default chats and HOME are unmetered."""
     value = os.environ.get(
-        "TERMINALS_AGENT_QUOTA_SCOPE", _AGENT_QUOTA_SCOPE_PERSISTENT
+        "TERMINALS_AGENT_QUOTA_SCOPE", _AGENT_QUOTA_SCOPE_PROJECTS
     ).strip().lower()
     if value not in _AGENT_QUOTA_SCOPES:
         raise RuntimeError(
-            "TERMINALS_AGENT_QUOTA_SCOPE must be one of: workspace, user-persistent"
+            "TERMINALS_AGENT_QUOTA_SCOPE must be one of: projects, workspace, user-persistent"
         )
     return value
 
 
 def _agent_quota_paths(user_id: str) -> tuple[Path, ...]:
     workspace_dir = _agent_workspace_path(user_id)
+    if _agent_quota_scope() == _AGENT_QUOTA_SCOPE_PROJECTS:
+        return (workspace_dir / ".projects", workspace_dir / ".folders")
     if _agent_quota_scope() == _AGENT_QUOTA_SCOPE_WORKSPACE:
         return (workspace_dir,)
     return (_agent_home_path(user_id), workspace_dir)
@@ -297,7 +295,7 @@ def _run_xfs_command(binary: str, command: str, mount: Path) -> str:
     return stdout
 
 
-def _verify_project_id(xfs_io: str, path: Path, project_id: int) -> None:
+def _read_project_id(xfs_io: str, path: Path) -> int:
     result = subprocess.run(
         [xfs_io, "-c", "stat", str(path)],
         check=False,
@@ -311,8 +309,14 @@ def _verify_project_id(xfs_io: str, path: Path, project_id: int) -> None:
         detail = (stderr.strip() or stdout.strip() or "unknown xfs_io error")
         raise RuntimeError(f"Unable to inspect XFS project id: {detail}")
     match = re.search(r"fsxattr\.projid\s*=\s*(\d+)", stdout)
-    if match is None or int(match.group(1)) != project_id:
-        actual = match.group(1) if match else "unset"
+    if match is None:
+        raise RuntimeError(f"Unable to read XFS project id for {path}")
+    return int(match.group(1))
+
+
+def _verify_project_id(xfs_io: str, path: Path, project_id: int) -> None:
+    actual = _read_project_id(xfs_io, path)
+    if actual != project_id:
         raise RuntimeError(
             f"XFS project id verification failed for {path}: "
             f"expected {project_id}, got {actual}"
@@ -399,6 +403,30 @@ def _apply_workspace_quota(
         )
 
     project_id = _agent_project_id(user_id)
+    if _agent_quota_scope() == _AGENT_QUOTA_SCOPE_PROJECTS:
+        workspace = _agent_workspace_path(user_id)
+        for unmetered in (_agent_home_path(user_id), workspace):
+            previous = _read_project_id(xfs_io, unmetered)
+            if previous == 0:
+                continue
+            if previous != project_id:
+                raise RuntimeError(f"Unexpected quota owner for {unmetered}")
+            _run_xfs_command(
+                xfs_quota, f"project -C -p {shlex.quote(str(unmetered))} {project_id}", mount
+            )
+            _verify_project_id(xfs_io, unmetered, 0)
+        # Recycled workspace files retain their quota after the parent mapping is cleared.
+        trash = workspace / ".wangh-trash"
+        if trash.is_dir() and not trash.is_symlink():
+            for bucket in trash.iterdir():
+                if not bucket.is_dir() or bucket.is_symlink():
+                    continue
+                metadata = json.loads((bucket / "metadata.json").read_text(encoding="utf-8"))
+                original = (workspace / metadata["original_path"]).resolve()
+                if any(original.is_relative_to(candidate) for candidate in paths):
+                    _run_xfs_command(
+                        xfs_quota, f"project -s -p {shlex.quote(str(bucket))} {project_id}", mount
+                    )
     for candidate in paths:
         _run_xfs_command(
             xfs_quota,
@@ -421,9 +449,15 @@ def _apply_workspace_quota(
 
 
 def _apply_agent_quota(user_id: str, quota_bytes: int) -> _WorkspaceQuotaState:
-    """Apply the configured quota scope without exposing a path-selection footgun."""
+    """Prepare and apply the configured per-user quota."""
+    paths = _agent_quota_paths(user_id)
+    uid, gid = _agent_container_owner()
+    for path in paths:
+        if path.is_symlink():
+            raise RuntimeError(f"Quota directory must not be a symbolic link: {path}")
+        _prepare_agent_directory(path, uid, gid)
     return _apply_workspace_quota(
-        _agent_quota_paths(user_id), user_id, quota_bytes
+        paths, user_id, quota_bytes
     )
 
 
@@ -529,6 +563,8 @@ def _agent_container_matches(
             return False, f"label {key} differs"
     if actual_config.get("Image") != expected.get("Image"):
         return False, "image reference differs"
+    if actual_config.get("User") != expected.get("User"):
+        return False, "container user differs"
     if expected_image_id and info.get("Image") != expected_image_id:
         return False, "image ID differs"
 
@@ -542,6 +578,9 @@ def _agent_container_matches(
         return False, "private mounts differ"
     if actual_host.get("Mounts"):
         return False, "unexpected global mounts are present"
+    for key in ("CapAdd", "CapDrop", "SecurityOpt"):
+        if sorted(actual_host.get(key) or []) != sorted(expected_host.get(key) or []):
+            return False, f"{key} differs"
 
     for key in ("Memory", "MemorySwap", "NanoCpus", "CpuShares"):
         if int(actual_host.get(key) or 0) != int(expected_host.get(key) or 0):
@@ -595,16 +634,21 @@ def _agent_container_config(
 ) -> dict:
     workspace_dir = _agent_workspace_path(user_id)
     home_dir = _agent_home_path(user_id)
+    uid, gid = _agent_container_owner()
     host_config: dict = {
         "Binds": [
             f"{home_dir}:/home/user",
             f"{workspace_dir}:/home/user/workspace",
         ],
         "CpuShares": 1024,
-        # Docker's default seccomp profile masks the Landlock syscalls on the
-        # candidate host. The per-command DSH runner applies the filesystem
-        # policy inside this user-isolated executor container.
-        "SecurityOpt": ["seccomp=unconfined"],
+        # Bubblewrap needs unprivileged user/mount namespaces. It confines each
+        # command with read-only mounts without granting container capabilities.
+        "CapDrop": ["ALL"],
+        "SecurityOpt": [
+            "seccomp=unconfined",
+            "apparmor=unconfined",
+            "no-new-privileges",
+        ],
     }
     network_name = _network_name(policy_id, user_id, context_id)
     if network_name:
@@ -658,6 +702,7 @@ def _agent_container_config(
         )
     config = {
         "Image": spec.get("image", settings.image),
+        "User": f"{uid}:{gid}",
         "Env": [f"OPEN_TERMINAL_API_KEY={api_key}"]
         + [f"{key}={value}" for key, value in terminal_env.items()],
         "HostConfig": host_config,
@@ -1136,16 +1181,12 @@ class DockerBackend(Backend):
                         )
                     except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
                         if quota_mode != "auto":
-                            log.warning(
-                                "Removing Agent container %s because its persistent-data "
+                            log.error(
+                                "Preserving Agent container %s because its persistent-data "
                                 "quota cannot be verified: %s",
                                 name,
                                 exc,
                             )
-                            try:
-                                await container.delete(force=True)
-                            except aiodocker.exceptions.DockerError as delete_exc:
-                                log.warning("Could not remove %s: %s", name, delete_exc)
                             continue
                         log.warning(
                             "Agent persistent-data quota is not enforced for %s after "
@@ -1183,15 +1224,11 @@ class DockerBackend(Backend):
                 if name != expected_name:
                     matches, reason = False, "container name differs"
                 if not matches:
-                    log.warning(
-                        "Removing incompatible Agent container %s during reconcile: %s",
+                    log.error(
+                        "Preserving incompatible Agent container %s during reconcile: %s",
                         name,
                         reason,
                     )
-                    try:
-                        await container.delete(force=True)
-                    except aiodocker.exceptions.DockerError as exc:
-                        log.warning("Could not remove %s: %s", name, exc)
                     continue
 
             instance_info = await self._extract_instance_info(container, name, api_key)
@@ -1235,6 +1272,28 @@ class DockerBackend(Backend):
             await container.delete(force=True)
         except aiodocker.exceptions.DockerError:
             log.warning("Could not remove container %s (may already be gone)", instance_id)
+
+    async def purge_agent_conversation(self, user_id: str, workspace_root: str) -> dict:
+        """Remove a private chat directory without stopping other conversations."""
+        if not re.fullmatch(r"/home/user/workspace/\.wangh/chats/[0-9a-f]{64}", workspace_root):
+            raise ValueError("Invalid private conversation directory")
+        workspace = _agent_workspace_path(user_id)
+        target = workspace / workspace_root.removeprefix("/home/user/workspace/")
+        if not target.parent.resolve().is_relative_to(workspace):
+            raise ValueError("Conversation directory escapes the private workspace")
+
+        def remove():
+            try:
+                if target.is_symlink():
+                    target.unlink()
+                else:
+                    shutil.rmtree(target)
+            except FileNotFoundError:
+                return False
+            return True
+
+        removed = await asyncio.to_thread(remove)
+        return {"purged": True, "removed_directories": int(removed)}
 
     async def purge_agent_workspace(
         self,

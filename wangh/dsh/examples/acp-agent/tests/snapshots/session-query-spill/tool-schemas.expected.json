@@ -28,15 +28,17 @@
           },
           "sandbox_permissions": {
             "type": "string",
-            "description": "The wider sandbox mode this command needs. Only valid as a one-shot retry of a command the sandbox just denied; requires justification and user approval.",
+            "description": "Omit or use \"use_default\" to keep the current sandbox policy. Request a wider mode only to retry a command the sandbox just denied; requires justification and user approval.",
+            "default": "use_default",
             "enum": [
+              "use_default",
               "workspace-write",
               "danger-full-access"
             ]
           },
           "justification": {
             "type": "string",
-            "description": "Required with sandbox_permissions: one sentence for the user explaining why this exact command needs the wider access."
+            "description": "Required only for a wider sandbox mode: one sentence for the user explaining why this exact command needs the wider access. Omit or leave empty for use_default."
           }
         },
         "required": [
@@ -89,15 +91,17 @@
           },
           "sandbox_permissions": {
             "type": "string",
-            "description": "The wider sandbox mode this file operation needs. Only valid as a one-shot retry of an operation the sandbox just denied; requires justification and user approval.",
+            "description": "Omit or use \"use_default\" to keep the current sandbox policy. Request a wider mode only to retry a file operation the sandbox just denied; requires justification and user approval.",
+            "default": "use_default",
             "enum": [
+              "use_default",
               "workspace-write",
               "danger-full-access"
             ]
           },
           "justification": {
             "type": "string",
-            "description": "Required with sandbox_permissions: one sentence for the user explaining why this exact file operation needs the wider access."
+            "description": "Required only for a wider sandbox mode: one sentence for the user explaining why this exact file operation needs the wider access. Omit or leave empty for use_default."
           }
         },
         "required": [
@@ -705,15 +709,17 @@
           },
           "sandbox_permissions": {
             "type": "string",
-            "description": "The wider sandbox mode this file operation needs. Only valid as a one-shot retry of an operation the sandbox just denied; requires justification and user approval.",
+            "description": "Omit or use \"use_default\" to keep the current sandbox policy. Request a wider mode only to retry a file operation the sandbox just denied; requires justification and user approval.",
+            "default": "use_default",
             "enum": [
+              "use_default",
               "workspace-write",
               "danger-full-access"
             ]
           },
           "justification": {
             "type": "string",
-            "description": "Required with sandbox_permissions: one sentence for the user explaining why this exact file operation needs the wider access."
+            "description": "Required only for a wider sandbox mode: one sentence for the user explaining why this exact file operation needs the wider access. Omit or leave empty for use_default."
           }
         },
         "required": [
