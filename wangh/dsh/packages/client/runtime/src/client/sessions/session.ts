@@ -27,7 +27,7 @@ import { ProjectionValueStore } from './projection-store.ts'
 import type { ProjectionsBaseline } from './projection-store.ts'
 import { resolvedClientTimeZone } from '../time-zone.ts'
 import { SessionQueueMirror } from './queue-mirror.ts'
-import { publishDshEmbeddedDraftAccepted } from '../embed.ts'
+import { publishDshEmbeddedPromptAccepted } from '../embed.ts'
 
 /** Messages requested per history page. */
 export const PAGE_MESSAGES = 50
@@ -250,7 +250,7 @@ export class Session implements SessionFace {
       this.notifier.markDirty()
       return result
     }
-    publishDshEmbeddedDraftAccepted(this.sessionId)
+    publishDshEmbeddedPromptAccepted(this.sessionId)
     // Blank flips on ACCEPTANCE, not attempt: an accepted prompt starts the
     // conversation's first turn on the host (the host criterion — a logged
     // turn/start — is fact, not optimism; standalone command and projection

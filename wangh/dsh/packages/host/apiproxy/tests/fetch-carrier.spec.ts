@@ -99,6 +99,12 @@ function fakeApi(overrides: Partial<{ muxFrames: MuxFrame[]; hostFrames: HostFra
           result: { ok: true, value: { count: request.payload.tools.length } },
         }
       },
+      async setPermission(request) {
+        return {
+          rpcId: request.rpcId,
+          result: { ok: true, value: { applied: true, currentValue: request.payload.preset } },
+        }
+      },
       async rename(request) {
         return { rpcId: request.rpcId, result: { ok: true, value: { title: request.payload.title, seq: 0 } } }
       },

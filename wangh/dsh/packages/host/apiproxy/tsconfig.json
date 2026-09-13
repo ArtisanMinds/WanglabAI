@@ -9,6 +9,9 @@
   ],
   "references": [
     {
+      "path": "../../interaction/permission-presets"
+    },
+    {
       "path": "../../goal/goal"
     },
     {

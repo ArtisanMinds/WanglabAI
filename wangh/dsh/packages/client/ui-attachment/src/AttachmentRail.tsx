@@ -23,7 +23,7 @@ interface AttachmentRailItemLabels {
 /** One browser-owned image or uploaded workspace file in the draft rail. */
 export type AttachmentRailItem = AttachmentRailItemLabels & (
   | { kind: 'image'; previewUrl: string }
-  | { kind: 'file'; path: string; fileType: string }
+  | { kind: 'file'; path: string; fileType: string; excerpt?: string; restoreLabel?: string }
 )
 
 /** Rail-level strings the owner resolves from its own locale namespace. */
@@ -71,11 +71,12 @@ function pageBehavior(): ScrollBehavior {
  * @param props.locked - whether draft removal is unavailable during admission.
  * @returns the rail group with its paging arrows.
  */
-export function AttachmentRail<T extends AttachmentRailItem>({ items, labels, onOpen, onRemove, locked = false }: {
+export function AttachmentRail<T extends AttachmentRailItem>({ items, labels, onOpen, onRemove, onRestoreText, locked = false }: {
   items: readonly T[]
   labels: AttachmentRailLabels
   onOpen: (item: T) => void
   onRemove: (item: T) => void
+  onRestoreText?: (item: T) => void
   locked?: boolean
 }) {
   const railRef = useRef<HTMLDivElement | null>(null)
@@ -173,7 +174,8 @@ export function AttachmentRail<T extends AttachmentRailItem>({ items, labels, on
         onScroll={updateEdges}
       >
         {items.map(item => (
-          <div key={item.id} className={clsx(css.item, item.kind === 'file' && css.fileItem)}>
+          <div key={item.id} className={clsx(css.item, item.kind === 'file' && css.fileItem,
+            item.kind === 'file' && item.restoreLabel !== undefined && css.pastedItem)}>
             <button
               type="button"
               className={item.kind === 'image' ? css.thumbnail : css.fileCard}
@@ -192,9 +194,14 @@ export function AttachmentRail<T extends AttachmentRailItem>({ items, labels, on
                   <span className={css.fileText}>
                     <span className={css.fileName}>{item.alt}</span>
                     <span className={css.fileType}>{item.fileType}</span>
+                    {item.excerpt !== undefined && <span className={css.excerpt}>{item.excerpt}</span>}
                   </span>
                 </>}
             </button>
+            {item.kind === 'file' && item.restoreLabel !== undefined && onRestoreText !== undefined && (
+              <button className={css.restore} type="button" disabled={locked}
+                onClick={() => { onRestoreText(item) }}>{item.restoreLabel}</button>
+            )}
             <button
               type="button"
               className={css.remove}

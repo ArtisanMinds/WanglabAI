@@ -25,28 +25,33 @@ def test_retired_desktop_notifications_cannot_be_returned_or_saved_again(monkeyp
     engine.dispose()
 
 
-def test_release_defaults_are_permission_filtered_and_only_reset_once(monkeypatch):
+def test_new_user_defaults_follow_admin_configuration_and_permissions(monkeypatch):
     engine = create_engine("sqlite:///:memory:")
     User.__table__.create(engine)
     monkeypatch.setattr("open_webui.internal.db.DATABASE_ENABLE_SESSION_SHARING", True)
     catalog = {
         "deepseek-flash": {"id": "deepseek-flash"},
         "ChatGPT 5.6 sol": {"id": "ChatGPT 5.6 sol", "catalogModelId": "gpt-5.6-sol"},
+        "gpt-image": {"id": "gpt-image", "info": {"meta": {"capabilities": {"is_image_model": True}}}},
     }
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(config=SimpleNamespace(
+        DEFAULT_MODELS="private-model, gpt-image",
+        DEFAULT_PINNED_MODELS="private-model, gpt-5.6-sol, gpt-5.6-sol",
+    ))))
     monkeypatch.setattr(dsh_web, "_authorized_model_catalog", lambda *_args, **_kwargs: catalog)
     with Session(engine) as db:
         db.add(User(id="member", email="member@example.test", name="Member", role="user",
                     created_at=1, updated_at=1, last_active_at=1, settings={
-                        "ui": {"models": ["retired"], "pinnedModels": ["private-astra"], "theme": "dark"},
+                        "ui": {"theme": "dark"},
                         "wangh": {"reasoning_efforts": {"retired": "minimal"}, "custom_modes": ["keep"]},
                     }))
         db.commit()
-        result = users._initialize_model_preferences(SimpleNamespace(), UserModel.model_validate(db.get(User, "member")), db)
+        result = users._initialize_model_preferences(request, UserModel.model_validate(db.get(User, "member")), db)
         settings = result.settings.model_dump()
-        assert settings["ui"]["models"] == ["deepseek-flash"]
-        assert settings["ui"]["pinnedModels"] == ["deepseek-flash", "ChatGPT 5.6 sol"]
+        assert settings["ui"]["models"] == ["gpt-image"]
+        assert settings["ui"]["pinnedModels"] == ["ChatGPT 5.6 sol"]
         assert settings["ui"]["theme"] == "dark"
-        assert settings["wangh"] == {"custom_modes": ["keep"]}
+        assert settings["wangh"] == {"reasoning_efforts": {"retired": "minimal"}, "custom_modes": ["keep"]}
         settings["ui"]["models"] = ["ChatGPT 5.6 sol"]
         settings["ui"]["pinnedModels"] = []
         updated = Users.update_user_settings_by_id("member", settings, db=db)
@@ -58,4 +63,37 @@ def test_release_defaults_are_permission_filtered_and_only_reset_once(monkeypatc
         assert stale.ui["modelPreferencesVersion"] == "0.6.2"
         assert stale.ui["models"] == ["ChatGPT 5.6 sol"]
         assert stale.ui["pinnedModels"] == []
+    engine.dispose()
+
+
+def test_initialization_preserves_existing_choices_without_a_version_marker(monkeypatch):
+    engine = create_engine("sqlite:///:memory:")
+    User.__table__.create(engine)
+    monkeypatch.setattr("open_webui.internal.db.DATABASE_ENABLE_SESSION_SHARING", True)
+    with Session(engine) as db:
+        db.add(User(id="member", email="member@example.test", name="Member", role="user",
+                    created_at=1, updated_at=1, last_active_at=1,
+                    settings={"ui": {"models": ["personal-choice"], "pinnedModels": []}}))
+        db.commit()
+        result = Users.initialize_model_preferences_by_id("member", ["admin-choice"], ["admin-pin"], db=db)
+        assert result.settings.ui["models"] == ["personal-choice"]
+        assert result.settings.ui["pinnedModels"] == []
+    engine.dispose()
+
+
+def test_image_resolution_memory_preserves_other_preferences_and_users(monkeypatch):
+    engine = create_engine("sqlite:///:memory:")
+    User.__table__.create(engine)
+    monkeypatch.setattr("open_webui.internal.db.DATABASE_ENABLE_SESSION_SHARING", True)
+    with Session(engine) as db:
+        for user_id in ("member", "other"):
+            db.add(User(id=user_id, email=f"{user_id}@example.test", name=user_id, role="user",
+                        created_at=1, updated_at=1, last_active_at=1, settings={
+                            "ui": {"theme": "dark"}, "wangh": {"reasoning_efforts": {"model": "high"}},
+                        }))
+        db.commit()
+        saved = Users.update_wangh_image_resolution_by_id("member", "2K", db=db)
+        assert saved.settings.ui == {"theme": "dark"}
+        assert saved.settings.wangh == {"reasoning_efforts": {"model": "high"}, "image_resolution": "2K"}
+        assert db.get(User, "other").settings["wangh"] == {"reasoning_efforts": {"model": "high"}}
     engine.dispose()

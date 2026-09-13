@@ -5,11 +5,10 @@
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import ChevronUp from '$lib/components/icons/ChevronUp.svelte';
 	import ChevronDown from '$lib/components/icons/ChevronDown.svelte';
-	import { WEBUI_API_BASE_URL } from '$lib/constants';
 
 	const i18n = getContext('i18n');
 
-	let modelStats: Array<{ model_id: string; count: number; name?: string }> = [];
+	let modelStats: Array<{ model_id: string; count: number; name: string; icon_url?: string }> = [];
 	let loading = true;
 	let orderBy = 'count';
 	let direction: 'asc' | 'desc' = 'desc';
@@ -31,7 +30,7 @@
 
 			modelStats = (result?.models ?? []).map((entry) => ({
 				...entry,
-				name: modelsMap.get(entry.model_id) || entry.model_id
+				name: entry.name || modelsMap.get(entry.model_id) || entry.model_id
 			}));
 		} catch (err) {
 			console.error('Analytics load failed:', err);
@@ -143,7 +142,7 @@
 						<td class="px-3 py-1.5">
 							<div class="flex items-center gap-2">
 								<img
-									src="{WEBUI_API_BASE_URL}/models/model/profile/image?id={model.model_id}"
+									src={model.icon_url || '/static/favicon.png'}
 									alt={model.name}
 									class="size-5 rounded-full object-cover shrink-0"
 									on:error={(e) => {

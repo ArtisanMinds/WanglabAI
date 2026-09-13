@@ -223,6 +223,10 @@ export function catalogModels(provider: string): Map<string, Model<Api>> {
   if (flash !== undefined && !catalog.has('deepseek-flash')) {
     catalog.set('deepseek-flash', { ...flash, id: 'deepseek-flash', name: 'Deepseek flash' })
   }
+  const geminiPro = provider === 'google' ? catalog.get('gemini-3.1-pro-preview') : undefined
+  if (geminiPro !== undefined && !catalog.has('gemini-3.1-pro')) {
+    catalog.set('gemini-3.1-pro', { ...geminiPro, id: 'gemini-3.1-pro', name: 'Gemini 3.1 Pro' })
+  }
   return catalog
 }
 

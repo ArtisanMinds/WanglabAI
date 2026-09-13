@@ -23,6 +23,7 @@ export class ComposerSubmissionPolicy {
   /** Reactive preference source for the Settings row. */
   readonly busyEnter: SnapshotStore<BusyEnterBehavior> = createSnapshotStore(DEFAULT_BUSY_ENTER_BEHAVIOR)
   private readonly host: SettingsScope<ConversationSettings> | undefined
+  private embeddedBehavior: BusyEnterBehavior | undefined
 
   /**
    * @param host - durable preference scope owned by the providing plugin;
@@ -67,11 +68,18 @@ export class ComposerSubmissionPolicy {
     void this.host?.set(BUSY_ENTER_FIELD, behavior)
   }
 
+  /** Apply the embedding user's preference without persisting a worker-wide setting. */
+  setEmbeddedBehavior(behavior: BusyEnterBehavior): void {
+    this.embeddedBehavior = behavior
+    if (this.busyEnter.getSnapshot() !== behavior) this.busyEnter.set(behavior)
+  }
+
   /**
    * Adopt the scope's accepted durable behavior without writing it back.
    * @param host - the constructor-narrowed scope driving this adoption.
    */
   private adopt(host: SettingsScope<ConversationSettings>): void {
+    if (this.embeddedBehavior !== undefined) return
     const section = host.getSnapshot().value
     if (section === undefined || this.busyEnter.getSnapshot() === section.busyEnter) return
     this.busyEnter.set(section.busyEnter)

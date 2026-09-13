@@ -6,19 +6,59 @@ import {
 	DSH_PPTX_PREVIEW_REQUEST_MESSAGE,
 	DSH_PPTX_PREVIEW_RESULT_MESSAGE,
 	DSH_READY_MESSAGE,
+	DSH_RUNTIME_STATE_MESSAGE,
 	DSH_MODEL_SELECTED_MESSAGE,
 	DSH_CHAT_FORKED_MESSAGE,
+	DSH_CREATE_FOLDER_MESSAGE,
 	dshChatForkedMessage,
 	dshDocxPreviewRequest,
 	dshModelSelectedMessage,
 	dshPptxPreviewRequest,
 	dshWorkspaceBindingMessage,
+	dshRuntimeStateMessage,
 	isDshReadyMessage,
+	isDshCreateFolderMessage,
 	parseDshWorkspaceBinding,
 	renderDshDocxPreview,
 	renderDshPptxPreview,
 	resolveDshSurfaceLocation
 } from './dshSurface';
+
+it('opens folder creation only from the currently bound same-origin frame', () => {
+	const frame = {} as Window;
+	const event = {
+		origin: 'https://example.test', source: frame,
+		data: { type: DSH_CREATE_FOLDER_MESSAGE, chatId: 'draft-a', sessionId: 'session-a' }
+	};
+	const accepts = (message: typeof event) => isDshCreateFolderMessage(
+		message, event.origin, frame, 'draft-a', 'session-a'
+	);
+	expect(accepts(event)).toBe(true);
+	expect(accepts({ ...event, origin: 'https://other.test' })).toBe(false);
+	expect(accepts({ ...event, source: {} as Window })).toBe(false);
+	expect(accepts({ ...event, data: { ...event.data, chatId: 'other-draft' } })).toBe(false);
+	expect(accepts({ ...event, data: { ...event.data, sessionId: 'previous-session' } })).toBe(false);
+	expect(isDshCreateFolderMessage(event, event.origin, null, 'draft-a', 'session-a')).toBe(false);
+	expect(isDshCreateFolderMessage(event, event.origin, frame, 'draft-a', null)).toBe(false);
+});
+
+it('accepts initialization failures only from the same-origin conversation frame', () => {
+	const frame = {} as Window;
+	const event = {
+		origin: 'https://example.test', source: frame,
+		data: { type: DSH_RUNTIME_STATE_MESSAGE, sessionId: 'session-a', ready: false, error: 'Workspace unavailable' }
+	};
+	expect(dshRuntimeStateMessage(event, event.origin, frame)).toEqual({
+		sessionId: 'session-a', ready: false, error: 'Workspace unavailable'
+	});
+	expect(dshRuntimeStateMessage({ ...event, origin: 'https://other.test' }, event.origin, frame)).toBeNull();
+	expect(dshRuntimeStateMessage({ ...event, source: {} as Window }, event.origin, frame)).toBeNull();
+	expect(dshRuntimeStateMessage({ ...event, data: { ...event.data, sessionId: '' } }, event.origin, frame)).toBeNull();
+	expect(dshRuntimeStateMessage({ ...event, data: { ...event.data, error: undefined } }, event.origin, frame)).toBeNull();
+	expect(dshRuntimeStateMessage({ ...event, data: { ...event.data, ready: true } }, event.origin, frame)).toEqual({
+		sessionId: 'session-a', ready: true
+	});
+});
 
 it('accepts branch navigation only from the active same-origin conversation', () => {
 	const frame = {} as Window;
@@ -342,7 +382,7 @@ describe('PPTX preview bridge', () => {
 				{
 					origin,
 					source: frameWindow,
-					data: { ...request, buffer: new ArrayBuffer(16 * 1024 * 1024 + 1) }
+					data: { ...request, buffer: new ArrayBuffer(20 * 1024 * 1024 + 1) }
 				},
 				origin,
 				frameWindow
@@ -464,13 +504,14 @@ describe('DOCX preview bridge', () => {
 			origin,
 			frameWindow
 		)!;
-		await expect(renderDshDocxPreview(request, async () => '<h1>Brief</h1>')).resolves.toEqual({
+		await expect(renderDshDocxPreview(request, async () => ({ html: '<h1>Brief</h1>', images: [] }))).resolves.toEqual({
 			type: DSH_DOCX_PREVIEW_RESULT_MESSAGE,
 			requestId: request.requestId,
 			sessionId: request.sessionId,
 			path: request.path,
 			ok: true,
-			html: '<h1>Brief</h1>'
+			html: '<h1>Brief</h1>',
+			images: []
 		});
 		await expect(
 			renderDshDocxPreview(request, async () => {

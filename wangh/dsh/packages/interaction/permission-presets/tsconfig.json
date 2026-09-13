@@ -9,6 +9,18 @@
   ],
   "references": [
     {
+      "path": "../../core/agent"
+    },
+    {
+      "path": "../../jobs/jobs"
+    },
+    {
+      "path": "../../llm/llm"
+    },
+    {
+      "path": "../../terminal/terminal"
+    },
+    {
       "path": "../../../vendor/cosmokit"
     },
     {

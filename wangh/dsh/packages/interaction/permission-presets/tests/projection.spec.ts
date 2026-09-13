@@ -13,8 +13,9 @@ import { describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
 import type { Session } from '@deepseek-ai/dsh-session'
-import type { Agent } from '@deepseek-ai/dsh-agent'
-import { createScope } from '@deepseek-ai/dsh-scope'
+import AgentRegistry from '@deepseek-ai/dsh-agent'
+import { ReactLoopAgent } from '../../../core/agent-loop/src/agent.ts'
+import TerminalSessionService from '@deepseek-ai/dsh-terminal'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import CommandRuntime from '@deepseek-ai/dsh-commands'
 import PermissionPresetService from '@deepseek-ai/dsh-permission-presets'
@@ -24,6 +25,7 @@ import ApprovalService from '@deepseek-ai/dsh-user-approval'
 async function harness(options: { withPermission?: boolean; config?: Config } = {}): Promise<{ ctx: Context; session: Session }> {
   const ctx = new Context()
   await ctx.plugin(SessionStore)
+  await ctx.plugin(AgentRegistry)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(CommandRuntime)
   ctx.provide('shell', {
@@ -39,9 +41,9 @@ async function harness(options: { withPermission?: boolean; config?: Config } = 
 
 /** Mint a scoped agent over a live session (the command executor's addressing shape). */
 async function agentFor(ctx: Context, session: Session) {
-  const inject = vi.fn<Agent['inject']>()
-  const agent = { id: session.id, session, inject } as unknown as Agent
-  await ctx.plugin(Object.assign((inner: Context) => { createScope(inner, agent) }, { inject: ['commands'] }))
+  const agent = new ReactLoopAgent(ctx, session.id, {}, session)
+  const inject = vi.spyOn(agent, 'inject')
+  ctx.agents.register(agent)
   return { agent, inject }
 }
 
@@ -87,6 +89,37 @@ describe('permissions projection unit', () => {
 })
 
 describe('/permission command', () => {
+  it('commits permissions only after confirmed terminal cleanup and emits no command failures', async () => {
+    const { ctx, session } = await harness()
+    const { agent } = await agentFor(ctx, session)
+    const terminalFiber = await ctx.plugin(TerminalSessionService)
+    const close = Promise.withResolvers<void>()
+    ctx.terminals.registerBackend({
+      type: 'test',
+      spawn: async () => ({
+        motd: '', pid: 1,
+        status: () => ({ kind: 'running' as const }),
+        read: () => ({ text: '', totalLines: 0, lineBegin: 0, lineEnd: 0, truncated: false }),
+        startSend: () => { throw new Error('No terminal commands in this test') },
+        signal: async () => ({ delivered: true as const, targetPgid: 1 }),
+        close: () => close.promise,
+      }),
+    })
+    await ctx.terminals.spawn(agent, { type: 'test' })
+    expect(await ctx.permissionPresets.change(agent, 'danger-full-access')).toBe(false)
+    expect(ctx.permissionPresets.current(session.events)).toBe('workspace-write')
+    const changing = ctx.permissionPresets.change(agent, 'danger-full-access', true)
+    expect(ctx.permissionPresets.current(session.events)).toBe('workspace-write')
+    await expect(ctx.permissionPresets.change(agent, 'danger-full-access', true)).rejects.toThrow('active work')
+    close.resolve()
+    expect(await changing).toBe(true)
+    expect(ctx.permissionPresets.current(session.events)).toBe('danger-full-access')
+    expect(ctx.terminals.hasOwnerActivity(agent)).toBe(false)
+    expect(session.events.some(event => event.type === 'command/done')).toBe(false)
+    await terminalFiber.dispose()
+    await agent.scope.dispose()
+  })
+
   it('switches through permission.set and logs the lifecycle pair', async () => {
     const { ctx, session } = await harness()
     const { agent, inject } = await agentFor(ctx, session)

@@ -2,5 +2,5 @@
 # side as of the last confirmed-consistent state. Both languages carry equal authority;
 # after editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write .agents/notes/implemented/feature/2026-09-10-message-navigation-rail.md
-2026-09-10-message-navigation-rail.md: dcd51f49698c29e1317ec390b6a7fe8da4a37ca4
-2026-09-10-message-navigation-rail.zh.md: ae74cb4340877fd600a7f9105ddc92ae4cddee58
+2026-09-10-message-navigation-rail.md: 0473c6f1438d5f0775bd33564468fc9ad6ceb203
+2026-09-10-message-navigation-rail.zh.md: d6503187695a11357316b43acf4eac0644f43770

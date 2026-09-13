@@ -43,7 +43,7 @@
 
 <div class="flex h-full min-h-0 flex-col text-sm" id="tab-models" role="tabpanel">
 	<div class="flex shrink-0 items-center justify-between gap-3 pb-2">
-		<h2 class="font-medium">{$i18n.t('Model preferences')}</h2>
+		<h2 class="font-medium">{$i18n.t('Manage Models')}</h2>
 		<IconButton label={$i18n.t('Reset model preferences')} on:click={() => saveSettings({ models: [], pinnedModels: [], modelOrder: [] })}><ArrowUturnLeft className="size-4" /></IconButton>
 	</div>
 	<div class="flex-1 min-h-0 overflow-y-auto pr-1">

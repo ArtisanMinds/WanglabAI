@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import type {
   ComposerAttachment, ComposerAttachmentsProps,
 } from '@deepseek-ai/dsh-client-ui-conversation/client'
@@ -14,12 +15,14 @@ type ComposerRailItem =
   | (Extract<AttachmentRailItem, { kind: 'image' }> & { attachment: ComposerAttachment })
   | Extract<AttachmentRailItem, { kind: 'file' }>
 
-/** Image thumbnails and uploaded file cards share the existing document drop and preview entry. */
+/** Conversation-local attachment intake, thumbnails, and preview controls. */
 export function ComposerAttachments({
-  attachments, files, canAcceptDrop, onAddFiles, onRemoveImage, onRemoveFile, onOpenFile, locked, dropLimits, t,
+  attachments, files, canAcceptDrop, onAddFiles, onRemoveImage, onRemoveFile, onOpenFile, onRestoreText, locked, dropLimits, t,
 }: ComposerAttachmentsProps) {
   const [preview, setPreview] = useState<ComposerAttachment | null>(null)
   const [dragActive, setDragActive] = useState(false)
+  const anchorRef = useRef<HTMLDivElement>(null)
+  const dropTargetRef = useRef<HTMLElement | null>(null)
   const dragDepth = useRef(0)
   const closePreview = useCallback(() => { setPreview(null) }, [])
 
@@ -28,53 +31,102 @@ export function ComposerAttachments({
   }, [attachments, preview])
 
   useEffect(() => {
+    const dropTarget = anchorRef.current?.closest<HTMLElement>('[data-conversation-drop-target]') ?? anchorRef.current
+    if (dropTarget === null) return
+    dropTargetRef.current = dropTarget
+    let dragExpiry: ReturnType<typeof setTimeout> | undefined
     const fileTransfer = (event: globalThis.DragEvent): DataTransfer | null => {
+      const target = event.target instanceof Element ? event.target : null
+      if (target !== null && target.closest('[data-workspace-file-panel]') !== null) return null
       const dataTransfer = event.dataTransfer
       if (dataTransfer === null || !dataTransfer.types.includes('Files')) return null
       return dataTransfer
     }
     const reset = (): void => {
+      clearTimeout(dragExpiry)
       dragDepth.current = 0
       setDragActive(false)
+    }
+    const keepDragAlive = (): void => {
+      clearTimeout(dragExpiry)
+      // External drags can leave an iframe without delivering its final leave event.
+      dragExpiry = setTimeout(reset, 1000)
     }
     const onDragEnter = (event: globalThis.DragEvent): void => {
       if (fileTransfer(event) === null) return
       event.preventDefault()
       dragDepth.current += 1
       setDragActive(true)
+      keepDragAlive()
     }
     const onDragOver = (event: globalThis.DragEvent): void => {
       const dataTransfer = fileTransfer(event)
       if (dataTransfer === null) return
       event.preventDefault()
       dataTransfer.dropEffect = canAcceptDrop ? 'copy' : 'none'
+      setDragActive(true)
+      keepDragAlive()
     }
     const onDragLeave = (event: globalThis.DragEvent): void => {
-      if (fileTransfer(event) === null) return
+      // Browsers can clear DataTransfer.types when an OS drag is cancelled.
+      if (dragDepth.current === 0) return
       dragDepth.current = Math.max(0, dragDepth.current - 1)
-      if (dragDepth.current === 0) setDragActive(false)
+      if (dragDepth.current === 0) reset()
       const leftViewport = event.clientX <= 0 || event.clientY <= 0
         || event.clientX >= window.innerWidth || event.clientY >= window.innerHeight
-      if ((event.target === document.documentElement || event.target === document.body) && leftViewport) reset()
+      if (leftViewport || (event.relatedTarget instanceof Node && !dropTarget.contains(event.relatedTarget))) reset()
     }
+    const onWindowDragOver = (event: globalThis.DragEvent): void => {
+      const target = event.target instanceof Element ? event.target : null
+      if (target !== null && (!dropTarget.contains(target) || target.closest('[data-workspace-file-panel]') !== null)) reset()
+    }
+    const onWindowDragLeave = (event: globalThis.DragEvent): void => {
+      // OS drags have no in-page source, so dragend may never fire on return to the desktop.
+      if (event.relatedTarget === null && (event.target === document.documentElement
+        || event.target === document.body || event.target === document
+        || event.clientX <= 0 || event.clientY <= 0
+        || event.clientX >= window.innerWidth || event.clientY >= window.innerHeight)) reset()
+    }
+    const onKeyDown = (event: globalThis.KeyboardEvent): void => {
+      if (event.key === 'Escape') reset()
+    }
+    const onVisibility = (): void => { if (document.hidden) reset() }
     const onDrop = (event: globalThis.DragEvent): void => {
-      const dataTransfer = fileTransfer(event)
-      if (dataTransfer === null) return
-      event.preventDefault()
       reset()
+      const dataTransfer = fileTransfer(event)
+      if (dataTransfer === null || event.defaultPrevented) return
+      event.preventDefault()
+      event.stopPropagation()
       if (canAcceptDrop) onAddFiles([...dataTransfer.files])
     }
-    document.addEventListener('dragenter', onDragEnter)
-    document.addEventListener('dragover', onDragOver)
-    document.addEventListener('dragleave', onDragLeave)
-    document.addEventListener('drop', onDrop)
+    dropTarget.addEventListener('dragenter', onDragEnter)
+    dropTarget.addEventListener('dragover', onDragOver)
+    dropTarget.addEventListener('dragleave', onDragLeave)
+    dropTarget.addEventListener('drop', onDrop)
     window.addEventListener('dragend', reset)
+    window.addEventListener('drop', reset, true)
+    window.addEventListener('dragover', onWindowDragOver, true)
+    window.addEventListener('dragleave', onWindowDragLeave, true)
+    window.addEventListener('blur', reset)
+    window.addEventListener('pointermove', reset)
+    window.addEventListener('pointerdown', reset)
+    window.addEventListener('keydown', onKeyDown)
+    document.addEventListener('visibilitychange', onVisibility)
     return () => {
-      document.removeEventListener('dragenter', onDragEnter)
-      document.removeEventListener('dragover', onDragOver)
-      document.removeEventListener('dragleave', onDragLeave)
-      document.removeEventListener('drop', onDrop)
+      clearTimeout(dragExpiry)
+      dropTarget.removeEventListener('dragenter', onDragEnter)
+      dropTarget.removeEventListener('dragover', onDragOver)
+      dropTarget.removeEventListener('dragleave', onDragLeave)
+      dropTarget.removeEventListener('drop', onDrop)
       window.removeEventListener('dragend', reset)
+      window.removeEventListener('drop', reset, true)
+      window.removeEventListener('dragover', onWindowDragOver, true)
+      window.removeEventListener('dragleave', onWindowDragLeave, true)
+      window.removeEventListener('blur', reset)
+      window.removeEventListener('pointermove', reset)
+      window.removeEventListener('pointerdown', reset)
+      window.removeEventListener('keydown', onKeyDown)
+      document.removeEventListener('visibilitychange', onVisibility)
     }
   }, [canAcceptDrop, onAddFiles])
 
@@ -86,13 +138,18 @@ export function ComposerAttachments({
     removeLabel: t('image.remove', { name: attachment.file.name }),
     attachment,
   })), ...files.map((file) => {
-    const name = file.reference.label
+    const name = file.pastedText === undefined ? file.reference.label : t('file.pastedText')
     const dot = name.lastIndexOf('.')
     return {
       kind: 'file' as const,
       id: `file:${file.path}`,
       path: file.path,
-      fileType: dot > 0 && dot < name.length - 1 ? name.slice(dot + 1).toUpperCase() : t('file.unknownType'),
+      fileType: file.pastedText === undefined
+        ? dot > 0 && dot < name.length - 1 ? name.slice(dot + 1).toUpperCase() : t('file.unknownType')
+        : t('file.pastedLines', { count: file.pastedText.lines }),
+      ...(file.pastedText === undefined ? {} : {
+        excerpt: file.pastedText.preview, restoreLabel: t('file.pasteAsText'),
+      }),
       alt: name,
       openLabel: t('file.openNamed', { name }),
       removeLabel: t('file.removeAttachment', { name }),
@@ -100,12 +157,15 @@ export function ComposerAttachments({
   })], [attachments, files, t])
 
   return (
-    <>
-      {dragActive && (
-        <DropOverlay
-          disabled={!canAcceptDrop}
-          labels={dropOverlayLabels(t, canAcceptDrop, dropLimits)}
-        />
+    <div ref={anchorRef} className={css.host}>
+      {dragActive && dropTargetRef.current !== null && createPortal(
+        <div className={css.dropScope}>
+          <DropOverlay
+            disabled={!canAcceptDrop}
+            labels={dropOverlayLabels(t, canAcceptDrop, dropLimits)}
+          />
+        </div>,
+        dropTargetRef.current,
       )}
       {railItems.length > 0 && (
         <div className={css.rail}>
@@ -121,6 +181,7 @@ export function ComposerAttachments({
               if (item.kind === 'image') onRemoveImage(item.attachment.id)
               else onRemoveFile(item.path)
             }}
+            onRestoreText={(item) => { if (item.kind === 'file') onRestoreText?.(item.path) }}
           />
         </div>
       )}
@@ -132,6 +193,6 @@ export function ComposerAttachments({
           onClose={closePreview}
         />
       )}
-    </>
+    </div>
   )
 }

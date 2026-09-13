@@ -16,6 +16,8 @@ The callback returns one synchronous disposer or an iterable of disposers. A gen
 
 ## Workspace and Session lists
 
+Concurrent directory and file reads share one request per Session and resource address. Each reader can cancel independently; the last cancellation aborts the transport, and reconnect or runtime disposal invalidates pending reads. Completed mutable files stay in the view's revision-aware cache rather than a second global cache, so edits and manual refresh retain their existing invalidation behavior.
+
 Workspace and Session lists have independent monotone `pending` → `ready` baseline phases and separate refresh activity/error state. Incremental upsert/removal/order frames and unary mutation echoes arriving during a list request replay over its response. Every successful Workspace baseline re-establishes Host-durable Workspace order so reconnects adopt changes committed while this client was offline. `WorkspaceRuntime.insertBefore` installs an optimistic order immediately; only the latest unary echo may replace it, a newer Host order frame outranks an older echo, and a latest rejected request restores the last Host-confirmed order rather than an earlier uncommitted drag. Removed Workspace ids retain process-local tombstones so late changed frames cannot resurrect them. Workspace recency is derived only after both baselines are ready and never changes Workspace list order.
 
 `SessionSummary.pendingInteraction` classifies the live user action blocking a Session as `approval`, `plan-review`, or `question`. `SessionManager` tracks answerable requested/resolved mux frames by their stable request identities even before a Session object is instantiated; pre-instantiation buffering retains every live request, replaces replay duplicates, and removes resolved requests so the list status always has a matching answerable `PendingWait` when the Session is opened. The first pending question takes presentation priority over concurrent approvals to match composer routing, while only a request that satisfies the plan-review composer's binary rendering constraints keeps the distinct `plan-review` status. The state is connection-generation scoped: disconnect clears it, and mux-open replay restores only requests that remain pending.
@@ -43,6 +45,8 @@ SlotRegistry gives the renderer separate bare observables for `useSessions` and 
 In WangH, the caller awaits `runtime/rebind-embedded-target` through `ctx.serial` until `SessionRuntime.activateEmbeddedTarget()` adopts the Host-selected Session and working directory. The scoped transport remains connected. Activation failures reject the caller, so workspace selection can report the failure and stay open; successful selection finishes after the Session change that remounts its conversation surface.
 
 An existing embedded session refreshes the Host summary during activation, including its running state. A blank draft skips that read. This lets an admitted replacement prompt display its current activity even when the original start event preceded the browser's subscription.
+
+Embedded startup publishes `wangh:dsh:runtime-state` after the host-owned Session becomes available, independently of the renderer-mounted notification. Initialization failure carries an error to the same-origin parent, which retains its startup deadline until both stages succeed. A failed create rechecks the authoritative list for concurrent creation and otherwise rejects; it cannot report readiness with no current Session. Every accepted prompt publishes activity for the current embedded chat, while draft materialization happens only once. See the [embedded conversation state decision](../../../.agents/notes/implemented/bug-fix/2026-09-12-embedded-conversation-state.md).
 
 ## Pending queue projection
 
@@ -87,6 +91,8 @@ A `turn/end` whose reason is `max-tokens` projects one `turn-max-tokens` node at
 ## Session model selection
 
 Each resident `Session` owns a `modelSelection` snapshot containing the current `ModelSelection`, provider-grouped directory, provider-local failures, and the `idle`/`loading`/`ready`/`selecting`/`error` state. History establishes or refreshes the current selection, opening a selector refreshes the directory, and selection failures preserve the last selection and usable groups. Directory and selection operations share a monotonically increasing generation so an older response cannot overwrite a newer selection. A reconnect rebuild restores the selection reported by the Host without replacing unchanged selection substructure.
+
+Embedded administrators can set `__DSH_READ_ONLY__` for native conversation inspection. The Host supplies an administrator-authorized, session-scoped read transport; the flag controls presentation and does not grant access. Inspection uses a separate storage namespace and the same history, projection, and readiness protocols. Bootstrap awaits the inspected session's list entry and fails if it is absent, without creating a conversation.
 
 ## Model Experience
 

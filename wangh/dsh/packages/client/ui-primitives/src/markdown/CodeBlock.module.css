@@ -11,6 +11,8 @@
   margin: 16px 0;
   color: var(--dsw-alias-label-primary);
   background: var(--dsw-alias-markdown-code-block);
+  border: 1px solid var(--dsw-alias-border-l2);
+  box-shadow: inset 0 1px var(--dsw-alias-markdown-code-highlight);
   border-radius: var(--dsl-code-block-border-radius);
 }
 
@@ -22,13 +24,13 @@
   position: sticky;
   top: 0;
   z-index: 6;
-  background-color: var(--dsw-alias-bg-base);
+  background: var(--dsl-code-block-banner-background-color);
   border-top-left-radius: var(--dsl-code-block-border-radius);
   border-top-right-radius: var(--dsl-code-block-border-radius);
 }
 
 .banner {
-  background: var(--dsl-code-block-banner-background-color);
+  background: transparent;
   padding: 6px 10px;
   display: flex;
   justify-content: space-between;
@@ -37,6 +39,19 @@
   font: var(--dsl-code-block-banner-font);
   border-top-left-radius: var(--dsl-code-block-border-radius);
   border-top-right-radius: var(--dsl-code-block-border-radius);
+}
+
+/* Keep backdrop sampling on one small interactive toolbar, never the code body. */
+@media (hover: hover) and (prefers-reduced-transparency: no-preference) {
+  .block:is(:hover, :focus-within) .bannerWrap {
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+  }
+}
+
+:global(html[data-sidebar-resizing]) .bannerWrap {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 .infostring {
@@ -92,18 +107,17 @@
   overflow-x: auto;
   white-space: pre;
   word-break: normal;
-  background: var(--dsw-alias-markdown-code-block);
-  /* Bottom radii live on <pre>: overflow:hidden on .block would kill the
-     sticky banner, and this opaque fill otherwise squares off the wrapper. */
+  background: transparent;
+  /* Keep overflow clipping off the block so the toolbar remains sticky. */
   border-bottom-left-radius: var(--dsl-code-block-border-radius);
   border-bottom-right-radius: var(--dsl-code-block-border-radius);
 }
 
 .block[data-wrapped='true'] :where(pre) { white-space: pre-wrap; overflow-wrap: anywhere; }
 
-/* Shiki inlines its theme background var; route it to the repo token. */
+/* Let the translucent wrapper own Shiki's background. */
 .block :where(pre.shiki) {
-  background: var(--dsw-alias-markdown-code-block) !important;
+  background: transparent !important;
 }
 
 .block :where(pre) code {

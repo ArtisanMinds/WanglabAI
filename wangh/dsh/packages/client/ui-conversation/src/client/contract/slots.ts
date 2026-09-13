@@ -22,7 +22,7 @@ import type {
 import type { DraftFileAttachment } from './attachments.ts'
 import type { createChatStore } from '../stores.ts'
 import type { ComposerSubmitGesture, InputSubmitMode } from './composer-submission.ts'
-import type { ChatNode, ChatNodeKind } from './chat-nodes.ts'
+import type { ChatNode, ChatNodeKind, TurnTokenUsage } from './chat-nodes.ts'
 import type { CallId, SelectionTarget, ViewTab } from './views.ts'
 
 /** Browser-owned image that has not crossed the durable host boundary. */
@@ -49,6 +49,8 @@ export interface ComposerAttachmentsOwnerProps {
   onRemoveFile: (path: string) => void
   /** Open an uploaded file in the existing session-authorized Workspace preview. */
   onOpenFile: (path: string) => void
+  /** Restore an automatically attached paste into the editable draft. */
+  onRestoreText?: (path: string) => void
   /** Prevent removals while the Host is admitting the captured attachments. */
   locked: boolean
   /** Display-ready limits for the drop invitation. */
@@ -159,11 +161,11 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
       scope: 'session'
       owner: AssistantActionOwnerProps
     }
-    /** Authoritative New API charge rendered in one completed turn's metric row. */
-    'conversation.chat.turnCost': {
+    /** Completed-turn usage and charge, with native tokens as the unbilled fallback. */
+    'conversation.chat.turnUsage': {
       kind: 'single'
       scope: 'session'
-      owner: TurnCostOwnerProps
+      owner: TurnUsageOwnerProps
     }
     /**
      * The body of the details panel for the tool call the user selected —
@@ -429,9 +431,10 @@ export interface AssistantActionOwnerProps {
   messageId: MessageId
 }
 
-/** Identity of the completed turn whose authoritative charge is requested. */
-export interface TurnCostOwnerProps {
+/** Completed-turn identity and native usage available before receipts settle. */
+export interface TurnUsageOwnerProps {
   turn: number
+  usage: TurnTokenUsage | undefined
 }
 
 /** Hook constrained to business data published on the current Chat Node's Turn. */
@@ -456,13 +459,15 @@ export interface ConversationDisplayPreferences {
 
 /** Stable owner currency delivered to one keyed Chat business renderer. */
 export interface ChatNodeOwnerProps {
+  /** Completed compact transcript hides only the closing answer's reasoning. */
+  hideReasoning?: boolean | undefined
   /** Selected Tool call, when the shared details store names one. */
   selectedCallId?: CallId | undefined
   /** Session workspace root; Tool summaries display paths relative to it. */
   cwd?: string | undefined
   openFile: (path: string) => void
   inspectCall: (callId: CallId) => void
-  forkAt: (seq: number) => void
+  forkAt?: ((seq: number) => void) | undefined
   /** Replace the latest user turn in the current chat. */
   editMessage?: ((message: ChatNode<'user'>['data']) => Promise<void>) | undefined
   /** Render a historical image group through the attachment slot. */
@@ -606,7 +611,11 @@ export interface ComposerBarInjected {
   /** Create previews and append image ids to the session input. */
   addImages: ((files: readonly File[]) => string | null) | undefined
   /** Upload ordinary files, insert their references, and return their workspace paths. */
-  uploadFiles: ((files: readonly File[], signal: AbortSignal) => Promise<readonly string[]>) | undefined
+  uploadFiles: ((files: readonly File[], signal: AbortSignal, progress?: (loaded: number, total: number) => void) => Promise<readonly string[]>) | undefined
+  /** Stage a long paste as a text file, retaining its editable original. */
+  uploadText?: (text: string, signal: AbortSignal, progress: (loaded: number, total: number) => void) => Promise<string>
+  /** Read the original staged paste only when it is restored into the draft. */
+  readPastedText?: (path: string, signal: AbortSignal) => Promise<string>
   /** Open an uploaded file through this session's shared Workspace viewer. */
   openFile: ((path: string) => void) | undefined
   /** Detach one uploaded reference without removing the Host file. */
@@ -632,6 +641,8 @@ export interface ComposerBarInjected {
    * Resolves admission: false = rejected/unmatched/transport failure.
    */
   command: ((line: string) => Promise<boolean>) | undefined
+  /** Change permissions without adding a command row; false asks for cleanup consent. */
+  setPermission: ((preset: string, closeTerminals: boolean) => Promise<{ applied: boolean; currentValue: string }>) | undefined
   /**
    * Registrant hooks compartment: the renderer binds these to
    * useNotices/useLexicon (static absent sources without a session — hook
@@ -802,6 +813,7 @@ export interface ChatScrollPosition {
  * outside the view (layout orchestration; the session object layer).
  */
 export interface ChatViewInjected {
+  hooks: { transcriptView: ObservableSnapshot<'normal' | 'compact'> }
   /** Selection write + details panel opening in one gesture (store action + layout orchestration). */
   openDetails: (target: SelectionTarget) => void
   /**
@@ -830,7 +842,7 @@ export interface ChatViewInjected {
     read: () => ChatScrollPosition | null
   }
   /** Fork through the completed turn ending at the eligible message `seq`, then open the child. */
-  forkAt: (seq: number) => void
+  forkAt?: ((seq: number) => void) | undefined
   /** Replace the latest user turn in the current chat. */
   editMessage?: ((message: ChatNode<'user'>['data']) => Promise<void>) | undefined
   /**
@@ -846,7 +858,7 @@ export interface ChatViewInjected {
 export type ChatViewSlotProps =
   PropsRuntime<'conversation.view'>
   & PropsRenderSlots<'conversation.chat.node' | 'conversation.message.images'>
-  & PropsStore<ChatStore> & ChatViewInjected & PropsLocale<'conversation'>
+  & PropsStore<ChatStore> & InjectFace<ChatViewInjected> & PropsLocale<'conversation'>
 
 /** Full props of the attachment plugin's composer entry. */
 export type ComposerAttachmentsProps =
@@ -908,6 +920,15 @@ export interface WorkspaceFileChange {
   target: SelectionTarget
 }
 
+/** Browser-local comparison captured after a successful manual file save. */
+export interface WorkspaceManualFileChange {
+  id: string
+  path: string
+  time: number
+  /** Large edits retain their path and time without retaining source text. */
+  diff: { oldText: string; newText: string } | null
+}
+
 /**
  * Injected share of the details slot: the panel reads the shared chat store,
  * resolves the Host-owned file root, and delegates layout closure.
@@ -923,27 +944,30 @@ export interface DetailsInjected {
   /** Download original bytes from the composer cache. */
   downloadAttachmentUrl?: (attachmentId: string) => string
   /** Upload one browser file and return its workspace-relative model reference path. */
-  uploadFile?: (directory: string, file: File) => Promise<string>
+  uploadFile?: (directory: string, file: File, signal?: AbortSignal, progress?: (loaded: number, total: number) => void) => Promise<string>
   /** Save UTF-8 text through the current chat workspace executor. */
-  saveFile?: (path: string, content: string) => Promise<void>
+  saveFile?: (path: string, content: string, previousContent?: string) => Promise<void>
   /** Authenticated download URL for a file's original bytes, independent of preview limits. */
   downloadUrl?: (path: string) => string
   /** Rename or move a file or folder to the executor's recycle bin. */
   changeEntry?: (path: string, action: 'rename' | 'trash', name?: string) => Promise<void>
   /** Successful file edits in the loaded event window; read only when requested. */
   listFileChanges?: () => WorkspaceFileChange[]
-  /** Append selected file text to the current draft without sending it. */
-  quoteFile?: (path: string, text: string) => boolean
+  /** Insert a reference and optional quote at the composer selection; append when absent, without sending. */
+  quoteFile?: (path: string, text: string, isDirectory?: boolean) => boolean
   /** Framework-bound Host workspace state used only to resolve the fenced file root. */
-  hooks: { workspaceBinding: ObservableSnapshot<WorkspaceBindingState | null> }
+  hooks: {
+    workspaceBinding: ObservableSnapshot<WorkspaceBindingState | null>
+    manualFileChanges: ObservableSnapshot<readonly WorkspaceManualFileChange[]>
+  }
 }
 
 /** Host terminal operations injected into the bottom dock. */
 export interface TerminalDockInjected {
-  /** Live outer workspace binding used as the terminal cache identity. */
+  /** Live outer workspace binding, including the terminal-owning conversation. */
   hooks: { workspaceBinding: ObservableSnapshot<WorkspaceBindingState | null> }
   /** Create or reconnect one deterministic PTY slot in the current user executor. */
-  createTerminal: (slot: TerminalSlot) => Promise<TerminalLease>
+  createTerminal: (chatId: string, slot: TerminalSlot) => Promise<TerminalLease>
   /** Connect the browser socket to an already-authorized terminal lease. */
   connectTerminal: (path: string) => WebSocket
   /** Release a terminal lease and its underlying PTY. */

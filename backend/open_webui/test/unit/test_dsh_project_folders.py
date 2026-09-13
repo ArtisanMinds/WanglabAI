@@ -152,7 +152,7 @@ def test_workspace_payload_lists_native_folders_and_legacy_ownership(monkeypatch
             "parentId": None,
             "projectId": 7,
             "root": "/home/user/workspace/.projects/7/API",
-            "label": "Research/API",
+            "label": "API",
         },
     ]
 
@@ -275,7 +275,7 @@ async def test_selecting_existing_subdirectory_adds_one_independent_group_and_st
     repeated = await dsh_web.bind_dsh_chat_workspace(request, draft_id, user)
 
     assert result["root"] == root + "/src"
-    assert result["label"] == "app/src"
+    assert result["label"] == "src"
     assert result["chatPath"] == "/"
     assert result["folderId"] == "src"
     assert repeated["sessionId"] == result["sessionId"]
@@ -455,6 +455,7 @@ async def test_browser_draft_workspace_read_creates_no_chat_or_native_session(
     monkeypatch.setattr(dsh_web, "_draft_contexts", {})
     monkeypatch.setattr(dsh_web.Chats, "get_chat_by_id", lambda *_args: None)
     monkeypatch.setattr(dsh_web.Chats, "get_chat_metadata_by_id_and_user_id", lambda *_args: None)
+    monkeypatch.setattr(dsh_web.Chats, "get_chat_owner_id", lambda *_args: None)
     monkeypatch.setattr(
         dsh_web.Agents, "get_draft_session_by_route_id", lambda *_args: None
     )

@@ -78,6 +78,8 @@ The dict shape makes duplicate routes unrepresentable, and the pre-release array
 
 ## Catalog resolution
 
+The Google catalog recognizes New API's `gemini-3.1-pro` name through the installed `gemini-3.1-pro-preview` entry when the catalog has no exact entry. It preserves the installed capacities, compatibility settings, and Low/High reasoning map while requests retain `gemini-3.1-pro`. An exact catalog entry takes precedence. [Embedded model decision](../../../.agents/notes/implemented/bug-fix/2026-09-12-embedded-conversation-state.md).
+
 A profile's `models` list replaces the installed catalog; omitting it or leaving it empty serves that catalog unchanged. A listed entry inherits unset fields from its exact catalog model. Every model the route serves must appear in an explicit list, and an entry containing only `id` is sufficient. Entries configure identity (`id`, `name`, `catalogModelId`, `requestModelId`), capacities and defaults (`contextWindow`, `compactionThresholdTokens`, `maxTokens`, `defaultMaxTokens`), accepted modalities (`input`), `reasoningEfforts`, and `compat`. Pricing remains inherited from the installed entry and is not a configurable profile field.
 
 `catalogModelId` selects the native catalog entry to inherit; `requestModelId` selects the ID passed to the provider serializer, defaulting to `id`. Selectors, authorization, and durable replay keep the configured `id`. Native serialization therefore recognizes model families behind administrator aliases. Only history already admitted for the same route and selectable model is rebound to the native ID for provider replay.

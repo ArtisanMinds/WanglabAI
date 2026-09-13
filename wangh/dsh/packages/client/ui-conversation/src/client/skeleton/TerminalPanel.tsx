@@ -13,20 +13,21 @@ type TerminalPanelProps = Pick<
   'createTerminal' | 'connectTerminal' | 'closeTerminal'
 > & {
   id: string
+  chatId: string
   slot: TerminalSlot
   active: boolean
   t: TranslateNS<'conversation'>
 }
 
 export function TerminalPanel({
-  id, slot, active, createTerminal, connectTerminal, closeTerminal, t,
+  id, chatId, slot, active, createTerminal, connectTerminal, closeTerminal, t,
 }: TerminalPanelProps) {
   const host = useRef<HTMLDivElement>(null)
   const activeRef = useRef(active)
   activeRef.current = active
   const activate = useRef<() => void>(() => {})
   const [attempt, setAttempt] = useState(0)
-  const [phase, setPhase] = useState<'connecting' | 'ready' | 'error'>('connecting')
+  const [phase, setPhase] = useState<'connecting' | 'ready' | 'closed' | 'error'>('connecting')
   const [error, setError] = useState('')
 
   useEffect(() => {
@@ -94,7 +95,7 @@ export function TerminalPanel({
 
     setPhase('connecting')
     setError('')
-    void createTerminal(slot).then((lease) => {
+    void createTerminal(chatId, slot).then((lease) => {
       if (disposed) {
         closeTerminal(lease.closePath)
         return
@@ -122,9 +123,9 @@ export function TerminalPanel({
         setError(t('terminal.unavailable'))
       }
       socket.onclose = (event) => {
-        if (disposed || event.code === 1000) return
-        setPhase('error')
-        setError(event.reason || t('terminal.unavailable'))
+        if (disposed) return
+        setPhase(event.code === 1000 ? 'closed' : 'error')
+        setError(event.code === 1000 ? t('terminal.closed') : event.reason || t('terminal.unavailable'))
       }
     }).catch((reason: unknown) => {
       if (disposed) return
@@ -142,7 +143,7 @@ export function TerminalPanel({
       if (closePath !== undefined) closeTerminal(closePath)
       terminal.dispose()
     }
-  }, [attempt, closeTerminal, connectTerminal, createTerminal, slot, t])
+  }, [attempt, closeTerminal, connectTerminal, createTerminal, chatId, slot, t])
 
   useEffect(() => {
     if (active && phase === 'ready') activate.current()
@@ -160,11 +161,11 @@ export function TerminalPanel({
     >
       <div ref={host} className={css.host} />
       {phase === 'connecting' && <div className={css.status}>{t('terminal.connecting')}</div>}
-      {phase === 'error' && (
-        <div className={css.failure} role="alert">
+      {(phase === 'error' || phase === 'closed') && (
+        <div className={css.failure} role={phase === 'error' ? 'alert' : 'status'}>
           <span>{error}</span>
           <button type="button" onClick={() => { setAttempt(value => value + 1) }}>
-            {t('terminal.retry')}
+            {t(phase === 'closed' ? 'terminal.reconnect' : 'terminal.retry')}
           </button>
         </div>
       )}

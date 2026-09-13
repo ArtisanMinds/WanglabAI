@@ -18,7 +18,7 @@ import type { ConversationSnapshot, ConversationTimelineSnapshot } from '@deepse
 import { shallowEqual } from '@deepseek-ai/dsh-client-runtime/client'
 import { IconChevronDownOutline14 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ChatViewSlotProps, RenderMessageImages } from '../contract/slots.ts'
-import type { AssistantChatData } from '../contract/chat-nodes.ts'
+import type { AssistantChatData, ChatNode } from '../contract/chat-nodes.ts'
 import { PendingSteeringBubble } from './MessageItem.tsx'
 import { ChatNodeSeat } from './ChatNodeSeat.tsx'
 import { MessageRail } from './MessageRail.tsx'
@@ -77,12 +77,18 @@ function pagingAnchor(list: HTMLElement, scrollport: HTMLElement): HTMLElement |
       }
     }
   }
-  const rows = [...list.querySelectorAll<HTMLElement>('[data-chat-anchor-key]')]
-  const visibleRows = rows.filter((row) => {
-    const rect = row.getBoundingClientRect()
-    return rect.bottom > viewport.top && rect.top < visibleBottom
-  })
-  return visibleRows[0] ?? rows[0] ?? null
+  const rows = list.querySelectorAll<HTMLElement>(
+    '[data-chat-flow] > [data-chat-flow-key]:not(:empty):not([hidden])',
+  )
+  let low = 0
+  let high = rows.length
+  while (low < high) {
+    const middle = (low + high) >>> 1
+    if (rows.item(middle).getBoundingClientRect().bottom > viewport.top) high = middle
+    else low = middle + 1
+  }
+  const row = rows[low]
+  return row !== undefined && row.getBoundingClientRect().top < visibleBottom ? row : rows[0] ?? null
 }
 
 type ChatScrollPosition = NonNullable<ReturnType<ChatViewSlotProps['chatScroll']['read']>>
@@ -150,10 +156,32 @@ function TurnStatus({ startTime, activity, t }: {
  */
 export function ChatView({
   useSession, useSessions, useStore, renderSlot, sessionId, openFile, loadOlder, loadImage, inspectCall, chatScroll, forkAt,
-  fileMentions, previewImage, editMessage, t,
+  fileMentions, previewImage, editMessage, useTranscriptView, actions, t,
 }: ChatViewSlotProps) {
-  const order = useSession(s => s.chat.order)
+  const compactTranscript = useTranscriptView?.(value => value === 'compact') ?? false
+  const sourceOrder = useSession(s => s.chat.order)
   const nodeStore = useSession(s => s.chat.nodes)
+  const [replacingKey, setReplacingKey] = useState<string | null>(null)
+  const replaceMessage = useCallback<NonNullable<ChatViewSlotProps['editMessage']>>(async (message) => {
+    if (editMessage === undefined) return
+    const key = sourceOrder.find(key => {
+      const node = nodeStore.get(key) as ChatNode | undefined
+      return node?.kind === 'user' && node.data.seq === message.seq
+    })
+    setReplacingKey(key ?? null)
+    try {
+      await editMessage(message)
+    } finally {
+      setReplacingKey(null)
+    }
+  }, [editMessage, nodeStore, sourceOrder])
+  // Hide the replaced turn only while admission/rebinding is pending. The
+  // durable history remains available if the replacement is rejected.
+  const order = useMemo(() => {
+    if (replacingKey === null) return sourceOrder
+    const index = sourceOrder.indexOf(replacingKey)
+    return index < 0 ? sourceOrder : sourceOrder.slice(0, index + 1)
+  }, [sourceOrder, replacingKey])
   const messageKeys = useSession(useMemo(() => {
     let previousOrder: readonly string[] | undefined
     let keys: readonly string[] = []
@@ -213,6 +241,9 @@ export function ChatView({
   const listRef = useRef<HTMLDivElement | null>(null)
   const columnRef = useRef<HTMLDivElement | null>(null)
   const atBottomRef = useRef(true)
+  const resizingRef = useRef(false)
+  const scrollSamplePendingRef = useRef(false)
+  const [, setScrollSampleTick] = useState(0)
   const [atBottom, setAtBottom] = useState(true)
   /** Last position delivered or written on the main thread. */
   const observedTopRef = useRef(0)
@@ -237,14 +268,17 @@ export function ChatView({
 
   const toBottom = (el: HTMLElement): void => {
     anchorRef.current = null
-    el.scrollTop = el.scrollHeight
-    observedTopRef.current = el.scrollTop
+    if (!resizingRef.current) {
+      el.scrollTop = el.scrollHeight
+      observedTopRef.current = el.scrollTop
+    }
     atBottomRef.current = true
     setAtBottom(true)
     chatScroll.save(null)
   }
 
   useLayoutEffect(() => {
+    if (scrollSamplePendingRef.current || resizingRef.current) return
     const local = listRef.current
     /* v8 ignore next -- ref-null guard: React attaches the ref before layout effects run. */
     if (local === null) return
@@ -307,6 +341,7 @@ export function ChatView({
 
   const onScrollRef = useRef(() => {})
   onScrollRef.current = () => {
+    if (resizingRef.current) return
     const local = listRef.current
     /* v8 ignore next -- ref-null guard: the handler only fires while mounted. */
     if (local === null) return
@@ -350,10 +385,33 @@ export function ChatView({
     /* v8 ignore next -- ref-null guard: effect runs after the list node commits. */
     if (local === null) return
     const el = scrollerOf(local)
-    const onScroll = (): void => { onScrollRef.current() }
+    let frame: number | undefined
+    const sample = (): void => {
+      if (!scrollSamplePendingRef.current) return
+      scrollSamplePendingRef.current = false
+      if (frame !== undefined) cancelAnimationFrame(frame)
+      frame = undefined
+      onScrollRef.current()
+      setScrollSampleTick(tick => tick + 1)
+    }
+    const onScroll = (): void => {
+      if (resizingRef.current) return
+      scrollSamplePendingRef.current = true
+      // A delivered programmatic bottom write must settle before the next reflow.
+      const floor = Math.max(0, el.scrollHeight - el.clientHeight)
+      if (atBottomRef.current && Math.abs(el.scrollTop - Math.min(observedTopRef.current, floor)) <= 0.5) {
+        sample()
+        return
+      }
+      frame ??= requestAnimationFrame(sample)
+    }
     el.addEventListener('scroll', onScroll, { passive: true })
+    el.addEventListener('scrollend', sample, { passive: true })
     return () => {
       el.removeEventListener('scroll', onScroll)
+      el.removeEventListener('scrollend', sample)
+      if (frame !== undefined) cancelAnimationFrame(frame)
+      scrollSamplePendingRef.current = false
     }
   }, [])
 
@@ -361,6 +419,7 @@ export function ChatView({
   // initializer a function initial value would need never exists.
   const followRef = useRef<(() => void) | null>(null)
   followRef.current = () => {
+    if (resizingRef.current || scrollSamplePendingRef.current) return
     const local = listRef.current
     if (local !== null && atBottomRef.current) {
       const el = scrollerOf(local)
@@ -378,10 +437,55 @@ export function ChatView({
     if (column === null || local === null || typeof ResizeObserver === 'undefined') return
     const scrollport = scrollerOf(local)
     const composer = scrollport.querySelector<HTMLElement>('[data-composer-seat]')
-    const observer = new ResizeObserver(() => { followRef.current?.() })
-    observer.observe(column)
-    if (composer !== null) observer.observe(composer)
-    return () => { observer.disconnect() }
+    const root = document.documentElement
+    let paused = root.hasAttribute('data-sidebar-resizing')
+    resizingRef.current = paused
+    let frame = 0
+    let position: ChatScrollPosition | null = null
+    const schedule = () => {
+      if (paused || frame !== 0) return
+      frame = requestAnimationFrame(() => {
+        frame = 0
+        if (position !== null && !atBottomRef.current) {
+          const row = anchorElement(local, position.anchorKey)
+          if (row !== null) scrollport.scrollTop += flowTop(row, scrollport) - position.anchorTop
+          observedTopRef.current = scrollport.scrollTop
+          const updated = scrollPosition(local, scrollport)
+          if (updated !== null) chatScroll.save(updated)
+        }
+        position = null
+        resizingRef.current = false
+        followRef.current?.()
+      })
+    }
+    const observer = new ResizeObserver(schedule)
+    const observeLayout = () => {
+      observer.observe(column)
+      if (composer !== null) observer.observe(composer)
+    }
+    const resizeState = new MutationObserver(() => {
+      const next = root.hasAttribute('data-sidebar-resizing')
+      if (paused === next) return
+      paused = next
+      if (paused) {
+        resizingRef.current = true
+        position = atBottomRef.current ? null : scrollPosition(local, scrollport)
+        observer.disconnect()
+        cancelAnimationFrame(frame)
+        frame = 0
+      } else {
+        observeLayout()
+        schedule()
+      }
+    })
+    resizeState.observe(root, { attributes: true, attributeFilter: ['data-sidebar-resizing'] })
+    if (!paused) observeLayout()
+    return () => {
+      cancelAnimationFrame(frame)
+      observer.disconnect()
+      resizeState.disconnect()
+      resizingRef.current = false
+    }
   }, [])
 
   // A failed/empty page leaves the head unchanged. Once the request leaves
@@ -451,12 +555,15 @@ export function ChatView({
               key={nodeKey}
               nodeKey={nodeKey}
               useSession={useSession}
+              compactTranscript={compactTranscript}
+              useStore={useStore}
+              actions={actions}
               selectedCallId={selectedCallId}
               cwd={cwd}
               openFile={requestOpenFile}
               inspectCall={inspectCall}
               forkAt={forkAt}
-              editMessage={editMessage}
+              editMessage={editMessage === undefined ? undefined : replaceMessage}
               renderMessageImages={renderMessageImages}
               previewImage={previewImage}
               fileMentions={fileMentions}
@@ -469,9 +576,9 @@ export function ChatView({
               double-render the same wait. */}
           {/* Turn-level loading signal: rides the whole running turn (first-token
               wait, tool execution, streaming) so it never flickers per step. */}
-          {running && activity !== null &&
+          {replacingKey === null && running && activity !== null &&
             <TurnStatus startTime={runningTurnStart} activity={activity} t={t} />}
-          {pendingSteering.map(item => (
+          {replacingKey === null && pendingSteering.map(item => (
             <PendingSteeringBubble
               key={item.id}
               content={item.content}

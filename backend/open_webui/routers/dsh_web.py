@@ -21,7 +21,7 @@ import uuid
 import weakref
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
-from typing import AsyncIterator, Optional
+from typing import AsyncIterator, Literal, Optional
 from urllib.parse import quote, urlencode, urlsplit
 
 import aiohttp
@@ -111,6 +111,7 @@ from open_webui.utils.models import (
     check_model_access,
     get_filtered_models,
 )
+from open_webui.utils.model_prices import published_price
 from open_webui.utils.model_presentation import (
     model_display_tags,
     model_group_icon_url,
@@ -186,6 +187,7 @@ _SESSION_SCOPED_RPC_METHODS = frozenset(
         "session.models",
         "session.selectModel",
         "session.setTools",
+        "session.setPermission",
         "session.rename",
         "session.refreshTitle",
         "session.generateTags",
@@ -229,6 +231,7 @@ _SESSION_ID_REQUIRED_RPC_METHODS = frozenset(
         "session.models",
         "session.selectModel",
         "session.setTools",
+        "session.setPermission",
         "session.rename",
         "session.refreshTitle",
         "session.generateTags",
@@ -310,7 +313,7 @@ _TERMINAL_LOCK_SECONDS = 120
 _TERMINAL_LOCK_WAIT_SECONDS = 8.0
 _TERMINAL_REDIS_PREFIX = f"{REDIS_KEY_PREFIX}:wangh:terminal"
 _WORKSPACE_DIRECTORY_MAX_ENTRIES = 1000
-_WORKSPACE_FILE_MAX_BYTES = 16 * 1024 * 1024
+_WORKSPACE_FILE_MAX_BYTES = 20 * 1024 * 1024
 _DRAFT_CLEANUP_INTERVAL_SECONDS = 60.0
 try:
     _DRAFT_TTL_SECONDS = max(
@@ -645,11 +648,44 @@ def _scoped_base_path(chat_id: str) -> str:
 
 
 def _model_icon_url(model: dict) -> str:
-    """Use one authenticated mark per display group and one image-output mark."""
-
-    if is_image_model(model):
-        return "/static/model-painting.svg"
+    """Use the administrator's authenticated display-group icon."""
     return model_group_icon_url(model_group_name(model))
+
+
+def _default_image_options(user=None) -> dict:
+    wangh = _user_settings_dict(user).get("wangh")
+    resolution = wangh.get("image_resolution") if isinstance(wangh, dict) else None
+    return {"resolution": resolution if resolution in ("1K", "2K") else "1K", "aspectRatio": "auto"}
+
+
+def _session_image_options(context: Optional[DshChatContext], model_id: str, user=None) -> dict:
+    from open_webui.utils.image_generation import normalize_image_options
+
+    stored = None
+    if context is not None and _session_value(context.session, "model_id") == model_id:
+        stored = (_session_value(context.session, "context_state", {}) or {}).get("image_options")
+    return normalize_image_options(stored or _default_image_options(user))
+
+
+def _model_output_modalities(model: dict) -> list[str]:
+    """Read the same text/image output flags as the administrator's model editor."""
+    capabilities = _model_value(model, "capabilities")
+    capabilities = capabilities if isinstance(capabilities, dict) else {}
+    info = model.get("info") if isinstance(model.get("info"), dict) else {}
+    meta = info.get("meta") or model.get("meta")
+    meta = meta if isinstance(meta, dict) else {}
+    configured = meta.get("capabilities")
+    if isinstance(configured, dict):
+        capabilities = {**capabilities, **configured}
+    image_output = is_image_model(model)
+    return [
+        modality
+        for modality, enabled in (
+            ("text", capabilities.get("output_text", not image_output)),
+            ("image", image_output),
+        )
+        if enabled is True
+    ]
 
 
 def _embedded_model_metadata(
@@ -673,6 +709,8 @@ def _embedded_model_metadata(
                 "tags": _model_tags(model),
                 "isImageModel": is_image_model(model),
                 "inputModalities": _declared_input_modalities(model),
+                "outputModalities": _model_output_modalities(model),
+                "price": published_price(_dsh_catalog_model_id(model_id, model)),
                 "description": str(_model_value(model, "description") or ""),
                 "apiType": str(_model_value(model, "api_type") or ""),
                 "catalogProvider": str(
@@ -786,6 +824,7 @@ def _embedded_model_metadata(
             "name": name,
             "groupLabel": group_label,
             "isImageModel": is_image_model(current),
+            **({"imageGeneration": _session_image_options(context, current_id, user)} if is_image_model(current) else {}),
         },
         "description": _display_model_description(
             name, _model_value(current, "description")
@@ -1055,6 +1094,7 @@ def _ephemeral_draft_context(
             ),
             "agent_mode": agent_mode,
             "agent_preset": mode["base"],
+            **({"image_options": _default_image_options(user)} if is_image_model(model) else {}),
         }
         _draft_contexts[key] = state
     state["updated_at"] = time.time()
@@ -1071,6 +1111,7 @@ def _ephemeral_draft_context(
             "workspace_root": state["workspace_root"],
             "agent_mode": state["agent_mode"],
             "agent_preset": state["agent_preset"],
+            **({"image_options": state["image_options"]} if "image_options" in state else {}),
             **(
                 {"workspace_folder_id": state["workspace_folder_id"]}
                 if state.get("workspace_folder_id")
@@ -1402,7 +1443,9 @@ def _model_for_chat(
     model_id = str(_session_value(context.session, "model_id") or "").strip()
     if not model_id:
         model_id = _chat_model_id(context.chat)
-    model = _authorized_model_catalog(request, user).get(model_id)
+    authorized = _authorized_model_catalog(request, user)
+    model_id = _resolve_authorized_model_id(authorized, model_id)
+    model = authorized.get(model_id)
     if model is None:
         raise PermissionError("WanglabAI chat model is unavailable")
     return model_id, model
@@ -1453,6 +1496,17 @@ def _reasoning_effort_preferences(user) -> dict[str, str]:
         for model_id, effort in raw.items()
         if str(model_id).strip() and isinstance(effort, str) and effort.strip()
     }
+
+
+def _remember_image_resolution(user, resolution: str) -> None:
+    saved = Users.update_wangh_image_resolution_by_id(str(user.id), resolution)
+    if saved is None:
+        raise RuntimeError("WangH image preference owner is unavailable")
+    try:
+        user.settings = saved.settings
+    except (AttributeError, TypeError):
+        # Immutable authentication views read the persisted value on the next request.
+        pass
 
 
 def _remember_reasoning_effort(user, model_id: str, effort: object) -> dict[str, str]:
@@ -1776,6 +1830,15 @@ def _managed_model_catalog(request: Request) -> dict[str, dict]:
         except (PermissionError, ValueError):
             continue
         managed[model_id] = model
+    aliases: dict[tuple[str, str], list[str]] = {}
+    for model_id, model in managed.items():
+        identity = _model_catalog_identity(model_id, model)
+        if (
+            identity is not None
+            and _model_value(model, "is_active") is not False
+            and _model_value(model, "hidden") is not True
+        ):
+            aliases.setdefault(identity, []).append(model_id)
     # Select the row edited by the Models page before applying visibility.
     # Otherwise hiding a native row exposes an older, public alias of it.
     managed = {
@@ -1784,6 +1847,11 @@ def _managed_model_catalog(request: Request) -> dict[str, dict]:
         if _model_value(model, "is_active") is not False
         and _model_value(model, "hidden") is not True
     }
+    # Retain known IDs for restored browser drafts after canonical deduplication.
+    # They resolve only through the surviving row's current access controls.
+    for model in managed.values():
+        identity = _model_catalog_identity(model["id"], model)
+        model["_wangh_alias_ids"] = tuple(aliases.get(identity, ()))
     _managed_model_catalog_cache = (state_token, connection_key, now, managed)
     if request_state is not None:
         setattr(request_state, "_wangh_managed_model_catalog", managed)
@@ -1827,6 +1895,20 @@ def _authorized_model_catalog(
     return authorized
 
 
+def _resolve_authorized_model_id(authorized: dict[str, dict], model_id: str) -> str:
+    if model_id in authorized:
+        return model_id
+    if not model_id:
+        return ""
+    matches = [
+        configured_id
+        for configured_id, model in authorized.items()
+        if _dsh_catalog_model_id(configured_id, model) == model_id
+        or model_id in model.get("_wangh_alias_ids", ())
+    ]
+    return matches[0] if len(matches) == 1 else ""
+
+
 def _initial_authorized_model_id(
     request: Request,
     authorized: dict[str, dict],
@@ -1834,19 +1916,9 @@ def _initial_authorized_model_id(
 ) -> str:
     """Resolve a new draft model before detached model discovery completes."""
 
-    def resolve(model_id: str) -> str:
-        if model_id in authorized:
-            return model_id
-        matches = [
-            configured_id
-            for configured_id, model in authorized.items()
-            if _dsh_catalog_model_id(configured_id, model) == model_id
-        ]
-        return matches[0] if len(matches) == 1 else ""
-
     requested_model = str(requested_model or "").strip()
     if requested_model:
-        return resolve(requested_model)
+        return _resolve_authorized_model_id(authorized, requested_model)
 
     configured = getattr(
         getattr(getattr(request, "app", None), "state", None), "config", None
@@ -1860,7 +1932,7 @@ def _initial_authorized_model_id(
         candidates = ()
     for candidate in candidates:
         model_id = str(candidate or "").strip()
-        resolved = resolve(model_id)
+        resolved = _resolve_authorized_model_id(authorized, model_id)
         if resolved:
             return resolved
     return next(iter(authorized), "")
@@ -2086,10 +2158,20 @@ def _project_model_page_display(model_id: str, model: dict, source: dict) -> dic
         projected.pop("tags", None)
     projected["groupLabel"] = model_group_name(model)
     projected["isImageModel"] = is_image_model(model)
+    if is_image_model(model):
+        from open_webui.utils.image_generation import image_generation_catalog
+
+        projected["imageGeneration"] = image_generation_catalog()
+        projected.pop("reasoning", None)
+        projected.pop("preferredReasoningEffort", None)
+    else:
+        projected.pop("imageGeneration", None)
     projected.pop("iconUrl", None)
     declared_input = _declared_input_modalities(model)
     if declared_input is not None:
         projected["inputModalities"] = declared_input
+    projected["outputModalities"] = _model_output_modalities(model)
+    projected["price"] = published_price(_dsh_catalog_model_id(model_id, model))
     return projected
 
 
@@ -2206,7 +2288,7 @@ def _project_model_groups(
             if isinstance(raw_efforts, list)
             else set()
         )
-        if preferred and preferred in valid_efforts:
+        if preferred and preferred in valid_efforts and not is_image_model(model):
             projected["preferredReasoningEffort"] = preferred
         else:
             projected.pop("preferredReasoningEffort", None)
@@ -2289,6 +2371,7 @@ def _project_session_model_state_response(
     body: bytes,
     request: Request,
     user,
+    context: Optional[DshChatContext] = None,
 ) -> bytes:
     """Project the complete authorized DSH session model directory."""
 
@@ -2374,6 +2457,11 @@ def _project_session_model_state_response(
                 current.pop("reasoningEffort", None)
             else:
                 current["reasoningEffort"] = effort
+            if is_image_model(model):
+                current.pop("reasoningEffort", None)
+                current["imageGeneration"] = _session_image_options(context, model_id, user)
+            else:
+                current.pop("imageGeneration", None)
             value["current"] = current
             # The managed route was synchronized before this RPC. A removed
             # run-scoped route may be the durable native selection, but its
@@ -2408,6 +2496,15 @@ def _normalize_session_model_selection(
     normalized_payload = dict(payload)
     normalized_payload["provider"] = managed_dsh_provider_name(model_id)
     normalized_payload["model"] = model_id
+    if is_image_model(model):
+        from open_webui.utils.image_generation import normalize_image_options
+
+        normalized_payload["imageGeneration"] = normalize_image_options(
+            payload.get("imageGeneration", _default_image_options(user))
+        )
+        normalized_payload.pop("reasoningEffort", None)
+    else:
+        normalized_payload.pop("imageGeneration", None)
     return {**envelope, "payload": normalized_payload}, match
 
 
@@ -2417,6 +2514,7 @@ def _persist_dsh_selection_response(
     user,
     context: DshChatContext,
     requested_effort: object = None,
+    requested_image_options: object = None,
 ) -> tuple[bytes, Optional[Response]]:
     """Persist only a selection DSH accepted, then project its alias back."""
 
@@ -2452,6 +2550,9 @@ def _persist_dsh_selection_response(
         )
     model_id, model = match
     protocol = protocol_for_model(model)
+    from open_webui.utils.image_generation import normalize_image_options
+
+    image_options = normalize_image_options(requested_image_options or _default_image_options(user)) if is_image_model(model) else None
     session_id = str(_session_value(context.session, "id") or "")
     if session_id:
         try:
@@ -2460,6 +2561,7 @@ def _persist_dsh_selection_response(
                 user_id=str(user.id),
                 model_id=model_id,
                 protocol=protocol,
+                **({"image_options": image_options} if image_options is not None else {}),
             )
         except Exception:
             log.exception(
@@ -2475,6 +2577,7 @@ def _persist_dsh_selection_response(
         persisted = _update_ephemeral_draft(
             str(user.id), context.chat_id, model_id=model_id, protocol=protocol,
             initialized_model_id=model_id,
+            image_options=image_options,
         )
     if not persisted:
         return body, _rpc_error(
@@ -2489,12 +2592,18 @@ def _persist_dsh_selection_response(
     # effort the next time they select this exact model.
     resolved_effort = str(
         requested_effort or selected.get("reasoningEffort") or ""
-    ).strip()
+    ).strip() if image_options is None else ""
     if resolved_effort:
         _remember_reasoning_effort(user, model_id, resolved_effort)
+    if image_options is not None:
+        _remember_image_resolution(user, image_options["resolution"])
     projected = dict(selected)
     projected["provider"] = _public_dsh_group_name(model_id, model)
     projected["model"] = model_id
+    if image_options is not None:
+        projected["imageGeneration"] = image_options
+    else:
+        projected.pop("imageGeneration", None)
     if resolved_effort:
         projected["reasoningEffort"] = resolved_effort
     else:
@@ -2523,8 +2632,17 @@ def _agent_mode_document(user) -> dict:
     document = dict(raw) if isinstance(raw, dict) else {}
     items = document.get("items")
     document["items"] = dict(items) if isinstance(items, dict) else {}
-    document["default"] = str(document.get("default") or "standard").strip().lower()
+    document["default"] = str(document.get("default") or "minimal").strip().lower()
+    permission = document.get("default_permission")
+    document["default_permission"] = (
+        permission if permission in {"read-only", "workspace-write", "danger-full-access"}
+        else "workspace-write"
+    ) if isinstance(permission, str) else "workspace-write"
     return document
+
+
+def _default_terminal_permission(user) -> str:
+    return _agent_mode_document(user)["default_permission"]
 
 
 def _mode_from_document(document: dict, value: object) -> tuple[str, dict]:
@@ -2678,6 +2796,24 @@ def _update_agent_modes(user, mutate) -> dict:
     return updated
 
 
+def _set_default_agent_mode(user, requested: object) -> str:
+    mode_id, _ = _agent_mode(user, requested)
+
+    def make_default(document: dict) -> dict:
+        _mode_from_document({**document, "items": dict(document.get("items") or {})}, mode_id)
+        return {**document, "default": mode_id, "items": dict(document.get("items") or {})}
+
+    _update_agent_modes(user, make_default)
+    return mode_id
+
+
+def _set_default_terminal_permission(user, preset: str) -> str:
+    if preset not in {"read-only", "workspace-write", "danger-full-access"}:
+        raise ValueError("Invalid permission preset")
+    _update_agent_modes(user, lambda document: {**document, "default_permission": preset})
+    return preset
+
+
 def _agent_mode_error(rpc_id: object, mode_id: object, reason: str) -> Response:
     return _rpc_error(
         rpc_id,
@@ -2719,7 +2855,8 @@ def _local_agent_mode_rpc(user, envelope: dict) -> Optional[Response]:
 
             def create(document: dict) -> dict:
                 current = {
-                    "default": str(document.get("default") or "standard")
+                    **document,
+                    "default": str(document.get("default") or "minimal")
                     .strip()
                     .lower(),
                     "items": dict(document.get("items") or {}),
@@ -2756,9 +2893,10 @@ def _local_agent_mode_rpc(user, envelope: dict) -> Optional[Response]:
                 if mode_id not in items:
                     raise ValueError("Mode not found")
                 items.pop(mode_id)
-                default = str(document.get("default") or "standard").strip().lower()
+                default = str(document.get("default") or "minimal").strip().lower()
                 return {
-                    "default": "standard" if default == mode_id else default,
+                    **document,
+                    "default": "minimal" if default == mode_id else default,
                     "items": items,
                 }
 
@@ -2805,15 +2943,7 @@ def _local_agent_mode_rpc(user, envelope: dict) -> Optional[Response]:
         patch = payload.get("patch")
         requested = patch.get("default") if isinstance(patch, dict) else None
         try:
-            mode_id, _ = _agent_mode(user, requested)
-
-            def make_default(document: dict) -> dict:
-                return {
-                    "default": mode_id,
-                    "items": dict(document.get("items") or {}),
-                }
-
-            _update_agent_modes(user, make_default)
+            mode_id = _set_default_agent_mode(user, requested)
         except ValueError:
             return _preset_rpc_error(rpc_id, requested, user)
         return _rpc_ok(
@@ -2852,9 +2982,9 @@ def _save_agent_mode_selection(
         items = dict(document.get("items") or {})
         mode = items.get(mode_id)
         if not isinstance(mode, dict):
-            return {"default": document.get("default", "standard"), "items": items}
+            return {**document, "default": document.get("default", "minimal"), "items": items}
         items[mode_id] = {**mode, domain: list(dict.fromkeys(selected))}
-        return {"default": document.get("default", "standard"), "items": items}
+        return {**document, "default": document.get("default", "minimal"), "items": items}
 
     _update_agent_modes(user, save)
 
@@ -3665,6 +3795,7 @@ def _normalize_scoped_rpc_envelope(
     if method == "session.create":
         normalized["sessionId"] = context.harness_session_id
         normalized["cwd"] = context.workspace_root
+        normalized["permissionPreset"] = _default_terminal_permission(user)
         normalized.pop("workspaceId", None)
         if "agentPreset" not in normalized:
             mode_id = _session_agent_mode(context)
@@ -4136,6 +4267,8 @@ async def _handoff_scoped_prompt(
             "agent_mode": mode_id,
             "dsh_native": True,
             "dsh_unmaterialized_draft": was_draft,
+            "permission_preset": _default_terminal_permission(user),
+            **({"image_generation": _session_image_options(context, model_id, user)} if is_image_model(model) else {}),
             **({"dsh_edit_before_seq": edit_before_seq} if edit_before_seq is not None else {}),
             "api_request": False,
         }
@@ -4560,16 +4693,9 @@ def _upstream_url(target: DshProxyTarget, path: str, query: str) -> str:
 def _terminal_scope(
     user_id: str, chat_id: str, workspace_root: str | None = None
 ) -> str:
-    """Return the stable scope that owns one PTY and one lease.
+    """Own terminals by conversation even when project files are shared."""
 
-    A DSH worker is shared, but a shell must never cross a workspace boundary.
-    Project workspaces therefore share a terminal across their conversations;
-    an unbound conversation falls back to its chat id.  The optional argument
-    keeps the two-argument helpers source-compatible with older callers/tests.
-    """
-
-    scope = str(workspace_root or chat_id).strip() or str(chat_id)
-    return f"{user_id}:{scope}"
+    return json.dumps([str(user_id), str(chat_id), workspace_root or ""], separators=(",", ":"))
 
 
 def _terminal_session_id(
@@ -4578,7 +4704,7 @@ def _terminal_session_id(
     workspace_root: str | None = None,
     slot: int = 0,
 ) -> str:
-    """Return a deterministic PTY identity for one user/workspace tab."""
+    """Return a deterministic PTY identity for one conversation tab."""
 
     scope = _terminal_scope(user_id, chat_id, workspace_root)
     seed = f"wangh:terminal:{scope}"
@@ -4593,7 +4719,7 @@ def _terminal_key(
     workspace_root: str | None = None,
     slot: int = 0,
 ) -> tuple[int, str, str]:
-    # Lease/lock ownership follows the workspace scope, not the browser route.
+    # Shared project paths never imply shared process or permission ownership.
     scope = _terminal_scope(str(user_id), str(chat_id), workspace_root)
     if slot:
         scope = f"{scope}:slot:{slot}"
@@ -4953,7 +5079,7 @@ async def _terminal_sandbox_mode(request, user, context: DshChatContext) -> str:
         not _session_value(context.session, "id")
         and native_draft_id != context.harness_session_id
     ):
-        return "workspace-write"
+        return _default_terminal_permission(user)
     target = await _resolve_target(
         request,
         user,
@@ -4981,46 +5107,96 @@ async def _terminal_sandbox_mode(request, user, context: DshChatContext) -> str:
     return mode
 
 
-async def _apply_terminal_permission_command(
+async def _apply_terminal_permission_change(
     request: Request, user, context: DshChatContext, envelope: dict
 ) -> Response:
-    """Keep open browser PTYs at their original mode until the user closes them."""
-    args = envelope["payload"]["args"]
-    requested = args["line"].strip().split()[1]
+    """Close only confirmed, owned browser terminals before the native change."""
+    command = envelope.get("method") == "commands/execute"
+    payload = envelope["payload"]
+    if command:
+        words = payload["args"]["line"].strip().split()
+        requested = words[1] if len(words) >= 2 else ""
+        confirmed = words[2:] == ["--close-terminals"]
+        valid = len(words) == 2 or confirmed
+    else:
+        requested = payload.get("preset")
+        confirmed = payload.get("closeTerminals", False)
+        valid = isinstance(confirmed, bool)
+    if not valid or requested not in ("read-only", "workspace-write", "danger-full-access"):
+        return _rpc_error(
+            envelope.get("rpcId"), code="bad-request", message="Invalid permission preset",
+            details={"issues": []},
+        )
     async with _terminal_permission_lock(request, user, context):
         redis = _terminal_coordination_redis(request)
+        slots = [
+            (
+                _terminal_key(str(user.id), context.chat_id, context.workspace_root, slot),
+                _terminal_session_id(str(user.id), context.chat_id, context.workspace_root, slot),
+            )
+            for slot in range(_TERMINAL_TAB_LIMIT)
+        ]
         if redis is None:
-            active = any(
-                _terminal_key(str(user.id), context.chat_id, context.workspace_root, slot)
-                in _terminal_leases
-                for slot in range(_TERMINAL_TAB_LIMIT)
-            )
+            leases = [_terminal_leases.get(key) for key, _ in slots]
         else:
-            terminal_ids = [
-                _terminal_session_id(str(user.id), context.chat_id, context.workspace_root, slot)
-                for slot in range(_TERMINAL_TAB_LIMIT)
-            ]
-            leases = await asyncio.gather(*(
-                redis.get(_terminal_redis_key(terminal_id))
-                for terminal_id in terminal_ids
+            values = await asyncio.gather(*(
+                redis.get(_terminal_redis_key(terminal_id)) for _, terminal_id in slots
             ))
-            active = any(lease is not None for lease in leases)
-        if active and requested != await _terminal_sandbox_mode(request, user, context):
-            return _rpc_error(
-                envelope.get("rpcId"),
-                code="terminal-permission-active",
-                message="Close the workspace terminals before changing permissions",
-            )
+            leases = [
+                decoded.partition(":")[2] if (decoded := _decode_redis_value(value)) else None
+                for value in values
+            ]
+        if any(leases):
+            current = await _terminal_sandbox_mode(request, user, context)
+            if requested != current:
+                if not confirmed:
+                    if command:
+                        return _rpc_error(
+                            envelope.get("rpcId"), code="command-error",
+                            message="Confirm stopping this conversation's terminals before changing permissions",
+                        )
+                    return _rpc_ok(envelope.get("rpcId"), {"applied": False, "currentValue": current})
+                active_run = await asyncio.to_thread(
+                    _active_dsh_run_for_context, context, user, context.harness_session_id
+                )
+                if active_run is not None:
+                    return _rpc_error(
+                        envelope.get("rpcId"), code="agent-busy",
+                        message="Stop the current response before changing permissions",
+                        details={"reason": "response-running"},
+                    )
+                terminal_target = await _resolve_terminal_target(
+                    request, user, context_id=context.terminal_context_id
+                )
+
+                async def close_owned_terminal(key, terminal_id, lease):
+                    if not lease:
+                        return
+                    async with _terminal_distributed_lock(redis, terminal_id):
+                        if await _terminal_lease_matches(redis, key, terminal_id, lease, "created", "attached"):
+                            await _delete_terminal(terminal_target, terminal_id)
+                            _cancel_terminal_expiry(key)
+                            await _release_terminal_lease(redis, key, terminal_id, lease, "created", "attached")
+
+                results = await asyncio.gather(*(
+                    close_owned_terminal(key, terminal_id, lease)
+                    for (key, terminal_id), lease in zip(slots, leases)
+                ), return_exceptions=True)
+                if any(isinstance(result, BaseException) for result in results):
+                    return _rpc_error(
+                        envelope.get("rpcId"), code="permission-change-failed",
+                        message="Could not stop this conversation's terminals; permissions were not changed",
+                    )
         target = await _resolve_target(
             request, user, context_id=context.terminal_context_id,
             affinity_key=context.harness_session_id, agent_session=context.session,
         )
         try:
             value = await _target_rpc(
-                target, "commands/execute", envelope["payload"], rpc_id=envelope["rpcId"]
+                target, envelope["method"], payload, rpc_id=envelope["rpcId"]
             )
         except (aiohttp.ClientError, asyncio.TimeoutError, RuntimeError) as error:
-            log.info("Permission command unavailable for chat %s: %s", context.chat_id, error)
+            log.info("Permission change unavailable for chat %s: %s", context.chat_id, error)
             return _rpc_error(
                 envelope.get("rpcId"), code="permission-unavailable",
                 message="Conversation permissions are unavailable",
@@ -5585,6 +5761,7 @@ def rewrite_dsh_html(
     session_id: Optional[str] = None,
     storage_namespace: Optional[str] = None,
     embedded: bool = False,
+    read_only: bool = False,
     workspace_root: Optional[str] = None,
     model_icon_url: Optional[str] = None,
     model_identity: Optional[dict[str, object]] = None,
@@ -5626,6 +5803,8 @@ def rewrite_dsh_html(
         )
     if embedded:
         assignments.append("window.__DSH_EMBEDDED__ = true")
+    if read_only:
+        assignments.append("window.__DSH_READ_ONLY__ = true")
     if workspace_root:
         assignments.append(
             "window.__DSH_WORKSPACE_ROOT__ = "
@@ -5779,6 +5958,7 @@ async def _proxy_http(
     if context is None and path.strip("/") in {
         "api/session.prompt",
         "api/commands/execute",
+        "api/session.setPermission",
     }:
         # A bare DSH surface must never become an alternate execution path:
         # only a chat-scoped request can create an AgentRun and enter WangH's
@@ -5838,6 +6018,14 @@ async def _proxy_http(
             if rejected is not None:
                 return rejected
             normalized_path = path.strip("/")
+            if normalized_path == "api/session.setPermission":
+                if envelope.get("method") != "session.setPermission":
+                    return _rpc_error(
+                        envelope.get("rpcId"), code="bad-request",
+                        message="DSH permission method does not match its path",
+                        details={"issues": []},
+                    )
+                return await _apply_terminal_permission_change(request, user, context, envelope)
             if normalized_path == "api/session.cancel" and envelope.get("method") == "session.cancel":
                 active_run = _active_dsh_run_for_context(
                     context, user, envelope["payload"]["sessionId"]
@@ -5858,13 +6046,13 @@ async def _proxy_http(
                 args = envelope["payload"]["args"]
                 if (
                     isinstance(args.get("line"), str)
-                    and args["line"].strip().split() in (
+                    and args["line"].strip().split()[:2] in (
                         ["/permission", "read-only"],
                         ["/permission", "workspace-write"],
                         ["/permission", "danger-full-access"],
                     )
                 ):
-                    return await _apply_terminal_permission_command(
+                    return await _apply_terminal_permission_change(
                         request, user, context, envelope
                     )
                 if (
@@ -5893,9 +6081,12 @@ async def _proxy_http(
                 ):
                     await _select_initial_context_model(target, request, user, context)
             if normalized_path == "api/session.selectModel":
-                envelope, selection = _normalize_session_model_selection(
-                    envelope, request, user, context
-                )
+                try:
+                    envelope, selection = _normalize_session_model_selection(
+                        envelope, request, user, context
+                    )
+                except ValueError as error:
+                    return _rpc_error(envelope.get("rpcId"), code="bad-request", message=str(error), details={"issues": []})
                 if selection is None:
                     payload = envelope.get("payload") or {}
                     return _rpc_error(
@@ -5926,8 +6117,14 @@ async def _proxy_http(
                     context,
                     normalized_envelope,
                 )
+            forwarded_envelope = normalized_envelope
+            if normalized_path == "api/session.selectModel":
+                forwarded_envelope = {
+                    **normalized_envelope,
+                    "payload": {key: value for key, value in normalized_envelope["payload"].items() if key != "imageGeneration"},
+                }
             request_body = json.dumps(
-                normalized_envelope,
+                forwarded_envelope,
                 ensure_ascii=True,
                 separators=(",", ":"),
             ).encode("utf-8")
@@ -6037,15 +6234,17 @@ async def _proxy_http(
                 if rewritten is not None:
                     body = rewritten
         elif path.strip("/") == "api/session.models":
-            body = _project_session_model_state_response(body, request, user)
+            body = _project_session_model_state_response(body, request, user, context)
         else:
             requested_effort = None
+            requested_image_options = None
             if isinstance(normalized_envelope, dict):
                 request_payload = normalized_envelope.get("payload")
                 if isinstance(request_payload, dict):
                     requested_effort = request_payload.get("reasoningEffort")
+                    requested_image_options = request_payload.get("imageGeneration")
             body, persistence_error = _persist_dsh_selection_response(
-                body, request, user, context, requested_effort
+                body, request, user, context, requested_effort, requested_image_options
             )
             if persistence_error is not None:
                 return persistence_error
@@ -6387,6 +6586,51 @@ async def dsh_web_static_document_proxy(
     user=Depends(get_verified_user),
 ) -> Response:
     return await _proxy_http(request, request.url.path.rsplit("/", 1)[-1], user)
+
+
+@router.get("/modes")
+async def get_dsh_agent_modes(user=Depends(get_verified_user)) -> dict:
+    document = _agent_mode_document(user)
+    items = [{"id": "minimal", "name": "Chat"}, {"id": "standard", "name": "Work"}]
+    items.extend(
+        {"id": mode_id, "name": str(mode.get("name") or mode_id)}
+        for mode_id, mode in document["items"].items()
+        if isinstance(mode, dict)
+        and _AGENT_MODE_ID.fullmatch(mode_id)
+        and mode.get("base") in DSH_WIRE_AGENT_PRESETS
+    )
+    return {
+        "items": items,
+        "default": document["default"],
+        "default_permission": document["default_permission"],
+    }
+
+
+class DshDefaultModeForm(BaseModel):
+    mode: str = Field(min_length=1, max_length=80)
+
+
+@router.put("/modes/default")
+async def set_dsh_default_agent_mode(
+    form: DshDefaultModeForm, user=Depends(get_verified_user)
+) -> dict:
+    try:
+        mode = await asyncio.to_thread(_set_default_agent_mode, user, form.mode)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    return {"default": mode}
+
+
+class DshDefaultPermissionForm(BaseModel):
+    preset: Literal["read-only", "workspace-write", "danger-full-access"]
+
+
+@router.put("/modes/default-permission")
+async def set_dsh_default_terminal_permission(
+    form: DshDefaultPermissionForm, user=Depends(get_verified_user)
+) -> dict:
+    preset = await asyncio.to_thread(_set_default_terminal_permission, user, form.preset)
+    return {"default_permission": preset}
 
 
 @router.get("/chats/{chat_id}/_wangh/workspace")
@@ -7277,7 +7521,7 @@ async def create_dsh_chat_terminal(
         sandbox_mode = await _terminal_sandbox_mode(request, user, context)
         async with _terminal_distributed_lock(redis, terminal_id):
             _cancel_terminal_expiry(key)
-            # Opening the same workspace again is a reconnect, not a new shell.
+            # Opening the same conversation tab again reconnects its shell.
             # Recreating an already-live PTY loses scrollback and leaks the old
             # process when the deterministic X-Session-Id is reused.
             reusable = await _terminal_is_reusable(

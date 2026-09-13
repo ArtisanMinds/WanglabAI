@@ -2,7 +2,7 @@
 
 [English](README.md) | 中文
 
-对话 UI 的动态附件呈现插件。它通过 `ctx.slots.inject` 等待 conversation 包声明 `conversation.input.attachments` 与 `conversation.message.images`，随后注册输入框附件栏、文档拖放目标、聊天历史图片画廊和原图灯箱。conversation slot 持有方提供附件数据、图片加载、预览与移除回调及其命名空间翻译器；呈现组件保持纯 props，且不从包入口导出。
+对话 UI 的动态附件呈现插件。它通过 `ctx.slots.inject` 等待 conversation 包声明 `conversation.input.attachments` 与 `conversation.message.images`，随后注册输入框附件栏、对话拖放目标、聊天历史图片画廊和原图灯箱。conversation slot 持有方提供附件数据、图片加载、预览与移除回调及其命名空间翻译器；呈现组件保持纯 props，且不从包入口导出。
 
 ## 附件栏
 
@@ -16,7 +16,9 @@
 
 ## 拖放遮罩
 
-`DropOverlay` 是文件拖拽悬停页面时的全视口邀请层：插画、标题，接受拖放时再加一行上限说明（`disabled` 换为禁用插画并隐藏上限行）。该层不接收指针事件——持有方的 document 级拖拽监听器负责 enter/leave 计数和接受与否的判定；遮罩只呈现状态。与灯箱一样经 body portal 渲染。
+`DropOverlay` 在已定位的对话拖放区域展示插画、标题与可接受文件的上限。输入框监听器绑定最近的 `data-conversation-drop-target`，忽略已处理事件和 Workspace 面板；遮罩以绝对定位 portal 渲染，不接收指针事件。系统文件拖入后又拖回桌面时，清除遮罩且不创建上传：文档退出、Escape、失焦、指针返回，以及连续一秒未收到拖拽事件都会释放状态，不依赖页面内的 `dragend`。旁边的 Workspace 上传仍可用，且不会变成输入框附件。[嵌入式对话状态决策](../../../.agents/notes/implemented/bug-fix/2026-09-12-embedded-conversation-state.md)说明路由与取消策略。
+
+粘贴文本卡片展示摘要、行数和输入框持有方提供的“按文本粘贴”操作，展示元数据不保留整段原文。字节进度和单独重试由[对话上传队列](../ui-conversation/README.md)负责。
 
 ## 模型体验
 
@@ -28,6 +30,5 @@
 
 ## 已知限制与暂缓事项
 
-- **上传进度以批次为单位** — 输入框报告正在执行的上传批次；每个文件上传成功后出现卡片，不显示字节级进度。
 - **灯箱无缩放与下载** — 预览仅以适配视口的尺寸渲染原图。
 - **灯箱不锁定焦点** — 它设置 `aria-modal` 并在关闭时归还焦点，但 Tab 仍可移动到背后的页面。

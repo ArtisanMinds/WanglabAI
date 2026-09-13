@@ -81,20 +81,26 @@ def apply_forced_ui_settings(user_settings: Optional[dict]) -> dict:
 def _initialize_model_preferences(request: Request, user, db: Session):
     if (dict(user.settings or {}).get("ui") or {}).get("modelPreferencesVersion") == "0.6.2":
         return user
-    from open_webui.routers.dsh_web import _authorized_model_catalog, _dsh_catalog_model_id
+    from open_webui.routers.dsh_web import _authorized_model_catalog, _resolve_authorized_model_id
 
-    catalog = _authorized_model_catalog(request, user, include_images=False)
-    defaults = []
-    for aliases in (
-        {"deepseek-flash"},
-        {"gpt-6-astra"},
-        {"gpt-5.6-sol", "5.6-sol", "ChatGPT 5.6 sol"},
-    ):
-        match = next((model_id for model_id, model in catalog.items()
-                      if model_id in aliases or _dsh_catalog_model_id(model_id, model) in aliases), None)
-        if match:
-            defaults.append(match)
-    return Users.initialize_model_preferences_by_id(user.id, defaults, db=db)
+    catalog = _authorized_model_catalog(request, user)
+    if not catalog:
+        return user
+    config = request.app.state.config
+
+    def allowed_defaults(value):
+        candidates = value.split(",") if isinstance(value, str) else value or []
+        resolved = (
+            _resolve_authorized_model_id(catalog, str(candidate).strip())
+            for candidate in candidates
+        )
+        return list(dict.fromkeys(model_id for model_id in resolved if model_id))
+
+    defaults = allowed_defaults(config.DEFAULT_MODELS)
+    pinned = allowed_defaults(config.DEFAULT_PINNED_MODELS)
+    if not defaults:
+        defaults = list(catalog)[:1]
+    return Users.initialize_model_preferences_by_id(user.id, defaults, pinned, db=db)
 
 
 ############################

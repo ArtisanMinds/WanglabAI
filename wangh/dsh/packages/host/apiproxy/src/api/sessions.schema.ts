@@ -107,6 +107,7 @@ export const sessionCreateRequestSchema = z.object({
   cwd: z.string().optional(),
   sessionId: sessionIdSchema.optional(),
   agentPreset: z.string().optional(),
+  permissionPreset: z.string().min(1).optional(),
 }).refine(
   payload => payload.workspaceId === undefined || payload.cwd === undefined,
   { message: 'session.create accepts workspaceId or cwd, not both' },
@@ -131,6 +132,19 @@ export const sessionImportHistoryRequestSchema = z.object({
 export const sessionImportHistoryValueSchema = z.object({
   sessionId: sessionIdSchema,
 }) satisfies z.ZodType<Wire<ResponseValue<'session.importHistory'>>>
+
+/** session.setPermission request; stopping live resources requires explicit consent. */
+export const sessionSetPermissionRequestSchema = z.object({
+  sessionId: sessionIdSchema,
+  preset: z.string().min(1),
+  closeTerminals: z.boolean().optional(),
+}) satisfies z.ZodType<Wire<RequestPayload<'session.setPermission'>>>
+
+/** session.setPermission response with the committed selection. */
+export const sessionSetPermissionValueSchema = z.object({
+  applied: z.boolean(),
+  currentValue: z.string().min(1),
+}) satisfies z.ZodType<Wire<ResponseValue<'session.setPermission'>>>
 
 /** session.rename request payload (raw title; host-side normalization decides acceptance). */
 export const sessionRenameRequestSchema = z.object({
@@ -187,10 +201,16 @@ export const sessionHistoryRequestSchema = z.object({
 }) satisfies z.ZodType<Wire<RequestPayload<'session.history'>>>
 
 /** Complete provider/model selection. */
+const imageGenerationOptionsSchema = z.object({
+  resolution: z.enum(['1K', '2K']),
+  aspectRatio: z.string().min(1),
+})
+
 export const modelSelectionSchema = z.object({
   provider: z.string().min(1),
   model: z.string().min(1),
   reasoningEffort: z.string().min(1).optional(),
+  imageGeneration: imageGenerationOptionsSchema.optional(),
 }) satisfies z.ZodType<Wire<ModelSelection>>
 
 /** One adapter-owned reasoning effort. */
@@ -213,8 +233,18 @@ export const modelCatalogModelSchema = z.object({
   description: z.string().optional(),
   // Deployments may use a same-origin relative path (the WangH proxy does).
   iconUrl: z.string().min(1).optional(),
-  inputModalities: z.array(z.union([z.literal('text'), z.literal('image')])).min(1).optional(),
+  inputModalities: z.array(z.union([z.literal('text'), z.literal('image'), z.literal('video')])).optional(),
+  outputModalities: z.array(z.union([z.literal('text'), z.literal('image')])).optional(),
+  price: z.discriminatedUnion('mode', [
+    z.object({ mode: z.literal('tokens'), input: z.number().nonnegative(), output: z.number().nonnegative() }),
+    z.object({ mode: z.literal('request'), request: z.number().nonnegative() }),
+    z.object({ mode: z.literal('unavailable') }),
+  ]).optional(),
   isImageModel: z.boolean().optional(),
+  imageGeneration: z.object({
+    resolutions: z.array(z.enum(['1K', '2K'])).min(1),
+    aspectRatios: z.array(z.string().min(1)).min(1),
+  }).optional(),
   reasoning: modelReasoningSchema.optional(),
   groupLabel: z.string().min(1).optional(),
   preferredReasoningEffort: z.string().min(1).optional(),
@@ -310,6 +340,7 @@ export const sessionSelectModelRequestSchema = z.object({
   provider: z.string().min(1),
   model: z.string().min(1),
   reasoningEffort: z.string().min(1).optional(),
+  imageGeneration: imageGenerationOptionsSchema.optional(),
 }) satisfies z.ZodType<Wire<RequestPayload<'session.selectModel'>>>
 
 /** session.selectModel response value. */

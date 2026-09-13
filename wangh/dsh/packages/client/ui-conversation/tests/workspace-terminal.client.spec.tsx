@@ -130,9 +130,9 @@ describe('WangH terminal panel', () => {
     expect(view.queryByRole('tab')).toBeNull()
   })
 
-  it('keeps PTYs across Session changes and caches them per workspace', async () => {
+  it('keeps independent terminals for conversations sharing a workspace', async () => {
     const socketCloses: ReturnType<typeof vi.fn>[] = []
-    const createTerminal = vi.fn((slot: number) => Promise.resolve({
+    const createTerminal = vi.fn((_chatId: string, slot: number) => Promise.resolve({
       lease: `lease-${String(createTerminal.mock.calls.length)}`,
       wsPath: `/terminal/ws?slot=${String(slot)}`,
       closePath: `/terminal?slot=${String(slot)}&generation=${String(createTerminal.mock.calls.length)}`,
@@ -169,13 +169,13 @@ describe('WangH terminal panel', () => {
     await act(async () => { await Promise.resolve(); await Promise.resolve() })
     fireEvent.click(view.getByRole('button', { name: 'New terminal' }))
     await act(async () => { await Promise.resolve(); await Promise.resolve() })
-    expect(createTerminal.mock.calls.map(([slot]) => slot)).toEqual([0, 1])
+    expect(createTerminal.mock.calls).toEqual([[SESSION, 0], [SESSION, 1]])
 
     workspace.sessionId = 'next-session-same-workspace' as SessionId
     view.rerender(renderDock())
     await act(async () => { await Promise.resolve(); await Promise.resolve() })
 
-    expect(createTerminal.mock.calls.map(([slot]) => slot)).toEqual([0, 1])
+    expect(createTerminal.mock.calls).toEqual([[SESSION, 0], [SESSION, 1], ['next-session-same-workspace', 0]])
     expect(closeTerminal).not.toHaveBeenCalled()
     expect(socketCloses.every(close => close.mock.calls.length === 0)).toBe(true)
 
@@ -183,14 +183,14 @@ describe('WangH terminal panel', () => {
     workspace.sessionId = 'project-b-session' as SessionId
     view.rerender(renderDock())
     await act(async () => { await Promise.resolve(); await Promise.resolve() })
-    expect(createTerminal.mock.calls.map(([slot]) => slot)).toEqual([0, 1, 0])
+    expect(createTerminal.mock.calls).toHaveLength(4)
     expect(closeTerminal).not.toHaveBeenCalled()
 
     workspace.root = '/workspace/project-a'
-    workspace.sessionId = 'return-to-project-a' as SessionId
+    workspace.sessionId = SESSION
     view.rerender(renderDock())
     await act(async () => { await Promise.resolve(); await Promise.resolve() })
-    expect(createTerminal.mock.calls.map(([slot]) => slot)).toEqual([0, 1, 0])
+    expect(createTerminal.mock.calls).toHaveLength(4)
 
     view.rerender(renderDock(false))
     await act(async () => { await Promise.resolve() })
@@ -198,7 +198,7 @@ describe('WangH terminal panel', () => {
     expect(socketCloses.every(close => close.mock.calls.length === 0)).toBe(true)
   })
 
-  it('evicts the least recently used workspace when four PTYs are active', async () => {
+  it('evicts the least recently used conversation when four PTYs are active', async () => {
     const createTerminal = vi.fn(() => {
       const lease = `lease-${String(createTerminal.mock.calls.length)}`
       return Promise.resolve({
@@ -232,7 +232,7 @@ describe('WangH terminal panel', () => {
     const view = render(renderDock())
     const selectWorkspace = async (name: string): Promise<void> => {
       workspace.root = `/workspace/${name}`
-      workspace.sessionId = `${name}-session` as SessionId
+      workspace.sessionId = name === 'a' ? SESSION : `${name}-session` as SessionId
       view.rerender(renderDock())
       await act(async () => { await Promise.resolve(); await Promise.resolve() })
     }
@@ -276,6 +276,7 @@ describe('WangH terminal panel', () => {
     const view = render(
       <TerminalPanel
         id="terminal-a"
+        chatId="chat-a"
         slot={0}
         active
         createTerminal={createTerminal}
@@ -286,7 +287,7 @@ describe('WangH terminal panel', () => {
     )
 
     await act(async () => { await Promise.resolve(); await Promise.resolve() })
-    expect(createTerminal).toHaveBeenCalledWith(0)
+    expect(createTerminal).toHaveBeenCalledWith('chat-a', 0)
     expect(connectTerminal).toHaveBeenCalledWith('/terminal/ws?lease=lease-a')
     ;(socket as unknown as { readyState: number }).readyState = WebSocket.OPEN
     act(() => { socket.onopen?.(new Event('open')) })
@@ -320,6 +321,7 @@ describe('WangH terminal panel', () => {
     const view = render(
       <TerminalPanel
         id="terminal-b"
+        chatId="chat-b"
         slot={1}
         active={false}
         createTerminal={createTerminal}
@@ -337,6 +339,7 @@ describe('WangH terminal panel', () => {
     view.rerender(
       <TerminalPanel
         id="terminal-b"
+        chatId="chat-b"
         slot={1}
         active
         createTerminal={createTerminal}
@@ -366,6 +369,7 @@ describe('WangH terminal panel', () => {
     const view = render(
       <TerminalPanel
         id="terminal-late"
+        chatId="chat-late"
         slot={2}
         active
         createTerminal={createTerminal}
@@ -386,7 +390,7 @@ describe('WangH terminal panel', () => {
     })
 
     expect(connectTerminal).not.toHaveBeenCalled()
-    expect(createTerminal).toHaveBeenCalledWith(2)
+    expect(createTerminal).toHaveBeenCalledWith('chat-late', 2)
     expect(closeTerminal).toHaveBeenCalledWith('/terminal?lease=lease-late')
   })
 })

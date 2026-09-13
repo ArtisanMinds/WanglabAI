@@ -11,6 +11,9 @@ const t = makeTranslate(en, commonEn)
 const TOOLS = [
   { name: 'read', description: 'Read files', enabled: true, required: true },
   { name: 'web_search', description: 'Search the web', enabled: false },
+  { name: 'subagent', description: 'Delegate work', enabled: false, group: 'subagents' as const },
+  { name: 'subagent_fork', description: 'Fork work', enabled: false, group: 'subagents' as const },
+  { name: 'workflow', description: 'Run workflow', enabled: false, group: 'subagents' as const },
 ]
 
 function props(preset = 'standard') {
@@ -28,12 +31,27 @@ function props(preset = 'standard') {
 afterEach(cleanup)
 
 describe('Extensions', () => {
-  it('opens Goal and Market without fetching a capability catalog', () => {
+  it('places the disabled-by-default subagent switch before Goal and Market', async () => {
     const value = props()
     render(<ExtensionControl {...value} />)
     fireEvent.click(screen.getByRole('button', { name: 'Extensions' }))
-    expect(screen.getAllByRole('menuitem').map(item => item.textContent)).toEqual(['Goal', 'Market'])
-    expect(value.listTools).not.toHaveBeenCalled()
+    expect(screen.getAllByRole('menuitem').map(item => item.textContent)).toEqual(['Subagents', 'Goal', 'Market'])
+    await waitFor(() => { expect(value.listTools).toHaveBeenCalledOnce() })
+    expect(screen.getByRole('menuitem', { name: 'Subagents' }).getAttribute('aria-pressed')).toBe('false')
+  })
+
+  it('toggles every delegation route together and preserves ordinary tools', async () => {
+    const value = props()
+    render(<ExtensionControl {...value} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Extensions' }))
+    const subagents = screen.getByRole('menuitem', { name: 'Subagents' }) as HTMLButtonElement
+    await waitFor(() => { expect(subagents.disabled).toBe(false) })
+    fireEvent.click(subagents)
+    await waitFor(() => { expect(subagents.getAttribute('aria-pressed')).toBe('true') })
+    expect(value.selectTools).toHaveBeenLastCalledWith(['read', 'subagent', 'subagent_fork', 'workflow'], true)
+    fireEvent.click(subagents)
+    await waitFor(() => { expect(subagents.getAttribute('aria-pressed')).toBe('false') })
+    expect(value.selectTools).toHaveBeenLastCalledWith(['read'], false)
   })
 
   it('inserts the manual goal command and closes the menu', () => {

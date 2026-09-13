@@ -2,7 +2,7 @@
 
 English | [中文](README.zh.md)
 
-Dynamic attachment presentation plugin for the conversation UI. It waits for the conversation package's `conversation.input.attachments` and `conversation.message.images` declarations through `ctx.slots.inject`, then registers the composer attachment rail, document drop target, chat-history image gallery, and original-image lightbox. The conversation slot owner supplies attachment data, image loading, preview and detach callbacks, and its namespace translator; presentation components remain pure props and are not exported from the package entry.
+Dynamic attachment presentation plugin for the conversation UI. It waits for the conversation package's `conversation.input.attachments` and `conversation.message.images` declarations through `ctx.slots.inject`, then registers the composer attachment rail, conversation drop target, chat-history image gallery, and original-image lightbox. The conversation slot owner supplies attachment data, image loading, preview and detach callbacks, and its namespace translator; presentation components remain pure props and are not exported from the package entry.
 
 ## Attachment rail
 
@@ -16,7 +16,9 @@ The rail uses one horizontally scrolling row whose scrollbar stays hidden. Circu
 
 ## Drop overlay
 
-`DropOverlay` is the full-viewport invitation shown while a file drag is over the page: illustration, title, and a limits line while drops are accepted (`disabled` swaps the blocked illustration and hides the limits line). The layer is pointer-inert — the owner's document-level drag listeners keep the enter/leave count and decide accept/reject; the overlay only shows state. It portals to the body like the lightbox.
+`DropOverlay` fills the positioned conversation drop region with its illustration, title, and accepted-drop limits. Composer listeners attach to the nearest `data-conversation-drop-target` and ignore claimed events and Workspace panels. The pointer-inert overlay uses an absolute portal. Returning an OS drag to the desktop clears it without dropping or uploading: document exit, Escape, blur, pointer return, and a one-second expiry without drag events all release state. In-page `dragend` is not required. Workspace uploads remain available beside it and never become composer attachments. The [embedded conversation state decision](../../../.agents/notes/implemented/bug-fix/2026-09-12-embedded-conversation-state.md) owns routing and cancellation.
+
+Pasted-text cards show an excerpt, line count, and Paste as text action supplied by the composer owner. They do not retain the entire text in presentation metadata. Byte progress and individual retries belong to the [conversation upload queue](../ui-conversation/README.md).
 
 ## Model Experience
 
@@ -28,6 +30,5 @@ None; this package neither assembles nor sends a provider request.
 
 ## Known Limitations and Deferred Work
 
-- **Upload progress is batch-level** — the composer reports an active upload batch; file cards appear after each successful upload and do not display byte-level progress.
 - **No zoom or download in the lightbox** — the preview renders the original at fit-to-viewport size only.
 - **The lightbox does not trap focus** — it sets `aria-modal` and restores focus on close, but Tab can reach the page behind it.

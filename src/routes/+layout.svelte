@@ -19,10 +19,7 @@
 		mobile,
 		socket,
 		chatId,
-		chatTitle,
-		chatTitleUpdates,
 		chats,
-		pinnedChats,
 		tags,
 		isLastActiveTab,
 		isApp,
@@ -47,6 +44,7 @@
 	import { WEBUI_BASE_URL, WEBUI_BUILD_HASH } from '$lib/constants';
 	import { bestMatchingLanguage, removeDetails } from '$lib/utils';
 	import { setTextScale } from '$lib/utils/text-scale';
+	import { applyChatActivity, applyChatTitle, applyChatUpdatedAt, reconcileChatStates, resetChatState } from '$lib/utils/chatState';
 
 	import NotificationToast from '$lib/components/NotificationToast.svelte';
 	import AppSidebar from '$lib/components/app/AppSidebar.svelte';
@@ -146,6 +144,7 @@
 			if (localStorage.getItem('token')) {
 				// Emit user-join event with auth token
 				_socket.emit('user-join', { auth: { token: localStorage.token } });
+				reconcileChatStates();
 			} else {
 				console.warn('No token found in localStorage, user-join event not emitted');
 			}
@@ -177,25 +176,29 @@
 	let titleOwnerId;
 	$: if (titleOwnerId !== $user?.id) {
 		titleOwnerId = $user?.id;
-		chatTitleUpdates.set({});
+		resetChatState();
 	}
 	const chatEventHandler = async (event) => {
 		const type = event?.data?.type ?? null;
 		const data = event?.data?.data ?? null;
 		if (type === 'chat:title') {
 			if (typeof event.chat_id !== 'string' || typeof data !== 'string' || !data.trim()) return;
-			const id = event.chat_id;
-			chatTitleUpdates.update((titles) => ({ ...titles, [id]: data }));
-			chats.update((list) => list?.map((chat) => chat.id === id ? { ...chat, title: data } : chat));
-			pinnedChats.update((list) => list.map((chat) => chat.id === id ? { ...chat, title: data } : chat));
-			if (id === $chatId) chatTitle.set(data);
+			applyChatTitle(event.chat_id, data);
+			return;
+		}
+		if (type === 'chat:active') {
+			applyChatActivity(event.chat_id, data?.active);
+			applyChatUpdatedAt(event.chat_id, data?.updated_at);
+			if (data?.active === false) reconcileChatStates([event.chat_id]);
 			return;
 		}
 		if (type === 'chat:tags') {
 			if (event.chat_id !== $chatId) tags.set(await getAllTags(localStorage.token));
 			return;
 		}
-		if (type !== 'chat:completion' || data?.done !== true || !$isLastActiveTab) return;
+		if (type !== 'chat:completion' || data?.done !== true) return;
+		reconcileChatStates([event.chat_id]);
+		if (!$isLastActiveTab) return;
 		const reason = data.finish_reason ?? data.choices?.[0]?.finish_reason;
 		if (reason === 'aborted' || reason === 'cancelled') return;
 		const failed = Boolean(data.error) || reason === 'error' || reason === 'blocked';
@@ -334,6 +337,7 @@
 
 				// Check token expiry when the tab becomes active
 				checkTokenExpiry();
+				reconcileChatStates();
 			}
 		};
 
@@ -497,6 +501,7 @@
 
 	onDestroy(() => {
 		bc.close();
+		resetChatState();
 	});
 </script>
 

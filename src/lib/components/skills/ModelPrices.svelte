@@ -4,6 +4,8 @@
 	import type { Writable } from 'svelte/store';
 	import { WEBUI_API_BASE_URL } from '$lib/constants';
 	import Spinner from '$lib/components/common/Spinner.svelte';
+	import { ArrowRight, Type } from 'lucide-svelte';
+	import Photo from '$lib/components/icons/Photo.svelte';
 
 	type Rates = { input?: number; output?: number };
 	type PriceModel = {
@@ -11,31 +13,26 @@
 		name: string;
 		groupLabel: string;
 		groupIconUrl: string;
+		inputModalities: string[];
+		outputModalities: string[];
 		price: Rates & { mode: 'tokens' | 'request' | 'unavailable'; request?: number };
 	};
 	const i18n: Writable<I18n> = getContext('i18n');
 	let items: PriceModel[] = [];
-	let query = '';
 	let loading = true;
 	let error = false;
 	let controller: AbortController | undefined;
-	$: filtered = items.filter((model) =>
-		`${model.name} ${model.groupLabel}`
-			.toLocaleLowerCase()
-			.includes(query.trim().toLocaleLowerCase())
-	);
-	$: groups = [...new Set(filtered.map((model) => model.groupLabel))].map((name) => ({
+	$: groups = [...new Set(items.map((model) => model.groupLabel))].map((name) => ({
 		name,
-		models: filtered.filter((model) => model.groupLabel === name)
+		models: items.filter((model) => model.groupLabel === name)
 	}));
-	$: money = new Intl.NumberFormat($i18n.language, {
-		style: 'currency',
-		currency: 'USD',
-		currencyDisplay: 'narrowSymbol',
+	$: numberFormat = new Intl.NumberFormat($i18n.language, {
+		style: 'decimal',
 		minimumFractionDigits: 0,
 		maximumFractionDigits: 6
 	});
-	const amount = (value: number | undefined) => (value === undefined ? '-' : money.format(value));
+	const amount = (value: number | undefined) =>
+		value === undefined ? '-' : numberFormat.format(value);
 
 	async function load() {
 		controller?.abort();
@@ -64,17 +61,8 @@
 </script>
 
 <div class="prices">
-	<div class="price-toolbar">
-		<input
-			type="search"
-			bind:value={query}
-			aria-label={$i18n.t('Search Models')}
-			placeholder={$i18n.t('Search Models')}
-		/>
-	</div>
-	<div class="price-unit">{$i18n.t('Price per million tokens')}</div>
 	{#if error}<p role="alert" class="price-error">
-			{$i18n.t('Model prices could not be loaded.')}
+			{$i18n.t('Model information could not be loaded.')}
 		</p>{/if}
 	<div class="price-list" aria-busy={loading}>
 		{#if loading && !items.length}<div class="price-empty"><Spinner className="size-5" /></div>
@@ -84,25 +72,83 @@
 				<h3><img src={group.models[0].groupIconUrl} alt="" />{group.name}</h3>
 				<div class="table-scroll">
 					<table>
-						<thead
-							><tr
-								><th scope="col">{$i18n.t('Model')}</th><th scope="col">{$i18n.t('Input')}</th><th
-									scope="col">{$i18n.t('Output')}</th
-								></tr
-							></thead
-						>
+						<colgroup>
+							<col class="model-column" />
+							<col class="modality-column" />
+							<col class="price-column" />
+						</colgroup>
+						<thead>
+							<tr>
+								<th scope="col" class="model-heading">{$i18n.t('Model')}</th>
+								<th scope="col">{$i18n.t('Modalities')}</th>
+								<th scope="col" class="numeric">{$i18n.t('Price')}</th>
+							</tr>
+						</thead>
 						<tbody>
 							{#each group.models as model (model.id)}
 								<tr>
 									<th scope="row">{model.name}</th>
-									<td>{amount(model.price.mode === 'request' ? 0 : model.price.input)}</td>
-									<td class:price-note={model.price.mode === 'unavailable'}
-										>{model.price.mode === 'request'
-											? `${amount(model.price.request)} / ${$i18n.t('request')}`
-											: model.price.mode === 'unavailable'
-												? $i18n.t('Price unavailable')
-												: amount(model.price.output)}</td
+									<td>
+										<div class="modality-list">
+											{#each [model.inputModalities, model.outputModalities] as modalities, direction}
+												{#if direction === 1}<ArrowRight
+														size={12}
+														strokeWidth={1.5}
+														aria-hidden="true"
+													/>{/if}
+												<div class="modality-group">
+													{#each ['text', 'image'] as modality}
+														{@const enabled = modalities.includes(modality)}
+														{@const label = `${$i18n.t(direction === 0 ? 'Input' : 'Output')}: ${$i18n.t(modality === 'text' ? 'Text' : 'Image modality')}${enabled ? '' : ` (${$i18n.t('Not supported')})`}`}
+														<span
+															class="modality-icon"
+															class:enabled
+															role="img"
+															aria-label={label}
+															title={label}
+														>
+															{#if modality === 'text'}<Type
+																	size={16}
+																	strokeWidth={1.5}
+																	aria-hidden="true"
+																/>
+															{:else}<Photo className="size-4" />{/if}
+														</span>
+													{/each}
+												</div>
+											{/each}
+										</div>
+									</td>
+									<td
+										class="numeric"
+										class:price-note={model.price.mode === 'unavailable'}
 									>
+										{#if model.price.mode === 'unavailable'}{$i18n.t('Price unavailable')}
+										{:else}
+											<div class="model-rate">
+												<span class="rate"
+													><span class="direction-rate"
+														>{$i18n.t('Input')}
+														{amount(model.price.mode === 'request' ? 0 : model.price.input)}</span
+													>
+													/
+													<span class="direction-rate"
+														>{$i18n.t('Output')}
+														{amount(
+															model.price.mode === 'request'
+																? model.price.request
+																: model.price.output
+														)}</span
+													></span
+												>
+												<span class="price-unit"
+													>{$i18n.t(
+														model.price.mode === 'request' ? 'per request' : 'per million tokens'
+													)}</span
+												>
+											</div>
+										{/if}
+									</td>
 								</tr>
 							{/each}
 						</tbody>
@@ -122,33 +168,57 @@
 		flex-direction: column;
 		padding: 18px 24px 24px;
 	}
-	.price-toolbar {
-		display: flex;
-		align-items: center;
-		gap: 12px;
-	}
-	.price-toolbar input {
-		flex: 1;
-		min-width: 0;
-		border: 1px solid rgb(128 128 128 / 16%);
-		border-radius: 6px;
-		padding: 9px 10px;
-		background: transparent;
-		font-size: 13px;
-	}
-	.price-toolbar input:focus-visible {
-		outline: 2px solid #478ec3;
-		outline-offset: 2px;
-	}
 	.price-unit {
-		padding: 12px 0 8px;
-		font-size: 12px;
+		display: inline-block;
+		font-size: 11px;
+		white-space: nowrap;
 		color: #737373;
+	}
+	.model-rate {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: baseline;
+		justify-content: flex-end;
+		gap: 2px 8px;
+		font-size: 12px;
+		font-weight: 400;
 	}
 	.price-list {
 		flex: 1;
 		min-height: 0;
 		overflow-y: auto;
+	}
+	.modality-list {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) 12px minmax(0, 1fr);
+		align-items: center;
+		justify-items: center;
+		gap: 6px;
+		width: 108px;
+		margin-inline: auto;
+		height: 20px;
+		color: #a3a3a3;
+	}
+	.modality-group {
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		gap: 4px;
+	}
+	.direction-rate {
+		display: inline-block;
+		white-space: nowrap;
+	}
+	.modality-icon {
+		display: grid;
+		place-items: center;
+		flex: none;
+		width: 16px;
+		height: 16px;
+		color: #d4d4d4;
+	}
+	.modality-icon.enabled {
+		color: #262626;
 	}
 	section {
 		padding: 16px 0 8px;
@@ -171,7 +241,7 @@
 	}
 	table {
 		width: 100%;
-		min-width: 300px;
+		min-width: 340px;
 		table-layout: fixed;
 		border-collapse: collapse;
 		font-size: 13px;
@@ -181,17 +251,30 @@
 		height: 44px;
 		padding: 10px 6px;
 		border-bottom: 1px solid rgb(128 128 128 / 12%);
-		text-align: right;
+		text-align: center;
+		vertical-align: middle;
 		font-weight: 400;
 		overflow-wrap: anywhere;
 		font-variant-numeric: tabular-nums;
 	}
-	th:first-child {
-		width: 50%;
+	.model-column,
+	.price-column {
+		width: calc(50% - 60px);
+	}
+	.modality-column {
+		width: 120px;
+	}
+	.model-heading,
+	th[scope='row'] {
 		padding-left: 0;
 		text-align: start;
 	}
+	.numeric {
+		text-align: right;
+	}
 	thead th {
+		height: 28px;
+		padding-block: 5px;
 		font-size: 12px;
 		color: #737373;
 	}
@@ -219,12 +302,15 @@
 	:global(.dark) .price-note {
 		color: #a3a3a3;
 	}
+	:global(.dark) .modality-icon {
+		color: #525252;
+	}
+	:global(.dark) .modality-icon.enabled {
+		color: #e5e5e5;
+	}
 	@media (max-width: 640px) {
 		.prices {
 			padding: 14px 16px 16px;
-		}
-		.price-toolbar {
-			gap: 6px;
 		}
 	}
 </style>

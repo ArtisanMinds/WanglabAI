@@ -4,7 +4,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, RefObject } from 'react'
 import type { ChatSnapshot } from '@deepseek-ai/dsh-client-runtime/client'
-import { IconChevronUpOutline14, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { AssistantChatData, ChatNode } from '../contract/chat-nodes.ts'
 import type { ChatViewSlotProps } from '../contract/slots.ts'
 import { assistantText } from './turn-assistant.ts'
@@ -13,7 +12,6 @@ import css from './MessageRail.module.css'
 const MAX_TICKS = 50
 const TICK_HEIGHT = 11
 const EDGE_GAP = 8
-const OLDER_HEIGHT = 28
 
 interface RailProps {
   nodeKeys: readonly string[]
@@ -124,7 +122,7 @@ function MessagePreview({ nodeKey, useSession, rect, anchorY, t }: {
   </div>
 }
 
-/** Navigate a bounded sample of loaded turns without fetching another history index. */
+/** Sample loaded turns and page earlier history when the reader scrolls to its start. */
 export const MessageRail = memo(function MessageRail({
   nodeKeys, listRef, columnRef, useSession, hasMore, loadingOlder, loadOlder, jumpTo, t,
 }: RailProps) {
@@ -150,6 +148,34 @@ export const MessageRail = memo(function MessageRail({
 
   useEffect(() => {
     const list = listRef.current
+    if (list === null || !hasMore || loadingOlder) return
+    const viewport = list.closest<HTMLElement>('[data-conversation-scroll]') ?? list
+    let previousTop = viewport.scrollTop
+    let frame = 0
+    let requested = false
+    const page = () => {
+      if (frame !== 0 || requested) return
+      frame = requestAnimationFrame(() => { frame = 0; requested = true; loadOlder() })
+    }
+    const scroll = () => {
+      const top = viewport.scrollTop
+      if (!document.documentElement.hasAttribute('data-sidebar-resizing') && top < previousTop && top <= 128) page()
+      previousTop = top
+    }
+    const wheel = (event: WheelEvent) => {
+      if (event.deltaY < 0 && viewport.scrollTop <= 128) page()
+    }
+    viewport.addEventListener('scroll', scroll, { passive: true })
+    viewport.addEventListener('wheel', wheel, { passive: true })
+    return () => {
+      viewport.removeEventListener('scroll', scroll)
+      viewport.removeEventListener('wheel', wheel)
+      cancelAnimationFrame(frame)
+    }
+  }, [hasMore, loadingOlder, loadOlder, listRef])
+
+  useEffect(() => {
+    const list = listRef.current
     const column = columnRef.current
     if (list === null || column === null) return
     const scrollport = list.closest<HTMLElement>('[data-conversation-scroll]') ?? list
@@ -160,8 +186,11 @@ export const MessageRail = memo(function MessageRail({
     let readingObserver: IntersectionObserver | null = null
     let readingHeight = -1
     let frame = 0
+    const root = document.documentElement
+    let paused = root.hasAttribute('data-sidebar-resizing')
 
     const observeRows = () => {
+      if (paused) return
       const rows = new Map<string, HTMLElement>()
       let owner: string | undefined
       for (const [index, row] of [...column.querySelectorAll<HTMLElement>('[data-chat-anchor-key]')].entries()) {
@@ -182,6 +211,7 @@ export const MessageRail = memo(function MessageRail({
     }
     const measure = () => {
       frame = 0
+      if (paused) return
       const viewport = scrollport.getBoundingClientRect()
       const content = column.getBoundingClientRect()
       const viewportTop = Math.max(0, viewport.top)
@@ -189,14 +219,13 @@ export const MessageRail = memo(function MessageRail({
       const available = bottom - viewportTop
       const mobile = window.innerWidth < 768
       const inset = mobile ? 4 : 12
-      const headerHeight = hasMore ? OLDER_HEIGHT : 0
-      const step = Math.max(0, available - (mobile ? 32 : 48) - headerHeight) * 0.6 / (MAX_TICKS - 1)
+      const step = Math.max(0, available - (mobile ? 32 : 48)) * 0.6 / (MAX_TICKS - 1)
       const height = (Math.min(nodeKeys.length, MAX_TICKS) - 1) * step + TICK_HEIGHT
       const width = Math.min(mobile ? 24 : 36, content.left - viewport.left - inset - 4)
-      if (width <= 0 || available <= headerHeight + TICK_HEIGHT) { setRect(null); return }
+      if (width <= 0 || step <= 0) { setRect(null); return }
       const next = {
         left: viewport.left + inset,
-        top: viewportTop + (available - height - headerHeight) / 2 + headerHeight,
+        top: viewportTop + (available - height) / 2,
         height, width, bottom, viewportTop, right: Math.min(window.innerWidth, viewport.right), step,
       }
       setRect(current => current !== null && Object.keys(next).every(key =>
@@ -207,6 +236,7 @@ export const MessageRail = memo(function MessageRail({
       inBand.clear()
       const line = Math.min(160, available * 0.28)
       readingObserver = new IntersectionObserver(entries => {
+        if (paused) return
         for (const entry of entries) {
           const row = entry.target as HTMLElement
           if (entry.isIntersecting) inBand.add(row)
@@ -221,24 +251,44 @@ export const MessageRail = memo(function MessageRail({
       }, { root: scrollport, rootMargin: `-${Math.round(line)}px 0px -${Math.max(0, Math.round(viewport.height - line - 16))}px 0px`, threshold: 0 })
       observeRows()
     }
-    const schedule = () => { if (frame === 0) frame = requestAnimationFrame(measure) }
-    observeRows()
-    measure()
+    const schedule = () => { if (!paused && frame === 0) frame = requestAnimationFrame(measure) }
     window.addEventListener('resize', schedule)
     const observer = new ResizeObserver(schedule)
-    observer.observe(scrollport)
-    observer.observe(column)
-    if (composer !== null) observer.observe(composer)
     const mutations = new MutationObserver(observeRows)
-    mutations.observe(column, { childList: true })
+    const observeLayout = () => {
+      observer.observe(scrollport)
+      observer.observe(column)
+      if (composer !== null) observer.observe(composer)
+      mutations.observe(column, { childList: true })
+    }
+    const resizeState = new MutationObserver(() => {
+      const next = root.hasAttribute('data-sidebar-resizing')
+      if (next === paused) return
+      paused = next
+      if (paused) {
+        cancelAnimationFrame(frame)
+        frame = 0
+        observer.disconnect()
+        mutations.disconnect()
+        readingObserver?.disconnect()
+        setHoveredKey(null)
+      } else {
+        readingHeight = -1
+        observeLayout()
+        schedule()
+      }
+    })
+    resizeState.observe(root, { attributes: true, attributeFilter: ['data-sidebar-resizing'] })
+    if (!paused) { observeRows(); measure(); observeLayout() }
     return () => {
       window.removeEventListener('resize', schedule)
       observer.disconnect()
       readingObserver?.disconnect()
       mutations.disconnect()
+      resizeState.disconnect()
       cancelAnimationFrame(frame)
     }
-  }, [nodeKeys, listRef, columnRef, hasMore])
+  }, [nodeKeys, listRef, columnRef])
 
   const clearHighlight = useCallback(() => {
     highlightedRef.current?.removeAttribute('data-message-rail-focus')
@@ -260,7 +310,6 @@ export const MessageRail = memo(function MessageRail({
 
   if (rect === null) return null
   const hoverIndex = hoveredKey === null ? -1 : sampled.indexOf(hoveredKey)
-  const headerHeight = hasMore ? OLDER_HEIGHT : 0
   const pointTo = (clientY: number) => {
     const index = rect.step > 0 ? Math.round((clientY - rect.top - TICK_HEIGHT / 2) / rect.step) : 0
     const key = sampled[Math.min(sampled.length - 1, Math.max(0, index))]
@@ -268,26 +317,20 @@ export const MessageRail = memo(function MessageRail({
     setHoveredKey(key)
     if (dragging.current && dragKey.current !== key) { dragKey.current = key; jump(key) }
   }
-  return <nav className={css.rail} aria-label={t('chat.messageRail')}
-    style={{ left: rect.left, top: rect.top - headerHeight, height: rect.height + headerHeight, width: rect.width }}>
-    {hasMore && <Tooltip label={loadingOlder ? t('loading') : t('chat.loadOlder')} side="right">
-      <button type="button" className={css.older} disabled={loadingOlder} onClick={loadOlder}
-        aria-label={t('chat.loadOlder')} aria-busy={loadingOlder}>
-        <IconChevronUpOutline14 />
-      </button>
-    </Tooltip>}
+  return <nav className={css.rail} aria-label={t('chat.messageRail')} aria-busy={loadingOlder}
+    style={{ left: rect.left, top: rect.top, height: rect.height, width: rect.width }}>
     <div className={css.track} style={{ height: rect.height }}
       onPointerDown={event => {
-        if (event.button !== 0) return
+        if (event.button !== 0 || event.pointerType === 'touch') return
         dragging.current = true
         dragKey.current = null
         event.currentTarget.setPointerCapture(event.pointerId)
         pointTo(event.clientY)
       }}
-      onPointerMove={event => pointTo(event.clientY)}
+      onPointerMove={event => { if (event.pointerType !== 'touch') pointTo(event.clientY) }}
       onPointerUp={event => {
         dragging.current = false
-        event.currentTarget.releasePointerCapture(event.pointerId)
+        if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId)
       }}
       onPointerCancel={() => { dragging.current = false; setHoveredKey(null) }}
       onPointerLeave={() => { if (!dragging.current) setHoveredKey(null) }}>

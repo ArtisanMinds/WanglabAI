@@ -239,6 +239,7 @@ function mount(
           useCtrlEnterToSend={bindSnapshotSelector(createSnapshotStore(false))}
           stop={stop}
           command={() => Promise.resolve(true)}
+          setPermission={undefined}
           t={t}
           renderSlot={((key: string, seatOwner: object) => {
             // The bar's own seats: recorded so a case can assert what share
@@ -288,6 +289,24 @@ function mount(
 }
 
 describe('Hero chrome', () => {
+  it('shows the native transcript and statistics without composer or mutation controls in inspection', () => {
+    vi.stubGlobal('__DSH_READ_ONLY__', true)
+    const { view, sink, slotCalls } = mount(conversationSnapshot(), undefined, undefined, {
+      viewTabs: [{ id: 'chat', label: 'Chat' }, { id: 'inspect', label: 'Inspect' }],
+    })
+    expect(view.getByTestId('view-chat')).toBeTruthy()
+    expect(view.getByTestId('view-conversation.composer.dock')).toBeTruthy()
+    expect(view.container.querySelector('textarea')).toBeNull()
+    fireEvent.click(view.getByRole('tab', { name: 'Inspect' }))
+    expect(view.getByTestId('view-inspect')).toBeTruthy()
+    fireEvent.click(view.getByRole('tab', { name: 'Chat' }))
+    expect(view.getByTestId('view-chat')).toBeTruthy()
+    expect(slotCalls).not.toContain('conversation.session.header.actions')
+    expect(slotCalls).not.toContain('conversation.session.header.utilities')
+    expect(view.container.querySelector('[data-conversation-drop-target]')).toBeNull()
+    expect(sink).not.toHaveBeenCalled()
+  })
+
   it('renders the concise English hero without a preview badge', () => {
     const renderSlot = vi.fn<HeroShellProps['renderSlot']>(() => null)
     const view = render(<HeroShell t={makeTranslate(en, commonEn)} renderSlot={renderSlot} />)
@@ -553,7 +572,7 @@ describe('ConversationRoot resident composer', () => {
     expect(b.view.container.querySelector('[data-phase]')?.getAttribute('data-phase')).toBe('hero')
     expect(b.view.getByText('在这里创造未来')).toBeTruthy()
     expect(b.view.queryByTestId('view-chat')).toBeNull()
-    expect(b.view.queryByRole('button', { name: '未命名对话' })).toBeNull()
+    expect(b.view.queryByRole('button', { name: '新对话' })).toBeNull()
     expect(window.location.pathname).toBe('/')
 
     act(() => {
@@ -572,7 +591,7 @@ describe('ConversationRoot resident composer', () => {
     Object.defineProperty(window, '__DSH_EMBEDDED__', { configurable: true, value: true })
     const b = mount(conversationSnapshot())
 
-    expect((b.view.getByRole('button', { name: '未命名对话' }) as HTMLButtonElement).disabled).toBe(true)
+    expect((b.view.getByRole('button', { name: '新对话' }) as HTMLButtonElement).disabled).toBe(true)
     expect(b.view.queryByRole('button', { name: 'Child' })).toBeNull()
     expect(b.view.queryByText('one')).toBeNull()
     expect(b.view.queryByText(SID)).toBeNull()
@@ -592,7 +611,7 @@ describe('ConversationRoot resident composer', () => {
     expect(b.embeddedChatTitle.getSnapshot()).toBe('生成的对话标题')
 
     expect((b.view.getByRole('button', { name: '生成的对话标题' }) as HTMLButtonElement).disabled).toBe(true)
-    expect(b.view.queryByRole('button', { name: '未命名对话' })).toBeNull()
+    expect(b.view.queryByRole('button', { name: '新对话' })).toBeNull()
     expect(b.view.queryByText('用户首句原文')).toBeNull()
 
     act(() => { b.embeddedChatTitle.set('更新后的标题') })

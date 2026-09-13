@@ -55,6 +55,7 @@ function scriptedApi(overrides: {
         selected: { provider: r.payload.provider, model: r.payload.model },
       }),
       setTools: r => ok(r, { count: r.payload.tools.length }),
+      setPermission: r => ok(r, { applied: true, currentValue: r.payload.preset }),
       bindModel: r => ok(r, { applied: true }),
       rename: r => ok(r, { title: 'renamed', seq: 0 }),
       refreshTitle: r => ok(r, { title: 'refreshed', seq: 1 }),

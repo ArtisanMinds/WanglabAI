@@ -8,7 +8,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { UseProjection } from '@deepseek-ai/dsh-client-runtime/client'
 // Type-only: the `contextPressure` / `contextBreakdown` projection key merges.
 import type {} from '@deepseek-ai/dsh-token-meter/client'
-import { IconCompactOutline16, IconLoadingOutline16, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, IconContextCompact16, IconLoadingOutline16, Modal, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ComposerBarProps } from '../contract/slots.ts'
 import { contextOccupancy, formatTokens } from '../chat/StatsLine.tsx'
 import css from './ContextMeter.module.css'
@@ -47,18 +47,19 @@ export function ContextMeter({ useProjection, t, command, disabled = false }: Co
   const [compacting, setCompacting] = useState(false)
   const [error, setError] = useState(false)
   const rootRef = useRef<HTMLSpanElement | null>(null)
+  const triggerRef = useRef<HTMLButtonElement | null>(null)
   const context = contextOccupancy(pressure)
   const available = context !== null
 
   // A model switch can temporarily remove capacity while this component stays
   // mounted. Close the now-unavailable panel instead of preserving stale UI.
   useEffect(() => {
-    if (!available && open) setOpen(false)
-  }, [available, open])
-
-  useEffect(() => {
-    if (!open) { setConfirming(false); setError(false) }
-  }, [open])
+    if (!available) setOpen(false)
+    if (!available || command === undefined) {
+      setConfirming(false)
+      setError(false)
+    }
+  }, [available, command])
 
   // Outside click / Escape close, one document listener while open (Menu's pattern).
   useEffect(() => {
@@ -100,13 +101,19 @@ export function ContextMeter({ useProjection, t, command, disabled = false }: Co
     : ROWS.map(row => ({ key: row.key, color: row.color, width: percent * breakdown[row.key] / breakdownTotal }))
   const segments = parts.filter(part => part.width > 0)
 
+  const closeConfirmation = (): void => {
+    setConfirming(false)
+    setError(false)
+    triggerRef.current?.focus()
+  }
+
   const compact = async (): Promise<void> => {
-    if (command === undefined || compacting || disabled) return
+    if (command === undefined || !confirming || compacting || disabled) return
     setCompacting(true)
     setError(false)
     try {
       const accepted = await command('/compact')
-      if (accepted) setOpen(false)
+      if (accepted) closeConfirmation()
       else setError(true)
     } catch {
       setError(true)
@@ -119,6 +126,7 @@ export function ContextMeter({ useProjection, t, command, disabled = false }: Co
     <span ref={rootRef} className={css.root} data-tone={tone}>
       <Tooltip label={t('context.aria', { percent: reading })} side="top" delayMs={200} disabled={open}>
         <button
+          ref={triggerRef}
           type="button"
           className={css.trigger}
           aria-label={t('context.aria', { percent: reading })}
@@ -153,11 +161,11 @@ export function ContextMeter({ useProjection, t, command, disabled = false }: Co
                   type="button"
                   className={css.compact}
                   aria-label={t('context.compact')}
-                  aria-expanded={confirming}
+                  aria-haspopup="dialog"
                   disabled={disabled || compacting}
-                  onClick={() => { setConfirming(true) }}
+                  onClick={() => { setOpen(false); setError(false); setConfirming(true) }}
                 >
-                  {compacting ? <IconLoadingOutline16 size={16} /> : <IconCompactOutline16 size={16} />}
+                  <IconContextCompact16 size={16} />
                 </button>
               </Tooltip>
             )}
@@ -193,22 +201,35 @@ export function ContextMeter({ useProjection, t, command, disabled = false }: Co
               <span>{`~${formatTokens(pressure.lastCompaction.beforeTokens)} \u2192 ~${formatTokens(pressure.lastCompaction.afterTokens)}`}</span>
             </div>
           )}
-          {confirming && command !== undefined && (
-            <div className={css.actions}>
-              <p className={css.confirmation}>{t('context.confirm')}</p>
-              {error && <p className={css.error} role="alert">{t('context.failed')}</p>}
-              <div className={css.buttons}>
-                <button type="button" disabled={compacting} onClick={() => { setConfirming(false); setError(false) }}>{t('context.cancel')}</button>
-                <button type="button" disabled={disabled || compacting} className={css.confirmButton}
-                  onClick={() => { void compact() }}>
-                  {compacting && <IconLoadingOutline16 size={16} />}
-                  {t(compacting ? 'context.compacting' : 'context.confirmAction')}
-                </button>
-              </div>
-            </div>
-          )}
         </div>
       )}
+      <Modal
+        open={confirming}
+        onClose={() => { if (!compacting) closeConfirmation() }}
+        title={t('context.compact')}
+        closeLabel={t('close')}
+        description={t('context.confirm')}
+        className={css.confirmationDialog ?? ''}
+        contentClassName={css.confirmationContent ?? ''}
+        footer={(
+          <>
+            <Button variant="outline" className={css.cancelButton} disabled={compacting} autoFocus onClick={closeConfirmation}>
+              {t('context.cancel')}
+            </Button>
+            <Button
+              variant="primary"
+              className={css.confirmButton}
+              disabled={disabled || compacting}
+              icon={compacting ? <IconLoadingOutline16 size={16} /> : undefined}
+              onClick={() => { void compact() }}
+            >
+              {t(compacting ? 'context.compacting' : 'context.confirmAction')}
+            </Button>
+          </>
+        )}
+      >
+        {error ? <p className={css.error} role="alert">{t('context.failed')}</p> : undefined}
+      </Modal>
     </span>
   )
 }

@@ -5,11 +5,12 @@
 		data: { date: string; models: Record<string, number> }[];
 		models: string[];
 		colors: string[];
+		modelNames?: Record<string, string>;
 		height?: number;
 		period?: 'hour' | 'week' | 'month' | 'year' | 'all';
 	}
 
-	let { data, models, colors, height = 300, period = 'week' }: Props = $props();
+	let { data, models, colors, modelNames = {}, height = 300, period = 'week' }: Props = $props();
 
 	let hoveredIdx: number | null = $state(null);
 	let mouseX = $state(0);
@@ -121,7 +122,7 @@
 					.sort(([, a], [, b]) => b - a)
 					.slice(0, 5) as [n, c]}
 					<div class="flex items-center justify-between gap-2 py-0.5">
-						<span class="min-w-0 truncate text-gray-600 dark:text-gray-300">{n}</span>
+						<span class="min-w-0 truncate text-gray-600 dark:text-gray-300">{modelNames[n] || n}</span>
 						<span class="shrink-0 text-gray-900 tabular-nums dark:text-white"
 							>{c.toLocaleString()}
 							<span class="text-gray-400">({total > 0 ? ((c / total) * 100).toFixed(0) : 0}%)</span

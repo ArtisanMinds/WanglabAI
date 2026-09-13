@@ -32,6 +32,7 @@ import {
   sessionSelectModelRequestSchema,
   sessionBindModelRequestSchema,
   sessionSetToolsRequestSchema,
+  sessionSetPermissionRequestSchema,
   sessionUpdateQueueRequestSchema,
 } from '../api/sessions.schema.ts'
 import {
@@ -103,6 +104,7 @@ const UNARY_ROUTES: UnaryRoutes = {
   'session.selectModel': { schema: sessionSelectModelRequestSchema, invoke: (api, r) => api.sessions.selectModel(r) },
   'session.bindModel': { schema: sessionBindModelRequestSchema, invoke: (api, r) => api.sessions.bindModel(r) },
   'session.setTools': { schema: sessionSetToolsRequestSchema, invoke: (api, r) => api.sessions.setTools(r) },
+  'session.setPermission': { schema: sessionSetPermissionRequestSchema, invoke: (api, r, signal) => api.sessions.setPermission(r, signal) },
   'session.rename': { schema: sessionRenameRequestSchema, invoke: (api, r) => api.sessions.rename(r) },
   'session.refreshTitle': { schema: sessionRefreshTitleRequestSchema, invoke: (api, r, signal) => api.sessions.refreshTitle(r, signal) },
   'session.generateTags': { schema: sessionGenerateTagsRequestSchema, invoke: (api, r, signal) => api.sessions.generateTags(r, signal) },

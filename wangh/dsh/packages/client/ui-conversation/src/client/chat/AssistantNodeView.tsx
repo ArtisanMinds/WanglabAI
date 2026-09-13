@@ -5,7 +5,7 @@ import css from './AssistantNodeView.module.css'
 
 /** Streaming, settled, and interrupted Assistant states share one keyed renderer instance. */
 export const AssistantNodeView = memo(function AssistantNodeView({
-  node, useTurnData, useDisplayPreferences, openFile, renderMessageImages, previewImage, fileMentions, t,
+  node, useTurnData, useDisplayPreferences, openFile, renderMessageImages, previewImage, fileMentions, hideReasoning, t,
 }: ChatNodeViewProps<'assistant-step'>) {
   const data = node.data
   const displayPreferences = useDisplayPreferences(value => value)
@@ -29,7 +29,7 @@ export const AssistantNodeView = memo(function AssistantNodeView({
       data-assistant-model={provenance?.model}
     >
       <AssistantMarkdown
-        blocks={data.blocks}
+        blocks={hideReasoning ? data.blocks.filter(block => block.kind !== 'reasoning') : data.blocks}
         streaming={data.status === 'running'}
         interrupted={data.status === 'interrupted'}
         renderMessageImages={renderMessageImages}

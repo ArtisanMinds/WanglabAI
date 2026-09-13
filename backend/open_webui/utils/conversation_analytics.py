@@ -1,10 +1,65 @@
 """Read-only analytics over native Harness runs and historical chat messages."""
 
+import json
+from collections import defaultdict
+
 from sqlalchemy import BigInteger, and_, case, cast, exists, func, select, union_all
 
 from open_webui.models.agents import AgentRun, AgentUsage
 from open_webui.models.chat_messages import ChatMessage
 from open_webui.models.groups import GroupMember
+from open_webui.models.models import Model
+from open_webui.utils.model_presentation import model_group_icon_url, model_group_name
+
+
+def analytics_model_catalog(db) -> tuple[dict[str, str], dict[str, dict]]:
+    """Merge explicit aliases only when their name, group, route and preset agree."""
+    rows = list(db.execute(select(
+        Model.id, Model.name, Model.base_model_id, Model.meta, Model.params,
+        Model.is_active, Model.updated_at,
+    )).mappings())
+    by_id = {row["id"]: row for row in rows}
+
+    def value(row, key):
+        meta = row["meta"] or {}
+        for source in (meta, *(meta.get(namespace) or {} for namespace in ("dsh", "dshProfile", "dsh_profile"))):
+            candidate = source.get(key)
+            if isinstance(candidate, str) and candidate.strip():
+                return candidate.strip()
+        return ""
+
+    groups = defaultdict(list)
+    native_groups = defaultdict(set)
+    for row in rows:
+        base = by_id.get(row["base_model_id"])
+        native = value(row, "catalogModelId") or (value(base, "catalogModelId") if base else "") or row["base_model_id"] or row["id"]
+        provider = value(row, "catalogProvider") or value(row, "provider_family")
+        if not provider and base:
+            provider = value(base, "catalogProvider") or value(base, "provider_family")
+        group = model_group_name(dict(row))
+        signature = (
+            native, (row["name"] or row["id"]).casefold(), group.casefold(), provider.casefold(),
+            json.dumps(row["params"] or {}, sort_keys=True, ensure_ascii=True),
+        )
+        groups[signature].append(row)
+        native_groups[native].add(signature)
+
+    aliases, presentation = {}, {}
+    for signature, members in groups.items():
+        native = signature[0]
+        primary = min(members, key=lambda row: (
+            row["id"] != native, not row["is_active"], -(row["updated_at"] or 0), row["id"],
+        ))
+        canonical = native if len(native_groups[native]) == 1 else primary["id"]
+        for row in members:
+            aliases[row["id"]] = canonical
+        if native not in by_id and len(native_groups[native]) == 1:
+            aliases[native] = canonical
+        presentation[canonical] = {
+            "name": primary["name"] or canonical,
+            "icon_url": model_group_icon_url(model_group_name(dict(primary))),
+        }
+    return aliases, presentation
 
 
 def conversation_records(
@@ -12,6 +67,7 @@ def conversation_records(
     start_date: int | None = None,
     end_date: int | None = None,
     group_id: str | None = None,
+    model_aliases: dict[str, str] | None = None,
 ):
     """Return one row per reply, with provider-reported token buckets."""
     group_users = (
@@ -113,7 +169,15 @@ def conversation_records(
     if group_users is not None:
         legacy = legacy.where(ChatMessage.user_id.in_(group_users))
 
-    return union_all(legacy, native).subquery("conversation_records")
+    records = union_all(legacy, native).subquery("conversation_records")
+    aliases = {alias: model for alias, model in (model_aliases or {}).items() if alias != model}
+    if not aliases:
+        return records
+    return select(*(
+        case(aliases, value=column, else_=column).label("model_id")
+        if column.key == "model_id" else column
+        for column in records.c
+    )).subquery("canonical_conversation_records")
 
 
 def grouped_usage(records, column):

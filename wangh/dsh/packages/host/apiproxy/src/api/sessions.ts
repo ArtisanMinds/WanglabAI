@@ -96,6 +96,8 @@ export interface ModelSelection {
   model: string
   /** Adapter-owned reasoning effort; absence preserves adapter/provider default behavior. */
   reasoningEffort?: string
+  /** Embedding host's native image options, independent of reasoning effort. */
+  imageGeneration?: { resolution: '1K' | '2K'; aspectRatio: string }
 }
 
 /** One adapter-owned reasoning effort displayed for an exact model route. */
@@ -126,10 +128,18 @@ export interface ModelCatalogModel {
   description?: string
   /** Same-origin avatar URL supplied by a host deployment, when available. */
   iconUrl?: string
-  /** Adapter-declared request modalities; absence means the capability is unknown. */
-  inputModalities?: readonly ModelModality[]
+  /** Provider or host-declared inputs, including video files on managed routes. */
+  inputModalities?: readonly (ModelModality | 'video')[]
+  /** Host-configured outputs; absence means unknown, an empty list means none. */
+  outputModalities?: readonly ('text' | 'image')[]
+  /** Published base rates shared with the host's market; never used to settle usage. */
+  price?: { mode: 'tokens'; input: number; output: number }
+    | { mode: 'request'; request: number }
+    | { mode: 'unavailable' }
   /** Explicit host-configured image-output model; never inferred from its name. */
   isImageModel?: boolean
+  /** Native image choices advertised and enforced by the embedding host. */
+  imageGeneration?: { resolutions: readonly ('1K' | '2K')[]; aspectRatios: readonly string[] }
   /** Exact-route reasoning metadata when the adapter exposes it. */
   reasoning?: ModelReasoning
   /** Optional administrator tag used as the model's visible grouping label. */
@@ -287,8 +297,10 @@ export interface SessionsApi {
    * the session header, so a later resume rebuilds the same agent. An unknown
    * id fails with `agent-preset-not-found`, and a preset whose composition
    * cannot be mounted fails with `agent-preset-invalid`.
+   * `permissionPreset` initializes only a fresh session before publication;
+   * retries and resumed sessions retain their recorded permissions.
    */
-  create(request: RpcRequest<{ workspaceId?: WorkspaceId; cwd?: string; sessionId?: SessionId; agentPreset?: string }>):
+  create(request: RpcRequest<{ workspaceId?: WorkspaceId; cwd?: string; sessionId?: SessionId; agentPreset?: string; permissionPreset?: string }>):
   Promise<RpcResponse<{ sessionId: SessionId; agentPreset?: string; projections?: SessionProjectionsBlock }>>
 
   /**
@@ -342,6 +354,7 @@ export interface SessionsApi {
     provider: string
     model: string
     reasoningEffort?: string
+    imageGeneration?: ModelSelection['imageGeneration']
   }>):
   Promise<RpcResponse<{ selected: ModelSelection }>>
 
@@ -365,6 +378,19 @@ export interface SessionsApi {
     sessionId: SessionId
     tools: SessionToolDefinition[]
   }>): Promise<RpcResponse<{ count: number }>>
+
+  /**
+   * Change one idle session's execution permissions. A false applied result
+   * requests consent to stop its terminals and background tasks; it changes nothing.
+   * @param request - session, preset, and optional consent to stop owned resources.
+   * @param signal - cancellation before the permission commit.
+   * @returns whether the change committed and the authoritative selected preset.
+   */
+  setPermission(request: RpcRequest<{
+    sessionId: SessionId
+    preset: string
+    closeTerminals?: boolean
+  }>, signal?: AbortSignal): Promise<RpcResponse<{ applied: boolean; currentValue: string }>>
 
   /**
    * Renames a session: appends a `session/title` event with the `user`

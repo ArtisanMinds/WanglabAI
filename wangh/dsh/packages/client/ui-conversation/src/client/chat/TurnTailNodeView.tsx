@@ -2,12 +2,13 @@ import { memo } from 'react'
 import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ChatNodeViewProps, TurnTailOwnerProps } from '../contract/slots.ts'
 import { MessageIconActions } from './MessageIconActions.tsx'
+import { TurnTimePanel } from './TurnUsagePanel.tsx'
 import { assistantText } from './turn-assistant.ts'
 import css from './TurnTailNodeView.module.css'
 
 type TurnTailNodeViewProps = ChatNodeViewProps<'turn-tail'>
   & PropsRenderSlots<
-    'conversation.chat.turnTail' | 'conversation.chat.assistant-actions' | 'conversation.chat.turnCost'
+    'conversation.chat.turnTail' | 'conversation.chat.assistant-actions' | 'conversation.chat.turnUsage'
   >
 
 /** Turn-local actions and feature tail over the Location index, independent of Assistant placement. */
@@ -17,6 +18,7 @@ export const TurnTailNodeView = memo(function TurnTailNodeView({
   const data = node.data
   const hasLaterChatNode = useSession(snapshot =>
     snapshot.chat.locations.getTurn(data.turn).at(-1) !== node.key)
+  const isLatestTurn = useSession(snapshot => snapshot.chat.timeline.turnOrder.at(-1) === data.turn)
   const turn = node.location.kind === 'turn' || node.location.kind === 'step'
     ? node.location.turn
     : undefined
@@ -34,19 +36,20 @@ export const TurnTailNodeView = memo(function TurnTailNodeView({
   const assistantActions = messageId === undefined
     ? null
     : renderSlot('conversation.chat.assistant-actions', { messageId })
-  const cost = renderSlot('conversation.chat.turnCost', { turn: data.turn })
+  const usage = renderSlot('conversation.chat.turnUsage', { turn: data.turn, usage: data.tokenUsage })
   return (
-    <div className={css.root} data-turn-tail={data.turn} data-time-hover-root>
+    <div className={css.root} data-turn-tail={data.turn} data-actions-reveal={isLatestTurn ? 'always' : 'hover'}>
       {tail}
       <MessageIconActions
         text={assistantText(closing.blocks)}
         time={closing.time}
-        runMs={runMs}
-        ttftMs={data.ttftMs}
-        tokensPerSecond={data.tokensPerSecond}
-        extraMetrics={cost}
+        usageAction={<>
+          {usage}
+          {runMs !== undefined && <TurnTimePanel runMs={runMs} ttftMs={data.ttftMs}
+            tokensPerSecond={data.tokensPerSecond} toolUsage={data.toolUsage} t={t} />}
+        </>}
         clock="end"
-        onBranch={() => { forkAt(closing.finalNode.seq) }}
+        onBranch={forkAt === undefined ? undefined : () => { forkAt(closing.finalNode.seq) }}
         branchUnavailable={data.branchUnavailable || hasLaterChatNode}
         className={css.actions}
         extraActions={assistantActions}

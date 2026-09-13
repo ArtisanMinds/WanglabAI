@@ -7,12 +7,12 @@ import { DropOverlay } from '../src/DropOverlay.tsx'
 afterEach(cleanup)
 
 describe('DropOverlay', () => {
-  it('portals the invitation with its title and limits desc to the body', () => {
+  it('renders the invitation and limits inside the owning drop region', () => {
     const view = render(
       <DropOverlay disabled={false} labels={{ title: '图片拖动到此处即可添加', desc: '最多 20 张，每张 5MB' }} />,
     )
     const overlay = view.getByRole('status')
-    expect(overlay.parentElement).toBe(document.body)
+    expect(overlay.parentElement).toBe(view.container)
     expect(overlay.textContent).toContain('图片拖动到此处即可添加')
     expect(overlay.textContent).toContain('最多 20 张，每张 5MB')
   })

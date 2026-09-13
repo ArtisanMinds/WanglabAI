@@ -32,6 +32,7 @@ export interface RpcMethodMap {
   'session.selectModel': SessionsApi['selectModel']
   'session.bindModel': SessionsApi['bindModel']
   'session.setTools': SessionsApi['setTools']
+  'session.setPermission': SessionsApi['setPermission']
   'session.rename': SessionsApi['rename']
   'session.refreshTitle': SessionsApi['refreshTitle']
   'session.generateTags': SessionsApi['generateTags']

@@ -5,6 +5,7 @@
  * error page (401/403/5xx) as well.
  */
 export const DSH_READY_MESSAGE = 'wangh:dsh:ready';
+export const DSH_RUNTIME_STATE_MESSAGE = 'wangh:dsh:runtime-state';
 export const DSH_PROMPT_ACCEPTED_MESSAGE = 'wangh:dsh:prompt-accepted';
 export const DSH_CHAT_REBIND_MESSAGE = 'wangh:dsh:chat-rebind';
 export const DSH_CHAT_REBOUND_MESSAGE = 'wangh:dsh:chat-rebound';
@@ -17,14 +18,41 @@ export const DSH_PPTX_PREVIEW_RESULT_MESSAGE = 'wangh:dsh:pptx-preview-result';
 export const DSH_DOCX_PREVIEW_REQUEST_MESSAGE = 'wangh:dsh:docx-preview-request';
 export const DSH_DOCX_PREVIEW_RESULT_MESSAGE = 'wangh:dsh:docx-preview-result';
 export const DSH_WORKSPACE_BOUND_MESSAGE = 'wangh:dsh:workspace-bound';
+export const DSH_CREATE_FOLDER_MESSAGE = 'wangh:dsh:create-folder';
 
 export type DshPanel = 'workspace' | 'terminal';
 
-const DSH_PPTX_MAX_BYTES = 16 * 1024 * 1024;
+/** Open the host folder dialog only for the active conversation frame. */
+export function isDshCreateFolderMessage(
+	event: Pick<MessageEvent, 'origin' | 'source' | 'data'>,
+	origin: string,
+	frame: Window | null,
+	chatId: string,
+	sessionId: string | null
+): boolean {
+	return isDshFrameMessage(event, origin, frame, DSH_CREATE_FOLDER_MESSAGE) &&
+		chatId !== '' && sessionId !== null &&
+		event.data.chatId === chatId && event.data.sessionId === sessionId;
+}
+
+const DSH_PPTX_MAX_BYTES = 20 * 1024 * 1024;
 const DSH_PPTX_MAX_SLIDES = 500;
-const DSH_DOCX_MAX_BYTES = 16 * 1024 * 1024;
-const DSH_DOCX_MAX_HTML = 8 * 1024 * 1024;
+const DSH_DOCX_MAX_BYTES = 20 * 1024 * 1024;
+const DSH_DOCX_MAX_HTML = 20 * 1024 * 1024;
 const DSH_BRIDGE_ID = /^[A-Za-z0-9._:-]{1,128}$/;
+
+/** Accept runtime initialization state only from the mounted conversation frame. */
+export function dshRuntimeStateMessage(
+	event: Pick<MessageEvent, 'origin' | 'source' | 'data'>,
+	origin: string,
+	frame: Window | null
+): { sessionId: string; ready: boolean; error?: string } | null {
+	if (!isDshFrameMessage(event, origin, frame, DSH_RUNTIME_STATE_MESSAGE)) return null;
+	const data = event.data;
+	if (typeof data.sessionId !== 'string' || !DSH_BRIDGE_ID.test(data.sessionId) ||
+		typeof data.ready !== 'boolean' || (!data.ready && typeof data.error !== 'string')) return null;
+	return { sessionId: data.sessionId, ready: data.ready, ...(!data.ready ? { error: data.error } : {}) };
+}
 
 /** Accept a persisted branch navigation only from the current conversation frame. */
 export function dshChatForkedMessage(
@@ -163,6 +191,11 @@ export type DshPptxPreviewResult =
 			code: 'busy' | 'render-failed';
 	  };
 
+export interface DshDocxPreviewContent {
+	html: string;
+	images: Array<{ mediaType: string; buffer: ArrayBuffer }>;
+}
+
 export type DshDocxPreviewResult =
 	| {
 			type: typeof DSH_DOCX_PREVIEW_RESULT_MESSAGE;
@@ -171,6 +204,7 @@ export type DshDocxPreviewResult =
 			path: string;
 			ok: true;
 			html: string;
+			images: DshDocxPreviewContent['images'];
 	  }
 	| {
 			type: typeof DSH_DOCX_PREVIEW_RESULT_MESSAGE;
@@ -375,7 +409,7 @@ export function dshDocxPreviewRequest(
 /** Convert a validated DOCX request into bounded, sanitized HTML. */
 export async function renderDshDocxPreview(
 	request: DshDocxPreviewRequest,
-	render: (buffer: ArrayBuffer) => Promise<string>
+	render: (buffer: ArrayBuffer) => Promise<DshDocxPreviewContent>
 ): Promise<DshDocxPreviewResult> {
 	const base = {
 		type: DSH_DOCX_PREVIEW_RESULT_MESSAGE,
@@ -384,11 +418,14 @@ export async function renderDshDocxPreview(
 		path: request.path
 	} as const;
 	try {
-		const html = await render(request.buffer);
+		const { html, images } = await render(request.buffer);
 		if (typeof html !== 'string' || html.length > DSH_DOCX_MAX_HTML) {
 			throw new Error('invalid DOCX preview output');
 		}
-		return { ...base, ok: true, html };
+		if (images.length > 512 || images.reduce((size, image) => size + image.buffer.byteLength, 0) > DSH_DOCX_MAX_BYTES) {
+			throw new Error('DOCX preview images exceed the preview limit');
+		}
+		return { ...base, ok: true, html, images };
 	} catch {
 		return { ...base, ok: false, code: 'render-failed' };
 	}

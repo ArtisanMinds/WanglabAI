@@ -168,7 +168,7 @@ describe('MessageItem arms', () => {
       }} />,
     )
     const files = [...view.container.querySelectorAll('[data-ref-chip="file"]')]
-    expect(files.map(file => file.textContent)).toEqual(['Dockerfile', 'README.md'])
+    expect(files.map(file => file.textContent?.trim())).toEqual(['Dockerfile', 'README.md'])
     expect(files.every(file => file.querySelector('svg') !== null)).toBe(true)
     expect(view.container.textContent).toContain('README.md, please.')
   })
@@ -1063,7 +1063,7 @@ describe('small branch tails', () => {
     expect(view.getByText('one-liner')).toBeTruthy()
   })
 
-  it('StatsLine omits the cache-hit segment when no input accounting exists at all', () => {
+  it('StatsLine does not render a statistics strip for output-only accounting', () => {
     // Cache hit is null only when all three prompt buckets are zero (pure
     // output accounting) — any billed input makes it a real 0%.
     const nodes = [{
@@ -1083,6 +1083,6 @@ describe('small branch tails', () => {
         actions={billing.actions}
       />,
     )
-    expect(view.container.textContent).toBe('1轮-1步| 输入 0 输出 10')
+    expect(view.container.textContent).toBe('')
   })
 })

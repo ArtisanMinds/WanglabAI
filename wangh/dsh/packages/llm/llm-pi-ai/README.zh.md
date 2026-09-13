@@ -78,6 +78,8 @@
 
 ## Catalog 解析
 
+Google 目录在没有精确条目时，通过已安装的 `gemini-3.1-pro-preview` 条目识别 New API 的 `gemini-3.1-pro` 名称。容量、兼容设置和 Low/High 思考映射沿用已安装目录，请求仍使用 `gemini-3.1-pro`。精确目录条目优先。[嵌入式模型决策](../../../.agents/notes/implemented/bug-fix/2026-09-12-embedded-conversation-state.md)。
+
 profile 的 `models` 列表替换已安装目录；省略或留空则原样服务该目录。条目从确切的目录模型继承未设置的字段。显式列表必须包含路由所服务的每个模型，只包含 `id` 的条目也足够。条目可配置身份（`id`、`name`、`catalogModelId`、`requestModelId`）、容量与默认值（`contextWindow`、`compactionThresholdTokens`、`maxTokens`、`defaultMaxTokens`）、接受的模态（`input`）、`reasoningEfforts` 和 `compat`。定价仍从已安装条目继承，不是可配置的 profile 字段。
 
 `catalogModelId` 选择用于继承能力的原生目录条目；`requestModelId` 选择传给提供方序列化器的 ID，默认使用 `id`。选择器、权限校验和持久回放保留配置中的 `id`，因此原生序列化能够识别管理员别名背后的模型系列。只有已经获准在同一路由及同一可选模型中使用的历史，才会在提供方回放时改用原生 ID。

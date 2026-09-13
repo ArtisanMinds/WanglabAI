@@ -6,7 +6,6 @@
 
 	import { models } from '$lib/stores';
 	import { getModels, invalidateModelsCache } from '$lib/apis';
-	import { DEFAULT_CAPABILITIES, LEGACY_REASONING_FIELDS } from '$lib/constants';
 	import { deleteAllModels } from '$lib/apis/models';
 	import { getModelsConfig, setModelsConfig } from '$lib/apis/configs';
 	import { getTaskConfig, updateTaskConfig } from '$lib/apis/tasks';
@@ -18,13 +17,8 @@
 	import TitleGeneration from './TitleGeneration.svelte';
 	import { collectModelGroups } from '$lib/utils/model-groups';
 	import Spinner from '$lib/components/common/Spinner.svelte';
-	import ChevronUp from '$lib/components/icons/ChevronUp.svelte';
-	import ChevronDown from '$lib/components/icons/ChevronDown.svelte';
 	import XMark from '$lib/components/icons/XMark.svelte';
 	import ModelSelector from './ModelSelector.svelte';
-	import AdvancedParams from '$lib/components/chat/Settings/Advanced/AdvancedParams.svelte';
-
-	import Capabilities from '$lib/components/workspace/Models/Capabilities.svelte';
 
 	import AdjustmentsHorizontal from '$lib/components/icons/AdjustmentsHorizontal.svelte';
 	import Eye from '$lib/components/icons/Eye.svelte';
@@ -49,11 +43,6 @@
 	let loading = false;
 	let uploadingIcon = false;
 	let showResetModal = false;
-	let showDefaultCapabilities = false;
-	let showDefaultParams = false;
-
-	let defaultCapabilities = {};
-	let defaultParams = {};
 
 	$: if (show) {
 		init();
@@ -92,38 +81,18 @@
 		modelGroups = collectModelGroups(catalog, config.MODEL_GROUPS ?? []);
 		groupRenames = {};
 
-		const savedMeta = config?.DEFAULT_MODEL_METADATA;
-		if (savedMeta && Object.keys(savedMeta).length > 0) {
-			defaultCapabilities = savedMeta.capabilities ?? { ...DEFAULT_CAPABILITIES };
-		} else {
-			defaultCapabilities = { ...DEFAULT_CAPABILITIES };
-		}
-		defaultParams = { ...(config?.DEFAULT_MODEL_PARAMS ?? {}) };
-		delete defaultParams.system;
-		delete defaultParams.function_calling;
-		for (const key of LEGACY_REASONING_FIELDS) delete defaultParams[key];
 	};
 	const submitHandler = async () => {
 		loading = true;
 		try {
-			const metadata = { capabilities: defaultCapabilities };
-
 			const res = await setModelsConfig(localStorage.token, {
 				DEFAULT_MODELS: defaultModelIds.join(','),
 				DEFAULT_PINNED_MODELS: defaultPinnedModelIds.join(','),
 				MODEL_ORDER_LIST: modelIds,
 				MODEL_GROUPS: modelGroups,
 				MODEL_GROUP_RENAMES: groupRenames,
-				DEFAULT_MODEL_METADATA: metadata,
-				DEFAULT_MODEL_PARAMS: Object.fromEntries(
-					Object.entries(defaultParams).filter(
-						([key, value]) =>
-							!['system', 'function_calling', ...LEGACY_REASONING_FIELDS].includes(key) &&
-							value !== null &&
-							value !== '' &&
-							value !== undefined
-					)
-				)
+				DEFAULT_MODEL_METADATA: config.DEFAULT_MODEL_METADATA,
+				DEFAULT_MODEL_PARAMS: config.DEFAULT_MODEL_PARAMS
 			});
 
 			if (res) {
@@ -229,9 +198,9 @@
 										<hr class="border-gray-100 dark:border-gray-800 my-4 w-full" />
 
 										<ModelSelector
-											title={$i18n.t('Default Selected Models')}
+											title={$i18n.t('Default Selected Models for New Users')}
 											tooltip={$i18n.t(
-												'Models selected for new users and when preferences are reset.'
+												'Initial model choices for new users, limited to models they can access.'
 											)}
 											models={$models}
 											bind:modelIds={defaultModelIds}
@@ -240,71 +209,14 @@
 										<hr class=" border-gray-50 dark:border-gray-800/10 my-2.5 w-full" />
 
 										<ModelSelector
-											title={$i18n.t('Default Pinned Models')}
+											title={$i18n.t('Default Pinned Models for New Users')}
 											tooltip={$i18n.t(
-												'Models pinned for new users and when preferences are reset.'
+												'Initial pinned models for new users, limited to models they can access.'
 											)}
 											models={$models}
 											bind:modelIds={defaultPinnedModelIds}
 										/>
 
-										<hr class=" border-gray-50 dark:border-gray-800/10 my-2.5 w-full" />
-
-										<div>
-											<button
-												class="flex w-full justify-between items-center"
-												type="button"
-												on:click={() => {
-													showDefaultCapabilities = !showDefaultCapabilities;
-												}}
-											>
-												<div class="text-xs text-gray-500 font-medium">
-													{$i18n.t('Model Capabilities')}
-												</div>
-												<div>
-													{#if showDefaultCapabilities}
-														<ChevronUp className="size-3" />
-													{:else}
-														<ChevronDown className="size-3" />
-													{/if}
-												</div>
-											</button>
-
-											{#if showDefaultCapabilities}
-												<div class="mt-2">
-													<Capabilities bind:capabilities={defaultCapabilities} />
-												</div>
-											{/if}
-										</div>
-
-										<hr class=" border-gray-50 dark:border-gray-800/10 my-2.5 w-full" />
-
-										<div>
-											<button
-												class="flex w-full justify-between items-center"
-												type="button"
-												on:click={() => {
-													showDefaultParams = !showDefaultParams;
-												}}
-											>
-												<div class="text-xs text-gray-500 font-medium">
-													{$i18n.t('Model Parameters')}
-												</div>
-												<div>
-													{#if showDefaultParams}
-														<ChevronUp className="size-3" />
-													{:else}
-														<ChevronDown className="size-3" />
-													{/if}
-												</div>
-											</button>
-
-											{#if showDefaultParams}
-												<div class="mt-2">
-													<AdvancedParams admin={true} custom={true} bind:params={defaultParams} />
-												</div>
-											{/if}
-										</div>
 									{:else if selectedTab === 'display'}
 										<ModelGroups
 											{catalog}

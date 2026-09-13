@@ -136,10 +136,20 @@ def _title_from_content(value: Any) -> str | None:
             if title:
                 return title
     elif isinstance(value, list):
+        fragments: list[str] = []
         for item in value:
             title = _title_from_content(item)
             if title:
                 return title
+            if isinstance(item, str):
+                fragments.append(item)
+            elif isinstance(item, dict):
+                for key in ("text", "content", "output_text"):
+                    text = item.get(key)
+                    if isinstance(text, str):
+                        fragments.append(text)
+                        break
+        return parse_generated_title("".join(fragments))
     return None
 
 
@@ -283,6 +293,7 @@ async def generate_title(
             {"role": "user", "content": content},
         ],
         "stream": False,
+        "response_format": {"type": "json_object"},
         # OpenWebUI's provider adapters consume ``max_tokens``.  The generic
         # OpenAI adapter translates it for reasoning models; Anthropic,
         # Gemini, and mix-think use it directly.
@@ -298,7 +309,15 @@ async def generate_title(
 
     # The title task runs beside the chat request and owns its provider state.
     title_request = Request({**request.scope, "state": {}})
-    response = await generate_chat_completion(title_request, payload, user, bypass_system_prompt=True)
+    # Task output must retain its JSON mode and non-streaming response even
+    # when the model's ordinary chat parameters select another format.
+    response = await generate_chat_completion(
+        title_request,
+        payload,
+        user,
+        bypass_system_prompt=True,
+        bypass_model_params=True,
+    )
     chat_id = str(form_data.get("chat_id") or "").strip()
     if chat_id:
         await _record_title_billing(

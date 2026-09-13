@@ -199,23 +199,12 @@
 		{/if} -->
 
 		<div class="flex items-center gap-2">
-			<div class="flex items-center min-w-fit">
-				<Tooltip content={contextTooltip} placement="top-start">
-					{#if supportsImageGen}
-						<img
-							src="/static/model-painting.svg"
-							alt={$i18n.t('Image generation model')}
-							class="size-5 shrink-0"
-							on:mouseenter={loadContextLimit}
-						/>
-					{/if}
-				</Tooltip>
-			</div>
-
 			<div class="flex min-w-0 items-center">
-				<div class="truncate">
-					{item.label}
-				</div>
+				<Tooltip content={contextTooltip} placement="top-start">
+					<div class="truncate" on:mouseenter={loadContextLimit}>
+						{item.label}
+					</div>
+				</Tooltip>
 			</div>
 
 			<div class=" shrink-0 flex items-center gap-2">

@@ -400,13 +400,13 @@ async def test_responses_relay_forwards_conversation_search_tool_unchanged(monke
                 "type": terminal,
                 "response": {"id": "response-conversation", "usage": {"input_tokens": 1, "output_tokens": 1}},
             }).encode()
-            # A split final event must close the relay without requesting
-            # another upstream chunk or waiting for the HTTP connection.
+            # Forward a split terminal event before draining the HTTP trailer.
             yield b'data: {"type":"response.output_text.done","text":"answer"}\n\n'
             observed["body_forwarded"] = True
             yield b"data: " + event[:15]
             yield event[15:] + b"\n\n"
-            raise AssertionError("relay waited past the terminal Responses event")
+            yield b": response trailer\n\n"
+            observed["eof"] = True
 
         async def read(self):
             return json.dumps(
@@ -464,6 +464,8 @@ async def test_responses_relay_forwards_conversation_search_tool_unchanged(monke
         assert observed["body_forwarded"] is True
         assert terminal.encode() in body
         assert b'"text":"answer"' in body
+        assert b": response trailer" not in body
+        assert observed["eof"] is True
         assert observed["billing"]["raw_usage"] == {"input_tokens": 1, "output_tokens": 1}
     assert observed["resolve"] == {
         "requested_model": "conversation-model",
@@ -524,7 +526,7 @@ async def test_native_streams_retain_tail_usage_and_use_their_own_completion_mar
             for chunk in chunks:
                 yield chunk
             if protocol != "google-generative-ai":
-                pytest.fail("read requested after the protocol's terminal event")
+                yield b": response trailer\n\n"
             observed["eof"] = True
 
         def close(self):
@@ -571,7 +573,7 @@ async def test_native_streams_retain_tail_usage_and_use_their_own_completion_mar
     assert observed["closed"] is True
     for key, value in usage.items():
         assert observed["usage"][key] == value
-    assert observed.get("eof", False) == (protocol == "google-generative-ai")
+    assert observed["eof"] is True
 
 
 @pytest.mark.asyncio

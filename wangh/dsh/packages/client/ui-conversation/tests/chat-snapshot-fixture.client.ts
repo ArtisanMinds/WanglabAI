@@ -243,6 +243,8 @@ export function chatSnapshotFixture(input: {
         && location.turn.turn === turnNumber
     })
     const metrics = deriveTurnMetrics(legacy.nodes).get(turnNumber)
+    const assistants = legacy.nodes.filter((candidate): candidate is AssistantMessageNode =>
+      candidate.kind === 'assistant' && candidate.turn === turnNumber)
     const tailData = {
       turn: turnNumber,
       seq: endSeq,
@@ -253,6 +255,8 @@ export function chatSnapshotFixture(input: {
         || (preceding.data as ReturnType<typeof assistantData>).finalNode.seq !== closing.finalNode.seq,
       ...metrics?.ttftMs === undefined ? {} : { ttftMs: metrics.ttftMs },
       ...metrics?.tokensPerSecond === undefined ? {} : { tokensPerSecond: metrics.tokensPerSecond },
+      ...closing !== null && (assistants.length > 1 || closing.blocks.some(block => block.kind === 'reasoning'))
+        ? { processStep: assistants[0]?.step ?? closing.step, processMessages: Math.max(0, assistants.length - 1) } : {},
     }
     dataStore.set('turn-tail', tailData)
     nodes.push({

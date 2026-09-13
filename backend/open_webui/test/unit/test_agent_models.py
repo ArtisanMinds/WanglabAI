@@ -1735,6 +1735,119 @@ def test_billing_summary_keeps_token_mirror_without_receipt_pending():
         }
 
 
+def _record_token_receipt(session, run, request_id, counts, *, pending=False, purpose=None):
+    uncached, cached, output = counts
+    provider_usage = {
+        "new_api_request_id": request_id,
+        "new_api_billing_source": "new_api",
+    }
+    if pending:
+        provider_usage["new_api_billing_pending"] = True
+    else:
+        provider_usage["new_api_log"] = {
+            "request_id": request_id,
+            "prompt_tokens": uncached + cached,
+            "completion_tokens": output,
+            "other": {"cache_tokens": cached},
+        }
+    if purpose:
+        provider_usage["wanglab_request_purpose"] = purpose
+    return Agents.record_usage(
+        run_id=run.id, user_id=run.user_id, provider="relay",
+        step_key=f"relay:{request_id}", idempotency_key=f"receipt:{request_id}",
+        usage={
+            "uncached_input_tokens": uncached,
+            "cache_read_tokens": cached,
+            "output_tokens": output,
+        },
+        provider_usage=provider_usage,
+        cost={"new_api_quota": 5000} if not pending else {},
+        db=session,
+    )
+
+
+def test_billing_turn_tokens_include_search_without_native_mirrors_or_titles():
+    engine = _database()
+    with Session(engine, expire_on_commit=False) as session:
+        session.add(_chat("chat-a", "user-a"))
+        session.commit()
+        run = _run(session, user_id="user-a", chat_id="chat-a", message_id="main")
+        # Recorded Astra turn: two main calls and four hosted-search calls.
+        counts = [
+            (4227, 0, 225), (10274, 0, 3031),
+            (33136, 3968, 1580), (9016, 3584, 1686),
+            (16876, 3968, 1097), (8501, 3968, 595),
+        ]
+        for index, value in enumerate(counts):
+            _record_token_receipt(session, run, f"request-{index}", value)
+        for step, (uncached, cached, output) in enumerate(counts[:2], 1):
+            Agents.record_usage(
+                run_id=run.id, user_id="user-a", provider="native",
+                step_key=f"1:{step}", idempotency_key=f"usage:1:{step}",
+                usage={"uncached_input_tokens": uncached, "cache_read_tokens": cached, "output_tokens": output},
+                db=session,
+            )
+        _record_token_receipt(session, run, "title", (247, 0, 10), purpose="session-title")
+        Agents.finish_run(run.id, "completed", db=session)
+
+        expected = {
+            "uncachedInputTokens": 82030, "cacheReadTokens": 15488,
+            "cacheWriteTokens": 0, "outputTokens": 8214, "totalTokens": 105732,
+        }
+        summary = Agents.billing_summary(run.session_id, "user-a", db=session)
+        assert summary["turnUsages"] == {"1": expected}
+        assert summary["turnCost"] == "0.06"
+        assert summary["conversationCost"] == "0.07"
+        assert round(expected["cacheReadTokens"] / (expected["totalTokens"] - expected["outputTokens"]) * 100, 1) == 15.9
+
+        # A second row with the same request id cannot replace or add to its receipt.
+        Agents.record_usage(
+            run_id=run.id, user_id="user-a", provider="native",
+            step_key="1:duplicate", idempotency_key="usage:duplicate",
+            usage={"uncached_input_tokens": 999999, "total_tokens": 999999},
+            provider_usage={"new_api_request_id": "request-0", "new_api_billing_source": "new_api"},
+            db=session,
+        )
+        assert Agents.billing_summary(run.session_id, "user-a", db=session)["turnUsages"] == {"1": expected}
+
+
+def test_billing_turn_tokens_wait_for_receipts_and_use_authoritative_counters():
+    engine = _database()
+    with Session(engine, expire_on_commit=False) as session:
+        session.add(_chat("chat-a", "user-a"))
+        session.commit()
+        run = _run(session, user_id="user-a", chat_id="chat-a", message_id="main")
+        _record_token_receipt(session, run, "main", (10, 90, 5))
+        assert "turnUsages" not in Agents.billing_summary(run.session_id, "user-a", db=session)
+        _record_token_receipt(session, run, "search", (900, 900, 900), pending=True)
+        Agents.finish_run(run.id, "completed", db=session)
+        assert "turnUsages" not in Agents.billing_summary(run.session_id, "user-a", db=session)
+
+        _record_token_receipt(session, run, "search", (20, 80, 10))
+        summary = Agents.billing_summary(run.session_id, "user-a", db=session)
+        assert summary["turnUsages"] == {"1": {
+            "uncachedInputTokens": 30, "cacheReadTokens": 170,
+            "cacheWriteTokens": 0, "outputTokens": 15, "totalTokens": 215,
+        }}
+        assert summary["state"] == "settled"
+
+
+def test_billing_turn_tokens_do_not_include_other_users_or_chats():
+    engine = _database()
+    with Session(engine, expire_on_commit=False) as session:
+        session.add_all([_chat("chat-a", "user-a"), _chat("chat-b", "user-a"), _chat("chat-c", "user-b")])
+        session.commit()
+        owner = _run(session, user_id="user-a", chat_id="chat-a", message_id="main")
+        _record_token_receipt(session, owner, "owned", (10, 90, 5))
+        Agents.finish_run(owner.id, "completed", db=session)
+        for user_id, chat_id in (("user-a", "chat-b"), ("user-b", "chat-c")):
+            run = _run(session, user_id=user_id, chat_id=chat_id, message_id="other")
+            _record_token_receipt(session, run, "unrelated", (10000, 90000, 5000))
+            Agents.finish_run(run.id, "completed", db=session)
+        assert Agents.billing_summary(owner.session_id, "user-a", db=session)["turnUsages"]["1"]["totalTokens"] == 105
+        assert Agents.billing_summary(owner.session_id, "user-b", db=session) == {"state": "empty"}
+
+
 def test_billing_summary_restores_turns_and_replaces_an_edited_suffix():
     engine = _database()
     with Session(engine, expire_on_commit=False) as session:
@@ -1749,7 +1862,7 @@ def test_billing_summary_restores_turns_and_replaces_an_edited_suffix():
             Agents.record_usage(
                 run_id=run.id, user_id="user-a", provider="relay",
                 step_key=f"relay:{index}", idempotency_key=f"receipt:{index}",
-                usage={},
+                usage={"uncached_input_tokens": index, "output_tokens": 1, "total_tokens": index + 1},
                 provider_usage={"new_api_request_id": f"request-{index}", "new_api_billing_source": "new_api"},
                 cost={"total_price": price, "new_api_quota": int(price * 500_000)}, db=session,
             )
@@ -1757,8 +1870,10 @@ def test_billing_summary_restores_turns_and_replaces_an_edited_suffix():
             if index == 3:
                 summary = Agents.billing_summary(run.session_id, "user-a", db=session)
                 assert summary["turnCosts"] == {"1": "0.1", "2": "0.2", "3": "0.3"}
+                assert {key: value["totalTokens"] for key, value in summary["turnUsages"].items()} == {"1": 2, "2": 3, "3": 4}
         summary = Agents.billing_summary(run.session_id, "user-a", db=session)
         assert summary["turnCosts"] == {"1": "0.1", "2": "0.4"}
+        assert {key: value["totalTokens"] for key, value in summary["turnUsages"].items()} == {"1": 2, "2": 5}
         assert summary["conversationCost"] == "1"
         assert Agents.billing_summary(run.session_id, "user-b", db=session) == {"state": "empty"}
 

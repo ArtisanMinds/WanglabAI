@@ -1,6 +1,6 @@
 {
 	"name": "open-webui",
-	"version": "0.6.2",
+	"version": "0.6.7",
 	"private": true,
 	"scripts": {
 		"dev": "vite dev --host",
@@ -113,6 +113,7 @@
 		"katex": "^0.16.22",
 		"leaflet": "^1.9.4",
 		"lowlight": "^3.3.0",
+		"lucide-svelte": "0.468.0",
 		"mammoth": "^1.11.0",
 		"marked": "^9.1.0",
 		"mermaid": "^11.10.1",

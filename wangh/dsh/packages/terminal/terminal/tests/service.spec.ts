@@ -153,6 +153,66 @@ describe('TerminalSessionService backend registry', () => {
 })
 
 describe('TerminalSessionService ownership and lifecycle', () => {
+  it('requests consent for a live shell without closing it or committing permissions', async () => {
+    const ctx = await harness()
+    const b = backend()
+    ctx.terminals.registerBackend(b.provider)
+    const owner = stubAgent(ctx, 'permission-owner')
+    ctx.agents.register(owner)
+    await ctx.terminals.spawn(owner, { type: 'stub' })
+    let committed = false
+    expect(await ctx.terminals.withClosedOwner(owner, false, () => { committed = true })).toBe(false)
+    expect(committed).toBe(false)
+    expect(b.sessions[0]!.closed).toEqual([])
+    await disposeTerminalSessionService(ctx)
+  })
+
+  it('awaits only the selected owner and blocks terminal input until the permission commit', async () => {
+    const ctx = await harness()
+    const b = backend()
+    ctx.terminals.registerBackend(b.provider)
+    const owner = stubAgent(ctx, 'permission-owner')
+    const other = stubAgent(ctx, 'other-conversation')
+    ctx.agents.register(owner)
+    ctx.agents.register(other)
+    const terminal = await ctx.terminals.spawn(owner, { type: 'stub' })
+    await ctx.terminals.spawn(other, { type: 'stub' })
+    const gate = Promise.withResolvers<undefined>()
+    b.sessions[0]!.closeGate = gate
+    let committed = false
+    const changing = ctx.terminals.withClosedOwner(owner, true, () => { committed = true })
+    expect(committed).toBe(false)
+    await expect(ctx.terminals.spawn(owner, { type: 'stub' })).rejects.toMatchObject({ code: 'OWNER_BUSY' })
+    expect(() => ctx.terminals.startSend(owner, terminal.sessionId, { text: 'touch file', submit: true })).toThrow('permissions are changing')
+    expect(b.sessions[1]!.closed).toEqual([])
+    gate.resolve(undefined)
+    expect(await changing).toBe(true)
+    expect(committed).toBe(true)
+    expect(ctx.terminals.hasOwnerActivity(owner)).toBe(false)
+    expect(ctx.terminals.hasOwnerActivity(other)).toBe(true)
+    await ctx.terminals.spawn(owner, { type: 'stub' })
+    await disposeTerminalSessionService(ctx)
+  })
+
+  it('does not commit after failed terminal cleanup and allows a later retry', async () => {
+    const ctx = await harness()
+    const b = backend()
+    ctx.terminals.registerBackend(b.provider)
+    const owner = stubAgent(ctx, 'permission-owner')
+    ctx.agents.register(owner)
+    await ctx.terminals.spawn(owner, { type: 'stub' })
+    b.sessions[0]!.rejectClose = true
+    let committed = false
+    await expect(ctx.terminals.withClosedOwner(owner, true, () => { committed = true })).rejects.toThrow()
+    expect(committed).toBe(false)
+    expect(ctx.terminals.hasOwnerActivity(owner)).toBe(true)
+    b.sessions[0]!.rejectClose = false
+    b.sessions[0]!.statusValue = { kind: 'exited', exitCode: 0, signal: null }
+    expect(await ctx.terminals.withClosedOwner(owner, false, () => { committed = true })).toBe(true)
+    expect(committed).toBe(true)
+    await disposeTerminalSessionService(ctx)
+  })
+
   it('publishes only after spawn and fences every operation to the exact owner', async () => {
     const ctx = await harness()
     const b = backend()

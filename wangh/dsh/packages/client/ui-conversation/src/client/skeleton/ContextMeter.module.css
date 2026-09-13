@@ -154,7 +154,6 @@
   color: var(--dsw-alias-label-primary);
 }
 
-.actions { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--dsw-alias-border-l2); }
 .lastCompaction {
   display: flex;
   justify-content: space-between;
@@ -163,18 +162,31 @@
   color: var(--dsw-alias-label-tertiary);
   font-variant-numeric: tabular-nums;
 }
-.confirmation, .error { margin: 0 0 10px; }
-.error { color: var(--dsw-alias-state-error-primary); }
-.buttons { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
-.buttons button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 32px; padding: 6px 10px; border: none; border-radius: 6px; background: transparent; color: var(--dsw-alias-label-secondary); cursor: pointer; font: inherit; }
-.buttons button:hover { background: var(--dsw-alias-interactive-bg-hover); }
-.buttons button:disabled { opacity: 0.5; cursor: default; }
-.buttons .confirmButton {
-  background: var(--dsw-alias-label-primary);
-  color: var(--dsw-specific-menu);
-  font-weight: 500;
+.confirmationDialog {
+  width: min(440px, 100%);
+  max-height: calc(100dvh - 48px);
 }
-.buttons .confirmButton:hover { background: var(--dsw-alias-label-secondary); }
+
+.confirmationContent {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.error {
+  margin: 0;
+  font-size: 14px;
+  line-height: 22px;
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.cancelButton { min-width: 72px; }
+
+.confirmButton {
+  width: 144px;
+  min-width: 0;
+  gap: 8px;
+}
 
 .compact {
   display: grid;

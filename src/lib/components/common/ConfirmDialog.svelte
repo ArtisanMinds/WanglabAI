@@ -41,6 +41,8 @@
 	};
 
 	const handleKeyDown = (event: KeyboardEvent) => {
+		if (event.key !== 'Escape' && event.key !== 'Enter') return;
+		event.stopPropagation();
 		if (event.key === 'Escape') {
 			cancelHandler();
 		}
@@ -79,12 +81,10 @@
 			focusTrap = FocusTrap.createFocusTrap(modalElement);
 			focusTrap.activate();
 
-			window.addEventListener('keydown', handleKeyDown);
 			document.body.style.overflow = 'hidden';
 		} else if (modalElement) {
 			focusTrap.deactivate();
 
-			window.removeEventListener('keydown', handleKeyDown);
 			document.body.removeChild(modalElement);
 
 			document.body.style.overflow = 'unset';
@@ -93,7 +93,6 @@
 
 	onDestroy(() => {
 		show = false;
-		window.removeEventListener('keydown', handleKeyDown);
 		if (focusTrap) {
 			focusTrap.deactivate();
 		}
@@ -108,6 +107,11 @@
 	<!-- svelte-ignore a11y-no-static-element-interactions -->
 	<div
 		bind:this={modalElement}
+		role="dialog"
+		aria-modal="true"
+		aria-label={title || $i18n.t('Confirm your action')}
+		tabindex="-1"
+		on:keydown={handleKeyDown}
 		class=" fixed top-0 right-0 left-0 bottom-0 bg-black/60 w-full h-screen max-h-[100dvh] flex justify-center z-99999999 overflow-hidden overscroll-contain"
 		in:fade={{ duration: 10 }}
 		on:mousedown={() => {

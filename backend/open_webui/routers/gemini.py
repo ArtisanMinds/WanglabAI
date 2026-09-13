@@ -33,6 +33,10 @@ from open_webui.utils.provider_models import (
     resolve_connection_model,
 )
 from open_webui.utils.model_reasoning import REASONING_LEVELS, model_reasoning_efforts
+from open_webui.utils.image_generation import (
+    image_api_base, image_api_url, image_prompt_and_references,
+    normalize_image_options, resolve_image_aspect_ratio,
+)
 
 log = logging.getLogger(__name__)
 
@@ -66,7 +70,8 @@ def _resolve_gemini_bases(url: str) -> tuple[str, str, str]:
     base = (url or "").strip().rstrip("/")
     if not base:
         return "", "", ""
-    return f"{base}/v1", f"{base}/v1beta", f"{base}/upload/v1beta"
+    native = image_api_base(base, "v1beta")
+    return image_api_base(base), native, image_api_base(base, "upload/v1beta")
 
 
 def _gemini_model_name(value: Any) -> str:
@@ -747,25 +752,42 @@ async def generate_chat_completion(
     cfg = api_config or {}
     strip_anthropic_private_fields(payload.get("messages"))
     requested_effort = payload.pop("reasoning_effort", None)
-    effort = _normalize_effort(requested_effort)
-    tools = payload.get("tools") or []
+    image_output = "image" in (payload.get("modalities") or [])
+    effort = "instant" if image_output else _normalize_effort(requested_effort)
+    tools = [] if image_output else (payload.get("tools") or [])
 
     upstream_model, resolved_effort = _resolve_gemini_target_model(
         cfg, requested_model, effort
     )
-    _, native_base, _ = _resolve_gemini_bases(url)
-
-    system_instruction, contents = _openai_messages_to_gemini(
-        payload.get("messages", []), upstream_model
-    )
     generation_config: dict[str, Any] = {}
-    image_output = "image" in (payload.get("modalities") or [])
     if image_output:
-        generation_config["responseModalities"] = ["TEXT", "IMAGE"]
+        from open_webui.utils.middleware import trim_image_model_messages
+
+        try:
+            options = normalize_image_options(payload.get("image_generation"))
+            prompt, references = image_prompt_and_references(
+                trim_image_model_messages(payload.get("messages") or [])
+            )
+            ratio = resolve_image_aspect_ratio(options, references)
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+        payload["messages"] = [{"role": "user", "content": [
+            {"type": "text", "text": prompt},
+            *[{"type": "image_url", "image_url": {"url": reference}} for reference in references],
+        ]}]
+        generation_config.update({
+            "responseModalities": [value.upper() for value in payload["modalities"] if value in {"text", "image"}],
+            "candidateCount": 1,
+            "imageConfig": {"imageSize": options["resolution"], "aspectRatio": ratio},
+        })
     if not image_output:
         thinking_config = _gemini_thinking_config(upstream_model, resolved_effort)
         if thinking_config:
             generation_config["thinkingConfig"] = thinking_config
+
+    system_instruction, contents = _openai_messages_to_gemini(
+        payload.get("messages", []), upstream_model
+    )
 
     if payload.get("max_tokens") is not None:
         generation_config["maxOutputTokens"] = payload["max_tokens"]
@@ -795,20 +817,19 @@ async def generate_chat_completion(
     gemini_tools = _openai_tools_to_gemini(tools)
     gemini_tools = _append_gemini_native_tools(
         gemini_tools,
-        web_search_enabled=_native_web_search_enabled(metadata),
+        web_search_enabled=not image_output and _native_web_search_enabled(metadata),
     )
     if gemini_tools:
         gemini_payload["tools"] = gemini_tools
 
     cached_content = cfg.get("cached_content") or cfg.get("google_cached_content")
-    if cached_content:
+    if cached_content and not image_output:
         gemini_payload["cachedContent"] = _normalize_cached_content_name(cached_content)
 
-    request_url = (
-        f"{native_base}/models/{upstream_model}:streamGenerateContent?alt=sse"
-        if stream
-        else f"{native_base}/models/{upstream_model}:generateContent"
-    )
+    request_url = image_api_url(url, f"models/{upstream_model}:generateContent", "v1beta")
+    if stream:
+        request_url = image_api_url(url, f"models/{upstream_model}:streamGenerateContent", "v1beta")
+        request_url += "&alt=sse" if "?" in request_url else "?alt=sse"
     headers = _build_gemini_headers(key, cfg, user=user)
 
     session = None

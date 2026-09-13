@@ -16,7 +16,7 @@ import type { PropsRenderSlots, PropsRuntime, PropsStore } from '@deepseek-ai/ds
 import { dshEmbedded } from '@deepseek-ai/dsh-client-runtime/client'
 import {
   clampWidth, computeColumns, CENTER_MIN, DETAILS_DEFAULT, DETAILS_MAX, DETAILS_MIN,
-  SIDEBAR_AUTO_COLLAPSE, SIDEBAR_DEFAULT,
+  SIDEBAR_AUTO_COLLAPSE, SIDEBAR_DEFAULT, SIDEBAR_MIN, SIDEBAR_MAX,
 } from './columns.ts'
 import {
   TERMINAL_MIN_HEIGHT, type createLayoutStore,
@@ -33,12 +33,12 @@ export type AppFrameProps =
 
 /** Center column grid item (session-body building block). */
 function CenterColumn(props: { children?: ReactNode; hidden: boolean }) {
-  return <div className={css.centerCol} hidden={props.hidden}>{props.children}</div>
+  return <div className={css.centerCol} data-center-column hidden={props.hidden}>{props.children}</div>
 }
 
 /** Details column grid item. */
 function DetailsColumn(props: { children?: ReactNode; overlayWidth?: number }) {
-  return <div className={css.detailsCol} style={{ width: props.overlayWidth }}>{props.children}</div>
+  return <div className={css.detailsCol} data-details-column style={{ width: props.overlayWidth }}>{props.children}</div>
 }
 
 /**
@@ -56,6 +56,7 @@ function DragHandle(props: {
   const origin = useRef(0)
   const latest = useRef(0)
   const frame = useRef<number | null>(null)
+  const active = useRef(false)
   const callbacks = useRef({ onStart: props.onStart, onDrag: props.onDrag, onEnd: props.onEnd })
   callbacks.current = { onStart: props.onStart, onDrag: props.onDrag, onEnd: props.onEnd }
 
@@ -64,12 +65,13 @@ function DragHandle(props: {
     e.currentTarget.setPointerCapture(e.pointerId)
     const point = props.side === 'terminal' ? e.clientY : e.clientX
     origin.current = point
+    active.current = true
     latest.current = point
     callbacks.current.onStart()
     setDragging(true)
   }, [props.side])
   const onPointerMove = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
-    if (!e.currentTarget.hasPointerCapture(e.pointerId)) return
+    if (!active.current || !e.currentTarget.hasPointerCapture(e.pointerId)) return
     latest.current = props.side === 'terminal' ? e.clientY : e.clientX
     frame.current ??= requestAnimationFrame(() => {
       frame.current = null
@@ -77,12 +79,17 @@ function DragHandle(props: {
     })
   }, [props.side])
   const onPointerUp = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
-    if (!e.currentTarget.hasPointerCapture(e.pointerId)) return
-    e.currentTarget.releasePointerCapture(e.pointerId)
+    if (!active.current) return
+    active.current = false
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId)
     if (frame.current !== null) { cancelAnimationFrame(frame.current); frame.current = null }
     callbacks.current.onDrag(latest.current - origin.current)
     setDragging(false)
     callbacks.current.onEnd()
+  }, [])
+
+  useEffect(() => () => {
+    if (frame.current !== null) cancelAnimationFrame(frame.current)
   }, [])
 
   return (
@@ -95,6 +102,8 @@ function DragHandle(props: {
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
+      onPointerCancel={onPointerUp}
+      onLostPointerCapture={onPointerUp}
     />
   )
 }
@@ -205,16 +214,44 @@ export function AppFrame({
   // Track-level transitions pause for the whole gesture: eased tracks would
   // detach the column edge from the pointer (AppFrame.module.css).
   const [dragging, setDragging] = useState(false)
-  const onDragEnd = useCallback(() => { setDragging(false) }, [])
+  const pendingSize = useRef<{ side: 'sidebar' | 'details' | 'terminal'; value: number } | null>(null)
+  const onDragEnd = useCallback(() => {
+    const pending = pendingSize.current
+    pendingSize.current = null
+    if (pending?.side === 'sidebar') actions.setSidebar(pending.value)
+    else if (pending?.side === 'details') actions.setDetails(pending.value, embedded ? viewport.width : DETAILS_MAX)
+    else if (pending?.side === 'terminal') actions.setTerminalHeight(pending.value)
+    setDragging(false)
+  }, [actions, embedded, viewport.width])
   const onSidebarStart = useCallback(() => { sidebarBase.current = colsRef.current.sidebar; setDragging(true) }, [])
   const onDetailsStart = useCallback(() => { detailsBase.current = displayedDetailsRef.current; setDragging(true) }, [])
   const onTerminalStart = useCallback(() => { terminalBase.current = terminalHeight; setDragging(true) }, [terminalHeight])
+  // DSH-better-sidebar's drag approach: paint geometry per frame, commit once on release.
+  const paintColumns = useCallback((sidebar: number, details: number) => {
+    const element = frameRef.current
+    if (element === null) return
+    const next = computeColumns(viewport.width, sidebar, details, { sidebarHidden: embedded, preferDetails: embedded })
+    element.style.gridTemplateColumns = embedded ? `minmax(0, 1fr) ${next.details}px` : `${next.sidebar}px minmax(0, 1fr) ${next.details}px`
+    const overlay = detailsOverlay ? Math.min(viewport.width, details) : next.details
+    const detailsColumn = element.querySelector<HTMLElement>('[data-details-column]')
+    if (detailsOverlay && detailsColumn !== null) detailsColumn.style.width = `${overlay}px`
+    const center = element.querySelector<HTMLElement>('[data-center-column]')
+    if (center !== null) center.hidden = embedded && next.center === 0
+    const sidebarHandle = element.querySelector<HTMLElement>('[data-side="sidebar"]')
+    const detailsHandle = element.querySelector<HTMLElement>('[data-side="details"]')
+    if (sidebarHandle !== null) sidebarHandle.style.left = `${next.sidebar}px`
+    if (detailsHandle !== null) detailsHandle.style.left = `${viewport.width - overlay}px`
+  }, [detailsOverlay, embedded, viewport.width])
   const onSidebarDrag = useCallback((dx: number) => {
-    actions.setSidebar(sidebarBase.current + dx)
-  }, [actions])
+    const value = clampWidth(sidebarBase.current + dx, SIDEBAR_MIN, SIDEBAR_MAX)
+    pendingSize.current = { side: 'sidebar', value }
+    paintColumns(value, panels.details)
+  }, [paintColumns, panels.details])
   const onDetailsDrag = useCallback((dx: number) => {
-    actions.setDetails(detailsBase.current - dx, embedded ? viewport.width : DETAILS_MAX)
-  }, [actions, embedded, viewport.width])
+    const value = clampWidth(detailsBase.current - dx, DETAILS_MIN, embedded ? viewport.width : DETAILS_MAX)
+    pendingSize.current = { side: 'details', value }
+    paintColumns(sidebarPreference, value)
+  }, [paintColumns, sidebarPreference, embedded, viewport.width])
   const toggleConversation = (): void => {
     if (!conversationHidden) {
       actions.setDetails(viewport.width, viewport.width)
@@ -225,8 +262,12 @@ export function AppFrame({
     }
   }
   const onTerminalDrag = useCallback((dy: number) => {
-    actions.setTerminalHeight(Math.min(terminalMaxHeight, terminalBase.current - dy))
-  }, [actions, terminalMaxHeight])
+    const value = Math.max(TERMINAL_MIN_HEIGHT, Math.min(terminalMaxHeight, terminalBase.current - dy))
+    pendingSize.current = { side: 'terminal', value }
+    if (frameRef.current !== null) frameRef.current.style.gridTemplateRows = `minmax(0, 1fr) ${value}px`
+    const handle = frameRef.current?.querySelector<HTMLElement>('[data-side="terminal"]')
+    if (handle != null) handle.style.top = `${viewport.height - value}px`
+  }, [terminalMaxHeight, viewport.height])
 
   return (
     <div

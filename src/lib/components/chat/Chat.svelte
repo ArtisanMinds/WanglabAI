@@ -9,7 +9,7 @@
 	import {
 		chatId, chats, config, models, modelCatalogStatus, settings, showSidebar, WEBUI_NAME, banners, user,
 		socket, showControls, currentChatPage, mobile, chatTitle, chatTitleUpdates, tags, showArtifacts,
-		selectedFolder, folders, pendingSkillDraft
+		selectedFolder, folders, pendingSkillDraft, pinnedChats
 	} from '$lib/stores';
 	import {
 		getChatById, getChatList, getAllTags, openNativeChat
@@ -18,6 +18,7 @@
 	import { resolveNewChatModelSelection, wanghFolderIdFromFolder, wanghProjectIdFromFolder } from '$lib/utils/wangh';
 	import { parseDshWorkspaceBinding, type DshWorkspaceBinding } from '$lib/utils/dshSurface';
 	import type { SkillDraftRequest } from '$lib/utils/skill-market';
+	import { applyChatUpdatedAt, watchChatState } from '$lib/utils/chatState';
 	import Navbar from './Navbar.svelte';
 	import DshSurface from './DshSurface.svelte';
 	import Spinner from '../common/Spinner.svelte';
@@ -48,7 +49,7 @@
 	let pendingPanel: 'workspace' | 'terminal' | null = null;
 	let requestedDraftModels: string[] = [];
 	let draftWork = false;
-	$: backgroundImageUrl = $selectedFolder?.meta?.background_image_url ?? $settings.backgroundImageUrl ?? $config?.license_metadata?.background_image_url ?? '';
+	$: backgroundImageUrl = $settings.backgroundImageUrl ?? $config?.license_metadata?.background_image_url ?? '';
 	$: if (mounted && target?.modelId && !$chatId && $user) {
 		sessionStorage.setItem(`wangh:dsh:home-draft:${$user.id}:model`, target.modelId);
 	}
@@ -84,6 +85,16 @@
 	}
 
 	function promptAccepted() {
+		if (target) {
+			const id = target.id;
+			applyChatUpdatedAt(id, Math.floor(Date.now() / 1000));
+			watchChatState(id, $chatTitleUpdates[id] ?? $chatTitle);
+			if ($chatId && !target.folderId &&
+				!($chats ?? []).some(chat => chat.id === id) &&
+				!$pinnedChats.some(chat => chat.id === id)) {
+				void refreshSidebar();
+			}
+		}
 		if ($chatId || !target) return false;
 		const id = target.id;
 		chatId.set(id);
@@ -170,9 +181,21 @@
 	}
 	function newChat(event: Event) {
 		event.preventDefault();
-		if (blankDraft()) return;
+		if (blankDraft() && !target?.folderId && !$selectedFolder) return;
 		selectedFolder.set(null);
-		void initNewChat();
+		pendingPanel = null;
+		surface?.resetWorkspace();
+		void initNewChat({ fresh: true });
+	}
+
+	function folderDeleted(event: Event) {
+		const folderId = (event as CustomEvent<{ folderId?: unknown }>).detail?.folderId;
+		if (typeof folderId !== 'string' ||
+			(target?.folderId !== folderId && $selectedFolder?.id !== folderId)) return;
+		selectedFolder.set(null);
+		pendingPanel = null;
+		surface?.resetWorkspace();
+		void initNewChat({ fresh: true });
 	}
 
 	async function startSkillDraft(request: SkillDraftRequest) {
@@ -251,6 +274,7 @@
 			const modelId = chat.chat.models[0] ?? '';
 			selectedFolder.set($folders.find(folder => folder.id === workspace.folderId) ?? null);
 			chatTitle.set($chatTitleUpdates[id] ?? chat.title);
+			watchChatState(id, $chatTitleUpdates[id] ?? chat.title);
 			target = { id, modelId, isImageModel: isImageModel(modelId), projectId: workspace.projectId, folderId: workspace.folderId ?? null, workspace };
 		} catch (error) {
 			if (controller.signal.aborted || destroyed) return;
@@ -272,6 +296,7 @@
 		restoreHomeDraft = !chatIdProp && window.location.pathname === '/';
 		window.addEventListener('wangh:new-chat', newChat);
 		window.addEventListener('wangh:folder-selected', selectFolder);
+		window.addEventListener('wangh:folder-deleted', folderDeleted);
 		window.addEventListener('wangh:skill-draft', skillDraft);
 		const connection = $socket;
 		connection?.on('events', chatEvent);
@@ -284,6 +309,7 @@
 		return () => {
 			window.removeEventListener('wangh:new-chat', newChat);
 			window.removeEventListener('wangh:folder-selected', selectFolder);
+			window.removeEventListener('wangh:folder-deleted', folderDeleted);
 			window.removeEventListener('wangh:skill-draft', skillDraft);
 			connection?.off('events', chatEvent);
 		};

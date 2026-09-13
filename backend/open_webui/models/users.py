@@ -892,9 +892,10 @@ class UsersTable:
             return None
 
     def initialize_model_preferences_by_id(
-        self, id: str, model_ids: list[str], db: Optional[Session] = None
+        self, id: str, model_ids: list[str], pinned_model_ids: list[str],
+        db: Optional[Session] = None,
     ) -> Optional[UserModel]:
-        """Apply the 0.6.2 model defaults once, preserving later user choices."""
+        """Initialize configured model choices once without replacing user preferences."""
         with get_db_context(db) as db:
             _begin_sqlite_write(db)
             user = db.query(User).filter_by(id=id).with_for_update().first()
@@ -903,15 +904,34 @@ class UsersTable:
             settings = dict(user.settings or {})
             ui = dict(settings.get("ui") or {})
             if ui.get("modelPreferencesVersion") != "0.6.2":
-                ui.update({
-                    "models": model_ids[:1], "pinnedModels": model_ids,
-                    "modelOrder": [], "modelPreferencesVersion": "0.6.2",
-                })
+                ui.setdefault("models", model_ids[:1])
+                ui.setdefault("pinnedModels", pinned_model_ids)
+                ui.setdefault("modelOrder", [])
+                ui["modelPreferencesVersion"] = "0.6.2"
                 settings["ui"] = ui
-                wangh = dict(settings.get("wangh") or {})
-                wangh.pop("reasoning_efforts", None)
+                user.settings = settings
+                db.commit()
+                db.refresh(user)
+            return UserModel.model_validate(user)
+
+    def update_wangh_image_resolution_by_id(
+        self, id: str, resolution: str, db: Optional[Session] = None,
+    ) -> Optional[UserModel]:
+        """Save image clarity under the user row lock, preserving other preferences."""
+        if resolution not in {"1K", "2K"}:
+            raise ValueError("Unsupported image resolution")
+        with get_db_context(db) as db:
+            _begin_sqlite_write(db)
+            user = db.query(User).filter_by(id=id).with_for_update().first()
+            if user is None:
+                return None
+            settings = dict(user.settings or {})
+            wangh = dict(settings.get("wangh") or {})
+            if wangh.get("image_resolution") != resolution:
+                wangh["image_resolution"] = resolution
                 settings["wangh"] = wangh
                 user.settings = settings
+                user.updated_at = int(time.time())
                 db.commit()
                 db.refresh(user)
             return UserModel.model_validate(user)

@@ -30,6 +30,7 @@ from open_webui.internal.db import Base, get_db_context
 from open_webui.models.projects import Project
 from open_webui.utils.agent_workspace import conversation_workspace_path
 from open_webui.utils.new_api_billing import (
+    new_api_log_usage,
     new_api_quota_cost,
 )
 from open_webui.utils.response import USAGE_COST_KEYS
@@ -78,6 +79,63 @@ def _decimal_text(value: Decimal) -> str:
     if "." not in rendered:
         return rendered
     return rendered.rstrip("0").rstrip(".") or "0"
+
+
+def _settled_turn_token_usage(items: list["AgentUsage"]) -> Optional[dict]:
+    """Sum distinct New API requests, including tools, once all receipts settle."""
+
+    receipts: dict[str, tuple[tuple[bool, bool, bool], AgentUsage]] = {}
+    for item in items:
+        provider_usage = item.provider_usage if isinstance(item.provider_usage, dict) else {}
+        cost = item.cost if isinstance(item.cost, dict) else {}
+        pending = (
+            provider_usage.get("new_api_billing_pending") is True
+            or cost.get("new_api_billing_pending") is True
+        )
+        request_id = provider_usage.get("new_api_request_id") or cost.get("new_api_request_id")
+        if not isinstance(request_id, str) or not request_id.strip():
+            if pending or item.step_key.startswith("relay:"):
+                return None
+            # Native assistant events can mirror a relay without its request id.
+            continue
+        source = provider_usage.get("new_api_billing_source") or cost.get("new_api_billing_source")
+        rank = (
+            source == "new_api" and not pending,
+            isinstance(provider_usage.get("new_api_log"), dict),
+            item.total_tokens is not None,
+        )
+        previous = receipts.get(request_id)
+        if previous is None or rank >= previous[0]:
+            receipts[request_id] = (rank, item)
+    if not receipts:
+        return None
+
+    buckets = {
+        "uncachedInputTokens": "uncached_input_tokens",
+        "cacheReadTokens": "cache_read_tokens",
+        "cacheWriteTokens": "cache_write_tokens",
+        "outputTokens": "output_tokens",
+    }
+    totals = dict.fromkeys(buckets, 0)
+    for rank, item in receipts.values():
+        if not rank[0]:
+            return None
+        if rank[1]:
+            # The stored consume log is authoritative even if a native event
+            # later enriched the same row with different provider counters.
+            usage = new_api_log_usage(item.provider_usage["new_api_log"])
+        elif rank[2]:
+            usage = {field: getattr(item, field) for field in buckets.values()}
+        else:
+            # Historical cost-only receipts do not establish token counts.
+            return None
+        for key, field in buckets.items():
+            value = usage.get(field)
+            if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+                return None
+            totals[key] += value
+    # This is a displayed sum of disjoint buckets, never a billing estimate.
+    return {**totals, "totalTokens": sum(totals.values())}
 
 
 def _db_context(db: Optional[Session]):
@@ -1003,12 +1061,13 @@ class AgentsTable:
         user_id: str,
         model_id: str,
         protocol: str,
+        image_options: Optional[dict] = None,
         db: Optional[Session] = None,
     ) -> Optional[AgentSessionModel]:
         """Persist the model route committed by the chat-scoped DSH UI.
 
-        DSH owns the session's reasoning selection. WangH stores only the
-        model-page alias and protocol needed to re-authorize a future run.
+        DSH owns reasoning selection. WangH stores the authorized route and
+        the native image request options used by its image relay.
         """
         model_id = str(model_id or "").strip()
         protocol = str(protocol or "").strip()
@@ -1034,6 +1093,10 @@ class AgentsTable:
             # Remove the pre-DSH local effort projection when an old session
             # is touched. New selections are never written here.
             state.pop("reasoning_effort", None)
+            if image_options is not None:
+                state["image_options"] = dict(image_options)
+            elif item.model_id != model_id:
+                state.pop("image_options", None)
 
             changed = (
                 item.model_id != model_id
@@ -3368,12 +3431,13 @@ class AgentsTable:
         user_id: str,
         db: Optional[Session] = None,
     ) -> dict:
-        """Return confirmed visible-turn and whole-conversation charges.
+        """Return confirmed charges and complete visible-turn token usage.
 
         Monetary aliases in a receipt describe the same charge, so each row
         contributes at most one value. Confirmed charges remain visible while
         newer receipts settle; no amount is estimated from tokens. Title
         generation belongs to the conversation bill but not the turn bill.
+        Turn tokens include hosted search requests and exclude native mirrors.
         """
 
         with _db_context(db) as session:
@@ -3400,7 +3464,7 @@ class AgentsTable:
             run_ids = [run.id for run in runs]
             rows = (
                 session.query(AgentUsage)
-                .filter(AgentUsage.run_id.in_(run_ids))
+                .filter(AgentUsage.run_id.in_(run_ids), AgentUsage.user_id == user_id)
                 .order_by(AgentUsage.created_at.asc(), AgentUsage.id.asc())
                 .all()
             )
@@ -3473,11 +3537,17 @@ class AgentsTable:
                     visible_runs.popitem()
                 visible_runs[turn] = run
             turn_costs = {}
+            turn_usages = {}
             turn_cost, turn_pending = total_for(rows_by_run.get(latest.id, []))
             for turn, run in visible_runs.items():
-                cost, _ = total_for(rows_by_run.get(run.id, []))
+                turn_rows = rows_by_run.get(run.id, [])
+                cost, _ = total_for(turn_rows)
                 if cost is not None:
                     turn_costs[str(turn)] = _decimal_text(cost)
+                if run.status not in ACTIVE_RUN_STATUSES:
+                    usage = _settled_turn_token_usage(turn_rows)
+                    if usage is not None:
+                        turn_usages[str(turn)] = usage
             conversation_cost, conversation_pending = total_for(rows)
             pending = (
                 active
@@ -3492,6 +3562,7 @@ class AgentsTable:
                 **({"active": active} if pending else {}),
                 "turnCost": _decimal_text(turn_cost or Decimal(0)),
                 "turnCosts": turn_costs,
+                **({"turnUsages": turn_usages} if turn_usages else {}),
                 "conversationCost": _decimal_text(conversation_cost or Decimal(0)),
                 "currency": "CNY",
             }

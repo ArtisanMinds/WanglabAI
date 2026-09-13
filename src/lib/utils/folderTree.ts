@@ -1,0 +1,25 @@
+export type FolderNode = { id: string; name: string; parent_id?: string | null };
+
+export function folderTree<T extends FolderNode>(folders: readonly T[], locale?: string) {
+	const byId = new Map(folders.map((folder) => [folder.id, folder]));
+	const children = new Map<string | null, T[]>();
+	const collator = new Intl.Collator(locale, { numeric: true, sensitivity: 'base' });
+	for (const folder of folders) {
+		const parent = folder.parent_id && byId.has(folder.parent_id) ? folder.parent_id : null;
+		const siblings = children.get(parent) ?? [];
+		siblings.push(folder);
+		children.set(parent, siblings);
+	}
+	for (const siblings of children.values()) siblings.sort((a, b) => collator.compare(a.name, b.name));
+	const rows: { folder: T; ancestors: string[]; path: string[]; depth: number; hasChildren: boolean }[] = [];
+	const visited = new Set<string>();
+	function visit(folder: T, ancestors: string[], path: string[]) {
+		if (visited.has(folder.id)) return;
+		visited.add(folder.id);
+		const names = [...path, folder.name];
+		rows.push({ folder, ancestors, path: names, depth: ancestors.length, hasChildren: children.has(folder.id) });
+		for (const child of children.get(folder.id) ?? []) visit(child, [...ancestors, folder.id], names);
+	}
+	for (const root of children.get(null) ?? []) visit(root, [], []);
+	return rows;
+}

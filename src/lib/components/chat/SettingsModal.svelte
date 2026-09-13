@@ -23,7 +23,7 @@
 	const i18n = getContext('i18n');
 
 	export let show: boolean | string | SettingsModalRequest = false;
-	let modalShow = false;
+	let modalShow = Boolean(show);
 	let lastShow: boolean | string | SettingsModalRequest = false;
 
 	$: if (show !== lastShow) {
@@ -44,9 +44,7 @@
 				selectedTab = 'general';
 			}
 		}
-	}
-
-	$: if (!modalShow && show !== false) {
+	} else if (!modalShow && show !== false) {
 		show = false;
 		lastShow = false;
 		selectedTab = 'general';
@@ -59,7 +57,7 @@
 	}
 
 	const allSettings: SettingsTab[] = [
-		{ id: 'general', title: 'General', keywords: ['Theme', 'Language', 'Notifications', 'UI Scale', 'Send message', 'Chat Background Image', 'High Contrast Mode', 'Message display', 'Code wrapping', 'Code blocks', 'Tool details'] },
+		{ id: 'general', title: 'General', keywords: ['Default mode', 'Default terminal permissions', 'Theme', 'Language', 'Notifications', 'UI Scale', 'Send message', 'Background Image', 'High Contrast Mode', 'Message display', 'Code wrapping', 'Code blocks', 'Tool details'] },
 		{ id: 'models', title: 'Models', keywords: ['Default model', 'Pinned', 'Model order'] },
 		{ id: 'account', title: 'Account', keywords: ['Your Account', 'Name', 'Bio', 'API keys', 'Change Password'] },
 		{ id: 'data_controls', title: 'Data Controls', keywords: ['Archived Chats', 'Export Chats', 'Import Chats', 'Delete All Chats'] },
@@ -190,12 +188,7 @@
 				{#if selectedTab === 'models'}
 					<PersonalModels {saveSettings} />
 				{:else if selectedTab === 'general'}
-					<General
-						{saveSettings}
-						on:save={() => {
-							toast.success($i18n.t('Settings saved successfully!'));
-						}}
-					/>
+					<General {saveSettings} />
 				{:else if selectedTab === 'account'}
 					<Account
 						{saveSettings}

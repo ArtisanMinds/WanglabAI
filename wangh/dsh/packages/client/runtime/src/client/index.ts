@@ -20,6 +20,7 @@ import {
   dshEmbedded,
   dshEmbeddedChatTitleMessage,
   dshEmbeddedTargetMessage,
+  dshInjectedSessionId,
   setDshEmbeddedChatTitle,
   setDshEmbeddedTarget,
 } from './embed.ts'
@@ -81,6 +82,7 @@ export {
   dshEmbedded,
   dshEmbeddedChatTitle,
   dshInjectedSessionId,
+  dshReadOnly,
   dshStorageKey,
   dshStorageNamespace,
 } from './embed.ts'
@@ -265,6 +267,17 @@ export function apply(ctx: Context): void {
       || readiness !== streamReadiness || !streamReadinessPending) return
     streamReadinessPending = false
     readiness.settle(outcome)
+    if (typeof window !== 'undefined' && dshEmbedded() && window.parent !== window
+      && outcome.kind !== 'superseded') {
+      window.parent.postMessage({
+        type: 'wangh:dsh:runtime-state',
+        sessionId: dshInjectedSessionId(),
+        ready: outcome.kind === 'ready',
+        ...(outcome.kind === 'failed'
+          ? { error: outcome.error instanceof Error ? outcome.error.message : String(outcome.error) }
+          : {}),
+      }, window.location.origin)
+    }
   }
   const loop = connection.start({
     onMuxEnvelope: (envelope) => {

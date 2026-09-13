@@ -224,3 +224,25 @@ def test_registration_cleanup_failure_preserves_original_exception():
         cleanup.assert_awaited_once()
 
     asyncio.run(run_test())
+
+
+def test_active_chat_checks_merge_native_and_live_tasks_without_serial_waits(monkeypatch):
+    from open_webui.models.agents import Agents
+
+    monkeypatch.setattr(Agents, "active_chat_ids", lambda ids: ["native"])
+
+    async def run_test():
+        started = set()
+        all_started = asyncio.Event()
+
+        async def lookup(_redis, chat_id):
+            started.add(chat_id)
+            if started == {"live", "idle"}:
+                all_started.set()
+            await asyncio.wait_for(all_started.wait(), timeout=1)
+            return ["task"] if chat_id == "live" else []
+
+        monkeypatch.setattr(task_module, "list_task_ids_by_item_id", lookup)
+        assert await task_module.get_active_chat_ids(None, ["native", "live", "idle", "live"]) == ["native", "live"]
+
+    asyncio.run(run_test())

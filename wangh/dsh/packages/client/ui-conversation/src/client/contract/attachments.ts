@@ -7,6 +7,8 @@ export interface DraftFileAttachment {
   readonly path: string
   /** User-owned cache entry; copied into the selected workspace only on send. */
   readonly attachmentId?: string
+  /** Compact paste preview; original text lives in the owned staged file. */
+  readonly pastedText?: { readonly lines: number; readonly preview: string }
   /** Existing reference-owner metadata, serialized only when the prompt is submitted. */
   readonly reference: ReferenceInsert
 }

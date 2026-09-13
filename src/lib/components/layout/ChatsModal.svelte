@@ -32,6 +32,9 @@
 	export let title = 'Chats';
 	export let emptyPlaceholder = '';
 	export let shareUrl = false;
+	export let adminUrl = false;
+	export let loadError = '';
+	export let retryHandler: (() => void) | null = null;
 	export let showUserInfo = false;
 	export let showSearch = true;
 
@@ -71,7 +74,10 @@
 	const deleteHandler = (chatId: string) => {
 		queueChatAction(chatId, 'delete', $i18n.t.bind($i18n), {
 			title: chatList?.find((chat) => chat.id === chatId)?.title,
-			onCommitted: onUpdate
+			onCommitted: async () => {
+				chatList = chatList?.filter(chat => chat.id !== chatId);
+				await onUpdate();
+			}
 		});
 	};
 </script>
@@ -161,7 +167,12 @@
 			{/if}
 
 			<div class=" flex flex-col w-full sm:flex-row sm:justify-center sm:space-x-6">
-				{#if chatList}
+				{#if loadError}
+					<div class="flex w-full flex-col items-center gap-2 py-6 text-sm" role="alert">
+						<p class="text-red-600 dark:text-red-400">{loadError}</p>
+						{#if retryHandler}<button type="button" class="px-3 py-1.5 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800" on:click={retryHandler}>{$i18n.t('Retry')}</button>{/if}
+					</div>
+				{:else if chatList}
 					<div class="w-full">
 						{#if visibleChats.length > 0}
 							<div class="flex text-xs font-medium mb-1.5">
@@ -225,7 +236,7 @@
 								<div
 									class="text-xs text-gray-500 dark:text-gray-400 text-center px-5 min-h-20 w-full h-full flex justify-center items-center"
 								>
-									{$i18n.t('No results found')}
+									{emptyPlaceholder || $i18n.t('No results found')}
 								</div>
 							{/if}
 
@@ -276,7 +287,7 @@
 									{/if}
 									<a
 										class={showUserInfo ? 'flex-1' : 'basis-3/5'}
-										href={shareUrl ? `/s/${chat.id}` : `/c/${chat.id}`}
+										href={adminUrl ? `/admin/chats/${encodeURIComponent(chat.id)}` : shareUrl ? `/s/${encodeURIComponent(chat.id)}` : `/c/${encodeURIComponent(chat.id)}`}
 										on:click={() => (show = false)}
 									>
 										<div class="text-ellipsis line-clamp-1 w-full">

@@ -190,6 +190,53 @@ def test_initial_model_uses_admin_default_without_an_explicit_model():
     assert dsh_web._initial_authorized_model_id(request, authorized) == "admin-default"
 
 
+@pytest.mark.parametrize("requested_model", ["Deepseek v4 flash", "deepseek-flash"])
+def test_initial_model_resolves_retained_alias_to_authorized_canonical_row(requested_model):
+    request = _request(
+        {
+            "Deepseek v4 flash": {
+                "name": "Deepseek flash",
+                "info": {"base_model_id": "deepseek-flash", "is_active": True},
+            },
+            "deepseek-flash": {"name": "Deepseek flash"},
+        },
+        connections={1: {"enable": True, "api_type": "openai", "models": [
+            {"id": "deepseek-flash", "provider_family": "deepseek"},
+        ]}},
+    )
+    authorized = dsh_web._authorized_model_catalog(request, _user())
+
+    assert list(authorized) == ["deepseek-flash"]
+    assert dsh_web._initial_authorized_model_id(request, authorized, requested_model) == "deepseek-flash"
+    context = _model_context()
+    context.session.model_id = "Deepseek v4 flash"
+    assert dsh_web._model_for_chat(request, _user(), context)[0] == "deepseek-flash"
+
+
+@pytest.mark.parametrize("rejected", ["canonical-disabled", "canonical-forbidden", "alias-disabled", "alias-hidden"])
+def test_initial_model_alias_cannot_bypass_model_availability(monkeypatch, rejected):
+    request = _request(
+        {
+            "old-flash": {
+                "info": {
+                    "base_model_id": "deepseek-flash",
+                    "is_active": rejected != "alias-disabled",
+                    "meta": {"hidden": rejected == "alias-hidden"},
+                },
+            },
+            "deepseek-flash": {"info": {"is_active": rejected != "canonical-disabled"}},
+        },
+        connections={1: {"enable": True, "api_type": "openai", "models": [
+            {"id": "deepseek-flash", "provider_family": "deepseek"},
+        ]}},
+    )
+    if rejected == "canonical-forbidden":
+        monkeypatch.setattr(dsh_web, "get_filtered_models", lambda models, _user: [])
+    authorized = dsh_web._authorized_model_catalog(request, _user())
+
+    assert dsh_web._initial_authorized_model_id(request, authorized, "old-flash") == ""
+
+
 def test_initial_model_falls_back_to_catalog_order_without_admin_default():
     request = SimpleNamespace(
         app=SimpleNamespace(
@@ -2364,14 +2411,18 @@ def test_llm_models_does_not_invent_reasoning_from_model_page_fields(monkeypatch
     assert "reasoningEfforts" not in displayed
 
 
-def test_drawing_model_is_projected_without_a_dsh_adapter():
+def test_drawing_model_projects_declared_outputs_from_its_managed_adapter():
     model = {
         "id": "drawing",
         "name": "Image creator",
         "info": {"meta": {"capabilities": {"is_image_model": True, "vision": True}}},
     }
 
-    groups = dsh_web._project_model_groups([], {"drawing": model})
+    assert dsh_web._project_model_groups([], {"drawing": model}) == []
+    groups = dsh_web._project_model_groups([{
+        "id": dsh_web.managed_dsh_provider_name("drawing"),
+        "name": "Drawing route", "models": [{"id": "drawing", "name": "Image creator"}],
+    }], {"drawing": model})
 
     assert len(groups) == 1
     assert groups[0]["name"] == "Image"
@@ -2380,7 +2431,13 @@ def test_drawing_model_is_projected_without_a_dsh_adapter():
         "name": "Image creator",
         "groupLabel": "Image",
         "isImageModel": True,
+        "imageGeneration": {
+            "resolutions": ["1K", "2K"],
+            "aspectRatios": ["auto", "1:1", "3:2", "2:3", "4:3", "3:4", "16:9", "9:16"],
+        },
         "inputModalities": ["text", "image"],
+        "outputModalities": ["image"],
+        "price": {"mode": "unavailable"},
     }]
 
 
@@ -2398,6 +2455,52 @@ def test_directory_and_runtime_catalog_use_the_same_declared_input_modalities(vi
 
     assert displayed["inputModalities"] == expected
     assert profile["models"][0]["input"] == expected
+
+
+@pytest.mark.parametrize("video,output_text,image_output", [
+    (True, True, False), (False, False, True), (True, True, True),
+])
+def test_model_page_hides_video_and_preserves_supported_outputs(video, output_text, image_output):
+    model = {
+        "id": "managed-model", "api_type": "responses",
+        "info": {"meta": {"capabilities": {
+            "text": True, "vision": True, "video": video,
+            "output_text": output_text, "is_image_model": image_output,
+        }}},
+    }
+    displayed = dsh_web._project_model_page_display("managed-model", model, {})
+    assert displayed["inputModalities"] == ["text", "image"]
+    assert displayed["outputModalities"] == (["text"] if output_text else []) + (["image"] if image_output else [])
+    # The selector and request adapter advertise the same supported inputs.
+    assert dsh_web._managed_catalog_profile("managed-model", model)["models"][0]["input"] == ["text", "image"]
+
+
+def test_image_models_accept_text_prompts_despite_legacy_text_flag():
+    model = {
+        "id": "drawing",
+        "info": {"meta": {"capabilities": {
+            "text": False, "vision": True, "video": True,
+            "output_text": False, "is_image_model": True,
+        }}},
+    }
+    displayed = dsh_web._project_model_page_display("drawing", model, {})
+    assert displayed["inputModalities"] == ["text", "image"]
+    assert displayed["outputModalities"] == ["image"]
+
+
+@pytest.mark.parametrize("output_text", [True, False])
+def test_model_page_output_choice_overrides_provider_capabilities(output_text):
+    model = {
+        "id": "managed-model",
+        "capabilities": {"output_text": not output_text},
+        "info": {"meta": {"capabilities": {
+            "output_text": output_text, "is_image_model": True,
+        }}},
+    }
+
+    displayed = dsh_web._project_model_page_display("managed-model", model, {})
+
+    assert displayed["outputModalities"] == (["text"] if output_text else []) + ["image"]
 
 
 def test_llm_models_prefers_managed_route_capabilities_over_native_alias(
@@ -3071,7 +3174,9 @@ def test_selection_maps_model_page_alias_and_leaves_effort_opaque(monkeypatch):
         envelope, request, _user()
     )
 
-    assert match == ("flash-alias", model)
+    assert match is not None
+    assert match[0] == "flash-alias"
+    assert match[1]["id"] == model["id"]
     assert normalized["payload"] == {
         "sessionId": "dsh-a",
         "provider": dsh_web.managed_dsh_provider_name("flash-alias"),
@@ -3116,7 +3221,9 @@ def test_selection_switch_leaves_dsh_validated_target_effort_opaque(monkeypatch)
         envelope, request, user, context
     )
 
-    assert match == ("managed-gpt", target)
+    assert match is not None
+    assert match[0] == "managed-gpt"
+    assert match[1]["id"] == target["id"]
     assert normalized["payload"]["reasoningEffort"] == "low"
 
 
@@ -3154,7 +3261,9 @@ def test_selection_switch_keeps_an_absent_target_effort_absent(
         envelope, request, user, context
     )
 
-    assert match == ("managed-gpt", target)
+    assert match is not None
+    assert match[0] == "managed-gpt"
+    assert match[1]["id"] == target["id"]
     assert "reasoningEffort" not in normalized["payload"]
 
 
@@ -3180,6 +3289,7 @@ def test_managed_profile_uses_connection_wire_and_never_declares_reasoning():
             "name": "Flash",
             "catalogModelId": "deepseek-v4-flash",
             "compactionThresholdTokens": 220_000,
+            "requestModelId": "deepseek-v4-flash",
         }
     ]
     assert "reasoning" not in profile
@@ -3486,6 +3596,49 @@ def test_selection_persists_only_the_model_route(monkeypatch):
     }
     assert json.loads(body)["result"]["value"]["selected"]["model"] == "flash-alias"
     assert remembered == [("flash-alias", "adapter-owned-v9")]
+
+
+def test_image_selection_remembers_resolution_but_resets_ratio_on_model_selection(monkeypatch):
+    model = {"id": "image-alias", "name": "Image", "urlIdx": 1, "api_type": "openai",
+             "info": {"meta": {"capabilities": {"is_image_model": True}}}}
+    request = _request({model["id"]: model})
+    context = _model_context()
+    context.session.model_id = model["id"]
+    options = {"resolution": "2K", "aspectRatio": "16:9"}
+    context.session.context_state["image_options"] = options
+    user = _user()
+    user.settings = {"wangh": {"image_resolution": "2K"}}
+    envelope = {"type": "client-request", "rpcId": "image-choice", "method": "session.selectModel",
+                "payload": {"sessionId": context.harness_session_id, "provider": "Image",
+                            "model": model["id"], "reasoningEffort": "high"}}
+    normalized, match = dsh_web._normalize_session_model_selection(envelope, request, user, context)
+    assert match[0] == model["id"]
+    assert normalized["payload"]["imageGeneration"] == {"resolution": "2K", "aspectRatio": "auto"}
+    assert "reasoningEffort" not in normalized["payload"]
+    assert dsh_web._session_image_options(_model_context(), model["id"]) == {"resolution": "1K", "aspectRatio": "auto"}
+    assert dsh_web._session_image_options(_model_context(), model["id"], user) == {"resolution": "2K", "aspectRatio": "auto"}
+    assert dsh_web._session_image_options(context, model["id"], user) == options
+    explicit, _ = dsh_web._normalize_session_model_selection(
+        {**envelope, "payload": {**envelope["payload"], "imageGeneration": options}}, request, user, context,
+    )
+    assert explicit["payload"]["imageGeneration"] == options
+    saved = []
+    remembered = []
+    monkeypatch.setattr(dsh_web.Agents, "set_session_model", lambda session_id, **values: saved.append((session_id, values)) or object())
+    monkeypatch.setattr(dsh_web, "_remember_reasoning_effort", lambda *_args: pytest.fail("images have no thinking selection"))
+    monkeypatch.setattr(dsh_web, "_remember_image_resolution", lambda owner, value: remembered.append((owner.id, value)))
+    response = {"type": "server-response", "rpcId": "image-choice", "result": {"ok": True, "value": {
+        "selected": {"provider": dsh_web.managed_dsh_provider_name(model["id"]), "model": model["id"]},
+    }}}
+    body, error = dsh_web._persist_dsh_selection_response(
+        json.dumps(response).encode(), request, _user(), context, requested_image_options=options,
+    )
+    assert error is None
+    assert saved[0][0] == context.session.id
+    assert saved[0][1]["user_id"] == "user-a"
+    assert saved[0][1]["image_options"] == options
+    assert json.loads(body)["result"]["value"]["selected"]["imageGeneration"] == options
+    assert remembered == [("user-a", "2K")]
 
 
 def test_reasoning_effort_write_refreshes_the_request_user(monkeypatch):

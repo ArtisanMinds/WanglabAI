@@ -107,11 +107,7 @@ class FolderWorkspace:
 
 
 def folder_workspace_bindings(folders: list[FolderModel]) -> dict[str, FolderWorkspace]:
-    """Resolve directory bookmarks once, retaining legacy directory ancestry.
-
-    Folder ancestry is only an input for unstamped legacy paths. Conversations
-    and directory bookmarks are displayed and operated on independently.
-    """
+    """Resolve each project folder's workspace, preserving legacy storage paths."""
     by_id = {folder.id: folder for folder in folders}
     bindings: dict[str, FolderWorkspace] = {}
     visiting: set[str] = set()
@@ -128,7 +124,7 @@ def folder_workspace_bindings(folders: list[FolderModel]) -> dict[str, FolderWor
         if project_id is not None and project_id <= 0:
             raise ValueError("Invalid workspace project")
         root = meta.get("workspace_root")
-        label = meta.get("workspace_label") or folder.name
+        label = folder.name
         if root is not None:
             root = normalize_workspace_root(root)
         elif project_id is not None:
@@ -143,7 +139,6 @@ def folder_workspace_bindings(folders: list[FolderModel]) -> dict[str, FolderWor
                 project_id = parent.project_id
             else:
                 root = f"{AGENT_WORKSPACE_ROOT}/.folders/{folder.id}"
-            label = f"{parent.label}/{folder.name}"
         else:
             root = f"{AGENT_WORKSPACE_ROOT}/.folders/{folder.id}"
         root = normalize_workspace_root(root)
@@ -372,11 +367,6 @@ class FolderTable:
                         self.get_folders_by_user_id(user_id, db=db)
                     )[id]
                     folder.meta = {**(folder.meta or {}), **binding.metadata()}
-                if "name" in form_data:
-                    folder.meta = {
-                        **(folder.meta or {}),
-                        "workspace_label": form_data["name"],
-                    }
                 folder.name = form_data.get("name", folder.name)
                 if "data" in form_data:
                     folder.data = {
@@ -389,6 +379,8 @@ class FolderTable:
                         **(folder.meta or {}),
                         **form_data["meta"],
                     }
+
+                folder.meta = {**(folder.meta or {}), "workspace_label": folder.name}
 
                 folder.updated_at = int(time.time())
                 db.commit()

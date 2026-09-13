@@ -254,7 +254,7 @@
 				await tick();
 				signal.throwIfAborted();
 				selectedTab =
-					isPDF || isAudio || isImage || isExcel || isCode || isMarkdown || isDocx || isPptx
+					isPDF || isAudio || isImage || isExcel || isCode || isHTML || isMarkdown || isDocx || isPptx
 						? 'preview'
 						: '';
 				originalMissing = file.meta?.content_available === false;
@@ -269,7 +269,7 @@
 					!isExcel &&
 					!isDocx &&
 					!isPptx &&
-					!file.data?.content
+					(isHTML || !file.data?.content)
 				) {
 					const bytes = await readContent(url, signal);
 					signal.throwIfAborted();
@@ -595,7 +595,10 @@
 						<iframe
 							title={item.name}
 							class="h-[65vh] w-full border-0 bg-white"
-							sandbox=""
+							sandbox="allow-scripts allow-downloads"
+							referrerpolicy="no-referrer"
+							allow="fullscreen"
+							allowfullscreen
 							srcdoc={item.file?.data?.content ?? ''}
 						></iframe>
 					{:else if isCode}

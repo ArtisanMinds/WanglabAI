@@ -2556,6 +2556,29 @@ function createFixtureWorld(options: FixtureOptions): FixtureWorld {
         })))
         return ok(request, { count: request.payload.tools.length })
       },
+      setPermission: (request, signal) => {
+        if (signal?.aborted) return err(request, {
+          code: 'cancelled', message: 'fixture permission change was aborted', details: {},
+        })
+        const missing = requireSession(request)
+        if (missing !== undefined) return missing
+        const { sessionId, preset } = request.payload
+        if (summaryOf(sessionId)?.running) return err(request, {
+          code: 'agent-busy',
+          message: 'Stop the current response before changing permissions',
+          details: { reason: 'response-running' },
+        })
+        const spec = PERMISSION_PRESETS[preset]
+        if (spec === undefined) return err(request, {
+          code: 'permission-change-failed', message: `Unknown permission preset "${preset}"`, details: {},
+        })
+        if (permissionSelectOf(logOf(sessionId)).currentValue !== preset) {
+          append(sessionId, { type: 'sandbox/mode', data: { mode: spec.sandbox } })
+          append(sessionId, { type: 'approval/policy', data: { policy: spec.approval } })
+          append(sessionId, { type: 'permission/preset', data: { preset } })
+        }
+        return ok(request, { applied: true, currentValue: preset })
+      },
       prompt: (request) => {
         const { sessionId: id, mode, content } = request.payload
         const summary = summaryOf(id)
@@ -3320,6 +3343,7 @@ export class FixtureApiClient extends AbstractApiClient {
       case 'session.selectModel': return this.api.sessions.selectModel(request)
       case 'session.bindModel': return this.api.sessions.bindModel(request)
       case 'session.setTools': return this.api.sessions.setTools(request)
+      case 'session.setPermission': return this.api.sessions.setPermission(request, signal)
       case 'session.rename': return this.api.sessions.rename(request)
       case 'session.refreshTitle': return this.api.sessions.refreshTitle(request, signal)
       case 'session.generateTags': return this.api.sessions.generateTags(request, signal)

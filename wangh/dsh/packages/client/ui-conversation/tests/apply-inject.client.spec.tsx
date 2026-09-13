@@ -20,7 +20,7 @@ import type { SessionBehaviorOverrides } from '@deepseek-ai/dsh-client-test-runt
 import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import { AttachmentId } from '@deepseek-ai/dsh-attachment'
 import { dshInjectedSessionId } from '@deepseek-ai/dsh-client-runtime/client'
-import type { ISession, SessionId } from '@deepseek-ai/dsh-client-runtime/client'
+import type { ISession, SessionId, SnapshotStore } from '@deepseek-ai/dsh-client-runtime/client'
 import { apply, inject } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {
   ChatViewInjected, ComposerBarInjected, ConversationInjected, ConversationSessionHeaderInjected,
@@ -29,6 +29,8 @@ import type {
 import type { createChatStore } from '../src/client/stores.ts'
 import type { DraftFileAttachment } from '../src/client/contract/attachments.ts'
 import type { InputState } from '../src/client/input/contract.ts'
+import type { TokenSpan } from '@deepseek-ai/dsh-client-ui-input-trigger/client'
+import type { StatsLineProps } from '../src/client/chat/StatsLine.tsx'
 import type {
   TerminalDockInjected, WorkspaceBindingState, WorkspaceSelection,
 } from '../src/client/contract/slots.ts'
@@ -136,6 +138,8 @@ async function bench(embedded = false) {
     const entry = runtime.slots.entries('conversation.hero.workspace')[0]!
     return (entry.inject as unknown as () => {
       bindWorkspace(selection: WorkspaceSelection): Promise<WorkspaceBindingState>
+      createFolder(): void
+      hooks: { workspaceBinding: SnapshotStore<WorkspaceBindingState | null> }
     })()
   }
   /** Same resolution for the chat entry riding the view ring. */
@@ -168,6 +172,143 @@ async function bench(embedded = false) {
 }
 
 describe('conversation slot inject API', () => {
+  it('loads complete turn usage through the existing billing request and rejects invalid counters', async () => {
+    const b = await bench(true)
+    const receipt = {
+      state: 'settled', turn: 1, turnCost: '0.06', turnCosts: { '1': '0.06' },
+      conversationCost: '0.07', currency: 'CNY',
+      turnUsages: { '1': {
+        uncachedInputTokens: 82030, cacheReadTokens: 15488, cacheWriteTokens: 0,
+        outputTokens: 8214, totalTokens: 105732,
+      } },
+    }
+    const fetchMock = vi.fn().mockResolvedValue(Response.json(receipt))
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      const entry = b.runtime.slots.entries('conversation.composer.dock').find(item => item.options.id === 'stats')!
+      const { loadBilling } = (entry.inject as unknown as () => Pick<StatsLineProps, 'loadBilling'>)()
+      const signal = new AbortController().signal
+      await expect(loadBilling!(signal)).resolves.toEqual(receipt)
+      expect(fetchMock).toHaveBeenCalledExactlyOnceWith('/candidate/chats/source/_wangh/billing', {
+        credentials: 'same-origin', headers: { Accept: 'application/json' }, signal,
+      })
+      fetchMock.mockResolvedValueOnce(Response.json({ ...receipt, turnUsages: {
+        '1': { ...receipt.turnUsages['1'], cacheReadTokens: -1 },
+      } }))
+      await expect(loadBilling!(signal)).rejects.toThrow('Invalid billing response')
+      fetchMock.mockResolvedValueOnce(Response.json({ ...receipt, turnUsages: undefined }))
+      await expect(loadBilling!(signal)).resolves.toEqual({ ...receipt, turnUsages: undefined })
+    } finally {
+      await b.runtime.dispose()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('opens the host folder dialog for an unlocked draft without calling a workspace mutation', async () => {
+    const b = await bench(true)
+    const parent = { postMessage: vi.fn() }
+    const fetchMock = vi.fn()
+    vi.stubGlobal('__DSH_EMBED_HOST__', parent)
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      const picker = b.workspacePickerApi()
+      picker.createFolder()
+      expect(parent.postMessage).not.toHaveBeenCalled()
+      const current = picker.hooks.workspaceBinding.getSnapshot()!
+      window.dispatchEvent(new CustomEvent('wangh:workspace-bound', {
+        detail: { ...current, locked: false, chatPath: '/' },
+      }))
+      picker.createFolder()
+      expect(parent.postMessage).toHaveBeenCalledExactlyOnceWith({
+        type: 'wangh:dsh:create-folder', chatId: 'source', sessionId: ROOT,
+      }, window.location.origin)
+      expect(fetchMock).not.toHaveBeenCalled()
+    } finally {
+      await b.runtime.dispose()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('syncs native folder names without reconnecting or changing the active workspace', async () => {
+    const b = await bench(true)
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      const picker = b.workspacePickerApi()
+      const initial = { ...picker.hooks.workspaceBinding.getSnapshot()!, folderId: 'folder-a', label: 'Old name' }
+      window.dispatchEvent(new CustomEvent('wangh:workspace-bound', { detail: initial }))
+      const reconnect = vi.fn()
+      b.runtime.ctx.on('runtime/rebind-embedded-target', reconnect)
+      const folders = [{ id: 'folder-a', name: 'Renamed', parentId: null, projectId: null }]
+      const data = { type: 'wangh:dsh:folder-catalog', chatId: 'source', sessionId: ROOT, folders }
+      const send = (value: unknown, origin = window.location.origin, source: MessageEventSource = window.parent) => {
+        window.dispatchEvent(new MessageEvent('message', { data: value, origin, source }))
+      }
+      send(data)
+      expect(picker.hooks.workspaceBinding.getSnapshot()).toEqual({ ...initial, folders, label: 'Renamed' })
+      const accepted = picker.hooks.workspaceBinding.getSnapshot()
+      send({ ...data, folders: [] }, 'https://unrelated.example')
+      send({ ...data, folders: [] }, window.location.origin, {} as Window)
+      send({ ...data, chatId: 'another-chat', folders: [] })
+      send({ ...data, sessionId: 'old-session', folders: [] })
+      send({ ...data, folders: [{ id: 'invalid' }] })
+      expect(picker.hooks.workspaceBinding.getSnapshot()).toBe(accepted)
+      expect(fetchMock).not.toHaveBeenCalled()
+      expect(reconnect).not.toHaveBeenCalled()
+      expect(b.layoutFake.closeDetails).not.toHaveBeenCalled()
+    } finally {
+      await b.runtime.dispose()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('clears queued panels and ignores a late folder selection after deletion', async () => {
+    const b = await bench(true)
+    const response = Promise.withResolvers<Response>()
+    const fetchMock = vi.fn(() => response.promise)
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      const picker = b.workspacePickerApi()
+      const selection = picker.bindWorkspace({ folderId: 'deleted-folder', projectId: null })
+      const rejected = expect(selection).rejects.toMatchObject({ name: 'AbortError' })
+      const send = (data: unknown) => window.dispatchEvent(new MessageEvent('message', {
+        data, origin: window.location.origin, source: window.parent,
+      }))
+      send({ type: 'wangh:dsh:open-panel', panel: 'workspace' })
+      send({ type: 'wangh:dsh:reset-workspace', chatId: 'unrelated', sessionId: ROOT })
+      expect(b.layoutFake.closeDetails).not.toHaveBeenCalled()
+      send({ type: 'wangh:dsh:reset-workspace', chatId: 'source', sessionId: ROOT })
+      expect(b.layoutFake.closeDetails).toHaveBeenCalledOnce()
+      expect(b.layoutFake.closeTerminal).toHaveBeenCalledOnce()
+
+      const nextId = 'new-draft-session' as SessionId
+      const next: WorkspaceBindingState = {
+        projectId: null, root: '/workspace/new-draft', locked: false, chatId: 'new-draft',
+        chatPath: '/', sessionId: nextId, folderId: null, folders: [],
+      }
+      vi.stubGlobal('__DSH_SESSION_ID__', nextId)
+      vi.stubGlobal('__WANGH_WORKSPACE__', next)
+      window.dispatchEvent(new CustomEvent('wangh:workspace-bound', { detail: next }))
+      await b.runtime.sessions.add({ id: nextId })
+      b.workspaceUtilityApi(nextId)
+      await b.runtime.sessions.setCurrent(nextId)
+      const reconnect = vi.fn()
+      b.runtime.ctx.on('runtime/rebind-embedded-target', reconnect)
+      response.resolve(Response.json({
+        ...next, chatId: 'source', sessionId: 'old-folder-session', folderId: 'deleted-folder',
+        root: '/workspace/deleted-folder', label: 'Deleted folder',
+      }))
+      await rejected
+      expect(picker.hooks.workspaceBinding.getSnapshot()).toEqual(next)
+      expect(b.layoutFake.openDetails).not.toHaveBeenCalled()
+      expect(reconnect).not.toHaveBeenCalled()
+    } finally {
+      response.resolve(Response.json({}))
+      await b.runtime.dispose()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('shows a rejected permission command in the composer notice', async () => {
     const b = await bench()
     try {
@@ -207,6 +348,7 @@ describe('conversation slot inject API', () => {
     const fetchMock = vi.fn(async () => Response.json({ ...initial, sessionId: nextId, root: '/proj/src' }))
     vi.stubGlobal('fetch', fetchMock)
     const b = await bench()
+    postMessage.mockClear()
     const mounted = Promise.withResolvers<undefined>()
     const activation = Promise.withResolvers<undefined>()
     const returnActivation = Promise.withResolvers<undefined>()
@@ -313,7 +455,7 @@ describe('conversation slot inject API', () => {
     expect(chatView.injected.editMessage).toBeUndefined()
     chatView.injected.loadOlder()
     expect(b.sessionFake.loadOlder).toHaveBeenCalledTimes(1)
-    chatView.injected.forkAt(17)
+    chatView.injected.forkAt?.(17)
     await vi.waitFor(() => {
       expect(b.runtime.sessions.calls).toContainEqual({ method: 'open', args: [ROOT] })
     })
@@ -650,6 +792,41 @@ describe('conversation slot inject API', () => {
 })
 
 describe('details inject API', () => {
+  it('records manual comparisons only after successful saves and isolates user and session persistence', async () => {
+    localStorage.clear()
+    vi.stubGlobal('__DSH_STORAGE_NAMESPACE__', 'editor-a')
+    const b = await bench(true)
+    const entry = b.entryOf('details')
+    const details = () => (entry.inject as unknown as (sessionId: SessionId) => DetailsInjected)(ROOT)
+    const injected = details()
+    let resolveWrite!: (value: Response) => void
+    const request = vi.fn(() => new Promise<Response>(resolve => { resolveWrite = resolve }))
+    vi.stubGlobal('fetch', request)
+    try {
+      const write = injected.saveFile!('/proj/main.ts', 'after', 'before')
+      expect(injected.hooks.manualFileChanges.getSnapshot()).toEqual([])
+      resolveWrite(new Response('{}', { status: 200 }))
+      await write
+      expect(injected.hooks.manualFileChanges.getSnapshot()).toEqual([
+        expect.objectContaining({ path: '/proj/main.ts', diff: { oldText: 'before', newText: 'after' } }),
+      ])
+      expect(details().hooks.manualFileChanges.getSnapshot()).toHaveLength(1)
+      request.mockImplementation(async () => new Response('{"detail":"Write failed"}', { status: 502 }))
+      await expect(injected.saveFile!('/proj/main.ts', 'failed', 'after')).rejects.toThrow('Write failed')
+      expect(injected.hooks.manualFileChanges.getSnapshot()).toHaveLength(1)
+      const other = (entry.inject as unknown as (sessionId: SessionId) => DetailsInjected)('other-session' as SessionId)
+      expect(other.hooks.manualFileChanges.getSnapshot()).toEqual([])
+      await expect(other.saveFile!('/proj/main.ts', 'wrong scope', 'after')).rejects.toThrow()
+      expect(request).toHaveBeenCalledTimes(2)
+      vi.stubGlobal('__DSH_STORAGE_NAMESPACE__', 'editor-b')
+      expect(details().hooks.manualFileChanges.getSnapshot()).toEqual([])
+    } finally {
+      await b.runtime.dispose()
+      vi.unstubAllGlobals()
+      localStorage.clear()
+    }
+  })
+
   it('details injects the one layout callback; selection rides the shared store instead', async () => {
     const b = await bench()
     const entry = b.entryOf('details')
@@ -657,6 +834,8 @@ describe('details inject API', () => {
     expect(Object.keys(injected)).toEqual([
       'closeDetails',
       'workspaces',
+      'listFileChanges',
+      'quoteFile',
       'hooks',
     ])
     expect(injected.workspaces).toBe(b.runtime.workspaces)
@@ -667,6 +846,34 @@ describe('details inject API', () => {
     const details = b.runtime.storeOf('details', ROOT)
     expect(details).toBe(conv)
     await b.runtime.dispose()
+  })
+
+  it('places file quotes and directory references at the composer selection', async () => {
+    const b = await bench()
+    const details = (b.entryOf('details').inject as unknown as (id: SessionId) => DetailsInjected)(ROOT)
+    const input = b.inputApi(ROOT)
+    const keyboard = b.composerApi(ROOT).keyboard!
+    input.actions.setDraft('Before after')
+    let selection: TokenSpan = { start: 7, end: 7, draftRev: input.state.getSnapshot().draftRev }
+    const unbind = keyboard.bindSelection(() => selection, (span) => { selection = span })
+    try {
+      expect(details.quoteFile?.('/proj/notes.txt', 'line one\nline two')).toBe(true)
+      const quoted = 'Before @notes.txt \n> line one\n> line two\n\n'
+      expect(input.state.getSnapshot().draft).toBe(`${quoted}after`)
+      expect(selection).toMatchObject({ start: quoted.length, end: quoted.length })
+      expect(input.state.getSnapshot().occurrences).toEqual([
+        expect.objectContaining({ ref: '@notes.txt', offset: 7 }),
+      ])
+
+      input.actions.setDraft('Use tail')
+      selection = { start: 3, end: 3, draftRev: input.state.getSnapshot().draftRev }
+      expect(details.quoteFile?.('/proj/reports', '', true)).toBe(true)
+      expect(input.state.getSnapshot().draft).toBe('Use @reports/ tail')
+      expect(selection).toMatchObject({ start: 'Use @reports/'.length, end: 'Use @reports/'.length })
+    } finally {
+      unbind()
+      await b.runtime.dispose()
+    }
   })
 
   it('opens embedded Workspace and Terminal without materializing a draft chat', async () => {
@@ -717,6 +924,7 @@ describe('details inject API', () => {
     const activation = new Promise<void>((resolve) => { finishRebind = resolve })
     try {
       b = await bench()
+      parent.postMessage.mockClear()
       const rebound = vi.fn(() => activation)
       b.runtime.ctx.on('runtime/rebind-embedded-target', rebound)
       window.dispatchEvent(new MessageEvent('message', {
@@ -742,6 +950,7 @@ describe('details inject API', () => {
       await vi.waitFor(() => { expect(rebound).toHaveBeenCalledOnce() })
       expect(bound).not.toHaveBeenCalled()
       expect(parent.postMessage).not.toHaveBeenCalled()
+      await b.runtime.sessions.updateSummary(ROOT, { cwd: '/workspace/project-2' })
       finishRebind()
       await expect(binding).resolves.toMatchObject({
         projectId: 2,
@@ -778,7 +987,10 @@ describe('details inject API', () => {
       })
       expect(rebound).toHaveBeenCalledTimes(rebindCount)
 
-      const details = (b.entryOf('details').inject as unknown as (sessionId: SessionId) => DetailsInjected)(ROOT)
+      const nextSession = 'session-2' as SessionId
+      await b.runtime.sessions.add({ id: nextSession })
+      await b.runtime.sessions.updateSummary(nextSession, { cwd: '/workspace/project-2' })
+      const details = (b.entryOf('details').inject as unknown as (sessionId: SessionId) => DetailsInjected)(nextSession)
       const upload = new File(['notes'], 'notes.txt', { type: 'text/plain' })
       await expect(details.uploadFile?.('/workspace/project-2/reports', upload)).resolves.toBe('reports/notes.txt')
       const uploadCall = fetchMock.mock.calls.find(([input]) =>
@@ -791,16 +1003,21 @@ describe('details inject API', () => {
       expect(b.inputApi(ROOT).state.getSnapshot()).toMatchObject({
         draft: '',
         occurrences: [],
-        files: [{ path: 'reports/notes.txt', reference: {
-          source: 'reference',
-          ref: '@reports/notes.txt',
-          label: 'notes.txt',
-          appearance: 'file',
-        } }],
+        files: [],
       })
 
       await expect(details.saveFile?.('/workspace/project-2/reports/notes.txt', 'updated'))
         .resolves.toBeUndefined()
+      expect(details.quoteFile?.('/workspace/project-2/reports/my notes.txt', '')).toBe(true)
+      expect(b.inputApi(nextSession).state.getSnapshot().draft).toBe('@my notes.txt ')
+      expect(b.inputApi(nextSession).state.getSnapshot().occurrences).toEqual(expect.arrayContaining([
+        expect.objectContaining({ ref: '@"reports/my notes.txt"' }),
+      ]))
+      expect(details.quoteFile?.('/workspace/project-2/reports/budget.csv', '')).toBe(true)
+      expect(b.inputApi(nextSession).state.getSnapshot().draft).toBe('@my notes.txt @budget.csv ')
+      expect(b.inputApi(nextSession).state.getSnapshot().occurrences.map(item => item.ref)).toEqual([
+        '@"reports/my notes.txt"', '@reports/budget.csv',
+      ])
       const saveCall = fetchMock.mock.calls.find(([input]) =>
         requestUrl(input).endsWith('/_wangh/workspace/write'))
       expect(saveCall).toEqual([
@@ -822,7 +1039,7 @@ describe('details inject API', () => {
         root: '/workspace/project-2',
         sessionId: 'session-2',
       })
-      await expect(terminal.createTerminal(0)).resolves.toEqual({
+      await expect(terminal.createTerminal('draft-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 0)).resolves.toEqual({
         lease: 'lease-a',
         wsPath: '/terminal/ws?lease=lease-a',
         closePath: '/terminal?lease=lease-a',
@@ -856,8 +1073,6 @@ describe('details inject API', () => {
         source: parent as unknown as Window,
       }))
       expect(openDetails).toHaveBeenCalledTimes(1)
-      const nextSession = 'session-2' as SessionId
-      await b.runtime.sessions.add({ id: nextSession })
       const nextState = b.conversationApi(nextSession).instance
       nextState.actions.setDetailsMode('details')
       b.workspaceUtilityApi(nextSession)

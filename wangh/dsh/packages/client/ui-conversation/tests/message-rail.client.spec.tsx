@@ -44,6 +44,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  document.documentElement.removeAttribute('data-sidebar-resizing')
   vi.useRealTimers()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
@@ -67,7 +68,7 @@ function harness(count: number) {
   const t = makeTranslate({ ...en, 'chat.messageRail': 'Message navigation', 'chat.messageRail.jump': 'Go to message' })
   const jumpTo = vi.fn()
   const loadOlder = vi.fn()
-  function View() {
+  function View({ hasMore = true, loadingOlder = false }: { hasMore?: boolean; loadingOlder?: boolean }) {
     const listRef = useRef<HTMLDivElement | null>(null)
     const columnRef = useRef<HTMLDivElement | null>(null)
     return <div ref={listRef} data-conversation-scroll="">
@@ -77,17 +78,19 @@ function harness(count: number) {
       </div>
       <div data-composer-seat="" />
       <MessageRail nodeKeys={snapshot.chat.order} useSession={useSession} listRef={listRef}
-        columnRef={columnRef} hasMore loadingOlder={false} loadOlder={loadOlder} jumpTo={jumpTo} t={t} />
+        columnRef={columnRef} hasMore={hasMore} loadingOlder={loadingOlder} loadOlder={loadOlder} jumpTo={jumpTo} t={t} />
     </div>
   }
   return { View, jumpTo, loadOlder }
 }
 
-it('samples loaded turns, previews a question, and loads earlier only on request', () => {
+it('keeps 50 sampled turns without an arrow and pages on upward scrolling', () => {
   const h = harness(200)
   const view = render(<h.View />)
   expect(screen.getByRole('navigation', { name: 'Message navigation' })).toBeTruthy()
   expect(screen.getAllByRole('button', { name: /^Go to message:/ }).length).toBe(50)
+  expect(screen.getByRole('button', { name: 'Go to message: Question 1' })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Load earlier' })).toBeNull()
   expect(h.loadOlder).not.toHaveBeenCalled()
   const button = screen.getByRole('button', { name: 'Go to message: Question 200' })
   fireEvent.pointerEnter(button)
@@ -97,8 +100,42 @@ it('samples loaded turns, previews a question, and loads earlier only on request
   expect(view.container.querySelector('[data-message-rail-focus]')?.getAttribute('data-chat-anchor-key')).toBe('fixture:user:200')
   act(() => { vi.advanceTimersByTime(1_000) })
   expect(view.container.querySelector('[data-message-rail-focus]')).toBeNull()
-  fireEvent.click(screen.getByRole('button', { name: 'Load earlier' }))
+  fireEvent.wheel(view.container.querySelector('[data-conversation-scroll]')!, { deltaY: -100 })
+  act(() => { vi.advanceTimersByTime(20) })
   expect(h.loadOlder).toHaveBeenCalledTimes(1)
+  fireEvent.wheel(view.container.querySelector('[data-conversation-scroll]')!, { deltaY: -100 })
+  act(() => { vi.advanceTimersByTime(20) })
+  expect(h.loadOlder).toHaveBeenCalledTimes(1)
+})
+
+it('waits for upward intent near the beginning and pauses while busy or exhausted', () => {
+  const h = harness(200)
+  const view = render(<h.View />)
+  const viewport = view.container.querySelector<HTMLElement>('[data-conversation-scroll]')!
+  viewport.scrollTop = 500
+  fireEvent.scroll(viewport)
+  fireEvent.wheel(viewport, { deltaY: -100 })
+  act(() => { vi.advanceTimersByTime(20) })
+  expect(h.loadOlder).not.toHaveBeenCalled()
+  viewport.scrollTop = 120
+  fireEvent.scroll(viewport)
+  act(() => { vi.advanceTimersByTime(20) })
+  expect(h.loadOlder).toHaveBeenCalledOnce()
+  view.rerender(<h.View loadingOlder />)
+  fireEvent.wheel(viewport, { deltaY: -100 })
+  act(() => { vi.advanceTimersByTime(20) })
+  expect(h.loadOlder).toHaveBeenCalledOnce()
+  view.rerender(<h.View />)
+  fireEvent.wheel(viewport, { deltaY: 100 })
+  act(() => { vi.advanceTimersByTime(20) })
+  expect(h.loadOlder).toHaveBeenCalledOnce()
+  fireEvent.wheel(viewport, { deltaY: -100 })
+  act(() => { vi.advanceTimersByTime(20) })
+  expect(h.loadOlder).toHaveBeenCalledTimes(2)
+  view.rerender(<h.View hasMore={false} />)
+  fireEvent.wheel(viewport, { deltaY: -100 })
+  act(() => { vi.advanceTimersByTime(20) })
+  expect(h.loadOlder).toHaveBeenCalledTimes(2)
 })
 
 it('keeps the rail and preview inside the current conversation when panels resize', () => {
@@ -137,4 +174,20 @@ it('follows the actual message gutter even for a single turn and a narrow window
   fireEvent(window, new Event('resize'))
   act(() => { vi.runOnlyPendingTimers() })
   expect(screen.queryByRole('navigation')).toBeNull()
+})
+
+it('keeps the sampled rail stable during sidebar drag and recalibrates on release', async () => {
+  const h = harness(200)
+  render(<h.View />)
+  const rail = screen.getByRole('navigation')
+  const left = rail.style.left
+  await act(async () => { document.documentElement.setAttribute('data-sidebar-resizing', '') })
+  viewportLeft = 340
+  act(() => { resize(); vi.advanceTimersByTime(80) })
+  expect(rail.style.left).toBe(left)
+  expect(screen.getAllByRole('button', { name: /^Go to message:/ })).toHaveLength(50)
+  await act(async () => { document.documentElement.removeAttribute('data-sidebar-resizing') })
+  act(() => { vi.advanceTimersByTime(20) })
+  expect(rail.style.left).toBe('352px')
+  expect(screen.getAllByRole('button', { name: /^Go to message:/ })).toHaveLength(50)
 })

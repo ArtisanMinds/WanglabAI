@@ -12,9 +12,11 @@ Long conversations need a compact way to revisit a user message without repeated
 
 The [conversation package](../../../../packages/client/ui-conversation/README.md) renders at most 50 sampled ticks for loaded user and steering messages, including the first, current, and last message. The integration adapts wx-yss's MIT-licensed `dsh-message-rail` plugin and the embedding application's compact ruler. The package preserves the license in `LICENSE.message-rail`.
 
-Each visible tick reads its message through the existing keyed session selector. Hover and keyboard focus preview the question and last reply, using the existing turn index for the reply. Activation or dragging uses ChatView's scrollport and anchor helpers, releases bottom following, saves the reading position, and briefly highlights the target. The earlier-message action invokes the transcript's explicit anchored paging operation. It never starts a background history crawl.
+Each visible tick reads its message through the existing keyed session selector. Hover and keyboard focus preview the question and last reply, using the existing turn index for the reply. Activation or dragging uses ChatView's scrollport and anchor helpers, releases bottom following, saves the reading position, and briefly highlights the target. The rail has no paging arrow or scrollbar. Upward scrolling within 128px of the loaded history's beginning invokes the transcript's anchored paging operation once until that request settles. Mounting, downward scrolling, and an exhausted history do not fetch a page. Touch preserves native vertical panning.
 
-Geometry is measured after mount and on batched resize events. An IntersectionObserver tracks the reading line; text streaming and scrolling do not rescan message layout. New or removed rows update the observed set. The rail stays in the message gutter above the composer. Tick spacing uses 60% of the available height divided by 49, so shorter conversations form a centered cluster. Bars are 6.5px wide and 2px thick with pill ends; hover scales neighboring widths by 5, 4, 3, 2, and 1. Only the hovered tick, or the current reading tick at rest, uses the active color. Turns without a reply are muted. The 320px translucent preview fits the visible conversation bounds and is hidden on mobile or coarse pointers.
+Geometry is measured after mount and on batched resize events. An IntersectionObserver tracks the reading line; text streaming and scrolling do not rescan message layout. New or removed rows update the observed set. The rail stays in the message gutter above the composer. Tick spacing uses 60% of the available height divided by 49, so shorter conversations form a centered cluster. Bars are 6.5px wide and 2px thick with pill ends; hover scales neighboring widths by 5, 4, 3, 2, and 1. Only the hovered tick, or the current reading tick at rest, uses the active color. Turns without a reply are muted. The 240px translucent preview fits the visible conversation bounds and is hidden on mobile or coarse pointers.
+
+Sidebar dragging marks the document with `data-sidebar-resizing`. The embedding retains the iframe's initial width so long transcripts do not reflow on each pointer move. The rail pauses geometry and reading observers, while ChatView retains the current reading anchor. Pointer release, cancellation, blur, and teardown clear the resize state and restore responsive measurements. Code-toolbar blur also stays disabled during the drag. Message content and tick styling remain unchanged.
 
 ## Alternatives considered
 
@@ -24,8 +26,8 @@ Geometry is measured after mount and on batched resize events. An IntersectionOb
 
 ## Verification
 
-Component checks cover bounded rendering with 200 messages, text preview, target activation and highlight expiry, explicit earlier paging, a single message on narrow screens, and panel resizing with bounded previews. Existing ChatView tests cover anchored paging and scroll following. Browser verification covers the assembled presentation.
+Component checks cover bounded rendering with 200 messages, text preview, target activation and highlight expiry, upward paging with busy and end guards, a single message on narrow screens, and panel resizing with bounded previews. Existing ChatView tests cover anchored paging and scroll following. Browser verification covers the assembled presentation.
 
 ## Consequences
 
-The rail adds navigation within loaded history without changing session logs, provider requests, model context, or KV caching. Messages outside that window become navigable only after explicit paging. When no gutter space remains, ordinary transcript scrolling remains available.
+The rail adds navigation within loaded history without changing session logs, provider requests, model context, or KV caching. Messages outside that window become navigable after earlier-history paging. When no gutter space remains, ordinary transcript scrolling remains available.

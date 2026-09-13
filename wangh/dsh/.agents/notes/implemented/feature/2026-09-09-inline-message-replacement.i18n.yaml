@@ -2,5 +2,5 @@
 # side as of the last confirmed-consistent state. Both languages carry equal authority;
 # after editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write .agents/notes/implemented/feature/2026-09-09-inline-message-replacement.md
-2026-09-09-inline-message-replacement.md: cb043ff3bb37051281eca960395fcedf862ef456
-2026-09-09-inline-message-replacement.zh.md: b89326182dc4c011f8530d8e99ee3fe901ef11b7
+2026-09-09-inline-message-replacement.md: 5c8d515b3ddc1c580eb51bf5c291191c577360e6
+2026-09-09-inline-message-replacement.zh.md: 691fc764198b6a6476cc5b048af4fca88641982c

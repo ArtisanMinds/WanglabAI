@@ -12,7 +12,9 @@
 	import { page } from '$app/stores';
 	import { toast } from 'svelte-sonner';
 
-	import { chatId, mobile, selectedFolder, showSidebar } from '$lib/stores';
+	import { chatId, chatUpdatedAtUpdates, mobile, selectedFolder, showSidebar } from '$lib/stores';
+	import { withChatRecency, withLocatedChat } from '$lib/utils/chatState';
+	import { pendingChatActions } from '$lib/utils/chatActions';
 
 	import {
 		deleteFolderById,
@@ -49,6 +51,7 @@
 	export let folders;
 	export let folderId;
 	export let shiftKey = false;
+	export let locatedChat = null;
 
 	export let className = '';
 
@@ -65,6 +68,8 @@
 	let draggedOver = false;
 
 	let name = '';
+	$: childFolders = Object.values(folders).filter((folder) => folder.parent_id === folderId).sort((a, b) => a.name.localeCompare(b.name, $i18n.language, { numeric: true }));
+	$: visibleChats = withChatRecency(withLocatedChat(chats ?? [], locatedChat?.folder_id === folderId && !locatedChat.pinned && !locatedChat.archived ? locatedChat : null).filter(chat => !$pendingChatActions.has(chat.id)), $chatUpdatedAtUpdates);
 
 	const selectFolder = async () => {
 		const folder = folders[folderId];
@@ -226,10 +231,15 @@
 		open = folders[folderId].is_expanded;
 		folderRegistry[folderId] = {
 			setFolderItems,
+			removeChat: (id) => {
+				chats = chats?.filter(chat => chat.id !== id) ?? null;
+				pendingUpsertChats = pendingUpsertChats.filter(chat => chat.id !== id);
+				if (chatsLoading) removedDuringLoad.add(id);
+			},
 			reveal: async () => {
 				open = true;
-				await tick();
 				await setFolderItems();
+				await tick();
 			},
 			upsertChat: (chat) => {
 				if (chat.folder_id && chat.folder_id !== folderId) {
@@ -279,20 +289,21 @@
 
 		if (res) {
 			toast.success($i18n.t('Folder deleted successfully'));
+			window.dispatchEvent(new CustomEvent('wangh:folder-deleted', { detail: { folderId } }));
 			if ($selectedFolder?.id === folderId) selectedFolder.set(null);
 			onDelete(folderId);
 		}
 	};
 
 	const updateHandler = async ({ name, meta, data }) => {
+		name = name.trim();
 		if (name === '') {
 			toast.error($i18n.t('Folder name cannot be empty.'));
-			return;
+			return false;
 		}
 
 		const currentName = folders[folderId].name;
 
-		name = name.trim();
 		folders[folderId].name = name;
 
 		const res = await updateFolderById(localStorage.token, folderId, {
@@ -327,6 +338,7 @@
 			}
 			dispatch('update');
 		}
+		return Boolean(res);
 	};
 
 	const isExpandedUpdateHandler = async () => {
@@ -349,16 +361,15 @@
 
 	const SIDEBAR_CHATS_PAGE_SIZE = 10;
 	let chats = null;
-	let chatsPage = 1;
 	let hasMoreChats = false;
 	let chatsLoading = false;
 	let queuedReload = false;
 	let pendingUpsertChats = [];
+	let removedDuringLoad = new Set();
 
 	export const setFolderItems = async (append = false) => {
 		if (!open) {
 			chats = null;
-			chatsPage = 1;
 			hasMoreChats = false;
 			queuedReload = false;
 			pendingUpsertChats = [];
@@ -372,9 +383,10 @@
 			return;
 		}
 
-		const nextPage = append ? chatsPage + 1 : 1;
+		const nextPage = append ? Math.floor((chats?.length ?? 0) / SIDEBAR_CHATS_PAGE_SIZE) + 1 : 1;
 		chatsLoading = true;
 		pendingUpsertChats = [];
+		removedDuringLoad = new Set();
 		await tick();
 
 		if (!open) {
@@ -389,8 +401,7 @@
 			const merged = append ? mergeFolderChats(chats ?? [], nextChats) : nextChats;
 			const pendingChats = pendingUpsertChats;
 			pendingUpsertChats = [];
-			chats = mergeFolderChats(merged, pendingChats);
-			chatsPage = nextPage;
+			chats = mergeFolderChats(merged, pendingChats).filter(chat => !removedDuringLoad.has(chat.id));
 			hasMoreChats = res?.has_more ?? nextChats.length === SIDEBAR_CHATS_PAGE_SIZE;
 		} catch (error) {
 			pendingUpsertChats = [];
@@ -407,7 +418,7 @@
 		}
 	};
 
-	$: if (open && chats === null) {
+	$: if (open && chats === null && !chatsLoading) {
 		void setFolderItems();
 	}
 
@@ -602,11 +613,19 @@
 		</div>
 
 		<div slot="content" class="w-full">
-			{#if (chats ?? []).length > 0 || hasMoreChats}
+			{#if open}
+				{#each childFolders as child (child.id)}
+					<svelte:self className="ml-3 min-w-0" bind:folderRegistry {folders} folderId={child.id} {shiftKey} {locatedChat} {onDelete} {onItemMove}
+						on:import={(event) => dispatch('import', event.detail)}
+						on:update={(event) => dispatch('update', event.detail)}
+						on:change={(event) => dispatch('change', event.detail)} />
+				{/each}
+			{/if}
+			{#if visibleChats.length > 0 || hasMoreChats}
 				<div
 					class="ml-6 pl-1 mt-[1px] min-w-0 flex flex-col border-s border-gray-200 dark:border-gray-850"
 				>
-					{#each chats ?? [] as chat (chat.id)}
+					{#each visibleChats as chat (chat.id)}
 						<ChatItem
 							id={chat.id}
 							title={chat.title}

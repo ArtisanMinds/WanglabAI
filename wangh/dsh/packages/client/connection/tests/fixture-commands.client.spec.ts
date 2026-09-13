@@ -26,6 +26,29 @@ let reqCount = 0
 const req = <P>(payload: P): RpcRequest<P> => ({ rpcId: RpcId(`t-${reqCount++}`), payload })
 
 describe('createFixtureApi commands/skills', () => {
+  it('switches permissions through the carrier without adding command rows or changing another session', async () => {
+    const client = new FixtureApiClient()
+    const busy = await client.sessions.setPermission({ sessionId: sid('fx-alpha'), preset: 'danger-full-access' })
+    expect(busy.result).toMatchObject({ ok: false, error: { code: 'agent-busy' } })
+    const sessionId = sid('permission-idle')
+    await client.sessions.create({ sessionId })
+    const before = await client.sessions.history({ sessionId })
+    const other = await client.sessions.history({ sessionId: sid('fx-beta') })
+    if (!before.result.ok) throw new Error('fixture history is unavailable')
+    const lastSeq = before.result.value.events.at(-1)?.event.seq ?? -1
+
+    const selected = await client.sessions.setPermission({ sessionId, preset: 'danger-full-access' })
+    expect(selected.result).toEqual({ ok: true, value: { applied: true, currentValue: 'danger-full-access' } })
+    const after = await client.sessions.history({ sessionId })
+    if (!after.result.ok) throw new Error('fixture history is unavailable')
+    expect(after.result.value.events.filter(({ event }) => event.seq > lastSeq).map(({ event }) => event.type))
+      .toEqual(['sandbox/mode', 'approval/policy', 'permission/preset'])
+    expect((await client.sessions.history({ sessionId: sid('fx-beta') })).result).toEqual(other.result)
+
+    await client.sessions.setPermission({ sessionId, preset: 'danger-full-access' })
+    expect((await client.sessions.history({ sessionId })).result).toEqual(after.result)
+  })
+
   it('serves the addressed session catalog', async () => {
     const { rpc } = createFixtureFaces()
     const commands = await callRemote<{ name: string; input?: { hint: string; images?: boolean } }[]>(

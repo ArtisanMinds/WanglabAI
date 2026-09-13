@@ -715,6 +715,7 @@ def _minimal_agent_payload(
             "dsh_native",
             "dsh_unmaterialized_draft",
             "dsh_edit_before_seq",
+            "image_generation",
             "direct",
             "provider_metadata",
         )
@@ -846,6 +847,13 @@ def prepare_agent_run(
         agent_mode=(str(metadata.get("agent_mode") or "").strip() or None),
         workspace_root=workspace_root,
     )
+    if is_image_model(model) and isinstance(metadata.get("image_generation"), dict):
+        agent_session = Agents.set_session_model(
+            agent_session.id, user_id=user_id, model_id=model_id, protocol=protocol,
+            image_options=metadata["image_generation"],
+        )
+        if agent_session is None:
+            raise ValueError("Image session is no longer available")
     persisted_agent_preset = str(
         (agent_session.context_state or {}).get("agent_preset") or ""
     ).strip()

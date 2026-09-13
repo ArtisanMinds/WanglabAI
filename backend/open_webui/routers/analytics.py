@@ -10,7 +10,7 @@ from open_webui.models.users import User
 from open_webui.models.feedbacks import Feedback
 from open_webui.utils.auth import get_admin_user
 from open_webui.internal.db import get_session
-from open_webui.utils.conversation_analytics import conversation_records, grouped_usage
+from open_webui.utils.conversation_analytics import analytics_model_catalog, conversation_records, grouped_usage
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
@@ -25,6 +25,8 @@ router = APIRouter()
 class ModelAnalyticsEntry(BaseModel):
     model_id: str
     count: int
+    name: Optional[str] = None
+    icon_url: Optional[str] = None
 
 
 class ModelAnalyticsResponse(BaseModel):
@@ -59,8 +61,9 @@ def get_model_analytics(
     db: Session = Depends(get_session),
 ):
     """Get message counts per model."""
+    aliases, presentation = analytics_model_catalog(db)
     records = conversation_records(
-        start_date=start_date, end_date=end_date, group_id=group_id
+        start_date=start_date, end_date=end_date, group_id=group_id, model_aliases=aliases,
     )
     counts = db.execute(
         select(records.c.model_id, func.count().label("count"))
@@ -68,7 +71,7 @@ def get_model_analytics(
         .order_by(func.count().desc(), records.c.model_id)
     )
     models = [
-        ModelAnalyticsEntry(model_id=row.model_id, count=row.count)
+        ModelAnalyticsEntry(model_id=row.model_id, count=row.count, **presentation.get(row.model_id, {}))
         for row in counts
     ]
     return ModelAnalyticsResponse(models=models)
@@ -161,8 +164,9 @@ def get_summary(
     db: Session = Depends(get_session),
 ):
     """Get summary statistics for the dashboard."""
+    aliases, _ = analytics_model_catalog(db)
     records = conversation_records(
-        start_date=start_date, end_date=end_date, group_id=group_id
+        start_date=start_date, end_date=end_date, group_id=group_id, model_aliases=aliases,
     )
     totals = db.execute(
         select(
@@ -194,8 +198,9 @@ def get_daily_stats(
     db: Session = Depends(get_session),
 ):
     """Get message counts grouped by model for time-series chart."""
+    aliases, _ = analytics_model_catalog(db)
     records = conversation_records(
-        start_date=start_date, end_date=end_date, group_id=group_id
+        start_date=start_date, end_date=end_date, group_id=group_id, model_aliases=aliases,
     )
     period = 3600 if granularity == "hourly" else 86400
     date_format = "%Y-%m-%d %H:00" if granularity == "hourly" else "%Y-%m-%d"
@@ -244,8 +249,9 @@ def get_token_usage(
     db: Session = Depends(get_session),
 ):
     """Get token usage aggregated by model."""
+    aliases, _ = analytics_model_catalog(db)
     records = conversation_records(
-        start_date=start_date, end_date=end_date, group_id=group_id
+        start_date=start_date, end_date=end_date, group_id=group_id, model_aliases=aliases,
     )
     usage = db.execute(grouped_usage(records, records.c.model_id))
     models = [
@@ -295,10 +301,11 @@ def get_model_chats(
 ):
     """Get chats that used a specific model, with preview and feedback info."""
 
-    records = conversation_records(start_date=start_date, end_date=end_date)
+    aliases, _ = analytics_model_catalog(db)
+    records = conversation_records(start_date=start_date, end_date=end_date, model_aliases=aliases)
     activity = (
         select(records.c.chat_id, func.max(records.c.created_at).label("updated_at"))
-        .where(records.c.model_id == model_id)
+        .where(records.c.model_id == aliases.get(model_id, model_id))
         .group_by(records.c.chat_id)
         .subquery()
     )
@@ -354,8 +361,11 @@ def get_model_overview(
 ):
     """Get model overview with feedback history and chat tags."""
 
-    records = conversation_records()
-    chat_ids = select(records.c.chat_id).where(records.c.model_id == model_id).distinct()
+    aliases, _ = analytics_model_catalog(db)
+    canonical = aliases.get(model_id, model_id)
+    model_ids = {canonical, *(alias for alias, target in aliases.items() if target == canonical)}
+    records = conversation_records(model_aliases=aliases)
+    chat_ids = select(records.c.chat_id).where(records.c.model_id == canonical).distinct()
 
     # Get feedback history per day
     history_counts: dict[str, dict] = defaultdict(lambda: {"won": 0, "lost": 0})
@@ -369,7 +379,7 @@ def get_model_overview(
     feedback_query = select(Feedback.created_at, Feedback.data).where(
         Feedback.meta["chat_id"].as_string().in_(chat_ids),
         or_(
-            Feedback.data["model_id"].as_string() == model_id,
+            Feedback.data["model_id"].as_string().in_(model_ids),
             Feedback.data["model_id"].as_string().is_(None),
         ),
     )

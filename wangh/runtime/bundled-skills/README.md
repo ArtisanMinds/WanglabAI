@@ -1,6 +1,6 @@
 # Bundled Runtime Skills
 
-These six Skills reuse upstream workflows and their reference resources.
+These seven Skills reuse upstream workflows and their reference resources.
 Users choose a task example in market to open a Work draft in the current folder.
 Sending its command loads the workflow. Each entry sets
 `disable-model-invocation: true` and `user-invocable: true`; ordinary document
@@ -10,6 +10,7 @@ tools do not depend on loading one of these workflows.
 
 | Skill | Local upstream repository | Source commit | Imported directory |
 | --- | --- | --- | --- |
+| `smart-charts` | `subproject/plugin/dsh-smart-charts` | `f6527e51fe36f73cb976040346cdd05f81b5741d` | `skills/smart-charts` (8.0.1) |
 | `paper-write` | `subproject/skill/best-skills` | `88a38bb6443ae29d0b2c6849c80b4d78fbb9b21a` | `skills/paper-write` |
 | `patent-write` | `subproject/skill/best-skills` | `88a38bb6443ae29d0b2c6849c80b4d78fbb9b21a` | `skills/patent-write` |
 | `wechat-article-writer` | `subproject/skill/best-skills` | `88a38bb6443ae29d0b2c6849c80b4d78fbb9b21a` | `skills/wechat-article-writer` |
@@ -28,13 +29,18 @@ English and `PPT 生成` in Chinese; its command is `/ppt-gen`.
 - Resources resolve under `/opt/wangh/bundled-skills/<name>`. Scripts keep the
   current session workspace as the working directory and write deliverables
   there. They do not write into the shared resource directory.
-- The six entry points require explicit user invocation and specify replies in
+- The seven entry points require explicit user invocation and specify replies in
   the user's language. The former local `pdf` and `word` wrapper Skills were
   removed; basic PDF and Word operations use the installed document tools.
 - Paper writing reads the references relevant to the current task, preserves
   research evidence, verifies citations, and follows the requested output format.
 - Reports reuse the upstream APB, 3P, update, retrospective, and introduction
   templates. External search supplies background, not private accomplishments.
+- Data Charts reuses the Smart Charts parser, transformations, renderers, and
+  bundled ECharts assets. Excel, CSV, and JSON produce standalone interactive
+  HTML in the current workspace. The optional `/smart-charts` command loads the
+  workflow; no chart server or external model API is added. HTML previews run
+  scripts and exports in an isolated frame without same-origin access.
 - Official documents reuse gongwen-skill's type-specific rules and local Word
   formatter. Drafting uses the current model; its standalone plugin settings,
   LLM discovery, updater, and global data cleanup are not included.
@@ -73,6 +79,10 @@ The Executor installs Chromium, LibreOffice Impress, Noto CJK fonts,
 `Pillow==11.3.0`, and `python-docx==1.2.0`. Chromium is selected through
 `AGENT_BROWSER_EXECUTABLE_PATH=/usr/bin/chromium`. Existing PDF/OCR and
 OpenTerminal document utilities remain available.
+
+Data Charts pins `pandas==3.0.1`, `numpy==2.4.3`, `openpyxl==3.1.5`, and
+`xlrd==2.0.1` in its requirements file. These dependencies are installed while
+building the Executor, including the production runtime overlay.
 
 The WeChat lockfile currently resolves `axios@1.20.0`, `dotenv@16.6.1`,
 `form-data@4.0.6`, and `markdown-it@14.3.1`.

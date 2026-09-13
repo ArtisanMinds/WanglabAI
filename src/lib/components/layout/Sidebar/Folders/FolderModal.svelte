@@ -1,204 +1,132 @@
 <script lang="ts">
-	import { getContext, createEventDispatcher, onMount, tick } from 'svelte';
-
+	import { getContext, tick } from 'svelte';
+	import { folders } from '$lib/stores';
+	import { folderTree } from '$lib/utils/folderTree';
+	import { getFolderById } from '$lib/apis/folders';
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import Modal from '$lib/components/common/Modal.svelte';
+	import IconButton from '$lib/components/common/IconButton.svelte';
+	import FolderOpen from '$lib/components/icons/FolderOpen.svelte';
+	import ChevronRight from '$lib/components/icons/ChevronRight.svelte';
 	import XMark from '$lib/components/icons/XMark.svelte';
 
-	import { toast } from 'svelte-sonner';
-	import { page } from '$app/stores';
-	import { goto } from '$app/navigation';
-	import { getFolderById } from '$lib/apis/folders';
 	const i18n = getContext('i18n');
-
 	export let show = false;
-	export let onSubmit: Function = (e) => {};
-
-	export let folderId = null;
-	export let parentId = null;
+	export let onSubmit: Function = () => {};
+	export let folderId: string | null = null;
+	export let parentId: string | null = null;
 	export let edit = false;
-
-	let folder = null;
 	let name = '';
-	let meta = {
-		background_image_url: null
-	};
-	let data = {};
-
+	let meta: Record<string, unknown> = {};
+	let data: Record<string, unknown> = {};
+	let targetParent: string | null = null;
 	let loading = false;
-
-	const submitHandler = async () => {
-		loading = true;
-
-		await onSubmit({
-			name,
-			meta,
-			data,
-			parent_id: edit ? undefined : parentId
-		});
-		show = false;
-		loading = false;
-	};
-
-	const init = async () => {
-		if (folderId) {
-			folder = await getFolderById(localStorage.token, folderId).catch((error) => {
-				toast.error(`${error}`);
-				return null;
-			});
-
-			name = folder.name;
-			meta = folder.meta || {
-				background_image_url: null
-			};
-			data = folder.data || {};
-		}
-
-		focusInput();
-	};
-
-	const focusInput = async () => {
-		await tick();
-		const input = document.getElementById('folder-name') as HTMLInputElement;
-		if (input) {
-			input.focus();
-			input.select();
-		}
-	};
-
-	$: if (show) {
-		init();
+	let initializing = false;
+	let initialized = false;
+	let composing = false;
+	let error = '';
+	let opened = false;
+	let generation = 0;
+	let input: HTMLInputElement;
+	$: rows = folderTree($folders, $i18n.language);
+	$: parent = rows.find((row) => row.folder.id === targetParent);
+	$: children = rows.filter((row) => (row.folder.parent_id ?? null) === targetParent);
+	$: breadcrumbs = parent ? [...parent.ancestors, parent.folder.id].map((id) => rows.find((row) => row.folder.id === id)!.folder) : [];
+	$: validName = Boolean(name.trim()) && !/[/\\\x00]/.test(name) && !['.', '..'].includes(name.trim());
+	$: if (show && !opened) {
+		opened = true;
+		void init();
+	} else if (!show && opened) {
+		opened = false;
+		generation++;
 	}
 
-	$: if (!show && !edit) {
+	async function init() {
+		const current = ++generation;
+		initialized = false;
+		loading = false;
+		composing = false;
+		error = '';
 		name = '';
-		meta = {
-			background_image_url: null
-		};
+		meta = {};
 		data = {};
+		targetParent = parentId;
+		initializing = edit;
+		try {
+			if (edit) {
+				if (!folderId) throw new Error($i18n.t('Folder not found'));
+				const folder = await getFolderById(localStorage.token, folderId);
+				if (current !== generation) return;
+				if (!folder) throw new Error($i18n.t('Folder not found'));
+				name = folder.name;
+				meta = { ...folder.meta };
+				delete meta.background_image_url;
+				data = folder.data ?? {};
+			}
+			if (current === generation) initialized = true;
+		} catch (reason) {
+			if (current === generation) error = String(reason);
+		} finally {
+			if (current === generation) {
+				initializing = false;
+				await tick();
+				input?.focus();
+				input?.select();
+			}
+		}
+	}
+
+	async function submitHandler() {
+		if (loading || !initialized || composing || !validName) return;
+		const current = generation;
+		loading = true;
+		error = '';
+		try {
+			const saved = await onSubmit({ name: name.trim(), meta, data, parent_id: edit ? undefined : targetParent });
+			if (current === generation && saved !== false) show = false;
+		} catch (reason) {
+			if (current === generation) error = reason instanceof Error ? reason.message : String(reason);
+		} finally {
+			if (current === generation) loading = false;
+		}
 	}
 </script>
 
-<Modal size="md" bind:show>
-	<div>
-		<div class=" flex justify-between dark:text-gray-300 px-5 pt-4 pb-1">
-			<div class=" text-lg font-medium self-center">
-				{#if edit}
-					{$i18n.t('Edit Folder')}
+<Modal size="sm" bind:show>
+	<form class="p-5 text-sm text-gray-700 dark:text-gray-200" on:submit|preventDefault={submitHandler}>
+		<div class="mb-4 flex items-center justify-between gap-3">
+			<h2 class="text-base font-medium">{$i18n.t(edit ? 'Edit Folder' : 'Create Folder')}</h2>
+			<IconButton label={$i18n.t('Close')} disabled={loading} on:click={() => (show = false)}><XMark className="size-4" /></IconButton>
+		</div>
+		{#if !edit}
+			<div class="mb-2 text-xs text-gray-500">{$i18n.t('Create in')}</div>
+			<nav class="mb-2 flex min-h-9 flex-wrap items-center gap-1 text-xs" aria-label={$i18n.t('Folder location')}>
+				<button type="button" class="rounded-md px-2 py-1.5 hover:bg-gray-100 dark:hover:bg-gray-800" disabled={loading} on:click={() => (targetParent = null)}>{$i18n.t('Main directory')}</button>
+				{#each breadcrumbs as crumb (crumb.id)}
+					<ChevronRight className="size-3 shrink-0 text-gray-400" />
+					<button type="button" class="max-w-full truncate rounded-md px-2 py-1.5 hover:bg-gray-100 dark:hover:bg-gray-800" disabled={loading} title={crumb.name} on:click={() => (targetParent = crumb.id)}>{crumb.name}</button>
+				{/each}
+			</nav>
+			<div class="mb-4 h-40 overflow-y-auto border-y border-gray-100 py-1 dark:border-gray-800" aria-label={$i18n.t('Subfolders')}>
+				{#each children as row (row.folder.id)}
+					<button type="button" class="flex w-full items-center gap-2 rounded-md p-2 text-left hover:bg-gray-100 dark:hover:bg-gray-800" disabled={loading} on:click={() => (targetParent = row.folder.id)}>
+						<FolderOpen className="size-4 shrink-0 text-gray-500" /><span class="min-w-0 flex-1 truncate">{row.folder.name}</span><ChevronRight className="size-3.5 shrink-0 text-gray-400" />
+					</button>
 				{:else}
-					{$i18n.t('Create Folder')}
-				{/if}
+					<div class="flex h-full items-center justify-center text-xs text-gray-500">{$i18n.t(targetParent ? 'This folder is empty' : 'Main directory is empty')}</div>
+				{/each}
 			</div>
-			<button
-				class="self-center"
-				on:click={() => {
-					show = false;
-				}}
-			>
-				<XMark className={'size-5'} />
+		{/if}
+		<label class="block">
+			<span class="mb-2 block text-xs text-gray-500">{$i18n.t('Folder Name')}</span>
+			<input bind:this={input} bind:value={name} class="w-full rounded-lg bg-gray-100 px-3 py-2.5 outline-none focus:ring-1 focus:ring-gray-300 dark:bg-gray-900 dark:focus:ring-gray-600" type="text" required maxlength="255" placeholder={$i18n.t('Enter folder name')} autocomplete="off" disabled={loading || !initialized} on:compositionstart={() => (composing = true)} on:compositionend={() => (composing = false)} on:keydown={(event) => { if (event.key === 'Enter' && (composing || event.isComposing)) event.preventDefault(); }} />
+		</label>
+		{#if error}<p class="mt-3 break-words text-xs text-red-600 dark:text-red-400" role="alert">{error}</p>{/if}
+		<div class="mt-5 flex justify-end gap-2">
+			<button type="button" class="rounded-lg px-4 py-2 hover:bg-gray-100 dark:hover:bg-gray-800" disabled={loading} on:click={() => (show = false)}>{$i18n.t('Cancel')}</button>
+			<button type="submit" class="inline-flex items-center gap-2 rounded-lg bg-gray-900 px-4 py-2 text-white disabled:opacity-40 dark:bg-gray-100 dark:text-gray-900" disabled={loading || !initialized || !validName}>
+				{#if loading || initializing}<Spinner className="size-4" />{/if}{$i18n.t(edit ? 'Save' : 'Create')}
 			</button>
 		</div>
-
-		<div class="flex flex-col md:flex-row w-full px-5 pb-4 md:space-x-4 dark:text-gray-200">
-			<div class=" flex flex-col w-full sm:flex-row sm:justify-center sm:space-x-6">
-				<form
-					class="flex flex-col w-full"
-					on:submit|preventDefault={() => {
-						submitHandler();
-					}}
-				>
-					<div class="flex flex-col w-full mt-1">
-						<div class=" mb-1 text-xs text-gray-500">{$i18n.t('Folder Name')}</div>
-
-						<div class="flex-1">
-							<input
-								id="folder-name"
-								class="w-full text-sm bg-transparent placeholder:text-gray-300 dark:placeholder:text-gray-700 outline-hidden"
-								type="text"
-								bind:value={name}
-								placeholder={$i18n.t('Enter folder name')}
-								autocomplete="off"
-							/>
-						</div>
-					</div>
-
-					<input
-						id="folder-background-image-input"
-						type="file"
-						hidden
-						accept="image/*"
-						on:change={(e) => {
-							const inputFiles = e.target.files;
-
-							let reader = new FileReader();
-							reader.onload = (event) => {
-								let originalImageUrl = `${event.target.result}`;
-								meta.background_image_url = originalImageUrl;
-							};
-
-							if (
-								inputFiles &&
-								inputFiles.length > 0 &&
-								['image/gif', 'image/webp', 'image/jpeg', 'image/png'].includes(
-									inputFiles[0]['type']
-								)
-							) {
-								reader.readAsDataURL(inputFiles[0]);
-							} else {
-								console.log(`Unsupported File Type '${inputFiles[0]['type']}'.`);
-
-								// clear the input
-								e.target.value = '';
-							}
-						}}
-					/>
-
-					<div class="flex justify-between w-full mt-1 items-center">
-						<div class="text-xs text-gray-500">{$i18n.t('Folder Background Image')}</div>
-
-						<div class="">
-							<button
-								aria-labelledby="chat-background-label background-image-url-state"
-								class="p-1 px-3 text-xs flex rounded-sm transition"
-								on:click={() => {
-									if (meta?.background_image_url !== null) {
-										meta.background_image_url = null;
-									} else {
-										const input = document.getElementById('folder-background-image-input');
-										if (input) {
-											input.click();
-										}
-									}
-								}}
-								type="button"
-							>
-								<span class="ml-2 self-center" id="background-image-url-state"
-									>{(meta?.background_image_url ?? null) === null
-										? $i18n.t('Upload')
-										: $i18n.t('Reset')}</span
-								>
-							</button>
-						</div>
-					</div>
-					<div class="flex justify-end pt-3 text-sm font-medium gap-1.5">
-						<button
-							class="px-3.5 py-1.5 text-sm font-medium bg-black hover:bg-gray-950 text-white dark:bg-white dark:text-black dark:hover:bg-gray-100 transition rounded-full flex flex-row space-x-1 items-center {loading
-								? ' cursor-not-allowed'
-								: ''}"
-							type="submit"
-							disabled={loading}
-						>
-							{$i18n.t('Save')}
-
-							{#if loading}
-								<div class="ml-2 self-center">
-									<Spinner />
-								</div>
-							{/if}
-						</button>
-					</div>
-				</form>
-			</div>
-		</div>
-	</div>
+	</form>
 </Modal>

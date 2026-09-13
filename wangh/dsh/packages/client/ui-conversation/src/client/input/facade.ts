@@ -113,6 +113,10 @@ export class SessionInputShell implements SessionInput {
   private mirrorFn: ((text: string) => void) | undefined
   private mirrorFilesFn: ((files: readonly DraftFileAttachment[]) => void) | undefined
   private lastMirroredFiles: readonly DraftFileAttachment[] = this.files
+  private editorSelection: {
+    read: () => TokenSpan | undefined
+    restore: (span: TokenSpan) => void
+  } | undefined
 
   constructor(private readonly deps: SessionInputDeps) {
     this.state = createSnapshotStore<InputState>(this.compose())
@@ -362,9 +366,14 @@ export class SessionInputShell implements SessionInput {
    * @returns whether the machine accepted.
    */
   insertReference(ref: ReferenceInsert, span: TokenSpan): boolean {
-    const before = this.core.state.draftRev
+    const before = this.core.state
     this.run(this.core.dispatch({ type: 'insert-ref', reference: ref, span }))
-    return this.core.state.draftRev !== before
+    const next = this.core.state
+    if (next.draftRev === before.draftRev) return false
+    const caret = span.end + next.draft.length - before.draft.length
+      + (before.draft[span.end] === ' ' ? 1 : 0)
+    this.editorSelection?.restore({ start: caret, end: caret, draftRev: next.draftRev })
+    return true
   }
 
   /**
@@ -402,14 +411,21 @@ export class SessionInputShell implements SessionInput {
    */
   insertText(text: string, span: TokenSpan, keepCompleting = false): boolean {
     const snapshot = this.core.state
+    if (this.disposed || (snapshot.phase !== 'plain' && snapshot.phase !== 'claimed')) return false
     if (span.draftRev !== snapshot.draftRev) return false
     const draft = snapshot.draft
-    this.setDraft(draft.slice(0, span.start) + text + draft.slice(span.end))
+    this.setDraft(draft.slice(0, span.start) + text + draft.slice(span.end), {
+      start: span.start, end: span.end, insertedLength: text.length,
+    })
+    const next = this.snapshot
+    const caret = span.start + text.length
+    if (next.draftRev !== snapshot.draftRev) {
+      this.editorSelection?.restore({ start: caret, end: caret, draftRev: next.draftRev })
+    }
     if (keepCompleting) {
       // Machine-driven draft replacement never passes through onChange, so
       // re-track at the caret inside the still-open token (see space()).
-      const next = this.snapshot
-      this.deps.inputTriggers?.()?.track(next.draft, span.start + text.length, { tier: guardOf(next.phase) }, next.draftRev)
+      this.deps.inputTriggers?.()?.track(next.draft, caret, { tier: guardOf(next.phase) }, next.draftRev)
     }
     return true
   }
@@ -426,9 +442,36 @@ export class SessionInputShell implements SessionInput {
 
   // ---- wiring-layer extras (not on the frozen SessionInput face) ----
 
+  /**
+   * Bind one mounted editor without publishing caret movements to subscribers.
+   * @param read - read its selection only when a caller requests an insertion.
+   * @param restore - restore the caret after a successful draft mutation.
+   * @returns the disposer for this editor binding.
+   */
+  bindSelection(read: () => TokenSpan | undefined, restore: (span: TokenSpan) => void): () => void {
+    const binding = { read, restore }
+    this.editorSelection = binding
+    return () => {
+      if (this.editorSelection === binding) this.editorSelection = undefined
+    }
+  }
+
+  /**
+   * Read the current editor selection; absent or stale selections append to the draft.
+   * @returns the replacement span at the current draft revision.
+   */
+  caretSpan(): TokenSpan {
+    const { draft, draftRev } = this.snapshot
+    const span = this.editorSelection?.read()
+    if (span !== undefined && span.draftRev === draftRev
+      && span.start >= 0 && span.end >= span.start && span.end <= draft.length) return span
+    return { start: draft.length, end: draft.length, draftRev }
+  }
+
   /** Teardown: abort any in-flight attempt and stop accepting async settlements. */
   dispose(): void {
     this.disposed = true
+    this.editorSelection = undefined
     this.run(this.core.dispatch({ type: 'release' }))
   }
 

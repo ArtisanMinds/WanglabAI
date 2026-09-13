@@ -1,12 +1,12 @@
 <script lang="ts">
 	import { toast } from 'svelte-sonner';
-	import { v4 as uuidv4 } from 'uuid';
 
 	import { goto } from '$app/navigation';
 	import {
 		user,
 		chats,
 		chatId,
+		chatUpdatedAtUpdates,
 		tags,
 		folders as _folders,
 		showSidebar,
@@ -17,15 +17,15 @@
 		pinnedChats,
 		scrollPaginationEnabled,
 		currentChatPage,
-		socket,
 		config,
 		isApp,
 		selectedFolder,
 		WEBUI_NAME,
 		sidebarWidth,
-		activeChatIds,
 		registerFolderRefreshHandler
 	} from '$lib/stores';
+	import { reconcileChatStates, withChatRecency, withLocatedChat } from '$lib/utils/chatState';
+	import { pendingChatActions } from '$lib/utils/chatActions';
 	import { onMount, getContext, tick } from 'svelte';
 
 	const i18n = getContext('i18n');
@@ -36,11 +36,12 @@
 		getPinnedChatList,
 		toggleChatPinnedStatusById,
 		getChatById,
+		getChatLocation,
+		type ChatLocation,
 		updateChatFolderIdById,
 		importChats
 	} from '$lib/apis/chats';
 	import { createNewFolder, getFolders } from '$lib/apis/folders';
-	import { checkActiveChats } from '$lib/apis/tasks';
 	import { WEBUI_API_BASE_URL, WEBUI_BASE_URL } from '$lib/constants';
 
 	import ArchivedChatsModal from './ArchivedChatsModal.svelte';
@@ -60,6 +61,7 @@
 	import Sidebar from '../icons/Sidebar.svelte';
 	import { slide } from 'svelte/transition';
 	import HotkeyHint from '../common/HotkeyHint.svelte';
+	import { LocateFixed } from 'lucide-svelte';
 
 	let scrollTop = 0;
 
@@ -67,13 +69,31 @@
 	let shiftKey = false;
 
 	let selectedChatId = null;
+	let activityNow = Date.now();
+	let locatedChat: ChatLocation | null = null;
+	let locatingChat = false;
+	let locationRequest: AbortController | null = null;
+	let historyElement: HTMLDivElement;
+	let showChats = true;
+	let showPinned = true;
+	let pausePagination = false;
 	$: selectedChatId = $chatId || null;
+	$: if (locatedChat && (locatedChat.id !== $chatId || $pendingChatActions.has(locatedChat.id))) locatedChat = null;
+	$: visibleChats = withChatRecency(withLocatedChat($chats ?? [], locatedChat && !locatedChat.archived && !locatedChat.pinned && !locatedChat.folder_id ? locatedChat : null).filter(chat => !$pendingChatActions.has(chat.id)), $chatUpdatedAtUpdates, activityNow);
+	$: visiblePinnedChats = withChatRecency(withLocatedChat($pinnedChats, locatedChat?.pinned && !locatedChat.archived ? locatedChat : null).filter(chat => !$pendingChatActions.has(chat.id)), $chatUpdatedAtUpdates, activityNow);
 
 	// Pagination variables
 	let chatListLoading = false;
 	let allChatsLoaded = false;
+	let removedChatIds = new Set<string>();
 
 	let showCreateFolderModal = false;
+	const openCreateFolderModal = () => {
+		if ($config?.features?.enable_folders &&
+			($user?.role === 'admin' || ($user?.permissions?.features?.folders ?? true))) {
+			showCreateFolderModal = true;
+		}
+	};
 
 	let showFolders = false;
 
@@ -83,19 +103,23 @@
 		{
 			setFolderItems?: () => unknown;
 			upsertChat?: (chat: unknown) => unknown;
+			removeChat?: (id: string) => void;
 			reveal?: () => unknown;
 		}
 	> = {};
 	let wanghSidebarRefresh: Promise<void> = Promise.resolve();
 
 	let newFolderId = null;
+	let folderLoadGeneration = 0;
 
 	const initFolders = async () => {
 		if ($config?.features?.enable_folders === false) {
 			return;
 		}
 
-		const folderList = await getFolders(localStorage.token).catch(() => []);
+		const request = ++folderLoadGeneration;
+		const folderList = await getFolders(localStorage.token).catch(() => null);
+		if (!folderList || request !== folderLoadGeneration) return;
 		_folders.set(folderList.sort((a, b) => b.updated_at - a.updated_at));
 
 		folders = {};
@@ -112,11 +136,11 @@
 		}
 	};
 
-	const createFolder = async ({ name, data, parent_id }) => {
+	const createFolder = async ({ name, meta, data, parent_id }) => {
 		name = name?.trim();
 		if (!name) {
 			toast.error($i18n.t('Folder name cannot be empty.'));
-			return;
+			return false;
 		}
 
 		// Check for duplicate names in the same parent
@@ -133,21 +157,9 @@
 			name = `${name} ${i}`;
 		}
 
-		// Add a dummy folder to the list to show the user that the folder is being created
-		const tempId = uuidv4();
-		folders = {
-			...folders,
-			[tempId]: {
-				id: tempId,
-				name: name,
-				parent_id: parent_id,
-				created_at: Date.now(),
-				updated_at: Date.now()
-			}
-		};
-
 		const res = await createNewFolder(localStorage.token, {
 			name,
+			meta,
 			data,
 			parent_id
 		}).catch((error) => {
@@ -156,13 +168,24 @@
 		});
 
 		if (res) {
-			// newFolderId = res.id;
 			await initFolders();
 			showFolders = true;
+			const folder = folders[res.id] ?? res;
+			selectedFolder.set(folder);
+			window.dispatchEvent(new CustomEvent('wangh:folder-selected', {
+				detail: { folderId: folder.id, folder }
+			}));
+			if (window.location.pathname !== '/') await goto('/');
+			if ($mobile) showSidebar.set(false);
+			return true;
 		}
+		return false;
 	};
 
 	const initChatList = async () => {
+		locatedChat = null;
+		pausePagination = false;
+		removedChatIds = new Set();
 		// Reset pagination variables
 		console.log('initChatList');
 		currentChatPage.set(1);
@@ -179,12 +202,12 @@
 			(async () => {
 				console.log('Init pinned chats');
 				const _pinnedChats = await getPinnedChatList(localStorage.token);
-				pinnedChats.set(_pinnedChats);
+				pinnedChats.set(_pinnedChats.filter(chat => !removedChatIds.has(chat.id)));
 			})(),
 			(async () => {
 				console.log('Init chat list');
 				const _chats = await getChatList(localStorage.token, $currentChatPage);
-				await chats.set(_chats);
+				chats.set(_chats.filter(chat => !removedChatIds.has(chat.id)));
 			})()
 		]);
 
@@ -194,18 +217,85 @@
 
 	const loadMoreChats = async () => {
 		chatListLoading = true;
+		// Deletions shift page offsets; overlap the last partial page before appending.
+		const nextPage = Math.floor(($chats?.length ?? 0) / 60) + 1;
+		try {
+			const newChatList = await getChatList(localStorage.token, nextPage);
+			const existingIds = new Set(($chats ?? []).map(chat => chat.id));
+			chats.update(list => [...(list ?? []), ...newChatList.filter(chat =>
+				!existingIds.has(chat.id) && !removedChatIds.has(chat.id))]);
+			currentChatPage.set(nextPage);
+			allChatsLoaded = newChatList.length < 60;
+		} catch (error) {
+			toast.error(`${error}`);
+		} finally {
+			chatListLoading = false;
+		}
+	};
 
-		currentChatPage.set($currentChatPage + 1);
+	const locateCurrentChat = async () => {
+		const id = $chatId;
+		const owner = $user?.id;
+		if (!id || locatingChat || $pendingChatActions.has(id)) return;
+		const controller = new AbortController();
+		locationRequest = controller;
+		locatingChat = true;
+		const stillCurrent = () => !controller.signal.aborted && $chatId === id && $user?.id === owner;
+		try {
+			const location = await getChatLocation(localStorage.token, id, controller.signal);
+			if (!stillCurrent()) return;
+			locatedChat = location;
+			pausePagination = !location.archived && !location.pinned && !location.folder_id && !($chats ?? []).some(chat => chat.id === id);
+			showSearch.set(false);
+			showSidebar.set(true);
+			await tick();
+			if (location.archived) showChats = true;
+			else if (location.pinned) showPinned = true;
+			else if (location.folder_id) {
+				if (!folders[location.folder_id]) await initFolders();
+				if (!stillCurrent()) return;
+				const ancestors: string[] = [];
+				let folderId = location.folder_id;
+				while (folderId && folders[folderId] && !ancestors.includes(folderId)) {
+					ancestors.unshift(folderId);
+					folderId = folders[folderId].parent_id;
+				}
+				showFolders = true;
+				await tick();
+				for (const ancestor of ancestors) {
+					await folderRegistry[ancestor]?.reveal?.();
+					if (!stillCurrent()) return;
+				}
+			} else showChats = true;
+			await tick();
+			const opening = historyElement.getAnimations({ subtree: true }).filter(animation =>
+				animation.effect?.getTiming().iterations !== Infinity);
+			await Promise.allSettled(opening.map(animation => animation.finished));
+			if (!stillCurrent()) return;
+			const row = historyElement.querySelector<HTMLElement>(`[data-chat-id="${CSS.escape(id)}"]`);
+			if (!row) throw new Error('Sidebar entry unavailable');
+			const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+			row.scrollIntoView({ block: 'center', behavior: reduceMotion ? 'instant' : 'smooth' });
+			row.querySelector<HTMLElement>('a')?.focus({ preventScroll: true });
+			if (!reduceMotion) row.animate([
+				{ outline: '2px solid rgba(59, 130, 246, 0.65)', borderRadius: '8px' },
+				{ outline: '2px solid transparent', borderRadius: '8px' }
+			], { duration: 1000, easing: 'ease-out' });
+		} catch {
+			if (stillCurrent()) toast.error($i18n.t('Could not locate the current conversation'));
+		} finally {
+			if (locationRequest === controller) {
+				locationRequest = null;
+				locatingChat = false;
+			}
+		}
+	};
 
-		let newChatList = [];
-
-		newChatList = await getChatList(localStorage.token, $currentChatPage);
-
-		// once the bottom of the list has been reached (no results) there is no need to continue querying
-		allChatsLoaded = newChatList.length === 0;
-		await chats.set([...($chats ? $chats : []), ...newChatList]);
-
-		chatListLoading = false;
+	const chatRemovedHandler = (event: Event) => {
+		const id = (event as CustomEvent<{ chatId: string }>).detail.chatId;
+		removedChatIds.add(id);
+		for (const folder of Object.values(folderRegistry)) folder.removeChat?.(id);
+		if (selectedChatId === id) selectedChatId = null;
 	};
 
 	const wanghSidebarRefreshHandler = (event: Event) => {
@@ -394,6 +484,7 @@
 	};
 
 	onMount(() => {
+		const activityClock = setInterval(() => { if (!document.hidden) activityNow = Date.now(); }, 60_000);
 		const width = Number(localStorage.getItem('sidebarWidth'));
 		if (Number.isFinite(width) && width >= MIN_WIDTH) {
 			sidebarWidth.set(Math.min(width, Math.max(MIN_WIDTH, document.documentElement.clientWidth / 2)));
@@ -439,16 +530,8 @@
 				if (value) {
 					await initChatList();
 
-					// Check which chats have active tasks
 					const allChatIds = [...$chats.map((c) => c.id), ...$pinnedChats.map((c) => c.id)];
-					if (allChatIds.length > 0) {
-						try {
-							const res = await checkActiveChats(localStorage.token, allChatIds);
-							activeChatIds.set(new Set(res.active_chat_ids || []));
-						} catch (e) {
-							console.debug('Failed to check active chats:', e);
-						}
-					}
+					reconcileChatStates(allChatIds);
 				}
 			})
 		];
@@ -461,6 +544,9 @@
 
 		window.addEventListener('blur', onBlur);
 		window.addEventListener('wangh:sidebar-refresh', wanghSidebarRefreshHandler);
+		window.addEventListener('wangh:folders-changed', initFolders);
+		window.addEventListener('wangh:create-folder', openCreateFolderModal);
+		window.addEventListener('wangh:chat-removed', chatRemovedHandler);
 
 		const dropZone = document.getElementById('sidebar');
 		if (dropZone) {
@@ -468,8 +554,6 @@
 			dropZone.addEventListener('drop', onDrop);
 		}
 
-		const socketInstance = $socket;
-		socketInstance?.on('events', chatActiveEventHandler);
 		const unregisterFolderRefreshHandler = registerFolderRefreshHandler((folderId, chat) => {
 			if (folderId) {
 				if (chat) {
@@ -483,6 +567,8 @@
 		});
 
 		return () => {
+			locationRequest?.abort();
+			clearInterval(activityClock);
 			resizeEndHandler();
 			unsubscribeWidth();
 			unsubscribers.forEach((unsubscriber) => unsubscriber());
@@ -495,36 +581,18 @@
 
 			window.removeEventListener('blur', onBlur);
 			window.removeEventListener('wangh:sidebar-refresh', wanghSidebarRefreshHandler);
+			window.removeEventListener('wangh:folders-changed', initFolders);
+			window.removeEventListener('wangh:create-folder', openCreateFolderModal);
+			window.removeEventListener('wangh:chat-removed', chatRemovedHandler);
 
 			if (dropZone) {
 				dropZone.removeEventListener('dragover', onDragOver);
 				dropZone.removeEventListener('drop', onDrop);
 			}
 
-			socketInstance?.off('events', chatActiveEventHandler);
 			unregisterFolderRefreshHandler();
 		};
 	});
-
-	// Handler for chat:active events (defined outside onMount for proper cleanup)
-	const chatActiveEventHandler = (event: {
-		chat_id: string;
-		message_id: string;
-		data: { type: string; data: { active: boolean } };
-	}) => {
-		if (event.data?.type === 'chat:active') {
-			const { active } = event.data.data;
-			activeChatIds.update((ids) => {
-				const newSet = new Set(ids);
-				if (active) {
-					newSet.add(event.chat_id);
-				} else {
-					newSet.delete(event.chat_id);
-				}
-				return newSet;
-			});
-		}
-	};
 
 	const newChatHandler = (event?: MouseEvent) => {
 		event?.preventDefault();
@@ -554,10 +622,7 @@
 />
 <FolderModal
 	bind:show={showCreateFolderModal}
-	onSubmit={async (folder) => {
-		await createFolder(folder);
-		showCreateFolderModal = false;
-	}}
+	onSubmit={createFolder}
 />
 
 <!-- svelte-ignore a11y-no-static-element-interactions -->
@@ -811,25 +876,40 @@
 					</button>
 				</div>
 
-				<div class="px-[0.4375rem] flex justify-center text-gray-800 dark:text-gray-200">
+				<div class="mx-[0.4375rem] relative flex items-center rounded-xl text-gray-800 hover:bg-gray-100 dark:text-gray-200 dark:hover:bg-gray-900 transition">
 					<button
 						id="sidebar-search-button"
-						class="group grow flex items-center space-x-3 rounded-2xl px-2.5 py-2 hover:bg-gray-100 dark:hover:bg-gray-900 transition outline-none"
+						type="button"
+						class="group min-w-0 w-full flex items-center gap-3 rounded-xl pl-2.5 pr-10 py-2 outline-none focus-visible:ring-2 focus-visible:ring-gray-400"
 						on:click={() => {
 							showSearch.set(true);
 						}}
 						draggable="false"
 						aria-label={$i18n.t('Search')}
 					>
-						<div class="self-center">
+						<div class="self-center shrink-0">
 							<Search strokeWidth="2" className="size-4.5" />
 						</div>
 
-						<div class="flex flex-1 self-center translate-y-[0.5px]">
-							<div class=" self-center text-sm font-primary">{$i18n.t('Search')}</div>
+						<div class="min-w-0 flex-1 text-start self-center translate-y-[0.5px]">
+							<div class="truncate self-center text-sm font-primary">{$i18n.t('Search')}</div>
 						</div>
-						<HotkeyHint name="search" className=" group-hover:visible invisible" />
+						<HotkeyHint name="search" className="shrink-0 whitespace-nowrap group-hover:visible group-focus-visible:visible invisible" />
 					</button>
+					<div class="absolute z-10 right-1 self-center">
+						<Tooltip content={$i18n.t('Locate current conversation')}>
+							<button
+								type="button"
+								aria-label={$i18n.t('Locate current conversation')}
+								aria-busy={locatingChat}
+								class="flex size-7 items-center justify-center rounded-lg text-gray-500 hover:bg-gray-200/70 hover:text-gray-900 focus-visible:outline focus-visible:outline-2 disabled:pointer-events-none disabled:opacity-40 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-gray-100"
+								disabled={!$chatId || locatingChat || $pendingChatActions.has($chatId)}
+								on:click={locateCurrentChat}
+							>
+								{#if locatingChat}<Spinner className="size-4" />{:else}<LocateFixed size={16} strokeWidth={2} />{/if}
+							</button>
+						</Tooltip>
+					</div>
 				</div>
 				<div class="px-[0.4375rem] flex justify-center text-gray-800 dark:text-gray-200">
 					<button type="button" class="group grow flex items-center gap-3 rounded-2xl px-2.5 py-2 hover:bg-gray-100 dark:hover:bg-gray-900" aria-label={$i18n.t('Skill Market')} on:click={() => showSkillMarket.set(true)}>
@@ -844,14 +924,21 @@
 
 			<div
 				data-sidebar-history
-				class="relative min-h-0 flex-1 overflow-y-auto scrollbar-hidden pb-3"
+				bind:this={historyElement}
+				class="relative min-h-0 flex-1 overflow-y-auto scrollbar-hidden pb-3 [overflow-anchor:none]"
+				on:wheel={() => (pausePagination = false)}
+				on:touchmove={() => (pausePagination = false)}
+				on:keydown={(event) => {
+					if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'].includes(event.key)) pausePagination = false;
+				}}
 				on:scroll={(e) => {
 					scrollTop = e.target.scrollTop;
 				}}
 			>
-				{#if $pinnedChats.length > 0}
+				{#if visiblePinnedChats.length > 0}
 					<Folder
 						id="sidebar-pinned-chats"
+						bind:open={showPinned}
 						className="px-2 mt-2"
 						chevron={true}
 						on:import={(e) => {
@@ -887,13 +974,14 @@
 						name={$i18n.t('Pinned')}
 					>
 						<div class="flex flex-col text-gray-900 dark:text-gray-200">
-							{#each $pinnedChats as chat, idx (`pinned-chat-${chat?.id ?? idx}`)}
+							{#each visiblePinnedChats as chat, idx (`pinned-chat-${chat?.id ?? idx}`)}
 								<ChatItem
 									className=""
 									id={chat.id}
 									title={chat.title}
 									createdAt={chat.created_at}
 									updatedAt={chat.updated_at}
+									now={activityNow}
 									{shiftKey}
 									selected={selectedChatId === chat.id}
 									on:select={() => {
@@ -930,6 +1018,7 @@
 						<Folders
 							bind:folderRegistry
 							{folders}
+							{locatedChat}
 							{shiftKey}
 							onDelete={() => {
 								initChatList();
@@ -950,6 +1039,7 @@
 
 				<Folder
 					id="sidebar-chats"
+					bind:open={showChats}
 					className="px-2 mt-0.5"
 					name={$i18n.t('Chats')}
 					chevron={true}
@@ -998,10 +1088,14 @@
 					}}
 				>
 					<div class="flex flex-col">
+						{#if locatedChat?.archived}
+							<div class="px-2.5 pb-1.5 pt-2 text-xs text-gray-500">{$i18n.t('Archived Chats')}</div>
+							<ChatItem id={locatedChat.id} title={locatedChat.title} createdAt={locatedChat.created_at} updatedAt={locatedChat.updated_at} now={activityNow} {shiftKey} selected={true} on:change={initChatList} />
+						{/if}
 						<div class="pt-1.5">
 							{#if $chats}
-								{#each $chats as chat, idx (`chat-${chat?.id ?? idx}`)}
-									{#if idx === 0 || (idx > 0 && chat.time_range !== $chats[idx - 1].time_range)}
+								{#each visibleChats as chat, idx (`chat-${chat?.id ?? idx}`)}
+									{#if idx === 0 || (idx > 0 && chat.time_range !== visibleChats[idx - 1].time_range)}
 										<div
 											class="w-full pl-2.5 text-xs text-gray-500 dark:text-gray-500 font-medium {idx ===
 											0
@@ -1036,6 +1130,7 @@
 										title={chat.title}
 										createdAt={chat.created_at}
 										updatedAt={chat.updated_at}
+										now={activityNow}
 										{shiftKey}
 										selected={selectedChatId === chat.id}
 										on:select={() => {
@@ -1054,7 +1149,7 @@
 									/>
 								{/each}
 
-								{#if $scrollPaginationEnabled && !allChatsLoaded}
+								{#if $scrollPaginationEnabled && !allChatsLoaded && !pausePagination}
 									<Loader
 										on:visible={() => {
 											if (!chatListLoading) {

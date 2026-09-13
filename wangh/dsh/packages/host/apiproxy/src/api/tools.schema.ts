@@ -12,6 +12,7 @@ export const toolEntrySchema = z.object({
   description: z.string(),
   enabled: z.boolean(),
   required: z.boolean().optional(),
+  group: z.literal('subagents').optional(),
 }) satisfies z.ZodType<Wire<ToolEntry>>
 
 /** Request schema for reading a session's tool catalog. */
@@ -28,6 +29,7 @@ export const toolListValueSchema = z.object({
 export const toolSelectRequestSchema = z.object({
   sessionId: sessionIdSchema,
   tools: z.array(z.string().min(1)).max(256),
+  subagentsEnabled: z.boolean().optional(),
 }) satisfies z.ZodType<Wire<RequestPayload<'tool.select'>>>
 
 /** Response schema for the accepted enabled tool names. */

@@ -16,7 +16,7 @@ import { toolDefinition } from '../src/client/conversation-nodes/tool.ts'
 import { turnErrorDefinition } from '../src/client/conversation-nodes/turn-error.ts'
 import { turnMaxTokensDefinition } from '../src/client/conversation-nodes/turn-max-tokens.ts'
 import { turnTailDefinition } from '../src/client/conversation-nodes/turn-tail.ts'
-import { collectFileChanges } from '../src/client/skeleton/file-changes.ts'
+import { collectFileChanges, fileChangeVersion } from '../src/client/skeleton/file-changes.ts'
 import type {
   AssistantChatData, ManualCompactionChatData, RetryChatData, ToolChatData, TurnTailChatData,
 } from '../src/client/contract/chat-nodes.ts'
@@ -119,6 +119,121 @@ function toolResult(callId: string, text: string) {
 }
 
 describe('built-in conversation node Definitions', () => {
+  it('counts final usage once, includes retries, and reports tool outcomes for this turn', () => {
+    const usage = { inputTokens: 10, outputTokens: 5, cacheReadTokens: 2, cacheWriteTokens: 0, totalTokens: 17 }
+    const value = assembler([
+      at(1, 'turn/start', { turn: 1 }),
+      at(2, 'step/start', { turn: 1, step: 1 }),
+      at(3, 'assistant/chunk', { turn: 1, step: 1, chunk: { type: 'usage', usage } }),
+      at(4, 'llm/retry', { turn: 1, step: 1, attempt: 1, delayMs: 1, error: { name: 'Error', message: 'retry' } }),
+      at(5, 'llm/retry-started', { turn: 1, step: 1 }),
+      at(6, 'assistant/chunk', { turn: 1, step: 1, chunk: { type: 'usage', usage: { ...usage, outputTokens: 1, totalTokens: 13 } } }),
+      at(7, 'assistant/message', { turn: 1, step: 1, message: assistantMessage('answer', 'done'), usage }, { surfaceOp: 'append' }),
+      at(8, 'tool/call', { turn: 1, step: 1, callId: 'write', name: 'write', arguments: '{"path":"/workspace/notes.txt"}' }),
+      at(9, 'tool/result', { turn: 1, step: 1, message: toolResult('write', 'done') }, { surfaceOp: 'append' }),
+      at(10, 'step/end', { turn: 1, step: 1 }),
+      at(11, 'turn/end', { turn: 1, reason: { kind: 'complete' } }),
+    ])
+    const chat = snapshot(value)
+    expect(node(chat, 'turn-tail')?.data).toMatchObject({
+      tokenUsage: { totalTokens: 34, uncachedInputTokens: 20, outputTokens: 10, cacheReadTokens: 4 },
+      toolUsage: { calls: 1, failed: 0, unfinished: 0, durationMs: 1, tools: [{ name: 'write', calls: 1 }] },
+    })
+    expect(collectFileChanges(chat)).toEqual([
+      { path: '/workspace/notes.txt', time: 1_700_000_000_009, target: { turnSeq: 1, callId: 'write' } },
+    ])
+    expect(fileChangeVersion(chat.legacy.nodes)).toBe(9)
+  })
+
+  it('leaves usage unavailable when a failed attempt lacks exact usage and ignores reads for file changes', () => {
+    const value = assembler([
+      at(1, 'turn/start', { turn: 1 }),
+      at(2, 'step/start', { turn: 1, step: 1 }),
+      at(3, 'tool/call', { turn: 1, step: 1, callId: 'read', name: 'read', arguments: '{"path":"/workspace/a.txt"}' }),
+      at(4, 'tool/result', { turn: 1, step: 1, message: toolResult('read', 'content') }, { surfaceOp: 'append' }),
+      at(5, 'assistant/message', { turn: 1, step: 1, message: assistantMessage('answer', 'done') }, { surfaceOp: 'append' }),
+      at(6, 'step/end', { turn: 1, step: 1 }),
+      at(7, 'turn/end', { turn: 1, reason: { kind: 'complete' } }),
+    ])
+    expect(node(snapshot(value), 'turn-tail')?.data).not.toHaveProperty('tokenUsage')
+    expect(collectFileChanges(snapshot(value))).toEqual([])
+    expect(fileChangeVersion(snapshot(value).legacy.nodes)).toBe(0)
+  })
+
+  it('keeps cache hits and writes when another request in the turn omits zero cache buckets', () => {
+    const samples = [
+      { inputTokens: 100, outputTokens: 10 },
+      { inputTokens: 8, outputTokens: 20, cacheReadTokens: 992 },
+      { inputTokens: 12, outputTokens: 30, cacheReadTokens: 992, cacheWriteTokens: 16 },
+    ]
+    const value = assembler([
+      at(1, 'turn/start', { turn: 1 }),
+      ...samples.flatMap((usage, index) => {
+        const step = index + 1
+        const seq = 2 + index * 4
+        return [
+          at(seq, 'step/start', { turn: 1, step }),
+          at(seq + 1, 'assistant/chunk', { turn: 1, step, chunk: { type: 'usage', usage } }),
+          at(seq + 2, 'assistant/message', { turn: 1, step, message: assistantMessage(`answer-${step}`, 'done'), usage }, { surfaceOp: 'append' }),
+          at(seq + 3, 'step/end', { turn: 1, step }),
+        ]
+      }),
+      at(14, 'turn/end', { turn: 1, reason: { kind: 'complete' } }),
+    ])
+    expect(node(snapshot(value), 'turn-tail')?.data).toMatchObject({
+      tokenUsage: {
+        uncachedInputTokens: 120, outputTokens: 60, totalTokens: 2180,
+        cacheReadTokens: 1984, cacheWriteTokens: 16,
+      },
+    })
+  })
+
+  it('includes a cold failed attempt and a cached retry without counting final usage twice', () => {
+    const cold = { inputTokens: 10, outputTokens: 5 }
+    const cached = { inputTokens: 2, outputTokens: 4, cacheReadTokens: 90, cacheWriteTokens: 3 }
+    const value = assembler([
+      at(1, 'turn/start', { turn: 1 }),
+      at(2, 'step/start', { turn: 1, step: 1 }),
+      at(3, 'assistant/chunk', { turn: 1, step: 1, chunk: { type: 'usage', usage: cold } }),
+      at(4, 'llm/retry', { turn: 1, step: 1, attempt: 1, delayMs: 1, error: { name: 'Error', message: 'retry' } }),
+      at(5, 'llm/retry-started', { turn: 1, step: 1 }),
+      at(6, 'assistant/chunk', { turn: 1, step: 1, chunk: { type: 'usage', usage: cached } }),
+      at(7, 'assistant/message', { turn: 1, step: 1, message: assistantMessage('answer', 'done'), usage: cached }, { surfaceOp: 'append' }),
+      at(8, 'step/end', { turn: 1, step: 1 }),
+      at(9, 'turn/end', { turn: 1, reason: { kind: 'complete' } }),
+    ])
+    expect(node(snapshot(value), 'turn-tail')?.data).toMatchObject({
+      tokenUsage: {
+        uncachedInputTokens: 12, outputTokens: 9, totalTokens: 114,
+        cacheReadTokens: 90, cacheWriteTokens: 3,
+      },
+    })
+  })
+
+  it.each([
+    { name: 'omitted totals and zero buckets', usage: {}, total: 15, cache: { cacheReadTokens: 0, cacheWriteTokens: 0 } },
+    { name: 'exact uncached total', usage: { totalTokens: 15 }, total: 15, cache: { cacheReadTokens: 0, cacheWriteTokens: 0 } },
+    { name: 'exact total with cache reads', usage: { totalTokens: 17, cacheReadTokens: 2 }, total: 17, cache: { cacheReadTokens: 2, cacheWriteTokens: 0 } },
+    { name: 'unattributed prompt tokens', usage: { totalTokens: 20 }, total: 20, cache: {} },
+    { name: 'unattributed writes', usage: { totalTokens: 20, cacheReadTokens: 2 }, total: 20, cache: { cacheReadTokens: 2 } },
+  ])('distinguishes known zero cache from unknown usage: $name', ({ usage, total, cache }) => {
+    const value = assembler([
+      at(1, 'turn/start', { turn: 1 }),
+      at(2, 'step/start', { turn: 1, step: 1 }),
+      at(3, 'assistant/message', {
+        turn: 1, step: 1, message: assistantMessage('answer', 'done'),
+        usage: { inputTokens: 10, outputTokens: 5, ...usage },
+      }, { surfaceOp: 'append' }),
+      at(4, 'step/end', { turn: 1, step: 1 }),
+      at(5, 'turn/end', { turn: 1, reason: { kind: 'complete' } }),
+    ])
+    const tail = node(snapshot(value), 'turn-tail')?.data as TurnTailChatData | undefined
+    expect(tail?.tokenUsage).toEqual({
+      uncachedInputTokens: 10, outputTokens: 5, totalTokens: total,
+      ...cache, routes: [{ provider: 'fake', model: 'fake' }],
+    })
+  })
+
   it('collects native file diffs from settled calls and preserves their details targets', () => {
     const value = assembler([
       at(1, 'turn/start', { turn: 1 }),

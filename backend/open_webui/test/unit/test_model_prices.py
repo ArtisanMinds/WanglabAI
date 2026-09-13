@@ -22,7 +22,8 @@ def test_prices_show_only_base_input_output_rates():
 def test_market_prices_only_project_authorized_models_in_directory_order(monkeypatch):
     user = SimpleNamespace(id="member", role="user")
     catalog = {
-        "flash": {"id": "flash", "name": "Flash", "urlIdx": 0, "catalogModelId": "native-flash"},
+        "flash": {"id": "flash", "name": "Flash", "urlIdx": 0, "catalogModelId": "native-flash",
+                  "info": {"meta": {"capabilities": {"text": True, "vision": True, "output_text": True}}}},
         "astra": {"id": "astra", "name": "Astra", "urlIdx": 1, "catalogModelId": "native-astra"},
     }
     request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(config=SimpleNamespace(
@@ -39,3 +40,35 @@ def test_market_prices_only_project_authorized_models_in_directory_order(monkeyp
     assert [item["id"] for item in result["items"]] == ["astra", "flash"]
     assert result["items"][0]["price"] == {"mode": "tokens", "input": 2.0, "output": 6.0}
     assert result["currency"] == "USD"
+    assert result["items"][1]["inputModalities"] == ["text", "image"]
+    assert result["items"][1]["outputModalities"] == ["text"]
+    for item in result["items"]:
+        displayed = dsh_web._project_model_page_display(item["id"], catalog[item["id"]], {})
+        assert displayed["price"] == item["price"]
+
+
+def test_modality_and_price_changes_invalidate_the_same_directory_cache(monkeypatch):
+    model = {
+        "id": "Gemini Pro", "name": "Gemini Pro", "api_type": "gemini",
+        "catalogProvider": "google", "catalogModelId": "gemini-3.1-pro",
+        "info": {"meta": {"capabilities": {"text": True, "vision": True, "video": False}}},
+    }
+    user = SimpleNamespace(id="member", role="user")
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(config=SimpleNamespace(
+        MODEL_GROUPS=[], MODEL_ORDER_LIST=[],
+    ))))
+    context = SimpleNamespace(session={"model_id": model["id"]}, chat=None)
+    monkeypatch.setattr(dsh_web, "_authorized_model_catalog", lambda *_args, **_kwargs: {model["id"]: model})
+    monkeypatch.setattr(model_prices, "_PUBLISHED_PRICES", {
+        "gemini-3.1-pro": {"mode": "tokens", "input": 3, "output": 15},
+    })
+    before = dsh_web._embedded_model_metadata(request, user, context)["cache_revision"]
+    model["info"]["meta"]["capabilities"]["vision"] = False
+    after_vision = dsh_web._embedded_model_metadata(request, user, context)["cache_revision"]
+    assert after_vision != before
+    model["info"]["meta"]["capabilities"]["output_text"] = False
+    after_output = dsh_web._embedded_model_metadata(request, user, context)["cache_revision"]
+    assert after_output != after_vision
+    model_prices._PUBLISHED_PRICES["gemini-3.1-pro"] = {"mode": "tokens", "input": 4, "output": 16}
+    after_price = dsh_web._embedded_model_metadata(request, user, context)["cache_revision"]
+    assert after_price != after_output

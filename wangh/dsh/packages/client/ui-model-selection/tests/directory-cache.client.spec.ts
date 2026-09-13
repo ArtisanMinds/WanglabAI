@@ -4,7 +4,7 @@ import type { IApiClient, ModelProviderGroup, ModelSelection, SessionId } from '
 import { RpcId } from '@deepseek-ai/dsh-client-connection/client'
 import { ModelDirectory } from '../src/client/directory.ts'
 
-const groups = [{
+const groups: ModelProviderGroup[] = [{
   id: 'Claude',
   name: 'Claude',
   label: 'Claude',
@@ -12,6 +12,9 @@ const groups = [{
     id: 'sonnet',
     name: 'Claude Sonnet',
     groupLabel: 'Claude',
+    inputModalities: ['text', 'image', 'video'],
+    outputModalities: ['text'],
+    price: { mode: 'tokens', input: 3, output: 15 },
     reasoning: {
       efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }, { id: 'max', name: 'Max' }],
       defaultEffort: 'high',
@@ -55,6 +58,7 @@ function sessions(): Pick<IApiClient['sessions'], 'models' | 'selectModel'> {
 }
 
 afterEach(() => {
+  vi.restoreAllMocks()
   window.localStorage.clear()
   Object.assign(window, {
     __DSH_EMBEDDED__: undefined,
@@ -71,6 +75,122 @@ afterEach(() => {
 })
 
 describe('embedded model-directory warm cache', () => {
+  it('reuses a fresh directory and selected model until expiry or an explicit refresh', async () => {
+    let now = Date.now()
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+    const api = sessions()
+    const models = vi.spyOn(api, 'models')
+    const directory = new ModelDirectory(api, 'session-a' as SessionId, () => true)
+    await directory.load()
+    await directory.select({ provider: 'Claude', model: 'sonnet', reasoningEffort: 'max' })
+    for (let index = 0; index < 5; index += 1) {
+      expect((await directory.load()).current?.reasoningEffort).toBe('max')
+    }
+    expect(models).toHaveBeenCalledTimes(1)
+    now += 60_000
+    await directory.load()
+    expect(models).toHaveBeenCalledTimes(2)
+    await directory.load(true)
+    expect(models).toHaveBeenCalledTimes(3)
+  })
+
+  it('waits for a pending selection when the menu reopens without another catalog request', async () => {
+    const api = sessions()
+    const models = vi.spyOn(api, 'models')
+    const selected = { provider: 'Claude', model: 'sonnet', reasoningEffort: 'max' }
+    let finish!: () => void
+    vi.spyOn(api, 'selectModel').mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => { resolve({ rpcId: RpcId('select'), result: { ok: true, value: { selected } } }) }
+    }))
+    const directory = new ModelDirectory(api, 'session-a' as SessionId, () => true)
+    await directory.load()
+    const selecting = directory.select(selected)
+    const reopened = directory.load()
+    expect(models).toHaveBeenCalledTimes(1)
+    expect(directory.store.getSnapshot().status).toBe('selecting')
+    finish()
+    await selecting
+    expect((await reopened).current).toEqual(selected)
+    expect(directory.store.getSnapshot()).toMatchObject({ status: 'ready', current: selected })
+    expect(models).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps a newer selection when an earlier catalog refresh returns late', async () => {
+    const api = sessions()
+    const directory = new ModelDirectory(api, 'session-a' as SessionId, () => true)
+    await directory.load()
+    let finish!: () => void
+    vi.spyOn(api, 'models').mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => { resolve({ rpcId: RpcId('models'), result: { ok: true, value: {
+        current: { provider: 'Claude', model: 'sonnet' }, routable: true, groups, failures: [],
+      } } }) }
+    }))
+    const refreshing = directory.load(true)
+    const selected = { provider: 'Claude', model: 'sonnet', reasoningEffort: 'max' }
+    await directory.select(selected)
+    finish()
+    await refreshing
+    expect(directory.store.getSnapshot()).toMatchObject({ status: 'ready', current: selected })
+  })
+
+  it('restores selection controls after a transport failure and allows retry', async () => {
+    const api = sessions()
+    const directory = new ModelDirectory(api, 'session-a' as SessionId, () => true)
+    await directory.load()
+    const previous = directory.store.getSnapshot().current
+    vi.spyOn(api, 'selectModel').mockRejectedValueOnce(new Error('Connection interrupted'))
+    const selected = { provider: 'Claude', model: 'sonnet', reasoningEffort: 'max' }
+    await expect(directory.select(selected)).rejects.toThrow('Connection interrupted')
+    expect(directory.store.getSnapshot()).toMatchObject({
+      status: 'error', error: 'Connection interrupted', current: previous,
+    })
+    await directory.select(selected)
+    expect(directory.store.getSnapshot()).toMatchObject({ status: 'ready', error: null, current: selected })
+  })
+
+  it('does not rewrite the directory cache for an unchanged model preference', async () => {
+    installEmbedIdentity()
+    const directory = new ModelDirectory(sessions(), 'session-a' as SessionId, () => true)
+    await directory.load()
+    const selected = { provider: 'Claude', model: 'sonnet', reasoningEffort: 'max' }
+    await directory.select(selected)
+    const writes = vi.spyOn(Storage.prototype, 'setItem')
+    await directory.select(selected)
+    expect(writes).not.toHaveBeenCalled()
+    expect(directory.store.getSnapshot().current).toEqual(selected)
+  })
+
+  it('sends image options to the host and restores them without a stale reasoning effort', async () => {
+    const api = sessions()
+    const imageGroups: ModelProviderGroup[] = [{ id: 'Image', name: 'Image', models: [{
+      id: 'grok-image', name: 'Grok Image', isImageModel: true,
+      imageGeneration: { resolutions: ['1K', '2K'], aspectRatios: ['auto', '1:1', '16:9'] },
+    }] }]
+    vi.spyOn(api, 'models').mockResolvedValue({
+      rpcId: RpcId('models'), result: { ok: true, value: {
+        current: { provider: 'Image', model: 'grok-image' }, groups: imageGroups, failures: [], routable: true,
+      } },
+    })
+    const select = vi.spyOn(api, 'selectModel').mockImplementation(async ({ sessionId: _sessionId, imageGeneration, ...selection }) => ({
+      rpcId: RpcId('select-model'), result: { ok: true, value: {
+        selected: { ...selection, ...(imageGeneration === undefined ? {} : { imageGeneration }) },
+      } },
+    }))
+    const directory = new ModelDirectory(api, 'image-session' as SessionId, () => true)
+    await directory.load()
+    await directory.select({
+      provider: 'Image', model: 'grok-image', reasoningEffort: 'high',
+      imageGeneration: { resolution: '2K', aspectRatio: '16:9' },
+    })
+    expect(select).toHaveBeenLastCalledWith({
+      sessionId: 'image-session', provider: 'Image', model: 'grok-image',
+      imageGeneration: { resolution: '2K', aspectRatio: '16:9' },
+    })
+    expect(directory.store.getSnapshot().current).toEqual({
+      provider: 'Image', model: 'grok-image', imageGeneration: { resolution: '2K', aspectRatio: '16:9' },
+    })
+  })
+
   it('shows a transport failure and permits a retry instead of remaining in loading', async () => {
     const api = sessions()
     const models = vi.spyOn(api, 'models').mockRejectedValueOnce(new Error('Unauthorized'))

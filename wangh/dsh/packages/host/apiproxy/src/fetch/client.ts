@@ -35,6 +35,7 @@ import {
   sessionSelectModelValueSchema,
   sessionBindModelValueSchema,
   sessionSetToolsValueSchema,
+  sessionSetPermissionValueSchema,
   sessionUpdateQueueValueSchema,
 } from '../api/sessions.schema.ts'
 import {
@@ -102,6 +103,7 @@ export interface IApiClient {
     selectModel(payload: RequestPayload<'session.selectModel'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'session.selectModel'>>>
     bindModel(payload: RequestPayload<'session.bindModel'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'session.bindModel'>>>
     setTools(payload: RequestPayload<'session.setTools'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'session.setTools'>>>
+    setPermission(payload: RequestPayload<'session.setPermission'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'session.setPermission'>>>
     rename(payload: RequestPayload<'session.rename'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'session.rename'>>>
     refreshTitle(payload: RequestPayload<'session.refreshTitle'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'session.refreshTitle'>>>
     generateTags(payload: RequestPayload<'session.generateTags'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'session.generateTags'>>>
@@ -197,6 +199,7 @@ const UNARY_VALUE_SCHEMAS: { [K in keyof RpcMethodMap]: z.ZodType<Wire<ResponseV
   'session.selectModel': sessionSelectModelValueSchema,
   'session.bindModel': sessionBindModelValueSchema,
   'session.setTools': sessionSetToolsValueSchema,
+  'session.setPermission': sessionSetPermissionValueSchema,
   'session.rename': sessionRenameValueSchema,
   'session.refreshTitle': sessionRefreshTitleValueSchema,
   'session.generateTags': sessionGenerateTagsValueSchema,
@@ -446,6 +449,7 @@ export abstract class AbstractApiClient implements IApiClient {
     selectModel: (payload, signal) => this.callUnary('session.selectModel', payload, signal),
     bindModel: (payload, signal) => this.callUnary('session.bindModel', payload, signal),
     setTools: (payload, signal) => this.callUnary('session.setTools', payload, signal),
+    setPermission: (payload, signal) => this.callUnary('session.setPermission', payload, signal),
     rename: (payload, signal) => this.callUnary('session.rename', payload, signal),
     refreshTitle: (payload, signal) => this.callUnary('session.refreshTitle', payload, signal),
     generateTags: (payload, signal) => this.callUnary('session.generateTags', payload, signal),

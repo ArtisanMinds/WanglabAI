@@ -46,10 +46,49 @@ function state(overrides: Partial<ModelDirectoryState> = {}): ModelDirectoryStat
   }
 }
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
+})
+
+describe('image model controls', () => {
+  it('uses 1K and automatic ratio by default, then preserves each selected option without thinking', async () => {
+    const directory = createSnapshotStore(state({
+      current: { provider: 'Image', model: 'grok-image', reasoningEffort: 'high' },
+      groups: [{ id: 'Image', name: 'Image', models: [{
+        id: 'grok-image', name: 'Grok Image', isImageModel: true, reasoning,
+        imageGeneration: { resolutions: ['1K', '2K'], aspectRatios: ['auto', '1:1', '16:9'] },
+      }] }],
+    }))
+    const select = vi.fn(async (selection: ModelSelection) => {
+      directory.set({ ...directory.getSnapshot(), current: selection })
+      return true
+    })
+    render(<ModelSelect locked={false} available directory={directory} load={vi.fn()} select={select} t={t} />)
+    expect(screen.getByRole('button', { name: /选择模型/ }).textContent).toContain('1K')
+    fireEvent.click(screen.getByRole('button', { name: /选择模型/ }))
+    expect(screen.queryByRole('menuitem', { name: /思考/ })).toBeNull()
+    fireEvent.click(screen.getByRole('menuitem', { name: /质量/ }))
+    expect(screen.queryByRole('menuitemradio', { name: '4K' })).toBeNull()
+    fireEvent.click(screen.getByRole('menuitemradio', { name: '2K' }))
+    await waitFor(() => expect(select).toHaveBeenLastCalledWith({
+      provider: 'Image', model: 'grok-image', imageGeneration: { resolution: '2K', aspectRatio: 'auto' },
+    }))
+    await waitFor(() => expect(screen.queryByRole('menuitemradio', { name: '2K' })).toBeNull())
+    expect(screen.getByRole('menu')).toBeTruthy()
+    fireEvent.click(screen.getByRole('menuitem', { name: /比例/ }))
+    fireEvent.click(screen.getByRole('menuitemradio', { name: '16:9' }))
+    await waitFor(() => expect(select).toHaveBeenLastCalledWith({
+      provider: 'Image', model: 'grok-image', imageGeneration: { resolution: '2K', aspectRatio: '16:9' },
+    }))
+    await waitFor(() => expect(screen.getByRole('menuitem', { name: /比例/ })).toBeTruthy())
+    fireEvent.mouseDown(document.body)
+    expect(screen.queryByRole('menu')).toBeNull()
+  })
+})
 
 describe('ModelSelect reasoning effort', () => {
-  it('refreshes a warm directory on mount to restore this conversation model preferences', () => {
+  it('uses the directory freshness window on mount and menu reopen', () => {
     const load = vi.fn()
     render(<ModelSelect
       locked={false}
@@ -60,10 +99,10 @@ describe('ModelSelect reasoning effort', () => {
       t={t}
     />)
 
-    expect(load).toHaveBeenCalledExactlyOnceWith(true)
+    expect(load).toHaveBeenCalledExactlyOnceWith()
     fireEvent.click(screen.getByRole('button', { name: /选择模型|当前/ }))
     expect(load).toHaveBeenCalledTimes(2)
-    expect(load).toHaveBeenLastCalledWith(true)
+    expect(load).toHaveBeenLastCalledWith(false)
   })
 
   it('loads the default model again after the resident directory is reset for a new chat', () => {
@@ -79,7 +118,61 @@ describe('ModelSelect reasoning effort', () => {
     />)
     act(() => { directory.set(state({ current: null, groups: [], status: 'idle' })) })
     expect(load).toHaveBeenCalledTimes(2)
-    expect(load).toHaveBeenLastCalledWith(true)
+    expect(load).toHaveBeenLastCalledWith()
+  })
+
+  it('opens at the current model, preserves manual scrolling through refresh, and repositions on reopen', () => {
+    const directory = createSnapshotStore(state({
+      current: { provider: 'provider', model: 'model-18' },
+      pinnedModels: ['model-0'],
+      groups: [{ id: 'provider', name: 'Provider', models: Array.from({ length: 24 }, (_, index) => ({
+        id: `model-${index}`, name: `Model ${index}`,
+      })) }],
+    }))
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return DOMRect.fromRect(this.getAttribute('aria-label') === 'Model 18'
+        ? { x: 0, y: 900, width: 320, height: 40 }
+        : { x: 0, y: 0, width: 320, height: 280 })
+    })
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(280)
+    render(<ModelSelect locked={false} available directory={directory} load={vi.fn()}
+      select={vi.fn().mockResolvedValue(true)} t={t} />)
+
+    const trigger = screen.getByRole('button', { name: /选择模型/ })
+    fireEvent.click(trigger)
+    fireEvent.click(screen.getByRole('menuitem', { name: /模型/ }))
+    const selected = screen.getByRole('menuitemradio', { name: 'Model 18' })
+    const list = selected.closest('[role="group"]')!.parentElement!
+    expect(list.scrollTop).toBe(780)
+    expect(document.documentElement.scrollTop).toBe(0)
+    fireEvent.keyDown(selected, { key: 'ArrowDown' })
+    expect(document.activeElement).toBe(selected)
+    fireEvent.keyDown(selected, { key: 'ArrowDown' })
+    expect(document.activeElement).toBe(screen.getByRole('menuitemradio', { name: 'Model 19' }))
+
+    list.scrollTop = 100
+    act(() => { directory.set({ ...directory.getSnapshot(), groups: [...directory.getSnapshot().groups] }) })
+    expect(list.scrollTop).toBe(100)
+    fireEvent.click(trigger)
+    fireEvent.click(trigger)
+    fireEvent.click(screen.getByRole('menuitem', { name: /模型/ }))
+    expect(screen.getByRole('menuitemradio', { name: 'Model 18' }).closest('[role="group"]')!.parentElement!.scrollTop).toBe(780)
+  })
+
+  it('positions the selected model when a cold directory finishes loading', () => {
+    const directory = createSnapshotStore(state({ current: null, groups: [], status: 'loading' }))
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return DOMRect.fromRect(this.getAttribute('role') === 'menuitemradio'
+        ? { x: 0, y: 800, width: 320, height: 40 }
+        : { x: 0, y: 0, width: 320, height: 280 })
+    })
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(280)
+    render(<ModelSelect locked={false} available directory={directory} load={vi.fn()}
+      select={vi.fn().mockResolvedValue(true)} t={t} />)
+    fireEvent.click(screen.getByRole('button', { name: /选择模型/ }))
+    fireEvent.click(screen.getByRole('menuitem', { name: /模型/ }))
+    act(() => { directory.set(state()) })
+    expect(screen.getByRole('menuitemradio', { name: 'DeepSeek-V4-Flash' }).closest('[role="group"]')!.parentElement!.scrollTop).toBe(680)
   })
 
   it('loads a cold directory once on mount', () => {
@@ -174,6 +267,7 @@ describe('ModelSelect reasoning effort', () => {
         reasoningEffort: 'max',
       })
       expect(trigger.getAttribute('aria-label')).toBe('选择模型，当前 DeepSeek-V4-Flash，推理等级 Max')
+      expect(screen.getByRole('menuitem', { name: /推理等级/ })).toBeTruthy()
     })
   })
 
@@ -248,7 +342,25 @@ describe('ModelSelect reasoning effort', () => {
         model: 'next',
         reasoningEffort: 'high',
       })
+      expect(screen.getByRole('menuitem', { name: /模型/ })).toBeTruthy()
     })
+  })
+
+  it('does not reopen or steal focus when an accepted selection finishes after dismissal', async () => {
+    let accept!: (accepted: boolean) => void
+    const directory = createSnapshotStore(state())
+    render(<><ModelSelect locked={false} available directory={directory} load={vi.fn()}
+      select={() => new Promise<boolean>(resolve => { accept = resolve })} t={t} />
+      <button type="button">Outside</button></>)
+    fireEvent.click(screen.getByRole('button', { name: /选择模型/ }))
+    fireEvent.click(screen.getByRole('menuitem', { name: /推理等级/ }))
+    fireEvent.click(screen.getByRole('menuitemradio', { name: /Max/ }))
+    const outside = screen.getByRole('button', { name: 'Outside' })
+    fireEvent.mouseDown(outside)
+    outside.focus()
+    await act(async () => { accept(true) })
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(document.activeElement).toBe(outside)
   })
 
   it('prompts for a selection when the current model is no longer advertised', () => {
@@ -306,16 +418,16 @@ describe('ModelSelect reasoning effort', () => {
     expect(screen.queryByRole('button', { name: '重试' })).toBeNull()
   })
 
-  it('uses the shared painting mark only for explicitly configured image-output models', () => {
+  it('shows configured input and output modalities and updates them with the directory', () => {
     const directory = createSnapshotStore<ModelDirectoryState>(state({
       groups: [{
         id: 'deepseek-official',
         name: 'DeepSeek',
         models: [
-          { id: 'vision', name: 'Vision', inputModalities: ['text', 'image'] },
-          { id: 'text', name: 'Text', inputModalities: ['text'] },
+          { id: 'vision', name: 'Vision', inputModalities: ['text', 'image', 'video'], outputModalities: ['text'] },
+          { id: 'text', name: 'Text', inputModalities: ['text'], outputModalities: ['text'] },
           { id: 'unknown', name: 'Unknown' },
-          { id: 'paint', name: 'Painter', isImageModel: true, iconUrl: '/private-thumbnail.png' },
+          { id: 'paint', name: 'Painter', isImageModel: true, outputModalities: ['image'] },
         ],
       }],
     }))
@@ -332,13 +444,43 @@ describe('ModelSelect reasoning effort', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: /模型/ }))
     const visionRow = screen.getByRole('menuitemradio', { name: /Vision/ })
     expect(visionRow.querySelector('img')).toBeNull()
-    expect(within(visionRow).getByLabelText('支持图像输入')).toBeTruthy()
+    expect(within(visionRow).getByRole('img', { name: '输入: 图片' })).toBeTruthy()
+    expect(within(visionRow).queryByRole('img', { name: /视频/ })).toBeNull()
+    expect(within(visionRow).getByRole('img', { name: '输出: 图片 (不支持)' })).toBeTruthy()
     expect(within(screen.getByRole('menuitemradio', { name: /Painter/ }))
-      .getByAltText('图片生成模型').getAttribute('src')).toBe('/static/model-painting.svg')
+      .getByRole('img', { name: '输出: 图片' })).toBeTruthy()
     expect(within(screen.getByRole('menuitemradio', { name: 'Text' }))
-      .queryByLabelText('支持图像输入')).toBeNull()
+      .getByRole('img', { name: '输入: 图片 (不支持)' })).toBeTruthy()
     expect(within(screen.getByRole('menuitemradio', { name: 'Unknown' }))
-      .queryByLabelText('支持图像输入')).toBeNull()
+      .queryByRole('img', { name: /视频/ })).toBeNull()
+    act(() => {
+      directory.set(state({ groups: [{ id: 'deepseek-official', name: 'DeepSeek', models: [
+        { id: 'vision', name: 'Vision', inputModalities: ['text'], outputModalities: ['text', 'image'] },
+      ] }] }))
+    })
+    const updated = within(screen.getByRole('menuitemradio', { name: 'Vision' }))
+    expect(updated.queryByRole('img', { name: /视频/ })).toBeNull()
+    expect(updated.getByRole('img', { name: '输出: 图片' })).toBeTruthy()
+  })
+
+  it.each([
+    [{ mode: 'tokens', input: 3, output: 15 }, '输入 3 | 输出 15', '每百万 tokens'],
+    [{ mode: 'request', request: 1 }, '输入 0 | 输出 1', '每次'],
+    [{ mode: 'unavailable' }, '价格暂不可用', '价格暂不可用'],
+  ] as const)('shows the published base price in the model preview: %j', async (price, amount, unit) => {
+    render(<ModelSelect locked={false} available
+      directory={createSnapshotStore(state({ groups: [{ id: 'google', name: 'Google', models: [
+        { id: 'pro', name: 'Gemini Pro', description: 'Model description', inputModalities: ['text', 'image'], price },
+      ] }] }))}
+      load={vi.fn()} select={vi.fn().mockResolvedValue(true)} t={t} />)
+    fireEvent.click(screen.getByRole('button', { name: /选择模型|当前/ }))
+    fireEvent.click(screen.getByRole('menuitem', { name: /模型/ }))
+    fireEvent.pointerEnter(screen.getByRole('menuitemradio', { name: 'Gemini Pro' }))
+    await waitFor(() => { expect(screen.getByText('Model description')).toBeTruthy() })
+    const preview = screen.getByText('Model description').parentElement
+    expect(preview?.textContent).toContain(amount)
+    expect(preview?.textContent).toContain(unit)
+    expect(preview?.textContent).not.toMatch(/支持|USD|\$/)
   })
 
   it('keeps warm choices selectable without a loading row during refresh', async () => {

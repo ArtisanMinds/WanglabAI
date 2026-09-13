@@ -236,6 +236,30 @@ describe('current selection (migrated from ui-layout, arbitrated into the list s
 describe('embedded WangH bootstrap', () => {
   afterEach(() => { vi.unstubAllGlobals() })
 
+  it('waits for the inspected session without creating a conversation', async () => {
+    vi.stubGlobal('__DSH_READ_ONLY__', true)
+    vi.stubGlobal('__DSH_SESSION_ID__', 'wangh-session')
+    const b = bench()
+    const item = { sessionId: sid('wangh-session'), updatedAt: 1, running: false, blank: false }
+    const listing = deferred<ReturnType<typeof ok<{ items: typeof item[] }>>>()
+    b.api.onList = () => listing.promise
+    const connected = b.svc.handleConnected()
+    expect(b.api.callsOf('session.create')).toEqual([])
+    listing.resolve(ok({ items: [item] }))
+    await connected
+    expect(b.svc.list.getSnapshot().current).toBe('wangh-session')
+    expect(b.api.callsOf('session.create')).toEqual([])
+  })
+
+  it('reports a missing inspected conversation without trying to recreate it', async () => {
+    vi.stubGlobal('__DSH_READ_ONLY__', true)
+    vi.stubGlobal('__DSH_SESSION_ID__', 'wangh-session')
+    const b = bench()
+    b.api.onList = () => Promise.resolve(ok({ items: [] }))
+    await expect(b.svc.handleConnected()).rejects.toThrow('Inspected conversation is unavailable')
+    expect(b.api.callsOf('session.create')).toEqual([])
+  })
+
   it('skips cold-start history for a host-owned draft until materialization', async () => {
     vi.stubGlobal('__DSH_SESSION_ID__', 'wangh-session')
     vi.stubGlobal('__DSH_WORKSPACE_ROOT__', '/home/user/workspace')
@@ -296,6 +320,34 @@ describe('embedded WangH bootstrap', () => {
 
     listing.resolve(ok({ items: [] }))
     await b.svc.refresh()
+    expect(b.svc.list.getSnapshot().current).toBe('wangh-session')
+  })
+
+  it('recovers a failed bootstrap create when the same owned session appears in the concurrent list', async () => {
+    vi.stubGlobal('__DSH_SESSION_ID__', 'wangh-session')
+    vi.stubGlobal('__DSH_WORKSPACE_ROOT__', '/workspace/a')
+    vi.stubGlobal('__WANGH_WORKSPACE__', { chatPath: '/' })
+    const b = bench()
+    b.api.onCreate = () => Promise.reject(new Error('Create response interrupted'))
+    b.api.onList = () => Promise.resolve(ok({ items: [{
+      sessionId: sid('wangh-session'), cwd: '/workspace/a', updatedAt: 1, running: false, blank: true,
+    }] }))
+
+    await b.svc.handleConnected()
+
+    expect(b.svc.list.getSnapshot().current).toBe('wangh-session')
+    expect(b.api.callsOf('session.history')).toEqual([])
+  })
+
+  it('rejects initialization when both creation and the authoritative list cannot find the owned session', async () => {
+    vi.stubGlobal('__DSH_SESSION_ID__', 'wangh-session')
+    vi.stubGlobal('__DSH_WORKSPACE_ROOT__', '/workspace/a')
+    const b = bench()
+    b.api.onCreate = () => Promise.reject(new Error('Workspace unavailable'))
+    b.api.onList = () => Promise.resolve(ok({ items: [] }))
+
+    await expect(b.svc.handleConnected(true)).rejects.toThrow('Workspace unavailable')
+    expect(b.svc.list.getSnapshot().current).toBeUndefined()
   })
 
   it('keeps the old stage visible until a hot-retargeted session is injected', async () => {

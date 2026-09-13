@@ -10,6 +10,8 @@ Embedded Details can expand to the complete frame width. Dragging reflows the co
 
 The `/client` exports are the plugin body (`apply`/`inject`), `LayoutController`, and the four owner-share interfaces. AppFrame, the panel store, and the concession solver remain package-internal.
 
+During column and terminal resizing, AppFrame paints geometry through requestAnimationFrame and commits layout state once on pointer release. The tree/preview splitter uses the same approach so pointer movement does not repeatedly publish conversation state.
+
 ## Model Experience
 
 None, as the layout shell manages browser viewing state; nothing here reaches a model request.

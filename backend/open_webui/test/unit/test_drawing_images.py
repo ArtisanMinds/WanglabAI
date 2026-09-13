@@ -86,9 +86,17 @@ async def test_payload_trims_history_before_loading_images(monkeypatch):
                     {"type": "image_url", "image_url": {"url": "discarded-user-image"}},
                 ],
             },
+            {"role": "assistant", "content": "![old](discarded-output-image)"},
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "Draw a building."},
+                    {"type": "image_url", "image_url": {"url": "previous-input"}},
+                ],
+            },
             {
                 "role": "assistant",
-                "content": f"![first](/api/v1/files/discarded/content)\n![last]({previous})",
+                "content": f"![first](/api/v1/files/first/content)\n![last]({previous})",
             },
             {"role": "assistant", "content": "Use the previous result."},
             {
@@ -110,19 +118,18 @@ async def test_payload_trims_history_before_loading_images(monkeypatch):
         _request(), form_data, _user(), {}, {}
     )
 
-    assert sorted(loaded) == sorted([previous, "reference"])
-    assert [message["role"] for message in payload["messages"]] == ["system", "assistant", "user"]
-    assert payload["messages"][1]["content"] == "Use the previous result."
+    assert sorted(loaded) == sorted(["previous-input", "/api/v1/files/first/content", previous, "reference"])
+    assert [message["role"] for message in payload["messages"]] == ["user", "assistant", "assistant", "user"]
+    assert payload["messages"][2]["content"] == [{"type": "text", "text": "Use the previous result."}]
     content = payload["messages"][-1]["content"]
-    assert content[0]["image_url"]["url"].endswith(previous)
     assert [part["text"] for part in content if part["type"] == "text"] == [
         "Change the background.",
         "Keep the lettering.",
     ]
-    assert content[3]["image_url"]["detail"] == "high"
+    assert content[2]["image_url"]["detail"] == "high"
 
 
-def test_structured_previous_images_keep_only_the_latest():
+def test_structured_previous_output_preserves_all_reference_images():
     previous = {"type": "image_url", "image_url": {"url": "latest", "detail": "low"}}
     messages = [
         {
@@ -136,10 +143,10 @@ def test_structured_previous_images_keep_only_the_latest():
     ]
     result = middleware.trim_image_model_messages(messages)
     assert result == [
+        messages[0],
         {
             "role": "user",
             "content": [
-                previous,
                 {"type": "text", "text": "Make it brighter."},
             ],
         }
@@ -148,20 +155,22 @@ def test_structured_previous_images_keep_only_the_latest():
 
 def test_image_context_keeps_only_the_previous_turn_and_is_idempotent():
     messages = [
+        {"role": "system", "content": "Do not forward this system prompt."},
         {"role": "user", "content": "Discard this old request."},
         {"role": "assistant", "content": "![Old](expired-image)"},
         {"role": "user", "content": "Draw a red house."},
+        {"role": "tool", "content": "Do not forward tool output."},
         {"role": "assistant", "content": "A house at sunset. ![Image](recent-image)"},
         {"role": "user", "content": "Make it blue."},
     ]
     result = middleware.trim_image_model_messages(messages)
     assert result == [
-        {"role": "user", "content": "Draw a red house."},
-        {"role": "assistant", "content": "A house at sunset."},
-        {"role": "user", "content": [
+        {"role": "user", "content": [{"type": "text", "text": "Draw a red house."}]},
+        {"role": "assistant", "content": [
+            {"type": "text", "text": "A house at sunset."},
             {"type": "image_url", "image_url": {"url": "recent-image"}},
-            {"type": "text", "text": "Make it blue."},
         ]},
+        {"role": "user", "content": [{"type": "text", "text": "Make it blue."}]},
     ]
     assert middleware.trim_image_model_messages(result) == result
 

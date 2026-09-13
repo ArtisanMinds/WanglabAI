@@ -1,4 +1,4 @@
-# Agent Note: Embedded conversation state
+# Agent Note: Embedded conversation state and model presentation
 
 Status: implemented
 
@@ -6,24 +6,30 @@ English | [中文](2026-09-12-embedded-conversation-state.zh.md)
 
 ## Problem
 
-Concurrent blank-session creation and directory reads can display a worker default before the user's selected model. Late messages from another Session can then overwrite the embedding's selection. Reopening a conversation also loses earlier reply charges when a summary contains only the latest turn.
+The embedding can mount its renderer before the selected session initializes. Treating that mount as readiness hides an initialization failure behind an inert composer. Independent folder controls, document-wide drop listeners, and creation-time sidebar metadata also leave the displayed conversation inconsistent with the user's latest operation.
 
 ## Decision
 
-The Host serializes draft creation, directory reads, and model selection for each owned draft. Model messages carry their Session ID; the embedding accepts only the current Session outside navigation and retains each user's blank-draft model. Title events update the header and sidebar directly, with the latest event taking precedence over older list responses. Saved-chat ownership queries run outside the asynchronous request loop.
+The host's Folder catalog is the shared Project/workspace picker source. The chat sidebar, workspace page, and embedded conversation picker expose a plus button beside their folder heading. The embedded picker retains that action for empty results and asks the host to open the sidebar's existing creation dialog through an injected callback and a scoped same-origin message. The host validates the current frame, chat, session, and navigation state and respects the existing folder permissions; a locked picker cannot request creation. The shared dialog starts at the owner's main directory and browses nested folders; each new folder retains its parent and workspace binding, while Cancel makes no change. Catalog refreshes preserve parent IDs and full path labels. The conversation-file collection is not a directory-creation target. Folder backgrounds are not exposed. Workspace drops upload to the workspace alone; conversation drops enter the composer attachment workflow. Deleting the active folder clears its selection and panels and creates an unbound draft. Binding responses and embedded messages must still match the current chat, session, and navigation generation.
 
-Saved routes with a draft prefix still require their persisted owner. New draft native IDs derive from the authenticated user and workspace, so reusing another user's browser route cannot address that user's Session on a shared worker.
+Each accepted prompt updates conversation activity, while only the first prompt materializes a draft. The backend touches the authenticated owner's chat timestamp without replacing history. Client lists apply monotonic activity timestamps to their existing rows; an unlisted conversation opened through search triggers a bounded list refresh. Pending message replacement hides the edited turn's old reply immediately, preserving earlier turns and durable history. Rejected admission restores the old reply and edited draft; confirmed provider receipts remain the billing authority.
 
-The billing response carries confirmed costs for every visible turn. Editing a turn replaces its visible suffix, while all receipts remain in the conversation total. Missing receipts produce no charge label or trailing separator. System Chat labels use blue and Work labels use orange across headers and menus, including roster loading.
+Renderer mount and successful session activation are separate readiness conditions. Initialization failure reaches the host's error/retry state, and the startup deadline remains active until both conditions hold. If concurrent bootstrap requests create the same target, a failed create rechecks the authoritative list before accepting that target; a target still absent after refresh remains an error.
+
+The model directory projects the administrator's input/output declarations and the market's published base prices. Its user-scoped revision includes those values. The selector uses explicit modality glyphs and compact price previews instead of inferring capabilities from names. Video is omitted until native input is supported; image-generation routes always accept text prompts. New API's Gemini Pro alias inherits the installed native reasoning map while preserving its request ID.
 
 ## Alternatives considered
 
-Refreshing the full sidebar after every title event creates extra requests and lets stale responses replace current titles. Updating the affected entries preserves immediate event ordering. Estimating missing reply charges from tokens would disagree with the billing authority; only confirmed New API receipts provide amounts.
+**Reload the complete embedded page after every operation.** This restores some state at the cost of repeated initialization and interrupted drafts. Session-scoped updates preserve the mounted interface.
 
-## Verification
+**Let both drop handlers process the file.** This creates duplicate uploads and unintentionally attaches workspace files to a message. The drop destination owns the operation.
 
-Focused tests cover draft serialization, Session-scoped messages, restored reply charges, and edited suffixes. Browser checks cover visible colors, title propagation, and conversation switching. Read-only access checks use an ordinary user's identity to probe foreign chats, files, and workspace paths. No paid model request is required.
+**Delete history before replacement admission or estimate charges locally.** Admission can fail, and displayed base prices do not describe every settled provider charge. Presentation changes optimistically; durable history and billing keep their existing owners.
 
 ## Consequences
 
-The embedding and native client keep their existing ownership of navigation and Session state. Per-draft serialization does not block independent conversations. Billing responses grow with the number of visible turns and avoid a request for each reply.
+The [embedded-controls decision](../feature/2026-08-21-wangh-embedded-conversation-controls.md) continues to govern authorization, workspace isolation, terminal leases, and confirmed usage. The [message-replacement decision](../feature/2026-09-09-inline-message-replacement.md) continues to govern durable replacement. Their folder-upload and pending-display details follow this decision; neither note is fully superseded.
+
+## Verification
+
+Focused checks cover folder ownership, drop regions, deletion and stale bindings, timestamp updates, replacement rollback, concurrent bootstrap recovery, failed initialization, model cache revisions, authorized price projection, and Gemini Low/High request serialization. Source-bundled browser checks cover Chinese/English menus, desktop/mobile layouts, modality colors, hover prices, and outside dismissal without contacting a model provider.

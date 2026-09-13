@@ -409,9 +409,13 @@ async def get_active_chat_ids(redis, chat_ids: List[str]) -> List[str]:
     """Filter a list of chat_ids to only those with active tasks."""
     from open_webui.models.agents import Agents
 
-    agent_chat_ids = Agents.active_chat_ids(chat_ids)
-    active = []
-    for chat_id in chat_ids:
-        if chat_id in agent_chat_ids or await list_task_ids_by_item_id(redis, chat_id):
-            active.append(chat_id)
-    return active
+    chat_ids = list(dict.fromkeys(chat_ids))
+    if not chat_ids:
+        return []
+    active = set(await asyncio.to_thread(Agents.active_chat_ids, chat_ids))
+    pending = [chat_id for chat_id in chat_ids if chat_id not in active]
+    for offset in range(0, len(pending), 32):
+        batch = pending[offset:offset + 32]
+        tasks_by_chat = await asyncio.gather(*(list_task_ids_by_item_id(redis, chat_id) for chat_id in batch))
+        active.update(chat_id for chat_id, task_ids in zip(batch, tasks_by_chat) if task_ids)
+    return [chat_id for chat_id in chat_ids if chat_id in active]

@@ -24,6 +24,8 @@ export type DetailsMode = 'workspace' | 'details'
  * Unknown persisted view ids fall back to the stable Chat view.
  */
 export interface ChatStoreState {
+  /** Expanded process details addressed by turn and closing event sequence. */
+  turnProcessOpen?: Record<string, number>
   /** Details-linkage channel (conversation writes, details reads). */
   selection: SelectionTarget | null
   /** Composer draft (persisted; survives session switches and reloads). */

@@ -21,6 +21,8 @@
 
 	export let snapshotId = '';
 	export let messages = [];
+	export let paginateLocally = true;
+	export let allowInteractiveEmbeds = true;
 	let citationViews = {};
 	let visibleCount = 30;
 	$: if (snapshotId) visibleCount = 30;
@@ -62,7 +64,7 @@
 	class="mx-auto w-full min-w-0 max-w-5xl space-y-8 px-5 py-6"
 	dir={$settings?.chatDirection ?? 'auto'}
 >
-	{#each messages.slice(0, visibleCount) as message (message.id)}
+	{#each paginateLocally ? messages.slice(0, visibleCount) : messages as message (message.id)}
 		{@const sources = message.sources ?? message.citations ?? []}
 		<article class="group min-w-0" id={`snapshot-${snapshotId}-${message.id}`}>
 			<div
@@ -99,6 +101,18 @@
 				</div>
 			{/if}
 
+			{#if message.reasoning}
+				<details class="mb-3 text-sm text-gray-500 dark:text-gray-400">
+					<summary class="cursor-pointer">{$i18n.t('Thoughts')}</summary>
+					<div class="markdown-prose mt-2 min-w-0 break-words">
+						<Markdown
+							id={`snapshot-${snapshotId}-${message.id}-reasoning`}
+							content={message.reasoning}
+							editCodeBlock={false}
+						/>
+					</div>
+				</details>
+			{/if}
 			{#if message.content && message.error !== true}
 				<div class="flex" class:justify-end={message.role === 'user'}>
 					<div
@@ -116,6 +130,36 @@
 					</div>
 				</div>
 			{/if}
+			{#each message.tools ?? [] as tool (tool.id)}
+				<details class="my-2 border-l-2 border-gray-200 pl-3 text-sm dark:border-gray-700">
+					<summary class="cursor-pointer break-words" class:text-red-600={tool.status === 'error'}>
+						{tool.name}
+						<span class="text-xs text-gray-500"
+							>{$i18n.t(
+								tool.status === 'running'
+									? 'Running'
+									: tool.status === 'error'
+										? 'Failed'
+										: 'Completed'
+							)}</span
+						>
+					</summary>
+					{#if tool.arguments}<pre
+							class="my-2 max-h-60 overflow-auto whitespace-pre-wrap break-words text-xs">{tool.arguments}</pre>{/if}
+					{#if tool.content}<div class="markdown-prose min-w-0 break-words">
+							<Markdown
+								id={`snapshot-${snapshotId}-${tool.id}`}
+								content={tool.content}
+								editCodeBlock={false}
+							/>
+						</div>{/if}
+					{#each tool.files ?? [] as file}<Image
+							src={imageUrl(file)}
+							alt={file.name ?? ''}
+							imageClassName="max-h-96 max-w-full rounded-lg"
+						/>{/each}
+				</details>
+			{/each}
 
 			{#if message.code_executions?.length}
 				<CodeExecutions codeExecutions={message.code_executions} />
@@ -123,10 +167,11 @@
 			{#each message.embeds ?? [] as embed}
 				<FullHeightIframe
 					src={embed}
-					allowScripts={true}
-					allowForms={true}
-					allowSameOrigin={$settings?.iframeSandboxAllowSameOrigin ?? false}
-					allowPopups={true}
+					allowScripts={allowInteractiveEmbeds}
+					allowForms={allowInteractiveEmbeds}
+					allowSameOrigin={allowInteractiveEmbeds &&
+						($settings?.iframeSandboxAllowSameOrigin ?? false)}
+					allowPopups={allowInteractiveEmbeds}
 				/>
 			{/each}
 			{#if sources.length}
@@ -157,7 +202,7 @@
 			{/if}
 		</article>
 	{/each}
-	{#if visibleCount < messages.length}
+	{#if paginateLocally && visibleCount < messages.length}
 		<Loader on:visible={() => (visibleCount = Math.min(visibleCount + 30, messages.length))}>
 			<div
 				class="flex justify-center py-4"

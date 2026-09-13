@@ -84,21 +84,6 @@
 			<div class=" self-center">{$i18n.t('Overview')}</div>
 		</a>
 
-		{#if $config?.features.enable_admin_analytics ?? true}
-			<a
-				id="analytics"
-				href="/admin/users/analytics"
-				draggable="false"
-				class="px-0.5 py-1 min-w-fit rounded-lg lg:flex-none flex text-right transition select-none {selectedTab ===
-				'analytics'
-					? ''
-					: 'text-gray-300 dark:text-gray-600 hover:text-gray-700 dark:hover:text-white'}"
-			>
-				<div class="self-center mr-2"><ChartBar className="size-4" /></div>
-				<div class="self-center">{$i18n.t('Analytics')}</div>
-			</a>
-		{/if}
-
 		<a
 			id="groups"
 			href="/admin/users/groups"
@@ -122,6 +107,21 @@
 			</div>
 			<div class=" self-center">{$i18n.t('Groups')}</div>
 		</a>
+
+		{#if $config?.features.enable_admin_analytics ?? true}
+			<a
+				id="analytics"
+				href="/admin/users/analytics"
+				draggable="false"
+				class="px-0.5 py-1 min-w-fit rounded-lg lg:flex-none flex text-right transition select-none {selectedTab ===
+				'analytics'
+					? ''
+					: 'text-gray-300 dark:text-gray-600 hover:text-gray-700 dark:hover:text-white'}"
+			>
+				<div class="self-center mr-2"><ChartBar className="size-4" /></div>
+				<div class="self-center">{$i18n.t('Analytics')}</div>
+			</a>
+		{/if}
 
 		<a
 			id="billing"

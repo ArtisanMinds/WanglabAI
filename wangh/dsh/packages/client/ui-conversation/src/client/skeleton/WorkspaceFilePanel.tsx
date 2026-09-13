@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent, CSSProperties, DragEvent as ReactDragEvent, FormEvent, KeyboardEvent as ReactKeyboardEvent } from 'react'
 import {
   IconChevronLeftOutline14,
@@ -14,21 +14,23 @@ import {
   IconPlusOutline16,
   IconRefreshOutline16,
   IconTrashOutline16,
-  MarkdownText,
   LinkIcon,
   classifyLinkPath,
-  ReadBlock,
   Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { DirectoryListing, IWorkspaces, WorkspaceFileView } from '@deepseek-ai/dsh-client-runtime/client'
-import type { ReadBlockLabels } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
-import { docxPreviewResult, requestDocxPreview } from './docx-preview-bridge.ts'
+import { docxPreviewResult, materializeDocxPreview, requestDocxPreview } from './docx-preview-bridge.ts'
 import { pptxPreviewResult, requestPptxPreview } from './pptx-preview-bridge.ts'
 import { FilePreviewActions } from './FilePreviewActions.tsx'
 import { FileChangesMenu } from './FileChangesMenu.tsx'
-import type { WorkspaceFileChange } from '../contract/slots.ts'
+import { useUploadQueue } from './useUploadQueue.ts'
+import { UploadProgressList } from './UploadProgressList.tsx'
+import { uploadItemsFromFiles, uploadItemsFromDrop, uploadDirectory, type UploadItem } from './upload-items.ts'
+import type { WorkspaceFileChange, WorkspaceManualFileChange } from '../contract/slots.ts'
 import css from './WorkspaceFilePanel.module.css'
+
+const WorkspaceTextEditor = lazy(async () => ({ default: (await import('./WorkspaceTextEditor.tsx')).WorkspaceTextEditor }))
 
 interface WorkspaceFilePanelProps {
   sessionId: import('@deepseek-ai/dsh-client-runtime/client').SessionId
@@ -41,15 +43,17 @@ interface WorkspaceFilePanelProps {
   rootLabel?: string
   workspaces: Pick<IWorkspaces, 'readFile' | 'listDirectory'> & Partial<Pick<IWorkspaces, 'createDirectory'>>
   /** Upload one browser file into the active directory. */
-  uploadFile?: (directory: string, file: File) => Promise<string>
+  uploadFile?: (directory: string, file: File, signal?: AbortSignal, progress?: (loaded: number, total: number) => void) => Promise<string>
   /** Save UTF-8 text through the active chat executor. */
-  saveFile?: (path: string, content: string) => Promise<void>
+  saveFile?: (path: string, content: string, previousContent?: string) => Promise<void>
   /** Original file download, including files too large to preview. */
   downloadUrl?: (path: string) => string
   changeEntry?: (path: string, action: 'rename' | 'trash', name?: string) => Promise<void>
   listChanges?: () => WorkspaceFileChange[]
+  manualChanges?: readonly WorkspaceManualFileChange[]
+  changeVersion?: number | undefined
   onOpenChange?: (change: WorkspaceFileChange) => void
-  onReference?: (path: string, text: string) => boolean
+  onReference?: (path: string, text: string, isDirectory?: boolean) => boolean
   onOpenFile: (path: string) => void
   /** Return the full workspace surface from a file preview to its explorer. */
   onCloseFile?: () => void
@@ -227,44 +231,6 @@ function initialBrowserDirectory(
   return cwd === undefined || inside(cwd, initialDirectory) ? initialDirectory : ''
 }
 
-const TEXT_PREVIEW_MAX_LINES = 2_000
-const TEXT_PREVIEW_MAX_CHARS = 512_000
-
-function linesOf(
-  content: string,
-  lineLimit: number,
-  characterLimit: number,
-): {
-  lines: { number: number; text: string }[]
-  total: number
-  truncated: boolean
-} {
-  const lines: { number: number; text: string }[] = []
-  let start = 0
-  let number = 1
-  let remaining = characterLimit
-  let truncated = false
-  const append = (end: number): void => {
-    if (number > lineLimit || remaining === 0) {
-      truncated = true
-      return
-    }
-    const length = Math.min(end - start, remaining)
-    lines.push({ number, text: content.slice(start, start + length) })
-    remaining -= length
-    if (start + length < end) truncated = true
-  }
-  for (let index = 0; index < content.length; index++) {
-    if (content[index] !== '\n') continue
-    const end = index > start && content[index - 1] === '\r' ? index - 1 : index
-    append(end)
-    number += 1
-    start = index + 1
-  }
-  append(content.length)
-  return { lines, total: number, truncated }
-}
-
 function dataUrl(view: WorkspaceFileView): string {
   const mediaType = normalizedMediaType(view)
   if (view.encoding === 'base64') return `data:${mediaType};base64,${view.content}`
@@ -314,18 +280,6 @@ function fileKindLabel(path: string, mediaType: string, t: TranslateNS<'conversa
   if (MARKDOWN_EXTENSIONS.has(extension(path))) return t('file.markdown')
   if (languageFor(path) !== undefined || mediaType.startsWith('text/')) return t('file.code')
   return t('file.binary')
-}
-
-function readBlockLabels(t: TranslateNS<'conversation'>): ReadBlockLabels {
-  return {
-    showing: (shown, total) => t('read.showing', { shown, total }),
-    copy: t('copy'),
-    copied: t('copied'),
-    collapseAria: t('read.collapseAria'),
-    collapse: t('read.collapse'),
-    expandAria: hidden => t('read.expandAria', { n: hidden }),
-    expand: hidden => t('read.expandRest', { n: hidden }),
-  }
 }
 
 function FullscreenActions({
@@ -557,6 +511,7 @@ function DocxPreview({
     }
     let disposed = false
     let timeout: ReturnType<typeof setTimeout> | undefined
+    let release: (() => void) | undefined
     try {
       const request = requestDocxPreview({
         sessionId,
@@ -570,7 +525,14 @@ function DocxPreview({
         if (result === null || disposed) return
         if (timeout !== undefined) clearTimeout(timeout)
         window.removeEventListener('message', onMessage)
-        setState(result.ok ? { phase: 'ready', html: result.html } : { phase: 'error' })
+        if (!result.ok) { setState({ phase: 'error' }); return }
+        try {
+          const preview = materializeDocxPreview(result)
+          release = preview.release
+          setState({ phase: 'ready', html: preview.html })
+        } catch {
+          setState({ phase: 'error' })
+        }
       }
       window.addEventListener('message', onMessage)
       timeout = setTimeout(() => {
@@ -581,6 +543,7 @@ function DocxPreview({
         disposed = true
         if (timeout !== undefined) clearTimeout(timeout)
         window.removeEventListener('message', onMessage)
+        release?.()
       }
     } catch {
       setState({ phase: 'error' })
@@ -612,77 +575,6 @@ function DocxPreview({
       {state.phase === 'error' && <div className={css.presentationError}>{t('file.wordError')}</div>}
       {state.phase === 'ready' && (
         <article className={css.wordDocument} dangerouslySetInnerHTML={{ __html: state.html }} />
-      )}
-    </div>
-  )
-}
-
-function HtmlPreview({
-  view,
-  title,
-  textWindow,
-  t,
-}: {
-  view: WorkspaceFileView
-  title: string
-  textWindow: ReturnType<typeof linesOf>
-  t: TranslateNS<'conversation'>
-}) {
-  const [source, setSource] = useState(false)
-  const root = useRef<HTMLDivElement>(null)
-  return (
-    <div className={css.html} ref={root} data-html-preview="">
-      <div className={css.htmlToolbar}>
-        <div className={css.htmlTabs} role="tablist" aria-label={t('file.html')}>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={!source}
-            className={css.htmlTab}
-            data-active={!source || undefined}
-            onClick={() => {
-              setSource(false)
-            }}
-          >
-            {t('file.preview')}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={source}
-            className={css.htmlTab}
-            data-active={source || undefined}
-            onClick={() => {
-              setSource(true)
-            }}
-          >
-            {t('file.source')}
-          </button>
-        </div>
-        <div className={css.pdfActions}>
-          <FullscreenActions target={root} t={t} />
-        </div>
-      </div>
-      {source ? (
-        <div className={css.htmlSource}>
-          <ReadBlock
-            label={title}
-            lines={textWindow.lines}
-            totalLines={textWindow.total}
-            lang="html"
-            maxLines={TEXT_PREVIEW_MAX_LINES}
-            surface="editor"
-            labels={readBlockLabels(t)}
-          />
-        </div>
-      ) : (
-        <iframe
-          className={css.htmlFrame}
-          title={title}
-          sandbox="allow-scripts"
-          referrerPolicy="no-referrer"
-          srcDoc={view.content}
-        />
       )}
     </div>
   )
@@ -722,6 +614,8 @@ export function WorkspaceFilePanel({
   downloadUrl,
   changeEntry,
   listChanges,
+  manualChanges,
+  changeVersion,
   onOpenChange,
   onReference,
   onOpenFile,
@@ -745,7 +639,6 @@ export function WorkspaceFilePanel({
   const [folderName, setFolderName] = useState('')
   const [folderError, setFolderError] = useState<string | null>(null)
   const [folderCreating, setFolderCreating] = useState(false)
-  const [uploading, setUploading] = useState(false)
   const [uploadError, setUploadError] = useState<string | null>(null)
   const [dropActive, setDropActive] = useState(false)
   const [directoryRevision, setDirectoryRevision] = useState(0)
@@ -755,23 +648,31 @@ export function WorkspaceFilePanel({
   const [entryAction, setEntryAction] = useState<{ path: string; action: 'rename' | 'trash'; name: string } | null>(null)
   const [entryBusy, setEntryBusy] = useState(false)
   const [entryError, setEntryError] = useState<string | null>(null)
-  const [editing, setEditing] = useState(false)
-  const [draft, setDraft] = useState('')
   const [saving, setSaving] = useState(false)
-  const [saveError, setSaveError] = useState<string | null>(null)
+  const textDrafts = useRef(new Map<string, string>())
   const folderInputRef = useRef<HTMLInputElement>(null)
   const uploadInputRef = useRef<HTMLInputElement>(null)
+  const folderUploadRef = useRef<HTMLInputElement>(null)
   const entriesRef = useRef<HTMLUListElement>(null)
   const dragDepthRef = useRef(0)
   const layoutRef = useRef<HTMLDivElement>(null)
   const previewRef = useRef<HTMLDivElement>(null)
   const splitDrag = useRef<{ left: number; width: number; percent: number } | null>(null)
   const directoryCache = useRef(new Map<string, DirectoryListing>())
+  const fileCache = useRef(new Map<string, WorkspaceFileView>())
+  const currentView = useRef<{ key: string; view: WorkspaceFileView | null }>({ key: '', view: null })
+  const pendingDirectories = useRef(new Map<string, Promise<DirectoryListing>>())
+  const splitFrame = useRef<number | null>(null)
   const operationScope = useRef(new AbortController())
   const selectedPath = useRef(path)
   selectedPath.current = path
   const uploadInputId = useId()
   const browserKey = `${String(sessionId)}\u0000${cwd ?? ''}`
+  const displayedView = currentView.current
+  currentView.current = { key: browserKey, view: displayedView.key === browserKey ? view : null }
+  const uploads = useUploadQueue(browserKey)
+  const uploading = uploads.busy
+  const completedUploads = useRef(false)
   const browserKeyRef = useRef(browserKey)
   const browserChanged = browserKeyRef.current !== browserKey
   if (browserChanged) browserKeyRef.current = browserKey
@@ -797,11 +698,19 @@ export function WorkspaceFilePanel({
     setEntryError(null)
     setFolderEditorOpen(false)
     setFolderCreating(false)
-    setUploading(false)
+    completedUploads.current = false
     setUploadError(null)
     setFilter('')
+    textDrafts.current.clear()
     return () => { controller.abort() }
   }, [browserKey])
+
+  useEffect(() => {
+    if (!uploading && completedUploads.current) {
+      completedUploads.current = false
+      setDirectoryRevision(value => value + 1)
+    }
+  }, [uploading])
 
   useEffect(() => {
     if (path !== undefined) setDirectory(parentPath(path))
@@ -813,8 +722,14 @@ export function WorkspaceFilePanel({
   }, [cwd, sessionId])
 
   useEffect(() => {
-    directoryCache.current.clear()
-  }, [cwd, sessionId, directoryRevision])
+    directoryCache.current = new Map()
+    pendingDirectories.current = new Map()
+    fileCache.current = new Map()
+  }, [cwd, sessionId, directoryRevision, changeVersion])
+
+  useEffect(() => () => {
+    if (splitFrame.current !== null) cancelAnimationFrame(splitFrame.current)
+  }, [])
 
   const openDirectory = (next: string) => {
     setUploadError(null)
@@ -837,13 +752,30 @@ export function WorkspaceFilePanel({
     }
     let disposed = false
     const controller = new AbortController()
-    setLoading(true)
+    const cache = fileCache.current
+    const cached = cache.get(path)
+    if (cached !== undefined) {
+      setView(cached)
+      setLoading(false)
+      setError(null)
+      return
+    }
+    const sameFile = currentView.current.key === browserKey && currentView.current.view?.path === path
+    setLoading(!sameFile)
     setError(null)
-    setView(null)
+    if (!sameFile) setView(null)
     void workspaces
       .readFile(sessionId, path, controller.signal)
       .then((next) => {
         if (disposed) return
+        cache.delete(path)
+        cache.set(path, next)
+        let bytes = [...cache.values()].reduce((sum, file) => sum + file.size, 0)
+        for (const [key, file] of cache) {
+          if (cache.size <= 8 && bytes <= 32 * 1024 * 1024) break
+          bytes -= file.size
+          cache.delete(key)
+        }
         setView(next)
         setLoading(false)
       })
@@ -856,14 +788,7 @@ export function WorkspaceFilePanel({
       disposed = true
       controller.abort()
     }
-  }, [path, sessionId, t, workspaces, workspaceRoot])
-
-  useEffect(() => {
-    setEditing(false)
-    setDraft(view?.encoding === 'utf8' ? view.content : '')
-    setSaving(false)
-    setSaveError(null)
-  }, [view?.path, view?.content, view?.encoding])
+  }, [path, sessionId, t, workspaces, workspaceRoot, changeVersion, directoryRevision])
 
   useEffect(() => {
     // An omitted path asks the Host for this session's fenced root. The Host
@@ -878,8 +803,12 @@ export function WorkspaceFilePanel({
       return
     }
     let disposed = false
-    const controller = new AbortController()
-    setDirectoryLoading(true)
+    const controller = operationScope.current
+    const cache = directoryCache.current
+    const pending = pendingDirectories.current
+    const cached = cache.get(requestedDirectory)
+    if (cached !== undefined) setListing(cached)
+    setDirectoryLoading(cached === undefined)
     setDirectoryError(null)
     const requestedPaths = [requestedDirectory]
     if (layout === 'workspace' && workspaceRoot !== undefined && requestedDirectory !== '') {
@@ -890,19 +819,26 @@ export function WorkspaceFilePanel({
       }
     }
     void Promise.all(requestedPaths.map(async (directoryPath) => {
-      const cached = directoryCache.current.get(directoryPath)
+      const cached = cache.get(directoryPath)
       if (cached !== undefined) return cached
-      const next = await workspaces.listDirectory(directoryPath || undefined, controller.signal, sessionId)
+      let request = pending.get(directoryPath)
+      if (request === undefined) {
+        request = workspaces.listDirectory(directoryPath || undefined, controller.signal, sessionId)
+        pending.set(directoryPath, request)
+      }
+      const next = await request.finally(() => {
+        if (pending.get(directoryPath) === request) pending.delete(directoryPath)
+      })
       if (!controller.signal.aborted) {
-        if (directoryPath === '') directoryCache.current.set('', next)
-        directoryCache.current.set(next.path, next)
+        if (directoryPath === '') cache.set('', next)
+        cache.set(next.path, next)
       }
       return next
     })).then((levels) => {
       if (disposed) return
       const next = levels[0] as DirectoryListing
       setListing(next)
-      setDirectories(Object.fromEntries(directoryCache.current))
+      setDirectories(Object.fromEntries(cache))
       setExpanded(previous => new Set([...previous, ...requestedPaths]))
       setDirectoryLoading(false)
     })
@@ -914,9 +850,8 @@ export function WorkspaceFilePanel({
       })
     return () => {
       disposed = true
-      controller.abort()
     }
-  }, [cwd, directory, requestedDirectory, sessionId, workspaces, directoryRevision, layout, previewOnly])
+  }, [cwd, directory, requestedDirectory, sessionId, workspaces, directoryRevision, layout, previewOnly, changeVersion])
 
   useEffect(() => {
     if (folderEditorOpen) folderInputRef.current?.focus()
@@ -925,7 +860,7 @@ export function WorkspaceFilePanel({
   const directoryIsActive = activeListing !== null && inside(activeListing.home, activeDirectory)
   const canCreateFolder =
     typeof workspaces.createDirectory === 'function' && directoryIsActive && !directoryLoading && !uploading
-  const canUpload = uploadFile !== undefined && directoryIsActive && !directoryLoading && !folderCreating && !uploading
+  const canUpload = uploadFile !== undefined && directoryIsActive && !directoryLoading && !folderCreating
 
   const cancelFolder = () => {
     if (folderCreating) return
@@ -959,112 +894,105 @@ export function WorkspaceFilePanel({
     }
   }
 
-  const uploadFiles = async (files: readonly File[]) => {
+  const uploadFiles = async (files: readonly UploadItem[], target = activeDirectory) => {
     if (!canUpload || files.length === 0) return
-    setUploading(true)
     setUploadError(null)
-    let uploaded = false
-    const scope = operationScope.current
-    try {
-      for (const file of files) {
-        await uploadFile(activeDirectory, file)
-        if (scope.signal.aborted) return
-        uploaded = true
-      }
-    } catch (reason: unknown) {
-      if (scope.signal.aborted) return
-      setUploadError(reason instanceof Error ? reason.message : String(reason))
-    } finally {
-      if (!scope.signal.aborted) {
-        setUploading(false)
-        if (uploaded) setDirectoryRevision(value => value + 1)
-      }
-    }
+    uploads.enqueue(files.map(({ file, relativePath }) => ({
+      name: relativePath,
+      run: async (signal, progress) => {
+        await uploadFile(uploadDirectory(target, relativePath), file, signal, progress)
+        signal.throwIfAborted()
+        completedUploads.current = true
+      },
+    })))
   }
 
   const uploadFromInput = (event: ChangeEvent<HTMLInputElement>) => {
     const input = event.currentTarget
     const files = Array.from(input.files ?? [])
     input.value = ''
-    void uploadFiles(files)
+    void uploadFiles(uploadItemsFromFiles(files))
   }
 
   const containsFiles = (event: ReactDragEvent<HTMLElement>): boolean =>
     Array.from(event.dataTransfer.types).includes('Files')
 
   const enterDropTarget = (event: ReactDragEvent<HTMLElement>) => {
-    if (!canUpload || !containsFiles(event)) return
+    if (!containsFiles(event)) return
     event.preventDefault()
+    event.stopPropagation()
+    if (!canUpload) return
     dragDepthRef.current += 1
     setDropActive(true)
   }
 
   const leaveDropTarget = (event: ReactDragEvent<HTMLElement>) => {
-    if (!dropActive || !containsFiles(event)) return
     event.preventDefault()
+    event.stopPropagation()
+    if (!dropActive) return
     dragDepthRef.current = Math.max(0, dragDepthRef.current - 1)
-    if (dragDepthRef.current === 0) setDropActive(false)
+    if (dragDepthRef.current === 0 || event.relatedTarget === null) setDropActive(false)
   }
 
-  const dropFiles = (event: ReactDragEvent<HTMLElement>) => {
-    if (!canUpload || !containsFiles(event)) return
+  useEffect(() => {
+    if (!dropActive) return
+    const reset = (): void => { dragDepthRef.current = 0; setDropActive(false) }
+    const leave = (event: globalThis.DragEvent): void => {
+      if (event.relatedTarget === null && (event.target === document.documentElement || event.target === document.body
+        || event.target === document
+        || event.clientX <= 0 || event.clientY <= 0 || event.clientX >= window.innerWidth || event.clientY >= window.innerHeight)) reset()
+    }
+    const keydown = (event: globalThis.KeyboardEvent): void => { if (event.key === 'Escape') reset() }
+    const visibility = (): void => { if (document.hidden) reset() }
+    window.addEventListener('dragleave', leave, true)
+    window.addEventListener('dragend', reset)
+    window.addEventListener('drop', reset, true)
+    window.addEventListener('blur', reset)
+    window.addEventListener('pointermove', reset)
+    window.addEventListener('pointerdown', reset)
+    window.addEventListener('keydown', keydown)
+    document.addEventListener('visibilitychange', visibility)
+    return () => {
+      window.removeEventListener('dragleave', leave, true)
+      window.removeEventListener('dragend', reset)
+      window.removeEventListener('drop', reset, true)
+      window.removeEventListener('blur', reset)
+      window.removeEventListener('pointermove', reset)
+      window.removeEventListener('pointerdown', reset)
+      window.removeEventListener('keydown', keydown)
+      document.removeEventListener('visibilitychange', visibility)
+    }
+  }, [dropActive])
+
+  const dropFiles = (event: ReactDragEvent<HTMLElement>, target = activeDirectory) => {
+    if (!containsFiles(event)) return
     event.preventDefault()
+    event.stopPropagation()
     dragDepthRef.current = 0
     setDropActive(false)
-    void uploadFiles(Array.from(event.dataTransfer.files))
+    const scope = operationScope.current
+    if (canUpload) void uploadItemsFromDrop(event.dataTransfer).then(items => {
+      if (!scope.signal.aborted) return uploadFiles(items, target)
+    }).catch(reason => {
+      if (!scope.signal.aborted) setUploadError(String(reason))
+    })
   }
 
-  const startEditing = () => {
-    if (!editable || view.encoding !== 'utf8') return
-    setDraft(view.content)
-    setSaveError(null)
-    setEditing(true)
-  }
-
-  const cancelEditing = () => {
-    if (saving) return
-    setDraft(view?.encoding === 'utf8' ? view.content : '')
-    setSaveError(null)
-    setEditing(false)
-  }
-
-  const saveEditing = async () => {
+  const saveEditing = async (draft: string): Promise<void> => {
     if (saveFile === undefined || view?.encoding !== 'utf8' || saving) return
     setSaving(true)
-    setSaveError(null)
     const scope = operationScope.current
     try {
-      await saveFile(view.path, draft)
-      if (scope.signal.aborted || selectedPath.current !== view.path) return
-      const size = new TextEncoder().encode(draft).byteLength
-      setView({ ...view, content: draft, size })
-      setEditing(false)
+      await saveFile(view.path, draft, view.content)
+      if (scope.signal.aborted) return
+      fileCache.current.delete(view.path)
+      if (textDrafts.current.get(view.path) === draft) textDrafts.current.delete(view.path)
       setDirectoryRevision(value => value + 1)
-    } catch (reason: unknown) {
-      if (scope.signal.aborted || selectedPath.current !== view.path) return
-      setSaveError(reason instanceof Error ? reason.message : String(reason))
+      if (selectedPath.current !== view.path) return
+      setView({ ...view, content: draft, size: new TextEncoder().encode(draft).byteLength })
     } finally {
-      if (!scope.signal.aborted && selectedPath.current === view.path) setSaving(false)
+      if (!scope.signal.aborted) setSaving(false)
     }
-  }
-
-  const editKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
-    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
-      event.preventDefault()
-      void saveEditing()
-      return
-    }
-    if (event.key !== 'Tab') return
-    event.preventDefault()
-    const textarea = event.currentTarget
-    const start = textarea.selectionStart
-    const end = textarea.selectionEnd
-    const next = `${draft.slice(0, start)}  ${draft.slice(end)}`
-    setDraft(next)
-    requestAnimationFrame(() => {
-      textarea.selectionStart = start + 2
-      textarea.selectionEnd = start + 2
-    })
   }
 
   const submitEntryAction = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
@@ -1096,7 +1024,6 @@ export function WorkspaceFilePanel({
     }
   }
 
-  const lang = useMemo(() => (path === undefined ? undefined : languageFor(path)), [path])
   const mediaType = view === null ? '' : normalizedMediaType(view)
   const isPdf =
     path !== undefined && view?.encoding === 'base64' && (mediaType === 'application/pdf' || extension(path) === 'pdf')
@@ -1110,23 +1037,6 @@ export function WorkspaceFilePanel({
     path !== undefined && view?.encoding === 'base64' && (mediaType === DOCX_MEDIA_TYPE || extension(path) === 'docx')
   const isMarkdown = path !== undefined && view?.encoding === 'utf8' && MARKDOWN_EXTENSIONS.has(extension(path))
   const isHtml = path !== undefined && view?.encoding === 'utf8' && ['html', 'htm'].includes(extension(path))
-  const editable = saveFile !== undefined && view?.encoding === 'utf8'
-  const textWindow = useMemo(
-    () =>
-      view?.encoding === 'utf8'
-        ? linesOf(view.content, TEXT_PREVIEW_MAX_LINES, TEXT_PREVIEW_MAX_CHARS)
-        : { lines: [], total: 0, truncated: false },
-    [view],
-  )
-  const markdownText = useMemo(() => {
-    if (view?.encoding !== 'utf8') return ''
-    return textWindow.truncated ? textWindow.lines.map(line => line.text).join('\n') : view.content
-  }, [textWindow, view])
-  const markdownCodeLabels = useMemo(() => ({
-    copyLabel: t('copy'), copiedLabel: t('copied'),
-    wrapLabel: t('code.wrap'), unwrapLabel: t('code.unwrap'),
-    expandLabel: t('code.expand'), collapseLabel: t('code.collapse'),
-  }), [t])
   const title = view === null ? (path === undefined ? activeDirectory : path) : view.path
   const displayTitle = relativePath(workspaceRoot, title)
   const rootMode = path === undefined
@@ -1157,6 +1067,7 @@ export function WorkspaceFilePanel({
   const browser = (
     <aside className={css.browser} aria-label={t('file.explorer')}>
       {uploadFile !== undefined && (
+        <>
         <input
           id={uploadInputId}
           ref={uploadInputRef}
@@ -1167,6 +1078,9 @@ export function WorkspaceFilePanel({
           data-workspace-upload=""
           onChange={uploadFromInput}
         />
+        <input ref={folderUploadRef} className={css.hiddenInput} type="file" multiple
+          {...{ webkitdirectory: '' }} disabled={!canUpload} onChange={uploadFromInput} />
+        </>
       )}
       <div className={css.toolbar}>
         <button
@@ -1197,7 +1111,7 @@ export function WorkspaceFilePanel({
           </button>
         </Tooltip>
         {listChanges !== undefined && onOpenChange !== undefined && (
-          <FileChangesMenu listChanges={listChanges} onOpenChange={onOpenChange} t={t} />
+          <FileChangesMenu listChanges={listChanges} manualChanges={manualChanges} onOpenChange={onOpenChange} revision={changeVersion} t={t} />
         )}
         {uploadFile !== undefined && (
           <Tooltip
@@ -1242,6 +1156,10 @@ export function WorkspaceFilePanel({
             </button>
           </Tooltip>
         )}
+        {uploadFile !== undefined && <Tooltip label={t('file.uploadFolder')} side="bottom">
+          <button type="button" className={css.iconButton} aria-label={t('file.uploadFolder')}
+            disabled={!canUpload} onClick={() => { folderUploadRef.current?.click() }}><IconFolderOpenOutline16 /></button>
+        </Tooltip>}
         {changeEntry !== undefined && activeDirectory !== workspaceRoot && (
           <Tooltip label={t('file.trashFolder')} side="bottom" delayMs={400}>
             <button
@@ -1342,6 +1260,7 @@ export function WorkspaceFilePanel({
           {uploadError}
         </div>
       )}
+      <UploadProgressList rows={uploads.rows} retry={uploads.retry} remove={uploads.remove} t={t} />
 
       {listing !== null && listing.crumbs.length > 0 && (
         <nav className={css.crumbs} aria-label={t('file.breadcrumbs')}>
@@ -1368,7 +1287,8 @@ export function WorkspaceFilePanel({
             {treeEntries.map(({ entry, depth }, index) => {
               const file = entry.kind === 'file'
               return (
-                <li className={css.entryItem} key={entry.path}>
+                <li className={css.entryItem} key={entry.path}
+                  onDrop={event => { dropFiles(event, file ? parentPath(entry.path) : entry.path) }}>
                   <button
                     type="button"
                     className={file ? css.file : css.folder}
@@ -1417,8 +1337,12 @@ export function WorkspaceFilePanel({
                       <span className={css.entrySize}>{formatBytes(entry.size)}</span>
                     )}
                   </button>
-                  {(changeEntry !== undefined || (file && downloadUrl !== undefined)) && (
+                  {(onReference !== undefined || changeEntry !== undefined || (file && downloadUrl !== undefined)) && (
                     <div className={css.entryActions}>
+                      {onReference !== undefined && <Tooltip label={t('file.reference')} side="top">
+                        <button type="button" className={css.iconButton} aria-label={t('file.referenceEntry', { name: entry.name })}
+                          onClick={() => { onReference(entry.path, '', !file) }}>@</button>
+                      </Tooltip>}
                       {file && downloadUrl !== undefined && (
                         <Tooltip label={t('file.download')} side="top" delayMs={400}>
                           <a className={css.iconButton} aria-label={t('file.downloadEntry', { name: entry.name })} href={downloadUrl(entry.path)} download={entry.name} target="_blank" rel="noopener noreferrer">
@@ -1499,7 +1423,7 @@ export function WorkspaceFilePanel({
           <span className={css.meta} data-file-media-type={mediaType}>
             {view === null ? '' : formatBytes(view.size)}
           </span>
-          {!loading && !editing && view?.encoding === 'utf8' && (
+          {!loading && view?.encoding === 'utf8' && (
             <FilePreviewActions key={view.path} container={previewRef} path={view.path}
               content={view.content} markdown={isMarkdown}
               {...(onReference === undefined ? {} : { onReference })} t={t} />
@@ -1516,44 +1440,6 @@ export function WorkspaceFilePanel({
               ><IconDownloadOutline16 /></a>
             </Tooltip>
           )}
-          {editable && !editing && (
-            <Tooltip label={t('file.edit')} side="bottom" delayMs={400}>
-              <button
-                type="button"
-                className={css.iconButton}
-                aria-label={t('file.edit')}
-                onClick={startEditing}
-              >
-                <IconEditOutline16 />
-              </button>
-            </Tooltip>
-          )}
-          {editing && (
-            <div className={css.editActions}>
-              <Tooltip label={saving ? t('file.saving') : t('file.save')} side="bottom" delayMs={400}>
-                <button
-                  type="button"
-                  className={css.iconButton}
-                  aria-label={saving ? t('file.saving') : t('file.save')}
-                  disabled={saving || draft === view?.content}
-                  onClick={() => { void saveEditing() }}
-                >
-                  <IconCheckOutline16 />
-                </button>
-              </Tooltip>
-              <Tooltip label={t('file.cancelEdit')} side="bottom" delayMs={400}>
-                <button
-                  type="button"
-                  className={css.iconButton}
-                  aria-label={t('file.cancelEdit')}
-                  disabled={saving}
-                  onClick={cancelEditing}
-                >
-                  <IconCloseOutline16 />
-                </button>
-              </Tooltip>
-            </div>
-          )}
         </div>
       )}
       <div
@@ -1561,14 +1447,8 @@ export function WorkspaceFilePanel({
         className={css.preview}
         data-workspace-root={rootMode || undefined}
         data-preview-kind={previewKind}
-        data-editing={editing || undefined}
+        data-editing={view?.encoding === 'utf8' || undefined}
       >
-        {editing && draft !== view?.content && (
-          <div className={css.unsaved} role="status">{t('file.unsaved')}</div>
-        )}
-        {saveError !== null && (
-          <div className={css.saveError} role="alert">{t('file.saveError', { message: saveError })}</div>
-        )}
         {loading && <div className={css.status}>{t('file.loading')}</div>}
         {!loading && error !== null && <div className={css.error}>{error}</div>}
         {!loading && error === null && rootMode && (
@@ -1578,57 +1458,29 @@ export function WorkspaceFilePanel({
             <span>{t('file.openHint')}</span>
           </div>
         )}
-        {!loading && error === null && editing && view?.encoding === 'utf8' && (
-          <textarea
-            className={css.editor}
-            aria-label={t('file.edit')}
-            value={draft}
-            onChange={(event) => { setDraft(event.target.value) }}
-            onKeyDown={editKeyDown}
-            spellCheck={false}
-            autoFocus
-          />
-        )}
-        {!loading && error === null && !editing && view !== null && view.encoding === 'utf8' && isMarkdown && (
-          <div className={css.markdownPreview} data-markdown-preview="">
-            <MarkdownText text={markdownText} codeLabels={markdownCodeLabels} />
-          </div>
-        )}
-        {!loading && error === null && !editing && view !== null && view.encoding === 'utf8' && !isMarkdown && !isHtml && (
-          <ReadBlock
-            label={displayTitle}
-            lines={textWindow.lines}
-            totalLines={textWindow.total}
-            lang={lang}
-            maxLines={layout === 'workspace' ? TEXT_PREVIEW_MAX_LINES : 40}
-            surface={layout === 'workspace' ? 'editor' : 'card'}
-            labels={readBlockLabels(t)}
-            className={css.codePreview}
-          />
-        )}
-        {!loading && error === null && !editing && view?.encoding === 'utf8' && textWindow.truncated && (
-          <div className={css.truncated} role="status">
-            {t('file.previewTruncated')}
-          </div>
-        )}
-        {!loading && error === null && !editing && view !== null && isPdf && <PdfPreview view={view} title={displayTitle} t={t} />}
-        {!loading && error === null && !editing && view !== null && isImage && (
+        {!loading && error === null && view?.encoding === 'utf8' && <Suspense fallback={<div className={css.status}>{t('file.loading')}</div>}>
+          <WorkspaceTextEditor key={`${String(sessionId)}:${view.path}`} path={view.path} content={view.content}
+            {...(textDrafts.current.has(view.path) ? { initialDraft: textDrafts.current.get(view.path)! } : {})}
+            {...(saveFile === undefined ? {} : { onSave: saveEditing })}
+            onDraftChange={content => {
+              if (content === null) textDrafts.current.delete(view.path)
+              else textDrafts.current.set(view.path, content)
+            }} t={t} />
+        </Suspense>}
+        {!loading && error === null && view !== null && isPdf && <PdfPreview view={view} title={displayTitle} t={t} />}
+        {!loading && error === null && view !== null && isImage && (
           <img className={css.image} src={dataUrl(view)} alt={displayTitle} />
         )}
-        {!loading && error === null && !editing && view !== null && isPptx && (
+        {!loading && error === null && view !== null && isPptx && (
           <PptxPreview sessionId={sessionId} workspaceRoot={previewOnly ? cwd : workspaceRoot}
             {...(attachmentId === undefined ? {} : { attachmentId })} view={view} title={displayTitle} t={t} />
         )}
-        {!loading && error === null && !editing && view !== null && isDocx && (
+        {!loading && error === null && view !== null && isDocx && (
           <DocxPreview sessionId={sessionId} workspaceRoot={previewOnly ? cwd : workspaceRoot}
             {...(attachmentId === undefined ? {} : { attachmentId })} view={view} title={displayTitle} t={t} />
         )}
-        {!loading && error === null && !editing && view !== null && isHtml && (
-          <HtmlPreview key={view.path} view={view} title={displayTitle} textWindow={textWindow} t={t} />
-        )}
         {!loading &&
           error === null &&
-          !editing &&
           view !== null &&
           view.encoding === 'base64' &&
           !isPdf &&
@@ -1660,9 +1512,10 @@ export function WorkspaceFilePanel({
       data-drop-active={dropActive || undefined}
       onDragEnter={enterDropTarget}
       onDragOver={(event) => {
-        if (!canUpload || !containsFiles(event)) return
+        if (!containsFiles(event)) return
         event.preventDefault()
-        event.dataTransfer.dropEffect = 'copy'
+        event.stopPropagation()
+        event.dataTransfer.dropEffect = canUpload ? 'copy' : 'none'
       }}
       onDragLeave={leaveDropTarget}
       onDrop={dropFiles}
@@ -1703,15 +1556,24 @@ export function WorkspaceFilePanel({
                 const drag = splitDrag.current
                 if (drag === null) return
                 drag.percent = Math.max(20, Math.min(65, (event.clientX - drag.left) / drag.width * 100))
-                layoutRef.current?.style.setProperty('--workspace-tree-width', `${drag.percent}%`)
+                splitFrame.current ??= requestAnimationFrame(() => {
+                  splitFrame.current = null
+                  layoutRef.current?.style.setProperty('--workspace-tree-width', `${drag.percent}%`)
+                })
               }}
               onPointerUp={(event) => {
                 if (splitDrag.current === null) return
+                if (splitFrame.current !== null) { cancelAnimationFrame(splitFrame.current); splitFrame.current = null }
+                layoutRef.current?.style.setProperty('--workspace-tree-width', `${splitDrag.current.percent}%`)
                 onTreeWidthChange?.(splitDrag.current.percent)
                 splitDrag.current = null
                 event.currentTarget.releasePointerCapture(event.pointerId)
               }}
-              onPointerCancel={() => { splitDrag.current = null }}
+              onPointerCancel={() => {
+                splitDrag.current = null
+                if (splitFrame.current !== null) { cancelAnimationFrame(splitFrame.current); splitFrame.current = null }
+                layoutRef.current?.style.setProperty('--workspace-tree-width', `${treeWidth}%`)
+              }}
             />
             {preview}
           </>

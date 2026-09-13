@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import json
 import logging
 import re
@@ -6,6 +7,8 @@ import time
 import uuid
 from copy import deepcopy
 from typing import Optional
+from urllib.parse import quote
+import aiohttp
 from sqlalchemy.orm import Session
 
 
@@ -19,6 +22,7 @@ from open_webui.models.chats import (
     ChatResponse,
     Chats,
     ChatTitleIdResponse,
+    ChatLocationResponse,
     SharedChatResponse,
 )
 from open_webui.models.tags import TagModel, Tags
@@ -28,14 +32,16 @@ from open_webui.internal.db import get_session
 
 from open_webui.config import ENABLE_ADMIN_CHAT_ACCESS, ENABLE_ADMIN_EXPORT
 from open_webui.constants import ERROR_MESSAGES
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, WebSocket, status
+from pydantic import BaseModel, Field
 
 
 from open_webui.utils.auth import get_admin_user, get_verified_user
 from open_webui.utils.access_control import has_permission
 from open_webui.utils.chat_ownership import has_explicit_dsh_binding
 from open_webui.utils.chat_titles import next_branch_title
+from open_webui.utils.chat_search import parse_chat_search, chat_search_snippet
+from open_webui.utils.chat_search_cache import load_search_snapshot, save_search_snapshot
 from open_webui.utils.harness_pool import assigned_harness_worker, select_harness_worker, harness_worker_headers
 
 log = logging.getLogger(__name__)
@@ -430,6 +436,16 @@ def get_session_user_chat_list(
 ############################
 
 
+@router.get("/{id}/location", response_model=ChatLocationResponse)
+def get_chat_location(
+    id: str, user=Depends(get_verified_user), db: Session = Depends(get_session),
+):
+    location = Chats.get_chat_location_by_id_and_user_id(id, user.id, db=db)
+    if location is None:
+        raise HTTPException(status_code=404, detail=ERROR_MESSAGES.NOT_FOUND)
+    return location
+
+
 @router.get("/stats/usage", response_model=ChatUsageStatsListResponse)
 def get_session_user_chat_usage_stats(
     items_per_page: Optional[int] = 50,
@@ -576,9 +592,10 @@ def delete_all_user_chats(
 
 
 @router.get("/list/user/{user_id}", response_model=list[ChatTitleIdResponse])
-async def get_user_chat_list_by_user_id(
+def get_user_chat_list_by_user_id(
     user_id: str,
-    page: Optional[int] = None,
+    response: Response,
+    page: int = Query(1, ge=1),
     query: Optional[str] = None,
     order_by: Optional[str] = None,
     direction: Optional[str] = None,
@@ -591,9 +608,6 @@ async def get_user_chat_list_by_user_id(
             detail=ERROR_MESSAGES.ACCESS_PROHIBITED,
         )
 
-    if page is None:
-        page = 1
-
     limit = 60
     skip = (page - 1) * limit
 
@@ -605,9 +619,204 @@ async def get_user_chat_list_by_user_id(
     if direction:
         filter["direction"] = direction
 
-    return Chats.get_chat_list_by_user_id(
-        user_id, include_archived=True, filter=filter, skip=skip, limit=limit, db=db
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return Chats.get_chat_list_by_user_id(
+            user_id, include_archived=True, filter=filter, skip=skip, limit=limit, db=db,
+            title_only=True,
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+
+
+class ChatStatesForm(BaseModel):
+    chat_ids: list[str] = Field(max_length=256)
+
+
+@router.post("/states")
+async def get_owned_chat_states(
+    request: Request, response: Response, form_data: ChatStatesForm,
+    user=Depends(get_verified_user),
+):
+    from open_webui.tasks import get_active_chat_ids
+
+    chats = await asyncio.to_thread(
+        Chats.get_chat_titles_by_ids_and_user_id, list(dict.fromkeys(form_data.chat_ids)), str(user.id)
     )
+    active = set(await get_active_chat_ids(request.app.state.redis, [chat.id for chat in chats]))
+    response.headers["Cache-Control"] = "no-store"
+    return {"chats": [{**chat.model_dump(), "active": chat.id in active} for chat in chats]}
+
+
+def _admin_chat_context(chat_id: str):
+    from open_webui.models.agents import Agents
+
+    if not ENABLE_ADMIN_CHAT_ACCESS:
+        raise HTTPException(status_code=403, detail=ERROR_MESSAGES.ACCESS_PROHIBITED)
+    owner_id = Chats.get_chat_owner_id(chat_id)
+    chat = Chats.get_chat_metadata_by_id_and_user_id(chat_id, owner_id) if owner_id else None
+    if chat is None:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    session = Agents.get_session_by_chat(chat_id, owner_id)
+    return chat, session
+
+
+def _owned_chat_context(chat_id: str, user_id: str):
+    from open_webui.models.agents import Agents
+
+    chat = Chats.get_chat_metadata_by_id_and_user_id(chat_id, user_id)
+    if chat is None:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    return chat, Agents.get_session_by_chat(chat_id, user_id)
+
+
+def _conversation_history_target(chat, session):
+    from open_webui.routers.dsh_web import DshProxyTarget
+
+    native_id = getattr(session, "harness_session_id", None)
+    if not native_id:
+        raise HTTPException(status_code=409, detail="Conversation history binding is unavailable")
+    worker = select_harness_worker(native_id, assigned_worker=assigned_harness_worker(session.context_state))
+    if not worker:
+        raise HTTPException(status_code=503, detail="Conversation history is unavailable")
+    return DshProxyTarget(
+        base_url=f"{worker}/agent", headers=harness_worker_headers(),
+        connection={}, policy_id="shared-dsh", context_id=chat.id, direct=False,
+    )
+
+
+async def _conversation_history_rpc(chat, session, method: str, params: dict):
+    from open_webui.routers.dsh_web import _target_rpc
+
+    target = _conversation_history_target(chat, session)
+    try:
+        return await asyncio.wait_for(_target_rpc(
+            target, method, {**params, "sessionId": session.harness_session_id},
+            rpc_id=f"history-read:{uuid.uuid4().hex}",
+        ), timeout=15)
+    except (aiohttp.ClientError, asyncio.TimeoutError, RuntimeError) as error:
+        log.warning("Could not read conversation %s: %s", chat.id, error)
+        raise HTTPException(status_code=503, detail="Conversation history is unavailable") from error
+
+
+async def _conversation_snapshot(
+    chat, session, before_seq: int | None, *, attachment_base_url: str
+):
+    from open_webui.routers.dsh_history import _active_messages
+    from open_webui.utils.conversation_snapshot import native_conversation_messages
+
+    if _is_dsh_native_chat(chat) or getattr(session, "harness_session_id", None):
+        params = {"maxMessages": 30}
+        if before_seq is not None:
+            params["beforeSeq"] = before_seq
+        history = await _conversation_history_rpc(chat, session, "session.history", params)
+        events = history["events"]
+        messages = await asyncio.to_thread(
+            native_conversation_messages, chat.id, events, attachment_base_url=attachment_base_url
+        )
+        first_seq = min((entry["event"]["seq"] for entry in events), default=0)
+        next_cursor = first_seq if history["hasMore"] and first_seq > 0 else None
+    else:
+        saved = await asyncio.to_thread(Chats.get_chat_by_id_and_user_id, chat.id, chat.user_id)
+        if saved is None:
+            raise HTTPException(status_code=404, detail="Conversation not found")
+        branch = _active_messages(saved.chat)
+        end = len(branch) if before_seq is None else min(before_seq, len(branch))
+        start = max(0, end - 30)
+        messages = branch[start:end]
+        next_cursor = start or None
+    return {
+        "id": chat.id, "title": chat.title, "created_at": chat.created_at,
+        "updated_at": chat.updated_at, "messages": messages, "next_cursor": next_cursor,
+    }
+
+
+async def _conversation_attachment(chat, session, attachment_id: str):
+    result = await _conversation_history_rpc(chat, session, "session.attachment", {"attachmentId": attachment_id})
+    media_type = result["attachment"]["mediaType"]
+    if media_type not in {"image/png", "image/jpeg", "image/webp", "image/gif"}:
+        raise HTTPException(status_code=415, detail="Unsupported image type")
+    return Response(
+        content=base64.b64decode(result["data"], validate=True), media_type=media_type,
+        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
+    )
+
+
+@router.get("/admin/{id}")
+async def get_admin_chat(
+    id: str, response: Response, before_seq: Optional[int] = Query(None, ge=0),
+    native: bool = False,
+    user=Depends(get_admin_user),
+):
+    chat, session = await asyncio.to_thread(_admin_chat_context, id)
+    response.headers["Cache-Control"] = "no-store"
+    if native and (_is_dsh_native_chat(chat) or getattr(session, "harness_session_id", None)):
+        _conversation_history_target(chat, session)
+        return {
+            "id": chat.id, "title": chat.title, "created_at": chat.created_at,
+            "updated_at": chat.updated_at, "messages": [], "next_cursor": None,
+            "native_surface": f"/api/v1/chats/admin/{quote(id, safe='')}/dsh/",
+        }
+    return await _conversation_snapshot(
+        chat, session, before_seq,
+        attachment_base_url=f"/api/v1/chats/admin/{quote(id, safe='')}/attachments",
+    )
+
+
+@router.api_route("/admin/{id}/dsh/", methods=["GET"])
+@router.api_route("/admin/{id}/dsh/{path:path}", methods=["GET", "POST"])
+async def get_admin_native_chat(
+    id: str, request: Request, path: str = "", user=Depends(get_admin_user),
+):
+    from open_webui.utils.admin_chat_inspection import inspection_http
+
+    chat, session = await asyncio.to_thread(_admin_chat_context, id)
+    return await inspection_http(request, chat, session, user, path)
+
+
+@router.websocket("/admin/{id}/dsh/{path:path}")
+async def get_admin_native_chat_events(websocket: WebSocket, id: str, path: str):
+    from open_webui.routers.dsh_web import _websocket_user
+    from open_webui.utils.admin_chat_inspection import inspection_events
+
+    user = await _websocket_user(websocket)
+    if user is None or user.role != "admin":
+        await websocket.close(code=4403, reason="Administrator access required")
+        return
+    try:
+        chat, session = await asyncio.to_thread(_admin_chat_context, id)
+        target = _conversation_history_target(chat, session)
+    except HTTPException as error:
+        await websocket.close(code=4404 if error.status_code == 404 else 4403, reason=str(error.detail))
+        return
+    await inspection_events(websocket, target, session.harness_session_id, path)
+
+
+@router.get("/admin/{id}/attachments/{attachment_id:path}")
+async def get_admin_chat_attachment(id: str, attachment_id: str, user=Depends(get_admin_user)):
+    chat, session = await asyncio.to_thread(_admin_chat_context, id)
+    return await _conversation_attachment(chat, session, attachment_id)
+
+
+@router.get("/{id}/preview")
+async def get_owned_chat_preview(
+    id: str, response: Response, before_seq: Optional[int] = Query(None, ge=0),
+    user=Depends(get_verified_user),
+):
+    chat, session = await asyncio.to_thread(_owned_chat_context, id, str(user.id))
+    response.headers["Cache-Control"] = "no-store"
+    return await _conversation_snapshot(
+        chat, session, before_seq,
+        attachment_base_url=f"/api/v1/chats/{quote(id, safe='')}/preview/attachments",
+    )
+
+
+@router.get("/{id}/preview/attachments/{attachment_id:path}")
+async def get_owned_chat_preview_attachment(
+    id: str, attachment_id: str, user=Depends(get_verified_user),
+):
+    chat, session = await asyncio.to_thread(_owned_chat_context, id, str(user.id))
+    return await _conversation_attachment(chat, session, attachment_id)
 
 
 ############################
@@ -687,11 +896,16 @@ async def import_chats(
 async def _search_harness_chats(
     user_id: str, query: str, *, archived: bool | None = False,
     workspace_path: str | None = None,
+    sessions: list[dict] | None = None,
+    partial: set[str] | None = None,
+    semaphore: asyncio.Semaphore | None = None,
 ) -> dict[str, str]:
     from open_webui.routers.dsh_web import DshProxyTarget, _target_rpc
     from pathlib import PurePosixPath
 
-    sessions = await asyncio.to_thread(Chats.get_harness_search_sessions, user_id, archived=archived)
+    if sessions is None:
+        sessions = await asyncio.to_thread(Chats.get_harness_search_sessions, user_id, archived=archived)
+    semaphore = semaphore or asyncio.Semaphore(4)
     groups: dict[tuple[str, str], dict[str, str]] = {}
     for session in sessions:
         session_query = query
@@ -706,23 +920,49 @@ async def _search_harness_chats(
         )
         if worker:
             groups.setdefault((worker, session_query), {})[session["session_id"]] = session["chat_id"]
+        elif partial is not None:
+            partial.add("unassigned")
 
     async def search_worker(worker: str, search: str, owned: dict[str, str]) -> dict[str, str]:
-        result = await _target_rpc(
-            DshProxyTarget(
-                base_url=f"{worker}/agent", headers=harness_worker_headers(),
-                connection={}, policy_id="shared-dsh", context_id="search", direct=False,
-            ),
-            "session.search", {"query": search, "sessionIds": list(owned)},
-            rpc_id=f"wangh-search:{uuid.uuid4().hex}",
-        )
-        return {
-            owned[item["sessionId"]]: item["snippet"]
-            for item in result.get("items", [])
-            if item.get("sessionId") in owned and isinstance(item.get("snippet"), str)
-        }
+        remaining = dict(owned)
+        found = {}
+        try:
+            while remaining:
+                if partial is not None and worker in partial:
+                    break
+                async with semaphore:
+                    result = await _target_rpc(
+                        DshProxyTarget(
+                            base_url=f"{worker}/agent", headers=harness_worker_headers(),
+                            connection={}, policy_id="shared-dsh", context_id="search", direct=False,
+                        ),
+                        "session.search", {"query": search, "sessionIds": list(remaining)},
+                        rpc_id=f"wangh-search:{uuid.uuid4().hex}",
+                    )
+                accepted = {
+                    item["sessionId"]: item["snippet"] for item in result.get("items", [])
+                    if item.get("sessionId") in remaining and isinstance(item.get("snippet"), str)
+                }
+                for session_id, snippet in accepted.items():
+                    found[remaining.pop(session_id)] = snippet
+                if not result.get("hasMore"):
+                    break
+                if not accepted:
+                    raise RuntimeError("Session search did not advance")
+                # The native API caps each response at 20 and has no cursor.
+                # Excluding accepted identities retrieves the next disjoint page.
+        except Exception:
+            if partial is None:
+                raise
+            partial.add(worker)
+            log.warning("Native conversation search incomplete", exc_info=True)
+        return found
 
-    matches = await asyncio.gather(*(search_worker(worker, search, owned) for (worker, search), owned in groups.items()))
+    batches = []
+    for (worker, search), owned in groups.items():
+        items = list(owned.items())
+        batches.extend(search_worker(worker, search, dict(items[start:start + 256])) for start in range(0, len(items), 256))
+    matches = await asyncio.gather(*batches)
     return {chat_id: snippet for result in matches for chat_id, snippet in result.items()}
 
 
@@ -732,43 +972,89 @@ class ChatSearchResponse(ChatTitleIdResponse):
 
 @router.get("/search", response_model=list[ChatSearchResponse])
 async def search_user_chats(
-    text: str,
-    page: Optional[int] = None,
+    request: Request,
+    response: Response,
+    text: str = Query(max_length=500),
+    page: int = Query(default=1, ge=1),
+    search_id: str | None = Query(default=None, pattern="^[a-f0-9]{32}$"),
     user=Depends(get_verified_user),
-    db: Session = Depends(get_session),
+    local_only: bool = False,
 ):
-    if page is None:
-        page = 1
-
     limit = 60
     skip = (page - 1) * limit
+    parsed = parse_chat_search(text)
+    if any(len(term) > 500 for term in parsed.terms):
+        raise HTTPException(status_code=400, detail="Search term is too long")
+    redis = getattr(request.app.state, "redis", None)
+    response.headers["Cache-Control"] = "no-store"
 
-    query = " ".join(word for word in text.strip().split() if not word.startswith(
-        ("tag:", "folder:", "pinned:", "archived:", "shared:")
-    ))
-    snippets = await _search_harness_chats(
-        str(user.id), query, archived="archived:true" in text.split(),
-    ) if query else {}
+    async def search():
+        nonlocal search_id, skip
+        partial: set[str] = set()
+        snippets = {}
+        if local_only or not parsed.terms:
+            rows = await asyncio.to_thread(
+                Chats.get_chats_by_user_id_and_search_text, user.id, text, skip=skip, limit=limit + 1,
+            )
+            has_more = len(rows) > limit
+            rows = rows[:limit]
+            search_id = None
+        else:
+            snapshot = await load_search_snapshot(redis, str(user.id), search_id, text) if search_id and page > 1 else None
+            if snapshot is None:
+                if search_id and page > 1:
+                    skip = 0
+                    response.headers["X-Search-Reset"] = "true"
+                sessions = await asyncio.to_thread(
+                    Chats.get_harness_search_sessions, str(user.id), search_text=text,
+                    archived=parsed.flag("archived:", False),
+                )
+                semaphore = asyncio.Semaphore(4)
+                results = await asyncio.gather(*(
+                    _search_harness_chats(str(user.id), term, sessions=sessions, partial=partial, semaphore=semaphore)
+                    for term in parsed.terms
+                )) if sessions else [{} for _ in parsed.terms]
+                matches = dict(zip(parsed.terms, results))
+                snippets = {chat_id: snippet for hits in reversed(results) for chat_id, snippet in hits.items()}
+                ids = await asyncio.to_thread(
+                    Chats.get_chats_by_user_id_and_search_text, user.id, text, limit=None, ids_only=True,
+                    matched_term_ids={term: list(hits) for term, hits in matches.items()},
+                    matched_phrase_ids=[chat_id for chat_id, snippet in snippets.items() if parsed.phrase.lower() in snippet.lower()],
+                )
+                snapshot = {"ids": ids, "snippets": snippets}
+                search_id = await save_search_snapshot(redis, str(user.id), text, snapshot) if not partial else None
+            ids = snapshot["ids"]
+            snippets = dict(snapshot["snippets"])
+            has_more = skip + limit < len(ids)
+            # Recheck ownership and current filters without changing snapshot offsets.
+            rows = await asyncio.to_thread(Chats.get_search_result_page, user.id, text, ids[skip:skip + limit])
+        response.headers["X-Search-Partial"] = str(bool(partial)).lower()
+        response.headers["X-Has-More"] = str(has_more).lower()
+        if search_id:
+            response.headers["X-Search-Id"] = search_id
+        for chat in rows:
+            if chat.id not in snippets:
+                snippets[chat.id] = chat_search_snippet(getattr(chat, "chat", {}) or {}, parsed)
+        missing = [chat.id for chat in rows if not snippets.get(chat.id)]
+        contents = await asyncio.to_thread(Chats.get_search_message_contents, user.id, missing, text)
+        for chat_id, content in contents.items():
+            snippets[chat_id] = chat_search_snippet({"messages": [{"content": content}]}, parsed)
+        return [ChatSearchResponse(
+            id=chat.id, title=chat.title, created_at=chat.created_at, updated_at=chat.updated_at,
+            snippet=snippets.get(chat.id),
+        ) for chat in rows]
 
-    matching_chats = await asyncio.to_thread(
-        Chats.get_chats_by_user_id_and_search_text,
-        user.id, text, skip=skip, limit=limit, db=db, matched_chat_ids=list(snippets),
-    )
-    chat_list = [
-        ChatSearchResponse(**chat.model_dump(), snippet=snippets.get(chat.id))
-        for chat in matching_chats
-    ]
-
-    # Delete tag if no chat is found
-    words = text.strip().split(" ")
-    if page == 1 and len(words) == 1 and words[0].startswith("tag:"):
-        tag_id = words[0].replace("tag:", "")
-        if len(chat_list) == 0:
-            if Tags.get_tag_by_name_and_user_id(tag_id, user.id, db=db):
-                log.debug(f"deleting tag: {tag_id}")
-                Tags.delete_tag_by_name_and_user_id(tag_id, user.id, db=db)
-
-    return chat_list
+    task = asyncio.create_task(search())
+    try:
+        while not task.done():
+            await asyncio.wait({task}, timeout=0.1)
+            if not task.done() and await request.is_disconnected():
+                raise HTTPException(status_code=499, detail="Search cancelled")
+        return await task
+    finally:
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
 
 
 ############################

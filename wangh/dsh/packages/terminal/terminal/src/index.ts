@@ -59,6 +59,7 @@ export type TerminalErrorCode =
   | 'NO_BACKEND'
   | 'NO_SESSION'
   | 'OWNER_NOT_LIVE'
+  | 'OWNER_BUSY'
   | 'SEND_ACTIVE'
   | 'SERVICE_DISPOSING'
 
@@ -109,6 +110,7 @@ export class TerminalSessionService extends Service {
   private readonly pendingSpawns = new Map<Agent, Set<PendingSpawn>>()
   private readonly ownerCleanups = new Map<Agent, () => Promise<void> | void>()
   private readonly disposedOwners = new WeakSet<Agent>()
+  private readonly transitioningOwners = new WeakSet<Agent>()
   private nextId = 0
   private disposing = false
 
@@ -153,6 +155,7 @@ export class TerminalSessionService extends Service {
    */
   async spawn(owner: Agent, request: TerminalSpawnRequest, signal?: AbortSignal): Promise<TerminalSpawnResult> {
     this.assertActive()
+    this.assertOwnerAvailable(owner)
     signal?.throwIfAborted()
     this.ensureOwnerCleanup(owner)
     const backend = this.backends.get(request.type)
@@ -234,6 +237,40 @@ export class TerminalSessionService extends Service {
   }
 
   /**
+   * Close one owner's terminals before committing an execution-policy change.
+   * Live or unpublished terminals require confirmation because a quiet shell
+   * can still own background processes. New spawns and sends cannot race cleanup.
+   * @param owner - exact live execution owner.
+   * @param confirmed - whether the user accepted stopping this owner's terminals.
+   * @param commit - synchronous policy commit after all owned resources stop.
+   * @returns false when confirmation is required; true after the commit.
+   */
+  async withClosedOwner(owner: Agent, confirmed: boolean, commit: () => void): Promise<boolean> {
+    this.assertActive()
+    this.assertOwnerAvailable(owner)
+    this.ensureOwnerCleanup(owner)
+    this.transitioningOwners.add(owner)
+    try {
+      const records = [...this.sessions.values()].filter(record => record.owner === owner)
+      if (!confirmed && ((this.pendingSpawns.get(owner)?.size ?? 0) > 0
+        || records.some(record => record.active !== undefined
+          || record.closing !== undefined || record.session.status().kind !== 'exited'))) return false
+      if (this.hasOwnerActivity(owner)) {
+        await this.abortAndClose(
+          owner,
+          new TerminalError('Terminal creation cancelled for a permission change', 'OWNER_BUSY'),
+          'Conversation permissions changed',
+        )
+      }
+      if (!this.isLiveOwner(owner)) throw new TerminalError('PTY owner is no longer live', 'OWNER_NOT_LIVE')
+      commit()
+      return true
+    } finally {
+      this.transitioningOwners.delete(owner)
+    }
+  }
+
+  /**
    * Start one exclusive interactive send.
    * @param owner - exact session owner.
    * @param id - target PTY identity.
@@ -241,6 +278,7 @@ export class TerminalSessionService extends Service {
    * @returns live operation handle for foreground await or task registration.
    */
   startSend(owner: Agent, id: TerminalSessionId, request: TerminalSendRequest): TerminalSendOperation {
+    this.assertOwnerAvailable(owner)
     const record = this.expectOwned(owner, id)
     if (record.closing !== undefined) throw new Error(`PTY session ${id} is closing`)
     if (record.active !== undefined) throw new TerminalError(`PTY session ${id} already has an active send`, 'SEND_ACTIVE')
@@ -313,6 +351,12 @@ export class TerminalSessionService extends Service {
 
   private assertActive(): void {
     if (this.disposing) throw new TerminalError('PTY service is disposing', 'SERVICE_DISPOSING')
+  }
+
+  private assertOwnerAvailable(owner: Agent): void {
+    if (this.transitioningOwners.has(owner)) {
+      throw new TerminalError('Conversation permissions are changing', 'OWNER_BUSY')
+    }
   }
 
   private isLiveOwner(owner: Agent): boolean {

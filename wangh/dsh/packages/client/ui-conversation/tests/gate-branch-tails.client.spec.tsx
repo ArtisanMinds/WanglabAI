@@ -76,7 +76,7 @@ describe('render branch tails', () => {
     expect(view.container.querySelector('[data-state="ok"]')).not.toBeNull()
   })
 
-  it('StatsLine falls back to window-node counts and drops every token group without projections', () => {
+  it('StatsLine renders no statistics strip without projections', () => {
     // No sessionStats key → the window fold supplies the counts (the
     // assembly-without-the-unit fallback). Node `usage` is deliberately
     // ignored: billing rides the durable tokenUsage projection, so an absent
@@ -104,7 +104,7 @@ describe('render branch tails', () => {
         actions={billing.actions}
       />,
     )
-    expect(view.container.textContent).toBe('2轮-3步')
+    expect(view.container.textContent).toBe('')
   })
 
   it('AssistantMarkdown reasoning as the streaming tail renders the running ring', () => {

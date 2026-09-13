@@ -1,6 +1,28 @@
 /** Public tasks and editable examples for the bundled Work Skills. */
 export const MARKET_SKILLS = [
 	{
+		id: 'smart-charts',
+		name: 'Data Charts',
+		icon: 'charts',
+		description: 'Explore spreadsheet data and create interactive charts with traceable results.',
+		input: 'Excel, CSV, or JSON files and the comparison or trend to explore.',
+		output: 'Interactive HTML charts, data summaries, and concise findings.',
+		examples: [
+			{
+				title: 'Compare groups',
+				prompt: 'Compare the groups in the attached spreadsheet. Check the columns and units, choose an appropriate aggregation, and generate an interactive bar chart with a concise explanation based on the actual results. Preserve the source data and save the HTML in this workspace.'
+			},
+			{
+				title: 'Explore trends',
+				prompt: 'Analyze trends in the attached data over time. Check missing values and date ranges, generate an interactive line chart, and summarize the main changes with the actual values. Save the HTML and the analysis in this workspace.'
+			},
+			{
+				title: 'Inspect distributions',
+				prompt: 'Inspect the distributions in this dataset. Choose histograms or box plots suited to the numeric columns, identify outliers and missing values, and deliver interactive HTML charts with concise explanations. Preserve the original data.'
+			}
+		]
+	},
+	{
 		id: 'ppt-gen',
 		name: 'PPT Generator',
 		icon: 'slides',

@@ -152,7 +152,13 @@
 					id="sidebar-folder-button"
 					class=" w-full group rounded-xl relative flex items-center justify-between hover:bg-gray-100 dark:hover:bg-gray-900 transition {buttonClassName}"
 				>
-					<button class="w-full py-1.5 pl-2 flex items-center gap-1.5 text-xs font-medium">
+					<button
+						type="button"
+						aria-expanded={open}
+						class="w-full min-w-0 py-1.5 pl-2 {onAdd ? 'pr-9' : 'pr-2'} flex items-center gap-1.5 text-xs font-medium"
+						on:pointerup={(e) => e.stopPropagation()}
+						on:click={(e) => { e.stopPropagation(); open = !open; }}
+					>
 						{#if chevron}
 							<div class=" p-[1px]">
 								{#if open}
@@ -163,31 +169,28 @@
 							</div>
 						{/if}
 
-						<div class="translate-y-[0.5px] {chevron ? '' : 'pl-0.5'}">
+						<div class="truncate translate-y-[0.5px] {chevron ? '' : 'pl-0.5'}">
 							{name}
 						</div>
 					</button>
 
 					{#if onAdd}
-						<button
-							class="absolute z-10 right-2 invisible group-hover:visible self-center flex items-center dark:text-gray-300"
-							on:pointerup={(e) => {
-								e.stopPropagation();
-							}}
-							on:click={(e) => {
-								e.stopPropagation();
-								onAdd();
-							}}
-						>
+						<div class="absolute z-10 right-1 self-center">
 							<Tooltip content={onAddLabel}>
 								<button
-									class="p-0.5 dark:hover:bg-gray-850 rounded-lg touch-auto"
-									on:click={(e) => {}}
+									type="button"
+									aria-label={onAddLabel}
+									class="flex size-7 items-center justify-center rounded-lg text-gray-500 hover:bg-gray-200/70 hover:text-gray-900 focus-visible:outline focus-visible:outline-2 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-gray-100"
+									on:pointerup={(e) => e.stopPropagation()}
+									on:click={(e) => {
+										e.stopPropagation();
+										onAdd();
+									}}
 								>
-									<Plus className=" size-3" strokeWidth="2.5" />
+									<Plus className="size-4" strokeWidth="2" />
 								</button>
 							</Tooltip>
-						</button>
+						</div>
 					{/if}
 				</div>
 

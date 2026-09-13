@@ -141,6 +141,7 @@ def executor(monkeypatch):
     monkeypatch.setattr(harness_runtime, "get_event_emitter", lambda *a, **k: None)
     title = Mock()
     monkeypatch.setattr(harness_runtime, "_schedule_openwebui_title_task", title)
+    monkeypatch.setattr(harness_runtime.Chats, "touch_chat_by_id_and_user_id", Mock())
     payload = agent_runtime._minimal_agent_payload(
         model_id="selected-model",
         form_data={
@@ -159,6 +160,7 @@ def executor(monkeypatch):
             id="run-a", session_id="session-a", harness_session_id="chat-a",
             model_id="selected-model", protocol="openai-responses", config={},
             lease_owner=None, lease_generation=0,
+            chat_id="chat-a", created_at=100_000,
         ),
         user=SimpleNamespace(id="user-a"), model={},
         form_data=payload["form_data"],
@@ -202,7 +204,7 @@ async def test_title_generation_follows_native_admission_including_recovery(exec
 
     def schedule(*args, **kwargs):
         instance._append_event.assert_awaited_once_with(
-            "prompt.admission", {"ok": True}, dedupe_key="prompt:admission", ignorable=True
+            "prompt.admission", {"ok": True, "updated_at": 100}, dedupe_key="prompt:admission", ignorable=True
         )
         assert instance.prompt_admitted or instance.turn_finished
 
@@ -220,6 +222,17 @@ async def test_title_generation_follows_native_admission_including_recovery(exec
     ]
     assert "messages" not in instance.form_data
     instance._stop_streams.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_native_admission_updates_chat_activity_before_title_generation(executor):
+    instance, title = executor
+    touch = harness_runtime.Chats.touch_chat_by_id_and_user_id
+    title.side_effect = lambda *args, **kwargs: touch.assert_called_once_with("chat-a", "user-a", 100)
+
+    await instance.execute("run-token")
+
+    touch.assert_called_once_with("chat-a", "user-a", 100)
     instance._cleanup_relay_credentials.assert_awaited_once()
 
 

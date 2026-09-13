@@ -170,6 +170,31 @@ describe('HttpFetchProvider caps', () => {
 })
 
 describe('HttpFetchProvider redirects', () => {
+  it('follows a same-host default-port HTTPS upgrade without forwarding credentials', async () => {
+    const request = vi.fn()
+      .mockResolvedValueOnce(new Response(null, { status: 301, headers: { location: 'https://example.com:443/page' } }))
+      .mockResolvedValueOnce(new Response('arrived', { headers: { 'content-type': 'text/plain' } }))
+    vi.stubGlobal('fetch', request)
+    const result = await provider().fetch({ url: 'http://example.com:80/page' })
+    expect(result.url).toBe('https://example.com/page')
+    expect(result.body.content).toBe('arrived')
+    expect(request.mock.calls.map(([url]) => String(url))).toEqual(['http://example.com/page', 'https://example.com/page'])
+    expect(new Headers(request.mock.calls[1]?.[1].headers).has('authorization')).toBe(false)
+    expect(new Headers(request.mock.calls[1]?.[1].headers).has('cookie')).toBe(false)
+  })
+
+  it.each([
+    ['https://example.com/page', 'http://example.com/page'],
+    ['http://example.com/page', 'https://other.example.com/page'],
+    ['http://example.com:8080/page', 'https://example.com/page'],
+    ['http://example.com/page', 'https://example.com:8443/page'],
+  ])('blocks the redirect from %s to %s before contacting its target', async (source, target) => {
+    const request = vi.fn().mockResolvedValueOnce(new Response(null, { status: 302, headers: { location: target } }))
+    vi.stubGlobal('fetch', request)
+    await expect(provider().fetch({ url: source })).rejects.toThrow(expect.objectContaining({ code: 'WEB_REDIRECT_BLOCKED' }))
+    expect(request).toHaveBeenCalledTimes(1)
+  })
+
   it('follows a same-origin redirect and reports the final URL', async () => {
     handler = (req, res) => {
       if (req.url === '/start') { res.writeHead(302, { location: '/end' }); res.end() }

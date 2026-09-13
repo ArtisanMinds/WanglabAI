@@ -4,7 +4,7 @@ import type { ConnectionHandle } from '@deepseek-ai/dsh-api-remotes/client'
 import { resolveSlotLabel, type BoundActions } from '@deepseek-ai/dsh-client-ui-slots'
 import {
   createSnapshotStore, DSH_EMBEDDED_CHAT_TITLE_EVENT, dshEmbedded, dshEmbeddedChatTitle,
-  dshInjectedSessionId, resolveWorkspacePath, type ISessions, type SessionId, type WorkspaceFileView,
+  dshInjectedSessionId, dshReadOnly, resolveWorkspacePath, type ISessions, type SessionId, type WorkspaceFileView,
 } from '@deepseek-ai/dsh-client-runtime/client'
 // Type-only: the ctx.settingsScope Context merge. Cross-plugin collaboration
 // goes through the service, never a value import (client bundle purity gate).
@@ -14,12 +14,13 @@ import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type { ViewTab } from './contract/views.ts'
 import type { DraftFileAttachment } from './contract/attachments.ts'
+import { uploadRequest } from './upload-request.ts'
 import type { ChatNode } from './contract/chat-nodes.ts'
 import type {
   ApprovalWait, ChatNodeTurnDataInjected, ChatScrollPosition, ChatViewInjected, ComposerBarInjected,
   ComposerChainProps, ConversationInjected, ConversationSessionHeaderInjected, ConversationSessionInjected,
   DetailsInjected, TerminalDockInjected, TerminalLease, TerminalSlot,
-  WorkspaceBindingState, WorkspaceFolder, WorkspaceSelection,
+  WorkspaceBindingState, WorkspaceFolder, WorkspaceManualFileChange, WorkspaceSelection,
 } from './contract/slots.ts'
 import type { InputNotice } from './input/contract.ts'
 import { createBillingStore, createChatStore } from './stores.ts'
@@ -34,15 +35,15 @@ import { EnterBehaviorRow } from './settings/EnterBehaviorRow.tsx'
 import type { EnterBehaviorRowInjected } from './settings/EnterBehaviorRow.tsx'
 import { ChatView } from './chat/ChatView.tsx'
 import { StatsLine } from './chat/StatsLine.tsx'
-import { TurnCostMetric } from './chat/TurnCostMetric.tsx'
-import type { BillingSummary } from './contract/billing.ts'
+import { TurnUsageMetric } from './chat/TurnUsageMetric.tsx'
+import type { BilledTurnUsage, BillingSummary } from './contract/billing.ts'
 import { ApprovalPanel } from './skeleton/ApprovalPanel.tsx'
 import { todoDockEntry } from './skeleton/TodoPanel.tsx'
 import { queueDockEntry } from './queue/QueueDock.tsx'
 import { ConversationRoot } from './skeleton/ConversationRoot.tsx'
 import { ConversationSession, ConversationSessionHeader } from './skeleton/ConversationSession.tsx'
 import { DetailsPanel } from './skeleton/DetailsPanel.tsx'
-import { collectFileChanges } from './skeleton/file-changes.ts'
+import { collectFileChanges, rememberManualFileChange } from './skeleton/file-changes.ts'
 import { TerminalDock } from './skeleton/TerminalDock.tsx'
 import { embeddedUtilityPanel, WorkspaceUtility } from './skeleton/WorkspaceUtility.tsx'
 import { ProjectWorkspacePicker } from './skeleton/ProjectWorkspacePicker.tsx'
@@ -231,6 +232,30 @@ function billingSummary(value: unknown): BillingSummary {
       /^(0|[1-9]\d*)$/u.test(turn) && typeof cost === 'string'
     ))) throw new Error('Invalid billing response')
   const turnCosts = candidate.turnCosts as Record<string, string>
+  const turnUsages: Record<string, BilledTurnUsage> = {}
+  if (candidate.turnUsages !== undefined) {
+    if (typeof candidate.turnUsages !== 'object' || candidate.turnUsages === null
+      || Array.isArray(candidate.turnUsages)) throw new Error('Invalid billing response')
+    for (const [turn, value] of Object.entries(candidate.turnUsages)) {
+      if (!/^(0|[1-9]\d*)$/u.test(turn) || typeof value !== 'object'
+        || value === null || Array.isArray(value)) throw new Error('Invalid billing response')
+      const usage = value as BilledTurnUsage
+      const counts = [usage.uncachedInputTokens, usage.cacheReadTokens, usage.cacheWriteTokens, usage.outputTokens]
+      if (!counts.every(count => Number.isSafeInteger(count) && count >= 0)
+        || !Number.isSafeInteger(usage.totalTokens)
+        || usage.totalTokens !== counts.reduce((total, count) => total + count, 0)) {
+        throw new Error('Invalid billing response')
+      }
+      turnUsages[turn] = {
+        uncachedInputTokens: usage.uncachedInputTokens,
+        cacheReadTokens: usage.cacheReadTokens,
+        cacheWriteTokens: usage.cacheWriteTokens,
+        outputTokens: usage.outputTokens,
+        totalTokens: usage.totalTokens,
+      }
+    }
+  }
+  const usageFields = candidate.turnUsages === undefined ? {} : { turnUsages }
   if (candidate.state === 'pending') {
     if (!Number.isSafeInteger(candidate.turn) || Number(candidate.turn) < 0
       || typeof candidate.active !== 'boolean'
@@ -245,6 +270,7 @@ function billingSummary(value: unknown): BillingSummary {
       active: candidate.active,
       turnCost: candidate.turnCost,
       turnCosts,
+      ...usageFields,
       conversationCost: candidate.conversationCost,
       currency: 'CNY',
     }
@@ -261,6 +287,7 @@ function billingSummary(value: unknown): BillingSummary {
     turn: Number(candidate.turn),
     turnCost: candidate.turnCost,
     turnCosts,
+    ...usageFields,
     conversationCost: candidate.conversationCost,
     currency: 'CNY',
   }
@@ -288,6 +315,10 @@ export function apply(ctx: Context): void {
   const api = (ctx.get('connection') as ConnectionHandle).api
   const host = hostWindow()
   const ctrlEnterToSend = createSnapshotStore(false)
+  const transcriptView = createSnapshotStore<'normal' | 'compact'>('normal')
+  const submissionPolicy = new ComposerSubmissionPolicy(
+    ctx.settingsScope.bind<ConversationSettings>({ namespace: CONVERSATION_SETTINGS_NAMESPACE }),
+  )
   const displayPreferences = createSnapshotStore({
     wrapCodeBlocks: false, collapseCodeBlocks: false, expandDetails: false,
   })
@@ -306,6 +337,13 @@ export function apply(ctx: Context): void {
   }
   const workspaceBinding = workspaceBindingFromHost(host)
   const workspaceBindingStore = createSnapshotStore<WorkspaceBindingState | null>(workspaceBinding)
+  let workspaceRequest: AbortController | null = null
+  let pendingUtilityPanel: 'workspace' | 'terminal' | null = null
+  const resetWorkspacePanels = (): void => {
+    pendingUtilityPanel = null
+    layout.closeDetails()
+    layout.closeTerminal()
+  }
   const embeddedChatTitleStore = createSnapshotStore<string | undefined>(
     dshEmbedded() ? dshEmbeddedChatTitle() : undefined,
   )
@@ -314,12 +352,20 @@ export function apply(ctx: Context): void {
     ctx.effect(() => {
       const updateWorkspaceBinding = (event: Event): void => {
         const next = workspaceBindingFromValue((event as CustomEvent<unknown>).detail)
-        if (next !== null && workspaceBindingStore.getSnapshot() !== next) {
-          workspaceBindingStore.set(next)
-        }
+        if (next === null) return
+        const previous = workspaceBindingStore.getSnapshot()
+        const targetChanged = previous?.chatId !== next.chatId
+          || previous?.sessionId !== next.sessionId
+        if (targetChanged) workspaceRequest?.abort()
+        if (next.chatPath === '/' && next.folderId == null
+          && (previous?.chatId !== next.chatId || previous?.folderId != null)) resetWorkspacePanels()
+        workspaceBindingStore.set(next)
       }
       host.addEventListener('wangh:workspace-bound', updateWorkspaceBinding)
-      return () => { host.removeEventListener('wangh:workspace-bound', updateWorkspaceBinding) }
+      return () => {
+        host.removeEventListener('wangh:workspace-bound', updateWorkspaceBinding)
+        workspaceRequest?.abort()
+      }
     }, 'ui-conversation: embedded workspace binding')
     ctx.effect(() => {
       const updateEmbeddedChatTitle = (): void => {
@@ -332,7 +378,7 @@ export function apply(ctx: Context): void {
       }
     }, 'ui-conversation: embedded chat title')
   }
-  const workspacePickerDraft = { query: '', name: '' }
+  const workspacePickerDraft = { query: '' }
   const activeTerminalClosePaths = new Set<string>()
   const requestTerminalClose = (path: string): void => {
     void fetch(path, { method: 'DELETE', credentials: 'same-origin', keepalive: true })
@@ -344,8 +390,8 @@ export function apply(ctx: Context): void {
   const closeActiveTerminals = (): void => {
     for (const path of activeTerminalClosePaths) closeTerminal(path)
   }
-  const createTerminal = async (slot: TerminalSlot): Promise<TerminalLease> => {
-    const response = await fetch(`${hostBasePath(host)}/_wangh/terminal`, {
+  const createTerminal = async (chatId: string, slot: TerminalSlot): Promise<TerminalLease> => {
+    const response = await fetch(`/api/v1/wanglab/dsh/chats/${encodeURIComponent(chatId)}/_wangh/terminal`, {
       method: 'POST',
       credentials: 'same-origin',
       headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
@@ -370,7 +416,11 @@ export function apply(ctx: Context): void {
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
     return new WebSocket(url.href)
   }
-  const applyWorkspaceBinding = async (next: WorkspaceBindingState): Promise<WorkspaceBindingState> => {
+  const applyWorkspaceBinding = async (
+    next: WorkspaceBindingState,
+    signal?: AbortSignal,
+  ): Promise<WorkspaceBindingState> => {
+    signal?.throwIfAborted()
     const previous = workspaceBindingStore.getSnapshot()
     const nextSessionId = next.sessionId as SessionId | undefined
     if (host !== null) {
@@ -389,9 +439,12 @@ export function apply(ctx: Context): void {
         next.chatPath === '/',
       )
     }
-    workspaceBindingStore.set(next)
+    signal?.throwIfAborted()
+    if (signal !== undefined && workspaceRequest?.signal === signal) workspaceRequest = null
     if (host !== null) {
       host.dispatchEvent(new CustomEvent('wangh:workspace-bound', { detail: next }))
+    } else {
+      workspaceBindingStore.set(next)
     }
     if (bindingChanged) publishWorkspaceBinding(host, next)
     return next
@@ -399,29 +452,30 @@ export function apply(ctx: Context): void {
   const bindWorkspace = async (
     selection: WorkspaceSelection,
   ): Promise<WorkspaceBindingState> => {
-    const response = await fetch(`${hostBasePath(host)}/_wangh/workspace`, {
-      method: 'PUT',
-      credentials: 'same-origin',
-      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-      body: JSON.stringify(selection),
-    })
-    if (!response.ok) throw await responseError(response, 'Workspace request failed')
-    const next = workspaceBindingFromValue(await response.json() as unknown)
-    if (next === null) throw new Error('Invalid workspace response')
-    return applyWorkspaceBinding(next)
-  }
-  const uploadWorkspaceFile = host?.__DSH_EMBEDDED__ === true
-    ? async (directory: string, file: File, signal?: AbortSignal): Promise<string> => {
-      const body = new FormData()
-      body.append('file', file)
-      const query = new URLSearchParams({ directory })
-      const response = await fetch(`${hostBasePath(host)}/_wangh/workspace/upload?${query}`, {
-        method: 'POST',
+    workspaceRequest?.abort()
+    const controller = new AbortController()
+    workspaceRequest = controller
+    try {
+      const response = await fetch(`${hostBasePath(host)}/_wangh/workspace`, {
+        method: 'PUT',
         credentials: 'same-origin',
-        headers: { Accept: 'application/json' },
-        body,
-        ...(signal === undefined ? {} : { signal }),
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+        body: JSON.stringify(selection),
+        signal: controller.signal,
       })
+      if (!response.ok) throw await responseError(response, 'Workspace request failed')
+      const next = workspaceBindingFromValue(await response.json() as unknown)
+      controller.signal.throwIfAborted()
+      if (next === null) throw new Error('Invalid workspace response')
+      return await applyWorkspaceBinding(next, controller.signal)
+    } finally {
+      if (workspaceRequest === controller) workspaceRequest = null
+    }
+  }
+  const uploadWorkspaceFile = host?.__DSH_EMBEDDED__ === true && !dshReadOnly()
+    ? async (directory: string, file: File, signal?: AbortSignal, progress?: (loaded: number, total: number) => void): Promise<string> => {
+      const query = new URLSearchParams({ directory })
+      const response = await uploadRequest(`${hostBasePath(host)}/_wangh/workspace/upload?${query}`, file, signal, progress)
       if (!response.ok) throw await responseError(response, 'Workspace upload failed')
       const result = await response.json() as { path?: unknown }
       if (typeof result.path !== 'string' || result.path === '') {
@@ -430,7 +484,7 @@ export function apply(ctx: Context): void {
       return result.path
     }
     : undefined
-  const saveWorkspaceFile = host?.__DSH_EMBEDDED__ === true
+  const saveWorkspaceFile = host?.__DSH_EMBEDDED__ === true && !dshReadOnly()
     ? async (path: string, content: string): Promise<void> => {
       const response = await fetch(`${hostBasePath(host)}/_wangh/workspace/write`, {
         method: 'POST',
@@ -454,11 +508,11 @@ export function apply(ctx: Context): void {
 
   registerConversationNodes(ctx)
   registerChatNodeRenderers(ctx)
-  slots.inject('conversation.chat.turnCost', () => slots.register({
-    name: 'conversation.chat.turnCost',
+  slots.inject('conversation.chat.turnUsage', () => slots.register({
+    name: 'conversation.chat.turnUsage',
     locale: NS,
     store: billingStore,
-  }, TurnCostMetric))
+  }, TurnUsageMetric))
 
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'ui-conversation: dictionaries')
 
@@ -470,7 +524,6 @@ export function apply(ctx: Context): void {
   // Apply-time construction keeps store identity bound to this fiber.
   const chatStore = createChatStore()
   const composerFilePreviews = new Map<SessionId, (path: string) => void>()
-  let pendingUtilityPanel: 'workspace' | 'terminal' | null = null
   const sessionUtilities = new Map<SessionId, {
     // Child views share the host binding; retargeting the host replaces it.
     bindingSessionId: string | undefined
@@ -493,12 +546,40 @@ export function apply(ctx: Context): void {
   if (host !== null && dshEmbedded()) {
     ctx.effect(() => {
       const parent = host.__DSH_EMBED_HOST__ ?? host.parent
+      const receiveFolders = (event: MessageEvent): void => {
+        if (event.origin !== host.location.origin || event.source !== parent
+          || typeof event.data !== 'object' || event.data === null) return
+        const data = event.data as Record<string, unknown>
+        const current = workspaceBindingStore.getSnapshot()
+        if (current === null || data.chatId !== current.chatId || data.sessionId !== current.sessionId) return
+        if (data.type === 'wangh:dsh:reset-workspace') {
+          workspaceRequest?.abort()
+          resetWorkspacePanels()
+          return
+        }
+        if (data.type !== 'wangh:dsh:folder-catalog') return
+        const next = workspaceBindingFromValue({ ...current, folders: data.folders })
+        if (next === null) return
+        const selected = next.folders.find(folder => folder.id === next.folderId)
+        if (selected !== undefined) next.label = selected.label ?? selected.name
+        host.__WANGH_WORKSPACE__ = next
+        host.dispatchEvent(new CustomEvent('wangh:workspace-bound', { detail: next }))
+      }
+      host.addEventListener('message', receiveFolders)
+      return () => { host.removeEventListener('message', receiveFolders) }
+    }, 'ui-conversation: native folder catalog and reset')
+    ctx.effect(() => {
+      const parent = host.__DSH_EMBED_HOST__ ?? host.parent
       const receivePreferences = (event: MessageEvent): void => {
         if (event.origin !== host.location.origin || event.source !== parent
           || typeof event.data !== 'object' || event.data === null) return
         const data = event.data as Record<string, unknown>
         if (data.type !== 'wangh:dsh:preferences') return
         if (typeof data.ctrlEnterToSend === 'boolean') ctrlEnterToSend.set(data.ctrlEnterToSend)
+        if (data.transcriptView === 'normal' || data.transcriptView === 'compact') transcriptView.set(data.transcriptView)
+        if (data.busyEnterBehavior === 'queue' || data.busyEnterBehavior === 'steer') {
+          submissionPolicy.setEmbeddedBehavior(data.busyEnterBehavior)
+        }
         if (typeof data.wrapCodeBlocks !== 'boolean' || typeof data.collapseCodeBlocks !== 'boolean'
           || typeof data.expandDetails !== 'boolean') return
         const next = {
@@ -527,10 +608,6 @@ export function apply(ctx: Context): void {
       return () => { host.removeEventListener('message', receiveUtilityPanel) }
     }, 'ui-conversation: embedded utility bridge')
   }
-  const submissionPolicy = new ComposerSubmissionPolicy(
-    ctx.settingsScope.bind<ConversationSettings>({ namespace: CONVERSATION_SETTINGS_NAMESPACE }),
-  )
-
   ctx.slots.inject('settings.general.item', () => ctx.slots.register({
     name: 'settings.general.item',
     id: 'composer-enter',
@@ -656,31 +733,19 @@ export function apply(ctx: Context): void {
       }
     }, 'ui-conversation: Skill Market bridge')
   }
-  const uploadReferencedFile = async (
-    sessionId: SessionId,
-    directory: string,
-    file: File,
-    signal?: AbortSignal,
+  const stageReferencedFile = async (
+    sessionId: SessionId, file: File, signal: AbortSignal,
+    progress?: (loaded: number, total: number) => void, pastedText?: string,
   ): Promise<string> => {
-    if (uploadWorkspaceFile === undefined) throw new Error(t('file.uploadUnavailable'))
     const shell = inputHub.shell(sessionId)
-    const path = await uploadWorkspaceFile(directory, file, signal)
-    signal?.throwIfAborted()
-    shell.addFiles([{ path, reference: fileReference(path) }])
-    return path
-  }
-  const stageReferencedFile = async (sessionId: SessionId, file: File, signal: AbortSignal): Promise<string> => {
-    const shell = inputHub.shell(sessionId)
-    const body = new FormData()
-    body.append('file', file)
-    const response = await fetch(attachmentBasePath, {
-      method: 'POST', credentials: 'same-origin', headers: { Accept: 'application/json' }, body, signal,
-    })
+    const response = await uploadRequest(attachmentBasePath, file, signal, progress)
     if (!response.ok) throw await responseError(response, t('file.uploadFailed'))
     const result = await response.json() as { id: string; name: string }
     signal.throwIfAborted()
     const path = `attachment:${result.id}/${result.name}`
-    shell.addFiles([{ path, attachmentId: result.id, reference: fileReference(result.name) }])
+    shell.addFiles([{ path, attachmentId: result.id, reference: fileReference(result.name),
+      ...(pastedText === undefined ? {} : { pastedText: { lines: pastedText.split('\n').length, preview: pastedText.slice(0, 180) } }),
+    }])
     return path
   }
 
@@ -853,9 +918,16 @@ export function apply(ctx: Context): void {
       inject: () => ({
         hooks: { workspaceBinding: workspaceBindingStore },
         bindWorkspace,
-        listDirectory: (path: string, signal: AbortSignal) => workspaces.listDirectory(
-          path, signal, workspaceBindingStore.getSnapshot()?.sessionId as SessionId | undefined,
-        ),
+        createFolder: () => {
+          const binding = workspaceBindingStore.getSnapshot()
+          if (host === null || binding === null || binding.locked) return
+          const parent = host.__DSH_EMBED_HOST__ ?? host.parent
+          parent.postMessage({
+            type: 'wangh:dsh:create-folder',
+            chatId: binding.chatId,
+            sessionId: binding.sessionId,
+          }, host.location.origin)
+        },
         draft: workspacePickerDraft,
       }),
     }, ProjectWorkspacePicker)
@@ -890,8 +962,9 @@ export function apply(ctx: Context): void {
           if (!result.ok) throw new Error(`tool.list failed: ${result.error.code}: ${result.error.message}`)
           return result.value.tools
         },
-        selectTools: async (selected: readonly string[]) => {
-          const { result } = await api.tools.select({ sessionId: targetSessionId(), tools: selected })
+        selectTools: async (selected: readonly string[], subagentsEnabled?: boolean) => {
+          const { result } = await api.tools.select({ sessionId: targetSessionId(), tools: selected,
+            ...(subagentsEnabled === undefined ? {} : { subagentsEnabled }) })
           if (!result.ok) throw new Error(`tool.select failed: ${result.error.code}: ${result.error.message}`)
           return result.value.tools
         },
@@ -932,6 +1005,7 @@ export function apply(ctx: Context): void {
           toggleCommandMenu: undefined,
           stop: undefined,
           command: undefined,
+          setPermission: undefined,
           hooks: { notices: ABSENT_NOTICES, lexicon: ABSENT_LEXICON, menuLauncher: ABSENT_MENU_LAUNCHER, ctrlEnterToSend },
         }
       }
@@ -958,14 +1032,27 @@ export function apply(ctx: Context): void {
         },
         uploadFiles: uploadWorkspaceFile === undefined
           ? undefined
-          : async (files, signal) => {
+          : async (files, signal, progress) => {
             const paths: string[] = []
             for (const file of files) {
               signal.throwIfAborted()
-              paths.push(await stageReferencedFile(sessionId, file, signal))
+              paths.push(await stageReferencedFile(sessionId, file, signal, progress))
             }
             return paths
           },
+        ...(uploadWorkspaceFile === undefined ? {} : {
+          uploadText: (text: string, signal: AbortSignal, progress: (loaded: number, total: number) => void) =>
+            stageReferencedFile(sessionId, new File([text], `paste-${Date.now()}.txt`, { type: 'text/plain' }), signal, progress, text),
+          readPastedText: async (path: string, signal: AbortSignal) => {
+            const file = shell.snapshot.files.find(file => file.path === path)
+            if (file?.attachmentId === undefined || file.pastedText === undefined) throw new Error(t('file.loadFailed'))
+            const response = await fetch(`${attachmentBasePath}/${encodeURIComponent(file.attachmentId)}/content`, {
+              credentials: 'same-origin', signal,
+            })
+            if (!response.ok) throw await responseError(response, t('file.loadFailed'))
+            return await response.text()
+          },
+        }),
         openFile: (path) => {
           const preview = composerFilePreviews.get(sessionId)
           if (preview === undefined) throw new Error('Composer file preview has no matching session')
@@ -1007,6 +1094,13 @@ export function apply(ctx: Context): void {
           scopedConversation(sessions, sessionId).cancel().catch(() => {
             // Stop failure surfaces via snapshot.promptError; nothing to restore.
           })
+        },
+        setPermission: async (preset, closeTerminals) => {
+          const { result } = await api.sessions.setPermission({ sessionId, preset, closeTerminals })
+          if (!result.ok) {
+            throw new Error(t(result.error.code === 'agent-busy' ? 'access.stopFirst' : 'access.changeFailed'))
+          }
+          return result.value
         },
         command: async (line) => {
           const session = sessions.binding(sessionId)?.session
@@ -1139,6 +1233,7 @@ export function apply(ctx: Context): void {
           actions.select(target)
           layout.openDetails()
         },
+        hooks: { transcriptView },
         fileMentions: owner => ctx.get('chatFileMentions')?.forClosing(owner),
         previewImage: host?.__DSH_EMBEDDED__ === true ? (src, alt) => {
           const parent = host.__DSH_EMBED_HOST__ ?? host.parent
@@ -1191,8 +1286,8 @@ export function apply(ctx: Context): void {
           },
           read: () => chatScrollPositions.get(sessionId) ?? null,
         },
-        forkAt: (seq) => { void forkConversation(seq) },
-        editMessage: host?.__DSH_EMBEDDED__ === true ? editMessage : undefined,
+        forkAt: dshReadOnly() ? undefined : (seq) => { void forkConversation(seq) },
+        editMessage: host?.__DSH_EMBEDDED__ === true && !dshReadOnly() ? editMessage : undefined,
       }
     },
   }, ChatView)
@@ -1227,49 +1322,77 @@ export function apply(ctx: Context): void {
       'conversation.details.tool': { kind: 'single', scope: 'session' },
     },
     store: chatStore,
-    inject: (sessionId: SessionId): DetailsInjected => ({
-      closeDetails: () => { layout.closeDetails() },
-      workspaces,
-      listFileChanges: () => {
-        const session = sessions.binding(sessionId)?.session
-        return session === undefined ? [] : collectFileChanges(session.getSnapshot().chat)
-      },
-      quoteFile: (path, text) => {
-        const input = inputHub.shell(sessionId)
-        const { draft, draftRev } = input.snapshot
-        const quote = `${draft === '' ? '' : '\n\n'}${fileReference(path).ref}\n${text.split('\n').map(line => `> ${line}`).join('\n')}\n\n`
-        return input.insertText(quote, { start: draft.length, end: draft.length, draftRev })
-      },
-      ...(host?.__DSH_EMBEDDED__ === true ? {
-        readAttachment: async (attachmentId: string, signal?: AbortSignal) => {
-          const response = await fetch(`${attachmentBasePath}/${encodeURIComponent(attachmentId)}/preview`, {
-            credentials: 'same-origin', headers: { Accept: 'application/json' },
-            ...(signal === undefined ? {} : { signal }),
-          })
-          if (!response.ok) throw await responseError(response, t('file.loadFailed'))
-          return await response.json() as WorkspaceFileView
+    inject: (sessionId: SessionId): DetailsInjected => {
+      const manualFileChanges = createSnapshotStore<readonly WorkspaceManualFileChange[]>([], {
+        persist: { name: `dsh.conversation.fileEdits.${sessionId}` },
+      })
+      return {
+        closeDetails: () => { layout.closeDetails() },
+        workspaces: dshReadOnly() ? {
+          readFile: workspaces.readFile.bind(workspaces),
+          listDirectory: workspaces.listDirectory.bind(workspaces),
+        } : workspaces,
+        listFileChanges: () => {
+          const session = sessions.binding(sessionId)?.session
+          return session === undefined ? [] : collectFileChanges(session.getSnapshot().chat)
         },
-        downloadAttachmentUrl: (attachmentId: string) => `${attachmentBasePath}/${encodeURIComponent(attachmentId)}/content`,
-      } : {}),
-      ...(uploadWorkspaceFile === undefined ? {} : {
-        uploadFile: (directory: string, file: File) =>
-          uploadReferencedFile(sessionId, directory, file),
-      }),
-      ...(saveWorkspaceFile === undefined ? {} : {
-        saveFile: (path: string, content: string) => saveWorkspaceFile(path, content),
-        downloadUrl: (path: string) => `${hostBasePath(host)}/_wangh/workspace/download?${new URLSearchParams({ path })}`,
-        changeEntry: async (path: string, action: 'rename' | 'trash', name?: string) => {
-          const response = await fetch(`${hostBasePath(host)}/_wangh/workspace/entry`, {
-            method: 'POST',
-            credentials: 'same-origin',
-            headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-            body: JSON.stringify({ path, action, name }),
-          })
-          if (!response.ok) throw await responseError(response, 'Workspace entry change failed')
-        },
-      }),
-      hooks: { workspaceBinding: workspaceBindingStore },
-    }),
+        ...(dshReadOnly() ? {} : { quoteFile: (path: string, text: string, isDirectory = false) => {
+          const input = inputHub.shell(sessionId)
+          const { draft } = input.snapshot
+          const cwd = sessions.list.getSnapshot().byId[sessionId]?.cwd?.replaceAll('\\', '/').replace(/\/+$/, '')
+          const normalized = path.replaceAll('\\', '/')
+          const relative = cwd !== undefined && normalized.startsWith(`${cwd}/`)
+            ? normalized.slice(cwd.length + 1)
+            : normalized === cwd ? '.' : normalized
+          if (/[\u0000-\u001f\u007f"]/u.test(relative)) return false
+          const span = input.caretSpan()
+          if (isDirectory) {
+            const mention = fileReference(`${relative.replace(/\/+$/, '')}/`).ref
+            const gap = span.start === 0 || /\s/u.test(draft[span.start - 1]!) ? '' : ' '
+            return input.insertText(`${gap}${mention}`, span, true)
+          }
+          if (!input.insertReference(fileReference(relative), span)) return false
+          if (text !== '') {
+            input.insertText(`\n${text.split('\n').map(line => `> ${line}`).join('\n')}\n\n`, input.caretSpan())
+          }
+          return true
+        } }),
+        ...(host?.__DSH_EMBEDDED__ === true ? {
+          readAttachment: async (attachmentId: string, signal?: AbortSignal) => {
+            const response = await fetch(`${attachmentBasePath}/${encodeURIComponent(attachmentId)}/preview`, {
+              credentials: 'same-origin', headers: { Accept: 'application/json' },
+              ...(signal === undefined ? {} : { signal }),
+            })
+            if (!response.ok) throw await responseError(response, t('file.loadFailed'))
+            return await response.json() as WorkspaceFileView
+          },
+          downloadAttachmentUrl: (attachmentId: string) => `${attachmentBasePath}/${encodeURIComponent(attachmentId)}/content`,
+          downloadUrl: (path: string) => `${hostBasePath(host)}/_wangh/workspace/download?${new URLSearchParams({ path })}`,
+        } : {}),
+        ...(uploadWorkspaceFile === undefined ? {} : {
+          uploadFile: uploadWorkspaceFile,
+        }),
+        ...(saveWorkspaceFile === undefined ? {} : {
+          saveFile: async (path: string, content: string, previousContent?: string) => {
+            if (dshInjectedSessionId() !== sessionId) throw new Error(t('file.workspaceChanged'))
+            await saveWorkspaceFile(path, content)
+            if (previousContent !== undefined) {
+              manualFileChanges.set(rememberManualFileChange(manualFileChanges.getSnapshot(), path, previousContent, content))
+            }
+          },
+          changeEntry: async (path: string, action: 'rename' | 'trash', name?: string) => {
+            const response = await fetch(`${hostBasePath(host)}/_wangh/workspace/entry`, {
+              method: 'POST',
+              credentials: 'same-origin',
+              headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+              body: JSON.stringify({ path, action, name }),
+            })
+            if (!response.ok) throw await responseError(response, 'Workspace entry change failed')
+          },
+        }),
+        hooks: { workspaceBinding: workspaceBindingStore, manualFileChanges },
+      }
+    },
   }, DetailsPanel)
 
   slots.inject('shell.bottom', () => slots.register({

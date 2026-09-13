@@ -31,7 +31,8 @@ import {
   TurnMaxTokensNodeView, UnknownNodeView, UserMessageNodeView,
 } from '../src/client/chat/MessageItem.tsx'
 import { TurnTailNodeView } from '../src/client/chat/TurnTailNodeView.tsx'
-import { TurnCostMetric } from '../src/client/chat/TurnCostMetric.tsx'
+import { TurnUsageMetric } from '../src/client/chat/TurnUsageMetric.tsx'
+import type { TurnUsageOwnerProps } from '../src/client/contract/slots.ts'
 import { formatRunDuration } from '../src/client/chat/message-chrome.ts'
 import { createBillingStore } from '../src/client/stores.ts'
 import { chatSnapshotFixture } from './chat-snapshot-fixture.client.ts'
@@ -202,9 +203,9 @@ function makeHarness(init?: Partial<ConversationSnapshot>) {
     opts?.fallback ?? null) as unknown as React.ComponentProps<typeof CommandNodeView>['renderSlot']
   const renderTurnTail = ((_key: string, _owner: object) => null) as unknown as
     React.ComponentProps<typeof TurnTailNodeView>['renderSlotChain']
-  const renderTurnTailSlot = ((key: string, owner: { turn: number }) => (
-    key === 'conversation.chat.turnCost'
-      ? <TurnCostMetric turn={owner.turn} useStore={bindSnapshotSelector(billing)} t={t} />
+  const renderTurnTailSlot = ((key: string, owner: TurnUsageOwnerProps) => (
+    key === 'conversation.chat.turnUsage'
+      ? <TurnUsageMetric {...owner} useStore={bindSnapshotSelector(billing)} actions={billing.actions} t={t} />
       : null
   )) as unknown as
     React.ComponentProps<typeof TurnTailNodeView>['renderSlot']
@@ -294,6 +295,7 @@ function makeHarness(init?: Partial<ConversationSnapshot>) {
   // ChatView never invokes it (render-prop pass-through stub).
   const SessionProviderStub: ChatViewSlotProps['SessionProvider'] = ({ children }) => <>{children(SID)}</>
   const props: ChatViewSlotProps = {
+    useTranscriptView: selector => selector('normal'),
     sessionId: SID,
     useSession: bindSnapshotSelector(source),
     useSessions: emptySessions(),
@@ -335,6 +337,7 @@ function makeHarness(init?: Partial<ConversationSnapshot>) {
 function readerScroll(element: HTMLElement, top: number): void {
   element.scrollTop = top
   fireEvent.scroll(element)
+  fireEvent(element, new Event('scrollend'))
 }
 
 function installScrollMetrics(element: HTMLElement, initialHeight: number, clientHeight: number) {
@@ -434,7 +437,10 @@ describe('Chat node rendering', () => {
   })
 
   it('immediately shows the submitted edit while admission is pending and restores it on failure', async () => {
-    const h = makeHarness({ nodes: [user(1, 'Original task', 1)] })
+    const h = makeHarness({
+      nodes: [user(1, 'First task', 1), assistant(2, 'Earlier reply'), user(4, 'Original task', 2), assistant(5, 'Old reply', 2)],
+      turnEnds: new Map([[1, 3], [2, 6]]),
+    })
     let reject!: (error: Error) => void
     h.props.editMessage = vi.fn(() => new Promise<void>((_resolve, rejectRequest) => { reject = rejectRequest }))
     const view = render(<h.ChatView {...h.props} />)
@@ -444,10 +450,13 @@ describe('Chat node rendering', () => {
     expect(view.queryByRole('textbox', { name: '编辑消息' })).toBeNull()
     expect(view.getByText('Updated task')).toBeTruthy()
     expect(view.getByText('正在发送…')).toBeTruthy()
+    expect(view.queryByText('Old reply')).toBeNull()
+    expect(view.getByText('Earlier reply')).toBeTruthy()
     expect(view.queryByRole('button', { name: '发送' })).toBeNull()
     await act(async () => { reject(new Error('Request rejected')) })
     expect((view.getByRole('textbox') as HTMLTextAreaElement).value).toBe('Updated task')
     expect(view.getByRole('alert').textContent).toBe('Request rejected')
+    expect(view.getByText('Old reply')).toBeTruthy()
   })
 
   it('offers editing only on the latest user turn and retires a stale inline editor', () => {
@@ -524,6 +533,38 @@ describe('Chat node rendering', () => {
 })
 
 describe('ChatView', () => {
+  it('samples a scroll burst once and keeps streamed growth from overriding pending reader movement', () => {
+    const callbacks = new Map<number, FrameRequestCallback>()
+    let frameId = 0
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+      callbacks.set(++frameId, callback)
+      return frameId
+    })
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => { callbacks.delete(id) })
+    const h = makeHarness({ nodes: [user(1, 'question'), assistant(2, 'answer', 1)] })
+    const view = render(<h.ChatView {...h.props} />)
+    const scroller = view.container.querySelector('[class*="scroll"]') as HTMLDivElement
+    Object.defineProperty(scroller, 'scrollHeight', { value: 2000, writable: true })
+    Object.defineProperty(scroller, 'clientHeight', { value: 400, writable: true })
+    const save = vi.spyOn(h.chatScroll, 'save')
+    for (let n = 0; n < 20; n += 1) {
+      scroller.scrollTop = 100 + n
+      fireEvent.scroll(scroller)
+    }
+    expect(save).not.toHaveBeenCalled()
+    act(() => h.set({ nodes: [user(1, 'question'), assistant(2, 'longer answer', 1)] }))
+    expect(scroller.scrollTop).toBe(119)
+    act(() => {
+      for (const [id, callback] of [...callbacks]) {
+        callbacks.delete(id)
+        callback(16)
+      }
+    })
+    expect(save).toHaveBeenCalledTimes(1)
+    expect(scroller.scrollTop).toBe(119)
+    expect(view.getByRole('button', { name: h.props.t('chat.toBottom') })).toBeTruthy()
+  })
+
   it('hands a windowless tool result to the Tool seat with an empty tool name', () => {
     const h = makeHarness({
       nodes: [{ ...toolResult(3, 'w1'), call: null }],
@@ -827,8 +868,30 @@ describe('ChatView', () => {
 
     const tails = view.container.querySelectorAll('[data-turn-tail]')
     expect(tails).toHaveLength(2)
-    expect(within(tails[0] as HTMLElement).getByText('Cost ¥0.010596')).toBeTruthy()
-    expect(within(tails[1] as HTMLElement).getByText('Cost ¥0.06601')).toBeTruthy()
+    fireEvent.click(within(tails[0] as HTMLElement).getByRole('button', { name: '用量' }))
+    expect(view.getByRole('dialog').textContent).toContain('0.010596')
+    fireEvent.keyDown(document, { key: 'Escape' })
+    fireEvent.click(within(tails[1] as HTMLElement).getByRole('button', { name: '用量' }))
+    expect(view.getByRole('dialog').textContent).toContain('0.06601')
+    expect(view.getByRole('dialog').textContent).not.toMatch(/[¥$]/u)
+  })
+
+  it('folds completed process content in compact view and restores it on demand', () => {
+    const h = makeHarness({
+      nodes: [user(1, 'task'), assistant(2, 'checking files'), toolResult(3, 'a'),
+        { ...assistant(4, 'final answer'), step: 2 }],
+      turnEnds: new Map([[1, 4]]),
+    })
+    h.props.useTranscriptView = selector => selector('compact')
+    const view = render(<h.ChatView {...h.props} />)
+    expect(view.queryByText('checking files')).toBeNull()
+    expect(view.getByText('final answer')).toBeTruthy()
+    const toggle = view.container.querySelector<HTMLButtonElement>('[data-turn-process]')
+    expect(toggle).not.toBeNull()
+    fireEvent.click(toggle!)
+    expect(view.getByText('checking files')).toBeTruthy()
+    fireEvent.click(toggle!)
+    expect(view.queryByText('checking files')).toBeNull()
   })
 
   it('withholds assistant IconActions while the turn is still running', () => {
@@ -890,8 +953,9 @@ describe('ChatView', () => {
     const view = render(<h.ChatView {...h.props} />)
     // First-step ttft (1.2s) plus 100 tokens over 5s of decode.
     expect(view.getAllByText(/用时 19秒/)).toHaveLength(1)
-    expect(view.getAllByText(/首字 1\.2秒/)).toHaveLength(1)
-    expect(view.getAllByText(/20 tok\/s/)).toHaveLength(1)
+    fireEvent.click(view.getByRole('button', { name: '用时 19秒' }))
+    expect(view.getByRole('dialog').textContent).toContain('1.2秒')
+    expect(view.getByRole('dialog').textContent).toContain('20 tok/s')
   })
 
   it('withholds ttft and throughput while the turn is still running', () => {
@@ -917,8 +981,8 @@ describe('ChatView', () => {
       turnEnds: new Map([[1, 2]]),
     })
     const view = render(<h.ChatView {...h.props} />)
-    // The user row and the settled assistant's Turn Tail each own one clock scope.
-    expect(view.container.querySelectorAll('[data-time-hover-root]')).toHaveLength(2)
+    expect(view.container.querySelectorAll('[data-time-hover-root]')).toHaveLength(1)
+    expect(view.container.querySelector('[data-turn-tail]')?.getAttribute('data-actions-reveal')).toBe('always')
   })
 
   it('the run-time label is withheld when the turn start is outside the window', () => {
@@ -1278,8 +1342,7 @@ describe('ChatView', () => {
     const view = render(<h.ChatView {...h.props} />)
     const scroller = view.container.querySelector('[class*="scroll"]') as HTMLDivElement
     const metrics = installScrollMetrics(scroller, 1_000, 300)
-    scroller.scrollTop = 700
-    fireEvent.scroll(scroller)
+    readerScroll(scroller, 700)
 
     // Stream finalization shrinks the column: the browser clamps the pinned
     // position onto the new floor and delivers a scroll event. The clamp
@@ -1300,18 +1363,16 @@ describe('ChatView', () => {
     const view = render(<h.ChatView {...h.props} />)
     const scroller = view.container.querySelector('[class*="scroll"]') as HTMLDivElement
     installScrollMetrics(scroller, 1_000, 300)
-    scroller.scrollTop = 700
-    fireEvent.scroll(scroller)
+    readerScroll(scroller, 700)
 
     // Chromium advances compositor geometry before delivering the event:
     // attribution must compare against the observed-top ledger, never a
     // baseline sampled from already-moved raw geometry.
-    scroller.scrollTop = 500
-    fireEvent.scroll(scroller)
+    readerScroll(scroller, 500)
     expect(view.getByLabelText('回到底部')).toBeTruthy()
   })
 
-  it('follows dynamic height while pinned and ignores growth while away', () => {
+  it('follows dynamic height while pinned and ignores growth while away', async () => {
     let notify: (() => void) | undefined
     const observe = vi.fn()
     class ResizeObserverStub {
@@ -1328,14 +1389,13 @@ describe('ChatView', () => {
     const scroller = view.container.querySelector('[class*="scroll"]') as HTMLDivElement
     Object.defineProperty(scroller, 'scrollHeight', { value: 1_000, writable: true })
     Object.defineProperty(scroller, 'clientHeight', { value: 300, writable: true })
-    scroller.scrollTop = 700
-    fireEvent.scroll(scroller)
+    readerScroll(scroller, 700)
     Object.defineProperty(scroller, 'scrollHeight', { value: 1_200, writable: true })
-    act(() => { notify?.() })
+    await act(async () => { notify?.(); await new Promise(requestAnimationFrame) })
     expect(scroller.scrollTop).toBe(1_200)
     readerScroll(scroller, 200)
     Object.defineProperty(scroller, 'scrollHeight', { value: 1_400, writable: true })
-    act(() => { notify?.() })
+    await act(async () => { notify?.(); await new Promise(requestAnimationFrame) })
     expect(scroller.scrollTop).toBe(200)
   })
 

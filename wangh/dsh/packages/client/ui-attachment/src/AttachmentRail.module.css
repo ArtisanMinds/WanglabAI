@@ -103,6 +103,44 @@
   gap: 2px;
 }
 
+.pastedItem {
+  height: auto;
+}
+
+.pastedItem .fileCard {
+  height: 82px;
+}
+
+.excerpt {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.restore {
+  display: block;
+  margin: 4px 2px 0;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.restore:hover {
+  color: var(--dsw-alias-label-primary);
+}
+
+.restore:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 .fileName,
 .fileType {
   min-width: 0;

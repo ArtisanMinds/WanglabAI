@@ -1,7 +1,8 @@
 # syntax=docker/dockerfile:1
 
-ARG WORKER_RUNTIME_IMAGE=wanglabai-dsh-worker:0.6.2-20260912-release
-ARG EXECUTOR_RUNTIME_IMAGE=wanglabai-executor:0.6.2-20260912-release
+ARG WORKER_RUNTIME_IMAGE=wanglabai-dsh-worker:0.6.7-20260914-070030
+ARG EXECUTOR_RUNTIME_IMAGE=wanglabai-executor:0.6.7-20260914-070030
+ARG WEBUI_RUNTIME_IMAGE=wanglabai:0.6.7-20260914-072143
 
 FROM ${WORKER_RUNTIME_IMAGE} AS dsh-worker
 USER root
@@ -26,13 +27,15 @@ COPY --chown=user:user wangh/runtime/bundled-skills /opt/wangh/bundled-skills
 COPY --chmod=0755 wangh/runtime/dsh-worker-entrypoint.sh /app/dsh-worker-entrypoint.sh
 USER user
 RUN dsh --version
-ARG BUILD_HASH=0.6.2-20260912-release
-ARG BUILD_VERSION=0.6.2
+ARG BUILD_HASH=0.6.7-20260914-072143
+ARG BUILD_VERSION=0.6.7
 LABEL org.opencontainers.image.version=${BUILD_VERSION} \
       org.opencontainers.image.revision=${BUILD_HASH}
 
 FROM ${EXECUTOR_RUNTIME_IMAGE} AS executor
 USER root
+COPY wangh/runtime/bundled-skills/smart-charts/requirements.txt /opt/wangh/smart-charts-requirements.txt
+RUN python3 -m pip install --no-cache-dir -r /opt/wangh/smart-charts-requirements.txt
 RUN rm -r /usr/local/lib/python3.12/site-packages/open_terminal
 COPY --chown=root:root --chmod=0755 wangh/open-terminal/open_terminal /usr/local/lib/python3.12/site-packages/open_terminal
 COPY --chmod=0755 wangh/open-terminal/entrypoint.sh /app/open-terminal-entrypoint.sh
@@ -40,9 +43,29 @@ COPY --chmod=0755 wangh/runtime/executor-entrypoint.sh /app/executor-entrypoint.
 COPY --chown=user:user --chmod=0644 wangh/runtime/gateway.py /opt/wangh/gateway.py
 COPY --chown=user:user wangh/runtime/bundled-skills /opt/wangh/bundled-skills
 USER user
-ARG BUILD_HASH=0.6.2-20260912-release
-ARG BUILD_VERSION=0.6.2
+ARG BUILD_HASH=0.6.7-20260914-072143
+ARG BUILD_VERSION=0.6.7
 LABEL org.opencontainers.image.source="https://github.com/ArtisanMinds/WanglabAI" \
       org.opencontainers.image.url="https://github.com/ArtisanMinds/WanglabAI" \
       org.opencontainers.image.version=${BUILD_VERSION} \
+      org.opencontainers.image.revision=${BUILD_HASH}
+
+FROM ${WEBUI_RUNTIME_IMAGE} AS webui
+USER root
+RUN rm -r /app/backend /app/build
+COPY --chown=user:user --from=web-artifacts / /app/build/
+COPY --chown=user:user backend /app/backend
+COPY --chown=user:user package.json VERSION_NOTES.md /app/
+COPY --chmod=0755 wangh/runtime/unified-entrypoint.sh /app/unified-entrypoint.sh
+COPY --chmod=0755 wangh/runtime/ensure-provider-config.py /app/ensure-provider-config.py
+COPY --chmod=0755 wangh/runtime/healthcheck.sh /app/healthcheck.sh
+RUN mkdir -p /app/backend/data \
+    && chown user:user /app/backend/data \
+    && chmod -R a+rX /app/backend /app/build
+ARG BUILD_HASH=0.6.7-20260914-072143
+ARG BUILD_VERSION=0.6.7
+ENV BUILD_HASH=${BUILD_HASH} \
+    WEBUI_BUILD_HASH=${BUILD_HASH}
+RUN python -c 'import json, os; artifact = json.load(open("/app/build/webui-build.json")); expected = {"version": os.environ["BUILD_VERSION"], "build_hash": os.environ["BUILD_HASH"]}; assert artifact == expected and expected["build_hash"] != "dev-build", f"Frontend/backend build mismatch: {artifact!r} != {expected!r}"'
+LABEL org.opencontainers.image.version=${BUILD_VERSION} \
       org.opencontainers.image.revision=${BUILD_HASH}

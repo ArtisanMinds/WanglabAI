@@ -97,6 +97,7 @@
 
 	onDestroy(() => {
 		show = false;
+		window.removeEventListener('keydown', handleKeyDown);
 		if (focusTrap) {
 			focusTrap.deactivate();
 		}

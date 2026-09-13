@@ -21,7 +21,6 @@
 	} from '$lib/apis/chats';
 	import {
 		chatId,
-		chatTitle as _chatTitle,
 		chatTitleUpdates,
 		chats,
 		mobile,
@@ -34,7 +33,7 @@
 	} from '$lib/stores';
 
 	import ChatMenu from './ChatMenu.svelte';
-	import DeleteConfirmDialog from '$lib/components/common/ConfirmDialog.svelte';
+	import ConfirmDialog from '$lib/components/common/ConfirmDialog.svelte';
 	import ShareChatModal from '$lib/components/chat/ShareChatModal.svelte';
 	import GarbageBin from '$lib/components/icons/GarbageBin.svelte';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
@@ -45,6 +44,7 @@
 	import Document from '$lib/components/icons/Document.svelte';
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import { pendingChatActions, queueChatAction } from '$lib/utils/chatActions';
+	import { applyChatTitle } from '$lib/utils/chatState';
 
 	export let className = '';
 
@@ -52,6 +52,7 @@
 	export let title;
 	export let createdAt: number | null = null;
 	export let updatedAt: number | null = null;
+	export let now = Date.now();
 	$: displayTitle = $chatTitleUpdates[id] ?? title;
 
 	export let selected = false;
@@ -59,9 +60,8 @@
 
 	export let onDragEnd = () => {};
 
-	function formatTimeAgo(timestamp: number): string {
-		const now = Date.now();
-		const diff = now - timestamp * 1000; // timestamp is in seconds
+	function formatTimeAgo(timestamp: number, now: number): string {
+		const diff = Math.max(0, now - timestamp * 1000);
 
 		const seconds = Math.floor(diff / 1000);
 		const minutes = Math.floor(seconds / 60);
@@ -75,34 +75,50 @@
 		if (days > 0) return $i18n.t('{{COUNT}}d', { COUNT: days, context: 'time_ago' });
 		if (hours > 0) return $i18n.t('{{COUNT}}h', { COUNT: hours, context: 'time_ago' });
 		if (minutes > 0) return $i18n.t('{{COUNT}}m', { COUNT: minutes, context: 'time_ago' });
-		return $i18n.t('1m', { context: 'time_ago' });
+		return $i18n.t('Just now');
 	}
-
-	let mouseOver = false;
 
 	let showShareChatModal = false;
 	let confirmEdit = false;
 
 	let chatTitle = title;
+	let originalTitle = '';
+	let savingTitle = false;
+	let showTitleSaveConfirm = false;
 
-	const editChatTitle = async (id, title) => {
-		if (title === '') {
+	const closeTitleEdit = () => {
+		if (savingTitle) return;
+		confirmEdit = false;
+		showTitleSaveConfirm = false;
+		chatTitle = '';
+	};
+
+	const saveTitle = async () => {
+		if (savingTitle) return;
+		const nextTitle = chatTitle.trim();
+		if (nextTitle === '') {
 			toast.error($i18n.t('Title cannot be an empty string.'));
-		} else {
+			return;
+		}
+		if (nextTitle === originalTitle.trim()) {
+			closeTitleEdit();
+			return;
+		}
+		savingTitle = true;
+		try {
 			const updatedChat = await updateChatById(localStorage.token, id, {
-				title: title
+				title: nextTitle
 			});
-			const savedTitle = updatedChat?.title ?? title;
-			chatTitleUpdates.update((titles) => ({ ...titles, [id]: savedTitle }));
-
-			if (id === $chatId) {
-				_chatTitle.set(savedTitle);
-			}
-
-			currentChatPage.set(1);
-			await chats.set(await getChatList(localStorage.token, $currentChatPage));
-			await pinnedChats.set(await getPinnedChatList(localStorage.token));
-			dispatch('change');
+			const savedTitle = updatedChat?.title ?? nextTitle;
+			applyChatTitle(id, savedTitle);
+			confirmEdit = false;
+			chatTitle = '';
+		} catch (error) {
+			toast.error(`${error}`);
+			await tick();
+			document.getElementById(`chat-title-input-${id}`)?.focus();
+		} finally {
+			savingTitle = false;
 		}
 	};
 
@@ -165,8 +181,6 @@
 
 	let itemElement;
 
-	let doubleClicked = false;
-
 	let dragged = false;
 	let x = 0;
 	let y = 0;
@@ -205,31 +219,48 @@
 		onDragEnd(event);
 	};
 
-	const onClickOutside = (event) => {
-		if (!itemElement.contains(event.target)) {
-			if (confirmEdit) {
-				if (chatTitle !== title) {
-					editChatTitle(id, chatTitle);
-				}
-
-				confirmEdit = false;
-				chatTitle = '';
+	const watchTitleEdit = () => {
+		let frameFocusTimer: ReturnType<typeof setTimeout>;
+		const requestClose = (event?: Event) => {
+			if (!confirmEdit || showTitleSaveConfirm) return;
+			if (savingTitle || chatTitle.trim() !== originalTitle.trim()) {
+				event?.preventDefault();
+				event?.stopImmediatePropagation();
+				if (!savingTitle) showTitleSaveConfirm = true;
+			} else {
+				closeTitleEdit();
 			}
-		}
+		};
+		const outsideClick = (event: MouseEvent) => {
+			if (event.target instanceof Node && !itemElement.contains(event.target)) requestClose(event);
+		};
+		const frameFocus = () => {
+			clearTimeout(frameFocusTimer);
+			frameFocusTimer = setTimeout(() => {
+				// Clicks in the embedded conversation never bubble into this document.
+				if (document.activeElement instanceof HTMLIFrameElement) requestClose();
+			}, 0);
+		};
+		document.addEventListener('click', outsideClick, true);
+		window.addEventListener('blur', frameFocus);
+		return {
+			destroy() {
+				clearTimeout(frameFocusTimer);
+				document.removeEventListener('click', outsideClick, true);
+				window.removeEventListener('blur', frameFocus);
+			}
+		};
 	};
 
 	onMount(() => {
 		const el = itemElement;
 		if (!el) return;
 
-		document.addEventListener('click', onClickOutside, true);
 		el.addEventListener('dragstart', onDragStart);
 		el.addEventListener('drag', onDrag);
 		el.addEventListener('dragend', onDragEndHandler);
 
 		return () => {
-			document.removeEventListener('click', onClickOutside, true);
-
 			el.removeEventListener('dragstart', onDragStart);
 			el.removeEventListener('drag', onDrag);
 			el.removeEventListener('dragend', onDragEndHandler);
@@ -238,21 +269,19 @@
 
 	let showDeleteConfirm = false;
 
-	const chatTitleInputKeydownHandler = (e) => {
+	const chatTitleInputKeydownHandler = (e: KeyboardEvent) => {
+		if (e.isComposing || e.keyCode === 229) return;
 		if (e.key === 'Enter') {
 			e.preventDefault();
-			setTimeout(() => {
-				const input = document.getElementById(`chat-title-input-${id}`);
-				if (input) input.blur();
-			}, 0);
+			void saveTitle();
 		} else if (e.key === 'Escape') {
 			e.preventDefault();
-			confirmEdit = false;
-			chatTitle = '';
+			closeTitleEdit();
 		}
 	};
 
 	const renameHandler = async () => {
+		originalTitle = displayTitle;
 		chatTitle = displayTitle;
 		confirmEdit = true;
 
@@ -270,7 +299,17 @@
 
 <ShareChatModal bind:show={showShareChatModal} chatId={id} />
 
-<DeleteConfirmDialog
+<ConfirmDialog
+	bind:show={showTitleSaveConfirm}
+	title={$i18n.t('Save title changes?')}
+	message={$i18n.t('Save the updated conversation title?')}
+	confirmLabel={$i18n.t('Save')}
+	cancelLabel={$i18n.t('Discard')}
+	on:confirm={saveTitle}
+	on:cancel={closeTitleEdit}
+/>
+
+<ConfirmDialog
 	bind:show={showDeleteConfirm}
 	title={$i18n.t('Delete chat?')}
 	on:confirm={() => {
@@ -280,7 +319,7 @@
 	<div class=" text-sm text-gray-500 flex-1 line-clamp-3">
 		{$i18n.t('This will delete')} <span class="  font-semibold">{displayTitle}</span>.
 	</div>
-</DeleteConfirmDialog>
+</ConfirmDialog>
 
 {#if dragged && x && y}
 	<DragGhost {x} {y}>
@@ -297,19 +336,15 @@
 
 <div
 	id="sidebar-chat-group"
+	data-chat-id={id}
 	bind:this={itemElement}
-	class=" w-full {className} relative group"
+	class="chat-row w-full {className} relative group"
 	class:hidden={$pendingChatActions.has(id)}
 	draggable={!confirmEdit}
-	on:pointermove={() => {
-		mouseOver = true;
-	}}
-	on:pointerleave={() => {
-		mouseOver = false;
-	}}
 >
 	{#if confirmEdit}
 		<div
+			use:watchTitleEdit
 			id="sidebar-chat-item"
 			class=" w-full flex justify-between rounded-xl px-[11px] py-[6px] {id === $chatId ||
 			confirmEdit
@@ -325,23 +360,9 @@
 			<input
 				id="chat-title-input-{id}"
 				bind:value={chatTitle}
+				disabled={savingTitle}
 				class=" bg-transparent w-full outline-hidden mr-10"
 				on:keydown={chatTitleInputKeydownHandler}
-				on:blur={async (e) => {
-					if (doubleClicked) {
-						e.preventDefault();
-						e.stopPropagation();
-
-						await tick();
-						setTimeout(() => {
-							const input = document.getElementById(`chat-title-input-${id}`);
-							if (input) input.focus();
-						}, 0);
-
-						doubleClicked = false;
-						return;
-					}
-				}}
 			/>
 		</div>
 	{:else}
@@ -374,7 +395,6 @@
 				e.preventDefault();
 				e.stopPropagation();
 
-				doubleClicked = true;
 				renameHandler();
 			}}
 			draggable="false"
@@ -393,9 +413,9 @@
 			</div>
 
 			<!-- Time ago indicator -->
-			{#if (updatedAt ?? createdAt) && !mouseOver}
-				<div class="shrink-0 self-center text-[10px] text-gray-400 dark:text-gray-500 pl-2">
-					{formatTimeAgo(updatedAt ?? createdAt)}
+			{#if updatedAt ?? createdAt}
+				<div class="chat-age shrink-0 self-center text-[10px] text-gray-400 dark:text-gray-500 pl-2">
+					{formatTimeAgo(updatedAt ?? createdAt, now)}
 				</div>
 			{/if}
 		</a>
@@ -404,7 +424,7 @@
 	<!-- svelte-ignore a11y-no-static-element-interactions -->
 	<div
 		id="sidebar-chat-item-menu"
-		class="
+		class="chat-actions
 		{id === $chatId || confirmEdit
 			? ($settings?.highContrastMode ?? false)
 				? 'from-gray-100 dark:from-gray-800 selected'
@@ -413,7 +433,7 @@
 				? ($settings?.highContrastMode ?? false)
 					? 'from-gray-100 dark:from-gray-900 selected'
 					: 'from-gray-100 dark:from-gray-950 selected'
-				: 'invisible group-hover:visible from-gray-100 dark:from-gray-950'}
+				: 'from-gray-100 dark:from-gray-950'}
             absolute {className === 'pr-2'
 			? 'right-[8px]'
 			: 'right-1'} top-[4px] py-1 pr-0.5 mr-1.5 pl-5 bg-linear-to-l from-80%
@@ -428,12 +448,10 @@
 					<button
 						class="self-center transition dark:hover:text-white"
 						type="button"
+						aria-label={$i18n.t('Save')}
+						disabled={savingTitle}
 						on:mousedown|preventDefault
-						on:click={async () => {
-							if (chatTitle !== title) await editChatTitle(id, chatTitle);
-							confirmEdit = false;
-							chatTitle = '';
-						}}
+						on:click={saveTitle}
 					>
 						<Check className="size-4" strokeWidth="2" />
 					</button>
@@ -442,17 +460,16 @@
 					<button
 						class="self-center transition dark:hover:text-white"
 						type="button"
+						aria-label={$i18n.t('Cancel')}
+						disabled={savingTitle}
 						on:mousedown|preventDefault
-						on:click={() => {
-							confirmEdit = false;
-							chatTitle = '';
-						}}
+						on:click={closeTitleEdit}
 					>
 						<XMark className="size-4" strokeWidth="2" />
 					</button>
 				</Tooltip>
 			</div>
-		{:else if shiftKey && mouseOver}
+		{:else if shiftKey}
 			<div class=" flex items-center self-center space-x-1.5">
 				<Tooltip content={$i18n.t('Archive')} className="flex items-center">
 					<button
@@ -545,3 +562,21 @@
 		></button>
 	{/if}
 </div>
+
+<style>
+	.chat-actions {
+		visibility: hidden;
+	}
+
+	.chat-row:hover > .chat-actions,
+	.chat-row:focus-within > .chat-actions,
+	.chat-actions.selected {
+		visibility: visible;
+	}
+
+	.chat-row:hover .chat-age,
+	.chat-row:focus-within .chat-age,
+	.chat-row:has(> .chat-actions.selected) .chat-age {
+		visibility: hidden;
+	}
+</style>

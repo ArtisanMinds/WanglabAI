@@ -188,6 +188,29 @@ describe('WorkspaceManager', () => {
 })
 
 describe('WorkspaceRuntime', () => {
+  it('shares simultaneous directory reads only within one session and keeps cancellation independent', async () => {
+    const ctx = new Context()
+    const api = new FakeApiClient()
+    const runtime = new WorkspaceRuntime(ctx, api, new SessionRuntime(ctx, api, fakeRemote()))
+    const gate = deferred<Awaited<ReturnType<FakeApiClient['onListDirectory']>>>()
+    api.onListDirectory = () => gate.promise
+    const first = new AbortController()
+    const cancelled = runtime.listDirectory('/workspace', first.signal, sid('a'))
+    const kept = runtime.listDirectory('/workspace', undefined, sid('a'))
+    const otherSession = runtime.listDirectory('/workspace', undefined, sid('b'))
+    await Promise.resolve()
+    expect(api.callsOf('host.listDirectory')).toHaveLength(2)
+    const rejected = expect(cancelled).rejects.toMatchObject({ name: 'AbortError' })
+    first.abort()
+    await rejected
+    const listing = { path: '/workspace', home: '/workspace', crumbs: [], entries: [], truncated: false }
+    gate.resolve(ok(listing))
+    await expect(kept).resolves.toEqual(listing)
+    await expect(otherSession).resolves.toEqual(listing)
+    await runtime.listDirectory('/workspace', undefined, sid('a'))
+    expect(api.callsOf('host.listDirectory')).toHaveLength(3)
+  })
+
   it('feeds readiness and recent-Workspace targeting without changing Host order', async () => {
     const ctx = new Context()
     const api = new FakeApiClient()

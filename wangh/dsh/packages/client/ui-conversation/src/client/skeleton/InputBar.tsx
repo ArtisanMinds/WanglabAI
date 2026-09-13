@@ -22,6 +22,7 @@ import type {} from '@deepseek-ai/dsh-goal/client'
 // wire types: apiproxy's sessions contract declares it, and client-runtime's
 // api-remotes import already places it in every client program.
 import type { Translate } from '@deepseek-ai/dsh-client-ui-slots'
+import type { TokenSpan } from '@deepseek-ai/dsh-client-ui-input-trigger/client'
 import type { ComposerBarProps } from '../contract/slots.ts'
 import type { DraftFileAttachment } from '../contract/attachments.ts'
 import { deriveDecorations } from '../input/decorations.ts'
@@ -31,6 +32,8 @@ import { localizeCompactOutcome } from '../locales.ts'
 import { ReferenceIcon } from '../reference/ReferenceIcon.tsx'
 import { ContextMeter } from './ContextMeter.tsx'
 import { PermissionSelect } from './PermissionSelect.tsx'
+import { useUploadQueue } from './useUploadQueue.ts'
+import { UploadProgressList } from './UploadProgressList.tsx'
 import { isSafariBrowser, repairSafariTextareaLayout } from './safari.ts'
 import css from './InputBar.module.css'
 
@@ -42,8 +45,8 @@ const NO_FILES: readonly DraftFileAttachment[] = []
 export type InputBarProps = ComposerBarProps
 
 export function InputBar({
-  useSession, useInput, inputActions, keyboard, addImages, uploadFiles, removeImage, draftImages, openFile, removeFile,
-  resolveSubmitMode, stop, command, t,
+  useSession, useInput, inputActions, keyboard, addImages, uploadFiles, uploadText, readPastedText, removeImage, draftImages, openFile, removeFile,
+  resolveSubmitMode, stop, command, setPermission, t,
   renderSlot, useNotices, useLexicon, useMenuLauncher, useCtrlEnterToSend,
   useProjection, sessionId, variant, disabled: inert = false, blocked,
   workspacePickerOpen = false, onRequestWorkspace,
@@ -85,22 +88,17 @@ export function InputBar({
   // prompt failures): the seq keys the Toast so an identical repeated message
   // restarts the hold-then-fade cycle instead of reusing the faded one.
   const [toast, setToast] = useState<{ seq: number; text: string; kind: 'error' | 'success' } | null>(null)
-  const [uploadingFiles, setUploadingFiles] = useState(false)
+  const uploads = useUploadQueue(String(sessionId ?? ''))
+  const uploadingFiles = uploads.busy
   const [expanded, setExpanded] = useState(false)
-  const uploadRef = useRef<AbortController | null>(null)
+  const pasteRestore = useRef<AbortController | null>(null)
+  useEffect(() => () => { pasteRestore.current?.abort(); pasteRestore.current = null }, [sessionId])
   const toastSeq = useRef(0)
   const showToast = useCallback((text: string, kind: 'error' | 'success' = 'error') => {
     toastSeq.current += 1
     setToast({ seq: toastSeq.current, text, kind })
   }, [])
   const dismissToast = useCallback(() => { setToast(null) }, [])
-  useEffect(() => {
-    setUploadingFiles(false)
-    return () => {
-      uploadRef.current?.abort()
-      uploadRef.current = null
-    }
-  }, [sessionId])
   // The deployment's image-intake limits (absent while no attachment service
   // is composed — the pre-check below then defers entirely to the host).
   const imageLimits = useProjection('imageLimits')
@@ -121,6 +119,12 @@ export function InputBar({
     if (notice?.level === 'error') showToast(localizeCompactOutcome(notice.text, t))
   }, [notice, showToast, t])
   const inputRef = useRef<HTMLTextAreaElement | null>(null)
+  const selectionOwnerRef = useRef(keyboard)
+  const editorSelectionRef = useRef<{
+    draftRev: number
+    observed: boolean
+    pending: TokenSpan | undefined
+  } | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const cardRef = useRef<HTMLDivElement | null>(null)
   const scrollRef = useRef<HTMLDivElement | null>(null)
@@ -253,6 +257,41 @@ export function InputBar({
     revealCaret(caret ?? el.value.length)
   }
 
+  useLayoutEffect(() => {
+    const el = inputRef.current
+    if (keyboard === undefined || el === null) return
+    const selection = { draftRev: keyboard.snapshot.draftRev, observed: false, pending: undefined as TokenSpan | undefined }
+    editorSelectionRef.current = selection
+    if (selectionOwnerRef.current !== keyboard) el.setSelectionRange(el.value.length, el.value.length)
+    selectionOwnerRef.current = keyboard
+    const unbind = keyboard.bindSelection(() => {
+      if (el.disabled || el.readOnly) return undefined
+      if (selection.pending?.draftRev === keyboard.snapshot.draftRev) return selection.pending
+      if (!selection.observed) return undefined
+      return { ...selectionOf(el), draftRev: selection.draftRev }
+    }, (span) => { selection.pending = span })
+    return () => {
+      unbind()
+      if (editorSelectionRef.current === selection) editorSelectionRef.current = null
+    }
+  }, [keyboard, sessionId])
+
+  // Read the native selection only when inserting; restore before paint after
+  // the machine publishes the new draft. Revision checks reject stale edits.
+  useLayoutEffect(() => {
+    const selection = editorSelectionRef.current
+    const el = inputRef.current
+    if (selection === null || input === undefined || el === null) return
+    selection.draftRev = input.draftRev
+    const pending = selection.pending
+    selection.pending = undefined
+    if (pending?.draftRev !== input.draftRev || el.disabled || el.readOnly) return
+    el.focus({ preventScroll: true })
+    el.setSelectionRange(pending.start, pending.end)
+    selection.observed = true
+    revealCaret(pending.end)
+  }, [keyboard, input?.draftRev])
+
   // Unlock (mount / session switch) returns focus to the box after the
   // Workspace picker closes. While that picker is open its text fields own
   // focus; an asynchronous first-session activation must not redirect the
@@ -268,6 +307,7 @@ export function InputBar({
     const el = inputRef.current
     if (locked || workspacePickerOpen || el === null) return
     el.focus({ preventScroll: true })
+    if (editorSelectionRef.current !== null) editorSelectionRef.current.observed = true
     revealSelectionFocus(el)
   }, [locked, sessionId, workspacePickerOpen])
 
@@ -341,7 +381,7 @@ export function InputBar({
     if (input === undefined || keyboard === undefined || inputActions === undefined) return
     // Shift+Enter is the native newline UNCONDITIONALLY — decided before the
     // IME guard so a composition-closing Shift+Enter still breaks the line.
-    if (e.key === 'Enter' && e.shiftKey) return
+    if (e.key === 'Enter' && e.shiftKey && !(ctrlEnterToSend && (e.ctrlKey || e.metaKey))) return
     // keyCode 229 is the legacy IME-composition signal engines emit without isComposing.
     // oxlint-disable-next-line typescript/no-deprecated
     const composing = composingRef.current || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229
@@ -391,7 +431,7 @@ export function InputBar({
     }
     if (e.key !== 'Enter') return
     if (composing) return
-    if (uploadRef.current !== null) {
+    if (uploads.isBusy()) {
       e.preventDefault()
       return
     }
@@ -403,6 +443,7 @@ export function InputBar({
       return
     }
     const accelerated = e.ctrlKey || e.metaKey
+    const alternate = accelerated && (!ctrlEnterToSend || e.shiftKey)
     if (!accelerated && (ctrlEnterToSend || touchInput)) return
     e.preventDefault()
     if (e.repeat) return // held-down Enter must not machine-gun sends
@@ -412,13 +453,13 @@ export function InputBar({
     // still-pending queued message into the running turn (the dock's per-row
     // steer button applied to the whole queue). Steering needs the same
     // window as the per-row button: a running ordinary session.
-    if (accelerated && !ctrlEnterToSend && canSteerQueue) {
+    if (alternate && canSteerQueue) {
       keyboard.steerQueue()
       return
     }
     keyboard.submit(resolveSubmitMode(
       running,
-      accelerated && !ctrlEnterToSend ? 'accelerated' : 'enter',
+      alternate ? 'accelerated' : 'enter',
       subagent === null,
     ))
   }
@@ -476,6 +517,12 @@ export function InputBar({
       return
     }
     e.preventDefault()
+    if (files.length === 0 && text.length > 1000 && uploadText !== undefined) {
+      uploads.enqueue([{ name: t('file.pastedText'), run: async (signal, progress) => {
+        await uploadText(text, signal, progress)
+      } }])
+      return
+    }
     const el = e.currentTarget
     const sel = selectionOf(el)
     // Sync components stay empty at this layer: hot-snapshot matching needs
@@ -521,7 +568,7 @@ export function InputBar({
   }, [addImages, attachments, imageLimits, showToast, t])
 
   const intakeFiles = useCallback((files: readonly File[]): void => {
-    if (files.length === 0 || uploadRef.current !== null) return
+    if (files.length === 0) return
     const images = files.filter(file => NATIVE_IMAGE_TYPES.has(file.type))
     const workspaceFiles = files.filter(file => !NATIVE_IMAGE_TYPES.has(file.type))
     if (images.length > 0) intakeImages(images)
@@ -530,27 +577,12 @@ export function InputBar({
       showToast(t('file.uploadUnavailable'))
       return
     }
-    const controller = new AbortController()
-    uploadRef.current = controller
-    setUploadingFiles(true)
-    void uploadFiles(workspaceFiles, controller.signal)
-      .then((paths) => {
-        if (controller.signal.aborted) return
-        if (paths.length === 0) return
-        showToast(t('file.uploaded', { count: paths.length }), 'success')
-      })
-      .catch((reason: unknown) => {
-        if (controller.signal.aborted) return
-        showToast(reason instanceof Error ? reason.message : String(reason))
-      })
-      .finally(() => {
-        if (controller.signal.aborted) return
-        uploadRef.current = null
-        setUploadingFiles(false)
-      })
-  }, [intakeImages, showToast, t, uploadFiles])
+    uploads.enqueue(workspaceFiles.map(file => ({ name: file.name, run: async (signal, progress) => {
+      await uploadFiles([file], signal, progress)
+    } })))
+  }, [intakeImages, showToast, t, uploadFiles, uploads.enqueue])
 
-  const canAcceptDrop = !locked && !machineBusy && !uploadingFiles
+  const canAcceptDrop = !locked && !machineBusy
     && (addImages !== undefined || uploadFiles !== undefined)
 
   const selectFiles = (event: ChangeEvent<HTMLInputElement>): void => {
@@ -567,6 +599,10 @@ export function InputBar({
     void e
   }
 
+  const onFocus = (): void => {
+    if (editorSelectionRef.current !== null) editorSelectionRef.current.observed = true
+  }
+
   // Button presses steal focus from the textarea; suppress at mousedown so
   // typing continues seamlessly. `preventScroll` for the same reason as the
   // unlock effect, and with no reveal of its own: the caret has not moved, and
@@ -576,10 +612,8 @@ export function InputBar({
     inputRef.current?.focus({ preventScroll: true })
   }
 
-  // Ordinary sessions retain their primary Send/Stop toggle. A continuable
-  // child keeps Send as the primary action and exposes Stop independently so
-  // pointer users can queue follow-ups while its current turn is running.
-  const primaryStops = running && subagent === null
+  // A draft takes precedence over Stop, including file-only follow-ups.
+  const primaryStops = running && subagent === null && empty
   const interruptible = running && continuable
   const primaryLabel = primaryStops ? t('input.stop') : t('input.send')
   const onPrimary = (): void => {
@@ -587,17 +621,19 @@ export function InputBar({
       stop?.()
       return
     }
-    if (inputActions === undefined) return // absent machine: the button is disabled
+    if (keyboard === undefined) return // absent machine: the button is disabled
     /* v8 ignore next -- defensive: the primary button is disabled while empty||disabled, so a click cannot reach the false arm. */
-    if (!empty && !disabled && !machineBusy && !uploadingFiles) inputActions.submit()
+    if (!empty && !disabled && !machineBusy && !uploadingFiles) {
+      keyboard.submit(resolveSubmitMode(running, 'enter', subagent === null))
+    }
   }
 
   // The Access seat: the projection-fed permission chip (renders nothing
   // while the permissions key is absent — permission-less host or Draft —
   // or while the command face is absent with the session).
-  const accessSelect: ReactNode = command === undefined
+  const accessSelect: ReactNode = setPermission === undefined
     ? null
-    : <PermissionSelect key={sessionId} value={permissions} locked={locked} command={command} t={t} />
+    : <PermissionSelect key={sessionId} value={permissions} locked={locked || running} setPermission={setPermission} t={t} />
 
   // Mirror-layer decorations: a visible backdrop with transparent textarea
   // text. Claim tokens and references retain the draft's own glyph metrics,
@@ -746,12 +782,32 @@ export function InputBar({
           onRemoveImage: (id) => { removeImage?.(id) },
           onRemoveFile: (path) => { removeFile?.(path) },
           onOpenFile: (path) => { openFile?.(path) },
+          onRestoreText: (path) => {
+            const file = files.find(file => file.path === path)
+            const el = inputRef.current
+            if (file?.pastedText === undefined || keyboard === undefined || readPastedText === undefined || el === null || locked || machineBusy) return
+            pasteRestore.current?.abort()
+            const controller = new AbortController()
+            pasteRestore.current = controller
+            void readPastedText(path, controller.signal).then(text => {
+              if (controller.signal.aborted || !keyboard.snapshot.files.some(file => file.path === path)
+                || keyboard.snapshot.phase === 'adjudicating' || keyboard.snapshot.phase === 'submitting') return
+              const selection = selectionOf(el)
+              keyboard.pasteBegin(text, selection)
+              removeFile?.(path)
+              restoreCaret(el, selection.start + text.length)
+              el.focus({ preventScroll: true })
+            }).catch(reason => {
+              if (!controller.signal.aborted) showToast(reason instanceof Error ? reason.message : String(reason))
+            }).finally(() => { if (pasteRestore.current === controller) pasteRestore.current = null })
+          },
           locked: locked || machineBusy,
           dropLimits: imageLimits === undefined ? undefined : {
             count: imageLimits.maxImagesPerMessage,
             size: imageSizeText(imageLimits.maxImageBytes),
           },
         })}
+        <UploadProgressList rows={uploads.rows} retry={uploads.retry} remove={uploads.remove} t={t} />
         {/* Decorated drafts share one scrollport for text, highlights, and caret. */}
         <div ref={scrollRef} className={clsx(css.scroll, nativeSizing && css.nativeSizing)} data-input-scroll>
           <div className={css.grow}>
@@ -782,11 +838,12 @@ export function InputBar({
                   // while it shows, the whole-queue gesture is genuinely available
                   // (the gate never consults plan mode), so the actionable hint wins.
                   : canSteerQueue
-                    ? t('placeholder.steerQueue')
+                    ? t('placeholder.steerQueue', { key: ctrlEnterToSend ? 'Cmd/Ctrl+Shift+Enter' : 'Cmd/Ctrl+Enter' })
                     : planActive ? t('placeholder.plan') : t('placeholder.default'))}
               rows={2}
               onChange={onChange}
               onKeyDown={onKeyDown}
+              onFocus={onFocus}
               onSelect={onSelect}
               onCopy={(e) => { onCopyOrCut(e, false) }}
               onCut={(e) => { onCopyOrCut(e, true) }}

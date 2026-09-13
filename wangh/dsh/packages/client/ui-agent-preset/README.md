@@ -2,7 +2,11 @@
 
 English | [中文](README.zh.md)
 
+WanglabAI's Market mode tab stores the authenticated user's default through the same mode settings. A same-origin parent notification refreshes the roster and next-session fallback while preserving the current conversation's composition and any explicit staged choice.
+
 Built-in Chat labels and menu choices use blue; Work uses orange. Known system labels render with these colors while the roster loads, and user-authored presets retain neutral styling.
+
+Mode descriptions identify subagents as optional and off by default. The conversation's Extensions switch owns delegation consent in Work and custom modes.
 
 The agent-preset surfaces: a General-settings row choosing which [preset](../../preset/agent-presets/README.md) new sessions are composed from, a chip on the new-session screen choosing the next session's, a read-only label in the session header, and a settings section that manages the roster — copy, delete, default, and the way into a preset's own files.
 

@@ -41,9 +41,7 @@ export function validateFetchUrl(input: string, maxUrlLength: number): URL {
 }
 
 /**
- * Two URLs are same-origin when scheme, hostname, and port match. A redirect
- * that crosses origins is refused so each new origin requires a fresh tool call
- * (and thus a fresh provider/permission decision).
+ * Two URLs are same-origin when scheme, hostname, and port match.
  *
  * @param a - one of the two URLs to compare.
  * @param b - the other URL to compare.
@@ -51,6 +49,20 @@ export function validateFetchUrl(input: string, maxUrlLength: number): URL {
  */
 export function isSameOrigin(a: URL, b: URL): boolean {
   return a.protocol === b.protocol && a.hostname === b.hostname && a.port === b.port
+}
+
+/**
+ * Permit anonymous same-origin redirects and same-host HTTP-to-HTTPS upgrades
+ * on default ports. Downgrades, host changes, and other port changes require
+ * a new request; this policy does not apply to credential-bearing providers.
+ * @param source - current validated request URL.
+ * @param target - validated redirect destination.
+ * @returns whether the anonymous fetcher may follow this hop.
+ */
+export function canFollowRedirect(source: URL, target: URL): boolean {
+  return isSameOrigin(source, target)
+    || (source.protocol === 'http:' && target.protocol === 'https:'
+      && source.hostname === target.hostname && source.port === '' && target.port === '')
 }
 
 /**

@@ -19,6 +19,7 @@ import type {
   AgentStatus,
 } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent-presets/types'
+import type {} from '@deepseek-ai/dsh-permission-presets'
 import { AttachmentError, admitEncodedImages } from '@deepseek-ai/dsh-attachment'
 import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import {
@@ -183,6 +184,8 @@ export interface SessionToolSelectionEventData {
   readonly tools: string[]
   /** Explicit selection, absent on legacy automatically disabled defaults. */
   readonly source?: 'user'
+  /** Explicit delegation consent; legacy tool selections do not grant it. */
+  readonly subagentsEnabled?: boolean
 }
 
 /** Exact auxiliary model request used to derive chat tags. */
@@ -671,7 +674,8 @@ function sessionToolSelection(session: Pick<Session, 'events'>): readonly string
       && previous.data.source === undefined
       && previous.data.skills.length === 0
       && !session.events.slice(0, index - 1).some(item => item.type === 'tool/selection' || item.type === 'turn/start')
-    return initialDefault ? undefined : event.data.tools
+    return initialDefault ? undefined : event.data.tools.filter(name =>
+      !SUBAGENT_NATIVE_TOOL_NAMES.has(name) || event.data.subagentsEnabled === true)
   }
   return undefined
 }
@@ -682,9 +686,11 @@ const CORE_NATIVE_TOOL_NAMES = new Set([
 ])
 const WORK_NATIVE_TOOL_NAMES = new Set([
   'skill', 'web_search', 'lsp', 'todo_write', 'get_goal', 'create_goal', 'update_goal', 'job_output', 'job_list', 'job_kill',
-  'subagent', 'subagent_fork', 'send_message', 'interrupt_agent', 'list_agents', 'workflow', 'ralph',
+  'interrupt_agent', 'list_agents',
   'ask_user_question',
 ])
+/** Every installed entry point that can start or resume delegated model work. */
+const SUBAGENT_NATIVE_TOOL_NAMES = new Set(['subagent', 'subagent_fork', 'send_message', 'workflow', 'ralph'])
 
 /** Chat exposes only ordinary tools and its optional search capability. */
 function selectablePresetTool(name: string, preset: string | undefined): boolean {
@@ -697,9 +703,10 @@ function requiredPresetTool(name: string, preset: string | undefined): boolean {
     && (CORE_NATIVE_TOOL_NAMES.has(name) || (preset === 'standard' && WORK_NATIVE_TOOL_NAMES.has(name)))
 }
 
-/** Work provides its native tools; Chat search remains opt-in. */
+/** Delegation always requires consent; Chat search also remains opt-in. */
 function defaultPresetTool(name: string, preset: string | undefined): boolean {
-  return (preset !== 'minimal' && preset !== 'standard') || requiredPresetTool(name, preset)
+  return !SUBAGENT_NATIVE_TOOL_NAMES.has(name)
+    && ((preset !== 'minimal' && preset !== 'standard') || requiredPresetTool(name, preset))
 }
 
 /** Advance the Session-list hint projection by one committed event. */
@@ -785,8 +792,8 @@ function directoryError(error: unknown): RpcError {
 /** Hard wire bounds for browser workspace previews. These are intentionally
  * lower than the model-facing filesystem limits: a browser RPC must never
  * buffer an unbounded artifact or create a multi-megabyte DOM node by accident. */
-export const WORKSPACE_FILE_MAX_BYTES = 16 * 1024 * 1024
-const WORKSPACE_TEXT_MAX_BYTES = 4 * 1024 * 1024
+export const WORKSPACE_FILE_MAX_BYTES = 20 * 1024 * 1024
+const WORKSPACE_TEXT_MAX_BYTES = WORKSPACE_FILE_MAX_BYTES
 /** Bound one session-scoped directory response independently of filesystem size. */
 export const WORKSPACE_DIRECTORY_MAX_ENTRIES = 1000
 
@@ -1165,6 +1172,12 @@ function subagentPromptError(
   }
   if (error instanceof SubagentError) {
     switch (error.code) {
+      case 'SUBAGENTS_DISABLED':
+        return err(request, {
+          code: 'subagent-delivery-unavailable',
+          message: 'Subagents are disabled for this conversation.',
+          details: { childSessionId },
+        })
       case 'NOT_RESUMABLE':
         return err(request, {
           code: 'subagent-not-resumable',
@@ -1506,6 +1519,20 @@ function validateSessionToolWireDefinition(tool: SessionToolDefinition): void {
  */
 export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiProxy {
   const sessionExportCompressionLevel = defaults.sessionExportCompressionLevel ?? DEFAULT_SESSION_LOG_COMPRESSION_LEVEL
+  ctx.on('subagent/authorize', (parent) => {
+    let root = parent.session
+    while (root.header.origin === 'subagent') {
+      const ancestor = root.header.parentSession === undefined ? undefined : ctx.sessions.get(root.header.parentSession)
+      if (ancestor === undefined) {
+        throw new SubagentError('The parent conversation is unavailable for subagent authorization.', 'SUBAGENTS_DISABLED')
+      }
+      root = ancestor
+    }
+    if (resolveSessionPreset(root) === 'minimal'
+      || !sessionToolSelection(root)?.some(name => SUBAGENT_NATIVE_TOOL_NAMES.has(name))) {
+      throw new SubagentError('Subagents are disabled for this conversation. Enable Subagents in Extensions before delegating work.', 'SUBAGENTS_DISABLED')
+    }
+  })
   /** The seed model each create/resume declares; re-read so it never goes stale. */
   const agentOptions = (): AgentOptions => {
     const { provider, model } = defaults.defaultModelSelection()
@@ -1882,7 +1909,11 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
   ): () => void {
     const dispose = tools.select(selected)
     try {
-      if (record) agent.session.append('tool/selection', { tools: [...selected], ...(source === undefined ? {} : { source }) })
+      if (record) agent.session.append('tool/selection', {
+        tools: [...selected],
+        subagentsEnabled: selected.some(name => SUBAGENT_NATIVE_TOOL_NAMES.has(name)),
+        ...(source === undefined ? {} : { source }),
+      })
     } catch (error: unknown) {
       dispose()
       throw error
@@ -1897,7 +1928,6 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
     const agent = agentCtx.agent
     if (agent === undefined) throw new Error('api-proxy: tool setup has no scoped agent')
     const recorded = sessionToolSelection(agent.session)
-    if (recorded === undefined && agentPreset !== 'minimal' && agentPreset !== 'standard') return
     const tools = agentCtx.get('tools')
     if (tools === undefined) {
       if (recorded === undefined) return
@@ -2393,6 +2423,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
     cwd: string,
     checkPersistedIdentity: boolean,
     presetId?: string,
+    permissionPreset?: string,
   ): Promise<Agent> {
     await agentLifecycle.beforeResolve(sessionId)
     let creation = sessionCreations.get(sessionId)
@@ -2457,7 +2488,15 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
             cwd,
             ...(composition.agentPreset === undefined ? {} : { agentPreset: composition.agentPreset }),
           },
-          setup: composition.setup,
+          setup: async (agentCtx) => {
+            await composition.setup(agentCtx)
+            if (permissionPreset !== undefined) {
+              const permissions = agentCtx.get('permissionPresets')
+              const agent = agentCtx.agent
+              if (permissions === undefined || agent === undefined) throw new Error('Conversation permissions are unavailable')
+              permissions.set(agent.session, permissionPreset)
+            }
+          },
         })
         agentLifecycle.retain(handle)
         return handle.agent
@@ -2950,7 +2989,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
         const cwd = workspace?.path ?? request.payload.cwd ?? defaults.cwd
         const requestedPreset = request.payload.agentPreset
         try {
-          await ensureSession(sessionId, cwd, request.payload.sessionId !== undefined, requestedPreset)
+          await ensureSession(sessionId, cwd, request.payload.sessionId !== undefined, requestedPreset, request.payload.permissionPreset)
         } catch (error: unknown) {
           if (error instanceof AgentPresetConflict) {
             return err(request, {
@@ -3275,6 +3314,25 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
           return await operation
         } finally {
           if (sessionToolSwitches.get(sessionId) === chain) sessionToolSwitches.delete(sessionId)
+        }
+      },
+
+      async setPermission(request, signal) {
+        const { sessionId, preset, closeTerminals } = request.payload
+        const found = await agentFor(sessionId)
+        if ('error' in found) return err(request, found.error)
+        const permissions = found.agent.ctx.get('permissionPresets')
+        if (permissions === undefined) {
+          return err(request, { code: 'permission-unavailable', message: 'Conversation permissions are unavailable', details: {} })
+        }
+        if (found.agent.status !== 'idle') {
+          return err(request, { code: 'agent-busy', message: 'Stop the current response before changing permissions', details: { reason: 'response-running' } })
+        }
+        try {
+          const applied = await permissions.change(found.agent, preset, closeTerminals === true, signal)
+          return ok(request, { applied, currentValue: permissions.current(found.agent.session.events) })
+        } catch (error: unknown) {
+          return err(request, { code: 'permission-change-failed', message: String(error), details: {} })
         }
       },
 
@@ -5014,6 +5072,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
                 enabled: requiredPresetTool(tool.name, preset)
                   || (enabled?.has(tool.name) ?? defaultPresetTool(tool.name, preset)),
                 required: requiredPresetTool(tool.name, preset),
+                ...(SUBAGENT_NATIVE_TOOL_NAMES.has(tool.name) ? { group: 'subagents' as const } : {}),
               }))
               .sort((left, right) => left.name.localeCompare(right.name)),
           })
@@ -5061,11 +5120,14 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
               })
             }
             const requested = new Set(request.payload.tools)
+            const subagentsEnabled = request.payload.subagentsEnabled
+              ?? sessionToolSelection(agent.session)?.some(name => SUBAGENT_NATIVE_TOOL_NAMES.has(name))
+              ?? false
             const selected = catalog
               .filter(
                 tool =>
-                  requested.has(tool.name) ||
-                  requiredPresetTool(tool.name, agentPreset),
+                  (requested.has(tool.name) || requiredPresetTool(tool.name, agentPreset))
+                  && (!SUBAGENT_NATIVE_TOOL_NAMES.has(tool.name) || subagentsEnabled),
               )
               .map(tool => tool.name)
             replaceToolSelection(agent, tools, selected, true, 'user')

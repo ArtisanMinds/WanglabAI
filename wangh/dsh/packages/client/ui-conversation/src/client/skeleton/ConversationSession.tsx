@@ -3,7 +3,7 @@
 import { useEffect, useSyncExternalStore } from 'react'
 import clsx from 'clsx'
 import {
-  dshEmbedded,
+  dshEmbedded, dshReadOnly,
   type SessionId, type SessionListState, type SessionSummary,
 } from '@deepseek-ai/dsh-client-runtime/client'
 import type {
@@ -86,6 +86,7 @@ export function ConversationSessionHeader({
   const selectedId = useStore(s => s.view)
   const active = resolveActiveView(tabs, selectedId, initialView)
   const embedded = dshEmbedded()
+  const readOnly = dshReadOnly()
   const hostTitle = useEmbeddedChatTitle(title => title)
   const ancestry = useSessions(
     s => deriveAncestry(s, sessionId, embedded, hostTitle, t('session.untitled')),
@@ -93,7 +94,7 @@ export function ConversationSessionHeader({
   )
   const composerPhase = useSession(s => s.composerPhase)
   const blank = useSession(s => s.blank)
-  const hideChrome = active?.id === DEFAULT_VIEW_ID
+  const hideChrome = !readOnly && active?.id === DEFAULT_VIEW_ID
     && (hostDraft || (blank && composerPhase === 'blank'))
 
   return (
@@ -107,7 +108,7 @@ export function ConversationSessionHeader({
     >
       {(!hideChrome || embedded) && (
         <>
-          <div className={css.titleRow}>
+          {!readOnly && <div className={css.titleRow}>
             {!hideChrome && (
               <div className={css.titleCluster}>
                 <nav className={css.crumbs} aria-label={t('session.hierarchy')}>
@@ -127,7 +128,9 @@ export function ConversationSessionHeader({
                       </span>
                     )
                   })}
-                  {ancestry.length === 0 && <span className={css.crumbCurrent}>{sessionId}</span>}
+                  {ancestry.length === 0 && <span className={css.crumbCurrent}>
+                    {embedded ? hostTitle ?? t('session.untitled') : sessionId}
+                  </span>}
                 </nav>
                 <div className={css.headerActions}>
                   {renderSlot('conversation.session.header.actions', {})}
@@ -137,7 +140,7 @@ export function ConversationSessionHeader({
             <div className={css.headerUtilities}>
               {renderSlot('conversation.session.header.utilities', {})}
             </div>
-          </div>
+          </div>}
           {!hideChrome && tabs.length > 1 && (
             <div className={css.tabs} role="tablist">
               {tabs.map(viewTab => (

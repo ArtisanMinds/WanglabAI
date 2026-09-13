@@ -14,6 +14,7 @@ interface DshEmbedGlobals {
   __DSH_SESSION_ID__?: unknown
   __DSH_WORKSPACE_ROOT__?: unknown
   __DSH_EMBEDDED__?: unknown
+  __DSH_READ_ONLY__?: unknown
   __WANGH_WORKSPACE__?: unknown
   __DSH_MODEL_IDENTITY__?: unknown
   __DSH_MODEL_ICON_URL__?: unknown
@@ -30,7 +31,7 @@ export const DSH_EMBEDDED_REBOUND_MESSAGE = 'wangh:dsh:chat-rebound'
 export const DSH_EMBEDDED_CHAT_TITLE_MESSAGE = 'wangh:dsh:chat-title'
 /** Browser event emitted after the host title projection changes. */
 export const DSH_EMBEDDED_CHAT_TITLE_EVENT = 'wangh:chat-title'
-/** Frame-to-host notification emitted once when a browser draft is admitted. */
+/** Frame-to-host notification emitted after each accepted browser prompt. */
 export const DSH_EMBEDDED_PROMPT_ACCEPTED_MESSAGE = 'wangh:dsh:prompt-accepted'
 
 /** Validated WangH chat target applied to the resident runtime. */
@@ -49,6 +50,14 @@ export interface DshEmbeddedTarget {
 
 function globals(): DshEmbedGlobals {
   return globalThis as typeof globalThis & DshEmbedGlobals
+}
+
+/**
+ * Whether the embedding host exposes a conversation for inspection only.
+ * @returns true when the host disabled conversation mutations.
+ */
+export function dshReadOnly(): boolean {
+  return globals().__DSH_READ_ONLY__ === true
 }
 
 function validBasePath(value: unknown): value is string {
@@ -242,10 +251,10 @@ export function dshInjectedSessionBlank(): boolean | undefined {
 }
 
 /**
- * Materialize the current embedded draft after native prompt acceptance.
+ * Publish accepted activity and materialize the current draft on its first prompt.
  * @param sessionId - the accepted session; another active draft is left unchanged.
  */
-export function publishDshEmbeddedDraftAccepted(sessionId: SessionId): void {
+export function publishDshEmbeddedPromptAccepted(sessionId: SessionId): void {
   const host = globals()
   const parent = host.__DSH_EMBED_HOST__
   if (typeof window === 'undefined' || parent === undefined) return
@@ -253,13 +262,14 @@ export function publishDshEmbeddedDraftAccepted(sessionId: SessionId): void {
   const workspace = host.__WANGH_WORKSPACE__
   if (typeof workspace !== 'object' || workspace === null) return
   const current = workspace as Record<string, unknown>
-  if (current.chatPath !== '/'
-    || current.sessionId !== sessionId
+  if (current.sessionId !== sessionId
     || typeof current.chatId !== 'string'
     || current.chatId === '') return
-  const next = { ...current, chatPath: `/c/${encodeURIComponent(current.chatId)}` }
-  host.__WANGH_WORKSPACE__ = next
-  window.dispatchEvent(new CustomEvent('wangh:workspace-bound', { detail: next }))
+  if (current.chatPath === '/') {
+    const next = { ...current, chatPath: `/c/${encodeURIComponent(current.chatId)}` }
+    host.__WANGH_WORKSPACE__ = next
+    window.dispatchEvent(new CustomEvent('wangh:workspace-bound', { detail: next }))
+  }
   const origin = window.location.origin
   parent.postMessage({
     type: DSH_EMBEDDED_PROMPT_ACCEPTED_MESSAGE,

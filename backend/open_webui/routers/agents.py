@@ -154,6 +154,9 @@ def _env_nonnegative_int(name: str, default: int) -> int:
     return max(0, value)
 
 
+_RELAY_STREAM_DRAIN_SECONDS = min(
+    5.0, _env_nonnegative_float("WANGLAB_RELAY_STREAM_DRAIN_SECONDS", 2.0)
+)
 _RELAY_RECONCILE_INTERVAL_SECONDS = max(
     65.0,
     _env_nonnegative_float("WANGLAB_NEW_API_BILLING_RECONCILE_INTERVAL", 65.0),
@@ -210,7 +213,7 @@ class _RelayUsageCapture:
         self.data_lines: list[str] = []
         self.usage: dict[str, Any] = {}
         self.response_id: str | None = None
-        self.done = False
+        self.terminal = False
 
     def _merge_usage(self, usage: dict) -> None:
         for key, value in usage.items():
@@ -225,7 +228,7 @@ class _RelayUsageCapture:
         payload = "\n".join(self.data_lines)
         self.data_lines.clear()
         if payload.strip() == "[DONE]":
-            self.done = True
+            self.terminal = True
             return
         try:
             data = json.loads(payload)
@@ -415,6 +418,7 @@ def _relay_metadata(run, run_metadata: dict, user_id: str) -> dict:
         "session_id": run_metadata.get("session_id") or run.chat_id,
         "chat_id": run.chat_id,
         "message_id": run.message_id,
+        **({"image_generation": run_metadata["image_generation"]} if isinstance(run_metadata.get("image_generation"), dict) else {}),
     }
 
 
@@ -1429,6 +1433,61 @@ async def _record_relay_usage(
     # detached lookup can overload New API.
 
 
+async def _native_relay_stream(
+    upstream: aiohttp.ClientResponse,
+    capture: _RelayUsageCapture | _AnthropicUsageCapture,
+    *,
+    run,
+    user,
+    request_hash: str,
+    provider_request_id: str | None,
+    billing_base_url: str,
+    model_id: str,
+    api_path: str,
+    request_purpose: str | None,
+):
+    """Forward native SSE; drain completed HTTP responses and persist even on stop."""
+    chunks = upstream.content.iter_any()
+    try:
+        async for chunk in chunks:
+            capture.feed(chunk)
+            yield chunk
+            if capture.terminal:
+                break
+    finally:
+        capture.finish()
+        # SDKs can disconnect immediately after a terminal event. Let New API
+        # finish its response before closing; incomplete requests stop at once.
+        with anyio.CancelScope(shield=True):
+            try:
+                if capture.terminal:
+                    try:
+                        with anyio.move_on_after(_RELAY_STREAM_DRAIN_SECONDS):
+                            async for _ in chunks:
+                                pass
+                    except (aiohttp.ClientError, TimeoutError):
+                        log.debug(
+                            "Provider connection failed after terminal event: %s",
+                            provider_request_id,
+                            exc_info=True,
+                        )
+            finally:
+                upstream.close()
+                await _record_relay_usage(
+                    run=run,
+                    user_id=user.id,
+                    raw_usage=capture.usage,
+                    provider_response_id=capture.response_id,
+                    request_hash=request_hash,
+                    provider_request_id=provider_request_id,
+                    billing_base_url=billing_base_url,
+                    credit_user=user,
+                    credit_model_id=model_id,
+                    credit_api_path=api_path,
+                    request_purpose=request_purpose,
+                )
+
+
 def _relay_credit_key(run_id: str, receipt_id: str, api_path: str | None) -> str:
     """Image adapters and their durable receipt settle the same provider charge."""
     prefix = (
@@ -1637,34 +1696,19 @@ async def _native_openai_completions_relay(
             capture = _RelayUsageCapture()
             response_headers.pop("content-length", None)
 
-            async def stream():
-                try:
-                    async for chunk in upstream.content.iter_any():
-                        capture.feed(chunk)
-                        yield chunk
-                        if capture.done:
-                            break
-                finally:
-                    capture.finish()
-                    try:
-                        await _record_relay_usage(
-                            run=run,
-                            user_id=user.id,
-                            raw_usage=capture.usage,
-                            provider_response_id=capture.response_id,
-                            request_hash=request_hash,
-                            provider_request_id=provider_request_id,
-                            billing_base_url=url,
-                            credit_user=user,
-                            credit_model_id=run.model_id,
-                            credit_api_path="/api/v1/agents/relay/chat/completions",
-                            request_purpose=request_purpose,
-                        )
-                    finally:
-                        upstream.close()
-
             return StreamingResponse(
-                stream(),
+                _native_relay_stream(
+                    upstream,
+                    capture,
+                    run=run,
+                    user=user,
+                    request_hash=request_hash,
+                    provider_request_id=provider_request_id,
+                    billing_base_url=url,
+                    model_id=run.model_id,
+                    api_path="/api/v1/agents/relay/chat/completions",
+                    request_purpose=request_purpose,
+                ),
                 status_code=upstream.status,
                 headers=response_headers,
                 media_type=None,
@@ -1816,6 +1860,7 @@ def _image_chat_completion_relay(request, form_data: dict, run, user):
                 "model": run.model_id,
                 "stream": False,
                 "metadata": metadata,
+                **({"image_generation": metadata["image_generation"]} if "image_generation" in metadata else {}),
                 "messages": trim_image_model_messages(
                     [
                         message
@@ -2108,32 +2153,19 @@ async def harness_gemini_native_relay(
             streaming = True
             capture = _GeminiUsageCapture()
 
-            async def stream():
-                try:
-                    async for chunk in upstream.content.iter_any():
-                        capture.feed(chunk)
-                        yield chunk
-                finally:
-                    try:
-                        capture.finish()
-                        await _record_relay_usage(
-                            run=run,
-                            user_id=user.id,
-                            raw_usage=capture.usage,
-                            provider_response_id=capture.response_id,
-                            request_hash=request_hash,
-                            provider_request_id=provider_request_id,
-                            billing_base_url=url,
-                            credit_user=user,
-                            credit_model_id=relay_model_id,
-                            credit_api_path="/api/v1/agents/relay/v1beta/models",
-                            request_purpose=_relay_request_purpose(request),
-                        )
-                    finally:
-                        upstream.close()
-
             return StreamingResponse(
-                stream(),
+                _native_relay_stream(
+                    upstream,
+                    capture,
+                    run=run,
+                    user=user,
+                    request_hash=request_hash,
+                    provider_request_id=provider_request_id,
+                    billing_base_url=url,
+                    model_id=relay_model_id,
+                    api_path="/api/v1/agents/relay/v1beta/models",
+                    request_purpose=_relay_request_purpose(request),
+                ),
                 status_code=upstream.status,
                 headers=response_headers,
                 media_type=None,
@@ -2290,34 +2322,19 @@ async def harness_anthropic_messages_relay(
                 upstream.headers, NEW_API_REQUEST_ID_HEADER
             )
 
-            async def stream():
-                try:
-                    async for chunk in upstream.content.iter_any():
-                        capture.feed(chunk)
-                        yield chunk
-                        if capture.terminal:
-                            break
-                finally:
-                    capture.finish()
-                    try:
-                        await _record_relay_usage(
-                            run=run,
-                            user_id=user.id,
-                            raw_usage=capture.usage,
-                            provider_response_id=capture.response_id,
-                            request_hash=request_hash,
-                            provider_request_id=provider_request_id,
-                            billing_base_url=url,
-                            credit_user=user,
-                            credit_model_id=relay_model_id,
-                            credit_api_path="/api/v1/agents/relay/messages",
-                            request_purpose=request_purpose,
-                        )
-                    finally:
-                        upstream.close()
-
             return StreamingResponse(
-                stream(),
+                _native_relay_stream(
+                    upstream,
+                    capture,
+                    run=run,
+                    user=user,
+                    request_hash=request_hash,
+                    provider_request_id=provider_request_id,
+                    billing_base_url=url,
+                    model_id=relay_model_id,
+                    api_path="/api/v1/agents/relay/messages",
+                    request_purpose=request_purpose,
+                ),
                 status_code=upstream.status,
                 headers=response_headers,
                 media_type=None,
@@ -2479,37 +2496,19 @@ async def _harness_openai_responses_relay(
                 upstream.headers, NEW_API_REQUEST_ID_HEADER
             )
 
-            async def stream():
-                try:
-                    async for chunk in upstream.content.iter_any():
-                        capture.feed(chunk)
-                        yield chunk
-                        # Responses carries usage in its terminal event. A
-                        # gateway may keep HTTP open afterward; EOF is not
-                        # another model-completion condition.
-                        if capture.terminal:
-                            break
-                finally:
-                    capture.finish()
-                    try:
-                        await _record_relay_usage(
-                            run=run,
-                            user_id=user.id,
-                            raw_usage=capture.usage,
-                            provider_response_id=capture.response_id,
-                            request_hash=request_hash,
-                            provider_request_id=provider_request_id,
-                            billing_base_url=url,
-                            credit_user=user,
-                            credit_model_id=relay_model_id,
-                            credit_api_path="/api/v1/agents/relay/responses",
-                            request_purpose=request_purpose,
-                        )
-                    finally:
-                        upstream.close()
-
             return StreamingResponse(
-                stream(),
+                _native_relay_stream(
+                    upstream,
+                    capture,
+                    run=run,
+                    user=user,
+                    request_hash=request_hash,
+                    provider_request_id=provider_request_id,
+                    billing_base_url=url,
+                    model_id=relay_model_id,
+                    api_path="/api/v1/agents/relay/responses",
+                    request_purpose=request_purpose,
+                ),
                 status_code=upstream.status,
                 headers=response_headers,
                 media_type=None,

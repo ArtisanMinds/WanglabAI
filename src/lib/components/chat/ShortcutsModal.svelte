@@ -29,6 +29,7 @@
 		allShortcuts.push(
 			{ name: 'Send Message', keys: $settings.ctrlEnterToSend ? ['mod', 'Enter'] : ['Enter'], category: 'Input' },
 			{ name: 'New line', keys: $settings.ctrlEnterToSend ? ['Enter'] : ['shift', 'Enter'], category: 'Input' },
+			{ name: ($settings.busyEnterBehavior ?? 'queue') === 'queue' ? 'Steer conversation' : 'Queue message', keys: $settings.ctrlEnterToSend ? ['mod', 'shift', 'Enter'] : ['mod', 'Enter'], category: 'Input' },
 			{ name: 'Quick archive or delete', keys: ['shift', 'Click'], category: 'Chat' }
 		);
 

@@ -4,8 +4,8 @@
  * changed knobs through their canonical setters. Execution, prompt narration,
  * and replay keep reading their knob folds. The preset event preserves user
  * intent when two presets share a bundle. The read side ships as the
- * `permissions` session projection; the write side ships as the
- * `/permission` command — both optional children over the same service.
+ * `permissions` session projection. The `/permission` command and the
+ * session-scoped RPC share the permission service's write path.
  *
  * @module dsh-permission-presets
  */
@@ -14,6 +14,10 @@ import { Context, Service } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { z as zod } from 'zod'
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import type {} from '@deepseek-ai/dsh-terminal'
+import type {} from '@deepseek-ai/dsh-jobs'
 import type { SandboxMode } from '@deepseek-ai/dsh-sandbox'
 import { SANDBOX_MODES, effectiveSandboxMode, setSandboxMode } from '@deepseek-ai/dsh-sandbox-policy'
 // Side-effect type import: declaration-merges `ctx.shell` (the capability fact
@@ -149,6 +153,8 @@ export interface Config {
    * sandbox and approval defaults is used.
    */
   defaultPreset?: string
+  /** Maximum wait for owned background tasks to stop before changing permissions. */
+  cleanupTimeoutMs?: number
 }
 
 /**
@@ -175,15 +181,18 @@ export class PermissionPresetService extends Service {
       },
     }),
     defaultPreset: z.string(),
+    cleanupTimeoutMs: z.number().min(1).default(5000),
   })
 
   static inject = ['shell', 'approval', 'sessions']
 
   private readonly presets: Record<string, PresetSpec>
   private defaultSettings: () => PermissionSettings
+  private readonly cleanupTimeoutMs: number
 
   constructor(ctx: Context, config: Config) {
     super(ctx, 'permissionPresets')
+    this.cleanupTimeoutMs = config.cleanupTimeoutMs as number
     // The schema defaulted the table — the cast records that runtime fact.
     this.presets = config.presets as Record<string, PresetSpec>
     if (CUSTOM_PRESET in this.presets) {
@@ -251,9 +260,7 @@ export class PermissionPresetService extends Service {
       })
     })
 
-    // The /permission command: the one write path a web client uses (the
-    // popup contribution submits the picked preset as this line). The child
-    // activates only when a command registry is composed.
+    // The explicit command shares resource cleanup with the permission picker.
     ctx.inject(['commands'], (commandCtx) => {
       commandCtx.commands.register({
         name: 'permission',
@@ -262,15 +269,17 @@ export class PermissionPresetService extends Service {
         // No settlement text labels its value with this command's own name: a
         // surface that renders `name · text` (the web command row) would
         // otherwise read `permission · Permission preset: workspace-write.`
-        handler: ({ agent, rawInput }) => {
-          const name = rawInput.trim()
+        handler: async ({ agent, rawInput }) => {
+          const [name = '', confirmation, ...rest] = rawInput.trim().split(/\s+/u)
           if (name === '') {
             return { kind: 'success', text: `current preset ${this.current(agent.session.events)} (available: ${this.names.join(', ')})` }
           }
-          if (!this.names.includes(name)) {
+          if (!this.names.includes(name) || rest.length > 0
+            || (confirmation !== undefined && confirmation !== '--close-terminals')) {
             return { kind: 'error', text: `unknown preset "${name}" (available: ${this.names.join(', ')})` }
           }
-          this.apply(agent.session, name, (policy) =>{  this.ctx.approval.setPolicy(agent, policy) })
+          const applied = await this.change(agent, name, confirmation === '--close-terminals')
+          if (!applied) return { kind: 'error', text: 'Confirm stopping this conversation\'s terminals and background tasks before changing permissions.' }
           return { kind: 'success', text: `preset ${name}` }
         },
       })
@@ -374,7 +383,54 @@ export class PermissionPresetService extends Service {
    * @param name - the preset to switch to; unknown names throw.
    */
   set(session: Session, name: string): void {
-    this.apply(session, name, (policy) =>{  setApprovalPolicy(session, policy) })
+    this.apply(session, name, (policy) => { setApprovalPolicy(session, policy) })
+  }
+
+  /**
+   * Switch one idle conversation after its execution resources have stopped.
+   * @param agent - exact live owner of the conversation.
+   * @param name - requested permission preset.
+   * @param confirmed - user consent to stop this conversation's remaining work.
+   * @param signal - request cancellation; cleanup already started still settles.
+   * @returns false when stopping live resources needs confirmation.
+   */
+  async change(agent: Agent, name: string, confirmed = false, signal?: AbortSignal): Promise<boolean> {
+    signal?.throwIfAborted()
+    const spec = this.resolve(name)
+    if (agent.status !== 'idle') throw new Error('Stop the current response before changing permissions')
+    return agent.runMaintenance(async (maintenanceSignal) => {
+      const operationSignal = signal === undefined ? maintenanceSignal : AbortSignal.any([signal, maintenanceSignal])
+      operationSignal.throwIfAborted()
+      if (this.current(agent.session.events) === name) return true
+      const modeChanges = spec.sandbox !== (effectiveSandboxMode(agent.session.events) ?? this.ctx.shell.sandboxMode)
+      const terminals = modeChanges ? agent.ctx.get('terminals') : undefined
+      const jobs = modeChanges ? agent.ctx.get('jobs') : undefined
+      const runningJobs = jobs?.list(agent).filter(job => job.ownerSession === agent.id
+        && (job.status === 'running' || job.status === 'stopping')) ?? []
+      if (runningJobs.length > 0 && !confirmed) return false
+      for (const job of runningJobs) jobs?.kill(job.id, agent, 'Conversation permissions changed')
+      if (jobs !== undefined && runningJobs.length > 0) {
+        const settled = await Promise.all(runningJobs.map(job => jobs.wait(job.id, this.cleanupTimeoutMs, agent, operationSignal)))
+        if (settled.some(job => job.status === 'running' || job.status === 'stopping')) {
+          throw new Error('Background tasks are still stopping; retry changing permissions shortly')
+        }
+      }
+      const hadTerminals = terminals?.hasOwnerActivity(agent) ?? false
+      const commit = (): void => {
+        operationSignal.throwIfAborted()
+        if (agent.ctx.get('agents')?.get(agent.id) !== agent) throw new Error('Conversation is no longer active')
+        if (agent.status !== 'idle') throw new Error('Stop the current response before changing permissions')
+        this.apply(agent.session, name, policy => { this.ctx.approval.setPolicy(agent, policy) })
+        if (hadTerminals) agent.inject(createUserMessage({
+          content: [{ type: 'text', text: 'The user changed conversation permissions. Previous terminal sessions were closed; open a new terminal before using terminal commands again.' }],
+          source: { kind: 'plugin', plugin: 'permission-presets' },
+        }))
+      }
+      operationSignal.throwIfAborted()
+      if (terminals !== undefined) return await terminals.withClosedOwner(agent, confirmed, commit)
+      commit()
+      return true
+    })
   }
 
   /** Apply one preset with the caller-selected live or initialization policy writer. */

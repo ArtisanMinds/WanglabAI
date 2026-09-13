@@ -69,6 +69,28 @@ async function service(): Promise<{ ctx: Context; subagents: SubagentRuntime }> 
 }
 
 describe('SubagentRuntime', () => {
+  it('checks deployment authorization before every start and follow-up', async () => {
+    const { ctx, subagents } = await service()
+    const provider = new StubProvider('guarded')
+    subagents.registerProvider(provider)
+    const request = baseRequest()
+    const deny = ctx.on('subagent/authorize', () => {
+      throw new SubagentError('Subagents are disabled.', 'SUBAGENTS_DISABLED')
+    })
+    await expect(subagents.start('guarded', request)).rejects.toMatchObject({ code: 'SUBAGENTS_DISABLED' })
+    await expect(subagents.startContinuable({
+      provider: 'guarded', label: 'guarded', request, signal: request.signal,
+    })).rejects.toMatchObject({ code: 'SUBAGENTS_DISABLED' })
+    await expect(subagents.followup(request.parent, SessionId('child'), request.prompt, {
+      source: { kind: 'user' }, signal: request.signal,
+    })).rejects.toMatchObject({ code: 'SUBAGENTS_DISABLED' })
+    expect(provider.startCount).toBe(0)
+    deny()
+    await subagents.start('guarded', request)
+    expect(provider.startCount).toBe(1)
+    await ctx.fiber.dispose()
+  })
+
   it('registers, lists, looks up, starts, and removes providers', async () => {
     const { ctx, subagents } = await service()
     const added: string[] = []

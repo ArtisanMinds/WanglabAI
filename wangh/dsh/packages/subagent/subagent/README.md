@@ -8,6 +8,8 @@ The [subagent family overview](../README.md) maps implementations and model-faci
 
 ## Service API
 
+`start`, `startContinuable`, and `followup` await the serial `subagent/authorize` listeners before reaching a provider or child inbox. A deployment can reject delegated model work by throwing. Inspection, reporting, interruption, and teardown remain available independently of startup consent.
+
 `SubagentRuntime` has these operations:
 
 | Member | Meaning |

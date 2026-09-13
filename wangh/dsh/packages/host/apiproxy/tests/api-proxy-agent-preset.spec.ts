@@ -258,6 +258,57 @@ function scopeAgent(ctx: Context, agent: Agent) {
   return scope
 }
 
+describe('session.setPermission', () => {
+  it('addresses the requested conversation, preserves confirmation as a result, and refuses a running response', async () => {
+    const { api, ctx, handles } = await harness(['standard'])
+    const sessionId = SessionId('permission-owner')
+    await api.sessions.create(request({ sessionId }))
+    await api.sessions.create(request({ sessionId: SessionId('permission-other') }))
+    const agent = ctx.agents.get(sessionId)!
+    let current = 'workspace-write'
+    const change = vi.fn(async (_owner: Agent, preset: string, confirmed: boolean) => {
+      if (!confirmed) return false
+      current = preset
+      return true
+    })
+    ctx.provide('permissionPresets', { change, current: () => current } as never)
+    try {
+      const first = await api.sessions.setPermission(request({ sessionId, preset: 'read-only' }))
+      expect(first.result).toEqual({ ok: true, value: { applied: false, currentValue: 'workspace-write' } })
+      expect(change).toHaveBeenLastCalledWith(agent, 'read-only', false, undefined)
+
+      const confirmed = await api.sessions.setPermission(request({ sessionId, preset: 'read-only', closeTerminals: true }))
+      expect(confirmed.result).toEqual({ ok: true, value: { applied: true, currentValue: 'read-only' } })
+      expect(change).toHaveBeenLastCalledWith(agent, 'read-only', true, undefined)
+
+      ;(agent as { status: string }).status = 'running'
+      const busy = await api.sessions.setPermission(request({ sessionId, preset: 'workspace-write' }))
+      expect(busy.result).toMatchObject({ ok: false, error: { code: 'agent-busy', details: { reason: 'response-running' } } })
+      expect(change).toHaveBeenCalledTimes(2)
+    } finally {
+      for (const handle of [...handles.values()]) await handle.dispose()
+    }
+  })
+
+  it('returns typed errors for an unavailable service and failed cleanup', async () => {
+    const { api, ctx, handles } = await harness(['standard'])
+    const sessionId = SessionId('permission-errors')
+    await api.sessions.create(request({ sessionId }))
+    try {
+      const unavailable = await api.sessions.setPermission(request({ sessionId, preset: 'read-only' }))
+      expect(unavailable.result).toMatchObject({ ok: false, error: { code: 'permission-unavailable', details: {} } })
+      ctx.provide('permissionPresets', {
+        change: vi.fn().mockRejectedValue(new Error('terminal cleanup failed')),
+        current: () => 'workspace-write',
+      } as never)
+      const failed = await api.sessions.setPermission(request({ sessionId, preset: 'read-only', closeTerminals: true }))
+      expect(failed.result).toMatchObject({ ok: false, error: { code: 'permission-change-failed', details: {} } })
+    } finally {
+      for (const handle of [...handles.values()]) await handle.dispose()
+    }
+  })
+})
+
 describe('session.create with an agent preset', () => {
   it('records the resolved preset on the session header', async () => {
     const { api, ctx } = await harness(['standard', 'minimal'])
@@ -613,7 +664,7 @@ describe('Chat and Work Skill defaults', () => {
     expect((await api.skills.list(request({ sessionId }))).result).toMatchObject({
       ok: true, value: { skills: [{ name: 'pdf', enabled }, { name: 'word', enabled }] },
     })
-    expect(ctx.tools.get('subagent', current)).toBeDefined()
+    expect(ctx.tools.get('subagent', current)).toBeUndefined()
     if (enabled) expect(registry.restrict).not.toHaveBeenCalled()
     else expect(registry.restrict).toHaveBeenCalledWith({ allow: [] })
     services.delete(sessionId)
@@ -725,7 +776,7 @@ describe('Chat and Work native-tool defaults', () => {
     await api.sessions.create(request({ sessionId, agentPreset: 'standard' }))
     const selected = await api.tools.select(request({ sessionId, tools: [] }))
     expect(selected.result).toMatchObject({
-      ok: true, value: { tools: ['bash', 'read', 'todo_write', 'job_list', 'get_goal', 'web_search', 'subagent', 'ask_user_question'] },
+      ok: true, value: { tools: ['bash', 'read', 'todo_write', 'job_list', 'get_goal', 'web_search', 'ask_user_question'] },
     })
     const listed = await api.tools.list(request({ sessionId }))
     if (!listed.result.ok) throw new Error('tool listing failed')
@@ -733,7 +784,7 @@ describe('Chat and Work native-tool defaults', () => {
       .toMatchObject({ enabled: true, required: true })
     expect(listed.result.value.tools.find(tool => tool.name === 'web_search'))
       .toMatchObject({ enabled: true, required: true })
-    expect(listed.result.value.tools.find(tool => tool.name === 'subagent')).toMatchObject({ enabled: true, required: true })
+    expect(listed.result.value.tools.find(tool => tool.name === 'subagent')).toMatchObject({ enabled: false, required: false, group: 'subagents' })
     expect(listed.result.value.tools.find(tool => tool.name === 'ask_user_question')).toMatchObject({ enabled: true, required: true })
 
     await api.agentPresets.select(request({ sessionId, agentPreset: 'minimal' }))
@@ -745,7 +796,7 @@ describe('Chat and Work native-tool defaults', () => {
     await ctx.fiber.dispose()
   })
 
-  it('keeps Work orchestration available through selection and resume', async () => {
+  it('requires delegation consent and preserves an explicit selection through resume', async () => {
     const agentPreset = 'standard'
     const { api, ctx, handles } = await harness(['standard', 'minimal'])
     await installTools(ctx)
@@ -767,29 +818,29 @@ describe('Chat and Work native-tool defaults', () => {
     expect(Object.fromEntries(listed.result.value.tools.map(tool => [tool.name, tool.enabled]))).toEqual({
       bash: true,
       read: true,
-      subagent: true,
-      workflow: true,
+      subagent: false,
+      workflow: false,
       web_search: true,
     })
     for (const name of ['subagent', 'workflow']) {
       const result = await ctx.tools.execute({
         name, arguments: {}, agent, callId: CallId(`disabled-${name}`), signal: new AbortController().signal,
       })
-      expect(result.isError).toBe(false)
+      expect(result.isError).toBe(true)
     }
-    expect(execute).toHaveBeenCalledOnce()
-    expect((await api.tools.select(request({ sessionId, tools: ['subagent'] }))).result.ok).toBe(true)
+    expect(execute).not.toHaveBeenCalled()
+    expect((await api.tools.select(request({ sessionId, tools: ['subagent'], subagentsEnabled: true }))).result.ok).toBe(true)
     expect(await ctx.tools.execute({
       name: 'subagent', arguments: {}, agent, callId: CallId('enabled-subagent'), signal: new AbortController().signal,
     })).toMatchObject({ isError: false, value: 'subagent' })
-    expect(execute).toHaveBeenCalledTimes(2)
+    expect(execute).toHaveBeenCalledOnce()
 
     await handles.get(sessionId)?.dispose()
     expect((await api.tools.select(request({ sessionId, tools: ['missing-tool'] }))).result.ok).toBe(false)
     const restored = ctx.agents.get(sessionId)
     expect(restored).toBeDefined()
     expect(ctx.tools.get('subagent', restored)).toBeDefined()
-    expect(ctx.tools.get('workflow', restored)).toBeDefined()
+    expect(ctx.tools.get('workflow', restored)).toBeUndefined()
     expect((await api.tools.list(request({ sessionId }))).result).toMatchObject({
       ok: true,
       value: { tools: [
@@ -797,9 +848,11 @@ describe('Chat and Work native-tool defaults', () => {
         { name: 'read', enabled: true },
         { name: 'subagent', enabled: true },
         { name: 'web_search', enabled: true },
-        { name: 'workflow', enabled: true },
+        { name: 'workflow', enabled: false },
       ] },
     })
+    await api.tools.select(request({ sessionId, tools: [] }))
+    expect(ctx.tools.get('subagent', restored)).toBeUndefined()
     await ctx.fiber.dispose()
   })
 
@@ -834,7 +887,7 @@ describe('Chat and Work native-tool defaults', () => {
     await ctx.fiber.dispose()
   })
 
-  it('leaves a custom preset catalog unrestricted without an explicit selection', async () => {
+  it('also requires subagent consent in custom modes', async () => {
     const { api, ctx } = await harness(['research'])
     await installTools(ctx)
     ctx.tools.register(nativeTool('subagent'))
@@ -842,9 +895,38 @@ describe('Chat and Work native-tool defaults', () => {
     expect((await api.sessions.create(request({ sessionId, agentPreset: 'research' }))).result.ok).toBe(true)
     expect((await api.tools.list(request({ sessionId }))).result).toMatchObject({
       ok: true,
-      value: { tools: [{ enabled: true }, { enabled: true }, { name: 'subagent', enabled: true }] },
+      value: { tools: [{ enabled: true }, { enabled: true }, { name: 'subagent', enabled: false }] },
     })
-    expect(ctx.tools.get('subagent', ctx.agents.get(sessionId))).toBeDefined()
+    expect(ctx.tools.get('subagent', ctx.agents.get(sessionId))).toBeUndefined()
+    await ctx.fiber.dispose()
+  })
+
+  it('does not treat a legacy automatically enabled selection as delegation consent', async () => {
+    const { api, ctx, handles } = await harness(['standard'])
+    await installTools(ctx)
+    ctx.tools.register(nativeTool('subagent'))
+    ctx.tools.register(nativeTool('workflow'))
+    const sessionId = SessionId('legacy-delegation-defaults')
+    await api.sessions.create(request({ sessionId, agentPreset: 'standard' }))
+    ctx.agents.get(sessionId)!.session.append('tool/selection', {
+      tools: ['bash', 'read', 'subagent', 'workflow'], source: 'user',
+    })
+    await handles.get(sessionId)?.dispose()
+    await api.tools.select(request({ sessionId, tools: ['missing'] }))
+    const agent = ctx.agents.get(sessionId)!
+    expect(ctx.tools.get('subagent', agent)).toBeUndefined()
+    expect(ctx.tools.get('workflow', agent)).toBeUndefined()
+    await expect(ctx.serial('subagent/authorize', agent)).rejects.toMatchObject({ code: 'SUBAGENTS_DISABLED' })
+    await api.tools.select(request({ sessionId, tools: ['subagent', 'workflow'] }))
+    await expect(ctx.serial('subagent/authorize', agent)).rejects.toMatchObject({ code: 'SUBAGENTS_DISABLED' })
+    await api.tools.select(request({ sessionId, tools: ['subagent', 'workflow'], subagentsEnabled: true }))
+    await expect(ctx.serial('subagent/authorize', agent)).resolves.toBeUndefined()
+    const child = stubAgent(ctx.sessions.create(SessionId('delegated-child'), {
+      meta: { origin: 'subagent', parentSession: sessionId },
+    }))
+    await expect(ctx.serial('subagent/authorize', child)).resolves.toBeUndefined()
+    await api.tools.select(request({ sessionId, tools: [] }))
+    await expect(ctx.serial('subagent/authorize', child)).rejects.toMatchObject({ code: 'SUBAGENTS_DISABLED' })
     await ctx.fiber.dispose()
   })
 
@@ -1358,6 +1440,30 @@ describe('native tools over the scoped registry', () => {
     if (cold === undefined) throw new Error('tools-cold did not resume')
     expect(ctx.tools.get('read', cold)).toBeDefined()
     expect(ctx.tools.get('bash', cold)).toBeUndefined()
+  })
+})
+
+describe('session creation permissions', () => {
+  it('initializes only the new session and keeps choices on retry and cold resume', async () => {
+    const { api, ctx, handles, cwd } = await harness()
+    ctx.provide('permissionPresets', {
+      set: (session: Session, preset: string) => {
+        expect(ctx.agents.get(session.id)).toBeUndefined()
+        session.append('permission/preset', { preset })
+      },
+    } as never)
+    const first = SessionId('permission-first')
+    const second = SessionId('permission-second')
+    expect((await api.sessions.create(request({ sessionId: first, cwd, permissionPreset: 'read-only' }))).result.ok).toBe(true)
+    expect((await api.sessions.create(request({ sessionId: second, cwd, permissionPreset: 'danger-full-access' }))).result.ok).toBe(true)
+    expect((await api.sessions.create(request({ sessionId: first, cwd, permissionPreset: 'workspace-write' }))).result.ok).toBe(true)
+    const selected = (id: SessionId) => ctx.agents.get(id)?.session.events
+      .filter(event => event.type === 'permission/preset').map(event => event.data.preset)
+    expect(selected(first)).toEqual(['read-only'])
+    expect(selected(second)).toEqual(['danger-full-access'])
+    await handles.get(first)!.dispose()
+    expect((await api.sessions.create(request({ sessionId: first, cwd, permissionPreset: 'danger-full-access' }))).result.ok).toBe(true)
+    expect(selected(first)).toEqual(['read-only'])
   })
 })
 

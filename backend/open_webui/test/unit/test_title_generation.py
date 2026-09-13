@@ -95,6 +95,21 @@ def test_title_response_accepts_structured_content_blocks_without_text_fallback(
     assert tasks._title_from_response({"output_text": '{"title":"2026-09-02"}'}) is None
 
 
+def test_title_response_reassembles_json_split_across_text_blocks():
+    response = {
+        "choices": [{"message": {"content": [
+            {"type": "text", "text": '{"title":'},
+            {"type": "text", "text": '"Image editing"}'},
+        ]}}],
+    }
+    assert tasks._title_from_response(response) == "Image editing"
+    assert tasks._title_from_response({
+        "choices": [{"message": {"content": [
+            {"type": "image", "image_url": '{"title":"Not a text response"}'},
+        ]}}],
+    }) is None
+
+
 def test_numeric_generated_title_is_not_persisted_or_emitted():
     update_title = AsyncMock()
     emit = AsyncMock()
@@ -323,6 +338,8 @@ def test_native_title_resolves_managed_alias_and_persists_provider_output(
     title_payload = json.loads(send.await_args.kwargs["data"])
     assert title_payload["messages"][0]["role"] == "system"
     assert "never answer or carry out" in title_payload["messages"][0]["content"]
+    assert title_payload["response_format"] == {"type": "json_object"}
+    assert title_payload["stream"] is False
     assert send.await_args.kwargs["url"] == "https://provider.test/v1/chat/completions"
     assert json.loads(send.await_args.kwargs["data"])["model"] == "gpt-4o-mini"
     assert credit.call_args.kwargs["model_id"] == model.id
@@ -330,6 +347,39 @@ def test_native_title_resolves_managed_alias_and_persists_provider_output(
     assert persist.call_args.args[:2] == ("title-chat", "Invoice totals")
     emit.assert_awaited_once_with({"type": "chat:title", "data": "Invoice totals"})
     openai.get_all_models.assert_not_awaited()
+
+
+def test_title_task_keeps_json_output_separate_from_ordinary_model_parameters(monkeypatch):
+    request, user, model = _managed_title_provider(monkeypatch)
+    model.params = type(model.params)(custom_params={
+        "stream": True,
+        "response_format": {"type": "text"},
+        "stop": ["}"],
+    })
+    response = SimpleNamespace(
+        status=200,
+        headers={"Content-Type": "application/json"},
+        json=AsyncMock(return_value={
+            "choices": [{"message": {"content": '{"title":"Image editing"}'}}],
+        }),
+    )
+    send = AsyncMock(return_value=response)
+    monkeypatch.setattr(
+        openai.aiohttp, "ClientSession", lambda **_kwargs: SimpleNamespace(request=send)
+    )
+    monkeypatch.setattr(openai, "get_headers_and_cookies", AsyncMock(return_value=({}, None)))
+    monkeypatch.setattr(openai, "cleanup_response", AsyncMock())
+    credit = MagicMock()
+    credit.return_value.__enter__.return_value.add_usage_to_resp.side_effect = lambda response: response
+    monkeypatch.setattr(openai, "CreditDeduct", credit)
+
+    result = asyncio.run(tasks.generate_title(request, {"model": "chat-model"}, user))
+
+    payload = json.loads(send.await_args.kwargs["data"])
+    assert payload["stream"] is False
+    assert payload["response_format"] == {"type": "json_object"}
+    assert "stop" not in payload
+    assert tasks._title_from_response(result) == "Image editing"
 
 
 @pytest.mark.parametrize(

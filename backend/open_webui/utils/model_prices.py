@@ -1,4 +1,4 @@
-"""Published New API base prices, captured for the 2026-09-12 release."""
+"""Published New API base prices, including native image routes on 2026-09-14."""
 
 import ast
 import json
@@ -104,4 +104,3 @@ def project_price(row: dict) -> dict:
     if ratio is None or completion is None:
         return {"mode": "unavailable"}
     return {"mode": "tokens", "input": float(ratio * 2), "output": float(ratio * 2 * completion)}
-

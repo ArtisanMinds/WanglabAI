@@ -31,6 +31,20 @@ def _request(method="DELETE", body=None):
 
 
 @pytest.mark.asyncio
+async def test_folder_creation_refuses_the_conversation_files_collection(monkeypatch):
+    def forbidden(*args, **kwargs):
+        raise AssertionError("A collection is not a folder creation target")
+
+    monkeypatch.setattr(agent_files, "_workspace_scope", forbidden)
+    with pytest.raises(HTTPException) as error:
+        await agent_files.create_workspace_directory(
+            _request("POST", {"path": "unexpected", "project_id": None}),
+            user=SimpleNamespace(id="owner"),
+        )
+    assert error.value.status_code == 400
+
+
+@pytest.mark.asyncio
 async def test_consuming_proxied_json_runs_upstream_cleanup():
     released = False
 

@@ -8,6 +8,8 @@ import type {
   AssistantChatData, FinalAssistantChatData, TurnTailChatData,
 } from '../contract/chat-nodes.ts'
 import { deriveTurnMetrics } from '../chat/turn-metrics.ts'
+import { deriveTurnTokenUsage } from '../chat/turn-usage.ts'
+import { deriveTurnToolUsage } from '../chat/turn-tools.ts'
 import { CHAT_SYNTHETIC_SEQ_OFFSETS, chatNode } from './common.ts'
 
 declare module '@deepseek-ai/dsh-client-ui-conversation/client' {
@@ -56,10 +58,10 @@ function turnCoordinates(event: Parameters<ConversationNodeDefinition['match']>[
 } | undefined {
   if (event.type === 'assistant/message'
     || event.type === 'assistant/chunk'
-    || event.type === 'step/end') {
+    || event.type === 'step/start' || event.type === 'step/end') {
     return { turn: event.data.turn, step: event.data.step }
   }
-  if (event.type === 'llm/retry') return { turn: event.data.turn, step: event.data.step }
+  if (event.type === 'llm/retry' || event.type === 'llm/retry-started') return { turn: event.data.turn, step: event.data.step }
   return undefined
 }
 
@@ -137,6 +139,8 @@ function tailData(context: ConversationNodeContext<TurnTailState>): TurnTailChat
     }
   }
   const metrics = deriveTurnMetrics(finalized.map(candidate => candidate.finalNode)).get(end.event.data.turn)
+  const complete = context.start?.event.type === 'turn/start'
+  const tokenUsage = complete ? deriveTurnTokenUsage(context.matches.map(match => match.event)) : undefined
   return {
     turn: end.event.data.turn,
     seq: end.event.seq,
@@ -145,6 +149,12 @@ function tailData(context: ConversationNodeContext<TurnTailState>): TurnTailChat
     branchUnavailable: closing === null || latestTranscriptSeq !== closing.finalNode.seq,
     ...metrics?.ttftMs === undefined ? {} : { ttftMs: metrics.ttftMs },
     ...metrics?.tokensPerSecond === undefined ? {} : { tokensPerSecond: metrics.tokensPerSecond },
+    ...tokenUsage === undefined ? {} : { tokenUsage },
+    ...complete ? { toolUsage: deriveTurnToolUsage(context.matches) } : {},
+    ...complete && closing !== null && (finalized.length > 1
+      || closing.blocks.some(block => block.kind === 'reasoning')
+      || context.matches.some(match => match.event.type === 'tool/call'))
+      ? { processStep: finalized[0]?.step ?? closing.step, processMessages: Math.max(0, finalized.length - 1) } : {},
   }
 }
 

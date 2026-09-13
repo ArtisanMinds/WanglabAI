@@ -133,6 +133,13 @@ declare module '@deepseek-ai/cordis' {
 
   interface Events {
     /**
+     * Authorize delegated model work before starting or resuming a child.
+     * Listeners reject by throwing; no provider or child inbox is reached on rejection.
+     * @param parent - the live parent requesting delegated work.
+     * @mode serial
+     */
+    'subagent/authorize'(parent: Agent): void | Promise<void>
+    /**
      * A provider became resolvable in the registry.
      * @param provider - the registered provider.
      * @mode emit
@@ -210,6 +217,7 @@ export class SubagentRuntime extends Service {
    * @throws when continuation services are unavailable or materialization fails.
    */
   async startContinuable(spec: ContinuableStartSpec): Promise<ContinuableStart> {
+    await this.ctx.serial('subagent/authorize', spec.request.parent)
     return this.requireContinuations().startContinuable(spec)
   }
 
@@ -234,6 +242,7 @@ export class SubagentRuntime extends Service {
     content: ContentBlock[],
     options: SubagentFollowupOptions,
   ): Promise<MessageId> {
+    await this.ctx.serial('subagent/authorize', parent)
     return this.requireContinuations().followup(parent, childId, content, options)
   }
 
@@ -428,6 +437,7 @@ export class SubagentRuntime extends Service {
    * @returns the published holder-owned run.
    */
   async start(name: string, request: SubagentStartRequest): Promise<SubagentRun> {
+    await this.ctx.serial('subagent/authorize', request.parent)
     const provider = this.expectProvider(name)
     this.assertCapabilities(provider, request)
     assertSubagentMaxDepth(request.maxDepth)

@@ -5,7 +5,7 @@
 // decoration backdrop, error banners, status strips, and the focus-keeping mousedown.
 
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, waitFor, within } from '@testing-library/react'
 import { bindSnapshotSelector } from '@deepseek-ai/dsh-client-test-runtime'
 import {
   createSnapshotStore, EMPTY_CHAT_SNAPSHOT, EMPTY_CONVERSATION_VIEWS,
@@ -60,6 +60,7 @@ interface BenchOptions {
   /** Hot text-ref lexicon (injects a minimal slash stub exposing only lexicon()). */
   lexicon?: ReadonlyMap<'/' | '@', readonly string[]>
   permissions?: { options: { value: string; name: string; description?: string }[]; currentValue: string }
+  setPermission?: InputBarProps['setPermission']
   /** The `imageLimits` projection value (absent = no attachment service). */
   imageLimits?: {
     maxImageBytes: number
@@ -91,7 +92,9 @@ interface BenchOptions {
   rightItems?: React.ReactNode
   attachments?: readonly ComposerAttachment[]
   addImages?: (files: readonly File[]) => string | null
-  uploadFiles?: (files: readonly File[], signal: AbortSignal) => Promise<readonly string[]>
+  uploadFiles?: InputBarProps['uploadFiles']
+  uploadText?: InputBarProps['uploadText']
+  readPastedText?: InputBarProps['readPastedText']
   commandMenuOpen?: boolean
   busyEnter?: 'queue' | 'steer'
   ctrlEnterToSend?: boolean
@@ -176,6 +179,8 @@ function bench(over?: BenchOptions) {
     keyboard: shell,
     addImages: over?.addImages ?? (() => null),
     uploadFiles: over?.uploadFiles,
+    ...(over?.uploadText === undefined ? {} : { uploadText: over.uploadText }),
+    ...(over?.readPastedText === undefined ? {} : { readPastedText: over.readPastedText }),
     openFile: vi.fn(),
     removeFile: (path) => { shell.removeFile(path) },
     removeImage,
@@ -195,6 +200,7 @@ function bench(over?: BenchOptions) {
     useCtrlEnterToSend: bindSnapshotSelector(createSnapshotStore(over?.ctrlEnterToSend ?? false)),
     stop,
     command: over?.command ?? (() => Promise.resolve(true)),
+    setPermission: over?.setPermission ?? ((preset) => Promise.resolve({ applied: true, currentValue: preset })),
     // Mirrors the real lookup chain (conversation namespace, then common).
     t: over?.t ?? makeTranslate(zh, commonZh),
     renderSlot,
@@ -210,7 +216,7 @@ function bench(over?: BenchOptions) {
   }
   const view = render(<InputBar {...props} />)
   const textarea = view.container.querySelector('textarea')!
-  const primaryStops = over?.running === true && over.subagent === undefined
+  const primaryStops = over?.running === true && over.subagent === undefined && !over.draft?.trim() && !over.attachments?.length
   const button = view.container.querySelector<HTMLButtonElement>(
     `button[aria-label="${primaryStops ? '停止生成' : '发送消息'}"]`,
   )!
@@ -231,7 +237,90 @@ function attachmentOwner(slotCalls: readonly { key: string; owner: unknown }[]):
 }
 
 describe('composer file intake', () => {
-  it('partitions pasted images and workspace files while preserving text', () => {
+  it('stages long pasted text and restores the owned attachment into the current draft', async () => {
+    const text = 'A full line of notes.\n'.repeat(70)
+    const path = '/pending/paste.txt'
+    const readPastedText = vi.fn(async () => text)
+    const uploadText = vi.fn(async () => {
+      result.shell.addFiles([{
+        path,
+        reference: { source: 'reference', ref: `@${path}`, label: 'paste.txt', clipboardText: `@${path}` },
+        pastedText: { lines: 71, preview: text.slice(0, 180) },
+      }])
+      return path
+    })
+    const result = bench({ uploadText, readPastedText })
+    fireEvent.paste(result.textarea, { clipboardData: { items: [], getData: () => text } })
+    await waitFor(() => expect(result.shell.snapshot.files).toHaveLength(1))
+    expect(result.textarea.value).toBe('')
+    expect(uploadText).toHaveBeenCalledWith(text, expect.any(AbortSignal), expect.any(Function))
+    expect(result.shell.snapshot.files[0]?.pastedText).toEqual({ lines: 71, preview: text.slice(0, 180) })
+    act(() => { attachmentOwner(result.slotCalls).onRestoreText?.(path) })
+    await waitFor(() => expect(result.textarea.value).toBe(text))
+    expect(result.shell.snapshot.files).toEqual([])
+    expect(readPastedText).toHaveBeenCalledWith(path, expect.any(AbortSignal))
+  })
+
+  it('shows a file card immediately, retains its loading state, and retries the failed file', async () => {
+    const pending = Promise.withResolvers<readonly string[]>()
+    const uploadFiles = vi.fn<NonNullable<InputBarProps['uploadFiles']>>()
+      .mockImplementationOnce((_files, _signal, progress) => { progress?.(50, 100); return pending.promise })
+      .mockResolvedValueOnce(['/pending/report.pdf'])
+    const result = bench({ draft: 'Read this', uploadFiles })
+    act(() => { attachmentOwner(result.slotCalls).onAddFiles([new File(['report'], 'report.pdf')]) })
+    const card = result.view.getByRole('group', { name: 'report.pdf' })
+    expect(within(card).getByRole('status').textContent).toBe('正在上传文件…')
+    expect((within(card).getByRole('button', { name: '取消上传' }) as HTMLButtonElement).disabled).toBe(false)
+    expect(result.view.queryByRole('progressbar')).toBeNull()
+    await waitFor(() => expect(uploadFiles).toHaveBeenCalledOnce())
+    await act(async () => { pending.reject(new Error('Connection closed')) })
+    expect((await result.view.findByRole('alert')).textContent).toContain('Connection closed')
+    expect((within(card).getByRole('button', { name: '移除上传' }) as HTMLButtonElement).disabled).toBe(false)
+    fireEvent.click(result.view.getByRole('button', { name: '重试上传' }))
+    await waitFor(() => expect(uploadFiles).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(result.view.queryByRole('group', { name: 'report.pdf' })).toBeNull())
+    expect(result.textarea.value).toBe('Read this')
+  })
+
+  it.each(['uploading', 'processing'] as const)('cancels an upload card during %s and ignores its late completion', async (phase) => {
+    const pending = Promise.withResolvers<readonly string[]>()
+    let signal: AbortSignal | undefined
+    const uploadFiles = vi.fn<NonNullable<InputBarProps['uploadFiles']>>((_files, current, progress) => {
+      signal = current
+      progress?.(phase === 'processing' ? 100 : 25, 100)
+      return pending.promise
+    })
+    const result = bench({ draft: 'Keep this text', uploadFiles })
+    act(() => { attachmentOwner(result.slotCalls).onAddFiles([new File(['report'], 'report.pdf')]) })
+    await waitFor(() => expect(signal?.aborted).toBe(false))
+    const card = result.view.getByRole('group', { name: 'report.pdf' })
+    expect(within(card).getByRole('status').textContent).toBe(phase === 'processing' ? '正在保存' : '正在上传文件…')
+    fireEvent.click(within(card).getByRole('button', { name: '取消上传' }))
+    expect(signal?.aborted).toBe(true)
+    expect(result.view.queryByRole('group', { name: 'report.pdf' })).toBeNull()
+    expect(result.button.disabled).toBe(false)
+    await act(async () => { pending.resolve(['/workspace/report.pdf']); await pending.promise })
+    expect(result.view.queryByRole('group', { name: 'report.pdf' })).toBeNull()
+    expect(result.textarea.value).toBe('Keep this text')
+  })
+
+  it('shows waiting files as cancellable cards before starting their requests', async () => {
+    const pending = Promise.withResolvers<readonly string[]>()
+    const uploadFiles = vi.fn<NonNullable<InputBarProps['uploadFiles']>>(() => pending.promise)
+    const result = bench({ draft: 'Read these', uploadFiles })
+    const files = ['first.pdf', 'second.pdf', 'waiting.pdf'].map(name => new File(['report'], name))
+    act(() => { attachmentOwner(result.slotCalls).onAddFiles(files) })
+    const card = result.view.getByRole('group', { name: 'waiting.pdf' })
+    expect(within(card).getByRole('status').textContent).toBe('等待上传')
+    await waitFor(() => expect(uploadFiles).toHaveBeenCalledTimes(2))
+    fireEvent.click(within(card).getByRole('button', { name: '取消上传' }))
+    expect(result.view.queryByRole('group', { name: 'waiting.pdf' })).toBeNull()
+    await act(async () => { pending.resolve([]); await pending.promise })
+    expect(uploadFiles.mock.calls.map(([files]) => files[0]!.name)).toEqual(['first.pdf', 'second.pdf'])
+    expect(result.view.queryByRole('group', { name: '上传进度' })).toBeNull()
+  })
+
+  it('partitions pasted images and workspace files while preserving text', async () => {
     const addImages = vi.fn(() => null)
     const uploadFiles = vi.fn(() => Promise.resolve(['/workspace/report.pdf']))
     const { textarea, shell } = bench({ addImages, uploadFiles })
@@ -248,7 +337,7 @@ describe('composer file intake', () => {
       },
     })
     expect(addImages).toHaveBeenCalledWith([image])
-    expect(uploadFiles).toHaveBeenCalledWith([document], expect.any(AbortSignal))
+    await waitFor(() => expect(uploadFiles).toHaveBeenCalledWith([document], expect.any(AbortSignal), expect.any(Function)))
     expect(shell.snapshot.draft).toBe('同时粘贴的文字')
   })
 
@@ -293,7 +382,7 @@ describe('composer file intake', () => {
     expect(within.view.queryByRole('alert')).toBeNull()
   })
 
-  it('routes ordinary files to the workspace uploader without applying image limits', () => {
+  it('routes ordinary files to the workspace uploader without applying image limits', async () => {
     const addImages = vi.fn(() => null)
     const uploadFiles = vi.fn(() => Promise.resolve(['/workspace/a.pdf', '/workspace/b.pdf']))
     const result = bench({
@@ -313,18 +402,19 @@ describe('composer file intake', () => {
       new File([new ArrayBuffer(64)], 'b.pdf', { type: 'application/pdf' }),
     ]
     act(() => { attachmentOwner(result.slotCalls).onAddFiles(files) })
-    expect(uploadFiles).toHaveBeenCalledWith(files, expect.any(AbortSignal))
+    await waitFor(() => expect(uploadFiles).toHaveBeenCalledTimes(2))
+    for (const file of files) expect(uploadFiles).toHaveBeenCalledWith([file], expect.any(AbortSignal), expect.any(Function))
     expect(addImages).not.toHaveBeenCalled()
     expect(result.view.queryByRole('alert')).toBeNull()
   })
 
-  it('uploads ordinary files selected from the composer paperclip', () => {
+  it('uploads ordinary files selected from the composer paperclip', async () => {
     const uploadFiles = vi.fn(() => Promise.resolve(['/workspace/notes.md']))
     const result = bench({ uploadFiles })
     const input = result.view.container.querySelector<HTMLInputElement>('input[type="file"]')!
     const document = new File(['notes'], 'notes.md', { type: 'text/markdown' })
     fireEvent.change(input, { target: { files: [document] } })
-    expect(uploadFiles).toHaveBeenCalledWith([document], expect.any(AbortSignal))
+    await waitFor(() => expect(uploadFiles).toHaveBeenCalledWith([document], expect.any(AbortSignal), expect.any(Function)))
     expect(input.value).toBe('')
   })
 
@@ -342,7 +432,7 @@ describe('composer file intake', () => {
     expect(result.view.getByRole('button', { name: '正在上传文件…' }).getAttribute('aria-busy')).toBe('true')
     pending.resolve(['/workspace/report.pdf'])
     await waitFor(() => { expect(result.button.disabled).toBe(false) })
-    expect(result.view.getByText('已上传 1 个文件')).toBeTruthy()
+    expect(result.view.queryByRole('progressbar')).toBeNull()
   })
 
   it('keeps uploaded references out of the textarea and forwards preview and detach actions', () => {
@@ -376,7 +466,7 @@ describe('composer file intake', () => {
     })
     const input = result.view.container.querySelector<HTMLInputElement>('input[type="file"]')!
     fireEvent.change(input, { target: { files: [new File(['a'], 'a.pdf')] } })
-    expect(signal?.aborted).toBe(false)
+    await waitFor(() => expect(signal?.aborted).toBe(false))
     result.view.rerender(<InputBar {...result.props} sessionId={'second' as SessionId} />)
     expect(signal?.aborted).toBe(true)
     expect(result.button.disabled).toBe(false)
@@ -497,6 +587,14 @@ describe('composer file intake', () => {
 })
 
 describe('Enter semantics', () => {
+  it.each(['ctrlKey', 'metaKey'] as const)('uses %s+Shift+Enter for the alternate behavior with Ctrl+Enter primary', (key) => {
+    const { textarea, sink } = bench({ draft: 'interrupt', ctrlEnterToSend: true, running: true })
+    expect(fireEvent.keyDown(textarea, { key: 'Enter', shiftKey: true })).toBe(true)
+    expect(sink).not.toHaveBeenCalled()
+    fireEvent.keyDown(textarea, { key: 'Enter', [key]: true, shiftKey: true })
+    expect(sink).toHaveBeenCalledWith('interrupt', [], 'steer', expect.any(AbortSignal))
+  })
+
   it('uses the configured Ctrl+Enter send shortcut and keeps Enter for new lines', () => {
     const { textarea, sink, view } = bench({ draft: '继续这项工作', ctrlEnterToSend: true, running: true })
     fireEvent.click(view.getByRole('button', { name: '展开输入框' }))
@@ -716,14 +814,14 @@ describe('Enter semantics', () => {
 })
 
 describe('running and lock semantics', () => {
-  it('running keeps the input free (typing + Enter queue) while the primary turns stop', () => {
-    const { textarea, button, stop, sink } = bench({ running: true, draft: '排队消息' })
+  it('shows Send while a running conversation has a draft and Stop after it is queued', async () => {
+    const { textarea, button, stop, sink, view } = bench({ running: true, draft: '排队消息' })
     expect(textarea.disabled).toBe(false)
+    expect(button.getAttribute('aria-label')).toBe('发送消息')
     fireEvent.change(textarea, { target: { value: '排队消息2' } })
     fireEvent.keyDown(textarea, { key: 'Enter' })
     expect(sink).toHaveBeenCalledWith('排队消息2', [], 'queue', expect.any(AbortSignal))
-    expect(button.getAttribute('aria-label')).toBe('停止生成')
-    fireEvent.click(button)
+    fireEvent.click(await view.findByRole('button', { name: '停止生成' }))
     expect(stop).toHaveBeenCalledTimes(1)
   })
 
@@ -1260,6 +1358,107 @@ describe('machine pending lock', () => {
   })
 })
 
+describe('composer reference insertion', () => {
+  const reference = {
+    source: 'reference', ref: '@notes.txt', label: 'notes.txt',
+    appearance: 'file' as const, clipboardText: '@notes.txt',
+  }
+
+  it('uses the blurred composer caret and keeps consecutive references before the remaining text', () => {
+    const { view, textarea, shell } = bench({ draft: 'Before after' })
+    textarea.setSelectionRange(7, 7)
+    const external = document.createElement('button')
+    view.container.append(external)
+    external.focus()
+    expect(document.activeElement).toBe(external)
+
+    act(() => {
+      expect(shell.insertReference(reference, shell.caretSpan())).toBe(true)
+      expect(shell.insertReference({ ...reference, ref: '@next.csv', label: 'next.csv' }, shell.caretSpan())).toBe(true)
+    })
+
+    expect(textarea.value).toBe('Before @notes.txt @next.csv after')
+    expect(textarea.selectionStart).toBe('Before @notes.txt @next.csv '.length)
+    expect(textarea.selectionEnd).toBe(textarea.selectionStart)
+    expect(document.activeElement).toBe(textarea)
+    expect(shell.snapshot.occurrences.map(item => item.ref)).toEqual(['@notes.txt', '@next.csv'])
+  })
+
+  it('replaces selected text, advances past an existing gap, and preserves undo', () => {
+    const { textarea, shell } = bench({ draft: 'Before replace after' })
+    textarea.setSelectionRange(7, 14)
+    act(() => { shell.insertReference(reference, shell.caretSpan()) })
+    expect(textarea.value).toBe('Before @notes.txt after')
+    expect(textarea.selectionStart).toBe('Before @notes.txt '.length)
+
+    act(() => { shell.undo() })
+    expect(textarea.value).toBe('Before replace after')
+    expect(shell.snapshot.occurrences).toEqual([])
+  })
+
+  it('does not publish draft updates when only the native caret moves', () => {
+    const { textarea, shell } = bench({ draft: 'Before after' })
+    const changed = vi.fn()
+    const off = shell.state.subscribe(changed)
+    textarea.setSelectionRange(0, 0)
+    fireEvent.select(textarea)
+    textarea.setSelectionRange(7, 10)
+    fireEvent.select(textarea)
+    expect(shell.caretSpan()).toMatchObject({ start: 7, end: 10 })
+    expect(changed).not.toHaveBeenCalled()
+    off()
+  })
+
+  it('appends when the mounted editor selection belongs to an older draft', () => {
+    const { textarea, shell } = bench({ draft: 'Before after' })
+    textarea.setSelectionRange(7, 7)
+    act(() => {
+      shell.setDraft('Fresh ')
+      shell.insertReference(reference, shell.caretSpan())
+    })
+    expect(textarea.value).toBe('Fresh @notes.txt ')
+    expect(textarea.selectionStart).toBe(textarea.value.length)
+  })
+
+  it('appends without a mounted editor and releases its selection binding', () => {
+    const { view, textarea, shell } = bench({ draft: 'Before after ' })
+    textarea.setSelectionRange(7, 7)
+    view.unmount()
+    expect(shell.insertReference(reference, shell.caretSpan())).toBe(true)
+    expect(shell.snapshot.draft).toBe('Before after @notes.txt ')
+  })
+
+  it('uses subsequent caret moves when a text replacement leaves the draft unchanged', () => {
+    const { textarea, shell } = bench({ draft: 'Before after' })
+    textarea.setSelectionRange(0, 6)
+    act(() => { shell.insertText('Before', shell.caretSpan()) })
+    textarea.setSelectionRange(7, 7)
+    act(() => { shell.insertReference(reference, shell.caretSpan()) })
+    expect(textarea.value).toBe('Before @notes.txt after')
+    expect(textarea.selectionStart).toBe('Before @notes.txt '.length)
+  })
+
+  it('does not carry a caret or pending restoration into another session', () => {
+    const first = bench({ draft: 'Same draft ' })
+    const second = bench({ draft: 'Same draft ' })
+    second.view.unmount()
+    first.textarea.focus()
+    first.textarea.setSelectionRange(2, 2)
+    act(() => {
+      first.shell.insertReference(reference, first.shell.caretSpan())
+      first.view.rerender(<InputBar {...second.props} sessionId={'s2' as SessionId} />)
+    })
+    expect(first.view.container.querySelector('textarea')).toBe(first.textarea)
+
+    act(() => { first.shell.insertReference(reference, first.shell.caretSpan()) })
+    expect(first.shell.snapshot.draft).toBe('Sa@notes.txt me draft @notes.txt ')
+    expect(first.textarea.value).toBe('Same draft ')
+    act(() => { second.shell.insertReference(reference, second.shell.caretSpan()) })
+    expect(first.textarea.value).toBe('Same draft @notes.txt ')
+    expect(first.textarea.selectionStart).toBe(first.textarea.value.length)
+  })
+})
+
 describe('decorations', () => {
   it('claimed token renders the mirror highlight and the blank-args hint', () => {
     // Dictionary-less stub: an unmatched hint key keeps the machine's raw hint.
@@ -1499,7 +1698,7 @@ describe('composer control seats', () => {
   })
 
   it('the Access chip renders the projection value and submits a non-Full-access pick directly', async () => {
-    const command = vi.fn(() => Promise.resolve(true))
+    const setPermission = vi.fn((preset: string) => Promise.resolve({ applied: true, currentValue: preset }))
     const permissions = {
       options: [
         { value: 'read-only', name: 'read-only' },
@@ -1508,7 +1707,7 @@ describe('composer control seats', () => {
       ],
       currentValue: 'read-only',
     }
-    const { view } = bench({ permissions, command })
+    const { view } = bench({ permissions, setPermission })
     const trigger = view.getByLabelText(/^访问模式/) as HTMLButtonElement
     // Localized labels do not change the machine values sent to the host.
     expect(trigger.textContent).toBe('只读')
@@ -1518,17 +1717,17 @@ describe('composer control seats', () => {
     const items = view.getAllByRole('menuitem')
     expect(items.map(o => o.textContent)).toEqual(['只读', '工作区写入', '完全访问'])
     fireEvent.click(items[1]!)
-    // Optimistic pick + disable until admission resolves (command stub resolves true).
+    // The projection remains authoritative until the host commits the change.
     const busy = view.getByLabelText(/^访问模式/) as HTMLButtonElement
-    expect(busy.textContent).toBe('工作区写入')
+    expect(busy.textContent).toBe('只读')
     expect(busy.disabled).toBe(true)
-    expect(command).toHaveBeenCalledWith('/permission workspace-write')
+    expect(setPermission).toHaveBeenCalledWith('workspace-write', false)
     await act(async () => {})
     expect((view.getByLabelText(/^访问模式/) as HTMLButtonElement).disabled).toBe(false)
   })
 
   it('requires explicit risk acknowledgement before submitting Full access', async () => {
-    const command = vi.fn(() => Promise.resolve(true))
+    const setPermission = vi.fn((preset: string) => Promise.resolve({ applied: true, currentValue: preset }))
     const permissions = {
       options: [
         { value: 'workspace-write', name: 'workspace-write' },
@@ -1536,11 +1735,11 @@ describe('composer control seats', () => {
       ],
       currentValue: 'workspace-write',
     }
-    const { view } = bench({ permissions, command })
+    const { view } = bench({ permissions, setPermission })
     fireEvent.click(view.getByLabelText(/^访问模式/))
     fireEvent.click(view.getByRole('menuitem', { name: '完全访问' }))
 
-    expect(command).not.toHaveBeenCalled()
+    expect(setPermission).not.toHaveBeenCalled()
     expect(view.getByRole('dialog', { name: '确认启用完全访问？' })).toBeTruthy()
     const enable = view.getByRole('button', { name: '启用完全访问' }) as HTMLButtonElement
     expect(enable.disabled).toBe(true)
@@ -1549,10 +1748,10 @@ describe('composer control seats', () => {
     expect(enable.disabled).toBe(false)
     fireEvent.click(enable)
 
-    expect(command).toHaveBeenCalledOnce()
-    expect(command).toHaveBeenCalledWith('/permission danger-full-access')
+    expect(setPermission).toHaveBeenCalledOnce()
+    expect(setPermission).toHaveBeenCalledWith('danger-full-access', true)
     expect(view.queryByRole('dialog')).toBeNull()
-    expect((view.getByLabelText(/^访问模式/) as HTMLButtonElement).textContent).toBe('完全访问')
+    expect((view.getByLabelText(/^访问模式/) as HTMLButtonElement).textContent).toBe('工作区写入')
     await act(async () => {})
   })
 
@@ -1662,12 +1861,34 @@ describe('composer control seats', () => {
     expect(command).not.toHaveBeenCalled()
   })
 
-  it('disabled locks the Access chip (running does not)', () => {
+  it('locks the Access chip during a running response', () => {
     const permissions = { options: [{ value: 'workspace-write', name: 'workspace-write' }], currentValue: 'workspace-write' }
     const { view } = bench({ disabled: true, permissions })
     expect((view.getByLabelText(/^访问模式/) as HTMLButtonElement).disabled).toBe(true)
     cleanup()
     const live = bench({ running: true, permissions })
-    expect((live.view.getByLabelText(/^访问模式/) as HTMLButtonElement).disabled).toBe(false)
+    expect((live.view.getByLabelText(/^访问模式/) as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('requests terminal cleanup in the existing dialog and keeps the selected permission on failure', async () => {
+    const setPermission = vi.fn()
+      .mockResolvedValueOnce({ applied: false, currentValue: 'workspace-write' })
+      .mockRejectedValueOnce(new Error('权限切换失败，请重试'))
+    const command = vi.fn(() => Promise.resolve(true))
+    const { view } = bench({ command, setPermission, permissions: {
+      currentValue: 'workspace-write',
+      options: [{ value: 'read-only', name: 'read-only' }, { value: 'workspace-write', name: 'workspace-write' }],
+    } })
+    fireEvent.click(view.getByLabelText(/^访问模式/))
+    fireEvent.click(view.getByRole('menuitem', { name: '只读' }))
+    await act(async () => {})
+    expect(view.getByRole('dialog', { name: '切换对话权限？' })).toBeTruthy()
+    expect(setPermission).toHaveBeenLastCalledWith('read-only', false)
+    fireEvent.click(view.getByRole('button', { name: '停止并切换' }))
+    await act(async () => {})
+    expect(setPermission).toHaveBeenLastCalledWith('read-only', true)
+    expect(view.getByRole('dialog', { name: '权限切换失败，请重试' })).toBeTruthy()
+    expect(view.getByLabelText(/^访问模式/).textContent).toBe('工作区写入')
+    expect(command).not.toHaveBeenCalled()
   })
 })

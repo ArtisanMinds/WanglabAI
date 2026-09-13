@@ -8,6 +8,8 @@ subagent seam 允许一个 agent（智能体）通过具名提供方把工作委
 
 ## 服务 API
 
+`start`、`startContinuable` 和 `followup` 在调用提供方或子级 inbox 前等待串行 `subagent/authorize` 监听器。部署可通过抛出异常拒绝委派模型任务。查看、汇报、中断和资源释放不依赖启动授权。
+
 `SubagentRuntime` 具有以下操作：
 
 | 成员 | 含义 |

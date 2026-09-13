@@ -17,6 +17,7 @@ from open_webui.models.agents import AgentSession
 from open_webui.utils.misc import sanitize_data_for_db, sanitize_text_for_db
 from open_webui.utils.chat_ownership import has_explicit_dsh_binding
 from open_webui.utils.chat_titles import next_branch_title
+from open_webui.utils.chat_search import parse_chat_search, literal_like
 
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import (
@@ -30,9 +31,8 @@ from sqlalchemy import (
     Index,
     UniqueConstraint,
 )
-from sqlalchemy import or_, func, select, and_, case, text
+from sqlalchemy import or_, func, select, and_, case, text, literal_column, false
 from sqlalchemy.sql import exists
-from sqlalchemy.sql.expression import bindparam
 
 ####################
 # Chat DB Schema
@@ -41,6 +41,88 @@ from sqlalchemy.sql.expression import bindparam
 log = logging.getLogger(__name__)
 
 PLACEHOLDER_CHAT_TITLES = frozenset({"", "New Chat", "New Conversation", "新对话"})
+
+
+def _chat_search_scope(db: Session, user_id: str, parsed, include_archived=False):
+    query = db.query(Chat).filter(Chat.user_id == user_id)
+    archived = parsed.flag("archived:", None if include_archived else False)
+    if archived is not None:
+        query = query.filter(Chat.archived == archived)
+    pinned = parsed.flag("pinned:")
+    if pinned is not None:
+        query = query.filter(Chat.pinned == pinned)
+    shared = parsed.flag("shared:")
+    if shared is not None:
+        query = query.filter(Chat.share_id.isnot(None) if shared else Chat.share_id.is_(None))
+    folder_names = parsed.values("folder:")
+    if folder_names:
+        folders = Folders.search_folders_by_names(user_id, folder_names, db)
+        query = query.filter(Chat.folder_id.in_([folder.id for folder in folders]))
+    tags = parsed.values("tag:")
+    if tags:
+        dialect = db.bind.dialect.name
+        source = (
+            "json_each(Chat.meta, '$.tags') AS tag"
+            if dialect == "sqlite" else "json_array_elements_text(Chat.meta->'tags') AS tag(value)"
+        )
+        if "none" in tags:
+            query = query.filter(text(f"NOT EXISTS (SELECT 1 FROM {source})"))
+        else:
+            for index, tag in enumerate(tags):
+                query = query.filter(text(
+                    f"EXISTS (SELECT 1 FROM {source} WHERE tag.value = :search_tag_{index})"
+                ).bindparams(**{f"search_tag_{index}": tag}))
+    return query
+
+
+def _search_message_text_sql(dialect: str, value: str) -> str:
+    if dialect == "sqlite":
+        return f"""CASE json_type({value})
+            WHEN 'text' THEN json_extract({value}, '$')
+            WHEN 'array' THEN (SELECT group_concat(part.value->>'text', ' ')
+                FROM json_each({value}) AS part WHERE part.type = 'object')
+            ELSE NULL END"""
+    return f"""CASE json_typeof({value})
+        WHEN 'string' THEN {value} #>> '{{}}'
+        WHEN 'array' THEN (SELECT string_agg(part->>'text', ' ')
+            FROM json_array_elements({value}) AS part WHERE json_typeof(part) = 'object')
+        ELSE NULL END"""
+
+
+def _search_content_sql(dialect: str, key: str) -> str:
+    legacy = _search_message_text_sql(dialect, "message.value->'content'")
+    normalized = _search_message_text_sql(dialect, "message.content")
+    if dialect == "sqlite":
+        return f"""(
+            EXISTS (SELECT 1 FROM json_each(Chat.chat, '$.messages') AS message
+                WHERE LOWER({legacy}) LIKE :{key} ESCAPE '\\')
+            OR EXISTS (SELECT 1 FROM json_each(Chat.chat, '$.history.messages') AS message
+                WHERE LOWER({legacy}) LIKE :{key} ESCAPE '\\')
+            OR EXISTS (SELECT 1 FROM chat_message AS message
+                WHERE message.chat_id = Chat.id AND message.user_id = Chat.user_id
+                AND LOWER({normalized}) LIKE :{key} ESCAPE '\\')
+        )"""
+    if dialect == "postgresql":
+        return f"""(
+            EXISTS (SELECT 1 FROM chat_message AS message
+                WHERE message.chat_id = Chat.id AND message.user_id = Chat.user_id
+                AND LOWER({normalized}) LIKE :{key} ESCAPE '\\')
+            OR EXISTS (SELECT 1 FROM json_each(Chat.chat#>'{{history,messages}}') AS message
+                WHERE LOWER({legacy}) LIKE :{key} ESCAPE '\\')
+            OR EXISTS (SELECT 1 FROM json_array_elements(Chat.chat->'messages') AS message(value)
+                WHERE LOWER({legacy}) LIKE :{key} ESCAPE '\\')
+        )"""
+    raise NotImplementedError(f"Unsupported dialect: {dialect}")
+
+
+def _search_id_match(dialect: str, ids: list[str], key: str):
+    if not ids:
+        return false()
+    source = (
+        f"json_each(:{key})" if dialect == "sqlite"
+        else f"json_array_elements_text(CAST(:{key} AS json)) AS matched(value)"
+    )
+    return text(f"Chat.id IN (SELECT value FROM {source})").bindparams(**{key: json.dumps(ids)})
 
 
 def _retain_composer_images(db: Session, chat: "Chat") -> None:
@@ -221,6 +303,12 @@ class ChatTitleIdResponse(BaseModel):
     title: str
     updated_at: int
     created_at: int
+
+
+class ChatLocationResponse(ChatTitleIdResponse):
+    folder_id: Optional[str] = None
+    pinned: bool = False
+    archived: bool = False
 
 
 class SharedChatResponse(BaseModel):
@@ -575,6 +663,22 @@ class ChatTable:
                 )
 
             return [ChatModel.model_validate(chat) for chat in chats]
+
+    def touch_chat_by_id_and_user_id(
+        self,
+        id: str,
+        user_id: str,
+        updated_at: int,
+        db: Optional[Session] = None,
+    ) -> None:
+        """Advance owned chat activity without loading or rewriting its history."""
+        with get_db_context(db) as db:
+            db.query(Chat).filter(
+                Chat.id == id,
+                Chat.user_id == user_id,
+                Chat.updated_at < updated_at,
+            ).update({"updated_at": updated_at}, synchronize_session=False)
+            db.commit()
 
     def update_chat_by_id(
         self,
@@ -1198,7 +1302,8 @@ class ChatTable:
         skip: int = 0,
         limit: int = 50,
         db: Optional[Session] = None,
-    ) -> list[ChatModel]:
+        title_only: bool = False,
+    ) -> list[ChatModel] | list[ChatTitleIdResponse]:
         with get_db_context(db) as db:
             query = db.query(Chat).filter_by(user_id=user_id)
             if filter and "project_id" in filter:
@@ -1207,23 +1312,23 @@ class ChatTable:
             if not include_archived:
                 query = query.filter_by(archived=False)
 
+            order_by, direction = "updated_at", "desc"
             if filter:
                 query_key = filter.get("query")
                 if query_key:
                     query = query.filter(Chat.title.ilike(f"%{query_key}%"))
 
-                order_by = filter.get("order_by")
-                direction = filter.get("direction")
+                order_by = filter.get("order_by") or order_by
+                direction = filter.get("direction") or direction
 
-                if order_by and direction and getattr(Chat, order_by):
-                    if direction.lower() == "asc":
-                        query = query.order_by(getattr(Chat, order_by).asc(), Chat.id)
-                    elif direction.lower() == "desc":
-                        query = query.order_by(getattr(Chat, order_by).desc(), Chat.id)
-                    else:
-                        raise ValueError("Invalid direction for ordering")
-            else:
-                query = query.order_by(Chat.updated_at.desc(), Chat.id)
+            if order_by not in {"updated_at", "created_at", "title"}:
+                raise ValueError("Invalid order_by field")
+            if direction.lower() not in {"asc", "desc"}:
+                raise ValueError("Invalid direction for ordering")
+            column = getattr(Chat, order_by)
+            query = query.order_by(column.asc() if direction.lower() == "asc" else column.desc(), Chat.id)
+            if title_only:
+                query = query.with_entities(Chat.id, Chat.title, Chat.updated_at, Chat.created_at)
 
             if skip:
                 query = query.offset(skip)
@@ -1231,7 +1336,18 @@ class ChatTable:
                 query = query.limit(limit)
 
             all_chats = query.all()
+            if title_only:
+                return [ChatTitleIdResponse.model_validate(chat._mapping) for chat in all_chats]
             return [ChatModel.model_validate(chat) for chat in all_chats]
+
+    def get_chat_titles_by_ids_and_user_id(
+        self, ids: list[str], user_id: str, db: Optional[Session] = None
+    ) -> list[ChatTitleIdResponse]:
+        with get_db_context(db) as db:
+            rows = db.execute(select(
+                Chat.id, Chat.title, Chat.updated_at, Chat.created_at,
+            ).where(Chat.id.in_(ids), Chat.user_id == user_id))
+            return [ChatTitleIdResponse.model_validate(row._mapping) for row in rows]
 
     def get_chat_title_id_list_by_user_id(
         self,
@@ -1364,6 +1480,21 @@ class ChatTable:
         """Read a route's owner without loading its conversation contents."""
         with get_db_context(db) as db:
             return db.query(Chat.user_id).filter(Chat.id == id).scalar()
+
+    def get_chat_location_by_id_and_user_id(
+        self, id: str, user_id: str, db: Optional[Session] = None
+    ) -> Optional[ChatLocationResponse]:
+        """Locate an owned sidebar entry without reading its transcript."""
+        with get_db_context(db) as db:
+            row = db.execute(
+                select(Chat.id, Chat.title, Chat.created_at, Chat.updated_at,
+                       Chat.folder_id, Chat.pinned, Chat.archived)
+                .where(Chat.id == id, Chat.user_id == user_id)
+                .execution_options(autoflush=False)
+            ).mappings().one_or_none()
+            if row is None:
+                return None
+            return ChatLocationResponse.model_validate({**row, "pinned": bool(row["pinned"])})
 
     def get_chat_metadata_by_id_and_user_id(
         self, id: str, user_id: str, db: Optional[Session] = None
@@ -1555,20 +1686,28 @@ class ChatTable:
             )
             return [ChatModel.model_validate(chat) for chat in all_chats]
 
-    def get_harness_search_sessions(self, user_id: str, *, archived: bool | None = False) -> list[dict]:
+    def get_harness_search_sessions(
+        self, user_id: str, *, archived: bool | None = False, search_text: str = ""
+    ) -> list[dict]:
         with get_db() as db:
-            rows = db.query(
-                Chat.id, Chat.chat, AgentSession.harness_session_id, AgentSession.context_state
+            parsed = parse_chat_search(search_text)
+            if archived is not None and not parsed.values("archived:"):
+                parsed = parse_chat_search(search_text + f" archived:{str(archived).lower()}")
+            rows = _chat_search_scope(db, user_id, parsed, include_archived=archived is None).with_entities(
+                Chat.id, AgentSession.harness_session_id, AgentSession.context_state,
+                Chat.chat["wangh_surface"].as_string(), Chat.chat["wanghSurface"].as_string(),
+                Chat.chat["harness_session_id"].as_string(), Chat.chat["dsh_session_id"].as_string(),
             ).join(AgentSession, and_(
                 AgentSession.chat_id == Chat.id, AgentSession.user_id == Chat.user_id
-            )).filter(Chat.user_id == user_id)
-            if archived is not None:
-                rows = rows.filter(Chat.archived == archived)
+            ))
             rows = rows.all()
             return [
                 {"chat_id": chat_id, "session_id": session_id, "context_state": state}
-                for chat_id, payload, session_id, state in rows
-                if has_explicit_dsh_binding(payload)
+                for chat_id, session_id, state, surface, camel_surface, harness_id, dsh_id in rows
+                if has_explicit_dsh_binding({
+                    "wangh_surface": surface, "wanghSurface": camel_surface,
+                    "harness_session_id": harness_id, "dsh_session_id": dsh_id,
+                })
             ]
 
     def get_chats_by_user_id_and_search_text(
@@ -1577,222 +1716,71 @@ class ChatTable:
         search_text: str,
         include_archived: bool = False,
         skip: int = 0,
-        limit: int = 60,
+        limit: Optional[int] = 60,
         db: Optional[Session] = None,
         matched_chat_ids: Optional[list[str]] = None,
-    ) -> list[ChatModel]:
-        """Search native messages and externally matched Harness sessions."""
-        search_text = sanitize_text_for_db(search_text).lower().strip()
-
-        if not search_text:
-            return self.get_chat_list_by_user_id(
-                user_id, include_archived, filter={}, skip=skip, limit=limit, db=db
-            )
-
-        search_text_words = search_text.split(" ")
-
-        # search_text might contain 'tag:tag_name' format so we need to extract the tag_name, split the search_text and remove the tags
-        tag_ids = [
-            word.replace("tag:", "").replace(" ", "_").lower()
-            for word in search_text_words
-            if word.startswith("tag:")
-        ]
-
-        # Extract folder names - handle spaces and case insensitivity
-        folders = Folders.search_folders_by_names(
-            user_id,
-            [
-                word.replace("folder:", "")
-                for word in search_text_words
-                if word.startswith("folder:")
-            ],
-        )
-        folder_ids = [folder.id for folder in folders]
-
-        is_pinned = None
-        if "pinned:true" in search_text_words:
-            is_pinned = True
-        elif "pinned:false" in search_text_words:
-            is_pinned = False
-
-        is_archived = None
-        if "archived:true" in search_text_words:
-            is_archived = True
-        elif "archived:false" in search_text_words:
-            is_archived = False
-
-        is_shared = None
-        if "shared:true" in search_text_words:
-            is_shared = True
-        elif "shared:false" in search_text_words:
-            is_shared = False
-
-        search_text_words = [
-            word
-            for word in search_text_words
-            if (
-                not word.startswith("tag:")
-                and not word.startswith("folder:")
-                and not word.startswith("pinned:")
-                and not word.startswith("archived:")
-                and not word.startswith("shared:")
-            )
-        ]
-
-        search_text = " ".join(search_text_words)
-
+        matched_term_ids: Optional[dict[str, list[str]]] = None,
+        matched_phrase_ids: Optional[list[str]] = None,
+        ids_only: bool = False,
+    ) -> list[ChatModel] | list[ChatTitleIdResponse] | list[str]:
+        parsed = parse_chat_search(search_text)
         with get_db_context(db) as db:
-            query = db.query(Chat).filter(Chat.user_id == user_id)
+            query = _chat_search_scope(db, user_id, parsed, include_archived)
+            dialect = db.bind.dialect.name
+            if parsed.phrase:
+                def content_match(value, key):
+                    pattern = f"%{literal_like(value.lower())}%"
+                    return or_(
+                        Chat.title.ilike(pattern, escape="\\"),
+                        text(_search_content_sql(dialect, key)).bindparams(**{key: pattern}),
+                    )
 
-            if is_archived is not None:
-                query = query.filter(Chat.archived == is_archived)
-            elif not include_archived:
-                query = query.filter(Chat.archived == False)
-
-            if is_pinned is not None:
-                query = query.filter(Chat.pinned == is_pinned)
-
-            if is_shared is not None:
-                if is_shared:
-                    query = query.filter(Chat.share_id.isnot(None))
-                else:
-                    query = query.filter(Chat.share_id.is_(None))
-
-            if folder_ids:
-                query = query.filter(Chat.folder_id.in_(folder_ids))
-
+                phrase_match = or_(content_match(parsed.phrase, "search_phrase"), _search_id_match(dialect, matched_phrase_ids or [], "phrase_ids"))
+                term_matches = [
+                    or_(
+                        content_match(term, f"search_term_{index}"),
+                        _search_id_match(dialect, (matched_term_ids or {}).get(term, []), f"term_ids_{index}"),
+                    )
+                    for index, term in enumerate(parsed.terms)
+                ]
+                query = query.filter(or_(and_(*term_matches), _search_id_match(dialect, matched_chat_ids or [], "matched_ids")))
+                query = query.order_by(case((phrase_match, 0), else_=1))
             query = query.order_by(Chat.updated_at.desc(), Chat.id)
+            if ids_only:
+                return [row.id for row in query.with_entities(Chat.id).offset(skip).limit(limit).all()]
+            if not parsed.phrase:
+                return [ChatTitleIdResponse(
+                    id=row.id, title=row.title, created_at=row.created_at, updated_at=row.updated_at,
+                ) for row in query.with_entities(Chat.id, Chat.title, Chat.created_at, Chat.updated_at).offset(skip).limit(limit)]
+            return [ChatModel.model_validate(chat) for chat in query.offset(skip).limit(limit).all()]
 
-            # Check if the database dialect is either 'sqlite' or 'postgresql'
-            dialect_name = db.bind.dialect.name
-            if dialect_name == "sqlite":
-                # SQLite case: using JSON1 extension for JSON searching
-                sqlite_content_sql = (
-                    "EXISTS ("
-                    "    SELECT 1 "
-                    "    FROM json_each(Chat.chat, '$.messages') AS message "
-                    "    WHERE LOWER(message.value->>'content') LIKE '%' || :content_key || '%'"
-                    ")"
-                    " OR EXISTS ("
-                    "    SELECT 1 FROM json_each(Chat.chat, '$.history.messages') AS message "
-                    "    WHERE LOWER(message.value->>'content') LIKE '%' || :content_key || '%'"
-                    ")"
-                    " OR EXISTS ("
-                    "    SELECT 1 FROM chat_message AS message "
-                    "    WHERE message.chat_id = Chat.id AND message.user_id = Chat.user_id "
-                    "    AND LOWER(json_extract(message.content, '$')) LIKE '%' || :content_key || '%'"
-                    ")"
-                )
-                sqlite_content_clause = text(sqlite_content_sql)
-                query = query.filter(
-                    or_(
-                        Chat.title.ilike(bindparam("title_key")), sqlite_content_clause,
-                        Chat.id.in_(matched_chat_ids or []),
-                    ).params(title_key=f"%{search_text}%", content_key=search_text)
-                )
+    def get_search_result_page(self, user_id: str, search_text: str, chat_ids: list[str]) -> list[ChatModel]:
+        if not chat_ids:
+            return []
+        with get_db() as db:
+            query = _chat_search_scope(db, user_id, parse_chat_search(search_text))
+            records = {chat.id: ChatModel.model_validate(chat) for chat in query.filter(Chat.id.in_(chat_ids))}
+            return [records[chat_id] for chat_id in chat_ids if chat_id in records]
 
-                # Check if there are any tags to filter, it should have all the tags
-                if "none" in tag_ids:
-                    query = query.filter(text("""
-                            NOT EXISTS (
-                                SELECT 1
-                                FROM json_each(Chat.meta, '$.tags') AS tag
-                            )
-                            """))
-                elif tag_ids:
-                    query = query.filter(
-                        and_(
-                            *[
-                                text(f"""
-                                    EXISTS (
-                                        SELECT 1
-                                        FROM json_each(Chat.meta, '$.tags') AS tag
-                                        WHERE tag.value = :tag_id_{tag_idx}
-                                    )
-                                    """).params(**{f"tag_id_{tag_idx}": tag_id})
-                                for tag_idx, tag_id in enumerate(tag_ids)
-                            ]
-                        )
-                    )
+    def get_search_message_contents(
+        self, user_id: str, chat_ids: list[str], search_text: str, db: Optional[Session] = None
+    ) -> dict[str, object]:
+        parsed = parse_chat_search(search_text)
+        if not chat_ids or not parsed.terms:
+            return {}
+        with get_db_context(db) as db:
+            content = literal_column(_search_message_text_sql(db.bind.dialect.name, "chat_message.content"))
+            ranked = db.query(
+                ChatMessage.chat_id, ChatMessage.content,
+                func.row_number().over(
+                    partition_by=ChatMessage.chat_id, order_by=ChatMessage.created_at.desc()
+                ).label("position"),
+            ).filter(
+                ChatMessage.user_id == user_id, ChatMessage.chat_id.in_(chat_ids),
+                or_(*(content.ilike(f"%{literal_like(term)}%", escape="\\") for term in parsed.terms)),
+            ).subquery()
+            return {row.chat_id: row.content for row in db.query(ranked).filter(ranked.c.position == 1)}
 
-            elif dialect_name == "postgresql":
-                # PostgreSQL doesn't allow null bytes in text. We filter those out by checking
-                # the JSON representation for \u0000 before attempting text extraction
-
-                # Safety filter: JSON field must not contain \u0000
-                query = query.filter(text("Chat.chat::text NOT LIKE '%\\\\u0000%'"))
-
-                # Safety filter: title must not contain actual null bytes
-                query = query.filter(text("Chat.title::text NOT LIKE '%\\x00%'"))
-
-                postgres_content_sql = """
-                EXISTS (
-                    SELECT 1
-                    FROM chat_message AS message
-                    WHERE message.chat_id = Chat.id
-                    AND message.user_id = Chat.user_id
-                    AND json_typeof(message.content) = 'string'
-                    AND LOWER(message.content #>> '{}') LIKE '%' || :content_key || '%'
-                )
-                OR EXISTS (
-                    SELECT 1
-                    FROM json_each(Chat.chat#>'{history,messages}') AS history_message
-                    WHERE json_typeof(history_message.value->'content') = 'string'
-                    AND LOWER(history_message.value->>'content') LIKE '%' || :content_key || '%'
-                )
-                OR EXISTS (
-                    SELECT 1
-                    FROM json_array_elements(Chat.chat->'messages') AS legacy_message
-                    WHERE json_typeof(legacy_message->'content') = 'string'
-                    AND LOWER(legacy_message->>'content') LIKE '%' || :content_key || '%'
-                )
-                """
-
-                postgres_content_clause = text(postgres_content_sql)
-
-                query = query.filter(
-                    or_(
-                        Chat.title.ilike(bindparam("title_key")),
-                        postgres_content_clause,
-                        Chat.id.in_(matched_chat_ids or []),
-                    )
-                ).params(title_key=f"%{search_text}%", content_key=search_text.lower())
-
-                # Check if there are any tags to filter, it should have all the tags
-                if "none" in tag_ids:
-                    query = query.filter(text("""
-                            NOT EXISTS (
-                                SELECT 1
-                                FROM json_array_elements_text(Chat.meta->'tags') AS tag
-                            )
-                            """))
-                elif tag_ids:
-                    query = query.filter(
-                        and_(
-                            *[
-                                text(f"""
-                                    EXISTS (
-                                        SELECT 1
-                                        FROM json_array_elements_text(Chat.meta->'tags') AS tag
-                                        WHERE tag = :tag_id_{tag_idx}
-                                    )
-                                    """).params(**{f"tag_id_{tag_idx}": tag_id})
-                                for tag_idx, tag_id in enumerate(tag_ids)
-                            ]
-                        )
-                    )
-            else:
-                raise NotImplementedError(
-                    f"Unsupported dialect: {db.bind.dialect.name}"
-                )
-
-            # Perform pagination at the SQL level
-            all_chats = query.offset(skip).limit(limit).all()
-
-            log.info(f"The number of chats: {len(all_chats)}")
-
-            # Validate and return chats
-            return [ChatModel.model_validate(chat) for chat in all_chats]
 
     def get_chats_by_folder_id_and_user_id(
         self,

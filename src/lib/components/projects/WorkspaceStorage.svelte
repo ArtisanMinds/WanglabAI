@@ -5,6 +5,8 @@
 	import { DropdownMenu } from 'bits-ui';
 	import { WEBUI_API_BASE_URL } from '$lib/constants';
 	import { formatFileSize } from '$lib/utils';
+	import { uploadItemsFromFiles, uploadItemsFromDrop, type UploadItem } from '$lib/utils/workspaceUploadItems';
+	import FolderIcon from '$lib/components/icons/Folder.svelte';
 	import { deleteFileById } from '$lib/apis/files';
 	import {
 		emptyWorkspaceTrash,
@@ -36,7 +38,6 @@
 	import ArrowUturnLeft from '$lib/components/icons/ArrowUturnLeft.svelte';
 	import ChevronRight from '$lib/components/icons/ChevronRight.svelte';
 	import ChevronDown from '$lib/components/icons/ChevronDown.svelte';
-	import NewFolderAlt from '$lib/components/icons/NewFolderAlt.svelte';
 	import GarbageBin from '$lib/components/icons/GarbageBin.svelte';
 	import Search from '$lib/components/icons/Search.svelte';
 	import XMark from '$lib/components/icons/XMark.svelte';
@@ -67,6 +68,7 @@
 	let busy = false;
 	let error = '';
 	let request: AbortController | null = null;
+	const directoryCache = new Map<string, { time: number; entries: WorkspaceFile[]; storage?: StorageInfo; unavailable_directories?: number }>();
 	let mounted = false;
 	let loadedScope = '';
 	let listedScope = '';
@@ -90,8 +92,10 @@
 	let formDirectory = '.';
 	let formLocation = '';
 	let uploadInput: HTMLInputElement;
+	let folderUploadInput: HTMLInputElement;
 	let uploadQueue: WorkspaceUploads;
 	let dragDepth = 0;
+	let dropTarget: HTMLElement;
 	let Preview: typeof import('$lib/components/common/FileItemModal.svelte').default | null = null;
 	let previewItem;
 	let showPreview = false;
@@ -204,7 +208,8 @@
 		return reason instanceof Error ? reason.message : String(reason);
 	}
 
-	async function load(path = directory, targetChatId = chatId) {
+	async function load(path = directory, targetChatId = chatId, refresh = true) {
+		if (refresh) directoryCache.clear();
 		request?.abort();
 		const controller = new AbortController();
 		request = controller;
@@ -226,6 +231,7 @@
 		const target = { projectId, folderId, chatId: targetChatId };
 		const targetKey = scopeKey;
 		const targetTab = tab;
+		const cacheKey = JSON.stringify([targetKey, targetChatId, targetTab, path]);
 		const library =
 			target.projectId === null &&
 			target.folderId === null &&
@@ -237,7 +243,9 @@
 				storage?: StorageInfo;
 				unavailable_directories?: number;
 			};
-			if (library)
+			const cached = directoryCache.get(cacheKey);
+			if (cached && Date.now() - cached.time < 15000) result = cached;
+			else if (library)
 				result = await getPersonalFiles(
 					localStorage.token,
 					targetTab === 'trash',
@@ -247,8 +255,11 @@
 				const usage = await getWorkspaceStorage(localStorage.token, target, controller.signal);
 				result = { entries: usage.trash, storage: usage };
 			} else
-				result = await getWorkspaceFiles(localStorage.token, target, path, controller.signal, true);
+				result = await getWorkspaceFiles(localStorage.token, target, path, controller.signal, refresh || storage === null || listedScope !== targetKey);
 			if (controller.signal.aborted) return;
+			directoryCache.set(cacheKey, { ...result, time: Date.now() });
+			const oldest = directoryCache.keys().next().value;
+			if (directoryCache.size > 100 && oldest !== undefined) directoryCache.delete(oldest);
 			unavailableDirectories = result.unavailable_directories ?? 0;
 			entries = result.entries.map((entry) => ({
 				...entry,
@@ -271,7 +282,7 @@
 			const targetChatId = entry.scope.chatId ?? null;
 			crumbs = [...crumbs, { name: entry.name, path: entry.path, chatId: targetChatId }];
 			query = '';
-			await load(entry.path, targetChatId);
+			await load(entry.path, targetChatId, false);
 		} else {
 			const item = {
 				id: entry.file_id,
@@ -291,7 +302,7 @@
 		const crumb = crumbs[index];
 		crumbs = crumbs.slice(0, index + 1);
 		query = '';
-		void load(crumb?.path ?? '.', crumb?.chatId ?? null);
+		void load(crumb?.path ?? '.', crumb?.chatId ?? null, false);
 	}
 
 	function toggleSelection(entry: Entry, range = false) {
@@ -444,8 +455,8 @@
 		}
 	}
 
-	function upload(files: File[]) {
-		if (!files.length || tab === 'trash' || loading) return;
+	function upload(files: UploadItem[]) {
+		if (personal || !files.length || tab === 'trash' || loading || busy) return;
 		uploadQueue.add(
 			files,
 			scope,
@@ -453,6 +464,21 @@
 			[name, ...crumbs.map((crumb) => crumb.name)].join(' / ')
 		);
 		if (uploadInput) uploadInput.value = '';
+		if (folderUploadInput) folderUploadInput.value = '';
+	}
+
+	function dropFiles(event: DragEvent, entry?: Entry) {
+		if (!event.dataTransfer?.types.includes('Files')) return;
+		event.preventDefault();
+		event.stopPropagation();
+		dragDepth = 0;
+		if (personal || tab === 'trash' || loading || busy) return;
+		const target = { ...(entry?.scope ?? scope) };
+		const path = entry?.type === 'directory' ? entry.path : directory;
+		const location = [name, ...crumbs.map((crumb) => crumb.name), ...(entry?.type === 'directory' ? [entry.name] : [])].join(' / ');
+		void uploadItemsFromDrop(event.dataTransfer).then(files => {
+			if (mounted && files.length) uploadQueue.add(files, target, path, location);
+		}).catch(reason => toast.error(errorMessage(reason)));
 	}
 
 	function sameScope(target: WorkspaceScope) {
@@ -465,8 +491,38 @@
 
 	onMount(() => {
 		mounted = true;
+		const resetDrag = () => { dragDepth = 0; };
+		const leaveWindow = (event: DragEvent) => {
+			if (event.relatedTarget === null && (event.target === document.documentElement
+				|| event.target === document.body || event.target === document
+				|| event.clientX <= 0 || event.clientY <= 0
+				|| event.clientX >= window.innerWidth || event.clientY >= window.innerHeight)) resetDrag();
+		};
+		const dragOutside = (event: DragEvent) => {
+			if (event.target instanceof Node && !dropTarget?.contains(event.target)) resetDrag();
+		};
+		const cancelKey = (event: KeyboardEvent) => { if (event.key === 'Escape') resetDrag(); };
+		const visibility = () => { if (document.hidden) resetDrag(); };
+		window.addEventListener('dragleave', leaveWindow, true);
+		window.addEventListener('dragover', dragOutside, true);
+		window.addEventListener('drop', resetDrag, true);
+		window.addEventListener('dragend', resetDrag);
+		window.addEventListener('blur', resetDrag);
+		window.addEventListener('pointermove', resetDrag);
+		window.addEventListener('pointerdown', resetDrag);
+		window.addEventListener('keydown', cancelKey);
+		document.addEventListener('visibilitychange', visibility);
 		return () => {
 			mounted = false;
+			window.removeEventListener('dragleave', leaveWindow, true);
+			window.removeEventListener('dragover', dragOutside, true);
+			window.removeEventListener('drop', resetDrag, true);
+			window.removeEventListener('dragend', resetDrag);
+			window.removeEventListener('blur', resetDrag);
+			window.removeEventListener('pointermove', resetDrag);
+			window.removeEventListener('pointerdown', resetDrag);
+			window.removeEventListener('keydown', cancelKey);
+			document.removeEventListener('visibilitychange', visibility);
 			request?.abort();
 			sourcesController.abort();
 		};
@@ -592,29 +648,29 @@
 	/>{/if}
 
 <section
+	bind:this={dropTarget}
 	class="storage text-sm text-gray-700 dark:text-gray-200"
 	aria-label={$i18n.t('Files')}
 	aria-busy={loading || busy}
 	on:dragenter={(event) => {
 		if (event.dataTransfer?.types.includes('Files')) {
 			event.preventDefault();
-			dragDepth++;
+			event.stopPropagation();
+			if (!personal && tab === 'files' && !loading && !busy) dragDepth++;
 		}
 	}}
 	on:dragover={(event) => {
 		if (event.dataTransfer?.types.includes('Files')) {
 			event.preventDefault();
-			event.dataTransfer.dropEffect = 'copy';
+			event.stopPropagation();
+			event.dataTransfer.dropEffect = personal || tab === 'trash' || loading || busy ? 'none' : 'copy';
 		}
 	}}
-	on:dragleave={() => (dragDepth = Math.max(0, dragDepth - 1))}
-	on:drop={(event) => {
-		if (event.dataTransfer?.types.includes('Files')) {
-			event.preventDefault();
-			dragDepth = 0;
-			upload(Array.from(event.dataTransfer.files));
-		}
+	on:dragleave={(event) => {
+		dragDepth = Math.max(0, dragDepth - 1);
+		if (event.relatedTarget instanceof Node && !dropTarget.contains(event.relatedTarget)) dragDepth = 0;
 	}}
+	on:drop={(event) => dropFiles(event)}
 >
 	<header
 		class="flex h-14 min-w-0 shrink-0 items-center gap-2 border-b border-gray-100 dark:border-gray-800"
@@ -658,15 +714,12 @@
 		<div class="flex shrink-0 items-center gap-0.5">
 			{#if tab === 'files'}
 				<IconButton
-					label={$i18n.t('New folder')}
-					disabled={busy || loading}
-					on:click={() => edit('mkdir')}><NewFolderAlt className="size-4" /></IconButton
-				>
-				<IconButton
 					label={$i18n.t('Upload files')}
-					disabled={busy || loading}
+					disabled={personal || busy || loading}
 					on:click={() => uploadInput.click()}><ArrowUpTray className="size-4" /></IconButton
 				>
+				<IconButton label={$i18n.t('Upload folder')} disabled={personal || busy || loading}
+					on:click={() => folderUploadInput.click()}><FolderIcon className="size-4" /></IconButton>
 			{/if}
 			<IconButton
 				label={$i18n.t('Refresh')}
@@ -684,9 +737,12 @@
 			class="hidden"
 			type="file"
 			multiple
+			disabled={personal}
 			bind:this={uploadInput}
-			on:change={() => upload(Array.from(uploadInput.files ?? []))}
+			on:change={() => upload(uploadItemsFromFiles(Array.from(uploadInput.files ?? [])))}
 		/>
+		<input class="hidden" type="file" webkitdirectory multiple disabled={personal} bind:this={folderUploadInput}
+			on:change={() => upload(uploadItemsFromFiles(Array.from(folderUploadInput.files ?? [])))} />
 	</header>
 	<div
 		class="usage-summary flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 border-b border-gray-100 py-3 text-xs dark:border-gray-800"
@@ -895,6 +951,7 @@
 						class="group hover:bg-gray-50 dark:hover:bg-gray-850"
 						class:chosen={selected.has(entryKey(entry))}
 						data-workspace-file={entry.name}
+						on:drop={(event) => dropFiles(event, entry)}
 					>
 						<td class="select-cell"
 							><Checkbox

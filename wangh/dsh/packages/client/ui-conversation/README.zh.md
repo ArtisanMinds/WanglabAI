@@ -2,15 +2,21 @@
 
 [English](README.md) | 中文
 
-会话领域：骨架（标题栏／标签页／编辑器／空状态）、聊天视图（分组步骤摘要流、流式尾部隔离与轮次状态）、编辑器 dock（与输入区一同 sticky 的会话统计行）、输入区 dock（队列行加 todo 计划条）、详情壳层，以及按 scope 寻址的 ConversationController。工具展示属于 [`ui-tool`](../ui-tool/README.md)。
+阅读滚动每个动画帧合并采样一次，并在 `scrollend` 时立即结算；待采样的阅读动作暂停自动跟随底部。分页锚点通过命中测试与有序行的二分查找定位，避免每次滚动测量全部历史。浏览器支持时，至少 1 MiB 的文件使用独立上传 Worker，取消会终止请求并释放 Blob URL；小文件保留异步 XHR/fetch。上传卡片只发布阶段变化，字节进度不会触发输入框重绘。HTML 预览的脚本与下载在无同源权限的沙箱中执行。
 
-文件预览在打开大纲时读取 Markdown 标题，可将选中文字及文件引用追加到当前草稿。文件改动菜单仅在打开时读取已加载 Chat 节点中的成功原生 diff 结果，并定位已有的工具详情渲染器。这些操作复用当前文件面板，不轮询目录或文件系统。作者引用保留在 [SIDEBAR_LICENSE.md](SIDEBAR_LICENSE.md)。
+权限选择器使用 `session.setPermission` 和已有确认弹窗，标签跟随已提交的投影；回复进行时禁用切换。嵌入式浏览器终端归属于创建它的对话，即使项目文件共享，导航后的重连仍保留原所有者。终端面板的关闭按钮释放当前对话的标签页。详见[权限生命周期决策](../../../.agents/notes/implemented/bug-fix/2026-09-13-conversation-permission-switch.md)。
 
-消息定位栏最多采样 50 个已加载轮次，同时预览提问和最后回复，复用显式向前分页和已保存的滚动位置。紧凑柱子悬停时逐级放大，预览保持在输入框上方并在移动端隐藏。IntersectionObserver 跟踪阅读位置，不在滚动时扫描消息布局。它读取现有会话窗口，不增加请求，也不影响模型上下文和缓存。参见[消息定位决策](../../../.agents/notes/implemented/feature/2026-09-10-message-navigation-rail.md)及[上游许可](LICENSE.message-rail)。
+会话领域：骨架（标题栏／标签页／编辑器／空状态）、聊天视图（分组步骤摘要流、流式尾部隔离与轮次状态）、编辑器 dock（已结算费用刷新）、输入区 dock（队列行加 todo 计划条）、详情壳层，以及按 scope 寻址的 ConversationController。工具展示属于 [`ui-tool`](../ui-tool/README.md)。
 
-定位栏预览最宽为 240px，并随定位栏旁的可用空间收窄。
+文件预览保留现有图标、Markdown 大纲、文件引用及选中文字引用。目录按展开加载，按会话缓存，并丢弃过期刷新结果。选择或拖放文件夹保留多级路径，一次拖放只写入一个目标目录。文件改动菜单读取已加载历史中的成功原生 diff 和可识别的写入、编辑调用，包括嵌套调用。工具修改打开现有工具详情，成功的手动保存打开共用的差异弹窗。手动比较记录与输入框草稿分开保存在浏览器中，按用户和会话隔离，最多保留 20 条、合计 256 KiB；超过 64 KiB 的比较仅保留路径和保存时间。这些记录比较编辑器原文与保存内容，不是服务端审计日志。上传和手动编辑会刷新文件树；任意 Shell 改动需手动刷新。浏览器文件收集与目录缓存适配 [DSH-better-sidebar 代码](SIDEBAR_LICENSE.md)。
+
+消息定位栏最多采样 50 个已加载轮次，同时预览提问和最后回复，不显示分页箭头或内部滚动条。向上滚动到已加载历史的开头附近时，复用锚定分页补载更早消息并保留阅读位置；挂载或向下滚动不请求历史。紧凑柱子悬停时逐级放大，预览保持在输入框上方并在移动端隐藏。IntersectionObserver 跟踪阅读位置，不在滚动时扫描消息布局。它读取现有会话窗口，不影响模型上下文和缓存。参见[消息定位决策](../../../.agents/notes/implemented/feature/2026-09-10-message-navigation-rail.md)及[上游许可](LICENSE.message-rail)。
+
+定位栏预览最宽为 240px，并随定位栏旁的可用空间收窄。拖动侧栏时，嵌入页面保持拖动开始时的宽度，定位栏暂停几何与阅读位置观察。松开或取消拖动后，统一恢复自适应布局和阅读锚点。
 
 嵌入模式通过同源宿主消息桥采用 OpenWebUI 的显示偏好。代码换行和折叠应用于助手代码块，默认展开详情应用于思考和工具结果。插槽 Hook 发布默认值变化而不重建会话，内容更新保留单行手动选择。参见[宿主偏好决策](../../../.agents/notes/implemented/bug-fix/2026-08-06-host-backed-web-preferences.md)。
+
+对话正文列保持透明，让自定义背景连续显示。会话根容器统一提供浅色或深色遮罩；代码块、菜单和输入框保留各自的语义底色。
 
 压缩（compaction）在检查点自身的消息流位置渲染为一行折叠标记，不替换其上方的 transcript（文本记录）。自动压缩使用「上下文已压缩」标题。每个已加载对应 `compaction/summary` 事件的完成标记都会显示被替换条目数量和估算 token 数量，并可点击展开摘要。手动 `/compact` 开始时显示为运行中的 `compact` 行；成功结算后，其显式摘要事件引用会在保持同一 React key 的前提下把该命令折叠进检查点行。完成的检查点静止时保留上下文压缩（context compaction）图标，仅在悬停或键盘聚焦时将其替换为收起／展开指示图标。输入被拒绝、没有可压缩历史、取消和失败时仍使用通用命令行及处理器撰写的文本。配对绝不依赖相邻关系，因为压缩运行期间可能注入持久上下文。面向模型的带框检查点载荷绝不渲染；被引用的 `compaction/summary` 事件位于已加载窗口之外时，检查点仍然可见但不可展开。
 
@@ -28,19 +34,21 @@ Chat 业务行是彼此独立的注册表贡献，不是封闭的内建联合。
 
 Think 行默认保持折叠，并在不展开思维链的情况下暴露实时推理（reasoning）吞吐：当推理块是流式输出尾部时，摘要从结算后的首行切换到最新的非空行，其单行滚动区会随每个 delta 追到行内末端。展开该行会移除移动摘要，让完整推理进入普通页面流，因此页面阅读不会与内部跟随器争夺滚动；结算后恢复左对齐的稳定首行摘要（[决策](../../../.agents/notes/implemented/feature/2026-08-02-web-thinking-tail-scroll.md)）。
 
-聊天视图保留工具的消息流位置，但委托其展示。每个已排序的 `tool-call` Conversation Node 都通过 `conversation.chat.node` 的同名 key 分发；详情壳层则通过 `conversation.details.tool` 传递当前选中的调用。组装后的 Web bundle 为该 Chat Node key 注册 [`ui-tool`](../ui-tool/README.md)，由后者渲染运行时已投影的递归 root/child 树，并负责按名称分发、通用展示和 render-intent 卡片；只有详情席位会在该 renderer 缺席时保留 raw-result fallback。页头工具菜单会在右侧面板打开文件，或在独立的底部 Dock 打开 Terminal。经注入的 `openFile` 会先按会话 cwd 解析相对路径，再让文件面板打开该路径；产出文件的“在文件夹中显示”目标（`.`）会把目录保留在同一逐会话 store。Workspace Files 在各类宽度下都把文件树放在左侧、查看器或编辑器放在右侧。文件树为条目操作预留空间，长文件名省略显示，避免相互覆盖。Markdown 使用 `MarkdownText`，代码与文本使用 `ReadBlock` 的 editor 表层，PDF 与图像使用浏览器查看器，PPTX 与 DOCX 通过 WangH 宿主按需加载转换，HTML 则提供隔离预览与源码查看。UTF-8 文本、Markdown、HTML 与代码可以切换到轻量编辑器，并经同一限定范围的 executor 保存；二进制格式只提供预览与下载。文件读取或保存失败会留在文件面板内展示，不再退回操作系统 opener。
+聊天视图保留工具的消息流位置，但委托其展示。排序后的 `tool-call` 节点通过 `conversation.chat.node` 分发；详情通过 `conversation.details.tool` 传递当前调用。Web bundle 注册 [`ui-tool`](../ui-tool/README.md) 来展示运行时投影的递归工具树，Details 保留原始结果回退。页头在右侧打开 Files，在底部打开 Terminal。`openFile` 按会话 cwd 解析相对路径，“在文件夹中显示”把所在目录保留在会话 store。Files 将文件树放在左侧、查看器放在右侧，为操作预留空间并省略长文件名。代码和文本直接进入 CodeMirror，提供保存状态、自动换行开关及 Mod-S；Markdown 和 HTML 提供预览／源码标签，只有请求源码时才初始化编辑器。保存使用限定范围的 executor。PDF 和图片使用浏览器查看器，PPTX 和 DOCX 通过 WangH 按需转换。预览读取上限为 20 MiB；DOCX 将图片缓冲区与净化后的 HTML 分开传输，切换文件时释放 Blob URL。读取和保存错误留在 Files 中展示。
 
-在 WangH 嵌入模式中，空白 DSH Session 不对应 OpenWebUI 对话记录。首个 Prompt 前，编辑器会显示 Workspace 选择器：**无文件夹**使用服务端派生的私有根目录。目录书签平级展示，选择器可浏览当前根目录内的真实子目录。选择 `app/src` 后，Files、Terminal 和模型工具都使用这个完整 cwd，其对话分组与 `app` 平级独立。Host 校验并持久化目录；分组改名或整理已有对话不会移动文件或改变执行根目录。绑定操作等待运行时采用新 Session 后才发布工作区并完成选择，因此重新打开的选择器不会再被这次 Session 切换关闭。选择后仍停留在 Hero 和 `/` URL，只有第一条被接受的 Prompt 才会实体化对话。Files 读取 bootstrap 绑定，无需重复请求；Terminal 只在打开时取得 PTY lease。只有 Host 接受 Prompt 后，原生文档才会向同源父页面发送 `wangh:dsh:prompt-accepted`，由父页面提升浏览器草稿 id。持久化与隔离策略由[嵌入决策](../../../.agents/notes/implemented/feature/2026-08-21-wangh-embedded-conversation-controls.md)负责。
+在 WangH 嵌入模式中，空白 DSH Session 不对应 OpenWebUI 对话记录。输入框选择现有 OpenWebUI 文件夹，或使用服务端派生私有根目录的**无文件夹**。文件夹、对话分组和 Project 选择共用宿主目录。侧栏和对话选择器的文件夹标题右侧加号打开同一个宿主创建弹窗，选择器没有结果时也保留入口。弹窗从主目录开始，支持选择多层父目录、创建和取消；打开或取消不会创建内容。选择器通过注入回调发送同源且限定当前对话与会话的消息，绑定锁定时不能创建。宿主名称、父级 ID 和完整路径标签通过共用目录同步，无需重连运行时；已有目录根路径及旧 Project 绑定保持稳定。绑定等待运行时接纳后才完成选择，首次提交前保留 Hero 和 `/` URL。删除当前文件夹会清除选择，关闭其 Files、Terminal 面板，并打开不绑定文件夹的新草稿；已取消或被取代的绑定不能将其恢复。每条被接纳的 Prompt 都通知父页面更新对话最近活动时间，只有首条会实体化对话。[嵌入决策](../../../.agents/notes/implemented/feature/2026-08-21-wangh-embedded-conversation-controls.md)负责持久化与隔离，[对话状态决策](../../../.agents/notes/implemented/bug-fix/2026-09-12-embedded-conversation-state.md)负责文件夹与交互同步。
 
-嵌入式 Files 工具栏直接上传到资源管理器当前显示的目录。Host 经既有 Terminal Workspace 网关流式转发 multipart 内容，校验该 chat 的服务端派生根目录，再刷新同一目录。Composer 上传则先进入用户私有缓存，不创建聊天、Session 或 Executor。持久化草稿元数据包含缓存标识和文件名；预览复用现有查看器，不展示目录树和保存动作。移除只删除所属用户的缓存条目，不删除 Workspace 文件。发送时，缓存附件经普通上传及配额路径复制到当前对话目录，重试复用已提交的目标，再将完整文件引用序列化到草稿之前。Host 成功接纳后清空本次卡片；拒绝时保留。仅含文件的草稿可发送，斜杠命令拒绝普通附件并保留草稿。
+嵌入式 Files 工具栏及其拖放区域直接上传到资源管理器当前显示的目录，不添加输入框附件。Host 经既有 Terminal Workspace 网关流式转发 multipart 内容，校验该 chat 的服务端派生根目录，再刷新同一目录。Composer 上传则先进入用户私有缓存，不创建聊天、Session 或 Executor。持久化草稿元数据包含缓存标识和文件名；预览复用现有查看器，不展示目录树和保存动作。移除只删除所属用户的缓存条目，不删除 Workspace 文件。发送时，缓存附件经普通上传及配额路径复制到当前对话目录，重试复用已提交的目标，再将完整文件引用序列化到草稿之前。Host 成功接纳后清空本次卡片；拒绝时保留。仅含文件的草稿可发送，斜杠命令拒绝普通附件并保留草稿。
 
-Composer 批次提示完成数量，在会话切换或卸载时中止、忽略迟到结果，并在结束前阻止提交。卡片不将文件名插入可编辑文本；已发送引用在消息内省略展示，预览和复制仍保留准确路径。[暂存决策](../../../.agents/notes/implemented/feature/2026-09-09-composer-attachment-staging.md)负责缓存保留与发送提交，[文件卡片决策](../../../.agents/notes/implemented/feature/2026-09-08-composer-file-cards.md)负责展示与规范引用。未选择 Workspace 的对话使用自己的 `.wangh/chats/<hash>` 目录，不计入 Workspace 存储；选择 Workspace 后使用既有配额账本。
+Workspace 和输入框上传立即显示带加载圈的文件卡片。等待、传输和保存期间均可取消，失败卡片提供重试与移除。队列仅发布阶段变化，不随字节进度反复渲染输入框。同时执行两项传输，各自保留开始时的目标目录。会话切换取消待处理工作，输入框在传输结束前阻止提交。超过 1000 字符的粘贴先暂存为文本文件，草稿元数据仅保留行数与摘要；“按文本粘贴”读取所属用户的附件并还原到当前草稿。附件卡片不将文件名插入可编辑文本；主动引用文件使用简短标签，提交和复制仍保留准确路径。[暂存决策](../../../.agents/notes/implemented/feature/2026-09-09-composer-attachment-staging.md)负责缓存保留与提交，[文件卡片决策](../../../.agents/notes/implemented/feature/2026-09-08-composer-file-cards.md)负责规范引用。未绑定工作区的对话使用私有 `.wangh/chats/<hash>` 目录，选定 Workspace 后使用既有配额账本。
 
-在 WangH 嵌入模式中，输入区的“拓展”菜单在 Work 中依次列出 Goal 和 Market，在 Chat 中只列出 Market。Work 打开菜单时不读取工具或 Skill 目录。Goal 插入原生 `/goal` 命令，由用户补充并发送。Chat 提供独立搜索按钮：在会话或 preset 变化时读取 `tool.list`，通过 `tool.select` 更新搜索状态并保留必需工具。Chat 不可调用复杂 Skill。Work 的原生工具包括 Ask Question、子代理、工作流和后台任务，由模型在会话执行权限内按需调用。
+同一打开的面板、会话和工作区根目录最多缓存八个文件、32 MiB 原始内容。成功写入、上传批次结束、工具改动和主动刷新会使缓存失效。刷新当前文件保留已挂载的编辑器与未保存文本；目录请求复用进行中的请求和已缓存层级。从桌面拖入后未松手又拖回桌面，会清除上传提示且不创建上传；文档退出、取消和指针返回都释放拖拽状态。
+
+在 WangH 嵌入模式中，“拓展”在 Work 中依次列出子代理开关、Goal 和 Market；Chat 列出搜索和 Market。开关复用现有菜单控件，仅在打开菜单时读取工具目录。子代理默认关闭，统一控制已安装的委派入口，同时保留普通工具。Goal 插入 `/goal`，由用户补充并发送。切换会话或模式会清除菜单缓存，已保存的选择来自 `tool.list`。Chat 不可调用复杂 Skill 或子代理。
 
 嵌入式 Market 由 OpenWebUI 管理，只在打开时加载。选择内置 Skill 后展示按语言显示的用途、输入、产物和任务示例。点击示例会在所选文件夹中新建未发送的 Work 草稿，待该草稿成为当前会话后再插入命令和可编辑文本。原对话、草稿和附件继续保存。桥接校验来源、origin 和 Session，准备失败或迟到响应不能修改其他对话。发送后由已有 Skill pre-step 加载指令，其 `skill-invocation` 上下文采用 Skill 图标，并按语言显示“已加载技能”。
 
-Market 的只读能力页对照 Chat 与 Work。基础 PDF 和 Word 阅读编辑、表格处理、Workspace 文件及 Terminal 标为内建能力。Fetch 排在 Search 之前，二者使用不同图标。Work 中由模型按需调用的工具标为默认开启；最后一行为手动启动的持续 Goal，Chat 中不可用。
+Market 的只读能力页对照 Chat 与 Work。基础 PDF 和 Word 阅读编辑、表格处理、Workspace 文件及 Terminal 标为自动开启。Fetch 排在 Search 之前，二者使用不同图标。子代理和委派工作流需要手动开启；最后一行为手动启动的持续 Goal，Chat 中不可用。
 
 嵌入式文件行和预览工具栏链接到当前用户所拥有会话的原始文件下载接口。文件预览失败或超过预览大小限制后仍可下载，不使用预览中截断的缓冲区。浏览器下载管理器接收附件文件名，Host 和私有 Executor 执行与 Files 相同的工作目录路径校验。
 
@@ -48,7 +56,7 @@ Workspace Files 把文件树放在左侧，预览或编辑器放在右侧。Deta
 
 聊天流会将跨重试轮次连续出现的模型重试节点投影为一个稳定的弱化状态行，并用最新一次尝试更新该行；每个重试事件仍保留在运行时快照与会话日志中。前端倒计时以客户端收到事件的时刻为计划延迟的起点，避免 Host 与浏览器的时钟偏差；剩余时间向上取整到秒，且下限为 1 秒。最近一次尚未完成的重试会显示从左到右的文字渐变动画。后续轮次事实用于区分已开始的尝试与在退避期间取消的尝试，Host 的 running 位只控制实时动画；随后该行会显示静态的已完成或已取消标签。normal 策略行显示有限重试上限；always 策略行显示 `∞`。激活该行会显示最近一次重试的精确延迟和失败消息。客户端运行时会在相应重试节点到达前移除每个失败步骤的流式输出尾部；后续某次尝试成功后，该状态仍保持可见。未进入重试的终态失败会在其轮次边界渲染为持久的内联状态，展示适合显示的持久消息与可选错误码，但不会提供 Host 无法兑现的操作；AUTH 文案绝不会回显提供方给出的凭据片段。
 
-审批通过本包声明的链条接管编辑器：`ApprovalPanel` 注册为按选择器路由的 `'conversation.composer'` 配置项（ui-user-questions 模式），在审批等待未决期间取代 InputBar 占据编辑器（琥珀色条、理由标题、来自运行中调用参数的配对命令行、一次性的拒绝／允许）。`contract/slots.ts` 中的 `PendingApproval` 领域面在运行时 `PendingWait` 载体之上拥有 wire 编码——带审计关联的 `ApprovalResponsePayload` 值；广播的 `approval/resolved` 帧使等待落定并恢复编辑器。运行时 manager 会将所有审批或问题等待通过 `SessionSummary.pendingInteraction` 投影出来，未实例化的会话也不例外；`ui-workspace` 负责其侧边栏呈现。未决等待完全离开消息流：问题（ui-user-questions）与审批（ApprovalPanel）都经编辑器接管作答，不再保留只读占位卡。编辑器底行的 Access 席位挂载 `PermissionSelect`，由 host 计算的 `permissions` 投影经标准工具包 `useProjection` 供数（key 缺席即隐藏 chip）；chip 打开 Menu 原语下拉，其中内建预设名称随当前语言展示，自定义名称由服务端提供；普通安全预设会立即经输入栏注入的 `command` 回调提交 `/permission <preset>`，而 `danger-full-access` 在中文界面显示为「完全访问」，英文界面显示为 `Full access`，选择后先打开页面内的 Modal 风险确认。用户勾选确认项前启用按钮始终不可用；取消、Escape、关闭按钮与点击遮罩都不会提交命令。
+审批通过本包声明的链条接管编辑器：`ApprovalPanel` 注册为按选择器路由的 `'conversation.composer'` 配置项（ui-user-questions 模式），在审批等待未决期间取代 InputBar 占据编辑器（琥珀色条、理由标题、来自运行中调用参数的配对命令行、一次性的拒绝／允许）。`contract/slots.ts` 中的 `PendingApproval` 领域面在运行时 `PendingWait` 载体之上拥有 wire 编码——带审计关联的 `ApprovalResponsePayload` 值；广播的 `approval/resolved` 帧使等待落定并恢复编辑器。运行时 manager 会将所有审批或问题等待通过 `SessionSummary.pendingInteraction` 投影出来，未实例化的会话也不例外；`ui-workspace` 负责其侧边栏呈现。未决等待完全离开消息流：问题（ui-user-questions）与审批（ApprovalPanel）都经编辑器接管作答，不再保留只读占位卡。编辑器底行的 Access 席位挂载 `PermissionSelect`，由 host 计算的 `permissions` 投影经标准工具包 `useProjection` 供数（key 缺席即隐藏 chip）；chip 打开 Menu 原语下拉，其中内建预设名称随当前语言展示，自定义名称由服务端提供。选择通过注入的 `setPermission` 回调提交；关闭存活终端前使用共用确认弹窗。`danger-full-access` 在中文界面显示为「完全访问」，英文界面显示为 `Full access`，先打开已有的 Modal 风险确认，同时说明终端清理。用户勾选确认项前启用按钮始终不可用；取消、Escape、关闭按钮与点击遮罩都不会提交更改。
 
 `TodoDock` 以 `order: 0` 占用 `'conversation.input.dock'` 列表 slot（位于 Goal 与 Queue 之前），作为计划条读取 host 计算的 `todos` 投影（当前计划：其后没有更晚 `turn/start` 的最近一次 `todo/write`）并渲染 `TodoPanel`。面板接收纯列表，列表为空时自我隐藏；列表非空时默认折叠，表头显示标题及以 `·` 连接的各状态计数（如 `1 已完成 · 2 进行中 · 1 待处理`，省略零计数）。dock adapter 拥有 selection，因此面板保持为 props 的纯函数。输入区 composer 链隐藏的一切也会隐藏整个 dock。`todo_write` 工具行属于 [`ui-tool`](../ui-tool/README.md)。
 
@@ -56,15 +64,19 @@ Workspace Files 把文件树放在左侧，预览或编辑器放在右侧。Deta
 
 Host 带 placement 的 `session/queue` 快照也会携带待处理 steering。QueueDock 会将其过滤掉，ChatView 则把它投影为会话流末尾带复制操作的用户样式气泡；非用户来源的 next-step 项（注入上下文）改以 `context` placement 广播，领取前不在任何界面渲染。与所有用户样式气泡一样，这里不显示 fork。Host 会等携带该 steering 的持久 `user/message` 进入 mux 流之后再退役 steering。客户端运行时接纳该实时事件时，会在发布快照前退役第一个匹配的当前 steering 单次入队项；历史事件无法隐藏后来复用同一 `MessageId` 的单次入队项。气泡交接时因而不会产生空档或重复，会立即从持久节点恢复复制操作与时钟——steering 气泡与 user 气泡一样不带分支操作（[决策](../../../.agents/notes/implemented/simplification/2026-08-06-user-bubbles-drop-the-branch-action.md)）——并能在重连后从同一权威恢复。
 
-键盘消息提交会根据所寻址会话的运行状态和 steering 能力解析投递方式。空闲时，Enter 和 Cmd/Ctrl+Enter 都执行普通 Queue 发送。主会话运行期间，由 Host settings 支撑的 `ui-conversation.busyEnter` General Settings 偏好会把普通 Enter 分配为 `Queue`（默认值）或 `Steer`，Cmd/Ctrl+Enter 则执行另一种行为；本地 settings 提供方将其存入 `$DSH_HOME/settings.yaml`，因此该选择会跟随同一个用户 home 跨越 Web 端口。Shift+Enter 仍然换行。草稿为空时，Cmd/Ctrl+Enter 改为按 FIFO 顺序把仍在排队的消息全部插话进运行中的轮次（把 dock 的逐条严格 steer 操作应用于整个队列）；空草稿 + 普通 Enter 仍是无操作。这个整队列手势可用时，文本框 placeholder 会提示该手势；owner 提供的 placeholder 仍然优先。已寻址 subagent 即使正在运行，也会让这两个手势都使用其仅支持 Queue 的继续执行传输。该偏好只影响支持 steering 的繁忙态手势对，发送按钮与非键盘提交操作仍使用 Queue。Composer Steer 复用现有尽力而为的 `session.prompt(mode: 'steer')` 约定：如果当前 next-step 窗口在接纳前关闭，AgentLoop 会把消息接纳为下一条唤醒 Queue 轮次，不显示失败，也不会丢失草稿事务。该持久化边界由[Host settings 支撑的偏好决策](../../../.agents/notes/implemented/bug-fix/2026-08-06-host-backed-web-preferences.md)拥有。
+键盘消息提交会根据所寻址会话的运行状态和 steering 能力解析投递方式。空闲时，Enter 和 Cmd/Ctrl+Enter 都执行普通 Queue 发送。主会话运行期间，由 Host settings 支撑的 `ui-conversation.busyEnter` General Settings 偏好会把普通 Enter 分配为 `Queue`（默认值）或 `Steer`，Cmd/Ctrl+Enter 则执行另一种行为；本地 settings 提供方将其存入 `$DSH_HOME/settings.yaml`，因此该选择会跟随同一个用户 home 跨越 Web 端口。Shift+Enter 仍然换行。草稿为空时，Cmd/Ctrl+Enter 改为按 FIFO 顺序把仍在排队的消息全部插话进运行中的轮次（把 dock 的逐条严格 steer 操作应用于整个队列）；空草稿 + 普通 Enter 仍是无操作。这个整队列手势可用时，文本框 placeholder 会提示该手势；owner 提供的 placeholder 仍然优先。已寻址 subagent 即使正在运行，也会让这两个手势都使用其仅支持 Queue 的继续执行传输。支持 steering 的轮次运行期间，发送按钮同样遵循 `ui-conversation.busyEnter`；已寻址 subagent 仍使用 Queue。Composer Steer 复用现有尽力而为的 `session.prompt(mode: 'steer')` 约定：如果当前 next-step 窗口在接纳前关闭，AgentLoop 会把消息接纳为下一条唤醒 Queue 轮次，不显示失败，也不会丢失草稿事务。该持久化边界由[Host settings 支撑的偏好决策](../../../.agents/notes/implemented/bug-fix/2026-08-06-host-backed-web-preferences.md)拥有。
 
 逐会话 UI 状态中的选择与活跃视图位于已声明的聊天 store（`stores.ts` `createChatStore`）中；InputHub 拥有输入区状态机，并将草稿镜像到该 store 以便持久化。apply 将同一个 store handle 传给严格限定于会话的子树、聊天视图和详情注册，因此每个会话内共享一个实例，框架拥有其生命周期。组件保持纯粹：框架标准工具包提供 `useSession`／`sessionId`、全局 `useSessions`／`useWorkspaces`，以及输入状态机的 `useInput`／`inputActions`；store 表层与 inject factory 提供其余状态和回调。
 
-图片经粘贴与整页拖放进入：输入栏绑定 document 级拖拽监听（composer-bar slot 为 `kind: 'single'`，同一时刻至多一个 bar 绑定），文件拖拽悬停窗口时显示 `DropOverlay` 原子组件——纯文本拖拽不受影响，锁定或忙碌的 composer 显示禁用遮罩并拒绝 drop。两种手势共用一条对宿主 `imageLimits` 投影的加入预检（数量、单图字节、总字节）：会突破上限的加入整批拒收，立刻弹出点名上限的横幅，完全不进入附件栏。仍然到达的宿主侧拒绝按 `attachment-error` 原因映射为产品文案（`image-labels.ts` 的 `attachmentErrorText`）；用户无法解决的原因折叠为一条带原因码的发送失败文案，非附件错误码保留开发者可读的原文加错误码。已附加的图片在每条发送路径上都是提交信封的一部分：斜杠命令提交要么消费它们（声明 `images` 的 claim 经 hub 的 `commandImages` 管道序列化图片、传给 `claim.submit`，仅在成功 outcome 后清除并释放），要么以 `command.imagesUnsupported` 通知拒绝整个提交，草稿与图片原样保留——命令不可能消费了文字却把图片留在原地。
+图片经粘贴和对话区域内拖放进入。限定区域的拖拽监听器忽略文本拖拽、Workspace 面板及其他目标已处理的事件，`DropOverlay` 始终位于该区域内。锁定或忙碌的输入框显示禁用遮罩并拒绝拖放。两种手势共用一条对宿主 `imageLimits` 投影的加入预检（数量、单图字节、总字节）：会突破上限的加入整批拒收，立刻弹出点名上限的横幅，完全不进入附件栏。仍然到达的宿主侧拒绝按 `attachment-error` 原因映射为产品文案（`image-labels.ts` 的 `attachmentErrorText`）；用户无法解决的原因折叠为一条带原因码的发送失败文案，非附件错误码保留开发者可读的原文加错误码。已附加的图片在每条发送路径上都是提交信封的一部分：斜杠命令提交要么消费它们（声明 `images` 的 claim 经 hub 的 `commandImages` 管道序列化图片、传给 `claim.submit`，仅在成功 outcome 后清除并释放），要么以 `command.imagesUnsupported` 通知拒绝整个提交，草稿与图片原样保留。命令不能消费文字却遗留图片。
 
 输入栏为 `'conversation.input.plan'`（位于本地 access 模式控件右侧）和 `'conversation.input.model'`（渲染在 pending 指示器与发送／停止控件之前）声明会话作用域的单实例 seat，并为 overlay、dock、left 和 right 输入扩展声明列表 slot。各功能包拥有相应控件及其状态；ui-conversation 提供放置位置、`locked` owner prop 和标准 slot share。前置加号按钮是 Command launcher，而非附件入口：它要求当前会话的 `InputTriggerController` 基于 textarea 当前 selection，只打开 `/` trigger 的 `command` source，同时 ui-input-trigger 既有的 `MenuView` 仍是唯一的浮层菜单与 pick 路径。不引入 File 行、file input、上传协议或第二套菜单组件。当 `plan` 投影的有效目标为 plan mode 时，InputBar 将文本框 placeholder 切换为 plan 任务措辞，经本包注册的 `conversation` locale 命名空间（`placeholder.plan` / `hint.plan` 键）本地化，并与已认领 `/plan` 命令的提示逐字共用同一份文案（经标准套件 `useProjection` 读取的 host 折叠值；owner 提供的 placeholder 优先）。另一个会话视图活跃时，待处理的 composer 接管仍保持挂载，使被阻塞的 agent（智能体）仍能收到回答；没有待处理交互时，活跃会话的 composer 归 Chat 所有。composer bar slot 本身为 `session-maybe`：没有当前会话时，同一个 bar 会让消息操作保持不可交互（machine face 均缺席、`disabled` owner prop），整张虚线卡片可经指针打开现有 Workspace picker，只读 textarea 也可通过 Enter 或 Space 打开。禁用控件会把指针事件交给卡片，卡片也会拦下 `pointerdown`，避免已打开 picker 的外点关闭与重新打开发生竞态。它不会换入一棵平行树，因此选择 Workspace 时 textarea DOM 不会被销毁；严格会话作用域的控件 seat 在会话存在之前保持为空。
 
-聊天统计行使用全日志的 `sessionStats` 与 `tokenUsage` 投影，展示轮次/步骤、工具耗时、平均首字延迟、缓存命中率及累计输入/输出。分页和压缩不改变这些数字；未组合 `sessionStats` 的部署沿用可见窗口折算。缺少计时记录的步骤不参与平均值。首字之后的“用时”展示最近一轮 `turn/start` 至 `turn/end` 的时间，包含工具和等待；轮次尚未结束时隐藏用时，不复用上一轮的数值。统计行不展示速度与 `tok` 后缀，底层解码指标仍供每轮悬浮详情使用。对话费用来自 Host 保存的 New API 权威回执。统计行过长时省略显示，仅在实际截断时用延迟悬浮提示展示全文。
+已完成轮次使用镜像 desktop 的用量和用时浮层。用量读取 Host 确认的完整 New API token 汇总，包含托管搜索内部的请求，并展示已记录花费，不带货币符号。回执待结算或不完整时保留原生用量；回执无法覆盖原生输入、输出总量时不会替换。缓存命中率使用缓存读取量除以全部输入量，按请求 ID 去重，排除标题与标签生成。编辑轮次会替换后续显示统计。这些数据复用现有账单请求，不增加上游查询。
+
+独立运行的会话和仅有费用回执的历史轮次仍使用原生用量。输入总量能够完整核对时，缺省缓存字段按零计入；提供方明确报告的总量更大时，缺省字段仍保持未知。必要用量缺失或请求生命周期不完整时仍显示未记录。用时展示耗时、首字延迟、速度、顶层工具次数、累计工具耗时、失败及未完成次数，内建工具名称按语言显示。输入区下方展示整段对话的紧凑用量、耗时和已确认费用，并限制结算轮询。
+
+生成期间，非空草稿显示发送按钮，并遵循选定的排队／引导偏好；空草稿显示停止按钮。键盘发送保留 OpenWebUI 的 Ctrl+Enter 偏好及输入法保护。
 
 上下文占用率渲染为 composer 尾部的 ContextMeter：模型座位之后的一枚 14px 占用圆环，由 `contextPressure` 供数，仅当分子与路由容量都已知时才渲染；点击弹出的面板把「已用百分比」标题与 `~已用 / 容量` 数字，与来自 `contextBreakdown` 投影、带 `~` 前缀的启发式组成明细行（系统提示词、工具、对话消息）及分色分段进度条并列。圆环与标题读取 `projectedTokens`——把提供方样本沿此后表层的增减推进到当下——因此压缩会立刻反映出来，而不必再等一整轮；组成明细行仍是纯启发式，因此加起来依然不等于标题数字（[原理](../../llm/token-meter/README.md)）。占用率是刻意为之的近似值：分子与容量是两个相互独立的「后写覆盖」投影字段，并非同一次请求的原子观测。
 
@@ -74,23 +86,27 @@ Host 带 placement 的 `session/queue` 快照也会携带待处理 steering。Qu
 
 普通输入文本在浏览器支持时使用原生 `field-sizing: content`，由一个限制高度的 textarea 负责滚动。带装饰的草稿与不支持该 CSS 功能的浏览器保留对齐的镜像和背景层。程序移动光标时可以测量隐藏镜像；普通文本的日常输入不对镜像排版。展开与收起使用 WanglabAI 0.5.10 的角标、300ms 高度过渡和本地化换行提示，保留 textarea、草稿、附件和 Session。展开高度上限为 400px 或视口一半，减少动态效果偏好会禁用过渡。OpenWebUI 的 Ctrl+Enter 设置与主题、字号通过同一宿主偏好消息更新；启用时 Enter 换行，Ctrl/Cmd+Enter 执行普通发送，手机触摸键盘的 Enter 保留换行行为。Assistant Definition 通过 Step 数据发布等待、思考、回复、工具及等待完成阶段。文本块结束不代表 Agent 结束，后者仍由运行时的权威完成状态决定。
 
-Workspace 文件行与查看器标题使用共享的文件类别图标。语言识别覆盖 JSX／TSX、JSONC、Vue／Svelte、PowerShell、Dockerfile、HCL、CSV、R 与 diff。HTML 提供预览／源码标签及全屏、退出控件。`srcDoc` iframe 在不透明沙箱内允许运行脚本，不开放同源访问；本地相对资源不会通过应用的已认证源解析。
+Workspace 文件行和查看器标题使用共享文件类别图标。编辑器高亮 JavaScript／TypeScript、JSX／TSX、JSON、HTML、Markdown 和 Python，按页面主题使用 VS Code Light+／Dark+ 配色；其他 UTF-8 文件仍可按文本编辑，大文件跳过语法解析。保存通过限定范围的 executor 写入，取消只恢复最近保存的内容而不发起写入。保存请求期间禁用这两个操作，保存失败后保留草稿。HTML 提供预览／源码标签与全屏控件。`srcDoc` iframe 在不透明沙箱内允许运行脚本，不开放同源访问；本地相对资源不会通过应用的已认证源解析。
 
 内建 `/compact` 的结果在命令行与输入区提示中按当前语言翻译。仅含文本的历史结果共用同一组中英文字典，持久化的命令与提供方原文不被改写。
 
 WangH 仅为最近一条普通用户消息提供原位编辑，编辑区只含输入框、取消和发送按钮。发送后在同一个 OpenWebUI 对话中替换这一轮内容，保留对话 id、标题、文件夹、附件和底部输入框草稿。替代 Prompt 接纳成功后，WangH 才发布准备好的原生历史；拒绝时保留原历史与编辑内容。常驻 iframe 订阅替代会话，不刷新页面。明确点击分支才创建独立对话。详见[消息替换决策](../../../.agents/notes/implemented/feature/2026-09-09-inline-message-replacement.md)。
 
-发送后立即以已提交气泡显示修改内容和正在发送状态。接纳失败时恢复编辑器与草稿；接纳成功后由新会话提供生成状态，包括图片生成。宿主在侧栏导航前，为明确创建的分支分配递增编号的标题。
+发送后立即以已提交气泡显示修改内容和正在发送状态，并隐藏其后的旧回复、工具结果及生成内容，更早轮次保持可见。接纳失败时恢复隐藏内容、编辑器与草稿；接纳成功后由新会话提供生成状态，包括图片生成。宿主在侧栏导航前，为明确创建的分支分配递增编号的标题。
 
 已发送文件附件在用户消息气泡上方纵向排列，每行显示文件类别图标和省略后的文件名，预览和复制保留日志中的完整路径。原位编辑使用相同列表；正文中的文件引用和由元数据确认的会话引用仍留在原文位置。
 
 导入的文档附件复用同一列表，保留原文件名并使用既有 OpenWebUI 预览桥接。已保存的提取正文以折叠的“文件内容”行展示，使用共享文件类别图标。历史用户图片使用原生图片附件，助手图片沿用绘图 relay 的文件链接。[历史导入决策](../../../.agents/notes/implemented/feature/2026-09-11-native-image-conversation-continuation.md)规定源数据保留、运行时读取及文件关联。
 
-嵌入式上下文弹窗在右上角提供浅色压缩图标，点击后显示确认操作，生成期间禁用压缩。`contextPressure` 提供有效数据时，弹窗显示最近一次成功压缩的前后近似占用。[Work 交互决策](../../../.agents/notes/implemented/architecture/2026-09-09-work-orchestration-and-market-drafts.md)管理模式默认值、草稿交接和上下文预警阈值。
+嵌入式上下文浮层在右上角复用 DSH 轨迹视图的向内收拢压缩图标。点击后收起浮层，并使用共享的居中弹窗确认，保持用量面板高度不变。只有确认后才提交 `/compact`；取消时焦点返回用量圆环，提交期间阻止重复命令，命令被拒绝时弹窗保留并显示本地化的重试提示。生成期间禁用压缩。`contextPressure` 提供有效数据时，浮层显示最近一次成功压缩的前后近似占用。[Work 交互决策](../../../.agents/notes/implemented/architecture/2026-09-09-work-orchestration-and-market-drafts.md)管理模式默认值、草稿交接和上下文预警阈值。
+
+嵌入界面设置默认使用排队发送和标准对话显示。选择 Ctrl/Cmd+Enter 发送时，Ctrl/Cmd+Shift+Enter 执行另一种繁忙行为；否则 Ctrl/Cmd+Enter 执行另一种行为。偏好通过宿主按用户同步，不写入 Worker 全局设置。
+
+管理员查看器复用原生对话、轮次工具、压缩展示、用量和文件预览。只读嵌入保留“对话”和“检查”标签，可从检查页返回对话。标题由宿主展示；嵌入页面的标题操作、输入框、审批操作、上传区域、消息编辑和分支入口保持隐藏。文件导航只提供读取，不注入写入和引用回调。宿主独立于界面控件执行权限校验。参见[查看器决策](../../../.agents/notes/implemented/bug-fix/2026-09-13-native-admin-inspection.md)。
 
 ## 模型体验
 
-预览导航和上下文显示不调用模型。引用文件会将路径与选中文字追加到现有草稿；只有发送草稿后，这些普通用户输入才记入日志并进入模型上下文。
+预览导航和上下文显示不调用模型。文件与目录引用使用输入框的当前选区，焦点移到文件区后仍保留该位置；没有有效选区时才追加到草稿末尾。选中文字的引用紧随文件引用插入，光标随后移到插入内容之后。只有发送草稿后，这些普通用户输入才记入日志并进入模型上下文。
 
 #### KV Cache 影响
 
@@ -98,9 +114,8 @@ WangH 仅为最近一条普通用户消息提供原位编辑，编辑区只含�
 
 ## 已知限制与暂缓事项
 
-- **统计行的回退折算只覆盖窗口内消息流**：未组合 `sessionStats` 投影单元的装配中，所有数字由快照的 assistant `timing` 与工具 call/result 配对折算，落在已加载事件窗口之外的节点（更早的历史）不计入，数字随加载页数增长。存在该投影时，统计行使用整个会话的汇总值。
-- **已完成 assistant 页脚会保留实测读数**：轮次完成后，最后一条内容 footer 可能显示墙钟耗时、首 token 延迟与解码吞吐。分隔符仅用于视觉呈现，但会保留供辅助技术识别的文本间距；窄消息列中页脚会换行，而不会裁剪读数。时间戳仍只在悬停或获得焦点时显示。
-- **计费是独立的投影分组**：`BillingSummary` 有 `empty`、`pending` 与 `settled` 三种状态；待结算回执使用有界退避重试（1 秒、2 秒、4 秒，然后为 5 秒）。每次响应携带所有可见轮次的已确认费用，重新打开对话即可恢复各条回复的费用。编辑轮次会替换该轮及后续显示的费用，对话总额仍保留全部回执。缺少回执的费用保持隐藏。计费文本可以换行，诊断统计仍独立使用省略号。
+- **紧凑过程显示**：保留最终回答，通过已完成过程的展开控件恢复工具与思考内容。历史分页不完整时保持展开。
+- **已结算费用**：待结算回执按 1、2、4、5 秒的有界退避重试，每次响应恢复全部可见轮次费用。编辑轮次替换后续显示费用，权威对话总额仍保留全部回执。缺少回执时显示待结算或不可用。
 - **详情面板导航仍不完整**：文件与工具结果路径共用原生右侧面板，Terminal 则使用独立的底部 Dock；尚无 Input/Output/Metadata 切换、Prev/Next 步进或 trajectory 深链接。
 - **assistant 逐消息分页是预留 slot**：设计中已有图稿，尚未实现。已定稿的内容 IconActions 行（复制／时钟／分支）只挂在每个已结束轮次中最后一条带 text 内容的 assistant 下；轮次中间的叙述、纯 Think 节点，以及仍在产出步骤的轮次里的所有节点都不带 chrome。除非该消息同时也是已完成轮次的最后一个 transcript 节点，否则分支保持禁用；启用后，它会 fork 到该轮次末尾，在 client 端递增继承标题并打开子会话。fork 或改名失败时源会话保持选中（[决策](../../../.agents/notes/implemented/bug-fix/2026-08-02-message-fork-actions-require-completed-turn-tail.md)）。
 - **已消费的 steering 消息不可编辑**：轮次前编辑仅限最近一轮的普通用户消息。待处理队列项继续使用既有队列编辑操作。

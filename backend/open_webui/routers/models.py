@@ -51,7 +51,8 @@ _PROFILE_IMAGE_CACHE_CONTROL = "private, max-age=300"
 
 @router.get("/prices")
 async def get_model_prices(request: Request, user=Depends(get_verified_user)):
-    from open_webui.routers.dsh_web import _authorized_model_catalog, _dsh_catalog_model_id
+    from open_webui.routers.dsh_web import _authorized_model_catalog, _dsh_catalog_model_id, _model_output_modalities
+    from open_webui.utils.harness_runtime import _declared_input_modalities
     from open_webui.utils.model_prices import published_price
     from open_webui.utils.model_presentation import model_group_icon_url, model_group_name, sort_model_directory
 
@@ -64,10 +65,13 @@ async def get_model_prices(request: Request, user=Depends(get_verified_user)):
     for model in models:
         native_id = _dsh_catalog_model_id(model["id"], model)
         group = model_group_name(model)
+        input_modalities = _declared_input_modalities(model)
         items.append({
             "id": model["id"], "name": model.get("name") or model["id"],
             "groupLabel": group, "groupIconUrl": model_group_icon_url(group),
             "price": published_price(native_id),
+            "inputModalities": input_modalities if input_modalities is not None else ["text"],
+            "outputModalities": _model_output_modalities(model),
         })
     return {"items": items, "currency": "USD"}
 
@@ -432,11 +436,6 @@ def get_model_profile_image(id: str, user=Depends(get_verified_user)):
         return FileResponse(
             f"{STATIC_DIR}/favicon.png",
             headers={"Cache-Control": "no-store"},
-        )
-    if (model.meta.model_dump().get("capabilities") or {}).get("is_image_model") is True:
-        return FileResponse(
-            f"{STATIC_DIR}/model-painting.svg",
-            headers={"Cache-Control": _PROFILE_IMAGE_CACHE_CONTROL},
         )
     return _profile_image_response(
         model.meta.profile_image_url,

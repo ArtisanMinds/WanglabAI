@@ -53,7 +53,7 @@
 
 	// Data
 	let summary = { total_messages: 0, total_chats: 0, total_models: 0, total_users: 0 };
-	let modelStats: Array<{ model_id: string; count: number; name?: string }> = [];
+	let modelStats: Array<{ model_id: string; count: number; name: string; icon_url?: string }> = [];
 	let userStats: Array<{
 		user_id: string;
 		name?: string;
@@ -125,7 +125,7 @@
 			const modelsMap = new Map($models.map((m) => [m.id, m.name || m.id]));
 			modelStats = (modelsRes?.models ?? []).map((entry) => ({
 				...entry,
-				name: modelsMap.get(entry.model_id) || entry.model_id
+				name: entry.name || modelsMap.get(entry.model_id) || entry.model_id
 			}));
 
 			userStats = usersRes?.users ?? [];
@@ -314,6 +314,7 @@
 				data={dailyStats}
 				models={topModels}
 				colors={chartColors}
+				modelNames={Object.fromEntries(modelStats.map(model => [model.model_id, model.name]))}
 				height={200}
 				period={periodMap[selectedPeriod] || 'week'}
 			/>
@@ -428,7 +429,7 @@
 								<td class="px-3 py-1 font-medium text-gray-900 dark:text-white">
 									<div class="flex items-center gap-2">
 										<img
-											src="{WEBUI_API_BASE_URL}/models/model/profile/image?id={model.model_id}"
+											src={model.icon_url || '/static/favicon.png'}
 											alt={model.name}
 											class="size-5 rounded-full object-cover shrink-0"
 											on:error={(e) => {

@@ -1,10 +1,10 @@
-/** Work actions and Chat search selection in the composer. */
+/** Session capability switches and Work actions in the composer. */
 import { useEffect, useRef, useState } from 'react'
 import type { ToolEntry } from '@deepseek-ai/dsh-api-remotes/client'
 import { dshInjectedSessionId } from '@deepseek-ai/dsh-client-runtime/client'
 import {
   IconChevronDownOutline14, IconGoalOutline16, IconIntegrationsOutline16,
-  IconSearchOutline16, IconMarketOutline16, Menu,
+  IconSearchOutline16, IconMarketOutline16, IconAgentPresetOutline16, Menu,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
@@ -14,14 +14,14 @@ interface ExtensionControlInjected {
   openMarket?: () => void
   insertGoal: () => boolean
   listTools: (signal: AbortSignal) => Promise<readonly ToolEntry[]>
-  selectTools: (tools: readonly string[]) => Promise<readonly string[]>
+  selectTools: (tools: readonly string[], subagentsEnabled?: boolean) => Promise<readonly string[]>
 }
 
 type ExtensionControlProps = PropsRuntime<'conversation.input.left'> &
   PropsLocale<'conversation'> & InjectFace<ExtensionControlInjected>
 
 /**
- * Explicit Work actions and Chat's manual search selection.
+ * Explicit subagent permission, Work actions, and Chat's search selection.
  * @param props - session, actions, and localized labels from the composer slot.
  * @returns the extension menu.
  */
@@ -52,12 +52,12 @@ export function ExtensionControl({
     setBusy(false)
     setError(null)
     return () => { controller.abort() }
-  }, [target, chat, listTools])
+  }, [target, preset, listTools])
 
   const toggleMenu = (): void => {
     setOpen(!open)
     const controller = request.current
-    if (open || !chat || target === undefined || tools !== null || busy || controller === null) return
+    if (open || target === undefined || tools !== null || busy || controller === null) return
     setBusy(true)
     void listTools(controller.signal).then((value) => {
       if (!controller.signal.aborted) setTools(value)
@@ -69,14 +69,18 @@ export function ExtensionControl({
   }
 
   const searchEnabled = tools?.some(tool => tool.name === 'web_search' && tool.enabled) ?? false
-  const toggleSearch = async (): Promise<void> => {
+  const subagentsEnabled = tools?.some(tool => tool.group === 'subagents' && tool.enabled) ?? false
+  const toggleTools = async (group: 'search' | 'subagents'): Promise<void> => {
     if (busy || tools === null) return
     const controller = request.current
+    const wasEnabled = group === 'search' ? searchEnabled : subagentsEnabled
     setBusy(true)
     try {
-      const selected = await selectTools(tools
-        .filter(tool => tool.name === 'web_search' ? !tool.enabled : tool.enabled)
-        .map(tool => tool.name))
+      const names = tools
+        .filter(tool => (group === 'search' ? tool.name === 'web_search' : tool.group === 'subagents')
+          ? !wasEnabled : tool.enabled)
+        .map(tool => tool.name)
+      const selected = await (group === 'subagents' ? selectTools(names, !wasEnabled) : selectTools(names))
       if (controller?.signal.aborted) return
       const enabled = new Set(selected)
       setTools(tools.map(tool => ({ ...tool, enabled: enabled.has(tool.name) })))
@@ -91,6 +95,9 @@ export function ExtensionControl({
   const entries: MenuEntry[] = [
     ...(chat ? [{ id: 'search', label: t('capabilities.group.search'), icon: <IconSearchOutline16 size={14} />,
       toggle: true, disabled: busy || tools === null }] : []),
+    ...(preset !== undefined && !chat ? [{ id: 'subagents', label: t('capabilities.group.agents'),
+      icon: <IconAgentPresetOutline16 size={14} />, toggle: true,
+      disabled: busy || tools === null || !tools.some(tool => tool.group === 'subagents') }] : []),
     ...(preset !== undefined && !chat ? [{ id: 'goal', label: t('capabilities.goal'), icon: <IconGoalOutline16 size={14} /> }] : []),
     ...(openMarket === undefined ? [] : [{ id: 'market', label: t('capabilities.market'), icon: <IconMarketOutline16 size={14} /> }]),
     ...(error === null ? [] : [{ id: 'error', label: error, disabled: true }]),
@@ -99,9 +106,9 @@ export function ExtensionControl({
   return (
     <div className={css.controls}>
       {entries.length > 0 && <Menu open={open} onClose={() => { setOpen(false) }} items={entries}
-        selectedId={searchEnabled ? 'search' : undefined}
+        selectedIds={[...(searchEnabled && chat ? ['search'] : []), ...(subagentsEnabled ? ['subagents'] : [])]}
         onSelect={(id) => {
-          if (id === 'search') void toggleSearch()
+          if (id === 'search' || id === 'subagents') void toggleTools(id)
           if (id === 'market') { setOpen(false); openMarket?.() }
           if (id === 'goal') {
             if (insertGoal()) setOpen(false)

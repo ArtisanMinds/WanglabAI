@@ -247,7 +247,7 @@
 						loading={chatListLoading}
 						allLoaded={allChatsLoaded}
 						showUserInfo={true}
-						shareUrl={true}
+						adminUrl={true}
 						onLoadMore={loadMoreChats}
 						onChatClick={() => (show = false)}
 					/>

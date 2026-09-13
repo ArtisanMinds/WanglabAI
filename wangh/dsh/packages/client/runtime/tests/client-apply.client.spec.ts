@@ -245,6 +245,37 @@ describe('runtime client apply', () => {
     expect(bench.reconnected).toBe(0)
   })
 
+  it('reports failed startup to the embedding host instead of leaving an inert composer', async () => {
+    const origin = 'https://wangh.test'
+    const postMessage = vi.fn()
+    const parent = { postMessage } as unknown as Window
+    const embeddedWindow = new EventTarget()
+    Object.defineProperties(embeddedWindow, {
+      parent: { value: parent },
+      location: { value: { origin } },
+    })
+    vi.stubGlobal('window', embeddedWindow)
+    vi.stubGlobal('__DSH_EMBEDDED__', true)
+    vi.stubGlobal('__DSH_SESSION_ID__', 'draft-session')
+    vi.stubGlobal('__DSH_WORKSPACE_ROOT__', '/workspace/a')
+    const bench = await mount()
+    bench.api.onCreate = () => Promise.reject(new Error('Workspace unavailable'))
+    bench.api.onList = () => Promise.resolve(ok({ items: [] }))
+    try {
+      bench.sinks?.onConnected?.({ version: '0', cwd: '/workspace/a', attachedSessions: 0, home: '/workspace', canOpenPath: true })
+      await vi.waitFor(() => {
+        expect(postMessage).toHaveBeenCalledWith({
+          type: 'wangh:dsh:runtime-state', sessionId: 'draft-session', ready: false,
+          error: expect.stringContaining('Workspace unavailable'),
+        }, origin)
+      })
+      expect((bench.ctx.get('sessions') as SessionRuntime).list.getSnapshot().current).toBeUndefined()
+    } finally {
+      await bench.ctx.fiber.dispose()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('reconnects a changed session on the same chat path and acknowledges after state is ready', async () => {
     const origin = 'https://wangh.test'
     const postMessage = vi.fn()
@@ -294,6 +325,10 @@ describe('runtime client apply', () => {
         (call as { sessionId: string }).sessionId)
       const initialSessionLists = bench.api.callsOf('session.list').length
       const initialWorkspaceLists = bench.api.callsOf('workspace.list').length
+      expect(postMessage).toHaveBeenCalledWith({
+        type: 'wangh:dsh:runtime-state', sessionId: 'session-a', ready: true,
+      }, origin)
+      postMessage.mockClear()
 
       embeddedWindow.dispatchEvent(embeddedMessage(origin, parent, {
         type: DSH_EMBEDDED_REBIND_MESSAGE,
@@ -416,13 +451,13 @@ describe('runtime client apply', () => {
       bench.sinks?.onConnected?.({
         version: '0', cwd: '/workspace/a', attachedSessions: 1, home: '/workspace', canOpenPath: true,
       })
-      await vi.waitFor(() => { expect(postMessage).toHaveBeenCalledOnce() })
-      expect(postMessage).toHaveBeenCalledWith({
+      await vi.waitFor(() => { expect(postMessage).toHaveBeenCalledWith({
         type: DSH_EMBEDDED_REBOUND_MESSAGE,
         requestId: 'request-a',
         sessionId: 'session-a',
         workspaceRoot: '/workspace/a',
-      }, origin)
+      }, origin) })
+      expect(postMessage.mock.calls.some(([message]) => message.requestId === 'request-b')).toBe(false)
     } finally {
       await bench.ctx.fiber.dispose()
       vi.unstubAllGlobals()

@@ -10,6 +10,7 @@
 	import BookOpen from '$lib/components/icons/BookOpen.svelte';
 	import FileTypeIcon from '$lib/components/common/FileTypeIcon.svelte';
 	import DocumentCheck from '$lib/components/icons/DocumentCheck.svelte';
+	import DocumentChartBar from '$lib/components/icons/DocumentChartBar.svelte';
 	import DocumentPage from '$lib/components/icons/DocumentPage.svelte';
 	import Computer from '$lib/components/icons/Computer.svelte';
 	import ChatBubbleOval from '$lib/components/icons/ChatBubbleOval.svelte';
@@ -38,7 +39,8 @@
 		patent: DocumentCheck,
 		official: DocumentPage,
 		article: ChatBubbleOval,
-		report: ChartBar
+		charts: ChartBar,
+		report: DocumentChartBar
 	};
 	let tab: 'skills' | 'capabilities' | 'prices' = 'skills';
 	let selectedId: string = 'ppt-gen';
@@ -75,8 +77,8 @@
 			chat: 'Unavailable',
 			work: 'Enabled by default'
 		},
-		{ label: 'Subagents', icon: Users, chat: 'Unavailable', work: 'Enabled by default' },
-		{ label: 'Workflows', icon: Agile, chat: 'Unavailable', work: 'Enabled by default' },
+		{ label: 'Subagents', icon: Users, chat: 'Unavailable', work: 'Manual' },
+		{ label: 'Workflows', icon: Agile, chat: 'Unavailable', work: 'Manual' },
 		{ label: 'Ongoing goal', icon: Goal, chat: 'Unavailable', work: 'Manual' }
 	];
 
@@ -160,9 +162,11 @@
 					role="tab"
 					aria-selected={tab === item}
 					class:chosen={tab === item}
-					on:click={() => (tab = item as typeof tab)}
+					on:click={() => {
+						tab = item as typeof tab;
+					}}
 				>
-					{$i18n.t(item === 'skills' ? 'Skills' : item === 'prices' ? 'Model prices' : 'Mode capabilities')}
+					{$i18n.t(item === 'skills' ? 'Skills' : item === 'prices' ? 'Model information' : 'Mode capabilities')}
 				</button>
 			{/each}
 		</div>
@@ -451,6 +455,7 @@
 		background: #e9f5ed;
 		color: #34815a;
 	}
+	.skill-icon[data-kind='charts'],
 	.skill-icon[data-kind='report'] {
 		background: #edf1f7;
 		color: #626ba2;
@@ -601,6 +606,7 @@
 		background: #26382d;
 		color: #93c5a2;
 	}
+	:global(.dark) .skill-icon[data-kind='charts'],
 	:global(.dark) .skill-icon[data-kind='report'] {
 		background: #2d3040;
 		color: #aaaedb;

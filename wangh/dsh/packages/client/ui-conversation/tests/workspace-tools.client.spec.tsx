@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-runtime/client'
 import { bindSnapshotSelector, makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
@@ -26,6 +26,7 @@ function pickerProps(binding: WorkspaceBindingState, bindWorkspace = vi.fn(async
   document.body.appendChild(anchor)
   return {
     anchor,
+    source,
     bindWorkspace,
     props: {
       open: true,
@@ -34,8 +35,8 @@ function pickerProps(binding: WorkspaceBindingState, bindWorkspace = vi.fn(async
       selectedId: undefined,
       useWorkspaceBinding: bindSnapshotSelector(source),
       bindWorkspace,
-      draft: { query: '', name: '' },
-      listDirectory: vi.fn(),
+      createFolder: vi.fn(),
+      draft: { query: '' },
       t,
     } as unknown as Parameters<typeof ProjectWorkspacePicker>[0],
   }
@@ -60,7 +61,7 @@ describe('conversation folder picker', () => {
     render(<ProjectWorkspacePicker {...setup.props} />)
 
     expect(await screen.findByRole('dialog', { name: 'Choose folder' })).toBeTruthy()
-    expect(screen.getByText("Use this conversation's private directory without filing it in a folder")).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'New folder' }).querySelector('svg')).toBeTruthy()
     expect(screen.getByText('Folders')).toBeTruthy()
     expect(screen.getByRole('button', { name: /No folder/ }).querySelector('svg')).toBeTruthy()
     expect(screen.getByRole('button', { name: /Delivery/ }).querySelector('svg')).toBeTruthy()
@@ -108,74 +109,78 @@ describe('conversation folder picker', () => {
     setup.anchor.remove()
   })
 
-  it('creates an independent folder without a parent-group control', async () => {
+  it('filters existing folders while keeping the shared creation entry available', async () => {
     const setup = pickerProps(binding())
     render(<ProjectWorkspacePicker {...setup.props} />)
 
     await screen.findByRole('dialog', { name: 'Choose folder' })
     expect(screen.queryByRole('textbox', { name: 'Folder name' })).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'New folder' }))
-    fireEvent.change(screen.getByRole('textbox', { name: 'Folder name' }), {
-      target: { value: 'Launch' },
-    })
+    expect(screen.getByRole('button', { name: 'New folder' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Browse subdirectories' })).toBeNull()
     expect(screen.queryByRole('combobox', { name: 'Parent folder' })).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Create' }))
-
-    await waitFor(() => {
-      expect(setup.bindWorkspace).toHaveBeenCalledWith({
-        createFolder: { name: 'Launch' },
-      })
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search folders' }), {
+      target: { value: 'research' },
     })
+    expect(screen.getByRole('button', { name: 'Research' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Delivery' })).toBeNull()
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search folders' }), {
+      target: { value: 'unknown' },
+    })
+    expect(screen.getByText('No folders')).toBeTruthy()
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'New folder' }).disabled).toBe(false)
+    expect(setup.bindWorkspace).not.toHaveBeenCalled()
     setup.anchor.remove()
   })
 
-  it('keeps a folder draft when the startup session remounts the picker', async () => {
+  it('opens the shared host dialog from an empty folder list without creating a private directory', async () => {
+    const setup = pickerProps({ ...binding(), folders: [] })
+    render(<ProjectWorkspacePicker {...setup.props} />)
+
+    expect(await screen.findByText('No folders')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'New folder' }))
+    expect(setup.props.createFolder).toHaveBeenCalledOnce()
+    expect(setup.props.onClose).toHaveBeenCalledOnce()
+    expect(setup.bindWorkspace).not.toHaveBeenCalled()
+    setup.anchor.remove()
+  })
+
+  it('keeps the search when the startup session remounts the picker', async () => {
     const setup = pickerProps(binding())
     const view = render(<ProjectWorkspacePicker {...setup.props} />)
 
     await screen.findByRole('dialog', { name: 'Choose folder' })
-    fireEvent.click(screen.getByRole('button', { name: 'New folder' }))
-    fireEvent.change(screen.getByRole('textbox', { name: 'Folder name' }), {
-      target: { value: 'Candidate folder 1787699999' },
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search folders' }), {
+      target: { value: 'Research' },
     })
     view.unmount()
     render(<ProjectWorkspacePicker {...setup.props} />)
 
-    fireEvent.click(await screen.findByRole('button', { name: 'New folder' }))
-    expect((await screen.findByRole<HTMLInputElement>('textbox', { name: 'Folder name' })).value).toBe(
-      'Candidate folder 1787699999',
-    )
-    fireEvent.click(screen.getByRole('button', { name: 'Create' }))
+    expect((await screen.findByRole<HTMLInputElement>('textbox', { name: 'Search folders' })).value).toBe('Research')
+    fireEvent.click(screen.getByRole('button', { name: 'Research' }))
     await waitFor(() => {
       expect(setup.bindWorkspace).toHaveBeenCalledWith({
-        createFolder: { name: 'Candidate folder 1787699999' },
+        folderId: 'folder-research', projectId: null,
       })
     })
     setup.anchor.remove()
   })
 
-  it('browses app/src and selects its exact path without creating a conversation', async () => {
-    const root = '/home/user/workspace/.projects/2'
-    const setup = pickerProps({ ...binding(), root, label: 'app', projectId: 2, folderId: 'folder-delivery' })
-    const listDirectory = vi.fn(async (path: string) => ({
-      path, home: root, crumbs: [], truncated: false,
-      entries: path === root ? [
-        { name: 'src', path: `${root}/src`, kind: 'directory' as const, hidden: false },
-        { name: 'package.json', path: `${root}/package.json`, kind: 'file' as const, hidden: false },
-      ] : [],
-    }))
-    render(<ProjectWorkspacePicker {...setup.props} listDirectory={listDirectory} />)
-
-    fireEvent.click(await screen.findByRole('button', { name: 'Browse subdirectories' }))
-    fireEvent.click(await screen.findByRole('button', { name: 'src' }))
-    await screen.findByText('app/src')
-    await screen.findByText('No subdirectories')
-    fireEvent.click(screen.getByRole('button', { name: 'Use this directory' }))
-
-    await waitFor(() => {
-      expect(setup.bindWorkspace).toHaveBeenCalledWith({ directory: `${root}/src` })
+  it('follows folder creation, renaming, and deletion from the shared catalog', async () => {
+    const setup = pickerProps({ ...binding(), folderId: 'folder-delivery' })
+    render(<ProjectWorkspacePicker {...setup.props} />)
+    await screen.findByRole('button', { name: 'Delivery' })
+    act(() => {
+      setup.source.set({ ...binding(), folderId: 'folder-delivery', folders: [
+        { id: 'folder-delivery', name: 'Renamed', parentId: null, projectId: 2 },
+        { id: 'folder-new', name: 'New project', parentId: null, projectId: null },
+      ] })
     })
-    expect(listDirectory.mock.calls.map(call => call[0])).toEqual([root, `${root}/src`])
+    expect(screen.queryByRole('button', { name: 'Delivery' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Renamed' }).getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByRole('button', { name: 'New project' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Research' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'No folder' }))
+    await waitFor(() => { expect(setup.bindWorkspace).toHaveBeenCalledWith({ projectId: null, folderId: null }) })
     expect(window.location.pathname).toBe('/')
     expect(setup.props.onClose).toHaveBeenCalledOnce()
     setup.anchor.remove()
@@ -187,6 +192,7 @@ describe('conversation folder picker', () => {
 
     await screen.findByRole('dialog', { name: 'Choose folder' })
     expect(screen.getByRole<HTMLButtonElement>('button', { name: /Delivery/ }).disabled).toBe(true)
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'No folder' }).disabled).toBe(true)
     expect(screen.getByRole<HTMLButtonElement>('button', { name: 'New folder' }).disabled).toBe(true)
     expect(screen.getByText('Fixed after the first message')).toBeTruthy()
     setup.anchor.remove()

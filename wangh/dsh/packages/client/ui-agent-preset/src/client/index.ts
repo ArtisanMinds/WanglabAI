@@ -82,7 +82,15 @@ export function apply(ctx: ClientContext): void {
       // The section reads the same roster and marks the same default, so a
       // change made from either surface converges both.
       if (section.store.getSnapshot().status !== 'idle') void section.load()
+      for (const read of rosterReaders) read()
     }
+    const defaultModeChanged = (event: MessageEvent<unknown>): void => {
+      if (event.source !== window.parent || event.origin !== window.location.origin) return
+      if (typeof event.data !== 'object' || event.data === null
+        || !('type' in event.data) || event.data.type !== 'wangh:default-mode-changed') return
+      refresh()
+    }
+    if (typeof window !== 'undefined') window.addEventListener('message', defaultModeChanged)
     const disposers = [
       ctx.remote.$on('settings/document-updated', (ns) => {
         if (ns !== AGENT_PRESET_SETTINGS_NS) return
@@ -90,7 +98,10 @@ export function apply(ctx: ClientContext): void {
       }),
       ctx.on('connection/reset', () => { refresh() }),
     ]
-    return () => { for (const dispose of disposers) dispose() }
+    return () => {
+      if (typeof window !== 'undefined') window.removeEventListener('message', defaultModeChanged)
+      for (const dispose of disposers) dispose()
+    }
   }, 'ui-agent-preset: settings refresh')
 
   // The new-session chip and the header label: one controller, because the

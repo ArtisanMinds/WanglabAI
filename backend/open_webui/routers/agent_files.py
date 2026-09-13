@@ -752,6 +752,8 @@ async def create_workspace_directory(
     user=Depends(get_verified_user),
 ):
     payload = await _json_body(request)
+    if not any(payload.get(key) is not None for key in ("project_id", "folder_id", "chat_id")):
+        raise HTTPException(status_code=400, detail="Choose a folder before creating a subfolder")
     scope = _workspace_scope(user, payload.get("project_id"), folder_id=payload.get("folder_id"), chat_id=payload.get("chat_id"))
     path = _relative_path(str(payload.get("path") or ""))
     await _ensure_workspace_root(request, user, scope)

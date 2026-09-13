@@ -2,11 +2,15 @@
 
 [English](README.md) | 中文
 
+`session.setPermission` 调用所指 Agent 的权限服务，返回 `{applied, currentValue}`。`applied: false` 表示需要确认停止该对话的执行资源，不会向历史写入失败命令。回复进行时返回 `agent-busy`，未配置权限服务的部署返回 `permission-unavailable`。
+
+`session.create.permissionPreset` 仅在新 Session 发布前初始化权限。恢复已有 Session 时保留其已记录权限，不受用户当前新对话默认值影响。
+
 所有客户端共用的 API 网关由三部分组成：TypeScript API 约定（`src/api/`，不依赖 Node，可从浏览器导入）、fetch 载体对（`src/fetch/`：宿主侧的 `toFetchHandler`，以及客户端侧的 `AbstractApiClient` 与平台子类）和宿主侧实现（`src/api-proxy.ts`：`createApiProxy` 加上默认导出的 `ApiProxyService` 网关插件，其配置为 `{nativeOpen?, persistSelectedModelAsDefault?, sessionExportCompressionLevel?, liveAgentIdleTimeoutMinutes?, liveAgentReapIntervalSeconds?}`，提供 `ctx.apiProxy`）。该包不注册任何路由；HTTP 等载体自行包装 `ctx.apiProxy`。随发行版交付的 Web 组合位于 [`packages/bundle/web-app/cordis.patch.yml`](../../bundle/web-app/cordis.patch.yml)，其默认 Agent（智能体）模型选择属于 base 组合包中的 [`@deepseek-ai/dsh-agent-default-model`](../../core/agent-default-model/README.md)。独立 DSH 的 `persistSelectedModelAsDefault` 默认为 `true`；若嵌入宿主负责下一次对话的默认模型，则可将其关闭，使单个会话切换模型时不改写共享设置。
 
-Chat（`minimal`）启用普通文件、Shell、文档和 Fetch 工具；Search 需要显式开启，Skill 和专用工具不可用。Work（`standard`）增加 Search、任务、后台任务、Ask Question、子代理、消息和工作流等必需原生工具，由模型按任务需要选择调用。Goal 工具在 Work 中可用，但启动持续目标需要用户明确要求。
+Chat（`minimal`）启用普通文件、Shell、文档和 Fetch 工具；Search 需要显式开启，Skill 和专用工具不可用。Work（`standard`）增加 Search、任务、后台任务和 Ask Question 等必需原生工具。所有提供委派能力的模式都要求显式授权，才能启动子代理、发送后续任务或执行委派工作流。Goal 工具在 Work 中可用，但启动持续目标需要用户明确要求。
 
-`tool.list` 用 `required` 标记内建工具。即使已保存的选择遗漏了这些工具，`tool.select` 和冷恢复也会保留它们；显式选择仅决定当前 preset 允许的可选工具。限定作用域的注册表同时约束 schema 可用性和执行。新会话的默认状态不写入初始选择事件，自定义 preset 保留其不受限的默认值。旧日志中首轮之前与自动工具初始化紧邻的空 Skill 选择不视为用户选择；较晚的 Skill 选择或带用户来源标记的选择仍会保留。[Work 交互决策](../../../.agents/notes/implemented/architecture/2026-09-09-work-orchestration-and-market-drafts.md)管理编排默认值。
+`tool.list` 标记必需工具，并将委派工具归入 `subagents`。`tool.select` 和冷恢复保留必需工具。委派默认关闭，包括自定义模式以及没有 `subagentsEnabled: true` 的旧选择。限定作用域的注册表同时约束 schema 可用性和执行；子代理服务在启动或投递后续任务前检查根对话当前的授权，后代调用同样受限。查看和中断操作仍可用。旧日志中首轮之前与自动工具初始化紧邻的空 Skill 选择不视为用户选择；较晚或带用户来源标记的 Skill 选择仍会保留。[委派决策](../../../.agents/notes/implemented/feature/2026-09-13-explicit-subagent-consent.md)管理此权限。
 
 `session.list` 接受可选的 `sessionIds`，并在读取文件头之前将选择传入持久化服务。WangH 根据认证用户的对话归属提供该选择。冷历史检查和按 ID 恢复也只选择请求的会话。
 
@@ -78,11 +82,17 @@ Workspace 列表与 Session 列表是相互独立的重连基线。`workspace.cr
 
 ## 载体层（`/client` + 根路径）
 
+工作区文件预览对文本与二进制统一接受最多 20 MiB 的原始字节，限制在 UTF-8 解码或 base64 编码前执行，不会因传输编码膨胀而拒绝有效的二进制预览。超过预览上限的文件仍可通过嵌入宿主的原始文件下载接口获取。
+
 `AbstractApiClient` 持有全部协议不变量：签发 rpcId、包装／解包信封、Zod 解析、SSE 帧解码、一元请求超时，以及按微任务批处理的信封观测（`subscribeEnvelopes`）；平台子类只提供 `doFetch` 传输环节。`InProcessApiClient` 以 `toFetchHandler(api)` 为基础，仍是同构接点：它运行完整的协议序列化与校验路径而不经过网络，供需要该路径的调用方和载体测试使用。产品的 `dsh --profile headless` 是直连 core 的入口，不挂载本包。
 
 `session.bindModel` 独立保存执行者授权路由，与 `session.models` 返回的公开选择分开。绑定期间，选择不同模型不能替换执行中的 provider／model；显式选择同一模型可以更新下次请求组装使用的推理强度。释放操作必须匹配 owner，旧运行的清理不能清除后续运行的绑定。嵌入网关仅向执行器开放此 RPC，WangH 拒绝浏览器访问。执行者在提示词或压缩结束后、移除凭据前释放绑定。
 
 绑定中的可选 `tools` 限定本轮工具集合，`includeRuntimeContext: false` 在绑定期间暂停动态环境提供器。替换绑定或匹配 owner 的释放操作恢复先前作用域；两个选项都不改变可见的会话模式，也不卸载服务。
+
+模型目录响应可携带宿主声明的视频输入、文本及图片输出，以及按 tokens 或按次计价的基础价格。这些展示字段通过协议校验后保留，不改变提示词内容或计费。[模型选择器](../../client/ui-model-selection/README.md)负责展示。
+
+图片目录的 `imageGeneration` 字段声明分辨率和画面比例，选择请求与响应可携带所选值。WanglabAI 按 Session 和模型校验、保存参数，在调用原生模型选择前移除这些字段，并在接纳提示词时将其固定到已授权的图片请求中。图片选择不携带思考等级。
 
 ## 模型体验
 

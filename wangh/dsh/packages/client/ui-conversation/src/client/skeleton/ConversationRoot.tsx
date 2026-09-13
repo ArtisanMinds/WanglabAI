@@ -4,7 +4,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import clsx from 'clsx'
-import { dshEmbedded, type WorkspaceId } from '@deepseek-ai/dsh-client-runtime/client'
+import { dshEmbedded, dshReadOnly, type WorkspaceId } from '@deepseek-ai/dsh-client-runtime/client'
 import type { ConversationSlotProps, InputZone } from '../contract/slots.ts'
 import { HeroGlow, HeroShell, WorkspaceChip, workspaceLabel } from './EmptyHero.tsx'
 import css from './ConversationRoot.module.css'
@@ -60,6 +60,7 @@ export function ConversationRoot({
   // send; its reason is already localized by whoever raised it.
   const composerBlock = useComposerBlock(block => block)
   const embedded = dshEmbedded()
+  const readOnly = dshReadOnly()
 
   const [pickerOpen, setPickerOpen] = useState(false)
   const [hostWorkspace, setHostWorkspace] = useState(hostWorkspaceLabel)
@@ -257,11 +258,15 @@ export function ConversationRoot({
   const sessionViewOwner = { onViewChange, hostDraft: embedded && hostDraft }
 
   return (
-    <div className={css.root} data-phase={phase}>
+    <div className={css.root} data-phase={readOnly ? 'active' : phase} data-conversation-drop-target={readOnly ? undefined : ''}>
       {renderSlot('conversation.session.header', sessionViewOwner)}
       <div className={css.scrollBody} data-conversation-scroll="">
         {renderSlot('conversation.session', sessionViewOwner)}
-        {composerSeat}
+        {readOnly
+          ? zone !== undefined && <div className={css.inspectionStats}>
+            {renderSlot('conversation.composer.dock', zone)}
+          </div>
+          : composerSeat}
       </div>
     </div>
   )

@@ -1,4 +1,3 @@
-import { createPortal } from 'react-dom'
 import css from './DropOverlay.module.css'
 
 /** Drop-overlay strings the owner resolves from its own locale namespace. */
@@ -10,11 +9,8 @@ export interface DropOverlayLabels {
 }
 
 /**
- * Full-viewport invitation shown while a file drag is over the page
- * (DeepSeek Chat's DragMask). Decoration only: `pointer-events: none` keeps
- * drag targeting on the page below, so the owner's document-level listeners
- * keep an accurate enter/leave count and own accept/reject. Rendered through
- * a body portal for the same transformed-ancestor reason as the lightbox.
+ * Invitation contained by the owner's positioned drop region.
+ * Pointer events pass through to the region's upload handlers.
  *
  * @param props.disabled - drops are currently refused; renders the blocked
  * illustration and drops the desc line.
@@ -25,7 +21,7 @@ export function DropOverlay({ disabled, labels }: {
   disabled: boolean
   labels: DropOverlayLabels
 }) {
-  return createPortal(
+  return (
     <div className={css.mask} role="status">
       <div className={css.wrap}>
         <div className={css.illustration} aria-hidden="true">
@@ -34,8 +30,7 @@ export function DropOverlay({ disabled, labels }: {
         <div className={css.title}>{labels.title}</div>
         {!disabled && labels.desc !== undefined && <div className={css.desc}>{labels.desc}</div>}
       </div>
-    </div>,
-    document.body,
+    </div>
   )
 }
 

@@ -955,6 +955,10 @@
 }
 
 @container workspace-file-panel (max-width: 480px) {
+  .root[data-layout='workspace'] .layout {
+    grid-template-columns: minmax(104px, min(var(--workspace-tree-width, 34%), 40%)) 6px minmax(0, 1fr);
+  }
+
   .root[data-layout='workspace'] .preview {
     padding: 8px;
   }

@@ -105,6 +105,13 @@ export interface InputNotice {
 export interface ComposerKeyboard {
   /** Live machine state for event-handler reads (render reads go through useInput). */
   readonly snapshot: InputState
+  /**
+   * Bind the mounted editor without publishing selection changes.
+   * @param read - lazily read a selection tied to the rendered draft revision.
+   * @param restore - queue the accepted edit's caret for the next render.
+   * @returns the disposer for this editor binding.
+   */
+  bindSelection(read: () => TokenSpan | undefined, restore: (span: TokenSpan) => void): () => void
   /** Draft write with the DOM-observed edit shape (narrows occurrence math). */
   setDraft(text: string, editRange?: EditRange): void
   /** Submit with an explicit delivery mode resolved by the keyboard policy. */

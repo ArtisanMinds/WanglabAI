@@ -8,7 +8,7 @@ import {
   dshEmbeddedTargetMessage,
   setDshEmbeddedChatTitle,
   setDshEmbeddedTarget,
-  publishDshEmbeddedDraftAccepted,
+  publishDshEmbeddedPromptAccepted,
 } from '../src/client/embed.ts'
 
 const parent = {} as Window
@@ -91,7 +91,7 @@ describe('embedded chat target', () => {
     expect(dshInjectedSessionBlank()).toBeUndefined()
   })
 
-  it('publishes one host materialization when an embedded draft prompt is accepted', () => {
+  it('materializes once and publishes activity for each accepted prompt in the active conversation', () => {
     const postMessage = vi.fn()
     const dispatchEvent = vi.fn()
     const parentWindow = { postMessage }
@@ -110,12 +110,13 @@ describe('embedded chat target', () => {
       chatPath: '/',
     }
     frameWindow.parent = frameWindow as never
-    publishDshEmbeddedDraftAccepted('session-a' as never)
-    publishDshEmbeddedDraftAccepted('session-a' as never)
+    publishDshEmbeddedPromptAccepted('session-a' as never)
+    publishDshEmbeddedPromptAccepted('session-a' as never)
+    publishDshEmbeddedPromptAccepted('another-session' as never)
 
     expect(host.__WANGH_WORKSPACE__).toMatchObject({ chatPath: '/c/draft-a' })
     expect(dispatchEvent).toHaveBeenCalledOnce()
-    expect(postMessage).toHaveBeenCalledOnce()
+    expect(postMessage).toHaveBeenCalledTimes(2)
     expect(postMessage).toHaveBeenCalledWith({
       type: DSH_EMBEDDED_PROMPT_ACCEPTED_MESSAGE,
       sessionId: 'session-a',

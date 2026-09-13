@@ -33,7 +33,7 @@ vi.mock('$lib/stores', async () => {
 	};
 });
 
-import { chatId, chats, pinnedChats } from '$lib/stores';
+import { chatId, chats, pinnedChats, currentChatPage } from '$lib/stores';
 import { pendingChatActions, queueChatAction, showChatActionToast } from './chatActions';
 
 const t = (key: string) => key;
@@ -51,6 +51,7 @@ beforeEach(() => {
 	mocks.pinned.mockResolvedValue([]);
 	mocks.tags.mockResolvedValue([]);
 	chatId.set('');
+	currentChatPage.set(1);
 	chats.set([]);
 	pinnedChats.set([]);
 	pendingChatActions.set(new Set());
@@ -65,7 +66,7 @@ describe('chat action notifications', () => {
 		expect(mocks.custom).toHaveBeenCalledTimes(2);
 		expect(notice(0).componentProps.message).toBe('Deleted chat');
 		expect(notice(1).componentProps.message).toBe('Archived chat');
-		expect(notice(0).position).toBeUndefined();
+		expect(notice(0).position).toBe('top-center');
 		notice(0).componentProps.onUndo();
 		notice(0).onAutoClose();
 		expect(get(pendingChatActions)).toEqual(new Set(['second']));
@@ -110,17 +111,43 @@ describe('chat action notifications', () => {
 		expect(mocks.archiveChat).not.toHaveBeenCalled();
 	});
 
-	it('keeps a committed deletion out of the list when reloading fails', async () => {
+	it('keeps a committed deletion out of the list when tag refresh fails', async () => {
 		const chat = { id: 'deleted', title: 'Chat', updated_at: 0, created_at: 0 };
 		chats.set([chat]);
 		pinnedChats.set([chat]);
-		mocks.list.mockRejectedValueOnce(new Error('offline'));
+		mocks.tags.mockRejectedValueOnce(new Error('offline'));
 		queueChatAction(chat.id, 'delete', t);
 		notice(0).onAutoClose();
 		await vi.waitFor(() => expect(get(pendingChatActions).size).toBe(0));
 		expect(get(chats)).toEqual([]);
 		expect(get(pinnedChats)).toEqual([]);
 		expect(mocks.error).toHaveBeenCalledWith('Failed to refresh chats.');
+	});
+
+	it('removes only the committed rows without resetting history, pagination or folder lists', async () => {
+		const history = Array.from({ length: 120 }, (_, index) => ({
+			id: `chat-${index}`, title: `Chat ${index}`, updated_at: index, created_at: index
+		}));
+		chats.set(history);
+		pinnedChats.set([history[70], history[80]]);
+		currentChatPage.set(2);
+		const removed = vi.fn();
+		const refresh = vi.fn();
+		window.addEventListener('wangh:chat-removed', removed);
+		window.addEventListener('wangh:sidebar-refresh', refresh);
+		queueChatAction('chat-70', 'delete', t);
+		queueChatAction('chat-80', 'archive', t);
+		expect(get(chats)).toEqual(history);
+		notice(0).onAutoClose();
+		notice(1).onAutoClose();
+		await vi.waitFor(() => expect(get(pendingChatActions).size).toBe(0));
+		expect(get(chats)).toEqual(history.filter(chat => !['chat-70', 'chat-80'].includes(chat.id)));
+		expect(get(pinnedChats)).toEqual([]);
+		expect(get(currentChatPage)).toBe(2);
+		expect(mocks.list).not.toHaveBeenCalled();
+		expect(mocks.pinned).not.toHaveBeenCalled();
+		expect(refresh).not.toHaveBeenCalled();
+		expect(removed.mock.calls.map(([event]) => event.detail.chatId)).toEqual(['chat-70', 'chat-80']);
 	});
 
 	it('shows completed bulk operations without claiming a permanent deletion is undoable', () => {

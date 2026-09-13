@@ -168,6 +168,8 @@ export class FakeApiClient implements IApiClient {
     bindModel: (payload: unknown) =>
       this.record('session.bindModel', payload, Promise.resolve(ok({ applied: false }))),
     setTools: (payload: unknown) => this.record('session.setTools', payload, this.onSetTools(payload)),
+    setPermission: (payload: { preset: string }) => this.record('session.setPermission', payload,
+      Promise.resolve(ok({ applied: true, currentValue: payload.preset }))),
     rename: (payload: unknown) => this.record('session.rename', payload, this.onRename(payload)),
     refreshTitle: (payload: unknown) =>
       this.record('session.refreshTitle', payload, this.onRefreshTitle(payload)),

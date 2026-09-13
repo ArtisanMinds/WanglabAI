@@ -53,6 +53,18 @@ export interface RetryChatData {
 }
 
 /** Turn-local footer row that owns actions and optional feature contributions. */
+export type { TurnTokenUsage } from '../chat/turn-usage.ts'
+
+/** Completed root-tool activity for one fully loaded turn. */
+export interface TurnToolUsage {
+  readonly calls: number
+  readonly failed: number
+  readonly unfinished: number
+  readonly durationMs: number
+  readonly tools: readonly { name: string; calls: number }[]
+}
+
+/** Turn-local footer row that owns actions and optional feature contributions. */
 export interface TurnTailChatData {
   readonly turn: number
   readonly seq: number
@@ -63,6 +75,11 @@ export interface TurnTailChatData {
   readonly branchUnavailable: boolean
   readonly ttftMs?: number
   readonly tokensPerSecond?: number
+  readonly tokenUsage?: import('../chat/turn-usage.ts').TurnTokenUsage
+  readonly toolUsage?: TurnToolUsage
+  /** First assistant step owning the completed-turn process disclosure. */
+  readonly processStep?: number
+  readonly processMessages?: number
 }
 
 /**

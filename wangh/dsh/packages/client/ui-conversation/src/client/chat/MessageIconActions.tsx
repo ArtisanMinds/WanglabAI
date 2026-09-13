@@ -6,7 +6,7 @@ import {
   IconBranchOutline16, IconCheckOutline16, IconCopyOutline16, IconEditOutline16, Tooltip, writeClipboard,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ChatViewSlotProps } from '../contract/slots.ts'
-import { formatLatencySeconds, formatMessageClock, formatRunDuration, formatTokensPerSecond } from './message-chrome.ts'
+import { formatMessageClock } from './message-chrome.ts'
 import { useCalendarDay } from './use-calendar-day.ts'
 import css from './MessageIconActions.module.css'
 
@@ -15,14 +15,8 @@ export interface MessageIconActionsProps {
   text: string
   /** Unix epoch ms for the clock label; omitted for transient messages. */
   time?: number | undefined
-  /** Turn wall time in ms; revealed with the settled-turn hover chrome. */
-  runMs?: number | undefined
-  /** Turn first-step TTFT in ms; revealed with the settled-turn hover chrome. */
-  ttftMs?: number | undefined
-  /** Turn decode throughput; revealed with the settled-turn hover chrome. */
-  tokensPerSecond?: number | undefined
-  /** Slot-rendered metrics appended to the built-in settled-turn readings. */
-  extraMetrics?: ReactNode
+  /** Turn usage and timing dialogs, between branch and timestamp. */
+  usageAction?: ReactNode
   /** Clock before icons (user) or after (assistant). */
   clock: 'start' | 'end'
   /** Fork the session at this message; omission hides the branch action. */
@@ -49,7 +43,7 @@ export interface MessageIconActionsProps {
  * @returns The actions row element.
  */
 export function MessageIconActions({
-  text, time, runMs, ttftMs, tokensPerSecond, extraMetrics, clock, onBranch,
+  text, time, usageAction, clock, onBranch,
   branchUnavailable = false, onEdit, editPending = false, className, extraActions, t,
 }: MessageIconActionsProps) {
   const day = useCalendarDay()
@@ -83,33 +77,6 @@ export function MessageIconActions({
   const timeEl = time === undefined ? null : (
     <span className={clock === 'start' ? css.timeStart : css.timeEnd}>
       {formatMessageClock(time, t, day)}
-    </span>
-  )
-  // Runtime and billing readings share the timestamp's hover-revealed chrome.
-  const metrics = [
-    {
-      key: 'run',
-      value: runMs === undefined ? undefined : t('message.ranFor', { duration: formatRunDuration(runMs, t) }),
-    },
-    {
-      key: 'ttft',
-      value: ttftMs === undefined ? undefined : t('message.ttft', { seconds: formatLatencySeconds(ttftMs) }),
-    },
-    {
-      key: 'throughput',
-      value: tokensPerSecond === undefined
-        ? undefined
-        : t('message.tokensPerSecond', { tps: formatTokensPerSecond(tokensPerSecond) }),
-    },
-    { key: 'extra', value: extraMetrics },
-  ].filter((metric): metric is { key: string; value: Exclude<ReactNode, null | undefined | false> } => (
-    metric.value !== undefined && metric.value !== null && metric.value !== false
-  ))
-  const metricsEl = metrics.length === 0 ? null : (
-    <span className={css.metrics}>
-      {metrics.map(metric => (
-        <span key={metric.key} className={css.metric}>{metric.value}</span>
-      ))}
     </span>
   )
   return (
@@ -152,8 +119,8 @@ export function MessageIconActions({
       {onBranch !== undefined && branchUnavailable && (
         <span id={reasonId} className={css.visuallyHidden}>{t('message.branchUnavailable')}</span>
       )}
+      {usageAction}
       {clock === 'end' ? timeEl : null}
-      {metricsEl}
     </div>
   )
 }

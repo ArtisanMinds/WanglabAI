@@ -47,6 +47,8 @@ export const chatId = writable('');
 export const chatTitle = writable('');
 // Confirmed live titles remain current while older list requests finish.
 export const chatTitleUpdates = writable<Record<string, string>>({});
+// Confirmed activity survives list responses that started before a new prompt.
+export const chatUpdatedAtUpdates = writable<Record<string, number>>({});
 
 export const chats = writable(null);
 export const pinnedChats = writable([]);
@@ -166,6 +168,8 @@ type Settings = {
 	splitLargeDeltas?: boolean;
 	chatDirection?: 'LTR' | 'RTL' | 'auto';
 	ctrlEnterToSend?: boolean;
+	busyEnterBehavior?: 'queue' | 'steer';
+	transcriptView?: 'normal' | 'compact';
 	renderMarkdownInPreviews?: boolean;
 
 	system?: string;

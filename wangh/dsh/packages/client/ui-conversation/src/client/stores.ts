@@ -3,12 +3,13 @@
  * The plugin creates its handle at apply time so identity follows the fiber.
  */
 import { defineStore, dshEmbedded, type EngineStoreHandle } from '@deepseek-ai/dsh-client-runtime/client'
-import type { BillingSummary } from './contract/billing.ts'
+import type { BilledTurnUsage, BillingSummary } from './contract/billing.ts'
 import type { DraftFileAttachment } from './contract/attachments.ts'
 import type { CallId, ChatStoreState, DetailsMode, OpenFileTarget, SelectionTarget } from './contract/views.ts'
 
 /** Declared action shape used to give the exported factory a stable return type. */
 type ChatActions = {
+  setTurnProcessOpen: (draft: ChatStoreState, turn: number, seq: number | null) => void
   select: (draft: ChatStoreState, target: SelectionTarget | null) => void
   setDraft: (draft: ChatStoreState, text: string) => void
   setDraftFiles: (draft: ChatStoreState, files: readonly DraftFileAttachment[]) => void
@@ -41,6 +42,11 @@ export function createChatStore(): EngineStoreHandle<ChatStoreState, ChatActions
     }),
     persist: 'dsh.conversation.chat',
     actions: {
+      setTurnProcessOpen: (d, turn: number, seq: number | null) => {
+        d.turnProcessOpen ??= {}
+        if (seq === null) delete d.turnProcessOpen[String(turn)]
+        else d.turnProcessOpen[String(turn)] = seq
+      },
       select: (d, target: SelectionTarget | null) => { d.selection = target },
       setDraft: (d, text: string) => { d.draft = text },
       setDraftFiles: (d, files: readonly DraftFileAttachment[]) => { d.draftFiles = files },
@@ -60,6 +66,8 @@ export interface BillingStoreState {
   summary?: BillingSummary | undefined
   /** Latest authoritative amount observed for each DSH turn. */
   turnCosts: Record<string, string>
+  /** Complete request totals for each visible turn, including hosted search. */
+  turnUsages: Record<string, BilledTurnUsage>
 }
 
 /** Declared action shape for the session-local billing store. */
@@ -74,15 +82,26 @@ type BillingActions = {
  */
 export function createBillingStore(): EngineStoreHandle<BillingStoreState, BillingActions> {
   return defineStore({
-    init: (): BillingStoreState => ({ turnCosts: {} }),
+    init: (): BillingStoreState => ({ turnCosts: {}, turnUsages: {} }),
     actions: {
       apply: (draft, summary: BillingSummary) => {
         draft.summary = summary
         draft.turnCosts = summary.state === 'empty' ? {} : { ...summary.turnCosts }
+        const next = summary.state === 'empty' ? {} : summary.turnUsages ?? {}
+        for (const turn of Object.keys(draft.turnUsages)) {
+          if (next[turn] === undefined) delete draft.turnUsages[turn]
+        }
+        for (const [turn, usage] of Object.entries(next)) {
+          // Preserve unchanged turn identities during another turn's settlement.
+          const current = draft.turnUsages[turn]
+          if (current === undefined) draft.turnUsages[turn] = usage
+          else Object.assign(current, usage)
+        }
       },
       reset: (draft) => {
         draft.summary = undefined
         draft.turnCosts = {}
+        draft.turnUsages = {}
       },
     },
   })

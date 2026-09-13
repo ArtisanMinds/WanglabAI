@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
 import clsx from 'clsx'
 import type { PermissionSelect as PermissionSelectValue } from '@deepseek-ai/dsh-permission-presets/client'
-import { IconChevronDownOutline14, Menu, RiskConfirmation } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, IconChevronDownOutline14, Menu, Modal, RiskConfirmation } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ComposerBarProps } from '../contract/slots.ts'
 import css from './PermissionSelect.module.css'
@@ -59,13 +59,14 @@ function optionLabel(value: string, name: string, t: ComposerBarProps['t']): str
 export interface PermissionSelectProps {
   value: PermissionSelectValue | undefined
   locked: boolean
-  command: (line: string) => Promise<boolean>
+  setPermission: NonNullable<ComposerBarProps['setPermission']>
   /** The owning bar's locale seat, passed down as a plain prop. */
   t: ComposerBarProps['t']
 }
 
-export function PermissionSelect({ value, locked, command, t }: PermissionSelectProps) {
-  const [pick, setPick] = useState<string | null>(null)
+export function PermissionSelect({ value, locked, setPermission, t }: PermissionSelectProps) {
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState('')
   const [open, setOpen] = useState(false)
   const [confirmation, setConfirmation] = useState<string | null>(null)
   const [acknowledged, setAcknowledged] = useState(false)
@@ -79,10 +80,10 @@ export function PermissionSelect({ value, locked, command, t }: PermissionSelect
 
   if (value === undefined) return null
 
-  const currentValue = pick ?? value.currentValue
+  const currentValue = value.currentValue
   const current = value.options.find(option => option.value === currentValue)
   const currentLabel = optionLabel(currentValue, current?.name ?? currentValue, t)
-  const busy = pick !== null || confirmation !== null
+  const busy = pending || confirmation !== null
 
   const items: MenuEntry[] = value.options
     .filter(o => o.value !== 'custom')
@@ -95,11 +96,18 @@ export function PermissionSelect({ value, locked, command, t }: PermissionSelect
       }
     })
 
-  const submit = (id: string): void => {
-    setPick(id)
-    void command(`/permission ${id}`)
-      .catch(() => false)
-      .then(() => { setPick(null) })
+  const submit = async (id: string, closeTerminals = false): Promise<void> => {
+    setPending(true)
+    setError('')
+    try {
+      const result = await setPermission(id, closeTerminals)
+      setConfirmation(result.applied ? null : id)
+    } catch (reason: unknown) {
+      setConfirmation(null)
+      setError(reason instanceof Error ? reason.message : t('access.changeFailed'))
+    } finally {
+      setPending(false)
+    }
   }
 
   const choose = (id: string): void => {
@@ -110,19 +118,20 @@ export function PermissionSelect({ value, locked, command, t }: PermissionSelect
       setConfirmation(id)
       return
     }
-    submit(id)
+    void submit(id)
   }
 
   const closeConfirmation = (): void => {
+    if (pending) return
     setAcknowledged(false)
     setConfirmation(null)
   }
 
   const confirmFullAccess = (): void => {
-    if (locked || !acknowledged || confirmation === null) return
+    if (locked || pending || !acknowledged || confirmation === null) return
     const id = confirmation
     closeConfirmation()
-    submit(id)
+    void submit(id, true)
   }
 
   return (
@@ -156,19 +165,35 @@ export function PermissionSelect({ value, locked, command, t }: PermissionSelect
         }
       />
       <RiskConfirmation
-        open={confirmation !== null}
+        open={confirmation === FULL_ACCESS}
         title={t('access.confirm.title')}
-        description={t('access.confirm.description')}
+        description={`${t('access.confirm.description')} ${t('access.reset.description')}`}
         acknowledgeLabel={t('access.confirm.acknowledge')}
         cancelLabel={t('access.confirm.cancel')}
         confirmLabel={t('access.confirm.enable')}
         closeLabel={t('close')}
         acknowledged={acknowledged}
-        disabled={locked}
+        disabled={locked || pending}
         onAcknowledgedChange={setAcknowledged}
         onCancel={closeConfirmation}
         onConfirm={confirmFullAccess}
       />
+      <Modal
+        open={confirmation !== null && confirmation !== FULL_ACCESS}
+        title={t('access.reset.title')}
+        description={t('access.reset.description')}
+        closeLabel={t('close')}
+        onClose={closeConfirmation}
+        footer={(
+          <>
+            <Button variant="outline" disabled={pending} autoFocus onClick={closeConfirmation}>{t('access.confirm.cancel')}</Button>
+            <Button variant="primary" disabled={locked || pending} onClick={() => {
+              if (confirmation !== null) void submit(confirmation, true)
+            }}>{t('access.reset.confirm')}</Button>
+          </>
+        )}
+      />
+      <Modal open={error !== ''} title={t('access.changeFailed')} description={error} closeLabel={t('close')} onClose={() => { setError('') }} />
     </>
   )
 }

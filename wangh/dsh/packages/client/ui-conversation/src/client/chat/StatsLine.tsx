@@ -1,9 +1,6 @@
-// Settled-node identity prevents stream-delta updates from rerendering this row.
-// Mounted on 'conversation.composer.dock' so it sticks with the composer in the
-// active conversation scrollport (see ConversationRoot data-conversation-scroll).
+// Whole-conversation projections and confirmed billing share the compact composer footer.
 
-import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
+import { memo, useEffect, useMemo } from 'react'
 import type { ConversationSnapshot, UseProjection } from '@deepseek-ai/dsh-client-runtime/client'
 import type { PropsStore, SnapshotSelectorHook } from '@deepseek-ai/dsh-client-ui-slots'
 // Type-only: merges the sessionStats key into SessionProjectionMap for useProjection.
@@ -13,6 +10,8 @@ import type { ComposerBarProps } from '../contract/slots.ts'
 import type { BillingSummary } from '../contract/billing.ts'
 import type { createBillingStore } from '../stores.ts'
 import { assistantStepReading } from './turn-metrics.ts'
+import { formatRunDuration } from './message-chrome.ts'
+import { IconClockOutline16, IconDatabaseOutline16 } from '@deepseek-ai/dsh-client-ui-primitives'
 import css from './StatsLine.module.css'
 
 interface WindowStats {
@@ -191,17 +190,9 @@ export const StatsLine = memo(function StatsLine({
   useSession, useProjection, useStore, actions, loadBilling, t,
 }: StatsLineProps) {
   const settledNodes = useSession(s => s.chat.legacy.nodes)
-  const turnTimings = useSession(s => s.chat.legacy.turnTimings)
   const running = useSession(s => s.running)
-  const latestTurn = useMemo(() => {
-    let latest = -1
-    let timing: { readonly startTime: number; readonly endTime?: number } | undefined
-    for (const [turn, value] of turnTimings) {
-      if (turn > latest) { latest = turn; timing = value }
-    }
-    return timing
-  }, [turnTimings])
   const usage = useProjection('tokenUsage')
+  const billing = useStore(state => state.summary)
   // Every figure rides the durable sessionStats projection, so paging and
   // compaction cannot change any of them; an assembly without the unit falls
   // back to the window-scoped fold wholesale (same field names), paid only
@@ -217,7 +208,6 @@ export const StatsLine = memo(function StatsLine({
       usage.outputTokens,
       usage.reasoningTokens,
     ].join(':')
-  const billing = useStore(state => state.summary)
   useEffect(() => {
     if (loadBilling === undefined || (!running && stats.steps === 0)) {
       actions.reset()
@@ -245,68 +235,14 @@ export const StatsLine = memo(function StatsLine({
       if (timer !== undefined) clearTimeout(timer)
     }
   }, [actions, billingUsageVersion, loadBilling, running, stats.steps, stats.turns])
-  // Keep billing and runtime readings in one native DSH stats strip. The
-  // complete strip is the single truncation/tooltip unit below.
-  const groups: string[] = []
-  if (stats.steps > 0) {
-    groups.push(t('stats.counts', { turns: stats.turns, steps: stats.steps }))
-  }
-  const conversationCost = billing === undefined || billing.state === 'empty'
-    ? null
-    : formatCost(billing.conversationCost)
-  if (conversationCost !== null) groups.push(t('stats.billing', { conversation: conversationCost }))
-  if (stats.steps > 0) {
-    if (stats.ttftSteps > 0) {
-      groups.push(t('stats.ttftAverage', { duration: formatDuration(stats.ttftMs / stats.ttftSteps) }))
-    }
-    if (latestTurn?.endTime !== undefined) {
-      groups.push(t('stats.elapsed', { duration: formatDuration(Math.max(0, latestTurn.endTime - latestTurn.startTime)) }))
-    }
-    if (stats.toolMs > 0) groups.push(t('stats.toolCall', { duration: formatDuration(stats.toolMs) }))
-  }
-  // Context occupancy deliberately lives on the composer's ContextMeter ring,
-  // not here — one home per fact.
-  // Billing rides the durable projection, so these survive paging and
-  // compaction. Gated on actual token activity: a session whose steps all
-  // settled without billing (e.g. every request failed) shows its counts
-  // without a zero-token group. DSH's compact footer exposes cache-hit share
-  // plus aggregate input/output; reasoning belongs to the expandable
-  // assistant reasoning row and is not repeated as a counter here.
-  if (usage !== undefined
-    && (billedInputTokens(usage) > 0 || usage.outputTokens > 0)) {
-    const cacheHit = cacheHitPercent(usage)
-    if (cacheHit !== null) groups.push(t('stats.cacheHit', { percent: cacheHit }))
-    groups.push(t('stats.tokens', {
-      input: formatTokens(billedInputTokens(usage)),
-      output: formatTokens(usage.outputTokens),
-    }))
-  }
-  const line = groups.join(' | ')
-  // The complete strip elides with ellipsis when overlong; hover exposes the
-  // same authoritative text without adding another visible row.
-  const rootRef = useRef<HTMLDivElement | null>(null)
-  const [truncated, setTruncated] = useState(false)
-  useLayoutEffect(() => {
-    const el = rootRef.current
-    if (el === null) return
-    const measure = () => { setTruncated(el.scrollWidth > el.clientWidth) }
-    measure()
-    if (typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(measure)
-    observer.observe(el)
-    return () => { observer.disconnect() }
-  }, [line])
-  if (groups.length === 0) return null
-  return (
-    <Tooltip label={line} side="top" delayMs={500} disabled={!truncated}>
-      <div ref={rootRef} className={`${css.root} ${css.diagnostics}`}>
-        {groups.map((group, i) => (
-          <Fragment key={group}>
-            {i > 0 && <><span className={css.sep} aria-hidden>|</span>{' '}</>}
-            <span>{group}</span>
-          </Fragment>
-        ))}
-      </div>
-    </Tooltip>
-  )
+  if (stats.steps === 0) return null
+  const cost = billing === undefined || billing.state === 'empty' ? null : formatCost(billing.conversationCost)
+  return <div className={css.summary} aria-label={t('stats.summary')}>
+    <span>{t('stats.counts', { turns: stats.turns, steps: stats.steps })}</span>
+    {usage !== undefined && <span><IconDatabaseOutline16 />{t('stats.tokens', {
+      input: formatTokens(billedInputTokens(usage)), output: formatTokens(usage.outputTokens),
+    })}</span>}
+    <span><IconClockOutline16 />{t('stats.elapsed', { duration: formatRunDuration(stats.llmMs + stats.toolMs, t) })}</span>
+    {cost !== null && <span>{t('stats.billing', { conversation: cost })}</span>}
+  </div>
 })

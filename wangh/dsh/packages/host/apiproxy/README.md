@@ -2,11 +2,15 @@
 
 English | [中文](README.zh.md)
 
+`session.setPermission` delegates to the addressed Agent's permission service and returns `{applied, currentValue}`. `applied: false` requests consent to stop that conversation's execution resources without writing a failed command into its history. A running response rejects with `agent-busy`; deployments without the service return `permission-unavailable`.
+
+`session.create.permissionPreset` initializes only a fresh Session before publication. Resuming an existing Session preserves its recorded permissions, independently of the user's current new-chat default.
+
 The API gateway shared by every client consists of the TypeScript API contract (`src/api/`, zero Node dependencies, importable from the browser), the fetch carrier pair (`src/fetch/`: `toFetchHandler` on the host side, `AbstractApiClient` plus platform subclasses on the client side), and the host-side implementation (`src/api-proxy.ts`: `createApiProxy` plus the default-exported `ApiProxyService` gateway plugin — config `{nativeOpen?, persistSelectedModelAsDefault?, sessionExportCompressionLevel?, liveAgentIdleTimeoutMinutes?, liveAgentReapIntervalSeconds?}`, provides `ctx.apiProxy`). This package registers no routes; carriers such as HTTP wrap `ctx.apiProxy` themselves. The shipped Web composition lives in [`packages/bundle/web-app/cordis.patch.yml`](../../bundle/web-app/cordis.patch.yml), while its default Agent model selection belongs to [`@deepseek-ai/dsh-agent-default-model`](../../core/agent-default-model/README.md) in the base bundle. `persistSelectedModelAsDefault` defaults to `true` for standalone DSH; an embedding whose host owns the next-chat default can disable it so a per-session model switch does not mutate shared settings.
 
-Chat (`minimal`) enables ordinary file, Shell, document, and Fetch tools; Search requires explicit selection, and Skills and specialized tools are unavailable. Work (`standard`) adds required native tools for Search, tasks, background jobs, Ask Question, subagents, messaging, and workflows. The model chooses which tools a task needs. Goal tools remain available in Work, but starting an ongoing goal requires an explicit user request.
+Chat (`minimal`) enables ordinary file, Shell, document, and Fetch tools; Search requires explicit selection, and Skills and specialized tools are unavailable. Work (`standard`) adds required native tools for Search, tasks, background jobs, and Ask Question. Subagent startup, follow-up, and delegated workflows require explicit consent in every mode that offers them. Goal tools remain available in Work, but starting an ongoing goal requires an explicit user request.
 
-`tool.list` marks built-in tools with `required`. `tool.select` and cold resume retain those tools even when a saved selection omits them; explicit choices govern only optional tools allowed by the active preset. The scoped registry enforces both schema availability and execution. Fresh defaults do not log an initial selection, and custom presets retain their unrestricted defaults. The legacy empty Skill selection immediately paired with automatic tool initialization before the first turn is not a user choice; later or user-marked Skill selections are preserved. The [Work interaction decision](../../../.agents/notes/implemented/architecture/2026-09-09-work-orchestration-and-market-drafts.md) owns orchestration defaults.
+`tool.list` marks required tools and groups delegation tools under `subagents`. `tool.select` and cold resume retain required tools. Delegation defaults off, including custom modes and legacy selections without `subagentsEnabled: true`. The scoped registry enforces schema availability and execution; the subagent service also checks the root conversation's current consent before startup or follow-up, including descendant calls. Read and interrupt operations remain available. The legacy empty Skill selection immediately paired with automatic tool initialization before the first turn is not a user choice; later or user-marked Skill selections are preserved. The [delegation decision](../../../.agents/notes/implemented/feature/2026-09-13-explicit-subagent-consent.md) owns this permission.
 
 `session.list` accepts an optional `sessionIds` selection and passes it into persistence before reading headers. WangH supplies this selection from authenticated chat ownership. Cold history inspection and explicit-id resumption also select only the requested identity.
 
@@ -78,11 +82,17 @@ The `settings.*`, `credentials.*`, and `llm.*` domains are the configuration-pag
 
 ## Carrier layer (`/client` + root)
 
+Workspace file previews accept up to 20 MiB of original bytes for both text and binary files. The limit applies before UTF-8 decoding or base64 encoding, so transport expansion does not reject a valid binary preview. Oversized files retain the embedding host's original-file download route.
+
 `AbstractApiClient` holds every protocol invariant — rpcId minting, envelope wrap/unwrap, zod parsing, SSE frame decoding, unary timeout, microtask-batched envelope observation (`subscribeEnvelopes`) — while platform subclasses supply only the `doFetch` transport aspect. `InProcessApiClient` over `toFetchHandler(api)` remains the isomorphic point for callers and carrier tests that need the full wire serialization/validation path without a network. Product `dsh --profile headless` is a direct core entry point and does not mount this package.
 
 `session.bindModel` holds an execution owner's authorized route separately from the public selection returned by `session.models`. While bound, a different public model choice cannot replace the execution provider/model; an explicit choice of the same model can update its reasoning effort for the next request assembly. Releasing requires the matching owner, so stale cleanup cannot clear a later run's binding. Embedding gateways restrict this RPC to their executor; WangH rejects browser access. The owner releases the binding after prompt or compaction settlement and before removing its credential.
 
 The binding's optional `tools` restricts the run's tool set, and `includeRuntimeContext: false` suppresses dynamic environment providers for its lifetime. Replacement or owner-matched release restores the preceding scope; neither option changes the visible session mode or unmounts its services.
+
+Model catalog responses optionally carry host-declared video inputs, text/image outputs, and published token or per-request base prices. These display fields survive wire validation without changing prompt content or accounting. The [model selector](../../client/ui-model-selection/README.md) owns their presentation.
+
+The image catalog's `imageGeneration` field advertises resolutions and aspect ratios. Selection requests and responses can carry the chosen values. WanglabAI validates and stores those parameters per Session and model, strips them before native model selection, and snapshots them into its authorized image request when a prompt is admitted. Image choices do not carry a reasoning effort.
 
 ## Model Experience
 

@@ -28,6 +28,7 @@ interface EmbeddedModelIdentity {
   groupLabel?: string
   reasoningEffort?: string
   isImageModel?: boolean
+  imageGeneration?: ModelSelection['imageGeneration']
 }
 
 interface CachedModelDirectory {
@@ -61,6 +62,18 @@ function nonEmptyString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() !== '' ? value : undefined
 }
 
+function validCachedPrice(value: unknown): boolean {
+  if (value === undefined) return true
+  if (!isRecord(value)) return false
+  const rate = (amount: unknown): boolean => typeof amount === 'number' && Number.isFinite(amount) && amount >= 0
+  switch (value.mode) {
+    case 'unavailable': return true
+    case 'tokens': return rate(value.input) && rate(value.output)
+    case 'request': return rate(value.request)
+    default: return false
+  }
+}
+
 function validCachedGroups(value: unknown): value is ModelProviderGroup[] {
   if (!Array.isArray(value)) return false
   return value.every((group) => {
@@ -73,9 +86,21 @@ function validCachedGroups(value: unknown): value is ModelProviderGroup[] {
         || !validOptionalString(model.groupLabel)
         || !validOptionalString(model.preferredReasoningEffort)) return false
       if (model.isImageModel !== undefined && typeof model.isImageModel !== 'boolean') return false
+      if (model.imageGeneration !== undefined
+        && (!isRecord(model.imageGeneration)
+          || !Array.isArray(model.imageGeneration.resolutions)
+          || model.imageGeneration.resolutions.length === 0
+          || !model.imageGeneration.resolutions.every(value => value === '1K' || value === '2K')
+          || !Array.isArray(model.imageGeneration.aspectRatios)
+          || model.imageGeneration.aspectRatios.length === 0
+          || !model.imageGeneration.aspectRatios.every(value => typeof value === 'string'))) return false
       if (model.inputModalities !== undefined
         && (!Array.isArray(model.inputModalities)
           || !model.inputModalities.every(modality => typeof modality === 'string'))) return false
+      if (model.outputModalities !== undefined
+        && (!Array.isArray(model.outputModalities)
+          || !model.outputModalities.every(modality => modality === 'text' || modality === 'image'))) return false
+      if (!validCachedPrice(model.price)) return false
       if (model.reasoning === undefined) return true
       if (!isRecord(model.reasoning) || !Array.isArray(model.reasoning.efforts)
         || !validOptionalString(model.reasoning.defaultEffort)) return false
@@ -197,6 +222,11 @@ function embeddedModelIdentity(): EmbeddedModelIdentity | undefined {
     provider: candidate.provider,
     model: candidate.model,
     isImageModel: candidate.isImageModel === true,
+    ...(isRecord(candidate.imageGeneration)
+      && (candidate.imageGeneration.resolution === '1K' || candidate.imageGeneration.resolution === '2K')
+      && typeof candidate.imageGeneration.aspectRatio === 'string'
+      ? { imageGeneration: { resolution: candidate.imageGeneration.resolution, aspectRatio: candidate.imageGeneration.aspectRatio } }
+      : {}),
     ...(typeof candidate.name === 'string' && candidate.name.trim() !== '' ? { name: candidate.name } : {}),
     ...(typeof candidate.groupLabel === 'string' && candidate.groupLabel.trim() !== ''
       ? { groupLabel: candidate.groupLabel }
@@ -257,6 +287,7 @@ function initialDirectoryState(cachedGroups: ModelProviderGroup[] | undefined): 
       provider: cachedMatch?.group.id ?? identity.provider,
       model: identity.model,
       ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+      ...(identity.imageGeneration === undefined ? {} : { imageGeneration: identity.imageGeneration }),
     },
     routable: null,
     groups,
@@ -279,6 +310,13 @@ function catalogSelection(
   // only strip an effort when the catalog positively identifies the model as
   // non-reasoning.
   if (model === undefined) return selection
+  if (model.isImageModel === true) {
+    return {
+      provider: selection.provider,
+      model: selection.model,
+      ...(selection.imageGeneration === undefined ? {} : { imageGeneration: selection.imageGeneration }),
+    }
+  }
   const reasoning = model.reasoning
   if (reasoning === undefined) return selection
   if (selection.reasoningEffort === undefined) return selection
@@ -307,9 +345,7 @@ function publishEmbeddedModelDirectory(
   const duplicateIds = new Set<string>()
   for (const group of groups) {
     for (const model of group.models) {
-      const iconUrl = safeEmbeddedModelIcon(model.isImageModel === true
-        ? '/static/model-painting.svg'
-        : group.iconUrl ?? model.iconUrl)
+      const iconUrl = safeEmbeddedModelIcon(group.iconUrl ?? model.iconUrl)
       if (iconUrl !== undefined) {
         iconUrls[modelIdentityKey(group.id, model.id)] = iconUrl
         const previousIconUrl = iconById.get(model.id)
@@ -332,9 +368,7 @@ function publishEmbeddedModelDirectory(
     .find(group => group.id === current?.provider)
     ?.models.find(entry => entry.id === current?.model)
   const currentGroup = groups.find(group => group.id === current?.provider)
-  const currentIcon = safeEmbeddedModelIcon(currentModel?.isImageModel === true
-    ? '/static/model-painting.svg'
-    : currentGroup?.iconUrl ?? currentModel?.iconUrl)
+  const currentIcon = safeEmbeddedModelIcon(currentGroup?.iconUrl ?? currentModel?.iconUrl)
   const iconUrl = currentIcon ?? (currentModel === undefined
     ? safeEmbeddedModelIcon(target.__DSH_MODEL_ICON_URL__)
     : undefined)
@@ -351,6 +385,7 @@ function publishEmbeddedModelDirectory(
         ?? nonEmptyString(previous?.groupLabel) ?? current.provider,
       isImageModel: currentModel?.isImageModel === true,
       ...(current.reasoningEffort === undefined ? {} : { reasoningEffort: current.reasoningEffort }),
+      ...(current.imageGeneration === undefined ? {} : { imageGeneration: current.imageGeneration }),
     }
   if (current !== null && target.parent !== target) {
     target.parent.postMessage({
@@ -408,6 +443,7 @@ export class ModelDirectory {
   private lastSuccessful: SessionModels | undefined
   private loadedAt = 0
   private pendingLoad: Promise<SessionModels> | undefined
+  private pendingSelection: Promise<void> | undefined
 
   /**
    * @param sessions - the session wire face (captured from the plugin's root connection).
@@ -434,13 +470,17 @@ export class ModelDirectory {
 
   /**
    * Refresh the advisory directory when the selector opens.
-   * Failure preserves the last good groups and current selection.
+   * Waits for a pending selection; failure preserves the last good directory.
    * @param force - bypass the short directory freshness window.
    * @returns the fresh directory value.
    */
   async load(force = false): Promise<SessionModels> {
     this.assertAvailable()
-    if (!force && this.lastSuccessful !== undefined
+    while (this.pendingSelection !== undefined) {
+      await this.pendingSelection
+      this.assertAvailable()
+    }
+    if (!force && this.store.getSnapshot().status !== 'error' && this.lastSuccessful !== undefined
       && Date.now() - this.loadedAt < ModelDirectory.FRESH_MS) {
       return this.lastSuccessful
     }
@@ -498,12 +538,23 @@ export class ModelDirectory {
    * Select the complete provider/model/reasoning selection. Success updates
    * current; failure surfaces on the store and throws for the selector.
    * @param selection - provider, provider-owned model id, and optional adapter-owned effort.
- */
+   */
   async select(selection: ModelSelection): Promise<void> {
     this.assertAvailable()
+    const pending = this.applySelection(selection)
+    this.pendingSelection = pending
+    try {
+      await pending
+    } finally {
+      if (this.pendingSelection === pending) this.pendingSelection = undefined
+    }
+  }
+
+  private async applySelection(selection: ModelSelection): Promise<void> {
     const groups = this.store.getSnapshot().groups
     const normalized = catalogSelection(selection, groups)
     const generation = ++this.generation
+    this.pendingLoad = undefined
     this.store.update((s) => { s.status = 'selecting'; s.error = null })
     const { result } = await this.sessions.selectModel({
       sessionId: this.sessionId,
@@ -512,6 +563,15 @@ export class ModelDirectory {
       ...normalized.reasoningEffort === undefined
         ? {}
         : { reasoningEffort: normalized.reasoningEffort },
+      ...(normalized.imageGeneration === undefined ? {} : { imageGeneration: normalized.imageGeneration }),
+    }).catch((error: unknown) => {
+      if (!this.disposed && generation === this.generation) {
+        this.store.update((s) => {
+          s.status = 'error'
+          s.error = error instanceof Error ? error.message : String(error)
+        })
+      }
+      throw error
     })
     if (this.disposed || generation !== this.generation) {
       if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`)
@@ -523,30 +583,18 @@ export class ModelDirectory {
     }
     // The Host validated the route before accepting it, so a selection that
     // landed is by construction one it can serve.
-    const updatedGroups = this.store.getSnapshot().groups.map(group => (
-      group.id !== result.value.selected.provider
-        ? group
-        : {
-          ...group,
-          models: group.models.map(model => (
-            model.id !== result.value.selected.model
-              ? model
-              : {
-                ...model,
-                ...(result.value.selected.reasoningEffort === undefined
-                  ? {}
-                  : { preferredReasoningEffort: result.value.selected.reasoningEffort }),
-              }
-          )),
-        }
-    ))
     this.store.update((s) => {
       s.current = result.value.selected
       s.routable = true
-      s.groups = updatedGroups
+      const model = s.groups.find(group => group.id === result.value.selected.provider)
+        ?.models.find(model => model.id === result.value.selected.model)
+      if (model !== undefined && result.value.selected.reasoningEffort !== undefined) {
+        model.preferredReasoningEffort = result.value.selected.reasoningEffort
+      }
       s.status = 'ready'
       s.error = null
     })
+    const updatedGroups = this.store.getSnapshot().groups
     if (this.lastSuccessful !== undefined) {
       this.lastSuccessful = {
         ...this.lastSuccessful,
@@ -555,7 +603,7 @@ export class ModelDirectory {
         groups: [...updatedGroups],
       }
     }
-    persistModelGroups(updatedGroups)
+    if (updatedGroups !== groups) persistModelGroups(updatedGroups)
     publishEmbeddedModelDirectory(this.sessionId, updatedGroups, result.value.selected)
   }
 
@@ -575,6 +623,7 @@ export class ModelDirectory {
     this.lastSuccessful = undefined
     this.loadedAt = 0
     this.pendingLoad = undefined
+    this.pendingSelection = undefined
     this.store.update((s) => {
       // Preserve the last successful directory as a warm bootstrap.  A
       // reconnect must not make the model picker empty for the duration of
@@ -594,6 +643,7 @@ export class ModelDirectory {
   }
 
   private assertAvailable(): void {
+    if (this.disposed) throw new Error('model directory has been disposed')
     if (!this.available()) {
       throw new Error('model selection is unavailable for addressed subagent sessions')
     }

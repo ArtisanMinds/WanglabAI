@@ -215,7 +215,14 @@
 					)
 				: null;
 
-			capabilities = { ...capabilities, ...(model?.meta?.capabilities ?? {}) };
+			const nativeImage = /^(?:gpt-image-|nano-banana-|grok-(?:imagine-image|image)(?:$|-)|gemini-.*image)/i.test(
+				String(model.meta?.catalogModelId ?? model.id).split('/').at(-1) ?? ''
+			);
+			capabilities = {
+				...capabilities,
+				...(model?.meta?.capabilities ?? {}),
+				...(!edit && nativeImage ? { text: true, vision: true, is_image_model: true, output_text: false } : {})
+			};
 
 			accessGrants = model?.access_grants ?? [];
 

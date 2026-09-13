@@ -10,19 +10,22 @@ import { Fragment, useCallback, useMemo } from 'react'
 import { CodeBlock, IconCloseOutline16, IconPanelLeftOutline16 } from '@deepseek-ai/dsh-client-ui-primitives'
 import { shallowEqual } from '@deepseek-ai/dsh-client-runtime/client'
 import type { ConversationSnapshot, RunningToolCall, ToolCallBlock, ToolResultNode } from '@deepseek-ai/dsh-client-runtime/client'
-import type { DetailsSlotProps, WorkspaceBindingState } from '../contract/slots.ts'
+import type { DetailsSlotProps, WorkspaceBindingState, WorkspaceManualFileChange } from '../contract/slots.ts'
 import { findToolCall } from '../chat/tool-node-reader.ts'
 import { WorkspaceFilePanel } from './WorkspaceFilePanel.tsx'
+import { fileChangeVersion } from './file-changes.ts'
 import css from './DetailsPanel.module.css'
 
 /** Full props composed by reference from the contract (automatic shares & injected share). */
-type HostDetailsKeys = 'useWorkspaceBinding'
+type HostDetailsKeys = 'useWorkspaceBinding' | 'useManualFileChanges'
 export type DetailsPanelProps = Omit<DetailsSlotProps, HostDetailsKeys>
   & Partial<Pick<DetailsSlotProps, HostDetailsKeys>>
 
 const unavailableWorkspaceBinding = <T,>(
   selector: (state: WorkspaceBindingState | null) => T,
 ): T => selector(null)
+const emptyManualChanges: readonly WorkspaceManualFileChange[] = []
+const unavailableManualChanges = <T,>(selector: (changes: readonly WorkspaceManualFileChange[]) => T): T => selector(emptyManualChanges)
 /**
  * Selected call material: the call's display name and args plus the frozen
  * block slice it came from. `block` is a snapshot-cached reference, so the
@@ -92,6 +95,7 @@ export function DetailsPanel({
   conversationHidden,
   toggleConversation,
   useWorkspaceBinding = unavailableWorkspaceBinding,
+  useManualFileChanges = unavailableManualChanges,
   t,
 }: DetailsPanelProps) {
   const selection = useStore(s => s.selection)
@@ -100,6 +104,9 @@ export function DetailsPanel({
   const treeWidth = useStore(s => s.workspaceTreeWidth ?? 34)
   const detailsMode = useStore(s => s.detailsMode ?? 'details')
   const liveWorkspaceBinding = useWorkspaceBinding(state => state)
+  const manualChanges = useManualFileChanges(changes => changes)
+  const settledNodes = useSession(snapshot => snapshot.chat.legacy.nodes)
+  const changeVersion = useMemo(() => fileChangeVersion(settledNodes), [settledNodes])
   // Session workspace root: an omitted or relative terminal cwd resolves
   // against it, which the pure presenter cannot see.
   const sessionCwd = useSessions(list => list.byId[sessionId]?.cwd)
@@ -110,9 +117,9 @@ export function DetailsPanel({
     s => (callId === undefined ? null : materialFor(s, callId)),
     (a, b) => shallowEqual(a, b))
   const attachmentId = file?.attachmentId
-  const quoteSelection = useCallback((path: string, text: string): boolean => {
+  const quoteSelection = useCallback((path: string, text: string, isDirectory?: boolean): boolean => {
     if (quoteFile === undefined) return false
-    const accepted = quoteFile(path, text)
+    const accepted = quoteFile(path, text, isDirectory)
     if (accepted && conversationHidden) toggleConversation?.()
     return accepted
   }, [quoteFile, conversationHidden, toggleConversation])
@@ -142,6 +149,8 @@ export function DetailsPanel({
           {...(workspaceFile === null ? {} : { path: workspaceFile.path })}
           {...(initialDirectory === null ? {} : { initialDirectory })}
           workspaces={workspaces}
+          changeVersion={changeVersion}
+          manualChanges={manualChanges}
           {...(uploadFile === undefined ? {} : { uploadFile })}
           {...(saveFile === undefined ? {} : { saveFile })}
           {...(downloadUrl === undefined ? {} : { downloadUrl })}

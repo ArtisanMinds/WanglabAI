@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 // ContextMeter (composer trailing control): occupancy ring gating, the
-// click-open breakdown panel, and its close gestures.
+// click-open breakdown panel, centered compaction confirmation, and close gestures.
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import { en as commonEn, zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/index.ts'
 import { ContextMeter, type ContextMeterProps } from '../src/client/skeleton/ContextMeter.tsx'
@@ -31,16 +31,105 @@ function meter(values: Record<string, unknown>, translate: ContextMeterProps['t'
 }
 
 describe('ContextMeter', () => {
-  it('requires confirmation before compacting and closes after acceptance', async () => {
+  it.each([['Chinese', t], ['English', tEn]] as const)('opens a separate %s confirmation before compacting', async (_, translate) => {
     const command = vi.fn(async () => true)
-    const view = render(<ContextMeter useProjection={projections({ contextPressure: { pressureTokens: 200_000, contextWindow: 256_000 } })} t={tEn} command={command} />)
-    fireEvent.click(view.getByRole('button', { name: '78% of context used' }))
-    fireEvent.click(view.getByRole('button', { name: tEn('context.compact') }))
+    const view = render(<ContextMeter useProjection={projections({ contextPressure: { pressureTokens: 200_000, contextWindow: 256_000 } })} t={translate} command={command} />)
+    const trigger = view.getByRole('button', { name: translate('context.aria', { percent: '78%' }) })
+    fireEvent.click(trigger)
+    fireEvent.click(view.getByRole('button', { name: translate('context.compact') }))
     expect(command).not.toHaveBeenCalled()
-    expect(view.getByText(tEn('context.confirm'))).toBeTruthy()
-    fireEvent.click(view.getByRole('button', { name: tEn('context.confirmAction') }))
+    expect(trigger.getAttribute('aria-expanded')).toBe('false')
+    expect(view.container.querySelector('[role="dialog"]')).toBeNull()
+    expect(view.getByRole('dialog', { name: translate('context.compact') }).getAttribute('aria-modal')).toBe('true')
+    expect(view.getByText(translate('context.confirm'))).toBeTruthy()
+    expect(document.activeElement).toBe(view.getByRole('button', { name: translate('context.cancel') }))
+    fireEvent.click(view.getByRole('button', { name: translate('context.confirmAction') }))
     await waitFor(() => { expect(view.queryByRole('dialog')).toBeNull() })
     expect(command).toHaveBeenCalledExactlyOnceWith('/compact')
+    expect(document.activeElement).toBe(trigger)
+  })
+
+  it.each(['cancel', 'close', 'escape'] as const)('dismisses confirmation with %s without compacting', (gesture) => {
+    const command = vi.fn(async () => true)
+    const view = render(<ContextMeter useProjection={projections({ contextPressure: { pressureTokens: 32_000, contextWindow: 128_000 } })} t={tEn} command={command} />)
+    const trigger = view.getByRole('button', { name: '25% of context used' })
+    fireEvent.click(trigger)
+    fireEvent.click(view.getByRole('button', { name: tEn('context.compact') }))
+    if (gesture === 'escape') fireEvent.keyDown(document, { key: 'Escape' })
+    else fireEvent.click(view.getByRole('button', { name: tEn(gesture === 'cancel' ? 'context.cancel' : 'close') }))
+    expect(view.queryByRole('dialog')).toBeNull()
+    expect(command).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(trigger)
+  })
+
+  it.each(['declined', 'failed'] as const)('keeps a %s compaction in the confirmation for retry', async (failure) => {
+    const command = vi.fn<(line: string) => Promise<boolean>>()
+    if (failure === 'declined') command.mockResolvedValueOnce(false)
+    else command.mockRejectedValueOnce(new Error('command unavailable'))
+    command.mockResolvedValueOnce(true)
+    const view = render(<ContextMeter useProjection={projections({ contextPressure: { pressureTokens: 32_000, contextWindow: 128_000 } })} t={tEn} command={command} />)
+    fireEvent.click(view.getByRole('button', { name: '25% of context used' }))
+    fireEvent.click(view.getByRole('button', { name: tEn('context.compact') }))
+    fireEvent.click(view.getByRole('button', { name: tEn('context.confirmAction') }))
+    await waitFor(() => { expect(view.getByRole('alert').textContent).toBe(tEn('context.failed')) })
+    expect(view.getByRole('dialog', { name: tEn('context.compact') })).toBeTruthy()
+    expect(view.container.querySelector('[role="dialog"]')).toBeNull()
+    fireEvent.click(view.getByRole('button', { name: tEn('context.confirmAction') }))
+    await waitFor(() => { expect(view.queryByRole('dialog')).toBeNull() })
+    expect(command).toHaveBeenCalledTimes(2)
+  })
+
+  it('prevents duplicate submissions while waiting for command acceptance', async () => {
+    let accept!: (value: boolean) => void
+    const pending = new Promise<boolean>((resolve) => { accept = resolve })
+    const command = vi.fn(() => pending)
+    const view = render(<ContextMeter useProjection={projections({ contextPressure: { pressureTokens: 32_000, contextWindow: 128_000 } })} t={tEn} command={command} />)
+    fireEvent.click(view.getByRole('button', { name: '25% of context used' }))
+    fireEvent.click(view.getByRole('button', { name: tEn('context.compact') }))
+    const confirm = view.getByRole('button', { name: tEn('context.confirmAction') })
+    fireEvent.click(confirm)
+    fireEvent.click(confirm)
+    expect(command).toHaveBeenCalledExactlyOnceWith('/compact')
+    expect(view.getByRole('button', { name: tEn('context.compacting') }).hasAttribute('disabled')).toBe(true)
+    expect(view.getByRole('button', { name: tEn('context.cancel') }).hasAttribute('disabled')).toBe(true)
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(view.getByRole('dialog', { name: tEn('context.compact') })).toBeTruthy()
+    await act(async () => { accept(true) })
+    expect(view.queryByRole('dialog')).toBeNull()
+  })
+
+  it('honors generation locks before and after opening the confirmation', () => {
+    const command = vi.fn(async () => true)
+    const props = { useProjection: projections({ contextPressure: { pressureTokens: 32_000, contextWindow: 128_000 } }), t: tEn, command }
+    const view = render(<ContextMeter {...props} disabled />)
+    fireEvent.click(view.getByRole('button', { name: '25% of context used' }))
+    const compact = view.getByRole('button', { name: tEn('context.compact') })
+    expect(compact.hasAttribute('disabled')).toBe(true)
+    fireEvent.click(compact)
+    expect(view.queryByRole('dialog', { name: tEn('context.compact') })).toBeNull()
+    view.rerender(<ContextMeter {...props} />)
+    fireEvent.click(compact)
+    view.rerender(<ContextMeter {...props} disabled />)
+    const confirm = view.getByRole('button', { name: tEn('context.confirmAction') })
+    expect(confirm.hasAttribute('disabled')).toBe(true)
+    fireEvent.click(confirm)
+    expect(command).not.toHaveBeenCalled()
+    fireEvent.click(view.getByRole('button', { name: tEn('context.cancel') }))
+    expect(view.queryByRole('dialog')).toBeNull()
+  })
+
+  it.each(['capacity', 'command'] as const)('closes confirmation when %s becomes unavailable', (missing) => {
+    const command = vi.fn(async () => true)
+    const props = { useProjection: projections({ contextPressure: { pressureTokens: 32_000, contextWindow: 128_000 } }), t: tEn, command }
+    const view = render(<ContextMeter {...props} />)
+    fireEvent.click(view.getByRole('button', { name: '25% of context used' }))
+    fireEvent.click(view.getByRole('button', { name: tEn('context.compact') }))
+    if (missing === 'capacity') view.rerender(<ContextMeter {...props} useProjection={projections({})} />)
+    else view.rerender(<ContextMeter useProjection={props.useProjection} t={tEn} />)
+    expect(view.queryByRole('dialog')).toBeNull()
+    view.rerender(<ContextMeter {...props} />)
+    expect(view.queryByRole('dialog')).toBeNull()
+    expect(command).not.toHaveBeenCalled()
   })
 
   it.each([[199_999, 'normal'], [200_000, 'warning'], [220_000, 'critical']] as const)(

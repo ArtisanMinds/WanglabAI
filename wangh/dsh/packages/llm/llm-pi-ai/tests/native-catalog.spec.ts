@@ -123,6 +123,27 @@ const cases: ModelCase[] = [
 ]
 
 describe('native catalog reasoning on tenant routes', () => {
+  it.each(['low', 'high'] as const)('maps the New API Gemini 3.1 Pro id to native %s without Minimal', async (effort) => {
+    const server = await mockServer([{ status: 401, body: JSON.stringify({ error: { message: 'captured' } }) }])
+    const ctx = await mount({
+      catalogProvider: 'google', api: 'google-generative-ai', baseURL: `${server.url}/v1beta`,
+      models: [{ id: 'gemini-3.1-pro' }],
+    })
+    const info = await ctx.llm.resolveModelInfo(ROUTE, 'gemini-3.1-pro')
+    expect(info.reasoning?.efforts.map(item => item.id)).toEqual(['low', 'high'])
+    await assemble(ctx, {
+      provider: ROUTE, model: 'gemini-3.1-pro', reasoningEffort: ReasoningEffortId(effort),
+      messages: [createUserMessage({ content: [{ type: 'text', text: 'Hello' }], source: { kind: 'user' } })],
+    })
+    expect(server.paths).toEqual(['/v1beta/models/gemini-3.1-pro:streamGenerateContent?alt=sse'])
+    expect(server.requests[0]).toMatchObject({ generationConfig: { thinkingConfig: { thinkingLevel: effort.toUpperCase() } } })
+    const rejected = await assemble(ctx, {
+      provider: ROUTE, model: 'gemini-3.1-pro', messages: [], reasoningEffort: ReasoningEffortId('minimal'),
+    })
+    expect(rejected.finish).toMatchObject({ kind: 'error', failure: { code: 'UNSUPPORTED_REASONING_EFFORT' } })
+    expect(server.requests).toHaveLength(1)
+  })
+
   it.each(['low', 'high'] as const)('keeps the native Gemini Pro serializer behind a display alias at %s', async (effort) => {
     const server = await mockServer([{ status: 401, body: JSON.stringify({ error: { message: 'captured' } }) }])
     const ctx = await mount({

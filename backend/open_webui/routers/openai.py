@@ -64,6 +64,15 @@ from open_webui.utils.anthropic_replay import strip_anthropic_private_fields
 from open_webui.utils.model_cache import invalidate_model_caches, model_connection_cache_key
 from open_webui.utils.model_connection_sync import sync_connection_model_names
 from open_webui.utils.context_limits import apply_output_limits
+from open_webui.utils.image_generation import (
+    decode_image_reference,
+    image_api_url,
+    image_generation_protocol,
+    image_prompt_and_references,
+    normalize_image_options,
+    openai_image_size,
+    resolve_image_aspect_ratio,
+)
 
 log = logging.getLogger(__name__)
 
@@ -675,38 +684,7 @@ def is_openai_reasoning_model(model: str) -> bool:
     return bool(_OPENAI_REASONING_MODEL_PATTERN.search(str(model or "")))
 
 
-def _is_grok_image_model(
-    model_name: object, model: Optional[dict], model_info: object = None
-) -> bool:
-    workspace_meta = getattr(model_info, "meta", None)
-    capabilities = getattr(workspace_meta, "capabilities", None) or (
-        (model or {}).get("info", {}).get("meta", {}).get("capabilities") or {}
-    )
-    is_image_model = capabilities.get("is_image_model") is True
-    normalized_name = str(model_name or "").strip().lower()
-    return is_image_model and "grok" in normalized_name
-
-
-def _last_user_prompt(messages: object) -> str:
-    if not isinstance(messages, list):
-        return ""
-    for message in reversed(messages):
-        if not isinstance(message, dict) or message.get("role") != "user":
-            continue
-        content = message.get("content", "")
-        if isinstance(content, str):
-            return content.strip()
-        if isinstance(content, list):
-            texts = [
-                str(part.get("text") or "").strip()
-                for part in content
-                if isinstance(part, dict) and part.get("type") == "text"
-            ]
-            return "\n".join(filter(None, texts)).strip()
-    return ""
-
-
-async def _generate_grok_imagine_image(
+async def _generate_native_image(
     request: Request,
     form_data: dict,
     user: UserModel,
@@ -716,26 +694,54 @@ async def _generate_grok_imagine_image(
     api_config: dict,
     model_id: str,
     upstream_model: str,
+    image_api: str,
     metadata: Optional[dict] = None,
 ):
-    prompt = _last_user_prompt(form_data.get("messages"))
-    if not prompt:
-        raise HTTPException(status_code=400, detail="Image prompt is required")
+    from open_webui.utils.middleware import trim_image_model_messages
 
-    image_payload: dict = {
-        "model": upstream_model,
-        "prompt": prompt,
-        "response_format": "b64_json",
-        "user": str(user.id),
-    }
-    for key_name in ("n", "aspect_ratio", "resolution"):
-        if form_data.get(key_name) is not None:
-            image_payload[key_name] = form_data[key_name]
-
+    try:
+        prompt, references = image_prompt_and_references(
+            trim_image_model_messages(form_data.get("messages") or [])
+        )
+        options = normalize_image_options(form_data.get("image_generation"))
+        ratio = options["aspectRatio"] if image_api == "xai" else resolve_image_aspect_ratio(options, references)
+        image_payload = {"model": upstream_model, "prompt": prompt, "n": 1}
+        if image_api == "xai":
+            if len(references) > 5:
+                raise ValueError("Grok accepts at most five reference images")
+            image_payload.update({"response_format": "b64_json", "resolution": options["resolution"].lower(), "aspect_ratio": ratio})
+            if api_config.get("image_options_transport") == "new_api":
+                # New API's channel override restores these fields after its
+                # ImageRequest serializer has removed unknown top-level keys.
+                image_payload["extra_fields"] = {
+                    "resolution": image_payload["resolution"],
+                    "aspect_ratio": ratio,
+                }
+            if len(references) == 1:
+                image_payload["image"] = {"type": "image_url", "url": references[0]}
+            elif references:
+                image_payload["images"] = [{"type": "image_url", "url": url} for url in references]
+        else:
+            if len(references) > 16:
+                raise ValueError("GPT Image accepts at most sixteen reference images")
+            image_payload["size"] = openai_image_size(options, ratio)
+        if references and image_api == "openai":
+            body = aiohttp.FormData()
+            for name, value in image_payload.items():
+                body.add_field(name, str(value))
+            for index, reference in enumerate(references):
+                mime, data = decode_image_reference(reference)
+                body.add_field("image[]", data, filename=f"reference-{index}.{mime.split('/')[-1]}", content_type=mime)
+        else:
+            body = json.dumps(image_payload, ensure_ascii=False)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
     headers, cookies = await get_headers_and_cookies(
         request, url, key, api_config, metadata, user=user
     )
-    request_url = f"{_normalize_openai_api_base_url(url)}/images/generations"
+    if references and image_api == "openai":
+        headers = {name: value for name, value in headers.items() if name.lower() != "content-type"}
+    request_url = image_api_url(url, "images/edits" if references else "images/generations")
     session = None
     response = None
     try:
@@ -746,7 +752,7 @@ async def _generate_grok_imagine_image(
         )
         response = await session.post(
             request_url,
-            data=json.dumps(image_payload, ensure_ascii=False),
+            data=body,
             headers=headers,
             cookies=cookies,
             ssl=AIOHTTP_CLIENT_SESSION_SSL,
@@ -775,7 +781,7 @@ async def _generate_grok_imagine_image(
             image_url = image.get("url")
             encoded = image.get("b64_json")
             if not image_url and isinstance(encoded, str) and encoded:
-                mime_type = str(image.get("mime_type") or "image/jpeg")
+                mime_type = str(image.get("mime_type") or ("image/png" if image_api == "openai" else "image/jpeg"))
                 image_url = f"data:{mime_type};base64,{encoded}"
             if isinstance(image_url, str) and image_url:
                 markdown_images.append(f"![Generated Image]({image_url})")
@@ -947,8 +953,12 @@ async def generate_chat_completion(
         (configured_mapping or {}).get("model") or connection_model_id
     )
     payload["model"] = upstream_model
-    if _is_grok_image_model(upstream_model, model, model_info):
-        return await _generate_grok_imagine_image(
+    from open_webui.utils.agent_runtime import is_image_model
+
+    image_model = {**(model or {}), **({"info": model_info.model_dump()} if model_info else {})}
+    image_api = image_generation_protocol(image_model, upstream_model) if is_image_model(image_model) else None
+    if image_api in {"openai", "xai"}:
+        return await _generate_native_image(
             request,
             payload,
             user,
@@ -957,10 +967,11 @@ async def generate_chat_completion(
             api_config=api_config,
             model_id=model_id,
             upstream_model=upstream_model,
+            image_api=image_api,
             metadata=metadata,
         )
 
-    api_type = connection_api_type(api_config.get("api_type"))
+    api_type = "gemini" if image_api == "gemini" else connection_api_type(api_config.get("api_type"))
     if api_type == "anthropic" or (not api_type and is_anthropic_url(url)):
         from open_webui.routers.anthropic import (
             generate_chat_completion as anthropic_chat_completion,
@@ -983,7 +994,14 @@ async def generate_chat_completion(
         )
 
         if is_image_model(model) or (model_info and is_image_model({"info": model_info.model_dump()})):
-            payload["modalities"] = ["text", "image"]
+            capabilities = (image_model.get("info") or {}).get("meta", {}).get("capabilities") or {}
+            payload = {
+                "model": upstream_model,
+                "messages": payload.get("messages", []),
+                "stream": False,
+                "image_generation": payload.get("image_generation"),
+                "modalities": ["text", "image"] if capabilities.get("output_text") is True else ["image"],
+            }
         return await gemini_chat_completion(
             request,
             payload,

@@ -10,6 +10,8 @@ AppFrame 保持会话栏挂载，并在打开时渲染详情栏；已连接 Sess
 
 `/client` 导出表层包含插件主体（`apply`／`inject`）、`LayoutController` 和四个 owner-share 接口。AppFrame、面板 store 与让步求解器仍属于包内部。
 
+拖动列宽和终端高度时，AppFrame 通过 requestAnimationFrame 更新几何尺寸，在松开指针后才提交一次布局状态。树与预览的内部分隔条使用相同策略，避免每个鼠标事件触发整个对话重新渲染。
+
 ## 模型体验
 
 无。布局外壳管理浏览器查看状态；这里没有任何内容进入模型请求。

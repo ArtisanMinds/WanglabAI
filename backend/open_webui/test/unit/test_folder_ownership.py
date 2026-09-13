@@ -81,11 +81,12 @@ def test_reparent_accepts_owned_parent_under_the_tree_lock(database):
     database.commit.assert_called_once()
 
 
-def test_folder_list_is_flat_and_keeps_directory_paths_without_writes(monkeypatch):
+def test_folder_list_preserves_owned_hierarchy_and_directory_paths_without_writes(monkeypatch):
     load = MagicMock(
         return_value=[
             folder("root"),
             folder("child", "root"),
+            folder("nested", "child"),
             folder("orphan", "unowned"),
         ]
     )
@@ -109,12 +110,44 @@ def test_folder_list_is_flat_and_keeps_directory_paths_without_writes(monkeypatc
     )
     assert [(item.id, item.parent_id) for item in result] == [
         ("root", None),
-        ("child", None),
+        ("child", "root"),
+        ("nested", "child"),
         ("orphan", None),
     ]
     assert result[1].meta.workspace_root == result[0].meta.workspace_root + "/child"
-    assert result[1].meta.workspace_label == "root/child"
+    assert result[2].meta.workspace_root == result[1].meta.workspace_root + "/nested"
+    assert result[1].meta.workspace_label == "child"
     load.assert_called_once_with("owner", db=None)
+
+
+def test_rename_uses_folder_name_and_preserves_workspace_files(database):
+    original = folder("research")
+    original.meta = {
+        "workspace_root": "/home/user/workspace/.folders/research",
+        "workspace_label": "Old label",
+        "background_image_url": "image.png",
+    }
+    database.query.return_value.first.side_effect = [original, None]
+    renamed = folder_models.Folders.update_folder_by_id_and_user_id(
+        "research", "owner",
+        folder_models.FolderUpdateForm(name="New name", meta=dict(original.meta)),
+        db=database,
+    )
+    assert renamed.meta["workspace_root"] == original.meta["workspace_root"]
+    assert renamed.meta["workspace_label"] == "New name"
+    assert renamed.meta["background_image_url"] == "image.png"
+    binding = folder_models.folder_workspace_bindings([renamed])[renamed.id]
+    assert binding.label == renamed.name
+    assert binding.root == original.meta["workspace_root"]
+
+
+def test_saved_workspace_label_does_not_override_the_folder_name():
+    original = folder("research")
+    original.meta = {
+        "workspace_root": "/home/user/workspace/.folders/research",
+        "workspace_label": "Stale label",
+    }
+    assert folder_models.folder_workspace_bindings([original])[original.id].label == "research"
 
 
 @pytest.mark.asyncio

@@ -1,3 +1,15 @@
+.host {
+  display: contents;
+}
+
+.dropScope {
+  position: absolute;
+  inset: 0;
+  z-index: 1000;
+  pointer-events: none;
+  contain: paint;
+}
+
 .rail {
   min-width: 0;
   padding: 4px 12px 0;

@@ -5,8 +5,10 @@
 
 	import Modal from '$lib/components/common/Modal.svelte';
 	import SearchInput from './Sidebar/SearchInput.svelte';
-	import { getChatList, getChatListBySearchText } from '$lib/apis/chats';
+	import { getChatListBySearchText, type ChatSearchMetadata } from '$lib/apis/chats';
+	import { highlightSearchText, mergeSearchResults } from '$lib/utils/chatSearch';
 	import Spinner from '../common/Spinner.svelte';
+	import { mobile } from '$lib/stores';
 
 	import dayjs from '$lib/dayjs';
 	import localizedFormat from 'dayjs/plugin/localizedFormat';
@@ -28,6 +30,12 @@
 
 	let searchDebounceTimeout: ReturnType<typeof setTimeout>;
 	let searchGeneration = 0;
+	let searchRequest: AbortController | null = null;
+	let searchId: string | undefined;
+	let listQuery = '';
+	let partialResults = false;
+	let searchFailed = false;
+	let composing = false;
 
 	let selectedIdx = null;
 	$: selectedChat = selectedIdx === null ? null : chatList?.[selectedIdx];
@@ -35,23 +43,49 @@
 	const cancelSearch = () => {
 		searchGeneration += 1;
 		clearTimeout(searchDebounceTimeout);
+		searchRequest?.abort();
 	};
 
 	const loadChats = async (searchText: string, nextPage: number, generation: number) => {
+		const request = new AbortController();
+		searchRequest = request;
+		let completed = false;
+		// Show inexpensive title/legacy hits while native indexes finish searching.
+		if (searchText && nextPage === 1) {
+			void getChatListBySearchText(localStorage.token, searchText, 1, {
+				signal: request.signal, localOnly: true
+			}).then(result => {
+				if (completed || request.signal.aborted || generation !== searchGeneration || !show) return;
+				chatList = mergeSearchResults([], result);
+				listQuery = searchText;
+			}).catch(() => { /* The full search below owns error reporting. */ });
+		}
 		try {
-			const result = searchText
-				? await getChatListBySearchText(localStorage.token, searchText, nextPage)
-				: await getChatList(localStorage.token, nextPage);
-			if (generation !== searchGeneration || !show) return;
-			chatList = nextPage === 1 ? result : [...chatList, ...result];
+			let metadata: ChatSearchMetadata = { partial: false };
+			const result = await getChatListBySearchText(localStorage.token, searchText, nextPage, {
+				signal: request.signal, searchId: nextPage > 1 ? searchId : undefined,
+				onMetadata: value => metadata = value
+			});
+			if (request.signal.aborted || generation !== searchGeneration || !show) return;
+			if (metadata.reset) nextPage = 1;
+			const selectedId = selectedChat?.id;
+			chatList = mergeSearchResults(nextPage === 1 ? [] : chatList, result);
+			const nextSelectedIdx = selectedId ? chatList.findIndex(chat => chat.id === selectedId) : -1;
+			selectedIdx = nextSelectedIdx >= 0 ? nextSelectedIdx : null;
+			listQuery = searchText;
+			searchId = metadata.searchId;
+			partialResults = metadata.partial;
+			searchFailed = false;
 			page = nextPage;
-			allChatsLoaded = result.length === 0;
+			allChatsLoaded = metadata.hasMore === undefined ? result.length < 60 : !metadata.hasMore;
 		} catch {
-			if (generation !== searchGeneration || !show) return;
+			if (request.signal.aborted || generation !== searchGeneration || !show) return;
 			if (nextPage === 1) chatList = [];
-			allChatsLoaded = true;
+			searchFailed = true;
 			toast.error($i18n.t('Failed to search conversations'));
 		} finally {
+			completed = true;
+			request.abort();
 			if (generation === searchGeneration) chatListLoading = false;
 		}
 	};
@@ -62,9 +96,12 @@
 		const generation = searchGeneration;
 		page = 1;
 		selectedIdx = null;
-		chatList = null;
+		searchId = undefined;
+		partialResults = false;
+		searchFailed = false;
 		chatListLoading = true;
 		allChatsLoaded = false;
+		if (composing) return;
 		if (query) {
 			const searchText = query;
 			searchDebounceTimeout = setTimeout(() => loadChats(searchText, 1, generation), 250);
@@ -74,7 +111,7 @@
 	};
 
 	const loadMoreChats = async () => {
-		if (chatListLoading || allChatsLoaded) return;
+		if (chatListLoading || allChatsLoaded || searchFailed) return;
 		chatListLoading = true;
 		await loadChats(query, page + 1, searchGeneration);
 	};
@@ -83,6 +120,8 @@
 		searchHandler();
 	} else {
 		cancelSearch();
+		chatList = null;
+		selectedIdx = null;
 	}
 
 	const onKeyDown = async (e: KeyboardEvent) => {
@@ -163,6 +202,8 @@
 			<SearchInput
 				bind:value={query}
 				on:input={searchHandler}
+				on:compositionstart={() => { composing = true; cancelSearch(); }}
+				on:compositionend={() => { composing = false; searchHandler(); }}
 				placeholder={$i18n.t('Search')}
 				showClearButton={true}
 				onFocus={() => {
@@ -170,13 +211,22 @@
 				}}
 			/>
 		</div>
+		<div class="h-7 px-5 flex items-center gap-2 text-xs text-gray-500" role="status" aria-live="polite">
+			{#if chatListLoading && chatList}
+				<Spinner className="size-3.5" />
+				<span>{$i18n.t('Searching...')}</span>
+			{:else if partialResults || searchFailed}
+				<span>{partialResults ? $i18n.t('Search results are incomplete') : $i18n.t('Failed to search conversations')}</span>
+				<button type="button" class="shrink-0 underline" on:click={searchHandler}>{$i18n.t('Retry')}</button>
+			{/if}
+		</div>
 
 		<div class="flex px-4 pb-1">
 			<div
 				class="flex flex-col overflow-y-auto h-96 md:h-[40rem] max-h-full scrollbar-hidden w-full flex-1 pr-2"
 			>
 				{#if chatList}
-					{#if chatList.length === 0}
+					{#if chatList.length === 0 && !chatListLoading && !partialResults && !searchFailed}
 						<div class="text-xs text-gray-500 dark:text-gray-400 text-center px-5 py-4">
 							{$i18n.t('No results found')}
 						</div>
@@ -229,13 +279,17 @@
 						>
 							<div class="min-w-0 flex-1">
 								<div class="text-ellipsis line-clamp-1 w-full">
-									{chat?.title}
+									{#each highlightSearchText(chat.title ?? '', listQuery) as part}
+										{#if part.highlight}<mark class="rounded bg-yellow-200/70 text-inherit dark:bg-yellow-500/30">{part.text}</mark>{:else}{part.text}{/if}
+									{/each}
 								</div>
 								{#if chat?.snippet}
 									<div
 										class="mt-1 line-clamp-2 text-xs font-normal text-gray-500 dark:text-gray-400"
 									>
-										{chat.snippet}
+										{#each highlightSearchText(chat.snippet, listQuery) as part}
+											{#if part.highlight}<mark class="rounded bg-yellow-200/70 text-inherit dark:bg-yellow-500/30">{part.text}</mark>{:else}{part.text}{/if}
+										{/each}
 									</div>
 								{/if}
 							</div>
@@ -255,7 +309,7 @@
 						</a>
 					{/each}
 
-					{#if !allChatsLoaded}
+					{#if !allChatsLoaded && !searchFailed && !chatListLoading}
 						<Loader
 							on:visible={(e) => {
 								if (!chatListLoading) {
@@ -277,10 +331,10 @@
 			</div>
 			<div
 				id="chat-preview"
-				class="hidden md:flex md:flex-1 w-full overflow-y-auto h-96 md:h-[40rem] scrollbar-hidden"
+				class="hidden md:flex md:flex-1 min-w-0 w-full flex-col overflow-hidden h-96 md:h-[40rem]"
 			>
 				{#if selectedChat}
-					<div class="w-full px-6 py-5">
+					<div class="w-full shrink-0 px-6 pt-5 pb-2">
 						<a
 							class="font-medium hover:underline"
 							href={`/c/${selectedChat.id}`}
@@ -291,12 +345,18 @@
 						>
 							{selectedChat.title}
 						</a>
-						<p
-							class="mt-4 whitespace-pre-wrap break-words text-sm leading-6 text-gray-600 dark:text-gray-300"
-						>
-							{selectedChat.snippet ?? ''}
-						</p>
 					</div>
+					{#if show && !$mobile}
+						{#await import('$lib/components/chat/ConversationPreview.svelte')}
+							<div class="flex justify-center p-5" role="status" aria-label={$i18n.t('Loading conversation')}><Spinner className="size-5" /></div>
+						{:then preview}
+							{#key selectedChat.id}
+								<svelte:component this={preview.default} chatId={selectedChat.id} />
+							{/key}
+						{:catch}
+							<p class="p-5 text-sm text-gray-500" role="alert">{$i18n.t('Could not open conversation')}</p>
+						{/await}
+					{/if}
 				{:else}
 					<div
 						class="w-full h-full flex justify-center items-center text-gray-500 dark:text-gray-400 text-sm"

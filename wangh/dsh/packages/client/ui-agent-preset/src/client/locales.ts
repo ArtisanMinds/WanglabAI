@@ -19,7 +19,7 @@ export type AgentPresetSettingsKey =
 /** English copy. */
 export const en: Record<AgentPresetSettingsKey, string> = {
   title: 'Default mode',
-  description: 'Chat handles direct tasks. Work adds task tracking, goals, and background jobs.',
+  description: 'Chat handles direct tasks. Work adds task tracking, goals, and background jobs. Subagents are off by default.',
   loading: 'Loading modes…',
   error: 'Could not load modes.',
   userTrust: 'Custom',
@@ -35,7 +35,7 @@ export const en: Record<AgentPresetSettingsKey, string> = {
   view: 'View',
   presetStandardName: 'Work',
   presetStandardDescription:
-    'Tasks, goals, and background jobs',
+    'Tasks, goals, and background jobs; optional subagents',
   presetStandardTagline: 'Multi-step work',
   presetMinimalName: 'Chat',
   presetMinimalDescription: 'Shell, files, and code',
@@ -74,7 +74,7 @@ export const en: Record<AgentPresetSettingsKey, string> = {
 /** Simplified Chinese copy. */
 export const zh: Record<AgentPresetSettingsKey, string> = {
   title: '默认模式',
-  description: 'Chat 处理直接任务；Work 增加任务跟踪、目标和后台作业。',
+  description: 'Chat 处理直接任务；Work 增加任务跟踪、目标和后台作业。子代理默认关闭。',
   loading: '正在加载模式…',
   error: '无法加载模式。',
   userTrust: '自定义',
@@ -88,7 +88,7 @@ export const zh: Record<AgentPresetSettingsKey, string> = {
   view: '查看',
   presetStandardName: 'Work',
   presetStandardDescription:
-    '任务跟踪、目标和后台作业',
+    '任务跟踪、目标和后台作业；子代理可选',
   presetStandardTagline: '多步任务',
   presetMinimalName: 'Chat',
   presetMinimalDescription:

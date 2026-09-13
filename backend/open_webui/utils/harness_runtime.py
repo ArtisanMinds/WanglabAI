@@ -958,15 +958,16 @@ def harness_search_route_claims(run: AgentRunModel, model: dict) -> dict:
 
 
 def _declared_input_modalities(model: dict) -> Optional[list[str]]:
-    """Read an explicit DSH input declaration without widening capabilities."""
+    """Project supported input types; image generation always accepts text prompts."""
 
     meta = _as_dict(_as_dict(model.get("info")).get("meta")) or _as_dict(model.get("meta"))
     capabilities = _as_dict(meta.get("capabilities"))
-    if any(isinstance(capabilities.get(key), bool) for key in ("text", "vision")):
+    image_generation = is_image_model(model)
+    if image_generation or any(isinstance(capabilities.get(key), bool) for key in ("text", "vision", "video")):
         return [
             modality
             for modality, enabled in (
-                ("text", capabilities.get("text", True)),
+                ("text", image_generation or capabilities.get("text", True)),
                 ("image", capabilities.get("vision", False)),
             )
             if enabled is True
@@ -986,12 +987,14 @@ def _declared_input_modalities(model: dict) -> Optional[list[str]]:
                 normalized = item.strip().lower()
                 if normalized in {"vision", "image_input"}:
                     normalized = "image"
-                if normalized not in {"text", "image"}:
+                if normalized not in {"text", "image", "video"}:
                     valid = False
                     break
+                if normalized == "video":
+                    continue
                 if normalized not in modalities:
                     modalities.append(normalized)
-            if valid and modalities:
+            if valid:
                 return modalities
 
         capabilities = source.get("capabilities")
@@ -4129,6 +4132,9 @@ class HarnessRunExecutor:
         payload = {"sessionId": self.run.harness_session_id, "cwd": cwd}
         if agent_preset:
             payload["agentPreset"] = agent_preset
+        permission_preset = self.metadata.get("permission_preset")
+        if permission_preset in ("read-only", "workspace-write", "danger-full-access"):
+            payload["permissionPreset"] = permission_preset
         created_session = True
         try:
             created = await self.client.rpc(
@@ -4348,13 +4354,29 @@ class HarnessRunExecutor:
                     **self.lease_kwargs,
                 )
                 await self._checkpoint_context()
+            # Agent runs use milliseconds; OpenWebUI chat activity uses seconds.
+            accepted_at = int(self.run.created_at) // 1000
+            if self.metadata.get("dsh_native") is True:
+                await asyncio.to_thread(
+                    Chats.touch_chat_by_id_and_user_id,
+                    self.run.chat_id,
+                    self.user.id,
+                    accepted_at,
+                )
             await self._append_event(
                 "prompt.admission",
-                {"ok": True},
+                {"ok": True, "updated_at": accepted_at},
                 dedupe_key="prompt:admission",
                 ignorable=True,
             )
             if self.metadata.get("dsh_native") is True:
+                emitter = get_event_emitter(self.metadata, update_db=False)
+                if emitter:
+                    with suppress(Exception):
+                        await emitter({
+                            "type": "chat:active",
+                            "data": {"active": True, "updated_at": accepted_at},
+                        })
                 _schedule_openwebui_title_task(
                     self.request,
                     self.user,

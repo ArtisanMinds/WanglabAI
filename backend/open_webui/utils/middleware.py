@@ -1161,9 +1161,8 @@ async def convert_url_images_to_base64(form_data, user=None):
 
 
 def trim_image_model_messages(messages: list[dict]) -> list[dict]:
-    """Keep the previous turn's text and last image, plus the current input."""
-    system = get_system_message(messages)
-    result = [system] if system else []
+    """Keep the previous exchange and current input, including their images."""
+    result = []
     current_index = next(
         (
             index
@@ -1180,65 +1179,28 @@ def trim_image_model_messages(messages: list[dict]) -> list[dict]:
          if messages[index].get("role") == "user"),
         0,
     )
-    previous_turn = [
-        message for message in messages[previous_index:current_index]
-        if message.get("role") in {"user", "assistant"}
-    ]
-    previous_image = None
-    for message in reversed(previous_turn):
+    for message in messages[previous_index:current_index + 1]:
+        if message.get("role") not in {"user", "assistant"}:
+            continue
         content = message.get("content", "")
-        parts = (
-            [{"type": "text", "text": content}] if isinstance(content, str) else content
-        )
-        for part in reversed(parts or []):
+        parts = [{"type": "text", "text": content}] if isinstance(content, str) else content
+        normalized = []
+        for part in parts or []:
             if not isinstance(part, dict):
                 continue
             if part.get("type") == "image_url":
-                previous_image = part
+                normalized.append(dict(part))
             elif part.get("type") in {"text", "output_text"}:
-                matches = list(
-                    MARKDOWN_IMAGE_URL_PATTERN.finditer(part.get("text", ""))
+                text = part.get("text", "")
+                image_urls = [match.group(2) for match in MARKDOWN_IMAGE_URL_PATTERN.finditer(text)]
+                text = MARKDOWN_IMAGE_URL_PATTERN.sub("", text).strip()
+                if text:
+                    normalized.append({"type": "text", "text": text})
+                normalized.extend(
+                    {"type": "image_url", "image_url": {"url": url}} for url in image_urls
                 )
-                if matches:
-                    previous_image = {
-                        "type": "image_url",
-                        "image_url": {"url": matches[-1].group(2)},
-                    }
-            if previous_image:
-                break
-        if previous_image:
-            break
-
-    for message in previous_turn:
-        content = message.get("content", "")
-        parts = [{"type": "text", "text": content}] if isinstance(content, str) else content
-        text = "\n".join(
-            MARKDOWN_IMAGE_URL_PATTERN.sub("", part.get("text", "")).strip()
-            for part in (parts or [])
-            if isinstance(part, dict) and part.get("type") in {"text", "output_text"}
-        ).strip()
-        if text:
-            result.append({"role": message["role"], "content": text})
-
-    content = messages[current_index].get("content", "")
-    current_parts = (
-        [{"type": "text", "text": content}]
-        if isinstance(content, str)
-        else [
-            part
-            for part in (content or [])
-            if isinstance(part, dict) and part.get("type") in {"text", "image_url"}
-        ]
-    )
-    result.append(
-        {
-            "role": "user",
-            "content": [
-                *([dict(previous_image)] if previous_image else []),
-                *[dict(part) for part in current_parts],
-            ],
-        }
-    )
+        if normalized or message["role"] == "user":
+            result.append({"role": message["role"], "content": normalized})
     return result
 
 

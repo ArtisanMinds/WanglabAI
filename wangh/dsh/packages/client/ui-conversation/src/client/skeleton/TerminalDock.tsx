@@ -14,6 +14,7 @@ const TERMINAL_SLOTS = [0, 1, 2, 3] as const satisfies readonly TerminalSlot[]
 
 interface WorkspaceTerminals {
   key: string
+  chatId: string
   tabs: readonly TerminalSlot[]
   active: TerminalSlot | null
 }
@@ -25,7 +26,8 @@ export function TerminalDock({
 }: TerminalDockSlotProps) {
   const binding = useWorkspaceBinding(state => state)
   const cwd = useSessions(state => sessionId === undefined ? undefined : state.byId[sessionId]?.cwd)
-  const workspaceKey = binding?.root ?? cwd ?? (sessionId === undefined ? null : `session:${sessionId}`)
+  const chatId = binding?.chatId ?? sessionId ?? null
+  const workspaceKey = chatId === null ? null : JSON.stringify([chatId, binding?.root ?? cwd ?? ''])
   const [workspaces, setWorkspaces] = useState<readonly WorkspaceTerminals[]>([])
   const current = workspaces.find(workspace => workspace.key === workspaceKey)
   const terminalCount = workspaces.reduce((count, workspace) => count + workspace.tabs.length, 0)
@@ -34,12 +36,12 @@ export function TerminalDock({
     : TERMINAL_SLOTS.find(slot => !current?.tabs.includes(slot))
 
   useEffect(() => {
-    if (!open || workspaceKey === null) return
+    if (!open || workspaceKey === null || chatId === null) return
     setWorkspaces((previous) => {
       const index = previous.findIndex(workspace => workspace.key === workspaceKey)
       const existing = index < 0 ? undefined : previous[index]
       const next: WorkspaceTerminals = existing === undefined
-        ? { key: workspaceKey, tabs: [0], active: 0 }
+        ? { key: workspaceKey, chatId, tabs: [0], active: 0 }
         : {
           ...existing,
           ...(existing.tabs.length === 0 ? { tabs: [0], active: 0 } : {}),
@@ -55,7 +57,7 @@ export function TerminalDock({
       }
       return [...previous.slice(first), next]
     })
-  }, [open, workspaceKey])
+  }, [open, workspaceKey, chatId])
 
   const addTab = (): void => {
     if (workspaceKey === null) return
@@ -157,7 +159,10 @@ export function TerminalDock({
             type="button"
             className={css.action}
             aria-label={t('terminal.close')}
-            onClick={closeDock}
+            onClick={() => {
+              setWorkspaces(previous => previous.filter(workspace => workspace.key !== workspaceKey))
+              closeDock()
+            }}
           >
             <IconCloseOutline16 />
           </button>
@@ -171,6 +176,7 @@ export function TerminalDock({
               <TerminalPanel
                 key={`${workspace.key}:${String(slot)}`}
                 id={panelId}
+                chatId={workspace.chatId}
                 slot={slot}
                 active={open && workspace.key === workspaceKey && slot === workspace.active}
                 createTerminal={createTerminal}

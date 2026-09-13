@@ -61,7 +61,6 @@
 	}
 
 	const initItems = async () => {
-		console.log('initItems', lastWord);
 		loading = true;
 		await tick();
 
@@ -211,6 +210,8 @@
 			autocomplete="off"
 			maxlength="500"
 			bind:value
+			on:compositionstart
+			on:compositionend
 			on:input={() => {
 				dispatch('input');
 			}}

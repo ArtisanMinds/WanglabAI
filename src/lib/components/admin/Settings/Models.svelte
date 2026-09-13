@@ -577,10 +577,6 @@
 									selectedModelId = model.id;
 								}}
 							>
-								{#if (model?.meta ?? model?.info?.meta)?.capabilities?.is_image_model === true}
-									<img class="size-5 shrink-0 self-center" src="/static/model-painting.svg" alt={$i18n.t('Image generation model')} />
-								{/if}
-
 								<div
 									class=" min-w-0 flex-1 self-center {(model?.is_active ?? true) ? '' : 'text-gray-500'}"
 								>

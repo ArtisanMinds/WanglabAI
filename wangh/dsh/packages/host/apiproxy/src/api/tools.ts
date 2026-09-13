@@ -10,6 +10,8 @@ export interface ToolEntry {
   readonly enabled: boolean
   /** Built into the selected mode; cannot be disabled through Extensions. */
   readonly required?: boolean
+  /** Capabilities controlled together by the explicit subagent switch. */
+  readonly group?: 'subagents'
 }
 
 /** RPC surface for listing and replacing a session's native-tool selection. */
@@ -17,7 +19,7 @@ export interface ToolsApi {
   /** List every configurable native tool and its current session selection. */
   list(request: RpcRequest<{ sessionId: SessionId }>): Promise<RpcResponse<{ tools: readonly ToolEntry[] }>>
 
-  /** Replace the enabled native-tool names for one idle session. */
-  select(request: RpcRequest<{ sessionId: SessionId; tools: readonly string[] }>):
+  /** Replace idle-session tools; only an explicit subagentsEnabled flag grants delegation. */
+  select(request: RpcRequest<{ sessionId: SessionId; tools: readonly string[]; subagentsEnabled?: boolean }>):
   Promise<RpcResponse<{ tools: readonly string[] }>>
 }

@@ -123,13 +123,9 @@
 				class="flex rounded-xl py-1.5 px-3 w-full hover:bg-gray-50 dark:hover:bg-gray-800 transition cursor-pointer select-none"
 				on:click={async () => {
 					show = false;
-
-					await showSettings.set(true);
-
-					if ($mobile) {
-						await tick();
-						showSidebar.set(false);
-					}
+					if ($mobile) showSidebar.set(false);
+					await tick();
+					showSettings.set(true);
 				}}
 			>
 				<div class=" self-center mr-3">

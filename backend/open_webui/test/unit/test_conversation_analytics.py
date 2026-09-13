@@ -14,6 +14,7 @@ from open_webui.models.chat_messages import ChatMessage
 from open_webui.models.chats import Chat
 from open_webui.models.feedbacks import Feedback
 from open_webui.models.groups import GroupMember
+from open_webui.models.models import Model
 from open_webui.models.users import User
 from open_webui.routers import analytics
 from open_webui.utils.conversation_analytics import conversation_records
@@ -27,7 +28,7 @@ def analytics_data():
     engine = create_engine(
         "sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False}
     )
-    for model in (Chat, ChatMessage, User, GroupMember, AgentRun, AgentUsage, Feedback):
+    for model in (Chat, ChatMessage, User, GroupMember, AgentRun, AgentUsage, Feedback, Model):
         model.__table__.create(engine)
 
     with Session(engine) as db:
@@ -215,3 +216,44 @@ def test_statistics_query_supports_postgresql_json_fields():
     assert "JSON_EXTRACT" not in statement
     assert "->>" in statement
     assert "agent_usage" in statement
+
+
+@pytest.mark.parametrize("custom_preset", [False, True])
+def test_bound_aliases_share_counts_tokens_charts_and_drilldown_but_distinct_presets_do_not(
+    analytics_data, custom_preset
+):
+    client, db = analytics_data
+    for model_id in ("gpt", "legacy"):
+        db.add(Model(
+            id=model_id, user_id="admin", name="Managed model", base_model_id=None,
+            meta={"tags": [{"name": "DeepSeek"}], "dsh": {"catalogModelId": "gpt"}},
+            params={"temperature": 0.5} if custom_preset and model_id == "legacy" else {},
+            is_active=True, created_at=START, updated_at=START,
+        ))
+    db.commit()
+    params = {"start_date": START, "end_date": START + 7200, "group_id": "lab-a"}
+    expected_models = 2 if custom_preset else 1
+    assert client.get("/summary", params=params).json()["total_models"] == expected_models
+    models = client.get("/models", params=params).json()["models"]
+    assert len(models) == expected_models
+    assert sum(model["count"] for model in models) == 2
+    assert models[0]["name"] == "Managed model"
+    assert models[0]["icon_url"] == "/api/v1/models/group/profile/image?name=DeepSeek"
+    tokens = client.get("/tokens", params=params).json()
+    assert len(tokens["models"]) == expected_models
+    assert tokens["total_tokens"] == 435
+    daily = client.get("/daily", params=params).json()["data"]
+    assert len(daily[0]["models"]) == expected_models
+    result = client.get("/models/legacy/chats", params=params).json()
+    assert result["total"] == (1 if custom_preset else 2)
+
+
+def test_base_model_alias_keeps_the_configured_group_icon(analytics_data):
+    client, db = analytics_data
+    db.add_all([
+        Model(id="gpt", user_id="admin", name="Deepseek flash", meta={"tags": [{"name": "DeepSeek"}]}, params={}, is_active=True),
+        Model(id="legacy", user_id="admin", name="Deepseek flash", base_model_id="gpt", meta={"tags": [{"name": "DeepSeek"}]}, params={}, is_active=True),
+    ])
+    db.commit()
+    models = client.get("/models", params={"start_date": START, "end_date": START + 7200, "group_id": "lab-a"}).json()["models"]
+    assert models == [{"model_id": "gpt", "count": 2, "name": "Deepseek flash", "icon_url": "/api/v1/models/group/profile/image?name=DeepSeek"}]

@@ -135,7 +135,7 @@ EXPOSE 8000
 HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=5 \
     CMD curl --silent --fail http://127.0.0.1:8000/health >/dev/null
 ARG BUILD_HASH=dev-build
-ARG BUILD_VERSION=0.6.2
+ARG BUILD_VERSION=0.6.7
 LABEL org.opencontainers.image.title="WanglabAI DSH Worker" \
       org.opencontainers.image.description="Shared native DSH worker and WangH gateway" \
       org.opencontainers.image.version=${BUILD_VERSION} \
@@ -180,7 +180,8 @@ COPY --from=dsh-build /opt/rg /usr/local/bin/rg
 COPY --chown=user:user --chmod=0644 wangh/runtime/gateway.py ./gateway.py
 COPY --chmod=0755 wangh/runtime/executor-entrypoint.sh /app/executor-entrypoint.sh
 COPY wangh/runtime/bundled-skills ./bundled-skills
-RUN npm ci --prefix /opt/wangh/bundled-skills/wechat-article-writer \
+RUN python3 -m pip install --no-cache-dir -r /opt/wangh/bundled-skills/smart-charts/requirements.txt \
+    && npm ci --prefix /opt/wangh/bundled-skills/wechat-article-writer \
         --omit=dev --ignore-scripts --no-audit --no-fund \
     && chmod 0755 /app/open-terminal-entrypoint.sh \
     && chmod -R a+rX /opt/wangh/bundled-skills
@@ -195,7 +196,7 @@ EXPOSE 8000
 HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=5 \
     CMD curl --silent --fail http://127.0.0.1:8000/health >/dev/null
 ARG BUILD_HASH=dev-build
-ARG BUILD_VERSION=0.6.2
+ARG BUILD_VERSION=0.6.7
 LABEL org.opencontainers.image.title="WanglabAI Executor" \
       org.opencontainers.image.description="Per-user OpenTerminal and WangH execution gateway" \
       org.opencontainers.image.version=${BUILD_VERSION} \
@@ -277,7 +278,7 @@ RUN chmod 0755 /app/unified-entrypoint.sh /app/ensure-provider-config.py /app/he
     && chown -R user:user /app/backend /app/build /app/agent-runtime /app/VERSION_NOTES.md /app/package.json
 
 ARG BUILD_HASH=dev-build
-ARG BUILD_VERSION=0.6.2
+ARG BUILD_VERSION=0.6.7
 ENV PYTHONPATH=/app/backend \
     HOME=/home/user \
     PORT=8080 \

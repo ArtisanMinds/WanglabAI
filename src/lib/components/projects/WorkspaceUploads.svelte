@@ -2,6 +2,7 @@
 	import { createEventDispatcher, getContext, onDestroy } from 'svelte';
 	import { uploadWorkspaceFile, type WorkspaceScope } from '$lib/apis/projects';
 	import { formatFileSize } from '$lib/utils';
+	import { uploadDirectory, type UploadItem } from '$lib/utils/workspaceUploadItems';
 	import FileTypeIcon from '$lib/components/common/FileTypeIcon.svelte';
 	import IconButton from '$lib/components/common/IconButton.svelte';
 	import Spinner from '$lib/components/common/Spinner.svelte';
@@ -30,14 +31,14 @@
 	$: completed = uploads.filter((item) => item.status === 'complete').length;
 	$: pending = uploads.some((item) => item.status === 'queued' || item.status === 'uploading');
 
-	export function add(files: File[], scope: WorkspaceScope, directory: string, location: string) {
+	export function add(files: UploadItem[], scope: WorkspaceScope, directory: string, location: string) {
 		uploads = [
 			...uploads,
 			...files.map(
-				(file): Upload => ({
+				({ file, relativePath }): Upload => ({
 					file,
 					scope: { ...scope },
-					directory,
+					directory: uploadDirectory(directory, relativePath),
 					location,
 					status: 'queued',
 					progress: 0,

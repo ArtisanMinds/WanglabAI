@@ -11,7 +11,8 @@ import {
   sessionIdSchema, sessionListRequestSchema, sessionListValueSchema, sessionModelsRequestSchema,
   sessionModelsValueSchema, sessionPromptRequestSchema, sessionPromptValueSchema,
   sessionSearchRequestSchema, sessionSearchValueSchema, sessionSelectModelRequestSchema,
-  sessionSelectModelValueSchema, sessionSummarySchema,
+  sessionSelectModelValueSchema, sessionSetPermissionRequestSchema, sessionSetPermissionValueSchema,
+  sessionSummarySchema,
   sessionUpdateQueueRequestSchema, sessionUpdateQueueValueSchema,
 } from '../src/api/sessions.schema.ts'
 import {
@@ -80,6 +81,8 @@ describe('rpcErrorSchema', () => {
       details: { provider: 'p', model: 'm' },
     }).code).toBe('model-unavailable')
     expect(rpcErrorSchema.parse({ code: 'agent-busy', message: 'm', details: { reason: 'r' } }).code).toBe('agent-busy')
+    expect(rpcErrorSchema.parse({ code: 'permission-unavailable', message: 'm', details: {} }).code).toBe('permission-unavailable')
+    expect(rpcErrorSchema.parse({ code: 'permission-change-failed', message: 'm', details: {} }).code).toBe('permission-change-failed')
     expect(rpcErrorSchema.parse({ code: 'queue-item-not-found', message: 'm', details: { itemId: 'i' } }).code).toBe('queue-item-not-found')
     expect(rpcErrorSchema.parse({ code: 'command-error', message: 'm', details: {} }).code).toBe('command-error')
     expect(rpcErrorSchema.parse({ code: 'unknown-command', message: 'm', details: {} }).code).toBe('unknown-command')
@@ -144,6 +147,16 @@ describe('rpcReceiptSchema', () => {
 })
 
 describe('sessions domain schemas', () => {
+  it('requires explicit boolean consent to close terminals during a permission change', () => {
+    const selection = { sessionId: 's1', preset: 'read-only' }
+    expect(sessionSetPermissionRequestSchema.parse(selection)).toEqual(selection)
+    expect(sessionSetPermissionRequestSchema.parse({ ...selection, closeTerminals: true }))
+      .toEqual({ ...selection, closeTerminals: true })
+    expect(() => sessionSetPermissionRequestSchema.parse({ ...selection, closeTerminals: 'true' })).toThrow()
+    expect(sessionSetPermissionValueSchema.parse({ applied: false, currentValue: 'default' }))
+      .toEqual({ applied: false, currentValue: 'default' })
+  })
+
   it('validates ids, summaries, and the event passthrough envelope', () => {
     expect(sessionIdSchema.parse('s1')).toBe('s1')
     expect(() => sessionIdSchema.parse('')).toThrow()
@@ -225,7 +238,9 @@ describe('sessions domain schemas', () => {
           name: 'DeepSeek V4 Flash',
           description: 'fast',
           iconUrl: '/icons/deepseek-v4-flash.svg',
-          inputModalities: ['text', 'image'],
+          inputModalities: ['text', 'image', 'video'],
+          outputModalities: ['text'],
+          price: { mode: 'tokens', input: 3, output: 15 },
           reasoning: {
             efforts: [
               { id: 'off', name: 'Off' },
@@ -238,7 +253,10 @@ describe('sessions domain schemas', () => {
       failures: [{ id: 'broken', name: 'Broken', message: 'offline' }],
     }).groups[0]).toMatchObject({
       iconUrl: '/icons/deepseek.svg',
-      models: [{ iconUrl: '/icons/deepseek-v4-flash.svg', inputModalities: ['text', 'image'] }],
+      models: [{
+        iconUrl: '/icons/deepseek-v4-flash.svg', inputModalities: ['text', 'image', 'video'],
+        outputModalities: ['text'], price: { mode: 'tokens', input: 3, output: 15 },
+      }],
     })
     expect(sessionSelectModelRequestSchema.parse({
       sessionId: 's1',

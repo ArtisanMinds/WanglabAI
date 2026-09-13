@@ -32,10 +32,15 @@ router = APIRouter()
 def _without_legacy_files(folder: FolderModel) -> FolderModel:
     data = dict(folder.data or {})
     data.pop("files", None)
-    return FolderModel(**{**folder.model_dump(), "data": data or None})
+    meta = dict(folder.meta or {})
+    meta.pop("background_image_url", None)
+    return FolderModel(**{**folder.model_dump(), "data": data or None, "meta": meta or None})
 
 
 def _strip_legacy_files(form_data: FolderForm | FolderUpdateForm):
+    if form_data.meta is not None:
+        form_data.meta = dict(form_data.meta)
+        form_data.meta.pop("background_image_url", None)
     if form_data.data is not None:
         form_data.data = dict(form_data.data)
         form_data.data.pop("files", None)
@@ -73,11 +78,12 @@ def get_folders(
     folders = Folders.get_folders_by_user_id(user.id, db=db)
 
     bindings = folder_workspace_bindings(folders)
+    owned_ids = {folder.id for folder in folders}
     return [
         FolderNameIdResponse(
             **{
                 **folder.model_dump(),
-                "parent_id": None,
+                "parent_id": folder.parent_id if folder.parent_id in owned_ids else None,
                 "meta": {**(folder.meta or {}), **bindings[folder.id].metadata()},
             }
         )

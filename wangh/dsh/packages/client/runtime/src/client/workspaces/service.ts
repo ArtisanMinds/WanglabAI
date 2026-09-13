@@ -11,6 +11,7 @@ import type { SessionsPort, SessionsPortList } from '../contract/sessions-port.t
 import type { IWorkspaces } from '../contract/workspaces.ts'
 import { WorkspaceManager, type WorkspaceListPhase } from './manager.ts'
 import { dshInjectedSessionId } from '../embed.ts'
+import { SharedReads } from './shared-reads.ts'
 
 /** Workspace list plus the two-baseline readiness and default-target projection. */
 export interface WorkspaceListState {
@@ -64,6 +65,8 @@ export class WorkspaceRuntime implements IWorkspaces {
   private readonly manager: WorkspaceManager
   /** In-flight blank-session creates keyed by workspace (connectWorkspace coalescing). */
   private readonly connecting = new Map<WorkspaceId, Promise<SessionId>>()
+  private readonly directoryReads = new SharedReads<DirectoryListing>()
+  private readonly fileReads = new SharedReads<WorkspaceFileView>()
   /** Guards the runtime-owned one-shot initial-selection subscription. */
   private initialSelectionStarted = false
 
@@ -80,6 +83,10 @@ export class WorkspaceRuntime implements IWorkspaces {
     })
     this.manager.subscribe(() => { this.project() })
     this.sessions.list.subscribe(() => { this.project() })
+    ctx.effect(() => () => {
+      this.directoryReads.clear()
+      this.fileReads.clear()
+    }, 'workspace resource reads')
     ctx.reflect.provide('workspaces', this, undefined)
   }
 
@@ -237,12 +244,14 @@ export class WorkspaceRuntime implements IWorkspaces {
    * @returns the level's listing with breadcrumb ancestry.
    */
   async listDirectory(path?: string, signal?: AbortSignal, sessionId?: SessionId): Promise<DirectoryListing> {
-    const response = await this.api.host.listDirectory({
-      ...(path === undefined ? {} : { path }),
-      ...(sessionId === undefined ? {} : { sessionId }),
+    return this.directoryReads.read(JSON.stringify([sessionId, path]), async sharedSignal => {
+      const response = await this.api.host.listDirectory({
+        ...(path === undefined ? {} : { path }),
+        ...(sessionId === undefined ? {} : { sessionId }),
+      }, sharedSignal)
+      if (!response.result.ok) throw new DirectoryBrowseError(response.result.error)
+      return response.result.value
     }, signal)
-    if (!response.result.ok) throw new DirectoryBrowseError(response.result.error)
-    return response.result.value
   }
 
   /**
@@ -263,9 +272,11 @@ export class WorkspaceRuntime implements IWorkspaces {
 
   /** Read one bounded file through the session-scoped Host filesystem fence. */
   async readFile(sessionId: SessionId, path: string, signal?: AbortSignal): Promise<WorkspaceFileView> {
-    const response = await this.api.host.readFile({ sessionId, path }, signal)
-    if (!response.result.ok) throw new WorkspaceFileError(response.result.error)
-    return response.result.value
+    return this.fileReads.read(JSON.stringify([sessionId, path]), async sharedSignal => {
+      const response = await this.api.host.readFile({ sessionId, path }, sharedSignal)
+      if (!response.result.ok) throw new WorkspaceFileError(response.result.error)
+      return response.result.value
+    }, signal)
   }
 
   /**
@@ -357,6 +368,8 @@ export class WorkspaceRuntime implements IWorkspaces {
 
   /** Rebuild the Workspace baseline after connection. */
   handleConnected(): void {
+    this.directoryReads.clear()
+    this.fileReads.clear()
     this.manager.handleConnected()
   }
 

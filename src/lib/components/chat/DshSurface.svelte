@@ -5,16 +5,20 @@
 	import type { Writable } from 'svelte/store';
 
 	import { WEBUI_API_BASE_URL, WEBUI_BASE_URL, WEBUI_BUILD_HASH } from '$lib/constants';
-	import { settings, theme, showSkillMarket, showSettings } from '$lib/stores';
+	import { settings, theme, showSkillMarket, showSettings, folders } from '$lib/stores';
+	import { wanghProjectIdFromFolder } from '$lib/utils/wangh';
+	import { folderTree } from '$lib/utils/folderTree';
 	import { toast } from 'svelte-sonner';
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import type { SkillDraftRequest } from '$lib/utils/skill-market';
 	import { normalizeTextScale } from '$lib/utils/text-scale';
+	import { freezeDuringSidebarResize } from '$lib/utils/iframeResize';
 	import {
 		DSH_CHAT_REBIND_MESSAGE,
 		DSH_CHAT_REBOUND_MESSAGE,
 		DSH_CHAT_TITLE_MESSAGE,
 		DSH_CHAT_FORKED_MESSAGE,
+		DSH_CREATE_FOLDER_MESSAGE,
 		DSH_DOCX_PREVIEW_REQUEST_MESSAGE,
 		DSH_DOCX_PREVIEW_RESULT_MESSAGE,
 		DSH_MODEL_SELECTED_MESSAGE,
@@ -28,7 +32,9 @@
 		dshPptxPreviewRequest,
 		dshModelSelectedMessage,
 		dshWorkspaceBindingMessage,
+		dshRuntimeStateMessage,
 		isDshFrameMessage,
+		isDshCreateFolderMessage,
 		isDshReadyMessage,
 		renderDshPptxPreview,
 		resolveDshSurfaceLocation,
@@ -79,6 +85,7 @@
 	let frameSessionId: string | null = null;
 	let frameWorkspaceRoot: string | null = null;
 	let frameFolderId: string | null = null;
+	let frameRuntime: ReturnType<typeof dshRuntimeStateMessage> = null;
 	let boundChatId = '';
 	let boundTargetKey = '';
 	let rebindTarget = '';
@@ -210,6 +217,19 @@
 		onReady();
 	};
 
+	const finishStartup = () => {
+		if (hasFatalError()) return;
+		if (frameSessionId === null || frameRuntime?.sessionId !== frameSessionId) return;
+		if (!frameRuntime.ready) {
+			console.error('DSH conversation initialization failed:', frameRuntime.error);
+			failSurface($i18n.t('Conversation runtime is unavailable'));
+			return;
+		}
+		markReady();
+		applyPendingWorkspaceBinding();
+		if (boundTargetKey !== targetKey) void rebind();
+	};
+
 	export const hasError = () => phase === 'error';
 
 	const flushSkillUse = () => {
@@ -244,6 +264,27 @@
 		target.postMessage({ type: DSH_OPEN_PANEL_MESSAGE, panel }, window.origin);
 	};
 
+	export const resetWorkspace = () => {
+		pendingPanel = null;
+		pendingWorkspaceBinding = null;
+		if (frameSessionId === null) return;
+		frame?.contentWindow?.postMessage({
+			type: 'wangh:dsh:reset-workspace', chatId: boundChatId, sessionId: frameSessionId
+		}, window.origin);
+	};
+
+	const publishFolders = (items: typeof $folders) => {
+		frame?.contentWindow?.postMessage({
+			type: 'wangh:dsh:folder-catalog', chatId, sessionId: frameSessionId,
+			folders: folderTree(items, $i18n.language).map(({ folder, path }) => ({
+				id: folder.id, name: folder.name, parentId: folder.parent_id ?? null,
+				projectId: wanghProjectIdFromFolder(folder),
+				root: folder.meta?.workspace_root,
+				label: path.join(' / ')
+			}))
+		}, window.origin);
+	};
+
 	const publishChatTitle = (title: string) => {
 		const target = frame?.contentWindow;
 		if (phase !== 'ready' || target === null || target === undefined || frameSessionId === null)
@@ -264,6 +305,8 @@
 				type: 'wangh:dsh:preferences', theme: selectedTheme,
 				textScale: normalizeTextScale(preferences?.textScale),
 				ctrlEnterToSend: preferences?.ctrlEnterToSend ?? false,
+				busyEnterBehavior: preferences?.busyEnterBehavior ?? 'queue',
+				transcriptView: preferences?.transcriptView ?? 'normal',
 				wrapCodeBlocks: preferences?.wrapCodeBlocks ?? false,
 				collapseCodeBlocks: preferences?.collapseCodeBlocks ?? false,
 				expandDetails: preferences?.expandDetails ?? false,
@@ -277,6 +320,7 @@
 
 	$: if (phase === 'ready' && frameSessionId !== null) publishChatTitle(chatTitle);
 	$: if (phase === 'ready') publishPreferences($theme, $settings, backgroundImageUrl);
+	$: if (phase === 'ready' && frameSessionId !== null && boundChatId === chatId) publishFolders($folders);
 
 	const start = (force = false) => {
 		const location = resolveDshSurfaceLocation(force ? null : frameLocation, {
@@ -312,6 +356,7 @@
 		phase = 'starting';
 		errorAction = 'retry';
 		frameSessionId = null;
+		frameRuntime = null;
 		frameWorkspaceRoot = null;
 		frameFolderId = null;
 		error = '';
@@ -503,7 +548,7 @@
 				event.origin !== window.origin
 			)
 				return;
-			target.postMessage(result, event.origin);
+			target.postMessage(result, event.origin, result.ok ? result.images.map((image) => image.buffer) : []);
 		};
 		if (activePreviewRequests.has(request.requestId)) return true;
 		if (activePreviewRequests.size >= 2) {
@@ -520,12 +565,8 @@
 		activePreviewRequests.add(request.requestId);
 		try {
 			const result = await renderDshDocxPreview(request, async (buffer) => {
-				const [mammoth, { default: DOMPurify }] = await Promise.all([
-					import('mammoth'),
-					import('dompurify')
-				]);
-				const document = await mammoth.convertToHtml({ arrayBuffer: buffer });
-				return DOMPurify.sanitize(document.value);
+				const { convertDocxPreview } = await import('$lib/utils/docxPreview');
+				return convertDocxPreview(buffer);
 			});
 			respond(result);
 		} finally {
@@ -535,6 +576,13 @@
 	};
 
 	const handleMessage = (event: MessageEvent) => {
+		if (event.data?.type === DSH_CREATE_FOLDER_MESSAGE) {
+			if (!navigationPending && !rebindRequestId && phase === 'ready' &&
+				isDshCreateFolderMessage(event, window.origin, frame?.contentWindow ?? null, boundChatId, frameSessionId)) {
+				window.dispatchEvent(new CustomEvent('wangh:create-folder'));
+			}
+			return;
+		}
 		if (event.origin === window.origin && event.source === frame?.contentWindow && event.data?.type === 'wangh:dsh:file-preview') {
 			const match = typeof event.data.src === 'string' ? /^\/api\/v1\/files\/([a-zA-Z0-9_-]+)\/content$/.exec(event.data.src) : null;
 			if (match) void previewFile(match[1]);
@@ -617,6 +665,7 @@
 				typeof data.requestId !== 'string' ||
 				data.requestId !== rebindRequestId ||
 				rebindTarget === '' ||
+				rebindTarget !== chatId ||
 				typeof data.sessionId !== 'string' ||
 				typeof data.workspaceRoot !== 'string' ||
 				data.sessionId !== rebindSessionId ||
@@ -632,6 +681,9 @@
 			frameWorkspaceRoot = data.workspaceRoot;
 			frameFolderId = rebindFolderId;
 			rebindFolderId = null;
+			if (frameFolderId !== folderId) onWorkspaceBound({
+				sessionId: frameSessionId, workspaceRoot: frameWorkspaceRoot, folderId: frameFolderId
+			});
 			frameLocation = resolveDshSurfaceLocation(frameLocation, {
 				apiBaseUrl: WEBUI_API_BASE_URL,
 				chatId: boundChatId,
@@ -641,16 +693,7 @@
 				locale
 			});
 			markReady();
-			const pending = pendingWorkspaceBinding;
-			pendingWorkspaceBinding = null;
-			if (
-				pending !== null &&
-				(pending.sessionId !== frameSessionId ||
-					pending.root !== frameWorkspaceRoot ||
-					(pending.folderId ?? null) !== frameFolderId)
-			) {
-				void rebind(pending);
-			}
+			applyPendingWorkspaceBinding();
 			return;
 		}
 		if (event.data?.type === DSH_WORKSPACE_BOUND_MESSAGE) {
@@ -659,7 +702,7 @@
 				window.origin,
 				frame?.contentWindow ?? null
 			);
-			if (binding !== null) {
+			if (binding !== null && phase === 'ready' && boundChatId === chatId && rebindTargetKey === '') {
 				frameSessionId = binding.sessionId;
 				frameWorkspaceRoot = binding.workspaceRoot;
 				frameFolderId = binding.folderId ?? null;
@@ -694,9 +737,17 @@
 				DSH_PROMPT_ACCEPTED_MESSAGE
 			)
 		) {
+			if (event.data.sessionId !== frameSessionId || rebindTargetKey !== '' || boundChatId !== chatId) return;
 			onPromptAccepted(typeof event.data.text === 'string' ? event.data.text : '');
 			// The accepted prompt already promotes this resident native session.
 			// OpenWebUI materializes the same draft id, so no transport rebind is needed.
+			return;
+		}
+		const runtime = dshRuntimeStateMessage(event, window.origin, frame?.contentWindow ?? null);
+		if (runtime !== null) {
+			if (rebindTargetKey !== '' || (frameSessionId !== null && runtime.sessionId !== frameSessionId)) return;
+			frameRuntime = runtime;
+			finishStartup();
 			return;
 		}
 		if (!isDshReadyMessage(event, window.origin, frame?.contentWindow ?? null)) return;
@@ -712,15 +763,16 @@
 		frameFolderId = folderId ?? null;
 		boundChatId = frameLocation?.chatId ?? chatId;
 		boundTargetKey = frameStartTargetKey || targetKey;
-		markReady();
-		applyPendingWorkspaceBinding();
-		if (boundTargetKey !== targetKey) void rebind();
+		finishStartup();
 	};
 
 	const handleOnline = () => {
 		if (phase === 'error' && errorAction === 'retry') retry();
 	};
 	const handleConnectionError = () => { void checkRuntime(generation); };
+	const handleDefaultModeChanged = () => {
+		frame?.contentWindow?.postMessage({ type: 'wangh:default-mode-changed' }, window.origin);
+	};
 
 	let shortcutDocument: Document | null = null;
 	const forwardShortcut = (event: KeyboardEvent) => {
@@ -745,11 +797,13 @@
 		window.addEventListener('message', handleMessage);
 		window.addEventListener('wangh:workspace-bound', handleHostWorkspaceBound);
 		window.addEventListener('wangh:connection-error', handleConnectionError);
+		window.addEventListener('wangh:default-mode-changed', handleDefaultModeChanged);
 		void start();
 	});
 
 	onDestroy(() => {
 		window.removeEventListener('wangh:connection-error', handleConnectionError);
+		window.removeEventListener('wangh:default-mode-changed', handleDefaultModeChanged);
 		shortcutDocument?.removeEventListener('keydown', forwardShortcut);
 		shortcutDocument?.removeEventListener('pointerdown', forwardFramePointer, true);
 		generation += 1;
@@ -779,6 +833,7 @@
 	<div class="dsh-frame-seat">
 		{#if frameSource}
 			<iframe
+				use:freezeDuringSidebarResize
 				src={frameSource}
 				title={surfaceLabel}
 				data-dsh-conversation

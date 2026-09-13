@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from open_webui.models import chats as chat_models
 from open_webui.models.chats import Chat, ChatModel, Chats
 from open_webui.models.agents import AgentSession
-from open_webui.routers import dsh_web
+from open_webui.routers import dsh_web, chats as chat_routes
 from open_webui.utils.chat_ownership import has_explicit_dsh_binding
 
 
@@ -35,6 +35,20 @@ def _insert_chat(db, payload):
     ))
     db.commit()
     db.expunge_all()
+
+
+def test_sidebar_location_uses_owned_metadata_even_when_transcript_cannot_be_read(chat_database):
+    _insert_chat(chat_database, {})
+    chat_database.execute(text("UPDATE chat SET chat = 'invalid JSON sentinel' WHERE id = 'chat-a'"))
+    chat_database.commit()
+    result = chat_routes.get_chat_location("chat-a", user=SimpleNamespace(id="owner"), db=chat_database)
+    assert result.model_dump() == {
+        "id": "chat-a", "title": "Original title", "created_at": 10, "updated_at": 20,
+        "folder_id": "folder-a", "pinned": True, "archived": False,
+    }
+    with pytest.raises(HTTPException) as rejected:
+        chat_routes.get_chat_location("chat-a", user=SimpleNamespace(id="other", role="admin"), db=chat_database)
+    assert rejected.value.status_code == 404
 
 
 def test_metadata_query_returns_routing_fields_without_loading_or_sanitizing_history(chat_database, monkeypatch):
@@ -151,3 +165,42 @@ def test_native_context_uses_owned_metadata_and_retains_the_existing_binding(cha
         dsh_web._resolve_chat_context(SimpleNamespace(id="other"), "chat-a")
     assert missing.value.status_code == 404
     assert lookup.call_count == 1
+
+
+def test_admin_title_list_defaults_to_latest_even_with_a_search_filter(chat_database):
+    _insert_chat(chat_database, {})
+    chat_database.add(Chat(
+        id="latest", user_id="owner", title="Latest title", chat={},
+        created_at=30, updated_at=40, archived=True,
+    ))
+    chat_database.execute(text("UPDATE chat SET chat = 'invalid JSON sentinel'"))
+    chat_database.commit()
+    rows = Chats.get_chat_list_by_user_id(
+        "owner", include_archived=True, filter={"query": "title"}, title_only=True, db=chat_database,
+    )
+    assert [row.id for row in rows] == ["latest", "chat-a"]
+    assert Chats.get_chat_list_by_user_id("other", title_only=True, db=chat_database) == []
+
+
+def test_chat_state_metadata_remains_owner_scoped_and_does_not_read_transcripts(chat_database):
+    _insert_chat(chat_database, {})
+    chat_database.execute(text("UPDATE chat SET chat = 'invalid JSON sentinel'"))
+    chat_database.commit()
+    assert [row.id for row in Chats.get_chat_titles_by_ids_and_user_id(["chat-a", "absent"], "owner", db=chat_database)] == ["chat-a"]
+    assert Chats.get_chat_titles_by_ids_and_user_id(["chat-a"], "other", db=chat_database) == []
+
+
+def test_accepted_activity_advances_only_the_owned_timestamp_without_parsing_history(chat_database):
+    _insert_chat(chat_database, {})
+    chat_database.execute(text("UPDATE chat SET chat = 'invalid JSON sentinel'"))
+    chat_database.commit()
+
+    Chats.touch_chat_by_id_and_user_id("chat-a", "other", 90, db=chat_database)
+    assert chat_database.execute(select(Chat.updated_at)).scalar_one() == 20
+    Chats.touch_chat_by_id_and_user_id("chat-a", "owner", 40, db=chat_database)
+    Chats.touch_chat_by_id_and_user_id("chat-a", "owner", 30, db=chat_database)
+
+    assert tuple(chat_database.execute(select(
+        Chat.created_at, Chat.updated_at, Chat.folder_id, Chat.pinned,
+    )).one()) == (10, 40, "folder-a", True)
+    assert chat_database.execute(text("SELECT chat FROM chat WHERE id = 'chat-a'")).scalar_one() == "invalid JSON sentinel"

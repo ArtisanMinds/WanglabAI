@@ -21,6 +21,7 @@ from open_webui.config import (
 from open_webui.env import BYPASS_MODEL_ACCESS_CONTROL, GLOBAL_LOG_LEVEL
 from open_webui.models.users import UserModel
 from open_webui.utils.provider_models import build_connection_model_entries
+from open_webui.utils.image_generation import image_model_family
 
 logging.basicConfig(stream=sys.stdout, level=GLOBAL_LOG_LEVEL)
 log = logging.getLogger(__name__)
@@ -253,6 +254,15 @@ async def get_all_models(request, refresh: bool = False, user: UserModel = None)
             model["info"] = info
 
             models.append(model)
+
+    for model in models:
+        if image_model_family(model.get("catalogModelId") or model.get("id")):
+            meta = model.setdefault("info", {}).setdefault("meta", {})
+            capabilities = meta.get("capabilities")
+            if not isinstance(capabilities, dict):
+                capabilities = meta["capabilities"] = {}
+            for key, value in {"text": True, "vision": True, "is_image_model": True, "output_text": False}.items():
+                capabilities.setdefault(key, value)
 
     # Apply global model defaults to all models
     # Per-model overrides take precedence over global defaults

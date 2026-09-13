@@ -9,6 +9,24 @@ const requireChatPathId = (id: string) => {
 	return encodeURIComponent(pathId);
 };
 
+export type ChatLocation = {
+	id: string;
+	title: string;
+	created_at: number;
+	updated_at: number;
+	folder_id: string | null;
+	pinned: boolean;
+	archived: boolean;
+};
+
+export const getChatLocation = async (token: string, id: string, signal?: AbortSignal): Promise<ChatLocation> => {
+	const response = await fetch(`${WEBUI_API_BASE_URL}/chats/${requireChatPathId(id)}/location`, {
+		headers: { Authorization: `Bearer ${token}` }, signal
+	});
+	if (!response.ok) throw new Error('Could not locate the current conversation');
+	return response.json();
+};
+
 export const openNativeChat = async (token: string, id: string, signal: AbortSignal) => {
 	const response = await fetch(`${WEBUI_API_BASE_URL}/wanglab/dsh/chats/${requireChatPathId(id)}/_wangh/import-history`, {
 		method: 'POST', headers: { Authorization: `Bearer ${token}` }, signal
@@ -206,7 +224,8 @@ export const getChatListByUserId = async (
 	token: string = '',
 	userId: string,
 	page: number = 1,
-	filter?: object
+	filter?: object,
+	signal?: AbortSignal
 ) => {
 	let error = null;
 
@@ -223,9 +242,11 @@ export const getChatListByUserId = async (
 	}
 
 	const res = await fetch(
-		`${WEBUI_API_BASE_URL}/chats/list/user/${userId}?${searchParams.toString()}`,
+		`${WEBUI_API_BASE_URL}/chats/list/user/${requireChatPathId(userId)}?${searchParams.toString()}`,
 		{
 			method: 'GET',
+			cache: 'no-store',
+			signal,
 			headers: {
 				Accept: 'application/json',
 				'Content-Type': 'application/json',
@@ -254,6 +275,47 @@ export const getChatListByUserId = async (
 		...chat,
 		time_range: getTimeRange(chat.updated_at)
 	}));
+};
+
+export const getAdminChat = async (
+	token: string, id: string, signal: AbortSignal, beforeSeq?: number | null
+) => {
+	const query = new URLSearchParams({ native: 'true' });
+	if (beforeSeq != null) query.set('before_seq', String(beforeSeq));
+	const response = await fetch(`${WEBUI_API_BASE_URL}/chats/admin/${requireChatPathId(id)}?${query}`, {
+		headers: { Authorization: `Bearer ${token}` }, cache: 'no-store', signal
+	});
+	if (!response.ok) throw await response.json();
+	return response.json();
+};
+
+export const getChatPreview = async (
+	token: string, id: string, signal: AbortSignal, beforeSeq?: number | null
+) => {
+	const query = new URLSearchParams();
+	if (beforeSeq != null) query.set('before_seq', String(beforeSeq));
+	const response = await fetch(`${WEBUI_API_BASE_URL}/chats/${requireChatPathId(id)}/preview?${query}`, {
+		headers: { Authorization: `Bearer ${token}` }, cache: 'no-store', signal
+	});
+	if (!response.ok) throw await response.json();
+	return response.json();
+};
+
+export interface ChatState {
+	id: string;
+	title: string;
+	updated_at: number;
+	active: boolean;
+}
+
+export const getChatStates = async (token: string, chatIds: string[], signal: AbortSignal): Promise<{ chats: ChatState[] }> => {
+	const response = await fetch(`${WEBUI_API_BASE_URL}/chats/states`, {
+		method: 'POST', cache: 'no-store', signal,
+		headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+		body: JSON.stringify({ chat_ids: chatIds })
+	});
+	if (!response.ok) throw await response.json();
+	return response.json();
 };
 
 export const getArchivedChatList = async (
@@ -409,39 +471,37 @@ export const getAllChats = async (token: string) => {
 	return res;
 };
 
-export const getChatListBySearchText = async (token: string, text: string, page: number = 1) => {
-	let error = null;
+export type ChatSearchMetadata = { hasMore?: boolean; partial: boolean; searchId?: string; reset?: boolean };
 
+export const getChatListBySearchText = async (
+	token: string, text: string, page: number = 1,
+	options: { signal?: AbortSignal; searchId?: string; localOnly?: boolean; onMetadata?: (value: ChatSearchMetadata) => void } = {}
+) => {
 	const searchParams = new URLSearchParams();
 	searchParams.append('text', text);
 	searchParams.append('page', `${page}`);
+	if (options.searchId) searchParams.append('search_id', options.searchId);
+	if (options.localOnly) searchParams.append('local_only', 'true');
 
 	const res = await fetch(`${WEBUI_API_BASE_URL}/chats/search?${searchParams.toString()}`, {
 		method: 'GET',
+		cache: 'no-store',
+		signal: options.signal,
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
 			...(token && { authorization: `Bearer ${token}` })
 		}
-	})
-		.then(async (res) => {
-			if (!res.ok) throw await res.json();
-			return res.json();
-		})
-		.then((json) => {
-			return json;
-		})
-		.catch((err) => {
-			error = err;
-			console.error(err);
-			return null;
-		});
-
-	if (error) {
-		throw error;
-	}
-
-	return res.map((chat) => ({
+	});
+	if (!res.ok) throw await res.json();
+	const rows = await res.json();
+	options.onMetadata?.({
+		hasMore: res.headers.has('X-Has-More') ? res.headers.get('X-Has-More') === 'true' : undefined,
+		partial: res.headers.get('X-Search-Partial') === 'true',
+		reset: res.headers.get('X-Search-Reset') === 'true',
+		searchId: res.headers.get('X-Search-Id') || undefined
+	});
+	return rows.map((chat) => ({
 		...chat,
 		time_range: getTimeRange(chat.updated_at)
 	}));

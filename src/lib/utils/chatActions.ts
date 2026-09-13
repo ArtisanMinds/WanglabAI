@@ -1,8 +1,8 @@
 import { get, writable } from 'svelte/store';
 import { toast } from 'svelte-sonner';
 import { goto } from '$app/navigation';
-import { archiveChatById, deleteChatById, getAllTags, getChatList, getPinnedChatList } from '$lib/apis/chats';
-import { chatId, chats, currentChatPage, pinnedChats, tags } from '$lib/stores';
+import { archiveChatById, deleteChatById, getAllTags } from '$lib/apis/chats';
+import { chatId, chats, pinnedChats, tags } from '$lib/stores';
 import ChatActionToast from '$lib/components/ChatActionToast.svelte';
 
 type Action = 'archive' | 'delete';
@@ -80,16 +80,13 @@ export function queueChatAction(
 			}
 			chats.update((list) => list?.filter((chat) => chat.id !== id));
 			pinnedChats.update((list) => list?.filter((chat) => chat.id !== id));
+			window.dispatchEvent(new CustomEvent('wangh:chat-removed', { detail: { chatId: id } }));
 			try {
-				const [list, pinned, allTags] = await Promise.all([
-					getChatList(token, 1), getPinnedChatList(token), getAllTags(token),
+				const [allTags] = await Promise.all([
+					getAllTags(token),
 					options.onCommitted?.()
 				]);
-				currentChatPage.set(1);
-				chats.set(list);
-				pinnedChats.set(pinned);
 				tags.set(allTags);
-				window.dispatchEvent(new CustomEvent('wangh:sidebar-refresh'));
 			} catch {
 				toast.error(t('Failed to refresh chats.'));
 			} finally {

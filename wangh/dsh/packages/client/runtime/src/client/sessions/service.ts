@@ -28,7 +28,7 @@ import type { SessionProjectionMap } from '@deepseek-ai/dsh-session-projection/t
 import type { SnapshotStore } from '../contract/store.ts'
 import { createSnapshotStore } from '../contract/store.ts'
 import {
-  dshInjectedSessionBlank, dshInjectedSessionId, dshInjectedWorkspaceRoot,
+  dshInjectedSessionBlank, dshInjectedSessionId, dshInjectedWorkspaceRoot, dshReadOnly,
 } from '../embed.ts'
 import type { SessionFace } from '../contract/session.ts'
 import type { AgentContext, ISessions } from '../contract/sessions.ts'
@@ -546,12 +546,13 @@ export class SessionRuntime implements ISessions {
     const injectedSessionBlank = this.injectedSessionBlank
     const targetGeneration = this.embeddedTargetGeneration
     const operation = (async (): Promise<void> => {
-      if (refreshBaseline) await this.refresh()
+      if (refreshBaseline || dshReadOnly()) await this.refresh()
       if (targetGeneration !== this.embeddedTargetGeneration) return
       // The manager notifier is microtask-batched; project immediately so a
       // just-completed baseline is visible before deciding whether to create.
       this.projectList()
       if (this.list.getSnapshot().byId[injectedSessionId] === undefined) {
+        if (dshReadOnly()) throw new Error('Inspected conversation is unavailable')
         try {
           let creation = this.embeddedCreates.get(injectedSessionId)
           if (creation === undefined) {
@@ -580,12 +581,12 @@ export class SessionRuntime implements ISessions {
           }
           this.projectList()
         } catch (error) {
-          if (!refreshBaseline) throw error
           // A concurrent WangH request may have created the same durable row.
           // Re-pull before treating the session as unavailable.
           await this.refresh()
           if (targetGeneration !== this.embeddedTargetGeneration) return
           this.projectList()
+          if (this.list.getSnapshot().byId[injectedSessionId] === undefined) throw error
         }
       }
       if (targetGeneration !== this.embeddedTargetGeneration) return
